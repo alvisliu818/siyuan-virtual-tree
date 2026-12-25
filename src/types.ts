@@ -369,6 +369,7 @@ export interface EditorConfig {
     lanTempDeviceModel?: string;     // 第三方互传上报设备型号（参考 LocalSend deviceModel；空=SiYuan Desktop / SiYuan Mobile）
     lanTempLocalSendHttps?: boolean; // LocalSend v2 HTTPS/mTLS 旁路服务（官方客户端默认 HTTPS，默认开）
     lanTempLocalSendHttpsPort?: number; // LocalSend HTTPS/mTLS 旁路监听端口（默认 53317）
+    lanTempLocalSendMulticastGroup?: string; // 第三方互传组播发现 IPv4 组地址（参考 LocalSend multicastGroup；默认 224.0.0.167，IPv6 固定 ff12::fd3a:e420）
     lanTempLocalSendTlsCert?: string; // LocalSend HTTPS 自签证书 PEM（自动生成并持久化）
     lanTempLocalSendTlsKey?: string; // LocalSend HTTPS 证书私钥 PEM（自动生成并持久化）
     lanTempLocalSendTlsFingerprint?: string; // LocalSend HTTPS 证书指纹（SHA-256 DER 大写 hex）
@@ -1040,6 +1041,9 @@ export const DEFAULT_CONFIG: EditorConfig = {
             lanTempWebShareAutoAccept: false,
             lanTempDeviceType: "",
             lanTempDeviceModel: "",
+            lanTempLocalSendHttps: true,
+            lanTempLocalSendHttpsPort: 53317,
+            lanTempLocalSendMulticastGroup: "224.0.0.167",
             lanTempAutoFinish: false,
             lanTempToken: "",
     lanSyncTasks: "",                // 空 = 无任务

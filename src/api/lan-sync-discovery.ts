@@ -18,9 +18,12 @@ export const DISCOVERY_INTERVAL_MIN_SEC = 1;
 export const DISCOVERY_INTERVAL_MAX_SEC = 300;
 // IPv6 本地发现组播组（参考 Syncthing LocalAnnMCAddr 默认 [ff12::8384]:21027）
 export const DISCOVERY_MULTICAST_GROUP_DEFAULT = "ff12::8384";
-// LocalSend 组播发现（参考 packages/core/src/multicast/mod.rs：224.0.0.167:53317，仅发送公告，客户端收到后回 POST /api/localsend/v2/register）
-const LOCALSEND_MULTICAST_GROUP = "224.0.0.167";
-const LOCALSEND_MULTICAST_PORT = 53317;
+// LocalSend 组播发现（参考 packages/core/src/multicast/mod.rs：IPv4 224.0.0.167:53317 与 IPv6 [ff12::fd3a:e420]:53317，
+// 公告按 ANNOUNCE_DELAYS 突发 3 次并按网卡逐地址发送；IPv4 组播组可在设置页自定义）
+export const LOCALSEND_MULTICAST_GROUP_DEFAULT = "224.0.0.167";
+export const LOCALSEND_MULTICAST_GROUP_V6_DEFAULT = "ff12::fd3a:e420";
+export const LOCALSEND_MULTICAST_PORT = 53317;
+export const LOCALSEND_ANNOUNCE_DELAYS_MS = [100, 500, 2000] as const;
 const BROADCAST_INTERVAL_MS = DISCOVERY_INTERVAL_DEFAULT_SEC * 1000;
 // 在线设备超时（参考 LocalSend discoveryTimeout，默认 20 秒，可在设置页 5~300 秒调整）
 export const DISCOVERY_TIMEOUT_DEFAULT_SEC = 20;
@@ -225,6 +228,8 @@ export interface LanDiscoverySettings {
     multicastPort: number;
     /** 生效的 [组播组]:端口 文本 */
     multicastAddr: string;
+    /** 第三方局域网互传组播发现 IPv4 组地址（参考 LocalSend multicastGroup；默认 224.0.0.167） */
+    localSendMulticastGroup: string;
 }
 
 /** 从 URL / host:port / 裸 IP 中提取主机名（去端口、方括号与 IPv6 zone）。 */
@@ -699,6 +704,22 @@ function parseLanDiscoveryMulticastAddr(raw: unknown, defaultPort: number): {gro
     return {group, port, text: `[${group}]:${port}`};
 }
 
+/** 校验是否为合法 IPv4 组播组（224.0.0.0/4，参考 LocalSend multicastGroup 自定义值）。 */
+export function isValidLocalSendMulticastGroup(raw: unknown): boolean {
+    const text = String(raw ?? "").trim();
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(text);
+    if (!m) return false;
+    const n = m.slice(1).map(Number);
+    return n.every(v => v >= 0 && v <= 255) && n[0] >= 224 && n[0] <= 239;
+}
+
+/** 规范化第三方局域网互传 IPv4 组播组；空/非法值回退默认 224.0.0.167，避免监听/发送绑到非法组。 */
+export function normalizeLocalSendMulticastGroup(raw: unknown): string {
+    const text = String(raw ?? "").trim();
+    if (!isValidLocalSendMulticastGroup(text)) return LOCALSEND_MULTICAST_GROUP_DEFAULT;
+    return text.split(".").map(v => String(Number(v))).join(".");
+}
+
 export function resolveLanDiscoverySettings(config: any): LanDiscoverySettings {
     const cfg = config && typeof config === "object" ? config : {};
     const port = normalizeLanDiscoveryPort(cfg.lanDiscoveryPort);
@@ -720,6 +741,7 @@ export function resolveLanDiscoverySettings(config: any): LanDiscoverySettings {
         multicastGroup: mc.group,
         multicastPort: mc.port,
         multicastAddr: mc.text,
+        localSendMulticastGroup: normalizeLocalSendMulticastGroup(cfg.lanTempLocalSendMulticastGroup),
     };
 }
 
@@ -897,8 +919,15 @@ let localSendSocket: any = null;
 let localSendReady = false;
 let localSendError = "";
 let localSendJoined = 0;
+let localSendSocket6: any = null;
+let localSendV6Ready = false;
+let localSendV6Error = "";
+let localSendV6Joined = 0;
+let localSendBoundGroup = "";
+const localSendAnnounceTimers = new Set<ReturnType<typeof setTimeout>>();
 const localSendPeers = new Map<string, LanPeer>();
 let boundMulticastKey = "off";
+let boundLocalSendKey = "off";
 let boundInterfaceKey = "";
 let broadcastTimer: ReturnType<typeof setInterval> | null = null;
 let pluginRef: any = null;
@@ -1219,6 +1248,7 @@ function localSendAnnouncementPacket(): Uint8Array | null {
         port,
         protocol,
         download: downloadActive,
+        announce: true,
     });
     return new Uint8Array(new TextEncoder().encode(payload));
 }
@@ -1259,6 +1289,98 @@ function broadcastMulticast(data: Uint8Array): void {
     });
 }
 
+/** 当前生效的第三方局域网互传 IPv4 组播组（参考 LocalSend multicastGroup 设置）。 */
+function localSendMulticastGroup(): string {
+    return normalizeLocalSendMulticastGroup(pluginRef?.config?.lanTempLocalSendMulticastGroup);
+}
+
+/** 向当前 IPv4 组播组发送一份第三方互传公告（按网卡逐地址设置 IP_MULTICAST_IF）。 */
+function sendLocalSendAnnouncementV4(data: Uint8Array, group: string): void {
+    if (!localSendSocket || !localSendReady) return;
+    const entries = ipv4Entries();
+    if (!entries.length && interfaceFilterActive()) return;
+    const targets: Array<{name: string; address: string}> = entries.length
+        ? entries.map(entry => ({name: entry.name, address: entry.address}))
+        : [{name: "default", address: ""}];
+    for (const target of targets) {
+        const key = `localsend4:${group}@${target.name}`;
+        try {
+            if (target.address) localSendSocket.setMulticastInterface(target.address);
+            localSendSocket.send(data, 0, data.length, LOCALSEND_MULTICAST_PORT, group, (err: Error | null) => {
+                if (!err) {
+                    reportedErrors.delete(key);
+                    return;
+                }
+                if (!reportedErrors.has(key)) {
+                    reportedErrors.add(key);
+                    recordLanVerbose("discovery", `局域网互传组播公告发送失败(${target.name}): ${err.message}`);
+                }
+            });
+        } catch (e) {
+            if (!reportedErrors.has(key)) {
+                reportedErrors.add(key);
+                recordLanVerbose("discovery", `局域网互传组播公告发送异常(${target.name}): ${(e as Error)?.message || e}`);
+            }
+        }
+    }
+}
+
+/** 向 LocalSend IPv6 组播组 [ff12::fd3a:e420]:53317 发送公告（按 IPv6 网卡逐地址设置组播出口）。 */
+function sendLocalSendAnnouncementV6(data: Uint8Array): void {
+    if (!localSendSocket6 || !localSendV6Ready) return;
+    const entries = ipv6InterfaceEntries();
+    if (!entries.length && interfaceFilterActive()) return;
+    const targets: Array<{name: string; address: string}> = entries.length
+        ? entries.map(entry => ({name: entry.name, address: entry.address}))
+        : [{name: "default", address: ""}];
+    for (const target of targets) {
+        const key = `localsend6:${LOCALSEND_MULTICAST_GROUP_V6_DEFAULT}@${target.name}`;
+        try {
+            if (target.address) localSendSocket6.setMulticastInterface(target.address);
+            localSendSocket6.send(data, 0, data.length, LOCALSEND_MULTICAST_PORT, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, (err: Error | null) => {
+                if (!err) {
+                    reportedErrors.delete(key);
+                    return;
+                }
+                if (!reportedErrors.has(key)) {
+                    reportedErrors.add(key);
+                    recordLanVerbose("discovery", `局域网互传 IPv6 组播公告发送失败(${target.name}): ${err.message}`);
+                }
+            });
+        } catch (e) {
+            if (!reportedErrors.has(key)) {
+                reportedErrors.add(key);
+                recordLanVerbose("discovery", `局域网互传 IPv6 组播公告发送异常(${target.name}): ${(e as Error)?.message || e}`);
+            }
+        }
+    }
+}
+
+function sendLocalSendAnnouncementOnce(): void {
+    const lsPacket = localSendAnnouncementPacket();
+    if (!lsPacket) return;
+    sendLocalSendAnnouncementV4(lsPacket, localSendMulticastGroup());
+    sendLocalSendAnnouncementV6(lsPacket);
+}
+
+function clearLocalSendAnnounceTimers(): void {
+    for (const timer of localSendAnnounceTimers) clearTimeout(timer);
+    localSendAnnounceTimers.clear();
+}
+
+/** 参考 LocalSend ANNOUNCE_DELAYS=[100ms,500ms,2000ms]：启动/刷新发现时突发公告 3 次，降低丢包/网卡切换漏发现。 */
+function scheduleLocalSendAnnouncementBurst(): void {
+    clearLocalSendAnnounceTimers();
+    if (!localSendSocket) return;
+    for (const delay of LOCALSEND_ANNOUNCE_DELAYS_MS) {
+        const timer = setTimeout(() => {
+            localSendAnnounceTimers.delete(timer);
+            sendLocalSendAnnouncementOnce();
+        }, delay);
+        localSendAnnounceTimers.add(timer);
+    }
+}
+
 function broadcast(): void {
     if (advertisePort <= 0) return;
     const data = packet();
@@ -1285,22 +1407,7 @@ function broadcast(): void {
                 }
             }
         }
-        const lsPacket = localSendAnnouncementPacket();
-        if (lsPacket && !(interfaceFilterActive() && ipv4Entries().length === 0)) {
-            try {
-                socket.send(lsPacket, 0, lsPacket.length, LOCALSEND_MULTICAST_PORT, LOCALSEND_MULTICAST_GROUP, (err: Error | null) => {
-                    if (err) {
-                        const key = `localsend:${LOCALSEND_MULTICAST_GROUP}`;
-                        if (!reportedErrors.has(key)) {
-                            reportedErrors.add(key);
-                            recordLanVerbose("discovery", `局域网互传组播公告发送失败: ${err.message}`);
-                        }
-                    }
-                });
-            } catch (e) {
-                recordLanVerbose("discovery", `局域网互传组播公告发送异常: ${(e as Error)?.message || e}`);
-            }
-        }
+        sendLocalSendAnnouncementOnce();
     }
     broadcastMulticast(data);
 }
@@ -1388,9 +1495,75 @@ export function buildLocalSendAnnouncementForTest(): string {
     }
 }
 
+function startLocalSendV6Listener(dgram: any): void {
+    if (localSendSocket6) return;
+    try {
+        const sock6 = dgram.createSocket({type: "udp6", reuseAddr: true, ipv6Only: true});
+        localSendSocket6 = sock6;
+        localSendV6Ready = false;
+        localSendV6Error = "";
+        localSendV6Joined = 0;
+        sock6.on("error", (err: Error) => {
+            localSendV6Error = String(err?.message || err).slice(0, 200);
+            recordLanVerbose("discovery", `LocalSend IPv6 组播发现监听错误: ${localSendV6Error}`);
+        });
+        sock6.on("message", (msg: Uint8Array, rinfo: {address?: string}) => onLocalSendMessage(msg, rinfo));
+        sock6.bind(LOCALSEND_MULTICAST_PORT, () => {
+            if (localSendSocket6 !== sock6) return;
+            try { sock6.setMulticastTTL(1); } catch { /* 忽略 */ }
+            try { sock6.setMulticastLoopback(true); } catch { /* 忽略 */ }
+            let joined = 0;
+            let lastJoinError = "";
+            const entries = ipv6InterfaceEntries();
+            for (const entry of entries) {
+                // Windows 对部分网卡只接受带 scope 的地址、部分只接受裸地址，两种都尝试一次（参考实测）
+                const candidates = entry.joinArg && entry.joinArg !== entry.address
+                    ? [entry.joinArg, entry.address]
+                    : [entry.address];
+                let ok = false;
+                for (const candidate of candidates) {
+                    try {
+                        sock6.addMembership(LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, candidate);
+                        ok = true;
+                        break;
+                    } catch (e) {
+                        lastJoinError = String((e as Error)?.message || e).slice(0, 200);
+                    }
+                }
+                if (ok) joined++;
+            }
+            if (!joined && !interfaceFilterActive()) {
+                try {
+                    sock6.addMembership(LOCALSEND_MULTICAST_GROUP_V6_DEFAULT);
+                    joined = 1;
+                } catch (e) {
+                    lastJoinError = String((e as Error)?.message || e).slice(0, 200);
+                }
+            }
+            if (!joined && lastJoinError) localSendV6Error = lastJoinError;
+            localSendV6Joined = joined;
+            localSendV6Ready = true;
+            recordLanVerbose("discovery", `LocalSend IPv6 组播发现已监听 [${LOCALSEND_MULTICAST_GROUP_V6_DEFAULT}]:${LOCALSEND_MULTICAST_PORT}`, {
+                joined,
+                interfaces: entries.map(entry => entry.name),
+            });
+            sendLocalSendAnnouncementOnce();
+        });
+    } catch (e) {
+        localSendV6Error = String((e as Error)?.message || e).slice(0, 200);
+        if (localSendSocket6) {
+            try { localSendSocket6.close(); } catch { /* 忽略 */ }
+        }
+        localSendSocket6 = null;
+        recordLanVerbose("discovery", `LocalSend IPv6 组播发现启动失败: ${localSendV6Error}`);
+    }
+}
+
 function startLocalSendListener(dgram: any): void {
     if (!pluginRef || pluginRef.config?.lanTempLocalSendCompat === false) return;
     if (localSendSocket) return;
+    const group = localSendMulticastGroup();
+    localSendBoundGroup = group;
     try {
         const sock = dgram.createSocket({type: "udp4", reuseAddr: true});
         localSendSocket = sock;
@@ -1409,7 +1582,7 @@ function startLocalSendListener(dgram: any): void {
             let joined = 0;
             for (const entry of ipv4Entries()) {
                 try {
-                    sock.addMembership(LOCALSEND_MULTICAST_GROUP, entry.address);
+                    sock.addMembership(group, entry.address);
                     joined++;
                 } catch {
                     // 单网卡加入失败不影响其它网卡
@@ -1417,7 +1590,7 @@ function startLocalSendListener(dgram: any): void {
             }
             if (!joined && !interfaceFilterActive()) {
                 try {
-                    sock.addMembership(LOCALSEND_MULTICAST_GROUP);
+                    sock.addMembership(group);
                     joined = 1;
                 } catch (e) {
                     localSendError = String((e as Error)?.message || e).slice(0, 200);
@@ -1425,23 +1598,34 @@ function startLocalSendListener(dgram: any): void {
             }
             localSendJoined = joined;
             localSendReady = true;
-            recordLanVerbose("discovery", `LocalSend 组播发现已监听 ${LOCALSEND_MULTICAST_GROUP}:${LOCALSEND_MULTICAST_PORT}`, {joined});
+            recordLanVerbose("discovery", `LocalSend 组播发现已监听 ${group}:${LOCALSEND_MULTICAST_PORT}`, {joined});
+            scheduleLocalSendAnnouncementBurst();
         });
     } catch (e) {
         localSendError = String((e as Error)?.message || e).slice(0, 200);
         localSendSocket = null;
         recordLanVerbose("discovery", `LocalSend 组播发现启动失败: ${localSendError}`);
     }
+    startLocalSendV6Listener(dgram);
 }
 
 function stopLocalSendListener(): void {
+    clearLocalSendAnnounceTimers();
     if (localSendSocket) {
         try { localSendSocket.close(); } catch { /* 忽略 */ }
         localSendSocket = null;
     }
+    if (localSendSocket6) {
+        try { localSendSocket6.close(); } catch { /* 忽略 */ }
+        localSendSocket6 = null;
+    }
     localSendReady = false;
     localSendError = "";
     localSendJoined = 0;
+    localSendV6Ready = false;
+    localSendV6Error = "";
+    localSendV6Joined = 0;
+    localSendBoundGroup = "";
     localSendPeers.clear();
 }
 
@@ -1584,8 +1768,9 @@ export function startLanDiscovery(plugin: any): boolean {
         return false;
     }
     const multicastKey = settings.multicastEnabled ? `${settings.multicastGroup}:${settings.multicastPort}` : "off";
+    const localSendKey = settings.localSendMulticastGroup;
     const interfaceKey = `${settings.interfaceWhitelist.join(",")}|${settings.interfaceBlacklist.join(",")}`;
-    if ((started || starting) && boundPort === settings.port && boundIntervalMs === settings.intervalMs && boundMulticastKey === multicastKey && boundInterfaceKey === interfaceKey) return true;
+    if ((started || starting) && boundPort === settings.port && boundIntervalMs === settings.intervalMs && boundMulticastKey === multicastKey && boundLocalSendKey === localSendKey && boundInterfaceKey === interfaceKey) return true;
     if (started || starting || socket || socket6) {
         stopLanDiscovery();
         pluginRef = plugin;
@@ -1597,6 +1782,7 @@ export function startLanDiscovery(plugin: any): boolean {
     boundPort = settings.port;
     boundIntervalMs = settings.intervalMs;
     boundMulticastKey = multicastKey;
+    boundLocalSendKey = localSendKey;
     boundInterfaceKey = interfaceKey;
     try {
         const dgram = req("dgram");
@@ -1683,6 +1869,12 @@ export function getLanDiscoveryDebug(): Record<string, any> {
         localSendActive: !!localSendSocket && localSendReady,
         localSendJoined,
         localSendError,
+        localSendMulticastGroup: settings.localSendMulticastGroup,
+        localSendMulticastGroupV6: LOCALSEND_MULTICAST_GROUP_V6_DEFAULT,
+        localSendV6Active: !!localSendSocket6 && localSendV6Ready,
+        localSendV6Joined,
+        localSendV6Error,
+        localSendAnnounceBurstPending: localSendAnnounceTimers.size,
         localSendPeerCount: localSendPeers.size,
         localSendHttpsActive: lsHttpsPort > 0,
         localSendHttpsPort: lsHttpsPort,
@@ -1798,6 +1990,7 @@ export function stopLanDiscovery(): void {
     boundPort = DISCOVERY_PORT;
     boundIntervalMs = BROADCAST_INTERVAL_MS;
     boundMulticastKey = "off";
+    boundLocalSendKey = "off";
     boundInterfaceKey = "";
     multicastReady = false;
     multicastJoined = 0;
@@ -1862,20 +2055,23 @@ export function lanLocalDeviceId(): string {
     return deviceId();
 }
 
-/** 临时接收开关/名称/第三方互传兼容变更后立即重播一次 UDP 广播，无需等下一个 5 秒周期。 */
+/** 临时接收开关/名称/第三方互传兼容/组播组变更后立即重播一次 UDP 广播与互传公告突发，无需等下一个周期。 */
 export function refreshLanDiscovery(): void {
-    if (socket) {
-        const wantLocalSend = !!pluginRef && pluginRef.config?.lanTempLocalSendCompat !== false;
-        if (wantLocalSend && !localSendSocket) {
-            try {
-                const dgram = getNativeRequire()?.("dgram");
-                if (dgram) startLocalSendListener(dgram);
-            } catch { /* 忽略 */ }
-        } else if (!wantLocalSend && localSendSocket) {
-            stopLocalSendListener();
-        }
+    const wantLocalSend = !!pluginRef && pluginRef.config?.lanTempLocalSendCompat !== false;
+    const group = localSendMulticastGroup();
+    if (!wantLocalSend && (localSendSocket || localSendSocket6)) {
+        stopLocalSendListener();
+    } else if (wantLocalSend && (!localSendSocket || localSendBoundGroup !== group)) {
+        try {
+            const dgram = getNativeRequire()?.("dgram");
+            if (dgram) {
+                stopLocalSendListener();
+                startLocalSendListener(dgram);
+            }
+        } catch { /* 忽略 */ }
     }
     broadcast();
+    if (localSendSocket && wantLocalSend) scheduleLocalSendAnnouncementBurst();
 }
 
 /**

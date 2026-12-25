@@ -35,7 +35,7 @@ import {collectLanFolderIgnores, formatLanFolderIgnoresReportLines, summarizeLan
 import {formatLanFolderStatusReportLines, formatLanFolderStatusSummaryDetail, getLanFolderStatusSnapshots, summarizeLanFolderStatus} from "./lan-sync-folder-status";
 import {listLanSyncNeedSnapshots, formatLanSyncNeedReportLines, formatLanSyncNeedSummaryDetail, summarizeLanSyncNeed, summarizeLanSyncNeedSnapshots} from "./lan-sync-need";
 import {loadLanSyncFileIndex, summarizeLanSyncFileIndexBundle, summarizeLanSyncFileIndexBundles, formatLanSyncFileIndexAggregateDetail, formatLanSyncFileIndexReportLines, type LanSyncFileIndexBundle} from "./lan-sync-file-index";
-import {getLanDiscoverySettings, getLanDiscoveryDebug, lanLocalIPv4, listLanRecentPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, lanDeviceType, lanDeviceModel, getLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryErrors} from "./lan-sync-discovery";
+import {getLanDiscoverySettings, getLanDiscoveryDebug, lanLocalIPv4, listLanRecentPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, lanDeviceType, lanDeviceModel, getLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryErrors} from "./lan-sync-discovery";
 import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVerboseLogs, normalizeLanDebugFacilities, normalizeLanDebugFacilitiesText, resolveLanSyncAuditFilePath, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, LAN_SYSTEM_LOG_MAX} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
 import {deviceLocalRoot} from "../utils/sync-root";
@@ -314,6 +314,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 发现网卡白名单:${getLanDiscoverySettings(plugin).interfaceWhitelist.join(", ") || "未配置（不限制）"}（参考第三方局域网互传客户端 networkWhitelist）`,
         `- 发现网卡黑名单:${getLanDiscoverySettings(plugin).interfaceBlacklist.join(", ") || "未配置（不限制）"}（参考第三方局域网互传客户端 networkBlacklist）`,
         `- IPv6 组播发现:${getLanDiscoverySettings(plugin).multicastEnabled ? "开启" : "关闭"} · 地址 ${getLanDiscoverySettings(plugin).multicastAddr}（参考 Syncthing LocalAnnMCAddr / lib/beacon/multicast.go）`,
+        `- 第三方互传组播发现:IPv4 ${getLanDiscoverySettings(plugin).localSendMulticastGroup}:53317 · IPv6 [${LOCALSEND_MULTICAST_GROUP_V6_DEFAULT}]:53317（参考第三方局域网互传客户端 multicastGroup / group_v6，启动与刷新时按 100ms / 500ms / 2000ms 突发公告并按网卡逐地址发送）`,
         `- 临时传送设备标识:类型 ${lanDeviceType(plugin)} · 型号 ${lanDeviceModel(plugin)}（参考第三方局域网互传客户端 DeviceType / deviceModel）`,
         `- 发现通道:${describeLanDiscoveryChannels(discoveryChannels)}（参考 Syncthing Android StatusFragment announce server 的 connected/total 语义；广播需本机同步服务正在运行）`,
         `- 发现错误:${formatLanDiscoveryErrors(discoveryChannels) || "无"}（参考 Syncthing /rest/system/status discoveryErrors）`,
@@ -532,7 +533,7 @@ const LAN_BACKUP_KEY_RE = /^lan(?:Sync|Temp|Links|Discovery)[A-Za-z0-9]*$/;
 const LAN_BACKUP_BOOL_KEYS = new Set([
     "lanSyncEnabled", "lanTempReceiveEnabled", "lanTempAutoAccept", "lanTempAutoAcceptFavoritesOnly", "lanTempOverwrite",
     "lanTempCreateChecksums", "lanTempVerifyChecksums", "lanTempSaveHistory",
-    "lanTempLocalSendCompat", "lanTempWebShareEnabled", "lanTempWebShareAutoAccept", "lanTempAutoFinish",
+    "lanTempLocalSendCompat", "lanTempLocalSendHttps", "lanTempWebShareEnabled", "lanTempWebShareAutoAccept", "lanTempAutoFinish",
     "lanSyncOnStartup", "lanSyncAutoSwitch", "lanSyncAutoConnect", "lanSyncLimitBandwidthInLan",
     "lanSyncOverwriteRemoteDevNames",
     "lanDiscoveryEnabled", "lanDiscoveryMulticast", "lanSyncAuditEnabled", "lanSyncVerboseLog", "lanSyncLowPriority", "lanSyncShowExactTimes",
@@ -546,6 +547,7 @@ const LAN_BACKUP_NUM_KEYS = new Set([
     "lanSyncMaxSendKbps", "lanSyncMaxRecvKbps",
     "lanSyncReconnectIntervalSec", "lanSyncMaxConcurrentIncomingMb",
     "lanDiscoveryPort", "lanDiscoveryIntervalSec", "lanDiscoveryTimeoutSec",
+    "lanTempLocalSendHttpsPort",
     "lanSyncRunMinBatteryPct", "lanSyncRunSyncDurationMin", "lanSyncRunSleepIntervalMin",
 ]);
 const LAN_BACKUP_STRING_KEYS = new Set([
@@ -554,7 +556,7 @@ const LAN_BACKUP_STRING_KEYS = new Set([
     "lanSyncAuditFile", "lanSyncListenHost", "lanSyncAlwaysLocalNets", "lanSyncMinHomeDiskFree",
     "lanSyncRunWifiWhitelist", "lanSyncKnownWifiSsids", "lanSyncRunPowerSource", "lanSyncDebugFacilities",
     "lanDiscoveryMulticastAddr", "lanDiscoveryInterfaceWhitelist", "lanDiscoveryInterfaceBlacklist",
-    "lanTempDeviceType", "lanTempDeviceModel",
+    "lanTempDeviceType", "lanTempDeviceModel", "lanTempLocalSendMulticastGroup",
 ]);
 
 type LanBackupParseResult = {
@@ -876,6 +878,9 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
             } else if (key === "lanDiscoveryTimeoutSec") {
                 if (n < 5 || n > 300) throw new Error("备份中的在线设备超时必须在 5~300 秒之间");
                 patch[key] = Math.round(n);
+            } else if (key === "lanTempLocalSendHttpsPort") {
+                if (n < 1 || n > 65535) throw new Error("备份中的第三方局域网互传 HTTPS 端口必须在 1~65535 之间");
+                patch[key] = Math.floor(n);
             } else if (key === "lanSyncRunMinBatteryPct") {
                 if (n < 0 || n > 100) throw new Error("备份中的全局最低电量必须在 0~100% 之间");
                 patch[key] = Math.floor(n);
@@ -915,6 +920,13 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
         }
         if (key === "lanTempDeviceModel") {
             patch[key] = normalizeLanTempDeviceModel(patch[key]);
+        }
+        if (key === "lanTempLocalSendMulticastGroup") {
+            const rawGroup = String(patch[key] || "").trim();
+            if (rawGroup && !isValidLocalSendMulticastGroup(rawGroup)) {
+                throw new Error("备份中的第三方局域网互传组播地址无效（应为 224.0.0.0~239.255.255.255 的 IPv4 组播地址）");
+            }
+            patch[key] = normalizeLocalSendMulticastGroup(rawGroup);
         }
         if (key === "lanSyncAlwaysLocalNets") {
             patch[key] = normalizeLanAlwaysLocalNets(patch[key]).join(", ");

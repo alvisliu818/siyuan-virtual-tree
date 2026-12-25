@@ -111,6 +111,8 @@ interface LanTempIncomingState extends LanTempTransferView {
     v2SenderProtocol?: string;
     /** HTTPS 模式下发送端证书指纹（取消通知时固定对端证书） */
     v2SenderFingerprint?: string;
+    /** LocalSend v2 每个文件已开始上传次数（最多 3 次；校验失败 422 后同 token 可重试，参考 MAX_UPLOAD_ATTEMPTS） */
+    v2UploadAttempts?: number[];
 }
 
 export interface LanTempConnection {
@@ -2766,7 +2768,14 @@ export async function handleLocalSendRequest(
             json(res, status, {error: (e as Error)?.message || String(e)});
             return;
         }
-        recordLanVerbose("server", `局域网互传客户端注册 ${String(body?.alias || "未知设备")}`, {from: remoteAddr, fingerprint: String(body?.fingerprint || "")});
+        const regTlsFp = req?.socket?.__syfeTlsVerified === true ? String(req.socket.__syfeTlsPeerFp || "").toUpperCase() : "";
+        const regClaimFp = String(body?.fingerprint || "").trim().toUpperCase();
+        if (regTlsFp && regClaimFp !== regTlsFp) {
+            // 参考 LocalSend v2 register：TLS 下只信任与客户端证书一致的声明，仍返回本机 info 但不记录该设备
+            recordLanVerbose("server", `局域网互传客户端注册指纹与证书不一致，已忽略声明 ${String(body?.alias || "未知设备")}`, {from: remoteAddr});
+        } else {
+            recordLanVerbose("server", `局域网互传客户端注册 ${String(body?.alias || "未知设备")}`, {from: remoteAddr, fingerprint: regClaimFp});
+        }
         json(res, 200, localSendDeviceInfo(plugin, req?.socket?.__syfeTlsVerified === true));
         return;
     }
@@ -2803,7 +2812,7 @@ export async function handleLocalSendRequest(
             const dto: any = rawFiles[fid] || {};
             let rel: string;
             try {
-                rel = cleanTempRel(String(dto?.fileName || dto?.file_name || fid || "file").replace(/\\/g, "/"));
+                rel = cleanTempRel(String(dto?.fileName || dto?.file_name || fid || "file").normalize("NFC").replace(/\\/g, "/"));
             } catch (e) {
                 json(res, 400, {error: (e as Error)?.message || String(e)});
                 return;
@@ -2832,6 +2841,23 @@ export async function handleLocalSendRequest(
             files.push({rel: dedupeTempRel(rel, used), size, mtimeMs, ...(sha ? {sha256: sha} : {})});
         }
         const info: any = body?.info || {};
+        const tlsVerified = req?.socket?.__syfeTlsVerified === true;
+        const tlsPeerFp = tlsVerified ? String(req.socket.__syfeTlsPeerFp || "").toUpperCase() : "";
+        // 参考 LocalSend v2.rs prepare-upload：带客户端证书的发送端必须如实声明证书指纹，防止冒充其他设备
+        if (tlsVerified && tlsPeerFp) {
+            const claimedFp = String(info?.fingerprint || "").trim().toUpperCase();
+            if (claimedFp !== tlsPeerFp) {
+                json(res, 403, {error: "Fingerprint does not match the client certificate"});
+                return;
+            }
+        }
+        // 参考 LocalSend v2.rs 单会话槽位：同一时间只允许一个待确认/接收中的 v2 会话，其余返回 409
+        const busyV2 = Array.from(incomingTransfers.values()).find(t =>
+            t.v2Mode === true && (t.status === "pending" || t.status === "accepted" || t.status === "receiving"));
+        if (busyV2) {
+            json(res, 409, {error: "Blocked by another session"});
+            return;
+        }
         const receiveDir = resolveLanTempReceiveDir(plugin);
         const now = Date.now();
         const sessionId = "ls" + now.toString(36) + (++tempSeq).toString(36) + Math.random().toString(36).slice(2, 8);
@@ -2843,7 +2869,6 @@ export async function handleLocalSendRequest(
             json(res, 500, {error: (e as Error)?.message || String(e)});
             return;
         }
-        const tlsPeerFp = req?.socket?.__syfeTlsVerified === true ? String(req.socket.__syfeTlsPeerFp || "").toUpperCase() : "";
         const senderId = String(tlsPeerFp || info?.fingerprint || "").slice(0, 120) || remoteAddr;
         const state: LanTempIncomingState = {
             id: sessionId,
@@ -2872,8 +2897,9 @@ export async function handleLocalSendRequest(
             v2Tokens: {},
             v2Mode: true,
             v2SenderPort: Math.max(0, Number(info?.port) || 0),
-            v2SenderProtocol: req?.socket?.__syfeTlsVerified === true ? "https" : String(info?.protocol || "http").toLowerCase(),
+            v2SenderProtocol: tlsVerified ? "https" : String(info?.protocol || "http").toLowerCase(),
             v2SenderFingerprint: tlsPeerFp || undefined,
+            v2UploadAttempts: files.map(() => 0),
         };
         incomingTransfers.set(sessionId, state);
         const webShareUploadAutoAccept = lanTempWebShareUploadShouldAutoAccept(plugin, req?.headers);
@@ -2973,6 +2999,10 @@ export async function handleLocalSendRequest(
             return;
         }
         const entry = state.files[index];
+        if (!state.v2UploadAttempts) state.v2UploadAttempts = state.files.map(() => 0);
+        const uploadAttempt = Math.max(0, Number(state.v2UploadAttempts[index]) || 0) + 1;
+        state.v2UploadAttempts[index] = uploadAttempt;
+        const maxUploadAttempts = 3;
         const {fs, path: pathMod} = readNodeFs();
         let partAbs = "";
         try {
@@ -2989,6 +3019,7 @@ export async function handleLocalSendRequest(
                 streamed = await streamLocalSendUpload(req, partAbs, fs, entry.size, verifyHash);
             } catch (e) {
                 try { fs.rmSync(partAbs, {force: true}); } catch { /* 忽略 */ }
+                failTempState(state, `上传失败: ${(e as Error)?.message || "连接中断"}`, plugin);
                 json(res, 400, {error: (e as Error)?.message || "上传失败"});
                 return;
             }
@@ -3003,8 +3034,24 @@ export async function handleLocalSendRequest(
                 const actual = entry.size === 0 ? TEMP_SHA256_EMPTY : String(streamed.sha256 || TEMP_SHA256_EMPTY);
                 if (actual !== entry.sha256.toLowerCase()) {
                     try { fs.rmSync(partAbs, {force: true}); } catch { /* 忽略 */ }
-                    failTempState(state, `文件校验失败（SHA-256 不匹配）: ${entry.rel}`, plugin);
-                    json(res, 422, {error: "Checksum mismatch"});
+                    // 参考 LocalSend v2.rs MAX_UPLOAD_ATTEMPTS：校验不一致最多允许同一 token 重试 3 次
+                    if (uploadAttempt < maxUploadAttempts) {
+                        state.fileWritten[index] = 0;
+                        state.doneFiles[index] = false;
+                        state.receivedBytes = state.fileWritten.reduce((n, v) => n + Math.max(0, Number(v) || 0), 0);
+                        state.status = "receiving";
+                        state.error = "";
+                        state.updatedAt = Date.now();
+                        recordLanVerbose("server", `局域网互传文件校验失败，保留会话等待重试 ${uploadAttempt}/${maxUploadAttempts}: ${entry.rel}`, {
+                            sessionId: state.id,
+                            fileId,
+                        });
+                        emitTempChanged(plugin, state.id, "progress", state);
+                        json(res, 422, {error: "Checksum mismatch", attempt: uploadAttempt, maxAttempts: maxUploadAttempts});
+                        return;
+                    }
+                    failTempState(state, `文件校验失败（SHA-256 不匹配，已重试 ${maxUploadAttempts} 次）: ${entry.rel}`, plugin);
+                    json(res, 422, {error: "Checksum mismatch", attempt: uploadAttempt, maxAttempts: maxUploadAttempts});
                     return;
                 }
                 verified = true;
@@ -4147,29 +4194,46 @@ async function lanTempLocalSendSendPaths(
                 bytesTotal: totalBytes,
                 transferId: sessionId,
             });
-            let uploadResp: {status: number; bytes: Buffer};
-            let fileBytesSent = 0;
-            try {
-                uploadResp = await localSendUploadFile(base, "/api/localsend/v2/upload?" + qs, entry.absPath, entry.size, {
-                    signal: sessionController.signal,
-                    expectedFingerprint: expectedFp,
-                    onBytes: (n) => {
-                        fileBytesSent = Math.min(entry.size, fileBytesSent + Math.max(0, Number(n) || 0));
-                        report({
-                            stage: "uploading",
-                            message: `发送 ${i + 1}/${scan.length}: ${entry.rel}`,
-                            current: i + 1,
-                            total: scan.length,
-                            bytesDone: Math.min(totalBytes, bytesDone + fileBytesSent),
-                            bytesTotal: totalBytes,
-                            transferId: sessionId,
-                        });
-                    },
-                });
-            } catch (e) {
-                if (remoteCancelled) throw new Error("对方已取消接收");
-                if (outerSignal?.aborted || (e as any)?.name === "AbortError") throw localSendAbortError();
-                throw new Error(`上传失败: ${(e as Error)?.message || e}`);
+            let uploadResp: {status: number; bytes: Buffer} = {status: 0, bytes: Buffer.alloc(0)};
+            for (let attempt = 1; attempt <= 3; attempt++) {
+                let fileBytesSent = 0;
+                if (attempt > 1) {
+                    report({
+                        stage: "uploading",
+                        message: `校验不一致，重试 ${attempt}/3: ${entry.rel}`,
+                        current: i + 1,
+                        total: scan.length,
+                        bytesDone,
+                        bytesTotal: totalBytes,
+                        transferId: sessionId,
+                    });
+                }
+                try {
+                    uploadResp = await localSendUploadFile(base, "/api/localsend/v2/upload?" + qs, entry.absPath, entry.size, {
+                        signal: sessionController.signal,
+                        expectedFingerprint: expectedFp,
+                        onBytes: (n) => {
+                            fileBytesSent = Math.min(entry.size, fileBytesSent + Math.max(0, Number(n) || 0));
+                            report({
+                                stage: "uploading",
+                                message: `发送 ${i + 1}/${scan.length}: ${entry.rel}`,
+                                current: i + 1,
+                                total: scan.length,
+                                bytesDone: Math.min(totalBytes, bytesDone + fileBytesSent),
+                                bytesTotal: totalBytes,
+                                transferId: sessionId,
+                            });
+                        },
+                    });
+                } catch (e) {
+                    if (remoteCancelled) throw new Error("对方已取消接收");
+                    if (outerSignal?.aborted || (e as any)?.name === "AbortError") throw localSendAbortError();
+                    throw new Error(`上传失败: ${(e as Error)?.message || e}`);
+                }
+                if (uploadResp.status === 200) break;
+                // 参考 LocalSend v2 MAX_UPLOAD_ATTEMPTS：422 校验不一致时同一 token 最多重试到第 3 次
+                if (uploadResp.status === 422 && attempt < 3) continue;
+                throw localSendHttpError("upload", uploadResp.status, uploadResp.bytes);
             }
             if (uploadResp.status !== 200) throw localSendHttpError("upload", uploadResp.status, uploadResp.bytes);
             bytesDone += entry.size;

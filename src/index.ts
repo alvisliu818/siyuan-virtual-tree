@@ -374,7 +374,7 @@ import {buildLanSyncFileIndex, loadLanSyncFileIndex, buildLanSyncFileDetail, lis
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
 import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget, noteLanSystemError, getLanSystemErrors, getLanSystemErrorCount, clearLanSystemErrors, restoreLanSystemErrorsForTest, resetLanSystemErrorsForTest, formatLanSystemErrorLine, formatLanSystemErrorDetail} from "./api/lan-sync-stats";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
-import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryTimeoutSec, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, isLanInterfaceFilterAllowed, lanDeviceType, lanDeviceModel, getLanDiscoverySettings, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, injectLanLocalSendAnnouncementForTest, buildLocalSendAnnouncementForTest, generateLocalSendIdentity, verifyLocalSendSelfSignedCert, getLocalSendIdentity, resetLocalSendIdentityCacheForTest, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, LS_HTTPS_DEFAULT_PORT} from "./api/lan-sync-discovery";
+import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryTimeoutSec, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, isLanInterfaceFilterAllowed, lanDeviceType, lanDeviceModel, getLanDiscoverySettings, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_DEFAULT, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, LOCALSEND_ANNOUNCE_DELAYS_MS, injectLanLocalSendAnnouncementForTest, buildLocalSendAnnouncementForTest, generateLocalSendIdentity, verifyLocalSendSelfSignedCert, getLocalSendIdentity, resetLocalSendIdentityCacheForTest, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, LS_HTTPS_DEFAULT_PORT} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, describeLanWatcherIssue, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions, formatLanRunDecision, getLanRunConditionAllow, getLanRunConditionSkip} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
@@ -2325,6 +2325,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanTempWebShareAutoAcceptInput?: HTMLInputElement;
     private lanTempLocalSendHttpsInput?: HTMLInputElement;
     private lanTempLocalSendHttpsPortInput?: HTMLInputElement;
+    private lanTempLocalSendMulticastGroupInput?: HTMLInputElement;
     private lanTempAutoFinishInput?: HTMLInputElement;
     private lanSyncOnStartupInput?: HTMLInputElement;
     private lanSyncAutoMinutesInput?: HTMLInputElement;
@@ -14192,6 +14193,72 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
     }
 
+    /** 调试/测试：0.6.531 LocalSend 自定义组播组/IPv6组播/公告突发常量、HTTPS设置备份与 v2 指纹校验 */
+    async lanSyncReferenceEnhancements0531ForTest(): Promise<string> {
+        const keys = [
+            "lanTempLocalSendMulticastGroup", "lanTempLocalSendHttps", "lanTempLocalSendHttpsPort",
+            "lanTempReceiveEnabled", "lanTempLocalSendCompat", "lanSyncPort",
+        ] as const;
+        const orig: Record<string, any> = {};
+        for (const key of keys) orig[key] = this.config?.[key];
+        try {
+            const groupNormOk = normalizeLocalSendMulticastGroup(undefined) === LOCALSEND_MULTICAST_GROUP_DEFAULT
+                && normalizeLocalSendMulticastGroup(" 239.10.20.30 ") === "239.10.20.30"
+                && normalizeLocalSendMulticastGroup("224.0") === LOCALSEND_MULTICAST_GROUP_DEFAULT
+                && normalizeLocalSendMulticastGroup("192.168.1.1") === LOCALSEND_MULTICAST_GROUP_DEFAULT
+                && normalizeLocalSendMulticastGroup("240.0.0.1") === LOCALSEND_MULTICAST_GROUP_DEFAULT
+                && normalizeLocalSendMulticastGroup("") === LOCALSEND_MULTICAST_GROUP_DEFAULT
+                && isValidLocalSendMulticastGroup("224.0.0.167") === true
+                && isValidLocalSendMulticastGroup("8.8.8.8") === false;
+            const settingsOk = resolveLanDiscoverySettings({}).localSendMulticastGroup === LOCALSEND_MULTICAST_GROUP_DEFAULT
+                && resolveLanDiscoverySettings({lanTempLocalSendMulticastGroup: "239.1.2.3"}).localSendMulticastGroup === "239.1.2.3";
+            const delaysOk = JSON.stringify(LOCALSEND_ANNOUNCE_DELAYS_MS) === JSON.stringify([100, 500, 2000])
+                && LOCALSEND_MULTICAST_GROUP_V6_DEFAULT === "ff12::fd3a:e420";
+            if (this.config) {
+                this.config.lanTempLocalSendMulticastGroup = "239.10.20.30";
+                this.config.lanTempLocalSendHttps = false;
+                this.config.lanTempLocalSendHttpsPort = 53444;
+            }
+            const debug = getLanDiscoveryDebug();
+            const debugOk = debug.localSendMulticastGroup === "239.10.20.30"
+                && debug.localSendMulticastGroupV6 === "ff12::fd3a:e420"
+                && typeof debug.localSendV6Active === "boolean"
+                && typeof debug.localSendAnnounceBurstPending === "number";
+            const exported = serializeLanSyncConfigBackup(this as any);
+            const exportedCfg = JSON.parse(exported.json).config;
+            const dst: any = {config: {}};
+            await applyLanSyncConfigBackup(dst, exported.json);
+            const imported = dst.config || {};
+            const backupOk = exportedCfg.lanTempLocalSendMulticastGroup === "239.10.20.30"
+                && exportedCfg.lanTempLocalSendHttps === false
+                && exportedCfg.lanTempLocalSendHttpsPort === 53444
+                && imported.lanTempLocalSendMulticastGroup === "239.10.20.30"
+                && imported.lanTempLocalSendHttps === false
+                && imported.lanTempLocalSendHttpsPort === 53444;
+            let invalidGroupRejected = false;
+            try {
+                const bad = JSON.parse(exported.json);
+                bad.config.lanTempLocalSendMulticastGroup = "10.0.0.1";
+                await applyLanSyncConfigBackup({config: {}} as any, JSON.stringify(bad));
+            } catch {
+                invalidGroupRejected = true;
+            }
+            let invalidPortRejected = false;
+            try {
+                const bad = JSON.parse(exported.json);
+                bad.config.lanTempLocalSendHttpsPort = 70000;
+                await applyLanSyncConfigBackup({config: {}} as any, JSON.stringify(bad));
+            } catch {
+                invalidPortRejected = true;
+            }
+            return JSON.stringify({groupNormOk, settingsOk, delaysOk, debugOk, backupOk, invalidGroupRejected, invalidPortRejected});
+        } finally {
+            if (this.config) {
+                for (const key of keys) (this.config as any)[key] = orig[key];
+            }
+        }
+    }
+
     /** 调试/测试：0.6.511 失败项跟踪（Syncthing Failed Items / PullErrors / ScanErrors）与重试状态 */
     async lanSyncReferenceEnhancements0511ForTest(): Promise<string> {
         const taskId = "__test0511_failed_items__";
@@ -19747,6 +19814,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.lanTempLocalSendHttpsPortInput.placeholder = String(LS_HTTPS_DEFAULT_PORT);
             addRow("lanSync", "第三方局域网互传 HTTPS 端口", "默认 53317（与官方客户端组播发现端口一致）；修改后保存设置会自动重启局域网服务端与 HTTPS 旁路", this.lanTempLocalSendHttpsPortInput);
 
+            this.lanTempLocalSendMulticastGroupInput = document.createElement("input");
+            this.lanTempLocalSendMulticastGroupInput.id = "syfe-ls-settings-temp-localsend-multicast-group";
+            this.lanTempLocalSendMulticastGroupInput.className = "b3-text-field";
+            this.lanTempLocalSendMulticastGroupInput.type = "text";
+            this.lanTempLocalSendMulticastGroupInput.placeholder = LOCALSEND_MULTICAST_GROUP_DEFAULT;
+            addRow("lanSync", "第三方局域网互传组播地址", "默认 224.0.0.167（IPv6 发现同时使用 [ff12::fd3a:e420]:53317）；仅接受 224.0.0.0~239.255.255.255 的 IPv4 组播组，空或非法值回退默认。需与对方客户端使用同一组播组才能互相发现；第三方互传发现启动/刷新时按 100ms / 500ms / 2000ms 突发公告 3 次并按网卡逐地址发送，保存设置后自动重启发现监听", this.lanTempLocalSendMulticastGroupInput);
+
             this.lanTempWebShareEnabledInput = document.createElement("input");
             this.lanTempWebShareEnabledInput.id = "syfe-ls-settings-temp-webshare";
             this.lanTempWebShareEnabledInput.type = "checkbox";
@@ -20865,6 +20939,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanTempWebShareAutoAcceptInput) this.lanTempWebShareAutoAcceptInput.checked = this.config.lanTempWebShareAutoAccept === true;
         if (this.lanTempLocalSendHttpsInput) this.lanTempLocalSendHttpsInput.checked = this.config.lanTempLocalSendHttps !== false;
         if (this.lanTempLocalSendHttpsPortInput) this.lanTempLocalSendHttpsPortInput.value = String(this.config.lanTempLocalSendHttpsPort ?? LS_HTTPS_DEFAULT_PORT);
+        if (this.lanTempLocalSendMulticastGroupInput) this.lanTempLocalSendMulticastGroupInput.value = normalizeLocalSendMulticastGroup(this.config.lanTempLocalSendMulticastGroup);
         if (this.lanTempAutoFinishInput) this.lanTempAutoFinishInput.checked = this.config.lanTempAutoFinish === true;
         this.renderLanSyncInfo();
         if (this.lanSyncOnStartupInput) this.lanSyncOnStartupInput.checked = this.config.lanSyncOnStartup === true;
@@ -21741,6 +21816,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanTempDeviceModel: this.lanTempDeviceModelInput ? normalizeLanTempDeviceModel(this.lanTempDeviceModelInput.value) : normalizeLanTempDeviceModel(this.config.lanTempDeviceModel),
         lanTempLocalSendHttps: this.lanTempLocalSendHttpsInput ? this.lanTempLocalSendHttpsInput.checked : this.config.lanTempLocalSendHttps !== false,
         lanTempLocalSendHttpsPort: this.lanTempLocalSendHttpsPortInput ? normalizeLocalSendHttpsPort(this.lanTempLocalSendHttpsPortInput.value) : normalizeLocalSendHttpsPort(this.config.lanTempLocalSendHttpsPort),
+            lanTempLocalSendMulticastGroup: this.lanTempLocalSendMulticastGroupInput ? normalizeLocalSendMulticastGroup(this.lanTempLocalSendMulticastGroupInput.value) : normalizeLocalSendMulticastGroup(this.config.lanTempLocalSendMulticastGroup),
             lanTempAutoFinish: this.lanTempAutoFinishInput ? this.lanTempAutoFinishInput.checked : this.config.lanTempAutoFinish === true,
             lanTempToken: String(this.config.lanTempToken || ""),
             lanSyncOnStartup: this.lanSyncOnStartupInput?.checked ?? false,
