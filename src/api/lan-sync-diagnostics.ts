@@ -28,6 +28,7 @@ import {getLanFolderHealthStates, refreshLanFolderHealth} from "./lan-sync-healt
 import {formatLanTransferStatsDetail, getLanTransferStatsSnapshot, formatLanRuntimeStatusDetail, getLanRuntimeStatusSnapshot, getLanConnectionServiceStatus, formatLanServerStatusDetail, getLanDialStatuses, formatLanDialStatusDetail, getLanSystemErrors, formatLanSystemErrorLine} from "./lan-sync-stats";
 import {lanSyncAgentStatus, parseAgentConfig, normalizeLanSyncReconnectIntervalSec} from "./lan-sync-agent";
 import {getLanSyncAutoConnectDebug} from "./lan-sync-autoconnect";
+import {summarizeLanPendingAccess, formatLanPendingAccessDetail} from "./lan-sync-pending";
 import {getLanDiscoverySettings, lanLocalIPv4, listLanRecentPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr, getLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryErrors} from "./lan-sync-discovery";
 import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVerboseLogs, normalizeLanDebugFacilities, normalizeLanDebugFacilitiesText, resolveLanSyncAuditFilePath, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, LAN_SYSTEM_LOG_MAX} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
@@ -215,6 +216,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
     const systemErrors = getLanSystemErrors();
     const systemLogs = listLanSystemLogs({limit: LAN_SYSTEM_LOG_MAX});
     const systemLogCount = getLanSystemLogCount();
+    const pendingAccess = summarizeLanPendingAccess();
     const systemPaths = getLanSystemPathsSnapshot(plugin);
     const versionInfo = getLanSystemVersionSnapshot(plugin);
     const agent = lanSyncAgentStatus();
@@ -263,6 +265,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 全局运行条件:${formatLanGlobalRunConditions(config)}`,
         `- 设备级自定义同步条件:${conditionedLinkCount} 条 agent 连接方式启用（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE）`,
         `- 连接方式:${linkStore.links.length} 条 · 已暂停 ${pausedLinkCount} 条（参考 Syncthing DeviceConfiguration.Paused）· 已分组 ${groupedLinkCount} 条（DeviceConfiguration.Group）· 入站请求预算自定义 ${requestLimitLinkCount} 条（DeviceConfiguration.MaxRequestKiB）`,
+        `- 待确认访问:${formatLanPendingAccessDetail(pendingAccess)}（参考 Syncthing /rest/cluster/pending/devices、/rest/cluster/pending/folders）`,
         `- 任务本机文件监听:任务级 FSWatcherEnabled 可用（关闭后不再 fs.watch 本机目录，仍接收对端实时通知；本机改动靠自动同步或定时重扫发现）`,
         "",
         "",
@@ -275,6 +278,13 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 发现通道:${describeLanDiscoveryChannels(discoveryChannels)}（参考 Syncthing Android StatusFragment announce server 的 connected/total 语义；广播需本机同步服务正在运行）`,
         `- 发现错误:${formatLanDiscoveryErrors(discoveryChannels) || "无"}（参考 Syncthing /rest/system/status discoveryErrors）`,
         `- 最近在线设备缓存:${listLanRecentPeers().length} 台（参考 Syncthing Android PREF_CACHE_DEVICE_LASTSEEN_*；保留 30 天，不缓存令牌）`,
+        "",
+        `## 待确认访问(${pendingAccess.pendingDevices} 台设备 / ${pendingAccess.pendingFolders} 个共享目录)`,
+        "",
+        `- 机制:${formatLanPendingAccessDetail(pendingAccess)}；待确认记录保留 7 天、最多 50 条，已忽略列表持久保存；参考 Syncthing /rest/cluster/pending/devices、/rest/cluster/pending/folders`,
+        ...(pendingAccess.totalPending || pendingAccess.ignoredDevices || pendingAccess.ignoredFolders
+            ? formatLanPendingAccessDetail(pendingAccess, true).split("\n").slice(1).map(line => line.startsWith("  - ") ? line : `  - ${line}`)
+            : ["  - 暂无待确认访问。"]),
         "",
         "## 会话传输统计",
         "",
@@ -1024,6 +1034,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
     const bundleSystemPaths = getLanSystemPathsSnapshot(plugin);
     const bundleVersionInfo = getLanSystemVersionSnapshot(plugin);
     const bundleSystemLogCount = getLanSystemLogCount();
+    const bundlePendingAccess = summarizeLanPendingAccess();
     const runtime = {
         generatedAt: generatedAt.toISOString(),
         pluginVersion: bundleVersionInfo.pluginVersion || String((plugin as any)?.version || ""),
@@ -1035,6 +1046,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         versionPlatform: bundleVersionInfo,
         systemPaths: bundleSystemPaths,
         systemLogCount: bundleSystemLogCount,
+        pendingAccess: bundlePendingAccess,
         server: {
             running: isLanSyncServerRunning(),
             port: lanSyncServerPort() || Number(config.lanSyncPort) || 39099,
@@ -1127,11 +1139,12 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         "文件说明：",
         "- diagnostics.txt：可读诊断报告（配置摘要、运行态、任务、最近事件与同步记录），不含令牌明文",
         "- config.redacted.json：局域网同步配置脱敏副本（令牌/密码类字段替换为“(已脱敏)”）",
-        "- runtime.json：机器可读运行态（并发槽位、实时监听、待补同步、自动连接、失败项、任务参数、服务监听/最近连接/发现错误/系统错误、系统路径、版本平台、系统日志数与最近事件）",
+        "- runtime.json：机器可读运行态（并发槽位、实时监听、待补同步、自动连接、失败项、待确认访问、任务参数、服务监听/最近连接/发现错误/系统错误、系统路径、版本平台、系统日志数与最近事件）",
         "- errors.json：本次运行会话记录的系统错误（仅存在系统错误时附带；参考 Syncthing 支持包 errors.json；已脱敏令牌/密码参数）",
         "- log-inmemory.txt：本次运行会话的系统日志（内存环形缓冲最多 1000 条，按时间正序；参考 Syncthing 支持包 log-inmemory.txt / /rest/system/log）",
         "- paths.json：展开后的工作空间/插件数据/配置/外部目录/审计日志/备份目录路径（参考 Syncthing /rest/system/paths）",
         "- version-platform.json：插件版本、思源版本、平台、架构与运行时（参考 Syncthing /rest/system/version）",
+        "- pending-access.json：未配对设备访问申请、未知共享目录请求与已忽略列表（参考 Syncthing /rest/cluster/pending/devices、/rest/cluster/pending/folders）",
         "",
         "隐私说明：本支持包中的令牌/密码均已脱敏，不包含可用连接凭据；如需迁移完整配置请使用设置页的“导出配置”。",
         "",
@@ -1145,6 +1158,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         "log-inmemory.txt": formatLanSystemLogTxt(listLanSystemLogs({limit: LAN_SYSTEM_LOG_MAX})),
         "paths.json": JSON.stringify(bundleSystemPaths, null, 2),
         "version-platform.json": JSON.stringify(bundleVersionInfo, null, 2),
+        "pending-access.json": JSON.stringify(bundlePendingAccess, null, 2),
     };
     if (systemErrors.length) {
         files["errors.json"] = JSON.stringify(systemErrors.map(e => ({

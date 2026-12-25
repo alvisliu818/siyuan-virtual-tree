@@ -26,6 +26,8 @@ import {
 } from "../api/lan-sync-temp";
 import {openLanTempDialog} from "../components/lan-sync-temp-dialog";
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
+import {openLanSyncPendingDialog} from "../components/lan-sync-pending-dialog";
+import {LAN_PENDING_ACCESS_EVENT, summarizeLanPendingAccess} from "../api/lan-sync-pending";
 import {mountPanelToolbar, renderPanelToolbar, type PanelToolbarHandle} from "../components/panel-toolbar";
 
 // 侧栏「局域网设备」专属图标：中心节点连向四周设备节点，表示局域网设备发现。
@@ -51,6 +53,7 @@ export interface IPluginForLanDevices extends Plugin {
 interface LanDevicesDockInstance {
     element: HTMLElement;
     _clickHandler?: (e: MouseEvent) => void;
+    _pendingHandler?: () => void;
     _timer?: number;
     _scanTimers?: number[];
     _toolbar?: PanelToolbarHandle;
@@ -309,6 +312,10 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                     logo: {icon: LAN_DEVICES_ICON_ID, text: "局域网设备"},
                     className: "syfe-odsync__toolbar syfe-landevices__toolbar",
                     buttons: `
+                    <span class="block__icon ariaLabel syfe-landevices__pendingbtn" data-action="pending" aria-label="待确认访问（未配对设备与未知共享目录）" data-position="north">
+                        <svg><use xlink:href="#iconInbox"></use></svg>
+                        <span class="syfe-landevices__pendingbadge" id="syfe-landevices-pending-badge" style="display:none">0</span>
+                    </span>
                     <span class="block__icon ariaLabel" data-action="scan" aria-label="立即扫描局域网设备" data-position="north">
                         <svg><use xlink:href="#iconRefresh"></use></svg>
                     </span>`,
@@ -341,12 +348,15 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
             this._toolbar = mountPanelToolbar(toolbarEl);
             const localEl = this.element.querySelector("#syfe-landevices-local") as HTMLElement;
             const devicesEl = this.element.querySelector("#syfe-landevices-devices") as HTMLElement;
+            const pendingBadgeEl = this.element.querySelector("#syfe-landevices-pending-badge") as HTMLElement | null;
+            const pendingBtnEl = this.element.querySelector('[data-action="pending"]') as HTMLElement | null;
 
             let disposed = false;
             let scanningUntil = 0;
             let lastLocalHtml = "";
             let lastDevicesHtml = "";
             let lastSummaryHtml = "";
+            let lastPendingTotal = -1;
 
             const renderLocal = (snap: LanDevicesSnapshot): void => {
                 const local = snap.local;
@@ -521,6 +531,19 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                     lastSummaryHtml = summary;
                     summaryEl.textContent = summary;
                 }
+                const pendingTotal = summarizeLanPendingAccess().totalPending;
+                if (pendingTotal !== lastPendingTotal) {
+                    lastPendingTotal = pendingTotal;
+                    if (pendingBadgeEl) {
+                        pendingBadgeEl.textContent = pendingTotal > 99 ? "99+" : String(pendingTotal);
+                        pendingBadgeEl.style.display = pendingTotal > 0 ? "" : "none";
+                    }
+                    if (pendingBtnEl) {
+                        pendingBtnEl.setAttribute("aria-label", pendingTotal > 0
+                            ? `待确认访问（${pendingTotal} 项未处理）`
+                            : "待确认访问（未配对设备与未知共享目录）");
+                    }
+                }
                 renderLocal(snap);
                 renderDevices(snap);
             };
@@ -562,6 +585,11 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 const actionEl = target?.closest?.("[data-action]") as HTMLElement | null;
                 if (!actionEl || !this.element.contains(actionEl)) return;
                 const action = actionEl.dataset.action || "";
+                if (action === "pending") {
+                    e.preventDefault();
+                    openLanSyncPendingDialog(plugin as any);
+                    return;
+                }
                 if (action === "scan") {
                     e.preventDefault();
                     triggerScan();
@@ -706,6 +734,8 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
 
             this._clickHandler = clickHandler;
             this.element.addEventListener("click", clickHandler);
+            this._pendingHandler = () => render();
+            window.addEventListener(LAN_PENDING_ACCESS_EVENT, this._pendingHandler);
 
             render();
             // 打开面板时主动重播一次广播，尽快刷新在线设备
@@ -731,9 +761,11 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 this._toolbar = undefined;
             }
             if (this._clickHandler) this.element.removeEventListener("click", this._clickHandler);
+            if (this._pendingHandler) window.removeEventListener(LAN_PENDING_ACCESS_EVENT, this._pendingHandler);
             if (this._timer) clearInterval(this._timer);
             if (this._scanTimers) for (const timer of this._scanTimers) clearTimeout(timer);
             this._clickHandler = undefined;
+            this._pendingHandler = undefined;
             this._timer = undefined;
             this._scanTimers = undefined;
         },

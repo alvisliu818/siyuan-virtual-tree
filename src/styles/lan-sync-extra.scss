@@ -856,3 +856,52 @@
 }
 
 .syfe-lv__status--err { color: var(--b3-theme-error, #e5534b); }
+
+/* 0.6.519 待确认访问（参考 Syncthing /rest/cluster/pending/devices 与 pending/folders） */
+.syfe-landevices__pendingbtn { position: relative; }
+.syfe-landevices__pendingbadge {
+    position: absolute;
+    top: -3px;
+    right: -3px;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    border-radius: 7px;
+    background: var(--b3-theme-error, #e5534b);
+    color: #fff;
+    font-size: 9px;
+    line-height: 14px;
+    text-align: center;
+    pointer-events: none;
+}
+.syfe-lanpending__sec { margin-bottom: 14px; }
+.syfe-lanpending__head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 2px;
+    font-size: 13px;
+}
+.syfe-lanpending__sub {
+    opacity: .65;
+    font-size: 11px;
+}
+.syfe-lanpending__empty {
+    text-align: center;
+    color: var(--b3-theme-on-surface-light);
+    padding: 14px 8px;
+    font-size: 12px;
+}
+.syfe-lanpending__ops { white-space: nowrap; }
+.syfe-lanpending__ignoredbox {
+    margin: 4px 0 12px;
+    border-top: 1px solid var(--b3-border-color);
+    padding-top: 8px;
+}
+.syfe-lanpending__ignoredbox > summary {
+    cursor: pointer;
+    padding: 4px 2px 8px;
+    font-size: 13px;
+    color: var(--b3-theme-on-surface);
+}
+.syfe-lanpending__ignored { opacity: .78; }

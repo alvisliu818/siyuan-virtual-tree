@@ -48,7 +48,8 @@ import {lanSkipCategoryLabel, lanSkipCategorySummary, lanSkipCategory} from "../
 import {deviceLocalRoot, type PlatformScopedRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, saveLocalStateJson, saveLocalStateText} from "../utils/local-state";
 import {deleteToTrash} from "../utils/trash";
-import {setLanDiscoveryAdvertise, isLanOrLocalHost, normalizeLanAllowedRemoteNets, isLanIpInNets} from "./lan-sync-discovery";
+import {setLanDiscoveryAdvertise, isLanOrLocalHost, normalizeLanAllowedRemoteNets, isLanIpInNets, lanDeviceDisplayName, lanLocalDeviceId} from "./lan-sync-discovery";
+import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest} from "./lan-sync-pending";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile} from "./file";
 import {localHttp} from "./search-service";
@@ -1767,6 +1768,9 @@ export const LAN_SYNC_CLIENT_HEADER = "x-lansync-client-id";
 // 配对链路标识：客户端请求带 x-lansync-link-pair（连接方式的 pairId），
 // 服务端据此把请求归到对应设备链路，应用连接方式级 MaxRequestKiB 入站请求预算。
 export const LAN_SYNC_LINK_PAIR_HEADER = "x-lansync-link-pair";
+// 设备身份头：未配对设备访问本机服务时用于生成「待确认设备」记录（参考 Syncthing /rest/cluster/pending/devices）。
+export const LAN_SYNC_DEVICE_ID_HEADER = "x-lansync-device-id";
+export const LAN_SYNC_DEVICE_NAME_HEADER = "x-lansync-device-name";
 const localClientInstanceId = "cli" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 export function lanSyncLocalClientId(): string {
     return localClientInstanceId;
@@ -3321,6 +3325,13 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     const url = String(req.url || "");
     const pathname = url.split("?")[0];
     const remoteAddrForStats = String(req?.socket?.remoteAddress || "").replace(/^::ffff:/, "");
+    const rawClientDeviceName = String(req.headers[LAN_SYNC_DEVICE_NAME_HEADER] || "").trim();
+    let clientDeviceName = rawClientDeviceName;
+    try {
+        clientDeviceName = decodeURIComponent(rawClientDeviceName).trim();
+    } catch { /* 不是合法 percent-encoding 时按原文使用 */ }
+    clientDeviceName = clientDeviceName.slice(0, 120);
+    const clientDeviceId = String(req.headers[LAN_SYNC_DEVICE_ID_HEADER] || "").trim().slice(0, 100);
     // 只有真正的远端入站请求才计入服务端传输统计：桌面端自己的同步任务会通过
     // 127.0.0.1 访问本机服务，若连回环请求也统计会和客户端侧重复计数。
     const countServerTransfer = !!remoteAddrForStats && remoteAddrForStats !== "127.0.0.1" && remoteAddrForStats !== "::1" && remoteAddrForStats !== "localhost";
@@ -3354,6 +3365,16 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     }
     const token = String(req.headers["x-lansync-token"] || "");
     if (!serverToken || token !== serverToken) {
+        // 参考 Syncthing /rest/cluster/pending/devices：记录带设备身份的未配对访问申请，
+        // 便于在「局域网设备」待确认窗口忽略或排查令牌不一致；普通端口扫描不带身份头不记录。
+        try {
+            recordLanPendingDeviceRequest({
+                deviceId: clientDeviceId,
+                deviceName: clientDeviceName,
+                address: remoteAddrForStats,
+                path: pathname,
+            });
+        } catch { /* 记录失败不影响鉴权响应 */ }
         json(res, 401, {error: "令牌不匹配"});
         return;
     }
@@ -3386,6 +3407,18 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     const roots = serverRoots();
     const findRoot = (id: string) => {
         const t = roots.find(r => r.id === id);
+        if (!t && id) {
+            // 参考 Syncthing /rest/cluster/pending/folders：已认证对端请求未知共享目录时记录待确认项。
+            try {
+                recordLanPendingFolderRequest({
+                    rootId: id,
+                    deviceId: clientDeviceId,
+                    deviceName: clientDeviceName,
+                    address: remoteAddrForStats,
+                    path: pathname,
+                });
+            } catch { /* 记录失败不影响 404 响应 */ }
+        }
         return t ? t.abs : null;
     };
 
@@ -3424,6 +3457,15 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         // 这里按前缀认作已知根,避免把「暂时离线」误判成旧版对端而停掉实时轮询。
         const known = roots.some(r => r.id === rootId) || rootId.startsWith("agent:") || rootRevisions.has(rootId);
         if (!known) {
+            try {
+                recordLanPendingFolderRequest({
+                    rootId,
+                    deviceId: clientDeviceId,
+                    deviceName: clientDeviceName,
+                    address: remoteAddrForStats,
+                    path: pathname,
+                });
+            } catch { /* 记录失败不影响 404 响应 */ }
             json(res, 404, {error: "共享根不存在(对端可能没有同名任务)"});
             return;
         }
@@ -3448,6 +3490,17 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         const rootId = String(body?.rootId || "");
         const hintDirs = body?.hintDirs && typeof body.hintDirs === "object" ? body.hintDirs : undefined;
         if (await tryAgentRoute("list", rootId, hintDirs ? {hintDirs} : {})) return;
+        if (rootId && !roots.some(r => r.id === rootId)) {
+            try {
+                recordLanPendingFolderRequest({
+                    rootId,
+                    deviceId: clientDeviceId,
+                    deviceName: clientDeviceName,
+                    address: remoteAddrForStats,
+                    path: pathname,
+                });
+            } catch { /* 记录失败不影响响应 */ }
+        }
         // 本地根不需要截断补齐,让客户端退回 GET(保持旧对端/本地根兼容)
         json(res, 405, {error: "POST list 仅用于 agent 隧道根"});
         return;
@@ -4598,10 +4651,18 @@ function remoteHeaders(task: LanSyncTask): Record<string, string> {
             pairId = links.find(l => l.pairId)?.pairId || "";
         }
     } catch { /* 取不到配置时按未配对请求，服务端只走全局请求预算 */ }
+    let deviceId = "";
+    let deviceName = "";
+    try {
+        deviceId = lanLocalDeviceId();
+        deviceName = lanDeviceDisplayName((window as any)?.syfePlugin);
+    } catch { /* 设备身份头失败不影响普通请求 */ }
     return {
         "x-lansync-token": task.remoteToken || (window as any).syfePlugin?.config?.lanSyncToken || "",
         [LAN_SYNC_CLIENT_HEADER]: localClientInstanceId,
         [LAN_SYNC_LINK_PAIR_HEADER]: pairId,
+        ...(deviceId ? {[LAN_SYNC_DEVICE_ID_HEADER]: deviceId} : {}),
+        ...(deviceName ? {[LAN_SYNC_DEVICE_NAME_HEADER]: encodeURIComponent(deviceName)} : {}),
     };
 }
 
