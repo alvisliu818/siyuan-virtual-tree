@@ -147,6 +147,13 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 </label>
                             </div>
                             <div class="syfe-gitrepo__field">
+                                <span>未下载文件</span>
+                                <label class="syfe-lansync__check" title="开启后，扫描本端目录与共享根清单时跳过 Windows 云盘未下载的占位文件（FILE_ATTRIBUTE_OFFLINE / RECALL_ON_OPEN / RECALL_ON_DATA_ACCESS，如百度同步盘中尚未下载的文件、OneDrive 仅在线文件）：不读取也不上传、不因对端有同名文件而拉取覆盖，保留原基线；在本机下载完成后自动恢复参与同步。仅 Windows 桌面端本机目录生效">
+                                    <input id="syfe-ls-skip-cloud-placeholders" type="checkbox" />
+                                    跳过云盘未下载的占位文件（如百度同步盘，不读取、不上传、不拉取）
+                                </label>
+                            </div>
+                            <div class="syfe-gitrepo__field">
                                 <span>忽略路径</span>
                                 <label class="syfe-lansync__check" title="只对本任务放行；不修改设置里的全局忽略路径">
                                     <input id="syfe-ls-allow-ignored" type="checkbox" />
@@ -192,6 +199,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 白/黑名单支持路径前缀(如 Notes/子目录,大小写不敏感)或正则(/主体/标志,如 /\.tmp$/i,每行一条),匹配任务范围内的相对路径(目录分隔符用 /)。
                                 白名单空 = 全部包含;黑名单命中即排除。示例:<code>\\.md$</code>、<code>assets/</code>、<code>temp/.*\\.log</code><br />
                                 <b>默认忽略</b>:桌面端任务会跳过设置里的「桌面端同步忽略路径」(默认 <code>data/external</code>,可修改或留空关闭);移动端以它为根的任务不受影响。确实要同步该目录时,勾选上方「允许同步默认忽略路径」,只对本任务放行。<br />
+                                <b>未下载文件</b>:勾选上方「跳过云盘未下载的占位文件」后,百度同步盘、OneDrive 等云盘中尚未下载到本机的占位文件不会读取、上传或拉取覆盖,原同步基线保留;在本机下载完成后下一轮自动恢复参与同步(仅 Windows 桌面端本机目录生效)。<br />
                                 <b>同步内容</b>:任务上方可选择一份已有配置，或点「新建…」现场创建；
                                 配置库与 OneDrive 共用（设置 → OneDrive → 同步内容）。仅当本端根覆盖整个工作空间或 data 根时生效,
                                 笔记与附件始终同步,配置/外观/书签/插件文件/插件数据需在该配置里勾选后才同步。<br />
@@ -495,7 +503,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         tasksEl.innerHTML = tasks.map(t => `
             <div class="syfe-lansync__task${t.id === currentId ? " syfe-lansync__task--on" : ""}" data-id="${esc(t.id)}">
                 <span class="syfe-lansync__task-name">${esc(t.name || t.id)}</span>
-                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
+                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
             </div>`).join("");
     };
 
@@ -524,6 +532,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-fswatch").checked = t ? t.fsWatcherEnabled !== false : true;
         syncAutoFieldState();
         inputOf("#syfe-ls-collab").checked = t?.collab === true;
+        inputOf("#syfe-ls-skip-cloud-placeholders").checked = t?.skipCloudPlaceholders === true;
         inputOf("#syfe-ls-encrypt").checked = t?.encrypt === true;
         inputOf("#syfe-ls-mirror-deletes").checked = t?.mirrorDeletes === true;
         inputOf("#syfe-ls-ignore-remote-deletes").checked = t?.ignoreRemoteDeletes === true;
@@ -674,6 +683,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             liveSync: inputOf("#syfe-ls-live").checked,
             fsWatcherEnabled: inputOf("#syfe-ls-fswatch").checked,
             collab: inputOf("#syfe-ls-collab").checked || undefined,
+            skipCloudPlaceholders: inputOf("#syfe-ls-skip-cloud-placeholders").checked || undefined,
             encrypt: inputOf("#syfe-ls-encrypt").checked || undefined,
             mirrorDeletes: inputOf("#syfe-ls-mirror-deletes").checked || undefined,
             ignoreRemoteDeletes: inputOf("#syfe-ls-ignore-remote-deletes").checked || undefined,

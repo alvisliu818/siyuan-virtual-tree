@@ -956,6 +956,12 @@ export interface LanSyncTask {
     scopeId?: string;
     /** 显式允许本任务同步桌面端默认忽略路径(如 data/external);仅本任务生效 */
     allowIgnoredPath?: boolean;
+    /**
+     * 跳过云盘未下载的占位文件（如百度同步盘未下载文件、OneDrive 仅在线文件）：
+     * 本端扫描与共享根清单不读取/不上传，也不因对端存在而拉取覆盖；保留基线，待本机下载后再正常同步。
+     * 仅 Windows 桌面端本机目录生效（按 FILE_ATTRIBUTE_OFFLINE / RECALL_ON_OPEN / RECALL_ON_DATA_ACCESS 识别）。
+     */
+    skipCloudPlaceholders?: boolean;
     /** 链路加密(AES-256-GCM,密钥由对端令牌派生);两端都需为 0.6.20+ */
     encrypt?: boolean;
     /**
@@ -2532,6 +2538,118 @@ function isWindowsJunction(abs: string): Promise<boolean> {
     });
 }
 
+// Windows 云盘按需占位文件属性位（FILE_ATTRIBUTE_OFFLINE 0x1000 / RECALL_ON_OPEN 0x40000 / RECALL_ON_DATA_ACCESS 0x400000）。
+// 百度同步盘未下载文件实测为 0x501620（OFFLINE + RECALL_ON_DATA_ACCESS + SPARSE/REPARSE + UNPINNED），
+// OneDrive 仅在线文件也带 RECALL_ON_DATA_ACCESS；仅查询属性不会触发下载。
+const WINDOWS_CLOUD_PLACEHOLDER_PS = [
+    "$ErrorActionPreference='SilentlyContinue';",
+    "$root=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:SYFE_CLOUD_ROOT_B64));",
+    "$i=0;",
+    "foreach($line in $input){",
+    "$b=$line.Trim();",
+    "if($b){",
+    "try{",
+    "$rel=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b));",
+    "$p=[IO.Path]::Combine($root,$rel.Replace('/','\\'));",
+    "$a=[int][IO.File]::GetAttributes($p);",
+    "if((($a -band 0x1000) -ne 0) -or (($a -band 0x40000) -ne 0) -or (($a -band 0x400000) -ne 0)){[Console]::Out.WriteLine($i)}",
+    "}catch{}",
+    "};",
+    "$i++",
+    "}",
+].join(" ");
+
+/**
+ * 批量检测 Windows 云盘占位文件的相对路径（不读取文件内容、不触发下载）。
+ * 输入/输出路径均用 base64 经过 stdin/stdout，避开控制台编码与中文/空格路径问题。
+ * 失败时抛错（fail-closed）：开启开关后绝不静默放行占位文件去读盘/上传。
+ */
+function detectWindowsCloudPlaceholderRels(root: string, rels: string[]): Promise<Set<string>> {
+    const out = new Set<string>();
+    if (!syncHostIsWindows() || !rels.length) return Promise.resolve(out);
+    return new Promise((resolve, reject) => {
+        let cp: any;
+        let NodeBuffer: any;
+        try {
+            const nreq = reqNode();
+            cp = nreq("child_process");
+            NodeBuffer = nreq("buffer").Buffer;
+        } catch (e) {
+            reject(e instanceof Error ? e : new Error(String(e)));
+            return;
+        }
+        const env: Record<string, string | undefined> = {...((globalThis as any).process?.env || {})};
+        env.SYFE_CLOUD_ROOT_B64 = NodeBuffer.from(String(root || ""), "utf8").toString("base64");
+        let child: any;
+        try {
+            child = cp.spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_CLOUD_PLACEHOLDER_PS], {
+                windowsHide: true,
+                stdio: ["pipe", "pipe", "pipe"],
+                env,
+            });
+        } catch (e) {
+            reject(new Error(`无法启动 PowerShell 检测云盘占位文件: ${(e as Error)?.message || e}`));
+            return;
+        }
+        let stdout = "";
+        let stderr = "";
+        let settled = false;
+        const finishErr = (err: Error): void => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            reject(err);
+        };
+        const timer = setTimeout(() => {
+            try { child.kill(); } catch { /* 忽略 */ }
+            finishErr(new Error("检测云盘占位文件超时（PowerShell 未在限定时间内完成）"));
+        }, Math.min(120000, 20000 + rels.length * 0.05));
+        child.on("error", (e: any) => finishErr(new Error(`无法启动 PowerShell 检测云盘占位文件: ${e?.message || e}`)));
+        child.stdout.on("data", (d: any) => { stdout += d.toString(); });
+        child.stderr.on("data", (d: any) => { if (stderr.length < 2000) stderr += d.toString(); });
+        child.on("close", (code: number) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (code !== 0) {
+                reject(new Error(`检测云盘占位文件失败（PowerShell 退出码 ${code}）: ${stderr.trim().slice(0, 300)}`));
+                return;
+            }
+            for (const line of stdout.split(/\r?\n/)) {
+                const text = line.trim();
+                if (!/^\d+$/.test(text)) continue;
+                const idx = Number(text);
+                if (idx >= 0 && idx < rels.length) out.add(rels[idx]);
+            }
+            resolve(out);
+        });
+        try {
+            for (const rel of rels) {
+                child.stdin.write(NodeBuffer.from(String(rel), "utf8").toString("base64") + "\n");
+            }
+            child.stdin.end();
+        } catch (e) {
+            finishErr(new Error(`向 PowerShell 传递文件列表失败: ${(e as Error)?.message || e}`));
+        }
+    });
+}
+
+/** 单个相对路径是否命中「未下载云盘占位文件」且当前任务开启了跳过开关（读取/隧道端点的兜底防护）。 */
+async function isLanCloudPlaceholderSkipped(task: {skipCloudPlaceholders?: boolean} | null | undefined, root: string, rel: string): Promise<boolean> {
+    if (task?.skipCloudPlaceholders !== true || !syncHostIsWindows() || !rel) return false;
+    try {
+        return (await detectWindowsCloudPlaceholderRels(root, [rel])).has(rel);
+    } catch {
+        // 读取前检测失败时按占位处理，避免误读触发云盘下载；扫描阶段本身是 fail-closed 直接报错。
+        return true;
+    }
+}
+
+/** 调试/测试：返回 root 下 rels 命中 Windows 云盘占位属性的相对路径（不读文件内容）。 */
+export async function detectLanCloudPlaceholderRelsForTest(root: string, rels: string[]): Promise<string[]> {
+    return Array.from(await detectWindowsCloudPlaceholderRels(root, rels));
+}
+
 // 参考 Syncthing scanner/walk.go + scanner/walk.go:applyNormalization：
 // 遇到非规范 Unicode 文件名（Linux/Windows 非 NFC、macOS 非 NFD）时改本机磁盘名；
 // 规范化后同名已存在则跳过该非规范条目（避免把同一路径当两份文件互相覆盖）。
@@ -3842,7 +3960,8 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             return baseAllow ? baseAllow(rel) : true;
         };
         const ownRulesKey = JSON.stringify([rootTask?.ignoreSyntax || "regex", String(rootTask?.includeRules || ""), ownExclude]);
-        const cacheKey = `${rootId}|${rootMarker}|${rootVersionDir}|${rootTask?.junctionsAsDirs === true ? "j" : "n"}|${rootTask?.autoNormalize === false ? "A" : "a"}|${resolveLanKeepTemporariesMs(rootTask)}|${ownRulesKey}|${rawRules}`;
+        const rootSkipCloud = rootTask?.skipCloudPlaceholders === true;
+        const cacheKey = `${rootId}|${rootMarker}|${rootVersionDir}|${rootTask?.junctionsAsDirs === true ? "j" : "n"}|${rootTask?.autoNormalize === false ? "A" : "a"}|${resolveLanKeepTemporariesMs(rootTask)}|${ownRulesKey}|${rawRules}|${rootSkipCloud ? "c" : "n"}`;
         const rev = rootRevisions.get(rootId);
         const currentRevision = rev?.revision || 0;
         const cached = rootListCache.get(cacheKey);
@@ -3867,6 +3986,10 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                     await walkFilesAsync(f.promises, pathMod, abs, "", files as any, allow, undefined, (dir, count) => {
                         markAgentScan({running: true, dir, files: count});
                     }, undefined, rootTask?.junctionsAsDirs === true, rootTask?.autoNormalize !== false, resolveLanKeepTemporariesMs(rootTask));
+                    if (rootSkipCloud) {
+                        const skippedCloud = await detectWindowsCloudPlaceholderRels(abs, Object.keys(files));
+                        for (const rel of skippedCloud) delete files[rel];
+                    }
                 } finally {
                     markAgentScan({running: false, dir: "", files: Object.keys(files).length});
                 }
@@ -3933,6 +4056,11 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         const rel = query.get("path") || "";
         if (!abs || !rel || rel.includes("..")) {
             json(res, 400, {error: "参数无效"});
+            return;
+        }
+        const readBinRootTask = parseLanSyncTasks((window as any)?.syfePlugin?.config?.lanSyncTasks).find(t => t.id === query.get("rootId"));
+        if (await isLanCloudPlaceholderSkipped(readBinRootTask, abs, rel)) {
+            json(res, 409, {error: "文件尚未从云盘下载到本地（占位文件），已按任务开关跳过读取", code: "LAN_CLOUD_PLACEHOLDER"});
             return;
         }
         if (!(await acquireLanIncomingRequestBudget(plugin, res, Number(query.get("length")) || CHUNK_BYTES, incomingLinkPair))) return;
@@ -4031,6 +4159,11 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         const abs = findRoot(rootId);
         if (!abs || !rel || rel.includes("..")) {
             json(res, 400, {error: "参数无效"});
+            return;
+        }
+        const readRootTask = parseLanSyncTasks((window as any)?.syfePlugin?.config?.lanSyncTasks).find(t => t.id === rootId);
+        if (await isLanCloudPlaceholderSkipped(readRootTask, abs, rel)) {
+            json(res, 409, {error: "文件尚未从云盘下载到本地（占位文件），已按任务开关跳过读取", code: "LAN_CLOUD_PLACEHOLDER"});
             return;
         }
         if (!(await acquireLanIncomingRequestBudget(plugin, res, query.has("offset") ? (Number(query.get("length")) || CHUNK_BYTES) : CHUNK_BYTES, incomingLinkPair))) return;
@@ -6279,6 +6412,10 @@ export interface SyncScanOptions {
     keepTemporariesMs?: number;
     /** 扫描阶段目录/文件读取失败时上报（参考 Syncthing scanner scanErrors；不传则保持原有静默忽略） */
     onScanError?: (rel: string, reason: string) => void;
+    /** 跳过 Windows 云盘未下载的占位文件（百度同步盘、OneDrive 等按需文件：OFFLINE/RECALL_ON_OPEN/RECALL_ON_DATA_ACCESS） */
+    skipCloudPlaceholders?: boolean;
+    /** 扫描时因未下载而跳过的相对路径回报（用于保留基线并避免误判为本地删除/拉取覆盖） */
+    onCloudPlaceholderSkip?: (rel: string) => void;
 }
 
 /** 解析任务保留临时文件的小时数：默认 24 小时（Syncthing KeepTemporariesH）；0 = 扫描时立即清理。 */
@@ -6710,6 +6847,13 @@ const nativeSyncFs: SyncFs = {
         if (!rootStat.isDirectory()) throw new Error(`本地同步目录不是文件夹：「${root}」`);
         const files: Record<string, {size: number; mtimeMs: number; ctimeMs?: number}> = {};
         await walkFilesAsync(f.promises, pathMod, root, "", files, allow, undefined, onScan, undefined, opts?.junctionsAsDirs === true, opts?.autoNormalize === true, opts?.keepTemporariesMs, opts?.onScanError);
+        if (opts?.skipCloudPlaceholders === true) {
+            const skippedCloud = await detectWindowsCloudPlaceholderRels(root, Object.keys(files));
+            for (const rel of skippedCloud) {
+                delete files[rel];
+                opts.onCloudPlaceholderSkip?.(rel);
+            }
+        }
         const out: Record<string, FileMeta> = {};
         for (const [rel, meta] of Object.entries(files)) {
             const m = metaOf(rel, meta);
@@ -7356,6 +7500,7 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
                 junctionsAsDirs: task.junctionsAsDirs === true,
                 autoNormalize: task.autoNormalize !== false,
                 keepTemporariesMs: resolveLanKeepTemporariesMs(task),
+                skipCloudPlaceholders: task.skipCloudPlaceholders === true,
             })};
         } catch (e) {
             throw new Error(`list ${root}: ${(e as Error)?.message || e}`);
@@ -7383,12 +7528,18 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
     // 时无法定位是哪个文件,排障成本极高。
     try {
         if (op === "read") {
+            if (await isLanCloudPlaceholderSkipped(task, root, rel)) {
+                throw new Error(`文件尚未从云盘下载到本地（占位文件），已按任务开关跳过读取: ${rel}`);
+            }
             const buf = await localFs.read(root, rel);
             const st = await localFs.stat(root, rel);
             return {data: buf.dataBase64, size: buf.size, mtimeMs: st?.mtimeMs || 0};
         }
         // 隧道分片读取:让桌面端能把手机上的大文件按 4MB 分片拉走,不再受整文件读取/内存限制。
         if (op === "readRange") {
+            if (await isLanCloudPlaceholderSkipped(task, root, rel)) {
+                throw new Error(`文件尚未从云盘下载到本地（占位文件），已按任务开关跳过读取: ${rel}`);
+            }
             if (!localFs.readRange) throw new Error("当前设备不支持分片读取");
             const offset = Math.max(0, Math.floor(Number(args?.offset) || 0));
             const length = Math.max(1, Math.min(CHUNK_BYTES, Math.floor(Number(args?.length) || CHUNK_BYTES)));
@@ -8881,6 +9032,8 @@ export interface ThreeWaySyncOptions {
      * 挂起全部删除并写入 report.heldDeletions；用户确认后传 true 再同步。
      */
     allowBulkDeletes?: boolean;
+    /** 跳过本端云盘未下载的占位文件（保持原状与基线，不上传也不拉取覆盖） */
+    skipCloudPlaceholders?: boolean;
     /**
      * 本轮时间上限(ms)。到点后不再开始新文件,提前返回 partial=true。
      * 设备隧道批量首同步靠它切成时间片,避免单轮跑太久把渲染进程拖死。
@@ -9755,7 +9908,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, maxPendingKiB = 0, disableFsync = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, maxPendingKiB = 0, disableFsync = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
     const localIsWindows = opts.localIsWindows === true || (opts.localIsWindows === undefined && syncHostIsWindows());
     const remoteIsWindows = opts.remoteIsWindows === true;
     const remoteRenameAvailable = opts.remoteSupportsRename === true && typeof remote.rename === "function";
@@ -9887,6 +10040,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     };
     const scanLocal = scanReporter("本端");
     const scanRemote = scanReporter("对端");
+    // 本端因云盘未下载而跳过的路径（不参与本端扫描/远端比对，保留原基线，避免误判删除或拉取覆盖）
+    const cloudSkipped = new Set<string>();
     onProgress?.(`扫描本端 ${localRoot} …`);
     //
     // 设备隧道对端(手机)的扫描发生在手机侧,这里只能在拿到清单后报总数;
@@ -9895,6 +10050,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         junctionsAsDirs,
         autoNormalize,
         keepTemporariesMs,
+        skipCloudPlaceholders,
+        onCloudPlaceholderSkip: (rel: string) => cloudSkipped.add(rel),
         onScanError: (rel, reason) => {
             const norm = normalizeLanFailedItemPath(rel);
             if (!norm || scanErrors.length >= MAX_FAILED_ITEMS_PER_TASK) return;
@@ -9939,11 +10096,18 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 任务规则只作用于**同步范围**(双方都按同一套规则过滤,范围不一致的一侧条目按"另一侧不存在"处理)
     const local: Record<string, FileMeta> = {};
     for (const [rel, st] of Object.entries(allLocal)) {
-        if (allowPath(rel)) local[rel] = st;
+        if (allowPath(rel) && !cloudSkipped.has(rel)) local[rel] = st;
     }
     const remoteMap: Record<string, FileMeta> = {};
     for (const [rel, st] of Object.entries(allRemote)) {
-        if (allowPath(rel)) remoteMap[rel] = st;
+        // 本端是未下载的云盘占位文件时，即使对端有同名文件也先跳过：不拉取覆盖、不触发下载
+        if (allowPath(rel) && !cloudSkipped.has(rel)) remoteMap[rel] = st;
+    }
+    if (cloudSkipped.size) {
+        onProgress?.(`已跳过 ${cloudSkipped.size} 个未下载的云盘占位文件`);
+        detailLog(taskId, "info", "cloud-placeholder-skip",
+            `已跳过 ${cloudSkipped.size} 个未下载的云盘占位文件（不上传、不拉取、保留基线）`,
+            {data: {数量: cloudSkipped.size, 示例: Array.from(cloudSkipped).slice(0, 10)}});
     }
     // 文件夹摘要统计（参考 Syncthing FolderSummary）：按扫描范围内的两侧文件与最终计划区分
     // 「需处理」（有 plan 条目：推送/拉取/删除/冲突/跳过）与「已同步」（无动作）。
@@ -10097,7 +10261,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 移动端路径错、目录未就绪，或任务换过本端根。若继续按三方比对，会把
     // 每一个远端文件判成「本机已删除」并清空云端。
     const localCount = Object.keys(local).length;
-    const scopedBaselineCount = Object.keys(baseline).filter(allowPath).length;
+    const scopedBaselineCount = Object.keys(baseline).filter(rel => allowPath(rel) && !cloudSkipped.has(rel)).length;
     const remoteMissingLocal = Object.keys(baseline)
         .filter(rel => allowPath(rel) && !local[rel] && remoteMap[rel]).length;
     const massRemoteDeletion = remoteMissingLocal >= 20
@@ -10227,7 +10391,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     };
     if (!preserveFilteredBaseline) {
         const canRenamePair = (rel: string): boolean =>
-            !!rel && allowPath(rel) && !forcedPath(rel) && !choices?.[rel] && !ignoredTaskMap[rel];
+            !!rel && allowPath(rel) && !cloudSkipped.has(rel) && !forcedPath(rel) && !choices?.[rel] && !ignoredTaskMap[rel];
         const claimed = new Set<string>();
         const addKey = (map: Map<string, string[]>, key: string, rel: string): void => {
             const list = map.get(key);
@@ -11283,6 +11447,12 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         const l = local[rel];
         const r = remoteMap[rel];
         const b = baseline[rel];
+        // 云盘未下载的占位文件：跳过且保留原基线（不删远端、不覆盖本地、不更新基线；下载后再参与同步）
+        if (cloudSkipped.has(rel)) {
+            plan(rel, "skip", l, r, "本地文件尚未从云盘下载，已按任务开关跳过同步");
+            skipRel(rel, "云盘文件尚未下载，已跳过");
+            continue;
+        }
         // Windows 非法文件名 / 重命名目标不兼容:明确跳过，保留两侧原状与基线
         const winSkip = windowsBlocked.get(rel);
         if (winSkip) {
@@ -12941,6 +13111,7 @@ async function runLanSyncTaskCore(
             contentHooks: options?.contentHooks,
             mirrorDeletes: task.mirrorDeletes === true,
             ignoreRemoteDeletes: task.ignoreRemoteDeletes === true,
+            skipCloudPlaceholders: task.skipCloudPlaceholders === true,
             ignoredDeletePeer: task.remoteUrl || task.remoteRootId,
             // 仅拉取还原本地更改 / 仅推送覆盖对端更改（参考 Syncthing Receive Only / Send Only）
             receiveOnlyRevert: options?.receiveOnlyRevert === true && task.direction === "pull",
