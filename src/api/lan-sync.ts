@@ -1996,6 +1996,246 @@ async function ensureParentDirsAsync(f: any, pathMod: any, absFile: string): Pro
     try { await f.promises.mkdir(dir, {recursive: true}); } catch { await f.mkdirSync(dir, {recursive: true}); }
 }
 
+/** 冲突副本时间戳（本机文件/目录类型冲突另存名字，与同步引擎冲突副本模板一致） */
+function nativeConflictStamp(now = Date.now()): string {
+    const d = new Date(now);
+    const p2 = (n: number): string => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}${p2(d.getMinutes())}`;
+}
+
+/** 为原生文件系统里的本地原条目生成不重名的「冲突副本」绝对路径 */
+function nextNativeConflictCopyPath(f: any, pathMod: any, absPath: string, now = Date.now()): string {
+    const dir = pathMod.dirname(absPath);
+    const base = pathMod.basename(absPath);
+    const dot = base.lastIndexOf(".");
+    const stem = dot > 0 ? base.slice(0, dot) : base;
+    const ext = dot > 0 ? base.slice(dot) : "";
+    const stamp = nativeConflictStamp(now);
+    let candidate = "";
+    for (let i = 0; i < 100; i++) {
+        const suffix = i === 0 ? "" : ` ${i + 1}`;
+        candidate = pathMod.join(dir, `${stem}（冲突副本 ${stamp}${suffix}）${ext}`);
+        try {
+            f.lstatSync(candidate);
+        } catch (e: any) {
+            if (e?.code === "ENOENT") return candidate;
+            throw e;
+        }
+    }
+    return pathMod.join(dir, `${stem}（冲突副本 ${stamp} ${Date.now().toString(36)}）${ext}`);
+}
+
+function nativeFsPair(f?: any, pathMod?: any): {f: any; pathMod: any} {
+    const nreq = reqNode();
+    return {f: f || nreq("fs"), pathMod: pathMod || nreq("path")};
+}
+
+function syncRelSegments(rel: string): string[] {
+    return String(rel || "").replace(/\\/g, "/").split("/").filter(Boolean);
+}
+
+/**
+ * 检查同步相对路径的所有父级目录是否经过符号链接/junction（参考 Syncthing
+ * osutil.TraversesSymlink / TestDeleteBehindSymlink）：命中返回该符号链接绝对路径，
+ * 未命中返回 null。根目录本身允许是符号链接，只检查任务根内的相对父级。
+ */
+export function lanSyncNativeSymlinkParent(root: string, rel: string, f?: any, pathMod?: any): string | null {
+    const pair = nativeFsPair(f, pathMod);
+    const absRoot = pair.pathMod.resolve(root);
+    const segs = syncRelSegments(rel);
+    if (segs.length <= 1) return null;
+    let cur = absRoot;
+    for (let i = 0; i < segs.length - 1; i++) {
+        cur = pair.pathMod.join(cur, segs[i]);
+        let st: any;
+        try {
+            st = pair.f.lstatSync(cur);
+        } catch (e: any) {
+            if (e?.code === "ENOENT" || e?.code === "ENOTDIR") break;
+            throw e;
+        }
+        if (st.isSymbolicLink()) return cur;
+    }
+    return null;
+}
+
+function symlinkTraversalError(rel: string, linkAbs: string): Error {
+    const err: any = new Error(`路径经过符号链接，已拒绝越界访问: ${rel}`);
+    err.code = "LAN_SYMLINK_TRAVERSAL";
+    err.link = linkAbs;
+    return err;
+}
+
+/** 只校验父级符号链接（删除/重命名/续传分片等不应顺带改动本地目录结构的操作使用） */
+export function lanSyncGuardNativePathParents(root: string, rel: string, f?: any, pathMod?: any): void {
+    const hit = lanSyncNativeSymlinkParent(root, rel, f, pathMod);
+    if (hit) throw symlinkTraversalError(rel, hit);
+}
+
+/**
+ * 写入前路径准备（参考 Syncthing checkParent / TraversesSymlink 与
+ * TestSRConflictReplaceFileByDir 的文件↔目录替换语义）：
+ *  - 父级经过符号链接/junction：抛错拒绝，避免写到任务根外；
+ *  - 父级路径被同名文件占用：把该本地文件另存为冲突副本，再让目录结构建立；
+ *  - 目标路径被同名目录占用：把该本地目录整体另存为冲突副本，再写入远端文件。
+ * 这样文件/目录类型替换不会直接失败，也不会丢失本地已有内容。
+ */
+export function lanSyncPrepareNativeWritePath(root: string, rel: string, f?: any, pathMod?: any): {full: string; moved: Array<{from: string; to: string}>} {
+    if (!isValidSyncRelPath(rel)) throw new Error(`路径非法: ${rel}`);
+    const pair = nativeFsPair(f, pathMod);
+    const absRoot = pair.pathMod.resolve(root);
+    const segs = syncRelSegments(rel);
+    const moved: Array<{from: string; to: string}> = [];
+    let cur = absRoot;
+    for (let i = 0; i < segs.length - 1; i++) {
+        cur = pair.pathMod.join(cur, segs[i]);
+        let st: any;
+        try {
+            st = pair.f.lstatSync(cur);
+        } catch (e: any) {
+            if (e?.code === "ENOENT" || e?.code === "ENOTDIR") break;
+            throw e;
+        }
+        if (st.isSymbolicLink()) throw symlinkTraversalError(rel, cur);
+        if (!st.isDirectory()) {
+            const conflict = nextNativeConflictCopyPath(pair.f, pair.pathMod, cur);
+            pair.f.renameSync(cur, conflict);
+            moved.push({from: cur, to: conflict});
+            break;
+        }
+    }
+    const full = pair.pathMod.join(absRoot, rel);
+    let target: any = null;
+    try {
+        target = pair.f.lstatSync(full);
+    } catch (e: any) {
+        if (e?.code !== "ENOENT" && e?.code !== "ENOTDIR") throw e;
+    }
+    if (target && target.isDirectory()) {
+        const conflict = nextNativeConflictCopyPath(pair.f, pair.pathMod, full);
+        pair.f.renameSync(full, conflict);
+        moved.push({from: full, to: conflict});
+    }
+    if (moved.length) {
+        recordLanVerbose("fs", "文件/目录类型冲突：本地原条目已另存为冲突副本", {
+            rel,
+            moved: moved.map(m => ({
+                from: pair.pathMod.relative(absRoot, m.from).replace(/\\/g, "/"),
+                to: pair.pathMod.relative(absRoot, m.to).replace(/\\/g, "/"),
+            })),
+        });
+    }
+    return {full, moved};
+}
+
+/** 判断 candidate 是否 origRel 的冲突副本（兼容本插件中文名与 Syncthing .sync-conflict- 命名） */
+export function lanSyncIsConflictCopyForOrigin(origRel: string, candidate: string): boolean {
+    if (!origRel || !candidate || origRel === candidate) return false;
+    const slash = origRel.lastIndexOf("/");
+    const dir = slash >= 0 ? origRel.slice(0, slash + 1) : "";
+    const base = slash >= 0 ? origRel.slice(slash + 1) : origRel;
+    const dot = base.lastIndexOf(".");
+    const stem = dot > 0 ? base.slice(0, dot) : base;
+    const ext = dot > 0 ? base.slice(dot) : "";
+    if (candidate.startsWith(`${dir}${stem}（冲突副本 `) && candidate.endsWith(`）${ext}`)) return true;
+    return candidate.startsWith(`${dir}${stem}.sync-conflict-`) && candidate.endsWith(ext);
+}
+
+/** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
+export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
+    const nreq = reqNode();
+    const fs = nreq("fs");
+    const pathMod = nreq("path");
+    const os = nreq("os");
+    const base = pathMod.join(os.tmpdir(), `syfe-lan-0504-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6)}`);
+    const root = pathMod.join(base, "root");
+    const realDir = pathMod.join(root, "real");
+    const linkPath = pathMod.join(root, "link");
+    try {
+        fs.mkdirSync(realDir, {recursive: true});
+        fs.writeFileSync(pathMod.join(realDir, "keep.txt"), "KEEP-CONTENT");
+        fs.writeFileSync(pathMod.join(realDir, "target.txt"), "TARGET-CONTENT");
+        let linkType = "";
+        for (const kind of (syncHostIsWindows() ? ["junction", "dir"] : ["dir"])) {
+            try {
+                fs.symlinkSync(realDir, linkPath, kind);
+                linkType = kind;
+                break;
+            } catch (e: any) {
+                linkType = `failed:${kind}:${String(e?.code || e?.message || e)}`;
+            }
+        }
+        const out: any = {linkType};
+        if (linkType && !linkType.startsWith("failed")) {
+            const hit = lanSyncNativeSymlinkParent(root, "link/new.txt", fs, pathMod);
+            out.symlinkDetected = !!hit && pathMod.basename(hit) === "link";
+            try {
+                lanSyncPrepareNativeWritePath(root, "link/new.txt", fs, pathMod);
+                out.guardWriteRejected = false;
+            } catch (e: any) {
+                out.guardWriteRejected = e?.code === "LAN_SYMLINK_TRAVERSAL" && /符号链接/.test(String(e?.message || ""));
+            }
+            try {
+                await nativeSyncFs.write(root, "link/new.txt", Buffer.from("EVIL").toString("base64"), Date.now());
+                out.nativeWriteRejected = false;
+            } catch (e: any) {
+                out.nativeWriteRejected = /符号链接/.test(String(e?.message || ""));
+            }
+            out.outsideWriteUntouched = !fs.existsSync(pathMod.join(realDir, "new.txt"));
+            try {
+                await nativeSyncFs.remove!(root, "link/keep.txt");
+                out.nativeRemoveRejected = false;
+            } catch (e: any) {
+                out.nativeRemoveRejected = /符号链接/.test(String(e?.message || ""));
+            }
+            out.outsideRemoveUntouched = fs.existsSync(pathMod.join(realDir, "keep.txt"));
+            try {
+                await nativeSyncFs.rename!(root, "link/target.txt", "renamed.txt");
+                out.nativeRenameRejected = false;
+            } catch (e: any) {
+                out.nativeRenameRejected = /符号链接/.test(String(e?.message || ""));
+            }
+            out.outsideRenameUntouched = fs.existsSync(pathMod.join(realDir, "target.txt")) && !fs.existsSync(pathMod.join(root, "renamed.txt"));
+        }
+        // 父级路径被同名文件占用：本地文件另存为冲突副本，再写入远端子文件
+        fs.writeFileSync(pathMod.join(root, "docs"), "LOCAL-DOCS-FILE");
+        await nativeSyncFs.write(root, "docs/child.md", Buffer.from("REMOTE-CHILD").toString("base64"), Date.now());
+        const docsConflict = fs.readdirSync(root).find((n: string) =>
+            n.startsWith("docs（冲突副本 ") && fs.statSync(pathMod.join(root, n)).isFile());
+        out.parentFileConflict = {
+            childWritten: fs.existsSync(pathMod.join(root, "docs", "child.md")) && fs.statSync(pathMod.join(root, "docs")).isDirectory()
+                && fs.readFileSync(pathMod.join(root, "docs", "child.md"), "utf8") === "REMOTE-CHILD",
+            conflictCopy: docsConflict || "",
+            originalPreserved: !!docsConflict && fs.readFileSync(pathMod.join(root, docsConflict), "utf8") === "LOCAL-DOCS-FILE",
+        };
+        // 目标路径被同名目录占用：本地目录整体另存为冲突副本，再写入远端文件
+        fs.mkdirSync(pathMod.join(root, "folder"), {recursive: true});
+        fs.writeFileSync(pathMod.join(root, "folder", "inside.txt"), "LOCAL-INSIDE");
+        await nativeSyncFs.write(root, "folder", Buffer.from("REMOTE-FILE").toString("base64"), Date.now());
+        const folderConflict = fs.readdirSync(root).find((n: string) =>
+            n.startsWith("folder（冲突副本 ") && fs.statSync(pathMod.join(root, n)).isDirectory());
+        out.targetDirConflict = {
+            targetIsFile: fs.statSync(pathMod.join(root, "folder")).isFile(),
+            content: fs.readFileSync(pathMod.join(root, "folder"), "utf8") === "REMOTE-FILE",
+            conflictDir: folderConflict || "",
+            originalPreserved: !!folderConflict && fs.existsSync(pathMod.join(root, folderConflict, "inside.txt"))
+                && fs.readFileSync(pathMod.join(root, folderConflict, "inside.txt"), "utf8") === "LOCAL-INSIDE",
+        };
+        out.conflictMatcher = {
+            chinese: lanSyncIsConflictCopyForOrigin("docs/a.md", "docs/a（冲突副本 2026-12-25 1000）.md"),
+            syncthing: lanSyncIsConflictCopyForOrigin("docs/a.md", "docs/a.sync-conflict-20261225-100000-ABCDEF.md"),
+            original: !lanSyncIsConflictCopyForOrigin("docs/a.md", "docs/a.md"),
+            otherStem: !lanSyncIsConflictCopyForOrigin("docs/a.md", "docs/b.sync-conflict-20261225-100000-ABCDEF.md"),
+            otherExt: !lanSyncIsConflictCopyForOrigin("docs/a.md", "docs/a.sync-conflict-20261225-100000-ABCDEF.txt"),
+            nested: !lanSyncIsConflictCopyForOrigin("docs/a.md", "other/a.sync-conflict-20261225-100000-ABCDEF.md"),
+        };
+        return JSON.stringify(out);
+    } finally {
+        try { fs.unlinkSync(linkPath); } catch { /* 忽略 */ }
+        try { fs.rmSync(base, {recursive: true, force: true}); } catch { /* 忽略 */ }
+    }
+}
+
 /**
  * 原生文件系统重命名（不覆盖已有目标）：
  * - 目标不存在：直接 rename，连同父目录按需创建；
@@ -2844,6 +3084,8 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const f = nreq("fs");
             const pathMod = nreq("path");
             const full = pathMod.join(abs, rel);
+            // 参考 Syncthing TraversesSymlink / TestSRConflictReplaceFileByDir：拒绝父级符号链接越界，文件/目录类型冲突先另存本地原条目
+            lanSyncPrepareNativeWritePath(abs, rel, f, pathMod);
             await ensureParentDirsAsync(f, pathMod, full);
             const tmp = `${full}.lansync-upload-${total}-${mtimeKey}`;
             let cur = 0;
@@ -2924,6 +3166,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const f = nreq("fs");
             const pathMod = nreq("path");
             const full = pathMod.join(abs, rel);
+            lanSyncPrepareNativeWritePath(abs, rel, f, pathMod);
             ensureParentDirs(f, pathMod, full);
             const mtimeMs = Number(body.mtimeMs);
             const hasOffset = body.offset !== undefined && body.offset !== null;
@@ -2998,6 +3241,8 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                     f.renameSync(atomicTmp, full);
                 } catch (renameErr) {
                     try { f.unlinkSync(atomicTmp); } catch { /* 忽略 */ }
+                    // 目标若是符号链接，先移除链接本身再直接写，避免写穿到任务根外
+                    try { if (f.lstatSync(full).isSymbolicLink()) f.unlinkSync(full); } catch { /* 忽略 */ }
                     f.writeFileSync(full, buf);
                     if (!disableFsync) fsyncNativeFileSync(f, full);
                 }
@@ -3060,6 +3305,8 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const f = nreq("fs");
             const pathMod = nreq("path");
             const full = pathMod.join(abs, rel);
+            // 参考 Syncthing TestDeleteBehindSymlink：父级经过符号链接时拒绝删除，避免删到共享根外
+            lanSyncGuardNativePathParents(abs, rel, f, pathMod);
             // 同步删除进插件回收站（不物理删除，可一键恢复）
             let isDir = false;
             try {
@@ -3091,6 +3338,8 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const pathMod = nreq("path");
             const fromAbs = pathMod.join(abs, fromRel);
             const toAbs = pathMod.join(abs, toRel);
+            lanSyncGuardNativePathParents(abs, fromRel, f, pathMod);
+            lanSyncGuardNativePathParents(abs, toRel, f, pathMod);
             await renameNativeFile(f, pathMod, fromAbs, toAbs);
             const st: any = await f.promises.stat(toAbs);
             touchRootRevision(rootId, true, clientOrigin);
@@ -3178,6 +3427,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                         const f = nreq("fs");
                         const pathMod = nreq("path");
                         const full = pathMod.join(abs, rel);
+                        lanSyncPrepareNativeWritePath(abs, rel, f, pathMod);
                         ensureParentDirs(f, pathMod, full);
                         const tmp = `${full}.lan-collab-${Date.now().toString(36)}.tmp`;
                         try {
@@ -3185,6 +3435,8 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                             f.renameSync(tmp, full);
                         } catch {
                             try { f.unlinkSync?.(tmp); } catch { /* 忽略 */ }
+                            // 目标若是符号链接，先移除链接本身再写，避免写穿到任务根外
+                            try { if (f.lstatSync(full).isSymbolicLink()) f.unlinkSync(full); } catch { /* 忽略 */ }
                             f.writeFileSync(full, result.text, "utf8");
                         }
                         touchRootRevision(rootId, true, clientOrigin);
@@ -4952,6 +5204,7 @@ const nativeSyncFs: SyncFs = {
         const f = nreq("fs");
         const pathMod = nreq("path");
         const full = pathMod.join(root, rel);
+        lanSyncPrepareNativeWritePath(root, rel, f, pathMod);
         await ensureParentDirsAsync(f, pathMod, full);
         const buf = Buffer.from(dataBase64, "base64");
         const disableFsync = opts?.disableFsync === true;
@@ -4979,6 +5232,8 @@ const nativeSyncFs: SyncFs = {
             } catch (renameErr) {
                 // Windows 上目标被其他进程占用时 rename 覆盖可能失败：退化为直接覆盖写，保证同步不中断
                 try { await f.promises.unlink(tmp); } catch { /* 忽略 */ }
+                // 目标若是符号链接，先移除链接本身再直接写，避免写穿到任务根外
+                try { if ((await f.promises.lstat(full)).isSymbolicLink()) await f.promises.unlink(full); } catch { /* 忽略 */ }
                 await writeFull(full);
                 if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
                     try {
@@ -5007,6 +5262,8 @@ const nativeSyncFs: SyncFs = {
         const f = nreq("fs");
         const pathMod = nreq("path");
         const full = pathMod.join(root, rel);
+        // 参考 Syncthing TestDeleteBehindSymlink：父级经过符号链接时不删除任务根外文件
+        lanSyncGuardNativePathParents(root, rel, f, pathMod);
         // 同步删除一律进插件回收站:同步是程序行为,文件必须可找回,
         // 也不能落进系统回收站被用户当垃圾清掉。
         let isDir = false;
@@ -5019,6 +5276,8 @@ const nativeSyncFs: SyncFs = {
         const nreq = reqNode();
         const f = nreq("fs");
         const pathMod = nreq("path");
+        lanSyncGuardNativePathParents(root, fromRel, f, pathMod);
+        lanSyncGuardNativePathParents(root, toRel, f, pathMod);
         await renameNativeFile(f, pathMod, pathMod.join(root, fromRel), pathMod.join(root, toRel));
     },
     async readRange(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number}> {
@@ -5062,6 +5321,8 @@ const nativeSyncFs: SyncFs = {
     async appendPart(root: string, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number): Promise<number> {
         const nreq = reqNode();
         const f = nreq("fs");
+        const pathMod = nreq("path");
+        lanSyncGuardNativePathParents(root, rel, f, pathMod);
         const p = partPathFor(root, rel, total, mtimeMs);
         const buf = Buffer.from(dataBase64, "base64");
         let cur = 0;
@@ -5085,6 +5346,7 @@ const nativeSyncFs: SyncFs = {
         const f = nreq("fs");
         const pathMod = nreq("path");
         const full = pathMod.join(root, rel);
+        lanSyncPrepareNativeWritePath(root, rel, f, pathMod);
         const p = partPathFor(root, rel, total, mtimeMs);
         if (opts?.disableFsync !== true) fsyncNativeFileSync(f, p);
         // 对齐 Syncthing 原子替换：先直接 rename 覆盖（同盘原子替换，目标始终可见）；
@@ -7184,6 +7446,7 @@ async function copyLocalFileToArchive(fs: SyncFs, localRoot: string, rel: string
         const rootAbs = resolveRootAbs(localRoot);
         const fullSrc = pathMod.join(rootAbs, rel);
         const fullDst = pathMod.join(rootAbs, archiveRel);
+        lanSyncGuardNativePathParents(rootAbs, archiveRel, f, pathMod);
         await ensureParentDirsAsync(f, pathMod, fullDst);
         await copyLanNativeFile(f, fullSrc, fullDst, copyRangeMethod);
         if (meta.mtimeMs > 0) {
@@ -7738,6 +8001,7 @@ export async function restoreLanSyncVersion(plugin: PluginWithConfig, task: LanS
         const pathMod = nreq("path");
         const fullSrc = pathMod.join(resolveRootAbs(root), entry.archiveRel);
         const fullDst = pathMod.join(resolveRootAbs(root), entry.rel);
+        lanSyncPrepareNativeWritePath(resolveRootAbs(root), entry.rel, nreq("fs"), pathMod);
         await ensureParentDirsAsync(nreq("fs"), pathMod, fullDst);
         await copyLanNativeFile(nreq("fs"), fullSrc, fullDst, rt?.copyRangeMethod || "standard");
         if (entry.mtimeMs && entry.mtimeMs > 0) {
@@ -9050,16 +9314,9 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         const rawMax = maxConflicts === undefined || maxConflicts === null ? 10 : Number(maxConflicts);
         const limit = Number.isFinite(rawMax) ? Math.max(0, Math.floor(rawMax)) : 10;
         if (limit <= 0 || preview) return;
-        const slash = origRel.lastIndexOf("/");
-        const dir = slash >= 0 ? origRel.slice(0, slash + 1) : "";
-        const base = slash >= 0 ? origRel.slice(slash + 1) : origRel;
-        const dot = base.lastIndexOf(".");
-        const stem = dot > 0 ? base.slice(0, dot) : base;
-        const ext = dot > 0 ? base.slice(dot) : "";
-        const prefix = `${dir}${stem}（冲突副本 `;
-        const suffix = `）${ext}`;
+        // 兼容本插件中文副本名与 Syncthing .sync-conflict- 命名，统一纳入 MaxConflicts 统计/清理
         const isCopyOf = (p: string): boolean =>
-            p !== origRel && p !== keepCopyRel && p.startsWith(prefix) && p.endsWith(suffix);
+            p !== origRel && p !== keepCopyRel && lanSyncIsConflictCopyForOrigin(origRel, p);
         const names = new Set<string>();
         for (const p of Object.keys(local)) if (isCopyOf(p)) names.add(p);
         for (const p of Object.keys(remoteMap)) if (isCopyOf(p)) names.add(p);
