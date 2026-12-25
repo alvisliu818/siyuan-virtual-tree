@@ -29,6 +29,7 @@ import {
     getLanSyncState,
     getLanSyncStates,
     getLanSyncLiveStatus,
+    describeLanWatcherIssue,
     getLanRunConditionSkip,
     getLanSyncForceMode,
     isLanTaskRunning,
@@ -49,6 +50,7 @@ import {openLanSyncRootsDialog} from "../components/lan-sync-roots-dialog";
 import {openLanSyncHistoryDialog} from "../components/lan-sync-history-dialog";
 import {listLanSyncRuns, lanPhaseLabel, type LanSyncRunRecord} from "../api/lan-diagnostics";
 import {openLanSyncEventsDialog} from "../components/lan-sync-events-dialog";
+import {openLanSyncRecentChangesDialog} from "../components/lan-sync-recent-changes-dialog";
 import {openLanSyncDiagnosticsDialog} from "../components/lan-sync-diagnostics-dialog";
 import {openLanUnsyncedDialog} from "../components/lan-sync-unsynced-dialog";
 import {openLanIgnoredDeletesDialog} from "../components/lan-sync-ignored-deletes-dialog";
@@ -251,11 +253,13 @@ function historyStateSummary(run: LanSyncRunRecord, counts: string): string {
 
 function liveStateText(info?: ReturnType<typeof getLanSyncLiveStatus>["watched"][number]): string {
     if (!info) return "未启动";
-    if (info.remoteWsState === "connected") return "WebSocket 已连接";
-    if (info.remoteWsState === "connecting") return "WebSocket 连接中…";
-    if (info.remoteWsState === "error" || info.remoteWsState === "disconnected") return "WebSocket 断开 · 轮询兜底";
-    if (info.remoteSupported === false) return "对端版本过旧 · 轮询兜底";
-    return "轮询兜底";
+    let base = "轮询兜底";
+    if (info.remoteWsState === "connected") base = "WebSocket 已连接";
+    else if (info.remoteWsState === "connecting") base = "WebSocket 连接中…";
+    else if (info.remoteWsState === "error" || info.remoteWsState === "disconnected") base = "WebSocket 断开 · 轮询兜底";
+    else if (info.remoteSupported === false) base = "对端版本过旧 · 轮询兜底";
+    const issue = describeLanWatcherIssue(info);
+    return issue ? `${base} · ${issue.label}` : base;
 }
 
 function nextAutoText(t: LanSyncTask, plugin?: any): string {
@@ -297,7 +301,13 @@ function summaryStatsText(s: any): string {
     const n = (k: string): number => Math.max(0, Math.floor(Number(s[k]) || 0));
     const bytes = (k: string): string => formatSize(n(k)) || "0 B";
     const invalid = n("invalidFiles");
-    return `本机 ${n("localFiles")} 个 / ${bytes("localBytes")} · 对端 ${n("remoteFiles")} 个 / ${bytes("remoteBytes")} · 需处理 ${n("needFiles")} 个 / ${bytes("needBytes")} · 已同步 ${n("inSyncFiles")} 个 / ${bytes("inSyncBytes")}${invalid ? ` · 无效文件名 ${invalid} 个 / ${bytes("invalidBytes")}（不计入需处理）` : ""}`;
+    const inSyncBytes = n("inSyncBytes");
+    const needBytes = n("needBytes");
+    const completionRaw = Number(s.completion);
+    const completion = s.completion !== undefined && s.completion !== null && Number.isFinite(completionRaw)
+        ? Math.max(0, Math.min(100, Math.floor(completionRaw)))
+        : (inSyncBytes + needBytes > 0 ? Math.floor((inSyncBytes / (inSyncBytes + needBytes)) * 100) : 100);
+    return `完成度 ${completion}% · 本机 ${n("localFiles")} 个 / ${bytes("localBytes")} · 对端 ${n("remoteFiles")} 个 / ${bytes("remoteBytes")} · 需处理 ${n("needFiles")} 个 / ${bytes("needBytes")} · 已同步 ${n("inSyncFiles")} 个 / ${bytes("inSyncBytes")}${invalid ? ` · 无效文件名 ${invalid} 个 / ${bytes("invalidBytes")}（不计入需处理）` : ""}`;
 }
 
 /** 一轮同步的条数摘要(推送 12 · 拉取 3 · 跳过 5…) */
@@ -516,6 +526,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     <span class="block__icon ariaLabel" data-action="events" aria-label="实时事件日志" data-position="north">
                         <svg><use xlink:href="#iconList"></use></svg>
                     </span>
+                    <span class="block__icon ariaLabel" data-action="recent-changes" aria-label="最近变更（新增/修改/删除的文件）" data-position="north">
+                        <svg><use xlink:href="#iconHistory"></use></svg>
+                    </span>
                     <span class="block__icon ariaLabel" data-action="unsynced" aria-label="未同步中心" data-position="north">
                         <svg><use xlink:href="#iconFiles"></use></svg>
                     </span>
@@ -723,9 +736,11 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     const phase = st?.phase || "idle";
                     const autoText = nextAutoText(t, plugin);
                     const liveInfo = liveInfoById.get(t.id);
+                    const liveIssue = describeLanWatcherIssue(liveInfo);
                     const badges: string[] = [];
                     if (autoText) badges.push(`<span class="syfe-odsync__badge" title="${esc(autoText)}">自动 ${getLanAutoMinutes(plugin, t)}′</span>`);
                     if (t.liveSync) badges.push(`<span class="syfe-odsync__badge" title="${esc(liveStateText(liveInfo))}">实时</span>`);
+                    if (t.liveSync && liveIssue) badges.push(`<span class="syfe-odsync__badge syfe-odsync__badge--error" data-watch-error="${esc(t.id)}" title="${esc(liveIssue.title)}">监听异常</span>`);
                     if (t.group) badges.push(`<span class="syfe-odsync__badge" title="任务分组（参考 Syncthing FolderConfiguration.Group）">分组 ${esc(t.group)}</span>`);
                     badges.push(`<span class="syfe-odsync__badge">${esc(directionLabel(t.direction))}</span>`);
                     if (failedCount) badges.push(`<span class="syfe-odsync__badge syfe-odsync__badge--error" data-failed-items="${esc(t.id)}" title="有同步失败的文件，点击查看失败项并重试（参考 Syncthing Failed Items）">失败项 ${failedCount}</span>`);
@@ -859,7 +874,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             ${statsText ? `<div class="syfe-odsync__kv"><span>同步统计</span><b title="参考 Syncthing FolderSummary：扫描范围内本机/对端/需处理/已同步的文件数与总大小">${esc(statsText)}</b></div>` : ""}
                             <div class="syfe-odsync__kv"><span>会话流量</span><b data-net-stats-detail="1" title="本次插件运行会话内的局域网同步 HTTP 请求/响应流量（参考 Syncthing Android 状态页的上传/下载速率与累计流量；不含临时收发）">${esc(netDetail)}</b></div>
                             <div class="syfe-odsync__kv"><span>上次</span><b>${esc(relativeTime(t.lastSyncTs, showExactTimes))}</b></div>
-                            ${t.liveSync ? `<div class="syfe-odsync__kv"><span>实时通道</span><b title="${esc(liveInfo?.remoteWsError || liveInfo?.remoteError || "")}">${esc(liveStateText(liveInfo))}${liveInfo?.remoteWsLastEventAt ? ` · 最近通知 ${esc(relativeTime(liveInfo.remoteWsLastEventAt, showExactTimes))}` : ""}</b></div>` : ""}
+                            ${t.liveSync ? `<div class="syfe-odsync__kv"><span>实时通道</span><b data-watch-state="${esc(t.id)}" title="${esc([liveInfo?.remoteWsError || liveInfo?.remoteError || "", liveIssue?.title || ""].filter(Boolean).join("\n"))}">${esc(liveStateText(liveInfo))}${liveInfo?.remoteWsLastEventAt ? ` · 最近通知 ${esc(relativeTime(liveInfo.remoteWsLastEventAt, showExactTimes))}` : ""}</b></div>` : ""}
                             ${conditionSkip ? `<div class="syfe-odsync__kv"><span>条件跳过</span><b title="${esc(conditionSkip)}">${esc(conditionSkip)}</b></div>` : ""}
                             ${t.liveSync && (liveInfo?.lastEventAt || liveInfo?.remoteWsLastEventAt) ? `<div class="syfe-odsync__kv"><span>最近触发</span><b title="${esc(liveInfo?.lastEventPath || "")}">${esc(relativeTime(Math.max(liveInfo?.lastEventAt || 0, liveInfo?.remoteWsLastEventAt || 0), showExactTimes))}${liveInfo?.lastEventPath ? ` · ${esc(liveInfo.lastEventPath)}` : " · 对端通知"}</b></div>` : ""}
                             ${self._plans?.[t.id] ? renderPlan(t, self._plans[t.id]) : `
@@ -1460,6 +1475,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     else if (action === "roots") openLanSyncRootsDialog(plugin as any);
                     else if (action === "refresh") render();
                     else if (action === "events") openLanSyncEventsDialog();
+                    else if (action === "recent-changes") openLanSyncRecentChangesDialog(plugin as any);
                     else if (action === "detail-log") openLanDetailLogTab(plugin as any);
                     else if (action === "unsynced") openLanUnsyncedDialog(plugin as any, id => {
                         self._selected = id;

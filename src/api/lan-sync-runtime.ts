@@ -2012,6 +2012,34 @@ function noteLiveSyncRunFinished(task: LanSyncTask, report?: LanSyncReport): voi
     });
 }
 
+export interface LanSyncWatcherIssue {
+    /** 侧栏/详情短标签，如「本机监听异常 · 30 秒后重试（第 2 次）」 */
+    label: string;
+    /** 原始 watchError 文本 */
+    detail: string;
+    /** 悬浮提示完整文案 */
+    title: string;
+    retryInSec: number;
+}
+
+/** 把本机 fs.watch 异常整理成可展示文案（参考 Syncthing FolderSummary.WatchError / monitorWatch 指数退避）。 */
+export function describeLanWatcherIssue(
+    info?: {watchError?: string; watchRetryAt?: number; watchRetries?: number} | null,
+    now = Date.now(),
+): LanSyncWatcherIssue | null {
+    const detail = String(info?.watchError || "").trim();
+    if (!detail) return null;
+    const retryAt = Number(info?.watchRetryAt) || 0;
+    const retryInSec = retryAt > 0 ? Math.max(0, Math.ceil((retryAt - now) / 1000)) : 0;
+    const retries = Math.max(0, Math.floor(Number(info?.watchRetries) || 0));
+    const retryText = retryAt > 0
+        ? (retryInSec > 0 ? `${retryInSec} 秒后重试` : "即将重试")
+        : "等待重试";
+    const label = `本机监听异常 · ${retryText}${retries > 0 ? `（第 ${retries} 次）` : ""}`;
+    const title = `本机文件监听异常：${detail}；${retryText}${retries > 0 ? `（已重试 ${retries} 次）` : ""}（参考 Syncthing FolderSummary.WatchError）`;
+    return {label, detail, title, retryInSec};
+}
+
 export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: string; lastEventAt?: number; lastEventPath?: string; lastRunAt?: number; lastError?: string; lastConditionSkip?: string; failures?: number; nextRetryAt?: number; watchError?: string; watchRetryAt?: number; watchRetries?: number; remoteSupported?: boolean; remoteError?: string; remoteLastCheckAt?: number; remoteWsState?: string; remoteWsError?: string; remoteWsLastEventAt?: number; remotePending?: boolean; remotePullAt?: number}>; rescan: Array<{taskId: string; intervalSec: number; lastAt: number; lastSkipAt: number; nextAt: number; active: boolean}>; errors: Record<string, string>} {
     return {
         watched: Array.from(liveWatches.entries()).map(([taskId, live]) => ({

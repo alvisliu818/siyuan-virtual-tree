@@ -20,8 +20,10 @@ import {
     resolveLanProgressIntervalMs,
     resolveLanPullDelaySec,
     resolveLanSyncMaxConcurrentIncomingMb,
+    lanSyncCompletionPercent,
 } from "./lan-sync";
-import {getLanSyncAutoDebug, getLanSyncLiveStatus, getLanSyncStates, formatLanGlobalRunConditions, normalizeLanGlobalRunConditions} from "./lan-sync-runtime";
+import {getLanSyncAutoDebug, getLanSyncLiveStatus, getLanSyncStates, formatLanGlobalRunConditions, normalizeLanGlobalRunConditions, describeLanWatcherIssue} from "./lan-sync-runtime";
+import {listLanRecentChanges, lanRecentActionLabel, lanRecentTypeLabel} from "./lan-sync-recent-changes";
 import {getLanFolderHealthStates, refreshLanFolderHealth} from "./lan-sync-health";
 import {formatLanTransferStatsDetail, getLanTransferStatsSnapshot} from "./lan-sync-stats";
 import {lanSyncAgentStatus, parseAgentConfig, normalizeLanSyncReconnectIntervalSec} from "./lan-sync-agent";
@@ -158,6 +160,12 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
             const live = liveStatus.watched.find(item => item.taskId === task.id);
             const health = healthStates[task.id];
             const summaryStats = (state as any)?.summary?.stats;
+            const summaryCompletion = summaryStats
+                ? (Number.isFinite(Number(summaryStats.completion)) && summaryStats.completion !== undefined
+                    ? Math.max(0, Math.min(100, Math.floor(Number(summaryStats.completion))))
+                    : lanSyncCompletionPercent((Number(summaryStats.inSyncBytes) || 0) + (Number(summaryStats.needBytes) || 0), Number(summaryStats.needBytes) || 0, Number(summaryStats.needFiles) || 0))
+                : 100;
+            const watchIssue = describeLanWatcherIssue(live);
             lines.push(
                 `### ${task.name || task.id}`,
                 "",
@@ -171,8 +179,9 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
                 `- 自动:${Number(task.autoMinutes) > 0 ? `${Number(task.autoMinutes)} 分钟` : "关闭"} · 实时:${task.liveSync ? "开启" : "关闭"} · 本机监听:${task.fsWatcherEnabled === false ? "关闭（仅对端实时通知）" : "开启"}（FSWatcherEnabled）· 对端聚合延迟:${resolveLanPullDelaySec(task)} 秒（PullerDelayS）· 拉取待写入上限:${normalizeLanPullMaxPendingKiB(task.maxPendingKiB)} KiB（PullerMaxPendingKiB）`,
                 `- 加密:${task.encrypt ? "AES-256-GCM" : "明文"} · 删除墓碑:${tombstones.filter(t => t.taskId === task.id).length} 条(保留 30 天) · 失败项:${failedItems.filter(item => item.taskId === task.id).length} 条（参考 Syncthing Failed Items）`,
                 `- 当前:${runStateLabel(state)}`,
-                `- 最近同步摘要:${summaryStats ? `本机 ${Number(summaryStats.localFiles) || 0} 个 / 对端 ${Number(summaryStats.remoteFiles) || 0} 个 / 需处理 ${Number(summaryStats.needFiles) || 0} 个 / 已同步 ${Number(summaryStats.inSyncFiles) || 0} 个 / 无效文件名 ${Number(summaryStats.invalidFiles) || 0} 个（不计入需处理；参考 Syncthing FolderSummary.InvalidFiles）` : "暂无（无效文件名 0 个，不计入需处理；参考 Syncthing FolderSummary.InvalidFiles）"}`,
-                `- 实时通道:${live ? `${live.remoteWsState || "off"}${live.remoteWsError ? ` (${live.remoteWsError})` : ""}${live.remotePending ? ` · 待补同步${live.remotePullAt ? `（约 ${Math.max(0, Math.ceil((live.remotePullAt - Date.now()) / 1000))} 秒后）` : ""}` : ""}` : "未启动"}`,
+                `- 最近同步摘要:${summaryStats ? `完成度 ${summaryCompletion}%（参考 Syncthing FolderCompletion / Android LocalCompletion）/ 本机 ${Number(summaryStats.localFiles) || 0} 个 / 对端 ${Number(summaryStats.remoteFiles) || 0} 个 / 需处理 ${Number(summaryStats.needFiles) || 0} 个 / 已同步 ${Number(summaryStats.inSyncFiles) || 0} 个 / 无效文件名 ${Number(summaryStats.invalidFiles) || 0} 个（不计入需处理；参考 Syncthing FolderSummary.InvalidFiles）` : "暂无（无效文件名 0 个，不计入需处理；参考 Syncthing FolderSummary.InvalidFiles）"}`,
+                `- 实时通道:${live ? `${live.remoteWsState || "off"}${live.remoteWsError ? ` (${live.remoteWsError})` : ""}${live.remotePending ? ` · 待补同步${live.remotePullAt ? `（约 ${Math.max(0, Math.ceil((live.remotePullAt - Date.now()) / 1000))} 秒后）` : ""}` : ""}${watchIssue ? ` · ${watchIssue.label}` : ""}` : "未启动"}`,
+                `${live?.watchError ? `- 本机监听异常:${live.watchError}（第 ${Number(live.watchRetries) || 0} 次重试${live.watchRetryAt ? `，约 ${Math.max(0, Math.ceil((live.watchRetryAt - Date.now()) / 1000))} 秒后重试` : ""}；参考 Syncthing FolderSummary.WatchError）` : ""}`,
                 `${live?.remoteError ? `- 对端错误:${live.remoteError}` : ""}`,
             );
             if (live?.lastEventAt || live?.remoteWsLastEventAt) {
@@ -190,6 +199,18 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         for (const event of events.slice().reverse()) {
             lines.push(`- ${new Date(event.ts).toLocaleString()} [${event.source}/${event.kind}] ${event.taskName || event.taskId || "—"}:${event.message}${eventDetail(event.detail)}`);
         }
+        lines.push("");
+    }
+
+    const recentChanges = listLanRecentChanges();
+    lines.push(`## 最近变更(${recentChanges.length})`, "");
+    if (!recentChanges.length) {
+        lines.push("暂无最近变更。完成一次非预览同步后会记录新增/修改/删除的文件（参考 Syncthing Android RecentChanges）。", "");
+    } else {
+        for (const item of recentChanges.slice(0, 50)) {
+            lines.push(`- ${new Date(item.time).toLocaleString()} [${lanRecentActionLabel(item.action)}/${lanRecentTypeLabel(item.type)}] ${item.taskName || item.taskId} · ${item.path} · 来源:${item.modifiedBy}`);
+        }
+        if (recentChanges.length > 50) lines.push(`- … 共 ${recentChanges.length} 条（最多保留 100 条）`);
         lines.push("");
     }
 
@@ -887,6 +908,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         autoDebug,
         recentRuns,
         recentEvents: listLanSyncEvents(200),
+        recentChanges: listLanRecentChanges().slice(0, 100),
         failedItems,
     };
     const readme = [

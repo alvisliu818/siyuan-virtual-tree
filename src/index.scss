@@ -24734,6 +24734,54 @@ body.syfe-dock-bars-hidden .layout__dockr {
 }
 
 /* 局域网实时事件 */
+.syfe-lanrecent__tools {
+    flex-wrap: wrap;
+}
+
+.syfe-lanrecent__tools .b3-select {
+    width: auto;
+    min-width: 150px;
+    max-width: 240px;
+}
+
+.syfe-lanrecent__fileicon {
+    width: 14px;
+    height: 14px;
+    margin-right: 5px;
+    vertical-align: -2px;
+    fill: currentColor;
+}
+
+.syfe-lanrecent__name {
+    max-width: 320px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.syfe-lanrecent__path,
+.syfe-lanrecent__source,
+.syfe-lanrecent__time {
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-lanrecent__path {
+    max-width: 300px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.syfe-lanrecent__openable {
+    cursor: pointer;
+}
+
+.syfe-lanrecent__muted {
+    opacity: 0.68;
+}
+
+.syfe-lanrecent__muted .syfe-lanrecent__name {
+    text-decoration: line-through;
+}
+
 .syfe-lanevents__tools {
     flex: none;
     display: flex;

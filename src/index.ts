@@ -362,12 +362,13 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, type SyncPlanChoice} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, type SyncPlanChoice} from "./api/lan-sync";
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
 import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail} from "./api/lan-sync-stats";
+import {recordLanRecentChangesFromReport, listLanRecentChanges, clearLanRecentChanges, filterLanRecentChanges, withoutUselessRecentChanges, formatLanRecentFolderPath, fileNameOfRecentPath, canOpenLanRecentChange, formatLanRecentTime, LAN_RECENT_CHANGES_KEY} from "./api/lan-sync-recent-changes";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost} from "./api/lan-sync-discovery";
-import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions} from "./api/lan-sync-runtime";
+import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, describeLanWatcherIssue, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
     buildSubnetProbeAddresses,
@@ -14086,6 +14087,140 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             try { await clearLanFolderMarkerRecordForTest(markerTaskId); } catch { /* 忽略 */ }
             resetLanTransferStats();
             try { fs.rmSync(base, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+        return JSON.stringify(res);
+    }
+
+    /** 调试/测试：0.6.514 最近变更（RecentChanges）+ 文件夹完成度百分比（LocalCompletion）+ 本机监听异常展示（WatchError） */
+    async lanSyncReferenceEnhancements0514ForTest(): Promise<string> {
+        let prevRecentRaw: string | null = null;
+        let hasPrevRecent = false;
+        try {
+            prevRecentRaw = localStorage.getItem(LAN_RECENT_CHANGES_KEY);
+            hasPrevRecent = true;
+        } catch {
+            hasPrevRecent = false;
+        }
+        let res: any = {};
+        try {
+            const fakeLinks = JSON.stringify({
+                activeId: "link-0514",
+                links: [{
+                    id: "link-0514", pairId: "pair-0514", role: "agent", name: "手机链路", autoName: false,
+                    url: "http://127.0.0.1:39199", token: "token-0514", deviceName: "Pixel 9", deviceId: "dev-0514", createdAt: 1,
+                }],
+            });
+            const fakePlugin: any = {config: {lanSyncDeviceName: "测试本机", lanLinks: fakeLinks}};
+            const fakeTask: any = {
+                id: "t-0514", name: "测试任务", localRoot: "/tmp/t-0514", remoteUrl: "http://127.0.0.1:39199",
+                remoteRootId: "agent:dev-0514", remoteToken: "", direction: "both", autoMinutes: 0,
+            };
+            const stats75 = computeLanSyncSummaryStats(
+                {a: {size: 75}, b: {size: 25}},
+                {a: {size: 75}, b: {size: 25}},
+                ["b"], 0,
+            );
+            const statsEmpty = computeLanSyncSummaryStats({}, {}, [], 0);
+            const statsInvalid = computeLanSyncSummaryStats(
+                {ok: {size: 3}}, {ok: {size: 3}, "bad:name": {size: 5}}, ["bad:name"], 0, ["bad:name"],
+            );
+            const statsFloor = computeLanSyncSummaryStats(
+                {a: {size: 2}, b: {size: 1}}, {a: {size: 2}, b: {size: 1}}, ["b"], 0,
+            );
+            const completionOk = stats75.completion === 75
+                && statsEmpty.completion === 100
+                && statsInvalid.completion === 100
+                && statsFloor.completion === 66
+                && lanSyncCompletionPercent(100, 0, 2) === 95
+                && lanSyncCompletionPercent(0, 0, 0) === 100;
+            const reportStats = emptyLanSyncReport();
+            reportStats.stats = stats75;
+            const reportText = formatLanSyncReport(reportStats);
+            const reportCompletionOk = reportText.includes("完成度 75%");
+
+            clearLanRecentChanges();
+            const now = 1_800_000_000_000;
+            const fresh = recordLanRecentChangesFromReport(fakePlugin, fakeTask, {
+                pushed: ["docs/a.md"],
+                pulled: ["notes/b.md"],
+                renamedLocal: [],
+                renamedRemote: ["old.md → new.md"],
+                deletedRemote: ["remote-del.md"],
+                deletedLocal: ["gone.md"],
+                conflictCopies: ["c.md → c（冲突副本）.md"],
+                autoMerged: [],
+                conflicts: [],
+                remoteDeleted: [],
+                ignoredRemoteDeletes: [],
+                revertedLocal: [],
+                skipped: [],
+                plan: [],
+            } as any, {now});
+            const list = listLanRecentChanges();
+            const byPath = new Map(list.map(e => [e.path, e]));
+            const entriesOk = fresh.length === 7 && list.length === 7
+                && byPath.get("notes/b.md")?.action === "modified"
+                && byPath.get("notes/b.md")?.source === "remote"
+                && byPath.get("notes/b.md")?.modifiedBy === "Pixel 9"
+                && byPath.get("docs/a.md")?.modifiedBy === "本机"
+                && byPath.get("old.md")?.action === "deleted"
+                && byPath.get("new.md")?.action === "added"
+                && byPath.get("remote-del.md")?.source === "local"
+                && byPath.get("gone.md")?.source === "remote"
+                && byPath.get("c（冲突副本）.md")?.action === "added";
+            const filterOk = filterLanRecentChanges(list, {taskId: "other"}).length === 0
+                && filterLanRecentChanges(list, {query: "pixel"}).length === 5
+                && filterLanRecentChanges(list, {taskId: "t-0514", query: "docs"}).length === 1;
+            const pathOk = fileNameOfRecentPath("notes/b.md") === "b.md"
+                && formatLanRecentFolderPath({taskName: "测试任务", taskId: "t-0514", path: "notes/b.md"}) === "[测试任务]/notes"
+                && formatLanRecentFolderPath({taskName: "测试任务", taskId: "t-0514", path: "b.md"}) === "[测试任务]";
+            const openOk = canOpenLanRecentChange({action: "added", type: "file"}) === true
+                && canOpenLanRecentChange({action: "deleted", type: "file"}) === false
+                && formatLanRecentTime(now, false, now + 1000) === "刚刚"
+                && formatLanRecentTime(now, true, now + 1000) !== "刚刚";
+            const synthBase = {time: 1, taskId: "t", taskName: "t", source: "local" as const, modifiedBy: "本机"};
+            const synth = withoutUselessRecentChanges([
+                {...synthBase, id: 1, path: "dir/a.md", action: "added" as const, type: "file" as const},
+                {...synthBase, id: 2, path: "dir", action: "deleted" as const, type: "dir" as const},
+                {...synthBase, id: 3, path: "keep.md", action: "added" as const, type: "file" as const},
+                {...synthBase, id: 4, path: "keep.md", action: "deleted" as const, type: "file" as const},
+                {...synthBase, id: 5, path: "stay.md", action: "modified" as const, type: "file" as const},
+            ]);
+            const withoutUselessOk = synth.length === 3
+                && synth.some(e => e.id === 2) && synth.some(e => e.id === 4) && synth.some(e => e.id === 5);
+
+            recordLanRecentChangesFromReport(fakePlugin, fakeTask, {
+                pushed: ["temp.md"], pulled: [], deletedRemote: [], deletedLocal: [], renamedLocal: [], renamedRemote: [],
+                conflictCopies: [], autoMerged: [], conflicts: [], remoteDeleted: [], ignoredRemoteDeletes: [], revertedLocal: [],
+                skipped: [], plan: [],
+            } as any, {now: now + 1000});
+            recordLanRecentChangesFromReport(fakePlugin, fakeTask, {
+                pushed: [], pulled: [], deletedRemote: ["temp.md"], deletedLocal: [], renamedLocal: [], renamedRemote: [],
+                conflictCopies: [], autoMerged: [], conflicts: [], remoteDeleted: [], ignoredRemoteDeletes: [], revertedLocal: [],
+                skipped: [], plan: [],
+            } as any, {now: now + 2000});
+            const afterDelete = listLanRecentChanges().filter(e => e.path === "temp.md");
+            const supersededOk = afterDelete.length === 1 && afterDelete[0].action === "deleted" && afterDelete[0].source === "local";
+
+            const diag = await buildLanSyncDiagnosticsReport(this as any);
+            const diagOk = diag.includes("## 最近变更(") && diag.includes("docs/a.md") && diag.includes("Pixel 9");
+
+            const watchNow = 1_800_000_000_000;
+            const watchIssue = describeLanWatcherIssue({watchError: "EACCES: permission denied", watchRetryAt: watchNow + 30_000, watchRetries: 2}, watchNow);
+            const watchOk = !!watchIssue
+                && watchIssue.label === "本机监听异常 · 30 秒后重试（第 2 次）"
+                && watchIssue.detail.includes("EACCES")
+                && watchIssue.title.includes("WatchError")
+                && describeLanWatcherIssue({watchRetryAt: watchNow + 30_000}, watchNow) === null;
+            res = {completionOk, reportCompletionOk, entriesOk, filterOk, pathOk, openOk, withoutUselessOk, supersededOk, diagOk, watchOk};
+        } finally {
+            try {
+                if (hasPrevRecent) {
+                    if (prevRecentRaw === null) localStorage.removeItem(LAN_RECENT_CHANGES_KEY);
+                    else localStorage.setItem(LAN_RECENT_CHANGES_KEY, prevRecentRaw);
+                }
+                window.dispatchEvent(new CustomEvent("syfe-lan-sync-recent-changes"));
+            } catch { /* 忽略 */ }
         }
         return JSON.stringify(res);
     }

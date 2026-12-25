@@ -1048,6 +1048,19 @@ export interface LanSyncSummaryStats {
     /** 无效文件名（Windows 不兼容/换名被跳过）：不计入需处理/已同步，单独统计（参考 Syncthing FolderSummary.InvalidFiles / ed38528d7） */
     invalidFiles: number;
     invalidBytes: number;
+    /** 文件夹完成度百分比（0–100，向下取整；参考 Syncthing FolderCompletion / Android LocalCompletion） */
+    completion: number;
+}
+
+/** 计算文件夹完成度百分比（参考 Syncthing FolderCompletion.setCompletionPct / Android LocalCompletion）：
+ *  空全局（0 字节）或无待处理字节时视为 100%；仅剩待处理项且没有字节可算时按 Syncthing 的 95% 处理。 */
+export function lanSyncCompletionPercent(globalBytes: number, needBytes: number, needItems = 0): number {
+    const global = Math.max(0, Number(globalBytes) || 0);
+    const need = Math.max(0, Number(needBytes) || 0);
+    if (global <= 0) return 100;
+    if (need <= 0) return needItems > 0 ? 95 : 100;
+    if (need > global) return 0;
+    return Math.max(0, Math.min(100, Math.floor(((global - need) / global) * 100)));
 }
 
 /** 按扫描结果与最终计划生成文件夹摘要（参考 Syncthing FolderSummary；纯函数便于诊断/测试复用）。
@@ -1105,6 +1118,7 @@ export function computeLanSyncSummaryStats(
         ignoreRules: Math.max(0, Math.floor(Number(ignoreRules) || 0)),
         invalidFiles,
         invalidBytes,
+        completion: lanSyncCompletionPercent(inSyncBytes + needBytes, needBytes, needFiles),
     };
 }
 
@@ -12289,7 +12303,10 @@ export function formatLanSyncReport(report: LanSyncReport): string {
     if (report.stats) {
         const s = report.stats;
         const fmt = (n: number): string => (n > 0 && n < 1024 ? `${n}B` : formatDiskBytes(Math.max(0, n)));
-        lines.push(`同步统计: 本机 ${s.localFiles} 个/${fmt(s.localBytes)} · 对端 ${s.remoteFiles} 个/${fmt(s.remoteBytes)} · 需处理 ${s.needFiles} 个/${fmt(s.needBytes)} · 已同步 ${s.inSyncFiles} 个/${fmt(s.inSyncBytes)}`);
+        const completion = Number.isFinite(Number(s.completion))
+            ? Math.max(0, Math.min(100, Math.floor(Number(s.completion))))
+            : lanSyncCompletionPercent(s.inSyncBytes + s.needBytes, s.needBytes, s.needFiles);
+        lines.push(`同步统计: 完成度 ${completion}% · 本机 ${s.localFiles} 个/${fmt(s.localBytes)} · 对端 ${s.remoteFiles} 个/${fmt(s.remoteBytes)} · 需处理 ${s.needFiles} 个/${fmt(s.needBytes)} · 已同步 ${s.inSyncFiles} 个/${fmt(s.inSyncBytes)}`);
     }
     const push = (label: string, list: string[]) => {
         if (list.length === 0) return;

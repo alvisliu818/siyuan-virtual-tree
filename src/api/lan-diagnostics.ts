@@ -3,6 +3,8 @@
 // 不写访问令牌。预览(计划生成)不写入,避免把只读扫描混进同步历史。
 import type {Plugin} from "siyuan";
 import type {LanSyncReport, LanSyncSummaryStats, LanSyncTask} from "./lan-sync";
+import {lanSyncCompletionPercent} from "./lan-sync";
+import {recordLanRecentChangesFromReport} from "./lan-sync-recent-changes";
 import {deviceLocalRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, saveLocalStateJson} from "../utils/local-state";
 import {removeLanHistoryDocLocal} from "../utils/lan-history";
@@ -95,18 +97,26 @@ function capStats(raw: unknown): LanSyncSummaryStats | undefined {
     if (!raw || typeof raw !== "object") return undefined;
     const s = raw as any;
     const num = (v: unknown): number => Math.max(0, Math.floor(Number(v) || 0));
+    const inSyncBytes = num(s.inSyncBytes);
+    const needBytes = num(s.needBytes);
+    const needFiles = num(s.needFiles);
+    const completionRaw = Number(s.completion);
+    const completion = Number.isFinite(completionRaw) && s.completion !== undefined && s.completion !== null
+        ? Math.max(0, Math.min(100, Math.floor(completionRaw)))
+        : lanSyncCompletionPercent(inSyncBytes + needBytes, needBytes, needFiles);
     return {
         localFiles: num(s.localFiles),
         localBytes: num(s.localBytes),
         remoteFiles: num(s.remoteFiles),
         remoteBytes: num(s.remoteBytes),
-        needFiles: num(s.needFiles),
-        needBytes: num(s.needBytes),
+        needFiles,
+        needBytes,
         inSyncFiles: num(s.inSyncFiles),
-        inSyncBytes: num(s.inSyncBytes),
+        inSyncBytes,
         ignoreRules: num(s.ignoreRules),
         invalidFiles: num(s.invalidFiles),
         invalidBytes: num(s.invalidBytes),
+        completion,
     };
 }
 
@@ -259,6 +269,13 @@ export async function recordLanSyncRun(
     const runs = await loadRuns(plugin);
     runs.unshift(record);
     await saveRuns(plugin, runs);
+    if (report && input.phase !== "error") {
+        try {
+            recordLanRecentChangesFromReport(plugin, task, report, {now: finishedAt});
+        } catch {
+            /* 最近变更写入失败不影响同步记录 */
+        }
+    }
 }
 
 export async function listLanSyncRuns(plugin: Plugin, taskId?: string): Promise<LanSyncRunRecord[]> {
