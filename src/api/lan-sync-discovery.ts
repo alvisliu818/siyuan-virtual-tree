@@ -470,6 +470,12 @@ export interface LanPeer {
     tempSenderId?: string;
     /** 移动端临时接收经电脑端服务端转发（地址是本机电脑 IP:端口） */
     viaAgent?: boolean;
+    /** 发现协议：syfe 为本插件私有 UDP 广播（缺省），localsend 为官方 LocalSend v2 局域网客户端 */
+    protocol?: "syfe" | "localsend";
+    /** LocalSend 客户端协议版本（如 2.2） */
+    version?: string;
+    /** LocalSend 设备型号（如 Windows / iPhone） */
+    deviceModel?: string;
 }
 
 interface DiscoveryPacket {
@@ -570,6 +576,11 @@ let multicastJoined = 0;
 let multicastError = "";
 let multicastGroup = "";
 let multicastPort = 0;
+let localSendSocket: any = null;
+let localSendReady = false;
+let localSendError = "";
+let localSendJoined = 0;
+const localSendPeers = new Map<string, LanPeer>();
 let boundMulticastKey = "off";
 let broadcastTimer: ReturnType<typeof setInterval> | null = null;
 let pluginRef: any = null;
@@ -947,6 +958,122 @@ function prune(): void {
     for (const [id, peer] of peers) {
         if (now - peer.lastSeen > PEER_TTL_MS) peers.delete(id);
     }
+    for (const [id, peer] of localSendPeers) {
+        if (now - peer.lastSeen > PEER_TTL_MS) localSendPeers.delete(id);
+    }
+}
+
+/** 解析官方 LocalSend v2 组播公告（224.0.0.167:53317，字段 alias/version/fingerprint/port/protocol）。 */
+function parseLocalSendAnnouncement(text: string, address: string): LanPeer | null {
+    try {
+        const data = JSON.parse(String(text || ""));
+        if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+        const fingerprint = String(data.fingerprint || "").trim().slice(0, 128);
+        const port = Math.max(0, Math.round(Number(data.port) || 0));
+        const addr = String(address || "").trim();
+        if (!fingerprint || !port || !addr) return null;
+        if (fingerprint === deviceId()) return null;
+        const protocol = String(data.protocol || "http").trim().toLowerCase();
+        // 官方客户端默认开启 HTTPS（mTLS/自签证书）；本插件仅实现 HTTP 协议收发，跳过 HTTPS 公告
+        if (protocol !== "http") return null;
+        const version = String(data.version || "").trim().slice(0, 24);
+        if (version && !/^2(?:\.|$)/.test(version)) return null; // 仅 LocalSend v2 协议
+        return {
+            deviceId: `localsend:${fingerprint}`,
+            name: String(data.alias || "局域网互传设备").trim().slice(0, RECENT_PEER_NAME_MAX) || "局域网互传设备",
+            address: addr,
+            port,
+            roots: [],
+            lastSeen: Date.now(),
+            tempEnabled: true,
+            tempToken: "",
+            tempPinRequired: false,
+            tempSenderId: fingerprint,
+            protocol: "localsend",
+            version,
+            deviceModel: String(data.deviceModel || "").trim().slice(0, 80),
+        };
+    } catch {
+        return null;
+    }
+}
+
+function onLocalSendMessage(msg: Uint8Array, rinfo: {address?: string}): void {
+    const peer = parseLocalSendAnnouncement(new TextDecoder().decode(msg), String(rinfo?.address || ""));
+    if (!peer) return;
+    const prev = localSendPeers.get(peer.deviceId);
+    localSendPeers.set(peer.deviceId, peer);
+    if (!prev || prev.address !== peer.address || prev.port !== peer.port || prev.name !== peer.name) {
+        recordLanVerbose("discovery", `发现 LocalSend 设备 ${peer.name} ${peer.address}:${peer.port}`, {
+            version: peer.version || "",
+            model: peer.deviceModel || "",
+        });
+    }
+}
+
+/** 测试用：把官方 LocalSend v2 组播公告注入发现表（不依赖真实组播网卡）。 */
+export function injectLanLocalSendAnnouncementForTest(message: string, address = "192.168.1.50"): boolean {
+    const peer = parseLocalSendAnnouncement(message, address);
+    if (!peer) return false;
+    localSendPeers.set(peer.deviceId, peer);
+    return true;
+}
+
+function startLocalSendListener(dgram: any): void {
+    if (!pluginRef || pluginRef.config?.lanTempLocalSendCompat === false) return;
+    if (localSendSocket) return;
+    try {
+        const sock = dgram.createSocket({type: "udp4", reuseAddr: true});
+        localSendSocket = sock;
+        localSendReady = false;
+        localSendError = "";
+        localSendJoined = 0;
+        sock.on("error", (err: Error) => {
+            localSendError = String(err?.message || err).slice(0, 200);
+            recordLanVerbose("discovery", `LocalSend 组播发现监听错误: ${localSendError}`);
+        });
+        sock.on("message", (msg: Uint8Array, rinfo: {address?: string}) => onLocalSendMessage(msg, rinfo));
+        sock.bind(LOCALSEND_MULTICAST_PORT, () => {
+            if (localSendSocket !== sock) return;
+            try { sock.setMulticastTTL(1); } catch { /* 忽略 */ }
+            try { sock.setMulticastLoopback(true); } catch { /* 忽略 */ }
+            let joined = 0;
+            for (const entry of ipv4Entries()) {
+                try {
+                    sock.addMembership(LOCALSEND_MULTICAST_GROUP, entry.address);
+                    joined++;
+                } catch {
+                    // 单网卡加入失败不影响其它网卡
+                }
+            }
+            if (!joined) {
+                try {
+                    sock.addMembership(LOCALSEND_MULTICAST_GROUP);
+                    joined = 1;
+                } catch (e) {
+                    localSendError = String((e as Error)?.message || e).slice(0, 200);
+                }
+            }
+            localSendJoined = joined;
+            localSendReady = true;
+            recordLanVerbose("discovery", `LocalSend 组播发现已监听 ${LOCALSEND_MULTICAST_GROUP}:${LOCALSEND_MULTICAST_PORT}`, {joined});
+        });
+    } catch (e) {
+        localSendError = String((e as Error)?.message || e).slice(0, 200);
+        localSendSocket = null;
+        recordLanVerbose("discovery", `LocalSend 组播发现启动失败: ${localSendError}`);
+    }
+}
+
+function stopLocalSendListener(): void {
+    if (localSendSocket) {
+        try { localSendSocket.close(); } catch { /* 忽略 */ }
+        localSendSocket = null;
+    }
+    localSendReady = false;
+    localSendError = "";
+    localSendJoined = 0;
+    localSendPeers.clear();
 }
 
 function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
@@ -1138,6 +1265,7 @@ export function startLanDiscovery(plugin: any): boolean {
         // 保存 socket 以便 stop 时即使 bind 尚未完成也能关闭
         socket = sock;
         startLanMulticastSocket(dgram, settings);
+        startLocalSendListener(dgram);
         return true;
     } catch (e) {
         starting = false;
@@ -1177,6 +1305,10 @@ export function getLanDiscoveryDebug(): Record<string, any> {
         multicastActive: !!socket6 && multicastReady,
         multicastJoined,
         multicastError,
+        localSendActive: !!localSendSocket && localSendReady,
+        localSendJoined,
+        localSendError,
+        localSendPeerCount: localSendPeers.size,
         boundMulticastKey,
         peerCount: peers.size,
     };
@@ -1292,6 +1424,7 @@ export function stopLanDiscovery(): void {
     multicastPort = 0;
     advertisePort = 0;
     peers.clear();
+    stopLocalSendListener();
     reportedErrors.clear();
     pluginRef = null;
 }
@@ -1320,11 +1453,12 @@ function localAgentPeers(): LanPeer[] {
 /** 当前在线的同网段设备(20 秒内收到过广播)，以及经本机服务端接入的移动端。 */
 export function listLanPeers(): LanPeer[] {
     prune();
-    return [...Array.from(peers.values()), ...localAgentPeers()].sort((a, b) => b.lastSeen - a.lastSeen);
+    return [...Array.from(peers.values()), ...Array.from(localSendPeers.values()), ...localAgentPeers()].sort((a, b) => b.lastSeen - a.lastSeen);
 }
 
 export function clearLanPeers(): void {
     peers.clear();
+    localSendPeers.clear();
 }
 
 export function lanDiscoverySupported(): boolean {
@@ -1345,8 +1479,19 @@ export function lanLocalDeviceId(): string {
     return deviceId();
 }
 
-/** 临时接收开关/名称变更后立即重播一次 UDP 广播，无需等下一个 5 秒周期。 */
+/** 临时接收开关/名称/第三方互传兼容变更后立即重播一次 UDP 广播，无需等下一个 5 秒周期。 */
 export function refreshLanDiscovery(): void {
+    if (socket) {
+        const wantLocalSend = !!pluginRef && pluginRef.config?.lanTempLocalSendCompat !== false;
+        if (wantLocalSend && !localSendSocket) {
+            try {
+                const dgram = getNativeRequire()?.("dgram");
+                if (dgram) startLocalSendListener(dgram);
+            } catch { /* 忽略 */ }
+        } else if (!wantLocalSend && localSendSocket) {
+            stopLocalSendListener();
+        }
+    }
     broadcast();
 }
 

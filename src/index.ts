@@ -374,7 +374,7 @@ import {buildLanSyncFileIndex, loadLanSyncFileIndex, buildLanSyncFileDetail, lis
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
 import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget, noteLanSystemError, getLanSystemErrors, getLanSystemErrorCount, clearLanSystemErrors, restoreLanSystemErrorsForTest, resetLanSystemErrorsForTest, formatLanSystemErrorLine, formatLanSystemErrorDetail} from "./api/lan-sync-stats";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
-import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors} from "./api/lan-sync-discovery";
+import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, injectLanLocalSendAnnouncementForTest} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, describeLanWatcherIssue, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions, formatLanRunDecision, getLanRunConditionAllow, getLanRunConditionSkip} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
@@ -454,10 +454,12 @@ import {
     rejectLanTempTransfer,
     removeLanTempFavorite,
     removeLanTempHistoryEntry,
+    resetLanTempState,
     resetLanTempPinFailures,
     updateLanTempPendingSelection,
     resolveLanTempReceiveDir,
-    verifyLanTempPin,
+    handleLocalSendCancelNotification, parseLanTempLocalSendAddress, verifyLanTempPin,
+    type LanTempConnection,
 } from "./api/lan-sync-temp";
 import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-link-placements";
 import {markDaemonUiCommandsLayoutReady, startDaemonUiCommandWatcher} from "./utils/daemon-ui-commands";
@@ -12704,15 +12706,68 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     async lanTempPing(baseUrl: string, token?: string): Promise<any> {
-        const conn = parseLanTempConnectionString(baseUrl, token || "");
+        const tok = String(token || "").trim();
+        let conn: LanTempConnection | null = null;
+        if (!tok) {
+            // 空令牌优先按 LocalSend v2 地址解析（默认端口 53317，保留 https 以给出明确不支持提示）
+            const ls = parseLanTempLocalSendAddress(baseUrl);
+            if (ls) conn = {baseUrl: ls.baseUrl, token: "", protocol: "localsend"};
+        }
+        if (!conn) conn = parseLanTempConnectionString(baseUrl, tok);
         if (!conn) throw new Error("无法识别临时传送地址");
+        if (!tok && !conn.token) conn.protocol = "localsend";
         return await lanTempPing(conn);
     }
 
     async lanTempSend(baseUrl: string, token: string, paths: string[], message?: string): Promise<any> {
-        const conn = parseLanTempConnectionString(baseUrl, token || "");
+        const tok = String(token || "").trim();
+        let conn: LanTempConnection | null = null;
+        if (!tok) {
+            const ls = parseLanTempLocalSendAddress(baseUrl);
+            if (ls) conn = {baseUrl: ls.baseUrl, token: "", protocol: "localsend"};
+        }
+        if (!conn) conn = parseLanTempConnectionString(baseUrl, tok);
         if (!conn) throw new Error("无法识别临时传送地址");
+        if (!tok && !conn.token) conn.protocol = "localsend";
         return await lanTempSendPaths(conn, paths, {message});
+    }
+
+    /** 测试用：把官方 LocalSend v2 组播公告注入发现表（验证发现、设备面板与快照）。 */
+    injectLocalSendAnnouncementForTest(message: string, address = "192.168.1.50"): boolean {
+        return injectLanLocalSendAnnouncementForTest(message, address);
+    }
+
+    /** 测试用：模拟 LocalSend 对端 /v2/cancel 通知（发送端服务端收到取消或外部触发）。 */
+    handleLocalSendCancelNotificationForTest(sessionId: string, remoteAddr = "127.0.0.1"): boolean {
+        return handleLocalSendCancelNotification(this as any, sessionId, remoteAddr);
+    }
+
+    /** 测试用：带 AbortSignal/PIN 的临时发送入口（私有或 LocalSend v2 均可，空令牌按 LocalSend 处理）。 */
+    async lanTempSendWithSignalForTest(baseUrl: string, token: string, paths: string[], opts?: {signal?: AbortSignal; pin?: string; message?: string}): Promise<any> {
+        const tok = String(token || "").trim();
+        let conn: LanTempConnection | null = null;
+        if (!tok) {
+            const ls = parseLanTempLocalSendAddress(baseUrl);
+            if (ls) conn = {baseUrl: ls.baseUrl, token: "", protocol: "localsend"};
+        }
+        if (!conn) conn = parseLanTempConnectionString(baseUrl, tok);
+        if (!conn) throw new Error("无法识别临时传送地址");
+        if (!tok && !conn.token) conn.protocol = "localsend";
+        return await lanTempSendPaths(conn, paths, {message: opts?.message, signal: opts?.signal, pin: opts?.pin});
+    }
+
+    /** 测试用：重启/停止局域网发现（验证 LocalSend 组播监听启停与调试快照）。 */
+    restartLanDiscoveryForTest(): void {
+        restartLanDiscovery(this);
+    }
+
+    stopLanDiscoveryForTest(): void {
+        stopLanDiscovery();
+    }
+
+    /** 测试用：重置临时传送内存状态（接收/发送会话与暂存目录）。 */
+    lanTempResetStateForTest(): void {
+        resetLanTempState();
     }
 
     /** 通用差异入口:文本/二进制由 diff-dialog 自动分流 */

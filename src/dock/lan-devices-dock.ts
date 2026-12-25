@@ -99,6 +99,10 @@ export interface LanDevicesPeerView {
     statsText?: string;
     /** 对端完成度摘要（参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion） */
     completionText?: string;
+    /** 发现协议：syfe 私有广播 / localsend 官方 LocalSend v2 */
+    protocol?: "syfe" | "localsend";
+    version?: string;
+    deviceModel?: string;
 }
 
 /** 最近在线过的离线设备（本地缓存，不包含令牌）。 */
@@ -178,11 +182,15 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
     const rawPeers = listLanPeers();
     const peers = rawPeers.map(peer => {
         const localAgent = String(peer.deviceId || "").startsWith("localagent:");
+        const isLocalSend = peer.protocol === "localsend";
         const baseUrl = peer.address && peer.port ? `http://${formatLanHostForUrl(peer.address)}:${peer.port}` : "";
         const tempSenderId = String(peer.tempSenderId || "");
+        const tempEnabled = isLocalSend
+            ? peer.tempEnabled !== false && !!peer.address && peer.port > 0
+            : peer.tempEnabled === true && !!peer.tempToken && !!peer.address && peer.port > 0;
         return {
             deviceId: peer.deviceId,
-            name: peer.name || "SiYuan 设备",
+            name: peer.name || (isLocalSend ? "局域网互传设备" : "SiYuan 设备"),
             address: peer.address || "",
             port: peer.port || 0,
             roots: (peer.roots || []).map(root => ({
@@ -193,17 +201,20 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
             rootNames: (peer.roots || []).map(root => root.name || root.id),
             lastSeen: peer.lastSeen || now,
             ageMs: Math.max(0, now - (peer.lastSeen || now)),
-            tempEnabled: peer.tempEnabled === true && !!peer.tempToken && !!peer.address && peer.port > 0,
+            tempEnabled,
             hasTempToken: !!peer.tempToken,
             tempPinRequired: peer.tempPinRequired === true,
             tempSenderId,
-            favorite: isLanTempFavorite(peer.deviceId) || (!!tempSenderId && isLanTempFavorite(tempSenderId)),
+            favorite: isLocalSend ? false : (isLanTempFavorite(peer.deviceId) || (!!tempSenderId && isLanTempFavorite(tempSenderId))),
             viaAgent: peer.viaAgent === true,
             localAgent,
             baseUrl,
             tempConnectionString: peerTempConnection(peer),
             statsText: statsTextFor(peer.deviceId, tempSenderId),
             completionText: completionTextFor(peer.deviceId, tempSenderId, peer.address || "", peer.port || 0),
+            protocol: isLocalSend ? ("localsend" as const) : ("syfe" as const),
+            version: isLocalSend ? String(peer.version || "") : undefined,
+            deviceModel: isLocalSend ? String(peer.deviceModel || "") : undefined,
         };
     });
     const localDeviceId = lanLocalDeviceId();
@@ -513,14 +524,19 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                     return;
                 }
                 const html = snap.peers.map(peer => {
-                    const meta = peer.viaAgent
-                        ? (peer.localAgent ? "经本机服务端转发" : "经电脑端服务端转发")
-                        : "局域网直连";
-                    const kindBadge = peer.viaAgent
-                        ? `<span class="syfe-landevices__badge syfe-landevices__badge--agent">${peer.localAgent ? "移动端 · 本机转发" : "移动端 · 经转发"}</span>`
-                        : `<span class="syfe-landevices__badge">SiYuan 设备</span>`;
+                    const isLocalSend = peer.protocol === "localsend";
+                    const meta = isLocalSend
+                        ? `第三方互传 v2 直连${peer.version ? " · v" + peer.version : ""}${peer.deviceModel ? " · " + peer.deviceModel : ""}`
+                        : peer.viaAgent
+                            ? (peer.localAgent ? "经本机服务端转发" : "经电脑端服务端转发")
+                            : "局域网直连";
+                    const kindBadge = isLocalSend
+                        ? `<span class="syfe-landevices__badge syfe-landevices__badge--agent">第三方互传 v2</span>`
+                        : peer.viaAgent
+                            ? `<span class="syfe-landevices__badge syfe-landevices__badge--agent">${peer.localAgent ? "移动端 · 本机转发" : "移动端 · 经转发"}</span>`
+                            : `<span class="syfe-landevices__badge">SiYuan 设备</span>`;
                     const recvBadge = peer.tempEnabled
-                        ? `<span class="syfe-landevices__badge syfe-landevices__badge--ok">可接收文件${peer.tempPinRequired ? " · 需要 PIN" : ""}</span>`
+                        ? `<span class="syfe-landevices__badge syfe-landevices__badge--ok">${isLocalSend ? "可用第三方互传 v2 发送" : "可接收文件"}${peer.tempPinRequired ? " · 需要 PIN" : ""}</span>`
                         : `<span class="syfe-landevices__badge syfe-landevices__badge--off">未开临时接收</span>`;
                     const rootBadge = peer.roots.length
                         ? `<span class="syfe-landevices__badge syfe-landevices__badge--ok">可同步 · ${peer.roots.length} 个共享根</span>`
@@ -535,7 +551,9 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         peer.tempEnabled
                             ? `<button class="b3-button b3-button--outline syfe-landevices__btn" data-action="send" data-peer-id="${esc(peer.deviceId)}">发送文件</button>`
                             : "",
-                        `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="toggle-fav" data-peer-id="${esc(peer.deviceId)}">${peer.favorite ? "取消收藏" : "收藏"}</button>`,
+                        isLocalSend
+                            ? ""
+                            : `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="toggle-fav" data-peer-id="${esc(peer.deviceId)}">${peer.favorite ? "取消收藏" : "收藏"}</button>`,
                         `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="copy-addr" data-peer-id="${esc(peer.deviceId)}">复制地址</button>`,
                         peer.tempConnectionString
                             ? `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="copy-code" data-peer-id="${esc(peer.deviceId)}">复制连接码</button>`
@@ -760,7 +778,8 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 }
                 if (action === "send") {
                     e.preventDefault();
-                    if (!peer.tempEnabled || !peer.tempToken || !peer.address || !peer.port) {
+                    const isLocalSendPeer = peer.protocol === "localsend";
+                    if (!peer.tempEnabled || !peer.address || !peer.port || (!isLocalSendPeer && !peer.tempToken)) {
                         showMessage("该设备未开启临时接收", 3000, "error");
                         return;
                     }
@@ -769,9 +788,10 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         target: {
                             name: peer.name || "局域网设备",
                             baseUrl: `http://${formatLanHostForUrl(peer.address)}:${peer.port}`,
-                            token: peer.tempToken,
+                            token: isLocalSendPeer ? "" : String(peer.tempToken || ""),
                             peerId: peer.deviceId,
                             pinRequired: peer.tempPinRequired === true,
+                            protocol: isLocalSendPeer ? "localsend" : undefined,
                         },
                     });
                 }
