@@ -1170,6 +1170,58 @@ export function getLanDiscoveryDebug(): Record<string, any> {
     };
 }
 
+// ===== 发现通道状态（参考 Android StatusFragment mAnnounceServer 的 connected/total 语义） =====
+
+export interface LanDiscoveryChannelStatus {
+    /** 当前真正在对外广播的通道数 */
+    active: number;
+    /** 已启用且受支持的本机发现通道总数（IPv4 广播 1 + IPv6 组播开关 0/1） */
+    total: number;
+    ipv4Active: boolean;
+    ipv6Enabled: boolean;
+    ipv6Active: boolean;
+}
+
+export function resolveLanDiscoveryChannelStatus(
+    settings: {enabled?: boolean; multicastEnabled?: boolean},
+    debug: {supported?: boolean; active?: boolean; advertisePort?: number; multicastActive?: boolean},
+): LanDiscoveryChannelStatus {
+    const supported = debug?.supported === true;
+    const enabled = settings?.enabled !== false && supported;
+    const ipv6Enabled = settings?.multicastEnabled !== false;
+    const ipv4Active = enabled && debug?.active === true && Number(debug?.advertisePort) > 0;
+    const ipv6Active = enabled && ipv6Enabled && debug?.active === true && debug?.multicastActive === true;
+    const total = enabled ? 1 + (ipv6Enabled ? 1 : 0) : 0;
+    return {
+        active: (ipv4Active ? 1 : 0) + (ipv6Active ? 1 : 0),
+        total,
+        ipv4Active,
+        ipv6Enabled,
+        ipv6Active,
+    };
+}
+
+export function getLanDiscoveryChannelStatus(): LanDiscoveryChannelStatus {
+    return resolveLanDiscoveryChannelStatus(getLanDiscoverySettings(), getLanDiscoveryDebug());
+}
+
+/** 紧凑文本：2/2、1/2、未启用。 */
+export function formatLanDiscoveryChannelCount(st: LanDiscoveryChannelStatus): string {
+    const total = Math.max(0, Math.floor(Number(st?.total) || 0));
+    if (total <= 0) return "未启用";
+    const active = Math.min(total, Math.max(0, Math.floor(Number(st?.active) || 0)));
+    return `${active}/${total}`;
+}
+
+/** 诊断详情：2/2（IPv4 广播 活跃 · IPv6 组播 活跃）。 */
+export function describeLanDiscoveryChannels(st: LanDiscoveryChannelStatus): string {
+    const total = Math.max(0, Math.floor(Number(st?.total) || 0));
+    if (total <= 0) return "未启用";
+    const parts = [`IPv4 广播 ${st.ipv4Active ? "活跃" : "未广播"}`];
+    if (st.ipv6Enabled) parts.push(`IPv6 组播 ${st.ipv6Active ? "活跃" : "未就绪"}`);
+    return `${formatLanDiscoveryChannelCount(st)}（${parts.join(" · ")}）`;
+}
+
 /** 服务端启动/停止时更新广播端口:0 表示本机未开同步服务,只监听不广播。 */
 export function setLanDiscoveryAdvertise(port: number): void {
     advertisePort = Math.max(0, Number(port) || 0);

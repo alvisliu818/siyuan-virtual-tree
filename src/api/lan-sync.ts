@@ -1048,6 +1048,10 @@ export interface LanSyncSummaryStats {
     /** 无效文件名（Windows 不兼容/换名被跳过）：不计入需处理/已同步，单独统计（参考 Syncthing FolderSummary.InvalidFiles / ed38528d7） */
     invalidFiles: number;
     invalidBytes: number;
+    /** 仅拉取（Receive Only）本机未回传的变更数量/字节（参考 Syncthing FolderSummary.ReceiveOnlyChangedFiles/Bytes） */
+    receiveOnlyChangedFiles: number;
+    receiveOnlyChangedDeletes: number;
+    receiveOnlyChangedBytes: number;
     /** 文件夹完成度百分比（0–100，向下取整；参考 Syncthing FolderCompletion / Android LocalCompletion） */
     completion: number;
 }
@@ -1064,13 +1068,16 @@ export function lanSyncCompletionPercent(globalBytes: number, needBytes: number,
 }
 
 /** 按扫描结果与最终计划生成文件夹摘要（参考 Syncthing FolderSummary；纯函数便于诊断/测试复用）。
- *  invalidPaths 为被判定为无效文件名（如 Windows 不兼容）的路径：它们不是可同步项，不计入 need/inSync。 */
+ *  invalidPaths 为被判定为无效文件名（如 Windows 不兼容）的路径：它们不是可同步项，不计入 need/inSync。
+ *  receiveOnlyPaths 为仅拉取模式本机未回传的修改/新增/删除路径（参考 FolderSummary.ReceiveOnlyChanged*）。 */
 export function computeLanSyncSummaryStats(
     local: Record<string, {size?: number}>,
     remote: Record<string, {size?: number}>,
     plannedPaths: Iterable<string>,
     ignoreRules = 0,
     invalidPaths?: Iterable<string>,
+    receiveOnlyPaths?: Iterable<string>,
+    receiveOnlyDeletedPaths?: Iterable<string>,
 ): LanSyncSummaryStats {
     const planned = new Set<string>();
     for (const rel of plannedPaths) planned.add(rel);
@@ -1106,6 +1113,19 @@ export function computeLanSyncSummaryStats(
             inSyncBytes += size;
         }
     }
+    let receiveOnlyChangedFiles = 0;
+    let receiveOnlyChangedBytes = 0;
+    const receiveOnlyValid = new Set<string>();
+    for (const rel of new Set<string>(receiveOnlyPaths || [])) {
+        if (!allRels.has(rel) || invalidSet.has(rel)) continue;
+        receiveOnlyValid.add(rel);
+        receiveOnlyChangedFiles++;
+        receiveOnlyChangedBytes += Math.max(knownSize(local[rel]), knownSize(remote[rel]));
+    }
+    let receiveOnlyChangedDeletes = 0;
+    for (const rel of new Set<string>(receiveOnlyDeletedPaths || [])) {
+        if (receiveOnlyValid.has(rel)) receiveOnlyChangedDeletes++;
+    }
     return {
         localFiles: Object.keys(local).length,
         localBytes,
@@ -1118,6 +1138,9 @@ export function computeLanSyncSummaryStats(
         ignoreRules: Math.max(0, Math.floor(Number(ignoreRules) || 0)),
         invalidFiles,
         invalidBytes,
+        receiveOnlyChangedFiles,
+        receiveOnlyChangedDeletes,
+        receiveOnlyChangedBytes,
         completion: lanSyncCompletionPercent(inSyncBytes + needBytes, needBytes, needFiles),
     };
 }
@@ -9287,7 +9310,16 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     }).length;
     finalizeSummaryStats = (): void => {
         if (report.stats) return;
-        report.stats = computeLanSyncSummaryStats(local, remoteMap, plannedKinds.keys(), ignoreRuleCount, windowsBlocked.keys());
+        const receiveOnly = [...(report.localChanges || []), ...(report.localAdditions || []), ...(report.localDeletions || [])];
+        report.stats = computeLanSyncSummaryStats(
+            local,
+            remoteMap,
+            plannedKinds.keys(),
+            ignoreRuleCount,
+            windowsBlocked.keys(),
+            receiveOnly,
+            report.localDeletions || [],
+        );
     };
 
     onProgress?.("比对差异...");
@@ -12306,7 +12338,7 @@ export function formatLanSyncReport(report: LanSyncReport): string {
         const completion = Number.isFinite(Number(s.completion))
             ? Math.max(0, Math.min(100, Math.floor(Number(s.completion))))
             : lanSyncCompletionPercent(s.inSyncBytes + s.needBytes, s.needBytes, s.needFiles);
-        lines.push(`同步统计: 完成度 ${completion}% · 本机 ${s.localFiles} 个/${fmt(s.localBytes)} · 对端 ${s.remoteFiles} 个/${fmt(s.remoteBytes)} · 需处理 ${s.needFiles} 个/${fmt(s.needBytes)} · 已同步 ${s.inSyncFiles} 个/${fmt(s.inSyncBytes)}`);
+        lines.push(`同步统计: 完成度 ${completion}% · 本机 ${s.localFiles} 个/${fmt(s.localBytes)} · 对端 ${s.remoteFiles} 个/${fmt(s.remoteBytes)} · 需处理 ${s.needFiles} 个/${fmt(s.needBytes)} · 已同步 ${s.inSyncFiles} 个/${fmt(s.inSyncBytes)}${(Number(s.receiveOnlyChangedFiles) || 0) > 0 ? ` · 仅拉取本机变更 ${Number(s.receiveOnlyChangedFiles)} 个/${fmt(Number(s.receiveOnlyChangedBytes) || 0)}${(Number(s.receiveOnlyChangedDeletes) || 0) > 0 ? `（含本机删除 ${Number(s.receiveOnlyChangedDeletes)} 个）` : ""}` : ""}`);
     }
     const push = (label: string, list: string[]) => {
         if (list.length === 0) return;

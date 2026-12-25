@@ -364,10 +364,10 @@ import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
 import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, type SyncPlanChoice} from "./api/lan-sync";
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
-import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail} from "./api/lan-sync-stats";
+import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime} from "./api/lan-sync-stats";
 import {recordLanRecentChangesFromReport, listLanRecentChanges, clearLanRecentChanges, filterLanRecentChanges, withoutUselessRecentChanges, formatLanRecentFolderPath, fileNameOfRecentPath, canOpenLanRecentChange, formatLanRecentTime, LAN_RECENT_CHANGES_KEY} from "./api/lan-sync-recent-changes";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
-import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost} from "./api/lan-sync-discovery";
+import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, describeLanWatcherIssue, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
@@ -14223,6 +14223,89 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             } catch { /* 忽略 */ }
         }
         return JSON.stringify(res);
+    }
+
+    /** 调试/测试：0.6.515 运行状态（uptime/内存）、发现通道（announce server 语义）与仅拉取统计（ReceiveOnlyChanged*） */
+    async lanSyncReferenceEnhancements0515ForTest(): Promise<string> {
+        const baseStats = computeLanSyncSummaryStats(
+            {a: {size: 100}, b: {size: 50}, "bad:name": {size: 7}},
+            {a: {size: 100}, b: {size: 50}, c: {size: 30}, "bad:name": {size: 7}},
+            ["c"],
+            2,
+            ["bad:name"],
+            ["a", "b", "gone", "bad:name"],
+            ["b"],
+        );
+        const plainStats = computeLanSyncSummaryStats({a: {size: 10}}, {a: {size: 10}}, [], 0);
+        const statsReceiveOnlyOk = baseStats.receiveOnlyChangedFiles === 2
+            && baseStats.receiveOnlyChangedBytes === 150
+            && baseStats.receiveOnlyChangedDeletes === 1
+            && baseStats.invalidFiles === 1
+            && plainStats.receiveOnlyChangedFiles === 0
+            && plainStats.receiveOnlyChangedBytes === 0
+            && plainStats.receiveOnlyChangedDeletes === 0;
+        const roReport = emptyLanSyncReport();
+        roReport.stats = baseStats;
+        const roText = formatLanSyncReport(roReport);
+        const reportReceiveOnlyOk = roText.includes("完成度")
+            && roText.includes("仅拉取本机变更 2 个/150B（含本机删除 1 个）");
+
+        const uptimeOk = formatLanRuntimeUptime(0) === "0m"
+            && formatLanRuntimeUptime(59) === "0m"
+            && formatLanRuntimeUptime(125) === "2m"
+            && formatLanRuntimeUptime(3725) === "1h 02m"
+            && formatLanRuntimeUptime(90061) === "1d 01h 01m";
+        const snap = getLanRuntimeStatusSnapshot(1_800_000_125_000, {
+            startedAt: 1_800_000_000_000,
+            memory: {rssBytes: 188743680, heapUsedBytes: 104857600, heapTotalBytes: 209715200, memorySource: "process"},
+        });
+        const rtDetail = formatLanRuntimeStatusDetail(snap, {active: 2, total: 2});
+        const perfDetail = formatLanRuntimeStatusDetail({...snap, memorySource: "performance", rssBytes: 0, heapUsedBytes: 1048576});
+        const runtimeOk = snap.uptimeSec === 125
+            && snap.rssBytes === 188743680
+            && rtDetail.includes("运行时长 2m")
+            && rtDetail.includes("常驻 180 MB")
+            && rtDetail.includes("JS 堆 100 MB")
+            && rtDetail.includes("发现通道 2/2")
+            && perfDetail.includes("内存 JS 堆 1.00 MB")
+            && !perfDetail.includes("常驻");
+
+        const fullChannels = resolveLanDiscoveryChannelStatus(
+            {enabled: true, multicastEnabled: true},
+            {supported: true, active: true, advertisePort: 39199, multicastActive: true},
+        );
+        const partialChannels = resolveLanDiscoveryChannelStatus(
+            {enabled: true, multicastEnabled: true},
+            {supported: true, active: true, advertisePort: 0, multicastActive: false},
+        );
+        const v4OnlyChannels = resolveLanDiscoveryChannelStatus(
+            {enabled: true, multicastEnabled: false},
+            {supported: true, active: true, advertisePort: 39199, multicastActive: false},
+        );
+        const offChannels = resolveLanDiscoveryChannelStatus(
+            {enabled: false, multicastEnabled: true},
+            {supported: true, active: true, advertisePort: 39199, multicastActive: true},
+        );
+        const channelsOk = fullChannels.active === 2 && fullChannels.total === 2
+            && partialChannels.active === 0 && partialChannels.total === 2
+            && v4OnlyChannels.active === 1 && v4OnlyChannels.total === 1
+            && offChannels.active === 0 && offChannels.total === 0
+            && formatLanDiscoveryChannelCount(offChannels) === "未启用"
+            && describeLanDiscoveryChannels(fullChannels).includes("IPv4 广播 活跃")
+            && describeLanDiscoveryChannels(partialChannels).includes("IPv6 组播 未就绪");
+
+        const diag = await buildLanSyncDiagnosticsReport(this as any);
+        const diagOk = diag.includes("发现通道:") && diag.includes("运行状态:运行时长 ")
+            && diag.includes("参考 Syncthing /rest/system/status") && diag.includes("announce server");
+        let bundleOk = false;
+        try {
+            const bundle = await buildLanSyncSupportBundle(this as any);
+            const runtimeJson = JSON.parse(bundle.files["runtime.json"] || "{}");
+            bundleOk = !!runtimeJson.runtimeStatus && typeof runtimeJson.runtimeStatus.uptimeSec === "number"
+                && !!runtimeJson.runtimeStatus.memorySource
+                && !!runtimeJson.discoveryChannels && typeof runtimeJson.discoveryChannels.total === "number";
+        } catch { /* 支持包生成失败只影响 bundleOk */ }
+        return JSON.stringify({statsReceiveOnlyOk, reportReceiveOnlyOk, uptimeOk, runtimeOk, channelsOk, diagOk, bundleOk});
     }
 
     /** 调试/测试：备份密码加密往返、错误密码拒绝、明文密码不写入导出备份 */
