@@ -601,6 +601,31 @@ export function normalizeLanDiscoveryInterfaceList(raw: unknown): string[] {
     return out;
 }
 
+/**
+ * 校验单条网卡过滤规则（弹窗保存用）：允许完整 IPv4/IPv6 地址，或带 * 通配的网段；
+ * IPv4 通配规则必须是 4 段（如 192.168.1.*、10.*.*.*），每段为 0~255 或 *；
+ * IPv6 通配规则只允许十六进制、冒号与 *，且最多一个 :: 压缩段。
+ */
+export function isValidLanInterfaceFilterRule(raw: unknown): boolean {
+    const entry = normalizeLanInterfaceFilterEntry(raw);
+    if (!entry || entry.length > 128) return false;
+    if (!entry.includes("*")) return parseIpv4Value(entry) !== null || parseIpv6Words(entry) !== null;
+    if (entry.includes(":")) {
+        if (!/^[0-9a-f:*]+$/.test(entry)) return false;
+        if (entry.indexOf("::") !== entry.lastIndexOf("::")) return false;
+        if (/^:|:$/.test(entry) && !entry.includes("::")) return false;
+        return entry.includes(":") && /[0-9a-f*]/.test(entry);
+    }
+    const segments = entry.split(".");
+    if (segments.length !== 4) return false;
+    return segments.every(seg => {
+        if (seg === "*") return true;
+        if (!/^\d{1,3}$/.test(seg)) return false;
+        const n = Number(seg);
+        return Number.isInteger(n) && n >= 0 && n <= 255;
+    });
+}
+
 function lanInterfacePatternRegExp(pattern: string): RegExp | null {
     const entry = normalizeLanInterfaceFilterEntry(pattern);
     if (!entry) return null;
@@ -659,6 +684,105 @@ function interfaceEntriesAllowed(addresses: unknown[], configOverride?: any): bo
     const filter = interfaceFilterConfig(configOverride);
     if (!filter.whitelist.length && !filter.blacklist.length) return true;
     return isLanInterfaceFilterAllowed(addresses, filter.whitelist, filter.blacklist);
+}
+
+export interface LanNetworkInterfacePreview {
+    index: number;
+    name: string;
+    addresses: string[];
+    ipv4: string[];
+    ipv6: string[];
+    internal: boolean;
+    virtual: boolean;
+    /** 是否通过网卡白名单/黑名单规则（不考虑回环/虚拟/地址可用性） */
+    filterAllowed: boolean;
+    usable: boolean;
+    /** 最终是否被设备发现/地址公告/组播忽略 */
+    ignored: boolean;
+    reason: string;
+}
+
+/**
+ * 生成网络接口预览（参考 LocalSend NetworkInterfacesPage 的网卡+地址+忽略状态展示）：
+ * 按整张网卡全部地址匹配白名单/黑名单，再标记回环、虚拟网卡与无可用地址的接口。
+ */
+export function buildLanNetworkInterfacePreview(
+    nets: Record<string, any[]>,
+    whitelistRaw?: unknown,
+    blacklistRaw?: unknown,
+): LanNetworkInterfacePreview[] {
+    const whitelist = normalizeLanDiscoveryInterfaceList(whitelistRaw);
+    const blacklist = normalizeLanDiscoveryInterfaceList(blacklistRaw);
+    const out: LanNetworkInterfacePreview[] = [];
+    let index = 0;
+    for (const [name, rawList] of Object.entries(nets && typeof nets === "object" ? nets : {})) {
+        index++;
+        const entries = Array.isArray(rawList) ? rawList.filter(item => item && item.address) : [];
+        if (!entries.length) continue;
+        const addresses: string[] = [];
+        const ipv4: string[] = [];
+        const ipv6: string[] = [];
+        let mac = "";
+        for (const item of entries) {
+            const rawAddr = String(item.address || "").trim();
+            const addr = rawAddr.replace(/^\[|\]$/g, "").replace(/%.+$/, "");
+            if (!addr) continue;
+            if (!addresses.includes(addr)) addresses.push(addr);
+            if (isIpv4Family(item.family)) {
+                if (!ipv4.includes(addr)) ipv4.push(addr);
+            } else if (isIpv6Family(item.family)) {
+                if (!ipv6.includes(addr)) ipv6.push(addr);
+            }
+            if (!mac && item.mac) mac = String(item.mac);
+        }
+        const normalized = addresses.map(normalizeLanInterfaceAddress).filter(Boolean);
+        const whitelistHit = whitelist.length === 0
+            || normalized.some(address => whitelist.some(pattern => lanInterfacePatternRegExp(pattern)?.test(address) === true));
+        const blacklistHit = blacklist.length > 0
+            && normalized.some(address => blacklist.some(pattern => lanInterfacePatternRegExp(pattern)?.test(address) === true));
+        const filterAllowed = whitelistHit && !blacklistHit;
+        const internal = entries.every(item => item?.internal === true);
+        const virtual = isVirtualInterface(name, mac);
+        const usable = entries.some(item => {
+            if (item?.internal) return false;
+            const addr = String(item?.address || "").trim();
+            if (!addr || addr.startsWith("127.") || addr.startsWith("169.254.") || /^fe80:/i.test(addr)) return false;
+            return isIpv4Family(item?.family) || isIpv6Family(item?.family);
+        });
+        let reason = "使用中";
+        if (!filterAllowed) reason = whitelistHit ? "命中黑名单" : "白名单未命中";
+        else if (internal) reason = "回环/内部接口";
+        else if (virtual) reason = "虚拟网卡";
+        else if (!usable) reason = "无可用地址";
+        out.push({
+            index,
+            name,
+            addresses,
+            ipv4,
+            ipv6,
+            internal,
+            virtual,
+            filterAllowed,
+            usable,
+            ignored: !filterAllowed || internal || virtual || !usable,
+            reason,
+        });
+    }
+    return out;
+}
+
+/** 读取当前系统网络接口并附带当前网卡过滤规则的预览结果（无法读取时返回空数组）。 */
+export function listLanNetworkInterfaces(configOverride?: any): LanNetworkInterfacePreview[] {
+    try {
+        const req = getNativeRequire();
+        if (!req) return [];
+        const os = req("os");
+        const nets = os?.networkInterfaces?.() || {};
+        const filter = interfaceFilterConfig(configOverride);
+        return buildLanNetworkInterfacePreview(nets, filter.whitelist, filter.blacklist);
+    } catch {
+        return [];
+    }
 }
 
 /**

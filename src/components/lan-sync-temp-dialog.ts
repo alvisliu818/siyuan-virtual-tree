@@ -41,6 +41,7 @@ import {
     parseLanTempLocalSendAddress,
     rejectLanTempTransfer,
     removeLanTempHistoryEntry,
+    renameLanTempPendingFile,
     resetLanTempPendingSelection,
     resolveLanTempReceiveDir,
     scanLanLocalSendSubnets,
@@ -231,6 +232,7 @@ export function readLanTempHistoryInfoSnapshot(): {open: boolean; id?: string; k
 }
 
 let activeTempDestDialog: Dialog | null = null;
+let activeTempFileNameDialog: Dialog | null = null;
 
 /**
  * 单次接收目标目录更改弹窗（参考 LocalSend ReceiveOptionsPage destination 编辑）。
@@ -342,6 +344,111 @@ export function readLanTempDestinationDialogSnapshot(): {open: boolean; id?: str
         current: String(root.querySelector("[data-dest-current]")?.textContent || ""),
         error: errEl && !errEl.hidden ? String(errEl.textContent || "") : "",
         mobile: root.dataset.tempdestMobile === "1",
+    };
+}
+
+/** 待接收单文件改名对话框（参考 LocalSend FileNameInputDialog：仅改文件名、保留扩展名、行内校验）。 */
+export function openLanTempFileNameDialog(
+    plugin: Plugin & {config: any},
+    transfer: LanTempTransferView,
+    index: number,
+    onSaved?: (view: LanTempTransferView) => void,
+): Dialog | null {
+    const target = transfer?.files?.[Number(index)];
+    if (!transfer || transfer.status !== "pending" || !target) {
+        showMessage("只有待确认请求中的文件可以改名", 2500, "info");
+        return null;
+    }
+    if (target.skipped === true) {
+        showMessage("已跳过的文件不可重命名，请先重新勾选", 2800, "info");
+        return null;
+    }
+    if (activeTempFileNameDialog) {
+        try { activeTempFileNameDialog.destroy(); } catch { /* 忽略 */ }
+        activeTempFileNameDialog = null;
+    }
+    const originalRel = target.originalRel || target.rel;
+    const originalBase = originalRel.slice(originalRel.lastIndexOf("/") + 1);
+    const currentBase = target.rel.slice(target.rel.lastIndexOf("/") + 1);
+    const modal = new Dialog({
+        title: "修改文件名",
+        width: "520px",
+        height: "300px",
+        content: `<div class="syfe-lantempname" data-lan-filename-dialog="1" data-transfer-id="${esc(transfer.id)}" data-file-index="${Number(index)}">
+            <div class="syfe-lantempname__hint">只修改保存文件名，不改变子目录；输入未包含 <code>.</code> 时会自动沿用原扩展名（${esc(originalBase)}）。</div>
+            <div class="syfe-lantempname__orig">原文件名：<code data-name-orig="1">${esc(originalRel)}</code></div>
+            <input class="b3-text-field" id="syfe-lanfilename-input" data-lan-filename-input="1" value="${esc(currentBase)}" maxlength="255" spellcheck="false" autocomplete="off" />
+            <div class="syfe-lanfilename__err" data-lan-filename-err="1" hidden></div>
+            <div class="syfe-lantempname__actions">
+                <span class="syfe-lantempname__muted">留空无效；非法字符（\\ / : * ? " &lt; &gt; |）与系统保留名将被拒绝</span>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--outline" id="syfe-lanfilename-cancel">取消</button>
+                <button class="b3-button b3-button--text" id="syfe-lanfilename-save">保存</button>
+            </div>
+        </div>`,
+    });
+    activeTempFileNameDialog = modal;
+    modal.element.classList.add("syfe-lantempname-dialog");
+    const q = <T extends HTMLElement = HTMLElement>(sel: string): T => modal.element.querySelector(sel) as T;
+    const input = q<HTMLInputElement>("[data-lan-filename-input]");
+    const errEl = q<HTMLElement>("[data-lan-filename-err]");
+    const close = (): void => {
+        if (activeTempFileNameDialog === modal) activeTempFileNameDialog = null;
+        try { modal.destroy(); } catch { /* 忽略 */ }
+    };
+    const showErr = (msg: string): void => {
+        errEl.textContent = msg;
+        errEl.hidden = !msg;
+    };
+    const apply = (): void => {
+        const res = renameLanTempPendingFile(plugin as any, transfer.id, Number(index), input.value);
+        if (!res.ok) {
+            showErr(res.error || "文件名无效");
+            return;
+        }
+        showErr("");
+        close();
+        if (res.view) onSaved?.(res.view);
+        const savedBase = (res.rel || "").slice((res.rel || "").lastIndexOf("/") + 1);
+        showMessage(res.extended ? `已重命名并保留扩展名：${savedBase}` : `已重命名：${savedBase}`, 2800, "info");
+    };
+    input.addEventListener("input", () => showErr(""));
+    q("#syfe-lanfilename-cancel").addEventListener("click", close);
+    q("#syfe-lanfilename-save").addEventListener("click", apply);
+    input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+            e.preventDefault();
+            apply();
+        }
+    });
+    window.setTimeout(() => {
+        try {
+            input.focus();
+            input.select();
+        } catch { /* 忽略 */ }
+    }, 60);
+    return modal;
+}
+
+export function readLanTempFileNameDialogSnapshot(): {
+    open: boolean;
+    id?: string;
+    index?: number;
+    original?: string;
+    input?: string;
+    error?: string;
+} {
+    const root = document.querySelector(".syfe-lantempname[data-lan-filename-dialog]") as HTMLElement | null;
+    if (!root) return {open: false};
+    const input = root.querySelector<HTMLInputElement>("[data-lan-filename-input]");
+    const errEl = root.querySelector<HTMLElement>("[data-lan-filename-err]");
+    return {
+        open: true,
+        id: String(root.dataset.transferId || ""),
+        index: Number(root.dataset.fileIndex),
+        original: String(root.querySelector("[data-name-orig]")?.textContent || ""),
+        input: String(input?.value || ""),
+        error: errEl && !errEl.hidden ? String(errEl.textContent || "") : "",
     };
 }
 
@@ -1113,12 +1220,19 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             if (isMessage) {
                 filePreview = `<div class="syfe-lantemp__msgpreview">${esc(t.messagePreview || "")}</div>`;
             } else if (t.status === "pending") {
-                const shown = t.files.slice(0, 60).map((f, i) => `
+                const shown = t.files.slice(0, 60).map((f, i) => {
+                    const orig = f.originalRel || f.rel;
+                    const statusText = f.skipped ? "已跳过" : (f.rel !== orig ? "已重命名" : "原名");
+                    const statusCls = f.skipped ? " is-skipped" : (f.rel !== orig ? " is-renamed" : "");
+                    return `
                     <li class="syfe-lantemp__fileedit${f.skipped ? " is-skipped" : ""}" data-temp-file-row="${i}">
                         <input type="checkbox" data-temp-keep-index="${i}" ${f.skipped ? "" : "checked"} title="取消勾选跳过该文件" />
-                        <input class="b3-text-field" data-temp-rename-index="${i}" value="${esc(f.rel)}" ${f.skipped ? "disabled" : ""} title="可修改保存文件名" />
+                        <input class="b3-text-field" data-temp-rename-index="${i}" value="${esc(f.rel)}" ${f.skipped ? "disabled" : ""} title="可直接修改保存文件名（含子目录），或点「改名」逐文件编辑" />
+                        <span class="syfe-lantemp__filestat${statusCls}" data-temp-file-status="${i}">${statusText}</span>
+                        <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-file-edit="${i}" ${f.skipped ? "disabled" : ""} title="打开单文件改名对话框（保留目录与原扩展名）">改名</button>
                         <span class="syfe-lantemp__muted">${fmtSize(f.size)}</span>
-                    </li>`).join("") + (t.files.length > 60 ? `<li class="syfe-lantemp__muted">… 其余 ${t.files.length - 60} 个文件保持原名，不提供逐项编辑</li>` : "");
+                    </li>`;
+                }).join("") + (t.files.length > 60 ? `<li class="syfe-lantemp__muted">… 其余 ${t.files.length - 60} 个文件保持原名，不提供逐项编辑</li>` : "");
                 filePreview = `<ul class="syfe-lantemp__files syfe-lantemp__files--edit" data-temp-edit-list>${shown}</ul>
                     <div class="syfe-lantemp__hint syfe-lantemp__hint--quick">
                         <span>确认前可取消勾选跳过文件、修改保存文件名，或使用快捷重命名</span>
@@ -1911,6 +2025,22 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
 
     transfersEl.addEventListener("click", async (e) => {
         const target = e.target as HTMLElement;
+        const fileEditEl = target.closest("[data-temp-file-edit]") as HTMLElement | null;
+        if (fileEditEl) {
+            const card = fileEditEl.closest("[data-temp-id]") as HTMLElement | null;
+            const id = String(card?.dataset.tempId || "");
+            const idx = Number(fileEditEl.dataset.tempFileEdit);
+            const view = getLanTempTransfer(id);
+            if (!view || view.status !== "pending") {
+                showMessage("该请求已不在待确认状态", 2500, "info");
+                renderTransfers(true);
+                return;
+            }
+            openLanTempFileNameDialog(plugin, view, idx, () => {
+                renderTransfers(true);
+            });
+            return;
+        }
         const destOpenEl = target.closest("[data-temp-dest-open]") as HTMLElement | null;
         if (destOpenEl) {
             const view = getLanTempTransfer(String(destOpenEl.dataset.tempDestOpen || ""));

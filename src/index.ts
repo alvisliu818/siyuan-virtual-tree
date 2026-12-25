@@ -374,7 +374,7 @@ import {buildLanSyncFileIndex, loadLanSyncFileIndex, buildLanSyncFileDetail, lis
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
 import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget, noteLanSystemError, getLanSystemErrors, getLanSystemErrorCount, clearLanSystemErrors, restoreLanSystemErrorsForTest, resetLanSystemErrorsForTest, formatLanSystemErrorLine, formatLanSystemErrorDetail} from "./api/lan-sync-stats";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
-import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryTimeoutSec, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, isLanInterfaceFilterAllowed, lanDeviceType, lanDeviceModel, getLanDiscoverySettings, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_DEFAULT, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, LOCALSEND_ANNOUNCE_DELAYS_MS, injectLanLocalSendAnnouncementForTest, buildLocalSendAnnouncementForTest, generateLocalSendIdentity, verifyLocalSendSelfSignedCert, getLocalSendIdentity, resetLocalSendIdentityCacheForTest, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, LS_HTTPS_DEFAULT_PORT, listLanDiscoveryRecords, resetLanDiscoveryStoreForTest, getLanDeviceDiscoveryRecord, getLanDeviceBestChannel, clearLanDeviceDiscoveryLogs, recordLanDeviceMulticast, recordLanDeviceReached, recordLanDeviceInbound, recordLanDeviceOutbound, resolveLanPreferredBaseUrl} from "./api/lan-sync-discovery";
+import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryTimeoutSec, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, isLanInterfaceFilterAllowed, lanDeviceType, lanDeviceModel, getLanDiscoverySettings, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_DEFAULT, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, LOCALSEND_ANNOUNCE_DELAYS_MS, injectLanLocalSendAnnouncementForTest, buildLocalSendAnnouncementForTest, generateLocalSendIdentity, verifyLocalSendSelfSignedCert, getLocalSendIdentity, resetLocalSendIdentityCacheForTest, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, LS_HTTPS_DEFAULT_PORT, listLanDiscoveryRecords, resetLanDiscoveryStoreForTest, getLanDeviceDiscoveryRecord, getLanDeviceBestChannel, clearLanDeviceDiscoveryLogs, recordLanDeviceMulticast, recordLanDeviceReached, recordLanDeviceInbound, recordLanDeviceOutbound, resolveLanPreferredBaseUrl, listLanNetworkInterfaces, buildLanNetworkInterfacePreview} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, describeLanWatcherIssue, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions, formatLanRunDecision, getLanRunConditionAllow, getLanRunConditionSkip} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
@@ -421,7 +421,8 @@ import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {createLanTransferDockConfig, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
 import {createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
 import {openLanSendDialog} from "./components/lan-sync-send-dialog";
-import {formatLanTempHistoryInfoRows, openLanTempDestinationDialog, openLanTempDialog, openLanTempHistoryInfoDialog, readLanTempDestinationDialogSnapshot, readLanTempHistoryInfoSnapshot} from "./components/lan-sync-temp-dialog";
+import {formatLanTempHistoryInfoRows, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot} from "./components/lan-sync-temp-dialog";
+import {buildLanNetworkInterfacesPreviewForTest, buildLanTroubleshootReport, openLanNetworkInterfacesDialog, openLanTroubleshootDialog, readLanNetworkInterfacesDialogSnapshot, readLanTroubleshootDialogSnapshot} from "./components/lan-network-troubleshoot-dialog";
 import {
     acceptLanTempTransfer,
     acceptLanTempWebDownloadRequest,
@@ -491,6 +492,8 @@ import {
     resolveLanTempReceiveDir,
     setLanTempPendingDestination,
     validateLanTempDestinationInput,
+    validateLanTempSingleFileName,
+    renameLanTempPendingFile,
     handleLocalSendCancelNotification, parseLanTempLocalSendAddress, verifyLanTempPin,
     lanTempLocalSendRegister, scanLanLocalSendHosts, scanLanLocalSendSubnets, getLanLocalSendScanSnapshot,
     type LanTempConnection,
@@ -12757,6 +12760,27 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         };
     }
 
+    /** 保存网络接口过滤规则（参考 LocalSend NetworkInterfacesPage）：写入配置并同步设置页输入框，桌面端立即重启发现服务。 */
+    async saveLanDiscoveryInterfaceRules(whitelistRaw: string, blacklistRaw: string): Promise<{ok: boolean; whitelist?: string; blacklist?: string; error?: string}> {
+        try {
+            const whitelist = normalizeLanDiscoveryInterfaceList(whitelistRaw);
+            const blacklist = normalizeLanDiscoveryInterfaceList(blacklistRaw);
+            this.config.lanDiscoveryInterfaceWhitelist = whitelist.join(", ");
+            this.config.lanDiscoveryInterfaceBlacklist = blacklist.join(", ");
+            if (this.lanDiscoveryInterfaceWhitelistInput) this.lanDiscoveryInterfaceWhitelistInput.value = this.config.lanDiscoveryInterfaceWhitelist;
+            if (this.lanDiscoveryInterfaceBlacklistInput) this.lanDiscoveryInterfaceBlacklistInput.value = this.config.lanDiscoveryInterfaceBlacklist;
+            await saveConfig(this, this.config);
+            try {
+                if (!isMobileFrontend() && !isDetachedSiYuanWindow()) restartLanDiscovery(this as any);
+            } catch (e) {
+                console.warn("[siyuan-virtual-tree] 保存网卡过滤规则后重启设备发现失败:", e);
+            }
+            return {ok: true, whitelist: this.config.lanDiscoveryInterfaceWhitelist, blacklist: this.config.lanDiscoveryInterfaceBlacklist};
+        } catch (e) {
+            return {ok: false, error: (e as Error)?.message || String(e)};
+        }
+    }
+
     /** 一键局域网更新插件:从任务对端下载 .syplugin.zip 并交给本机内核覆盖安装 */
     async lanUpdatePluginFromPeer(taskId?: string): Promise<{version: string; previousVersion: string; updated?: boolean}> {
         return await lanUpdatePluginFromPeer(this as any, taskId);
@@ -13087,6 +13111,64 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     lanTempDestDialogSnapshotForTest(): any {
         return readLanTempDestinationDialogSnapshot();
+    }
+
+    /** 测试用：待接收单文件校验/改名与改名弹窗（参考 LocalSend FileNameInputDialog）。 */
+    lanTempValidateFileNameForTest(originalRel: string, input: string, currentRel?: string): any {
+        return validateLanTempSingleFileName(originalRel, input, currentRel);
+    }
+
+    lanTempRenameFileForTest(id: string, index: number, input: string): any {
+        return renameLanTempPendingFile(this, id, index, input);
+    }
+
+    async lanTempFileNameDialogOpenForTest(id: string, index: number): Promise<any> {
+        const view = getLanTempTransfer(id);
+        if (view) openLanTempFileNameDialog(this, view, Number(index), () => {
+            try { (this as any).emitLanTempEvent?.(); } catch { /* 忽略 */ }
+        });
+        await new Promise(resolve => setTimeout(resolve, 140));
+        return readLanTempFileNameDialogSnapshot();
+    }
+
+    lanTempFileNameDialogSnapshotForTest(): any {
+        return readLanTempFileNameDialogSnapshot();
+    }
+
+    /** 测试用：网络接口预览/过滤规则弹窗与连接排障（参考 LocalSend NetworkInterfacesPage / TroubleshootPage）。 */
+    lanNetworkInterfacesForTest(nets?: Record<string, any[]>, whitelist?: string, blacklist?: string): any {
+        if (nets && typeof nets === "object") return buildLanNetworkInterfacesPreviewForTest(nets, whitelist, blacklist);
+        return listLanNetworkInterfaces(this.config);
+    }
+
+    async lanNetworkInterfacesDialogOpenForTest(): Promise<any> {
+        openLanNetworkInterfacesDialog(this as any, {onSaved: () => {
+            try { (this as any).emitLanTempEvent?.(); } catch { /* 忽略 */ }
+        }});
+        await new Promise(resolve => setTimeout(resolve, 140));
+        return readLanNetworkInterfacesDialogSnapshot();
+    }
+
+    lanNetworkInterfacesDialogSnapshotForTest(): any {
+        return readLanNetworkInterfacesDialogSnapshot();
+    }
+
+    async saveLanDiscoveryInterfaceRulesForTest(whitelist: string, blacklist: string): Promise<any> {
+        return await this.saveLanDiscoveryInterfaceRules(whitelist, blacklist);
+    }
+
+    lanTroubleshootReportForTest(): any {
+        return buildLanTroubleshootReport(this as any);
+    }
+
+    async lanTroubleshootDialogOpenForTest(): Promise<any> {
+        openLanTroubleshootDialog(this as any);
+        await new Promise(resolve => setTimeout(resolve, 140));
+        return readLanTroubleshootDialogSnapshot();
+    }
+
+    lanTroubleshootDialogSnapshotForTest(): any {
+        return readLanTroubleshootDialogSnapshot();
     }
 
     /** 测试用：接收/发送进度统计与格式（参考 LocalSend ProgressPage）。 */
@@ -20371,8 +20453,23 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanDiscoveryInterfaceBlacklistInput.style.width = "360px";
         this.lanDiscoveryInterfaceBlacklistInput.style.minHeight = "46px";
         this.lanDiscoveryInterfaceBlacklistInput.spellcheck = false;
-        this.lanDiscoveryInterfaceBlacklistInput.placeholder = "可选：如 169.254.*, 172.17.*（逗号/分号/换行分隔）";
+        this.lanDiscoveryInterfaceBlacklistInput.placeholder = "可选：如 169.254.*.*, 172.17.*.*（逗号/分号/换行分隔）";
         addRow("lanSync", "发现网卡黑名单", "参考第三方局域网互传客户端的 networkBlacklist：留空不限制；网卡的任意一个地址命中规则时整张网卡被排除（支持 * 通配，逗号/分号/换行分隔）；白名单与黑名单同时配置时先满足白名单再排除黑名单；被排除的网卡不会用于连接串/网页互传默认地址、广播/组播公告与组播监听；修改后保存设置立即重启发现服务", this.lanDiscoveryInterfaceBlacklistInput);
+
+        const lanNetworkInterfacesBtn = document.createElement("button");
+        lanNetworkInterfacesBtn.id = "syfe-ls-settings-network-interfaces";
+        lanNetworkInterfacesBtn.className = "b3-button b3-button--outline";
+        lanNetworkInterfacesBtn.textContent = "本机网络接口…";
+        lanNetworkInterfacesBtn.title = "参考第三方局域网互传客户端的网络接口页：查看本机网卡、地址与忽略原因，并直接编辑白名单/黑名单";
+        lanNetworkInterfacesBtn.addEventListener("click", () => {
+            openLanNetworkInterfacesDialog(this as any, {
+                onSaved: () => {
+                    if (this.lanDiscoveryInterfaceWhitelistInput) this.lanDiscoveryInterfaceWhitelistInput.value = normalizeLanDiscoveryInterfaceList(this.config.lanDiscoveryInterfaceWhitelist).join(", ");
+                    if (this.lanDiscoveryInterfaceBlacklistInput) this.lanDiscoveryInterfaceBlacklistInput.value = normalizeLanDiscoveryInterfaceList(this.config.lanDiscoveryInterfaceBlacklist).join(", ");
+                },
+            });
+        });
+        addRow("lanSync", "网络接口选择", "参考第三方局域网互传客户端的网络接口设置：弹窗实时列出本机每个网络接口及其地址，标记「使用中/已忽略」与原因（白名单未命中、命中黑名单、虚拟网卡、内部接口等）；支持切换未过滤/白名单/黑名单并直接编辑保存规则，保存后写入上方白名单/黑名单并立即重启设备发现服务", lanNetworkInterfacesBtn);
 
         this.lanSyncMaxSendKbpsInput = document.createElement("input");
         this.lanSyncMaxSendKbpsInput.id = "syfe-ls-settings-max-send";

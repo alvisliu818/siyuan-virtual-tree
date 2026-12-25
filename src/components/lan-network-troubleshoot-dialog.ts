@@ -1,0 +1,614 @@
+// 本机网络接口与连接排障对话框：
+// - 网络接口：参考 LocalSend NetworkInterfacesPage，展示网卡/地址/忽略原因，支持白名单/黑名单规则编辑与保存。
+// - 连接排障：参考 LocalSend TroubleshootPage，检查服务/发现/网卡状态，提供 Windows 防火墙命令复制与管理员放行。
+import {Dialog, showMessage} from "siyuan";
+import type {Plugin} from "siyuan";
+import {
+    buildLanNetworkInterfacePreview,
+    isValidLanInterfaceFilterRule,
+    lanLocalIPv4,
+    listLanNetworkInterfaces,
+    normalizeLanDiscoveryInterfaceList,
+    resolveLanDiscoverySettings,
+    type LanNetworkInterfacePreview,
+} from "../api/lan-sync-discovery";
+import {isLanSyncServerRunning, lanSyncServerPort} from "../api/lan-sync";
+import {normalizeLocalSendHttpsPort} from "../api/lan-sync-discovery";
+import {getNativeRequire} from "../utils/native-require";
+import {isMobileFrontend} from "../utils/platform";
+
+function esc(s: string): string {
+    return String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"}[c] || c));
+}
+
+let activeNicDialog: Dialog | null = null;
+let activeTroubleshootDialog: Dialog | null = null;
+
+/* ===================== 本机网络接口（LocalSend NetworkInterfacesPage） ===================== */
+
+function nicFilterModeOf(whitelist: string[], blacklist: string[]): "none" | "whitelist" | "blacklist" {
+    if (whitelist.length) return "whitelist";
+    if (blacklist.length) return "blacklist";
+    return "none";
+}
+
+function nicInterfaceCardsHtml(list: LanNetworkInterfacePreview[]): string {
+    if (!list.length) {
+        return `<div class="syfe-lannic__empty" data-lannic-empty="1">当前环境无法读取本机网络接口（移动端请在电脑端设置网卡过滤规则）。</div>`;
+    }
+    return list.map(item => `
+        <div class="syfe-lannic__card${item.ignored ? " is-ignored" : ""}" data-lannic-iface="${esc(item.name)}" data-lannic-ignored="${item.ignored ? "1" : "0"}" data-lannic-reason="${esc(item.reason)}">
+            <div class="syfe-lannic__ifacehead">
+                <span class="syfe-lannic__ifacename">[${item.index}] ${esc(item.name)}</span>
+                <span class="syfe-lannic__badge${item.ignored ? " is-ignored" : " is-active"}">${item.ignored ? "已忽略" : "使用中"}</span>
+            </div>
+            <div class="syfe-lannic__addrs">${item.addresses.length ? item.addresses.map(a => `<code>${esc(a)}</code>`).join(" ") : "<span class=\"syfe-lannic__muted\">无地址</span>"}</div>
+            <div class="syfe-lannic__reason">${esc(item.reason)}${item.virtual && item.reason !== "虚拟网卡" ? " · 虚拟网卡" : ""}${item.internal && item.reason !== "回环/内部接口" ? " · 内部接口" : ""}${!item.filterAllowed && item.reason === "命中黑名单" && (item.virtual || item.internal) ? " · 已忽略" : ""}</div>
+        </div>`).join("");
+}
+
+/**
+ * 打开本机网络接口对话框：实时展示每个接口的地址与被忽略原因，
+ * 支持切换不使用过滤 / 仅白名单 / 排除黑名单并编辑规则；保存后写入配置并重启发现服务。
+ */
+export function openLanNetworkInterfacesDialog(
+    plugin: Plugin & {config: any},
+    opts?: {onSaved?: (res: {whitelist: string; blacklist: string}) => void},
+): Dialog | null {
+    if (activeNicDialog) {
+        try { activeNicDialog.destroy(); } catch { /* 忽略 */ }
+        activeNicDialog = null;
+    }
+    const initialWhitelist = normalizeLanDiscoveryInterfaceList(plugin?.config?.lanDiscoveryInterfaceWhitelist);
+    const initialBlacklist = normalizeLanDiscoveryInterfaceList(plugin?.config?.lanDiscoveryInterfaceBlacklist);
+    let mode: "none" | "whitelist" | "blacklist" = nicFilterModeOf(initialWhitelist, initialBlacklist);
+    let rules: string[] = mode === "whitelist" ? [...initialWhitelist] : mode === "blacklist" ? [...initialBlacklist] : [];
+    let error = "";
+
+    const configWithDraft = (): Record<string, unknown> => ({
+        lanDiscoveryInterfaceWhitelist: mode === "whitelist" ? rules.join(", ") : "",
+        lanDiscoveryInterfaceBlacklist: mode === "blacklist" ? rules.join(", ") : "",
+    });
+
+    const modal = new Dialog({
+        title: "本机网络接口",
+        width: "600px",
+        height: "640px",
+        content: `<div class="syfe-lannic" data-lan-nic-dialog="1">
+            <div class="syfe-lannic__hint">参考局域网互传客户端的网络接口设置：按整张网卡的全部地址匹配，支持 <code>*</code> 通配一个地址段（如 192.168.1.*）。被忽略的网卡不参与设备发现、地址公告与组播；保存后立即重启发现服务。</div>
+            <div class="syfe-lannic__modes">
+                <label class="syfe-lannic__mode"><input type="checkbox" id="syfe-lannic-use-whitelist" data-lannic-mode="whitelist" /> 仅使用匹配网卡的地址（白名单）</label>
+                <label class="syfe-lannic__mode"><input type="checkbox" id="syfe-lannic-use-blacklist" data-lannic-mode="blacklist" /> 排除匹配网卡（黑名单）</label>
+            </div>
+            <div class="syfe-lannic__rules" data-lannic-rules="1"></div>
+            <div class="syfe-lannic__listhead">
+                <span>本机网络接口 <span class="syfe-lannic__count" data-lannic-count="1"></span></span>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--text syfe-lannic__btn" id="syfe-lannic-refresh" title="重新读取系统网络接口">刷新</button>
+            </div>
+            <div class="syfe-lannic__scroll">
+                <div class="syfe-lannic__list" data-lannic-list="1"></div>
+                <div class="syfe-lannic__err" data-lannic-err="1" hidden></div>
+            </div>
+            <div class="syfe-lannic__actions">
+                <span class="syfe-lannic__muted">留空规则等同于未过滤；保存后同步到设置页</span>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--outline" id="syfe-lannic-cancel">取消</button>
+                <button class="b3-button b3-button--text" id="syfe-lannic-save">保存</button>
+            </div>
+        </div>`,
+    });
+    activeNicDialog = modal;
+    modal.element.classList.add("syfe-lannic-dialog");
+    const q = <T extends HTMLElement = HTMLElement>(sel: string): T => modal.element.querySelector(sel) as T;
+    const root = q<HTMLElement>("[data-lan-nic-dialog]");
+    const rulesEl = q<HTMLElement>("[data-lannic-rules]");
+    const listEl = q<HTMLElement>("[data-lannic-list]");
+    const countEl = q<HTMLElement>("[data-lannic-count]");
+    const errEl = q<HTMLElement>("[data-lannic-err]");
+    const whitelistChk = q<HTMLInputElement>("#syfe-lannic-use-whitelist");
+    const blacklistChk = q<HTMLInputElement>("#syfe-lannic-use-blacklist");
+
+    const close = (): void => {
+        if (activeNicDialog === modal) activeNicDialog = null;
+        try { modal.destroy(); } catch { /* 忽略 */ }
+    };
+    const showErr = (msg: string): void => {
+        error = msg;
+        errEl.textContent = msg;
+        errEl.hidden = !msg;
+    };
+
+    const renderPreview = (): void => {
+        const list = listLanNetworkInterfaces(configWithDraft());
+        const used = list.filter(item => !item.ignored).length;
+        countEl.textContent = list.length ? `（共 ${list.length} 个，使用中 ${used} 个）` : "";
+        listEl.innerHTML = nicInterfaceCardsHtml(list);
+    };
+
+    const updateModeUi = (): void => {
+        whitelistChk.checked = mode === "whitelist";
+        blacklistChk.checked = mode === "blacklist";
+        root.dataset.lanNicMode = mode;
+        if (mode === "none") {
+            rulesEl.innerHTML = `<div class="syfe-lannic__noRule" data-lannic-norule="1">未启用网卡过滤：所有非虚拟、非回环接口都参与发现与收发。</div>`;
+        } else {
+            rulesEl.innerHTML = rules.map((rule, i) => `
+                <div class="syfe-lannic__rule" data-lannic-rule-row="${i}">
+                    <input class="b3-text-field fn__flex-1" data-lannic-rule-input="${i}" value="${esc(rule)}" placeholder="${mode === "whitelist" ? "如 192.168.1.* 或 10.0.*.*" : "如 169.254.*.* 或 172.17.*.*"}" spellcheck="false" autocomplete="off" />
+                    <button class="b3-button b3-button--text syfe-lannic__del" data-lannic-rule-del="${i}" title="删除这条规则">删除</button>
+                </div>`).join("") + `<button class="b3-button b3-button--text syfe-lannic__add" data-lannic-add="1" title="添加一条网卡过滤规则">+ 添加规则</button>`;
+        }
+        renderPreview();
+    };
+
+    const syncMode = (next: "none" | "whitelist" | "blacklist"): void => {
+        mode = next;
+        showErr("");
+        updateModeUi();
+    };
+
+    whitelistChk.addEventListener("change", () => {
+        if (whitelistChk.checked) {
+            if (mode !== "whitelist") {
+                if (!rules.length) rules = [""];
+                mode = "whitelist";
+            } else {
+                mode = "none";
+            }
+        } else if (mode === "whitelist") {
+            mode = "none";
+        }
+        showErr("");
+        updateModeUi();
+    });
+    blacklistChk.addEventListener("change", () => {
+        if (blacklistChk.checked) {
+            if (mode !== "blacklist") {
+                if (!rules.length) rules = [""];
+                mode = "blacklist";
+            } else {
+                mode = "none";
+            }
+        } else if (mode === "blacklist") {
+            mode = "none";
+        }
+        showErr("");
+        updateModeUi();
+    });
+
+    rulesEl.addEventListener("input", (e) => {
+        const input = (e.target as HTMLElement)?.closest?.("[data-lannic-rule-input]") as HTMLInputElement | null;
+        if (!input) return;
+        const idx = Number(input.dataset.lannicRuleInput);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= rules.length) return;
+        rules[idx] = input.value;
+        showErr("");
+        renderPreview();
+    });
+    rulesEl.addEventListener("click", (e) => {
+        const target = e.target as HTMLElement | null;
+        const addEl = target?.closest?.("[data-lannic-add]") as HTMLElement | null;
+        if (addEl) {
+            if (rules.length >= 64) {
+                showErr("最多配置 64 条网卡过滤规则");
+                return;
+            }
+            rules.push("");
+            updateModeUi();
+            const inputs = rulesEl.querySelectorAll<HTMLInputElement>("[data-lannic-rule-input]");
+            try { inputs[inputs.length - 1]?.focus(); } catch { /* 忽略 */ }
+            return;
+        }
+        const delEl = target?.closest?.("[data-lannic-rule-del]") as HTMLElement | null;
+        if (delEl) {
+            const idx = Number(delEl.dataset.lannicRuleDel);
+            if (Number.isInteger(idx) && idx >= 0 && idx < rules.length) {
+                rules.splice(idx, 1);
+                if (!rules.length) rules = [""];
+                showErr("");
+                updateModeUi();
+            }
+        }
+    });
+
+    q("#syfe-lannic-refresh").addEventListener("click", () => {
+        showErr("");
+        renderPreview();
+    });
+    q("#syfe-lannic-cancel").addEventListener("click", close);
+    q("#syfe-lannic-save").addEventListener("click", async () => {
+        showErr("");
+        if (mode !== "none") {
+            const cleaned: string[] = [];
+            for (const raw of rules) {
+                const text = String(raw ?? "").trim();
+                if (!text) continue;
+                const normalized = normalizeLanDiscoveryInterfaceList(text);
+                if (normalized.length !== 1 || !isValidLanInterfaceFilterRule(normalized[0])) {
+                    showErr(`规则格式无效：「${text}」；每条规则需为 IP 或带 * 通配的网段（如 192.168.1.*）`);
+                    return;
+                }
+                cleaned.push(normalized[0]);
+            }
+            if (cleaned.length > 64) {
+                showErr("最多配置 64 条网卡过滤规则");
+                return;
+            }
+            if (!cleaned.length) {
+                showErr(mode === "whitelist" ? "白名单为空：请填写至少一条规则或取消勾选白名单" : "黑名单为空：请填写至少一条规则或取消勾选黑名单");
+                return;
+            }
+            rules = cleaned;
+        }
+        const whitelistOut = mode === "whitelist" ? rules.join(", ") : "";
+        const blacklistOut = mode === "blacklist" ? rules.join(", ") : "";
+        const save = (plugin as any)?.saveLanDiscoveryInterfaceRules;
+        if (typeof save !== "function") {
+            showErr("当前插件版本不支持保存网卡规则");
+            return;
+        }
+        try {
+            const res = await save.call(plugin, whitelistOut, blacklistOut);
+            if (!res?.ok) {
+                showErr(res?.error || "保存失败");
+                return;
+            }
+            close();
+            opts?.onSaved?.({whitelist: res.whitelist || "", blacklist: res.blacklist || ""});
+            const modeText = res.whitelist ? "白名单" : res.blacklist ? "黑名单" : "未过滤";
+            showMessage(`网络接口规则已保存（${modeText}）`, 2800, "info");
+        } catch (e) {
+            showErr(`保存失败：${(e as Error)?.message || e}`);
+        }
+    });
+
+    updateModeUi();
+    return modal;
+}
+
+export function readLanNetworkInterfacesDialogSnapshot(): {
+    open: boolean;
+    mode?: string;
+    rules?: string[];
+    error?: string;
+    interfaces?: Array<{name: string; addresses: string; ignored: boolean; reason: string}>;
+} {
+    const root = document.querySelector(".syfe-lannic[data-lan-nic-dialog]") as HTMLElement | null;
+    if (!root) return {open: false};
+    const rules = Array.from(root.querySelectorAll<HTMLInputElement>("[data-lannic-rule-input]")).map(el => String(el.value || ""));
+    const errEl = root.querySelector<HTMLElement>("[data-lannic-err]");
+    const interfaces = Array.from(root.querySelectorAll<HTMLElement>("[data-lannic-iface]")).map(el => ({
+        name: String(el.dataset.lannicIface || ""),
+        addresses: String(el.querySelector(".syfe-lannic__addrs")?.textContent || "").trim(),
+        ignored: el.dataset.lannicIgnored === "1",
+        reason: String(el.dataset.lannicReason || ""),
+    }));
+    return {
+        open: true,
+        mode: String(root.dataset.lanNicMode || "none"),
+        rules,
+        error: errEl && !errEl.hidden ? String(errEl.textContent || "") : "",
+        interfaces,
+    };
+}
+
+/* ===================== 连接排障（LocalSend TroubleshootPage） ===================== */
+
+export interface LanTroubleshootCheck {
+    id: string;
+    label: string;
+    ok: boolean;
+    detail: string;
+}
+
+export interface LanTroubleshootReport {
+    platform: string;
+    checks: LanTroubleshootCheck[];
+    commands: string[];
+    tips: Array<{title: string; detail: string}>;
+    syncPort: number;
+    discoveryPort: number;
+    localSendPort: number;
+}
+
+function nativePlatform(): string {
+    try {
+        const req = getNativeRequire();
+        if (req) {
+            const p = req("process");
+            if (p?.platform) return String(p.platform);
+        }
+    } catch { /* 忽略 */ }
+    try {
+        const ua = String(globalThis.navigator?.userAgent || "");
+        if (/android/i.test(ua)) return "android";
+        if (/windows/i.test(ua)) return "win32";
+        if (/mac/i.test(ua)) return "darwin";
+        if (/linux/i.test(ua)) return "linux";
+    } catch { /* 忽略 */ }
+    return "unknown";
+}
+
+/** 生成当前局域网同步/临时接收的连接排障报告（服务状态、发现/网卡状态、防火墙命令与常见问题）。 */
+export function buildLanTroubleshootReport(plugin: any): LanTroubleshootReport {
+    const cfg = plugin?.config || {};
+    const configuredSyncPort = Number(cfg.lanSyncPort) || 39099;
+    const actualPort = lanSyncServerPort();
+    const running = isLanSyncServerRunning();
+    const syncPort = running && actualPort > 0 ? actualPort : configuredSyncPort;
+    const discovery = resolveLanDiscoverySettings(cfg);
+    const localSendPort = normalizeLocalSendHttpsPort(cfg.lanTempLocalSendHttpsPort);
+    let info: Record<string, any> = {};
+    try {
+        if (typeof plugin?.lanTempInfo === "function") info = plugin.lanTempInfo() || {};
+    } catch { /* 忽略 */ }
+    const interfaces = listLanNetworkInterfaces(cfg);
+    const localAddresses = lanLocalIPv4(plugin || cfg);
+    const usedIfaces = interfaces.filter(item => !item.ignored);
+    const platform = nativePlatform();
+    const mobile = isMobileFrontend();
+    let networkDetail = "";
+    if (!interfaces.length) {
+        networkDetail = mobile ? "移动端无法读取网卡列表，请在电脑端查看" : "未读取到系统网络接口";
+    } else if (!usedIfaces.length) {
+        networkDetail = `0/${interfaces.length} 个网卡使用中（请检查网卡白名单/黑名单）`;
+    } else {
+        const addrs = Array.from(new Set([...localAddresses, ...usedIfaces.flatMap(item => item.addresses)])).slice(0, 6);
+        networkDetail = `${usedIfaces.length}/${interfaces.length} 个网卡使用中${addrs.length ? ` · ${addrs.join(", ")}` : ""}`;
+    }
+    const checks: LanTroubleshootCheck[] = [
+        {
+            id: "server",
+            label: "局域网同步/临时接收服务",
+            ok: running,
+            detail: running ? `运行中 · TCP ${actualPort}` : `未运行（配置端口 ${configuredSyncPort}）`,
+        },
+        {
+            id: "temp-receive",
+            label: "临时接收",
+            ok: info.receiveEnabled === true && running,
+            detail: info.receiveEnabled === true
+                ? (running ? `已开启 · 接收目录 ${info.receiveDir || ""}` : "已开启，但服务端未运行")
+                : "未开启（如需接收文件请开启「允许临时接收」）",
+        },
+        {
+            id: "discovery",
+            label: "设备发现",
+            ok: discovery.enabled,
+            detail: discovery.enabled
+                ? `已启用 · UDP ${discovery.port} · ${discovery.multicastEnabled ? `IPv6 组播 ${discovery.multicastAddr}` : "IPv6 组播关闭"}`
+                : "已关闭（无法自动发现附近设备）",
+        },
+        {
+            id: "network",
+            label: "本机网络接口",
+            ok: interfaces.length === 0 || usedIfaces.length > 0,
+            detail: networkDetail,
+        },
+    ];
+    const commands: string[] = [];
+    const pushCmd = (protocol: "TCP" | "UDP", port: number, label: string): void => {
+        const ruleName = `SiYuan Virtual Tree ${label} ${protocol} ${port}`;
+        const cmd = `netsh advfirewall firewall add rule name="${ruleName}" dir=in action=allow protocol=${protocol} localport=${port}`;
+        if (!commands.includes(cmd)) commands.push(cmd);
+    };
+    pushCmd("TCP", syncPort, "LAN Sync");
+    pushCmd("UDP", discovery.port, "Discovery");
+    pushCmd("TCP", localSendPort, "LAN Transfer");
+    pushCmd("UDP", localSendPort, "LAN Transfer");
+    const tips = [
+        {
+            title: "无法发现附近的设备",
+            detail: `确认两端连接同一 Wi-Fi/热点，且设置中已开启设备发现（UDP ${discovery.port}）；防火墙需放行 UDP ${discovery.port}。若路由器屏蔽组播/广播，请在局域网设备面板点击「扫描互传设备」按 /24 子网探测，或检查本机网络接口是否被白名单/黑名单忽略。`,
+        },
+        {
+            title: "发现设备但无法连接或收发失败",
+            detail: `确认对端已运行服务端（TCP ${syncPort}）并开启临时接收或允许共享；防火墙需放行 TCP ${syncPort}；与第三方局域网互传客户端互通还需放行 TCP/UDP ${localSendPort}。核对连接码令牌、接收 PIN、同网段地址；HTTPS 对端需先确认证书指纹。`,
+        },
+        {
+            title: "浏览器网页互传打不开",
+            detail: `确认设置中已开启「网页互传」且服务端正在运行；使用面板显示的地址（HTTPS 地址需信任/继续访问自签证书）；手机关闭流量或切换同一 Wi-Fi 后重试。`,
+        },
+    ];
+    return {platform, checks, commands, tips, syncPort, discoveryPort: discovery.port, localSendPort};
+}
+
+function runWindowsFirewallCommands(commands: string[]): Promise<void> {
+    const req = getNativeRequire();
+    if (!req) return Promise.reject(new Error("当前环境不支持执行系统命令"));
+    const cp = req("child_process");
+    const script = commands.join("\r\n");
+    const encoded = Buffer.from(script, "utf16le").toString("base64");
+    const outer = `Start-Process -FilePath powershell.exe -Verb RunAs -Wait -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','${encoded}'`;
+    return new Promise((resolve, reject) => {
+        try {
+            cp.execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", outer], {windowsHide: true}, (err: any) => {
+                if (err) reject(err);
+                else resolve();
+            });
+        } catch (e) {
+            reject(e);
+        }
+    });
+}
+
+function openWindowsFirewallSettings(): Promise<void> {
+    const req = getNativeRequire();
+    if (!req) return Promise.reject(new Error("当前环境不支持打开防火墙设置"));
+    const cp = req("child_process");
+    return new Promise((resolve, reject) => {
+        try {
+            cp.execFile("cmd.exe", ["/c", "start", "", "wf.msc"], {windowsHide: true}, (err: any) => {
+                if (err) reject(err);
+                else resolve();
+            });
+        } catch (e) {
+            reject(e);
+        }
+    });
+}
+
+function troubleshootChecksHtml(report: LanTroubleshootReport): string {
+    return report.checks.map(check => `
+        <div class="syfe-lantrouble__check${check.ok ? " is-ok" : " is-warn"}" data-lan-ts-check="${esc(check.id)}" data-lan-ts-ok="${check.ok ? "1" : "0"}">
+            <span class="syfe-lantrouble__dot" aria-hidden="true"></span>
+            <div class="syfe-lantrouble__checkbody">
+                <div class="syfe-lantrouble__checklabel">${esc(check.label)} <span class="syfe-lantrouble__state">${check.ok ? "正常" : "需检查"}</span></div>
+                <div class="syfe-lantrouble__checkdetail" data-lan-ts-detail>${esc(check.detail)}</div>
+            </div>
+        </div>`).join("");
+}
+
+/**
+ * 打开连接排障对话框：展示当前服务/发现/网卡状态与常见问题，
+ * Windows 桌面端提供防火墙放行命令复制、以管理员身份放行端口、打开防火墙设置。
+ */
+export function openLanTroubleshootDialog(plugin: Plugin & {config: any}): Dialog | null {
+    if (activeTroubleshootDialog) {
+        try { activeTroubleshootDialog.destroy(); } catch { /* 忽略 */ }
+        activeTroubleshootDialog = null;
+    }
+    const mobile = isMobileFrontend();
+    let report = buildLanTroubleshootReport(plugin);
+    const showFirewall = !mobile && report.platform === "win32";
+    const modal = new Dialog({
+        title: "连接排障",
+        width: "620px",
+        height: "640px",
+        content: `<div class="syfe-lantrouble" data-lan-ts-dialog="1" data-lan-ts-platform="${esc(report.platform)}">
+            <div class="syfe-lantrouble__hint">参考局域网互传客户端的排障页：先确认服务、发现与网卡状态，再按症状逐项排查。</div>
+            <div class="syfe-lantrouble__scroll">
+                <div class="syfe-lantrouble__checks" data-lan-ts-checks="1">${troubleshootChecksHtml(report)}</div>
+                ${showFirewall ? `<div class="syfe-lantrouble__section" data-lan-ts-firewall="1">
+                    <div class="syfe-lantrouble__sectitle">Windows 防火墙</div>
+                    <div class="syfe-lantrouble__sectip">若设备无法发现或连接，请以管理员身份放行以下端口；也可复制命令后在管理员 PowerShell 中执行。</div>
+                    <pre class="syfe-lantrouble__cmds" data-lan-ts-commands="1">${esc(report.commands.join("\n"))}</pre>
+                    <div class="syfe-lantrouble__btns">
+                        <button class="b3-button b3-button--outline syfe-lantrouble__btn" data-lan-ts-copy="1" title="复制全部防火墙命令">复制命令</button>
+                        <button class="b3-button b3-button--outline syfe-lantrouble__btn" data-lan-ts-fix="1" title="弹出管理员授权并执行端口放行命令">以管理员身份放行端口</button>
+                        <button class="b3-button b3-button--text syfe-lantrouble__btn" data-lan-ts-open-fw="1" title="打开 Windows 防火墙设置">打开防火墙设置</button>
+                    </div>
+                </div>` : ""}
+                <div class="syfe-lantrouble__section">
+                    <div class="syfe-lantrouble__sectitle">常见问题</div>
+                    <div class="syfe-lantrouble__tips">${report.tips.map(tip => `<div class="syfe-lantrouble__tip"><div class="syfe-lantrouble__tiptitle">${esc(tip.title)}</div><div class="syfe-lantrouble__tipdetail">${esc(tip.detail)}</div></div>`).join("")}</div>
+                </div>
+                <div class="syfe-lantrouble__err" data-lan-ts-err="1" hidden></div>
+            </div>
+            <div class="syfe-lantrouble__actions">
+                <button class="b3-button b3-button--text syfe-lantrouble__btn" data-lan-ts-refresh="1" title="重新检查服务、发现与网卡状态">重新检查</button>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--outline syfe-lantrouble__btn" data-lan-ts-nic="1" title="查看本机网络接口并编辑过滤规则">网络接口…</button>
+                <button class="b3-button b3-button--outline syfe-lantrouble__btn" data-lan-ts-close="1">关闭</button>
+            </div>
+        </div>`,
+    });
+    activeTroubleshootDialog = modal;
+    modal.element.classList.add("syfe-lantrouble-dialog");
+    const q = <T extends HTMLElement = HTMLElement>(sel: string): T => modal.element.querySelector(sel) as T;
+    const root = q<HTMLElement>("[data-lan-ts-dialog]");
+    const checksEl = q<HTMLElement>("[data-lan-ts-checks]");
+    const errEl = q<HTMLElement>("[data-lan-ts-err]");
+    const cmdEl = modal.element.querySelector<HTMLElement>("[data-lan-ts-commands]");
+
+    const close = (): void => {
+        if (activeTroubleshootDialog === modal) activeTroubleshootDialog = null;
+        try { modal.destroy(); } catch { /* 忽略 */ }
+    };
+    const showErr = (msg: string): void => {
+        errEl.textContent = msg;
+        errEl.hidden = !msg;
+    };
+    const refresh = (): void => {
+        report = buildLanTroubleshootReport(plugin);
+        root.dataset.lanTsPlatform = report.platform;
+        checksEl.innerHTML = troubleshootChecksHtml(report);
+        if (cmdEl) cmdEl.textContent = report.commands.join("\n");
+    };
+
+    q("[data-lan-ts-refresh]").addEventListener("click", () => {
+        showErr("");
+        refresh();
+        showMessage("已重新检查连接状态", 2000, "info");
+    });
+    q("[data-lan-ts-close]").addEventListener("click", close);
+    q("[data-lan-ts-nic]").addEventListener("click", () => {
+        openLanNetworkInterfacesDialog(plugin, {onSaved: () => refresh()});
+    });
+    const copyBtn = modal.element.querySelector<HTMLButtonElement>("[data-lan-ts-copy]");
+    if (copyBtn) {
+        copyBtn.addEventListener("click", async () => {
+            showErr("");
+            const text = report.commands.join("\n");
+            try {
+                await navigator.clipboard.writeText(text);
+                showMessage("防火墙命令已复制", 2400, "info");
+            } catch {
+                showErr(`复制失败，请手动选择命令；首条：${report.commands[0] || ""}`);
+            }
+        });
+    }
+    const fixBtn = modal.element.querySelector<HTMLButtonElement>("[data-lan-ts-fix]");
+    if (fixBtn) {
+        fixBtn.addEventListener("click", async () => {
+            showErr("");
+            try {
+                await runWindowsFirewallCommands(report.commands);
+                showMessage("防火墙放行命令已执行（如已授权）", 3200, "info");
+            } catch (e) {
+                showErr(`执行防火墙命令失败：${(e as Error)?.message || e}`);
+            }
+        });
+    }
+    const openFwBtn = modal.element.querySelector<HTMLButtonElement>("[data-lan-ts-open-fw]");
+    if (openFwBtn) {
+        openFwBtn.addEventListener("click", async () => {
+            showErr("");
+            try {
+                await openWindowsFirewallSettings();
+            } catch (e) {
+                showErr(`打开防火墙设置失败：${(e as Error)?.message || e}`);
+            }
+        });
+    }
+    return modal;
+}
+
+export function readLanTroubleshootDialogSnapshot(): {
+    open: boolean;
+    platform?: string;
+    checks?: Array<{id: string; ok: boolean; detail: string}>;
+    commands?: string[];
+    hasFirewall?: boolean;
+    tips?: number;
+    error?: string;
+} {
+    const root = document.querySelector(".syfe-lantrouble[data-lan-ts-dialog]") as HTMLElement | null;
+    if (!root) return {open: false};
+    const checks = Array.from(root.querySelectorAll<HTMLElement>("[data-lan-ts-check]")).map(el => ({
+        id: String(el.dataset.lanTsCheck || ""),
+        ok: el.dataset.lanTsOk === "1",
+        detail: String(el.querySelector("[data-lan-ts-detail]")?.textContent || ""),
+    }));
+    const cmdEl = root.querySelector<HTMLElement>("[data-lan-ts-commands]");
+    const errEl = root.querySelector<HTMLElement>("[data-lan-ts-err]");
+    return {
+        open: true,
+        platform: String(root.dataset.lanTsPlatform || ""),
+        checks,
+        commands: cmdEl ? String(cmdEl.textContent || "").split("\n").filter(Boolean) : [],
+        hasFirewall: !!root.querySelector("[data-lan-ts-firewall]"),
+        tips: root.querySelectorAll(".syfe-lantrouble__tip").length,
+        error: errEl && !errEl.hidden ? String(errEl.textContent || "") : "",
+    };
+}
+
+/** 测试/调试：用合成网卡数据验证网络接口预览（不依赖当前系统网卡）。 */
+export function buildLanNetworkInterfacesPreviewForTest(
+    nets: Record<string, any[]>,
+    whitelist?: string,
+    blacklist?: string,
+): LanNetworkInterfacePreview[] {
+    return buildLanNetworkInterfacePreview(nets || {}, whitelist || "", blacklist || "");
+}

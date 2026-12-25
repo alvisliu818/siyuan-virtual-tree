@@ -1628,6 +1628,71 @@ export function updateLanTempPendingSelection(
     return {ok: true, view: tempView(state)};
 }
 
+/**
+ * 校验待接收单文件的保存文件名（参考 LocalSend FileNameInputDialog + filename.is_valid）：
+ * 仅允许修改文件名本身，不允许路径分隔符；按跨平台安全规则拒绝空名、. / ..、
+ * 非法字符、尾随空格/句点与 Windows 保留设备名；输入未带扩展名时沿用原文件扩展名。
+ */
+export function validateLanTempSingleFileName(
+    originalRel: string,
+    rawInput: string,
+    currentRel?: string,
+): {ok: boolean; error?: string; rel?: string; name?: string; extended?: boolean} {
+    const original = String(originalRel || currentRel || "").replace(/\\/g, "/");
+    const current = String(currentRel || original).replace(/\\/g, "/");
+    const currentSlash = current.lastIndexOf("/");
+    const dir = currentSlash >= 0 ? current.slice(0, currentSlash + 1) : "";
+    const originalBase = original.slice(original.lastIndexOf("/") + 1);
+    let name = String(rawInput ?? "").normalize("NFC").trim();
+    if (!name) return {ok: false, error: "文件名不能为空"};
+    if (name === "." || name === "..") return {ok: false, error: "文件名不能为 . 或 .."};
+    if (/[\\/]/.test(name)) return {ok: false, error: "文件名不能包含路径分隔符 / 或 \\"};
+    if (/[<>:"|?*\u0000-\u001f\u007f]/.test(name)) return {ok: false, error: "文件名不能包含 \\ / : * ? \" < > | 或控制字符"};
+    if (/[ .]$/.test(name)) return {ok: false, error: "文件名不能以空格或句点结尾"};
+    let extended = false;
+    const originalDot = originalBase.lastIndexOf(".");
+    if (!name.includes(".") && originalDot > 0) {
+        name += originalBase.slice(originalDot);
+        extended = true;
+    }
+    const stem = name.split(".")[0] || name;
+    if (LAN_TEMP_RESERVED_DEVICE_RE.test(stem)) return {ok: false, error: `文件名不能使用系统保留名 ${stem}`};
+    if (tempUtf8ByteLength(name) > LAN_TEMP_MAX_NAME_BYTES) return {ok: false, error: `文件名过长（最多 ${LAN_TEMP_MAX_NAME_BYTES} 字节）`};
+    const rel = `${dir}${name}`;
+    if (rel.length > 1024) return {ok: false, error: "文件名过长"};
+    return {ok: true, rel, name, extended};
+}
+
+/** 按单文件改名弹窗结果更新待确认请求中的文件相对路径（保留目录与原扩展名）。 */
+export function renameLanTempPendingFile(
+    plugin: any,
+    id: string,
+    index: number,
+    rawInput: string,
+): {ok: boolean; error?: string; view?: LanTempTransferView; rel?: string; name?: string; extended?: boolean} {
+    pruneTempIncoming();
+    const state = incomingTransfers.get(String(id || ""));
+    if (!state || state.status !== "pending") {
+        return {ok: false, error: "当前状态不可修改接收选项", view: state ? tempView(state) : undefined};
+    }
+    const i = Number(index);
+    if (!Number.isInteger(i) || i < 0 || i >= state.files.length) {
+        return {ok: false, error: "文件序号无效", view: tempView(state)};
+    }
+    const entry = state.files[i];
+    if (entry.skipped === true) {
+        return {ok: false, error: "已跳过的文件不可重命名", view: tempView(state)};
+    }
+    const originalRel = entry.originalRel || entry.rel;
+    const checked = validateLanTempSingleFileName(originalRel, rawInput, entry.rel);
+    if (!checked.ok || !checked.rel) return {ok: false, error: checked.error || "文件名无效", view: tempView(state)};
+    if (!entry.originalRel) entry.originalRel = entry.rel;
+    entry.rel = checked.rel;
+    state.updatedAt = Date.now();
+    void plugin;
+    return {ok: true, view: tempView(state), rel: checked.rel, name: checked.name, extended: checked.extended};
+}
+
 /** 构造临时接收暂存目录路径（支持桌面绝对路径与移动端共享文件夹 VPath）。 */
 function tempStagingDirIn(baseDir: string, id: string): string {
     if (isSharedStoragePath(baseDir)) return tempJoinVPath(baseDir, ".syfe-temp-" + id);

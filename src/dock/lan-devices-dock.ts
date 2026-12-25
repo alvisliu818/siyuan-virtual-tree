@@ -35,6 +35,7 @@ import {
 } from "../api/lan-sync-temp";
 import {openLanTempDialog} from "../components/lan-sync-temp-dialog";
 import {openLanDeviceDiscoveryDialog} from "../components/lan-device-discovery-dialog";
+import {openLanNetworkInterfacesDialog, openLanTroubleshootDialog} from "../components/lan-network-troubleshoot-dialog";
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
 import {openLanSyncPendingDialog} from "../components/lan-sync-pending-dialog";
 import {LAN_PENDING_ACCESS_EVENT, summarizeLanPendingAccess} from "../api/lan-sync-pending";
@@ -700,8 +701,14 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         <svg><use xlink:href="#iconInbox"></use></svg>
                         <span class="syfe-landevices__pendingbadge" id="syfe-landevices-pending-badge" style="display:none">0</span>
                     </span>
-                    <span class="block__icon ariaLabel" data-action="scan" aria-label="立即扫描局域网设备" data-position="north">
+                    <span class="block__icon ariaLabel" data-action="scan" aria-label="立即扫描局域网设备" title="立即扫描局域网设备" data-position="north">
                         <svg><use xlink:href="#iconRefresh"></use></svg>
+                    </span>
+                    <span class="block__icon ariaLabel" data-action="network-interfaces" aria-label="本机网络接口" title="本机网络接口（查看网卡与过滤规则）" data-position="north">
+                        <svg><use xlink:href="#iconGlobe"></use></svg>
+                    </span>
+                    <span class="block__icon ariaLabel" data-action="troubleshoot" aria-label="连接排障" title="连接排障（服务状态、防火墙与常见问题）" data-position="north">
+                        <svg><use xlink:href="#iconBug"></use></svg>
                     </span>`,
                 })}
                 <div class="syfe-landevices__summary"></div>
@@ -839,7 +846,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         <div class="syfe-landevices__peeraddr">${esc(addrText)}</div>
                         ${fav.statsText ? `<div class="syfe-landevices__stats" data-device-stats-detail="${esc(fav.deviceId)}" title="持久化的对端访问统计（参考 Syncthing /rest/stats/device）">${esc(fav.statsText)}</div>` : ""}
                         ${fav.completionText ? `<div class="syfe-landevices__stats syfe-landevices__completion" data-device-completion-detail="${esc(fav.deviceId)}" title="对端完成度（参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion）：对端还需要从本端拉取或删除的文件数与字节数">${esc(fav.completionText)}</div>` : ""}
-                        ${fav.discoveryText ? `<div class="syfe-landevices__stats syfe-landevices__discovery" data-device-discovery-detail="${esc(fav.deviceId)}" title="设备发现记录（参考 LocalSend discovery/store.rs）：各通道探测结果与最近观察日志">${esc(fav.discoveryText)}</div>` : ""}
+                        ${fav.discoveryText ? `<div class="syfe-landevices__stats syfe-landevices__discovery" data-device-discovery-detail="${esc(fav.deviceId)}" title="设备发现记录（局域网互传设备发现记录）：各通道探测结果与最近观察日志">${esc(fav.discoveryText)}</div>` : ""}
                         <div class="syfe-landevices__actions">${actions}</div>
                     </div>`;
                 }).join("");
@@ -928,7 +935,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         ${rootsLine}
                         ${peer.statsText ? `<div class="syfe-landevices__stats" data-device-stats-detail="${esc(peer.deviceId)}" title="持久化的对端访问统计（参考 Syncthing /rest/stats/device）：最近访问、连接时长与请求次数">${esc(peer.statsText)}</div>` : ""}
                         ${peer.completionText ? `<div class="syfe-landevices__stats syfe-landevices__completion" data-device-completion-detail="${esc(peer.deviceId)}" title="对端完成度（参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion）：对端还需要从本端拉取或删除的文件数与字节数">${esc(peer.completionText)}</div>` : ""}
-                        ${peer.discoveryText ? `<div class="syfe-landevices__stats syfe-landevices__discovery" data-device-discovery-detail="${esc(peer.deviceId)}" title="设备发现记录（参考 LocalSend discovery/store.rs）：各通道探测结果与最近观察日志">${esc(peer.discoveryText)}</div>` : ""}
+                        ${peer.discoveryText ? `<div class="syfe-landevices__stats syfe-landevices__discovery" data-device-discovery-detail="${esc(peer.deviceId)}" title="设备发现记录（局域网互传设备发现记录）：各通道探测结果与最近观察日志">${esc(peer.discoveryText)}</div>` : ""}
                         <div class="syfe-landevices__actions">${actions}</div>
                     </div>`;
                 }).join("") + recentHtml;
@@ -1055,6 +1062,16 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 if (action === "scan-http") {
                     e.preventDefault();
                     void triggerHttpScan();
+                    return;
+                }
+                if (action === "network-interfaces") {
+                    e.preventDefault();
+                    openLanNetworkInterfacesDialog(plugin as any, {onSaved: () => render()});
+                    return;
+                }
+                if (action === "troubleshoot") {
+                    e.preventDefault();
+                    openLanTroubleshootDialog(plugin as any);
                     return;
                 }
                 if (action === "discovery-log" || action === "discovery-log-all") {
