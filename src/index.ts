@@ -362,7 +362,7 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, type SyncPlanChoice} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, type SyncPlanChoice} from "./api/lan-sync";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions} from "./api/lan-sync-runtime";
@@ -13863,6 +13863,68 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 this.config.lanTempLocalSendCompat = origCompat;
                 this.config.lanTempAutoFinish = origAutoFinish;
             }
+        }
+    }
+
+    /** 调试/测试：0.6.511 失败项跟踪（Syncthing Failed Items / PullErrors / ScanErrors）与重试状态 */
+    async lanSyncReferenceEnhancements0511ForTest(): Promise<string> {
+        const taskId = "__test0511_failed_items__";
+        await clearLanFailedItems(this as any, taskId);
+        try {
+            const classifyOk = classifyLanSyncFailureReason("推送失败: EACCES: permission denied") === "push"
+                && classifyLanSyncFailureReason("拉取失败: timeout") === "pull"
+                && classifyLanSyncFailureReason("删除远端失败: 409") === "delete"
+                && classifyLanSyncFailureReason("自动合并失败，转人工冲突") === null
+                && classifyLanSyncFailureReason("用户跳过") === null
+                && classifyLanSyncFailureReason("超过单文件大小上限") === null;
+            const report = emptyLanSyncReport();
+            report.pushed = ["ok.md"];
+            report.skippedDetail = [
+                {rel: "docs/a.md", reason: "推送失败: EACCES: permission denied"},
+                {rel: "docs/big.bin", reason: "超过单文件大小上限"},
+                {rel: "docs/conflict.md", reason: "自动合并失败，转人工冲突"},
+            ];
+            report.skipped = report.skippedDetail.map(d => `${d.rel}(${d.reason})`);
+            report.verify = {checked: 2, failed: ["docs/verify.md"]};
+            const extracted = getLanFailedItemsFromReport(report);
+            const extractedOk = extracted.length === 2
+                && extracted.some(i => i.rel === "docs/a.md" && i.kind === "push")
+                && extracted.some(i => i.rel === "docs/verify.md" && i.kind === "verify");
+            await recordLanSyncFailedItems(this as any, taskId, report, {
+                scanErrors: [{rel: "docs/locked", reason: "读取目录失败: EACCES"}],
+                fullSync: true,
+            });
+            const first = await listLanFailedItems(this as any, taskId);
+            const firstOk = first.length === 3
+                && first.some(i => i.path === "docs/a.md" && i.kind === "push" && i.attempts === 1 && /EACCES/.test(i.reason))
+                && first.some(i => i.path === "docs/verify.md" && i.kind === "verify" && i.attempts === 1)
+                && first.some(i => i.path === "docs/locked" && i.kind === "scan" && i.attempts === 1)
+                && !first.some(i => /big\.bin|conflict\.md|ok\.md/.test(i.path));
+            // 第二轮：a.md 推送成功 → 自动消失；verify 仍失败 → 次数累加；scan 未再出现但非完整同步 → 保留
+            const report2 = emptyLanSyncReport();
+            report2.pushed = ["docs/a.md"];
+            report2.verify = {checked: 1, failed: ["docs/verify.md"]};
+            await recordLanSyncFailedItems(this as any, taskId, report2, {fullSync: false});
+            const second = await listLanFailedItems(this as any, taskId);
+            const secondOk = second.length === 2
+                && second.some(i => i.path === "docs/verify.md" && i.attempts === 2 && i.firstAt <= i.lastAt)
+                && second.some(i => i.path === "docs/locked" && i.attempts === 1)
+                && !second.some(i => i.path === "docs/a.md");
+            // 完整同步成功且不再出现旧失败 → 旧失败项自动清除
+            const report3 = emptyLanSyncReport();
+            await recordLanSyncFailedItems(this as any, taskId, report3, {fullSync: true});
+            const third = await listLanFailedItems(this as any, taskId);
+            const fullClearOk = third.length === 0;
+            // 局部移除与整任务清空
+            await recordLanSyncFailedItems(this as any, taskId, report, {fullSync: true});
+            const removedOne = await clearLanFailedItems(this as any, taskId, ["docs/verify.md"]);
+            const afterRemove = await listLanFailedItems(this as any, taskId);
+            const removeOk = removedOne === 1 && afterRemove.length === 1 && afterRemove[0].path === "docs/a.md";
+            const removedTask = await clearLanFailedItems(this as any, taskId);
+            const clearOk = removedTask === 1 && (await listLanFailedItems(this as any, taskId)).length === 0;
+            return JSON.stringify({classifyOk, extractedOk, firstOk, secondOk, fullClearOk, removeOk, clearOk});
+        } finally {
+            await clearLanFailedItems(this as any, taskId);
         }
     }
 

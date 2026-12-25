@@ -1135,6 +1135,265 @@ export function emptyLanSyncReport(): LanSyncReport {
     return {pushed: [], pulled: [], renamedLocal: [], renamedRemote: [], deletedRemote: [], remoteDeleted: [], ignoredRemoteDeletes: [], deletedLocal: [], conflicts: [], conflictCopies: [], autoMerged: [], skipped: [], skippedDetail: [], plan: [], localChanges: [], localAdditions: [], localDeletions: [], revertedLocal: []};
 }
 
+// ===== 失败项（参考 Syncthing Failed Items / PullErrors / ScanErrors） =====
+// 每个任务把最后一次同步失败的文件单独持久化到本机运行态：普通同步成功该路径自动消失，
+// 仍失败的会保留并累加失败次数；面板可筛选、重试所选/全部或手动移除记录。
+// 与基线/墓碑一样放在库外 local-state，不参与官方同步；daemon 与渲染层每次直接读写磁盘。
+export const LAN_FAILED_ITEMS_STORE = "lan-sync-failed-items.json";
+const LAN_FAILED_ITEMS_VERSION = 1;
+const MAX_FAILED_ITEMS_PER_TASK = 5000;
+
+export type LanSyncFailedItemKind = "push" | "pull" | "delete" | "verify" | "scan" | "other";
+
+export interface LanSyncFailedItem {
+    taskId: string;
+    /** 相对同步根的文件/目录路径（/ 分隔） */
+    path: string;
+    kind: LanSyncFailedItemKind;
+    reason: string;
+    firstAt: number;
+    lastAt: number;
+    attempts: number;
+}
+
+export interface LanFailedItemsStore {
+    version: number;
+    /** taskId → 相对路径 → 失败项 */
+    tasks: Record<string, Record<string, LanSyncFailedItem>>;
+}
+
+export function normalizeLanFailedItemPath(raw: unknown): string {
+    return String(raw || "")
+        .replace(/\\/g, "/")
+        .replace(/^\.?\//, "")
+        .replace(/\/{2,}/g, "/")
+        .replace(/\/$/, "")
+        .trim();
+}
+
+function normalizeLanFailedItemKind(raw: unknown): LanSyncFailedItemKind {
+    return raw === "push" || raw === "pull" || raw === "delete" || raw === "verify" || raw === "scan" ? raw : "other";
+}
+
+function pruneLanFailedItems(store: LanFailedItemsStore): void {
+    for (const [taskId, paths] of Object.entries(store.tasks)) {
+        const entries = Object.entries(paths);
+        if (!entries.length) {
+            delete store.tasks[taskId];
+            continue;
+        }
+        if (entries.length <= MAX_FAILED_ITEMS_PER_TASK) continue;
+        entries.sort((a, b) => (b[1]?.lastAt || 0) - (a[1]?.lastAt || 0));
+        store.tasks[taskId] = Object.fromEntries(entries.slice(0, MAX_FAILED_ITEMS_PER_TASK));
+    }
+}
+
+export async function loadLanFailedItemsStore(plugin: PluginWithConfig): Promise<LanFailedItemsStore> {
+    const store: LanFailedItemsStore = {version: LAN_FAILED_ITEMS_VERSION, tasks: {}};
+    try {
+        let raw: any = await loadLocalStateJsonMigrated<any>(plugin, LAN_FAILED_ITEMS_STORE);
+        if (typeof raw === "string") {
+            try { raw = JSON.parse(raw); } catch { raw = null; }
+        }
+        if (!raw || typeof raw !== "object" || !raw.tasks || typeof raw.tasks !== "object") return store;
+        for (const [taskId, paths] of Object.entries(raw.tasks as Record<string, any>)) {
+            if (!taskId || !paths || typeof paths !== "object") continue;
+            const out: Record<string, LanSyncFailedItem> = {};
+            for (const [rawRel, rawEntry] of Object.entries(paths as Record<string, any>)) {
+                const rel = normalizeLanFailedItemPath(rawRel);
+                if (!rel || !rawEntry || typeof rawEntry !== "object") continue;
+                const lastAt = Number(rawEntry.lastAt ?? rawEntry.at) || 0;
+                const firstAt = Number(rawEntry.firstAt) || lastAt;
+                const attempts = Math.max(1, Math.floor(Number(rawEntry.attempts) || 1));
+                out[rel] = {
+                    taskId,
+                    path: rel,
+                    kind: normalizeLanFailedItemKind(rawEntry.kind),
+                    reason: String(rawEntry.reason || "").slice(0, 500),
+                    firstAt: firstAt > 0 ? firstAt : lastAt,
+                    lastAt: lastAt > 0 ? lastAt : firstAt,
+                    attempts,
+                };
+            }
+            if (Object.keys(out).length) store.tasks[taskId] = out;
+        }
+        pruneLanFailedItems(store);
+    } catch {
+        // 损坏/不存在都当空存储，不阻断同步
+    }
+    return store;
+}
+
+export async function saveLanFailedItemsStore(plugin: PluginWithConfig, store: LanFailedItemsStore): Promise<void> {
+    pruneLanFailedItems(store);
+    await saveLocalStateJson(LAN_FAILED_ITEMS_STORE, {
+        version: LAN_FAILED_ITEMS_VERSION,
+        tasks: store.tasks,
+    });
+}
+
+export async function listLanFailedItems(plugin: PluginWithConfig, taskId?: string): Promise<LanSyncFailedItem[]> {
+    const store = await loadLanFailedItemsStore(plugin);
+    const out: LanSyncFailedItem[] = [];
+    for (const [id, paths] of Object.entries(store.tasks)) {
+        if (taskId && id !== taskId) continue;
+        for (const item of Object.values(paths)) out.push(item);
+    }
+    return out.sort((a, b) => b.lastAt - a.lastAt || a.path.localeCompare(b.path, "zh-CN"));
+}
+
+/** 移除失败项记录：不传 paths 清空整任务；传 paths 只移除这些路径。返回实际移除条数。 */
+export async function clearLanFailedItems(plugin: PluginWithConfig, taskId: string, paths?: string[]): Promise<number> {
+    const store = await loadLanFailedItemsStore(plugin);
+    const map = store.tasks[taskId];
+    if (!map) return 0;
+    let removed = 0;
+    if (!paths) {
+        removed = Object.keys(map).length;
+        delete store.tasks[taskId];
+    } else {
+        for (const raw of paths) {
+            const rel = normalizeLanFailedItemPath(raw);
+            if (rel && map[rel]) {
+                delete map[rel];
+                removed++;
+            }
+        }
+        if (!Object.keys(map).length) delete store.tasks[taskId];
+    }
+    if (removed > 0) await saveLanFailedItemsStore(plugin, store);
+    return removed;
+}
+
+export async function clearAllLanFailedItems(plugin: PluginWithConfig): Promise<number> {
+    const store = await loadLanFailedItemsStore(plugin);
+    let count = 0;
+    for (const paths of Object.values(store.tasks)) count += Object.keys(paths).length;
+    if (count > 0) await saveLanFailedItemsStore(plugin, {version: LAN_FAILED_ITEMS_VERSION, tasks: {}});
+    return count;
+}
+
+/** 从单轮报告里提取「真正失败」的跳过项（容量超限/用户跳过/保护跳过不算失败项）。 */
+export function classifyLanSyncFailureReason(reason: unknown): LanSyncFailedItemKind | null {
+    const r = String(reason || "").trim();
+    if (!r) return null;
+    // 自动合并失败会转人工冲突，属于正常冲突处理而不是失败项
+    if (/自动合并失败.*转人工冲突/.test(r)) return null;
+    if (!/失败/.test(r) && !/无法删除共享文件/.test(r)) return null;
+    if (/^推送失败|镜像远端.*推送失败/.test(r)) return "push";
+    if (/^拉取失败|镜像远端拉取失败/.test(r)) return "pull";
+    if (/删除.*失败|无法删除共享文件/.test(r)) return "delete";
+    return "other";
+}
+
+export interface LanSyncFailedReportItem {
+    rel: string;
+    kind: LanSyncFailedItemKind;
+    reason: string;
+}
+
+export function getLanFailedItemsFromReport(report: LanSyncReport | undefined | null): LanSyncFailedReportItem[] {
+    const out: LanSyncFailedReportItem[] = [];
+    if (!report) return out;
+    const index = new Map<string, number>();
+    const add = (rawRel: string, kind: LanSyncFailedItemKind, reason: string): void => {
+        const rel = normalizeLanFailedItemPath(rawRel);
+        if (!rel) return;
+        const at = index.get(rel);
+        if (at !== undefined) {
+            out[at] = {rel, kind, reason};
+            return;
+        }
+        index.set(rel, out.length);
+        out.push({rel, kind, reason});
+    };
+    for (const d of report.skippedDetail || []) {
+        const kind = classifyLanSyncFailureReason(d.reason);
+        if (kind) add(d.rel, kind, d.reason);
+    }
+    for (const rel of report.verify?.failed || []) {
+        add(rel, "verify", "收尾校验未通过：文件落盘后体积不一致或查不到文件");
+    }
+    return out;
+}
+
+/**
+ * 根据一轮同步报告更新失败项存储（只在正式同步时调用，预览不会写盘）：
+ * - 成功推送/拉取/删除/重命名/冲突副本/还原的路径自动清除失败记录；
+ * - 本次仍失败（含扫描报错、收尾校验失败）的路径更新原因并累加失败次数；
+ * - 完整跑完且非局部/未取消的同步会清除本轮未再出现的旧失败项（相当于 Syncthing 健康检查后清除错误）。
+ */
+export async function recordLanSyncFailedItems(
+    plugin: PluginWithConfig,
+    taskId: string,
+    report: LanSyncReport,
+    opts?: {scanErrors?: Array<{rel: string; reason: string}>; fullSync?: boolean},
+): Promise<void> {
+    if (!taskId) return;
+    const store = await loadLanFailedItemsStore(plugin);
+    const hadTask = Object.prototype.hasOwnProperty.call(store.tasks, taskId);
+    const map = store.tasks[taskId] || {};
+    const now = Date.now();
+    let dirty = false;
+    const succeeded = new Set<string>();
+    const addSucceeded = (raw: unknown): void => {
+        const rel = normalizeLanFailedItemPath(raw);
+        if (rel) succeeded.add(rel);
+    };
+    for (const list of [report.pushed, report.pulled, report.renamedLocal || [], report.renamedRemote || [], report.deletedRemote, report.deletedLocal, report.ignoredRemoteDeletes || [], report.autoMerged || [], report.revertedLocal || []]) {
+        for (const rel of list) addSucceeded(rel);
+    }
+    for (const copy of report.conflictCopies || []) {
+        const idx = copy.indexOf(" → ");
+        if (idx > 0) addSucceeded(copy.slice(0, idx));
+    }
+    const failures = new Map<string, LanSyncFailedReportItem>();
+    for (const item of getLanFailedItemsFromReport(report)) failures.set(item.rel, item);
+    for (const se of opts?.scanErrors || []) {
+        const rel = normalizeLanFailedItemPath(se.rel);
+        if (!rel || failures.has(rel)) continue;
+        failures.set(rel, {rel, kind: "scan", reason: String(se.reason || "扫描失败").slice(0, 500)});
+    }
+    for (const rel of succeeded) {
+        if (map[rel]) {
+            delete map[rel];
+            dirty = true;
+        }
+    }
+    if (opts?.fullSync) {
+        for (const rel of Object.keys(map)) {
+            if (!failures.has(rel)) {
+                delete map[rel];
+                dirty = true;
+            }
+        }
+    }
+    for (const item of failures.values()) {
+        const prev = map[item.rel];
+        map[item.rel] = {
+            taskId,
+            path: item.rel,
+            kind: item.kind,
+            reason: String(item.reason || "同步失败").slice(0, 500),
+            firstAt: prev?.firstAt || now,
+            lastAt: now,
+            attempts: (prev?.attempts || 0) + 1,
+        };
+        dirty = true;
+    }
+    if (Object.keys(map).length) {
+        if (!hadTask || dirty) {
+            store.tasks[taskId] = map;
+            dirty = true;
+        }
+    } else if (hadTask) {
+        delete store.tasks[taskId];
+        dirty = true;
+    }
+    // 正常且此前没有任何失败项时不写盘，避免实时/自动同步每次都碰一次 local-state。
+    if (dirty) await saveLanFailedItemsStore(plugin, store);
+}
+
 // ===== 批量删除保护：待确认项持久化（库外 local-state） =====
 const HELD_DELETIONS_KEY = "lan-sync-held-deletions.json";
 interface HeldDeletionRecord {
@@ -1976,6 +2235,7 @@ async function walkFilesAsync(
     junctionsAsDirs = false,
     autoNormalize = false,
     keepTemporariesMs?: number,
+    onScanError?: (rel: string, reason: string) => void,
 ): Promise<void> {
     const slot: WalkLimiter = limiter || {active: 0, queue: [] as Array<() => void>, head: 0, files: Object.keys(out).length};
     if (slot.files >= MAX_SCAN_FILES) return;
@@ -1992,7 +2252,9 @@ async function walkFilesAsync(
     let entries: any[] = [];
     try {
         entries = await withFsTimeout(fsp.readdir(abs, {withFileTypes: true}), 30000, abs);
-    } catch {
+    } catch (e) {
+        // 顶层目录读不到会由 scan() 抛任务级错误；子目录失败按 Syncthing scanErrors 上报，不静默吞掉。
+        if (onScanError && rel) onScanError(rel, `读取目录失败: ${(e as Error)?.message || e}`);
         entries = [];
     } finally {
         releaseWalkSlot(slot);
@@ -2039,7 +2301,7 @@ async function walkFilesAsync(
         const childAbs = pathMod.join(abs, entryName);
         const childRel = rel ? rel + "/" + entryName : entryName;
         if (e.isDirectory() || junctionIsDir) {
-            pending.push(walkFilesAsync(fsp, pathMod, childAbs, childRel, out, allow, slot, onScan, visitedDirs, junctionsAsDirs, autoNormalize, keepTemporariesMs));
+            pending.push(walkFilesAsync(fsp, pathMod, childAbs, childRel, out, allow, slot, onScan, visitedDirs, junctionsAsDirs, autoNormalize, keepTemporariesMs, onScanError));
             continue;
         }
         if (!e.isFile()) continue;
@@ -2051,7 +2313,7 @@ async function walkFilesAsync(
             try {
                 const st: any = await withFsTimeout(fsp.stat(childAbs), 20000, childRel);
                 out[childRel] = {size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs};
-            } catch { /* 单文件失败忽略 */ slot.files--; } finally {
+            } catch (e) { /* 单文件失败按 scanErrors 上报 */ onScanError?.(childRel, `读取文件信息失败: ${(e as Error)?.message || e}`); slot.files--; } finally {
                 releaseWalkSlot(slot);
             }
         })());
@@ -5274,6 +5536,8 @@ export interface SyncScanOptions {
     autoNormalize?: boolean;
     /** 清理超过该毫秒数的 .lansync-part-* / .lansync-upload-* 临时文件（参考 Syncthing KeepTemporariesH） */
     keepTemporariesMs?: number;
+    /** 扫描阶段目录/文件读取失败时上报（参考 Syncthing scanner scanErrors；不传则保持原有静默忽略） */
+    onScanError?: (rel: string, reason: string) => void;
 }
 
 /** 解析任务保留临时文件的小时数：默认 24 小时（Syncthing KeepTemporariesH）；0 = 扫描时立即清理。 */
@@ -5704,7 +5968,7 @@ const nativeSyncFs: SyncFs = {
         }
         if (!rootStat.isDirectory()) throw new Error(`本地同步目录不是文件夹：「${root}」`);
         const files: Record<string, {size: number; mtimeMs: number; ctimeMs?: number}> = {};
-        await walkFilesAsync(f.promises, pathMod, root, "", files, allow, undefined, onScan, undefined, opts?.junctionsAsDirs === true, opts?.autoNormalize === true, opts?.keepTemporariesMs);
+        await walkFilesAsync(f.promises, pathMod, root, "", files, allow, undefined, onScan, undefined, opts?.junctionsAsDirs === true, opts?.autoNormalize === true, opts?.keepTemporariesMs, opts?.onScanError);
         const out: Record<string, FileMeta> = {};
         for (const [rel, meta] of Object.entries(files)) {
             const m = metaOf(rel, meta);
@@ -6867,7 +7131,7 @@ async function ensureKernelRangeEntry(root: string, rel: string): Promise<{entry
 }
 
 const kernelSyncFs: SyncFs = {
-    async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>, onScan?: (dir: string, files: number) => void): Promise<Record<string, FileMeta>> {
+    async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>, onScan?: (dir: string, files: number) => void, opts?: SyncScanOptions): Promise<Record<string, FileMeta>> {
         try {
             await readDir(root);
         } catch (e) {
@@ -6924,7 +7188,8 @@ const kernelSyncFs: SyncFs = {
             let entries: DirEntry[];
             try {
                 entries = (await withDirSlot(() => readDir(dir))) as DirEntry[];
-            } catch {
+            } catch (e) {
+                if (rel) opts?.onScanError?.(rel, `读取目录失败: ${(e as Error)?.message || e}`);
                 return;
             }
             const childDirs: Promise<void>[] = [];
@@ -7121,7 +7386,7 @@ function sharedPartRelPath(rel: string, total: number, mtimeMs: number): string 
 }
 
 const sharedSyncFs: SyncFs = {
-    async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>, onScan?: (dir: string, files: number) => void): Promise<Record<string, FileMeta>> {
+    async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>, onScan?: (dir: string, files: number) => void, opts?: SyncScanOptions): Promise<Record<string, FileMeta>> {
         try {
             await sharedListDir(root);
         } catch (e) {
@@ -7173,7 +7438,8 @@ const sharedSyncFs: SyncFs = {
                 const listed = await withSharedDirSlot(() => sharedListDirDetailed(dir));
                 entries = listed.entries;
                 truncated = listed.truncated;
-            } catch {
+            } catch (e) {
+                if (rel) opts?.onScanError?.(rel, `读取目录失败: ${(e as Error)?.message || e}`);
                 return;
             }
             // Android 共享目录桥接单次最多返回 2000 项并标 truncated:若忽略该标记,
@@ -8803,6 +9069,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 就把已完成的报告标记为 cancelled 返回,由调用方展示「已取消/暂停」。
     let persistIgnoredDeletes: () => Promise<void> = async () => {};
     let finalizeSummaryStats: () => void = () => {};
+    // 扫描阶段目录/文件读取失败收集（参考 Syncthing scanErrors → Failed Items）
+    const scanErrors: Array<{rel: string; reason: string}> = [];
     try {
     onProgress?.("扫描本地与远端...");
     const effectiveRules = await withFolderStignore(rules, localFs, localRoot);
@@ -8856,9 +9124,17 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     //
     // 设备隧道对端(手机)的扫描发生在手机侧,这里只能在拿到清单后报总数;
     // 对端支持回传进度时会走 scanRemote 逐目录刷新。
-    const localScanOptions: SyncScanOptions | undefined = (junctionsAsDirs || autoNormalize || keepTemporariesMs !== undefined)
-        ? {junctionsAsDirs, autoNormalize, keepTemporariesMs}
-        : undefined;
+    const localScanOptions: SyncScanOptions = {
+        junctionsAsDirs,
+        autoNormalize,
+        keepTemporariesMs,
+        onScanError: (rel, reason) => {
+            const norm = normalizeLanFailedItemPath(rel);
+            if (!norm || scanErrors.length >= MAX_FAILED_ITEMS_PER_TASK) return;
+            if (scanErrors.some(item => item.rel === norm)) return;
+            scanErrors.push({rel: norm, reason: String(reason || "扫描失败").slice(0, 500)});
+        },
+    };
     const [allLocal, allRemote] = await Promise.all([
         localFs.scan(localRoot, allowPath, scanHints, scanLocal, localScanOptions),
         (async () => {
@@ -11094,6 +11370,14 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             pulled: [...pulledSizes.entries()],
         });
         if (verify.checked > 0) report.verify = verify;
+        // 校验未通过的文件回退其基线：否则本轮已记下的「已同步」会让下一轮以为两侧一致，
+        // 既不重试也不消除失败项。回退后下一轮会按原方向重新推送/拉取（与 Syncthing 失败项重试语义一致）。
+        if (verify.failed.length) {
+            for (const rel of verify.failed) delete next[rel];
+            detailLog(taskId, "warn", "verify:retry-rollback", `校验未通过 ${verify.failed.length} 个文件：已回退基线，下一轮重新同步`, {
+                data: {数量: verify.failed.length, 文件: verify.failed.slice(0, 20)},
+            });
+        }
         onProgress?.(`写入同步基线(${Object.keys(next).length} 条)…`);
         detailLog(taskId, "info", "finalize:start", `收尾:写入同步基线(${Object.keys(next).length} 条)`, {
             data: {基线条目: Object.keys(next).length, 校验通过: verify.checked - verify.failed.length, 校验失败: verify.failed.length},
@@ -11108,6 +11392,16 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     logRunSummary(taskId, report, preview);
     await persistIgnoredDeletes();
     await finalizeVersioning(versionRuntime);
+    if (!preview) {
+        try {
+            await recordLanSyncFailedItems(plugin, taskId, report, {
+                scanErrors,
+                fullSync: !preserveFilteredBaseline && !report.partial && !report.incomplete && !report.cancelled,
+            });
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 保存局域网同步失败项失败:", e);
+        }
+    }
     return report;
     } catch (e) {
         // 取消/中断/异常也要把已经提交的文件基线/忽略标记落盘,
@@ -11115,6 +11409,13 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         await persistIgnoredDeletes();
         await finalizeVersioning(versionRuntime);
         if (!preview) await flushBaseline(plugin);
+        if (!preview) {
+            try {
+                await recordLanSyncFailedItems(plugin, taskId, report, {scanErrors, fullSync: false});
+            } catch (recordErr) {
+                console.warn("[siyuan-virtual-tree] 保存局域网同步失败项失败:", recordErr);
+            }
+        }
         if (aborted()) {
             report.cancelled = true;
             finalizeRevertReport();
@@ -11821,7 +12122,18 @@ export function formatLanSyncReport(report: LanSyncReport): string {
         if (report.heldDeletions.length > 50) lines.push(`  … 共 ${report.heldDeletions.length} 条`);
     }
     push("冲突跳过", report.conflicts);
-    push("其他跳过", report.skipped);
+    const detailedFailures = (report.skippedDetail || [])
+        .map((d, i) => ({...d, index: i, kind: classifyLanSyncFailureReason(d.reason)}))
+        .filter(d => !!d.kind);
+    if (detailedFailures.length) {
+        lines.push(`失败项(${detailedFailures.length},可在「失败项」面板重试或移除记录):`);
+        for (const d of detailedFailures.slice(0, 50)) lines.push(`  ${d.rel} — ${d.reason}`);
+        if (detailedFailures.length > 50) lines.push(`  … 共 ${detailedFailures.length} 条`);
+    }
+    const otherSkipped = detailedFailures.length && report.skippedDetail?.length === report.skipped.length
+        ? report.skipped.filter((_, i) => !classifyLanSyncFailureReason(report.skippedDetail![i]?.reason))
+        : report.skipped;
+    push("其他跳过", otherSkipped);
     if (lines.length === 0) lines.push("两侧已一致,无需同步");
     return lines.join("\n");
 }

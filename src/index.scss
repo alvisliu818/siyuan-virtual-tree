@@ -23508,6 +23508,12 @@ body.syfe-dock-bars-hidden .layout__dockr {
     color: var(--b3-theme-on-surface-light);
 }
 
+.syfe-odsync__badge--error {
+    background: rgba(229, 83, 75, .14);
+    color: var(--b3-theme-error, #e5534b);
+    cursor: pointer;
+}
+
 .syfe-odsync__run {
     flex: none;
     width: 18px;

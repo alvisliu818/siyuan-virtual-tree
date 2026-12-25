@@ -714,6 +714,27 @@
 .syfe-ignored__selcount { font-size: 12px; color: var(--b3-theme-on-surface); }
 .syfe-ignored__foot .b3-button:disabled { opacity: .45; cursor: not-allowed; }
 
+/* ── 失败项管理面板（参考 Syncthing Failed Items） ───────────── */
+.syfe-failed .syfe-ignored__banner > svg { color: var(--b3-theme-error, #e5534b); }
+.syfe-failed__row { align-items: flex-start; }
+.syfe-failed__row > input[type="checkbox"],
+.syfe-failed__icon { margin-top: 3px; }
+.syfe-failed__icon { color: var(--b3-theme-error, #e5534b); opacity: .9; }
+.syfe-failed__reason {
+    margin-top: 3px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--b3-theme-error, #e5534b);
+    word-break: break-word;
+    user-select: text;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+.syfe-failed__row .syfe-ignored__rowactions { margin-top: 1px; }
+.syfe-failed__more { padding: 12px 8px; }
+
 /* 局域网同步 - 高级设置与历史版本对话框 */
 .syfe-lansync__advanced {
     margin-top: 12px;

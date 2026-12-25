@@ -13,6 +13,7 @@ import {
     normalizeLanCopyRangeMethod,
     normalizeLanPullMaxPendingKiB,
     normalizeLanSyncListenHost,
+    listLanFailedItems,
     parseLanSyncTasks,
     parseLanVersionEnv,
     resolveLanMaxFolderConcurrency,
@@ -65,6 +66,12 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         tombstones = await listLanTombstones(plugin);
     } catch {
         // 墓碑存储只是辅助信息,读失败不影响诊断
+    }
+    let failedItems: Awaited<ReturnType<typeof listLanFailedItems>> = [];
+    try {
+        failedItems = await listLanFailedItems(plugin as any);
+    } catch {
+        // 失败项存储只读失败不影响诊断
     }
     const lines: string[] = [
         "# 局域网同步诊断报告",
@@ -145,7 +152,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
                 `- 方向:${task.direction === "push" ? "仅推送" : task.direction === "pull" ? "仅拉取" : "双向"}`,
                 `- 允许的远端网段:${normalizeLanAllowedRemoteNets(task.allowedRemoteNets).join(", ") || "不限"}（参考 Syncthing AllowedNetworks）· 文件复制:${normalizeLanCopyRangeMethod(task.copyRangeMethod) === "all" ? "写时复制优先（失败回退）" : "标准"}（CopyRangeMethod）· 外部版本环境变量:${Object.keys(parseLanVersionEnv(task.versionEnv)).length} 项`,
                 `- 自动:${Number(task.autoMinutes) > 0 ? `${Number(task.autoMinutes)} 分钟` : "关闭"} · 实时:${task.liveSync ? "开启" : "关闭"} · 本机监听:${task.fsWatcherEnabled === false ? "关闭（仅对端实时通知）" : "开启"}（FSWatcherEnabled）· 对端聚合延迟:${resolveLanPullDelaySec(task)} 秒（PullerDelayS）· 拉取待写入上限:${normalizeLanPullMaxPendingKiB(task.maxPendingKiB)} KiB（PullerMaxPendingKiB）`,
-                `- 加密:${task.encrypt ? "AES-256-GCM" : "明文"} · 删除墓碑:${tombstones.filter(t => t.taskId === task.id).length} 条(保留 30 天)`,
+                `- 加密:${task.encrypt ? "AES-256-GCM" : "明文"} · 删除墓碑:${tombstones.filter(t => t.taskId === task.id).length} 条(保留 30 天) · 失败项:${failedItems.filter(item => item.taskId === task.id).length} 条（参考 Syncthing Failed Items）`,
                 `- 当前:${runStateLabel(state)}`,
                 `- 实时通道:${live ? `${live.remoteWsState || "off"}${live.remoteWsError ? ` (${live.remoteWsError})` : ""}${live.remotePending ? ` · 待补同步${live.remotePullAt ? `（约 ${Math.max(0, Math.ceil((live.remotePullAt - Date.now()) / 1000))} 秒后）` : ""}` : ""}` : "未启动"}`,
                 `${live?.remoteError ? `- 对端错误:${live.remoteError}` : ""}`,
@@ -182,6 +189,18 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
             const d = run.details;
             lines.push(`- ${fmtLanTime(run.startedAt)} [${lanTriggerLabel(run.trigger)}/${lanPhaseLabel(run)}] ${run.taskName || run.taskId} · ${fmtLanDuration(run.durationMs)} · 推送 ${d.pushed.length} / 拉取 ${d.pulled.length} / 冲突 ${d.conflicts.length + d.conflictCopies.length}${run.error ? ` · 错误:${run.error}` : ""}`);
         }
+        lines.push("");
+    }
+
+    lines.push(`## 失败项(${failedItems.length})`, "");
+    if (!failedItems.length) {
+        lines.push("暂无失败项。", "");
+    } else {
+        for (const item of failedItems.slice(0, 100)) {
+            const taskName = tasks.find(t => t.id === item.taskId)?.name || item.taskId;
+            lines.push(`- [${item.kind}] ${taskName} · ${item.path} · 失败 ${item.attempts} 次 · 最近 ${fmtLanTime(item.lastAt)}${item.reason ? ` · ${item.reason}` : ""}`);
+        }
+        if (failedItems.length > 100) lines.push(`- … 共 ${failedItems.length} 条（完整列表见支持包 runtime.json）`);
         lines.push("");
     }
 
@@ -746,6 +765,18 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             conflicts: (run.details?.conflicts?.length || 0) + (run.details?.conflictCopies?.length || 0),
         }));
     } catch { /* 忽略 */ }
+    let failedItems: any[] = [];
+    try {
+        failedItems = (await listLanFailedItems(plugin as any)).slice(0, 300).map(item => ({
+            taskId: item.taskId,
+            path: item.path,
+            kind: item.kind,
+            reason: item.reason,
+            attempts: item.attempts,
+            firstAt: item.firstAt,
+            lastAt: item.lastAt,
+        }));
+    } catch { /* 忽略 */ }
     const runtimeLinkStore = parseLanLinks(config.lanLinks);
     const runtime = {
         generatedAt: generatedAt.toISOString(),
@@ -825,6 +856,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         autoDebug,
         recentRuns,
         recentEvents: listLanSyncEvents(200),
+        failedItems,
     };
     const readme = [
         "思源虚拟文档树 · 局域网同步诊断支持包",
@@ -834,7 +866,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         "文件说明：",
         "- diagnostics.txt：可读诊断报告（配置摘要、运行态、任务、最近事件与同步记录），不含令牌明文",
         "- config.redacted.json：局域网同步配置脱敏副本（令牌/密码类字段替换为“(已脱敏)”）",
-        "- runtime.json：机器可读运行态（并发槽位、实时监听、待补同步、自动连接、任务参数与最近事件）",
+        "- runtime.json：机器可读运行态（并发槽位、实时监听、待补同步、自动连接、失败项、任务参数与最近事件）",
         "",
         "隐私说明：本支持包中的令牌/密码均已脱敏，不包含可用连接凭据；如需迁移完整配置请使用设置页的“导出配置”。",
         "",

@@ -13,6 +13,7 @@ import {
     SyncPlanKind,
     parseLanSyncTasks,
     lanPeerAddresses,
+    listLanFailedItems,
     saveLanSyncTasks,
 } from "../api/lan-sync";
 import {
@@ -47,6 +48,7 @@ import {openLanSyncEventsDialog} from "../components/lan-sync-events-dialog";
 import {openLanSyncDiagnosticsDialog} from "../components/lan-sync-diagnostics-dialog";
 import {openLanUnsyncedDialog} from "../components/lan-sync-unsynced-dialog";
 import {openLanIgnoredDeletesDialog} from "../components/lan-sync-ignored-deletes-dialog";
+import {openLanFailedItemsDialog} from "../components/lan-sync-failed-dialog";
 import {openOdRecoveryDialog} from "../components/od-recovery-dialog";
 import {openLanLinksDialog} from "../components/lan-links-dialog";
 import {openLanDetailLogTab} from "../tabs/lan-detail-log-tab";
@@ -80,6 +82,8 @@ interface LanSyncDockInstance {
     _daemon?: Record<string, {progress?: string; done?: boolean; error?: string; report?: any; items?: Array<{label: string; rel: string; size: number; reason?: string}>; at: number}>;
     /** 每个任务最近一轮同步历史(重启后用来回显条目,不依赖内存里的报告) */
     _lastRuns?: Record<string, LanSyncRunRecord>;
+    /** 每个任务持久化的失败项数量（参考 Syncthing Failed Items） */
+    _failedCounts?: Record<string, number>;
     _plans?: Record<string, LanPlanState>;
     _clickHandler?: (e: MouseEvent) => void;
     _changeHandler?: (e: Event) => void;
@@ -501,6 +505,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     <span class="block__icon ariaLabel" data-action="unsynced" aria-label="未同步中心" data-position="north">
                         <svg><use xlink:href="#iconFiles"></use></svg>
                     </span>
+                    <span class="block__icon ariaLabel" data-action="failed-items" aria-label="失败项（同步失败的文件与重试）" data-position="north">
+                        <svg><use xlink:href="#iconBug"></use></svg>
+                    </span>
                     <span class="block__icon ariaLabel" data-action="ignored-deletes" aria-label="已忽略的对端删除" data-position="north">
                         <svg><use xlink:href="#iconEyeoff"></use></svg>
                     </span>
@@ -689,6 +696,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 const prevBoxTop = prevBox?.scrollTop || 0;
                 const liveInfoById = new Map(getLanSyncLiveStatus().watched.map(w => [w.taskId, w]));
                 listEl.innerHTML = tasks.map(t => {
+                    const failedCount = self._failedCounts?.[t.id] || 0;
                     const st = states[t.id];
                     const phase = st?.phase || "idle";
                     const autoText = nextAutoText(t, plugin);
@@ -698,6 +706,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     if (t.liveSync) badges.push(`<span class="syfe-odsync__badge" title="${esc(liveStateText(liveInfo))}">实时</span>`);
                     if (t.group) badges.push(`<span class="syfe-odsync__badge" title="任务分组（参考 Syncthing FolderConfiguration.Group）">分组 ${esc(t.group)}</span>`);
                     badges.push(`<span class="syfe-odsync__badge">${esc(directionLabel(t.direction))}</span>`);
+                    if (failedCount) badges.push(`<span class="syfe-odsync__badge syfe-odsync__badge--error" data-failed-items="${esc(t.id)}" title="有同步失败的文件，点击查看失败项并重试（参考 Syncthing Failed Items）">失败项 ${failedCount}</span>`);
                     const on = self._selected === t.id;
                     const peerAddr = peerAddressInfo(t);
                     // agent 共享根收到对端经隧道写入/删除时,本机没有本地任务运行态,单独合并入站活跃态。
@@ -827,6 +836,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                 <button class="b3-button b3-button--text" data-preview="${esc(t.id)}"${busy ? " disabled" : ""}>计划同步…</button>
                                 <button class="b3-button b3-button--text" data-history="${esc(t.id)}">同步记录…</button>
                                 <button class="b3-button b3-button--text" data-detail-log="${esc(t.id)}">详细日志…</button>
+                                <button class="b3-button b3-button--text" data-failed-items="${esc(t.id)}" title="查看该任务失败的文件、原因与次数，可只重试这些路径">失败项${failedCount ? ` (${failedCount})` : ""}…</button>
                                 <button class="b3-button b3-button--text" data-ignored-deletes="${esc(t.id)}">已忽略删除…</button>
                                 <button class="b3-button b3-button--text" data-edit="${esc(t.id)}">编辑任务…</button>
                             </div>
@@ -890,6 +900,22 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     self._renderTimer = undefined;
                     render();
                 }, 80);
+            };
+
+            /** 读取各任务持久化的失败项数量（daemon 同步写盘后在下一轮刷新读回） */
+            let lastFailedRefreshAt = 0;
+            const refreshFailedCounts = async (): Promise<void> => {
+                lastFailedRefreshAt = Date.now();
+                try {
+                    const items = await listLanFailedItems(plugin as any);
+                    const counts: Record<string, number> = {};
+                    for (const item of items) counts[item.taskId] = (counts[item.taskId] || 0) + 1;
+                    const prev = self._failedCounts || {};
+                    const changed = Object.keys(prev).length !== Object.keys(counts).length
+                        || Object.keys(counts).some(id => prev[id] !== counts[id]);
+                    self._failedCounts = counts;
+                    if (changed) scheduleRender();
+                } catch { /* 读不到失败项不影响面板其它内容 */ }
             };
 
             const saveLastSync = async (id: string): Promise<void> => {
@@ -1344,6 +1370,13 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     openLanDetailLogTab(plugin as any, String(detailLogEl.dataset.detailLog || ""));
                     return;
                 }
+                const failedItemsEl = target.closest("[data-failed-items]") as HTMLElement | null;
+                if (failedItemsEl) {
+                    openLanFailedItemsDialog(plugin as any, String(failedItemsEl.dataset.failedItems || ""), () => {
+                        void refreshFailedCounts();
+                    });
+                    return;
+                }
                 const ignoredDeletesEl = target.closest("[data-ignored-deletes]") as HTMLElement | null;
                 if (ignoredDeletesEl) {
                     openLanIgnoredDeletesDialog(plugin as any, String(ignoredDeletesEl.dataset.ignoredDeletes || ""));
@@ -1368,6 +1401,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         self._selected = id;
                         if (!self._plans?.[id]) void previewOne(id);
                         else render();
+                    });
+                    else if (action === "failed-items") openLanFailedItemsDialog(plugin as any, undefined, () => {
+                        void refreshFailedCounts();
                     });
                     else if (action === "ignored-deletes") openLanIgnoredDeletesDialog(plugin as any);
                     else if (action === "diagnostics") openLanSyncDiagnosticsDialog(plugin as any);
@@ -1438,9 +1474,11 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             window.addEventListener("storage", storageHandler);
 
             this._timer = window.setInterval(() => {
-                if (!self.element.offsetParent) return;
+                // 面板折叠/切走时跳过轮询；部分布局下 position:fixed 面板 offsetParent 为 null，但仍有可见矩形，不能据此判定隐藏。
+                if (!self.element || !self.element.getClientRects().length) return;
                 // 手机面板可见时主动拉一次对端同步进度/完成态,不依赖后台定时器是否被节流。
                 requestLanSyncAgentProgressRefresh();
+                if (Date.now() - lastFailedRefreshAt >= 8000) void refreshFailedCounts();
                 // 引擎在后台进程里跑:这里顺带把 daemon 的真实运行态拉回来,
                 // 否则界面会一直停在「扫描…」或刷新后误报「上次同步被中断」。
                 void (async () => {
@@ -1469,6 +1507,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 })();
                 scheduleRender();
             }, 3000);
+
+            void refreshFailedCounts();
 
             // 用同步历史回显「上轮条目」:重启后不必等下一次同步才能处理跳过项。
             void (async () => {
