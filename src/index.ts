@@ -419,14 +419,18 @@ import {openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-di
 import {openLanSyncPendingDialog} from "./components/lan-sync-pending-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {createLanTransferDockConfig, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
-import {createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot} from "./dock/lan-devices-dock";
+import {createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
 import {openLanSendDialog} from "./components/lan-sync-send-dialog";
-import {openLanTempDialog} from "./components/lan-sync-temp-dialog";
+import {formatLanTempHistoryInfoRows, openLanTempDialog, openLanTempHistoryInfoDialog, readLanTempHistoryInfoSnapshot} from "./components/lan-sync-temp-dialog";
 import {
     acceptLanTempTransfer,
     acceptLanTempWebDownloadRequest,
     addLanTempFavorite,
     cancelLanTempTransfer,
+    editLanTempFavorite,
+    normalizeLanTempFavoriteTarget,
+    parseLanTempUserAgentDeviceInfo,
+    validateLanTempFavoriteDraft,
     clearFinishedLanTempTransfers,
     clearLanTempFavorites,
     clearLanTempHistory,
@@ -12998,6 +13002,57 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     lanZoomDialogSnapshotForTest(): any {
         return readLanZoomDialogSnapshot();
+    }
+
+    /** 测试用：收藏设备添加/编辑/校验与自定义别名（参考 LocalSend FavoriteEditDialog）。 */
+    lanTempAddFavoriteForTest(input: any): any {
+        return addLanTempFavorite(input || {});
+    }
+
+    lanTempEditFavoriteForTest(deviceId: string, draft: any): any {
+        return editLanTempFavorite(deviceId, draft || {});
+    }
+
+    lanTempValidateFavoriteForTest(draft: any, opts?: any): any {
+        return validateLanTempFavoriteDraft(draft || {}, opts || {});
+    }
+
+    lanTempNormalizeFavoriteTargetForTest(address: string, port?: any, token?: string): any {
+        return normalizeLanTempFavoriteTarget(address, port, token);
+    }
+
+    lanTempListFavoritesForTest(): any {
+        return listLanTempFavorites();
+    }
+
+    async lanFavoriteEditDialogOpenForTest(favoriteId?: string): Promise<any> {
+        openLanFavoriteEditDialog(this, favoriteId ? {favoriteId} : {});
+        await new Promise(resolve => setTimeout(resolve, 120));
+        return readLanFavoriteEditDialogSnapshot();
+    }
+
+    lanFavoriteEditDialogSnapshotForTest(): any {
+        return readLanFavoriteEditDialogSnapshot();
+    }
+
+    /** 测试用：接收历史单条详情弹窗（参考 LocalSend FileInfoDialog）与 UA 设备信息解析。 */
+    lanTempHistoryInfoRowsForTest(entry: any): any {
+        return formatLanTempHistoryInfoRows(entry || {});
+    }
+
+    async lanTempHistoryInfoOpenForTest(id: string): Promise<any> {
+        const entry = listLanTempHistory().find(item => item.id === id);
+        if (entry) openLanTempHistoryInfoDialog(entry);
+        await new Promise(resolve => setTimeout(resolve, 120));
+        return readLanTempHistoryInfoSnapshot();
+    }
+
+    lanTempHistoryInfoDialogSnapshotForTest(): any {
+        return readLanTempHistoryInfoSnapshot();
+    }
+
+    lanTempUserAgentDeviceForTest(ua: string | null): string {
+        return parseLanTempUserAgentDeviceInfo(ua);
     }
 
     /** 测试用：待接收文件快捷重命名（参考 LocalSend QuickActionsDialog）。 */

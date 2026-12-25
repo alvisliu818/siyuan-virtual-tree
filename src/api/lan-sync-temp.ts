@@ -231,6 +231,8 @@ export interface LanTempFavoriteDevice {
     tls?: boolean;
     fingerprint?: string;
     version?: string;
+    /** 用户手动改过名称（LocalSend FavoriteDevice.customAlias）：自动发现刷新时保留自定义别名 */
+    customAlias?: boolean;
     lastSeen: number;
     addedAt: number;
 }
@@ -247,6 +249,7 @@ export interface LanTempFavoriteInput {
     tls?: boolean;
     fingerprint?: string;
     version?: string;
+    customAlias?: boolean;
     lastSeen?: number;
 }
 
@@ -553,6 +556,7 @@ function readTempFavorites(): LanTempFavoriteDevice[] {
                 tls: item?.tls === true || undefined,
                 fingerprint: String(item?.fingerprint || "").trim() || undefined,
                 version: String(item?.version || "").trim() || undefined,
+                customAlias: item?.customAlias === true || undefined,
                 lastSeen: Math.max(0, Number(item?.lastSeen) || 0),
                 addedAt: Math.max(0, Number(item?.addedAt) || 0),
             });
@@ -585,10 +589,14 @@ export function addLanTempFavorite(input: LanTempFavoriteInput): LanTempFavorite
     const list = readTempFavorites();
     if (!deviceId) return list;
     const prev = list.find(item => item.deviceId === deviceId);
+    const requestedCustom = input.customAlias === true;
+    const keepCustomName = prev?.customAlias === true && !requestedCustom;
+    const requestedName = String(input.name || "").trim().slice(0, 120);
+    const name = keepCustomName ? prev!.name : (requestedName || prev?.name || "局域网设备");
     const item: LanTempFavoriteDevice = {
         deviceId,
         senderId: (input.senderId !== undefined ? String(input.senderId || "").trim() : "") || prev?.senderId || undefined,
-        name: String(input.name || prev?.name || "局域网设备").slice(0, 120) || "局域网设备",
+        name,
         address: String(input.address || prev?.address || ""),
         port: Math.max(0, Number(input.port) || prev?.port || 0),
         tempToken: (input.tempToken !== undefined ? String(input.tempToken || "").trim() : "") || prev?.tempToken || undefined,
@@ -597,6 +605,7 @@ export function addLanTempFavorite(input: LanTempFavoriteInput): LanTempFavorite
         tls: input.tls !== undefined ? (input.tls === true || undefined) : prev?.tls,
         fingerprint: (input.fingerprint !== undefined ? String(input.fingerprint || "").trim() : "") || prev?.fingerprint || undefined,
         version: (input.version !== undefined ? String(input.version || "").trim() : "") || prev?.version || undefined,
+        customAlias: (input.customAlias !== undefined ? requestedCustom : prev?.customAlias === true) || undefined,
         lastSeen: Math.max(0, Number(input.lastSeen) || prev?.lastSeen || 0) || Date.now(),
         addedAt: prev?.addedAt || Date.now(),
     };
@@ -616,6 +625,134 @@ export function clearLanTempFavorites(): void {
     try {
         localStorage.removeItem(TEMP_FAVORITES_KEY);
     } catch { /* 忽略 */ }
+}
+
+export interface LanTempFavoriteDraftValidation {
+    ok: boolean;
+    error?: string;
+    field?: "name" | "address" | "port" | "token";
+    name?: string;
+    address?: string;
+    port?: number;
+    token?: string;
+}
+
+/** 校验收藏设备编辑草稿（参考 LocalSend FavoriteEditDialog 校验：名称/地址/端口）。 */
+export function validateLanTempFavoriteDraft(raw: {name?: string; address?: string; port?: number | string; token?: string}, opts?: {requireName?: boolean}): LanTempFavoriteDraftValidation {
+    const name = String(raw?.name ?? "").trim();
+    if (opts?.requireName && !name) return {ok: false, error: "名称不能为空", field: "name"};
+    if (name.length > 120) return {ok: false, error: "名称不能超过 120 个字符", field: "name"};
+    const address = String(raw?.address ?? "").trim();
+    if (!address) return {ok: false, error: "地址不能为空", field: "address"};
+    if (address.length > 255 || /[\s/?#@]/.test(address)) return {ok: false, error: "地址格式无效：只填写 IP 或主机名，不要包含协议、路径或空格", field: "address"};
+    const portText = String(raw?.port ?? "").trim();
+    if (!/^\d{1,5}$/.test(portText)) return {ok: false, error: "端口需为 1–65535 的整数", field: "port"};
+    const port = Number(portText);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return {ok: false, error: "端口需为 1–65535 的整数", field: "port"};
+    const token = String(raw?.token ?? "").trim();
+    if (token.length > 200 || /[\r\n]/.test(token)) return {ok: false, error: "临时令牌格式无效", field: "token"};
+    return {ok: true, name, address, port, token};
+}
+
+/**
+ * 解析收藏设备新增时输入的地址/端口/令牌，兼容：
+ * - syfe-temp://host:port?token=… / syfe-lan://…
+ * - http(s)://host[:port][?token=…]（LocalSend 地址）
+ * - host:port（方括号 IPv6 亦可）
+ * - 裸 IP/主机名（使用端口输入框）
+ */
+export function normalizeLanTempFavoriteTarget(rawAddress: string, rawPort?: number | string, rawToken?: string): {ok: boolean; error?: string; field?: "address" | "port" | "token"; address?: string; port?: number; token?: string; scheme?: "" | "http" | "https"} {
+    const raw = String(rawAddress ?? "").trim();
+    const tokenInput = String(rawToken ?? "").trim();
+    if (!raw) return {ok: false, error: "地址或连接码不能为空", field: "address"};
+    const stripBrackets = (host: string): string => String(host || "").replace(/^\[(.*)\]$/, "$1");
+    let address = "";
+    let portText = String(rawPort ?? "").trim();
+    let token = tokenInput;
+    let scheme: "" | "http" | "https" = "";
+    try {
+        if (/^syfe-(?:temp|lan):\/\//i.test(raw)) {
+            const conn = parseLanTempConnectionString(raw, tokenInput);
+            if (!conn) return {ok: false, error: "连接码格式无效", field: "address"};
+            const url = new URL(conn.baseUrl);
+            address = stripBrackets(url.hostname);
+            portText = url.port || "39099";
+            token = String(conn.token || "").trim();
+            if (!token) return {ok: false, error: "连接码缺少临时令牌，请复制完整连接码", field: "token"};
+            scheme = "http";
+        } else if (/^https?:\/\//i.test(raw)) {
+            const url = new URL(raw);
+            if (!url.hostname) return {ok: false, error: "地址格式无效", field: "address"};
+            address = stripBrackets(url.hostname);
+            portText = url.port || (portText || String(LOCALSEND_DEFAULT_PORT));
+            token = token || String(url.searchParams.get("token") || url.searchParams.get("tempToken") || "").trim();
+            scheme = url.protocol === "https:" ? "https" : "http";
+        } else if (/^(?:\[[0-9a-fA-F:.]+\]|[^:\s/?#]+):\d{1,5}$/.test(raw)) {
+            const url = new URL("http://" + raw);
+            address = stripBrackets(url.hostname);
+            portText = url.port;
+            scheme = "";
+        } else {
+            address = raw;
+            if (!portText) portText = "39099";
+            scheme = "";
+        }
+    } catch {
+        return {ok: false, error: "地址或连接码格式无效", field: "address"};
+    }
+    const checked = validateLanTempFavoriteDraft({name: "", address, port: portText, token});
+    if (!checked.ok) return {ok: false, error: checked.error, field: (checked.field === "name" ? "address" : checked.field)};
+    return {ok: true, address: checked.address, port: checked.port, token: checked.token || "", scheme};
+}
+
+/** 编辑已收藏设备（参考 LocalSend FavoriteEditDialog：改过名称后标记 customAlias，后续自动发现不再覆盖别名）。 */
+export function editLanTempFavorite(deviceId: string, draft: {name?: string; address?: string; port?: number | string}): {ok: boolean; error?: string; favorite?: LanTempFavoriteDevice; customAlias?: boolean} {
+    const key = String(deviceId || "").trim();
+    const list = readTempFavorites();
+    const prev = list.find(item => item.deviceId === key);
+    if (!prev) return {ok: false, error: "收藏设备不存在"};
+    const checked = validateLanTempFavoriteDraft({
+        name: draft?.name,
+        address: draft?.address ?? prev.address,
+        port: draft?.port ?? prev.port,
+        token: prev.tempToken,
+    }, {requireName: true});
+    if (!checked.ok) return {ok: false, error: checked.error || "收藏信息无效"};
+    const name = String(checked.name || "");
+    const customAlias = prev.customAlias === true || name !== prev.name;
+    const next = addLanTempFavorite({
+        ...prev,
+        name,
+        address: String(checked.address || ""),
+        port: Number(checked.port) || 0,
+        customAlias,
+        lastSeen: prev.lastSeen || Date.now(),
+    });
+    return {ok: true, favorite: next.find(item => item.deviceId === key), customAlias};
+}
+
+/** 把网页/浏览器 User-Agent 解析为可读设备信息（对齐 LocalSend UserAgentAnalyzer + parseDeviceInfoFromUserAgent）。 */
+export function parseLanTempUserAgentDeviceInfo(ua: string | null | undefined): string {
+    if (ua == null) return "Unknown";
+    const raw = String(ua);
+    let browser: string | null = null;
+    if (raw.includes("Firefox")) browser = "Firefox";
+    else if (raw.includes("Chrome")) browser = "Chrome";
+    else if (raw.includes("Safari")) browser = "Safari";
+    else if (raw.includes("Opera") || raw.includes("OPR")) browser = "Opera";
+    else if (raw.includes("Edg")) browser = "Edge";
+    else if (raw.includes("MSIE") || raw.includes("Trident")) browser = "Internet Explorer";
+    else if (raw.includes("insomnia")) browser = "Insomnia";
+    let os: string | null = null;
+    if (raw.includes("Win")) os = "Windows";
+    else if (raw.includes("Android")) os = "Android";
+    else if (raw.includes("Macintosh")) os = "macOS";
+    else if (/iPhone|iPad|iPod/.test(raw)) os = "iOS";
+    else if (raw.includes("X11")) os = "Linux";
+    if (browser && os) return `${browser} (${os})`;
+    if (browser) return browser;
+    if (os) return os;
+    return "Unknown";
 }
 
 // ===== 共享下载（参考 LocalSend v2.2 Download API：prepare-download / download） =====
@@ -1723,7 +1860,7 @@ export function resetLanTempState(): void {
     outboundLocalSendSessions.clear();
 }
 
-export function openLanTempReceiveFolder(pathToShow?: string): Promise<void> {
+export function openLanTempReceiveFolder(pathToShow?: string, asDirectory = false): Promise<void> {
     return new Promise(resolve => {
         try {
             const req = getNativeRequire();
@@ -1732,6 +1869,10 @@ export function openLanTempReceiveFolder(pathToShow?: string): Promise<void> {
                 return;
             }
             const {shell} = req("electron");
+            if (asDirectory && pathToShow && shell?.openPath) {
+                resolve(shell.openPath(pathToShow));
+                return;
+            }
             if (pathToShow && shell?.showItemInFolder) {
                 shell.showItemInFolder(pathToShow);
                 resolve();
@@ -1883,6 +2024,7 @@ export async function handleLanTempRequest(
         recordLanTempInboundFromRequest(req);
         json(res, 200, {
             ok: true,
+            deviceId: lanLocalDeviceId(),
             name: lanDeviceDisplayName(plugin),
             pinRequired: lanTempPinRequired(plugin),
             maxFileBytes: LAN_TEMP_MAX_FILE_BYTES,
@@ -2393,10 +2535,11 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
     }
     const sessionId = "lsdl" + Date.now().toString(36) + (++rt.seq).toString(36) + Math.random().toString(36).slice(2, 7);
     const ua = String(req?.headers?.["user-agent"] || "").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
+    const parsedUa = parseLanTempUserAgentDeviceInfo(ua);
     const record: LanTempWebDownloadRequestInternal = {
         id: sessionId,
         ip: remoteAddr,
-        deviceInfo: ua || "浏览器/局域网客户端",
+        deviceInfo: parsedUa !== "Unknown" ? parsedUa : (ua || "浏览器/局域网客户端"),
         createdAt: Date.now(),
         acceptedAt: 0,
         status: "pending",
@@ -4726,7 +4869,7 @@ export async function lanTempLocalSendRegister(baseUrl: string, timeoutMs = 6000
 }
 
 /** 手动地址/已知设备探测：优先 register 确认（LocalSend 客户端行为），旧端点 404/405/501 时回退 GET /v2/info。 */
-async function lanTempLocalSendProbe(baseUrl: string, timeoutMs = 6000, signal?: AbortSignal): Promise<any> {
+export async function lanTempLocalSendProbe(baseUrl: string, timeoutMs = 6000, signal?: AbortSignal): Promise<any> {
     try {
         return await lanTempLocalSendRegister(baseUrl, timeoutMs, signal);
     } catch (e) {

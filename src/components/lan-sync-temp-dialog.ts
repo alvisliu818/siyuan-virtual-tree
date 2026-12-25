@@ -141,6 +141,90 @@ function lanTempExtSuffix(rel: string): string {
     return ext ? `.${ext}` : "";
 }
 
+/** 接收历史条目详情字段（参考 LocalSend FileInfoDialog / ReceiveHistoryEntry 展示）。 */
+export function formatLanTempHistoryInfoRows(entry: LanTempHistoryEntry): Array<{label: string; value: string}> {
+    const size = Math.max(0, Number(entry?.fileSize) || 0);
+    const sizeText = `${fmtSize(size)}（${size} 字节）`;
+    const sender = String(entry?.senderName || "").trim() || "局域网设备";
+    const time = fmtDateTime(entry?.timestamp || 0);
+    if (entry?.isMessage) {
+        const rows: Array<{label: string; value: string}> = [
+            {label: "类型", value: "文本消息"},
+            {label: "内容", value: String(entry.fileName || "")},
+            {label: "大小", value: sizeText},
+            {label: "发送者", value: sender},
+            {label: "接收时间", value: time},
+        ];
+        if (entry.sha256) rows.push({label: "SHA-256", value: entry.sha256});
+        if (entry.message && entry.message !== entry.fileName) rows.push({label: "附言", value: entry.message});
+        return rows;
+    }
+    const rows: Array<{label: string; value: string}> = [
+        {label: "文件名", value: String(entry?.fileName || "")},
+        {label: "保存路径", value: String(entry?.path || entry?.savedDir || "") || "（未记录）"},
+        {label: "大小", value: sizeText},
+        {label: "发送者", value: sender},
+        {label: "接收时间", value: time},
+        {label: "完整性校验", value: entry?.sha256 ? (entry.verified ? "SHA-256 校验通过" : "已记录 SHA-256（未校验）") : "未提供校验和"},
+    ];
+    if (entry?.sha256) rows.push({label: "SHA-256", value: entry.sha256});
+    if (entry?.message) rows.push({label: "留言", value: entry.message});
+    return rows;
+}
+
+let activeHistoryInfoDialog: Dialog | null = null;
+
+/** 接收历史单条详情弹窗（参考 LocalSend FileInfoDialog：文件名/路径/大小/来源/时间/校验信息）。 */
+export function openLanTempHistoryInfoDialog(entry: LanTempHistoryEntry): Dialog | null {
+    if (!entry) return null;
+    if (activeHistoryInfoDialog) {
+        const prev = activeHistoryInfoDialog;
+        activeHistoryInfoDialog = null;
+        try { prev.destroy(); } catch { /* 忽略 */ }
+    }
+    const rows = formatLanTempHistoryInfoRows(entry);
+    const modal = new Dialog({
+        title: entry.isMessage ? "消息详情" : "文件详情",
+        width: "520px",
+        height: "440px",
+        content: `<div class="b3-dialog__content syfe-lanhistinfo" data-lan-history-info-dialog="1" data-history-id="${esc(entry.id)}" data-history-kind="${entry.isMessage ? "message" : "file"}">
+            <div class="syfe-lanhistinfo__list">
+                ${rows.map(row => `<div class="syfe-lanhistinfo__row" data-info-row="1" data-info-label="${esc(row.label)}">
+                    <div class="syfe-lanhistinfo__label">${esc(row.label)}</div>
+                    <div class="syfe-lanhistinfo__value" data-info-value="1">${esc(row.value)}</div>
+                </div>`).join("")}
+            </div>
+            <div class="syfe-lanhistinfo__actions">
+                <button class="b3-button b3-button--outline" id="syfe-lanhistinfo-close">关闭</button>
+            </div>
+        </div>`,
+    });
+    activeHistoryInfoDialog = modal;
+    modal.element.querySelector("#syfe-lanhistinfo-close")?.addEventListener("click", () => {
+        if (activeHistoryInfoDialog === modal) activeHistoryInfoDialog = null;
+        try { modal.destroy(); } catch { /* 忽略 */ }
+    });
+    return modal;
+}
+
+export function readLanTempHistoryInfoSnapshot(): {open: boolean; id?: string; kind?: string; rows?: Array<{label: string; value: string}>} {
+    const root = document.querySelector(".syfe-lanhistinfo[data-lan-history-info-dialog]") as HTMLElement | null;
+    if (!root) return {open: false};
+    const rows: Array<{label: string; value: string}> = [];
+    root.querySelectorAll<HTMLElement>("[data-info-row]").forEach(el => {
+        rows.push({
+            label: String(el.dataset.infoLabel || ""),
+            value: String(el.querySelector("[data-info-value]")?.textContent || ""),
+        });
+    });
+    return {
+        open: true,
+        id: String(root.dataset.historyId || ""),
+        kind: String(root.dataset.historyKind || ""),
+        rows,
+    };
+}
+
 /** 待接收文件快捷重命名对话框（参考 LocalSend QuickActionsDialog：计数器 / 随机 UUID）。 */
 function openLanTempQuickRenameDialog(
     plugin: Plugin & {config: any},
@@ -372,6 +456,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 <div class="syfe-lantemp__label">接收历史</div>
                 <span class="syfe-lantemp__muted">最近接收的文件记录（仅保存在本机）</span>
                 <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--text" id="syfe-lantemp-open-history-dir">打开接收目录</button>
                 <button class="b3-button b3-button--text" id="syfe-lantemp-clear-history">清空接收历史</button>
             </div>
             <div id="syfe-lantemp-history"></div>
@@ -705,10 +790,12 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
 
     const renderPeers = (force = false): void => {
         const peers = listLanPeers();
+        const favList = listLanTempFavorites();
         const cache: typeof peerCache = [];
         for (const p of peers) {
             if (!p.address || !p.port) continue;
             const senderId = String(p.tempSenderId || "");
+            const fav = favList.find(f => f.deviceId === p.deviceId || (!!senderId && (f.senderId === senderId || f.deviceId === senderId)));
             const isLocalSend = p.protocol === "localsend";
             const rawTls = isLocalSend && (p.tls === true || !!p.certFingerprint);
             const fallbackBase = `${rawTls ? "https" : "http"}://${formatLanHostForUrl(p.address)}:${p.port}`;
@@ -716,7 +803,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const preferred = resolveLanPreferredBaseUrl(p.deviceId, fallbackBase, fallbackFp);
             const tls = isLocalSend ? (preferred?.source === "channel" ? preferred.protocol === "https" : rawTls) : false;
             cache.push({
-                name: p.name || (isLocalSend ? "局域网互传设备" : "SiYuan 设备"),
+                name: fav?.customAlias ? (fav.name || p.name || "局域网设备") : (p.name || (isLocalSend ? "局域网互传设备" : "SiYuan 设备")),
                 baseUrl: preferred?.baseUrl || fallbackBase,
                 token: p.tempToken || "",
                 peerId: p.deviceId,
@@ -935,6 +1022,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                         <span class="syfe-lantemp__histname" title="${esc(isMessage ? "文本消息" : (h.path || h.fileName))}">${isMessage ? "文本消息" : esc(h.fileName)}</span>
                         <span class="syfe-lantemp__muted">${esc(fmtDateTime(h.timestamp))} · ${fmtSize(h.fileSize)}${isMessage ? " · 文本消息" : ""}${h.verified ? " · 已校验" : ""}</span>
                         <span class="fn__flex-1"></span>
+                        <button class="b3-button b3-button--text" data-history-info="${esc(h.id)}">详情</button>
                         ${isMessage ? "" : `<button class="b3-button b3-button--text" data-history-open="${esc(h.id)}">打开位置</button>`}
                         <button class="b3-button b3-button--text" data-history-copy="${esc(h.id)}">${isMessage ? "复制文本" : "复制路径"}</button>
                         <button class="b3-button b3-button--text" data-history-remove="${esc(h.id)}">移除</button>
@@ -1486,6 +1574,14 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         syncReceiveControls();
         showMessage(pin ? "接收 PIN 已保存：附近设备发送到本机时需要填写该 PIN（同一 IP 连续 3 次错误会被暂时限制）" : "已关闭接收 PIN：发送到本机不再需要 PIN", pin ? 4000 : 2600, "info");
     });
+    q<HTMLButtonElement>("#syfe-lantemp-open-history-dir").addEventListener("click", async () => {
+        const dir = resolveLanTempReceiveDir(plugin);
+        if (isMobileFrontend()) {
+            showMessage(`接收目录：${dir}`, 3500, "info");
+            return;
+        }
+        await openLanTempReceiveFolder(dir, true);
+    });
     q<HTMLButtonElement>("#syfe-lantemp-clear-history").addEventListener("click", () => {
         const count = listLanTempHistory().length;
         if (!count) {
@@ -1499,18 +1595,25 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     });
     historyEl.addEventListener("click", async (e) => {
         const target = e.target as HTMLElement;
+        const infoEl = target.closest("[data-history-info]") as HTMLElement | null;
         const openEl = target.closest("[data-history-open]") as HTMLElement | null;
         const copyEl = target.closest("[data-history-copy]") as HTMLElement | null;
         const removeEl = target.closest("[data-history-remove]") as HTMLElement | null;
-        if (!openEl && !copyEl && !removeEl) return;
-        const id = String((openEl || copyEl || removeEl)?.dataset.historyOpen
-            || (openEl || copyEl || removeEl)?.dataset.historyCopy
-            || (openEl || copyEl || removeEl)?.dataset.historyRemove
+        if (!infoEl && !openEl && !copyEl && !removeEl) return;
+        const id = String((infoEl || openEl || copyEl || removeEl)?.dataset.historyInfo
+            || (infoEl || openEl || copyEl || removeEl)?.dataset.historyOpen
+            || (infoEl || openEl || copyEl || removeEl)?.dataset.historyCopy
+            || (infoEl || openEl || copyEl || removeEl)?.dataset.historyRemove
             || "");
         const entry: LanTempHistoryEntry | undefined = listLanTempHistory().find(item => item.id === id);
         if (!entry) {
             showMessage("历史记录不存在", 2000, "error");
             renderHistory(true);
+            return;
+        }
+        if (infoEl) {
+            e.preventDefault();
+            openLanTempHistoryInfoDialog(entry);
             return;
         }
         if (openEl) {

@@ -1,6 +1,6 @@
 // 侧栏「局域网设备」发现面板：展示本机地址/服务状态与当前在线的局域网设备，
 // 支持立即扫描（UDP 39098 广播）、复制地址/连接码，以及带目标打开临时发送对话框。
-import {showMessage} from "siyuan";
+import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {LAN_DEVICES_DOCK_TYPE} from "../constants";
 import {isLanSyncServerRunning, lanSyncServerPort, parseLanSyncTasks} from "../api/lan-sync";
@@ -21,11 +21,17 @@ import {
 } from "../api/lan-sync-discovery";
 import {
     addLanTempFavorite,
+    editLanTempFavorite,
     isLanTempFavorite,
     lanTempConnectionString,
+    lanTempPing,
     listLanTempFavorites,
+    normalizeLanTempFavoriteTarget,
     removeLanTempFavorite,
     scanLanLocalSendSubnets,
+    validateLanTempFavoriteDraft,
+    type LanTempConnection,
+    type LanTempFavoriteInput,
 } from "../api/lan-sync-temp";
 import {openLanTempDialog} from "../components/lan-sync-temp-dialog";
 import {openLanDeviceDiscoveryDialog} from "../components/lan-device-discovery-dialog";
@@ -151,6 +157,8 @@ export interface LanDevicesFavoriteView {
     tls?: boolean;
     fingerprint?: string;
     hasDownload?: boolean;
+    /** 用户自定义别名（参考 LocalSend FavoriteDevice.customAlias） */
+    customAlias?: boolean;
     /** 设备发现记录摘要（通道状态与日志条数） */
     discoveryText?: string;
 }
@@ -282,7 +290,9 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
         const tempToken = live ? (liveTempEnabled && !liveLocalSend ? String(live.tempToken || "") : "") : String(fav.tempToken || "");
         const pinRequired = live ? live.tempPinRequired === true : fav.pinRequired === true;
         const senderId = String(live?.tempSenderId || fav.senderId || "");
-        const name = String(live?.name || fav.name || "局域网设备");
+        const name = fav.customAlias === true
+            ? String(fav.name || live?.name || "局域网设备")
+            : String(live?.name || fav.name || "局域网设备");
         const lsTls = localSend && (live ? (live.tls === true || !!live.certFingerprint) : fav.tls === true);
         const fingerprint = localSend
             ? String(live?.certFingerprint || live?.tempSenderId || fav.fingerprint || "").toUpperCase() || undefined
@@ -341,6 +351,7 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
             tls: favTls || undefined,
             fingerprint: favFingerprint,
             hasDownload: localSend && live?.hasDownload === true,
+            customAlias: fav.customAlias === true || undefined,
             discoveryText: describeLanDeviceDiscovery(live?.deviceId || fav.deviceId) || undefined,
         };
     });
@@ -399,6 +410,269 @@ function fmtRecentAge(ms: number): string {
     const hours = Math.floor(min / 60);
     if (hours < 24) return `${hours} 小时前`;
     return `${Math.floor(hours / 24)} 天前`;
+}
+
+interface ActiveFavoriteDialogState {
+    modal: Dialog;
+    mode: "add" | "edit";
+    favoriteId: string;
+    busy: boolean;
+}
+
+let activeFavoriteDialog: ActiveFavoriteDialogState | null = null;
+
+export interface LanFavoriteDialogSnapshot {
+    open: boolean;
+    mode?: "add" | "edit";
+    favoriteId?: string;
+    name?: string;
+    address?: string;
+    port?: string;
+    token?: string;
+    error?: string;
+    busy?: boolean;
+}
+
+export function readLanFavoriteEditDialogSnapshot(): LanFavoriteDialogSnapshot {
+    const state = activeFavoriteDialog;
+    if (!state) return {open: false};
+    const root = state.modal.element.querySelector(".syfe-lanfavdlg") as HTMLElement | null;
+    if (!root || !root.isConnected) {
+        activeFavoriteDialog = null;
+        return {open: false};
+    }
+    const inputValue = (sel: string): string => (root.querySelector(sel) as HTMLInputElement | null)?.value || "";
+    return {
+        open: true,
+        mode: state.mode,
+        favoriteId: state.favoriteId,
+        name: inputValue("[data-fav-name]"),
+        address: inputValue("[data-fav-address]"),
+        port: inputValue("[data-fav-port]"),
+        token: inputValue("[data-fav-token]"),
+        error: String(root.querySelector("[data-fav-err]")?.textContent || ""),
+        busy: state.busy,
+    };
+}
+
+/**
+ * 添加/编辑收藏设备对话框（参考 LocalSend FavoriteEditDialog / FavoritesDialog）：
+ * 支持手工填写地址、端口、连接码或临时令牌探测添加；编辑时可改自定义别名与地址端口，并校验输入。
+ */
+export function openLanFavoriteEditDialog(
+    plugin: IPluginForLanDevices,
+    opts: {favoriteId?: string; onChanged?: () => void} = {},
+): Dialog | null {
+    const favoriteId = String(opts.favoriteId || "").trim();
+    const editMode = !!favoriteId;
+    const fav = editMode ? listLanTempFavorites().find(item => item.deviceId === favoriteId) : undefined;
+    if (editMode && !fav) {
+        showMessage("收藏设备不存在", 2200, "error");
+        return null;
+    }
+    if (activeFavoriteDialog) {
+        const prev = activeFavoriteDialog;
+        activeFavoriteDialog = null;
+        try { prev.modal.destroy(); } catch { /* 忽略 */ }
+    }
+    const defaultPort = String(Math.max(1, Number(plugin?.config?.lanSyncPort) || 39099));
+    const initialName = editMode ? String(fav?.name || "") : "";
+    const initialAddress = editMode ? String(fav?.address || "") : "";
+    const initialPort = editMode ? String(fav?.port || defaultPort) : defaultPort;
+    const protocolLabel = fav?.protocol === "localsend" ? "第三方局域网互传 v2" : "SiYuan 局域网临时接收";
+    const addedAtText = fav?.addedAt ? new Date(fav.addedAt).toLocaleString("zh-CN", {hour12: false}) : "";
+    const infoHtml = editMode
+        ? `<div class="syfe-lanfavdlg__info">
+            <div><span class="syfe-lanfavdlg__infolabel">设备 ID</span><span class="syfe-lanfavdlg__infoval" data-fav-info="deviceId">${esc(fav?.deviceId || "")}</span></div>
+            <div><span class="syfe-lanfavdlg__infolabel">协议</span><span class="syfe-lanfavdlg__infoval">${esc(protocolLabel)}${fav?.tls ? " · HTTPS" : ""}</span></div>
+            ${fav?.fingerprint ? `<div><span class="syfe-lanfavdlg__infolabel">指纹</span><span class="syfe-lanfavdlg__infoval" data-fav-info="fingerprint">${esc(fav.fingerprint)}</span></div>` : ""}
+            ${addedAtText ? `<div><span class="syfe-lanfavdlg__infolabel">添加时间</span><span class="syfe-lanfavdlg__infoval">${esc(addedAtText)}</span></div>` : ""}
+        </div>`
+        : `<div class="syfe-lanfavdlg__hint">填写对方的 IP/主机名与端口后自动探测；也可直接粘贴本机连接码（syfe-temp://…）或第三方局域网互传地址（默认端口 53317）。</div>`;
+    const dialogTitle = editMode ? "编辑收藏设备" : "添加收藏设备";
+    const saveLabel = editMode ? "保存" : "探测并添加";
+    const modal = new Dialog({
+        title: dialogTitle,
+        width: "460px",
+        height: editMode ? "430px" : "500px",
+        content: `<div class="b3-dialog__content syfe-lanfavdlg" data-lan-fav-dialog="1" data-fav-mode="${editMode ? "edit" : "add"}" data-fav-id="${esc(fav?.deviceId || "")}">
+            ${infoHtml}
+            <label class="syfe-lanfavdlg__field">
+                <span>名称${editMode ? "" : "（留空使用对方名称）"}</span>
+                <input class="b3-text-field" data-fav-name="1" maxlength="120" autocomplete="off" placeholder="例如 客厅笔记本" value="${esc(initialName)}" />
+            </label>
+            <label class="syfe-lanfavdlg__field">
+                <span>地址（IP/主机名或连接码）</span>
+                <input class="b3-text-field" data-fav-address="1" maxlength="512" autocomplete="off" placeholder="例如 192.168.1.5 或 192.168.1.5:53317" value="${esc(initialAddress)}" />
+            </label>
+            <div class="syfe-lanfavdlg__row">
+                <label class="syfe-lanfavdlg__field syfe-lanfavdlg__port">
+                    <span>端口</span>
+                    <input class="b3-text-field" data-fav-port="1" inputmode="numeric" maxlength="5" autocomplete="off" value="${esc(initialPort)}" />
+                </label>
+                ${editMode ? "" : `<label class="syfe-lanfavdlg__field fn__flex-1">
+                    <span>连接码 / 临时令牌（可选）</span>
+                    <input class="b3-text-field" data-fav-token="1" autocomplete="off" placeholder="syfe-temp 设备令牌，或粘贴完整连接码" />
+                </label>`}
+            </div>
+            <div class="syfe-lanfavdlg__err" data-fav-err="1"></div>
+            <div class="syfe-lanfavdlg__actions">
+                ${editMode ? `<button class="b3-button b3-button--cancel syfe-lanfavdlg__danger" id="syfe-lanfav-delete">取消收藏</button>` : ""}
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--outline" id="syfe-lanfav-cancel">取消</button>
+                <button class="b3-button b3-button--text" id="syfe-lanfav-save">${saveLabel}</button>
+            </div>
+        </div>`,
+    });
+    const root = modal.element.querySelector(".syfe-lanfavdlg") as HTMLElement;
+    const nameInput = root.querySelector("[data-fav-name]") as HTMLInputElement;
+    const addrInput = root.querySelector("[data-fav-address]") as HTMLInputElement;
+    const portInput = root.querySelector("[data-fav-port]") as HTMLInputElement;
+    const tokenInput = root.querySelector("[data-fav-token]") as HTMLInputElement | null;
+    const errEl = root.querySelector("[data-fav-err]") as HTMLElement;
+    const saveBtn = root.querySelector("#syfe-lanfav-save") as HTMLButtonElement;
+    const cancelBtn = root.querySelector("#syfe-lanfav-cancel") as HTMLButtonElement;
+    const deleteBtn = root.querySelector("#syfe-lanfav-delete") as HTMLButtonElement | null;
+    const state: ActiveFavoriteDialogState = {modal, mode: editMode ? "edit" : "add", favoriteId: fav?.deviceId || "", busy: false};
+    activeFavoriteDialog = state;
+    const close = (): void => {
+        if (activeFavoriteDialog === state) activeFavoriteDialog = null;
+        try { modal.destroy(); } catch { /* 忽略 */ }
+    };
+    const setBusy = (busy: boolean): void => {
+        state.busy = busy;
+        saveBtn.disabled = busy;
+        cancelBtn.disabled = busy;
+        if (deleteBtn) deleteBtn.disabled = busy;
+        nameInput.disabled = busy;
+        addrInput.disabled = busy;
+        portInput.disabled = busy;
+        if (tokenInput) tokenInput.disabled = busy;
+        saveBtn.textContent = busy ? "正在探测…" : saveLabel;
+    };
+    const fail = (message: string, field?: "name" | "address" | "port" | "token"): void => {
+        errEl.textContent = message;
+        if (field === "name") nameInput.focus();
+        else if (field === "port") portInput.focus();
+        else if (field === "token") tokenInput?.focus();
+        else addrInput.focus();
+    };
+    cancelBtn.addEventListener("click", close);
+    deleteBtn?.addEventListener("click", () => {
+        if (!fav) return;
+        if (!window.confirm(`确定取消收藏「${fav.name}」吗？`)) return;
+        removeLanTempFavorite(fav.deviceId);
+        close();
+        opts.onChanged?.();
+        showMessage(`已取消收藏「${fav.name}」`, 2200, "info");
+    });
+    saveBtn.addEventListener("click", () => {
+        void (async () => {
+            if (state.busy) return;
+            errEl.textContent = "";
+            const nameVal = nameInput.value.trim();
+            if (editMode && fav) {
+                const checked = validateLanTempFavoriteDraft({name: nameVal, address: addrInput.value, port: portInput.value}, {requireName: true});
+                if (!checked.ok) {
+                    fail(checked.error || "收藏信息无效", checked.field);
+                    return;
+                }
+                const res = editLanTempFavorite(fav.deviceId, {name: checked.name, address: checked.address, port: checked.port});
+                if (!res.ok) {
+                    fail(res.error || "保存失败");
+                    return;
+                }
+                close();
+                opts.onChanged?.();
+                showMessage(`已更新收藏设备「${res.favorite?.name || checked.name}」`, 2500, "info");
+                return;
+            }
+            if (nameVal.length > 120) {
+                fail("名称不能超过 120 个字符", "name");
+                return;
+            }
+            let addrRaw = addrInput.value.trim();
+            let tokenRaw = tokenInput?.value.trim() || "";
+            if (/^syfe-(?:temp|lan):\/\//i.test(tokenRaw)) {
+                addrRaw = tokenRaw;
+                tokenRaw = "";
+            }
+            const target = normalizeLanTempFavoriteTarget(addrRaw, portInput.value, tokenRaw);
+            if (!target.ok) {
+                fail(target.error || "地址格式无效", target.field);
+                return;
+            }
+            const host = target.address || "";
+            const portNum = Number(target.port) || 0;
+            const syfeMode = !!target.token || /^syfe-(?:temp|lan):\/\//i.test(addrRaw);
+            setBusy(true);
+            errEl.textContent = "正在探测目标设备…";
+            try {
+                let input: LanTempFavoriteInput;
+                if (syfeMode) {
+                    const conn: LanTempConnection = {baseUrl: `http://${formatLanHostForUrl(host)}:${portNum}`, token: target.token || ""};
+                    const ping = await lanTempPing(conn, 5000);
+                    const pingDeviceId = String(ping?.deviceId || "").trim();
+                    input = {
+                        deviceId: pingDeviceId || `manual:${host}:${portNum}`,
+                        name: nameVal || String(ping?.name || "").trim() || host,
+                        address: host,
+                        port: portNum,
+                        tempToken: conn.token,
+                        pinRequired: ping?.pinRequired === true,
+                        customAlias: nameVal ? true : undefined,
+                        lastSeen: Date.now(),
+                    };
+                } else {
+                    const schemes: Array<"http" | "https"> = target.scheme === "https"
+                        ? ["https"]
+                        : target.scheme === "http"
+                            ? ["http"]
+                            : (portNum === 53317 ? ["http", "https"] : ["http"]);
+                    let ping: any = null;
+                    let lastError: any = null;
+                    let usedScheme: "http" | "https" = schemes[0];
+                    for (const scheme of schemes) {
+                        const conn: LanTempConnection = {baseUrl: `${scheme}://${formatLanHostForUrl(host)}:${portNum}`, token: "", protocol: "localsend"};
+                        try {
+                            ping = await lanTempPing(conn, 4200);
+                            usedScheme = scheme;
+                            break;
+                        } catch (e) {
+                            lastError = e;
+                        }
+                    }
+                    if (!ping) throw lastError || new Error("目标无响应");
+                    const fingerprint = String(ping?.fingerprint || "").trim().toUpperCase() || undefined;
+                    const tls = ping?.tls === true || usedScheme === "https" || target.scheme === "https";
+                    input = {
+                        deviceId: fingerprint ? `localsend:${fingerprint}` : `manual:${host}:${portNum}`,
+                        name: nameVal || String(ping?.name || "").trim() || "局域网互传设备",
+                        address: host,
+                        port: portNum,
+                        protocol: "localsend",
+                        tls: tls || undefined,
+                        fingerprint,
+                        version: String(ping?.version || "").trim() || undefined,
+                        pinRequired: false,
+                        customAlias: nameVal ? true : undefined,
+                        lastSeen: Date.now(),
+                    };
+                }
+                if (activeFavoriteDialog !== state) return;
+                addLanTempFavorite(input);
+                close();
+                opts.onChanged?.();
+                showMessage(`已添加收藏设备「${input.name || host}」`, 2600, "info");
+            } catch (e) {
+                if (activeFavoriteDialog !== state) return;
+                setBusy(false);
+                const message = (e as Error)?.message || String(e);
+                fail(`探测失败：${message}。请确认地址/端口正确，且对方已开启临时接收或第三方局域网互传`);
+            }
+        })();
+    });
+    return modal;
 }
 
 export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
@@ -531,7 +805,6 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 </div>`;
             };
             const renderFavorites = (favorites: LanDevicesFavoriteView[]): string => {
-                if (!favorites.length) return "";
                 const rows = favorites.map(fav => {
                     const onlineBadge = fav.online
                         ? `<span class="syfe-landevices__badge syfe-landevices__badge--ok">在线</span>`
@@ -549,6 +822,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         fav.discoveryText
                             ? `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="discovery-log" data-peer-id="${esc(fav.deviceId)}" data-favorite-id="${esc(fav.deviceId)}">通道/日志</button>`
                             : "",
+                        `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="edit-favorite" data-favorite-id="${esc(fav.deviceId)}" title="编辑收藏设备名称、地址与端口，或取消收藏">编辑</button>`,
                         `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="toggle-fav" data-favorite-id="${esc(fav.deviceId)}">取消收藏</button>`,
                     ].filter(Boolean).join("");
                     const addrText = fav.baseUrl || `${fav.address || "?"}:${fav.port || "?"}`;
@@ -569,9 +843,17 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         <div class="syfe-landevices__actions">${actions}</div>
                     </div>`;
                 }).join("");
+                const emptyHtml = favorites.length
+                    ? ""
+                    : `<div class="syfe-landevices__empty syfe-landevices__empty--fav">暂无收藏设备；可点击在线设备的「收藏」，或点右上角「添加收藏」手动填写地址/连接码。</div>`;
                 return `<div class="syfe-landevices__recent syfe-landevices__favorites">
-                    <div class="syfe-landevices__recenthead"><span>收藏设备（可自动接收/直达发送）</span><span class="fn__flex-1"></span><span class="syfe-landevices__muted">${favorites.length} 台</span></div>
-                    ${rows}
+                    <div class="syfe-landevices__recenthead">
+                        <span>收藏设备（可自动接收/直达发送）</span>
+                        <span class="fn__flex-1"></span>
+                        <button class="b3-button b3-button--text syfe-landevices__btn" data-action="add-favorite" title="手动按地址/连接码添加收藏设备，支持 SiYuan 临时接收与第三方局域网互传 v2">添加收藏</button>
+                        <span class="syfe-landevices__muted">${favorites.length} 台</span>
+                    </div>
+                    ${emptyHtml}${rows}
                 </div>`;
             };
             const renderDevices = (snap: LanDevicesSnapshot): void => {
@@ -795,6 +1077,16 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                     return;
                 }
                 const favoriteId = actionEl.dataset.favoriteId || "";
+                if (action === "add-favorite") {
+                    e.preventDefault();
+                    openLanFavoriteEditDialog(plugin, {onChanged: () => render()});
+                    return;
+                }
+                if (action === "edit-favorite" && favoriteId) {
+                    e.preventDefault();
+                    openLanFavoriteEditDialog(plugin, {favoriteId, onChanged: () => render()});
+                    return;
+                }
                 if (action === "toggle-fav" && favoriteId) {
                     e.preventDefault();
                     removeLanTempFavorite(favoriteId);
