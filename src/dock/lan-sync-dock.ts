@@ -280,6 +280,14 @@ function formatSize(n?: number): string {
     return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
+/** 文件夹摘要统计一行文本（参考 Syncthing FolderSummary） */
+function summaryStatsText(s: any): string {
+    if (!s || typeof s !== "object") return "";
+    const n = (k: string): number => Math.max(0, Math.floor(Number(s[k]) || 0));
+    const bytes = (k: string): string => formatSize(n(k)) || "0 B";
+    return `本机 ${n("localFiles")} 个 / ${bytes("localBytes")} · 对端 ${n("remoteFiles")} 个 / ${bytes("remoteBytes")} · 需处理 ${n("needFiles")} 个 / ${bytes("needBytes")} · 已同步 ${n("inSyncFiles")} 个 / ${bytes("inSyncBytes")}`;
+}
+
 /** 一轮同步的条数摘要(推送 12 · 拉取 3 · 跳过 5…) */
 function reportCounts(r: any): string {
     const n = (k: string): number => Array.isArray(r?.[k]) ? r[k].length : 0;
@@ -688,6 +696,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     const badges: string[] = [];
                     if (autoText) badges.push(`<span class="syfe-odsync__badge" title="${esc(autoText)}">自动 ${getLanAutoMinutes(plugin, t)}′</span>`);
                     if (t.liveSync) badges.push(`<span class="syfe-odsync__badge" title="${esc(liveStateText(liveInfo))}">实时</span>`);
+                    if (t.group) badges.push(`<span class="syfe-odsync__badge" title="任务分组（参考 Syncthing FolderConfiguration.Group）">分组 ${esc(t.group)}</span>`);
                     badges.push(`<span class="syfe-odsync__badge">${esc(directionLabel(t.direction))}</span>`);
                     const on = self._selected === t.id;
                     const peerAddr = peerAddressInfo(t);
@@ -792,6 +801,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     const batchSkips = Array.from(new Set(shownSource.filter(r => r.cls === "skip").map(r => r.path)));
                     bulkSkipPaths.set(t.id, batchSkips);
                     const conditionSkip = liveInfo?.lastConditionSkip || getLanRunConditionSkip(t.id) || "";
+                    const statsSource = drReport?.stats || (useAgentFinal ? agentFinal!.summary?.stats : undefined) || (useHistory ? histRun?.details?.stats : undefined) || st?.summary?.stats;
+                    const statsText = summaryStatsText(statsSource);
                     const detail = on ? `
                         <div class="syfe-odsync__detail">
                             <div class="syfe-odsync__kv"><span>本端</span><b title="${esc(rootScopeTitle(t))}">${esc(deviceLocalRoot(t))}</b></div>
@@ -800,6 +811,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             <div class="syfe-odsync__kv"><span>本机地址</span><b title="${esc(`手机/平板连这个地址；本机监听 0.0.0.0:${lanServerPort(t, plugin) || "?"}`)}">${esc(lanServerUrl(t, plugin) || "(本机服务未启动)")}</b></div>
                             <div class="syfe-odsync__kv"><span>共享根</span><b title="${esc(t.remoteRootId)}">${esc(t.remoteRootId)}</b></div>
                             <div class="syfe-odsync__kv"><span>方向</span><b>${esc(directionLabel(t.direction))}</b></div>
+                            ${t.group ? `<div class="syfe-odsync__kv"><span>分组</span><b title="参考 Syncthing FolderConfiguration.Group">${esc(t.group)}</b></div>` : ""}
+                            ${statsText ? `<div class="syfe-odsync__kv"><span>同步统计</span><b title="参考 Syncthing FolderSummary：扫描范围内本机/对端/需处理/已同步的文件数与总大小">${esc(statsText)}</b></div>` : ""}
                             <div class="syfe-odsync__kv"><span>上次</span><b>${esc(relativeTime(t.lastSyncTs, showExactTimes))}</b></div>
                             ${t.liveSync ? `<div class="syfe-odsync__kv"><span>实时通道</span><b title="${esc(liveInfo?.remoteWsError || liveInfo?.remoteError || "")}">${esc(liveStateText(liveInfo))}${liveInfo?.remoteWsLastEventAt ? ` · 最近通知 ${esc(relativeTime(liveInfo.remoteWsLastEventAt, showExactTimes))}` : ""}</b></div>` : ""}
                             ${conditionSkip ? `<div class="syfe-odsync__kv"><span>条件跳过</span><b title="${esc(conditionSkip)}">${esc(conditionSkip)}</b></div>` : ""}

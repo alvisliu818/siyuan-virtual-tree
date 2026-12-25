@@ -63,7 +63,7 @@ import {loadLanIgnoredDeleteStore, saveLanIgnoredDeleteStore, type LanIgnoredDel
 import {LAN_SYNC_ENC_HEADER, decryptLanJsonText, encryptLanJsonText, encryptLanPayload, lanEncryptionSupported} from "./lan-sync-crypto";
 import {mergeTextThreeWay} from "../diff/text-diff";
 import {autoSwitchLanSyncTask, scanLanSyncServer} from "../utils/lan-auto-switch";
-import {applyRemoteDeviceNameToLinks, localAgentLink, parseLanLinks, resolveLanTaskTarget} from "../utils/lan-links";
+import {addLink, applyRemoteDeviceNameToLinks, localAgentLink, matchingLanLinksForTask, normalizeLanGroupName, parseLanLinks, pausedLanLinkForTask, resolveLanTaskTarget, serializeLanLinks} from "../utils/lan-links";
 import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
 import {LAN_HISTORY_MAX_SIDE_BYTES, type LanHistoryFileEntry} from "../utils/lan-history";
 import {
@@ -846,6 +846,8 @@ const MAX_SCAN_FILES = 200000;
 export interface LanSyncTask {
     id: string;             // 本机唯一;服务端把每个任务的 localRoot 作为共享根按 id 暴露
     name: string;
+    /** 任务分组标签（参考 Syncthing FolderConfiguration.Group；可选，仅用于分组展示与诊断） */
+    group?: string;
     /** 共用本端目录(旧字段;平台专属字段为空时作为回退) */
     localRoot?: string;
     /** 桌面端本端目录:内核路径 /data/... 或系统绝对路径(如 E:\Notes) */
@@ -1024,6 +1026,67 @@ export interface SyncPlanItem {
     choice?: SyncPlanChoice;
 }
 
+/** 一轮同步的文件夹摘要（参考 Syncthing FolderSummary：本地/对端/待处理/已同步的文件数与字节数）。 */
+export interface LanSyncSummaryStats {
+    localFiles: number;
+    localBytes: number;
+    remoteFiles: number;
+    remoteBytes: number;
+    /** 计划中需要上传/下载/删除/冲突/跳过的文件数（非 0 表示两侧尚未完全一致） */
+    needFiles: number;
+    needBytes: number;
+    /** 扫描范围内无需动作、两侧已同步的文件数 */
+    inSyncFiles: number;
+    inSyncBytes: number;
+    /** 生效的黑名单（忽略规则）条数（参考 FolderSummary.IgnorePatterns） */
+    ignoreRules: number;
+}
+
+/** 按扫描结果与最终计划生成文件夹摘要（参考 Syncthing FolderSummary；纯函数便于诊断/测试复用）。 */
+export function computeLanSyncSummaryStats(
+    local: Record<string, {size?: number}>,
+    remote: Record<string, {size?: number}>,
+    plannedPaths: Iterable<string>,
+    ignoreRules = 0,
+): LanSyncSummaryStats {
+    const planned = new Set<string>();
+    for (const rel of plannedPaths) planned.add(rel);
+    const allRels = new Set<string>([...Object.keys(local), ...Object.keys(remote)]);
+    const knownSize = (st?: {size?: number}): number => {
+        const n = Number(st?.size);
+        return Number.isFinite(n) && n > 0 ? n : 0;
+    };
+    let localBytes = 0;
+    for (const st of Object.values(local)) localBytes += knownSize(st);
+    let remoteBytes = 0;
+    for (const st of Object.values(remote)) remoteBytes += knownSize(st);
+    let needFiles = 0;
+    let needBytes = 0;
+    let inSyncFiles = 0;
+    let inSyncBytes = 0;
+    for (const rel of allRels) {
+        const size = Math.max(knownSize(local[rel]), knownSize(remote[rel]));
+        if (planned.has(rel)) {
+            needFiles++;
+            needBytes += size;
+        } else {
+            inSyncFiles++;
+            inSyncBytes += size;
+        }
+    }
+    return {
+        localFiles: Object.keys(local).length,
+        localBytes,
+        remoteFiles: Object.keys(remote).length,
+        remoteBytes,
+        needFiles,
+        needBytes,
+        inSyncFiles,
+        inSyncBytes,
+        ignoreRules: Math.max(0, Math.floor(Number(ignoreRules) || 0)),
+    };
+}
+
 export interface LanSyncReport {
     pushed: string[];
     pulled: string[];
@@ -1060,6 +1123,8 @@ export interface LanSyncReport {
     localDeletions?: string[];
     /** 「还原本地更改」(Revert) 实际还原的路径（含覆盖修改/移除本机新增/恢复本机删除） */
     revertedLocal?: string[];
+    /** 文件夹摘要统计（参考 Syncthing FolderSummary） */
+    stats?: LanSyncSummaryStats;
 }
 
 export function emptyLanSyncReport(): LanSyncReport {
@@ -1140,6 +1205,7 @@ export function parseLanSyncTasks(raw: string | undefined): LanSyncTask[] {
         && (typeof t.localRoot === "string" || typeof t.localRootDesktop === "string" || typeof t.localRootMobile === "string"))
         .map((t: any) => ({
             ...t,
+            group: normalizeLanGroupName(t.group),
             excludeRules: t.ignoreSyntax === "glob" ? String(t.excludeRules || "") : effectiveSyncExcludeRules(t.excludeRules),
             ...(t.ignoreSyntax === "glob" ? {ignoreSyntax: "glob" as const} : {}),
             liveSync: t.liveSync !== false,
@@ -2234,6 +2300,78 @@ export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string>
         try { fs.unlinkSync(linkPath); } catch { /* 忽略 */ }
         try { fs.rmSync(base, {recursive: true, force: true}); } catch { /* 忽略 */ }
     }
+}
+
+/** 调试/测试：0.6.505 连接方式暂停/分组（Syncthing DeviceConfiguration.Paused/Group）与 FolderSummary 摘要统计 */
+export async function lanSyncReferenceEnhancements0505ForTest(): Promise<string> {
+    const groupNorm = normalizeLanGroupName("  办公室 \t 手机  组  ");
+    const groupLong = normalizeLanGroupName("组".repeat(60)) || "";
+    const store = parseLanLinks("");
+    const serverLink = addLink(store, "server", {
+        url: "http://192.168.1.10:39199",
+        token: "pair-token-0505",
+        port: 39199,
+        group: " 办公室  主 ",
+        paused: true,
+    });
+    const agentLink = addLink(store, "agent", {
+        url: "http://192.168.1.10:39199",
+        token: "pair-token-0505",
+        group: "办公室",
+        conditions: {enabled: true, syncWifiOnly: false, powerSource: "any"},
+    });
+    const config = {lanLinks: serializeLanLinks(store)};
+    const parsed = parseLanLinks(config.lanLinks);
+    const parsedAgent = parsed.links.find(l => l.id === agentLink.id);
+    const parsedServer = parsed.links.find(l => l.id === serverLink.id);
+    const task = {remoteUrl: "http://192.168.1.10:39199", remoteRootId: "task-root-0505"};
+    const pausedHit = pausedLanLinkForTask(config, task);
+    const allMatched = matchingLanLinksForTask(config, task, true);
+    // 默认仅按条件匹配 agent；同 pairId 的 server 暂停也应阻止自动/实时同步
+    const defaultMatched = matchingLanLinksForTask(config, task);
+    const allMatchedServerPaused = matchingLanLinksForTask(config, task, true);
+    const serverPausedHit = pausedLanLinkForTask(config, task);
+    const stats = computeLanSyncSummaryStats(
+        {a: {size: 10}, b: {size: 20}},
+        {a: {size: 10}, c: {size: 30}},
+        ["b", "c"],
+        2,
+    );
+    const report = {
+        pushed: ["b.md"],
+        pulled: ["c.md"],
+        deletedRemote: [],
+        deletedLocal: [],
+        remoteDeleted: [],
+        ignoredRemoteDeletes: [],
+        conflicts: [],
+        conflictCopies: [],
+        skipped: [],
+        localChanges: [],
+        localAdditions: [],
+        localDeletions: [],
+        plan: [{path: "b.md", kind: "push"}, {path: "c.md", kind: "pull"}],
+        stats,
+    } as any;
+    const formatted = formatLanSyncReport(report);
+    return JSON.stringify({
+        groupNorm,
+        groupLongLen: Array.from(groupLong).length,
+        paired: serverLink.pairId === agentLink.pairId && parsed.links.length === 2,
+        parsedGroup: parsedServer?.group || "",
+        parsedPaused: parsedServer?.paused === true && parsedAgent?.paused !== true,
+        allMatchedIds: allMatched.map(l => l.id).sort(),
+        pairIds: {server: serverLink.id, agent: agentLink.id},
+        pausedHitId: pausedHit?.id || "",
+        pausedHitIsServer: pausedHit?.id === serverLink.id,
+        defaultMatchedCount: defaultMatched.length,
+        defaultMatchedIsAgentOnly: defaultMatched.length === 1 && defaultMatched[0].id === agentLink.id,
+        allMatchedServerPausedCount: allMatchedServerPaused.length,
+        serverPausedHitIsServer: serverPausedHit?.id === serverLink.id,
+        stats,
+        formattedHasStats: formatted.includes("同步统计") && formatted.includes("需处理 2 个"),
+        ignoreRules: stats.ignoreRules,
+    });
 }
 
 /**
@@ -3510,6 +3648,7 @@ function compactReportSummary(report: any): Record<string, any> {
         localDeletions: count("localDeletions"),
         revertedLocal: count("revertedLocal"),
         verifyFailed: Array.isArray(report?.verify?.failed) ? report.verify.failed.length : 0,
+        stats: report?.stats && typeof report.stats === "object" ? report.stats : undefined,
         cancelled: report?.cancelled === true,
     };
 }
@@ -8178,7 +8317,10 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     const pullable = direction !== "push";
     // 让远端后端把取消信号带到正在等待的 HTTP 请求上,而不是等当前文件跑完。
     remote.setSignal?.(signal);
+    /** 记录每个路径最终的计划类型（参考 Syncthing FolderSummary：用于统计需处理/已同步文件数） */
+    const plannedKinds = new Map<string, SyncPlanKind>();
     const plan = (rel: string, kind: SyncPlanKind, l?: FileMeta, r?: FileMeta, reason?: string): void => {
+        plannedKinds.set(rel, kind);
         report.plan.push({path: rel, kind, size: l?.size, remoteSize: r?.size, ...(reason ? {reason} : {}), ...(choices?.[rel] ? {choice: choices[rel]} : {})});
         const extra = {
             ...(l?.size !== undefined ? {本地: l.size} : {}),
@@ -8210,6 +8352,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 会抛 ECONNRESET 等错误,不能把它当同步失败——只要 signal 已 abort,
     // 就把已完成的报告标记为 cancelled 返回,由调用方展示「已取消/暂停」。
     let persistIgnoredDeletes: () => Promise<void> = async () => {};
+    let finalizeSummaryStats: () => void = () => {};
     try {
     onProgress?.("扫描本地与远端...");
     const effectiveRules = await withFolderStignore(rules, localFs, localRoot);
@@ -8309,6 +8452,16 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     for (const [rel, st] of Object.entries(allRemote)) {
         if (allowPath(rel)) remoteMap[rel] = st;
     }
+    // 文件夹摘要统计（参考 Syncthing FolderSummary）：按扫描范围内的两侧文件与最终计划区分
+    // 「需处理」（有 plan 条目：推送/拉取/删除/冲突/跳过）与「已同步」（无动作）。
+    const ignoreRuleCount = String(effectiveRules.excludeRules || "").split(/\r?\n/).filter(line => {
+        const text = line.trim();
+        return !!text && !text.startsWith("//") && !text.startsWith("#");
+    }).length;
+    finalizeSummaryStats = (): void => {
+        if (report.stats) return;
+        report.stats = computeLanSyncSummaryStats(local, remoteMap, plannedKinds.keys(), ignoreRuleCount);
+    };
 
     onProgress?.("比对差异...");
     let baseline: Record<string, BaselineEntry> = baselineAll[taskId] || {};
@@ -10500,6 +10653,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             data: {基线条目: Object.keys(next).length, 校验失败: verify.failed.length},
         });
     }
+    finalizeSummaryStats();
     logRunSummary(taskId, report, preview);
     await persistIgnoredDeletes();
     await finalizeVersioning(versionRuntime);
@@ -10513,6 +10667,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (aborted()) {
             report.cancelled = true;
             finalizeRevertReport();
+            finalizeSummaryStats();
             logRunSummary(taskId, report, preview);
             return report;
         }
@@ -11171,6 +11326,11 @@ async function runLanSyncTaskCore(
 // 报告 → 可展示文本(空类别不显示)
 export function formatLanSyncReport(report: LanSyncReport): string {
     const lines: string[] = [];
+    if (report.stats) {
+        const s = report.stats;
+        const fmt = (n: number): string => (n > 0 && n < 1024 ? `${n}B` : formatDiskBytes(Math.max(0, n)));
+        lines.push(`同步统计: 本机 ${s.localFiles} 个/${fmt(s.localBytes)} · 对端 ${s.remoteFiles} 个/${fmt(s.remoteBytes)} · 需处理 ${s.needFiles} 个/${fmt(s.needBytes)} · 已同步 ${s.inSyncFiles} 个/${fmt(s.inSyncBytes)}`);
+    }
     const push = (label: string, list: string[]) => {
         if (list.length === 0) return;
         lines.push(`${label}(${list.length}):`);

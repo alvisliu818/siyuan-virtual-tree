@@ -452,6 +452,7 @@ function lanReportCompactSummary(report: any): Record<string, any> {
         localDeletions: count("localDeletions"),
         revertedLocal: count("revertedLocal"),
         verifyFailed: Array.isArray(report?.verify?.failed) ? report.verify.failed.length : 0,
+        stats: report?.stats && typeof report.stats === "object" ? report.stats : undefined,
         cancelled: report?.cancelled === true,
     };
 }

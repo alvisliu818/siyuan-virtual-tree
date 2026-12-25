@@ -70,6 +70,10 @@ export interface LanLink {
     deviceId?: string;
     /** 最近一次连通时间(用于「自动选最近可用的」) */
     lastOkAt?: number;
+    /** 设备/连接方式暂停（参考 Syncthing DeviceConfiguration.Paused）：只约束自动/实时同步，手动同步仍可运行 */
+    paused?: boolean;
+    /** 设备分组标签（参考 Syncthing DeviceConfiguration.Group / FolderConfiguration.Group） */
+    group?: string;
     /** 设备级自定义同步条件（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE；仅 agent 链路生效） */
     conditions?: LanLinkConditions;
     /** server 链路地址被本机网卡刷新为最新 IP 的时间(随配置同步给接入端,用于判断是否需要跟随换网) */
@@ -83,6 +87,13 @@ export interface LanLinksStore {
 }
 
 const ROLE_LABEL: Record<LanLinkRole, string> = {server: "电脑端", agent: "手机端"};
+
+/** 连接方式/同步任务的分组名：去首尾空白、压缩空白、最长 40 字；空 = 不分组 */
+export function normalizeLanGroupName(raw: unknown): string | undefined {
+    const text = String(raw ?? "").trim().replace(/\s+/g, " ");
+    if (!text) return undefined;
+    return Array.from(text).slice(0, 40).join("");
+}
 
 function randomId(prefix: string): string {
     return `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
@@ -192,6 +203,8 @@ export function parseLanLinks(raw: string | undefined | null): LanLinksStore {
             deviceName: l.deviceName ? String(l.deviceName) : undefined,
             deviceId: l.deviceId ? String(l.deviceId) : undefined,
             lastOkAt: Number(l.lastOkAt) > 0 ? Number(l.lastOkAt) : undefined,
+            ...(l.paused === true ? {paused: true} : {}),
+            group: normalizeLanGroupName(l.group),
             urlUpdatedAt: Number(l.urlUpdatedAt) > 0 ? Number(l.urlUpdatedAt) : undefined,
             conditions: normalizeLinkConditions(l.conditions),
             createdAt: Number(l.createdAt) || Date.now(),
@@ -229,6 +242,8 @@ export function addLink(store: LanLinksStore, role: LanLinkRole, init: Partial<L
         port: Number(init.port) > 0 ? Number(init.port) : (role === "server" ? 39199 : undefined),
         deviceName: init.deviceName ? String(init.deviceName).trim() : undefined,
         deviceId: init.deviceId ? String(init.deviceId).trim() : undefined,
+        ...(init.paused === true ? {paused: true} : {}),
+        group: normalizeLanGroupName(init.group),
         conditions: normalizeLinkConditions(init.conditions),
         createdAt: Date.now(),
     };
@@ -552,25 +567,64 @@ function peerEndpointKey(url: string): string {
 }
 
 /**
- * 找出当前任务命中的设备级自定义同步条件链路（参考 Syncthing Android 按设备 ID 配置的
+ * 找出当前任务命中的连接方式。
+ * 默认返回启用了设备级自定义同步条件的 agent 链路（参考 Syncthing Android 按设备 ID 配置的
  * PREF_OBJECT_PREFIX_DEVICE 条件）：按任务当前/解析后的对端地址匹配 agent 链路；
  * 设备隧道任务（agent: 共享根）匹配当前激活/唯一的 agent 链路。
+ * includeUnconditioned=true 时返回所有与任务关联的连接方式（含未启用条件、server/agent
+ * 以及同一 pairId 配对组内的条目），用于「连接方式暂停」（Syncthing DeviceConfiguration.Paused）
+ * 判断——同一配对组任意一端暂停都视为设备暂停。
  */
-export function matchingLanLinksForTask(config: any, task: LanTaskAddressInput): LanLink[] {
+export function matchingLanLinksForTask(config: any, task: LanTaskAddressInput, includeUnconditioned = false): LanLink[] {
     const store = parseLanLinks(config?.lanLinks);
     if (!store.links.length) return [];
-    const conditioned = store.links.filter(l => l.role === "agent" && l.conditions?.enabled === true);
-    if (!conditioned.length) return [];
+    const candidates = store.links.filter(l => includeUnconditioned || (l.role === "agent" && l.conditions?.enabled === true));
+    if (!candidates.length) return [];
     const resolved = resolveLanTaskTarget(config, task);
     const keys = new Set([peerEndpointKey(String(task.remoteUrl || "")), peerEndpointKey(resolved.remoteUrl)].filter(Boolean));
-    const matched = conditioned.filter(l => keys.has(peerEndpointKey(l.url)));
-    if (matched.length) return matched;
-    if (String(task.remoteRootId || "").startsWith("agent:")) {
+    const matched: LanLink[] = candidates.filter(l => keys.has(peerEndpointKey(l.url)));
+    const rootId = String(task.remoteRootId || "");
+    if (rootId.startsWith("agent:")) {
         const active = localAgentLink(store);
-        if (active?.conditions?.enabled === true) return [active];
-        if (conditioned.length === 1) return [conditioned[0]];
+        if (active && candidates.includes(active)) matched.push(active);
+        if (includeUnconditioned) {
+            const activeServer = store.links.find(l => l.id === store.activeId && l.role === "server");
+            if (activeServer) matched.push(activeServer);
+        }
+        if (!matched.length && candidates.length === 1) matched.push(candidates[0]);
+    } else if (includeUnconditioned) {
+        // 直接同步本机局域网服务的任务：任务地址常被解析成回环 127.0.0.1:port，和 server 链路保存的本机网卡地址不同，
+        // 按端口补匹配，这样暂停本机服务端链路也能阻止使用该端口的任务自动同步。
+        const rp = parseRemoteHostPort(resolved.remoteUrl);
+        if (rp && isLoopbackHost(rp.host)) {
+            for (const l of store.links) {
+                if (l.role !== "server") continue;
+                const lp = Number(l.port) > 0 ? Number(l.port) : (parseRemoteHostPort(l.url)?.port ?? 0);
+                if (lp > 0 && lp === rp.port) matched.push(l);
+            }
+        }
     }
-    return [];
+    if (!matched.length) return [];
+    const seen = new Set<string>();
+    const out: LanLink[] = [];
+    const add = (l: LanLink): void => {
+        if (seen.has(l.id)) return;
+        seen.add(l.id);
+        out.push(l);
+    };
+    for (const l of matched) add(l);
+    if (includeUnconditioned) {
+        const pairIds = new Set(matched.map(l => l.pairId).filter(Boolean));
+        for (const l of store.links) {
+            if (l.pairId && pairIds.has(l.pairId)) add(l);
+        }
+    }
+    return out;
+}
+
+/** 返回导致该任务被暂停的连接方式（参考 Syncthing DeviceConfiguration.Paused）；未暂停返回 undefined。 */
+export function pausedLanLinkForTask(config: any, task: LanTaskAddressInput): LanLink | undefined {
+    return matchingLanLinksForTask(config, task, true).find(l => l.paused === true);
 }
 
 /** 保存链路配置(同时回写旧字段并落盘) */

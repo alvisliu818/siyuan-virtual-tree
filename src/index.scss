@@ -26278,11 +26278,60 @@ body.syfe-dock-bars-hidden .layout__dockr {
     background: var(--b3-theme-primary);
 }
 
+.syfe-lanlinks__namewrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    max-width: 46%;
+}
+
 .syfe-lanlinks__name {
     font-weight: 600;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+.syfe-lanlinks__groupchip {
+    flex: none;
+    font-size: 10px;
+    line-height: 16px;
+    padding: 0 5px;
+    border-radius: 8px;
+    border: 1px solid var(--b3-border-color);
+    color: var(--b3-theme-on-surface-light);
+    background: var(--b3-theme-surface-lighter);
+    cursor: pointer;
+    white-space: nowrap;
+    max-width: 110px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.syfe-lanlinks__groupchip:hover {
+    color: var(--b3-theme-primary);
+    border-color: var(--b3-theme-primary);
+}
+
+.syfe-lanlinks__groupchip--empty {
+    opacity: .55;
+}
+
+.syfe-lanlinks__paused {
+    flex: none;
+    font-size: 10px;
+    line-height: 16px;
+    padding: 0 5px;
+    border-radius: 8px;
+    color: var(--b3-theme-warning, #b45309);
+    border: 1px solid var(--b3-theme-warning, #b45309);
+    white-space: nowrap;
+}
+
+.syfe-lanlinks__row--paused .syfe-lanlinks__name,
+.syfe-lanlinks__row--paused .syfe-lanlinks__url {
+    opacity: .6;
 }
 
 .syfe-lanlinks__name[data-auto="1"]::after {

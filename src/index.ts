@@ -362,7 +362,7 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, type SyncPlanChoice} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, type SyncPlanChoice} from "./api/lan-sync";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions} from "./api/lan-sync-runtime";
@@ -388,6 +388,7 @@ import {openLanIgnoredDeletesDialog} from "./components/lan-sync-ignored-deletes
 import {openLanLinksDialog} from "./components/lan-links-dialog";
 import {
     activeLink,
+    addLink,
     applyLinksToConfig,
     applyRemoteDeviceNameToLinks,
     autoLinkName,
@@ -13347,6 +13348,24 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 调试/测试：0.6.504 路径安全与类型冲突另存、.sync-conflict- 副本识别 */
     async lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
         return lanSyncReferenceEnhancements0504ForTest();
+    }
+
+    /** 调试/测试：0.6.505 连接方式暂停/分组与 FolderSummary 摘要统计 */
+    async lanSyncReferenceEnhancements0505ForTest(): Promise<string> {
+        const data = JSON.parse(await lanSyncReferenceEnhancements0505ForTest());
+        const store = parseLanLinks("");
+        addLink(store, "server", {url: "http://192.168.1.10:39199", token: "pair-token-0505", paused: true, group: "办公室"});
+        addLink(store, "agent", {url: "http://192.168.1.10:39199", token: "pair-token-0505", conditions: {enabled: true, syncWifiOnly: false, powerSource: "any"}});
+        const fakeConfig = {lanLinks: serializeLanLinks(store)};
+        const task: any = {id: "t-0505", name: "0505", remoteUrl: "http://192.168.1.10:39199", remoteRootId: "root-0505", direction: "both"};
+        const pausedEval = await evaluateLanRunConditions(task, {plugin: {config: fakeConfig} as any});
+        const forceEval = await evaluateLanRunConditions(task, {forceMode: "force-start", plugin: {config: fakeConfig} as any});
+        data.pausedEval = {
+            ok: pausedEval.ok,
+            hasPausedReason: !pausedEval.ok && /已暂停/.test(String(pausedEval.reason || "")),
+            forceStartOk: forceEval.ok,
+        };
+        return JSON.stringify(data);
     }
 
     /** 调试/测试：备份密码加密往返、错误密码拒绝、明文密码不写入导出备份 */

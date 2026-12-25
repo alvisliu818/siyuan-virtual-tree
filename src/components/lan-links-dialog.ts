@@ -11,6 +11,7 @@ import {
     autoLinkName,
     buildLinkTicket,
     localLanIPv4,
+    normalizeLanGroupName,
     parseLinkTicket,
     parseLanLinks,
     removeLink,
@@ -92,6 +93,7 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                     <input class="b3-text-field" data-field="token" placeholder="同步令牌(两端相同 = 自动同组)" />
                     <input class="b3-text-field" data-field="port" placeholder="监听端口(服务端用,默认 39199)" />
                     <input class="b3-text-field" data-field="device" placeholder="设备名(接入端用,如 我的手机)" />
+                    <input class="b3-text-field" data-field="group" placeholder="分组标签(可选,如 手机/办公室；参考 Syncthing DeviceConfiguration.Group)" />
                     <label class="syfe-lanlinks__auto"><input type="checkbox" data-field="autoName" checked /> 自动命名</label>
                     <button class="b3-button b3-button--outline" data-action="add">添加</button>
                 </div>
@@ -126,18 +128,24 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                     ? (link.url || `端口 ${link.port || 39199}`)
                     : (link.url || "未填地址");
                 const lastOk = link.lastOkAt ? new Date(link.lastOkAt).toLocaleString() : "从未连上";
+                const paused = link.paused === true;
                 const condOn = link.role === "agent" && link.conditions?.enabled === true;
                 const condBtn = link.role === "agent"
                     ? `<button class="b3-button b3-button--text" data-cond="${esc(link.id)}" title="设备级自定义同步条件（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE）：仅约束使用该链路的自动/实时同步，手动「立即同步」仍可运行">条件${condOn ? "·开" : ""}</button>`
                     : "";
                 const condForm = editingCondId === link.id ? renderCondForm(link) : "";
-                return `<div class="syfe-lanlinks__row${active ? " syfe-lanlinks__row--on" : ""}" data-id="${esc(link.id)}">
+                return `<div class="syfe-lanlinks__row${active ? " syfe-lanlinks__row--on" : ""}${paused ? " syfe-lanlinks__row--paused" : ""}" data-id="${esc(link.id)}">
                     <span class="syfe-lanlinks__role syfe-lanlinks__role--${link.role}">${roleLabel}</span>
-                    <span class="syfe-lanlinks__name" data-rename="${esc(link.id)}" title="双击改名">${esc(link.name || autoLinkName(link))}</span>
+                    <span class="syfe-lanlinks__namewrap">
+                        <span class="syfe-lanlinks__name" data-rename="${esc(link.id)}" title="双击改名">${esc(link.name || autoLinkName(link))}</span>
+                        <span class="syfe-lanlinks__groupchip${link.group ? "" : " syfe-lanlinks__groupchip--empty"}" data-group-edit="${esc(link.id)}" title="点击设置设备分组（参考 Syncthing DeviceConfiguration.Group）">${link.group ? `分组 ${esc(link.group)}` : "+ 分组"}</span>
+                        ${paused ? `<span class="syfe-lanlinks__paused" title="已暂停：使用该连接方式的自动/实时同步会跳过（参考 Syncthing DeviceConfiguration.Paused）">已暂停</span>` : ""}
+                    </span>
                     <span class="syfe-lanlinks__url" title="${esc(link.token ? "令牌已设置" : "未设置令牌")}">${esc(target)}</span>
                     <span class="syfe-lanlinks__meta">${active ? "当前使用" : `最近连通 ${esc(lastOk)}`}${condOn ? " · 设备条件开" : ""}</span>
                     <span class="syfe-lanlinks__ops">
                         ${condBtn}
+                        <button class="b3-button b3-button--text" data-pause="${esc(link.id)}" title="参考 Syncthing DeviceConfiguration.Paused：暂停后自动/实时同步跳过使用该连接方式的任务，手动同步仍可运行">${paused ? "恢复" : "暂停"}</button>
                         <button class="b3-button b3-button--text" data-use="${esc(link.id)}"${active ? " disabled" : ""}>使用</button>
                         <button class="b3-button b3-button--text" data-auto="${esc(link.id)}">${link.autoName ? "自动" : "手动"}</button>
                         <button class="b3-button b3-button--text" data-copy="${esc(link.id)}">连接串</button>
@@ -158,6 +166,17 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
         const action = btn?.dataset.action;
         const current = store();
 
+        const groupEl = el.closest("[data-group-edit]") as HTMLElement | null;
+        if (groupEl) {
+            const link = current.links.find(l => l.id === String(groupEl.dataset.groupEdit || ""));
+            if (!link) return;
+            const next = window.prompt("设备分组（留空 = 不分组；参考 Syncthing DeviceConfiguration.Group）", link.group || "");
+            if (next === null) return;
+            link.group = normalizeLanGroupName(next);
+            await save(current, false);
+            render();
+            return;
+        }
         if (action === "add") {
             const role = (field("role").value === "server" ? "server" : "agent") as LanLinkRole;
             const url = field("url").value.trim();
@@ -170,6 +189,7 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                 url, token,
                 port: Number(field("port").value) || undefined,
                 deviceName: field("device").value.trim(),
+                group: field("group").value,
                 autoName: field("autoName").checked,
             });
             if (!current.activeId) current.activeId = link.id;
@@ -233,6 +253,16 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
             editingCondId = "";
             render();
             showMessage(link.conditions.enabled ? "设备级同步条件已开启" : "设备级同步条件已保存（未启用）", 2500, "info");
+            return;
+        }
+        const pauseEl = el.closest("[data-pause]") as HTMLElement | null;
+        if (pauseEl) {
+            const link = current.links.find(l => l.id === String(pauseEl.dataset.pause || ""));
+            if (!link) return;
+            link.paused = link.paused === true ? undefined : true;
+            await save(current, false);
+            render();
+            showMessage(link.paused ? `已暂停连接方式：${link.name || link.id}` : `已恢复连接方式：${link.name || link.id}`, 2500, "info");
             return;
         }
         const useEl = el.closest("[data-use]") as HTMLElement | null;

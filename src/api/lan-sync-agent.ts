@@ -18,6 +18,7 @@ import {applyLanLinkAddressToTasks, effectiveAgentConfig, localAgentLink, parseL
 import {autoSwitchLanSyncAgent} from "../utils/lan-auto-switch";
 import {recordLanSyncEvent} from "./lan-sync-events";
 import type {Plugin} from "siyuan";
+import type {LanSyncSummaryStats} from "./lan-sync";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
 type PluginWithConfig = Plugin & {config: any};
@@ -573,6 +574,8 @@ export interface LanAgentRemoteFinal {
         conflictCopies?: number;
         skipped?: number;
         verifyFailed?: number;
+        /** 文件夹摘要统计（参考 Syncthing FolderSummary；旧版对端可能不传） */
+        stats?: LanSyncSummaryStats;
     };
 }
 

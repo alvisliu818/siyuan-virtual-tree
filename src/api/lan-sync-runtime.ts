@@ -11,6 +11,7 @@ import type {Plugin} from "siyuan";
 import {
     LanSyncTask,
     LanSyncReport,
+    LanSyncSummaryStats,
     LanSyncProgress,
     SyncPlanChoice,
     parseLanSyncTasks,
@@ -35,7 +36,7 @@ import {
     runLanVersionCleanupIfDue,
     SyncContentHooks,
 } from "./lan-sync";
-import {applyLanLinkAddressToTasks, applyLinksToConfig, matchingLanLinksForTask, parseLanLinks, resolveLanTaskTarget, serializeLanLinks} from "../utils/lan-links";
+import {applyLanLinkAddressToTasks, applyLinksToConfig, matchingLanLinksForTask, parseLanLinks, pausedLanLinkForTask, resolveLanTaskTarget, serializeLanLinks} from "../utils/lan-links";
 import {getNativeRequire} from "../utils/native-require";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {deviceLocalRoot} from "../utils/sync-root";
@@ -89,6 +90,8 @@ export interface LanSyncRunState {
         revertedLocal?: number;
         renamedLocal?: number;
         renamedRemote?: number;
+        /** 文件夹摘要统计（参考 Syncthing FolderSummary） */
+        stats?: LanSyncSummaryStats;
     };
 }
 
@@ -595,6 +598,7 @@ export async function runLanSync(
                     localAdditions: report.localAdditions?.length || 0,
                     localDeletions: report.localDeletions?.length || 0,
                     revertedLocal: report.revertedLocal?.length || 0,
+                    stats: report.stats,
                 },
             };
             publishLanState(doneState, true);
@@ -757,6 +761,7 @@ export async function runLanSync(
                 localAdditions: report.localAdditions?.length || 0,
                 localDeletions: report.localDeletions?.length || 0,
                 revertedLocal: report.revertedLocal?.length || 0,
+                stats: report.stats,
             },
         };
         publishLanState(state, true);
@@ -1337,9 +1342,13 @@ export async function evaluateLanRunConditions(task: LanSyncTask, opts?: {forceM
     // 参考 Syncthing Android PREF_BTNSTATE_FORCE_START_STOP：全局强制开关优先于所有条件
     if (forceMode === "force-stop") return {ok: false, reason: "已强制停止自动同步（全局强制停止）"};
     if (forceMode === "force-start") return {ok: true};
+    const plugin = opts?.plugin;
+    if (plugin) {
+        const pausedLink = pausedLanLinkForTask(plugin.config, task);
+        if (pausedLink) return {ok: false, reason: `设备「${pausedLink.name || pausedLink.id}」已暂停（参考 Syncthing DeviceConfiguration.Paused）`};
+    }
     const base = await evaluateLanTaskConditions(task);
     if (!base.ok) return base;
-    const plugin = opts?.plugin;
     if (!plugin) return base;
     const links = matchingLanLinksForTask(plugin.config, task);
     for (const link of links) {

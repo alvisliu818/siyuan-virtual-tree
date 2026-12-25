@@ -46,6 +46,7 @@ import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileI
 import {openLanPairingDialog} from "./lan-sync-pairing-dialog";
 import {openSyncScopeTreeDialog} from "./sync-scope-tree-dialog";
 import {lanEncryptionSupported} from "../api/lan-sync-crypto";
+import {normalizeLanGroupName} from "../utils/lan-links";
 import {scanLanSyncServer} from "../utils/lan-auto-switch";
 import {isSharedStorageBridgeAvailable} from "../api/shared-storage";
 import {openSharedStorageDialog} from "./shared-storage-dialog";
@@ -97,6 +98,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                     <div class="syfe-lansync__main">
                         <div class="syfe-gitrepo__sec">
                             <div class="syfe-gitrepo__field"><span>名称</span><input class="b3-text-field" id="syfe-ls-name" /></div>
+                            <div class="syfe-gitrepo__field"><span>分组</span><input class="b3-text-field" id="syfe-ls-group" placeholder="可选：任务分组标签（参考 Syncthing FolderConfiguration.Group）" /></div>
                             <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field" id="syfe-ls-root" placeholder="移动端:/data/笔记、/external 或 shared://Download/SiYuan;桌面端:/data/笔记 或 E:\\Notes" style="flex:1" /><button class="b3-button b3-button--outline" id="syfe-ls-root-shared" style="display:none" title="选择 Android 共享文件夹(下载目录等)作为本端目录">共享文件夹…</button></div>
                             <div class="syfe-gitrepo__field"><span></span><span class="syfe-lansync__hint" id="syfe-ls-root-scope"></span></div>
                             <div class="syfe-gitrepo__field"><span>对端地址</span><input class="b3-text-field" id="syfe-ls-url" placeholder="http://192.168.1.20:39099" /></div>
@@ -478,13 +480,14 @@ export function openLanSyncDialog(plugin: any): Dialog {
         tasksEl.innerHTML = tasks.map(t => `
             <div class="syfe-lansync__task${t.id === currentId ? " syfe-lansync__task--on" : ""}" data-id="${esc(t.id)}">
                 <span class="syfe-lansync__task-name">${esc(t.name || t.id)}</span>
-                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
+                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
             </div>`).join("");
     };
 
     const fillEditor = (): void => {
         const t = cur();
         inputOf("#syfe-ls-name").value = t?.name || "";
+        inputOf("#syfe-ls-group").value = t?.group || "";
         inputOf("#syfe-ls-root").value = t ? deviceLocalRoot(t) : "";
         inputOf("#syfe-ls-root").title = t ? rootScopeTitle(t) : "";
         // 只展示本机目录;另一平台的目录在提示行里说明,避免用户以为被清空了
@@ -639,6 +642,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         const base: LanSyncTask = {
             id: existing?.id || newTaskId(),
             name: inputOf("#syfe-ls-name").value.trim() || "同步任务",
+            group: normalizeLanGroupName(inputOf("#syfe-ls-group").value),
             localRoot: existing?.localRoot,
             localRootDesktop: existing?.localRootDesktop,
             localRootMobile: existing?.localRootMobile,

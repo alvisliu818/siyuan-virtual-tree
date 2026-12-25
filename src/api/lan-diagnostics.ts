@@ -2,7 +2,7 @@
 // 供侧边栏「同步记录…」查看。记录只含任务配置与文件相对路径,
 // 不写访问令牌。预览(计划生成)不写入,避免把只读扫描混进同步历史。
 import type {Plugin} from "siyuan";
-import type {LanSyncReport, LanSyncTask} from "./lan-sync";
+import type {LanSyncReport, LanSyncSummaryStats, LanSyncTask} from "./lan-sync";
 import {deviceLocalRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, saveLocalStateJson} from "../utils/local-state";
 import {removeLanHistoryDocLocal} from "../utils/lan-history";
@@ -35,6 +35,8 @@ export interface LanSyncRunDetails {
     skippedDetail: Array<{rel: string; reason: string}>;
     /** 收尾校验结果:本轮实际回查了多少、哪些没落地 */
     verify?: {checked: number; failed: string[]};
+    /** 文件夹摘要统计（参考 Syncthing FolderSummary） */
+    stats?: LanSyncSummaryStats;
     planItems: number;
 }
 
@@ -87,6 +89,23 @@ function capVerify(raw: unknown): {checked: number; failed: string[]} | undefine
     const failed = cap((raw as any).failed);
     if (checked <= 0 && !failed.length) return undefined;
     return {checked, failed};
+}
+
+function capStats(raw: unknown): LanSyncSummaryStats | undefined {
+    if (!raw || typeof raw !== "object") return undefined;
+    const s = raw as any;
+    const num = (v: unknown): number => Math.max(0, Math.floor(Number(v) || 0));
+    return {
+        localFiles: num(s.localFiles),
+        localBytes: num(s.localBytes),
+        remoteFiles: num(s.remoteFiles),
+        remoteBytes: num(s.remoteBytes),
+        needFiles: num(s.needFiles),
+        needBytes: num(s.needBytes),
+        inSyncFiles: num(s.inSyncFiles),
+        inSyncBytes: num(s.inSyncBytes),
+        ignoreRules: num(s.ignoreRules),
+    };
 }
 
 function idOf(): string {
@@ -144,6 +163,7 @@ function sanitizeRuns(raw: unknown): LanSyncRunRecord[] {
                 skipped: rawSkipped,
                 skippedDetail: capSkipDetail(mergedSkip),
                 verify: capVerify(x.details?.verify),
+                stats: capStats(x.details?.stats),
                 planItems: Number(x.details?.planItems) || 0,
             },
         });
@@ -230,6 +250,7 @@ export async function recordLanSyncRun(
             skipped: cap(report?.skipped),
             skippedDetail: capSkipDetail(skippedDetail),
             verify: capVerify(report?.verify),
+            stats: capStats(report?.stats),
             planItems: report?.plan?.length || 0,
         },
     };

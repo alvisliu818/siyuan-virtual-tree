@@ -52,6 +52,8 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
     const tasks = parseLanSyncTasks(config.lanSyncTasks);
     const linkStore = parseLanLinks(config.lanLinks);
     const conditionedLinkCount = linkStore.links.filter(l => l.role === "agent" && l.conditions?.enabled === true).length;
+    const pausedLinkCount = linkStore.links.filter(l => l.paused === true).length;
+    const groupedLinkCount = linkStore.links.filter(l => !!l.group).length;
     const states = getLanSyncStates();
     const liveStatus = getLanSyncLiveStatus();
     const agent = lanSyncAgentStatus();
@@ -87,6 +89,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 后台同步低优先级:${config.lanSyncLowPriority === true ? "开启（后台服务降为最低优先级）" : "关闭"}（参考 Syncthing SetLowPriority）`,
         `- 同步时间显示精确时间:${config.lanSyncShowExactTimes === true ? "开启" : "关闭"}（参考 Syncthing Android PREF_SHOW_EXACT_TIMES）`,
         `- 设备级自定义同步条件:${conditionedLinkCount} 条 agent 连接方式启用（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE）`,
+        `- 连接方式:${linkStore.links.length} 条 · 已暂停 ${pausedLinkCount} 条（参考 Syncthing DeviceConfiguration.Paused）· 已分组 ${groupedLinkCount} 条（DeviceConfiguration.Group）`,
         "",
         "",
         "## 设备发现",
@@ -131,6 +134,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
                 `- 本端:${deviceLocalRoot(task)}`,
                 `- 对端:${task.remoteUrl} · ${task.remoteRootId}`,
                 `- 对端令牌:${maskToken(task.remoteToken)}`,
+                `- 分组:${task.group || "未分组"} · 暂停:${task.paused ? "是" : "否"}（参考 Syncthing FolderConfiguration.Group / Paused）`,
                 `- 方向:${task.direction === "push" ? "仅推送" : task.direction === "pull" ? "仅拉取" : "双向"}`,
                 `- 允许的远端网段:${normalizeLanAllowedRemoteNets(task.allowedRemoteNets).join(", ") || "不限"}（参考 Syncthing AllowedNetworks）· 文件复制:${normalizeLanCopyRangeMethod(task.copyRangeMethod) === "all" ? "写时复制优先（失败回退）" : "标准"}（CopyRangeMethod）· 外部版本环境变量:${Object.keys(parseLanVersionEnv(task.versionEnv)).length} 项`,
                 `- 自动:${Number(task.autoMinutes) > 0 ? `${Number(task.autoMinutes)} 分钟` : "关闭"} · 实时:${task.liveSync ? "开启" : "关闭"} · 对端聚合延迟:${resolveLanPullDelaySec(task)} 秒（PullerDelayS）· 拉取待写入上限:${normalizeLanPullMaxPendingKiB(task.maxPendingKiB)} KiB（PullerMaxPendingKiB）`,
@@ -655,6 +659,13 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             name: l.name || l.id,
             ...l.conditions,
         })),
+        links: runtimeLinkStore.links.map(l => ({
+            id: l.id,
+            role: l.role,
+            name: l.name || l.id,
+            paused: l.paused === true,
+            group: l.group || "",
+        })),
         discovery: getLanDiscoverySettings(plugin),
         recentPeers: listLanRecentPeers(),
         audit: {
@@ -670,6 +681,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         tasks: parseLanSyncTasks(config.lanSyncTasks).map(task => ({
             id: task.id,
             name: task.name,
+            group: task.group || "",
             direction: task.direction,
             liveSync: task.liveSync === true,
             autoMinutes: task.autoMinutes,
