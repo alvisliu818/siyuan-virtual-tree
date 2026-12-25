@@ -907,6 +907,606 @@ export function clearLanRecentPeers(): void {
     }
 }
 
+// ===== 设备发现记录（参考 LocalSend discovery/store.rs） =====
+// 为每台发现过的设备维护通道状态（出站探测结果、入站时间）与最近观察日志：
+// - 每个通道协议/地址/端口唯一，同一地址换端口时替换旧通道并保留入站时间；
+// - 经 HTTPS 通道验证指纹后的设备标记 verified，之后忽略未认证（HTTP）通道的公告与观察；
+// - 出站通道按「可达 > 未测试 > 失败」、地址优先级（公网/ULA IPv6 > IPv4/映射/主机名 > 链路本地）、
+//   最近确认时间排序，拨号时优先选靠前通道；
+// - 每台设备最多保留 100 条日志（组播、出站成功/失败、入站请求），最多跟踪 200 台设备。
+
+export type LanDiscoveryChannelProtocol = "http" | "https";
+export type LanDiscoveryOutboundState = "untested" | "reachable" | "failed";
+
+export interface LanDiscoveryChannel {
+    protocol: LanDiscoveryChannelProtocol;
+    host: string;
+    port: number;
+    outbound: LanDiscoveryOutboundState;
+    outboundAt: number;
+    outboundError: string;
+    inboundAt: number;
+    lastConfirmedAt: number;
+}
+
+export type LanDiscoveryLogEvent =
+    | {type: "multicast"; timestamp: number; address: string}
+    | {type: "outbound"; timestamp: number; channel: string}
+    | {type: "outbound-failed"; timestamp: number; channel: string; error: string}
+    | {type: "inbound"; timestamp: number; channel: string};
+
+export interface LanDiscoveryDeviceRecord {
+    deviceId: string;
+    fingerprint: string;
+    alias: string;
+    protocol: "syfe" | "localsend";
+    confirmed: boolean;
+    verified: boolean;
+    version: string;
+    deviceModel: string;
+    download: boolean;
+    firstSeenAt: number;
+    lastUpdatedAt: number;
+    channels: LanDiscoveryChannel[];
+    logs: LanDiscoveryLogEvent[];
+}
+
+const LAN_DISCOVERY_MAX_LOGS = 100;
+const LAN_DISCOVERY_MAX_DEVICES = 200;
+const LAN_DISCOVERY_MAX_CHANNELS = 16;
+const discoveryRecords = new Map<string, LanDiscoveryDeviceRecord>();
+
+function normalizeDiscoveryChannelProtocol(raw: unknown): LanDiscoveryChannelProtocol {
+    return String(raw || "").trim().toLowerCase() === "https" ? "https" : "http";
+}
+
+function normalizeDiscoveryHost(raw: unknown): string {
+    let host = String(raw || "").trim();
+    if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
+    host = host.replace(/^::ffff:/i, "");
+    return host;
+}
+
+function discoveryHostKey(host: string): string {
+    return normalizeDiscoveryHost(host).toLowerCase();
+}
+
+/** 地址优先级（参考 LocalSend AddressPreference）：可路由 IPv6/ULA 最高，IPv4/映射地址/主机名其次，链路本地最低。 */
+function discoveryAddressPreference(host: string): number {
+    const parsed = parseLanIp(normalizeDiscoveryHost(host));
+    if (!parsed) return 0;
+    if (parsed.family === 4) return 1;
+    const words = parsed.words;
+    const mapped = words.slice(0, 5).every(w => w === 0) && words[5] === 0xffff;
+    if (mapped) return 1;
+    if ((words[0] & 0xe000) === 0x2000 || (words[0] & 0xfe00) === 0xfc00) return 2;
+    return 0;
+}
+
+function discoveryChannelKey(channel: Pick<LanDiscoveryChannel, "protocol" | "host" | "port">): string {
+    return `${channel.protocol}://${formatLanHostForUrl(channel.host)}:${channel.port}`;
+}
+
+function cloneDiscoveryRecord(record: LanDiscoveryDeviceRecord): LanDiscoveryDeviceRecord {
+    return {
+        ...record,
+        channels: record.channels.map(c => ({...c})),
+        logs: record.logs.map(l => ({...l})),
+    };
+}
+
+function normalizeDiscoveryDeviceId(raw: unknown): string {
+    const id = String(raw || "").trim();
+    if (/^localsend:/i.test(id)) return `localsend:${id.slice("localsend:".length).toUpperCase()}`;
+    return id;
+}
+
+function findDiscoveryRecord(deviceId: string, fingerprint?: string): LanDiscoveryDeviceRecord | null {
+    const rawId = String(deviceId || "").trim();
+    const id = normalizeDiscoveryDeviceId(rawId);
+    if (id && discoveryRecords.has(id)) return discoveryRecords.get(id)!;
+    if (rawId && discoveryRecords.has(rawId)) return discoveryRecords.get(rawId)!;
+    const fp = String(fingerprint || "").trim().toUpperCase();
+    if (fp) {
+        for (const record of discoveryRecords.values()) {
+            if (record.fingerprint && record.fingerprint.toUpperCase() === fp) return record;
+        }
+        const prefixed = `localsend:${fp}`;
+        if (discoveryRecords.has(prefixed)) return discoveryRecords.get(prefixed)!;
+    }
+    return null;
+}
+
+function ensureDiscoveryRecord(input: {
+    deviceId?: string;
+    fingerprint?: string;
+    alias?: string;
+    protocol?: "syfe" | "localsend";
+    now: number;
+}): LanDiscoveryDeviceRecord {
+    const fp = String(input.fingerprint || "").trim().toUpperCase();
+    const rawId = String(input.deviceId || "").trim();
+    const id = rawId ? normalizeDiscoveryDeviceId(rawId) : (fp ? `localsend:${fp}` : "");
+    const existing = findDiscoveryRecord(id, fp);
+    if (existing) {
+        if (!existing.deviceId && id) existing.deviceId = id;
+        return existing;
+    }
+    let deviceId = id || `unknown:${input.now.toString(36)}`;
+    let suffix = 1;
+    while (discoveryRecords.has(deviceId)) deviceId = `${id}#${suffix++}`;
+    const record: LanDiscoveryDeviceRecord = {
+        deviceId,
+        fingerprint: fp || "",
+        alias: String(input.alias || "").trim().slice(0, 120),
+        protocol: input.protocol || (deviceId.startsWith("localsend:") ? "localsend" : "syfe"),
+        confirmed: false,
+        verified: false,
+        version: "",
+        deviceModel: "",
+        download: false,
+        firstSeenAt: input.now,
+        lastUpdatedAt: input.now,
+        channels: [],
+        logs: [],
+    };
+    discoveryRecords.set(deviceId, record);
+    if (discoveryRecords.size > LAN_DISCOVERY_MAX_DEVICES) {
+        const oldest = Array.from(discoveryRecords.values()).sort((a, b) => a.firstSeenAt - b.firstSeenAt)[0];
+        if (oldest) discoveryRecords.delete(oldest.deviceId);
+    }
+    return record;
+}
+
+function pushDiscoveryLog(record: LanDiscoveryDeviceRecord, event: LanDiscoveryLogEvent): void {
+    // 同一次探测/发送可能先后经过原始请求与上层观察两次记录：500ms 内同类型同通道日志合并
+    const last = record.logs[record.logs.length - 1];
+    if (last && last.type === event.type && event.timestamp - last.timestamp < 500) {
+        const sameTarget = last.type === "multicast" && event.type === "multicast"
+            ? last.address === event.address
+            : (last.type === "outbound" || last.type === "outbound-failed" || last.type === "inbound")
+                && (event.type === "outbound" || event.type === "outbound-failed" || event.type === "inbound")
+                && last.channel === event.channel;
+        if (sameTarget) {
+            last.timestamp = event.timestamp;
+            record.lastUpdatedAt = Math.max(record.lastUpdatedAt, event.timestamp);
+            return;
+        }
+    }
+    record.logs.push(event);
+    if (record.logs.length > LAN_DISCOVERY_MAX_LOGS) record.logs.splice(0, record.logs.length - LAN_DISCOVERY_MAX_LOGS);
+    record.lastUpdatedAt = Math.max(record.lastUpdatedAt, event.timestamp);
+}
+
+function trimDiscoveryChannels(record: LanDiscoveryDeviceRecord): void {
+    if (record.channels.length <= LAN_DISCOVERY_MAX_CHANNELS) return;
+    record.channels = [...record.channels]
+        .sort((a, b) => Math.max(b.lastConfirmedAt, b.outboundAt, b.inboundAt) - Math.max(a.lastConfirmedAt, a.outboundAt, a.inboundAt))
+        .slice(0, LAN_DISCOVERY_MAX_CHANNELS);
+}
+
+/** 未认证通道观察是否应被忽略：已验证 HTTPS 指纹的设备，不再接受 HTTP 公告/出站/入站观察。 */
+function discoveryObservationIgnored(record: LanDiscoveryDeviceRecord, protocol: LanDiscoveryChannelProtocol): boolean {
+    return record.protocol === "localsend" && record.verified && protocol !== "https";
+}
+
+function discoveryMarkVerified(record: LanDiscoveryDeviceRecord): void {
+    record.verified = true;
+    // 参考 LocalSend：认证成功后丢弃未认证通道，避免被降级回 HTTP
+    record.channels = record.channels.filter(c => c.protocol === "https");
+}
+
+function discoveryApplyReached(record: LanDiscoveryDeviceRecord, channel: LanDiscoveryChannel, now: number): void {
+    const hostKey = discoveryHostKey(channel.host);
+    const previous = record.channels.find(c => discoveryHostKey(c.host) === hostKey);
+    record.channels = record.channels.filter(c => discoveryHostKey(c.host) !== hostKey);
+    record.channels.push({
+        protocol: channel.protocol,
+        host: channel.host,
+        port: channel.port,
+        outbound: "reachable",
+        outboundAt: now,
+        outboundError: "",
+        inboundAt: previous?.inboundAt || 0,
+        lastConfirmedAt: now,
+    });
+    trimDiscoveryChannels(record);
+}
+
+function discoveryApplyInbound(record: LanDiscoveryDeviceRecord, channel: LanDiscoveryChannel, now: number): void {
+    const hostKey = discoveryHostKey(channel.host);
+    const index = record.channels.findIndex(c => discoveryHostKey(c.host) === hostKey);
+    if (index >= 0) {
+        const known = record.channels[index];
+        const exact = known.protocol === channel.protocol && known.port === channel.port;
+        if (!exact) {
+            record.channels.splice(index, 1);
+            record.channels.push({
+                protocol: channel.protocol,
+                host: channel.host,
+                port: channel.port,
+                outbound: "untested",
+                outboundAt: 0,
+                outboundError: "",
+                inboundAt: now,
+                lastConfirmedAt: now,
+            });
+            trimDiscoveryChannels(record);
+            return;
+        }
+        known.inboundAt = now;
+        known.lastConfirmedAt = now;
+        return;
+    }
+    record.channels.push({
+        protocol: channel.protocol,
+        host: channel.host,
+        port: channel.port,
+        outbound: "untested",
+        outboundAt: 0,
+        outboundError: "",
+        inboundAt: now,
+        lastConfirmedAt: now,
+    });
+    trimDiscoveryChannels(record);
+}
+
+function discoveryApplyFailed(record: LanDiscoveryDeviceRecord, channel: LanDiscoveryChannel, error: string, now: number): void {
+    const hostKey = discoveryHostKey(channel.host);
+    const exactIndex = record.channels.findIndex(c =>
+        c.protocol === channel.protocol && c.port === channel.port && discoveryHostKey(c.host) === hostKey);
+    if (exactIndex >= 0) {
+        const known = record.channels[exactIndex];
+        known.outbound = "failed";
+        known.outboundAt = now;
+        known.outboundError = String(error || "").slice(0, 200);
+        return;
+    }
+    // 参考 LocalSend：失败只作用于明确知道的通道；同名地址换端口的新通道不创建失败记录
+    const sameHost = record.channels.some(c => discoveryHostKey(c.host) === hostKey);
+    if (sameHost) return;
+    record.channels.push({
+        protocol: channel.protocol,
+        host: channel.host,
+        port: channel.port,
+        outbound: "failed",
+        outboundAt: now,
+        outboundError: String(error || "").slice(0, 200),
+        inboundAt: 0,
+        lastConfirmedAt: 0,
+    });
+    trimDiscoveryChannels(record);
+}
+
+export interface LanDiscoveryObservationInput {
+    deviceId?: string;
+    fingerprint?: string;
+    alias?: string;
+    protocol?: "syfe" | "localsend";
+    address: string;
+    port: number;
+    tls?: boolean;
+    protocolVersion?: string;
+    deviceModel?: string;
+    download?: boolean;
+}
+
+function observationChannel(input: LanDiscoveryObservationInput): LanDiscoveryChannel | null {
+    const host = normalizeDiscoveryHost(input.address);
+    const port = Math.max(0, Math.floor(Number(input.port) || 0));
+    if (!host || !port) return null;
+    return {
+        protocol: normalizeDiscoveryChannelProtocol(input.tls ? "https" : "http"),
+        host,
+        port,
+        outbound: "untested",
+        outboundAt: 0,
+        outboundError: "",
+        inboundAt: 0,
+        lastConfirmedAt: 0,
+    };
+}
+
+/** 记录组播/广播公告观察（不确认设备、不标记通道可达）；已验证设备忽略未认证 HTTP 公告。 */
+export function recordLanDeviceMulticast(input: LanDiscoveryObservationInput): {ignored: boolean; record: LanDiscoveryDeviceRecord | null} {
+    const channel = observationChannel(input);
+    if (!channel) return {ignored: false, record: null};
+    const now = Date.now();
+    const record = ensureDiscoveryRecord({
+        deviceId: input.deviceId,
+        fingerprint: input.fingerprint,
+        alias: input.alias,
+        protocol: input.protocol,
+        now,
+    });
+    if (discoveryObservationIgnored(record, channel.protocol)) return {ignored: true, record: cloneDiscoveryRecord(record)};
+    const wasConfirmed = record.confirmed;
+    if (!wasConfirmed) {
+        if (input.alias) record.alias = String(input.alias).trim().slice(0, 120);
+        if (input.protocolVersion) record.version = String(input.protocolVersion).slice(0, 40);
+        if (input.deviceModel) record.deviceModel = String(input.deviceModel).slice(0, 80);
+        if (input.download !== undefined) record.download = input.download === true;
+        if (!record.fingerprint && input.fingerprint) record.fingerprint = String(input.fingerprint).trim().toUpperCase();
+        // 未确认设备的公告只补充一个未测试通道（同地址已有通道不覆盖状态）
+        const hostKey = discoveryHostKey(channel.host);
+        if (!record.channels.some(c => discoveryHostKey(c.host) === hostKey)) {
+            record.channels.push({...channel});
+            trimDiscoveryChannels(record);
+        }
+    }
+    pushDiscoveryLog(record, {type: "multicast", timestamp: now, address: `${formatLanHostForUrl(channel.host)}:${channel.port}`});
+    return {ignored: false, record: cloneDiscoveryRecord(record)};
+}
+
+/** 记录出站探测/请求成功（register 探测、同步发送等）：确认设备，HTTPS 且指纹匹配时标记已验证并丢弃 HTTP 通道。 */
+export function recordLanDeviceReached(input: LanDiscoveryObservationInput & {certFingerprint?: string}): {ignored: boolean; record: LanDiscoveryDeviceRecord | null} {
+    const channel = observationChannel(input);
+    if (!channel) return {ignored: false, record: null};
+    const now = Date.now();
+    const record = ensureDiscoveryRecord({
+        deviceId: input.deviceId,
+        fingerprint: input.certFingerprint || input.fingerprint,
+        alias: input.alias,
+        protocol: input.protocol,
+        now,
+    });
+    if (discoveryObservationIgnored(record, channel.protocol)) return {ignored: true, record: cloneDiscoveryRecord(record)};
+    const certFp = String(input.certFingerprint || input.fingerprint || "").trim().toUpperCase();
+    if (channel.protocol === "https" && certFp && record.fingerprint && record.fingerprint.toUpperCase() !== certFp) {
+        // 证书指纹与记录不一致：不是同一设备，忽略该观察
+        return {ignored: true, record: cloneDiscoveryRecord(record)};
+    }
+    record.confirmed = true;
+    if (input.alias) record.alias = String(input.alias).trim().slice(0, 120);
+    if (input.protocolVersion) record.version = String(input.protocolVersion).slice(0, 40);
+    if (input.deviceModel) record.deviceModel = String(input.deviceModel).slice(0, 80);
+    if (input.download !== undefined) record.download = input.download === true;
+    if (!record.fingerprint && (certFp || input.fingerprint)) record.fingerprint = String(certFp || input.fingerprint).trim().toUpperCase();
+    if (channel.protocol === "https") {
+        if (certFp && record.fingerprint && record.fingerprint.toUpperCase() !== certFp) {
+            return {ignored: true, record: cloneDiscoveryRecord(record)};
+        }
+        discoveryMarkVerified(record);
+    }
+    discoveryApplyReached(record, channel, now);
+    pushDiscoveryLog(record, {type: "outbound", timestamp: now, channel: discoveryChannelKey(channel)});
+    return {ignored: false, record: cloneDiscoveryRecord(record)};
+}
+
+/** 记录对端入站请求（register/prepare-upload/临时传送 ping/offer）：确认设备并更新当前入站通道。
+ *  tls 表示对端声称提供 HTTPS 通道；只有 tlsVerified（实际客户端证书匹配）才把设备标记为已验证。 */
+export function recordLanDeviceInbound(input: LanDiscoveryObservationInput & {certFingerprint?: string; tlsVerified?: boolean}): {ignored: boolean; record: LanDiscoveryDeviceRecord | null} {
+    const host = normalizeDiscoveryHost(input.address);
+    if (!host) return {ignored: false, record: null};
+    const port = Math.max(0, Math.floor(Number(input.port) || 0));
+    const tlsVerified = input.tlsVerified === true;
+    const protocol = normalizeDiscoveryChannelProtocol(input.tls || tlsVerified ? "https" : "http");
+    const now = Date.now();
+    const record = ensureDiscoveryRecord({
+        deviceId: input.deviceId,
+        fingerprint: input.certFingerprint || input.fingerprint,
+        alias: input.alias,
+        protocol: input.protocol,
+        now,
+    });
+    // 已验证设备：未认证（非 mTLS 证书匹配）的入站请求不能新增/替换通道
+    if (record.protocol === "localsend" && record.verified && !tlsVerified) {
+        return {ignored: true, record: cloneDiscoveryRecord(record)};
+    }
+    if (discoveryObservationIgnored(record, protocol)) return {ignored: true, record: cloneDiscoveryRecord(record)};
+    const certFp = String(input.certFingerprint || "").trim().toUpperCase();
+    if (tlsVerified && certFp && record.fingerprint && record.fingerprint.toUpperCase() !== certFp) {
+        return {ignored: true, record: cloneDiscoveryRecord(record)};
+    }
+    let channelPort = port;
+    if (!channelPort) {
+        const sameHost = record.channels.find(c => discoveryHostKey(c.host) === discoveryHostKey(host));
+        channelPort = sameHost?.port || 0;
+    }
+    record.confirmed = true;
+    if (input.alias) record.alias = String(input.alias).trim().slice(0, 120);
+    if (input.protocolVersion) record.version = String(input.protocolVersion).slice(0, 40);
+    if (input.deviceModel) record.deviceModel = String(input.deviceModel).slice(0, 80);
+    if (input.download !== undefined) record.download = input.download === true;
+    const claimedFp = String(input.fingerprint || "").trim().toUpperCase();
+    if (!record.fingerprint && (certFp || claimedFp)) record.fingerprint = String(certFp || claimedFp).trim().toUpperCase();
+    if (tlsVerified) discoveryMarkVerified(record);
+    if (!channelPort) {
+        pushDiscoveryLog(record, {type: "inbound", timestamp: now, channel: `${protocol}://${formatLanHostForUrl(host)}`});
+        return {ignored: false, record: cloneDiscoveryRecord(record)};
+    }
+    const channel: LanDiscoveryChannel = {
+        protocol,
+        host,
+        port: channelPort,
+        outbound: "untested",
+        outboundAt: 0,
+        outboundError: "",
+        inboundAt: 0,
+        lastConfirmedAt: 0,
+    };
+    discoveryApplyInbound(record, channel, now);
+    pushDiscoveryLog(record, {type: "inbound", timestamp: now, channel: discoveryChannelKey(channel)});
+    return {ignored: false, record: cloneDiscoveryRecord(record)};
+}
+
+function parseDiscoveryBaseUrl(baseUrl: string): {protocol: LanDiscoveryChannelProtocol; host: string; port: number} | null {
+    const raw = String(baseUrl || "").trim();
+    if (!raw) return null;
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`;
+    try {
+        const url = new URL(withScheme);
+        const protocol = normalizeDiscoveryChannelProtocol(url.protocol.replace(/:$/, ""));
+        const host = normalizeDiscoveryHost(url.hostname);
+        const port = Number(url.port) || (protocol === "https" ? 443 : 80);
+        if (!host || !port) return null;
+        return {protocol, host, port};
+    } catch {
+        return null;
+    }
+}
+
+export interface LanDiscoveryEndpointOutcomeInput {
+    peerId?: string;
+    fingerprint?: string;
+    baseUrl?: string;
+    protocol?: string;
+    host?: string;
+    port?: number;
+    ok: boolean;
+    error?: string;
+}
+
+function findDiscoveryRecordByChannel(channel: {protocol: LanDiscoveryChannelProtocol; host: string; port: number}, fingerprint?: string): LanDiscoveryDeviceRecord | null {
+    const fp = String(fingerprint || "").trim().toUpperCase();
+    const hostKey = discoveryHostKey(channel.host);
+    let fallback: LanDiscoveryDeviceRecord | null = null;
+    for (const record of discoveryRecords.values()) {
+        const has = record.channels.some(c =>
+            c.protocol === channel.protocol && c.port === channel.port && discoveryHostKey(c.host) === hostKey);
+        if (!has) continue;
+        if (fp && record.fingerprint && record.fingerprint.toUpperCase() === fp) return record;
+        if (!fallback) fallback = record;
+    }
+    return fallback;
+}
+
+/** 记录任意出站 HTTP(S) 请求结果（临时发送、下载、LocalSend 原始请求等）：只更新已知设备/通道，不创建新设备。 */
+export function recordLanDeviceOutbound(input: LanDiscoveryEndpointOutcomeInput): LanDiscoveryDeviceRecord | null {
+    let channel: {protocol: LanDiscoveryChannelProtocol; host: string; port: number} | null = null;
+    if (input.baseUrl) {
+        channel = parseDiscoveryBaseUrl(input.baseUrl);
+    } else if (input.host && input.port) {
+        channel = {
+            protocol: normalizeDiscoveryChannelProtocol(input.protocol),
+            host: normalizeDiscoveryHost(input.host),
+            port: Math.max(0, Math.floor(Number(input.port) || 0)),
+        };
+    }
+    if (!channel || !channel.host || !channel.port) return null;
+    const peerId = String(input.peerId || "").trim();
+    let record = peerId && !peerId.startsWith("manual:") ? findDiscoveryRecord(peerId) : null;
+    if (!record && input.fingerprint) record = findDiscoveryRecord("", input.fingerprint);
+    if (!record) record = findDiscoveryRecordByChannel(channel, input.fingerprint);
+    if (!record) return null;
+    if (discoveryObservationIgnored(record, channel.protocol)) return cloneDiscoveryRecord(record);
+    const now = Date.now();
+    if (input.ok) {
+        const fp = String(input.fingerprint || "").trim().toUpperCase();
+        if (channel.protocol === "https" && fp && record.fingerprint && record.fingerprint.toUpperCase() !== fp) {
+            // 该地址当前证书属于另一台设备，不更新当前记录
+            return null;
+        }
+        record.confirmed = true;
+        if (channel.protocol === "https") discoveryMarkVerified(record);
+        const full: LanDiscoveryChannel = {...channel, outbound: "reachable", outboundAt: now, outboundError: "", inboundAt: 0, lastConfirmedAt: now};
+        discoveryApplyReached(record, full, now);
+        pushDiscoveryLog(record, {type: "outbound", timestamp: now, channel: discoveryChannelKey(channel)});
+    } else {
+        discoveryApplyFailed(record, {...channel, outbound: "failed", outboundAt: now, outboundError: String(input.error || "").slice(0, 200), inboundAt: 0, lastConfirmedAt: 0}, String(input.error || ""), now);
+        pushDiscoveryLog(record, {type: "outbound-failed", timestamp: now, channel: discoveryChannelKey(channel), error: String(input.error || "").slice(0, 200)});
+    }
+    return cloneDiscoveryRecord(record);
+}
+
+function discoveryChannelRank(channel: LanDiscoveryChannel): number {
+    if (channel.outbound === "reachable") return 2;
+    if (channel.outbound === "untested") return 1;
+    return 0;
+}
+
+/** 返回设备当前最佳通道（按可达性、地址优先级、最近确认时间排序；参考 LocalSend DiscoveryStore::get_best_channel）。 */
+export function getLanDeviceBestChannel(deviceId: string): LanDiscoveryChannel | null {
+    const record = findDiscoveryRecord(deviceId);
+    if (!record || !record.channels.length) return null;
+    const sorted = [...record.channels].sort((a, b) => {
+        const rank = discoveryChannelRank(b) - discoveryChannelRank(a);
+        if (rank !== 0) return rank;
+        const pref = discoveryAddressPreference(b.host) - discoveryAddressPreference(a.host);
+        if (pref !== 0) return pref;
+        return b.lastConfirmedAt - a.lastConfirmedAt;
+    });
+    return {...sorted[0]};
+}
+
+export interface LanDiscoveryPreferredBaseUrl {
+    baseUrl: string;
+    protocol: LanDiscoveryChannelProtocol;
+    host: string;
+    port: number;
+    fingerprint: string;
+    verified: boolean;
+    source: "channel" | "fallback";
+}
+
+/** 按发现记录选择拨号地址；无记录时回退到调用方给出的地址（用于收藏/手工目标）。 */
+export function resolveLanPreferredBaseUrl(deviceId: string, fallbackBaseUrl = "", fallbackFingerprint = ""): LanDiscoveryPreferredBaseUrl | null {
+    const record = findDiscoveryRecord(deviceId);
+    const best = getLanDeviceBestChannel(deviceId);
+    if (best) {
+        return {
+            baseUrl: discoveryChannelKey(best),
+            protocol: best.protocol,
+            host: best.host,
+            port: best.port,
+            fingerprint: record?.fingerprint || fallbackFingerprint || "",
+            verified: record?.verified === true,
+            source: "channel",
+        };
+    }
+    const parsed = parseDiscoveryBaseUrl(fallbackBaseUrl);
+    if (!parsed) return null;
+    return {
+        baseUrl: discoveryChannelKey(parsed),
+        protocol: parsed.protocol,
+        host: parsed.host,
+        port: parsed.port,
+        fingerprint: record?.fingerprint || fallbackFingerprint || "",
+        verified: record?.verified === true,
+        source: "fallback",
+    };
+}
+
+export function getLanDeviceDiscoveryRecord(deviceId: string): LanDiscoveryDeviceRecord | null {
+    const record = findDiscoveryRecord(deviceId);
+    return record ? cloneDiscoveryRecord(record) : null;
+}
+
+/** 列出所有发现记录（按首次发现顺序；参考 LocalSend DiscoveryStore::devices）。 */
+export function listLanDiscoveryRecords(): LanDiscoveryDeviceRecord[] {
+    return Array.from(discoveryRecords.values())
+        .sort((a, b) => a.firstSeenAt - b.firstSeenAt)
+        .map(cloneDiscoveryRecord);
+}
+
+/** 汇总设备通道状态文本（设备面板/诊断用）。 */
+export function describeLanDeviceDiscovery(deviceId: string): string {
+    const record = findDiscoveryRecord(deviceId);
+    if (!record || !record.channels.length) return "";
+    const best = getLanDeviceBestChannel(deviceId);
+    const verified = record.verified ? " · HTTPS 已验证" : "";
+    const bestText = best ? `${best.protocol.toUpperCase()} ${best.outbound === "reachable" ? "可达" : best.outbound === "failed" ? "失败" : "待测"}` : "";
+    return `通道 ${record.channels.length}${bestText ? ` · ${bestText}` : ""}${verified} · 日志 ${record.logs.length}`;
+}
+
+/** 清空发现记录（传 deviceId 只清该设备日志保留通道；不传 deviceId 清空全部设备记录）。 */
+export function clearLanDeviceDiscoveryLogs(deviceId?: string): void {
+    if (deviceId) {
+        const record = findDiscoveryRecord(deviceId);
+        if (record) {
+            record.logs = [];
+            record.lastUpdatedAt = Date.now();
+        }
+        return;
+    }
+    discoveryRecords.clear();
+}
+
+/** 测试用：彻底重置发现记录。 */
+export function resetLanDiscoveryStoreForTest(): void {
+    discoveryRecords.clear();
+}
+
 let socket: any = null;
 let socket6: any = null;
 let ipv4Error = "";
@@ -1464,9 +2064,27 @@ function parseLocalSendAnnouncement(text: string, address: string): LanPeer | nu
     }
 }
 
+function recordLocalSendAnnouncementObservation(peer: LanPeer): boolean {
+    const observed = recordLanDeviceMulticast({
+        deviceId: peer.deviceId,
+        fingerprint: peer.certFingerprint || peer.tempSenderId || "",
+        alias: peer.name,
+        protocol: "localsend",
+        address: peer.address,
+        port: peer.port,
+        tls: peer.tls === true,
+        protocolVersion: peer.version,
+        deviceModel: peer.deviceModel,
+        download: peer.hasDownload === true,
+    });
+    return observed.ignored !== true;
+}
+
 function onLocalSendMessage(msg: Uint8Array, rinfo: {address?: string}): void {
     const peer = parseLocalSendAnnouncement(new TextDecoder().decode(msg), String(rinfo?.address || ""));
     if (!peer) return;
+    // 已验证 HTTPS 指纹的设备忽略未认证 HTTP 公告，保持原 HTTPS 发现记录不被降级
+    if (!recordLocalSendAnnouncementObservation(peer)) return;
     const prev = localSendPeers.get(peer.deviceId);
     localSendPeers.set(peer.deviceId, peer);
     if (!prev || prev.address !== peer.address || prev.port !== peer.port || prev.name !== peer.name) {
@@ -1481,6 +2099,7 @@ function onLocalSendMessage(msg: Uint8Array, rinfo: {address?: string}): void {
 export function injectLanLocalSendAnnouncementForTest(message: string, address = "192.168.1.50"): boolean {
     const peer = parseLocalSendAnnouncement(message, address);
     if (!peer) return false;
+    if (!recordLocalSendAnnouncementObservation(peer)) return false;
     localSendPeers.set(peer.deviceId, peer);
     return true;
 }
@@ -1526,6 +2145,23 @@ export function observeLocalSendRegisterPeer(probe: {
         certFingerprint: tls ? fingerprint.toUpperCase() : undefined,
         hasDownload: probe?.download === true,
     };
+    const reached = recordLanDeviceReached({
+        deviceId: peerId,
+        fingerprint,
+        certFingerprint: tls ? fingerprint : undefined,
+        alias: peer.name,
+        protocol: "localsend",
+        address,
+        port,
+        tls,
+        protocolVersion: version,
+        deviceModel: peer.deviceModel,
+        download: peer.hasDownload === true,
+    });
+    if (reached.ignored) {
+        // 已验证 HTTPS 设备忽略未认证 HTTP 探测结果，不清除原记录、不降级到 HTTP
+        return prev || null;
+    }
     localSendPeers.set(peerId, peer);
     if (!prev || prev.address !== peer.address || prev.port !== peer.port || prev.name !== peer.name || prev.lastSeen + 5000 < peer.lastSeen) {
         recordLanVerbose("discovery", `HTTP 探测发现 LocalSend 设备 ${peer.name} ${peer.address}:${peer.port}`, {
@@ -1710,6 +2346,13 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
             tempPinRequired: tempEnabled && data.temp?.pinRequired === true,
             tempSenderId: tempEnabled ? String(data.temp?.senderId || data.id || "") : "",
         };
+        recordLanDeviceMulticast({
+            deviceId: peer.deviceId,
+            alias: peer.name,
+            protocol: "syfe",
+            address: peer.address,
+            port: peer.port,
+        });
         peers.set(peer.deviceId, peer);
         rememberRecentPeer(peer);
         recordLanVerbose("discovery", `发现设备 ${data.name || data.id} ${peerAddress}:${data.port || 0}`, {

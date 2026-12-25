@@ -15,6 +15,8 @@ import {
     listLanRecentPeers,
     refreshLanDiscovery,
     startLanDiscovery,
+    describeLanDeviceDiscovery,
+    resolveLanPreferredBaseUrl,
     type LanPeer,
 } from "../api/lan-sync-discovery";
 import {
@@ -26,6 +28,7 @@ import {
     scanLanLocalSendSubnets,
 } from "../api/lan-sync-temp";
 import {openLanTempDialog} from "../components/lan-sync-temp-dialog";
+import {openLanDeviceDiscoveryDialog} from "../components/lan-device-discovery-dialog";
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
 import {openLanSyncPendingDialog} from "../components/lan-sync-pending-dialog";
 import {LAN_PENDING_ACCESS_EVENT, summarizeLanPendingAccess} from "../api/lan-sync-pending";
@@ -109,6 +112,8 @@ export interface LanDevicesPeerView {
     fingerprint?: string;
     /** LocalSend v2.2 对端公告支持共享下载 */
     hasDownload?: boolean;
+    /** 设备发现记录摘要（通道状态与日志条数，参考 LocalSend discovery/store.rs） */
+    discoveryText?: string;
 }
 
 /** 最近在线过的离线设备（本地缓存，不包含令牌）。 */
@@ -146,6 +151,8 @@ export interface LanDevicesFavoriteView {
     tls?: boolean;
     fingerprint?: string;
     hasDownload?: boolean;
+    /** 设备发现记录摘要（通道状态与日志条数） */
+    discoveryText?: string;
 }
 
 export interface LanDevicesSnapshot {
@@ -194,8 +201,18 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
     const peers = rawPeers.map(peer => {
         const localAgent = String(peer.deviceId || "").startsWith("localagent:");
         const isLocalSend = peer.protocol === "localsend";
-        const lsTls = isLocalSend && (peer.tls === true || !!peer.certFingerprint);
-        const baseUrl = peer.address && peer.port ? `${lsTls ? "https" : "http"}://${formatLanHostForUrl(peer.address)}:${peer.port}` : "";
+        const rawLsTls = isLocalSend && (peer.tls === true || !!peer.certFingerprint);
+        const fallbackBaseUrl = peer.address && peer.port ? `${rawLsTls ? "https" : "http"}://${formatLanHostForUrl(peer.address)}:${peer.port}` : "";
+        const fallbackFingerprint = rawLsTls ? String(peer.certFingerprint || peer.tempSenderId || "") : "";
+        // 最佳通道拨号：优先采用设备发现记录中可达/优先级更高的通道（参考 LocalSend get_best_channel）
+        const preferred = resolveLanPreferredBaseUrl(peer.deviceId, fallbackBaseUrl, fallbackFingerprint);
+        const baseUrl = preferred?.baseUrl || fallbackBaseUrl;
+        const lsTls = isLocalSend
+            ? (preferred?.source === "channel" ? preferred.protocol === "https" : rawLsTls)
+            : false;
+        const fingerprint = isLocalSend
+            ? (lsTls ? String(preferred?.source === "channel" ? (preferred.fingerprint || fallbackFingerprint) : fallbackFingerprint) : "")
+            : "";
         const tempSenderId = String(peer.tempSenderId || "");
         const tempEnabled = isLocalSend
             ? peer.tempEnabled !== false && !!peer.address && peer.port > 0
@@ -228,8 +245,9 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
             version: isLocalSend ? String(peer.version || "") : undefined,
             deviceModel: isLocalSend ? String(peer.deviceModel || "") : undefined,
             tls: lsTls || undefined,
-            fingerprint: lsTls ? String(peer.certFingerprint || "") : undefined,
+            fingerprint: lsTls ? String(fingerprint || "") || undefined : undefined,
             hasDownload: isLocalSend && peer.hasDownload === true,
+            discoveryText: describeLanDeviceDiscovery(peer.deviceId) || undefined,
         };
     });
     const localDeviceId = lanLocalDeviceId();
@@ -297,13 +315,20 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
             }
         }
         const lastSeen = live?.lastSeen || fav.lastSeen || 0;
+        const fallbackBaseUrl = address && port ? `${lsTls ? "https" : "http"}://${formatLanHostForUrl(address)}:${port}` : "";
+        const fallbackFingerprint = fingerprint || "";
+        const preferred = resolveLanPreferredBaseUrl(live?.deviceId || fav.deviceId, fallbackBaseUrl, fallbackFingerprint);
+        const favTls = localSend ? (preferred?.source === "channel" ? preferred.protocol === "https" : lsTls) : false;
+        const favFingerprint = localSend && favTls
+            ? String(preferred?.source === "channel" ? (preferred.fingerprint || fallbackFingerprint) : fallbackFingerprint).toUpperCase()
+            : undefined;
         return {
             deviceId: fav.deviceId,
             senderId,
             name,
             address,
             port,
-            baseUrl: address && port ? `${lsTls ? "https" : "http"}://${formatLanHostForUrl(address)}:${port}` : "",
+            baseUrl: preferred?.baseUrl || fallbackBaseUrl,
             tempToken,
             tempEnabled: !!address && port > 0 && (localSend ? (live ? liveTempEnabled : true) : !!tempToken && (!live || liveTempEnabled)),
             pinRequired,
@@ -313,9 +338,10 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
             statsText: statsTextFor(fav.deviceId, senderId),
             completionText: completionTextFor(fav.deviceId, senderId, address, port),
             protocol: localSend ? "localsend" as const : undefined,
-            tls: lsTls || undefined,
-            fingerprint,
+            tls: favTls || undefined,
+            fingerprint: favFingerprint,
             hasDownload: localSend && live?.hasDownload === true,
+            discoveryText: describeLanDeviceDiscovery(live?.deviceId || fav.deviceId) || undefined,
         };
     });
     return {
@@ -418,6 +444,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         <div class="syfe-landevices__sechead">
                             <span>发现的设备</span>
                             <span class="fn__flex-1"></span>
+                            <button class="b3-button b3-button--outline syfe-landevices__btn" data-action="discovery-log-all" title="查看设备发现记录（各设备通道状态与最近观察日志）">发现记录</button>
                             <button class="b3-button b3-button--outline syfe-landevices__btn" data-action="scan">立即扫描</button>
                             <button class="b3-button b3-button--outline syfe-landevices__btn" data-action="scan-http" title="子网回退扫描：对本机每个 IPv4 网卡所在 /24 的其他主机并发发送互传 v2 注册探测（HTTPS 优先，再 HTTP）探测第三方局域网互传客户端">扫描互传设备</button>
                         </div>
@@ -519,6 +546,9 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         fav.tempEnabled
                             ? `<button class="b3-button b3-button--outline syfe-landevices__btn" data-action="send-favorite" data-favorite-id="${esc(fav.deviceId)}">发送文件</button>`
                             : `<span class="syfe-landevices__muted">等待设备开启临时接收</span>`,
+                        fav.discoveryText
+                            ? `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="discovery-log" data-peer-id="${esc(fav.deviceId)}" data-favorite-id="${esc(fav.deviceId)}">通道/日志</button>`
+                            : "",
                         `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="toggle-fav" data-favorite-id="${esc(fav.deviceId)}">取消收藏</button>`,
                     ].filter(Boolean).join("");
                     const addrText = fav.baseUrl || `${fav.address || "?"}:${fav.port || "?"}`;
@@ -535,6 +565,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         <div class="syfe-landevices__peeraddr">${esc(addrText)}</div>
                         ${fav.statsText ? `<div class="syfe-landevices__stats" data-device-stats-detail="${esc(fav.deviceId)}" title="持久化的对端访问统计（参考 Syncthing /rest/stats/device）">${esc(fav.statsText)}</div>` : ""}
                         ${fav.completionText ? `<div class="syfe-landevices__stats syfe-landevices__completion" data-device-completion-detail="${esc(fav.deviceId)}" title="对端完成度（参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion）：对端还需要从本端拉取或删除的文件数与字节数">${esc(fav.completionText)}</div>` : ""}
+                        ${fav.discoveryText ? `<div class="syfe-landevices__stats syfe-landevices__discovery" data-device-discovery-detail="${esc(fav.deviceId)}" title="设备发现记录（参考 LocalSend discovery/store.rs）：各通道探测结果与最近观察日志">${esc(fav.discoveryText)}</div>` : ""}
                         <div class="syfe-landevices__actions">${actions}</div>
                     </div>`;
                 }).join("");
@@ -595,6 +626,9 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                             : "",
                         `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="toggle-fav" data-peer-id="${esc(peer.deviceId)}">${peer.favorite ? "取消收藏" : "收藏"}</button>`,
                         `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="copy-addr" data-peer-id="${esc(peer.deviceId)}">复制地址</button>`,
+                        peer.discoveryText
+                            ? `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="discovery-log" data-peer-id="${esc(peer.deviceId)}">通道/日志</button>`
+                            : "",
                         peer.tempConnectionString
                             ? `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="copy-code" data-peer-id="${esc(peer.deviceId)}">复制连接码</button>`
                             : "",
@@ -612,6 +646,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         ${rootsLine}
                         ${peer.statsText ? `<div class="syfe-landevices__stats" data-device-stats-detail="${esc(peer.deviceId)}" title="持久化的对端访问统计（参考 Syncthing /rest/stats/device）：最近访问、连接时长与请求次数">${esc(peer.statsText)}</div>` : ""}
                         ${peer.completionText ? `<div class="syfe-landevices__stats syfe-landevices__completion" data-device-completion-detail="${esc(peer.deviceId)}" title="对端完成度（参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion）：对端还需要从本端拉取或删除的文件数与字节数">${esc(peer.completionText)}</div>` : ""}
+                        ${peer.discoveryText ? `<div class="syfe-landevices__stats syfe-landevices__discovery" data-device-discovery-detail="${esc(peer.deviceId)}" title="设备发现记录（参考 LocalSend discovery/store.rs）：各通道探测结果与最近观察日志">${esc(peer.discoveryText)}</div>` : ""}
                         <div class="syfe-landevices__actions">${actions}</div>
                     </div>`;
                 }).join("") + recentHtml;
@@ -738,6 +773,12 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 if (action === "scan-http") {
                     e.preventDefault();
                     void triggerHttpScan();
+                    return;
+                }
+                if (action === "discovery-log" || action === "discovery-log-all") {
+                    e.preventDefault();
+                    const peerId = action === "discovery-log" ? String(actionEl.dataset.peerId || "") : "";
+                    openLanDeviceDiscoveryDialog(peerId || undefined, plugin as any);
                     return;
                 }
                 if (action === "open-settings") {

@@ -36,7 +36,7 @@ import {collectLanFolderIgnores, formatLanFolderIgnoresReportLines, summarizeLan
 import {formatLanFolderStatusReportLines, formatLanFolderStatusSummaryDetail, getLanFolderStatusSnapshots, summarizeLanFolderStatus} from "./lan-sync-folder-status";
 import {listLanSyncNeedSnapshots, formatLanSyncNeedReportLines, formatLanSyncNeedSummaryDetail, summarizeLanSyncNeed, summarizeLanSyncNeedSnapshots} from "./lan-sync-need";
 import {loadLanSyncFileIndex, summarizeLanSyncFileIndexBundle, summarizeLanSyncFileIndexBundles, formatLanSyncFileIndexAggregateDetail, formatLanSyncFileIndexReportLines, type LanSyncFileIndexBundle} from "./lan-sync-file-index";
-import {getLanDiscoverySettings, getLanDiscoveryDebug, lanLocalIPv4, listLanRecentPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, lanDeviceType, lanDeviceModel, getLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryErrors} from "./lan-sync-discovery";
+import {getLanDiscoverySettings, getLanDiscoveryDebug, lanLocalIPv4, listLanRecentPeers, listLanDiscoveryRecords, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, lanDeviceType, lanDeviceModel, getLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryErrors} from "./lan-sync-discovery";
 import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVerboseLogs, normalizeLanDebugFacilities, normalizeLanDebugFacilitiesText, resolveLanSyncAuditFilePath, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, LAN_SYSTEM_LOG_MAX} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
 import {lanSyncDataFolderPath, workspaceRuntimeRoot} from "../utils/external-storage";
@@ -326,6 +326,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 发现通道:${describeLanDiscoveryChannels(discoveryChannels)}（参考 Syncthing Android StatusFragment announce server 的 connected/total 语义；广播需本机同步服务正在运行）`,
         `- 发现错误:${formatLanDiscoveryErrors(discoveryChannels) || "无"}（参考 Syncthing /rest/system/status discoveryErrors）`,
         `- 最近在线设备缓存:${listLanRecentPeers().length} 台（参考 Syncthing Android PREF_CACHE_DEVICE_LASTSEEN_*；保留 30 天，不缓存令牌）`,
+        `- 设备发现记录:${(() => { const records = listLanDiscoveryRecords(); const channels = records.reduce((n, r) => n + r.channels.length, 0); const logs = records.reduce((n, r) => n + r.logs.length, 0); return `${records.length} 台 · ${channels} 个通道 · ${logs} 条观察日志`; })()}（参考 LocalSend discovery/store.rs：记录组播公告、出站可达/失败与入站请求；HTTPS 指纹验证后忽略未认证 HTTP 观察；每台最多 100 条日志）`,
         "",
         `## 待确认访问(${pendingAccess.pendingDevices} 台设备 / ${pendingAccess.pendingFolders} 个共享目录)`,
         "",
@@ -1239,6 +1240,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         })),
         discoverySettings: getLanDiscoverySettings(plugin),
         recentPeers: listLanRecentPeers(),
+        deviceDiscovery: listLanDiscoveryRecords(),
         audit: {
             enabled: config.lanSyncAuditEnabled === true,
             file: config.lanSyncAuditEnabled === true

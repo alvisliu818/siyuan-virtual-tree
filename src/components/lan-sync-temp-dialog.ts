@@ -45,7 +45,8 @@ import {
     type LanTempSendProgress,
     type LanTempTransferView,
 } from "../api/lan-sync-temp";
-import {formatLanHostForUrl, lanDeviceDisplayName, lanLocalIPv4, listLanPeers, refreshLanDiscovery} from "../api/lan-sync-discovery";
+import {formatLanHostForUrl, lanDeviceDisplayName, lanLocalIPv4, listLanPeers, refreshLanDiscovery, resolveLanPreferredBaseUrl} from "../api/lan-sync-discovery";
+import {openLanQrCodeDialog} from "./lan-sync-pairing-dialog";
 import {refreshLanSyncAgentRegistration} from "../api/lan-sync-agent";
 import {isMobileFrontend} from "../utils/platform";
 import {saveConfig} from "../utils/config";
@@ -264,6 +265,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             <div class="syfe-lantemp__row">
                 <div class="syfe-lantemp__code" id="syfe-lantemp-weburl">网页互传未开启</div>
                 <button class="b3-button b3-button--text" id="syfe-lantemp-webcopy" disabled>复制网页地址</button>
+                <button class="b3-button b3-button--outline" id="syfe-lantemp-webqr" disabled>二维码</button>
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-webopen" disabled>在浏览器打开</button>
             </div>
             <div class="syfe-lantemp__hint" id="syfe-lantemp-webhint"></div>
@@ -330,6 +332,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const webShareSec = q<HTMLElement>("#syfe-lantemp-webshare-sec");
     const webUrlEl = q<HTMLElement>("#syfe-lantemp-weburl");
     const webCopyBtn = q<HTMLButtonElement>("#syfe-lantemp-webcopy");
+    const webQrBtn = q<HTMLButtonElement>("#syfe-lantemp-webqr");
     const webOpenBtn = q<HTMLButtonElement>("#syfe-lantemp-webopen");
     const webHintEl = q<HTMLElement>("#syfe-lantemp-webhint");
     const autoFinish = q<HTMLInputElement>("#syfe-lantemp-auto-finish");
@@ -404,6 +407,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         webUrlEl.textContent = enabled ? (url || "正在生成网页地址…") : "网页互传未开启";
         webUrlEl.title = url || "";
         webCopyBtn.disabled = !url;
+        webQrBtn.disabled = !(url || httpsUrl);
         webOpenBtn.disabled = !url;
         const recvOn = plugin.config?.lanTempReceiveEnabled === true;
         const shareActive = isLanTempDownloadShareActive();
@@ -609,15 +613,19 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             if (!p.address || !p.port) continue;
             const senderId = String(p.tempSenderId || "");
             const isLocalSend = p.protocol === "localsend";
-            const tls = isLocalSend && (p.tls === true || !!p.certFingerprint);
+            const rawTls = isLocalSend && (p.tls === true || !!p.certFingerprint);
+            const fallbackBase = `${rawTls ? "https" : "http"}://${formatLanHostForUrl(p.address)}:${p.port}`;
+            const fallbackFp = rawTls ? String(p.certFingerprint || p.tempSenderId || "") : "";
+            const preferred = resolveLanPreferredBaseUrl(p.deviceId, fallbackBase, fallbackFp);
+            const tls = isLocalSend ? (preferred?.source === "channel" ? preferred.protocol === "https" : rawTls) : false;
             cache.push({
                 name: p.name || (isLocalSend ? "局域网互传设备" : "SiYuan 设备"),
-                baseUrl: `${tls ? "https" : "http"}://${formatLanHostForUrl(p.address)}:${p.port}`,
+                baseUrl: preferred?.baseUrl || fallbackBase,
                 token: p.tempToken || "",
                 peerId: p.deviceId,
                 protocol: isLocalSend ? "localsend" : undefined,
                 tls: tls || undefined,
-                fingerprint: tls ? String(p.certFingerprint || "") : undefined,
+                fingerprint: isLocalSend && tls ? String(preferred?.source === "channel" ? (preferred.fingerprint || fallbackFp) : fallbackFp) : undefined,
                 version: isLocalSend ? String(p.version || "") : undefined,
                 tempEnabled: isLocalSend ? p.tempEnabled !== false : (p.tempEnabled === true && !!p.tempToken),
                 address: p.address,
@@ -635,15 +643,21 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 || (!!fav.tempToken && p.token === fav.tempToken));
             if (already) continue;
             const isLocalSend = fav.protocol === "localsend" || String(fav.deviceId || "").startsWith("localsend:");
-            const tls = isLocalSend && fav.tls === true;
+            const rawFavTls = isLocalSend && fav.tls === true;
+            const favFallbackBase = `${rawFavTls ? "https" : "http"}://${formatLanHostForUrl(fav.address)}:${fav.port}`;
+            const favFallbackFp = isLocalSend ? String(fav.fingerprint || "") : "";
+            const favPreferred = resolveLanPreferredBaseUrl(fav.deviceId, favFallbackBase, favFallbackFp);
+            const favTls = isLocalSend ? (favPreferred?.source === "channel" ? favPreferred.protocol === "https" : rawFavTls) : false;
             cache.push({
                 name: fav.name || "局域网设备",
-                baseUrl: `${tls ? "https" : "http"}://${formatLanHostForUrl(fav.address)}:${fav.port}`,
+                baseUrl: favPreferred?.baseUrl || favFallbackBase,
                 token: fav.tempToken || "",
                 peerId: fav.deviceId,
                 protocol: isLocalSend ? "localsend" : undefined,
-                tls: tls || undefined,
-                fingerprint: isLocalSend ? String(fav.fingerprint || "") || undefined : undefined,
+                tls: favTls || undefined,
+                fingerprint: isLocalSend && favTls
+                    ? String(favPreferred?.source === "channel" ? (favPreferred.fingerprint || favFallbackFp) : favFallbackFp) || undefined
+                    : undefined,
                 version: isLocalSend ? String(fav.version || "") : undefined,
                 tempEnabled: isLocalSend ? true : !!fav.tempToken,
                 address: fav.address,
@@ -1320,6 +1334,25 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             return;
         }
         openExternalUrl(url);
+    });
+    webQrBtn.addEventListener("click", () => {
+        const url = lanTempWebShareUrl(plugin);
+        const httpsUrl = lanTempWebShareHttpsUrl(plugin);
+        const qrText = url || httpsUrl;
+        if (!qrText) {
+            showMessage("请先开启网页互传", 2000, "info");
+            return;
+        }
+        openLanQrCodeDialog(
+            qrText,
+            "网页互传二维码",
+            isLanTempDownloadShareActive()
+                ? "用同一局域网的手机扫描二维码打开共享下载页；如需上传可复制下方地址并把 ?mode=download 改为 ?mode=upload。"
+                : "用同一局域网的手机扫描二维码打开网页互传页面（上传/下载）；也可在浏览器地址栏直接输入下方地址。",
+            "复制网页地址",
+            "已复制网页互传地址",
+            plugin,
+        );
     });
     autoFinish.addEventListener("change", async () => {
         plugin.config.lanTempAutoFinish = autoFinish.checked;
