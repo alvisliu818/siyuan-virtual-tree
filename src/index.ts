@@ -374,7 +374,8 @@ import {buildLanSyncFileIndex, loadLanSyncFileIndex, buildLanSyncFileDetail, lis
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
 import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget, noteLanSystemError, getLanSystemErrors, getLanSystemErrorCount, clearLanSystemErrors, restoreLanSystemErrorsForTest, resetLanSystemErrorsForTest, formatLanSystemErrorLine, formatLanSystemErrorDetail} from "./api/lan-sync-stats";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
-import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryTimeoutSec, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, isLanInterfaceFilterAllowed, lanDeviceType, lanDeviceModel, getLanDiscoverySettings, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_DEFAULT, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, LOCALSEND_ANNOUNCE_DELAYS_MS, injectLanLocalSendAnnouncementForTest, buildLocalSendAnnouncementForTest, generateLocalSendIdentity, verifyLocalSendSelfSignedCert, getLocalSendIdentity, resetLocalSendIdentityCacheForTest, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, LS_HTTPS_DEFAULT_PORT, listLanDiscoveryRecords, resetLanDiscoveryStoreForTest, getLanDeviceDiscoveryRecord, getLanDeviceBestChannel, getLanDeviceReachability, computeLanDiscoveryReachability, getLanDeviceChannel, clearLanDeviceDiscoveryLogs, recordLanDeviceMulticast, recordLanDeviceReached, recordLanDeviceInbound, recordLanDeviceOutbound, resolveLanPreferredBaseUrl, listLanNetworkInterfaces, buildLanNetworkInterfacePreview} from "./api/lan-sync-discovery";
+import {restartLocalSendHttpsServer} from "./api/lan-sync";
+import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryTimeoutSec, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, isLanInterfaceFilterAllowed, lanDeviceType, lanDeviceModel, getLanDiscoverySettings, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_DEFAULT, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, LOCALSEND_ANNOUNCE_DELAYS_MS, injectLanLocalSendAnnouncementForTest, buildLocalSendAnnouncementForTest, generateLocalSendIdentity, verifyLocalSendSelfSignedCert, getLocalSendIdentity, resetLocalSendIdentityCacheForTest, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, LS_HTTPS_DEFAULT_PORT, listLanDiscoveryRecords, resetLanDiscoveryStoreForTest, getLanDeviceDiscoveryRecord, getLanDeviceBestChannel, getLanDeviceReachability, computeLanDiscoveryReachability, getLanDeviceChannel, clearLanDeviceDiscoveryLogs, recordLanDeviceMulticast, recordLanDeviceReached, recordLanDeviceInbound, recordLanDeviceOutbound, resolveLanPreferredBaseUrl, listLanNetworkInterfaces, buildLanNetworkInterfacePreview, getLocalSendIdentityDetails, resetLocalSendIdentity} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, describeLanWatcherIssue, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions, formatLanRunDecision, getLanRunConditionAllow, getLanRunConditionSkip} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
@@ -388,7 +389,7 @@ import {
     subnetOf,
     type NativeHttpGet,
 } from "./utils/lan-auto-switch";
-import {configureLanSyncAudit, listLanSyncEvents, recordLanSyncEvent, configureLanSyncVerboseLog, resetLanSyncVerboseLog, recordLanVerbose, listLanVerboseLogs, formatLanVerboseLogs, isLanSyncVerboseLogEnabled, normalizeLanDebugFacilitiesText, LAN_SYSTEM_LOG_MAX, clearLanSystemLogs, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, normalizeLanSystemLogLevel, recordLanSystemLog, resetLanSystemLogsForTest, restoreLanSystemLogsForTest} from "./api/lan-sync-events";
+import {configureLanSyncAudit, listLanSyncEvents, recordLanSyncEvent, configureLanSyncVerboseLog, resetLanSyncVerboseLog, recordLanVerbose, listLanVerboseLogs, formatLanVerboseLogs, isLanSyncVerboseLogEnabled, normalizeLanDebugFacilitiesText, LAN_SYSTEM_LOG_MAX, clearLanSystemLogs, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, normalizeLanSystemLogLevel, recordLanSystemLog, resetLanSystemLogsForTest, restoreLanSystemLogsForTest, LAN_HTTP_LOG_MAX, recordLanHttpLog, listLanHttpLogs, clearLanHttpLogs, getLanHttpLogCount, formatLanHttpLogLine, formatLanHttpLogsForCopy, restoreLanHttpLogsForTest, resetLanHttpLogsForTest} from "./api/lan-sync-events";
 import {getNativeRequire} from "./utils/native-require";
 import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup, normalizeLanSyncBackupDirInput, resolveLanSyncBackupDir, writeLanSyncBackupFileToDir, readLatestLanSyncBackupFromDir, getLanSystemPathsSnapshot, getLanSystemVersionSnapshot, formatLanSystemPathsDetail, formatLanSystemVersionDetail} from "./api/lan-sync-diagnostics";
 import {buildLanSyncPrometheusMetrics, formatLanPrometheusMetrics} from "./api/lan-sync-metrics";
@@ -423,7 +424,7 @@ import {createLanTransferDockConfig, LAN_TRANSFER_ICON_SVG} from "./dock/lan-tra
 import {createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
 import {openLanSendDialog} from "./components/lan-sync-send-dialog";
 import {formatLanTempHistoryInfoRows, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempNoticeDialogSnapshot, resolveLanDropFilePaths} from "./components/lan-sync-temp-dialog";
-import {buildLanNetworkInterfacesPreviewForTest, buildLanTroubleshootReport, openLanNetworkInterfacesDialog, openLanTroubleshootDialog, readLanNetworkInterfacesDialogSnapshot, readLanTroubleshootDialogSnapshot} from "./components/lan-network-troubleshoot-dialog";
+import {buildLanNetworkInterfacesPreviewForTest, buildLanTroubleshootReport, openLanNetworkInterfacesDialog, openLanTroubleshootDialog, readLanNetworkInterfacesDialogSnapshot, readLanTroubleshootDialogSnapshot, openLanTransferDebugDialog, readLanTransferDebugDialogSnapshot} from "./components/lan-network-troubleshoot-dialog";
 import {
     acceptLanTempTransfer,
     acceptLanTempWebDownloadRequest,
@@ -507,7 +508,8 @@ import {
     validateLanTempSingleFileName,
     renameLanTempPendingFile,
     handleLocalSendCancelNotification, parseLanTempLocalSendAddress, verifyLanTempPin,
-    lanTempLocalSendRegister, redactLanTempHttpErrorText, scanLanLocalSendHosts, scanLanLocalSendSubnets, getLanLocalSendScanSnapshot,
+    lanTempLocalSendRegister, lanTempLocalSendProbe, redactLanTempHttpErrorText, scanLanLocalSendHosts, scanLanLocalSendSubnets, getLanLocalSendScanSnapshot,
+    lanTempLocalSendV3Nonce, lanTempLocalSendV3Register, lanTempLocalSendV3Probe,
     getLanTempWebSharePagesSnapshot, resolveLanTempWebSharePagesDir, ensureLanTempWebSharePagesDir, resolveLocalSendSenderIdentity,
     cancelActiveLanTempTransfers, cleanupStaleLanTempArtifacts, getLocalSendV3NonceSnapshot,
     type LanTempConnection,
@@ -12939,6 +12941,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return await lanTempLocalSendRegister(baseUrl, timeoutMs);
     }
 
+    /** 测试用：LocalSend 探测（v2 register → v2 info → v3 nonce+register 回退）。 */
+    async lanTempLocalSendProbeForTest(baseUrl: string, timeoutMs = 6000): Promise<any> {
+        return await lanTempLocalSendProbe(baseUrl, timeoutMs);
+    }
+
     /** 测试用：对指定主机集合并发执行 register 探测（参考 LocalSend scan_subnet 默认并发 50 / 超时 500ms）。 */
     async scanLocalSendHostsForTest(hosts: string[], opts: any = {}): Promise<any> {
         return await scanLanLocalSendHosts(hosts, opts || {});
@@ -12951,6 +12958,71 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     localSendScanSnapshotForTest(): any {
         return getLanLocalSendScanSnapshot();
+    }
+
+    /** 测试用：局域网收发调试中心（HTTP 日志环形缓冲 / 证书身份 / 重置 / HTTPS 旁路重启）。 */
+    lanHttpLogsForTest(opts: any = {}): any[] {
+        return listLanHttpLogs(opts || {});
+    }
+
+    recordLanHttpLogForTest(entry: any): void {
+        recordLanHttpLog(entry || {});
+    }
+
+    clearLanHttpLogsForTest(): number {
+        return clearLanHttpLogs();
+    }
+
+    lanHttpLogCountForTest(): number {
+        return getLanHttpLogCount();
+    }
+
+    restoreLanHttpLogsForTest(entries: any[]): void {
+        restoreLanHttpLogsForTest(entries || []);
+    }
+
+    resetLanHttpLogsForTest(): void {
+        resetLanHttpLogsForTest();
+    }
+
+    formatLanHttpLogLineForTest(entry: any): string {
+        return formatLanHttpLogLine(entry);
+    }
+
+    formatLanHttpLogsForCopyForTest(entries: any[]): string {
+        return formatLanHttpLogsForCopy(entries || []);
+    }
+
+    localSendIdentityDetailsForTest(): any {
+        return getLocalSendIdentityDetails(this as any);
+    }
+
+    async resetLocalSendIdentityForTest(): Promise<any> {
+        return await resetLocalSendIdentity(this as any);
+    }
+
+    async restartLocalSendHttpsForTest(): Promise<any> {
+        return await restartLocalSendHttpsServer(this as any);
+    }
+
+    async lanTempLocalSendV3NonceForTest(baseUrl: string, timeoutMs = 6000): Promise<any> {
+        return await lanTempLocalSendV3Nonce(baseUrl, timeoutMs);
+    }
+
+    async lanTempLocalSendV3RegisterForTest(baseUrl: string, timeoutMs = 6000): Promise<any> {
+        return await lanTempLocalSendV3Register(baseUrl, timeoutMs);
+    }
+
+    async lanTempLocalSendV3ProbeForTest(baseUrl: string, timeoutMs = 6000): Promise<any> {
+        return await lanTempLocalSendV3Probe(baseUrl, timeoutMs);
+    }
+
+    openLanTransferDebugForTest(tab: "http" | "security" = "http"): boolean {
+        return !!openLanTransferDebugDialog(this as any, tab);
+    }
+
+    readLanTransferDebugDialogSnapshotForTest(): any {
+        return readLanTransferDebugDialogSnapshot();
     }
 
     /** 测试用：重启/停止局域网发现（验证 LocalSend 组播监听启停与调试快照）。 */

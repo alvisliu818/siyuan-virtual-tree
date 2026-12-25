@@ -5,15 +5,27 @@ import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {
     buildLanNetworkInterfacePreview,
+    getLocalSendIdentityDetails,
     isValidLanInterfaceFilterRule,
     lanLocalIPv4,
     listLanNetworkInterfaces,
     normalizeLanDiscoveryInterfaceList,
+    resetLocalSendIdentity,
     resolveLanDiscoverySettings,
     type LanNetworkInterfacePreview,
 } from "../api/lan-sync-discovery";
-import {isLanSyncServerRunning, lanSyncServerPort} from "../api/lan-sync";
+import {isLanSyncServerRunning, lanSyncServerPort, restartLocalSendHttpsServer} from "../api/lan-sync";
 import {normalizeLocalSendHttpsPort} from "../api/lan-sync-discovery";
+import {
+    clearLanHttpLogs,
+    formatLanHttpLogLine,
+    formatLanHttpLogsForCopy,
+    getLanHttpLogCount,
+    LAN_HTTP_LOG_MAX,
+    listLanHttpLogs,
+    type LanHttpLogDirection,
+    type LanHttpLogEntry,
+} from "../api/lan-sync-events";
 import {getNativeRequire} from "../utils/native-require";
 import {isMobileFrontend} from "../utils/platform";
 
@@ -611,4 +623,355 @@ export function buildLanNetworkInterfacesPreviewForTest(
     blacklist?: string,
 ): LanNetworkInterfacePreview[] {
     return buildLanNetworkInterfacePreview(nets || {}, whitelist || "", blacklist || "");
+}
+/* ===================== 局域网收发调试中心（参考 LocalSend HTTP Logs / Security Debugging） ===================== */
+
+let activeTransferDebugDialog: Dialog | null = null;
+
+function lanDebugStatusClass(entry: LanHttpLogEntry): string {
+    if (entry.aborted) return "is-warn";
+    if (!entry.status || entry.status >= 400) return "is-error";
+    return "is-ok";
+}
+
+function lanDebugSourceLabel(source: string): string {
+    const s = String(source || "").trim().toLowerCase();
+    if (s === "localsend") return "第三方互传";
+    if (s === "temp") return "临时收发";
+    if (s === "web-share") return "网页互传";
+    return String(source || "局域网");
+}
+
+function lanDebugNeutralizeText(text: string): string {
+    return String(text || "")
+        .replace(/\/api\/localsend\//gi, "/api/lan-transfer/")
+        .replace(/localsend/gi, "局域网互传");
+}
+
+function lanDebugHttpRowHtml(entry: LanHttpLogEntry): string {
+    const dirLabel = entry.direction === "out" ? "出站" : "入站";
+    const statusText = entry.aborted
+        ? (entry.status ? `${entry.status} 中止` : "中止")
+        : String(entry.status || "—");
+    return `<div class="syfe-lanhttp__row ${lanDebugStatusClass(entry)}" data-lanhttp-row="1" data-lanhttp-row-id="${esc(entry.id)}" data-lanhttp-direction="${esc(entry.direction)}" data-lanhttp-status="${esc(String(entry.status || 0))}" title="点击复制该条日志">
+        <span class="syfe-lanhttp__time">[${esc(new Date(entry.ts).toLocaleTimeString("zh-CN", {hour12: false}))}]</span>
+        <span class="syfe-lanhttp__dir syfe-lanhttp__dir--${esc(entry.direction)}">${dirLabel}</span>
+        <span class="syfe-lanhttp__main">
+            <span class="syfe-lanhttp__method">${esc(entry.method)}</span>
+            <span class="syfe-lanhttp__path">${esc(lanDebugNeutralizeText(entry.path))}</span>
+            <span class="syfe-lanhttp__meta">
+                <span class="syfe-lanhttp__status">${esc(statusText)}</span>
+                <span>${esc(String(entry.ms))} ms</span>
+                <span>${esc(String(entry.bytes))} B</span>
+                ${entry.tls ? `<span class="syfe-lanhttp__tag">TLS</span>` : ""}
+                <span class="syfe-lanhttp__source">${esc(lanDebugSourceLabel(entry.source))}</span>
+                ${entry.peer ? `<span class="syfe-lanhttp__peer">${esc(entry.peer)}</span>` : ""}
+            </span>
+        </span>
+    </div>`;
+}
+
+function lanDebugSecurityStatusText(details: NonNullable<ReturnType<typeof getLocalSendIdentityDetails>>): string {
+    if (!details.httpsEnabled) return "HTTPS 互传旁路已关闭（当前使用 HTTP 兼容模式）";
+    if (details.httpsPort > 0) {
+        const cfg = details.configuredPort && details.configuredPort !== details.httpsPort ? `（配置端口 ${details.configuredPort}）` : "";
+        return `HTTPS 互传旁路运行中 · 端口 ${details.httpsPort}${cfg}`;
+    }
+    if (details.httpsError) return `HTTPS 互传旁路未启动：${details.httpsError}`;
+    return "HTTPS 互传旁路未运行（主局域网服务未启动时将在下次启动生效）";
+}
+
+function lanDebugSecurityBodyHtml(plugin: any, armed: boolean): string {
+    const details = getLocalSendIdentityDetails(plugin);
+    if (!details) {
+        return `<div class="syfe-lansec__empty" data-lansec-empty="1">当前环境无法读取或生成本机第三方互传 HTTPS 证书身份（需要桌面端或移动端内置加密支持）。</div>`;
+    }
+    const running = details.httpsEnabled && details.httpsPort > 0;
+    const statusClass = !details.httpsEnabled ? "is-off" : running ? "is-ok" : "is-warn";
+    const metaRows = [
+        ["证书主题", details.subject || "—"],
+        ["颁发者", details.issuer || "—"],
+        ["有效期", details.validFrom && details.validTo ? `${details.validFrom} ~ ${details.validTo}` : "—"],
+        ["序列号", details.serialNumber || "—"],
+        ["公钥算法", details.publicKeyType ? details.publicKeyType.toUpperCase() : "RSA-2048"],
+        ["配置端口", String(details.configuredPort)],
+    ].map(([k, v]) => `<div class="syfe-lansec__meta-row"><span class="syfe-lansec__meta-key">${esc(k)}</span><span class="syfe-lansec__meta-val">${esc(v)}</span></div>`).join("");
+    return `<div class="syfe-lansec__status ${statusClass}" data-lansec-status="${esc(lanDebugSecurityStatusText(details))}">
+            <span class="syfe-lansec__dot"></span>${esc(lanDebugSecurityStatusText(details))}
+        </div>
+        <div class="syfe-lansec__card">
+            <div class="syfe-lansec__cardhead">
+                <span class="syfe-lansec__cardtitle">本机证书指纹（SHA-256）</span>
+                <button class="b3-button b3-button--text syfe-lansec__btn" data-lansec-copy="fp" title="复制本机证书指纹">复制指纹</button>
+            </div>
+            <code class="syfe-lansec__fp" data-lansec-fp="${esc(details.fingerprint)}">${esc(details.fingerprint)}</code>
+            <div class="syfe-lansec__hint">与对端核对指纹或通过设备「通道/日志」里的联合指纹验证身份；HTTPS 模式使用本证书同时作为服务端与客户端证书。</div>
+        </div>
+        <div class="syfe-lansec__card">
+            <div class="syfe-lansec__cardhead">
+                <span class="syfe-lansec__cardtitle">证书信息</span>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--text syfe-lansec__btn" data-lansec-copy="cert" title="复制证书 PEM">复制证书</button>
+                <button class="b3-button b3-button--text syfe-lansec__btn" data-lansec-copy="pubkey" title="复制公钥 PEM">复制公钥</button>
+            </div>
+            <div class="syfe-lansec__meta">${metaRows}</div>
+            <label class="syfe-lansec__label">证书 PEM（X.509 自签）</label>
+            <textarea class="b3-text-field syfe-lansec__pem" data-lansec-cert="1" readonly wrap="soft" spellcheck="false" rows="6">${esc(details.certPem)}</textarea>
+            <label class="syfe-lansec__label">公钥 PEM（SPKI）</label>
+            <textarea class="b3-text-field syfe-lansec__pem syfe-lansec__pem--short" data-lansec-pubkey="1" readonly wrap="soft" spellcheck="false" rows="4">${esc(details.publicKeyPem || "（当前环境无法导出公钥）")}</textarea>
+            <div class="syfe-lansec__hint">私钥仅保存在本机配置中，不在调试窗口显示或复制；证书指纹变化后，已固定旧指纹的设备需要重新确认身份。</div>
+        </div>
+        <div class="syfe-lansec__card syfe-lansec__danger">
+            <div class="syfe-lansec__cardhead">
+                <span class="syfe-lansec__cardtitle">重置证书身份</span>
+                <button class="b3-button ${armed ? "b3-button--cancel" : "b3-button--outline"} syfe-lansec__btn${armed ? " is-armed" : ""}" data-lansec-reset="1" title="重新生成 RSA-2048 自签证书并重启 HTTPS 互传旁路">${armed ? "再次点击确认重置" : "重置证书身份"}</button>
+            </div>
+            <div class="syfe-lansec__hint">${armed ? "再次点击将生成新证书并重启 HTTPS 互传旁路，当前连接的第三方互传会话会断开，且本机证书指纹会变化。" : "参考局域网互传客户端的安全调试能力：生成新的 RSA-2048 自签证书并覆盖本机 HTTPS 身份；重置后旧指纹不再有效。"}</div>
+        </div>`;
+}
+
+/**
+ * 打开局域网收发调试对话框：
+ * - HTTP 日志（参考 LocalSend HTTP Logs）：查看入站/出站请求、筛选、复制、清空；
+ * - 证书身份（参考 LocalSend Security Debugging）：查看证书指纹/证书/公钥，重置证书身份并重启 HTTPS 旁路。
+ */
+export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initialTab: "http" | "security" = "http"): Dialog | null {
+    if (activeTransferDebugDialog) {
+        try { activeTransferDebugDialog.destroy(); } catch { /* 忽略 */ }
+        activeTransferDebugDialog = null;
+    }
+    let activeTab: "http" | "security" = initialTab === "security" ? "security" : "http";
+    let resetArmed = false;
+    let currentRows: LanHttpLogEntry[] = [];
+    const modal = new Dialog({
+        title: "局域网收发调试",
+        width: "720px",
+        height: "720px",
+        content: `<div class="syfe-landebug" data-lan-debug-dialog="1" data-lan-debug-tab="${activeTab}">
+            <div class="syfe-landebug__hint">参考局域网互传客户端的调试能力：HTTP 日志仅保存在内存环形缓冲（最多 ${LAN_HTTP_LOG_MAX} 条），令牌/PIN 等敏感参数自动脱敏；证书身份展示本机 HTTPS 互传证书，不展示私钥。</div>
+            <div class="syfe-landebug__tabs" role="tablist">
+                <button class="syfe-landebug__tab${activeTab === "http" ? " is-active" : ""}" data-debug-tab="http" role="tab" title="查看局域网收发 HTTP 请求日志">HTTP 日志 <span class="syfe-landebug__badge" data-lanhttp-total="1">${getLanHttpLogCount()}</span></button>
+                <button class="syfe-landebug__tab${activeTab === "security" ? " is-active" : ""}" data-debug-tab="security" role="tab" title="查看本机 HTTPS 证书身份并重置证书">证书身份</button>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--text syfe-landebug__btn" data-lan-debug-close="1" title="关闭调试窗口">关闭</button>
+            </div>
+            <div class="syfe-landebug__panel" data-lan-debug-panel="http" ${activeTab === "http" ? "" : "hidden"}>
+                <div class="syfe-landebug__filters">
+                    <select class="b3-select syfe-landebug__select" data-lanhttp-filter="direction" title="按入站/出站筛选">
+                        <option value="all">全部方向</option>
+                        <option value="in">仅入站</option>
+                        <option value="out">仅出站</option>
+                    </select>
+                    <input class="b3-text-field syfe-landebug__input" data-lanhttp-filter="keyword" placeholder="筛选路径/状态/IP" autocomplete="off" />
+                    <label class="syfe-landebug__check"><input type="checkbox" data-lanhttp-filter="errors" /> 仅错误/中止</label>
+                    <span class="fn__flex-1"></span>
+                    <button class="b3-button b3-button--text syfe-landebug__btn" data-lanhttp-refresh="1" title="重新读取 HTTP 日志">刷新</button>
+                    <button class="b3-button b3-button--text syfe-landebug__btn" data-lanhttp-copy="1" title="复制当前筛选的全部 HTTP 日志">复制全部</button>
+                    <button class="b3-button b3-button--text syfe-landebug__btn" data-lanhttp-clear="1" title="清空内存中的 HTTP 日志">清空</button>
+                </div>
+                <div class="syfe-landebug__summary" data-lanhttp-count="1"></div>
+                <div class="syfe-lanhttp__list" data-lanhttp-list="1"></div>
+            </div>
+            <div class="syfe-landebug__panel" data-lan-debug-panel="security" ${activeTab === "security" ? "" : "hidden"}>
+                <div class="syfe-lansec" data-lansec-body="1"></div>
+            </div>
+            <div class="syfe-landebug__err" data-lan-debug-err="1" hidden></div>
+        </div>`,
+    });
+    activeTransferDebugDialog = modal;
+    modal.element.classList.add("syfe-landebug-dialog");
+    const q = <T extends HTMLElement = HTMLElement>(sel: string): T => modal.element.querySelector(sel) as T;
+    const root = q<HTMLElement>("[data-lan-debug-dialog]");
+    const httpPanel = q<HTMLElement>('[data-lan-debug-panel="http"]');
+    const securityPanel = q<HTMLElement>('[data-lan-debug-panel="security"]');
+    const listEl = q<HTMLElement>("[data-lanhttp-list]");
+    const countEl = q<HTMLElement>("[data-lanhttp-count]");
+    const totalEl = q<HTMLElement>("[data-lanhttp-total]");
+    const errEl = q<HTMLElement>("[data-lan-debug-err]");
+    const dirEl = q<HTMLSelectElement>('[data-lanhttp-filter="direction"]');
+    const keywordEl = q<HTMLInputElement>('[data-lanhttp-filter="keyword"]');
+    const errorsEl = q<HTMLInputElement>('[data-lanhttp-filter="errors"]');
+    const copyBtn = q<HTMLButtonElement>("[data-lanhttp-copy]");
+    const clearBtn = q<HTMLButtonElement>("[data-lanhttp-clear]");
+    const secBody = q<HTMLElement>("[data-lansec-body]");
+    const showErr = (msg: string): void => { errEl.textContent = msg; errEl.hidden = !msg; };
+
+    const copyText = async (text: string, okMsg: string): Promise<void> => {
+        showErr("");
+        try {
+            await navigator.clipboard.writeText(text);
+            showMessage(okMsg, 2000, "info");
+        } catch (e) {
+            showErr(`复制失败：${(e as Error)?.message || e}`);
+        }
+    };
+
+    const renderHttp = (): void => {
+        const total = getLanHttpLogCount();
+        const direction = dirEl.value === "in" || dirEl.value === "out" ? dirEl.value as LanHttpLogDirection : "all";
+        const keyword = keywordEl.value || "";
+        currentRows = listLanHttpLogs({direction, onlyErrors: errorsEl.checked, keyword});
+        totalEl.textContent = String(total);
+        countEl.textContent = currentRows.length === total
+            ? `共 ${total} 条 HTTP 日志`
+            : `筛选结果 ${currentRows.length} 条 / 共 ${total} 条`;
+        copyBtn.disabled = currentRows.length === 0;
+        clearBtn.disabled = total === 0;
+        listEl.innerHTML = currentRows.length
+            ? currentRows.map(lanDebugHttpRowHtml).join("")
+            : `<div class="syfe-lanhttp__empty" data-lanhttp-empty="1">${total === 0 ? "暂无 HTTP 请求日志。触发一次局域网收发、互传探测或网页互传请求后会显示在这里。" : "没有符合当前筛选条件的 HTTP 日志。"}</div>`;
+    };
+
+    const renderSecurity = (): void => {
+        secBody.innerHTML = lanDebugSecurityBodyHtml(plugin, resetArmed);
+        secBody.querySelectorAll<HTMLButtonElement>("[data-lansec-copy]").forEach(btn => {
+            btn.addEventListener("click", () => {
+                const d = getLocalSendIdentityDetails(plugin);
+                if (!d) { showErr("当前环境无法读取本机证书身份"); return; }
+                const what = btn.dataset.lansecCopy || "";
+                if (what === "fp") void copyText(d.fingerprint, "已复制本机证书指纹");
+                else if (what === "cert") void copyText(d.certPem, "已复制证书 PEM");
+                else if (what === "pubkey") {
+                    if (!d.publicKeyPem) { showErr("当前环境无法导出公钥"); return; }
+                    void copyText(d.publicKeyPem, "已复制公钥 PEM");
+                }
+            });
+        });
+        const resetBtn = secBody.querySelector<HTMLButtonElement>("[data-lansec-reset]");
+        if (resetBtn) {
+            resetBtn.addEventListener("click", async () => {
+                showErr("");
+                if (!resetArmed) {
+                    resetArmed = true;
+                    renderSecurity();
+                    return;
+                }
+                resetArmed = false;
+                resetBtn.disabled = true;
+                const res = await resetLocalSendIdentity(plugin);
+                if (!res.ok) {
+                    renderSecurity();
+                    showErr(`重置证书身份失败：${res.error || "未知错误"}`);
+                    showMessage("重置证书身份失败", 3200, "error");
+                    return;
+                }
+                const side = await restartLocalSendHttpsServer(plugin as any);
+                if (!modal.element?.isConnected) return;
+                renderSecurity();
+                if (side.error) {
+                    showErr(`证书身份已重置，但 HTTPS 旁路重启失败：${side.error}`);
+                    showMessage("证书身份已重置，但 HTTPS 旁路重启失败", 3600, "error");
+                } else if (side.port > 0) {
+                    showMessage("证书身份已重置，HTTPS 互传旁路已重启", 3200, "info");
+                } else {
+                    showMessage("证书身份已重置（局域网服务未启动，下次启动生效）", 3200, "info");
+                }
+            });
+        }
+    };
+
+    const setTab = (tab: "http" | "security"): void => {
+        activeTab = tab;
+        resetArmed = false;
+        root.dataset.lanDebugTab = tab;
+        modal.element.querySelectorAll<HTMLElement>("[data-debug-tab]").forEach(el => {
+            el.classList.toggle("is-active", el.dataset.debugTab === tab);
+        });
+        httpPanel.hidden = tab !== "http";
+        securityPanel.hidden = tab !== "security";
+        if (tab === "http") renderHttp();
+        else renderSecurity();
+    };
+
+    modal.element.querySelectorAll<HTMLElement>("[data-debug-tab]").forEach(el => {
+        el.addEventListener("click", () => setTab(el.dataset.debugTab === "security" ? "security" : "http"));
+    });
+    dirEl.addEventListener("change", renderHttp);
+    errorsEl.addEventListener("change", renderHttp);
+    keywordEl.addEventListener("input", renderHttp);
+    q("[data-lanhttp-refresh]").addEventListener("click", () => { showErr(""); renderHttp(); });
+    copyBtn.addEventListener("click", () => {
+        const direction = dirEl.value === "in" || dirEl.value === "out" ? dirEl.value as LanHttpLogDirection : "all";
+        const logs = listLanHttpLogs({direction, onlyErrors: errorsEl.checked, keyword: keywordEl.value || ""});
+        if (!logs.length) return;
+        void copyText(lanDebugNeutralizeText(formatLanHttpLogsForCopy(logs)), `已复制 ${logs.length} 条 HTTP 日志`);
+    });
+    clearBtn.addEventListener("click", () => {
+        showErr("");
+        const n = clearLanHttpLogs();
+        renderHttp();
+        showMessage(n > 0 ? `已清空 ${n} 条 HTTP 日志` : "HTTP 日志已是空的", 1800, "info");
+    });
+    listEl.addEventListener("click", (e) => {
+        const row = (e.target as HTMLElement | null)?.closest?.("[data-lanhttp-row-id]") as HTMLElement | null;
+        if (!row) return;
+        const entry = currentRows.find(item => item.id === row.dataset.lanhttpRowId);
+        if (!entry) return;
+        void copyText(lanDebugNeutralizeText(formatLanHttpLogLine(entry)), "已复制该条 HTTP 日志");
+    });
+    q("[data-lan-debug-close]").addEventListener("click", () => {
+        if (activeTransferDebugDialog === modal) activeTransferDebugDialog = null;
+        try { modal.destroy(); } catch { /* 忽略 */ }
+    });
+    if (activeTab === "security") renderSecurity();
+    else renderHttp();
+    return modal;
+}
+
+export function readLanTransferDebugDialogSnapshot(): {
+    open: boolean;
+    tab?: string;
+    http?: {
+        count: number;
+        loaded: number;
+        empty: boolean;
+        rows: Array<{id: string; direction: string; method: string; path: string; status: number; text: string}>;
+    };
+    security?: {
+        present: boolean;
+        fingerprint: string;
+        certLength: number;
+        publicKeyLength: number;
+        status: string;
+        armed: boolean;
+        empty: boolean;
+    };
+    error?: string;
+} {
+    const root = document.querySelector(".syfe-landebug[data-lan-debug-dialog]") as HTMLElement | null;
+    if (!root) return {open: false};
+    const errorEl = root.querySelector<HTMLElement>("[data-lan-debug-err]");
+    const rows = Array.from(root.querySelectorAll<HTMLElement>("[data-lanhttp-row-id]")).map(row => ({
+        id: String(row.dataset.lanhttpRowId || ""),
+        direction: String(row.dataset.lanhttpDirection || ""),
+        method: String(row.querySelector(".syfe-lanhttp__method")?.textContent || ""),
+        path: String(row.querySelector(".syfe-lanhttp__path")?.textContent || ""),
+        status: Number(row.dataset.lanhttpStatus || 0),
+        text: String(row.textContent || "").replace(/\s+/g, " ").trim(),
+    }));
+    const fpEl = root.querySelector<HTMLElement>("[data-lansec-fp]");
+    const certEl = root.querySelector<HTMLTextAreaElement>("[data-lansec-cert]");
+    const pubEl = root.querySelector<HTMLTextAreaElement>("[data-lansec-pubkey]");
+    const statusEl = root.querySelector<HTMLElement>("[data-lansec-status]");
+    const resetBtn = root.querySelector<HTMLElement>("[data-lansec-reset]");
+    return {
+        open: true,
+        tab: String(root.dataset.lanDebugTab || ""),
+        http: {
+            count: Number(root.querySelector<HTMLElement>("[data-lanhttp-total]")?.textContent || 0),
+            loaded: rows.length,
+            empty: !!root.querySelector("[data-lanhttp-empty]"),
+            rows,
+        },
+        security: {
+            present: !!fpEl || !!root.querySelector("[data-lansec-empty]"),
+            fingerprint: String(fpEl?.dataset.lansecFp || fpEl?.textContent || ""),
+            certLength: String(certEl?.value || "").length,
+            publicKeyLength: String(pubEl?.value || "").length,
+            status: String(statusEl?.dataset.lansecStatus || statusEl?.textContent || ""),
+            armed: resetBtn?.classList.contains("is-armed") === true || /确认重置/.test(String(resetBtn?.textContent || "")),
+            empty: !!root.querySelector("[data-lansec-empty]"),
+        },
+        error: errorEl && !errorEl.hidden ? String(errorEl.textContent || "") : "",
+    };
 }

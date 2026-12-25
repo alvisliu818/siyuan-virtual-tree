@@ -448,3 +448,285 @@ export function formatLanSyncEvents(list: LanSyncEvent[]): string {
     }
     return lines.join("\n");
 }
+
+// ===== 局域网收发 HTTP 请求日志（参考 LocalSend HTTP Logs 调试页） =====
+// 仅记录局域网临时收发 / LocalSend 兼容 / 网页互传相关的 HTTP 请求，内存环形缓冲不落盘。
+// 令牌、PIN、密码、密钥等查询参数一律脱敏，避免日志泄露凭据。
+
+export const LAN_HTTP_LOG_MAX = 400;
+export type LanHttpLogDirection = "in" | "out";
+
+export interface LanHttpLogEntry {
+    id: string;
+    ts: number;
+    direction: LanHttpLogDirection;
+    method: string;
+    path: string;
+    status: number;
+    ms: number;
+    bytes: number;
+    peer: string;
+    tls: boolean;
+    source: string;
+    aborted?: boolean;
+}
+
+export interface LanHttpLogInput {
+    ts?: number;
+    direction?: LanHttpLogDirection;
+    method?: string;
+    path?: string;
+    status?: number;
+    ms?: number;
+    bytes?: number;
+    peer?: string;
+    tls?: boolean;
+    source?: string;
+    aborted?: boolean;
+    when?: number;
+}
+
+const httpLogs: LanHttpLogEntry[] = [];
+let httpLogSeq = 0;
+
+const HTTP_LOG_SENSITIVE_KEYS = new Set([
+    "pin",
+    "token",
+    "temptoken",
+    "remotetoken",
+    "access_token",
+    "password",
+    "passwd",
+    "pwd",
+    "secret",
+    "key",
+    "authorization",
+]);
+
+/** 规范化并脱敏 HTTP 日志路径：去掉协议/主机，仅保留 path + query，敏感参数值替换为 ***。 */
+export function redactLanHttpLogPath(raw: unknown): string {
+    let text = String(raw ?? "").trim();
+    if (!text) return "/";
+    try {
+        if (/^https?:\/\//i.test(text)) {
+            const u = new URL(text);
+            text = u.pathname + u.search;
+        }
+    } catch { /* 按原字符串处理 */ }
+    if (!text.startsWith("/")) text = "/" + text;
+    const qIndex = text.indexOf("?");
+    if (qIndex < 0) return text.slice(0, 500);
+    const pathname = text.slice(0, qIndex) || "/";
+    const query = text.slice(qIndex + 1);
+    if (!query) return pathname.slice(0, 500);
+    const parts: string[] = [];
+    for (const pair of query.split("&")) {
+        if (!pair) continue;
+        const eq = pair.indexOf("=");
+        const rawKey = eq >= 0 ? pair.slice(0, eq) : pair;
+        const rawVal = eq >= 0 ? pair.slice(eq + 1) : "";
+        let key = rawKey;
+        try { key = decodeURIComponent(rawKey); } catch { /* 原文 */ }
+        const masked = HTTP_LOG_SENSITIVE_KEYS.has(key.trim().toLowerCase());
+        parts.push(masked ? `${rawKey}=***` : (eq >= 0 ? `${rawKey}=${rawVal}` : rawKey));
+    }
+    const out = parts.length ? `${pathname}?${parts.join("&")}` : pathname;
+    return out.slice(0, 500);
+}
+
+function clampHttpLogInt(value: unknown, min: number, max: number, fallback = 0): number {
+    const n = Math.floor(Number(value));
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
+}
+
+function normalizeHttpLogDirection(raw: unknown): LanHttpLogDirection {
+    return String(raw || "").trim().toLowerCase() === "out" ? "out" : "in";
+}
+
+function sanitizeLanHttpLogEntry(input: LanHttpLogInput, seqId?: string): LanHttpLogEntry {
+    const rawPeer = String(input.peer || "").replace(/^::ffff:/i, "").trim();
+    const tsRaw = Number(input.ts ?? input.when);
+    const ts = Number.isFinite(tsRaw) && tsRaw > 0 ? tsRaw : Date.now();
+    return {
+        id: seqId || `h${ts.toString(36)}-${++httpLogSeq}`,
+        ts,
+        direction: normalizeHttpLogDirection(input.direction),
+        method: String(input.method || "GET").trim().toUpperCase().slice(0, 12) || "GET",
+        path: redactLanHttpLogPath(input.path || "/"),
+        status: clampHttpLogInt(input.status, 0, 999, 0),
+        ms: clampHttpLogInt(input.ms, 0, 24 * 60 * 60 * 1000, 0),
+        bytes: clampHttpLogInt(input.bytes, 0, 16 * 1024 * 1024 * 1024, 0),
+        peer: rawPeer.slice(0, 120),
+        tls: input.tls === true,
+        source: String(input.source || "lan").trim().slice(0, 40) || "lan",
+        ...(input.aborted === true ? {aborted: true} : {}),
+    };
+}
+
+export function recordLanHttpLog(input: LanHttpLogInput): LanHttpLogEntry {
+    const entry = sanitizeLanHttpLogEntry(input);
+    httpLogs.push(entry);
+    if (httpLogs.length > LAN_HTTP_LOG_MAX) httpLogs.splice(0, httpLogs.length - LAN_HTTP_LOG_MAX);
+    try {
+        recordLanVerbose("http", `${entry.direction === "out" ? "→" : "←"} ${entry.method} ${entry.path} · ${entry.status || "中止"} · ${entry.ms}ms · ${entry.bytes}B`, {
+            peer: entry.peer,
+            tls: entry.tls,
+            source: entry.source,
+        });
+    } catch { /* 日志异常不影响请求 */ }
+    return {...entry};
+}
+
+export interface LanHttpLogQuery {
+    limit?: number;
+    direction?: LanHttpLogDirection | "all";
+    onlyErrors?: boolean;
+    keyword?: string;
+}
+
+/** 查询 HTTP 请求日志（按时间正序，limit 取末尾若干条）。 */
+export function listLanHttpLogs(query: LanHttpLogQuery = {}): LanHttpLogEntry[] {
+    const direction = String(query.direction || "all").toLowerCase();
+    const onlyErrors = query.onlyErrors === true;
+    const keyword = String(query.keyword || "").trim().toLowerCase();
+    let list = httpLogs.filter(entry => {
+        if (direction === "in" || direction === "out") {
+            if (entry.direction !== direction) return false;
+        }
+        if (onlyErrors && entry.status > 0 && entry.status < 400 && !entry.aborted) return false;
+        if (keyword) {
+            const hay = `${entry.method} ${entry.path} ${entry.status} ${entry.peer} ${entry.source} ${entry.direction === "in" ? "入站" : "出站"}`.toLowerCase();
+            if (!hay.includes(keyword)) return false;
+        }
+        return true;
+    });
+    const hasLimit = query.limit !== undefined && query.limit !== null;
+    if (hasLimit) {
+        const n = clampHttpLogInt(query.limit, 0, LAN_HTTP_LOG_MAX, LAN_HTTP_LOG_MAX);
+        if (n <= 0) return [];
+        list = list.slice(-n);
+    }
+    return list.map(entry => ({...entry}));
+}
+
+export function getLanHttpLogCount(): number {
+    return httpLogs.length;
+}
+
+export function clearLanHttpLogs(): number {
+    const n = httpLogs.length;
+    httpLogs.length = 0;
+    return n;
+}
+
+/** 测试恢复用：将 HTTP 日志缓冲还原为给定快照。 */
+export function restoreLanHttpLogsForTest(entries: LanHttpLogInput[]): void {
+    httpLogs.length = 0;
+    if (!Array.isArray(entries)) return;
+    for (const item of entries.slice(-LAN_HTTP_LOG_MAX)) {
+        if (!item) continue;
+        httpLogs.push(sanitizeLanHttpLogEntry(item, String((item as any)?.id || "") || undefined));
+    }
+}
+
+export function resetLanHttpLogsForTest(): void {
+    httpLogs.length = 0;
+}
+
+export function formatLanHttpLogTime(ts: number): string {
+    const d = new Date(Number(ts) || 0);
+    const pad = (n: number, width = 2): string => String(n).padStart(width, "0");
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+}
+
+/** 单条 HTTP 日志文本（时间 HH:mm:ss.SSS，方向/方法/路径/状态/耗时/大小/对端）。 */
+export function formatLanHttpLogLine(entry: LanHttpLogEntry): string {
+    if (!entry) return "";
+    const dir = entry.direction === "out" ? "出站" : "入站";
+    const status = entry.aborted ? (entry.status ? `${entry.status}(中止)` : "中止") : String(entry.status || "—");
+    const meta = [status, `${entry.ms} ms`, `${entry.bytes} B`];
+    if (entry.tls) meta.push("TLS");
+    if (entry.peer) meta.push(entry.peer);
+    return `[${formatLanHttpLogTime(entry.ts)}] [${dir}] ${entry.method} ${entry.path} → ${meta.join(" · ")}`;
+}
+
+/** 供「复制全部日志」使用的多行文本；无记录返回空串。 */
+export function formatLanHttpLogsForCopy(entries?: LanHttpLogEntry[]): string {
+    const list = entries || listLanHttpLogs({limit: LAN_HTTP_LOG_MAX});
+    return list.map(entry => formatLanHttpLogLine(entry)).join("\n");
+}
+
+function lanHttpChunkBytes(chunk: any): number {
+    if (!chunk) return 0;
+    if (typeof chunk === "string") {
+        try { return new TextEncoder().encode(chunk).length; } catch { return chunk.length; }
+    }
+    const len = Number(chunk.byteLength ?? chunk.length);
+    return Number.isFinite(len) && len > 0 ? len : 0;
+}
+
+/** 给 Node/http(s) 响应挂上 HTTP 日志埋点（包装 writeHead/write/end 并监听 close）。 */
+export function traceLanHttpResponse(req: any, res: any, meta: {direction?: LanHttpLogDirection; source?: string; tls?: boolean; peer?: string} = {}): void {
+    try {
+        if (!req || !res || res.__syfeLanHttpTraced) return;
+        res.__syfeLanHttpTraced = true;
+        const started = Date.now();
+        const method = String(req.method || "GET").trim().toUpperCase().slice(0, 12) || "GET";
+        const path = redactLanHttpLogPath(String(req.url || "/"));
+        const peerRaw = meta.peer || String(req.socket?.remoteAddress || "");
+        const peer = String(peerRaw || "").replace(/^::ffff:/i, "").slice(0, 120);
+        const tls = meta.tls === true || req.socket?.encrypted === true || req.socket?.__syfeTlsVerified === true;
+        const direction = meta.direction === "out" ? "out" : "in";
+        const source = String(meta.source || (path.startsWith("/api/localsend/") ? "localsend" : path.startsWith("/api/lan-sync/temp/") ? "temp" : "web-share")).slice(0, 40);
+        let status = 0;
+        let bytes = 0;
+        let completed = false;
+        const emit = (aborted: boolean): void => {
+            if (completed) return;
+            completed = true;
+            recordLanHttpLog({
+                ts: started,
+                direction,
+                method,
+                path,
+                status: status || Number(res.statusCode) || 0,
+                ms: Date.now() - started,
+                bytes,
+                peer,
+                tls,
+                source,
+                aborted,
+            });
+        };
+        const origWriteHead = typeof res.writeHead === "function" ? res.writeHead : null;
+        if (origWriteHead) {
+            res.writeHead = function (...args: any[]): any {
+                if (typeof args[0] === "number") status = args[0];
+                return origWriteHead.apply(this, args);
+            };
+        }
+        const origWrite = typeof res.write === "function" ? res.write : null;
+        if (origWrite) {
+            res.write = function (chunk: any, ...args: any[]): any {
+                bytes += lanHttpChunkBytes(chunk);
+                return origWrite.call(this, chunk, ...args);
+            };
+        }
+        const origEnd = typeof res.end === "function" ? res.end : null;
+        if (origEnd) {
+            res.end = function (chunk?: any, ...args: any[]): any {
+                bytes += lanHttpChunkBytes(chunk);
+                if (!status) status = Number(res.statusCode) || 0;
+                emit(false);
+                return origEnd.call(this, chunk, ...args);
+            };
+        }
+        res.once?.("close", () => {
+            if (!completed) {
+                if (!status) status = Number(res.statusCode) || 0;
+                emit(true);
+            }
+        });
+    } catch { /* HTTP 日志埋点失败不能影响请求 */ }
+}

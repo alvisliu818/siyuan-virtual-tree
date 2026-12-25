@@ -35,7 +35,7 @@ import {
 } from "../api/lan-sync-temp";
 import {openLanTempDialog} from "../components/lan-sync-temp-dialog";
 import {openLanDeviceDiscoveryDialog} from "../components/lan-device-discovery-dialog";
-import {openLanNetworkInterfacesDialog, openLanTroubleshootDialog} from "../components/lan-network-troubleshoot-dialog";
+import {openLanNetworkInterfacesDialog, openLanTransferDebugDialog, openLanTroubleshootDialog} from "../components/lan-network-troubleshoot-dialog";
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
 import {openLanSyncPendingDialog} from "../components/lan-sync-pending-dialog";
 import {LAN_PENDING_ACCESS_EVENT, summarizeLanPendingAccess} from "../api/lan-sync-pending";
@@ -725,6 +725,9 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                     </span>
                     <span class="block__icon ariaLabel" data-action="troubleshoot" aria-label="连接排障" title="连接排障（服务状态、防火墙与常见问题）" data-position="north">
                         <svg><use xlink:href="#iconBug"></use></svg>
+                    </span>
+                    <span class="block__icon ariaLabel" data-action="transfer-debug" aria-label="收发调试（HTTP 日志与证书身份）" title="收发调试（HTTP 日志与证书身份）" data-position="north">
+                        <svg><use xlink:href="#iconInfo"></use></svg>
                     </span>`,
                 })}
                 <div class="syfe-landevices__summary"></div>
@@ -744,6 +747,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                             <button class="b3-button b3-button--outline syfe-landevices__btn" data-action="discovery-log-all" title="查看设备发现记录（各设备通道状态与最近观察日志）">发现记录</button>
                             <button class="b3-button b3-button--outline syfe-landevices__btn" data-action="scan">立即扫描</button>
                             <button class="b3-button b3-button--outline syfe-landevices__btn" data-action="scan-http" title="子网回退扫描：对本机每个 IPv4 网卡所在 /24 的其他主机并发发送互传 v2 注册探测（HTTPS 优先，再 HTTP）探测第三方局域网互传客户端">扫描互传设备</button>
+                            <button class="b3-button b3-button--outline syfe-landevices__btn" data-action="transfer-debug" title="查看局域网收发 HTTP 请求日志、本机 HTTPS 证书身份并重置证书">收发调试</button>
                         </div>
                         <div class="syfe-landevices__devices" id="syfe-landevices-devices"></div>
                     </div>
@@ -1088,6 +1092,11 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 if (action === "troubleshoot") {
                     e.preventDefault();
                     openLanTroubleshootDialog(plugin as any);
+                    return;
+                }
+                if (action === "transfer-debug") {
+                    e.preventDefault();
+                    openLanTransferDebugDialog(plugin as any);
                     return;
                 }
                 if (action === "discovery-log" || action === "discovery-log-all") {

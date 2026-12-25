@@ -49,7 +49,7 @@ import {deviceLocalRoot, type PlatformScopedRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, saveLocalStateJson, saveLocalStateText} from "../utils/local-state";
 import {lanSyncDataFolderPath} from "../utils/external-storage";
 import {deleteToTrash} from "../utils/trash";
-import {setLanDiscoveryAdvertise, isLanOrLocalHost, normalizeLanAllowedRemoteNets, isLanIpInNets, lanDeviceDisplayName, lanLocalDeviceId, getLocalSendIdentity, verifyLocalSendSelfSignedCert, setLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort} from "./lan-sync-discovery";
+import {setLanDiscoveryAdvertise, isLanOrLocalHost, normalizeLanAllowedRemoteNets, isLanIpInNets, lanDeviceDisplayName, lanLocalDeviceId, getLocalSendIdentity, verifyLocalSendSelfSignedCert, setLocalSendHttpsEndpoint, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort} from "./lan-sync-discovery";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest} from "./lan-sync-pending";
 import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
@@ -60,7 +60,7 @@ import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, handleAgentUpgrade, sendAgentProgress, waitAgentWritable, type AgentEntry} from "./lan-sync-agent";
 import {readDaemonInfo} from "../utils/daemon-client";
 import {broadcastLanRevision, handleLanRevisionUpgrade, stopLanRevisionSockets} from "./lan-sync-revision";
-import {recordLanSyncEvent, recordLanVerbose} from "./lan-sync-events";
+import {recordLanSyncEvent, recordLanVerbose, traceLanHttpResponse} from "./lan-sync-events";
 import {noteLanTransferRequest, recordLanTransfer, noteLanServerStarting, noteLanServerListening, noteLanServerStopped, noteLanServerFailed, noteLanServerError, noteLanDialAttempt} from "./lan-sync-stats";
 import {addLanTombstone, clearLanTombstone, getLanTombstone} from "./lan-sync-tombstones";
 import {loadLanIgnoredDeleteStore, saveLanIgnoredDeleteStore, type LanIgnoredDeleteStore, type LanIgnoredRemoteDelete} from "./lan-sync-ignored-deletes";
@@ -3711,6 +3711,19 @@ export function resetLanIncomingRequestBudgetDebug(): void {
 async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> {
     const url = String(req.url || "");
     const pathname = url.split("?")[0];
+    const isTransferHttpPath = pathname.startsWith("/api/localsend/")
+        || pathname.startsWith("/api/lan-sync/temp/")
+        || pathname === "/"
+        || pathname === "/index.html"
+        || pathname === "/i18n.json"
+        || pathname === "/favicon.ico";
+    if (isTransferHttpPath) {
+        traceLanHttpResponse(req, res, {
+            direction: "in",
+            tls: false,
+            source: pathname.startsWith("/api/localsend/") ? "localsend" : pathname.startsWith("/api/lan-sync/temp/") ? "temp" : "web-share",
+        });
+    }
     const remoteAddrForStats = String(req?.socket?.remoteAddress || "").replace(/^::ffff:/, "");
     const rawClientDeviceName = String(req.headers[LAN_SYNC_DEVICE_NAME_HEADER] || "").trim();
     let clientDeviceName = rawClientDeviceName;
@@ -4973,6 +4986,7 @@ async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, li
         }, (req: any, res: any) => {
             const url = String(req.url || "");
             const pathname = url.split("?")[0];
+            traceLanHttpResponse(req, res, {direction: "in", tls: true, source: "localsend"});
             // 参考 LocalSend Web Share：网页互传开启时浏览器无法提供客户端证书，
             // 对页面与 /api/localsend/* 放行；原生客户端仍走 mTLS（__syfeTlsVerified）。
             if (req?.socket?.__syfeTlsVerified !== true) {
@@ -5059,6 +5073,18 @@ async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, li
         try { setLocalSendHttpsEndpoint(localSendHttpsPort, `HTTPS 端口 ${localSendHttpsPort}: ${e?.message || e}`); } catch { /* 忽略 */ }
     });
     recordLanVerbose("server", `局域网互传 HTTPS 旁路已启动 端口 ${port}`, {fingerprint: identity.fingerprint});
+}
+
+/** 重置证书身份后重启 LocalSend HTTPS 旁路（不影响主 HTTP 同步服务）；主服务未运行则仅在下次启动生效。 */
+export async function restartLocalSendHttpsServer(plugin: PluginWithConfig): Promise<{port: number; error: string}> {
+    if (!isLanSyncServerRunning()) return {port: 0, error: ""};
+    try {
+        await startLocalSendHttpsServer(plugin, reqNode(), normalizeLanSyncListenHost(plugin.config?.lanSyncListenHost));
+    } catch (e) {
+        setLocalSendHttpsEndpoint(0, String((e as Error)?.message || e).slice(0, 200));
+    }
+    const ep = getLocalSendHttpsEndpoint();
+    return {port: ep.port, error: ep.error};
 }
 
 async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {

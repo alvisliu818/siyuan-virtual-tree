@@ -194,6 +194,87 @@ export function resetLocalSendIdentityCacheForTest(): void {
     lsIdentityCache = null;
 }
 
+export interface LocalSendIdentityDetails {
+    fingerprint: string;
+    certPem: string;
+    publicKeyPem: string;
+    subject: string;
+    issuer: string;
+    validFrom: string;
+    validTo: string;
+    serialNumber: string;
+    publicKeyType: string;
+    httpsEnabled: boolean;
+    configuredPort: number;
+    httpsPort: number;
+    httpsError: string;
+}
+
+/** 读取本机 LocalSend HTTPS 证书身份详情（供安全调试窗口展示；不返回私钥）。 */
+export function getLocalSendIdentityDetails(plugin?: any): LocalSendIdentityDetails | null {
+    const pl = plugin || pluginRef;
+    const identity = getLocalSendIdentity(pl);
+    if (!identity) return null;
+    const ep = getLocalSendHttpsEndpoint();
+    const cfg = pl?.config || {};
+    const details: LocalSendIdentityDetails = {
+        fingerprint: identity.fingerprint,
+        certPem: identity.certPem,
+        publicKeyPem: "",
+        subject: "",
+        issuer: "",
+        validFrom: "",
+        validTo: "",
+        serialNumber: "",
+        publicKeyType: "",
+        httpsEnabled: cfg.lanTempLocalSendHttps !== false,
+        configuredPort: normalizeLocalSendHttpsPort(cfg.lanTempLocalSendHttpsPort),
+        httpsPort: ep.port,
+        httpsError: ep.error || "",
+    };
+    try {
+        const req = getNativeRequire();
+        const crypto = req?.("crypto");
+        if (crypto?.X509Certificate) {
+            const x509 = new crypto.X509Certificate(identity.certPem);
+            const neutralBrand = (v: unknown): string => String(v || "").replace(/LocalSend\s*User/gi, "局域网互传用户").replace(/LocalSend/gi, "局域网互传");
+            details.subject = neutralBrand(x509.subject);
+            details.issuer = neutralBrand(x509.issuer);
+            details.validFrom = String(x509.validFrom || "");
+            details.validTo = String(x509.validTo || "");
+            details.serialNumber = String(x509.serialNumber || "");
+            try {
+                const pub = x509.publicKey?.export?.({type: "spki", format: "pem"});
+                details.publicKeyPem = pub ? String(pub) : "";
+            } catch { /* 公钥导出失败不影响证书展示 */ }
+            try {
+                details.publicKeyType = String(x509.publicKey?.asymmetricKeyType || "");
+            } catch { /* 忽略 */ }
+        }
+    } catch { /* 证书详情解析失败时仍返回指纹与 PEM */ }
+    return details;
+}
+
+/** 重置本机 LocalSend HTTPS 证书身份：生成新的 RSA-2048 自签证书并持久化（参考 LocalSend ResetSecurityContextAction）。 */
+export async function resetLocalSendIdentity(plugin?: any): Promise<{ok: boolean; fingerprint?: string; error?: string}> {
+    const pl = plugin || pluginRef;
+    try {
+        const next = generateLocalSendIdentity();
+        lsIdentityCache = next;
+        const cfg = pl?.config;
+        if (cfg && typeof cfg === "object") {
+            cfg[LS_TLS_CERT_KEY] = next.certPem;
+            cfg[LS_TLS_KEY_KEY] = next.keyPem;
+            cfg[LS_TLS_FP_KEY] = next.fingerprint;
+            const {saveConfig} = await import("../utils/config");
+            await saveConfig(pl, cfg);
+        }
+        return {ok: true, fingerprint: next.fingerprint};
+    } catch (e) {
+        return {ok: false, error: String((e as Error)?.message || e).slice(0, 200)};
+    }
+}
+
 /** 由局域网服务端在 LocalSend HTTPS 旁路监听成功后写入/停止时清零。 */
 export function setLocalSendHttpsEndpoint(port: number, error = ""): void {
     lsHttpsPort = Math.max(0, Math.round(Number(port) || 0));

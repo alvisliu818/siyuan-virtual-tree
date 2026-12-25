@@ -16,7 +16,7 @@ import {decodeBase64} from "../utils/base64";
 import {isSharedStorageBridgeAvailable, sharedListDir, sharedMkdir, sharedReadRange, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
 import {localHttp} from "./search-service";
 import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel} from "./lan-sync-discovery";
-import {recordLanVerbose} from "./lan-sync-events";
+import {recordLanHttpLog, recordLanVerbose} from "./lan-sync-events";
 
 export const LAN_TEMP_DEFAULT_DESKTOP_DIR = "Downloads";
 export const LAN_TEMP_DEFAULT_MOBILE_DIR = "shared://Download";
@@ -5396,14 +5396,30 @@ async function tempRequest(
     const urlPath = pin
         ? pathQuery + (pathQuery.includes("?") ? "&" : "?") + "pin=" + encodeURIComponent(pin)
         : pathQuery;
+    const logStartedAt = Date.now();
+    const logPeer = (() => { try { const u = new URL(baseUrl); return u.host; } catch { return baseUrl; } })();
     let resp: any;
     try {
         resp = await localHttp(baseUrl + urlPath, method, headers, payload, timeoutMs);
     } catch (e) {
         const safeErr = redactLanTempHttpErrorText((e as Error)?.message || e);
+        try { recordLanHttpLog({direction: "out", source: "temp", method, path: urlPath, status: 0, ms: Date.now() - logStartedAt, bytes: 0, peer: logPeer, tls: /^https:/i.test(baseUrl)}); } catch { /* 忽略 */ }
         recordLanDeviceOutbound({peerId: conn.peerId, baseUrl, ok: false, error: safeErr});
         throw new Error(`无法连接 ${redactLanTempHttpErrorText(baseUrl)}: ${safeErr}`);
     }
+    try {
+        recordLanHttpLog({
+            direction: "out",
+            source: "temp",
+            method,
+            path: urlPath,
+            status: Number(resp?.status) || 0,
+            ms: Date.now() - logStartedAt,
+            bytes: Number(resp?.bytes?.length) || 0,
+            peer: logPeer,
+            tls: /^https:/i.test(baseUrl),
+        });
+    } catch { /* 忽略 */ }
     // 收到 HTTP 响应即视为通道可达（即使业务状态为 4xx/5xx）
     recordLanDeviceOutbound({peerId: conn.peerId, baseUrl, ok: true});
     const text = new TextDecoder("utf-8").decode(new Uint8Array(resp.bytes));
@@ -5589,6 +5605,24 @@ async function localSendRawRequest(
     const ep = localSendEndpointInfo(baseUrl);
     const reqMod = getNativeRequire()?.("http");
     if (!reqMod) throw new Error("第三方互传 v2 直连发送需要思源桌面端");
+    const logStartedAt = Date.now();
+    const logPeer = `${ep.hostname.includes(":") ? `[${ep.hostname}]` : ep.hostname}:${ep.port}`;
+    const recordRequestLog = (status: number, bytes: number, aborted = false): void => {
+        try {
+            recordLanHttpLog({
+                direction: "out",
+                source: "localsend",
+                method,
+                path: pathQuery,
+                status,
+                ms: Date.now() - logStartedAt,
+                bytes,
+                peer: logPeer,
+                tls: ep.tls,
+                aborted,
+            });
+        } catch { /* 日志失败不影响请求 */ }
+    };
     const payload = body == null ? null : Buffer.from(body, "utf8");
     const reqHeaders: Record<string, string | number> = {...headers};
     if (payload) reqHeaders["Content-Length"] = payload.length;
@@ -5604,6 +5638,7 @@ async function localSendRawRequest(
             tlsSocket = opened.socket;
             tlsFingerprint = opened.fingerprint;
         } catch (e) {
+            recordRequestLog(0, 0, signal?.aborted === true);
             if (!signal?.aborted) {
                 recordLanDeviceOutbound({
                     baseUrl,
@@ -5619,6 +5654,7 @@ async function localSendRawRequest(
         }
         if (signal?.aborted) {
             try { tlsSocket.destroy(); } catch { /* 忽略 */ }
+            recordRequestLog(0, 0, true);
             throw localSendAbortError();
         }
     }
@@ -5663,6 +5699,7 @@ async function localSendRawRequest(
                 res.on("end", () => {
                     const out: {status: number; bytes: Buffer; fingerprint?: string} = {status: Number(res.statusCode) || 0, bytes: Buffer.concat(chunks)};
                     if (ep.tls) out.fingerprint = tlsFingerprint;
+                    recordRequestLog(out.status, out.bytes.length);
                     recordLanDeviceOutbound({
                         baseUrl,
                         protocol: ep.tls ? "https" : "http",
@@ -5675,6 +5712,7 @@ async function localSendRawRequest(
                     destroyTls();
                 });
                 res.on("error", (e: Error) => {
+                    recordRequestLog(0, 0);
                     recordLanDeviceOutbound({
                         baseUrl,
                         protocol: ep.tls ? "https" : "http",
@@ -5689,11 +5727,13 @@ async function localSendRawRequest(
                 });
             });
         } catch (e) {
+            recordRequestLog(0, 0, signal?.aborted === true);
             destroyTls();
             reject(e instanceof Error ? e : new Error(String(e)));
             return;
         }
         req.on("error", (e: Error) => {
+            recordRequestLog(0, 0, signal?.aborted === true);
             if (signal?.aborted) finish(() => reject(localSendAbortError()));
             else {
                 recordLanDeviceOutbound({
@@ -5710,6 +5750,7 @@ async function localSendRawRequest(
             destroyTls();
         });
         timer = setTimeout(() => {
+            recordRequestLog(0, 0);
             recordLanDeviceOutbound({
                 baseUrl,
                 protocol: ep.tls ? "https" : "http",
@@ -6084,15 +6125,134 @@ export async function lanTempLocalSendRegister(baseUrl: string, timeoutMs = 6000
     };
 }
 
-/** 手动地址/已知设备探测：优先 register 确认（LocalSend 客户端行为），旧端点 404/405/501 时回退 GET /v2/info。 */
+/** 参考 LocalSend v3/client.rs nonce：生成 32 字节随机数 POST /api/localsend/v3/nonce，
+ *  校验对端返回的 16~128 字节 base64 随机数，并把双方随机数记入本地 v3 缓存。 */
+export async function lanTempLocalSendV3Nonce(baseUrl: string, timeoutMs = 6000, signal?: AbortSignal, expectedFingerprint?: string): Promise<any> {
+    const base = normalizeLocalSendBase(baseUrl);
+    if (!base) throw new Error("无法识别第三方互传地址");
+    const ep = localSendEndpointInfo(base);
+    const generated = generateLocalSendV3Nonce();
+    let resp: {status: number; bytes: Buffer; fingerprint?: string};
+    try {
+        resp = await localSendRawRequest(base, "/api/localsend/v3/nonce", "POST", {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }, JSON.stringify({nonce: generated.nonce}), timeoutMs, signal, expectedFingerprint);
+    } catch (e) {
+        const err = e as Error;
+        throw new Error(`无法连接 ${redactLanTempHttpErrorText(base)}: ${redactLanTempHttpErrorText(err?.message || err)}`);
+    }
+    if (resp.status === 404 || resp.status === 405 || resp.status === 501) {
+        const err: any = localSendHttpError("ping", resp.status, resp.bytes);
+        err.status = resp.status;
+        throw err;
+    }
+    if (resp.status < 200 || resp.status >= 300) throw localSendHttpError("ping", resp.status, resp.bytes);
+    const data = localSendParseJson(resp.bytes);
+    const decoded = decodeLocalSendV3Nonce(data?.nonce);
+    if (!decoded.ok) throw new Error(`对端 v3 nonce 无效：${decoded.error}`);
+    const fingerprint = ep.tls ? String(resp.fingerprint || expectedFingerprint || "") : "";
+    const now = Date.now();
+    const key = `client:${fingerprint ? `cert:${fingerprint}` : `${ep.hostname}:${ep.port}`}`;
+    localSendV3CachePut(localSendV3NonceState.received, key, {nonce: decoded.nonce, bytes: decoded.bytes, at: now});
+    localSendV3CachePut(localSendV3NonceState.generated, key, {nonce: generated.nonce, bytes: generated.bytes, at: now});
+    localSendV3NonceState.lastReceivedBytes = decoded.bytes;
+    localSendV3NonceState.lastGeneratedBytes = generated.bytes;
+    return {
+        ok: true,
+        protocol: "localsend",
+        protocolVersion: "v3",
+        baseUrl: base,
+        tls: ep.tls,
+        fingerprint,
+        nonce: decoded.nonce,
+        generatedNonceBytes: generated.bytes,
+        receivedNonceBytes: decoded.bytes,
+    };
+}
+
+/** 参考 LocalSend v3/client.rs register：POST /api/localsend/v3/register（token / hasWebInterface 字段映射）。 */
+export async function lanTempLocalSendV3Register(baseUrl: string, timeoutMs = 6000, signal?: AbortSignal, expectedFingerprint?: string): Promise<any> {
+    const base = normalizeLocalSendBase(baseUrl);
+    if (!base) throw new Error("无法识别第三方互传地址");
+    const ep = localSendEndpointInfo(base);
+    const own = localSendOwnRegisterPayload();
+    const payload: Record<string, any> = {
+        alias: own.alias,
+        version: own.version,
+        token: String(own.fingerprint || ""),
+        port: Number(own.port) || LOCALSEND_DEFAULT_PORT,
+        protocol: own.protocol === "https" ? "https" : "http",
+    };
+    if (own.deviceModel) payload.deviceModel = own.deviceModel;
+    if (own.deviceType) payload.deviceType = own.deviceType;
+    if (own.download === true) payload.hasWebInterface = true;
+    let resp: {status: number; bytes: Buffer; fingerprint?: string};
+    try {
+        resp = await localSendRawRequest(base, "/api/localsend/v3/register", "POST", {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }, JSON.stringify(payload), timeoutMs, signal, expectedFingerprint);
+    } catch (e) {
+        const err = e as Error;
+        throw new Error(`无法连接 ${redactLanTempHttpErrorText(base)}: ${redactLanTempHttpErrorText(err?.message || err)}`);
+    }
+    if (resp.status === 404 || resp.status === 405 || resp.status === 501) {
+        const err: any = localSendHttpError("ping", resp.status, resp.bytes);
+        err.status = resp.status;
+        throw err;
+    }
+    if (resp.status < 200 || resp.status >= 300) throw localSendHttpError("ping", resp.status, resp.bytes);
+    const data = localSendParseJson(resp.bytes);
+    if (!data || typeof data !== "object" || !data.alias) {
+        throw new Error("目标不是第三方互传 v3 接收端（register 接口无有效响应）");
+    }
+    return {
+        ok: true,
+        protocol: "localsend",
+        protocolVersion: "v3",
+        name: String(data.alias || "局域网互传设备"),
+        address: ep.hostname,
+        port: ep.port,
+        fingerprint: ep.tls ? String(resp.fingerprint || data.token || "") : String(data.token || ""),
+        version: String(data.version || ""),
+        deviceModel: String(data.deviceModel || ""),
+        deviceType: String(data.deviceType || ""),
+        download: data.hasWebInterface === true || data.download === true,
+        tls: ep.tls,
+        baseUrl: base,
+    };
+}
+
+/** 第三方互传 v3 握手探测：先 nonce 交换再 register（v2 端点不可用时使用）。 */
+export async function lanTempLocalSendV3Probe(baseUrl: string, timeoutMs = 6000, signal?: AbortSignal): Promise<any> {
+    await lanTempLocalSendV3Nonce(baseUrl, timeoutMs, signal);
+    return await lanTempLocalSendV3Register(baseUrl, timeoutMs, signal);
+}
+
+/** 手动地址/已知设备探测：优先 register 确认（LocalSend 客户端行为），
+ *  端点 404/405/501 时依次回退 GET /v2/info 与 v3 nonce+register 握手。 */
 export async function lanTempLocalSendProbe(baseUrl: string, timeoutMs = 6000, signal?: AbortSignal): Promise<any> {
+    let lastErr: any = null;
     try {
         return await lanTempLocalSendRegister(baseUrl, timeoutMs, signal);
     } catch (e) {
         const status = Number((e as any)?.status || 0);
-        if (status === 404 || status === 405 || status === 501) {
-            return await lanTempLocalSendPing(baseUrl, timeoutMs);
-        }
+        if (status !== 404 && status !== 405 && status !== 501) throw e;
+        lastErr = e;
+    }
+    try {
+        return await lanTempLocalSendPing(baseUrl, timeoutMs);
+    } catch (e) {
+        const status = Number((e as any)?.status || 0);
+        if (status !== 404 && status !== 405 && status !== 501) throw e;
+        lastErr = e;
+    }
+    try {
+        return await lanTempLocalSendV3Probe(baseUrl, timeoutMs, signal);
+    } catch (e) {
+        const status = Number((e as any)?.status || 0);
+        if (status === 404 || status === 405 || status === 501) throw lastErr || e;
         throw e;
     }
 }
@@ -6168,7 +6328,17 @@ export async function scanLanLocalSendHosts(hosts: unknown, options: LanLocalSen
             const task = tasks[idx];
             try {
                 const baseUrl = `${task.protocol}://${formatLanHostForUrl(task.host)}:${port}`;
-                const res = await lanTempLocalSendRegister(baseUrl, timeoutMs, options.signal);
+                let res: any;
+                try {
+                    res = await lanTempLocalSendRegister(baseUrl, timeoutMs, options.signal);
+                } catch (e) {
+                    const status = Number((e as any)?.status || 0);
+                    if (status === 404 || status === 405 || status === 501) {
+                        res = await lanTempLocalSendV3Probe(baseUrl, timeoutMs, options.signal);
+                    } else {
+                        throw e;
+                    }
+                }
                 const peer = observeLocalSendRegisterPeer({
                     name: res.name,
                     address: task.host,

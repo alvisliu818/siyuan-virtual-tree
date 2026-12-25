@@ -36,8 +36,8 @@ import {collectLanFolderIgnores, formatLanFolderIgnoresReportLines, summarizeLan
 import {formatLanFolderStatusReportLines, formatLanFolderStatusSummaryDetail, getLanFolderStatusSnapshots, summarizeLanFolderStatus} from "./lan-sync-folder-status";
 import {listLanSyncNeedSnapshots, formatLanSyncNeedReportLines, formatLanSyncNeedSummaryDetail, summarizeLanSyncNeed, summarizeLanSyncNeedSnapshots} from "./lan-sync-need";
 import {loadLanSyncFileIndex, summarizeLanSyncFileIndexBundle, summarizeLanSyncFileIndexBundles, formatLanSyncFileIndexAggregateDetail, formatLanSyncFileIndexReportLines, type LanSyncFileIndexBundle} from "./lan-sync-file-index";
-import {getLanDiscoverySettings, getLanDiscoveryDebug, lanLocalIPv4, listLanRecentPeers, listLanDiscoveryRecords, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, lanDeviceType, lanDeviceModel, getLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryErrors} from "./lan-sync-discovery";
-import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVerboseLogs, normalizeLanDebugFacilities, normalizeLanDebugFacilitiesText, resolveLanSyncAuditFilePath, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, LAN_SYSTEM_LOG_MAX} from "./lan-sync-events";
+import {getLanDiscoverySettings, getLanDiscoveryDebug, lanLocalIPv4, listLanRecentPeers, listLanDiscoveryRecords, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, lanDeviceType, lanDeviceModel, getLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryErrors, getLocalSendIdentityDetails} from "./lan-sync-discovery";
+import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVerboseLogs, normalizeLanDebugFacilities, normalizeLanDebugFacilitiesText, resolveLanSyncAuditFilePath, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, LAN_SYSTEM_LOG_MAX, LAN_HTTP_LOG_MAX, getLanHttpLogCount, listLanHttpLogs, formatLanHttpLogLine, formatLanHttpLogsForCopy} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
 import {lanSyncDataFolderPath, workspaceRuntimeRoot} from "../utils/external-storage";
 import {deviceLocalRoot} from "../utils/sync-root";
@@ -415,6 +415,28 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 调试设施:${normalizeLanDebugFacilities(config.lanSyncDebugFacilities).join(", ") || "全部"}（参考 Syncthing Android PREF_DEBUG_FACILITIES_ENABLED / STTRACE；可选 http / connections / discovery / fs / versioner / dialer / copy）`,
         `- 最近记录:`,
         ...(config.lanSyncVerboseLog === true ? formatLanVerboseLogs(60).split("\n").map(line => `  - ${line}`) : ["  - （未开启）"]),
+        "",
+        "## HTTP 请求日志（内存环形缓冲）",
+        "",
+        `- 内存环形缓冲:${getLanHttpLogCount()} 条（上限 ${LAN_HTTP_LOG_MAX}，令牌/PIN 等敏感查询参数自动脱敏）`,
+        "- 最近记录:",
+        ...(getLanHttpLogCount() > 0 ? listLanHttpLogs({limit: 40}).map(entry => `  - ${formatLanHttpLogLine(entry)}`) : ["  - （暂无）"]),
+        "",
+        "## HTTPS 互传证书身份（公开信息，不含私钥）",
+        "",
+        ...(() => {
+            const identity = getLocalSendIdentityDetails(plugin as any);
+            if (!identity) return ["- 状态:当前环境无法读取证书身份"];
+            return [
+                `- 证书指纹(SHA-256):${identity.fingerprint}`,
+                `- 主题:${identity.subject || "—"}`,
+                `- 颁发者:${identity.issuer || "—"}`,
+                `- 有效期:${identity.validFrom || "—"} ~ ${identity.validTo || "—"}`,
+                `- 公钥算法:${identity.publicKeyType || "—"}`,
+                `- 配置端口:${identity.configuredPort} · HTTPS 启用:${identity.httpsEnabled ? "是" : "否"} · HTTPS 端口:${identity.httpsPort || "未运行"}${identity.httpsError ? `（${identity.httpsError}）` : ""}`,
+                "- 说明:仅列出公开证书信息，不包含私钥；可在「局域网设备 → 收发调试 → 证书身份」中查看证书/公钥并重置身份。",
+            ];
+        })(),
         "",
         "## 设备隧道(移动端 agent)",
         "",
@@ -1171,10 +1193,13 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
     } catch { /* 文件索引只读失败不影响支持包 */ }
     const bundleFileIndexSummaries = bundleFileIndex.map(summarizeLanSyncFileIndexBundle);
     const bundleFileIndexAggregate = summarizeLanSyncFileIndexBundles(bundleFileIndex);
-    let bundleIgnoreRecords: Awaited<ReturnType<typeof collectLanFolderIgnores>> = [];
+    const bundleIgnoreRecords = (await collectLanFolderIgnores(bundleTasks).catch(() => []));
+    const bundleHttpLogCount = getLanHttpLogCount();
+    const bundleHttpLogs = listLanHttpLogs({limit: 200});
+    let bundleLocalSendIdentity: ReturnType<typeof getLocalSendIdentityDetails> = null;
     try {
-        bundleIgnoreRecords = await collectLanFolderIgnores(bundleTasks);
-    } catch { /* 忽略 */ }
+        bundleLocalSendIdentity = getLocalSendIdentityDetails(plugin as any);
+    } catch { /* 证书身份只读失败不影响支持包 */ }
     const runtime = {
         generatedAt: generatedAt.toISOString(),
         pluginVersion: bundleVersionInfo.pluginVersion || String((plugin as any)?.version || ""),
@@ -1256,6 +1281,24 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             facilities: normalizeLanDebugFacilities(config.lanSyncDebugFacilities),
             entries: config.lanSyncVerboseLog === true ? listLanVerboseLogs(120) : [],
         },
+        httpLog: {
+            count: bundleHttpLogCount,
+            max: LAN_HTTP_LOG_MAX,
+            entries: bundleHttpLogs,
+        },
+        localSendIdentity: bundleLocalSendIdentity ? {
+            fingerprint: bundleLocalSendIdentity.fingerprint,
+            subject: bundleLocalSendIdentity.subject,
+            issuer: bundleLocalSendIdentity.issuer,
+            validFrom: bundleLocalSendIdentity.validFrom,
+            validTo: bundleLocalSendIdentity.validTo,
+            serialNumber: bundleLocalSendIdentity.serialNumber,
+            publicKeyType: bundleLocalSendIdentity.publicKeyType,
+            configuredPort: bundleLocalSendIdentity.configuredPort,
+            httpsEnabled: bundleLocalSendIdentity.httpsEnabled,
+            httpsPort: bundleLocalSendIdentity.httpsPort,
+            httpsError: bundleLocalSendIdentity.httpsError,
+        } : null,
         tasks: bundleTasks.map(task => ({
             id: task.id,
             name: task.name,
@@ -1315,6 +1358,8 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         "- folder-status.json：各任务最新的文件夹状态快照（状态/状态变化时间、本机与全局文件数/字节、需处理与待删除项、已同步、完成度、对端完成度、忽略规则、无效文件、仅拉取未回传、失败项、健康与监听异常；参考 Syncthing /rest/db/status 与 Syncthing Android FolderStatus）",
         "- need.json：各任务最新的待处理项/对端还需/仅拉取本机变更清单（本端待处理项含上传/下载/删除对端/对端已删除/冲突/跳过及大小与原因，对端还需与摘要统计同源，仅拉取变更含修改/新增/删除；参考 Syncthing /rest/db/need、/rest/db/remoteneed、/rest/db/localchanged 与 Web GUI Needed / Out of Sync Items / Local Changed Files）",
         "- file-index.json：各任务文件索引摘要与需关注条目（来自同步基线、待处理清单、失败项、历史版本与最近变更的只读汇总，不重新扫描磁盘/网络；参考 Syncthing /rest/db/browse、/rest/db/file）",
+        "- http-logs.txt：本次运行会话内存环形缓冲中的局域网收发 HTTP 请求日志（入站/出站、方法、脱敏路径、状态、耗时、字节与来源）",
+        "- localsend-identity.json：本机 HTTPS 互传证书公开信息与证书/公钥 PEM（不含私钥）",
         "",
         "隐私说明：本支持包中的令牌/密码均已脱敏，不包含可用连接凭据；如需迁移完整配置请使用设置页的“导出配置”。",
         "",
@@ -1348,6 +1393,26 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
                 ...bundleFileIndexSummaries[i],
                 issueEntries: b.entries.filter(e => e.issueCount > 0).slice(0, 2000),
             })),
+        }, null, 2),
+        "http-logs.txt": bundleHttpLogs.length ? formatLanHttpLogsForCopy(bundleHttpLogs) : "暂无 HTTP 请求日志。\n",
+        "localsend-identity.json": JSON.stringify({
+            generatedAt: generatedAt.toISOString(),
+            identity: bundleLocalSendIdentity ? {
+                fingerprint: bundleLocalSendIdentity.fingerprint,
+                subject: bundleLocalSendIdentity.subject,
+                issuer: bundleLocalSendIdentity.issuer,
+                validFrom: bundleLocalSendIdentity.validFrom,
+                validTo: bundleLocalSendIdentity.validTo,
+                serialNumber: bundleLocalSendIdentity.serialNumber,
+                publicKeyType: bundleLocalSendIdentity.publicKeyType,
+                configuredPort: bundleLocalSendIdentity.configuredPort,
+                httpsEnabled: bundleLocalSendIdentity.httpsEnabled,
+                httpsPort: bundleLocalSendIdentity.httpsPort,
+                httpsError: bundleLocalSendIdentity.httpsError,
+                certPem: bundleLocalSendIdentity.certPem,
+                publicKeyPem: bundleLocalSendIdentity.publicKeyPem,
+                privateKeyIncluded: false,
+            } : null,
         }, null, 2),
     };
     if (systemErrors.length) {
