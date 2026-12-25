@@ -32,6 +32,7 @@ import {
     rejectLanTempTransfer,
     removeLanTempHistoryEntry,
     resolveLanTempReceiveDir,
+    scanLanLocalSendSubnets,
     startLanTempDownloadShare,
     stopLanTempDownloadShare,
     updateLanTempPendingSelection,
@@ -171,7 +172,10 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     </div>
     <div class="syfe-lantemp__pane" data-pane="send">
         <div class="syfe-lantemp__sec">
-            <div class="syfe-lantemp__label">附近设备（同一局域网，需对方开启临时接收；兼容第三方局域网互传客户端 v2 HTTP/HTTPS）</div>
+            <div class="syfe-lantemp__label syfe-lantemp__label--row">
+                <span>附近设备（同一局域网，需对方开启临时接收；兼容第三方局域网互传客户端 v2 HTTP/HTTPS）</span>
+                <button class="b3-button b3-button--outline syfe-lantemp__scanbtn" id="syfe-lantemp-scan-ls" title="参考 LocalSend 子网回退扫描：对本机每个 IPv4 网卡所在 /24 的其他主机并发发送 POST /api/localsend/v2/register（HTTPS 优先，再 HTTP）">扫描互传设备</button>
+            </div>
             <div class="syfe-lantemp__peers" id="syfe-lantemp-peers"></div>
             <div class="syfe-lantemp__row">
                 <input class="b3-text-field fn__flex-1" id="syfe-lantemp-code" placeholder="手动填 192.168.1.5:39099 或粘贴 syfe-temp://…；填第三方互传地址可省略端口（默认 53317）" />
@@ -815,6 +819,29 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             download: hit.download === true,
         };
         renderPeers(true);
+    });
+
+    const scanLsBtn = q<HTMLButtonElement>("#syfe-lantemp-scan-ls");
+    scanLsBtn.addEventListener("click", async () => {
+        if (scanLsBtn.disabled) return;
+        scanLsBtn.disabled = true;
+        scanLsBtn.textContent = "扫描中…";
+        try {
+            if (lanTempReceiveSupported()) {
+                try { refreshLanDiscovery(); } catch { /* 忽略广播失败 */ }
+            }
+            const res = await scanLanLocalSendSubnets({plugin: plugin as any});
+            if (closed) return;
+            renderPeers(true);
+            if (res.found > 0) showMessage(`发现 ${res.found} 台局域网互传设备`, 3000, "info");
+            else if (res.interfaces.length) showMessage(`已探测 ${res.interfaces.length} 个网卡的 /24 子网，未发现局域网互传设备`, 3500, "info");
+            else showMessage("未检测到可扫描的 IPv4 网卡，请检查网络接口白名单/黑名单", 3500, "info");
+        } catch (e) {
+            if (!closed) showMessage(`扫描失败：${(e as Error)?.message || e}`, 4000, "error");
+        } finally {
+            scanLsBtn.disabled = false;
+            scanLsBtn.textContent = "扫描互传设备";
+        }
     });
 
     connectBtn.addEventListener("click", async () => {

@@ -14,7 +14,7 @@ import {isSharedStoragePath, sharedStorageParent} from "../utils/shared-storage-
 import {decodeBase64} from "../utils/base64";
 import {isSharedStorageBridgeAvailable, sharedMkdir, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
 import {localHttp} from "./search-service";
-import {lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel} from "./lan-sync-discovery";
+import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer} from "./lan-sync-discovery";
 import {recordLanVerbose} from "./lan-sync-events";
 
 export const LAN_TEMP_DEFAULT_DESKTOP_DIR = "Downloads";
@@ -3575,7 +3575,7 @@ function openLocalSendTlsSocket(
             const err: any = new Error("TLS 握手超时");
             err.name = "TimeoutError";
             fail(err);
-        }, Math.max(1000, timeoutMs));
+        }, Math.max(300, timeoutMs));
         try {
             socket = tlsMod.connect({
                 host: ep.hostname,
@@ -3635,7 +3635,7 @@ async function localSendRawRequest(
     let tlsSocket: any = null;
     let tlsFingerprint = "";
     if (ep.tls) {
-        const opened = await openLocalSendTlsSocket(ep, expectedFingerprint, Math.min(Math.max(1000, timeoutMs), 12000), signal);
+        const opened = await openLocalSendTlsSocket(ep, expectedFingerprint, Math.min(Math.max(300, timeoutMs), 12000), signal);
         tlsSocket = opened.socket;
         tlsFingerprint = opened.fingerprint;
         if (signal?.aborted) {
@@ -3710,7 +3710,7 @@ async function localSendRawRequest(
             });
             try { req.destroy(); } catch { /* 忽略 */ }
             destroyTls();
-        }, Math.max(1000, timeoutMs));
+        }, Math.max(300, timeoutMs));
         if (signal) {
             if (signal.aborted) {
                 onAbort();
@@ -3962,6 +3962,254 @@ export async function lanTempLocalSendPing(baseUrl: string, timeoutMs = 6000): P
     };
 }
 
+/** 构造本机作为 LocalSend 客户端时上报/注册的 DeviceInfo（与发送 prepare-upload 的 info 同源）。 */
+function localSendOwnRegisterPayload(plugin?: any): Record<string, any> {
+    const pl = plugin || (globalThis as any)?.syfePlugin;
+    const httpsEndpoint = getLocalSendHttpsEndpoint();
+    const identity = httpsEndpoint.port > 0 ? getLocalSendIdentity(pl) : null;
+    return {
+        alias: lanDeviceDisplayName(pl),
+        version: LOCALSEND_PROTOCOL_VERSION,
+        deviceModel: lanDeviceModel(pl),
+        deviceType: lanDeviceType(pl),
+        fingerprint: identity?.fingerprint || lanLocalDeviceId(),
+        port: identity ? httpsEndpoint.port : Math.max(1, Number(configOf(pl)?.lanSyncPort) || 39099),
+        protocol: identity ? "https" : "http",
+        download: isLanTempDownloadShareActive(),
+    };
+}
+
+/** 参考 LocalSend discovery::probe / client.register：POST /api/localsend/v2/register 登记并确认对端设备身份。
+ *  HTTPS 以 mTLS 握手校验后的对端证书指纹为身份，HTTP 取响应体 fingerprint。 */
+export async function lanTempLocalSendRegister(baseUrl: string, timeoutMs = 6000, signal?: AbortSignal): Promise<any> {
+    const base = normalizeLocalSendBase(baseUrl);
+    if (!base) throw new Error("无法识别第三方互传地址");
+    const ep = localSendEndpointInfo(base);
+    const body = JSON.stringify(localSendOwnRegisterPayload());
+    let resp: {status: number; bytes: Buffer; fingerprint?: string};
+    try {
+        resp = await localSendRawRequest(base, "/api/localsend/v2/register", "POST", {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }, body, timeoutMs, signal);
+    } catch (e) {
+        const err = e as Error;
+        throw new Error(`无法连接 ${base}: ${err?.message || err}`);
+    }
+    if (resp.status === 404 || resp.status === 405 || resp.status === 501) {
+        const err: any = localSendHttpError("ping", resp.status, resp.bytes);
+        err.status = resp.status;
+        throw err;
+    }
+    if (resp.status < 200 || resp.status >= 300) throw localSendHttpError("ping", resp.status, resp.bytes);
+    const data = localSendParseJson(resp.bytes);
+    if (!data || typeof data !== "object" || !data.alias) {
+        throw new Error("目标不是第三方互传 v2 接收端（/api/localsend/v2/register 无有效响应）");
+    }
+    return {
+        ok: true,
+        protocol: "localsend",
+        name: String(data.alias || "局域网互传设备"),
+        address: ep.hostname,
+        port: ep.port,
+        fingerprint: ep.tls ? String(resp.fingerprint || data.fingerprint || "") : String(data.fingerprint || ""),
+        version: String(data.version || ""),
+        deviceModel: String(data.deviceModel || ""),
+        deviceType: String(data.deviceType || ""),
+        download: data.download === true,
+        tls: ep.tls,
+        baseUrl: base,
+    };
+}
+
+/** 手动地址/已知设备探测：优先 register 确认（LocalSend 客户端行为），旧端点 404/405/501 时回退 GET /v2/info。 */
+async function lanTempLocalSendProbe(baseUrl: string, timeoutMs = 6000, signal?: AbortSignal): Promise<any> {
+    try {
+        return await lanTempLocalSendRegister(baseUrl, timeoutMs, signal);
+    } catch (e) {
+        const status = Number((e as any)?.status || 0);
+        if (status === 404 || status === 405 || status === 501) {
+            return await lanTempLocalSendPing(baseUrl, timeoutMs);
+        }
+        throw e;
+    }
+}
+
+export interface LanLocalSendScanState {
+    startedAt: number;
+    endedAt: number;
+    durationMs: number;
+    interfaces: string[];
+    skippedInterfaces: string[];
+    scannedHosts: number;
+    probes: number;
+    found: number;
+    canceled: boolean;
+}
+
+export interface LanLocalSendScanOptions {
+    port?: number;
+    timeoutMs?: number;
+    concurrency?: number;
+    protocols?: Array<"https" | "http">;
+    signal?: AbortSignal;
+    plugin?: any;
+    onProgress?: (done: number, total: number) => void;
+}
+
+let lastLocalSendSubnetScan: LanLocalSendScanState | null = null;
+const activeLocalSendSubnetScans = new Map<string, Promise<LanPeer[]>>();
+
+export function getLanLocalSendScanSnapshot(): {last: LanLocalSendScanState | null; activeInterfaces: string[]} {
+    return {last: lastLocalSendSubnetScan, activeInterfaces: Array.from(activeLocalSendSubnetScans.keys())};
+}
+
+function normalizeLocalSendScanProtocols(raw?: Array<"https" | "http">): Array<"https" | "http"> {
+    const input = Array.isArray(raw) && raw.length ? raw : ["https", "http"];
+    const out: Array<"https" | "http"> = [];
+    for (const item of input) {
+        const p = String(item || "").toLowerCase();
+        if ((p === "https" || p === "http") && !out.includes(p)) out.push(p);
+    }
+    return out.length ? out : ["https", "http"];
+}
+
+function normalizeLocalSendScanHosts(hosts: unknown): string[] {
+    const out: string[] = [];
+    for (const item of Array.isArray(hosts) ? hosts : []) {
+        const host = String(item || "").trim();
+        if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) continue;
+        if (!host.split(".").every(n => Number(n) >= 0 && Number(n) <= 255)) continue;
+        if (!out.includes(host)) out.push(host);
+    }
+    return out;
+}
+
+/** 对给定主机集合并发执行 LocalSend v2 register 探测（参考 scan_subnet：默认并发 50、单请求超时 500ms）。 */
+export async function scanLanLocalSendHosts(hosts: unknown, options: LanLocalSendScanOptions = {}): Promise<{scanned: number; probes: number; found: LanPeer[]}> {
+    const targets = normalizeLocalSendScanHosts(hosts);
+    const port = Math.max(1, Math.min(65535, Math.round(Number(options.port) || LOCALSEND_DEFAULT_PORT)));
+    const timeoutMs = Math.max(150, Math.min(10000, Math.round(Number(options.timeoutMs) || 500)));
+    const concurrency = Math.max(1, Math.min(200, Math.round(Number(options.concurrency) || 50)));
+    const protocols = normalizeLocalSendScanProtocols(options.protocols);
+    const tasks: Array<{host: string; protocol: "https" | "http"}> = [];
+    for (const host of targets) {
+        for (const protocol of protocols) tasks.push({host, protocol});
+    }
+    const foundMap = new Map<string, LanPeer>();
+    let done = 0;
+    let nextIndex = 0;
+    const worker = async (): Promise<void> => {
+        while (nextIndex < tasks.length) {
+            const idx = nextIndex++;
+            if (options.signal?.aborted) return;
+            const task = tasks[idx];
+            try {
+                const baseUrl = `${task.protocol}://${formatLanHostForUrl(task.host)}:${port}`;
+                const res = await lanTempLocalSendRegister(baseUrl, timeoutMs, options.signal);
+                const peer = observeLocalSendRegisterPeer({
+                    name: res.name,
+                    address: task.host,
+                    port,
+                    tls: task.protocol === "https",
+                    fingerprint: res.fingerprint,
+                    version: res.version,
+                    deviceModel: res.deviceModel,
+                    download: res.download === true,
+                });
+                if (peer) foundMap.set(peer.deviceId, peer);
+            } catch {
+                // 探测失败（无服务/非 LocalSend/超时）按 LocalSend scan_subnet 语义静默忽略
+            }
+            done++;
+            try { options.onProgress?.(done, tasks.length); } catch { /* 忽略进度回调异常 */ }
+        }
+    };
+    await Promise.all(Array.from({length: Math.min(concurrency, tasks.length)}, () => worker()));
+    return {scanned: targets.length, probes: tasks.length, found: Array.from(foundMap.values())};
+}
+
+/** 参考 LocalSend discovery::discover_staged 的子网回退阶段：对本机每个 IPv4 网卡的 /24 其他主机并发 register 探测。
+ *  同一网卡同一时刻只允许一个扫描（重复调用跳过），结果并入 LocalSend 发现表。 */
+export async function scanLanLocalSendSubnets(options: LanLocalSendScanOptions & {interfaceIps?: string[]; hosts?: string[]} = {}): Promise<LanLocalSendScanState & {foundPeers: LanPeer[]}> {
+    const startedAt = Date.now();
+    const plugin = options.plugin || (globalThis as any)?.syfePlugin;
+    const interfaceIps: string[] = [];
+    for (const raw of (Array.isArray(options.interfaceIps) ? options.interfaceIps : lanLocalIPv4(plugin))) {
+        const ip = String(raw || "").trim();
+        if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip) && ip.split(".").every(n => Number(n) >= 0 && Number(n) <= 255) && !interfaceIps.includes(ip)) {
+            interfaceIps.push(ip);
+        }
+    }
+    const skipped: string[] = [];
+    const jobs: Array<{key: string; promise: Promise<LanPeer[]>}> = [];
+    // 测试可传 hosts 直接探测指定主机，不套用 /24 扫描互斥表
+    if (Array.isArray(options.hosts) && options.hosts.length) {
+        const res = await scanLanLocalSendHosts(options.hosts, options);
+        const endedAt = Date.now();
+        const state: LanLocalSendScanState = {
+            startedAt,
+            endedAt,
+            durationMs: endedAt - startedAt,
+            interfaces: ["custom"],
+            skippedInterfaces: [],
+            scannedHosts: res.scanned,
+            probes: res.probes,
+            found: res.found.length,
+            canceled: options.signal?.aborted === true,
+        };
+        lastLocalSendSubnetScan = state;
+        return {...state, foundPeers: res.found};
+    }
+    for (const ip of interfaceIps) {
+        if (activeLocalSendSubnetScans.has(ip)) {
+            skipped.push(ip);
+            continue;
+        }
+        const prefix = ip.split(".").slice(0, 3).join(".");
+        const hosts: string[] = [];
+        for (let i = 1; i <= 254; i++) {
+            const host = `${prefix}.${i}`;
+            if (host !== ip) hosts.push(host);
+        }
+        const promise = scanLanLocalSendHosts(hosts, options).then(res => res.found).catch(() => []);
+        activeLocalSendSubnetScans.set(ip, promise);
+        jobs.push({key: ip, promise});
+    }
+    let foundPeers: LanPeer[] = [];
+    try {
+        const results = await Promise.all(jobs.map(job => job.promise));
+        const merge = new Map<string, LanPeer>();
+        for (const list of results) {
+            for (const peer of list) merge.set(peer.deviceId, peer);
+        }
+        foundPeers = Array.from(merge.values());
+    } finally {
+        for (const job of jobs) activeLocalSendSubnetScans.delete(job.key);
+    }
+    const endedAt = Date.now();
+    const probes = interfaceIps.filter(ip => !skipped.includes(ip)).length * 254 * normalizeLocalSendScanProtocols(options.protocols).length;
+    const state: LanLocalSendScanState = {
+        startedAt,
+        endedAt,
+        durationMs: endedAt - startedAt,
+        interfaces: interfaceIps,
+        skippedInterfaces: skipped,
+        scannedHosts: interfaceIps.filter(ip => !skipped.includes(ip)).length * 254,
+        probes,
+        found: foundPeers.length,
+        canceled: options.signal?.aborted === true,
+    };
+    lastLocalSendSubnetScan = state;
+    recordLanVerbose("discovery", `LocalSend /24 子网探测完成：网卡 ${state.interfaces.length} 个，主机 ${state.scannedHosts} 个，发现 ${state.found} 台`, {
+        interfaces: state.interfaces.join(","),
+        skipped: state.skippedInterfaces.join(","),
+        durationMs: state.durationMs,
+        probes: state.probes,
+    });
+    return {...state, foundPeers};
+}
+
 function guessLocalSendFileType(rel: string): string {
     const dot = String(rel || "").lastIndexOf(".");
     const ext = dot >= 0 ? rel.slice(dot).toLowerCase() : "";
@@ -4005,7 +4253,7 @@ async function verifyLocalSendHttpSavedFingerprint(baseUrl: string, expectedFp: 
     if (ep.tls) return;
     let ping: any;
     try {
-        ping = await lanTempLocalSendPing(baseUrl, timeoutMs);
+        ping = await lanTempLocalSendProbe(baseUrl, timeoutMs);
     } catch (e) {
         throw new Error(`无法校验收藏设备指纹：${(e as Error)?.message || e}`);
     }
@@ -4575,7 +4823,10 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
 }
 
 export async function lanTempPing(conn: LanTempConnection, timeoutMs = 6000): Promise<any> {
-    if (conn.protocol === "localsend" || !String(conn.token || "").trim()) {
+    if (conn.protocol === "localsend") {
+        return await lanTempLocalSendProbe(conn.baseUrl, timeoutMs);
+    }
+    if (!String(conn.token || "").trim()) {
         return await lanTempLocalSendPing(conn.baseUrl, timeoutMs);
     }
     return await tempRequest(conn, "/api/lan-sync/temp/ping", "GET", undefined, timeoutMs);

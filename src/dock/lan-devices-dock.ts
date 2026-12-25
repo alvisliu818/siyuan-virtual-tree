@@ -23,6 +23,7 @@ import {
     lanTempConnectionString,
     listLanTempFavorites,
     removeLanTempFavorite,
+    scanLanLocalSendSubnets,
 } from "../api/lan-sync-temp";
 import {openLanTempDialog} from "../components/lan-sync-temp-dialog";
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
@@ -418,11 +419,12 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                             <span>发现的设备</span>
                             <span class="fn__flex-1"></span>
                             <button class="b3-button b3-button--outline syfe-landevices__btn" data-action="scan">立即扫描</button>
+                            <button class="b3-button b3-button--outline syfe-landevices__btn" data-action="scan-http" title="参考 LocalSend 子网回退扫描：对本机每个 IPv4 网卡所在 /24 的其他主机并发发送 POST /api/localsend/v2/register（HTTPS 优先，再 HTTP）探测第三方局域网互传客户端">扫描互传设备</button>
                         </div>
                         <div class="syfe-landevices__devices" id="syfe-landevices-devices"></div>
                     </div>
                     <div class="syfe-landevices__foot">
-                        同一 Wi-Fi/热点下自动发现；防火墙需放行 UDP ${getLanDiscoverySettings(plugin).port} 与同步端口。手机端经电脑端服务端接入后也会显示在这里。
+                        同一 Wi-Fi/热点下自动发现；防火墙需放行 UDP ${getLanDiscoverySettings(plugin).port} 与同步端口。手机端经电脑端服务端接入后也会显示在这里；组播不可达时可点「扫描互传设备」按 /24 子网 HTTP(S) 探测第三方局域网互传客户端。
                     </div>
                 </div>`;
 
@@ -436,6 +438,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
 
             let disposed = false;
             let scanningUntil = 0;
+            let httpScanInFlight = false;
             let lastLocalHtml = "";
             let lastDevicesHtml = "";
             let lastSummaryHtml = "";
@@ -548,9 +551,9 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                     const empty = !snap.local.discoveryEnabled
                         ? `<div class="syfe-landevices__empty">局域网设备发现已关闭。<br>可在「设置 → 局域网同步」开启「启用局域网设备发现」，或手动填写地址/连接串同步。</div>`
                         : snap.local.discoverySupported
-                        ? (scanning
-                            ? `<div class="syfe-landevices__empty">正在扫描局域网设备…（UDP ${snap.local.discoveryPort}）</div>`
-                            : `<div class="syfe-landevices__empty">暂未发现局域网设备。<br>请确认对端已开启「启用同步服务端」或临时接收、与本机在同一 Wi-Fi/热点，并放行 UDP ${snap.local.discoveryPort} 与同步端口；点击「立即扫描」重试。</div>`)
+                        ? (scanning || httpScanInFlight
+                            ? `<div class="syfe-landevices__empty">${httpScanInFlight ? "正在通过 HTTP(S) 探测本机各网卡所在 /24 子网的局域网互传设备…" : `正在扫描局域网设备…（UDP ${snap.local.discoveryPort}）`}</div>`
+                            : `<div class="syfe-landevices__empty">暂未发现局域网设备。<br>请确认对端已开启「启用同步服务端」或临时接收、与本机在同一 Wi-Fi/热点，并放行 UDP ${snap.local.discoveryPort} 与同步端口；点击「立即扫描」重试，或点「扫描互传设备」按 /24 子网 HTTP(S) 探测第三方局域网互传客户端。</div>`)
                         : `<div class="syfe-landevices__empty">移动端不直接监听局域网广播；在电脑端「局域网设备」面板可查看手机，或到「局域网收发」查看已接入设备。</div>`;
                     const html = favoritesHtml + empty + recentHtml;
                     if (html !== lastDevicesHtml) {
@@ -624,9 +627,11 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 const scanning = Date.now() < scanningUntil;
                 const summary = !snap.local.discoveryEnabled
                     ? "设备发现已关闭"
-                    : scanning
-                        ? `正在扫描… · UDP ${snap.local.discoveryPort} · 已有 ${snap.peers.length} 台设备`
-                        : `在线 ${snap.peers.length} 台设备 · UDP ${snap.local.discoveryPort} · 每 ${snap.local.discoveryIntervalSec} 秒广播`;
+                    : httpScanInFlight
+                        ? `正在 HTTP(S) 扫描 /24 子网… · 已有 ${snap.peers.length} 台设备`
+                        : scanning
+                            ? `正在扫描… · UDP ${snap.local.discoveryPort} · 已有 ${snap.peers.length} 台设备`
+                            : `在线 ${snap.peers.length} 台设备 · UDP ${snap.local.discoveryPort} · 每 ${snap.local.discoveryIntervalSec} 秒广播`;
                 if (summary !== lastSummaryHtml) {
                     lastSummaryHtml = summary;
                     summaryEl.textContent = summary;
@@ -676,6 +681,41 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 }
             };
 
+            const triggerHttpScan = async (): Promise<void> => {
+                if (httpScanInFlight) {
+                    showMessage("正在扫描局域网互传设备，请稍候…", 2000, "info");
+                    return;
+                }
+                const discoveryCfg = getLanDiscoverySettings(plugin);
+                if (!discoveryCfg.enabled) {
+                    showMessage("局域网设备发现已关闭，请在设置 → 局域网同步中开启", 3000, "info");
+                    return;
+                }
+                if (!lanDiscoverySupported()) {
+                    showMessage("当前环境不支持 HTTP 子网扫描，请在桌面端使用", 3000, "info");
+                    return;
+                }
+                httpScanInFlight = true;
+                render();
+                showMessage("正在通过 HTTP(S) 探测本机各网卡所在 /24 子网的局域网互传设备…", 2500, "info");
+                try {
+                    const res = await scanLanLocalSendSubnets({plugin: plugin as any});
+                    if (disposed) return;
+                    if (res.found > 0) {
+                        showMessage(`扫描完成：发现 ${res.found} 台局域网互传设备`, 3500, "info");
+                    } else if (res.interfaces.length) {
+                        showMessage(`扫描完成：已探测 ${res.interfaces.length} 个网卡的 /24 子网，未发现局域网互传设备`, 3500, "info");
+                    } else {
+                        showMessage("未检测到可扫描的 IPv4 网卡，请检查网络接口白名单/黑名单", 3500, "info");
+                    }
+                } catch (e) {
+                    if (!disposed) showMessage(`扫描失败：${(e as Error)?.message || e}`, 4000, "error");
+                } finally {
+                    httpScanInFlight = false;
+                    if (!disposed) render();
+                }
+            };
+
             const findPeer = (peerId: string): LanPeer | null => {
                 return listLanPeers().find(p => p.deviceId === peerId) || null;
             };
@@ -693,6 +733,11 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 if (action === "scan") {
                     e.preventDefault();
                     triggerScan();
+                    return;
+                }
+                if (action === "scan-http") {
+                    e.preventDefault();
+                    void triggerHttpScan();
                     return;
                 }
                 if (action === "open-settings") {

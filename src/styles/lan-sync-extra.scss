@@ -169,6 +169,8 @@
 .syfe-lantemp__pane[hidden] { display: none; }
 .syfe-lantemp__sec { display: flex; flex-direction: column; gap: 6px; }
 .syfe-lantemp__label { font-weight: 600; }
+.syfe-lantemp__label--row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.syfe-lantemp__scanbtn { flex: none; white-space: nowrap; padding: 2px 8px; min-height: 24px; font-size: 12px; font-weight: normal; }
 .syfe-lantemp__hint { font-size: 12px; opacity: .62; line-height: 1.55; }
 .syfe-lantemp__muted { font-size: 12px; opacity: .6; font-weight: normal; }
 .syfe-lantemp__row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

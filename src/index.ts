@@ -470,6 +470,7 @@ import {
     updateLanTempPendingSelection,
     resolveLanTempReceiveDir,
     handleLocalSendCancelNotification, parseLanTempLocalSendAddress, verifyLanTempPin,
+    lanTempLocalSendRegister, scanLanLocalSendHosts, scanLanLocalSendSubnets, getLanLocalSendScanSnapshot,
     type LanTempConnection,
 } from "./api/lan-sync-temp";
 import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-link-placements";
@@ -12822,6 +12823,25 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     buildLocalSendAnnouncementForTest(): string {
         return buildLocalSendAnnouncementForTest();
+    }
+
+    /** 测试用：向目标 LocalSend v2 接收端执行 POST /api/localsend/v2/register 探测确认。 */
+    async lanTempLocalSendRegisterForTest(baseUrl: string, timeoutMs = 6000): Promise<any> {
+        return await lanTempLocalSendRegister(baseUrl, timeoutMs);
+    }
+
+    /** 测试用：对指定主机集合并发执行 register 探测（参考 LocalSend scan_subnet 默认并发 50 / 超时 500ms）。 */
+    async scanLocalSendHostsForTest(hosts: string[], opts: any = {}): Promise<any> {
+        return await scanLanLocalSendHosts(hosts, opts || {});
+    }
+
+    /** 测试用：触发按网卡 /24 子网的 LocalSend 回退扫描（可传 interfaceIps/hosts/port/protocols 覆盖）。 */
+    async scanLocalSendSubnetsForTest(opts: any = {}): Promise<any> {
+        return await scanLanLocalSendSubnets({...(opts || {}), plugin: this as any});
+    }
+
+    localSendScanSnapshotForTest(): any {
+        return getLanLocalSendScanSnapshot();
     }
 
     /** 测试用：重启/停止局域网发现（验证 LocalSend 组播监听启停与调试快照）。 */

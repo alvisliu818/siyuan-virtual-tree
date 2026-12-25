@@ -1485,6 +1485,58 @@ export function injectLanLocalSendAnnouncementForTest(message: string, address =
     return true;
 }
 
+/** 参考 LocalSend discovery::probe：把 /v2/register 探测结果并入 LocalSend 发现表（忽略本机自身与无效响应）。 */
+export function observeLocalSendRegisterPeer(probe: {
+    name?: string;
+    address?: string;
+    port?: number;
+    tls?: boolean;
+    fingerprint?: string;
+    version?: string;
+    deviceModel?: string;
+    download?: boolean;
+}): LanPeer | null {
+    const address = String(probe?.address || "").trim().slice(0, 128);
+    const port = Math.max(0, Math.round(Number(probe?.port) || 0));
+    const fingerprint = String(probe?.fingerprint || "").trim().slice(0, 128);
+    if (!address || !port || !fingerprint) return null;
+    const tls = probe?.tls === true;
+    if (fingerprint.toLowerCase() === deviceId().toLowerCase()) return null;
+    const ownCertFp = String(pluginRef?.config?.[LS_TLS_FP_KEY] || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
+    if (tls && ownCertFp && fingerprint.toUpperCase() === ownCertFp) return null;
+    const peerId = `localsend:${fingerprint}`;
+    const prev = localSendPeers.get(peerId);
+    const version = String(probe?.version || "").trim().slice(0, 24);
+    if (version && !/^2(?:\.|$)/.test(version)) return null;
+    const peer: LanPeer = {
+        deviceId: peerId,
+        name: String(probe?.name || "局域网互传设备").trim().slice(0, RECENT_PEER_NAME_MAX) || "局域网互传设备",
+        address,
+        port,
+        roots: [],
+        lastSeen: Date.now(),
+        tempEnabled: true,
+        tempToken: "",
+        tempPinRequired: false,
+        tempSenderId: fingerprint,
+        protocol: "localsend",
+        version,
+        deviceModel: String(probe?.deviceModel || "").trim().slice(0, 80),
+        tls,
+        certFingerprint: tls ? fingerprint.toUpperCase() : undefined,
+        hasDownload: probe?.download === true,
+    };
+    localSendPeers.set(peerId, peer);
+    if (!prev || prev.address !== peer.address || prev.port !== peer.port || prev.name !== peer.name || prev.lastSeen + 5000 < peer.lastSeen) {
+        recordLanVerbose("discovery", `HTTP 探测发现 LocalSend 设备 ${peer.name} ${peer.address}:${peer.port}`, {
+            version: peer.version || "",
+            model: peer.deviceModel || "",
+            tls: tls ? "https" : "http",
+        });
+    }
+    return peer;
+}
+
 /** 测试用：返回当前是否会广播 LocalSend 组播公告以及公告正文。 */
 export function buildLocalSendAnnouncementForTest(): string {
     try {
