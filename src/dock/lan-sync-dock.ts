@@ -64,6 +64,7 @@ import {openLanFolderIgnoresDialog} from "../components/lan-sync-ignores-dialog"
 import {openLanFolderStatusDialog} from "../components/lan-sync-folder-status-dialog";
 import {formatLanFolderStatusBrief, getLanFolderStatusSnapshot} from "../api/lan-sync-folder-status";
 import {openLanNeedDialog} from "../components/lan-sync-need-dialog";
+import {openLanFileIndexDialog} from "../components/lan-sync-file-index-dialog";
 import {formatLanSyncNeedBrief, getLanSyncNeedSummaries, type LanSyncNeedSummary} from "../api/lan-sync-need";
 import {openOdRecoveryDialog} from "../components/od-recovery-dialog";
 import {openLanLinksDialog} from "../components/lan-links-dialog";
@@ -960,6 +961,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                 <button class="b3-button b3-button--text" data-failed-items="${esc(t.id)}" title="查看该任务失败的文件、原因与次数，可只重试这些路径">失败项${failedCount ? ` (${failedCount})` : ""}…</button>
                                 <button class="b3-button b3-button--text" data-folder-status="${esc(t.id)}" title="查看该任务最新的文件夹状态快照（参考 Syncthing /rest/db/status 与 Syncthing Android FolderStatus）">文件夹状态…</button>
                                 <button class="b3-button b3-button--text" data-need-items="${esc(t.id)}" title="查看该任务待处理项、对端还需与仅拉取本机变更清单（参考 Syncthing /rest/db/need、/rest/db/remoteneed、/rest/db/localchanged）">待处理项…</button>
+                                <button class="b3-button b3-button--text" data-file-index="${esc(t.id)}" title="浏览该任务的文件索引与单文件详情（参考 Syncthing /rest/db/browse、/rest/db/file）：基线、待处理、失败项、历史版本与最近变更">文件索引…</button>
                                 <button class="b3-button b3-button--text" data-ignore-rules="${esc(t.id)}" title="编辑本端根目录 .stignore 忽略规则并测试路径是否会被忽略（参考 Syncthing /rest/db/ignores）">忽略规则…</button>
                                 <button class="b3-button b3-button--text" data-ignored-deletes="${esc(t.id)}">已忽略删除…</button>
                                 <button class="b3-button b3-button--text" data-edit="${esc(t.id)}">编辑任务…</button>
@@ -1547,6 +1549,11 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 if (needItemsEl) {
                     openLanNeedDialog(plugin as any, String(needItemsEl.dataset.needItems || ""));
                     window.setTimeout(() => { void refreshNeedSummaries(); }, 500);
+                    return;
+                }
+                const fileIndexEl = target.closest("[data-file-index]") as HTMLElement | null;
+                if (fileIndexEl) {
+                    openLanFileIndexDialog(plugin as any, String(fileIndexEl.dataset.fileIndex || ""));
                     return;
                 }
                 const ignoreRulesEl = target.closest("[data-ignore-rules]") as HTMLElement | null;

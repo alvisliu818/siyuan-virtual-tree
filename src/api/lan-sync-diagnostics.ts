@@ -34,6 +34,7 @@ import {buildLanCompletionSnapshot, getLanTotalSyncCompletion, formatLanCompleti
 import {collectLanFolderIgnores, formatLanFolderIgnoresReportLines, summarizeLanFolderIgnores} from "./lan-sync-ignores";
 import {formatLanFolderStatusReportLines, formatLanFolderStatusSummaryDetail, getLanFolderStatusSnapshots, summarizeLanFolderStatus} from "./lan-sync-folder-status";
 import {listLanSyncNeedSnapshots, formatLanSyncNeedReportLines, formatLanSyncNeedSummaryDetail, summarizeLanSyncNeed, summarizeLanSyncNeedSnapshots} from "./lan-sync-need";
+import {loadLanSyncFileIndex, summarizeLanSyncFileIndexBundle, summarizeLanSyncFileIndexBundles, formatLanSyncFileIndexAggregateDetail, formatLanSyncFileIndexReportLines, type LanSyncFileIndexBundle} from "./lan-sync-file-index";
 import {getLanDiscoverySettings, lanLocalIPv4, listLanRecentPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr, getLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryErrors} from "./lan-sync-discovery";
 import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVerboseLogs, normalizeLanDebugFacilities, normalizeLanDebugFacilitiesText, resolveLanSyncAuditFilePath, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, LAN_SYSTEM_LOG_MAX} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
@@ -234,6 +235,15 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         needSnapshots = await listLanSyncNeedSnapshots(plugin);
     } catch { /* 待处理清单只读失败不影响其它诊断内容 */ }
     const needSummary = summarizeLanSyncNeedSnapshots(needSnapshots);
+    let fileIndexBundles: LanSyncFileIndexBundle[] = [];
+    try {
+        for (const task of tasks) {
+            const localRoot = deviceLocalRoot(task as any) || String(task.localRoot || "");
+            fileIndexBundles.push(await loadLanSyncFileIndex(plugin as any, {id: task.id, name: task.name || task.id, localRoot}));
+        }
+    } catch { /* 文件索引只读失败不影响其它诊断内容 */ }
+    const fileIndexSummaries = fileIndexBundles.map(summarizeLanSyncFileIndexBundle);
+    const fileIndexAggregate = summarizeLanSyncFileIndexBundles(fileIndexBundles);
     let folderIgnores: Awaited<ReturnType<typeof collectLanFolderIgnores>> = [];
     try {
         folderIgnores = await collectLanFolderIgnores(tasks);
@@ -291,6 +301,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 对端完成度与总体同步进度:${formatLanCompletionSummaryDetail(completionTotal, {allRecordedDevices: true})}（参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion / LocalCompletion / RestApi.getTotalSyncCompletion）`,
         `- 文件夹状态:${formatLanFolderStatusSummaryDetail(folderStatusSummary)}（参考 Syncthing /rest/db/status 与 Syncthing Android FolderStatus / RestApi.getFolderStatus）`,
         `- 待处理清单:${formatLanSyncNeedSummaryDetail(needSummary)}（参考 Syncthing /rest/db/need、/rest/db/remoteneed、/rest/db/localchanged 与 Web GUI Needed / Out of Sync Items / Local Changed Files）`,
+        `- 文件索引:${formatLanSyncFileIndexAggregateDetail(fileIndexAggregate)}（参考 Syncthing /rest/db/browse、/rest/db/file 与 Web GUI 文件索引浏览/详情）`,
         `- 任务本机文件监听:任务级 FSWatcherEnabled 可用（关闭后不再 fs.watch 本机目录，仍接收对端实时通知；本机改动靠自动同步或定时重扫发现）`,
         "",
         "",
@@ -336,6 +347,11 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         "",
         "- 机制:每轮预览/同步保存各任务最新待处理清单到库外 local-state（每任务一份，最多 200 个任务、每清单最多 20000 项）：本端待处理项按最终计划记录上传/下载/删除对端/对端已删除/冲突/跳过，对端还需与摘要统计 remoteNeedFiles 同源，仅拉取本机变更来自仅拉取保护的修改/新增/删除；出错且无新计划时沿用上次清单并标记；文件级协议不区分 Syncthing 的 progress/queued/rest 运行队列与块级字段；参考 Syncthing /rest/db/need、/rest/db/remoteneed、/rest/db/localchanged 与 Web GUI neededFilesModalView / remoteNeededFilesModalView / localChangedFilesModalView",
         ...formatLanSyncNeedReportLines(needSnapshots),
+        "",
+        `## 文件索引与单文件详情（/rest/db/browse、/rest/db/file，${fileIndexSummaries.length} 个任务）`,
+        "",
+        "- 机制:文件索引由上次同步基线（本机/对端大小、修改时间、可选哈希）、最新待处理清单、失败项、历史版本与最近变更汇总而成，不重新扫描磁盘或网络；单文件详情在本机实时 stat 文件存在/大小/修改时间；文件级协议不记录目录/符号链接、块哈希与版本向量；参考 Syncthing /rest/db/browse 与 /rest/db/file",
+        ...formatLanSyncFileIndexReportLines(fileIndexSummaries),
         "",
         "## 会话传输统计",
         "",
@@ -1099,6 +1115,15 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
     const bundleNeedAggregate = summarizeLanSyncNeedSnapshots(bundleNeed);
     const bundleNeedSummaries = bundleNeed.map(s => summarizeLanSyncNeed(s));
     const bundleTasks = parseLanSyncTasks(config.lanSyncTasks);
+    let bundleFileIndex: LanSyncFileIndexBundle[] = [];
+    try {
+        for (const task of bundleTasks) {
+            const localRoot = deviceLocalRoot(task as any) || String(task.localRoot || "");
+            bundleFileIndex.push(await loadLanSyncFileIndex(plugin as any, {id: task.id, name: task.name || task.id, localRoot}));
+        }
+    } catch { /* 文件索引只读失败不影响支持包 */ }
+    const bundleFileIndexSummaries = bundleFileIndex.map(summarizeLanSyncFileIndexBundle);
+    const bundleFileIndexAggregate = summarizeLanSyncFileIndexBundles(bundleFileIndex);
     let bundleIgnoreRecords: Awaited<ReturnType<typeof collectLanFolderIgnores>> = [];
     try {
         bundleIgnoreRecords = await collectLanFolderIgnores(bundleTasks);
@@ -1124,6 +1149,8 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         folderStatus: bundleFolderStatus,
         needSummary: bundleNeedAggregate,
         needSnapshots: bundleNeedSummaries,
+        fileIndexSummary: bundleFileIndexAggregate,
+        fileIndexSnapshots: bundleFileIndexSummaries,
         ignoreSummary: summarizeLanFolderIgnores(bundleIgnoreRecords),
         server: {
             running: isLanSyncServerRunning(),
@@ -1228,6 +1255,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         "- ignores.json：各任务根目录 .stignore 原文、展开后的有效规则、错误与生效状态（参考 Syncthing /rest/db/ignores 与 Syncthing Android RestApi.getFolderIgnoreList）",
         "- folder-status.json：各任务最新的文件夹状态快照（状态/状态变化时间、本机与全局文件数/字节、需处理与待删除项、已同步、完成度、对端完成度、忽略规则、无效文件、仅拉取未回传、失败项、健康与监听异常；参考 Syncthing /rest/db/status 与 Syncthing Android FolderStatus）",
         "- need.json：各任务最新的待处理项/对端还需/仅拉取本机变更清单（本端待处理项含上传/下载/删除对端/对端已删除/冲突/跳过及大小与原因，对端还需与摘要统计同源，仅拉取变更含修改/新增/删除；参考 Syncthing /rest/db/need、/rest/db/remoteneed、/rest/db/localchanged 与 Web GUI Needed / Out of Sync Items / Local Changed Files）",
+        "- file-index.json：各任务文件索引摘要与需关注条目（来自同步基线、待处理清单、失败项、历史版本与最近变更的只读汇总，不重新扫描磁盘/网络；参考 Syncthing /rest/db/browse、/rest/db/file）",
         "",
         "隐私说明：本支持包中的令牌/密码均已脱敏，不包含可用连接凭据；如需迁移完整配置请使用设置页的“导出配置”。",
         "",
@@ -1247,6 +1275,14 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         "ignores.json": JSON.stringify({generatedAt: generatedAt.toISOString(), tasks: bundleIgnoreRecords}, null, 2),
         "folder-status.json": JSON.stringify({generatedAt: generatedAt.toISOString(), summary: bundleFolderStatusSummary, snapshots: bundleFolderStatus}, null, 2),
         "need.json": JSON.stringify({generatedAt: generatedAt.toISOString(), summary: bundleNeedAggregate, tasks: bundleNeed}, null, 2),
+        "file-index.json": JSON.stringify({
+            generatedAt: generatedAt.toISOString(),
+            summary: bundleFileIndexAggregate,
+            tasks: bundleFileIndex.map((b, i) => ({
+                ...bundleFileIndexSummaries[i],
+                issueEntries: b.entries.filter(e => e.issueCount > 0).slice(0, 2000),
+            })),
+        }, null, 2),
     };
     if (systemErrors.length) {
         files["errors.json"] = JSON.stringify(systemErrors.map(e => ({

@@ -362,7 +362,7 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER, inspectLanIgnorePath} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, seedLanSyncBaselineForTest, clearSyncBaseline, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER, inspectLanIgnorePath} from "./api/lan-sync";
 import {recordLanRecentChangesFromReport, listLanRecentChanges, clearLanRecentChanges, filterLanRecentChanges, withoutUselessRecentChanges, formatLanRecentFolderPath, fileNameOfRecentPath, canOpenLanRecentChange, formatLanRecentTime, LAN_RECENT_CHANGES_KEY} from "./api/lan-sync-recent-changes";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest, summarizeLanPendingAccess, getLanPendingAccessStore, resetLanPendingAccessForTest, restoreLanPendingAccessForTest, ignoreLanPendingDevice, ignoreLanPendingFolder, dismissLanPendingDevice, dismissLanPendingFolder, restoreLanIgnoredDevice, restoreLanIgnoredFolder, clearLanPendingRequests, formatLanPendingAccessDetail, formatLanPendingDeviceLine, formatLanPendingFolderLine, LAN_PENDING_TTL_MS} from "./api/lan-sync-pending";
 import {recordLanDeviceSeen, recordLanFolderScan, recordLanFolderStatsFromReport, getLanDeviceStatsSnapshot, getLanFolderStatsForTask, getLanPeerStatsStoreForTest, restoreLanPersistentStatsForTest, resetLanPersistentStatsForTest, flushLanPersistentStats, summarizeLanPersistentStats, formatLanStatsSummaryDetail, formatLanDeviceStatsBrief, formatLanFolderStatsBrief, formatLanFolderStatsLine, LAN_PEER_STATS_SESSION_GAP_MS, LAN_PEER_STATS_MAX_DEVICES} from "./api/lan-sync-peer-stats";
@@ -370,6 +370,7 @@ import {recordLanTaskCompletion, getLanCompletionRecords, getLanTaskCompletionRe
 import {LAN_IGNORES_MAX_BYTES, LAN_IGNORES_MAX_LINES, normalizeLanFolderIgnoreLines, getLanFolderIgnores, saveLanFolderIgnores, testLanFolderIgnorePath, formatLanFolderIgnoresBrief, formatLanIgnoreTestResult} from "./api/lan-sync-ignores";
 import {LAN_FOLDER_STATUS_STORAGE_KEY, buildLanFolderStatusSnapshot, recordLanFolderStatus, recordLanFolderStatusForRun, getLanFolderStatusSnapshot, getLanFolderStatusSnapshots, clearLanFolderStatusSnapshots, resetLanFolderStatusStoreForTest, summarizeLanFolderStatus, formatLanFolderStatusBrief, formatLanFolderStatusReportLines, formatLanFolderStatusSummaryDetail, formatLanFolderStatusTime, lanFolderStatusStateLabel} from "./api/lan-sync-folder-status";
 import {buildLanSyncNeedSnapshot, recordLanSyncNeedForRun, getLanSyncNeedSnapshot, listLanSyncNeedSnapshots, getLanSyncNeedSummaries, clearLanSyncNeedSnapshot, readLanSyncNeedStoreRawForTest, restoreLanSyncNeedStoreRawForTest, summarizeLanSyncNeed, summarizeLanSyncNeedSnapshots, formatLanSyncNeedBrief, formatLanSyncNeedReportLines, formatLanSyncNeedSummaryDetail} from "./api/lan-sync-need";
+import {buildLanSyncFileIndex, loadLanSyncFileIndex, buildLanSyncFileDetail, listLanSyncDirectory, searchLanSyncFileIndex, summarizeLanSyncFileIndexBundle, summarizeLanSyncFileIndexBundles, formatLanSyncFileIndexAggregateDetail, formatLanSyncFileIndexSummaryDetail, formatLanSyncFileIndexReportLines, normalizeLanSyncIndexPath} from "./api/lan-sync-file-index";
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
 import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget, noteLanSystemError, getLanSystemErrors, getLanSystemErrorCount, clearLanSystemErrors, restoreLanSystemErrorsForTest, resetLanSystemErrorsForTest, formatLanSystemErrorLine, formatLanSystemErrorDetail} from "./api/lan-sync-stats";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
@@ -15780,6 +15781,259 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch { /* 忽略 */ }
         await restoreLanSyncNeedStoreRawForTest(saved.needStoreRaw ?? null);
         delete (window as any).__syfeTest0524Saved;
+    }
+
+    /** 调试/测试：0.6.525 文件索引与单文件详情（参考 Syncthing /rest/db/browse、/rest/db/file）。 */
+    async lanSyncReferenceEnhancements0525ForTest(seedUi = false): Promise<string> {
+        const savedLogs = listLanSystemLogs({limit: LAN_SYSTEM_LOG_MAX});
+        const savedErrors = getLanSystemErrors();
+        const cfg = (this as any).config || ((this as any).config = {});
+        const savedTasksRaw = cfg.lanSyncTasks;
+        const savedNeedRaw = await readLanSyncNeedStoreRawForTest();
+        await restoreLanSyncNeedStoreRawForTest(null);
+        const nreq = getNativeRequire();
+        if (!nreq) {
+            await restoreLanSyncNeedStoreRawForTest(savedNeedRaw);
+            return JSON.stringify({fsOk: false});
+        }
+        const fs = nreq("fs");
+        const path = nreq("path");
+        const ws = String((window as any)?.siyuan?.config?.system?.workspaceDir || "");
+        const base = path.join(ws, "temp", "syfe-file-index-0525");
+        const pureRoot = path.join(base, "pure-root");
+        const rmrf = (p: string): void => {
+            try { fs.rmSync(p, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        };
+        const T0 = Date.UTC(2026, 11, 25, 9, 0, 0); // 2026-12-25 17:00:00 CST
+        const taskId = "task-0525-index";
+        let res: any = {};
+        try {
+            rmrf(base);
+            fs.mkdirSync(path.join(pureRoot, "Tine"), {recursive: true});
+            fs.mkdirSync(path.join(pureRoot, "Docs"), {recursive: true});
+            fs.writeFileSync(path.join(pureRoot, "Tine", "a.md"), "hello", "utf8");
+            const baseline: any = {
+                "Tine/a.md": {size: 5, localMtime: T0, remoteSize: 5, remoteMtime: T0, localHash: "lh-a", remoteHash: "rh-a"},
+                "Tine/synced.md": {size: 2048, localMtime: T0, remoteSize: 2048, remoteMtime: T0, localHash: "lh-s", remoteHash: "rh-s"},
+                "Docs/readme.md": {size: 300, localMtime: T0, remoteSize: 300, remoteMtime: T0},
+                "root.md": {size: 10, localMtime: T0, remoteSize: 10, remoteMtime: T0},
+            };
+            const task: any = {
+                id: taskId, name: "文件索引测试",
+                localRoot: pureRoot, localRootDesktop: pureRoot, localRootMobile: "",
+                remoteUrl: "", remoteRootId: "", remoteToken: "",
+                direction: "both", group: "", includeRules: "", excludeRules: "",
+                ignoreRules: "", autoMinutes: 0, paused: false, liveSync: false,
+                ignoreSyntax: "glob", disableFsync: true,
+            };
+            const report: any = {
+                pushed: [], pulled: [], deletedRemote: [], deletedLocal: [], remoteDeleted: [], ignoredRemoteDeletes: [],
+                conflicts: [], conflictCopies: [], skipped: [],
+                localChanges: ["Tine/f.md"], localAdditions: [], localDeletions: ["Tine/g.md"],
+                plan: [
+                    {path: "Tine/a.md", kind: "push", size: 5},
+                    {path: "Tine/b.md", kind: "pull", size: 0, remoteSize: 40},
+                    {path: "Tine/d.md", kind: "conflict", size: 300, remoteSize: 400, reason: "both-changed", choice: "keepRemote"},
+                    {path: "Tine/e.md", kind: "skip", size: 100, reason: "receive-only-protect"},
+                ],
+                remoteNeedPaths: ["Tine/a.md", "Tine/c.md"],
+                stats: {},
+            };
+            await recordLanSyncNeedForRun(this as any, task, {
+                report, preview: false, phase: "done", trigger: "manual",
+                message: "文件索引测试", now: T0,
+            });
+            await seedLanSyncBaselineForTest(this as any, taskId, baseline);
+            const snap = await getLanSyncNeedSnapshot(this as any, taskId);
+            const failedItems: any = [
+                {taskId, path: "Tine\\fail.md", kind: "push", reason: "EPERM", firstAt: T0 - 1000, lastAt: T0, attempts: 2},
+            ];
+            const versions: any = [
+                {archiveRel: ".lansync-versions/Tine/a.md.1", rel: "Tine\\a.md", size: 4, archivedAt: T0 - 2000, kind: "simple"},
+            ];
+            const recent: any = [
+                {id: 1, time: T0 - 3000, taskId, taskName: "文件索引测试", path: "Tine/a.md", action: "modified", type: "file", source: "local", modifiedBy: "本机"},
+            ];
+            const entries = buildLanSyncFileIndex({taskId, baseline, needSnapshot: snap, failedItems, versions, recentChanges: recent});
+            const byPath = new Map(entries.map(e => [e.path, e]));
+            const rootRows = listLanSyncDirectory(entries, "");
+            const tineRows = listLanSyncDirectory(entries, "Tine");
+            const search = searchLanSyncFileIndex(entries, "不存在的路径xyz");
+            const searchA = searchLanSyncFileIndex(entries, "Tine/a");
+            const searchFail = searchLanSyncFileIndex(entries, "fail");
+            const bundleFixture: any = {
+                generatedAt: T0, taskId, taskName: "文件索引测试", localRoot: pureRoot,
+                entries, needSnapshot: snap, versions, recentChanges: recent,
+            };
+            const da = buildLanSyncFileDetail(bundleFixture, "Tine/a.md");
+            const db = buildLanSyncFileDetail(bundleFixture, "Tine/b.md");
+            const dd = buildLanSyncFileDetail(bundleFixture, "Tine/d.md");
+            const df = buildLanSyncFileDetail(bundleFixture, "Tine/f.md");
+            const dg = buildLanSyncFileDetail(bundleFixture, "Tine/g.md");
+            const dfail = buildLanSyncFileDetail(bundleFixture, "Tine/fail.md");
+            const dsynced = buildLanSyncFileDetail(bundleFixture, "Tine/synced.md");
+            const pureOk = entries.length === 11
+                && byPath.get("Tine/a.md")?.baseline?.localHash === "lh-a"
+                && byPath.get("Tine/a.md")?.need?.action === "upload"
+                && byPath.get("Tine/a.md")?.remoteNeed === true
+                && byPath.get("Tine/a.md")?.issueCount === 2
+                && byPath.get("Tine/a.md")?.versionCount === 1
+                && byPath.get("Tine/a.md")?.recent.length === 1
+                && byPath.get("Tine/fail.md")?.failed?.attempts === 2
+                && byPath.get("Tine/fail.md")?.failed?.kind === "push"
+                && byPath.get("Tine/f.md")?.localChange === "modified"
+                && byPath.get("Tine/g.md")?.localChange === "deleted"
+                && byPath.get("Tine/c.md")?.remoteNeed === true
+                && rootRows.length === 3 && rootRows[0].type === "dir" && rootRows[0].name === "Docs"
+                && rootRows[1].type === "dir" && rootRows[1].name === "Tine" && rootRows[1].fileCount === 9
+                && rootRows[2].type === "file" && rootRows[2].name === "root.md"
+                && tineRows.length === 9 && tineRows.every(r => r.type === "file")
+                && tineRows[0].path === "Tine/a.md"
+                && search.results.length === 0 && searchA.total === 1 && searchA.results[0].path === "Tine/a.md"
+                && searchFail.total === 1 && searchFail.results[0].path === "Tine/fail.md"
+                && !!snap && snap.need.length === 4 && snap.remoteNeed.length === 2 && snap.localChanged.length === 2;
+            const detailOk = !!da && !!db && !!dd && !!df && !!dg && !!dfail && !!dsynced
+                && da.availability === "both" && da.availabilityLabel.includes("上次同步基线")
+                && da.summary.includes("待处理：上传到对端") && da.summary.includes("对端还需")
+                && da.summary.includes("历史版本 1 个") && da.summary.includes("最近变更 1 条")
+                && da.baseline?.localHash === "lh-a" && da.baseline?.remoteHash === "rh-a"
+                && da.onDisk.checked === true && da.onDisk.exists === true && da.onDisk.size === 5
+                && da.versions.length === 1 && da.recent.length === 1 && da.recent[0].sourceLabel === "本机"
+                && da.report.some(l => l.includes("文件详情（参考 Syncthing /rest/db/file）"))
+                && da.report.some(l => l.includes("本机文件(实时):存在") && l.includes("5 B"))
+                && da.report.some(l => l.includes("哈希 lh-a"))
+                && db.availability === "remote-only" && db.onDisk.checked === true && db.onDisk.exists === false
+                && !!db.plan && db.plan.action === "download"
+                && dd.availability === "both" && dd.availabilityLabel.includes("冲突待处理") && dd.plan?.choice === "keepRemote"
+                && df.localChange?.kind === "modified" && df.availability === "local-only"
+                && dg.localChange?.kind === "deleted" && dg.availability === "remote-only" && dg.availabilityLabel.includes("本机已删除")
+                && dfail.failed?.kindLabel === "推送失败" && dfail.failed?.reason === "EPERM" && dfail.failed?.attempts === 2
+                && dsynced.summary.includes("无待处理") && dsynced.availability === "both";
+            const normOk = normalizeLanSyncIndexPath(".\\Tine\\a.md") === "Tine/a.md"
+                && normalizeLanSyncIndexPath("../x") === ""
+                && normalizeLanSyncIndexPath("/Tine//a.md/") === "Tine/a.md";
+            const loaded = await loadLanSyncFileIndex(this as any, {id: taskId, name: "文件索引测试", localRoot: pureRoot} as any);
+            const loadedByPath = new Map(loaded.entries.map(e => [e.path, e]));
+            const sum = summarizeLanSyncFileIndexBundle(loaded);
+            const agg = summarizeLanSyncFileIndexBundles([loaded]);
+            const loadOk = loaded.taskId === taskId && loaded.localRoot === pureRoot && loaded.entries.length === 10
+                && loadedByPath.get("Tine/a.md")?.baseline?.localHash === "lh-a"
+                && loadedByPath.get("Tine/a.md")?.need?.action === "upload"
+                && loadedByPath.get("Tine/b.md")?.need?.action === "download"
+                && loadedByPath.get("Tine/c.md")?.remoteNeed === true
+                && loadedByPath.get("Tine/f.md")?.localChange === "modified"
+                && loadedByPath.get("Tine/g.md")?.localChange === "deleted"
+                && sum.indexedFiles === 10 && sum.baselineFiles === 4 && sum.needFiles === 4
+                && sum.remoteNeedFiles === 2 && sum.localChangedFiles === 2 && sum.issueFiles === 7
+                && sum.failedFiles === 0 && sum.versionEntries === 0
+                && formatLanSyncFileIndexSummaryDetail(sum).includes("索引 10 个文件")
+                && formatLanSyncFileIndexAggregateDetail(agg).includes("1 个任务共索引 10 个文件");
+            try { await saveLanSyncTasks(this as any, [task]); } catch { cfg.lanSyncTasks = JSON.stringify([task]); }
+            const diag = await buildLanSyncDiagnosticsReport(this as any);
+            const diagOk = diag.includes("## 文件索引与单文件详情（/rest/db/browse、/rest/db/file，1 个任务）")
+                && diag.includes("文件索引:1 个任务共索引 10 个文件")
+                && diag.includes("文件索引测试：索引 10 个文件")
+                && diag.includes("基线 4 · 待处理 4 · 对端还需 2");
+            const bundle = await buildLanSyncSupportBundle(this as any);
+            const fileIndexJson = JSON.parse(bundle.files["file-index.json"] || "{}");
+            const runtimeJson = JSON.parse(bundle.files["runtime.json"] || "{}");
+            const readme = bundle.files["README.txt"] || "";
+            const bundleOk = fileIndexJson.summary?.totalTasks === 1
+                && fileIndexJson.summary?.indexedFiles === 10
+                && fileIndexJson.summary?.issueFiles === 7
+                && fileIndexJson.summary?.versionEntries === 0
+                && fileIndexJson.tasks?.length === 1 && fileIndexJson.tasks[0].taskId === taskId
+                && fileIndexJson.tasks[0].issueEntries?.length === 7
+                && fileIndexJson.tasks[0].issueEntries?.some((e: any) => e.path === "Tine/a.md" && e.issueCount === 2 && e.versionCount === 0 && e.baseline?.localHash === "lh-a")
+                && runtimeJson.fileIndexSummary?.totalTasks === 1
+                && runtimeJson.fileIndexSummary?.indexedFiles === 10
+                && runtimeJson.fileIndexSnapshots?.length === 1 && runtimeJson.fileIndexSnapshots[0].taskId === taskId
+                && runtimeJson.fileIndexSnapshots[0].issueFiles === 7
+                && readme.includes("file-index.json");
+            const reportLines = formatLanSyncFileIndexReportLines([sum]).join("\n");
+            const formatOk = reportLines.includes("文件索引测试") && reportLines.includes("索引 10 个文件")
+                && formatLanSyncFileIndexAggregateDetail({totalTasks: 0, indexedFiles: 0, baselineFiles: 0, issueFiles: 0, versionEntries: 0}).includes("尚无文件索引");
+            res = {pureOk, detailOk, normOk, loadOk, diagOk, bundleOk, formatOk};
+        } finally {
+            try { await saveLanSyncTasks(this as any, parseLanSyncTasks(savedTasksRaw)); } catch { cfg.lanSyncTasks = savedTasksRaw; }
+            try { await clearSyncBaseline(this as any, taskId); } catch { /* 忽略 */ }
+            rmrf(base);
+            await restoreLanSyncNeedStoreRawForTest(savedNeedRaw);
+            restoreLanSystemLogsForTest(savedLogs);
+            restoreLanSystemErrorsForTest(savedErrors);
+        }
+        if (seedUi) {
+            const uiRoot = path.join(ws, "temp", "syfe-file-index-ui-0525");
+            const uiTaskId = "task-ui-file-index-0525";
+            rmrf(uiRoot);
+            fs.mkdirSync(path.join(uiRoot, "Tine"), {recursive: true});
+            fs.mkdirSync(path.join(uiRoot, "Docs"), {recursive: true});
+            fs.writeFileSync(path.join(uiRoot, "Tine", "a.md"), "hello world", "utf8"); // 11 B
+            fs.writeFileSync(path.join(uiRoot, "Tine", "synced.md"), "synced", "utf8"); // 6 B
+            fs.writeFileSync(path.join(uiRoot, "Docs", "readme.md"), "docs!", "utf8"); // 5 B
+            fs.writeFileSync(path.join(uiRoot, "root.md"), "root", "utf8"); // 4 B
+            const rawTasks = cfg.lanSyncTasks;
+            const existing = parseLanSyncTasks(rawTasks).filter(t => t.id !== uiTaskId);
+            const uiTask: any = {
+                id: uiTaskId, name: "文件索引 UI 测试",
+                localRoot: uiRoot, localRootDesktop: uiRoot, localRootMobile: "",
+                remoteUrl: "", remoteRootId: "", remoteToken: "",
+                direction: "both", group: "", includeRules: "", excludeRules: "",
+                ignoreRules: "", autoMinutes: 0, paused: false, liveSync: false,
+                ignoreSyntax: "glob", disableFsync: true,
+            };
+            existing.push(uiTask);
+            try { await saveLanSyncTasks(this as any, existing); } catch { cfg.lanSyncTasks = JSON.stringify(existing); }
+            const uiBaseline: any = {
+                "Tine/a.md": {size: 10, localMtime: T0, remoteSize: 10, remoteMtime: T0, localHash: "sha256-a-old", remoteHash: "sha256-a-old"},
+                "Tine/synced.md": {size: 6, localMtime: T0, remoteSize: 6, remoteMtime: T0, localHash: "sha256-s", remoteHash: "sha256-s"},
+                "Docs/readme.md": {size: 5, localMtime: T0, remoteSize: 5, remoteMtime: T0},
+                "root.md": {size: 4, localMtime: T0, remoteSize: 4, remoteMtime: T0},
+            };
+            const uiReport: any = {
+                pushed: [], pulled: [], deletedRemote: [], deletedLocal: [], remoteDeleted: [], ignoredRemoteDeletes: [],
+                conflicts: [], conflictCopies: [], skipped: [],
+                localChanges: ["Tine/f.md"], localAdditions: [], localDeletions: ["Tine/g.md"],
+                plan: [
+                    {path: "Tine/a.md", kind: "push", size: 11},
+                    {path: "Tine/b.md", kind: "pull", size: 0, remoteSize: 40},
+                    {path: "Tine/d.md", kind: "conflict", size: 300, remoteSize: 400, reason: "both-changed", choice: "keepRemote"},
+                    {path: "Tine/e.md", kind: "skip", size: 1024, reason: "receive-only-protect"},
+                ],
+                remoteNeedPaths: ["Tine/a.md", "Tine/c.md"],
+                stats: {},
+            };
+            await recordLanSyncNeedForRun(this as any, uiTask, {
+                report: uiReport, preview: false, phase: "done", trigger: "manual",
+                message: "文件索引 UI 测试", now: T0,
+            });
+            await seedLanSyncBaselineForTest(this as any, uiTaskId, uiBaseline);
+            (window as any).__syfeTest0525Saved = {__saved: true, tasksRaw: rawTasks, dirs: [uiRoot, base], taskId: uiTaskId};
+        }
+        return JSON.stringify(res);
+    }
+
+    /** 调试/测试：清理 0.6.525 文件索引测试临时目录、任务配置、基线与待处理清单（仅测试窗口使用）。 */
+    async lanSyncFileIndexResetForTest(): Promise<void> {
+        const saved: any = (window as any).__syfeTest0525Saved;
+        if (!saved || !saved.__saved) return;
+        try {
+            const nreq = getNativeRequire();
+            const fs = nreq?.("fs");
+            if (fs) {
+                for (const dir of (saved.dirs || [])) {
+                    try { fs.rmSync(String(dir), {recursive: true, force: true}); } catch { /* 忽略 */ }
+                }
+            }
+        } catch { /* 忽略 */ }
+        try {
+            const cfg = (this as any).config;
+            if (cfg) cfg.lanSyncTasks = saved.tasksRaw;
+            await saveLanSyncTasks(this as any, parseLanSyncTasks(saved.tasksRaw));
+        } catch { /* 忽略 */ }
+        try { await clearSyncBaseline(this as any, String(saved.taskId || "")); } catch { /* 忽略 */ }
+        try { await clearLanSyncNeedSnapshot(this as any, String(saved.taskId || "")); } catch { /* 忽略 */ }
+        delete (window as any).__syfeTest0525Saved;
     }
 
     /** 调试/测试：备份密码加密往返、错误密码拒绝、明文密码不写入导出备份 */

@@ -8122,7 +8122,7 @@ export function pickSyncFs(task: PlatformScopedRoot): {fs: SyncFs; root: string}
 // 而不是整轮结束才写。中途崩溃/关窗时,已推送成功的文件不会在下一轮被
 // 误判成"两侧都改"而反复冲突。
 
-interface BaselineEntry {
+export interface LanSyncBaselineEntry {
     size: number;
     localMtime: number;
     remoteSize: number;
@@ -8132,6 +8132,7 @@ interface BaselineEntry {
     remoteHash?: string;
 }
 
+type BaselineEntry = LanSyncBaselineEntry;
 type BaselineStore = Record<string, Record<string, BaselineEntry>>; // taskId → rel → entry
 const BASELINE_KEY = "lan-sync-baseline.json";
 const BASELINE_SCOPE_KEY = "lan-sync-baseline-scope.json";
@@ -8237,6 +8238,31 @@ async function loadBaseline(plugin: Plugin): Promise<BaselineStore> {
         baselineCache = {};
     }
     return baselineCache;
+}
+
+/** 读取某任务的上次同步基线副本（供文件索引/单文件详情参考 Syncthing /rest/db/browse、/rest/db/file 使用，不触发写入）。 */
+export async function getLanSyncBaselineEntries(plugin: Plugin, taskId: string): Promise<Record<string, LanSyncBaselineEntry>> {
+    if (!taskId) return {};
+    const all = await loadBaseline(plugin);
+    const src = all[taskId] || {};
+    const out: Record<string, LanSyncBaselineEntry> = {};
+    for (const [rel, entry] of Object.entries(src)) {
+        if (!entry || typeof entry !== "object") continue;
+        out[rel] = {...entry};
+    }
+    return out;
+}
+
+/** 调试/测试：仅替换指定临时任务的内存基线条目并落盘（不触碰其它任务；用 clearSyncBaseline 清理）。 */
+export async function seedLanSyncBaselineForTest(
+    plugin: Plugin,
+    taskId: string,
+    entries: Record<string, LanSyncBaselineEntry>,
+): Promise<void> {
+    if (!taskId) return;
+    const all = await loadBaseline(plugin);
+    all[taskId] = JSON.parse(JSON.stringify(entries || {}));
+    await flushBaseline(plugin);
 }
 
 /** 基线存储里是否已有该任务的任一条目(不看目录/对端 scope)。 */
