@@ -10,6 +10,7 @@ import {
     formatLanFolderStatusBytes,
     formatLanFolderStatusTime,
     getLanFolderStatusSnapshot,
+    lanFolderStatusLocalDiffers,
     lanFolderStatusStateLabel,
     lanFolderStatusTriggerLabel,
     type LanFolderStatusSnapshot,
@@ -164,9 +165,11 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
             kv("其中删除", `${v.needDeletes} 项`),
             kv("已同步", `${v.inSyncFiles} 个 / ${formatLanFolderStatusBytes(v.inSyncBytes)}`),
         ].join("");
+        const localDiffers = lanFolderStatusLocalDiffers(v);
         const localLines = [
             kv("文件数", `${v.localFiles} 个`),
             kv("总大小", formatLanFolderStatusBytes(v.localBytes)),
+            kv("与全局对比", localDiffers ? `不一致（全局 ${v.globalFiles} 个 / ${formatLanFolderStatusBytes(v.globalBytes)}）` : "一致"),
             kv("目录", directionLabel(v.direction)),
             kv("本端路径", v.localRoot || "—", v.localRoot),
         ].join("");
@@ -217,12 +220,16 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
         if (!v.hasStats) {
             cards.unshift(`<div class="syfe-lanfolderstatus__nostats" data-folder-status-nostats="1">尚无扫描统计（任务在扫描前结束或出错），以下仅显示运行状态。</div>`);
         }
+        if (localDiffers) {
+            cards.unshift(`<div class="syfe-lanfolderstatus__nostats" data-folder-status-local-differs="1">本机文件夹状态与全局状态不同：本机 ${v.localFiles} 个 / ${formatLanFolderStatusBytes(v.localBytes)}，全局 ${v.globalFiles} 个 / ${formatLanFolderStatusBytes(v.globalBytes)}。可执行「开始同步」或查看待处理项；参考 Syncthing Android 本地文件夹状态差异提示。</div>`);
+        }
         bodyEl.innerHTML = cards.join("");
         bodyEl.dataset.folderStatusSnapshot = JSON.stringify({
             state: v.state,
             hasStats: v.hasStats,
             localFiles: v.localFiles,
             globalFiles: v.globalFiles,
+            localDiffersFromGlobal: localDiffers,
             needFiles: v.needFiles,
             needDeletes: v.needDeletes,
             needTotalItems: v.needTotalItems,

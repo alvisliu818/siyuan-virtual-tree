@@ -2078,21 +2078,43 @@ function deviceId(): string {
     }
 }
 
-function deviceName(plugin?: any): string {
-    const cfg = plugin?.config ?? pluginRef?.config ?? {};
-    const configured = String(cfg.lanSyncDeviceName || "").trim();
-    if (configured) return configured;
+const LAN_DEVICE_ALIAS_ADJECTIVES = ["安静的", "勇敢的", "敏捷的", "明亮的", "温和的", "好奇的", "轻快的", "可靠的", "灵动的", "沉稳的", "清爽的", "热情的"];
+const LAN_DEVICE_ALIAS_ANIMALS = ["海豚", "狐狸", "猫头鹰", "白鹭", "水獭", "松鼠", "鲸鱼", "小熊", "猎豹", "企鹅", "云雀", "萤火虫"];
+
+/** 生成随机设备别名（参考 LocalSend 6d356ed7 设备别名重新生成按钮）；传入 rand 便于确定性测试。 */
+export function generateLanDeviceAlias(rand?: () => number): string {
+    const pick = (list: string[]): string => {
+        let r = 0;
+        try { r = typeof rand === "function" ? Number(rand()) : Math.random(); } catch { r = Math.random(); }
+        if (!Number.isFinite(r) || r < 0) r = 0;
+        if (r >= 1) r = 1 - Number.EPSILON;
+        return list[Math.floor(r * list.length)] || list[0];
+    };
+    return `${pick(LAN_DEVICE_ALIAS_ADJECTIVES)}${pick(LAN_DEVICE_ALIAS_ANIMALS)}`;
+}
+
+/** 本机系统名称：桌面端取主机名，取不到时回退平台默认展示名（移动端无 Node os 时同样回退）。 */
+export function lanLocalSystemName(): string {
     try {
         const req = getNativeRequire();
         if (req) {
             const os = req("os");
             const host = String(os.hostname?.() || "").trim();
-            if (host) return `${host} · SiYuan`;
+            if (host) return host;
         }
     } catch {
         // 忽略
     }
     return isMobileFrontend() ? "SiYuan 移动端" : "SiYuan 桌面端";
+}
+
+function deviceName(plugin?: any): string {
+    const cfg = plugin?.config ?? pluginRef?.config ?? {};
+    const configured = String(cfg.lanSyncDeviceName || "").trim();
+    if (configured) return configured;
+    const host = lanLocalSystemName();
+    if (host && host !== "SiYuan 移动端" && host !== "SiYuan 桌面端") return `${host} · SiYuan`;
+    return host || (isMobileFrontend() ? "SiYuan 移动端" : "SiYuan 桌面端");
 }
 
 function sharedRoots(): LanPeerRoot[] {

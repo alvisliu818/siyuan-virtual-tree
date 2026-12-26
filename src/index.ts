@@ -368,14 +368,14 @@ import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest, summarizeL
 import {recordLanDeviceSeen, recordLanFolderScan, recordLanFolderStatsFromReport, getLanDeviceStatsSnapshot, getLanFolderStatsForTask, getLanPeerStatsStoreForTest, restoreLanPersistentStatsForTest, resetLanPersistentStatsForTest, flushLanPersistentStats, summarizeLanPersistentStats, formatLanStatsSummaryDetail, formatLanDeviceStatsBrief, formatLanFolderStatsBrief, formatLanFolderStatsLine, LAN_PEER_STATS_SESSION_GAP_MS, LAN_PEER_STATS_MAX_DEVICES} from "./api/lan-sync-peer-stats";
 import {recordLanTaskCompletion, getLanCompletionRecords, getLanTaskCompletionRecords, getLatestLanTaskCompletion, getLanDeviceCompletionSummary, getLanLocalTotalCompletion, getLanTotalSyncCompletion, summarizeLanDeviceCompletions, buildLanCompletionSnapshot, formatLanDeviceCompletionBrief, formatLanCompletionSummaryDetail, formatLanTaskCompletionLine, formatLanCompletionReportLines, getLanCompletionStoreForTest, restoreLanCompletionForTest, resetLanCompletionForTest, LAN_COMPLETION_MAX_ENTRIES} from "./api/lan-sync-completion";
 import {LAN_IGNORES_MAX_BYTES, LAN_IGNORES_MAX_LINES, normalizeLanFolderIgnoreLines, getLanFolderIgnores, saveLanFolderIgnores, testLanFolderIgnorePath, formatLanFolderIgnoresBrief, formatLanIgnoreTestResult} from "./api/lan-sync-ignores";
-import {LAN_FOLDER_STATUS_STORAGE_KEY, buildLanFolderStatusSnapshot, recordLanFolderStatus, recordLanFolderStatusForRun, getLanFolderStatusSnapshot, getLanFolderStatusSnapshots, clearLanFolderStatusSnapshots, resetLanFolderStatusStoreForTest, summarizeLanFolderStatus, formatLanFolderStatusBrief, formatLanFolderStatusReportLines, formatLanFolderStatusSummaryDetail, formatLanFolderStatusTime, lanFolderStatusStateLabel} from "./api/lan-sync-folder-status";
+import {LAN_FOLDER_STATUS_STORAGE_KEY, buildLanFolderStatusSnapshot, recordLanFolderStatus, recordLanFolderStatusForRun, getLanFolderStatusSnapshot, getLanFolderStatusSnapshots, clearLanFolderStatusSnapshots, resetLanFolderStatusStoreForTest, summarizeLanFolderStatus, formatLanFolderStatusBrief, formatLanFolderStatusReportLines, formatLanFolderStatusSummaryDetail, formatLanFolderStatusTime, lanFolderStatusStateLabel, lanFolderStatusLocalDiffers} from "./api/lan-sync-folder-status";
 import {buildLanSyncNeedSnapshot, recordLanSyncNeedForRun, getLanSyncNeedSnapshot, listLanSyncNeedSnapshots, getLanSyncNeedSummaries, clearLanSyncNeedSnapshot, readLanSyncNeedStoreRawForTest, restoreLanSyncNeedStoreRawForTest, summarizeLanSyncNeed, summarizeLanSyncNeedSnapshots, formatLanSyncNeedBrief, formatLanSyncNeedReportLines, formatLanSyncNeedSummaryDetail} from "./api/lan-sync-need";
 import {buildLanSyncFileIndex, loadLanSyncFileIndex, buildLanSyncFileDetail, listLanSyncDirectory, searchLanSyncFileIndex, summarizeLanSyncFileIndexBundle, summarizeLanSyncFileIndexBundles, formatLanSyncFileIndexAggregateDetail, formatLanSyncFileIndexSummaryDetail, formatLanSyncFileIndexReportLines, normalizeLanSyncIndexPath} from "./api/lan-sync-file-index";
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
 import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget, noteLanSystemError, getLanSystemErrors, getLanSystemErrorCount, clearLanSystemErrors, restoreLanSystemErrorsForTest, resetLanSystemErrorsForTest, formatLanSystemErrorLine, formatLanSystemErrorDetail} from "./api/lan-sync-stats";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {restartLocalSendHttpsServer} from "./api/lan-sync";
-import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, announceLanDiscoveryNow, buildLanDiscoveryCacheSnapshot, clearLanDiscoveryDebugLogs, getLanDiscoveryDebugLogCount, listLanDiscoveryDebugLogs, recordLanDiscoveryDebugLog, resetLanDiscoveryDebugLogsForTest, formatLanDiscoveryDebugLogLine, formatLanDiscoveryDebugLogsForCopy, formatLanDiscoveryDebugLogTime, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryTimeoutSec, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, isLanInterfaceFilterAllowed, lanDeviceType, lanDeviceModel, getLanDiscoverySettings, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_DEFAULT, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, LOCALSEND_ANNOUNCE_DELAYS_MS, injectLanLocalSendAnnouncementForTest, buildLocalSendAnnouncementForTest, generateLocalSendIdentity, verifyLocalSendSelfSignedCert, getLocalSendIdentity, resetLocalSendIdentityCacheForTest, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, LS_HTTPS_DEFAULT_PORT, listLanDiscoveryRecords, resetLanDiscoveryStoreForTest, getLanDeviceDiscoveryRecord, getLanDeviceBestChannel, getLanDeviceReachability, computeLanDiscoveryReachability, getLanDeviceChannel, clearLanDeviceDiscoveryLogs, recordLanDeviceMulticast, recordLanDeviceReached, recordLanDeviceInbound, recordLanDeviceOutbound, resolveLanPreferredBaseUrl, listLanNetworkInterfaces, buildLanNetworkInterfacePreview, getLocalSendIdentityDetails, resetLocalSendIdentity} from "./api/lan-sync-discovery";
+import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, generateLanDeviceAlias, lanLocalSystemName, getLanDiscoveryDebug, announceLanDiscoveryNow, buildLanDiscoveryCacheSnapshot, clearLanDiscoveryDebugLogs, getLanDiscoveryDebugLogCount, listLanDiscoveryDebugLogs, recordLanDiscoveryDebugLog, resetLanDiscoveryDebugLogsForTest, formatLanDiscoveryDebugLogLine, formatLanDiscoveryDebugLogsForCopy, formatLanDiscoveryDebugLogTime, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryTimeoutSec, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, isLanInterfaceFilterAllowed, lanDeviceType, lanDeviceModel, getLanDiscoverySettings, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_DEFAULT, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, LOCALSEND_ANNOUNCE_DELAYS_MS, injectLanLocalSendAnnouncementForTest, buildLocalSendAnnouncementForTest, generateLocalSendIdentity, verifyLocalSendSelfSignedCert, getLocalSendIdentity, resetLocalSendIdentityCacheForTest, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, LS_HTTPS_DEFAULT_PORT, listLanDiscoveryRecords, resetLanDiscoveryStoreForTest, getLanDeviceDiscoveryRecord, getLanDeviceBestChannel, getLanDeviceReachability, computeLanDiscoveryReachability, getLanDeviceChannel, clearLanDeviceDiscoveryLogs, recordLanDeviceMulticast, recordLanDeviceReached, recordLanDeviceInbound, recordLanDeviceOutbound, resolveLanPreferredBaseUrl, listLanNetworkInterfaces, buildLanNetworkInterfacePreview, getLocalSendIdentityDetails, resetLocalSendIdentity} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, describeLanWatcherIssue, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions, formatLanRunDecision, getLanRunConditionAllow, getLanRunConditionSkip} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
@@ -514,7 +514,7 @@ import {
     lanTempLocalSendV3Nonce, lanTempLocalSendV3Register, lanTempLocalSendV3Probe,
     getLanTempWebSharePagesSnapshot, resolveLanTempWebSharePagesDir, ensureLanTempWebSharePagesDir, resolveLocalSendSenderIdentity,
     cancelActiveLanTempTransfers, cleanupStaleLanTempArtifacts, getLocalSendV3NonceSnapshot,
-    lanTempSendModeOf, normalizeLanTempSendMode, startLanTempOutgoingJob, cancelLanTempOutgoingJob, dismissLanTempOutgoingJob,
+    lanTempSendModeOf, normalizeLanTempSendMode, startLanTempOutgoingJob, cancelLanTempOutgoingJob, retryLanTempOutgoingJob, dismissLanTempOutgoingJob,
     clearFinishedLanTempOutgoingJobs, clearLanTempOutgoingJobs, listLanTempOutgoingJobs, getLanTempOutgoingJob,
     setLanTempOutgoingJobTestModeForTest, resetLanTempOutgoingJobsForTest,
     type LanTempConnection,
@@ -799,11 +799,16 @@ import {openAudioToolsDialog} from "./components/audio-tools-dialog";
 import {openAudioFileInfoDialog, openAudioDiagnosticsDialog} from "./components/audio-info-dialogs";
 import {openReleaseNotesDialog} from "./components/release-notes-dialog";
 import {
+    activeReleaseNotesBanner,
+    clearReleaseNotesBanner,
     collectAllReleaseNotes,
     collectReleaseNotesSince,
     compareReleaseNoteVersions,
     currentPluginVersion,
+    dismissReleaseNotesBanner,
     formatReleaseNotesPlainText,
+    markReleaseNotesBannerPending,
+    readReleaseNotesBannerState,
     renderReleaseNotesHtml,
     shouldAnnounceReleaseNotes,
     sortReleaseNotes,
@@ -10157,6 +10162,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             if (!shouldAnnounceReleaseNotes(previous, current)) return;
             const show = this.config?.showReleaseNotesOnUpdate !== false;
             const notes = show ? collectReleaseNotesSince(previous, current, RELEASE_NOTES) : [];
+            if (show && notes.length) markReleaseNotesBannerPending(previous, current, RELEASE_NOTES);
             this.config.lastAnnouncedVersion = current;
             await saveConfig(this, this.config);
             if (show && notes.length) openReleaseNotesDialog(this, notes, {updateOnly: true});
@@ -11826,6 +11832,30 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async maybeShowReleaseNotesOnUpdateForTest() {
         await this.maybeShowReleaseNotesOnUpdate();
         return this.config?.lastAnnouncedVersion || "";
+    }
+
+    // 更新后接收页横幅（参考 LocalSend e843158c）
+    releaseNotesBannerMarkForTest(previous: string, current: string = currentPluginVersion(this)) {
+        return markReleaseNotesBannerPending(previous, current, RELEASE_NOTES);
+    }
+
+    releaseNotesBannerStateForTest() {
+        return readReleaseNotesBannerState();
+    }
+
+    releaseNotesBannerActiveForTest(current: string = currentPluginVersion(this)) {
+        const active = activeReleaseNotesBanner(current, RELEASE_NOTES);
+        return active ? {state: active.state, versions: active.notes.map(n => n.version)} : null;
+    }
+
+    releaseNotesBannerDismissForTest(version?: string) {
+        dismissReleaseNotesBanner(version);
+        return readReleaseNotesBannerState();
+    }
+
+    releaseNotesBannerClearForTest() {
+        clearReleaseNotesBanner();
+        return true;
     }
 
     // ===== 快速口述润色档案测试/脚本钩子 =====
@@ -13518,6 +13548,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return cancelLanTempOutgoingJob(id);
     }
 
+    lanTempRetryOutgoingJobForTest(id: string): any {
+        return retryLanTempOutgoingJob(this as any, id) || null;
+    }
+
     lanTempDismissOutgoingJobForTest(id: string): boolean {
         return dismissLanTempOutgoingJob(id);
     }
@@ -13537,6 +13571,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     resetLanTempPinFailuresForTest(): void {
         resetLanTempPinFailures();
+    }
+
+    lanGenerateDeviceAliasForTest(seed?: number): string {
+        const n = Number(seed);
+        return generateLanDeviceAlias(typeof seed === "number" && Number.isFinite(n) ? () => n : undefined);
+    }
+
+    lanLocalSystemNameForTest(): string {
+        return lanLocalSystemName();
+    }
+
+    lanFolderStatusLocalDiffersForTest(snapshot: any): boolean {
+        return lanFolderStatusLocalDiffers(snapshot || null);
     }
 
     async lanFetchDirectForTest(url: string, method: string, headers: Record<string, string>, body: any, timeoutMs: number): Promise<any> {
@@ -20535,11 +20582,43 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         addRow("lanSync", "监听地址", "参考 Syncthing ListenAddresses：同步服务端绑定的网卡地址（默认 0.0.0.0 全部网卡）；可填 127.0.0.1 仅本机访问，或指定某块网卡 IP。绑定 127.0.0.1 时不对外广播设备发现；修改后保存设置即重启服务端", this.lanSyncListenHostInput);
         this.lanSyncListenHostInput.addEventListener("input", () => this.renderLanSyncInfo());
 
-        this.lanSyncDeviceNameInput = document.createElement("input");
-        this.lanSyncDeviceNameInput.className = "b3-text-field";
-        this.lanSyncDeviceNameInput.type = "text";
-        this.lanSyncDeviceNameInput.placeholder = "(空 = 用主机名)";
-        addRow("lanSync", "设备名称", "局域网「扫描设备」列表里显示的本机名称;同网段另一台设备按这个名称选中你", this.lanSyncDeviceNameInput);
+        const deviceNameInput = document.createElement("input");
+        deviceNameInput.className = "b3-text-field";
+        deviceNameInput.type = "text";
+        deviceNameInput.placeholder = "(空 = 用主机名)";
+        deviceNameInput.style.flex = "1 1 150px";
+        deviceNameInput.style.minWidth = "120px";
+        this.lanSyncDeviceNameInput = deviceNameInput;
+        const deviceNameBox = document.createElement("div");
+        deviceNameBox.className = "fn__flex";
+        deviceNameBox.style.flex = "1 1 100%";
+        deviceNameBox.style.flexWrap = "wrap";
+        deviceNameBox.style.gap = "6px";
+        deviceNameBox.style.alignItems = "center";
+        const deviceAliasBtn = document.createElement("button");
+        deviceAliasBtn.id = "syfe-ls-device-random";
+        deviceAliasBtn.className = "b3-button b3-button--outline";
+        deviceAliasBtn.type = "button";
+        deviceAliasBtn.textContent = "随机别名";
+        deviceAliasBtn.title = "随机生成一个“形容词+动物”的设备别名，填入后保存设置生效";
+        deviceAliasBtn.addEventListener("click", () => {
+            deviceNameInput.value = generateLanDeviceAlias();
+            deviceNameInput.dispatchEvent(new Event("input", {bubbles: true}));
+            try { showMessage("已生成随机设备名称，保存设置后生效", 2400, "info"); } catch { /* 忽略 */ }
+        });
+        const deviceSystemNameBtn = document.createElement("button");
+        deviceSystemNameBtn.id = "syfe-ls-device-sysname";
+        deviceSystemNameBtn.className = "b3-button b3-button--outline";
+        deviceSystemNameBtn.type = "button";
+        deviceSystemNameBtn.textContent = "使用系统名称";
+        deviceSystemNameBtn.title = "把设备名称设为当前系统主机名（移动端回退为默认展示名），保存设置后生效";
+        deviceSystemNameBtn.addEventListener("click", () => {
+            deviceNameInput.value = lanLocalSystemName();
+            deviceNameInput.dispatchEvent(new Event("input", {bubbles: true}));
+            try { showMessage("已填入系统名称，保存设置后生效", 2400, "info"); } catch { /* 忽略 */ }
+        });
+        deviceNameBox.append(deviceNameInput, deviceAliasBtn, deviceSystemNameBtn);
+        addRow("lanSync", "设备名称", "局域网「扫描设备」列表里显示的本机名称;同网段另一台设备按这个名称选中你。可点「随机别名」生成趣味名称，或点「使用系统名称」填入主机名；保存设置后生效", deviceNameBox);
 
         this.lanTempDeviceTypeInput = document.createElement("select");
         this.lanTempDeviceTypeInput.id = "syfe-ls-settings-temp-device-type";

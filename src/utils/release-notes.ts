@@ -87,6 +87,84 @@ export function shouldAnnounceReleaseNotes(previousVersion: unknown, currentVers
     return compareReleaseNoteVersions(prev, cur) < 0;
 }
 
+// ===== 更新后接收页横幅（参考 LocalSend e843158c：what's new 改为接收页横幅，不再额外打断） =====
+
+export interface ReleaseNotesBannerState {
+    /** 升级前版本 */
+    from: string;
+    /** 升级后版本 */
+    to: string;
+    /** 已关闭提示的版本号 */
+    dismissed?: string;
+}
+
+export interface ActiveReleaseNotesBanner {
+    state: ReleaseNotesBannerState;
+    notes: ReleaseNote[];
+}
+
+const RELEASE_NOTES_BANNER_STORAGE_KEY = "syfe.releaseNotes.banner.v1";
+
+function normalizeBannerState(raw: unknown): ReleaseNotesBannerState | null {
+    try {
+        const obj = raw && typeof raw === "object" ? raw as any : (typeof raw === "string" ? JSON.parse(raw) : null);
+        if (!obj || typeof obj !== "object") return null;
+        const from = normalizeVersionText(obj.from);
+        const to = normalizeVersionText(obj.to);
+        if (!from || !to) return null;
+        const dismissed = normalizeVersionText(obj.dismissed);
+        return dismissed ? {from, to, dismissed} : {from, to};
+    } catch {
+        return null;
+    }
+}
+
+export function readReleaseNotesBannerState(): ReleaseNotesBannerState | null {
+    try {
+        return normalizeBannerState(localStorage.getItem(RELEASE_NOTES_BANNER_STORAGE_KEY));
+    } catch {
+        return null;
+    }
+}
+
+/** 升级后登记待显示横幅；只有区间内确有更新说明时才登记。 */
+export function markReleaseNotesBannerPending(previousVersion: unknown, currentVersion: unknown, notes?: ReleaseNote[]): boolean {
+    const from = normalizeVersionText(previousVersion);
+    const to = normalizeVersionText(currentVersion);
+    if (!from || !to || compareReleaseNoteVersions(from, to) >= 0) return false;
+    if (!collectReleaseNotesSince(from, to, notes || RELEASE_NOTES).length) return false;
+    try {
+        localStorage.setItem(RELEASE_NOTES_BANNER_STORAGE_KEY, JSON.stringify({from, to}));
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+export function dismissReleaseNotesBanner(version?: unknown): void {
+    const state = readReleaseNotesBannerState();
+    if (!state) return;
+    const dismissed = normalizeVersionText(version) || state.to;
+    try {
+        localStorage.setItem(RELEASE_NOTES_BANNER_STORAGE_KEY, JSON.stringify({from: state.from, to: state.to, dismissed}));
+    } catch { /* 忽略 */ }
+}
+
+export function clearReleaseNotesBanner(): void {
+    try { localStorage.removeItem(RELEASE_NOTES_BANNER_STORAGE_KEY); } catch { /* 忽略 */ }
+}
+
+/** 当前版本待展示的横幅：未关闭且确有更新说明；旧版本残留自动视为不显示。 */
+export function activeReleaseNotesBanner(currentVersion: unknown, notes?: ReleaseNote[]): ActiveReleaseNotesBanner | null {
+    const state = readReleaseNotesBannerState();
+    if (!state) return null;
+    const cur = normalizeVersionText(currentVersion);
+    if (!cur || state.to !== cur) return null;
+    if (state.dismissed === state.to) return null;
+    const since = collectReleaseNotesSince(state.from, state.to, notes || RELEASE_NOTES);
+    return since.length ? {state, notes: since} : null;
+}
+
 // ===== 轻量 Markdown 渲染（更新说明只包含标题/列表/加粗/代码/链接） =====
 
 function escapeHtml(text: string): string {
@@ -173,6 +251,50 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
+    {
+        version: "0.6.552",
+        title: "局域网重试、设备别名与本地状态差异",
+        body: [
+            "- 多设备后台发送失败任务新增「重试」按钮：沿用原发送目标与文件/文本清单重新创建后台任务，重试后旧任务不再重复触发",
+            "- 设置页设备名称新增「随机别名」与「使用系统名称」按钮，生成后沿用保存设置生效；局域网发现与临时传送共用同一名称",
+            "- 临时传送「接收文件」页新增更新说明横幅：升级后显示本次更新入口，可点击查看更新说明或关闭当前版本提示",
+            "- 关闭网页互传时仍优先使用自定义 `web/error-403.html` 模板（缺失时回退内嵌 403 页面）",
+            "- 文件夹状态新增「本机与全局不一致」提示与诊断行，文件夹状态窗口显示本机/全局差异标记（参考 Syncthing Android 5c156a91）",
+        ].join("\n"),
+    },
+    {
+        version: "0.6.551",
+        title: "同步传输压缩与网页互传多网卡地址",
+        body: [
+            "- 任务与连接方式新增传输压缩 `never / metadata / always`，任务级优先于连接方式；兼容旧布尔值并显示压缩统计与诊断",
+            "- 同步请求支持 gzip+base64 应用层压缩、自动回退与加密任务兼容，支持包导出压缩配置与统计",
+            "- 网页互传枚举本机全部网卡 HTTP/HTTPS 地址，逐地址提供复制、二维码与放大显示",
+        ].join("\n"),
+    },
+    {
+        version: "0.6.550",
+        title: "历史版本批量恢复与多设备后台发送",
+        body: [
+            "- 历史版本支持批量恢复与深合并，并保留恢复前快照",
+            "- 临时传送新增多设备后台发送任务：可连续向多台设备并行发送，关闭窗口后继续运行，支持取消、移除与清空已结束任务",
+        ].join("\n"),
+    },
+    {
+        version: "0.6.549",
+        title: "发现调试日志与发现缓存",
+        body: [
+            "- 发现调试中心新增最近发现记录、握手日志与缓存回退信息，便于排查同网段设备不可见问题",
+            "- 更新发现通道探测与缓存记录，并在设置与诊断报告中展示",
+        ].join("\n"),
+    },
+    {
+        version: "0.6.548",
+        title: "局域网收发调试中心与 v3 握手探测",
+        body: [
+            "- 新增局域网收发调试中心，集中展示发现、注册、连接与 HTTP 日志",
+            "- 增加第三方互传 v3 nonce/register 握手探测，并在发现面板展示协议与 TLS 能力",
+        ].join("\n"),
+    },
     {
         version: "0.6.321",
         title: "更新说明、快速口述润色档案与 WAV 位深",

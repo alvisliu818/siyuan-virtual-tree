@@ -315,6 +315,8 @@ export interface LanTempOutgoingJob {
     sentFiles: number;
     skippedFiles: number;
     totalBytes: number;
+    /** 发送失败后可用原目标与清单重新创建后台任务（参考 LocalSend 109cb4f0 失败重试） */
+    retryable: boolean;
 }
 
 export interface LanTempOutgoingJobInput {
@@ -332,6 +334,10 @@ interface LanTempOutgoingJobInternal {
     view: LanTempOutgoingJob;
     controller: AbortController;
     targetSignature: string;
+    /** 首次启动时快照的发送参数，仅内存保存，用于失败后重试 */
+    retryInput: LanTempOutgoingJobInput;
+    /** 已发起过重试的旧任务不再重复触发，避免重复发送 */
+    retryConsumed?: boolean;
 }
 
 interface LanTempOutgoingJobRuntime {
@@ -453,10 +459,43 @@ export function cancelLanTempOutgoingJob(id: string): boolean {
     job.controller.abort();
     job.view.status = "cancelled";
     job.view.error = "已取消发送";
+    job.view.retryable = false;
     job.view.endedAt = Date.now();
     job.view.progress = {...job.view.progress, message: "已取消发送"};
     notifyLanTempOutgoingJobsChanged(job.view.id, "cancelled");
     return true;
+}
+
+/** 重试一个失败的后台发送任务（参考 LocalSend 109cb4f0 retry failed transfers）：沿用原目标与清单创建新任务。 */
+export function retryLanTempOutgoingJob(plugin: any, id: string): LanTempOutgoingJob | null {
+    const job = outgoingJobRuntime().jobs.get(String(id || ""));
+    if (!job || job.view.status !== "error" || !job.view.retryable || job.retryConsumed) return null;
+    const snapshot = job.retryInput;
+    const target = snapshot?.target;
+    const paths = Array.isArray(snapshot?.paths) ? snapshot.paths.slice() : [];
+    const texts = Array.isArray(snapshot?.texts) ? snapshot.texts.slice() : [];
+    // 先标记旧任务已重试，避免新任务启动失败（例如达到并发上限）后旧任务仍可被重复点击
+    job.retryConsumed = true;
+    job.view.retryable = false;
+    notifyLanTempOutgoingJobsChanged(job.view.id, "retrying");
+    try {
+        return startLanTempOutgoingJob(plugin, {
+            target: {
+                ...(target || {}),
+                baseUrl: String(target?.baseUrl || job.view.targetBaseUrl || ""),
+            },
+            ...(paths.length ? {paths} : {}),
+            ...(texts.length ? {texts} : {}),
+            ...(snapshot?.singleText !== undefined ? {singleText: snapshot.singleText} : {}),
+            ...(snapshot?.message !== undefined ? {message: snapshot.message} : {}),
+            ...(snapshot?.pin !== undefined ? {pin: snapshot.pin} : {}),
+        });
+    } catch (e) {
+        job.retryConsumed = false;
+        job.view.retryable = true;
+        notifyLanTempOutgoingJobsChanged(job.view.id, "error");
+        throw e;
+    }
 }
 
 /** 移除一条已结束的后台发送任务（运行中的任务需先取消）。 */
@@ -568,9 +607,18 @@ export function startLanTempOutgoingJob(plugin: any, input: LanTempOutgoingJobIn
         sentFiles: 0,
         skippedFiles: 0,
         totalBytes: 0,
+        retryable: false,
     };
     const controller = new AbortController();
-    const internal: LanTempOutgoingJobInternal = {view, controller, targetSignature: signature};
+    const retryInput: LanTempOutgoingJobInput = {
+        target: {...target},
+        ...(paths.length ? {paths: paths.slice()} : {}),
+        ...(texts.length ? {texts: texts.slice()} : {}),
+        ...(singleText !== undefined ? {singleText} : {}),
+        ...(input?.message !== undefined ? {message: String(input.message || "")} : {}),
+        ...(input?.pin !== undefined ? {pin: String(input.pin || "")} : {}),
+    };
+    const internal: LanTempOutgoingJobInternal = {view, controller, targetSignature: signature, retryInput};
     rt.jobs.set(id, internal);
     notifyLanTempOutgoingJobsChanged(id, "running");
     const conn: LanTempConnection = {
@@ -617,6 +665,7 @@ export function startLanTempOutgoingJob(plugin: any, input: LanTempOutgoingJobIn
             }
             if (internal.view.status !== "running") return;
             internal.view.status = "done";
+            internal.view.retryable = false;
             internal.view.endedAt = Date.now();
             internal.view.sentFiles = Array.isArray(res?.sentFiles) ? res.sentFiles.length : 0;
             internal.view.skippedFiles = Array.isArray(res?.skippedFiles) ? res.skippedFiles.length : 0;
@@ -637,6 +686,7 @@ export function startLanTempOutgoingJob(plugin: any, input: LanTempOutgoingJobIn
             if (internal.view.status !== "running") return;
             const aborted = (e as any)?.name === "AbortError" || controller.signal.aborted;
             internal.view.status = aborted ? "cancelled" : "error";
+            internal.view.retryable = !aborted && !!internal.retryInput && !internal.retryConsumed;
             internal.view.endedAt = Date.now();
             internal.view.error = aborted ? "已取消发送" : `发送失败：${(e as Error)?.message || e}`;
             internal.view.progress = {...internal.view.progress, message: internal.view.error};
@@ -4829,7 +4879,12 @@ function handleLocalSendWebRequest(plugin: any, req: any, res: any, pathname: st
         return;
     }
     if (!enabled) {
-        writeLocalSendWebHtml(res, 403, buildLocalSendWebForbiddenHtml(plugin, "网页互传未开启。"), headOnly);
+        // 参考 LocalSend 1.18.2：关闭网页互传时仍优先使用自定义 error-403.html 模板。
+        const customError403 = loadLocalSendCustomWebPages(plugin).content.error403;
+        const html = typeof customError403 === "string"
+            ? customError403
+            : buildLocalSendWebForbiddenHtml(plugin, "网页互传未开启。");
+        writeLocalSendWebHtml(res, 403, html, headOnly);
         return;
     }
     const mode = String(query.get("mode") || "").trim().toLowerCase();

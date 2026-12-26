@@ -503,6 +503,13 @@ export function formatLanFolderStatusTime(ms: number): string {
     }
 }
 
+/** 本机文件数与字节是否与全局状态不一致（参考 Syncthing Android 5c156a91 folder_local_status）。 */
+export function lanFolderStatusLocalDiffers(snap: Partial<LanFolderStatusSnapshot> | null | undefined): boolean {
+    if (!snap || snap.hasStats === false) return false;
+    return (Number(snap.localFiles) || 0) !== (Number(snap.globalFiles) || 0)
+        || (Number(snap.localBytes) || 0) !== (Number(snap.globalBytes) || 0);
+}
+
 export function formatLanFolderStatusBrief(snap: LanFolderStatusSnapshot): string {
     if (!snap) return "暂无状态";
     const parts = [
@@ -514,6 +521,9 @@ export function formatLanFolderStatusBrief(snap: LanFolderStatusSnapshot): strin
         `完成度 ${snap.completion}%`,
         `忽略规则 ${snap.ignoreRuleCount} 条`,
     ];
+    if (lanFolderStatusLocalDiffers(snap)) {
+        parts.push(`本机状态与全局不同（本机 ${snap.localFiles} 个/${formatLanFolderStatusBytes(snap.localBytes)}，全局 ${snap.globalFiles} 个/${formatLanFolderStatusBytes(snap.globalBytes)}）`);
+    }
     if (snap.invalidFiles > 0) parts.push(`无效文件 ${snap.invalidFiles} 个`);
     if (snap.receiveOnlyTotalItems > 0) parts.push(`仅拉取未回传 ${snap.receiveOnlyTotalItems} 项`);
     if (snap.pullErrors > 0) parts.push(`失败项 ${snap.pullErrors} 个`);
@@ -529,12 +539,13 @@ export interface LanFolderStatusSummary {
     withNeed: number;
     withFailed: number;
     withWatchError: number;
+    withLocalDiffers: number;
     lastRecordedAt: number;
 }
 
 export function summarizeLanFolderStatus(snapshots: LanFolderStatusSnapshot[]): LanFolderStatusSummary {
     const out: LanFolderStatusSummary = {
-        total: 0, idle: 0, error: 0, paused: 0, withNeed: 0, withFailed: 0, withWatchError: 0, lastRecordedAt: 0,
+        total: 0, idle: 0, error: 0, paused: 0, withNeed: 0, withFailed: 0, withWatchError: 0, withLocalDiffers: 0, lastRecordedAt: 0,
     };
     for (const snap of snapshots || []) {
         if (!snap) continue;
@@ -545,6 +556,7 @@ export function summarizeLanFolderStatus(snapshots: LanFolderStatusSnapshot[]): 
         if (snap.needTotalItems > 0) out.withNeed++;
         if (snap.pullErrors > 0) out.withFailed++;
         if (snap.watchError) out.withWatchError++;
+        if (lanFolderStatusLocalDiffers(snap)) out.withLocalDiffers++;
         if (snap.recordedAt > out.lastRecordedAt) out.lastRecordedAt = snap.recordedAt;
     }
     return out;
@@ -554,6 +566,7 @@ export function formatLanFolderStatusSummaryDetail(summary: LanFolderStatusSumma
     if (!summary || summary.total <= 0) return "暂无状态快照（运行一次计划同步或同步后生成）";
     return `${summary.total} 个任务 · 空闲 ${summary.idle} · 暂停 ${summary.paused} · 错误 ${summary.error}`
         + ` · 有待处理 ${summary.withNeed} · 有失败项 ${summary.withFailed} · 监听/健康异常 ${summary.withWatchError}`
+        + ` · 本机与全局不同 ${summary.withLocalDiffers || 0}`
         + ` · 最近记录 ${formatLanFolderStatusTime(summary.lastRecordedAt)}`;
 }
 
@@ -566,6 +579,9 @@ export function formatLanFolderStatusReportLines(snapshots: LanFolderStatusSnaps
         else {
             lines.push(`    - 本机 ${snap.localFiles} 个/${formatLanFolderStatusBytes(snap.localBytes)} · 对端清单 ${snap.remoteFiles} 个/${formatLanFolderStatusBytes(snap.remoteBytes)}`);
             lines.push(`    - 全局 ${snap.globalFiles} 个/${formatLanFolderStatusBytes(snap.globalBytes)} · 已同步 ${snap.inSyncFiles} 个/${formatLanFolderStatusBytes(snap.inSyncBytes)} · 需处理 ${snap.needTotalItems} 项/${formatLanFolderStatusBytes(snap.needBytes)}（文件 ${snap.needFiles} · 删除 ${snap.needDeletes}） · 完成度 ${snap.completion}%`);
+            if (lanFolderStatusLocalDiffers(snap)) {
+                lines.push(`    - 本机状态与全局不同：本机 ${snap.localFiles} 个/${formatLanFolderStatusBytes(snap.localBytes)}，全局 ${snap.globalFiles} 个/${formatLanFolderStatusBytes(snap.globalBytes)}（参考 Syncthing Android 本地文件夹状态差异提示）`);
+            }
             if (snap.remoteCompletion !== undefined) {
                 lines.push(`    - 对端完成度 ${snap.remoteCompletion}% · 对端还需 ${snap.remoteNeedFiles || 0} 个/${formatLanFolderStatusBytes(snap.remoteNeedBytes || 0)}`);
             }

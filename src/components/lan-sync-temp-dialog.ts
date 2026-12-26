@@ -52,6 +52,7 @@ import {
     listLanTempRecentDevices,
     normalizeLanTempSendMode,
     parseLanTempHashtagCode,
+    retryLanTempOutgoingJob,
     startLanTempOutgoingJob,
     recordLanTempRecentDevice,
     declineLanTempWebDownloadRequest,
@@ -92,6 +93,14 @@ import {getNativeRequire} from "../utils/native-require";
 import {showOpenDialog} from "../utils/open-dialog";
 import {decorateDialogHost, markDialogHost} from "../tabs/dialog-host-tab";
 import {openExternalUrl} from "../utils/link-mount";
+import {
+    activeReleaseNotesBanner,
+    clearReleaseNotesBanner,
+    currentPluginVersion,
+    dismissReleaseNotesBanner,
+    type ReleaseNote,
+} from "../utils/release-notes";
+import {openReleaseNotesDialog} from "./release-notes-dialog";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -1007,6 +1016,12 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         <div class="syfe-lantemp__progress" id="syfe-lantemp-progress"></div>
     </div>
     <div class="syfe-lantemp__pane" data-pane="receive" hidden>
+        <div class="syfe-lantemp__whatsnew" id="syfe-lantemp-whatsnew" hidden>
+            <svg><use xlink:href="#iconInfo"></use></svg>
+            <span class="syfe-lantemp__whatsnewtext" id="syfe-lantemp-whatsnew-text"></span>
+            <button class="b3-button b3-button--text syfe-lantemp__quickbtn" id="syfe-lantemp-whatsnew-open" type="button">查看更新说明</button>
+            <button class="b3-button b3-button--text syfe-lantemp__quickbtn" id="syfe-lantemp-whatsnew-dismiss" type="button" title="关闭本版本更新提示" aria-label="关闭本版本更新提示">关闭</button>
+        </div>
         <div class="syfe-lantemp__sec">
             <div class="syfe-lantemp__label">接收设置</div>
             <label class="syfe-lantemp__check"><input type="checkbox" id="syfe-lantemp-recv-enabled" /> 允许附近设备临时发送文件到本机</label>
@@ -1155,11 +1170,40 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const jobsClearBtn = q<HTMLButtonElement>("#syfe-lantemp-jobs-clear");
     const jobsEl = q<HTMLElement>("#syfe-lantemp-jobs");
     const recentEl = q<HTMLElement>("#syfe-lantemp-recent");
+    const whatsNewEl = q<HTMLElement>("#syfe-lantemp-whatsnew");
+    const whatsNewTextEl = q<HTMLElement>("#syfe-lantemp-whatsnew-text");
+    const whatsNewOpenBtn = q<HTMLButtonElement>("#syfe-lantemp-whatsnew-open");
+    const whatsNewDismissBtn = q<HTMLButtonElement>("#syfe-lantemp-whatsnew-dismiss");
     const addTextBtn = q<HTMLButtonElement>("#syfe-lantemp-add-text");
     const textQueueEl = q<HTMLElement>("#syfe-lantemp-textqueue");
     let pendingTexts: Array<{id: string; text: string}> = [];
     let editingTextId = "";
     let textSeq = 0;
+
+    // 更新后接收页横幅（参考 LocalSend e843158c）：优先展示本次更新标题，可查看完整说明或关闭本版本提示。
+    const bannerVersion = currentPluginVersion(plugin);
+    let whatsNewNotes: ReleaseNote[] = [];
+    const activeBanner = activeReleaseNotesBanner(bannerVersion);
+    if (activeBanner) {
+        whatsNewNotes = activeBanner.notes;
+        const labels = whatsNewNotes.map(n => String(n.title || `v${n.version}`).trim()).filter(Boolean);
+        whatsNewTextEl.textContent = `已更新至 v${bannerVersion}：${labels.join("、") || "查看本次更新内容"}`;
+        whatsNewEl.hidden = false;
+    }
+    whatsNewOpenBtn.addEventListener("click", () => {
+        if (!whatsNewNotes.length) return;
+        const notes = whatsNewNotes.slice();
+        clearReleaseNotesBanner();
+        whatsNewEl.hidden = true;
+        whatsNewNotes = [];
+        openReleaseNotesDialog(plugin, notes, {updateOnly: true});
+    });
+    whatsNewDismissBtn.addEventListener("click", () => {
+        dismissReleaseNotesBanner(bannerVersion);
+        whatsNewEl.hidden = true;
+        whatsNewNotes = [];
+        showMessage("已关闭本版本更新提示", 2200, "info");
+    });
 
     const renderTextQueue = (): void => {
         if (!pendingTexts.length) {
@@ -1240,6 +1284,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                     <span class="syfe-lantemp__jobproto">${esc(proto)}</span>
                     <span class="syfe-lantemp__jobstatus">${esc(statusText)}</span>
                     <span class="fn__flex-1"></span>
+                    ${job.status === "error" && job.retryable
+                        ? `<button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-job-retry="${esc(job.id)}" type="button" title="沿用原目标和发送清单重新创建后台发送任务">重试</button>` : ""}
                     ${job.status === "running"
                         ? `<button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-job-cancel="${esc(job.id)}" type="button">取消</button>`
                         : `<button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-job-dismiss="${esc(job.id)}" type="button">移除</button>`}
@@ -3333,6 +3379,25 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 lastJobsHtml = "";
                 renderJobs();
                 showMessage("已取消该后台发送任务", 2500, "info");
+            }
+            return;
+        }
+        const retryEl = target.closest("[data-job-retry]") as HTMLElement | null;
+        if (retryEl) {
+            const id = String(retryEl.dataset.jobRetry || "");
+            if (id) {
+                try {
+                    const next = retryLanTempOutgoingJob(plugin, id);
+                    if (next) {
+                        lastJobsHtml = "";
+                        renderJobs();
+                        showMessage(`已重试发送：${next.targetName}`, 2500, "info");
+                    } else {
+                        showMessage("该任务当前不可重试", 2500, "info");
+                    }
+                } catch (e) {
+                    showMessage(`重试发送失败：${(e as Error)?.message || e}`, 4000, "error");
+                }
             }
             return;
         }

@@ -3935,9 +3935,35 @@
     color: var(--b3-theme-on-surface-light);
     overflow-wrap: anywhere;
 }
+.syfe-lantemp__whatsnew {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin: 0 0 10px;
+    padding: 8px 10px;
+    border: 1px solid color-mix(in srgb, var(--b3-theme-primary, #4285f4) 40%, var(--b3-border-color));
+    border-radius: var(--b3-border-radius, 6px);
+    background: color-mix(in srgb, var(--b3-theme-primary, #4285f4) 8%, var(--b3-theme-surface));
+    font-size: 12px;
+    line-height: 1.5;
+}
+.syfe-lantemp__whatsnew[hidden] { display: none !important; }
+.syfe-lantemp__whatsnew > svg {
+    width: 16px;
+    height: 16px;
+    flex: 0 0 auto;
+    color: var(--b3-theme-primary, #4285f4);
+}
+.syfe-lantemp__whatsnewtext {
+    flex: 1 1 220px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
 @media (max-width: 520px) {
     .syfe-lantemp__modesel { flex: 1 1 100%; width: 100%; }
     .syfe-lantemp__modesec .syfe-lantemp__row { gap: 6px; }
     .syfe-lantemp__jobs { max-height: 150px; }
     .syfe-lantemp__jobstatus { flex-basis: 100%; }
+    .syfe-lantemp__whatsnewtext { flex-basis: 100%; }
 }
