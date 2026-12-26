@@ -13,6 +13,7 @@ import {lanSyncDataFolderPath} from "../utils/external-storage";
 import {isMobileFrontend} from "../utils/platform";
 import {isSharedStoragePath, sharedStorageParent} from "../utils/shared-storage-path";
 import {decodeBase64} from "../utils/base64";
+import {withLanOutgoingHeaders} from "../utils/lan-links";
 import {isSharedStorageBridgeAvailable, sharedListDir, sharedMkdir, sharedReadRange, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
 import {localHttp} from "./search-service";
 import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel, recordLanDiscoveryDebugLog} from "./lan-sync-discovery";
@@ -324,6 +325,8 @@ export interface LanTempOutgoingJobInput {
     paths?: string[];
     /** 发送清单中的文本消息（与文件一起发送，单条文本无文件时仍保留 v2 内联 preview） */
     texts?: string[];
+    /** 内存二进制文件（例如剪贴板图片，参考 LocalSend _pickClipboard），与文件/文本一起发送，不写本地磁盘 */
+    binaryFiles?: Array<{rel: string; bytes: Uint8Array; mtimeMs?: number}>;
     /** 快速发送单条文本（走 lanTempSendText） */
     singleText?: string;
     message?: string;
@@ -384,19 +387,23 @@ function formatOutgoingJobResult(
     paths: string[],
     virtualFiles: Array<{rel: string}>,
     res: any,
+    binaryCount = 0,
 ): string {
     const skipped = Array.isArray(res?.skippedFiles) ? res.skippedFiles.length : 0;
     const via = conn.protocol === "localsend" ? ` · 第三方互传 v2${conn.tls ? "（HTTPS）" : ""}` : "";
     const checksum = plugin?.config?.lanTempCreateChecksums === true;
     const totalBytes = Number(res?.totalBytes) || 0;
-    if (singleText !== undefined || (!paths.length && virtualFiles.length === 1)) {
+    if (singleText !== undefined || (!paths.length && virtualFiles.length === 1 && binaryCount === 0)) {
         const fileName = singleText !== undefined ? String(res?.tempFileName || "message.txt") : virtualFiles[0].rel;
         if (res?.inlineMessage === true) return `文本消息发送完成（${formatOutgoingJobSize(totalBytes)}，已内联送达，接收端不保存为文件）${via}`;
         return `文本消息发送完成（${formatOutgoingJobSize(totalBytes)}，接收端保存为 ${fileName}${skipped ? `，对方跳过 ${skipped} 个文件` : ""}）${via}${checksum ? "，已发送 SHA-256 校验和" : ""}`;
     }
     const sentCount = Array.isArray(res?.sentFiles) ? res.sentFiles.length : 0;
-    if (virtualFiles.length) {
-        return `发送完成：${sentCount} 个文件（${formatOutgoingJobSize(totalBytes)}，含 ${virtualFiles.length} 条文本消息）${skipped ? `，对方跳过 ${skipped} 个文件` : ""}${via}${checksum ? "，已发送 SHA-256 校验和" : ""}`;
+    if (virtualFiles.length || binaryCount > 0) {
+        const parts: string[] = [];
+        if (virtualFiles.length) parts.push(`${virtualFiles.length} 条文本消息`);
+        if (binaryCount > 0) parts.push(`${binaryCount} 张剪贴板图片`);
+        return `发送完成：${sentCount} 个文件（${formatOutgoingJobSize(totalBytes)}，含 ${parts.join("、")}）${skipped ? `，对方跳过 ${skipped} 个文件` : ""}${via}${checksum ? "，已发送 SHA-256 校验和" : ""}`;
     }
     return `发送完成：${sentCount} 个文件（${formatOutgoingJobSize(totalBytes)}）${skipped ? `，对方跳过 ${skipped} 个文件` : ""}${via}${checksum ? "，已随文件发送 SHA-256 校验和" : ""}`;
 }
@@ -419,7 +426,14 @@ function waitOutgoingJobTestDelay(ms: number, signal: AbortSignal): Promise<void
     });
 }
 
-async function runOutgoingJobTestMode(mode: string, paths: string[], texts: string[], singleText: string | undefined, opts: LanTempSendOptions): Promise<any> {
+async function runOutgoingJobTestMode(
+    mode: string,
+    paths: string[],
+    texts: string[],
+    singleText: string | undefined,
+    opts: LanTempSendOptions,
+    binaryFiles: Array<{rel: string}> = [],
+): Promise<any> {
     const signal = opts.signal || new AbortController().signal;
     if (mode === "slow") {
         await waitOutgoingJobTestDelay(30000, signal);
@@ -431,7 +445,11 @@ async function runOutgoingJobTestMode(mode: string, paths: string[], texts: stri
     }
     const names = singleText !== undefined
         ? ["message.txt"]
-        : [...paths.map(p => String(p).split(/[\\/]/).pop() || "file"), ...texts.map((_, i) => `message-${i + 1}.txt`)];
+        : [
+            ...paths.map(p => String(p).split(/[\\/]/).pop() || "file"),
+            ...texts.map((_, i) => `message-${i + 1}.txt`),
+            ...binaryFiles.map(f => String(f.rel || "clipboard.png")),
+        ];
     return {
         transferId: `test-job-${Date.now().toString(36)}`,
         sentFiles: names,
@@ -474,6 +492,9 @@ export function retryLanTempOutgoingJob(plugin: any, id: string): LanTempOutgoin
     const target = snapshot?.target;
     const paths = Array.isArray(snapshot?.paths) ? snapshot.paths.slice() : [];
     const texts = Array.isArray(snapshot?.texts) ? snapshot.texts.slice() : [];
+    const binaryFiles = Array.isArray(snapshot?.binaryFiles)
+        ? snapshot.binaryFiles.map(f => ({...f, bytes: new Uint8Array(f.bytes)}))
+        : [];
     // 先标记旧任务已重试，避免新任务启动失败（例如达到并发上限）后旧任务仍可被重复点击
     job.retryConsumed = true;
     job.view.retryable = false;
@@ -486,6 +507,7 @@ export function retryLanTempOutgoingJob(plugin: any, id: string): LanTempOutgoin
             },
             ...(paths.length ? {paths} : {}),
             ...(texts.length ? {texts} : {}),
+            ...(binaryFiles.length ? {binaryFiles} : {}),
             ...(snapshot?.singleText !== undefined ? {singleText: snapshot.singleText} : {}),
             ...(snapshot?.message !== undefined ? {message: snapshot.message} : {}),
             ...(snapshot?.pin !== undefined ? {pin: snapshot.pin} : {}),
@@ -558,9 +580,12 @@ export function startLanTempOutgoingJob(plugin: any, input: LanTempOutgoingJobIn
     if (!baseUrl) throw new Error("缺少发送目标地址");
     const paths = (Array.isArray(input?.paths) ? input.paths : []).map(p => String(p || "").trim()).filter(Boolean);
     const texts = (Array.isArray(input?.texts) ? input.texts : []).map(t => String(t ?? "")).filter(t => t.trim());
+    const binaryFiles = (Array.isArray(input?.binaryFiles) ? input.binaryFiles : [])
+        .filter(f => f && String(f.rel || "").trim() && (f.bytes as any)?.byteLength > 0)
+        .map(f => ({rel: String(f.rel).trim(), bytes: f.bytes, ...(Number.isFinite(Number(f.mtimeMs)) ? {mtimeMs: Number(f.mtimeMs)} : {})}));
     const singleText = input?.singleText !== undefined ? String(input.singleText) : undefined;
     if (singleText !== undefined && !singleText.trim()) throw new Error("请输入要发送的文本消息");
-    if (singleText === undefined && !paths.length && !texts.length) throw new Error("请先选择要发送的文件或把文本加入发送清单");
+    if (singleText === undefined && !paths.length && !texts.length && !binaryFiles.length) throw new Error("请先选择要发送的文件或把文本加入发送清单");
     if (singleText !== undefined && singleText.length > 200000) throw new Error("文本消息过长（最多 20 万字）");
     for (const t of texts) {
         if (t.length > 200000) throw new Error("文本消息过长（最多 20 万字）");
@@ -585,7 +610,8 @@ export function startLanTempOutgoingJob(plugin: any, input: LanTempOutgoingJobIn
     }
     const id = `job${Date.now().toString(36)}-${(++rt.seq).toString(36)}`;
     const tls = target.tls === true || /^https:\/\//i.test(baseUrl);
-    const kind: LanTempOutgoingJob["kind"] = singleText !== undefined ? "text" : (texts.length ? (paths.length ? "batch" : "text") : "files");
+    const extras = texts.length + binaryFiles.length;
+    const kind: LanTempOutgoingJob["kind"] = singleText !== undefined ? "text" : (extras ? ((paths.length || binaryFiles.length) ? "batch" : "text") : "files");
     const targetName = String(target.name || baseUrl.replace(/^https?:\/\//, "")).slice(0, 120);
     const view: LanTempOutgoingJob = {
         id,
@@ -614,6 +640,7 @@ export function startLanTempOutgoingJob(plugin: any, input: LanTempOutgoingJobIn
         target: {...target},
         ...(paths.length ? {paths: paths.slice()} : {}),
         ...(texts.length ? {texts: texts.slice()} : {}),
+        ...(binaryFiles.length ? {binaryFiles: binaryFiles.map(f => ({...f, bytes: new Uint8Array(f.bytes)}))} : {}),
         ...(singleText !== undefined ? {singleText} : {}),
         ...(input?.message !== undefined ? {message: String(input.message || "")} : {}),
         ...(input?.pin !== undefined ? {pin: String(input.pin || "")} : {}),
@@ -649,16 +676,20 @@ export function startLanTempOutgoingJob(plugin: any, input: LanTempOutgoingJobIn
             let virtualFiles: Array<{rel: string}> = [];
             if (lanTempOutgoingJobTestMode) {
                 if (singleText === undefined && texts.length) virtualFiles = buildLanTempMessageVirtualFiles(texts);
-                res = await runOutgoingJobTestMode(lanTempOutgoingJobTestMode, paths, texts, singleText, opts);
+                res = await runOutgoingJobTestMode(lanTempOutgoingJobTestMode, paths, texts, singleText, opts, binaryFiles);
             } else if (singleText !== undefined) {
                 res = await lanTempSendText(conn, singleText, opts);
-            } else if (texts.length) {
-                virtualFiles = buildLanTempMessageVirtualFiles(texts);
-                const preview = lanTempBatchMessagePreview(virtualFiles as any, paths.length);
+            } else if (texts.length || binaryFiles.length) {
+                virtualFiles = texts.length ? buildLanTempMessageVirtualFiles(texts) : [];
+                const extraVirtualFiles = [
+                    ...virtualFiles.map(v => ({rel: v.rel, bytes: (v as any).bytes, mtimeMs: (v as any).mtimeMs})),
+                    ...binaryFiles.map(v => ({rel: v.rel, bytes: v.bytes, mtimeMs: v.mtimeMs})),
+                ];
+                const preview = lanTempBatchMessagePreview(virtualFiles as any, paths.length + binaryFiles.length);
                 res = await lanTempSendPaths(conn, paths, {
                     ...opts,
                     ...(preview !== undefined ? {messagePreview: preview} : {}),
-                    extraVirtualFiles: virtualFiles.map(v => ({rel: v.rel, bytes: (v as any).bytes, mtimeMs: (v as any).mtimeMs})),
+                    extraVirtualFiles,
                 });
             } else {
                 res = await lanTempSendPaths(conn, paths, opts);
@@ -679,7 +710,7 @@ export function startLanTempOutgoingJob(plugin: any, input: LanTempOutgoingJobIn
                 bytesTotal: internal.view.totalBytes,
                 ...(res?.transferId ? {transferId: String(res.transferId)} : {}),
             };
-            internal.view.resultText = formatOutgoingJobResult(plugin, conn, singleText, paths, virtualFiles, res);
+            internal.view.resultText = formatOutgoingJobResult(plugin, conn, singleText, paths, virtualFiles, res, binaryFiles.length);
             notifyLanTempOutgoingJobsChanged(id, "done");
             try { showMessage(`后台发送完成：${targetName}`, 3500, "info"); } catch { /* 忽略 */ }
         } catch (e) {
@@ -756,6 +787,26 @@ export function lanTempBatchMessagePreview(files: Array<{preview?: string}>, pic
     const preview = String(files[0]?.preview || "");
     if (!preview || preview.includes("\0")) return undefined;
     return tempUtf8ByteLength(preview) <= LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES ? preview : undefined;
+}
+
+/** 第三方互传 HTTPS 最低 TLS 版本（参考 Syncthing 718c411a5 默认只接受 TLS 1.3；这里做成可选开关，默认保持 TLS 1.2 兼容旧客户端）。 */
+export function lanTempTlsMinVersion(pluginOrConfig?: any): "TLSv1.2" | "TLSv1.3" {
+    const cfg = pluginOrConfig && typeof pluginOrConfig === "object" && "config" in pluginOrConfig
+        ? (pluginOrConfig as any).config
+        : pluginOrConfig;
+    return cfg?.lanTempRequireTls13 === true ? "TLSv1.3" : "TLSv1.2";
+}
+
+/** 剪贴板图片发送文件名（参考 LocalSend file_picker.dart _pickClipboard：clipboard_YYYY-MM-DD_HH-mm.ext）。 */
+export function buildLanTempClipboardFileName(date: Date = new Date(), mime = "image/png"): string {
+    const m = String(mime || "").toLowerCase().split(";")[0].trim();
+    const ext = m === "image/jpeg" || m === "image/jpg" ? "jpg"
+        : m === "image/webp" ? "webp"
+            : m === "image/gif" ? "gif"
+                : m === "image/bmp" ? "bmp"
+                    : "png";
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `clipboard_${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}_${pad(date.getHours())}-${pad(date.getMinutes())}.${ext}`;
 }
 
 /** 持久化接收历史条目（参考 LocalSend ReceiveHistoryEntry，脱敏保存到本机 localStorage）。 */
@@ -2831,7 +2882,7 @@ function notifyLocalSendSenderCancel(state: LanTempIncomingState): void {
         return;
     }
     const url = `http://${formatLanHostForUrl(host)}:${port}${pathQuery}`;
-    void localHttp(url, "POST", {}, null, 4000).catch(() => { /* 对端已离线时忽略取消通知失败 */ });
+    void localHttp(url, "POST", withLanOutgoingHeaders({}, {close: !!getNativeRequire()}), null, 4000).catch(() => { /* 对端已离线时忽略取消通知失败 */ });
 }
 
 export function cancelLanTempTransfer(plugin: any, id: string, opts?: {notifySender?: boolean}): LanTempTransferView | null {
@@ -4828,6 +4879,12 @@ function buildLocalSendWebDownloadHtml(plugin: any): string {
     return localSendWebShell("局域网互传 · 网页下载", body, script);
 }
 
+const LOCALSEND_WEB_SECURITY_HEADERS: Record<string, string> = {
+    "X-Frame-Options": "DENY",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+};
+
 function writeLocalSendWebJson(res: any, status: number, payload: Record<string, any>): void {
     const body = JSON.stringify(payload);
     try {
@@ -4836,6 +4893,7 @@ function writeLocalSendWebJson(res: any, status: number, payload: Record<string,
             "Content-Length": String(Buffer.byteLength(body)),
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
+            ...LOCALSEND_WEB_SECURITY_HEADERS,
         });
         res.end(body);
     } catch { /* 连接可能已关闭 */ }
@@ -4848,7 +4906,8 @@ function writeLocalSendWebHtml(res: any, status: number, html: string, headOnly 
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
             "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            ...LOCALSEND_WEB_SECURITY_HEADERS,
         });
         res.end(headOnly ? undefined : html);
     } catch { /* 连接可能已关闭 */ }
@@ -5827,9 +5886,11 @@ async function tempRequest(
         headers["x-lansync-client-name"] = encodeURIComponent(lanDeviceDisplayName());
         headers["x-lansync-client-port"] = String(Math.max(0, Number(configOf((globalThis as any)?.syfePlugin)?.lanSyncPort) || 39099));
     } catch { /* 忽略 */ }
+    // 所有局域网临时互传出站请求统一带产品 User-Agent；桌面端显式 Connection: close，避免复用已失效的 keep-alive 连接。
+    const requestHeaders = withLanOutgoingHeaders(headers, {close: !!getNativeRequire()});
     let payload: string | null = null;
     if (body !== undefined) {
-        headers["Content-Type"] = "application/json";
+        requestHeaders["Content-Type"] = "application/json";
         payload = JSON.stringify(body);
     }
     const pin = normalizeLanTempPin(conn.pin);
@@ -5840,7 +5901,7 @@ async function tempRequest(
     const logPeer = (() => { try { const u = new URL(baseUrl); return u.host; } catch { return baseUrl; } })();
     let resp: any;
     try {
-        resp = await localHttp(baseUrl + urlPath, method, headers, payload, timeoutMs);
+        resp = await localHttp(baseUrl + urlPath, method, requestHeaders, payload, timeoutMs);
     } catch (e) {
         const safeErr = redactLanTempHttpErrorText((e as Error)?.message || e);
         try { recordLanHttpLog({direction: "out", source: "temp", method, path: urlPath, status: 0, ms: Date.now() - logStartedAt, bytes: 0, peer: logPeer, tls: /^https:/i.test(baseUrl)}); } catch { /* 忽略 */ }
@@ -6000,7 +6061,7 @@ function openLocalSendTlsSocket(
                 key: identity.keyPem,
                 cert: identity.certPem,
                 rejectUnauthorized: false,
-                minVersion: "TLSv1.2",
+                minVersion: lanTempTlsMinVersion((globalThis as any)?.syfePlugin),
             });
         } catch (e) {
             fail(e);
@@ -6064,7 +6125,7 @@ async function localSendRawRequest(
         } catch { /* 日志失败不影响请求 */ }
     };
     const payload = body == null ? null : Buffer.from(body, "utf8");
-    const reqHeaders: Record<string, string | number> = {...headers};
+    const reqHeaders: Record<string, string | number> = {...withLanOutgoingHeaders(headers, {close: true})};
     if (payload) reqHeaders["Content-Length"] = payload.length;
     else if (method === "POST") reqHeaders["Content-Length"] = 0;
     let tlsSocket: any = null;
@@ -6287,13 +6348,12 @@ async function localSendUploadFile(
             destroyTls();
         };
         try {
-            const headers: Record<string, string> = {
+            const headers: Record<string, string> = withLanOutgoingHeaders({
                 "Content-Type": "application/octet-stream",
                 "Content-Length": String(Math.max(0, size)),
-            };
+            }, {close: true});
             if (ep.tls) {
                 headers.Host = localSendHostHeader(ep);
-                headers.Connection = "close";
             }
             const options: any = {
                 host: ep.hostname,
@@ -7818,10 +7878,9 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
             }
         };
         try {
-            const headers: Record<string, string> = {Accept: "application/octet-stream"};
+            const headers: Record<string, string> = withLanOutgoingHeaders({Accept: "application/octet-stream"}, {close: true});
             if (ep.tls) {
                 headers.Host = localSendHostHeader(ep);
-                headers.Connection = "close";
             }
             const options: any = {
                 host: ep.hostname,

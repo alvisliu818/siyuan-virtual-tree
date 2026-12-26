@@ -442,7 +442,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
                 `- 颁发者:${identity.issuer || "—"}`,
                 `- 有效期:${identity.validFrom || "—"} ~ ${identity.validTo || "—"}`,
                 `- 公钥算法:${identity.publicKeyType || "—"}`,
-                `- 配置端口:${identity.configuredPort} · HTTPS 启用:${identity.httpsEnabled ? "是" : "否"} · HTTPS 端口:${identity.httpsPort || "未运行"}${identity.httpsError ? `（${identity.httpsError}）` : ""}`,
+                `- 配置端口:${identity.configuredPort} · HTTPS 启用:${identity.httpsEnabled ? "是" : "否"} · HTTPS 端口:${identity.httpsPort || "未运行"}${identity.httpsError ? `（${identity.httpsError}）` : ""} · 最低 TLS 版本:${config.lanTempRequireTls13 === true ? "1.3（仅允许）" : "1.2（兼容）"}`,
                 "- 说明:仅列出公开证书信息，不包含私钥；可在「局域网设备 → 收发调试 → 证书身份」中查看证书/公钥并重置身份。",
             ];
         })(),
@@ -577,7 +577,7 @@ const LAN_BACKUP_KEY_RE = /^lan(?:Sync|Temp|Links|Discovery)[A-Za-z0-9]*$/;
 const LAN_BACKUP_BOOL_KEYS = new Set([
     "lanSyncEnabled", "lanTempReceiveEnabled", "lanTempAutoAccept", "lanTempAutoAcceptFavoritesOnly", "lanTempOverwrite",
     "lanTempCreateChecksums", "lanTempVerifyChecksums", "lanTempSaveHistory",
-    "lanTempLocalSendCompat", "lanTempLocalSendHttps", "lanTempWebShareEnabled", "lanTempWebShareAutoAccept", "lanTempWebShareDownloadAutoAccept", "lanTempAutoFinish",
+    "lanTempLocalSendCompat", "lanTempLocalSendHttps", "lanTempRequireTls13", "lanTempWebShareEnabled", "lanTempWebShareAutoAccept", "lanTempWebShareDownloadAutoAccept", "lanTempAutoFinish",
     "lanSyncOnStartup", "lanSyncAutoSwitch", "lanSyncAutoConnect", "lanSyncLimitBandwidthInLan",
     "lanSyncOverwriteRemoteDevNames",
     "lanDiscoveryEnabled", "lanDiscoveryMulticast", "lanSyncAuditEnabled", "lanSyncVerboseLog", "lanSyncLowPriority", "lanSyncShowExactTimes",

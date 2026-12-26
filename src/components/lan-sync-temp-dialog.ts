@@ -32,6 +32,7 @@ import {
     isLanTempFavorite,
     isLanTempMessageLink,
     LOCALSEND_DEFAULT_PORT,
+    buildLanTempClipboardFileName,
     lanTempConnectionString,
     lanTempWebShareHttpsUrl,
     lanTempWebShareHttpsUrls,
@@ -911,6 +912,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         : null;
     let manualTarget: TempTarget | null = null;
     let pickedPaths: string[] = Array.isArray(opts.initialPaths) ? opts.initialPaths.filter(Boolean) : [];
+    let pendingClipboardFiles: Array<{id: string; name: string; mime: string; bytes: Uint8Array; mtimeMs: number}> = [];
+    let clipboardSeq = 0;
     let busy = false;
     let sendMode: LanTempSendMode = lanTempSendModeOf(plugin);
     let controller: AbortController | null = null;
@@ -979,10 +982,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-addpath">添加</button>
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-pickfile">选择文件…</button>
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-pickdir">选择文件夹…</button>
+                <button class="b3-button b3-button--outline" id="syfe-lantemp-paste-clipboard" title="粘贴剪贴板内容：有文本时加入发送清单，否则读取剪贴板图片并随文件一起发送">粘贴剪贴板</button>
             </div>
             <div class="syfe-lantemp__pathsummary" id="syfe-lantemp-pathsummary" data-lantemp-pick-summary="1" hidden></div>
             <div class="syfe-lantemp__paths" id="syfe-lantemp-paths"></div>
-            <div class="syfe-lantemp__hint">支持多文件/文件夹；单文件上限 4GB、总量 16GB，按 4MB 分片传输；同名文件自动改名不覆盖。</div>
+            <div class="syfe-lantemp__hint">支持多文件/文件夹；单文件上限 4GB、总量 16GB，按 4MB 分片传输；同名文件自动改名不覆盖。剪贴板图片以 clipboard_日期_时间.png 命名，与文件一起发送。</div>
             <div class="syfe-lantemp__row">
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-share-start" title="把上方选择的文件/文件夹通过第三方局域网互传 v2.2 下载接口共享，供对端客户端拉取；需先在「接收文件」页开启允许临时接收并兼容第三方互传，关闭窗口会停止共享">开始共享下载</button>
                 <button class="b3-button b3-button--text" id="syfe-lantemp-share-stop" hidden>停止共享下载</button>
@@ -1104,6 +1108,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const badgeEl = q<HTMLElement>("#syfe-lantemp-badge");
     const pathsEl = q<HTMLElement>("#syfe-lantemp-paths");
     const pathSummaryEl = q<HTMLElement>("#syfe-lantemp-pathsummary");
+    const pasteClipboardBtn = q<HTMLButtonElement>("#syfe-lantemp-paste-clipboard");
     const progressEl = q<HTMLElement>("#syfe-lantemp-progress");
     const transfersEl = q<HTMLElement>("#syfe-lantemp-transfers");
     const codeInput = q<HTMLInputElement>("#syfe-lantemp-code");
@@ -1608,7 +1613,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     };
 
     const renderPaths = (): void => {
-        if (!pickedPaths.length) {
+        if (!pickedPaths.length && !pendingClipboardFiles.length) {
             pathSummaryEl.hidden = true;
             pathSummaryEl.innerHTML = "";
             pathsEl.innerHTML = `<div class="syfe-lantemp__empty">还没有选择文件或文件夹</div>`;
@@ -1617,16 +1622,24 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         const mobile = isMobileFrontend();
         const infos = pickedPaths.map(describePickedPath);
         const summary = summarizeLanTempPickItems(infos);
+        const clipboardBytes = pendingClipboardFiles.reduce((n, f) => n + f.bytes.length, 0);
+        const countBits: string[] = [];
+        if (summary.fileCount > 0) countBits.push(`${summary.fileCount} 个文件`);
+        if (summary.dirCount > 0) countBits.push(`${summary.dirCount} 个文件夹`);
+        if (pendingClipboardFiles.length > 0) countBits.push(`${pendingClipboardFiles.length} 张剪贴板图片`);
+        if (summary.missingCount > 0) countBits.push(`${summary.missingCount} 项不可用`);
         const bits: string[] = [];
         if (summary.fileCount > 0) bits.push(`文件合计 ${fmtSize(summary.fileBytes)}`);
         if (summary.dirCount > 0) bits.push(`${summary.dirCount} 个文件夹发送前扫描`);
+        if (pendingClipboardFiles.length > 0) bits.push(`剪贴板图片 ${fmtSize(clipboardBytes)}`);
         if (summary.missingCount > 0) bits.push(`${summary.missingCount} 项路径不可用`);
+        const totalCount = summary.pathCount + pendingClipboardFiles.length;
         pathSummaryEl.hidden = false;
-        pathSummaryEl.innerHTML = `<span class="syfe-lantemp__pathcount" data-pick-count="1">已选择 ${summary.pathCount} 项：${summary.fileCount} 个文件${summary.dirCount ? ` · ${summary.dirCount} 个文件夹` : ""}${summary.missingCount ? ` · ${summary.missingCount} 项不可用` : ""}</span>
+        pathSummaryEl.innerHTML = `<span class="syfe-lantemp__pathcount" data-pick-count="1">已选择 ${totalCount} 项：${countBits.join(" · ") || "0 个文件"}</span>
             <span class="syfe-lantemp__muted" data-pick-size="1">${esc(bits.length ? bits.join(" · ") : "文件大小将在发送前统计")}</span>
             <span class="fn__flex-1"></span>
-            <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-clear-paths="1" title="清空全部已选文件/文件夹">清空全部</button>`;
-        pathsEl.innerHTML = pickedPaths.map((p, i) => {
+            <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-clear-paths="1" title="清空全部已选文件/文件夹与剪贴板图片">清空全部</button>`;
+        const pathRows = pickedPaths.map((p, i) => {
             const info = infos[i];
             const kind = getLanTempFileKindInfo(p, info.isDir);
             const meta = info.missing ? "路径不可用" : (info.isDir ? "文件夹" : (typeof info.size === "number" ? fmtSize(info.size) : ""));
@@ -1639,6 +1652,14 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-remove-path="${i}">移除</button>
             </div>`;
         }).join("");
+        const clipRows = pendingClipboardFiles.map((f, i) => `
+            <div class="syfe-lantemp__pathitem" data-clipboard-row="${i}" title="${esc(f.name)}（来自剪贴板的图片）">
+                <span class="syfe-lantemp__pathkind syfe-lantemp__pathkind--image" title="来自剪贴板的图片">图片</span>
+                <span class="syfe-lantemp__pathname">${esc(f.name)}</span>
+                <span class="syfe-lantemp__muted">${esc(fmtSize(f.bytes.length))} · 剪贴板</span>
+                <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-remove-clipboard="${i}" title="从发送清单移除这张剪贴板图片">移除</button>
+            </div>`).join("");
+        pathsEl.innerHTML = pathRows + clipRows;
     };
 
     const addPaths = (paths: string[]): {added: number; duplicates: number} => {
@@ -2062,7 +2083,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             download: hit.download === true,
         };
         renderPeers(true);
-        if (sendMode === "multiple" && (pickedPaths.length > 0 || pendingTexts.length > 0)) {
+        if (sendMode === "multiple" && (pickedPaths.length > 0 || pendingTexts.length > 0 || pendingClipboardFiles.length > 0)) {
             const autoTarget = ensureSendTarget();
             if (autoTarget) startBackgroundSend(autoTarget);
         }
@@ -2419,6 +2440,123 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         if (paths.length) addPaths(paths);
     });
 
+    // 参考 LocalSend file_picker.dart _pickClipboard：优先读取剪贴板文本加入文本清单；文本为空时读取图片作为发送附件。
+    const readClipboardPayload = async (): Promise<{text: string; image: {mime: string; bytes: Uint8Array} | null; supported: boolean; permissionError: boolean}> => {
+        let text = "";
+        let supported = false;
+        let permissionError = false;
+        let nativeClip: any = null;
+        let nativeOk = false;
+        const req = getNativeRequire();
+        if (req) {
+            try {
+                nativeClip = req("electron")?.clipboard || null;
+            } catch { /* 忽略 */ }
+        }
+        const webClip: any = typeof navigator !== "undefined" ? (navigator as any).clipboard : null;
+        if (webClip && typeof webClip.readText === "function") {
+            supported = true;
+            try {
+                text = String(await webClip.readText() || "");
+            } catch (e: any) {
+                if (e?.name === "NotAllowedError" || e?.name === "SecurityError") permissionError = true;
+            }
+        }
+        if (!text && nativeClip && typeof nativeClip.readText === "function") {
+            supported = true;
+            try {
+                text = String(nativeClip.readText() || "");
+                nativeOk = true;
+            } catch { /* 忽略 */ }
+        }
+        if (text) return {text, image: null, supported: true, permissionError: false};
+        // 桌面端优先使用 Electron 原生剪贴板读取图片（无需浏览器权限）；移动端/浏览器回退到异步剪贴板 API。
+        if (nativeClip && typeof nativeClip.readImage === "function") {
+            supported = true;
+            try {
+                const img = nativeClip.readImage();
+                if (img && (typeof img.isEmpty !== "function" || !img.isEmpty()) && typeof img.toPNG === "function") {
+                    const png = img.toPNG();
+                    if (png && png.length) {
+                        const bytes = new Uint8Array(png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength));
+                        if (bytes.length) {
+                            return {text: "", image: {mime: "image/png", bytes}, supported: true, permissionError: false};
+                        }
+                    }
+                }
+            } catch { /* 忽略 */ }
+        }
+        if (webClip && typeof webClip.read === "function") {
+            supported = true;
+            try {
+                const items = await webClip.read();
+                const preferred = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"];
+                for (const item of Array.from(items || []) as any[]) {
+                    const types = Array.from(item?.types || []) as string[];
+                    const type = preferred.find(m => types.includes(m)) || types.find(t => String(t).startsWith("image/"));
+                    if (!type) continue;
+                    const blob = await item.getType(type);
+                    const bytes = new Uint8Array(await blob.arrayBuffer());
+                    if (bytes.length) {
+                        return {text: "", image: {mime: type, bytes}, supported: true, permissionError: false};
+                    }
+                }
+            } catch (e: any) {
+                if (e?.name === "NotAllowedError" || e?.name === "SecurityError") permissionError = true;
+            }
+        }
+        return {text: "", image: null, supported, permissionError: permissionError && !nativeOk};
+    };
+
+    pasteClipboardBtn.addEventListener("click", async () => {
+        if (busy) return;
+        pasteClipboardBtn.disabled = true;
+        try {
+            const payload = await readClipboardPayload();
+            const text = String(payload.text || "").trim();
+            if (text) {
+                if (text.length > 200000) {
+                    showMessage("剪贴板文本过长（超过 20 万字符），请精简后再加入发送清单", 3500, "error");
+                    return;
+                }
+                pendingTexts.push({id: `t${++textSeq}`, text});
+                editingTextId = "";
+                renderTextQueue();
+                showMessage(`已从剪贴板加入文本到发送清单（共 ${pendingTexts.length} 条），可继续添加文件后一起发送`, 2800, "info");
+                return;
+            }
+            if (payload.image && payload.image.bytes.length) {
+                const base = buildLanTempClipboardFileName(new Date(), payload.image.mime);
+                let name = base;
+                let seq = 2;
+                while (pendingClipboardFiles.some(f => f.name === name)) {
+                    const dot = base.lastIndexOf(".");
+                    name = `${dot > 0 ? base.slice(0, dot) : base}(${seq++})${dot > 0 ? base.slice(dot) : ""}`;
+                }
+                const item = {
+                    id: `c${++clipboardSeq}`,
+                    name,
+                    mime: payload.image.mime,
+                    bytes: payload.image.bytes,
+                    mtimeMs: Date.now(),
+                };
+                pendingClipboardFiles.push(item);
+                renderPaths();
+                showMessage(`已从剪贴板加入图片 ${item.name}（${fmtSize(item.bytes.length)}），可继续添加文件后一起发送`, 2800, "info");
+                return;
+            }
+            if (payload.permissionError) {
+                showMessage("无法读取剪贴板：请允许剪贴板访问权限后重试", 3500, "error");
+            } else if (!payload.supported) {
+                showMessage("当前环境不支持读取剪贴板，请直接选择文件或输入文本", 3200, "error");
+            } else {
+                showMessage("剪贴板没有可发送的文本或图片", 2800, "info");
+            }
+        } finally {
+            pasteClipboardBtn.disabled = false;
+        }
+    });
+
     // 参考 LocalSend 主页面 DropTarget：拖入文件/文件夹（可混合）到对话框任意位置，松开即加入发送清单并切到发送页签。
     let dropDepth = 0;
     const hideDropOverlay = (): void => {
@@ -2494,6 +2632,15 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
 
     pathsEl.addEventListener("click", async (e) => {
         const target = e.target as HTMLElement;
+        const clipBtn = target.closest("[data-temp-remove-clipboard]") as HTMLElement | null;
+        if (clipBtn) {
+            const idx = Number(clipBtn.dataset.tempRemoveClipboard);
+            if (Number.isInteger(idx) && idx >= 0 && idx < pendingClipboardFiles.length) {
+                pendingClipboardFiles.splice(idx, 1);
+                renderPaths();
+            }
+            return;
+        }
         const openBtn = target.closest("[data-temp-open-path]") as HTMLElement | null;
         if (openBtn) {
             const idx = Number(openBtn.dataset.tempOpenPath);
@@ -2512,11 +2659,12 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     });
     pathSummaryEl.addEventListener("click", (e) => {
         const clearBtn = (e.target as HTMLElement).closest("[data-temp-clear-paths]") as HTMLElement | null;
-        if (!clearBtn || !pickedPaths.length) return;
+        if (!clearBtn || (!pickedPaths.length && !pendingClipboardFiles.length)) return;
         pickedPaths.length = 0;
+        pendingClipboardFiles = [];
         renderPaths();
         stopShareIfPathChanged();
-        showMessage("已清空全部已选路径", 1800, "info");
+        showMessage("已清空全部已选路径与剪贴板图片", 1800, "info");
     });
 
     recvEnabled.addEventListener("change", async () => {
@@ -3078,6 +3226,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 target: sendTarget,
                 paths: text === undefined ? pickedPaths.slice() : [],
                 texts: text === undefined ? pendingTexts.map(t => t.text) : [],
+                ...(text === undefined && pendingClipboardFiles.length ? {binaryFiles: pendingClipboardFiles.map(f => ({rel: f.name, bytes: new Uint8Array(f.bytes), mtimeMs: f.mtimeMs}))} : {}),
                 ...(text !== undefined ? {singleText: text} : {}),
                 message: String(msgInput.value || ""),
                 ...(sendTarget.pin ? {pin: sendTarget.pin} : {}),
@@ -3119,23 +3268,30 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 sendResult = res.inlineMessage === true
                     ? `文本消息发送完成（${fmtSize(res.totalBytes)}，已内联送达，接收端不保存为文件）${via}`
                     : `文本消息发送完成（${fmtSize(res.totalBytes)}，接收端保存为 ${res.tempFileName}${skipped ? `，对方跳过 ${skipped} 个文件` : ""}）${via}${plugin.config?.lanTempCreateChecksums === true ? "，已发送 SHA-256 校验和" : ""}`;
-            } else if (pendingTexts.length) {
-                // 参考 LocalSend SelectedFilesPage：文本消息作为清单条目和普通文件一起发送；仅单条文本时保留 v2 内联 preview。
-                const virtualFiles = buildLanTempMessageVirtualFiles(pendingTexts.map(t => t.text));
-                const preview = lanTempBatchMessagePreview(virtualFiles, pickedPaths.length);
+            } else if (pendingTexts.length || pendingClipboardFiles.length) {
+                // 参考 LocalSend SelectedFilesPage：文本消息与剪贴板图片作为清单条目和普通文件一起发送；仅单条文本时保留 v2 内联 preview。
+                const virtualFiles = pendingTexts.length ? buildLanTempMessageVirtualFiles(pendingTexts.map(t => t.text)) : [];
+                const extraVirtualFiles = [
+                    ...virtualFiles.map(v => ({rel: v.rel, bytes: v.bytes, mtimeMs: v.mtimeMs})),
+                    ...pendingClipboardFiles.map(f => ({rel: f.name, bytes: f.bytes, mtimeMs: f.mtimeMs})),
+                ];
+                const preview = virtualFiles.length ? lanTempBatchMessagePreview(virtualFiles, pickedPaths.length + pendingClipboardFiles.length) : undefined;
                 const res = await lanTempSendPaths(sendTarget, pickedPaths, {
                     ...opts,
                     ...(preview !== undefined ? {messagePreview: preview} : {}),
-                    extraVirtualFiles: virtualFiles.map(v => ({rel: v.rel, bytes: v.bytes, mtimeMs: v.mtimeMs})),
+                    extraVirtualFiles,
                 });
                 const skipped = res.skippedFiles?.length || 0;
                 const via = sendTarget.protocol === "localsend" ? ` · 第三方互传 v2${sendTarget.tls ? "（HTTPS）" : ""}` : "";
-                if (!pickedPaths.length && virtualFiles.length === 1) {
+                if (!pickedPaths.length && !pendingClipboardFiles.length && virtualFiles.length === 1) {
                     sendResult = res.inlineMessage === true
                         ? `文本消息发送完成（${fmtSize(res.totalBytes)}，已内联送达，接收端不保存为文件）${via}`
                         : `文本消息发送完成（${fmtSize(res.totalBytes)}，接收端保存为 ${virtualFiles[0].rel}${skipped ? `，对方跳过 ${skipped} 个文件` : ""}）${via}${plugin.config?.lanTempCreateChecksums === true ? "，已发送 SHA-256 校验和" : ""}`;
                 } else {
-                    sendResult = `发送完成：${res.sentFiles.length} 个文件（${fmtSize(res.totalBytes)}，含 ${virtualFiles.length} 条文本消息）${skipped ? `，对方跳过 ${skipped} 个文件` : ""}${via}${plugin.config?.lanTempCreateChecksums === true ? "，已发送 SHA-256 校验和" : ""}`;
+                    const extraParts: string[] = [];
+                    if (virtualFiles.length) extraParts.push(`${virtualFiles.length} 条文本消息`);
+                    if (pendingClipboardFiles.length) extraParts.push(`${pendingClipboardFiles.length} 张剪贴板图片`);
+                    sendResult = `发送完成：${res.sentFiles.length} 个文件（${fmtSize(res.totalBytes)}${extraParts.length ? `，含 ${extraParts.join("、")}` : ""}）${skipped ? `，对方跳过 ${skipped} 个文件` : ""}${via}${plugin.config?.lanTempCreateChecksums === true ? "，已发送 SHA-256 校验和" : ""}`;
                 }
             } else {
                 const res = await lanTempSendPaths(sendTarget, pickedPaths, opts);
@@ -3182,8 +3338,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         const sendTarget = ensureSendTarget();
         if (!sendTarget) return;
-        if (!pickedPaths.length && !pendingTexts.length) {
-            showMessage("请先添加要发送的文件、文件夹，或把文本消息加入发送清单", 3500, "error");
+        if (!pickedPaths.length && !pendingTexts.length && !pendingClipboardFiles.length) {
+            showMessage("请先添加要发送的文件、文件夹、剪贴板图片，或把文本消息加入发送清单", 3500, "error");
             return;
         }
         if (sendMode === "multiple") {

@@ -12,6 +12,35 @@
 // 改成手动命名后就固定,不再跟随地址变化。
 import {getNativeRequire} from "./native-require";
 import {isMobileFrontend} from "./platform";
+import pluginMeta from "../../plugin.json";
+
+/** 外发 HTTP 请求的 User-Agent（参考 Syncthing Device ID 之外的客户端身份标识：所有出站请求统一带产品/版本号）。 */
+export function lanOutgoingUserAgent(version?: string): string {
+    let v = String(version || "").trim();
+    if (!v) {
+        try {
+            const plugin = (globalThis as any)?.syfePlugin;
+            const manifest = plugin?.manifest
+                || plugin?.app?.plugins?.find?.((item: any) => item?.name === (pluginMeta as any)?.name || item?.manifest?.name === (pluginMeta as any)?.name)?.manifest;
+            v = String(plugin?.version || manifest?.version || (pluginMeta as any)?.version || "").trim();
+        } catch {
+            v = "";
+        }
+    }
+    return v ? `SiYuanVirtualTree/${v}` : "SiYuanVirtualTree";
+}
+
+/** 给局域网同步/临时互传的出站请求补充 User-Agent 与（Node 端）Connection: close，避免复用失效的 keep-alive 套接字。 */
+export function withLanOutgoingHeaders(
+    headers: Record<string, string> = {},
+    opts: {close?: boolean; version?: string} = {},
+): Record<string, string> {
+    const out: Record<string, string> = {...headers};
+    const names = Object.keys(out).map(k => k.toLowerCase());
+    if (!names.includes("user-agent")) out["User-Agent"] = lanOutgoingUserAgent(opts.version);
+    if (opts.close && !names.includes("connection")) out["Connection"] = "close";
+    return out;
+}
 
 export type LanLinkRole = "server" | "agent";
 

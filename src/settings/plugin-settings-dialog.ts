@@ -542,8 +542,9 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
         ensureReady();
         if (pages.some(p => p.id === id)) currentId = id;
         open();
-        // 面板已经挂在页签里时 open() 只负责聚焦页签,仍需主动切页
-        if (hostEl) select(currentId, false, true);
+        // 面板已经挂在页签里时 open() 只负责聚焦页签,仍需主动切页;
+        // 窄屏下打开指定页应直接进入内容页,避免停在分类树还要再点一次
+        if (hostEl || narrow()) select(currentId, false, true);
     };
 
     return {

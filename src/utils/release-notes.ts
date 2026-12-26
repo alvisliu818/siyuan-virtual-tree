@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.553",
+        title: "剪贴板粘贴发送、外发标识与 TLS 1.3 选项",
+        body: [
+            "- 局域网临时传送发送页新增「粘贴剪贴板」：剪贴板有文本时加入文本清单，否则读取剪贴板图片（PNG/JPEG/WebP/GIF/BMP）生成 `clipboard_日期_时间` 附件，可与文件、文本一起发送或移除，支持多设备后台发送与失败重试",
+            "- 所有局域网同步、临时互传与自动切换探测的 Node 出站请求统一携带 `SiYuanVirtualTree/<版本>` User-Agent 并显式 `Connection: close`，避免复用失效连接",
+            "- 设置页新增「第三方局域网互传 HTTPS 仅允许 TLS 1.3」开关（默认关闭保持 TLS 1.2 兼容），开启后 HTTPS 旁路服务端与内置发送端均要求 TLS 1.3",
+            "- 网页互传页面与 JSON 响应补充 `X-Frame-Options: DENY`、`Cross-Origin-Resource-Policy: same-origin`、`Permissions-Policy`，CSP 增加 `frame-ancestors 'none'`",
+        ].join("\n"),
+    },
+    {
         version: "0.6.552",
         title: "局域网重试、设备别名与本地状态差异",
         body: [

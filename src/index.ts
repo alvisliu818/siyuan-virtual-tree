@@ -408,6 +408,8 @@ import {
     autoLinkName,
     effectiveAgentConfig,
     localAgentLink,
+    lanOutgoingUserAgent,
+    withLanOutgoingHeaders,
     matchingLanLinksForTask,
     migrateLanLinks,
     minLanRateLimit,
@@ -450,6 +452,8 @@ import {
     isLanTempMessageLink,
     buildLanTempHashtagHosts,
     buildLanTempMessageVirtualFiles,
+    buildLanTempClipboardFileName,
+    lanTempTlsMinVersion,
     clearLanTempRecentDevices,
     lanTempBatchMessagePreview,
     listLanTempRecentDevices,
@@ -2405,6 +2409,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanTempWebShareDownloadAutoAcceptInput?: HTMLInputElement;
     private lanTempLocalSendHttpsInput?: HTMLInputElement;
     private lanTempLocalSendHttpsPortInput?: HTMLInputElement;
+    private lanTempRequireTls13Input?: HTMLInputElement;
     private lanTempLocalSendMulticastGroupInput?: HTMLInputElement;
     private lanTempAutoFinishInput?: HTMLInputElement;
     private lanTempSendModeInput?: HTMLSelectElement;
@@ -13180,6 +13185,27 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return resolveLanDropFilePaths({files: Array.isArray(files) ? files : []});
     }
 
+    /** 测试用：0.6.553 剪贴板文件名、外发请求头与 TLS 最低版本。 */
+    lanTempEnhancements0553ForTest(): any {
+        const sample = new Date(2026, 11, 26, 9, 5, 7);
+        const ua = lanOutgoingUserAgent();
+        return {
+            ua,
+            uaHasVersion: /^SiYuanVirtualTree\/\d+\.\d+\.\d+/.test(ua),
+            headers: withLanOutgoingHeaders({"X-Test": "1"}, {close: true}),
+            headersNoClose: withLanOutgoingHeaders({"X-Test": "1"}, {close: false}),
+            clipPng: buildLanTempClipboardFileName(sample, "image/png"),
+            clipJpeg: buildLanTempClipboardFileName(sample, "image/jpeg"),
+            clipWebp: buildLanTempClipboardFileName(sample, "image/webp; charset=binary"),
+            clipGif: buildLanTempClipboardFileName(sample, "image/gif"),
+            clipBmp: buildLanTempClipboardFileName(sample, "image/bmp"),
+            clipDefault: buildLanTempClipboardFileName(sample, ""),
+            tlsDefault: lanTempTlsMinVersion({}),
+            tlsFromConfig: lanTempTlsMinVersion({config: {lanTempRequireTls13: true}}),
+            tlsFromPlugin: lanTempTlsMinVersion(this as any),
+        };
+    }
+
     lanDiscoveryClearLogsForTest(deviceId?: string): void {
         clearLanDeviceDiscoveryLogs(deviceId);
     }
@@ -20774,6 +20800,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             addRow("lanSync", "共享下载自动接受", "默认关闭：关闭时浏览器或第三方客户端请求下载本机共享文件会先挂起，在「局域网临时传送 → 接收文件」页的共享下载请求列表中等候手动接受或拒绝（5 分钟未确认自动失效）；开启后请求通过 PIN 校验即直接建立下载会话，无需确认；与「网页互传上传自动接收」互相独立", this.lanTempWebShareDownloadAutoAcceptInput);
         }
 
+        this.lanTempRequireTls13Input = document.createElement("input");
+        this.lanTempRequireTls13Input.id = "syfe-ls-settings-temp-localsend-tls13";
+        this.lanTempRequireTls13Input.type = "checkbox";
+        this.lanTempRequireTls13Input.className = "b3-switch";
+        addRow("lanSync", "第三方局域网互传 HTTPS 仅允许 TLS 1.3", "默认关闭以兼容旧版客户端；开启后 HTTPS 旁路服务端与内置发送端均要求 TLS 1.3，TLS 1.2 握手会被拒绝。桌面端修改后保存设置会自动重启局域网服务端与 HTTPS 旁路", this.lanTempRequireTls13Input);
+
         this.lanTempAutoFinishInput = document.createElement("input");
         this.lanTempAutoFinishInput.id = "syfe-ls-settings-temp-auto-finish";
         this.lanTempAutoFinishInput.type = "checkbox";
@@ -21910,6 +21942,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanTempWebShareDownloadAutoAcceptInput) this.lanTempWebShareDownloadAutoAcceptInput.checked = this.config.lanTempWebShareDownloadAutoAccept === true;
         if (this.lanTempLocalSendHttpsInput) this.lanTempLocalSendHttpsInput.checked = this.config.lanTempLocalSendHttps !== false;
         if (this.lanTempLocalSendHttpsPortInput) this.lanTempLocalSendHttpsPortInput.value = String(this.config.lanTempLocalSendHttpsPort ?? LS_HTTPS_DEFAULT_PORT);
+        if (this.lanTempRequireTls13Input) this.lanTempRequireTls13Input.checked = this.config.lanTempRequireTls13 === true;
         if (this.lanTempLocalSendMulticastGroupInput) this.lanTempLocalSendMulticastGroupInput.value = normalizeLocalSendMulticastGroup(this.config.lanTempLocalSendMulticastGroup);
         if (this.lanTempAutoFinishInput) this.lanTempAutoFinishInput.checked = this.config.lanTempAutoFinish === true;
         if (this.lanTempSendModeInput) this.lanTempSendModeInput.value = normalizeLanTempSendMode(this.config.lanTempSendMode);
@@ -22791,6 +22824,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanTempDeviceModel: this.lanTempDeviceModelInput ? normalizeLanTempDeviceModel(this.lanTempDeviceModelInput.value) : normalizeLanTempDeviceModel(this.config.lanTempDeviceModel),
         lanTempLocalSendHttps: this.lanTempLocalSendHttpsInput ? this.lanTempLocalSendHttpsInput.checked : this.config.lanTempLocalSendHttps !== false,
         lanTempLocalSendHttpsPort: this.lanTempLocalSendHttpsPortInput ? normalizeLocalSendHttpsPort(this.lanTempLocalSendHttpsPortInput.value) : normalizeLocalSendHttpsPort(this.config.lanTempLocalSendHttpsPort),
+        lanTempRequireTls13: this.lanTempRequireTls13Input ? this.lanTempRequireTls13Input.checked : this.config.lanTempRequireTls13 === true,
             lanTempLocalSendMulticastGroup: this.lanTempLocalSendMulticastGroupInput ? normalizeLocalSendMulticastGroup(this.lanTempLocalSendMulticastGroupInput.value) : normalizeLocalSendMulticastGroup(this.config.lanTempLocalSendMulticastGroup),
             lanTempAutoFinish: this.lanTempAutoFinishInput ? this.lanTempAutoFinishInput.checked : this.config.lanTempAutoFinish === true,
             lanTempSendMode: this.lanTempSendModeInput ? normalizeLanTempSendMode(this.lanTempSendModeInput.value) : normalizeLanTempSendMode(this.config.lanTempSendMode),

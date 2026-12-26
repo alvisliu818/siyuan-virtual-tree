@@ -8,7 +8,7 @@
 // 令牌与共享根校验通过才算命中,避免误连同网段其它服务。
 // 参考 obsidian lan-vault-sync 的 auto-network-switch,按本插件 HTTP 协议实现。
 import {localHttp} from "../api/search-service";
-import {localLanIPv4, parseLanLinks, resolveLanTaskTarget, serializeLanLinks} from "./lan-links";
+import {localLanIPv4, parseLanLinks, resolveLanTaskTarget, serializeLanLinks, withLanOutgoingHeaders} from "./lan-links";
 import {isNodeModulesAvailable} from "./native-require";
 
 export interface LanScanRoot {
@@ -491,7 +491,7 @@ async function probeLanSyncServer(
         const resp = await localHttp(
             `http://${host}:${port}/api/lan-sync/ping`,
             "GET",
-            {"x-lansync-token": token},
+            withLanOutgoingHeaders({"x-lansync-token": token}, {close: isNodeModulesAvailable()}),
             null,
             timeoutMs,
         );

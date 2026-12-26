@@ -55,7 +55,7 @@ import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile} from "./file";
 import {localHttp} from "./search-service";
-import {cleanupStaleLanTempArtifacts, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempWebShareEnabled, resetLanTempState} from "./lan-sync-temp";
+import {cleanupStaleLanTempArtifacts, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState} from "./lan-sync-temp";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, handleAgentUpgrade, sendAgentProgress, waitAgentWritable, type AgentEntry} from "./lan-sync-agent";
 import {readDaemonInfo} from "../utils/daemon-client";
@@ -67,7 +67,7 @@ import {loadLanIgnoredDeleteStore, saveLanIgnoredDeleteStore, type LanIgnoredDel
 import {LAN_SYNC_ENC_HEADER, decryptLanJsonText, encryptLanJsonText, encryptLanPayload, lanEncryptionSupported} from "./lan-sync-crypto";
 import {mergeTextThreeWay} from "../diff/text-diff";
 import {autoSwitchLanSyncTask, scanLanSyncServer} from "../utils/lan-auto-switch";
-import {addLink, applyRemoteDeviceNameToLinks, lanCompressionLabel, localAgentLink, matchingLanLinksForTask, minLanRateLimit, normalizeLanCompression, normalizeLanGroupName, parseLanLinks, pausedLanLinkForTask, resolveLanLinkRateLimitForTask, resolveLanLinkRequestLimitBytes, resolveLanTaskTarget, serializeLanLinks, type LanCompressionMode} from "../utils/lan-links";
+import {addLink, applyRemoteDeviceNameToLinks, lanCompressionLabel, localAgentLink, matchingLanLinksForTask, minLanRateLimit, normalizeLanCompression, normalizeLanGroupName, parseLanLinks, pausedLanLinkForTask, resolveLanLinkRateLimitForTask, resolveLanLinkRequestLimitBytes, resolveLanTaskTarget, serializeLanLinks, withLanOutgoingHeaders, type LanCompressionMode} from "../utils/lan-links";
 import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
 import {LAN_HISTORY_MAX_SIDE_BYTES, type LanHistoryFileEntry} from "../utils/lan-history";
 import {
@@ -5104,7 +5104,7 @@ async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, li
             cert: identity.certPem,
             requestCert: true,
             rejectUnauthorized: false,
-            minVersion: "TLSv1.2",
+            minVersion: lanTempTlsMinVersion(plugin),
         }, (req: any, res: any) => {
             const url = String(req.url || "");
             const pathname = url.split("?")[0];
@@ -5553,10 +5553,13 @@ async function lanHttpRequest(
 ): Promise<LanHttpResponse> {
     const startedAt = Date.now();
     const requestBytes = lanBodyByteLength(body);
+    // 所有局域网出站请求统一带产品 User-Agent（参考 Syncthing 出站请求统一标识）；
+    // Node 端显式关闭 keep-alive，切换热点/Wi-Fi 后不复用已失效的连接。
+    const outHeaders = withLanOutgoingHeaders(headers, {close: isNodeModulesAvailable()});
     recordLanVerbose("http", `${method} ${url}`);
     if (lanCanUseDirect(url)) {
         try {
-            const resp = await lanFetchDirect(url, method, headers, body, timeoutMs);
+            const resp = await lanFetchDirect(url, method, outHeaders, body, timeoutMs);
             lanRememberDirect(url, true);
             recordLanTransfer("up", requestBytes);
             recordLanTransfer("down", lanResponseByteLength(resp));
@@ -5593,7 +5596,7 @@ async function lanHttpRequest(
     }
     const resp = await (async () => {
         try {
-            return await localHttp(url, method, headers, body ?? null, timeoutMs);
+            return await localHttp(url, method, outHeaders, body ?? null, timeoutMs);
         } catch (e) {
             noteLanTransferRequest(false);
             const msg = String((e as any)?.message || e || "");
