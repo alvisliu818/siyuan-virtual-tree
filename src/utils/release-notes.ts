@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.573",
+        title: "网页互传上传进度与取消上传",
+        body: [
+            "- 网页互传上传页（`GET /` / `?mode=upload`）改为通过 `XMLHttpRequest` 上传并通过 `upload.onprogress` 实时展示逐文件百分比与已发送/总大小（如「上传中 42%（4.2 MB / 10.0 MB）」），发送完成显示「已发送，等待接收方校验…」，保留原有校验不一致自动重试与进度列表",
+            "- 上传过程中显示「取消上传」按钮：点击后立即中止等待接收方确认的清单请求（`AbortController`）和当前上传 XHR，向接收方回发 `/api/localsend/v2/cancel?sessionId=…` 清理暂存会话与半成品，尚未上传的后续文件标记「已取消」，随后恢复页面按钮与选择状态；取消不会把当前文件记为失败，也不会继续发送剩余文件",
+            "- 新增 `lanWebUploadProgressInfo`（进度百分比与文案格式化）与 `lanWebUploadCancel0573ForTest` 自检（进度取整/钳制/未知总量、取消按钮、XHR 进度、取消通知、内嵌脚本语法），所有改动并入现有 `src/`，未新增模块目录或独立插件；完成独立测试库桌面与安卓模拟器验证",
+        ].join("\n"),
+    },
+    {
         version: "0.6.572",
         title: "临时收发与共享下载磁盘余量保护",
         body: [

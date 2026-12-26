@@ -4885,6 +4885,17 @@ export function getLanTempWebSharePagesSnapshot(plugin?: any): LanTempWebSharePa
     return loadLocalSendCustomWebPages(plugin).snapshot;
 }
 
+/** 网页互传上传进度：按已发送字节计算百分比与展示文案（与内嵌上传页脚本同口径）。 */
+export function lanWebUploadProgressInfo(loaded: number, total: number): {loaded: number; total: number; percent: number; label: string} {
+    const totalSafe = Math.max(0, Number(total) || 0);
+    const loadedRaw = Math.max(0, Number(loaded) || 0);
+    const loadedSafe = totalSafe > 0 ? Math.min(totalSafe, loadedRaw) : 0;
+    if (totalSafe <= 0) return {loaded: 0, total: 0, percent: 0, label: "上传中…"};
+    const percent = Math.min(100, Math.floor(loadedSafe / totalSafe * 100));
+    const label = `上传中 ${percent}%（${formatOutgoingJobSize(loadedSafe)} / ${formatOutgoingJobSize(totalSafe)}）`;
+    return {loaded: loadedSafe, total: totalSafe, percent, label};
+}
+
 /** 供自检/自动化测试：生成网页互传上传页 HTML（含校验不一致自动重试脚本）。 */
 export function getLanTempWebUploadHtmlForTest(plugin: any): string {
     return buildLocalSendWebUploadHtml(plugin);
@@ -4905,6 +4916,7 @@ export function ensureLanTempWebSharePagesDir(plugin?: any): string {
 
 const LOCAL_SEND_WEB_CSS = `
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html { color-scheme: light; }
 body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; background: #f4f6f8; color: #1f2328; }
 .page { max-width: 760px; margin: 0 auto; padding: 24px 16px 40px; }
@@ -4970,7 +4982,7 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     <p class="hint">在同一局域网用浏览器直接发送文件到接收方。提交后会等待接收方确认；若接收方开启了自动接收则直接保存。接收 PIN、校验和、逐文件跳过/重命名与接收历史沿用接收方设置。</p>
     <div class="drop" id="drop-zone" role="button" tabindex="0">
       <div id="drop-text">点击选择文件，或将文件/文件夹拖拽到页面任意位置</div>
-      <div class="hint" id="drop-hint">可一次选择或拖入多个文件，也支持拖入文件夹或点击下方「选择文件夹」（保留相对路径，最多 2000 个文件）；文件较大时请保持页面打开。</div>
+      <div class="hint" id="drop-hint">可一次选择或拖入多个文件，也支持拖入文件夹或点击下方「选择文件夹」（保留相对路径，最多 2000 个文件）；文件较大时请保持页面打开，上传过程中可点击「取消上传」中止本次传输。</div>
     </div>
     <input id="file-input" type="file" multiple hidden>
     <input id="folder-input" type="file" webkitdirectory multiple hidden>
@@ -4982,6 +4994,7 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     <div class="row">
       <input id="pin" type="password" placeholder="接收 PIN（接收方未设置可留空）" autocomplete="off" maxlength="32">
       <button id="upload-btn" type="button" disabled>开始上传</button>
+      <button id="cancel-btn" type="button" class="secondary" hidden>取消上传</button>
     </div>
     <div id="status" class="status" role="status" aria-live="polite"></div>
     <div class="files" id="progress-list"></div>
@@ -5001,17 +5014,30 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
   var progressEl = $("progress-list");
   var pinEl = $("pin");
   var uploadBtn = $("upload-btn");
+  var cancelBtn = $("cancel-btn");
   var statusEl = $("status");
   var MAX_WEB_UPLOAD_FILES = 2000;
   var selected = [];
   var progressItems = [];
   var busy = false;
+  var uploadCancelled = false;
+  var currentXhr = null;
+  var prepareAbort = null;
+  var activeSessionId = "";
   function fmtSize(bytes) {
     var n = Math.max(0, Number(bytes) || 0);
     if (n < 1000) return n + " B";
     if (n < 1000 * 1000) return (n / 1000).toFixed(1) + " KB";
     if (n < 1000 * 1000 * 1000) return (n / 1000 / 1000).toFixed(1) + " MB";
     return (n / 1000 / 1000 / 1000).toFixed(1) + " GB";
+  }
+  function uploadProgressInfo(loaded, total) {
+    var totalSafe = Math.max(0, Number(total) || 0);
+    var loadedRaw = Math.max(0, Number(loaded) || 0);
+    var loadedSafe = totalSafe > 0 ? Math.min(totalSafe, loadedRaw) : 0;
+    if (totalSafe <= 0) return {percent: 0, label: "上传中…"};
+    var percent = Math.min(100, Math.floor(loadedSafe / totalSafe * 100));
+    return {percent: percent, label: "上传中 " + percent + "%（" + fmtSize(loadedSafe) + " / " + fmtSize(totalSafe) + "）"};
   }
   function setStatus(text, cls) {
     statusEl.textContent = text || "";
@@ -5041,6 +5067,11 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     uploadBtn.disabled = busy || !selected.length;
     uploadBtn.textContent = busy ? "正在上传…" : "开始上传";
     if (folderBtn) folderBtn.disabled = busy;
+    if (cancelBtn) {
+      cancelBtn.hidden = !busy;
+      cancelBtn.disabled = !busy || uploadCancelled;
+      cancelBtn.textContent = uploadCancelled ? "正在取消…" : "取消上传";
+    }
   }
   function renderSelected() {
     selectedEl.innerHTML = "";
@@ -5100,6 +5131,68 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     if (!progressItems[idx]) return;
     progressItems[idx].status = text;
     renderProgress();
+  }
+  function notifyServerCancel(sessionId) {
+    var sid = String(sessionId || "").trim();
+    if (!sid) return;
+    try {
+      fetch("/api/localsend/v2/cancel?sessionId=" + encodeURIComponent(sid), { method: "POST", keepalive: true }).catch(function () {});
+    } catch (e) { /* 忽略取消通知失败，接收方会话会按超时自动清理 */ }
+  }
+  function uploadFileWithProgress(url, blob, onProgress) {
+    return new Promise(function (resolve, reject) {
+      var xhr = new XMLHttpRequest();
+      currentXhr = xhr;
+      xhr.open("POST", url, true);
+      try { xhr.setRequestHeader("Content-Type", "application/octet-stream"); } catch (e) { /* 忽略 */ }
+      if (xhr.upload) {
+        xhr.upload.onprogress = function (ev) {
+          if (!ev || typeof onProgress !== "function") return;
+          onProgress(Number(ev.loaded) || 0, ev.lengthComputable ? Number(ev.total) : 0);
+        };
+      }
+      xhr.onload = function () {
+        if (currentXhr === xhr) currentXhr = null;
+        resolve({ status: xhr.status, responseText: xhr.responseText || "" });
+      };
+      xhr.onerror = function () {
+        if (currentXhr === xhr) currentXhr = null;
+        reject(new Error("网络错误"));
+      };
+      xhr.onabort = function () {
+        if (currentXhr === xhr) currentXhr = null;
+        var err = new Error("上传已取消");
+        err.aborted = true;
+        reject(err);
+      };
+      xhr.ontimeout = function () {
+        if (currentXhr === xhr) currentXhr = null;
+        reject(new Error("上传超时"));
+      };
+      xhr.send(blob);
+    });
+  }
+  function cancelUpload() {
+    if (!busy || uploadCancelled) return;
+    uploadCancelled = true;
+    updateButton();
+    if (prepareAbort) {
+      try { prepareAbort.abort(); } catch (e) { /* 忽略 */ }
+    }
+    if (activeSessionId) {
+      var sid = activeSessionId;
+      activeSessionId = "";
+      notifyServerCancel(sid);
+    }
+    if (currentXhr) {
+      try { currentXhr.abort(); } catch (e) { /* 忽略 */ }
+    }
+    setStatus("正在取消上传，已发送的分片会由接收方丢弃…", "");
+  }
+  function markAllUnuploaded(files, text) {
+    for (var i = 0; i < files.length; i++) {
+      if (!progressItems[i] || progressItems[i].status === "等待中" || progressItems[i].status === "上传中…") setProgress(i, text);
+    }
   }
   var dragDepth = 0;
   function isFileDrag(e) {
@@ -5364,8 +5457,13 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
   });
   pinEl.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); startUploadSafe(); } });
   uploadBtn.addEventListener("click", function () { startUploadSafe(); });
+  if (cancelBtn) cancelBtn.addEventListener("click", function () { cancelUpload(); });
   function finishUpload() {
     busy = false;
+    uploadCancelled = false;
+    currentXhr = null;
+    prepareAbort = null;
+    activeSessionId = "";
     updateButton();
   }
   async function startUpload() {
@@ -5373,6 +5471,10 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     var files = selected.slice();
     if (!files.length) { setStatus("请先选择要上传的文件。", "err"); return; }
     busy = true;
+    uploadCancelled = false;
+    currentXhr = null;
+    prepareAbort = null;
+    activeSessionId = "";
     updateButton();
     progressItems = files.map(function (f) { return { name: f.rel || f.name, size: f.size, status: "等待中" }; });
     renderProgress();
@@ -5401,15 +5503,32 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     };
     setStatus("正在提交文件清单，等待接收方确认…", "");
     var prepareUrl = "/api/localsend/v2/prepare-upload" + (pin ? "?pin=" + encodeURIComponent(pin) : "");
+    var prepareOpts = {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Syfe-WebShare": "upload" },
+      body: JSON.stringify({ info: info, files: filesDto })
+    };
+    if (typeof AbortController === "function") {
+      prepareAbort = new AbortController();
+      prepareOpts.signal = prepareAbort.signal;
+    }
     var resp;
     try {
-      resp = await fetch(prepareUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Syfe-WebShare": "upload" },
-        body: JSON.stringify({ info: info, files: filesDto })
-      });
+      resp = await fetch(prepareUrl, prepareOpts);
     } catch (e) {
+      if (uploadCancelled) {
+        markAllUnuploaded(files, "已取消");
+        setStatus("已取消上传。", "");
+        finishUpload();
+        return;
+      }
       setStatus("提交文件清单失败：" + (e && e.message ? e.message : e) + "（请确认仍在同一局域网且服务未被关闭）", "err");
+      finishUpload();
+      return;
+    }
+    if (uploadCancelled) {
+      markAllUnuploaded(files, "已取消");
+      setStatus("已取消上传。", "");
       finishUpload();
       return;
     }
@@ -5484,11 +5603,22 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
       finishUpload();
       return;
     }
+    activeSessionId = sessionId;
+    if (uploadCancelled) {
+      activeSessionId = "";
+      notifyServerCancel(sessionId);
+      markAllUnuploaded(files, "已取消");
+      setStatus("已取消上传。", "");
+      finishUpload();
+      return;
+    }
     try {
     var doneCount = 0;
     var failCount = 0;
     var skipCount = 0;
+    var cancelCount = 0;
     for (var k = 0; k < files.length; k++) {
+      if (uploadCancelled) break;
       var fileId = "f" + k;
       var token = tokens[fileId];
       if (!token) {
@@ -5501,19 +5631,24 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
       try {
         var upDone = false;
         var upLastErr = null;
+        var upTotal = Number(files[k].size) || 0;
         for (var upAttempt = 0; upAttempt < 3; upAttempt++) {
-          var up = await fetch("/api/localsend/v2/upload?sessionId=" + encodeURIComponent(sessionId) + "&fileId=" + encodeURIComponent(fileId) + "&token=" + encodeURIComponent(token), {
-            method: "POST",
-            headers: { "Content-Type": "application/octet-stream" },
-            body: files[k].blob || files[k]
+          var upUrl = "/api/localsend/v2/upload?sessionId=" + encodeURIComponent(sessionId) + "&fileId=" + encodeURIComponent(fileId) + "&token=" + encodeURIComponent(token);
+          var up = await uploadFileWithProgress(upUrl, files[k].blob || files[k], function (loaded, sentTotal) {
+            var effectiveTotal = (Number(sentTotal) || 0) > 0 ? Number(sentTotal) : upTotal;
+            var info = uploadProgressInfo(loaded, effectiveTotal);
+            var label = effectiveTotal > 0 && info.percent >= 100 ? "已发送，等待接收方校验…" : info.label;
+            if (!progressItems[k] || progressItems[k].status === label) return;
+            setProgress(k, label);
+            setStatus("正在上传 " + (k + 1) + "/" + files.length + "：" + (files[k].rel || files[k].name) + "（" + label + "，已完成 " + doneCount + "/" + files.length + "）", "");
           });
-          if (up.ok) {
+          if (up.status >= 200 && up.status < 300) {
             upDone = true;
             break;
           }
           var upMsg = "";
           var upData = null;
-          try { upData = await up.json(); upMsg = upData && upData.error ? upData.error : ""; } catch (e5) { /* 忽略 */ }
+          try { upData = JSON.parse(up.responseText || "null"); upMsg = upData && upData.error ? upData.error : ""; } catch (e5) { /* 忽略 */ }
           if (up.status === 422 && upData && upData.checksumMismatch === true) {
             var srvAttempt = Math.max(1, Number(upData.attempt) || (upAttempt + 1));
             var srvMax = Math.max(srvAttempt, Number(upData.maxAttempts) || 3);
@@ -5530,11 +5665,31 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
         doneCount++;
         setProgress(k, "已完成");
       } catch (e6) {
+        if (uploadCancelled || (e6 && e6.aborted)) {
+          cancelCount++;
+          setProgress(k, "已取消");
+          break;
+        }
         failCount++;
         setProgress(k, "失败：" + (e6 && e6.message ? e6.message : e6));
       }
     }
-    if (!failCount && !skipCount) {
+    if (uploadCancelled) {
+      for (var c = 0; c < files.length; c++) {
+        if (progressItems[c] && progressItems[c].status === "等待中") {
+          cancelCount++;
+          setProgress(c, "已取消");
+        }
+      }
+      if (cancelCount > 0 && activeSessionId) {
+        var cancelledSid = activeSessionId;
+        activeSessionId = "";
+        notifyServerCancel(cancelledSid);
+      }
+    }
+    if (uploadCancelled && cancelCount > 0) {
+      setStatus("已取消上传：已完成 " + doneCount + " 个" + (cancelCount ? "，取消 " + cancelCount + " 个" : "") + (skipCount ? "，跳过 " + skipCount + " 个" : "") + "。", "");
+    } else if (!failCount && !skipCount) {
       setStatus("上传完成：" + doneCount + " 个文件，共 " + fmtSize(total) + "。", "ok");
     } else if (!failCount) {
       setStatus("上传完成：" + doneCount + " 个文件" + (skipCount ? "，跳过 " + skipCount + " 个" : "") + "。", "ok");
@@ -5560,6 +5715,7 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
   }
   window.__syfeWebShareUpload = {
     start: startUploadSafe,
+    cancel: cancelUpload,
     acceptFiles: acceptFiles,
     readDroppedFiles: readDroppedFiles,
     handleDrop: handleDrop,
@@ -5568,6 +5724,9 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
       return {
         selected: selected.map(function (f) { return f.rel || f.name; }),
         busy: busy,
+        cancelled: uploadCancelled,
+        cancelVisible: !!(cancelBtn && !cancelBtn.hidden),
+        progress: progressItems.map(function (it) { return { name: it.name, status: it.status }; }),
         scanning: scanning,
         dragDepth: dragDepth,
         dragOver: dropZone.classList.contains("over"),
@@ -5579,6 +5738,10 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
       selected = [];
       progressItems = [];
       busy = false;
+      uploadCancelled = false;
+      currentXhr = null;
+      prepareAbort = null;
+      activeSessionId = "";
       scanning = false;
       dragDepth = 0;
       setDragOver(false);
@@ -5586,6 +5749,7 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
       pinEl.value = "";
       renderProgress();
       renderSelected();
+      updateButton();
     }
   };
 })();`;
@@ -9856,4 +10020,54 @@ export async function lanTempDiskSpace0572ForTest(): Promise<any> {
         }
     }
     return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+/** 0.6.573 自检：网页互传上传逐文件进度计算、取消上传按钮与服务端取消通知（纯逻辑 + 内嵌脚本语法）。 */
+export async function lanWebUploadCancel0573ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const assertCase = (name: string, cond: boolean, detail?: any): void => {
+        checks.push({name, ok: !!cond, ...(cond ? {} : {detail})});
+    };
+    const p0 = lanWebUploadProgressInfo(0, 1000);
+    assertCase("progress-zero", p0.percent === 0 && p0.label === "上传中 0%（0 B / 1.0 KB）", p0);
+    const p50 = lanWebUploadProgressInfo(500, 1000);
+    assertCase("progress-half", p50.percent === 50 && p50.label === "上传中 50%（500 B / 1.0 KB）", p50);
+    const pFloat = lanWebUploadProgressInfo(1, 3);
+    assertCase("progress-floor", pFloat.percent === 33 && /上传中 33%/.test(pFloat.label), pFloat);
+    const pOver = lanWebUploadProgressInfo(1500, 1000);
+    assertCase("progress-clamp", pOver.loaded === 1000 && pOver.percent === 100, pOver);
+    const pBad = lanWebUploadProgressInfo(-10, 0);
+    assertCase("progress-unknown-total", pBad.percent === 0 && pBad.label === "上传中…", pBad);
+    const pHuge = lanWebUploadProgressInfo(1024 * 1024, 2 * 1024 * 1024);
+    assertCase("progress-mb", pHuge.percent === 50 && /1\.0 MB \/ 2\.1 MB/.test(pHuge.label), pHuge);
+
+    let html = "";
+    try {
+        html = getLanTempWebUploadHtmlForTest({config: {lanSyncDeviceName: "自检设备"}});
+    } catch (e) {
+        checks.push({name: "html-build", ok: false, detail: (e as Error)?.message || String(e)});
+    }
+    const has = (s: string): boolean => html.includes(s);
+    assertCase("cancel-button", has('id="cancel-btn"') && has("取消上传") && has("hidden>取消上传</button>"), null);
+    assertCase("cancel-state-exposed", has("cancelVisible:") && has("cancel: cancelUpload") && has("cancelled: uploadCancelled"), null);
+    assertCase("xhr-upload-progress", has("new XMLHttpRequest()") && has("xhr.upload.onprogress") && has("uploadProgressInfo(loaded, total)"), null);
+    assertCase("progress-percent-label", has("上传中 ") && has("已发送，等待接收方校验…"), null);
+    assertCase("abort-current-xhr", has("currentXhr.abort()") && has("err.aborted = true") && has("uploadCancelled"), null);
+    assertCase("prepare-abort-controller", has("new AbortController()") && has("prepareAbort.abort()"), null);
+    assertCase("notify-server-cancel", has("/api/localsend/v2/cancel?sessionId=") && has("notifyServerCancel"), null);
+    assertCase("cancel-summary-copy", has("已取消上传：已完成 ") && has("已取消上传。"), null);
+    assertCase("hidden-css", has("[hidden] { display: none !important; }"), null);
+    let syntaxOk = false;
+    let syntaxErr = "";
+    try {
+        const m = html.match(/<script>([\s\S]*)<\/script>/);
+        if (!m) syntaxErr = "script tag missing";
+        else {
+            new Function(m[1]);
+            syntaxOk = true;
+        }
+    } catch (e) {
+        syntaxErr = (e as Error)?.message || String(e);
+    }
+    assertCase("embedded-script-syntax", syntaxOk, syntaxErr);
+    return {ok: checks.every(c => c.ok), platform: "all", checks};
 }
