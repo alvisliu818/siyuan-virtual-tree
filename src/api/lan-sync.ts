@@ -2873,6 +2873,12 @@ async function cleanupStaleWalkTemp(fsp: any, absFile: string, keepTemporariesMs
     } catch { /* 正在写入/已被删除/无权限：忽略，下次扫描再试 */ }
 }
 
+/** 扫描期间子项瞬时消失（被删除/改名/云盘占位切换）不是扫描错误，静默跳过（参考 Syncthing c904140b3）。 */
+function isLanWalkTransientMissingError(e: any): boolean {
+    const code = String(e?.code || "").toUpperCase();
+    return code === "ENOENT" || code === "ENOTDIR";
+}
+
 async function walkFilesAsync(
     fsp: any,
     pathMod: any,
@@ -2904,8 +2910,8 @@ async function walkFilesAsync(
     try {
         entries = await withFsTimeout(fsp.readdir(abs, {withFileTypes: true}), 30000, abs);
     } catch (e) {
-        // 顶层目录读不到会由 scan() 抛任务级错误；子目录失败按 Syncthing scanErrors 上报，不静默吞掉。
-        if (onScanError && rel) onScanError(rel, `读取目录失败: ${(e as Error)?.message || e}`);
+        // 子目录在遍历期间消失（ENOENT/ENOTDIR）按正常并发变更静默跳过；其它失败按 Syncthing scanErrors 上报，不静默吞掉。
+        if (!isLanWalkTransientMissingError(e) && onScanError && rel) onScanError(rel, `读取目录失败: ${(e as Error)?.message || e}`);
         entries = [];
     } finally {
         releaseWalkSlot(slot);
@@ -2964,12 +2970,67 @@ async function walkFilesAsync(
             try {
                 const st: any = await withFsTimeout(fsp.stat(childAbs), 20000, childRel);
                 out[childRel] = {size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs};
-            } catch (e) { /* 单文件失败按 scanErrors 上报 */ onScanError?.(childRel, `读取文件信息失败: ${(e as Error)?.message || e}`); slot.files--; } finally {
+            } catch (e) {
+                // 文件在扫描期间被删除/改名（ENOENT/ENOTDIR）静默跳过，其他失败按 scanErrors 上报。
+                if (!isLanWalkTransientMissingError(e)) onScanError?.(childRel, `读取文件信息失败: ${(e as Error)?.message || e}`);
+                slot.files--;
+            } finally {
                 releaseWalkSlot(slot);
             }
         })());
     }
     if (pending.length > 0) await Promise.all(pending);
+}
+
+/** 测试：遍历期间子目录/文件瞬时消失（ENOENT/ENOTDIR）不记为扫描错误，权限等真实错误仍上报。 */
+export async function lanSyncWalkTransientMissingForTest(): Promise<{files: string[]; errors: Array<{rel: string; reason: string}>}> {
+    const req = reqNode();
+    const pathMod = req("path");
+    const makeErr = (code: string, message: string): Error => Object.assign(new Error(message), {code});
+    const mkEntry = (name: string, kind: "file" | "dir"): any => ({
+        name,
+        isFile: () => kind === "file",
+        isDirectory: () => kind === "dir",
+        isSymbolicLink: () => false,
+    });
+    const fakePromises = {
+        readdir: async (abs: string): Promise<any[]> => {
+            const base = pathMod.basename(String(abs || ""));
+            if (base === "vanish-dir") throw makeErr("ENOENT", "vanish-dir disappeared");
+            if (base === "denied-dir") throw makeErr("EACCES", "denied-dir permission denied");
+            return [
+                mkEntry("ok.txt", "file"),
+                mkEntry("vanish-file.txt", "file"),
+                mkEntry("vanish-dir", "dir"),
+                mkEntry("denied-file.txt", "file"),
+                mkEntry("denied-dir", "dir"),
+            ];
+        },
+        stat: async (abs: string): Promise<any> => {
+            const base = pathMod.basename(String(abs || ""));
+            if (base === "vanish-file.txt") throw makeErr("ENOENT", "vanish-file.txt disappeared");
+            if (base === "denied-file.txt") throw makeErr("EACCES", "denied-file.txt permission denied");
+            return {size: 1, mtimeMs: 1700000000000, ctimeMs: 1700000000000};
+        },
+    };
+    const files: Record<string, {size: number; mtimeMs: number; ctimeMs?: number}> = {};
+    const errors: Array<{rel: string; reason: string}> = [];
+    await walkFilesAsync(
+        fakePromises,
+        pathMod,
+        pathMod.join("/virtual-walk-root"),
+        "",
+        files,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        false,
+        undefined,
+        (rel, reason) => errors.push({rel, reason}),
+    );
+    return {files: Object.keys(files).sort(), errors};
 }
 
 function ensureParentDirs(f: any, pathMod: any, absFile: string): void {

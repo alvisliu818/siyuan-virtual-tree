@@ -43,8 +43,15 @@ const RECENT_PEER_NAME_MAX = 80;
 const LS_TLS_CERT_KEY = "lanTempLocalSendTlsCert";
 const LS_TLS_KEY_KEY = "lanTempLocalSendTlsKey";
 const LS_TLS_FP_KEY = "lanTempLocalSendTlsFingerprint";
+// 自定义 HTTPS 证书身份（参考 Syncthing Android 自定义 HTTPS 证书：允许使用用户导入的
+// 有效期内自签证书与匹配私钥替代自动生成证书；自动生成的证书与私钥仍保留，重置后恢复）。
+const LS_CUSTOM_CERT_KEY = "lanTempLocalSendCustomCert";
+const LS_CUSTOM_KEY_KEY = "lanTempLocalSendCustomKey";
+const LS_CUSTOM_FP_KEY = "lanTempLocalSendCustomFingerprint";
 const LS_HTTPS_DEFAULT_PORT = 53317;
-let lsIdentityCache: {certPem: string; keyPem: string; fingerprint: string} | null = null;
+let lsIdentityCache: {certPem: string; keyPem: string; fingerprint: string; custom?: boolean} | null = null;
+let lsIdentityCustom = false;
+let lsIdentityCustomError = "";
 let lsHttpsPort = 0;
 let lsHttpsError = "";
 
@@ -144,23 +151,182 @@ export function verifyLocalSendSelfSignedCert(rawDer: Buffer | Uint8Array): {ok:
     }
 }
 
-/** 读取/生成并持久化本机 LocalSend HTTPS 证书身份（配置缺失或损坏时自动重建）。 */
-export function getLocalSendIdentity(plugin?: any): {certPem: string; keyPem: string; fingerprint: string} | null {
+function rawBytesToBuffer(raw: string | Uint8Array | ArrayBuffer): Buffer {
+    if (typeof raw === "string") return Buffer.from(raw, "utf8");
+    if (ArrayBuffer.isView(raw as any)) {
+        const view = raw as Uint8Array;
+        return Buffer.from(view.buffer, view.byteOffset, view.byteLength);
+    }
+    return Buffer.from(new Uint8Array(raw as ArrayBuffer));
+}
+
+/** 规范化自定义证书输入：支持 PEM 文本或 DER 二进制（自动转为 PEM CERTIFICATE）。 */
+export function normalizeLocalSendCertificateInput(raw: string | Uint8Array | ArrayBuffer): {ok: boolean; certPem?: string; error?: string} {
+    try {
+        let text = "";
+        if (typeof raw === "string") {
+            text = raw.trim();
+        } else {
+            const bytes = rawBytesToBuffer(raw);
+            const head = bytes.subarray(0, 24).toString("ascii").replace(/^\uFEFF/, "").trimStart();
+            if (head.startsWith("-----BEGIN")) {
+                text = bytes.toString("utf8").trim();
+            } else if (bytes.length > 0) {
+                const b64 = bytes.toString("base64").match(/.{1,64}/g) || [];
+                text = `-----BEGIN CERTIFICATE-----\n${b64.join("\n")}\n-----END CERTIFICATE-----`;
+            }
+        }
+        if (!text) return {ok: false, error: "证书内容为空"};
+        if (!text.includes("-----BEGIN CERTIFICATE-----") || !text.includes("-----END CERTIFICATE-----")) {
+            return {ok: false, error: "证书需为 PEM 或 DER 格式的 X.509 证书"};
+        }
+        return {ok: true, certPem: text.endsWith("\n") ? text : text + "\n"};
+    } catch (e) {
+        return {ok: false, error: String((e as Error)?.message || e).slice(0, 200)};
+    }
+}
+
+/** 规范化自定义私钥输入：仅接受 PEM 文本（PKCS#8 / RSA / EC PRIVATE KEY）。 */
+export function normalizeLocalSendPrivateKeyInput(raw: string | Uint8Array | ArrayBuffer): {ok: boolean; keyPem?: string; error?: string} {
+    try {
+        let text = "";
+        if (typeof raw === "string") text = raw.trim();
+        else {
+            const bytes = rawBytesToBuffer(raw);
+            if (bytes.includes(0)) return {ok: false, error: "私钥文件需为 PEM 文本格式"};
+            text = bytes.toString("utf8").replace(/^\uFEFF/, "").trim();
+        }
+        if (!text) return {ok: false, error: "私钥内容为空"};
+        if (!/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(text) || !/-----END [A-Z0-9 ]*PRIVATE KEY-----/.test(text)) {
+            return {ok: false, error: "私钥需为 PEM 格式（例如 -----BEGIN PRIVATE KEY-----）"};
+        }
+        return {ok: true, keyPem: text.endsWith("\n") ? text : text + "\n"};
+    } catch (e) {
+        return {ok: false, error: String((e as Error)?.message || e).slice(0, 200)};
+    }
+}
+
+/** 校验自定义证书与私钥：证书须自签且在有效期内、私钥须与证书匹配，指纹 = SHA-256(DER)。 */
+export function validateCustomLocalSendIdentity(
+    certRaw: string | Uint8Array | ArrayBuffer,
+    keyRaw: string | Uint8Array | ArrayBuffer,
+): {ok: boolean; certPem?: string; keyPem?: string; fingerprint?: string; error?: string} {
+    const certNorm = normalizeLocalSendCertificateInput(certRaw);
+    if (!certNorm.ok || !certNorm.certPem) return {ok: false, error: certNorm.error || "证书无效"};
+    const keyNorm = normalizeLocalSendPrivateKeyInput(keyRaw);
+    if (!keyNorm.ok || !keyNorm.keyPem) return {ok: false, error: keyNorm.error || "私钥无效"};
+    const req = getNativeRequire();
+    const crypto = req?.("crypto");
+    if (!crypto?.X509Certificate || typeof crypto.createPrivateKey !== "function") {
+        return {ok: false, error: "当前环境不支持解析证书与私钥"};
+    }
+    const checked = verifyLocalSendSelfSignedCert(Buffer.from(certNorm.certPem, "utf8"));
+    if (!checked.ok || !checked.fingerprint) {
+        return {ok: false, error: `证书不可用：${checked.error || "需为有效期内的自签名证书"}`};
+    }
+    try {
+        const x509 = new crypto.X509Certificate(certNorm.certPem);
+        const priv = crypto.createPrivateKey(keyNorm.keyPem);
+        if (typeof x509.checkPrivateKey === "function" && !x509.checkPrivateKey(priv)) {
+            return {ok: false, error: "私钥与证书不匹配"};
+        }
+    } catch (e) {
+        return {ok: false, error: `私钥不可用：${String((e as Error)?.message || e).slice(0, 180)}`};
+    }
+    return {ok: true, certPem: certNorm.certPem, keyPem: keyNorm.keyPem, fingerprint: checked.fingerprint};
+}
+
+/** 应用自定义 LocalSend HTTPS 证书身份（参考 Syncthing Android 自定义 HTTPS 证书），立即持久化。 */
+export async function applyCustomLocalSendIdentity(
+    plugin: any,
+    certRaw: string | Uint8Array | ArrayBuffer,
+    keyRaw: string | Uint8Array | ArrayBuffer,
+): Promise<{ok: boolean; fingerprint?: string; error?: string}> {
+    const pl = plugin || pluginRef;
+    const checked = validateCustomLocalSendIdentity(certRaw, keyRaw);
+    if (!checked.ok || !checked.certPem || !checked.keyPem || !checked.fingerprint) {
+        return {ok: false, error: checked.error || "自定义证书无效"};
+    }
+    const cfg = pl?.config;
+    if (!cfg || typeof cfg !== "object") return {ok: false, error: "无法读取插件配置"};
+    const prev = {
+        cert: cfg[LS_CUSTOM_CERT_KEY],
+        key: cfg[LS_CUSTOM_KEY_KEY],
+        fp: cfg[LS_CUSTOM_FP_KEY],
+        tlsFp: cfg[LS_TLS_FP_KEY],
+        cache: lsIdentityCache,
+        custom: lsIdentityCustom,
+        err: lsIdentityCustomError,
+    };
+    cfg[LS_CUSTOM_CERT_KEY] = checked.certPem;
+    cfg[LS_CUSTOM_KEY_KEY] = checked.keyPem;
+    cfg[LS_CUSTOM_FP_KEY] = checked.fingerprint;
+    cfg[LS_TLS_FP_KEY] = checked.fingerprint;
+    lsIdentityCache = {certPem: checked.certPem, keyPem: checked.keyPem, fingerprint: checked.fingerprint, custom: true};
+    lsIdentityCustom = true;
+    lsIdentityCustomError = "";
+    try {
+        const {saveConfig} = await import("../utils/config");
+        await saveConfig(pl, cfg);
+    } catch (e) {
+        cfg[LS_CUSTOM_CERT_KEY] = prev.cert;
+        cfg[LS_CUSTOM_KEY_KEY] = prev.key;
+        cfg[LS_CUSTOM_FP_KEY] = prev.fp;
+        cfg[LS_TLS_FP_KEY] = prev.tlsFp;
+        lsIdentityCache = prev.cache;
+        lsIdentityCustom = prev.custom;
+        lsIdentityCustomError = prev.err;
+        return {ok: false, error: `保存配置失败：${String((e as Error)?.message || e).slice(0, 180)}`};
+    }
+    return {ok: true, fingerprint: checked.fingerprint};
+}
+
+/** 读取/生成并持久化本机 LocalSend HTTPS 证书身份（自定义证书优先，缺失或损坏时回退自动生成）。 */
+export function getLocalSendIdentity(plugin?: any): {certPem: string; keyPem: string; fingerprint: string; custom?: boolean} | null {
     const pl = plugin || pluginRef;
     const cfg = pl?.config;
     if (cfg && typeof cfg === "object") {
+        const customCert = String(cfg[LS_CUSTOM_CERT_KEY] || "").trim();
+        const customKey = String(cfg[LS_CUSTOM_KEY_KEY] || "").trim();
+        if (customCert && customKey) {
+            if (lsIdentityCache && lsIdentityCache.custom && lsIdentityCache.certPem === customCert && lsIdentityCache.keyPem === customKey) {
+                if (String(cfg[LS_TLS_FP_KEY] || "").toUpperCase() !== lsIdentityCache.fingerprint) {
+                    cfg[LS_TLS_FP_KEY] = lsIdentityCache.fingerprint;
+                }
+                return lsIdentityCache;
+            }
+            const checked = validateCustomLocalSendIdentity(customCert, customKey);
+            if (checked.ok && checked.certPem && checked.keyPem && checked.fingerprint) {
+                lsIdentityCache = {certPem: checked.certPem, keyPem: checked.keyPem, fingerprint: checked.fingerprint, custom: true};
+                lsIdentityCustom = true;
+                lsIdentityCustomError = "";
+                const changed = String(cfg[LS_TLS_FP_KEY] || "").toUpperCase() !== checked.fingerprint
+                    || String(cfg[LS_CUSTOM_FP_KEY] || "").toUpperCase() !== checked.fingerprint;
+                cfg[LS_TLS_FP_KEY] = checked.fingerprint;
+                cfg[LS_CUSTOM_FP_KEY] = checked.fingerprint;
+                if (changed) {
+                    void import("../utils/config").then(({saveConfig}) => saveConfig(pl, cfg)).catch(() => undefined);
+                }
+                return lsIdentityCache;
+            }
+            lsIdentityCustom = false;
+            lsIdentityCustomError = checked.error || "自定义证书无效";
+        } else {
+            lsIdentityCustom = false;
+            lsIdentityCustomError = "";
+        }
         const certPem = String(cfg[LS_TLS_CERT_KEY] || "").trim();
         const keyPem = String(cfg[LS_TLS_KEY_KEY] || "").trim();
         const fp = String(cfg[LS_TLS_FP_KEY] || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
         if (certPem && keyPem && fp) {
-            if (lsIdentityCache && lsIdentityCache.certPem === certPem && lsIdentityCache.keyPem === keyPem) return lsIdentityCache;
+            if (lsIdentityCache && !lsIdentityCache.custom && lsIdentityCache.certPem === certPem && lsIdentityCache.keyPem === keyPem) return lsIdentityCache;
             const req = getNativeRequire();
             const crypto = req?.("crypto");
             try {
                 const x509 = new crypto.X509Certificate(certPem);
                 const parsedFp = String(x509.fingerprint256 || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
                 if (parsedFp === fp) {
-                    lsIdentityCache = {certPem, keyPem, fingerprint: fp};
+                    lsIdentityCache = {certPem, keyPem, fingerprint: fp, custom: false};
                     return lsIdentityCache;
                 }
             } catch {
@@ -168,9 +334,9 @@ export function getLocalSendIdentity(plugin?: any): {certPem: string; keyPem: st
             }
         }
     }
-    if (!lsIdentityCache) {
+    if (!lsIdentityCache || lsIdentityCache.custom) {
         try {
-            lsIdentityCache = generateLocalSendIdentity();
+            lsIdentityCache = {...generateLocalSendIdentity(), custom: false};
         } catch (e) {
             lsHttpsError = String((e as Error)?.message || e).slice(0, 200);
             return null;
@@ -192,6 +358,8 @@ export function getLocalSendIdentity(plugin?: any): {certPem: string; keyPem: st
 
 export function resetLocalSendIdentityCacheForTest(): void {
     lsIdentityCache = null;
+    lsIdentityCustom = false;
+    lsIdentityCustomError = "";
 }
 
 export interface LocalSendIdentityDetails {
@@ -208,6 +376,12 @@ export interface LocalSendIdentityDetails {
     configuredPort: number;
     httpsPort: number;
     httpsError: string;
+    /** 当前生效身份是否来自用户导入的自定义证书 */
+    custom: boolean;
+    /** 配置中是否填写了自定义证书与私钥（即使校验失败） */
+    customConfigured: boolean;
+    /** 自定义证书校验失败并回退自动生成时的原因 */
+    customError: string;
 }
 
 /** 读取本机 LocalSend HTTPS 证书身份详情（供安全调试窗口展示；不返回私钥）。 */
@@ -231,6 +405,9 @@ export function getLocalSendIdentityDetails(plugin?: any): LocalSendIdentityDeta
         configuredPort: normalizeLocalSendHttpsPort(cfg.lanTempLocalSendHttpsPort),
         httpsPort: ep.port,
         httpsError: ep.error || "",
+        custom: identity.custom === true || lsIdentityCustom,
+        customConfigured: !!(String(cfg[LS_CUSTOM_CERT_KEY] || "").trim() && String(cfg[LS_CUSTOM_KEY_KEY] || "").trim()),
+        customError: lsIdentityCustomError || "",
     };
     try {
         const req = getNativeRequire();
@@ -255,17 +432,22 @@ export function getLocalSendIdentityDetails(plugin?: any): LocalSendIdentityDeta
     return details;
 }
 
-/** 重置本机 LocalSend HTTPS 证书身份：生成新的 RSA-2048 自签证书并持久化（参考 LocalSend ResetSecurityContextAction）。 */
+/** 重置本机 LocalSend HTTPS 证书身份：清除自定义证书并生成新的 RSA-2048 自签证书持久化（参考 LocalSend ResetSecurityContextAction）。 */
 export async function resetLocalSendIdentity(plugin?: any): Promise<{ok: boolean; fingerprint?: string; error?: string}> {
     const pl = plugin || pluginRef;
     try {
-        const next = generateLocalSendIdentity();
+        const next = {...generateLocalSendIdentity(), custom: false};
         lsIdentityCache = next;
+        lsIdentityCustom = false;
+        lsIdentityCustomError = "";
         const cfg = pl?.config;
         if (cfg && typeof cfg === "object") {
             cfg[LS_TLS_CERT_KEY] = next.certPem;
             cfg[LS_TLS_KEY_KEY] = next.keyPem;
             cfg[LS_TLS_FP_KEY] = next.fingerprint;
+            cfg[LS_CUSTOM_CERT_KEY] = "";
+            cfg[LS_CUSTOM_KEY_KEY] = "";
+            cfg[LS_CUSTOM_FP_KEY] = "";
             const {saveConfig} = await import("../utils/config");
             await saveConfig(pl, cfg);
         }

@@ -5,6 +5,7 @@ import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {
     announceLanDiscoveryNow,
+    applyCustomLocalSendIdentity,
     buildLanDiscoveryCacheSnapshot,
     buildLanNetworkInterfacePreview,
     clearLanDiscoveryDebugLogs,
@@ -39,6 +40,23 @@ import {isMobileFrontend} from "../utils/platform";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"}[c] || c));
+}
+
+function readFileBytes(file: File): Promise<Uint8Array> {
+    return new Promise((resolve, reject) => {
+        try {
+            const reader = new FileReader();
+            reader.onload = () => {
+                const buf = reader.result;
+                if (buf instanceof ArrayBuffer) resolve(new Uint8Array(buf));
+                else reject(new Error("读取文件失败"));
+            };
+            reader.onerror = () => reject(reader.error || new Error("读取文件失败"));
+            reader.readAsArrayBuffer(file);
+        } catch (e) {
+            reject(e);
+        }
+    });
 }
 
 let activeNicDialog: Dialog | null = null;
@@ -689,7 +707,11 @@ function lanDebugSecurityStatusText(details: NonNullable<ReturnType<typeof getLo
     return "HTTPS 互传旁路未运行（主局域网服务未启动时将在下次启动生效）";
 }
 
-function lanDebugSecurityBodyHtml(plugin: any, armed: boolean): string {
+function lanDebugSecurityBodyHtml(
+    plugin: any,
+    armed: boolean,
+    pending?: {certName?: string; keyName?: string; applying?: boolean},
+): string {
     const details = getLocalSendIdentityDetails(plugin);
     if (!details) {
         return `<div class="syfe-lansec__empty" data-lansec-empty="1">当前环境无法读取或生成本机第三方互传 HTTPS 证书身份（需要桌面端或移动端内置加密支持）。</div>`;
@@ -697,6 +719,7 @@ function lanDebugSecurityBodyHtml(plugin: any, armed: boolean): string {
     const running = details.httpsEnabled && details.httpsPort > 0;
     const statusClass = !details.httpsEnabled ? "is-off" : running ? "is-ok" : "is-warn";
     const metaRows = [
+        ["证书来源", details.custom ? "自定义证书" : "自动生成（RSA-2048）"],
         ["证书主题", details.subject || "—"],
         ["颁发者", details.issuer || "—"],
         ["有效期", details.validFrom && details.validTo ? `${details.validFrom} ~ ${details.validTo}` : "—"],
@@ -704,6 +727,30 @@ function lanDebugSecurityBodyHtml(plugin: any, armed: boolean): string {
         ["公钥算法", details.publicKeyType ? details.publicKeyType.toUpperCase() : "RSA-2048"],
         ["配置端口", String(details.configuredPort)],
     ].map(([k, v]) => `<div class="syfe-lansec__meta-row"><span class="syfe-lansec__meta-key">${esc(k)}</span><span class="syfe-lansec__meta-val">${esc(v)}</span></div>`).join("");
+    const canApplyCustom = !!(pending?.certName && pending?.keyName) && !pending?.applying;
+    const customCard = `<div class="syfe-lansec__card" data-lansec-custom="1">
+            <div class="syfe-lansec__cardhead">
+                <span class="syfe-lansec__cardtitle">自定义 HTTPS 证书</span>
+                <span class="fn__flex-1"></span>
+                <span class="syfe-lansec__badge" data-lansec-source="${details.custom ? "custom" : "generated"}">${details.custom ? "当前：自定义证书" : "当前：自动生成"}</span>
+            </div>
+            <div class="syfe-lansec__hint">导入 PEM 或 DER 格式的自签 X.509 证书与匹配的 PEM 私钥（参考文件同步客户端自定义 HTTPS 证书能力）；应用后立即重启 HTTPS 互传旁路，指纹变化需对端重新确认身份。</div>
+            ${details.customError ? `<div class="syfe-lansec__hint syfe-lansec__warn" data-lansec-customerr="1">已配置的自定义证书不可用：${esc(details.customError)}，当前已回退为自动生成证书。</div>` : ""}
+            <div class="syfe-lansec__customrow">
+                <button class="b3-button b3-button--outline syfe-lansec__btn" data-lansec-pick="cert" title="选择自定义 HTTPS 证书文件（PEM/DER）">选择证书文件…</button>
+                <span class="syfe-lansec__filename" data-lansec-file="cert" title="${esc(pending?.certName || "")}">${esc(pending?.certName || "未选择")}</span>
+                <input type="file" accept=".pem,.crt,.cer,.der,application/x-x509-ca-cert" data-lansec-input="cert" hidden />
+            </div>
+            <div class="syfe-lansec__customrow">
+                <button class="b3-button b3-button--outline syfe-lansec__btn" data-lansec-pick="key" title="选择与证书匹配的私钥文件（PEM）">选择私钥文件…</button>
+                <span class="syfe-lansec__filename" data-lansec-file="key" title="${esc(pending?.keyName || "")}">${esc(pending?.keyName || "未选择")}</span>
+                <input type="file" accept=".pem,.key,application/x-pem-file" data-lansec-input="key" hidden />
+            </div>
+            <div class="syfe-lansec__customactions">
+                <button class="b3-button b3-button--outline syfe-lansec__btn" data-lansec-custom-apply="1" title="校验并应用自定义证书，重启 HTTPS 互传旁路"${canApplyCustom ? "" : " disabled"}>${pending?.applying ? "应用中…" : "应用自定义证书"}</button>
+                <span class="syfe-lansec__hint" data-lansec-custom-hint="1">${details.custom ? "当前正在使用自定义证书；点击下方「重置证书身份」可清除自定义证书并恢复自动生成。" : "未应用自定义证书时使用自动生成的 RSA-2048 证书。"}</span>
+            </div>
+        </div>`;
     return `<div class="syfe-lansec__status ${statusClass}" data-lansec-status="${esc(lanDebugSecurityStatusText(details))}">
             <span class="syfe-lansec__dot"></span>${esc(lanDebugSecurityStatusText(details))}
         </div>
@@ -715,6 +762,7 @@ function lanDebugSecurityBodyHtml(plugin: any, armed: boolean): string {
             <code class="syfe-lansec__fp" data-lansec-fp="${esc(details.fingerprint)}">${esc(details.fingerprint)}</code>
             <div class="syfe-lansec__hint">与对端核对指纹或通过设备「通道/日志」里的联合指纹验证身份；HTTPS 模式使用本证书同时作为服务端与客户端证书。</div>
         </div>
+        ${customCard}
         <div class="syfe-lansec__card">
             <div class="syfe-lansec__cardhead">
                 <span class="syfe-lansec__cardtitle">证书信息</span>
@@ -731,10 +779,10 @@ function lanDebugSecurityBodyHtml(plugin: any, armed: boolean): string {
         </div>
         <div class="syfe-lansec__card syfe-lansec__danger">
             <div class="syfe-lansec__cardhead">
-                <span class="syfe-lansec__cardtitle">重置证书身份</span>
-                <button class="b3-button ${armed ? "b3-button--cancel" : "b3-button--outline"} syfe-lansec__btn${armed ? " is-armed" : ""}" data-lansec-reset="1" title="重新生成 RSA-2048 自签证书并重启 HTTPS 互传旁路">${armed ? "再次点击确认重置" : "重置证书身份"}</button>
+                <span class="syfe-lansec__cardtitle">${details.custom ? "清除自定义证书并重置" : "重置证书身份"}</span>
+                <button class="b3-button ${armed ? "b3-button--cancel" : "b3-button--outline"} syfe-lansec__btn${armed ? " is-armed" : ""}" data-lansec-reset="1" title="清除自定义证书，重新生成 RSA-2048 自签证书并重启 HTTPS 互传旁路">${armed ? "再次点击确认重置" : (details.custom ? "恢复自动生成" : "重置证书身份")}</button>
             </div>
-            <div class="syfe-lansec__hint">${armed ? "再次点击将生成新证书并重启 HTTPS 互传旁路，当前连接的第三方互传会话会断开，且本机证书指纹会变化。" : "参考局域网互传客户端的安全调试能力：生成新的 RSA-2048 自签证书并覆盖本机 HTTPS 身份；重置后旧指纹不再有效。"}</div>
+            <div class="syfe-lansec__hint">${armed ? "再次点击将清除自定义证书并生成新证书，同时重启 HTTPS 互传旁路，当前连接的第三方互传会话会断开，且本机证书指纹会变化。" : "参考局域网互传客户端的安全调试能力：生成新的 RSA-2048 自签证书并覆盖本机 HTTPS 身份；重置后旧指纹不再有效，已配置的自定义证书也会被清除。"}</div>
         </div>`;
 }
 
@@ -759,6 +807,9 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
     }
     let activeTab: "http" | "security" | "discovery" = initialTab === "security" ? "security" : initialTab === "discovery" ? "discovery" : "http";
     let resetArmed = false;
+    let pendingCustomCert: {name: string; bytes: Uint8Array} | null = null;
+    let pendingCustomKey: {name: string; bytes: Uint8Array} | null = null;
+    let applyingCustomCert = false;
     let currentRows: LanHttpLogEntry[] = [];
     const modal = new Dialog({
         title: "局域网收发调试",
@@ -875,7 +926,11 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
     };
 
     const renderSecurity = (): void => {
-        secBody.innerHTML = lanDebugSecurityBodyHtml(plugin, resetArmed);
+        secBody.innerHTML = lanDebugSecurityBodyHtml(plugin, resetArmed, {
+            certName: pendingCustomCert?.name || "",
+            keyName: pendingCustomKey?.name || "",
+            applying: applyingCustomCert,
+        });
         secBody.querySelectorAll<HTMLButtonElement>("[data-lansec-copy]").forEach(btn => {
             btn.addEventListener("click", () => {
                 const d = getLocalSendIdentityDetails(plugin);
@@ -889,6 +944,59 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
                 }
             });
         });
+        secBody.querySelectorAll<HTMLButtonElement>("[data-lansec-pick]").forEach(btn => {
+            btn.addEventListener("click", () => {
+                const kind = btn.dataset.lansecPick === "key" ? "key" : "cert";
+                const input = secBody.querySelector<HTMLInputElement>(`[data-lansec-input="${kind}"]`);
+                try { input?.click(); } catch { /* 某些环境不支持文件选择，可通过拖入或外部导入 */ }
+            });
+        });
+        secBody.querySelectorAll<HTMLInputElement>("[data-lansec-input]").forEach(input => {
+            input.addEventListener("change", () => {
+                const kind = input.dataset.lansecInput === "key" ? "key" : "cert";
+                const file = input.files && input.files[0];
+                if (!file) return;
+                showErr("");
+                void readFileBytes(file).then(bytes => {
+                    if (kind === "key") pendingCustomKey = {name: file.name || "私钥", bytes};
+                    else pendingCustomCert = {name: file.name || "证书", bytes};
+                    if (modal.element?.isConnected) renderSecurity();
+                }).catch((e: any) => {
+                    showErr(`读取${kind === "key" ? "私钥" : "证书"}文件失败：${String(e?.message || e)}`);
+                });
+            });
+        });
+        const applyCustomBtn = secBody.querySelector<HTMLButtonElement>("[data-lansec-custom-apply]");
+        if (applyCustomBtn) {
+            applyCustomBtn.addEventListener("click", async () => {
+                if (applyingCustomCert || !pendingCustomCert || !pendingCustomKey) return;
+                showErr("");
+                applyingCustomCert = true;
+                renderSecurity();
+                const res = await applyCustomLocalSendIdentity(plugin, pendingCustomCert.bytes, pendingCustomKey.bytes);
+                if (!res.ok) {
+                    applyingCustomCert = false;
+                    if (modal.element?.isConnected) renderSecurity();
+                    showErr(`应用自定义证书失败：${res.error || "未知错误"}`);
+                    showMessage("应用自定义证书失败", 3200, "error");
+                    return;
+                }
+                pendingCustomCert = null;
+                pendingCustomKey = null;
+                applyingCustomCert = false;
+                const side = await restartLocalSendHttpsServer(plugin as any);
+                if (!modal.element?.isConnected) return;
+                renderSecurity();
+                if (side.error) {
+                    showErr(`自定义证书已应用，但 HTTPS 旁路重启失败：${side.error}`);
+                    showMessage("自定义证书已应用，但 HTTPS 旁路重启失败", 3600, "error");
+                } else if (side.port > 0) {
+                    showMessage("自定义证书已应用，HTTPS 互传旁路已重启", 3200, "info");
+                } else {
+                    showMessage("自定义证书已应用（局域网服务未启动，下次启动生效）", 3200, "info");
+                }
+            });
+        }
         const resetBtn = secBody.querySelector<HTMLButtonElement>("[data-lansec-reset]");
         if (resetBtn) {
             resetBtn.addEventListener("click", async () => {
@@ -899,6 +1007,9 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
                     return;
                 }
                 resetArmed = false;
+                pendingCustomCert = null;
+                pendingCustomKey = null;
+                applyingCustomCert = false;
                 resetBtn.disabled = true;
                 const res = await resetLocalSendIdentity(plugin);
                 if (!res.ok) {

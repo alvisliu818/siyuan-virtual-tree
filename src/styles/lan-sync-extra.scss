@@ -337,7 +337,7 @@
 .syfe-lantemp__textmsg { box-sizing: border-box; width: 100%; max-width: 100%; min-height: 54px; max-height: 140px; resize: vertical; overflow-y: auto; overflow-wrap: anywhere; font-size: 13px; line-height: 1.5; margin: 4px 0 6px; }
 .syfe-lantemp__transfermeta { font-size: 12px; opacity: .65; }
 .syfe-lantemp__saved { font-size: 12px; color: #2e9e6b; word-break: break-all; }
-.syfe-lantemp__actions { display: flex; align-items: center; gap: 6px; }
+.syfe-lantemp__actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
 /* ===== 未同步中心 ===== */
 .syfe-unsynced { display: flex; flex-direction: column; gap: 10px; min-height: 420px; }
@@ -3711,6 +3711,35 @@
     overflow-wrap: anywhere;
 }
 .syfe-lansec__empty { padding: 24px 12px; text-align: center; font-size: 12px; line-height: 1.7; opacity: .7; overflow-wrap: anywhere; }
+.syfe-lansec__badge {
+    flex: 0 0 auto;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--b3-border-color);
+    font-size: 11px;
+    line-height: 1.5;
+    opacity: .78;
+}
+.syfe-lansec__warn {
+    color: var(--b3-theme-error, #d93025);
+    opacity: 1;
+}
+.syfe-lansec__customrow,
+.syfe-lansec__customactions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+}
+.syfe-lansec__filename {
+    flex: 1 1 140px;
+    min-width: 0;
+    font-size: 12px;
+    opacity: .72;
+    overflow-wrap: anywhere;
+}
+.syfe-lansec__customactions .syfe-lansec__hint { flex: 1 1 160px; min-width: 0; }
 .syfe-lansec__danger { border-color: color-mix(in srgb, var(--b3-theme-error, #d93025) 32%, var(--b3-border-color)); }
 .syfe-lansec__danger .syfe-lansec__btn.is-armed { font-weight: 600; }
 
