@@ -31,6 +31,7 @@ import {
     resolveFolderMarkerName,
     isLanVersionDirPath,
     resolveLanPullDelaySec,
+    resolveLanWatcherTimeoutMs,
     resolveLanProgressIntervalMs,
     relPathAllowed,
     runLanVersionCleanupIfDue,
@@ -1963,16 +1964,9 @@ interface LiveWatch {
 /**
  * 实时监听最长等待（参考 Syncthing FSWatcherTimeoutS / aggregator.go notifyTimeout）：
  * 事件持续不断时防抖定时器会一直被重置，超过该上限必须强制触发一轮同步。
- * 显式配置 > 0 时取 max(配置, 防抖)；否则短延迟(3.5s)→6×，30~60s→60s，≥60s→原值。
+ * 公式与共享根服务端监听共用 ./lan-sync 中的 resolveLanWatcherTimeoutMs。
  */
-export function resolveLanWatcherTimeoutMs(task: Pick<LanSyncTask, "fsWatcherTimeoutSec">, delaySec: number): number {
-    const raw = Number(task?.fsWatcherTimeoutSec);
-    const delay = Math.max(0, Number.isFinite(delaySec) ? delaySec : 3.5);
-    if (Number.isFinite(raw) && raw > 0) return Math.max(raw, delay) * 1000;
-    if (delay < 10) return delay * 6 * 1000;
-    if (delay < 60) return 60_000;
-    return delay * 1000;
-}
+export { resolveLanWatcherTimeoutMs };
 
 const liveWatches = new Map<string, LiveWatch>();
 const liveErrors = new Map<string, string>();

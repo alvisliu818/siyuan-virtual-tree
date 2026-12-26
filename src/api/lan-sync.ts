@@ -1223,9 +1223,9 @@ export interface LanSyncTask {
     maxPendingKiB?: number;
     /** 修改时间容差秒：缺哈希时 |mtime 差| ≤ 容差视为未变化（空 = 0） */
     modTimeWindowSec?: number;
-    /** 实时同步本机变化防抖秒数（空 = 3.5） */
+    /** 实时同步本机变化/共享根监听防抖秒数（客户端空 = 3.5；共享根空 = 1.2） */
     watcherDelaySec?: number;
-    /** 实时同步监听事件持续不断时的最长等待秒数（空 = 按 Syncthing 自动公式；最小为防抖秒数） */
+    /** 实时同步监听事件持续不断时的最长等待秒数（客户端与共享根监听共用；空 = 按 Syncthing 自动公式；最小为防抖秒数） */
     fsWatcherTimeoutSec?: number;
     /** 文件夹标记目录名（空/默认 .stfolder；参考 Syncthing MarkerName；扫描与同步时排除） */
     markerName?: string;
@@ -2364,12 +2364,303 @@ const rootListCache = new Map<string, {
 const rootListInflight = new Map<string, Promise<LanRemoteListResult>>();
 const ROOT_LIST_CACHE_MS = 4000;
 
+// ===== 共享根监听事件聚合（参考 Syncthing lib/watchaggregator） =====
+// 对齐 watchaggregator.go：同一路径重复事件合并（remove + non-remove => mixed）；
+// 目录事件覆盖其子树；单目录/整根事件数达到上限时折叠为整根刷新，避免逐个路径堆积。
+export const LAN_ROOT_WATCH_MAX_EVENTS = 512;
+export const LAN_ROOT_WATCH_MAX_PER_DIR = 128;
+export const LAN_ROOT_WATCH_DEFAULT_DELAY_MS = 1200;
+export type LanRootWatchEventKind = "change" | "remove" | "mixed";
+export type LanRootWatchCollapseReason = "root-event" | "total-limit" | "per-dir-limit";
+export interface LanRootWatchAggregatorSummary {
+    collapsed: boolean;
+    collapsedReason?: LanRootWatchCollapseReason;
+    total: number;
+    removes: number;
+    nonRemoves: number;
+    paths: string[];
+    firstAt: number;
+    lastAt: number;
+}
+export interface LanRootWatchAddResult {
+    collapsed: boolean;
+    dropped: boolean;
+    updated: boolean;
+    total: number;
+    path: string;
+    reason?: LanRootWatchCollapseReason;
+}
+export interface LanRootWatchAggregator {
+    add(rel: string, eventType?: string, now?: number): LanRootWatchAddResult;
+    summary(): LanRootWatchAggregatorSummary;
+    reset(): void;
+}
+
+/**
+ * 实时监听最长等待（参考 Syncthing FSWatcherTimeoutS / aggregator.go notifyTimeout）：
+ * 事件持续不断时防抖定时器会一直被重置，超过该上限必须强制触发一轮同步。
+ * 显式配置 > 0 时取 max(配置, 防抖)；否则短延迟(<10s)→6×，10~60s→60s，≥60s→原值。
+ */
+export function resolveLanWatcherTimeoutMs(task: Pick<LanSyncTask, "fsWatcherTimeoutSec"> | undefined | null, delaySec: number): number {
+    const raw = Number(task?.fsWatcherTimeoutSec);
+    const delay = Math.max(0, Number.isFinite(delaySec) ? delaySec : 3.5);
+    if (Number.isFinite(raw) && raw > 0) return Math.round(Math.max(raw, delay) * 1000);
+    if (delay < 10) return Math.round(delay * 6 * 1000);
+    if (delay < 60) return 60_000;
+    return Math.round(delay * 1000);
+}
+
+/** 共享根服务端监听防抖：默认沿用 1.2 秒；任务显式配置 watcherDelaySec 时跟随该值（参考 FSWatcherDelayS）。 */
+export function resolveLanRootWatchDelayMs(task?: Pick<LanSyncTask, "watcherDelaySec"> | null): number {
+    const raw = task?.watcherDelaySec;
+    if (raw === undefined || raw === null || String(raw) === "") return LAN_ROOT_WATCH_DEFAULT_DELAY_MS;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < 0) return LAN_ROOT_WATCH_DEFAULT_DELAY_MS;
+    return n * 1000;
+}
+
+export function createLanRootWatchAggregator(opts?: {maxTotal?: number; maxPerDir?: number}): LanRootWatchAggregator {
+    const maxTotal = Math.max(1, Math.floor(Number(opts?.maxTotal) || LAN_ROOT_WATCH_MAX_EVENTS));
+    const maxPerDir = Math.max(1, Math.floor(Number(opts?.maxPerDir) || LAN_ROOT_WATCH_MAX_PER_DIR));
+    const events = new Map<string, {rel: string; kind: LanRootWatchEventKind; firstAt: number; lastAt: number}>();
+    let collapsedReason: LanRootWatchCollapseReason | undefined;
+    const normalizeRel = (raw: unknown): string => String(raw ?? "").replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
+    const kindOf = (eventType: unknown): LanRootWatchEventKind => {
+        const t = String(eventType || "").toLowerCase();
+        return t.includes("remove") || t.includes("delete") ? "remove" : "change";
+    };
+    const mergeKind = (a: LanRootWatchEventKind, b: LanRootWatchEventKind): LanRootWatchEventKind => a === b ? a : "mixed";
+    const collapseToRoot = (reason: LanRootWatchCollapseReason, eventType: string, now: number): LanRootWatchAddResult => {
+        let kind = kindOf(eventType);
+        let first = now;
+        let last = now;
+        for (const ev of events.values()) {
+            kind = mergeKind(kind, ev.kind);
+            if (ev.firstAt < first) first = ev.firstAt;
+            if (ev.lastAt > last) last = ev.lastAt;
+        }
+        events.clear();
+        collapsedReason = reason;
+        events.set(".", {rel: ".", kind, firstAt: first, lastAt: last});
+        return {collapsed: true, dropped: false, updated: false, total: 1, path: ".", reason};
+    };
+    const dirChildren = (): Map<string, Set<string>> => {
+        const map = new Map<string, Set<string>>();
+        for (const key of events.keys()) {
+            if (key === ".") continue;
+            const segs = key.split("/");
+            let dir = "";
+            for (const seg of segs) {
+                let set = map.get(dir);
+                if (!set) {
+                    set = new Set<string>();
+                    map.set(dir, set);
+                }
+                set.add(seg);
+                dir = dir ? `${dir}/${seg}` : seg;
+            }
+        }
+        return map;
+    };
+    const exceedsPerDirLimit = (rel: string): boolean => {
+        const map = dirChildren();
+        const segs = rel.split("/");
+        let dir = "";
+        for (const seg of segs) {
+            const limit = dir === "" ? maxTotal : maxPerDir;
+            const set = map.get(dir);
+            const exists = !!set && set.has(seg);
+            if (!exists && (set?.size || 0) >= limit) return true;
+            dir = dir ? `${dir}/${seg}` : seg;
+        }
+        return false;
+    };
+    return {
+        add(rawRel, eventType = "change", now = Date.now()) {
+            const at = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+            const rel = normalizeRel(rawRel);
+            if (events.has(".")) {
+                return {collapsed: true, dropped: true, updated: false, total: events.size, path: ".", reason: collapsedReason};
+            }
+            if (!rel || rel === ".") return collapseToRoot("root-event", eventType, at);
+            // 已跟踪的祖先目录事件已经覆盖该路径，后续子事件无需重复入队
+            const segs = rel.split("/");
+            for (let i = 1; i < segs.length; i++) {
+                const ancestor = segs.slice(0, i).join("/");
+                if (events.has(ancestor)) {
+                    return {collapsed: false, dropped: true, updated: false, total: events.size, path: ancestor};
+                }
+            }
+            const existing = events.get(rel);
+            if (existing) {
+                existing.kind = mergeKind(existing.kind, kindOf(eventType));
+                if (at > existing.lastAt) existing.lastAt = at;
+                return {collapsed: false, dropped: false, updated: true, total: events.size, path: rel};
+            }
+            if (events.size >= maxTotal) return collapseToRoot("total-limit", eventType, at);
+            if (exceedsPerDirLimit(rel)) return collapseToRoot("per-dir-limit", eventType, at);
+            events.set(rel, {rel, kind: kindOf(eventType), firstAt: at, lastAt: at});
+            return {collapsed: false, dropped: false, updated: false, total: events.size, path: rel};
+        },
+        summary() {
+            let removes = 0;
+            let nonRemoves = 0;
+            let firstAt = Infinity;
+            let lastAt = 0;
+            for (const ev of events.values()) {
+                if (ev.firstAt < firstAt) firstAt = ev.firstAt;
+                if (ev.lastAt > lastAt) lastAt = ev.lastAt;
+                if (ev.kind === "remove") removes++;
+                else if (ev.kind === "change") nonRemoves++;
+                else {
+                    removes++;
+                    nonRemoves++;
+                }
+            }
+            return {
+                collapsed: events.has(".") || !!collapsedReason,
+                collapsedReason,
+                total: events.size,
+                removes,
+                nonRemoves,
+                paths: Array.from(events.keys()).sort(),
+                firstAt: events.size ? firstAt : 0,
+                lastAt: events.size ? lastAt : 0,
+            };
+        },
+        reset() {
+            events.clear();
+            collapsedReason = undefined;
+        },
+    };
+}
+
+export type LanRootWatchFireReason = "debounce" | "timeout";
+export interface LanRootWatchFireInfo {
+    reason: LanRootWatchFireReason;
+    collapsed: boolean;
+    collapsedReason?: LanRootWatchCollapseReason;
+    total: number;
+    removes: number;
+    nonRemoves: number;
+    paths: string[];
+    firstEventAt: number;
+    firedAt: number;
+}
+export interface LanRootWatchCollapseInfo {
+    reason: LanRootWatchCollapseReason;
+    path: string;
+    total: number;
+    maxTotal: number;
+    maxPerDir: number;
+}
+export interface LanRootWatchSchedulerOptions {
+    delayMs: number;
+    timeoutMs: number;
+    maxTotal?: number;
+    maxPerDir?: number;
+    onFire: (info: LanRootWatchFireInfo) => void;
+    onCollapse?: (info: LanRootWatchCollapseInfo) => void;
+    now?: () => number;
+    setTimeout?: (handler: () => void, ms: number) => any;
+    clearTimeout?: (handle: any) => void;
+}
+export interface LanRootWatchScheduler {
+    record(rel: string, eventType?: string): void;
+    cancel(): void;
+}
+/**
+ * 共享根监听调度器：每批事件按 delayMs 防抖；同批事件持续到达时受 timeoutMs 上限约束强制触发，
+ * 避免大文件连续写入/高频变更一直重置防抖导致版本号永不推进（参考 watchaggregator notifyTimer）。
+ */
+export function createLanRootWatchScheduler(options: LanRootWatchSchedulerOptions): LanRootWatchScheduler {
+    const delayMs = Math.max(0, Number(options.delayMs) || 0);
+    const timeoutMs = Math.max(delayMs, Number(options.timeoutMs) || 0);
+    const maxTotal = Math.max(1, Math.floor(Number(options.maxTotal) || LAN_ROOT_WATCH_MAX_EVENTS));
+    const maxPerDir = Math.max(1, Math.floor(Number(options.maxPerDir) || LAN_ROOT_WATCH_MAX_PER_DIR));
+    const now = options.now || (() => Date.now());
+    const setTimer = options.setTimeout || ((handler: () => void, ms: number) => setTimeout(handler, ms));
+    const clearTimer = options.clearTimeout || ((handle: any) => clearTimeout(handle));
+    const aggregator = createLanRootWatchAggregator({maxTotal, maxPerDir});
+    let timer: any = null;
+    let timerGen = 0;
+    let pending = false;
+    let firstEventAt = 0;
+    let collapseNotified = false;
+    const arm = (waitMs: number): void => {
+        if (timer !== null) {
+            clearTimer(timer);
+            timer = null;
+        }
+        const gen = ++timerGen;
+        timer = setTimer(() => {
+            if (gen !== timerGen) return;
+            timer = null;
+            if (!pending) return;
+            const firedAt = now();
+            const startedAt = firstEventAt;
+            const elapsed = Math.max(0, firedAt - startedAt);
+            const summary = aggregator.summary();
+            const reason: LanRootWatchFireReason = timeoutMs > 0 && elapsed >= timeoutMs ? "timeout" : "debounce";
+            pending = false;
+            firstEventAt = 0;
+            collapseNotified = false;
+            aggregator.reset();
+            options.onFire({
+                reason,
+                collapsed: summary.collapsed,
+                collapsedReason: summary.collapsedReason,
+                total: summary.total,
+                removes: summary.removes,
+                nonRemoves: summary.nonRemoves,
+                paths: summary.paths,
+                firstEventAt: startedAt,
+                firedAt,
+            });
+        }, Math.max(0, waitMs));
+    };
+    return {
+        record(rel, eventType = "change") {
+            const at = now();
+            if (!pending) {
+                pending = true;
+                firstEventAt = at;
+                collapseNotified = false;
+            }
+            const result = aggregator.add(rel, eventType, at);
+            if (result.collapsed && !collapseNotified) {
+                collapseNotified = true;
+                options.onCollapse?.({
+                    reason: result.reason || aggregator.summary().collapsedReason || "root-event",
+                    path: result.path || ".",
+                    total: aggregator.summary().total,
+                    maxTotal,
+                    maxPerDir,
+                });
+            }
+            const remaining = Math.max(0, firstEventAt + timeoutMs - at);
+            arm(Math.min(delayMs, remaining));
+        },
+        cancel() {
+            timerGen++;
+            if (timer !== null) {
+                clearTimer(timer);
+                timer = null;
+            }
+            pending = false;
+            firstEventAt = 0;
+            collapseNotified = false;
+            aggregator.reset();
+        },
+    };
+}
+
 const rootWatchSuppressUntil = new Map<string, number>();
 // 每个共享根最近一次「确认真实内容变化」的时间基线。
 // 云盘(百度网盘等)会周期性刷新占位文件的属性并触发 fs.watch change,但文件 mtime 仍停留在旧时间;
 // 这类事件若也推进版本号,监听方会误以为远端有改动,反复全量扫描/拉取(手机上表现为一直同步中)。
 const rootWatchBaseTs = new Map<string, number>();
-const rootWatchDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const rootWatchSchedulers = new Map<string, LanRootWatchScheduler>();
 // 共享根监听失败后的自动重连（对齐 Syncthing monitorWatch：1 分钟起、指数退避、最长 1 小时）
 const rootWatchRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const rootWatchRetryPauseMs = new Map<string, number>();
@@ -2475,8 +2766,8 @@ const rootWatchers = new Map<string, any>();
 
 function stopRootWatchers(): void {
     rootWatchGeneration++;
-    for (const timer of rootWatchDebounceTimers.values()) clearTimeout(timer);
-    rootWatchDebounceTimers.clear();
+    for (const scheduler of rootWatchSchedulers.values()) scheduler.cancel();
+    rootWatchSchedulers.clear();
     for (const timer of rootWatchRetryTimers.values()) clearTimeout(timer);
     rootWatchRetryTimers.clear();
     rootWatchRetryPauseMs.clear();
@@ -2524,10 +2815,20 @@ function watchServerRoots(plugin: PluginWithConfig): void {
 
     const attachRoot = (root: {id: string; name: string; abs: string}): void => {
         if (!active()) return;
+        const staleScheduler = rootWatchSchedulers.get(root.id);
+        if (staleScheduler) {
+            staleScheduler.cancel();
+            rootWatchSchedulers.delete(root.id);
+        }
         const rootTask = taskById.get(root.id);
         const rootVersionDir = safeLanVersionDir(rootTask);
         const scheduleRestart = (reason: string): void => {
             if (!active()) return;
+            const previousScheduler = rootWatchSchedulers.get(root.id);
+            if (previousScheduler) {
+                previousScheduler.cancel();
+                rootWatchSchedulers.delete(root.id);
+            }
             const now = Date.now();
             let pause = rootWatchRetryPauseMs.get(root.id) || ROOT_WATCH_RETRY_MIN_MS;
             const started = rootWatchStartedAt.get(root.id) || 0;
@@ -2565,6 +2866,22 @@ function watchServerRoots(plugin: PluginWithConfig): void {
         try {
             if (!fs.statSync(root.abs).isDirectory()) throw new Error("目录不存在或不是文件夹");
             rootWatchBaseTs.set(root.id, Date.now());
+            const rootWatchDelayMs = resolveLanRootWatchDelayMs(rootTask);
+            const rootWatchTimeoutMs = resolveLanWatcherTimeoutMs(rootTask, rootWatchDelayMs / 1000);
+            const scheduler = createLanRootWatchScheduler({
+                delayMs: rootWatchDelayMs,
+                timeoutMs: rootWatchTimeoutMs,
+                onFire: () => {
+                    if (active()) touchRootRevision(root.id);
+                },
+                onCollapse: (info) => {
+                    if (!active()) return;
+                    detailLog(root.id, "info", "watch-aggregate-collapse",
+                        "共享根监听事件达到上限，已折叠为整根刷新",
+                        {data: {原因: info.reason, 路径: info.path, 事件数: info.total, 总上限: info.maxTotal, 单目录上限: info.maxPerDir}});
+                },
+            });
+            rootWatchSchedulers.set(root.id, scheduler);
             const onEvent = (eventType: string, filename: string | Buffer | null): void => {
                 if (!active() || rootWatchHolds.has(root.id)) return;
                 if (Date.now() < (rootWatchSuppressUntil.get(root.id) || 0)) return;
@@ -2585,13 +2902,11 @@ function watchServerRoots(plugin: PluginWithConfig): void {
                 const kind = String(eventType || "change").toLowerCase();
                 if (isMetadataOnlyRootWatchEvent(fs, pathMod, root.abs, rel, kind, rootWatchBaseTs.get(root.id) || 0)) return;
                 // 同一次保存常连发多个 rename/change(Windows 上可能分成几批延迟送达);
-                // 合并成一次版本推进,避免对端连续触发多轮同步
-                const pending = rootWatchDebounceTimers.get(root.id);
-                if (pending) clearTimeout(pending);
-                rootWatchDebounceTimers.set(root.id, setTimeout(() => {
-                    rootWatchDebounceTimers.delete(root.id);
-                    if (active()) touchRootRevision(root.id);
-                }, 1200));
+                // 按 Syncthing watchaggregator 聚合：防抖合并成一次版本推进，持续事件受最长等待上限约束，
+                // 事件过多时折叠为整根刷新，避免对端连续触发多轮同步或因防抖不断重置而永不推进。
+                const currentScheduler = rootWatchSchedulers.get(root.id);
+                if (!currentScheduler) return;
+                currentScheduler.record(rel || ".", kind);
             };
             const attach = (recursive: boolean): any => fs.watch(root.abs, {recursive}, onEvent);
             let watcher: any;
@@ -17891,4 +18206,256 @@ export async function lanSyncRemoteScanErrorGuard0592ForTest(plugin: PluginWithC
         }
     }
     return {skipped: false, integrationSkipped, checks, ok: checks.every(c => c.pass)};
+}
+
+/** 调试/测试：0.6.593 共享根监听事件聚合与最长等待（参考 Syncthing watchaggregator，跨端纯逻辑）。 */
+export async function lanSyncRootWatchAggregator0593ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: !!pass, detail});
+    };
+    try {
+        const delayDefault = resolveLanRootWatchDelayMs(undefined);
+        const delayConfigured = resolveLanRootWatchDelayMs({watcherDelaySec: 3.5});
+        const delayZero = resolveLanRootWatchDelayMs({watcherDelaySec: 0});
+        const delayInvalid = resolveLanRootWatchDelayMs({watcherDelaySec: -1});
+        const timeoutDefault = resolveLanWatcherTimeoutMs(undefined, 1.2);
+        const timeoutConfigured = resolveLanWatcherTimeoutMs({fsWatcherTimeoutSec: undefined}, 3.5);
+        const timeoutExplicit = resolveLanWatcherTimeoutMs({fsWatcherTimeoutSec: 5}, 1.2);
+        const timeoutClamped = resolveLanWatcherTimeoutMs({fsWatcherTimeoutSec: 1}, 3.5);
+        const timeoutLong = resolveLanWatcherTimeoutMs({fsWatcherTimeoutSec: undefined}, 90);
+        record("default_delay_and_timeout_formula",
+            delayDefault === 1200 && delayConfigured === 3500 && delayZero === 0 && delayInvalid === 1200
+            && timeoutDefault === 7200 && timeoutConfigured === 21000 && timeoutExplicit === 5000
+            && timeoutClamped === 3500 && timeoutLong === 90000,
+            JSON.stringify({delayDefault, delayConfigured, delayZero, delayInvalid, timeoutDefault, timeoutConfigured, timeoutExplicit, timeoutClamped, timeoutLong}));
+    } catch (e: any) {
+        record("default_delay_and_timeout_formula", false, String(e?.stack || e));
+    }
+    try {
+        const constantsOk = LAN_ROOT_WATCH_MAX_EVENTS === 512 && LAN_ROOT_WATCH_MAX_PER_DIR === 128 && LAN_ROOT_WATCH_DEFAULT_DELAY_MS === 1200;
+        record("constants_default_limits", constantsOk, `${LAN_ROOT_WATCH_MAX_EVENTS}/${LAN_ROOT_WATCH_MAX_PER_DIR}/${LAN_ROOT_WATCH_DEFAULT_DELAY_MS}`);
+    } catch (e: any) {
+        record("constants_default_limits", false, String(e?.stack || e));
+    }
+    try {
+        const ag = createLanRootWatchAggregator();
+        const r1 = ag.add("/dir//a.txt", "change", 100);
+        const r2 = ag.add("dir\\a.txt", "remove", 200);
+        const s = ag.summary();
+        record("aggregator_same_path_merges_mixed",
+            r1.updated === false && r2.updated === true && !r2.collapsed
+            && s.total === 1 && s.paths.join(",") === "dir/a.txt"
+            && s.removes === 1 && s.nonRemoves === 1 && s.firstAt === 100 && s.lastAt === 200,
+            JSON.stringify({r1, r2, s}));
+    } catch (e: any) {
+        record("aggregator_same_path_merges_mixed", false, String(e?.stack || e));
+    }
+    try {
+        const ag = createLanRootWatchAggregator();
+        ag.add("dir", "change", 10);
+        const child = ag.add("dir/child.txt", "change", 20);
+        const s = ag.summary();
+        record("aggregator_ancestor_event_drops_child",
+            child.dropped === true && child.path === "dir" && s.total === 1 && s.paths.join(",") === "dir",
+            JSON.stringify({child, s}));
+    } catch (e: any) {
+        record("aggregator_ancestor_event_drops_child", false, String(e?.stack || e));
+    }
+    try {
+        const ag = createLanRootWatchAggregator({maxTotal: 512, maxPerDir: 3});
+        ag.add("dir/a", "change", 1);
+        ag.add("dir/b", "change", 2);
+        ag.add("dir/c", "change", 3);
+        const before = ag.summary();
+        const res = ag.add("dir/d", "change", 4);
+        const after = ag.summary();
+        record("aggregator_per_dir_limit_collapses_root",
+            before.collapsed === false && before.total === 3
+            && res.collapsed === true && res.reason === "per-dir-limit" && res.path === "."
+            && after.collapsed === true && after.total === 1 && after.paths.join(",") === "." && after.collapsedReason === "per-dir-limit",
+            JSON.stringify({before, res, after}));
+    } catch (e: any) {
+        record("aggregator_per_dir_limit_collapses_root", false, String(e?.stack || e));
+    }
+    try {
+        const ag = createLanRootWatchAggregator({maxTotal: 4, maxPerDir: 128});
+        for (let i = 0; i < 4; i++) ag.add(`f${i}.txt`, "change", i + 1);
+        const before = ag.summary();
+        const res = ag.add("f4.txt", "change", 5);
+        const after = ag.summary();
+        record("aggregator_total_limit_collapses_root",
+            before.collapsed === false && before.total === 4
+            && res.collapsed === true && res.reason === "total-limit"
+            && after.collapsed === true && after.total === 1 && after.paths.join(",") === "." && after.collapsedReason === "total-limit",
+            JSON.stringify({before, res, after}));
+    } catch (e: any) {
+        record("aggregator_total_limit_collapses_root", false, String(e?.stack || e));
+    }
+    try {
+        const ag = createLanRootWatchAggregator();
+        ag.add("dir/a", "change", 1);
+        const rootRes = ag.add(".", "change", 2);
+        const afterRoot = ag.summary();
+        const dropped = ag.add("x.txt", "change", 3);
+        const afterDrop = ag.summary();
+        record("aggregator_root_event_immediate_collapse",
+            rootRes.collapsed === true && rootRes.reason === "root-event" && rootRes.path === "."
+            && afterRoot.total === 1 && afterRoot.paths.join(",") === "." && afterRoot.collapsedReason === "root-event"
+            && dropped.dropped === true && dropped.collapsed === true && afterDrop.total === 1 && afterDrop.paths.join(",") === ".",
+            JSON.stringify({rootRes, afterRoot, dropped, afterDrop}));
+    } catch (e: any) {
+        record("aggregator_root_event_immediate_collapse", false, String(e?.stack || e));
+    }
+    try {
+        const ag = createLanRootWatchAggregator();
+        ag.add("dir/a", "change", 1);
+        ag.reset();
+        const reset = ag.summary();
+        ag.add("b.txt", "change", 5);
+        const fresh = ag.summary();
+        record("aggregator_reset_clears_state",
+            reset.total === 0 && reset.collapsed === false && reset.paths.length === 0 && reset.firstAt === 0 && reset.lastAt === 0
+            && fresh.total === 1 && fresh.paths.join(",") === "b.txt" && fresh.collapsed === false && fresh.firstAt === 5,
+            JSON.stringify({reset, fresh}));
+    } catch (e: any) {
+        record("aggregator_reset_clears_state", false, String(e?.stack || e));
+    }
+    const createClock = () => {
+        let t = 0;
+        let seq = 1;
+        const timers = new Map<number, {at: number; fn: () => void}>();
+        return {
+            now: () => t,
+            setTimeout: (fn: () => void, ms: number) => {
+                const id = seq++;
+                timers.set(id, {at: t + Math.max(0, Number(ms) || 0), fn});
+                return id;
+            },
+            clearTimeout: (id: number) => { timers.delete(id); },
+            advanceTo: (target: number) => {
+                let guard = 0;
+                while (guard++ < 1000) {
+                    let bestId = 0;
+                    let bestAt = Infinity;
+                    for (const [id, item] of timers) {
+                        const at = item.at;
+                        if (at < bestAt || (at === bestAt && (!bestId || id < bestId))) {
+                            bestAt = at;
+                            bestId = id;
+                        }
+                    }
+                    if (!bestId || bestAt > target) break;
+                    const item = timers.get(bestId)!;
+                    timers.delete(bestId);
+                    t = Math.max(t, bestAt);
+                    item.fn();
+                }
+                if (target > t) t = target;
+            },
+            pendingCount: () => timers.size,
+        };
+    };
+    try {
+        const clock = createClock();
+        const fires: LanRootWatchFireInfo[] = [];
+        const scheduler = createLanRootWatchScheduler({
+            delayMs: 100, timeoutMs: 300,
+            now: clock.now, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
+            onFire: info => fires.push(info),
+        });
+        scheduler.record("a.txt", "change");
+        clock.advanceTo(80);
+        scheduler.record("b.txt", "change");
+        clock.advanceTo(179);
+        const early = fires.length;
+        clock.advanceTo(180);
+        const f = fires[0];
+        record("scheduler_debounce_resets_and_fires",
+            early === 0 && fires.length === 1 && f?.reason === "debounce" && f?.total === 2
+            && f?.paths.join(",") === "a.txt,b.txt" && f?.firedAt === 180 && clock.pendingCount() === 0,
+            JSON.stringify({early, fires, pending: clock.pendingCount()}));
+    } catch (e: any) {
+        record("scheduler_debounce_resets_and_fires", false, String(e?.stack || e));
+    }
+    try {
+        const clock = createClock();
+        const fires: LanRootWatchFireInfo[] = [];
+        const scheduler = createLanRootWatchScheduler({
+            delayMs: 100, timeoutMs: 300,
+            now: clock.now, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
+            onFire: info => fires.push(info),
+        });
+        for (let i = 0; i < 4; i++) {
+            if (i > 0) clock.advanceTo(i * 80);
+            scheduler.record(`f${i}.txt`, "change");
+        }
+        clock.advanceTo(299);
+        const early = fires.length;
+        clock.advanceTo(300);
+        const f = fires[0];
+        record("scheduler_timeout_caps_continuous_events",
+            early === 0 && fires.length === 1 && f?.reason === "timeout" && f?.total === 4
+            && f?.firedAt === 300 && f?.firstEventAt === 0 && f?.paths.length === 4,
+            JSON.stringify({early, fires}));
+        clock.advanceTo(340);
+        scheduler.record("after.txt", "change");
+        clock.advanceTo(439);
+        const early2 = fires.length;
+        clock.advanceTo(440);
+        const f2 = fires[1];
+        record("scheduler_starts_new_cycle_after_fire",
+            early2 === 1 && fires.length === 2 && f2?.reason === "debounce" && f2?.total === 1
+            && f2?.paths.join(",") === "after.txt" && f2?.firstEventAt === 340 && f2?.firedAt === 440,
+            JSON.stringify({early2, fires}));
+    } catch (e: any) {
+        record("scheduler_timeout_caps_continuous_events", false, String(e?.stack || e));
+        record("scheduler_starts_new_cycle_after_fire", false, String(e?.stack || e));
+    }
+    try {
+        const clock = createClock();
+        const fires: LanRootWatchFireInfo[] = [];
+        const scheduler = createLanRootWatchScheduler({
+            delayMs: 100, timeoutMs: 300,
+            now: clock.now, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
+            onFire: info => fires.push(info),
+        });
+        scheduler.record("x.txt", "change");
+        clock.advanceTo(50);
+        scheduler.cancel();
+        clock.advanceTo(1000);
+        record("scheduler_cancel_discards_pending",
+            fires.length === 0 && clock.pendingCount() === 0,
+            JSON.stringify({fires, pending: clock.pendingCount()}));
+    } catch (e: any) {
+        record("scheduler_cancel_discards_pending", false, String(e?.stack || e));
+    }
+    try {
+        const clock = createClock();
+        const fires: LanRootWatchFireInfo[] = [];
+        const collapses: LanRootWatchCollapseInfo[] = [];
+        const scheduler = createLanRootWatchScheduler({
+            delayMs: 100, timeoutMs: 300, maxTotal: 3, maxPerDir: 2,
+            now: clock.now, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
+            onFire: info => fires.push(info),
+            onCollapse: info => collapses.push(info),
+        });
+        scheduler.record("a.txt", "change");
+        scheduler.record("b.txt", "change");
+        scheduler.record("c.txt", "change");
+        scheduler.record("d.txt", "change");
+        scheduler.record("e.txt", "change");
+        clock.advanceTo(100);
+        const f = fires[0];
+        const c = collapses[0];
+        record("scheduler_collapse_limit_notifies_once_and_fires",
+            collapses.length === 1 && c?.reason === "total-limit" && c?.path === "." && c?.total === 1
+            && c?.maxTotal === 3 && c?.maxPerDir === 2
+            && fires.length === 1 && f?.collapsed === true && f?.collapsedReason === "total-limit"
+            && f?.total === 1 && f?.paths.join(",") === "." && f?.reason === "debounce" && f?.firedAt === 100,
+            JSON.stringify({fires, collapses}));
+    } catch (e: any) {
+        record("scheduler_collapse_limit_notifies_once_and_fires", false, String(e?.stack || e));
+    }
+    return {skipped: false, integrationSkipped: false, checks, ok: checks.every(c => c.pass)};
 }

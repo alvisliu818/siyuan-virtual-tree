@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.593",
+        title: "共享根监听事件聚合与最长等待",
+        body: [
+            "- 参考 Syncthing `lib/watchaggregator` 的聚合模型：共享根服务端文件监听原先每次事件都重置 1.2 秒防抖且没有最长等待上限，大文件连续写入或持续高频变更时版本号可能一直不推进；同时缺少重复路径合并、目录事件覆盖子树与事件数量上限保护",
+            "- 新增 `createLanRootWatchAggregator` / `createLanRootWatchScheduler`（跨端纯逻辑）：同一路径 change/remove 合并为 mixed，祖先目录事件覆盖子路径，单目录 128 条或整根 512 条上限折叠为整根刷新并输出聚合诊断；每批事件按 `watcherDelaySec`（未配置默认 1.2 秒）防抖，并受与客户端监听共用的 `resolveLanWatcherTimeoutMs` 最长等待约束，到点强制推进共享根版本；监听错误重连与停止监听时取消待触发定时器",
+            "- 新增 `lanSyncRootWatchAggregator0593ForTest` 自检（13 项纯逻辑检查）及 `lanSyncRootWatchAggregator0593ForTestHook`；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.592",
         title: "对端扫描失败路径保护与列表错误回传",
         body: [
