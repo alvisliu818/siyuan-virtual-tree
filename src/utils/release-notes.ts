@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.582",
+        title: "分块写入块哈希强制校验",
+        body: [
+            "- 参考 Syncthing `f6428af4c`（always expect & validate block hash in requests）与 `58d7abfae`（严格接收哈希）：设备隧道分块写入协议要求每个分块必须携带规范块哈希 `sha256:<64位小写十六进制>`，缺失、格式非法或与收到的分块字节 SHA-256 不一致时一律拒绝写盘并给出明确中文错误（缺少分块哈希 / 块哈希格式无效 / 块校验失败 offset=…）",
+            "- 发送端在 `fs.writeStream` 分块前对实际发送字节计算一次 SHA-256 并随每个 `writeBlock` 请求传递，`lanWriteBlock` 发送前再次拒绝缺失或非法块哈希；`/api/lan-sync/write-block` 入站入口先严格校验声明格式（400），设备隧道 agent 写入前对解码后的分块内容做完整哈希比对，拒绝写入不消耗进度，正确分块仍可从断点继续",
+            "- 新增 `normalizeLanBlockHash`、`computeLanBlockHash`、`verifyLanBlockHash`、`lanBlockHashErrorMessage`、`LAN_BLOCK_HASH_FORMAT_HINT` 与 `lanSyncBlockHash0582ForTest` 自检（覆盖标准向量、空分块向量、缺失/短哈希/大写/错误前缀/尾随字符、错误哈希拒绝及真实 `writeBegin`/`writeBlock`/`writeFinish` 落盘内容校验）和 `lanSyncBlockHash0582ForTestHook`；旧版未发送块哈希的对端需同步升级，所有改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.581",
         title: "收藏与最近设备指纹固定校验",
         body: [

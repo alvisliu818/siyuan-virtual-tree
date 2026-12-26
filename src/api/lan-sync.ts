@@ -4884,9 +4884,16 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             };
             if (op === "writeBegin" || op === "writeFinish") args.size = Number(body.size) || 0;
             if (op === "writeBlock") {
-                args.offset = Number(body.offset) || 0;
+                const offset = Number(body.offset) || 0;
+                const declaredHash = String(body.hash || "").trim();
+                const normalizedHash = normalizeLanBlockHash(declaredHash);
+                if (!normalizedHash) {
+                    json(res, 400, {error: lanBlockHashErrorMessage(declaredHash ? "format" : "missing", offset)});
+                    return;
+                }
+                args.offset = offset;
                 args.dataBase64 = String(body.data || "");
-                args.hash = String(body.hash || "");
+                args.hash = normalizedHash;
             }
             // 背压:队列里积压超过 4MB 就先等它排空,再推下一块
             await waitAgentWritable(agent, 4 * 1024 * 1024, 15000);
@@ -6873,12 +6880,16 @@ async function lanWriteBegin(task: LanSyncTask, rel: string, size: number, mtime
 }
 
 async function lanWriteBlock(task: LanSyncTask, rel: string, offset: number, dataBase64: string, hash: string): Promise<{size: number; resync?: boolean}> {
+    const normalizedHash = normalizeLanBlockHash(hash);
+    if (!normalizedHash) {
+        throw new Error(`写入分块「${rel}」@${offset} 失败: ${lanBlockHashErrorMessage(String(hash || "").trim() ? "format" : "missing", offset)}`);
+    }
     try {
         const agent = localAgentFor(task);
         const body = agent
-            ? await forwardToAgent(agent, {op: "writeBlock", rootId: task.remoteRootId, rel, offset, dataBase64, hash})
+            ? await forwardToAgent(agent, {op: "writeBlock", rootId: task.remoteRootId, rel, offset, dataBase64, hash: normalizedHash})
             : await remoteJson(task, "/api/lan-sync/write-block", "POST",
-                JSON.stringify({rootId: task.remoteRootId, path: rel, offset, data: dataBase64, hash}), 120000, {data: true});
+                JSON.stringify({rootId: task.remoteRootId, path: rel, offset, data: dataBase64, hash: normalizedHash}), 120000, {data: true});
         return {size: Number(body?.size) || 0, resync: body?.resync === true};
     } catch (e) {
         throw new Error(`写入分块「${rel}」@${offset} 失败: ${(e as Error)?.message || e}`);
@@ -7991,6 +8002,51 @@ async function sha256Hex(bytes: Uint8Array): Promise<string | undefined> {
     return undefined;
 }
 
+// ===== 设备隧道分块写入的块哈希（参考 Syncthing f6428af4c "always expect & validate block hash in requests"）=====
+// 块协议必须携带并校验每块的 SHA-256：缺失、格式非法或内容不匹配都拒绝写盘，
+// 不能仅依赖传输层与收尾体积校验（损坏/被替换的等长分块会被放过）。
+// 格式严格限定为小写 `sha256:<64 位十六进制>`，与 Syncthing 严格接收哈希的语义一致。
+const LAN_BLOCK_HASH_RE = /^sha256:[0-9a-f]{64}$/;
+export const LAN_BLOCK_HASH_FORMAT_HINT = "sha256:<64位小写十六进制>";
+
+/** 规范化并校验块哈希声明；非法或缺失返回空串（调用方必须拒绝该块）。 */
+export function normalizeLanBlockHash(raw: unknown): string {
+    const s = String(raw ?? "").trim();
+    return LAN_BLOCK_HASH_RE.test(s) ? s : "";
+}
+
+/** 计算分块的规范 SHA-256（`sha256:<64 位小写十六进制>`）；环境不支持时抛出。 */
+export async function computeLanBlockHash(bytes: Uint8Array): Promise<string> {
+    const got = normalizeLanBlockHash(await sha256Hex(bytes));
+    if (!got) throw new Error("当前环境无法计算分块 SHA-256 校验值");
+    return got;
+}
+
+export type LanBlockHashVerifyReason = "missing" | "format" | "hash_unavailable" | "mismatch";
+
+/** 校验请求携带的块哈希：必须存在、格式合法且与收到的分块字节 SHA-256 完全一致。 */
+export async function verifyLanBlockHash(
+    rawHash: unknown,
+    bytes: Uint8Array,
+): Promise<{ok: boolean; hash: string; reason?: LanBlockHashVerifyReason}> {
+    const raw = String(rawHash ?? "").trim();
+    if (!raw) return {ok: false, hash: "", reason: "missing"};
+    const want = normalizeLanBlockHash(raw);
+    if (!want) return {ok: false, hash: "", reason: "format"};
+    const got = normalizeLanBlockHash(await sha256Hex(bytes));
+    if (!got) return {ok: false, hash: want, reason: "hash_unavailable"};
+    if (got !== want) return {ok: false, hash: want, reason: "mismatch"};
+    return {ok: true, hash: got};
+}
+
+/** 块哈希失败的统一可读错误；offset 用于同时定位出错分块。 */
+export function lanBlockHashErrorMessage(reason: LanBlockHashVerifyReason | undefined, offset: number): string {
+    if (reason === "missing") return `缺少分块哈希（需提供 ${LAN_BLOCK_HASH_FORMAT_HINT}；旧版对端或非法请求会被拒绝）`;
+    if (reason === "format") return `块哈希格式无效（需为 ${LAN_BLOCK_HASH_FORMAT_HINT}）`;
+    if (reason === "hash_unavailable") return "当前环境无法计算分块 SHA-256 校验值";
+    return `块校验失败 offset=${offset}`;
+}
+
 async function sha1Hex(bytes: Uint8Array): Promise<string | undefined> {
     const subtle = (globalThis as any).crypto?.subtle;
     if (subtle) {
@@ -8432,10 +8488,10 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
                 return {resync: true, size: st.received};
             }
             const bytes = base64ToBytes(String(args?.dataBase64 || ""));
-            const want = String(args?.hash || "");
-            if (want) {
-                const got = await sha256Hex(bytes);
-                if (got !== want) throw new Error(`块校验失败 offset=${offset}`);
+            // 参考 Syncthing f6428af4c / 58d7abfae：请求必须携带并校验块哈希，缺失/格式错误/内容不符一律拒绝写盘。
+            const verified = await verifyLanBlockHash(args?.hash, bytes);
+            if (!verified.ok) {
+                throw new Error(lanBlockHashErrorMessage(verified.reason, offset));
             }
             if (offset + bytes.length > st.size) throw new Error("分块超出文件总大小");
             if (st.kind === "shared") {
@@ -13571,8 +13627,8 @@ function lanRemoteFs(task: LanSyncTask, chunked = false, stignoreRules = ""): Re
     }
     // 设备隧道:分块写入(块协议)。整文件单帧是之前把渲染进程撑到 1GB 的元凶,
     // 这里改成 1MiB 一块、逐块 ack,并从已有进度续传。
-    // 块校验交给 WebSocket/TCP 与收尾体积校验;不再对每块做双向 SHA-256(省掉每块
-    // 两次 base64 解码 + 两次哈希,大文件可达数百次)。
+    // 参考 Syncthing f6428af4c:每块都必须带 SHA-256 并在接收端校验(缺失/格式错/内容不符均拒绝),
+    // 发送端对即将发送的字节计算一次,接收端校验通过后才写入临时分块。
     if (String(task.remoteRootId || "").startsWith("agent:")) {
         fs.writeStream = async (rel, readChunk, size, mtimeMs, onSent) => {
             const begin = await withRetry(() => lanWriteBegin(task, rel, size, mtimeMs));
@@ -13585,7 +13641,8 @@ function lanRemoteFs(task: LanSyncTask, chunked = false, stignoreRules = ""): Re
                 const want = Math.min(blockBytes, size - offset);
                 const part = await readChunk(offset, want);
                 if (!part.size) throw new Error(`读取本地分片失败:${rel}`);
-                const res = await withRetry(() => lanWriteBlock(task, rel, offset, part.dataBase64, ""));
+                const blockHash = await computeLanBlockHash(base64ToBytes(part.dataBase64));
+                const res = await withRetry(() => lanWriteBlock(task, rel, offset, part.dataBase64, blockHash));
                 if (res.resync) {
                     // 对端进度与本地不一致:回到对端真实进度继续
                     offset = Math.max(0, Math.min(res.size, size));
@@ -14584,4 +14641,132 @@ export async function lanSyncPathSafety0571ForTest(): Promise<any> {
         try { f.rmSync(base, {recursive: true, force: true}); } catch { /* 忽略清理失败 */ }
     }
     return {skipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
+// 0.6.582 自检：参考 Syncthing f6428af4c/58d7abfae 的分块哈希强制校验。
+// 纯函数在桌面与安卓 WebView 都跑；桌面端额外用真实 agent writeBegin/writeBlock/writeFinish
+// 验证缺失/格式错/内容不符都被拒绝且正确哈希能完整落盘。
+export async function lanSyncBlockHash0582ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail: String(detail).slice(0, 180)} : {})});
+    };
+    const errorOf = async (fn: () => any): Promise<string> => {
+        try { await fn(); return ""; } catch (e: any) { return String(e?.message || e); }
+    };
+    const helloBytes = new TextEncoder().encode("hello");
+    const helloHash = "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+    const emptyHash = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    try {
+        record("normalize_accepts_valid", normalizeLanBlockHash(`  ${helloHash}  `) === helloHash);
+        record("normalize_rejects_missing", normalizeLanBlockHash("") === "" && normalizeLanBlockHash(undefined) === "" && normalizeLanBlockHash(null) === "");
+        record("normalize_rejects_short", normalizeLanBlockHash(helloHash.slice(0, -2)) === "");
+        record("normalize_rejects_uppercase", normalizeLanBlockHash(helloHash.toUpperCase()) === "");
+        record("normalize_rejects_wrong_prefix", normalizeLanBlockHash("sha1:" + helloHash.slice("sha256:".length)) === "");
+        record("normalize_rejects_trailing", normalizeLanBlockHash(helloHash + "0") === "" && normalizeLanBlockHash(helloHash + "x") === "");
+
+        const computed = await computeLanBlockHash(helloBytes);
+        record("compute_known_vector", computed === helloHash, computed);
+        const computedEmpty = await computeLanBlockHash(new Uint8Array(0));
+        record("compute_empty_vector", computedEmpty === emptyHash, computedEmpty);
+
+        const accept = await verifyLanBlockHash(helloHash, helloBytes);
+        record("verify_accepts_match", accept.ok === true && accept.hash === helloHash, JSON.stringify(accept));
+        const missing = await verifyLanBlockHash("", helloBytes);
+        record("verify_rejects_missing", missing.ok === false && missing.reason === "missing", JSON.stringify(missing));
+        const badFormat = await verifyLanBlockHash("sha256:abc", helloBytes);
+        record("verify_rejects_format", badFormat.ok === false && badFormat.reason === "format", JSON.stringify(badFormat));
+        const mismatch = await verifyLanBlockHash("sha256:" + "0".repeat(64), helloBytes);
+        record("verify_rejects_mismatch", mismatch.ok === false && mismatch.reason === "mismatch", JSON.stringify(mismatch));
+        record("error_messages_have_offset",
+            lanBlockHashErrorMessage("missing", 4096).includes(LAN_BLOCK_HASH_FORMAT_HINT)
+            && lanBlockHashErrorMessage("format", 4096).includes(LAN_BLOCK_HASH_FORMAT_HINT)
+            && lanBlockHashErrorMessage("mismatch", 4096).includes("offset=4096"));
+    } catch (e: any) {
+        record("pure_harness_exception", false, String(e?.message || e));
+    }
+
+    let integrationSkipped = true;
+    const plugin: any = typeof window !== "undefined" ? (window as any).syfePlugin : null;
+    if (plugin?.config) {
+        integrationSkipped = false;
+        const testId = "syfe-test-0582-block-hash";
+        const rootId = "agent:test:" + testId;
+        const rel = "hash-test.txt";
+        const content = "block-hash-payload-0582";
+        const payload = new TextEncoder().encode(content);
+        const b64 = bytesToBase64(payload);
+        const size = payload.length;
+        const mtimeMs = 1700000000000;
+        const rawTasksBackup = String(plugin.config.lanSyncTasks || "");
+        const root = `/data/storage/syfe-0582-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        const deleteKernelTestPath = async (p: string): Promise<void> => {
+            try {
+                const w = window as any;
+                const token = w?.siyuan?.config?.api?.token || w?.siyuan?.config?.system?.conf?.api?.token;
+                await fetch("/api/file/removeFile", {
+                    method: "POST",
+                    headers: {...(token ? {Authorization: `Token ${token}`} : {}), "Content-Type": "application/json"},
+                    body: JSON.stringify({path: p}),
+                });
+            } catch { /* 清理失败在最后一项断言中体现 */ }
+        };
+        let configRestored = false;
+        let cleanupOk = false;
+        try {
+            const parsed = parseLanSyncTasks(rawTasksBackup).filter(t => t.id !== testId);
+            plugin.config.lanSyncTasks = serializeLanSyncTasks([...parsed, {
+                id: testId,
+                name: "0.6.582 块哈希自检",
+                localRoot: root,
+                localRootDesktop: root,
+                remoteUrl: "",
+                remoteRootId: "",
+                remoteToken: "",
+                direction: "both",
+                includeRules: "",
+                excludeRules: "",
+            } as LanSyncTask]);
+            const begin = await executeAgentOp("writeBegin", rootId, {rel, size, mtimeMs});
+            record("integration_begin", !!begin && Number(begin.size) === size && Number(begin.have) === 0, JSON.stringify(begin));
+            const missingErr = await errorOf(() => executeAgentOp("writeBlock", rootId, {rel, offset: 0, dataBase64: b64, hash: ""}));
+            record("integration_reject_missing", /缺少分块哈希/.test(missingErr), missingErr);
+            const formatErr = await errorOf(() => executeAgentOp("writeBlock", rootId, {rel, offset: 0, dataBase64: b64, hash: "sha256:abc"}));
+            record("integration_reject_bad_format", /块哈希格式无效/.test(formatErr), formatErr);
+            const mismatchErr = await errorOf(() => executeAgentOp("writeBlock", rootId, {rel, offset: 0, dataBase64: b64, hash: "sha256:" + "0".repeat(64)}));
+            record("integration_reject_mismatch", /块校验失败 offset=0/.test(mismatchErr), mismatchErr);
+            const accepted = await executeAgentOp("writeBlock", rootId, {rel, offset: 0, dataBase64: b64, hash: await computeLanBlockHash(payload)});
+            record("integration_accept_valid", !!accepted && Number(accepted.size) === size, JSON.stringify(accepted));
+            const finished = await executeAgentOp("writeFinish", rootId, {rel, size, mtimeMs});
+            const readBack = await kernelSyncFs.read(root, rel);
+            const readText = new TextDecoder().decode(base64ToBytes(readBack.dataBase64));
+            record("integration_finish_and_content",
+                finished?.ok === true && readText === content && Number(readBack.size) === size
+                && finished?.hash === await computeLanBlockHash(payload),
+                `ok=${finished?.ok},body=${readText},hash=${finished?.hash}`);
+            const badClientHash = await errorOf(() => lanWriteBlock({
+                id: testId, name: "t", localRoot: root, remoteUrl: "", remoteRootId: rootId, remoteToken: "",
+                direction: "both", includeRules: "", excludeRules: "",
+            } as LanSyncTask, rel, 0, b64, ""));
+            record("client_rejects_missing_hash_before_send", /缺少分块哈希/.test(badClientHash), badClientHash);
+        } catch (e: any) {
+            record("integration_harness_exception", false, String(e?.message || e));
+        } finally {
+            try { await executeAgentOp("writeAbort", rootId, {rel}); } catch { /* 忽略 */ }
+            try { plugin.config.lanSyncTasks = rawTasksBackup; } catch { /* 忽略 */ }
+            configRestored = String(plugin.config.lanSyncTasks || "") === rawTasksBackup;
+            await deleteKernelTestPath(joinPath(root, rel));
+            await deleteKernelTestPath(root);
+            await new Promise(resolve => setTimeout(resolve, 120));
+            try {
+                await readDir(root);
+                cleanupOk = false;
+            } catch {
+                cleanupOk = true;
+            }
+        }
+        record("integration_restores_config_and_cleanup",
+            configRestored && cleanupOk, `restored=${configRestored},removed=${cleanupOk}`);
+    }
+    return {skipped: false, integrationSkipped, checks, ok: checks.every(c => c.pass)};
 }
