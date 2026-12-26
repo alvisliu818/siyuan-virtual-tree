@@ -435,6 +435,10 @@ import {
     computeLanTempProgressStats,
     editLanTempFavorite,
     formatLanTempDuration,
+    formatLanTempChecksumProgress,
+    appendLanTempPinQuery,
+    localSendPinQuery,
+    LOCALSEND_UPLOAD_CONCURRENCY,
     formatLanTempSpeed,
     formatLanTempSystemDateTime,
     generateLanTempPin,
@@ -13232,6 +13236,44 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     lanTempExpirePendingForTest(id: string): boolean {
         return expireLanTempPendingTransferForTest(id);
+    }
+
+    /** 测试用：0.6.566 第三方互传并发、校验和字节进度与特殊字符 PIN 查询串往返。 */
+    lanTempEnhancements0566ForTest(): any {
+        const pins = ["123456", "a+b", "a&b", "a#b", "100%41", "a b", "קוד", "  trim+pin  "];
+        const pinRoundtrips = pins.map(pin => {
+            const clean = normalizeLanTempPin(pin);
+            const path = appendLanTempPinQuery("/api/prepare?x=1&y=2", clean);
+            const parsed = new URL("http://127.0.0.1" + path).searchParams;
+            const q = localSendPinQuery(clean);
+            const lsParsed = new URL("http://127.0.0.1/upload" + q).searchParams;
+            return {
+                pin,
+                clean,
+                path,
+                q,
+                parsedPin: parsed.get("pin"),
+                lsPin: lsParsed.get("pin"),
+                x: parsed.get("x"),
+                y: parsed.get("y"),
+                ok: parsed.get("pin") === clean && lsParsed.get("pin") === clean && parsed.get("x") === "1" && parsed.get("y") === "2",
+            };
+        });
+        const checksumProgress = [
+            formatLanTempChecksumProgress(0, 3, "a.bin", 0, 1000),
+            formatLanTempChecksumProgress(0, 3, "a.bin", 500, 1000),
+            formatLanTempChecksumProgress(2, 3, "空.txt", 0, 0),
+        ];
+        return {
+            uploadConcurrency: LOCALSEND_UPLOAD_CONCURRENCY,
+            pinRoundtrips,
+            pinRoundtripOk: pinRoundtrips.every(item => item.ok) && localSendPinQuery("") === "",
+            checksumProgress,
+            checksumProgressOk: checksumProgress[0].includes("0%")
+                && checksumProgress[1].includes("50%")
+                && checksumProgress[2].includes("100%")
+                && checksumProgress[1].includes("500 B / 1.0 KB"),
+        };
     }
 
     /** 测试用：0.6.553 剪贴板文件名、外发请求头与 TLS 最低版本。 */

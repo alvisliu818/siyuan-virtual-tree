@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.566",
+        title: "第三方互传并发上传与校验和字节进度",
+        body: [
+            "- 第三方局域网互传 v2 发送端上传阶段启用 2 路并发（参考 LocalSend 既有提交 `61cf06be`）：各文件沿用各自 token 与 422 校验重试，任一路失败或取消时统一中止其余上传并保留首个真实错误，完成清单仍按原扫描顺序回填；进度按已完成字节与在传文件已发送字节汇总",
+            "- 校验和按字节显示进度（参考 LocalSend 既有提交 `fe1bc539`）：开启 SHA-256 校验和后，本地文件与文本/剪贴板临时发送的进度消息显示当前文件序号、已处理/总字节与百分比；进度条继续沿用原有字节统计",
+            "- 特殊字符 PIN 查询串统一编码（参考 LocalSend 既有提交 `82abda32`）：新增统一查询串拼接入口，确保含 `+ & # %`、空格与非 ASCII 字符的 PIN 在准备上传、共享下载与临时请求中编码往返；补充 `lanTempEnhancements0566ForTest` 自检",
+            "- 参考审计：复核 LocalSend 文本链接判定、剩余时间显示，Syncthing 版本器体积上限与自身连接统计，Syncthing Android 定时窗口热生效与空备份路径处理均已有实现覆盖；完成独立测试库桌面与安卓模拟器验证",
+        ].join("\n"),
+    },
+    {
         version: "0.6.565",
         title: "支持包私钥脱敏与表单回车确认",
         body: [

@@ -27,6 +27,9 @@ export const LAN_TEMP_MAX_FILE_BYTES = 4 * 1024 * 1024 * 1024;
 export const LAN_TEMP_MAX_TOTAL_BYTES = 16 * 1024 * 1024 * 1024;
 export const LAN_TEMP_MAX_FILES = 2000;
 export const LOCALSEND_DEFAULT_PORT = 53317;
+// 参考 LocalSend 61cf06be：第三方互传 v2 上传阶段并发 2 个文件，小文件混合发送更接近官方吞吐；
+// 文件名/完成清单仍按原扫描顺序回填，取消、失败与 422 校验重试由同一上传取消信号汇总。
+export const LOCALSEND_UPLOAD_CONCURRENCY = 2;
 const LOCALSEND_PROTOCOL_VERSION = "2.2";
 // 参考 LocalSend server/v2（d73532df）：小 JSON 请求体限制 64 KiB，上传清单限制 64 MiB，超限返回 413。
 const LOCALSEND_SMALL_JSON_BODY_LIMIT = 64 * 1024;
@@ -385,6 +388,14 @@ function formatOutgoingJobSize(n: number): string {
     if (v < 1000 * 1000) return `${(v / 1000).toFixed(1)} KB`;
     if (v < 1000 * 1000 * 1000) return `${(v / 1000 / 1000).toFixed(1)} MB`;
     return `${(v / 1000 / 1000 / 1000).toFixed(1)} GB`;
+}
+
+/** 参考 LocalSend fe1bc539：校验和计算按已处理字节显示进度（含当前文件与总字节百分比）。 */
+export function formatLanTempChecksumProgress(index: number, total: number, rel: string, doneBytes: number, totalBytes: number): string {
+    const safeTotal = Math.max(0, Number(totalBytes) || 0);
+    const safeDone = Math.max(0, Math.min(safeTotal, Number(doneBytes) || 0));
+    const pct = safeTotal > 0 ? Math.min(100, Math.floor((safeDone * 100) / safeTotal)) : 100;
+    return `计算校验和 ${Math.max(1, Math.floor(Number(index) || 0) + 1)}/${Math.max(1, Math.floor(Number(total) || 0))}: ${String(rel || "")}（${formatOutgoingJobSize(safeDone)} / ${formatOutgoingJobSize(safeTotal)}，${pct}%）`;
 }
 
 function formatOutgoingJobResult(
@@ -6596,10 +6607,7 @@ async function tempRequest(
         requestHeaders["Content-Type"] = "application/json";
         payload = JSON.stringify(body);
     }
-    const pin = normalizeLanTempPin(conn.pin);
-    const urlPath = pin
-        ? pathQuery + (pathQuery.includes("?") ? "&" : "?") + "pin=" + encodeURIComponent(pin)
-        : pathQuery;
+    const urlPath = appendLanTempPinQuery(pathQuery, conn.pin);
     const logStartedAt = Date.now();
     const logPeer = (() => { try { const u = new URL(baseUrl); return u.host; } catch { return baseUrl; } })();
     let resp: any;
@@ -8017,9 +8025,17 @@ export function guessLocalSendFileType(rel: string): string {
     return (ext && LOCAL_SEND_MIME_BY_EXT[ext]) || "application/octet-stream";
 }
 
-function localSendPinQuery(pin?: string): string {
+/** 参考 LocalSend 82abda32：PIN 可能包含 + & # % 空格或非 ASCII 字符，拼到 URL 查询串时必须逐处编码。 */
+export function appendLanTempPinQuery(pathQuery: string, pin?: string): string {
     const clean = normalizeLanTempPin(pin);
-    return clean ? "?pin=" + encodeURIComponent(clean) : "";
+    if (!clean) return String(pathQuery || "");
+    const base = String(pathQuery || "");
+    return base + (base.includes("?") ? "&" : "?") + "pin=" + encodeURIComponent(clean);
+}
+
+export function localSendPinQuery(pin?: string): string {
+    const clean = normalizeLanTempPin(pin);
+    return clean ? "?" + appendLanTempPinQuery("", clean).slice(1) : "";
 }
 
 function normalizeLocalSendFingerprint(raw: unknown): string {
@@ -8077,7 +8093,7 @@ async function lanTempLocalSendSendPaths(
             const item = scan[i];
             report({
                 stage: "hashing",
-                message: `计算校验和 ${i + 1}/${scan.length}: ${item.rel}`,
+                message: formatLanTempChecksumProgress(i, scan.length, item.rel, hashedBytes, totalBytes),
                 current: i + 1,
                 total: scan.length,
                 bytesDone: hashedBytes,
@@ -8087,7 +8103,7 @@ async function lanTempLocalSendSendPaths(
                 hashedBytes += n;
                 report({
                     stage: "hashing",
-                    message: `计算校验和 ${i + 1}/${scan.length}: ${item.rel}`,
+                    message: formatLanTempChecksumProgress(i, scan.length, item.rel, hashedBytes, totalBytes),
                     current: i + 1,
                     total: scan.length,
                     bytesDone: Math.min(totalBytes, hashedBytes),
@@ -8251,12 +8267,9 @@ async function lanTempLocalSendSendPaths(
             bytesTotal: totalBytes,
             transferId: sessionId,
         });
-        let bytesDone = 0;
-        const sentFiles: string[] = [];
-        const sentPaths: string[] = [];
         const skippedFiles: string[] = [];
+        const uploadQueue: number[] = [];
         for (let i = 0; i < scan.length; i++) {
-            checkAbort(sessionController.signal);
             const entry = scan[i];
             const fid = fileIds[i];
             const token = typeof tokens[fid] === "string" ? String(tokens[fid]) : "";
@@ -8267,59 +8280,74 @@ async function lanTempLocalSendSendPaths(
                     message: `已跳过 ${i + 1}/${scan.length}: ${entry.rel}`,
                     current: i + 1,
                     total: scan.length,
-                    bytesDone,
+                    bytesDone: 0,
                     bytesTotal: totalBytes,
                     transferId: sessionId,
                 });
                 continue;
             }
-            // 等待接收方确认期间源文件也可能被删除/替换：上传前再次校验，发现异常抛出真实原因并走 cancel。
-            assertTempDiskSourceReadable(fs, entry.absPath, entry.size, entry.rel);
-            const qs = `sessionId=${encodeURIComponent(sessionId)}&fileId=${encodeURIComponent(fid)}&token=${encodeURIComponent(token)}`;
+            uploadQueue.push(i);
+        }
+        // 参考 LocalSend 61cf06be：固定 2 路并发上传，每个文件仍使用自己的 token/重试/进度；
+        // 任一路失败或外部取消时统一中止其余上传，最终错误优先保留首个真实原因。
+        const uploadAbort = new AbortController();
+        const onSessionAbort = (): void => {
+            try { uploadAbort.abort(); } catch { /* 忽略 */ }
+        };
+        if (sessionController.signal.aborted) onSessionAbort();
+        else sessionController.signal.addEventListener("abort", onSessionAbort, {once: true});
+        const activeBytes = new Map<number, number>();
+        const completedResults = new Map<number, {rel: string; absPath: string}>();
+        let completedBytes = 0;
+        let firstUploadError: Error | null = null;
+        const reportUpload = (index: number, message: string): void => {
+            let active = 0;
+            for (const n of activeBytes.values()) active += Math.max(0, Number(n) || 0);
             report({
                 stage: "uploading",
-                message: `发送 ${i + 1}/${scan.length}: ${entry.rel}`,
-                current: i + 1,
+                message,
+                current: Math.min(scan.length, index + 1),
                 total: scan.length,
-                bytesDone,
+                bytesDone: Math.min(totalBytes, completedBytes + active),
                 bytesTotal: totalBytes,
                 transferId: sessionId,
             });
+        };
+        const uploadOne = async (i: number): Promise<void> => {
+            checkAbort(uploadAbort.signal);
+            const entry = scan[i];
+            const fid = fileIds[i];
+            const token = typeof tokens[fid] === "string" ? String(tokens[fid]) : "";
+            if (!token) return;
+            // 等待接收方确认期间源文件也可能被删除/替换：上传前再次校验，发现异常抛出真实原因并走 cancel。
+            assertTempDiskSourceReadable(fs, entry.absPath, entry.size, entry.rel);
+            const qs = `sessionId=${encodeURIComponent(sessionId)}&fileId=${encodeURIComponent(fid)}&token=${encodeURIComponent(token)}`;
+            reportUpload(i, `发送 ${i + 1}/${scan.length}: ${entry.rel}`);
             let uploadResp: {status: number; bytes: Buffer} = {status: 0, bytes: Buffer.alloc(0)};
             for (let attempt = 1; attempt <= 3; attempt++) {
+                checkAbort(uploadAbort.signal);
                 let fileBytesSent = 0;
+                activeBytes.set(i, 0);
                 if (attempt > 1) {
-                    report({
-                        stage: "uploading",
-                        message: `校验不一致，重试 ${attempt}/3: ${entry.rel}`,
-                        current: i + 1,
-                        total: scan.length,
-                        bytesDone,
-                        bytesTotal: totalBytes,
-                        transferId: sessionId,
-                    });
+                    reportUpload(i, `校验不一致，重试 ${attempt}/3: ${entry.rel}`);
                 }
                 try {
                     uploadResp = await localSendUploadFile(base, "/api/localsend/v2/upload?" + qs, entry.absPath, entry.size, {
-                        signal: sessionController.signal,
+                        signal: uploadAbort.signal,
                         expectedFingerprint: expectedFp,
                         label: entry.rel,
                         onBytes: (n) => {
+                            if (uploadAbort.signal.aborted) return;
                             fileBytesSent = Math.min(entry.size, fileBytesSent + Math.max(0, Number(n) || 0));
-                            report({
-                                stage: "uploading",
-                                message: `发送 ${i + 1}/${scan.length}: ${entry.rel}`,
-                                current: i + 1,
-                                total: scan.length,
-                                bytesDone: Math.min(totalBytes, bytesDone + fileBytesSent),
-                                bytesTotal: totalBytes,
-                                transferId: sessionId,
-                            });
+                            activeBytes.set(i, fileBytesSent);
+                            reportUpload(i, `发送 ${i + 1}/${scan.length}: ${entry.rel}`);
                         },
                     });
                 } catch (e) {
                     if (remoteCancelled) throw new Error("对方已取消接收");
-                    if (outerSignal?.aborted || (e as any)?.name === "AbortError") throw localSendAbortError();
+                    if (outerSignal?.aborted) throw localSendAbortError();
+                    if (firstUploadError) throw firstUploadError;
+                    if ((e as any)?.name === "AbortError") throw localSendAbortError();
                     throw new Error(`上传失败: ${redactLanTempHttpErrorText((e as Error)?.message || e)}`);
                 }
                 if (uploadResp.status === 200) break;
@@ -8328,18 +8356,42 @@ async function lanTempLocalSendSendPaths(
                 throw localSendHttpError("upload", uploadResp.status, uploadResp.bytes);
             }
             if (uploadResp.status !== 200) throw localSendHttpError("upload", uploadResp.status, uploadResp.bytes);
-            bytesDone += entry.size;
-            sentFiles.push(entry.rel);
-            sentPaths.push(entry.absPath);
-            report({
-                stage: "uploading",
-                message: `发送 ${i + 1}/${scan.length}: ${entry.rel}`,
-                current: i + 1,
-                total: scan.length,
-                bytesDone,
-                bytesTotal: totalBytes,
-                transferId: sessionId,
-            });
+            activeBytes.delete(i);
+            completedBytes += entry.size;
+            completedResults.set(i, {rel: entry.rel, absPath: entry.absPath});
+            reportUpload(i, `发送 ${i + 1}/${scan.length}: ${entry.rel}`);
+        };
+        let cursor = 0;
+        const runUploadWorker = async (): Promise<void> => {
+            while (!uploadAbort.signal.aborted) {
+                const idx = cursor++;
+                if (idx >= uploadQueue.length) return;
+                try {
+                    await uploadOne(uploadQueue[idx]);
+                } catch (e) {
+                    const err = e instanceof Error ? e : new Error(String(e));
+                    if (!firstUploadError && !outerSignal?.aborted && !remoteCancelled) firstUploadError = err;
+                    try { uploadAbort.abort(); } catch { /* 忽略 */ }
+                    return;
+                }
+            }
+        };
+        try {
+            const workers = Math.min(LOCALSEND_UPLOAD_CONCURRENCY, Math.max(1, uploadQueue.length));
+            await Promise.all(Array.from({length: workers}, () => runUploadWorker()));
+        } finally {
+            sessionController.signal.removeEventListener("abort", onSessionAbort);
+        }
+        if (firstUploadError) throw firstUploadError;
+        if (remoteCancelled) throw new Error("对方已取消接收");
+        if (outerSignal?.aborted || uploadAbort.signal.aborted) throw localSendAbortError();
+        const sentFiles: string[] = [];
+        const sentPaths: string[] = [];
+        for (let i = 0; i < scan.length; i++) {
+            const done = completedResults.get(i);
+            if (!done) continue;
+            sentFiles.push(done.rel);
+            sentPaths.push(done.absPath);
         }
         report({
             stage: "done",
@@ -9195,7 +9247,7 @@ async function lanTempSendPathsInner(
             const item = scan[i];
             report({
                 stage: "hashing",
-                message: `计算校验和 ${i + 1}/${scan.length}: ${item.rel}`,
+                message: formatLanTempChecksumProgress(i, scan.length, item.rel, hashedBytes, totalBytes),
                 current: i + 1,
                 total: scan.length,
                 bytesDone: hashedBytes,
@@ -9205,7 +9257,7 @@ async function lanTempSendPathsInner(
                 hashedBytes += n;
                 report({
                     stage: "hashing",
-                    message: `计算校验和 ${i + 1}/${scan.length}: ${item.rel}`,
+                    message: formatLanTempChecksumProgress(i, scan.length, item.rel, hashedBytes, totalBytes),
                     current: i + 1,
                     total: scan.length,
                     bytesDone: Math.min(totalBytes, hashedBytes),
