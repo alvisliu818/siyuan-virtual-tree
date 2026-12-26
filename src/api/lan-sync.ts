@@ -11637,6 +11637,24 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         })(),
     ]);
     if (checkAbort()) return report;
+    // 本机扫描失败路径（参考 Syncthing scanErrors）：目录读取失败时错误路径覆盖整棵子树，
+    // 单文件 stat 失败只覆盖自身。这些路径的本地状态未知，不能按「本机已删除/本地缺少」处理，
+    // 否则权限抖动、云盘挂载瞬时失败会把基线里的文件误判成本机删除并传播到对端。
+    const localScanErrorPrefixes = new Set<string>();
+    for (const item of scanErrors) {
+        const norm = normalizeLanFailedItemPath(item?.rel);
+        if (norm) localScanErrorPrefixes.add(norm);
+    }
+    const isLocalScanErrorPath = (rel: string): boolean => {
+        let norm = normalizeLanFailedItemPath(rel);
+        if (!norm) return false;
+        for (;;) {
+            if (localScanErrorPrefixes.has(norm)) return true;
+            const slash = norm.lastIndexOf("/");
+            if (slash <= 0) return false;
+            norm = norm.slice(0, slash);
+        }
+    };
     // 任务规则只作用于**同步范围**(双方都按同一套规则过滤,范围不一致的一侧条目按"另一侧不存在"处理)
     const local: Record<string, FileMeta> = {};
     for (const [rel, st] of Object.entries(allLocal)) {
@@ -11806,16 +11824,20 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 每一个远端文件判成「本机已删除」并清空云端。
     const localCount = Object.keys(local).length;
     const scopedBaselineCount = Object.keys(baseline).filter(rel => allowPath(rel) && !cloudSkipped.has(rel)).length;
-    const remoteMissingLocal = Object.keys(baseline)
-        .filter(rel => allowPath(rel) && !local[rel] && remoteMap[rel]).length;
+    // 扫描失败路径的本地状态未知：既不算“本机已消失”，也不计入防误删安全阀的分母/分子，
+    // 避免一个不可读子目录让整个任务误报“本地目录只扫描到 N 项”而拒绝同步其他正常路径。
+    const deletionCandidateBaseline = Object.keys(baseline)
+        .filter(rel => allowPath(rel) && !cloudSkipped.has(rel) && !isLocalScanErrorPath(rel));
+    const deletionScopedBaselineCount = deletionCandidateBaseline.length;
+    const remoteMissingLocal = deletionCandidateBaseline.filter(rel => !local[rel] && remoteMap[rel]).length;
     const massRemoteDeletion = remoteMissingLocal >= 20
-        && scopedBaselineCount > 0
-        && localCount <= scopedBaselineCount * 0.25
-        && remoteMissingLocal >= scopedBaselineCount * 0.5;
+        && deletionScopedBaselineCount > 0
+        && localCount <= deletionScopedBaselineCount * 0.25
+        && remoteMissingLocal >= deletionScopedBaselineCount * 0.5;
     // 只同步选定路径时(preserveFilteredBaseline)不走全量防误删保护:本地扫描本来就只剩选定路径。
-    if (pushable && !opts.preserveFilteredBaseline && scopedBaselineCount > 0 && (localCount === 0 || massRemoteDeletion)) {
+    if (pushable && !opts.preserveFilteredBaseline && deletionScopedBaselineCount > 0 && (localCount === 0 || massRemoteDeletion)) {
         throw new Error(
-            `本地同步目录「${localRoot}」只扫描到 ${localCount} 个文件，但同步基线里有 ${scopedBaselineCount} 项，` +
+            `本地同步目录「${localRoot}」只扫描到 ${localCount} 个文件，但同步基线里有 ${deletionScopedBaselineCount} 项，` +
             `其中 ${remoteMissingLocal} 项远端仍存在。若继续，会把它们当成“本机已删除”并清空远端。` +
             "本次同步已停止；请检查本端目录是否正确，或在任务里点「重置基线…」后重新预览/同步。"
         );
@@ -11935,7 +11957,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     };
     if (!preserveFilteredBaseline) {
         const canRenamePair = (rel: string): boolean =>
-            !!rel && allowPath(rel) && !cloudSkipped.has(rel) && !forcedPath(rel) && !choices?.[rel] && !ignoredTaskMap[rel];
+            !!rel && allowPath(rel) && !cloudSkipped.has(rel) && !forcedPath(rel) && !choices?.[rel] && !ignoredTaskMap[rel] && !isLocalScanErrorPath(rel);
         const claimed = new Set<string>();
         const addKey = (map: Map<string, string[]>, key: string, rel: string): void => {
             const list = map.get(key);
@@ -12182,6 +12204,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     if (!preserveFilteredBaseline) {
         for (const rel of rels) {
             if (!allowPath(rel) || forcedPath(rel)) continue;
+            if (isLocalScanErrorPath(rel)) continue;
             if (renameDone.has(rel) || renamePairPaths.has(rel) || windowsBlocked.has(rel)) continue;
             const l = local[rel];
             const r = remoteMap[rel];
@@ -13022,6 +13045,13 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (winSkip) {
             plan(rel, "skip", l, r, winSkip);
             skipRel(rel, winSkip);
+            continue;
+        }
+        // 本机扫描失败（目录不可读/文件 stat 失败）路径：本地状态未知，跳过删除/拉取/推送并保留基线，
+        // 等下次扫描恢复后再按正常三方比对处理。
+        if (!l && isLocalScanErrorPath(rel)) {
+            plan(rel, "skip", l, r, "本机扫描该路径失败，本地状态未知，已跳过并保留基线");
+            skipRel(rel, "本机扫描失败，已跳过并保留基线");
             continue;
         }
         // 已由重命名捷径处理的旧路径与新路径不再进入普通推送/拉取/删除分支
@@ -16531,4 +16561,124 @@ export async function lanSyncIgnoreUnicode0589ForTest(plugin: PluginWithConfig):
         record("pure_harness_exception", false, String(e?.message || e));
     }
     return {skipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
+/** 调试/测试：0.6.590 本机扫描失败路径不按“本机已删除/本地缺少”处理（参考 Syncthing scanErrors/防误删）。 */
+export async function lanSyncScanErrorGuard0590ForTest(plugin: PluginWithConfig): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail: String(detail).slice(0, 500)} : {})});
+    };
+    const MTIME = 1700000000000;
+    const SIZE = 6;
+    const baseEntry = {size: SIZE, localMtime: MTIME, remoteSize: SIZE, remoteMtime: MTIME};
+    const meta = {size: SIZE, mtimeMs: MTIME};
+    const lockedRels = Array.from({length: 12}, (_, i) => `locked/f${String(i).padStart(2, "0")}.bin`);
+    const healthyLocalRels = ["keep.txt", "deep/other.txt"];
+    let integrationSkipped = true;
+    if (plugin?.config) {
+        integrationSkipped = false;
+        const runId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        const taskId = `__syfe_0590_scan_error_${runId}`;
+        try {
+            await clearSyncBaseline(plugin as any, taskId);
+            const seeded: Record<string, any> = {
+                "keep.txt": {...baseEntry},
+                "deep/other.txt": {...baseEntry},
+                "deep/sub/x.txt": {...baseEntry},
+                "single.txt": {...baseEntry},
+                "gone.txt": {...baseEntry},
+            };
+            for (const rel of lockedRels) seeded[rel] = {...baseEntry};
+            await seedLanSyncBaselineForTest(plugin as any, taskId, seeded as any);
+
+            const localScan: Record<string, any> = {};
+            for (const rel of healthyLocalRels) localScan[rel] = {...meta};
+            const remoteList: Record<string, any> = {};
+            for (const rel of Object.keys(seeded)) remoteList[rel] = {...meta};
+            remoteList["locked/new-from-remote.txt"] = {size: 4, mtimeMs: MTIME + 1};
+            const reads: string[] = [];
+            const writes: string[] = [];
+            let localRemoves = 0;
+            const localFs: SyncFs = {
+                async scan(_root, allow, _hints, _onScan, opts) {
+                    const out: Record<string, any> = {};
+                    for (const [rel, m] of Object.entries(localScan)) {
+                        if (!allow || allow(rel)) out[rel] = JSON.parse(JSON.stringify(m));
+                    }
+                    // 模拟子目录不可读、单文件 stat 失败；健康文件仍正常返回
+                    opts?.onScanError?.("locked", "读取目录失败: EACCES");
+                    opts?.onScanError?.("deep/sub", "读取目录失败: EACCES");
+                    opts?.onScanError?.("single.txt", "读取文件信息失败: EACCES");
+                    return out;
+                },
+                async read(_root, rel) { throw new Error(`unexpected local read: ${rel}`); },
+                async write(_root, rel) {
+                    writes.push(rel);
+                },
+                async stat(_root, rel) { return localScan[rel] ? {...localScan[rel]} : null; },
+                async remove() { localRemoves++; },
+            };
+            const removed: string[] = [];
+            const remote: RemoteFs = {
+                async list() { return JSON.parse(JSON.stringify(remoteList)); },
+                async read(rel) { reads.push(rel); throw new Error(`unexpected remote read: ${rel}`); },
+                async write(rel) { writes.push(rel); return {size: 0, mtimeMs: 0}; },
+                async remove(rel) { removed.push(rel); },
+            };
+            const rep = await runThreeWaySync(plugin as any, {
+                taskId,
+                localRoot: "mem://local-0590-scan-error",
+                localFs,
+                remote,
+                remoteIdentity: "mem://remote-0590-scan-error",
+                direction: "both",
+                rules: {includeRules: "", excludeRules: ""},
+            });
+            const baseAfter = await getLanSyncBaselineEntries(plugin as any, taskId);
+            const planMap = Object.fromEntries((rep.plan || []).map((p: any) => [String(p.path || ""), p]));
+            const skipWithScanReason = (rel: string): boolean => {
+                const p = planMap[rel];
+                return !!p && p.kind === "skip" && /扫描|本地状态未知/.test(String(p.reason || ""));
+            };
+            record("scan_error_directory_blocks_remote_delete",
+                lockedRels.every(rel => !removed.includes(rel) && skipWithScanReason(rel) && !!baseAfter[rel] && baseAfter[rel].localMtime === MTIME),
+                JSON.stringify({removed, plans: lockedRels.slice(0, 2).map(rel => planMap[rel]), kept: !!baseAfter[lockedRels[0]]}));
+            record("scan_error_nested_directory_blocks_remote_delete",
+                !removed.includes("deep/sub/x.txt") && skipWithScanReason("deep/sub/x.txt") && !!baseAfter["deep/sub/x.txt"],
+                JSON.stringify({plan: planMap["deep/sub/x.txt"], kept: !!baseAfter["deep/sub/x.txt"]}));
+            record("scan_error_file_blocks_remote_delete",
+                !removed.includes("single.txt") && skipWithScanReason("single.txt") && !!baseAfter["single.txt"],
+                JSON.stringify({plan: planMap["single.txt"], kept: !!baseAfter["single.txt"]}));
+            record("scan_error_blocks_pull_into_unknown_local",
+                !reads.includes("locked/new-from-remote.txt") && !writes.includes("locked/new-from-remote.txt")
+                && !(rep.pulled || []).includes("locked/new-from-remote.txt")
+                && skipWithScanReason("locked/new-from-remote.txt") && !baseAfter["locked/new-from-remote.txt"],
+                JSON.stringify({plan: planMap["locked/new-from-remote.txt"], reads, writes, pulled: rep.pulled, base: baseAfter["locked/new-from-remote.txt"]}));
+            record("scan_error_paths_not_counted_as_bulk_deletion",
+                (rep.heldDeletions || []).length === 0
+                && !lockedRels.some(rel => /批量删除保护/.test(String(planMap[rel]?.reason || ""))),
+                JSON.stringify({held: (rep.heldDeletions || []).length, reason: planMap[lockedRels[0]]?.reason}));
+            record("scan_error_still_syncs_unrelated_delete",
+                removed.length === 1 && removed[0] === "gone.txt"
+                && (rep.deletedRemote || []).includes("gone.txt") && !baseAfter["gone.txt"] && localRemoves === 0,
+                JSON.stringify({removed, deletedRemote: rep.deletedRemote, baseGone: baseAfter["gone.txt"], localRemoves}));
+            record("scan_error_preserves_healthy_entries",
+                !!baseAfter["keep.txt"] && !!baseAfter["deep/other.txt"]
+                && !removed.includes("keep.txt") && !removed.includes("deep/other.txt")
+                && !writes.includes("keep.txt") && !writes.includes("deep/other.txt"),
+                JSON.stringify({keep: baseAfter["keep.txt"], other: baseAfter["deep/other.txt"], writes}));
+        } catch (e: any) {
+            record("integration_harness_exception", false, String(e?.stack || e));
+        } finally {
+            try { await clearSyncBaseline(plugin as any, taskId); } catch { /* 忽略 */ }
+        }
+        try {
+            const left = Object.keys(await getLanSyncBaselineEntries(plugin as any, taskId)).length;
+            record("integration_cleanup_clears_temp_baseline", left === 0, `left=${left}`);
+        } catch (e: any) {
+            record("integration_cleanup_clears_temp_baseline", false, String(e?.message || e));
+        }
+    }
+    return {skipped: false, integrationSkipped, checks, ok: checks.every(c => c.pass)};
 }

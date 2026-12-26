@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.590",
+        title: "扫描失败路径防误删与本地状态未知保护",
+        body: [
+            "- 参考 Syncthing `scanErrors` 失败项模型：本机扫描阶段已上报目录读取失败与单文件 stat 失败，但三方比对阶段原先未使用这些失败路径；一个瞬时不可读子目录会让其下文件被当作「本机已删除」而传播删除到对端，或被当作本地缺少而从对端拉取/覆盖",
+            "- `runThreeWaySync` 现将本机扫描错误收集为失败路径前缀集合（目录错误覆盖整棵子树，单文件错误只覆盖自身）：主循环对本机缺失且命中失败前缀的路径记录跳过并保留基线，不删除远端、不拉取、不推送；重命名捷径与批量删除推断同样排除这些路径",
+            "- 批量删除防误扫安全阀的分子/分母同步扣除扫描失败路径，避免一个不可读子目录误报「本地目录只扫描到 N 项」或触发批量删除挂起；新增 `lanSyncScanErrorGuard0590ForTest` 自检（8 项：目录/嵌套目录/单文件扫描错误阻止远端删除并保留基线、阻止向未知本地拉取、不计入批量删除保护、健康路径与真实删除不受影响、临时基线清理）及 `lanSyncScanErrorGuard0590ForTestHook`；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.589",
         title: "忽略规则与路径 Unicode 归一匹配",
         body: [
