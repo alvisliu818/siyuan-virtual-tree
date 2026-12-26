@@ -7,7 +7,7 @@
 //
 // 开关:`设置 → 局域网同步 → 自动连接局域网同步`(lanSyncAutoConnect,默认开)。
 import type {Plugin} from "siyuan";
-import {parseLanSyncTasks, isLanSyncServerRunning, startLanSyncServer} from "./lan-sync";
+import {parseLanSyncTasks, isLanSyncServerRunning, startLanSyncServer, stopLanSyncServer, probeLanSyncServerListener, lanSyncServerPort} from "./lan-sync";
 import {kickLanSyncAgentAutoSwitch, lanSyncAgentStatus, startLanSyncAgent} from "./lan-sync-agent";
 import {
     getLanSyncState,
@@ -19,7 +19,7 @@ import {
 import {effectiveAgentConfig, localAgentLink, localLanIPv4, parseLanLinks} from "../utils/lan-links";
 import {resetLanAutoSwitchThrottle} from "../utils/lan-auto-switch";
 import {isMobileFrontend} from "../utils/platform";
-import {refreshLanDiscovery} from "./lan-sync-discovery";
+import {refreshLanDiscovery, restartLanDiscovery} from "./lan-sync-discovery";
 import {recordLanSyncEvent} from "./lan-sync-events";
 
 type PluginWithConfig = Plugin & {config: any};
@@ -47,6 +47,12 @@ let lastPeriodicCheckAt = 0;
 let lastNetworkTriggerAt = 0;
 let lastServerAttemptAt = 0;
 let serverStarting = false;
+let serverProbeInFlight = false;
+let lastServerProbeAt = 0;
+let lastServerProbeResult = "";
+let lastServerRecoverAt = 0;
+let serverRecoverCount = 0;
+let lastServerRecoverReason = "";
 let lastAgentReconnectAt = 0;
 let eventsBound = false;
 let onlineHandler: (() => void) | null = null;
@@ -145,21 +151,55 @@ function requestNetworkConnect(plugin: PluginWithConfig, reason: string): void {
     void runAutoConnect(plugin, reason, {networkChange: !fromVisibility, syncNow: !fromVisibility});
 }
 
-async function ensureServer(plugin: PluginWithConfig): Promise<void> {
+async function ensureServer(plugin: PluginWithConfig, opts: {forceProbe?: boolean} = {}): Promise<void> {
     if (isMobileFrontend()) return;
     const wantServer = plugin.config?.lanSyncEnabled === true || plugin.config?.lanTempReceiveEnabled === true;
-    if (!wantServer || isLanSyncServerRunning() || serverStarting) return;
+    if (!wantServer) return;
     const now = Date.now();
-    if (now - lastServerAttemptAt < 15000) return;
+    // 参考 LocalSend 63efbe6b ensureRunning + 89303dcf：监听可能被系统静默回收（server 仍非空但不再接受连接）。
+    // 回到前台/手动触发时强制探测，平时最多每 30 秒探测一次；不可达则先停掉旧状态再重建。
+    if (isLanSyncServerRunning()) {
+        if (serverStarting || serverProbeInFlight) return;
+        if (!opts.forceProbe && now - lastServerProbeAt < 30000) return;
+        serverProbeInFlight = true;
+        lastServerProbeAt = now;
+        let alive = false;
+        try {
+            alive = await probeLanSyncServerListener(2000);
+        } catch {
+            alive = false;
+        } finally {
+            serverProbeInFlight = false;
+        }
+        lastServerProbeResult = alive ? "ok" : "failed";
+        if (alive) return;
+        if (now - lastServerRecoverAt < 5000) return;
+        lastServerRecoverAt = now;
+        serverRecoverCount++;
+        lastServerRecoverReason = "probe-failed";
+        recordLanSyncEvent({
+            source: "server",
+            kind: "server",
+            message: "局域网同步服务监听无响应，自动重启",
+            detail: `端口 ${lanSyncServerPort() || "未知"}`,
+        });
+        try { stopLanSyncServer(); } catch { /* 忽略 */ }
+        lastServerAttemptAt = 0;
+    }
+    if (isLanSyncServerRunning() || serverStarting) return;
+    if (!opts.forceProbe && now - lastServerAttemptAt < 15000) return;
     lastServerAttemptAt = now;
     serverStarting = true;
     try {
         await startLanSyncServer(plugin);
         state.error = "";
+        lastServerProbeAt = Date.now();
+        lastServerProbeResult = "ok";
     } catch (e) {
         const msg = String((e as Error)?.message || e);
         state.error = msg;
         state.status = "error";
+        lastServerProbeResult = "failed";
         console.warn("[siyuan-virtual-tree] 自动连接局域网同步:启动服务端失败:", msg);
     } finally {
         serverStarting = false;
@@ -226,10 +266,12 @@ async function runAutoConnect(
         } catch (e) {
             console.warn("[siyuan-virtual-tree] 自动连接局域网同步:刷新任务地址失败:", e);
         }
-        await ensureServer(plugin);
+        await ensureServer(plugin, {forceProbe: reason === "visibility" || reason === "manual"});
         if (!isMobileFrontend()) {
             try {
-                refreshLanDiscovery();
+                // 参考 LocalSend 63efbe6b：回到前台时组播/广播 socket 可能已被系统静默回收，直接重新绑定发现服务。
+                if (reason === "visibility") restartLanDiscovery(plugin);
+                else refreshLanDiscovery();
             } catch {
                 // 发现广播失败不影响连接
             }
@@ -240,6 +282,7 @@ async function runAutoConnect(
         if (wantAgent) {
             const agentNow = lanSyncAgentStatus().state;
             const forceReconnect = isNetworkEvent || reason === "manual"
+                || (reason === "visibility" && isMobileFrontend())
                 || agentNow === "off" || agentNow === "error";
             if (forceReconnect) {
                 lastAgentReconnectAt = Date.now();
@@ -404,6 +447,11 @@ export function getLanSyncAutoConnectDebug(): Record<string, unknown> {
         running,
         networkSignature: lastSignature,
         serverRunning: !isMobileFrontend() && isLanSyncServerRunning(),
+        serverProbeInFlight,
+        lastServerProbeAt,
+        lastServerProbeResult,
+        serverRecoverCount,
+        lastServerRecoverReason,
         agentState: lanSyncAgentStatus().state,
         agentError: lanSyncAgentStatus().error,
     };

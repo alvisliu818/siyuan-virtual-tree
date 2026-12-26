@@ -5323,23 +5323,50 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
         const {saveConfig} = await import("../utils/config");
         await saveConfig(plugin, plugin.config);
     }
-    server = http.createServer((req: any, res: any) => {
+    const srv = http.createServer((req: any, res: any) => {
         void handleRequest(plugin, req, res).catch(e => {
             try {
                 json(res, 500, {error: String((e as Error)?.message || e)});
             } catch { /* 响应已发出 */ }
         });
     });
-    attachLanHttpConnectionLimit(server);
+    server = srv;
+    attachLanHttpConnectionLimit(srv);
     noteLanServerStarting(listenHost, port);
     // 参考 Syncthing /rest/system/status 的 connectionServiceStatus.error：监听及运行期错误都保留给诊断面板
-    server.on("error", (e: any) => {
+    srv.on("error", (e: any) => {
         noteLanServerError(`端口 ${port}: ${e?.message || e}`);
+    });
+    // 参考 LocalSend 89303dcf HttpServerListenerFailedEvent：监听意外关闭时清空运行状态并留给自动连接重启，
+    // 避免 server 对象仍非空导致 isLanSyncServerRunning 永远为真、不再重建监听。
+    // 主动 stopLanSyncServer 会先把 server 置空，这里只处理「当前服务自己关闭」。
+    srv.on("close", () => {
+        if (server !== srv) return;
+        if (silentServerClosesForTest.has(srv)) {
+            silentServerClosesForTest.delete(srv);
+            return;
+        }
+        server = null;
+        serverPort = 0;
+        serverListenHost = "";
+        stopAgentProgressBridge();
+        stopLanRevisionSockets();
+        stopLocalSendHttpsServer();
+        resetLanTempState();
+        stopRootWatchers();
+        setLanDiscoveryAdvertise(0);
+        noteLanServerFailed(listenHost, port, "监听已意外关闭，等待自动重启");
+        recordLanSyncEvent({
+            source: "server",
+            kind: "server",
+            message: "局域网同步服务监听意外关闭，将自动重启",
+            detail: `端口 ${port}`,
+        });
     });
     // 两个 WebSocket 入口:
     //   /api/lan-sync/agent  移动端注册共享根(双向文件操作隧道)
     //   /api/lan-sync/ws     同步客户端订阅根 revision(只推“有改动”通知)
-    server.on("upgrade", (req: any, socket: any) => {
+    srv.on("upgrade", (req: any, socket: any) => {
         const pathname = String(req?.url || "").split("?")[0];
         if (pathname === "/api/lan-sync/ws") {
             handleLanRevisionUpgrade({
@@ -5375,10 +5402,10 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
         } catch { /* 忽略 */ }
     });
     await new Promise<void>((resolve, reject) => {
-        server.once("error", (e: any) => reject(new Error(`端口 ${port} 监听失败: ${e?.message || e}`)));
-        server.listen(port, listenHost, () => resolve());
+        srv.once("error", (e: any) => reject(new Error(`端口 ${port} 监听失败: ${e?.message || e}`)));
+        srv.listen(port, listenHost, () => resolve());
     }).catch((e) => {
-        try { server?.close?.(); } catch { /* 忽略 */ }
+        try { srv.close?.(); } catch { /* 忽略 */ }
         server = null;
         serverPort = 0;
         serverListenHost = "";
@@ -5435,6 +5462,63 @@ export function stopLanSyncServer(): void {
 
 export function isLanSyncServerRunning(): boolean {
     return server !== null && serverPort > 0;
+}
+
+/**
+ * 参考 LocalSend 63efbe6b ServerService.ensureRunning：连接到本机正在监听的端口，
+ * 确认监听 socket 仍能接受连接（应用挂起/系统回收 socket 时 Node 不一定收到 error/close）。
+ * 返回 false 表示不可达或服务未运行。
+ */
+export function probeLanSyncServerListener(timeoutMs = 2000): Promise<boolean> {
+    if (!isLanSyncServerRunning()) return Promise.resolve(false);
+    const port = serverPort;
+    let host = serverListenHost || "127.0.0.1";
+    if (host === "0.0.0.0" || host === "*" || host === "localhost") host = "127.0.0.1";
+    else if (host === "::" || host === "[::]") host = "::1";
+    else host = host.replace(/^\[([^\]]+)\]$/, "$1").split("%")[0];
+    let net: any;
+    try {
+        const nreq = reqNode();
+        net = nreq?.("net");
+    } catch {
+        return Promise.resolve(false);
+    }
+    if (!net?.connect) return Promise.resolve(false);
+    const wait = Math.max(200, Math.min(5000, Number(timeoutMs) || 2000));
+    return new Promise(resolve => {
+        let done = false;
+        let sock: any = null;
+        const finish = (ok: boolean): void => {
+            if (done) return;
+            done = true;
+            try { sock?.destroy?.(); } catch { /* 忽略 */ }
+            resolve(ok);
+        };
+        try {
+            sock = net.connect({host, port});
+            sock.setTimeout?.(wait, () => finish(false));
+            sock.once?.("connect", () => finish(true));
+            sock.once?.("error", () => finish(false));
+            sock.once?.("timeout", () => finish(false));
+            sock.once?.("close", () => finish(false));
+        } catch {
+            finish(false);
+        }
+    });
+}
+
+const silentServerClosesForTest = new WeakSet<object>();
+/** 测试：模拟监听 socket 失效。silent=true 时保留 server 运行标记走回环探测恢复；false 时走 close 事件清状态恢复。 */
+export function simulateLanSyncServerListenerDeathForTest(silent = false): boolean {
+    if (!server) return false;
+    try {
+        if (silent) silentServerClosesForTest.add(server);
+        server.close();
+        return true;
+    } catch {
+        silentServerClosesForTest.delete(server);
+        return false;
+    }
 }
 
 // ===== 客户端(对端 HTTP 调用) =====

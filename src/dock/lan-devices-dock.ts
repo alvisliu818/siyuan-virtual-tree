@@ -22,6 +22,7 @@ import {
 import {
     addLanTempFavorite,
     editLanTempFavorite,
+    formatLanTempSystemDateTime,
     isLanTempFavorite,
     lanTempConnectionString,
     lanTempPing,
@@ -483,7 +484,7 @@ export function openLanFavoriteEditDialog(
     const initialAddress = editMode ? String(fav?.address || "") : "";
     const initialPort = editMode ? String(fav?.port || defaultPort) : defaultPort;
     const protocolLabel = fav?.protocol === "localsend" ? "第三方局域网互传 v2" : "SiYuan 局域网临时接收";
-    const addedAtText = fav?.addedAt ? new Date(fav.addedAt).toLocaleString("zh-CN", {hour12: false}) : "";
+    const addedAtText = fav?.addedAt ? formatLanTempSystemDateTime(fav.addedAt) : "";
     const infoHtml = editMode
         ? `<div class="syfe-lanfavdlg__info">
             <div><span class="syfe-lanfavdlg__infolabel">设备 ID</span><span class="syfe-lanfavdlg__infoval" data-fav-info="deviceId">${esc(fav?.deviceId || "")}</span></div>

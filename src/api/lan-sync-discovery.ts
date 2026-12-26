@@ -2093,8 +2093,34 @@ export function generateLanDeviceAlias(rand?: () => number): string {
     return `${pick(LAN_DEVICE_ALIAS_ADJECTIVES)}${pick(LAN_DEVICE_ALIAS_ANIMALS)}`;
 }
 
-/** 本机系统名称：桌面端取主机名，取不到时回退平台默认展示名（移动端无 Node os 时同样回退）。 */
+/**
+ * 从浏览器 User-Agent 提取本机系统展示名（参考 LocalSend 7088cadd 使用 Android 设备名称/型号）。
+ * 仅识别明确的设备型号：Android UA 的设备段、iPhone/iPad/iPod；泛化占位（K/wv/Android）返回空串回退默认名。
+ */
+export function parseLanSystemNameFromUserAgent(raw: unknown): string {
+    const ua = String(raw ?? "").trim();
+    if (!ua) return "";
+    const android = /Android\s+[\d.]+;\s*([^;)]+)/i.exec(ua);
+    if (android) {
+        let name = String(android[1] || "").replace(/\s+Build\/.*$/i, "").replace(/\s+wv$/i, "").trim();
+        name = name.replace(/\s+/g, " ");
+        if (name && !/^(?:K|wv|mobile|tablet|android)$/i.test(name)) return name.slice(0, 80);
+    }
+    const apple = /\b(iPhone|iPad|iPod)\b/i.exec(ua);
+    if (apple) return apple[1];
+    return "";
+}
+
+/** 本机系统名称：移动端优先取 UA 中的设备型号，桌面端取主机名，取不到时回退平台默认展示名。 */
 export function lanLocalSystemName(): string {
+    if (isMobileFrontend()) {
+        try {
+            const uaName = parseLanSystemNameFromUserAgent(typeof navigator !== "undefined" ? navigator.userAgent : "");
+            if (uaName) return uaName;
+        } catch {
+            // 忽略
+        }
+    }
     try {
         const req = getNativeRequire();
         if (req) {

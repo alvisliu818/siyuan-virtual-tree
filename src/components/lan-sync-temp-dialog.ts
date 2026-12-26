@@ -24,6 +24,7 @@ import {
     ensureLanTempToken,
     formatLanTempDuration,
     formatLanTempSpeed,
+    formatLanTempSystemDateTime,
     generateLanTempPin,
     getLanTempFileKindInfo,
     getLanTempDownloadShareSnapshot,
@@ -248,19 +249,11 @@ function fmtSize(bytes: number): string {
 }
 
 function fmtTime(ts: number): string {
-    try {
-        return new Date(ts).toLocaleTimeString("zh-CN", {hour12: false});
-    } catch {
-        return "";
-    }
+    return formatLanTempSystemDateTime(ts, {timeOnly: true});
 }
 
 function fmtDateTime(ts: number): string {
-    try {
-        return new Date(ts).toLocaleString("zh-CN", {hour12: false});
-    } catch {
-        return fmtTime(ts);
-    }
+    return formatLanTempSystemDateTime(ts);
 }
 
 function statusText(status: LanTempTransferView["status"]): string {

@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.560",
+        title: "局域网监听自愈、系统名称与系统时间格式",
+        body: [
+            "- 局域网同步服务监听自愈（参考 LocalSend 89303dcf / 63efbe6b）：监听 socket 意外关闭时清理运行状态并交给自动连接重启；回到前台、手动触发与后台周期会通过本机回环连接探测监听是否仍可接受连接，无响应时自动停止旧状态并重建监听，避免「状态显示运行中但实际已不可连接」",
+            "- 回到前台时重新绑定设备发现（广播/组播）socket，移动端同时强制重连设备隧道，避免系统挂起后静默回收 socket（参考 LocalSend 63efbe6b）",
+            "- 设备名称的「使用系统名称」按钮在移动端优先读取 User-Agent 中的设备型号（参考 LocalSend 7088cadd）：Android 解析设备段并去除 Build 后缀，iPhone/iPad 使用机型名，解析不到或占位型号时回退「SiYuan 移动端」",
+            "- 临时传送接收历史、历史详情与收藏设备添加时间改为跟随运行环境的系统区域与 12/24 小时制格式，不再固定 zh-CN 与 24 小时制（参考 LocalSend 9529e915）",
+            "- 新增监听探测/模拟失效、系统名称解析与系统时间格式测试钩子，完成独立测试库桌面与安卓模拟器实测，更新局域网同步与收发说明文档",
+        ].join("\n"),
+    },
+    {
         version: "0.6.559",
         title: "局域网收发安全与自动关闭完善",
         body: [

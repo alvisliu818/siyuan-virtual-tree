@@ -2436,6 +2436,28 @@ export function formatLanTempDuration(seconds: number): string {
     return mm > 0 ? `${h} 小时 ${mm} 分` : `${h} 小时`;
 }
 
+/**
+ * 时间格式化（参考 LocalSend 9529e915 respect system date and time formats）：
+ * 不锁定 zh-CN 与 24 小时制，使用运行环境的系统区域/时制偏好；WebView 不支持 Intl 时回退 toLocale*。
+ */
+export function formatLanTempSystemDateTime(ts: number, opts: {timeOnly?: boolean} = {}): string {
+    const n = Number(ts);
+    const d = new Date(Number.isFinite(n) && n > 0 ? n : 0);
+    if (!Number.isFinite(d.getTime())) return "";
+    try {
+        const fmt = new Intl.DateTimeFormat(undefined, opts.timeOnly
+            ? {hour: "2-digit", minute: "2-digit"}
+            : {year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit"});
+        return fmt.format(d);
+    } catch {
+        try {
+            return opts.timeOnly ? d.toLocaleTimeString() : d.toLocaleString();
+        } catch {
+            return "";
+        }
+    }
+}
+
 function removeDirQuiet(abs: string): void {
     if (!abs) return;
     if (isSharedStoragePath(abs)) {
