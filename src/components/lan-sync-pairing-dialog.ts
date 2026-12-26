@@ -5,6 +5,8 @@ import {Dialog, showMessage} from "siyuan";
 import qrcode from "../vendor/qrcode-generator";
 import {attachDialogHost} from "../tabs/dialog-host-tab";
 import {getLanTempDownloadShareSnapshot} from "../api/lan-sync-temp";
+import {getLocalSendIdentity} from "../api/lan-sync-discovery";
+import {buildLanFingerprintVerification, isLanCertificateFingerprint} from "../api/lan-sync-verify";
 
 function escAttr(s: unknown): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -225,6 +227,94 @@ export function openLanTextZoomDialog(rawText: string, title = "放大显示", p
         stopPendingTimer();
         dialog.destroy();
     });
+    return dialog;
+}
+
+/**
+ * 独立设备身份验证弹窗（参考 LocalSend VerifyPage 与 33532c9f「在发送页/接收页直接提供验证按钮」）：
+ * 发送页对已选第三方互传设备、接收页对 HTTPS 已验证的发送方直接展示联合指纹（16 个图标 / 128 位文本），
+ * 不要求用户先打开设备发现记录；验证算法与设备发现记录内验证页保持一致。
+ */
+export function openLanFingerprintVerifyDialog(peerFingerprintRaw: string, peerName = "", plugin?: any): Dialog | null {
+    const pl = plugin || (window as any)?.syfePlugin;
+    if (!isLanCertificateFingerprint(peerFingerprintRaw)) {
+        showMessage("该设备尚未提供可验证的 HTTPS 证书指纹", 3000, "error");
+        return null;
+    }
+    const identity = getLocalSendIdentity(pl);
+    const myFp = identity?.fingerprint || "";
+    if (!myFp) {
+        showMessage("本机缺少 HTTPS 证书身份，无法验证设备身份", 3000, "error");
+        return null;
+    }
+    const data = buildLanFingerprintVerification(myFp, peerFingerprintRaw);
+    if (!data) {
+        showMessage("无法生成联合指纹，请检查双方证书指纹", 3000, "error");
+        return null;
+    }
+    const name = String(peerName || "").trim() || "局域网设备";
+    let mode: "icons" | "text" = "icons";
+    const dialog = new Dialog({
+        title: "验证设备身份",
+        width: "680px",
+        height: "560px",
+        content: `<div class="b3-dialog__content syfe-lanverify-wrap" data-lan-standalone-verify="1" data-lan-verify-peer="${escAttr(data.peerFingerprint)}">
+            <section class="syfe-lanverify" data-lan-verify-view="1" data-verify-device="${escAttr(name)}" data-verify-mode="icons"></section>
+        </div>`,
+    });
+    const host = dialog.element.querySelector(".syfe-lanverify") as HTMLElement;
+    const render = (): void => {
+        const iconsHtml = data.icons.map(icon => `<span class="syfe-lanverify__icon" data-verify-icon="${escAttr(icon.name)}" title="${escAttr(icon.name)}" aria-label="${escAttr(icon.name)}">${String.fromCodePoint(icon.cp)}</span>`).join("");
+        const body = mode === "icons"
+            ? `<div class="syfe-lanverify__grid" data-verify-grid="1">${iconsHtml}</div>`
+            : `<textarea class="b3-text-field syfe-lanverify__combined" data-verify-combined="1" readonly>${escAttr(data.combined)}</textarea>`;
+        host.dataset.verifyMode = mode;
+        host.innerHTML = `<div class="syfe-lanverify__bar">
+                <b class="syfe-lanverify__title">验证「${escAttr(name)}」的设备身份</b>
+                <span class="fn__flex-1"></span>
+                <div class="syfe-lanverify__segs" role="tablist">
+                    <button class="b3-button b3-button--outline syfe-lanverify__mode${mode === "icons" ? " is-active" : ""}" data-verify-mode-btn="icons" role="tab" aria-selected="${mode === "icons" ? "true" : "false"}">图标</button>
+                    <button class="b3-button b3-button--outline syfe-lanverify__mode${mode === "text" ? " is-active" : ""}" data-verify-mode-btn="text" role="tab" aria-selected="${mode === "text" ? "true" : "false"}">文本</button>
+                </div>
+            </div>
+            <div class="syfe-lanverify__hint">把本机与对端证书指纹按字典序排序后拼接，再取 SHA-256 前 128 位映射图标（与兼容互传协议相同的字母表与算法）；文本模式直接展示 128 位拼接指纹。</div>
+            <div class="syfe-lanverify__stage">
+                ${body}
+                <div class="syfe-lanverify__question">请确认另一台设备上显示的内容是否完全一致；两端一致才说明设备身份可信。</div>
+                <div class="syfe-lanverify__meta">
+                    <span>本机指纹 <code>${escAttr(data.myFingerprint)}</code></span>
+                    <span>对端指纹 <code>${escAttr(data.peerFingerprint)}</code></span>
+                    <span>图标摘要 <code>${escAttr(data.iconHex)}</code></span>
+                </div>
+                <div class="syfe-lanverify__actions">
+                    <button class="b3-button b3-button--outline" data-verify-copy="1">复制文本指纹</button>
+                    <span class="syfe-lanverify__muted">图标模式共 ${data.icons.length} 个图标</span>
+                    <span class="fn__flex-1"></span>
+                    <button class="b3-button b3-button--text" data-verify-close="1">关闭</button>
+                </div>
+            </div>`;
+    };
+    host.addEventListener("click", (ev) => {
+        const target = ev.target as HTMLElement | null;
+        if (!target) return;
+        const modeBtn = target.closest("[data-verify-mode-btn]") as HTMLElement | null;
+        if (modeBtn) {
+            const next = modeBtn.getAttribute("data-verify-mode-btn") === "text" ? "text" : "icons";
+            if (next !== mode) {
+                mode = next;
+                render();
+            }
+            return;
+        }
+        if (target.closest("[data-verify-copy]")) {
+            void navigator.clipboard.writeText(data.combined)
+                .then(() => showMessage("已复制文本指纹", 2200, "info"))
+                .catch(e => showMessage(`复制失败: ${(e as Error)?.message || e}`, 3000, "error"));
+            return;
+        }
+        if (target.closest("[data-verify-close]")) dialog.destroy();
+    });
+    render();
     return dialog;
 }
 

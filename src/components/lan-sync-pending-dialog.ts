@@ -15,6 +15,7 @@ import {
     formatLanPendingAccessTime,
     ignoreLanPendingDevice,
     ignoreLanPendingFolder,
+    restoreAllLanIgnoredPending,
     restoreLanIgnoredDevice,
     restoreLanIgnoredFolder,
     summarizeLanPendingAccess,
@@ -162,6 +163,7 @@ export function openLanSyncPendingDialog(plugin?: any): Dialog {
                 <span class="syfe-lanhist__status">待确认记录保留 7 天、最多 50 条；已忽略设备/目录后续访问不再生成待确认记录，可随时取消忽略。</span>
                 <span class="fn__flex-1"></span>
                 <button class="b3-button b3-button--text" id="syfe-lanpending-refresh">刷新</button>
+                <button class="b3-button b3-button--outline" id="syfe-lanpending-restore-all" title="清空已忽略设备与已忽略共享目录，后续访问会重新进入待确认列表（参考 Syncthing Android「Undo ignoring devices and folders」）" disabled>全部取消忽略</button>
                 <button class="b3-button b3-button--text" id="syfe-lanpending-clear">清空待确认</button>
                 <button class="b3-button b3-button--cancel" id="syfe-lanpending-close">关闭</button>
             </div>
@@ -179,6 +181,7 @@ export function openLanSyncPendingDialog(plugin?: any): Dialog {
     const ignoredDevicesCount = q("#syfe-lanpending-ignored-devices-count");
     const ignoredFoldersCount = q("#syfe-lanpending-ignored-folders-count");
     const ignoredSummary = q("#syfe-lanpending-ignored-summary");
+    const restoreAllBtn = q("#syfe-lanpending-restore-all") as HTMLButtonElement;
 
     const render = (): void => {
         const snap = summarizeLanPendingAccess();
@@ -192,6 +195,10 @@ export function openLanSyncPendingDialog(plugin?: any): Dialog {
         ignoredDevicesCount.textContent = `${snap.ignoredDevices} 台`;
         ignoredFoldersCount.textContent = `${snap.ignoredFolders} 个`;
         ignoredSummary.textContent = `已忽略（${ignoredTotal} 项）`;
+        restoreAllBtn.disabled = ignoredTotal <= 0;
+        restoreAllBtn.title = ignoredTotal > 0
+            ? `取消忽略全部 ${snap.ignoredDevices} 台设备与 ${snap.ignoredFolders} 个共享目录（参考 Syncthing Android「Undo ignoring devices and folders」）`
+            : "当前没有已忽略的设备或共享目录";
         devicesBody.innerHTML = snap.devices.length
             ? snap.devices.map(pendingDeviceRow).join("")
             : `<tr><td colspan="6" class="syfe-lanpending__empty">暂无待确认设备。未配对设备携带设备身份访问本机同步服务时会出现在这里。</td></tr>`;
@@ -266,6 +273,19 @@ export function openLanSyncPendingDialog(plugin?: any): Dialog {
             const removed = clearLanPendingRequests();
             render();
             showMessage(`已清空待确认：设备 ${removed.devices} 台、共享目录 ${removed.folders} 个`, 2400, "info");
+        }, () => {});
+    });
+    restoreAllBtn.addEventListener("click", () => {
+        const snap = summarizeLanPendingAccess();
+        const ignoredTotal = snap.ignoredDevices + snap.ignoredFolders;
+        if (!ignoredTotal) {
+            showMessage("当前没有已忽略的设备或共享目录", 1800, "info");
+            return;
+        }
+        confirm("全部取消忽略", `取消忽略全部 ${snap.ignoredDevices} 台设备与 ${snap.ignoredFolders} 个共享目录？之后这些设备与目录的访问会重新进入待确认列表。`, () => {
+            const restored = restoreAllLanIgnoredPending();
+            render();
+            showMessage(`已全部取消忽略：设备 ${restored.devices} 台、共享目录 ${restored.folders} 个`, 2600, "info");
         }, () => {});
     });
     q("#syfe-lanpending-close").addEventListener("click", () => dialog.destroy());

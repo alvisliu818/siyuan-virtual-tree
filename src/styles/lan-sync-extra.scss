@@ -174,6 +174,7 @@
 .syfe-lantemp__hint { font-size: 12px; opacity: .62; line-height: 1.55; }
 .syfe-lantemp__muted { font-size: 12px; opacity: .6; font-weight: normal; }
 .syfe-lantemp__row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.syfe-lantemp__row[hidden] { display: none !important; }
 .syfe-lantemp__token { width: 190px; flex: none; }
 .syfe-lantemp__pin { width: 100%; }
 .syfe-lantemp__pin--need { border-color: var(--b3-theme-primary); box-shadow: 0 0 0 1px var(--b3-theme-primary) inset; }

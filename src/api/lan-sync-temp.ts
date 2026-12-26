@@ -124,6 +124,8 @@ export interface LanTempTransferView {
     message: string;
     /** LocalSend v2 文本消息请求的内联预览（单文件 text/* + preview，≤16 KiB；参考 LocalSend ReceivePage message） */
     messagePreview?: string;
+    /** HTTPS 已验证的发送方证书指纹（SHA-256 DER 大写十六进制；供接收页「验证发送方」使用） */
+    senderFingerprint?: string;
     /** 是否为文本消息请求（即使旧版客户端附带的 preview 超过 16 KiB、已按普通文件接收，也不自动接收） */
     messageRequest?: boolean;
     files: LanTempFileEntry[];
@@ -2251,6 +2253,7 @@ function tempView(state: LanTempIncomingState): LanTempTransferView {
         message: state.message,
         ...(typeof state.messagePreview === "string" ? {messagePreview: state.messagePreview} : {}),
         ...(state.messageRequest === true ? {messageRequest: true} : {}),
+        ...(/^[0-9A-F]{64}$/.test(String(state.v2SenderFingerprint || "").toUpperCase()) ? {senderFingerprint: String(state.v2SenderFingerprint).toUpperCase()} : {}),
         files: state.files.map(f => ({...f})),
         totalBytes: state.totalBytes,
         receivedBytes: state.receivedBytes,
@@ -2736,7 +2739,7 @@ export function resetLanTempPendingSelection(
 /** 测试/调试：直接注入一条待确认的临时接收请求（桌面端与移动端界面测试共用，不经过网络）。 */
 export function seedLanTempPendingTransferForTest(
     files: Array<{rel: string; size?: number; skipped?: boolean}>,
-    opts?: {senderName?: string; message?: string},
+    opts?: {senderName?: string; message?: string; senderId?: string; senderFingerprint?: string},
 ): LanTempTransferView {
     const now = Date.now();
     const id = "test" + now.toString(36) + (++tempSeq).toString(36);
@@ -2751,7 +2754,7 @@ export function seedLanTempPendingTransferForTest(
     }
     const state: LanTempIncomingState = {
         id,
-        senderId: "test-sender",
+        senderId: String(opts?.senderId || "test-sender").slice(0, 120),
         senderName: String(opts?.senderName || "测试设备").slice(0, 120),
         senderAddress: "127.0.0.1",
         message: String(opts?.message || "").slice(0, 1000),
@@ -2773,6 +2776,9 @@ export function seedLanTempPendingTransferForTest(
         hashes: [],
         fileVerified: entries.map(() => false),
         verifyChecksums: false,
+        ...(opts?.senderFingerprint
+            ? {v2SenderFingerprint: String(opts.senderFingerprint).trim().toUpperCase()}
+            : {}),
     };
     incomingTransfers.set(id, state);
     return tempView(state);

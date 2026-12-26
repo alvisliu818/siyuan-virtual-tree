@@ -543,6 +543,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     <span class="block__icon ariaLabel" data-action="resume-all" aria-label="全部继续（恢复所有已暂停的同步任务）" data-position="north">
                         <svg><use xlink:href="#iconPlay"></use></svg>
                     </span>
+                    <span class="block__icon ariaLabel" data-action="rescan-all" aria-label="全部重扫（重新扫描所有任务的本地与对端并生成计划，参考 Syncthing Android Rescan All）" data-position="north">
+                        <svg><use xlink:href="#iconSearch"></use></svg>
+                    </span>
                     <span class="block__icon ariaLabel" data-action="refresh" aria-label="刷新" data-position="north">
                         <svg><use xlink:href="#iconRefresh"></use></svg>
                     </span>
@@ -1106,22 +1109,23 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 }
             };
 
-            const previewOne = async (id: string): Promise<void> => {
+            const previewOne = async (id: string, silent = false): Promise<boolean> => {
                 if (self._busy) {
-                    showMessage("已有同步任务在进行,请稍候", 2500, "info");
-                    return;
+                    if (!silent) showMessage("已有同步任务在进行,请稍候", 2500, "info");
+                    return false;
                 }
                 const task = tasksNow().find(t => t.id === id);
-                if (!task) return;
+                if (!task) return false;
                 if (isLanTaskRunning(id)) {
-                    showMessage(`任务「${task.name || task.id}」正在同步`, 2500, "info");
-                    return;
+                    if (!silent) showMessage(`任务「${task.name || task.id}」正在同步`, 2500, "info");
+                    return false;
                 }
                 self._busy = true;
                 delete self._reports?.[id];
                 self._plans = {...self._plans, [id]: {report: {pushed: [], pulled: [], deletedRemote: [], remoteDeleted: [], deletedLocal: [], conflicts: [], conflictCopies: [], skipped: [], plan: []}, choices: {}, selected: new Set(), message: "正在扫描…"}};
                 self._selected = id;
                 scheduleRender();
+                let ok = false;
                 try {
                     const report = await previewLanSync(plugin, task, msg => {
                         const p = self._plans?.[id];
@@ -1129,16 +1133,54 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         scheduleRender();
                     });
                     self._plans = {...self._plans, [id]: {report, choices: {}, selected: new Set(report.plan.filter(i => i.kind !== "skip").map(i => i.path))}};
-                    showMessage(report.cancelled ? "计划生成已取消" : `计划已生成:共 ${report.plan.length} 项(未修改任何文件)`, 3000, "info");
+                    ok = true;
+                    if (!silent) showMessage(report.cancelled ? "计划生成已取消" : `计划已生成:共 ${report.plan.length} 项(未修改任何文件)`, 3000, "info");
                 } catch (e) {
                     const msg = String((e as Error)?.message || e);
                     delete self._plans?.[id];
                     self._reports = {...self._reports, [id]: `计划生成失败: ${msg}`};
-                    showMessage(`计划生成失败:${msg}`, 7000, "error");
+                    if (!silent) showMessage(`计划生成失败:${msg}`, 7000, "error");
                 } finally {
                     self._busy = false;
                     scheduleRender();
                 }
+                return ok;
+            };
+
+            /** 全部重扫（参考 Syncthing Android「Rescan All」）：逐任务重新扫描本地与对端并生成计划，不修改任何文件。 */
+            const rescanAll = async (): Promise<void> => {
+                if (self._busy) {
+                    showMessage("已有同步任务在进行,请稍候", 2500, "info");
+                    return;
+                }
+                const allTasks = tasksNow();
+                if (!allTasks.length) {
+                    showMessage("还没有局域网同步任务", 2500, "info");
+                    return;
+                }
+                const runnable = allTasks.filter(t => !isLanTaskRunning(t.id));
+                if (!runnable.length) {
+                    showMessage("所有同步任务正在运行,请稍候", 2500, "info");
+                    return;
+                }
+                const keepSelected = self._selected || "";
+                let ok = 0;
+                let failed = 0;
+                let totalItems = 0;
+                for (const task of runnable) {
+                    const success = await previewOne(task.id, true);
+                    if (success) {
+                        ok += 1;
+                        totalItems += self._plans?.[task.id]?.report.plan?.length || 0;
+                    } else {
+                        failed += 1;
+                    }
+                }
+                if (keepSelected && allTasks.some(t => t.id === keepSelected)) self._selected = keepSelected;
+                scheduleRender();
+                const skipped = allTasks.length - runnable.length;
+                const tail = `${skipped ? `;跳过 ${skipped} 个正在运行的任务` : ""}${failed ? `;失败 ${failed} 个:${runnable.filter(t => !self._plans?.[t.id] && String(self._reports?.[t.id] || "").startsWith("计划生成失败")).map(t => t.name || t.id).join("、")}` : ""}`;
+                showMessage(`全部重扫完成:${ok} 个任务已生成计划,共 ${totalItems} 项${tail}`, 5500, failed ? "error" : "info");
             };
 
             const executePlan = async (id: string): Promise<void> => {
@@ -1575,6 +1617,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 if (actionEl) {
                     const action = actionEl.dataset.action;
                     if (action === "sync-all") void runAll();
+                    else if (action === "rescan-all") void rescanAll();
                     else if (action === "pause-all") void setAllPaused(true);
                     else if (action === "resume-all") void setAllPaused(false);
                     else if (action === "temp") openLanTempDialog(plugin as any);

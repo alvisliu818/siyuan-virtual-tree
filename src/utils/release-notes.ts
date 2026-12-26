@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.556",
+        title: "全部重扫、全部取消忽略与收发页设备验证",
+        body: [
+            "- 局域网同步侧栏工具栏新增「全部重扫」（参考 Syncthing Android Rescan All）：逐任务重新扫描本地与对端并生成待处理计划，跳过正在运行的任务，完成后汇总生成计划数与失败任务，不修改任何文件",
+            "- 待确认访问窗口新增「全部取消忽略」（参考 Syncthing Android Undo ignoring devices and folders）：一次清空已忽略设备与已忽略共享目录，之后这些访问重新进入待确认列表",
+            "- 临时传送发送页选中带 HTTPS 证书指纹的第三方互传设备后显示「验证设备身份」，接收页对 HTTPS 已验证的发送方显示「验证发送方」，可直接查看两端按字典序拼接后的 16 个图标或 128 位文本指纹并复制（参考 LocalSend 发送/接收页验证按钮）",
+            "- 设备发现记录与收发页共用同一套联合指纹算法与样式，桌面端与移动端窄屏均无横向溢出",
+        ].join("\n"),
+    },
+    {
         version: "0.6.555",
         title: "网页互传文件夹递归上传与解压体积上限",
         body: [

@@ -518,6 +518,18 @@ export function restoreLanIgnoredFolder(key: string): boolean {
     return true;
 }
 
+/** 全部取消忽略（参考 Syncthing Android「Undo ignoring devices and folders」）：清空已忽略设备与共享目录，后续请求重新进入待确认。 */
+export function restoreAllLanIgnoredPending(): {devices: number; folders: number} {
+    const store = readStore();
+    const devices = store.ignoredDevices.length;
+    const folders = store.ignoredFolders.length;
+    if (!devices && !folders) return {devices: 0, folders: 0};
+    store.ignoredDevices = [];
+    store.ignoredFolders = [];
+    writeStore(store);
+    return {devices, folders};
+}
+
 export function clearLanPendingRequests(): {devices: number; folders: number} {
     const store = readStore();
     const devices = store.devices.length;

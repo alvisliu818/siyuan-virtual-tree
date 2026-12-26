@@ -86,7 +86,8 @@ import {
     type LanTempTransferView,
 } from "../api/lan-sync-temp";
 import {formatLanHostForUrl, lanDeviceDisplayName, lanLocalIPv4, listLanPeers, refreshLanDiscovery, resolveLanPreferredBaseUrl} from "../api/lan-sync-discovery";
-import {openLanQrCodeDialog, openLanTextZoomDialog} from "./lan-sync-pairing-dialog";
+import {openLanFingerprintVerifyDialog, openLanQrCodeDialog, openLanTextZoomDialog} from "./lan-sync-pairing-dialog";
+import {isLanCertificateFingerprint} from "../api/lan-sync-verify";
 import {refreshLanSyncAgentRegistration} from "../api/lan-sync-agent";
 import {isMobileFrontend} from "../utils/platform";
 import {saveConfig} from "../utils/config";
@@ -953,6 +954,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 <button class="b3-button b3-button--outline syfe-lantemp__scanbtn" id="syfe-lantemp-scan-ls" title="子网回退扫描：对本机每个 IPv4 网卡所在 /24 的其他主机并发发送互传 v2 注册探测（HTTPS 优先，再 HTTP）">扫描互传设备</button>
             </div>
             <div class="syfe-lantemp__peers" id="syfe-lantemp-peers"></div>
+            <div class="syfe-lantemp__row" id="syfe-lantemp-verify-row" hidden>
+                <span class="syfe-lantemp__muted">已选设备提供 HTTPS 证书指纹，可在发送前核对双方联合指纹</span>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--outline" id="syfe-lantemp-verify-target" type="button" title="与对端比对联合证书指纹（参考 LocalSend 发送页验证按钮）">验证设备身份</button>
+            </div>
             <div class="syfe-lantemp__row">
                 <input class="b3-text-field fn__flex-1" id="syfe-lantemp-code" placeholder="填对端地址/连接码，或第三方互传末位数字（如 123 探测同网段 .123）" />
                 <input class="b3-text-field syfe-lantemp__token" id="syfe-lantemp-token" placeholder="令牌（连接码自带可留空）" />
@@ -1105,6 +1111,15 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const dropOverlay = createLanDropOverlay();
     const q = <T extends HTMLElement>(sel: string): T => root.querySelector(sel) as T;
     const peersEl = q<HTMLElement>("#syfe-lantemp-peers");
+    const verifyTargetRowEl = q<HTMLElement>("#syfe-lantemp-verify-row");
+    const verifyTargetBtn = q<HTMLButtonElement>("#syfe-lantemp-verify-target");
+    // 联合指纹验证需要本机与对端都有 HTTPS 证书身份；移动端暂无本机证书时不展示不可用的验证入口。
+    const canVerifyDeviceIdentity = (): boolean => isLanCertificateFingerprint(plugin?.config?.lanTempLocalSendTlsFingerprint);
+    verifyTargetBtn.addEventListener("click", () => {
+        const fp = verifyTargetBtn.dataset.verifyFingerprint || "";
+        if (!fp) return;
+        openLanFingerprintVerifyDialog(fp, verifyTargetBtn.dataset.verifyName || "局域网设备", plugin);
+    });
     const badgeEl = q<HTMLElement>("#syfe-lantemp-badge");
     const pathsEl = q<HTMLElement>("#syfe-lantemp-paths");
     const pathSummaryEl = q<HTMLElement>("#syfe-lantemp-pathsummary");
@@ -1772,6 +1787,16 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             cards.push({...manualTarget, tempEnabled: true, address: "", port: 0, pinRequired: manualTarget.pinRequired === true});
         }
         const selectedKey = selectedTarget ? `${selectedTarget.peerId}|${selectedTarget.baseUrl}` : "";
+        const verifyFp = canVerifyDeviceIdentity() && selectedTarget?.protocol === "localsend" && isLanCertificateFingerprint(selectedTarget.fingerprint) ? String(selectedTarget.fingerprint || "") : "";
+        verifyTargetRowEl.hidden = !verifyFp;
+        verifyTargetBtn.disabled = !verifyFp;
+        if (verifyFp) {
+            verifyTargetBtn.dataset.verifyFingerprint = verifyFp;
+            verifyTargetBtn.dataset.verifyName = String(selectedTarget?.name || "局域网设备");
+        } else {
+            delete verifyTargetBtn.dataset.verifyFingerprint;
+            delete verifyTargetBtn.dataset.verifyName;
+        }
         const html = cards.length ? cards.map(p => {
             const key = `${p.peerId}|${p.baseUrl}`;
             const on = key === selectedKey;
@@ -1927,13 +1952,16 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                     ? `<div class="syfe-lantemp__saved">已保存到 ${esc(t.savedDir)}：${t.savedFiles.slice(0, 6).map(f => `${esc(f.rel)}${f.verified ? "（已校验）" : ""}`).join("、")}${t.savedFiles.length > 6 ? ` 等 ${t.savedFiles.length} 个` : ""}${verifiedCount ? ` · SHA-256 校验通过 ${verifiedCount} 个` : ""}</div>`
                     : "");
             let actions = "";
+            const verifySenderAction = canVerifyDeviceIdentity() && isLanCertificateFingerprint(t.senderFingerprint)
+                ? `<button class="b3-button b3-button--outline" data-temp-verify-sender="${esc(t.id)}" title="与发送方比对联合证书指纹（仅 HTTPS 已验证的发送方证书可用；参考 LocalSend 接收页验证按钮）">验证发送方</button>`
+                : "";
             if (isMessage) {
                 const copyAction = `<button class="b3-button b3-button--text" data-temp-msg-copy="${esc(t.id)}">复制文本</button>`;
                 const openLinkAction = messageLink
                     ? `<button class="b3-button b3-button--outline" data-temp-msg-open="${esc(t.id)}" title="在浏览器打开该链接">打开链接</button>`
                     : "";
                 if (t.status === "pending") {
-                    actions = `${copyAction}${openLinkAction}<button class="b3-button b3-button--outline" data-temp-accept="${esc(t.id)}">接受</button>
+                    actions = `${copyAction}${openLinkAction}${verifySenderAction}<button class="b3-button b3-button--outline" data-temp-accept="${esc(t.id)}">接受</button>
                     <button class="b3-button b3-button--text" data-temp-reject="${esc(t.id)}">拒绝</button>`;
                 } else if (t.status === "completed") {
                     actions = `${copyAction}${openLinkAction}`;
@@ -1941,7 +1969,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                     actions = `<button class="b3-button b3-button--text" data-temp-cancel="${esc(t.id)}">取消接收</button>`;
                 }
             } else if (t.status === "pending") {
-                actions = `<button class="b3-button b3-button--outline" data-temp-accept="${esc(t.id)}">接受</button>
+                actions = `${verifySenderAction}<button class="b3-button b3-button--outline" data-temp-accept="${esc(t.id)}">接受</button>
                     <button class="b3-button b3-button--text" data-temp-reject="${esc(t.id)}">拒绝</button>`;
             } else if (t.status === "accepted" || t.status === "receiving") {
                 actions = `<button class="b3-button b3-button--text" data-temp-cancel="${esc(t.id)}">取消接收</button>`;
@@ -3168,6 +3196,17 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             showMessage(wasPending ? "已打开链接并记入接收历史" : "已在浏览器打开链接", 2200, "info");
             renderTransfers(true);
             renderHistory(true);
+            return;
+        }
+        const verifySenderEl = target.closest("[data-temp-verify-sender]") as HTMLElement | null;
+        if (verifySenderEl) {
+            const id = String(verifySenderEl.dataset.tempVerifySender || "");
+            const view = getLanTempTransfer(id) || snapshots.find(t => t.id === id);
+            if (!view?.senderFingerprint) {
+                showMessage("该请求没有可用的发送方证书指纹", 2600, "info");
+                return;
+            }
+            openLanFingerprintVerifyDialog(view.senderFingerprint, view.senderName || "局域网设备", plugin);
             return;
         }
         const acceptEl = target.closest("[data-temp-accept]") as HTMLElement | null;
