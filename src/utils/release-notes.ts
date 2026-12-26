@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.591",
+        title: "同步根全路径复核与分片读取边界加固",
+        body: [
+            "- 参考 Syncthing `738262989`（os.Root + O_NOFOLLOW 混合沙箱）：0.6.571 已补读取无跟随与分片符号链接拒绝，但 `nativeSyncFs.readRange`、`partSize`、`appendPart`、`commitPart`、`dropPart`、扫描哈希读取与只读父目录放宽前的写入路径仍未统一复核真实路径，根内父目录在检查后被替换为 junction/符号链接时仍存在越界读写风险",
+            "- 新增 `lanSyncAssertNativePathWithinRoot`（缺失目标向上找最近已存在祖先做真实路径包含校验；写入目标允许最终项为待替换链接但父目录真实路径必须在根内），`lanSyncGuardNativeReadPath`、`lanSyncPrepareNativeWritePath` 与读句柄打开后均二次复核；只读父目录放宽（`lanSyncBeginWritableParent`）前先复核链接与根边界；版本恢复与协作落盘同步纳入",
+            "- `nativeSyncFs.readRange` 与 `/api/lan-sync/read` 共用无跟随读句柄；分片 `appendPart`/`commitPart`/`partSize`/`dropPart` 及 `/write`、`/write-bin`、`/upload-status` 全部校验根边界并拒绝分片链接/目录；分片追加改为先校验再按需截断、以显式偏移写入，覆盖写先复核句柄再 truncate，避免竞态清空或写穿根外文件，`fsync` 改用无跟随打开",
+            "- 新增 `lanSyncRootConfinement0591ForTest` 自检：10 项跨端逻辑（真实路径越界、缺失目标祖先、读句柄关闭、分片截断追加、覆盖写不截断根外文件、独占临时文件与正常读写）与桌面端 4 项真实文件系统集成（readRange junction/文件链接、appendPart 分片/父链接、commitPart 链接分片与正常分片提交、partSize/dropPart/remove 链接），及 `lanSyncRootConfinement0591ForTestHook`；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.590",
         title: "扫描失败路径防误删与本地状态未知保护",
         body: [
