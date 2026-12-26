@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.571",
+        title: "共享根路径无跟随读取与分片临时文件加固",
+        body: [
+            "- 局域网同步服务端读取/stat 补齐路径边界：共享根 `/api/lan-sync/read`、`/read-bin`、`/stat` 与客户端本机同步读取/stat 统一拒绝任务根内父级或最终项符号链接与目录联接，拒绝非普通文件；Unix 使用 `O_NOFOLLOW` 打开并在打开后复查 `lstat`/`fstat`，降低检查后被替换的竞态；越界读取返回 403 且不泄露根外内容",
+            "- 分片临时文件与原子写加固：新分片临时文件以独占方式创建，断点续传追加使用无跟随打开并校验为普通文件；原子写临时文件独占新建，覆盖目标时不再跟随最终项符号链接；`/write`、`/write-bin` 超长分片在落盘前即校验并拒绝，避免污染已有临时文件",
+            "- 新增 `lanSyncPathSafety0571ForTest` 自检（普通文件读取、路径穿越拒绝、父级/最终项链接拒绝、链接越界读取不泄露、断点分片追加与目录临时文件拒绝、最终项链接覆盖不写穿目标）；所有改动并入现有 `src/`，未新增模块目录或独立插件；完成独立测试库桌面与安卓模拟器验证",
+        ].join("\n"),
+    },
+    {
         version: "0.6.570",
         title: "同步服务端入站请求体边界与 413 回包",
         body: [
