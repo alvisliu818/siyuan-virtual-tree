@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.572",
+        title: "临时收发与共享下载磁盘余量保护",
+        body: [
+            "- 临时接收与共享下载增加写入前磁盘空间校验（参考 Syncthing MinDiskFree 思路，并沿用工作空间最小磁盘余量配置）：接收目录空间必须容纳本次剩余字节并额外保留至少 256 MB 兜底，配置了 `lanSyncMinHomeDiskFree`（MB 或百分比）时取更严格值；空间不足返回明确中文错误「接收目录磁盘空间不足：需要 X（其中需保留 Y），当前可用 Z」，不开始写盘",
+            "- 三个接收入口统一保护：私有临时传送 offer/分片上传、第三方 v2 互传 prepare-upload/upload 与 v2 共享下载客户端；准备阶段提前以 507 拒绝整单空间不足，上传分片/整文件前按会话未完成文件剩余总量复查（目录变更后也生效），共享下载创建 `.part` 临时文件前校验声明大小；空间不足的失败会话按既有路径清理暂存目录与半成品，移动端与 `shared://` 共享目录无法读取 `statfsSync` 时安全跳过",
+            "- 新增 `lanTempDiskSpace0572ForTest` 自检（默认 256MB 兜底、固定 MB/百分比配置取严格值、空间不足/未知容量、真实 `statfsSync` 目录与未创建目录父级探测、超大余量配置阻断、共享目录跳过）；所有改动并入现有 `src/`，未新增模块目录或独立插件；完成独立测试库桌面与安卓模拟器验证",
+        ].join("\n"),
+    },
+    {
         version: "0.6.571",
         title: "共享根路径无跟随读取与分片临时文件加固",
         body: [

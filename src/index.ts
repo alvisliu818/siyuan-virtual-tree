@@ -532,6 +532,7 @@ import {
     setLanTempOutgoingJobTestModeForTest, resetLanTempOutgoingJobsForTest,
     lanTempAwakeDebugForTest, lanTempPrepareUploadEnvelopeForTest,
     lanTempCheckSourceReadableForTest,
+    lanTempDiskSpace0572ForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     handleLanTempRequest,
     localSendRawRequest,
@@ -13685,6 +13686,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             },
             ok: envOk && httpOk,
         };
+    }
+
+    /** 测试用：0.6.572 临时接收/共享下载磁盘余量保护（MinDiskFree 思路）。 */
+    async lanTempDiskSpace0572ForTestHook(): Promise<any> {
+        return await lanTempDiskSpace0572ForTest();
     }
 
     /** 测试用：0.6.571 共享根路径符号链接读取拒绝与分片临时文件无跟随加固。 */

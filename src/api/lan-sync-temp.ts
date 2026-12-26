@@ -395,6 +395,139 @@ function formatOutgoingJobSize(n: number): string {
     return `${(v / 1000 / 1000 / 1000).toFixed(1)} GB`;
 }
 
+/** 临时接收/共享下载磁盘余量保护（参考 Syncthing MinDiskFree 与目标同步侧 ensureDiskSpace）：至少保留 256MB 兜底。 */
+const LAN_TEMP_MIN_DISK_RESERVE_BYTES = 256 * 1024 * 1024;
+
+function formatTempDiskBytes(n: number): string {
+    if (!Number.isFinite(n) || n < 0) return "未知";
+    if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)}GB`;
+    if (n >= 1024 ** 2) return `${Math.round(n / 1024 ** 2)}MB`;
+    return `${Math.round(n / 1024)}KB`;
+}
+
+/** 规范化临时收发沿用的最小磁盘余量配置（MB 或百分比；空/0/非法 = 未配置，仅保留 256MB 兜底）。 */
+export function normalizeLanTempMinDiskFree(raw: unknown): string {
+    const text = String(raw ?? "").trim();
+    if (!text) return "";
+    if (/%$/.test(text)) {
+        const pct = Number(text.replace(/%\s*$/, "").trim());
+        if (!Number.isFinite(pct) || pct <= 0) return "";
+        return `${Number(Math.min(100, pct).toFixed(2))}%`;
+    }
+    const n = Number(text);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    return String(Math.round(n * 100) / 100);
+}
+
+export interface LanTempDiskSpaceDecision {
+    ok: boolean;
+    needBytes: number;
+    marginBytes: number;
+    requiredBytes: number;
+    freeBytes: number | null;
+    totalBytes: number | null;
+    configuredSpec: string;
+    message: string;
+}
+
+/** 纯逻辑：按可用/总容量、本次需要字节数与最小余量配置判断是否允许写入。 */
+export function lanTempDiskSpaceDecision(
+    freeBytes: number | null,
+    totalBytes: number | null,
+    needBytes: number,
+    spec?: unknown,
+    dir = "",
+): LanTempDiskSpaceDecision {
+    const need = Math.max(0, Number.isFinite(Number(needBytes)) ? Number(needBytes) : 0);
+    const normalized = normalizeLanTempMinDiskFree(spec);
+    let configuredMargin = 0;
+    if (normalized.endsWith("%")) {
+        const pct = Number(normalized.slice(0, -1));
+        const total = Number(totalBytes) || 0;
+        configuredMargin = total > 0 && Number.isFinite(pct) && pct > 0 ? Math.floor(total * pct / 100) : 0;
+    } else if (normalized) {
+        const mb = Number(normalized);
+        configuredMargin = Number.isFinite(mb) && mb > 0 ? Math.round(mb * 1024 * 1024) : 0;
+    }
+    const marginBytes = Math.max(LAN_TEMP_MIN_DISK_RESERVE_BYTES, configuredMargin);
+    const requiredBytes = need + marginBytes;
+    const free = freeBytes === null || freeBytes === undefined || !Number.isFinite(Number(freeBytes)) ? null : Math.max(0, Number(freeBytes));
+    const ok = free === null || free >= requiredBytes;
+    const message = ok ? "" : `接收目录磁盘空间不足：需要 ${formatTempDiskBytes(requiredBytes)}（其中需保留 ${formatTempDiskBytes(marginBytes)}），当前可用 ${formatTempDiskBytes(free)}${dir ? `（${dir}）` : ""}`;
+    return {
+        ok,
+        needBytes: need,
+        marginBytes,
+        requiredBytes,
+        freeBytes: free,
+        totalBytes: totalBytes === null || totalBytes === undefined || !Number.isFinite(Number(totalBytes)) ? null : Number(totalBytes),
+        configuredSpec: normalized,
+        message,
+    };
+}
+
+/** 读取目录所在磁盘可用/总字节（移动端、共享目录或旧 Node 返回 null，不阻断接收）。 */
+function lanTempDiskSpaceBytes(dir: string): {free: number; total: number} | null {
+    try {
+        if (!dir || isSharedStoragePath(dir)) return null;
+        const req = getNativeRequire();
+        if (!req) return null;
+        const fs = req("fs");
+        const pathMod = req("path");
+        if (!fs || typeof fs.statfsSync !== "function" || !pathMod) return null;
+        let probe = pathMod.resolve(dir);
+        let guard = 0;
+        while (!fs.existsSync(probe) && guard++ < 64) {
+            const parent = pathMod.dirname(probe);
+            if (!parent || parent === probe) break;
+            probe = parent;
+        }
+        if (!fs.existsSync(probe)) return null;
+        const st = fs.statfsSync(probe);
+        const free = Number(st.bavail) * Number(st.bsize);
+        const total = Number(st.blocks) * Number(st.bsize);
+        if (!Number.isFinite(free) || free < 0) return null;
+        return {free, total: Number.isFinite(total) && total > 0 ? total : 0};
+    } catch {
+        return null;
+    }
+}
+
+export interface LanTempReceiveDiskSpaceResult extends LanTempDiskSpaceDecision {
+    dir: string;
+    skipped: boolean;
+}
+
+/** 接收目录（或暂存目录所在磁盘）写入前空间校验；无法获取容量时跳过，不阻断移动端/共享目录接收。 */
+export function lanTempReceiveDiskSpaceCheck(plugin: any, dir: string, needBytes: number): LanTempReceiveDiskSpaceResult {
+    const target = String(dir || "").trim();
+    const info = lanTempDiskSpaceBytes(target);
+    if (!info) {
+        const decision = lanTempDiskSpaceDecision(null, null, needBytes, configOf(plugin).lanSyncMinHomeDiskFree, target);
+        return {...decision, dir: target, skipped: true, ok: true, message: ""};
+    }
+    const decision = lanTempDiskSpaceDecision(info.free, info.total, needBytes, configOf(plugin).lanSyncMinHomeDiskFree, target);
+    return {...decision, dir: target, skipped: false};
+}
+
+function lanTempIncomingRemainingBytes(state: LanTempIncomingState): number {
+    let total = 0;
+    const files = Array.isArray(state.files) ? state.files : [];
+    for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        if (!f || f.skipped === true || state.doneFiles?.[i] === true) continue;
+        const written = Math.max(0, Number(state.fileWritten?.[i]) || 0);
+        total += Math.max(0, (Number(f.size) || 0) - written);
+    }
+    return total;
+}
+
+/** 接收会话当前未完成文件剩余总量校验（发送端分片/整文件上传前调用，空间不足返回 507）。 */
+function lanTempCheckIncomingDiskSpace(plugin: any, state: LanTempIncomingState): LanTempReceiveDiskSpaceResult {
+    const dir = state.savedDir || state.destDir || resolveLanTempReceiveDir(plugin);
+    return lanTempReceiveDiskSpaceCheck(plugin, dir, lanTempIncomingRemainingBytes(state));
+}
+
 /** 参考 LocalSend fe1bc539：校验和计算按已处理字节显示进度（含当前文件与总字节百分比）。 */
 export function formatLanTempChecksumProgress(index: number, total: number, rel: string, doneBytes: number, totalBytes: number): string {
     const safeTotal = Math.max(0, Number(totalBytes) || 0);
@@ -3696,6 +3829,11 @@ export async function handleLanTempRequest(
             files.push({rel: unique, originalRel: unique, size, mtimeMs: Number(f?.mtimeMs) || Date.now(), ...(sha ? {sha256: sha} : {})});
         }
         const receiveDir = resolveLanTempReceiveDir(plugin);
+        const diskPrecheck = lanTempReceiveDiskSpaceCheck(plugin, receiveDir, totalBytes);
+        if (!diskPrecheck.ok) {
+            json(res, 507, {error: diskPrecheck.message});
+            return;
+        }
         const now = Date.now();
         const id = "tmp" + now.toString(36) + (++tempSeq).toString(36) + Math.random().toString(36).slice(2, 6);
         let stagingDir = "";
@@ -3852,6 +3990,12 @@ export async function handleLanTempRequest(
                 return;
             }
             if (chunk.length > 0) {
+                const diskCheck = lanTempCheckIncomingDiskSpace(plugin, state);
+                if (!diskCheck.ok) {
+                    failTempState(state, diskCheck.message, plugin);
+                    json(res, 507, {error: diskCheck.message, status: state.status});
+                    return;
+                }
                 await throttleTempBytes(plugin, "recv", chunk.length, undefined, remoteAddr);
                 fs.mkdirSync(state.stagingDir, {recursive: true});
                 fs.appendFileSync(partAbs, chunk);
@@ -5982,6 +6126,11 @@ export async function handleLocalSendRequest(
             return;
         }
         const receiveDir = resolveLanTempReceiveDir(plugin);
+        const diskPrecheck = lanTempReceiveDiskSpaceCheck(plugin, receiveDir, totalBytes);
+        if (!diskPrecheck.ok) {
+            json(res, 507, {error: diskPrecheck.message});
+            return;
+        }
         const now = Date.now();
         const sessionId = "ls" + now.toString(36) + (++tempSeq).toString(36) + Math.random().toString(36).slice(2, 8);
         let stagingDir = "";
@@ -6165,6 +6314,12 @@ export async function handleLocalSendRequest(
                 emitTempChanged(plugin, state.id, "receiving", state);
             }
             partAbs = pathMod.join(state.stagingDir, `${index}.part`);
+            const diskCheck = lanTempCheckIncomingDiskSpace(plugin, state);
+            if (!diskCheck.ok) {
+                failTempState(state, diskCheck.message, plugin);
+                respondIfOpen(507, {error: diskCheck.message});
+                return;
+            }
             const verifyHash = state.verifyChecksums === true && !!entry.sha256;
             let streamed: {received: number; sha256?: string};
             try {
@@ -8654,6 +8809,9 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
     const receiveDir = String(opts.destDir || resolveLanTempReceiveDir(plugin) || "").trim();
     if (!receiveDir) throw new Error("无法确定下载目录");
     fs.mkdirSync(receiveDir, {recursive: true});
+    const declaredSize = opts.size != null && Number.isFinite(Number(opts.size)) && Number(opts.size) >= 0 ? Number(opts.size) : 0;
+    const diskCheck = lanTempReceiveDiskSpaceCheck(plugin, receiveDir, declaredSize);
+    if (!diskCheck.ok) throw new Error(diskCheck.message);
     const partAbs = pathMod.join(receiveDir, ".syfe-ldl-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8) + ".part");
     const expectedSha = opts.sha256 ? normalizeLanTempSha256(opts.sha256) : "";
     if (expectedSha === null) throw new Error("共享文件校验和格式无效");
@@ -9637,4 +9795,65 @@ async function lanTempSendPathsInner(
         transferId: id,
     });
     return {transferId: id, sentFiles, sentPaths, skippedFiles, totalBytes: bytesDone};
+}
+
+/** 0.6.572 自检：临时接收/共享下载磁盘余量保护（纯逻辑 + 真实 statfs；移动端仅跑纯逻辑并跳过文件系统用例）。 */
+export async function lanTempDiskSpace0572ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const assertCase = (name: string, cond: boolean, detail?: any): void => {
+        checks.push({name, ok: !!cond, ...(cond ? {} : {detail})});
+    };
+    const MB = 1024 * 1024;
+    const GB = 1024 * MB;
+    const dDefaultOk = lanTempDiskSpaceDecision(GB, 100 * GB, 300 * MB, "");
+    assertCase("default-margin-ok", dDefaultOk.ok === true && dDefaultOk.marginBytes === 256 * MB && dDefaultOk.requiredBytes === 556 * MB, dDefaultOk);
+    const dDefaultBad = lanTempDiskSpaceDecision(500 * MB, 100 * GB, 300 * MB, "");
+    assertCase("default-insufficient", dDefaultBad.ok === false && dDefaultBad.requiredBytes === 556 * MB && /磁盘空间不足/.test(dDefaultBad.message) && /保留/.test(dDefaultBad.message), dDefaultBad);
+    const dPctBad = lanTempDiskSpaceDecision(900 * MB, 100 * GB, 0, "1%");
+    assertCase("percent-config-stricter", dPctBad.ok === false && dPctBad.marginBytes === GB && dPctBad.configuredSpec === "1%", dPctBad);
+    const dPctOk = lanTempDiskSpaceDecision(1200 * MB, 100 * GB, 0, "1%");
+    assertCase("percent-config-ok", dPctOk.ok === true && dPctOk.marginBytes === GB, dPctOk);
+    const dMb = lanTempDiskSpaceDecision(1 * GB, 100 * GB, 0, "512");
+    assertCase("mb-config", dMb.marginBytes === 512 * MB && dMb.ok === true, dMb);
+    const dFloor = lanTempDiskSpaceDecision(1 * GB, 100 * GB, 0, "10");
+    assertCase("reserve-floor-256mb", dFloor.marginBytes === 256 * MB, dFloor);
+    const dUnknown = lanTempDiskSpaceDecision(null, null, 1024, "999999");
+    assertCase("unknown-free-skip", dUnknown.ok === true && dUnknown.message === "", dUnknown);
+    assertCase("normalize-invalid", normalizeLanTempMinDiskFree("0") === "" && normalizeLanTempMinDiskFree("abc") === "" && normalizeLanTempMinDiskFree("-1") === "", null);
+    assertCase("normalize-valid", normalizeLanTempMinDiskFree("2%") === "2%" && normalizeLanTempMinDiskFree("512") === "512", null);
+
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs.statfsSync，接收目录空间校验跳过"};
+    }
+    let tmpDir = "";
+    try {
+        const fs = req("fs");
+        const pathMod = req("path");
+        const os = req("os");
+        if (!fs || typeof fs.statfsSync !== "function" || !pathMod || !os) {
+            return {ok: checks.every(c => c.ok), skipped: true, platform: "desktop", checks, skippedReason: "当前 Node 不支持 fs.statfsSync"};
+        }
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-disk0572-"));
+        const plugin: any = {config: {}};
+        const normal = lanTempReceiveDiskSpaceCheck(plugin, tmpDir, 1024);
+        assertCase("real-statfs-normal", normal.ok === true && normal.skipped === false && typeof normal.freeBytes === "number" && normal.freeBytes > 0, normal);
+        const uncreated = lanTempReceiveDiskSpaceCheck(plugin, pathMod.join(tmpDir, "not-created-yet"), 1024);
+        assertCase("real-statfs-parent-probe", uncreated.ok === true && uncreated.skipped === false && typeof uncreated.freeBytes === "number", uncreated);
+        plugin.config.lanSyncMinHomeDiskFree = "999999999999";
+        const blocked = lanTempReceiveDiskSpaceCheck(plugin, tmpDir, 1024);
+        assertCase("real-statfs-config-blocks", blocked.ok === false && blocked.skipped === false && /磁盘空间不足/.test(blocked.message) && typeof blocked.freeBytes === "number", blocked);
+        plugin.config.lanSyncMinHomeDiskFree = "";
+        const shared = lanTempReceiveDiskSpaceCheck(plugin, "shared://Download", 1024);
+        assertCase("shared-dir-skip", shared.ok === true && shared.skipped === true, shared);
+        const hugeNeed = lanTempReceiveDiskSpaceCheck(plugin, tmpDir, Number(normal.freeBytes) + GB);
+        assertCase("real-statfs-need-blocks", hugeNeed.ok === false && hugeNeed.requiredBytes > Number(normal.freeBytes), hugeNeed);
+    } catch (e) {
+        checks.push({name: "hook-exception", ok: false, detail: (e as Error)?.message || String(e)});
+    } finally {
+        if (tmpDir) {
+            try { req("fs").rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
 }
