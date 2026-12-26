@@ -22,6 +22,7 @@ import {
     restoreLanSyncVersionsBatch,
     resolveLanVersionDir,
     normalizeLanVersionEnv,
+    validateLanExternalVersionCommand,
     normalizeLanCopyRangeMethod,
     type LanSyncVersionEntry,
     type LanSyncVersionGroup,
@@ -806,9 +807,16 @@ export function openLanSyncDialog(plugin: any): Dialog {
                 return;
             }
         }
-        if (t.versioningType === "external" && !t.versionCommand) {
-            showMessage("版本保留选 external 时需要填写版本命令（命令负责把原文件移走或删除）", 4000, "error");
-            return;
+        if (t.versioningType === "external") {
+            if (!t.versionCommand) {
+                showMessage("版本保留选 external 时需要填写版本命令（命令负责把原文件移走或删除）", 4000, "error");
+                return;
+            }
+            const commandCheck = validateLanExternalVersionCommand(t.versionCommand);
+            if (!commandCheck.ok) {
+                showMessage(commandCheck.error, 4500, "error");
+                return;
+            }
         }
         try {
             resolveLanVersionDir({versionDir: t.versionDir, markerName: t.markerName});

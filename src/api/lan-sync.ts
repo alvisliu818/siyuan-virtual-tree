@@ -11751,15 +11751,61 @@ export function buildExternalLanVersionEnv(
     return env;
 }
 
+// 参考 Syncthing 97cb72a60：外部版本命令模板里，占位符一旦与 shell 特殊字符出现在同一参数，
+// 恶意/异常文件名可能借 shell 展开执行额外命令，因此在占位符替换前直接拒绝这类参数。
+const LAN_EXTERNAL_VERSION_UNSAFE_CHARS = "\u0060\"'<>;|!#$&*? \n\r\t";
+const LAN_EXTERNAL_VERSION_PLACEHOLDERS = ["%FOLDER_PATH%", "%FILE_PATH%", "%RELATIVE_PATH%", "%FOLDER_FILESYSTEM%"] as const;
+
+export interface LanExternalVersionCommandCheck {
+    ok: boolean;
+    args: string[];
+    error: string;
+}
+
+function describeLanExternalVersionUnsafeChar(ch: string): string {
+    if (ch === " ") return "空格";
+    if (ch === "\n") return "换行";
+    if (ch === "\r") return "回车";
+    if (ch === "\t") return "制表符";
+    return `「${ch}」`;
+}
+
+/** 校验外部版本命令模板：拆分参数后，任何包含占位符的参数都不得含 shell 特殊字符（引号在拆分时已去掉外层）。 */
+export function validateLanExternalVersionCommand(command: string): LanExternalVersionCommandCheck {
+    let args: string[];
+    try {
+        args = splitLanCommandLine(String(command ?? ""));
+    } catch (e) {
+        return {ok: false, args: [], error: `外部版本命令无效：${(e as Error)?.message || e}`};
+    }
+    if (!args.length || !String(args[0] ?? "").trim()) {
+        return {ok: false, args: [], error: "外部版本命令为空"};
+    }
+    for (const word of args) {
+        const placeholder = LAN_EXTERNAL_VERSION_PLACEHOLDERS.find(key => word.includes(key));
+        if (!placeholder) continue;
+        for (const ch of word) {
+            if (!LAN_EXTERNAL_VERSION_UNSAFE_CHARS.includes(ch)) continue;
+            return {
+                ok: false,
+                args: [],
+                error: `外部版本命令不安全：占位符 ${placeholder} 所在参数包含 shell 特殊字符（${describeLanExternalVersionUnsafeChar(ch)}），请直接传占位符（可给整个参数加外层引号），不要嵌套引号或拼接 ; | & $ 等字符`,
+            };
+        }
+    }
+    return {ok: true, args, error: ""};
+}
+
 /** 执行 Syncthing external 版本器风格的命令:成功返回后原文件必须已被移走/删除（由命令负责归档）。 */
 export async function runExternalLanVersionCommand(command: string, folderPath: string, rel: string, envText?: string): Promise<void> {
+    const checked = validateLanExternalVersionCommand(command);
+    if (!checked.ok) throw new Error(checked.error);
+    const rawArgs = checked.args;
     const nreq = reqNode();
     const pathMod = nreq("path");
     const cp = nreq("child_process");
     const folderAbs = resolveRootAbs(folderPath);
     const fileAbs = pathMod.join(folderAbs, rel);
-    const rawArgs = splitLanCommandLine(command);
-    if (!rawArgs.length || !String(rawArgs[0] ?? "").trim()) throw new Error("外部版本命令为空");
     const vars: Record<string, string> = {
         "%FOLDER_PATH%": folderAbs,
         "%FILE_PATH%": fileAbs,
@@ -18456,6 +18502,128 @@ export async function lanSyncRootWatchAggregator0593ForTest(): Promise<any> {
             JSON.stringify({fires, collapses}));
     } catch (e: any) {
         record("scheduler_collapse_limit_notifies_once_and_fires", false, String(e?.stack || e));
+    }
+    return {skipped: false, integrationSkipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
+/** 调试/测试：0.6.594 外部版本命令模板注入防护（参考 Syncthing 97cb72a60 / 733f63592）。 */
+export async function lanSyncExternalVersionCommand0594ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    try {
+        const r = validateLanExternalVersionCommand("echo %FOLDER_PATH% %FILE_PATH%");
+        record("safe_unquoted_placeholders",
+            r.ok && r.args.length === 3 && r.args[0] === "echo" && r.args[1] === "%FOLDER_PATH%" && r.args[2] === "%FILE_PATH%",
+            JSON.stringify(r));
+    } catch (e: any) {
+        record("safe_unquoted_placeholders", false, String(e?.stack || e));
+    }
+    try {
+        const r1 = validateLanExternalVersionCommand(`echo "%FOLDER_PATH%/%FILE_PATH%"`);
+        const r2 = validateLanExternalVersionCommand(`echo '%FOLDER_PATH%/%FILE_PATH%'`);
+        record("quoted_combined_path_safe",
+            r1.ok && r1.args.length === 2 && r1.args[1] === "%FOLDER_PATH%/%FILE_PATH%"
+            && r2.ok && r2.args.length === 2 && r2.args[1] === "%FOLDER_PATH%/%FILE_PATH%",
+            JSON.stringify({r1, r2}));
+    } catch (e: any) {
+        record("quoted_combined_path_safe", false, String(e?.stack || e));
+    }
+    try {
+        const r = validateLanExternalVersionCommand(`archive --root %FOLDER_PATH% --file %FILE_PATH% --rel %RELATIVE_PATH% --fs %FOLDER_FILESYSTEM%`);
+        const all = r.args.join(" ");
+        record("safe_all_placeholder_context_keys",
+            r.ok && r.args.length === 9 && ["%FOLDER_PATH%", "%FILE_PATH%", "%RELATIVE_PATH%", "%FOLDER_FILESYSTEM%"].every(k => all.includes(k)),
+            JSON.stringify(r));
+    } catch (e: any) {
+        record("safe_all_placeholder_context_keys", false, String(e?.stack || e));
+    }
+    const rejectedCases: Array<[string, string]> = [
+        ["nested_quote_token_rejected", `echo "'%FOLDER_PATH%/%FILE_PATH%'"`],
+        ["sh_c_quoted_placeholder_rejected", `sh -c "echo '%FOLDER_PATH%/%FILE_PATH%'"`],
+        ["sh_c_unquoted_placeholder_rejected", `sh -c "echo %FOLDER_PATH%/%FILE_PATH%"`],
+        ["quoted_space_combination_rejected", `echo "%FOLDER_PATH% %FILE_PATH%"`],
+    ];
+    for (const [name, cmd] of rejectedCases) {
+        try {
+            const r = validateLanExternalVersionCommand(cmd);
+            record(name, !r.ok && r.error.includes("不安全") && r.error.includes("占位符"), JSON.stringify({cmd, r}));
+        } catch (e: any) {
+            record(name, false, String(e?.stack || e));
+        }
+    }
+    try {
+        const specials = [";", "|", "&", "$", "\u0060", "<", ">", "!", "#", "*", "?"];
+        const results = specials.map(ch => {
+            const r = validateLanExternalVersionCommand("archive " + ch + "%FILE_PATH%");
+            return {ch, ok: r.ok, error: r.error};
+        });
+        record("shell_metacharacters_with_placeholder_rejected",
+            results.every(x => !x.ok && x.error.includes("不安全")),
+            JSON.stringify(results));
+    } catch (e: any) {
+        record("shell_metacharacters_with_placeholder_rejected", false, String(e?.stack || e));
+    }
+    try {
+        const safeExe = validateLanExternalVersionCommand(`%FOLDER_PATH%/archive.sh %FILE_PATH%`);
+        const unsafeExe = validateLanExternalVersionCommand(`"%FOLDER_PATH%/my script.sh" %FILE_PATH%`);
+        record("placeholder_in_executable_token_checked",
+            safeExe.ok && safeExe.args[0] === "%FOLDER_PATH%/archive.sh"
+            && !unsafeExe.ok && unsafeExe.error.includes("不安全"),
+            JSON.stringify({safeExe, unsafeExe}));
+    } catch (e: any) {
+        record("placeholder_in_executable_token_checked", false, String(e?.stack || e));
+    }
+    try {
+        const r = validateLanExternalVersionCommand(`echo "hello;world" --note "a|b"`);
+        record("safe_literal_special_without_placeholder",
+            r.ok && r.args.length === 4 && r.args[1] === "hello;world" && r.args[2] === "--note" && r.args[3] === "a|b",
+            JSON.stringify(r));
+    } catch (e: any) {
+        record("safe_literal_special_without_placeholder", false, String(e?.stack || e));
+    }
+    try {
+        const emptyPlain = validateLanExternalVersionCommand("");
+        const emptySpaces = validateLanExternalVersionCommand("   ");
+        const emptyQuoted = validateLanExternalVersionCommand(`""`);
+        record("empty_or_blank_command_rejected",
+            !emptyPlain.ok && emptyPlain.error.includes("为空")
+            && !emptySpaces.ok && emptySpaces.error.includes("为空")
+            && !emptyQuoted.ok && emptyQuoted.error.includes("为空"),
+            JSON.stringify({emptyPlain, emptySpaces, emptyQuoted}));
+    } catch (e: any) {
+        record("empty_or_blank_command_rejected", false, String(e?.stack || e));
+    }
+    try {
+        const r = validateLanExternalVersionCommand(`echo "%FILE_PATH%`);
+        record("unterminated_quote_rejected",
+            !r.ok && r.error.includes("外部版本命令无效") && r.error.includes("引号未闭合"),
+            JSON.stringify(r));
+    } catch (e: any) {
+        record("unterminated_quote_rejected", false, String(e?.stack || e));
+    }
+    try {
+        let msg = "";
+        try {
+            await runExternalLanVersionCommand(`sh -c "echo %FILE_PATH%"`, "C:/sync", "a.txt");
+        } catch (e: any) {
+            msg = String(e?.message || e);
+        }
+        record("runtime_rejects_unsafe_before_spawn", msg.includes("不安全") && msg.includes("%FILE_PATH%"), msg);
+    } catch (e: any) {
+        record("runtime_rejects_unsafe_before_spawn", false, String(e?.stack || e));
+    }
+    try {
+        let msg = "";
+        try {
+            await runExternalLanVersionCommand(`""`, "C:/sync", "a.txt");
+        } catch (e: any) {
+            msg = String(e?.message || e);
+        }
+        record("runtime_rejects_empty_before_spawn", msg.includes("为空"), msg);
+    } catch (e: any) {
+        record("runtime_rejects_empty_before_spawn", false, String(e?.stack || e));
     }
     return {skipped: false, integrationSkipped: false, checks, ok: checks.every(c => c.pass)};
 }

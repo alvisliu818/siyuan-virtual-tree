@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.594",
+        title: "外部版本命令模板注入防护",
+        body: [
+            "- 参考 Syncthing `97cb72a60`（外部版本命令安全校验）与 `733f63592`（空命令处理）：external 版本归档命令支持 `%FOLDER_PATH%` / `%FILE_PATH%` / `%RELATIVE_PATH%` / `%FOLDER_FILESYSTEM%` 占位符，但原先未检查占位符所在参数是否混入 shell 特殊字符；`sh -c`、嵌套引号或拼接 `; | & $` 等写法下，带特殊字符的文件名可能被 shell 二次展开",
+            "- 新增跨端纯函数 `validateLanExternalVersionCommand`：拆分参数后，凡包含占位符的参数都不得含反引号、单双引号、`< > ; ! # $ & * ?` 或空白等危险字符；外层整参数引号（如 `\"%FOLDER_PATH%/%FILE_PATH%\"`）在拆分时已去除，仍属安全写法；不含占位符的普通字面参数不受影响；空命令、空引号命令与未闭合引号均给出明确中文错误",
+            "- 运行链路 `runExternalLanVersionCommand` 在创建 Node 子进程前强制校验并拒绝不安全命令；桌面端任务对话框保存 external 任务时同步校验并提示错误；新增 `lanSyncExternalVersionCommand0594ForTest` 自检（14 项纯逻辑/运行时检查）及 `lanSyncExternalVersionCommand0594ForTestHook`；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.593",
         title: "共享根监听事件聚合与最长等待",
         body: [
