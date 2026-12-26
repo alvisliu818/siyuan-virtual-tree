@@ -2424,6 +2424,15 @@ function cleanTempRel(input: string): string {
     return sanitizeLanTempRelPath(input);
 }
 
+/** 参考 LocalSend FilePathStringExt.withCount + file_saver.dart：同名自动改名时把已有 ` (N)` 序号替换为递增计数（保留扩展名大小写，隐藏文件前导点属于文件名）。 */
+export function lanTempNameWithCount(name: string, count: number): string {
+    const {stem, ext} = splitLanTempCollisionName(String(name || ""));
+    const n = Math.max(1, Math.floor(Number(count) || 1));
+    const match = /^(.*) \(\d+\)$/.exec(stem);
+    const base = match ? match[1] : stem;
+    return `${base} (${n})${ext}`;
+}
+
 function dedupeTempRel(rel: string, used: Set<string>): string {
     if (!used.has(rel)) {
         used.add(rel);
@@ -2432,11 +2441,8 @@ function dedupeTempRel(rel: string, used: Set<string>): string {
     const slash = rel.lastIndexOf("/");
     const dir = slash >= 0 ? rel.slice(0, slash + 1) : "";
     const name = slash >= 0 ? rel.slice(slash + 1) : rel;
-    const dot = name.lastIndexOf(".");
-    const stem = dot > 0 ? name.slice(0, dot) : name;
-    const ext = dot > 0 ? name.slice(dot) : "";
     for (let n = 1; n < 100000; n++) {
-        const candidate = `${dir}${stem} (${n})${ext}`;
+        const candidate = `${dir}${lanTempNameWithCount(name, n)}`;
         if (!used.has(candidate)) {
             used.add(candidate);
             return candidate;
@@ -2465,10 +2471,9 @@ function resolveParentRelAbs(receiveDir: string, rel: string, fs: any, pathMod: 
         let exists: any = null;
         try { exists = fs.lstatSync(pathMod.join(prefix, seg)); } catch { /* 不存在 */ }
         if (exists && !exists.isDirectory()) {
-            const {stem, ext} = splitLanTempCollisionName(seg);
             let picked = false;
             for (let n = 1; n < 100000; n++) {
-                const candidate = `${stem} (${n})${ext}`;
+                const candidate = lanTempNameWithCount(seg, n);
                 let st: any = null;
                 try { st = fs.lstatSync(pathMod.join(prefix, candidate)); } catch { /* 不存在，可用 */ }
                 if (!st) {
@@ -2499,9 +2504,8 @@ function uniqueDestinationAbs(receiveDir: string, rel: string, fs: any, pathMod:
     const slash = candidateRel.lastIndexOf("/");
     const dir = slash >= 0 ? candidateRel.slice(0, slash + 1) : "";
     const name = slash >= 0 ? candidateRel.slice(slash + 1) : candidateRel;
-    const {stem, ext} = splitLanTempCollisionName(name);
     for (let n = 1; n < 100000; n++) {
-        candidateRel = `${dir}${stem} (${n})${ext}`;
+        candidateRel = `${dir}${lanTempNameWithCount(name, n)}`;
         candidate = pathMod.join(receiveDir, ...candidateRel.split("/"));
         if (!fs.existsSync(candidate)) return {abs: candidate, rel: candidateRel};
     }
@@ -6765,10 +6769,9 @@ async function resolveParentRelShared(receiveDir: string, rel: string): Promise<
         const checkPath = (name: string): string => tempJoinVPath(receiveDir, [...resolved, name].join("/"));
         const st = await sharedStat(checkPath(seg));
         if (st && !st.isDir) {
-            const {stem, ext} = splitLanTempCollisionName(seg);
             let picked = false;
             for (let n = 1; n < 100000; n++) {
-                const candidate = `${stem} (${n})${ext}`;
+                const candidate = lanTempNameWithCount(seg, n);
                 const cst = await sharedStat(checkPath(candidate));
                 if (!cst || cst.isDir) {
                     chosen = candidate;
@@ -6793,9 +6796,8 @@ async function uniqueDestinationShared(receiveDir: string, rel: string): Promise
     const slash = parentRel.lastIndexOf("/");
     const dir = slash >= 0 ? parentRel.slice(0, slash + 1) : "";
     const name = slash >= 0 ? parentRel.slice(slash + 1) : parentRel;
-    const {stem, ext} = splitLanTempCollisionName(name);
     for (let n = 1; n < 100000; n++) {
-        const candidateRel = `${dir}${stem} (${n})${ext}`;
+        const candidateRel = `${dir}${lanTempNameWithCount(name, n)}`;
         if (!(await exists(candidateRel))) return {vpath: tempJoinVPath(receiveDir, candidateRel), rel: candidateRel};
     }
     throw new Error("同名文件过多，无法保存");
@@ -8814,6 +8816,65 @@ export async function lanTempFavoriteAlias0578ForTest(_plugin?: any): Promise<{o
         add("selftest_outer_exception", false, String((e as Error)?.message || e));
     }
     return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.579 同名文件序号递增去重自检：参考 LocalSend withCount/file_saver，已有 ` (N)` 序号替换式递增，桌面端额外跑真实磁盘冲突解析。 */
+export async function lanTempNameCount0579ForTest(): Promise<{ok: boolean; skipped?: boolean; platform?: string; checks: Array<{name: string; pass: boolean; detail?: string}>; skippedReason?: string}> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const add = (name: string, pass: boolean, detail?: string): void => { checks.push({name, pass: !!pass, ...(detail ? {detail} : {})}); };
+    try {
+        const cases: Array<[string, string, number, string]> = [
+            ["name_without_ext_count_1", "myFile", 1, "myFile (1)"],
+            ["name_count_replaces_existing", "myFile (1)", 2, "myFile (2)"],
+            ["name_keep_ext", "photo.jpg", 2, "photo (2).jpg"],
+            ["name_replace_existing_keep_ext", "photo (1).jpg", 3, "photo (3).jpg"],
+            ["name_keep_ext_case", "Photo.JPG", 2, "Photo (2).JPG"],
+            ["leading_dot_no_ext", ".bashrc", 2, ".bashrc (2)"],
+            ["leading_dot_with_ext", ".config.json", 2, ".config (2).json"],
+        ];
+        for (const [name, input, count, expected] of cases) {
+            const got = lanTempNameWithCount(input, count);
+            add(name, got === expected, JSON.stringify({input, count, got, expected}));
+        }
+        const d1 = dedupeTempRel("photo (1).jpg", new Set(["photo (1).jpg"]));
+        add("dedupe_existing_counter", d1 === "photo (2).jpg", d1);
+        const d2 = dedupeTempRel("myFile (1)", new Set(["myFile (1)", "myFile (2)"]));
+        add("dedupe_chain", d2 === "myFile (3)", d2);
+        const d3 = dedupeTempRel(".bashrc", new Set([".bashrc"]));
+        add("dedupe_leading_dot", d3 === ".bashrc (1)", d3);
+    } catch (e) {
+        add("pure_exception", false, String((e as Error)?.stack || e));
+    }
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.pass), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，仅执行纯逻辑断言"};
+    }
+    try {
+        const fs = req("fs");
+        const pathMod = req("path");
+        const os = req("os");
+        const tmp = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-count0579-"));
+        try {
+            fs.writeFileSync(pathMod.join(tmp, "photo (1).jpg"), "x");
+            const r1 = resolveLanTempDestinationForTest(tmp, "photo (1).jpg", false);
+            add("disk_counted_file_increments", r1.rel === "photo (2).jpg", JSON.stringify(r1));
+            fs.writeFileSync(pathMod.join(tmp, ".bashrc"), "x");
+            const r2 = resolveLanTempDestinationForTest(tmp, ".bashrc", false);
+            add("disk_hidden_file", r2.rel === ".bashrc (1)", JSON.stringify(r2));
+            fs.writeFileSync(pathMod.join(tmp, ".config.json"), "x");
+            fs.writeFileSync(pathMod.join(tmp, ".config (1).json"), "x");
+            const r3 = resolveLanTempDestinationForTest(tmp, ".config.json", false);
+            add("disk_hidden_ext_existing_counter", r3.rel === ".config (2).json", JSON.stringify(r3));
+            fs.writeFileSync(pathMod.join(tmp, "docs (1)"), "x");
+            const r4 = resolveLanTempDestinationForTest(tmp, "docs (1)/a.txt", false);
+            add("disk_parent_counted_increments", r4.rel === "docs (2)/a.txt", JSON.stringify(r4));
+        } finally {
+            try { fs.rmSync(tmp, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    } catch (e) {
+        add("disk_exception", false, String((e as Error)?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), skipped: false, platform: "desktop", checks};
 }
 
 const LOCAL_SEND_MIME_BY_EXT: Record<string, string> = {"123":"application/vnd.lotus-1-2-3",

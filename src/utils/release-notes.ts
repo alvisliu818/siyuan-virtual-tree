@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.579",
+        title: "同名文件序号递增去重",
+        body: [
+            "- 参考 LocalSend `file_path_helper.dart` `FilePathStringExt.withCount` 与 `file_saver.dart`：同名文件自动改名遇到已带 ` (1)` 等序号的文件名时不再叠加为 `name (1) (1)`，而是替换式递增为 `name (2)`",
+            "- 保持无扩展名文件不追加尾点、扩展名大小写不变、隐藏文件前导点属于文件名（`.bashrc` → `.bashrc (2)`、`.config.json` → `.config (2).json`）；统一用于临时接收批次去重、桌面端同名文件/父级目录冲突与移动端共享存储同名文件/父级目录冲突解析",
+            "- 保留原有同名覆盖、自动改名与父级目录冲突防护策略；新增 `lanTempNameWithCount` 与 `lanTempNameCount0579ForTest` 自检及 `lanTempNameCount0579ForTestHook`；所有改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.578",
         title: "收藏设备别名自动刷新",
         body: [
