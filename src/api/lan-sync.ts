@@ -1702,6 +1702,7 @@ export function classifyLanSyncFailureReason(reason: unknown): LanSyncFailedItem
     // 自动合并失败会转人工冲突，属于正常冲突处理而不是失败项
     if (/自动合并失败.*转人工冲突/.test(r)) return null;
     if (!/失败/.test(r) && !/无法删除共享文件/.test(r)) return null;
+    if (/扫描.*失败|对端扫描失败/.test(r)) return "scan";
     if (/^推送失败|镜像远端.*推送失败/.test(r)) return "push";
     if (/^拉取失败|镜像远端拉取失败/.test(r)) return "pull";
     if (/删除.*失败|无法删除共享文件/.test(r)) return "delete";
@@ -2273,6 +2274,85 @@ export function lanSyncLocalClientId(): string {
     return localClientInstanceId;
 }
 const rootRevisions = new Map<string, {revision: number; updatedAt: number}>();
+// /list 扫描根目录时收集子路径读取失败（参考 Syncthing scanErrors）：上报给同步端，
+// 防止「对端某目录暂时不可读」被误判成「对端已删除该目录下的文件」而删除本端文件。
+const LAN_LIST_SCAN_ERRORS_MAX = 500;
+export interface LanRemoteListScanError {
+    /** 相对共享根的路径；空字符串表示整个根目录状态未知（根不可读/错误列表被截断） */
+    rel: string;
+    reason: string;
+}
+export interface LanRemoteListInfo {
+    scanErrors: LanRemoteListScanError[];
+    scanErrorsTruncated: boolean;
+}
+export interface LanRemoteListResult extends LanRemoteListInfo {
+    files: Record<string, {size: number; mtimeMs: number}>;
+}
+function normalizeLanRemoteListScanErrorRel(raw: unknown): string {
+    const s = String(raw ?? "").trim().replace(/\\/g, "/");
+    if (!s || s === "." || s === "/" || s === "./") return "";
+    const norm = normalizeLanFailedItemPath(s);
+    return norm === "." ? "" : norm;
+}
+function createLanListScanErrorCollector(): {
+    scanErrors: LanRemoteListScanError[];
+    truncated: boolean;
+    add: (rel: string, reason: string) => void;
+} {
+    const scanErrors: LanRemoteListScanError[] = [];
+    const seen = new Set<string>();
+    let truncated = false;
+    return {
+        scanErrors,
+        get truncated(): boolean { return truncated; },
+        add(rel: string, reason: string): void {
+            if (truncated) return;
+            const norm = normalizeLanRemoteListScanErrorRel(rel);
+            if (seen.has(norm)) return;
+            if (scanErrors.length >= LAN_LIST_SCAN_ERRORS_MAX) {
+                truncated = true;
+                return;
+            }
+            seen.add(norm);
+            scanErrors.push({rel: norm, reason: String(reason || "扫描失败").slice(0, 500)});
+        },
+    };
+}
+function parseLanRemoteListPayload(raw: unknown): LanRemoteListResult {
+    const data: any = raw && typeof raw === "object" ? raw : {};
+    const files = data.files && typeof data.files === "object" && !Array.isArray(data.files)
+        ? data.files as Record<string, {size: number; mtimeMs: number}>
+        : {};
+    const scanErrors: LanRemoteListScanError[] = [];
+    const seen = new Set<string>();
+    let truncated = data.scanErrorsTruncated === true;
+    if (data.scanErrors !== undefined && data.scanErrors !== null) {
+        if (!Array.isArray(data.scanErrors)) {
+            truncated = true;
+        } else {
+            for (const item of data.scanErrors) {
+                if (!item || typeof item !== "object") {
+                    truncated = true;
+                    continue;
+                }
+                const rel = normalizeLanRemoteListScanErrorRel((item as any).rel);
+                if (seen.has(rel)) continue;
+                if (scanErrors.length >= LAN_LIST_SCAN_ERRORS_MAX) {
+                    truncated = true;
+                    break;
+                }
+                seen.add(rel);
+                scanErrors.push({rel, reason: String((item as any).reason || "对端扫描失败").slice(0, 500)});
+            }
+        }
+    }
+    if (truncated && !seen.has("")) {
+        scanErrors.push({rel: "", reason: "对端扫描错误列表不完整，远端目录状态未知"});
+        seen.add("");
+    }
+    return {files, scanErrors, scanErrorsTruncated: truncated};
+}
 // 大目录清单缓存:51k 文件逐个 stat 很慢,同一瞬间多个客户端/多轮请求命中同一版本时复用结果;
 // 版本号变化(fs.watch / 写入接口)立即失效,外部云盘同步带来的改动靠 watcher 推进版本号。
 const rootListCache = new Map<string, {
@@ -2281,7 +2361,7 @@ const rootListCache = new Map<string, {
     updatedAt: number;
     files: Record<string, {size: number; mtimeMs: number}>;
 }>();
-const rootListInflight = new Map<string, Promise<Record<string, {size: number; mtimeMs: number}>>>();
+const rootListInflight = new Map<string, Promise<LanRemoteListResult>>();
 const ROOT_LIST_CACHE_MS = 4000;
 
 const rootWatchSuppressUntil = new Map<string, number>();
@@ -3242,8 +3322,9 @@ async function walkFilesAsync(
     try {
         entries = await withFsTimeout(fsp.readdir(abs, {withFileTypes: true}), 30000, abs);
     } catch (e) {
-        // 子目录在遍历期间消失（ENOENT/ENOTDIR）按正常并发变更静默跳过；其它失败按 Syncthing scanErrors 上报，不静默吞掉。
-        if (!isLanWalkTransientMissingError(e) && onScanError && rel) onScanError(rel, `读取目录失败: ${(e as Error)?.message || e}`);
+        // 子目录在遍历期间消失（ENOENT/ENOTDIR）按正常并发变更静默跳过；其它失败按 Syncthing scanErrors 上报，
+        // 不静默吞掉。根目录（rel 为空）无论是权限错误还是瞬时消失都必须上报：空清单会被对端误判成目录被清空。
+        if (onScanError && (!rel || !isLanWalkTransientMissingError(e))) onScanError(rel, `读取目录失败: ${(e as Error)?.message || e}`);
         entries = [];
     } finally {
         releaseWalkSlot(slot);
@@ -5085,17 +5166,18 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             // 先锁定本次扫描开始前的版本号:扫描期间若文件变化,缓存版本与当前版本不一致,下次自动重扫
             const startedRevision = currentRevision;
             const startedUpdatedAt = rev?.updatedAt || 0;
-            pending = (async () => {
+            pending = (async (): Promise<LanRemoteListResult> => {
                 const nreq = reqNode();
                 const f = nreq("fs");
                 const pathMod = nreq("path");
                 const files: Record<string, {size: number; mtimeMs: number}> = {};
                 const startedAt = Date.now();
+                const scanCollector = createLanListScanErrorCollector();
                 markAgentScan({running: true, dir: "", files: 0, startedAt});
                 try {
                     await walkFilesAsync(f.promises, pathMod, abs, "", files as any, allow, undefined, (dir, count) => {
                         markAgentScan({running: true, dir, files: count});
-                    }, undefined, rootTask?.junctionsAsDirs === true, rootTask?.autoNormalize !== false, resolveLanKeepTemporariesMs(rootTask));
+                    }, undefined, rootTask?.junctionsAsDirs === true, rootTask?.autoNormalize !== false, resolveLanKeepTemporariesMs(rootTask), (rel, reason) => scanCollector.add(rel, reason));
                     if (rootSkipCloud) {
                         const skippedCloud = await detectWindowsCloudPlaceholderRels(abs, Object.keys(files));
                         for (const rel of skippedCloud) delete files[rel];
@@ -5103,13 +5185,23 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 } finally {
                     markAgentScan({running: false, dir: "", files: Object.keys(files).length});
                 }
-                rootListCache.set(cacheKey, {
-                    at: Date.now(),
-                    revision: startedRevision,
-                    updatedAt: startedUpdatedAt,
+                // 根目录本身不可读/消失：不能返回空清单（会被对端当成目录被清空并传播删除），直接按 500 报错。
+                const rootError = scanCollector.scanErrors.find(item => item.rel === "");
+                if (rootError) throw new Error(rootError.reason || "读取共享根目录失败");
+                const clean = scanCollector.scanErrors.length === 0 && !scanCollector.truncated;
+                if (clean) {
+                    rootListCache.set(cacheKey, {
+                        at: Date.now(),
+                        revision: startedRevision,
+                        updatedAt: startedUpdatedAt,
+                        files,
+                    });
+                }
+                return {
                     files,
-                });
-                return files;
+                    scanErrors: scanCollector.scanErrors.slice(),
+                    scanErrorsTruncated: scanCollector.truncated,
+                };
             })();
             rootListInflight.set(cacheKey, pending);
             void pending.catch(() => undefined).finally(() => {
@@ -5117,8 +5209,11 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             });
         }
         try {
-            const files = await pending;
-            json(res, 200, {files});
+            const result = await pending;
+            const body: any = {files: result.files};
+            if (result.scanErrors.length) body.scanErrors = result.scanErrors;
+            if (result.scanErrorsTruncated) body.scanErrorsTruncated = true;
+            json(res, 200, body);
         } catch (e) {
             json(res, 500, {error: `扫描共享根失败: ${(e as Error)?.message || e}`});
         }
@@ -7277,7 +7372,7 @@ function buildLanListHintDirs(hints?: Record<string, ScanHint>): Record<string, 
     return Object.keys(out).length ? out : undefined;
 }
 
-async function lanList(task: LanSyncTask, hints?: Record<string, ScanHint>, stignoreRules = ""): Promise<Record<string, {size: number; mtimeMs: number}>> {
+async function lanList(task: LanSyncTask, hints?: Record<string, ScanHint>, stignoreRules = ""): Promise<LanRemoteListResult> {
     try {
         const hintDirs = buildLanListHintDirs(hints);
         const agent = localAgentFor(task);
@@ -7287,14 +7382,14 @@ async function lanList(task: LanSyncTask, hints?: Record<string, ScanHint>, stig
                 rootId: task.remoteRootId,
                 ...(hintDirs ? {hintDirs} : {}),
             });
-            return data?.files || {};
+            return parseLanRemoteListPayload(data);
         }
         // daemon 跑同步时本进程没有 agent 连接,请求会先打到本机 LAN 服务的 POST /list,
         // 由 renderer 再把 hintDirs 转发给手机 agent;旧对端不支持 POST 时退回 GET。
         if (hintDirs && Object.keys(hintDirs).length) {
             try {
                 const data = await remoteJson(task, "/api/lan-sync/list", "POST", JSON.stringify({rootId: task.remoteRootId, hintDirs}), 960000);
-                return data?.files || {};
+                return parseLanRemoteListPayload(data);
             } catch (e) {
                 const status = Number((e as any)?.status || 0);
                 if (status !== 404 && status !== 405) throw e;
@@ -7303,7 +7398,7 @@ async function lanList(task: LanSyncTask, hints?: Record<string, ScanHint>, stig
         // 手机端 shared:// 共享存储逐个目录走 JSAndroid 桥,几万文件可能要 5~10 分钟;
         // agent 侧 list 等 15 分钟,这里客户端要比它再多留一点余量,避免扫描还在跑就被超时打断。
         const data = await remoteJson(task, `/api/lan-sync/list?rootId=${encodeURIComponent(task.remoteRootId)}${lanListRulesQuery(task, stignoreRules)}`, "GET", undefined, 960000);
-        return data?.files || {};
+        return parseLanRemoteListPayload(data);
     } catch (e) {
         throw new Error(`列举对端目录失败: ${(e as Error)?.message || e}`);
     }
@@ -7689,7 +7784,7 @@ export async function lanSendLocalPath(
 
     let existing = new Set<string>();
     try {
-        existing = new Set(Object.keys(await lanList(task)));
+        existing = new Set(Object.keys((await lanList(task)).files));
     } catch { /* 列目录失败不阻断发送,退化为直接覆盖 */ }
 
     // 文件夹名与对端已有目录冲突时,整体换成「发送副本」目录,避免混在一起
@@ -9069,12 +9164,21 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             const scanRules = stignoreRules
                 ? {...task, excludeRules: [String(task.excludeRules || ""), stignoreRules].filter(Boolean).join("\n")}
                 : task;
-            return {files: await localFs.scan(root, r => relPathAllowed(scanRules, r), hints, undefined, {
+            const listScanCollector = createLanListScanErrorCollector();
+            const files = await localFs.scan(root, r => relPathAllowed(scanRules, r), hints, undefined, {
                 junctionsAsDirs: task.junctionsAsDirs === true,
                 autoNormalize: task.autoNormalize !== false,
                 keepTemporariesMs: resolveLanKeepTemporariesMs(task),
                 skipCloudPlaceholders: task.skipCloudPlaceholders === true,
-            })};
+                onScanError: (rel, reason) => listScanCollector.add(rel, reason),
+            });
+            const rootListError = listScanCollector.scanErrors.find(item => item.rel === "");
+            if (rootListError) throw new Error(rootListError.reason || "读取共享根目录失败");
+            return {
+                files,
+                ...(listScanCollector.scanErrors.length ? {scanErrors: listScanCollector.scanErrors} : {}),
+                ...(listScanCollector.truncated ? {scanErrorsTruncated: true} : {}),
+            };
         } catch (e) {
             throw new Error(`list ${root}: ${(e as Error)?.message || e}`);
         }
@@ -9645,6 +9749,11 @@ const kernelSyncFs: SyncFs = {
             if (!parentListed) {
                 throw new Error(`本地同步目录不存在或无法读取：「${root}」（移动端请确认 /data/... 路径）`);
             }
+            // 已有基线（hints 非空）但根目录不见了：不能当成「首次同步的空目录」返回空清单，
+            // 否则会被对端/本机按“全部已删除”传播删除；上报根扫描失败（参考 Syncthing 文件夹缺失错误）。
+            if (hints && Object.keys(hints).length > 0) {
+                opts?.onScanError?.("", `同步根目录不存在或无法读取：「${root}」`);
+            }
             return {};
         }
         const out: Record<string, FileMeta> = {};
@@ -9902,6 +10011,9 @@ const sharedSyncFs: SyncFs = {
             }
             if (!parentListed) {
                 throw new Error(`本地同步目录不存在或无法读取：「${root}」${(e as Error)?.message ? `（${(e as Error).message}）` : ""}`);
+            }
+            if (hints && Object.keys(hints).length > 0) {
+                opts?.onScanError?.("", `同步根目录不存在或无法读取：「${root}」`);
             }
             return {};
         }
@@ -10389,8 +10501,8 @@ export async function previewLanSyncTask(plugin: PluginWithConfig, task: LanSync
 // 远端访问抽象:LAN(HTTP 对端/agent 隧道)与 OneDrive(Graph API)各提供一个实现,
 // 三方比对/删除语义/冲突策略完全共用。
 export interface RemoteFs {
-    /** 递归文件清单 {rel: {size, mtimeMs}};hints 仅作共享目录截断补齐线索 */
-    list(hints?: Record<string, ScanHint>): Promise<Record<string, FileMeta>>;
+    /** 递归文件清单 {rel: {size, mtimeMs}};hints 仅作共享目录截断补齐线索;onListInfo 回传扫描失败路径等清单元信息 */
+    list(hints?: Record<string, ScanHint>, onListInfo?: (info: LanRemoteListInfo) => void): Promise<Record<string, FileMeta>>;
     read(rel: string): Promise<{dataBase64: string; size: number; mtimeMs: number}>;
     /** 写入;返回远端**真实** size/mtime(OneDrive 是服务端时间,LAN 是 utimes 后的值)与内容哈希 */
     write(rel: string, dataBase64: string, mtimeMs: number): Promise<{size: number; mtimeMs: number; hash?: string}>;
@@ -11936,12 +12048,15 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         ...(signal ? {signal} : {}),
         onCloudPlaceholderSkip: (rel: string) => cloudSkipped.add(rel),
         onScanError: (rel, reason) => {
-            const norm = normalizeLanFailedItemPath(rel);
-            if (!norm || scanErrors.length >= MAX_FAILED_ITEMS_PER_TASK) return;
-            if (scanErrors.some(item => item.rel === norm)) return;
-            scanErrors.push({rel: norm, reason: String(reason || "扫描失败").slice(0, 500)});
+            const norm = String(rel ?? "").trim() ? normalizeLanFailedItemPath(rel) : "";
+            const itemRel = norm || ".";
+            if (scanErrors.length >= MAX_FAILED_ITEMS_PER_TASK) return;
+            if (scanErrors.some(item => item.rel === itemRel)) return;
+            scanErrors.push({rel: itemRel, reason: String(reason || "扫描失败").slice(0, 500)});
         },
     };
+    let remoteListScanErrors: LanRemoteListScanError[] = [];
+    let remoteListScanErrorsTruncated = false;
     const [allLocal, allRemote] = await Promise.all([
         localFs.scan(localRoot, allowPath, scanHints, scanLocal, localScanOptions),
         (async () => {
@@ -11966,7 +12081,13 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 }, 2000);
             }
             try {
-                const list = await remote.list(scanHints);
+                const list = await remote.list(scanHints, info => {
+                    if (!info) return;
+                    remoteListScanErrors = Array.isArray(info.scanErrors)
+                        ? info.scanErrors.map(item => ({rel: String(item?.rel ?? ""), reason: String(item?.reason || "")}))
+                        : [];
+                    remoteListScanErrorsTruncated = info.scanErrorsTruncated === true;
+                });
                 scanRemote("/", Object.keys(list).length);
                 onProgress?.(`对端清单 ${Object.keys(list).length} 个文件，开始比对…`);
                 return list;
@@ -11981,10 +12102,15 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 否则权限抖动、云盘挂载瞬时失败会把基线里的文件误判成本机删除并传播到对端。
     const localScanErrorPrefixes = new Set<string>();
     for (const item of scanErrors) {
+        if (item?.rel === "." || !String(item?.rel || "").trim()) {
+            localScanErrorPrefixes.add("");
+            continue;
+        }
         const norm = normalizeLanFailedItemPath(item?.rel);
         if (norm) localScanErrorPrefixes.add(norm);
     }
     const isLocalScanErrorPath = (rel: string): boolean => {
+        if (localScanErrorPrefixes.has("")) return true;
         let norm = normalizeLanFailedItemPath(rel);
         if (!norm) return false;
         for (;;) {
@@ -11994,6 +12120,38 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             norm = norm.slice(0, slash);
         }
     };
+    // 对端 /list 扫描失败路径（参考 Syncthing scanErrors）：远端清单里这些路径缺失不代表文件被删，
+    // 本地状态与基线必须原样保留，也不能把本端文件推进/覆盖到对端状态未知的区域。
+    const remoteScanErrorPrefixes = new Set<string>();
+    const addRemoteScanError = (rawRel: unknown, rawReason: unknown): void => {
+        const prefix = normalizeLanRemoteListScanErrorRel(rawRel);
+        if (remoteScanErrorPrefixes.has(prefix)) return;
+        remoteScanErrorPrefixes.add(prefix);
+        const itemRel = prefix || ".";
+        if (scanErrors.length >= MAX_FAILED_ITEMS_PER_TASK) return;
+        if (scanErrors.some(item => item.rel === itemRel)) return;
+        scanErrors.push({rel: itemRel, reason: `对端扫描失败: ${String(rawReason || "扫描失败").slice(0, 480)}`});
+    };
+    for (const item of remoteListScanErrors) addRemoteScanError(item?.rel, item?.reason);
+    if (remoteListScanErrorsTruncated) addRemoteScanError("", "对端扫描错误列表不完整，远端目录状态未知");
+    const isRemoteScanErrorPath = (rel: string): boolean => {
+        if (remoteScanErrorPrefixes.has("")) return true;
+        let norm = normalizeLanFailedItemPath(rel);
+        if (!norm) return false;
+        for (;;) {
+            if (remoteScanErrorPrefixes.has(norm)) return true;
+            const slash = norm.lastIndexOf("/");
+            if (slash <= 0) return false;
+            norm = norm.slice(0, slash);
+        }
+    };
+    if (remoteScanErrorPrefixes.size) {
+        const count = remoteScanErrorPrefixes.size;
+        onProgress?.(`对端有 ${count} 个路径扫描失败，本次不会按对端缺失删除/覆盖本端文件`);
+        detailLog(taskId, "warn", "remote-scan-errors",
+            `对端清单存在 ${count} 个扫描失败路径（远端状态未知，相关路径已跳过并保留基线）`,
+            {data: {失败路径: Array.from(remoteScanErrorPrefixes).slice(0, 20), 截断: remoteListScanErrorsTruncated}});
+    }
     // 任务规则只作用于**同步范围**(双方都按同一套规则过滤,范围不一致的一侧条目按"另一侧不存在"处理)
     const local: Record<string, FileMeta> = {};
     for (const [rel, st] of Object.entries(allLocal)) {
@@ -12002,7 +12160,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     const remoteMap: Record<string, FileMeta> = {};
     for (const [rel, st] of Object.entries(allRemote)) {
         // 本端是未下载的云盘占位文件时，即使对端有同名文件也先跳过：不拉取覆盖、不触发下载
-        if (allowPath(rel) && !cloudSkipped.has(rel)) remoteMap[rel] = st;
+        if (allowPath(rel) && !cloudSkipped.has(rel) && !isRemoteScanErrorPath(rel)) remoteMap[rel] = st;
     }
     if (cloudSkipped.size) {
         onProgress?.(`已跳过 ${cloudSkipped.size} 个未下载的云盘占位文件`);
@@ -12296,7 +12454,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     };
     if (!preserveFilteredBaseline) {
         const canRenamePair = (rel: string): boolean =>
-            !!rel && allowPath(rel) && !cloudSkipped.has(rel) && !forcedPath(rel) && !choices?.[rel] && !ignoredTaskMap[rel] && !isLocalScanErrorPath(rel);
+            !!rel && allowPath(rel) && !cloudSkipped.has(rel) && !forcedPath(rel) && !choices?.[rel] && !ignoredTaskMap[rel]
+            && !isLocalScanErrorPath(rel) && !isRemoteScanErrorPath(rel);
         const claimed = new Set<string>();
         const addKey = (map: Map<string, string[]>, key: string, rel: string): void => {
             const list = map.get(key);
@@ -12497,6 +12656,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         for (const rel of Object.keys(baseline)) {
             if (!allowPath(rel) || forcedPath(rel) || ignoredTaskMap[rel]) continue;
             if (renameDone.has(rel) || renamePairPaths.has(rel) || windowsBlocked.has(rel)) continue;
+            if (isLocalScanErrorPath(rel) || isRemoteScanErrorPath(rel)) continue;
             const l = local[rel];
             const r = remoteMap[rel];
             const b = baseline[rel];
@@ -12543,7 +12703,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     if (!preserveFilteredBaseline) {
         for (const rel of rels) {
             if (!allowPath(rel) || forcedPath(rel)) continue;
-            if (isLocalScanErrorPath(rel)) continue;
+            if (isLocalScanErrorPath(rel) || isRemoteScanErrorPath(rel)) continue;
             if (renameDone.has(rel) || renamePairPaths.has(rel) || windowsBlocked.has(rel)) continue;
             const l = local[rel];
             const r = remoteMap[rel];
@@ -13391,6 +13551,13 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (!l && isLocalScanErrorPath(rel)) {
             plan(rel, "skip", l, r, "本机扫描该路径失败，本地状态未知，已跳过并保留基线");
             skipRel(rel, "本机扫描失败，已跳过并保留基线");
+            continue;
+        }
+        // 对端扫描失败路径：远端状态未知（缺失可能只是权限/瞬时故障），跳过删除/拉取/推送并保留基线，
+        // 防止把本端文件误当成「对端已删除」清掉（参考 Syncthing scanErrors 防误删）。
+        if (isRemoteScanErrorPath(rel)) {
+            plan(rel, "skip", l, r, "对端扫描该路径失败，远端状态未知，已跳过并保留基线");
+            skipRel(rel, "对端扫描失败，已跳过并保留基线");
             continue;
         }
         // 已由重命名捷径处理的旧路径与新路径不再进入普通推送/拉取/删除分支
@@ -14517,7 +14684,11 @@ function logRunSummary(taskId: string, report: LanSyncReport, preview: boolean):
 // LAN 远端实现:HTTP 对端直连/内核代理/agent 隧道请求(写入返回远端 utimes 后的真实值)
 function lanRemoteFs(task: LanSyncTask, chunked = false, stignoreRules = ""): RemoteFs {
     const fs: RemoteFs = {
-        list: (hints) => withRetry(() => lanList(task, hints, stignoreRules)),
+        list: async (hints, onListInfo) => {
+            const result = await withRetry(() => lanList(task, hints, stignoreRules));
+            onListInfo?.({scanErrors: result.scanErrors, scanErrorsTruncated: result.scanErrorsTruncated});
+            return result.files;
+        },
         read: async (rel) => {
             const rd = await withRetry(() => lanRead(task, rel));
             return {dataBase64: rd.data, size: rd.size, mtimeMs: rd.mtimeMs};
@@ -17436,4 +17607,288 @@ export async function lanSyncRootConfinement0591ForTest(): Promise<any> {
         record("native_setup_exception", false, String(e?.message || e));
     }
     return {skipped: false, nativeSkipped, checks, ok: checks.every(c => c.pass)};
+}
+
+/** 调试/测试：0.6.592 对端 /list 扫描失败路径保护（对端缺失不误删本端、不推入未知区域、保留基线，参考 Syncthing scanErrors）。 */
+export async function lanSyncRemoteScanErrorGuard0592ForTest(plugin: PluginWithConfig): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail: String(detail).slice(0, 500)} : {})});
+    };
+    // 纯解析/收集器校验（桌面与安卓都能跑）
+    try {
+        const legacy = parseLanRemoteListPayload({files: {"a.txt": {size: 1, mtimeMs: 2}}});
+        record("parse_legacy_plain_payload",
+            Object.keys(legacy.files).length === 1 && !!legacy.files["a.txt"]
+            && legacy.scanErrors.length === 0 && legacy.scanErrorsTruncated === false,
+            JSON.stringify({files: Object.keys(legacy.files), errors: legacy.scanErrors}));
+        const parsed = parseLanRemoteListPayload({
+            files: {},
+            scanErrors: [
+                {rel: "locked\\sub", reason: "读取目录失败: EACCES"},
+                {rel: "single.txt", reason: "读取文件信息失败: EPERM"},
+                {rel: "locked/sub", reason: "dup"},
+            ],
+        });
+        record("parse_scan_errors_normalized_deduped",
+            parsed.scanErrors.length === 2
+            && parsed.scanErrors[0]?.rel === "locked/sub"
+            && parsed.scanErrors[0]?.reason.includes("EACCES")
+            && parsed.scanErrors[1]?.rel === "single.txt"
+            && parsed.scanErrorsTruncated === false,
+            JSON.stringify(parsed.scanErrors));
+        const truncated = parseLanRemoteListPayload({
+            files: {},
+            scanErrors: [{rel: "locked", reason: "EACCES"}],
+            scanErrorsTruncated: true,
+        });
+        record("parse_truncated_marks_root_unknown",
+            truncated.scanErrorsTruncated === true
+            && truncated.scanErrors.some(item => item.rel === "")
+            && truncated.scanErrors.some(item => item.rel === "locked"),
+            JSON.stringify(truncated.scanErrors));
+        const malformed = parseLanRemoteListPayload({files: {}, scanErrors: "bad"});
+        record("parse_malformed_scan_errors_marks_root_unknown",
+            malformed.scanErrorsTruncated === true && malformed.scanErrors.some(item => item.rel === ""),
+            JSON.stringify(malformed.scanErrors));
+        const collector = createLanListScanErrorCollector();
+        collector.add("locked", "读取目录失败: EACCES");
+        collector.add("locked/", "重复");
+        collector.add("", "读取目录失败: 根不可读");
+        record("collector_normalizes_dedupes_and_marks_root",
+            collector.scanErrors.length === 2
+            && collector.scanErrors[0]?.rel === "locked"
+            && collector.scanErrors[1]?.rel === ""
+            && collector.truncated === false,
+            JSON.stringify(collector.scanErrors));
+        const capped = createLanListScanErrorCollector();
+        for (let i = 0; i <= LAN_LIST_SCAN_ERRORS_MAX; i++) capped.add(`dir${i}`, "EACCES");
+        record("collector_caps_error_list",
+            capped.truncated === true && capped.scanErrors.length === LAN_LIST_SCAN_ERRORS_MAX,
+            `len=${capped.scanErrors.length},truncated=${capped.truncated}`);
+    } catch (e: any) {
+        record("pure_parse_exception", false, String(e?.stack || e));
+    }
+
+    const MTIME = 1700000000000;
+    const baseEntry = {size: 6, localMtime: MTIME, remoteSize: 6, remoteMtime: MTIME};
+    const meta = {size: 6, mtimeMs: MTIME};
+    const lockedRels = Array.from({length: 12}, (_, i) => `locked/f${String(i).padStart(2, "0")}.bin`);
+    let integrationSkipped = true;
+    if (plugin?.config) {
+        integrationSkipped = false;
+        const runId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        const taskId = `__syfe_0592_remote_scan_error_${runId}`;
+        const rootTaskId = `${taskId}_root`;
+        const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
+        try {
+            await clearSyncBaseline(plugin as any, taskId);
+            await clearLanFailedItems(plugin as any, taskId);
+            await clearSyncBaseline(plugin as any, rootTaskId);
+            await clearLanFailedItems(plugin as any, rootTaskId);
+            const seeded: Record<string, any> = {
+                "keep.txt": {...baseEntry},
+                "deep/other.txt": {...baseEntry},
+                "deep/sub/x.txt": {...baseEntry},
+                "single.txt": {...baseEntry},
+                "gone.txt": {...baseEntry},
+            };
+            for (const rel of lockedRels) seeded[rel] = {...baseEntry};
+            await seedLanSyncBaselineForTest(plugin as any, taskId, seeded as any);
+            const localScan: Record<string, any> = {
+                "keep.txt": {...meta},
+                "deep/other.txt": {...meta},
+                "deep/sub/x.txt": {...meta},
+                "single.txt": {...meta},
+                "locked/new-from-local.txt": {size: 6, mtimeMs: MTIME + 2},
+                "upload.txt": {size: 6, mtimeMs: MTIME + 3},
+            };
+            for (const rel of lockedRels) localScan[rel] = {...meta};
+            const remoteList: Record<string, any> = {
+                "keep.txt": {...meta},
+                "deep/other.txt": {...meta},
+                "download.txt": {size: 8, mtimeMs: MTIME + 4},
+                "gone.txt": {...meta},
+            };
+            const localWrites: string[] = [];
+            const remoteWrites: string[] = [];
+            const localReads: string[] = [];
+            const removed: string[] = [];
+            let localRemoves = 0;
+            const writtenMeta: Record<string, any> = {};
+            const localFs: SyncFs = {
+                async scan(_root, allow) {
+                    const out: Record<string, any> = {};
+                    for (const [rel, m] of Object.entries(localScan)) {
+                        if (!allow || allow(rel)) out[rel] = clone(m);
+                    }
+                    return out;
+                },
+                async read(_root, rel) {
+                    localReads.push(rel);
+                    if (rel === "upload.txt") return {dataBase64: "dXBsb2Fk", size: 6, mtimeMs: MTIME};
+                    throw new Error(`unexpected local read: ${rel}`);
+                },
+                async write(_root, rel, dataBase64) {
+                    localWrites.push(rel);
+                    const size = rel === "download.txt" ? 8 : Math.floor(String(dataBase64 || "").length * 3 / 4);
+                    writtenMeta[rel] = {size, mtimeMs: MTIME + 4};
+                },
+                async stat(_root, rel) {
+                    return localScan[rel] ? clone(localScan[rel]) : (writtenMeta[rel] ? clone(writtenMeta[rel]) : null);
+                },
+                async remove() { localRemoves++; },
+            };
+            const remote: RemoteFs = {
+                async list(_hints, onListInfo) {
+                    onListInfo?.({
+                        scanErrors: [
+                            {rel: "locked", reason: "读取目录失败: EACCES"},
+                            {rel: "deep/sub", reason: "读取目录失败: EACCES"},
+                            {rel: "single.txt", reason: "读取文件信息失败: EACCES"},
+                        ],
+                        scanErrorsTruncated: false,
+                    });
+                    return clone(remoteList);
+                },
+                async read(rel) {
+                    if (rel === "download.txt") return {dataBase64: "ZG93bmxvYWQ=", size: 8, mtimeMs: MTIME + 4};
+                    throw new Error(`unexpected remote read: ${rel}`);
+                },
+                async write(rel, dataBase64, mtimeMs) {
+                    remoteWrites.push(rel);
+                    const size = rel === "upload.txt" ? 6 : Math.floor(String(dataBase64 || "").length * 3 / 4);
+                    if (rel === "upload.txt") remoteList[rel] = {size, mtimeMs};
+                    return {size, mtimeMs};
+                },
+                async remove(rel) { removed.push(rel); },
+            };
+            const rep = await runThreeWaySync(plugin as any, {
+                taskId,
+                localRoot: "mem://local-0592-remote-scan-error",
+                localFs,
+                remote,
+                remoteIdentity: "mem://remote-0592-scan-error",
+                direction: "both",
+                mirrorDeletes: true,
+                rules: {includeRules: "", excludeRules: ""},
+            });
+            const baseAfter = await getLanSyncBaselineEntries(plugin as any, taskId);
+            const planMap = Object.fromEntries((rep.plan || []).map((p: any) => [String(p.path || ""), p]));
+            const skipRemoteScan = (rel: string): boolean => {
+                const p = planMap[rel];
+                return !!p && p.kind === "skip" && /对端扫描/.test(String(p.reason || ""));
+            };
+            const protectedRels = [...lockedRels, "deep/sub/x.txt", "single.txt", "locked/new-from-local.txt"];
+            record("remote_scan_error_directory_blocks_local_delete",
+                localRemoves === 0
+                && lockedRels.every(rel => !(rep.remoteDeleted || []).includes(rel) && skipRemoteScan(rel) && !!baseAfter[rel] && baseAfter[rel].localMtime === MTIME),
+                JSON.stringify({localRemoves, plans: lockedRels.slice(0, 2).map(rel => planMap[rel]), kept: !!baseAfter[lockedRels[0]]}));
+            record("remote_scan_error_nested_and_file_paths_skipped",
+                protectedRels.every(skipRemoteScan)
+                && !!baseAfter["deep/sub/x.txt"] && !!baseAfter["single.txt"]
+                && !(rep.remoteDeleted || []).includes("deep/sub/x.txt")
+                && !(rep.remoteDeleted || []).includes("single.txt"),
+                JSON.stringify({deep: planMap["deep/sub/x.txt"], single: planMap["single.txt"]}));
+            record("remote_scan_error_blocks_push_into_unknown_remote",
+                !localReads.includes("locked/new-from-local.txt")
+                && !remoteWrites.includes("locked/new-from-local.txt")
+                && !(rep.pushed || []).includes("locked/new-from-local.txt")
+                && !baseAfter["locked/new-from-local.txt"]
+                && skipRemoteScan("locked/new-from-local.txt"),
+                JSON.stringify({plan: planMap["locked/new-from-local.txt"], localReads, remoteWrites, pushed: rep.pushed}));
+            record("remote_scan_error_paths_not_counted_as_bulk_deletion",
+                (rep.heldDeletions || []).length === 0
+                && !lockedRels.some(rel => /批量删除保护/.test(String(planMap[rel]?.reason || ""))),
+                JSON.stringify({held: (rep.heldDeletions || []).length, reason: planMap[lockedRels[0]]?.reason}));
+            record("remote_scan_error_still_syncs_unrelated_paths",
+                removed.length === 1 && removed[0] === "gone.txt"
+                && (rep.deletedRemote || []).includes("gone.txt") && !baseAfter["gone.txt"]
+                && remoteWrites.includes("upload.txt") && (rep.pushed || []).includes("upload.txt")
+                && !!baseAfter["upload.txt"]
+                && localWrites.includes("download.txt") && (rep.pulled || []).includes("download.txt")
+                && !!baseAfter["download.txt"] && localRemoves === 0,
+                JSON.stringify({removed, remoteWrites, localWrites, pushed: rep.pushed, pulled: rep.pulled, baseUpload: baseAfter["upload.txt"], baseDownload: baseAfter["download.txt"]}));
+            const failed = await listLanFailedItems(plugin as any, taskId);
+            const failedByPath = Object.fromEntries(failed.map(item => [item.path, item]));
+            record("remote_scan_errors_recorded_as_scan_failed_items",
+                !!failedByPath["locked"] && failedByPath["locked"].kind === "scan" && /对端扫描失败/.test(failedByPath["locked"].reason)
+                && !!failedByPath["single.txt"] && failedByPath["single.txt"].kind === "scan"
+                && !!failedByPath["deep/sub"] && failedByPath["deep/sub"].kind === "scan",
+                JSON.stringify(failed.filter(item => ["locked", "deep/sub", "single.txt"].includes(item.path)).map(item => ({path: item.path, kind: item.kind, reason: item.reason}))));
+
+            // 根目录/错误列表截断：远端整体状态未知，所有路径都必须跳过并保留基线
+            await seedLanSyncBaselineForTest(plugin as any, rootTaskId, {"root.txt": {...baseEntry}} as any);
+            const rootLocal: Record<string, any> = {"root.txt": {...meta}, "root-new.txt": {size: 6, mtimeMs: MTIME + 5}};
+            const rootLocalWrites: string[] = [];
+            const rootRemoteWrites: string[] = [];
+            const rootRemoved: string[] = [];
+            let rootLocalRemoves = 0;
+            const rootLocalFs: SyncFs = {
+                async scan(_root, allow) {
+                    const out: Record<string, any> = {};
+                    for (const [rel, m] of Object.entries(rootLocal)) {
+                        if (!allow || allow(rel)) out[rel] = clone(m);
+                    }
+                    return out;
+                },
+                async read(_root, rel) { throw new Error(`unexpected root local read: ${rel}`); },
+                async write(_root, rel) { rootLocalWrites.push(rel); },
+                async stat(_root, rel) { return rootLocal[rel] ? clone(rootLocal[rel]) : null; },
+                async remove() { rootLocalRemoves++; },
+            };
+            const rootRemote: RemoteFs = {
+                async list(_hints, onListInfo) {
+                    onListInfo?.({
+                        scanErrors: [{rel: "locked", reason: "读取目录失败: EACCES"}],
+                        scanErrorsTruncated: true,
+                    });
+                    return {};
+                },
+                async read(rel) { throw new Error(`unexpected root remote read: ${rel}`); },
+                async write(rel) { rootRemoteWrites.push(rel); return {size: 0, mtimeMs: 0}; },
+                async remove(rel) { rootRemoved.push(rel); },
+            };
+            const rootRep = await runThreeWaySync(plugin as any, {
+                taskId: rootTaskId,
+                localRoot: "mem://local-0592-root-scan-error",
+                localFs: rootLocalFs,
+                remote: rootRemote,
+                remoteIdentity: "mem://remote-0592-root-scan-error",
+                direction: "both",
+                mirrorDeletes: true,
+                rules: {includeRules: "", excludeRules: ""},
+            });
+            const rootBaseAfter = await getLanSyncBaselineEntries(plugin as any, rootTaskId);
+            const rootPlanMap = Object.fromEntries((rootRep.plan || []).map((p: any) => [String(p.path || ""), p]));
+            const rootSkip = (rel: string): boolean => {
+                const p = rootPlanMap[rel];
+                return !!p && p.kind === "skip" && /对端扫描/.test(String(p.reason || ""));
+            };
+            record("remote_scan_truncated_treats_root_unknown_and_preserves_all",
+                rootLocalRemoves === 0 && rootRemoved.length === 0
+                && rootLocalWrites.length === 0 && rootRemoteWrites.length === 0
+                && !!rootBaseAfter["root.txt"] && rootBaseAfter["root.txt"].localMtime === MTIME
+                && !rootBaseAfter["root-new.txt"]
+                && rootSkip("root.txt") && rootSkip("root-new.txt"),
+                JSON.stringify({rootLocalRemoves, rootRemoved, rootLocalWrites, rootRemoteWrites, rootPlan: rootPlanMap, baseKept: !!rootBaseAfter["root.txt"]}));
+        } catch (e: any) {
+            record("integration_harness_exception", false, String(e?.stack || e));
+        } finally {
+            try { await clearSyncBaseline(plugin as any, taskId); } catch { /* 忽略 */ }
+            try { await clearSyncBaseline(plugin as any, rootTaskId); } catch { /* 忽略 */ }
+            try { await clearLanFailedItems(plugin as any, taskId); } catch { /* 忽略 */ }
+            try { await clearLanFailedItems(plugin as any, rootTaskId); } catch { /* 忽略 */ }
+        }
+        try {
+            const left = Object.keys(await getLanSyncBaselineEntries(plugin as any, taskId)).length
+                + Object.keys(await getLanSyncBaselineEntries(plugin as any, rootTaskId)).length;
+            const leftFailed = (await listLanFailedItems(plugin as any, taskId)).length
+                + (await listLanFailedItems(plugin as any, rootTaskId)).length;
+            record("integration_cleanup_clears_temp_state", left === 0 && leftFailed === 0, `baseline=${left},failed=${leftFailed}`);
+        } catch (e: any) {
+            record("integration_cleanup_clears_temp_state", false, String(e?.message || e));
+        }
+    }
+    return {skipped: false, integrationSkipped, checks, ok: checks.every(c => c.pass)};
 }

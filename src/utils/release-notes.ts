@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.592",
+        title: "对端扫描失败路径保护与列表错误回传",
+        body: [
+            "- 参考 Syncthing `scanErrors` 失败项模型的对端版本：服务端 `/api/lan-sync/list`、设备隧道列表与内核/共享目录扫描原先未回传子目录或单文件读取失败，客户端拿到不完整清单后会把缺失文件误判成「对端已删除」并镜像删除本端文件；扫描根目录读取失败时也可能静默返回空清单",
+            "- 服务端 `/list` 与设备隧道 `list` 新增 `scanErrors`（最多 500 条，路径归一并去重）与 `scanErrorsTruncated` 标记：根目录读取失败直接返回错误不返回空清单，存在扫描错误或截断时不写入列表缓存；kernel/shared 扫描根目录缺失但已有基线时上报根未知；旧对端纯 `{files}` 响应保持兼容，非法/超限扫描错误按根状态未知处理",
+            "- `runThreeWaySync` 收集对端扫描失败路径（目录覆盖整棵子树、单文件覆盖自身、根未知覆盖全部）：命中路径跳过并保留基线，不删除本端、不推送、不拉取覆盖；重命名捷径、批量删除推断与防误扫安全阀同步排除这些路径，并记为失败项「对端扫描失败」；新增 `lanSyncRemoteScanErrorGuard0592ForTest` 自检（6 项逻辑 + 8 项集成，共 14 项）及 `lanSyncRemoteScanErrorGuard0592ForTestHook`；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.591",
         title: "同步根全路径复核与分片读取边界加固",
         body: [
