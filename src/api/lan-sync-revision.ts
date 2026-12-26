@@ -11,12 +11,15 @@
 // 心跳：30s WebSocket ping，90s 没收到 pong 就断开；客户端由浏览器自动回 pong。
 import {getNativeRequire} from "../utils/native-require";
 import {recordLanSyncEvent} from "./lan-sync-events";
+import {decodeLanSyncWsHeader} from "./lan-sync-agent";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const OP_TEXT = 0x1;
 const OP_CLOSE = 0x8;
 const OP_PING = 0x9;
 const OP_PONG = 0xa;
+// 版本通知通道只传 hello/revision 小 JSON，入站帧与分片消息上限 1 MiB 足够且能挡住畸形超大帧。
+export const LAN_REVISION_WS_MAX_MESSAGE_BYTES = 1024 * 1024;
 
 export interface LanRevisionNotice {
     serverId: string;
@@ -55,10 +58,11 @@ function encodeFrame(opcode: number, payload: Buffer): Buffer {
     return Buffer.concat([header, payload]);
 }
 
-class WsConn {
+export class WsConn {
     private socket: any;
     private buffer: Buffer = Buffer.alloc(0);
-    private fragments: Buffer[] = [];
+    private inFragment = false;
+    private fragmentBytes = 0;
     lastPongTs = Date.now();
     alive = true;
     onClose: (() => void) | null = null;
@@ -66,6 +70,7 @@ class WsConn {
     constructor(socket: any) {
         this.socket = socket;
         socket.on("data", (chunk: Buffer) => {
+            if (!this.alive) return;
             this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk]);
             this.drain();
         });
@@ -83,52 +88,81 @@ class WsConn {
         this.onClose?.();
     }
 
-    private drain(): void {
-        const buf = this.buffer;
-        if (buf.length < 2) return;
-        const b0 = buf[0];
-        const b1 = buf[1];
-        const fin = (b0 & 0x80) !== 0;
-        const opcode = b0 & 0x0f;
-        const masked = (b1 & 0x80) !== 0;
-        let len = b1 & 0x7f;
-        let offset = 2;
-        if (len === 126) {
-            if (buf.length < 4) return;
-            len = buf.readUInt16BE(2);
-            offset = 4;
-        } else if (len === 127) {
-            if (buf.length < 10) return;
-            len = Number(buf.readBigUInt64BE(2));
-            offset = 10;
-        }
-        const maskLen = masked ? 4 : 0;
-        if (buf.length < offset + maskLen + len) return;
-        let payload = buf.subarray(offset + maskLen, offset + maskLen + len);
-        if (masked) {
-            const mask = buf.subarray(offset, offset + 4);
-            const un = Buffer.allocUnsafe(len);
-            for (let i = 0; i < len; i++) un[i] = payload[i] ^ mask[i % 4];
-            payload = un;
-        }
-        this.buffer = buf.subarray(offset + maskLen + len);
-
-        if (opcode === OP_PING) {
-            this.sendRaw(encodeFrame(OP_PONG, payload));
-        } else if (opcode === OP_PONG) {
-            this.lastPongTs = Date.now();
-        } else if (opcode === OP_CLOSE) {
-            this.sendRaw(encodeFrame(OP_CLOSE, Buffer.alloc(0)));
-            this.destroy();
+    close(code = 1000, reason = ""): void {
+        if (!this.alive) {
+            try { this.socket?.destroy?.(); } catch { /* 忽略 */ }
             return;
-        } else if (opcode === OP_TEXT || opcode === 0) {
-            this.fragments.push(payload);
-            if (fin) {
-                // 客户端当前只回 pong，不需要业务消息；保留解析，方便以后扩展订阅指令。
-                this.fragments = [];
+        }
+        try {
+            const reasonBuf = Buffer.from(String(reason || ""), "utf8").subarray(0, 120);
+            const payload = Buffer.alloc(2 + reasonBuf.length);
+            payload.writeUInt16BE(code, 0);
+            reasonBuf.copy(payload, 2);
+            this.sendRaw(encodeFrame(OP_CLOSE, payload));
+        } finally {
+            this.destroy();
+        }
+    }
+
+    private drain(): void {
+        while (this.alive) {
+            const buf = this.buffer;
+            if (buf.length < 2) return;
+            const decoded = decodeLanSyncWsHeader(buf, LAN_REVISION_WS_MAX_MESSAGE_BYTES);
+            if (!decoded.ok) {
+                if (decoded.needMore) return;
+                this.close(decoded.closeCode, decoded.error);
+                return;
+            }
+            const header = decoded.header;
+            const isDataFrame = header.opcode === OP_TEXT || header.opcode === 0;
+            if (isDataFrame) {
+                if (header.opcode === 0 && !this.inFragment) {
+                    this.close(1002, "WebSocket 延续帧缺少起始帧");
+                    return;
+                }
+                if (header.opcode === OP_TEXT && this.inFragment) {
+                    this.close(1002, "WebSocket 上一条分片消息尚未结束");
+                    return;
+                }
+                const nextBytes = (header.opcode === 0 ? this.fragmentBytes : 0) + header.payloadLen;
+                if (nextBytes > LAN_REVISION_WS_MAX_MESSAGE_BYTES) {
+                    this.close(1009, "WebSocket 消息过大（上限 1 MiB）");
+                    return;
+                }
+            }
+            const frameEnd = header.payloadOffset + header.payloadLen;
+            if (buf.length < frameEnd) return;
+            let payload = buf.subarray(header.payloadOffset, frameEnd);
+            if (header.masked) {
+                const mask = buf.subarray(header.maskOffset, header.maskOffset + 4);
+                const un = Buffer.allocUnsafe(header.payloadLen);
+                for (let i = 0; i < header.payloadLen; i++) un[i] = payload[i] ^ mask[i % 4];
+                payload = un;
+            }
+            this.buffer = buf.subarray(frameEnd);
+
+            const opcode = header.opcode;
+            if (opcode === OP_PING) {
+                this.sendRaw(encodeFrame(OP_PONG, payload));
+            } else if (opcode === OP_PONG) {
+                this.lastPongTs = Date.now();
+            } else if (opcode === OP_CLOSE) {
+                this.close(1000, "");
+                return;
+            } else if (opcode === OP_TEXT || opcode === 0) {
+                // 客户端当前只回 pong，不需要业务消息；仍按帧边界累计并在 FIN 后重置分片状态。
+                if (!this.inFragment) {
+                    this.inFragment = true;
+                    this.fragmentBytes = 0;
+                }
+                this.fragmentBytes += payload.length;
+                if (header.fin) {
+                    this.inFragment = false;
+                    this.fragmentBytes = 0;
+                }
             }
         }
-        if (this.buffer.length >= 2 && this.alive) this.drain();
     }
 
     private sendRaw(frame: Buffer): void {
@@ -146,14 +180,6 @@ class WsConn {
 
     sendPing(): void {
         this.sendRaw(encodeFrame(OP_PING, Buffer.alloc(0)));
-    }
-
-    close(): void {
-        try {
-            this.sendRaw(encodeFrame(OP_CLOSE, Buffer.alloc(0)));
-        } finally {
-            this.destroy();
-        }
     }
 }
 

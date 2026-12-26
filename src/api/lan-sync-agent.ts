@@ -64,6 +64,89 @@ const OP_CLOSE = 0x8;
 const OP_PING = 0x9;
 const OP_PONG = 0xa;
 
+// 参考 Syncthing 7eee65afc（对协议入站消息做合理边界校验）与 LocalSend 请求体限额：
+// WebSocket 单帧与分片重组后的消息都必须有硬上限，遇到畸形/超大长度在分配负载前直接以 1009 关闭。
+export const LAN_WS_MAX_INBOUND_FRAME_BYTES = 64 * 1024 * 1024;
+export const LAN_WS_MAX_INBOUND_MESSAGE_BYTES = 64 * 1024 * 1024;
+const LAN_WS_OP_CONT = 0x0;
+const LAN_WS_OP_BINARY = 0x2;
+
+export interface LanSyncWsFrameHeader {
+    fin: boolean;
+    opcode: number;
+    masked: boolean;
+    payloadLen: number;
+    maskOffset: number;
+    payloadOffset: number;
+}
+
+export type LanSyncWsHeaderResult =
+    | {ok: true; header: LanSyncWsFrameHeader}
+    | {ok: false; needMore: true}
+    | {ok: false; needMore?: false; closeCode: number; error: string};
+
+/** 解析并校验 RFC6455 帧头；长度超限/保留位/非法控制帧在等待负载前就返回关闭码。 */
+export function decodeLanSyncWsHeader(buf: Uint8Array, maxFrameBytes: number): LanSyncWsHeaderResult {
+    if (!buf || buf.length < 2) return {ok: false, needMore: true};
+    const b0 = buf[0];
+    const b1 = buf[1];
+    const fin = (b0 & 0x80) !== 0;
+    const rsv = b0 & 0x70;
+    const opcode = b0 & 0x0f;
+    const masked = (b1 & 0x80) !== 0;
+    let len = b1 & 0x7f;
+    let offset = 2;
+    if (len === 126) {
+        if (buf.length < 4) return {ok: false, needMore: true};
+        len = ((buf[2] << 8) | buf[3]) >>> 0;
+        offset = 4;
+    } else if (len === 127) {
+        if (buf.length < 10) return {ok: false, needMore: true};
+        const hi = (((buf[2] << 24) | (buf[3] << 16) | (buf[4] << 8) | buf[5]) >>> 0);
+        const lo = (((buf[6] << 24) | (buf[7] << 16) | (buf[8] << 8) | buf[9]) >>> 0);
+        // 最高 32 位超过 21 bit 即大于 Number.MAX_SAFE_INTEGER(2^53-1)，无需转成不安全的 Number。
+        if (hi > 0x1fffff) {
+            return {ok: false, closeCode: 1009, error: "WebSocket 帧长度超出安全上限"};
+        }
+        len = hi * 0x100000000 + lo;
+        offset = 10;
+    }
+    if (rsv !== 0) return {ok: false, closeCode: 1002, error: "WebSocket 帧保留位非法"};
+    if (opcode !== LAN_WS_OP_CONT && opcode !== OP_TEXT && opcode !== LAN_WS_OP_BINARY
+        && opcode !== OP_CLOSE && opcode !== OP_PING && opcode !== OP_PONG) {
+        return {ok: false, closeCode: 1002, error: "WebSocket 操作码非法"};
+    }
+    if (opcode >= 0x8 && (!fin || len > 125)) {
+        return {ok: false, closeCode: 1002, error: "WebSocket 控制帧格式非法"};
+    }
+    const limit = Number.isFinite(maxFrameBytes) && maxFrameBytes > 0 ? Math.floor(maxFrameBytes) : 0;
+    if (len > limit) {
+        const desc = limit >= 1024 * 1024 ? `${Math.floor(limit / 1024 / 1024)} MiB` : `${limit} B`;
+        return {ok: false, closeCode: 1009, error: `WebSocket 帧过大（上限 ${desc}）`};
+    }
+    const maskLen = masked ? 4 : 0;
+    if (buf.length < offset + maskLen) return {ok: false, needMore: true};
+    return {
+        ok: true,
+        header: {
+            fin,
+            opcode,
+            masked,
+            payloadLen: len,
+            maskOffset: offset,
+            payloadOffset: offset + maskLen,
+        },
+    };
+}
+
+function wsClosePayload(code: number, reason: string): Buffer {
+    const reasonBuf = Buffer.from(String(reason || ""), "utf8").subarray(0, 120);
+    const out = Buffer.alloc(2 + reasonBuf.length);
+    out.writeUInt16BE(code, 0);
+    reasonBuf.copy(out, 2);
+    return out;
+}
+
 // server → client 出站帧不加密掩码;支持 16/64-bit 扩展长度(大文件 base64 单帧可达数十 MB)
 function wsEncodeFrame(opcode: number, payload: Buffer): Buffer {
     const len = payload.length;
@@ -86,18 +169,31 @@ function wsEncodeFrame(opcode: number, payload: Buffer): Buffer {
 
 type WsMessageHandler = (data: string) => void;
 
-class WsServerConn {
+export class WsServerConn {
     private socket: any;
     private buffer: Buffer = Buffer.alloc(0);
     private fragments: Buffer[] = [];   // 分片拼接(opcode 1 起,0 续,FIN 收口)
+    private inFragment = false;
+    private fragmentBytes = 0;
+    private maxFrameBytes: number;
+    private maxMessageBytes: number;
     onMessage: WsMessageHandler | null = null;
     onClose: (() => void) | null = null;
     lastPongTs = Date.now();
     alive = true;
 
-    constructor(socket: any) {
+    constructor(socket: any, limits?: {maxFrameBytes?: number; maxMessageBytes?: number}) {
         this.socket = socket;
+        const frameLimit = Number(limits?.maxFrameBytes);
+        const messageLimit = Number(limits?.maxMessageBytes);
+        this.maxFrameBytes = Number.isFinite(frameLimit) && frameLimit > 0
+            ? Math.floor(frameLimit)
+            : LAN_WS_MAX_INBOUND_FRAME_BYTES;
+        this.maxMessageBytes = Number.isFinite(messageLimit) && messageLimit > 0
+            ? Math.floor(messageLimit)
+            : LAN_WS_MAX_INBOUND_MESSAGE_BYTES;
         socket.on("data", (chunk: Buffer) => {
+            if (!this.alive) return;
             this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk]);
             this.drain();
         });
@@ -115,60 +211,92 @@ class WsServerConn {
         this.onClose?.();
     }
 
-    // 逐帧解析:while 循环消化缓冲区内所有完整帧
-    private drain(): void {
-        const buf = this.buffer;
-        if (buf.length < 2) return;
-        const b0 = buf[0];
-        const b1 = buf[1];
-        const fin = (b0 & 0x80) !== 0;
-        const opcode = b0 & 0x0f;
-        const masked = (b1 & 0x80) !== 0;
-        let len = b1 & 0x7f;
-        let offset = 2;
-        if (len === 126) {
-            if (buf.length < 4) return;
-            len = buf.readUInt16BE(2);
-            offset = 4;
-        } else if (len === 127) {
-            if (buf.length < 10) return;
-            len = Number(buf.readBigUInt64BE(2));
-            offset = 10;
-        }
-        const maskLen = masked ? 4 : 0;
-        if (buf.length < offset + maskLen + len) return; // 帧未收齐,等下一块
-        let payload = buf.subarray(offset + maskLen, offset + maskLen + len);
-        if (masked) {
-            const mask = buf.subarray(offset, offset + 4);
-            const un = Buffer.allocUnsafe(len);
-            for (let i = 0; i < len; i++) un[i] = payload[i] ^ mask[i % 4];
-            payload = un;
-        }
-        this.buffer = buf.subarray(offset + maskLen + len);
-
-        if (opcode === OP_PING) {
-            this.sendRaw(wsEncodeFrame(OP_PONG, payload));
-        } else if (opcode === OP_PONG) {
-            this.lastPongTs = Date.now();
-        } else if (opcode === OP_CLOSE) {
-            this.sendRaw(wsEncodeFrame(OP_CLOSE, Buffer.alloc(0)));
-            this.destroy();
+    /** 发送关闭帧并销毁连接；心跳超时/协议错误/被新连接替换都走这里，确保 onClose 只触发一次并清理注册表。 */
+    close(code = 1000, reason = ""): void {
+        if (!this.alive) {
+            try { this.socket?.destroy?.(); } catch { /* 忽略 */ }
             return;
-        } else if (opcode === OP_TEXT || opcode === 0) {
-            // 文本帧/延续帧:分片拼接,FIN 收口才交给 onMessage
-            this.fragments.push(payload);
-            if (fin) {
-                const whole = Buffer.concat(this.fragments).toString("utf8");
-                this.fragments = [];
-                try {
-                    this.onMessage?.(whole);
-                } catch (e) {
-                    console.error("[syfe-lan-agent] 处理 agent 消息失败:", e);
+        }
+        try {
+            this.sendRaw(wsEncodeFrame(OP_CLOSE, wsClosePayload(code, reason)));
+        } finally {
+            this.destroy();
+        }
+    }
+
+    // 逐帧解析:while 循环消化缓冲区内所有完整帧，每帧先校验边界再等待负载
+    private drain(): void {
+        while (this.alive) {
+            const buf = this.buffer;
+            if (buf.length < 2) return;
+            const decoded = decodeLanSyncWsHeader(buf, this.maxFrameBytes);
+            if (!decoded.ok) {
+                if (decoded.needMore) return;
+                this.close(decoded.closeCode, decoded.error);
+                return;
+            }
+            const header = decoded.header;
+            const isDataFrame = header.opcode === OP_TEXT || header.opcode === 0;
+            if (isDataFrame) {
+                if (header.opcode === 0 && !this.inFragment) {
+                    this.close(1002, "WebSocket 延续帧缺少起始帧");
+                    return;
+                }
+                if (header.opcode === OP_TEXT && this.inFragment) {
+                    this.close(1002, "WebSocket 上一条分片消息尚未结束");
+                    return;
+                }
+                const nextBytes = (header.opcode === 0 ? this.fragmentBytes : 0) + header.payloadLen;
+                if (nextBytes > this.maxMessageBytes) {
+                    const desc = this.maxMessageBytes >= 1024 * 1024
+                        ? `${Math.floor(this.maxMessageBytes / 1024 / 1024)} MiB`
+                        : `${this.maxMessageBytes} B`;
+                    this.close(1009, `WebSocket 消息过大（上限 ${desc}）`);
+                    return;
                 }
             }
+            const frameEnd = header.payloadOffset + header.payloadLen;
+            if (buf.length < frameEnd) return; // 帧未收齐,等下一块
+            let payload = buf.subarray(header.payloadOffset, frameEnd);
+            if (header.masked) {
+                const mask = buf.subarray(header.maskOffset, header.maskOffset + 4);
+                const un = Buffer.allocUnsafe(header.payloadLen);
+                for (let i = 0; i < header.payloadLen; i++) un[i] = payload[i] ^ mask[i % 4];
+                payload = un;
+            }
+            this.buffer = buf.subarray(frameEnd);
+
+            const opcode = header.opcode;
+            if (opcode === OP_PING) {
+                this.sendRaw(wsEncodeFrame(OP_PONG, payload));
+            } else if (opcode === OP_PONG) {
+                this.lastPongTs = Date.now();
+            } else if (opcode === OP_CLOSE) {
+                this.close(1000, "");
+                return;
+            } else if (opcode === OP_TEXT || opcode === 0) {
+                // 文本帧/延续帧:分片拼接,FIN 收口才交给 onMessage
+                if (!this.inFragment) {
+                    this.inFragment = true;
+                    this.fragmentBytes = 0;
+                    this.fragments = [];
+                }
+                this.fragmentBytes += payload.length;
+                this.fragments.push(payload);
+                if (header.fin) {
+                    const whole = Buffer.concat(this.fragments).toString("utf8");
+                    this.fragments = [];
+                    this.inFragment = false;
+                    this.fragmentBytes = 0;
+                    try {
+                        this.onMessage?.(whole);
+                    } catch (e) {
+                        console.error("[syfe-lan-agent] 处理 agent 消息失败:", e);
+                    }
+                }
+            }
+            // binary 等已知但未使用的操作码忽略
         }
-        // 未知的控制帧忽略
-        if (this.buffer.length >= 2 && this.alive) this.drain();
     }
 
     private sendRaw(frame: Buffer): void {
@@ -256,6 +384,7 @@ export function agentRootsAll(): AgentRoot[] {
     // 同一设备重连时旧连接可能尚未触发 onClose,按 rootId 去重且以最新连接为准
     const byId = new Map<string, AgentRoot>();
     for (const a of agents.values()) {
+        if (!a.conn.alive) continue;
         const chunked = Array.isArray(a.caps) && a.caps.includes("readRange");
         const rename = Array.isArray(a.caps) && a.caps.includes("rename");
         const windows = Array.isArray(a.caps) && a.caps.includes("windows");
@@ -268,6 +397,7 @@ export function findAgentForRoot(rootId: string): AgentEntry | null {
     // 倒序遍历:优先命中最新注册的连接,避免把请求转发到重连前的僵尸连接
     const list = Array.from(agents.values());
     for (let i = list.length - 1; i >= 0; i--) {
+        if (!list[i].conn.alive) continue;
         if (list[i].roots.some(r => r.id === rootId)) return list[i];
     }
     return null;
@@ -288,7 +418,7 @@ export function notifyAgentSynced(rootId: string, ts: number): void {
 // 转发请求到 agent(240s 超时;移动端扫描大目录要走内核 API,60s 常常不够;
 // reqId 单调递增,resp 按 reqId 配对)
 let fwdSeq = 0;
-const pendingFwd = new Map<number, {resolve: (v: any) => void; reject: (e: Error) => void; timer: any}>();
+const pendingFwd = new Map<number, {resolve: (v: any) => void; reject: (e: Error) => void; timer: any; agent: AgentEntry}>();
 
 export function forwardToAgent(agent: AgentEntry, payload: Record<string, unknown>): Promise<any> {
     return new Promise((resolve, reject) => {
@@ -322,7 +452,7 @@ export function forwardToAgent(agent: AgentEntry, payload: Record<string, unknow
             agent.conn.alive = false;
             reject(new Error(`agent「${agent.device}」响应超时(已重置连接)`));
         }, timeoutMs);
-        pendingFwd.set(reqId, {resolve, reject, timer});
+        pendingFwd.set(reqId, {resolve, reject, timer, agent});
         try {
             agent.conn.sendText(JSON.stringify({type: "req", reqId, ...payload}));
         } catch (e) {
@@ -383,8 +513,10 @@ function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string,
             if (!sameRoot && !sameDevice && !sameTemp) continue;
             agents.delete(id);
             try {
-                (a.conn as any).socket?.destroy?.();
-            } catch { /* 忽略 */ }
+                a.conn.close(1001, "连接被新会话替换");
+            } catch {
+                try { (a.conn as any).socket?.destroy?.(); } catch { /* 忽略 */ }
+            }
         }
         // 设备接入/重连完成后通知服务端刷新其共享根版本,让等待中的客户端触发一轮同步
         if (onAgentRegister && entry.roots.length) {
@@ -457,11 +589,14 @@ export function handleAgentUpgrade(req: any, socket: any, serverToken: string, o
     conn.onMessage = (text) => handleAgentMessage(entry, conn, text, onProgressQuery, onAgentRegister, onAgentIdentity);
     conn.onClose = () => {
         agents.delete(id);
-        // 清掉挂在这个 agent 上的等待请求
+        // 连接已断开时立即失败挂在这条 agent 上的转发请求，不再让调用方干等 60s~15min 超时
         for (const [reqId, p] of Array.from(pendingFwd.entries())) {
-            // 无法区分是哪个 agent 的请求;断线统一由 60s 超时兜底,这里不重复 reject
-            void reqId;
-            void p;
+            if (p.agent !== entry) continue;
+            clearTimeout(p.timer);
+            pendingFwd.delete(reqId);
+            try {
+                p.reject(new Error(`agent「${entry.device}」已断开`));
+            } catch { /* 忽略 */ }
         }
         if (agents.size === 0) stopAgentHeartbeat();
     };
@@ -473,19 +608,17 @@ function startAgentHeartbeat(): void {
     if (heartbeatTimer) return;
     heartbeatTimer = setInterval(() => {
         const now = Date.now();
-        for (const a of Array.from(agents.values())) {
+        for (const [id, a] of Array.from(agents.entries())) {
             if (!a.conn.alive || now - a.conn.lastPongTs > 90000) {
-                a.conn.alive = false;
-                try {
-                    a.conn.sendText("");
-                } catch { /* 忽略 */ }
-                try {
-                    (a.conn as any).socket?.destroy?.();
-                } catch { /* 忽略 */ }
+                // 先移出注册表再关闭：close() 会发送关闭帧并触发 onClose 拒绝该连接的挂起请求，
+                // 即使连接此前已标记为断开也能确保僵尸条目不会永久留在 agents 中。
+                agents.delete(id);
+                a.conn.close(1001, "心跳超时");
                 continue;
             }
             a.conn.sendPing();
         }
+        if (agents.size === 0) stopAgentHeartbeat();
     }, 30000);
     // 不占用事件循环(node http server 已持有引用)
     if (heartbeatTimer && typeof heartbeatTimer.unref === "function") heartbeatTimer.unref();

@@ -533,13 +533,15 @@ import {
     lanTempAwakeDebugForTest, lanTempPrepareUploadEnvelopeForTest,
     lanTempCheckSourceReadableForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
+    handleLanTempRequest,
     type LanTempConnection,
 } from "./api/lan-sync-temp";
 import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-link-placements";
 import {markDaemonUiCommandsLayoutReady, startDaemonUiCommandWatcher} from "./utils/daemon-ui-commands";
 import {checkAllDocLinkFiles, installDocLinkAttrHint} from "./components/doc-link-attr-hint";
 import {openDocLinkPanel} from "./components/doc-link-panel";
-import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig, refreshLanSyncAgentRegistration, normalizeLanSyncReconnectIntervalSec} from "./api/lan-sync-agent";
+import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig, refreshLanSyncAgentRegistration, normalizeLanSyncReconnectIntervalSec, decodeLanSyncWsHeader, WsServerConn as LanAgentWsServerConn, LAN_WS_MAX_INBOUND_FRAME_BYTES} from "./api/lan-sync-agent";
+import {WsConn as LanRevisionWsConn, LAN_REVISION_WS_MAX_MESSAGE_BYTES} from "./api/lan-sync-revision";
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync, getOdSyncState} from "./api/onedrive-sync";
 import {flushOdVersions, listOdVersions, removeOdVersion} from "./api/od-versions";
 import {clearLanTombstones, listLanTombstones} from "./api/lan-sync-tombstones";
@@ -13322,6 +13324,245 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             disposition,
             dispositionOk,
             uploadRecoveryOk,
+        };
+    }
+
+    /** 测试用：0.6.568 WebSocket 入站帧/消息边界、连接关闭清理与插件私有临时接口 413。 */
+    async lanTempEnhancements0568ForTest(): Promise<any> {
+        const hasBuffer = typeof Buffer !== "undefined";
+        const decodeCase = (bytes: number[] | Uint8Array, maxFrame = 1024 * 1024): any => {
+            const buf = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes);
+            const r = decodeLanSyncWsHeader(buf, maxFrame);
+            return {
+                ok: r.ok,
+                needMore: !r.ok && r.needMore === true,
+                closeCode: !r.ok && r.needMore !== true ? r.closeCode : 0,
+                error: !r.ok && r.needMore !== true ? r.error : "",
+                payloadLen: r.ok ? r.header.payloadLen : -1,
+                opcode: r.ok ? r.header.opcode : -1,
+            };
+        };
+        const frame64 = (hi: number, lo: number): Uint8Array => {
+            const b = new Uint8Array(10);
+            b[0] = 0x81;
+            b[1] = 0x7f;
+            b[2] = (hi >>> 24) & 0xff;
+            b[3] = (hi >>> 16) & 0xff;
+            b[4] = (hi >>> 8) & 0xff;
+            b[5] = hi & 0xff;
+            b[6] = (lo >>> 24) & 0xff;
+            b[7] = (lo >>> 16) & 0xff;
+            b[8] = (lo >>> 8) & 0xff;
+            b[9] = lo & 0xff;
+            return b;
+        };
+        const max64 = frame64(Math.floor((LAN_WS_MAX_INBOUND_FRAME_BYTES + 1) / 0x100000000), (LAN_WS_MAX_INBOUND_FRAME_BYTES + 1) >>> 0);
+        const overflow64 = frame64(0xffffffff, 0xffffffff);
+        const headerCases: Array<{name: string; bytes: number[] | Uint8Array; maxFrame?: number; expectOk?: boolean; expectNeedMore?: boolean; expectClose?: number; expectLen?: number}> = [
+            {name: "simpleText", bytes: [0x81, 0x05], expectOk: true, expectLen: 5},
+            {name: "extended16", bytes: [0x81, 0x7e, 0x00, 0x7e], expectOk: true, expectLen: 126},
+            {name: "maskIncomplete", bytes: [0x81, 0x85, 1, 2], expectNeedMore: true},
+            {name: "rsvBits", bytes: [0x91, 0x00], expectClose: 1002},
+            {name: "fragmentedControl", bytes: [0x08, 0x00], expectClose: 1002},
+            {name: "controlTooLong", bytes: [0x89, 0x7e, 0x00, 0x7e], expectClose: 1002},
+            {name: "huge64", bytes: max64, expectClose: 1009},
+            {name: "overflow64", bytes: overflow64, expectClose: 1009},
+            {name: "frameLimit", bytes: [0x81, 0x11], maxFrame: 16, expectClose: 1009},
+        ];
+        const headerResults = headerCases.map(item => {
+            const got = decodeCase(item.bytes, item.maxFrame || 1024 * 1024);
+            let pass = true;
+            if (item.expectOk) pass = got.ok === true && (item.expectLen === undefined || got.payloadLen === item.expectLen);
+            else if (item.expectNeedMore) pass = got.needMore === true;
+            else pass = got.ok === false && got.needMore === false && got.closeCode === item.expectClose;
+            return {name: item.name, ...got, pass};
+        });
+        let wsSkipped = false;
+        const wsServerResults: Array<{name: string; pass: boolean; detail?: string}> = [];
+        if (!hasBuffer) {
+            // 移动端 WebView 无 Node Buffer，设备隧道/版本通知服务端连接类只在桌面/服务端实例化，这里跳过。
+            wsSkipped = true;
+        } else {
+            const fakeSocket = (): {socket: any; state: {written: Buffer[]; destroyed: boolean}} => {
+                const handlers: Record<string, Array<(arg?: any) => void>> = {};
+                const state = {written: [] as Buffer[], destroyed: false};
+                const socket: any = {
+                    on(ev: string, fn: (arg?: any) => void) {
+                        (handlers[ev] = handlers[ev] || []).push(fn);
+                        return socket;
+                    },
+                    write(frame: Buffer) {
+                        state.written.push(frame);
+                        return true;
+                    },
+                    destroy() {
+                        state.destroyed = true;
+                    },
+                    emit(ev: string, arg?: any) {
+                        for (const fn of (handlers[ev] || []).slice()) fn(arg);
+                    },
+                };
+                return {socket, state};
+            };
+            const closeCodeOf = (frame: Buffer | undefined): number => {
+                if (!frame) return -1;
+                const decoded = decodeLanSyncWsHeader(frame, 1024 * 1024);
+                if (!decoded.ok || decoded.header.opcode !== 0x8 || decoded.header.payloadLen < 2) return -1;
+                return frame.readUInt16BE(decoded.header.payloadOffset);
+            };
+            {
+                const {socket, state} = fakeSocket();
+                const conn = new LanAgentWsServerConn(socket, {maxFrameBytes: 16, maxMessageBytes: 24});
+                let closed = 0;
+                conn.onClose = () => { closed++; };
+                socket.emit("data", Buffer.from([0x81, 0x11]));
+                wsServerResults.push({name: "singleFrameLimit", pass: closed === 1 && state.destroyed && closeCodeOf(state.written[0]) === 1009, detail: `closed=${closed} code=${closeCodeOf(state.written[0])}`});
+            }
+            {
+                const {socket, state} = fakeSocket();
+                const conn = new LanAgentWsServerConn(socket, {maxFrameBytes: 16, maxMessageBytes: 24});
+                let closed = 0;
+                conn.onClose = () => { closed++; };
+                socket.emit("data", Buffer.concat([Buffer.from([0x01, 12]), Buffer.alloc(12, 0x61)]));
+                socket.emit("data", Buffer.from([0x80, 13]));
+                wsServerResults.push({name: "fragmentMessageLimit", pass: closed === 1 && closeCodeOf(state.written[state.written.length - 1]) === 1009, detail: `closed=${closed} code=${closeCodeOf(state.written[state.written.length - 1])}`});
+            }
+            {
+                const {socket, state} = fakeSocket();
+                const conn = new LanAgentWsServerConn(socket, {maxFrameBytes: 16, maxMessageBytes: 24});
+                let closed = 0;
+                let got = "";
+                conn.onClose = () => { closed++; };
+                conn.onMessage = (m: string) => { got = m; };
+                socket.emit("data", Buffer.concat([Buffer.from([0x01, 0x03]), Buffer.from("hel")]));
+                socket.emit("data", Buffer.concat([Buffer.from([0x80, 0x02]), Buffer.from("lo")]));
+                wsServerResults.push({name: "fragmentValid", pass: closed === 0 && !state.destroyed && got === "hello", detail: `closed=${closed} got=${got}`});
+            }
+            {
+                const {socket, state} = fakeSocket();
+                const conn = new LanAgentWsServerConn(socket, {maxFrameBytes: 64, maxMessageBytes: 64});
+                let closed = 0;
+                conn.onClose = () => { closed++; };
+                socket.emit("data", Buffer.from([0x80, 0x00]));
+                wsServerResults.push({name: "orphanContinuation", pass: closed === 1 && closeCodeOf(state.written[0]) === 1002, detail: `closed=${closed} code=${closeCodeOf(state.written[0])}`});
+            }
+            {
+                const {socket, state} = fakeSocket();
+                const conn = new LanAgentWsServerConn(socket);
+                let closed = 0;
+                conn.onClose = () => { closed++; };
+                conn.close(1001, "心跳超时");
+                wsServerResults.push({name: "heartbeatCloseCleansUp", pass: closed === 1 && state.destroyed && closeCodeOf(state.written[0]) === 1001, detail: `closed=${closed} code=${closeCodeOf(state.written[0])}`});
+            }
+            {
+                const {socket, state} = fakeSocket();
+                const conn = new LanRevisionWsConn(socket);
+                let closed = 0;
+                conn.onClose = () => { closed++; };
+                const huge = frame64(0, LAN_REVISION_WS_MAX_MESSAGE_BYTES + 1);
+                socket.emit("data", huge);
+                wsServerResults.push({name: "revisionFrameLarge", pass: closed === 1 && closeCodeOf(state.written[0]) === 1009, detail: `closed=${closed} code=${closeCodeOf(state.written[0])}`});
+            }
+        }
+        let tempBody: any = {skipped: true, declaredStatus: 0, chunkedStatus: 0};
+        let tempBodyOk = true;
+        const http = hasBuffer ? getNativeRequire()?.("http") : null;
+        if (http) {
+            const fakePlugin: any = {config: {lanTempReceiveEnabled: true}};
+            const server = http.createServer((req: any, res: any) => {
+                const url = new URL(String(req.url || "/"), "http://127.0.0.1");
+                const json = (target: any, status: number, data: any): void => {
+                    if (target.writableEnded) return;
+                    const body = Buffer.from(JSON.stringify(data));
+                    target.writeHead(status, {"Content-Type": "application/json", "Content-Length": body.length});
+                    target.end(body);
+                };
+                void handleLanTempRequest(fakePlugin, req, res, url.pathname, url.searchParams, {json} as any).catch((e: any) => {
+                    json(res, 500, {error: String(e?.message || e)});
+                });
+            });
+            try {
+                await new Promise<void>((resolve, reject) => {
+                    server.once("error", reject);
+                    server.listen(0, "127.0.0.1", () => resolve());
+                });
+                const port = Number(server.address()?.port) || 0;
+                const postHuge = (chunked: boolean): Promise<{status: number; body: string}> => new Promise((resolve, reject) => {
+                    const total = 13 * 1024 * 1024;
+                    const headers: any = {"Content-Type": "application/json"};
+                    if (!chunked) headers["Content-Length"] = String(total);
+                    let settled = false;
+                    const req = http.request({host: "127.0.0.1", port, path: "/api/lan-sync/temp/offer", method: "POST", headers}, (res: any) => {
+                        const chunks: Buffer[] = [];
+                        res.on("data", (c: Buffer) => chunks.push(c));
+                        res.on("end", () => {
+                            if (settled) return;
+                            settled = true;
+                            try { req.destroy(); } catch { /* 忽略 */ }
+                            resolve({status: Number(res.statusCode) || 0, body: Buffer.concat(chunks).toString("utf8")});
+                        });
+                    });
+                    req.on("error", (e: any) => {
+                        if (settled) return;
+                        settled = true;
+                        reject(e);
+                    });
+                    if (!chunked) {
+                        req.end(Buffer.alloc(total, 0x61));
+                        return;
+                    }
+                    const chunk = Buffer.alloc(64 * 1024, 0x61);
+                    let sent = 0;
+                    let ended = false;
+                    const pump = (): void => {
+                        while (!settled && !ended && sent < total) {
+                            sent += chunk.length;
+                            if (!req.write(chunk)) {
+                                req.once("drain", pump);
+                                return;
+                            }
+                        }
+                        if (!settled && !ended) {
+                            ended = true;
+                            req.end();
+                        }
+                    };
+                    pump();
+                });
+                const declared = await postHuge(false);
+                let declaredJson: any = null;
+                try { declaredJson = JSON.parse(declared.body); } catch { /* 非 JSON */ }
+                const chunked = await postHuge(true);
+                tempBody = {
+                    skipped: false,
+                    declaredStatus: declared.status,
+                    declaredError: String(declaredJson?.error || ""),
+                    chunkedStatus: chunked.status,
+                };
+                tempBodyOk = declared.status === 413
+                    && String(declaredJson?.error || "").includes("请求体过大")
+                    && chunked.status === 413;
+            } catch (e) {
+                tempBodyOk = false;
+                tempBody = {skipped: false, declaredStatus: 0, chunkedStatus: 0, error: String((e as Error)?.message || e)};
+            } finally {
+                try { server.closeAllConnections?.(); } catch { /* 忽略 */ }
+                await new Promise<void>(resolve => {
+                    try { server.close(() => resolve()); } catch { resolve(); }
+                });
+            }
+        }
+        const headerOk = headerResults.every(item => item.pass);
+        const wsOk = wsSkipped || wsServerResults.every(item => item.pass);
+        return {
+            headerResults,
+            headerOk,
+            wsSkipped,
+            wsServerResults,
+            wsOk,
+            tempBody,
+            tempBodyOk,
+            ok: headerOk && wsOk && tempBodyOk,
         };
     }
 

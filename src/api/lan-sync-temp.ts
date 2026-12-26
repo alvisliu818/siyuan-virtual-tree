@@ -3363,28 +3363,52 @@ export function openLanTempReceiveFolder(pathToShow?: string, asDirectory = fals
     });
 }
 
+/** 读取插件私有临时请求 JSON（参考 LocalSend d73532df：超限返回 413，且不销毁连接以便回包）。 */
 function readTempBody(req: any): Promise<any> {
     return new Promise((resolve, reject) => {
+        let settled = false;
+        const fail = (status: number, message: string): void => {
+            if (settled) return;
+            settled = true;
+            const err: any = new Error(message);
+            err.status = status;
+            reject(err);
+        };
+        const declared = Number(req?.headers?.["content-length"]);
+        if (Number.isFinite(declared) && declared > TEMP_BODY_LIMIT) {
+            fail(413, `请求体过大（上限 ${Math.floor(TEMP_BODY_LIMIT / 1024)} KiB）`);
+            try { req.resume?.(); } catch { /* 忽略 */ }
+            return;
+        }
         const chunks: Buffer[] = [];
         let size = 0;
         req.on("data", (c: Buffer) => {
+            if (settled) return;
             size += c.length;
             if (size > TEMP_BODY_LIMIT) {
-                reject(new Error("请求体过大"));
-                try { req.destroy(); } catch { /* 忽略 */ }
+                chunks.length = 0;
+                fail(413, `请求体过大（上限 ${Math.floor(TEMP_BODY_LIMIT / 1024)} KiB）`);
+                try {
+                    req.removeAllListeners("data");
+                    req.resume?.();
+                } catch { /* 忽略 */ }
                 return;
             }
             chunks.push(c);
         });
         req.on("end", () => {
+            if (settled) return;
+            settled = true;
             try {
                 const raw = Buffer.concat(chunks).toString("utf8") || "{}";
                 resolve(JSON.parse(raw));
             } catch (e) {
-                reject(new Error(`请求体不是有效 JSON: ${(e as Error)?.message || e}`));
+                const err: any = new Error(`请求体不是有效 JSON: ${(e as Error)?.message || e}`);
+                err.status = 400;
+                reject(err);
             }
         });
-        req.on("error", reject);
+        req.on("error", (e: Error) => fail(400, `读取请求体失败: ${e?.message || e}`));
     });
 }
 
@@ -3620,7 +3644,7 @@ export async function handleLanTempRequest(
         try {
             body = await readTempBody(req);
         } catch (e) {
-            json(res, 400, {error: (e as Error)?.message || String(e)});
+            json(res, Number((e as any)?.status) || 400, {error: (e as Error)?.message || String(e)});
             return;
         }
         recordLanTempInboundFromRequest(req, String(body?.senderId || ""), String(body?.senderName || ""));
@@ -3739,7 +3763,7 @@ export async function handleLanTempRequest(
         try {
             body = await readTempBody(req);
         } catch (e) {
-            json(res, 400, {error: (e as Error)?.message || String(e)});
+            json(res, Number((e as any)?.status) || 400, {error: (e as Error)?.message || String(e)});
             return;
         }
         const state = incomingTransfers.get(String(body?.id || ""));
@@ -3935,7 +3959,12 @@ export async function handleLanTempRequest(
         let body: any = {};
         try {
             body = await readTempBody(req);
-        } catch {
+        } catch (e) {
+            const status = Number((e as any)?.status) || 0;
+            if (status === 413) {
+                json(res, 413, {error: (e as Error)?.message || "请求体过大"});
+                return;
+            }
             body = {};
         }
         const state = incomingTransfers.get(String(body?.id || ""));

@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.568",
+        title: "WebSocket 入站边界与临时接口 413 加固",
+        body: [
+            "- 设备隧道与版本通知 WebSocket 增加入站帧/消息硬上限（参考 Syncthing 既有提交 `7eee65afc`）：设备隧道单帧与分片重组消息上限 64 MiB，版本通知通道上限 1 MiB；解析帧头时即校验 64 位长度、RSV 保留位、控制帧长度/分片与续帧顺序，超限或协议错误在分配负载前以关闭码 1009/1002 回包并断开，避免畸形超大帧拖垮渲染进程",
+            "- 修复设备隧道心跳超时后的僵尸连接残留：心跳超时或重连替换统一走 close() 发送关闭帧并触发 onClose，从注册表移除连接，立即拒绝挂在该连接上的转发请求并停止空闲心跳；设备共享根列表与查找跳过已断开连接，移动端重新连接后可立即恢复正常同步",
+            "- 插件私有临时传送接口（`/api/lan-sync/temp/offer|upload|cancel`）JSON 请求体超限改为返回 413 且不再强制销毁连接（参考 LocalSend 既有提交 `d73532df`），发送端能收到明确「请求体过大」响应；非法 JSON 仍返回 400，取消接口保持原有容错",
+            "- 新增 `lanTempEnhancements0568ForTest` 自检（帧头边界矩阵、分片消息超限/合法拼接/孤立续帧/关闭清理、设备隧道与版本通道超限关闭、真实 HTTP 大请求体 413），完成独立测试库桌面与安卓模拟器验证",
+        ].join("\n"),
+    },
+    {
         version: "0.6.567",
         title: "网页互传异常复位、下载文件名编码与忽略规则边界",
         body: [
