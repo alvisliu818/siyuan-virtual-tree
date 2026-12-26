@@ -73,6 +73,7 @@ import {
     renameLanTempPendingFile,
     resetLanTempPendingSelection,
     resolveLanTempReceiveDir,
+    resolveLanLocalSendPinnedFingerprint,
     startLanLocalSendStagedScan,
     setLanTempPendingDestination,
     startLanTempDownloadShare,
@@ -1866,7 +1867,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const isLocalSend = p.protocol === "localsend";
             const rawTls = isLocalSend && (p.tls === true || !!p.certFingerprint);
             const fallbackBase = `${rawTls ? "https" : "http"}://${formatLanHostForUrl(p.address)}:${p.port}`;
-            const fallbackFp = rawTls ? String(p.certFingerprint || p.tempSenderId || "") : "";
+            const fallbackFp = isLocalSend ? String(rawTls ? (p.certFingerprint || p.tempSenderId || "") : (p.tempSenderId || "")) : "";
             const preferred = resolveLanPreferredBaseUrl(p.deviceId, fallbackBase, fallbackFp);
             const tls = isLocalSend ? (preferred?.source === "channel" ? preferred.protocol === "https" : rawTls) : false;
             cache.push({
@@ -1876,7 +1877,12 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 peerId: p.deviceId,
                 protocol: isLocalSend ? "localsend" : undefined,
                 tls: tls || undefined,
-                fingerprint: isLocalSend && tls ? String(preferred?.source === "channel" ? (preferred.fingerprint || fallbackFp) : fallbackFp) : undefined,
+                fingerprint: resolveLanLocalSendPinnedFingerprint({
+                    localSend: isLocalSend,
+                    tls,
+                    fallbackFingerprint: fallbackFp,
+                    channelFingerprint: preferred?.source === "channel" ? preferred.fingerprint : undefined,
+                }),
                 version: isLocalSend ? String(p.version || "") : undefined,
                 tempEnabled: isLocalSend ? p.tempEnabled !== false : (p.tempEnabled === true && !!p.tempToken),
                 address: p.address,
@@ -1906,9 +1912,12 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 peerId: fav.deviceId,
                 protocol: isLocalSend ? "localsend" : undefined,
                 tls: favTls || undefined,
-                fingerprint: isLocalSend && favTls
-                    ? String(favPreferred?.source === "channel" ? (favPreferred.fingerprint || favFallbackFp) : favFallbackFp) || undefined
-                    : undefined,
+                fingerprint: resolveLanLocalSendPinnedFingerprint({
+                    localSend: isLocalSend,
+                    tls: favTls,
+                    fallbackFingerprint: favFallbackFp,
+                    channelFingerprint: favPreferred?.source === "channel" ? favPreferred.fingerprint : undefined,
+                }),
                 version: isLocalSend ? String(fav.version || "") : undefined,
                 tempEnabled: isLocalSend ? true : !!fav.tempToken,
                 address: fav.address,
@@ -2412,7 +2421,13 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         connectBtn.disabled = true;
         connectBtn.textContent = "连接中…";
         try {
-            const lsPing = await lanTempLocalSendProbe(baseUrl, 6000);
+            // 最近设备/收藏带已保存指纹时固定拨号：HTTPS 固定证书，HTTP 核对声明指纹（参考 LocalSend 179ac170）
+            const expectedFingerprint = resolveLanLocalSendPinnedFingerprint({
+                localSend: true,
+                tls: /^https:/i.test(baseUrl),
+                fallbackFingerprint: prev?.fingerprint,
+            });
+            const lsPing = await lanTempLocalSendProbe(baseUrl, 6000, undefined, expectedFingerprint);
             applyLocalSendTarget(lsPing, baseUrl, prev);
         } catch (e) {
             showMessage(`连接失败：${(e as Error)?.message || e}（若对方是 SiYuan 临时接收，请填写连接码或临时令牌；第三方互传 HTTPS 会自动校验对方证书）`, 6000, "error");

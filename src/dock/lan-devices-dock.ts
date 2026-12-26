@@ -29,6 +29,7 @@ import {
     listLanTempFavorites,
     normalizeLanTempFavoriteTarget,
     removeLanTempFavorite,
+    resolveLanLocalSendPinnedFingerprint,
     startLanLocalSendStagedScan,
     validateLanTempFavoriteDraft,
     type LanTempConnection,
@@ -333,9 +334,13 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
         const fallbackFingerprint = fingerprint || "";
         const preferred = resolveLanPreferredBaseUrl(live?.deviceId || fav.deviceId, fallbackBaseUrl, fallbackFingerprint);
         const favTls = localSend ? (preferred?.source === "channel" ? preferred.protocol === "https" : lsTls) : false;
-        const favFingerprint = localSend && favTls
-            ? String(preferred?.source === "channel" ? (preferred.fingerprint || fallbackFingerprint) : fallbackFingerprint).toUpperCase()
-            : undefined;
+        // HTTPS 固定证书/通道指纹；HTTP 保留保存或声明的指纹供发送前核对（参考 LocalSend 179ac170，无加密时声明指纹是唯一依据）
+        const favFingerprint = resolveLanLocalSendPinnedFingerprint({
+            localSend,
+            tls: favTls,
+            fallbackFingerprint,
+            channelFingerprint: preferred?.source === "channel" ? preferred.fingerprint : undefined,
+        });
         return {
             deviceId: fav.deviceId,
             senderId,

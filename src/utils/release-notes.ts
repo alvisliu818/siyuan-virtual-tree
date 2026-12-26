@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.581",
+        title: "收藏与最近设备指纹固定校验",
+        body: [
+            "- 参考 LocalSend `179ac170`：最近连接与收藏设备再次拨号/发送时固定使用已保存指纹——HTTPS 以证书指纹固定，HTTP 以保存或声明的指纹作为唯一依据，地址上应答设备指纹不一致时直接拒绝并提示「设备指纹不匹配：目标地址上的设备不是已保存的收藏或最近设备」",
+            "- `lanTempLocalSendProbe` / `runLanLocalSendProbe` / `lanTempLocalSendPing` / v2 register / v3 nonce+register 全链路透传并核对期望指纹，v2 不可用回退 v2 info 与 v3 时继续固定同一指纹；指纹不匹配立即终止、不再回退，也不计为网络不可达；手动输入地址首次连接保持信任首次使用",
+            "- 设备面板快照、临时传送对话框附近/离线收藏列表与收藏通道探测均保留 HTTP 收藏指纹供发送前核对，修复此前 HTTP 收藏在快照与列表中丢失指纹的问题；新增 `normalizeLanLocalSendFingerprint`、`resolveLanLocalSendPinnedFingerprint`、`assertLanLocalSendExpectedFingerprint`、`LAN_LOCALSEND_SAVED_FINGERPRINT_MISMATCH_MESSAGE`、`lanTempFavoritePin0581ForTest` 自检及 `lanTempFavoritePin0581ForTestHook`；所有改动并入现有 `src/`，未新增模块目录或独立插件",
+            "- 修复移动端经内核新版网络代理访问上游返回 404 的 LocalSend v3 探测时，被误判为代理端点不可用并永久回退旧代理导致后续请求响应为空的问题：现按 `siyuan-proxy-*` 响应头区分上游 404 与旧内核缺少代理端点，且仅在新端点真正不可用时回退旧代理",
+            "- 修复移动端 WebView 无 Node `crypto`/`Buffer` 时第三方互传 v3 回退握手无法生成/校验 nonce 的问题：优先使用 Node `crypto.randomBytes`，缺失时回退 Web Crypto `crypto.getRandomValues`，base64 编解码与严格校验改用纯 `Uint8Array` 实现，安卓模拟器 v3 指纹固定匹配/不匹配用例通过",
+        ].join("\n"),
+    },
+    {
         version: "0.6.580",
         title: "公告应答探测与不可达诊断",
         body: [

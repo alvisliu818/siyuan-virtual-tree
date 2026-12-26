@@ -271,6 +271,22 @@ function kernelProxyHeaders(headers: Record<string, string>): string {
     return b64url(JSON.stringify(arrs));
 }
 
+// 新版内核代理会把上游状态码原样透传（包括上游 404）；只有旧内核缺少 /api/network/proxy 时
+// 才会返回不带 siyuan-proxy-* 响应头的 404，此时才回退旧版 /api/fetch/proxy。
+// 不能把上游 404 当成新端点不存在，否则会把 proxyMode 永久锁到旧端点，后续请求全部异常。
+function isKernelNetworkProxyResponse(resp: Response): boolean {
+    if (resp.status !== 404) return true;
+    try {
+        let proxied = false;
+        resp.headers.forEach((_value, key) => {
+            if (String(key).toLowerCase().startsWith("siyuan-proxy-")) proxied = true;
+        });
+        return proxied;
+    } catch {
+        return false;
+    }
+}
+
 // 浏览器端:经思源内核代理请求(新版透传方法与请求体,旧版 JSON 包裹)
 async function proxyRequest(
     url: string,
@@ -319,7 +335,7 @@ async function proxyRequest(
                 body: body !== null ? body as any : undefined,
                 signal: makeSignal(),
             });
-            if (resp.status !== 404) {
+            if (isKernelNetworkProxyResponse(resp)) {
                 proxyMode = "new";
                 const outHeaders: Record<string, string> = {};
                 resp.headers.forEach((value, key) => { outHeaders[String(key).toLowerCase()] = String(value); });
@@ -331,7 +347,6 @@ async function proxyRequest(
             if (name === "AbortError" || name === "TimeoutError" || (e as any)?.lanHttpFinal) throw e;
             // 请求失败继续尝试旧端点
         }
-        if (proxyMode === "") proxyMode = "old";
     }
     if (body !== null && typeof body !== "string") {
         throw new Error("当前思源内核仅支持旧版网络代理，无法上传二进制文件；请升级思源或使用思源桌面端");

@@ -540,6 +540,7 @@ import {
     lanTempFavoriteAlias0578ForTest,
     lanTempNameCount0579ForTest,
     lanTempAnnouncementProbe0580ForTest,
+    lanTempFavoritePin0581ForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     handleLanTempRequest,
     localSendRawRequest,
@@ -13009,14 +13010,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return buildLocalSendAnnouncementForTest();
     }
 
-    /** 测试用：向目标 LocalSend v2 接收端执行 POST /api/localsend/v2/register 探测确认。 */
-    async lanTempLocalSendRegisterForTest(baseUrl: string, timeoutMs = 6000): Promise<any> {
-        return await lanTempLocalSendRegister(baseUrl, timeoutMs);
+    /** 测试用：向目标 LocalSend v2 接收端执行 POST /api/localsend/v2/register 探测确认（可传已保存指纹固定校验）。 */
+    async lanTempLocalSendRegisterForTest(baseUrl: string, timeoutMs = 6000, expectedFingerprint?: string): Promise<any> {
+        return await lanTempLocalSendRegister(baseUrl, timeoutMs, undefined, expectedFingerprint);
     }
 
-    /** 测试用：LocalSend 探测（v2 register → v2 info → v3 nonce+register 回退）。 */
-    async lanTempLocalSendProbeForTest(baseUrl: string, timeoutMs = 6000): Promise<any> {
-        return await lanTempLocalSendProbe(baseUrl, timeoutMs);
+    /** 测试用：LocalSend 探测（v2 register → v2 info → v3 nonce+register 回退；可传已保存指纹固定校验）。 */
+    async lanTempLocalSendProbeForTest(baseUrl: string, timeoutMs = 6000, expectedFingerprint?: string): Promise<any> {
+        return await lanTempLocalSendProbe(baseUrl, timeoutMs, undefined, expectedFingerprint);
     }
 
     /** 测试用：对指定主机集合并发执行 register 探测（参考 LocalSend scan_subnet 默认并发 50 / 超时 500ms）。 */
@@ -13698,6 +13699,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             },
             ok: envOk && httpOk,
         };
+    }
+
+    /** 测试用：0.6.581 收藏/最近设备指纹固定校验（参考 LocalSend 179ac170）。 */
+    async lanTempFavoritePin0581ForTestHook(): Promise<any> {
+        return await lanTempFavoritePin0581ForTest((deviceId: string) => {
+            try {
+                const snap = lanDevicesSnapshot(this as any);
+                return (snap.favorites || []).find((f: any) => f.deviceId === deviceId) || null;
+            } catch {
+                return null;
+            }
+        });
     }
 
     /** 测试用：0.6.580 公告应答 register 确认与不可达诊断（参考 LocalSend answer_announcement / dial / DiscoveryEvent::Unreachable）。 */

@@ -4286,6 +4286,28 @@ function localSendV3CachePut(
 
 type LocalSendV3DecodedNonce = {ok: true; nonce: string; bytes: number} | {ok: false; error: string};
 
+// 纯 Uint8Array / Web Crypto 兼容：移动端 WebView 没有 Node Buffer/crypto 时也能进行 v3 nonce 交换。
+function localSendBytesToBase64(bytes: Uint8Array): string {
+    const B = (globalThis as any).Buffer;
+    if (B && typeof B.from === "function") return B.from(bytes).toString("base64");
+    let binary = "";
+    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    return btoa(binary);
+}
+
+function localSendBase64ToBytes(text: string): Uint8Array | null {
+    try {
+        const B = (globalThis as any).Buffer;
+        if (B && typeof B.from === "function") return new Uint8Array(B.from(text, "base64"));
+        const binary = atob(text);
+        const out = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+        return out;
+    } catch {
+        return null;
+    }
+}
+
 /** 参考 LocalSend v3 nonce.rs：严格 base64 解码后长度必须为 16~128 字节。 */
 function decodeLocalSendV3Nonce(raw: unknown): LocalSendV3DecodedNonce {
     if (typeof raw !== "string") return {ok: false, error: "Invalid nonce format"};
@@ -4293,27 +4315,36 @@ function decodeLocalSendV3Nonce(raw: unknown): LocalSendV3DecodedNonce {
     if (!text || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(text)) {
         return {ok: false, error: "Invalid nonce format"};
     }
-    let buf: Buffer;
-    try {
-        buf = Buffer.from(text, "base64");
-    } catch {
-        return {ok: false, error: "Invalid nonce format"};
-    }
-    if (buf.toString("base64") !== text) return {ok: false, error: "Invalid nonce format"};
-    if (buf.length < LOCALSEND_V3_NONCE_MIN_BYTES || buf.length > LOCALSEND_V3_NONCE_MAX_BYTES) {
+    const bytes = localSendBase64ToBytes(text);
+    if (!bytes) return {ok: false, error: "Invalid nonce format"};
+    if (localSendBytesToBase64(bytes) !== text) return {ok: false, error: "Invalid nonce format"};
+    if (bytes.length < LOCALSEND_V3_NONCE_MIN_BYTES || bytes.length > LOCALSEND_V3_NONCE_MAX_BYTES) {
         return {ok: false, error: "Invalid nonce"};
     }
-    return {ok: true, nonce: text, bytes: buf.length};
+    return {ok: true, nonce: text, bytes: bytes.length};
 }
 
 function generateLocalSendV3Nonce(): {nonce: string; bytes: number} {
+    const size = LOCALSEND_V3_NONCE_GENERATE_BYTES;
+    let raw: Uint8Array | null = null;
     const req = getNativeRequire();
-    const cryptoMod = req ? req("crypto") : null;
-    if (!cryptoMod || typeof cryptoMod.randomBytes !== "function") {
-        throw new Error("当前环境不支持安全随机数");
+    if (req) {
+        try {
+            const cryptoMod = req("crypto");
+            if (cryptoMod && typeof cryptoMod.randomBytes === "function") {
+                raw = new Uint8Array(cryptoMod.randomBytes(size));
+            }
+        } catch { /* 移动端无 Node crypto，继续尝试 Web Crypto */ }
     }
-    const buf: Buffer = cryptoMod.randomBytes(LOCALSEND_V3_NONCE_GENERATE_BYTES);
-    return {nonce: buf.toString("base64"), bytes: buf.length};
+    if (!raw) {
+        const webCrypto = (globalThis as any)?.crypto;
+        if (!webCrypto || typeof webCrypto.getRandomValues !== "function") {
+            throw new Error("当前环境不支持安全随机数");
+        }
+        raw = new Uint8Array(size);
+        webCrypto.getRandomValues(raw);
+    }
+    return {nonce: localSendBytesToBase64(raw), bytes: raw.length};
 }
 
 async function handleLocalSendV3NonceExchange(
@@ -7958,14 +7989,49 @@ function localSendHttpError(phase: "ping" | "prepare" | "upload" | "download", s
     return err;
 }
 
-/** 探测 LocalSend v2 接收端信息（GET /api/localsend/v2/info；http/https 均可）。 */
-export async function lanTempLocalSendPing(baseUrl: string, timeoutMs = 6000): Promise<any> {
+/** 已保存的收藏/最近设备指纹与地址上实际应答设备不一致时的统一提示（参考 LocalSend 179ac170）。 */
+export const LAN_LOCALSEND_SAVED_FINGERPRINT_MISMATCH_MESSAGE = "设备指纹不匹配：目标地址上的设备不是已保存的收藏或最近设备";
+
+/** 规范化 LocalSend 指纹：仅保留十六进制字符并转大写（忽略分隔符、大小写差异）。 */
+export function normalizeLanLocalSendFingerprint(raw: unknown): string {
+    return String(raw || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
+}
+
+/** 选择已保存/已发现 LocalSend 设备应固定的指纹：HTTPS 优先发现通道/证书指纹，HTTP 保留保存或声明的指纹（参考 179ac170：无加密时声明指纹是唯一可比较依据）。 */
+export function resolveLanLocalSendPinnedFingerprint(input: {
+    localSend: boolean;
+    tls: boolean;
+    fallbackFingerprint?: string;
+    channelFingerprint?: string;
+}): string | undefined {
+    if (!input?.localSend) return undefined;
+    const raw = input.tls
+        ? String(input.channelFingerprint || input.fallbackFingerprint || "")
+        : String(input.fallbackFingerprint || "");
+    return normalizeLanLocalSendFingerprint(raw) || undefined;
+}
+
+/** 校验已知设备期望指纹；期望为空表示首次手动连接（信任首次使用），非空时必须与对端实际指纹一致。 */
+export function assertLanLocalSendExpectedFingerprint(expected: unknown, actual: unknown): void {
+    const want = normalizeLanLocalSendFingerprint(expected);
+    if (!want) return;
+    const got = normalizeLanLocalSendFingerprint(actual);
+    if (!got || got !== want) {
+        const err: any = new Error(LAN_LOCALSEND_SAVED_FINGERPRINT_MISMATCH_MESSAGE);
+        err.fingerprintMismatch = true;
+        throw err;
+    }
+}
+
+/** 探测 LocalSend v2 接收端信息（GET /api/localsend/v2/info；http/https 均可）；expectedFingerprint 非空时 HTTPS 固定证书、HTTP 核对响应声明指纹。 */
+export async function lanTempLocalSendPing(baseUrl: string, timeoutMs = 6000, signal?: AbortSignal, expectedFingerprint?: string): Promise<any> {
     const base = normalizeLocalSendBase(baseUrl);
     if (!base) throw new Error("无法识别第三方互传地址");
     const ep = localSendEndpointInfo(base);
+    const expected = normalizeLanLocalSendFingerprint(expectedFingerprint) || undefined;
     let resp: {status: number; bytes: Uint8Array; fingerprint?: string};
     try {
-        resp = await localSendRawRequest(base, "/api/localsend/v2/info", "GET", {Accept: "application/json"}, null, timeoutMs);
+        resp = await localSendRawRequest(base, "/api/localsend/v2/info", "GET", {Accept: "application/json"}, null, timeoutMs, signal, expected);
     } catch (e) {
         const err = e as Error;
         throw new Error(`无法连接 ${redactLanTempHttpErrorText(base)}: ${redactLanTempHttpErrorText(err?.message || err)}`);
@@ -7975,11 +8041,13 @@ export async function lanTempLocalSendPing(baseUrl: string, timeoutMs = 6000): P
     if (!data || typeof data !== "object" || !data.alias) {
         throw new Error("目标不是第三方互传 v2 接收端（info 接口无有效响应）");
     }
+    const fingerprint = ep.tls ? String(resp.fingerprint || data.fingerprint || "") : String(data.fingerprint || "");
+    assertLanLocalSendExpectedFingerprint(expected, fingerprint);
     return {
         ok: true,
         protocol: "localsend",
         name: String(data.alias || "局域网互传设备"),
-        fingerprint: ep.tls ? String(resp.fingerprint || data.fingerprint || "") : String(data.fingerprint || ""),
+        fingerprint,
         version: String(data.version || ""),
         deviceModel: String(data.deviceModel || ""),
         deviceType: String(data.deviceType || ""),
@@ -8012,13 +8080,14 @@ export async function lanTempLocalSendRegister(baseUrl: string, timeoutMs = 6000
     const base = normalizeLocalSendBase(baseUrl);
     if (!base) throw new Error("无法识别第三方互传地址");
     const ep = localSendEndpointInfo(base);
+    const expected = normalizeLanLocalSendFingerprint(expectedFingerprint) || undefined;
     const body = JSON.stringify(localSendOwnRegisterPayload());
     let resp: {status: number; bytes: Uint8Array; fingerprint?: string};
     try {
         resp = await localSendRawRequest(base, "/api/localsend/v2/register", "POST", {
             "Content-Type": "application/json",
             "Accept": "application/json",
-        }, body, timeoutMs, signal, expectedFingerprint);
+        }, body, timeoutMs, signal, expected);
     } catch (e) {
         const err = e as Error;
         throw new Error(`无法连接 ${redactLanTempHttpErrorText(base)}: ${redactLanTempHttpErrorText(err?.message || err)}`);
@@ -8033,13 +8102,15 @@ export async function lanTempLocalSendRegister(baseUrl: string, timeoutMs = 6000
     if (!data || typeof data !== "object" || !data.alias) {
         throw new Error("目标不是第三方互传 v2 接收端（register 接口无有效响应）");
     }
+    const fingerprint = ep.tls ? String(resp.fingerprint || data.fingerprint || "") : String(data.fingerprint || "");
+    assertLanLocalSendExpectedFingerprint(expected, fingerprint);
     return {
         ok: true,
         protocol: "localsend",
         name: String(data.alias || "局域网互传设备"),
         address: ep.hostname,
         port: ep.port,
-        fingerprint: ep.tls ? String(resp.fingerprint || data.fingerprint || "") : String(data.fingerprint || ""),
+        fingerprint,
         version: String(data.version || ""),
         deviceModel: String(data.deviceModel || ""),
         deviceType: String(data.deviceType || ""),
@@ -8100,6 +8171,7 @@ export async function lanTempLocalSendV3Register(baseUrl: string, timeoutMs = 60
     const base = normalizeLocalSendBase(baseUrl);
     if (!base) throw new Error("无法识别第三方互传地址");
     const ep = localSendEndpointInfo(base);
+    const expected = normalizeLanLocalSendFingerprint(expectedFingerprint) || undefined;
     const own = localSendOwnRegisterPayload();
     const payload: Record<string, any> = {
         alias: own.alias,
@@ -8116,7 +8188,7 @@ export async function lanTempLocalSendV3Register(baseUrl: string, timeoutMs = 60
         resp = await localSendRawRequest(base, "/api/localsend/v3/register", "POST", {
             "Content-Type": "application/json",
             "Accept": "application/json",
-        }, JSON.stringify(payload), timeoutMs, signal, expectedFingerprint);
+        }, JSON.stringify(payload), timeoutMs, signal, expected);
     } catch (e) {
         const err = e as Error;
         throw new Error(`无法连接 ${redactLanTempHttpErrorText(base)}: ${redactLanTempHttpErrorText(err?.message || err)}`);
@@ -8131,6 +8203,8 @@ export async function lanTempLocalSendV3Register(baseUrl: string, timeoutMs = 60
     if (!data || typeof data !== "object" || !data.alias) {
         throw new Error("目标不是第三方互传 v3 接收端（register 接口无有效响应）");
     }
+    const fingerprint = ep.tls ? String(resp.fingerprint || data.token || "") : String(data.token || "");
+    assertLanLocalSendExpectedFingerprint(expected, fingerprint);
     return {
         ok: true,
         protocol: "localsend",
@@ -8138,7 +8212,7 @@ export async function lanTempLocalSendV3Register(baseUrl: string, timeoutMs = 60
         name: String(data.alias || "局域网互传设备"),
         address: ep.hostname,
         port: ep.port,
-        fingerprint: ep.tls ? String(resp.fingerprint || data.token || "") : String(data.token || ""),
+        fingerprint,
         version: String(data.version || ""),
         deviceModel: String(data.deviceModel || ""),
         deviceType: String(data.deviceType || ""),
@@ -8195,9 +8269,11 @@ export function formatLanLocalSendUnreachableDebugLine(peer: Pick<LanPeer, "name
  *  HTTP 状态错误、响应体无效或解析失败说明对端已应答，不算不可达。 */
 export function isLanLocalSendUnreachableProbeError(error: unknown): boolean {
     const e: any = error;
+    if (e?.fingerprintMismatch === true) return false;
     if (Number(e?.status) > 0) return false;
     if (e?.unreachable === true) return true;
     const msg = String(e?.message || e || "");
+    if (/指纹不匹配|证书.*不匹配/.test(msg)) return false;
     if (/^无法连接 /.test(msg)) return true;
     if (/无有效响应|JSON|解析|v3 nonce 无效|响应体过大|响应不完整|截断|响应/.test(msg)) return false;
     return /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|connection refused|timed? out|timeout|socket|abort/i.test(msg);
@@ -8299,31 +8375,59 @@ setLanDiscoveryLocalSendAnnouncementHandler(async (peer) => {
     await answerLanTempLocalSendAnnouncement(peer);
 });
 
-/** 手动地址/已知设备探测：优先 register 确认（LocalSend 客户端行为），
- *  端点 404/405/501 时依次回退 GET /v2/info 与 v3 nonce+register 握手。 */
-export async function lanTempLocalSendProbe(baseUrl: string, timeoutMs = 6000, signal?: AbortSignal): Promise<any> {
+export interface LanLocalSendProbeDependencies {
+    register: (baseUrl: string, timeoutMs: number, signal?: AbortSignal, expectedFingerprint?: string) => Promise<any>;
+    ping: (baseUrl: string, timeoutMs: number, signal?: AbortSignal, expectedFingerprint?: string) => Promise<any>;
+    probeV3: (baseUrl: string, timeoutMs: number, signal?: AbortSignal, expectedFingerprint?: string) => Promise<any>;
+}
+
+/** 手动地址/已知设备探测核心：优先 register 确认（LocalSend 客户端行为），
+ *  端点 404/405/501 时依次回退 GET /v2/info 与 v3 nonce+register 握手；全链路透传并核对已知设备期望指纹。 */
+export async function runLanLocalSendProbe(
+    baseUrl: string,
+    timeoutMs: number,
+    signal: AbortSignal | undefined,
+    expectedFingerprint: string | undefined,
+    deps: LanLocalSendProbeDependencies = {register: lanTempLocalSendRegister, ping: lanTempLocalSendPing, probeV3: lanTempLocalSendV3Probe},
+): Promise<any> {
+    const expected = normalizeLanLocalSendFingerprint(expectedFingerprint) || undefined;
+    const verify = (res: any): any => {
+        if (!expected) return res;
+        assertLanLocalSendExpectedFingerprint(expected, res?.fingerprint);
+        return res;
+    };
     let lastErr: any = null;
     try {
-        return await lanTempLocalSendRegister(baseUrl, timeoutMs, signal);
+        return verify(await deps.register(baseUrl, timeoutMs, signal, expected));
     } catch (e) {
+        if ((e as any)?.fingerprintMismatch === true) throw e;
         const status = Number((e as any)?.status || 0);
         if (status !== 404 && status !== 405 && status !== 501) throw e;
         lastErr = e;
     }
     try {
-        return await lanTempLocalSendPing(baseUrl, timeoutMs);
+        return verify(await deps.ping(baseUrl, timeoutMs, signal, expected));
     } catch (e) {
+        if ((e as any)?.fingerprintMismatch === true) throw e;
         const status = Number((e as any)?.status || 0);
         if (status !== 404 && status !== 405 && status !== 501) throw e;
         lastErr = e;
     }
     try {
-        return await lanTempLocalSendV3Probe(baseUrl, timeoutMs, signal);
+        return verify(await deps.probeV3(baseUrl, timeoutMs, signal, expected));
     } catch (e) {
+        if ((e as any)?.fingerprintMismatch === true) throw e;
         const status = Number((e as any)?.status || 0);
         if (status === 404 || status === 405 || status === 501) throw lastErr || e;
         throw e;
     }
+}
+
+/** 手动地址/已知设备探测：优先 register 确认（LocalSend 客户端行为），
+ *  端点 404/405/501 时依次回退 GET /v2/info 与 v3 nonce+register 握手。
+ *  expectedFingerprint 用于 HTTPS 证书固定与 HTTP 声明指纹核对（参考 LocalSend 179ac170）。 */
+export async function lanTempLocalSendProbe(baseUrl: string, timeoutMs = 6000, signal?: AbortSignal, expectedFingerprint?: string): Promise<any> {
+    return await runLanLocalSendProbe(baseUrl, timeoutMs, signal, expectedFingerprint);
 }
 
 export interface LanLocalSendScanState {
@@ -8627,14 +8731,15 @@ async function probeLanLocalSendFavoriteChannels(channels: LanLocalSendFavoriteC
             if (signal?.aborted) return;
             probes++;
             try {
-                const expected = channel.tls && channel.fingerprint ? channel.fingerprint : undefined;
+                // 收藏设备无论 HTTPS（证书指纹固定）还是 HTTP（响应声明指纹核对）都固定已保存指纹（参考 LocalSend 179ac170）
+                const expected = normalizeLanLocalSendFingerprint(channel.fingerprint) || undefined;
                 let res: any;
                 try {
                     res = await lanTempLocalSendRegister(channel.baseUrl, timeoutMs, signal, expected);
                 } catch (e) {
                     const status = Number((e as any)?.status || 0);
                     if (status === 404 || status === 405 || status === 501) {
-                        res = await lanTempLocalSendV3Probe(channel.baseUrl, timeoutMs, signal);
+                        res = await lanTempLocalSendV3Probe(channel.baseUrl, timeoutMs, signal, expected);
                     } else {
                         throw e;
                     }
@@ -9211,6 +9316,145 @@ export async function lanTempAnnouncementProbe0580ForTest(): Promise<{ok: boolea
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.581 自检：收藏/最近设备指纹固定与 HTTP 声明指纹核对、探测回退链路透传（参考 LocalSend 179ac170）。 */
+export async function lanTempFavoritePin0581ForTest(
+    getFavoriteSnapshot?: (deviceId: string) => any,
+): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: string}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const add = (name: string, pass: boolean, detail?: string) => checks.push({name, pass, detail});
+    try {
+        let mismatch: any = null;
+        try { assertLanLocalSendExpectedFingerprint("aa:bb-cc", "AABBCC"); } catch (e) { mismatch = e; }
+        let bad: any = null;
+        try { assertLanLocalSendExpectedFingerprint("AABBCC", "AABBCD"); } catch (e) { bad = e; }
+        let empty: any = null;
+        try { assertLanLocalSendExpectedFingerprint("AABBCC", ""); } catch (e) { empty = e; }
+        let firstUse: any = null;
+        try { assertLanLocalSendExpectedFingerprint("", "CCDDEE"); } catch (e) { firstUse = e; }
+        const pass = mismatch === null && firstUse === null && bad?.fingerprintMismatch === true
+            && empty?.fingerprintMismatch === true
+            && bad?.message === LAN_LOCALSEND_SAVED_FINGERPRINT_MISMATCH_MESSAGE
+            && isLanLocalSendUnreachableProbeError(bad) === false
+            && isLanLocalSendUnreachableProbeError(new Error("无法连接 https://1.2.3.4:53317: 对方证书指纹不匹配")) === false
+            && normalizeLanLocalSendFingerprint("aa:bb cc-dd") === "AABBCCDD";
+        add("normalize_and_assert", pass, String(bad?.message || ""));
+    } catch (e) { add("normalize_and_assert", false, String((e as Error)?.stack || e)); }
+
+    try {
+        const httpFp = resolveLanLocalSendPinnedFingerprint({localSend: true, tls: false, fallbackFingerprint: "aa:bb", channelFingerprint: "CCDD"});
+        const tlsFp = resolveLanLocalSendPinnedFingerprint({localSend: true, tls: true, fallbackFingerprint: "AABB", channelFingerprint: "CCDD"});
+        const tlsFallback = resolveLanLocalSendPinnedFingerprint({localSend: true, tls: true, fallbackFingerprint: "AABB"});
+        const httpNoFallback = resolveLanLocalSendPinnedFingerprint({localSend: true, tls: false, fallbackFingerprint: "", channelFingerprint: "CCDD"});
+        const nonLs = resolveLanLocalSendPinnedFingerprint({localSend: false, tls: true, fallbackFingerprint: "AABB"});
+        const recentDial = resolveLanLocalSendPinnedFingerprint({localSend: true, tls: false, fallbackFingerprint: " ee:ff "});
+        const pass = httpFp === "AABB" && tlsFp === "CCDD" && tlsFallback === "AABB"
+            && httpNoFallback === undefined && nonLs === undefined && recentDial === "EEFF";
+        add("resolve_http_favorite_pin", pass, JSON.stringify({httpFp, tlsFp, tlsFallback, httpNoFallback, nonLs, recentDial}));
+    } catch (e) { add("resolve_http_favorite_pin", false, String((e as Error)?.stack || e)); }
+
+    try {
+        const savedFavoritesRaw = localStorage.getItem(TEMP_FAVORITES_KEY);
+        let snapshot: any = null;
+        try {
+            const testId = "localsend:0581FAVORITE";
+            const testFp = "aabbccdd";
+            writeTempFavorites([{
+                deviceId: testId, name: "HTTP 收藏", address: "192.168.1.50", port: 53317,
+                protocol: "localsend", tls: undefined, fingerprint: testFp,
+                lastSeen: Date.now(), addedAt: Date.now(),
+            }]);
+            snapshot = getFavoriteSnapshot ? getFavoriteSnapshot(testId) : null;
+        } finally {
+            if (savedFavoritesRaw === null) localStorage.removeItem(TEMP_FAVORITES_KEY);
+            else localStorage.setItem(TEMP_FAVORITES_KEY, savedFavoritesRaw);
+        }
+        const pass = !!getFavoriteSnapshot ? snapshot?.fingerprint === "AABBCCDD" && !snapshot?.tls : false;
+        add("favorite_snapshot_http_pin", pass, JSON.stringify({hasCallback: !!getFavoriteSnapshot, snapshotFp: snapshot?.fingerprint, tls: snapshot?.tls}));
+    } catch (e) { add("favorite_snapshot_http_pin", false, String((e as Error)?.stack || e)); }
+
+    try {
+        const calls: string[] = [];
+        const got: Array<{fn: string; expected?: string; signal?: any}> = [];
+        const fakeSignal = {aborted: false} as any;
+        const deps = {
+            register: async (_b: string, _t: number, s?: AbortSignal, fp?: string) => { calls.push("register"); got.push({fn: "register", expected: fp, signal: s}); return {fingerprint: "aabb"}; },
+            ping: async () => { calls.push("ping"); throw new Error("should not call ping"); },
+            probeV3: async () => { calls.push("v3"); throw new Error("should not call v3"); },
+        };
+        const res = await runLanLocalSendProbe("http://192.168.1.9:53317", 3000, fakeSignal, "AA:BB", deps);
+        const pass = res?.fingerprint === "aabb" && calls.join(",") === "register"
+            && got[0]?.expected === "AABB" && got[0]?.signal === fakeSignal;
+        add("probe_pin_forwarded_v2", pass, JSON.stringify({calls, got: got.map(g => ({fn: g.fn, expected: g.expected, sameSignal: g.signal === fakeSignal}))}));
+    } catch (e) { add("probe_pin_forwarded_v2", false, String((e as Error)?.stack || e)); }
+
+    try {
+        const calls: string[] = [];
+        const got: Array<{fn: string; expected?: string}> = [];
+        const deps = {
+            register: async () => { calls.push("register"); throw Object.assign(new Error("not found"), {status: 404}); },
+            ping: async (_b: string, _t: number, _s?: AbortSignal, fp?: string) => { calls.push("ping"); got.push({fn: "ping", expected: fp}); return {fingerprint: "AABB"}; },
+            probeV3: async () => { calls.push("v3"); throw new Error("should not call v3"); },
+        };
+        const res = await runLanLocalSendProbe("http://192.168.1.9:53317", 3000, undefined, "aabb", deps);
+        const pass = res?.fingerprint === "AABB" && calls.join(",") === "register,ping" && got[0]?.expected === "AABB";
+        add("probe_v2_fallback_ping_pin", pass, JSON.stringify({calls, got}));
+    } catch (e) { add("probe_v2_fallback_ping_pin", false, String((e as Error)?.stack || e)); }
+
+    try {
+        const calls: string[] = [];
+        const got: Array<{fn: string; expected?: string}> = [];
+        const deps = {
+            register: async () => { calls.push("register"); throw Object.assign(new Error("not found"), {status: 405}); },
+            ping: async () => { calls.push("ping"); throw Object.assign(new Error("not implemented"), {status: 501}); },
+            probeV3: async (_b: string, _t: number, _s?: AbortSignal, fp?: string) => { calls.push("v3"); got.push({fn: "v3", expected: fp}); return {fingerprint: "AABB"}; },
+        };
+        const res = await runLanLocalSendProbe("http://192.168.1.9:53317", 3000, undefined, "AABB", deps);
+        const pass = res?.fingerprint === "AABB" && calls.join(",") === "register,ping,v3" && got[0]?.expected === "AABB";
+        add("probe_ping_fallback_v3_pin", pass, JSON.stringify({calls, got}));
+    } catch (e) { add("probe_ping_fallback_v3_pin", false, String((e as Error)?.stack || e)); }
+
+    try {
+        const calls: string[] = [];
+        let error: any = null;
+        const deps = {
+            register: async () => { calls.push("register"); return {fingerprint: "CCDD"}; },
+            ping: async () => { calls.push("ping"); return {fingerprint: "CCDD"}; },
+            probeV3: async () => { calls.push("v3"); return {fingerprint: "CCDD"}; },
+        };
+        try { await runLanLocalSendProbe("http://192.168.1.9:53317", 3000, undefined, "AABB", deps); } catch (e) { error = e; }
+        const pass = error?.fingerprintMismatch === true && error?.message === LAN_LOCALSEND_SAVED_FINGERPRINT_MISMATCH_MESSAGE
+            && calls.join(",") === "register" && isLanLocalSendUnreachableProbeError(error) === false;
+        add("http_mismatch_rejected_no_fallback", pass, JSON.stringify({calls, message: error?.message}));
+    } catch (e) { add("http_mismatch_rejected_no_fallback", false, String((e as Error)?.stack || e)); }
+
+    try {
+        const calls: string[] = [];
+        let error: any = null;
+        const deps = {
+            register: async () => { calls.push("register"); return {fingerprint: ""}; },
+            ping: async () => { calls.push("ping"); return {fingerprint: ""}; },
+            probeV3: async () => { calls.push("v3"); return {fingerprint: ""}; },
+        };
+        try { await runLanLocalSendProbe("http://192.168.1.9:53317", 3000, undefined, "AABB", deps); } catch (e) { error = e; }
+        const pass = error?.fingerprintMismatch === true && calls.join(",") === "register";
+        add("missing_claimed_fingerprint_rejected", pass, JSON.stringify({calls, message: error?.message}));
+    } catch (e) { add("missing_claimed_fingerprint_rejected", false, String((e as Error)?.stack || e)); }
+
+    try {
+        const got: Array<string | undefined> = [];
+        const deps = {
+            register: async (_b: string, _t: number, _s?: AbortSignal, fp?: string) => { got.push(fp); return {fingerprint: "CCDD"}; },
+            ping: async () => { throw new Error("should not call ping"); },
+            probeV3: async () => { throw new Error("should not call v3"); },
+        };
+        const res = await runLanLocalSendProbe("http://192.168.1.9:53317", 3000, undefined, undefined, deps);
+        const pass = res?.fingerprint === "CCDD" && got.length === 1 && got[0] === undefined;
+        add("unpinned_manual_trust_first_use", pass, JSON.stringify({got, fingerprint: res?.fingerprint}));
+    } catch (e) { add("unpinned_manual_trust_first_use", false, String((e as Error)?.stack || e)); }
+
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 const LOCAL_SEND_MIME_BY_EXT: Record<string, string> = {"123":"application/vnd.lotus-1-2-3",
     "3dml":"text/vnd.in3d.3dml","3ds":"image/x-3ds","3g2":"video/3gpp2","3gp":"video/3gpp",
     "7z":"application/x-7z-compressed","aab":"application/x-authorware-bin","aac":"audio/aac",
@@ -9582,23 +9826,26 @@ export function localSendPinQuery(pin?: string): string {
 }
 
 function normalizeLocalSendFingerprint(raw: unknown): string {
-    return String(raw || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
+    return normalizeLanLocalSendFingerprint(raw);
 }
 
-/** 参考 LocalSend 179ac170：向收藏设备发送时校验保存的指纹；HTTPS 由 mTLS 证书固定保证，HTTP 在发送前用 /v2/info 核对。 */
+/** 参考 LocalSend 179ac170：向收藏设备发送时校验保存的指纹；HTTPS 由 mTLS 证书固定保证，HTTP 在发送前用 /v2/info 或 register 核对。
+ *  HTTPS 握手失败时由 mTLS 固定直接拒绝；HTTP 必须比较响应声明的指纹。 */
 async function verifyLocalSendHttpSavedFingerprint(baseUrl: string, expectedFp: string, timeoutMs = 8000): Promise<void> {
-    if (!expectedFp) return;
+    const expected = normalizeLanLocalSendFingerprint(expectedFp);
+    if (!expected) return;
     const ep = localSendEndpointInfo(baseUrl);
     if (ep.tls) return;
     let ping: any;
     try {
-        ping = await lanTempLocalSendProbe(baseUrl, timeoutMs);
+        ping = await lanTempLocalSendProbe(baseUrl, timeoutMs, undefined, expected);
     } catch (e) {
+        if ((e as any)?.fingerprintMismatch === true) throw new Error(LAN_LOCALSEND_SAVED_FINGERPRINT_MISMATCH_MESSAGE);
         throw new Error(`无法校验收藏设备指纹：${(e as Error)?.message || e}`);
     }
     const actual = normalizeLocalSendFingerprint(ping?.fingerprint);
-    if (!actual || actual !== expectedFp) {
-        throw new Error("收藏设备指纹不匹配：目标地址上的设备不是收藏时保存的设备");
+    if (!actual || actual !== expected) {
+        throw new Error(LAN_LOCALSEND_SAVED_FINGERPRINT_MISMATCH_MESSAGE);
     }
 }
 
@@ -10032,7 +10279,7 @@ export async function lanTempLocalSendPrepareDownload(baseUrl: string, opts: Lan
     if (!sessionId) throw new Error("对方未返回共享下载会话编号");
     const infoFp = ep.tls ? normalizeLocalSendFingerprint(resp.fingerprint) : normalizeLocalSendFingerprint(data?.info?.fingerprint);
     if (expectedFp && infoFp && infoFp !== expectedFp) {
-        throw new Error("收藏设备指纹不匹配：目标地址上的设备不是收藏时保存的设备");
+        throw new Error(LAN_LOCALSEND_SAVED_FINGERPRINT_MISMATCH_MESSAGE);
     }
     const rawFiles = data.files && typeof data.files === "object" && !Array.isArray(data.files) ? data.files : {};
     const files: LanTempDownloadFileView[] = [];
@@ -10286,10 +10533,10 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
 
 export async function lanTempPing(conn: LanTempConnection, timeoutMs = 6000): Promise<any> {
     if (conn.protocol === "localsend") {
-        return await lanTempLocalSendProbe(conn.baseUrl, timeoutMs);
+        return await lanTempLocalSendProbe(conn.baseUrl, timeoutMs, undefined, conn.fingerprint);
     }
     if (!String(conn.token || "").trim()) {
-        return await lanTempLocalSendPing(conn.baseUrl, timeoutMs);
+        return await lanTempLocalSendPing(conn.baseUrl, timeoutMs, undefined, conn.fingerprint);
     }
     return await tempRequest(conn, "/api/lan-sync/temp/ping", "GET", undefined, timeoutMs);
 }
