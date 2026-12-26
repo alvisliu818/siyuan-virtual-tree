@@ -526,6 +526,7 @@ import {
     clearFinishedLanTempOutgoingJobs, clearLanTempOutgoingJobs, listLanTempOutgoingJobs, getLanTempOutgoingJob,
     setLanTempOutgoingJobTestModeForTest, resetLanTempOutgoingJobsForTest,
     lanTempAwakeDebugForTest, lanTempPrepareUploadEnvelopeForTest,
+    lanTempCheckSourceReadableForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     type LanTempConnection,
 } from "./api/lan-sync-temp";
@@ -12929,7 +12930,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     /** 测试用：带 AbortSignal/PIN 的临时发送入口（私有或 LocalSend v2 均可，空令牌按 LocalSend 处理）。 */
-    async lanTempSendWithSignalForTest(baseUrl: string, token: string, paths: string[], opts?: {signal?: AbortSignal; pin?: string; message?: string; fingerprint?: string; tls?: boolean; waitTimeoutMs?: number}): Promise<any> {
+    async lanTempSendWithSignalForTest(baseUrl: string, token: string, paths: string[], opts?: {signal?: AbortSignal; pin?: string; message?: string; fingerprint?: string; tls?: boolean; waitTimeoutMs?: number; onProgress?: (p: any) => void}): Promise<any> {
         const tok = String(token || "").trim();
         let conn: LanTempConnection | null = null;
         if (!tok) {
@@ -12939,7 +12940,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (!conn) conn = parseLanTempConnectionString(baseUrl, tok);
         if (!conn) throw new Error("无法识别临时传送地址");
         if (!tok && !conn.token) conn.protocol = "localsend";
-        return await lanTempSendPaths(conn, paths, {message: opts?.message, signal: opts?.signal, pin: opts?.pin, waitTimeoutMs: opts?.waitTimeoutMs});
+        return await lanTempSendPaths(conn, paths, {message: opts?.message, signal: opts?.signal, pin: opts?.pin, waitTimeoutMs: opts?.waitTimeoutMs, onProgress: opts?.onProgress});
+    }
+
+    /** 测试用：校验临时发送源文件当前是否可读（桌面磁盘路径或移动端 shared:// 路径）。 */
+    async lanTempCheckSourceReadableForTest(path: string, expectedSize?: number): Promise<any> {
+        return await lanTempCheckSourceReadableForTest(path, expectedSize);
     }
 
     /** 测试用：读取/生成当前 LocalSend HTTPS 证书身份（写入配置）。 */

@@ -4361,14 +4361,24 @@ function handleLocalSendDownloadFile(plugin: any, req: any, res: any, query: URL
         json(res, 500, {error: (e as Error)?.message || String(e)});
         return;
     }
+    let fd = -1;
+try {
+        fd = fs.openSync(file.absPath, "r");
+    } catch (e: any) {
+        if (e?.code === "ENOENT") json(res, 404, {error: "File not found"});
+        else json(res, 500, {error: "读取共享文件失败"});
+        return;
+    }
     let stat: any;
     try {
-        stat = fs.statSync(file.absPath);
+        stat = fs.fstatSync(fd);
     } catch {
-        json(res, 404, {error: "File not found"});
+        try { fs.closeSync(fd); } catch { /* 忽略 */ }
+        json(res, 500, {error: "读取共享文件失败"});
         return;
     }
     if (!stat?.isFile?.()) {
+        try { fs.closeSync(fd); } catch { /* 忽略 */ }
         json(res, 404, {error: "File not found"});
         return;
     }
@@ -4381,9 +4391,19 @@ function handleLocalSendDownloadFile(plugin: any, req: any, res: any, query: URL
             "X-Content-Type-Options": "nosniff",
         });
     } catch {
+        try { fs.closeSync(fd); } catch { /* 忽略 */ }
         return;
     }
-    const stream = fs.createReadStream(file.absPath);
+    let stream: any;
+    try {
+        // 已提前打开 fd，避免 stat 与 createReadStream 之间源文件消失时先发送 200 头却返回空/截断内容。
+        stream = fs.createReadStream(file.absPath, {fd, autoClose: true});
+        fd = -1;
+    } catch {
+        try { fs.closeSync(fd); } catch { /* 忽略 */ }
+        try { res.destroy(); } catch { /* 忽略 */ }
+        return;
+    }
     let closed = false;
     let chain = Promise.resolve();
     const closeAll = (): void => {
@@ -6975,12 +6995,15 @@ async function localSendUploadFile(
     pathQuery: string,
     absPath: string,
     size: number,
-    opts: {signal?: AbortSignal; onBytes?: (n: number) => void; expectedFingerprint?: string},
+    opts: {signal?: AbortSignal; onBytes?: (n: number) => void; expectedFingerprint?: string; label?: string},
 ): Promise<{status: number; bytes: Buffer}> {
     const ep = localSendEndpointInfo(baseUrl);
     const reqMod = getNativeRequire()?.("http");
     if (!reqMod) throw new Error("第三方互传 v2 直连发送需要思源桌面端");
     const {fs} = readNodeFs();
+    const label = String(opts.label || absPath);
+    // 参考 LocalSend 5db88c63：发送时源文件不可读/已消失必须报真实错误，绝不能把空内容当作完整文件上传。
+    assertTempDiskSourceReadable(fs, absPath, size, label);
     const signal = opts.signal;
     let tlsSocket: any = null;
     if (ep.tls) {
@@ -7116,7 +7139,7 @@ async function localSendUploadFile(
                     const length = Math.min(LAN_TEMP_CHUNK_BYTES, size - offset);
                     await throttleTempBytes(sendPlugin, "send", length, signal, baseUrl);
                     checkAbort(signal);
-                    const chunk = readFileChunk(fs, absPath, offset, length);
+                    const chunk = readFileChunk(fs, absPath, offset, length, label);
                     await new Promise<void>((resolveWrite, rejectWrite) => {
                         if (signal?.aborted) {
                             rejectWrite(localSendAbortError());
@@ -8044,6 +8067,8 @@ async function lanTempLocalSendSendPaths(
     const scan = scanTempSendPaths(cleanPaths, report);
     const totalBytes = scan.reduce((n, f) => n + f.size, 0);
     checkAbort(opts.signal);
+    // 扫描后、发起 prepare-upload 前先验证源文件仍可读且大小未变，避免源文件消失时仍建立对端会话。
+    for (const item of scan) assertTempDiskSourceReadable(fs, item.absPath, item.size, item.rel);
     const sendPlugin = (globalThis as any)?.syfePlugin;
     if (lanTempCreateChecksumsEnabled(sendPlugin)) {
         let hashedBytes = 0;
@@ -8068,7 +8093,7 @@ async function lanTempLocalSendSendPaths(
                     bytesDone: Math.min(totalBytes, hashedBytes),
                     bytesTotal: totalBytes,
                 });
-            });
+            }, item.rel);
         }
     }
     checkAbort(opts.signal);
@@ -8248,6 +8273,8 @@ async function lanTempLocalSendSendPaths(
                 });
                 continue;
             }
+            // 等待接收方确认期间源文件也可能被删除/替换：上传前再次校验，发现异常抛出真实原因并走 cancel。
+            assertTempDiskSourceReadable(fs, entry.absPath, entry.size, entry.rel);
             const qs = `sessionId=${encodeURIComponent(sessionId)}&fileId=${encodeURIComponent(fid)}&token=${encodeURIComponent(token)}`;
             report({
                 stage: "uploading",
@@ -8276,6 +8303,7 @@ async function lanTempLocalSendSendPaths(
                     uploadResp = await localSendUploadFile(base, "/api/localsend/v2/upload?" + qs, entry.absPath, entry.size, {
                         signal: sessionController.signal,
                         expectedFingerprint: expectedFp,
+                        label: entry.rel,
                         onBytes: (n) => {
                             fileBytesSent = Math.min(entry.size, fileBytesSent + Math.max(0, Number(n) || 0));
                             report({
@@ -8771,8 +8799,15 @@ async function hashTempSendEntry(local: TempSendScanEntry, onBytes?: (n: number)
         let offset = 0;
         while (offset < size) {
             const length = Math.min(LAN_TEMP_CHUNK_BYTES, size - offset);
-            const part = await sharedReadRange(local.absPath, offset, length);
-            if (!part.bytes.length) break;
+            let part: any;
+            try {
+                part = await sharedReadRange(local.absPath, offset, length);
+            } catch (e) {
+                throw tempReadableFileError(local.rel, e);
+            }
+            if (!part?.bytes?.length) {
+                throw tempReadableFileError(local.rel, new Error(`读取共享文件夹分片不足（期望 ${length} 字节，实际 0 字节）`));
+            }
             h.update(part.bytes);
             offset += part.bytes.length;
             try { onBytes?.(part.bytes.length); } catch { /* 忽略回调异常 */ }
@@ -8780,7 +8815,7 @@ async function hashTempSendEntry(local: TempSendScanEntry, onBytes?: (n: number)
         return h.hex();
     }
     const {fs} = readNodeFs();
-    return hashLocalFile(fs, local.absPath, local.size, onBytes);
+    return hashLocalFile(fs, local.absPath, local.size, onBytes, local.rel);
 }
 
 function walkTempSendDir(
@@ -8835,18 +8870,97 @@ function scanTempSendPaths(paths: string[], onProgress?: (p: LanTempSendProgress
     return validateTempSendScan(out);
 }
 
-function readFileChunk(fs: any, absPath: string, offset: number, length: number): Buffer {
+/** 构造带源文件标识的可读错误（参考 LocalSend 5db88c63：显示真实读取/打开失败原因，而不是发送空内容）。 */
+function tempReadableFileError(label: string, cause: unknown): Error {
+    const detail = String((cause as any)?.message || cause || "").trim();
+    return new Error(`无法读取文件「${label}」${detail ? `: ${detail}` : ""}`);
+}
+
+/** 校验磁盘源文件当前仍是可读普通文件且大小与扫描时一致；不读取文件内容，不触发云盘下载。 */
+function assertTempDiskSourceReadable(fs: any, absPath: string, expectedSize: number | undefined, label: string): void {
+    let st: any;
+    try {
+        st = fs.statSync(absPath);
+    } catch (e) {
+        throw tempReadableFileError(label, e);
+    }
+    if (!st?.isFile?.()) throw tempReadableFileError(label, new Error("不是普通文件"));
+    if (expectedSize != null && Number(st.size) !== Number(expectedSize)) {
+        throw new Error(`文件在发送前发生变化，请重新发送「${label}」（大小 ${Number(expectedSize)} → ${Number(st.size) || 0} 字节）`);
+    }
+    let fd = -1;
+    try {
+        fd = fs.openSync(absPath, "r");
+    } catch (e) {
+        throw tempReadableFileError(label, e);
+    } finally {
+        if (fd >= 0) {
+            try { fs.closeSync(fd); } catch { /* 忽略 */ }
+        }
+    }
+}
+
+/** 校验移动端共享存储源文件当前仍存在、可读且大小与扫描时一致。 */
+async function assertTempSharedSourceReadable(entry: {absPath: string; rel: string; size: number}): Promise<void> {
+    const label = entry.rel || tempSharedBaseName(entry.absPath);
+    let st: any;
+    try {
+        st = await sharedStat(entry.absPath);
+    } catch (e) {
+        throw tempReadableFileError(label, e);
+    }
+    if (!st) throw tempReadableFileError(label, new Error("文件不存在"));
+    if (st.isDir) throw tempReadableFileError(label, new Error("不是普通文件"));
+    if (Number(st.size) !== Number(entry.size)) {
+        throw new Error(`文件在发送前发生变化，请重新发送「${label}」（大小 ${Number(entry.size)} → ${Number(st.size) || 0} 字节）`);
+    }
+    if (Number(entry.size) > 0) {
+        let part: any;
+        try {
+            part = await sharedReadRange(entry.absPath, 0, 1);
+        } catch (e) {
+            throw tempReadableFileError(label, e);
+        }
+        if (!part?.bytes?.length) throw tempReadableFileError(label, new Error("读取首字节失败"));
+    }
+}
+
+/** 校验扫描得到的发送源；内存虚拟文件无需磁盘/共享存储检查。 */
+async function assertTempSendEntryReadable(entry: TempSendScanEntry): Promise<void> {
+    if (entry.bytes) return;
+    if (isSharedStoragePath(entry.absPath)) {
+        await assertTempSharedSourceReadable(entry);
+        return;
+    }
+    const {fs, path: pathMod} = readNodeFs();
+    assertTempDiskSourceReadable(fs, entry.absPath, entry.size, entry.rel || pathMod.basename(entry.absPath));
+}
+
+function readFileChunk(fs: any, absPath: string, offset: number, length: number, label?: string): Buffer {
     const buf = Buffer.alloc(length);
+    const name = label || absPath;
     if (length === 0) return buf;
-    const fd = fs.openSync(absPath, "r");
+    let fd = -1;
+    try {
+        fd = fs.openSync(absPath, "r");
+    } catch (e) {
+        throw tempReadableFileError(name, e);
+    }
     try {
         let read = 0;
         while (read < length) {
-            const n = fs.readSync(fd, buf, read, length - read, offset + read);
+            let n: number;
+            try {
+                n = fs.readSync(fd, buf, read, length - read, offset + read);
+            } catch (e) {
+                throw tempReadableFileError(name, e);
+            }
             if (!n) break;
             read += n;
         }
-        if (read !== length) throw new Error(`读取文件分片不足: ${absPath}`);
+        if (read !== length) {
+            throw tempReadableFileError(name, new Error(`读取文件分片不足（期望 ${length} 字节，实际 ${read} 字节）`));
+        }
         return buf;
     } finally {
         try { fs.closeSync(fd); } catch { /* 忽略 */ }
@@ -8854,12 +8968,12 @@ function readFileChunk(fs: any, absPath: string, offset: number, length: number)
 }
 
 /** 读取本地文件并计算 SHA-256（参考 LocalSend createChecksums，仅在发送端开启生成时调用）。 */
-function hashLocalFile(fs: any, absPath: string, size: number, onBytes?: (bytes: number) => void): string {
+function hashLocalFile(fs: any, absPath: string, size: number, onBytes?: (bytes: number) => void, label?: string): string {
     const h = createTempSha256();
     let offset = 0;
     while (offset < size) {
         const length = Math.min(LAN_TEMP_CHUNK_BYTES, size - offset);
-        h.update(readFileChunk(fs, absPath, offset, length));
+        h.update(readFileChunk(fs, absPath, offset, length, label));
         offset += length;
         try { onBytes?.(length); } catch { /* 忽略进度回调异常 */ }
     }
@@ -8948,6 +9062,35 @@ export function lanTempAwakeDebugForTest(): Record<string, any> {
         screenHolds: screenAwakeHoldCount(),
         mode: getScreenAwakeMode(),
     };
+}
+
+/** 测试/调试：校验发送源文件当前是否可读（与发送前/上传前校验共用；支持桌面磁盘路径与移动端 shared:// 路径）。 */
+export async function lanTempCheckSourceReadableForTest(rawPath: string, expectedSize?: number): Promise<{ok: boolean; error?: string}> {
+    try {
+        const raw = String(rawPath || "").trim();
+        if (!raw) throw new Error("源路径为空");
+        if (isSharedStoragePath(raw)) {
+            const label = tempSharedBaseName(raw) || raw;
+            let st: any;
+            try {
+                st = await sharedStat(raw);
+            } catch (e) {
+                throw tempReadableFileError(label, e);
+            }
+            if (!st) throw tempReadableFileError(label, new Error("文件不存在"));
+            await assertTempSharedSourceReadable({
+                absPath: raw,
+                rel: label,
+                size: expectedSize == null ? Number(st.size) || 0 : Number(expectedSize),
+            });
+            return {ok: true};
+        }
+        const {fs, path: pathMod} = readNodeFs();
+        assertTempDiskSourceReadable(fs, raw, expectedSize, pathMod.basename(raw) || raw);
+        return {ok: true};
+    } catch (e) {
+        return {ok: false, error: (e as Error)?.message || String(e)};
+    }
 }
 
 /** 测试/调试：待确认接收会话的独立超时定时器状态。 */
@@ -9042,6 +9185,8 @@ async function lanTempSendPathsInner(
     }
     const totalBytes = scan.reduce((n, f) => n + f.size, 0);
     checkAbort(opts.signal);
+    // 扫描后、发起 offer 前校验每个磁盘/共享源文件当前可读且大小未变，避免对端收到无法完成的接收请求。
+    for (const item of scan) await assertTempSendEntryReadable(item);
     const sendPluginForCfg = (globalThis as any)?.syfePlugin;
     if (lanTempCreateChecksumsEnabled(sendPluginForCfg)) {
         let hashedBytes = 0;
@@ -9157,6 +9302,8 @@ async function lanTempSendPathsInner(
                 continue;
             }
             if (!local) throw new Error(`找不到本地文件: ${entry.rel}`);
+            // 等待对方确认/跳过期间源文件可能被删除或改写：每个文件上传前重新校验可读性与大小。
+            await assertTempSendEntryReadable(local);
             const size = Number(entry.size) || 0;
             let offset = 0;
             if (size === 0) {
@@ -9220,12 +9367,19 @@ async function lanTempSendPathsInner(
                     if (offset + length > local.bytes.length) throw new Error(`读取内存文件分片不足: ${local.rel}`);
                     chunkBase64 = tempBase64Encode(local.bytes.subarray(offset, offset + length));
                 } else if (isSharedStoragePath(local.absPath)) {
-                    const part = await sharedReadRange(local.absPath, offset, length);
-                    if (part.bytes.length !== length) throw new Error(`读取共享文件夹文件分片不足: ${local.rel}`);
+                    let part: any;
+                    try {
+                        part = await sharedReadRange(local.absPath, offset, length);
+                    } catch (e) {
+                        throw tempReadableFileError(local.rel, e);
+                    }
+                    if (part.bytes.length !== length) {
+                        throw tempReadableFileError(local.rel, new Error(`读取共享文件夹分片不足（期望 ${length} 字节，实际 ${part.bytes.length} 字节）`));
+                    }
                     chunkBase64 = tempBase64Encode(part.bytes);
                 } else {
                     const {fs} = readNodeFs();
-                    chunkBase64 = readFileChunk(fs, local.absPath, offset, length).toString("base64");
+                    chunkBase64 = readFileChunk(fs, local.absPath, offset, length, local.rel).toString("base64");
                 }
                 let res: any = null;
                 let lastErr: unknown = null;
