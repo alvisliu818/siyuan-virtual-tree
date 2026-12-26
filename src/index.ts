@@ -362,7 +362,7 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncFirstSyncFastSameContent, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, seedLanSyncBaselineForTest, clearSyncBaseline, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER, inspectLanIgnorePath, lanFetchDirectForTest, getLanHttpConnectionLimitStats, resetLanHttpConnectionLimiterForTest, detectLanCloudPlaceholderRelsForTest, groupLanSyncVersions, filterLanSyncVersionGroups, pruneLanSyncVersionSelections, applyLanSyncVersionMassAction, restoreLanSyncVersionsBatch, resolveLanTaskCompression, describeLanTaskCompression, lanCompressionStatsForTest, resetLanCompressionStatsForTest, lanCompressionSelfTestForTest, lanCompressionDecodeBoundForTest, lanCompressionDecodeLimitsForTest, lanSyncRemoteJsonForTest as lanSyncRemoteJsonForTestApi} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, buildExternalLanVersionEnv, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncFirstSyncFastSameContent, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, seedLanSyncBaselineForTest, clearSyncBaseline, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER, inspectLanIgnorePath, lanFetchDirectForTest, getLanHttpConnectionLimitStats, resetLanHttpConnectionLimiterForTest, detectLanCloudPlaceholderRelsForTest, groupLanSyncVersions, filterLanSyncVersionGroups, pruneLanSyncVersionSelections, applyLanSyncVersionMassAction, restoreLanSyncVersionsBatch, resolveLanTaskCompression, describeLanTaskCompression, lanCompressionStatsForTest, resetLanCompressionStatsForTest, lanCompressionSelfTestForTest, lanCompressionDecodeBoundForTest, lanCompressionDecodeLimitsForTest, lanSyncRemoteJsonForTest as lanSyncRemoteJsonForTestApi} from "./api/lan-sync";
 import {recordLanRecentChangesFromReport, listLanRecentChanges, clearLanRecentChanges, filterLanRecentChanges, withoutUselessRecentChanges, formatLanRecentFolderPath, fileNameOfRecentPath, canOpenLanRecentChange, formatLanRecentTime, LAN_RECENT_CHANGES_KEY} from "./api/lan-sync-recent-changes";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest, summarizeLanPendingAccess, getLanPendingAccessStore, resetLanPendingAccessForTest, restoreLanPendingAccessForTest, ignoreLanPendingDevice, ignoreLanPendingFolder, dismissLanPendingDevice, dismissLanPendingFolder, restoreLanIgnoredDevice, restoreLanIgnoredFolder, clearLanPendingRequests, formatLanPendingAccessDetail, formatLanPendingDeviceLine, formatLanPendingFolderLine, LAN_PENDING_TTL_MS} from "./api/lan-sync-pending";
 import {recordLanDeviceSeen, recordLanFolderScan, recordLanFolderStatsFromReport, getLanDeviceStatsSnapshot, getLanFolderStatsForTask, getLanPeerStatsStoreForTest, restoreLanPersistentStatsForTest, resetLanPersistentStatsForTest, flushLanPersistentStats, summarizeLanPersistentStats, formatLanStatsSummaryDetail, formatLanDeviceStatsBrief, formatLanFolderStatsBrief, formatLanFolderStatsLine, LAN_PEER_STATS_SESSION_GAP_MS, LAN_PEER_STATS_MAX_DEVICES} from "./api/lan-sync-peer-stats";
@@ -534,8 +534,13 @@ import {
     lanTempCheckSourceReadableForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     handleLanTempRequest,
+    localSendRawRequest,
+    LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
+    LAN_LOCALSEND_JSON_MAX_RESPONSE_BYTES,
+    LAN_LOCALSEND_UPLOAD_MAX_RESPONSE_BYTES,
     type LanTempConnection,
 } from "./api/lan-sync-temp";
+import {LOCAL_HTTP_DEFAULT_MAX_RESPONSE_BYTES, localHttp} from "./api/search-service";
 import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-link-placements";
 import {markDaemonUiCommandsLayoutReady, startDaemonUiCommandWatcher} from "./utils/daemon-ui-commands";
 import {checkAllDocLinkFiles, installDocLinkAttrHint} from "./components/doc-link-attr-hint";
@@ -13563,6 +13568,122 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             tempBody,
             tempBodyOk,
             ok: headerOk && wsOk && tempBodyOk,
+        };
+    }
+
+    /** 测试用：0.6.569 HTTP 响应体上限/截断检测、LocalSend 响应边界与外部版本命令环境过滤。 */
+    async lanTempEnhancements0569ForTest(): Promise<any> {
+        const env = buildExternalLanVersionEnv({
+            PATH: "C:\\bin",
+            HOME: "/home/tester",
+            SIYUAN_API_TOKEN: "secret-1",
+            GITHUB_TOKEN: "secret-2",
+            OPENAI_API_KEY: "secret-3",
+            DB_PASSWORD: "secret-4",
+            STGUIAUTH: "secret-5",
+            STGUIAPIKEY: "secret-6",
+            AWS_SECRET_ACCESS_KEY: "secret-7",
+            GIT_AUTHOR_NAME: "Tester",
+            KEEP_ME: "ok",
+        }, {CUSTOM_ONE: "1", FOLDER_PATH: "/should/override"}, "/folder", "/folder/a.md", "a.md");
+        const envCheck = {
+            pathKept: env.PATH === "C:\\bin",
+            homeKept: env.HOME === "/home/tester",
+            authorKept: env.GIT_AUTHOR_NAME === "Tester",
+            keepKept: env.KEEP_ME === "ok",
+            secretsFiltered: ["SIYUAN_API_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY", "DB_PASSWORD", "STGUIAUTH", "STGUIAPIKEY", "AWS_SECRET_ACCESS_KEY"].every(k => !(k in env)),
+            extraIncluded: env.CUSTOM_ONE === "1",
+            contextOverride: env.FOLDER_PATH === "/folder" && env.FILE_PATH === "/folder/a.md" && env.RELATIVE_PATH === "a.md" && env.FOLDER_FILESYSTEM === "basic",
+        };
+        const envOk = Object.values(envCheck).every(Boolean);
+        const hasBuffer = typeof Buffer !== "undefined";
+        let httpSkipped = false;
+        const httpResults: Array<{name: string; pass: boolean; detail?: string}> = [];
+        if (!hasBuffer) {
+            httpSkipped = true;
+        } else {
+            const http = getNativeRequire()?.("http");
+            if (!http) {
+                httpSkipped = true;
+            } else {
+                const server = http.createServer((req: any, res: any) => {
+                    req.on("error", () => undefined);
+                    res.on("error", () => undefined);
+                    const path = String(req.url || "/").split("?")[0];
+                    if (path === "/ok") {
+                        const body = Buffer.alloc(4096, 97);
+                        res.writeHead(200, {"Content-Type": "application/json", "Content-Length": String(body.length)});
+                        res.end(body);
+                    } else if (path === "/chunked-ok") {
+                        res.writeHead(200, {"Content-Type": "application/json"});
+                        res.write(Buffer.from("{\"ok\":"));
+                        res.end(Buffer.from("true}"));
+                    } else if (path === "/big-declared") {
+                        const body = Buffer.alloc(3 * 1024 * 1024, 98);
+                        res.writeHead(200, {"Content-Type": "application/json", "Content-Length": String(body.length)});
+                        res.end(body);
+                    } else if (path === "/big-chunked") {
+                        res.writeHead(200, {"Content-Type": "application/json"});
+                        res.end(Buffer.alloc(3 * 1024 * 1024, 99));
+                    } else if (path === "/truncated") {
+                        res.writeHead(200, {"Content-Type": "application/json", "Content-Length": "1000"});
+                        res.write(Buffer.alloc(10, 32));
+                        setTimeout(() => { try { res.destroy(); } catch { /* 忽略 */ } }, 30);
+                    } else {
+                        res.writeHead(404, {"Content-Type": "application/json"});
+                        res.end("{}");
+                    }
+                });
+                await new Promise<void>(resolve => server.listen(0, "127.0.0.1", () => resolve()));
+                const addr = server.address();
+                const base = `http://127.0.0.1:${Number(addr?.port) || 0}`;
+                const safe = async (fn: () => Promise<any>): Promise<{ok: boolean; value?: any; error?: string}> => {
+                    try {
+                        return {ok: true, value: await fn()};
+                    } catch (e) {
+                        return {ok: false, error: String((e as Error)?.message || e)};
+                    }
+                };
+                try {
+                    const get = (path: string, maxResponseBytes?: number) => localHttp(base + path, "GET", {Accept: "application/json"}, null, 4000, maxResponseBytes ? {maxResponseBytes} : undefined);
+                    const okResp = await safe(() => get("/ok", 4096));
+                    httpResults.push({name: "localHttpOk", pass: okResp.ok && okResp.value?.status === 200 && okResp.value?.bytes?.byteLength === 4096, detail: okResp.ok ? `len=${okResp.value?.bytes?.byteLength}` : okResp.error});
+                    const chunkedOk = await safe(() => get("/chunked-ok", 1024));
+                    httpResults.push({name: "localHttpChunkedOk", pass: chunkedOk.ok && chunkedOk.value?.status === 200 && new TextDecoder().decode(new Uint8Array(chunkedOk.value?.bytes || [])) === "{\"ok\":true}", detail: chunkedOk.ok ? "ok" : chunkedOk.error});
+                    const declaredLimit = await safe(() => get("/big-declared", 1024 * 1024));
+                    httpResults.push({name: "localHttpDeclaredLimit", pass: !declaredLimit.ok && /响应体过大/.test(declaredLimit.error || ""), detail: declaredLimit.error});
+                    const chunkedLimit = await safe(() => get("/big-chunked", 1024 * 1024));
+                    httpResults.push({name: "localHttpChunkedLimit", pass: !chunkedLimit.ok && /响应体过大/.test(chunkedLimit.error || ""), detail: chunkedLimit.error});
+                    const truncated = await safe(() => get("/truncated", 1024));
+                    httpResults.push({name: "localHttpTruncated", pass: !truncated.ok && /响应被截断|响应不完整|ECONNRESET|aborted|socket hang up/i.test(truncated.error || ""), detail: truncated.error});
+                    const sendLimit = await safe(() => localSendRawRequest(base, "/big-declared", "GET", {Accept: "application/json"}, null, 4000, undefined, undefined, {maxResponseBytes: 1024 * 1024}));
+                    httpResults.push({name: "localSendDeclaredLimit", pass: !sendLimit.ok && /响应体过大/.test(sendLimit.error || ""), detail: sendLimit.error});
+                    const sendOk = await safe(() => localSendRawRequest(base, "/chunked-ok", "GET", {Accept: "application/json"}, null, 4000, undefined, undefined, {maxResponseBytes: 1024}));
+                    httpResults.push({name: "localSendChunkedOk", pass: sendOk.ok && sendOk.value?.status === 200 && String(sendOk.value?.bytes?.toString?.() || "") === "{\"ok\":true}", detail: sendOk.ok ? `len=${sendOk.value?.bytes?.length}` : sendOk.error});
+                    const sendTruncated = await safe(() => localSendRawRequest(base, "/truncated", "GET", {Accept: "application/json"}, null, 4000, undefined, undefined, {maxResponseBytes: 1024}));
+                    httpResults.push({name: "localSendTruncated", pass: !sendTruncated.ok && /响应被截断|响应不完整|ECONNRESET|aborted|socket hang up|中断/.test(sendTruncated.error || ""), detail: sendTruncated.error});
+                } finally {
+                    try { server.closeAllConnections?.(); } catch { /* 忽略 */ }
+                    await new Promise<void>(resolve => {
+                        try { server.close(() => resolve()); } catch { resolve(); }
+                    });
+                }
+            }
+        }
+        const httpOk = httpSkipped || httpResults.every(item => item.pass);
+        return {
+            envCheck,
+            envOk,
+            httpSkipped,
+            httpResults,
+            httpOk,
+            constants: {
+                defaultMax: LOCAL_HTTP_DEFAULT_MAX_RESPONSE_BYTES,
+                tempJsonMax: LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
+                localSendJsonMax: LAN_LOCALSEND_JSON_MAX_RESPONSE_BYTES,
+                localSendUploadMax: LAN_LOCALSEND_UPLOAD_MAX_RESPONSE_BYTES,
+            },
+            ok: envOk && httpOk,
         };
     }
 

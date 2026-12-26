@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.569",
+        title: "局域网响应边界与版本命令环境过滤",
+        body: [
+            "- 本地 HTTP 客户端读取响应增加字节上限与截断检测（参考 Syncthing 既有提交 `604b5e166` / `2d2ffc160`）：通用 localHttp 默认响应上限 64 MiB，可调用方覆写；声明 Content-Length 超限立即拒绝，流式分块超限立即销毁连接并返回「响应体过大（上限 N KiB）」，Content-Length 与实际字节不符或连接中断返回「响应不完整 / 响应被截断或连接中断」；浏览器/移动端内核代理路径在读取前检查声明长度并对响应流累计限流，已拿到代理响应后超限/截断不再回退旧代理重发",
+            "- 临时收发客户端响应边界对齐（参考 LocalSend 既有提交 `d73532df` 的服务端请求体限制）：插件私有临时接口 JSON 响应上限 8 MiB，第三方局域网互传 JSON 响应上限 4 MiB、上传响应上限 1 MiB；声明长度与分块超限、截断响应均快速失败并清理 TLS/请求连接，避免异常对端通过超大或截断响应拖垮内存或让发送任务卡住",
+            "- 外部版本命令环境变量过滤（参考 Syncthing 既有提交 `97cb72a60`）：执行外部版本命令时不再把宿主环境里的鉴权令牌、密码、API Key、Cookie、Session、STGUIAUTH/STGUIAPIKEY 等凭证类变量传给子进程；保留 PATH、HOME、GIT_AUTHOR_NAME 等常规环境，任务里填写的自定义环境变量仍可覆盖，文件夹/文件上下文变量由插件注入",
+            "- 新增 `lanTempEnhancements0569ForTest` 自检（环境过滤断言、真实本地 HTTP 服务端声明/分块超限与截断响应、LocalSend JSON 成功/超限/截断路径）；参考仓库本地 HEAD 未变化，所有改动并入现有 `src/`，未新增模块目录或独立插件；完成独立测试库桌面与安卓模拟器验证",
+        ].join("\n"),
+    },
+    {
         version: "0.6.568",
         title: "WebSocket 入站边界与临时接口 413 加固",
         body: [

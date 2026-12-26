@@ -10027,6 +10027,33 @@ function splitLanCommandLine(command: string): string[] {
     return args;
 }
 
+// 参考 Syncthing 97cb72a60：外部版本命令不应默认拿到宿主的鉴权令牌/密码/会话等凭证环境变量。
+const SENSITIVE_LAN_VERSION_ENV_RE = /(?:^|_)(?:AUTH|AUTHORIZATION|TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIALS?|COOKIE|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|SESSION)(?:_|$)|STGUIAUTH|STGUIAPIKEY/i;
+
+/** 构造外部版本命令环境：过滤继承环境里的凭证类变量，再合入任务自定义变量与文件夹/文件上下文变量。 */
+export function buildExternalLanVersionEnv(
+    baseEnv: Record<string, string | undefined>,
+    extraEnv: Record<string, string>,
+    folderAbs: string,
+    fileAbs: string,
+    rel: string,
+): Record<string, string> {
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(baseEnv || {})) {
+        if (typeof v !== "string") continue;
+        if (SENSITIVE_LAN_VERSION_ENV_RE.test(k)) continue;
+        env[k] = v;
+    }
+    for (const [k, v] of Object.entries(extraEnv || {})) {
+        if (typeof v === "string") env[k] = v;
+    }
+    env.FOLDER_PATH = folderAbs;
+    env.FILE_PATH = fileAbs;
+    env.RELATIVE_PATH = rel;
+    env.FOLDER_FILESYSTEM = "basic";
+    return env;
+}
+
 /** 执行 Syncthing external 版本器风格的命令:成功返回后原文件必须已被移走/删除（由命令负责归档）。 */
 export async function runExternalLanVersionCommand(command: string, folderPath: string, rel: string, envText?: string): Promise<void> {
     const nreq = reqNode();
@@ -10050,14 +10077,7 @@ export async function runExternalLanVersionCommand(command: string, folderPath: 
     const exe = subst(rawArgs[0]);
     const args = rawArgs.slice(1).map(subst);
     const extraEnv = parseLanVersionEnv(envText);
-    const env: Record<string, string> = {
-        ...((globalThis as any).process?.env || {}),
-        ...extraEnv,
-        FOLDER_PATH: folderAbs,
-        FILE_PATH: fileAbs,
-        RELATIVE_PATH: rel,
-        FOLDER_FILESYSTEM: "basic",
-    };
+    const env = buildExternalLanVersionEnv((globalThis as any).process?.env || {}, extraEnv, folderAbs, fileAbs, rel);
     recordLanVerbose("version", `执行外部版本命令 ${rel}`, {envKeys: Object.keys(extraEnv)});
     await new Promise<void>((resolve, reject) => {
         let settled = false;

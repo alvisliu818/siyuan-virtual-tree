@@ -38,9 +38,92 @@ interface RawResp {
     headers?: Record<string, string>;
 }
 
+/** 通用本地 HTTP 响应体默认上限：防止异常/恶意服务端无界返回把渲染进程内存拖垮。 */
+export const LOCAL_HTTP_DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
+
+export interface LocalHttpOptions {
+    maxResponseBytes?: number;
+}
+
 // 供其他模块复用(局域网同步客户端等):桌面端 Node 直连,浏览器/移动端走内核代理
 export type {RawResp};
 export {localHttp};
+
+function localHttpResponseLimit(opts?: LocalHttpOptions): number {
+    const raw = Number(opts?.maxResponseBytes);
+    return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : LOCAL_HTTP_DEFAULT_MAX_RESPONSE_BYTES;
+}
+
+function declaredContentLength(value: any): number {
+    const first = Array.isArray(value) ? value[0] : value;
+    const raw = String(first ?? "").trim();
+    if (!raw) return -1;
+    const n = Number(raw);
+    return Number.isSafeInteger(n) && n >= 0 ? n : -1;
+}
+
+function localHttpResponseLimitError(maxBytes: number): Error & {lanHttpFinal?: boolean} {
+    const err: Error & {lanHttpFinal?: boolean} = new Error(`响应体过大（上限 ${Math.max(0, Math.round(maxBytes / 1024))} KiB）`);
+    // 已经拿到代理响应后再超限/截断，不要回退旧代理重发请求
+    err.lanHttpFinal = true;
+    return err;
+}
+
+function localHttpIncompleteError(expected: number, actual: number): Error & {lanHttpFinal?: boolean} {
+    const err: Error & {lanHttpFinal?: boolean} = new Error(`响应不完整：期望 ${expected} 字节，实际 ${actual} 字节`);
+    err.lanHttpFinal = true;
+    return err;
+}
+
+function localHttpTruncatedError(): Error & {lanHttpFinal?: boolean} {
+    const err: Error & {lanHttpFinal?: boolean} = new Error("响应被截断或连接中断");
+    err.lanHttpFinal = true;
+    return err;
+}
+
+/** 浏览器 fetch 响应流式收集并限制字节数（不支持 ReadableStream 时退回 arrayBuffer 后校验）。 */
+async function readFetchBodyBounded(resp: any, maxBytes: number): Promise<ArrayBuffer> {
+    const declared = declaredContentLength(resp?.headers?.get?.("content-length"));
+    if (declared > maxBytes) {
+        try { resp?.body?.cancel?.(); } catch { /* 忽略 */ }
+        throw localHttpResponseLimitError(maxBytes);
+    }
+    const body = resp?.body;
+    if (body && typeof body.getReader === "function") {
+        const reader = body.getReader();
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        try {
+            while (true) {
+                const part = await reader.read();
+                if (part?.done) break;
+                const value: any = part?.value;
+                if (!value) continue;
+                const bytes = value instanceof Uint8Array ? value : new Uint8Array(value);
+                total += bytes.byteLength;
+                if (total > maxBytes) {
+                    try { await reader.cancel(); } catch { /* 忽略 */ }
+                    throw localHttpResponseLimitError(maxBytes);
+                }
+                chunks.push(bytes.slice());
+            }
+        } finally {
+            try { reader.releaseLock?.(); } catch { /* 忽略 */ }
+        }
+        if (declared >= 0 && total !== declared) throw localHttpIncompleteError(declared, total);
+        const out = new Uint8Array(total);
+        let at = 0;
+        for (const c of chunks) {
+            out.set(c, at);
+            at += c.byteLength;
+        }
+        return out.buffer;
+    }
+    const buf = await resp.arrayBuffer();
+    if (buf.byteLength > maxBytes) throw localHttpResponseLimitError(maxBytes);
+    if (declared >= 0 && buf.byteLength !== declared) throw localHttpIncompleteError(declared, buf.byteLength);
+    return buf;
+}
 
 // ==== 传输层 ====
 
@@ -64,6 +147,7 @@ function nodeRequest(
     headers: Record<string, string>,
     body: string | null,
     timeoutMs: number,
+    opts?: LocalHttpOptions,
 ): Promise<RawResp> {
     return new Promise((resolve, reject) => {
         const req = getNativeRequire();
@@ -81,11 +165,43 @@ function nodeRequest(
             reject(new Error(`URL 无效: ${url}`));
             return;
         }
+        const maxBytes = localHttpResponseLimit(opts);
         const r = mod.request(u, {method, headers, timeout: timeoutMs}, (res: any) => {
+            const declared = declaredContentLength(res?.headers?.["content-length"]);
+            if (declared > maxBytes) {
+                try { res.destroy(); } catch { /* 忽略 */ }
+                reject(localHttpResponseLimitError(maxBytes));
+                return;
+            }
             const chunks: Buffer[] = [];
-            res.on("data", (c: Buffer) => chunks.push(c));
+            let total = 0;
+            let settled = false;
+            let ended = false;
+            const fail = (e: Error): void => {
+                if (settled) return;
+                settled = true;
+                try { res.destroy(); } catch { /* 忽略 */ }
+                reject(e);
+            };
+            res.on("data", (c: Buffer) => {
+                if (settled) return;
+                const chunk = Buffer.isBuffer(c) ? c : Buffer.from(c);
+                total += chunk.length;
+                if (total > maxBytes) {
+                    fail(localHttpResponseLimitError(maxBytes));
+                    return;
+                }
+                chunks.push(chunk);
+            });
             res.on("end", () => {
-                const buf = Buffer.concat(chunks);
+                if (settled) return;
+                settled = true;
+                ended = true;
+                if (declared >= 0 && total !== declared) {
+                    reject(localHttpIncompleteError(declared, total));
+                    return;
+                }
+                const buf = Buffer.concat(chunks, total);
                 const out = new Uint8Array(buf.length);
                 out.set(buf);
                 const outHeaders: Record<string, string> = {};
@@ -95,6 +211,11 @@ function nodeRequest(
                     outHeaders[String(k).toLowerCase()] = Array.isArray(v) ? v.join(", ") : String(v);
                 }
                 resolve({status: res.statusCode || 0, bytes: out.buffer, headers: outHeaders});
+            });
+            res.on("aborted", () => fail(localHttpTruncatedError()));
+            res.on("error", (e: Error) => fail(e instanceof Error ? e : new Error(String(e))));
+            res.on("close", () => {
+                if (!settled && !ended) fail(localHttpTruncatedError());
             });
         });
         r.on("timeout", () => r.destroy(new Error("请求超时")));
@@ -127,10 +248,12 @@ async function proxyRequest(
     headers: Record<string, string>,
     body: string | null,
     timeoutMs = 15000,
+    opts?: LocalHttpOptions,
 ): Promise<RawResp> {
     // 浏览器/移动端直连对端地址时,探测请求必须有客户端硬超时:内核代理默认 300s,
     // 扫描网段时遇到不可达 IP 会把整批并发探测拖到分钟级,自动切网迟迟不生效。
     const abortMs = Math.max(1, Math.floor(Number(timeoutMs) || 15000));
+    const maxBytes = localHttpResponseLimit(opts);
     const makeSignal = (): any => {
         try {
             return (AbortSignal as any)?.timeout ? (AbortSignal as any).timeout(abortMs) : undefined;
@@ -154,12 +277,12 @@ async function proxyRequest(
                 proxyMode = "new";
                 const outHeaders: Record<string, string> = {};
                 resp.headers.forEach((value, key) => { outHeaders[String(key).toLowerCase()] = String(value); });
-                return {status: resp.status, bytes: await resp.arrayBuffer(), headers: outHeaders};
+                return {status: resp.status, bytes: await readFetchBodyBounded(resp, maxBytes), headers: outHeaders};
             }
         } catch (e) {
             // 超时是调用方主动取消(探测不可达主机),不要再去重试旧端点把等待翻倍
             const name = String((e as any)?.name || "");
-            if (name === "AbortError" || name === "TimeoutError") throw e;
+            if (name === "AbortError" || name === "TimeoutError" || (e as any)?.lanHttpFinal) throw e;
             // 请求失败继续尝试旧端点
         }
         if (proxyMode === "") proxyMode = "old";
@@ -180,7 +303,7 @@ async function proxyRequest(
         throw new Error("思源内核代理不可用,请使用思源桌面端");
     }
     proxyMode = "old";
-    return {status: resp.status, bytes: await resp.arrayBuffer()};
+    return {status: resp.status, bytes: await readFetchBodyBounded(resp, maxBytes)};
 }
 
 async function localHttp(
@@ -189,11 +312,12 @@ async function localHttp(
     headers: Record<string, string>,
     body: string | null,
     timeoutMs = 15000,
+    opts?: LocalHttpOptions,
 ): Promise<RawResp> {
     if (isNodeModulesAvailable()) {
-        return await nodeRequest(url, method, headers, body, timeoutMs);
+        return await nodeRequest(url, method, headers, body, timeoutMs, opts);
     }
-    return await proxyRequest(url, method, headers, body, timeoutMs);
+    return await proxyRequest(url, method, headers, body, timeoutMs, opts);
 }
 
 // 连接类错误(拒绝/超时/DNS)翻译成人话:多半是服务没开或地址不对

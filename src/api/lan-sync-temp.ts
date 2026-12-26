@@ -26,6 +26,11 @@ export const LAN_TEMP_CHUNK_BYTES = 4 * 1024 * 1024;
 export const LAN_TEMP_MAX_FILE_BYTES = 4 * 1024 * 1024 * 1024;
 export const LAN_TEMP_MAX_TOTAL_BYTES = 16 * 1024 * 1024 * 1024;
 export const LAN_TEMP_MAX_FILES = 2000;
+// 参考 Syncthing 604b5e166 / 2d2ffc160 与 LocalSend d73532df：客户端读取对端响应同样要有上限，
+// 防止异常/恶意对端通过超大响应体或截断响应耗尽内存或卡死发送任务。
+export const LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+export const LAN_LOCALSEND_JSON_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+export const LAN_LOCALSEND_UPLOAD_MAX_RESPONSE_BYTES = 1024 * 1024;
 export const LOCALSEND_DEFAULT_PORT = 53317;
 // 参考 LocalSend 61cf06be：第三方互传 v2 上传阶段并发 2 个文件，小文件混合发送更接近官方吞吐；
 // 文件名/完成清单仍按原扫描顺序回填，取消、失败与 422 校验重试由同一上传取消信号汇总。
@@ -6675,12 +6680,15 @@ async function tempRequest(
     const logPeer = (() => { try { const u = new URL(baseUrl); return u.host; } catch { return baseUrl; } })();
     let resp: any;
     try {
-        resp = await localHttp(baseUrl + urlPath, method, requestHeaders, payload, timeoutMs);
+        resp = await localHttp(baseUrl + urlPath, method, requestHeaders, payload, timeoutMs, {
+            maxResponseBytes: LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
+        });
     } catch (e) {
         const safeErr = redactLanTempHttpErrorText((e as Error)?.message || e);
         try { recordLanHttpLog({direction: "out", source: "temp", method, path: urlPath, status: 0, ms: Date.now() - logStartedAt, bytes: 0, peer: logPeer, tls: /^https:/i.test(baseUrl)}); } catch { /* 忽略 */ }
         recordLanDeviceOutbound({peerId: conn.peerId, baseUrl, ok: false, error: safeErr});
-        throw new Error(`无法连接 ${redactLanTempHttpErrorText(baseUrl)}: ${safeErr}`);
+        const bounded = /响应体过大|响应不完整|响应被截断/.test(safeErr);
+        throw new Error(`${bounded ? "临时传送响应异常" : `无法连接 ${redactLanTempHttpErrorText(baseUrl)}`}: ${safeErr}`);
     }
     try {
         recordLanHttpLog({
@@ -6866,8 +6874,60 @@ function localSendHostHeader(ep: LocalSendEndpointInfo): string {
     return `${ep.hostname.includes(":") ? `[${ep.hostname}]` : ep.hostname}:${ep.port}`;
 }
 
+/** 读取 Node HTTP 响应并限制字节数与截断（LocalSend 互传 JSON 响应共用）。 */
+function collectBoundedNodeResponse(res: any, maxBytes: number): Promise<Buffer> {
+    return new Promise((resolve, reject) => {
+        const limit = Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0 ? Math.floor(Number(maxBytes)) : LAN_LOCALSEND_JSON_MAX_RESPONSE_BYTES;
+        const rawLength = res?.headers?.["content-length"];
+        const rawLengthText = String(Array.isArray(rawLength) ? rawLength[0] : (rawLength ?? "")).trim();
+        const declaredNum = rawLengthText ? Number(rawLengthText) : NaN;
+        const declared = Number.isSafeInteger(declaredNum) && declaredNum >= 0 ? declaredNum : -1;
+        const limitErr = (): Error => new Error(`响应体过大（上限 ${Math.max(0, Math.round(limit / 1024))} KiB）`);
+        if (declared > limit) {
+            try { res.destroy(); } catch { /* 忽略 */ }
+            reject(limitErr());
+            return;
+        }
+        const chunks: Buffer[] = [];
+        let total = 0;
+        let settled = false;
+        let ended = false;
+        const fail = (e: Error): void => {
+            if (settled) return;
+            settled = true;
+            try { res.destroy(); } catch { /* 忽略 */ }
+            reject(e);
+        };
+        res.on("data", (c: Buffer) => {
+            if (settled) return;
+            const chunk = Buffer.isBuffer(c) ? c : Buffer.from(c);
+            total += chunk.length;
+            if (total > limit) {
+                fail(limitErr());
+                return;
+            }
+            chunks.push(chunk);
+        });
+        res.on("end", () => {
+            if (settled) return;
+            settled = true;
+            ended = true;
+            if (declared >= 0 && total !== declared) {
+                reject(new Error(`响应不完整：期望 ${declared} 字节，实际 ${total} 字节`));
+                return;
+            }
+            resolve(Buffer.concat(chunks, total));
+        });
+        res.on("aborted", () => fail(new Error("响应被截断或连接中断")));
+        res.on("error", (e: Error) => fail(e instanceof Error ? e : new Error(String(e))));
+        res.on("close", () => {
+            if (!settled && !ended) fail(new Error("响应被截断或连接中断"));
+        });
+    });
+}
+
 /** 无流式请求体的 LocalSend v2 HTTP(S) 请求（支持 AbortSignal；不经过 private 临时令牌）。 */
-async function localSendRawRequest(
+export async function localSendRawRequest(
     baseUrl: string,
     pathQuery: string,
     method: "GET" | "POST",
@@ -6876,6 +6936,7 @@ async function localSendRawRequest(
     timeoutMs: number,
     signal?: AbortSignal,
     expectedFingerprint?: string,
+    opts?: {maxResponseBytes?: number},
 ): Promise<{status: number; bytes: Buffer; fingerprint?: string}> {
     const ep = localSendEndpointInfo(baseUrl);
     const reqMod = getNativeRequire()?.("http");
@@ -6969,10 +7030,9 @@ async function localSendRawRequest(
             };
             if (ep.tls) options.createConnection = () => tlsSocket;
             req = reqMod.request(options, (res: any) => {
-                const chunks: Buffer[] = [];
-                res.on("data", (c: Buffer) => chunks.push(c));
-                res.on("end", () => {
-                    const out: {status: number; bytes: Buffer; fingerprint?: string} = {status: Number(res.statusCode) || 0, bytes: Buffer.concat(chunks)};
+                const status = Number(res.statusCode) || 0;
+                collectBoundedNodeResponse(res, opts?.maxResponseBytes ?? LAN_LOCALSEND_JSON_MAX_RESPONSE_BYTES).then((bytes) => {
+                    const out: {status: number; bytes: Buffer; fingerprint?: string} = {status, bytes};
                     if (ep.tls) out.fingerprint = tlsFingerprint;
                     recordRequestLog(out.status, out.bytes.length);
                     recordLanDeviceOutbound({
@@ -6985,9 +7045,9 @@ async function localSendRawRequest(
                     });
                     finish(() => resolve(out));
                     destroyTls();
-                });
-                res.on("error", (e: Error) => {
-                    recordRequestLog(0, 0);
+                }, (e: Error) => {
+                    if (settled) return;
+                    recordRequestLog(status, 0);
                     recordLanDeviceOutbound({
                         baseUrl,
                         protocol: ep.tls ? "https" : "http",
@@ -6997,7 +7057,7 @@ async function localSendRawRequest(
                         ok: false,
                         error: redactLanTempHttpErrorText(e?.message || e),
                     });
-                    finish(() => reject(e));
+                    finish(() => reject(e instanceof Error ? e : new Error(String(e))));
                     destroyTls();
                 });
             });
@@ -7141,9 +7201,8 @@ async function localSendUploadFile(
             };
             if (ep.tls) options.createConnection = () => tlsSocket;
             req = reqMod.request(options, (res: any) => {
-                const chunks: Buffer[] = [];
-                res.on("data", (c: Buffer) => chunks.push(c));
-                res.on("end", () => {
+                const status = Number(res.statusCode) || 0;
+                collectBoundedNodeResponse(res, LAN_LOCALSEND_UPLOAD_MAX_RESPONSE_BYTES).then((bytes) => {
                     recordLanDeviceOutbound({
                         baseUrl,
                         protocol: ep.tls ? "https" : "http",
@@ -7152,10 +7211,10 @@ async function localSendUploadFile(
                         fingerprint: opts.expectedFingerprint || "",
                         ok: true,
                     });
-                    finish(() => resolve({status: Number(res.statusCode) || 0, bytes: Buffer.concat(chunks)}));
+                    finish(() => resolve({status, bytes}));
                     destroyTls();
-                });
-                res.on("error", (e: Error) => {
+                }, (e: Error) => {
+                    if (settled) return;
                     recordLanDeviceOutbound({
                         baseUrl,
                         protocol: ep.tls ? "https" : "http",
@@ -7165,7 +7224,7 @@ async function localSendUploadFile(
                         ok: false,
                         error: redactLanTempHttpErrorText(e?.message || e),
                     });
-                    finish(() => reject(e));
+                    finish(() => reject(e instanceof Error ? e : new Error(String(e))));
                     destroyTls();
                 });
             });
