@@ -521,6 +521,7 @@ import {
     lanTempSendModeOf, normalizeLanTempSendMode, startLanTempOutgoingJob, cancelLanTempOutgoingJob, retryLanTempOutgoingJob, dismissLanTempOutgoingJob,
     clearFinishedLanTempOutgoingJobs, clearLanTempOutgoingJobs, listLanTempOutgoingJobs, getLanTempOutgoingJob,
     setLanTempOutgoingJobTestModeForTest, resetLanTempOutgoingJobsForTest,
+    lanTempAwakeDebugForTest, lanTempPrepareUploadEnvelopeForTest,
     type LanTempConnection,
 } from "./api/lan-sync-temp";
 import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-link-placements";
@@ -13183,6 +13184,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：拖入文件/文件夹路径解析（参考 LocalSend DropTarget，支持文件与文件夹混合拖入）。 */
     lanTempDropPathsForTest(files: any[]): {paths: string[]; skipped: number} {
         return resolveLanDropFilePaths({files: Array.isArray(files) ? files : []});
+    }
+
+    /** 测试用：0.6.554 第三方互传清单边界校验与临时收发屏幕常亮计数。 */
+    lanTempValidatePrepareForTest(body: any): any {
+        return lanTempPrepareUploadEnvelopeForTest(body);
+    }
+
+    lanTempAwakeDebugTest(): any {
+        return lanTempAwakeDebugForTest();
     }
 
     /** 测试用：0.6.553 剪贴板文件名、外发请求头与 TLS 最低版本。 */
