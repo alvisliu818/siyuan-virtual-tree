@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.586",
+        title: "归档目录权限、拒绝重定向与连接加固",
+        body: [
+            "- 参考 Syncthing `5464970c5`（确保版本器归档目录可写并复制源目录权限）与 LocalSend `d99988eb`（局域网请求忽略系统代理与重定向）、`612aeef2`（按 IP 限制入站连接并设置 TCP keepalive/关闭 Nagle）：版本归档目录遵循源目录权限且始终可写，局域网请求不再跟随重定向，入站连接更快释放掉线连接",
+            "- 版本归档目录（`copyLocalFileToArchive` 原生后端）：`lanSyncArchiveDirPlan` 将版本根/`versions`/`trashcan` 识别为结构目录，其后的父目录逐级映射源目录；新建归档子目录按 `lanSyncArchivedDirPerm` 复制源目录 group/other 权限并 `chmod` 覆盖 umask、始终补齐当前用户 `rwx`，已存在的归档目录（例如历史只读目录）只补齐 `u+rwx` 而不改动其他权限位；仍先执行父级符号链接校验，遇到符号链接或同名文件占用拒绝",
+            "- 局域网请求拒绝重定向：浏览器直连 `lanFetchDirect` 显式使用 `redirect: \"manual\"`，遇到 `opaqueredirect` 或 301/302/303/307/308 抛出 `RedirectError` 并标记最终错误；`lanHttpRequest`、二进制分片读取 `lanReadRangeRaw` 与写入 `lanWriteRangeBytes` 不再回退内核代理或 JSON 链路；Node 与内核代理返回的 3xx 同样转为 `RedirectError`，避免认证令牌或文件内容被转发到重定向目标",
+            "- 入站连接加固：`attachLanHttpConnectionLimit` 放行连接后调用 `tuneLanHttpAcceptedSocket`，设置 `setNoDelay(true)` 与 `setKeepAlive(true, 60000)`，降低小包延迟并让离开局域网但未正常断开的半开连接尽快释放连接名额；单个 socket 设置失败不影响其余防护",
+            "- 新增 `lanSyncHardening0586ForTest` 自检（10 项：归档目录权限补齐、默认/自定义版本根与 trashcan 目录映射、根级文件映射、重定向状态精确集合、socket 选项容错、真实临时目录归档权限修复、正常 HTTP 直连与完整请求放行、重定向直连拒绝、重定向完整请求拒绝）及插件钩子 `lanSyncHardening0586ForTestHook`；所有改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.585",
         title: "零长度分片读取与边界校验",
         body: [

@@ -2003,6 +2003,25 @@ let localSendHttpsServer: any = null;
 // 总并发连接 64，单 IP 最多 8；回环地址只计入总数不限制单 IP；IPv4-mapped IPv6 规范成 IPv4；超限直接断开。
 export const LAN_HTTP_MAX_CONNECTIONS = 64;
 export const LAN_HTTP_MAX_CONNECTIONS_PER_IP = 8;
+// 参考 LocalSend 612aeef2 的服务端接入加固：关闭 Nagle，并启用 60 秒空闲 TCP keepalive，
+// 让掉线/离开局域网但没正常关连接的半开连接尽快释放，避免长期占用连接名额。
+export const LAN_HTTP_KEEPALIVE_DELAY_MS = 60000;
+export function tuneLanHttpAcceptedSocket(socket: any): boolean {
+    let tuned = false;
+    try {
+        if (typeof socket?.setNoDelay === "function") {
+            socket.setNoDelay(true);
+            tuned = true;
+        }
+    } catch { /* 忽略单个设置失败，保持其余加固继续执行 */ }
+    try {
+        if (typeof socket?.setKeepAlive === "function") {
+            socket.setKeepAlive(true, LAN_HTTP_KEEPALIVE_DELAY_MS);
+            tuned = true;
+        }
+    } catch { /* 忽略单个设置失败 */ }
+    return tuned;
+}
 export interface LanHttpConnectionLimitStats {
     total: number;
     maxTotal: number;
@@ -2087,6 +2106,7 @@ function attachLanHttpConnectionLimit(srv: any): void {
             try { socket?.destroy?.(); } catch { /* 忽略 */ }
             return;
         }
+        tuneLanHttpAcceptedSocket(socket);
         let done = false;
         const onDone = (): void => {
             if (done) return;
@@ -6184,6 +6204,24 @@ function lanBinaryUsable(task: LanSyncTask): boolean {
     return !!origin && lanBinaryState.get(origin) !== false;
 }
 
+// 参考 LocalSend d99988eb：局域网对端不应重定向到别的主机/地址。浏览器直连 fetch 默认会跟随 3xx，
+// 这里改为 manual 并显式返回最终错误，避免令牌/文件内容被转发到重定向目标；Node 客户端本身不跟随重定向。
+const LAN_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+export function isLanSyncRedirectStatus(status: unknown): boolean {
+    const n = Number(status);
+    return Number.isInteger(n) && LAN_REDIRECT_STATUSES.has(n);
+}
+function lanSyncRedirectError(status = 0): Error & {lanHttpFinal: boolean; status?: number} {
+    const err = Object.assign(new Error(status > 0 ? `对端返回重定向 HTTP ${status}，已拒绝跟随` : "对端返回重定向，已拒绝跟随"), {
+        name: "RedirectError",
+        lanHttpFinal: true,
+        ...(status > 0 ? {status} : {}),
+    });
+    return err;
+}
+function isLanSyncFinalDirectError(e: unknown): boolean {
+    return (e as any)?.name === "RedirectError" || (e as any)?.lanHttpFinal === true;
+}
 async function lanFetchDirect(
     url: string,
     method: string,
@@ -6204,7 +6242,11 @@ async function lanFetchDirect(
             body: body === null ? undefined : (body as any),
             signal: ctrl?.signal,
             cache: "no-store",
+            redirect: "manual",
         });
+        if ((resp as any).type === "opaqueredirect" || isLanSyncRedirectStatus(resp.status)) {
+            throw lanSyncRedirectError(Number(resp.status) || 0);
+        }
         const bytes = await resp.arrayBuffer();
         const outHeaders: Record<string, string> = {};
         resp.headers.forEach((value, key) => { outHeaders[String(key).toLowerCase()] = String(value); });
@@ -6234,12 +6276,39 @@ export async function lanFetchDirectForTest(
     headers: Record<string, string>,
     body: LanHttpBody,
     timeoutMs: number,
-): Promise<{ok: boolean; status?: number; name?: string; message?: string}> {
+): Promise<{ok: boolean; status?: number; name?: string; message?: string; final?: boolean}> {
     try {
         const r = await lanFetchDirect(url, method, headers, body, timeoutMs);
         return {ok: true, status: r.status};
     } catch (e) {
-        return {ok: false, name: (e as any)?.name || "", message: (e as Error)?.message || String(e)};
+        return {
+            ok: false,
+            ...(Number((e as any)?.status) > 0 ? {status: Number((e as any).status)} : {}),
+            name: (e as any)?.name || "",
+            message: (e as Error)?.message || String(e),
+            final: isLanSyncFinalDirectError(e),
+        };
+    }
+}
+
+export async function lanHttpRequestForTest(
+    url: string,
+    method: string,
+    headers: Record<string, string>,
+    body: LanHttpBody,
+    timeoutMs = 5000,
+): Promise<{ok: boolean; status?: number; direct?: boolean; name?: string; message?: string; final?: boolean}> {
+    try {
+        const r = await lanHttpRequest(url, method, headers, body, timeoutMs);
+        return {ok: true, status: r.status, direct: r.direct};
+    } catch (e) {
+        return {
+            ok: false,
+            ...(Number((e as any)?.status) > 0 ? {status: Number((e as any).status)} : {}),
+            name: (e as any)?.name || "",
+            message: (e as Error)?.message || String(e),
+            final: isLanSyncFinalDirectError(e),
+        };
     }
 }
 
@@ -6297,6 +6366,16 @@ async function lanHttpRequest(
             recordLanVerbose("http", `直连响应 ${resp.status}`, {ms: Date.now() - startedAt, bytes: (resp as any).bytes?.byteLength ?? (resp as any).bytes?.length ?? 0});
             return resp;
         } catch (e) {
+            if (isLanSyncFinalDirectError(e)) {
+                // 对端重定向已明确拒绝：不能再回退内核代理（代理可能跟随重定向，绕过限制）
+                noteLanTransferRequest(false);
+                noteLanDialAttempt({
+                    url, ok: false, error: String((e as Error)?.message || e),
+                    via: "direct", at: Date.now(), ms: Date.now() - startedAt,
+                });
+                recordLanVerbose("http", "直连重定向已拒绝", {ms: Date.now() - startedAt, error: (e as Error)?.message || String(e)});
+                throw e;
+            }
             const timeout = (e as any)?.name === "AbortError" || (e as any)?.name === "TimeoutError" || /timeout|timed out|请求超时|超时/i.test(String((e as any)?.message || e || ""));
             lanRememberDirect(url, false, timeout);
             recordLanVerbose("http", "直连失败", {ms: Date.now() - startedAt, error: (e as Error)?.message || String(e), timeout});
@@ -6350,6 +6429,15 @@ async function lanHttpRequest(
     })();
     recordLanTransfer("up", requestBytes);
     recordLanTransfer("down", lanResponseByteLength(resp));
+    if (isLanSyncRedirectStatus(resp.status)) {
+        const err = lanSyncRedirectError(resp.status);
+        noteLanTransferRequest(false);
+        noteLanDialAttempt({
+            url, ok: false, error: err.message,
+            via: "proxy", at: Date.now(), ms: Date.now() - startedAt,
+        });
+        throw err;
+    }
     noteLanTransferRequest(true);
     noteLanDialAttempt({
         url, ok: resp.status < 500, status: resp.status,
@@ -6871,7 +6959,8 @@ async function lanReadRangeRaw(task: LanSyncTask, rel: string, offset: number, l
         try {
             resp = await lanFetchDirect(url, "GET", remoteHeaders(task), null, 300000);
             lanRememberDirect(url, true);
-        } catch {
+        } catch (e) {
+            if (isLanSyncFinalDirectError(e)) throw e;
             lanRememberDirect(url, false);
         }
         if (resp) {
@@ -6928,7 +7017,8 @@ async function lanWriteRangeBytes(task: LanSyncTask, rel: string, bytes: Uint8Ar
             "Content-Type": "application/octet-stream",
         }, bytes, 300000);
         lanRememberDirect(url, true);
-    } catch {
+    } catch (e) {
+        if (isLanSyncFinalDirectError(e)) throw e;
         lanRememberDirect(url, false);
         return null;
     }
@@ -10355,7 +10445,107 @@ export async function copyLanNativeFile(fsMod: any, fullSrc: string, fullDst: st
     if (method === "all") recordLanVerbose("copy", "标准复制完成", {dst: fullDst});
 }
 
-async function copyLocalFileToArchive(fs: SyncFs, localRoot: string, rel: string, archiveRel: string, meta: FileMeta, copyRangeMethod: "standard" | "all" = "standard"): Promise<void> {
+const LAN_ARCHIVE_DIR_ALL_PERMS = 0o777;
+const LAN_ARCHIVE_DIR_USER_PERMS = 0o700;
+const LAN_ARCHIVE_DIR_STRUCTURAL_MODE = 0o755;
+
+export interface LanSyncArchiveDirStep {
+    rel: string;
+    structural: boolean;
+    sourceRel?: string;
+}
+
+/** 版本归档目录权限（参考 Syncthing 5464970c5 dupDirTree）：保留源目录 group/other 位，并确保当前用户 rwx。 */
+export function lanSyncArchivedDirPerm(sourceMode: number | null | undefined, fallback = 0o700): number {
+    const raw = sourceMode === null || sourceMode === undefined ? "" : String(sourceMode).trim();
+    const n = raw === "" ? NaN : Number(raw);
+    if (!Number.isFinite(n)) return ((Number(fallback) || 0) & LAN_ARCHIVE_DIR_ALL_PERMS) | LAN_ARCHIVE_DIR_USER_PERMS;
+    return (Math.trunc(n) & LAN_ARCHIVE_DIR_ALL_PERMS) | LAN_ARCHIVE_DIR_USER_PERMS;
+}
+
+function normalizeLanArchiveRel(raw: unknown): string {
+    return String(raw ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+}
+
+/** 版本归档父目录创建计划：版本根/versions/trashcan 为结构目录，其后的子目录按源目录逐级映射。 */
+export function lanSyncArchiveDirPlan(archiveDirRelRaw: string, archiveBaseRelRaw: string, sourceDirRelRaw = ""): LanSyncArchiveDirStep[] {
+    const segs = normalizeLanArchiveRel(archiveDirRelRaw).split("/").filter(Boolean);
+    const baseSegs = normalizeLanArchiveRel(archiveBaseRelRaw || LAN_VERSIONS_DIR).split("/").filter(Boolean);
+    const sourceSegs = normalizeLanArchiveRel(sourceDirRelRaw).split("/").filter(Boolean);
+    const underBase = baseSegs.length > 0 && segs.length >= baseSegs.length && baseSegs.every((seg, i) => segs[i] === seg);
+    const kind = underBase ? segs[baseSegs.length] : "";
+    const mappedStart = kind === "versions" || kind === "trashcan" ? baseSegs.length + 1 : segs.length;
+    const steps: LanSyncArchiveDirStep[] = [];
+    for (let i = 0; i < segs.length; i++) {
+        const mappedIndex = i - mappedStart;
+        const sourceRel = mappedIndex >= 0 && mappedIndex < sourceSegs.length
+            ? sourceSegs.slice(0, mappedIndex + 1).join("/")
+            : undefined;
+        steps.push({
+            rel: segs.slice(0, i + 1).join("/"),
+            structural: i < mappedStart,
+            ...(sourceRel ? {sourceRel} : {}),
+        });
+    }
+    return steps;
+}
+
+async function ensureLanArchiveParentDirsNative(
+    f: any,
+    pathMod: any,
+    rootAbs: string,
+    archiveDirRel: string,
+    sourceDirRel: string,
+    archiveBaseRel: string,
+): Promise<void> {
+    const plan = lanSyncArchiveDirPlan(archiveDirRel, archiveBaseRel, sourceDirRel);
+    for (const step of plan) {
+        const full = pathMod.join(rootAbs, step.rel);
+        let st: any = null;
+        try {
+            st = await f.promises.lstat(full);
+        } catch (e: any) {
+            if (e?.code !== "ENOENT") throw e;
+        }
+        if (st) {
+            if (st.isSymbolicLink?.()) throw new Error(`版本归档目录路径经过符号链接：${step.rel}`);
+            if (!st.isDirectory?.()) throw new Error(`版本归档目录路径被文件占用：${step.rel}`);
+            const existingMode = Number(st.mode) || 0;
+            if ((existingMode & LAN_ARCHIVE_DIR_USER_PERMS) !== LAN_ARCHIVE_DIR_USER_PERMS) {
+                try { await f.promises.chmod(full, lanSyncArchivedDirPerm(existingMode)); } catch { /* 修复失败时保留后续写盘的真实错误 */ }
+            }
+            continue;
+        }
+        let mode = LAN_ARCHIVE_DIR_STRUCTURAL_MODE;
+        if (!step.structural) {
+            mode = LAN_ARCHIVE_DIR_USER_PERMS;
+            if (step.sourceRel) {
+                try {
+                    const srcSt = await f.promises.stat(pathMod.join(rootAbs, step.sourceRel));
+                    if (srcSt?.isDirectory?.()) mode = lanSyncArchivedDirPerm(srcSt.mode);
+                } catch { /* 源目录不可 stat 时按当前用户 rwx 最小权限创建 */ }
+            }
+        }
+        try {
+            await f.promises.mkdir(full, {mode});
+        } catch (e: any) {
+            if (e?.code !== "EEXIST") throw e;
+            let existing: any = null;
+            try { existing = await f.promises.lstat(full); } catch { /* 交给下面统一报错 */ }
+            if (!existing?.isDirectory?.()) throw e;
+            if ((Number(existing.mode) & LAN_ARCHIVE_DIR_USER_PERMS) !== LAN_ARCHIVE_DIR_USER_PERMS) {
+                try { await f.promises.chmod(full, lanSyncArchivedDirPerm(existing.mode)); } catch { /* 忽略 */ }
+            }
+            continue;
+        }
+        if (!step.structural) {
+            // 额外 chmod 覆盖 umask，完整保留源目录的 group/other 位（对齐 Syncthing dupDirTree）
+            try { await f.promises.chmod(full, mode); } catch { /* 忽略 */ }
+        }
+    }
+}
+
+async function copyLocalFileToArchive(fs: SyncFs, localRoot: string, rel: string, archiveRel: string, meta: FileMeta, copyRangeMethod: "standard" | "all" = "standard", archiveBaseRel = LAN_VERSIONS_DIR): Promise<void> {
     if (isSharedStoragePath(localRoot)) {
         const vRoot = normalizeSharedStorageVPath(localRoot);
         let cur = "";
@@ -10392,8 +10582,10 @@ async function copyLocalFileToArchive(fs: SyncFs, localRoot: string, rel: string
         const rootAbs = resolveRootAbs(localRoot);
         const fullSrc = pathMod.join(rootAbs, rel);
         const fullDst = pathMod.join(rootAbs, archiveRel);
+        const archiveDirRel = archiveRel.includes("/") ? archiveRel.slice(0, archiveRel.lastIndexOf("/")) : "";
+        const sourceDirRel = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
         lanSyncGuardNativePathParents(rootAbs, archiveRel, f, pathMod);
-        await ensureParentDirsAsync(f, pathMod, fullDst);
+        await ensureLanArchiveParentDirsNative(f, pathMod, rootAbs, archiveDirRel, sourceDirRel, archiveBaseRel);
         await copyLanNativeFile(f, fullSrc, fullDst, copyRangeMethod);
         if (meta.mtimeMs > 0) {
             try {
@@ -10749,7 +10941,7 @@ async function archiveLanVersion(rt: LanVersioningRuntime | null, rel: string, n
                 archiveRel = buildVersionArchiveRel(rel, rt.cfg.type, stamp, seq++, rt.cfg.dir);
             } while (existing.some(e => e.archiveRel === archiveRel));
         }
-        await copyLocalFileToArchive(rt.localFs, rt.localRoot, rel, archiveRel, meta, rt.copyRangeMethod);
+        await copyLocalFileToArchive(rt.localFs, rt.localRoot, rel, archiveRel, meta, rt.copyRangeMethod, rt.cfg.dir || LAN_VERSIONS_DIR);
         const entry: LanSyncVersionEntry = {
             archiveRel,
             rel,
@@ -15434,6 +15626,145 @@ export function lanSyncZeroSize0585ForTest(): any {
                 && tail.start === 5 && tail.end === 100 && tail.length === 95
                 && empty.start === 0 && empty.end === 0 && empty.length === 0,
                 JSON.stringify({z, over, tail, empty}));
+        }
+    } catch (e: any) {
+        record("harness_exception", false, String(e?.message || e));
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
+/** 调试/测试：0.6.586 归档目录权限、拒绝重定向与入站连接加固（参考 Syncthing 5464970c5 / LocalSend d99988eb、612aeef2）。 */
+export async function lanSyncHardening0586ForTest(opts?: {okUrl?: string; redirectUrl?: string}): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail: String(detail).slice(0, 300)} : {})});
+    };
+    try {
+        record("archive_dir_perm_adds_user_rwx",
+            lanSyncArchivedDirPerm(0o750) === 0o750
+            && lanSyncArchivedDirPerm(0o444) === 0o744
+            && lanSyncArchivedDirPerm(0o000) === 0o700
+            && lanSyncArchivedDirPerm(undefined) === 0o700
+            && lanSyncArchivedDirPerm(undefined, 0o755) === 0o755
+            && lanSyncArchivedDirPerm(null, 0o750) === 0o750,
+            `750=${lanSyncArchivedDirPerm(0o750).toString(8)},444=${lanSyncArchivedDirPerm(0o444).toString(8)},undef=${lanSyncArchivedDirPerm(undefined, 0o755).toString(8)}`);
+        {
+            const plan = lanSyncArchiveDirPlan(".lansync-versions/versions/docs/sub", ".lansync-versions", "docs/sub");
+            record("archive_dir_plan_versions_maps_source",
+                plan.length === 4
+                && plan[0].structural && plan[0].rel === ".lansync-versions" && !plan[0].sourceRel
+                && plan[1].structural && plan[1].rel === ".lansync-versions/versions" && !plan[1].sourceRel
+                && !plan[2].structural && plan[2].rel === ".lansync-versions/versions/docs" && plan[2].sourceRel === "docs"
+                && !plan[3].structural && plan[3].rel === ".lansync-versions/versions/docs/sub" && plan[3].sourceRel === "docs/sub",
+                JSON.stringify(plan));
+        }
+        {
+            const custom = lanSyncArchiveDirPlan("history/versions/versions/a/b", "history/versions", "a/b");
+            const trash = lanSyncArchiveDirPlan(".lansync-versions/trashcan/docs", ".lansync-versions", "docs");
+            record("archive_dir_plan_custom_base_and_trashcan",
+                custom.length === 5 && custom.slice(0, 3).every(s => s.structural)
+                && custom[3].sourceRel === "a" && custom[4].sourceRel === "a/b"
+                && trash.length === 3 && trash[0].structural && trash[1].structural
+                && !trash[2].structural && trash[2].sourceRel === "docs",
+                JSON.stringify({custom, trash}));
+        }
+        {
+            const root = lanSyncArchiveDirPlan(".lansync-versions/versions", ".lansync-versions", "");
+            record("archive_dir_plan_root_file",
+                root.length === 2 && root.every(s => s.structural) && root.every(s => !s.sourceRel),
+                JSON.stringify(root));
+        }
+        {
+            const yes = [301, 302, 303, 307, 308].every(s => isLanSyncRedirectStatus(s))
+                && isLanSyncRedirectStatus("302");
+            const no = [200, 204, 300, 304, 306, 399, 400, 0, "abc", null].every(s => !isLanSyncRedirectStatus(s));
+            record("redirect_status_exact_set", yes && no, `yes=${yes},no=${no}`);
+        }
+        {
+            const calls: Array<[string, ...any[]]> = [];
+            const tuned = tuneLanHttpAcceptedSocket({
+                setNoDelay: (v: any) => calls.push(["noDelay", v]),
+                setKeepAlive: (v: any, d: any) => calls.push(["keepAlive", v, d]),
+            });
+            let safeNoThrow = true;
+            let partialResult = true;
+            try {
+                partialResult = tuneLanHttpAcceptedSocket({
+                    setNoDelay: () => { throw new Error("noDelay failed"); },
+                    setKeepAlive: () => { calls.push(["keepAliveThrew", true]); },
+                });
+                tuneLanHttpAcceptedSocket(null);
+                tuneLanHttpAcceptedSocket({setNoDelay: () => { throw new Error("only"); }});
+            } catch {
+                safeNoThrow = false;
+            }
+            record("accepted_socket_nodelay_keepalive",
+                tuned && safeNoThrow && partialResult
+                && calls.some(c => c[0] === "noDelay" && c[1] === true)
+                && calls.some(c => c[0] === "keepAlive" && c[1] === true && c[2] === LAN_HTTP_KEEPALIVE_DELAY_MS)
+                && tuneLanHttpAcceptedSocket({}) === false,
+                JSON.stringify({tuned, safeNoThrow, partialResult, calls}));
+        }
+        if (isNodeModulesAvailable()) {
+            const nreq = reqNode();
+            const f = nreq("fs");
+            const pathMod = nreq("path");
+            const os = nreq("os");
+            const dir = f.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-archive-0586-"));
+            const oldDocs = pathMod.join(dir, ".lansync-versions", "versions", "docs");
+            try {
+                const srcDocs = pathMod.join(dir, "docs");
+                const srcSub = pathMod.join(srcDocs, "sub");
+                f.mkdirSync(srcSub, {recursive: true});
+                f.writeFileSync(pathMod.join(srcSub, "a.txt"), "hello");
+                f.mkdirSync(oldDocs, {recursive: true});
+                if (!syncHostIsWindows()) {
+                    f.chmodSync(srcDocs, 0o750);
+                    f.chmodSync(srcSub, 0o750);
+                    f.chmodSync(oldDocs, 0o500);
+                }
+                await ensureLanArchiveParentDirsNative(f, pathMod, dir, ".lansync-versions/versions/docs/sub", "docs/sub", ".lansync-versions");
+                const subOut = pathMod.join(oldDocs, "sub");
+                const existingStat = f.statSync(oldDocs);
+                const subStat = f.statSync(subOut);
+                f.writeFileSync(pathMod.join(subOut, "out.txt"), "copied");
+                const contentOk = f.readFileSync(pathMod.join(subOut, "out.txt"), "utf8") === "copied";
+                const modesOk = syncHostIsWindows()
+                    ? true
+                    : ((existingStat.mode & 0o777) === 0o700 && (subStat.mode & 0o777) === 0o750);
+                record("archive_parent_dirs_native",
+                    contentOk && modesOk,
+                    JSON.stringify({
+                        windows: syncHostIsWindows(), contentOk, modesOk,
+                        existingMode: (existingStat.mode & 0o777).toString(8),
+                        subMode: (subStat.mode & 0o777).toString(8),
+                    }));
+            } catch (e: any) {
+                record("archive_parent_dirs_native", false, String(e?.message || e));
+            } finally {
+                try { if (!syncHostIsWindows()) f.chmodSync(oldDocs, 0o700); } catch { /* 忽略 */ }
+                try { f.rmSync(dir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+            }
+        } else {
+            record("archive_parent_dirs_native", true, "skipped: native fs unavailable on this platform");
+        }
+        if (opts?.okUrl) {
+            const direct = await lanFetchDirectForTest(opts.okUrl, "GET", {}, null, 5000);
+            const full = await lanHttpRequestForTest(opts.okUrl, "GET", {}, null, 5000);
+            record("normal_http_still_ok",
+                direct.ok === true && direct.status === 200
+                && full.ok === true && full.status === 200,
+                JSON.stringify({direct, full}));
+        }
+        if (opts?.redirectUrl) {
+            const direct = await lanFetchDirectForTest(opts.redirectUrl, "GET", {}, null, 5000);
+            record("redirect_direct_fetch_rejected",
+                direct.ok === false && direct.name === "RedirectError" && direct.final === true && /重定向/.test(String(direct.message || "")),
+                JSON.stringify(direct));
+            const full = await lanHttpRequestForTest(opts.redirectUrl, "GET", {}, null, 5000);
+            record("redirect_lan_http_request_rejected",
+                full.ok === false && full.name === "RedirectError" && full.final === true && /重定向/.test(String(full.message || "")),
+                JSON.stringify(full));
         }
     } catch (e: any) {
         record("harness_exception", false, String(e?.message || e));
