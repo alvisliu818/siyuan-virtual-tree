@@ -560,6 +560,15 @@ function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
         }
         line = line.trim();
         if (!line) continue;
+        // 参考 Syncthing b8a255cc9：模式恰好为 "**/" 时只按目录模式匹配目录本身，
+        // 不再按目录尾斜杠剥离后展开成无尾斜杠的 "**"（否则 !**/ 会把普通文件也误取消忽略）。
+        if (line === "**/") {
+            try {
+                const re = new RegExp(`^${globToRegExpSource("**/")}/?$`, caseInsensitive ? "i" : "");
+                rules.push({negated, regexes: [re], raw: original, line: lineNo});
+            } catch { /* 非法模式忽略 */ }
+            continue;
+        }
         const anchored = line.startsWith("/");
         if (anchored) line = line.slice(1);
         const dirPattern = line.endsWith("/");

@@ -4340,9 +4340,13 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
     json(res, 200, localSendDownloadListPayload(plugin, share, sessionId, tls));
 }
 
-function localSendDownloadContentDisposition(fileName: string): string {
-    const safe = String(fileName || "download.bin").replace(/\//g, "-");
-    return `attachment; filename="${encodeURIComponent(safe)}"`;
+/** 共享下载 Content-Disposition：同时提供 ASCII 回退 filename 与 RFC 5987 filename*（UTF-8），并清理控制字符/引号/路径分隔符。 */
+export function localSendDownloadContentDisposition(fileName: string): string {
+    const base = String(fileName || "download.bin").replace(/[\/\\]/g, "-");
+    const clean = base.replace(/[\u0000-\u001f\u007f"]/g, "_").trim() || "download.bin";
+    const asciiFallback = clean.replace(/[^\x20-\x7e]/g, "_");
+    const encoded = encodeURIComponent(clean).replace(/['()*]/g, ch => "%" + ch.charCodeAt(0).toString(16).toUpperCase());
+    return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
 }
 
 /** GET /api/localsend/v2/download?sessionId=&fileId=：校验会话 IP 后流式返回文件（受全局限速约束）。 */
@@ -5180,8 +5184,8 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
       setStatus("读取拖入内容失败：" + (err && err.message ? err.message : err) + "。请重试或点击选择文件。", "err");
     }
   });
-  pinEl.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); startUpload(); } });
-  uploadBtn.addEventListener("click", function () { startUpload(); });
+  pinEl.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); startUploadSafe(); } });
+  uploadBtn.addEventListener("click", function () { startUploadSafe(); });
   function finishUpload() {
     busy = false;
     updateButton();
@@ -5285,9 +5289,24 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
       finishUpload();
       return;
     }
-    var data = await resp.json();
-    var sessionId = data && data.sessionId ? data.sessionId : "";
-    var tokens = (data && data.files) || {};
+    var data = null;
+    try {
+      data = await resp.json();
+    } catch (parseErr) {
+      for (var s8 = 0; s8 < files.length; s8++) setProgress(s8, "未上传");
+      setStatus("提交文件清单失败：接收方返回了无法解析的响应（HTTP " + resp.status + "）。请重试。", "err");
+      finishUpload();
+      return;
+    }
+    var sessionId = data && typeof data.sessionId === "string" ? data.sessionId.trim() : "";
+    var tokens = data && data.files && typeof data.files === "object" && !Array.isArray(data.files) ? data.files : null;
+    if (!sessionId || !tokens) {
+      for (var s9 = 0; s9 < files.length; s9++) setProgress(s9, "未上传");
+      setStatus("提交文件清单失败：接收方未返回有效上传会话。请重试。", "err");
+      finishUpload();
+      return;
+    }
+    try {
     var doneCount = 0;
     var failCount = 0;
     var skipCount = 0;
@@ -5344,10 +5363,25 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     } else {
       setStatus("上传结束：成功 " + doneCount + " 个，失败 " + failCount + " 个" + (skipCount ? "，跳过 " + skipCount + " 个" : "") + "。", "err");
     }
-    finishUpload();
+    } catch (e7) {
+      setStatus("上传过程发生异常：" + (e7 && e7.message ? e7.message : e7) + "。请重试。", "err");
+    } finally {
+      finishUpload();
+    }
+  }
+  function startUploadSafe() {
+    try {
+      Promise.resolve(startUpload()).catch(function (err) {
+        setStatus("上传失败：" + (err && err.message ? err.message : err) + "。请重试。", "err");
+        if (busy) finishUpload();
+      });
+    } catch (err2) {
+      setStatus("上传失败：" + (err2 && err2.message ? err2.message : err2) + "。请重试。", "err");
+      if (busy) finishUpload();
+    }
   }
   window.__syfeWebShareUpload = {
-    start: startUpload,
+    start: startUploadSafe,
     acceptFiles: acceptFiles,
     readDroppedFiles: readDroppedFiles,
     handleDrop: handleDrop,

@@ -525,6 +525,7 @@ import {
     lanTempLocalSendRegister, lanTempLocalSendProbe, redactLanTempHttpErrorText, scanLanLocalSendHosts, scanLanLocalSendSubnets, getLanLocalSendScanSnapshot,
     lanTempLocalSendV3Nonce, lanTempLocalSendV3Register, lanTempLocalSendV3Probe,
     getLanTempWebSharePagesSnapshot, getLanTempWebUploadHtmlForTest, resolveLanTempWebSharePagesDir, ensureLanTempWebSharePagesDir, resolveLocalSendSenderIdentity,
+    localSendDownloadContentDisposition,
     cancelActiveLanTempTransfers, cleanupStaleLanTempArtifacts, getLocalSendV3NonceSnapshot,
     lanTempSendModeOf, normalizeLanTempSendMode, startLanTempOutgoingJob, cancelLanTempOutgoingJob, retryLanTempOutgoingJob, dismissLanTempOutgoingJob,
     clearFinishedLanTempOutgoingJobs, clearLanTempOutgoingJobs, listLanTempOutgoingJobs, getLanTempOutgoingJob,
@@ -13273,6 +13274,54 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 && checksumProgress[1].includes("50%")
                 && checksumProgress[2].includes("100%")
                 && checksumProgress[1].includes("500 B / 1.0 KB"),
+        };
+    }
+
+    /** 测试用：0.6.567 网页互传上传异常复位、共享下载文件名编码与忽略规则 globstar 目录模式边界。 */
+    lanTempEnhancements0567ForTest(): any {
+        const ignoreCases = [
+            {name: "negateDirOnlyFile", raw: "*.log\n!**/", path: "dir/a.log", isDir: false, expectIgnored: true},
+            {name: "negateDirOnlyDir", raw: "*.log\n!**/", path: "dir", isDir: true, expectIgnored: false},
+            {name: "bareGlobstarIgnoreFile", raw: "!**/\n*", path: "dir/a.log", isDir: false, expectIgnored: true},
+            {name: "negatedKeepFile", raw: "cache/\n!cache/keep.txt", path: "cache/keep.txt", isDir: false, expectIgnored: false},
+        ];
+        const ignoreResults = ignoreCases.map(item => {
+            const r = inspectLanIgnorePath(item.raw, item.path, item.isDir);
+            return {
+                name: item.name,
+                ignored: r.ignored,
+                expectIgnored: item.expectIgnored,
+                matched: r.matched ? r.matched.raw : "",
+                ok: r.ignored === item.expectIgnored,
+            };
+        });
+        const disposition = {
+            chinese: localSendDownloadContentDisposition("报告 2026.pdf"),
+            quoteCrlf: localSendDownloadContentDisposition("a\"b\r\nc.txt"),
+            plain: localSendDownloadContentDisposition("plain.txt"),
+            empty: localSendDownloadContentDisposition(""),
+            slash: localSendDownloadContentDisposition("dir/名字.txt"),
+        };
+        const dispositionOk = disposition.chinese.includes("filename*=UTF-8''%E6%8A%A5%E5%91%8A%202026.pdf")
+            && !/[^\x20-\x7e]/.test(disposition.chinese.split("filename*=UTF-8''")[0])
+            && disposition.quoteCrlf.includes('filename="a_b__c.txt"')
+            && !/[\r\n]/.test(disposition.quoteCrlf)
+            && disposition.plain === 'attachment; filename="plain.txt"; filename*=UTF-8\'\'plain.txt'
+            && disposition.empty.startsWith('attachment; filename="download.bin"; filename*=UTF-8\'\'download.bin')
+            && disposition.slash.includes("dir-%E5%90%8D%E5%AD%97.txt")
+            && !disposition.slash.split("filename*=UTF-8''")[0].includes("dir/");
+        const uploadHtml = getLanTempWebUploadHtmlForTest(this as any);
+        const uploadRecoveryOk = uploadHtml.includes("提交文件清单失败：接收方返回了无法解析的响应")
+            && uploadHtml.includes("接收方未返回有效上传会话")
+            && uploadHtml.includes("function startUploadSafe()")
+            && uploadHtml.includes("start: startUploadSafe")
+            && uploadHtml.includes("上传过程发生异常");
+        return {
+            ignoreResults,
+            ignoreOk: ignoreResults.every(item => item.ok),
+            disposition,
+            dispositionOk,
+            uploadRecoveryOk,
         };
     }
 

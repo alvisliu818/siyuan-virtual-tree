@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.567",
+        title: "网页互传异常复位、下载文件名编码与忽略规则边界",
+        body: [
+            "- 网页互传上传页异常复位（参考 LocalSend 既有提交 `b6225263`）：提交文件清单后若响应不是合法 JSON、缺少 sessionId 或 files 清单，界面给出明确错误并恢复「开始上传 / 选择文件夹」按钮与可选状态；上传阶段包裹异常兜底与 finally 收尾，任何未预期异常都不会让界面永久停在「正在上传…」；新增 startUploadSafe 包装事件入口并捕获未处理拒绝",
+            "- 共享下载文件名按 RFC 5987 编码：Content-Disposition 同时输出 ASCII 回退 filename 与 filename*=UTF-8'' 编码（清理引号、CR/LF 控制字符与路径分隔符，空名回退 download.bin），浏览器下载中文/空格/特殊字符文件名时保持原名且响应头不注入",
+            "- 忽略规则 globstar 目录模式边界（参考 Syncthing 既有提交 `b8a255cc9`）：模式恰好为 `**/` 时只匹配目录本身，不再按目录尾斜杠剥离后展开为无尾斜杠 `**`，因此 `!**/` 只取消目录忽略而不会误取消普通文件；补充 `lanTempEnhancements0567ForTest` 自检",
+            "- 参考审计：复核 LocalSend `f9b0e361`（接收文件名与已有目录同名时自动改名，现有 existsSync 判断已覆盖并纳入桌面对照）、`8e999736`（毫秒级会话进度除零，现有 computeLanTempProgressStats 已保护 elapsed 下限）；复核 Syncthing / Syncthing Android 本地 HEAD 未变化；完成独立测试库桌面与安卓模拟器验证",
+        ].join("\n"),
+    },
+    {
         version: "0.6.566",
         title: "第三方互传并发上传与校验和字节进度",
         body: [
