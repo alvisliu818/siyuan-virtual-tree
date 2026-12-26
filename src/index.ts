@@ -537,6 +537,7 @@ import {
     lanWebUploadCancel0573ForTest,
     lanTempWebDownloadPreview0576ForTest,
     lanTempStagedScan0577ForTest,
+    lanTempFavoriteAlias0578ForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     handleLanTempRequest,
     localSendRawRequest,
@@ -13695,6 +13696,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             },
             ok: envOk && httpOk,
         };
+    }
+
+    /** 测试用：0.6.578 收藏设备别名自动刷新（参考 LocalSend RegisterDeviceAction / UpdateFavoriteAction）。 */
+    async lanTempFavoriteAlias0578ForTestHook(): Promise<any> {
+        return await lanTempFavoriteAlias0578ForTest(this as any);
     }
 
     /** 测试用：0.6.577 分级快速发现扫描（LocalSend StartSmartScan / StartStagedScan / discover_staged）。 */

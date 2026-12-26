@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.578",
+        title: "收藏设备别名自动刷新",
+        body: [
+            "- 参考 LocalSend `nearby_devices_provider.dart` `RegisterDeviceAction` 与 `favorites_provider.dart` `UpdateFavoriteAction`：发现并确认设备（出站/入站确认、注册探测等）时，若该设备已在收藏中且未自定义别名（`customAlias` 不为 true），自动用设备最新自报名刷新收藏名称",
+            "- 自定义别名的收藏保持不变；优先按 `deviceId` 匹配，并兼容按设备/证书指纹匹配历史收藏；未收藏设备不会因发现被自动加入，空别名与同名别名不触发写入；桌面端与安卓移动端共用同一实现",
+            "- 新增 `syncLanTempFavoriteAlias` 与 `lanTempFavoriteAlias0578ForTest` 自检及 `lanTempFavoriteAlias0578ForTestHook`；所有改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.577",
         title: "分级快速发现扫描",
         body: [

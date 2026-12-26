@@ -1421,6 +1421,23 @@ export function getLanDiscoveryConfirmationCount(): number {
     return discoveryConfirmationCount;
 }
 
+// 参考 LocalSend nearby_devices_provider.dart RegisterDeviceAction：确认设备时若已收藏且用户未自定义别名，
+// 自动用设备最新自报名刷新收藏别名（通过回调注入，避免发现模块反向依赖临时传送模块）。
+type LanDiscoveryFavoriteAliasUpdater = (deviceId: string, alias: string, fingerprint: string) => void;
+let discoveryFavoriteAliasUpdater: LanDiscoveryFavoriteAliasUpdater | null = null;
+
+export function setLanDiscoveryFavoriteAliasUpdater(updater: LanDiscoveryFavoriteAliasUpdater | null): void {
+    discoveryFavoriteAliasUpdater = updater;
+}
+
+function notifyLanDiscoveryFavoriteAlias(record: LanDiscoveryDeviceRecord, alias: unknown): void {
+    const name = String(alias || "").trim().slice(0, 120);
+    if (!name || !discoveryFavoriteAliasUpdater) return;
+    try {
+        discoveryFavoriteAliasUpdater(record.deviceId, name, record.fingerprint || "");
+    } catch { /* 收藏别名同步失败不影响发现流程 */ }
+}
+
 function normalizeDiscoveryChannelProtocol(raw: unknown): LanDiscoveryChannelProtocol {
     return String(raw || "").trim().toLowerCase() === "https" ? "https" : "http";
 }
@@ -1736,6 +1753,7 @@ export function recordLanDeviceReached(input: LanDiscoveryObservationInput & {ce
     }
     discoveryApplyReached(record, channel, now);
     pushDiscoveryLog(record, {type: "outbound", timestamp: now, channel: discoveryChannelKey(channel)});
+    if (input.alias) notifyLanDiscoveryFavoriteAlias(record, input.alias);
     return {ignored: false, record: cloneDiscoveryRecord(record)};
 }
 
@@ -1780,6 +1798,7 @@ export function recordLanDeviceInbound(input: LanDiscoveryObservationInput & {ce
     if (tlsVerified) discoveryMarkVerified(record);
     if (!channelPort) {
         pushDiscoveryLog(record, {type: "inbound", timestamp: now, channel: `${protocol}://${formatLanHostForUrl(host)}`});
+        if (input.alias) notifyLanDiscoveryFavoriteAlias(record, input.alias);
         return {ignored: false, record: cloneDiscoveryRecord(record)};
     }
     const channel: LanDiscoveryChannel = {
@@ -1794,6 +1813,7 @@ export function recordLanDeviceInbound(input: LanDiscoveryObservationInput & {ce
     };
     discoveryApplyInbound(record, channel, now);
     pushDiscoveryLog(record, {type: "inbound", timestamp: now, channel: discoveryChannelKey(channel)});
+    if (input.alias) notifyLanDiscoveryFavoriteAlias(record, input.alias);
     return {ignored: false, record: cloneDiscoveryRecord(record)};
 }
 

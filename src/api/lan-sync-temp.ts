@@ -16,7 +16,7 @@ import {decodeBase64} from "../utils/base64";
 import {withLanOutgoingHeaders} from "../utils/lan-links";
 import {isSharedStorageBridgeAvailable, sharedListDir, sharedMkdir, sharedReadRange, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
 import {localHttp} from "./search-service";
-import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel, recordLanDiscoveryDebugLog, announceLanDiscoveryNow, getLanDiscoveryConfirmationCount, resetLanDiscoveryStoreForTest, clearLanPeers, listLanPeers} from "./lan-sync-discovery";
+import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel, recordLanDiscoveryDebugLog, announceLanDiscoveryNow, getLanDiscoveryConfirmationCount, resetLanDiscoveryStoreForTest, clearLanPeers, listLanPeers, setLanDiscoveryFavoriteAliasUpdater} from "./lan-sync-discovery";
 import {recordLanHttpLog, recordLanVerbose} from "./lan-sync-events";
 import {getScreenAwakeMode, holdScreenAwake, screenAwakeHoldCount} from "../utils/screen-awake";
 
@@ -1676,6 +1676,41 @@ function writeTempFavorites(list: LanTempFavoriteDevice[]): void {
 export function listLanTempFavorites(): LanTempFavoriteDevice[] {
     return readTempFavorites();
 }
+
+/**
+ * 发现确认设备后刷新收藏别名（参考 LocalSend RegisterDeviceAction + UpdateFavoriteAction）：
+ * 仅更新已存在且未标记 customAlias 的收藏；按 deviceId 精确匹配，或按指纹兼容历史收藏记录；
+ * 空别名、自定义别名、未收藏设备及同名别名均不写入。
+ */
+export function syncLanTempFavoriteAlias(deviceId: string, alias: string, fingerprint?: string): {updated: boolean; favorite?: LanTempFavoriteDevice} {
+    const key = String(deviceId || "").trim();
+    const fp = String(fingerprint || "").trim().toUpperCase();
+    const name = String(alias || "").trim().slice(0, 120);
+    if ((!key && !fp) || !name) return {updated: false};
+    const list = readTempFavorites();
+    let changed = false;
+    let matched: LanTempFavoriteDevice | undefined;
+    const next = list.map(item => {
+        const itemFp = String(item.fingerprint || "").trim().toUpperCase();
+        const isMatch = (!!key && item.deviceId === key) || (!!fp && !!itemFp && itemFp === fp);
+        if (!isMatch) return item;
+        if (item.customAlias === true || item.name === name) {
+            if (!matched) matched = item;
+            return item;
+        }
+        changed = true;
+        const updated = {...item, name};
+        if (!matched) matched = updated;
+        return updated;
+    });
+    if (!changed) return {updated: false, favorite: matched};
+    writeTempFavorites(next);
+    return {updated: true, favorite: matched};
+}
+
+setLanDiscoveryFavoriteAliasUpdater((deviceId, alias, fingerprint) => {
+    syncLanTempFavoriteAlias(deviceId, alias, fingerprint);
+});
 
 export function isLanTempFavorite(id: string): boolean {
     const key = String(id || "").trim();
@@ -8717,6 +8752,67 @@ export async function lanTempStagedScan0577ForTest(_plugin?: any, _opts?: {grace
         try { clearLanPeers(); } catch { /* 忽略 */ }
     }
 
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.578 收藏设备别名自动刷新自检：确认设备时非自定义收藏别名跟随设备自报名更新，自定义别名保持不变，未收藏不新增。 */
+export async function lanTempFavoriteAlias0578ForTest(_plugin?: any): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: string}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const add = (name: string, pass: boolean, detail?: string): void => { checks.push({name, pass: !!pass, ...(detail ? {detail} : {})}); };
+    let rawBackup: string | null = null;
+    try {
+        try { rawBackup = localStorage.getItem(TEMP_FAVORITES_KEY); } catch { rawBackup = null; }
+        try {
+            clearLanTempFavorites();
+            resetLanDiscoveryStoreForTest();
+            clearLanPeers();
+
+            addLanTempFavorite({deviceId: "localsend:FP-A", name: "旧别名", address: "192.168.1.10", port: 53317, protocol: "localsend", fingerprint: "FP-A"});
+            addLanTempFavorite({deviceId: "localsend:FP-B", name: "我的自定义名", customAlias: true, address: "192.168.1.11", port: 53317, protocol: "localsend", fingerprint: "FP-B"});
+            addLanTempFavorite({deviceId: "legacy:device-3", name: "旧设备三", address: "192.168.1.12", port: 53317, protocol: "localsend", fingerprint: "FP-C"});
+
+            const observedA = observeLocalSendRegisterPeer({name: "新别名", address: "192.168.1.10", port: 53317, tls: false, fingerprint: "FP-A", version: "2.2", deviceModel: "Pixel"});
+            const favA = listLanTempFavorites().find(item => item.deviceId === "localsend:FP-A");
+            add("discovery_updates_alias", !!observedA && favA?.name === "新别名" && favA?.customAlias !== true, JSON.stringify({observedA: !!observedA, name: favA?.name, customAlias: favA?.customAlias}));
+
+            const observedB = observeLocalSendRegisterPeer({name: "设备自称名", address: "192.168.1.11", port: 53317, tls: false, fingerprint: "FP-B", version: "2.2", deviceModel: "Pixel"});
+            const favB = listLanTempFavorites().find(item => item.deviceId === "localsend:FP-B");
+            add("custom_alias_protected", !!observedB && favB?.name === "我的自定义名" && favB?.customAlias === true, JSON.stringify({observedB: !!observedB, name: favB?.name, customAlias: favB?.customAlias}));
+
+            const observedC = observeLocalSendRegisterPeer({name: "指纹刷新名", address: "192.168.1.12", port: 53317, tls: false, fingerprint: "FP-C", version: "2.2", deviceModel: "Pixel"});
+            const favC = listLanTempFavorites().find(item => item.deviceId === "legacy:device-3");
+            add("fingerprint_match_updates", !!observedC && favC?.name === "指纹刷新名" && favC?.customAlias !== true, JSON.stringify({observedC: !!observedC, name: favC?.name}));
+
+            const same = syncLanTempFavoriteAlias("localsend:FP-A", "新别名");
+            const afterSame = listLanTempFavorites().find(item => item.deviceId === "localsend:FP-A");
+            add("same_alias_noop", same.updated === false && afterSame?.name === "新别名", JSON.stringify({updated: same.updated, name: afterSame?.name}));
+
+            const customDirect = syncLanTempFavoriteAlias("localsend:FP-B", "强行刷新");
+            const afterCustom = listLanTempFavorites().find(item => item.deviceId === "localsend:FP-B");
+            add("custom_direct_protected", customDirect.updated === false && afterCustom?.name === "我的自定义名" && afterCustom?.customAlias === true, JSON.stringify({updated: customDirect.updated, name: afterCustom?.name}));
+
+            const countBefore = listLanTempFavorites().length;
+            observeLocalSendRegisterPeer({name: "路人设备", address: "192.168.1.13", port: 53317, tls: false, fingerprint: "FP-UNKNOWN", version: "2.2", deviceModel: "Pixel"});
+            const unknownDirect = syncLanTempFavoriteAlias("localsend:FP-UNKNOWN", "路人设备");
+            const countAfter = listLanTempFavorites().length;
+            add("unknown_not_added", countBefore === countAfter && unknownDirect.updated === false && !listLanTempFavorites().some(item => item.deviceId === "localsend:FP-UNKNOWN"), JSON.stringify({countBefore, countAfter, updated: unknownDirect.updated}));
+
+            const empty = syncLanTempFavoriteAlias("localsend:FP-A", "   ");
+            const afterEmpty = listLanTempFavorites().find(item => item.deviceId === "localsend:FP-A");
+            add("empty_alias_ignored", empty.updated === false && afterEmpty?.name === "新别名", JSON.stringify({updated: empty.updated, name: afterEmpty?.name}));
+        } catch (e) {
+            add("selftest_exception", false, String((e as Error)?.stack || e));
+        } finally {
+            try {
+                if (rawBackup === null || rawBackup === undefined) localStorage.removeItem(TEMP_FAVORITES_KEY);
+                else localStorage.setItem(TEMP_FAVORITES_KEY, rawBackup);
+            } catch { /* 忽略 */ }
+            try { resetLanDiscoveryStoreForTest(); } catch { /* 忽略 */ }
+            try { clearLanPeers(); } catch { /* 忽略 */ }
+        }
+    } catch (e) {
+        add("selftest_outer_exception", false, String((e as Error)?.message || e));
+    }
     return {ok: checks.every(c => c.pass), checks};
 }
 
