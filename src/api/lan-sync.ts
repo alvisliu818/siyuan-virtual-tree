@@ -346,6 +346,26 @@ export function lanSyncFoldPath(text: string): string {
     return out.normalize("NFC");
 }
 
+/**
+ * 忽略规则与待匹配路径统一到当前系统的原生 Unicode 规范化形式（参考 Syncthing 605fd6d72）：
+ * macOS 文件系统使用 NFD，Windows/Linux/Android 使用 NFC。`.stignore` 里手写的规则通常是 NFC，
+ * 而 macOS/Linux 上扫描出的文件名可能是另一种分解形式；两边都按原生形式归一后再编译/匹配，
+ * 避免出现「文件名肉眼看一样但规则不生效」的假阴性（保留原始规则文本用于展示，不改写文件本身）。
+ */
+export function normalizeLanIgnoreUnicode(value: unknown, platform?: string): string {
+    const s = String(value ?? "");
+    if (!s) return s;
+    let p = platform;
+    if (p === undefined) {
+        try { p = String((globalThis as any)?.process?.platform || "").toLowerCase(); } catch { p = ""; }
+    }
+    try {
+        return p === "darwin" ? s.normalize("NFD") : s.normalize("NFC");
+    } catch {
+        return s;
+    }
+}
+
 // 内核内部目录(回收站/快照等)与 Syncthing 内部路径,任何后端都不同步。
 // 对齐 lib/fs/filesystem.go IsInternal：根目录的 .stfolder、.stignore、.stversions 只在本机存在。
 // 先做 Unicode 折叠，避免 .stVERSIons / .ſtVERSIonſ 之类大小写与编码变体绕过内部路径检查。
@@ -536,7 +556,8 @@ function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
     for (const rawLine of String(raw || "").split(/\r?\n/)) {
         lineNo++;
         const original = rawLine.trim();
-        let line = original;
+        // 规则文本保留 original 供展示；实际编译前按系统原生 Unicode 形式归一（605fd6d72）。
+        let line = normalizeLanIgnoreUnicode(original);
         if (!line || line.startsWith("//")) continue;
         if (line.startsWith("#escape=") || line.startsWith("#include")) continue;
         let negated = false;
@@ -626,6 +647,7 @@ export function inspectLanIgnorePath(raw: string, rel: string, isDir = false): L
     const rules = compileLanIgnoreRules(raw);
     let norm = String(rel || "").replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
     if (!norm) return {ignored: false, matched: null};
+    norm = normalizeLanIgnoreUnicode(norm);
     const candidates = isDir ? [norm, `${norm}/`] : [norm];
     let ignored = false;
     let matched: LanIgnoreRuleSummary | null = null;
@@ -659,6 +681,7 @@ export function compileSyncthingIgnore(raw: string): (rel: string, isDir?: boole
     const matcher = (rel: string, isDir = false): boolean => {
         let norm = String(rel || "").replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
         if (!norm) return false;
+        norm = normalizeLanIgnoreUnicode(norm);
         const candidates = isDir ? [norm, `${norm}/`] : [norm];
         let ignored = false;
         for (const rule of rules) {
@@ -16351,4 +16374,161 @@ export async function lanSyncShortcutVerify0588ForTest(plugin: PluginWithConfig)
         }
     }
     return {skipped: false, integrationSkipped, checks, ok: checks.every(c => c.pass)};
+}
+
+/** 调试/测试：0.6.589 忽略规则与匹配路径的 Unicode 规范化一致（参考 Syncthing 605fd6d72）。 */
+export async function lanSyncIgnoreUnicode0589ForTest(plugin: PluginWithConfig): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail: String(detail).slice(0, 300)} : {})});
+    };
+    const COMPOSED = "caf\u00e9.txt";
+    const DECOMPOSED = "cafe\u0301.txt";
+    const MTIME = 1700000000000;
+    try {
+        const hostPlatform = String((globalThis as any)?.process?.platform || "").toLowerCase();
+        const expectedDefault = hostPlatform === "darwin" ? COMPOSED.normalize("NFD") : COMPOSED.normalize("NFC");
+        record("native_normalization_platform_forms",
+            normalizeLanIgnoreUnicode("e\u0301", "darwin") === "e\u0301"
+            && normalizeLanIgnoreUnicode("\u00e9", "darwin") === "e\u0301"
+            && normalizeLanIgnoreUnicode("e\u0301", "win32") === "\u00e9"
+            && normalizeLanIgnoreUnicode("\u00e9", "linux") === "\u00e9"
+            && normalizeLanIgnoreUnicode(COMPOSED) === expectedDefault,
+            `darwin=${JSON.stringify(normalizeLanIgnoreUnicode("\u00e9", "darwin"))},win=${JSON.stringify(normalizeLanIgnoreUnicode("e\u0301", "win32"))},default=${JSON.stringify(normalizeLanIgnoreUnicode(COMPOSED))}`);
+
+        const composedMatcher = compileSyncthingIgnore(COMPOSED);
+        const composedInspect = inspectLanIgnorePath(COMPOSED, DECOMPOSED);
+        record("composed_pattern_matches_decomposed_path",
+            composedMatcher(DECOMPOSED) === true && composedInspect.ignored === true,
+            JSON.stringify({matcher: composedMatcher(DECOMPOSED), inspect: composedInspect}));
+
+        const decomposedMatcher = compileSyncthingIgnore(DECOMPOSED);
+        const decomposedInspect = inspectLanIgnorePath(DECOMPOSED, COMPOSED);
+        record("decomposed_pattern_matches_composed_path",
+            decomposedMatcher(COMPOSED) === true && decomposedInspect.ignored === true,
+            JSON.stringify({matcher: decomposedMatcher(COMPOSED), inspect: decomposedInspect}));
+
+        const wildcardPattern = "**/caf\u00e9-*.txt";
+        const wildcardMatcher = compileSyncthingIgnore(wildcardPattern);
+        const wildcardHit = wildcardMatcher("deep/dir/cafe\u0301-1.txt");
+        const wildcardInspect = inspectLanIgnorePath(wildcardPattern, "deep/dir/cafe\u0301-1.txt");
+        record("glob_wildcards_and_nested_unicode",
+            wildcardHit === true && wildcardInspect.ignored === true && wildcardInspect.matched?.raw === wildcardPattern,
+            JSON.stringify({hit: wildcardHit, inspect: wildcardInspect}));
+
+        const dirPattern = "caf\u00e9/";
+        const dirMatcher = compileSyncthingIgnore(dirPattern);
+        record("dir_pattern_unicode_normalized",
+            dirMatcher("cafe\u0301", true) === true
+            && dirMatcher("sub/cafe\u0301/x.txt", false) === true
+            && dirMatcher("sub/other.txt", false) === false,
+            `dir=${dirMatcher("cafe\u0301", true)},child=${dirMatcher("sub/cafe\u0301/x.txt")},other=${dirMatcher("sub/other.txt")}`);
+
+        const negationRules = `${COMPOSED}\n!important/${DECOMPOSED}`;
+        const negationMatcher = compileSyncthingIgnore(negationRules);
+        const negationInspect = inspectLanIgnorePath(negationRules, `important/${COMPOSED}`);
+        record("negation_unicode_normalized",
+            negationMatcher(DECOMPOSED) === true
+            && negationMatcher(`important/${DECOMPOSED}`) === false
+            && negationInspect.ignored === false,
+            `top=${negationMatcher(DECOMPOSED)},important=${negationMatcher(`important/${DECOMPOSED}`)},inspect=${negationInspect.ignored}`);
+
+        const taskRules = {includeRules: "", excludeRules: `${COMPOSED}\n*.tmp`, ignoreSyntax: "glob" as const};
+        record("rel_path_allowed_glob_unicode_normalized",
+            relPathAllowed(taskRules, DECOMPOSED) === false
+            && relPathAllowed(taskRules, `sub/${DECOMPOSED.replace(".txt", ".tmp")}`) === false
+            && relPathAllowed(taskRules, "safe.txt") === true,
+            `decomposed=${relPathAllowed(taskRules, DECOMPOSED)},tmp=${relPathAllowed(taskRules, `sub/${DECOMPOSED.replace(".txt", ".tmp")}`)},safe=${relPathAllowed(taskRules, "safe.txt")}`);
+
+        const rawSummaries = listLanIgnoreRuleSummaries(DECOMPOSED);
+        const rawInspect = inspectLanIgnorePath(DECOMPOSED, COMPOSED);
+        record("raw_rule_text_preserved",
+            rawSummaries.length === 1 && rawSummaries[0].raw === DECOMPOSED && rawInspect.matched?.raw === DECOMPOSED,
+            JSON.stringify({summary: rawSummaries[0]?.raw, matched: rawInspect.matched?.raw}));
+
+        const ciMatcher = compileSyncthingIgnore("(?i)caf\u00e9.txt");
+        record("case_insensitive_unicode_normalized",
+            ciMatcher("CAFE\u0301.TXT") === true,
+            `hit=${ciMatcher("CAFE\u0301.TXT")}`);
+
+        const classMatcher = compileSyncthingIgnore("caf\u00e9 [0-9].txt");
+        record("unicode_with_glob_classes_preserved",
+            classMatcher("cafe\u0301 3.txt") === true && classMatcher("cafe\u0301 x.txt") === false,
+            `hit=${classMatcher("cafe\u0301 3.txt")},miss=${classMatcher("cafe\u0301 x.txt")}`);
+
+        let integrationOk = true;
+        let cleanupLeft = -1;
+        let integrationDetail = "";
+        if (plugin?.config) {
+            const enc = new TextEncoder();
+            const runId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+            const taskId = `__syfe_0589_ignore_${runId}`;
+            try {
+                await clearSyncBaseline(plugin as any, taskId);
+                const stignoreBytes = enc.encode(`${COMPOSED}\n`);
+                const ignoredBytes = enc.encode("should-be-ignored-0589");
+                const scanAll: Record<string, any> = {
+                    [DECOMPOSED]: {size: ignoredBytes.length, mtimeMs: MTIME},
+                };
+                const counts = {reads: 0, writes: 0, list: 0};
+                const localFs: SyncFs = {
+                    async read(_root, rel) {
+                        if (rel === ".stignore") {
+                            return {dataBase64: bytesToBase64(stignoreBytes), size: stignoreBytes.length, mtimeMs: MTIME};
+                        }
+                        throw Object.assign(new Error(`ENOENT: ${rel}`), {code: "ENOENT"});
+                    },
+                    async scan(_root, allow) {
+                        const out: Record<string, any> = {};
+                        for (const [rel, meta] of Object.entries(scanAll)) {
+                            if (!allow || allow(rel)) out[rel] = JSON.parse(JSON.stringify(meta));
+                        }
+                        return out;
+                    },
+                    async write() { throw new Error("unexpected local write"); },
+                    async stat() { return null; },
+                    async remove() { throw new Error("unexpected local remove"); },
+                };
+                const remote: RemoteFs = {
+                    async list() { counts.list++; return {}; },
+                    async read(rel) { counts.reads++; throw new Error(`unexpected remote read: ${rel}`); },
+                    async write() { counts.writes++; return {size: 0, mtimeMs: 0}; },
+                    async remove() { counts.writes++; },
+                };
+                const rep = await runThreeWaySync(plugin as any, {
+                    taskId,
+                    localRoot: "mem://local-0589-ignore",
+                    localFs,
+                    remote,
+                    remoteIdentity: "mem://remote-0589-ignore",
+                    direction: "both",
+                    rules: {includeRules: "", excludeRules: "", ignoreSyntax: "glob"},
+                });
+                const planKeys = (rep.plan || []).map((p: any) => String(p.path || p.rel || ""));
+                const base = await getLanSyncBaselineEntries(plugin as any, taskId);
+                integrationOk = !planKeys.includes(DECOMPOSED)
+                    && (rep.pushed || []).length === 0
+                    && (rep.pulled || []).length === 0
+                    && (rep.conflicts || []).length === 0
+                    && Object.keys(base).length === 0
+                    && counts.reads === 0 && counts.writes === 0 && counts.list === 1;
+                integrationDetail = JSON.stringify({planKeys, pushed: rep.pushed, pulled: rep.pulled, conflicts: rep.conflicts, baseKeys: Object.keys(base), counts});
+            } catch (e: any) {
+                integrationOk = false;
+                integrationDetail = `exception: ${String(e?.message || e)}`;
+            } finally {
+                try { await clearSyncBaseline(plugin as any, taskId); } catch { /* 忽略 */ }
+            }
+            record("stignore_unicode_ignores_decomposed_name", integrationOk, integrationDetail);
+            try {
+                cleanupLeft = Object.keys(await getLanSyncBaselineEntries(plugin as any, taskId)).length;
+            } catch { cleanupLeft = 0; }
+            record("integration_cleanup_clears_temp_baseline", cleanupLeft === 0, `left=${cleanupLeft}`);
+        } else {
+            record("stignore_unicode_ignores_decomposed_name", true, "skipped_no_plugin");
+        }
+    } catch (e: any) {
+        record("pure_harness_exception", false, String(e?.message || e));
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
 }

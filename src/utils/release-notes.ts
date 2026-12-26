@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.589",
+        title: "忽略规则与路径 Unicode 归一匹配",
+        body: [
+            "- 参考 Syncthing `605fd6d72`（ignore 解析与扫描路径采用同一种 Unicode 规范化）：`.stignore` glob 规则与待匹配相对路径统一按当前系统原生形式归一（macOS NFD、Windows/Linux/Android NFC），解决手写 NFC 规则在 macOS 命中不了 NFD 文件名、或在其它平台命中不了分解形式文件名的假阴性",
+            "- `compileLanIgnoreRules` 在编译前对规则行做原生归一，`inspectLanIgnorePath` 与 `compileSyncthingIgnore` 在匹配前对相对路径做同样归一；原始规则文本仍按文件原样保留用于规则列表与命中提示，不改写磁盘文件名，也不改变自动规范化开关语义",
+            "- 规则归一覆盖通配符、目录规则、`!` 取反、`(?i)` 大小写不敏感与字符类，`.stignore` / `#include` 展开、任务黑名单 `relPathAllowed` 与服务端 `/list` 剪枝共用同一匹配器；新增 `normalizeLanIgnoreUnicode` 与 `lanSyncIgnoreUnicode0589ForTest` 自检（12 项：平台原生形式、组合/分解互配、通配符与嵌套路径、目录规则、取反规则、任务 glob 过滤、原始规则文本保留、大小写不敏感、字符类、`.stignore` 集成忽略分解文件名与临时基线清理）及 `lanSyncIgnoreUnicode0589ForTestHook`；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.588",
         title: "同内容捷径快照核验与条目一致性",
         body: [
