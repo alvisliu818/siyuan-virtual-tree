@@ -4010,3 +4010,29 @@
     .syfe-lantemp__jobstatus { flex-basis: 100%; }
     .syfe-lantemp__whatsnewtext { flex-basis: 100%; }
 }
+
+/* 0.6.559：自动关闭 3 秒倒计时提示与取消入口（参考 LocalSend ProgressPage autoFinish） */
+.syfe-lantemp__autofinish {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    margin-right: auto;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--b3-theme-on-surface-variant, var(--b3-theme-on-surface));
+}
+.syfe-lantemp__autofinish[hidden] { display: none; }
+.syfe-lantemp__autofinishtext {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.syfe-lantemp__autofinish .syfe-lantemp__quickbtn {
+    flex: 0 0 auto;
+    padding: 2px 4px;
+}
+@media (max-width: 520px) {
+    .syfe-lantemp__autofinish { gap: 2px; font-size: 11px; }
+    .syfe-lantemp__autofinish .syfe-lantemp__quickbtn { padding: 2px; }
+}

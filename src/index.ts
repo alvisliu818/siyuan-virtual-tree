@@ -362,7 +362,7 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, seedLanSyncBaselineForTest, clearSyncBaseline, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER, inspectLanIgnorePath, lanFetchDirectForTest, getLanHttpConnectionLimitStats, resetLanHttpConnectionLimiterForTest, detectLanCloudPlaceholderRelsForTest, groupLanSyncVersions, filterLanSyncVersionGroups, pruneLanSyncVersionSelections, applyLanSyncVersionMassAction, restoreLanSyncVersionsBatch, resolveLanTaskCompression, describeLanTaskCompression, lanCompressionStatsForTest, resetLanCompressionStatsForTest, lanCompressionSelfTestForTest, lanCompressionDecodeBoundForTest, lanCompressionDecodeLimitsForTest, lanSyncRemoteJsonForTest as lanSyncRemoteJsonForTestApi} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncFirstSyncFastSameContent, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, seedLanSyncBaselineForTest, clearSyncBaseline, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER, inspectLanIgnorePath, lanFetchDirectForTest, getLanHttpConnectionLimitStats, resetLanHttpConnectionLimiterForTest, detectLanCloudPlaceholderRelsForTest, groupLanSyncVersions, filterLanSyncVersionGroups, pruneLanSyncVersionSelections, applyLanSyncVersionMassAction, restoreLanSyncVersionsBatch, resolveLanTaskCompression, describeLanTaskCompression, lanCompressionStatsForTest, resetLanCompressionStatsForTest, lanCompressionSelfTestForTest, lanCompressionDecodeBoundForTest, lanCompressionDecodeLimitsForTest, lanSyncRemoteJsonForTest as lanSyncRemoteJsonForTestApi} from "./api/lan-sync";
 import {recordLanRecentChangesFromReport, listLanRecentChanges, clearLanRecentChanges, filterLanRecentChanges, withoutUselessRecentChanges, formatLanRecentFolderPath, fileNameOfRecentPath, canOpenLanRecentChange, formatLanRecentTime, LAN_RECENT_CHANGES_KEY} from "./api/lan-sync-recent-changes";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest, summarizeLanPendingAccess, getLanPendingAccessStore, resetLanPendingAccessForTest, restoreLanPendingAccessForTest, ignoreLanPendingDevice, ignoreLanPendingFolder, dismissLanPendingDevice, dismissLanPendingFolder, restoreLanIgnoredDevice, restoreLanIgnoredFolder, clearLanPendingRequests, formatLanPendingAccessDetail, formatLanPendingDeviceLine, formatLanPendingFolderLine, LAN_PENDING_TTL_MS} from "./api/lan-sync-pending";
 import {recordLanDeviceSeen, recordLanFolderScan, recordLanFolderStatsFromReport, getLanDeviceStatsSnapshot, getLanFolderStatsForTask, getLanPeerStatsStoreForTest, restoreLanPersistentStatsForTest, resetLanPersistentStatsForTest, flushLanPersistentStats, summarizeLanPersistentStats, formatLanStatsSummaryDetail, formatLanDeviceStatsBrief, formatLanFolderStatsBrief, formatLanFolderStatsLine, LAN_PEER_STATS_SESSION_GAP_MS, LAN_PEER_STATS_MAX_DEVICES} from "./api/lan-sync-peer-stats";
@@ -509,6 +509,7 @@ import {
     computeLanTempQuickRenameMap,
     seedLanTempPendingTransferForTest,
     seedLanTempReceivingTransferForTest,
+    completeLanTempReceivingForTest,
     getLanTempTransfer,
     resolveLanTempReceiveDir,
     setLanTempPendingDestination,
@@ -13578,6 +13579,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return seedLanTempReceivingTransferForTest(files || [], opts || {});
     }
 
+    /** 测试用：注入的接收记录切换为已完成（验证自动关闭倒计时）。 */
+    lanTempCompleteReceivingForTest(id: string): any {
+        return completeLanTempReceivingForTest(String(id || ""));
+    }
+
+    /** 测试用：首轮同步同内容快捷判定（参考 Syncthing f07853b51，验证哈希/体积优先于 mtime 快捷路径）。 */
+    lanSyncFirstSyncFastSameContentForTest(l: any, r: any): boolean | null {
+        return lanSyncFirstSyncFastSameContent(l || {}, r || {});
+    }
+
     /** 测试用：待接收文件快捷重命名（参考 LocalSend QuickActionsDialog）。 */
     lanQuickRenameMapForTest(files: Array<{rel: string; skipped?: boolean}>, opts: any, uuids?: string[]): any {
         const list = Array.isArray(uuids) ? [...uuids] : [];
@@ -20899,7 +20910,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanTempAutoFinishInput.id = "syfe-ls-settings-temp-auto-finish";
         this.lanTempAutoFinishInput.type = "checkbox";
         this.lanTempAutoFinishInput.className = "b3-switch";
-        addRow("lanSync", "临时发送完成后自动关闭窗口", "默认关闭：开启后使用「局域网临时传送」发送文件或快速文本消息成功时，自动关闭临时传送窗口；取消、失败或手动关闭不会触发", this.lanTempAutoFinishInput);
+        addRow("lanSync", "临时传送完成后自动关闭窗口", "默认关闭：开启后使用「局域网临时传送」发送或接收完成时显示 3 秒倒计时后自动关闭窗口；倒计时期间可点底部「取消」保持窗口打开，点「关闭」立即关闭；取消、失败或手动关闭不会触发", this.lanTempAutoFinishInput);
 
         this.lanTempSendModeInput = document.createElement("select");
         this.lanTempSendModeInput.id = "syfe-ls-settings-temp-send-mode";

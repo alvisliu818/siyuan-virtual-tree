@@ -1297,7 +1297,7 @@ export function lanTempWebShareHttpsUrl(plugin: any): string {
     return lanTempWebShareHttpsUrls(plugin)[0] || "";
 }
 
-/** 发送完成后自动关闭临时传送窗口（参考 LocalSend autoFinish，默认关闭）。 */
+/** 传送完成（发送/接收）后显示 3 秒倒计时并自动关闭临时传送窗口（参考 LocalSend ProgressPage autoFinish，默认关闭）。 */
 export function lanTempAutoFinishEnabled(plugin: any): boolean {
     return configOf(plugin).lanTempAutoFinish === true;
 }
@@ -2941,6 +2941,26 @@ export function seedLanTempReceivingTransferForTest(
         verifyChecksums: false,
     };
     incomingTransfers.set(id, state);
+    return tempView(state);
+}
+
+/** 测试/调试：把注入的接收记录切换为已完成（用于验证 0.6.559 传送完成 3 秒倒计时与取消自动关闭）。 */
+export function completeLanTempReceivingForTest(id: string): LanTempTransferView | null {
+    const state = incomingTransfers.get(String(id || ""));
+    if (!state) return null;
+    state.status = "completed";
+    state.updatedAt = Date.now();
+    state.receivedBytes = state.totalBytes;
+    state.error = "";
+    if (!state.savedDir) state.savedDir = defaultLanTempReceiveDir();
+    state.savedFiles = [];
+    state.files.forEach((f, i) => {
+        state.fileWritten[i] = f.skipped === true ? 0 : f.size;
+        state.doneFiles[i] = true;
+        if (f.skipped !== true) {
+            state.savedFiles.push({rel: f.rel, path: `${state.savedDir.replace(/[\\/]+$/, "")}/${f.rel}`, size: f.size});
+        }
+    });
     return tempView(state);
 }
 

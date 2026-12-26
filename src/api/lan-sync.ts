@@ -3115,6 +3115,33 @@ export function lanSyncPrepareNativeWritePath(root: string, rel: string, f?: any
     return {full, moved};
 }
 
+/**
+ * 首轮（无基线）同内容快捷判定（参考 Syncthing f07853b51：应用元数据快捷路径前必须验证本地变化）：
+ * - 两侧哈希算法一致时直接按哈希结论拍板（相同→同内容，不同→绝不能因 mtime 接近而跳过）；
+ * - 两侧体积都已知且不同 → 直接判定不同内容；
+ * - mtime 接近（≤2s）且无相反证据（哈希/体积）时保留「自己写过去的」快捷路径；
+ * - 返回 null 表示证据不足，仍需读取内容或请求远端 stat 后再判断。
+ */
+export function lanSyncFirstSyncFastSameContent(
+    l: {size?: number; mtimeMs?: number; hash?: string},
+    r: {size?: number; mtimeMs?: number; hash?: string},
+): boolean | null {
+    const lh = String(l?.hash || "").trim();
+    const rh = String(r?.hash || "").trim();
+    const lc = lh.indexOf(":");
+    const rc = rh.indexOf(":");
+    if (lc > 0 && rc > 0 && lh.slice(0, lc) === rh.slice(0, rc)) {
+        return lh.slice(lc + 1) === rh.slice(rc + 1);
+    }
+    const lSize = sizeKnown(l?.size);
+    const rSize = sizeKnown(r?.size);
+    if (lSize && rSize && l.size !== r.size) return false;
+    const lm = Number(l?.mtimeMs || 0);
+    const rm = Number(r?.mtimeMs || 0);
+    if (lm > 0 && rm > 0 && Math.abs(lm - rm) <= 2000) return true;
+    return null;
+}
+
 /** 判断 candidate 是否 origRel 的冲突副本（兼容本插件中文名与 Syncthing .sync-conflict- 命名） */
 export function lanSyncIsConflictCopyForOrigin(origRel: string, candidate: string): boolean {
     if (!origRel || !candidate || origRel === candidate) return false;
@@ -11656,12 +11683,15 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         return true;
     };
     // 首轮(无基线)判断两侧是否已经是同一份内容:
-    // ① mtime 一致(≤2s) → 肯定是我们自己写过去的,内容相同(写盘时对齐过 mtime);
-    // ② 体积一致且不太大 → 拉下来算 SHA-256 比对,一致就只补基线。
+    // ① 两侧哈希算法一致 → 直接按哈希拍板；
+    // ② 体积已知且不同 → 必定不是同内容（即使 mtime 一致，如复制保留时间戳）；
+    // ③ mtime 一致(≤2s) 且无相反证据 → 肯定是我们自己写过去的,内容相同(写盘时对齐过 mtime)；
+    // ④ 体积一致且不太大 → 拉下来算 SHA-256 比对,一致就只补基线。
     // 比对有预算(每轮最多 120 个 / 每个 ≤8MB),避免首轮把手机整库读一遍。
     const sameBudget = {n: 0};
     const firstSyncSameContent = async (rel: string, l: FileMeta, r: FileMeta): Promise<boolean> => {
-        if (l.mtimeMs > 0 && r.mtimeMs > 0 && Math.abs(l.mtimeMs - r.mtimeMs) <= 2000) return true;
+        const fast = lanSyncFirstSyncFastSameContent(l, r);
+        if (fast !== null) return fast;
         if (sameBudget.n >= 120) return false;
         let rs = r.size;
         if (!sizeKnown(rs) && remote.stat) {

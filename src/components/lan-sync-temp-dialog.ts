@@ -518,14 +518,14 @@ export function readLanTempNoticeDialogSnapshot(): {open: boolean; kind?: string
     };
 }
 
-export type LanTempConfirmKind = "historyClear" | "cancelSend" | "externalUri";
+export type LanTempConfirmKind = "historyClear" | "cancelSend" | "cancelReceive" | "externalUri";
 
 let activeTempConfirmDialog: Dialog | null = null;
 let activeTempConfirmKind = "";
 
 /**
  * 二次确认弹窗（参考 LocalSend HistoryClearDialog / CancelSessionDialog）：
- * 清空接收历史、取消正在进行的发送前确认，取消按钮不做任何操作。
+ * 清空接收历史、取消正在进行的发送/接收前确认，取消按钮不做任何操作。
  */
 export function openLanTempConfirmDialog(
     kind: LanTempConfirmKind,
@@ -956,6 +956,10 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     let progress: LanTempSendProgress | null = null;
     let sendResult = "";
     let sendError = "";
+    let autoFinishInterval: number | undefined;
+    let autoFinishRemaining = 0;
+    const receiveAutoSeenIds = new Set<string>();
+    const receiveAutoHandledIds = new Set<string>();
     let peerCache: Array<TempTarget & {tempEnabled: boolean; address: string; port: number; pinRequired: boolean; version?: string}> = [];
     const startedAt = Date.now();
 
@@ -1038,7 +1042,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         <div class="syfe-lantemp__sec">
             <div class="syfe-lantemp__label">留言（可选）</div>
             <input class="b3-text-field fn__block" id="syfe-lantemp-msg" placeholder="例如：会议资料，请查收" maxlength="1000" />
-            <label class="syfe-lantemp__check" title="文件或文本发送成功后自动关闭本窗口"><input type="checkbox" id="syfe-lantemp-auto-finish" /> 发送完成后自动关闭窗口</label>
+            <label class="syfe-lantemp__check" title="文件或文本传送完成后显示 3 秒倒计时并自动关闭本窗口；倒计时期间可点「取消」保持窗口打开"><input type="checkbox" id="syfe-lantemp-auto-finish" /> 传送完成后自动关闭窗口（3 秒倒计时）</label>
         </div>
         <div class="syfe-lantemp__sec">
             <div class="syfe-lantemp__label">快速发送文本消息（以同名 .txt 文件发送，无需先选择文件）</div>
@@ -1135,6 +1139,10 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     </div>
 </div>
 <div class="b3-dialog__action">
+    <span class="syfe-lantemp__autofinish" id="syfe-lantemp-autofinish" data-lantemp-autofinish="1" hidden>
+        <span class="syfe-lantemp__autofinishtext" id="syfe-lantemp-autofinish-text" data-temp-autofinish-text="1"></span>
+        <button type="button" class="b3-button b3-button--text syfe-lantemp__quickbtn" id="syfe-lantemp-autofinish-cancel" data-temp-autofinish-cancel="1" title="取消自动关闭并保持窗口打开">取消</button>
+    </span>
     <button class="b3-button b3-button--cancel" id="syfe-lantemp-close">关闭</button>
     <button class="b3-button b3-button--text" id="syfe-lantemp-cancel" hidden>取消发送</button>
     <button class="b3-button b3-button--text" id="syfe-lantemp-send">发送</button>
@@ -1196,6 +1204,10 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const webPagesDirBtn = q<HTMLButtonElement>("#syfe-lantemp-webpages-dir");
     const webHintEl = q<HTMLElement>("#syfe-lantemp-webhint");
     const autoFinish = q<HTMLInputElement>("#syfe-lantemp-auto-finish");
+    const autoFinishNoteEl = q<HTMLElement>("#syfe-lantemp-autofinish");
+    const autoFinishTextEl = q<HTMLElement>("#syfe-lantemp-autofinish-text");
+    const autoFinishCancelBtn = q<HTMLButtonElement>("#syfe-lantemp-autofinish-cancel");
+    const closeBtn = q<HTMLButtonElement>("#syfe-lantemp-close");
     const textMsgInput = q<HTMLTextAreaElement>("#syfe-lantemp-textmsg");
     const sendTextBtn = q<HTMLButtonElement>("#syfe-lantemp-send-text");
     const recvPinInput = q<HTMLInputElement>("#syfe-lantemp-recv-pin");
@@ -2021,6 +2033,20 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         if (!force && ae && transfersEl.contains(ae) && /^(INPUT|TEXTAREA)$/.test(ae.tagName || "")) return;
         snapshots = listLanTempTransfers();
         const now = Date.now();
+        // 参考 LocalSend ProgressPage：接收会话完成后按 autoFinish 设置进入 3 秒自动关闭倒计时。
+        let receiveJustCompleted = false;
+        for (const t of snapshots) {
+            if (t.status === "pending" || t.status === "accepted" || t.status === "receiving") {
+                receiveAutoSeenIds.add(t.id);
+            } else if (t.status === "completed" && receiveAutoSeenIds.has(t.id) && !receiveAutoHandledIds.has(t.id)) {
+                receiveAutoHandledIds.add(t.id);
+                receiveJustCompleted = true;
+            }
+        }
+        const hasInFlightReceive = snapshots.some(t => t.status === "pending" || t.status === "accepted" || t.status === "receiving");
+        if (receiveJustCompleted && !hasInFlightReceive && plugin.config?.lanTempAutoFinish === true && !closed) {
+            scheduleAutoFinish("接收");
+        }
         const liveIds = new Set(snapshots.map(t => t.id));
         for (const id of Array.from(tempRateCache.keys())) {
             if (!liveIds.has(id)) tempRateCache.delete(id);
@@ -2213,7 +2239,20 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     };
     window.addEventListener("syfe:lan-temp-changed", onTempChanged);
 
+    const cancelAutoFinish = (): void => {
+        if (autoFinishInterval !== undefined) {
+            window.clearInterval(autoFinishInterval);
+            autoFinishInterval = undefined;
+        }
+        autoFinishRemaining = 0;
+        if (autoFinishNoteEl) {
+            autoFinishNoteEl.hidden = true;
+        }
+        if (autoFinishTextEl) autoFinishTextEl.textContent = "";
+        if (closeBtn) closeBtn.textContent = "关闭";
+    };
     const cleanup = (): void => {
+        cancelAutoFinish();
         if (closed) return;
         closed = true;
         if (controller) {
@@ -2240,7 +2279,35 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         revokeTempThumbUrls();
         releaseUi();
     };
-    // SiYuan Dialog 标题栏 X / ESC 直接 destroy 不会走「关闭」按钮回调：用 DOM 变更观察即时清理遮罩、共享下载与 UI 锁。
+    // 参考 LocalSend ProgressPage 的 3 秒自动关闭倒计时：期间可点「取消」保持窗口，点「关闭」立即关闭。
+    const scheduleAutoFinish = (label: "发送" | "接收"): void => {
+        if (closed || plugin.config?.lanTempAutoFinish !== true) return;
+        cancelAutoFinish();
+        autoFinishRemaining = 3;
+        const paint = (): void => {
+            if (autoFinishNoteEl) autoFinishNoteEl.hidden = false;
+            if (autoFinishTextEl) autoFinishTextEl.textContent = `${label}完成，${autoFinishRemaining} 秒后自动关闭`;
+            if (closeBtn) closeBtn.textContent = `关闭 (${autoFinishRemaining})`;
+        };
+        paint();
+        autoFinishInterval = window.setInterval(() => {
+            if (closed) {
+                cancelAutoFinish();
+                return;
+            }
+            autoFinishRemaining -= 1;
+            if (autoFinishRemaining <= 0) {
+                cancelAutoFinish();
+                if (!closed) {
+                    cleanup();
+                    dialog.destroy();
+                }
+                return;
+            }
+            paint();
+        }, 1000);
+    };
+    // MutationObserver cleanup
     if (typeof MutationObserver !== "undefined") {
         dialogClosedObserver = new MutationObserver(() => {
             if (!closed && !dialog.element.isConnected) cleanup();
@@ -3145,8 +3212,13 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     });
     autoFinish.addEventListener("change", async () => {
         plugin.config.lanTempAutoFinish = autoFinish.checked;
+        if (!autoFinish.checked) cancelAutoFinish();
         await saveConfig(plugin as any, plugin.config);
-        showMessage(autoFinish.checked ? "已开启发送完成后自动关闭窗口" : "已关闭发送完成后自动关闭窗口", 2500, "info");
+        showMessage(autoFinish.checked ? "已开启传送完成后自动关闭窗口（3 秒倒计时）" : "已关闭传送完成后自动关闭窗口", 2500, "info");
+    });
+    autoFinishCancelBtn.addEventListener("click", () => {
+        cancelAutoFinish();
+        showMessage("已取消自动关闭窗口", 2000, "info");
     });
     q<HTMLButtonElement>("#syfe-lantemp-save-pin").addEventListener("click", async () => {
         const pin = normalizeLanTempPin(recvPinInput.value);
@@ -3427,8 +3499,23 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         const cancelEl = target.closest("[data-temp-cancel]") as HTMLElement | null;
         if (cancelEl) {
-            cancelLanTempTransfer(plugin as any, String(cancelEl.dataset.tempCancel || ""));
-            renderTransfers(true);
+            const id = String(cancelEl.dataset.tempCancel || "");
+            const view = snapshots.find(t => t.id === id) || getLanTempTransfer(id);
+            if (!view) return;
+            const fileCount = Math.max(0, view.files?.length || 0);
+            const content = fileCount > 0
+                ? `要取消接收「${view.senderName || "局域网设备"}」发来的 ${fileCount} 个文件吗？会通知对方停止发送，已接收的部分文件会保留。`
+                : `要取消接收「${view.senderName || "局域网设备"}」的文本消息吗？会通知对方停止发送。`;
+            openLanTempConfirmDialog("cancelReceive", {
+                title: "取消接收",
+                content,
+                confirmText: "取消接收",
+                cancelText: "继续接收",
+            }, () => {
+                cancelLanTempTransfer(plugin as any, id);
+                renderTransfers(true);
+                showMessage("已取消接收", 2200, "info");
+            });
             return;
         }
         const openEl = target.closest("[data-temp-open]") as HTMLElement | null;
@@ -3461,6 +3548,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
 
     const startBackgroundSend = (sendTarget: TempTarget, text?: string): boolean => {
         try {
+            cancelAutoFinish();
             const job = startLanTempOutgoingJob(plugin, {
                 target: sendTarget,
                 paths: text === undefined ? pickedPaths.slice() : [],
@@ -3482,6 +3570,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
 
     const executeSend = async (sendTarget: TempTarget, text?: string): Promise<void> => {
         if (busy) return;
+        cancelAutoFinish();
         busy = true;
         controller = new AbortController();
         progress = {stage: "scanning", message: text === undefined ? "准备发送…" : "准备发送文本消息…", current: 0, total: 0, bytesDone: 0, bytesTotal: 0};
@@ -3563,9 +3652,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             renderTransfers(true);
         }
         if (!sendError && plugin.config?.lanTempAutoFinish === true && !closed) {
-            // 参考 LocalSend autoFinish：发送成功后自动关闭临时传送窗口
-            cleanup();
-            dialog.destroy();
+            // 参考 LocalSend ProgressPage autoFinish：发送成功后显示 3 秒倒计时，可取消自动关闭
+            scheduleAutoFinish("发送");
         }
     };
 
@@ -3732,7 +3820,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         });
     });
 
-    q<HTMLButtonElement>("#syfe-lantemp-close").addEventListener("click", () => {
+    closeBtn.addEventListener("click", () => {
+        cancelAutoFinish();
         if (controller) controller.abort();
         cleanup();
         dialog.destroy();
