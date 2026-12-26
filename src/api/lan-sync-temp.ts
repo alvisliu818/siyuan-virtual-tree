@@ -1022,6 +1022,59 @@ function sharedTempRuntimeMap<T>(key: string): Map<string, T> {
 const activeTempUploads = sharedTempRuntimeMap<Set<any>>("__syfeLanTempActiveUploads");
 const incomingAwakeHolds = sharedTempRuntimeMap<() => void>("__syfeLanTempIncomingAwakeHolds");
 
+interface IncomingPendingTimerEntry {
+    timer: any;
+    plugin: any;
+}
+
+// 参考 LocalSend server 的单槽 pending 独立超时定时器：等待确认超时后主动把会话标为 expired 并通知界面，
+// 而不是等下一次请求进入时才由 pruneTempIncoming 惰性清理。
+const incomingPendingTimers = sharedTempRuntimeMap<IncomingPendingTimerEntry>("__syfeLanTempPendingExpireTimers");
+
+function clearIncomingPendingTimer(id: string): void {
+    const key = String(id || "");
+    if (!key) return;
+    const entry = incomingPendingTimers.get(key);
+    if (!entry) return;
+    incomingPendingTimers.delete(key);
+    try { clearTimeout(entry.timer); } catch { /* 忽略 */ }
+}
+
+function expireIncomingPendingTransfer(plugin: any, id: string): boolean {
+    const key = String(id || "");
+    if (!key) return false;
+    const state = incomingTransfers.get(key);
+    if (!state || state.status !== "pending") return false;
+    clearIncomingPendingTimer(key);
+    state.status = "expired";
+    state.error = "等待确认超时";
+    state.updatedAt = Date.now();
+    abortTempIncomingUploads(key);
+    removeDirQuiet(state.stagingDir);
+    emitTempChanged((typeof window !== "undefined" ? (window as any)?.syfePlugin : null) || plugin, key, "expired", state);
+    return true;
+}
+
+function scheduleIncomingPendingExpiry(plugin: any, state: LanTempIncomingState | undefined): void {
+    const id = String(state?.id || "");
+    if (!id) return;
+    clearIncomingPendingTimer(id);
+    if (!state || state.status !== "pending") return;
+    const delay = Math.max(0, (Number(state.createdAt) || Date.now()) + TEMP_PENDING_TTL_MS - Date.now());
+    const timer = setTimeout(() => {
+        const current = incomingPendingTimers.get(id);
+        if (!current || current.timer !== timer) return;
+        incomingPendingTimers.delete(id);
+        expireIncomingPendingTransfer(current.plugin, id);
+    }, delay);
+    try { timer.unref?.(); } catch { /* 忽略 */ }
+    incomingPendingTimers.set(id, {timer, plugin});
+}
+
+function releaseAllIncomingPendingTimers(): void {
+    for (const id of Array.from(incomingPendingTimers.keys())) clearIncomingPendingTimer(id);
+}
+
 function sharedOutgoingAwakeState(): {count: number} {
     try {
         const w = window as any;
@@ -2478,6 +2531,7 @@ function isTerminalTempStatus(status: LanTempTransferStatus): boolean {
 function pruneTempIncoming(now = Date.now()): void {
     for (const [id, state] of incomingTransfers) {
         if (state.status === "pending" && now - state.createdAt > TEMP_PENDING_TTL_MS) {
+            clearIncomingPendingTimer(id);
             state.status = "expired";
             state.error = "等待确认超时";
             state.updatedAt = now;
@@ -2485,6 +2539,7 @@ function pruneTempIncoming(now = Date.now()): void {
             continue;
         }
         if (isTerminalTempStatus(state.status) && now - state.updatedAt > TEMP_TERMINAL_HISTORY_MS) {
+            clearIncomingPendingTimer(id);
             releaseIncomingAwakeHold(id);
             abortTempIncomingUploads(id);
             incomingTransfers.delete(id);
@@ -2493,6 +2548,7 @@ function pruneTempIncoming(now = Date.now()): void {
 }
 
 function emitTempChanged(plugin: any, id: string, kind: string, state?: LanTempIncomingState): void {
+    if (state && state.status !== "pending") clearIncomingPendingTimer(id);
     syncIncomingAwakeHold(state);
     try {
         window.dispatchEvent(new CustomEvent("syfe:lan-temp-changed", {detail: {id, kind}}));
@@ -2899,6 +2955,7 @@ export function seedLanTempPendingTransferForTest(
             : {}),
     };
     incomingTransfers.set(id, state);
+    scheduleIncomingPendingExpiry((typeof window !== "undefined" ? (window as any)?.syfePlugin : null), state);
     return tempView(state);
 }
 
@@ -3254,6 +3311,7 @@ export async function cleanupStaleLanTempArtifacts(
 
 export function resetLanTempState(): void {
     for (const id of Array.from(activeTempUploads.keys())) abortTempIncomingUploads(id);
+    releaseAllIncomingPendingTimers();
     releaseAllIncomingAwakeHolds();
     for (const state of incomingTransfers.values()) removeDirQuiet(state.stagingDir);
     incomingTransfers.clear();
@@ -3638,6 +3696,7 @@ export async function handleLanTempRequest(
             state.autoAccepted = state.status === "accepted";
             state.autoAcceptedFromFavorite = state.autoAccepted && favoritesMode;
         }
+        scheduleIncomingPendingExpiry(plugin, state);
         emitTempChanged(plugin, id, "offer", state);
         json(res, 200, {
             id,
@@ -5817,6 +5876,7 @@ export async function handleLocalSendRequest(
             state.autoAcceptedFromFavorite = state.autoAccepted && favoritesMode;
             state.autoAcceptedFromWebShare = state.autoAccepted && webShareUploadAutoAccept;
         }
+        scheduleIncomingPendingExpiry(plugin, state);
         emitTempChanged(plugin, sessionId, "offer", state);
 
         // 与 LocalSend prepare-upload 语义一致：在用户确认前保持该 HTTP 请求挂起，确认后返回令牌或 403/204。
@@ -6237,6 +6297,7 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
             state.autoAccepted = state.status === "accepted";
             state.autoAcceptedFromFavorite = state.autoAccepted && favoritesMode;
         }
+        scheduleIncomingPendingExpiry(plugin, state);
         emitTempChanged(plugin, id, "offer", state);
         return {
             id,
@@ -8825,6 +8886,19 @@ export function lanTempAwakeDebugForTest(): Record<string, any> {
         screenHolds: screenAwakeHoldCount(),
         mode: getScreenAwakeMode(),
     };
+}
+
+/** 测试/调试：待确认接收会话的独立超时定时器状态。 */
+export function lanTempPendingTimerDebugForTest(): {timers: number; pending: number} {
+    return {
+        timers: incomingPendingTimers.size,
+        pending: Array.from(incomingTransfers.values()).filter(state => state.status === "pending").length,
+    };
+}
+
+/** 测试/调试：立即触发一次待确认接收超时（与独立定时器到期走同一路径，不等 10 分钟）。 */
+export function expireLanTempPendingTransferForTest(id: string): boolean {
+    return expireIncomingPendingTransfer((typeof window !== "undefined" ? (window as any)?.syfePlugin : null), String(id || ""));
 }
 
 async function lanTempSendPathsInner(

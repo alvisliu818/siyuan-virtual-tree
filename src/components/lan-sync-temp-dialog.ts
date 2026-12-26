@@ -97,6 +97,7 @@ import {getNativeRequire} from "../utils/native-require";
 import {showOpenDialog} from "../utils/open-dialog";
 import {decorateDialogHost, markDialogHost} from "../tabs/dialog-host-tab";
 import {openExternalUrl} from "../utils/link-mount";
+import {lanProtocolBadgeHtml} from "../utils/lan-protocol-badge";
 import {
     activeReleaseNotesBanner,
     clearReleaseNotesBanner,
@@ -1949,8 +1950,9 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const on = key === selectedKey;
             const clickable = p.tempEnabled;
             const addr = p.address ? `${formatLanHostForUrl(p.address)}:${p.port}` : p.baseUrl;
+            const protoBadge = lanProtocolBadgeHtml(p.protocol, p.tls);
             const tags = [
-                p.protocol === "localsend" ? `第三方互传 v2${p.tls ? " · HTTPS" : " · HTTP"}${p.version ? " · " + p.version : ""}` : "",
+                p.protocol === "localsend" ? `第三方互传 v2${p.version ? " · " + p.version : ""}` : "",
                 p.download ? "可共享下载" : "",
                 p.favorite ? (p.offline ? "收藏设备 · 离线缓存" : "收藏设备") : "",
                 p.pinRequired && p.tempEnabled ? "需要 PIN" : "",
@@ -1961,7 +1963,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             return `<button class="syfe-lantemp__peer${on ? " syfe-lantemp__peer--on" : ""}${clickable ? "" : " syfe-lantemp__peer--off"}" data-peer-id="${esc(p.peerId)}" data-peer-url="${esc(p.baseUrl)}"${clickable ? "" : " disabled"}>
                 <span class="syfe-lantemp__peericon"><svg><use xlink:href="#iconLink"></use></svg></span>
                 <span class="syfe-lantemp__peerbody">
-                    <span class="syfe-lantemp__peername">${esc(p.name)}</span>
+                    <span class="syfe-lantemp__peertop"><span class="syfe-lantemp__peername">${esc(p.name)}</span>${protoBadge}</span>
                     <span class="syfe-lantemp__peermeta">${esc(meta)}</span>
                 </span>
                 ${on ? `<span class="syfe-lantemp__peercheck">已选择</span>` : ""}

@@ -44,6 +44,7 @@ import {LAN_PENDING_ACCESS_EVENT, summarizeLanPendingAccess} from "../api/lan-sy
 import {getLanDeviceStatsSnapshot, formatLanDeviceStatsBrief, LAN_PEER_STATS_EVENT} from "../api/lan-sync-peer-stats";
 import {getLanDeviceCompletionSummary, formatLanDeviceCompletionBrief, LAN_COMPLETION_EVENT} from "../api/lan-sync-completion";
 import {mountPanelToolbar, renderPanelToolbar, type PanelToolbarHandle} from "../components/panel-toolbar";
+import {lanProtocolBadgeHtml} from "../utils/lan-protocol-badge";
 
 // 侧栏「局域网设备」专属图标：中心节点连向四周设备节点，表示局域网设备发现。
 export const LAN_DEVICES_ICON_ID = "iconSyfeLanDevices";
@@ -846,6 +847,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                     const pinBadge = fav.pinRequired
                         ? `<span class="syfe-landevices__badge syfe-landevices__badge--agent">需要 PIN</span>`
                         : "";
+                    const protoBadge = lanProtocolBadgeHtml(fav.protocol, fav.tls);
                     const dlBadge = fav.hasDownload
                         ? `<span class="syfe-landevices__badge syfe-landevices__badge--ok">可共享下载</span>`
                         : "";
@@ -867,7 +869,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                             <span class="syfe-landevices__dot${fav.online ? "" : " syfe-landevices__dot--offline"}"></span>
                             <span class="syfe-landevices__devicename" title="${esc(fav.name)}">${esc(fav.name)}</span>
                             <span class="syfe-landevices__badge syfe-landevices__badge--fav">已收藏</span>
-                            ${onlineBadge}${pinBadge}${dlBadge}
+                            ${onlineBadge}${pinBadge}${protoBadge}${dlBadge}
                             <span class="fn__flex-1"></span>
                             <span class="syfe-landevices__age">${esc(ageText)}</span>
                         </div>
@@ -913,7 +915,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 const html = snap.peers.map(peer => {
                     const isLocalSend = peer.protocol === "localsend";
                     const meta = isLocalSend
-                        ? `第三方互传 v2 直连${peer.tls ? " · HTTPS" : ""}${peer.version ? " · v" + peer.version : ""}${peer.deviceModel ? " · " + peer.deviceModel : ""}${peer.hasDownload ? " · 支持共享下载" : ""}`
+                        ? `第三方互传 v2 直连${peer.version ? " · v" + peer.version : ""}${peer.deviceModel ? " · " + peer.deviceModel : ""}${peer.hasDownload ? " · 支持共享下载" : ""}`
                         : peer.viaAgent
                             ? (peer.localAgent ? "经本机服务端转发" : "经电脑端服务端转发")
                             : "局域网直连";
@@ -922,6 +924,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         : peer.viaAgent
                             ? `<span class="syfe-landevices__badge syfe-landevices__badge--agent">${peer.localAgent ? "移动端 · 本机转发" : "移动端 · 经转发"}</span>`
                             : `<span class="syfe-landevices__badge">SiYuan 设备</span>`;
+                    const protoBadge = lanProtocolBadgeHtml(peer.protocol, peer.tls);
                     const recvBadge = peer.tempEnabled
                         ? `<span class="syfe-landevices__badge syfe-landevices__badge--ok">${isLocalSend ? "可用第三方互传 v2 发送" : "可接收文件"}${peer.tempPinRequired ? " · 需要 PIN" : ""}</span>`
                         : `<span class="syfe-landevices__badge syfe-landevices__badge--off">未开临时接收</span>`;
@@ -955,7 +958,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         <div class="syfe-landevices__devicehead">
                             <span class="syfe-landevices__dot"></span>
                             <span class="syfe-landevices__devicename" title="${esc(peer.name)}">${esc(peer.name)}</span>
-                            ${kindBadge}
+                            ${kindBadge}${protoBadge}
                             <span class="fn__flex-1"></span>
                             <span class="syfe-landevices__age">${esc(fmtAge(peer.ageMs))}</span>
                         </div>

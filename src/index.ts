@@ -526,6 +526,7 @@ import {
     clearFinishedLanTempOutgoingJobs, clearLanTempOutgoingJobs, listLanTempOutgoingJobs, getLanTempOutgoingJob,
     setLanTempOutgoingJobTestModeForTest, resetLanTempOutgoingJobsForTest,
     lanTempAwakeDebugForTest, lanTempPrepareUploadEnvelopeForTest,
+    lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     type LanTempConnection,
 } from "./api/lan-sync-temp";
 import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-link-placements";
@@ -13211,6 +13212,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     lanTempAwakeDebugTest(): any {
         return lanTempAwakeDebugForTest();
+    }
+
+    /** 测试用：0.6.562 待确认接收会话的独立超时定时器计数与立即到期触发。 */
+    lanTempPendingTimerDebugTest(): any {
+        return lanTempPendingTimerDebugForTest();
+    }
+
+    lanTempExpirePendingForTest(id: string): boolean {
+        return expireLanTempPendingTransferForTest(id);
     }
 
     /** 测试用：0.6.553 剪贴板文件名、外发请求头与 TLS 最低版本。 */
