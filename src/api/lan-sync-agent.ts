@@ -530,7 +530,12 @@ function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string,
         pendingFwd.delete(msg.reqId);
         clearTimeout(p.timer);
         if (msg.ok) p.resolve(msg.result);
-        else p.reject(new Error(String(msg.error || "agent 执行失败")));
+        else {
+            const err: any = new Error(String(msg.error || "agent 执行失败"));
+            if (typeof msg.status === "number") err.status = msg.status;
+            if (typeof msg.code === "string" && msg.code) err.code = msg.code;
+            p.reject(err);
+        }
         return;
     }
     // 移动端主动拉取对端同步进度:桌面窗口最小化/后台时渲染进程定时器会被节流,
@@ -1171,7 +1176,11 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
                     sock.send(JSON.stringify({type: "res", reqId, ok: true, result}));
                 } catch (e) {
                     noteAgentIncomingOp(op, rootId, msg, true, false);
-                    sock.send(JSON.stringify({type: "res", reqId, ok: false, error: String((e as Error)?.message || e)}));
+                    const err: any = e;
+                    const fail: any = {type: "res", reqId, ok: false, error: String(err?.message || e)};
+                    if (typeof err?.status === "number") fail.status = err.status;
+                    if (typeof err?.code === "string" && err.code) fail.code = err.code;
+                    sock.send(JSON.stringify(fail));
                 }
             })();
         };

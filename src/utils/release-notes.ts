@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.587",
+        title: "隧道写入参数边界与协议错误回传",
+        body: [
+            "- 参考 Syncthing `ab8dcf844`（把坏数据触发的异常转为协议错误）与 `f1d631d66`（目录/文件条目一致性校验）：设备隧道分块写入对 `writeBegin` / `writeBlock` / `writeFinish` 的文件大小、偏移、mtime、路径、Base64 与块哈希做严格边界校验，坏参数返回 400 协议错误而不是被 `Number(x)||0` 静默当成 0 或转发后变成 502",
+            "- 新增 `lanSyncProtocolError`（`code=LAN_PROTOCOL_ERROR`、`status=400`）与 `parseLanSyncWriteSize` / `parseLanSyncWriteOffset` / `parseLanSyncWriteMtime` / `isLanSyncStrictBase64` / `normalizeLanTunnelWriteRequest`：大小必须为正安全整数且不超隧道上限，偏移必须显式提供非负安全整数（不再缺省回退 0），mtime 须为非负有限毫秒数，块数据须为带填充的标准 Base64，路径须非空；`/api/lan-sync/write-begin|block|finish|abort` 在转发 agent 前统一规范化校验并返回 400",
+            "- agent 执行层 `executeAgentOp` 使用同一组解析函数：`writeFinish` 必须携带与 `writeBegin` 一致的完成大小，`writeBlock` 在任何写盘前校验偏移/数据/长度/哈希，所有协议错误保留 `status`/`code`；agent WebSocket 失败响应回传 `status`/`code`，服务端 `forwardToAgent` 还原错误属性，HTTP 路由经 `lanSyncBodyErrorStatus` 统一映射 400；`writeAbort` 与路径参数同样走协议校验",
+            "- 新增 `lanSyncWriteProtocol0587ForTest` 自检（14 项：协议错误结构/状态映射、写入大小/偏移/mtime 解析、严格 Base64 校验、HTTP writeBegin/writeBlock/writeFinish+writeAbort 规范化、真实执行器拒绝非法 begin、接受合法 begin、拒绝非法 block 参数、断点 resync 与有效块接收、完成大小不一致拒绝且正确 finish 落盘回读、配置恢复与清理）及插件钩子 `lanSyncWriteProtocol0587ForTestHook`；所有改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.586",
         title: "归档目录权限、拒绝重定向与连接加固",
         body: [

@@ -960,6 +960,105 @@ export function parseLanSyncReadLength(raw: string | null | undefined, fallback 
     return Math.min(cap, n);
 }
 
+/**
+ * 构造协议参数错误（参考 Syncthing ab8dcf844：对端坏数据转协议错误而不是 500/静默回退）。
+ * 携带 code/status 供 HTTP 与 agent WebSocket 回传后统一映射为 400。
+ */
+export function lanSyncProtocolError(message: string, status = 400): Error {
+    const err: any = new Error(message);
+    err.name = "LanSyncProtocolError";
+    err.code = "LAN_PROTOCOL_ERROR";
+    err.status = status;
+    return err;
+}
+
+/** 严格解析非负整数；拒绝 Number(x)||0 把 "abc"/""/null 静默当 0（参考 Syncthing ab8dcf844）。 */
+function parseLanSyncStrictUint(raw: unknown): number | null {
+    if (typeof raw === "number") {
+        return Number.isSafeInteger(raw) && raw >= 0 ? raw : null;
+    }
+    if (typeof raw === "string") {
+        const s = raw.trim();
+        if (!/^\d+$/.test(s)) return null;
+        const n = Number(s);
+        return Number.isSafeInteger(n) ? n : null;
+    }
+    return null;
+}
+
+/** 隧道分块写入文件大小：必须为正安全整数且不超过隧道上限；缺省/0/负数/小数/非数字一律拒绝。 */
+export function parseLanSyncWriteSize(raw: unknown, max = AGENT_TUNNEL_MAX_FILE_BYTES): number | null {
+    const n = parseLanSyncStrictUint(raw);
+    if (n === null || n <= 0) return null;
+    const cap = Number.isFinite(max) && max > 0 ? Math.floor(max) : AGENT_TUNNEL_MAX_FILE_BYTES;
+    return n <= cap ? n : null;
+}
+
+/** 隧道分块偏移：必须显式提供非负安全整数，不再对非法值回退为 0。 */
+export function parseLanSyncWriteOffset(raw: unknown): number | null {
+    return parseLanSyncStrictUint(raw);
+}
+
+/** 隧道写文件 mtime：缺省为 0，否则须为非负有限毫秒数（允许 stat 的小数毫秒，统一向下取整）。 */
+export function parseLanSyncWriteMtime(raw: unknown): number | null {
+    if (raw === undefined || raw === null || raw === "") return 0;
+    if (typeof raw === "number") {
+        return Number.isFinite(raw) && raw >= 0 && raw <= 8640000000000000 ? Math.floor(raw) : null;
+    }
+    if (typeof raw === "string") {
+        const s = raw.trim();
+        if (!s) return 0;
+        if (!/^\d+(?:\.\d+)?$/.test(s)) return null;
+        const n = Number(s);
+        return Number.isFinite(n) && n >= 0 && n <= 8640000000000000 ? Math.floor(n) : null;
+    }
+    return null;
+}
+
+/** 严格标准 Base64（带完整 = 填充）；拒绝换行、非法字符与缺失填充。 */
+export function isLanSyncStrictBase64(raw: unknown): raw is string {
+    return typeof raw === "string" && raw.length % 4 === 0
+        && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(raw);
+}
+
+/**
+ * 统一规范化 HTTP 分块写入请求体并做参数边界校验（参考 Syncthing ab8dcf844 / f1d631d66）。
+ * 校验失败抛 lanSyncProtocolError，由路由映射为 400，不再把坏参数转发给 agent 触发 502。
+ */
+export function normalizeLanTunnelWriteRequest(op: string, body: any): Record<string, unknown> {
+    const pathRaw = body?.path;
+    if (typeof pathRaw !== "string" || !pathRaw.trim()) throw lanSyncProtocolError("写入路径参数无效");
+    const rel = pathRaw;
+    const mtimeMs = parseLanSyncWriteMtime(body?.mtimeMs);
+    if (mtimeMs === null) throw lanSyncProtocolError("修改时间参数无效");
+    if (op === "writeBegin" || op === "writeFinish") {
+        const size = parseLanSyncWriteSize(body?.size);
+        if (size === null) {
+            const n = Number(body?.size);
+            if (Number.isFinite(n) && n > AGENT_TUNNEL_MAX_FILE_BYTES) {
+                throw lanSyncProtocolError(`文件超过隧道上限 ${Math.round(AGENT_TUNNEL_MAX_FILE_BYTES / 1024 / 1024)}MB`);
+            }
+            throw lanSyncProtocolError("文件大小无效");
+        }
+        return {rel, mtimeMs, size};
+    }
+    if (op === "writeBlock") {
+        const offset = parseLanSyncWriteOffset(body?.offset);
+        if (offset === null) throw lanSyncProtocolError("分块偏移无效");
+        const declaredHash = typeof body?.hash === "string" ? body.hash.trim() : String(body?.hash ?? "").trim();
+        const normalizedHash = normalizeLanBlockHash(declaredHash);
+        if (!normalizedHash) {
+            throw lanSyncProtocolError(lanBlockHashErrorMessage(declaredHash ? "format" : "missing", offset));
+        }
+        if (typeof body?.data !== "string" || !isLanSyncStrictBase64(body.data)) {
+            throw lanSyncProtocolError("分块数据无效");
+        }
+        return {rel, mtimeMs, offset, dataBase64: body.data, hash: normalizedHash};
+    }
+    if (op === "writeAbort") return {rel, mtimeMs};
+    throw lanSyncProtocolError("不支持的写入操作");
+}
+
 /** 计算服务端实际要读取的窗口；ranged=false 保持旧版整文件读取语义。 */
 export function planLanSyncReadRange(input: {
     ranged: boolean;
@@ -2729,6 +2828,7 @@ function declaredLanSyncContentLength(req: any): number {
 export function lanSyncBodyErrorStatus(e: any, fallback: number): number {
     const n = Number((e as any)?.status || (e as any)?.statusCode);
     if (n === 413) return 413;
+    if (n === 400 || String((e as any)?.code || "") === "LAN_PROTOCOL_ERROR") return 400;
     if ((e as any)?.code === "LAN_SYNC_BODY_ABORTED") return 400;
     if (["LAN_SYMLINK_TRAVERSAL", "LAN_NOT_REGULAR_FILE", "LAN_INVALID_REL_PATH"].includes(String((e as any)?.code || ""))) return 403;
     return fallback;
@@ -5027,13 +5127,13 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         || pathname === "/api/lan-sync/write-abort")) {
         try {
             const body = await readJsonBody(req, res);
+            if (!body || typeof body !== "object" || Array.isArray(body)) throw lanSyncProtocolError("请求体需为 JSON 对象");
             const rootId = String(body.rootId || "");
             const agent = findAgentForRoot(rootId);
             if (!agent) {
                 json(res, 400, {error: "只有设备隧道共享根支持分块写入"});
                 return;
             }
-            if (countServerTransfer && body.data) recordLanTransfer("down", lanBase64ByteLength(body.data));
             const opMap: Record<string, string> = {
                 "/api/lan-sync/write-begin": "writeBegin",
                 "/api/lan-sync/write-block": "writeBlock",
@@ -5041,22 +5141,9 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 "/api/lan-sync/write-abort": "writeAbort",
             };
             const op = opMap[pathname];
-            const args: Record<string, unknown> = {
-                rel: String(body.path || ""),
-                mtimeMs: Number(body.mtimeMs) || 0,
-            };
-            if (op === "writeBegin" || op === "writeFinish") args.size = Number(body.size) || 0;
-            if (op === "writeBlock") {
-                const offset = Number(body.offset) || 0;
-                const declaredHash = String(body.hash || "").trim();
-                const normalizedHash = normalizeLanBlockHash(declaredHash);
-                if (!normalizedHash) {
-                    json(res, 400, {error: lanBlockHashErrorMessage(declaredHash ? "format" : "missing", offset)});
-                    return;
-                }
-                args.offset = offset;
-                args.dataBase64 = String(body.data || "");
-                args.hash = normalizedHash;
+            const args = normalizeLanTunnelWriteRequest(op, body);
+            if (countServerTransfer && typeof args.dataBase64 === "string" && args.dataBase64) {
+                recordLanTransfer("down", lanBase64ByteLength(args.dataBase64));
             }
             // 背压:队列里积压超过 4MB 就先等它排空,再推下一块
             await waitAgentWritable(agent, 4 * 1024 * 1024, 15000);
@@ -5065,7 +5152,8 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             json(res, 200, result);
         } catch (e) {
             const status = lanSyncBodyErrorStatus(e, 502);
-            json(res, status, {error: status === 413 ? String((e as Error)?.message || e) : `设备隧道失败: ${(e as Error)?.message || e}`});
+            const msg = String((e as Error)?.message || e);
+            json(res, status, {error: status === 413 ? msg : status === 400 ? msg : `设备隧道失败: ${msg}`});
         }
         return;
     }
@@ -8610,7 +8698,7 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
         return readAgentScanState();
     }
     rel = String(args?.rel || "");
-    if (!rel || rel.includes("..")) throw new Error("参数无效");
+    if (!rel || rel.includes("..")) throw lanSyncProtocolError("参数无效");
     // stat:拉取前问一次真实体积(内核 readDir 不带 size,只有这里能拿到准确值)
     if (op === "stat") {
         try {
@@ -8644,7 +8732,7 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             const lengthRaw = args?.length === undefined || args?.length === null ? null : String(args.length);
             const offset = parseLanSyncReadOffset(offsetRaw);
             const length = parseLanSyncReadLength(lengthRaw, CHUNK_BYTES);
-            if (offset === null || length === null) throw new Error("读取范围参数无效");
+            if (offset === null || length === null) throw lanSyncProtocolError("读取范围参数无效");
             const part = await localFs.readRange(root, rel, offset, length);
             // 只有后端完全没给 mtimeMs 时才回退 stat;内核 readDir 偶尔拿不到更新时间(0),
             // 若因此每片都调 stat,kernelSyncFs.stat 会整读大文件一次,分片就退化成 18 次整读。
@@ -8671,13 +8759,17 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
         // ----- 分块写入 -----
         if (op === "writeBegin") {
             pruneAgentPartials();
-            const size = Number(args?.size) || 0;
-            if (!(size > 0)) throw new Error("文件大小无效");
-            if (size > AGENT_TUNNEL_MAX_FILE_BYTES) {
-                throw new Error(`文件超过隧道上限 ${Math.round(AGENT_TUNNEL_MAX_FILE_BYTES / 1024 / 1024)}MB`);
+            const size = parseLanSyncWriteSize(args?.size);
+            if (size === null) {
+                const n = Number(args?.size);
+                if (Number.isFinite(n) && n > AGENT_TUNNEL_MAX_FILE_BYTES) {
+                    throw lanSyncProtocolError(`文件超过隧道上限 ${Math.round(AGENT_TUNNEL_MAX_FILE_BYTES / 1024 / 1024)}MB`);
+                }
+                throw lanSyncProtocolError("文件大小无效");
             }
+            const mtimeMs = parseLanSyncWriteMtime(args?.mtimeMs);
+            if (mtimeMs === null) throw lanSyncProtocolError("修改时间参数无效");
             const key = root + "|" + rel;
-            const mtimeMs = Number(args?.mtimeMs) || 0;
             let st = agentPartials.get(key);
             if (!st || st.size !== size || st.mtimeMs !== mtimeMs) {
                 await dropAgentPartial(key);
@@ -8723,20 +8815,24 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             return {have: st.received, size};
         }
         if (op === "writeBlock") {
+            const offset = parseLanSyncWriteOffset(args?.offset);
+            if (offset === null) throw lanSyncProtocolError("分块偏移无效");
+            if (typeof args?.dataBase64 !== "string" || !isLanSyncStrictBase64(args.dataBase64)) {
+                throw lanSyncProtocolError("分块数据无效");
+            }
             const st = agentPartials.get(root + "|" + rel);
             if (!st) return {resync: true, size: 0};
-            const offset = Number(args?.offset) || 0;
             if (offset !== st.received) {
                 // 客户端与服务端进度不一致:把已收字节数回给客户端,让它从断点继续
                 return {resync: true, size: st.received};
             }
-            const bytes = base64ToBytes(String(args?.dataBase64 || ""));
+            const bytes = base64ToBytes(args.dataBase64);
+            if (offset + bytes.length > st.size) throw lanSyncProtocolError("分块超出文件总大小");
             // 参考 Syncthing f6428af4c / 58d7abfae：请求必须携带并校验块哈希，缺失/格式错误/内容不符一律拒绝写盘。
             const verified = await verifyLanBlockHash(args?.hash, bytes);
             if (!verified.ok) {
-                throw new Error(lanBlockHashErrorMessage(verified.reason, offset));
+                throw lanSyncProtocolError(lanBlockHashErrorMessage(verified.reason, offset));
             }
-            if (offset + bytes.length > st.size) throw new Error("分块超出文件总大小");
             if (st.kind === "shared") {
                 if (localFs.appendPartBytes) {
                     await localFs.appendPartBytes(root, rel, bytes, offset, st.size, st.mtimeMs);
@@ -8754,11 +8850,16 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             return {size: st.received};
         }
         if (op === "writeFinish") {
+            const size = parseLanSyncWriteSize(args?.size);
+            if (size === null) throw lanSyncProtocolError("文件大小无效");
+            const mtimeArg = parseLanSyncWriteMtime(args?.mtimeMs);
+            if (mtimeArg === null) throw lanSyncProtocolError("修改时间参数无效");
             const key = root + "|" + rel;
             const st = agentPartials.get(key);
-            if (!st) throw new Error("没有分块会话(可能已超时),请重传");
-            if (st.received !== st.size) throw new Error(`分块不完整 ${st.received}/${st.size}`);
-            const mtimeFinal = st.mtimeMs || Number(args?.mtimeMs) || 0;
+            if (!st) throw lanSyncProtocolError("没有分块会话(可能已超时),请重传");
+            if (st.received !== st.size) throw lanSyncProtocolError(`分块不完整 ${st.received}/${st.size}`);
+            if (size !== st.size) throw lanSyncProtocolError(`完成大小与开始大小不一致 ${size}/${st.size}`);
+            const mtimeFinal = st.mtimeMs || mtimeArg || 0;
             if (st.kind === "shared") {
                 if (!localFs.commitPart) throw new Error("当前环境不支持分段落盘");
                 const meta = await localFs.commitPart(root, rel, st.size, mtimeFinal, {disableFsync: task.disableFsync === true});
@@ -8819,7 +8920,12 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             return {ok: true};
         }
     } catch (e) {
-        throw new Error(`${op} ${rel} → ${(e as Error)?.message || e}`);
+        const err: any = e;
+        const wrapped: any = new Error(`${op} ${rel} → ${err?.message || e}`);
+        if (typeof err?.status === "number") wrapped.status = err.status;
+        if (err?.code) wrapped.code = err.code;
+        if (err?.name) wrapped.name = err.name;
+        throw wrapped;
     }
     throw new Error(`未知操作: ${op}`);
 }
@@ -15770,4 +15876,222 @@ export async function lanSyncHardening0586ForTest(opts?: {okUrl?: string; redire
         record("harness_exception", false, String(e?.message || e));
     }
     return {skipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
+/** 调试/测试：0.6.587 设备隧道分块写入参数边界与协议错误回传（参考 Syncthing ab8dcf844 / f1d631d66）。 */
+export async function lanSyncWriteProtocol0587ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail: String(detail).slice(0, 300)} : {})});
+    };
+    const errorInfo = async (fn: () => any): Promise<{message: string; status?: number; code?: string; name?: string}> => {
+        try {
+            await fn();
+            return {message: ""};
+        } catch (e: any) {
+            return {message: String(e?.message || e), status: e?.status, code: e?.code, name: e?.name};
+        }
+    };
+    try {
+        {
+            const err: any = lanSyncProtocolError("bad input");
+            record("protocol_error_shape_and_status_mapping",
+                err.name === "LanSyncProtocolError" && err.code === "LAN_PROTOCOL_ERROR" && err.status === 400
+                && lanSyncBodyErrorStatus(err, 502) === 400
+                && lanSyncBodyErrorStatus(new Error("plain"), 502) === 502
+                && lanSyncBodyErrorStatus({status: 413}, 502) === 413,
+                `name=${err.name},code=${err.code},status=${err.status},mapped=${lanSyncBodyErrorStatus(err, 502)}`);
+        }
+        {
+            const max = AGENT_TUNNEL_MAX_FILE_BYTES;
+            record("write_size_parser_strict",
+                parseLanSyncWriteSize(1024) === 1024
+                && parseLanSyncWriteSize("2048") === 2048
+                && parseLanSyncWriteSize(" 32 ") === 32
+                && parseLanSyncWriteSize(max) === max
+                && [0, "0", -1, "-1", 1.5, "1.5", "abc", "", null, undefined, NaN, Infinity, max + 1, "999999999999999999999"].every(v => parseLanSyncWriteSize(v) === null),
+                `ok=${parseLanSyncWriteSize("2048")},zero=${parseLanSyncWriteSize(0)},frac=${parseLanSyncWriteSize(1.5)},big=${parseLanSyncWriteSize(max + 1)}`);
+        }
+        {
+            record("write_offset_parser_strict",
+                parseLanSyncWriteOffset(0) === 0
+                && parseLanSyncWriteOffset("0") === 0
+                && parseLanSyncWriteOffset(4096) === 4096
+                && parseLanSyncWriteOffset(" 4096 ") === 4096
+                && [undefined, null, "", -1, "-1", 1.5, "1.5", "abc", "1e3", NaN, Infinity].every(v => parseLanSyncWriteOffset(v) === null),
+                `zero=${parseLanSyncWriteOffset("0")},abc=${parseLanSyncWriteOffset("abc")},missing=${parseLanSyncWriteOffset(undefined)}`);
+        }
+        {
+            record("write_mtime_parser_strict",
+                parseLanSyncWriteMtime(undefined) === 0
+                && parseLanSyncWriteMtime(null) === 0
+                && parseLanSyncWriteMtime("") === 0
+                && parseLanSyncWriteMtime(0) === 0
+                && parseLanSyncWriteMtime("1700000000000") === 1700000000000
+                && parseLanSyncWriteMtime(1.9) === 1
+                && ["-1", -1, "abc", NaN, Infinity].every(v => parseLanSyncWriteMtime(v) === null),
+                `ms=${parseLanSyncWriteMtime("1700000000000")},frac=${parseLanSyncWriteMtime(1.9)},neg=${parseLanSyncWriteMtime(-1)}`);
+        }
+        {
+            record("strict_base64_validator",
+                isLanSyncStrictBase64("") === true
+                && isLanSyncStrictBase64("aGVsbG8=") === true
+                && isLanSyncStrictBase64("YWJj") === true
+                && !isLanSyncStrictBase64("aGVsbG8")
+                && !isLanSyncStrictBase64("!!!!")
+                && !isLanSyncStrictBase64("YWJj\n")
+                && !isLanSyncStrictBase64(undefined)
+                && !isLanSyncStrictBase64(123),
+                `hello=${isLanSyncStrictBase64("aGVsbG8=")},nopad=${isLanSyncStrictBase64("aGVsbG8")}`);
+        }
+        {
+            const helloHash = "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+            const beginArgs = normalizeLanTunnelWriteRequest("writeBegin", {path: "docs/a.txt", size: "123", mtimeMs: 1700000000000.9});
+            const okBegin = beginArgs.rel === "docs/a.txt" && beginArgs.size === 123 && beginArgs.mtimeMs === 1700000000000;
+            const badPath = await errorInfo(() => normalizeLanTunnelWriteRequest("writeBegin", {path: "", size: 10}));
+            const badSize = await errorInfo(() => normalizeLanTunnelWriteRequest("writeBegin", {path: "a.txt", size: "abc"}));
+            const badSizeFrac = await errorInfo(() => normalizeLanTunnelWriteRequest("writeBegin", {path: "a.txt", size: 1.5}));
+            const badMtime = await errorInfo(() => normalizeLanTunnelWriteRequest("writeBegin", {path: "a.txt", size: 10, mtimeMs: -1}));
+            const tooBig = await errorInfo(() => normalizeLanTunnelWriteRequest("writeBegin", {path: "a.txt", size: AGENT_TUNNEL_MAX_FILE_BYTES + 1}));
+            record("normalize_http_write_begin",
+                okBegin && badPath.status === 400 && badPath.code === "LAN_PROTOCOL_ERROR"
+                && badSize.status === 400 && badSize.message === "文件大小无效"
+                && badSizeFrac.status === 400 && badMtime.status === 400 && /修改时间参数无效/.test(badMtime.message)
+                && tooBig.status === 400 && /超过隧道上限/.test(tooBig.message),
+                JSON.stringify({okBegin, badPath, badSize, badSizeFrac, badMtime, tooBig}));
+            const blockArgs = normalizeLanTunnelWriteRequest("writeBlock", {path: "docs/a.txt", offset: "0", data: "aGVsbG8=", hash: ` ${helloHash} `});
+            const okBlock = blockArgs.offset === 0 && blockArgs.dataBase64 === "aGVsbG8=" && blockArgs.hash === helloHash;
+            const noOffset = await errorInfo(() => normalizeLanTunnelWriteRequest("writeBlock", {path: "a.txt", data: "aGVsbG8=", hash: helloHash}));
+            const badOffset = await errorInfo(() => normalizeLanTunnelWriteRequest("writeBlock", {path: "a.txt", offset: "abc", data: "aGVsbG8=", hash: helloHash}));
+            const negOffset = await errorInfo(() => normalizeLanTunnelWriteRequest("writeBlock", {path: "a.txt", offset: -1, data: "aGVsbG8=", hash: helloHash}));
+            const badData = await errorInfo(() => normalizeLanTunnelWriteRequest("writeBlock", {path: "a.txt", offset: 0, data: "not base64!", hash: helloHash}));
+            const missingHash = await errorInfo(() => normalizeLanTunnelWriteRequest("writeBlock", {path: "a.txt", offset: 0, data: "aGVsbG8="}));
+            record("normalize_http_write_block",
+                okBlock && noOffset.status === 400 && /分块偏移无效/.test(noOffset.message)
+                && badOffset.status === 400 && /分块偏移无效/.test(badOffset.message)
+                && negOffset.status === 400 && /分块偏移无效/.test(negOffset.message)
+                && badData.status === 400 && /分块数据无效/.test(badData.message)
+                && missingHash.status === 400 && /缺少分块哈希/.test(missingHash.message),
+                JSON.stringify({okBlock, noOffset, badOffset, negOffset, badData, missingHash}));
+            const finishArgs = normalizeLanTunnelWriteRequest("writeFinish", {path: "a.txt", size: 5, mtimeMs: 1});
+            const abortArgs = normalizeLanTunnelWriteRequest("writeAbort", {path: "a.txt"});
+            const badFinish = await errorInfo(() => normalizeLanTunnelWriteRequest("writeFinish", {path: "a.txt", size: 0}));
+            const badAbort = await errorInfo(() => normalizeLanTunnelWriteRequest("writeAbort", {path: 42}));
+            record("normalize_http_write_finish_abort",
+                finishArgs.size === 5 && finishArgs.mtimeMs === 1 && abortArgs.rel === "a.txt"
+                && badFinish.status === 400 && /文件大小无效/.test(badFinish.message)
+                && badAbort.status === 400 && /写入路径参数无效/.test(badAbort.message),
+                JSON.stringify({finishArgs, abortArgs, badFinish, badAbort}));
+        }
+    } catch (e: any) {
+        record("pure_harness_exception", false, String(e?.message || e));
+    }
+
+    let integrationSkipped = true;
+    const plugin: any = typeof window !== "undefined" ? (window as any).syfePlugin : null;
+    if (plugin?.config) {
+        integrationSkipped = false;
+        const testId = "syfe-test-0587-write-protocol";
+        const rootId = "agent:test:" + testId;
+        const rel = "write-protocol-0587.txt";
+        const content = "write-protocol-0587-ok";
+        const payload = new TextEncoder().encode(content);
+        const b64 = bytesToBase64(payload);
+        const size = payload.length;
+        const mtimeMs = 1700000000000;
+        const rawTasksBackup = String(plugin.config.lanSyncTasks || "");
+        const root = `/data/storage/syfe-0587-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        const deleteKernelTestPath = async (p: string): Promise<void> => {
+            try {
+                const w = window as any;
+                const token = w?.siyuan?.config?.api?.token || w?.siyuan?.config?.system?.conf?.api?.token;
+                await fetch("/api/file/removeFile", {
+                    method: "POST",
+                    headers: {...(token ? {Authorization: `Token ${token}`} : {}), "Content-Type": "application/json"},
+                    body: JSON.stringify({path: p}),
+                });
+            } catch { /* 清理失败在最后一项断言中体现 */ }
+        };
+        let configRestored = false;
+        let cleanupOk = false;
+        try {
+            const parsed = parseLanSyncTasks(rawTasksBackup).filter(t => t.id !== testId);
+            plugin.config.lanSyncTasks = serializeLanSyncTasks([...parsed, {
+                id: testId,
+                name: "0.6.587 写入协议自检",
+                localRoot: root,
+                localRootDesktop: root,
+                remoteUrl: "",
+                remoteRootId: "",
+                remoteToken: "",
+                direction: "both",
+                includeRules: "",
+                excludeRules: "",
+            } as LanSyncTask]);
+
+            const badBegin0 = await errorInfo(() => executeAgentOp("writeBegin", rootId, {rel, size: 0, mtimeMs}));
+            const badBeginNeg = await errorInfo(() => executeAgentOp("writeBegin", rootId, {rel, size: -1, mtimeMs}));
+            const badBeginFrac = await errorInfo(() => executeAgentOp("writeBegin", rootId, {rel, size: 1.5, mtimeMs}));
+            const badBeginStr = await errorInfo(() => executeAgentOp("writeBegin", rootId, {rel, size: "abc", mtimeMs}));
+            const badBeginBig = await errorInfo(() => executeAgentOp("writeBegin", rootId, {rel, size: AGENT_TUNNEL_MAX_FILE_BYTES + 1, mtimeMs}));
+            const badBeginMtime = await errorInfo(() => executeAgentOp("writeBegin", rootId, {rel, size, mtimeMs: -1}));
+            record("integration_rejects_bad_begin",
+                [badBegin0, badBeginNeg, badBeginFrac, badBeginStr].every(x => x.status === 400 && x.code === "LAN_PROTOCOL_ERROR" && /文件大小无效/.test(x.message))
+                && badBeginBig.status === 400 && /超过隧道上限/.test(badBeginBig.message)
+                && badBeginMtime.status === 400 && /修改时间参数无效/.test(badBeginMtime.message),
+                JSON.stringify({badBegin0, badBeginNeg, badBeginFrac, badBeginStr, badBeginBig, badBeginMtime}));
+
+            const begin = await executeAgentOp("writeBegin", rootId, {rel, size, mtimeMs});
+            record("integration_accepts_valid_begin",
+                !!begin && Number(begin.size) === size && Number(begin.have) === 0,
+                JSON.stringify(begin));
+
+            const badOffStr = await errorInfo(() => executeAgentOp("writeBlock", rootId, {rel, offset: "abc", dataBase64: b64, hash: "sha256:" + "0".repeat(64)}));
+            const badOffNeg = await errorInfo(() => executeAgentOp("writeBlock", rootId, {rel, offset: -1, dataBase64: b64, hash: "sha256:" + "0".repeat(64)}));
+            const badOffFrac = await errorInfo(() => executeAgentOp("writeBlock", rootId, {rel, offset: 1.5, dataBase64: b64, hash: "sha256:" + "0".repeat(64)}));
+            const badOffMissing = await errorInfo(() => executeAgentOp("writeBlock", rootId, {rel, dataBase64: b64, hash: "sha256:" + "0".repeat(64)}));
+            const badData = await errorInfo(() => executeAgentOp("writeBlock", rootId, {rel, offset: 0, dataBase64: "not base64!", hash: "sha256:" + "0".repeat(64)}));
+            const missingHash = await errorInfo(() => executeAgentOp("writeBlock", rootId, {rel, offset: 0, dataBase64: b64, hash: ""}));
+            record("integration_rejects_bad_block_params",
+                [badOffStr, badOffNeg, badOffFrac, badOffMissing].every(x => x.status === 400 && /分块偏移无效/.test(x.message))
+                && badData.status === 400 && /分块数据无效/.test(badData.message)
+                && missingHash.status === 400 && /缺少分块哈希/.test(missingHash.message),
+                JSON.stringify({badOffStr, badOffNeg, badOffFrac, badOffMissing, badData, missingHash}));
+
+            const resync = await executeAgentOp("writeBlock", rootId, {rel, offset: 1, dataBase64: b64, hash: "sha256:" + "0".repeat(64)});
+            const accepted = await executeAgentOp("writeBlock", rootId, {rel, offset: 0, dataBase64: b64, hash: await computeLanBlockHash(payload)});
+            record("integration_resync_and_accept_block",
+                resync?.resync === true && Number(resync?.size) === 0
+                && !!accepted && Number(accepted.size) === size,
+                JSON.stringify({resync, accepted}));
+
+            const badFinish = await errorInfo(() => executeAgentOp("writeFinish", rootId, {rel, size: size + 1, mtimeMs}));
+            const finished = await executeAgentOp("writeFinish", rootId, {rel, size, mtimeMs});
+            const readBack = await kernelSyncFs.read(root, rel);
+            const readText = new TextDecoder().decode(base64ToBytes(readBack.dataBase64));
+            record("integration_finish_size_mismatch_and_content",
+                badFinish.status === 400 && badFinish.code === "LAN_PROTOCOL_ERROR" && /完成大小与开始大小不一致/.test(badFinish.message)
+                && finished?.ok === true && readText === content && Number(readBack.size) === size
+                && finished?.hash === await computeLanBlockHash(payload),
+                JSON.stringify({badFinish, ok: finished?.ok, readText, size: readBack.size, hash: finished?.hash}));
+        } catch (e: any) {
+            record("integration_harness_exception", false, String(e?.message || e));
+        } finally {
+            try { await executeAgentOp("writeAbort", rootId, {rel}); } catch { /* 忽略 */ }
+            try { plugin.config.lanSyncTasks = rawTasksBackup; } catch { /* 忽略 */ }
+            configRestored = String(plugin.config.lanSyncTasks || "") === rawTasksBackup;
+            await deleteKernelTestPath(joinPath(root, rel));
+            await deleteKernelTestPath(root);
+            await new Promise(resolve => setTimeout(resolve, 120));
+            try {
+                await readDir(root);
+                cleanupOk = false;
+            } catch {
+                cleanupOk = true;
+            }
+        }
+        record("integration_restores_config_and_cleanup",
+            configRestored && cleanupOk, `restored=${configRestored},removed=${cleanupOk}`);
+    }
+    return {skipped: false, integrationSkipped, checks, ok: checks.every(c => c.pass)};
 }
