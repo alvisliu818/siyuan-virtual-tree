@@ -520,7 +520,7 @@ import {
     handleLocalSendCancelNotification, parseLanTempLocalSendAddress, verifyLanTempPin,
     lanTempLocalSendRegister, lanTempLocalSendProbe, redactLanTempHttpErrorText, scanLanLocalSendHosts, scanLanLocalSendSubnets, getLanLocalSendScanSnapshot,
     lanTempLocalSendV3Nonce, lanTempLocalSendV3Register, lanTempLocalSendV3Probe,
-    getLanTempWebSharePagesSnapshot, resolveLanTempWebSharePagesDir, ensureLanTempWebSharePagesDir, resolveLocalSendSenderIdentity,
+    getLanTempWebSharePagesSnapshot, getLanTempWebUploadHtmlForTest, resolveLanTempWebSharePagesDir, ensureLanTempWebSharePagesDir, resolveLocalSendSenderIdentity,
     cancelActiveLanTempTransfers, cleanupStaleLanTempArtifacts, getLocalSendV3NonceSnapshot,
     lanTempSendModeOf, normalizeLanTempSendMode, startLanTempOutgoingJob, cancelLanTempOutgoingJob, retryLanTempOutgoingJob, dismissLanTempOutgoingJob,
     clearFinishedLanTempOutgoingJobs, clearLanTempOutgoingJobs, listLanTempOutgoingJobs, getLanTempOutgoingJob,
@@ -13178,6 +13178,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     lanTempEnsureWebSharePagesDirForTest(): string {
         return ensureLanTempWebSharePagesDir(this as any);
+    }
+
+    /** 测试用：生成网页互传上传页 HTML（用于核对校验不一致自动重试脚本）。 */
+    lanTempWebUploadHtmlForTest(): string {
+        return getLanTempWebUploadHtmlForTest(this as any);
     }
 
     /** 测试用：HTTPS 匿名发送者不采用声明指纹（参考 LocalSend 0d9060ee）。 */

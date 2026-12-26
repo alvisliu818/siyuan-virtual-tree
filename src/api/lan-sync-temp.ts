@@ -169,6 +169,8 @@ interface LanTempIncomingState extends LanTempTransferView {
     v2SenderFingerprint?: string;
     /** LocalSend v2 每个文件已开始上传次数（最多 3 次；校验失败 422 后同 token 可重试，参考 MAX_UPLOAD_ATTEMPTS） */
     v2UploadAttempts?: number[];
+    /** 插件私有临时协议每个文件已开始上传次数（最多 3 次；校验失败 422 后重置暂存分片等待重发，参考 MAX_UPLOAD_ATTEMPTS） */
+    uploadAttempts?: number[];
 }
 
 export interface LanTempConnection {
@@ -3688,6 +3690,7 @@ export async function handleLanTempRequest(
             hashes: [],
             fileVerified: files.map(() => false),
             verifyChecksums: lanTempVerifyChecksumsEnabled(plugin) && files.some(f => !!f.sha256),
+            uploadAttempts: files.map(() => 0),
         };
         incomingTransfers.set(id, state);
         if (lanTempShouldAutoAccept(plugin, senderId)) {
@@ -3831,8 +3834,43 @@ export async function handleLanTempRequest(
                         : String(state.hashes?.[index]?.hex() || TEMP_SHA256_EMPTY);
                     if (actual !== entry.sha256.toLowerCase()) {
                         try { fs.rmSync(partAbs, {force: true}); } catch { /* 忽略 */ }
-                        failTempState(state, `文件校验失败（SHA-256 不匹配）: ${entry.rel}`, plugin);
-                        json(res, 422, {error: state.error, checksumMismatch: true});
+                        if (!state.uploadAttempts) state.uploadAttempts = state.files.map(() => 0);
+                        const attempt = Math.max(0, Number(state.uploadAttempts[index]) || 0) + 1;
+                        state.uploadAttempts[index] = attempt;
+                        const maxAttempts = 3;
+                        if (attempt < maxAttempts) {
+                            // 参考 LocalSend v2.rs MAX_UPLOAD_ATTEMPTS：校验不一致时保留会话并清空该文件暂存分片，
+                            // 让发送端从 0 重传，而不是直接判定整次传送失败（最多 3 次尝试）。
+                            if (state.hashes) state.hashes[index] = null;
+                            state.fileWritten[index] = 0;
+                            state.receivedBytes = state.fileWritten.reduce((n, v) => n + Math.max(0, Number(v) || 0), 0);
+                            state.updatedAt = Date.now();
+                            recordLanVerbose("server", `局域网互传文件校验失败，保留会话等待重发 ${attempt}/${maxAttempts}: ${entry.rel}`, {
+                                transferId: state.id,
+                                file: entry.rel,
+                                attempt,
+                                maxAttempts,
+                            });
+                            emitTempChanged(plugin, state.id, "receiving", state);
+                            json(res, 422, {
+                                error: "Checksum mismatch",
+                                checksumMismatch: true,
+                                attempt,
+                                maxAttempts,
+                                expectedOffset: 0,
+                                receivedBytes: state.receivedBytes,
+                            });
+                            return;
+                        }
+                        failTempState(state, `文件校验失败（SHA-256 不匹配，已重试 ${maxAttempts} 次）: ${entry.rel}`, plugin);
+                        json(res, 422, {
+                            error: state.error,
+                            checksumMismatch: true,
+                            attempt,
+                            maxAttempts,
+                            expectedOffset: 0,
+                            receivedBytes: 0,
+                        });
                         return;
                     }
                     verified = true;
@@ -4634,6 +4672,11 @@ export function getLanTempWebSharePagesSnapshot(plugin?: any): LanTempWebSharePa
     return loadLocalSendCustomWebPages(plugin).snapshot;
 }
 
+/** 供自检/自动化测试：生成网页互传上传页 HTML（含校验不一致自动重试脚本）。 */
+export function getLanTempWebUploadHtmlForTest(plugin: any): string {
+    return buildLocalSendWebUploadHtml(plugin);
+}
+
 /** 创建（如不存在）并返回自定义网页模板目录；不支持本地文件系统时返回空串。 */
 export function ensureLanTempWebSharePagesDir(plugin?: any): string {
     const dir = resolveLanTempWebSharePagesDir(plugin);
@@ -5228,16 +5271,34 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
       setProgress(k, "上传中…");
       setStatus("正在上传 " + (k + 1) + "/" + files.length + "：" + (files[k].rel || files[k].name) + "（已完成 " + doneCount + "/" + files.length + "）", "");
       try {
-        var up = await fetch("/api/localsend/v2/upload?sessionId=" + encodeURIComponent(sessionId) + "&fileId=" + encodeURIComponent(fileId) + "&token=" + encodeURIComponent(token), {
-          method: "POST",
-          headers: { "Content-Type": "application/octet-stream" },
-          body: files[k].blob || files[k]
-        });
-        if (!up.ok) {
+        var upDone = false;
+        var upLastErr = null;
+        for (var upAttempt = 0; upAttempt < 3; upAttempt++) {
+          var up = await fetch("/api/localsend/v2/upload?sessionId=" + encodeURIComponent(sessionId) + "&fileId=" + encodeURIComponent(fileId) + "&token=" + encodeURIComponent(token), {
+            method: "POST",
+            headers: { "Content-Type": "application/octet-stream" },
+            body: files[k].blob || files[k]
+          });
+          if (up.ok) {
+            upDone = true;
+            break;
+          }
           var upMsg = "";
-          try { var uj = await up.json(); upMsg = uj && uj.error ? uj.error : ""; } catch (e5) { /* 忽略 */ }
+          var upData = null;
+          try { upData = await up.json(); upMsg = upData && upData.error ? upData.error : ""; } catch (e5) { /* 忽略 */ }
+          if (up.status === 422 && upData && upData.checksumMismatch === true) {
+            var srvAttempt = Math.max(1, Number(upData.attempt) || (upAttempt + 1));
+            var srvMax = Math.max(srvAttempt, Number(upData.maxAttempts) || 3);
+            if (srvAttempt < srvMax) {
+              upLastErr = new Error("Checksum mismatch");
+              setProgress(k, "校验不一致，重试 " + (srvAttempt + 1) + "/" + srvMax + "…");
+              setStatus("正在上传 " + (k + 1) + "/" + files.length + "：" + (files[k].rel || files[k].name) + "（校验不一致，自动重试 " + (srvAttempt + 1) + "/" + srvMax + "）", "");
+              continue;
+            }
+          }
           throw new Error("HTTP " + up.status + (upMsg ? "：" + upMsg : ""));
         }
+        if (!upDone) throw upLastErr || new Error("上传未完成");
         doneCount++;
         setProgress(k, "已完成");
       } catch (e6) {
@@ -6289,6 +6350,7 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
             hashes: [],
             fileVerified: files.map(() => false),
             verifyChecksums: lanTempVerifyChecksumsEnabled(plugin) && files.some(f => !!f.sha256),
+            uploadAttempts: files.map(() => 0),
         };
         incomingTransfers.set(id, state);
         if (lanTempShouldAutoAccept(plugin, senderId)) {
@@ -9107,9 +9169,33 @@ async function lanTempSendPathsInner(
                     bytesTotal: totalBytes,
                     transferId: id,
                 });
-                let uploadRes = await tempRequest(requestConn, "/api/lan-sync/temp/upload", "POST", {
-                    id, index: i, offset: 0, total: 0, data: "",
-                }, 60000);
+                let uploadRes: any = null;
+                for (let attempt = 0; attempt < 3; attempt++) {
+                    checkAbort(opts.signal);
+                    try {
+                        uploadRes = await tempRequest(requestConn, "/api/lan-sync/temp/upload", "POST", {
+                            id, index: i, offset: 0, total: 0, data: "",
+                        }, 60000);
+                        break;
+                    } catch (e: any) {
+                        const attemptNo = Math.max(1, Number(e?.data?.attempt) || attempt + 1);
+                        const maxAttempts = Math.max(attemptNo, Number(e?.data?.maxAttempts) || 3);
+                        if (Number(e?.status) === 422 && e?.data?.checksumMismatch === true && attemptNo < maxAttempts) {
+                            report({
+                                stage: "uploading",
+                                message: `校验不一致，重新发送 ${i + 1}/${totalFiles}（重试 ${attemptNo + 1}/${maxAttempts}）: ${entry.rel}`,
+                                current: i + 1,
+                                total: totalFiles,
+                                bytesDone,
+                                bytesTotal: totalBytes,
+                                transferId: id,
+                            });
+                            continue;
+                        }
+                        throw e;
+                    }
+                }
+                if (!uploadRes) throw new Error("空文件上传失败");
                 if (!uploadRes?.done && uploadRes?.error) throw new Error(String(uploadRes.error));
                 sentFiles.push(entry.rel);
                 sentPaths.push(local.absPath);
@@ -9158,6 +9244,25 @@ async function lanTempSendPathsInner(
                     } catch (e: any) {
                         lastErr = e;
                         const httpStatus = Number(e?.status) || 0;
+                        if (httpStatus === 422 && e?.data?.checksumMismatch === true) {
+                            const attemptNo = Math.max(1, Number(e?.data?.attempt) || 1);
+                            const maxAttempts = Math.max(attemptNo, Number(e?.data?.maxAttempts) || 3);
+                            if (attemptNo < maxAttempts) {
+                                const retryOffset = Number(e?.data?.expectedOffset);
+                                offset = Number.isFinite(retryOffset) && retryOffset >= 0 && retryOffset <= size ? retryOffset : 0;
+                                resync = true;
+                                report({
+                                    stage: "uploading",
+                                    message: `校验不一致，重新发送 ${i + 1}/${totalFiles}（重试 ${attemptNo + 1}/${maxAttempts}）: ${entry.rel}`,
+                                    current: i + 1,
+                                    total: totalFiles,
+                                    bytesDone: bytesDone + offset,
+                                    bytesTotal: totalBytes,
+                                    transferId: id,
+                                });
+                                break;
+                            }
+                        }
                         const expected = Number(e?.data?.expectedOffset);
                         if (httpStatus === 409 && Number.isFinite(expected) && expected >= 0 && expected <= size && expected !== offset) {
                             offset = expected;
