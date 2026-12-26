@@ -539,6 +539,7 @@ import {
     lanTempStagedScan0577ForTest,
     lanTempFavoriteAlias0578ForTest,
     lanTempNameCount0579ForTest,
+    lanTempAnnouncementProbe0580ForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     handleLanTempRequest,
     localSendRawRequest,
@@ -13697,6 +13698,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             },
             ok: envOk && httpOk,
         };
+    }
+
+    /** 测试用：0.6.580 公告应答 register 确认与不可达诊断（参考 LocalSend answer_announcement / dial / DiscoveryEvent::Unreachable）。 */
+    async lanTempAnnouncementProbe0580ForTestHook(): Promise<any> {
+        return await lanTempAnnouncementProbe0580ForTest();
     }
 
     /** 测试用：0.6.579 同名文件序号递增去重（参考 LocalSend withCount / file_saver）。 */

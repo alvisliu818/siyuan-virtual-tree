@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.580",
+        title: "公告应答探测与不可达诊断",
+        body: [
+            "- 参考 LocalSend `discovery/mod.rs` `answer_announcement` / `dial` / `DEFAULT_DISCOVERY_TIMEOUT` 与 `discovery/store.rs` `DiscoveryEvent::Unreachable`、`nearby_devices_provider.dart` 日志：第三方互传组播公告本身未认证，不再直接加入在线设备表；收到公告后向公告声明的通道回发 `register` 探测（默认 500ms 超时，HTTPS 固定公告声称的证书指纹，v2 返回 404/405/501 时回退 v3 `nonce + register` 并继续固定同一指纹）",
+            "- 探测成功后才以响应确认设备并写 `[DISCOVER] 名称 (地址, model: 型号)` 调试日志，同一公告突发的并发探测合并为一次请求；未确认设备探测不可达时只写 `[UNREACHABLE] 名称 (地址:端口): 原因` 并把该通道标记为失败，不进入在线设备表、不会被当作发送目标；对端已应答但 HTTP 状态错误或响应无效不按不可达处理",
+            "- 已确认设备后续探测失败时保留原设备信息与别名、不误报 `[UNREACHABLE]`，仅记录对应通道失败；新增 `answerLanTempLocalSendAnnouncement`、`formatLanLocalSendDiscoveryDebugLine`、`formatLanLocalSendUnreachableDebugLine`、`isLanLocalSendUnreachableProbeError`、`lanTempAnnouncementProbe0580ForTest` 自检及 `lanTempAnnouncementProbe0580ForTestHook`；所有改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.579",
         title: "同名文件序号递增去重",
         body: [

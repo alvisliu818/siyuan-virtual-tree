@@ -1430,6 +1430,15 @@ export function setLanDiscoveryFavoriteAliasUpdater(updater: LanDiscoveryFavorit
     discoveryFavoriteAliasUpdater = updater;
 }
 
+// 参考 LocalSend discovery/mod.rs answer_announcement / dial：组播公告本身未认证，不直接作为可发送设备；
+// 收到公告后通过回调让临时收发模块回发 register 探测，成功确认后才进入在线设备表，失败只记诊断日志。
+export type LanDiscoveryLocalSendAnnouncementHandler = (peer: LanPeer) => void | Promise<void>;
+let discoveryLocalSendAnnouncementHandler: LanDiscoveryLocalSendAnnouncementHandler | null = null;
+
+export function setLanDiscoveryLocalSendAnnouncementHandler(handler: LanDiscoveryLocalSendAnnouncementHandler | null): void {
+    discoveryLocalSendAnnouncementHandler = handler;
+}
+
 function notifyLanDiscoveryFavoriteAlias(record: LanDiscoveryDeviceRecord, alias: unknown): void {
     const name = String(alias || "").trim().slice(0, 120);
     if (!name || !discoveryFavoriteAliasUpdater) return;
@@ -2059,6 +2068,7 @@ export function clearLanDeviceDiscoveryLogs(deviceId?: string): void {
 export function resetLanDiscoveryStoreForTest(): void {
     discoveryRecords.clear();
     discoveryConfirmationCount = 0;
+    localSendAnnouncementLogSignatures.clear();
 }
 
 let socket: any = null;
@@ -2080,6 +2090,8 @@ let localSendV6Joined = 0;
 let localSendBoundGroup = "";
 const localSendAnnounceTimers = new Set<ReturnType<typeof setTimeout>>();
 const localSendPeers = new Map<string, LanPeer>();
+// 公告仅用于诊断去重（同一设备连续突发公告只记一次），不参与可发送设备表。
+const localSendAnnouncementLogSignatures = new Map<string, string>();
 let boundMulticastKey = "off";
 let boundLocalSendKey = "off";
 let boundInterfaceKey = "";
@@ -2621,7 +2633,10 @@ function prune(): void {
         if (now - peer.lastSeen > ttlMs) peers.delete(id);
     }
     for (const [id, peer] of localSendPeers) {
-        if (now - peer.lastSeen > ttlMs) localSendPeers.delete(id);
+        if (now - peer.lastSeen > ttlMs) {
+            localSendPeers.delete(id);
+            localSendAnnouncementLogSignatures.delete(id);
+        }
     }
 }
 
@@ -2682,29 +2697,49 @@ function recordLocalSendAnnouncementObservation(peer: LanPeer): boolean {
     return observed.ignored !== true;
 }
 
-function onLocalSendMessage(msg: Uint8Array, rinfo: {address?: string}): void {
-    const peer = parseLocalSendAnnouncement(new TextDecoder().decode(msg), String(rinfo?.address || ""));
-    if (!peer) return;
+function handleLocalSendAnnouncement(peer: LanPeer, allowProbe = true): boolean {
     // 已验证 HTTPS 指纹的设备忽略未认证 HTTP 公告，保持原 HTTPS 发现记录不被降级
-    if (!recordLocalSendAnnouncementObservation(peer)) return;
-    const prev = localSendPeers.get(peer.deviceId);
-    localSendPeers.set(peer.deviceId, peer);
-    if (!prev || prev.address !== peer.address || prev.port !== peer.port || prev.name !== peer.name) {
-        recordLanDiscoveryDebugLog(`[组播] 发现第三方互传设备 ${peer.name} ${peer.address}:${peer.port}`);
-        recordLanVerbose("discovery", `发现 LocalSend 设备 ${peer.name} ${peer.address}:${peer.port}`, {
+    if (!recordLocalSendAnnouncementObservation(peer)) return false;
+    const sig = `${peer.address}|${peer.port}|${peer.tls ? "https" : "http"}|${peer.name}|${peer.deviceModel || ""}|${peer.version || ""}`;
+    if (localSendAnnouncementLogSignatures.get(peer.deviceId) !== sig) {
+        localSendAnnouncementLogSignatures.set(peer.deviceId, sig);
+        recordLanDiscoveryDebugLog(`[组播] 收到第三方互传设备公告 ${peer.name} ${peer.address}:${peer.port}`);
+        recordLanVerbose("discovery", `收到 LocalSend 设备公告 ${peer.name} ${peer.address}:${peer.port}`, {
             version: peer.version || "",
             model: peer.deviceModel || "",
         });
     }
+    // 参考 LocalSend answer_announcement：公告未经验证，不能直接当作可发送设备；
+    // 调用方回发 register 探测，成功后才由 observeLocalSendRegisterPeer 确认并加入在线设备表。
+    if (allowProbe) {
+        const handler = discoveryLocalSendAnnouncementHandler;
+        if (handler) {
+            try {
+                const out = handler(peer);
+                if (out && typeof (out as any).catch === "function") {
+                    (out as Promise<void>).catch((e: any) => {
+                        recordLanVerbose("discovery", `第三方互传公告应答探测异常：${String(e?.message || e)}`);
+                    });
+                }
+            } catch (e: any) {
+                recordLanVerbose("discovery", `第三方互传公告应答探测异常：${String(e?.message || e)}`);
+            }
+        }
+    }
+    return true;
 }
 
-/** 测试用：把官方 LocalSend v2 组播公告注入发现表（不依赖真实组播网卡）。 */
-export function injectLanLocalSendAnnouncementForTest(message: string, address = "192.168.1.50"): boolean {
+function onLocalSendMessage(msg: Uint8Array, rinfo: {address?: string}): void {
+    const peer = parseLocalSendAnnouncement(new TextDecoder().decode(msg), String(rinfo?.address || ""));
+    if (!peer) return;
+    handleLocalSendAnnouncement(peer);
+}
+
+/** 测试用：注入官方 LocalSend v2 组播公告（不依赖真实组播网卡）；opts.probe=false 时只记录公告观察、不触发应答探测。 */
+export function injectLanLocalSendAnnouncementForTest(message: string, address = "192.168.1.50", opts?: {probe?: boolean}): boolean {
     const peer = parseLocalSendAnnouncement(message, address);
     if (!peer) return false;
-    if (!recordLocalSendAnnouncementObservation(peer)) return false;
-    localSendPeers.set(peer.deviceId, peer);
-    return true;
+    return handleLocalSendAnnouncement(peer, opts?.probe !== false);
 }
 
 /** 参考 LocalSend discovery::probe：把 /v2/register 探测结果并入 LocalSend 发现表（忽略本机自身与无效响应）。 */
@@ -2923,6 +2958,7 @@ function stopLocalSendListener(): void {
     localSendV6Joined = 0;
     localSendBoundGroup = "";
     localSendPeers.clear();
+    localSendAnnouncementLogSignatures.clear();
 }
 
 function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
@@ -3350,6 +3386,7 @@ export function listLanPeers(): LanPeer[] {
 export function clearLanPeers(): void {
     peers.clear();
     localSendPeers.clear();
+    localSendAnnouncementLogSignatures.clear();
 }
 
 // ===== 发现缓存快照（参考 Syncthing /rest/system/discovery） =====

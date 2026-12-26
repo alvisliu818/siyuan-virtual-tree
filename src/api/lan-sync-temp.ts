@@ -16,7 +16,7 @@ import {decodeBase64} from "../utils/base64";
 import {withLanOutgoingHeaders} from "../utils/lan-links";
 import {isSharedStorageBridgeAvailable, sharedListDir, sharedMkdir, sharedReadRange, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
 import {localHttp} from "./search-service";
-import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel, recordLanDiscoveryDebugLog, announceLanDiscoveryNow, getLanDiscoveryConfirmationCount, resetLanDiscoveryStoreForTest, clearLanPeers, listLanPeers, setLanDiscoveryFavoriteAliasUpdater} from "./lan-sync-discovery";
+import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel, getLanDeviceDiscoveryRecord, recordLanDiscoveryDebugLog, announceLanDiscoveryNow, getLanDiscoveryConfirmationCount, resetLanDiscoveryStoreForTest, clearLanPeers, listLanPeers, setLanDiscoveryFavoriteAliasUpdater, setLanDiscoveryLocalSendAnnouncementHandler, injectLanLocalSendAnnouncementForTest} from "./lan-sync-discovery";
 import {recordLanHttpLog, recordLanVerbose} from "./lan-sync-events";
 import {getScreenAwakeMode, holdScreenAwake, screenAwakeHoldCount} from "../utils/screen-awake";
 
@@ -8148,11 +8148,156 @@ export async function lanTempLocalSendV3Register(baseUrl: string, timeoutMs = 60
     };
 }
 
-/** 第三方互传 v3 握手探测：先 nonce 交换再 register（v2 端点不可用时使用）。 */
-export async function lanTempLocalSendV3Probe(baseUrl: string, timeoutMs = 6000, signal?: AbortSignal): Promise<any> {
-    await lanTempLocalSendV3Nonce(baseUrl, timeoutMs, signal);
-    return await lanTempLocalSendV3Register(baseUrl, timeoutMs, signal);
+/** 第三方互传 v3 握手探测：先 nonce 交换再 register（v2 端点不可用时使用）；expectedFingerprint 用于 HTTPS 证书固定。 */
+export async function lanTempLocalSendV3Probe(baseUrl: string, timeoutMs = 6000, signal?: AbortSignal, expectedFingerprint?: string): Promise<any> {
+    await lanTempLocalSendV3Nonce(baseUrl, timeoutMs, signal, expectedFingerprint);
+    return await lanTempLocalSendV3Register(baseUrl, timeoutMs, signal, expectedFingerprint);
 }
+
+/** 参考 LocalSend DEFAULT_DISCOVERY_TIMEOUT：公告应答 register 探测单请求超时 500ms。 */
+export const LAN_LOCALSEND_ANNOUNCEMENT_PROBE_TIMEOUT_MS = 500;
+
+export interface LanLocalSendAnnouncementProbeOptions {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    probeRegister?: (baseUrl: string, timeoutMs: number, signal?: AbortSignal, expectedFingerprint?: string) => Promise<any>;
+    probeV3?: (baseUrl: string, timeoutMs: number, signal?: AbortSignal, expectedFingerprint?: string) => Promise<any>;
+    observe?: (probe: {name?: string; address?: string; port?: number; tls?: boolean; fingerprint?: string; version?: string; deviceModel?: string; download?: boolean}) => LanPeer | null;
+    recordFailure?: (peer: LanPeer, error: string) => void;
+    log?: (line: string) => void;
+    isConfirmed?: (peer: LanPeer) => boolean;
+    skipDedupe?: boolean;
+}
+
+export interface LanLocalSendAnnouncementProbeResult {
+    ok: boolean;
+    unreachable: boolean;
+    loggedUnreachable: boolean;
+    peer?: LanPeer | null;
+    error?: string;
+    skipped?: string;
+}
+
+/** LocalSend 调试日志格式（参考 nearby_devices_provider_test）：[DISCOVER] alias (ip, model: model)。 */
+export function formatLanLocalSendDiscoveryDebugLine(peer: Pick<LanPeer, "name" | "address" | "deviceModel">): string {
+    const model = String(peer?.deviceModel || "").trim();
+    return `[DISCOVER] ${String(peer?.name || "局域网互传设备")} (${String(peer?.address || "")}${model ? `, model: ${model}` : ""})`;
+}
+
+/** LocalSend 不可达诊断格式：[UNREACHABLE] alias (ip:port): error。 */
+export function formatLanLocalSendUnreachableDebugLine(peer: Pick<LanPeer, "name" | "address" | "port">, error: unknown): string {
+    const port = Math.max(0, Math.round(Number(peer?.port) || 0));
+    const message = redactLanTempHttpErrorText(String((error as any)?.message || error || "未知错误"));
+    return `[UNREACHABLE] ${String(peer?.name || "局域网互传设备")} (${String(peer?.address || "")}:${port}): ${message}`;
+}
+
+/** 参考 ClientError::is_unreachable：只有没收到 HTTP 响应的连接/超时/TLS 握手失败才算不可达；
+ *  HTTP 状态错误、响应体无效或解析失败说明对端已应答，不算不可达。 */
+export function isLanLocalSendUnreachableProbeError(error: unknown): boolean {
+    const e: any = error;
+    if (Number(e?.status) > 0) return false;
+    if (e?.unreachable === true) return true;
+    const msg = String(e?.message || e || "");
+    if (/^无法连接 /.test(msg)) return true;
+    if (/无有效响应|JSON|解析|v3 nonce 无效|响应体过大|响应不完整|截断|响应/.test(msg)) return false;
+    return /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|connection refused|timed? out|timeout|socket|abort/i.test(msg);
+}
+
+const localSendAnnouncementProbes = new Map<string, Promise<LanLocalSendAnnouncementProbeResult>>();
+
+function lanLocalSendAnnouncementProbeKey(peer: LanPeer): string {
+    return `${String(peer?.deviceId || "")}|${peer?.tls === true ? "https" : "http"}|${String(peer?.address || "").toLowerCase()}|${Math.max(0, Math.round(Number(peer?.port) || 0))}`;
+}
+
+async function runLanLocalSendAnnouncementProbe(peer: LanPeer, options: LanLocalSendAnnouncementProbeOptions): Promise<LanLocalSendAnnouncementProbeResult> {
+    if (!peer || peer.protocol !== "localsend") return {ok: false, unreachable: false, loggedUnreachable: false, skipped: "not-localsend"};
+    const address = String(peer.address || "").trim();
+    const port = Math.max(0, Math.round(Number(peer.port) || 0));
+    if (!address || !port) return {ok: false, unreachable: false, loggedUnreachable: false, skipped: "invalid-target"};
+    const timeoutMs = Math.max(150, Math.min(10000, Math.round(Number(options.timeoutMs) || LAN_LOCALSEND_ANNOUNCEMENT_PROBE_TIMEOUT_MS)));
+    const tls = peer.tls === true;
+    const expectedFingerprint = tls ? String(peer.certFingerprint || peer.tempSenderId || "").trim().toUpperCase() || undefined : undefined;
+    const baseUrl = `${tls ? "https" : "http"}://${formatLanHostForUrl(address)}:${port}`;
+    const log = options.log || recordLanDiscoveryDebugLog;
+    const observe = options.observe || observeLocalSendRegisterPeer;
+    const register = options.probeRegister || lanTempLocalSendRegister;
+    const probeV3 = options.probeV3 || lanTempLocalSendV3Probe;
+    const isConfirmed = options.isConfirmed || ((p: LanPeer) => getLanDeviceDiscoveryRecord(p.deviceId)?.confirmed === true);
+    try {
+        let res: any;
+        try {
+            res = await register(baseUrl, timeoutMs, options.signal, expectedFingerprint);
+        } catch (e) {
+            const status = Number((e as any)?.status || 0);
+            if (status === 404 || status === 405 || status === 501) {
+                res = await probeV3(baseUrl, timeoutMs, options.signal, expectedFingerprint);
+            } else {
+                throw e;
+            }
+        }
+        const observed = observe({
+            name: res?.name,
+            address,
+            port,
+            tls,
+            fingerprint: res?.fingerprint,
+            version: res?.version,
+            deviceModel: res?.deviceModel,
+            download: res?.download === true,
+        });
+        if (!observed) return {ok: false, unreachable: false, loggedUnreachable: false, skipped: "ignored-response"};
+        log(formatLanLocalSendDiscoveryDebugLine(observed));
+        return {ok: true, unreachable: false, loggedUnreachable: false, peer: observed};
+    } catch (e) {
+        const error = redactLanTempHttpErrorText(String((e as any)?.message || e || "未知错误"));
+        if (!isLanLocalSendUnreachableProbeError(e)) {
+            return {ok: false, unreachable: false, loggedUnreachable: false, error, skipped: "answered-non-register"};
+        }
+        const confirmed = !!isConfirmed(peer);
+        let loggedUnreachable = false;
+        if (!confirmed) {
+            // 参考 nearby_devices_provider StartDiscoveryListener：未确认设备仅记录不可达日志，绝不进入在线设备表
+            log(formatLanLocalSendUnreachableDebugLine(peer, error));
+            loggedUnreachable = true;
+        }
+        try {
+            if (options.recordFailure) {
+                options.recordFailure(peer, error);
+            } else {
+                recordLanDeviceOutbound({
+                    peerId: peer.deviceId,
+                    fingerprint: peer.certFingerprint || peer.tempSenderId || "",
+                    protocol: tls ? "https" : "http",
+                    host: address,
+                    port,
+                    ok: false,
+                    error,
+                });
+            }
+        } catch { /* 失败记录不阻断诊断返回 */ }
+        return {ok: false, unreachable: true, loggedUnreachable, error, ...(confirmed ? {skipped: "confirmed-kept"} : {})};
+    }
+}
+
+/** 参考 LocalSend answer_announcement / dial：收到未认证公告后向公告声明的通道回发 register 探测。
+ *  同一公告突发（同设备/同通道的并发探测）合并为一次；成功确认设备、失败按可达性记录失败通道并写不可达诊断。 */
+export function answerLanTempLocalSendAnnouncement(peer: LanPeer, options: LanLocalSendAnnouncementProbeOptions = {}): Promise<LanLocalSendAnnouncementProbeResult> {
+    const key = lanLocalSendAnnouncementProbeKey(peer);
+    if (!options.skipDedupe) {
+        const existing = localSendAnnouncementProbes.get(key);
+        if (existing) return existing;
+    }
+    let promise: Promise<LanLocalSendAnnouncementProbeResult>;
+    promise = runLanLocalSendAnnouncementProbe(peer, options).finally(() => {
+        if (localSendAnnouncementProbes.get(key) === promise) localSendAnnouncementProbes.delete(key);
+    });
+    if (!options.skipDedupe) localSendAnnouncementProbes.set(key, promise);
+    return promise;
+}
+
+setLanDiscoveryLocalSendAnnouncementHandler(async (peer) => {
+    await answerLanTempLocalSendAnnouncement(peer);
+});
 
 /** 手动地址/已知设备探测：优先 register 确认（LocalSend 客户端行为），
  *  端点 404/405/501 时依次回退 GET /v2/info 与 v3 nonce+register 握手。 */
@@ -8875,6 +9020,195 @@ export async function lanTempNameCount0579ForTest(): Promise<{ok: boolean; skipp
         add("disk_exception", false, String((e as Error)?.stack || e));
     }
     return {ok: checks.every(c => c.pass), skipped: false, platform: "desktop", checks};
+}
+
+/** 0.6.580 公告应答 register 确认与不可达诊断自检：参考 LocalSend answer_announcement / dial / DiscoveryEvent::Unreachable。 */
+export async function lanTempAnnouncementProbe0580ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: string}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const add = (name: string, pass: boolean, detail?: string): void => { checks.push({name, pass: !!pass, ...(detail ? {detail} : {})}); };
+    const makePeer = (fp: string, alias: string, address: string, port = 53317, extra: Partial<LanPeer> = {}): LanPeer => ({
+        deviceId: `localsend:${fp}`, name: alias, address, port, roots: [], lastSeen: Date.now(), tempEnabled: true, tempToken: "",
+        tempPinRequired: false, tempSenderId: fp, protocol: "localsend", version: "2.2", deviceModel: "Pixel", tls: false, ...extra,
+    });
+    const announcement = (alias: string, fp: string, port = 53317, protocol = "http"): string => JSON.stringify({
+        alias, version: "2.2", fingerprint: fp, port, protocol, deviceModel: "Pixel",
+    });
+    const resetBoth = (): void => {
+        try { resetLanDiscoveryStoreForTest(); } catch { /* 忽略 */ }
+        try { clearLanPeers(); } catch { /* 忽略 */ }
+    };
+
+    // 1. 公告只记录未确认观察，不进入可发送设备表
+    try {
+        resetBoth();
+        const fp = "FP-0580-ANNOUNCE";
+        const injected = injectLanLocalSendAnnouncementForTest(announcement("Shy Apple", fp), "192.168.60.10", {probe: false});
+        const rec = getLanDeviceDiscoveryRecord(`localsend:${fp}`);
+        const listed = listLanPeers().some(p => p.deviceId === `localsend:${fp}`);
+        const pass = injected === true && !listed && !!rec && rec.confirmed === false && rec.alias === "Shy Apple"
+            && rec.channels.length === 1 && rec.channels[0].outbound === "untested" && getLanDiscoveryConfirmationCount() === 0;
+        add("announcement_not_confirmed", pass, JSON.stringify({injected, listed, confirmed: rec?.confirmed, alias: rec?.alias, channels: rec?.channels, count: getLanDiscoveryConfirmationCount()}));
+    } catch (e) { add("announcement_not_confirmed", false, String((e as Error)?.stack || e)); }
+
+    // 2. 应答 register 成功：确认并加入在线设备表，写 [DISCOVER] 调试日志（默认 500ms 超时）
+    try {
+        resetBoth();
+        const logs: string[] = [];
+        let probeArgs: any = null;
+        const peer = makePeer("FP-0580-OK", "Nice Banana", "192.168.60.11");
+        const res = await answerLanTempLocalSendAnnouncement(peer, {
+            skipDedupe: true,
+            log: (line) => logs.push(line),
+            probeRegister: async (baseUrl, timeoutMs, _signal, expected) => {
+                probeArgs = {baseUrl, timeoutMs, expected};
+                return {name: "Nice Banana", fingerprint: "FP-0580-OK", version: "2.2", deviceModel: "Pixel", download: false};
+            },
+            probeV3: async () => { throw new Error("v3 should not be called"); },
+        });
+        const listed = listLanPeers().find(p => p.deviceId === "localsend:FP-0580-OK");
+        const rec = getLanDeviceDiscoveryRecord("localsend:FP-0580-OK");
+        const pass = res.ok === true && res.unreachable === false && !!listed && listed.name === "Nice Banana"
+            && rec?.confirmed === true && probeArgs?.baseUrl === "http://192.168.60.11:53317"
+            && probeArgs?.timeoutMs === LAN_LOCALSEND_ANNOUNCEMENT_PROBE_TIMEOUT_MS && probeArgs?.timeoutMs === 500
+            && probeArgs?.expected === undefined && logs.includes("[DISCOVER] Nice Banana (192.168.60.11, model: Pixel)");
+        add("probe_success_confirms", pass, JSON.stringify({ok: res.ok, listed: listed?.name, confirmed: rec?.confirmed, probeArgs, logs}));
+    } catch (e) { add("probe_success_confirms", false, String((e as Error)?.stack || e)); }
+
+    // 3. 未确认设备应答失败（不可达）：只记 [UNREACHABLE]，不加入设备表，通道标记 failed
+    try {
+        resetBoth();
+        const fp = "FP-0580-DEAD";
+        injectLanLocalSendAnnouncementForTest(announcement("Shy Apple", fp), "192.168.60.12", {probe: false});
+        const logs: string[] = [];
+        const peer = makePeer(fp, "Shy Apple", "192.168.60.12", 53317, {deviceModel: ""});
+        const res = await answerLanTempLocalSendAnnouncement(peer, {
+            skipDedupe: true,
+            log: (line) => logs.push(line),
+            probeRegister: async () => { throw Object.assign(new Error("connection refused"), {unreachable: true}); },
+            probeV3: async () => { throw new Error("v3 should not be called"); },
+        });
+        const rec = getLanDeviceDiscoveryRecord(`localsend:${fp}`);
+        const channel = rec?.channels.find(c => c.port === 53317);
+        const listed = listLanPeers().some(p => p.deviceId === `localsend:${fp}`);
+        const pass = res.ok === false && res.unreachable === true && res.loggedUnreachable === true && !listed
+            && rec?.confirmed === false && rec?.alias === "Shy Apple" && channel?.outbound === "failed"
+            && String(channel?.outboundError || "").includes("connection refused")
+            && logs.includes("[UNREACHABLE] Shy Apple (192.168.60.12:53317): connection refused")
+            && getLanDiscoveryConfirmationCount() === 0;
+        add("unreachable_logged_not_listed", pass, JSON.stringify({res, listed, confirmed: rec?.confirmed, channel, logs, count: getLanDiscoveryConfirmationCount()}));
+    } catch (e) { add("unreachable_logged_not_listed", false, String((e as Error)?.stack || e)); }
+
+    // 4. 已确认设备后来探测失败：保留原设备与别名，不误报 [UNREACHABLE]，只把对应通道记为 failed
+    try {
+        resetBoth();
+        const fp = "FP-0580-KEEP";
+        const good = makePeer(fp, "Confirmed", "192.168.60.13");
+        await answerLanTempLocalSendAnnouncement(good, {
+            skipDedupe: true,
+            log: () => undefined,
+            probeRegister: async () => ({name: "Confirmed", fingerprint: fp, version: "2.2", deviceModel: "Pixel"}),
+        });
+        injectLanLocalSendAnnouncementForTest(announcement("Impostor", fp), "192.168.60.13", {probe: false});
+        const logs: string[] = [];
+        const failed = await answerLanTempLocalSendAnnouncement(makePeer(fp, "Impostor", "192.168.60.13"), {
+            skipDedupe: true,
+            log: (line) => logs.push(line),
+            probeRegister: async () => { throw Object.assign(new Error("timed out"), {unreachable: true}); },
+        });
+        const kept = listLanPeers().find(p => p.deviceId === `localsend:${fp}`);
+        const rec = getLanDeviceDiscoveryRecord(`localsend:${fp}`);
+        const channel = rec?.channels.find(c => c.port === 53317);
+        const pass = failed.ok === false && failed.unreachable === true && failed.loggedUnreachable === false
+            && kept?.name === "Confirmed" && rec?.confirmed === true && rec?.alias === "Confirmed"
+            && channel?.outbound === "failed" && logs.length === 0;
+        add("confirmed_kept_on_failure", pass, JSON.stringify({failed, kept: kept?.name, alias: rec?.alias, confirmed: rec?.confirmed, channel, logs}));
+    } catch (e) { add("confirmed_kept_on_failure", false, String((e as Error)?.stack || e)); }
+
+    // 5. 对端已应答但 HTTP 状态错误/响应无效：不算不可达，不写 [UNREACHABLE]、不标 failed
+    try {
+        resetBoth();
+        const fp = "FP-0580-HTTP";
+        injectLanLocalSendAnnouncementForTest(announcement("Api Error", fp), "192.168.60.14", {probe: false});
+        const logs: string[] = [];
+        const res = await answerLanTempLocalSendAnnouncement(makePeer(fp, "Api Error", "192.168.60.14"), {
+            skipDedupe: true,
+            log: (line) => logs.push(line),
+            probeRegister: async () => { throw Object.assign(new Error("HTTP 403 forbidden"), {status: 403}); },
+        });
+        const rec = getLanDeviceDiscoveryRecord(`localsend:${fp}`);
+        const channel = rec?.channels.find(c => c.port === 53317);
+        const pass = res.ok === false && res.unreachable === false && res.loggedUnreachable === false && logs.length === 0
+            && rec?.confirmed === false && channel?.outbound === "untested" && !listLanPeers().some(p => p.deviceId === `localsend:${fp}`);
+        add("answered_error_not_unreachable", pass, JSON.stringify({res, confirmed: rec?.confirmed, channel, logs}));
+    } catch (e) { add("answered_error_not_unreachable", false, String((e as Error)?.stack || e)); }
+
+    // 6. HTTPS 公告固定声称的证书指纹；v2 register 返回 404/405/501 时回退 v3 握手并继续固定同一指纹
+    try {
+        resetBoth();
+        const logs: string[] = [];
+        let regArgs: any = null;
+        let v3Args: any = null;
+        const peer = makePeer("FP-0580-TLS", "HTTPS Device", "192.168.60.15", 53317, {tls: true, certFingerprint: "AABBCC"});
+        const res = await answerLanTempLocalSendAnnouncement(peer, {
+            skipDedupe: true,
+            log: (line) => logs.push(line),
+            probeRegister: async (baseUrl, timeoutMs, _signal, expected) => {
+                regArgs = {baseUrl, timeoutMs, expected};
+                throw Object.assign(new Error("not found"), {status: 404});
+            },
+            probeV3: async (baseUrl, timeoutMs, _signal, expected) => {
+                v3Args = {baseUrl, timeoutMs, expected};
+                return {name: "HTTPS Device", fingerprint: "AABBCC", version: "2.2", deviceModel: "Tablet"};
+            },
+        });
+        const rec = getLanDeviceDiscoveryRecord("localsend:AABBCC");
+        const pass = res.ok === true && regArgs?.baseUrl === "https://192.168.60.15:53317"
+            && regArgs?.timeoutMs === 500 && regArgs?.expected === "AABBCC"
+            && v3Args?.baseUrl === "https://192.168.60.15:53317" && v3Args?.expected === "AABBCC"
+            && rec?.confirmed === true && rec?.verified === true
+            && logs.includes("[DISCOVER] HTTPS Device (192.168.60.15, model: Tablet)");
+        add("https_pin_and_v3_fallback", pass, JSON.stringify({ok: res.ok, regArgs, v3Args, confirmed: rec?.confirmed, verified: rec?.verified, logs}));
+    } catch (e) { add("https_pin_and_v3_fallback", false, String((e as Error)?.stack || e)); }
+
+    // 7. 同一公告突发（并发重复探测）合并为一次请求
+    try {
+        resetBoth();
+        let calls = 0;
+        let release: (v: any) => void = () => undefined;
+        const gate = new Promise<any>(resolve => { release = resolve; });
+        const peer = makePeer("FP-0580-DEDUPE", "Burst", "192.168.60.16");
+        const options = {
+            log: () => undefined,
+            probeRegister: async () => {
+                calls++;
+                await gate;
+                return {name: "Burst", fingerprint: "FP-0580-DEDUPE", version: "2.2", deviceModel: "Pixel"};
+            },
+        };
+        const a = answerLanTempLocalSendAnnouncement(peer, options);
+        const b = answerLanTempLocalSendAnnouncement(peer, options);
+        release(undefined);
+        const [ra, rb] = await Promise.all([a, b]);
+        add("burst_dedupe_inflight", calls === 1 && ra.ok === true && rb.ok === true, JSON.stringify({calls, ra: ra.ok, rb: rb.ok}));
+    } catch (e) { add("burst_dedupe_inflight", false, String((e as Error)?.stack || e)); }
+
+    // 8. 日志格式与不可达错误分类
+    try {
+        const modelLine = formatLanLocalSendDiscoveryDebugLine({name: "A", address: "1.2.3.4", deviceModel: "Pixel"});
+        const noModelLine = formatLanLocalSendDiscoveryDebugLine({name: "B", address: "1.2.3.5", deviceModel: ""});
+        const unreachableLine = formatLanLocalSendUnreachableDebugLine({name: "C", address: "1.2.3.6", port: 53317}, new Error("connect ECONNREFUSED"));
+        const eNet = new Error("无法连接 http://1.2.3.6:53317: connect ECONNREFUSED");
+        const eBody = new Error("目标不是第三方互传 v2 接收端（register 接口无有效响应）");
+        const e403 = Object.assign(new Error("forbidden"), {status: 403});
+        const pass = modelLine === "[DISCOVER] A (1.2.3.4, model: Pixel)" && noModelLine === "[DISCOVER] B (1.2.3.5)"
+            && unreachableLine === "[UNREACHABLE] C (1.2.3.6:53317): connect ECONNREFUSED"
+            && isLanLocalSendUnreachableProbeError(eNet) === true && isLanLocalSendUnreachableProbeError(eBody) === false
+            && isLanLocalSendUnreachableProbeError(e403) === false;
+        add("format_and_error_classification", pass, JSON.stringify({modelLine, noModelLine, unreachableLine}));
+    } catch (e) { add("format_and_error_classification", false, String((e as Error)?.stack || e)); }
+
+    resetBoth();
+    return {ok: checks.every(c => c.pass), checks};
 }
 
 const LOCAL_SEND_MIME_BY_EXT: Record<string, string> = {"123":"application/vnd.lotus-1-2-3",
