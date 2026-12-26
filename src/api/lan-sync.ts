@@ -932,6 +932,63 @@ const MOBILE_MAX_FILE_MB_DEFAULT = 20;
 const MOBILE_MAX_FILE_MB_CHOICES = [20, 50, 100];
 // 大文件分片大小:base64 后约 5.4MB/请求,断点续传的最小单位
 const CHUNK_BYTES = 4 * 1024 * 1024;
+
+/**
+ * 解析分片读取查询参数（参考 Syncthing 6be1ff848 "handle zero-size requests"）：
+ * - 显式 length=0 必须保留为 0（零字节请求是合法 no-op，供断点/空块调用方确认状态），
+ *   不能再用 `Number(x) || CHUNK_BYTES` 回退成整块读取；
+ * - 缺省/空串才使用默认长度；负数、小数、非数字、超安全整数直接判非法，由调用方返回 400。
+ */
+export function parseLanSyncReadOffset(raw: string | null | undefined): number | null {
+    if (raw === null || raw === undefined) return 0;
+    const s = String(raw).trim();
+    if (!s) return 0;
+    if (!/^\d+$/.test(s)) return null;
+    const n = Number(s);
+    return Number.isSafeInteger(n) ? n : null;
+}
+
+export function parseLanSyncReadLength(raw: string | null | undefined, fallback = CHUNK_BYTES, max = CHUNK_BYTES): number | null {
+    const cap = Number.isFinite(max) && max > 0 ? Math.floor(max) : CHUNK_BYTES;
+    const fb = Number.isFinite(fallback) && fallback >= 0 ? Math.min(cap, Math.floor(fallback)) : cap;
+    if (raw === null || raw === undefined) return fb;
+    const s = String(raw).trim();
+    if (!s) return fb;
+    if (!/^\d+$/.test(s)) return null;
+    const n = Number(s);
+    if (!Number.isSafeInteger(n)) return null;
+    return Math.min(cap, n);
+}
+
+/** 计算服务端实际要读取的窗口；ranged=false 保持旧版整文件读取语义。 */
+export function planLanSyncReadRange(input: {
+    ranged: boolean;
+    offsetRaw: string | null | undefined;
+    lengthRaw: string | null | undefined;
+    fileSize: number;
+    maxLength?: number;
+}): {offset: number; length: number; eof: boolean} | null {
+    const size = Math.max(0, Math.floor(Number(input.fileSize) || 0));
+    if (!input.ranged) return {offset: 0, length: size, eof: true};
+    const cap = input.maxLength && Number.isFinite(input.maxLength) && input.maxLength > 0
+        ? Math.floor(input.maxLength)
+        : CHUNK_BYTES;
+    const off = parseLanSyncReadOffset(input.offsetRaw);
+    const len = parseLanSyncReadLength(input.lengthRaw, cap, cap);
+    if (off === null || len === null) return null;
+    const offset = Math.min(off, size);
+    const length = Math.min(len, size - offset);
+    return {offset, length, eof: offset + length >= size};
+}
+
+/** 读/写窗口统一钳制：空窗口（含 length=0）返回 start=end 且不触发任何读取。 */
+export function clampLanSyncRangeWindow(offset: number, length: number, total: number): {start: number; end: number; length: number} {
+    const size = Math.max(0, Math.floor(Number(total) || 0));
+    const start = Math.max(0, Math.min(Math.floor(Number(offset) || 0), size));
+    const want = Math.max(0, Math.floor(Number(length) || 0));
+    const end = Math.min(size, start + want);
+    return {start, end, length: Math.max(0, end - start)};
+}
 // 旧版对端(不支持 offset 分片)单次整文件读取的上限;超过则明确要求升级
 const LEGACY_READ_LIMIT = 64 * 1024 * 1024;
 // 请求体上限:兼容旧版整文件上传(最大 64MB → base64 约 85MB)
@@ -4746,7 +4803,14 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             json(res, 409, {error: "文件尚未从云盘下载到本地（占位文件），已按任务开关跳过读取", code: "LAN_CLOUD_PLACEHOLDER"});
             return;
         }
-        if (!(await acquireLanIncomingRequestBudget(plugin, res, Number(query.get("length")) || CHUNK_BYTES, incomingLinkPair))) return;
+        const plannedOffset = parseLanSyncReadOffset(query.get("offset"));
+        const plannedLength = parseLanSyncReadLength(query.get("length"), CHUNK_BYTES);
+        if (plannedOffset === null || plannedLength === null) {
+            json(res, 400, {error: "读取范围参数无效"});
+            return;
+        }
+        // 零长度请求不需要占用入站读取预算，也不会触发文件读取（参考 Syncthing 6be1ff848）。
+        if (plannedLength > 0 && !(await acquireLanIncomingRequestBudget(plugin, res, plannedLength, incomingLinkPair))) return;
         try {
             const nreq = reqNode();
             const f = nreq("fs");
@@ -4758,10 +4822,9 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             let usedOffset = 0;
             try {
                 const st: any = await withFsTimeout(fh.stat(), 20000, rel);
-                const offset = Math.min(Math.max(0, Number(query.get("offset")) || 0), st.size);
+                const offset = Math.min(plannedOffset, st.size);
                 usedOffset = offset;
-                const want = Number(query.get("length")) || CHUNK_BYTES;
-                const length = Math.max(0, Math.min(want, st.size - offset));
+                const length = Math.min(plannedLength, st.size - offset);
                 const data = Buffer.allocUnsafe(length);
                 let read = 0;
                 // 异步读分片:同步 readSync 遇到云盘占用会把整个局域网服务线程一起卡住
@@ -4819,8 +4882,12 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 json(res, 400, {error: "参数无效"});
                 return;
             }
-            const offset = Math.max(0, Math.floor(Number(query.get("offset")) || 0));
-            const length = Math.max(1, Math.min(CHUNK_BYTES, Math.floor(Number(query.get("length")) || CHUNK_BYTES)));
+            const offset = parseLanSyncReadOffset(query.get("offset"));
+            const length = parseLanSyncReadLength(query.get("length"), CHUNK_BYTES);
+            if (offset === null || length === null) {
+                json(res, 400, {error: "读取范围参数无效"});
+                return;
+            }
             try {
                 const result = await forwardToAgent(agent, {op: "readRange", rootId, rel, offset, length});
                 const size = Number(result?.size) || 0;
@@ -4854,7 +4921,15 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             json(res, 409, {error: "文件尚未从云盘下载到本地（占位文件），已按任务开关跳过读取", code: "LAN_CLOUD_PLACEHOLDER"});
             return;
         }
-        if (!(await acquireLanIncomingRequestBudget(plugin, res, query.has("offset") ? (Number(query.get("length")) || CHUNK_BYTES) : CHUNK_BYTES, incomingLinkPair))) return;
+        const ranged = query.has("offset");
+        const plannedOffset = ranged ? parseLanSyncReadOffset(query.get("offset")) : 0;
+        const plannedLength = ranged ? parseLanSyncReadLength(query.get("length"), CHUNK_BYTES) : CHUNK_BYTES;
+        if (plannedOffset === null || plannedLength === null) {
+            json(res, 400, {error: "读取范围参数无效"});
+            return;
+        }
+        // 显式 length=0 为合法零字节请求：不占入站预算、不读取文件内容。
+        if (plannedLength > 0 && !(await acquireLanIncomingRequestBudget(plugin, res, plannedLength, incomingLinkPair))) return;
         let fh: any = null;
         try {
             const nreq = reqNode();
@@ -4869,14 +4944,22 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             }
             // offset 存在即分片读取;旧版客户端不带 offset,仍返回整文件,
             // 但超过 LEGACY_READ_LIMIT 会被整文件 base64 撑爆内存,直接要求升级。
-            const ranged = query.has("offset");
             if (!ranged && st.size > LEGACY_READ_LIMIT) {
                 json(res, 413, {error: `文件超过 ${Math.round(LEGACY_READ_LIMIT / 1024 / 1024)}MB,对端插件版本过旧,请升级后使用分片传输`});
                 return;
             }
-            const offset = ranged ? Math.min(Math.max(0, Number(query.get("offset")) || 0), st.size) : 0;
-            const want = ranged ? Number(query.get("length")) || CHUNK_BYTES : st.size;
-            const length = Math.max(0, Math.min(want, st.size - offset));
+            const plan = planLanSyncReadRange({
+                ranged,
+                offsetRaw: query.get("offset"),
+                lengthRaw: query.get("length"),
+                fileSize: st.size,
+            });
+            if (!plan) {
+                json(res, 400, {error: "读取范围参数无效"});
+                return;
+            }
+            const offset = plan.offset;
+            const length = plan.length;
             const buf = Buffer.alloc(length);
             let read = 0;
             while (read < length) {
@@ -7896,8 +7979,7 @@ const nativeSyncFs: SyncFs = {
         // 全异步:分块读可能上千次,同步 read 一旦被云盘机会锁挡住,
         // 整个渲染进程(含局域网服务)就会假死,而异步读最差只是超时跳过。
         const st: any = await withFsTimeout(f.promises.stat(full), 20000, rel);
-        const start = Math.max(0, Math.min(Number(offset) || 0, st.size));
-        const len = Math.max(0, Math.min(Number(length) || 0, st.size - start));
+        const {start, end, length: len} = clampLanSyncRangeWindow(offset, length, st.size);
         if (len <= 0) return {dataBase64: "", size: 0, total: st.size};
         const {buf, read} = await retryFsRead(rel, async () => {
             const out = Buffer.alloc(len);
@@ -8468,8 +8550,11 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
                 throw new Error(`文件尚未从云盘下载到本地（占位文件），已按任务开关跳过读取: ${rel}`);
             }
             if (!localFs.readRange) throw new Error("当前设备不支持分片读取");
-            const offset = Math.max(0, Math.floor(Number(args?.offset) || 0));
-            const length = Math.max(1, Math.min(CHUNK_BYTES, Math.floor(Number(args?.length) || CHUNK_BYTES)));
+            const offsetRaw = args?.offset === undefined || args?.offset === null ? null : String(args.offset);
+            const lengthRaw = args?.length === undefined || args?.length === null ? null : String(args.length);
+            const offset = parseLanSyncReadOffset(offsetRaw);
+            const length = parseLanSyncReadLength(lengthRaw, CHUNK_BYTES);
+            if (offset === null || length === null) throw new Error("读取范围参数无效");
             const part = await localFs.readRange(root, rel, offset, length);
             // 只有后端完全没给 mtimeMs 时才回退 stat;内核 readDir 偶尔拿不到更新时间(0),
             // 若因此每片都调 stat,kernelSyncFs.stat 会整读大文件一次,分片就退化成 18 次整读。
@@ -9111,12 +9196,11 @@ const kernelSyncFs: SyncFs = {
         const {entry} = await ensureKernelRangeEntry(root, rel);
         const f = await entry.fileHandle.getFile();
         const total = f.size;
-        const start = Math.max(0, Math.min(Math.floor(offset) || 0, total));
-        const want = Math.max(1, Math.floor(length) || 1);
-        const end = Math.min(total, start + want);
+        const {start, end, length: len} = clampLanSyncRangeWindow(offset, length, total);
+        entry.lastUsed = Date.now();
+        if (len <= 0) return {dataBase64: "", size: 0, total, mtimeMs: entry.mtimeMs || 0};
         const ab = await f.slice(start, end).arrayBuffer();
         const bytes = new Uint8Array(ab);
-        entry.lastUsed = Date.now();
         return {dataBase64: bytesToBase64(bytes), size: bytes.length, total, mtimeMs: entry.mtimeMs || 0};
     },
     async write(root: string, rel: string, dataBase64: string, mtimeMs: number): Promise<void> {
@@ -9418,6 +9502,15 @@ const sharedSyncFs: SyncFs = {
         return {bytes, size: bytes.length, total};
     },
     async readRange(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number}> {
+        // 零长度请求不发起分片读取，仅用 stat 返回真实总大小（避免 sharedReadRange 在 0 字节循环时把 total 误报为 0）。
+        if (!(Number(length) > 0)) {
+            let total = 0;
+            try {
+                const st = await sharedStat(joinPath(root, rel));
+                if (st && st.exists && !st.isDir) total = Math.max(0, Number(st.size) || 0);
+            } catch { /* stat 失败按 0 返回 */ }
+            return {dataBase64: "", size: 0, total};
+        }
         const {bytes, total} = await sharedReadRange(joinPath(root, rel), offset, length);
         return {dataBase64: bytesToBase64(bytes), size: bytes.length, total};
     },
@@ -15256,6 +15349,91 @@ export async function lanSyncFsGuards0584ForTest(): Promise<any> {
             record("rename_rejects_nonregular_post_target",
                 err.code === "LAN_NOT_REGULAR_FILE" && /重命名后/.test(err.message),
                 `${err.code}:${err.message}`);
+        }
+    } catch (e: any) {
+        record("harness_exception", false, String(e?.message || e));
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
+/** 调试/测试：0.6.585 零长度分片读取与读取边界校验（参考 Syncthing 6be1ff848 handle zero-size requests）。 */
+export function lanSyncZeroSize0585ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail: String(detail).slice(0, 260)} : {})});
+    };
+    try {
+        record("length_zero_preserved_vs_default",
+            parseLanSyncReadLength("0", CHUNK_BYTES) === 0
+            && parseLanSyncReadLength("", CHUNK_BYTES) === CHUNK_BYTES
+            && parseLanSyncReadLength(null, CHUNK_BYTES) === CHUNK_BYTES,
+            `zero=${parseLanSyncReadLength("0", CHUNK_BYTES)},default=${parseLanSyncReadLength(null, CHUNK_BYTES)}`);
+        record("length_rejects_invalid_and_clamps_large",
+            parseLanSyncReadLength("-1", CHUNK_BYTES) === null
+            && parseLanSyncReadLength("abc", CHUNK_BYTES) === null
+            && parseLanSyncReadLength("1.5", CHUNK_BYTES) === null
+            && parseLanSyncReadLength("999999999999999999999", CHUNK_BYTES) === null
+            && parseLanSyncReadLength(String(CHUNK_BYTES * 4), CHUNK_BYTES) === CHUNK_BYTES
+            && parseLanSyncReadLength("128", CHUNK_BYTES) === 128,
+            `max=${parseLanSyncReadLength(String(CHUNK_BYTES * 4), CHUNK_BYTES)},small=${parseLanSyncReadLength("128", CHUNK_BYTES)}`);
+        record("offset_parse_and_invalid",
+            parseLanSyncReadOffset(null) === 0
+            && parseLanSyncReadOffset("") === 0
+            && parseLanSyncReadOffset("0") === 0
+            && parseLanSyncReadOffset("123") === 123
+            && parseLanSyncReadOffset("-1") === null
+            && parseLanSyncReadOffset("abc") === null
+            && parseLanSyncReadOffset("1.5") === null,
+            `ok=${parseLanSyncReadOffset("123")},neg=${parseLanSyncReadOffset("-1")}`);
+        {
+            const plan = planLanSyncReadRange({ranged: true, offsetRaw: "10", lengthRaw: "0", fileSize: 4096});
+            record("plan_zero_length_mid_file_not_eof",
+                !!plan && plan.offset === 10 && plan.length === 0 && plan.eof === false,
+                JSON.stringify(plan));
+        }
+        {
+            const plan = planLanSyncReadRange({ranged: true, offsetRaw: "100", lengthRaw: "0", fileSize: 100});
+            record("plan_zero_length_at_eof",
+                !!plan && plan.offset === 100 && plan.length === 0 && plan.eof === true,
+                JSON.stringify(plan));
+        }
+        {
+            const plan = planLanSyncReadRange({ranged: true, offsetRaw: "4", lengthRaw: "999", fileSize: 10});
+            record("plan_small_file_clamped_eof",
+                !!plan && plan.offset === 4 && plan.length === 6 && plan.eof === true,
+                JSON.stringify(plan));
+        }
+        {
+            const plan = planLanSyncReadRange({ranged: true, offsetRaw: "0", lengthRaw: null, fileSize: CHUNK_BYTES * 2});
+            record("plan_default_length_uses_chunk_cap",
+                !!plan && plan.offset === 0 && plan.length === CHUNK_BYTES && plan.eof === false,
+                JSON.stringify(plan));
+        }
+        {
+            const plan = planLanSyncReadRange({ranged: false, offsetRaw: "bad", lengthRaw: "-9", fileSize: 12});
+            record("plan_full_read_unchanged",
+                !!plan && plan.offset === 0 && plan.length === 12 && plan.eof === true,
+                JSON.stringify(plan));
+        }
+        {
+            const a = planLanSyncReadRange({ranged: true, offsetRaw: "-1", lengthRaw: "10", fileSize: 100});
+            const b = planLanSyncReadRange({ranged: true, offsetRaw: "0", lengthRaw: "-1", fileSize: 100});
+            const c = planLanSyncReadRange({ranged: true, offsetRaw: "0", lengthRaw: "1.5", fileSize: 100});
+            record("plan_rejects_invalid_range",
+                a === null && b === null && c === null,
+                `${a}/${b}/${c}`);
+        }
+        {
+            const z = clampLanSyncRangeWindow(10, 0, 100);
+            const over = clampLanSyncRangeWindow(200, 10, 100);
+            const tail = clampLanSyncRangeWindow(5, 999, 100);
+            const empty = clampLanSyncRangeWindow(0, 0, 0);
+            record("clamp_window_zero_and_bounds",
+                z.start === 10 && z.end === 10 && z.length === 0
+                && over.start === 100 && over.end === 100 && over.length === 0
+                && tail.start === 5 && tail.end === 100 && tail.length === 95
+                && empty.start === 0 && empty.end === 0 && empty.length === 0,
+                JSON.stringify({z, over, tail, empty}));
         }
     } catch (e: any) {
         record("harness_exception", false, String(e?.message || e));

@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.585",
+        title: "零长度分片读取与边界校验",
+        body: [
+            "- 参考 Syncthing `6be1ff848`（fix(protocol): handle zero-size requests）：局域网同步分片读取显式传入 `length=0` 时保留为合法零字节请求，不再用 `Number(x) || CHUNK_BYTES` 回退成整块 `CHUNK_BYTES` 或强制至少 1 字节；仅缺省/空串时使用默认分块长度",
+            "- 新增 `parseLanSyncReadOffset`、`parseLanSyncReadLength`、`planLanSyncReadRange` 与 `clampLanSyncRangeWindow`，统一 `/api/lan-sync/read`、`/api/lan-sync/read-bin`、设备隧道 `readRange` 转发与 `handleAgentOp` 的范围解析：负数、小数、非数字、超安全整数等非法 offset/length 返回 400「读取范围参数无效」，超大 length 钳制到 `CHUNK_BYTES`；零长度请求不占用入站请求预算、不读取文件内容并返回空 data/size=0 与真实 total/eof",
+            "- 原生 `nativeSyncFs.readRange`、移动端内核 `kernelSyncFs.readRange` 与共享存储 `sharedSyncFs.readRange`（底层 `sharedReadRange`）统一按零长度窗口返回真实 total（共享存储不再在零字节循环里把 total 误报为 0）；旧版整文件读取与非法文件名/路径边界保持原语义",
+            "- 新增 `lanSyncZeroSize0585ForTest` 自检（10 项：显式 0 与缺省/空串区分、非法值与上限钳制、offset 解析、文件中段零长度非 EOF、文件末尾零长度 EOF、小文件钳制 EOF、默认分块上限、整文件旧路径不变、非法范围拒绝、窗口边界钳制）及插件钩子 `lanSyncZeroSize0585ForTestHook`；所有改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.584",
         title: "重命名类型校验与忽略文件符号链接读取",
         body: [
