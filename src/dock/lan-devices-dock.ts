@@ -692,6 +692,15 @@ export function openLanFavoriteEditDialog(
             }
         })();
     });
+    // 参考 LocalSend 39584ae2：在任一文本输入框按 Enter 等同于点击保存/探测（IME 组合输入期间不触发）。
+    root.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" || e.isComposing) return;
+        const target = e.target as HTMLInputElement | null;
+        if (!target || target.tagName !== "INPUT") return;
+        if (/^(checkbox|radio|button|submit)$/i.test(target.type || "")) return;
+        e.preventDefault();
+        saveBtn.click();
+    });
     return modal;
 }
 

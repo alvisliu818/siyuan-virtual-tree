@@ -1090,12 +1090,19 @@ export async function applyLanSyncConfigBackup(plugin: Plugin & {config: any}, r
     };
 }
 
+/** 支持包中不应出现的凭据类字段名（参考 Syncthing 9e262d84d 支持包配置脱敏；含 TLS/签名私钥）。 */
+function isLanSecretFieldName(key: string): boolean {
+    const k = String(key || "");
+    return /token|password|passwd|secret|passphrase|pin$|pinCode$/i.test(k)
+        || /(?:^|[a-z])(?:api|tls|private|signing|encryption|custom)_?key$|^key$/i.test(k);
+}
+
 function redactSecretValues(value: any): any {
     if (Array.isArray(value)) return value.map(redactSecretValues);
     if (value && typeof value === "object") {
         const out: Record<string, any> = {};
         for (const [key, raw] of Object.entries(value)) {
-            if (/token|password|passwd|secret|passphrase|pin$/i.test(key)) {
+            if (isLanSecretFieldName(key)) {
                 out[key] = typeof raw === "string" && raw ? "(已脱敏)" : raw;
             } else {
                 out[key] = redactSecretValues(raw);
@@ -1106,7 +1113,7 @@ function redactSecretValues(value: any): any {
     return value;
 }
 
-/** 供支持包使用的脱敏 LAN 配置：JSON 字符串字段展开为可读对象，令牌/密码类字段一律替换为“(已脱敏)”。 */
+/** 供支持包使用的脱敏 LAN 配置：JSON 字符串字段展开为可读对象，令牌/密码/私钥类字段一律替换为“(已脱敏)”。 */
 export function buildLanSyncRedactedConfig(plugin: Plugin & {config: any}): Record<string, any> {
     const config = plugin?.config || {};
     const out: Record<string, any> = {};
@@ -1376,7 +1383,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         "文件说明：",
         "- diagnostics.txt：可读诊断报告（配置摘要、运行态、任务、最近事件与同步记录），不含令牌明文",
         "- metrics.txt：Prometheus 文本格式运行指标（服务/连接/传输统计/任务文件与字节/设备活跃；参考 Syncthing /metrics 与支持包 metrics.txt）",
-        "- config.redacted.json：局域网同步配置脱敏副本（令牌/密码类字段替换为“(已脱敏)”）",
+        "- config.redacted.json：局域网同步配置脱敏副本（令牌/密码/私钥类字段替换为“(已脱敏)”）",
         "- runtime.json：机器可读运行态（并发槽位、实时监听、待补同步、自动连接、失败项、待确认访问、设备与文件夹统计摘要/快照、对端完成度与总体同步进度、待处理清单摘要、任务参数、服务监听/最近连接/发现错误/系统错误、系统路径、版本平台、系统日志数与最近事件）",
         "- errors.json：本次运行会话记录的系统错误（仅存在系统错误时附带；参考 Syncthing 支持包 errors.json；已脱敏令牌/密码参数）",
         "- log-inmemory.txt：本次运行会话的系统日志（内存环形缓冲最多 1000 条，按时间正序；参考 Syncthing 支持包 log-inmemory.txt / /rest/system/log）",
@@ -1394,7 +1401,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         "- discovery-cache.json：当前发现缓存（设备 ID、名称、协议、protocol://host:port 地址列表与最近发现时间；参考 Syncthing /rest/system/discovery；不含令牌）",
         "- discovery-logs.txt：本次运行会话的发现调试日志（[HH:mm:ss] 文本，最多 200 条；参考 LocalSend DiscoveryDebugPage）",
         "",
-        "隐私说明：本支持包中的令牌/密码均已脱敏，不包含可用连接凭据；如需迁移完整配置请使用设置页的“导出配置”。",
+        "隐私说明：本支持包中的令牌/密码/私钥均已脱敏，不包含可用连接凭据；如需迁移完整配置请使用设置页的“导出配置”。",
         "",
     ].join("\n");
     const systemErrors = getLanSystemErrors();

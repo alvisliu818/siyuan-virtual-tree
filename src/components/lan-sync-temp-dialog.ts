@@ -897,8 +897,7 @@ function openLanTempQuickRenameDialog(
     const close = (): void => {
         try { modal.destroy(); } catch { /* 忽略 */ }
     };
-    q("#syfe-lanquick-cancel").addEventListener("click", close);
-    q("#syfe-lanquick-apply").addEventListener("click", () => {
+    const applyQuickRename = (): void => {
         const mode = currentMode();
         const res = applyLanTempPendingQuickRename(plugin as any, transfer.id, {
             mode,
@@ -912,6 +911,17 @@ function openLanTempQuickRenameDialog(
         }
         close();
         onDone(mode === "random" ? `已随机重命名 ${keptCount} 个文件` : `已按计数器重命名 ${keptCount} 个文件`);
+    };
+    q("#syfe-lanquick-cancel").addEventListener("click", close);
+    q("#syfe-lanquick-apply").addEventListener("click", applyQuickRename);
+    // 参考 LocalSend 39584ae2：在文本输入框中按 Enter 直接确认本次修改（IME 组合输入期间不触发）。
+    modal.element.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" || e.isComposing) return;
+        const target = e.target as HTMLInputElement | null;
+        if (!target || target.tagName !== "INPUT") return;
+        if (/^(checkbox|radio|button|submit)$/i.test(target.type || "")) return;
+        e.preventDefault();
+        applyQuickRename();
     });
 }
 

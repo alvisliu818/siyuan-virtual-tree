@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.565",
+        title: "支持包私钥脱敏与表单回车确认",
+        body: [
+            "- 诊断支持包配置脱敏范围扩展至私钥字段（参考 Syncthing 既有提交 `9e262d84d`）：`config.redacted.json` 中自定义 HTTPS 证书私钥 `lanTempLocalSendTlsKey`、`lanTempLocalSendCustomKey` 及 TLS/签名/API 私钥类配置统一替换为「(已脱敏)」，不再随支持包导出；支持包 README 隐私说明与脱敏配置说明同步注明私钥已脱敏，`localsend-identity.json` 继续不包含 `privateKey`",
+            "- 快捷重命名与收藏设备表单支持按 Enter 确认（参考 LocalSend 既有提交 `39584ae2`）：临时传送「快捷重命名」前缀输入框、收藏设备「添加/编辑收藏」的文本输入框按 Enter 与点击确认/保存等效，中文输入法组合输入（`isComposing`）期间不触发，勾选框与按钮不重复触发",
+            "- 外部版本命令空白/空引号参数明确报错（参考 Syncthing 既有提交 `733f63592`）：命令仅含空白或 `\"\"`/`''` 时抛出「外部版本命令为空」，不再进入 spawn 返回系统 ENOENT 错误",
+            "- 支持包脱敏自检与空白外部版本命令自检钩子补齐，完成独立测试库桌面与安卓模拟器验证，更新局域网同步与收发说明文档",
+        ].join("\n"),
+    },
+    {
         version: "0.6.564",
         title: "发送源文件不可读真实报错",
         body: [

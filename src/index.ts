@@ -14400,12 +14400,22 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             await runExternalLanVersionCommand(`node ${archiveScript} %FILE_PATH% %FOLDER_PATH% %RELATIVE_PATH%`, root, "ver.txt", "FOO=bar\nBAZ=\"hello world\"\nFOO=2");
             const archivedFile = pathMod.join(root, "archived", "ver.txt");
             const envFile = pathMod.join(root, "env.json");
+            const blankCommandErrors: string[] = [];
+            for (const cmd of ["   ", "\t\n", "\"\"", "''"]) {
+                try {
+                    await runExternalLanVersionCommand(cmd, root, "ver.txt");
+                    blankCommandErrors.push("NO_ERROR");
+                } catch (e) {
+                    blankCommandErrors.push(String((e as Error)?.message || e));
+                }
+            }
             fsIntegration = {
                 copyMatch,
                 sourceKept,
                 externalSourceMoved: !fsMod.existsSync(verFile),
                 archivedMatch: fsMod.existsSync(archivedFile) && fsMod.readFileSync(archivedFile, "utf8") === "old-version",
                 env: fsMod.existsSync(envFile) ? JSON.parse(fsMod.readFileSync(envFile, "utf8")) : null,
+                blankCommandErrors,
             };
             fsMod.rmSync(root, {recursive: true, force: true});
         } catch (e) {
@@ -17524,6 +17534,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 hasBackupDir: diagnostics.includes("配置备份目录"),
                 hasWritableDir: diagnostics.includes("inWritableDir"),
             },
+            redactionChecks: (() => {
+                const cfgText = String(bundle.files["config.redacted.json"] || "");
+                return {
+                    tlsKeyFieldRedacted: !Object.prototype.hasOwnProperty.call(cfg || {}, "lanTempLocalSendTlsKey")
+                        || cfg.lanTempLocalSendTlsKey === ""
+                        || cfg.lanTempLocalSendTlsKey === "(已脱敏)",
+                    privateKeyPemInRedactedConfig: /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(cfgText),
+                    privateKeyIncludedFalse: /"privateKeyIncluded": false/.test(String(bundle.files["localsend-identity.json"] || "")),
+                };
+            })(),
         });
     }
 

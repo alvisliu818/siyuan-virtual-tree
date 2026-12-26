@@ -10026,7 +10026,7 @@ export async function runExternalLanVersionCommand(command: string, folderPath: 
     const folderAbs = resolveRootAbs(folderPath);
     const fileAbs = pathMod.join(folderAbs, rel);
     const rawArgs = splitLanCommandLine(command);
-    if (!rawArgs.length) throw new Error("外部版本命令为空");
+    if (!rawArgs.length || !String(rawArgs[0] ?? "").trim()) throw new Error("外部版本命令为空");
     const vars: Record<string, string> = {
         "%FOLDER_PATH%": folderAbs,
         "%FILE_PATH%": fileAbs,
