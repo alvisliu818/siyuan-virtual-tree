@@ -7076,9 +7076,13 @@ function localSendAbortError(): Error {
     return err;
 }
 
-function localSendParseJson(bytes: Buffer | Uint8Array): any {
+/** 移动端经内核代理上传单个第三方互传文件的内存上限（整文件需一次交由 fetch 发送）。 */
+const LOCALSEND_MOBILE_SINGLE_FILE_MAX_BYTES = 64 * 1024 * 1024;
+const LOCALSEND_MOBILE_HTTPS_UNSUPPORTED = "移动端暂不支持 HTTPS 第三方互传（自签证书固定需桌面端）；请关闭对端 HTTPS 或改用思源桌面端";
+
+function localSendParseJson(bytes: Uint8Array): any {
     try {
-        const text = Buffer.from(bytes as any).toString("utf8").trim();
+        const text = new TextDecoder().decode(bytes).trim();
         return text ? JSON.parse(text) : null;
     } catch {
         return null;
@@ -7093,8 +7097,6 @@ interface LocalSendEndpointInfo {
 }
 
 function localSendEndpointInfo(baseUrl: string): LocalSendEndpointInfo {
-    const req = getNativeRequire();
-    if (!req?.("http")) throw new Error("第三方互传 v2 直连发送需要思源桌面端");
     let url: URL;
     try {
         url = new URL(baseUrl);
@@ -7108,6 +7110,10 @@ function localSendEndpointInfo(baseUrl: string): LocalSendEndpointInfo {
     const tls = protocol === "https:";
     const port = Number(url.port) || (tls ? 443 : 80);
     return {baseUrl: `${protocol}//${url.hostname}:${port}`, hostname, port, tls};
+}
+
+function hasLocalSendNativeHttp(): boolean {
+    try { return !!getNativeRequire()?.("http"); } catch { return false; }
 }
 
 /** 与 LocalSend 客户端一致：先以本机自签证书（同时作客户端证书）完成 mTLS 握手，
@@ -7251,15 +7257,14 @@ export async function localSendRawRequest(
     pathQuery: string,
     method: "GET" | "POST",
     headers: Record<string, string>,
-    body: string | null,
+    body: string | Uint8Array | null,
     timeoutMs: number,
     signal?: AbortSignal,
     expectedFingerprint?: string,
     opts?: {maxResponseBytes?: number},
-): Promise<{status: number; bytes: Buffer; fingerprint?: string}> {
+): Promise<{status: number; bytes: Uint8Array; fingerprint?: string}> {
     const ep = localSendEndpointInfo(baseUrl);
-    const reqMod = getNativeRequire()?.("http");
-    if (!reqMod) throw new Error("第三方互传 v2 直连发送需要思源桌面端");
+    const reqMod = hasLocalSendNativeHttp() ? getNativeRequire()?.("http") : null;
     const logStartedAt = Date.now();
     const logPeer = `${ep.hostname.includes(":") ? `[${ep.hostname}]` : ep.hostname}:${ep.port}`;
     const recordRequestLog = (status: number, bytes: number, aborted = false): void => {
@@ -7278,7 +7283,47 @@ export async function localSendRawRequest(
             });
         } catch { /* 日志失败不影响请求 */ }
     };
-    const payload = body == null ? null : Buffer.from(body, "utf8");
+    if (!reqMod) {
+        if (ep.tls) throw new Error(LOCALSEND_MOBILE_HTTPS_UNSUPPORTED);
+        if (signal?.aborted) throw localSendAbortError();
+        const mobileHeaders = withLanOutgoingHeaders(headers, {close: false});
+        if (body !== null) delete mobileHeaders["Content-Length"];
+        let resp: {status: number; bytes: ArrayBuffer};
+        try {
+            resp = await localHttp(ep.baseUrl + pathQuery, method, mobileHeaders, body, timeoutMs, {
+                maxResponseBytes: opts?.maxResponseBytes ?? LAN_LOCALSEND_JSON_MAX_RESPONSE_BYTES,
+                signal,
+            });
+        } catch (e) {
+            const aborted = signal?.aborted === true || String((e as any)?.name || "") === "AbortError";
+            recordRequestLog(0, 0, aborted);
+            if (!aborted) {
+                recordLanDeviceOutbound({
+                    baseUrl,
+                    protocol: "http",
+                    host: ep.hostname,
+                    port: ep.port,
+                    fingerprint: expectedFingerprint || "",
+                    ok: false,
+                    error: redactLanTempHttpErrorText((e as Error)?.message || e),
+                });
+            }
+            if (signal?.aborted) throw localSendAbortError();
+            throw e instanceof Error ? e : new Error(String(e));
+        }
+        const bytes = new Uint8Array(resp.bytes);
+        recordRequestLog(resp.status, bytes.length);
+        recordLanDeviceOutbound({
+            baseUrl,
+            protocol: "http",
+            host: ep.hostname,
+            port: ep.port,
+            fingerprint: expectedFingerprint || "",
+            ok: true,
+        });
+        return {status: resp.status, bytes};
+    }
+    const payload = body == null ? null : (typeof body === "string" ? Buffer.from(body, "utf8") : Buffer.from(body));
     const reqHeaders: Record<string, string | number> = {...withLanOutgoingHeaders(headers, {close: true})};
     if (payload) reqHeaders["Content-Length"] = payload.length;
     else if (method === "POST") reqHeaders["Content-Length"] = 0;
@@ -7616,7 +7661,82 @@ async function localSendUploadFile(
     });
 }
 
-function localSendHttpError(phase: "ping" | "prepare" | "upload" | "download", status: number, bytes: Buffer): any {
+/** 读取内存/共享目录源文件为单块字节（移动端经内核代理上传 LocalSend v2 单文件时使用）。 */
+async function localSendReadEntryBytes(
+    entry: TempSendScanEntry,
+    signal?: AbortSignal,
+    onBytes?: (n: number) => void,
+): Promise<Uint8Array> {
+    const size = Math.max(0, Number(entry.size) || 0);
+    if (entry.bytes) {
+        if (entry.bytes.length !== size) throw new Error(`读取源文件失败：${entry.rel}（大小不一致）`);
+        return entry.bytes;
+    }
+    if (!hasLocalSendNativeHttp() && size > LOCALSEND_MOBILE_SINGLE_FILE_MAX_BYTES) {
+        throw new Error(`移动端第三方互传暂不支持超过 64 MB 的单文件（${entry.rel}）；请使用思源设备间临时传送或桌面端`);
+    }
+    const out = new Uint8Array(size);
+    let offset = 0;
+    if (isSharedStoragePath(entry.absPath)) {
+        while (offset < size) {
+            checkAbort(signal);
+            const length = Math.min(LAN_TEMP_CHUNK_BYTES, size - offset);
+            let part: any;
+            try {
+                part = await sharedReadRange(entry.absPath, offset, length);
+            } catch (e) {
+                throw tempReadableFileError(entry.rel, e);
+            }
+            if (!part?.bytes || part.bytes.length !== length) {
+                throw tempReadableFileError(entry.rel, new Error(`读取共享文件夹内容不足（期望 ${length} 字节，实际 ${part?.bytes?.length || 0} 字节）`));
+            }
+            out.set(part.bytes, offset);
+            offset += part.bytes.length;
+            try { onBytes?.(offset); } catch { /* 忽略 */ }
+        }
+        return out;
+    }
+    const {fs} = readNodeFs();
+    while (offset < size) {
+        checkAbort(signal);
+        const length = Math.min(LAN_TEMP_CHUNK_BYTES, size - offset);
+        const chunk = readFileChunk(fs, entry.absPath, offset, length, entry.rel);
+        out.set(chunk, offset);
+        offset += chunk.length;
+        try { onBytes?.(offset); } catch { /* 忽略 */ }
+    }
+    return out;
+}
+
+/** 上传单个 LocalSend v2 文件：桌面磁盘文件继续流式直连；移动端 shared:// 与内存虚拟文件经内核代理二进制上传。 */
+async function localSendUploadEntry(
+    baseUrl: string,
+    pathQuery: string,
+    entry: TempSendScanEntry,
+    opts: {signal?: AbortSignal; onBytes?: (n: number) => void; expectedFingerprint?: string; label?: string},
+): Promise<{status: number; bytes: Uint8Array}> {
+    const ep = localSendEndpointInfo(baseUrl);
+    await assertTempSendEntryReadable(entry);
+    if (hasLocalSendNativeHttp() && !entry.bytes && !isSharedStoragePath(entry.absPath)) {
+        const resp = await localSendUploadFile(baseUrl, pathQuery, entry.absPath, entry.size, opts);
+        return {status: resp.status, bytes: resp.bytes};
+    }
+    if (ep.tls) throw new Error(LOCALSEND_MOBILE_HTTPS_UNSUPPORTED);
+    const sendPlugin = (globalThis as any)?.syfePlugin;
+    await throttleTempBytes(sendPlugin, "send", entry.size, opts.signal, baseUrl);
+    checkAbort(opts.signal);
+    const bytes = await localSendReadEntryBytes(entry, opts.signal);
+    if (bytes.length !== entry.size) throw new Error(`读取源文件失败：${entry.rel}（大小不一致）`);
+    try { opts.onBytes?.(0); } catch { /* 忽略 */ }
+    const resp = await localSendRawRequest(baseUrl, pathQuery, "POST", {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(entry.size),
+    }, bytes, 120000, opts.signal, opts.expectedFingerprint, {maxResponseBytes: LAN_LOCALSEND_UPLOAD_MAX_RESPONSE_BYTES});
+    try { opts.onBytes?.(entry.size); } catch { /* 忽略 */ }
+    return resp;
+}
+
+function localSendHttpError(phase: "ping" | "prepare" | "upload" | "download", status: number, bytes: Uint8Array): any {
     const data = localSendParseJson(bytes);
     const detail = redactLanTempHttpErrorText(String(data?.error || data?.message || "").trim());
     const err: any = new Error("请求失败");
@@ -7694,7 +7814,7 @@ export async function lanTempLocalSendPing(baseUrl: string, timeoutMs = 6000): P
     const base = normalizeLocalSendBase(baseUrl);
     if (!base) throw new Error("无法识别第三方互传地址");
     const ep = localSendEndpointInfo(base);
-    let resp: {status: number; bytes: Buffer; fingerprint?: string};
+    let resp: {status: number; bytes: Uint8Array; fingerprint?: string};
     try {
         resp = await localSendRawRequest(base, "/api/localsend/v2/info", "GET", {Accept: "application/json"}, null, timeoutMs);
     } catch (e) {
@@ -7744,7 +7864,7 @@ export async function lanTempLocalSendRegister(baseUrl: string, timeoutMs = 6000
     if (!base) throw new Error("无法识别第三方互传地址");
     const ep = localSendEndpointInfo(base);
     const body = JSON.stringify(localSendOwnRegisterPayload());
-    let resp: {status: number; bytes: Buffer; fingerprint?: string};
+    let resp: {status: number; bytes: Uint8Array; fingerprint?: string};
     try {
         resp = await localSendRawRequest(base, "/api/localsend/v2/register", "POST", {
             "Content-Type": "application/json",
@@ -7787,7 +7907,7 @@ export async function lanTempLocalSendV3Nonce(baseUrl: string, timeoutMs = 6000,
     if (!base) throw new Error("无法识别第三方互传地址");
     const ep = localSendEndpointInfo(base);
     const generated = generateLocalSendV3Nonce();
-    let resp: {status: number; bytes: Buffer; fingerprint?: string};
+    let resp: {status: number; bytes: Uint8Array; fingerprint?: string};
     try {
         resp = await localSendRawRequest(base, "/api/localsend/v3/nonce", "POST", {
             "Content-Type": "application/json",
@@ -7842,7 +7962,7 @@ export async function lanTempLocalSendV3Register(baseUrl: string, timeoutMs = 60
     if (own.deviceModel) payload.deviceModel = own.deviceModel;
     if (own.deviceType) payload.deviceType = own.deviceType;
     if (own.download === true) payload.hasWebInterface = true;
-    let resp: {status: number; bytes: Buffer; fingerprint?: string};
+    let resp: {status: number; bytes: Uint8Array; fingerprint?: string};
     try {
         resp = await localSendRawRequest(base, "/api/localsend/v3/register", "POST", {
             "Content-Type": "application/json",
@@ -8507,25 +8627,41 @@ async function lanTempLocalSendSendPaths(
     paths: string[],
     opts: LanTempSendOptions = {},
 ): Promise<LanTempSendResult> {
-    const {fs} = readNodeFs();
     const report = (p: LanTempSendProgress): void => {
         try { opts.onProgress?.(p); } catch { /* 忽略 */ }
     };
     const base = normalizeLocalSendBase(conn.baseUrl);
     if (!base) throw new Error("无法识别第三方互传目标地址");
-    // 提前校验协议（http/https 均支持；https 需要桌面端证书身份）
-    localSendEndpointInfo(base);
+    const ep = localSendEndpointInfo(base);
+    // 移动端没有 Node http/TLS，仅支持经思源内核代理访问 HTTP 对端；HTTPS 需要桌面端证书固定。
+    if (!hasLocalSendNativeHttp() && ep.tls) throw new Error(LOCALSEND_MOBILE_HTTPS_UNSUPPORTED);
     const expectedFp = normalizeLocalSendFingerprint(conn.fingerprint);
     await verifyLocalSendHttpSavedFingerprint(base, expectedFp);
     const cleanPaths = (Array.isArray(paths) ? paths : []).map(p => String(p || "").trim()).filter(Boolean);
-    if (!cleanPaths.length) throw new Error("请先选择要发送的文件或文件夹");
+    const virtualFiles = Array.isArray(opts.virtualFiles) ? opts.virtualFiles : [];
+    const extraVirtualFiles = Array.isArray(opts.extraVirtualFiles) ? opts.extraVirtualFiles : [];
+    if (!cleanPaths.length && !virtualFiles.length && !extraVirtualFiles.length) throw new Error("请先选择要发送的文件或文件夹");
     checkAbort(opts.signal);
     report({stage: "scanning", message: "正在扫描本地文件…", current: 0, total: 0, bytesDone: 0, bytesTotal: 0});
-    const scan = scanTempSendPaths(cleanPaths, report);
+    const virtualScan = (list: Array<{rel: string; bytes: Uint8Array; mtimeMs?: number}>): TempSendScanEntry[] => list.map(v => {
+        const rel = cleanTempRel(String(v.rel || ""));
+        return {rel, absPath: rel, size: v.bytes?.length || 0, mtimeMs: Number(v.mtimeMs) || Date.now(), bytes: v.bytes};
+    });
+    const extraScan = virtualScan(extraVirtualFiles);
+    let scan: TempSendScanEntry[];
+    if (virtualFiles.length) {
+        scan = validateTempSendScan([...virtualScan(virtualFiles), ...extraScan]);
+    } else if (!hasLocalSendNativeHttp()) {
+        const shared = cleanPaths.length ? await scanTempSharedSendPaths(cleanPaths, report) : [];
+        scan = validateTempSendScan([...shared, ...extraScan]);
+    } else {
+        const disk = cleanPaths.length ? scanTempSendPaths(cleanPaths, report) : [];
+        scan = validateTempSendScan([...disk, ...extraScan]);
+    }
     const totalBytes = scan.reduce((n, f) => n + f.size, 0);
     checkAbort(opts.signal);
     // 扫描后、发起 prepare-upload 前先验证源文件仍可读且大小未变，避免源文件消失时仍建立对端会话。
-    for (const item of scan) assertTempDiskSourceReadable(fs, item.absPath, item.size, item.rel);
+    for (const item of scan) await assertTempSendEntryReadable(item);
     const sendPlugin = (globalThis as any)?.syfePlugin;
     if (lanTempCreateChecksumsEnabled(sendPlugin)) {
         let hashedBytes = 0;
@@ -8540,7 +8676,7 @@ async function lanTempLocalSendSendPaths(
                 bytesDone: hashedBytes,
                 bytesTotal: totalBytes,
             });
-            item.sha256 = hashLocalFile(fs, item.absPath, item.size, (n) => {
+            item.sha256 = await hashTempSendEntry(item, (n) => {
                 hashedBytes += n;
                 report({
                     stage: "hashing",
@@ -8550,7 +8686,7 @@ async function lanTempLocalSendSendPaths(
                     bytesDone: Math.min(totalBytes, hashedBytes),
                     bytesTotal: totalBytes,
                 });
-            }, item.rel);
+            });
         }
     }
     checkAbort(opts.signal);
@@ -8603,7 +8739,7 @@ async function lanTempLocalSendSendPaths(
         && typeof opts.messagePreview === "string"
         && !!opts.messagePreview
         && !opts.messagePreview.includes("\0")
-        && Buffer.byteLength(opts.messagePreview, "utf8") <= LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES
+        && tempUtf8ByteLength(opts.messagePreview) <= LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES
         ? opts.messagePreview
         : "";
     for (let i = 0; i < scan.length; i++) {
@@ -8634,7 +8770,7 @@ async function lanTempLocalSendSendPaths(
     let tokens: Record<string, string> = {};
     let remoteCancelled = false;
     try {
-        let prepResp: {status: number; bytes: Buffer};
+        let prepResp: {status: number; bytes: Uint8Array};
         try {
             prepResp = await localSendRawRequest(
                 base,
@@ -8761,10 +8897,10 @@ async function lanTempLocalSendSendPaths(
             const token = typeof tokens[fid] === "string" ? String(tokens[fid]) : "";
             if (!token) return;
             // 等待接收方确认期间源文件也可能被删除/替换：上传前再次校验，发现异常抛出真实原因并走 cancel。
-            assertTempDiskSourceReadable(fs, entry.absPath, entry.size, entry.rel);
+            await assertTempSendEntryReadable(entry);
             const qs = `sessionId=${encodeURIComponent(sessionId)}&fileId=${encodeURIComponent(fid)}&token=${encodeURIComponent(token)}`;
             reportUpload(i, `发送 ${i + 1}/${scan.length}: ${entry.rel}`);
-            let uploadResp: {status: number; bytes: Buffer} = {status: 0, bytes: Buffer.alloc(0)};
+            let uploadResp: {status: number; bytes: Uint8Array} = {status: 0, bytes: new Uint8Array(0)};
             for (let attempt = 1; attempt <= 3; attempt++) {
                 checkAbort(uploadAbort.signal);
                 let fileBytesSent = 0;
@@ -8773,7 +8909,7 @@ async function lanTempLocalSendSendPaths(
                     reportUpload(i, `校验不一致，重试 ${attempt}/3: ${entry.rel}`);
                 }
                 try {
-                    uploadResp = await localSendUploadFile(base, "/api/localsend/v2/upload?" + qs, entry.absPath, entry.size, {
+                    uploadResp = await localSendUploadEntry(base, "/api/localsend/v2/upload?" + qs, entry, {
                         signal: uploadAbort.signal,
                         expectedFingerprint: expectedFp,
                         label: entry.rel,
@@ -8891,7 +9027,7 @@ export async function lanTempLocalSendPrepareDownload(baseUrl: string, opts: Lan
     const pin = normalizeLanTempPin(opts.pin);
     if (pin) params.set("pin", pin);
     const qs = params.toString();
-    let resp: {status: number; bytes: Buffer; fingerprint?: string};
+    let resp: {status: number; bytes: Uint8Array; fingerprint?: string};
     try {
         resp = await localSendRawRequest(
             base,
@@ -9489,9 +9625,6 @@ export async function lanTempSendText(
     const pad = (n: number) => String(n).padStart(2, "0");
     const tempFileName = `message-${stamp.getFullYear()}${pad(stamp.getMonth() + 1)}${pad(stamp.getDate())}-${pad(stamp.getHours())}${pad(stamp.getMinutes())}${pad(stamp.getSeconds())}.txt`;
     if (isMobileFrontend() && !getNativeRequire()) {
-        if (conn.protocol === "localsend") {
-            throw new Error("移动端暂不支持直接向第三方互传 v2 设备发送文本，请使用思源设备间临时传送");
-        }
         const bytes = new TextEncoder().encode(content);
         const res = await lanTempSendPaths(conn, [], {
             ...opts,
@@ -9611,30 +9744,6 @@ async function lanTempSendPathsInner(
     const extraVirtualFiles = Array.isArray(opts.extraVirtualFiles) ? opts.extraVirtualFiles : [];
     const cleanPaths = (Array.isArray(paths) ? paths : []).map(p => String(p || "").trim()).filter(Boolean);
     if (conn.protocol === "localsend") {
-        if (!getNativeRequire() && (virtualFiles.length > 0 || extraVirtualFiles.length > 0 || isMobileFrontend())) {
-            throw new Error("移动端暂不支持直接向第三方互传 v2 设备发送文件，请使用思源设备间临时传送");
-        }
-        if (extraVirtualFiles.length) {
-            const {fs, path: pathMod} = readNodeFs();
-            let osMod: any = null;
-            try { osMod = getNativeRequire()?.("os"); } catch { /* 忽略 */ }
-            const base = String(osMod?.tmpdir?.() || "").trim() || (pathMod.sep === "\\" ? "C:\\Windows\\Temp" : "/tmp");
-            const dir = pathMod.join(base, `syfe-lantemp-batch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
-            try {
-                fs.mkdirSync(dir, {recursive: true});
-                const materialized: string[] = [];
-                for (const v of extraVirtualFiles) {
-                    const rel = cleanTempRel(String(v.rel || ""));
-                    const baseName = rel.split("/").pop() || rel;
-                    const abs = pathMod.join(dir, baseName);
-                    fs.writeFileSync(abs, v.bytes || new Uint8Array());
-                    materialized.push(abs);
-                }
-                return await lanTempLocalSendSendPaths(conn, [...cleanPaths, ...materialized], {...opts, extraVirtualFiles: undefined});
-            } finally {
-                try { fs.rmSync(dir, {recursive: true, force: true}); } catch { /* 忽略清理失败 */ }
-            }
-        }
         return await lanTempLocalSendSendPaths(conn, cleanPaths, opts);
     }
     const report = (p: LanTempSendProgress): void => {
@@ -10022,6 +10131,64 @@ export async function lanTempDiskSpace0572ForTest(): Promise<any> {
     return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
 }
 /** 0.6.573 自检：网页互传上传逐文件进度计算、取消上传按钮与服务端取消通知（纯逻辑 + 内嵌脚本语法）。 */
+/** 0.6.574 移动端第三方互传 HTTP 发送与探测测试：
+ *  纯逻辑检查 + 可选 baseUrl 端到端探测/文本发送（桌面经 Node 直连，安卓经内核代理）。 */
+export async function lanTempLocalSend0574ForTest(input?: {baseUrl?: string; httpsBaseUrl?: string; text?: string}): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: string}> = [];
+    const add = (name: string, ok: boolean, detail?: string): void => {
+        checks.push({name, ok: !!ok, ...(detail ? {detail} : {})});
+    };
+    try {
+        const http = localSendEndpointInfo("http://192.168.1.8:53317");
+        add("endpoint_http_no_node", http.tls === false && http.port === 53317 && http.hostname === "192.168.1.8");
+        const https = localSendEndpointInfo("https://example.local");
+        add("endpoint_https_default_port", https.tls === true && https.port === 443);
+        const v6 = localSendEndpointInfo("http://[fe80::1]:53317");
+        add("endpoint_ipv6_brackets", v6.hostname === "fe80::1" && v6.port === 53317 && v6.tls === false);
+    } catch (e) {
+        add("endpoint_parse", false, String((e as Error)?.message || e));
+    }
+    const parsed = localSendParseJson(new TextEncoder().encode('{"alias":"测试设备","version":"2.2"}'));
+    add("parse_utf8_uint8array", parsed?.alias === "测试设备" && parsed?.version === "2.2");
+    add("parse_invalid_json_null", localSendParseJson(new TextEncoder().encode("not-json")) === null);
+    const e401 = localSendHttpError("prepare", 401, new TextEncoder().encode('{"error":"PIN required"}'));
+    add("http_error_pin_uint8array", e401?.data?.pinRequired === true && /PIN/.test(String(e401?.message || "")));
+    const e409 = localSendHttpError("prepare", 409, new TextEncoder().encode('{"error":"Blocked by another session"}'));
+    add("http_error_busy", e409?.status === 409 && /其他传送会话/.test(String(e409?.message || "")));
+    const e422 = localSendHttpError("upload", 422, new TextEncoder().encode('{"error":"Checksum mismatch"}'));
+    add("http_error_checksum", e422?.status === 422 && /SHA-256/.test(String(e422?.message || "")));
+    const caps = {
+        nodeTransport: hasLocalSendNativeHttp(),
+        mobileSingleFileMaxBytes: LOCALSEND_MOBILE_SINGLE_FILE_MAX_BYTES,
+        httpsUnsupportedMessage: LOCALSEND_MOBILE_HTTPS_UNSUPPORTED,
+    };
+    add("mobile_limit_64mb", caps.mobileSingleFileMaxBytes === 64 * 1024 * 1024);
+    add("https_guard_message", /HTTPS/.test(caps.httpsUnsupportedMessage) && /桌面端/.test(caps.httpsUnsupportedMessage));
+    const out: any = {checks, ok: checks.every(c => c.ok), capabilities: caps};
+    if (input?.baseUrl) {
+        try {
+            out.ping = await lanTempLocalSendPing(input.baseUrl, 5000);
+        } catch (e) {
+            out.pingError = String((e as Error)?.message || e);
+        }
+        try {
+            const text = String(input.text || "hello-0574");
+            out.send = await lanTempSendText({baseUrl: input.baseUrl, token: "", protocol: "localsend"}, text, {messagePreview: text, waitTimeoutMs: 8000});
+        } catch (e) {
+            out.sendError = String((e as Error)?.message || e);
+        }
+    }
+    if (input?.httpsBaseUrl) {
+        try {
+            await localSendRawRequest(input.httpsBaseUrl, "/api/localsend/v2/info", "GET", {Accept: "application/json"}, null, 3000);
+            out.httpsGuardError = "";
+        } catch (e) {
+            out.httpsGuardError = String((e as Error)?.message || e);
+        }
+    }
+    return out;
+}
+
 export async function lanWebUploadCancel0573ForTest(): Promise<any> {
     const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
     const assertCase = (name: string, cond: boolean, detail?: any): void => {

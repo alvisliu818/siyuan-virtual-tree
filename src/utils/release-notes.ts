@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.574",
+        title: "移动端第三方互传 HTTP 发送与探测",
+        body: [
+            "- 安卓等无 Node http/TLS 的移动端环境可直接向 HTTP 第三方互传（LocalSend v2/v3）设备发送文本与文件：`localSendRawRequest` 在桌面继续使用 Node 直连与 HTTPS 证书固定，移动端回退到思源内核网络代理（`/api/network/proxy`）；`localHttp` 支持二进制请求体与外部 `AbortSignal` 取消",
+            "- 第三方互传发送端支持内存虚拟文件与移动端 `shared://` 共享目录源：`lanTempLocalSendSendPaths` 复用临时传送的扫描/校验/哈希逻辑，按文件选择流式 Node 上传或经内核代理二进制上传，保留 2 路并发、422 校验重试、PIN 与 `/v2/cancel` 取消会话；单文件移动端上限 64 MB，HTTPS 对端给出明确桌面端限制提示",
+            "- 新增 `lanTempLocalSend0574ForTest` 自检与 `lanTempLocalSend0574ForTestHook`：覆盖 URL 解析、UTF-8 JSON/错误响应、HTTPS 限制及可选 mock 服务 ping/prepare-upload/upload 端到端验证；所有改动并入现有 `src/`，未新增模块目录或独立插件；完成独立测试库桌面与安卓模拟器验证",
+        ].join("\n"),
+    },
+    {
         version: "0.6.573",
         title: "网页互传上传进度与取消上传",
         body: [

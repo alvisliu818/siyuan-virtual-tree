@@ -43,6 +43,8 @@ export const LOCAL_HTTP_DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 
 export interface LocalHttpOptions {
     maxResponseBytes?: number;
+    /** 调用方取消信号（与 timeoutMs 超时任一触发即中止请求，供局域网互传取消上传使用） */
+    signal?: AbortSignal;
 }
 
 // 供其他模块复用(局域网同步客户端等):桌面端 Node 直连,浏览器/移动端走内核代理
@@ -84,6 +86,10 @@ function localHttpTruncatedError(): Error & {lanHttpFinal?: boolean} {
 /** 浏览器 fetch 响应流式收集并限制字节数（不支持 ReadableStream 时退回 arrayBuffer 后校验）。 */
 async function readFetchBodyBounded(resp: any, maxBytes: number): Promise<ArrayBuffer> {
     const declared = declaredContentLength(resp?.headers?.get?.("content-length"));
+    // 思源内核会对代理响应做 gzip 压缩（保留 content-encoding: gzip 与压缩后的 content-length），
+    // 浏览器 fetch 读取到的是解压后的正文：此时 content-length 是压缩长度，不能拿来校验正文长度。
+    const encoding = String(resp?.headers?.get?.("content-encoding") || "").trim().toLowerCase();
+    const lengthCheckable = !encoding || encoding === "identity";
     if (declared > maxBytes) {
         try { resp?.body?.cancel?.(); } catch { /* 忽略 */ }
         throw localHttpResponseLimitError(maxBytes);
@@ -110,7 +116,7 @@ async function readFetchBodyBounded(resp: any, maxBytes: number): Promise<ArrayB
         } finally {
             try { reader.releaseLock?.(); } catch { /* 忽略 */ }
         }
-        if (declared >= 0 && total !== declared) throw localHttpIncompleteError(declared, total);
+        if (lengthCheckable && declared >= 0 && total !== declared) throw localHttpIncompleteError(declared, total);
         const out = new Uint8Array(total);
         let at = 0;
         for (const c of chunks) {
@@ -121,7 +127,7 @@ async function readFetchBodyBounded(resp: any, maxBytes: number): Promise<ArrayB
     }
     const buf = await resp.arrayBuffer();
     if (buf.byteLength > maxBytes) throw localHttpResponseLimitError(maxBytes);
-    if (declared >= 0 && buf.byteLength !== declared) throw localHttpIncompleteError(declared, buf.byteLength);
+    if (lengthCheckable && declared >= 0 && buf.byteLength !== declared) throw localHttpIncompleteError(declared, buf.byteLength);
     return buf;
 }
 
@@ -145,7 +151,7 @@ function nodeRequest(
     url: string,
     method: string,
     headers: Record<string, string>,
-    body: string | null,
+    body: string | Uint8Array | null,
     timeoutMs: number,
     opts?: LocalHttpOptions,
 ): Promise<RawResp> {
@@ -166,9 +172,21 @@ function nodeRequest(
             return;
         }
         const maxBytes = localHttpResponseLimit(opts);
+        let settledReq = false;
+        const finishReq = (): void => {
+            if (settledReq) return;
+            settledReq = true;
+            opts?.signal?.removeEventListener("abort", onReqAbort);
+        };
+        const onReqAbort = (): void => {
+            try { r?.destroy(); } catch { /* 忽略 */ }
+            finishReq();
+            reject(Object.assign(new Error("请求已取消"), {name: "AbortError"}));
+        };
         const r = mod.request(u, {method, headers, timeout: timeoutMs}, (res: any) => {
             const declared = declaredContentLength(res?.headers?.["content-length"]);
             if (declared > maxBytes) {
+                finishReq();
                 try { res.destroy(); } catch { /* 忽略 */ }
                 reject(localHttpResponseLimitError(maxBytes));
                 return;
@@ -180,6 +198,7 @@ function nodeRequest(
             const fail = (e: Error): void => {
                 if (settled) return;
                 settled = true;
+                finishReq();
                 try { res.destroy(); } catch { /* 忽略 */ }
                 reject(e);
             };
@@ -197,6 +216,7 @@ function nodeRequest(
                 if (settled) return;
                 settled = true;
                 ended = true;
+                finishReq();
                 if (declared >= 0 && total !== declared) {
                     reject(localHttpIncompleteError(declared, total));
                     return;
@@ -219,9 +239,19 @@ function nodeRequest(
             });
         });
         r.on("timeout", () => r.destroy(new Error("请求超时")));
-        r.on("error", reject);
+        r.on("error", (e: Error) => {
+            finishReq();
+            reject(e);
+        });
+        if (opts?.signal) {
+            if (opts.signal.aborted) {
+                onReqAbort();
+                return;
+            }
+            opts.signal.addEventListener("abort", onReqAbort, {once: true});
+        }
         if (body !== null) {
-            const payload = Buffer.from(body, "utf8");
+            const payload = typeof body === "string" ? Buffer.from(body, "utf8") : Buffer.from(body);
             r.setHeader("Content-Length", payload.length);
             r.write(payload);
         }
@@ -246,7 +276,7 @@ async function proxyRequest(
     url: string,
     method: string,
     headers: Record<string, string>,
-    body: string | null,
+    body: string | Uint8Array | null,
     timeoutMs = 15000,
     opts?: LocalHttpOptions,
 ): Promise<RawResp> {
@@ -255,11 +285,27 @@ async function proxyRequest(
     const abortMs = Math.max(1, Math.floor(Number(timeoutMs) || 15000));
     const maxBytes = localHttpResponseLimit(opts);
     const makeSignal = (): any => {
+        let timeoutSignal: any = undefined;
         try {
-            return (AbortSignal as any)?.timeout ? (AbortSignal as any).timeout(abortMs) : undefined;
+            timeoutSignal = (AbortSignal as any)?.timeout ? (AbortSignal as any).timeout(abortMs) : undefined;
         } catch {
-            return undefined;
+            timeoutSignal = undefined;
         }
+        const external = opts?.signal;
+        if (!external) return timeoutSignal;
+        if (typeof (AbortSignal as any)?.any === "function" && timeoutSignal) {
+            return (AbortSignal as any).any([timeoutSignal, external]);
+        }
+        const ctrl = new AbortController();
+        const onAbort = (): void => {
+            try { ctrl.abort((external as any).reason); } catch { ctrl.abort(); }
+        };
+        if (external.aborted || timeoutSignal?.aborted) onAbort();
+        else {
+            external.addEventListener("abort", onAbort, {once: true});
+            timeoutSignal?.addEventListener?.("abort", onAbort, {once: true});
+        }
+        return ctrl.signal;
     };
     if (proxyMode !== "old") {
         try {
@@ -270,7 +316,7 @@ async function proxyRequest(
                     ...kernelAuthHeaders(),
                     ...(body !== null ? {"Content-Type": headers["Content-Type"] || "application/json"} : {}),
                 },
-                body: body !== null ? body : undefined,
+                body: body !== null ? body as any : undefined,
                 signal: makeSignal(),
             });
             if (resp.status !== 404) {
@@ -286,6 +332,9 @@ async function proxyRequest(
             // 请求失败继续尝试旧端点
         }
         if (proxyMode === "") proxyMode = "old";
+    }
+    if (body !== null && typeof body !== "string") {
+        throw new Error("当前思源内核仅支持旧版网络代理，无法上传二进制文件；请升级思源或使用思源桌面端");
     }
     const resp = await fetch("/api/fetch/proxy", {
         method: "POST",
@@ -310,7 +359,7 @@ async function localHttp(
     url: string,
     method: string,
     headers: Record<string, string>,
-    body: string | null,
+    body: string | Uint8Array | null,
     timeoutMs = 15000,
     opts?: LocalHttpOptions,
 ): Promise<RawResp> {
