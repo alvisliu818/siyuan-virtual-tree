@@ -374,7 +374,7 @@ import {buildLanSyncFileIndex, loadLanSyncFileIndex, buildLanSyncFileDetail, lis
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
 import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget, noteLanSystemError, getLanSystemErrors, getLanSystemErrorCount, clearLanSystemErrors, restoreLanSystemErrorsForTest, resetLanSystemErrorsForTest, formatLanSystemErrorLine, formatLanSystemErrorDetail} from "./api/lan-sync-stats";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
-import {restartLocalSendHttpsServer, probeLanSyncServerListener, simulateLanSyncServerListenerDeathForTest, lanSyncWalkTransientMissingForTest} from "./api/lan-sync";
+import {restartLocalSendHttpsServer, probeLanSyncServerListener, simulateLanSyncServerListenerDeathForTest, lanSyncWalkTransientMissingForTest, readLanSyncBodyForTest, attachLanSyncExpectContinueGuardForTest, lanSyncBodyErrorStatus, lanSyncRequestBodyLimitsForTest} from "./api/lan-sync";
 import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalDeviceId, lanLocalIPv4, generateLanDeviceAlias, lanLocalSystemName, parseLanSystemNameFromUserAgent, getLanDiscoveryDebug, announceLanDiscoveryNow, buildLanDiscoveryCacheSnapshot, clearLanDiscoveryDebugLogs, getLanDiscoveryDebugLogCount, listLanDiscoveryDebugLogs, recordLanDiscoveryDebugLog, resetLanDiscoveryDebugLogsForTest, formatLanDiscoveryDebugLogLine, formatLanDiscoveryDebugLogsForCopy, formatLanDiscoveryDebugLogTime, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryTimeoutSec, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, isLanInterfaceFilterAllowed, lanDeviceType, lanDeviceModel, getLanDiscoverySettings, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_DEFAULT, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, LOCALSEND_ANNOUNCE_DELAYS_MS, injectLanLocalSendAnnouncementForTest, buildLocalSendAnnouncementForTest, generateLocalSendIdentity, verifyLocalSendSelfSignedCert, getLocalSendIdentity, resetLocalSendIdentityCacheForTest, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, LS_HTTPS_DEFAULT_PORT, listLanDiscoveryRecords, resetLanDiscoveryStoreForTest, getLanDeviceDiscoveryRecord, getLanDeviceBestChannel, getLanDeviceReachability, computeLanDiscoveryReachability, getLanDeviceChannel, clearLanDeviceDiscoveryLogs, recordLanDeviceMulticast, recordLanDeviceReached, recordLanDeviceInbound, recordLanDeviceOutbound, resolveLanPreferredBaseUrl, listLanNetworkInterfaces, buildLanNetworkInterfacePreview, getLocalSendIdentityDetails, resetLocalSendIdentity, applyCustomLocalSendIdentity, validateCustomLocalSendIdentity} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, describeLanWatcherIssue, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions, formatLanRunDecision, getLanRunConditionAllow, getLanRunConditionSkip} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
@@ -13684,6 +13684,182 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 localSendUploadMax: LAN_LOCALSEND_UPLOAD_MAX_RESPONSE_BYTES,
             },
             ok: envOk && httpOk,
+        };
+    }
+
+    /** 测试用：0.6.570 同步服务端入站请求体边界（声明长度预检 413、分块累计限流、中断收口、Expect: 100-continue）。 */
+    async lanTempEnhancements0570ForTest(): Promise<any> {
+        const limits = lanSyncRequestBodyLimitsForTest();
+        const hasBuffer = typeof Buffer !== "undefined";
+        const http = hasBuffer ? getNativeRequire()?.("http") : null;
+        if (!hasBuffer || !http) {
+            return {httpSkipped: true, limits, checks: [], httpOk: true, ok: true};
+        }
+        const limit = 1024;
+        let lastAbort = "";
+        let lastAbortStatus = 0;
+        const onRequest = (req: any, res: any): void => {
+            req.on("error", () => undefined);
+            res.on("error", () => undefined);
+            const pathname = String(req.url || "/").split("?")[0];
+            if (pathname === "/aborted-result") {
+                const body = Buffer.from(JSON.stringify({error: lastAbort, status: lastAbortStatus}));
+                res.writeHead(200, {"Content-Type": "application/json", "Content-Length": String(body.length)});
+                res.end(body);
+                return;
+            }
+            if (pathname === "/upload") {
+                void (async () => {
+                    try {
+                        const buf = await readLanSyncBodyForTest(req, limit);
+                        const body = Buffer.from(JSON.stringify({ok: true, length: buf.length, text: buf.toString("utf8")}));
+                        res.writeHead(200, {"Content-Type": "application/json", "Content-Length": String(body.length)});
+                        res.end(body);
+                    } catch (e: any) {
+                        const status = lanSyncBodyErrorStatus(e, 500);
+                        if (status === 400) {
+                            lastAbort = String(e?.message || e);
+                            lastAbortStatus = status;
+                        }
+                        try {
+                            if (!res.writableEnded && !res.destroyed) {
+                                const body = Buffer.from(JSON.stringify({error: String(e?.message || e), code: String(e?.code || "")}));
+                                res.writeHead(status, {"Content-Type": "application/json", "Content-Length": String(body.length)});
+                                res.end(body);
+                            }
+                        } catch { /* 连接已断开 */ }
+                    }
+                })();
+                return;
+            }
+            const nf = Buffer.from(JSON.stringify({error: "not found"}));
+            res.writeHead(404, {"Content-Type": "application/json", "Content-Length": String(nf.length)});
+            res.end(nf);
+        };
+        const server = http.createServer(onRequest);
+        attachLanSyncExpectContinueGuardForTest(server, onRequest, limit);
+        await new Promise<void>(resolve => server.listen(0, "127.0.0.1", () => resolve()));
+        const port = Number(server.address()?.port) || 0;
+        const requestRaw = (opts: {
+            path: string;
+            headers?: Record<string, string>;
+            body?: Buffer | string;
+            expectContinue?: boolean;
+            abortAfterMs?: number;
+            chunkedBody?: Buffer;
+        }): Promise<{status: number; text: string; continueFired: boolean; error?: string}> => new Promise(resolve => {
+            let settled = false;
+            let continueFired = false;
+            const finish = (result: any): void => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve(result);
+            };
+            const req = http.request({
+                host: "127.0.0.1",
+                port,
+                path: opts.path,
+                method: "POST",
+                agent: false,
+                headers: opts.headers || {},
+            }, (res: any) => {
+                const chunks: Buffer[] = [];
+                res.on("data", (c: any) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+                res.on("end", () => finish({status: Number(res.statusCode) || 0, text: Buffer.concat(chunks).toString("utf8"), continueFired}));
+                res.on("error", (e: any) => finish({status: 0, text: "", continueFired, error: String(e?.message || e)}));
+            });
+            const timer = setTimeout(() => {
+                try { req.destroy(); } catch { /* 忽略 */ }
+                finish({status: 0, text: "", continueFired, error: "timeout"});
+            }, 4000);
+            req.on("error", (e: any) => finish({status: 0, text: "", continueFired, error: String(e?.message || e)}));
+            req.on("continue", () => {
+                continueFired = true;
+                if (opts.body != null) req.end(opts.body);
+                else req.end();
+            });
+            if (opts.abortAfterMs != null) {
+                req.flushHeaders?.();
+                req.write?.(Buffer.from("partial-body"));
+                setTimeout(() => {
+                    try { req.destroy(); } catch { /* 忽略 */ }
+                    finish({status: 0, text: "", continueFired, error: "aborted-by-test"});
+                }, opts.abortAfterMs);
+                return;
+            }
+            if (opts.expectContinue) {
+                req.flushHeaders?.();
+                return;
+            }
+            if (opts.chunkedBody != null) {
+                req.write(opts.chunkedBody.subarray(0, 100));
+                req.end(opts.chunkedBody.subarray(100));
+                return;
+            }
+            if (opts.body != null) req.end(opts.body);
+            else req.end();
+        });
+        const getJson = (path: string): Promise<any> => new Promise(resolve => {
+            const req = http.get({host: "127.0.0.1", port, path, agent: false}, (res: any) => {
+                const chunks: Buffer[] = [];
+                res.on("data", (c: any) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+                res.on("end", () => {
+                    try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}")); } catch { resolve({}); }
+                });
+            });
+            req.on("error", () => resolve({}));
+            req.setTimeout(2000, () => { try { req.destroy(); } catch { /* 忽略 */ } resolve({}); });
+        });
+        const sleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+        const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+        try {
+            const okResp = await requestRaw({path: "/upload", headers: {"Content-Type": "application/json", "Content-Length": "7"}, body: "{\"a\":1}"});
+            let okLen = -1;
+            try { okLen = Number(JSON.parse(okResp.text).length); } catch { /* 忽略 */ }
+            checks.push({name: "bodyOk", pass: okResp.status === 200 && okLen === 7, detail: `status=${okResp.status} len=${okLen}`});
+
+            const big = Buffer.alloc(2048, 120);
+            const declaredResp = await requestRaw({path: "/upload", headers: {"Content-Type": "text/plain", "Content-Length": String(big.length)}, body: big});
+            let declared: any = {};
+            try { declared = JSON.parse(declaredResp.text || "{}"); } catch { /* 忽略 */ }
+            checks.push({name: "bodyDeclaredLimit413", pass: declaredResp.status === 413 && declared.code === "LAN_SYNC_BODY_TOO_LARGE" && /请求体过大/.test(String(declared.error || "")), detail: `status=${declaredResp.status} code=${declared.code || ""} error=${declaredResp.error || ""}`});
+
+            const chunkedResp = await requestRaw({path: "/upload", headers: {"Content-Type": "text/plain"}, chunkedBody: big});
+            let chunked: any = {};
+            try { chunked = JSON.parse(chunkedResp.text || "{}"); } catch { /* 忽略 */ }
+            checks.push({name: "bodyChunkedLimit413", pass: chunkedResp.status === 413 && chunked.code === "LAN_SYNC_BODY_TOO_LARGE" && /请求体过大/.test(String(chunked.error || "")), detail: `status=${chunkedResp.status} code=${chunked.code || ""} error=${chunkedResp.error || ""}`});
+
+            await requestRaw({path: "/upload", headers: {"Transfer-Encoding": "chunked"}, abortAfterMs: 40});
+            let abortInfo: any = {};
+            for (let i = 0; i < 8; i++) {
+                await sleep(80);
+                abortInfo = await getJson("/aborted-result");
+                if (abortInfo && abortInfo.status) break;
+            }
+            checks.push({name: "bodyAborted400", pass: Number(abortInfo?.status) === 400 && /中断/.test(String(abortInfo?.error || "")), detail: `status=${abortInfo?.status || 0} error=${abortInfo?.error || ""}`});
+
+            const expectOk = await requestRaw({path: "/upload", headers: {"Content-Type": "application/json", "Content-Length": "7", "Expect": "100-continue"}, expectContinue: true, body: "{\"a\":1}"});
+            let expectLen = -1;
+            try { expectLen = Number(JSON.parse(expectOk.text).length); } catch { /* 忽略 */ }
+            checks.push({name: "expectContinueSmallRuns", pass: expectOk.status === 200 && expectOk.continueFired && expectLen === 7, detail: `status=${expectOk.status} continue=${expectOk.continueFired} len=${expectLen} error=${expectOk.error || ""}`});
+
+            const expectBig = await requestRaw({path: "/upload", headers: {"Content-Length": String(big.length), "Expect": "100-continue"}, expectContinue: true});
+            let expectReject: any = {};
+            try { expectReject = JSON.parse(expectBig.text || "{}"); } catch { /* 忽略 */ }
+            checks.push({name: "expectContinueDeclared413", pass: expectBig.status === 413 && !expectBig.continueFired && expectReject.code === "LAN_SYNC_BODY_TOO_LARGE", detail: `status=${expectBig.status} continue=${expectBig.continueFired} code=${expectReject.code || ""} error=${expectBig.error || ""}`});
+        } finally {
+            try { server.closeAllConnections?.(); } catch { /* 忽略 */ }
+            await new Promise<void>(resolve => {
+                try { server.close(() => resolve()); } catch { resolve(); }
+            });
+        }
+        return {
+            httpSkipped: false,
+            limits,
+            checks,
+            httpOk: checks.every(item => item.pass),
+            ok: checks.every(item => item.pass),
         };
     }
 

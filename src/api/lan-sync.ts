@@ -2622,22 +2622,122 @@ async function readJsonBody(req: any, res: any): Promise<any> {
     return JSON.parse(raw);
 }
 
-function readBody(req: any): Promise<Buffer> {
+function lanSyncBodyLimitLabel(maxBytes: number): string {
+    if (maxBytes >= 1024 * 1024 && maxBytes % (1024 * 1024) === 0) return `${maxBytes / (1024 * 1024)} MiB`;
+    if (maxBytes >= 1024 && maxBytes % 1024 === 0) return `${maxBytes / 1024} KiB`;
+    return `${maxBytes} 字节`;
+}
+
+function declaredLanSyncContentLength(req: any): number {
+    const raw = req?.headers?.["content-length"];
+    const text = typeof raw === "number" ? String(raw) : (typeof raw === "string" ? raw.trim() : "");
+    if (!text) return NaN;
+    const n = Number(text);
+    return Number.isFinite(n) ? n : NaN;
+}
+
+/** 入站请求体状态映射：413 保持 413，读取被中断按 400 回包，其余沿用调用场景默认状态码。 */
+export function lanSyncBodyErrorStatus(e: any, fallback: number): number {
+    const n = Number((e as any)?.status || (e as any)?.statusCode);
+    if (n === 413) return 413;
+    if ((e as any)?.code === "LAN_SYNC_BODY_ABORTED") return 400;
+    return fallback;
+}
+
+/** 读取同步服务端入站请求体（参考 LocalSend/Rust 入站边界：声明长度预检、分块累计限流、超限回 413 且不销毁连接、连接中断及时收口）。 */
+function readBody(req: any, maxBytes = MAX_BODY_BYTES): Promise<Buffer> {
     return new Promise((resolve, reject) => {
+        let settled = false;
         const chunks: Buffer[] = [];
         let size = 0;
-        req.on("data", (c: Buffer) => {
-            size += c.length;
-            if (size > MAX_BODY_BYTES) {
-                reject(new Error("请求体过大"));
-                req.destroy();
+        const cleanup = (): void => {
+            try {
+                req.removeListener?.("data", onData);
+                req.removeListener?.("end", onEnd);
+                req.removeListener?.("error", onError);
+                req.removeListener?.("aborted", onAborted);
+                req.removeListener?.("close", onClose);
+            } catch { /* 忽略 */ }
+        };
+        const fail = (status: number, code: string, message: string): void => {
+            if (settled) return;
+            settled = true;
+            chunks.length = 0;
+            cleanup();
+            const err: any = new Error(message);
+            err.status = status;
+            err.code = code;
+            reject(err);
+            // 不再 req.destroy()：保留连接把 413/400 正常回给对端；剩下来的请求体丢弃，避免污染同连接后续请求。
+            try { req.resume?.(); } catch { /* 忽略 */ }
+        };
+        const onData = (c: any): void => {
+            if (settled) return;
+            const chunk: Buffer = Buffer.isBuffer(c) ? c : Buffer.from(c);
+            size += chunk.length;
+            if (size > maxBytes) {
+                fail(413, "LAN_SYNC_BODY_TOO_LARGE", `请求体过大（上限 ${lanSyncBodyLimitLabel(maxBytes)}）`);
                 return;
             }
-            chunks.push(c);
-        });
-        req.on("end", () => resolve(Buffer.concat(chunks)));
-        req.on("error", reject);
+            chunks.push(chunk);
+        };
+        const onEnd = (): void => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(Buffer.concat(chunks));
+        };
+        const onAborted = (): void => fail(400, "LAN_SYNC_BODY_ABORTED", "请求体读取中断");
+        const onError = (e: any): void => {
+            if (e?.code === "ECONNRESET" || /aborted/i.test(String(e?.message || ""))) {
+                onAborted();
+                return;
+            }
+            fail(400, "LAN_SYNC_BODY_ERROR", `读取请求体失败: ${e?.message || e}`);
+        };
+        const onClose = (): void => {
+            if (!settled && req.complete !== true) onAborted();
+        };
+        req.on("data", onData);
+        req.once("end", onEnd);
+        req.once("error", onError);
+        req.once("aborted", onAborted);
+        req.once("close", onClose);
+        const declared = declaredLanSyncContentLength(req);
+        if (Number.isFinite(declared) && declared > maxBytes) {
+            fail(413, "LAN_SYNC_BODY_TOO_LARGE", `请求体过大（上限 ${lanSyncBodyLimitLabel(maxBytes)}）`);
+        }
     });
+}
+
+/** 同步服务端 Expect: 100-continue 预检：声明长度超限直接回 413，不先发送 100 Continue 诱导对端上传。 */
+function attachLanSyncExpectContinueGuard(srv: any, onRequest: (req: any, res: any) => void, maxBytes = MAX_BODY_BYTES): void {
+    srv?.on?.("checkContinue", (req: any, res: any) => {
+        const declared = declaredLanSyncContentLength(req);
+        if (Number.isFinite(declared) && declared > maxBytes) {
+            try { res.setHeader?.("Connection", "close"); } catch { /* 忽略 */ }
+            json(res, 413, {error: `请求体过大（上限 ${lanSyncBodyLimitLabel(maxBytes)}）`, code: "LAN_SYNC_BODY_TOO_LARGE"});
+            return;
+        }
+        try { res.writeContinue?.(); } catch { /* 忽略 */ }
+        onRequest(req, res);
+    });
+}
+
+/** 调试/测试：0.6.570 入站请求体读取边界（可注入小上限验证预检/分块/中断）。 */
+export function readLanSyncBodyForTest(req: any, maxBytes?: number): Promise<Buffer> {
+    const limit = Number(maxBytes);
+    return readBody(req, Number.isFinite(limit) && limit > 0 ? limit : MAX_BODY_BYTES);
+}
+
+/** 调试/测试：给临时本地 HTTP 服务挂上与正式同步服务一致的 Expect: 100-continue 预检守卫。 */
+export function attachLanSyncExpectContinueGuardForTest(srv: any, onRequest: (req: any, res: any) => void, maxBytes?: number): void {
+    const limit = Number(maxBytes);
+    attachLanSyncExpectContinueGuard(srv, onRequest, Number.isFinite(limit) && limit > 0 ? limit : MAX_BODY_BYTES);
+}
+
+export function lanSyncRequestBodyLimitsForTest(): {maxBodyBytes: number; label: string} {
+    return {maxBodyBytes: MAX_BODY_BYTES, label: lanSyncBodyLimitLabel(MAX_BODY_BYTES)};
 }
 
 // 递归收集 {rel: {size, mtimeMs}};跳过符号链接;上限 MAX_SCAN_FILES。
@@ -3772,7 +3872,7 @@ async function handleAgentTempProxy(plugin: Plugin, req: any, res: any, pathname
             const raw = (await readBody(req)).toString("utf8") || "{}";
             body = JSON.parse(raw);
         } catch (e) {
-            json(res, 400, {error: (e as Error)?.message || "请求体不是有效 JSON"});
+            json(res, lanSyncBodyErrorStatus(e, 400), {error: (e as Error)?.message || "请求体不是有效 JSON"});
             return;
         }
         payload = {
@@ -4185,7 +4285,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         try {
             body = await readJsonBody(req, res);
         } catch (e) {
-            json(res, 400, {error: (e as Error)?.message || "请求体不是有效 JSON"});
+            json(res, lanSyncBodyErrorStatus(e, 400), {error: (e as Error)?.message || "请求体不是有效 JSON"});
             return;
         }
         const rootId = String(body?.rootId || "");
@@ -4558,7 +4658,8 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             if (op === "writeFinish") touchRootRevision(rootId, true, clientOrigin);
             json(res, 200, result);
         } catch (e) {
-            json(res, 502, {error: `设备隧道失败: ${(e as Error)?.message || e}`});
+            const status = lanSyncBodyErrorStatus(e, 502);
+            json(res, status, {error: status === 413 ? String((e as Error)?.message || e) : `设备隧道失败: ${(e as Error)?.message || e}`});
         }
         return;
     }
@@ -4637,7 +4738,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 restoreWritable();
             }
         } catch (e) {
-            json(res, 500, {error: String((e as Error)?.message || e)});
+            json(res, lanSyncBodyErrorStatus(e, 500), {error: String((e as Error)?.message || e)});
         }
         return;
     }
@@ -4767,7 +4868,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 restoreWritable();
             }
         } catch (e) {
-            json(res, 500, {error: String((e as Error)?.message || e)});
+            json(res, lanSyncBodyErrorStatus(e, 500), {error: String((e as Error)?.message || e)});
         }
         return;
     }
@@ -4827,7 +4928,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             touchRootRevision(String(body.rootId || ""), true, clientOrigin);
             json(res, 200, {ok: true});
         } catch (e) {
-            json(res, 500, {error: String((e as Error)?.message || e)});
+            json(res, lanSyncBodyErrorStatus(e, 500), {error: String((e as Error)?.message || e)});
         }
         return;
     }
@@ -4866,7 +4967,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 `对端重命名 ${fromRel} → ${toRel}`, {rel: toRel, data: {原路径: fromRel, 新路径: toRel}});
             json(res, 200, {ok: true, size: st.size, mtimeMs: st.mtimeMs});
         } catch (e) {
-            json(res, 500, {error: String((e as Error)?.message || e)});
+            json(res, lanSyncBodyErrorStatus(e, 500), {error: String((e as Error)?.message || e)});
         }
         return;
     }
@@ -4973,7 +5074,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             }
             json(res, 200, {accepted: result.accepted, latest: result.latest, text: result.text});
         } catch (e) {
-            json(res, 400, {error: String((e as Error)?.message || e)});
+            json(res, lanSyncBodyErrorStatus(e, 400), {error: String((e as Error)?.message || e)});
         }
         return;
     }
@@ -5393,14 +5494,17 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
         const {saveConfig} = await import("../utils/config");
         await saveConfig(plugin, plugin.config);
     }
-    const srv = http.createServer((req: any, res: any) => {
+    const onRequest = (req: any, res: any): void => {
         void handleRequest(plugin, req, res).catch(e => {
             try {
-                json(res, 500, {error: String((e as Error)?.message || e)});
+                const status = lanSyncBodyErrorStatus(e, 500);
+                json(res, status, {error: String((e as Error)?.message || e)});
             } catch { /* 响应已发出 */ }
         });
-    });
+    };
+    const srv = http.createServer(onRequest);
     server = srv;
+    attachLanSyncExpectContinueGuard(srv, onRequest);
     attachLanHttpConnectionLimit(srv);
     noteLanServerStarting(listenHost, port);
     // 参考 Syncthing /rest/system/status 的 connectionServiceStatus.error：监听及运行期错误都保留给诊断面板

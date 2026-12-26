@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.570",
+        title: "同步服务端入站请求体边界与 413 回包",
+        body: [
+            "- 同步 HTTP 服务端入站请求体读取补齐声明长度预检、分块累计限流与连接中断收口（参考 LocalSend/Rust 入站边界与 Syncthing 既有提交 `7eee65afc` 的协议消息边界思路）：`Content-Length` 或 `Transfer-Encoding: chunked` 累计超过 96 MiB 时不再直接 `req.destroy()` 断开连接，而是保留连接把 413 JSON「请求体过大（上限 96 MiB）」回给对端并丢弃剩余请求体；读取途中连接断开/被中止时立即以「请求体读取中断」结束等待，不再悬挂泄漏，空 `Content-Length` 按未声明处理",
+            "- 同步服务端全部入站 JSON 与二进制写接口统一映射请求体边界（`/api/lan-sync/list`、`/api/lan-sync/agent/temp/*`、`/api/lan-sync/write`、`/api/lan-sync/write-bin`、`/api/lan-sync/write-begin|block|finish|abort`、`/api/lan-sync/delete`、`/api/lan-sync/rename`、`/api/lan-sync/collab/push`）：413 原样返回上限错误，连接中断按 400 回包，其余业务错误保持原 500/502 状态码；`write-bin` 二进制分片与设备隧道写入同样受保护",
+            "- 同步服务端新增 `Expect: 100-continue` 预检：声明 `Content-Length` 超过 96 MiB 时直接回 413 并关闭连接，不再先发送 `100 Continue` 诱导对端上传；未超限的 `Expect: 100-continue` 请求照常发送 `100 Continue` 后进入正常处理",
+            "- 新增 `lanTempEnhancements0570ForTest` 自检（真实本地 HTTP 服务：正常请求体 200、声明超限 413、分块累计超限 413、客户端中途断开触发 400 中断收口、`Expect: 100-continue` 正常小请求继续与超限声明提前 413）；参考仓库本地 HEAD 未变化，所有改动并入现有 `src/`，未新增模块目录或独立插件；完成独立测试库桌面与安卓模拟器验证",
+        ].join("\n"),
+    },
+    {
         version: "0.6.569",
         title: "局域网响应边界与版本命令环境过滤",
         body: [
