@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.584",
+        title: "重命名类型校验与忽略文件符号链接读取",
+        body: [
+            "- 参考 Syncthing `a5cbeeafe`（improve symlink resilience in file shortcut）与 `c1d8045d8`（allow loading ignore patterns behind symlink）：同步重命名捷径在改名前后都校验普通文件，忽略规则文件按 `OptFollow` 语义允许最终项为符号链接",
+            "- 重命名捷径 `renameNativeFile`（本机同步与对端 `/rename` 入口共用）在改名前后执行 `lstat`：源为目录/符号链接时以 `LAN_NOT_REGULAR_FILE` 拒绝，目标为符号链接或已存在的普通文件时拒绝并保留原文件，不再把目录或链接项当文件搬走；被拒绝的配对仍回退为普通「删旧 + 同步新」流程",
+            "- `SyncFs.read` 新增可选 `allowSymlinkFinal`，仅根目录 `.stignore` 与 `#include` 引用文件传 `true`；新增 `lanSyncGuardNativeFollowFinalPath` 仅放行最终项符号链接，父级目录仍禁止穿越符号链接/junction，打开后继续用 `fstat` 校验句柄必须是普通文件，其余读取保持 Unix `O_NOFOLLOW` + `lstat` 复查不变",
+            "- 新增 `lanSyncFsGuards0584ForTest` 自检（9 项：.stignore/#include 放行标记、原生忽略文件允许最终项链接且默认读取仍无跟随并拒绝目录链接、重命名拒绝目录/链接源与链接目标/已存在目标、普通文件与仅大小写改名放行、改名后非普通目标拒绝）及插件钩子 `lanSyncFsGuards0584ForTestHook`；所有改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.583",
         title: "同步扫描取消与拉取前磁盘预检",
         body: [

@@ -741,7 +741,7 @@ async function loadStignoreInto(
     state.files.add(rel);
     let text: string;
     try {
-        const raw = await fs.read(root, rel);
+        const raw = await fs.read(root, rel, {allowSymlinkFinal: true});
         text = new TextDecoder("utf-8").decode(base64ToBytes(raw.dataBase64 || "")).replace(/^\uFEFF/, "");
     } catch (e) {
         // 只有「文件不存在」才算可选忽略文件缺失；权限/占用等读取错误必须暴露给上层记日志，
@@ -797,7 +797,7 @@ export async function inspectLanStignore(
 ): Promise<{exists: boolean; raw: string; patterns: string[]; error: string}> {
     let raw = "";
     try {
-        const res = await fs.read(root, ".stignore");
+        const res = await fs.read(root, ".stignore", {allowSymlinkFinal: true});
         raw = new TextDecoder("utf-8").decode(base64ToBytes(res.dataBase64 || "")).replace(/^\uFEFF/, "");
     } catch (e) {
         if (String((e as any)?.code || "").toUpperCase() === "ENOENT") {
@@ -3352,11 +3352,32 @@ export function lanSyncGuardNativeReadPath(root: string, rel: string, f?: any, p
     return full;
 }
 
-/** 打开本地文件读取句柄：Unix 优先 O_NOFOLLOW 内核级拒绝最终项符号链接，并在打开后复查 lstat 与 fstat。 */
-async function lanSyncOpenReadHandleAsync(f: any, full: string, rel: string): Promise<any> {
+/** 对齐 Syncthing OptFollow：仅忽略规则文件允许最终项为符号链接，父级仍禁止穿越链接。 */
+export function lanSyncGuardNativeFollowFinalPath(root: string, rel: string, f?: any, pathMod?: any): string {
+    if (!isValidSyncRelPath(rel)) throw lanSyncInvalidRelPathError(rel);
+    const pair = nativeFsPair(f, pathMod);
+    const parentHit = lanSyncNativeSymlinkParent(root, rel, pair.f, pair.pathMod);
+    if (parentHit) throw symlinkTraversalError(rel, parentHit);
+    return pair.pathMod.join(pair.pathMod.resolve(root), rel);
+}
+
+/** 打开本地文件读取句柄：Unix 优先 O_NOFOLLOW 内核级拒绝最终项符号链接，并在打开后复查 lstat 与 fstat。
+ *  allowSymlinkFinal 仅用于 .stignore/#include：允许最终项符号链接，但仍校验打开后的句柄是普通文件。 */
+async function lanSyncOpenReadHandleAsync(f: any, full: string, rel: string, opts?: {allowSymlinkFinal?: boolean}): Promise<any> {
     const c = f?.constants || {};
     const noFollow = Number(c.O_NOFOLLOW) || 0;
     let fh: any;
+    if (opts?.allowSymlinkFinal === true) {
+        fh = await f.promises.open(full, "r");
+        try {
+            const st = await fh.stat();
+            if (!st.isFile()) throw lanSyncNotRegularFileError(rel);
+            return fh;
+        } catch (e) {
+            try { await fh.close(); } catch { /* 忽略 */ }
+            throw e;
+        }
+    }
     if (!syncHostIsWindows() && noFollow > 0) {
         try {
             fh = await f.promises.open(full, (Number(c.O_RDONLY) || 0) | noFollow);
@@ -3919,23 +3940,39 @@ export async function lanSyncReferenceEnhancements0508ForTest(): Promise<string>
  * - 目标存在且是另一个文件：拒绝，避免并发创建的同名文件被覆盖；
  * - Windows/macOS 直接 rename 改大小写失败时，经同目录临时名两步完成，失败尽量回滚。
  */
-async function renameNativeFile(f: any, pathMod: any, fromAbs: string, toAbs: string): Promise<void> {
+async function renameNativeFile(f: any, pathMod: any, fromAbs: string, toAbs: string, fromLabel = ""): Promise<void> {
     if (fromAbs === toAbs) return;
-    await ensureParentDirsAsync(f, pathMod, toAbs);
-    let dstExists = false;
+    const label = fromLabel || pathMod.basename(fromAbs);
+    // 对齐 Syncthing a5cbeeafe：重命名捷径在改名前后都要求源/目标是普通文件，且拒绝链接项。
+    let srcStat: any;
     try {
-        await f.promises.lstat(toAbs);
-        dstExists = true;
+        srcStat = await f.promises.lstat(fromAbs);
+    } catch (e: any) {
+        if (e?.code === "ENOENT") throw e;
+        throw e;
+    }
+    if (srcStat.isSymbolicLink() || !srcStat.isFile()) {
+        const err: any = new Error(`重命名源不是普通文件，已跳过: ${label}`);
+        err.code = "LAN_NOT_REGULAR_FILE";
+        throw err;
+    }
+    await ensureParentDirsAsync(f, pathMod, toAbs);
+    let dstStat: any = null;
+    try {
+        dstStat = await f.promises.lstat(toAbs);
     } catch (e: any) {
         if (e?.code !== "ENOENT") throw e;
     }
-    if (dstExists) {
+    if (dstStat) {
+        if (dstStat.isSymbolicLink()) throw new Error(`重命名目标为符号链接，已跳过: ${pathMod.basename(toAbs)}`);
         let sameEntry = false;
-        try {
-            const [rpFrom, rpTo] = await Promise.all([f.promises.realpath(fromAbs), f.promises.realpath(toAbs)]);
-            const norm = (p: string): string => (syncHostIsWindows() || syncHostIsDarwin()) ? String(p).toLowerCase() : String(p);
-            sameEntry = norm(rpFrom) === norm(rpTo);
-        } catch { /* 无法确认是同一文件时按冲突处理 */ }
+        if (dstStat.isFile()) {
+            try {
+                const [rpFrom, rpTo] = await Promise.all([f.promises.realpath(fromAbs), f.promises.realpath(toAbs)]);
+                const norm = (p: string): string => (syncHostIsWindows() || syncHostIsDarwin()) ? String(p).toLowerCase() : String(p);
+                sameEntry = norm(rpFrom) === norm(rpTo);
+            } catch { /* 无法确认是同一文件时按冲突处理 */ }
+        }
         if (!sameEntry) throw new Error(`目标已存在，跳过重命名: ${pathMod.basename(toAbs)}`);
     }
     try {
@@ -3951,6 +3988,12 @@ async function renameNativeFile(f: any, pathMod: any, fromAbs: string, toAbs: st
             try { await f.promises.rename(tmp, fromAbs); } catch { /* 回滚失败保留原错误 */ }
             throw e2;
         }
+    }
+    const post = await f.promises.lstat(toAbs);
+    if (post.isSymbolicLink() || !post.isFile()) {
+        const err: any = new Error(`重命名后目标不是普通文件: ${pathMod.basename(toAbs)}`);
+        err.code = "LAN_NOT_REGULAR_FILE";
+        throw err;
     }
 }
 
@@ -5208,7 +5251,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const restoreFrom = lanSyncBeginWritableParent(f, pathMod, fromAbs);
             const restoreTo = lanSyncBeginWritableParent(f, pathMod, toAbs);
             try {
-                await renameNativeFile(f, pathMod, fromAbs, toAbs);
+                await renameNativeFile(f, pathMod, fromAbs, toAbs, fromRel);
             } finally {
                 restoreTo();
                 restoreFrom();
@@ -7366,7 +7409,7 @@ interface SyncFs {
     /** 递归清单;allow 用于遍历期整棵跳过被规则排除的目录(目录传 "rel/");
      *  onScan 逐目录汇报进度(界面显示「扫到哪个目录、已多少个文件」) */
     scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>, onScan?: (dir: string, files: number) => void, opts?: SyncScanOptions): Promise<Record<string, FileMeta>>;
-    read(root: string, rel: string): Promise<{dataBase64: string; size: number}>;
+    read(root: string, rel: string, opts?: {allowSymlinkFinal?: boolean}): Promise<{dataBase64: string; size: number}>;
     write(root: string, rel: string, dataBase64: string, mtimeMs: number, opts?: SyncWriteOptions): Promise<void>;
     /** 单文件状态(pull 后取真实 mtime 记基线;拿不到返回 null) */
     stat(root: string, rel: string): Promise<FileMeta | null>;
@@ -7709,17 +7752,20 @@ const nativeSyncFs: SyncFs = {
         }
         return out;
     },
-    async read(root: string, rel: string): Promise<{dataBase64: string; size: number}> {
+    async read(root: string, rel: string, opts?: {allowSymlinkFinal?: boolean}): Promise<{dataBase64: string; size: number}> {
         const nreq = reqNode();
         const f = nreq("fs");
         const pathMod = nreq("path");
-        const full = lanSyncGuardNativeReadPath(root, rel, f, pathMod);
+        const allowSymlinkFinal = opts?.allowSymlinkFinal === true;
+        const full = allowSymlinkFinal
+            ? lanSyncGuardNativeFollowFinalPath(root, rel, f, pathMod)
+            : lanSyncGuardNativeReadPath(root, rel, f, pathMod);
         // 用异步读 + 超时:云盘客户端(BaiduSyncdisk 等)正在上传的文件会被锁,
         // readFileSync 会永久阻塞渲染进程主线程(界面假死、CDP 也失联)。
         // 这里超时就把这个文件当失败跳过,下一轮再试。
-        // 读取全程不跟随最终项符号链接（Unix O_NOFOLLOW + 打开后复查 fd 类型）。
+        // 读取全程默认不跟随最终项符号链接（Unix O_NOFOLLOW + 打开后复查 fd 类型）；仅忽略规则文件按 OptFollow 放行最终项链接。
         const readOnce = async (): Promise<{buf: any; size: number}> => {
-            const fh: any = await withFsTimeout(lanSyncOpenReadHandleAsync(f, full, rel), 20000, rel);
+            const fh: any = await withFsTimeout(lanSyncOpenReadHandleAsync(f, full, rel, {allowSymlinkFinal}), 20000, rel);
             try {
                 const st: any = await withFsTimeout(fh.stat(), 20000, rel);
                 // 兜底:任何超过 64MB 的单文件都不整读进内存(设备隧道上限更低),
@@ -7836,7 +7882,7 @@ const nativeSyncFs: SyncFs = {
         const restoreFrom = lanSyncBeginWritableParent(f, pathMod, fromAbs);
         const restoreTo = lanSyncBeginWritableParent(f, pathMod, toAbs);
         try {
-            await renameNativeFile(f, pathMod, fromAbs, toAbs);
+            await renameNativeFile(f, pathMod, fromAbs, toAbs, fromRel);
         } finally {
             restoreTo();
             restoreFrom();
@@ -15020,6 +15066,199 @@ export async function lanSyncScanAbort0583ForTest(plugin: PluginWithConfig): Pro
         record("harness_exception", false, String(e?.message || e));
     } finally {
         diskFreeBytesForTestOverride = null;
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
+/** 调试/测试：0.6.584 同步重命名类型校验与 .stignore 符号链接读取（参考 Syncthing a5cbeeafe / c1d8045d8）。 */
+export async function lanSyncFsGuards0584ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail: String(detail).slice(0, 260)} : {})});
+    };
+    const errorOf = async (fn: () => any): Promise<{code: string; message: string}> => {
+        try { await fn(); return {code: "", message: ""}; } catch (e: any) { return {code: String(e?.code || ""), message: String(e?.message || e)}; }
+    };
+    try {
+        // 1) .stignore 与 #include 读取显式传入 allowSymlinkFinal（仅忽略规则文件按 OptFollow 放行最终项链接）
+        {
+            const files: Record<string, string> = {".stignore": "#include ignores/extra\nsecret.txt\n", "ignores/extra": "*.tmp\n"};
+            const reads: Array<{rel: string; allow: boolean}> = [];
+            const mockFs: any = {
+                async read(_root: string, rel: string, opts?: {allowSymlinkFinal?: boolean}) {
+                    reads.push({rel, allow: opts?.allowSymlinkFinal === true});
+                    if (!(rel in files)) { const err: any = new Error("ENOENT"); err.code = "ENOENT"; throw err; }
+                    const bytes = new TextEncoder().encode(files[rel]);
+                    return {dataBase64: bytesToBase64(bytes), size: bytes.length};
+                },
+                async scan() { return {}; },
+                async write() {},
+                async stat() { return null; },
+            };
+            const inspected = await inspectLanStignore(mockFs, "/mock-root");
+            const allFollow = reads.length === 3 && reads.every(r => r.allow);
+            record("stignore_loader_passes_follow_and_loads",
+                inspected.exists && inspected.error === "" && inspected.raw.includes("#include")
+                && inspected.patterns.includes("secret.txt") && inspected.patterns.includes("*.tmp") && allFollow,
+                `reads=${reads.map(r => `${r.rel}:${r.allow ? "follow" : "nofollow"}`).join(",")},patterns=${JSON.stringify(inspected.patterns)},error=${inspected.error}`);
+        }
+        // 2) 原生文件系统：忽略文件可走 allowSymlinkFinal；默认读取仍无跟随；放行最终项时仍拒绝非普通文件
+        {
+            let nativePass = true;
+            let nativeMode = "non-native";
+            let nativeDetail = "native fs unavailable (shared/kernel backend ignores allowSymlinkFinal)";
+            try {
+                const nativeReq = typeof getNativeRequire === "function" ? getNativeRequire() : null;
+                const f: any = nativeReq?.("fs");
+                const os: any = nativeReq?.("os");
+                const pathMod: any = nativeReq?.("path");
+                if (f?.promises && os && pathMod && typeof Buffer !== "undefined") {
+                    const base = f.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-0584-"));
+                    try {
+                        const root = pathMod.join(base, "root");
+                        const outside = pathMod.join(base, "outside");
+                        f.mkdirSync(root, {recursive: true});
+                        f.mkdirSync(outside, {recursive: true});
+                        f.writeFileSync(pathMod.join(outside, "secret.txt"), "outside-secret");
+                        f.writeFileSync(pathMod.join(root, "real-ignores"), "secret.txt\n*.bak\n");
+                        let realLink = false;
+                        try { f.symlinkSync(pathMod.join(root, "real-ignores"), pathMod.join(root, ".stignore"), "file"); realLink = true; } catch { /* Windows 无权限时跳过文件链接用例 */ }
+                        if (realLink) {
+                            nativeMode = "real-symlink";
+                            const insp = await inspectLanStignore(nativeSyncFs, root);
+                            const defErr = await errorOf(() => nativeSyncFs.read(root, ".stignore"));
+                            nativePass = insp.exists && insp.error === "" && insp.raw.includes("secret.txt")
+                                && insp.patterns.includes("secret.txt") && insp.patterns.includes("*.bak") && !!defErr.message;
+                            nativeDetail = `mode=${nativeMode},exists=${insp.exists},patterns=${JSON.stringify(insp.patterns)},defaultReject=${defErr.message.slice(0, 100)}`;
+                        } else {
+                            nativeMode = "native-regular+junction";
+                            f.writeFileSync(pathMod.join(root, ".stignore"), "secret.txt\n*.bak\n");
+                            const insp = await inspectLanStignore(nativeSyncFs, root);
+                            const allowRead = await nativeSyncFs.read(root, ".stignore", {allowSymlinkFinal: true});
+                            const jdir = pathMod.join(root, "jdir");
+                            f.symlinkSync(outside, jdir, syncHostIsWindows() ? "junction" : "dir");
+                            const dirErr = await errorOf(() => nativeSyncFs.read(root, "jdir", {allowSymlinkFinal: true}));
+                            const allowText = new TextDecoder().decode(base64ToBytes(allowRead.dataBase64));
+                            nativePass = insp.exists && insp.error === "" && insp.patterns.includes("secret.txt") && insp.patterns.includes("*.bak")
+                                && allowText === "secret.txt\n*.bak\n" && !!dirErr.message;
+                            nativeDetail = `mode=${nativeMode},patterns=${JSON.stringify(insp.patterns)},dirReject=${dirErr.code || dirErr.message.slice(0, 90)}`;
+                        }
+                    } finally {
+                        try { f.rmSync(base, {recursive: true, force: true}); } catch { try { f.rmdirSync(base, {recursive: true}); } catch { /* 忽略 */ } }
+                    }
+                }
+            } catch (e: any) {
+                nativePass = false;
+                nativeMode = "error";
+                nativeDetail = String(e?.message || e);
+            }
+            record("stignore_native_follow_and_no_follow_default", nativePass, `mode=${nativeMode},${nativeDetail}`);
+        }
+        // 3-9) 重命名捷径类型校验（内存文件系统桩，跨端可运行）
+        const makeRenameHarness = () => {
+            const entries = new Map<string, {kind: "file" | "dir" | "symlink"; path: string}>();
+            const key = (p: string): string => String(p).toLowerCase();
+            const mkStat = (e: {kind: string}) => ({
+                isFile: () => e.kind === "file",
+                isDirectory: () => e.kind === "dir",
+                isSymbolicLink: () => e.kind === "symlink",
+            });
+            const notFound = (): any => { const err: any = new Error("ENOENT"); err.code = "ENOENT"; return err; };
+            const f: any = {
+                mkdirSync: () => { /* 父目录已存在 */ },
+                promises: {
+                    mkdir: async () => { /* 父目录已存在 */ },
+                    lstat: async (p: string) => {
+                        const e = entries.get(key(p));
+                        if (!e) throw notFound();
+                        return mkStat(e);
+                    },
+                    realpath: async (p: string) => {
+                        const e = entries.get(key(p));
+                        if (!e) throw notFound();
+                        return e.kind === "symlink" ? "/resolved/link" : e.path;
+                    },
+                    rename: async (a: string, b: string) => {
+                        const src = entries.get(key(a));
+                        if (!src) throw notFound();
+                        entries.delete(key(a));
+                        entries.set(key(b), {kind: String(b).endsWith("post-link.txt") ? "symlink" : src.kind, path: b});
+                    },
+                },
+            };
+            const pathMod: any = {
+                dirname: (x: string) => { const s = String(x); const i = s.lastIndexOf("/"); return i >= 0 ? (i === 0 ? "/" : s.slice(0, i)) : "."; },
+                basename: (x: string) => String(x).slice(String(x).lastIndexOf("/") + 1),
+                join: (...parts: string[]) => parts.filter(Boolean).join("/").replace(/\/+/g, "/"),
+            };
+            const put = (name: string, kind: "file" | "dir" | "symlink"): void => {
+                const p = `/root/${name}`;
+                entries.set(key(p), {kind, path: p});
+            };
+            return {entries, f, pathMod, key, put};
+        };
+        {
+            const h = makeRenameHarness();
+            h.put("source-dir", "dir");
+            const err = await errorOf(() => renameNativeFile(h.f, h.pathMod, "/root/source-dir", "/root/dest-dir", "source-dir"));
+            record("rename_rejects_directory_source",
+                err.code === "LAN_NOT_REGULAR_FILE" && !!h.entries.get(h.key("/root/source-dir")) && !h.entries.get(h.key("/root/dest-dir")),
+                `${err.code}:${err.message}`);
+        }
+        {
+            const h = makeRenameHarness();
+            h.put("source-link", "symlink");
+            const err = await errorOf(() => renameNativeFile(h.f, h.pathMod, "/root/source-link", "/root/moved-link", "source-link"));
+            record("rename_rejects_symlink_source",
+                err.code === "LAN_NOT_REGULAR_FILE" && /不是普通文件/.test(err.message)
+                && !!h.entries.get(h.key("/root/source-link")) && !h.entries.get(h.key("/root/moved-link")),
+                `${err.code}:${err.message}`);
+        }
+        {
+            const h = makeRenameHarness();
+            h.put("good.txt", "file");
+            h.put("dest-link", "symlink");
+            const err = await errorOf(() => renameNativeFile(h.f, h.pathMod, "/root/good.txt", "/root/dest-link", "good.txt"));
+            record("rename_rejects_symlink_destination",
+                /符号链接/.test(err.message) && !!h.entries.get(h.key("/root/good.txt")) && !!h.entries.get(h.key("/root/dest-link")),
+                err.message);
+        }
+        {
+            const h = makeRenameHarness();
+            h.put("a.txt", "file");
+            h.put("b.txt", "file");
+            const err = await errorOf(() => renameNativeFile(h.f, h.pathMod, "/root/a.txt", "/root/b.txt", "a.txt"));
+            record("rename_rejects_existing_regular_destination",
+                /目标已存在/.test(err.message) && !!h.entries.get(h.key("/root/a.txt")) && !!h.entries.get(h.key("/root/b.txt")),
+                err.message);
+        }
+        {
+            const h = makeRenameHarness();
+            h.put("old.txt", "file");
+            const err = await errorOf(() => renameNativeFile(h.f, h.pathMod, "/root/old.txt", "/root/new.txt", "old.txt"));
+            record("rename_allows_regular_file",
+                err.message === "" && !h.entries.get(h.key("/root/old.txt")) && h.entries.get(h.key("/root/new.txt"))?.kind === "file",
+                err.message || "renamed");
+        }
+        {
+            const h = makeRenameHarness();
+            h.put("Case.txt", "file");
+            const err = await errorOf(() => renameNativeFile(h.f, h.pathMod, "/root/Case.txt", "/root/case.txt", "Case.txt"));
+            const entry = h.entries.get(h.key("/root/case.txt"));
+            record("rename_allows_case_only_same_entry",
+                err.message === "" && entry?.kind === "file" && entry.path.endsWith("/case.txt"),
+                err.message || `path=${entry?.path}`);
+        }
+        {
+            const h = makeRenameHarness();
+            h.put("pre.txt", "file");
+            const err = await errorOf(() => renameNativeFile(h.f, h.pathMod, "/root/pre.txt", "/root/post-link.txt", "pre.txt"));
+            record("rename_rejects_nonregular_post_target",
+                err.code === "LAN_NOT_REGULAR_FILE" && /重命名后/.test(err.message),
+                `${err.code}:${err.message}`);
+        }
+    } catch (e: any) {
+        record("harness_exception", false, String(e?.message || e));
     }
     return {skipped: false, checks, ok: checks.every(c => c.pass)};
 }
