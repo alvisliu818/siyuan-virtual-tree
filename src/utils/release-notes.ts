@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.595",
+        title: "临时收发根目录约束与符号链接防护",
+        body: [
+            "- 参考 Syncthing `738262989`（`fix: use os.Root to restrict filesystem access`）：临时接收落盘、暂存分片与共享下载读取原先把上传路径或选中路径直接交给文件系统，若接收目录内预置了指向根外的符号链接/junction（含失效的 dangling 链接），或共享文件在开始共享后被替换成指向根外的链接，分片写入或下载读取可能落到接收/共享根之外",
+            "- 新增 `lanTempAssertNativePathWithinRoot`：按真实路径逐级检查祖先与最终目标，拒绝链接失效的父级、指向根外的父级链接和写入/覆盖最终符号链接；同名覆盖改为 `lstatSync` 判断，符号链接/失效链接按占用处理并自动递增改名（如 `file (1).txt`），不再跟随链接覆盖根外文件；暂存目录、分片 `*.part`、零字节落盘及移动后位置均接入校验，失败返回稳定错误码 `LAN_TEMP_SYMLINK_TRAVERSAL`",
+            "- 共享下载开始时记录每个来源路径的真实根 `allowedRoots`，预览、HTTP 下载与分块读取前复核真实目标仍在根内（目录根允许内部文件、单文件根要求精确匹配，链接重指向或根外替换返回 403）；新增 `lanTempPathGuard0595ForTest` 自检（25 项真实路径/符号链接/共享根检查，移动端执行 6 项纯路径边界断言）及 `lanTempPathGuard0595ForTestHook`；全部改动并入现有 `src/api/lan-sync-temp.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.594",
         title: "外部版本命令模板注入防护",
         body: [

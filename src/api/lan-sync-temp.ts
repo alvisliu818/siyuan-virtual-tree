@@ -1933,6 +1933,8 @@ interface LanTempDownloadShareInternal {
     totalBytes: number;
     pinRequired: boolean;
     files: Array<LanTempDownloadFileView & {absPath: string; mtimeMs: number}>;
+    /** 开始共享时每个选中桌面路径的真实根；读取分块前复核，移动端共享存储为空（参考 Syncthing os.Root 根约束） */
+    allowedRoots: string[];
 }
 
 interface LanTempDownloadSession {
@@ -2097,6 +2099,7 @@ async function readLanTempDownloadSharePreview(absPath: string, size: number): P
 export async function startLanTempDownloadShare(plugin: any, paths: string[]): Promise<LanTempDownloadShareSnapshot> {
     const cleanPaths = (Array.isArray(paths) ? paths : []).map(p => String(p || "").trim()).filter(Boolean);
     if (!cleanPaths.length) throw new Error("请先选择要共享下载的文件或文件夹");
+    const allowedRoots = lanTempBuildShareAllowedRoots(cleanPaths);
     const scanned = scanTempSendPaths(cleanPaths);
     const files: Array<LanTempDownloadFileView & {absPath: string; mtimeMs: number}> = scanned.map((item, i) => ({
         id: `d${i}`,
@@ -2110,8 +2113,22 @@ export async function startLanTempDownloadShare(plugin: any, paths: string[]): P
     if (files.length > LAN_TEMP_MAX_FILES) throw new Error(`共享文件数超过上限（最多 ${LAN_TEMP_MAX_FILES} 个）`);
     const totalBytes = files.reduce((sum, item) => sum + item.size, 0);
     if (totalBytes > LAN_TEMP_MAX_TOTAL_BYTES) throw new Error("共享文件总量超过 16GB 上限");
+    if (allowedRoots.length) {
+        for (const file of files) {
+            try {
+                lanTempAssertShareFileReadable(allowedRoots, file.absPath, file.fileName);
+            } catch (e: any) {
+                if (e?.code === "ENOENT") throw new Error(`共享文件不存在: ${file.fileName}`);
+                throw new Error(`共享文件路径越出共享根或已变为符号链接: ${file.fileName}`);
+            }
+        }
+    }
     if (files.length === 1 && shouldLanTempEmbedDownloadPreview(files.length, files[0].fileType)) {
-        const preview = await readLanTempDownloadSharePreview(files[0].absPath, files[0].size);
+        let previewSafe = true;
+        if (allowedRoots.length) {
+            try { lanTempAssertShareFileReadable(allowedRoots, files[0].absPath, files[0].fileName); } catch { previewSafe = false; }
+        }
+        const preview = previewSafe ? await readLanTempDownloadSharePreview(files[0].absPath, files[0].size) : null;
         if (preview !== null) files[0].preview = preview;
     }
     const rt = sharedDownloadRuntime();
@@ -2122,6 +2139,7 @@ export async function startLanTempDownloadShare(plugin: any, paths: string[]): P
         totalBytes,
         pinRequired: lanTempPinRequired(plugin),
         files,
+        allowedRoots,
     };
     recordLanVerbose("server", `开始共享下载：${files.length} 个文件`, {totalBytes, pinRequired: rt.share.pinRequired, autoAcceptDownloads: rt.autoAccept});
     return downloadShareSnapshot(rt)!;
@@ -2456,6 +2474,193 @@ function splitLanTempCollisionName(name: string): {stem: string; ext: string} {
     return dot > 0 ? {stem: name.slice(0, dot), ext: name.slice(dot)} : {stem: name, ext: ""};
 }
 
+/** 纯路径判断：相对路径是否逃出根目录（兼容 / 与 Windows 反斜杠分隔）。 */
+export function lanTempRelativeEscapesRoot(rel: string, sep: string): boolean {
+    const text = String(rel || "");
+    if (!text) return false;
+    if (text.startsWith("/") || text.startsWith("\\") || /^[A-Za-z]:/.test(text)) return true;
+    if (text === "..") return true;
+    if (text.startsWith("../") || text.startsWith("..\\")) return true;
+    return !!sep && text.startsWith(".." + sep);
+}
+
+function lanTempRootGuardError(label: string, targetAbs: string, kind: "escape" | "symlink" = "escape"): Error {
+    const err: any = new Error(kind === "symlink"
+        ? `路径是符号链接，已拒绝访问: ${label}`
+        : `路径越出临时传送根目录，已拒绝访问: ${label}`);
+    err.code = "LAN_TEMP_SYMLINK_TRAVERSAL";
+    err.link = targetAbs;
+    return err;
+}
+
+function lanTempCallRealpathSync(fs: any, absPath: string): string {
+    const fn = fs?.realpathSync;
+    const native = fn?.native;
+    if (typeof native === "function") return String(native(absPath));
+    if (typeof fn === "function") return String(fn(absPath));
+    throw new Error("realpathSync unavailable");
+}
+
+function lanTempLstatExists(fs: any, absPath: string): boolean {
+    try {
+        fs.lstatSync(absPath);
+        return true;
+    } catch (e: any) {
+        if (e?.code === "ENOENT" || e?.code === "ENOTDIR") return false;
+        throw e;
+    }
+}
+
+/**
+ * 临时传送根目录真实路径边界（参考 Syncthing 738262989 的 os.Root 沙箱，与同步侧 lanSyncAssertNativePathWithinRoot 同口径）：
+ * - 词法上不得逃出根目录；
+ * - 祖先路径逐级 lstat：链接失效的父级符号链接直接拒绝；父级链接/junction 的真实路径必须在根内；
+ * - 最终目标为符号链接时：写入/覆盖默认拒绝；读取需显式 allowFinalSymlink，且链接真实目标仍必须在根内。
+ * 缺目标时向上找最近已存在祖先做真实路径核对，避免检查后被链接/别名绕出根外。
+ */
+export function lanTempAssertNativePathWithinRoot(
+    rootAbs: string,
+    targetAbs: string,
+    label: string,
+    fsArg?: any,
+    pathModArg?: any,
+    opts?: {allowFinalSymlink?: boolean},
+): string {
+    const req = getNativeRequire();
+    const fs = fsArg || req?.("fs");
+    const pathMod = pathModArg || req?.("path");
+    const rawTarget = String(targetAbs || "");
+    if (!fs || !pathMod) return rawTarget;
+    const absRoot = pathMod.resolve(String(rootAbs || ""));
+    const absTarget = pathMod.resolve(rawTarget);
+    const lexRel = String(pathMod.relative(absRoot, absTarget) || "");
+    if (lanTempRelativeEscapesRoot(lexRel, pathMod.sep)) throw lanTempRootGuardError(label, absTarget, "escape");
+    if (typeof fs.realpathSync !== "function") return absTarget;
+    const realRoot = lanTempCallRealpathSync(fs, absRoot);
+    // 祖先逐级检查：父级为失效（dangling）符号链接时 realpath 会返回 ENOENT，必须在这里显式拦截。
+    const segs = lexRel.split(pathMod.sep).filter(Boolean);
+    let walk = absRoot;
+    for (let i = 0; i < segs.length - 1; i++) {
+        walk = pathMod.join(walk, segs[i]);
+        let st: any = null;
+        try {
+            st = fs.lstatSync(walk);
+        } catch (e: any) {
+            if (e?.code === "ENOENT" || e?.code === "ENOTDIR") break;
+            throw e;
+        }
+        if (st?.isSymbolicLink?.()) {
+            let rp = "";
+            try {
+                rp = lanTempCallRealpathSync(fs, walk);
+            } catch {
+                throw lanTempRootGuardError(label, walk, "symlink");
+            }
+            if (lanTempRelativeEscapesRoot(String(pathMod.relative(realRoot, rp) || ""), pathMod.sep)) {
+                throw lanTempRootGuardError(label, walk, "escape");
+            }
+        }
+    }
+    let finalLstat: any = null;
+    try {
+        finalLstat = fs.lstatSync(absTarget);
+    } catch (e: any) {
+        if (e?.code !== "ENOENT" && e?.code !== "ENOTDIR") throw e;
+    }
+    if (finalLstat?.isSymbolicLink?.()) {
+        if (opts?.allowFinalSymlink !== true) throw lanTempRootGuardError(label, absTarget, "symlink");
+        let realTarget = "";
+        try {
+            realTarget = lanTempCallRealpathSync(fs, absTarget);
+        } catch {
+            throw lanTempRootGuardError(label, absTarget, "symlink");
+        }
+        if (lanTempRelativeEscapesRoot(String(pathMod.relative(realRoot, realTarget) || ""), pathMod.sep)) {
+            throw lanTempRootGuardError(label, absTarget, "escape");
+        }
+        return absTarget;
+    }
+    const resolveNearest = (target: string): string => {
+        try {
+            return lanTempCallRealpathSync(fs, target);
+        } catch (e: any) {
+            if (e?.code !== "ENOENT" && e?.code !== "ENOTDIR") throw e;
+        }
+        const tail: string[] = [];
+        let cur = target;
+        while (true) {
+            const parent = pathMod.dirname(cur);
+            if (!parent || parent === cur) return pathMod.resolve(target);
+            tail.unshift(pathMod.basename(cur));
+            cur = parent;
+            try {
+                const rp = lanTempCallRealpathSync(fs, cur);
+                return pathMod.join(rp, ...tail);
+            } catch (e: any) {
+                if (e?.code !== "ENOENT" && e?.code !== "ENOTDIR") throw e;
+            }
+        }
+    };
+    const realTarget = resolveNearest(absTarget);
+    if (lanTempRelativeEscapesRoot(String(pathMod.relative(realRoot, realTarget) || ""), pathMod.sep)) {
+        throw lanTempRootGuardError(label, absTarget, "escape");
+    }
+    return absTarget;
+}
+
+/** 共享下载开始时的只读边界：对每个选中的桌面路径记录真实路径，作为后续分块读取允许的根。 */
+function lanTempBuildShareAllowedRoots(paths: string[]): string[] {
+    const req = getNativeRequire();
+    if (!req) return [];
+    const fs = req("fs");
+    const pathMod = req("path");
+    const roots: string[] = [];
+    for (const raw of Array.isArray(paths) ? paths : []) {
+        const src = String(raw || "").trim();
+        if (!src || isSharedStoragePath(src)) continue;
+        try {
+            const rp = lanTempCallRealpathSync(fs, pathMod.resolve(src));
+            if (rp && !roots.includes(rp)) roots.push(rp);
+        } catch { /* 启动扫描阶段会给出路径不存在/不可读错误 */ }
+    }
+    return roots;
+}
+
+/** 共享文件读取前核对真实路径仍在开始共享时的根内，防止文件被替换成指向根外的符号链接后泄露内容。 */
+export function lanTempAssertShareFileReadable(
+    allowedRoots: string[] | undefined,
+    absPath: string,
+    label: string,
+    fsArg?: any,
+    pathModArg?: any,
+): void {
+    const roots = Array.isArray(allowedRoots) ? allowedRoots.filter(Boolean) : [];
+    if (!roots.length) return;
+    const req = getNativeRequire();
+    const fs = fsArg || req?.("fs");
+    const pathMod = pathModArg || req?.("path");
+    if (!fs || !pathMod) return;
+    const raw = String(absPath || "");
+    // 直接共享单个文件时根是文件本身：替换成同目录其他文件 / 根外链接都必须拒绝，因此先取目标真实路径再区分文件根与目录根。
+    const realTarget = lanTempCallRealpathSync(fs, pathMod.resolve(raw));
+    for (const root of roots) {
+        let st: any = null;
+        try {
+            st = fs.statSync(root);
+        } catch (e: any) {
+            if (e?.code === "ENOENT") continue;
+            throw e;
+        }
+        const rel = String(pathMod.relative(root, realTarget) || "");
+        if (st?.isDirectory?.()) {
+            if (!lanTempRelativeEscapesRoot(rel, pathMod.sep)) return;
+        } else if (rel === "") {
+            return;
+        }
+    }
+    throw lanTempRootGuardError(label, raw, "escape");
+}
+
 /**
  * 父级路径段同名文件冲突防护（扩展 LocalSend 1.18 最终路径防覆盖思路）：
  * 例如发送 `docs/a.txt` 时本机接收目录已存在同名普通文件 `docs`，目录段会被改写为 `docs (1)`、`docs (2)`…
@@ -2500,21 +2705,27 @@ function uniqueDestinationAbs(receiveDir: string, rel: string, fs: any, pathMod:
     const parentResolved = resolveParentRelAbs(receiveDir, rel, fs, pathMod);
     let candidateRel = parentResolved.rel;
     let candidate = parentResolved.abs;
-    if (!fs.existsSync(candidate)) return {abs: candidate, rel: candidateRel};
+    if (!lanTempLstatExists(fs, candidate)) {
+        lanTempAssertNativePathWithinRoot(receiveDir, candidate, candidateRel, fs, pathMod);
+        return {abs: candidate, rel: candidateRel};
+    }
     const slash = candidateRel.lastIndexOf("/");
     const dir = slash >= 0 ? candidateRel.slice(0, slash + 1) : "";
     const name = slash >= 0 ? candidateRel.slice(slash + 1) : candidateRel;
     for (let n = 1; n < 100000; n++) {
         candidateRel = `${dir}${lanTempNameWithCount(name, n)}`;
         candidate = pathMod.join(receiveDir, ...candidateRel.split("/"));
-        if (!fs.existsSync(candidate)) return {abs: candidate, rel: candidateRel};
+        if (!lanTempLstatExists(fs, candidate)) {
+            lanTempAssertNativePathWithinRoot(receiveDir, candidate, candidateRel, fs, pathMod);
+            return {abs: candidate, rel: candidateRel};
+        }
     }
     throw new Error("同名文件过多，无法保存");
 }
 
 /**
  * 同名覆盖（参考 Syncthing Android allow overwrite files）：
- * overwrite=true 且目标已存在的是普通文件时沿用原名覆盖；目标是目录或 overwrite=false 时退回 uniqueDestinationAbs 自动改名。
+ * overwrite=true 且目标已存在的是普通文件时沿用原名覆盖；目标是目录、符号链接/junction 或 overwrite=false 时退回 uniqueDestinationAbs 自动改名。
  * 父级目录段被同名普通文件占用时先改写父级目录，再做最终文件覆盖/改名判断。
  */
 function pickDestinationAbs(receiveDir: string, rel: string, fs: any, pathMod: any, overwrite: boolean): {abs: string; rel: string; overwrite: boolean} {
@@ -2522,10 +2733,14 @@ function pickDestinationAbs(receiveDir: string, rel: string, fs: any, pathMod: a
     const candidate = parentResolved.abs;
     if (overwrite) {
         try {
-            if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+            const st = fs.lstatSync(candidate);
+            if (st?.isFile?.()) {
+                lanTempAssertNativePathWithinRoot(receiveDir, candidate, parentResolved.rel, fs, pathMod);
                 return {abs: candidate, rel: parentResolved.rel, overwrite: true};
             }
-        } catch { /* 无法 stat 时按自动改名处理 */ }
+        } catch (e: any) {
+            if (e?.code !== "ENOENT" && e?.code !== "ENOTDIR") throw e;
+        }
     }
     return {...uniqueDestinationAbs(receiveDir, parentResolved.rel, fs, pathMod), overwrite: false};
 }
@@ -2809,9 +3024,12 @@ export function acquireLanTempUi(): () => void {
 }
 
 function tempDirReady(state: LanTempIncomingState): void {
-    const {fs} = readNodeFs();
-    fs.mkdirSync(state.stagingDir, {recursive: true});
+    const {fs, path: pathMod} = readNodeFs();
     fs.mkdirSync(state.savedDir, {recursive: true});
+    lanTempAssertNativePathWithinRoot(state.savedDir, state.savedDir, "接收目录", fs, pathMod);
+    fs.mkdirSync(state.stagingDir, {recursive: true});
+    // 参考 Syncthing 738262989 os.Root：暂存目录也必须真实位于接收目录内，避免预置符号链接把分片写到根外。
+    lanTempAssertNativePathWithinRoot(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
 }
 
 function failTempState(state: LanTempIncomingState, message: string, plugin: any): void {
@@ -4082,6 +4300,8 @@ export async function handleLanTempRequest(
                 }
                 await throttleTempBytes(plugin, "recv", chunk.length, undefined, remoteAddr);
                 fs.mkdirSync(state.stagingDir, {recursive: true});
+                lanTempAssertNativePathWithinRoot(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
+                lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
                 fs.appendFileSync(partAbs, chunk);
                 if (state.verifyChecksums === true && entry.sha256) {
                     if (!state.hashes) state.hashes = [];
@@ -4145,11 +4365,15 @@ export async function handleLanTempRequest(
                 }
                 state.savedDir = state.destDir || resolveLanTempReceiveDir(plugin);
                 fs.mkdirSync(state.savedDir, {recursive: true});
+                lanTempAssertNativePathWithinRoot(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
+                lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
                 const dest = pickDestinationAbs(state.savedDir, entry.rel, fs, pathMod, lanTempOverwriteEnabled(plugin));
                 fs.mkdirSync(pathMod.dirname(dest.abs), {recursive: true});
+                lanTempAssertNativePathWithinRoot(state.savedDir, dest.abs, dest.rel, fs, pathMod);
                 if (entry.size === 0) {
                     if (!fs.existsSync(partAbs)) fs.writeFileSync(partAbs, Buffer.alloc(0));
                 }
+                lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
                 moveIntoPlaceAbs(partAbs, dest.abs, dest.overwrite, fs);
                 applyTempMtimeAbs(fs, dest.abs, entry.mtimeMs);
                 const savedFile: LanTempSavedFile = {
@@ -4665,10 +4889,22 @@ function handleLocalSendDownloadFile(plugin: any, req: any, res: any, query: URL
         return;
     }
     let fs: any;
+    let pathMod: any;
     try {
-        fs = readNodeFs().fs;
+        const pair = readNodeFs();
+        fs = pair.fs;
+        pathMod = pair.path;
     } catch (e) {
         json(res, 500, {error: (e as Error)?.message || String(e)});
+        return;
+    }
+    // 参考 Syncthing 738262989 os.Root：共享开始后文件若被替换成指向共享根外的符号链接，拒绝继续读取。
+    try {
+        lanTempAssertShareFileReadable(share.allowedRoots, file.absPath, file.fileName, fs, pathMod);
+    } catch (e: any) {
+        if (e?.code === "ENOENT") json(res, 404, {error: "File not found"});
+        else if (e?.code === "LAN_TEMP_SYMLINK_TRAVERSAL") json(res, 403, {error: "共享文件路径已越出共享根或为符号链接"});
+        else json(res, 500, {error: "读取共享文件失败"});
         return;
     }
     let fd = -1;
@@ -6660,6 +6896,8 @@ export async function handleLocalSendRequest(
                 emitTempChanged(plugin, state.id, "receiving", state);
             }
             partAbs = pathMod.join(state.stagingDir, `${index}.part`);
+            lanTempAssertNativePathWithinRoot(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
+            lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
             const diskCheck = lanTempCheckIncomingDiskSpace(plugin, state);
             if (!diskCheck.ok) {
                 failTempState(state, diskCheck.message, plugin);
@@ -6727,8 +6965,12 @@ export async function handleLocalSendRequest(
             }
             state.savedDir = state.destDir || resolveLanTempReceiveDir(plugin);
             fs.mkdirSync(state.savedDir, {recursive: true});
+            lanTempAssertNativePathWithinRoot(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
+            lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
             const dest = pickDestinationAbs(state.savedDir, entry.rel, fs, pathMod, lanTempOverwriteEnabled(plugin));
             fs.mkdirSync(pathMod.dirname(dest.abs), {recursive: true});
+            lanTempAssertNativePathWithinRoot(state.savedDir, dest.abs, dest.rel, fs, pathMod);
+            lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
             moveIntoPlaceAbs(partAbs, dest.abs, dest.overwrite, fs);
             applyTempMtimeAbs(fs, dest.abs, entry.mtimeMs);
             const savedFile: LanTempSavedFile = {
@@ -9127,6 +9369,190 @@ export async function lanTempNameCount0579ForTest(): Promise<{ok: boolean; skipp
     return {ok: checks.every(c => c.pass), skipped: false, platform: "desktop", checks};
 }
 
+/**
+ * 0.6.595 临时收发根目录约束自检（参考 Syncthing 738262989 os.Root 沙箱）：
+ * 临时接收落盘、暂存分片、共享下载读取均在真实路径根内运行；根外符号链接/junction、
+ * dangling 链接与覆盖目标为链接时必须拒绝或改名避让，根外文件保持原样。
+ */
+export async function lanTempPathGuard0595ForTest(): Promise<{ok: boolean; skipped?: boolean; platform?: string; checks: Array<{name: string; pass: boolean; detail?: string}>; skippedReason?: string}> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const add = (name: string, pass: boolean, detail?: string): void => { checks.push({name, pass: !!pass, ...(detail ? {detail} : {})}); };
+    try {
+        const pure: Array<[string, string, string, boolean]> = [
+            ["rel_inside_not_escape", "a/b.txt", "/", false],
+            ["rel_root_self_not_escape", "", "/", false],
+            ["rel_parent_escape", "../secret", "/", true],
+            ["rel_windows_parent_escape", "..\\secret", "\\", true],
+            ["rel_abs_escape", "/etc/passwd", "/", true],
+            ["rel_drive_escape", "C:/Windows", "\\", true],
+        ];
+        for (const [name, rel, sep, expected] of pure) {
+            const got = lanTempRelativeEscapesRoot(rel, sep);
+            add(name, got === expected, JSON.stringify({rel, sep, got, expected}));
+        }
+    } catch (e) {
+        add("pure_exception", false, String((e as Error)?.stack || e));
+    }
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.pass), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，仅执行纯路径边界断言"};
+    }
+    try {
+        const fs = req("fs");
+        const pathMod = req("path");
+        const os = req("os");
+        const base = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-guard0595-"));
+        const receive = pathMod.join(base, "receive");
+        const outside = pathMod.join(base, "outside");
+        const shareFolder = pathMod.join(base, "share");
+        fs.mkdirSync(receive, {recursive: true});
+        fs.mkdirSync(outside, {recursive: true});
+        fs.mkdirSync(shareFolder, {recursive: true});
+        const victim = pathMod.join(outside, "victim.txt");
+        fs.writeFileSync(victim, "KEEP");
+        const isWin = process.platform === "win32";
+        // Windows 普通用户无 SeCreateSymbolicLinkPrivilege，目录 junction 同样满足 lstat/realpath 链接语义；POSIX 用目录符号链接。
+        const makeDirLink = (target: string, link: string): void => { fs.symlinkSync(target, link, isWin ? "junction" : "dir"); };
+        const guard = (root: string, target: string, label: string, opts?: {allowFinalSymlink?: boolean}): string => lanTempAssertNativePathWithinRoot(root, target, label, fs, pathMod, opts);
+        const errCode = (fn: () => any): string => {
+            try { fn(); return ""; } catch (e: any) { return String(e?.code || e?.message || e); }
+        };
+        try {
+            const plain = pathMod.join(receive, "new.txt");
+            let plainOk = false;
+            try { plainOk = guard(receive, plain, "new.txt") === plain; } catch { plainOk = false; }
+            add("guard_regular_missing_ok", plainOk);
+            const lexicalCode = errCode(() => guard(receive, pathMod.join(receive, "..", "outside", "victim.txt"), "lexical-escape"));
+            add("guard_lexical_parent_escape_rejected", lexicalCode === "LAN_TEMP_SYMLINK_TRAVERSAL", lexicalCode);
+            const dirLink = pathMod.join(receive, "dir-link");
+            makeDirLink(outside, dirLink);
+            const dirLinkCode = errCode(() => guard(receive, pathMod.join(dirLink, "x.txt"), "dir-link/x.txt"));
+            add("guard_parent_junction_outside_rejected", dirLinkCode === "LAN_TEMP_SYMLINK_TRAVERSAL", dirLinkCode);
+            const writeLink = pathMod.join(receive, "write-link.txt");
+            makeDirLink(outside, writeLink);
+            const writeLinkCode = errCode(() => guard(receive, writeLink, "write-link.txt"));
+            add("guard_final_symlink_write_rejected", writeLinkCode === "LAN_TEMP_SYMLINK_TRAVERSAL", writeLinkCode);
+            const readLinkCode = errCode(() => guard(receive, writeLink, "write-link.txt", {allowFinalSymlink: true}));
+            add("guard_final_symlink_read_outside_rejected", readLinkCode === "LAN_TEMP_SYMLINK_TRAVERSAL", readLinkCode);
+            const danglingTarget = pathMod.join(outside, "dangling-target-dir");
+            const danglingLink = pathMod.join(receive, "dangling-file.txt");
+            makeDirLink(danglingTarget, danglingLink);
+            const danglingWriteCode = errCode(() => guard(receive, danglingLink, "dangling-file.txt"));
+            const danglingReadCode = errCode(() => guard(receive, danglingLink, "dangling-file.txt", {allowFinalSymlink: true}));
+            add("guard_dangling_final_symlink_rejected", danglingWriteCode === "LAN_TEMP_SYMLINK_TRAVERSAL" && danglingReadCode === "LAN_TEMP_SYMLINK_TRAVERSAL", JSON.stringify({danglingWriteCode, danglingReadCode}));
+
+            const renamed = resolveLanTempDestinationForTest(receive, "write-link.txt", false);
+            add("collision_renames_final_symlink", renamed.rel === "write-link (1).txt" && renamed.overwrite === false, JSON.stringify(renamed));
+            const renamedDangling = resolveLanTempDestinationForTest(receive, "dangling-file.txt", false);
+            add("collision_renames_dangling_symlink", renamedDangling.rel === "dangling-file (1).txt" && renamedDangling.overwrite === false, JSON.stringify(renamedDangling));
+            const overwriteLink = resolveLanTempDestinationForTest(receive, "write-link.txt", true);
+            add("overwrite_does_not_follow_symlink", overwriteLink.rel === "write-link (1).txt" && overwriteLink.overwrite === false, JSON.stringify(overwriteLink));
+            const regular = pathMod.join(receive, "regular.txt");
+            fs.writeFileSync(regular, "OLD");
+            const overwriteRegular = resolveLanTempDestinationForTest(receive, "regular.txt", true);
+            add("overwrite_regular_file_still_allowed", overwriteRegular.rel === "regular.txt" && overwriteRegular.overwrite === true, JSON.stringify(overwriteRegular));
+
+            const e2eLink = pathMod.join(receive, "e2e.txt");
+            makeDirLink(outside, e2eLink);
+            const e2eDest = resolveLanTempDestinationForTest(receive, "e2e.txt", true);
+            const e2ePart = pathMod.join(receive, ".e2e-part.txt");
+            fs.writeFileSync(e2ePart, "NEW");
+            moveIntoPlaceAbs(e2ePart, e2eDest.abs, e2eDest.overwrite, fs);
+            const e2eOk = e2eDest.rel === "e2e (1).txt"
+                && fs.readFileSync(victim, "utf8") === "KEEP"
+                && fs.readFileSync(e2eDest.abs, "utf8") === "NEW";
+            add("e2e_write_symlink_preserves_outside", e2eOk, JSON.stringify({rel: e2eDest.rel, victim: fs.readFileSync(victim, "utf8")}));
+            const e2eDangOut = pathMod.join(outside, "e2e-new-outside-dir");
+            const e2eDangLink = pathMod.join(receive, "e2e-dang.txt");
+            makeDirLink(e2eDangOut, e2eDangLink);
+            const e2eDangDest = resolveLanTempDestinationForTest(receive, "e2e-dang.txt", false);
+            const e2eDangPart = pathMod.join(receive, ".e2e-dang-part.txt");
+            fs.writeFileSync(e2eDangPart, "DANG-NEW");
+            moveIntoPlaceAbs(e2eDangPart, e2eDangDest.abs, e2eDangDest.overwrite, fs);
+            const e2eDangOk = e2eDangDest.rel === "e2e-dang (1).txt"
+                && !fs.existsSync(e2eDangOut)
+                && fs.readFileSync(e2eDangDest.abs, "utf8") === "DANG-NEW";
+            add("e2e_write_dangling_symlink_no_outside_create", e2eDangOk, JSON.stringify({rel: e2eDangDest.rel, outsideCreated: fs.existsSync(e2eDangOut)}));
+
+            const parentLink = pathMod.join(receive, "parent-link");
+            makeDirLink(outside, parentLink);
+            const parentRenamed = resolveLanTempDestinationForTest(receive, "parent-link/file.txt", false);
+            add("parent_symlink_collision_renamed", parentRenamed.rel === "parent-link (1)/file.txt", JSON.stringify(parentRenamed));
+
+            const stgId = "guard0595";
+            const stgLink = pathMod.join(receive, ".syfe-temp-" + stgId);
+            makeDirLink(outside, stgLink);
+            const stgCode = errCode(() => tempDirReady({savedDir: receive, stagingDir: stgLink} as any));
+            add("tempdir_rejects_staging_symlink", stgCode === "LAN_TEMP_SYMLINK_TRAVERSAL", stgCode);
+
+            const shareFile = pathMod.join(shareFolder, "inside.txt");
+            fs.writeFileSync(shareFile, "INSIDE");
+            const folderRoots = lanTempBuildShareAllowedRoots([shareFolder]);
+            let insideOk = false;
+            try { lanTempAssertShareFileReadable(folderRoots, shareFile, "inside.txt", fs, pathMod); insideOk = true; } catch { insideOk = false; }
+            add("share_read_inside_allowed", folderRoots.length === 1 && insideOk, JSON.stringify(folderRoots));
+            const shareEvil = pathMod.join(shareFolder, "evil.txt");
+            makeDirLink(outside, shareEvil);
+            const shareEvilCode = errCode(() => lanTempAssertShareFileReadable(folderRoots, shareEvil, "evil.txt", fs, pathMod));
+            add("share_read_symlink_outside_rejected", shareEvilCode === "LAN_TEMP_SYMLINK_TRAVERSAL", shareEvilCode);
+
+            const targetA = pathMod.join(outside, "target-a.txt");
+            const targetB = pathMod.join(outside, "target-b.txt");
+            fs.writeFileSync(targetA, "A");
+            fs.writeFileSync(targetB, "B");
+            // 直接共享单个文件：文件根只允许精确匹配，同目录另一个文件（realpath 前缀相同）也必须拒绝。
+            const fileRoot = lanTempBuildShareAllowedRoots([targetA]);
+            let exactAOk = false;
+            try { lanTempAssertShareFileReadable(fileRoot, targetA, "target-a.txt", fs, pathMod); exactAOk = true; } catch { exactAOk = false; }
+            const exactBCode = errCode(() => lanTempAssertShareFileReadable(fileRoot, targetB, "target-b.txt", fs, pathMod));
+            // 直接共享目录链接：开始时解析到目标目录，链接重指向其他目录后必须拒绝。
+            const directDirA = pathMod.join(outside, "direct-a");
+            const directDirB = pathMod.join(outside, "direct-b");
+            fs.mkdirSync(directDirA, {recursive: true});
+            fs.mkdirSync(directDirB, {recursive: true});
+            const directLink = pathMod.join(base, "direct-link");
+            makeDirLink(directDirA, directLink);
+            const directRoots = lanTempBuildShareAllowedRoots([directLink]);
+            let directBeforeOk = false;
+            try { lanTempAssertShareFileReadable(directRoots, directLink, "direct-link", fs, pathMod); directBeforeOk = true; } catch { directBeforeOk = false; }
+            fs.unlinkSync(directLink);
+            makeDirLink(directDirB, directLink);
+            const retargetCode = errCode(() => lanTempAssertShareFileReadable(directRoots, directLink, "direct-link", fs, pathMod));
+            add("share_direct_symlink_retarget_rejected",
+                fileRoot.length === 1 && exactAOk && exactBCode === "LAN_TEMP_SYMLINK_TRAVERSAL"
+                && directRoots.length === 1 && directBeforeOk && retargetCode === "LAN_TEMP_SYMLINK_TRAVERSAL",
+                JSON.stringify({exactAOk, exactBCode, directBeforeOk, retargetCode}));
+
+            const swapFile = pathMod.join(shareFolder, "swap.txt");
+            fs.writeFileSync(swapFile, "SWAP");
+            const swapRoots = lanTempBuildShareAllowedRoots([shareFolder]);
+            let swapBeforeOk = false;
+            try { lanTempAssertShareFileReadable(swapRoots, swapFile, "swap.txt", fs, pathMod); swapBeforeOk = true; } catch { swapBeforeOk = false; }
+            fs.unlinkSync(swapFile);
+            makeDirLink(outside, swapFile);
+            const swapCode = errCode(() => lanTempAssertShareFileReadable(swapRoots, swapFile, "swap.txt", fs, pathMod));
+            add("share_regular_file_swapped_to_symlink_rejected", swapBeforeOk && swapCode === "LAN_TEMP_SYMLINK_TRAVERSAL", JSON.stringify({swapBeforeOk, swapCode}));
+
+            try {
+                const snap = await startLanTempDownloadShare(null, [shareFolder]);
+                const share = sharedDownloadRuntime().share;
+                const roots = Array.isArray(share?.allowedRoots) ? share!.allowedRoots : [];
+                const ok = snap.fileCount === 1
+                    && roots.length === 1
+                    && roots[0] === fs.realpathSync(shareFolder);
+                add("share_start_records_allowed_roots", ok, JSON.stringify({fileCount: snap.fileCount, roots}));
+            } finally {
+                try { stopLanTempDownloadShare(); } catch { /* 忽略 */ }
+            }
+        } finally {
+            try { fs.rmSync(base, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    } catch (e) {
+        add("disk_exception", false, String((e as Error)?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), skipped: false, platform: "desktop", checks};
+}
+
 /** 0.6.580 公告应答 register 确认与不可达诊断自检：参考 LocalSend answer_announcement / dial / DiscoveryEvent::Unreachable。 */
 export async function lanTempAnnouncementProbe0580ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: string}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
@@ -10342,6 +10768,7 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
     const diskCheck = lanTempReceiveDiskSpaceCheck(plugin, receiveDir, declaredSize);
     if (!diskCheck.ok) throw new Error(diskCheck.message);
     const partAbs = pathMod.join(receiveDir, ".syfe-ldl-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8) + ".part");
+    lanTempAssertNativePathWithinRoot(receiveDir, partAbs, "下载临时文件", fs, pathMod);
     const expectedSha = opts.sha256 ? normalizeLanTempSha256(opts.sha256) : "";
     if (expectedSha === null) throw new Error("共享文件校验和格式无效");
     const shouldHash = !!expectedSha && lanTempVerifyChecksumsEnabled(plugin);
@@ -10419,6 +10846,8 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
                 const relClean = cleanTempRel(opts.fileName || "download.bin");
                 const dest = pickDestinationAbs(receiveDir, relClean, fs, pathMod, lanTempOverwriteEnabled(plugin));
                 fs.mkdirSync(pathMod.dirname(dest.abs), {recursive: true});
+                lanTempAssertNativePathWithinRoot(receiveDir, dest.abs, dest.rel, fs, pathMod);
+                lanTempAssertNativePathWithinRoot(receiveDir, partAbs, "下载临时文件", fs, pathMod);
                 moveIntoPlaceAbs(partAbs, dest.abs, dest.overwrite, fs);
                 applyTempMtimeAbs(fs, dest.abs, opts.mtimeMs);
                 const saved: LanTempSavedFile = {
@@ -11506,7 +11935,7 @@ export async function lanTempWebDownloadPreview0576ForTest(plugin: any, opts?: {
         record("single_text_policy", false, String((e as Error)?.message || e));
     }
     try {
-        const base = {startedAt: 1, pinRequired: false};
+        const base = {startedAt: 1, pinRequired: false, allowedRoots: []};
         const oneFile = {id: "d0", fileName: "message.txt", size: 5, fileType: "text/plain", preview: "hello", absPath: "", mtimeMs: 1};
         const singlePayload = localSendDownloadListPayload(plugin, {...base, totalBytes: 5, files: [oneFile]}, "sid0576", false);
         const secondFile = {...oneFile, id: "d1", fileName: "second.txt", preview: "world"};
