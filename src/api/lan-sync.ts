@@ -986,6 +986,12 @@ export interface LanSyncTask {
      */
     ignoreRemoteDeletes?: boolean;
     /**
+     * 忽略其他端删除（参考 Syncthing FolderConfiguration.IgnoreDelete）：对端发来的删除更新
+     * 直接忽略，本端文件保持原样并保留基线；本端修改后仍会正常推送重建对端文件，
+     * 本端删除也仍会传播到对端。与 ignoreRemoteDeletes 的区别是不写「对端已删除」标记、不阻断回传。
+     */
+    ignoreDeletes?: boolean;
+    /**
      * 实时协作:打开该任务范围内的 Markdown/文本文件时接入 CRDT 文本合并，
      * 两端可同时编辑同一篇笔记，操作经 /api/lan-sync/collab/* 增量同步。
      */
@@ -1331,6 +1337,8 @@ export interface LanSyncReport {
     remoteDeleted: string[];   // 对端已删除但本地保留,仅报告
     /** 本轮忽略的其他端删除（本端保留并记为对端已删除，不自动回传） */
     ignoredRemoteDeletes?: string[];
+    /** 任务开启「忽略对端删除」而跳过的远端删除（本端保留文件与基线；参考 Syncthing IgnoreDelete） */
+    ignoredDeletes?: string[];
     deletedLocal: string[];    // 用户确认后删除的本机文件(云端已删)
     conflicts: string[];
     conflictCopies: string[];  // 冲突已留副本("原路径 → 副本路径")
@@ -1363,7 +1371,7 @@ export interface LanSyncReport {
 }
 
 export function emptyLanSyncReport(): LanSyncReport {
-    return {pushed: [], pulled: [], renamedLocal: [], renamedRemote: [], deletedRemote: [], remoteDeleted: [], ignoredRemoteDeletes: [], deletedLocal: [], conflicts: [], conflictCopies: [], autoMerged: [], skipped: [], skippedDetail: [], plan: [], localChanges: [], localAdditions: [], localDeletions: [], revertedLocal: []};
+    return {pushed: [], pulled: [], renamedLocal: [], renamedRemote: [], deletedRemote: [], remoteDeleted: [], ignoredRemoteDeletes: [], ignoredDeletes: [], deletedLocal: [], conflicts: [], conflictCopies: [], autoMerged: [], skipped: [], skippedDetail: [], plan: [], localChanges: [], localAdditions: [], localDeletions: [], revertedLocal: []};
 }
 
 // ===== 失败项（参考 Syncthing Failed Items / PullErrors / ScanErrors） =====
@@ -9815,6 +9823,8 @@ export interface ThreeWaySyncOptions {
     mirrorDeletes?: boolean;
     /** 忽略其他端删除：标记为对端已删除并保留本端，不自动回传；对端重建后解除标记 */
     ignoreRemoteDeletes?: boolean;
+    /** 忽略对端删除（参考 Syncthing IgnoreDelete）：不跟随远端删除、不写标记、保留基线；本端修改/删除仍正常同步 */
+    ignoreDeletes?: boolean;
     /**
      * 仅拉取(Receive Only)「还原本地更改」(Revert)：把本机修改/新增/删除恢复为远端版本，
      * 覆盖前按版本策略归档，不生成冲突副本（参考 Syncthing folder_recvonly.go Revert）。
@@ -10851,7 +10861,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, maxPendingKiB = 0, disableFsync = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, maxPendingKiB = 0, disableFsync = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
     const localIsWindows = opts.localIsWindows === true || (opts.localIsWindows === undefined && syncHostIsWindows());
     const remoteIsWindows = opts.remoteIsWindows === true;
     const remoteRenameAvailable = opts.remoteSupportsRename === true && typeof remote.rename === "function";
@@ -12695,6 +12705,17 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     // 从未上过云的本端文件(典型:pull-only 多出来的旧副本):静默保留
                     commit(rel, refresh(b, l));
                 } else {
+                    // 云盘/预演之外：任务开启「忽略对端删除」（Syncthing IgnoreDelete）时直接忽略远端删除，
+                    // 本端文件与基线保持原样，不计入需处理项；本端改动/删除仍走上面的正常同步分支。
+                    if (ignoreDeletes) {
+                        report.ignoredDeletes ||= [];
+                        report.ignoredDeletes.push(rel);
+                        detailLog(taskId, "info", "ignored-delete-skip",
+                            "对端已删除，任务开启忽略删除：本端保留文件并保留基线（参考 Syncthing IgnoreDelete）",
+                            {rel, data: {本地: l.size, 参考: "IgnoreDelete"}});
+                        commit(rel, refresh(b, l));
+                        continue;
+                    }
                     // 云端已删、本机还在:本机没改过时,任务开了「跟随删除」就直接移入插件回收站
                     // (可恢复,不物理删除);没开则只报告,等人确认。
                     plan(rel, "remoteDeleted", l, undefined, mirrorDeletes ? "云端已删除,本端移入回收站" : "云端已删除");
@@ -13440,14 +13461,15 @@ async function verifyLandedFiles(opts: {
 /** 一轮结束的汇总:跳过项按「路径 + 原因」逐条落日志,并额外写一条分类汇总 */
 function logRunSummary(taskId: string, report: LanSyncReport, preview: boolean): void {
     const ignoredCount = report.ignoredRemoteDeletes?.length || 0;
+    const ignoreDeleteCount = report.ignoredDeletes?.length || 0;
     const receiveOnlyCount = (report.localChanges?.length || 0) + (report.localAdditions?.length || 0) + (report.localDeletions?.length || 0);
     const revertedCount = report.revertedLocal?.length || 0;
     const renamedCount = (report.renamedLocal?.length || 0) + (report.renamedRemote?.length || 0);
-    const total = report.pushed.length + report.pulled.length + renamedCount + report.skipped.length + ignoredCount;
+    const total = report.pushed.length + report.pulled.length + renamedCount + report.skipped.length + ignoredCount + ignoreDeleteCount;
     const verified = report.verify ? ` · 校验 ${report.verify.checked - report.verify.failed.length}/${report.verify.checked}${report.verify.failed.length ? `(${report.verify.failed.length} 项未落地)` : ""}` : "";
     detailLog(taskId, "info", "run-done",
-        `${preview ? "预演" : "同步"}结束:推送 ${report.pushed.length} · 拉取 ${report.pulled.length}${renamedCount ? ` · 重命名 ${renamedCount}` : ""} · 忽略对端删除 ${ignoredCount} · 跳过 ${report.skipped.length} · 冲突 ${report.conflicts.length}${receiveOnlyCount ? ` · 仅拉取本机改动保护 ${receiveOnlyCount}` : ""}${revertedCount ? ` · 还原本地更改 ${revertedCount}` : ""}${verified}${report.partial ? " · 分片续跑" : ""}${report.cancelled ? " · 已取消" : ""}`,
-        {data: {合计: total, 忽略对端删除: ignoredCount, 删除本端: report.deletedLocal.length, 删除远端: report.deletedRemote.length, 冲突副本: report.conflictCopies.length, 仅拉取保护: receiveOnlyCount, 还原: revertedCount, 本机重命名: report.renamedLocal?.length || 0, 远端重命名: report.renamedRemote?.length || 0}});
+        `${preview ? "预演" : "同步"}结束:推送 ${report.pushed.length} · 拉取 ${report.pulled.length}${renamedCount ? ` · 重命名 ${renamedCount}` : ""} · 忽略对端删除 ${ignoredCount} · 跳过 ${report.skipped.length} · 冲突 ${report.conflicts.length}${ignoreDeleteCount ? ` · 忽略删除 ${ignoreDeleteCount}` : ""}${receiveOnlyCount ? ` · 仅拉取本机改动保护 ${receiveOnlyCount}` : ""}${revertedCount ? ` · 还原本地更改 ${revertedCount}` : ""}${verified}${report.partial ? " · 分片续跑" : ""}${report.cancelled ? " · 已取消" : ""}`,
+        {data: {合计: total, 忽略对端删除: ignoredCount, 忽略删除: ignoreDeleteCount, 删除本端: report.deletedLocal.length, 删除远端: report.deletedRemote.length, 冲突副本: report.conflictCopies.length, 仅拉取保护: receiveOnlyCount, 还原: revertedCount, 本机重命名: report.renamedLocal?.length || 0, 远端重命名: report.renamedRemote?.length || 0}});
     if (preview) return;
 
     // 结构化明细优先;老报告只有「路径(原因)」整串,这里按计划里的跳过路径反拆,
@@ -14057,6 +14079,7 @@ async function runLanSyncTaskCore(
             contentHooks: options?.contentHooks,
             mirrorDeletes: task.mirrorDeletes === true,
             ignoreRemoteDeletes: task.ignoreRemoteDeletes === true,
+            ignoreDeletes: task.ignoreDeletes === true,
             skipCloudPlaceholders: task.skipCloudPlaceholders === true,
             ignoredDeletePeer: task.remoteUrl || task.remoteRootId,
             // 仅拉取还原本地更改 / 仅推送覆盖对端更改（参考 Syncthing Receive Only / Send Only）
@@ -14152,6 +14175,7 @@ export function formatLanSyncReport(report: LanSyncReport): string {
     push("已提交远端删除", report.deletedRemote);
     push("远端已删除(本地保留)", report.remoteDeleted);
     push("已忽略对端删除(不回传)", report.ignoredRemoteDeletes || []);
+    push("已忽略对端删除(任务开启忽略删除)", report.ignoredDeletes || []);
     push("已删除本机文件(远端已删)", report.deletedLocal);
     push("还原本地更改", report.revertedLocal || []);
     push("仅拉取保护：本机修改(未回传)", report.localChanges || []);
@@ -14311,6 +14335,136 @@ export async function lanUpdatePluginFromPeer(plugin: any, taskId?: string): Pro
 }
 
 /** 测试用：0.6.571 共享根本地读取/stat 无跟随与分片临时文件独占/无跟随加固。 */
+export async function lanSyncIgnoreDelete0575ForTest(plugin: PluginWithConfig): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => { checks.push({name, pass, detail}); };
+    const taskId = `__syfe_0575_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    const b64 = (text: string): string => bytesToBase64(enc.encode(text));
+    const textOf = (b64Text: string): string => dec.decode(base64ToBytes(b64Text));
+    let clock = Date.now() - 120000;
+    const nextMtime = (): number => ++clock;
+    type MemEntry = {data: Uint8Array; mtimeMs: number};
+    const memLocal = new Map<string, MemEntry>();
+    const memRemote = new Map<string, MemEntry>();
+    const mkScan = (store: Map<string, MemEntry>) => async (_root: string, allow?: (rel: string) => boolean, _hints?: any, onScan?: (dir: string, files: number) => void): Promise<Record<string, FileMeta>> => {
+        const out: Record<string, FileMeta> = {};
+        for (const [rel, entry] of store) {
+            if (isLanSyncInternalRel(rel)) continue;
+            if (allow && !allow(rel)) continue;
+            const hash = await sha256Hex(entry.data);
+            out[rel] = {size: entry.data.length, mtimeMs: entry.mtimeMs, ...(hash ? {hash} : {})};
+        }
+        onScan?.("/", store.size);
+        return out;
+    };
+    const memLocalFs: SyncFs = {
+        scan: mkScan(memLocal),
+        async read(_root, rel) {
+            const entry = memLocal.get(rel);
+            if (!entry) throw new Error(`ENOENT: ${rel}`);
+            return {dataBase64: bytesToBase64(entry.data), size: entry.data.length};
+        },
+        async write(_root, rel, dataBase64, mtimeMs) {
+            memLocal.set(rel, {data: base64ToBytes(dataBase64).slice(), mtimeMs: mtimeMs || nextMtime()});
+        },
+        async stat(_root, rel) {
+            const entry = memLocal.get(rel);
+            if (!entry) return null;
+            const hash = await sha256Hex(entry.data);
+            return {size: entry.data.length, mtimeMs: entry.mtimeMs, ...(hash ? {hash} : {})};
+        },
+        async remove(_root, rel) { memLocal.delete(rel); },
+        async rename(_root, fromRel, toRel) {
+            const entry = memLocal.get(fromRel);
+            if (!entry || memLocal.has(toRel)) throw new Error(`rename failed: ${fromRel}`);
+            memLocal.delete(fromRel);
+            memLocal.set(toRel, entry);
+        },
+    };
+    const memRemoteFs: RemoteFs = {
+        async list(hints) { return await mkScan(memRemote)("", undefined, hints); },
+        async read(rel) {
+            const entry = memRemote.get(rel);
+            if (!entry) throw new Error(`ENOENT: ${rel}`);
+            return {dataBase64: bytesToBase64(entry.data), size: entry.data.length, mtimeMs: entry.mtimeMs};
+        },
+        async write(rel, dataBase64, mtimeMs) {
+            const data = base64ToBytes(dataBase64).slice();
+            const mt = mtimeMs || nextMtime();
+            memRemote.set(rel, {data, mtimeMs: mt});
+            const hash = await sha256Hex(data);
+            return {size: data.length, mtimeMs: mt, ...(hash ? {hash} : {})};
+        },
+        async remove(rel) { memRemote.delete(rel); },
+    };
+    const putLocal = (rel: string, text: string): void => {
+        memLocal.set(rel, {data: enc.encode(text), mtimeMs: nextMtime()});
+    };
+    const remoteText = (rel: string): string => {
+        const entry = memRemote.get(rel);
+        return entry ? dec.decode(entry.data) : "";
+    };
+    const opts = (extra: Record<string, any> = {}): ThreeWaySyncOptions => ({
+        taskId,
+        localRoot: "mem://local-0575",
+        localFs: memLocalFs,
+        remote: memRemoteFs,
+        remoteIdentity: "mem://remote-0575",
+        direction: "both",
+        rules: {includeRules: "", excludeRules: ""},
+        ...extra,
+    });
+    try {
+        await clearSyncBaseline(plugin as any, taskId);
+        putLocal("notes.md", "v1");
+        const r1 = await runThreeWaySync(plugin, opts({ignoreDeletes: true}));
+        record("initial_push", r1.pushed.includes("notes.md") && remoteText("notes.md") === "v1",
+            JSON.stringify({pushed: r1.pushed, remote: remoteText("notes.md")}));
+
+        memRemote.delete("notes.md");
+        const r2 = await runThreeWaySync(plugin, opts({ignoreDeletes: true, mirrorDeletes: true}));
+        const kept = memLocal.has("notes.md") && textOf(bytesToBase64(memLocal.get("notes.md")!.data)) === "v1";
+        record("ignore_remote_delete_keeps_local",
+            !!r2.ignoredDeletes?.includes("notes.md") && kept
+            && !r2.remoteDeleted.includes("notes.md") && !r2.deletedLocal.includes("notes.md"),
+            JSON.stringify({ignored: r2.ignoredDeletes, remoteDeleted: r2.remoteDeleted, deletedLocal: r2.deletedLocal, kept}));
+        record("ignore_remote_delete_summary_in_sync",
+            Number(r2.stats?.needFiles) === 0 && Number(r2.stats?.completion) === 100,
+            JSON.stringify({needFiles: r2.stats?.needFiles, completion: r2.stats?.completion}));
+
+        putLocal("notes.md", "v2-local-updated");
+        const r3 = await runThreeWaySync(plugin, opts({ignoreDeletes: true}));
+        record("local_modify_repushes_remote",
+            r3.pushed.includes("notes.md") && remoteText("notes.md") === "v2-local-updated",
+            JSON.stringify({pushed: r3.pushed, remote: remoteText("notes.md")}));
+
+        putLocal("anchor.md", "anchor");
+        memLocal.delete("notes.md");
+        const r4 = await runThreeWaySync(plugin, opts({ignoreDeletes: true}));
+        record("local_delete_propagates",
+            r4.deletedRemote.includes("notes.md") && !memRemote.has("notes.md") && remoteText("anchor.md") === "anchor",
+            JSON.stringify({deletedRemote: r4.deletedRemote, remoteNotesExists: memRemote.has("notes.md"), anchor: remoteText("anchor.md")}));
+
+        await clearSyncBaseline(plugin as any, taskId);
+        memLocal.clear();
+        memRemote.clear();
+        putLocal("contrast.md", "c1");
+        await runThreeWaySync(plugin, opts({ignoreDeletes: false}));
+        memRemote.delete("contrast.md");
+        const r5 = await runThreeWaySync(plugin, opts({ignoreDeletes: false}));
+        record("without_option_reports_remote_deleted",
+            r5.remoteDeleted.includes("contrast.md") && !(r5.ignoredDeletes || []).includes("contrast.md"),
+            JSON.stringify({remoteDeleted: r5.remoteDeleted, ignored: r5.ignoredDeletes || []}));
+    } catch (e: any) {
+        record("harness_exception", false, String(e?.message || e));
+    } finally {
+        try { await clearSyncBaseline(plugin as any, taskId); } catch { /* 忽略清理失败 */ }
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
 export async function lanSyncPathSafety0571ForTest(): Promise<any> {
     const hasBuffer = typeof Buffer !== "undefined";
     const nativeReq = typeof getNativeRequire === "function" ? getNativeRequire() : null;

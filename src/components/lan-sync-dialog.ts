@@ -329,6 +329,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span>文件夹行为</span>
+                                <label class="syfe-lansync__check" title="对应 Syncthing IgnoreDelete；勾选后忽略对端发来的删除：本端保留文件与基线，不跟随删除、不写忽略标记；本端修改后会重新推送，本端删除仍正常同步到对端"><input id="syfe-ls-ignore-deletes" type="checkbox" />忽略对端删除（本端保留，不跟随删除）</label>
                                 <label class="syfe-lansync__check" title="对应 Syncthing DisableFsync；默认写盘后 fsync，关闭可提速但崩溃时可能丢最近写入"><input id="syfe-ls-disable-fsync" type="checkbox" />关闭写盘 fsync（更快，掉电可能损坏）</label>
                                 <label class="syfe-lansync__check" title="对应 Syncthing CaseSensitiveFS；默认在 Windows/macOS 检测仅大小写不同的同名路径并阻断覆盖，勾选后关闭检测"><input id="syfe-ls-case-sensitive" type="checkbox" />假定文件系统大小写敏感（关闭大小写冲突检测）</label>
                                 <label class="syfe-lansync__check" title="对应 Syncthing JunctionsAsDirs；默认跳过符号链接/junction，勾选后把 Windows 目录联接按普通目录扫描（真实路径防循环）"><input id="syfe-ls-junctions" type="checkbox" />将 Windows junction（目录联接）当作目录扫描</label>
@@ -554,6 +555,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-encrypt").checked = t?.encrypt === true;
         inputOf("#syfe-ls-mirror-deletes").checked = t?.mirrorDeletes === true;
         inputOf("#syfe-ls-ignore-remote-deletes").checked = t?.ignoreRemoteDeletes === true;
+        inputOf("#syfe-ls-ignore-deletes").checked = t?.ignoreDeletes === true;
         inputOf("#syfe-ls-allow-ignored").checked = t?.allowIgnoredPath === true;
         inputOf("#syfe-ls-maxmb").value = t?.maxFileBytes ? String(Math.round(t.maxFileBytes / 1024 / 1024)) : "";
         fillSyncProfileSelect(q("#syfe-ls-scope-profile") as HTMLSelectElement, syncProfiles.profiles, t?.scopeId || syncProfiles.defaultId);
@@ -707,6 +709,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             encrypt: inputOf("#syfe-ls-encrypt").checked || undefined,
             mirrorDeletes: inputOf("#syfe-ls-mirror-deletes").checked || undefined,
             ignoreRemoteDeletes: inputOf("#syfe-ls-ignore-remote-deletes").checked || undefined,
+            ignoreDeletes: inputOf("#syfe-ls-ignore-deletes").checked || undefined,
             allowIgnoredPath: inputOf("#syfe-ls-allow-ignored").checked || undefined,
             maxFileBytes: maxMb > 0 ? maxMb * 1024 * 1024 : undefined,
             scopeId: (q("#syfe-ls-scope-profile") as HTMLSelectElement).value !== "__new__"

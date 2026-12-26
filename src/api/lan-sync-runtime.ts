@@ -83,6 +83,7 @@ export interface LanSyncRunState {
         deletedLocal?: number;
         remoteDeleted: number;
         ignoredRemoteDeletes?: number;
+        ignoredDeletes?: number;
         conflicts: number;
         autoMerged?: number;
         skipped: number;
@@ -597,6 +598,7 @@ export async function runLanSync(
                     deletedLocal: report.deletedLocal.length,
                     remoteDeleted: report.remoteDeleted.length,
                     ignoredRemoteDeletes: report.ignoredRemoteDeletes?.length || 0,
+                    ignoredDeletes: report.ignoredDeletes?.length || 0,
                     conflicts: report.conflicts.length + report.conflictCopies.length,
                     autoMerged: report.autoMerged?.length || 0,
                     skipped: report.skipped.length,
@@ -761,6 +763,7 @@ export async function runLanSync(
                 deletedLocal: report.deletedLocal.length,
                 remoteDeleted: report.remoteDeleted.length,
                 ignoredRemoteDeletes: report.ignoredRemoteDeletes?.length || 0,
+                ignoredDeletes: report.ignoredDeletes?.length || 0,
                 conflicts: report.conflicts.length + report.conflictCopies.length,
                 autoMerged: report.autoMerged?.length || 0,
                 skipped: report.skipped.length,

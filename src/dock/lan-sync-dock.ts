@@ -343,6 +343,7 @@ function reportCounts(r: any): string {
     if (n("renamedRemote")) parts.push(`远端重命名 ${n("renamedRemote")}`);
     if (n("deletedRemote")) parts.push(`对端删除 ${n("deletedRemote")}`);
     if (n("ignoredRemoteDeletes")) parts.push(`忽略对端删除 ${n("ignoredRemoteDeletes")}`);
+    if (n("ignoredDeletes")) parts.push(`忽略远端删除 ${n("ignoredDeletes")}`);
     if (n("deletedLocal")) parts.push(`本机删除 ${n("deletedLocal")}`);
     if (n("revertedLocal")) parts.push(`还原本地 ${n("revertedLocal")}`);
     if (n("localChanges") || n("localAdditions") || n("localDeletions")) {
@@ -378,6 +379,7 @@ function compactSummaryCounts(s: any): string {
     if (n("renamedRemote")) parts.push(`远端重命名 ${n("renamedRemote")}`);
     if (n("deletedRemote")) parts.push(`对端删除 ${n("deletedRemote")}`);
     if (n("ignoredRemoteDeletes")) parts.push(`忽略对端删除 ${n("ignoredRemoteDeletes")}`);
+    if (n("ignoredDeletes")) parts.push(`忽略远端删除 ${n("ignoredDeletes")}`);
     if (n("deletedLocal")) parts.push(`本机删除 ${n("deletedLocal")}`);
     if (n("revertedLocal")) parts.push(`还原本地 ${n("revertedLocal")}`);
     if (n("localChanges") || n("localAdditions") || n("localDeletions")) {
@@ -419,6 +421,7 @@ function reportRows(r: any): {icon: string; label: string; path: string; size: s
     add(r?.pulled, "#iconDownload", "拉取", "pull");
     add(r?.deletedRemote, "#iconTrashcan", "对端删除", "del");
     add(r?.ignoredRemoteDeletes, "#iconEyeoff", "忽略删除", "del");
+    add(r?.ignoredDeletes, "#iconEyeoff", "忽略远端删除", "del");
     add(r?.deletedLocal, "#iconTrashcan", "本机删除", "del");
     add(r?.revertedLocal, "#iconHistory", "还原本地", "del");
     add(r?.localChanges, "#iconInfo", "本机修改未回传", "skip");

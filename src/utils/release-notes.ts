@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.575",
+        title: "局域网同步忽略对端删除",
+        body: [
+            "- 参考 Syncthing `FolderConfiguration.IgnoreDelete` 新增任务级「忽略对端删除」开关（`ignoreDeletes`）：对端发来的删除直接忽略，本端文件与基线保持原样、不写「对端已删除」忽略标记、不阻断后续回传；即使同时开启「跟随删除」也仍以忽略对端删除为准",
+            "- 被忽略的删除不计入需处理项（摘要保持已同步/完成度 100%），同步报告与侧栏历史新增「忽略远端删除」计数与文件行，详细日志记录 `ignored-delete-skip`；本端修改后仍会重新推送并重建对端文件，本端删除也仍正常传播到对端",
+            "- 新增 `lanSyncIgnoreDelete0575ForTest` 自检与 `lanSyncIgnoreDelete0575ForTestHook`（跨平台内存文件系统与内存远端）：覆盖远端删除后本端保留、摘要同步中、本端修改重推、本端删除传播与未开启时对照报告 `remoteDeleted`；所有改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.574",
         title: "移动端第三方互传 HTTP 发送与探测",
         body: [
