@@ -2396,6 +2396,9 @@ function serverDiskMarginBytes(plugin: any, rootId: string, abs: string): number
 const LAN_SYNC_GZIP_HEADER = "x-lansync-gzip";
 const LAN_SYNC_ACCEPT_GZIP_HEADER = "x-lansync-accept-gzip";
 const LAN_COMPRESS_MIN_BYTES = 512;
+// 参考 Syncthing fd129825b：解压前校验压缩报文长度；这里在流式解压时统计解压后字节数，
+// 上限与普通 JSON 请求体一致（MAX_BODY_BYTES），避免极小的 gzip 炸弹解压成超大文本耗尽内存。
+const LAN_MAX_DECOMPRESSED_BYTES = MAX_BODY_BYTES;
 const lanCompressionStats = {
     requestCompressed: 0,
     requestRawBytes: 0,
@@ -2460,15 +2463,74 @@ async function lanGzipTextToBase64(text: string): Promise<{b64: string; rawBytes
 }
 
 /** 解压 base64(gzip(文本))；不依赖 Node zlib，桌面端与 Android WebView 通用。 */
-async function lanGunzipBase64ToText(b64: string): Promise<string> {
+async function lanGunzipBase64ToText(b64: string, maxBytes = LAN_MAX_DECOMPRESSED_BYTES): Promise<string> {
     if (typeof DecompressionStream === "undefined" || typeof Blob === "undefined" || typeof Response === "undefined") {
         throw new Error("当前环境不支持解压 gzip 压缩传输");
     }
     const clean = String(b64 || "").trim();
     if (!clean) throw new Error("压缩内容为空");
+    const limit = Math.max(0, Math.floor(Number(maxBytes) || 0));
     const gz = base64ToBytes(clean);
     const stream = new Blob([gz as any]).stream().pipeThrough(new DecompressionStream("gzip"));
-    return await new Response(stream).text();
+    const reader = typeof (stream as any)?.getReader === "function" ? (stream as any).getReader() : null;
+    if (reader) {
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        try {
+            for (;;) {
+                const {done, value} = await reader.read();
+                if (done) break;
+                if (!value) continue;
+                total += value.byteLength;
+                if (total > limit) {
+                    try { await reader.cancel(); } catch { /* 忽略取消异常 */ }
+                    throw new Error(`压缩报文解压后超过上限（${Math.ceil(limit / 1024 / 1024)} MiB）`);
+                }
+                chunks.push(value);
+            }
+        } finally {
+            try { reader.releaseLock?.(); } catch { /* 忽略 */ }
+        }
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+            merged.set(chunk, offset);
+            offset += chunk.byteLength;
+        }
+        return new TextDecoder("utf-8").decode(merged);
+    }
+    const buf = new Uint8Array(await new Response(stream).arrayBuffer());
+    if (buf.byteLength > limit) {
+        throw new Error(`压缩报文解压后超过上限（${Math.ceil(limit / 1024 / 1024)} MiB）`);
+    }
+    return new TextDecoder("utf-8").decode(buf);
+}
+
+/** 测试：验证 gzip 解压体积上限（可指定较小上限，无需构造超大报文）；`lanCompressionDecodeLimitsForTest` 用于核对默认上限。 */
+export async function lanCompressionDecodeBoundForTest(text: string, maxBytes: number): Promise<{compressed: boolean; rawBytes: number; decodedMatches: boolean; overLimitRejected: boolean; error: string}> {
+    const source = String(text ?? "");
+    const rawBytes = new TextEncoder().encode(source).length;
+    const gz = await lanGzipTextToBase64(source);
+    if (!gz) return {compressed: false, rawBytes, decodedMatches: false, overLimitRejected: false, error: ""};
+    const requested = Number(maxBytes);
+    const decodeLimit = Number.isFinite(requested) ? Math.max(0, Math.floor(requested)) : Math.max(rawBytes, 1);
+    let decodedMatches = false;
+    try {
+        decodedMatches = (await lanGunzipBase64ToText(gz.b64, decodeLimit)) === source;
+    } catch { /* 由 decodedMatches=false 反映 */ }
+    let overLimitRejected = false;
+    let error = "";
+    try {
+        await lanGunzipBase64ToText(gz.b64, Math.max(0, rawBytes - 1));
+    } catch (e) {
+        error = String((e as Error)?.message || e);
+        overLimitRejected = /超过上限/.test(error);
+    }
+    return {compressed: true, rawBytes, decodedMatches, overLimitRejected, error};
+}
+
+export function lanCompressionDecodeLimitsForTest(): {maxBodyBytes: number; maxDecompressedBytes: number} {
+    return {maxBodyBytes: MAX_BODY_BYTES, maxDecompressedBytes: LAN_MAX_DECOMPRESSED_BYTES};
 }
 
 export function lanCorsHeaders(): Record<string, string> {

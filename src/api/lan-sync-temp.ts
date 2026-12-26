@@ -4510,10 +4510,15 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     <div class="device">接收方：<span id="device-name"></span></div>
     <p class="hint">在同一局域网用浏览器直接发送文件到接收方。提交后会等待接收方确认；若接收方开启了自动接收则直接保存。接收 PIN、校验和、逐文件跳过/重命名与接收历史沿用接收方设置。</p>
     <div class="drop" id="drop-zone" role="button" tabindex="0">
-      <div id="drop-text">点击选择文件，或将文件拖拽到页面任意位置</div>
-      <div class="hint" id="drop-hint">可一次选择或拖入多个文件（文件夹会被跳过，请拖入其中的文件）；文件较大时请保持页面打开。</div>
+      <div id="drop-text">点击选择文件，或将文件/文件夹拖拽到页面任意位置</div>
+      <div class="hint" id="drop-hint">可一次选择或拖入多个文件，也支持拖入文件夹或点击下方「选择文件夹」（保留相对路径，最多 2000 个文件）；文件较大时请保持页面打开。</div>
     </div>
     <input id="file-input" type="file" multiple hidden>
+    <input id="folder-input" type="file" webkitdirectory multiple hidden>
+    <div class="row">
+      <button id="folder-btn" type="button" class="secondary">选择文件夹</button>
+      <span class="hint">文件夹内的文件会按原目录结构保存到接收方</span>
+    </div>
     <div class="files" id="selected"></div>
     <div class="row">
       <input id="pin" type="password" placeholder="接收 PIN（接收方未设置可留空）" autocomplete="off" maxlength="32">
@@ -4531,11 +4536,14 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
   if (deviceEl) deviceEl.textContent = DEVICE_NAME || "局域网设备";
   var dropZone = $("drop-zone");
   var fileInput = $("file-input");
+  var folderInput = $("folder-input");
+  var folderBtn = $("folder-btn");
   var selectedEl = $("selected");
   var progressEl = $("progress-list");
   var pinEl = $("pin");
   var uploadBtn = $("upload-btn");
   var statusEl = $("status");
+  var MAX_WEB_UPLOAD_FILES = 2000;
   var selected = [];
   var progressItems = [];
   var busy = false;
@@ -4573,18 +4581,20 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
   function updateButton() {
     uploadBtn.disabled = busy || !selected.length;
     uploadBtn.textContent = busy ? "正在上传…" : "开始上传";
+    if (folderBtn) folderBtn.disabled = busy;
   }
   function renderSelected() {
     selectedEl.innerHTML = "";
     for (var i = 0; i < selected.length; i++) {
       (function (idx) {
         var f = selected[idx];
+        var label = f.rel || f.name;
         var row = document.createElement("div");
         row.className = "file";
         var name = document.createElement("div");
         name.className = "name";
-        name.textContent = f.name;
-        name.title = f.name;
+        name.textContent = label;
+        name.title = label;
         var meta = document.createElement("div");
         meta.className = "meta";
         meta.textContent = fmtSize(f.size);
@@ -4640,11 +4650,102 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     for (var i = 0; i < dt.types.length; i++) if (String(dt.types[i] || "").toLowerCase() === "files") return true;
     return false;
   }
-  function fileKey(f) { return [f.name, Number(f.size) || 0, Number(f.lastModified) || 0].join("|"); }
-  function readDroppedFiles(dataTransfer) {
-    var files = [];
-    var skippedDirs = 0;
-    if (!dataTransfer) return {files: files, skippedDirs: 0};
+  var scanning = false;
+  function normalizeWebRel(raw) {
+    var parts = String(raw || "").split(String.fromCharCode(92)).join("/").split("/");
+    var out = [];
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i];
+      if (!p || p === ".") continue;
+      if (p === "..") { if (out.length) out.pop(); continue; }
+      out.push(p);
+    }
+    return out.join("/");
+  }
+  function normalizeWebEntry(item, relFallback) {
+    if (item && item.blob && typeof item.rel === "string") return item;
+    var blob = item && item.blob ? item.blob : item;
+    if (!blob) return null;
+    var rawRel = relFallback || (typeof blob.webkitRelativePath === "string" && blob.webkitRelativePath) || blob.name || "file";
+    var rel = normalizeWebRel(rawRel) || "file";
+    return {
+      blob: blob,
+      name: rel.split("/").pop() || rel,
+      rel: rel,
+      size: Number(blob.size) || 0,
+      type: String(blob.type || "application/octet-stream"),
+      lastModified: Number(blob.lastModified) || 0
+    };
+  }
+  function fileKey(f) { return [(f.rel || f.name), Number(f.size) || 0, Number(f.lastModified) || 0].join("|"); }
+  function normalizeAcceptMeta(meta) {
+    if (meta && typeof meta === "object") {
+      return {
+        skippedDirs: Number(meta.skippedDirs) || 0,
+        directories: Number(meta.directories) || 0,
+        emptyDirs: Number(meta.emptyDirs) || 0,
+        unreadable: Number(meta.unreadable) || 0,
+        truncated: meta.truncated === true
+      };
+    }
+    return {skippedDirs: Number(meta) || 0, directories: 0, emptyDirs: 0, unreadable: 0, truncated: false};
+  }
+  function acceptSummary(meta, addedCount, duplicates) {
+    var parts = [];
+    if (duplicates) parts.push("忽略 " + duplicates + " 个重复文件");
+    if (meta.emptyDirs) parts.push("跳过 " + meta.emptyDirs + " 个空文件夹");
+    if (meta.unreadable) parts.push("跳过 " + meta.unreadable + " 个无法读取的文件");
+    if (meta.skippedDirs) parts.push("跳过 " + meta.skippedDirs + " 个无法读取的文件夹");
+    if (meta.truncated) parts.push("文件数超出上限 " + MAX_WEB_UPLOAD_FILES + "，仅保留前 " + MAX_WEB_UPLOAD_FILES + " 个");
+    if (addedCount && meta.directories) parts.push("已遍历 " + meta.directories + " 个文件夹");
+    return parts.length ? "（" + parts.join("，") + "）" : "";
+  }
+  async function readDroppedEntry(entry, parentRel, out) {
+    if (!entry) return;
+    if (out.files.length >= MAX_WEB_UPLOAD_FILES) { out.truncated = true; return; }
+    var name = String(entry.name || "");
+    var rel = normalizeWebRel(entry.fullPath || (parentRel ? parentRel + "/" + name : name));
+    if (entry.isFile) {
+      var raw = await new Promise(function (resolve) {
+        try {
+          entry.file(function (f) { resolve(f); }, function () { resolve(null); });
+        } catch (e) { resolve(null); }
+      });
+      if (!raw) { out.unreadable++; return; }
+      var norm = normalizeWebEntry(raw, rel || name);
+      if (norm) out.files.push(norm); else out.unreadable++;
+      return;
+    }
+    if (entry.isDirectory) {
+      out.directories++;
+      var before = out.files.length;
+      var children = [];
+      await new Promise(function (resolve) {
+        var reader = null;
+        try { reader = entry.createReader(); } catch (e) { resolve(); return; }
+        function readBatch() {
+          try {
+            reader.readEntries(function (batch) {
+              if (!batch || !batch.length) { resolve(); return; }
+              for (var i = 0; i < batch.length; i++) children.push(batch[i]);
+              readBatch();
+            }, function () { resolve(); });
+          } catch (e) { resolve(); }
+        }
+        readBatch();
+      });
+      for (var i = 0; i < children.length; i++) {
+        if (out.files.length >= MAX_WEB_UPLOAD_FILES) { out.truncated = true; break; }
+        await readDroppedEntry(children[i], rel, out);
+      }
+      if (out.files.length === before && !out.truncated) out.emptyDirs++;
+      return;
+    }
+    out.unreadable++;
+  }
+  async function readDroppedFiles(dataTransfer) {
+    var out = {files: [], skippedDirs: 0, directories: 0, emptyDirs: 0, unreadable: 0, truncated: false};
+    if (!dataTransfer) return out;
     try {
       var items = dataTransfer.items;
       if (items && items.length > 0 && typeof items[0].webkitGetAsEntry === "function") {
@@ -4653,58 +4754,100 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
           if (String(item.kind || "file") !== "file") continue;
           var entry = null;
           try { entry = item.webkitGetAsEntry(); } catch (err) { entry = null; }
-          if (entry && entry.isDirectory) { skippedDirs++; continue; }
-          var f = typeof item.getAsFile === "function" ? item.getAsFile() : null;
-          if (f) files.push(f);
+          if (entry) {
+            await readDroppedEntry(entry, "", out);
+          } else {
+            var f = typeof item.getAsFile === "function" ? item.getAsFile() : null;
+            if (!f) continue;
+            if (out.files.length >= MAX_WEB_UPLOAD_FILES) { out.truncated = true; continue; }
+            var norm = normalizeWebEntry(f, "");
+            if (norm) out.files.push(norm); else out.unreadable++;
+          }
         }
-        return {files: files, skippedDirs: skippedDirs};
+        return out;
       }
-      if (dataTransfer.files) {
-        for (var j = 0; j < dataTransfer.files.length; j++) files.push(dataTransfer.files[j]);
+      var plainFiles = dataTransfer.files || [];
+      for (var j = 0; j < plainFiles.length; j++) {
+        if (out.files.length >= MAX_WEB_UPLOAD_FILES) { out.truncated = true; break; }
+        var norm2 = normalizeWebEntry(plainFiles[j], "");
+        if (norm2) out.files.push(norm2);
       }
     } catch (err2) { /* 忽略不可读的 DataTransfer */ }
-    return {files: files, skippedDirs: skippedDirs};
+    return out;
   }
-  function acceptFiles(fileList, append, skippedDirs) {
-    if (busy) return {accepted: 0, duplicates: 0, skippedDirs: Number(skippedDirs) || 0, total: selected.length};
-    var incoming = Array.prototype.slice.call(fileList || []);
-    var skipped = Number(skippedDirs) || 0;
+  function acceptFiles(fileList, append, metaArg) {
+    var meta = normalizeAcceptMeta(metaArg);
+    if (busy) return {accepted: 0, duplicates: 0, skippedDirs: meta.skippedDirs, emptyDirs: meta.emptyDirs, unreadable: meta.unreadable, truncated: meta.truncated, total: selected.length};
+    var incoming = [];
+    for (var x = 0; x < (fileList ? fileList.length : 0); x++) {
+      var norm = normalizeWebEntry(fileList[x], "");
+      if (norm) incoming.push(norm);
+    }
     if (append) {
       var seen = {};
       for (var s = 0; s < selected.length; s++) seen[fileKey(selected[s])] = true;
       var duplicates = 0;
-      var added = [];
+      var addedCount = 0;
       for (var i = 0; i < incoming.length; i++) {
         var key = fileKey(incoming[i]);
         if (seen[key]) { duplicates++; continue; }
+        if (selected.length >= MAX_WEB_UPLOAD_FILES) { meta.truncated = true; break; }
         seen[key] = true;
-        added.push(incoming[i]);
         selected.push(incoming[i]);
+        addedCount++;
       }
       progressItems = [];
       renderProgress();
       renderSelected();
-      if (added.length) setStatus("已添加 " + added.length + " 个文件，共已选择 " + selected.length + " 个文件（" + fmtSize(totalBytes(selected)) + "）" + (duplicates ? "，忽略 " + duplicates + " 个重复文件" : "") + (skipped ? "，已跳过 " + skipped + " 个文件夹" : "") + "。填写 PIN（如需）后点击「开始上传」。", "");
-      else if (skipped) setStatus("已跳过 " + skipped + " 个文件夹：网页上传不能直接上传文件夹，请选择或拖入其中的文件。", "err");
-      else if (duplicates) setStatus("拖入的文件已在选择列表中。", "");
-      return {accepted: added.length, duplicates: duplicates, skippedDirs: skipped, total: selected.length};
+      var extra = acceptSummary(meta, addedCount, duplicates);
+      if (addedCount) {
+        setStatus("已添加 " + addedCount + " 个文件，共已选择 " + selected.length + " 个文件（" + fmtSize(totalBytes(selected)) + "）" + extra + "。填写 PIN（如需）后点击「开始上传」。", "");
+      } else if (meta.truncated) {
+        setStatus("文件数已达上限 " + MAX_WEB_UPLOAD_FILES + " 个，未添加" + (duplicates ? "（忽略 " + duplicates + " 个重复文件）" : "") + "。", "err");
+      } else if (duplicates) {
+        setStatus("拖入的文件已在选择列表中" + (extra ? extra : "") + "。", "");
+      } else if (meta.emptyDirs || meta.unreadable || meta.skippedDirs) {
+        setStatus("未发现可上传的文件" + extra + "。请拖入包含文件的文件夹或选择文件。", "err");
+      } else if (meta.directories) {
+        setStatus("文件夹内没有可上传的文件。", "err");
+      }
+      return {accepted: addedCount, duplicates: duplicates, skippedDirs: meta.skippedDirs, emptyDirs: meta.emptyDirs, unreadable: meta.unreadable, truncated: meta.truncated, directories: meta.directories, total: selected.length};
     }
-    selected = incoming;
+    selected = [];
+    for (var k = 0; k < incoming.length; k++) {
+      if (selected.length >= MAX_WEB_UPLOAD_FILES) { meta.truncated = true; break; }
+      selected.push(incoming[k]);
+    }
     progressItems = [];
     renderProgress();
     renderSelected();
-    if (selected.length) setStatus("已选择 " + selected.length + " 个文件，共 " + fmtSize(totalBytes(selected)) + "。" + (skipped ? "已跳过 " + skipped + " 个文件夹。" : "") + "填写 PIN（如需）后点击「开始上传」。", "");
-    else if (skipped) setStatus("已跳过 " + skipped + " 个文件夹：网页上传不能直接上传文件夹，请选择或拖入其中的文件。", "err");
-    else setStatus("", "");
-    return {accepted: selected.length, duplicates: 0, skippedDirs: skipped, total: selected.length};
-  }
-  function handleDrop(dataTransfer) {
-    var res = readDroppedFiles(dataTransfer);
-    if (busy) {
-      if (res.files.length || res.skippedDirs) setStatus("正在上传，请等待本次上传完成后再拖入新文件。", "err");
-      return {accepted: 0, duplicates: 0, skippedDirs: res.skippedDirs, total: selected.length, busy: true};
+    var extra2 = acceptSummary(meta, selected.length, 0);
+    if (selected.length) {
+      setStatus("已选择 " + selected.length + " 个文件，共 " + fmtSize(totalBytes(selected)) + "。" + extra2 + "填写 PIN（如需）后点击「开始上传」。", "");
+    } else if (meta.truncated) {
+      setStatus("文件夹内文件超过上限 " + MAX_WEB_UPLOAD_FILES + " 个，请减少后重试。", "err");
+    } else if (meta.emptyDirs || meta.unreadable || meta.skippedDirs) {
+      setStatus("未发现可上传的文件" + extra2 + "。请选择包含文件的文件夹或文件。", "err");
+    } else {
+      setStatus("", "");
     }
-    return acceptFiles(res.files, true, res.skippedDirs);
+    return {accepted: selected.length, duplicates: 0, skippedDirs: meta.skippedDirs, emptyDirs: meta.emptyDirs, unreadable: meta.unreadable, truncated: meta.truncated, directories: meta.directories, total: selected.length};
+  }
+  async function handleDrop(dataTransfer) {
+    if (busy || scanning) {
+      var hasAny = false;
+      try { hasAny = !!(dataTransfer && ((dataTransfer.items && dataTransfer.items.length) || (dataTransfer.files && dataTransfer.files.length))); } catch (e) { hasAny = false; }
+      if (hasAny) setStatus(busy ? "正在上传，请等待本次上传完成后再拖入新文件。" : "正在读取拖入的文件，请稍候…", "err");
+      return {accepted: 0, duplicates: 0, skippedDirs: 0, emptyDirs: 0, unreadable: 0, truncated: false, total: selected.length, busy: busy || scanning};
+    }
+    scanning = true;
+    try {
+      var res = await readDroppedFiles(dataTransfer);
+      if (busy) return {accepted: 0, duplicates: 0, skippedDirs: res.skippedDirs, emptyDirs: res.emptyDirs, unreadable: res.unreadable, truncated: res.truncated, total: selected.length, busy: true};
+      return acceptFiles(res.files, true, res);
+    } finally {
+      scanning = false;
+    }
   }
   function setDragOver(active) {
     if (active) dropZone.classList.add("over");
@@ -4717,6 +4860,15 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
   fileInput.addEventListener("change", function () {
     acceptFiles(fileInput.files, false, 0);
     try { fileInput.value = ""; } catch (err) { /* 忽略 */ }
+  });
+  if (folderBtn) folderBtn.addEventListener("click", function (e) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!busy && folderInput) folderInput.click();
+  });
+  if (folderInput) folderInput.addEventListener("change", function () {
+    acceptFiles(folderInput.files, false, 0);
+    try { folderInput.value = ""; } catch (err) { /* 忽略 */ }
   });
   document.addEventListener("dragenter", function (e) {
     if (!isFileDrag(e)) return;
@@ -4741,7 +4893,15 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     e.preventDefault();
     dragDepth = 0;
     setDragOver(false);
-    handleDrop(e.dataTransfer);
+    try {
+      Promise.resolve(handleDrop(e.dataTransfer)).catch(function (err) {
+        scanning = false;
+        setStatus("读取拖入内容失败：" + (err && err.message ? err.message : err) + "。请重试或点击选择文件。", "err");
+      });
+    } catch (err) {
+      scanning = false;
+      setStatus("读取拖入内容失败：" + (err && err.message ? err.message : err) + "。请重试或点击选择文件。", "err");
+    }
   });
   pinEl.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); startUpload(); } });
   uploadBtn.addEventListener("click", function () { startUpload(); });
@@ -4755,7 +4915,7 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     if (!files.length) { setStatus("请先选择要上传的文件。", "err"); return; }
     busy = true;
     updateButton();
-    progressItems = files.map(function (f) { return { name: f.name, size: f.size, status: "等待中" }; });
+    progressItems = files.map(function (f) { return { name: f.rel || f.name, size: f.size, status: "等待中" }; });
     renderProgress();
     var total = totalBytes(files);
     var pin = pinEl.value.trim();
@@ -4764,7 +4924,7 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
       var fid = "f" + i;
       filesDto[fid] = {
         id: fid,
-        fileName: files[i].name,
+        fileName: files[i].rel || files[i].name,
         size: files[i].size,
         fileType: files[i].type || "application/octet-stream",
         metadata: { modified: new Date(files[i].lastModified || Date.now()).toISOString() }
@@ -4863,12 +5023,12 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
         continue;
       }
       setProgress(k, "上传中…");
-      setStatus("正在上传 " + (k + 1) + "/" + files.length + "：" + files[k].name + "（已完成 " + doneCount + "/" + files.length + "）", "");
+      setStatus("正在上传 " + (k + 1) + "/" + files.length + "：" + (files[k].rel || files[k].name) + "（已完成 " + doneCount + "/" + files.length + "）", "");
       try {
         var up = await fetch("/api/localsend/v2/upload?sessionId=" + encodeURIComponent(sessionId) + "&fileId=" + encodeURIComponent(fileId) + "&token=" + encodeURIComponent(token), {
           method: "POST",
           headers: { "Content-Type": "application/octet-stream" },
-          body: files[k]
+          body: files[k].blob || files[k]
         });
         if (!up.ok) {
           var upMsg = "";
@@ -4899,8 +5059,9 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     isFileDrag: isFileDrag,
     getState: function () {
       return {
-        selected: selected.map(function (f) { return f.name; }),
+        selected: selected.map(function (f) { return f.rel || f.name; }),
         busy: busy,
+        scanning: scanning,
         dragDepth: dragDepth,
         dragOver: dropZone.classList.contains("over"),
         status: statusEl.textContent,
@@ -4911,6 +5072,7 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
       selected = [];
       progressItems = [];
       busy = false;
+      scanning = false;
       dragDepth = 0;
       setDragOver(false);
       setStatus("", "");
