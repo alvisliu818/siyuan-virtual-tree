@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.576",
+        title: "网页共享下载文本预览",
+        body: [
+            "- 参考 LocalSend `web_download_preview_test.dart`、`message_preview.dart` `createMessagePreview` 与 `send_controller.dart` `buildWebDownloadState`：仅当共享恰好 1 个文本文件时，在共享下载清单与网页下载页内联展示文本预览",
+            "- 预览内容限制在 16 KiB 以内并采用严格 UTF-8 解码；多文件共享、非文本文件、超出大小限制、非法 UTF-8 或包含 NUL 字节时自动省略 `preview`，读取失败静默跳过不阻断共享与下载",
+            "- 网页下载页新增「文本预览」框与「复制文本」按钮（优先 Clipboard API，失败时回退 `execCommand(\"copy\")`），切换为多文件、非文本或错误状态时自动清空预览；下载与共享功能保持不变",
+            "- 新增 `buildLanTempDownloadTextPreview` / `shouldLanTempEmbedDownloadPreview` 与 `lanTempWebDownloadPreview0576ForTest` 自检及 `lanTempWebDownloadPreview0576ForTestHook`；所有改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.575",
         title: "局域网同步忽略对端删除",
         body: [

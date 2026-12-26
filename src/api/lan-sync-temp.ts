@@ -1865,6 +1865,8 @@ export interface LanTempDownloadFileView {
     fileType: string;
     sha256?: string;
     mtimeMs?: number;
+    /** 单文本文件共享时内联的文本预览（参考 LocalSend buildWebDownloadState / createMessagePreview，≤16 KiB） */
+    preview?: string;
 }
 
 export interface LanTempWebDownloadRequestView {
@@ -2017,12 +2019,51 @@ export function declineLanTempWebDownloadRequest(id: string, plugin?: any): bool
     return true;
 }
 
+/** LocalSend createMessagePreview：单文本文件 ≤16 KiB 严格 UTF-8 解码为内联预览；超限、非法 UTF-8 或含 NUL 返回 null（参考 web_download_preview_test）。 */
+export function buildLanTempDownloadTextPreview(bytes: Uint8Array | ArrayBuffer | null | undefined): string | null {
+    if (!bytes) return null;
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    if (view.byteLength > LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES) return null;
+    if (view.byteLength === 0) return "";
+    try {
+        const text = new TextDecoder("utf-8", {fatal: true}).decode(view);
+        return text.includes("\0") ? null : text;
+    } catch {
+        return null;
+    }
+}
+
+/** 仅当整次共享只有一个文本文件时附带内联预览（多文件共享不带 preview；参考 LocalSend buildWebDownloadState）。 */
+export function shouldLanTempEmbedDownloadPreview(fileCount: number, fileType: string): boolean {
+    return fileCount === 1 && /^text\//i.test(String(fileType || ""));
+}
+
+/** 读取单文本共享文件前 ≤16 KiB 作为预览；不可读、非桌面端或读取失败时静默省略预览，不影响共享/下载。 */
+async function readLanTempDownloadSharePreview(absPath: string, size: number): Promise<string | null> {
+    if (!Number.isFinite(size) || size < 0 || size > LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES) return null;
+    try {
+        const {fs} = readNodeFs();
+        const fh = await fs.promises.open(absPath, "r");
+        try {
+            const buf = new Uint8Array(LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES + 1);
+            const res = await fh.read(buf, 0, buf.byteLength, 0);
+            const n = Math.max(0, Number(res?.bytesRead) || 0);
+            if (n > LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES) return null;
+            return buildLanTempDownloadTextPreview(buf.subarray(0, n));
+        } finally {
+            try { await fh.close(); } catch { /* 忽略关闭失败 */ }
+        }
+    } catch {
+        return null;
+    }
+}
+
 /** 开始共享下载：扫描选中的文件/文件夹并快照文件清单，清空旧下载会话。 */
 export async function startLanTempDownloadShare(plugin: any, paths: string[]): Promise<LanTempDownloadShareSnapshot> {
     const cleanPaths = (Array.isArray(paths) ? paths : []).map(p => String(p || "").trim()).filter(Boolean);
     if (!cleanPaths.length) throw new Error("请先选择要共享下载的文件或文件夹");
     const scanned = scanTempSendPaths(cleanPaths);
-    const files = scanned.map((item, i) => ({
+    const files: Array<LanTempDownloadFileView & {absPath: string; mtimeMs: number}> = scanned.map((item, i) => ({
         id: `d${i}`,
         fileName: item.rel,
         size: Math.max(0, Number(item.size) || 0),
@@ -2034,6 +2075,10 @@ export async function startLanTempDownloadShare(plugin: any, paths: string[]): P
     if (files.length > LAN_TEMP_MAX_FILES) throw new Error(`共享文件数超过上限（最多 ${LAN_TEMP_MAX_FILES} 个）`);
     const totalBytes = files.reduce((sum, item) => sum + item.size, 0);
     if (totalBytes > LAN_TEMP_MAX_TOTAL_BYTES) throw new Error("共享文件总量超过 16GB 上限");
+    if (files.length === 1 && shouldLanTempEmbedDownloadPreview(files.length, files[0].fileType)) {
+        const preview = await readLanTempDownloadSharePreview(files[0].absPath, files[0].size);
+        if (preview !== null) files[0].preview = preview;
+    }
     const rt = sharedDownloadRuntime();
     clearWebDownloadRequests(rt);
     rt.autoAccept = lanTempWebShareDownloadAutoAcceptEnabled(plugin);
@@ -4374,12 +4419,14 @@ function pruneLocalSendDownloadSessions(rt: LanTempDownloadRuntime): void {
 function localSendDownloadListPayload(plugin: any, share: LanTempDownloadShareInternal, sessionId: string, tls: boolean): Record<string, any> {
     const files: Record<string, any> = {};
     for (const file of share.files) {
+        const withPreview = typeof file.preview === "string" && shouldLanTempEmbedDownloadPreview(share.files.length, file.fileType);
         files[file.id] = {
             id: file.id,
             fileName: file.fileName,
             size: file.size,
             fileType: file.fileType,
             ...(file.sha256 ? {sha256: file.sha256} : {}),
+            ...(withPreview ? {preview: file.preview} : {}),
             metadata: {modified: new Date(file.mtimeMs || Date.now()).toISOString()},
         };
     }
@@ -4901,6 +4948,11 @@ export function getLanTempWebUploadHtmlForTest(plugin: any): string {
     return buildLocalSendWebUploadHtml(plugin);
 }
 
+/** 供自检/自动化测试：生成网页互传下载页 HTML（含单文本共享内联预览）。 */
+export function getLanTempWebDownloadHtmlForTest(plugin: any): string {
+    return buildLocalSendWebDownloadHtml(plugin);
+}
+
 /** 创建（如不存在）并返回自定义网页模板目录；不支持本地文件系统时返回空串。 */
 export function ensureLanTempWebSharePagesDir(plugin?: any): string {
     const dir = resolveLanTempWebSharePagesDir(plugin);
@@ -4932,6 +4984,10 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .status { margin: 12px 0; font-size: 14px; min-height: 20px; white-space: pre-wrap; line-height: 1.6; }
 .status.err { color: #b42318; }
 .status.ok { color: #067647; }
+.preview { margin-top: 12px; border: 1px solid #e4e7ec; border-radius: 8px; background: #fafbfc; overflow: hidden; }
+.preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-bottom: 1px solid #e4e7ec; font-size: 13px; color: #667085; }
+.preview-head button { padding: 5px 10px; font-size: 12px; }
+.preview-text { margin: 0; padding: 10px; max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; font: 13px/1.6 ui-monospace, SFMono-Regular, Consolas, "Microsoft YaHei", monospace; color: #1f2328; }
 .files { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .file { display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid #e4e7ec; border-radius: 8px; background: #fafbfc; }
 .file .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
@@ -5771,6 +5827,10 @@ function buildLocalSendWebDownloadHtml(plugin: any): string {
       <button id="load-btn" type="submit">加载共享文件</button>
     </form>
     <div id="status" class="status" role="status" aria-live="polite">正在连接共享方…</div>
+    <div id="text-preview" class="preview" hidden>
+      <div class="preview-head"><span>文本预览</span><button id="copy-preview" type="button" class="secondary">复制文本</button></div>
+      <pre id="preview-text" class="preview-text"></pre>
+    </div>
     <div id="file-list" class="files"></div>
   </div>
   ${uploadLink}
@@ -5785,6 +5845,9 @@ function buildLocalSendWebDownloadHtml(plugin: any): string {
   var loadBtn = $("load-btn");
   var statusEl = $("status");
   var listEl = $("file-list");
+  var previewBox = $("text-preview");
+  var previewText = $("preview-text");
+  var copyPreviewBtn = $("copy-preview");
   var busy = false;
   var sessionId = "";
   try { sessionId = sessionStorage.getItem("syfe.web.download.session") || ""; } catch (e) { sessionId = ""; }
@@ -5811,13 +5874,55 @@ function buildLocalSendWebDownloadHtml(plugin: any): string {
     statusEl.textContent = text || "";
     statusEl.className = "status" + (cls ? " " + cls : "");
   }
+  function setPreviewText(text) {
+    var value = typeof text === "string" ? text : "";
+    if (previewText) previewText.textContent = value;
+    if (previewBox) previewBox.hidden = !value;
+    if (copyPreviewBtn) copyPreviewBtn.textContent = "复制文本";
+  }
+  function fallbackCopyText(text) {
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "readonly");
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    } catch (e) { /* 忽略复制失败 */ }
+  }
+  function copyPreviewText() {
+    var text = previewText ? (previewText.textContent || "") : "";
+    if (!text) return;
+    var done = function () {
+      if (!copyPreviewBtn) return;
+      copyPreviewBtn.textContent = "已复制";
+      setTimeout(function () { if (copyPreviewBtn) copyPreviewBtn.textContent = "复制文本"; }, 1500);
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopyText(text); done(); });
+    } else {
+      fallbackCopyText(text);
+      done();
+    }
+  }
+  if (copyPreviewBtn) copyPreviewBtn.addEventListener("click", copyPreviewText);
   function renderFiles(filesObj) {
     listEl.innerHTML = "";
     var ids = Object.keys(filesObj || {});
     if (!ids.length) {
+      setPreviewText("");
       setStatus("共享方的文件列表为空。", "");
       return;
     }
+    var singlePreview = "";
+    if (ids.length === 1) {
+      var singleFile = filesObj[ids[0]] || {};
+      if (typeof singleFile.preview === "string" && singleFile.preview.length > 0) singlePreview = singleFile.preview;
+    }
+    setPreviewText(singlePreview);
     var total = 0;
     for (var i = 0; i < ids.length; i++) {
       var fid = ids[i];
@@ -5861,6 +5966,7 @@ function buildLocalSendWebDownloadHtml(plugin: any): string {
       if (res.status === 401) {
         saveSession("");
         listEl.innerHTML = "";
+        setPreviewText("");
         setStatus("需要接收 PIN，或 PIN 错误。请输入正确的接收 PIN 后重试。", "err");
         pinEl.focus();
         return;
@@ -5868,12 +5974,14 @@ function buildLocalSendWebDownloadHtml(plugin: any): string {
       if (res.status === 429) {
         saveSession("");
         listEl.innerHTML = "";
+        setPreviewText("");
         setStatus("PIN 尝试次数过多，请稍后再试。", "err");
         return;
       }
       if (res.status === 403) {
         saveSession("");
         listEl.innerHTML = "";
+        setPreviewText("");
         var errText = "";
         try { var j = await res.json(); errText = j && j.error ? j.error : ""; } catch (e3) { /* 忽略 */ }
         if (errText === "Web download not initialized.") {
@@ -5886,6 +5994,8 @@ function buildLocalSendWebDownloadHtml(plugin: any): string {
         return;
       }
       if (!res.ok) {
+        listEl.innerHTML = "";
+        setPreviewText("");
         var failText = "";
         try { var j2 = await res.json(); failText = j2 && j2.error ? j2.error : ""; } catch (e4) { /* 忽略 */ }
         setStatus("获取共享文件失败（HTTP " + res.status + (failText ? "：" + failText : "") + "）。", "err");
@@ -5895,6 +6005,8 @@ function buildLocalSendWebDownloadHtml(plugin: any): string {
       if (data && data.sessionId) saveSession(data.sessionId);
       renderFiles((data && data.files) || {});
     } catch (e5) {
+      listEl.innerHTML = "";
+      setPreviewText("");
       setStatus("获取共享文件失败：" + (e5 && e5.message ? e5.message : e5) + "（请确认仍在同一局域网且服务未被关闭）", "err");
     } finally {
       busy = false;
@@ -10237,4 +10349,98 @@ export async function lanWebUploadCancel0573ForTest(): Promise<any> {
     }
     assertCase("embedded-script-syntax", syntaxOk, syntaxErr);
     return {ok: checks.every(c => c.ok), platform: "all", checks};
+}
+
+/** 测试用：0.6.576 网页共享下载单文本文件内联预览（参考 LocalSend web_download_preview_test / createMessagePreview）。 */
+export async function lanTempWebDownloadPreview0576ForTest(plugin: any, opts?: {textFilePath?: string; expectedText?: string}): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => { checks.push({name, pass: !!pass, ...(detail ? {detail} : {})}); };
+    const enc = new TextEncoder();
+    try {
+        const shortText = buildLanTempDownloadTextPreview(enc.encode("你好，网页文本预览 0576"));
+        record("short_text_preview", shortText === "你好，网页文本预览 0576" && buildLanTempDownloadTextPreview(new Uint8Array(0)) === "", `len=${shortText === null ? "null" : shortText.length}`);
+    } catch (e) {
+        record("short_text_preview", false, String((e as Error)?.message || e));
+    }
+    try {
+        const exact = buildLanTempDownloadTextPreview(new Uint8Array(LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES).fill(97));
+        const over = buildLanTempDownloadTextPreview(new Uint8Array(LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES + 1).fill(97));
+        record("oversized_no_preview", typeof exact === "string" && exact.length === LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES && over === null, `exact=${typeof exact === "string" ? exact.length : "null"} over=${over === null ? "null" : "not-null"}`);
+    } catch (e) {
+        record("oversized_no_preview", false, String((e as Error)?.message || e));
+    }
+    try {
+        record("invalid_utf8_no_preview", buildLanTempDownloadTextPreview(new Uint8Array([0xff, 0xfe, 0xfd, 0x80])) === null);
+    } catch (e) {
+        record("invalid_utf8_no_preview", false, String((e as Error)?.message || e));
+    }
+    try {
+        record("nul_byte_no_preview", buildLanTempDownloadTextPreview(new Uint8Array([0x61, 0x00, 0x62])) === null);
+    } catch (e) {
+        record("nul_byte_no_preview", false, String((e as Error)?.message || e));
+    }
+    try {
+        const single = shouldLanTempEmbedDownloadPreview(1, "text/plain") && shouldLanTempEmbedDownloadPreview(1, "text/markdown");
+        const multi = !shouldLanTempEmbedDownloadPreview(2, "text/plain");
+        const nonText = !shouldLanTempEmbedDownloadPreview(1, "application/json") && !shouldLanTempEmbedDownloadPreview(1, "image/png");
+        const none = !shouldLanTempEmbedDownloadPreview(0, "text/plain");
+        record("single_text_policy", single && multi && nonText && none, `single=${single} multi=${multi} nonText=${nonText} none=${none}`);
+    } catch (e) {
+        record("single_text_policy", false, String((e as Error)?.message || e));
+    }
+    try {
+        const base = {startedAt: 1, pinRequired: false};
+        const oneFile = {id: "d0", fileName: "message.txt", size: 5, fileType: "text/plain", preview: "hello", absPath: "", mtimeMs: 1};
+        const singlePayload = localSendDownloadListPayload(plugin, {...base, totalBytes: 5, files: [oneFile]}, "sid0576", false);
+        const secondFile = {...oneFile, id: "d1", fileName: "second.txt", preview: "world"};
+        const multiPayload = localSendDownloadListPayload(plugin, {...base, totalBytes: 10, files: [oneFile, secondFile]}, "sid0576", false);
+        const ok = singlePayload?.files?.d0?.preview === "hello"
+            && !Object.prototype.hasOwnProperty.call(multiPayload?.files?.d0 || {}, "preview")
+            && !Object.prototype.hasOwnProperty.call(multiPayload?.files?.d1 || {}, "preview");
+        record("payload_preview_policy", ok, `single=${singlePayload?.files?.d0?.preview || ""} multiD0=${JSON.stringify(multiPayload?.files?.d0 || {})}`);
+    } catch (e) {
+        record("payload_preview_policy", false, String((e as Error)?.message || e));
+    }
+    try {
+        const html = getLanTempWebDownloadHtmlForTest({config: {lanSyncDeviceName: "自检设备"}});
+        let syntaxOk = false;
+        let syntaxErr = "";
+        try {
+            const m = html.match(/<script>([\s\S]*)<\/script>/);
+            if (!m) syntaxErr = "script tag missing";
+            else { new Function(m[1]); syntaxOk = true; }
+        } catch (e) {
+            syntaxErr = (e as Error)?.message || String(e);
+        }
+        const has = (s: string): boolean => html.includes(s);
+        const ok = syntaxOk
+            && has('id="text-preview"') && has('id="preview-text"') && has('id="copy-preview"')
+            && has("previewText.textContent = value") && has("previewBox.hidden = !value")
+            && has("typeof singleFile.preview === \"string\"") && has("setPreviewText(singlePreview)")
+            && has("navigator.clipboard.writeText(text)") && has("document.execCommand(\"copy\")")
+            && has(".preview-text {");
+        record("download_html_preview_markup", ok, syntaxOk ? "" : syntaxErr);
+    } catch (e) {
+        record("download_html_preview_markup", false, String((e as Error)?.message || e));
+    }
+    let disk: any = {ran: false};
+    const textFilePath = String(opts?.textFilePath || "").trim();
+    if (textFilePath) {
+        try {
+            const snap = await startLanTempDownloadShare(plugin, [textFilePath]);
+            const share = sharedDownloadRuntime().share;
+            const payload = share ? localSendDownloadListPayload(plugin, share, "sid0576", false) : null;
+            const d0 = payload?.files?.d0;
+            const expected = opts?.expectedText !== undefined ? String(opts.expectedText) : null;
+            const ok = snap.fileCount === 1 && !!d0 && typeof d0.preview === "string" && (expected === null || d0.preview === expected);
+            disk = {ran: true, ok, fileCount: snap.fileCount, previewLen: d0 && typeof d0.preview === "string" ? d0.preview.length : -1, expectedLen: expected === null ? -1 : expected.length};
+            record("disk_single_text_preview", ok, `fileCount=${snap.fileCount} previewLen=${disk.previewLen} expectedLen=${disk.expectedLen}`);
+        } catch (e) {
+            disk = {ran: true, ok: false, error: String((e as Error)?.message || e)};
+            record("disk_single_text_preview", false, disk.error);
+        } finally {
+            try { stopLanTempDownloadShare(); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.pass), checks, disk};
 }

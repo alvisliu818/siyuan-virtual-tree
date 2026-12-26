@@ -535,6 +535,7 @@ import {
     lanTempCheckSourceReadableForTest,
     lanTempDiskSpace0572ForTest,
     lanWebUploadCancel0573ForTest,
+    lanTempWebDownloadPreview0576ForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     handleLanTempRequest,
     localSendRawRequest,
@@ -13688,6 +13689,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             },
             ok: envOk && httpOk,
         };
+    }
+
+    /** 测试用：0.6.576 网页共享下载单文本文件内联预览（参考 LocalSend web_download_preview_test）。 */
+    async lanTempWebDownloadPreview0576ForTestHook(opts?: {textFilePath?: string; expectedText?: string}): Promise<any> {
+        return await lanTempWebDownloadPreview0576ForTest(this as any, opts);
     }
 
     /** 测试用：0.6.575 局域网同步忽略对端删除（Syncthing IgnoreDelete）：保留本端与基线，本端修改重推、本端删除仍同步。 */
