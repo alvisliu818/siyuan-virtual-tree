@@ -194,7 +194,11 @@ function diskSpaceBytes(dir: string): {free: number; total: number} | null {
     }
 }
 
+// 测试注入：移动端/无 statfs 的宿主拿不到真实剩余空间时，自检可临时提供磁盘剩余字节数。
+let diskFreeBytesForTestOverride: ((dir: string) => number | null) | null = null;
+
 function diskFreeBytes(dir: string): number | null {
+    if (diskFreeBytesForTestOverride) return diskFreeBytesForTestOverride(dir);
     const info = diskSpaceBytes(dir);
     return info ? info.free : null;
 }
@@ -2997,6 +3001,14 @@ function isLanWalkTransientMissingError(e: any): boolean {
     return code === "ENOENT" || code === "ENOTDIR";
 }
 
+/** 扫描取消信号：命中后抛 AbortError，由同步引擎统一按「已取消」收尾（参考 Syncthing f7f2e7c70 扫描期间检查取消）。 */
+function throwIfLanScanAborted(signal?: AbortSignal): void {
+    if (!signal?.aborted) return;
+    const err: any = new Error("同步扫描已取消");
+    err.name = "AbortError";
+    throw err;
+}
+
 async function walkFilesAsync(
     fsp: any,
     pathMod: any,
@@ -3011,7 +3023,9 @@ async function walkFilesAsync(
     autoNormalize = false,
     keepTemporariesMs?: number,
     onScanError?: (rel: string, reason: string) => void,
+    signal?: AbortSignal,
 ): Promise<void> {
+    throwIfLanScanAborted(signal);
     const slot: WalkLimiter = limiter || {active: 0, queue: [] as Array<() => void>, head: 0, files: Object.keys(out).length};
     if (slot.files >= MAX_SCAN_FILES) return;
     if (junctionsAsDirs) {
@@ -3037,7 +3051,9 @@ async function walkFilesAsync(
     const pending: Array<Promise<void>> = [];
     // 逐目录汇报扫描进度:目录很多时界面不再只显示「扫描本地…」,能看到具体走到哪
     onScan?.(rel || "/", slot.files);
+    throwIfLanScanAborted(signal);
     for (const e of entries) {
+        throwIfLanScanAborted(signal);
         if (slot.files >= MAX_SCAN_FILES) break;
         const isSymlink = e.isSymbolicLink();
         let junctionIsDir = false;
@@ -3076,7 +3092,7 @@ async function walkFilesAsync(
         const childAbs = pathMod.join(abs, entryName);
         const childRel = rel ? rel + "/" + entryName : entryName;
         if (e.isDirectory() || junctionIsDir) {
-            pending.push(walkFilesAsync(fsp, pathMod, childAbs, childRel, out, allow, slot, onScan, visitedDirs, junctionsAsDirs, autoNormalize, keepTemporariesMs, onScanError));
+            pending.push(walkFilesAsync(fsp, pathMod, childAbs, childRel, out, allow, slot, onScan, visitedDirs, junctionsAsDirs, autoNormalize, keepTemporariesMs, onScanError, signal));
             continue;
         }
         if (!e.isFile()) continue;
@@ -3086,6 +3102,7 @@ async function walkFilesAsync(
         pending.push((async () => {
             await acquireWalkSlot(slot);
             try {
+                throwIfLanScanAborted(signal);
                 const st: any = await withFsTimeout(fsp.stat(childAbs), 20000, childRel);
                 out[childRel] = {size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs};
             } catch (e) {
@@ -7216,6 +7233,8 @@ export interface SyncScanOptions {
     skipCloudPlaceholders?: boolean;
     /** 扫描时因未下载而跳过的相对路径回报（用于保留基线并避免误判为本地删除/拉取覆盖） */
     onCloudPlaceholderSkip?: (rel: string) => void;
+    /** 取消信号：扫描过程中命中后尽快抛 AbortError，避免取消后仍遍历完整目录树（参考 Syncthing f7f2e7c70） */
+    signal?: AbortSignal;
 }
 
 /** 解析任务保留临时文件的小时数：默认 24 小时（Syncthing KeepTemporariesH）；0 = 扫描时立即清理。 */
@@ -7634,6 +7653,7 @@ function fsyncNativeFileSync(f: any, abs: string): void {
 
 const nativeSyncFs: SyncFs = {
     async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>, onScan?: (dir: string, files: number) => void, opts?: SyncScanOptions): Promise<Record<string, FileMeta>> {
+        throwIfLanScanAborted(opts?.signal);
         const nreq = reqNode();
         const f = nreq("fs");
         const pathMod = nreq("path");
@@ -7646,7 +7666,8 @@ const nativeSyncFs: SyncFs = {
         }
         if (!rootStat.isDirectory()) throw new Error(`本地同步目录不是文件夹：「${root}」`);
         const files: Record<string, {size: number; mtimeMs: number; ctimeMs?: number}> = {};
-        await walkFilesAsync(f.promises, pathMod, root, "", files, allow, undefined, onScan, undefined, opts?.junctionsAsDirs === true, opts?.autoNormalize === true, opts?.keepTemporariesMs, opts?.onScanError);
+        await walkFilesAsync(f.promises, pathMod, root, "", files, allow, undefined, onScan, undefined, opts?.junctionsAsDirs === true, opts?.autoNormalize === true, opts?.keepTemporariesMs, opts?.onScanError, opts?.signal);
+        throwIfLanScanAborted(opts?.signal);
         if (opts?.skipCloudPlaceholders === true) {
             const skippedCloud = await detectWindowsCloudPlaceholderRels(root, Object.keys(files));
             for (const rel of skippedCloud) {
@@ -7656,6 +7677,7 @@ const nativeSyncFs: SyncFs = {
         }
         const out: Record<string, FileMeta> = {};
         for (const [rel, meta] of Object.entries(files)) {
+            throwIfLanScanAborted(opts?.signal);
             const m = metaOf(rel, meta);
             if (!m) continue;
             const hint = hints?.[rel];
@@ -8883,6 +8905,7 @@ async function ensureKernelRangeEntry(root: string, rel: string): Promise<{entry
 
 const kernelSyncFs: SyncFs = {
     async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>, onScan?: (dir: string, files: number) => void, opts?: SyncScanOptions): Promise<Record<string, FileMeta>> {
+        throwIfLanScanAborted(opts?.signal);
         try {
             await readDir(root);
         } catch (e) {
@@ -8932,10 +8955,12 @@ const kernelSyncFs: SyncFs = {
             }
         };
         const walk = async (dir: string, rel: string): Promise<void> => {
+            throwIfLanScanAborted(opts?.signal);
             if (count >= MAX_SCAN_FILES) return;
             onScan?.(rel || "/", count);
             // 对端可以轮询到这个状态,从而显示「对端正在扫哪个目录、已经多少个文件」
             markAgentScan({dir: rel || "/", files: count});
+            throwIfLanScanAborted(opts?.signal);
             let entries: DirEntry[];
             try {
                 entries = (await withDirSlot(() => readDir(dir))) as DirEntry[];
@@ -8943,8 +8968,10 @@ const kernelSyncFs: SyncFs = {
                 if (rel) opts?.onScanError?.(rel, `读取目录失败: ${(e as Error)?.message || e}`);
                 return;
             }
+            throwIfLanScanAborted(opts?.signal);
             const childDirs: Promise<void>[] = [];
             for (const e of entries || []) {
+                throwIfLanScanAborted(opts?.signal);
                 if ((e as any).isSymlink) continue;
                 // 分片传输的中间文件(.lansync-part-*/.lansync-upload-*)永远不同步
                 if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
@@ -8987,8 +9014,12 @@ const kernelSyncFs: SyncFs = {
             }
             if (childDirs.length > 0) await Promise.all(childDirs);
         };
-        await walk(root, "");
-        markAgentScan({running: false, dir: "", files: Object.keys(out).length});
+        try {
+            await walk(root, "");
+        } finally {
+            // 取消/异常也必须复位扫描状态，否则对端轮询 /scan-state 会一直显示「正在扫描」。
+            markAgentScan({running: false, dir: "", files: Object.keys(out).length});
+        }
 
         // 扫描阶段不再无差别读取每个小文件:只有“基线里有哈希、但当前
         // size/mtime 变了”的文件才需要重算哈希确认内容是否真的变了。
@@ -9005,6 +9036,7 @@ const kernelSyncFs: SyncFs = {
         let hashCursor = 0;
         const hashWorkers = Array.from({length: Math.min(6, hashJobs.length)}, async () => {
             while (true) {
+                throwIfLanScanAborted(opts?.signal);
                 const i = hashCursor++;
                 if (i >= hashJobs.length) return;
                 const [rel, meta] = hashJobs[i];
@@ -9138,6 +9170,7 @@ function sharedPartRelPath(rel: string, total: number, mtimeMs: number): string 
 
 const sharedSyncFs: SyncFs = {
     async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>, onScan?: (dir: string, files: number) => void, opts?: SyncScanOptions): Promise<Record<string, FileMeta>> {
+        throwIfLanScanAborted(opts?.signal);
         try {
             await sharedListDir(root);
         } catch (e) {
@@ -9180,9 +9213,11 @@ const sharedSyncFs: SyncFs = {
             }
         };
         const walk = async (dir: string, rel: string): Promise<void> => {
+            throwIfLanScanAborted(opts?.signal);
             if (count >= MAX_SCAN_FILES) return;
             onScan?.(rel || "/", count);
             markAgentScan({dir: rel || "/", files: count});
+            throwIfLanScanAborted(opts?.signal);
             let entries: DirEntry[] = [];
             let truncated = false;
             try {
@@ -9193,6 +9228,7 @@ const sharedSyncFs: SyncFs = {
                 if (rel) opts?.onScanError?.(rel, `读取目录失败: ${(e as Error)?.message || e}`);
                 return;
             }
+            throwIfLanScanAborted(opts?.signal);
             // Android 共享目录桥接单次最多返回 2000 项并标 truncated:若忽略该标记,
             // 大目录(如 Logseq/assets 9000+ 图)后半段会被静默漏掉,同步端把它们误判成
             // 「对端已删除」写入忽略标记;这里用基线里已知的路径逐个 stat 补齐,确保不漏文件。
@@ -9218,6 +9254,7 @@ const sharedSyncFs: SyncFs = {
                 let leafCursor = 0;
                 const statWorkers = Array.from({length: Math.min(8, leafNames.length)}, async () => {
                     while (leafCursor < leafNames.length) {
+                        throwIfLanScanAborted(opts?.signal);
                         const name = leafNames[leafCursor++];
                         try {
                             const st = await sharedStat(joinPath(dir, name));
@@ -9231,6 +9268,7 @@ const sharedSyncFs: SyncFs = {
             }
             const childDirs: Promise<void>[] = [];
             for (const e of entries || []) {
+                throwIfLanScanAborted(opts?.signal);
                 if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
                 const childRel = rel ? rel + "/" + e.name : e.name;
                 if (isLanSyncInternalRel(childRel)) continue;
@@ -9248,8 +9286,12 @@ const sharedSyncFs: SyncFs = {
             }
             if (childDirs.length > 0) await Promise.all(childDirs);
         };
-        await walk(root, "");
-        markAgentScan({running: false, dir: "", files: Object.keys(out).length});
+        try {
+            await walk(root, "");
+        } finally {
+            // 取消/异常同样复位扫描状态，避免对端一直看到「正在扫描」。
+            markAgentScan({running: false, dir: "", files: Object.keys(out).length});
+        }
         // 与内核后端同口径:只对「基线里有哈希、当前 size/mtime 变了」的小文件重算哈希
         const hashJobs = Object.entries(out).filter(([rel, m]) => {
             if (m.size > HASH_MAX_BYTES || !hints) return false;
@@ -9260,6 +9302,7 @@ const sharedSyncFs: SyncFs = {
         let sharedHashCursor = 0;
         const sharedHashWorkers = Array.from({length: Math.min(4, hashJobs.length)}, async () => {
             while (true) {
+                throwIfLanScanAborted(opts?.signal);
                 const i = sharedHashCursor++;
                 if (i >= hashJobs.length) return;
                 const [rel, meta] = hashJobs[i];
@@ -11060,6 +11103,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         autoNormalize,
         keepTemporariesMs,
         skipCloudPlaceholders,
+        ...(signal ? {signal} : {}),
         onCloudPlaceholderSkip: (rel: string) => cloudSkipped.add(rel),
         onScanError: (rel, reason) => {
             const norm = normalizeLanFailedItemPath(rel);
@@ -11985,6 +12029,14 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (sizeKnown(rmeta.size) && rmeta.size > capFor(rel)) {
             throw new Error(`超过上限 ${(capFor(rel) / 1024 / 1024).toFixed(0)}MB`);
         }
+        const minDiskMargin = minDiskFreeBytes !== undefined && Number.isFinite(Number(minDiskFreeBytes))
+            ? Math.max(0, Number(minDiskFreeBytes))
+            : 256 * 1024 * 1024;
+        // 参考 Syncthing 42db6280e：在创建临时分片/发起下载之前就校验磁盘余量，
+        // 避免空间不足时先下载整文件或写出 .lansync-part 之后才失败浪费流量（拿不到磁盘信息时跳过）。
+        if (sizeKnown(rmeta.size)) {
+            ensureDiskSpace(localRoot, Math.max(0, rmeta.size), "本地磁盘", minDiskMargin);
+        }
         if (choices?.[rel] === "skip") {
             skipRel(rel, `用户跳过`);
             return;
@@ -11995,9 +12047,6 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         // 大文件走分片下载:先落 .lansync-part 断点文件,到齐后 rename 成正式文件。
         // 中途断网/退出时断点保留,下一次从 partSize 继续,不重下整个文件。
         const streamable = !!(remote.readRange && localFs.partSize && localFs.appendPart && localFs.commitPart && localFs.dropPart) && rmeta.size > HASH_MAX_BYTES;
-        const minDiskMargin = minDiskFreeBytes !== undefined && Number.isFinite(Number(minDiskFreeBytes))
-            ? Math.max(0, Number(minDiskFreeBytes))
-            : 256 * 1024 * 1024;
         const historyLocalMeta = local[rel];
         const historyCapture = !streamable && historyWanted(rel, sizeKnown(rmeta.size) ? rmeta.size : undefined);
         let historyBefore: string | undefined;
@@ -14769,4 +14818,208 @@ export async function lanSyncBlockHash0582ForTest(): Promise<any> {
             configRestored && cleanupOk, `restored=${configRestored},removed=${cleanupOk}`);
     }
     return {skipped: false, integrationSkipped, checks, ok: checks.every(c => c.pass)};
+}
+
+/** 调试/测试：0.6.583 同步扫描响应取消信号与拉取前磁盘余量预检（参考 Syncthing f7f2e7c70 / 42db6280e）。 */
+export async function lanSyncScanAbort0583ForTest(plugin: PluginWithConfig): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail: String(detail).slice(0, 220)} : {})});
+    };
+    const errorNameOf = async (fn: () => any): Promise<string> => {
+        try { await fn(); return ""; } catch (e: any) { return String(e?.name || ""); }
+    };
+    const mkEntry = (name: string, kind: "file" | "dir"): any => ({
+        name, isFile: () => kind === "file", isDirectory: () => kind === "dir", isSymbolicLink: () => false,
+    });
+    try {
+        // 1) walkFilesAsync 在 onScan 触发取消后立即中止，不再继续遍历子目录/stat 文件
+        {
+            const ctrl = new AbortController();
+            let readdirCalls = 0, statCalls = 0;
+            const fakePath = {join: (...parts: string[]): string => parts.filter(Boolean).join("/").replace(/\/+/g, "/")};
+            const fakeFsp = {
+                readdir: async (abs: string): Promise<any[]> => {
+                    readdirCalls++;
+                    return String(abs) === "/root" ? [mkEntry("sub", "dir"), mkEntry("a.txt", "file")] : [mkEntry("b.txt", "file")];
+                },
+                stat: async (): Promise<any> => { statCalls++; return {size: 1, mtimeMs: 1700000000000, ctimeMs: 1700000000000}; },
+            };
+            const out: Record<string, any> = {};
+            const name = await errorNameOf(() => walkFilesAsync(fakeFsp, fakePath, "/root", "", out, undefined, undefined, (dir) => {
+                if (!dir || dir === "/") ctrl.abort();
+            }, undefined, false, false, undefined, undefined, ctrl.signal));
+            record("walk_abort_stops_immediately", name === "AbortError" && readdirCalls === 1 && statCalls === 0 && Object.keys(out).length === 0,
+                `name=${name},readdir=${readdirCalls},stat=${statCalls},files=${Object.keys(out).length}`);
+        }
+        // 2) 未取消时同一遍历正常完成（信号不影响正常扫描）
+        {
+            const ctrl = new AbortController();
+            const fakePath = {join: (...parts: string[]): string => parts.filter(Boolean).join("/").replace(/\/+/g, "/")};
+            const fakeFsp = {
+                readdir: async (abs: string): Promise<any[]> => String(abs) === "/root" ? [mkEntry("sub", "dir"), mkEntry("a.txt", "file")] : [mkEntry("b.txt", "file")],
+                stat: async (): Promise<any> => ({size: 1, mtimeMs: 1700000000000, ctimeMs: 1700000000000}),
+            };
+            const out: Record<string, any> = {};
+            await walkFilesAsync(fakeFsp, fakePath, "/root", "", out, undefined, undefined, undefined, undefined, false, false, undefined, undefined, ctrl.signal);
+            record("walk_with_signal_completes", !!out["a.txt"] && !!out["sub/b.txt"] && Object.keys(out).length === 2,
+                JSON.stringify(Object.keys(out)));
+        }
+        // 3) 原生桌面扫描在入口检查取消信号（不存在的目录也不会误报「目录不存在」）
+        {
+            const ctrl = new AbortController();
+            ctrl.abort();
+            const name = await errorNameOf(() => nativeSyncFs.scan("/definitely-missing-syfe-0583", undefined, undefined, undefined, {signal: ctrl.signal}));
+            record("native_scan_preaborted", name === "AbortError", name);
+        }
+        // 4) 移动端共享存储扫描在入口检查取消信号（无需调用 Android 桥接）
+        {
+            const ctrl = new AbortController();
+            ctrl.abort();
+            const name = await errorNameOf(() => sharedSyncFs.scan("/fake-shared-syfe-0583", undefined, undefined, undefined, {signal: ctrl.signal}));
+            record("shared_scan_preaborted", name === "AbortError", name);
+        }
+        // 5) 内核后端真扫描：onScan 中取消立即中止，且 finally 复位 agent 扫描状态并清理临时文件
+        {
+            const root = `/data/storage/syfe-0583-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+            const deleteKernelTestPath = async (p: string): Promise<void> => {
+                try {
+                    const w = window as any;
+                    const token = w?.siyuan?.config?.api?.token || w?.siyuan?.config?.system?.conf?.api?.token;
+                    await fetch("/api/file/removeFile", {
+                        method: "POST",
+                        headers: {...(token ? {Authorization: `Token ${token}`} : {}), "Content-Type": "application/json"},
+                        body: JSON.stringify({path: p}),
+                    });
+                } catch { /* 清理失败在断言中体现 */ }
+            };
+            let scanErrName = "", runningAfter = true, cleanupOk = false;
+            try {
+                await kernelSyncFs.write(root, "scan-a.txt", bytesToBase64(new TextEncoder().encode("scan-abort-0583")), 1700000000000);
+                const ctrl = new AbortController();
+                scanErrName = await errorNameOf(() => kernelSyncFs.scan(root, undefined, undefined, (dir) => {
+                    if (!dir || dir === "/") ctrl.abort();
+                }, {signal: ctrl.signal}));
+                runningAfter = readAgentScanState().running;
+            } catch (e: any) {
+                scanErrName = "harness:" + String(e?.message || e);
+            } finally {
+                await deleteKernelTestPath(joinPath(root, "scan-a.txt"));
+                await deleteKernelTestPath(root);
+                await new Promise(resolve => setTimeout(resolve, 120));
+                try {
+                    await readDir(root);
+                    cleanupOk = false;
+                } catch {
+                    cleanupOk = true;
+                }
+            }
+            record("kernel_scan_abort_resets_state", scanErrName === "AbortError" && runningAfter === false && cleanupOk,
+                `error=${scanErrName},runningAfter=${runningAfter},cleanup=${cleanupOk}`);
+        }
+        // 6) threeWaySync 把 signal 传入 localFs.scan；扫描抛 AbortError 后按取消收尾（不记失败、不传输）
+        {
+            const taskId = `__syfe_0583_abort_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+            await clearSyncBaseline(plugin as any, taskId);
+            const ctrl = new AbortController();
+            let signalPassed = false;
+            const localFsAbort: SyncFs = {
+                async scan(_root, _allow, _hints, _onScan, opts) {
+                    signalPassed = opts?.signal === ctrl.signal;
+                    ctrl.abort();
+                    const err: any = new Error("同步扫描已取消");
+                    err.name = "AbortError";
+                    throw err;
+                },
+                async read() { throw new Error("unused"); },
+                async write() { throw new Error("unused"); },
+                async stat() { return null; },
+            };
+            const remote: RemoteFs = {
+                async list() { return {"remote-only.txt": {size: 5, mtimeMs: 1700000000000}}; },
+                async read() { throw new Error("unused"); },
+                async write() { return {size: 0, mtimeMs: 0}; },
+                async remove() {},
+            };
+            let report: any = null, thrown = "";
+            try {
+                report = await runThreeWaySync(plugin, {
+                    taskId,
+                    localRoot: "mem://local-0583",
+                    localFs: localFsAbort,
+                    remote,
+                    remoteIdentity: "mem://remote-0583",
+                    direction: "both",
+                    rules: {includeRules: "", excludeRules: ""},
+                    signal: ctrl.signal,
+                });
+            } catch (e: any) {
+                thrown = String(e?.message || e);
+            }
+            record("threeway_passes_signal_and_cancels",
+                signalPassed && !thrown && report?.cancelled === true
+                && (report?.pulled || []).length === 0 && (report?.skipped || []).length === 0 && (report?.pushed || []).length === 0,
+                JSON.stringify({signalPassed, thrown, cancelled: report?.cancelled, pulled: report?.pulled, skipped: report?.skipped}));
+            try { await clearSyncBaseline(plugin as any, taskId); } catch { /* 忽略清理失败 */ }
+        }
+        // 7/8) 拉取前磁盘余量预检：不足时在 remote.read 之前失败；充足时正常拉取
+        {
+            const runPullCase = async (freeBytes: number): Promise<{rep: any; readCalls: number; writeCalls: number}> => {
+                const caseId = `__syfe_0583_disk_${freeBytes}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+                await clearSyncBaseline(plugin as any, caseId);
+                let readCalls = 0, writeCalls = 0;
+                const written = new Map<string, {size: number; mtimeMs: number}>();
+                const payload = new TextEncoder().encode("disk-preflight-0583-payload");
+                const localFs: SyncFs = {
+                    async scan() { return {}; },
+                    async read() { throw new Error("unexpected local read"); },
+                    async write(_root, rel, dataBase64, mtimeMs) {
+                        writeCalls++;
+                        written.set(rel, {size: base64ToBytes(dataBase64).length, mtimeMs: mtimeMs || 1700000000000});
+                    },
+                    async stat(_root, rel) {
+                        const f = written.get(rel);
+                        return f ? {size: f.size, mtimeMs: f.mtimeMs} : null;
+                    },
+                };
+                const remote: RemoteFs = {
+                    async list() { return {"payload.txt": {size: payload.length, mtimeMs: 1700000000000}}; },
+                    async read() { readCalls++; return {dataBase64: bytesToBase64(payload), size: payload.length, mtimeMs: 1700000000000}; },
+                    async write() { return {size: 0, mtimeMs: 0}; },
+                    async remove() {},
+                };
+                diskFreeBytesForTestOverride = () => freeBytes;
+                try {
+                    const rep = await runThreeWaySync(plugin, {
+                        taskId: caseId,
+                        localRoot: "mem://local-0583-disk",
+                        localFs,
+                        remote,
+                        remoteIdentity: "mem://remote-0583-disk",
+                        direction: "pull",
+                        rules: {includeRules: "", excludeRules: ""},
+                        minDiskFreeBytes: 1024 * 1024,
+                    });
+                    return {rep, readCalls, writeCalls};
+                } finally {
+                    diskFreeBytesForTestOverride = null;
+                    try { await clearSyncBaseline(plugin as any, caseId); } catch { /* 忽略清理失败 */ }
+                }
+            };
+            const low = await runPullCase(1024);
+            const lowSkip = (low.rep?.skippedDetail || []).find((x: any) => x.rel === "payload.txt")?.reason || (low.rep?.skipped || []).join("|");
+            record("pull_preflight_blocks_before_read",
+                low.readCalls === 0 && low.writeCalls === 0 && (low.rep?.pulled || []).length === 0 && /空间不足/.test(String(lowSkip)),
+                JSON.stringify({readCalls: low.readCalls, writeCalls: low.writeCalls, pulled: low.rep?.pulled, skipped: low.rep?.skippedDetail || low.rep?.skipped}));
+            const ok = await runPullCase(10 * 1024 * 1024);
+            record("pull_preflight_allows_enough_space",
+                ok.readCalls === 1 && ok.writeCalls === 1 && (ok.rep?.pulled || []).includes("payload.txt") && !(ok.rep?.skipped || []).some((s: string) => s.includes("payload.txt")),
+                JSON.stringify({readCalls: ok.readCalls, writeCalls: ok.writeCalls, pulled: ok.rep?.pulled, skipped: ok.rep?.skipped}));
+        }
+    } catch (e: any) {
+        record("harness_exception", false, String(e?.message || e));
+    } finally {
+        diskFreeBytesForTestOverride = null;
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
 }

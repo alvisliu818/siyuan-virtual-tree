@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.583",
+        title: "同步扫描取消与拉取前磁盘预检",
+        body: [
+            "- 参考 Syncthing `f7f2e7c70`（check if context canceled when scanning）与 `42db6280e`（earlier free-space check）：本端原生、内核与移动端共享存储扫描响应取消信号，遍历目录、文件与哈希阶段遇到中止立即抛 `AbortError`，同步引擎按「已取消」收尾、不记扫描错误或失败项；内核/共享扫描无论成功、取消或出错都在 `finally` 复位 agent 扫描状态，避免对端一直显示正在扫描",
+            "- `SyncScanOptions` 新增 `signal?: AbortSignal`，`walkFilesAsync` 及 `nativeSyncFs` / `kernelSyncFs` / `sharedSyncFs` 三套扫描均接入 `throwIfLanScanAborted`；`runThreeWaySync` 将取消信号传入 `localFs.scan`，中途取消返回 `cancelled: true` 且不产生推送/拉取/跳过记录",
+            "- `doPull` 在创建临时分片与发起 `remote.read` 前，按对端已知文件体积预检磁盘余量（`minDiskFreeBytes` + 最小磁盘余量），空间不足直接进入「拉取失败: 本地磁盘空间不足…」并跳过，不再先下载再失败；体积未知时保留下载后校验作为兜底",
+            "- 新增 `diskFreeBytesForTestOverride` 与 `lanSyncScanAbort0583ForTest` 自检（8 项：walk 取消/正常遍历、原生与共享扫描预取消、真实内核扫描取消后状态复位与清理、三方同步传动取消信号、拉取磁盘预检阻断与充足放行）及插件钩子 `lanSyncScanAbort0583ForTestHook`；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.582",
         title: "分块写入块哈希强制校验",
         body: [
