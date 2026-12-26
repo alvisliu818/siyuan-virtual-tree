@@ -53,7 +53,7 @@ import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileI
 import {openLanPairingDialog} from "./lan-sync-pairing-dialog";
 import {openSyncScopeTreeDialog} from "./sync-scope-tree-dialog";
 import {lanEncryptionSupported} from "../api/lan-sync-crypto";
-import {normalizeLanGroupName} from "../utils/lan-links";
+import {normalizeLanCompression, normalizeLanGroupName} from "../utils/lan-links";
 import {scanLanSyncServer} from "../utils/lan-auto-switch";
 import {isSharedStorageBridgeAvailable} from "../api/shared-storage";
 import {openSharedStorageDialog} from "./shared-storage-dialog";
@@ -249,6 +249,16 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                     <option value="newest">最新修改优先</option>
                                     <option value="random">随机顺序</option>
                                 </select>
+                            </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>传输压缩</span>
+                                <select class="b3-select" id="syfe-ls-compression" title="参考 Syncthing DeviceConfiguration.Compression：发送给对端时启用 gzip 压缩，metadata 仅压缩清单/状态等元数据，always 同时压缩文件内容与对端响应；未设置跟随连接方式（设备级）设置，默认关闭以兼容旧版对端；两端都需为支持压缩的版本">
+                                    <option value="">跟随连接方式（默认关闭）</option>
+                                    <option value="never">关闭（never）</option>
+                                    <option value="metadata">仅元数据（metadata）</option>
+                                    <option value="always">全部数据（always）</option>
+                                </select>
+                                <span class="syfe-lansync__hint">任务级覆盖设备级设置；gzip 仅在本任务发送与对端响应时生效</span>
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>版本保留</span>
@@ -551,6 +561,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         const optStr = (v: any): string => v === undefined || v === null ? "" : String(v);
         inputOf("#syfe-ls-ignore-syntax").value = t?.ignoreSyntax === "glob" ? "glob" : "regex";
         inputOf("#syfe-ls-order").value = t?.transferOrder || "default";
+        inputOf("#syfe-ls-compression").value = normalizeLanCompression(t?.compression) || "";
         inputOf("#syfe-ls-version-type").value = t?.versioningType || "none";
         inputOf("#syfe-ls-version-keep").value = optStr(t?.versionKeep);
         inputOf("#syfe-ls-version-cleanout").value = optStr(t?.versionCleanoutDays);
@@ -670,6 +681,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         };
         const ignoreSyntax = (q("#syfe-ls-ignore-syntax") as HTMLSelectElement).value === "glob" ? "glob" : undefined;
         const order = (q("#syfe-ls-order") as HTMLSelectElement).value || "default";
+        const compression = normalizeLanCompression((q("#syfe-ls-compression") as HTMLSelectElement).value);
         const versionType = (q("#syfe-ls-version-type") as HTMLSelectElement).value || "none";
         const powerSource = (q("#syfe-ls-power-source") as HTMLSelectElement).value || "any";
         const base: LanSyncTask = {
@@ -701,6 +713,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                 : undefined,
             ...(ignoreSyntax ? {ignoreSyntax} : {}),
             transferOrder: order !== "default" ? order as LanSyncTask["transferOrder"] : undefined,
+            compression,
             versioningType: versionType !== "none" ? versionType as LanSyncTask["versioningType"] : undefined,
             versionKeep: optInt("#syfe-ls-version-keep", 1),
             versionCleanoutDays: optInt("#syfe-ls-version-cleanout", 0),

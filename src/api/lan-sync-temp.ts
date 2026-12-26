@@ -1034,24 +1034,45 @@ export function lanTempWebShareUploadShouldAutoAccept(plugin: any, headers: any)
     return String(Array.isArray(raw) ? raw[0] : (raw || "")).trim().toLowerCase() === "upload";
 }
 
-/** 网页互传入口地址（HTTP 主服务端口）；未开启返回空串。mode 指定 ?mode=upload / ?mode=download。 */
-export function lanTempWebShareUrl(plugin: any, mode: "auto" | "upload" | "download" = "auto"): string {
-    if (!lanTempWebShareEnabled(plugin)) return "";
+/** 网页互传可用本机 IP 列表：去重并保持网卡排序，无可用网卡时回退 127.0.0.1（参考 LocalSend WebSharePage 逐 IP 列表）。 */
+function lanTempWebShareHostIps(plugin: any): string[] {
+    const out: string[] = [];
+    for (const raw of lanLocalIPv4(plugin)) {
+        const ip = String(raw || "").trim();
+        if (ip && !out.includes(ip)) out.push(ip);
+    }
+    if (!out.length) out.push("127.0.0.1");
+    return out;
+}
+
+/** 网页互传全部 HTTP 入口地址（每个可用本机 IP 一条）；未开启返回空数组。mode 指定 ?mode=upload / ?mode=download。 */
+export function lanTempWebShareUrls(plugin: any, mode: "auto" | "upload" | "download" = "auto"): string[] {
+    if (!lanTempWebShareEnabled(plugin)) return [];
     const port = Number(configOf(plugin).lanSyncPort) || 39099;
-    const ip = lanLocalIPv4(plugin)[0] || "127.0.0.1";
-    const base = `http://${formatLanHostForUrl(ip)}:${port}`;
-    if (mode === "upload") return `${base}/?mode=upload`;
-    if (mode === "download") return `${base}/?mode=download`;
-    return `${base}/`;
+    return lanTempWebShareHostIps(plugin).map(ip => {
+        const base = `http://${formatLanHostForUrl(ip)}:${port}`;
+        if (mode === "upload") return `${base}/?mode=upload`;
+        if (mode === "download") return `${base}/?mode=download`;
+        return `${base}/`;
+    });
+}
+
+/** 网页互传全部 HTTPS 旁路入口地址（每个可用本机 IP 一条，可用时）；未开启或旁路未启动返回空数组。 */
+export function lanTempWebShareHttpsUrls(plugin: any): string[] {
+    if (!lanTempWebShareEnabled(plugin)) return [];
+    const port = Number(getLocalSendHttpsEndpoint()?.port) || 0;
+    if (port <= 0) return [];
+    return lanTempWebShareHostIps(plugin).map(ip => `https://${formatLanHostForUrl(ip)}:${port}/`);
+}
+
+/** 网页互传入口地址（HTTP 主服务端口，优先首个可用 IP）；未开启返回空串。mode 指定 ?mode=upload / ?mode=download。 */
+export function lanTempWebShareUrl(plugin: any, mode: "auto" | "upload" | "download" = "auto"): string {
+    return lanTempWebShareUrls(plugin, mode)[0] || "";
 }
 
 /** 网页互传入口地址（HTTPS 旁路端口，可用时）；未开启或旁路未启动返回空串。 */
 export function lanTempWebShareHttpsUrl(plugin: any): string {
-    if (!lanTempWebShareEnabled(plugin)) return "";
-    const port = Number(getLocalSendHttpsEndpoint()?.port) || 0;
-    if (port <= 0) return "";
-    const ip = lanLocalIPv4(plugin)[0] || "127.0.0.1";
-    return `https://${formatLanHostForUrl(ip)}:${port}/`;
+    return lanTempWebShareHttpsUrls(plugin)[0] || "";
 }
 
 /** 发送完成后自动关闭临时传送窗口（参考 LocalSend autoFinish，默认关闭）。 */

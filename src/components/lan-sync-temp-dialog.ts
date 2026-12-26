@@ -34,7 +34,9 @@ import {
     LOCALSEND_DEFAULT_PORT,
     lanTempConnectionString,
     lanTempWebShareHttpsUrl,
+    lanTempWebShareHttpsUrls,
     lanTempWebShareUrl,
+    lanTempWebShareUrls,
     lanTempBatchMessagePreview,
     lanTempLocalSendDownloadFile,
     lanTempLocalSendPrepareDownload,
@@ -1045,6 +1047,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-webopen" disabled>在浏览器打开</button>
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-webpages-dir" title="打开局域网同步数据目录下的 web 文件夹；可放入 upload.html、download.html、error-403.html 替换内嵌网页，缺失时自动回退内嵌页面">自定义网页目录</button>
             </div>
+            <div class="syfe-lantemp__weburls" id="syfe-lantemp-weburls" hidden></div>
             <div class="syfe-lantemp__hint" id="syfe-lantemp-webhint"></div>
             <div class="syfe-lantemp__label">共享下载请求</div>
             <div class="syfe-lantemp__webrequests" id="syfe-lantemp-web-requests"></div>
@@ -1114,6 +1117,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const webReqEl = q<HTMLElement>("#syfe-lantemp-web-requests");
     const webShareSec = q<HTMLElement>("#syfe-lantemp-webshare-sec");
     const webUrlEl = q<HTMLElement>("#syfe-lantemp-weburl");
+    const webUrlsEl = q<HTMLElement>("#syfe-lantemp-weburls");
     const webCopyBtn = q<HTMLButtonElement>("#syfe-lantemp-webcopy");
     const webQrBtn = q<HTMLButtonElement>("#syfe-lantemp-webqr");
     const webZoomBtn = q<HTMLButtonElement>("#syfe-lantemp-webzoom");
@@ -1318,9 +1322,34 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         webShareAutoAccept.checked = plugin.config?.lanTempWebShareAutoAccept === true;
         webShareDownloadAutoAccept.checked = plugin.config?.lanTempWebShareDownloadAutoAccept === true;
         const url = enabled ? lanTempWebShareUrl(plugin) : "";
+        const urls = enabled ? lanTempWebShareUrls(plugin) : [];
         const httpsUrl = enabled ? lanTempWebShareHttpsUrl(plugin) : "";
+        const httpsUrls = enabled ? lanTempWebShareHttpsUrls(plugin) : [];
         webUrlEl.textContent = enabled ? (url || "正在生成网页地址…") : "网页互传未开启";
         webUrlEl.title = url || "";
+        // 参考 LocalSend WebSharePage：按本机可用网卡/地址逐条展示入口，每条均可复制/二维码/放大
+        const urlEntries = enabled
+            ? [
+                ...urls.map((u, i) => ({url: u, kind: i === 0 ? "HTTP 主地址" : "HTTP 其他网卡"})),
+                ...httpsUrls.map(u => ({url: u, kind: "HTTPS 旁路"})),
+            ]
+            : [];
+        if (urlEntries.length > 1) {
+            webUrlsEl.hidden = false;
+            webUrlsEl.innerHTML = `<div class="syfe-lantemp__weburls-title">本机可用地址（${urlEntries.length} 个，按网卡逐一列出）</div>`
+                + urlEntries.map(entry => `<div class="syfe-lantemp__weburlrow" data-weburl="${esc(entry.url)}">
+                    <span class="syfe-lantemp__weburlkind">${esc(entry.kind)}</span>
+                    <span class="syfe-lantemp__weburltext" title="${esc(entry.url)}">${esc(entry.url)}</span>
+                    <span class="syfe-lantemp__weburlops">
+                        <button type="button" class="b3-button b3-button--text" data-webcopy-url="${esc(entry.url)}">复制</button>
+                        <button type="button" class="b3-button b3-button--text" data-webqr-url="${esc(entry.url)}">二维码</button>
+                        <button type="button" class="b3-button b3-button--text" data-webzoom-url="${esc(entry.url)}">放大</button>
+                    </span>
+                </div>`).join("");
+        } else {
+            webUrlsEl.hidden = true;
+            webUrlsEl.innerHTML = "";
+        }
         const pages = getLanTempWebSharePagesSnapshot(plugin);
         webCopyBtn.disabled = !url;
         webQrBtn.disabled = !(url || httpsUrl);
@@ -1344,6 +1373,9 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             }
             if (httpsUrl) {
                 hint += ` HTTPS 旁路也可打开：${httpsUrl}（浏览器需先信任自签证书，无需客户端证书）。`;
+            }
+            if (urlEntries.length > 1) {
+                hint += ` 本机检测到 ${urls.length} 个 HTTP 地址${httpsUrls.length ? `、${httpsUrls.length} 个 HTTPS 地址` : ""}，可在下方地址列表逐条复制、查看二维码或放大显示。`;
             }
             if (plugin.config?.lanTempWebShareAutoAccept === true) {
                 hint += " 网页上传已设为自动接收（仍需 PIN 校验，接收记录标注「网页互传」）。";
@@ -2583,6 +2615,44 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             showMessage(`处理共享下载请求失败：${(err as Error)?.message || err}`, 3500, "error");
         }
         renderShareControls();
+    });
+    // 多网卡地址列表：每条地址独立提供复制 / 二维码 / 放大显示（参考 LocalSend WebSharePage 逐 IP 操作）
+    webUrlsEl.addEventListener("click", async (ev) => {
+        const target = ev.target as HTMLElement;
+        const copyBtn = target.closest("[data-webcopy-url]") as HTMLElement | null;
+        const qrBtn = target.closest("[data-webqr-url]") as HTMLElement | null;
+        const zoomBtn = target.closest("[data-webzoom-url]") as HTMLElement | null;
+        const url = String(copyBtn?.dataset.webcopyUrl || qrBtn?.dataset.webqrUrl || zoomBtn?.dataset.webzoomUrl || "");
+        if (!url) return;
+        ev.stopPropagation();
+        const activeDownloadShare = isLanTempDownloadShareActive();
+        const pin = lanTempReceivePin(plugin);
+        if (copyBtn) {
+            try {
+                await navigator.clipboard.writeText(url);
+                showMessage(`已复制网页互传地址：${url}`, 2400, "info");
+            } catch {
+                showMessage("复制失败，请手动选择网页地址复制", 2500, "error");
+            }
+            return;
+        }
+        if (qrBtn) {
+            openLanQrCodeDialog(
+                url,
+                "网页互传二维码（指定网卡地址）",
+                `用同一局域网手机扫描该地址打开网页互传${url.startsWith("https://") ? "（HTTPS 为自签证书，浏览器需先信任或继续访问）" : ""}。`
+                    + (activeDownloadShare ? " 当前已共享下载，默认进入下载页。" : " 当前进入上传页。")
+                    + (pin ? " 二维码已内嵌 PIN，扫码后会自动填入。" : ""),
+                "复制该网页地址",
+                "已复制网页互传地址",
+                plugin,
+                {pin, watchPendingDownloads: activeDownloadShare},
+            );
+            return;
+        }
+        if (zoomBtn) {
+            openLanTextZoomDialog(url, "网页地址放大显示（指定网卡地址）", plugin, {pin, watchPendingDownloads: activeDownloadShare});
+        }
     });
     webCopyBtn.addEventListener("click", async () => {
         const url = lanTempWebShareUrl(plugin);

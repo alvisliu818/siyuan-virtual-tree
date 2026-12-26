@@ -90,6 +90,30 @@ function normalizeLinkConditions(raw: any): LanLinkConditions | undefined {
     return out;
 }
 
+/** 设备级传输压缩（参考 Syncthing DeviceConfiguration.Compression）：never / metadata / always。 */
+export type LanCompressionMode = "never" | "metadata" | "always";
+
+/** 规范化压缩模式：兼容 Syncthing 旧值 false→never、true→metadata；空/非法返回 undefined（未配置）。 */
+export function normalizeLanCompression(raw: unknown): LanCompressionMode | undefined {
+    if (raw === undefined || raw === null) return undefined;
+    if (raw === true) return "metadata";
+    if (raw === false) return "never";
+    const text = String(raw).trim().toLowerCase();
+    if (!text) return undefined;
+    if (text === "never" || text === "off" || text === "none" || text === "false" || text === "0") return "never";
+    if (text === "metadata" || text === "meta" || text === "true" || text === "1") return "metadata";
+    if (text === "always" || text === "all" || text === "on" || text === "2") return "always";
+    return undefined;
+}
+
+/** 压缩模式的中文说明（界面与诊断共用）。 */
+export function lanCompressionLabel(mode: unknown): string {
+    const m = normalizeLanCompression(mode) || "never";
+    if (m === "metadata") return "仅元数据（metadata）";
+    if (m === "always") return "全部数据（always）";
+    return "关闭（never）";
+}
+
 export interface LanLink {
     /** 本端唯一 id */
     id: string;
@@ -119,6 +143,8 @@ export interface LanLink {
     maxRecvKbps?: number;
     /** 设备/连接方式级最大并发入站请求预算 KiB（参考 Syncthing DeviceConfiguration.MaxRequestKiB；空/0=默认 32768，-1=不限，正数自定义） */
     maxRequestKiB?: number;
+    /** 设备级发送压缩（参考 Syncthing DeviceConfiguration.Compression）：never=关闭，metadata=仅元数据，always=全部数据（含文件内容与响应）；未设置跟随默认关闭 */
+    compression?: LanCompressionMode;
     /** 设备级自定义同步条件（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE；仅 agent 链路生效） */
     conditions?: LanLinkConditions;
     /** server 链路地址被本机网卡刷新为最新 IP 的时间(随配置同步给接入端,用于判断是否需要跟随换网) */
@@ -253,6 +279,7 @@ export function parseLanLinks(raw: string | undefined | null): LanLinksStore {
             maxSendKbps: normalizeLanLinkRateLimit(l.maxSendKbps),
             maxRecvKbps: normalizeLanLinkRateLimit(l.maxRecvKbps),
             maxRequestKiB: normalizeLanLinkRequestLimitKiB(l.maxRequestKiB),
+            compression: normalizeLanCompression(l.compression),
             urlUpdatedAt: Number(l.urlUpdatedAt) > 0 ? Number(l.urlUpdatedAt) : undefined,
             conditions: normalizeLinkConditions(l.conditions),
             createdAt: Number(l.createdAt) || Date.now(),
@@ -295,6 +322,7 @@ export function addLink(store: LanLinksStore, role: LanLinkRole, init: Partial<L
         maxSendKbps: normalizeLanLinkRateLimit(init.maxSendKbps),
         maxRecvKbps: normalizeLanLinkRateLimit(init.maxRecvKbps),
         maxRequestKiB: normalizeLanLinkRequestLimitKiB(init.maxRequestKiB),
+        compression: normalizeLanCompression(init.compression),
         conditions: normalizeLinkConditions(init.conditions),
         createdAt: Date.now(),
     };

@@ -270,6 +270,39 @@
 .syfe-lantemp__message { font-size: 12px; opacity: .85; background: var(--b3-list-hover, rgba(127, 127, 127, .1)); padding: 4px 8px; border-radius: var(--b3-border-radius, 4px); box-sizing: border-box; min-width: 0; max-width: 100%; max-height: 160px; overflow-y: auto; overflow-wrap: anywhere; word-break: break-word; white-space: pre-wrap; }
 .syfe-lantemp__msgpreview { font-size: 13px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; max-height: 180px; overflow: auto; user-select: text; background: var(--b3-theme-background, transparent); border: 1px solid var(--b3-border-color); border-radius: var(--b3-border-radius, 4px); padding: 6px 8px; }
 .syfe-lantemp__webrequests { display: flex; flex-direction: column; gap: 6px; }
+.syfe-lantemp__weburls {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 2px 0 4px;
+    padding: 6px 8px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius, 6px);
+    background: var(--b3-theme-surface);
+    min-width: 0;
+}
+.syfe-lantemp__weburls-title { font-size: 12px; opacity: .75; }
+.syfe-lantemp__weburlrow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.syfe-lantemp__weburlkind {
+    flex: 0 0 auto;
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--b3-border-color);
+    background: var(--b3-theme-background, transparent);
+    opacity: .85;
+}
+.syfe-lantemp__weburltext {
+    flex: 1 1 160px;
+    min-width: 0;
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    user-select: text;
+}
+.syfe-lantemp__weburlops { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 2px; flex-wrap: wrap; }
+.syfe-lantemp__weburlops .b3-button { padding: 0 4px; font-size: 12px; }
 .syfe-lantemp__files { margin: 0; padding-left: 18px; font-size: 12px; max-height: 96px; overflow: auto; }
 .syfe-lantemp__files li { line-height: 1.55; }
 .syfe-lantemp__files--edit { list-style: none; padding-left: 0; max-height: 240px; margin: 6px 0; }

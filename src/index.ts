@@ -362,7 +362,7 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, seedLanSyncBaselineForTest, clearSyncBaseline, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER, inspectLanIgnorePath, lanFetchDirectForTest, getLanHttpConnectionLimitStats, resetLanHttpConnectionLimiterForTest, detectLanCloudPlaceholderRelsForTest, groupLanSyncVersions, filterLanSyncVersionGroups, pruneLanSyncVersionSelections, applyLanSyncVersionMassAction, restoreLanSyncVersionsBatch} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, seedLanSyncBaselineForTest, clearSyncBaseline, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER, inspectLanIgnorePath, lanFetchDirectForTest, getLanHttpConnectionLimitStats, resetLanHttpConnectionLimiterForTest, detectLanCloudPlaceholderRelsForTest, groupLanSyncVersions, filterLanSyncVersionGroups, pruneLanSyncVersionSelections, applyLanSyncVersionMassAction, restoreLanSyncVersionsBatch, resolveLanTaskCompression, describeLanTaskCompression, lanCompressionStatsForTest, resetLanCompressionStatsForTest, lanCompressionSelfTestForTest, lanSyncRemoteJsonForTest as lanSyncRemoteJsonForTestApi} from "./api/lan-sync";
 import {recordLanRecentChangesFromReport, listLanRecentChanges, clearLanRecentChanges, filterLanRecentChanges, withoutUselessRecentChanges, formatLanRecentFolderPath, fileNameOfRecentPath, canOpenLanRecentChange, formatLanRecentTime, LAN_RECENT_CHANGES_KEY} from "./api/lan-sync-recent-changes";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest, summarizeLanPendingAccess, getLanPendingAccessStore, resetLanPendingAccessForTest, restoreLanPendingAccessForTest, ignoreLanPendingDevice, ignoreLanPendingFolder, dismissLanPendingDevice, dismissLanPendingFolder, restoreLanIgnoredDevice, restoreLanIgnoredFolder, clearLanPendingRequests, formatLanPendingAccessDetail, formatLanPendingDeviceLine, formatLanPendingFolderLine, LAN_PENDING_TTL_MS} from "./api/lan-sync-pending";
 import {recordLanDeviceSeen, recordLanFolderScan, recordLanFolderStatsFromReport, getLanDeviceStatsSnapshot, getLanFolderStatsForTask, getLanPeerStatsStoreForTest, restoreLanPersistentStatsForTest, resetLanPersistentStatsForTest, flushLanPersistentStats, summarizeLanPersistentStats, formatLanStatsSummaryDetail, formatLanDeviceStatsBrief, formatLanFolderStatsBrief, formatLanFolderStatsLine, LAN_PEER_STATS_SESSION_GAP_MS, LAN_PEER_STATS_MAX_DEVICES} from "./api/lan-sync-peer-stats";
@@ -462,7 +462,9 @@ import {
     lanTempCreateChecksumsEnabled,
     lanTempLocalSendCompatEnabled,
     lanTempWebShareHttpsUrl,
+    lanTempWebShareHttpsUrls,
     lanTempWebShareUrl,
+    lanTempWebShareUrls,
     lanTempWebShareAutoAcceptEnabled,
     lanTempWebShareDownloadAutoAcceptEnabled,
     lanTempWebShareUploadShouldAutoAccept,
@@ -13884,6 +13886,55 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return JSON.stringify(applyLanSyncVersionMassAction(Array.isArray(groups) ? groups : [], selections || {}, action as any));
     }
 
+    /** 测试用：解析任务最终生效的传输压缩模式（任务级 > 连接方式级 > never）。 */
+    lanSyncResolveCompressionForTest(taskJson?: string): string {
+        let task: any = {};
+        try { task = taskJson ? JSON.parse(taskJson) : {}; } catch { task = {}; }
+        const mode = resolveLanTaskCompression(task);
+        const label = mode === "metadata" ? "仅元数据（metadata）" : mode === "always" ? "全部数据（always）" : "关闭（never）";
+        return JSON.stringify({mode, label, description: describeLanTaskCompression(task)});
+    }
+
+    /** 测试用：gzip+base64 压缩/解压闭环。 */
+    async lanSyncCompressionSelfTestForTest(text: string): Promise<string> {
+        return JSON.stringify(await lanCompressionSelfTestForTest(String(text ?? "")));
+    }
+
+    /** 测试用：读取/清空传输压缩统计。 */
+    lanSyncCompressionStatsForTest(): string {
+        return JSON.stringify(lanCompressionStatsForTest());
+    }
+
+    lanSyncResetCompressionStatsForTest(): void {
+        resetLanCompressionStatsForTest();
+    }
+
+    /** 测试用：网页互传多网卡逐地址列表（参考 LocalSend WebSharePage）。 */
+    lanTempWebShareUrlsForTest(): string {
+        return JSON.stringify({
+            http: lanTempWebShareUrls(this as any),
+            https: lanTempWebShareHttpsUrls(this as any),
+        });
+    }
+
+    /** 测试用：以指定任务身份调用客户端 remoteJson（可测压缩请求/响应与解密）。 */
+    async lanSyncRemoteJsonForTest(taskOrId: any, pathQuery: string, method: string, body?: string, timeoutMs = 30000, opts?: any): Promise<string> {
+        let task: any = null;
+        if (typeof taskOrId === "string") {
+            const trimmed = taskOrId.trim();
+            if (trimmed.startsWith("{")) {
+                try { task = JSON.parse(trimmed); } catch { task = null; }
+            } else {
+                task = parseLanSyncTasks(this.config?.lanSyncTasks).find(t => t.id === trimmed) || null;
+            }
+        } else if (taskOrId && typeof taskOrId === "object") {
+            task = taskOrId;
+        }
+        if (!task) throw new Error("测试任务不存在");
+        const res = await lanSyncRemoteJsonForTestApi(task, pathQuery, method === "POST" ? "POST" : "GET", body, timeoutMs, opts);
+        return JSON.stringify(res);
+    }
+
     /** 测试用：打开指定任务（缺省首个）的 Restore Versions 对话框。 */
     openLanSyncVersionsDialogForTest(taskId?: string): boolean {
         const tasks = parseLanSyncTasks(this.config?.lanSyncTasks);
@@ -17227,6 +17278,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 discovery: rt.discovery,
                 discoveryCache: rt.discoveryCache,
                 discoveryDebugLogs: rt.discoveryDebugLogs,
+                compressionStats: rt.compressionStats,
                 tasks: rt.tasks,
                 liveStatus: rt.liveStatus,
                 states: rt.states,
@@ -17234,6 +17286,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 backup: rt.backup,
             },
             diagnosticsChecks: {
+                hasCompression: diagnostics.includes("传输压缩统计"),
                 hasPullDelay: diagnostics.includes("对端聚合延迟"),
                 hasConcurrency: diagnostics.includes("并发同步上限"),
                 hasProgressInterval: diagnostics.includes("进度刷新间隔"),

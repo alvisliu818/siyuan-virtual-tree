@@ -22,6 +22,9 @@ import {
     resolveLanPullDelaySec,
     resolveLanSyncMaxConcurrentIncomingMb,
     lanSyncCompletionPercent,
+    resolveLanTaskCompression,
+    describeLanTaskCompression,
+    lanCompressionStatsForTest,
 } from "./lan-sync";
 import {getLanSyncAutoDebug, getLanSyncLiveStatus, getLanSyncStates, formatLanGlobalRunConditions, normalizeLanGlobalRunConditions, describeLanWatcherIssue, formatLanRunDecision, getLanSyncForceMode, getLanRunConditionSkip, getLanRunConditionAllow} from "./lan-sync-runtime";
 import {listLanRecentChanges, lanRecentActionLabel, lanRecentTypeLabel} from "./lan-sync-recent-changes";
@@ -42,7 +45,7 @@ import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncR
 import {lanSyncDataFolderPath, workspaceRuntimeRoot} from "../utils/external-storage";
 import {deviceLocalRoot} from "../utils/sync-root";
 import {serializeLanSharedRoots} from "../utils/lan-shared-roots";
-import {parseLanLinks} from "../utils/lan-links";
+import {lanCompressionLabel, parseLanLinks} from "../utils/lan-links";
 import {getLanTempWebSharePagesSnapshot, normalizeLanTempSendMode, listLanTempOutgoingJobs} from "./lan-sync-temp";
 import {listLanTombstones} from "./lan-sync-tombstones";
 import {getNativeRequire} from "../utils/native-require";
@@ -216,6 +219,9 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
     const pausedLinkCount = linkStore.links.filter(l => l.paused === true).length;
     const groupedLinkCount = linkStore.links.filter(l => !!l.group).length;
     const requestLimitLinkCount = linkStore.links.filter(l => l.role === "server" && typeof l.maxRequestKiB === "number").length;
+    const compressionLinkCount = linkStore.links.filter(l => l.compression === "metadata" || l.compression === "always" || l.compression === "never").length;
+    const compressionStats = lanCompressionStatsForTest();
+    const savedBytes = (raw: number, wire: number): number => Math.max(0, raw - wire);
     const states = getLanSyncStates();
     const liveStatus = getLanSyncLiveStatus();
     // 生成诊断前强制刷新一次文件夹健康（stat 开销很小），避免报告里的目录/标记状态过期
@@ -304,7 +310,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 同步时间显示精确时间:${config.lanSyncShowExactTimes === true ? "开启" : "关闭"}（参考 Syncthing Android PREF_SHOW_EXACT_TIMES）`,
         `- 全局运行条件:${formatLanGlobalRunConditions(config)}`,
         `- 设备级自定义同步条件:${conditionedLinkCount} 条 agent 连接方式启用（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE）`,
-        `- 连接方式:${linkStore.links.length} 条 · 已暂停 ${pausedLinkCount} 条（参考 Syncthing DeviceConfiguration.Paused）· 已分组 ${groupedLinkCount} 条（DeviceConfiguration.Group）· 入站请求预算自定义 ${requestLimitLinkCount} 条（DeviceConfiguration.MaxRequestKiB）`,
+        `- 连接方式:${linkStore.links.length} 条 · 已暂停 ${pausedLinkCount} 条（参考 Syncthing DeviceConfiguration.Paused）· 已分组 ${groupedLinkCount} 条（DeviceConfiguration.Group）· 入站请求预算自定义 ${requestLimitLinkCount} 条（DeviceConfiguration.MaxRequestKiB）· 传输压缩已配置 ${compressionLinkCount} 条（DeviceConfiguration.Compression：never/metadata/always）`,
         `- 待确认访问:${formatLanPendingAccessDetail(pendingAccess)}（参考 Syncthing /rest/cluster/pending/devices、/rest/cluster/pending/folders）`,
         `- 设备与文件夹统计:${formatLanStatsSummaryDetail(persistentStats)}（参考 Syncthing /rest/stats/device、/rest/stats/folder 与 Syncthing Android RestApi 的 DeviceStat lastSeen 缓存）`,
         `- 对端完成度与总体同步进度:${formatLanCompletionSummaryDetail(completionTotal, {allRecordedDevices: true})}（参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion / LocalCompletion / RestApi.getTotalSyncCompletion）`,
@@ -376,6 +382,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- ${formatLanTransferStatsDetail(transferStats, false)}`,
         `- 运行状态:${formatLanRuntimeStatusDetail(runtimeStatus, discoveryChannels)}（参考 Syncthing /rest/system/status 的 uptime/sys 与 Syncthing Android StatusFragment 的运行时长/内存占用）`,
         `- 最近连接尝试:${formatLanDialStatusDetail(dialStatuses, false)}（参考 Syncthing /rest/system/status lastDialStatus；仅记录最近一次直连/内核代理连接结果）`,
+        `- 传输压缩统计:请求压缩 ${compressionStats.requestCompressed} 次（${compressionStats.requestRawBytes} → ${compressionStats.requestWireBytes} 字节，节省 ${savedBytes(compressionStats.requestRawBytes, compressionStats.requestWireBytes)} 字节）· 响应压缩 ${compressionStats.responseCompressed} 次（${compressionStats.responseRawBytes} → ${compressionStats.responseWireBytes} 字节，节省 ${savedBytes(compressionStats.responseRawBytes, compressionStats.responseWireBytes)} 字节）· 编码失败 ${compressionStats.encodeErrors} · 解码失败 ${compressionStats.decodeErrors}（参考 Syncthing DeviceConfiguration.Compression：业务 JSON 请求/响应以 gzip+base64 传输，metadata 仅压缩元数据、always 同时压缩文件内容）`,
         "- 说明:统计本机本次插件运行会话内的局域网同步 HTTP 请求体/响应体与远端非回环入站数据；不含临时收发与发现广播（参考 Syncthing Android StatusFragment 的上传/下载速率与累计流量）。",
         "",
         `## 系统错误(${systemErrors.length})`,
@@ -488,6 +495,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
                 `- 允许的远端网段:${normalizeLanAllowedRemoteNets(task.allowedRemoteNets).join(", ") || "不限"}（参考 Syncthing AllowedNetworks）· 文件复制:${normalizeLanCopyRangeMethod(task.copyRangeMethod) === "all" ? "写时复制优先（失败回退）" : "标准"}（CopyRangeMethod）· 外部版本环境变量:${Object.keys(parseLanVersionEnv(task.versionEnv)).length} 项`,
                 `- 自动:${Number(task.autoMinutes) > 0 ? `${Number(task.autoMinutes)} 分钟` : "关闭"} · 实时:${task.liveSync ? "开启" : "关闭"} · 本机监听:${task.fsWatcherEnabled === false ? "关闭（仅对端实时通知）" : "开启"}（FSWatcherEnabled）· 对端聚合延迟:${resolveLanPullDelaySec(task)} 秒（PullerDelayS）· 拉取待写入上限:${normalizeLanPullMaxPendingKiB(task.maxPendingKiB)} KiB（PullerMaxPendingKiB）· 跳过未下载云盘文件:${task.skipCloudPlaceholders === true ? "开启" : "关闭"}`,
                 `- 加密:${task.encrypt ? "AES-256-GCM" : "明文"} · 删除墓碑:${tombstones.filter(t => t.taskId === task.id).length} 条(保留 30 天) · 失败项:${failedItems.filter(item => item.taskId === task.id).length} 条（参考 Syncthing Failed Items）`,
+                `- 传输压缩:${describeLanTaskCompression(task)}（参考 Syncthing DeviceConfiguration.Compression：metadata 仅元数据，always 同时压缩文件内容）`,
                 `- 当前:${runStateLabel(state)}`,
                 `- 运行判定:${runDecision}（参考 Syncthing Android RunConditionMonitor.getRunDecisionExplanation）`,
                 `- 最近同步摘要:${summaryStats ? `完成度 ${summaryCompletion}%（参考 Syncthing FolderCompletion / Android LocalCompletion）/ 本机 ${Number(summaryStats.localFiles) || 0} 个 / 对端 ${Number(summaryStats.remoteFiles) || 0} 个 / 需处理 ${Number(summaryStats.needFiles) || 0} 个 / 已同步 ${Number(summaryStats.inSyncFiles) || 0} 个 / 无效文件名 ${Number(summaryStats.invalidFiles) || 0} 个（不计入需处理；参考 Syncthing FolderSummary.InvalidFiles）${summaryReceiveOnly > 0 ? ` / 仅拉取本机变更 ${summaryReceiveOnly} 个 / ${Number(summaryStats.receiveOnlyChangedBytes) || 0} 字节${summaryReceiveOnlyDeletes > 0 ? `（含本机删除 ${summaryReceiveOnlyDeletes} 个）` : ""}（参考 Syncthing FolderSummary.ReceiveOnlyChanged*）` : ""}` : "暂无（无效文件名 0 个，不计入需处理；参考 Syncthing FolderSummary.InvalidFiles）"}`,
@@ -1279,6 +1287,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             maxSendKbps: l.maxSendKbps || 0,
             maxRecvKbps: l.maxRecvKbps || 0,
             maxRequestKiB: l.maxRequestKiB === undefined ? null : l.maxRequestKiB,
+            compression: l.compression || "",
         })),
         discoverySettings: getLanDiscoverySettings(plugin),
         recentPeers: listLanRecentPeers(),
@@ -1334,11 +1343,14 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             allowedRemoteNets: normalizeLanAllowedRemoteNets(task.allowedRemoteNets),
             copyRangeMethod: normalizeLanCopyRangeMethod(task.copyRangeMethod),
             maxPendingKiB: normalizeLanPullMaxPendingKiB(task.maxPendingKiB),
+            compression: resolveLanTaskCompression(task),
+            compressionLabel: lanCompressionLabel(resolveLanTaskCompression(task)),
             versionEnvKeys: Object.keys(parseLanVersionEnv(task.versionEnv)),
         })),
         liveStatus: getLanSyncLiveStatus(),
         states: getLanSyncStates(),
         transferStats: getLanTransferStatsSnapshot(),
+        compressionStats: lanCompressionStatsForTest(),
         runtimeStatus: getLanRuntimeStatusSnapshot(),
         discoveryChannels: getLanDiscoveryChannelStatus(),
         discoveryErrors: (() => {

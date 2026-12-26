@@ -67,7 +67,7 @@ import {loadLanIgnoredDeleteStore, saveLanIgnoredDeleteStore, type LanIgnoredDel
 import {LAN_SYNC_ENC_HEADER, decryptLanJsonText, encryptLanJsonText, encryptLanPayload, lanEncryptionSupported} from "./lan-sync-crypto";
 import {mergeTextThreeWay} from "../diff/text-diff";
 import {autoSwitchLanSyncTask, scanLanSyncServer} from "../utils/lan-auto-switch";
-import {addLink, applyRemoteDeviceNameToLinks, localAgentLink, matchingLanLinksForTask, minLanRateLimit, normalizeLanGroupName, parseLanLinks, pausedLanLinkForTask, resolveLanLinkRateLimitForTask, resolveLanLinkRequestLimitBytes, resolveLanTaskTarget, serializeLanLinks} from "../utils/lan-links";
+import {addLink, applyRemoteDeviceNameToLinks, lanCompressionLabel, localAgentLink, matchingLanLinksForTask, minLanRateLimit, normalizeLanCompression, normalizeLanGroupName, parseLanLinks, pausedLanLinkForTask, resolveLanLinkRateLimitForTask, resolveLanLinkRequestLimitBytes, resolveLanTaskTarget, serializeLanLinks, type LanCompressionMode} from "../utils/lan-links";
 import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
 import {LAN_HISTORY_MAX_SIDE_BYTES, type LanHistoryFileEntry} from "../utils/lan-history";
 import {
@@ -988,6 +988,8 @@ export interface LanSyncTask {
     ignoreSyntax?: "regex" | "glob";
     /** 文件传输顺序（默认沿用既有顺序） */
     transferOrder?: "default" | "alphabetic" | "smallest" | "largest" | "oldest" | "newest" | "random";
+    /** 本端发送压缩（参考 Syncthing DeviceConfiguration.Compression）：未设置跟随连接方式，never=关闭，metadata=仅元数据，always=全部数据（含文件内容与响应） */
+    compression?: LanCompressionMode;
     /** 文件版本保留：none（默认）/ simple / staggered / trashcan / external（外部命令，仅桌面端本机目录） */
     versioningType?: "none" | "simple" | "staggered" | "trashcan" | "external";
     /** 版本归档目录（参考 Syncthing FSPath；相对任务根，默认 .lansync-versions，如 history/versions；扫描与同步始终排除） */
@@ -2391,40 +2393,159 @@ function serverDiskMarginBytes(plugin: any, rootId: string, abs: string): number
     return resolveLanMinDiskFreeBytes(task?.minDiskFreeMb, abs);
 }
 
-function lanCorsHeaders(): Record<string, string> {
+const LAN_SYNC_GZIP_HEADER = "x-lansync-gzip";
+const LAN_SYNC_ACCEPT_GZIP_HEADER = "x-lansync-accept-gzip";
+const LAN_COMPRESS_MIN_BYTES = 512;
+const lanCompressionStats = {
+    requestCompressed: 0,
+    requestRawBytes: 0,
+    requestWireBytes: 0,
+    responseCompressed: 0,
+    responseRawBytes: 0,
+    responseWireBytes: 0,
+    encodeErrors: 0,
+    decodeErrors: 0,
+};
+
+/** 测试/诊断：同步传输压缩统计（gzip 压缩次数与压缩前后字节数）。 */
+export function lanCompressionStatsForTest(): typeof lanCompressionStats {
+    return {...lanCompressionStats};
+}
+
+/** 测试：清空压缩统计。 */
+export function resetLanCompressionStatsForTest(): void {
+    lanCompressionStats.requestCompressed = 0;
+    lanCompressionStats.requestRawBytes = 0;
+    lanCompressionStats.requestWireBytes = 0;
+    lanCompressionStats.responseCompressed = 0;
+    lanCompressionStats.responseRawBytes = 0;
+    lanCompressionStats.responseWireBytes = 0;
+    lanCompressionStats.encodeErrors = 0;
+    lanCompressionStats.decodeErrors = 0;
+}
+
+/** 测试：验证 gzip+base64 压缩/解压闭环与真实体积变化。 */
+export async function lanCompressionSelfTestForTest(text: string): Promise<{compressed: boolean; rawBytes: number; wireBytes: number; decodedMatches: boolean}> {
+    const rawBytes = new TextEncoder().encode(String(text || "")).length;
+    const gz = await lanGzipTextToBase64(String(text || ""));
+    if (!gz) return {compressed: false, rawBytes, wireBytes: rawBytes, decodedMatches: true};
+    let decodedMatches = false;
+    try {
+        decodedMatches = (await lanGunzipBase64ToText(gz.b64)) === String(text || "");
+    } catch { /* 由 decodedMatches=false 反映 */ }
+    return {compressed: true, rawBytes: gz.rawBytes, wireBytes: gz.wireBytes, decodedMatches};
+}
+
+/** 测试：调用客户端 remoteJson（不导出到公开插件 API，仅供 CDP 实测压缩请求/响应）。 */
+export async function lanSyncRemoteJsonForTest(task: LanSyncTask, pathQuery: string, method: "GET" | "POST", body?: string, timeoutMs = 30000, opts?: {data?: boolean}): Promise<any> {
+    return await remoteJson(task, pathQuery, method, body, timeoutMs, opts);
+}
+
+/** 把 UTF-8 文本 gzip 后编成 base64 文本（请求体走 JSON/内核代理均为字符串，避免二进制兼容问题）。 */
+async function lanGzipTextToBase64(text: string): Promise<{b64: string; rawBytes: number; wireBytes: number} | null> {
+    try {
+        if (typeof CompressionStream === "undefined" || typeof Blob === "undefined" || typeof Response === "undefined") return null;
+        const raw = new TextEncoder().encode(text);
+        if (raw.length < LAN_COMPRESS_MIN_BYTES) return null;
+        const stream = new Blob([raw as any]).stream().pipeThrough(new CompressionStream("gzip"));
+        const gz = new Uint8Array(await new Response(stream).arrayBuffer());
+        const b64 = bytesToBase64(gz);
+        // 只有真实变小才发送压缩体，避免小对象/不可压缩内容反而变大
+        if (b64.length >= raw.length) return null;
+        return {b64, rawBytes: raw.length, wireBytes: b64.length};
+    } catch {
+        lanCompressionStats.encodeErrors++;
+        return null;
+    }
+}
+
+/** 解压 base64(gzip(文本))；不依赖 Node zlib，桌面端与 Android WebView 通用。 */
+async function lanGunzipBase64ToText(b64: string): Promise<string> {
+    if (typeof DecompressionStream === "undefined" || typeof Blob === "undefined" || typeof Response === "undefined") {
+        throw new Error("当前环境不支持解压 gzip 压缩传输");
+    }
+    const clean = String(b64 || "").trim();
+    if (!clean) throw new Error("压缩内容为空");
+    const gz = base64ToBytes(clean);
+    const stream = new Blob([gz as any]).stream().pipeThrough(new DecompressionStream("gzip"));
+    return await new Response(stream).text();
+}
+
+export function lanCorsHeaders(): Record<string, string> {
     return {
         "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Headers": "Content-Type, x-lansync-token, x-lansync-enc, x-lansync-temp-token, x-lansync-client-id, x-lansync-link-pair",
+        "Access-Control-Allow-Headers": "Content-Type, x-lansync-token, x-lansync-enc, x-lansync-temp-token, x-lansync-client-id, x-lansync-link-pair, x-lansync-gzip, x-lansync-accept-gzip",
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
         "Access-Control-Allow-Private-Network": "true",
-        "Access-Control-Expose-Headers": "x-lansync-total, x-lansync-mtime, x-lansync-offset, x-lansync-size, x-lansync-eof, x-lansync-package-version, x-lansync-package-size, x-lansync-package-name",
+        "Access-Control-Expose-Headers": "x-lansync-total, x-lansync-mtime, x-lansync-offset, x-lansync-size, x-lansync-eof, x-lansync-package-version, x-lansync-package-size, x-lansync-package-name, x-lansync-gzip",
     };
 }
 
 function json(res: any, code: number, data: any): void {
-    const headers = {
+    const headers: Record<string, string> = {
         "Content-Type": "application/json; charset=utf-8",
         ...lanCorsHeaders(),
     };
+    const acceptGzip = (res as any).__lansyncAcceptGzip === true;
     const secret = (res as any).__lansyncEncSecret;
     if (secret) {
         // 加密响应是异步的:调用方无需 await;错误仍以明文 JSON 返回,
         // 避免客户端因为解密失败而看不到真正的 401/404。
-        void encryptLanPayload(data, secret).then(payload => {
-            res.writeHead(code, {...headers, [LAN_SYNC_ENC_HEADER]: "1"});
-            res.end(JSON.stringify(payload));
+        void encryptLanPayload(data, secret).then(async payload => {
+            let text = JSON.stringify(payload);
+            const outHeaders: Record<string, string> = {...headers, [LAN_SYNC_ENC_HEADER]: "1"};
+            if (acceptGzip) {
+                const gz = await lanGzipTextToBase64(text);
+                if (gz) {
+                    lanCompressionStats.responseCompressed++;
+                    lanCompressionStats.responseRawBytes += gz.rawBytes;
+                    lanCompressionStats.responseWireBytes += gz.wireBytes;
+                    outHeaders[LAN_SYNC_GZIP_HEADER] = "1";
+                    text = gz.b64;
+                }
+            }
+            res.writeHead(code, outHeaders);
+            res.end(text);
         }).catch(e => {
             res.writeHead(500, headers);
             res.end(JSON.stringify({error: `加密响应失败: ${(e as Error)?.message || e}`}));
         });
         return;
     }
-    res.writeHead(code, headers);
-    res.end(JSON.stringify(data));
+    const text = JSON.stringify(data);
+    if (!acceptGzip || text.length < LAN_COMPRESS_MIN_BYTES) {
+        res.writeHead(code, headers);
+        res.end(text);
+        return;
+    }
+    void lanGzipTextToBase64(text).then(gz => {
+        if (gz) {
+            lanCompressionStats.responseCompressed++;
+            lanCompressionStats.responseRawBytes += gz.rawBytes;
+            lanCompressionStats.responseWireBytes += gz.wireBytes;
+            res.writeHead(code, {...headers, [LAN_SYNC_GZIP_HEADER]: "1"});
+            res.end(gz.b64);
+        } else {
+            res.writeHead(code, headers);
+            res.end(text);
+        }
+    }).catch(() => {
+        res.writeHead(code, headers);
+        res.end(text);
+    });
 }
 
 async function readJsonBody(req: any, res: any): Promise<any> {
-    const raw = (await readBody(req)).toString("utf8") || "{}";
+    const bodyBuf = await readBody(req);
+    let raw = bodyBuf.toString("utf8") || "{}";
+    if (String(req?.headers?.[LAN_SYNC_GZIP_HEADER] || "").trim() === "1") {
+        try {
+            raw = await lanGunzipBase64ToText(raw);
+        } catch (e) {
+            lanCompressionStats.decodeErrors++;
+            throw new Error(`解压对端压缩请求失败: ${(e as Error)?.message || e}`);
+        }
+    }
     const secret = (res as any).__lansyncEncSecret;
     if (secret) return JSON.parse(await decryptLanJsonText(raw, secret) || "{}");
     return JSON.parse(raw);
@@ -3711,6 +3832,7 @@ export function resetLanIncomingRequestBudgetDebug(): void {
 async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> {
     const url = String(req.url || "");
     const pathname = url.split("?")[0];
+    (res as any).__lansyncAcceptGzip = String(req?.headers?.[LAN_SYNC_ACCEPT_GZIP_HEADER] || "").trim() === "1";
     const isTransferHttpPath = pathname.startsWith("/api/localsend/")
         || pathname.startsWith("/api/lan-sync/temp/")
         || pathname === "/"
@@ -3902,7 +4024,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     if (pathname === "/api/lan-sync/list" && req.method === "POST") {
         let body: any = {};
         try {
-            body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+            body = await readJsonBody(req, res);
         } catch (e) {
             json(res, 400, {error: (e as Error)?.message || "请求体不是有效 JSON"});
             return;
@@ -5680,18 +5802,74 @@ function noteRemoteTaskPeerSeen(task: LanSyncTask): void {
     } catch { /* 设备统计失败不影响同步请求 */ }
 }
 
+/**
+ * 解析本任务发送端（含响应）压缩模式（参考 Syncthing DeviceConfiguration.Compression）：
+ * 任务级显式设置优先；未设置跟随匹配的连接方式（设备级）；都没有则 never（保持旧协议兼容）。
+ */
+export function resolveLanTaskCompression(task: LanSyncTask): LanCompressionMode {
+    const own = normalizeLanCompression(task?.compression);
+    if (own) return own;
+    try {
+        const cfg = typeof window !== "undefined" ? (window as any)?.syfePlugin?.config : null;
+        if (cfg) {
+            for (const link of matchingLanLinksForTask(cfg, task, true)) {
+                const c = normalizeLanCompression(link.compression);
+                if (c) return c;
+            }
+        }
+    } catch { /* 配置读取失败按默认关闭 */ }
+    return "never";
+}
+
+/** 诊断用：描述任务最终生效的压缩模式（含来源）。 */
+export function describeLanTaskCompression(task: LanSyncTask): string {
+    const own = normalizeLanCompression(task?.compression);
+    if (own) return `${lanCompressionLabel(own)}（任务设置）`;
+    try {
+        const cfg = typeof window !== "undefined" ? (window as any)?.syfePlugin?.config : null;
+        if (cfg) {
+            for (const link of matchingLanLinksForTask(cfg, task, true)) {
+                const c = normalizeLanCompression(link.compression);
+                if (c) return `${lanCompressionLabel(c)}（连接方式）`;
+            }
+        }
+    } catch { /* ignore */ }
+    return "关闭（never，默认）";
+}
+
 // 客户端请求:桌面端 Node http 直连;移动端/浏览器端优先 WebView 直连,
 // 服务端 CORS 不可用时回退思源内核代理(/api/network/proxy 或旧版 /api/fetch/proxy)。
 // 大文件同步耗时,超时放宽到 300s;移动端 agent 扫描大目录也走这条链路
-async function remoteJson(task: LanSyncTask, pathQuery: string, method: "GET" | "POST", body?: string, timeoutMs = 300000): Promise<any> {
+async function remoteJson(task: LanSyncTask, pathQuery: string, method: "GET" | "POST", body?: string, timeoutMs = 300000, opts?: {data?: boolean}): Promise<any> {
     const headers = remoteHeaders(task);
     const secret = task.remoteToken || (window as any).syfePlugin?.config?.lanSyncToken || "";
     const secure = task.encrypt === true && lanEncryptionSupported();
+    const compression = resolveLanTaskCompression(task);
+    const compressAllowed = compression === "always" || (compression === "metadata" && opts?.data !== true);
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (secure) headers[LAN_SYNC_ENC_HEADER] = "1";
-    const sendBody = secure && body ? await encryptLanJsonText(body, secret) : body;
+    if (compressAllowed) headers[LAN_SYNC_ACCEPT_GZIP_HEADER] = "1";
+    let sendBody = secure && body ? await encryptLanJsonText(body, secret) : body;
+    if (compressAllowed && typeof sendBody === "string" && sendBody) {
+        const gz = await lanGzipTextToBase64(sendBody);
+        if (gz) {
+            headers[LAN_SYNC_GZIP_HEADER] = "1";
+            sendBody = gz.b64;
+            lanCompressionStats.requestCompressed++;
+            lanCompressionStats.requestRawBytes += gz.rawBytes;
+            lanCompressionStats.requestWireBytes += gz.wireBytes;
+        }
+    }
     const resp = await lanHttpRequest(remoteUrl(task, pathQuery), method, headers, sendBody ?? null, timeoutMs);
     let text = new TextDecoder("utf-8").decode(new Uint8Array(resp.bytes));
+    if (String(resp.headers?.[LAN_SYNC_GZIP_HEADER] || "").trim() === "1" && text) {
+        try {
+            text = await lanGunzipBase64ToText(text);
+        } catch (e) {
+            lanCompressionStats.decodeErrors++;
+            throw new Error(`解压对端压缩响应失败: ${(e as Error)?.message || e}`);
+        }
+    }
     if (secure && text) {
         try {
             text = await decryptLanJsonText(text, secret);
@@ -5933,7 +6111,7 @@ async function lanRead(task: LanSyncTask, rel: string): Promise<{data: string; m
         if (agent) {
             return await forwardToAgent(agent, {op: "read", rootId: task.remoteRootId, rel});
         }
-        return await remoteJson(task, `/api/lan-sync/read?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}`, "GET");
+        return await remoteJson(task, `/api/lan-sync/read?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}`, "GET", undefined, 300000, {data: true});
     } catch (e) {
         throw lanFileTransferError(e, `读取对端「${rel}」失败`);
     }
@@ -5987,7 +6165,7 @@ async function lanReadRangeRaw(task: LanSyncTask, rel: string, offset: number, l
             }
         }
     }
-    const data = await remoteJson(task, `/api/lan-sync/read?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}&offset=${offset}&length=${length}`, "GET");
+    const data = await remoteJson(task, `/api/lan-sync/read?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}&offset=${offset}&length=${length}`, "GET", undefined, 300000, {data: true});
     return {
         dataBase64: String(data?.data || ""),
         size: Number(data?.size) || 0,
@@ -6046,7 +6224,7 @@ async function lanWriteRangeBytes(task: LanSyncTask, rel: string, bytes: Uint8Ar
 }
 
 async function lanWriteRange(task: LanSyncTask, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean}> {
-    const body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs, offset, total}));
+    const body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs, offset, total}), 300000, {data: true});
     return {
         offset: Number(body?.offset) || 0,
         size: Number(body?.size) || 0,
@@ -6064,7 +6242,7 @@ async function lanWrite(task: LanSyncTask, rel: string, dataBase64: string, mtim
             body = await forwardToAgent(agent, {op: "write", rootId: task.remoteRootId, rel, dataBase64, mtimeMs});
             touchRootRevision(task.remoteRootId, true, localClientInstanceId);
         } else {
-            body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs}));
+            body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs}), 300000, {data: true});
         }
     } catch (e) {
         throw new Error(`写入对端「${rel}」失败: ${(e as Error)?.message || e}`);
@@ -6122,7 +6300,7 @@ async function lanWriteBlock(task: LanSyncTask, rel: string, offset: number, dat
         const body = agent
             ? await forwardToAgent(agent, {op: "writeBlock", rootId: task.remoteRootId, rel, offset, dataBase64, hash})
             : await remoteJson(task, "/api/lan-sync/write-block", "POST",
-                JSON.stringify({rootId: task.remoteRootId, path: rel, offset, data: dataBase64, hash}), 120000);
+                JSON.stringify({rootId: task.remoteRootId, path: rel, offset, data: dataBase64, hash}), 120000, {data: true});
         return {size: Number(body?.size) || 0, resync: body?.resync === true};
     } catch (e) {
         throw new Error(`写入分块「${rel}」@${offset} 失败: ${(e as Error)?.message || e}`);
