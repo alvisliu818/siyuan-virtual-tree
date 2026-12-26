@@ -3,9 +3,19 @@
 // 0.6.537 参考 LocalSend QrDialog：网页互传二维码内嵌 `?pin=`，弹窗单独显示 PIN 与等待确认的共享下载请求数。
 import {Dialog, showMessage} from "siyuan";
 import qrcode from "../vendor/qrcode-generator";
+import jsQR from "../vendor/jsQR";
 import {attachDialogHost} from "../tabs/dialog-host-tab";
 import {getLanTempDownloadShareSnapshot} from "../api/lan-sync-temp";
-import {getLocalSendIdentity} from "../api/lan-sync-discovery";
+import {
+    formatLanHostForUrl,
+    getLanDeviceBestChannel,
+    getLanDeviceDiscoveryRecord,
+    getLocalSendIdentity,
+    lanDeviceDisplayName,
+    lanLocalDeviceId,
+    listLanPeers,
+    resolveLanPreferredBaseUrl,
+} from "../api/lan-sync-discovery";
 import {buildLanFingerprintVerification, isLanCertificateFingerprint} from "../api/lan-sync-verify";
 
 function escAttr(s: unknown): string {
@@ -235,6 +245,375 @@ export function openLanTextZoomDialog(rawText: string, title = "放大显示", p
  * 发送页对已选第三方互传设备、接收页对 HTTPS 已验证的发送方直接展示联合指纹（16 个图标 / 128 位文本），
  * 不要求用户先打开设备发现记录；验证算法与设备发现记录内验证页保持一致。
  */
+export interface ParsedLanQrPayload {
+    kind: "connection" | "http" | "device" | "invalid";
+    raw: string;
+    baseUrl: string;
+    token?: string;
+    pin?: string;
+    peerName?: string;
+    deviceId?: string;
+    resolvedFrom?: string;
+    rootId?: string;
+}
+
+/**
+ * 在独立弹窗中展示设备 ID 二维码（参考 Syncthing Android DeviceIdDialogFragment）：支持复制设备 ID、显示当前设备徽标。
+ */
+export function openLanDeviceIdDialog(rawDeviceId: string, deviceName: string, isCurrent = false, plugin?: any): Dialog | null {
+    const deviceId = String(rawDeviceId || "").trim();
+    if (!deviceId) {
+        showMessage("设备 ID 为空，无法生成二维码", 2500, "error");
+        return null;
+    }
+    const name = String(deviceName || "").trim() || lanDeviceDisplayName(plugin);
+    const payload = deviceId;
+    let dlgRef: any = null;
+    const dlg = new Dialog({
+        title: `设备 ID · ${name}`,
+        width: "520px",
+        content: `<div class="b3-dialog__content syfe-lanpair__box" data-lan-deviceid-dialog="1" data-lan-deviceid="${escAttr(deviceId)}" data-lan-deviceid-name="${escAttr(name)}" data-lan-deviceid-current="${isCurrent ? "1" : "0"}">
+            <div class="syfe-lanpair__title"><span class="syfe-lanpair__name">${escAttr(name)}</span>${isCurrent ? `<span class="syfe-lanpair__badge" data-lan-deviceid-current-badge="1">当前设备</span>` : ""}</div>
+            <div class="syfe-lanpair__qr" data-lan-deviceid-qr="1">${svgFor(payload)}</div>
+            <div class="syfe-lanpair__hint" data-lan-deviceid-hint="1">让另一台设备扫描此二维码识别设备 ID；可复制后粘贴到连接串、手动地址或收藏设备</div>
+            <textarea class="b3-text-field syfe-lanpair__text" data-lan-deviceid-text="1" readonly rows="3" spellcheck="false">${escAttr(deviceId)}</textarea>
+            <div class="syfe-lanpair__actions">
+                <button class="b3-button b3-button--outline" data-lan-deviceid-copy="1">复制设备 ID</button>
+                <button class="b3-button b3-button--text" data-lan-deviceid-close="1">关闭</button>
+            </div>
+        </div>`,
+        destroyCallback: () => {
+            attachDialogHost(plugin || (window as any)?.syfePlugin, dlgRef, "lanDeviceId", `设备 ID · ${name}`);
+        },
+    });
+    dlgRef = dlg;
+    const copyBtn = dlg.element.querySelector("[data-lan-deviceid-copy]");
+    const closeBtn = dlg.element.querySelector("[data-lan-deviceid-close]");
+    copyBtn?.addEventListener("click", () => {
+        void (async () => {
+            try {
+                if (navigator.clipboard?.writeText) {
+                    await navigator.clipboard.writeText(deviceId);
+                } else {
+                    const ta = dlg.element.querySelector("[data-lan-deviceid-text]") as HTMLTextAreaElement;
+                    ta?.focus();
+                    ta?.select();
+                    document.execCommand("copy");
+                }
+                showMessage("已复制设备 ID", 2000);
+            } catch (e) {
+                showMessage(`复制失败：${(e as Error)?.message || e}`, 3000, "error");
+            }
+        })();
+    });
+    closeBtn?.addEventListener("click", () => dlg.destroy());
+    return dlg;
+}
+
+export interface LanDeviceIdDialogSnapshot {
+    deviceId: string;
+    name: string;
+    isCurrent: boolean;
+    hasQr: boolean;
+    hasCopyButton: boolean;
+}
+
+export function readLanDeviceIdDialogSnapshot(root?: ParentNode): LanDeviceIdDialogSnapshot | null {
+    const scope: ParentNode | null = root || (typeof document !== "undefined" ? document : null);
+    const el = scope?.querySelector?.("[data-lan-deviceid-dialog]") as HTMLElement | null;
+    if (!el) return null;
+    return {
+        deviceId: el.dataset.lanDeviceid || "",
+        name: el.dataset.lanDeviceidName || "",
+        isCurrent: el.dataset.lanDeviceidCurrent === "1",
+        hasQr: !!el.querySelector("[data-lan-deviceid-qr] svg"),
+        hasCopyButton: !!el.querySelector("[data-lan-deviceid-copy]"),
+    };
+}
+
+/** 用 jsQR 解码 RGBA ImageData；识别不出返回空字符串。 */
+export function decodeLanQrFromImageData(imageData: ImageData): string {
+    if (!imageData || !imageData.width || !imageData.height || !imageData.data) return "";
+    try {
+        const res = jsQR(imageData.data as any, imageData.width, imageData.height, {inversionAttempts: "attemptBoth"} as any) as any;
+        return res && res.data ? String(res.data) : "";
+    } catch {
+        return "";
+    }
+}
+
+function loadLanImageElement(blob: Blob): Promise<HTMLImageElement> {
+    return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+            URL.revokeObjectURL(url);
+            resolve(img);
+        };
+        img.onerror = () => {
+            URL.revokeObjectURL(url);
+            reject(new Error("图片加载失败"));
+        };
+        img.src = url;
+    });
+}
+
+/** 从图片 Blob/File 解码二维码文本（自动缩放超大截图并重试一次）。 */
+export async function decodeLanQrImageFile(file: Blob): Promise<string> {
+    const img = await loadLanImageElement(file);
+    const nw = img.naturalWidth || img.width;
+    const nh = img.naturalHeight || img.height;
+    if (!nw || !nh) throw new Error("图片尺寸无效");
+    const maxSide = Math.max(nw, nh);
+    const scale1 = Math.min(1, 2000 / maxSide);
+    const scale2 = Math.max(scale1, Math.min(2, 1400 / maxSide));
+    const scales = scale2 > scale1 + 0.01 ? [scale1, scale2] : [scale1];
+    for (const scale of scales) {
+        const w = Math.max(1, Math.round(nw * scale));
+        const h = Math.max(1, Math.round(nh * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d", {willReadFrequently: true});
+        if (!ctx) continue;
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(img as any, 0, 0, w, h);
+        const imageData = ctx.getImageData(0, 0, w, h);
+        const text = decodeLanQrFromImageData(imageData);
+        if (text) return text;
+    }
+    return "";
+}
+
+/** 选择本地二维码图片并解码；用户取消返回 null。 */
+export function pickAndDecodeLanQrImage(): Promise<string | null> {
+    return new Promise((resolve, reject) => {
+        if (typeof document === "undefined") {
+            reject(new Error("当前环境不支持选择图片"));
+            return;
+        }
+        const input = document.createElement("input");
+        input.type = "file";
+        input.accept = "image/*";
+        input.style.position = "fixed";
+        input.style.left = "-9999px";
+        input.style.top = "-9999px";
+        input.style.opacity = "0";
+        document.body.appendChild(input);
+        let settled = false;
+        const cleanup = (): void => {
+            try {
+                input.remove();
+            } catch {
+                // 忽略
+            }
+        };
+        const finish = (value: string | null): void => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(value);
+        };
+        const fail = (err: unknown): void => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(err);
+        };
+        input.addEventListener("change", () => {
+            const file = input.files && input.files[0];
+            if (!file) {
+                finish(null);
+                return;
+            }
+            decodeLanQrImageFile(file).then(finish).catch(fail);
+        });
+        window.addEventListener("focus", () => {
+            window.setTimeout(() => {
+                if (!settled && (!input.files || !input.files.length)) finish(null);
+            }, 1000);
+        }, {once: true});
+        input.click();
+    });
+}
+
+/** 测试辅助：直接解码 dataURL 图片中的二维码。 */
+export async function decodeLanQrImageDataUrl(dataUrl: string): Promise<string> {
+    const res = await fetch(dataUrl);
+    const blob = await res.blob();
+    return decodeLanQrImageFile(blob);
+}
+
+function normalizeLanQrBaseUrl(value: string): string {
+    const text = String(value || "").trim();
+    if (!text) return "";
+    try {
+        const u = new URL(/^https?:\/\//i.test(text) ? text : `http://${text}`);
+        if (!u.hostname) return "";
+        return `${u.protocol}//${u.host}`;
+    } catch {
+        return "";
+    }
+}
+
+function parseLanQrUrlDetails(value: string): {baseUrl: string; token: string; pin: string; rootId: string} {
+    const text = String(value || "").trim();
+    if (!text) return {baseUrl: "", token: "", pin: "", rootId: ""};
+    try {
+        const u = new URL(/^https?:\/\//i.test(text) ? text : `http://${text}`);
+        if (!u.hostname) return {baseUrl: "", token: "", pin: "", rootId: ""};
+        return {
+            baseUrl: `${u.protocol}//${u.host}`,
+            token: u.searchParams.get("token") || u.searchParams.get("tempToken") || "",
+            pin: u.searchParams.get("pin") || "",
+            rootId: u.searchParams.get("root") || "",
+        };
+    } catch {
+        return {baseUrl: "", token: "", pin: "", rootId: ""};
+    }
+}
+
+function findLanPeerByBaseUrl(baseUrl: string): any | null {
+    if (!baseUrl) return null;
+    const norm = normalizeLanQrBaseUrl(baseUrl).toLowerCase();
+    if (!norm) return null;
+    try {
+        const peers = listLanPeers();
+        for (const peer of peers) {
+            if (!peer.address || !peer.port) continue;
+            const scheme = peer.protocol === "localsend" && (peer.tls === true || !!peer.certFingerprint) ? "https" : "http";
+            const peerBase = `${scheme}://${formatLanHostForUrl(peer.address)}:${peer.port}`.toLowerCase();
+            if (peerBase === norm) return peer;
+        }
+    } catch {
+        // 忽略
+    }
+    return null;
+}
+
+/**
+ * 解析扫描得到的二维码文本（参考 Syncthing Android QRScannerActivity 与 LocalSend 二维码）：
+ * 支持 syfe-lan://、syfe-temp://、http(s)://（含 token/pin/root）、裸 IP:端口 与裸设备 ID。
+ */
+export function parseLanScannedQrPayload(rawInput: string, plugin?: any): ParsedLanQrPayload | null {
+    const raw = String(rawInput || "").trim();
+    if (!raw || raw.length > 4096) return null;
+    const schemeMatch = raw.match(/^(syfe-temp|syfe-lan):\/\/([^/\s]+)/i);
+    if (schemeMatch) {
+        const scheme = schemeMatch[1].toLowerCase();
+        const asHttp = `http://${raw.replace(/^syfe-(?:temp|lan):\/\//i, "")}`;
+        const details = parseLanQrUrlDetails(asHttp);
+        if (!details.baseUrl) return null;
+        const peer = findLanPeerByBaseUrl(details.baseUrl);
+        return {
+            kind: "connection",
+            raw,
+            baseUrl: details.baseUrl,
+            token: details.token || (scheme === "syfe-lan" ? String(peer?.syncToken || "") : String(peer?.tempToken || "")),
+            pin: details.pin,
+            peerName: peer?.name,
+            deviceId: peer?.deviceId,
+            rootId: details.rootId || undefined,
+        };
+    }
+    if (/^https?:\/\//i.test(raw)) {
+        const details = parseLanQrUrlDetails(raw);
+        if (!details.baseUrl) return null;
+        const peer = findLanPeerByBaseUrl(details.baseUrl);
+        if (!details.token && peer && peer.protocol !== "localsend" && peer.tempToken) {
+            details.token = String(peer.tempToken);
+        }
+        return {
+            kind: "http",
+            raw,
+            baseUrl: details.baseUrl,
+            token: details.token || undefined,
+            pin: details.pin || undefined,
+            peerName: peer?.name,
+            deviceId: peer?.deviceId,
+            rootId: details.rootId || undefined,
+        };
+    }
+    const hostPort = raw.match(/^(?:\[([0-9a-fA-F:]+)\]|([A-Za-z0-9.-]+)):(\d{1,5})$/);
+    if (hostPort) {
+        const host = hostPort[1] || hostPort[2] || "";
+        const port = Number(hostPort[3]);
+        if (!host || !Number.isFinite(port) || port < 1 || port > 65535) return null;
+        const baseUrl = `http://${host.includes(":") ? `[${host}]` : host}:${port}`;
+        const peer = findLanPeerByBaseUrl(baseUrl);
+        return {
+            kind: "http",
+            raw: baseUrl,
+            baseUrl,
+            token: peer && peer.protocol !== "localsend" && peer.tempToken ? String(peer.tempToken) : undefined,
+            peerName: peer?.name,
+            deviceId: peer?.deviceId,
+        };
+    }
+    if (/^[A-Za-z0-9][A-Za-z0-9._:-]{5,127}$/.test(raw) && /[0-9]/.test(raw)) {
+        const deviceId = raw;
+        let selfId = "";
+        let selfName = "";
+        try {
+            selfId = String(lanLocalDeviceId() || "");
+            selfName = String(lanDeviceDisplayName(plugin) || "");
+        } catch {
+            // 忽略
+        }
+        if (selfId && selfId.toLowerCase() === deviceId.toLowerCase()) {
+            return {kind: "device", raw, baseUrl: "", peerName: selfName || "当前设备", deviceId, resolvedFrom: "self"};
+        }
+        try {
+            const peers = listLanPeers();
+            const peer = peers.find((item: any) => String(item.deviceId || "").toLowerCase() === deviceId.toLowerCase())
+                || peers.find((item: any) => String(item.tempSenderId || "").toLowerCase() === deviceId.toLowerCase());
+            if (peer) {
+                const peerScheme = peer.protocol === "localsend" && (peer.tls === true || !!peer.certFingerprint) ? "https" : "http";
+                const fallbackBase = peer.address && peer.port ? `${peerScheme}://${formatLanHostForUrl(peer.address)}:${peer.port}` : "";
+                const resolved = resolveLanPreferredBaseUrl(deviceId, fallbackBase, String(peer.certFingerprint || ""));
+                const baseUrl = resolved?.baseUrl || "";
+                if (baseUrl) {
+                    return {
+                        kind: "device",
+                        raw,
+                        baseUrl,
+                        token: peer.protocol === "localsend" ? undefined : String(peer.tempToken || "") || undefined,
+                        pin: peer.tempPinRequired ? "*" : undefined,
+                        peerName: peer.name,
+                        deviceId: peer.deviceId || deviceId,
+                        resolvedFrom: "peer",
+                    };
+                }
+            }
+        } catch {
+            // 忽略
+        }
+        try {
+            const rec = getLanDeviceDiscoveryRecord(deviceId);
+            if (rec) {
+                const best = getLanDeviceBestChannel(deviceId) || (rec.channels || [])[0];
+                const fallback = best ? `${best.protocol}://${formatLanHostForUrl(best.host)}:${best.port}` : "";
+                const resolved = resolveLanPreferredBaseUrl(deviceId, fallback, String(rec.fingerprint || ""));
+                const baseUrl = resolved?.baseUrl || "";
+                if (baseUrl) {
+                    return {
+                        kind: "device",
+                        raw,
+                        baseUrl,
+                        peerName: String(rec.alias || ""),
+                        deviceId,
+                        resolvedFrom: "record",
+                    };
+                }
+            }
+        } catch {
+            // 忽略
+        }
+        return {kind: "device", raw, baseUrl: "", deviceId, resolvedFrom: "unknown"};
+    }
+    return null;
+}
+
 export function openLanFingerprintVerifyDialog(peerFingerprintRaw: string, peerName = "", plugin?: any): Dialog | null {
     const pl = plugin || (window as any)?.syfePlugin;
     if (!isLanCertificateFingerprint(peerFingerprintRaw)) {

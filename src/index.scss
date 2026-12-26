@@ -401,6 +401,46 @@ span.syfe-mount__icon {
     gap: 8px;
     align-items: center;
     justify-content: center;
+    flex-wrap: wrap;
+}
+
+.syfe-lanpair__box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 12px 16px;
+    box-sizing: border-box;
+    max-height: calc(100vh - 140px);
+    overflow: auto;
+}
+
+.syfe-lanpair__title {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    max-width: 100%;
+}
+
+.syfe-lanpair__name {
+    font-size: 15px;
+    font-weight: 600;
+    text-align: center;
+    word-break: break-all;
+}
+
+.syfe-lanpair__badge {
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: 9px;
+    font-size: 11px;
+    line-height: 18px;
+    white-space: nowrap;
+    color: var(--b3-theme-primary);
+    background: color-mix(in srgb, var(--b3-theme-primary) 14%, transparent);
+    border: 1px solid color-mix(in srgb, var(--b3-theme-primary) 35%, transparent);
 }
 
 .syfe-lanzoom {
@@ -469,6 +509,11 @@ span.syfe-mount__icon {
 @media (max-width: 520px) {
     .syfe-lanzoom {
         gap: 12px;
+    }
+
+    .syfe-lanpair__qr {
+        width: 240px;
+        height: 240px;
     }
 
     .syfe-lanzoom__url {

@@ -50,7 +50,7 @@ import {DEFAULT_SYNC_EXCLUDE_RULES} from "../utils/sync-defaults";
 import {openLanIgnoredDeletesDialog} from "./lan-sync-ignored-deletes-dialog";
 import {getLanDiscoverySettings, lanDiscoverySupported, listLanPeers, parseLanConnectionString, startLanDiscovery, normalizeLanAllowedRemoteNets, formatLanHostForUrl} from "../api/lan-sync-discovery";
 import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileInteractive, fillSyncProfileSelect, loadSyncProfiles, persistSyncProfiles} from "./sync-scope-profile";
-import {openLanPairingDialog} from "./lan-sync-pairing-dialog";
+import {openLanPairingDialog, parseLanScannedQrPayload, pickAndDecodeLanQrImage} from "./lan-sync-pairing-dialog";
 import {openSyncScopeTreeDialog} from "./sync-scope-tree-dialog";
 import {lanEncryptionSupported} from "../api/lan-sync-crypto";
 import {normalizeLanCompression, normalizeLanGroupName} from "../utils/lan-links";
@@ -114,6 +114,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <input class="b3-text-field" id="syfe-ls-conn" placeholder="粘贴 syfe-lan://192.168.1.20:39099?token=..." style="flex:1" />
                                 <button class="b3-button b3-button--text" id="syfe-ls-conn-apply">应用</button>
                                 <button class="b3-button b3-button--text" id="syfe-ls-conn-qr">二维码</button>
+                                <button class="b3-button b3-button--text" id="syfe-ls-conn-scan" title="选择二维码图片（连接串、地址或设备 ID 二维码）并识别填入">识图</button>
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>发现设备</span>
@@ -883,6 +884,36 @@ export function openLanSyncDialog(plugin: any): Dialog {
             return;
         }
         openLanPairingDialog(text, "局域网任务配对");
+    });
+    q("#syfe-ls-conn-scan").addEventListener("click", () => {
+        void (async () => {
+            try {
+                const text = await pickAndDecodeLanQrImage();
+                if (!text) return;
+                const parsed = parseLanScannedQrPayload(text, plugin as any);
+                if (!parsed) {
+                    showMessage("图片中未识别到有效二维码，或内容不是局域网连接串/地址/设备 ID", 4000, "error");
+                    return;
+                }
+                if (parsed.kind === "connection" && /^syfe-temp:\/\//i.test(parsed.raw)) {
+                    showMessage("这是临时收发连接串，请在「局域网收发」发送页粘贴或识图", 4000, "info");
+                    return;
+                }
+                if (parsed.kind === "device" && !parsed.baseUrl) {
+                    showMessage(parsed.resolvedFrom === "self"
+                        ? "这是本机设备 ID 二维码"
+                        : "识别到设备 ID，但当前局域网未发现该设备；请确认对方在线且已开启设备发现/同步服务", 4500, "error");
+                    return;
+                }
+                inputOf("#syfe-ls-conn").value = parsed.kind === "connection" ? parsed.raw : parsed.baseUrl;
+                applyConnectionString();
+                if (parsed.token) inputOf("#syfe-ls-token").value = parsed.token;
+                if (parsed.peerName) statusEl.textContent = `已从二维码填入地址（${parsed.peerName}）`;
+                showMessage("已识别二维码并填入连接信息", 2500, "info");
+            } catch (e) {
+                showMessage(`识图失败：${(e as Error)?.message || e}`, 3500, "error");
+            }
+        })();
     });
     inputOf("#syfe-ls-conn").addEventListener("keydown", (e: KeyboardEvent) => {
         if (e.key === "Enter") applyConnectionString();

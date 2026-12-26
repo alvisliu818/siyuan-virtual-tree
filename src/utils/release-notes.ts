@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.557",
+        title: "设备 ID 二维码与扫码识图",
+        body: [
+            "- 新增「设备 ID」二维码弹窗（参考 Syncthing Android DeviceIdDialogFragment）：局域网设备面板本机卡片新增「我的设备 ID」，在线/收藏/最近设备新增「设备 ID」入口，设备发现记录卡片新增「设备 ID」按钮；弹窗展示设备名称、当前设备徽标、设备 ID 二维码与只读设备 ID，可一键复制",
+            "- 任务连接串与临时收发手动地址新增「识图 / 扫码识图」（参考 Syncthing Android QRScannerActivity 与 LocalSend 二维码）：选择本地二维码图片后离线解码（内置 jsQR，Apache-2.0），自动识别连接串、地址、令牌与 PIN 并填入表单，裸设备 ID 按局域网发现记录、在线设备与首选通道解析为可用地址",
+            "- 设备面板与设备发现记录同时展示、复制设备 ID；新增识图解码、解析与设备 ID 弹窗测试钩子，桌面端与移动端窄屏样式对齐",
+        ].join("\n"),
+    },
+    {
         version: "0.6.556",
         title: "全部重扫、全部取消忽略与收发页设备验证",
         body: [

@@ -35,6 +35,7 @@ import {
 } from "../api/lan-sync-temp";
 import {openLanTempDialog} from "../components/lan-sync-temp-dialog";
 import {openLanDeviceDiscoveryDialog} from "../components/lan-device-discovery-dialog";
+import {openLanDeviceIdDialog} from "../components/lan-sync-pairing-dialog";
 import {openLanNetworkInterfacesDialog, openLanTransferDebugDialog, openLanTroubleshootDialog} from "../components/lan-network-troubleshoot-dialog";
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
 import {openLanSyncPendingDialog} from "../components/lan-sync-pending-dialog";
@@ -793,7 +794,11 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         ? `<div class="syfe-landevices__note">局域网设备发现已关闭；可在「设置 → 局域网同步」开启「启用局域网设备发现」，仍可手动填写地址/连接串同步。</div>`
                         : "";
                 const html = `
-                    <div class="syfe-landevices__localname">${esc(local.name)}</div>
+                    <div class="syfe-landevices__localhead">
+                        <div class="syfe-landevices__localname">${esc(local.name)}</div>
+                        <span class="fn__flex-1"></span>
+                        <button class="b3-button b3-button--text syfe-landevices__btn" data-action="local-device-id" title="查看并复制本机设备 ID，展示设备 ID 二维码供另一台设备扫码识别">我的设备 ID</button>
+                    </div>
                     <div class="syfe-landevices__addrrow">${ips}</div>
                     <div class="syfe-landevices__metaline">
                         <span>同步服务：${esc(syncText)}</span>
@@ -823,6 +828,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                     ${peer.completionText ? `<div class="syfe-landevices__stats syfe-landevices__completion" data-device-completion-detail="${esc(peer.deviceId)}" title="对端完成度（参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion）：对端还需要从本端拉取或删除的文件数与字节数">${esc(peer.completionText)}</div>` : ""}
                     <div class="syfe-landevices__actions">
                         <button class="b3-button b3-button--text syfe-landevices__btn" data-action="toggle-fav" data-recent="1" data-peer-id="${esc(peer.deviceId)}">${peer.favorite ? "取消收藏" : "收藏"}</button>
+                        <button class="b3-button b3-button--text syfe-landevices__btn" data-action="device-id-qr" data-peer-id="${esc(peer.deviceId)}" title="查看该设备的设备 ID 二维码，便于另一台设备扫码识别">设备 ID</button>
                         <button class="b3-button b3-button--text syfe-landevices__btn" data-action="copy-addr" data-recent="1" data-peer-id="${esc(peer.deviceId)}">复制地址</button>
                     </div>
                 </div>`).join("");
@@ -849,6 +855,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         fav.discoveryText
                             ? `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="discovery-log" data-peer-id="${esc(fav.deviceId)}" data-favorite-id="${esc(fav.deviceId)}">通道/日志</button>`
                             : "",
+                        `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="device-id-qr" data-peer-id="${esc(fav.deviceId)}" title="查看该设备的设备 ID 二维码，便于另一台设备扫码识别">设备 ID</button>`,
                         `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="edit-favorite" data-favorite-id="${esc(fav.deviceId)}" title="编辑收藏设备名称、地址与端口，或取消收藏">编辑</button>`,
                         `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="toggle-fav" data-favorite-id="${esc(fav.deviceId)}">取消收藏</button>`,
                     ].filter(Boolean).join("");
@@ -935,6 +942,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                             : "",
                         `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="toggle-fav" data-peer-id="${esc(peer.deviceId)}">${peer.favorite ? "取消收藏" : "收藏"}</button>`,
                         `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="copy-addr" data-peer-id="${esc(peer.deviceId)}">复制地址</button>`,
+                        `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="device-id-qr" data-peer-id="${esc(peer.deviceId)}" title="查看该设备的设备 ID 二维码，便于另一台设备扫码识别">设备 ID</button>`,
                         peer.discoveryText
                             ? `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="discovery-log" data-peer-id="${esc(peer.deviceId)}">通道/日志</button>`
                             : "",
@@ -1116,6 +1124,25 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                     if (snap.local.tempConnectionString) {
                         void copyText(snap.local.tempConnectionString, "已复制本机连接码");
                     }
+                    return;
+                }
+                if (action === "local-device-id") {
+                    e.preventDefault();
+                    const snap = lanDevicesSnapshot(plugin);
+                    openLanDeviceIdDialog(lanLocalDeviceId(), snap.local.name, true, plugin);
+                    return;
+                }
+                if (action === "device-id-qr") {
+                    e.preventDefault();
+                    const peerId = actionEl.dataset.peerId || actionEl.dataset.favoriteId || "";
+                    if (!peerId) return;
+                    const snap = lanDevicesSnapshot(plugin);
+                    const peer = snap.peers.find(p => p.deviceId === peerId);
+                    const fav = snap.favorites.find(f => f.deviceId === peerId);
+                    const recent = snap.recentPeers.find(r => r.deviceId === peerId);
+                    const name = peer?.name || fav?.name || recent?.name || peerId;
+                    const localId = lanLocalDeviceId();
+                    openLanDeviceIdDialog(peerId, name, !!localId && localId.toLowerCase() === peerId.toLowerCase(), plugin);
                     return;
                 }
                 const favoriteId = actionEl.dataset.favoriteId || "";

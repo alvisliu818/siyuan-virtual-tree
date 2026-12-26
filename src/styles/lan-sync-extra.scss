@@ -532,6 +532,8 @@
     background: var(--b3-theme-surface);
 }
 .syfe-landevices__localname { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-landevices__localhead { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.syfe-landevices__localhead .syfe-landevices__localname { flex: 0 1 auto; min-width: 0; }
 .syfe-landevices__addrrow, .syfe-landevices__badges, .syfe-landevices__actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .syfe-landevices__chip {
     display: inline-block;

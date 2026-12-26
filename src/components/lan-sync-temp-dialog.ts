@@ -86,7 +86,7 @@ import {
     type LanTempTransferView,
 } from "../api/lan-sync-temp";
 import {formatLanHostForUrl, lanDeviceDisplayName, lanLocalIPv4, listLanPeers, refreshLanDiscovery, resolveLanPreferredBaseUrl} from "../api/lan-sync-discovery";
-import {openLanFingerprintVerifyDialog, openLanQrCodeDialog, openLanTextZoomDialog} from "./lan-sync-pairing-dialog";
+import {openLanFingerprintVerifyDialog, openLanQrCodeDialog, openLanTextZoomDialog, parseLanScannedQrPayload, pickAndDecodeLanQrImage} from "./lan-sync-pairing-dialog";
 import {isLanCertificateFingerprint} from "../api/lan-sync-verify";
 import {refreshLanSyncAgentRegistration} from "../api/lan-sync-agent";
 import {isMobileFrontend} from "../utils/platform";
@@ -963,6 +963,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 <input class="b3-text-field fn__flex-1" id="syfe-lantemp-code" placeholder="填对端地址/连接码，或第三方互传末位数字（如 123 探测同网段 .123）" />
                 <input class="b3-text-field syfe-lantemp__token" id="syfe-lantemp-token" placeholder="令牌（连接码自带可留空）" />
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-connect">连接</button>
+                <button class="b3-button b3-button--text syfe-lantemp__scanbtn" id="syfe-lantemp-scan-qr" type="button" title="选择二维码图片（连接码、地址或设备 ID 二维码）并识别填入">扫码识图</button>
             </div>
             <div class="syfe-lantemp__recent" id="syfe-lantemp-recent" hidden></div>
             <div class="syfe-lantemp__row syfe-lantemp__pinrow">
@@ -2277,6 +2278,42 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             connectBtn.disabled = false;
             connectBtn.textContent = "连接";
         }
+    });
+
+    q<HTMLButtonElement>("#syfe-lantemp-scan-qr").addEventListener("click", () => {
+        void (async () => {
+            try {
+                const text = await pickAndDecodeLanQrImage();
+                if (!text) return;
+                const parsed = parseLanScannedQrPayload(text, plugin);
+                if (!parsed) {
+                    showMessage("图片中未识别到有效二维码，或内容不是连接码/地址/设备 ID", 4000, "error");
+                    return;
+                }
+                if (parsed.kind === "device" && !parsed.baseUrl) {
+                    showMessage(parsed.resolvedFrom === "self"
+                        ? "这是本机设备 ID 二维码；发送时请扫描对端设备 ID 二维码或对端连接码"
+                        : "识别到设备 ID，但当前局域网未发现该设备；请确认对方在线且已开启临时接收", 4500, "error");
+                    return;
+                }
+                if (parsed.kind === "connection") {
+                    codeInput.value = parsed.raw;
+                } else if (parsed.kind === "http" || parsed.kind === "device") {
+                    codeInput.value = parsed.baseUrl;
+                }
+                if (parsed.token) tokenInput.value = parsed.token;
+                if (parsed.pin && parsed.pin !== "*") pinInput.value = parsed.pin;
+                if (parsed.peerName) {
+                    showMessage(`已识别二维码：${parsed.peerName}，请点击连接`, 3000, "info");
+                } else if (parsed.pin === "*") {
+                    showMessage("已识别二维码；对端需要接收 PIN，请填写 PIN 后点击连接", 3500, "info");
+                } else {
+                    showMessage("已识别二维码并填入，请点击连接", 2500, "info");
+                }
+            } catch (e) {
+                showMessage(`识图失败：${(e as Error)?.message || e}`, 3500, "error");
+            }
+        })();
     });
 
     const downloadSharedFiles = async (files: LanTempDownloadFileView[]): Promise<void> => {

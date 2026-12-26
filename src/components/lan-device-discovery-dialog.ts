@@ -10,6 +10,7 @@ import {
     getLanDeviceBestChannel,
     getLanDeviceDiscoveryRecord,
     getLocalSendIdentity,
+    lanLocalDeviceId,
     listLanDiscoveryRecords,
     type LanDiscoveryChannel,
     type LanDiscoveryDeviceRecord,
@@ -26,6 +27,7 @@ import {
     type LanFingerprintVerification,
 } from "../api/lan-sync-verify";
 import {attachDialogHost} from "../tabs/dialog-host-tab";
+import {openLanDeviceIdDialog} from "./lan-sync-pairing-dialog";
 
 function esc(s: unknown): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -134,6 +136,7 @@ function renderRecord(record: LanDiscoveryDeviceRecord): string {
         <div class="syfe-landisc__actions">
             <button class="b3-button b3-button--outline syfe-landisc__favbtn" data-discovery-favorite="${esc(record.deviceId)}" title="${favorite ? "从临时传送收藏设备中移除" : "加入临时传送收藏设备（仅收藏自动接收与快速发送会使用）"}">${favorite ? "取消收藏" : "收藏设备"}</button>
             <button class="b3-button b3-button--outline" data-discovery-verify="${esc(record.deviceId)}" ${canVerify ? "" : "disabled"} title="${esc(verifyTitle)}">验证身份</button>
+            <button class="b3-button b3-button--outline" data-discovery-deviceid="${esc(record.deviceId)}" title="查看设备 ID 二维码与复制设备 ID">设备 ID</button>
             <button class="b3-button b3-button--text" data-discovery-copy-logs="${esc(record.deviceId)}" ${record.logs.length ? "" : "disabled"}>复制日志</button>
         </div>
         <div class="syfe-landisc__sub">通道（可达 &gt; 未测试 &gt; 失败；可路由 IPv6 &gt; IPv4 &gt; 链路本地；最近确认时间靠前者优先）</div>
@@ -301,6 +304,16 @@ export function openLanDeviceDiscoveryDialog(deviceId?: string, plugin?: any): D
         if (fav) {
             const id = fav.getAttribute("data-discovery-favorite") || "";
             if (id) toggleFavorite(id);
+            return;
+        }
+        const devBtn = target.closest("[data-discovery-deviceid]") as HTMLElement | null;
+        if (devBtn) {
+            const id = devBtn.getAttribute("data-discovery-deviceid") || "";
+            if (id) {
+                const rec = getLanDeviceDiscoveryRecord(id);
+                const localId = String(lanLocalDeviceId() || "");
+                openLanDeviceIdDialog(id, rec?.alias || displayDeviceId(id), !!localId && localId.toLowerCase() === id.toLowerCase(), pl);
+            }
             return;
         }
         const verify = target.closest("[data-discovery-verify]") as HTMLButtonElement | null;
