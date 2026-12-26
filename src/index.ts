@@ -450,6 +450,8 @@ import {
     isLanTempDownloadShareActive,
     isLanTempFavorite,
     isLanTempMessageLink,
+    parseLanTempMessageLink,
+    resolveLanTempDestinationForTest,
     buildLanTempHashtagHosts,
     buildLanTempMessageVirtualFiles,
     buildLanTempClipboardFileName,
@@ -13487,6 +13489,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：文本消息链接识别、发送清单文件类型/摘要、风险提示与二次确认弹窗（参考 LocalSend ReceivePage/SelectedFilesPage/QuickSaveNotice/HistoryClearDialog）。 */
     lanTempMessageLinkForTest(text: any): boolean {
         return isLanTempMessageLink(text);
+    }
+
+    /** 测试用：消息链接解析结果（区分网页与外部协议）。 */
+    lanTempMessageLinkInfoForTest(text: any): any {
+        return parseLanTempMessageLink(text);
+    }
+
+    /** 测试用：桌面端接收落盘目标解析（嵌套父目录同名文件冲突防护）。 */
+    lanTempResolveDestinationForTest(receiveDir: string, rel: string, overwrite = false): any {
+        return resolveLanTempDestinationForTest(String(receiveDir || ""), String(rel || ""), overwrite === true);
     }
 
     lanTempFileKindForTest(name: string, isDir = false): any {

@@ -3244,6 +3244,46 @@
 .syfe-lantemp__pathkind--text { background: #4a90d9; }
 .syfe-lantemp__pathkind--archive { background: #96652f; }
 .syfe-lantemp__pathkind--office { background: #2e8b57; }
+.syfe-lantemp__paththumb {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 5px;
+    overflow: hidden;
+    background: var(--b3-border-color);
+    border: 1px solid var(--b3-border-color);
+}
+.syfe-lantemp__paththumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+.syfe-lantemp__sendthumbs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    margin-bottom: 6px;
+}
+.syfe-lantemp__sendthumb {
+    display: inline-flex;
+    width: 42px;
+    height: 42px;
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--b3-border-color);
+    border: 1px solid var(--b3-border-color);
+}
+.syfe-lantemp__sendthumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
 .syfe-lantemp__pathitem.is-missing .syfe-lantemp__pathname {
     color: var(--b3-theme-error, #d04a4a);
 }

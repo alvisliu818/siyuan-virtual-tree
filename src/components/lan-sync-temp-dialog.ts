@@ -30,7 +30,8 @@ import {
     getLanTempTransfer,
     isLanTempDownloadShareActive,
     isLanTempFavorite,
-    isLanTempMessageLink,
+    parseLanTempMessageLink,
+    type LanTempMessageLinkInfo,
     LOCALSEND_DEFAULT_PORT,
     buildLanTempClipboardFileName,
     lanTempConnectionString,
@@ -238,11 +239,12 @@ export function createLanDropOverlay(): LanDropOverlayHandle {
 }
 
 function fmtSize(bytes: number): string {
+    // 参考 LocalSend 1.18.0 asReadableFileSize：十进制单位（1 KB = 1000 B），KB/MB/GB 固定一位小数。
     const n = Math.max(0, Number(bytes) || 0);
-    if (n < 1024) return `${n} B`;
-    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-    if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-    return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+    if (n < 1000) return `${n} B`;
+    if (n < 1000 * 1000) return `${(n / 1000).toFixed(1)} KB`;
+    if (n < 1000 * 1000 * 1000) return `${(n / 1000 / 1000).toFixed(1)} MB`;
+    return `${(n / 1000 / 1000 / 1000).toFixed(1)} GB`;
 }
 
 function fmtTime(ts: number): string {
@@ -370,14 +372,15 @@ export function openLanTempHistoryInfoDialog(entry: LanTempHistoryEntry): Dialog
     const rows = formatLanTempHistoryInfoRows(entry);
     const isMessage = entry.isMessage === true;
     const messageText = isMessage ? String(entry.fileName || "") : "";
-    const link = isMessage && isLanTempMessageLink(messageText);
+    const linkInfo = isMessage ? parseLanTempMessageLink(messageText) : null;
+    const link = !!linkInfo;
     const filePath = String(entry.path || entry.savedDir || "");
     const mobile = isMobileFrontend();
     const actionButtons = [
         isMessage
             ? `<button class="b3-button b3-button--text" id="syfe-lanhistinfo-copy" data-info-action="copy-message">复制文本</button>`
             : `<button class="b3-button b3-button--text" id="syfe-lanhistinfo-copy" data-info-action="copy-path">复制路径</button>`,
-        link ? `<button class="b3-button b3-button--outline" id="syfe-lanhistinfo-openlink" data-info-action="open-link">打开链接</button>` : "",
+        link ? `<button class="b3-button b3-button--outline" id="syfe-lanhistinfo-openlink" data-info-action="open-link" data-open-link-kind="${linkInfo && !linkInfo.isWeb ? "external" : "web"}" data-open-link-scheme="${esc(linkInfo?.scheme || "")}" title="${esc(lanTempLinkButtonTitle(linkInfo))}">${esc(lanTempLinkButtonLabel(linkInfo))}</button>` : "",
         isMessage ? "" : `<button class="b3-button b3-button--outline" id="syfe-lanhistinfo-openfile" data-info-action="open-file">${mobile ? "查看保存路径" : "打开文件"}</button>`,
         isMessage || mobile ? "" : `<button class="b3-button b3-button--outline" id="syfe-lanhistinfo-openfolder" data-info-action="open-folder">打开所在文件夹</button>`,
         `<span class="fn__flex-1"></span>`,
@@ -407,7 +410,7 @@ export function openLanTempHistoryInfoDialog(entry: LanTempHistoryEntry): Dialog
         void copyLanTempText(isMessage ? messageText : filePath, isMessage ? "已复制文本消息" : "已复制文件路径", isMessage ? "文本消息" : "路径");
     });
     modal.element.querySelector("#syfe-lanhistinfo-openlink")?.addEventListener("click", () => {
-        if (link) openExternalUrl(messageText.trim());
+        if (linkInfo) openLanTempMessageLinkUrl(messageText, info => openExternalUrl(info.url));
     });
     modal.element.querySelector("#syfe-lanhistinfo-openfile")?.addEventListener("click", async () => {
         if (mobile) {
@@ -515,7 +518,7 @@ export function readLanTempNoticeDialogSnapshot(): {open: boolean; kind?: string
     };
 }
 
-export type LanTempConfirmKind = "historyClear" | "cancelSend";
+export type LanTempConfirmKind = "historyClear" | "cancelSend" | "externalUri";
 
 let activeTempConfirmDialog: Dialog | null = null;
 let activeTempConfirmKind = "";
@@ -581,6 +584,38 @@ export function readLanTempConfirmDialogSnapshot(): {open: boolean; kind?: strin
         confirmText: String(root.dataset.confirmOkText || ""),
         cancelText: String(root.dataset.confirmCancelText || ""),
     };
+}
+
+function lanTempLinkButtonLabel(info: LanTempMessageLinkInfo | null): string {
+    return info && !info.isWeb ? "打开外部链接" : "打开链接";
+}
+
+function lanTempLinkButtonTitle(info: LanTempMessageLinkInfo | null): string {
+    if (!info) return "";
+    return info.isWeb ? "在浏览器打开该链接" : `外部协议 ${info.scheme}:，点击后需确认再交由系统打开`;
+}
+
+/**
+ * 消息链接打开（参考 LocalSend 1.15.4 任意 URI 视为链接）：
+ * http/https 直接交浏览器打开；外部协议先弹二次确认，确认后才调用 onOpen，取消不做任何操作。
+ */
+function openLanTempMessageLinkUrl(raw: string, onOpen: (info: LanTempMessageLinkInfo) => void): boolean {
+    const info = parseLanTempMessageLink(raw);
+    if (!info) {
+        showMessage("该消息不是可打开的链接", 2500, "info");
+        return false;
+    }
+    if (info.isWeb) {
+        onOpen(info);
+        return true;
+    }
+    openLanTempConfirmDialog("externalUri", {
+        title: "打开外部链接",
+        content: `该消息使用外部协议「${info.scheme}:」，确认后将交由系统打开：\n${info.url}`,
+        confirmText: "确认打开",
+        cancelText: "取消",
+    }, () => onOpen(info));
+    return true;
 }
 
 let activeTempDestDialog: Dialog | null = null;
@@ -1610,6 +1645,100 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         syncWebShareControls();
     };
 
+    // 发送清单图片缩略图（参考 LocalSend SmartFileThumbnail）：仅桌面端读取本机栅格图片生成 Blob URL，
+    // 限制单张大小与总数避免阻塞界面/占用内存；超限、非图片、读取失败、移动端均回退现有类型徽标。
+    const LAN_TEMP_THUMB_MAX_BYTES = 8 * 1024 * 1024;
+    const LAN_TEMP_THUMB_MAX_COUNT = 24;
+    const LAN_TEMP_THUMB_MIME: Record<string, string> = {
+        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".jfif": "image/jpeg",
+        ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp", ".avif": "image/avif",
+        ".ico": "image/x-icon", ".svg": "image/svg+xml",
+    };
+    const tempThumbUrls = new Map<string, string>();
+    let tempThumbCreated = 0;
+
+    const revokeTempThumbUrls = (): void => {
+        for (const u of tempThumbUrls.values()) {
+            if (!u) continue;
+            try { URL.revokeObjectURL(u); } catch { /* 忽略 */ }
+        }
+        tempThumbUrls.clear();
+        tempThumbCreated = 0;
+    };
+
+    const getClipboardThumbUrl = (f: {id: string; mime: string; bytes: Uint8Array}): string => {
+        if (isMobileFrontend()) return "";
+        const key = `clip:${f.id}:${f.bytes.length}`;
+        if (tempThumbUrls.has(key)) return tempThumbUrls.get(key) || "";
+        if (tempThumbCreated >= LAN_TEMP_THUMB_MAX_COUNT || f.bytes.length <= 0 || f.bytes.length > LAN_TEMP_THUMB_MAX_BYTES) {
+            tempThumbUrls.set(key, "");
+            return "";
+        }
+        try {
+            const blob = new Blob([f.bytes as any], {type: f.mime || "image/png"});
+            const url = URL.createObjectURL(blob);
+            tempThumbUrls.set(key, url);
+            tempThumbCreated++;
+            return url;
+        } catch {
+            tempThumbUrls.set(key, "");
+            return "";
+        }
+    };
+
+    const getPathThumbUrl = (p: string, size?: number): string => {
+        if (isMobileFrontend()) return "";
+        const mime = LAN_TEMP_THUMB_MIME[lanTempExtSuffix(p)];
+        if (!mime) return "";
+        const knownSize = typeof size === "number" ? size : -1;
+        const key = `path:${p}:${knownSize}`;
+        if (tempThumbUrls.has(key)) return tempThumbUrls.get(key) || "";
+        if (tempThumbCreated >= LAN_TEMP_THUMB_MAX_COUNT || (knownSize >= 0 && (knownSize <= 0 || knownSize > LAN_TEMP_THUMB_MAX_BYTES))) {
+            tempThumbUrls.set(key, "");
+            return "";
+        }
+        const req = getNativeRequire();
+        if (!req) return "";
+        try {
+            const fs = req("fs");
+            const st = fs.statSync(p);
+            if (!st.isFile() || st.size <= 0 || st.size > LAN_TEMP_THUMB_MAX_BYTES) {
+                tempThumbUrls.set(key, "");
+                return "";
+            }
+            const bytes = fs.readFileSync(p);
+            const blob = new Blob([bytes], {type: mime});
+            const url = URL.createObjectURL(blob);
+            tempThumbUrls.set(key, url);
+            tempThumbCreated++;
+            return url;
+        } catch {
+            tempThumbUrls.set(key, "");
+            return "";
+        }
+    };
+
+    const bindTempThumbFallbacks = (container: HTMLElement): void => {
+        container.querySelectorAll<HTMLImageElement>("img[data-temp-thumb-img]").forEach(img => {
+            if (img.dataset.tempThumbBound === "1") return;
+            img.dataset.tempThumbBound = "1";
+            img.addEventListener("error", () => {
+                const wrap = img.closest("[data-temp-thumb-wrap]") as HTMLElement | null;
+                if (!wrap) return;
+                if (wrap.dataset.tempThumbKind === "row") {
+                    const span = document.createElement("span");
+                    const cat = wrap.dataset.fallbackCat || "file";
+                    span.className = `syfe-lantemp__pathkind syfe-lantemp__pathkind--${cat}`;
+                    span.title = wrap.dataset.fallbackTitle || "";
+                    span.textContent = wrap.dataset.fallbackLabel || "文件";
+                    wrap.replaceWith(span);
+                } else {
+                    wrap.remove();
+                }
+            });
+        });
+    };
+
     const describePickedPath = (p: string): {isDir: boolean; missing: boolean; size?: number} => {
         if (/[\\/]$/.test(p)) return {isDir: true, missing: false};
         if (!isMobileFrontend()) {
@@ -1659,23 +1788,35 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const info = infos[i];
             const kind = getLanTempFileKindInfo(p, info.isDir);
             const meta = info.missing ? "路径不可用" : (info.isDir ? "文件夹" : (typeof info.size === "number" ? fmtSize(info.size) : ""));
+            const thumbUrl = !mobile && !info.isDir && !info.missing && kind.category === "image" ? getPathThumbUrl(p, info.size) : "";
+            const kindBadge = `<span class="syfe-lantemp__pathkind syfe-lantemp__pathkind--${kind.category}" title="${esc(kind.title)}">${esc(kind.label)}</span>`;
+            const kindHtml = thumbUrl
+                ? `<span class="syfe-lantemp__paththumb" data-temp-thumb-wrap="1" data-temp-thumb-kind="row" data-temp-path-thumb="${i}" data-fallback-cat="${esc(kind.category)}" data-fallback-title="${esc(kind.title)}" data-fallback-label="${esc(kind.label)}"><img data-temp-thumb-img="1" src="${esc(thumbUrl)}" alt="${esc(kind.title)}" /></span>`
+                : kindBadge;
             return `
             <div class="syfe-lantemp__pathitem${info.missing ? " is-missing" : ""}" data-path-row="${i}" title="${esc(p)}">
-                <span class="syfe-lantemp__pathkind syfe-lantemp__pathkind--${kind.category}" title="${esc(kind.title)}">${esc(kind.label)}</span>
+                ${kindHtml}
                 <span class="syfe-lantemp__pathname">${esc(p)}</span>
                 <span class="syfe-lantemp__muted">${esc(meta)}</span>
                 ${mobile ? "" : `<button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-open-path="${i}" title="用默认应用打开文件或文件夹">打开</button>`}
                 <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-remove-path="${i}">移除</button>
             </div>`;
         }).join("");
-        const clipRows = pendingClipboardFiles.map((f, i) => `
+        const clipRows = pendingClipboardFiles.map((f, i) => {
+            const thumbUrl = getClipboardThumbUrl(f);
+            const kindHtml = thumbUrl
+                ? `<span class="syfe-lantemp__paththumb" data-temp-thumb-wrap="1" data-temp-thumb-kind="row" data-temp-clip-thumb="${i}" data-fallback-cat="image" data-fallback-title="来自剪贴板的图片" data-fallback-label="图片"><img data-temp-thumb-img="1" src="${esc(thumbUrl)}" alt="来自剪贴板的图片" /></span>`
+                : `<span class="syfe-lantemp__pathkind syfe-lantemp__pathkind--image" title="来自剪贴板的图片">图片</span>`;
+            return `
             <div class="syfe-lantemp__pathitem" data-clipboard-row="${i}" title="${esc(f.name)}（来自剪贴板的图片）">
-                <span class="syfe-lantemp__pathkind syfe-lantemp__pathkind--image" title="来自剪贴板的图片">图片</span>
+                ${kindHtml}
                 <span class="syfe-lantemp__pathname">${esc(f.name)}</span>
                 <span class="syfe-lantemp__muted">${esc(fmtSize(f.bytes.length))} · 剪贴板</span>
                 <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-remove-clipboard="${i}" title="从发送清单移除这张剪贴板图片">移除</button>
-            </div>`).join("");
+            </div>`;
+        }).join("");
         pathsEl.innerHTML = pathRows + clipRows;
+        bindTempThumbFallbacks(pathsEl);
     };
 
     const addPaths = (paths: string[]): {added: number; duplicates: number} => {
@@ -1828,10 +1969,30 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         peersEl.innerHTML = html;
     };
 
+    const renderSendThumbs = (): string => {
+        if (isMobileFrontend()) return "";
+        const out: string[] = [];
+        for (const p of pickedPaths) {
+            if (out.length >= 8) break;
+            const info = describePickedPath(p);
+            if (info.isDir || info.missing || getLanTempFileKindInfo(p, false).category !== "image") continue;
+            const url = getPathThumbUrl(p, info.size);
+            if (url) out.push(`<span class="syfe-lantemp__sendthumb" data-temp-thumb-wrap="1" data-temp-thumb-kind="strip" title="${esc(p)}"><img data-temp-thumb-img="1" src="${esc(url)}" alt="" /></span>`);
+        }
+        for (const f of pendingClipboardFiles) {
+            if (out.length >= 8) break;
+            const url = getClipboardThumbUrl(f);
+            if (url) out.push(`<span class="syfe-lantemp__sendthumb" data-temp-thumb-wrap="1" data-temp-thumb-kind="strip" title="${esc(f.name)}"><img data-temp-thumb-img="1" src="${esc(url)}" alt="" /></span>`);
+        }
+        return out.join("");
+    };
+
     const renderSendProgress = (force = false): void => {
         let html = "";
         if (progress) {
             const pct = progress.bytesTotal > 0 ? Math.min(100, Math.round(progress.bytesDone / progress.bytesTotal * 100)) : (progress.stage === "waiting" ? 0 : 100);
+            const sendThumbs = renderSendThumbs();
+            if (sendThumbs) html += `<div class="syfe-lantemp__sendthumbs" data-send-thumbs="1">${sendThumbs}</div>`;
             html += `<div class="syfe-lantemp__bar"><i style="width:${pct}%"></i></div>`;
             let statsText = "";
             if (progress.bytesTotal > 0 && progress.stage !== "done" && busy && sendStartedAt > 0) {
@@ -1849,6 +2010,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         if (!force && html === lastProgressHtml) return;
         lastProgressHtml = html;
         progressEl.innerHTML = html;
+        bindTempThumbFallbacks(progressEl);
         sendBtn.disabled = busy;
         sendBtn.textContent = busy ? "发送中…" : "发送";
         cancelBtn.hidden = !busy;
@@ -1886,7 +2048,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const pct = stats ? stats.percent : (t.totalBytes > 0 ? Math.min(100, Math.round(t.receivedBytes / t.totalBytes * 100)) : (t.status === "completed" ? 100 : 0));
             const isMessage = typeof t.messagePreview === "string" && t.messagePreview.length > 0;
             const messageText = isMessage ? String(t.messagePreview || "") : "";
-            const messageLink = isMessage && isLanTempMessageLink(messageText);
+            const messageLinkInfo = isMessage ? parseLanTempMessageLink(messageText) : null;
+            const messageLink = !!messageLinkInfo;
             let filePreview = "";
             if (isMessage) {
                 filePreview = `<div class="syfe-lantemp__msgpreview">${esc(messageText)}</div>`;
@@ -1959,7 +2122,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             if (isMessage) {
                 const copyAction = `<button class="b3-button b3-button--text" data-temp-msg-copy="${esc(t.id)}">复制文本</button>`;
                 const openLinkAction = messageLink
-                    ? `<button class="b3-button b3-button--outline" data-temp-msg-open="${esc(t.id)}" title="在浏览器打开该链接">打开链接</button>`
+                    ? `<button class="b3-button b3-button--outline" data-temp-msg-open="${esc(t.id)}" data-open-link-kind="${messageLinkInfo && !messageLinkInfo.isWeb ? "external" : "web"}" data-open-link-scheme="${esc(messageLinkInfo?.scheme || "")}" title="${esc(lanTempLinkButtonTitle(messageLinkInfo))}">${esc(lanTempLinkButtonLabel(messageLinkInfo))}</button>`
                     : "";
                 if (t.status === "pending") {
                     actions = `${copyAction}${openLinkAction}${verifySenderAction}<button class="b3-button b3-button--outline" data-temp-accept="${esc(t.id)}">接受</button>
@@ -2014,7 +2177,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         } else {
             html = `<div class="syfe-lantemp__histlist">` + list.map(h => {
                 const isMessage = h.isMessage === true;
-                const messageLink = isMessage && isLanTempMessageLink(h.fileName);
+                const messageLinkInfo = isMessage ? parseLanTempMessageLink(h.fileName) : null;
+                const messageLink = !!messageLinkInfo;
                 return `
                 <div class="syfe-lantemp__histitem" data-history-id="${esc(h.id)}">
                     <div class="syfe-lantemp__histhead">
@@ -2023,7 +2187,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                         <span class="fn__flex-1"></span>
                         <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-history-info="${esc(h.id)}">详情</button>
                         ${isMessage
-                            ? (messageLink ? `<button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-history-openlink="${esc(h.id)}" title="在浏览器打开该链接">打开链接</button>` : "")
+                            ? (messageLink ? `<button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-history-openlink="${esc(h.id)}" data-open-link-kind="${messageLinkInfo && !messageLinkInfo.isWeb ? "external" : "web"}" data-open-link-scheme="${esc(messageLinkInfo?.scheme || "")}" title="${esc(lanTempLinkButtonTitle(messageLinkInfo))}">${esc(lanTempLinkButtonLabel(messageLinkInfo))}</button>` : "")
                             : `${isMobileFrontend() ? "" : `<button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-history-openfile="${esc(h.id)}" title="用默认应用打开已接收文件">打开文件</button>`}<button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-history-open="${esc(h.id)}">打开位置</button>`}
                         <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-history-copy="${esc(h.id)}">${isMessage ? "复制文本" : "复制路径"}</button>
                         <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-history-remove="${esc(h.id)}">移除</button>
@@ -2073,6 +2237,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         try { dropOverlay.destroy(); } catch { /* 忽略 */ }
         try { closeLanTempNoticeDialog(); } catch { /* 忽略 */ }
         try { closeLanTempConfirmDialog(); } catch { /* 忽略 */ }
+        revokeTempThumbUrls();
         releaseUi();
     };
     // SiYuan Dialog 标题栏 X / ESC 直接 destroy 不会走「关闭」按钮回调：用 DOM 变更观察即时清理遮罩、共享下载与 UI 锁。
@@ -3047,11 +3212,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         if (openLinkEl) {
             e.preventDefault();
-            if (!isLanTempMessageLink(entry.fileName)) {
-                showMessage("该消息不是可打开的 http/https 链接", 2500, "info");
-                return;
-            }
-            openExternalUrl(String(entry.fileName || "").trim());
+            openLanTempMessageLinkUrl(String(entry.fileName || ""), info => openExternalUrl(info.url));
             return;
         }
         if (openFileEl) {
@@ -3223,16 +3384,18 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const id = String(msgOpenEl.dataset.tempMsgOpen || "");
             const view = getLanTempTransfer(id) || snapshots.find(t => t.id === id);
             const text = String(view?.messagePreview || "");
-            if (!isLanTempMessageLink(text)) {
-                showMessage("该消息不是可打开的 http/https 链接", 2500, "info");
-                return;
-            }
             const wasPending = view?.status === "pending";
-            if (wasPending) acceptLanTempTransfer(plugin as any, id);
-            openExternalUrl(text.trim());
-            showMessage(wasPending ? "已打开链接并记入接收历史" : "已在浏览器打开链接", 2200, "info");
-            renderTransfers(true);
-            renderHistory(true);
+            // 外部协议需用户在确认弹窗点「确认打开」后才接收待确认请求并打开；取消时不接收、不记入历史。
+            openLanTempMessageLinkUrl(text, (info) => {
+                if (wasPending) acceptLanTempTransfer(plugin as any, id);
+                openExternalUrl(info.url);
+                const doneText = info.isWeb
+                    ? (wasPending ? "已打开链接并记入接收历史" : "已在浏览器打开链接")
+                    : (wasPending ? "已确认并打开外部链接，同时记入接收历史" : "已确认并交由系统打开外部链接");
+                showMessage(doneText, 2400, "info");
+                renderTransfers(true);
+                renderHistory(true);
+            });
             return;
         }
         const verifySenderEl = target.closest("[data-temp-verify-sender]") as HTMLElement | null;

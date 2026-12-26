@@ -377,10 +377,12 @@ function notifyLanTempOutgoingJobsChanged(id: string, status?: string): void {
 }
 
 function formatOutgoingJobSize(n: number): string {
+    // 参考 LocalSend 1.18.0 asReadableFileSize：十进制单位（1 KB = 1000 B），KB/MB/GB 固定一位小数。
     const v = Math.max(0, Number(n) || 0);
-    if (v >= 1024 * 1024) return `${(v / 1024 / 1024).toFixed(1)} MB`;
-    if (v >= 1024) return `${Math.round(v / 1024)} KB`;
-    return `${v} B`;
+    if (v < 1000) return `${v} B`;
+    if (v < 1000 * 1000) return `${(v / 1000).toFixed(1)} KB`;
+    if (v < 1000 * 1000 * 1000) return `${(v / 1000 / 1000).toFixed(1)} MB`;
+    return `${(v / 1000 / 1000 / 1000).toFixed(1)} GB`;
 }
 
 function formatOutgoingJobResult(
@@ -867,20 +869,54 @@ export interface LanTempFavoriteInput {
     lastSeen?: number;
 }
 
+export interface LanTempMessageLinkInfo {
+    /** 原始链接（去掉首尾空白） */
+    url: string;
+    /** 小写协议名（不含冒号） */
+    scheme: string;
+    /** 是否为 http/https 网页链接（可直接在浏览器打开；其余需确认后交系统处理） */
+    isWeb: boolean;
+}
+
+/** 不允许作为可点击消息链接的主动/脚本/内部协议（避免误触发脚本执行或浏览器内部页）。 */
+const LAN_TEMP_BLOCKED_LINK_SCHEMES = new Set([
+    "javascript", "data", "vbscript", "blob", "about", "chrome", "devtools", "view-source", "resource",
+]);
+
 /**
- * 接收文本消息是否为可打开的链接（参考 LocalSend ReceivePage.isLink）：
- * 去掉首尾空白后不含空白字符且为 http/https 绝对地址；插件只允许打开 http/https，避免 file:/自定义协议被误触发。
+ * 解析接收文本消息中的可点击链接（参考 LocalSend ReceivePage.isLink / 1.15.4 任意 URI 规则）：
+ * 去掉首尾空白后不含空白字符，支持 http/https 绝对地址以及 obsidian://、file://、mailto: 等任意 URI；
+ * 过滤 javascript:/data:/blob: 等主动协议与单字母协议（避免把 Windows 盘符路径误当 URI），
+ * 任意外部协议在打开前由界面二次确认，http/https 保持原浏览器直接打开行为。
  */
-export function isLanTempMessageLink(text: unknown): boolean {
+export function parseLanTempMessageLink(text: unknown): LanTempMessageLinkInfo | null {
     const raw = String(text ?? "").trim();
-    if (!raw || /\s/.test(raw)) return false;
-    if (!/^https?:\/\//i.test(raw)) return false;
-    try {
-        const u = new URL(raw);
-        return (u.protocol === "http:" || u.protocol === "https:") && !!u.hostname;
-    } catch {
-        return false;
+    if (!raw || raw.length > 4096 || /\s/.test(raw) || /[\u0000-\u001f\u007f]/.test(raw)) return null;
+    const m = /^([a-z][a-z0-9+.-]*):([\s\S]*)$/i.exec(raw);
+    if (!m) return null;
+    const scheme = m[1].toLowerCase();
+    if (scheme.length < 2 || LAN_TEMP_BLOCKED_LINK_SCHEMES.has(scheme)) return null;
+    const rest = m[2];
+    if (!rest) return null;
+    if (scheme === "http" || scheme === "https") {
+        if (!/^https?:\/\//i.test(raw)) return null;
+        try {
+            const u = new URL(raw);
+            if (!u.hostname) return null;
+        } catch {
+            return null;
+        }
+        return {url: raw, scheme, isWeb: true};
     }
+    // 外部协议至少要有协议后的内容（如 obsidian://open?... / file:///... / mailto:a@b），
+    // 且不能是 "scheme://" 这种空地址。
+    if (!rest.replace(/^\/+/, "")) return null;
+    return {url: raw, scheme, isWeb: false};
+}
+
+/** 接收文本消息是否为可打开的链接（兼容旧调用方；需要区分网页/外部协议时用 parseLanTempMessageLink）。 */
+export function isLanTempMessageLink(text: unknown): boolean {
+    return parseLanTempMessageLink(text) !== null;
 }
 
 export type LanTempFileCategory = "dir" | "image" | "video" | "audio" | "pdf" | "text" | "archive" | "office" | "other";
@@ -2125,16 +2161,61 @@ function dedupeTempRel(rel: string, used: Set<string>): string {
     throw new Error("同名文件过多，无法生成副本名");
 }
 
-function uniqueDestinationAbs(receiveDir: string, rel: string, fs: any, pathMod: any): {abs: string; rel: string} {
-    let candidateRel = rel;
-    let candidate = pathMod.join(receiveDir, ...candidateRel.split("/"));
-    if (!fs.existsSync(candidate)) return {abs: candidate, rel: candidateRel};
-    const slash = rel.lastIndexOf("/");
-    const dir = slash >= 0 ? rel.slice(0, slash + 1) : "";
-    const name = slash >= 0 ? rel.slice(slash + 1) : rel;
+function splitLanTempCollisionName(name: string): {stem: string; ext: string} {
     const dot = name.lastIndexOf(".");
-    const stem = dot > 0 ? name.slice(0, dot) : name;
-    const ext = dot > 0 ? name.slice(dot) : "";
+    return dot > 0 ? {stem: name.slice(0, dot), ext: name.slice(dot)} : {stem: name, ext: ""};
+}
+
+/**
+ * 父级路径段同名文件冲突防护（扩展 LocalSend 1.18 最终路径防覆盖思路）：
+ * 例如发送 `docs/a.txt` 时本机接收目录已存在同名普通文件 `docs`，目录段会被改写为 `docs (1)`、`docs (2)`…
+ * 已存在的同名目录直接复用；已存在的非目录（普通文件/符号链接）绝不复用也不覆盖，保证原有文件不丢且 mkdir 不失败。
+ */
+function resolveParentRelAbs(receiveDir: string, rel: string, fs: any, pathMod: any): {abs: string; rel: string} {
+    const segs = rel.split("/");
+    const fileName = segs.pop() as string;
+    const resolved: string[] = [];
+    let prefix = receiveDir;
+    for (const seg of segs) {
+        let chosen = seg;
+        let exists: any = null;
+        try { exists = fs.lstatSync(pathMod.join(prefix, seg)); } catch { /* 不存在 */ }
+        if (exists && !exists.isDirectory()) {
+            const {stem, ext} = splitLanTempCollisionName(seg);
+            let picked = false;
+            for (let n = 1; n < 100000; n++) {
+                const candidate = `${stem} (${n})${ext}`;
+                let st: any = null;
+                try { st = fs.lstatSync(pathMod.join(prefix, candidate)); } catch { /* 不存在，可用 */ }
+                if (!st) {
+                    chosen = candidate;
+                    picked = true;
+                    break;
+                }
+                if (st.isDirectory()) {
+                    chosen = candidate;
+                    picked = true;
+                    break;
+                }
+            }
+            if (!picked) throw new Error("同名目录过多，无法保存");
+        }
+        resolved.push(chosen);
+        prefix = pathMod.join(prefix, chosen);
+    }
+    resolved.push(fileName);
+    return {rel: resolved.join("/"), abs: pathMod.join(receiveDir, ...resolved)};
+}
+
+function uniqueDestinationAbs(receiveDir: string, rel: string, fs: any, pathMod: any): {abs: string; rel: string} {
+    const parentResolved = resolveParentRelAbs(receiveDir, rel, fs, pathMod);
+    let candidateRel = parentResolved.rel;
+    let candidate = parentResolved.abs;
+    if (!fs.existsSync(candidate)) return {abs: candidate, rel: candidateRel};
+    const slash = candidateRel.lastIndexOf("/");
+    const dir = slash >= 0 ? candidateRel.slice(0, slash + 1) : "";
+    const name = slash >= 0 ? candidateRel.slice(slash + 1) : candidateRel;
+    const {stem, ext} = splitLanTempCollisionName(name);
     for (let n = 1; n < 100000; n++) {
         candidateRel = `${dir}${stem} (${n})${ext}`;
         candidate = pathMod.join(receiveDir, ...candidateRel.split("/"));
@@ -2146,17 +2227,28 @@ function uniqueDestinationAbs(receiveDir: string, rel: string, fs: any, pathMod:
 /**
  * 同名覆盖（参考 Syncthing Android allow overwrite files）：
  * overwrite=true 且目标已存在的是普通文件时沿用原名覆盖；目标是目录或 overwrite=false 时退回 uniqueDestinationAbs 自动改名。
+ * 父级目录段被同名普通文件占用时先改写父级目录，再做最终文件覆盖/改名判断。
  */
 function pickDestinationAbs(receiveDir: string, rel: string, fs: any, pathMod: any, overwrite: boolean): {abs: string; rel: string; overwrite: boolean} {
-    const candidate = pathMod.join(receiveDir, ...rel.split("/"));
+    const parentResolved = resolveParentRelAbs(receiveDir, rel, fs, pathMod);
+    const candidate = parentResolved.abs;
     if (overwrite) {
         try {
             if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-                return {abs: candidate, rel, overwrite: true};
+                return {abs: candidate, rel: parentResolved.rel, overwrite: true};
             }
         } catch { /* 无法 stat 时按自动改名处理 */ }
     }
-    return {...uniqueDestinationAbs(receiveDir, rel, fs, pathMod), overwrite: false};
+    return {...uniqueDestinationAbs(receiveDir, parentResolved.rel, fs, pathMod), overwrite: false};
+}
+
+/** 供自检/自动化测试：解析桌面端接收落盘目标（含嵌套父目录同名文件冲突处理）。 */
+export function resolveLanTempDestinationForTest(receiveDir: string, rel: string, overwrite = false): {abs: string; rel: string; overwrite: boolean} {
+    const req = getNativeRequire();
+    if (!req) throw new Error("当前环境无原生文件系统");
+    const fs = req("fs");
+    const pathMod = req("path");
+    return pickDestinationAbs(receiveDir, sanitizeLanTempRelPath(rel), fs, pathMod, overwrite);
 }
 
 /** 覆盖写收尾：先尝试原子 rename；Windows 目标占用/权限导致覆盖失败时删除目标再重试一次。 */
@@ -2324,11 +2416,12 @@ export function computeLanTempProgressStats(
 
 /** 速率格式化（接收/发送进度展示）。 */
 export function formatLanTempSpeed(bps: number): string {
+    // 与文件大小保持一致：十进制（1 KB = 1000 B），KB/MB/GB 固定一位小数。
     const n = Math.max(0, Number(bps) || 0);
-    if (n < 1024) return `${Math.round(n)} B/s`;
-    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB/s`;
-    if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB/s`;
-    return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB/s`;
+    if (n < 1000) return `${Math.round(n)} B/s`;
+    if (n < 1000 * 1000) return `${(n / 1000).toFixed(1)} KB/s`;
+    if (n < 1000 * 1000 * 1000) return `${(n / 1000 / 1000).toFixed(1)} MB/s`;
+    return `${(n / 1000 / 1000 / 1000).toFixed(1)} GB/s`;
 }
 
 /** 时长格式化（参考 LocalSend 剩余时间展示：秒 / 分秒 / 时分）。 */
@@ -2739,7 +2832,7 @@ export function resetLanTempPendingSelection(
 /** 测试/调试：直接注入一条待确认的临时接收请求（桌面端与移动端界面测试共用，不经过网络）。 */
 export function seedLanTempPendingTransferForTest(
     files: Array<{rel: string; size?: number; skipped?: boolean}>,
-    opts?: {senderName?: string; message?: string; senderId?: string; senderFingerprint?: string},
+    opts?: {senderName?: string; message?: string; senderId?: string; senderFingerprint?: string; messagePreview?: string},
 ): LanTempTransferView {
     const now = Date.now();
     const id = "test" + now.toString(36) + (++tempSeq).toString(36);
@@ -2778,6 +2871,9 @@ export function seedLanTempPendingTransferForTest(
         verifyChecksums: false,
         ...(opts?.senderFingerprint
             ? {v2SenderFingerprint: String(opts.senderFingerprint).trim().toUpperCase()}
+            : {}),
+        ...(typeof opts?.messagePreview === "string" && opts.messagePreview
+            ? {messagePreview: opts.messagePreview}
             : {}),
     };
     incomingTransfers.set(id, state);
@@ -4555,10 +4651,10 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
   var busy = false;
   function fmtSize(bytes) {
     var n = Math.max(0, Number(bytes) || 0);
-    if (n < 1024) return n + " B";
-    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
-    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + " MB";
-    return (n / 1024 / 1024 / 1024).toFixed(2) + " GB";
+    if (n < 1000) return n + " B";
+    if (n < 1000 * 1000) return (n / 1000).toFixed(1) + " KB";
+    if (n < 1000 * 1000 * 1000) return (n / 1000 / 1000).toFixed(1) + " MB";
+    return (n / 1000 / 1000 / 1000).toFixed(1) + " GB";
   }
   function setStatus(text, cls) {
     statusEl.textContent = text || "";
@@ -5137,10 +5233,10 @@ function buildLocalSendWebDownloadHtml(plugin: any): string {
   } catch (e2) { /* 忽略 */ }
   function fmtSize(bytes) {
     var n = Math.max(0, Number(bytes) || 0);
-    if (n < 1024) return n + " B";
-    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
-    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + " MB";
-    return (n / 1024 / 1024 / 1024).toFixed(2) + " GB";
+    if (n < 1000) return n + " B";
+    if (n < 1000 * 1000) return (n / 1000).toFixed(1) + " KB";
+    if (n < 1000 * 1000 * 1000) return (n / 1000 / 1000).toFixed(1) + " MB";
+    return (n / 1000 / 1000 / 1000).toFixed(1) + " GB";
   }
   function setStatus(text, cls) {
     statusEl.textContent = text || "";
@@ -5931,18 +6027,45 @@ function resolveAgentReceiveDir(plugin: any): string {
     return dir;
 }
 
+/** 共享存储版父级目录段冲突防护：父段已存在且不是目录时改写为 `名称 (1)`…，已有目录复用。 */
+async function resolveParentRelShared(receiveDir: string, rel: string): Promise<string> {
+    const segs = rel.split("/");
+    segs.pop();
+    const resolved: string[] = [];
+    for (const seg of segs) {
+        let chosen = seg;
+        const checkPath = (name: string): string => tempJoinVPath(receiveDir, [...resolved, name].join("/"));
+        const st = await sharedStat(checkPath(seg));
+        if (st && !st.isDir) {
+            const {stem, ext} = splitLanTempCollisionName(seg);
+            let picked = false;
+            for (let n = 1; n < 100000; n++) {
+                const candidate = `${stem} (${n})${ext}`;
+                const cst = await sharedStat(checkPath(candidate));
+                if (!cst || cst.isDir) {
+                    chosen = candidate;
+                    picked = true;
+                    break;
+                }
+            }
+            if (!picked) throw new Error("同名目录过多，无法保存");
+        }
+        resolved.push(chosen);
+    }
+    return [...resolved, rel.slice(rel.lastIndexOf("/") + 1)].join("/");
+}
+
 async function uniqueDestinationShared(receiveDir: string, rel: string): Promise<{vpath: string; rel: string}> {
     const exists = async (candidateRel: string): Promise<boolean> => {
         const st = await sharedStat(tempJoinVPath(receiveDir, candidateRel));
         return !!st;
     };
-    if (!(await exists(rel))) return {vpath: tempJoinVPath(receiveDir, rel), rel};
-    const slash = rel.lastIndexOf("/");
-    const dir = slash >= 0 ? rel.slice(0, slash + 1) : "";
-    const name = slash >= 0 ? rel.slice(slash + 1) : rel;
-    const dot = name.lastIndexOf(".");
-    const stem = dot > 0 ? name.slice(0, dot) : name;
-    const ext = dot > 0 ? name.slice(dot) : "";
+    const parentRel = await resolveParentRelShared(receiveDir, rel);
+    if (!(await exists(parentRel))) return {vpath: tempJoinVPath(receiveDir, parentRel), rel: parentRel};
+    const slash = parentRel.lastIndexOf("/");
+    const dir = slash >= 0 ? parentRel.slice(0, slash + 1) : "";
+    const name = slash >= 0 ? parentRel.slice(slash + 1) : parentRel;
+    const {stem, ext} = splitLanTempCollisionName(name);
     for (let n = 1; n < 100000; n++) {
         const candidateRel = `${dir}${stem} (${n})${ext}`;
         if (!(await exists(candidateRel))) return {vpath: tempJoinVPath(receiveDir, candidateRel), rel: candidateRel};
@@ -5950,16 +6073,17 @@ async function uniqueDestinationShared(receiveDir: string, rel: string): Promise
     throw new Error("同名文件过多，无法保存");
 }
 
-/** 移动端共享存储版本的 pickDestinationAbs：目标是普通文件且开启覆盖时沿用原名，目录则自动改名。 */
+/** 移动端共享存储版本的 pickDestinationAbs：目标是普通文件且开启覆盖时沿用原名，目录/父级普通文件冲突则自动改名。 */
 async function pickDestinationShared(receiveDir: string, rel: string, overwrite: boolean): Promise<{vpath: string; rel: string; overwrite: boolean}> {
+    const parentRel = await resolveParentRelShared(receiveDir, rel);
     if (overwrite) {
         try {
-            const target = tempJoinVPath(receiveDir, rel);
+            const target = tempJoinVPath(receiveDir, parentRel);
             const st = await sharedStat(target);
-            if (st && !st.isDir) return {vpath: target, rel, overwrite: true};
+            if (st && !st.isDir) return {vpath: target, rel: parentRel, overwrite: true};
         } catch { /* 无法 stat 时按自动改名处理 */ }
     }
-    return {...(await uniqueDestinationShared(receiveDir, rel)), overwrite: false};
+    return {...(await uniqueDestinationShared(receiveDir, parentRel)), overwrite: false};
 }
 
 async function moveIntoPlaceShared(partVPath: string, destVPath: string, overwrite: boolean): Promise<void> {

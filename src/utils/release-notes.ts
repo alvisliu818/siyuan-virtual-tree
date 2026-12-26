@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.558",
+        title: "临时收发缩略图、外部链接确认与冲突防护",
+        body: [
+            "- 临时传送发送清单与发送进度区为桌面端本机图片显示缩略图（参考 LocalSend SmartFileThumbnail）：单张上限 8 MB、最多 24 张，超限、非图片、读取失败或移动端自动回退原类型徽标，关闭窗口统一释放 Blob URL",
+            "- 临时传送与网页互传的文件大小、速度统一改为十进制单位（1 KB = 1000 B，KB/MB/GB 固定一位小数，参考 LocalSend 1.18.0）",
+            "- 接收文本消息支持任意安全 URI 链接（参考 LocalSend 1.15.4）：http/https 直接浏览器打开；obsidian://、mailto:、file:// 等外部协议先弹窗确认，取消时待确认请求不接收、不记入历史；拒绝 javascript:/data:/blob: 等主动协议与单字母协议",
+            "- 接收落盘新增嵌套父目录冲突防护（参考 LocalSend 最终路径防覆盖思路）：父级目录段被已有同名普通文件占用时自动改写为「名称 (1)」等目录，已存在目录复用、原文件保留且不再因 mkdir 失败，覆盖桌面端与移动端共享存储",
+            "- 新增消息链接解析、桌面接收目标解析测试钩子，更新局域网同步与收发说明文档",
+        ].join("\n"),
+    },
+    {
         version: "0.6.557",
         title: "设备 ID 二维码与扫码识图",
         body: [
