@@ -1412,6 +1412,14 @@ export function formatLanDiscoveryDebugLogsForCopy(entries?: LanDiscoveryDebugLo
 }
 
 const discoveryRecords = new Map<string, LanDiscoveryDeviceRecord>();
+// 参考 LocalSend DiscoveryState.confirmations：本轮扫描期间只要有任何设备被确认（新设备或已知设备重新确认），
+// 分级扫描就不再升级到昂贵的 /24 子网探测。
+let discoveryConfirmationCount = 0;
+
+/** 当前发现确认累计次数（只增计数器，用于分级扫描判断廉价阶段是否已确认到设备）。 */
+export function getLanDiscoveryConfirmationCount(): number {
+    return discoveryConfirmationCount;
+}
 
 function normalizeDiscoveryChannelProtocol(raw: unknown): LanDiscoveryChannelProtocol {
     return String(raw || "").trim().toLowerCase() === "https" ? "https" : "http";
@@ -1714,6 +1722,7 @@ export function recordLanDeviceReached(input: LanDiscoveryObservationInput & {ce
         return {ignored: true, record: cloneDiscoveryRecord(record)};
     }
     record.confirmed = true;
+    discoveryConfirmationCount++;
     if (input.alias) record.alias = String(input.alias).trim().slice(0, 120);
     if (input.protocolVersion) record.version = String(input.protocolVersion).slice(0, 40);
     if (input.deviceModel) record.deviceModel = String(input.deviceModel).slice(0, 80);
@@ -1761,6 +1770,7 @@ export function recordLanDeviceInbound(input: LanDiscoveryObservationInput & {ce
         channelPort = sameHost?.port || 0;
     }
     record.confirmed = true;
+    discoveryConfirmationCount++;
     if (input.alias) record.alias = String(input.alias).trim().slice(0, 120);
     if (input.protocolVersion) record.version = String(input.protocolVersion).slice(0, 40);
     if (input.deviceModel) record.deviceModel = String(input.deviceModel).slice(0, 80);
@@ -2028,6 +2038,7 @@ export function clearLanDeviceDiscoveryLogs(deviceId?: string): void {
 /** 测试用：彻底重置发现记录。 */
 export function resetLanDiscoveryStoreForTest(): void {
     discoveryRecords.clear();
+    discoveryConfirmationCount = 0;
 }
 
 let socket: any = null;

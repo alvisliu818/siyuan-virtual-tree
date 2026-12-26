@@ -16,7 +16,7 @@ import {decodeBase64} from "../utils/base64";
 import {withLanOutgoingHeaders} from "../utils/lan-links";
 import {isSharedStorageBridgeAvailable, sharedListDir, sharedMkdir, sharedReadRange, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
 import {localHttp} from "./search-service";
-import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel, recordLanDiscoveryDebugLog} from "./lan-sync-discovery";
+import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel, recordLanDiscoveryDebugLog, announceLanDiscoveryNow, getLanDiscoveryConfirmationCount, resetLanDiscoveryStoreForTest, clearLanPeers, listLanPeers} from "./lan-sync-discovery";
 import {recordLanHttpLog, recordLanVerbose} from "./lan-sync-events";
 import {getScreenAwakeMode, holdScreenAwake, screenAwakeHoldCount} from "../utils/screen-awake";
 
@@ -8339,6 +8339,385 @@ export async function scanLanLocalSendSubnets(options: LanLocalSendScanOptions &
         probes: state.probes,
     });
     return {...state, foundPeers};
+}
+
+export interface LanLocalSendFavoriteChannel {
+    deviceId: string;
+    host: string;
+    port: number;
+    tls: boolean;
+    baseUrl: string;
+    fingerprint: string;
+}
+
+/** 从本插件收藏设备构建第三方互传已知通道（参考 LocalSend StartStagedScan / discover_known_http_channels）：
+ *  仅取 LocalSend 收藏（或未标注协议的旧收藏），按 HTTPS/HTTP 与端口生成唯一基础地址，忽略私有协议收藏。 */
+export function buildLanLocalSendFavoriteChannels(favorites: unknown): LanLocalSendFavoriteChannel[] {
+    const out: LanLocalSendFavoriteChannel[] = [];
+    const seen = new Set<string>();
+    for (const raw of Array.isArray(favorites) ? favorites : []) {
+        const item: any = raw;
+        if (!item || typeof item !== "object") continue;
+        const proto = String(item.protocol || "").trim().toLowerCase();
+        if (proto && proto !== "localsend") continue;
+        let host = String(item.address || "").trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+        host = host.replace(/^\[|\]$/g, "").trim();
+        if (!host) continue;
+        const rawPort = Math.round(Number(item.port) || 0);
+        const port = rawPort >= 1 && rawPort <= 65535 ? rawPort : LOCALSEND_DEFAULT_PORT;
+        const tls = item.tls === true;
+        const baseUrl = `${tls ? "https" : "http"}://${formatLanHostForUrl(host)}:${port}`;
+        const key = baseUrl.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({
+            deviceId: String(item.deviceId || ""),
+            host,
+            port,
+            tls,
+            baseUrl,
+            fingerprint: String(item.fingerprint || "").trim().toUpperCase(),
+        });
+    }
+    return out;
+}
+
+export interface LanLocalSendStagedScanOptions extends LanLocalSendScanOptions {
+    graceMs?: number;
+    maxInterfaces?: number;
+    interfaceIps?: string[];
+    favorites?: unknown;
+    announce?: () => {ok?: boolean; message?: string} | string | void;
+    probeFavorites?: (channels: LanLocalSendFavoriteChannel[], timeoutMs: number, signal?: AbortSignal) => Promise<{probes: number; foundPeers: LanPeer[]}>;
+    runSubnetScan?: (options: LanLocalSendScanOptions & {interfaceIps?: string[]; hosts?: string[]}) => Promise<LanLocalSendScanState & {foundPeers: LanPeer[]}>;
+    wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
+    confirmationCount?: () => number;
+}
+
+export interface LanLocalSendStagedScanResult {
+    startedAt: number;
+    endedAt: number;
+    durationMs: number;
+    graceMs: number;
+    maxInterfaces: number;
+    announcement: string;
+    favoriteChannels: number;
+    favoriteProbes: number;
+    favoriteFound: number;
+    confirmations: number;
+    escalated: boolean;
+    canceled: boolean;
+    interfaces: string[];
+    scannedInterfaces: string[];
+    scannedHosts: number;
+    probes: number;
+    subnetProbes: number;
+    found: number;
+    foundPeers: LanPeer[];
+    subnet: LanLocalSendScanState | null;
+}
+
+function waitLanLocalSendStagedGrace(ms: number, signal?: AbortSignal): Promise<void> {
+    if (!(ms > 0) || signal?.aborted) return Promise.resolve();
+    return new Promise<void>(resolve => {
+        let done = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finish = (): void => {
+            if (done) return;
+            done = true;
+            if (timer !== undefined) clearTimeout(timer);
+            try { signal?.removeEventListener("abort", finish); } catch { /* 忽略 */ }
+            resolve();
+        };
+        timer = setTimeout(finish, ms);
+        try { signal?.addEventListener("abort", finish, {once: true}); } catch { /* 忽略 */ }
+    });
+}
+
+/** 探测收藏的第三方互传已知通道：优先 v2 register（HTTPS 用保存的指纹固定校验），404/405/501 回退 v3 握手。 */
+async function probeLanLocalSendFavoriteChannels(channels: LanLocalSendFavoriteChannel[], timeoutMs: number, signal?: AbortSignal): Promise<{probes: number; foundPeers: LanPeer[]}> {
+    const found = new Map<string, LanPeer>();
+    let probes = 0;
+    let nextIndex = 0;
+    const worker = async (): Promise<void> => {
+        while (nextIndex < channels.length) {
+            const channel = channels[nextIndex++];
+            if (signal?.aborted) return;
+            probes++;
+            try {
+                const expected = channel.tls && channel.fingerprint ? channel.fingerprint : undefined;
+                let res: any;
+                try {
+                    res = await lanTempLocalSendRegister(channel.baseUrl, timeoutMs, signal, expected);
+                } catch (e) {
+                    const status = Number((e as any)?.status || 0);
+                    if (status === 404 || status === 405 || status === 501) {
+                        res = await lanTempLocalSendV3Probe(channel.baseUrl, timeoutMs, signal);
+                    } else {
+                        throw e;
+                    }
+                }
+                const peer = observeLocalSendRegisterPeer({
+                    name: res?.name,
+                    address: channel.host,
+                    port: channel.port,
+                    tls: channel.tls,
+                    fingerprint: res?.fingerprint,
+                    version: res?.version,
+                    deviceModel: res?.deviceModel,
+                    download: res?.download === true,
+                });
+                if (peer) found.set(peer.deviceId, peer);
+            } catch (e) {
+                if (!signal?.aborted) {
+                    try {
+                        recordLanDeviceOutbound({
+                            baseUrl: channel.baseUrl,
+                            protocol: channel.tls ? "https" : "http",
+                            host: channel.host,
+                            port: channel.port,
+                            ok: false,
+                            error: redactLanTempHttpErrorText((e as Error)?.message || e),
+                        });
+                    } catch { /* 忽略发现记录异常 */ }
+                }
+            }
+        }
+    };
+    await Promise.all(Array.from({length: Math.min(8, channels.length)}, () => worker()));
+    return {probes, foundPeers: Array.from(found.values())};
+}
+
+/** 参考 LocalSend StartSmartScan / StartStagedScan / discovery::discover_staged 的分级快速发现：
+ *  先主动公告并探测收藏的已知通道（廉价阶段），等待 grace（默认 1 秒）后若期间没有任何确认（新设备或已知设备重新确认），
+ *  才回退扫描本机至多 3 个 IPv4 网卡的 /24 子网；任一阶段确认到设备即跳过昂贵的子网探测。 */
+export async function startLanLocalSendStagedScan(options: LanLocalSendStagedScanOptions = {}): Promise<LanLocalSendStagedScanResult> {
+    const startedAt = Date.now();
+    const plugin = options.plugin || (globalThis as any)?.syfePlugin;
+    const graceMs = Math.max(0, Math.min(10000, Math.round(options.graceMs === undefined ? 1000 : Number(options.graceMs) || 0)));
+    const rawMaxInterfaces = options.maxInterfaces === undefined ? 3 : Number(options.maxInterfaces);
+    const maxInterfaces = Number.isFinite(rawMaxInterfaces) ? Math.max(1, Math.min(16, Math.round(rawMaxInterfaces))) : 3;
+    const allInterfaces: string[] = [];
+    const rawInterfaces = Array.isArray(options.interfaceIps) ? options.interfaceIps : lanLocalIPv4(plugin);
+    for (const raw of rawInterfaces) {
+        const ip = String(raw || "").trim();
+        if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip) && ip.split(".").every(n => Number(n) >= 0 && Number(n) <= 255) && !allInterfaces.includes(ip)) {
+            allInterfaces.push(ip);
+        }
+    }
+    const candidates = allInterfaces.slice(0, maxInterfaces);
+    const countConfirmations = options.confirmationCount || getLanDiscoveryConfirmationCount;
+    const confirmationsBefore = Number(countConfirmations()) || 0;
+    let announcement = "";
+    try {
+        if (options.announce) {
+            const a = options.announce();
+            announcement = typeof a === "string" ? a : String((a && a.message) || "");
+        } else {
+            const a = announceLanDiscoveryNow();
+            announcement = String(a?.message || "");
+        }
+    } catch (e) {
+        announcement = `主动公告失败：${redactLanTempHttpErrorText((e as Error)?.message || e)}`;
+    }
+    const favoriteChannels = buildLanLocalSendFavoriteChannels(options.favorites === undefined ? listLanTempFavorites() : options.favorites);
+    const timeoutMs = Math.max(150, Math.min(10000, Math.round(Number(options.timeoutMs) || 500)));
+    let favoriteResult: {probes: number; foundPeers: LanPeer[]} = {probes: 0, foundPeers: []};
+    if (!options.signal?.aborted && favoriteChannels.length) {
+        try {
+            favoriteResult = options.probeFavorites
+                ? await options.probeFavorites(favoriteChannels, timeoutMs, options.signal)
+                : await probeLanLocalSendFavoriteChannels(favoriteChannels, timeoutMs, options.signal);
+        } catch { /* 收藏探测失败不阻断后续阶段 */ }
+    }
+    if (!options.signal?.aborted) {
+        try {
+            await (options.wait || waitLanLocalSendStagedGrace)(graceMs, options.signal);
+        } catch { /* 忽略等待异常 */ }
+    }
+    const beforeSubnet = options.signal?.aborted === true;
+    const confirmations = Math.max(0, (Number(countConfirmations()) || 0) - confirmationsBefore);
+    const escalated = !beforeSubnet && confirmations === 0;
+    let subnet: (LanLocalSendScanState & {foundPeers: LanPeer[]}) | null = null;
+    if (escalated) {
+        const runSubnet = options.runSubnetScan || scanLanLocalSendSubnets;
+        try {
+            subnet = await runSubnet({
+                port: options.port,
+                timeoutMs: options.timeoutMs,
+                concurrency: options.concurrency,
+                protocols: options.protocols,
+                signal: options.signal,
+                plugin,
+                onProgress: options.onProgress,
+                interfaceIps: candidates,
+            });
+        } catch { /* 子网扫描失败按无结果处理 */ }
+    }
+    const canceled = beforeSubnet || options.signal?.aborted === true || subnet?.canceled === true;
+    const foundMap = new Map<string, LanPeer>();
+    for (const peer of favoriteResult.foundPeers || []) foundMap.set(peer.deviceId, peer);
+    if (subnet) {
+        for (const peer of subnet.foundPeers || []) foundMap.set(peer.deviceId, peer);
+    } else if (!canceled) {
+        // 未升级子网但期间有确认（例如入站 register/其他发现通道）：把本轮内确认的 LocalSend 设备并入结果
+        for (const peer of listLanPeers()) {
+            if (peer.protocol === "localsend" && peer.lastSeen >= startedAt && !foundMap.has(peer.deviceId)) {
+                foundMap.set(peer.deviceId, peer);
+            }
+        }
+    }
+    const foundPeers = Array.from(foundMap.values());
+    const endedAt = Date.now();
+    return {
+        startedAt,
+        endedAt,
+        durationMs: endedAt - startedAt,
+        graceMs,
+        maxInterfaces,
+        announcement,
+        favoriteChannels: favoriteChannels.length,
+        favoriteProbes: favoriteResult.probes || 0,
+        favoriteFound: (favoriteResult.foundPeers || []).length,
+        confirmations,
+        escalated,
+        canceled,
+        interfaces: candidates,
+        scannedInterfaces: subnet ? subnet.interfaces : [],
+        scannedHosts: subnet ? subnet.scannedHosts : 0,
+        probes: (favoriteResult.probes || 0) + (subnet ? subnet.probes : 0),
+        subnetProbes: subnet ? subnet.probes : 0,
+        found: foundPeers.length,
+        foundPeers,
+        subnet: subnet ? {...subnet} : null,
+    };
+}
+
+/** 0.6.577 分级快速发现自检：纯内存依赖注入验证「收藏通道 → 宽限等待 → 有确认跳过 /24 子网 / 无确认回退且最多 3 网卡 → 去重合并 → 取消保护 → 真实确认计数器」。 */
+export async function lanTempStagedScan0577ForTest(_plugin?: any, _opts?: {graceMs?: number}): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: string}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const add = (name: string, pass: boolean, detail?: string): void => { checks.push({name, pass: !!pass, ...(detail ? {detail} : {})}); };
+    const makePeer = (deviceId: string, address: string, port: number, extra: Partial<LanPeer> = {}): LanPeer => ({
+        deviceId, name: "测试设备", address, port: port, roots: [], lastSeen: Date.now(), tempEnabled: true,
+        protocol: "localsend", version: "2.2", deviceModel: "Test", tls: false, ...extra,
+    });
+
+    try {
+        const channels = buildLanLocalSendFavoriteChannels([
+            {deviceId: "ls:1", name: "A", address: "192.168.1.20", port: 53317, protocol: "localsend", tls: true, fingerprint: "aa"},
+            {deviceId: "ls:1dup", name: "A2", address: "192.168.1.20", port: 53317, protocol: "localsend", tls: true, fingerprint: "aa"},
+            {deviceId: "syfe:2", name: "B", address: "192.168.1.21", port: 39099, protocol: "syfe", tls: false},
+            {deviceId: "ls:3", name: "C", address: "192.168.1.22", port: 0, protocol: "localsend", tls: false},
+        ]);
+        add("favorite_channels", channels.length === 2 && channels[0].baseUrl === "https://192.168.1.20:53317" && channels[0].fingerprint === "AA" && channels[1].baseUrl === "http://192.168.1.22:53317", JSON.stringify(channels));
+    } catch (e) { add("favorite_channels", false, String((e as Error)?.message || e)); }
+
+    try {
+        const peerB = makePeer("localsend:SUB-B", "192.168.3.44", 53317);
+        let announceCalls = 0, waitMs = -1, subnetCalls = 0;
+        let subnetInterfaces: string[] = [];
+        const res = await startLanLocalSendStagedScan({
+            favorites: [],
+            interfaceIps: ["192.168.1.5", "192.168.2.5", "192.168.3.5", "192.168.4.5", "192.168.5.5"],
+            graceMs: 35,
+            timeoutMs: 300,
+            announce: () => { announceCalls++; return {ok: true, message: "fake announce"}; },
+            wait: async (ms) => { waitMs = ms; },
+            confirmationCount: () => 10,
+            probeFavorites: async () => ({probes: 0, foundPeers: []}),
+            runSubnetScan: async (o) => {
+                subnetCalls++;
+                subnetInterfaces = [...(o.interfaceIps || [])];
+                return {
+                    startedAt: Date.now(), endedAt: Date.now(), durationMs: 1, interfaces: subnetInterfaces, skippedInterfaces: [],
+                    scannedHosts: subnetInterfaces.length * 254, probes: 2, found: 1, canceled: false, foundPeers: [peerB],
+                };
+            },
+        });
+        const pass = res.escalated === true && res.canceled === false && res.confirmations === 0 && subnetCalls === 1
+            && subnetInterfaces.length === 3 && subnetInterfaces[2] === "192.168.3.5"
+            && announceCalls === 1 && waitMs === 35 && res.found === 1 && res.foundPeers[0]?.deviceId === peerB.deviceId
+            && res.scannedInterfaces.length === 3 && res.subnetProbes === 2 && res.probes === 2;
+        add("escalate_subnet_limit", pass, JSON.stringify({escalated: res.escalated, subnetCalls, subnetInterfaces, waitMs, found: res.found, probes: res.probes}));
+    } catch (e) { add("escalate_subnet_limit", false, String((e as Error)?.stack || e)); }
+
+    try {
+        const favoritePeer = makePeer("localsend:FAV-A", "192.168.9.9", 53317, {name: "收藏设备"});
+        let counter = 20, subnetCalled = false, probeChannelCount = -1, waitMs = -1;
+        const res = await startLanLocalSendStagedScan({
+            favorites: [{deviceId: "localsend:FAV-A", name: "收藏设备", address: "192.168.9.9", port: 53317, protocol: "localsend", tls: false}],
+            interfaceIps: ["192.168.1.5", "192.168.2.5"],
+            graceMs: 20,
+            announce: () => "fake announce",
+            wait: async (ms) => { waitMs = ms; },
+            confirmationCount: () => counter,
+            probeFavorites: async (chans) => { probeChannelCount = chans.length; counter++; return {probes: 1, foundPeers: [favoritePeer]}; },
+            runSubnetScan: async () => { subnetCalled = true; throw new Error("subnet scan should be skipped"); },
+        });
+        const pass = res.escalated === false && res.confirmations === 1 && !subnetCalled && probeChannelCount === 1
+            && res.favoriteChannels === 1 && res.favoriteProbes === 1 && res.favoriteFound === 1 && waitMs === 20
+            && res.found === 1 && res.foundPeers[0]?.deviceId === favoritePeer.deviceId && res.scannedInterfaces.length === 0 && res.scannedHosts === 0;
+        add("confirm_skips_subnet", pass, JSON.stringify({escalated: res.escalated, confirmations: res.confirmations, subnetCalled, probeChannelCount, waitMs, found: res.found}));
+    } catch (e) { add("confirm_skips_subnet", false, String((e as Error)?.stack || e)); }
+
+    try {
+        const peerDup = makePeer("localsend:DUP-1", "10.0.0.8", 53317, {name: "收藏旧名"});
+        let defaultWait = -1, defaultInterfaces: string[] = [];
+        const res = await startLanLocalSendStagedScan({
+            favorites: [{deviceId: "localsend:DUP-1", name: "收藏旧名", address: "10.0.0.8", port: 53317, protocol: "localsend"}],
+            interfaceIps: ["10.0.0.1", "10.0.1.1", "10.0.2.1", "10.0.3.1"],
+            announce: () => undefined,
+            wait: async (ms) => { defaultWait = ms; },
+            confirmationCount: () => 0,
+            probeFavorites: async () => ({probes: 1, foundPeers: [peerDup]}),
+            runSubnetScan: async (o) => {
+                defaultInterfaces = [...(o.interfaceIps || [])];
+                return {
+                    startedAt: Date.now(), endedAt: Date.now(), durationMs: 1, interfaces: defaultInterfaces, skippedInterfaces: [],
+                    scannedHosts: defaultInterfaces.length * 254, probes: 2, found: 1, canceled: false,
+                    foundPeers: [{...peerDup, name: "子网新名"}],
+                };
+            },
+        });
+        const pass = defaultWait === 1000 && res.graceMs === 1000 && res.maxInterfaces === 3 && defaultInterfaces.length === 3
+            && defaultInterfaces[2] === "10.0.2.1" && res.escalated === true && res.found === 1 && res.foundPeers[0]?.name === "子网新名"
+            && res.favoriteProbes === 1 && res.subnetProbes === 2 && res.probes === 3;
+        add("defaults_and_dedup", pass, JSON.stringify({defaultWait, defaultInterfaces, escalated: res.escalated, found: res.found, name: res.foundPeers[0]?.name, probes: res.probes}));
+    } catch (e) { add("defaults_and_dedup", false, String((e as Error)?.stack || e)); }
+
+    try {
+        const ac = new AbortController();
+        ac.abort();
+        let abortedProbe = false, abortedSubnet = false;
+        const res = await startLanLocalSendStagedScan({
+            signal: ac.signal,
+            favorites: [{deviceId: "localsend:X", name: "X", address: "192.168.1.30", port: 53317, protocol: "localsend"}],
+            interfaceIps: ["192.168.1.5"],
+            announce: () => undefined,
+            wait: async () => undefined,
+            confirmationCount: () => 0,
+            probeFavorites: async () => { abortedProbe = true; return {probes: 0, foundPeers: []}; },
+            runSubnetScan: async () => { abortedSubnet = true; throw new Error("should not scan"); },
+        });
+        const pass = res.canceled === true && res.escalated === false && !abortedProbe && !abortedSubnet && res.found === 0 && res.favoriteProbes === 0;
+        add("abort_skips_stages", pass, JSON.stringify({canceled: res.canceled, escalated: res.escalated, abortedProbe, abortedSubnet, found: res.found}));
+    } catch (e) { add("abort_skips_stages", false, String((e as Error)?.stack || e)); }
+
+    try {
+        resetLanDiscoveryStoreForTest();
+        clearLanPeers();
+        const before = getLanDiscoveryConfirmationCount();
+        const observed = observeLocalSendRegisterPeer({name: "0577测试设备", address: "192.168.77.77", port: 53317, tls: false, fingerprint: "0577TESTFINGERPRINTABCDEF", version: "2.2", deviceModel: "Test"});
+        const after = getLanDiscoveryConfirmationCount();
+        const pass = !!observed && before === 0 && after === 1;
+        add("confirmation_counter", pass, JSON.stringify({observed: !!observed, before, after}));
+    } catch (e) { add("confirmation_counter", false, String((e as Error)?.stack || e)); }
+    finally {
+        try { resetLanDiscoveryStoreForTest(); } catch { /* 忽略 */ }
+        try { clearLanPeers(); } catch { /* 忽略 */ }
+    }
+
+    return {ok: checks.every(c => c.pass), checks};
 }
 
 const LOCAL_SEND_MIME_BY_EXT: Record<string, string> = {"123":"application/vnd.lotus-1-2-3",

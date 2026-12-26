@@ -29,7 +29,7 @@ import {
     listLanTempFavorites,
     normalizeLanTempFavoriteTarget,
     removeLanTempFavorite,
-    scanLanLocalSendSubnets,
+    startLanLocalSendStagedScan,
     validateLanTempFavoriteDraft,
     type LanTempConnection,
     type LanTempFavoriteInput,
@@ -1062,14 +1062,17 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 }
                 httpScanInFlight = true;
                 render();
-                showMessage("正在通过 HTTP(S) 探测本机各网卡所在 /24 子网的局域网互传设备…", 2500, "info");
+                showMessage("正在通过公告与收藏设备快速发现局域网互传设备（无确认时回退 /24 子网扫描）…", 2500, "info");
                 try {
-                    const res = await scanLanLocalSendSubnets({plugin: plugin as any});
+                    const res = await startLanLocalSendStagedScan({plugin: plugin as any});
                     if (disposed) return;
                     if (res.found > 0) {
-                        showMessage(`扫描完成：发现 ${res.found} 台局域网互传设备`, 3500, "info");
+                        if (res.escalated) showMessage(`扫描完成：发现 ${res.found} 台局域网互传设备`, 3500, "info");
+                        else showMessage(`快速发现完成：已确认 ${res.found} 台局域网互传设备（已跳过 /24 子网扫描）`, 3500, "info");
+                    } else if (!res.escalated) {
+                        showMessage("快速发现完成：未确认局域网互传设备（已检查公告与收藏设备，已跳过 /24 子网扫描）", 3500, "info");
                     } else if (res.interfaces.length) {
-                        showMessage(`扫描完成：已探测 ${res.interfaces.length} 个网卡的 /24 子网，未发现局域网互传设备`, 3500, "info");
+                        showMessage(`扫描完成：已探测 ${res.scannedInterfaces.length || res.interfaces.length} 个网卡的 /24 子网，未发现局域网互传设备`, 3500, "info");
                     } else {
                         showMessage("未检测到可扫描的 IPv4 网卡，请检查网络接口白名单/黑名单", 3500, "info");
                     }

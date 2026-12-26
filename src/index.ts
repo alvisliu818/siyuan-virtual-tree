@@ -523,7 +523,7 @@ import {
     validateLanTempSingleFileName,
     renameLanTempPendingFile,
     handleLocalSendCancelNotification, parseLanTempLocalSendAddress, verifyLanTempPin,
-    lanTempLocalSendRegister, lanTempLocalSendProbe, redactLanTempHttpErrorText, scanLanLocalSendHosts, scanLanLocalSendSubnets, getLanLocalSendScanSnapshot,
+    lanTempLocalSendRegister, lanTempLocalSendProbe, redactLanTempHttpErrorText, scanLanLocalSendHosts, scanLanLocalSendSubnets, startLanLocalSendStagedScan, getLanLocalSendScanSnapshot,
     lanTempLocalSendV3Nonce, lanTempLocalSendV3Register, lanTempLocalSendV3Probe,
     getLanTempWebSharePagesSnapshot, getLanTempWebUploadHtmlForTest, resolveLanTempWebSharePagesDir, ensureLanTempWebSharePagesDir, resolveLocalSendSenderIdentity,
     localSendDownloadContentDisposition,
@@ -536,6 +536,7 @@ import {
     lanTempDiskSpace0572ForTest,
     lanWebUploadCancel0573ForTest,
     lanTempWebDownloadPreview0576ForTest,
+    lanTempStagedScan0577ForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     handleLanTempRequest,
     localSendRawRequest,
@@ -13025,6 +13026,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return await scanLanLocalSendSubnets({...(opts || {}), plugin: this as any});
     }
 
+    /** 测试用：分级快速发现（公告 + 收藏已知通道 → 宽限 1 秒 → 无确认才回退 /24 子网，至多 3 个网卡）。 */
+    async startLocalSendStagedScanForTest(opts: any = {}): Promise<any> {
+        return await startLanLocalSendStagedScan({...(opts || {}), plugin: this as any});
+    }
+
     localSendScanSnapshotForTest(): any {
         return getLanLocalSendScanSnapshot();
     }
@@ -13689,6 +13695,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             },
             ok: envOk && httpOk,
         };
+    }
+
+    /** 测试用：0.6.577 分级快速发现扫描（LocalSend StartSmartScan / StartStagedScan / discover_staged）。 */
+    async lanTempStagedScan0577ForTestHook(opts?: {graceMs?: number}): Promise<any> {
+        return await lanTempStagedScan0577ForTest(this as any, opts);
     }
 
     /** 测试用：0.6.576 网页共享下载单文本文件内联预览（参考 LocalSend web_download_preview_test）。 */

@@ -73,7 +73,7 @@ import {
     renameLanTempPendingFile,
     resetLanTempPendingSelection,
     resolveLanTempReceiveDir,
-    scanLanLocalSendSubnets,
+    startLanLocalSendStagedScan,
     setLanTempPendingDestination,
     startLanTempDownloadShare,
     stopLanTempDownloadShare,
@@ -2361,15 +2361,17 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         scanLsBtn.disabled = true;
         scanLsBtn.textContent = "扫描中…";
         try {
-            if (lanTempReceiveSupported()) {
-                try { refreshLanDiscovery(); } catch { /* 忽略广播失败 */ }
-            }
-            const res = await scanLanLocalSendSubnets({plugin: plugin as any});
+            const res = await startLanLocalSendStagedScan({plugin: plugin as any});
             if (closed) return;
             renderPeers(true);
-            if (res.found > 0) showMessage(`发现 ${res.found} 台局域网互传设备`, 3000, "info");
-            else if (res.interfaces.length) showMessage(`已探测 ${res.interfaces.length} 个网卡的 /24 子网，未发现局域网互传设备`, 3500, "info");
-            else showMessage("未检测到可扫描的 IPv4 网卡，请检查网络接口白名单/黑名单", 3500, "info");
+            if (res.found > 0) {
+                if (res.escalated) showMessage(`发现 ${res.found} 台局域网互传设备`, 3000, "info");
+                else showMessage(`快速发现已确认 ${res.found} 台局域网互传设备（已跳过 /24 子网扫描）`, 3000, "info");
+            } else if (!res.escalated) {
+                showMessage("快速发现未确认局域网互传设备（已检查公告与收藏设备，已跳过 /24 子网扫描）", 3500, "info");
+            } else if (res.interfaces.length) {
+                showMessage(`已探测 ${res.scannedInterfaces.length || res.interfaces.length} 个网卡的 /24 子网，未发现局域网互传设备`, 3500, "info");
+            } else showMessage("未检测到可扫描的 IPv4 网卡，请检查网络接口白名单/黑名单", 3500, "info");
         } catch (e) {
             if (!closed) showMessage(`扫描失败：${(e as Error)?.message || e}`, 4000, "error");
         } finally {

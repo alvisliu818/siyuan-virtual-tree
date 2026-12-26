@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.577",
+        title: "分级快速发现扫描",
+        body: [
+            "- 参考 LocalSend `StartSmartScan` / `StartStagedScan` / `discover_staged` / `discover_known_http_channels`：局域网互传扫描改为分级快速发现，先主动公告并探测收藏的已知 LocalSend 通道，等待 1 秒宽限期后仅当期间没有任何设备被确认（新设备或已知设备重新确认）才回退 /24 子网探测，且默认最多扫描前 3 个 IPv4 网卡",
+            "- 新增发现确认累计计数器 `getLanDiscoveryConfirmationCount`（出站 register 成功与入站请求确认都会累加），收藏通道优先走 v2 register（HTTPS 使用保存指纹固定校验），404/405/501 回退 v3 nonce+register 握手；确认到设备即跳过昂贵的子网扫描，并在结果中合并收藏与子网发现的设备去重",
+            "- 局域网收发面板与设备侧栏的「扫描」入口统一接入分级扫描并显示是否快捷跳过子网；保留原 `/24` 子网扫描与测试接口不删除",
+            "- 新增 `buildLanLocalSendFavoriteChannels`、`startLanLocalSendStagedScan`、`lanTempStagedScan0577ForTest` 自检及 `lanTempStagedScan0577ForTestHook`；所有改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.576",
         title: "网页共享下载文本预览",
         body: [
