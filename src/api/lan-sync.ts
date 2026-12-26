@@ -3728,16 +3728,20 @@ export function lanSyncWriteFileNoFollowSync(f: any, full: string, rel: string, 
 }
 
 /**
- * 首轮（无基线）同内容快捷判定（参考 Syncthing f07853b51：应用元数据快捷路径前必须验证本地变化）：
- * - 两侧哈希算法一致时直接按哈希结论拍板（相同→同内容，不同→绝不能因 mtime 接近而跳过）；
- * - 两侧体积都已知且不同 → 直接判定不同内容；
- * - mtime 接近（≤2s）且无相反证据（哈希/体积）时保留「自己写过去的」快捷路径；
- * - 返回 null 表示证据不足，仍需读取内容或请求远端 stat 后再判断。
+ * 首轮（无基线）同内容快捷判定（参考 Syncthing f07853b51：应用元数据快捷路径前必须验证本地变化；
+ * 参考 d6d0181f7：条目一致性必须比较内容证据，不能只凭 mtime 忽略大小/块差异）：
+ * - 两侧体积都已知且不同 → 直接判定不同内容（即使哈希声明相同也不采信）；
+ * - 两侧哈希算法一致时按哈希结论拍板（相同→同内容，不同→绝不能因 mtime 接近而跳过）；
+ * - 仅当两侧体积都已知且相等、mtime 接近（≤2s）时才保留「自己写过去的」快捷路径；
+ * - 体积未知（如移动端内核扫描返回 -1）时不凭 mtime 拍板，返回 null 继续探体积/读内容比对。
  */
 export function lanSyncFirstSyncFastSameContent(
     l: {size?: number; mtimeMs?: number; hash?: string},
     r: {size?: number; mtimeMs?: number; hash?: string},
 ): boolean | null {
+    const lSize = sizeKnown(l?.size);
+    const rSize = sizeKnown(r?.size);
+    if (lSize && rSize && l.size !== r.size) return false;
     const lh = String(l?.hash || "").trim();
     const rh = String(r?.hash || "").trim();
     const lc = lh.indexOf(":");
@@ -3745,13 +3749,40 @@ export function lanSyncFirstSyncFastSameContent(
     if (lc > 0 && rc > 0 && lh.slice(0, lc) === rh.slice(0, rc)) {
         return lh.slice(lc + 1) === rh.slice(rc + 1);
     }
-    const lSize = sizeKnown(l?.size);
-    const rSize = sizeKnown(r?.size);
-    if (lSize && rSize && l.size !== r.size) return false;
     const lm = Number(l?.mtimeMs || 0);
     const rm = Number(r?.mtimeMs || 0);
-    if (lm > 0 && rm > 0 && Math.abs(lm - rm) <= 2000) return true;
+    if (lSize && rSize && lm > 0 && rm > 0 && Math.abs(lm - rm) <= 2000) return true;
     return null;
+}
+
+/**
+ * 应用「同内容仅补基线」快捷路径前，核对本地扫描快照是否仍是当前磁盘状态（参考 Syncthing f07853b51）：
+ * 文件消失、大小与扫描时已知大小不一致、或 mtime 偏离扫描快照超过 2 秒时返回 false，
+ * 调用方应跳过本轮并等待下一轮重新扫描，避免拿过期的本机元数据直接提交基线或覆盖新改动。
+ */
+export async function lanSyncVerifyScannedLocalItem(
+    localFs: Pick<SyncFs, "stat">,
+    localRoot: string,
+    rel: string,
+    meta: {size?: number; mtimeMs?: number},
+): Promise<boolean> {
+    if (!localFs || typeof localFs.stat !== "function") return false;
+    try {
+        const st = await localFs.stat(localRoot, rel);
+        if (!st) return false;
+        if (sizeKnown(meta?.size)) {
+            if (!sizeKnown(st.size) || st.size !== meta.size) return false;
+        }
+        const expectedM = Number(meta?.mtimeMs || 0);
+        const actualM = Number(st.mtimeMs || 0);
+        if (expectedM > 0) {
+            if (!Number.isFinite(actualM) || actualM <= 0) return false;
+            if (Math.abs(actualM - expectedM) > 2000) return false;
+        }
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 /** 判断 candidate 是否 origRel 的冲突副本（兼容本插件中文名与 Syncthing .sync-conflict- 命名） */
@@ -12753,10 +12784,14 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // ④ 体积一致且不太大 → 拉下来算 SHA-256 比对,一致就只补基线。
     // 比对有预算(每轮最多 120 个 / 每个 ≤8MB),避免首轮把手机整库读一遍。
     const sameBudget = {n: 0};
-    const firstSyncSameContent = async (rel: string, l: FileMeta, r: FileMeta): Promise<boolean> => {
+    const firstSyncSameContent = async (rel: string, l: FileMeta, r: FileMeta): Promise<"same" | "different" | "stale"> => {
         const fast = lanSyncFirstSyncFastSameContent(l, r);
-        if (fast !== null) return fast;
-        if (sameBudget.n >= 120) return false;
+        if (fast === false) return "different";
+        if (fast === true) {
+            if (!(await lanSyncVerifyScannedLocalItem(localFs, localRoot, rel, l))) return "stale";
+            return "same";
+        }
+        if (sameBudget.n >= 120) return "different";
         let rs = r.size;
         if (!sizeKnown(rs) && remote.stat) {
             try {
@@ -12764,34 +12799,40 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 if (st && sizeKnown(st.size)) rs = st.size;
             } catch { /* 拿不到就放弃比对,按冲突处理 */ }
         }
-        if (!sizeKnown(rs) || !sizeKnown(l.size) || rs !== l.size) return false;
-        if (rs > 8 * 1024 * 1024) return false;
+        if (!sizeKnown(rs) || !sizeKnown(l.size) || rs !== l.size) return "different";
+        if (rs > 8 * 1024 * 1024) return "different";
         sameBudget.n++;
         try {
             const rb = await remote.read(rel);
             const bytes = base64ToBytes(rb.dataBase64);
             const rh = await sha256Hex(bytes);
             // 远端哈希可能是 OneDrive qx:/sha1: 等别的算法，不能直接和本地 sha256 比
-            if (r.hash && r.hash.startsWith("sha256:") && r.hash !== rh) return false;
+            if (r.hash && r.hash.startsWith("sha256:") && r.hash !== rh) return "different";
             let lh = l.hash;
             if (!lh) {
                 const lb = await localFs.read(localRoot, rel);
                 lh = await sha256Hex(base64ToBytes(lb.dataBase64));
             }
-            return !!lh && lh === rh;
+            if (!lh || lh !== rh) return "different";
+            if (!(await lanSyncVerifyScannedLocalItem(localFs, localRoot, rel, l))) return "stale";
+            return "same";
         } catch {
-            return false;
+            return "different";
         }
     };
     // 已有基线且两侧都改过时，再确认一次两份最终内容是否其实相同:
     // 冲突判定看的是「各自相对基线有没有变化」，两侧同时落盘相同内容（例如别的
     // 同步器/多端同时写入同一份文件）也会同时被判为已修改，不能因此多造冲突副本。
-    const sameContentAcrossSides = async (rel: string, l: FileMeta, r: FileMeta): Promise<boolean> => {
+    // 参考 Syncthing d6d0181f7：不能只凭元数据忽略内容差异；参考 f07853b51：
+    // 提交同内容基线前核对本地扫描快照仍与磁盘一致，过期则返回 stale 等下一轮重扫。
+    const sameContentAcrossSides = async (rel: string, l: FileMeta, r: FileMeta): Promise<"same" | "different" | "stale"> => {
         if (l.hash && r.hash) {
             const li = l.hash.indexOf(":");
             const ri = r.hash.indexOf(":");
             if (li > 0 && ri > 0 && l.hash.slice(0, li) === r.hash.slice(0, ri)) {
-                return l.hash === r.hash;
+                if (l.hash !== r.hash) return "different";
+                if (!(await lanSyncVerifyScannedLocalItem(localFs, localRoot, rel, l))) return "stale";
+                return "same";
             }
         }
         let rs = r.size;
@@ -12801,17 +12842,19 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 if (st && sizeKnown(st.size)) rs = st.size;
             } catch { /* 拿不到大小就按冲突处理 */ }
         }
-        if (!sizeKnown(rs) || !sizeKnown(l.size) || rs !== l.size) return false;
-        if (rs > 8 * 1024 * 1024) return false;
-        if (sameBudget.n >= 120) return false;
+        if (!sizeKnown(rs) || !sizeKnown(l.size) || rs !== l.size) return "different";
+        if (rs > 8 * 1024 * 1024) return "different";
+        if (sameBudget.n >= 120) return "different";
         sameBudget.n++;
         try {
             const [lb, rb] = await Promise.all([localFs.read(localRoot, rel), remote.read(rel)]);
             const lh = await sha256Hex(base64ToBytes(lb.dataBase64));
             const rh = await sha256Hex(base64ToBytes(rb.dataBase64));
-            return !!lh && lh === rh;
+            if (!lh || lh !== rh) return "different";
+            if (!(await lanSyncVerifyScannedLocalItem(localFs, localRoot, rel, l))) return "stale";
+            return "same";
         } catch {
-            return false;
+            return "different";
         }
     };
     const resolveConflict = async (rel: string, l: FileMeta, r: FileMeta): Promise<void> => {
@@ -13713,7 +13756,12 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         // 「以前同步过但基线丢了」(换设备、清理过基线),不该被当成冲突。
         if (!b) {
             const same = await firstSyncSameContent(rel, l, r);
-            if (same) {
+            if (same === "stale") {
+                plan(rel, "skip", l, r, "本机文件在扫描后发生变化,下一轮重新扫描");
+                skipRel(rel, "本机文件在扫描后发生变化,本轮跳过(下一轮重新扫描)");
+                continue;
+            }
+            if (same === "same") {
                 plan(rel, "skip", l, r, "首次同步:两侧内容一致,仅补基线");
                 commit(rel, {
                     size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs,
@@ -13773,13 +13821,21 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             continue;
         }
         // 有基线、两侧都改过，但最终内容一致:直接补基线，不再生成内容相同的冲突副本。
-        if (await sameContentAcrossSides(rel, l, r)) {
-            plan(rel, "skip", l, r, "两侧内容一致,仅更新基线");
-            commit(rel, {
-                size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs,
-                ...(l.hash ? {localHash: l.hash} : {}), ...(r.hash ? {remoteHash: r.hash} : {}),
-            });
-            continue;
+        {
+            const same = await sameContentAcrossSides(rel, l, r);
+            if (same === "stale") {
+                plan(rel, "skip", l, r, "本机文件在扫描后发生变化,下一轮重新扫描");
+                skipRel(rel, "本机文件在扫描后发生变化,本轮跳过(下一轮重新扫描)");
+                continue;
+            }
+            if (same === "same") {
+                plan(rel, "skip", l, r, "两侧内容一致,仅更新基线");
+                commit(rel, {
+                    size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs,
+                    ...(l.hash ? {localHash: l.hash} : {}), ...(r.hash ? {remoteHash: r.hash} : {}),
+                });
+                continue;
+            }
         }
         // 两侧都改:先尝试非重叠文本自动合并;失败再按逐项选择/任务级冲突策略裁决。
         if (!explicitChoice) {
@@ -16092,6 +16148,207 @@ export async function lanSyncWriteProtocol0587ForTest(): Promise<any> {
         }
         record("integration_restores_config_and_cleanup",
             configRestored && cleanupOk, `restored=${configRestored},removed=${cleanupOk}`);
+    }
+    return {skipped: false, integrationSkipped, checks, ok: checks.every(c => c.pass)};
+}
+
+/** 调试/测试：0.6.588 同内容捷径本地扫描快照核验与仅拉取条目一致性（参考 Syncthing f07853b51 / d6d0181f7）。 */
+export async function lanSyncShortcutVerify0588ForTest(plugin: PluginWithConfig): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail: String(detail).slice(0, 300)} : {})});
+    };
+    const HASH_A = "sha256:" + "a".repeat(64);
+    const HASH_B = "sha256:" + "b".repeat(64);
+    const MTIME = 1700000000000;
+    try {
+        record("size_consistency_precedes_hash_shortcut",
+            lanSyncFirstSyncFastSameContent({size: 10, mtimeMs: MTIME, hash: HASH_A}, {size: 12, mtimeMs: MTIME, hash: HASH_A}) === false
+            && lanSyncFirstSyncFastSameContent({size: 10, mtimeMs: MTIME, hash: HASH_A}, {size: 10, mtimeMs: MTIME, hash: HASH_B}) === false
+            && lanSyncFirstSyncFastSameContent({size: 10, mtimeMs: MTIME, hash: HASH_A}, {size: 10, mtimeMs: MTIME, hash: HASH_A}) === true,
+            `sizeMismatch=${lanSyncFirstSyncFastSameContent({size: 10, hash: HASH_A}, {size: 12, hash: HASH_A})},same=${lanSyncFirstSyncFastSameContent({size: 10, hash: HASH_A}, {size: 10, hash: HASH_A})}`);
+        record("mtime_shortcut_requires_known_equal_sizes",
+            lanSyncFirstSyncFastSameContent({size: 8, mtimeMs: MTIME}, {size: 8, mtimeMs: MTIME + 500}) === true
+            && lanSyncFirstSyncFastSameContent({size: -1, mtimeMs: MTIME}, {size: 8, mtimeMs: MTIME}) === null
+            && lanSyncFirstSyncFastSameContent({size: 8, mtimeMs: MTIME}, {size: -1, mtimeMs: MTIME}) === null
+            && lanSyncFirstSyncFastSameContent({size: 8, mtimeMs: MTIME}, {size: 8, mtimeMs: MTIME + 30000}) === null
+            && lanSyncFirstSyncFastSameContent({size: 8, mtimeMs: MTIME}, {size: 9, mtimeMs: MTIME}) === false,
+            `unknown=${lanSyncFirstSyncFastSameContent({size: -1, mtimeMs: MTIME}, {size: 8, mtimeMs: MTIME})},knownSame=${lanSyncFirstSyncFastSameContent({size: 8, mtimeMs: MTIME}, {size: 8, mtimeMs: MTIME})},far=${lanSyncFirstSyncFastSameContent({size: 8, mtimeMs: MTIME}, {size: 8, mtimeMs: MTIME + 30000})}`);
+        {
+            const fsOf = (statResult: any, throwStat = false): Pick<SyncFs, "stat"> => ({
+                async stat() {
+                    if (throwStat) throw new Error("stat failed");
+                    return statResult;
+                },
+            }) as any;
+            const ok1 = await lanSyncVerifyScannedLocalItem(fsOf({size: 10, mtimeMs: MTIME}), "mem://r", "a.txt", {size: 10, mtimeMs: MTIME});
+            const ok2 = await lanSyncVerifyScannedLocalItem(fsOf({size: 10, mtimeMs: MTIME + 1500}), "mem://r", "a.txt", {size: 10, mtimeMs: MTIME});
+            const missing = await lanSyncVerifyScannedLocalItem(fsOf(null), "mem://r", "a.txt", {size: 10, mtimeMs: MTIME});
+            const sizeDiff = await lanSyncVerifyScannedLocalItem(fsOf({size: 11, mtimeMs: MTIME}), "mem://r", "a.txt", {size: 10, mtimeMs: MTIME});
+            const mtimeDiff = await lanSyncVerifyScannedLocalItem(fsOf({size: 10, mtimeMs: MTIME + 5000}), "mem://r", "a.txt", {size: 10, mtimeMs: MTIME});
+            const noMtime = await lanSyncVerifyScannedLocalItem(fsOf({size: 10}), "mem://r", "a.txt", {size: 10, mtimeMs: MTIME});
+            const threw = await lanSyncVerifyScannedLocalItem(fsOf(null, true), "mem://r", "a.txt", {size: 10, mtimeMs: MTIME});
+            record("snapshot_verify_accepts_unchanged", ok1 && ok2, `exact=${ok1},drift1500=${ok2}`);
+            record("snapshot_verify_rejects_missing_or_changed",
+                !missing && !sizeDiff && !mtimeDiff && !noMtime && !threw,
+                JSON.stringify({missing, sizeDiff, mtimeDiff, noMtime, threw}));
+        }
+    } catch (e: any) {
+        record("pure_harness_exception", false, String(e?.message || e));
+    }
+
+    let integrationSkipped = true;
+    if (plugin?.config) {
+        integrationSkipped = false;
+        const enc = new TextEncoder();
+        const runId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        const task1 = `__syfe_0588_first_${runId}`;
+        const task2 = `__syfe_0588_base_${runId}`;
+        const mkRemote = (list: Record<string, any>, counters: {reads: number; writes: number}): RemoteFs => ({
+            async list() { return JSON.parse(JSON.stringify(list)); },
+            async read(rel) {
+                counters.reads++;
+                throw new Error(`unexpected remote read: ${rel}`);
+            },
+            async write() {
+                counters.writes++;
+                return {size: 0, mtimeMs: 0};
+            },
+            async remove() { counters.writes++; },
+        });
+        try {
+            // 1) 首次同步（无基线）：同内容 mtime 捷径需通过本地快照核验；扫描后已变化的本地文件跳过不写基线
+            await clearSyncBaseline(plugin as any, task1);
+            const sameBytes = enc.encode("same-content-0588");
+            const staleScanSize = 8;
+            const scan1 = {
+                "same.txt": {size: sameBytes.length, mtimeMs: MTIME},
+                "stale.txt": {size: staleScanSize, mtimeMs: MTIME},
+            };
+            const actual1: Record<string, {data: Uint8Array; size: number; mtimeMs: number}> = {
+                "same.txt": {data: sameBytes, size: sameBytes.length, mtimeMs: MTIME},
+                "stale.txt": {data: enc.encode("changed-content-0588"), size: 21, mtimeMs: MTIME + 5000},
+            };
+            const counts1 = {reads: 0, writes: 0, localReads: 0, statCalls: 0};
+            const local1: SyncFs = {
+                async scan() { return JSON.parse(JSON.stringify(scan1)); },
+                async read(_r, rel) { counts1.localReads++; return {dataBase64: bytesToBase64(actual1[rel].data), size: actual1[rel].size, mtimeMs: actual1[rel].mtimeMs}; },
+                async write(_r, rel, dataBase64, mtimeMs) {
+                    counts1.writes++;
+                    const data = base64ToBytes(dataBase64);
+                    actual1[rel] = {data, size: data.length, mtimeMs: mtimeMs || MTIME};
+                },
+                async stat(_r, rel) {
+                    counts1.statCalls++;
+                    const e = actual1[rel];
+                    return e ? {size: e.size, mtimeMs: e.mtimeMs} : null;
+                },
+                async remove(_r, rel) { delete actual1[rel]; counts1.writes++; },
+            };
+            const remote1 = mkRemote(scan1, counts1);
+            const rep1 = await runThreeWaySync(plugin as any, {
+                taskId: task1,
+                localRoot: "mem://local-0588-first",
+                localFs: local1,
+                remote: remote1,
+                remoteIdentity: "mem://remote-0588-first",
+                direction: "both",
+                rules: {includeRules: "", excludeRules: ""},
+            });
+            const base1 = await getLanSyncBaselineEntries(plugin as any, task1);
+            const plan1 = Object.fromEntries((rep1.plan || []).map(p => [p.path, p]));
+            const staleReason1 = String(plan1["stale.txt"]?.reason || rep1.skippedDetail?.find((s: any) => s.rel === "stale.txt")?.reason || "");
+            record("first_sync_fast_same_commits_baseline",
+                !!base1["same.txt"] && base1["same.txt"].size === sameBytes.length
+                && String(plan1["same.txt"]?.reason || "").includes("两侧内容一致")
+                && Number(plan1["same.txt"]?.size) === sameBytes.length,
+                JSON.stringify({base: base1["same.txt"], plan: plan1["same.txt"]}));
+            record("first_sync_stale_snapshot_skips_without_baseline",
+                !base1["stale.txt"] && plan1["stale.txt"]?.kind === "skip"
+                && /扫描后发生变化/.test(staleReason1),
+                JSON.stringify({base: base1["stale.txt"], plan: plan1["stale.txt"], staleReason1}));
+            record("first_sync_no_reads_writes_for_shortcuts",
+                counts1.localReads === 0 && counts1.reads === 0 && counts1.writes === 0
+                && counts1.statCalls === 2 && (rep1.conflicts || []).length === 0
+                && (rep1.pulled || []).length === 0 && (rep1.pushed || []).length === 0,
+                JSON.stringify({counts1, conflicts: rep1.conflicts, pulled: rep1.pulled, pushed: rep1.pushed}));
+
+            // 2) 已有基线两侧都改且扫描哈希一致：同样先核验本地快照；过期条目不覆盖基线
+            const payload2 = enc.encode("baseline-same-0588");
+            const hash2 = await sha256Hex(payload2);
+            const oldMtime = MTIME - 60000;
+            const newMtime = MTIME + 1000;
+            const oldBase = {size: 4, localMtime: oldMtime, remoteSize: 4, remoteMtime: oldMtime, localHash: HASH_A, remoteHash: HASH_A};
+            await seedLanSyncBaselineForTest(plugin as any, task2, {
+                "same2.txt": {...oldBase},
+                "stale2.txt": {...oldBase},
+            });
+            const scan2 = {
+                "same2.txt": {size: payload2.length, mtimeMs: newMtime, hash: hash2},
+                "stale2.txt": {size: payload2.length, mtimeMs: newMtime, hash: hash2},
+            };
+            const actual2: Record<string, {data: Uint8Array; size: number; mtimeMs: number}> = {
+                "same2.txt": {data: payload2, size: payload2.length, mtimeMs: newMtime},
+                "stale2.txt": {data: enc.encode("changed-after-scan-0588"), size: 24, mtimeMs: newMtime + 7000},
+            };
+            const counts2 = {reads: 0, writes: 0, localReads: 0, statCalls: 0};
+            const local2: SyncFs = {
+                async scan() { return JSON.parse(JSON.stringify(scan2)); },
+                async read(_r, rel) { counts2.localReads++; return {dataBase64: bytesToBase64(actual2[rel].data), size: actual2[rel].size, mtimeMs: actual2[rel].mtimeMs}; },
+                async write(_r, rel, dataBase64, mtimeMs) {
+                    counts2.writes++;
+                    const data = base64ToBytes(dataBase64);
+                    actual2[rel] = {data, size: data.length, mtimeMs: mtimeMs || newMtime};
+                },
+                async stat(_r, rel) {
+                    counts2.statCalls++;
+                    const e = actual2[rel];
+                    return e ? {size: e.size, mtimeMs: e.mtimeMs} : null;
+                },
+                async remove(_r, rel) { delete actual2[rel]; counts2.writes++; },
+            };
+            const remote2 = mkRemote(scan2, counts2);
+            const rep2 = await runThreeWaySync(plugin as any, {
+                taskId: task2,
+                localRoot: "mem://local-0588-base",
+                localFs: local2,
+                remote: remote2,
+                remoteIdentity: "mem://remote-0588-base",
+                direction: "both",
+                rules: {includeRules: "", excludeRules: ""},
+            });
+            const base2 = await getLanSyncBaselineEntries(plugin as any, task2);
+            const plan2 = Object.fromEntries((rep2.plan || []).map(p => [p.path, p]));
+            const staleReason2 = String(plan2["stale2.txt"]?.reason || rep2.skippedDetail?.find((s: any) => s.rel === "stale2.txt")?.reason || "");
+            record("baseline_same_content_fast_commits_baseline",
+                base2["same2.txt"]?.localMtime === newMtime && base2["same2.txt"]?.remoteMtime === newMtime
+                && base2["same2.txt"]?.localHash === hash2 && base2["same2.txt"]?.remoteHash === hash2
+                && String(plan2["same2.txt"]?.reason || "").includes("仅更新基线"),
+                JSON.stringify({base: base2["same2.txt"], plan: plan2["same2.txt"]}));
+            record("baseline_stale_snapshot_skips_without_overwrite",
+                base2["stale2.txt"]?.localMtime === oldMtime && base2["stale2.txt"]?.localHash === HASH_A
+                && plan2["stale2.txt"]?.kind === "skip" && /扫描后发生变化/.test(staleReason2),
+                JSON.stringify({base: base2["stale2.txt"], plan: plan2["stale2.txt"], staleReason2}));
+            record("baseline_no_reads_writes_for_shortcuts",
+                counts2.localReads === 0 && counts2.reads === 0 && counts2.writes === 0
+                && counts2.statCalls === 2 && (rep2.conflicts || []).length === 0
+                && (rep2.pulled || []).length === 0 && (rep2.pushed || []).length === 0,
+                JSON.stringify({counts2, conflicts: rep2.conflicts, pulled: rep2.pulled, pushed: rep2.pushed}));
+        } catch (e: any) {
+            record("integration_harness_exception", false, String(e?.message || e));
+        } finally {
+            try { await clearSyncBaseline(plugin as any, task1); } catch { /* 忽略 */ }
+            try { await clearSyncBaseline(plugin as any, task2); } catch { /* 忽略 */ }
+        }
+        try {
+            const left1 = await getLanSyncBaselineEntries(plugin as any, task1);
+            const left2 = await getLanSyncBaselineEntries(plugin as any, task2);
+            record("integration_cleanup_clears_temp_baseline",
+                Object.keys(left1).length === 0 && Object.keys(left2).length === 0,
+                `left1=${Object.keys(left1).length},left2=${Object.keys(left2).length}`);
+        } catch (e: any) {
+            record("integration_cleanup_clears_temp_baseline", false, String(e?.message || e));
+        }
     }
     return {skipped: false, integrationSkipped, checks, ok: checks.every(c => c.pass)};
 }

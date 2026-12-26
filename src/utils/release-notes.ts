@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.588",
+        title: "同内容捷径快照核验与条目一致性",
+        body: [
+            "- 参考 Syncthing `f07853b51`（应用元数据快捷路径前必须核验本地变化）与 `d6d0181f7`（仅拉取核对条目一致性不能忽略内容证据）：首次同步和已有基线两侧都改后的「同内容仅补基线」捷径不再只凭扫描快照直接提交，先确认本机文件仍与扫描时一致",
+            "- `lanSyncFirstSyncFastSameContent` 先判体积一致性：两侧体积都已知且不同直接判定不同（即使声明了相同哈希也不采信）；mtime ≤2s 快捷路径仅在两侧体积都已知且相等时生效，体积未知（如移动端内核扫描返回 -1）返回 null 继续探体积/读内容哈希比对",
+            "- 新增 `lanSyncVerifyScannedLocalItem`：在提交同内容基线前用 `localFs.stat` 核对文件仍存在、大小与扫描快照一致、mtime 偏差不超过 2 秒；文件缺失、大小/mtime 变化或 stat 抛错时，`firstSyncSameContent` 与 `sameContentAcrossSides` 返回 stale，同步跳过该路径且不写文件、不覆盖旧基线，等待下一轮重新扫描，避免拿过期本机元数据误判已同步或覆盖新改动",
+            "- 新增 `lanSyncShortcutVerify0588ForTest` 自检（11 项：体积一致性优先于哈希、mtime 捷径要求体积已知且相等、本地快照核验接受未变、拒绝缺失/大小变化/mtime 变化/缺 mtime/stat 异常、首次同步同内容提交基线、首次同步快照过期跳过且不写基线、无内容读写、已有基线同内容提交基线、已有基线快照过期不覆盖基线、无内容读写、临时基线清理）及 `lanSyncShortcutVerify0588ForTestHook`；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.587",
         title: "隧道写入参数边界与协议错误回传",
         body: [
