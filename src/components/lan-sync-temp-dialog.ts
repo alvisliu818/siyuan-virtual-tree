@@ -20,6 +20,7 @@ import {
     buildLanTempMessageVirtualFiles,
     clearLanTempRecentDevices,
     computeLanTempProgressStats,
+    measureLanTempSpeed,
     dismissLanTempOutgoingJob,
     ensureLanTempToken,
     formatLanTempDuration,
@@ -705,7 +706,7 @@ export function openLanTempDestinationDialog(
         });
     }
     input.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
+        if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
             e.preventDefault();
             apply(input.value.trim());
         }
@@ -800,7 +801,7 @@ export function openLanTempFileNameDialog(
     q("#syfe-lanfilename-cancel").addEventListener("click", close);
     q("#syfe-lanfilename-save").addEventListener("click", apply);
     input.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
+        if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
             e.preventDefault();
             apply();
         }
@@ -919,7 +920,7 @@ function openLanTempQuickRenameDialog(
     q("#syfe-lanquick-apply").addEventListener("click", applyQuickRename);
     // 参考 LocalSend 39584ae2：在文本输入框中按 Enter 直接确认本次修改（IME 组合输入期间不触发）。
     modal.element.addEventListener("keydown", (e) => {
-        if (e.key !== "Enter" || e.isComposing) return;
+        if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
         const target = e.target as HTMLInputElement | null;
         if (!target || target.tagName !== "INPUT") return;
         if (/^(checkbox|radio|button|submit)$/i.test(target.type || "")) return;
@@ -2035,8 +2036,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             html += `<div class="syfe-lantemp__bar"><i style="width:${pct}%"></i></div>`;
             let statsText = "";
             if (progress.bytesTotal > 0 && progress.stage !== "done" && busy && sendStartedAt > 0) {
-                const elapsed = Math.max(0.05, (Date.now() - sendStartedAt) / 1000);
-                const speed = progress.bytesDone > 0 ? progress.bytesDone / elapsed : 0;
+                // 参考 LocalSend 8e999736：不足 500 KiB 或起止同毫秒时不显示速度与剩余时间。
+                const speed = measureLanTempSpeed(sendStartedAt, null, progress.bytesDone) ?? 0;
                 const remaining = Math.max(0, progress.bytesTotal - progress.bytesDone);
                 const eta = speed > 0 ? Math.ceil(remaining / speed) : null;
                 if (speed > 0) statsText = ` · 速度 ${formatLanTempSpeed(speed)}${eta !== null ? ` · 剩余约 ${formatLanTempDuration(eta)}` : ""}`;
@@ -2114,7 +2115,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                     return `
                     <li class="syfe-lantemp__fileedit${f.skipped ? " is-skipped" : ""}" data-temp-file-row="${i}">
                         <input type="checkbox" data-temp-keep-index="${i}" ${f.skipped ? "" : "checked"} title="取消勾选跳过该文件" />
-                        <input class="b3-text-field" data-temp-rename-index="${i}" value="${esc(f.rel)}" ${f.skipped ? "disabled" : ""} title="可直接修改保存文件名（含子目录），或点「改名」逐文件编辑" />
+                        <input class="b3-text-field" data-temp-rename-index="${i}" value="${esc(f.rel)}" ${f.skipped ? "disabled" : ""} title="可直接修改保存文件名（含子目录，回车或失焦确认），或点「改名」逐文件编辑" />
                         <span class="syfe-lantemp__filestat${statusCls}" data-temp-file-status="${i}">${statusText}</span>
                         <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-file-edit="${i}" ${f.skipped ? "disabled" : ""} title="打开单文件改名对话框（保留目录与原扩展名）">改名</button>
                         <span class="syfe-lantemp__muted">${fmtSize(f.size)}</span>
@@ -2761,7 +2762,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         pathInput.value = "";
     });
     pathInput.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
+        if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
             e.preventDefault();
             if (!pathInput.value.trim()) return;
             addPaths([pathInput.value]);
@@ -3391,6 +3392,15 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         renderTransfers(true);
     });
 
+    transfersEl.addEventListener("keydown", (e) => {
+        const target = e.target as HTMLInputElement | null;
+        if (!target || typeof target.matches !== "function" || !target.matches("[data-temp-rename-index]")) return;
+        // 回车直接提交行内改名（失焦触发既有 change 校验与重绘）；输入法组合输入期间不拦截确认键。
+        if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        target.blur();
+    });
+
     transfersEl.addEventListener("change", (e) => {
         const target = e.target as HTMLInputElement;
         const card = target.closest("[data-temp-id]") as HTMLElement | null;
@@ -3788,7 +3798,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     });
 
     textQueueEl.addEventListener("keydown", (e) => {
-        if (!editingTextId) return;
+        if (!editingTextId || e.isComposing || e.keyCode === 229) return;
         if (e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();

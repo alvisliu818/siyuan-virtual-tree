@@ -550,6 +550,7 @@ import {
     lanTempWireNames0607ForTest,
     lanTempAutoAccept0608ForTest,
     lanTempScanAbort0610ForTest,
+   lanTempSpeed0611ForTest,
     lanTempFavoritePin0581ForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     handleLanTempRequest,
@@ -13187,6 +13188,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 0.6.610 自检：离开发送页/关闭窗口中止临时传送扫描，过期收尾不干扰新扫描（参考 LocalSend 1d0f5a1b）。 */
     async lanTempScanAbort0610ForTestHook(): Promise<any> {
         return await lanTempScanAbort0610ForTest();
+    }
+
+    /** 0.6.611 自检：临时传送测速 500 KiB 起步阈值/同毫秒保护与行内改名回车规则（参考 LocalSend 8e999736 / 39584ae2）。 */
+    async lanTempSpeed0611ForTestHook(): Promise<any> {
+        return lanTempSpeed0611ForTest();
     }
 
     /** 测试用：扫描遍历期间子项瞬时缺失（ENOENT/ENOTDIR）不记扫描错误，其他错误仍上报。 */

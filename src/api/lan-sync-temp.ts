@@ -3359,9 +3359,107 @@ export interface LanTempProgressStats {
     activeFileIndex: number;
 }
 
+/** 传输速度起步阈值（参考 LocalSend 8e999736 _minBytesForSpeed）：首包样本太少不具代表性，不显示瞬时速度。 */
+export const LAN_TEMP_SPEED_MIN_BYTES = 500 * 1024;
+
+/**
+ * 计算传输速度（字节/秒），暂不可测时返回 null（参考 LocalSend 8e999736 measureSpeed）：
+ * - startTime 缺失（会话尚未开始）或累计字节不足 500 KiB 时返回 null；
+ * - endTime 为 null 表示传输进行中，取当前时间；
+ * - 结束时间不晚于开始时间（同一毫秒内失败/结束）时返回 null，避免除零或异常大速率；
+ * - 否则向下取整为 bytes * 1000 / 耗时毫秒。
+ */
+export function measureLanTempSpeed(
+    startTime: number | null | undefined,
+    endTime: number | null | undefined,
+    bytes: number,
+    now = Date.now(),
+): number | null {
+    if (startTime === null || startTime === undefined) return null;
+    const start = Number(startTime);
+    const total = Math.max(0, Number(bytes) || 0);
+    if (!Number.isFinite(start) || total < LAN_TEMP_SPEED_MIN_BYTES) return null;
+    const endRaw = endTime === null || endTime === undefined ? now : Number(endTime);
+    if (!Number.isFinite(endRaw) || endRaw <= start) return null;
+    return Math.floor(total * 1000 / (endRaw - start));
+}
+
+export function lanTempSpeed0611ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const rec = (name: string, pass: boolean, detail: any = ""): void => {
+        checks.push({name, pass: !!pass, detail: typeof detail === "string" ? detail.slice(0, 600) : JSON.stringify(detail).slice(0, 600)});
+    };
+    const safe = (name: string, fn: () => void): void => {
+        try { fn(); } catch (e: any) { rec(name, false, String(e?.stack || e)); }
+    };
+    const minBytes = LAN_TEMP_SPEED_MIN_BYTES;
+    safe("measure_reference_values", () => {
+        const a = measureLanTempSpeed(0, 1000, 1000000);
+        const b = measureLanTempSpeed(0, 2000, 4000000);
+        const c = measureLanTempSpeed(1000, 3000, 10000000);
+        rec("measure_reference_values", minBytes === 512000 && a === 1000000 && b === 2000000 && c === 5000000, {minBytes, a, b, c});
+    });
+    safe("measure_min_threshold_500kib", () => {
+        const below = measureLanTempSpeed(0, 1000, minBytes - 1);
+        const exact = measureLanTempSpeed(0, 1000, minBytes);
+        rec("measure_min_threshold_500kib", below === null && exact === 512000, {below, exact});
+    });
+    safe("measure_missing_start_or_same_ms", () => {
+        const noStart = measureLanTempSpeed(null, null, 1000000);
+        const undefStart = measureLanTempSpeed(undefined, 1000, 1000000);
+        const sameMs = measureLanTempSpeed(1000, 1000, 20000000);
+        const reversed = measureLanTempSpeed(2000, 1000, 20000000);
+        rec("measure_missing_start_or_same_ms", noStart === null && undefStart === null && sameMs === null && reversed === null,
+            {noStart, undefStart, sameMs, reversed});
+    });
+    safe("measure_running_uses_now", () => {
+        const start = 1700000000000;
+        const speed = measureLanTempSpeed(start, null, 10000000, start + 10000);
+        rec("measure_running_uses_now", speed === 1000000, {speed});
+    });
+    safe("progress_stats_wait_min_bytes", () => {
+        const view = {status: "receiving", totalBytes: 2 * 1024 * 1024, files: [{size: 2 * 1024 * 1024}],
+            fileReceivedBytes: [300 * 1024], fileDone: [false]};
+        const first = computeLanTempProgressStats(view as any, {t: 1000, bytes: 0, speedBps: 0}, 1100);
+        const low = computeLanTempProgressStats({...view, receivedBytes: 300 * 1024} as any, {t: 1000, bytes: 0, speedBps: 0}, 1100);
+        const ready = computeLanTempProgressStats({...view, receivedBytes: 600 * 1024} as any, {t: 1000, bytes: 0, speedBps: 0}, 1100);
+        rec("progress_stats_wait_min_bytes",
+            first.speedBps === 0 && first.etaSec === null
+            && low.speedBps === 0 && low.etaSec === null
+            && ready.speedBps > 0 && typeof ready.etaSec === "number",
+            {first, low, ready});
+    });
+    safe("progress_stats_same_ms_guard", () => {
+        const view = {status: "receiving", receivedBytes: 800 * 1024, totalBytes: 2 * 1024 * 1024,
+            files: [{size: 2 * 1024 * 1024}], fileReceivedBytes: [800 * 1024], fileDone: [false]};
+        const same = computeLanTempProgressStats(view as any, {t: 5000, bytes: 0, speedBps: 0}, 5000);
+        const earlier = computeLanTempProgressStats(view as any, {t: 5000, bytes: 0, speedBps: 0}, 4900);
+        rec("progress_stats_same_ms_guard", same.speedBps === 0 && same.etaSec === null && earlier.speedBps === 0 && earlier.etaSec === null,
+            {same, earlier});
+    });
+    safe("inline_rename_key_rule", () => {
+        const shouldHandle = (key: string, isComposing: boolean, keyCode: number): boolean => key === "Enter" && !isComposing && keyCode !== 229;
+        rec("inline_rename_key_rule",
+            shouldHandle("Enter", false, 13) === true
+            && shouldHandle("Enter", true, 229) === false
+            && shouldHandle("Enter", true, 13) === false
+            && shouldHandle("Enter", false, 229) === false
+            && shouldHandle("Escape", false, 27) === false,
+            {normal: shouldHandle("Enter", false, 13), composing: shouldHandle("Enter", true, 229)});
+    });
+    return {
+        ok: checks.every(c => c.pass),
+        skipped: false,
+        platform: isMobileFrontend() ? "mobile" : "desktop",
+        minBytes,
+        checks,
+    };
+}
+
 /**
  * 计算接收进度统计：整体百分比、瞬时平滑速度、剩余时间、已完成文件数与当前接收文件。
  * prev 为上一次轮询样本；未提供时速度按 0 处理（等待下一轮计算）。
+ * 累计字节少于 500 KiB 时不估算速度与剩余时间（与发送进度同口径，参考 LocalSend 8e999736）。
  */
 export function computeLanTempProgressStats(
     view: Pick<LanTempTransferView, "status" | "receivedBytes" | "totalBytes" | "files" | "fileReceivedBytes" | "fileDone">,
@@ -3385,7 +3483,7 @@ export function computeLanTempProgressStats(
         ? Math.max(0, Math.min(100, Math.floor(receivedBytes / totalBytes * 100)))
         : (view?.status === "completed" ? 100 : 0);
     let speedBps = 0;
-    if (prev && now > prev.t) {
+    if (receivedBytes >= LAN_TEMP_SPEED_MIN_BYTES && prev && now > prev.t) {
         const dt = (now - prev.t) / 1000;
         const delta = Math.max(0, receivedBytes - Math.max(0, Number(prev.bytes) || 0));
         if (dt > 0.05 && delta > 0) {

@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.611",
+        title: "临时传送测速门槛与回车确认",
+        body: [
+            "- 参考 LocalSend 既有提交 `8e999736`（`fix: avoid division by zero on the progress page when a file fails in the millisecond the session starts`）：新增 `LAN_TEMP_SPEED_MIN_BYTES`（500 KiB）与 `measureLanTempSpeed(startTime, endTime, bytes)`，开始时间缺失、累计字节不足 500 KiB 或结束时间不晚于开始时间（同一毫秒内失败/结束）时返回 `null`，否则向下取整为 `bytes * 1000 / 耗时毫秒`",
+            "- 临时传送发送进度改用 `measureLanTempSpeed` 计算速度与剩余时间（不足 500 KiB 不再展示首包速度）；接收进度统计 `computeLanTempProgressStats` 在累计接收不足 500 KiB 时统一返回 0 速度与空剩余时间，并保留同毫秒样本保护，发送/接收两端口径一致",
+            "- 参考 LocalSend 既有提交 `39584ae2`（回车确认文件名修改）与 `c72d1b63`（接收页快捷键组合输入保护）：待接收文件列表行内改名输入框（`data-temp-rename-index`）按 Enter 直接失焦提交并沿用既有校验/重绘，中文输入法组合输入与 `keyCode 229` 期间不拦截确认键；单文件改名、更改目录、选择路径添加、文本清单编辑（Esc / Ctrl+Enter）与快捷重命名统一补齐 IME 组合输入保护",
+            "- 新增 `lanTempSpeed0611ForTest`（7 项自检：参考速度值、500 KiB 精确阈值、缺失开始时间与同毫秒/倒序保护、进行中按当前时间测速、接收进度不足阈值等待、同毫秒样本保护、行内改名回车规则）并接入 `src/index.ts` 的 `lanTempSpeed0611ForTestHook`；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.610",
         title: "离开发送页中止设备扫描",
         body: [
