@@ -23,6 +23,7 @@ import {
 } from "../api/lan-sync-temp";
 import {
     buildLanFingerprintVerification,
+    canVerifyLanDiscoveryIdentity,
     isLanCertificateFingerprint,
     type LanFingerprintVerification,
 } from "../api/lan-sync-verify";
@@ -97,7 +98,7 @@ function renderRecord(record: LanDiscoveryDeviceRecord): string {
     const best = getLanDeviceBestChannel(record.deviceId);
     const bestKey = best ? channelLabel(best) : "";
     const favorite = isLanTempFavorite(record.deviceId);
-    const canVerify = isLanCertificateFingerprint(record.fingerprint);
+    const canVerify = canVerifyLanDiscoveryIdentity(record);
     const channels = record.channels.length
         ? record.channels.map(channel => renderChannel(channel, channelLabel(channel) === bestKey)).join("")
         : `<div class="syfe-landisc__muted">暂无通道记录</div>`;
@@ -109,7 +110,11 @@ function renderRecord(record: LanDiscoveryDeviceRecord): string {
             <span class="syfe-landisc__logdetail">${esc(view.detail)}</span>
         </div>`;
     }).join("");
-    const verifyTitle = canVerify ? "与对端设备比对联合证书指纹" : "尚未获取到对端证书指纹（需通过 HTTPS 确认设备后验证）";
+    const verifyTitle = canVerify
+        ? "与对端设备比对联合证书指纹"
+        : record.verified
+            ? "尚未获取到对端证书指纹，无法验证身份"
+            : "仅 HTTPS 已验证的设备支持身份验证（明文连接不提供验证入口）";
     const reach = computeLanDiscoveryReachability(record);
     const outgoingLabel = reach.outgoing === "works" ? "出站可达" : reach.outgoing === "failed" ? "出站失败" : "出站未测试";
     const incomingLabel = reach.incoming === "works" ? "入站可达" : "未收到入站";
@@ -240,8 +245,8 @@ export function openLanDeviceDiscoveryDialog(deviceId?: string, plugin?: any): D
     const openVerify = (id: string): void => {
         const record = getLanDeviceDiscoveryRecord(id);
         if (!record) return;
-        if (!isLanCertificateFingerprint(record.fingerprint)) {
-            showMessage("尚未获取到该设备的证书指纹，无法验证身份", 3000, "error");
+        if (!canVerifyLanDiscoveryIdentity(record)) {
+            showMessage(record.verified ? "尚未获取到该设备的证书指纹，无法验证身份" : "仅 HTTPS 已验证的设备支持身份验证，明文连接不提供验证入口", 3000, "error");
             return;
         }
         const identity = getLocalSendIdentity(pl);

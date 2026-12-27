@@ -91,7 +91,7 @@ import {
 } from "../api/lan-sync-temp";
 import {formatLanHostForUrl, lanDeviceDisplayName, lanLocalIPv4, listLanPeers, refreshLanDiscovery, resolveLanPreferredBaseUrl} from "../api/lan-sync-discovery";
 import {openLanFingerprintVerifyDialog, openLanQrCodeDialog, openLanTextZoomDialog, parseLanScannedQrPayload, pickAndDecodeLanQrImage} from "./lan-sync-pairing-dialog";
-import {isLanCertificateFingerprint} from "../api/lan-sync-verify";
+import {canVerifyLanTempTargetIdentity, isLanCertificateFingerprint} from "../api/lan-sync-verify";
 import {refreshLanSyncAgentRegistration} from "../api/lan-sync-agent";
 import {isMobileFrontend} from "../utils/platform";
 import {saveConfig} from "../utils/config";
@@ -1955,7 +1955,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             cards.push({...manualTarget, tempEnabled: true, address: "", port: 0, pinRequired: manualTarget.pinRequired === true});
         }
         const selectedKey = selectedTarget ? `${selectedTarget.peerId}|${selectedTarget.baseUrl}` : "";
-        const verifyFp = canVerifyDeviceIdentity() && selectedTarget?.protocol === "localsend" && isLanCertificateFingerprint(selectedTarget.fingerprint) ? String(selectedTarget.fingerprint || "") : "";
+        const verifyFp = canVerifyDeviceIdentity() && canVerifyLanTempTargetIdentity(selectedTarget) ? String(selectedTarget?.fingerprint || "") : "";
         verifyTargetRowEl.hidden = !verifyFp;
         verifyTargetBtn.disabled = !verifyFp;
         if (verifyFp) {

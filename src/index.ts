@@ -573,7 +573,7 @@ import {openOdSyncDialog} from "./components/od-sync-dialog";
 import {openOdRecoveryDialog} from "./components/od-recovery-dialog";
 import {buildLanQrPayloadWithPin, decodeLanQrFromImageData, decodeLanQrImageDataUrl, openLanDeviceIdDialog, openLanPairingDialog, openLanQrCodeDialog, openLanTextZoomDialog, parseLanScannedQrPayload, readLanDeviceIdDialogSnapshot, readLanQrDialogSnapshot, readLanZoomDialogSnapshot} from "./components/lan-sync-pairing-dialog";
 import {formatLanDeviceDiscoveryLogs, openLanDeviceDiscoveryDialog, openLanDeviceDiscoveryDialogForWindow, readLanDeviceDiscoveryDialogSnapshot} from "./components/lan-device-discovery-dialog";
-import {buildLanFingerprintVerification} from "./api/lan-sync-verify";
+import {buildLanFingerprintVerification, lanVerifyIdentity0609ForTest} from "./api/lan-sync-verify";
 import {initOdMobileStatus, disposeOdMobileStatus} from "./components/od-mobile-status";
 import {initLanSyncStatus, disposeLanSyncStatus, lanSyncStatusLocalDiff0602ForTest} from "./components/lan-sync-status";
 import {
@@ -13176,6 +13176,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 0.6.608 自检：自动接收所有设备与仅收藏设备双开关互斥归一（参考 LocalSend afd76634）。 */
     async lanTempAutoAccept0608ForTestHook(): Promise<any> {
         return await lanTempAutoAccept0608ForTest();
+    }
+
+    /** 0.6.609 自检：非加密连接不提供身份验证入口（参考 LocalSend a075ce9f）。 */
+    async lanVerifyIdentity0609ForTestHook(): Promise<any> {
+        return await Promise.resolve(lanVerifyIdentity0609ForTest());
     }
 
     /** 测试用：扫描遍历期间子项瞬时缺失（ENOENT/ENOTDIR）不记扫描错误，其他错误仍上报。 */

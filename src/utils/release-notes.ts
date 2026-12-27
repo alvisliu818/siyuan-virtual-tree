@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.609",
+        title: "非加密连接不提供身份验证入口",
+        body: [
+            "- 参考 LocalSend 既有提交 `a075ce9f`（`feat: do not offer verify page if not encrypted`，`app/lib/pages/receive_page.dart` 与 `send_page.dart` 非 HTTPS 连接不提供身份验证页）：新增 `canVerifyLanPeerIdentity`、`canVerifyLanDiscoveryIdentity` 与 `canVerifyLanTempTargetIdentity` 统一身份验证门槛，必须同时具备有效 64 位 SHA-256 证书指纹且通道经过 HTTPS 证书校验",
+            "- 临时传送发送目标仅在第三方互传协议、`tls=true` 或 `https://` 地址且带证书指纹时显示「验证目标身份」，收藏或最近设备在明文 HTTP 下即使缓存了历史指纹也不再提供验证入口；设备发现面板仅在发现记录 `verified=true`（HTTPS 证书已验证）时启用「验证身份」按钮，仅靠 HTTP 声称的指纹不再展示可验证入口并提示原因；接收端发送方指纹仍仅在 `tlsVerified && tlsPeerFp` 时写入，保持只有 HTTPS 已验证发送方可验证",
+            "- 新增 `lanVerifyIdentity0609ForTest`（8 项跨端纯逻辑：HTTPS 已验证允许、HTTP 声称拒绝、无效指纹拒绝、发现记录 HTTP 声称拒绝、发现记录 HTTPS 已验证允许、发送目标 HTTP 带保存指纹拒绝、发送目标 HTTPS 允许、协议与指纹必填）并接入 `src/index.ts` 的 `lanVerifyIdentity0609ForTestHook`；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.608",
         title: "自动接收双开关互斥归一",
         body: [
