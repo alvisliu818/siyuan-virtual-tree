@@ -74,6 +74,114 @@ function newTaskId(): string {
     return "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 }
 
+/**
+ * 备份密码显示/隐藏切换（参考 Syncthing Android 9995624e PasswordPreference）：
+ * 同步按钮文案、title、aria-label 与 aria-pressed，保持输入框已填密码不变。
+ */
+export function syncLanPasswordVisibilityToggle(
+    input: {type: string},
+    button: {textContent: string | null; title: string; setAttribute(name: string, value: string): void},
+    label = "密码",
+): boolean {
+    const visible = input.type !== "password";
+    const action = visible ? `隐藏${label}` : `显示${label}`;
+    button.textContent = visible ? "隐藏" : "显示";
+    button.title = action;
+    button.setAttribute("aria-pressed", visible ? "true" : "false");
+    button.setAttribute("aria-label", action);
+    return visible;
+}
+
+/** 切换密码输入框明文/密文显示并同步按钮状态，返回切换后的可见状态。 */
+export function toggleLanPasswordVisibility(
+    input: {type: string},
+    button: {textContent: string | null; title: string; setAttribute(name: string, value: string): void},
+    label = "密码",
+): boolean {
+    input.type = input.type === "password" ? "text" : "password";
+    return syncLanPasswordVisibilityToggle(input, button, label);
+}
+
+/** 绑定密码输入框与显示/隐藏按钮：初始保持密文，点击切换且不清空输入内容。 */
+export function bindLanPasswordVisibilityToggle(input: HTMLInputElement, button: HTMLButtonElement, label = "密码"): void {
+    syncLanPasswordVisibilityToggle(input, button, label);
+    button.addEventListener("click", () => {
+        toggleLanPasswordVisibility(input, button, label);
+    });
+}
+
+/** 0.6.618 自检：备份密码显示/隐藏状态、文案、无障碍属性、输入值保持与多个控件互不影响（参考 Syncthing Android 9995624e）。 */
+export function lanBackupPasswordVisibility0618ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const makeButton = (): {btn: any; click: () => void} => {
+        const attrs: Record<string, string> = {};
+        const listeners: Array<(ev?: any) => void> = [];
+        const btn: any = {
+            textContent: "",
+            title: "",
+            setAttribute: (name: string, value: string): void => { attrs[name] = String(value); },
+            getAttribute: (name: string): string | null => attrs[name] ?? null,
+            addEventListener: (type: string, fn: (ev?: any) => void): void => {
+                if (type === "click" && typeof fn === "function") listeners.push(fn);
+            },
+        };
+        return {btn, click: (): void => { for (const fn of listeners.slice()) fn({type: "click"}); }};
+    };
+    const makeInput = (type = "password", value = "s3cret-备份密码"): any => ({type, value});
+    const a = makeButton();
+    const inputA = makeInput();
+    bindLanPasswordVisibilityToggle(inputA, a.btn, "备份密码");
+    add("initial_masked",
+        inputA.type === "password" && a.btn.textContent === "显示"
+        && a.btn.getAttribute("aria-pressed") === "false"
+        && a.btn.getAttribute("aria-label") === "显示备份密码"
+        && a.btn.title === "显示备份密码",
+        {type: inputA.type, text: a.btn.textContent, title: a.btn.title, pressed: a.btn.getAttribute("aria-pressed")});
+    a.click();
+    add("click_shows_plaintext",
+        inputA.type === "text" && a.btn.textContent === "隐藏"
+        && a.btn.getAttribute("aria-pressed") === "true"
+        && a.btn.getAttribute("aria-label") === "隐藏备份密码"
+        && a.btn.title === "隐藏备份密码",
+        {type: inputA.type, text: a.btn.textContent, title: a.btn.title, pressed: a.btn.getAttribute("aria-pressed")});
+    add("value_preserved", inputA.value === "s3cret-备份密码", {value: inputA.value});
+    a.click();
+    add("click_hides_again",
+        inputA.type === "password" && a.btn.textContent === "显示"
+        && a.btn.getAttribute("aria-pressed") === "false"
+        && a.btn.getAttribute("aria-label") === "显示备份密码",
+        {type: inputA.type, text: a.btn.textContent, pressed: a.btn.getAttribute("aria-pressed")});
+    const b = makeButton();
+    const inputB = makeInput();
+    bindLanPasswordVisibilityToggle(inputB, b.btn, "备份密码");
+    a.click();
+    b.click();
+    add("independent_controls",
+        inputA.type === "text" && a.btn.textContent === "隐藏" && a.btn.getAttribute("aria-pressed") === "true"
+        && inputB.type === "text" && b.btn.textContent === "隐藏" && b.btn.getAttribute("aria-pressed") === "true",
+        {aType: inputA.type, bType: inputB.type});
+    const toggledBack = toggleLanPasswordVisibility(inputA, a.btn, "备份密码");
+    const afterHideType = inputA.type;
+    const toggledShown = toggleLanPasswordVisibility(inputA, a.btn, "备份密码");
+    add("toggle_helper_return_value",
+        toggledBack === false && afterHideType === "password" && toggledShown === true && inputA.type === "text",
+        {toggledBack, afterHideType, toggledShown, type: inputA.type});
+    const c = makeButton();
+    const inputC = makeInput();
+    bindLanPasswordVisibilityToggle(inputC, c.btn, "备份密码");
+    toggleLanPasswordVisibility(inputC, c.btn, "备份密码");
+    toggleLanPasswordVisibility(inputC, c.btn, "备份密码");
+    add("label_tracks_state",
+        c.btn.textContent === "显示" && c.btn.title === "显示备份密码"
+        && c.btn.getAttribute("aria-label") === "显示备份密码"
+        && c.btn.getAttribute("aria-pressed") === "false",
+        {text: c.btn.textContent, title: c.btn.title});
+    return {ok: checks.every(c2 => c2.pass), checks};
+}
+
 export function openLanSyncDialog(plugin: any): Dialog {
     // 移动端也可作为客户端:本端目录须为 /data/... 内核路径(文件走内核 API 读写),
     // 对端地址填桌面端服务端(http://桌面机IP:39099)。服务端本身仅桌面端可开。
@@ -1754,9 +1862,10 @@ export function openLanSyncImportDialog(plugin: any): Dialog {
                 <button class="b3-button b3-button--outline" id="syfe-ls-import-from-dir" type="button">读取备份目录最新</button>
                 <span class="syfe-gitrepo__hint" id="syfe-ls-import-file-name">未选择文件</span>
             </div>
-            <div class="fn__flex" style="gap:8px;align-items:center">
+            <div class="fn__flex" style="gap:8px;align-items:center;flex-wrap:wrap">
                 <span class="syfe-gitrepo__hint" style="flex:none">备份密码</span>
                 <input class="b3-text-field" id="syfe-ls-import-password" type="password" autocomplete="off" placeholder="明文备份留空；加密备份请输入导出时设置的密码" style="flex:1" />
+                <button type="button" class="b3-button b3-button--text syfe-lantemp__eyebtn" id="syfe-ls-import-password-eye" title="显示备份密码" aria-label="显示备份密码" aria-pressed="false">显示</button>
             </div>
             <textarea class="b3-text-field" id="syfe-ls-import-text" style="flex:1;min-height:220px;resize:none;font-family:var(--b3-font-family-code);font-size:12px;line-height:1.5" placeholder='在此粘贴备份 JSON（明文或加密信封）'></textarea>
             <div class="syfe-gitrepo__hint" id="syfe-ls-import-status"></div>
@@ -1772,6 +1881,8 @@ export function openLanSyncImportDialog(plugin: any): Dialog {
     const fileLabel = q("#syfe-ls-import-file-name");
     const textarea = q("#syfe-ls-import-text") as HTMLTextAreaElement;
     const passwordInput = q("#syfe-ls-import-password") as HTMLInputElement;
+    const passwordToggle = q("#syfe-ls-import-password-eye") as HTMLButtonElement;
+    bindLanPasswordVisibilityToggle(passwordInput, passwordToggle, "备份密码");
     const statusEl = q("#syfe-ls-import-status");
     const applyBtn = q("#syfe-ls-import-apply") as HTMLButtonElement;
     const fromDirBtn = q("#syfe-ls-import-from-dir") as HTMLButtonElement;

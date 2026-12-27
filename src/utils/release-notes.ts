@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.618",
+        title: "备份密码支持显示/隐藏切换",
+        body: [
+            "- 参考 Syncthing Android 既有提交 `9995624e`（Settings: Add eye toggle to show/hide the import/export password）：在设置页「配置备份与诊断」的备份密码输入框与「导入局域网同步配置」弹窗的备份密码输入框右侧新增「显示/隐藏」按钮；初始保持密文，点击在不改变已输入密码的前提下切换明文/密文显示，再次点击恢复密文",
+            "- 新增公共辅助函数 `syncLanPasswordVisibilityToggle`、`toggleLanPasswordVisibility`、`bindLanPasswordVisibilityToggle`（并入现有 `src/components/lan-sync-dialog.ts`），统一同步按钮文案（显示/隐藏）、title、aria-label 与 aria-pressed，设置页与导入弹窗共用，不修改输入框已填内容",
+            "- 新增 `lanBackupPasswordVisibility0618ForTest`（初始密文状态、点击显示明文、输入值保持、再次点击隐藏、多控件互不影响、切换返回值、文案与无障碍状态同步共 7 项）及 `src/index.ts` 的 `lanBackupPasswordVisibility0618ForTestHook`；全部改动并入现有 `src/components/lan-sync-dialog.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.617",
         title: "导入配置后缺失目录或标记自动重置基线",
         body: [

@@ -394,7 +394,7 @@ import {getNativeRequire} from "./utils/native-require";
 import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup, normalizeLanSyncBackupDirInput, resolveLanSyncBackupDir, writeLanSyncBackupFileToDir, readLatestLanSyncBackupFromDir, getLanSystemPathsSnapshot, getLanSystemVersionSnapshot, formatLanSystemPathsDetail, formatLanSystemVersionDetail} from "./api/lan-sync-diagnostics";
 import {buildLanSyncPrometheusMetrics, formatLanPrometheusMetrics} from "./api/lan-sync-metrics";
 import {recordLanSyncRun} from "./api/lan-diagnostics";
-import {downloadLanSyncConfigBackup, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
+import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackup, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, lanBackupPasswordVisibility0618ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
 import {openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
 import {openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
 import {openLanUnsyncedDialog} from "./components/lan-sync-unsynced-dialog";
@@ -13269,6 +13269,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return {...base, integration, ok: base?.ok === true && integration?.ok === true};
     }
 
+    /** 0.6.618 自检：备份密码显示/隐藏切换按钮文案、无障碍状态与输入值保持（参考 Syncthing Android 9995624e）。 */
+    async lanBackupPasswordVisibility0618ForTestHook(): Promise<any> {
+        return lanBackupPasswordVisibility0618ForTest();
+    }
+
     /** 0.6.613 自检：本机 IPv4 末位互传识别码去重、顺序与输入解析一致（参考 LocalSend 25b3019c visualId）。 */
     async lanTempVisualHashtags0613ForTestHook(): Promise<any> {
         return lanTempVisualHashtags0613ForTest();
@@ -22414,7 +22419,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncBackupPasswordInput.className = "b3-text-field";
         this.lanSyncBackupPasswordInput.style.width = "160px";
         this.lanSyncBackupPasswordInput.placeholder = "备份密码（可选）";
-        this.lanSyncBackupPasswordInput.title = "参考 Syncthing Android PREF_BACKUP_PASSWORD：非空时导出 AES-GCM 加密备份，导入加密备份需输入相同密码；密码只保存在本机插件配置，不会写入导出的备份文件";
+        this.lanSyncBackupPasswordInput.title = "参考 Syncthing Android PREF_BACKUP_PASSWORD：非空时导出 AES-GCM 加密备份，导入加密备份需输入相同密码；密码只保存在本机插件配置，不会写入导出的备份文件；点击右侧「显示/隐藏」可切换密码明文/密文显示（参考 Syncthing Android 9995624e）";
+        const lanBackupPasswordToggle = document.createElement("button");
+        lanBackupPasswordToggle.id = "syfe-ls-settings-backup-password-eye";
+        lanBackupPasswordToggle.type = "button";
+        lanBackupPasswordToggle.className = "b3-button b3-button--text syfe-lantemp__eyebtn";
+        bindLanPasswordVisibilityToggle(this.lanSyncBackupPasswordInput, lanBackupPasswordToggle, "备份密码");
         const lanExportBtn = document.createElement("button");
         lanExportBtn.id = "syfe-ls-settings-export";
         lanExportBtn.type = "button";
@@ -22467,8 +22477,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 btn.disabled = false;
             });
         });
-        lanBackupWrap.append(this.lanSyncBackupPasswordInput, lanExportBtn, lanImportBtn, lanBundleBtn);
-        addRow("lanSync", "配置备份与诊断", "导出/导入局域网同步配置（任务、共享根、令牌、连接方式与全局开关，导入时校验 schema 并只覆盖局域网字段）；可将备份密码填在「备份密码」输入框后用 AES-GCM 加密导出（参考 Syncthing Android PREF_BACKUP_PASSWORD），导入加密备份时在弹窗中输入同一密码；导出诊断支持包 zip（README + 诊断报告 + 脱敏配置 + 机器可读运行态，用于迁移或反馈排障）", lanBackupWrap);
+        lanBackupWrap.append(this.lanSyncBackupPasswordInput, lanBackupPasswordToggle, lanExportBtn, lanImportBtn, lanBundleBtn);
+        addRow("lanSync", "配置备份与诊断", "导出/导入局域网同步配置（任务、共享根、令牌、连接方式与全局开关，导入时校验 schema 并只覆盖局域网字段）；可将备份密码填在「备份密码」输入框后用 AES-GCM 加密导出（参考 Syncthing Android PREF_BACKUP_PASSWORD），右侧「显示/隐藏」可切换密码可见性（参考 Syncthing Android 9995624e），导入加密备份时在弹窗中输入同一密码；导出诊断支持包 zip（README + 诊断报告 + 脱敏配置 + 机器可读运行态，用于迁移或反馈排障）", lanBackupWrap);
 
         const lanMaintenanceWrap = document.createElement("div");
         lanMaintenanceWrap.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center";
