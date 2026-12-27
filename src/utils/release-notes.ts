@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.648",
+        title: "局域网同步引入清单不暴露不受信任设备（Syncthing 932b4ce9b）",
+        body: [
+            "- 参考 Syncthing 932b4ce9b（don't announce untrusted devices to other devices）：引入者导出清单跳过 untrusted 链路，不携带其名称、地址、令牌、分组、忽略目录等任何字段，避免引入者功能把不受信任设备传播给其他设备",
+            "- 合并引入清单时跳过旧版对端可能发来的 untrusted 条目并计入 skipped，不再自动新增不受信任链路；更新既有自动引入链路时保留本机手工标记的 untrusted 且不自动开启 autoAcceptFolders；旧版已自动引入且清单不再列出（且未开启保留引入设备）的不受信任链路按原有清理规则移除",
+            "- 更新 lanSyncIntroducer0647ForTest 期望并新增 lanSyncIntroducerUntrusted0648ForTest() 4 项自检（导出隐藏、导入跳过、保留本地不受信任、清理旧版自动引入不受信任链路），由 lanSyncIntroducerUntrusted0648ForTestHook() 暴露；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.647",
         title: "局域网同步设备级引入者与自动引入链路（DeviceConfiguration.Introducer / SkipIntroductionRemovals / IntroducedBy）",
         body: [

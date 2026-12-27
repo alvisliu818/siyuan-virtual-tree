@@ -939,6 +939,7 @@ export interface LanLinkIntroduction {
     allowedNetworks?: string[];
     autoAcceptFolders?: boolean;
     ignoredFolders?: string[];
+    /** 仅用于兼容解析旧版对端可能发来的不受信任条目；0.6.648 起导出不再携带，导入时直接跳过 */
     untrusted?: boolean;
     maxSendKbps?: number;
     maxRecvKbps?: number;
@@ -969,7 +970,8 @@ function linkFnvHash(text: string): string {
 
 /**
  * 引入者导出清单：仅当指定连接方式开启 introducer 且非不受信任时，返回其可向已认证对端介绍的其他电脑端链路。
- * 排除自己、同令牌/同配对别名、无效 URL 或缺少令牌的条目；不受信任设备导出时清除自动接受目录标记。
+ * 排除自己、同令牌/同配对别名、无效 URL 或缺少令牌的条目；
+ * 不向其他设备宣告不受信任设备（参考 Syncthing 932b4ce9b：不受信任设备不是普通对端，避免引入者功能对其生效）。
  */
 export function lanIntroductionsForLink(config: any, linkId: string): LanLinkIntroduction[] {
     const store = parseLanLinks(config?.lanLinks);
@@ -977,12 +979,11 @@ export function lanIntroductionsForLink(config: any, linkId: string): LanLinkInt
     if (!self || self.introducer !== true || self.untrusted === true) return [];
     const out: LanLinkIntroduction[] = [];
     for (const l of store.links) {
-        if (l.id === self.id || l.role !== "server") continue;
+        if (l.id === self.id || l.role !== "server" || l.untrusted === true) continue;
         if ((self.pairId && l.pairId === self.pairId) || (self.token && l.token === self.token)) continue;
         const url = normalizeIntroducerUrl(l.url);
         const token = String(l.token || "").trim();
         if (!url || !token) continue;
-        const untrusted = l.untrusted === true;
         out.push({
             id: l.id,
             name: String(l.name || "").trim().slice(0, 100) || autoLinkName(l),
@@ -992,9 +993,8 @@ export function lanIntroductionsForLink(config: any, linkId: string): LanLinkInt
             group: normalizeLanGroupName(l.group),
             compression: normalizeLanCompression(l.compression),
             allowedNetworks: normalizeLanLinkAllowedNetworks(l.allowedNetworks),
-            autoAcceptFolders: l.autoAcceptFolders === true && !untrusted ? true : undefined,
+            autoAcceptFolders: l.autoAcceptFolders === true ? true : undefined,
             ignoredFolders: normalizeLanLinkIgnoredFolders(l.ignoredFolders),
-            untrusted: untrusted ? true : undefined,
             maxSendKbps: normalizeLanLinkRateLimit(l.maxSendKbps),
             maxRecvKbps: normalizeLanLinkRateLimit(l.maxRecvKbps),
             maxRequestKiB: normalizeLanLinkRequestLimitKiB(l.maxRequestKiB),
@@ -1014,7 +1014,7 @@ export interface LanIntroductionApplyResult {
 
 /**
  * 应用引入清单（参考 Syncthing Introducer / SkipIntroductionRemovals / IntroducedBy）：
- * - 校验并规范化清单条目，拒绝无效/自引入条目；
+ * - 校验并规范化清单条目，拒绝无效/自引入条目，并跳过不受信任设备条目（参考 Syncthing 932b4ce9b）；
  * - 对 introducer 连接方式名下已引入链路按 introducedFromId 更新，缺失时新增（role=server、port 留空避免服务器地址自动刷新）；
  * - 清单中不再出现且未设置 skipIntroductionRemovals 的旧自动引入链路被移除；与手动已有链路同配对/同令牌/同端点时跳过新增避免重复。
  */
@@ -1037,12 +1037,12 @@ export function applyLanLinkIntroductions(
         const url = normalizeIntroducerUrl(src.url);
         const token = String(src.token || "").trim();
         if (!id || !url || !token || token.length > 256) { result.skipped++; continue; }
+        if (src.untrusted === true) { result.skipped++; continue; }
         if (id === introducer.id || token === introducer.token || (introducer.pairId && String(src.pairId || "").trim() === introducer.pairId)
             || (normalizedSelfUrl && url === normalizedSelfUrl)) {
             result.skipped++;
             continue;
         }
-        const untrusted = src.untrusted === true;
         incoming.set(id, {
             id,
             name: String(src.name || "").trim().slice(0, 100) || `引入电脑 · ${stripScheme(url)}`,
@@ -1052,9 +1052,8 @@ export function applyLanLinkIntroductions(
             group: normalizeLanGroupName(src.group),
             compression: normalizeLanCompression(src.compression),
             allowedNetworks: normalizeLanLinkAllowedNetworks(src.allowedNetworks),
-            autoAcceptFolders: src.autoAcceptFolders === true && !untrusted ? true : undefined,
+            autoAcceptFolders: src.autoAcceptFolders === true ? true : undefined,
             ignoredFolders: normalizeLanLinkIgnoredFolders(src.ignoredFolders),
-            untrusted: untrusted ? true : undefined,
             maxSendKbps: normalizeLanLinkRateLimit(src.maxSendKbps),
             maxRecvKbps: normalizeLanLinkRateLimit(src.maxRecvKbps),
             maxRequestKiB: normalizeLanLinkRequestLimitKiB(src.maxRequestKiB),
@@ -1084,8 +1083,7 @@ export function applyLanLinkIntroductions(
             existing.group = inc.group;
             existing.compression = inc.compression;
             existing.allowedNetworks = inc.allowedNetworks;
-            existing.untrusted = inc.untrusted;
-            existing.autoAcceptFolders = inc.autoAcceptFolders;
+            existing.autoAcceptFolders = existing.untrusted === true ? undefined : inc.autoAcceptFolders;
             existing.ignoredFolders = inc.ignoredFolders;
             existing.maxSendKbps = inc.maxSendKbps;
             existing.maxRecvKbps = inc.maxRecvKbps;
@@ -1120,9 +1118,8 @@ export function applyLanLinkIntroductions(
             maxRecvKbps: inc.maxRecvKbps,
             maxRequestKiB: inc.maxRequestKiB,
             compression: inc.compression,
-            ...(inc.untrusted === true ? {untrusted: true} : {}),
             allowedNetworks: inc.allowedNetworks,
-            ...(inc.autoAcceptFolders === true && inc.untrusted !== true ? {autoAcceptFolders: true} : {}),
+            ...(inc.autoAcceptFolders === true ? {autoAcceptFolders: true} : {}),
             ignoredFolders: inc.ignoredFolders,
             introducedBy: introducerId,
             introducedFromId: inc.id,

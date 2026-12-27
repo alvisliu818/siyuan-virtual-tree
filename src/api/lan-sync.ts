@@ -25664,18 +25664,17 @@ export async function lanSyncIntroducer0647ForTest(): Promise<any> {
         const config = {lanLinks: serializeLanLinks(store)};
         const list = lanIntroductionsForLink(config, intro.id);
         const gotPeer = list.find(l => l.id === peer.id);
-        const gotUntrusted = list.find(l => l.id === untrustedPeer.id);
         const matchedPair = lanLinkMatchedForIncoming(config, intro.pairId, "wrong-token-0647");
         const matchedToken = lanLinkMatchedForIncoming(config, "", intro.token);
         record("introducer_export_and_incoming_match",
-            list.length === 2 && !list.some(l => l.id === intro.id || l.id === phone.id)
+            list.length === 1 && !list.some(l => l.id === intro.id || l.id === phone.id || l.id === untrustedPeer.id)
             && !!gotPeer && gotPeer.url === "http://192.168.66.20:39447" && gotPeer.token === "tok-peer-0647"
             && gotPeer.group === "g1" && gotPeer.autoAcceptFolders === true
             && JSON.stringify(gotPeer.ignoredFolders) === JSON.stringify(["skip-a"])
-            && !!gotUntrusted && gotUntrusted.untrusted === true && gotUntrusted.autoAcceptFolders === undefined
+            && !("untrusted" in gotPeer)
             && lanIntroductionsForLink(config, peer.id).length === 0
             && matchedPair?.id === intro.id && matchedToken?.id === intro.id,
-            `count=${list.length} peer=${gotPeer?.name} untrustedAuto=${gotUntrusted?.autoAcceptFolders} pair=${matchedPair?.id} token=${matchedToken?.id}`);
+            `count=${list.length} peer=${gotPeer?.name} pair=${matchedPair?.id} token=${matchedToken?.id}`);
 
         const target = parseLanLinks("");
         const targetIntro = addLink(target, "server", {
@@ -25772,6 +25771,118 @@ export async function lanSyncIntroducer0647ForTest(): Promise<any> {
             `invalid=${rInvalid.skipped}/${rInvalid.added} dup=${rDup.skipped}/${rDup.added} untrusted=${rUntrusted.added}`);
     } catch (e: any) {
         record("introducer_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.648 自检：引入者不向其他设备宣告不受信任设备
+ * （参考 Syncthing 932b4ce9b：untrusted/encrypted 设备不是普通对端，不通过引入者功能传播）。
+ */
+export async function lanSyncIntroducerUntrusted0648ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    try {
+        const store = parseLanLinks("");
+        const intro = addLink(store, "server", {
+            url: "http://192.168.67.10:39447", token: "tok-intro-0648", pairId: "pair-intro-0648",
+            name: "引入者0648", autoName: false, introducer: true,
+        });
+        intro.port = undefined;
+        const normal = addLink(store, "server", {
+            url: "http://192.168.67.20:39447", token: "tok-normal-0648", pairId: "pair-normal-0648",
+            name: "普通电脑0648", autoName: false, group: "g-ok-0648", autoAcceptFolders: true, ignoredFolders: ["skip-ok-0648"],
+        });
+        normal.port = undefined;
+        const hiddenUntrusted = addLink(store, "server", {
+            url: "http://192.168.67.40:39447", token: "tok-hidden-0648", pairId: "pair-hidden-0648",
+            name: "隐藏不受信任电脑0648", autoName: false, untrusted: true, ignoredFolders: ["secret-folder-0648"],
+        });
+        hiddenUntrusted.port = undefined;
+        const phone = addLink(store, "agent", {
+            url: "http://192.168.67.30:39447", token: "tok-phone-0648", name: "手机端0648", autoName: false,
+        });
+        phone.port = undefined;
+        const exportConfig = {lanLinks: serializeLanLinks(store)};
+        const exported = lanIntroductionsForLink(exportConfig, intro.id);
+        const exportedJson = JSON.stringify(exported);
+        record("export_omits_untrusted_device",
+            exported.length === 1 && exported[0].id === normal.id
+            && exported[0].token === "tok-normal-0648" && exported[0].group === "g-ok-0648"
+            && exported[0].autoAcceptFolders === true
+            && JSON.stringify(exported[0].ignoredFolders) === JSON.stringify(["skip-ok-0648"])
+            && !("untrusted" in exported[0])
+            && !exportedJson.includes("tok-hidden-0648")
+            && !exportedJson.includes("192.168.67.40")
+            && !exportedJson.includes("隐藏不受信任电脑0648")
+            && !exportedJson.includes("secret-folder-0648"),
+            `count=${exported.length} ids=${exported.map(l => l.id).join(",")}`);
+
+        const target = parseLanLinks("");
+        const targetIntro = addLink(target, "server", {
+            url: "http://192.168.67.11:39447", token: "tok-target-intro-0648", pairId: "pair-target-intro-0648",
+            name: "目标引入者0648", autoName: false, introducer: true,
+        });
+        targetIntro.port = undefined;
+        const manualUntrusted = addLink(target, "server", {
+            url: "http://192.168.67.41:39447", token: "tok-manual-untrusted-0648", pairId: "pair-manual-untrusted-0648",
+            name: "本地不受信任0648", autoName: false, untrusted: true,
+        });
+        manualUntrusted.port = undefined;
+        const payload = [
+            {id: "src-ok-0648", name: "正常电脑0648", url: "http://192.168.67.20:39447", token: "tok-ok-0648", pairId: "pair-ok-0648", group: "g-ok", autoAcceptFolders: true, ignoredFolders: ["skip-ok"]},
+            {id: "src-legacy-u1", name: "旧版不受信任1", url: "http://192.168.67.40:39447", token: "tok-bad1-0648", pairId: "pair-bad1-0648", untrusted: true, autoAcceptFolders: true},
+            {id: "src-legacy-u2", name: "旧版不受信任2", url: "http://192.168.67.42:39447", token: "tok-bad2-0648", untrusted: true},
+        ];
+        const r1 = applyLanLinkIntroductions(target, targetIntro.id, payload, 1700000100000);
+        const normalLink = target.links.find(l => l.introducedFromId === "src-ok-0648");
+        const r2 = applyLanLinkIntroductions(target, targetIntro.id, payload, 1700000101000);
+        if (!normalLink) throw new Error("引入后未找到正常电脑链路");
+        record("apply_skips_untrusted_entries",
+            r1.added === 1 && r1.updated === 0 && r1.removed === 0 && r1.skipped === 2 && r1.changed === true
+            && target.links.length === 3 && !!normalLink
+            && normalLink.introducedBy === targetIntro.id && normalLink.role === "server" && normalLink.port === undefined
+            && normalLink.group === "g-ok" && normalLink.autoAcceptFolders === true
+            && JSON.stringify(normalLink.ignoredFolders) === JSON.stringify(["skip-ok"])
+            && normalLink.untrusted === undefined
+            && !target.links.some(l => l.token === "tok-bad1-0648" || l.token === "tok-bad2-0648")
+            && target.links.some(l => l.id === manualUntrusted.id) && manualUntrusted.untrusted === true
+            && r2.added === 0 && r2.updated === 0 && r2.removed === 0 && r2.skipped === 2 && r2.changed === false
+            && target.links.length === 3,
+            `r1=${r1.added}/${r1.skipped}/${r1.changed} r2=${r2.added}/${r2.skipped}/${r2.changed} count=${target.links.length}`);
+
+        normalLink.untrusted = true;
+        normalLink.autoAcceptFolders = undefined;
+        const rKeep = applyLanLinkIntroductions(target, targetIntro.id, payload, 1700000102000);
+        record("update_preserves_local_untrusted_flag",
+            rKeep.added === 0 && rKeep.updated === 0 && rKeep.removed === 0 && rKeep.skipped === 2 && rKeep.changed === false
+            && normalLink.untrusted === true && normalLink.autoAcceptFolders === undefined
+            && target.links.length === 3,
+            `keep=${rKeep.updated}/${rKeep.changed} untrusted=${normalLink.untrusted} auto=${normalLink.autoAcceptFolders}`);
+
+        const legacy = parseLanLinks("");
+        const legacyIntro = addLink(legacy, "server", {
+            url: "http://192.168.67.12:39447", token: "tok-legacy-intro-0648", pairId: "pair-legacy-intro-0648",
+            name: "旧版引入者0648", autoName: false, introducer: true,
+        });
+        legacyIntro.port = undefined;
+        const legacyUntrusted = addLink(legacy, "server", {
+            url: "http://192.168.67.43:39447", token: "tok-legacy-auto-u-0648", pairId: "pair-legacy-auto-u-0648",
+            name: "旧版自动引入不受信任0648", autoName: false, untrusted: true,
+        });
+        legacyUntrusted.port = undefined;
+        legacyUntrusted.introducedBy = legacyIntro.id;
+        legacyUntrusted.introducedFromId = "legacy-untrusted-0648";
+        const rLegacy = applyLanLinkIntroductions(legacy, legacyIntro.id, [], 1700000103000);
+        record("apply_removes_legacy_untrusted_introduction",
+            rLegacy.removed === 1 && rLegacy.changed === true && legacy.links.length === 1
+            && legacy.links[0].id === legacyIntro.id
+            && !legacy.links.some(l => l.token === "tok-legacy-auto-u-0648"),
+            `removed=${rLegacy.removed} count=${legacy.links.length}`);
+    } catch (e: any) {
+        record("introducer_untrusted_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
 }
