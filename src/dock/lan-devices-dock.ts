@@ -34,8 +34,9 @@ import {
     validateLanTempFavoriteDraft,
     type LanTempConnection,
     type LanTempFavoriteInput,
+    type LanTempFavoritePrefill,
 } from "../api/lan-sync-temp";
-import {openLanTempDialog} from "../components/lan-sync-temp-dialog";
+import {openLanTempConfirmDialog, openLanTempDialog} from "../components/lan-sync-temp-dialog";
 import {openLanDeviceDiscoveryDialog} from "../components/lan-device-discovery-dialog";
 import {openLanDeviceIdDialog} from "../components/lan-sync-pairing-dialog";
 import {openLanNetworkInterfacesDialog, openLanTransferDebugDialog, openLanTroubleshootDialog} from "../components/lan-network-troubleshoot-dialog";
@@ -425,6 +426,7 @@ interface ActiveFavoriteDialogState {
     modal: Dialog;
     mode: "add" | "edit";
     favoriteId: string;
+    prefill: boolean;
     busy: boolean;
     closed?: boolean;
 }
@@ -471,7 +473,7 @@ export function readLanFavoriteEditDialogSnapshot(): LanFavoriteDialogSnapshot {
  */
 export function openLanFavoriteEditDialog(
     plugin: IPluginForLanDevices,
-    opts: {favoriteId?: string; onChanged?: () => void} = {},
+    opts: {favoriteId?: string; prefill?: LanTempFavoritePrefill; onChanged?: () => void} = {},
 ): Dialog | null {
     const favoriteId = String(opts.favoriteId || "").trim();
     const editMode = !!favoriteId;
@@ -485,11 +487,18 @@ export function openLanFavoriteEditDialog(
         activeFavoriteDialog = null;
         try { prev.modal.destroy(); } catch { /* 忽略 */ }
     }
+    // 参考 LocalSend f39ee29b FavoriteEditDialog(prefilledDevice)：从在线设备/发现记录收藏时预填该设备信息，
+    // 保存时沿用预填的设备 ID、临时令牌、协议、HTTPS 与证书指纹，不重新探测未知地址。
+    const prefill = editMode ? undefined : opts.prefill;
+    const prefillMode = !!prefill;
     const defaultPort = String(Math.max(1, Number(plugin?.config?.lanSyncPort) || 39099));
-    const initialName = editMode ? String(fav?.name || "") : "";
-    const initialAddress = editMode ? String(fav?.address || "") : "";
-    const initialPort = editMode ? String(fav?.port || defaultPort) : defaultPort;
+    const initialName = editMode ? String(fav?.name || "") : String(prefill?.name || "");
+    const initialAddress = editMode ? String(fav?.address || "") : String(prefill?.address || "");
+    const initialPort = editMode
+        ? String(fav?.port || defaultPort)
+        : String(prefill?.port || (prefill?.protocol === "localsend" ? 53317 : defaultPort));
     const protocolLabel = fav?.protocol === "localsend" ? "第三方局域网互传 v2" : "SiYuan 局域网临时接收";
+    const prefillProtocolLabel = prefill?.protocol === "localsend" ? "第三方局域网互传 v2" : "SiYuan 局域网临时接收";
     const addedAtText = fav?.addedAt ? formatLanTempSystemDateTime(fav.addedAt) : "";
     const infoHtml = editMode
         ? `<div class="syfe-lanfavdlg__info">
@@ -498,14 +507,16 @@ export function openLanFavoriteEditDialog(
             ${fav?.fingerprint ? `<div><span class="syfe-lanfavdlg__infolabel">指纹</span><span class="syfe-lanfavdlg__infoval" data-fav-info="fingerprint">${esc(fav.fingerprint)}</span></div>` : ""}
             ${addedAtText ? `<div><span class="syfe-lanfavdlg__infolabel">添加时间</span><span class="syfe-lanfavdlg__infoval">${esc(addedAtText)}</span></div>` : ""}
         </div>`
-        : `<div class="syfe-lanfavdlg__hint">填写对方的 IP/主机名与端口后自动探测；也可直接粘贴本机连接码（syfe-temp://…）或第三方局域网互传地址（默认端口 53317）。</div>`;
+        : prefillMode
+            ? `<div class="syfe-lanfavdlg__hint" data-fav-prefill-hint="1">已用发现的设备信息预填；可修改名称、地址与端口后保存，设备 ID、协议${prefill?.tempToken ? "、临时令牌" : ""}与证书指纹会一并保留。<div class="syfe-lanfavdlg__prefillmeta" data-fav-prefill-meta="1">${esc(prefill?.deviceId || "")} · ${esc(prefillProtocolLabel)}${prefill?.tls ? " · HTTPS" : ""}</div></div>`
+            : `<div class="syfe-lanfavdlg__hint">填写对方的 IP/主机名与端口后自动探测；也可直接粘贴本机连接码（syfe-temp://…）或第三方局域网互传地址（默认端口 53317）。</div>`;
     const dialogTitle = editMode ? "编辑收藏设备" : "添加收藏设备";
-    const saveLabel = editMode ? "保存" : "探测并添加";
+    const saveLabel = editMode ? "保存" : prefillMode ? "保存" : "探测并添加";
     const modal = new Dialog({
         title: dialogTitle,
         width: "460px",
         height: editMode ? "430px" : "500px",
-        content: `<div class="b3-dialog__content syfe-lanfavdlg" data-lan-fav-dialog="1" data-fav-mode="${editMode ? "edit" : "add"}" data-fav-id="${esc(fav?.deviceId || "")}">
+        content: `<div class="b3-dialog__content syfe-lanfavdlg" data-lan-fav-dialog="1" data-fav-mode="${editMode ? "edit" : "add"}" data-fav-id="${esc(fav?.deviceId || "")}" data-fav-prefill="${prefillMode ? "1" : "0"}" data-fav-device-id="${esc(prefill?.deviceId || "")}">
             ${infoHtml}
             <label class="syfe-lanfavdlg__field">
                 <span>名称${editMode ? "" : "（留空使用对方名称）"}</span>
@@ -522,7 +533,7 @@ export function openLanFavoriteEditDialog(
                 </label>
                 ${editMode ? "" : `<label class="syfe-lanfavdlg__field fn__flex-1">
                     <span>连接码 / 临时令牌（可选）</span>
-                    <input class="b3-text-field" data-fav-token="1" autocomplete="off" placeholder="syfe-temp 设备令牌，或粘贴完整连接码" />
+                    <input class="b3-text-field" data-fav-token="1" autocomplete="off" placeholder="${prefillMode ? "已保留当前设备临时令牌（留空即沿用）" : "syfe-temp 设备令牌，或粘贴完整连接码"}" />
                 </label>`}
             </div>
             <div class="syfe-lanfavdlg__err" data-fav-err="1"></div>
@@ -543,7 +554,7 @@ export function openLanFavoriteEditDialog(
     const saveBtn = root.querySelector("#syfe-lanfav-save") as HTMLButtonElement;
     const cancelBtn = root.querySelector("#syfe-lanfav-cancel") as HTMLButtonElement;
     const deleteBtn = root.querySelector("#syfe-lanfav-delete") as HTMLButtonElement | null;
-    const state: ActiveFavoriteDialogState = {modal, mode: editMode ? "edit" : "add", favoriteId: fav?.deviceId || "", busy: false};
+    const state: ActiveFavoriteDialogState = {modal, mode: editMode ? "edit" : "add", favoriteId: fav?.deviceId || "", prefill: prefillMode, busy: false};
     activeFavoriteDialog = state;
     const close = (): void => {
         state.closed = true;
@@ -579,12 +590,18 @@ export function openLanFavoriteEditDialog(
     };
     cancelBtn.addEventListener("click", close);
     deleteBtn?.addEventListener("click", () => {
-        if (!fav) return;
-        if (!window.confirm(`确定取消收藏「${fav.name}」吗？`)) return;
-        removeLanTempFavorite(fav.deviceId);
-        close();
-        opts.onChanged?.();
-        showMessage(`已取消收藏「${fav.name}」`, 2200, "info");
+        if (!fav || state.busy) return;
+        openLanTempConfirmDialog("favoriteRemove", {
+            title: "取消收藏设备",
+            content: `确定取消收藏「${fav.name}」吗？取消后该设备不再自动接收，离线时也无法直达发送。`,
+            confirmText: "取消收藏",
+            cancelText: "保留",
+        }, () => {
+            removeLanTempFavorite(fav.deviceId);
+            close();
+            opts.onChanged?.();
+            showMessage(`已取消收藏「${fav.name}」`, 2200, "info");
+        });
     });
     saveBtn.addEventListener("click", () => {
         void (async () => {
@@ -605,6 +622,46 @@ export function openLanFavoriteEditDialog(
                 close();
                 opts.onChanged?.();
                 showMessage(`已更新收藏设备「${res.favorite?.name || checked.name}」`, 2500, "info");
+                return;
+            }
+            if (prefillMode && prefill) {
+                // 参考 LocalSend f39ee29b：保存预填设备的收藏编辑结果，不重新探测，并沿用设备 ID、令牌、协议与指纹。
+                if (!String(prefill.deviceId || "").trim()) {
+                    fail("预填设备缺少设备 ID，无法保存收藏", "address");
+                    return;
+                }
+                const checked = validateLanTempFavoriteDraft({
+                    name: nameVal,
+                    address: addrInput.value,
+                    port: portInput.value,
+                    token: tokenInput?.value.trim() || "",
+                }, {requireName: true});
+                if (!checked.ok) {
+                    fail(checked.error || "收藏信息无效", checked.field);
+                    return;
+                }
+                const baseName = String(prefill.name || "").trim();
+                const typedName = String(checked.name || "");
+                const tokenVal = String(checked.token || prefill.tempToken || "").trim();
+                const input: LanTempFavoriteInput = {
+                    deviceId: prefill.deviceId,
+                    senderId: prefill.senderId,
+                    name: typedName,
+                    address: String(checked.address || ""),
+                    port: Number(checked.port) || 0,
+                    tempToken: tokenVal,
+                    pinRequired: prefill.pinRequired === true,
+                    protocol: prefill.protocol === "localsend" ? "localsend" : "syfe",
+                    tls: prefill.tls === true || undefined,
+                    fingerprint: prefill.fingerprint,
+                    version: prefill.version,
+                    customAlias: typedName !== baseName ? true : undefined,
+                    lastSeen: prefill.lastSeen || Date.now(),
+                };
+                addLanTempFavorite(input);
+                close();
+                opts.onChanged?.();
+                showMessage(`已收藏「${typedName}」`, 2400, "info");
                 return;
             }
             if (nameVal.length > 120) {
@@ -707,6 +764,52 @@ export function openLanFavoriteEditDialog(
         saveBtn.click();
     });
     return modal;
+}
+
+/** 在线设备 → 收藏编辑预填信息（保留临时令牌、senderId、协议、HTTPS 指纹与版本）。 */
+export function buildLanFavoritePrefillFromPeer(peer: LanPeer): LanTempFavoritePrefill {
+    const isLocalSendPeer = peer.protocol === "localsend";
+    const lsTls = isLocalSendPeer && (peer.tls === true || !!peer.certFingerprint);
+    const favoriteFp = isLocalSendPeer
+        ? String(peer.tls && peer.certFingerprint ? peer.certFingerprint : (peer.tempSenderId || "")).toUpperCase()
+        : "";
+    return {
+        deviceId: peer.deviceId,
+        senderId: peer.tempSenderId || undefined,
+        name: peer.name || "局域网设备",
+        address: peer.address || "",
+        port: peer.port || 0,
+        tempToken: peer.tempEnabled && peer.tempToken ? peer.tempToken : undefined,
+        pinRequired: peer.tempPinRequired === true,
+        protocol: isLocalSendPeer ? "localsend" : "syfe",
+        tls: lsTls || undefined,
+        fingerprint: favoriteFp || undefined,
+        version: isLocalSendPeer ? (String(peer.version || "") || undefined) : undefined,
+        lastSeen: peer.lastSeen || Date.now(),
+    };
+}
+
+/**
+ * 带收藏交互的设备发现记录窗口（参考 LocalSend f39ee29b）：
+ * 点击未收藏设备的「收藏设备」打开预填收藏编辑弹窗，保存后才真正收藏；取消收藏先二次确认。
+ */
+export function openLanDeviceDiscoveryDialogWithFavorites(
+    plugin: IPluginForLanDevices,
+    deviceId?: string,
+    opts: {onChanged?: () => void} = {},
+): Dialog {
+    return openLanDeviceDiscoveryDialog(deviceId, plugin, {
+        addFavorite: (prefill, onAdded) => {
+            openLanFavoriteEditDialog(plugin, {
+                prefill,
+                onChanged: () => {
+                    try { onAdded(); } catch { /* 忽略 */ }
+                    opts.onChanged?.();
+                },
+            });
+        },
+        onFavoriteChanged: () => opts.onChanged?.(),
+    });
 }
 
 export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
@@ -1131,7 +1234,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 if (action === "discovery-log" || action === "discovery-log-all") {
                     e.preventDefault();
                     const peerId = action === "discovery-log" ? String(actionEl.dataset.peerId || "") : "";
-                    openLanDeviceDiscoveryDialog(peerId || undefined, plugin as any);
+                    openLanDeviceDiscoveryDialogWithFavorites(plugin, peerId || undefined, {onChanged: () => render()});
                     return;
                 }
                 if (action === "open-settings") {
@@ -1179,9 +1282,18 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 }
                 if (action === "toggle-fav" && favoriteId) {
                     e.preventDefault();
-                    removeLanTempFavorite(favoriteId);
-                    showMessage("已取消收藏", 2000);
-                    render();
+                    const fav = lanDevicesSnapshot(plugin).favorites.find(item => item.deviceId === favoriteId);
+                    const label = fav?.name || favoriteId;
+                    openLanTempConfirmDialog("favoriteRemove", {
+                        title: "取消收藏设备",
+                        content: `确定取消收藏「${label}」吗？取消后该设备不再自动接收，离线时也无法直达发送。`,
+                        confirmText: "取消收藏",
+                        cancelText: "保留",
+                    }, () => {
+                        removeLanTempFavorite(favoriteId);
+                        showMessage(`已取消收藏「${label}」`, 2000, "info");
+                        render();
+                    });
                     return;
                 }
                 if (action === "send-favorite") {
@@ -1222,17 +1334,32 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         const recent = snap.recentPeers.find(item => item.deviceId === peerId);
                         const fav = snap.favorites.find(item => item.deviceId === peerId);
                         if (isLanTempFavorite(peerId)) {
-                            removeLanTempFavorite(peerId);
-                            showMessage("已取消收藏", 2000);
-                        } else if (recent) {
-                            addLanTempFavorite({
-                                deviceId: recent.deviceId,
-                                name: recent.name,
-                                address: recent.address,
-                                port: recent.port,
-                                lastSeen: recent.lastSeen,
+                            const label = fav?.name || recent?.name || peerId;
+                            openLanTempConfirmDialog("favoriteRemove", {
+                                title: "取消收藏设备",
+                                content: `确定取消收藏「${label}」吗？取消后该设备不再自动接收，离线时也无法直达发送。`,
+                                confirmText: "取消收藏",
+                                cancelText: "保留",
+                            }, () => {
+                                removeLanTempFavorite(peerId);
+                                showMessage(`已取消收藏「${label}」`, 2000);
+                                render();
                             });
-                            showMessage("已收藏该设备（上线后可自动接收/直达发送）", 2500);
+                            return;
+                        } else if (recent) {
+                            // 参考 LocalSend f39ee29b：先打开预填的收藏编辑弹窗，保存后才加入收藏。
+                            openLanFavoriteEditDialog(plugin, {
+                                prefill: {
+                                    deviceId: recent.deviceId,
+                                    name: recent.name,
+                                    address: recent.address,
+                                    port: recent.port,
+                                    protocol: "syfe",
+                                    lastSeen: recent.lastSeen,
+                                },
+                                onChanged: () => render(),
+                            });
+                            return;
                         } else if (fav) {
                             showMessage("设备已离线，请重新扫描", 2500, "error");
                             return;
@@ -1255,36 +1382,26 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 if (action === "toggle-fav") {
                     e.preventDefault();
                     if (isLanTempFavorite(peer.deviceId) || (!!peer.tempSenderId && isLanTempFavorite(peer.tempSenderId))) {
-                        removeLanTempFavorite(peer.deviceId);
-                        if (peer.tempSenderId && peer.tempSenderId !== peer.deviceId) removeLanTempFavorite(peer.tempSenderId);
-                        showMessage("已取消收藏", 2000);
-                    } else {
-                        const isLocalSendPeer = peer.protocol === "localsend";
-                        const lsTls = isLocalSendPeer && (peer.tls === true || !!peer.certFingerprint);
-                        const favoriteFp = isLocalSendPeer
-                            ? String(peer.tls && peer.certFingerprint ? peer.certFingerprint : (peer.tempSenderId || "")).toUpperCase()
-                            : "";
-                        addLanTempFavorite({
-                            deviceId: peer.deviceId,
-                            senderId: peer.tempSenderId || "",
-                            name: peer.name || "局域网设备",
-                            address: peer.address || "",
-                            port: peer.port || 0,
-                            tempToken: peer.tempEnabled && peer.tempToken ? peer.tempToken : "",
-                            pinRequired: peer.tempPinRequired === true,
-                            ...(isLocalSendPeer ? {
-                                protocol: "localsend" as const,
-                                tls: lsTls,
-                                fingerprint: favoriteFp || undefined,
-                                version: String(peer.version || ""),
-                            } : {}),
-                            lastSeen: peer.lastSeen || Date.now(),
+                        const favEntry = listLanTempFavorites().find(item => item.deviceId === peer.deviceId || (!!peer.tempSenderId && (item.deviceId === peer.tempSenderId || item.senderId === peer.tempSenderId)));
+                        const label = favEntry?.name || peer.name || "该设备";
+                        openLanTempConfirmDialog("favoriteRemove", {
+                            title: "取消收藏设备",
+                            content: `确定取消收藏「${label}」吗？取消后该设备不再自动接收，离线时也无法直达发送。`,
+                            confirmText: "取消收藏",
+                            cancelText: "保留",
+                        }, () => {
+                            removeLanTempFavorite(peer.deviceId);
+                            if (peer.tempSenderId && peer.tempSenderId !== peer.deviceId) removeLanTempFavorite(peer.tempSenderId);
+                            showMessage(`已取消收藏「${label}」`, 2000);
+                            render();
                         });
-                        showMessage(isLocalSendPeer
-                            ? "已收藏该第三方互传设备（发送时校验保存的指纹，离线仍可直达）"
-                            : "已收藏该设备（下线后仍可直达发送，可设为仅自动接收收藏设备）", 2800);
+                        return;
                     }
-                    render();
+                    // 参考 LocalSend f39ee29b：点击未收藏设备的收藏按钮先打开预填的收藏编辑弹窗，保存后才加入收藏。
+                    openLanFavoriteEditDialog(plugin, {
+                        prefill: buildLanFavoritePrefillFromPeer(peer),
+                        onChanged: () => render(),
+                    });
                     return;
                 }
                 if (action === "copy-addr") {

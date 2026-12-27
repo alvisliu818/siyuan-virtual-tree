@@ -423,7 +423,7 @@ import {openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-di
 import {openLanSyncPendingDialog} from "./components/lan-sync-pending-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {createLanTransferDockConfig, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
-import {createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
+import {buildLanFavoritePrefillFromPeer, createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanDeviceDiscoveryDialogWithFavorites, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
 import {openLanSendDialog} from "./components/lan-sync-send-dialog";
 import {formatLanTempHistoryInfoRows, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempNoticeDialogSnapshot, resolveLanDropFilePaths, setLanTempPickerOverrideForTest} from "./components/lan-sync-temp-dialog";
 import {buildLanNetworkInterfacesPreviewForTest, buildLanTroubleshootReport, openLanNetworkInterfacesDialog, openLanTroubleshootDialog, readLanNetworkInterfacesDialogSnapshot, readLanTroubleshootDialogSnapshot, openLanTransferDebugDialog, readLanTransferDebugDialogSnapshot} from "./components/lan-network-troubleshoot-dialog";
@@ -581,7 +581,7 @@ import {lanEncryptionSupported} from "./api/lan-sync-crypto";
 import {openOdSyncDialog} from "./components/od-sync-dialog";
 import {openOdRecoveryDialog} from "./components/od-recovery-dialog";
 import {buildLanQrPayloadWithPin, decodeLanQrFromImageData, decodeLanQrImageDataUrl, openLanDeviceIdDialog, openLanPairingDialog, openLanQrCodeDialog, openLanTextZoomDialog, parseLanScannedQrPayload, readLanDeviceIdDialogSnapshot, readLanQrDialogSnapshot, readLanZoomDialogSnapshot} from "./components/lan-sync-pairing-dialog";
-import {formatLanDeviceDiscoveryLogs, openLanDeviceDiscoveryDialog, openLanDeviceDiscoveryDialogForWindow, readLanDeviceDiscoveryDialogSnapshot} from "./components/lan-device-discovery-dialog";
+import {buildLanDiscoveryFavoritePrefill, formatLanDeviceDiscoveryLogs, readLanDeviceDiscoveryDialogSnapshot} from "./components/lan-device-discovery-dialog";
 import {buildLanFingerprintVerification, lanVerifyIdentity0609ForTest} from "./api/lan-sync-verify";
 import {initOdMobileStatus, disposeOdMobileStatus} from "./components/od-mobile-status";
 import {initLanSyncStatus, disposeLanSyncStatus, lanSyncStatusLocalDiff0602ForTest} from "./components/lan-sync-status";
@@ -2164,7 +2164,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         registerDialogFactory("lanPendingAccess", (p: any) => openLanSyncPendingDialog(p));
         registerDialogFactory("lanUnsynced", (p: any) => openLanUnsyncedDialog(p));
         registerDialogFactory("lanLinks", (p: any) => openLanLinksDialog(p));
-        registerDialogFactory("lanDeviceDiscovery", (p: any) => openLanDeviceDiscoveryDialogForWindow(p));
+        registerDialogFactory("lanDeviceDiscovery", (p: any) => openLanDeviceDiscoveryDialogWithFavorites(p as any) as any);
         registerDialogFactory("lanPairing", (p: any) => {
             try {
                 const raw = localStorage.getItem("syfe-lan-pairing-last");
@@ -14303,7 +14303,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     async lanDeviceDiscoveryOpenForTest(deviceId?: string): Promise<any> {
-        openLanDeviceDiscoveryDialog(deviceId, this);
+        openLanDeviceDiscoveryDialogWithFavorites(this as any, deviceId);
         await new Promise(resolve => setTimeout(resolve, 120));
         return readLanDeviceDiscoveryDialogSnapshot();
     }
@@ -14427,6 +14427,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return listLanTempFavorites();
     }
 
+    lanTempRemoveFavoriteForTest(deviceId: string): any {
+        return removeLanTempFavorite(String(deviceId || ""));
+    }
+
     async lanFavoriteEditDialogOpenForTest(favoriteId?: string): Promise<any> {
         openLanFavoriteEditDialog(this, favoriteId ? {favoriteId} : {});
         await new Promise(resolve => setTimeout(resolve, 120));
@@ -14435,6 +14439,29 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     lanFavoriteEditDialogSnapshotForTest(): any {
         return readLanFavoriteEditDialogSnapshot();
+    }
+
+    /** 测试用：预填收藏编辑弹窗（参考 LocalSend f39ee29b）打开与快照。 */
+    async lanFavoritePrefillDialogOpenForTest(prefill: any): Promise<any> {
+        openLanFavoriteEditDialog(this, {prefill: prefill || {} as any});
+        await new Promise(resolve => setTimeout(resolve, 120));
+        const root = document.querySelector("[data-lan-fav-dialog]") as HTMLElement | null;
+        return {
+            ...readLanFavoriteEditDialogSnapshot(),
+            prefill: root?.dataset.favPrefill === "1",
+            deviceId: root?.dataset.favDeviceId || "",
+            hasPrefillHint: !!root?.querySelector("[data-fav-prefill-hint]"),
+        };
+    }
+
+    /** 测试用：设备发现记录/在线设备 → 收藏编辑弹窗预填字段（不探测、不落盘）。 */
+    lanDiscoveryFavoritePrefillForTest(deviceId: string): any {
+        const record = getLanDeviceDiscoveryRecord(deviceId);
+        return record ? buildLanDiscoveryFavoritePrefill(record) : null;
+    }
+
+    lanFavoritePeerPrefillForTest(peer: any): any {
+        return buildLanFavoritePrefillFromPeer((peer || {}) as any);
     }
 
     /** 测试用：接收历史单条详情弹窗（参考 LocalSend FileInfoDialog）与 UA 设备信息解析。 */

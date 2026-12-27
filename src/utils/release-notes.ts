@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.624",
+        title: "点击收藏先预填编辑弹窗、取消收藏二次确认",
+        body: [
+            "- 参考 LocalSend 既有提交 `f39ee29b`（feat: confirm on favorite tap）：点击未收藏设备的收藏按钮不再直接写入收藏，而是打开已用发现的设备信息预填名称、地址与端口的收藏编辑弹窗（`openLanFavoriteEditDialog({prefill})`），保存后才加入收藏；取消关闭不改动收藏，也不重新探测网络",
+            "- 预填保存可修改名称/地址/端口，设备 ID、协议、协议对应的临时令牌、PIN 要求、HTTPS 与证书指纹、版本、最近在线时间一并保留；连接码/临时令牌输入框不回显真实令牌，占位提示「已保留当前设备临时令牌（留空即沿用）」，留空沿用原令牌；改动名称时标记 `customAlias: true`，未改名继续保持自动别名刷新；未收藏设备在发现记录弹窗、在线设备行与离线最近设备行点击收藏均走同一预填路径",
+            "- 点击已收藏设备（发现记录弹窗、在线/离线设备行、收藏列表行）先弹出 `openLanTempConfirmDialog(favoriteRemove)` 二次确认（标题「取消收藏设备」、确认「取消收藏」、取消「保留」），取消确认保持原收藏；确认后移除并刷新，在线设备同时清理 `tempSenderId` 对应别名收藏；编辑收藏弹窗内「取消收藏」删除按钮复用同一确认弹窗，取消时编辑弹窗保持打开，确认后关闭编辑弹窗并刷新",
+            "- 新增 `buildLanDiscoveryFavoritePrefill`（发现记录优先取最佳通道 host/port，LocalSend 无端口回退 53317，保留证书指纹/版本/最近观察时间）、`buildLanFavoritePrefillFromPeer`（在线设备保留 `tempEnabled` 时的临时令牌、senderId、PIN 要求、协议、HTTPS/证书指纹与版本）及 `openLanDeviceDiscoveryDialogWithFavorites` 宿主包装；新增 `lanFavoritePrefillDialogOpenForTest`、`lanDiscoveryFavoritePrefillForTest`、`lanFavoritePeerPrefillForTest` 测试钩子，配合既有发现面板/收藏弹窗/确认弹窗快照覆盖完整链路；全部改动并入现有 `src/api/lan-sync-temp.ts`、`src/components/lan-device-discovery-dialog.ts`、`src/components/lan-sync-temp-dialog.ts`、`src/dock/lan-devices-dock.ts`、`src/styles/lan-sync-extra.scss` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.623",
         title: "LocalSend v2 已完成文件幂等重传复用原保存路径",
         body: [

@@ -19,8 +19,11 @@ import {
 import {
     addLanTempFavorite,
     isLanTempFavorite,
+    listLanTempFavorites,
     removeLanTempFavorite,
+    type LanTempFavoritePrefill,
 } from "../api/lan-sync-temp";
+import {openLanTempConfirmDialog} from "./lan-sync-temp-dialog";
 import {
     buildLanFingerprintVerification,
     canVerifyLanDiscoveryIdentity,
@@ -183,7 +186,31 @@ function renderVerifyPage(record: LanDiscoveryDeviceRecord, data: LanFingerprint
     </section>`;
 }
 
-export function openLanDeviceDiscoveryDialog(deviceId?: string, plugin?: any): Dialog {
+/** 设备发现记录 → 收藏编辑弹窗预填信息（参考 LocalSend f39ee29b：点击收藏先打开预填的收藏编辑弹窗）。 */
+export function buildLanDiscoveryFavoritePrefill(record: LanDiscoveryDeviceRecord): LanTempFavoritePrefill {
+    const best = getLanDeviceBestChannel(record.deviceId) || record.channels[0];
+    const isLocalSend = record.protocol === "localsend";
+    return {
+        deviceId: record.deviceId,
+        name: record.alias || "局域网设备",
+        address: best?.host || "",
+        port: best?.port || (isLocalSend ? 53317 : 0),
+        protocol: isLocalSend ? "localsend" : "syfe",
+        tls: record.verified === true || undefined,
+        fingerprint: isLanCertificateFingerprint(record.fingerprint) ? record.fingerprint : undefined,
+        version: record.version || undefined,
+        lastSeen: record.lastUpdatedAt,
+    };
+}
+
+export interface LanDeviceDiscoveryFavoriteActions {
+    /** 点击「收藏设备」时由宿主打开收藏编辑弹窗；onAdded 在保存成功后刷新发现记录。 */
+    addFavorite?: (prefill: LanTempFavoritePrefill, onAdded: () => void) => void;
+    /** 收藏状态变化（确认取消收藏或保存添加）后通知宿主刷新。 */
+    onFavoriteChanged?: () => void;
+}
+
+export function openLanDeviceDiscoveryDialog(deviceId?: string, plugin?: any, favoriteActions?: LanDeviceDiscoveryFavoriteActions): Dialog {
     let currentDeviceId = String(deviceId || "").trim();
     let verifyDeviceId = "";
     let verifyData: LanFingerprintVerification | null = null;
@@ -269,24 +296,44 @@ export function openLanDeviceDiscoveryDialog(deviceId?: string, plugin?: any): D
     const toggleFavorite = (id: string): void => {
         const record = getLanDeviceDiscoveryRecord(id);
         if (!record) return;
+        const label = record.alias || record.deviceId;
         if (isLanTempFavorite(record.deviceId)) {
-            removeLanTempFavorite(record.deviceId);
-            showMessage(`已取消收藏「${record.alias || record.deviceId}」`, 2000, "info");
-        } else {
-            const best = getLanDeviceBestChannel(record.deviceId) || record.channels[0];
-            addLanTempFavorite({
-                deviceId: record.deviceId,
-                name: record.alias || "局域网设备",
-                address: best?.host || "",
-                port: best?.port || 0,
-                protocol: record.protocol === "localsend" ? "localsend" : undefined,
-                tls: record.verified === true || undefined,
-                fingerprint: isLanCertificateFingerprint(record.fingerprint) ? record.fingerprint : undefined,
-                version: record.version || undefined,
-                lastSeen: record.lastUpdatedAt,
+            // 参考 LocalSend f39ee29b：取消收藏前先确认，取消确认则保留收藏；优先显示收藏自定义别名。
+            const favorite = listLanTempFavorites().find(item => item.deviceId === record.deviceId);
+            const favLabel = favorite?.name || label;
+            openLanTempConfirmDialog("favoriteRemove", {
+                title: "取消收藏设备",
+                content: `确定取消收藏「${favLabel}」吗？取消后该设备不再自动接收，离线时也无法直达发送。`,
+                confirmText: "取消收藏",
+                cancelText: "保留",
+            }, () => {
+                removeLanTempFavorite(record.deviceId);
+                showMessage(`已取消收藏「${favLabel}」`, 2000, "info");
+                favoriteActions?.onFavoriteChanged?.();
+                render();
             });
-            showMessage(`已收藏「${record.alias || record.deviceId}」`, 2000, "info");
+            return;
         }
+        if (favoriteActions?.addFavorite) {
+            favoriteActions.addFavorite(buildLanDiscoveryFavoritePrefill(record), () => {
+                if (root.isConnected) render();
+            });
+            return;
+        }
+        const best = getLanDeviceBestChannel(record.deviceId) || record.channels[0];
+        addLanTempFavorite({
+            deviceId: record.deviceId,
+            name: label,
+            address: best?.host || "",
+            port: best?.port || 0,
+            protocol: record.protocol === "localsend" ? "localsend" : undefined,
+            tls: record.verified === true || undefined,
+            fingerprint: isLanCertificateFingerprint(record.fingerprint) ? record.fingerprint : undefined,
+            version: record.version || undefined,
+            lastSeen: record.lastUpdatedAt,
+        });
+        showMessage(`已收藏「${label}」`, 2000, "info");
+        favoriteActions?.onFavoriteChanged?.();
         render();
     };
 

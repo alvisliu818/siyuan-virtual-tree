@@ -2565,6 +2565,14 @@
     line-height: 1.55;
     color: var(--b3-theme-on-surface-light);
 }
+.syfe-lanfavdlg__prefillmeta {
+    margin-top: 4px;
+    font-family: var(--b3-font-family-code);
+    font-size: 11px;
+    line-height: 1.45;
+    word-break: break-all;
+    color: var(--b3-theme-on-surface-light);
+}
 .syfe-lanfavdlg__info {
     display: flex;
     flex-direction: column;

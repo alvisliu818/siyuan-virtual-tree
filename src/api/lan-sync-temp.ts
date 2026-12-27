@@ -1047,6 +1047,22 @@ export interface LanTempFavoriteInput {
     lastSeen?: number;
 }
 
+/** 从在线设备或发现记录打开「添加收藏设备」弹窗时的预填信息（参考 LocalSend f39ee29b FavoriteEditDialog(prefilledDevice)）。 */
+export interface LanTempFavoritePrefill {
+    deviceId: string;
+    senderId?: string;
+    name?: string;
+    address?: string;
+    port?: number;
+    tempToken?: string;
+    pinRequired?: boolean;
+    protocol?: "syfe" | "localsend";
+    tls?: boolean;
+    fingerprint?: string;
+    version?: string;
+    lastSeen?: number;
+}
+
 export interface LanTempMessageLinkInfo {
     /** 原始链接（去掉首尾空白） */
     url: string;

@@ -536,7 +536,7 @@ export function readLanTempNoticeDialogSnapshot(): {open: boolean; kind?: string
     };
 }
 
-export type LanTempConfirmKind = "historyClear" | "cancelSend" | "cancelReceive" | "externalUri";
+export type LanTempConfirmKind = "historyClear" | "cancelSend" | "cancelReceive" | "externalUri" | "favoriteRemove";
 
 let activeTempConfirmDialog: Dialog | null = null;
 let activeTempConfirmKind = "";
@@ -592,8 +592,8 @@ export function closeLanTempConfirmDialog(kind?: LanTempConfirmKind): void {
 }
 
 export function readLanTempConfirmDialogSnapshot(): {open: boolean; kind?: string; title?: string; content?: string; confirmText?: string; cancelText?: string} {
-    const root = document.querySelector("[data-lan-temp-confirm-dialog]") as HTMLElement | null;
-    if (!root) return {open: false};
+    const root = activeTempConfirmDialog?.element?.querySelector("[data-lan-temp-confirm-dialog]") as HTMLElement | null;
+    if (!activeTempConfirmDialog || !root || !root.isConnected || !root.closest(".b3-dialog--open")) return {open: false};
     return {
         open: true,
         kind: String(root.dataset.lanTempConfirmDialog || ""),
