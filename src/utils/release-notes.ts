@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.602",
+        title: "对端清单严格校验与状态栏差异提示",
+        body: [
+            "- 参考 Syncthing 协议消息严格一致性校验 `6606e6b4d`、LocalSend 请求边界加固实践，以及 Syncthing Android `5c156a91`（文件夹本机状态与全局状态不一致时显式提示）：此前解析对端 `/list` 清单时直接信任 `files` 字段，缺少字段、非法路径或畸形条目会被静默当成空目录或静默丢弃，极端情况下可能导致误删或原型污染；状态栏悬浮面板也尚未展示本机与对端文件数/字节差异，本轮补齐协议边界与入口提示",
+            "- 对端 `/list` 清单严格解析：`parseLanRemoteListPayload` 在响应、`files` 缺失或非对象、清单包含绝对路径/盘符/反斜杠/`.`/`..`/空片段/`__proto__` 等非规范路径时，统一记根级扫描错误（`rel` 为空字符串），按既有 `scanErrors` 链路 fail-closed 保留远端目录状态未知、不触发误删；单条目对象、`size` 或 `mtimeMs` 非法时仅给该路径记扫描错误并保留基线，合法条目继续处理；兼容移动端未知体积 `size=-1` 哨兵、`mtimeMs=0` 与浮点毫秒时间；畸形条目超过 500 条时标记截断并补根级扫描错误",
+            "- 状态栏悬浮面板差异提示：新增 `formatLanSyncStatusLocalDiff`，从后台报告 `stats`、同步历史 `details.stats` 或本机运行态 `summary.stats` 读取本机/对端文件数与字节数，仅在四项统计齐全且不一致时为非运行/非错误任务追加 `本机 X 个/大小 · 对端 Y 个/大小（本机与对端不一致）`；一致、缺失或非法统计不显示",
+            "- 新增 `lanSyncRemoteListStrict0602ForTest`（6 项纯逻辑校验：合法空清单、非法负载/缺少 files、非规范及不安全路径与原型保护、畸形单条记扫描错误并保留合法条目、畸形条目溢出截断根级保护）与 `lanSyncStatusLocalDiff0602ForTest`（2 项纯格式化校验 + 状态栏悬浮面板渲染 1 项，桌面与安卓均执行），接入 `src/index.ts` 测试钩子；全部改动并入现有 `src/api/lan-sync.ts`、`src/components/lan-sync-status.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.601",
         title: "公告探测背压与服务端接收连接韧性",
         body: [

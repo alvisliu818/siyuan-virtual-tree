@@ -11,6 +11,7 @@ import {
     isLanTaskRunning,
 } from "../api/lan-sync-runtime";
 import {listLanSyncRuns, type LanSyncRunRecord} from "../api/lan-diagnostics";
+import {formatLanFolderStatusBytes} from "../api/lan-sync-folder-status";
 import {mountStatusPopover, type StatusPopTone, type StatusPopoverHandle} from "./status-popover";
 
 type StatusTone = "running" | "error" | "warn" | "done" | "idle";
@@ -44,6 +45,23 @@ function openLanSyncPanel(plugin: any): void {
     } catch (e) {
         console.warn("[siyuan-virtual-tree] 打开局域网同步面板失败:", e);
     }
+}
+
+/**
+ * 状态栏悬浮面板的本机/对端统计差异提示（参考 Syncthing 文件夹本机状态与全局状态不一致提示）。
+ * 仅当四项统计齐全且本机与对端文件数/字节数不同时返回文案；缺失或一致返回空串。
+ */
+export function formatLanSyncStatusLocalDiff(raw: unknown): string {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "";
+    const s = raw as any;
+    const vals = [s.localFiles, s.localBytes, s.remoteFiles, s.remoteBytes];
+    if (!vals.every(v => typeof v === "number" && Number.isFinite(v) && v >= 0)) return "";
+    const lf = Math.floor(s.localFiles);
+    const rf = Math.floor(s.remoteFiles);
+    const lb = Math.floor(s.localBytes);
+    const rb = Math.floor(s.remoteBytes);
+    if (lf === rf && lb === rb) return "";
+    return `本机 ${lf} 个/${formatLanFolderStatusBytes(lb)} · 对端 ${rf} 个/${formatLanFolderStatusBytes(rb)}（本机与对端不一致）`;
 }
 
 function renderPop(views: TaskView[], extraLines: string[], agg: {tone: StatusTone; text: string}): void {
@@ -186,6 +204,9 @@ async function refresh(plugin: any): Promise<void> {
             const useHistory = !drRunning && !dr?.error && !drReport && !!histRun
                 && phase !== "paused" && (phase !== "error" || staleInterrupted)
                 && !(localNewerThanHistory && !staleInterrupted);
+            const statsForDiff = drReport
+                ? drReport.stats
+                : (useHistory && histRun ? histRun.details?.stats : st?.summary?.stats);
 
             let tone: StatusTone = "idle";
             let text = "待同步";
@@ -255,11 +276,12 @@ async function refresh(plugin: any): Promise<void> {
 
             const minutes = getLanAutoMinutes(plugin, t);
             const autoDetail = minutes > 0 ? `自动每 ${minutes} 分钟` : (t.liveSync ? "自动轮询已关闭（实时同步接管）" : "自动同步已关闭");
+            const localDiff = tone === "running" || tone === "error" ? "" : formatLanSyncStatusLocalDiff(statsForDiff);
             return {
                 task: t,
                 tone,
                 text,
-                detail: [detail, autoDetail].filter(Boolean).join(" · "),
+                detail: [detail, localDiff, autoDetail].filter(Boolean).join(" · "),
             };
         });
 
@@ -309,6 +331,64 @@ export function initLanSyncStatus(plugin: any): void {
     window.addEventListener(LAN_SYNC_STATE_EVENT, stateHandler);
     timer = setInterval(() => void refresh(plugin), 5000);
     void refresh(plugin);
+}
+
+/** 调试/测试：0.6.602 状态栏悬浮面板本机/对端统计差异提示。 */
+export function lanSyncStatusLocalDiff0602ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail: String(detail).slice(0, 500)} : {})});
+    };
+    const expected = "本机 3 个/1.5 KB · 对端 2 个/1.0 KB（本机与对端不一致）";
+    const diffStats = {localFiles: 3, localBytes: 1536, remoteFiles: 2, remoteBytes: 1024};
+    try {
+        const differs = formatLanSyncStatusLocalDiff(diffStats);
+        record("format_local_remote_diff_text", differs === expected, differs);
+    } catch (e: any) {
+        record("format_local_remote_diff_text", false, String(e?.stack || e));
+    }
+    try {
+        const same = formatLanSyncStatusLocalDiff({localFiles: 2, localBytes: 1024, remoteFiles: 2, remoteBytes: 1024});
+        const missing = formatLanSyncStatusLocalDiff({localFiles: 2, localBytes: 1024});
+        const invalid = formatLanSyncStatusLocalDiff({localFiles: -1, localBytes: 1024, remoteFiles: 2, remoteBytes: 1024});
+        record("format_same_missing_or_invalid_is_empty", same === "" && missing === "" && invalid === "", JSON.stringify({same, missing, invalid}));
+    } catch (e: any) {
+        record("format_same_missing_or_invalid_is_empty", false, String(e?.stack || e));
+    }
+    let uiSkipped = true;
+    if (item && pop) {
+        uiSkipped = false;
+        const prevHidden = item.hidden;
+        try {
+            const task = {
+                id: "__syfe_0602_status_diff",
+                name: "状态栏差异自检",
+                localRoot: "mem://status-diff-0602",
+                remoteRootId: "",
+                remoteUrl: "",
+                direction: "both",
+                enabled: false,
+            } as any as LanSyncTask;
+            const localDiff = formatLanSyncStatusLocalDiff(diffStats);
+            const detail = [localDiff, "自动同步已关闭"].filter(Boolean).join(" · ");
+            item.hidden = false;
+            applyView([{task, tone: "done", text: "已同步", detail}], []);
+            item.dispatchEvent(new MouseEvent("mouseenter"));
+            const bodyText = pop.body.textContent || "";
+            record("status_popover_shows_local_remote_diff",
+                pop.element.classList.contains("is-open") && bodyText.includes(localDiff)
+                && bodyText.includes("本机 3 个/1.5 KB") && bodyText.includes("对端 2 个/1.0 KB"),
+                bodyText);
+        } catch (e: any) {
+            record("status_popover_shows_local_remote_diff", false, String(e?.stack || e));
+        } finally {
+            pop.hide();
+            item.hidden = prevHidden;
+            applyView([], []);
+            window.dispatchEvent(new Event(LAN_SYNC_STATE_EVENT));
+        }
+    }
+    return {skipped: false, uiSkipped, checks, ok: checks.every(c => c.pass)};
 }
 
 export function disposeLanSyncStatus(): void {

@@ -2490,15 +2490,33 @@ function createLanListScanErrorCollector(): {
         },
     };
 }
+function isValidLanRemoteListRelPath(rel: string): boolean {
+    if (!rel || rel === "." || rel.includes("\\") || rel.includes("\0")) return false;
+    if (rel.startsWith("/") || /^[A-Za-z]:/.test(rel) || rel === "__proto__") return false;
+    return rel.split("/").every(part => !!part && part !== "." && part !== "..");
+}
+function isValidLanRemoteListEntry(entry: unknown): entry is {size: number; mtimeMs: number} {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+    const e = entry as any;
+    // size = -1 是移动端内核 readDir 无体积时的「未知」哨兵；mtimeMs = 0 表示时间未知。
+    const sizeOk = typeof e.size === "number" && Number.isFinite(e.size)
+        && Number.isInteger(e.size) && (e.size >= 0 || e.size === SIZE_UNKNOWN);
+    const mtimeOk = typeof e.mtimeMs === "number" && Number.isFinite(e.mtimeMs) && e.mtimeMs >= 0;
+    return sizeOk && mtimeOk;
+}
+/**
+ * 严格解析对端 /list 清单（参考 Syncthing 协议消息严格校验 + LocalSend 请求边界加固）：
+ * - 响应或 files 字段形态非法时记根级 scanError（fail-closed，远端状态未知，不触发误删）；
+ * - 清单路径必须是规范相对路径（禁止绝对路径/盘符/反斜杠/./.. 片段与 __proto__）；
+ * - 单条目元数据异常时给该路径记 scanError，跳过该路径并保留既有基线；
+ * - 合法条目（含移动端 size=-1 未知体积、mtimeMs=0 时间未知）继续正常处理。
+ */
 function parseLanRemoteListPayload(raw: unknown): LanRemoteListResult {
-    const data: any = raw && typeof raw === "object" ? raw : {};
-    const files = data.files && typeof data.files === "object" && !Array.isArray(data.files)
-        ? data.files as Record<string, {size: number; mtimeMs: number}>
-        : {};
+    const data: any = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null;
     const scanErrors: LanRemoteListScanError[] = [];
     const seen = new Set<string>();
-    let truncated = data.scanErrorsTruncated === true;
-    if (data.scanErrors !== undefined && data.scanErrors !== null) {
+    let truncated = data?.scanErrorsTruncated === true;
+    if (data && data.scanErrors !== undefined && data.scanErrors !== null) {
         if (!Array.isArray(data.scanErrors)) {
             truncated = true;
         } else {
@@ -2518,9 +2536,47 @@ function parseLanRemoteListPayload(raw: unknown): LanRemoteListResult {
             }
         }
     }
-    if (truncated && !seen.has("")) {
-        scanErrors.push({rel: "", reason: "对端扫描错误列表不完整，远端目录状态未知"});
-        seen.add("");
+    const addScanError = (rel: string, reason: string): void => {
+        if (seen.has(rel)) return;
+        if (scanErrors.length >= LAN_LIST_SCAN_ERRORS_MAX) {
+            truncated = true;
+            return;
+        }
+        seen.add(rel);
+        scanErrors.push({rel, reason: reason.slice(0, 500)});
+    };
+    const addRootError = (reason: string): void => {
+        if (!seen.has("")) {
+            seen.add("");
+            scanErrors.unshift({rel: "", reason});
+        }
+    };
+    const files: Record<string, {size: number; mtimeMs: number}> = {};
+    if (!data || !data.files || typeof data.files !== "object" || Array.isArray(data.files)) {
+        addRootError("对端清单格式无效：缺少有效的 files 清单，远端目录状态未知");
+    } else {
+        let invalidPath = false;
+        for (const rel of Object.keys(data.files)) {
+            if (!isValidLanRemoteListRelPath(rel)) {
+                invalidPath = true;
+                break;
+            }
+        }
+        if (invalidPath) {
+            addRootError("对端清单包含非法路径，远端目录状态未知");
+        } else {
+            for (const rel of Object.keys(data.files)) {
+                const entry = (data.files as any)[rel];
+                if (!isValidLanRemoteListEntry(entry)) {
+                    addScanError(rel, "对端清单条目格式无效，已跳过该路径");
+                    continue;
+                }
+                files[rel] = {size: entry.size, mtimeMs: entry.mtimeMs};
+            }
+        }
+    }
+    if (truncated) {
+        addRootError("对端扫描错误列表不完整，远端目录状态未知");
     }
     return {files, scanErrors, scanErrorsTruncated: truncated};
 }
@@ -18472,6 +18528,110 @@ export async function lanSyncRemoteScanErrorGuard0592ForTest(plugin: PluginWithC
         }
     }
     return {skipped: false, integrationSkipped, checks, ok: checks.every(c => c.pass)};
+}
+
+/** 调试/测试：0.6.602 对端 /list 清单严格协议校验与扫描错误保护接入（纯逻辑，跨端）。 */
+export function lanSyncRemoteListStrict0602ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail: String(detail).slice(0, 500)} : {})});
+    };
+    const hasRoot = (r: LanRemoteListResult): boolean => r.scanErrors.some(item => item.rel === "");
+    try {
+        const empty = parseLanRemoteListPayload({files: {}});
+        record("parse_empty_valid_list_no_root_error",
+            Object.keys(empty.files).length === 0 && empty.scanErrors.length === 0 && !empty.scanErrorsTruncated,
+            JSON.stringify(empty));
+    } catch (e: any) {
+        record("parse_empty_valid_list_no_root_error", false, String(e?.stack || e));
+    }
+    try {
+        const badPayloads: Array<[string, unknown]> = [
+            ["null_payload", null],
+            ["array_payload", []],
+            ["missing_files", {}],
+            ["null_files", {files: null}],
+            ["array_files", {files: []}],
+        ];
+        const failures: string[] = [];
+        for (const [name, payload] of badPayloads) {
+            const parsed = parseLanRemoteListPayload(payload);
+            if (!hasRoot(parsed) || Object.keys(parsed.files).length !== 0) failures.push(name);
+        }
+        record("parse_invalid_payload_or_files_marks_root_unknown", failures.length === 0, `failures=${failures.join(",")}`);
+    } catch (e: any) {
+        record("parse_invalid_payload_or_files_marks_root_unknown", false, String(e?.stack || e));
+    }
+    try {
+        const badPaths = ["../evil.txt", "/abs.txt", "a\\b.txt", "./a.txt", "a//b.txt", "C:/x.txt", "__proto__"];
+        const failures: string[] = [];
+        for (const rel of badPaths) {
+            const payload = JSON.parse('{"files":{}}') as any;
+            Object.defineProperty(payload.files, rel, {value: {size: 1, mtimeMs: 2}, enumerable: true, writable: true, configurable: true});
+            const parsed = parseLanRemoteListPayload(payload);
+            if (!hasRoot(parsed) || Object.keys(parsed.files).length !== 0) failures.push(rel);
+        }
+        const protoParsed = parseLanRemoteListPayload(JSON.parse('{"files":{"ok.txt":{"size":1,"mtimeMs":2},"__proto__":{"size":9,"mtimeMs":9}}}'));
+        record("parse_noncanonical_or_unsafe_path_marks_root_unknown",
+            failures.length === 0 && hasRoot(protoParsed) && Object.keys(protoParsed.files).length === 0
+            && !Object.prototype.hasOwnProperty.call(protoParsed.files, "__proto__")
+            && ({} as any).size === undefined,
+            JSON.stringify({failures, protoErrors: protoParsed.scanErrors}));
+    } catch (e: any) {
+        record("parse_noncanonical_or_unsafe_path_marks_root_unknown", false, String(e?.stack || e));
+    }
+    try {
+        const mixed = parseLanRemoteListPayload({
+            files: {
+                "ok.txt": {size: 1, mtimeMs: 2},
+                "unknown.bin": {size: -1, mtimeMs: 0},
+                "float-time.txt": {size: 3, mtimeMs: 12.5},
+                "bad-size-type.txt": {size: "1", mtimeMs: 2},
+                "bad-size-neg.txt": {size: -2, mtimeMs: 2},
+                "bad-mtime.txt": {size: 1, mtimeMs: "x"},
+                "null.txt": null,
+                "array.txt": [],
+            },
+        });
+        const fileKeys = Object.keys(mixed.files).sort().join(",");
+        const errorRels = mixed.scanErrors.map(item => item.rel).sort().join(",");
+        record("parse_invalid_entry_marks_path_scan_error_and_keeps_valid",
+            fileKeys === "float-time.txt,ok.txt,unknown.bin"
+            && errorRels === "array.txt,bad-mtime.txt,bad-size-neg.txt,bad-size-type.txt,null.txt"
+            && !hasRoot(mixed) && !mixed.scanErrorsTruncated
+            && mixed.files["unknown.bin"].size === -1 && mixed.files["unknown.bin"].mtimeMs === 0,
+            JSON.stringify({fileKeys, errorRels, errors: mixed.scanErrors}));
+    } catch (e: any) {
+        record("parse_invalid_entry_marks_path_scan_error_and_keeps_valid", false, String(e?.stack || e));
+    }
+    try {
+        const files: Record<string, any> = {};
+        for (let i = 0; i <= LAN_LIST_SCAN_ERRORS_MAX; i++) files[`bad${i}.txt`] = {size: "x", mtimeMs: 1};
+        files["good.txt"] = {size: 4, mtimeMs: 5};
+        const capped = parseLanRemoteListPayload({files});
+        record("parse_malformed_entry_overflow_marks_root_unknown",
+            capped.scanErrorsTruncated === true && hasRoot(capped)
+            && !!capped.files["good.txt"] && Object.keys(capped.files).length === 1
+            && capped.scanErrors.length <= LAN_LIST_SCAN_ERRORS_MAX + 1,
+            JSON.stringify({len: capped.scanErrors.length, truncated: capped.scanErrorsTruncated, root: hasRoot(capped)}));
+    } catch (e: any) {
+        record("parse_malformed_entry_overflow_marks_root_unknown", false, String(e?.stack || e));
+    }
+    try {
+        const withErrors = parseLanRemoteListPayload({
+            files: {"ok.txt": {size: 1, mtimeMs: 2}},
+            scanErrors: [{rel: "locked\\sub", reason: "EACCES"}],
+        });
+        record("parse_valid_list_preserves_remote_scan_errors",
+            Object.keys(withErrors.files).length === 1 && !!withErrors.files["ok.txt"]
+            && withErrors.scanErrors.length === 1 && withErrors.scanErrors[0]?.rel === "locked/sub"
+            && /EACCES/.test(withErrors.scanErrors[0]?.reason || "")
+            && !hasRoot(withErrors) && withErrors.scanErrorsTruncated === false,
+            JSON.stringify(withErrors.scanErrors));
+    } catch (e: any) {
+        record("parse_valid_list_preserves_remote_scan_errors", false, String(e?.stack || e));
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
 }
 
 /** 调试/测试：0.6.593 共享根监听事件聚合与最长等待（参考 Syncthing watchaggregator，跨端纯逻辑）。 */
