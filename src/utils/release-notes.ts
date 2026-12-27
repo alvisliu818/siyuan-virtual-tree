@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.633",
+        title: "局域网同步新建目录与文件继承父目录属主",
+        body: [
+            "- 参考 Syncthing FolderConfiguration.CopyOwnershipFromParent 与提交 ab9197487（mkdirAllWithOwnership / copyOwnershipFromParent）：新增任务级开关 copyOwnershipFromParent（默认关闭），任务对话框显示为「属主继承」勾选，任务列表摘要与诊断导出同步展示",
+            "- 仅桌面原生 Linux/macOS 生效：开启后写入前创建缺失父目录时自顶向下逐级建目录，每建一级立即 chown 为当前父目录的 uid/gid 再建下一级；已存在目录不改属主，并发创建遇 EEXIST 保留已有目录属主",
+            "- 落盘文件（整文件写入、分片续传、/api/lan-sync/write、/write-bin、协作合并写回与版本恢复）在落盘并应用权限位后 best-effort 对齐父目录属主；Windows、移动端、权限不足或 chown 失败时自动忽略，不影响内容同步",
+            "- 新增 `lanSyncOwnership0633ForTest()` 9 项纯逻辑自检（平台门控、chown 调用、同属主跳过、失败降级、多层目录自顶向下继承、关闭开关递归创建不 chown、已有目录保留、并发 EEXIST 保留），由 `lanSyncOwnership0633ForTestHook()` 暴露",
+            "- 跨设备所有权同步 Syncthing SyncOwnership / SendOwnership 仍不迁移；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.632",
         title: "局域网同步保留并同步 POSIX 文件权限位",
         body: [

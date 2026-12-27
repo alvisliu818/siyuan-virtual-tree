@@ -264,6 +264,228 @@ export function lanSyncPermissions0632ForTest(): Record<string, boolean> {
     return rec;
 }
 
+// ===== 新建目录/拉取文件沿用父目录属主（参考 Syncthing FolderConfiguration.CopyOwnershipFromParent） =====
+/** 判断平台/运行后端是否支持 POSIX 属主复制：仅桌面原生 Linux/macOS（非 Windows、非移动端）生效。 */
+export function lanSyncOwnershipPlatformSupported(platform: unknown, nativeFs = true, mobile = false): boolean {
+    const p = String(platform || "").trim().toLowerCase();
+    if (!nativeFs || mobile || !p) return false;
+    return p !== "win32" && p !== "android";
+}
+
+/** 当前进程是否参与父目录属主复制：Windows/移动端/无原生 fs 返回 false。 */
+export function lanSyncOwnershipSupported(): boolean {
+    if (syncHostIsWindows()) return false;
+    try {
+        return lanSyncOwnershipPlatformSupported((globalThis as any).process?.platform, isNativeFsAvailable(), isMobileFrontend());
+    } catch {
+        return false;
+    }
+}
+
+function lanSyncStatOwnership(st: any): {uid: number; gid: number} | undefined {
+    if (!st || typeof st.uid !== "number" || typeof st.gid !== "number") return undefined;
+    if (!Number.isInteger(st.uid) || !Number.isInteger(st.gid) || st.uid < 0 || st.gid < 0) return undefined;
+    return {uid: st.uid, gid: st.gid};
+}
+
+/**
+ * 把 absPath 的属主/属组调整为父目录的 uid/gid（对齐 Syncthing copyOwnershipFromParent）。
+ * 返回属主是否已匹配/调整成功；不支持平台、无 uid/gid、无权限或 chown 失败时返回 false，不抛错。
+ * 已是同一 uid/gid 时不调用 chown，避免无意义系统调用与权限失败。
+ */
+export function lanSyncApplyParentOwnershipSync(f: any, pathMod: any, absPath: string, supported = lanSyncOwnershipSupported()): boolean {
+    if (!supported) return false;
+    try {
+        const parent = pathMod.dirname(absPath);
+        if (!parent || parent === absPath) return false;
+        const lstat = typeof f?.lstatSync === "function" ? f.lstatSync.bind(f) : (typeof f?.statSync === "function" ? f.statSync.bind(f) : null);
+        if (!lstat) return false;
+        const want = lanSyncStatOwnership(lstat(parent));
+        if (!want) return false;
+        let cur: {uid: number; gid: number} | undefined;
+        try { cur = lanSyncStatOwnership(lstat(absPath)); } catch { cur = undefined; }
+        if (cur && cur.uid === want.uid && cur.gid === want.gid) return true;
+        if (typeof f?.chownSync !== "function") return false;
+        f.chownSync(absPath, want.uid, want.gid);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * 安全创建目录；开启 copyOwnership 且平台支持时，按 Syncthing mkdirAllWithOwnership 语义：
+ * 自顶向下逐级创建缺失目录，每建一级都沿用其父目录属主后再建下一级；已有目录不改属主。
+ * 并发创建遇到 EEXIST 时视为他人已建，保留其属主不 chown。
+ */
+export function lanSyncMkdirWithOwnershipSync(f: any, pathMod: any, dirAbs: string, copyOwnership: boolean, supported = lanSyncOwnershipSupported()): void {
+    if (!copyOwnership || !supported) {
+        f.mkdirSync(dirAbs, {recursive: true});
+        return;
+    }
+    const ensure = (dir: string): void => {
+        let exists = true;
+        try {
+            f.lstatSync(dir);
+        } catch (e: any) {
+            if (e?.code === "ENOENT" || e?.code === "ENOTDIR") exists = false;
+            else throw e;
+        }
+        if (exists) {
+            // 已存在时交给 mkdirSync(recursive) 复核是目录并保持原属主；不是目录则按原行为抛错
+            f.mkdirSync(dir, {recursive: true});
+            return;
+        }
+        const parent = pathMod.dirname(dir);
+        if (!parent || parent === dir) {
+            const err: any = new Error(`无法创建目录: ${dir}`);
+            err.code = "ENOENT";
+            throw err;
+        }
+        ensure(parent);
+        try {
+            f.mkdirSync(dir);
+        } catch (e: any) {
+            if (e?.code === "EEXIST") {
+                // 另一进程刚刚创建：保留现有目录属主，仅确认路径可用
+                f.mkdirSync(dir, {recursive: true});
+                return;
+            }
+            throw e;
+        }
+        lanSyncApplyParentOwnershipSync(f, pathMod, dir, supported);
+    };
+    ensure(dirAbs);
+}
+
+/** 落盘后按任务开关把文件属主调整为父目录属主（best-effort，不阻断内容同步）。 */
+function lanSyncApplyFileOwnershipSync(f: any, pathMod: any, absPath: string, copyOwnership: boolean): void {
+    if (copyOwnership === true) lanSyncApplyParentOwnershipSync(f, pathMod, absPath, lanSyncOwnershipSupported());
+}
+
+/** 父目录属主复制纯逻辑自检（桌面/移动共用，不依赖真实 chown）。 */
+export function lanSyncOwnership0633ForTest(): Record<string, boolean> {
+    const rec: Record<string, boolean> = {};
+    const safe = (name: string, fn: () => boolean): void => {
+        try { rec[name] = !!fn(); } catch { rec[name] = false; }
+    };
+    safe("platform_supported", () => lanSyncOwnershipPlatformSupported("linux", true, false) === true
+        && lanSyncOwnershipPlatformSupported("darwin", true, false) === true
+        && lanSyncOwnershipPlatformSupported("win32", true, false) === false
+        && lanSyncOwnershipPlatformSupported("linux", false, false) === false
+        && lanSyncOwnershipPlatformSupported("linux", true, true) === false
+        && lanSyncOwnershipPlatformSupported("", true, false) === false);
+    safe("unsupported_noop", () => {
+        let called = false;
+        const stats: Record<string, any> = {"/root/a": {uid: 1234, gid: 5678}, "/root/a/file.txt": {uid: 1000, gid: 1000}};
+        const fakeFs = {lstatSync: (p: string) => stats[p], chownSync: () => { called = true; }};
+        const ok = lanSyncApplyParentOwnershipSync(fakeFs, {dirname: (p: string) => p.slice(0, p.lastIndexOf("/")) || "/"}, "/root/a/file.txt", false);
+        return ok === false && called === false;
+    });
+    safe("copy_calls_chown", () => {
+        const calls: Array<[string, number, number]> = [];
+        const stats: Record<string, any> = {
+            "/root": {uid: 1000, gid: 1000},
+            "/root/a": {uid: 1234, gid: 5678},
+            "/root/a/file.txt": {uid: 1000, gid: 1000},
+        };
+        const fakeFs = {
+            lstatSync: (p: string) => stats[p],
+            chownSync: (p: string, uid: number, gid: number) => { calls.push([p, uid, gid]); },
+        };
+        const ok = lanSyncApplyParentOwnershipSync(fakeFs, {dirname: (p: string) => p.slice(0, p.lastIndexOf("/")) || "/"}, "/root/a/file.txt", true);
+        return ok && calls.length === 1 && calls[0][0] === "/root/a/file.txt" && calls[0][1] === 1234 && calls[0][2] === 5678;
+    });
+    safe("copy_skip_when_same", () => {
+        let called = false;
+        const stats: Record<string, any> = {"/root/a": {uid: 1234, gid: 5678}, "/root/a/file.txt": {uid: 1234, gid: 5678}};
+        const fakeFs = {lstatSync: (p: string) => stats[p], chownSync: () => { called = true; }};
+        const ok = lanSyncApplyParentOwnershipSync(fakeFs, {dirname: (p: string) => p.slice(0, p.lastIndexOf("/")) || "/"}, "/root/a/file.txt", true);
+        return ok && called === false;
+    });
+    safe("copy_chown_failure_best_effort", () => {
+        const stats: Record<string, any> = {"/root/a": {uid: 1234, gid: 5678}, "/root/a/file.txt": {uid: 1000, gid: 1000}};
+        const fakeFs = {lstatSync: (p: string) => stats[p], chownSync: () => { throw Object.assign(new Error("EPERM"), {code: "EPERM"}); }};
+        return lanSyncApplyParentOwnershipSync(fakeFs, {dirname: (p: string) => p.slice(0, p.lastIndexOf("/")) || "/"}, "/root/a/file.txt", true) === false;
+    });
+    safe("mkdir_chain_inherits_top_down", () => {
+        const exists: Record<string, any> = {"/root": {uid: 111, gid: 222, kind: "dir"}};
+        const ops: string[] = [];
+        const pathMod = {dirname: (p: string) => p.slice(0, p.lastIndexOf("/")) || "/"};
+        const fakeFs = {
+            lstatSync: (p: string) => {
+                if (!(p in exists)) throw Object.assign(new Error("ENOENT"), {code: "ENOENT"});
+                return exists[p];
+            },
+            mkdirSync: (p: string, opts?: any) => {
+                if (opts?.recursive) {
+                    if (p in exists) return;
+                    const parts = p.split("/").filter(Boolean);
+                    let cur = "";
+                    for (const part of parts) {
+                        cur += "/" + part;
+                        if (!(cur in exists)) exists[cur] = {uid: 1000, gid: 1000, kind: "dir"};
+                    }
+                    return;
+                }
+                if (p in exists) throw Object.assign(new Error("EEXIST"), {code: "EEXIST"});
+                exists[p] = {uid: 1000, gid: 1000, kind: "dir"};
+                ops.push("mkdir:" + p);
+            },
+            chownSync: (p: string, uid: number, gid: number) => {
+                ops.push("chown:" + p + ":" + uid + ":" + gid);
+                exists[p] = {...exists[p], uid, gid};
+            },
+        };
+        lanSyncMkdirWithOwnershipSync(fakeFs, pathMod, "/root/a/b/c", true, true);
+        return JSON.stringify(ops) === JSON.stringify([
+            "mkdir:/root/a", "chown:/root/a:111:222",
+            "mkdir:/root/a/b", "chown:/root/a/b:111:222",
+            "mkdir:/root/a/b/c", "chown:/root/a/b/c:111:222",
+        ]) && exists["/root/a/b/c"].uid === 111 && exists["/root/a/b/c"].gid === 222;
+    });
+    safe("mkdir_disabled_uses_recursive_without_chown", () => {
+        let recursive = false;
+        let chowned = false;
+        const fakeFs = {
+            mkdirSync: (_p: string, opts?: any) => { recursive = opts?.recursive === true; },
+            lstatSync: () => { throw new Error("should not lstat"); },
+            chownSync: () => { chowned = true; },
+        };
+        lanSyncMkdirWithOwnershipSync(fakeFs, {dirname: () => "/"}, "/root/a", false, true);
+        return recursive && !chowned;
+    });
+    safe("mkdir_existing_dir_kept", () => {
+        let chowned = false;
+        let recursive = false;
+        const fakeFs = {
+            lstatSync: () => ({uid: 999, gid: 888, isDirectory: () => true}),
+            mkdirSync: (_p: string, opts?: any) => { recursive = opts?.recursive === true; },
+            chownSync: () => { chowned = true; },
+        };
+        lanSyncMkdirWithOwnershipSync(fakeFs, {dirname: () => "/root"}, "/root/existing", true, true);
+        return recursive && !chowned;
+    });
+    safe("mkdir_concurrent_exist_preserves", () => {
+        let chowned = false;
+        let recursiveCalls = 0;
+        const fakeFs = {
+            lstatSync: (p: string) => {
+                if (p === "/root") return {uid: 1, gid: 2, isDirectory: () => true};
+                throw Object.assign(new Error("ENOENT"), {code: "ENOENT"});
+            },
+            mkdirSync: (_p: string, opts?: any) => {
+                if (opts?.recursive) { recursiveCalls++; return; }
+                throw Object.assign(new Error("EEXIST"), {code: "EEXIST"});
+            },
+            chownSync: () => { chowned = true; },
+        };
+        lanSyncMkdirWithOwnershipSync(fakeFs, {dirname: (p: string) => p === "/root" ? "/" : "/root"}, "/root/new", true, true);
+        return recursiveCalls >= 1 && !chowned;
+    });
+    return rec;
+}
+
 /** 同步相对路径的安全校验:禁止绝对路径、盘符、空片段与 .. 穿越。 */
 function isValidSyncRelPath(rel: string): boolean {
     const s = String(rel || "");
@@ -1291,6 +1513,12 @@ export interface LanSyncTask {
      * 仅 Windows 桌面端本机目录生效（按 FILE_ATTRIBUTE_OFFLINE / RECALL_ON_OPEN / RECALL_ON_DATA_ACCESS 识别）。
      */
     skipCloudPlaceholders?: boolean;
+    /**
+     * 新建目录与拉取文件沿用父目录属主（参考 Syncthing FolderConfiguration.CopyOwnershipFromParent）。
+     * 仅桌面原生 Linux/macOS 生效：创建缺失父目录时自顶向下逐级 chown 成父目录 uid/gid；
+     * 落盘文件在应用权限位后再尽量对齐父目录属主。Windows、移动端或权限不足时忽略，不阻断同步。
+     */
+    copyOwnershipFromParent?: boolean;
     /** 链路加密(AES-256-GCM,密钥由对端令牌派生);两端都需为 0.6.20+ */
     encrypt?: boolean;
     /**
@@ -4259,14 +4487,19 @@ export async function lanSyncWalkTransientMissingForTest(): Promise<{files: stri
     return {files: Object.keys(files).sort(), errors};
 }
 
-function ensureParentDirs(f: any, pathMod: any, absFile: string): void {
+function ensureParentDirs(f: any, pathMod: any, absFile: string, opts?: {copyOwnershipFromParent?: boolean}): void {
     const dir = pathMod.dirname(absFile);
-    f.mkdirSync(dir, {recursive: true});
+    lanSyncMkdirWithOwnershipSync(f, pathMod, dir, opts?.copyOwnershipFromParent === true);
 }
 
 // 异步建父目录(桌面端写路径用):与读一样,同步 mkdir 在云盘目录下可能被拖住
-async function ensureParentDirsAsync(f: any, pathMod: any, absFile: string): Promise<void> {
+// 开启 CopyOwnershipFromParent 时按 Syncthing mkdirAllWithOwnership 逐级建目录并沿用父目录属主。
+async function ensureParentDirsAsync(f: any, pathMod: any, absFile: string, opts?: {copyOwnershipFromParent?: boolean}): Promise<void> {
     const dir = pathMod.dirname(absFile);
+    if (opts?.copyOwnershipFromParent === true && lanSyncOwnershipSupported()) {
+        lanSyncMkdirWithOwnershipSync(f, pathMod, dir, true);
+        return;
+    }
     try { await f.promises.mkdir(dir, {recursive: true}); } catch { await f.mkdirSync(dir, {recursive: true}); }
 }
 
@@ -6407,6 +6640,9 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const f = nreq("fs");
             const pathMod = nreq("path");
             const full = pathMod.join(abs, rel);
+            // 参考 Syncthing CopyOwnershipFromParent：按接收任务配置决定新建父目录与落盘文件是否沿用父目录属主
+            const binTask = parseLanSyncTasks((plugin as any)?.config?.lanSyncTasks).find(t => t.id === String(rootId || ""));
+            const binCopyOwnership = binTask?.copyOwnershipFromParent === true;
             // 参考 Syncthing inWritableDir / 738262989：只读父目录临时放宽前先做链接与根真实路径复核
             lanSyncGuardNativePathParents(abs, rel, f, pathMod);
             lanSyncAssertNativePathWithinRoot(abs, full, rel, f, pathMod, {allowFinalSymlink: true});
@@ -6414,7 +6650,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             try {
                 // 参考 Syncthing TraversesSymlink / TestSRConflictReplaceFileByDir：拒绝父级符号链接越界，文件/目录类型冲突先另存本地原条目
                 lanSyncPrepareNativeWritePath(abs, rel, f, pathMod);
-                await ensureParentDirsAsync(f, pathMod, full);
+                await ensureParentDirsAsync(f, pathMod, full, {copyOwnershipFromParent: binCopyOwnership});
                 lanSyncAssertNativePathWithinRoot(abs, full, rel, f, pathMod, {allowFinalSymlink: true});
                 const tmp = `${full}.lansync-upload-${total}-${mtimeKey}`;
                 lanSyncAssertNativePathWithinRoot(abs, tmp, rel, f, pathMod);
@@ -6450,6 +6686,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                     } catch { /* utimes 失败不影响写入 */ }
                 }
                 lanSyncApplyPermissionsSync(f, full, binPerm.value);
+                lanSyncApplyFileOwnershipSync(f, pathMod, full, binCopyOwnership);
                 const st: any = await withFsTimeout(f.promises.lstat(full), 20000, rel);
                 if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
                 const permissions = lanSyncPermissionsFromStat(st);
@@ -6494,6 +6731,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             // 参考 Syncthing DisableFsync：默认在 rename 前 fsync 临时文件；任务显式关闭时跳过
             const writeTask = parseLanSyncTasks((plugin as any)?.config?.lanSyncTasks).find(t => t.id === String(body.rootId || ""));
             const disableFsync = writeTask?.disableFsync === true;
+            const writeCopyOwnership = writeTask?.copyOwnershipFromParent === true;
             const writeDiskMargin = resolveLanMinDiskFreeBytes(writeTask?.minDiskFreeMb, abs);
             checkLanHomeDiskFree(plugin, `接收 ${rel}`);
             const nreq = reqNode();
@@ -6506,7 +6744,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const restoreWritable = lanSyncBeginWritableParent(f, pathMod, full);
             try {
                 lanSyncPrepareNativeWritePath(abs, rel, f, pathMod);
-                ensureParentDirs(f, pathMod, full);
+                ensureParentDirs(f, pathMod, full, {copyOwnershipFromParent: writeCopyOwnership});
                 lanSyncAssertNativePathWithinRoot(abs, full, rel, f, pathMod, {allowFinalSymlink: true});
                 const mtimeMs = Number(body.mtimeMs);
                 const hasOffset = body.offset !== undefined && body.offset !== null;
@@ -6552,6 +6790,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                         } catch { /* utimes 失败不影响写入 */ }
                     }
                     lanSyncApplyPermissionsSync(f, full, writePerm.value);
+                    lanSyncApplyFileOwnershipSync(f, pathMod, full, writeCopyOwnership);
                     const st = f.lstatSync(full);
                     if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
                     const permissions = lanSyncPermissionsFromStat(st);
@@ -6602,6 +6841,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                     } catch { /* utimes 失败不影响写入 */ }
                 }
                 lanSyncApplyPermissionsSync(f, full, writePerm.value);
+                lanSyncApplyFileOwnershipSync(f, pathMod, full, writeCopyOwnership);
                 const st = f.lstatSync(full);
                 if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
                 const permissions = lanSyncPermissionsFromStat(st);
@@ -6819,13 +7059,15 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                         const f = nreq("fs");
                         const pathMod = nreq("path");
                         const full = pathMod.join(abs, rel);
+                        const collabTask = parseLanSyncTasks((plugin as any)?.config?.lanSyncTasks).find(t => t.id === rootId);
+                        const collabCopyOwnership = collabTask?.copyOwnershipFromParent === true;
                         // 参考 Syncthing inWritableDir / 738262989：只读父目录放宽前先做链接与根真实路径复核
                         lanSyncGuardNativePathParents(abs, rel, f, pathMod);
                         lanSyncAssertNativePathWithinRoot(abs, full, rel, f, pathMod, {allowFinalSymlink: true});
                         const restoreWritable = lanSyncBeginWritableParent(f, pathMod, full);
                         try {
                             lanSyncPrepareNativeWritePath(abs, rel, f, pathMod);
-                            ensureParentDirs(f, pathMod, full);
+                            ensureParentDirs(f, pathMod, full, {copyOwnershipFromParent: collabCopyOwnership});
                             lanSyncAssertNativePathWithinRoot(abs, full, rel, f, pathMod, {allowFinalSymlink: true});
                             const textBuf: Buffer = Buffer.from(result.text, "utf8");
                             const tmp = `${full}.lan-collab-${Date.now().toString(36)}.tmp`;
@@ -6842,6 +7084,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                                 lanSyncWriteFileNoFollowSync(f, full, rel, textBuf, false, {root: abs, pathMod});
                                 lanSyncAssertNativePathWithinRoot(abs, full, rel, f, pathMod);
                             }
+                            lanSyncApplyFileOwnershipSync(f, pathMod, full, collabCopyOwnership);
                         } finally {
                             restoreWritable();
                         }
@@ -8879,6 +9122,8 @@ export interface SyncWriteOptions {
     disableFsync?: boolean;
     /** 落盘后应用的 POSIX 权限位 0o777（参考 Syncthing FileInfo.Permissions；Windows/移动端忽略） */
     permissions?: number;
+    /** 新建目录与落盘文件沿用父目录属主（参考 Syncthing CopyOwnershipFromParent；仅桌面 Linux/macOS 生效） */
+    copyOwnershipFromParent?: boolean;
 }
 export interface SyncScanOptions {
     /** 将 Windows junction（目录联接）当目录遍历，并用真实路径防循环（参考 Syncthing JunctionsAsDirs） */
@@ -9050,9 +9295,9 @@ interface SyncFs {
     /** 已下载的断点字节数(没有断点或断点与本次 total/mtime 不匹配返回 0) */
     partSize?(root: string, rel: string, total: number, mtimeMs: number): Promise<number>;
     /** 追加分片到断点文件;返回追加后的字节数 */
-    appendPart?(root: string, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number): Promise<number>;
+    appendPart?(root: string, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number, opts?: SyncWriteOptions): Promise<number>;
     /** 追加原始字节分片(二进制直连用,省掉 base64 解码) */
-    appendPartBytes?(root: string, rel: string, bytes: Uint8Array, offset: number, total: number, mtimeMs: number): Promise<number>;
+    appendPartBytes?(root: string, rel: string, bytes: Uint8Array, offset: number, total: number, mtimeMs: number, opts?: SyncWriteOptions): Promise<number>;
     /** 断点文件落成正式文件(rename + 对齐 mtime),返回真实 stat */
     commitPart?(root: string, rel: string, total: number, mtimeMs: number, opts?: SyncWriteOptions): Promise<FileMeta>;
     /** 丢弃断点文件 */
@@ -9442,7 +9687,7 @@ const nativeSyncFs: SyncFs = {
         const restoreWritable = lanSyncBeginWritableParent(f, pathMod, full);
         try {
             lanSyncPrepareNativeWritePath(root, rel, f, pathMod);
-            await ensureParentDirsAsync(f, pathMod, full);
+            await ensureParentDirsAsync(f, pathMod, full, {copyOwnershipFromParent: opts?.copyOwnershipFromParent === true});
             lanSyncAssertNativePathWithinRoot(root, full, rel, f, pathMod, {allowFinalSymlink: true});
             const buf = Buffer.from(dataBase64, "base64");
             const disableFsync = opts?.disableFsync === true;
@@ -9497,6 +9742,8 @@ const nativeSyncFs: SyncFs = {
                 }
                 // 落盘并改完 mtime 后应用权限位（在根边界与普通文件校验之后，避免给符号链接/目录 chmod）
                 lanSyncApplyPermissionsSync(f, full, opts?.permissions);
+                // 参考 Syncthing CopyOwnershipFromParent：开启时把落盘文件属主对齐父目录（仅桌面 Linux/macOS，best-effort）
+                lanSyncApplyFileOwnershipSync(f, pathMod, full, opts?.copyOwnershipFromParent === true);
             } catch (e) {
                 try { await f.promises.unlink(tmp); } catch { /* 忽略 */ }
                 throw e;
@@ -9610,15 +9857,22 @@ const nativeSyncFs: SyncFs = {
             return 0;
         }
     },
-    async appendPart(root: string, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number): Promise<number> {
+    async appendPart(root: string, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number, opts?: SyncWriteOptions): Promise<number> {
         const nreq = reqNode();
         const f = nreq("fs");
         const pathMod = nreq("path");
         lanSyncGuardNativePathParents(root, rel, f, pathMod);
         const p = partPathFor(root, rel, total, mtimeMs);
+        const full = pathMod.join(root, rel);
         lanSyncAssertNativePathWithinRoot(root, p, rel, f, pathMod);
         const restoreWritable = lanSyncBeginWritableParent(f, pathMod, p);
         try {
+            // 参考 Syncthing CopyOwnershipFromParent：分片拉取先准备父目录（含类型冲突处理），并按任务开关沿用父目录属主
+            lanSyncPrepareNativeWritePath(root, rel, f, pathMod);
+            const copyOwner = opts?.copyOwnershipFromParent === true;
+            if (copyOwner) await ensureParentDirsAsync(f, pathMod, full, {copyOwnershipFromParent: true});
+            else await ensureParentDirsAsync(f, pathMod, full);
+            lanSyncAssertNativePathWithinRoot(root, p, rel, f, pathMod);
             const buf = Buffer.from(dataBase64, "base64");
             const part = lanSyncInspectChunkPartSync(f, p, rel);
             const cur = part.exists ? part.size : 0;
@@ -9678,6 +9932,7 @@ const nativeSyncFs: SyncFs = {
             const st = f.lstatSync(full);
             if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
             lanSyncApplyPermissionsSync(f, full, opts?.permissions);
+            lanSyncApplyFileOwnershipSync(f, pathMod, full, opts?.copyOwnershipFromParent === true);
             const finalSt = f.lstatSync(full);
             if (finalSt.isSymbolicLink() || !finalSt.isFile()) throw lanSyncNotRegularFileError(rel);
             const permissions = lanSyncPermissionsFromStat(finalSt);
@@ -10292,9 +10547,9 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             }
             if (st.kind === "shared") {
                 if (localFs.appendPartBytes) {
-                    await localFs.appendPartBytes(root, rel, bytes, offset, st.size, st.mtimeMs);
+                    await localFs.appendPartBytes(root, rel, bytes, offset, st.size, st.mtimeMs, {copyOwnershipFromParent: task.copyOwnershipFromParent === true});
                 } else {
-                    await localFs.appendPart!(root, rel, String(args?.dataBase64 || ""), offset, st.size, st.mtimeMs);
+                    await localFs.appendPart!(root, rel, String(args?.dataBase64 || ""), offset, st.size, st.mtimeMs, {copyOwnershipFromParent: task.copyOwnershipFromParent === true});
                 }
             } else if (st.kind === "opfs") {
                 await st.writer.seek(offset);
@@ -10323,6 +10578,7 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
                 if (!localFs.commitPart) throw new Error("当前环境不支持分段落盘");
                 const meta = await localFs.commitPart(root, rel, st.size, mtimeFinal, {
                     disableFsync: task.disableFsync === true,
+                    ...(task.copyOwnershipFromParent === true ? {copyOwnershipFromParent: true} : {}),
                     ...(finishPerm.value !== undefined ? {permissions: finishPerm.value} : {}),
                 });
                 await dropAgentPartial(key);
@@ -10359,6 +10615,7 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             const hash = await sha256Hex(st.buf);
             const finishWriteOpts: SyncWriteOptions = {
                 disableFsync: task.disableFsync === true,
+                ...(task.copyOwnershipFromParent === true ? {copyOwnershipFromParent: true} : {}),
                 ...(finishPerm.value !== undefined ? {permissions: finishPerm.value} : {}),
             };
             if (localFs.writeBytes) await localFs.writeBytes(root, rel, st.buf, mtimeFinal);
@@ -11936,6 +12193,8 @@ export interface ThreeWaySyncOptions {
     allowBulkDeletes?: boolean;
     /** 跳过本端云盘未下载的占位文件（保持原状与基线，不上传也不拉取覆盖） */
     skipCloudPlaceholders?: boolean;
+    /** 新建目录与拉取文件沿用父目录属主（参考 Syncthing CopyOwnershipFromParent；仅桌面 Linux/macOS 生效） */
+    copyOwnershipFromParent?: boolean;
     /**
      * 本轮时间上限(ms)。到点后不再开始新文件,提前返回 partial=true。
      * 设备隧道批量首同步靠它切成时间片,避免单轮跑太久把渲染进程拖死。
@@ -13339,7 +13598,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, maxPendingKiB = 0, disableFsync = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, copyOwnershipFromParent = false, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, maxPendingKiB = 0, disableFsync = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
     const localIsWindows = opts.localIsWindows === true || (opts.localIsWindows === undefined && syncHostIsWindows());
     const remoteIsWindows = opts.remoteIsWindows === true;
     const remoteRenameAvailable = opts.remoteSupportsRename === true && typeof remote.rename === "function";
@@ -13352,7 +13611,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             if (report.pulled.includes(rel) && !report.revertedLocal.includes(rel)) report.revertedLocal.push(rel);
         }
     };
-    const writeOpts: SyncWriteOptions = {disableFsync};
+    const writeOpts: SyncWriteOptions = {disableFsync, ...(copyOwnershipFromParent ? {copyOwnershipFromParent: true} : {})};
     // 版本归档运行时：仅真正同步且开启版本保留时启用；收尾统一清理并落盘清单
     let versionRuntime: LanVersioningRuntime | null = null;
     if (versioning && !preview) {
@@ -14549,8 +14808,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 }
                 const append = localFs.appendPartBytes;
                 const next = chunk.bytes && append
-                    ? await append(localRoot, rel, chunk.bytes, offset, rmeta.size, rmeta.mtimeMs)
-                    : await localFs.appendPart!(localRoot, rel, chunk.dataBase64 || "", offset, rmeta.size, rmeta.mtimeMs);
+                    ? await append(localRoot, rel, chunk.bytes, offset, rmeta.size, rmeta.mtimeMs, pullWriteOpts)
+                    : await localFs.appendPart!(localRoot, rel, chunk.dataBase64 || "", offset, rmeta.size, rmeta.mtimeMs, pullWriteOpts);
                 if (next <= offset) throw new Error("断点写入失败");
                 offset = next;
                 onProgress?.(`拉取 ${rel} ${Math.min(100, Math.round(offset / rmeta.size * 100))}%`);
@@ -16723,6 +16982,7 @@ async function runLanSyncTaskCore(
             ignoreRemoteDeletes: task.ignoreRemoteDeletes === true,
             ignoreDeletes: task.ignoreDeletes === true,
             skipCloudPlaceholders: task.skipCloudPlaceholders === true,
+            copyOwnershipFromParent: task.copyOwnershipFromParent === true,
             ignoredDeletePeer: task.remoteUrl || task.remoteRootId,
             // 仅拉取还原本地更改 / 仅推送覆盖对端更改（参考 Syncthing Receive Only / Send Only）
             receiveOnlyRevert: options?.receiveOnlyRevert === true && task.direction === "pull",

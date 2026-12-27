@@ -441,6 +441,13 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 </label>
                             </div>
                             <div class="syfe-gitrepo__field">
+                                <span>属主继承</span>
+                                <label class="syfe-lansync__check" title="参考 Syncthing CopyOwnershipFromParent：开启后，拉取写入时新建的各级父目录与落盘文件会尽量沿用其父目录的 POSIX 用户/组属主（chown）。仅 Linux/macOS 桌面端本机目录生效；Windows、移动端或权限不足时自动忽略，不影响内容同步">
+                                    <input id="syfe-ls-copy-ownership" type="checkbox" />
+                                    新建目录与文件沿用父目录属主（仅 Linux/macOS 桌面端生效）
+                                </label>
+                            </div>
+                            <div class="syfe-gitrepo__field">
                                 <span>忽略路径</span>
                                 <label class="syfe-lansync__check" title="只对本任务放行；不修改设置里的全局忽略路径">
                                     <input id="syfe-ls-allow-ignored" type="checkbox" />
@@ -812,7 +819,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         tasksEl.innerHTML = tasks.map(t => `
             <div class="syfe-lansync__task${t.id === currentId ? " syfe-lansync__task--on" : ""}" data-id="${esc(t.id)}">
                 <span class="syfe-lansync__task-name">${esc(t.name || t.id)}</span>
-                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
+                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.copyOwnershipFromParent ? " · 属主继承" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
             </div>`).join("");
     };
 
@@ -842,6 +849,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         syncAutoFieldState();
         inputOf("#syfe-ls-collab").checked = t?.collab === true;
         inputOf("#syfe-ls-skip-cloud-placeholders").checked = t?.skipCloudPlaceholders === true;
+        inputOf("#syfe-ls-copy-ownership").checked = t?.copyOwnershipFromParent === true;
         inputOf("#syfe-ls-encrypt").checked = t?.encrypt === true;
         inputOf("#syfe-ls-mirror-deletes").checked = t?.mirrorDeletes === true;
         inputOf("#syfe-ls-ignore-remote-deletes").checked = t?.ignoreRemoteDeletes === true;
@@ -997,6 +1005,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             fsWatcherEnabled: inputOf("#syfe-ls-fswatch").checked,
             collab: inputOf("#syfe-ls-collab").checked || undefined,
             skipCloudPlaceholders: inputOf("#syfe-ls-skip-cloud-placeholders").checked || undefined,
+            copyOwnershipFromParent: inputOf("#syfe-ls-copy-ownership").checked || undefined,
             encrypt: inputOf("#syfe-ls-encrypt").checked || undefined,
             mirrorDeletes: inputOf("#syfe-ls-mirror-deletes").checked || undefined,
             ignoreRemoteDeletes: inputOf("#syfe-ls-ignore-remote-deletes").checked || undefined,
