@@ -395,7 +395,7 @@ import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSy
 import {buildLanSyncPrometheusMetrics, formatLanPrometheusMetrics} from "./api/lan-sync-metrics";
 import {recordLanSyncRun} from "./api/lan-diagnostics";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
-import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackup, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, lanBackupPasswordVisibility0618ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
+import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackup, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, lanBackupPasswordVisibility0618ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
 import {openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
 import {openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
 import {openLanUnsyncedDialog} from "./components/lan-sync-unsynced-dialog";
@@ -14705,6 +14705,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.627 同步收尾完成态判定：校验未通过/失败项/断点/时间片不能显示成已同步（参考 Syncthing f57e92c20）。 */
     lanSyncCompletion0627ForTestHook(): any {
         return lanSyncCompletion0627ForTest();
+    }
+
+    /** 测试用：0.6.628 还原本地更改按钮状态：仅拉取空闲且有本机保护改动时启用（参考 Syncthing c8c38f735）。 */
+    lanSyncRevertAction0628ForTestHook(): any {
+        return lanSyncRevertAction0628ForTest();
     }
 
     /** 测试用：0.6.626 守护进程日志超限按尾部完整行常量内存裁剪（参考 Syncthing Android b29ca0e3）。 */

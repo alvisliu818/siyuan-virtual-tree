@@ -43,6 +43,7 @@ import {
     runLanSync,
     setLanSyncForceMode,
     startLanSyncLiveSync,
+    type LanSyncRunState,
 } from "../api/lan-sync-runtime";
 import {isMobileFrontend} from "../utils/platform";
 import {validateSyncRuleText} from "../utils/sync-path-filter";
@@ -72,6 +73,143 @@ function esc(s: string): string {
 
 function newTaskId(): string {
     return "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+
+export const LAN_SYNC_REVERT_BASE_TITLE = "参考 Syncthing Receive Only 的「Revert local changes」：丢弃本机修改/新增/删除，把本机恢复为远端版本；不会生成冲突副本，被移除的本机新增文件会进插件回收站（开启版本保留时先归档）";
+
+export interface LanSyncRevertActionState {
+    visible: boolean;
+    disabled: boolean;
+    reason: "not-receive-only" | "no-task" | "running" | "syncing" | "paused" | "no-local-changes" | "ready";
+    protectedCount: number;
+    title: string;
+}
+
+/**
+ * 0.6.628 参考 Syncthing c8c38f735：仅拉取任务的「还原本地更改」只在任务空闲且存在
+ * 本机保护改动（修改/新增/删除）时启用；忙碌、暂停或未检测到保护改动时保留入口但禁用并说明原因，
+ * 避免用户反复点击后没有可见结果。
+ */
+export function resolveLanSyncRevertAction(input: {
+    direction?: string;
+    currentId?: string;
+    running?: boolean;
+    syncing?: boolean;
+    paused?: boolean;
+    summary?: Partial<NonNullable<LanSyncRunState["summary"]>> | null;
+}): LanSyncRevertActionState {
+    const visible = String(input?.direction || "") === "pull";
+    const cleanCount = (value: unknown): number => {
+        const n = Number(value);
+        return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    };
+    const summary = input?.summary;
+    const protectedCount = cleanCount(summary?.localChanges)
+        + cleanCount(summary?.localAdditions)
+        + cleanCount(summary?.localDeletions);
+    if (!visible) {
+        return {visible: false, disabled: true, reason: "not-receive-only", protectedCount, title: LAN_SYNC_REVERT_BASE_TITLE};
+    }
+    if (!input?.currentId) {
+        return {
+            visible: true, disabled: true, reason: "no-task", protectedCount,
+            title: "请先选择或保存一个仅拉取任务，再使用还原本地更改",
+        };
+    }
+    if (input?.running) {
+        return {
+            visible: true, disabled: true, reason: "running", protectedCount,
+            title: "同步进行中，完成后再还原本地更改",
+        };
+    }
+    if (input?.syncing) {
+        return {
+            visible: true, disabled: true, reason: "syncing", protectedCount,
+            title: "当前正在执行其他任务操作，请稍后再还原本地更改",
+        };
+    }
+    if (input?.paused) {
+        return {
+            visible: true, disabled: true, reason: "paused", protectedCount,
+            title: "任务已暂停，请先继续完成或取消当前同步后再还原本地更改",
+        };
+    }
+    if (protectedCount <= 0) {
+        return {
+            visible: true, disabled: true, reason: "no-local-changes", protectedCount,
+            title: "当前未检测到仅拉取保护的本机改动；可先点击「立即同步」或「预览差异」检测最新改动，再还原本地更改",
+        };
+    }
+    return {
+        visible: true, disabled: false, reason: "ready", protectedCount,
+        title: `${LAN_SYNC_REVERT_BASE_TITLE}（当前检测到 ${protectedCount} 项本机保护改动）`,
+    };
+}
+
+/** 0.6.628 自检：还原本地更改按钮的可见/禁用/原因/计数与标题（参考 Syncthing c8c38f735）。 */
+export function lanSyncRevertAction0628ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const ready = resolveLanSyncRevertAction({
+        direction: "pull", currentId: "t1", summary: {localChanges: 2, localAdditions: 1, localDeletions: 1},
+    });
+    add("idle_with_protected_changes_ready",
+        ready.visible && !ready.disabled && ready.reason === "ready" && ready.protectedCount === 4
+        && ready.title.includes("Revert local changes") && ready.title.includes("4 项"),
+        ready);
+    const zero = resolveLanSyncRevertAction({
+        direction: "pull", currentId: "t1", summary: {localChanges: 0, localAdditions: 0, localDeletions: 0},
+    });
+    add("idle_zero_changes_disabled",
+        zero.visible && zero.disabled && zero.reason === "no-local-changes" && zero.protectedCount === 0
+        && zero.title.includes("未检测到仅拉取保护"),
+        zero);
+    const missing = resolveLanSyncRevertAction({direction: "pull", currentId: "t1"});
+    add("missing_summary_disabled",
+        missing.visible && missing.disabled && missing.reason === "no-local-changes" && missing.protectedCount === 0,
+        missing);
+    const running = resolveLanSyncRevertAction({
+        direction: "pull", currentId: "t1", running: true, summary: {localChanges: 1},
+    });
+    add("running_disabled_with_reason",
+        running.visible && running.disabled && running.reason === "running" && running.title.includes("同步进行中"),
+        running);
+    const syncing = resolveLanSyncRevertAction({
+        direction: "pull", currentId: "t1", syncing: true, summary: {localAdditions: 1},
+    });
+    add("syncing_disabled_with_reason",
+        syncing.visible && syncing.disabled && syncing.reason === "syncing" && syncing.title.includes("其他任务操作"),
+        syncing);
+    const paused = resolveLanSyncRevertAction({
+        direction: "pull", currentId: "t1", paused: true, summary: {localDeletions: 1},
+    });
+    add("paused_disabled_with_reason",
+        paused.visible && paused.disabled && paused.reason === "paused" && paused.title.includes("已暂停"),
+        paused);
+    const noTask = resolveLanSyncRevertAction({direction: "pull", currentId: "", summary: {localChanges: 1}});
+    add("no_task_disabled", noTask.visible && noTask.disabled && noTask.reason === "no-task", noTask);
+    const both = resolveLanSyncRevertAction({direction: "both", currentId: "t1", summary: {localChanges: 1}});
+    const push = resolveLanSyncRevertAction({direction: "push", currentId: "t1", summary: {localChanges: 1}});
+    add("non_receive_only_hidden",
+        !both.visible && both.disabled && both.reason === "not-receive-only"
+        && !push.visible && push.disabled && push.reason === "not-receive-only",
+        {both, push});
+    const sanitized = resolveLanSyncRevertAction({
+        direction: "pull", currentId: "t1", summary: {localChanges: -3, localAdditions: NaN, localDeletions: 2.9},
+    });
+    add("count_sanitized",
+        sanitized.visible && !sanitized.disabled && sanitized.reason === "ready" && sanitized.protectedCount === 2,
+        sanitized);
+    const single = resolveLanSyncRevertAction({
+        direction: "pull", currentId: "t1", summary: {localDeletions: 1},
+    });
+    add("single_deletion_ready",
+        single.visible && !single.disabled && single.reason === "ready" && single.protectedCount === 1
+        && single.title.includes("1 项"),
+        single);
+    return {ok: checks.every(c => c.pass), checks};
 }
 
 /**
@@ -609,8 +747,19 @@ export function openLanSyncDialog(plugin: any): Dialog {
         runBtn.textContent = running ? "同步中…" : paused ? "继续同步" : receiveOnly ? "拉取同步" : sendOnly ? "推送同步" : "立即同步";
         runBtn.disabled = running || syncing || !currentId;
         if (revertBtn) {
-            revertBtn.style.display = receiveOnly ? "" : "none";
-            revertBtn.disabled = running || syncing || !currentId;
+            const revertAction = resolveLanSyncRevertAction({
+                direction: liveDirection,
+                currentId,
+                running,
+                syncing,
+                paused,
+                summary: st?.summary,
+            });
+            revertBtn.style.display = revertAction.visible ? "" : "none";
+            revertBtn.disabled = revertAction.disabled;
+            revertBtn.title = revertAction.title;
+            revertBtn.dataset.revertReason = revertAction.reason;
+            revertBtn.setAttribute("aria-disabled", revertAction.disabled ? "true" : "false");
         }
         if (overrideBtn) {
             overrideBtn.style.display = sendOnly ? "" : "none";

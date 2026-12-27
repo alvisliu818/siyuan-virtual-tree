@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.628",
+        title: "仅拉取还原本地更改按钮状态：忙碌或无本机保护改动时禁用并说明",
+        body: [
+            "- 参考 Syncthing 既有提交 `c8c38f735`（fix(gui): show revert buttons only when folder is idle (fixes #10191) (#10212)）：Syncthing 仅在 Receive Only 文件夹已存在本机改动且处于空闲可操作状态（outofsync/faileditems/localadditions）时显示 Revert Local Changes，避免同步进行中或无改动可还原时反复点击没有可见结果",
+            "- 在 `src/components/lan-sync-dialog.ts` 新增 `resolveLanSyncRevertAction`：仅拉取任务的「还原本地更改」按钮仅在任务空闲（非同步中、无其他操作、非暂停）且最近一次同步/预览摘要中 `localChanges + localAdditions + localDeletions > 0` 时启用；同步中、其他任务操作中、已暂停或未检测到仅拉取保护改动时按既有习惯保留按钮入口但禁用，并通过动态 title、`data-revert-reason` 与 `aria-disabled` 说明原因；同步/预览完成后状态事件会即时刷新按钮，成功后摘要归零自动恢复禁用",
+            "- 新增 `lanSyncRevertAction0628ForTestHook()` 10 项自检（空闲且有保护改动可还原、零改动/缺少摘要禁用、运行中/其他任务操作/暂停分别禁用、无任务禁用、双向与仅推送隐藏、负数/NaN/小数计数清洗、单项删除可还原）；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.627",
         title: "同步收尾完成态判定：失败项与断点不再显示已同步",
         body: [
