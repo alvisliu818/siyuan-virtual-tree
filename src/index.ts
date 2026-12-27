@@ -411,6 +411,7 @@ import {
     effectiveAgentConfig,
     localAgentLink,
     lanFileSizeDecimal0630ForTest,
+    lanSyncRemoteGui0653ForTest,
     lanOutgoingUserAgent,
     withLanOutgoingHeaders,
     matchingLanLinksForTask,
@@ -14855,6 +14856,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     async lanSyncStartupVersionCleanup0652ForTestHook(): Promise<any> {
         return await lanSyncStartupVersionCleanup0652ForTest(this as any);
+    }
+
+    async lanSyncRemoteGui0653ForTestHook(): Promise<any> {
+        return lanSyncRemoteGui0653ForTest();
     }
 
     /** 测试用：打开连接方式管理对话框，核对不受信任设备开关与保存校验。 */

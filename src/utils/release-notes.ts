@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.653",
+        title: "连接方式对端网页互传端口（Syncthing RemoteGUIPort）",
+        body: [
+            "- 参考 Syncthing DeviceConfiguration.RemoteGUIPort 与 Syncthing Android 5eefac14（Update Syncthing configuration models）的 Device.remoteGUIPort：连接方式新增「对端网页互传端口 remoteGuiPort」（1~65535，空/0=未设置），可在新增/限速设备设置表单中配置并展示",
+            "- 列表在设置有效端口后出现「网页互传」按钮，点击用连接 URL 主机 + 该端口打开对端网页互传页（仅 http/https，支持 IPv6 与无协议裸地址；URL/端口无效时隐藏入口）；引入者导出/应用清单携带 remoteGuiPort，自动引入链路保留端口",
+            "- 新增 lanSyncRemoteGui0653ForTest() 4 项自检与 lanSyncRemoteGui0653ForTestHook()；不改变既有同步协议与默认行为；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.652",
         title: "局域网同步每十次启动触发版本清理（Syncthing Android 66cfe60e）",
         body: [

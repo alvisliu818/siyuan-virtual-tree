@@ -103,16 +103,48 @@ export function normalizeLanLinkRateLimit(raw: unknown): number | undefined {
 /** 设备级入站请求预算默认值（参考 Syncthing defaultPullerPendingKiB = 2 * MaxBlockSize = 32768 KiB） */
 export const LAN_LINK_REQUEST_DEFAULT_KIB = 32768;
 
-/**
- * 连接方式（设备）级最大并发入站请求预算 KiB（参考 Syncthing DeviceConfiguration.MaxRequestKiB）：
- * 空 / 0 = 使用默认 32768 KiB；负数（-1）= 不限；正数 = 自定义 KiB（上限 1048576）。
- */
+/** 设备级最大并发入站请求预算 KiB（参考 Syncthing DeviceConfiguration.MaxRequestKiB；空/0=默认 32768 KiB，-1=不限） */
 export function normalizeLanLinkRequestLimitKiB(raw: unknown): number | undefined {
     if (raw === undefined || raw === null || raw === "") return undefined;
     const n = Number(raw);
     if (!Number.isFinite(n) || n === 0) return undefined;
     if (n < 0) return -1;
     return Math.min(1048576, Math.max(1, Math.floor(n)));
+}
+
+/**
+ * 对端网页互传端口（参考 Syncthing DeviceConfiguration.RemoteGUIPort）：
+ * 本端保存的对端浏览器访问端口；空/0/非法 = 未设置，正数取整并限制在 1~65535。
+ */
+export function normalizeLanLinkRemoteGuiPort(raw: unknown): number | undefined {
+    if (raw === undefined || raw === null || raw === "") return undefined;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return undefined;
+    return Math.min(65535, Math.max(1, Math.floor(n)));
+}
+
+/**
+ * 参考 Syncthing DeviceConfiguration.RemoteGUIPort 构造对端网页互传页地址：
+ * 以连接方式 URL 的主机（保留 http/https 协议）替换为 remoteGuiPort，路径归一为网页互传根 `/`。
+ * URL 缺失/非法、非 http(s) 或未设置端口时返回空串，调用方隐藏打开入口。
+ */
+export function buildLanLinkRemoteGuiUrl(link: Pick<LanLink, "url" | "remoteGuiPort"> | null | undefined): string {
+    if (!link) return "";
+    const port = normalizeLanLinkRemoteGuiPort(link.remoteGuiPort);
+    if (!port) return "";
+    const raw = String(link.url || "").trim();
+    if (!raw) return "";
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`;
+    try {
+        const u = new URL(withScheme);
+        if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+        if (!u.hostname) return "";
+        const host = u.hostname.replace(/^\[|\]$/g, "");
+        if (!host) return "";
+        return `${u.protocol}//${host.includes(":") ? `[${host}]` : host}:${port}/`;
+    } catch {
+        return "";
+    }
 }
 
 /** 解析连接方式（设备）级入站请求预算字节数；仅当本端存在同配对 server 链路时生效，无链路返回 0（不额外限制） */
@@ -204,6 +236,8 @@ export interface LanLink {
     maxRecvKbps?: number;
     /** 设备/连接方式级最大并发入站请求预算 KiB（参考 Syncthing DeviceConfiguration.MaxRequestKiB；空/0=默认 32768，-1=不限，正数自定义） */
     maxRequestKiB?: number;
+    /** 对端网页互传端口（参考 Syncthing DeviceConfiguration.RemoteGUIPort）：用本连接方式 URL 主机 + 该端口打开对端网页互传页；空/0=未设置 */
+    remoteGuiPort?: number;
     /** 设备级发送压缩（参考 Syncthing DeviceConfiguration.Compression）：never=关闭，metadata=仅元数据，always=全部数据（含文件内容与响应）；未设置跟随默认关闭 */
     compression?: LanCompressionMode;
     /** 设备级自定义同步条件（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE；仅 agent 链路生效） */
@@ -408,6 +442,7 @@ export function parseLanLinks(raw: string | undefined | null): LanLinksStore {
             maxSendKbps: normalizeLanLinkRateLimit(l.maxSendKbps),
             maxRecvKbps: normalizeLanLinkRateLimit(l.maxRecvKbps),
             maxRequestKiB: normalizeLanLinkRequestLimitKiB(l.maxRequestKiB),
+            remoteGuiPort: normalizeLanLinkRemoteGuiPort(l.remoteGuiPort),
             compression: normalizeLanCompression(l.compression),
             ...(l.untrusted === true ? {untrusted: true} : {}),
             allowedNetworks: normalizeLanLinkAllowedNetworks(l.allowedNetworks),
@@ -498,6 +533,7 @@ export function addLink(store: LanLinksStore, role: LanLinkRole, init: Partial<L
         maxSendKbps: normalizeLanLinkRateLimit(init.maxSendKbps),
         maxRecvKbps: normalizeLanLinkRateLimit(init.maxRecvKbps),
         maxRequestKiB: normalizeLanLinkRequestLimitKiB(init.maxRequestKiB),
+        remoteGuiPort: normalizeLanLinkRemoteGuiPort(init.remoteGuiPort),
         compression: normalizeLanCompression(init.compression),
         ...(init.untrusted === true ? {untrusted: true} : {}),
         allowedNetworks: normalizeLanLinkAllowedNetworks(init.allowedNetworks),
@@ -944,6 +980,7 @@ export interface LanLinkIntroduction {
     maxSendKbps?: number;
     maxRecvKbps?: number;
     maxRequestKiB?: number;
+    remoteGuiPort?: number;
 }
 
 function normalizeIntroducerUrl(raw: unknown): string {
@@ -998,6 +1035,7 @@ export function lanIntroductionsForLink(config: any, linkId: string): LanLinkInt
             maxSendKbps: normalizeLanLinkRateLimit(l.maxSendKbps),
             maxRecvKbps: normalizeLanLinkRateLimit(l.maxRecvKbps),
             maxRequestKiB: normalizeLanLinkRequestLimitKiB(l.maxRequestKiB),
+            remoteGuiPort: normalizeLanLinkRemoteGuiPort(l.remoteGuiPort),
         });
     }
     return out;
@@ -1057,6 +1095,7 @@ export function applyLanLinkIntroductions(
             maxSendKbps: normalizeLanLinkRateLimit(src.maxSendKbps),
             maxRecvKbps: normalizeLanLinkRateLimit(src.maxRecvKbps),
             maxRequestKiB: normalizeLanLinkRequestLimitKiB(src.maxRequestKiB),
+            remoteGuiPort: normalizeLanLinkRemoteGuiPort(src.remoteGuiPort),
         });
     }
     const existingIntroduced = store.links.filter(l => l.introducedBy === introducerId);
@@ -1071,7 +1110,7 @@ export function applyLanLinkIntroductions(
         if (existing) {
             const before = JSON.stringify([existing.name, existing.url, existing.token, existing.pairId, existing.group, existing.compression,
                 existing.allowedNetworks, existing.autoAcceptFolders, existing.ignoredFolders, existing.untrusted,
-                existing.maxSendKbps, existing.maxRecvKbps, existing.maxRequestKiB]);
+                existing.maxSendKbps, existing.maxRecvKbps, existing.maxRequestKiB, existing.remoteGuiPort]);
             const endpointChanged = existing.url !== inc.url || existing.token !== inc.token || existing.pairId !== (inc.pairId || pairIdOf(inc.token));
             existing.role = "server";
             existing.name = inc.name || existing.name;
@@ -1088,6 +1127,7 @@ export function applyLanLinkIntroductions(
             existing.maxSendKbps = inc.maxSendKbps;
             existing.maxRecvKbps = inc.maxRecvKbps;
             existing.maxRequestKiB = inc.maxRequestKiB;
+            existing.remoteGuiPort = inc.remoteGuiPort;
             existing.introducer = undefined;
             existing.skipIntroductionRemovals = undefined;
             existing.introducedBy = introducerId;
@@ -1095,7 +1135,7 @@ export function applyLanLinkIntroductions(
             if (endpointChanged) existing.lastOkAt = undefined;
             const after = JSON.stringify([existing.name, existing.url, existing.token, existing.pairId, existing.group, existing.compression,
                 existing.allowedNetworks, existing.autoAcceptFolders, existing.ignoredFolders, existing.untrusted,
-                existing.maxSendKbps, existing.maxRecvKbps, existing.maxRequestKiB]);
+                existing.maxSendKbps, existing.maxRecvKbps, existing.maxRequestKiB, existing.remoteGuiPort]);
             if (before !== after) { result.updated++; result.changed = true; }
             continue;
         }
@@ -1117,6 +1157,7 @@ export function applyLanLinkIntroductions(
             maxSendKbps: inc.maxSendKbps,
             maxRecvKbps: inc.maxRecvKbps,
             maxRequestKiB: inc.maxRequestKiB,
+            remoteGuiPort: inc.remoteGuiPort,
             compression: inc.compression,
             allowedNetworks: inc.allowedNetworks,
             ...(inc.autoAcceptFolders === true ? {autoAcceptFolders: true} : {}),
@@ -1316,4 +1357,83 @@ export function localLanIPv4(fresh = false): string[] {
     } catch {
         return [];
     }
+}
+
+/**
+ * 0.6.653 自检（参考 Syncthing DeviceConfiguration.RemoteGUIPort / Syncthing Android 5eefac14）：
+ * 连接方式对端网页互传端口的规范化、URL 构造、持久化往返与引入者清单传递。
+ */
+export function lanSyncRemoteGui0653ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    try {
+        record("normalize_remote_gui_port", (() => {
+            return normalizeLanLinkRemoteGuiPort("39199") === 39199
+                && normalizeLanLinkRemoteGuiPort(" 8080 ") === 8080
+                && normalizeLanLinkRemoteGuiPort(12.9) === 12
+                && normalizeLanLinkRemoteGuiPort(70000) === 65535
+                && normalizeLanLinkRemoteGuiPort(0) === undefined
+                && normalizeLanLinkRemoteGuiPort(-1) === undefined
+                && normalizeLanLinkRemoteGuiPort("abc") === undefined
+                && normalizeLanLinkRemoteGuiPort("") === undefined
+                && normalizeLanLinkRemoteGuiPort(undefined) === undefined;
+        })(), "端口 1~65535 取整限幅，空/0/负数/非法回退未设置");
+        record("build_remote_gui_url", (() => {
+            const cases = {
+                bareHost: buildLanLinkRemoteGuiUrl({url: "192.168.1.5:39199", remoteGuiPort: 39200}),
+                httpPath: buildLanLinkRemoteGuiUrl({url: "http://192.168.1.5:39199/some/path?x=1", remoteGuiPort: 39201}),
+                httpsPort: buildLanLinkRemoteGuiUrl({url: "https://example.com:8443", remoteGuiPort: 443}),
+                ipv6: buildLanLinkRemoteGuiUrl({url: "http://[fe80::1]:39199", remoteGuiPort: 39202}),
+                noUrl: buildLanLinkRemoteGuiUrl({url: "", remoteGuiPort: 39199}),
+                noPort: buildLanLinkRemoteGuiUrl({url: "http://host:39199", remoteGuiPort: 0}),
+                badScheme: buildLanLinkRemoteGuiUrl({url: "ftp://host", remoteGuiPort: 21}),
+            };
+            return cases.bareHost === "http://192.168.1.5:39200/"
+                && cases.httpPath === "http://192.168.1.5:39201/"
+                && cases.httpsPort === "https://example.com:443/"
+                && cases.ipv6 === "http://[fe80::1]:39202/"
+                && cases.noUrl === "" && cases.noPort === "" && cases.badScheme === "";
+        })(), "按连接方式 URL 主机与 remoteGuiPort 构造 http/https 网页互传根地址，缺失/非法返回空串");
+        record("parse_serialize_add_link_roundtrip", (() => {
+            const store = parseLanLinks(JSON.stringify({
+                activeId: "l1",
+                links: [
+                    {id: "l1", pairId: "p1", role: "server", name: "电脑", url: "http://192.168.1.5:39199", token: "tok-0653-one", remoteGuiPort: "39201"},
+                    {id: "l2", pairId: "p2", role: "agent", name: "手机", url: "http://192.168.1.6:39199", token: "tok-0653-two", remoteGuiPort: 0},
+                ],
+            }));
+            const serialized = serializeLanLinks(store);
+            const reparsed = parseLanLinks(serialized);
+            const addedStore: LanLinksStore = {activeId: "", links: []};
+            const a = addLink(addedStore, "agent", {url: "192.168.1.7:39199", token: "tok-0653-add", remoteGuiPort: 39300});
+            const b = addLink(addedStore, "agent", {url: "192.168.1.8:39199", token: "tok-0653-bad", remoteGuiPort: "abc" as any});
+            return store.links[0]?.remoteGuiPort === 39201 && store.links[1]?.remoteGuiPort === undefined
+                && serialized.includes("\"remoteGuiPort\":39201") && reparsed.links[0]?.remoteGuiPort === 39201
+                && a.remoteGuiPort === 39300 && b.remoteGuiPort === undefined;
+        })(), "配置解析、序列化与 addLink 均保留/规范化 remoteGuiPort，空值不落冗余字段");
+        record("introduction_carries_remote_gui_port", (() => {
+            const hostStore: LanLinksStore = {activeId: "", links: []};
+            const host = addLink(hostStore, "server", {
+                name: "引入者电脑", url: "http://192.168.1.9:39199", token: "tok-0653-host", introducer: true,
+            });
+            addLink(hostStore, "server", {
+                name: "被介绍电脑", url: "http://192.168.1.10:39199", token: "tok-0653-host-target", remoteGuiPort: 39199,
+            });
+            const intros = lanIntroductionsForLink({lanLinks: serializeLanLinks(hostStore)}, host.id);
+            const destStore: LanLinksStore = {activeId: "", links: []};
+            const introducer = addLink(destStore, "agent", {
+                name: "引入者", url: "http://192.168.1.20:39199", token: "tok-0653-peer",
+            });
+            introducer.introducer = true;
+            const applied = applyLanLinkIntroductions(destStore, introducer.id, intros);
+            const introLink = destStore.links.find(l => l.introducedBy === introducer.id);
+            return intros.length === 1 && intros[0].remoteGuiPort === 39199
+                && applied.added === 1 && introLink?.remoteGuiPort === 39199;
+        })(), "引入者导出/应用清单携带 remoteGuiPort，自动引入链路保留对端网页互传端口");
+    } catch (e: any) {
+        record("remote_gui_port_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
 }
