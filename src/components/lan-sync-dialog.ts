@@ -8,6 +8,7 @@ import {
     LanSyncReport,
     parseLanSyncTasks,
     saveLanSyncTasks,
+    mergeLanSyncTaskEdits,
     lanPing,
     clearSyncBaseline,
     formatLanSyncReport,
@@ -1096,7 +1097,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         const compression = normalizeLanCompression((q("#syfe-ls-compression") as HTMLSelectElement).value);
         const versionType = (q("#syfe-ls-version-type") as HTMLSelectElement).value || "none";
         const powerSource = (q("#syfe-ls-power-source") as HTMLSelectElement).value || "any";
-        const base: LanSyncTask = {
+        const base: LanSyncTask = mergeLanSyncTaskEdits(existing, {
             id: existing?.id || newTaskId(),
             name: inputOf("#syfe-ls-name").value.trim() || "同步任务",
             group: normalizeLanGroupName(inputOf("#syfe-ls-group").value),
@@ -1121,7 +1122,6 @@ export function openLanSyncDialog(plugin: any): Dialog {
             sendOwnership: inputOf("#syfe-ls-send-ownership").checked || undefined,
             syncXattrs: inputOf("#syfe-ls-sync-xattrs").checked || undefined,
             sendXattrs: inputOf("#syfe-ls-send-xattrs").checked || undefined,
-            ...(existing?.xattrFilter ? {xattrFilter: existing.xattrFilter} : {}),
             encrypt: inputOf("#syfe-ls-encrypt").checked || undefined,
             mirrorDeletes: inputOf("#syfe-ls-mirror-deletes").checked || undefined,
             ignoreRemoteDeletes: inputOf("#syfe-ls-ignore-remote-deletes").checked || undefined,
@@ -1217,7 +1217,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             syncUseWifiWhitelist: inputOf("#syfe-ls-use-wifi-whitelist").checked ? undefined : false,
             syncWifiWhitelist: inputOf("#syfe-ls-wifi-whitelist").value.trim() || undefined,
             lastSyncTs: existing?.lastSyncTs,
-        };
+        });
         // 只写本机平台的目录字段;另一端若是「按盘符推出来的镜像」就一起更新
         return applyDeviceRoot(base, inputOf("#syfe-ls-root").value.trim(), {mirrorPeer: true});
     };

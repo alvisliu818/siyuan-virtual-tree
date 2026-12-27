@@ -3450,6 +3450,77 @@ export function serializeLanSyncTasks(tasks: LanSyncTask[]): string {
     return JSON.stringify(tasks);
 }
 
+/**
+ * 0.6.650 合并任务编辑补丁（参考 Syncthing e4d08b336：配置局部更新不能丢失未提供的字段）：
+ * 编辑器只提交表单负责的字段，existing 中未被补丁覆盖的字段（如 collabPollMs 或未来新增字段）原样保留；
+ * 补丁中显式出现的 undefined 仍覆盖原值，表示用户清空该可编辑项。
+ */
+export function mergeLanSyncTaskEdits(existing: LanSyncTask | undefined, patch: LanSyncTask): LanSyncTask {
+    return {...(existing || {}), ...patch} as LanSyncTask;
+}
+
+/** 0.6.650 自检：任务编辑只覆盖表单字段，保留未编辑的隐藏/未来字段。 */
+export function lanSyncTaskEdit0650ForTest(): Record<string, boolean> {
+    const rec: Record<string, boolean> = {};
+    const safe = (name: string, fn: () => boolean): void => {
+        try { rec[name] = !!fn(); } catch { rec[name] = false; }
+    };
+    const mk = (over: Partial<LanSyncTask> = {}): LanSyncTask => ({
+        id: "task-0650",
+        name: "测试任务",
+        localRoot: "D:\\Notes",
+        remoteUrl: "http://192.168.1.2:39199",
+        remoteRootId: "root-1",
+        remoteToken: "tok-0650",
+        direction: "both",
+        includeRules: "",
+        excludeRules: "",
+        autoMinutes: 0,
+        liveSync: true,
+        fsWatcherEnabled: true,
+        ...over,
+    });
+    safe("preserves_unlisted_task_fields", () => {
+        const existing = mk({
+            collabPollMs: 1500,
+            xattrFilter: {entries: [{match: "user.*", permit: true}], maxTotalSize: 2048},
+            lastSyncTs: 1766966400000,
+        }) as LanSyncTask & {futureField?: string};
+        existing.futureField = "keep-me";
+        const patch = mk({name: "新名称", group: "新组"});
+        const merged = mergeLanSyncTaskEdits(existing, patch) as LanSyncTask & {futureField?: string};
+        return merged.id === "task-0650" && merged.name === "新名称" && merged.group === "新组"
+            && merged.collabPollMs === 1500
+            && merged.xattrFilter?.entries?.[0]?.match === "user.*"
+            && merged.xattrFilter?.maxTotalSize === 2048
+            && merged.lastSyncTs === 1766966400000
+            && merged.futureField === "keep-me";
+    });
+    safe("explicit_undefined_clears_edited_field", () => {
+        const existing = mk({group: "旧组", collabPollMs: 900});
+        const patch = mk({group: undefined});
+        const merged = mergeLanSyncTaskEdits(existing, patch);
+        return merged.group === undefined && merged.collabPollMs === 900;
+    });
+    safe("does_not_mutate_existing_or_patch", () => {
+        const existing = mk({group: "旧组", collabPollMs: 900});
+        const patch = mk({name: "改名"});
+        const beforeExisting = JSON.stringify(existing);
+        const beforePatch = JSON.stringify(patch);
+        const merged = mergeLanSyncTaskEdits(existing, patch);
+        return JSON.stringify(existing) === beforeExisting
+            && JSON.stringify(patch) === beforePatch
+            && merged !== existing && merged !== patch;
+    });
+    safe("new_task_uses_patch_only", () => {
+        const patch = mk({name: "新任务", group: "A"});
+        const merged = mergeLanSyncTaskEdits(undefined, patch);
+        return merged.id === "task-0650" && merged.name === "新任务" && merged.group === "A"
+            && !Object.prototype.hasOwnProperty.call(merged, "collabPollMs");
+    });
+    return rec;
+}
+
 /** 解析 external 版本器附加环境变量（参考 Syncthing Android PREF_ENVIRONMENT_VARIABLES：每行 KEY=VALUE）。 */
 export function parseLanVersionEnv(raw: unknown): Record<string, string> {
     const out: Record<string, string> = {};

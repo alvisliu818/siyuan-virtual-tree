@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.650",
+        title: "局域网同步任务编辑保留未编辑字段（Syncthing e4d08b336）",
+        body: [
+            "- 参考 Syncthing e4d08b336（fix(config): remove extraneous defaults setting while unmarshalling folder options）：局域网同步任务对话框保存编辑时，以既有任务对象为基底再应用表单补丁，保留编辑器未展示或未覆盖的字段（如 collabPollMs、xattrFilter 及未来新增字段），仅覆盖表单负责的字段与用户显式清空项",
+            "- 修复编辑既有任务名称、规则等表单字段后，任务中隐藏配置被重置为默认值或丢失的问题；新增任务与显式清空字段行为保持不变；合并函数不修改原任务与补丁对象",
+            "- 新增 mergeLanSyncTaskEdits()、lanSyncTaskEdit0650ForTest() 4 项自检（保留未列字段、显式 undefined 清空、不修改入参、新任务仅用补丁）与 lanSyncTaskEdit0650ForTestHook()；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.649",
         title: "局域网同步属主相等判定放宽（Syncthing 0b0b2143e）",
         body: [
