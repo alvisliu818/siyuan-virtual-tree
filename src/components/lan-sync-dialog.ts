@@ -297,7 +297,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <input class="b3-text-field" id="syfe-ls-version-keep" type="number" min="1" step="1" placeholder="simple 保留份数（默认 5）" style="flex:1;min-width:130px" />
                                 <input class="b3-text-field" id="syfe-ls-version-cleanout" type="number" min="0" step="1" placeholder="清理天数（0=不限）" style="flex:1;min-width:130px" />
                                 <input class="b3-text-field" id="syfe-ls-version-maxage" type="number" min="1" step="1" placeholder="staggered 最长天数（默认 365）" style="flex:1;min-width:150px" />
-                                <input class="b3-text-field" id="syfe-ls-version-maxsize" type="number" min="0" step="1" placeholder="版本总大小上限 MB（0=不限）" style="flex:1;min-width:160px" />
+                                <input class="b3-text-field" id="syfe-ls-version-maxsize" type="number" min="0" step="1" placeholder="版本总大小上限 MiB（0=不限）" style="flex:1;min-width:160px" title="对齐 Syncthing 版本总大小上限（MiB，1 MiB = 1024×1024 字节）：超出后按归档时间从旧到新删除（同时间按相对路径稳定排序），清理后同时递归移除版本目录内的空目录" />
                                 <input class="b3-text-field" id="syfe-ls-version-cleanup" type="number" min="0" step="1" placeholder="版本清理间隔分钟（空/0=每次同步后清理）" style="flex:1;min-width:190px" />
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">

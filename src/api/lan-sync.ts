@@ -53,7 +53,7 @@ import {setLanDiscoveryAdvertise, isLanOrLocalHost, normalizeLanAllowedRemoteNet
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest} from "./lan-sync-pending";
 import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
-import {readDir, readBinaryFile} from "./file";
+import {readDir, readBinaryFile, removeFile} from "./file";
 import {localHttp} from "./search-service";
 import {cleanupStaleLanTempArtifacts, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState} from "./lan-sync-temp";
 import {DirEntry} from "../types";
@@ -11879,6 +11879,101 @@ async function removeVersionArchive(fs: SyncFs, localRoot: string, archiveRel: s
     if (fs.remove) await fs.remove(localRoot, archiveRel);
 }
 
+/**
+ * 参考 Syncthing versioner.cleanByAgeAndSize 的 dirTracker.deleteEmptyDirs：
+ * 版本清理移除归档文件后，递归清理版本目录内已经变空的子目录，避免长期留下大量空路径目录。
+ * 只处理指定版本目录内部，不删除版本目录本身，也不跟随符号链接；任何读取/删除失败都停止该分支。
+ */
+export async function pruneLanSyncVersionEmptyDirs(fs: SyncFs, localRoot: string, versionDir?: string): Promise<number> {
+    let rootRel: string;
+    try {
+        rootRel = resolveLanVersionDir({versionDir: versionDir || LAN_VERSIONS_DIR}).replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    } catch {
+        return 0;
+    }
+    if (!rootRel || rootRel === "." || rootRel.split("/").some(seg => !seg || seg === "." || seg === "..")) return 0;
+    let count = 0;
+    if (isSharedStoragePath(localRoot)) {
+        const rootVpath = joinPath(normalizeSharedStorageVPath(localRoot), rootRel);
+        const walk = async (vpath: string, depth: number, isRoot: boolean): Promise<void> => {
+            if (depth > 64) return;
+            let entries: DirEntry[];
+            try {
+                entries = await sharedListDir(vpath);
+            } catch {
+                return;
+            }
+            for (const entry of entries) {
+                if (!entry?.isDir || !entry.name || entry.name === "." || entry.name === "..") continue;
+                await walk(joinPath(vpath, entry.name), depth + 1, false);
+            }
+            if (isRoot) return;
+            try {
+                const rest = await sharedListDir(vpath);
+                if (!rest.length) {
+                    await sharedRemove(vpath);
+                    count++;
+                }
+            } catch { /* 非空或已被移除时保留 */ }
+        };
+        await walk(rootVpath, 0, true);
+        return count;
+    }
+    if (fs === nativeSyncFs) {
+        const nreq = reqNode();
+        const f = nreq("fs").promises;
+        const pathMod = nreq("path");
+        const rootAbs = pathMod.join(resolveRootAbs(localRoot), rootRel);
+        const walk = async (abs: string, depth: number, isRoot: boolean): Promise<void> => {
+            if (depth > 64) return;
+            let entries: any[];
+            try {
+                entries = await f.readdir(abs, {withFileTypes: true});
+            } catch {
+                return;
+            }
+            for (const entry of entries) {
+                if (!entry?.isDirectory?.()) continue;
+                await walk(pathMod.join(abs, entry.name), depth + 1, false);
+            }
+            if (isRoot) return;
+            try {
+                await f.rmdir(abs);
+                count++;
+            } catch { /* 非空或已被移除时保留 */ }
+        };
+        await walk(rootAbs, 0, true);
+        return count;
+    }
+    if (fs === kernelSyncFs) {
+        const rootFull = joinPath(localRoot, rootRel);
+        const walk = async (full: string, depth: number, isRoot: boolean): Promise<void> => {
+            if (depth > 64) return;
+            let entries: DirEntry[];
+            try {
+                entries = await readDir(full);
+            } catch {
+                return;
+            }
+            for (const entry of entries) {
+                if (!entry?.isDir || !entry.name) continue;
+                await walk(joinPath(full, entry.name), depth + 1, false);
+            }
+            if (isRoot) return;
+            try {
+                const rest = await readDir(full);
+                if (!rest.length) {
+                    await removeFile(full);
+                    count++;
+                }
+            } catch { /* 非空或已被移除时保留 */ }
+        };
+        await walk(rootFull, 0, true);
+        return count;
+    }
+    return 0;
+}
+
 interface LanVersioningRuntime {
     plugin: PluginWithConfig;
     taskId: string;
@@ -11946,8 +12041,11 @@ export function pruneVersionList(rt: LanVersioningRuntime, now = Date.now()): La
         }
     };
     forEachRel((rel, items) => {
-        // 旧 → 新排序
-        const sorted = items.slice().sort((a, b) => (a.archivedAt || 0) - (b.archivedAt || 0));
+        // 旧 → 新排序；同归档时间按相对路径稳定排序（对齐 Syncthing cleanByAgeAndSize）
+        const sorted = items.slice().sort((a, b) =>
+            (a.archivedAt || 0) - (b.archivedAt || 0)
+            || (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0)
+            || ((a.archiveRel || "") < (b.archiveRel || "") ? -1 : (a.archiveRel || "") > (b.archiveRel || "") ? 1 : 0));
         const kept: LanSyncVersionEntry[] = [];
         if (cfg.type === "trashcan") {
             const latest = sorted[sorted.length - 1];
@@ -12009,7 +12107,10 @@ export function pruneVersionList(rt: LanVersioningRuntime, now = Date.now()): La
         }
     }
     if (maxTotalBytes > 0 && totalBytes > maxTotalBytes) {
-        survivors.sort((a, b) => (a.archivedAt || 0) - (b.archivedAt || 0));
+        survivors.sort((a, b) =>
+            (a.archivedAt || 0) - (b.archivedAt || 0)
+            || (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0)
+            || ((a.archiveRel || "") < (b.archiveRel || "") ? -1 : (a.archiveRel || "") > (b.archiveRel || "") ? 1 : 0));
         const dropped = new Set<LanSyncVersionEntry>();
         for (const e of survivors) {
             if (totalBytes <= maxTotalBytes) break;
@@ -12026,6 +12127,56 @@ export function pruneVersionList(rt: LanVersioningRuntime, now = Date.now()): La
     rt.list = [];
     for (const items of groups.values()) rt.list.push(...items);
     return removed;
+}
+
+/** 0.6.612 自检：版本总大小上限同时间稳定排序（对齐 Syncthing cleanByAgeAndSize）与版本目录空目录清理。 */
+export async function lanSyncVersionDirCleanup0612ForTest(): Promise<any> {
+    const now = Date.now();
+    const rt: any = {
+        cfg: {type: "simple", keep: 5, cleanoutDays: 0, maxAgeDays: 365, maxSizeMb: 5, dir: ".lansync-versions"},
+        list: [
+            {rel: "b.md", name: "b.md", archiveRel: ".lansync-versions/b-2.md", archivedAt: now - 1000, size: 5 * 1024 * 1024, taskId: "probe-0612", kind: "simple"},
+            {rel: "a.md", name: "a.md", archiveRel: ".lansync-versions/a-1.md", archivedAt: now - 1000, size: 5 * 1024 * 1024, taskId: "probe-0612", kind: "simple"},
+        ],
+        byRel: new Map(), dirty: false, store: {}, taskId: "probe-0612",
+    };
+    const removed = pruneVersionList(rt, now);
+    const maxSizeTie = {
+        removed: removed.map((e: any) => e.rel),
+        kept: rt.list.map((e: any) => e.rel),
+        archiveRel: rt.list.map((e: any) => e.archiveRel),
+    };
+    let emptyDirs: any = {skipped: true};
+    try {
+        const nreq = reqNode();
+        const f = nreq("fs");
+        const pathMod = nreq("path");
+        const os = nreq("os");
+        const tmp = f.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-vdir-0612-"));
+        try {
+            f.mkdirSync(pathMod.join(tmp, ".lansync-versions/empty/orphan/deep"), {recursive: true});
+            f.mkdirSync(pathMod.join(tmp, ".lansync-versions/keep/nested"), {recursive: true});
+            f.writeFileSync(pathMod.join(tmp, ".lansync-versions/keep/nested/a.md"), "x");
+            const count = await pruneLanSyncVersionEmptyDirs(nativeSyncFs, tmp, ".lansync-versions");
+            const exists = (rel: string): boolean => f.existsSync(pathMod.join(tmp, rel));
+            emptyDirs = {
+                skipped: false,
+                count,
+                rootKept: exists(".lansync-versions"),
+                orphanRemoved: !exists(".lansync-versions/empty"),
+                nestedRemoved: !exists(".lansync-versions/empty/orphan/deep"),
+                keepDir: exists(".lansync-versions/keep/nested"),
+                keepFile: exists(".lansync-versions/keep/nested/a.md"),
+                badDirGuard: await pruneLanSyncVersionEmptyDirs(nativeSyncFs, tmp, "../outside"),
+                nestedDirGuard: await pruneLanSyncVersionEmptyDirs(nativeSyncFs, tmp, "history/../outside"),
+            };
+        } finally {
+            f.rmSync(tmp, {recursive: true, force: true});
+        }
+    } catch (e) {
+        emptyDirs = {skipped: true, reason: String((e as any)?.message || e)};
+    }
+    return {maxSizeTie, emptyDirs};
 }
 
 /** 拆分外部命令:支持单/双引号与空白分隔;反斜杠仅转义引号或空白,保留 Windows 路径分隔符。 */
@@ -12307,6 +12458,10 @@ async function finalizeVersioning(rt: LanVersioningRuntime | null, forceCleanup 
                     await removeVersionArchive(rt.localFs, rt.localRoot, e.archiveRel);
                 } catch { /* 单个清理失败忽略 */ }
             }
+            if (removed.length) {
+                const removedDirs = await pruneLanSyncVersionEmptyDirs(rt.localFs, rt.localRoot, rt.cfg.dir);
+                detailLog(rt.taskId, "info", "version-cleanup", `清理 ${removed.length} 个过期版本${removedDirs ? `，移除 ${removedDirs} 个空目录` : ""}`);
+            }
         }
         rt.store[rt.taskId] = rt.list.slice();
         if (!rt.list.length) delete rt.store[rt.taskId];
@@ -12375,6 +12530,11 @@ export async function clearLanSyncVersions(plugin: PluginWithConfig, task: LanSy
             await removeVersionArchive(fs, root, e.archiveRel);
             n++;
         } catch { /* 忽略 */ }
+    }
+    if (n > 0) {
+        try {
+            await pruneLanSyncVersionEmptyDirs(fs, root, safeLanVersionDir(task));
+        } catch { /* 清理空目录失败不影响历史版本清空 */ }
     }
     delete store[task.id];
     await saveLocalStateJson(LAN_VERSIONS_KEY, store);

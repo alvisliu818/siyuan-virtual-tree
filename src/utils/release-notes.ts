@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.612",
+        title: "版本清理空目录与容量上限口径",
+        body: [
+            "- 参考 Syncthing `lib/versioner/util.go` 的 `cleanByAgeAndSize`（`dirTracker.deleteEmptyDirs`）：新增 `pruneLanSyncVersionEmptyDirs(fs, localRoot, versionDir)`，版本清理移除归档文件后递归删除版本目录内已变空的子目录，保留版本目录本身、不跟随符号链接、限制递归深度 64，原生磁盘、内核路径与移动端 `shared://` 三种后端分别实现；同步收尾 `finalizeVersioning` 与手动清空历史版本 `clearLanSyncVersions` 均自动触发",
+            "- `pruneVersionList` 的分路径与全局总大小清理统一使用稳定排序：同归档时间先按相对路径、再按归档路径字典序排序，对齐 Syncthing `cleanByAgeAndSize` 的同时间确定性顺序；总大小上限继续按 `1 MiB = 1024 × 1024 字节` 折算",
+            "- 任务高级设置版本总大小上限输入框 `#syfe-ls-version-maxsize` 的占位与提示改为「版本总大小上限 MiB（0=不限）」并说明超限从旧到新删除、同时间稳定排序与清理后移除空目录，口径对齐 Syncthing Android 既有提交 `394749ea`（simple/trashcan 版本总大小上限 MiB）；未调整任何已有设置项布局或入口",
+            "- 新增 `lanSyncVersionDirCleanup0612ForTest`（总大小上限同时间稳定排序：同时间 2 个 5 MiB 版本在 5 MiB 上限下按路径稳定删除 `a.md` 保留 `b.md`；桌面真实临时目录递归移除空版本子目录、保留非空目录与版本根、拒绝 `../` 越界版本目录）并接入 `src/index.ts` 的 `lanSyncVersionDirCleanup0612ForTestHook`；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.611",
         title: "临时传送测速门槛与回车确认",
         body: [
