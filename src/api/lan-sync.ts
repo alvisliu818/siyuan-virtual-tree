@@ -594,8 +594,20 @@ function lanSyncOwnershipEquals(a: unknown, b: unknown): boolean {
     const x = normalizeLanSyncOwnership(a);
     const y = normalizeLanSyncOwnership(b);
     if (!x || !y) return false;
-    return x.uid === y.uid && x.gid === y.gid
-        && (x.ownerName || "") === (y.ownerName || "") && (x.groupName || "") === (y.groupName || "");
+    const idsX = x.uid !== undefined && x.gid !== undefined;
+    const idsY = y.uid !== undefined && y.gid !== undefined;
+    const namesX = !!x.ownerName && !!x.groupName;
+    const namesY = !!y.ownerName && !!y.groupName;
+    // 参考 Syncthing 0b0b2143e：两端 Name→ID 映射可能不同，只要 UID/GID 同时相等或属主/属组名同时相等即视为同一属主，
+    // 避免扫描/ Receive Only 因名称与数字 ID 无法同时匹配而反复判定文件变化；空名称不能作为相等依据。
+    if (idsX && idsY && x.uid === y.uid && x.gid === y.gid) return true;
+    if (namesX && namesY && x.ownerName === y.ownerName && x.groupName === y.groupName) return true;
+    // 旧版或外部负载可能只携带部分字段：任一侧缺少可比较的完整 ID/名称组时退回严格字段一致，保持既有解析兼容。
+    if (!(idsX && idsY) || !(namesX && namesY)) {
+        return x.uid === y.uid && x.gid === y.gid
+            && (x.ownerName || "") === (y.ownerName || "") && (x.groupName || "") === (y.groupName || "");
+    }
+    return false;
 }
 
 /** 属主变化判定：仅两侧都已知时比较，旧基线/不支持平台不触发变更。 */
@@ -823,6 +835,39 @@ export function lanSyncCrossOwnership0634ForTest(): Record<string, boolean> {
         return lanSyncOwnershipEquals(norm.ownership, own) && !("ownership" in noOwn)
             && bad && q.ok && lanSyncOwnershipEquals(q.value, own) && !qBad.ok;
     });
+    return rec;
+}
+
+/** 0.6.649 自检：属主相等判定按 Syncthing 0b0b2143e 放宽（UID/GID 匹配或名称匹配任一即可）。 */
+export function lanSyncOwnership0649ForTest(): Record<string, boolean> {
+    const rec: Record<string, boolean> = {};
+    const safe = (name: string, fn: () => boolean): void => {
+        try { rec[name] = !!fn(); } catch { rec[name] = false; }
+    };
+    const a = {uid: 1000, gid: 1000, ownerName: "A", groupName: "A"};
+    safe("equal_when_ids_match_even_names_differ", () => lanSyncOwnershipEquals(a, {uid: 1000, gid: 1000, ownerName: "B", groupName: "B"})
+        && lanSyncOwnershipEquals({uid: 1000, gid: 1000, ownerName: "A", groupName: "A"}, {uid: 1000, gid: 1000, ownerName: "alice", groupName: "staff"})
+        && !lanSyncOwnershipChanged(a, {uid: 1000, gid: 1000, ownerName: "B", groupName: "B"}));
+    safe("equal_when_names_match_even_ids_differ", () => lanSyncOwnershipEquals(a, {uid: 1001, gid: 1001, ownerName: "A", groupName: "A"})
+        && lanSyncOwnershipEquals({uid: 1000, gid: 1000, ownerName: "alice", groupName: "staff"}, {uid: 2000, gid: 3000, ownerName: "alice", groupName: "staff"})
+        && !lanSyncOwnershipChanged(a, {uid: 1001, gid: 1001, ownerName: "A", groupName: "A"}));
+    safe("equal_when_ids_match_and_names_missing", () => lanSyncOwnershipEquals(a, {uid: 1000, gid: 1000, ownerName: "", groupName: ""})
+        && lanSyncOwnershipEquals(a, {uid: 1000, gid: 1000})
+        && lanSyncOwnershipEquals({uid: 1000, gid: 1000}, a));
+    safe("equal_when_only_full_names_present", () => lanSyncOwnershipEquals({ownerName: "alice", groupName: "staff"}, {ownerName: "alice", groupName: "staff"})
+        && !lanSyncOwnershipEquals({ownerName: "alice", groupName: "staff"}, {ownerName: "alice", groupName: "other"}));
+    safe("unequal_when_ids_and_names_all_differ", () => !lanSyncOwnershipEquals(a, {uid: 1001, gid: 1001, ownerName: "B", groupName: "B"})
+        && lanSyncOwnershipChanged(a, {uid: 1001, gid: 1001, ownerName: "B", groupName: "B"})
+        && !lanSyncOwnershipEquals(a, {})
+        && !lanSyncOwnershipEquals(a, undefined)
+        && lanSyncOwnershipChanged(a, undefined) === false);
+    safe("partial_payload_backward_compatible", () => lanSyncOwnershipEquals({uid: 1, gid: 2}, {uid: 1, gid: 2})
+        && lanSyncOwnershipEquals({uid: 1}, {uid: 1})
+        && lanSyncOwnershipEquals({ownerName: "alice"}, {ownerName: "alice"})
+        && !lanSyncOwnershipEquals({uid: 1, ownerName: "alice"}, {uid: 1, ownerName: "bob"})
+        && lanSyncOwnershipEquals(a, {uid: 1000, gid: 1000, ownerName: "B"})
+        && !lanSyncOwnershipEquals({uid: 1, gid: 2, ownerName: "alice"}, {uid: 1, gid: 3, ownerName: "alice"})
+        && !lanSyncOwnershipEquals({uid: 1}, {uid: 1, ownerName: "alice"}));
     return rec;
 }
 

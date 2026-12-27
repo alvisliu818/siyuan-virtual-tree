@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.649",
+        title: "局域网同步属主相等判定放宽（Syncthing 0b0b2143e）",
+        body: [
+            "- 参考 Syncthing 0b0b2143e（slightly loosen/correct ownership comparison criteria）：属主/属组相等判定改为 uid 与 gid 同时相等，或 ownerName 与 groupName 同时相等且非空，即视为同一属主；解决两端 Name→UID 映射不同时扫描/Receive Only 因名称与数字 ID 无法同时匹配而反复判定文件变化、误报本地新增的问题",
+            "- 写入/发送属主行为不变，仅统一既有本地/远端文件与基线的属主变化判定及依赖该判定的文件等价、冲突与同步收尾比较；空名称不作为相等依据；旧版或外部负载只携带部分字段时仍退回严格字段一致，保持兼容",
+            "- 新增 lanSyncOwnership0649ForTest() 6 项自检（ID 匹配忽略名称差异、名称匹配忽略 ID 差异、缺失名称、仅完整名称、全不同与空负载、部分字段兼容），由 lanSyncOwnership0649ForTestHook() 暴露；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.648",
         title: "局域网同步引入清单不暴露不受信任设备（Syncthing 932b4ce9b）",
         body: [
