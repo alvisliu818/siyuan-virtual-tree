@@ -26,6 +26,73 @@ function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+// 0.6.629 参考 Syncthing 3993f62be：移除仅移出当前待确认列表，不加入忽略列表；对端再次访问/请求时会重新出现。
+export const LAN_PENDING_DISMISS_HINT_DEVICE = "仅移出当前待确认列表，不加入忽略列表；该设备再次访问时会重新出现在待确认列表";
+export const LAN_PENDING_DISMISS_HINT_FOLDER = "仅移出当前待确认列表，不加入忽略列表；该对端再次请求此共享目录时会重新出现在待确认列表";
+export const LAN_PENDING_DISMISS_NOTICE_DEVICE = "已移出当前待确认列表（未加入忽略列表），该设备再次访问时会重新出现";
+export const LAN_PENDING_DISMISS_NOTICE_FOLDER = "已移出当前待确认列表（未加入忽略列表），对端再次请求此共享目录时会重新出现";
+export const LAN_PENDING_FOOTER_HINT = "待确认记录保留 7 天、最多 50 条；点「移除」只从当前列表移出，不加入忽略列表，对端再次访问时会重新出现在待确认列表；点「忽略」后后续访问不再生成记录，可随时取消忽略。";
+
+export function lanPendingDismissHint(kind: "device" | "folder"): string {
+    return kind === "folder" ? LAN_PENDING_DISMISS_HINT_FOLDER : LAN_PENDING_DISMISS_HINT_DEVICE;
+}
+
+/** 0.6.629 自检：待确认设备/共享目录「移除」提示、行内 title、成功提示与底部说明（参考 Syncthing 3993f62be）。 */
+export function lanPendingDismissUi0629ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const now = Date.now();
+    const devRow = pendingDeviceRow({
+        key: "dev:d-0629", deviceId: "d-0629", deviceName: "测试设备", address: "192.168.1.9",
+        samplePath: "/api/lan-sync/ping", firstSeen: now - 1000, lastSeen: now, attempts: 2,
+    });
+    const folderRow = pendingFolderRow({
+        key: "folder:d-0629:r-0629", rootId: "r-0629", deviceId: "d-0629", deviceKey: "dev:d-0629", deviceName: "测试设备",
+        address: "192.168.1.9", samplePath: "/api/lan-sync/list", firstSeen: now - 1000, lastSeen: now, attempts: 2,
+    });
+    add("device_hint_explains_reappear",
+        LAN_PENDING_DISMISS_HINT_DEVICE.includes("不加入忽略列表")
+        && LAN_PENDING_DISMISS_HINT_DEVICE.includes("再次访问")
+        && LAN_PENDING_DISMISS_HINT_DEVICE.includes("重新出现"),
+        {hint: LAN_PENDING_DISMISS_HINT_DEVICE});
+    add("folder_hint_explains_reappear",
+        LAN_PENDING_DISMISS_HINT_FOLDER.includes("不加入忽略列表")
+        && LAN_PENDING_DISMISS_HINT_FOLDER.includes("再次请求此共享目录")
+        && LAN_PENDING_DISMISS_HINT_FOLDER.includes("重新出现"),
+        {hint: LAN_PENDING_DISMISS_HINT_FOLDER});
+    add("device_row_uses_hint",
+        devRow.includes(`title="${LAN_PENDING_DISMISS_HINT_DEVICE}"`)
+        && devRow.includes('aria-label="移除待确认设备（不忽略，再次访问会重新出现）"')
+        && devRow.includes('data-pending-action="dismiss-device"')
+        && devRow.includes('data-pending-action="ignore-device"'),
+        {row: devRow.slice(0, 420)});
+    add("folder_row_uses_hint",
+        folderRow.includes(`title="${LAN_PENDING_DISMISS_HINT_FOLDER}"`)
+        && folderRow.includes('aria-label="移除待确认共享目录（不忽略，再次请求会重新出现）"')
+        && folderRow.includes('data-pending-action="dismiss-folder"')
+        && folderRow.includes('data-pending-action="ignore-folder"'),
+        {row: folderRow.slice(0, 420)});
+    add("dismiss_notice_device_clear",
+        LAN_PENDING_DISMISS_NOTICE_DEVICE.includes("未加入忽略列表")
+        && LAN_PENDING_DISMISS_NOTICE_DEVICE.includes("再次访问时会重新出现"),
+        {notice: LAN_PENDING_DISMISS_NOTICE_DEVICE});
+    add("dismiss_notice_folder_clear",
+        LAN_PENDING_DISMISS_NOTICE_FOLDER.includes("未加入忽略列表")
+        && LAN_PENDING_DISMISS_NOTICE_FOLDER.includes("再次请求此共享目录时会重新出现"),
+        {notice: LAN_PENDING_DISMISS_NOTICE_FOLDER});
+    add("footer_distinguishes_remove_ignore",
+        LAN_PENDING_FOOTER_HINT.includes("点「移除」只从当前列表移出，不加入忽略列表")
+        && LAN_PENDING_FOOTER_HINT.includes("对端再次访问时会重新出现")
+        && LAN_PENDING_FOOTER_HINT.includes("点「忽略」后后续访问不再生成记录"),
+        {footer: LAN_PENDING_FOOTER_HINT});
+    add("kind_helper_routes_hints",
+        lanPendingDismissHint("device") === LAN_PENDING_DISMISS_HINT_DEVICE
+        && lanPendingDismissHint("folder") === LAN_PENDING_DISMISS_HINT_FOLDER);
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 function deviceTitle(device: {deviceName: string; deviceId: string}): string {
     return device.deviceName || device.deviceId || "未知设备";
 }
@@ -43,7 +110,7 @@ function pendingDeviceRow(device: LanPendingDevice): string {
         <td title="${esc(formatLanPendingAccessTime(device.lastSeen))}">${esc(formatLanPendingAccessTime(device.lastSeen))}</td>
         <td class="syfe-lanpending__ops">
             <button class="b3-button b3-button--text" data-pending-action="ignore-device" data-key="${esc(device.key)}" title="忽略后不再记录该设备的访问申请">忽略</button>
-            <button class="b3-button b3-button--text" data-pending-action="dismiss-device" data-key="${esc(device.key)}" title="仅移出当前待确认列表，不加入忽略列表">移除</button>
+            <button class="b3-button b3-button--text" data-pending-action="dismiss-device" data-key="${esc(device.key)}" title="${esc(LAN_PENDING_DISMISS_HINT_DEVICE)}" aria-label="移除待确认设备（不忽略，再次访问会重新出现）">移除</button>
         </td>
     </tr>`;
 }
@@ -57,7 +124,7 @@ function pendingFolderRow(folder: LanPendingFolder): string {
         <td title="${esc(formatLanPendingAccessTime(folder.lastSeen))}">${esc(formatLanPendingAccessTime(folder.lastSeen))}</td>
         <td class="syfe-lanpending__ops">
             <button class="b3-button b3-button--text" data-pending-action="ignore-folder" data-key="${esc(folder.key)}" title="忽略后不再记录该对端请求此共享目录">忽略</button>
-            <button class="b3-button b3-button--text" data-pending-action="dismiss-folder" data-key="${esc(folder.key)}" title="仅移出当前待确认列表，不加入忽略列表">移除</button>
+            <button class="b3-button b3-button--text" data-pending-action="dismiss-folder" data-key="${esc(folder.key)}" title="${esc(LAN_PENDING_DISMISS_HINT_FOLDER)}" aria-label="移除待确认共享目录（不忽略，再次请求会重新出现）">移除</button>
         </td>
     </tr>`;
 }
@@ -160,7 +227,7 @@ export function openLanSyncPendingDialog(plugin?: any): Dialog {
                 </details>
             </div>
             <div class="syfe-lanhist__footer">
-                <span class="syfe-lanhist__status">待确认记录保留 7 天、最多 50 条；已忽略设备/目录后续访问不再生成待确认记录，可随时取消忽略。</span>
+                <span class="syfe-lanhist__status" id="syfe-lanpending-footer-hint">${esc(LAN_PENDING_FOOTER_HINT)}</span>
                 <span class="fn__flex-1"></span>
                 <button class="b3-button b3-button--text" id="syfe-lanpending-refresh">刷新</button>
                 <button class="b3-button b3-button--outline" id="syfe-lanpending-restore-all" title="清空已忽略设备与已忽略共享目录，后续访问会重新进入待确认列表（参考 Syncthing Android「Undo ignoring devices and folders」）" disabled>全部取消忽略</button>
@@ -240,11 +307,13 @@ export function openLanSyncPendingDialog(plugin?: any): Dialog {
             if (changed) showMessage("已忽略该设备，后续访问不再进入待确认列表", 2400, "info");
         } else if (action === "dismiss-device") {
             changed = dismissLanPendingDevice(key);
+            if (changed) showMessage(LAN_PENDING_DISMISS_NOTICE_DEVICE, 2800, "info");
         } else if (action === "ignore-folder") {
             changed = ignoreLanPendingFolder(key);
             if (changed) showMessage("已忽略该共享目录，后续请求不再进入待确认列表", 2400, "info");
         } else if (action === "dismiss-folder") {
             changed = dismissLanPendingFolder(key);
+            if (changed) showMessage(LAN_PENDING_DISMISS_NOTICE_FOLDER, 2800, "info");
         } else if (action === "restore-device") {
             changed = restoreLanIgnoredDevice(key);
             if (changed) showMessage("已取消忽略该设备，后续访问会重新进入待确认列表", 2400, "info");
@@ -269,7 +338,7 @@ export function openLanSyncPendingDialog(plugin?: any): Dialog {
             showMessage("当前没有待确认项", 1800, "info");
             return;
         }
-        confirm("清空待确认", "清空所有待确认设备与待确认共享目录？（不会修改已忽略列表）", () => {
+        confirm("清空待确认", "清空所有待确认设备与待确认共享目录？（不会修改已忽略列表；对端再次访问时会重新进入待确认列表）", () => {
             const removed = clearLanPendingRequests();
             render();
             showMessage(`已清空待确认：设备 ${removed.devices} 台、共享目录 ${removed.folders} 个`, 2400, "info");

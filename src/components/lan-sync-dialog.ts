@@ -213,6 +213,37 @@ export function lanSyncRevertAction0628ForTest(): {ok: boolean; checks: Array<{n
 }
 
 /**
+ * 0.6.629 参考 Syncthing ab9b11749：同步令牌、连接串、隧道令牌等秘密输入框禁用浏览器自动填充、
+ * 拼写检查、自动纠错与首字母大写，避免令牌被保存为表单历史或提交到云端输入辅助。
+ */
+export function hardenLanSecretInputAutofill(input: HTMLInputElement): void {
+    input.setAttribute("autocomplete", "off");
+    input.setAttribute("autocorrect", "off");
+    input.setAttribute("autocapitalize", "off");
+    input.setAttribute("spellcheck", "false");
+    input.setAttribute("data-lan-secret-input", "1");
+}
+
+/** 0.6.629 自检：秘密输入框自动填充/拼写检查等属性（参考 Syncthing ab9b11749）。 */
+export function lanSecretAutofill0629ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = "tok-0629-keep";
+    hardenLanSecretInputAutofill(input);
+    add("autocomplete_off", input.getAttribute("autocomplete") === "off", {value: input.getAttribute("autocomplete")});
+    add("spellcheck_false", input.getAttribute("spellcheck") === "false" && input.spellcheck === false, {value: input.getAttribute("spellcheck")});
+    add("autocapitalize_off", input.getAttribute("autocapitalize") === "off", {value: input.getAttribute("autocapitalize")});
+    add("autocorrect_off", input.getAttribute("autocorrect") === "off", {value: input.getAttribute("autocorrect")});
+    add("secret_marker_set", input.getAttribute("data-lan-secret-input") === "1", {value: input.getAttribute("data-lan-secret-input")});
+    add("value_preserved", input.value === "tok-0629-keep", {value: input.value});
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/**
  * 备份密码显示/隐藏切换（参考 Syncthing Android 9995624e PasswordPreference）：
  * 同步按钮文案、title、aria-label 与 aria-pressed，保持输入框已填密码不变。
  */
@@ -359,7 +390,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             <div class="syfe-gitrepo__field"><span>对端地址</span><input class="b3-text-field" id="syfe-ls-url" placeholder="http://192.168.1.20:39099" /></div>
                             <div class="syfe-gitrepo__field">
                                 <span>连接串</span>
-                                <input class="b3-text-field" id="syfe-ls-conn" placeholder="粘贴 syfe-lan://192.168.1.20:39099?token=..." style="flex:1" />
+                                <input class="b3-text-field" id="syfe-ls-conn" placeholder="粘贴 syfe-lan://192.168.1.20:39099?token=..." style="flex:1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lan-secret-input="1" />
                                 <button class="b3-button b3-button--text" id="syfe-ls-conn-apply">应用</button>
                                 <button class="b3-button b3-button--text" id="syfe-ls-conn-qr">二维码</button>
                                 <button class="b3-button b3-button--text" id="syfe-ls-conn-scan" title="选择二维码图片（连接串、地址或设备 ID 二维码）并识别填入">识图</button>
@@ -370,7 +401,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <button class="b3-button b3-button--outline" id="syfe-ls-autoswitch" title="旧地址连不上时，在当前网段搜索同一令牌的同步服务并填入新地址">自动搜索地址</button>
                                 <span class="syfe-lansync__hint" id="syfe-ls-scan-state"></span>
                             </div>
-                            <div class="syfe-gitrepo__field"><span>对端令牌</span><input class="b3-text-field" id="syfe-ls-token" placeholder="空 = 用本机令牌" /></div>
+                            <div class="syfe-gitrepo__field"><span>对端令牌</span><input class="b3-text-field" id="syfe-ls-token" placeholder="空 = 用本机令牌" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lan-secret-input="1" /></div>
                             <div class="syfe-gitrepo__field">
                                 <span>方向</span>
                                 <select class="b3-select" id="syfe-ls-dir">

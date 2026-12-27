@@ -395,7 +395,7 @@ import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSy
 import {buildLanSyncPrometheusMetrics, formatLanPrometheusMetrics} from "./api/lan-sync-metrics";
 import {recordLanSyncRun} from "./api/lan-diagnostics";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
-import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackup, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, lanBackupPasswordVisibility0618ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
+import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackup, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
 import {openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
 import {openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
 import {openLanUnsyncedDialog} from "./components/lan-sync-unsynced-dialog";
@@ -421,7 +421,7 @@ import {
 } from "./utils/lan-links";
 import {openLanSyncEventsDialog} from "./components/lan-sync-events-dialog";
 import {openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-dialog";
-import {openLanSyncPendingDialog} from "./components/lan-sync-pending-dialog";
+import {lanPendingDismissUi0629ForTest, openLanSyncPendingDialog} from "./components/lan-sync-pending-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {createLanTransferDockConfig, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
 import {buildLanFavoritePrefillFromPeer, createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanDeviceDiscoveryDialogWithFavorites, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
@@ -14712,6 +14712,17 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return lanSyncRevertAction0628ForTest();
     }
 
+    /** 测试用：0.6.629 待确认「移除」非忽略提示与令牌/连接串输入禁用自动填充（参考 Syncthing 3993f62be / ab9b11749）。 */
+    lanSyncUi0629ForTestHook(): any {
+        const pending = lanPendingDismissUi0629ForTest();
+        const secret = lanSecretAutofill0629ForTest();
+        const checks = [
+            ...(pending.checks || []).map(c => ({...c, group: "pending"})),
+            ...(secret.checks || []).map(c => ({...c, group: "secret"})),
+        ];
+        return {ok: pending.ok === true && secret.ok === true && checks.every(c => c.pass === true), pending, secret, checks};
+    }
+
     /** 测试用：0.6.626 守护进程日志超限按尾部完整行常量内存裁剪（参考 Syncthing Android b29ca0e3）。 */
     lanDaemonLogTail0626ForTestHook(): Promise<any> {
         return lanDaemonLogTail0626ForTest();
@@ -22122,6 +22133,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncTokenInput.className = "b3-text-field";
         this.lanSyncTokenInput.type = "text";
         this.lanSyncTokenInput.placeholder = "(留空 = 首次启用时自动生成)";
+        hardenLanSecretInputAutofill(this.lanSyncTokenInput);
         addRow("lanSync", "同步令牌", "对端连接本机时必须携带的令牌(请求头 x-lansync-token);把它填到对端任务的「对端令牌」里", this.lanSyncTokenInput);
         this.lanSyncTokenInput.addEventListener("input", () => this.renderLanSyncInfo());
 
@@ -22674,6 +22686,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncAgentTokenInput.className = "b3-text-field";
         this.lanSyncAgentTokenInput.type = "text";
         this.lanSyncAgentTokenInput.placeholder = "(对端设置页的同步令牌)";
+        hardenLanSecretInputAutofill(this.lanSyncAgentTokenInput);
         addRow("lanSync", "隧道令牌", "对端服务端的同步令牌(与「同步令牌」同一值)", this.lanSyncAgentTokenInput);
 
         this.lanSyncAgentDeviceInput = document.createElement("input");

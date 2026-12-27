@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.629",
+        title: "待确认移除提示明确不忽略，令牌/连接串输入禁用自动填充",
+        body: [
+            "- 参考 Syncthing 既有提交 `3993f62be`（chore(gui): better describe when a pending folder/device notification will reappear）：Syncthing 待确认设备/共享目录通知上的「移除」说明此前较含糊，用户容易把它当成「忽略」；实际上移除只从当前待确认列表移出，对端再次连接/请求时通知会重新出现",
+            "- 在 `src/components/lan-sync-pending-dialog.ts` 明确设备/共享目录「移除」按钮的 title 与 aria-label，底部说明与点击后的提示同步说明「仅移出当前待确认列表，不加入忽略列表，对端再次访问/请求时会重新出现」；「清空待确认」确认文案同步说明不修改已忽略列表、对端再次访问会重新进入待确认列表；保留原「移除」「忽略」「取消忽略」「全部取消忽略」「清空待确认」入口不变",
+            "- 参考 Syncthing 既有提交 `ab9b11749`（fix(gui): disable autocomplete for folder password）：任务对话框「连接串」「对端令牌」输入框增加 `autocomplete=off`、`autocorrect=off`、`autocapitalize=off`、`spellcheck=false`，设置页「同步令牌」「隧道令牌」经 `hardenLanSecretInputAutofill` 设置同样属性，避免敏感令牌被浏览器自动填充、记入表单历史或交给拼写辅助",
+            "- 新增 `lanPendingDismissUi0629ForTest()` 8 项与 `lanSecretAutofill0629ForTest()` 6 项自检，由 `lanSyncUi0629ForTestHook()` 汇总；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.628",
         title: "仅拉取还原本地更改按钮状态：忙碌或无本机保护改动时禁用并说明",
         body: [
