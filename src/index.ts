@@ -542,6 +542,7 @@ import {
     lanTempAnnouncementProbe0580ForTest,
     lanTempPathGuard0595ForTest,
     lanTempHttpLifecycle0596ForTest,
+    lanTempFileTimes0600ForTest,
     lanTempFavoritePin0581ForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     handleLanTempRequest,
@@ -13104,6 +13105,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 0.6.599 自检：拒绝 Android 无法连接的自定义 HTTPS 证书公钥类型。 */
     async lanTempCustomCertKeyType0599ForTestHook(): Promise<any> {
         return await lanTempCustomCertKeyType0599ForTest(this as any);
+    }
+
+    /** 0.6.600 自检：LocalSend 文件 modified/accessed 严格 RFC3339 解析、构造与落盘回写。 */
+    async lanTempFileTimes0600ForTestHook(): Promise<any> {
+        return await lanTempFileTimes0600ForTest(this as any);
     }
 
     /** 测试用：扫描遍历期间子项瞬时缺失（ENOENT/ENOTDIR）不记扫描错误，其他错误仍上报。 */

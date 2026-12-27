@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.600",
+        title: "临时收发时间戳保真（modified / accessed）",
+        body: [
+            "- 参考 LocalSend 既有提交 `b13bbeb3`（fix: timestamp handling on Android）：LocalSend 文件元数据同时携带 `modified` 与 `accessed` 两个 RFC3339 时间戳，接收端严格解析并忽略缺时区/非法日期，文件完全写完并落盘后再回写修改时间与访问时间，时间回写失败不影响已完成传输；此前本插件只发送 `modified`，接收端用宽松 `Date.parse`（缺时区会被按本地时间误解析），不处理 `accessed`，且只带修改时间时会把访问时间一并覆盖成修改时间",
+            "- 新增严格时间戳工具：`parseLocalSendTimestamp`（要求 RFC3339 时区 Z 或 ±HH:MM、校验真实日历日期与时间/偏移范围、小数秒最多 9 位按毫秒截断、大小写 T/Z 兼容，非法或缺时区返回 null）、`formatLocalSendTimestamp`、`normalizeLocalSendFileTimestamps`（解析 modified / accessed 并保留旧字段 lastModified 回退，非法值与 0 值忽略）与 `buildLocalSendFileMetadata`（modified 始终给出，accessed 有效时一并携带）",
+            "- 发送端：LocalSend v2 `prepare-upload` 文件清单与共享下载 `prepare-download` 清单的 metadata 统一由 `buildLocalSendFileMetadata` 生成；桌面端磁盘扫描采集文件访问时间并随 `accessed` 发送，移动端共享存储桥不提供访问时间时只发送 `modified`（与平台能力一致）",
+            "- 接收端：v2 `prepare-upload` 与 `prepare-download` 响应均改用严格 RFC3339 解析，接收文件条目保存 `mtimeMs` 与可选 `atimeMs`；桌面端落盘与共享下载完成后分别回写 modified / accessed，只有 modified 时保留目标原有访问时间、只有 accessed 时保留原修改时间，两个时间均非法/缺省时不改动目标时间；移动端共享存储桥继续仅回写修改时间（桥接层不支持单独设置访问时间，按 best-effort 忽略 accessed）",
+            "- 新增 `lanTempFileTimes0600ForTest` 自检与 `lanTempFileTimes0600ForTestHook`（桌面 14 项：8 项纯逻辑 + 6 项真实文件 stat/utimes 与扫描采集；移动端 9 项：8 项纯逻辑 + 原生文件系统跳过说明）；全部改动并入现有 `src/api/lan-sync-temp.ts`、`src/components/lan-sync-temp-dialog.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.599",
         title: "自定义 HTTPS 证书拒绝 Android 无法连接的密钥类型",
         body: [

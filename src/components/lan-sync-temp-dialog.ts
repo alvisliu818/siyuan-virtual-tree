@@ -2597,6 +2597,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                         size: f.size,
                         sha256: f.sha256,
                         mtimeMs: f.mtimeMs,
+                        atimeMs: f.atimeMs,
                         fingerprint: target.fingerprint,
                         timeoutMs: 20000,
                         onProgress: (n) => {
