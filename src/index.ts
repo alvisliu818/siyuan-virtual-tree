@@ -376,7 +376,7 @@ import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, n
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {restartLocalSendHttpsServer, probeLanSyncServerListener, simulateLanSyncServerListenerDeathForTest, lanSyncWalkTransientMissingForTest, readLanSyncBodyForTest, attachLanSyncExpectContinueGuardForTest, lanSyncBodyErrorStatus, lanSyncRequestBodyLimitsForTest, lanSyncPathSafety0571ForTest, lanSyncIgnoreDelete0575ForTest, lanSyncBlockHash0582ForTest, lanSyncScanAbort0583ForTest, lanSyncFsGuards0584ForTest, lanSyncZeroSize0585ForTest, lanSyncHardening0586ForTest, lanSyncWriteProtocol0587ForTest, lanSyncShortcutVerify0588ForTest, lanSyncIgnoreUnicode0589ForTest, lanSyncScanErrorGuard0590ForTest, lanSyncRootConfinement0591ForTest, lanSyncRemoteScanErrorGuard0592ForTest, lanSyncRootWatchAggregator0593ForTest, lanSyncExternalVersionCommand0594ForTest, lanSyncServerAcceptResilience0601ForTest, lanSyncRemoteListStrict0602ForTest, lanSyncRootFoldRel0603ForTest, lanSyncPausedDialFilter0603ForTest, lanSyncDuration0604ForTest, pruneLanSyncVersionEmptyDirs, lanSyncVersionDirCleanup0612ForTest} from "./api/lan-sync";
 import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalDeviceId, lanLocalIPv4, generateLanDeviceAlias, lanLocalSystemName, parseLanSystemNameFromUserAgent, getLanDiscoveryDebug, announceLanDiscoveryNow, buildLanDiscoveryCacheSnapshot, clearLanDiscoveryDebugLogs, getLanDiscoveryDebugLogCount, listLanDiscoveryDebugLogs, recordLanDiscoveryDebugLog, resetLanDiscoveryDebugLogsForTest, formatLanDiscoveryDebugLogLine, formatLanDiscoveryDebugLogsForCopy, formatLanDiscoveryDebugLogTime, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryTimeoutSec, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, isLanInterfaceFilterAllowed, lanDeviceType, lanDeviceModel, getLanDiscoverySettings, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_DEFAULT, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, LOCALSEND_ANNOUNCE_DELAYS_MS, injectLanLocalSendAnnouncementForTest, buildLocalSendAnnouncementForTest, generateLocalSendIdentity, verifyLocalSendSelfSignedCert, getLocalSendIdentity, resetLocalSendIdentityCacheForTest, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, LS_HTTPS_DEFAULT_PORT, listLanDiscoveryRecords, resetLanDiscoveryStoreForTest, getLanDeviceDiscoveryRecord, getLanDeviceBestChannel, getLanDeviceReachability, computeLanDiscoveryReachability, getLanDeviceChannel, clearLanDeviceDiscoveryLogs, recordLanDeviceMulticast, recordLanDeviceReached, recordLanDeviceInbound, recordLanDeviceOutbound, resolveLanPreferredBaseUrl, listLanNetworkInterfaces, buildLanNetworkInterfacePreview, getLocalSendIdentityDetails, resetLocalSendIdentity, applyCustomLocalSendIdentity, validateCustomLocalSendIdentity, lanTempCustomCert0597ForTest, lanDiscoveryInterfaceGuard0598ForTest, lanTempCustomCertKeyType0599ForTest, lanSyncRemoteText0605ForTest} from "./api/lan-sync-discovery";
-import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, describeLanWatcherIssue, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions, formatLanRunDecision, getLanRunConditionAllow, getLanRunConditionSkip} from "./api/lan-sync-runtime";
+import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, describeLanWatcherIssue, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions, formatLanRunDecision, getLanRunConditionAllow, getLanRunConditionSkip, isLanRunMinBatteryDisabledByPowerSource, lanTempMinBattery0615ForTest} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
     buildSubnetProbeAddresses,
@@ -2495,6 +2495,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncRunTimeScheduleInput?: HTMLInputElement;
     private lanSyncRunSyncDurationMinInput?: HTMLInputElement;
     private lanSyncRunSleepIntervalMinInput?: HTMLInputElement;
+
+    /** 0.6.615：全局电源选「仅充电时自动同步」时最低电量不生效，禁用输入并给出说明（参考 Syncthing Android 095976dd）。 */
+    private syncLanSyncRunPowerUi(): void {
+        const minInput = this.lanSyncRunMinBatteryPctInput;
+        if (!minInput) return;
+        const chargerOnly = isLanRunMinBatteryDisabledByPowerSource(this.lanSyncRunPowerSourceInput?.value);
+        minInput.disabled = chargerOnly;
+        minInput.title = chargerOnly
+            ? "当前全局电源条件为「仅充电时自动同步」，正在充电时不受最低电量限制；切换为「不限」或「仅电池供电」后可设置"
+            : "参考 Syncthing Android 095976dd：0=关闭；仅在电池供电且电量低于设定值时阻止自动/实时同步，充电时不限制";
+    }
+
     private lanDiscoveryEnabledInput?: HTMLInputElement;
     private lanDiscoveryPortInput?: HTMLInputElement;
     private lanDiscoveryIntervalSecInput?: HTMLInputElement;
@@ -13212,6 +13224,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return lanTempDuration0614ForTest();
     }
 
+    /** 0.6.615 自检：最低电量门槛仅电池供电时生效，充电时不阻止且运行原因准确（参考 Syncthing Android 095976dd）。 */
+    async lanTempMinBattery0615ForTestHook(): Promise<any> {
+        return await lanTempMinBattery0615ForTest();
+    }
+
     /** 测试用：扫描遍历期间子项瞬时缺失（ENOENT/ENOTDIR）不记扫描错误，其他错误仍上报。 */
     async lanSyncWalkTransientMissingForTest(): Promise<any> {
         return await lanSyncWalkTransientMissingForTest();
@@ -22253,6 +22270,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.lanSyncRunPowerSourceInput.appendChild(opt);
         }
         runPowerWrap.appendChild(this.lanSyncRunPowerSourceInput);
+        this.lanSyncRunPowerSourceInput.addEventListener("change", () => this.syncLanSyncRunPowerUi());
         this.lanSyncRunMinBatteryPctInput = document.createElement("input");
         this.lanSyncRunMinBatteryPctInput.id = "syfe-ls-settings-run-min-battery";
         this.lanSyncRunMinBatteryPctInput.type = "number";
@@ -22261,8 +22279,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncRunMinBatteryPctInput.step = "1";
         this.lanSyncRunMinBatteryPctInput.className = "b3-text-field";
         this.lanSyncRunMinBatteryPctInput.style.width = "120px";
-        this.lanSyncRunMinBatteryPctInput.placeholder = "最低电量 %（0=不限）";
+        this.lanSyncRunMinBatteryPctInput.placeholder = "最低电量 %（0=关闭）";
         runPowerWrap.appendChild(this.lanSyncRunMinBatteryPctInput);
+        this.syncLanSyncRunPowerUi();
         this.lanSyncRunRespectBatterySavingInput = document.createElement("input");
         this.lanSyncRunRespectBatterySavingInput.id = "syfe-ls-settings-run-battery-saving";
         runPowerWrap.appendChild(makeRunCheck(this.lanSyncRunRespectBatterySavingInput, "省电模式跳过"));
@@ -22272,7 +22291,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncRunAllowFlightModeInput = document.createElement("input");
         this.lanSyncRunAllowFlightModeInput.id = "syfe-ls-settings-run-flight";
         runPowerWrap.appendChild(makeRunCheck(this.lanSyncRunAllowFlightModeInput, "飞行模式仍尝试"));
-        addRow("lanSync", "全局电源条件", "参考 Syncthing Android PREF_POWER_SOURCE / MINIMUM_BATTERY_LEVEL / RESPECT_BATTERY_SAVING / RESPECT_MASTER_SYNC / RUN_IN_FLIGHT_MODE：对全部任务自动/实时同步统一生效的电源与系统限制；最低电量仅在非充电时生效", runPowerWrap);
+        addRow("lanSync", "全局电源条件", "参考 Syncthing Android PREF_POWER_SOURCE / MINIMUM_BATTERY_LEVEL / RESPECT_BATTERY_SAVING / RESPECT_MASTER_SYNC / RUN_IN_FLIGHT_MODE：对全部任务自动/实时同步统一生效的电源与系统限制；最低电量仅在电池供电时生效（0=关闭，充电时不限制），全局电源选「仅充电时自动同步」时该项禁用", runPowerWrap);
 
         const runScheduleWrap = document.createElement("div");
         runScheduleWrap.style.cssText = runWrapStyle;
@@ -23079,6 +23098,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             if (this.lanSyncRunWifiWhitelistInput) this.lanSyncRunWifiWhitelistInput.value = g.wifiWhitelist;
             if (this.lanSyncRunPowerSourceInput) this.lanSyncRunPowerSourceInput.value = g.powerSource;
             if (this.lanSyncRunMinBatteryPctInput) this.lanSyncRunMinBatteryPctInput.value = String(g.minBatteryPct);
+            this.syncLanSyncRunPowerUi();
             if (this.lanSyncRunRespectBatterySavingInput) this.lanSyncRunRespectBatterySavingInput.checked = g.respectBatterySaving;
             if (this.lanSyncRunRespectMasterSyncInput) this.lanSyncRunRespectMasterSyncInput.checked = g.respectMasterSync;
             if (this.lanSyncRunAllowFlightModeInput) this.lanSyncRunAllowFlightModeInput.checked = g.allowFlightMode;

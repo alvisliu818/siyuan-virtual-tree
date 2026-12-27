@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.615",
+        title: "运行条件最低电量仅电池供电生效与说明修正",
+        body: [
+            "- 参考 Syncthing Android 既有提交 `095976dd`（feat(run-conditions): add a configurable minimum battery level #472）：`evaluateLanTaskConditions` 的最低电量门槛只在电池供电（非充电）时阻断；充电中即便电量低于阈值也放行，运行原因不再误报「电量 X%（≥Y%）」，改为「正在充电，电量 X% 低于 Y%（最低电量仅电池供电时生效）」，电量读数未知且低于阈值时同样标注「仅电池供电时生效」",
+            "- 全局运行条件摘要改为「最低电量 Y%（仅电池供电生效）」；设置页「全局电源条件」选择「仅充电时自动同步」时禁用最低电量输入并给出说明（参考 Syncthing Android `enabled = powerSource != CHARGER`），新增 `isLanRunMinBatteryDisabledByPowerSource` 供界面与自检共用；任务对话框和设备链路表单的最低电量占位改为「最低电量 %（0=关闭）」并补充说明提示",
+            "- 新增 `lanTempMinBattery0615ForTest`（充电低于门槛放行且不出现 `≥` 文案、充电高于门槛原因保持不变、电池低于门槛阻断、电池等于门槛放行、仅充电任务忽略最低电量、全局摘要含「仅电池供电生效」、全局仅充电来源放行低电量、电源来源控制最低电量输入禁用）8 项自检并接入 `src/index.ts` 的 `lanTempMinBattery0615ForTestHook`；全部改动并入现有 `src/api/lan-sync-runtime.ts`、`src/index.ts`、`src/components/lan-sync-dialog.ts` 与 `src/components/lan-links-dialog.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.614",
         title: "临时传送超长剩余时间按天展示",
         body: [

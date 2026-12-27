@@ -357,7 +357,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                     <option value="charger">仅充电时自动同步</option>
                                     <option value="battery">仅电池供电时自动同步</option>
                                 </select>
-                                <input class="b3-text-field" id="syfe-ls-min-battery" type="number" min="0" max="100" step="1" placeholder="最低电量 %（0=不限）" style="flex:1;min-width:140px" />
+                                <input class="b3-text-field" id="syfe-ls-min-battery" type="number" min="0" max="100" step="1" placeholder="最低电量 %（0=关闭）" title="最低电量门槛：0=关闭；仅电池供电且电量低于设定值时阻止自动/实时同步，充电时不限制" style="flex:1;min-width:140px" />
                                 <input class="b3-text-field" id="syfe-ls-schedule-interval" type="number" min="0" step="1" placeholder="距上次同步间隔分钟（0=不限）" style="flex:1;min-width:170px" />
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">

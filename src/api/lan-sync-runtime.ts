@@ -1412,7 +1412,7 @@ export function formatLanGlobalRunConditions(config: any): string {
     parts.push(`网络:${net.join("·")}`);
     const power = [
         g.powerSource === "charger" ? "仅充电" : g.powerSource === "battery" ? "仅电池" : "电源不限",
-        g.minBatteryPct > 0 ? `最低电量 ${g.minBatteryPct}%` : "",
+        g.minBatteryPct > 0 ? `最低电量 ${g.minBatteryPct}%（仅电池供电生效）` : "",
         g.respectBatterySaving ? "省电模式跳过" : "",
         g.respectMasterSync ? "总同步关跳过" : "",
     ].filter(Boolean);
@@ -1538,7 +1538,16 @@ async function evaluateLanTaskConditions(task: LanSyncTask): Promise<LanRunCondi
         }
         if (chargingOnly && charging === true) reasons.push("正在充电");
         if (batteryOnly && charging === false) reasons.push("电池供电");
-        if (minPct > 0 && pct !== undefined) reasons.push(`电量 ${pct}%（≥${minPct}%）`);
+        if (minPct > 0 && pct !== undefined) {
+            // 参考 Syncthing Android 095976dd：最低电量仅在电池供电时阻止同步；充电或状态未知且低于门槛时不得误报「≥门槛」。
+            if (charging === false || pct >= minPct) {
+                reasons.push(`电量 ${pct}%（≥${minPct}%）`);
+            } else if (charging === true) {
+                reasons.push(`正在充电，电量 ${pct}% 低于 ${minPct}%（最低电量仅电池供电时生效）`);
+            } else {
+                reasons.push(`电量 ${pct}% 低于 ${minPct}%（最低电量仅电池供电时生效）`);
+            }
+        }
     }
     // 参考 Syncthing Android respect_battery_saving / respect_master_sync（可选开关，缺省不阻断旧任务）
     const g = globalThis as any;
@@ -1557,6 +1566,92 @@ async function evaluateLanTaskConditions(task: LanSyncTask): Promise<LanRunCondi
         return {ok: false, reason: "系统已关闭自动同步（总同步开关关闭）"};
     }
     return {ok: true, reasons};
+}
+
+/** 0.6.615：全局电源条件为「仅充电时自动同步」时最低电量门槛不生效，设置页对应输入禁用（参考 Syncthing Android 095976dd：enabled = powerSource != CHARGER）。 */
+export function isLanRunMinBatteryDisabledByPowerSource(powerSource: unknown): boolean {
+    return String(powerSource || "any").trim().toLowerCase() === "charger";
+}
+
+/** 0.6.615 自检：最低电量门槛仅电池供电时生效，充电时不阻止且运行原因不误报「≥门槛」（参考 Syncthing Android 095976dd PREF_MINIMUM_BATTERY_LEVEL）。 */
+export async function lanTempMinBattery0615ForTest(): Promise<any> {
+    const win = globalThis as any;
+    const prevMock = win.__syfeLanEnvMock;
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const add = (name: string, pass: boolean, detail: any = ""): void => {
+        checks.push({name, pass: !!pass, detail: typeof detail === "string" ? detail.slice(0, 700) : JSON.stringify(detail).slice(0, 700)});
+    };
+    const baseTask: any = {
+        id: "battery-0615", name: "电量测试", remoteUrl: "", remoteRootId: "", remoteToken: "",
+        localRoot: "E:/tmp/battery-0615", direction: "both", syncWifiOnly: false, syncAllowMobileData: true,
+        syncAllowMeteredWifi: true, syncAllowRoaming: true, syncUseWifiWhitelist: false, syncWifiWhitelist: "",
+    };
+    const baseMock = {online: true, type: "wifi", metered: false, roaming: false, ssid: "", batterySaving: false, masterSync: true};
+    const run = async (mockPatch: any, taskPatch: any = {}): Promise<any> => {
+        win.__syfeLanEnvMock = {...baseMock, ...mockPatch};
+        return evaluateLanTaskConditions({...baseTask, ...taskPatch});
+    };
+    try {
+        const chargingLow = await run({charging: true, batteryPct: 20}, {minBatteryPct: 50});
+        const lowReasons = chargingLow?.reasons || [];
+        add("charging_below_min_allowed",
+            chargingLow?.ok === true
+            && lowReasons.some((r: string) => r.includes("正在充电") && r.includes("20%") && r.includes("低于 50%") && r.includes("仅电池供电"))
+            && !lowReasons.some((r: string) => r.includes("≥50%")),
+            chargingLow);
+
+        const chargingHigh = await run({charging: true, batteryPct: 80}, {minBatteryPct: 50});
+        add("charging_above_min_reason_unchanged",
+            chargingHigh?.ok === true && (chargingHigh?.reasons || []).includes("电量 80%（≥50%）"),
+            chargingHigh);
+
+        const batteryLow = await run({charging: false, batteryPct: 20}, {minBatteryPct: 50});
+        add("battery_below_min_blocked",
+            batteryLow?.ok === false && String(batteryLow?.reason || "").includes("电量 20% 低于要求 50%"),
+            batteryLow);
+
+        const batteryAtMin = await run({charging: false, batteryPct: 50}, {minBatteryPct: 50});
+        add("battery_at_min_allowed",
+            batteryAtMin?.ok === true && (batteryAtMin?.reasons || []).includes("电量 50%（≥50%）"),
+            batteryAtMin);
+
+        const chargingOnlyOn = await run({charging: true, batteryPct: 10}, {chargingOnly: true, minBatteryPct: 50});
+        const chargingOnlyOff = await run({charging: false, batteryPct: 90}, {chargingOnly: true, minBatteryPct: 50});
+        add("charging_only_ignores_min",
+            chargingOnlyOn?.ok === true && chargingOnlyOff?.ok === false && String(chargingOnlyOff?.reason || "").includes("仅充电时自动同步"),
+            {chargingOnlyOn, chargingOnlyOff});
+
+        const summary = formatLanGlobalRunConditions({lanSyncRunConditionsEnabled: true, lanSyncRunMinBatteryPct: 50});
+        add("global_summary_battery_only_note", summary.includes("最低电量 50%（仅电池供电生效）"), summary);
+
+        win.__syfeLanEnvMock = {...baseMock, charging: true, batteryPct: 10};
+        const globalCharger = await evaluateLanGlobalRunConditions({lanSyncRunConditionsEnabled: true, lanSyncRunPowerSource: "charger", lanSyncRunMinBatteryPct: 50});
+        const globalAny = await evaluateLanGlobalRunConditions({lanSyncRunConditionsEnabled: true, lanSyncRunPowerSource: "any", lanSyncRunMinBatteryPct: 50});
+        const globalAnyReasons = globalAny?.reasons || [];
+        add("global_charger_source_allows_low_battery",
+            globalCharger?.ok === true && globalAny?.ok === true
+            && globalAnyReasons.some((r: string) => r.includes("低于 50%") && r.includes("仅电池供电"))
+            && !globalAnyReasons.some((r: string) => r.includes("≥50%")),
+            {globalCharger, globalAny});
+
+        add("power_ui_charger_disables_min_battery",
+            isLanRunMinBatteryDisabledByPowerSource("charger") === true
+            && isLanRunMinBatteryDisabledByPowerSource("any") === false
+            && isLanRunMinBatteryDisabledByPowerSource("battery") === false
+            && isLanRunMinBatteryDisabledByPowerSource(undefined) === false,
+            {charger: isLanRunMinBatteryDisabledByPowerSource("charger"), any: isLanRunMinBatteryDisabledByPowerSource("any"), battery: isLanRunMinBatteryDisabledByPowerSource("battery")});
+    } catch (e: any) {
+        add("exception", false, String(e?.stack || e));
+    } finally {
+        if (prevMock === undefined) delete win.__syfeLanEnvMock;
+        else win.__syfeLanEnvMock = prevMock;
+    }
+    return {
+        ok: checks.every(c => c.pass),
+        skipped: false,
+        platform: typeof window !== "undefined" && window.innerWidth <= 480 ? "mobile" : "desktop",
+        checks,
+    };
 }
 
 /**

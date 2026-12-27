@@ -91,7 +91,7 @@ function renderCondForm(link: LanLink): string {
                 <option value="charger"${power === "charger" ? " selected" : ""}>仅充电时自动同步</option>
                 <option value="battery"${power === "battery" ? " selected" : ""}>仅电池供电时自动同步</option>
             </select>
-            <input class="b3-text-field" data-cf="minBattery" type="number" min="0" max="100" step="1" placeholder="最低电量 %（0=不限）" value="${c.minBatteryPct ? esc(String(c.minBatteryPct)) : ""}" />
+            <input class="b3-text-field" data-cf="minBattery" type="number" min="0" max="100" step="1" placeholder="最低电量 %（0=关闭）" title="最低电量门槛：0=关闭；仅电池供电且电量低于设定值时阻止自动/实时同步，充电时不限制" value="${c.minBatteryPct ? esc(String(c.minBatteryPct)) : ""}" />
             <input class="b3-text-field" data-cf="whitelist" placeholder="Wi‑Fi 白名单（逗号/换行分隔；空=不限）" value="${esc(String(c.syncWifiWhitelist || ""))}" />
         </div>
         <div class="syfe-lanlinks__condactions">
