@@ -541,6 +541,7 @@ import {
     lanTempNameCount0579ForTest,
     lanTempAnnouncementProbe0580ForTest,
     lanTempPathGuard0595ForTest,
+    lanTempHttpLifecycle0596ForTest,
     lanTempFavoritePin0581ForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     handleLanTempRequest,
@@ -13836,6 +13837,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 0.6.595 调试/验证：临时收发根目录约束与符号链接防护（参考 Syncthing 738262989 os.Root）。 */
     async lanTempPathGuard0595ForTestHook(): Promise<any> {
         return await lanTempPathGuard0595ForTest();
+    }
+
+    /** 0.6.596 调试/验证：出站 HTTP 连接收口、上传空闲超时/早响应停传与敏感 URL 脱敏。 */
+    async lanTempHttpLifecycle0596ForTestHook(): Promise<any> {
+        return await lanTempHttpLifecycle0596ForTest();
     }
 
     /** 测试用：0.6.570 同步服务端入站请求体边界（声明长度预检 413、分块累计限流、中断收口、Expect: 100-continue）。 */

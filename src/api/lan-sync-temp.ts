@@ -15,7 +15,7 @@ import {isSharedStoragePath, sharedStorageParent} from "../utils/shared-storage-
 import {decodeBase64} from "../utils/base64";
 import {withLanOutgoingHeaders} from "../utils/lan-links";
 import {isSharedStorageBridgeAvailable, sharedListDir, sharedMkdir, sharedReadRange, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
-import {localHttp} from "./search-service";
+import {localHttp, localHttpProxyForTest, resetLocalHttpProxyModeForTest, sanitizeLocalHttpUrlForError} from "./search-service";
 import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel, getLanDeviceDiscoveryRecord, recordLanDiscoveryDebugLog, announceLanDiscoveryNow, getLanDiscoveryConfirmationCount, resetLanDiscoveryStoreForTest, clearLanPeers, listLanPeers, setLanDiscoveryFavoriteAliasUpdater, setLanDiscoveryLocalSendAnnouncementHandler, injectLanLocalSendAnnouncementForTest} from "./lan-sync-discovery";
 import {recordLanHttpLog, recordLanVerbose} from "./lan-sync-events";
 import {getScreenAwakeMode, holdScreenAwake, screenAwakeHoldCount} from "../utils/screen-awake";
@@ -49,6 +49,9 @@ const LOCALSEND_V3_NONCE_GENERATE_BYTES = 32;
 const LAN_TEMP_STALE_ARTIFACT_MS = 24 * 60 * 60 * 1000;
 // 参考 LocalSend 541689d1 PINNED_CONNECT_TIMEOUT：已固定指纹/目标的连接建立（TCP + TLS 握手）最多 5 秒，请求本身不缩短。
 const LOCALSEND_PINNED_CONNECT_TIMEOUT_MS = 5000;
+// 参考 LocalSend HTTP 客户端超时设置与 Syncthing 短生命周期 HTTP 请求：上传阶段同样需要有界等待，
+// 对端接受连接后不响应或停止读取时不能永久挂起；这是 socket 空闲超时，正常持续传输的大文件不会触发。
+export const LOCALSEND_UPLOAD_IDLE_TIMEOUT_MS = 120000;
 // 参考 LocalSend e05d12a9：取消时若 prepare-upload 响应即将到达，短暂等待拿到 sessionId 并通知对端取消，避免对端留下孤立会话。
 const LOCALSEND_CANCEL_RESPONSE_GRACE_MS = 500;
 // 参考 LocalSend deab2010：网页互传自定义 HTML 模板（目录下 upload.html / download.html / error-403.html），单页最大 2 MiB。
@@ -7854,6 +7857,7 @@ export async function localSendRawRequest(
             return;
         }
         req.on("error", (e: Error) => {
+            if (settled) return;
             recordRequestLog(0, 0, signal?.aborted === true);
             if (signal?.aborted) finish(() => reject(localSendAbortError()));
             else {
@@ -7912,7 +7916,7 @@ async function localSendUploadFile(
     pathQuery: string,
     absPath: string,
     size: number,
-    opts: {signal?: AbortSignal; onBytes?: (n: number) => void; expectedFingerprint?: string; label?: string},
+    opts: {signal?: AbortSignal; onBytes?: (n: number) => void; expectedFingerprint?: string; label?: string; timeoutMs?: number},
 ): Promise<{status: number; bytes: Buffer}> {
     const ep = localSendEndpointInfo(baseUrl);
     const reqMod = getNativeRequire()?.("http");
@@ -7949,9 +7953,13 @@ async function localSendUploadFile(
             throw localSendAbortError();
         }
     }
+    const timeoutMs = Math.max(50, Math.floor(Number(opts.timeoutMs) || LOCALSEND_UPLOAD_IDLE_TIMEOUT_MS));
+    const timeoutLabel = timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)} 秒` : `${timeoutMs} 毫秒`;
     return await new Promise((resolve, reject) => {
         let settled = false;
         let req: any = null;
+        let stopUpload: () => void = () => { /* 忽略 */ };
+        const uploadStopped = new Promise<void>(resolveStop => { stopUpload = resolveStop; });
         const destroyTls = (): void => {
             if (!tlsSocket) return;
             try { tlsSocket.destroy(); } catch { /* 忽略 */ }
@@ -7963,10 +7971,30 @@ async function localSendUploadFile(
             if (settled) return;
             settled = true;
             cleanup();
+            try { stopUpload(); } catch { /* 忽略 */ }
             fn();
+        };
+        const recordUploadFailure = (message: string): void => {
+            recordLanDeviceOutbound({
+                baseUrl,
+                protocol: ep.tls ? "https" : "http",
+                host: ep.hostname,
+                port: ep.port,
+                fingerprint: opts.expectedFingerprint || "",
+                ok: false,
+                error: redactLanTempHttpErrorText(message),
+            });
         };
         const onAbort = (): void => {
             finish(() => reject(localSendAbortError()));
+            try { req?.destroy(); } catch { /* 忽略 */ }
+            destroyTls();
+        };
+        const onTimeout = (): void => {
+            if (settled) return;
+            const err = new Error(`上传请求超时（${timeoutLabel}无响应）`);
+            recordUploadFailure(err.message);
+            finish(() => reject(err));
             try { req?.destroy(); } catch { /* 忽略 */ }
             destroyTls();
         };
@@ -7998,19 +8026,14 @@ async function localSendUploadFile(
                         ok: true,
                     });
                     finish(() => resolve({status, bytes}));
+                    // 对端可能在上传正文未发完时就返回 403/409/422：响应收完立即释放请求并停掉发送循环。
+                    try { req?.destroy(); } catch { /* 忽略 */ }
                     destroyTls();
                 }, (e: Error) => {
                     if (settled) return;
-                    recordLanDeviceOutbound({
-                        baseUrl,
-                        protocol: ep.tls ? "https" : "http",
-                        host: ep.hostname,
-                        port: ep.port,
-                        fingerprint: opts.expectedFingerprint || "",
-                        ok: false,
-                        error: redactLanTempHttpErrorText(e?.message || e),
-                    });
+                    recordUploadFailure(String((e as any)?.message || e));
                     finish(() => reject(e instanceof Error ? e : new Error(String(e))));
+                    try { req?.destroy(); } catch { /* 忽略 */ }
                     destroyTls();
                 });
             });
@@ -8019,18 +8042,14 @@ async function localSendUploadFile(
             reject(e instanceof Error ? e : new Error(String(e)));
             return;
         }
+        req.setTimeout(timeoutMs);
+        req.on("timeout", onTimeout);
         req.on("error", (e: Error) => {
+            // 已正常完成响应后主动 destroy 请求/连接可能补发 error，不能让迟到事件把成功覆盖成失败。
+            if (settled) return;
             if (signal?.aborted) finish(() => reject(localSendAbortError()));
             else {
-                recordLanDeviceOutbound({
-                    baseUrl,
-                    protocol: ep.tls ? "https" : "http",
-                    host: ep.hostname,
-                    port: ep.port,
-                    fingerprint: opts.expectedFingerprint || "",
-                    ok: false,
-                    error: redactLanTempHttpErrorText(e?.message || e),
-                });
+                recordUploadFailure(String((e as any)?.message || e));
                 finish(() => reject(e));
             }
             destroyTls();
@@ -8046,35 +8065,47 @@ async function localSendUploadFile(
             try {
                 const sendPlugin = (globalThis as any)?.syfePlugin;
                 if (size <= 0) {
-                    req.end();
+                    if (!settled) req.end();
                     return;
                 }
                 let offset = 0;
                 while (offset < size) {
                     checkAbort(signal);
+                    if (settled) return;
                     const length = Math.min(LAN_TEMP_CHUNK_BYTES, size - offset);
                     await throttleTempBytes(sendPlugin, "send", length, signal, baseUrl);
                     checkAbort(signal);
+                    if (settled) return;
                     const chunk = readFileChunk(fs, absPath, offset, length, label);
-                    await new Promise<void>((resolveWrite, rejectWrite) => {
-                        if (signal?.aborted) {
-                            rejectWrite(localSendAbortError());
-                            return;
-                        }
-                        try {
-                            req.write(chunk, (werr?: Error | null) => {
-                                if (werr) rejectWrite(werr);
-                                else resolveWrite();
-                            });
-                        } catch (e) {
-                            rejectWrite(e instanceof Error ? e : new Error(String(e)));
-                        }
-                    });
+                    // 响应已返回或已取消时不再继续读盘/写入；Promise.race 也用于唤醒卡在背压里的 write 回调。
+                    await Promise.race([
+                        new Promise<void>((resolveWrite, rejectWrite) => {
+                            if (settled) {
+                                resolveWrite();
+                                return;
+                            }
+                            if (signal?.aborted) {
+                                rejectWrite(localSendAbortError());
+                                return;
+                            }
+                            try {
+                                req.write(chunk, (werr?: Error | null) => {
+                                    if (werr) rejectWrite(werr);
+                                    else resolveWrite();
+                                });
+                            } catch (e) {
+                                rejectWrite(e instanceof Error ? e : new Error(String(e)));
+                            }
+                        }),
+                        uploadStopped,
+                    ]);
+                    if (settled) return;
                     offset += length;
                     try { opts.onBytes?.(length); } catch { /* 忽略进度回调异常 */ }
                 }
-                req.end();
+                if (!settled) req.end();
             } catch (e) {
+                if (settled) return;
                 try { req.destroy(); } catch { /* 忽略 */ }
                 destroyTls();
                 finish(() => reject(e instanceof Error ? e : new Error(String(e))));
@@ -8135,7 +8166,7 @@ async function localSendUploadEntry(
     baseUrl: string,
     pathQuery: string,
     entry: TempSendScanEntry,
-    opts: {signal?: AbortSignal; onBytes?: (n: number) => void; expectedFingerprint?: string; label?: string},
+    opts: {signal?: AbortSignal; onBytes?: (n: number) => void; expectedFingerprint?: string; label?: string; timeoutMs?: number},
 ): Promise<{status: number; bytes: Uint8Array}> {
     const ep = localSendEndpointInfo(baseUrl);
     await assertTempSendEntryReadable(entry);
@@ -11989,4 +12020,309 @@ export async function lanTempWebDownloadPreview0576ForTest(plugin: any, opts?: {
         }
     }
     return {ok: checks.every(c => c.pass), checks, disk};
+}
+
+/** 0.6.596 自检：出站 HTTP 连接收口、上传空闲超时/早响应停传、代理取消信号释放与敏感 URL 脱敏。
+ *  浏览器/移动端跑纯逻辑 + fetch 代理桩；桌面端额外起本机 Node HTTP 服务做真实上传测试。 */
+export async function lanTempHttpLifecycle0596ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const add = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail: String(detail).slice(0, 600)} : {})});
+    };
+    const fakeHeaders = (obj: Record<string, string> = {}): any => ({
+        get(key: string): string | null {
+            const k = Object.keys(obj).find(x => x.toLowerCase() === String(key).toLowerCase());
+            return k ? String(obj[k]) : null;
+        },
+        forEach(cb: (value: string, key: string) => void): void {
+            for (const [k, v] of Object.entries(obj)) cb(String(v), k);
+        },
+    });
+
+    // 1) URL 脱敏（纯逻辑）
+    try {
+        const full = sanitizeLocalHttpUrlForError("http://user:secret@127.0.0.1:53317/api/localsend/v2/upload?pin=2468#frag");
+        add("sanitize_url_credentials_query", full === "http://127.0.0.1:53317/api/localsend/v2/upload" && !/secret|pin|2468|frag/.test(full), full);
+        const bad = sanitizeLocalHttpUrlForError("http://[bad?pin=9999#x");
+        add("sanitize_url_malformed_query", bad === "http://[bad" && !/pin|9999|x/.test(bad), bad);
+    } catch (e) {
+        add("sanitize_url_credentials_query", false, String((e as Error)?.message || e));
+    }
+
+    // 2) 浏览器/内核代理分支：用 fetch 桩验证超时信号、监听清理、404 释放与正文错误不回退
+    const originalFetch = (globalThis as any).fetch;
+    const isLocalProxyTestUrl = (input: any): boolean => {
+        const s = typeof input === "string" ? input : String(input?.url || input || "");
+        return s.startsWith("/api/network/proxy") || s.startsWith("/api/fetch/proxy");
+    };
+    try {
+        resetLocalHttpProxyModeForTest();
+        let fetchCalls = 0;
+        (globalThis as any).fetch = (input: any, init: any) => {
+            if (!isLocalProxyTestUrl(input)) return originalFetch(input, init);
+            fetchCalls++;
+            const sig = init?.signal;
+            return new Promise((_resolve, reject) => {
+                if (sig?.aborted) {
+                    reject((sig as any).reason || Object.assign(new Error("aborted"), {name: "AbortError"}));
+                    return;
+                }
+                sig?.addEventListener?.("abort", () => {
+                    reject((sig as any).reason || Object.assign(new Error("aborted"), {name: "AbortError"}));
+                }, {once: true});
+            });
+        };
+        const t0 = Date.now();
+        let timeoutErr: any = null;
+        try {
+            await localHttpProxyForTest("http://127.0.0.1:1/slow?pin=secret0596", "GET", {}, null, 40);
+        } catch (e) {
+            timeoutErr = e;
+        }
+        const elapsed = Date.now() - t0;
+        add("proxy_timeout_aborts_and_no_fallback",
+            fetchCalls === 1 && !!timeoutErr && timeoutErr.name === "TimeoutError" && elapsed < 12000
+            && !String(timeoutErr?.message || "").includes("secret0596"),
+            `calls=${fetchCalls} elapsed=${elapsed} name=${timeoutErr?.name} msg=${timeoutErr?.message}`);
+
+        resetLocalHttpProxyModeForTest();
+        let added = 0;
+        let removed = 0;
+        const external: any = {
+            aborted: false,
+            reason: undefined,
+            addEventListener(type: string) { if (type === "abort") added++; },
+            removeEventListener(type: string) { if (type === "abort") removed++; },
+        };
+        (globalThis as any).fetch = async (input: any, init?: any) => {
+            if (!isLocalProxyTestUrl(input)) return originalFetch(input, init);
+            return {
+                status: 200,
+                headers: fakeHeaders({}),
+                body: null,
+                arrayBuffer: async () => new TextEncoder().encode("ok").buffer,
+            };
+        };
+        const okResp = await localHttpProxyForTest("http://127.0.0.1:1/x", "GET", {}, null, 5000, {signal: external});
+        add("proxy_cleanup_removes_external_listener",
+            okResp.status === 200 && new TextDecoder().decode(new Uint8Array(okResp.bytes)) === "ok" && added === 1 && removed === 1,
+            `added=${added} removed=${removed} status=${okResp.status}`);
+
+        resetLocalHttpProxyModeForTest();
+        fetchCalls = 0;
+        let cancelled404 = 0;
+        (globalThis as any).fetch = async (input: any, init?: any) => {
+            if (!isLocalProxyTestUrl(input)) return originalFetch(input, init);
+            fetchCalls++;
+            if (String(input).startsWith("/api/network/proxy")) {
+                return {
+                    status: 404,
+                    headers: fakeHeaders({}),
+                    body: {cancel: async () => { cancelled404++; }},
+                    arrayBuffer: async () => new ArrayBuffer(0),
+                };
+            }
+            return {
+                status: 200,
+                headers: fakeHeaders({}),
+                body: null,
+                arrayBuffer: async () => new TextEncoder().encode("ok").buffer,
+            };
+        };
+        const fallbackResp = await localHttpProxyForTest("http://127.0.0.1:1/x", "GET", {}, null, 5000);
+        add("proxy_fallback_cancels_unused_404_body",
+            fetchCalls === 2 && cancelled404 === 1 && fallbackResp.status === 200,
+            `calls=${fetchCalls} cancelled=${cancelled404} status=${fallbackResp.status}`);
+
+        resetLocalHttpProxyModeForTest();
+        fetchCalls = 0;
+        let readerCancelled = 0;
+        let readerReleased = 0;
+        (globalThis as any).fetch = async (input: any, init?: any) => {
+            if (!isLocalProxyTestUrl(input)) return originalFetch(input, init);
+            fetchCalls++;
+            return {
+                status: 200,
+                headers: fakeHeaders({}),
+                body: {
+                    getReader: () => ({
+                        read: async () => { throw new Error("body-stream-fail-0596"); },
+                        cancel: async () => { readerCancelled++; },
+                        releaseLock: () => { readerReleased++; },
+                    }),
+                },
+            };
+        };
+        let bodyErr: any = null;
+        try {
+            await localHttpProxyForTest("http://127.0.0.1:1/x", "GET", {}, null, 5000);
+        } catch (e) {
+            bodyErr = e;
+        }
+        add("proxy_body_error_cancels_and_no_fallback",
+            fetchCalls === 1 && readerCancelled === 1 && readerReleased === 1 && bodyErr?.lanHttpFinal === true
+            && /body-stream-fail-0596/.test(String(bodyErr?.message || "")),
+            `calls=${fetchCalls} cancelled=${readerCancelled} released=${readerReleased} final=${bodyErr?.lanHttpFinal} msg=${bodyErr?.message}`);
+    } catch (e) {
+        add("proxy_stub_suite", false, String((e as Error)?.stack || e));
+    } finally {
+        (globalThis as any).fetch = originalFetch;
+        resetLocalHttpProxyModeForTest();
+    }
+
+    // 3) 桌面端真实 Node HTTP 服务：上传超时、早响应停传、成功上传、取消信号、Node 请求脱敏/超时
+    let nativeRequire: any = null;
+    try { nativeRequire = getNativeRequire(); } catch { nativeRequire = null; }
+    const isDesktop = !!nativeRequire && typeof Buffer !== "undefined";
+    if (isDesktop) {
+        let httpMod: any = null;
+        let fsMod: any = null;
+        let pathMod: any = null;
+        let osMod: any = null;
+        let tmpDir = "";
+        let server: any = null;
+        try {
+            httpMod = nativeRequire("http");
+            fsMod = nativeRequire("fs");
+            pathMod = nativeRequire("path");
+            osMod = nativeRequire("os");
+            tmpDir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), "syfe-0596-"));
+            let receivedOk = 0;
+            server = httpMod.createServer((req: any, res: any) => {
+                req.on("error", () => { /* 忽略测试客户端主动断开 */ });
+                res.on("error", () => { /* 忽略 */ });
+                const u = String(req.url || "").split("?")[0];
+                if (u === "/slow") {
+                    req.resume();
+                    req.on("end", () => { /* 永不响应，模拟对端卡住 */ });
+                    return;
+                }
+                if (u === "/early") {
+                    // 收到首个分块即回 403 并继续排空请求体；保持连接直到客户端读完响应后主动断开，避免服务端提前销毁导致 RST 丢弃响应。
+                    req.once("data", () => {
+                        const body = '{"error":"Rejected"}';
+                        res.shouldKeepAlive = true;
+                        res.writeHead(403, {"Content-Type": "application/json", "Content-Length": Buffer.byteLength(body), "Connection": "keep-alive"});
+                        res.end(body);
+                    });
+                    req.resume();
+                    return;
+                }
+                if (u === "/ok") {
+                    let n = 0;
+                    req.on("data", (c: any) => { n += c.length; });
+                    req.on("end", () => {
+                        receivedOk = n;
+                        const body = '{"ok":true}';
+                        res.writeHead(200, {"Content-Type": "application/json", "Content-Length": Buffer.byteLength(body)});
+                        res.end(body);
+                    });
+                    return;
+                }
+                res.writeHead(404);
+                res.end();
+            });
+            await new Promise<void>((resolve, reject) => {
+                server.once("error", reject);
+                server.listen(0, "127.0.0.1", () => resolve());
+            });
+            server.unref?.();
+            const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+            // 3.1 Node 请求无效 URL 脱敏 + 超时
+            let badUrlErr = "";
+            try {
+                await localHttp("http://[bad?pin=secret0596", "GET", {}, null, 500);
+            } catch (e) {
+                badUrlErr = String((e as Error)?.message || e);
+            }
+            add("node_invalid_url_redacted", /URL 无效/.test(badUrlErr) && !badUrlErr.includes("secret0596"), badUrlErr);
+
+            const rawStart = Date.now();
+            let rawErr = "";
+            try {
+                await localSendRawRequest(baseUrl, "/slow", "GET", {Accept: "application/json"}, null, 300);
+            } catch (e) {
+                rawErr = String((e as Error)?.message || e);
+            }
+            add("node_raw_request_timeout", /超时/.test(rawErr) && Date.now() - rawStart < 12000, `elapsed=${Date.now() - rawStart} msg=${rawErr}`);
+
+            // 3.2 上传空闲超时
+            const slowFile = pathMod.join(tmpDir, "slow.bin");
+            const slowSize = 64 * 1024;
+            fsMod.writeFileSync(slowFile, Buffer.alloc(slowSize, 1));
+            const slowEntry = {rel: "slow.bin", absPath: slowFile, size: slowSize, mtimeMs: Date.now()};
+            const slowStart = Date.now();
+            let slowErr = "";
+            try {
+                await localSendUploadEntry(baseUrl, "/slow", slowEntry, {timeoutMs: 300});
+            } catch (e) {
+                slowErr = String((e as Error)?.message || e);
+            }
+            add("upload_slow_times_out",
+                /上传请求超时/.test(slowErr) && /300 毫秒/.test(slowErr) && Date.now() - slowStart < 12000,
+                `elapsed=${Date.now() - slowStart} msg=${slowErr}`);
+
+            // 3.3 取消信号能唤醒等待中的上传
+            const abortCtrl = new AbortController();
+            const abortStart = Date.now();
+            setTimeout(() => { try { abortCtrl.abort(); } catch { /* 忽略 */ } }, 40);
+            let abortErr: any = null;
+            try {
+                await localSendUploadEntry(baseUrl, "/slow", slowEntry, {signal: abortCtrl.signal, timeoutMs: 2000});
+            } catch (e) {
+                abortErr = e;
+            }
+            add("upload_abort_signal",
+                abortErr?.name === "AbortError" && Date.now() - abortStart < 12000,
+                `elapsed=${Date.now() - abortStart} name=${abortErr?.name} msg=${abortErr?.message}`);
+
+            // 3.4 对端早返回 403：停止继续读盘/上传
+            const earlySize = 32 * 1024 * 1024;
+            const earlyFile = pathMod.join(tmpDir, "early.bin");
+            fsMod.writeFileSync(earlyFile, Buffer.alloc(earlySize, 0x5a));
+            const earlyEntry = {rel: "early.bin", absPath: earlyFile, size: earlySize, mtimeMs: Date.now()};
+            let earlySent = 0;
+            const earlyStart = Date.now();
+            const earlyResp = await localSendUploadEntry(baseUrl, "/early", earlyEntry, {
+                timeoutMs: 3000,
+                onBytes: (n: number) => { earlySent += Math.max(0, Number(n) || 0); },
+            });
+            let earlyText = "";
+            try { earlyText = new TextDecoder().decode(earlyResp.bytes); } catch { /* 忽略 */ }
+            add("upload_early_response_stops_sending",
+                earlyResp.status === 403 && /Rejected/.test(earlyText) && earlySent < earlySize && Date.now() - earlyStart < 12000,
+                `status=${earlyResp.status} sent=${earlySent}/${earlySize} elapsed=${Date.now() - earlyStart}`);
+
+            // 3.5 正常上传完整送达，完成后主动收口不会把状态翻成失败
+            const okFile = pathMod.join(tmpDir, "ok.bin");
+            const okSize = 128 * 1024;
+            fsMod.writeFileSync(okFile, Buffer.alloc(okSize, 7));
+            const okEntry = {rel: "ok.bin", absPath: okFile, size: okSize, mtimeMs: Date.now()};
+            const okResp = await localSendUploadEntry(baseUrl, "/ok", okEntry, {timeoutMs: 3000});
+            const okText = new TextDecoder().decode(okResp.bytes);
+            add("upload_success_consumes_response",
+                okResp.status === 200 && /"ok":true/.test(okText) && receivedOk === okSize,
+                `status=${okResp.status} received=${receivedOk}/${okSize} body=${okText}`);
+        } catch (e) {
+            add("desktop_node_suite", false, String((e as Error)?.stack || e));
+        } finally {
+            try { server?.closeAllConnections?.(); } catch { /* 忽略 */ }
+            if (server) {
+                await new Promise<void>(resolve => {
+                    const timer = setTimeout(resolve, 800);
+                    try { server.close(() => { clearTimeout(timer); resolve(); }); } catch { clearTimeout(timer); resolve(); }
+                });
+            }
+            if (tmpDir) {
+                try { fsMod?.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+            }
+        }
+    }
+    return {
+        ok: checks.every(c => c.pass),
+        skipped: !isDesktop,
+        platform: isDesktop ? "desktop" : "mobile",
+        checks,
+    };
 }

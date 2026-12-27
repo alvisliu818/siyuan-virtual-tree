@@ -64,6 +64,14 @@ function declaredContentLength(value: any): number {
     return Number.isSafeInteger(n) && n >= 0 ? n : -1;
 }
 
+/** 错误信息里展示的请求地址：去掉 userinfo、查询串与片段，避免把 PIN/令牌等敏感参数带进日志或提示。 */
+export function sanitizeLocalHttpUrlForError(raw: string): string {
+    let s = String(raw ?? "").trim();
+    s = s.replace(/#.*$/, "").replace(/\?.*$/, "");
+    s = s.replace(/^([a-z][a-z0-9+.-]*:\/\/)([^/@\s]+)@/i, "$1");
+    return s.length > 240 ? `${s.slice(0, 237)}...` : s;
+}
+
 function localHttpResponseLimitError(maxBytes: number): Error & {lanHttpFinal?: boolean} {
     const err: Error & {lanHttpFinal?: boolean} = new Error(`响应体过大（上限 ${Math.max(0, Math.round(maxBytes / 1024))} KiB）`);
     // 已经拿到代理响应后再超限/截断，不要回退旧代理重发请求
@@ -113,6 +121,9 @@ async function readFetchBodyBounded(resp: any, maxBytes: number): Promise<ArrayB
                 }
                 chunks.push(bytes.slice());
             }
+        } catch (e) {
+            try { await reader.cancel(); } catch { /* 忽略 */ }
+            throw e;
         } finally {
             try { reader.releaseLock?.(); } catch { /* 忽略 */ }
         }
@@ -168,22 +179,25 @@ function nodeRequest(
         try {
             u = new URL(url);
         } catch {
-            reject(new Error(`URL 无效: ${url}`));
+            reject(new Error(`URL 无效: ${sanitizeLocalHttpUrlForError(url)}`));
             return;
         }
         const maxBytes = localHttpResponseLimit(opts);
         let settledReq = false;
+        let responseRef: any = null;
         const finishReq = (): void => {
             if (settledReq) return;
             settledReq = true;
             opts?.signal?.removeEventListener("abort", onReqAbort);
         };
         const onReqAbort = (): void => {
+            try { responseRef?.destroy(); } catch { /* 忽略 */ }
             try { r?.destroy(); } catch { /* 忽略 */ }
             finishReq();
             reject(Object.assign(new Error("请求已取消"), {name: "AbortError"}));
         };
         const r = mod.request(u, {method, headers, timeout: timeoutMs}, (res: any) => {
+            responseRef = res;
             const declared = declaredContentLength(res?.headers?.["content-length"]);
             if (declared > maxBytes) {
                 finishReq();
@@ -287,6 +301,62 @@ function isKernelNetworkProxyResponse(resp: Response): boolean {
     }
 }
 
+interface LocalHttpAbortHandle {
+    signal: AbortSignal;
+    timedOut: () => boolean;
+    cancelled: () => boolean;
+    cleanup: () => void;
+}
+
+function createLocalHttpAbort(timeoutMs: number, external?: AbortSignal): LocalHttpAbortHandle {
+    const ctrl = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let cleaned = false;
+    let didTimeout = false;
+    let didCancel = false;
+    const abortWith = (reason: any): void => {
+        if (ctrl.signal.aborted) return;
+        try { ctrl.abort(reason); } catch {
+            try { ctrl.abort(); } catch { /* 忽略 */ }
+        }
+    };
+    const onExternal = (): void => {
+        didCancel = true;
+        abortWith((external as any)?.reason);
+    };
+    const cleanup = (): void => {
+        if (cleaned) return;
+        cleaned = true;
+        if (timer) {
+            clearTimeout(timer);
+            timer = null;
+        }
+        try { external?.removeEventListener("abort", onExternal); } catch { /* 忽略 */ }
+    };
+    if (external?.aborted) {
+        onExternal();
+    } else {
+        try { external?.addEventListener("abort", onExternal, {once: true}); } catch { /* 忽略 */ }
+        timer = setTimeout(() => {
+            timer = null;
+            didTimeout = true;
+            let reason: any;
+            try {
+                reason = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+            } catch {
+                reason = Object.assign(new Error("请求超时"), {name: "TimeoutError"});
+            }
+            abortWith(reason);
+        }, Math.max(1, timeoutMs));
+    }
+    return {
+        signal: ctrl.signal,
+        timedOut: () => didTimeout,
+        cancelled: () => didCancel,
+        cleanup,
+    };
+}
+
 // 浏览器端:经思源内核代理请求(新版透传方法与请求体,旧版 JSON 包裹)
 async function proxyRequest(
     url: string,
@@ -300,74 +370,86 @@ async function proxyRequest(
     // 扫描网段时遇到不可达 IP 会把整批并发探测拖到分钟级,自动切网迟迟不生效。
     const abortMs = Math.max(1, Math.floor(Number(timeoutMs) || 15000));
     const maxBytes = localHttpResponseLimit(opts);
-    const makeSignal = (): any => {
-        let timeoutSignal: any = undefined;
-        try {
-            timeoutSignal = (AbortSignal as any)?.timeout ? (AbortSignal as any).timeout(abortMs) : undefined;
-        } catch {
-            timeoutSignal = undefined;
-        }
-        const external = opts?.signal;
-        if (!external) return timeoutSignal;
-        if (typeof (AbortSignal as any)?.any === "function" && timeoutSignal) {
-            return (AbortSignal as any).any([timeoutSignal, external]);
-        }
-        const ctrl = new AbortController();
-        const onAbort = (): void => {
-            try { ctrl.abort((external as any).reason); } catch { ctrl.abort(); }
-        };
-        if (external.aborted || timeoutSignal?.aborted) onAbort();
-        else {
-            external.addEventListener("abort", onAbort, {once: true});
-            timeoutSignal?.addEventListener?.("abort", onAbort, {once: true});
-        }
-        return ctrl.signal;
-    };
-    if (proxyMode !== "old") {
-        try {
-            const h = kernelProxyHeaders(headers);
-            const resp = await fetch(`/api/network/proxy?u=${b64url(url)}&h=${encodeURIComponent(h)}&t=${Math.max(1, Math.ceil(abortMs / 1000))}s`, {
-                method,
-                headers: {
-                    ...kernelAuthHeaders(),
-                    ...(body !== null ? {"Content-Type": headers["Content-Type"] || "application/json"} : {}),
-                },
-                body: body !== null ? body as any : undefined,
-                signal: makeSignal(),
-            });
-            if (isKernelNetworkProxyResponse(resp)) {
-                proxyMode = "new";
-                const outHeaders: Record<string, string> = {};
-                resp.headers.forEach((value, key) => { outHeaders[String(key).toLowerCase()] = String(value); });
-                return {status: resp.status, bytes: await readFetchBodyBounded(resp, maxBytes), headers: outHeaders};
+    // 自己组合超时与外部取消信号，并在请求结束(成功/失败/回退)后移除监听、清掉定时器，
+    // 避免依赖 AbortSignal.any/timeout 的兼容分支把闭包和计时器一直留到超时。
+    const abort = createLocalHttpAbort(abortMs, opts?.signal);
+    try {
+        if (proxyMode !== "old") {
+            try {
+                const h = kernelProxyHeaders(headers);
+                const resp = await fetch(`/api/network/proxy?u=${b64url(url)}&h=${encodeURIComponent(h)}&t=${Math.max(1, Math.ceil(abortMs / 1000))}s`, {
+                    method,
+                    headers: {
+                        ...kernelAuthHeaders(),
+                        ...(body !== null ? {"Content-Type": headers["Content-Type"] || "application/json"} : {}),
+                    },
+                    body: body !== null ? body as any : undefined,
+                    signal: abort.signal,
+                });
+                if (isKernelNetworkProxyResponse(resp)) {
+                    proxyMode = "new";
+                    const outHeaders: Record<string, string> = {};
+                    resp.headers.forEach((value, key) => { outHeaders[String(key).toLowerCase()] = String(value); });
+                    let bytes: ArrayBuffer;
+                    try {
+                        bytes = await readFetchBodyBounded(resp, maxBytes);
+                    } catch (e) {
+                        // 已经拿到新版代理响应，正文读取失败时不能再回退旧端点重放请求(上传可能重复)。
+                        try { (e as any).lanHttpFinal = true; } catch { /* 忽略 */ }
+                        throw e;
+                    }
+                    return {status: resp.status, bytes, headers: outHeaders};
+                }
+                // 新版代理不存在(内核 404)时也释放响应流，避免 404 正文占住连接。
+                try { await (resp as any).body?.cancel?.(); } catch { /* 忽略 */ }
+            } catch (e) {
+                // 超时/主动取消/已拿到响应后的正文错误:不要再去重试旧端点把等待或重放翻倍
+                const name = String((e as any)?.name || "");
+                if (abort.cancelled() || abort.timedOut() || name === "AbortError" || name === "TimeoutError" || (e as any)?.lanHttpFinal) throw e;
+                // 请求失败继续尝试旧端点
             }
-        } catch (e) {
-            // 超时是调用方主动取消(探测不可达主机),不要再去重试旧端点把等待翻倍
-            const name = String((e as any)?.name || "");
-            if (name === "AbortError" || name === "TimeoutError" || (e as any)?.lanHttpFinal) throw e;
-            // 请求失败继续尝试旧端点
         }
+        if (body !== null && typeof body !== "string") {
+            throw new Error("当前思源内核仅支持旧版网络代理，无法上传二进制文件；请升级思源或使用思源桌面端");
+        }
+        const resp = await fetch("/api/fetch/proxy", {
+            method: "POST",
+            headers: {"Content-Type": "application/json", ...kernelAuthHeaders()},
+            body: JSON.stringify({
+                url,
+                method,
+                headers,
+                timeout: abortMs,
+                ...(body !== null ? {contentType: headers["Content-Type"] || "application/json", payload: body} : {}),
+            }),
+            signal: abort.signal,
+        });
+        if (resp.status === 404) {
+            try { await (resp as any).body?.cancel?.(); } catch { /* 忽略 */ }
+            throw new Error("思源内核代理不可用,请使用思源桌面端");
+        }
+        proxyMode = "old";
+        return {status: resp.status, bytes: await readFetchBodyBounded(resp, maxBytes)};
+    } finally {
+        abort.cleanup();
     }
-    if (body !== null && typeof body !== "string") {
-        throw new Error("当前思源内核仅支持旧版网络代理，无法上传二进制文件；请升级思源或使用思源桌面端");
-    }
-    const resp = await fetch("/api/fetch/proxy", {
-        method: "POST",
-        headers: {"Content-Type": "application/json", ...kernelAuthHeaders()},
-        body: JSON.stringify({
-            url,
-            method,
-            headers,
-            timeout: abortMs,
-            ...(body !== null ? {contentType: headers["Content-Type"] || "application/json", payload: body} : {}),
-        }),
-        signal: makeSignal(),
-    });
-    if (resp.status === 404) {
-        throw new Error("思源内核代理不可用,请使用思源桌面端");
-    }
-    proxyMode = "old";
-    return {status: resp.status, bytes: await readFetchBodyBounded(resp, maxBytes)};
+}
+
+/** 测试用：直接走浏览器/内核代理请求分支，并可恢复代理模式缓存。 */
+export async function localHttpProxyForTest(
+    url: string,
+    method: string,
+    headers: Record<string, string>,
+    body: string | Uint8Array | null,
+    timeoutMs = 15000,
+    opts?: LocalHttpOptions,
+): Promise<RawResp> {
+    return await proxyRequest(url, method, headers, body, timeoutMs, opts);
+}
+
+/** 测试用：清除内核代理新旧端点探测缓存。 */
+export function resetLocalHttpProxyModeForTest(): void {
+    proxyMode = "";
 }
 
 async function localHttp(

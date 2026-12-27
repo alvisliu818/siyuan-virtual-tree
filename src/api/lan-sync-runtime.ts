@@ -351,6 +351,11 @@ interface DaemonRunState {
     switchedUrl?: string;
 }
 
+/** 参考 Syncthing d71087490：不读取正文的 HTTP 响应也必须显式释放，避免浏览器/网络栈长期占住连接。 */
+async function discardFetchResponseBody(resp: Response | null | undefined): Promise<void> {
+    try { await (resp as any)?.body?.cancel?.(); } catch { /* 忽略 */ }
+}
+
 async function daemonCall(info: {port: number; token: string}, route: string, init: RequestInit, timeoutMs = 15000): Promise<Response> {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -382,6 +387,8 @@ async function canRunInDaemon(plugin: PluginWithConfig): Promise<{port: number; 
         // 注意只能用 GET 探活——POST /lan-sync/run 会真的驱动一次运行,
         // 面板每 3 秒轮询一次就会把正在跑的任务状态冲掉。
         const probe = await daemonCall(info, "/lan-sync/state?taskId=__probe__", {method: "GET"}, 5000);
+        // 探活只看状态码，不消费正文；显式取消，避免每轮探测留下未读完的响应流。
+        await discardFetchResponseBody(probe);
         if (probe.status === 404) return null;
         return {port: info.port, token: info.token};
     } catch {
@@ -492,7 +499,8 @@ async function runLanSyncInDaemon(
     for (;;) {
         if (signal.aborted && !stopped) {
             stopped = true;
-            await daemonCall(daemon, "/lan-sync/stop", {method: "POST", body: JSON.stringify({taskId: task.id})}, 8000).catch(() => undefined);
+            const stopResp = await daemonCall(daemon, "/lan-sync/stop", {method: "POST", body: JSON.stringify({taskId: task.id})}, 8000).catch(() => null);
+            await discardFetchResponseBody(stopResp);
         }
         const resp = await daemonCall(daemon, `/lan-sync/state?taskId=${encodeURIComponent(task.id)}`, {method: "GET"}, 30000);
         const data = await resp.json().catch(() => null);
@@ -2888,6 +2896,8 @@ export async function fetchLanDetailLog(plugin: PluginWithConfig, q: LanLogQuery
             if (resp.ok) {
                 const data = await resp.json();
                 if (data?.ok) return {...data, host: "daemon"};
+            } else {
+                await discardFetchResponseBody(resp);
             }
         } catch {
             // daemon 挂了就退回本进程,下一次轮询会重新探测
@@ -2912,7 +2922,10 @@ export async function fetchLanDaemonRun(
     if (!info) return null;
     try {
         const resp = await daemonCall(info, `/lan-sync/state?taskId=${encodeURIComponent(taskId)}`, {method: "GET"}, 8000);
-        if (!resp.ok) return null;
+        if (!resp.ok) {
+            await discardFetchResponseBody(resp);
+            return null;
+        }
         const data = await resp.json();
         const job = data?.job;
         if (!job) return null;
@@ -2957,7 +2970,8 @@ export async function clearLanDetailLog(plugin: PluginWithConfig): Promise<void>
     const info = await lanLogDaemon(plugin);
     if (info) {
         try {
-            await daemonCall(info, "/lan-sync/log/clear", {method: "POST", body: "{}"}, 8000);
+            const resp = await daemonCall(info, "/lan-sync/log/clear", {method: "POST", body: "{}"}, 8000);
+            await discardFetchResponseBody(resp);
         } catch { /* 忽略 */ }
     }
     clearDetailLog();

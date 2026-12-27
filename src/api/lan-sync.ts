@@ -6389,7 +6389,10 @@ async function queryAgentProgressSnapshot(plugin: PluginWithConfig, remoteRootId
             headers: {"x-syfe-token": info.token},
             signal: ctrl.signal,
         });
-        if (!resp.ok) return agentProgressSnapshotCache.get(remoteRootId) || null;
+        if (!resp.ok) {
+            try { await (resp as any).body?.cancel?.(); } catch { /* 忽略 */ }
+            return agentProgressSnapshotCache.get(remoteRootId) || null;
+        }
         const data = await resp.json() as any;
         const job = data?.job;
         if (!job) {
@@ -6472,7 +6475,10 @@ async function pollAgentProgressBridge(plugin: PluginWithConfig): Promise<void> 
                     headers: {"x-syfe-token": info.token},
                     signal: ctrl.signal,
                 });
-                if (!resp.ok) continue;
+                if (!resp.ok) {
+                    try { await (resp as any).body?.cancel?.(); } catch { /* 忽略 */ }
+                    continue;
+                }
                 const data = await resp.json() as any;
                 job = data?.job || null;
             } catch {
@@ -7052,6 +7058,7 @@ async function lanFetchDirect(
             redirect: "manual",
         });
         if ((resp as any).type === "opaqueredirect" || isLanSyncRedirectStatus(resp.status)) {
+            try { await (resp as any).body?.cancel?.(); } catch { /* 忽略 */ }
             throw lanSyncRedirectError(Number(resp.status) || 0);
         }
         const bytes = await resp.arrayBuffer();

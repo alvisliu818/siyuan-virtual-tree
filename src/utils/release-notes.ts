@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.596",
+        title: "出站 HTTP 连接收口与上传超时加固",
+        body: [
+            "- 参考 Syncthing `d71087490`（fix unclosed http connections）/ `05b6704ef`（global short lived HTTP client）与 LocalSend `541689d1` 的连接超时口径：局域网出站请求原先在若干分支只取状态码或直接抛错而不消费正文（守护进程探活/停止/清日志、状态查询失败、自适应轮询非 2xx、内核代理回退 404、同步拒绝重定向），响应流可能长期占用连接；第三方互传 v2 流式上传也没有 socket 空闲超时，对端接受连接后不响应会永久挂起，且对端提前返回 403/422 时发送循环仍会继续读盘写入",
+            "- 新增 `sanitizeLocalHttpUrlForError` 去除错误信息中 URL 的 userinfo、查询串与片段（PIN/令牌不进提示或日志）；所有不读取正文的浏览器/守护进程响应改为显式 `body.cancel()`，正文读取中断不再回退旧代理重放请求，响应读取器出错时先 `cancel` 再释放锁；`proxyRequest` 改由 `createLocalHttpAbort` 统一组合外部取消信号与超时计时器（超时抛 `TimeoutError`），请求结束在 `finally` 移除监听并清掉定时器，Node 请求取消同时销毁响应流",
+            "- 第三方互传 v2 桌面流式上传新增 `LOCALSEND_UPLOAD_IDLE_TIMEOUT_MS`（120 秒 socket 空闲超时），超时返回「上传请求超时（N 秒无响应）」并记录失败；响应提前返回时通过 `uploadStopped` 唤醒等待背压的写入立即停止继续读盘/上传并销毁请求；成功响应收尾后迟到 `error` 事件不再覆盖成功状态，取消信号可中止背压中的上传；新增 `lanTempHttpLifecycle0596ForTest` 自检（桌面 12 项：2 项 URL 脱敏 + 4 项代理桩 + 6 项真实本机 HTTP 上传/超时/取消/早响应/成功检查；移动端 6 项纯逻辑与代理桩断言）及 `lanTempHttpLifecycle0596ForTestHook`；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.595",
         title: "临时收发根目录约束与符号链接防护",
         body: [
