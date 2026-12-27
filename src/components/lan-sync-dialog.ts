@@ -666,6 +666,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span>文件夹行为</span>
                                 <label class="syfe-lansync__check" title="对应 Syncthing IgnoreDelete；勾选后忽略对端发来的删除：本端保留文件与基线，不跟随删除、不写忽略标记；本端修改后会重新推送，本端删除仍正常同步到对端"><input id="syfe-ls-ignore-deletes" type="checkbox" />忽略对端删除（本端保留，不跟随删除）</label>
+                                <label class="syfe-lansync__check" title="参考 Syncthing 7c07610ab：双向任务中对端已删除且本机又修改同一文件时，默认推送本机修改重建对端；勾选后改为删除获胜，本机原路径删除，修改版本另存为冲突副本（可恢复）。与「忽略对端删除」同时勾选时忽略删除优先"><input id="syfe-ls-delete-conflict-wins" type="checkbox" />对端删除在冲突中获胜（本机修改另存副本）</label>
                                 <label class="syfe-lansync__check" title="对应 Syncthing DisableFsync；默认写盘后 fsync，关闭可提速但崩溃时可能丢最近写入"><input id="syfe-ls-disable-fsync" type="checkbox" />关闭写盘 fsync（更快，掉电可能损坏）</label>
                                 <label class="syfe-lansync__check" title="对应 Syncthing DisableSparseFiles；默认拉取全零分片时不传输字节并优先扩展文件长度留空（支持稀疏文件系统时），勾选后强制写入零字节"><input id="syfe-ls-disable-sparse-files" type="checkbox" />禁用稀疏文件（全零分片强制写零）</label>
                                 <label class="syfe-lansync__check" title="对应 Syncthing CaseSensitiveFS；默认在 Windows/macOS 检测仅大小写不同的同名路径并阻断覆盖，勾选后关闭检测"><input id="syfe-ls-case-sensitive" type="checkbox" />假定文件系统大小写敏感（关闭大小写冲突检测）</label>
@@ -945,6 +946,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-mirror-deletes").checked = t?.mirrorDeletes === true;
         inputOf("#syfe-ls-ignore-remote-deletes").checked = t?.ignoreRemoteDeletes === true;
         inputOf("#syfe-ls-ignore-deletes").checked = t?.ignoreDeletes === true;
+        inputOf("#syfe-ls-delete-conflict-wins").checked = t?.deleteConflictWins === true;
         inputOf("#syfe-ls-allow-ignored").checked = t?.allowIgnoredPath === true;
         inputOf("#syfe-ls-maxmb").value = t?.maxFileBytes ? String(Math.round(t.maxFileBytes / 1024 / 1024)) : "";
         fillSyncProfileSelect(q("#syfe-ls-scope-profile") as HTMLSelectElement, syncProfiles.profiles, t?.scopeId || syncProfiles.defaultId);
@@ -1126,6 +1128,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             mirrorDeletes: inputOf("#syfe-ls-mirror-deletes").checked || undefined,
             ignoreRemoteDeletes: inputOf("#syfe-ls-ignore-remote-deletes").checked || undefined,
             ignoreDeletes: inputOf("#syfe-ls-ignore-deletes").checked || undefined,
+            deleteConflictWins: inputOf("#syfe-ls-delete-conflict-wins").checked || undefined,
             allowIgnoredPath: inputOf("#syfe-ls-allow-ignored").checked || undefined,
             maxFileBytes: maxMb > 0 ? maxMb * 1024 * 1024 : undefined,
             scopeId: (q("#syfe-ls-scope-profile") as HTMLSelectElement).value !== "__new__"

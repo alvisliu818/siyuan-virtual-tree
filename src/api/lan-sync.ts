@@ -2555,6 +2555,13 @@ export interface LanSyncTask {
      */
     ignoreDeletes?: boolean;
     /**
+     * 对端删除优先（参考 Syncthing 7c07610ab：允许删除赢得冲突裁决）：
+     * 双向任务中对端已删除、本机又修改了同一文件时，默认仍推送本机修改重建对端；
+     * 显式开启后改为删除获胜：本机原路径删除，修改版本另存为冲突副本（已是冲突副本则不再套娃）。
+     * 与 ignoreDeletes / ignoreRemoteDeletes 同时开启时，忽略删除优先。
+     */
+    deleteConflictWins?: boolean;
+    /**
      * 实时协作:打开该任务范围内的 Markdown/文本文件时接入 CRDT 文本合并，
      * 两端可同时编辑同一篇笔记，操作经 /api/lan-sync/collab/* 增量同步。
      */
@@ -3519,6 +3526,182 @@ export function lanSyncTaskEdit0650ForTest(): Record<string, boolean> {
             && !Object.prototype.hasOwnProperty.call(merged, "collabPollMs");
     });
     return rec;
+}
+
+/**
+ * 0.6.651 自检（参考 Syncthing 7c07610ab：允许删除赢得冲突裁决）：
+ * 双向任务中「对端已删除 + 本机已修改」默认仍推送本机修改重建对端；
+ * 任务显式开启 deleteConflictWins 后删除获胜，本机原路径删除但修改版本另存冲突副本；
+ * 同时验证预览、逐项跳过/保留本机、仅推送方向与非冲突副本不套娃边界。
+ */
+export async function lanSyncDeleteConflictWins0651ForTest(plugin: PluginWithConfig): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => { checks.push({name, pass, detail}); };
+    const taskId = `__syfe_0651_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    const b64 = (text: string): string => bytesToBase64(enc.encode(text));
+    const textOf = (b64Text: string): string => dec.decode(base64ToBytes(b64Text));
+    let clock = Date.now() - 120000;
+    const nextMtime = (): number => ++clock;
+    type MemEntry = {data: Uint8Array; mtimeMs: number};
+    const memLocal = new Map<string, MemEntry>();
+    const memRemote = new Map<string, MemEntry>();
+    const mkScan = (store: Map<string, MemEntry>) => async (_root: string, allow?: (rel: string) => boolean, _hints?: any, onScan?: (dir: string, files: number) => void): Promise<Record<string, FileMeta>> => {
+        const out: Record<string, FileMeta> = {};
+        for (const [rel, entry] of store) {
+            if (isLanSyncInternalRel(rel)) continue;
+            if (allow && !allow(rel)) continue;
+            const hash = await sha256Hex(entry.data);
+            out[rel] = {size: entry.data.length, mtimeMs: entry.mtimeMs, ...(hash ? {hash} : {})};
+        }
+        onScan?.("/", store.size);
+        return out;
+    };
+    const memLocalFs: SyncFs = {
+        scan: mkScan(memLocal),
+        async read(_root, rel) {
+            const entry = memLocal.get(rel);
+            if (!entry) throw new Error(`ENOENT: ${rel}`);
+            return {dataBase64: bytesToBase64(entry.data), size: entry.data.length};
+        },
+        async write(_root, rel, dataBase64, mtimeMs) {
+            memLocal.set(rel, {data: base64ToBytes(dataBase64).slice(), mtimeMs: mtimeMs || nextMtime()});
+        },
+        async stat(_root, rel) {
+            const entry = memLocal.get(rel);
+            if (!entry) return null;
+            const hash = await sha256Hex(entry.data);
+            return {size: entry.data.length, mtimeMs: entry.mtimeMs, ...(hash ? {hash} : {})};
+        },
+        async remove(_root, rel) { memLocal.delete(rel); },
+        async rename(_root, fromRel, toRel) {
+            const entry = memLocal.get(fromRel);
+            if (!entry || memLocal.has(toRel)) throw new Error(`rename failed: ${fromRel}`);
+            memLocal.delete(fromRel);
+            memLocal.set(toRel, entry);
+        },
+    };
+    const memRemoteFs: RemoteFs = {
+        async list(hints) { return await mkScan(memRemote)("", undefined, hints); },
+        async read(rel) {
+            const entry = memRemote.get(rel);
+            if (!entry) throw new Error(`ENOENT: ${rel}`);
+            return {dataBase64: bytesToBase64(entry.data), size: entry.data.length, mtimeMs: entry.mtimeMs};
+        },
+        async write(rel, dataBase64, mtimeMs) {
+            const data = base64ToBytes(dataBase64).slice();
+            const mt = mtimeMs || nextMtime();
+            memRemote.set(rel, {data, mtimeMs: mt});
+            const hash = await sha256Hex(data);
+            return {size: data.length, mtimeMs: mt, ...(hash ? {hash} : {})};
+        },
+        async remove(rel) { memRemote.delete(rel); },
+    };
+    const putLocal = (rel: string, text: string): void => {
+        memLocal.set(rel, {data: enc.encode(text), mtimeMs: nextMtime()});
+    };
+    const localText = (rel: string): string => {
+        const entry = memLocal.get(rel);
+        return entry ? textOf(bytesToBase64(entry.data)) : "";
+    };
+    const remoteText = (rel: string): string => {
+        const entry = memRemote.get(rel);
+        return entry ? dec.decode(entry.data) : "";
+    };
+    const opts = (extra: Record<string, any> = {}): ThreeWaySyncOptions => ({
+        taskId,
+        localRoot: "mem://local-0651",
+        localFs: memLocalFs,
+        remote: memRemoteFs,
+        remoteIdentity: "mem://remote-0651",
+        direction: "both",
+        rules: {includeRules: "", excludeRules: ""},
+        ...extra,
+    });
+    const seed = async (rel: string, text: string): Promise<void> => {
+        putLocal(rel, text);
+        const r = await runThreeWaySync(plugin, opts());
+        if (!r.pushed.includes(rel) || remoteText(rel) !== text) throw new Error(`seed failed: ${rel} ${JSON.stringify({pushed: r.pushed, remote: remoteText(rel)})}`);
+    };
+    const copyKeys = (rel: string): string[] => Array.from(memLocal.keys())
+        .filter(k => k !== rel && lanSyncIsConflictCopyForOrigin(rel, k));
+    try {
+        await clearSyncBaseline(plugin as any, taskId);
+
+        const relDefault = "default-keep.md";
+        await seed(relDefault, "default-v1");
+        memRemote.delete(relDefault);
+        putLocal(relDefault, "default-v2-local");
+        const rDefault = await runThreeWaySync(plugin, opts());
+        record("default_keeps_repush_existing_behavior",
+            rDefault.pushed.includes(relDefault) && remoteText(relDefault) === "default-v2-local"
+            && localText(relDefault) === "default-v2-local" && copyKeys(relDefault).length === 0 && !rDefault.deletedLocal.includes(relDefault),
+            JSON.stringify({pushed: rDefault.pushed, deletedLocal: rDefault.deletedLocal, copies: copyKeys(relDefault)}));
+
+        const relWins = "delete-wins.md";
+        await seed(relWins, "wins-v1");
+        memRemote.delete(relWins);
+        putLocal(relWins, "wins-v2-local");
+        const rPreview = await runThreeWaySync(plugin, opts({deleteConflictWins: true, preview: true}));
+        record("preview_lists_conflict_without_mutation",
+            rPreview.conflicts.includes(relWins) && localText(relWins) === "wins-v2-local" && !memRemote.has(relWins) && copyKeys(relWins).length === 0,
+            JSON.stringify({conflicts: rPreview.conflicts, local: localText(relWins), remoteExists: memRemote.has(relWins), copies: copyKeys(relWins)}));
+        const rWins = await runThreeWaySync(plugin, opts({deleteConflictWins: true}));
+        const winsCopies = copyKeys(relWins);
+        record("option_deletion_wins_and_preserves_local_copy",
+            rWins.deletedLocal.includes(relWins) && !memLocal.has(relWins) && !memRemote.has(relWins)
+            && winsCopies.length === 1 && localText(winsCopies[0]) === "wins-v2-local"
+            && rWins.conflictCopies.some(s => s.includes(relWins) && s.includes(winsCopies[0])),
+            JSON.stringify({deletedLocal: rWins.deletedLocal, copies: winsCopies, copyText: winsCopies[0] ? localText(winsCopies[0]) : "", conflictCopies: rWins.conflictCopies}));
+
+        const relSkip = "skip-choice.md";
+        await seed(relSkip, "skip-v1");
+        memRemote.delete(relSkip);
+        putLocal(relSkip, "skip-v2-local");
+        const rSkip = await runThreeWaySync(plugin, opts({deleteConflictWins: true, choices: {[relSkip]: "skip"}}));
+        record("choice_skip_keeps_both_sides_untouched",
+            localText(relSkip) === "skip-v2-local" && !memRemote.has(relSkip)
+            && !rSkip.deletedLocal.includes(relSkip) && !rSkip.pushed.includes(relSkip)
+            && copyKeys(relSkip).length === 0
+            && rSkip.skipped.some(s => s === relSkip || s.startsWith(`${relSkip}（`) || s.startsWith(`${relSkip}(`)),
+            JSON.stringify({local: localText(relSkip), remoteExists: memRemote.has(relSkip), skipped: rSkip.skipped, deletedLocal: rSkip.deletedLocal, copies: copyKeys(relSkip)}));
+
+        const relKeep = "keep-local-choice.md";
+        await seed(relKeep, "keep-v1");
+        memRemote.delete(relKeep);
+        putLocal(relKeep, "keep-v2-local");
+        const rKeep = await runThreeWaySync(plugin, opts({deleteConflictWins: true, choices: {[relKeep]: "keepLocal"}}));
+        record("choice_keep_local_still_rebuilds_remote",
+            rKeep.pushed.includes(relKeep) && remoteText(relKeep) === "keep-v2-local"
+            && localText(relKeep) === "keep-v2-local" && copyKeys(relKeep).length === 0,
+            JSON.stringify({pushed: rKeep.pushed, remote: remoteText(relKeep), copies: copyKeys(relKeep)}));
+
+        const relPush = "push-only.md";
+        await seed(relPush, "push-v1");
+        memRemote.delete(relPush);
+        putLocal(relPush, "push-v2-local");
+        const rPush = await runThreeWaySync(plugin, opts({deleteConflictWins: true, direction: "push"}));
+        record("push_only_never_deletes_local_on_remote_delete",
+            localText(relPush) === "push-v2-local" && remoteText(relPush) === "push-v2-local"
+            && rPush.pushed.includes(relPush) && copyKeys(relPush).length === 0,
+            JSON.stringify({local: localText(relPush), remote: remoteText(relPush), pushed: rPush.pushed, copies: copyKeys(relPush)}));
+
+        const relNested = "nested（冲突副本 20260101-000000）.md";
+        await seed(relNested, "nested-v1");
+        memRemote.delete(relNested);
+        putLocal(relNested, "nested-v2-local");
+        const rNested = await runThreeWaySync(plugin, opts({deleteConflictWins: true}));
+        record("existing_conflict_copy_is_not_duplicated",
+            rNested.deletedLocal.includes(relNested) && !memLocal.has(relNested)
+            && copyKeys(relNested).length === 0 && rNested.conflictCopies.length === 0,
+            JSON.stringify({deletedLocal: rNested.deletedLocal, localExists: memLocal.has(relNested), copies: copyKeys(relNested), conflictCopies: rNested.conflictCopies}));
+    } catch (e: any) {
+        record("harness_exception", false, String(e?.message || e));
+    } finally {
+        try { await clearSyncBaseline(plugin as any, taskId); } catch { /* 忽略清理失败 */ }
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
 }
 
 /** 解析 external 版本器附加环境变量（参考 Syncthing Android PREF_ENVIRONMENT_VARIABLES：每行 KEY=VALUE）。 */
@@ -14668,6 +14851,8 @@ export interface ThreeWaySyncOptions {
     ignoreRemoteDeletes?: boolean;
     /** 忽略对端删除（参考 Syncthing IgnoreDelete）：不跟随远端删除、不写标记、保留基线；本端修改/删除仍正常同步 */
     ignoreDeletes?: boolean;
+    /** 对端删除优先（参考 Syncthing 7c07610ab）：双向任务中对端已删且本机已改时删除获胜，本机修改另存冲突副本；默认关闭 */
+    deleteConflictWins?: boolean;
     /**
      * 仅拉取(Receive Only)「还原本地更改」(Revert)：把本机修改/新增/删除恢复为远端版本，
      * 覆盖前按版本策略归档，不生成冲突副本（参考 Syncthing folder_recvonly.go Revert）。
@@ -16030,8 +16215,10 @@ function netTaskId(rootId: string): string {
 
 // 删除语义(EasySync automatic-handling-policy 对齐,刻意不对称的安全边界):
 //   本地已删、远端还在(基线证明上次两侧都有) → 提交远端删除(用户亲手删的,可传播)
-//   远端已删、本地还在 → **绝不自动删本地**;只报告保留观察;若本地相对基线已改
-//     (用户在远端删除后继续编辑了本地)→ 推送本地新版本重建远端,否则本地编辑永远出不去
+//   远端已删、本地还在 → 默认**绝不自动删本地**;只报告保留观察;若本地相对基线已改
+//     (用户在远端删除后继续编辑了本地)→ 推送本地新版本重建远端,否则本地编辑永远出不去。
+//     任务显式开启 deleteConflictWins 时(参考 Syncthing 7c07610ab)允许删除赢得冲突裁决:
+//     原路径删除本机文件,本机修改先另存为冲突副本。
 //   无基线一侧独有 → 当作该侧新文件(首次同步语义)
 /**
  * 检测大小写冲突（参考 Syncthing CaseSensitiveFS / casefs.go）：
@@ -16104,7 +16291,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, copyOwnershipFromParent = false, syncOwnership = false, sendOwnership = false, syncXattrs = false, sendXattrs = false, xattrFilter, baselineFlushMs = 800, pathStrategy, transferOrder = "default", blockPullOrder = "inOrder", numConnections = 0, hashers = 0, versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, copiers = 0, blockIndexing = true, crossFolderBlockReuse = true, maxPendingKiB = 0, disableFsync = false, disableSparseFiles = false, ignorePermissions = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, deleteConflictWins = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, copyOwnershipFromParent = false, syncOwnership = false, sendOwnership = false, syncXattrs = false, sendXattrs = false, xattrFilter, baselineFlushMs = 800, pathStrategy, transferOrder = "default", blockPullOrder = "inOrder", numConnections = 0, hashers = 0, versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, copiers = 0, blockIndexing = true, crossFolderBlockReuse = true, maxPendingKiB = 0, disableFsync = false, disableSparseFiles = false, ignorePermissions = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
     const localIsWindows = opts.localIsWindows === true || (opts.localIsWindows === undefined && syncHostIsWindows());
     const remoteIsWindows = opts.remoteIsWindows === true;
     const remoteRenameAvailable = opts.remoteSupportsRename === true && typeof remote.rename === "function";
@@ -18426,9 +18613,88 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             }
             if (b) {
                 const everRemote = b.remoteSize > 0 || b.remoteMtime > 0;
-                // 远端已删、本地还在:本地已改 → 推送重建远端;未改 → 只报告保留基线
+                // 远端已删、本地还在：默认本地已改 → 推送重建远端；未改 → 只报告保留基线。
+                // 显式开启 deleteConflictWins 时（参考 Syncthing 7c07610ab）双向任务把
+                // 「对端已删 + 本机已改」按删除↔修改冲突处理：删除获胜，本机修改先另存冲突副本。
                 const localChanged = localChangedOf(l, b);
                 const choice = choices?.[rel];
+                const deleteConflict = deleteConflictWins && pushable && pullable && localChanged && everRemote;
+                const deleteConflictStrategy = opts.conflictStrategy || "keep-both";
+                const deleteConflictChoice: SyncPlanChoice | undefined = deleteConflict
+                    ? (choice ?? (deleteConflictStrategy === "local-wins" ? "keepLocal" : deleteConflictStrategy === "remote-wins" ? "keepRemote" : deleteConflictStrategy === "skip" ? "skip" : "keepBoth"))
+                    : undefined;
+                if (deleteConflict && preview) {
+                    report.conflicts.push(rel);
+                    plan(rel, "conflict", l, undefined, "对端已删除但本机已修改");
+                    commit(rel, refresh(b, l));
+                    continue;
+                }
+                if (deleteConflict && deleteConflictChoice === "skip") {
+                    report.conflicts.push(rel);
+                    plan(rel, "conflict", l, undefined, "对端已删除但本机已修改(跳过)");
+                    skipRel(rel, "对端已删除但本机已修改，已跳过");
+                    commit(rel, refresh(b, l));
+                    continue;
+                }
+                if (deleteConflict && (deleteConflictChoice === "keepRemote" || deleteConflictChoice === "deleteLocal" || deleteConflictChoice === "keepBoth")) {
+                    if (l.size > capFor(rel) || l.size > CONFLICT_MAX_INLINE) {
+                        report.conflicts.push(rel);
+                        plan(rel, "conflict", l, undefined, "对端已删除但本机已修改：文件过大，未自动留冲突副本");
+                        skipRel(rel, `对端已删除但本机已修改，文件超过 ${Math.round(CONFLICT_MAX_INLINE / 1024 / 1024)}MB 或单文件上限，未自动处理`);
+                        commit(rel, refresh(b, l));
+                        continue;
+                    }
+                    if (!localFs.remove) {
+                        report.conflicts.push(rel);
+                        plan(rel, "conflict", l, undefined, "对端已删除但本机已修改：当前文件后端不支持删除本机文件");
+                        skipRel(rel, "当前文件后端不支持删除本机文件");
+                        commit(rel, refresh(b, l));
+                        continue;
+                    }
+                    try {
+                        const localBuf = await localFs.read(localRoot, rel);
+                        if (!isConflictCopyRel(rel)) {
+                            const copyRel = conflictCopyRel(rel, l.mtimeMs, meta => sameCopy(meta, l));
+                            await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs, writeOpts);
+                            reserved.add(copyRel);
+                            report.conflictCopies.push(`${rel} → ${copyRel}`);
+                            await pruneConflictCopies(rel, copyRel);
+                            detailLog(taskId, "info", "delete-conflict-copy",
+                                `对端已删除但本机已修改，本机版本先另存为冲突副本 ${copyRel}，再接受删除`,
+                                {rel, data: {冲突副本: copyRel}});
+                        }
+                        if (contentHooks?.onLocalDelete) {
+                            try {
+                                await contentHooks.onLocalDelete(rel, localBuf.dataBase64, l.size);
+                            } catch (e) {
+                                console.warn("[siyuan-file-editor] 记录删除本机版本失败:", rel, e);
+                            }
+                        }
+                        const movedByExternal = await archiveLocalBeforeChange(rel, "对端删除获胜前保留");
+                        if (!movedByExternal) await localFs.remove(localRoot, rel);
+                        await addLanTombstone(plugin, taskId, rel, Date.now(), "local-delete");
+                        report.deletedLocal.push(rel);
+                        if (historyWanted(rel, l.size)) {
+                            const beforeText = decodeHistoryText(base64ToBytes(localBuf.dataBase64));
+                            if (beforeText !== undefined) {
+                                await pushFileHistory({rel, op: "deleted", before: beforeText, sizeBefore: l.size});
+                            }
+                        }
+                        plan(rel, "remoteDeleted", l, undefined,
+                            isConflictCopyRel(rel) ? "对端已删除但本机已修改：已是冲突副本，删除获胜" : "对端已删除但本机已修改：删除获胜，本机版本已另存冲突副本");
+                        detailLog(taskId, "info", "delete-conflict-wins",
+                            "对端已删除但本机已修改，按 deleteConflictWins 采用删除获胜并保留本机冲突副本",
+                            {rel, data: {选择: deleteConflictChoice || "", 参考: "Syncthing 7c07610ab"}});
+                        commit(rel, null);
+                    } catch (e) {
+                        if (isTransientSyncError(e)) throw e;
+                        report.conflicts.push(rel);
+                        plan(rel, "conflict", l, undefined, "对端已删除但本机已修改：处理删除获胜失败");
+                        skipRel(rel, `对端已删除但本机已修改，处理删除获胜失败: ${(e as Error)?.message || e}`);
+                        commit(rel, refresh(b, l));
+                    }
+                    continue;
+                }
                 if (localChanged && pushable) {
                     if (l.size > capFor(rel)) {
                         skipRel(rel, `超过上限 ${(capFor(rel) / 1024 / 1024).toFixed(0)}MB`);
@@ -18436,7 +18702,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                         commit(rel, refresh(b, l));
                         continue;
                     }
-                    plan(rel, "push", l);
+                    plan(rel, "push", l, undefined, deleteConflict && deleteConflictChoice === "keepLocal" ? "对端已删除但本机已修改：保留本机并重建对端" : undefined);
                     if (!preview) {
                         queuePush(rel, l, () => commit(rel, refresh(b, l)));
                         await waitPushSlot();
@@ -20289,6 +20555,7 @@ async function runLanSyncTaskCore(
             mirrorDeletes: task.mirrorDeletes === true,
             ignoreRemoteDeletes: task.ignoreRemoteDeletes === true,
             ignoreDeletes: task.ignoreDeletes === true,
+            deleteConflictWins: task.deleteConflictWins === true,
             skipCloudPlaceholders: task.skipCloudPlaceholders === true,
             copyOwnershipFromParent: task.copyOwnershipFromParent === true && task.syncOwnership !== true,
             syncOwnership: task.syncOwnership === true,

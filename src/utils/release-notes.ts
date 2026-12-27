@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.651",
+        title: "局域网同步对端删除优先冲突选项（Syncthing 7c07610ab）",
+        body: [
+            "- 参考 Syncthing 7c07610ab（fix: allow deleted files to win conflict resolution）：双向局域网同步任务新增任务级「对端删除在冲突中获胜（本机修改另存副本）」开关（deleteConflictWins，默认关闭，保持既有「推送本机修改重建对端」安全边界）",
+            "- 开启后，「对端已删除 + 本机已修改」按删除↔修改冲突处理：同步预览列为冲突；默认删除获胜，本机原路径删除但修改版本先另存为冲突副本（已是冲突副本不再套娃），并写入删除墓碑；逐项选择跳过/保留本机（重建对端）照常生效；仅推送方向不自动删本机",
+            "- 任务对话框「文件夹行为」新增对应复选框（仅新增，不迁移既有入口）；新增 lanSyncDeleteConflictWins0651ForTest() 7 项自检与 lanSyncDeleteConflictWins0651ForTestHook()；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.650",
         title: "局域网同步任务编辑保留未编辑字段（Syncthing e4d08b336）",
         body: [
