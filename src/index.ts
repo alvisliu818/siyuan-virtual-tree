@@ -545,6 +545,7 @@ import {
     lanTempFileTimes0600ForTest,
     lanTempAnnouncementBackpressure0601ForTest,
     lanTempReceivePath0604ForTest,
+    lanTempReceiveShortcut0606ForTest,
     lanTempFavoritePin0581ForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     handleLanTempRequest,
@@ -13157,6 +13158,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 0.6.605 自检：远端设备名/发送方展示文本控制字符清理（参考 LocalSend 564389bd）。 */
     async lanSyncRemoteText0605ForTestHook(): Promise<any> {
         return await lanSyncRemoteText0605ForTest();
+    }
+
+    /** 0.6.606 自检：接收页 Enter/Escape 快捷键聚焦边界、绝对路径拒绝与对外文件名 NFC 归一（参考 LocalSend c72d1b63 / adc7e51a / 58955fd5）。 */
+    async lanTempReceiveShortcut0606ForTestHook(): Promise<any> {
+        return await lanTempReceiveShortcut0606ForTest();
     }
 
     /** 测试用：扫描遍历期间子项瞬时缺失（ENOENT/ENOTDIR）不记扫描错误，其他错误仍上报。 */

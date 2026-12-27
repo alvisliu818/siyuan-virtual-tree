@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.606",
+        title: "接收快捷键聚焦边界与相对路径加固",
+        body: [
+            "- 参考 LocalSend 既有提交 `c72d1b63`（接收页快捷键：Enter 仅在无按钮聚焦时接受，Escape 拒绝），接收页待确认快捷键改由 `resolveLanTempReceiveShortcut` 统一判定：焦点在按钮、链接、摘要或 `role=button/link/tab` 等交互控件上按 Enter 继续激活该控件，不再误触接受；输入框、输入法组合输入、带修饰键、非接收页或确认弹窗打开时均不处理，Escape 仍拒绝待确认请求",
+            "- 参考 LocalSend 既有提交 `adc7e51a`（接收文件名目录段安全处理），`sanitizeLanTempRelPath` 对绝对路径、前导分隔符、Windows 盘符与 UNC 路径直接拒绝，不再静默去掉前导斜杠；保留 `..` 段拒绝与逐段非法字符/保留设备名/尾点空格清理，避免对端构造越界或可疑路径",
+            "- 参考 LocalSend 既有提交 `58955fd5`（文件名 NFC 归一），新增 `normalizeLanTempWireFileName` 并用于共享下载清单响应与客户端解析：对外文件名先 NFC 归一（修复 macOS 分解韩文/重音字符在 Windows 展示为拆开字母）再按 1024 字符截断",
+            "- 新增 `lanTempReceiveShortcut0606ForTest`（8 项跨端纯逻辑：无焦点 Enter 接受/Escape 拒绝、按钮链接聚焦时 Enter 忽略、输入框与 IME 组合忽略、按钮聚焦 Escape 拒绝、修饰键/非接收页/确认弹窗/无待确认忽略、绝对路径与穿越拒绝、嵌套文件名段清理、文件名 NFC 归一与长度截断）并接入 `src/index.ts` 的 `lanTempReceiveShortcut0606ForTestHook`；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.605",
         title: "远端设备名与发送方文本清理",
         body: [

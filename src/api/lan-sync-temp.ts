@@ -2467,8 +2467,11 @@ export function sanitizeLanTempRelSegment(raw: string): string {
 }
 
 export function sanitizeLanTempRelPath(input: string): string {
-    let rel = String(input || "").replace(/\\/g, "/").trim();
-    rel = rel.replace(/^\/+/, "");
+    const raw = String(input || "").trim();
+    if (!raw || raw.length > 1024) throw new Error("文件名无效");
+    // 参考 LocalSend adc7e51a：绝对路径、盘符与 UNC 名直接拒绝，不再静默去掉前导分隔符。
+    if (/^[\\/]/.test(raw) || /^[A-Za-z]:/.test(raw)) throw new Error(`路径非法: ${raw}`);
+    let rel = raw.replace(/\\/g, "/");
     while (rel.startsWith("./")) rel = rel.slice(2);
     if (!rel || rel.length > 1024) throw new Error("文件名无效");
     const parts = rel.split("/");
@@ -2476,6 +2479,131 @@ export function sanitizeLanTempRelPath(input: string): string {
         if (!p || p === "." || p === "..") throw new Error(`路径非法: ${rel}`);
     }
     return parts.map(sanitizeLanTempRelSegment).join("/");
+}
+
+/** 参考 LocalSend 58955fd5：协议与界面使用的远端文件名先归一为 NFC，再按字符数限制长度，避免分解字符在 Windows 上显示为拆开的字母。 */
+export function normalizeLanTempWireFileName(raw: string, maxLen = 1024): string {
+    const cap = Math.max(1, Math.floor(Number(maxLen) || 1024));
+    return String(raw ?? "").normalize("NFC").slice(0, cap);
+}
+
+export type LanTempReceiveShortcutAction = "accept" | "reject" | null;
+
+export interface LanTempReceiveShortcutInput {
+    key?: string;
+    defaultPrevented?: boolean;
+    isComposing?: boolean;
+    altKey?: boolean;
+    ctrlKey?: boolean;
+    metaKey?: boolean;
+    shiftKey?: boolean;
+    activeTab?: string;
+    confirmDialogOpen?: boolean;
+    hasPending?: boolean;
+    targetTag?: string;
+    targetEditable?: boolean;
+    targetInteractive?: boolean;
+}
+
+/**
+ * 接收页待确认快捷键判定（参考 LocalSend c72d1b63）：
+ * Enter 仅在焦点不在按钮/链接等交互控件上时接受（让 Enter 继续激活当前聚焦按钮），
+ * Escape 仍拒绝；输入控件、输入法组合、带修饰键、非接收页、确认弹窗打开或无待确认项时不处理。
+ */
+export function resolveLanTempReceiveShortcut(input: LanTempReceiveShortcutInput): LanTempReceiveShortcutAction {
+    if (!input || (input.key !== "Enter" && input.key !== "Escape")) return null;
+    if (input.defaultPrevented || input.isComposing || input.altKey || input.ctrlKey || input.metaKey || input.shiftKey) return null;
+    if (input.activeTab !== "receive" || input.confirmDialogOpen || !input.hasPending) return null;
+    const tag = String(input.targetTag || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || input.targetEditable) return null;
+    if (input.key === "Enter" && input.targetInteractive) return null;
+    return input.key === "Enter" ? "accept" : "reject";
+}
+
+export function lanTempReceiveShortcut0606ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const rec = (name: string, pass: boolean, detail: any = ""): void => {
+        checks.push({name, pass: !!pass, detail: typeof detail === "string" ? detail.slice(0, 500) : JSON.stringify(detail).slice(0, 500)});
+    };
+    const base = {key: "Enter", activeTab: "receive", hasPending: true, targetTag: "DIV"};
+    try {
+        rec("enter_without_focus_accepts_pending",
+            resolveLanTempReceiveShortcut(base) === "accept"
+            && resolveLanTempReceiveShortcut({...base, key: "Escape"}) === "reject",
+            {enter: resolveLanTempReceiveShortcut(base), esc: resolveLanTempReceiveShortcut({...base, key: "Escape"})});
+    } catch (e: any) {
+        rec("enter_without_focus_accepts_pending", false, String(e?.stack || e));
+    }
+    try {
+        const onButton = resolveLanTempReceiveShortcut({...base, targetTag: "BUTTON", targetInteractive: true});
+        const onLink = resolveLanTempReceiveShortcut({...base, targetTag: "A", targetInteractive: true});
+        const onRoleButton = resolveLanTempReceiveShortcut({...base, targetTag: "SPAN", targetInteractive: true});
+        rec("enter_on_button_or_link_ignored", onButton === null && onLink === null && onRoleButton === null, {onButton, onLink, onRoleButton});
+    } catch (e: any) {
+        rec("enter_on_button_or_link_ignored", false, String(e?.stack || e));
+    }
+    try {
+        const onInput = resolveLanTempReceiveShortcut({...base, targetTag: "INPUT"});
+        const onTextarea = resolveLanTempReceiveShortcut({...base, targetTag: "TEXTAREA"});
+        const editable = resolveLanTempReceiveShortcut({...base, targetTag: "DIV", targetEditable: true});
+        const composing = resolveLanTempReceiveShortcut({...base, isComposing: true});
+        rec("enter_in_input_or_ime_ignored", onInput === null && onTextarea === null && editable === null && composing === null, {onInput, onTextarea, editable, composing});
+    } catch (e: any) {
+        rec("enter_in_input_or_ime_ignored", false, String(e?.stack || e));
+    }
+    try {
+        const escOnButton = resolveLanTempReceiveShortcut({...base, key: "Escape", targetTag: "BUTTON", targetInteractive: true});
+        rec("escape_rejects_even_from_button", escOnButton === "reject", {escOnButton});
+    } catch (e: any) {
+        rec("escape_rejects_even_from_button", false, String(e?.stack || e));
+    }
+    try {
+        const ctrl = resolveLanTempReceiveShortcut({...base, ctrlKey: true});
+        const shift = resolveLanTempReceiveShortcut({...base, shiftKey: true});
+        const otherTab = resolveLanTempReceiveShortcut({...base, activeTab: "send"});
+        const confirmOpen = resolveLanTempReceiveShortcut({...base, confirmDialogOpen: true});
+        const noPending = resolveLanTempReceiveShortcut({...base, hasPending: false});
+        const prevented = resolveLanTempReceiveShortcut({...base, defaultPrevented: true});
+        rec("modifiers_inactive_tab_and_confirm_ignored",
+            ctrl === null && shift === null && otherTab === null && confirmOpen === null && noPending === null && prevented === null,
+            {ctrl, shift, otherTab, confirmOpen, noPending, prevented});
+    } catch (e: any) {
+        rec("modifiers_inactive_tab_and_confirm_ignored", false, String(e?.stack || e));
+    }
+    try {
+        const rejects = ["../escaped.txt", "sub/../sub2/file.txt", "/etc/passwd", "//server/share/a.txt", "\\\\server\\share\\a.txt", "C:\\temp\\a.txt", "c:relative.txt"];
+        const results = rejects.map(p => {
+            try { return {p, accepted: sanitizeLanTempRelPath(p)}; } catch (e: any) { return {p, error: String(e?.message || e)}; }
+        });
+        rec("relative_path_rejects_absolute_and_traversal", results.every(r => !r.accepted && !!r.error), results);
+    } catch (e: any) {
+        rec("relative_path_rejects_absolute_and_traversal", false, String(e?.stack || e));
+    }
+    try {
+        const dotPrefix = sanitizeLanTempRelPath("./sub/a.txt");
+        const sanitized = sanitizeLanTempRelPath("dir/CON.txt");
+        const badChars = sanitizeLanTempRelPath("dir/bad\u0001name?.txt");
+        rec("relative_path_sanitizes_nested_components",
+            dotPrefix === "sub/a.txt" && sanitized === "dir/_CON.txt" && badChars === "dir/bad_name_.txt",
+            {dotPrefix, sanitized, badChars});
+    } catch (e: any) {
+        rec("relative_path_sanitizes_nested_components", false, String(e?.stack || e));
+    }
+    try {
+        const nfd: string = ["\u1112\u1161\u11ab\u1100\u1173\u11af.txt"].join("");
+        const nfc: string = nfd.normalize("NFC");
+        const normalized = normalizeLanTempWireFileName(nfd);
+        const nfdDiffers = nfd !== nfc;
+        const capped = normalizeLanTempWireFileName("a".repeat(1200));
+        rec("wire_file_name_normalizes_nfc_and_caps",
+            nfc === "\ud55c\uae00.txt" && normalized === nfc && nfdDiffers
+            && normalizeLanTempWireFileName("报告.pdf") === "报告.pdf"
+            && capped.length === 1024 && normalizeLanTempWireFileName("x.txt", 3) === "x.t",
+            {normalized, sameAsNfc: normalized === nfc, cappedLen: capped.length});
+    } catch (e: any) {
+        rec("wire_file_name_normalizes_nfc_and_caps", false, String(e?.stack || e));
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
 }
 
 function cleanTempRel(input: string): string {
@@ -4843,7 +4971,7 @@ function localSendDownloadListPayload(plugin: any, share: LanTempDownloadShareIn
         const withPreview = typeof file.preview === "string" && shouldLanTempEmbedDownloadPreview(share.files.length, file.fileType);
         files[file.id] = {
             id: file.id,
-            fileName: file.fileName,
+            fileName: normalizeLanTempWireFileName(file.fileName),
             size: file.size,
             fileType: file.fileType,
             ...(file.sha256 ? {sha256: file.sha256} : {}),
@@ -11115,7 +11243,7 @@ export async function lanTempLocalSendPrepareDownload(baseUrl: string, opts: Lan
         const ts = normalizeLocalSendFileTimestamps(dto?.metadata);
         files.push({
             id,
-            fileName: fileName.slice(0, 1024),
+            fileName: normalizeLanTempWireFileName(fileName),
             size,
             fileType: String(dto.fileType || dto.file_type || "") || guessLocalSendFileType(fileName),
             ...(sha ? {sha256: sha} : {}),

@@ -73,6 +73,7 @@ import {
     renameLanTempPendingFile,
     resetLanTempPendingSelection,
     resolveLanTempReceiveDir,
+    resolveLanTempReceiveShortcut,
     resolveLanLocalSendPinnedFingerprint,
     startLanLocalSendStagedScan,
     setLanTempPendingDestination,
@@ -3785,23 +3786,31 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     });
 
     root.addEventListener("keydown", (e) => {
-        if (activeTab !== "receive" || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
         const target = e.target as HTMLElement | null;
-        if (target && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName || "") || target.isContentEditable)) return;
-        if (document.querySelector("[data-lan-temp-confirm-dialog]")) return;
         const pending = snapshots.find(t => t.status === "pending");
-        if (!pending) return;
-        if (e.key === "Enter") {
-            e.preventDefault();
-            e.stopPropagation();
-            acceptLanTempTransfer(plugin as any, pending.id);
-            renderTransfers(true);
-        } else if (e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
-            rejectLanTempTransfer(plugin as any, pending.id);
-            renderTransfers(true);
-        }
+        const interactive = !!target && typeof target.closest === "function"
+            && !!target.closest('button, a[href], summary, [role="button"], [role="link"], [role="tab"]');
+        const action = resolveLanTempReceiveShortcut({
+            key: e.key,
+            defaultPrevented: e.defaultPrevented,
+            isComposing: e.isComposing,
+            altKey: e.altKey,
+            ctrlKey: e.ctrlKey,
+            metaKey: e.metaKey,
+            shiftKey: e.shiftKey,
+            activeTab,
+            confirmDialogOpen: !!document.querySelector("[data-lan-temp-confirm-dialog]"),
+            hasPending: !!pending,
+            targetTag: target?.tagName || "",
+            targetEditable: !!target?.isContentEditable,
+            targetInteractive: interactive,
+        });
+        if (!action || !pending) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (action === "accept") acceptLanTempTransfer(plugin as any, pending.id);
+        else rejectLanTempTransfer(plugin as any, pending.id);
+        renderTransfers(true);
     });
 
     sendTextBtn.addEventListener("click", async () => {
