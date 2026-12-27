@@ -79,6 +79,8 @@ import {
     resolveLanTempReceiveShortcut,
     resolveLanLocalSendPinnedFingerprint,
     shouldLanTempAutoPickBeforeAction0620,
+    createLanTempProgressSampler,
+    isLanTempSendProgressKeyFrame,
     createLanTempScanSlot,
     startLanLocalSendStagedScan,
     setLanTempPendingDestination,
@@ -2668,6 +2670,14 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 dlInfo = `正在下载 ${i + 1}/${items.length}：${f.fileName}…`;
                 renderDownloadSection(true);
                 try {
+                    // 参考 LocalSend 02e478ec / 22d6f2b7：共享下载高频分片进度最多 50 次/秒刷新，完成字节帧直通。
+                    const dlProgressSampler = createLanTempProgressSampler<number>((n) => {
+                        dlInfo = `正在下载 ${i + 1}/${items.length}：${f.fileName}（${fmtSize(n)} / ${fmtSize(f.size)}）`;
+                        if (dlInfoEl.textContent !== dlInfo) dlInfoEl.textContent = dlInfo;
+                    }, {immediate: (n) => {
+                        const total = Number(f.size) || 0;
+                        return total > 0 && n >= total;
+                    }});
                     const res = await lanTempLocalSendDownloadFile(target.baseUrl, {
                         sessionId: prepared.sessionId,
                         fileId: f.id,
@@ -2678,10 +2688,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                         atimeMs: f.atimeMs,
                         fingerprint: target.fingerprint,
                         timeoutMs: 20000,
-                        onProgress: (n) => {
-                            dlInfo = `正在下载 ${i + 1}/${items.length}：${f.fileName}（${fmtSize(n)} / ${fmtSize(f.size)}）`;
-                            if (dlInfoEl.textContent !== dlInfo) dlInfoEl.textContent = dlInfo;
-                        },
+                        onProgress: (n) => { dlProgressSampler.push(n); },
                     });
                     done++;
                     savedDir = res.savedDir;
@@ -3689,14 +3696,19 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         sendStartedAt = Date.now();
         hidePinError();
         renderSendProgress(true);
+        // 参考 LocalSend 02e478ec / 22d6f2b7：两路并发上传按 4MB 分片高频回报，界面重绘限为最多 50 次/秒；
+        // 阶段切换与整体完成帧直通，避免最后 100% 状态被节流丢弃。
+        const sendProgressSampler = createLanTempProgressSampler<LanTempSendProgress>(() => {
+            renderSendProgress(true);
+            renderTransfers();
+        }, {immediate: isLanTempSendProgressKeyFrame});
         try {
             const opts = {
                 message: msgInput.value,
                 signal: controller.signal,
                 onProgress: (p: LanTempSendProgress) => {
                     progress = p;
-                    renderSendProgress(true);
-                    renderTransfers();
+                    sendProgressSampler.push(p);
                 },
             };
             if (text !== undefined) {

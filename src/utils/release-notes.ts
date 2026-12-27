@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.621",
+        title: "临时传送发送与共享下载进度按 50 次/秒节流",
+        body: [
+            "- 参考 LocalSend 既有提交 `02e478ec`（throttle updates）与 `22d6f2b7`（50 updates per second）：临时传送发送进度（本地协议与第三方互传 v2 两路并发上传、文本/剪贴板虚拟文件）和共享下载分片进度，界面重绘限制为最多 50 次/秒（20ms 间隔），避免高速局域网传输时高频分片回调反复重建进度区与接收列表造成卡顿",
+            "- 首个样本、非 uploading 阶段（扫描/校验/等待/完成）与整体字节达到总量的完成帧直通；间隔内的中间帧直接丢弃且不引入定时器兜底，回调异常隔离不打断传输；进度对象仍每次更新，完成提示、取消与失败后的最终渲染不丢最后状态",
+            "- 新增 `LAN_TEMP_PROGRESS_INTERVAL_MS`、`isLanTempSendProgressKeyFrame`、`createLanTempProgressSampler` 与 `lanTempProgress0621ForTest` 9 项自检（`first_uploading_frame_emits`、`burst_coalesced_within_20ms`、`final_byte_frame_bypasses_interval`、`stage_change_keyframes_emit_immediately`、`unknown_total_uploading_not_final`、`zero_total_and_null_are_not_keyframes`、`emit_exception_isolated`、`custom_interval_and_clock_rollback`、`throughput_capped_at_50_per_second`）及 `src/index.ts` 的 `lanTempProgress0621ForTestHook`；全部改动并入现有 `src/api/lan-sync-temp.ts`、`src/components/lan-sync-temp-dialog.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.620",
         title: "未选文件时选设备与链接分享自动弹文件选择器",
         body: [

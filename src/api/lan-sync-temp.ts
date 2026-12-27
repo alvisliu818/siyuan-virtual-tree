@@ -56,6 +56,8 @@ export const LOCALSEND_UPLOAD_IDLE_TIMEOUT_MS = 120000;
 const LOCALSEND_CANCEL_RESPONSE_GRACE_MS = 500;
 // 参考 LocalSend deab2010：网页互传自定义 HTML 模板（目录下 upload.html / download.html / error-403.html），单页最大 2 MiB。
 const LOCALSEND_WEB_CUSTOM_PAGE_MAX_BYTES = 2 * 1024 * 1024;
+// 参考 LocalSend 02e478ec / 22d6f2b7：传输进度最多每 20ms（50 次/秒）刷新一次界面，完成帧不受限。
+export const LAN_TEMP_PROGRESS_INTERVAL_MS = 20;
 const localSendRegisterDialBackInFlight = new Set<string>();
 const TEMP_BODY_LIMIT = 12 * 1024 * 1024;
 const TEMP_PENDING_TTL_MS = 10 * 60 * 1000;
@@ -3659,6 +3661,202 @@ export function lanTempAutoPick0620ForTest(): any {
         const a = shouldLanTempAutoPickBeforeAction0620(false, false, false);
         const b = shouldLanTempAutoPickBeforeAction0620(true, false, true);
         rec("desktop_with_selection_and_idle_never_reopens", a === true && b === false, {a, b});
+    });
+    return {
+        ok: checks.every(c => c.pass),
+        skipped: false,
+        platform: isMobileFrontend() ? "mobile" : "desktop",
+        checks,
+    };
+}
+
+/**
+ * 0.6.621 传输进度关键帧判定（参考 LocalSend 02e478ec / 22d6f2b7 的 is_final 直通）：
+ * 非 uploading 阶段（扫描/校验/等待/完成）与整体字节已达总量时立即刷新，不受 20ms 采样间隔限制。
+ */
+export function isLanTempSendProgressKeyFrame(
+    p: Pick<LanTempSendProgress, "stage" | "bytesDone" | "bytesTotal"> | null | undefined,
+): boolean {
+    if (!p) return false;
+    if (p.stage !== "uploading") return true;
+    const total = Math.max(0, Number(p.bytesTotal) || 0);
+    const done = Math.max(0, Number(p.bytesDone) || 0);
+    return total > 0 && done >= total;
+}
+
+export interface LanTempProgressSampler<T> {
+    /** 推入最新进度；在采样间隔内被合并时返回 false，完成帧/关键帧与首个样本始终返回 true。 */
+    push(value: T): boolean;
+}
+
+/**
+ * 0.6.621 临时传送高频进度采样器（参考 LocalSend 02e478ec 50ms 与 22d6f2b7 20ms 两次收紧）：
+ * 非关键帧两次界面刷新至少间隔 20ms（最多 50 次/秒），直接丢弃间隔内中间帧，不做定时器兜底；
+ * 首个样本与关键帧立即回调，保证完成状态不会被节流吞掉，回调异常也不会打断传输。
+ */
+export function createLanTempProgressSampler<T>(
+    emit: (value: T) => void,
+    opts: {intervalMs?: number; now?: () => number; immediate?: (value: T) => boolean} = {},
+): LanTempProgressSampler<T> {
+    const interval = Math.max(0, Number(opts.intervalMs ?? LAN_TEMP_PROGRESS_INTERVAL_MS) || 0);
+    const now = opts.now || (() => Date.now());
+    let lastEmitAt: number | null = null;
+    return {
+        push(value: T): boolean {
+            const raw = Number(now());
+            const at = Number.isFinite(raw) ? raw : 0;
+            const immediate = opts.immediate ? !!opts.immediate(value) : false;
+            if (!immediate && lastEmitAt !== null && at - lastEmitAt < interval) return false;
+            lastEmitAt = at;
+            try {
+                emit(value);
+            } catch { /* 忽略界面进度回调异常，避免打断传输 */ }
+            return true;
+        },
+    };
+}
+
+export function lanTempProgress0621ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const rec = (name: string, pass: boolean, detail: any = ""): void => {
+        checks.push({name, pass: !!pass, detail: typeof detail === "string" ? detail.slice(0, 600) : JSON.stringify(detail).slice(0, 600)});
+    };
+    const safe = (name: string, fn: () => void): void => {
+        try { fn(); } catch (e: any) { rec(name, false, String(e?.stack || e)); }
+    };
+    const frame = (
+        bytesDone: number,
+        bytesTotal: number,
+        stage: LanTempSendProgress["stage"] = "uploading",
+    ): LanTempSendProgress => ({
+        stage, message: "", current: 1, total: 1, bytesDone, bytesTotal,
+    });
+
+    safe("first_uploading_frame_emits", () => {
+        let clock = 1000;
+        const seen: number[] = [];
+        const s = createLanTempProgressSampler<LanTempSendProgress>(v => seen.push(v.bytesDone), {
+            now: () => clock,
+            immediate: isLanTempSendProgressKeyFrame,
+        });
+        const hit = s.push(frame(10, 100));
+        rec("first_uploading_frame_emits", hit === true && seen.length === 1 && seen[0] === 10, {hit, seen});
+    });
+    safe("burst_coalesced_within_20ms", () => {
+        let clock = 1000;
+        const seen: number[] = [];
+        const s = createLanTempProgressSampler<LanTempSendProgress>(v => seen.push(v.bytesDone), {
+            now: () => clock,
+            immediate: isLanTempSendProgressKeyFrame,
+        });
+        const r1 = s.push(frame(10, 200));
+        clock = 1000;
+        const r2 = s.push(frame(20, 200));
+        clock = 1019;
+        const r3 = s.push(frame(30, 200));
+        clock = 1020;
+        const r4 = s.push(frame(40, 200));
+        clock = 1039;
+        const r5 = s.push(frame(50, 200));
+        clock = 1040;
+        const r6 = s.push(frame(60, 200));
+        const pass = r1 && !r2 && !r3 && r4 && !r5 && r6
+            && seen.length === 3 && seen.join(",") === "10,40,60";
+        rec("burst_coalesced_within_20ms", pass, {r1, r2, r3, r4, r5, r6, seen});
+    });
+    safe("final_byte_frame_bypasses_interval", () => {
+        let clock = 1050;
+        const seen: number[] = [];
+        const s = createLanTempProgressSampler<LanTempSendProgress>(v => seen.push(v.bytesDone), {
+            now: () => clock,
+            immediate: isLanTempSendProgressKeyFrame,
+        });
+        s.push(frame(90, 100));
+        clock = 1055;
+        const finalHit = s.push(frame(100, 100));
+        clock = 1060;
+        const afterFinal = s.push(frame(99, 100));
+        clock = 1074;
+        const tooEarly = s.push(frame(99, 100));
+        clock = 1075;
+        const emitted = s.push(frame(99, 100));
+        const pass = finalHit === true && afterFinal === false && tooEarly === false && emitted === true
+            && seen.join(",") === "90,100,99";
+        rec("final_byte_frame_bypasses_interval", pass, {finalHit, afterFinal, tooEarly, emitted, seen});
+    });
+    safe("stage_change_keyframes_emit_immediately", () => {
+        let clock = 2000;
+        const seen: string[] = [];
+        const s = createLanTempProgressSampler<LanTempSendProgress>(v => seen.push(v.stage), {
+            now: () => clock,
+            immediate: isLanTempSendProgressKeyFrame,
+        });
+        const a = s.push(frame(0, 0, "scanning"));
+        const b = s.push(frame(0, 0, "waiting"));
+        const c = s.push(frame(0, 0, "done"));
+        rec("stage_change_keyframes_emit_immediately",
+            a && b && c && seen.join(",") === "scanning,waiting,done", {a, b, c, seen});
+    });
+    safe("unknown_total_uploading_not_final", () => {
+        const key = isLanTempSendProgressKeyFrame(frame(0, 0));
+        let clock = 3000;
+        const seen: number[] = [];
+        const s = createLanTempProgressSampler<LanTempSendProgress>(v => seen.push(v.bytesDone), {
+            now: () => clock,
+            immediate: isLanTempSendProgressKeyFrame,
+        });
+        const a = s.push(frame(0, 0));
+        const b = s.push(frame(5, 0));
+        rec("unknown_total_uploading_not_final", key === false && a && !b && seen.length === 1, {key, a, b, seen});
+    });
+    safe("zero_total_and_null_are_not_keyframes", () => {
+        const a = isLanTempSendProgressKeyFrame(frame(0, 0));
+        const b = isLanTempSendProgressKeyFrame({stage: "uploading", bytesDone: 5, bytesTotal: 0});
+        const c = isLanTempSendProgressKeyFrame(null);
+        const d = isLanTempSendProgressKeyFrame(frame(5, 5));
+        rec("zero_total_and_null_are_not_keyframes",
+            a === false && b === false && c === false && d === true, {a, b, c, d});
+    });
+    safe("emit_exception_isolated", () => {
+        let clock = 4000;
+        let calls = 0;
+        const s = createLanTempProgressSampler<number>(() => {
+            calls++;
+            if (calls === 1) throw new Error("dom detached");
+        }, {now: () => clock});
+        const a = s.push(1);
+        clock = 4020;
+        const b = s.push(2);
+        rec("emit_exception_isolated", a === true && b === true && calls === 2, {a, b, calls});
+    });
+    safe("custom_interval_and_clock_rollback", () => {
+        let clock = 5000;
+        const s = createLanTempProgressSampler<number>(() => {}, {intervalMs: 50, now: () => clock});
+        const a = s.push(1);
+        clock = 5049;
+        const b = s.push(2);
+        clock = 5050;
+        const c = s.push(3);
+        clock = 5040;
+        const d = s.push(4);
+        clock = 5100;
+        const e = s.push(5);
+        const pass = a && !b && c && !d && e;
+        rec("custom_interval_and_clock_rollback", pass, {a, b, c, d, e});
+    });
+    safe("throughput_capped_at_50_per_second", () => {
+        let clock = 0;
+        const seen: number[] = [];
+        const s = createLanTempProgressSampler<LanTempSendProgress>(v => seen.push(v.bytesDone), {
+            now: () => clock,
+            immediate: isLanTempSendProgressKeyFrame,
+        });
+        for (let i = 1; i <= 1000; i++) {
+            clock = i - 1;
+            s.push(frame(i, 1001));
+        }
+        const pass = seen.length === 50 && seen[0] === 1 && seen[seen.length - 1] === 981;
+        rec("throughput_capped_at_50_per_second", pass, {count: seen.length, first: seen[0], last: seen[seen.length - 1]});
     });
     return {
         ok: checks.every(c => c.pass),
