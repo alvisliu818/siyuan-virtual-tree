@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.614",
+        title: "临时传送超长剩余时间按天展示",
+        body: [
+            "- 参考 LocalSend 既有提交 `07650f46`（feat: improve remaining time display during file transfer）：临时传送 `formatLanTempDuration` 在原有秒 / 分秒 / 时 分格式基础上新增按天展示；剩余时间达到 24 小时及以上时输出「`X 天 Y 小时 Z 分`」（如 `1 天 2 小时 1 分`、`2 天 3 小时 3 分`），不足一天的既有输出保持不变",
+            "- 补充非有限数字保护：`NaN`、`Infinity`、`-Infinity` 统一回退为 `0 秒`，负数继续按 `0 秒` 处理；发送/接收进度 ETA 在超长耗时场景下不再显示成几十小时，而是换算为天/小时/分，网页互传、桌面与移动端共用该格式化函数",
+            "- 新增 `lanTempDuration0614ForTest`（LocalSend 07650f46 参考值 `1 天 0 小时 0 分` / `1 天 1 小时 0 分` / `1 天 2 小时 1 分` / `2 天 0 小时 0 分` / `2 天 3 小时 3 分`、不足一天格式不变、非法数值保护、与 `computeLanTempProgressStats` 的 200 GiB 慢速接收 ETA 联动得到 `4 天 1 小时 5 分`）并接入 `src/index.ts` 的 `lanTempDuration0614ForTestHook`；全部改动并入现有 `src/api/lan-sync-temp.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.613",
         title: "临时传送本机互传识别码展示",
         body: [

@@ -3513,6 +3513,46 @@ export function lanTempVisualHashtags0613ForTest(): any {
     };
 }
 
+/** 0.6.614 自检：超长剩余时间按天/小时/分展示（参考 LocalSend 07650f46，保留不足一天的既有中文格式与非法输入保护）。 */
+export function lanTempDuration0614ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const rec = (name: string, pass: boolean, detail: any = ""): void => {
+        checks.push({name, pass: !!pass, detail: typeof detail === "string" ? detail.slice(0, 600) : JSON.stringify(detail).slice(0, 600)});
+    };
+    const safe = (name: string, fn: () => void): void => {
+        try { fn(); } catch (e: any) { rec(name, false, String(e?.stack || e)); }
+    };
+    safe("duration_days_reference", () => {
+        const got = [86400, 90000, 93660, 172800, 183780].map(formatLanTempDuration);
+        const expected = ["1 天 0 小时 0 分", "1 天 1 小时 0 分", "1 天 2 小时 1 分", "2 天 0 小时 0 分", "2 天 3 小时 3 分"];
+        rec("duration_days_reference", JSON.stringify(got) === JSON.stringify(expected), {got, expected});
+    });
+    safe("duration_under_day_unchanged", () => {
+        const got = [0, 30, 60, 90, 3600, 3660, 86340, 86399].map(formatLanTempDuration);
+        const expected = ["0 秒", "30 秒", "1 分", "1 分 30 秒", "1 小时", "1 小时 1 分", "23 小时 59 分", "23 小时 59 分"];
+        rec("duration_under_day_unchanged", JSON.stringify(got) === JSON.stringify(expected), {got, expected});
+    });
+    safe("duration_invalid_values", () => {
+        const got = [-5, NaN, Infinity, -Infinity].map(formatLanTempDuration);
+        rec("duration_invalid_values", JSON.stringify(got) === JSON.stringify(["0 秒", "0 秒", "0 秒", "0 秒"]), {got});
+    });
+    safe("duration_eta_from_progress_stats", () => {
+        const total = 200 * 1024 * 1024 * 1024;
+        const received = 600 * 1024;
+        const view = {status: "receiving", totalBytes: total, receivedBytes: received, files: [{size: total}], fileReceivedBytes: [received], fileDone: [false]};
+        const stats = computeLanTempProgressStats(view as any, {t: 1000, bytes: 0, speedBps: 0}, 2000);
+        const text = stats.etaSec === null ? "" : formatLanTempDuration(stats.etaSec);
+        rec("duration_eta_from_progress_stats", stats.speedBps === 614400 && stats.etaSec === 349525 && text === "4 天 1 小时 5 分",
+            {speedBps: stats.speedBps, etaSec: stats.etaSec, text});
+    });
+    return {
+        ok: checks.every(c => c.pass),
+        skipped: false,
+        platform: isMobileFrontend() ? "mobile" : "desktop",
+        checks,
+    };
+}
+
 /**
  * 计算接收进度统计：整体百分比、瞬时平滑速度、剩余时间、已完成文件数与当前接收文件。
  * prev 为上一次轮询样本；未提供时速度按 0 处理（等待下一轮计算）。
@@ -3564,16 +3604,25 @@ export function formatLanTempSpeed(bps: number): string {
     return `${(n / 1000 / 1000 / 1000).toFixed(1)} GB/s`;
 }
 
-/** 时长格式化（参考 LocalSend 剩余时间展示：秒 / 分秒 / 时分）。 */
+/** 时长格式化（参考 LocalSend 07650f46 剩余时间展示：秒 / 分秒 / 时 分 / 天 时 分）。 */
 export function formatLanTempDuration(seconds: number): string {
-    const s = Math.max(0, Math.round(Number(seconds) || 0));
+    const raw = Number(seconds);
+    if (!Number.isFinite(raw)) return "0 秒";
+    const s = Math.max(0, Math.round(raw || 0));
     if (s < 60) return `${s} 秒`;
     const m = Math.floor(s / 60);
     const r = s % 60;
     if (m < 60) return r > 0 ? `${m} 分 ${r} 秒` : `${m} 分`;
-    const h = Math.floor(m / 60);
-    const mm = m % 60;
-    return mm > 0 ? `${h} 小时 ${mm} 分` : `${h} 小时`;
+    if (s < 86400) {
+        const h = Math.floor(m / 60);
+        const mm = m % 60;
+        return mm > 0 ? `${h} 小时 ${mm} 分` : `${h} 小时`;
+    }
+    const days = Math.floor(s / 86400);
+    const afterDays = s % 86400;
+    const hours = Math.floor(afterDays / 3600);
+    const minutes = Math.floor((afterDays % 3600) / 60);
+    return `${days} 天 ${hours} 小时 ${minutes} 分`;
 }
 
 /**

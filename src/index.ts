@@ -552,6 +552,7 @@ import {
     lanTempScanAbort0610ForTest,
    lanTempSpeed0611ForTest,
     lanTempVisualHashtags0613ForTest,
+    lanTempDuration0614ForTest,
     lanTempFavoritePin0581ForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     handleLanTempRequest,
@@ -13204,6 +13205,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 0.6.613 自检：本机 IPv4 末位互传识别码去重、顺序与输入解析一致（参考 LocalSend 25b3019c visualId）。 */
     async lanTempVisualHashtags0613ForTestHook(): Promise<any> {
         return lanTempVisualHashtags0613ForTest();
+    }
+
+    /** 0.6.614 自检：超长剩余时间按天/小时/分展示（参考 LocalSend 07650f46）。 */
+    async lanTempDuration0614ForTestHook(): Promise<any> {
+        return lanTempDuration0614ForTest();
     }
 
     /** 测试用：扫描遍历期间子项瞬时缺失（ENOENT/ENOTDIR）不记扫描错误，其他错误仍上报。 */
