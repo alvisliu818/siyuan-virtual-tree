@@ -26545,6 +26545,43 @@ body.syfe-dock-bars-hidden .layout__dockr {
     white-space: nowrap;
 }
 
+.syfe-lanlinks__untrusted {
+    flex: none;
+    font-size: 10px;
+    line-height: 16px;
+    padding: 0 5px;
+    border-radius: 8px;
+    color: var(--b3-theme-error, #dc2626);
+    border: 1px solid var(--b3-theme-error, #dc2626);
+    white-space: nowrap;
+    cursor: pointer;
+    opacity: .9;
+}
+
+.syfe-lanlinks__untrusted--off {
+    color: var(--b3-theme-on-surface-light);
+    border-color: var(--b3-border-color);
+    opacity: .5;
+}
+
+.syfe-lanlinks__untrusted:hover {
+    opacity: 1;
+}
+
+.syfe-lanlinks__auto {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-lanlinks__auto input {
+    margin-top: 2px;
+    flex: none;
+}
+
 .syfe-lanlinks__row--paused .syfe-lanlinks__name,
 .syfe-lanlinks__row--paused .syfe-lanlinks__url {
     opacity: .6;

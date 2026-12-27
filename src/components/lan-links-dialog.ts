@@ -16,6 +16,7 @@ import {
     normalizeLanCompression,
     normalizeLanLinkRateLimit,
     normalizeLanLinkRequestLimitKiB,
+    lanUntrustedLinkViolations,
     parseLinkTicket,
     parseLanLinks,
     removeLink,
@@ -103,6 +104,22 @@ function renderCondForm(link: LanLink): string {
 
 export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
     const store = () => parseLanLinks(plugin.config?.lanLinks);
+    const configTasks = (): any[] => {
+        try {
+            const raw = plugin.config?.lanSyncTasks;
+            const parsed = typeof raw === "string" ? JSON.parse(raw || "[]") : raw;
+            return Array.isArray(parsed) ? parsed : [];
+        } catch {
+            return [];
+        }
+    };
+    const untrustedConflictMessage = (store: LanLinksStore): string => {
+        const conflicts = lanUntrustedLinkViolations(plugin.config, store, configTasks());
+        if (!conflicts.length) return "";
+        const names = conflicts.slice(0, 3).map(c => c.taskName).join("、")
+            + (conflicts.length > 3 ? ` 等 ${conflicts.length} 个任务` : "");
+        return `以下任务未启用加密发送或接收端加密，不能将连接方式设为不受信任设备：${names}`;
+    };
     const save = async (next: LanLinksStore, restart = true): Promise<void> => {
         await saveLanLinks(plugin, next);
         if (restart) await plugin.applyLanLinkChange?.();
@@ -137,6 +154,7 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                         <option value="always">全部数据（always）</option>
                     </select>
                     <label class="syfe-lanlinks__auto"><input type="checkbox" data-field="autoName" checked /> 自动命名</label>
+                    <label class="syfe-lanlinks__auto" title="参考 Syncthing DeviceConfiguration.Untrusted：勾选后该连接方式视为不受信任设备，匹配任务必须勾选「接收端加密目录」或填写加密密码并选择「仅推送」"><input type="checkbox" data-field="untrusted" /> 不受信任设备（仅允许加密发送或接收端加密目录）</label>
                     <button class="b3-button b3-button--outline" data-action="add">添加</button>
                 </div>
                 <div class="syfe-lanlinks__import">
@@ -174,6 +192,7 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                     : (link.url || "未填地址");
                 const lastOk = link.lastOkAt ? new Date(link.lastOkAt).toLocaleString() : "从未连上";
                 const paused = link.paused === true;
+                const untrusted = link.untrusted === true;
                 const condOn = link.role === "agent" && link.conditions?.enabled === true;
                 const condBtn = link.role === "agent"
                     ? `<button class="b3-button b3-button--text" data-cond="${esc(link.id)}" title="设备级自定义同步条件（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE）：仅约束使用该链路的自动/实时同步，手动「立即同步」仍可运行">条件${condOn ? "·开" : ""}</button>`
@@ -190,10 +209,11 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                     <span class="syfe-lanlinks__namewrap">
                         <span class="syfe-lanlinks__name" data-rename="${esc(link.id)}" title="双击改名">${esc(link.name || autoLinkName(link))}</span>
                         <span class="syfe-lanlinks__groupchip${link.group ? "" : " syfe-lanlinks__groupchip--empty"}" data-group-edit="${esc(link.id)}" title="点击设置设备分组（参考 Syncthing DeviceConfiguration.Group）">${link.group ? `分组 ${esc(link.group)}` : "+ 分组"}</span>
+                        <span class="syfe-lanlinks__untrusted${untrusted ? "" : " syfe-lanlinks__untrusted--off"}" data-untrusted-toggle="${esc(link.id)}" title="点击切换是否视为不受信任设备（参考 Syncthing DeviceConfiguration.Untrusted）：不受信任时，匹配任务必须勾选接收端加密目录，或填写加密密码并选择仅推送">${untrusted ? "不受信任·仅加密" : "+ 不受信任"}</span>
                         ${paused ? `<span class="syfe-lanlinks__paused" title="已暂停：使用该连接方式的自动/实时同步会跳过（参考 Syncthing DeviceConfiguration.Paused）">已暂停</span>` : ""}
                     </span>
                     <span class="syfe-lanlinks__url" title="${esc(link.token ? "令牌已设置" : "未设置令牌")}">${esc(target)}</span>
-                    <span class="syfe-lanlinks__meta">${active ? "当前使用" : `最近连通 ${esc(lastOk)}`}${condOn ? " · 设备条件开" : ""}${hasRate ? " · 设备限速开" : ""}${hasReq ? " · 请求预算自定义" : ""}${hasComp ? ` · 设备压缩 ${esc(lanCompressionLabel(link.compression))}` : ""}</span>
+                    <span class="syfe-lanlinks__meta">${active ? "当前使用" : `最近连通 ${esc(lastOk)}`}${condOn ? " · 设备条件开" : ""}${hasRate ? " · 设备限速开" : ""}${hasReq ? " · 请求预算自定义" : ""}${hasComp ? ` · 设备压缩 ${esc(lanCompressionLabel(link.compression))}` : ""}${untrusted ? " · 不受信任" : ""}</span>
                     <span class="syfe-lanlinks__ops">
                         <button class="b3-button b3-button--text" data-rate="${esc(link.id)}" title="${esc(rateTitle)}">限速${hasRate || hasReq || hasComp ? "·开" : ""}</button>
                         ${condBtn}
@@ -237,6 +257,7 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                 showMessage("至少填地址或令牌", 2500, "error");
                 return;
             }
+            const prevActiveId = current.activeId;
             const link = addLink(current, role, {
                 url, token,
                 port: Number(field("port").value) || undefined,
@@ -246,9 +267,20 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                 maxRecvKbps: normalizeLanLinkRateLimit(field("maxRecv").value),
                 maxRequestKiB: normalizeLanLinkRequestLimitKiB(field("maxRequest").value),
                 compression: normalizeLanCompression(field("compression").value),
+                untrusted: field("untrusted").checked || undefined,
                 autoName: field("autoName").checked,
             });
             if (!current.activeId) current.activeId = link.id;
+            if (link.untrusted) {
+                const conflict = untrustedConflictMessage(current);
+                if (conflict) {
+                    removeLink(current, link.id);
+                    current.activeId = prevActiveId;
+                    showMessage(conflict, 5000, "error");
+                    render();
+                    return;
+                }
+            }
             await save(current);
             render();
             showMessage(`已添加:${link.name}`, 2500, "info");
@@ -344,6 +376,29 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
             editingCondId = "";
             render();
             showMessage(link.conditions.enabled ? "设备级同步条件已开启" : "设备级同步条件已保存（未启用）", 2500, "info");
+            return;
+        }
+        const untrustedEl = el.closest("[data-untrusted-toggle]") as HTMLElement | null;
+        if (untrustedEl) {
+            const link = current.links.find(l => l.id === String(untrustedEl.dataset.untrustedToggle || ""));
+            if (!link) return;
+            if (link.untrusted !== true) {
+                link.untrusted = true;
+                const conflict = untrustedConflictMessage(current);
+                if (conflict) {
+                    link.untrusted = undefined;
+                    showMessage(conflict, 5000, "error");
+                    return;
+                }
+                await save(current, false);
+                render();
+                showMessage(`已设为不受信任设备：${link.name || link.id}（仅允许接收端加密目录或仅推送+加密密码任务）`, 3200, "info");
+                return;
+            }
+            link.untrusted = undefined;
+            await save(current, false);
+            render();
+            showMessage(`已取消不受信任标记：${link.name || link.id}`, 2500, "info");
             return;
         }
         const pauseEl = el.closest("[data-pause]") as HTMLElement | null;

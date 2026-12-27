@@ -208,6 +208,8 @@ export interface LanLink {
     compression?: LanCompressionMode;
     /** 设备级自定义同步条件（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE；仅 agent 链路生效） */
     conditions?: LanLinkConditions;
+    /** 不受信任设备（参考 Syncthing DeviceConfiguration.Untrusted）：匹配任务必须为接收端加密目录，或仅推送并填写加密密码 */
+    untrusted?: boolean;
     /** server 链路地址被本机网卡刷新为最新 IP 的时间(随配置同步给接入端,用于判断是否需要跟随换网) */
     urlUpdatedAt?: number;
     createdAt: number;
@@ -341,6 +343,7 @@ export function parseLanLinks(raw: string | undefined | null): LanLinksStore {
             maxRecvKbps: normalizeLanLinkRateLimit(l.maxRecvKbps),
             maxRequestKiB: normalizeLanLinkRequestLimitKiB(l.maxRequestKiB),
             compression: normalizeLanCompression(l.compression),
+            ...(l.untrusted === true ? {untrusted: true} : {}),
             urlUpdatedAt: Number(l.urlUpdatedAt) > 0 ? Number(l.urlUpdatedAt) : undefined,
             conditions: normalizeLinkConditions(l.conditions),
             createdAt: Number(l.createdAt) || Date.now(),
@@ -423,6 +426,7 @@ export function addLink(store: LanLinksStore, role: LanLinkRole, init: Partial<L
         maxRecvKbps: normalizeLanLinkRateLimit(init.maxRecvKbps),
         maxRequestKiB: normalizeLanLinkRequestLimitKiB(init.maxRequestKiB),
         compression: normalizeLanCompression(init.compression),
+        ...(init.untrusted === true ? {untrusted: true} : {}),
         conditions: normalizeLinkConditions(init.conditions),
         createdAt: Date.now(),
     };
@@ -804,6 +808,63 @@ export function matchingLanLinksForTask(config: any, task: LanTaskAddressInput, 
 /** 返回导致该任务被暂停的连接方式（参考 Syncthing DeviceConfiguration.Paused）；未暂停返回 undefined。 */
 export function pausedLanLinkForTask(config: any, task: LanTaskAddressInput): LanLink | undefined {
     return matchingLanLinksForTask(config, task, true).find(l => l.paused === true);
+}
+
+export interface LanUntrustedTaskInput extends LanTaskAddressInput {
+    id?: string;
+    name?: string;
+    direction?: string;
+    folderEncryptionPassword?: string;
+    receiveEncrypted?: boolean;
+}
+
+/**
+ * 不受信任设备（参考 Syncthing DeviceConfiguration.Untrusted）下允许的任务：
+ * - 本端为「接收端加密目录」（FolderTypeReceiveEncrypted）：只接收受信任端推送的密文；
+ * - 或本端为受信任端「加密发送」：仅推送方向且已填写加密密码（folderEncryptionPassword，对应 FolderDevice.EncryptionPassword）。
+ */
+export function lanTaskAllowedForUntrustedLink(task: LanUntrustedTaskInput | null | undefined): boolean {
+    if (!task) return false;
+    if (task.receiveEncrypted === true) return true;
+    return task.direction === "push" && !!String(task.folderEncryptionPassword || "").trim();
+}
+
+/** 找出任务命中的不受信任设备连接方式（含同 pairId 配对组）。 */
+export function untrustedLanLinkForTask(config: any, task: LanUntrustedTaskInput): LanLink | undefined {
+    return matchingLanLinksForTask(config, task, true).find(l => l.untrusted === true);
+}
+
+/** 任务未满足不受信任设备约束时返回中文错误说明；满足或未命中不受信任设备返回空串。 */
+export function lanUntrustedLinkConflictForTask(config: any, task: LanUntrustedTaskInput): string {
+    const link = untrustedLanLinkForTask(config, task);
+    if (!link || lanTaskAllowedForUntrustedLink(task)) return "";
+    const linkName = link.name || link.id;
+    const taskName = task.name || task.id || "(未命名任务)";
+    return `连接方式「${linkName}」已标记为不受信任设备（参考 Syncthing DeviceConfiguration.Untrusted）：任务「${taskName}」必须勾选「接收端加密目录」，或填写加密密码并选择「仅推送」`;
+}
+
+/**
+ * 批量检查任务与指定连接方式列表的冲突（供连接方式对话框保存前校验）：
+ * 返回不满足不受信任设备约束的任务与对应链路名。
+ */
+export function lanUntrustedLinkViolations(
+    config: any,
+    store: LanLinksStore,
+    tasks: LanUntrustedTaskInput[],
+): Array<{taskId: string; taskName: string; linkName: string}> {
+    if (!Array.isArray(tasks) || tasks.length === 0) return [];
+    const tmpConfig = {...(config || {}), lanLinks: JSON.stringify({activeId: store.activeId, links: store.links})};
+    const out: Array<{taskId: string; taskName: string; linkName: string}> = [];
+    for (const task of tasks) {
+        const link = untrustedLanLinkForTask(tmpConfig, task);
+        if (!link || lanTaskAllowedForUntrustedLink(task)) continue;
+        out.push({
+            taskId: String(task.id || ""),
+            taskName: String(task.name || task.id || "(未命名任务)"),
+            linkName: String(link.name || link.id),
+        });
+    }
+    return out;
 }
 
 /**

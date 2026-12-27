@@ -60,7 +60,7 @@ import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileI
 import {openLanPairingDialog, parseLanScannedQrPayload, pickAndDecodeLanQrImage} from "./lan-sync-pairing-dialog";
 import {openSyncScopeTreeDialog} from "./sync-scope-tree-dialog";
 import {lanEncryptionSupported} from "../api/lan-sync-crypto";
-import {formatLanFileSize, normalizeLanCompression, normalizeLanGroupName} from "../utils/lan-links";
+import {formatLanFileSize, lanUntrustedLinkConflictForTask, normalizeLanCompression, normalizeLanGroupName, untrustedLanLinkForTask} from "../utils/lan-links";
 import {scanLanSyncServer} from "../utils/lan-auto-switch";
 import {isSharedStorageBridgeAvailable} from "../api/shared-storage";
 import {openSharedStorageDialog} from "./shared-storage-dialog";
@@ -903,7 +903,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         tasksEl.innerHTML = tasks.map(t => `
             <div class="syfe-lansync__task${t.id === currentId ? " syfe-lansync__task--on" : ""}" data-id="${esc(t.id)}">
                 <span class="syfe-lansync__task-name">${esc(t.name || t.id)}</span>
-                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.ignorePermissions ? " · 忽略权限" : ""}${t.copyOwnershipFromParent ? " · 属主继承" : ""}${t.syncOwnership ? " · 同步属主" : ""}${t.sendOwnership ? " · 发送属主" : ""}${t.syncXattrs ? " · 同步扩展属性" : ""}${t.sendXattrs ? " · 发送扩展属性" : ""}${t.disableSparseFiles ? " · 禁用稀疏文件" : ""}${t.blockPullOrder && normalizeLanSyncBlockPullOrder(t.blockPullOrder) !== "inOrder" ? ` · 块顺序 ${normalizeLanSyncBlockPullOrder(t.blockPullOrder) === "random" ? "随机" : "标准"}` : ""}${t.numConnections && normalizeLanSyncNumConnections(t.numConnections) > 1 ? ` · 并行 ${normalizeLanSyncNumConnections(t.numConnections)} 路` : ""}${t.hashers && normalizeLanSyncHashers(t.hashers) > 0 ? ` · 哈希 ${normalizeLanSyncHashers(t.hashers)} 路` : ""}${t.copiers && normalizeLanSyncCopiers(t.copiers) > 0 ? ` · 复制 ${normalizeLanSyncCopiers(t.copiers)} 路` : ""}${t.blockIndexing === false ? " · 无块索引" : " · 块索引"}${t.blockIndexing !== false && t.crossFolderBlockReuse !== false ? " · 跨文件夹块复用" : ""}${t.receiveEncrypted ? " · 接收端加密" : ""}${String(t.folderEncryptionPassword || "").trim() ? " · 加密发送" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
+                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.ignorePermissions ? " · 忽略权限" : ""}${t.copyOwnershipFromParent ? " · 属主继承" : ""}${t.syncOwnership ? " · 同步属主" : ""}${t.sendOwnership ? " · 发送属主" : ""}${t.syncXattrs ? " · 同步扩展属性" : ""}${t.sendXattrs ? " · 发送扩展属性" : ""}${t.disableSparseFiles ? " · 禁用稀疏文件" : ""}${t.blockPullOrder && normalizeLanSyncBlockPullOrder(t.blockPullOrder) !== "inOrder" ? ` · 块顺序 ${normalizeLanSyncBlockPullOrder(t.blockPullOrder) === "random" ? "随机" : "标准"}` : ""}${t.numConnections && normalizeLanSyncNumConnections(t.numConnections) > 1 ? ` · 并行 ${normalizeLanSyncNumConnections(t.numConnections)} 路` : ""}${t.hashers && normalizeLanSyncHashers(t.hashers) > 0 ? ` · 哈希 ${normalizeLanSyncHashers(t.hashers)} 路` : ""}${t.copiers && normalizeLanSyncCopiers(t.copiers) > 0 ? ` · 复制 ${normalizeLanSyncCopiers(t.copiers)} 路` : ""}${t.blockIndexing === false ? " · 无块索引" : " · 块索引"}${t.blockIndexing !== false && t.crossFolderBlockReuse !== false ? " · 跨文件夹块复用" : ""}${t.receiveEncrypted ? " · 接收端加密" : ""}${String(t.folderEncryptionPassword || "").trim() ? " · 加密发送" : ""}${untrustedLanLinkForTask(plugin.config, t) ? " · 不受信任设备" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
             </div>`).join("");
     };
 
@@ -1263,6 +1263,11 @@ export function openLanSyncDialog(plugin: any): Dialog {
         }
         if (t.folderEncryptionPassword && t.direction !== "push") {
             showMessage("接收端加密任务仅支持「仅推送」方向（受信任端 → 接收端加密目录）", 4500, "error");
+            return;
+        }
+        const untrustedConflict = lanUntrustedLinkConflictForTask(plugin.config, t);
+        if (untrustedConflict) {
+            showMessage(untrustedConflict, 5000, "error");
             return;
         }
         const idx = tasks.findIndex(x => x.id === t.id);

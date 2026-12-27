@@ -89,7 +89,7 @@ import {
 } from "./lan-sync-crypto";
 import {mergeTextThreeWay} from "../diff/text-diff";
 import {autoSwitchLanSyncTask, scanLanSyncServer} from "../utils/lan-auto-switch";
-import {addLink, applyRemoteDeviceNameToLinks, filterPausedLanDialStatuses, lanCompressionLabel, localAgentLink, matchingLanLinksForTask, minLanRateLimit, normalizeLanCompression, normalizeLanGroupName, parseLanLinks, pausedLanLinkForTask, resolveLanLinkRateLimitForTask, resolveLanLinkRequestLimitBytes, resolveLanTaskTarget, serializeLanLinks, withLanOutgoingHeaders, type LanCompressionMode} from "../utils/lan-links";
+import {addLink, applyRemoteDeviceNameToLinks, filterPausedLanDialStatuses, lanCompressionLabel, lanTaskAllowedForUntrustedLink, lanUntrustedLinkConflictForTask, lanUntrustedLinkViolations, localAgentLink, matchingLanLinksForTask, minLanRateLimit, normalizeLanCompression, normalizeLanGroupName, parseLanLinks, pausedLanLinkForTask, resolveLanLinkRateLimitForTask, resolveLanLinkRequestLimitBytes, resolveLanTaskTarget, serializeLanLinks, withLanOutgoingHeaders, type LanCompressionMode} from "../utils/lan-links";
 import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
 import {LAN_HISTORY_MAX_SIDE_BYTES, type LanHistoryFileEntry} from "../utils/lan-history";
 import {
@@ -19345,6 +19345,12 @@ export function assertLanFolderEncryptTaskUsable(task: LanSyncTask): void {
     }
 }
 
+/** 同步执行前校验不受信任设备约束（参考 Syncthing DeviceConfiguration.Untrusted）。 */
+export function assertLanUntrustedLinkTaskUsable(config: any, task: LanSyncTask): void {
+    const conflict = lanUntrustedLinkConflictForTask(config, task);
+    if (conflict) throw new Error(conflict);
+}
+
 // LAN 远端实现:HTTP 对端直连/内核代理/agent 隧道请求(写入返回远端 utimes 后的真实值)
 function lanRemoteFs(task: LanSyncTask, chunked = false, stignoreRules = ""): RemoteFs {
     const fs: RemoteFs = {
@@ -19761,6 +19767,7 @@ async function runLanSyncTaskCore(
     options?: LanSyncRunOptions,
 ): Promise<LanSyncReport> {
     assertLanFolderEncryptTaskUsable(task);
+    assertLanUntrustedLinkTaskUsable(plugin?.config, task);
     const {fs: localFs, root: localRoot} = pickSyncFs(task);
     const releaseAwake = holdScreenAwake();
     // 同步期间本机写盘不是「新改动」:挂起共享根监听,避免把对端内容写回后再推给对端
@@ -25073,6 +25080,106 @@ export async function lanSyncFolderEncrypt0643ForTest(): Promise<any> {
         })(), "stat 返回明文元信息；remove 删除对应密文并更新加密索引，重新加载后仍一致");
     } catch (e: any) {
         record("folder_encrypt_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.644 自检：不受信任设备（参考 Syncthing DeviceConfiguration.Untrusted / ensureNoUntrustedTrustingSharing）。
+ * 覆盖连接方式 untrusted 字段往返、允许任务判定、配对组匹配与冲突、批量校验、运行守卫。
+ */
+export async function lanSyncUntrustedLink0644ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    try {
+        const store = parseLanLinks("");
+        const untrustedServer = addLink(store, "server", {
+            url: "http://192.168.64.10:39444",
+            token: "tok-untrusted-0644",
+            untrusted: true,
+        });
+        untrustedServer.port = undefined;
+        const pairServer = addLink(store, "server", {
+            url: "http://192.168.64.11:39444",
+            token: "tok-untrusted-0644",
+            pairId: untrustedServer.pairId,
+            untrusted: false,
+        });
+        pairServer.port = undefined;
+        const rawRound = parseLanLinks(serializeLanLinks(store));
+        const parsedUntrusted = rawRound.links.find(l => l.id === untrustedServer.id);
+        const parsedPair = rawRound.links.find(l => l.id === pairServer.id);
+        record("link_parse_roundtrip_untrusted",
+            !!parsedUntrusted && parsedUntrusted.untrusted === true
+            && !!parsedPair && parsedPair.untrusted === undefined
+            && !Object.prototype.hasOwnProperty.call(parsedPair, "untrusted")
+            && parseLanLinks(JSON.stringify({activeId: "", links: [{id: "s", role: "server", url: "", token: "", untrusted: "true"}]})).links[0].untrusted === undefined,
+            "serialize/parse 往返保留布尔 true，false/非布尔值不落盘");
+
+        const taskBase = {
+            id: "u-task-0644",
+            name: "untrusted-task",
+            localRoot: "/mem-untrusted-0644",
+            remoteRootId: "root-u-0644",
+            remoteUrl: "http://192.168.64.10:39444",
+            remoteToken: "tok-untrusted-0644",
+            includeRules: "",
+            excludeRules: "",
+        };
+        const plainTask = {...taskBase, direction: "both"} as LanSyncTask;
+        const encSendTask = {...taskBase, direction: "push", folderEncryptionPassword: "pw-0644"} as LanSyncTask;
+        const encWrongDir = {...taskBase, direction: "pull", folderEncryptionPassword: "pw-0644"} as LanSyncTask;
+        const recvTask = {...taskBase, direction: "both", receiveEncrypted: true} as LanSyncTask;
+        const allowPlain = lanTaskAllowedForUntrustedLink(plainTask);
+        const allowEncSend = lanTaskAllowedForUntrustedLink(encSendTask);
+        const allowWrongDir = lanTaskAllowedForUntrustedLink(encWrongDir);
+        const allowRecv = lanTaskAllowedForUntrustedLink(recvTask);
+        record("untrusted_task_eligibility",
+            allowPlain === false && allowEncSend === true && allowWrongDir === false && allowRecv === true,
+            `plain=${allowPlain} encSend=${allowEncSend} wrongDir=${allowWrongDir} recv=${allowRecv}`);
+
+        const config = {lanLinks: serializeLanLinks(store)};
+        const serverConflict = lanUntrustedLinkConflictForTask(config, plainTask);
+        const serverEncOk = lanUntrustedLinkConflictForTask(config, encSendTask);
+        const serverRecvOk = lanUntrustedLinkConflictForTask(config, recvTask);
+        const pairTask = {...plainTask, id: "u-pair-0644", name: "pair-task", remoteUrl: "http://192.168.64.11:39444"};
+        const pairConflict = lanUntrustedLinkConflictForTask(config, pairTask);
+        const otherTask = {...plainTask, id: "u-other-0644", name: "other-task", remoteUrl: "http://192.168.64.99:39444", remoteToken: "tok-other-0644"};
+        const otherOk = lanUntrustedLinkConflictForTask(config, otherTask);
+        record("untrusted_task_matching_and_conflicts",
+            serverConflict.includes("不受信任设备") && serverConflict.includes("untrusted-task")
+            && serverEncOk === "" && serverRecvOk === ""
+            && pairConflict.includes("不受信任设备") && pairConflict.includes("pair-task")
+            && otherOk === "",
+            "命中链路与同 pairId 配对组生效，加密发送/接收端加密目录放行，其他地址不误判");
+
+        const violations = lanUntrustedLinkViolations(config, store, [plainTask, encSendTask, recvTask, pairTask, otherTask]);
+        const violationNames = violations.map(v => v.taskName).sort().join(",");
+        record("untrusted_link_violations_batch",
+            violations.length === 2 && violationNames === "pair-task,untrusted-task"
+            && violations.every(v => v.linkName === untrustedServer.name),
+            `violations=${violations.length} names=${violationNames}`);
+
+        const fakePlugin = {config: {...config, lanSyncMaxFolderConcurrency: 0}, loadData: async () => null, saveData: async () => true} as any;
+        const capture = async (fn: () => Promise<any>): Promise<string> => {
+            try { await fn(); return ""; } catch (e: any) { return String(e?.message || e || ""); }
+        };
+        const runMsg = await capture(() => runLanSyncTask(fakePlugin, plainTask));
+        const previewMsg = await capture(() => runLanSyncTask(fakePlugin, plainTask, true));
+        let directPlainThrow = "";
+        try { assertLanUntrustedLinkTaskUsable(config, plainTask); } catch (e: any) { directPlainThrow = String(e?.message || e || ""); }
+        let directEncPass = true;
+        try { assertLanUntrustedLinkTaskUsable(config, encSendTask); } catch { directEncPass = false; }
+        let directRecvPass = true;
+        try { assertLanUntrustedLinkTaskUsable(config, recvTask); } catch { directRecvPass = false; }
+        record("untrusted_runtime_guard",
+            runMsg.includes("不受信任设备") && previewMsg.includes("不受信任设备")
+            && directPlainThrow.includes("不受信任设备") && directEncPass && directRecvPass,
+            "运行与预演在读写/联网前拒绝未加密任务，加密发送与接收端加密目录通过守卫");
+    } catch (e: any) {
+        record("untrusted_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
 }

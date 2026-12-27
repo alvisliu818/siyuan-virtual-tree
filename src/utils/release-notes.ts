@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.644",
+        title: "局域网同步不受信任设备链路（DeviceConfiguration.Untrusted）",
+        body: [
+            "- 参考 Syncthing DeviceConfiguration.Untrusted / ensureNoUntrustedTrustingSharing / ccCheckEncryption：连接方式新增 untrusted 标记；命中不受信任设备（含同 pairId 配对组）的任务必须为「接收端加密目录」，或填写加密密码并选择「仅推送」",
+            "- 连接方式对话框新增「不受信任设备（仅允许加密发送或接收端加密目录）」复选框与列表「+ 不受信任 / 不受信任·仅加密」切换；设为不受信任前检查现有任务，存在未加密任务时拒绝并列出任务名；任务对话框保存前校验并提示冲突任务；同步/预演运行前守卫，自动/实时同步条件跳过冲突任务",
+            "- 任务列表摘要、诊断摘要与 JSON 导出展示「不受信任设备」状态；新增 lanSyncUntrustedLink0644ForTest() 5 项自检（连接方式字段往返、任务允许规则、配对组匹配与冲突、批量校验、运行/预演守卫），由 lanSyncUntrustedLink0644ForTestHook() 暴露；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.643",
         title: "局域网同步接收端加密镜像（FolderTypeReceiveEncrypted / EncryptionPassword）",
         body: [

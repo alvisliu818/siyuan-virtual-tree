@@ -39,7 +39,7 @@ import {
     summarizeLanSyncReportCompletion,
     SyncContentHooks,
 } from "./lan-sync";
-import {applyLanLinkAddressToTasks, applyLinksToConfig, matchingLanLinksForTask, parseLanLinks, pausedLanLinkForTask, resolveLanTaskTarget, serializeLanLinks} from "../utils/lan-links";
+import {applyLanLinkAddressToTasks, applyLinksToConfig, lanUntrustedLinkConflictForTask, matchingLanLinksForTask, parseLanLinks, pausedLanLinkForTask, resolveLanTaskTarget, serializeLanLinks} from "../utils/lan-links";
 import {getNativeRequire} from "../utils/native-require";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {deviceLocalRoot} from "../utils/sync-root";
@@ -1679,6 +1679,8 @@ export async function evaluateLanRunConditions(task: LanSyncTask, opts?: {forceM
     if (plugin) {
         const pausedLink = pausedLanLinkForTask(plugin.config, task);
         if (pausedLink) return {ok: false, reason: `设备「${pausedLink.name || pausedLink.id}」已暂停（参考 Syncthing DeviceConfiguration.Paused）`};
+        const untrustedConflict = lanUntrustedLinkConflictForTask(plugin.config, task);
+        if (untrustedConflict) return {ok: false, reason: untrustedConflict};
         const globalCond = await evaluateLanGlobalRunConditions(plugin.config);
         if (!globalCond.ok) return {ok: false, reason: `全局运行条件：${globalCond.reason || "当前不满足"}`};
         if (globalCond.reasons?.length) reasons.push(`全局条件：${globalCond.reasons.join("、")}`);
