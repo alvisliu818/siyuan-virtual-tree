@@ -3756,6 +3756,35 @@
     overflow-wrap: anywhere;
 }
 .syfe-lansec__customactions .syfe-lansec__hint { flex: 1 1 160px; min-width: 0; }
+.syfe-lansec__checks {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    padding: 7px 8px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--b3-theme-background) 92%, var(--b3-theme-on-background));
+    font-size: 12px;
+    line-height: 1.5;
+}
+.syfe-lansec__checks.is-fail { border-color: color-mix(in srgb, var(--b3-theme-error, #d93025) 32%, var(--b3-border-color)); }
+.syfe-lansec__checkhead { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.syfe-lansec__check { display: flex; align-items: flex-start; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.syfe-lansec__check-dot {
+    flex: 0 0 auto;
+    width: 7px;
+    height: 7px;
+    margin-top: 5px;
+    border-radius: 50%;
+    background: #188038;
+}
+.syfe-lansec__check--warn .syfe-lansec__check-dot { background: #b26a00; }
+.syfe-lansec__check--fail .syfe-lansec__check-dot { background: var(--b3-theme-error, #d93025); }
+.syfe-lansec__check-label { flex: 0 0 auto; font-weight: 600; opacity: .86; }
+.syfe-lansec__check-msg { flex: 1 1 auto; min-width: 0; opacity: .82; overflow-wrap: anywhere; }
+.syfe-lansec__check--warn .syfe-lansec__check-msg { color: #b26a00; }
+.syfe-lansec__check--fail .syfe-lansec__check-msg { color: var(--b3-theme-error, #d93025); }
 .syfe-lansec__danger { border-color: color-mix(in srgb, var(--b3-theme-error, #d93025) 32%, var(--b3-border-color)); }
 .syfe-lansec__danger .syfe-lansec__btn.is-armed { font-weight: 600; }
 

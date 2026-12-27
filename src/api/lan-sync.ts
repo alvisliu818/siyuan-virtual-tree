@@ -49,7 +49,7 @@ import {deviceLocalRoot, type PlatformScopedRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, saveLocalStateJson, saveLocalStateText} from "../utils/local-state";
 import {lanSyncDataFolderPath} from "../utils/external-storage";
 import {deleteToTrash} from "../utils/trash";
-import {setLanDiscoveryAdvertise, isLanOrLocalHost, normalizeLanAllowedRemoteNets, isLanIpInNets, lanDeviceDisplayName, lanLocalDeviceId, getLocalSendIdentity, verifyLocalSendSelfSignedCert, setLocalSendHttpsEndpoint, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort} from "./lan-sync-discovery";
+import {setLanDiscoveryAdvertise, isLanOrLocalHost, normalizeLanAllowedRemoteNets, isLanIpInNets, lanDeviceDisplayName, lanLocalDeviceId, getLocalSendIdentity, verifyLocalSendSelfSignedCert, setLocalSendHttpsEndpoint, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, ensureLocalSendIdentityApplied} from "./lan-sync-discovery";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest} from "./lan-sync-pending";
 import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
@@ -6668,15 +6668,55 @@ async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, li
     recordLanVerbose("server", `局域网互传 HTTPS 旁路已启动 端口 ${port}`, {fingerprint: identity.fingerprint});
 }
 
-/** 重置证书身份后重启 LocalSend HTTPS 旁路（不影响主 HTTP 同步服务）；主服务未运行则仅在下次启动生效。 */
-export async function restartLocalSendHttpsServer(plugin: PluginWithConfig): Promise<{port: number; error: string}> {
-    if (!isLanSyncServerRunning()) return {port: 0, error: ""};
+/** 重置证书身份后重启 LocalSend HTTPS 旁路（不影响主 HTTP 同步服务）；主服务未运行则仅在下次启动生效。
+ *  应用自定义证书时传入期望指纹：重启后核验实际生效身份，若证书被回退（如加载失败回退自动生成）或旁路启动失败，
+ *  恢复上一份证书身份并重新启动（参考 Syncthing Android applyCertChangeWithVerify）。 */
+export async function restartLocalSendHttpsServer(
+    plugin: PluginWithConfig,
+    opts?: {expectedFingerprint?: string},
+): Promise<{port: number; error: string; rolledBack?: boolean; fingerprint?: string}> {
+    const expected = String(opts?.expectedFingerprint || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
+    if (!isLanSyncServerRunning()) {
+        if (expected) {
+            const ensured = await ensureLocalSendIdentityApplied(plugin, expected);
+            if (!ensured.ok) {
+                return {port: 0, error: ensured.error || "自定义证书未能生效", rolledBack: ensured.rolledBack === true, fingerprint: ensured.fingerprint};
+            }
+        }
+        return {port: 0, error: ""};
+    }
     try {
         await startLocalSendHttpsServer(plugin, reqNode(), normalizeLanSyncListenHost(plugin.config?.lanSyncListenHost));
     } catch (e) {
         setLocalSendHttpsEndpoint(0, String((e as Error)?.message || e).slice(0, 200));
     }
     const ep = getLocalSendHttpsEndpoint();
+    if (expected) {
+        const ensured = await ensureLocalSendIdentityApplied(
+            plugin,
+            expected,
+            ep.error ? {forceReason: `HTTPS 互传旁路重启失败：${ep.error}`} : undefined,
+        );
+        if (!ensured.ok) {
+            if (ensured.rolledBack === true) {
+                try {
+                    await startLocalSendHttpsServer(plugin, reqNode(), normalizeLanSyncListenHost(plugin.config?.lanSyncListenHost));
+                } catch (e) {
+                    setLocalSendHttpsEndpoint(0, String((e as Error)?.message || e).slice(0, 200));
+                }
+                const restoredEp = getLocalSendHttpsEndpoint();
+                const extra = restoredEp.error ? `；恢复原证书后 HTTPS 旁路仍不可用：${restoredEp.error}` : "";
+                return {
+                    port: restoredEp.port,
+                    error: `${ensured.error || "自定义证书未能生效，已恢复原证书身份"}${extra}`,
+                    rolledBack: true,
+                    fingerprint: ensured.fingerprint,
+                };
+            }
+            return {port: ep.port, error: ensured.error || "自定义证书未能生效", rolledBack: false};
+        }
+        return {port: ep.port, error: ep.error, fingerprint: ensured.fingerprint};
+    }
     return {port: ep.port, error: ep.error};
 }
 

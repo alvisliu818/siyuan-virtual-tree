@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.597",
+        title: "自定义 HTTPS 证书校验加固与回滚",
+        body: [
+            "- 参考 Syncthing Android 既有提交 `da8016d1`（enhancement(custom http cert): Improved custom http certificate and key validation）：自定义 HTTPS 证书导入此前没有文件大小上限，也不区分加密私钥；私钥仅按证书算法粗略匹配；应用后只重启 HTTPS 旁路而不核验实际生效证书，若自定义证书加载失败静默回退自动证书，新配置仍留在磁盘且自动证书可能被重新生成覆盖；诊断窗口也没有导入前的逐项校验反馈",
+            "- 校验增强：证书与私钥原始输入上限 64 KB；直接拒绝 PKCS#8 `ENCRYPTED PRIVATE KEY` 与传统 PEM 的 `DEK-Info:` / `Proc-Type: 4,ENCRYPTED` 加密私钥并提示先解密；私钥独立解析（PKCS#8/RSA/EC）后与证书公钥算法比对，RSA/EC/Ed25519/Ed448 之外或算法不一致直接判失败；匹配校验优先 `x509.checkPrivateKey`，不可用或抛错时使用签名探针（Ed25519/Ed448 纯 EdDSA），无法校验降级为 WARN 而非误判；返回分项 PASS/WARN/FAIL 检查结果，证书身份页在选择证书与私钥后即时展示导入前校验面板，存在 FAIL 时禁用「应用自定义证书」",
+            "- 应用后核验与失败回滚：`applyCustomLocalSendIdentity` 保存后记录上一份证书身份快照（自定义证书/私钥/指纹、TLS 指纹与原自动证书/私钥、内存缓存）；`restartLocalSendHttpsServer` 支持期望指纹，重启后由 `verifyLocalSendIdentityApplied` / `ensureLocalSendIdentityApplied` 核验配置与当前生效身份仍为刚导入证书，若加载失败回退自动证书、指纹不一致或 HTTPS 旁路启动失败则调用 `rollbackLocalSendIdentityApply` 恢复上一份证书身份并重新启动旁路，界面明确提示「自定义证书未生效，已恢复原证书身份」；修复自定义证书失效回退时误用自定义指纹校验自动证书、导致自动证书被覆盖的问题，回退现在保留原自动证书与私钥并同步恢复真实指纹",
+            "- 新增 `lanTempCustomCert0597ForTest` 自检与 `lanTempCustomCert0597ForTestHook`（桌面 17 项：64 KB 限制、加密 PKCS#8/传统加密私钥拒绝、公钥冒充/不完整 PEM 拒绝、合法证书 8 项分项检查、RSA 密钥不匹配、EC 私钥与 RSA 证书算法不匹配、真实加密私钥拒绝、应用/核验/加载失败回退/重启失败回滚/成功后提交快照；移动端 7 项纯输入与无加密环境断言）；全部改动并入现有 `src/api/lan-sync-discovery.ts`、`src/api/lan-sync.ts`、`src/components/lan-network-troubleshoot-dialog.ts`、`src/styles/lan-sync-extra.scss` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.596",
         title: "出站 HTTP 连接收口与上传超时加固",
         body: [

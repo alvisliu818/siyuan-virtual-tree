@@ -48,12 +48,46 @@ const LS_TLS_FP_KEY = "lanTempLocalSendTlsFingerprint";
 const LS_CUSTOM_CERT_KEY = "lanTempLocalSendCustomCert";
 const LS_CUSTOM_KEY_KEY = "lanTempLocalSendCustomKey";
 const LS_CUSTOM_FP_KEY = "lanTempLocalSendCustomFingerprint";
+// 自定义证书与私钥文件上限（参考 Syncthing Android 自定义 HTTPS 证书校验：64 KB 足以容纳完整 PEM 链，
+// 同时避免过大输入占用配置与渲染进程内存）。
+const LS_CUSTOM_PEM_MAX_BYTES = 64 * 1024;
 const LS_HTTPS_DEFAULT_PORT = 53317;
 let lsIdentityCache: {certPem: string; keyPem: string; fingerprint: string; custom?: boolean} | null = null;
 let lsIdentityCustom = false;
 let lsIdentityCustomError = "";
+interface LocalSendIdentityApplySnapshot {
+    cert: any;
+    key: any;
+    fp: any;
+    tlsFp: any;
+    tlsCert: any;
+    tlsKey: any;
+    cache: {certPem: string; keyPem: string; fingerprint: string; custom?: boolean} | null;
+    custom: boolean;
+    err: string;
+}
+let lsLastApplyRollback: {snapshot: LocalSendIdentityApplySnapshot; expectedFingerprint: string} | null = null;
 let lsHttpsPort = 0;
 let lsHttpsError = "";
+
+export type LocalSendCustomCheckStatus = "pass" | "warn" | "fail";
+export interface LocalSendCustomIdentityCheck {
+    id: string;
+    label: string;
+    status: LocalSendCustomCheckStatus;
+    message: string;
+}
+export interface LocalSendCustomIdentityValidation {
+    ok: boolean;
+    certPem?: string;
+    keyPem?: string;
+    fingerprint?: string;
+    error?: string;
+    warnings: string[];
+    checks: LocalSendCustomIdentityCheck[];
+    certAlgorithm?: string;
+    keyAlgorithm?: string;
+}
 
 function lsDerLength(n: number): Buffer {
     if (n < 128) return Buffer.from([n]);
@@ -160,17 +194,58 @@ function rawBytesToBuffer(raw: string | Uint8Array | ArrayBuffer): Buffer {
     return Buffer.from(new Uint8Array(raw as ArrayBuffer));
 }
 
-/** 规范化自定义证书输入：支持 PEM 文本或 DER 二进制（自动转为 PEM CERTIFICATE）。 */
+/** 输入原始字节数（不依赖 Buffer，移动端也可执行大小上限校验）。 */
+function localStorageInputByteLength(raw: string | Uint8Array | ArrayBuffer): number {
+    if (typeof raw === "string") {
+        try {
+            if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(raw).length;
+        } catch { /* 回退到近似长度 */ }
+        return raw.length * 2;
+    }
+    if (ArrayBuffer.isView(raw as any)) return (raw as Uint8Array).byteLength;
+    return (raw as ArrayBuffer).byteLength || 0;
+}
+
+function canonicalLocalSendKeyAlgorithm(raw: unknown): string {
+    const s = String(raw || "").trim().toLowerCase();
+    if (s === "rsa" || s === "rsa-pss" || s === "rsassa-pss") return "rsa";
+    if (s === "ec" || s === "ecdsa" || s === "ec-public" || s === "ec-private") return "ec";
+    if (s === "ed25519" || s === "eddsa") return "ed25519";
+    if (s === "ed448") return "ed448";
+    if (s === "dsa") return "dsa";
+    if (s === "x25519") return "x25519";
+    if (s === "x448") return "x448";
+    return s;
+}
+
+function localSendKeyAlgorithmLabel(canonical: string): string {
+    switch (canonical) {
+        case "rsa": return "RSA";
+        case "ec": return "EC";
+        case "ed25519": return "Ed25519";
+        case "ed448": return "Ed448";
+        case "dsa": return "DSA";
+        case "x25519": return "X25519";
+        case "x448": return "X448";
+        default: return canonical ? canonical.toUpperCase() : "未知";
+    }
+}
+
+/** 规范化自定义证书输入：支持 PEM 文本或 DER 二进制（自动转为 PEM CERTIFICATE）；原始文件上限 64 KB。 */
 export function normalizeLocalSendCertificateInput(raw: string | Uint8Array | ArrayBuffer): {ok: boolean; certPem?: string; error?: string} {
     try {
+        const size = localStorageInputByteLength(raw);
+        if (size > LS_CUSTOM_PEM_MAX_BYTES) {
+            return {ok: false, error: `证书文件过大（${size} 字节），证书与私钥文件上限为 64 KB`};
+        }
         let text = "";
         if (typeof raw === "string") {
-            text = raw.trim();
+            text = raw.replace(/^\uFEFF/, "").trim();
         } else {
             const bytes = rawBytesToBuffer(raw);
             const head = bytes.subarray(0, 24).toString("ascii").replace(/^\uFEFF/, "").trimStart();
             if (head.startsWith("-----BEGIN")) {
-                text = bytes.toString("utf8").trim();
+                text = bytes.toString("utf8").replace(/^\uFEFF/, "").trim();
             } else if (bytes.length > 0) {
                 const b64 = bytes.toString("base64").match(/.{1,64}/g) || [];
                 text = `-----BEGIN CERTIFICATE-----\n${b64.join("\n")}\n-----END CERTIFICATE-----`;
@@ -186,19 +261,37 @@ export function normalizeLocalSendCertificateInput(raw: string | Uint8Array | Ar
     }
 }
 
-/** 规范化自定义私钥输入：仅接受 PEM 文本（PKCS#8 / RSA / EC PRIVATE KEY）。 */
+/** 规范化自定义私钥输入：仅接受未加密的 PEM 文本（PKCS#8 / RSA / EC PRIVATE KEY）；原始文件上限 64 KB。 */
 export function normalizeLocalSendPrivateKeyInput(raw: string | Uint8Array | ArrayBuffer): {ok: boolean; keyPem?: string; error?: string} {
     try {
+        const size = localStorageInputByteLength(raw);
+        if (size > LS_CUSTOM_PEM_MAX_BYTES) {
+            return {ok: false, error: `私钥文件过大（${size} 字节），证书与私钥文件上限为 64 KB`};
+        }
         let text = "";
-        if (typeof raw === "string") text = raw.trim();
+        if (typeof raw === "string") text = raw.replace(/^\uFEFF/, "").trim();
         else {
             const bytes = rawBytesToBuffer(raw);
             if (bytes.includes(0)) return {ok: false, error: "私钥文件需为 PEM 文本格式"};
             text = bytes.toString("utf8").replace(/^\uFEFF/, "").trim();
         }
         if (!text) return {ok: false, error: "私钥内容为空"};
-        if (!/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(text) || !/-----END [A-Z0-9 ]*PRIVATE KEY-----/.test(text)) {
-            return {ok: false, error: "私钥需为 PEM 格式（例如 -----BEGIN PRIVATE KEY-----）"};
+        // 加密私钥两种形态：PKCS#8 的 ENCRYPTED PRIVATE KEY，以及传统 OpenSSL PEM 的 DEK-Info / Proc-Type 头。
+        // 参考 Syncthing Android 自定义 HTTPS 证书校验：直接判失败，不再乐观允许应用。
+        if (/-----BEGIN ENCRYPTED PRIVATE KEY-----/.test(text)
+            || /(?:^|\r?\n)\s*DEK-Info\s*:/i.test(text)
+            || /(?:^|\r?\n)\s*Proc-Type\s*:\s*4\s*,\s*ENCRYPTED\b/i.test(text)) {
+            return {ok: false, error: "私钥已加密，当前无法使用加密私钥，请先解密后再导入"};
+        }
+        const begin = /-----BEGIN ([A-Z0-9 ]+)-----/.exec(text);
+        if (!begin) return {ok: false, error: "私钥需为 PEM 格式（例如 -----BEGIN PRIVATE KEY-----）"};
+        const label = begin[1];
+        if (label !== "PRIVATE KEY" && label !== "RSA PRIVATE KEY" && label !== "EC PRIVATE KEY") {
+            if (label.includes("PRIVATE KEY")) return {ok: false, error: "不支持的私钥格式，仅支持 PKCS#8、RSA 与 EC 私钥"};
+            return {ok: false, error: "私钥文件需包含 PRIVATE KEY 块（支持 PKCS#8、RSA、EC 格式）"};
+        }
+        if (!text.includes(`-----END ${label}-----`)) {
+            return {ok: false, error: `私钥 PEM 块不完整：缺少 -----END ${label}-----`};
         }
         return {ok: true, keyPem: text.endsWith("\n") ? text : text + "\n"};
     } catch (e) {
@@ -206,42 +299,153 @@ export function normalizeLocalSendPrivateKeyInput(raw: string | Uint8Array | Arr
     }
 }
 
-/** 校验自定义证书与私钥：证书须自签且在有效期内、私钥须与证书匹配，指纹 = SHA-256(DER)。 */
+/** 校验自定义证书与私钥：证书须自签且在有效期内、私钥须未加密且与证书匹配，指纹 = SHA-256(DER)。
+ *  返回分项 PASS/WARN/FAIL 结果供导入前校验面板展示；参考 Syncthing Android 自定义 HTTPS 证书校验增强。 */
 export function validateCustomLocalSendIdentity(
     certRaw: string | Uint8Array | ArrayBuffer,
     keyRaw: string | Uint8Array | ArrayBuffer,
-): {ok: boolean; certPem?: string; keyPem?: string; fingerprint?: string; error?: string} {
+): LocalSendCustomIdentityValidation {
+    const checks: LocalSendCustomIdentityCheck[] = [];
+    const pushCheck = (id: string, label: string, status: LocalSendCustomCheckStatus, message: string): void => {
+        checks.push({id, label, status, message});
+    };
+    const finish = (extra: Partial<LocalSendCustomIdentityValidation> = {}): LocalSendCustomIdentityValidation => {
+        const firstFail = checks.find(c => c.status === "fail");
+        const warnings = checks.filter(c => c.status === "warn").map(c => c.message);
+        return {
+            ok: !firstFail,
+            warnings,
+            checks,
+            ...(firstFail ? {error: firstFail.message} : {}),
+            ...extra,
+        };
+    };
     const certNorm = normalizeLocalSendCertificateInput(certRaw);
-    if (!certNorm.ok || !certNorm.certPem) return {ok: false, error: certNorm.error || "证书无效"};
+    if (!certNorm.ok || !certNorm.certPem) {
+        pushCheck("certificate", "证书格式", "fail", certNorm.error || "证书无效");
+        return finish();
+    }
+    pushCheck("certificate", "证书格式", "pass", "证书 PEM/DER 格式可解析");
     const keyNorm = normalizeLocalSendPrivateKeyInput(keyRaw);
-    if (!keyNorm.ok || !keyNorm.keyPem) return {ok: false, error: keyNorm.error || "私钥无效"};
+    if (!keyNorm.ok || !keyNorm.keyPem) {
+        const keyError = keyNorm.error || "私钥无效";
+        const isEncrypted = keyError.includes("加密");
+        pushCheck(isEncrypted ? "keyEncrypted" : "keyFormat", isEncrypted ? "私钥加密检查" : "私钥格式", "fail", keyError);
+        return finish({certPem: certNorm.certPem});
+    }
+    pushCheck("keyEncrypted", "私钥加密检查", "pass", "私钥未加密");
+    pushCheck("keyFormat", "私钥格式", "pass", "私钥 PEM 格式可解析");
     const req = getNativeRequire();
     const crypto = req?.("crypto");
     if (!crypto?.X509Certificate || typeof crypto.createPrivateKey !== "function") {
-        return {ok: false, error: "当前环境不支持解析证书与私钥"};
+        pushCheck("crypto", "加密环境", "fail", "当前环境不支持解析证书与私钥");
+        return finish({certPem: certNorm.certPem, keyPem: keyNorm.keyPem});
     }
-    const checked = verifyLocalSendSelfSignedCert(Buffer.from(certNorm.certPem, "utf8"));
-    if (!checked.ok || !checked.fingerprint) {
-        return {ok: false, error: `证书不可用：${checked.error || "需为有效期内的自签名证书"}`};
-    }
+    let x509: any;
     try {
-        const x509 = new crypto.X509Certificate(certNorm.certPem);
-        const priv = crypto.createPrivateKey(keyNorm.keyPem);
-        if (typeof x509.checkPrivateKey === "function" && !x509.checkPrivateKey(priv)) {
-            return {ok: false, error: "私钥与证书不匹配"};
-        }
+        x509 = new crypto.X509Certificate(certNorm.certPem);
     } catch (e) {
-        return {ok: false, error: `私钥不可用：${String((e as Error)?.message || e).slice(0, 180)}`};
+        pushCheck("certificate", "证书解析", "fail", `证书无法解析：${String((e as Error)?.message || e).slice(0, 160)}`);
+        return finish({certPem: certNorm.certPem, keyPem: keyNorm.keyPem});
     }
-    return {ok: true, certPem: certNorm.certPem, keyPem: keyNorm.keyPem, fingerprint: checked.fingerprint};
+    const from = x509.validFromDate instanceof Date ? x509.validFromDate.getTime() : Date.parse(String(x509.validFrom || ""));
+    const to = x509.validToDate instanceof Date ? x509.validToDate.getTime() : Date.parse(String(x509.validTo || ""));
+    const now = Date.now();
+    if (!Number.isFinite(from) || !Number.isFinite(to) || now < from || now > to) {
+        pushCheck("validity", "证书有效期", "fail", `证书不在有效期内（${String(x509.validFrom || "未知")} ~ ${String(x509.validTo || "未知")}）`);
+    } else {
+        pushCheck("validity", "证书有效期", "pass", `证书在有效期内（${String(x509.validFrom || "")} ~ ${String(x509.validTo || "")}）`);
+    }
+    let selfSignedOk = false;
+    try {
+        selfSignedOk = typeof x509.verify === "function" ? !!x509.verify(x509.publicKey) : false;
+    } catch {
+        selfSignedOk = false;
+    }
+    if (!selfSignedOk) {
+        pushCheck("selfSigned", "证书自签名", "fail", "证书自签名无效，需导入自签名证书");
+    } else {
+        pushCheck("selfSigned", "证书自签名", "pass", "证书自签名校验通过");
+    }
+    const fingerprint = String(x509.fingerprint256 || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
+    if (!fingerprint) {
+        pushCheck("fingerprint", "证书指纹", "fail", "无法计算证书指纹");
+    } else {
+        pushCheck("fingerprint", "证书指纹", "pass", `SHA-256 指纹 ${fingerprint.slice(0, 16)}…`);
+    }
+    let priv: any;
+    try {
+        priv = crypto.createPrivateKey(keyNorm.keyPem);
+    } catch (e) {
+        pushCheck("keyFormat", "私钥解析", "fail", `私钥不可用：${String((e as Error)?.message || e).slice(0, 160)}`);
+        return finish({certPem: certNorm.certPem, keyPem: keyNorm.keyPem, fingerprint: fingerprint || undefined});
+    }
+    const keyAlg = canonicalLocalSendKeyAlgorithm(priv?.asymmetricKeyType);
+    const certAlg = canonicalLocalSendKeyAlgorithm(x509.publicKey?.asymmetricKeyType);
+    const keyAlgLabel = localSendKeyAlgorithmLabel(keyAlg);
+    const certAlgLabel = localSendKeyAlgorithmLabel(certAlg);
+    if (!keyAlg || !["rsa", "ec", "ed25519", "ed448"].includes(keyAlg)) {
+        pushCheck("keyAlgorithm", "私钥算法", "fail", `不支持用于 HTTPS 的私钥算法：${keyAlgLabel}`);
+    } else if (certAlg && keyAlg !== certAlg) {
+        pushCheck("keyAlgorithm", "私钥算法", "fail", `私钥与证书算法不匹配（证书：${certAlgLabel}，私钥：${keyAlgLabel}）`);
+    } else {
+        pushCheck("keyAlgorithm", "私钥算法", "pass", `私钥算法：${keyAlgLabel}，与证书一致`);
+    }
+    let matchOk: boolean | null = null;
+    let matchWarning = "";
+    if (checks.some(c => c.id === "keyAlgorithm" && c.status === "fail")) {
+        matchOk = false;
+        pushCheck("keyMatch", "私钥匹配", "fail", "私钥与证书算法不一致，无法配对使用");
+    } else {
+        try {
+            if (typeof x509.checkPrivateKey === "function") {
+                matchOk = !!x509.checkPrivateKey(priv);
+            } else {
+                throw new Error("checkPrivateKey unavailable");
+            }
+        } catch {
+            // checkPrivateKey 不可用或个别算法抛错时，用签名探针校验（Ed25519/Ed448 使用纯 EdDSA 签名）。
+            try {
+                const probe = Buffer.from("syfe-lansend-identity-probe", "utf8");
+                const digest = keyAlg === "ed25519" || keyAlg === "ed448" ? null : "sha256";
+                const sig = crypto.sign(digest, probe, priv);
+                matchOk = typeof crypto.verify === "function" ? !!crypto.verify(digest, probe, x509.publicKey, sig) : null;
+                if (matchOk === null) matchWarning = "当前环境无法进一步校验私钥与证书是否匹配，应用时将再次核验";
+            } catch {
+                matchOk = null;
+                matchWarning = "当前环境无法进一步校验私钥与证书是否匹配，应用时将再次核验";
+            }
+        }
+        if (matchOk === true) pushCheck("keyMatch", "私钥匹配", "pass", "私钥与证书匹配");
+        else if (matchOk === false) pushCheck("keyMatch", "私钥匹配", "fail", "私钥与证书不匹配");
+        else pushCheck("keyMatch", "私钥匹配", "warn", matchWarning || "无法校验私钥与证书是否匹配");
+    }
+    return finish({
+        certPem: certNorm.certPem,
+        keyPem: keyNorm.keyPem,
+        fingerprint: fingerprint || undefined,
+        certAlgorithm: certAlgLabel,
+        keyAlgorithm: keyAlgLabel,
+    });
 }
 
-/** 应用自定义 LocalSend HTTPS 证书身份（参考 Syncthing Android 自定义 HTTPS 证书），立即持久化。 */
+function restoreLocalSendConfigValue(cfg: any, key: string, value: any): void {
+    if (value === undefined) {
+        try { delete cfg[key]; } catch { cfg[key] = undefined; }
+    } else {
+        cfg[key] = value;
+    }
+}
+
+/** 应用自定义 LocalSend HTTPS 证书身份（参考 Syncthing Android 自定义 HTTPS 证书），立即持久化。
+ *  保存成功后记录上一份证书身份快照；HTTPS 旁路重启后由 verifyLocalSendIdentityApplied / ensureLocalSendIdentityApplied 核验，
+ *  若实际生效证书被回退为自动生成证书则恢复快照。 */
 export async function applyCustomLocalSendIdentity(
     plugin: any,
     certRaw: string | Uint8Array | ArrayBuffer,
     keyRaw: string | Uint8Array | ArrayBuffer,
-): Promise<{ok: boolean; fingerprint?: string; error?: string}> {
+    opts?: {persist?: boolean},
+): Promise<{ok: boolean; fingerprint?: string; error?: string; warnings?: string[]}> {
     const pl = plugin || pluginRef;
     const checked = validateCustomLocalSendIdentity(certRaw, keyRaw);
     if (!checked.ok || !checked.certPem || !checked.keyPem || !checked.fingerprint) {
@@ -249,11 +453,13 @@ export async function applyCustomLocalSendIdentity(
     }
     const cfg = pl?.config;
     if (!cfg || typeof cfg !== "object") return {ok: false, error: "无法读取插件配置"};
-    const prev = {
+    const prev: LocalSendIdentityApplySnapshot = {
         cert: cfg[LS_CUSTOM_CERT_KEY],
         key: cfg[LS_CUSTOM_KEY_KEY],
         fp: cfg[LS_CUSTOM_FP_KEY],
         tlsFp: cfg[LS_TLS_FP_KEY],
+        tlsCert: cfg[LS_TLS_CERT_KEY],
+        tlsKey: cfg[LS_TLS_KEY_KEY],
         cache: lsIdentityCache,
         custom: lsIdentityCustom,
         err: lsIdentityCustomError,
@@ -265,20 +471,112 @@ export async function applyCustomLocalSendIdentity(
     lsIdentityCache = {certPem: checked.certPem, keyPem: checked.keyPem, fingerprint: checked.fingerprint, custom: true};
     lsIdentityCustom = true;
     lsIdentityCustomError = "";
-    try {
-        const {saveConfig} = await import("../utils/config");
-        await saveConfig(pl, cfg);
-    } catch (e) {
-        cfg[LS_CUSTOM_CERT_KEY] = prev.cert;
-        cfg[LS_CUSTOM_KEY_KEY] = prev.key;
-        cfg[LS_CUSTOM_FP_KEY] = prev.fp;
-        cfg[LS_TLS_FP_KEY] = prev.tlsFp;
-        lsIdentityCache = prev.cache;
-        lsIdentityCustom = prev.custom;
-        lsIdentityCustomError = prev.err;
-        return {ok: false, error: `保存配置失败：${String((e as Error)?.message || e).slice(0, 180)}`};
+    if (opts?.persist !== false) {
+        try {
+            const {saveConfig} = await import("../utils/config");
+            await saveConfig(pl, cfg);
+        } catch (e) {
+            restoreLocalSendConfigValue(cfg, LS_CUSTOM_CERT_KEY, prev.cert);
+            restoreLocalSendConfigValue(cfg, LS_CUSTOM_KEY_KEY, prev.key);
+            restoreLocalSendConfigValue(cfg, LS_CUSTOM_FP_KEY, prev.fp);
+            restoreLocalSendConfigValue(cfg, LS_TLS_FP_KEY, prev.tlsFp);
+            restoreLocalSendConfigValue(cfg, LS_TLS_CERT_KEY, prev.tlsCert);
+            restoreLocalSendConfigValue(cfg, LS_TLS_KEY_KEY, prev.tlsKey);
+            lsIdentityCache = prev.cache;
+            lsIdentityCustom = prev.custom;
+            lsIdentityCustomError = prev.err;
+            return {ok: false, error: `保存配置失败：${String((e as Error)?.message || e).slice(0, 180)}`};
+        }
     }
-    return {ok: true, fingerprint: checked.fingerprint};
+    lsLastApplyRollback = {snapshot: prev, expectedFingerprint: checked.fingerprint};
+    return {ok: true, fingerprint: checked.fingerprint, warnings: checked.warnings};
+}
+
+/** 核验刚应用的自定义证书是否仍是当前生效身份（参考 Syncthing Android applyCertChangeWithVerify：
+ *  防止服务端无法加载新证书时静默回退到自动生成证书）。 */
+export function verifyLocalSendIdentityApplied(plugin: any, expectedFingerprint: string): {ok: boolean; actualFingerprint?: string; error?: string} {
+    const pl = plugin || pluginRef;
+    const expected = String(expectedFingerprint || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
+    if (!expected) return {ok: false, error: "缺少期望的证书指纹"};
+    const cfg = pl?.config;
+    if (!cfg || typeof cfg !== "object") return {ok: false, error: "无法读取插件配置"};
+    const customCert = String(cfg[LS_CUSTOM_CERT_KEY] || "").trim();
+    const customKey = String(cfg[LS_CUSTOM_KEY_KEY] || "").trim();
+    if (!customCert || !customKey) return {ok: false, error: "自定义证书配置已被清除"};
+    const checked = validateCustomLocalSendIdentity(customCert, customKey);
+    if (!checked.ok || !checked.fingerprint) {
+        return {ok: false, error: checked.error || "自定义证书校验失败"};
+    }
+    if (checked.fingerprint !== expected) {
+        return {
+            ok: false,
+            actualFingerprint: checked.fingerprint,
+            error: `自定义证书指纹与期望不一致（期望 ${expected.slice(0, 16)}…，实际 ${checked.fingerprint.slice(0, 16)}…）`,
+        };
+    }
+    const current = getLocalSendIdentity(pl);
+    if (!current?.fingerprint || current.fingerprint !== expected || current.custom !== true) {
+        return {
+            ok: false,
+            actualFingerprint: current?.fingerprint,
+            error: `当前生效证书已不是刚导入的自定义证书（实际 ${String(current?.fingerprint || "无").slice(0, 16)}…）`,
+        };
+    }
+    return {ok: true, actualFingerprint: current.fingerprint};
+}
+
+/** 回滚最近一次应用的自定义证书身份（恢复快照中的证书/私钥配置与内存缓存）。 */
+export async function rollbackLocalSendIdentityApply(
+    plugin?: any,
+    opts?: {persist?: boolean},
+): Promise<{ok: boolean; fingerprint?: string; error?: string}> {
+    const pl = plugin || pluginRef;
+    const pending = lsLastApplyRollback;
+    if (!pending) return {ok: false, error: "没有可回滚的自定义证书变更"};
+    const cfg = pl?.config;
+    if (!cfg || typeof cfg !== "object") return {ok: false, error: "无法读取插件配置"};
+    const snap = pending.snapshot;
+    restoreLocalSendConfigValue(cfg, LS_CUSTOM_CERT_KEY, snap.cert);
+    restoreLocalSendConfigValue(cfg, LS_CUSTOM_KEY_KEY, snap.key);
+    restoreLocalSendConfigValue(cfg, LS_CUSTOM_FP_KEY, snap.fp);
+    restoreLocalSendConfigValue(cfg, LS_TLS_FP_KEY, snap.tlsFp);
+    restoreLocalSendConfigValue(cfg, LS_TLS_CERT_KEY, snap.tlsCert);
+    restoreLocalSendConfigValue(cfg, LS_TLS_KEY_KEY, snap.tlsKey);
+    lsIdentityCache = snap.cache;
+    lsIdentityCustom = snap.custom;
+    lsIdentityCustomError = snap.err;
+    if (opts?.persist !== false) {
+        try {
+            const {saveConfig} = await import("../utils/config");
+            await saveConfig(pl, cfg);
+        } catch (e) {
+            return {ok: false, error: `恢复配置失败：${String((e as Error)?.message || e).slice(0, 180)}`};
+        }
+    }
+    lsLastApplyRollback = null;
+    const restoredFp = String(snap.fp || snap.cache?.fingerprint || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
+    return {ok: true, fingerprint: restoredFp || undefined};
+}
+
+/** 应用后核验并在失败时回滚（参考 Syncthing Android 的 FAILED_CERT_REJECTED / FAILED_NOT_ONLINE 处理）。 */
+export async function ensureLocalSendIdentityApplied(
+    plugin: any,
+    expectedFingerprint: string,
+    opts?: {persist?: boolean; forceReason?: string},
+): Promise<{ok: boolean; rolledBack?: boolean; fingerprint?: string; error?: string}> {
+    const verified = opts?.forceReason
+        ? {ok: false, error: opts.forceReason}
+        : verifyLocalSendIdentityApplied(plugin, expectedFingerprint);
+    if (verified.ok) {
+        lsLastApplyRollback = null;
+        return {ok: true, fingerprint: verified.actualFingerprint};
+    }
+    const reason = verified.error || "HTTPS 服务未使用刚导入的自定义证书";
+    const rolled = await rollbackLocalSendIdentityApply(plugin, {persist: opts?.persist});
+    if (rolled.ok) {
+        return {ok: false, rolledBack: true, fingerprint: rolled.fingerprint, error: `证书未能生效，已恢复之前的证书身份：${reason}`};
+    }
+    return {ok: false, rolledBack: false, error: `证书未能生效，且回滚失败：${rolled.error || reason}`};
 }
 
 /** 读取/生成并持久化本机 LocalSend HTTPS 证书身份（自定义证书优先，缺失或损坏时回退自动生成）。 */
@@ -318,15 +616,26 @@ export function getLocalSendIdentity(plugin?: any): {certPem: string; keyPem: st
         const certPem = String(cfg[LS_TLS_CERT_KEY] || "").trim();
         const keyPem = String(cfg[LS_TLS_KEY_KEY] || "").trim();
         const fp = String(cfg[LS_TLS_FP_KEY] || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
-        if (certPem && keyPem && fp) {
+        const fallbackFromCustom = !!(String(cfg[LS_CUSTOM_CERT_KEY] || "").trim() && String(cfg[LS_CUSTOM_KEY_KEY] || "").trim());
+        if (certPem && keyPem) {
             if (lsIdentityCache && !lsIdentityCache.custom && lsIdentityCache.certPem === certPem && lsIdentityCache.keyPem === keyPem) return lsIdentityCache;
             const req = getNativeRequire();
             const crypto = req?.("crypto");
             try {
                 const x509 = new crypto.X509Certificate(certPem);
                 const parsedFp = String(x509.fingerprint256 || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
-                if (parsedFp === fp) {
-                    lsIdentityCache = {certPem, keyPem, fingerprint: fp, custom: false};
+                let keyMatches = true;
+                if (typeof x509.checkPrivateKey === "function") {
+                    try { keyMatches = !!x509.checkPrivateKey(crypto.createPrivateKey(keyPem)); } catch { keyMatches = false; }
+                }
+                // 自定义证书失效回退时，cfg 里的 TLS 指纹可能还指向自定义证书；此时只要原自动证书与私钥仍配对应恢复原自动身份，
+                // 不再把自动证书覆盖成全新生成的一张（防止回滚时丢失原自动证书）。
+                if (parsedFp && keyMatches && (parsedFp === fp || fallbackFromCustom)) {
+                    lsIdentityCache = {certPem, keyPem, fingerprint: parsedFp, custom: false};
+                    if (parsedFp !== fp) {
+                        cfg[LS_TLS_FP_KEY] = parsedFp;
+                        void import("../utils/config").then(({saveConfig}) => saveConfig(pl, cfg)).catch(() => undefined);
+                    }
                     return lsIdentityCache;
                 }
             } catch {
@@ -356,10 +665,153 @@ export function getLocalSendIdentity(plugin?: any): {certPem: string; keyPem: st
     return lsIdentityCache;
 }
 
+/** 0.6.597 自检：自定义 HTTPS 证书/私钥校验加固与应用后指纹核验/回滚（参考 Syncthing Android da8016d1）。 */
+export async function lanTempCustomCert0597ForTest(plugin?: any): Promise<any> {
+    const checks: {name: string; pass: boolean; detail?: string}[] = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        let text = "";
+        if (detail !== undefined) {
+            try { text = typeof detail === "string" ? detail : JSON.stringify(detail); } catch { text = String(detail); }
+        }
+        checks.push({name, pass, ...(text ? {detail: text.slice(0, 420)} : {})});
+    };
+    const max = LS_CUSTOM_PEM_MAX_BYTES;
+    const certBig = normalizeLocalSendCertificateInput("A".repeat(max + 1));
+    rec("cert_size_limit", certBig.ok === false && String(certBig.error || "").includes("64 KB"), certBig);
+    const keyBig = normalizeLocalSendPrivateKeyInput(`-----BEGIN PRIVATE KEY-----\n${"A".repeat(max)}\n-----END PRIVATE KEY-----`);
+    rec("key_size_limit", keyBig.ok === false && String(keyBig.error || "").includes("64 KB"), keyBig);
+    const encPkcs8 = normalizeLocalSendPrivateKeyInput("-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIB\n-----END ENCRYPTED PRIVATE KEY-----");
+    rec("encrypted_pkcs8_rejected", encPkcs8.ok === false && String(encPkcs8.error || "").includes("加密"), encPkcs8);
+    const encLegacy = normalizeLocalSendPrivateKeyInput("-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0011223344556677\nMIIB\n-----END RSA PRIVATE KEY-----");
+    rec("encrypted_legacy_rejected", encLegacy.ok === false && String(encLegacy.error || "").includes("加密"), encLegacy);
+    const pubAsKey = normalizeLocalSendPrivateKeyInput("-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----");
+    rec("public_key_rejected_as_private", pubAsKey.ok === false && String(pubAsKey.error || "").includes("PRIVATE KEY"), pubAsKey);
+    const brokenBlock = normalizeLocalSendPrivateKeyInput("-----BEGIN PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----");
+    rec("mismatched_pem_block_rejected", brokenBlock.ok === false && String(brokenBlock.error || "").includes("PRIVATE KEY"), brokenBlock);
+
+    const req = getNativeRequire();
+    const crypto = req?.("crypto");
+    const hasCrypto = !!crypto?.X509Certificate && typeof crypto.createPrivateKey === "function";
+    if (!hasCrypto) {
+        const noCrypto = validateCustomLocalSendIdentity(
+            "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
+            "-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----",
+        );
+        rec("crypto_unavailable_reported", noCrypto.ok === false && noCrypto.checks.some(c => c.id === "crypto" && c.status === "fail"), {ok: noCrypto.ok, error: noCrypto.error});
+        return {ok: checks.every(c => c.pass), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node crypto，仅执行纯输入校验断言"};
+    }
+
+    const g1 = generateLocalSendIdentity();
+    const g2 = generateLocalSendIdentity();
+    const vOk = validateCustomLocalSendIdentity(g1.certPem, g1.keyPem);
+    rec("valid_identity_passes_with_checks", vOk.ok === true && vOk.fingerprint === g1.fingerprint
+        && vOk.checks.length >= 8 && vOk.checks.every(c => c.status !== "fail")
+        && vOk.certAlgorithm === "RSA" && vOk.keyAlgorithm === "RSA",
+        {ok: vOk.ok, fpMatch: vOk.fingerprint === g1.fingerprint, certAlg: vOk.certAlgorithm, keyAlg: vOk.keyAlgorithm, checks: vOk.checks.map(c => `${c.id}:${c.status}`)});
+    const vMismatch = validateCustomLocalSendIdentity(g1.certPem, g2.keyPem);
+    rec("mismatched_key_rejected", vMismatch.ok === false && String(vMismatch.error || "").includes("不匹配")
+        && vMismatch.checks.some(c => c.id === "keyMatch" && c.status === "fail"),
+        {ok: vMismatch.ok, error: vMismatch.error, checks: vMismatch.checks.filter(c => c.id === "keyMatch")});
+    let ecKeyPem = "";
+    try {
+        ecKeyPem = String(crypto.generateKeyPairSync("ec", {namedCurve: "prime256v1"}).privateKey.export({type: "pkcs8", format: "pem"}));
+    } catch { /* 环境不支持 EC 密钥生成 */ }
+    if (ecKeyPem) {
+        const vAlg = validateCustomLocalSendIdentity(g1.certPem, ecKeyPem);
+        rec("algorithm_mismatch_rejected", vAlg.ok === false && String(vAlg.error || "").includes("算法不匹配")
+            && vAlg.checks.some(c => c.id === "keyAlgorithm" && c.status === "fail"),
+            {ok: vAlg.ok, error: vAlg.error, checks: vAlg.checks.filter(c => c.id === "keyAlgorithm")});
+    } else {
+        rec("algorithm_mismatch_rejected", true, "skip: EC key generation unavailable");
+    }
+    let encryptedPem = "";
+    try {
+        encryptedPem = String(crypto.generateKeyPairSync("rsa", {
+            modulusLength: 1024,
+            privateKeyEncoding: {type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: "syfe-test"},
+        }).privateKey);
+    } catch { /* 环境不支持加密私钥导出 */ }
+    if (encryptedPem) {
+        const vEnc = validateCustomLocalSendIdentity(g1.certPem, encryptedPem);
+        rec("encrypted_real_key_rejected", vEnc.ok === false
+            && vEnc.checks.some(c => c.id === "keyEncrypted" && c.status === "fail"),
+            {ok: vEnc.ok, error: vEnc.error, checks: vEnc.checks.filter(c => c.id === "keyEncrypted" || c.id === "keyFormat")});
+    } else {
+        rec("encrypted_real_key_rejected", true, "skip: encrypted key export unavailable");
+    }
+
+    // 用内存假插件验证应用、指纹核验与失败回滚（persist:false，不写真实配置）。
+    const prevConfig = {...(plugin?.config || {})};
+    const fake: any = {
+        config: {
+            ...prevConfig,
+            [LS_CUSTOM_CERT_KEY]: "",
+            [LS_CUSTOM_KEY_KEY]: "",
+            [LS_CUSTOM_FP_KEY]: "",
+            [LS_TLS_CERT_KEY]: g1.certPem,
+            [LS_TLS_KEY_KEY]: g1.keyPem,
+            [LS_TLS_FP_KEY]: g1.fingerprint,
+        },
+    };
+    try {
+        resetLocalSendIdentityCacheForTest();
+        const autoBefore = getLocalSendIdentity(fake);
+        rec("fake_initial_auto_identity", autoBefore?.fingerprint === g1.fingerprint && autoBefore.custom !== true, {fpMatch: autoBefore?.fingerprint === g1.fingerprint, custom: autoBefore?.custom});
+        const badApply = await applyCustomLocalSendIdentity(fake, g1.certPem, g2.keyPem, {persist: false});
+        rec("invalid_apply_keeps_previous_identity", badApply.ok === false
+            && fake.config[LS_CUSTOM_CERT_KEY] === "" && getLocalSendIdentity(fake)?.fingerprint === g1.fingerprint,
+            {ok: badApply.ok, error: badApply.error});
+        const applied = await applyCustomLocalSendIdentity(fake, g2.certPem, g2.keyPem, {persist: false});
+        const verified = verifyLocalSendIdentityApplied(fake, g2.fingerprint);
+        rec("apply_and_verify_custom_identity", applied.ok === true && verified.ok === true
+            && fake.config[LS_TLS_FP_KEY] === g2.fingerprint
+            && getLocalSendIdentity(fake)?.fingerprint === g2.fingerprint && getLocalSendIdentity(fake)?.custom === true,
+            {applied: applied.ok, verified: verified.ok, error: verified.error});
+        // 模拟证书/私钥在加载时失效或服务端回退：核验应识别并恢复上一份自动证书。
+        fake.config[LS_CUSTOM_KEY_KEY] = g1.keyPem;
+        const verifyRejected = verifyLocalSendIdentityApplied(fake, g2.fingerprint);
+        rec("fallback_detected_by_verify", verifyRejected.ok === false && !!verifyRejected.error, verifyRejected);
+        const ensured = await ensureLocalSendIdentityApplied(fake, g2.fingerprint, {persist: false});
+        const afterRollback = getLocalSendIdentity(fake);
+        rec("rollback_restores_previous_identity", ensured.ok === false && ensured.rolledBack === true
+            && ensured.fingerprint === g1.fingerprint
+            && fake.config[LS_CUSTOM_CERT_KEY] === "" && fake.config[LS_CUSTOM_KEY_KEY] === ""
+            && fake.config[LS_TLS_FP_KEY] === g1.fingerprint
+            && afterRollback?.fingerprint === g1.fingerprint && afterRollback?.custom !== true,
+            {ensured, fpMatch: afterRollback?.fingerprint === g1.fingerprint, custom: afterRollback?.custom, customCertBlank: fake.config[LS_CUSTOM_CERT_KEY] === ""});
+        // 服务端重启失败（forceReason）同样应回滚到上一份证书身份。
+        const applied2 = await applyCustomLocalSendIdentity(fake, g2.certPem, g2.keyPem, {persist: false});
+        const ensured2 = await ensureLocalSendIdentityApplied(fake, g2.fingerprint, {persist: false, forceReason: "HTTPS 互传旁路启动失败"});
+        rec("restart_failure_rolls_back", applied2.ok === true && ensured2.ok === false && ensured2.rolledBack === true
+            && fake.config[LS_CUSTOM_CERT_KEY] === "" && getLocalSendIdentity(fake)?.fingerprint === g1.fingerprint,
+            ensured2);
+        // 正常核验通过后应清理快照，后续无待回滚变更。
+        const applied3 = await applyCustomLocalSendIdentity(fake, g2.certPem, g2.keyPem, {persist: false});
+        const ensured3 = await ensureLocalSendIdentityApplied(fake, g2.fingerprint, {persist: false});
+        const rollbackAfterCommit = await rollbackLocalSendIdentityApply(fake, {persist: false});
+        rec("successful_verify_commits_snapshot", applied3.ok === true && ensured3.ok === true
+            && fake.config[LS_CUSTOM_CERT_KEY] === g2.certPem && rollbackAfterCommit.ok === false,
+            {ensured: ensured3.ok, rollbackAfterCommit: rollbackAfterCommit.ok});
+    } finally {
+        // 恢复模块级证书缓存为真实插件当前身份，避免污染运行态。
+        resetLocalSendIdentityCacheForTest();
+        try { getLocalSendIdentity(plugin); } catch { /* 忽略 */ }
+    }
+    return {
+        ok: checks.every(c => c.pass),
+        skipped: false,
+        platform: "desktop",
+        checks,
+        checksPassed: checks.filter(c => c.pass).length,
+        checksTotal: checks.length,
+    };
+}
+
 export function resetLocalSendIdentityCacheForTest(): void {
     lsIdentityCache = null;
     lsIdentityCustom = false;
     lsIdentityCustomError = "";
+    lsLastApplyRollback = null;
 }
 
 export interface LocalSendIdentityDetails {
@@ -440,6 +892,7 @@ export async function resetLocalSendIdentity(plugin?: any): Promise<{ok: boolean
         lsIdentityCache = next;
         lsIdentityCustom = false;
         lsIdentityCustomError = "";
+        lsLastApplyRollback = null;
         const cfg = pl?.config;
         if (cfg && typeof cfg === "object") {
             cfg[LS_TLS_CERT_KEY] = next.certPem;
