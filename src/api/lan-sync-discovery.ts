@@ -37,6 +37,105 @@ const RECENT_PEER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const RECENT_PEER_MAX = 50;
 const RECENT_PEER_NAME_MAX = 80;
 
+/**
+ * 清理远端设备名/发送方别名等单行展示文本（参考 LocalSend 564389bd cli/src/sanitize.rs single_line）：
+ * 制表符与换行折成空格，其余 C0/DEL/C1 控制字符移除，避免远端输入伪造日志换行、终端转义或破坏通知/界面。
+ */
+export function sanitizeLanRemoteSingleLineText(raw: unknown): string {
+    let out = "";
+    for (const ch of String(raw ?? "")) {
+        if (ch === "\t" || ch === "\n" || ch === "\r") {
+            out += " ";
+            continue;
+        }
+        const cp = ch.codePointAt(0) ?? 0;
+        if (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f)) continue;
+        out += ch;
+    }
+    return out;
+}
+
+/** 清理远端多行文本（参考 LocalSend 564389bd multi_line）：CRLF/孤立 CR 归一为 LF，保留 \n 与 \t，其余控制字符移除。 */
+export function sanitizeLanRemoteMultiLineText(raw: unknown): string {
+    const chars = Array.from(String(raw ?? ""));
+    let out = "";
+    for (let i = 0; i < chars.length; i++) {
+        const ch = chars[i];
+        if (ch === "\r") {
+            if (chars[i + 1] === "\n") i++;
+            out += "\n";
+            continue;
+        }
+        if (ch === "\n" || ch === "\t") {
+            out += ch;
+            continue;
+        }
+        const cp = ch.codePointAt(0) ?? 0;
+        if (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f)) continue;
+        out += ch;
+    }
+    return out;
+}
+
+/** 规范化远端设备别名：单行清理、去首尾空白并截断到 120 字符；清理后为空时返回 fallback。 */
+export function normalizeLanRemoteAlias(raw: unknown, fallback = ""): string {
+    const cleaned = sanitizeLanRemoteSingleLineText(raw).trim().slice(0, 120);
+    return cleaned || String(fallback || "");
+}
+
+/** 调试/测试：0.6.605 远端字符串控制字符清理（参考 LocalSend 564389bd，跨端纯逻辑）。 */
+export function lanSyncRemoteText0605ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const rec = (name: string, pass: boolean, detail: any = ""): void => {
+        checks.push({name, pass: !!pass, detail: typeof detail === "string" ? detail.slice(0, 500) : JSON.stringify(detail).slice(0, 500)});
+    };
+    try {
+        const ansi = sanitizeLanRemoteSingleLineText("\x1b[31mred\x1b[0m");
+        const mixed = sanitizeLanRemoteSingleLineText("a\r\nb\tc\nd");
+        const c0delc1 = sanitizeLanRemoteSingleLineText("x\u0000\u0007\u007f\u0085\u009fy");
+        const unicode = sanitizeLanRemoteSingleLineText(" 手机📱-LAN ");
+        rec("single_line_strips_controls_folds_whitespace",
+            ansi === "[31mred[0m" && mixed === "a  b c d" && c0delc1 === "xy" && unicode === " 手机📱-LAN ",
+            {ansi, mixed, c0delc1, unicode});
+    } catch (e: any) {
+        rec("single_line_strips_controls_folds_whitespace", false, String(e?.stack || e));
+    }
+    try {
+        const lineEndings = sanitizeLanRemoteMultiLineText("a\r\nb\rc\nd\te");
+        const osc = sanitizeLanRemoteMultiLineText("\x1b]0;title\x07text");
+        const nul = sanitizeLanRemoteMultiLineText("a\u0000b\u007fc");
+        rec("multi_line_normalizes_crlf_keeps_tab_newline",
+            lineEndings === "a\nb\nc\nd\te" && osc === "]0;titletext" && nul === "abc",
+            {lineEndings, osc, nul});
+    } catch (e: any) {
+        rec("multi_line_normalizes_crlf_keeps_tab_newline", false, String(e?.stack || e));
+    }
+    try {
+        const trimmed = normalizeLanRemoteAlias(" \x1b[31m 手机 \u0007 ");
+        const longAlias = normalizeLanRemoteAlias("设".repeat(130));
+        const onlyControls = normalizeLanRemoteAlias("\u0001\u0002\u007f", "局域网设备");
+        const emptyFallback = normalizeLanRemoteAlias(null, "局域网设备");
+        const noFallback = normalizeLanRemoteAlias("\u0000", "");
+        rec("alias_trims_truncates_and_uses_fallback",
+            trimmed === "[31m 手机" && longAlias.length === 120
+            && onlyControls === "局域网设备" && emptyFallback === "局域网设备" && noFallback === "",
+            {trimmed, longLen: longAlias.length, onlyControls, emptyFallback, noFallback});
+    } catch (e: any) {
+        rec("alias_trims_truncates_and_uses_fallback", false, String(e?.stack || e));
+    }
+    try {
+        const alias = normalizeLanRemoteAlias("发送方\u001b[2J\n名字");
+        const cleanedAgain = normalizeLanRemoteAlias(alias);
+        rec("alias_idempotent_after_cleanup",
+            alias === "发送方[2J 名字" && cleanedAgain === alias
+            && sanitizeLanRemoteMultiLineText(sanitizeLanRemoteMultiLineText("a\r\nb\rc")) === "a\nb\nc",
+            {alias, cleanedAgain});
+    } catch (e: any) {
+        rec("alias_idempotent_after_cleanup", false, String(e?.stack || e));
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
 // ===== 第三方局域网互传 v2 HTTPS/mTLS 证书身份（参考 LocalSend packages/core/src/crypto/cert.rs） =====
 // 官方客户端默认启用 HTTPS：双方共用同一张 RSA-2048 自签证书既作服务端证书也作客户端证书，
 // 指纹 = SHA-256(DER) 大写十六进制；发现公告 fingerprint 在 HTTPS 模式下换成证书指纹。
@@ -2433,7 +2532,7 @@ export function setLanDiscoveryLocalSendAnnouncementHandler(handler: LanDiscover
 }
 
 function notifyLanDiscoveryFavoriteAlias(record: LanDiscoveryDeviceRecord, alias: unknown): void {
-    const name = String(alias || "").trim().slice(0, 120);
+    const name = normalizeLanRemoteAlias(alias);
     if (!name || !discoveryFavoriteAliasUpdater) return;
     try {
         discoveryFavoriteAliasUpdater(record.deviceId, name, record.fingerprint || "");
@@ -2522,7 +2621,7 @@ function ensureDiscoveryRecord(input: {
     const record: LanDiscoveryDeviceRecord = {
         deviceId,
         fingerprint: fp || "",
-        alias: String(input.alias || "").trim().slice(0, 120),
+        alias: normalizeLanRemoteAlias(input.alias),
         protocol: input.protocol || (deviceId.startsWith("localsend:") ? "localsend" : "syfe"),
         confirmed: false,
         verified: false,
@@ -2706,9 +2805,10 @@ export function recordLanDeviceMulticast(input: LanDiscoveryObservationInput): {
     if (discoveryObservationIgnored(record, channel.protocol)) return {ignored: true, record: cloneDiscoveryRecord(record)};
     const wasConfirmed = record.confirmed;
     if (!wasConfirmed) {
-        if (input.alias) record.alias = String(input.alias).trim().slice(0, 120);
-        if (input.protocolVersion) record.version = String(input.protocolVersion).slice(0, 40);
-        if (input.deviceModel) record.deviceModel = String(input.deviceModel).slice(0, 80);
+        const alias = normalizeLanRemoteAlias(input.alias);
+        if (alias) record.alias = alias;
+        if (input.protocolVersion) record.version = sanitizeLanRemoteSingleLineText(input.protocolVersion).slice(0, 40);
+        if (input.deviceModel) record.deviceModel = sanitizeLanRemoteSingleLineText(input.deviceModel).slice(0, 80);
         if (input.download !== undefined) record.download = input.download === true;
         if (!record.fingerprint && input.fingerprint) record.fingerprint = String(input.fingerprint).trim().toUpperCase();
         // 未确认设备的公告只补充一个未测试通道（同地址已有通道不覆盖状态）
@@ -2742,9 +2842,10 @@ export function recordLanDeviceReached(input: LanDiscoveryObservationInput & {ce
     }
     record.confirmed = true;
     discoveryConfirmationCount++;
-    if (input.alias) record.alias = String(input.alias).trim().slice(0, 120);
-    if (input.protocolVersion) record.version = String(input.protocolVersion).slice(0, 40);
-    if (input.deviceModel) record.deviceModel = String(input.deviceModel).slice(0, 80);
+    const reachedAlias = normalizeLanRemoteAlias(input.alias);
+    if (reachedAlias) record.alias = reachedAlias;
+    if (input.protocolVersion) record.version = sanitizeLanRemoteSingleLineText(input.protocolVersion).slice(0, 40);
+    if (input.deviceModel) record.deviceModel = sanitizeLanRemoteSingleLineText(input.deviceModel).slice(0, 80);
     if (input.download !== undefined) record.download = input.download === true;
     if (!record.fingerprint && (certFp || input.fingerprint)) record.fingerprint = String(certFp || input.fingerprint).trim().toUpperCase();
     if (channel.protocol === "https") {
@@ -2755,7 +2856,7 @@ export function recordLanDeviceReached(input: LanDiscoveryObservationInput & {ce
     }
     discoveryApplyReached(record, channel, now);
     pushDiscoveryLog(record, {type: "outbound", timestamp: now, channel: discoveryChannelKey(channel)});
-    if (input.alias) notifyLanDiscoveryFavoriteAlias(record, input.alias);
+    if (reachedAlias) notifyLanDiscoveryFavoriteAlias(record, reachedAlias);
     return {ignored: false, record: cloneDiscoveryRecord(record)};
 }
 
@@ -2791,16 +2892,17 @@ export function recordLanDeviceInbound(input: LanDiscoveryObservationInput & {ce
     }
     record.confirmed = true;
     discoveryConfirmationCount++;
-    if (input.alias) record.alias = String(input.alias).trim().slice(0, 120);
-    if (input.protocolVersion) record.version = String(input.protocolVersion).slice(0, 40);
-    if (input.deviceModel) record.deviceModel = String(input.deviceModel).slice(0, 80);
+    const inboundAlias = normalizeLanRemoteAlias(input.alias);
+    if (inboundAlias) record.alias = inboundAlias;
+    if (input.protocolVersion) record.version = sanitizeLanRemoteSingleLineText(input.protocolVersion).slice(0, 40);
+    if (input.deviceModel) record.deviceModel = sanitizeLanRemoteSingleLineText(input.deviceModel).slice(0, 80);
     if (input.download !== undefined) record.download = input.download === true;
     const claimedFp = String(input.fingerprint || "").trim().toUpperCase();
     if (!record.fingerprint && (certFp || claimedFp)) record.fingerprint = String(certFp || claimedFp).trim().toUpperCase();
     if (tlsVerified) discoveryMarkVerified(record);
     if (!channelPort) {
         pushDiscoveryLog(record, {type: "inbound", timestamp: now, channel: `${protocol}://${formatLanHostForUrl(host)}`});
-        if (input.alias) notifyLanDiscoveryFavoriteAlias(record, input.alias);
+        if (inboundAlias) notifyLanDiscoveryFavoriteAlias(record, inboundAlias);
         return {ignored: false, record: cloneDiscoveryRecord(record)};
     }
     const channel: LanDiscoveryChannel = {
@@ -3765,7 +3867,7 @@ export function observeLocalSendRegisterPeer(probe: {
     if (version && !/^2(?:\.|$)/.test(version)) return null;
     const peer: LanPeer = {
         deviceId: peerId,
-        name: String(probe?.name || "局域网互传设备").trim().slice(0, RECENT_PEER_NAME_MAX) || "局域网互传设备",
+        name: normalizeLanRemoteAlias(probe?.name, "局域网互传设备").slice(0, RECENT_PEER_NAME_MAX) || "局域网互传设备",
         address,
         port,
         roots: [],
@@ -3776,7 +3878,7 @@ export function observeLocalSendRegisterPeer(probe: {
         tempSenderId: fingerprint,
         protocol: "localsend",
         version,
-        deviceModel: String(probe?.deviceModel || "").trim().slice(0, 80),
+        deviceModel: sanitizeLanRemoteSingleLineText(probe?.deviceModel).trim().slice(0, 80),
         tls,
         certFingerprint: tls ? fingerprint.toUpperCase() : undefined,
         hasDownload: probe?.download === true,

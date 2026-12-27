@@ -16,7 +16,7 @@ import {decodeBase64} from "../utils/base64";
 import {withLanOutgoingHeaders} from "../utils/lan-links";
 import {isSharedStorageBridgeAvailable, sharedListDir, sharedMkdir, sharedReadRange, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
 import {localHttp, localHttpProxyForTest, resetLocalHttpProxyModeForTest, sanitizeLocalHttpUrlForError} from "./search-service";
-import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel, getLanDeviceDiscoveryRecord, recordLanDiscoveryDebugLog, announceLanDiscoveryNow, getLanDiscoveryConfirmationCount, resetLanDiscoveryStoreForTest, clearLanPeers, listLanPeers, setLanDiscoveryFavoriteAliasUpdater, setLanDiscoveryLocalSendAnnouncementHandler, injectLanLocalSendAnnouncementForTest} from "./lan-sync-discovery";
+import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel, getLanDeviceDiscoveryRecord, recordLanDiscoveryDebugLog, announceLanDiscoveryNow, getLanDiscoveryConfirmationCount, resetLanDiscoveryStoreForTest, clearLanPeers, listLanPeers, setLanDiscoveryFavoriteAliasUpdater, setLanDiscoveryLocalSendAnnouncementHandler, injectLanLocalSendAnnouncementForTest, sanitizeLanRemoteSingleLineText, sanitizeLanRemoteMultiLineText, normalizeLanRemoteAlias} from "./lan-sync-discovery";
 import {recordLanHttpLog, recordLanVerbose} from "./lan-sync-events";
 import {getScreenAwakeMode, holdScreenAwake, screenAwakeHoldCount} from "../utils/screen-awake";
 
@@ -1570,8 +1570,8 @@ function readTempHistory(): LanTempHistoryEntry[] {
             fileName: String(item.fileName || ""),
             fileSize: Math.max(0, Number(item.fileSize) || 0),
             senderId: String(item.senderId || ""),
-            senderName: String(item.senderName || "局域网设备"),
-            message: String(item.message || ""),
+            senderName: normalizeLanRemoteAlias(item.senderName, "局域网设备"),
+            message: sanitizeLanRemoteSingleLineText(item.message),
             path: String(item.path || ""),
             savedDir: String(item.savedDir || ""),
             timestamp: Math.max(0, Number(item.timestamp) || 0),
@@ -1690,7 +1690,7 @@ export function listLanTempFavorites(): LanTempFavoriteDevice[] {
 export function syncLanTempFavoriteAlias(deviceId: string, alias: string, fingerprint?: string): {updated: boolean; favorite?: LanTempFavoriteDevice} {
     const key = String(deviceId || "").trim();
     const fp = String(fingerprint || "").trim().toUpperCase();
-    const name = String(alias || "").trim().slice(0, 120);
+    const name = normalizeLanRemoteAlias(alias);
     if ((!key && !fp) || !name) return {updated: false};
     const list = readTempFavorites();
     let changed = false;
@@ -2969,10 +2969,10 @@ function tempView(state: LanTempIncomingState): LanTempTransferView {
     return {
         id: state.id,
         senderId: state.senderId,
-        senderName: state.senderName,
+        senderName: normalizeLanRemoteAlias(state.senderName, "局域网设备"),
         senderAddress: state.senderAddress,
-        message: state.message,
-        ...(typeof state.messagePreview === "string" ? {messagePreview: state.messagePreview} : {}),
+        message: sanitizeLanRemoteSingleLineText(state.message),
+        ...(typeof state.messagePreview === "string" ? {messagePreview: sanitizeLanRemoteMultiLineText(state.messagePreview)} : {}),
         ...(state.messageRequest === true ? {messageRequest: true} : {}),
         ...(/^[0-9A-F]{64}$/.test(String(state.v2SenderFingerprint || "").toUpperCase()) ? {senderFingerprint: String(state.v2SenderFingerprint).toUpperCase()} : {}),
         files: state.files.map(f => ({...f})),
@@ -4151,6 +4151,7 @@ function recordLanTempInboundFromRequest(req: any, fallbackId = "", fallbackName
             senderName = String(headers["x-lansync-client-name"] || "");
         }
         if (!senderName) senderName = String(fallbackName || "").trim();
+        senderName = normalizeLanRemoteAlias(senderName);
         const clientPort = Math.max(0, Math.floor(Number(headers["x-lansync-client-port"]) || 0));
         recordLanDeviceInbound({
             deviceId: senderId,
@@ -4276,9 +4277,9 @@ export async function handleLanTempRequest(
         const state: LanTempIncomingState = {
             id,
             senderId,
-            senderName: String(body?.senderName || "局域网设备").slice(0, 120) || "局域网设备",
+            senderName: normalizeLanRemoteAlias(body?.senderName, "局域网设备"),
             senderAddress: remoteAddr,
-            message: String(body?.message || "").slice(0, 1000),
+            message: sanitizeLanRemoteSingleLineText(body?.message).slice(0, 1000),
             files,
             totalBytes,
             receivedBytes: 0,
@@ -6675,19 +6676,20 @@ export async function handleLocalSendRequest(
             json(res, status, {error: (e as Error)?.message || String(e)});
             return;
         }
+        const regAlias = normalizeLanRemoteAlias(body?.alias, "未知设备");
         const regTlsState = localSendRequestTlsState(req);
-        recordLanDiscoveryDebugLog(`[TCP] 收到 /register 请求：${String(body?.alias || "未知设备")}（${remoteAddr}）`);
+        recordLanDiscoveryDebugLog(`[TCP] 收到 /register 请求：${regAlias}（${remoteAddr}）`);
         const regTlsFp = regTlsState.peerFp;
         const regClaimFp = String(body?.fingerprint || "").trim().toUpperCase();
         const regIdentityFp = resolveLocalSendSenderIdentity(regTlsState.tls, regTlsState.verified, regTlsState.peerFp, regClaimFp);
         if (regTlsState.verified && regTlsFp && regClaimFp !== regTlsFp) {
             // 参考 LocalSend v2 register：TLS 下只信任与客户端证书一致的声明，仍返回本机 info 但不记录该设备
-            recordLanVerbose("server", `局域网互传客户端注册指纹与证书不一致，已忽略声明 ${String(body?.alias || "未知设备")}`, {from: remoteAddr});
+            recordLanVerbose("server", `局域网互传客户端注册指纹与证书不一致，已忽略声明 ${regAlias}`, {from: remoteAddr});
         } else if (regTlsState.tls && !regTlsState.verified) {
             // 参考 LocalSend 0d9060ee：HTTPS 未提供客户端证书的匿名发送者不信任声明指纹，不登记设备也不回拨。
-            recordLanVerbose("server", `局域网互传 HTTPS 注册未提供客户端证书，已忽略匿名声明 ${String(body?.alias || "未知设备")}`, {from: remoteAddr});
+            recordLanVerbose("server", `局域网互传 HTTPS 注册未提供客户端证书，已忽略匿名声明 ${regAlias}`, {from: remoteAddr});
         } else {
-            recordLanVerbose("server", `局域网互传客户端注册 ${String(body?.alias || "未知设备")}`, {from: remoteAddr, fingerprint: regIdentityFp || regClaimFp});
+            recordLanVerbose("server", `局域网互传客户端注册 ${regAlias}`, {from: remoteAddr, fingerprint: regIdentityFp || regClaimFp});
             const regFp = regIdentityFp;
             const regPort = Math.max(0, Number(body?.port) || 0);
             const regIsTls = regTlsState.tls || String(body?.protocol || "").toLowerCase() === "https";
@@ -6697,7 +6699,7 @@ export async function handleLocalSendRequest(
                     deviceId,
                     fingerprint: String(regTlsState.verified ? regTlsFp : (body?.fingerprint || regFp)).trim(),
                     certFingerprint: regTlsState.verified ? regTlsFp : undefined,
-                    alias: String(body?.alias || ""),
+                    alias: normalizeLanRemoteAlias(body?.alias),
                     protocol: "localsend",
                     address: remoteAddr,
                     port: regPort,
@@ -6815,7 +6817,7 @@ export async function handleLocalSendRequest(
                 deviceId: `localsend:${senderIdentityFp}`,
                 fingerprint: String(tlsVerified ? tlsPeerFp : (info?.fingerprint || senderIdentityFp)).trim(),
                 certFingerprint: tlsVerified ? tlsPeerFp : undefined,
-                alias: String(info?.alias || ""),
+                alias: normalizeLanRemoteAlias(info?.alias),
                 protocol: "localsend",
                 address: remoteAddr,
                 port: Math.max(0, Number(info?.port) || 0),
@@ -6853,7 +6855,7 @@ export async function handleLocalSendRequest(
         const state: LanTempIncomingState = {
             id: sessionId,
             senderId,
-            senderName: String(info?.alias || "局域网互传客户端").slice(0, 120) || "局域网互传客户端",
+            senderName: normalizeLanRemoteAlias(info?.alias, "局域网互传客户端"),
             senderAddress: remoteAddr,
             message: messageRequest ? "文本消息" : "第三方局域网互传客户端发送",
             ...(messagePreview !== undefined ? {messagePreview} : {}),
@@ -7296,9 +7298,9 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
         const state: LanTempIncomingState = {
             id,
             senderId,
-            senderName: String(args?.senderName || "局域网设备").slice(0, 120) || "局域网设备",
+            senderName: normalizeLanRemoteAlias(args?.senderName, "局域网设备"),
             senderAddress: String(args?.senderAddress || "").slice(0, 120),
-            message: String(args?.message || "").slice(0, 1000),
+            message: sanitizeLanRemoteSingleLineText(args?.message).slice(0, 1000),
             files,
             totalBytes,
             receivedBytes: 0,

@@ -49,7 +49,7 @@ import {deviceLocalRoot, type PlatformScopedRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, saveLocalStateJson, saveLocalStateText} from "../utils/local-state";
 import {lanSyncDataFolderPath} from "../utils/external-storage";
 import {deleteToTrash} from "../utils/trash";
-import {setLanDiscoveryAdvertise, isLanOrLocalHost, normalizeLanAllowedRemoteNets, isLanIpInNets, lanDeviceDisplayName, lanLocalDeviceId, getLocalSendIdentity, verifyLocalSendSelfSignedCert, setLocalSendHttpsEndpoint, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, ensureLocalSendIdentityApplied} from "./lan-sync-discovery";
+import {setLanDiscoveryAdvertise, isLanOrLocalHost, normalizeLanAllowedRemoteNets, isLanIpInNets, lanDeviceDisplayName, lanLocalDeviceId, getLocalSendIdentity, verifyLocalSendSelfSignedCert, setLocalSendHttpsEndpoint, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, ensureLocalSendIdentityApplied, sanitizeLanRemoteSingleLineText, normalizeLanRemoteAlias} from "./lan-sync-discovery";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest} from "./lan-sync-pending";
 import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
@@ -5516,7 +5516,8 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     try {
         clientDeviceName = decodeURIComponent(rawClientDeviceName).trim();
     } catch { /* 不是合法 percent-encoding 时按原文使用 */ }
-    clientDeviceName = clientDeviceName.slice(0, 120);
+    // 参考 LocalSend 564389bd：远端设备名写入待确认/统计/日志前清理控制字符，避免伪造换行或转义序列。
+    clientDeviceName = sanitizeLanRemoteSingleLineText(clientDeviceName).trim().slice(0, 120);
     const clientDeviceId = String(req.headers[LAN_SYNC_DEVICE_ID_HEADER] || "").trim().slice(0, 100);
     // 只有真正的远端入站请求才计入服务端传输统计：桌面端自己的同步任务会通过
     // 127.0.0.1 访问本机服务，若连回环请求也统计会和客户端侧重复计数。
@@ -7107,7 +7108,7 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
             }, (info) => {
                 // 参考 Syncthing OverwriteRemoteDeviceNamesOnConnect：设备名称为空时补全，开启覆盖开关则用对端名称覆盖
                 try {
-                    if (applyRemoteDeviceNameToLinks(plugin, {deviceName: info.deviceName, deviceId: info.deviceId, token: serverToken})) {
+                    if (applyRemoteDeviceNameToLinks(plugin, {deviceName: normalizeLanRemoteAlias(info.deviceName), deviceId: info.deviceId, token: serverToken})) {
                         void (async () => {
                             const {saveConfig} = await import("../utils/config");
                             await saveConfig(plugin, plugin.config);

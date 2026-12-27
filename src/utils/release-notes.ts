@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.605",
+        title: "远端设备名与发送方文本清理",
+        body: [
+            "- 参考 LocalSend 既有提交 `564389bd`（cli 展示远端字符串前清理控制字符），在设备发现、同步入站、临时收发注册/准备上传/代理入站、收藏别名同步与接收历史/文本消息预览中统一清理远端可控的设备名、发送方别名、版本型号、消息摘要中的控制字符，避免伪造日志换行、终端转义序列或破坏通知与界面展示",
+            "- 在现有 `src/api/lan-sync-discovery.ts` 新增 `sanitizeLanRemoteSingleLineText`、`sanitizeLanRemoteMultiLineText` 与 `normalizeLanRemoteAlias`：单行文本把 `\t`/`\n`/`\r` 折为空格并移除其余 C0/DEL/C1 控制字符；多行文本把 `\r\n` 与孤立 `\r` 归一为 `\n`、保留 `\n` 与 `\t`、移除其余控制字符；别名清理后去首尾空白、截断 120 字符并在为空时使用调用方回退值，保留中日韩与 Emoji 等正常字符",
+            "- 覆盖范围：设备发现记录的组播/可达/入站观察与收藏别名回调、LocalSend register 探测设备名与型号、`lan-sync.ts` 入站 `x-lansync-device-name` 及连接时远端设备名覆盖、临时收发 LocalSend `/register` 日志与登记、`prepare-upload` 发送方名称、`/api/lan-sync/temp/offer` 与移动端 agent 入站、`tempView`/接收历史读取中的发送方名称与消息摘要、多行文本消息预览；不改动本地用户命名、真实文件名与文本消息原始内容",
+            "- 新增 `lanSyncRemoteText0605ForTest`（4 项跨端纯逻辑：单行控制字符折叠与移除、多行换行归一与保留制表符、别名去空白/截断/回退、清理幂等）并接入 `src/index.ts` 的 `lanSyncRemoteText0605ForTestHook`；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.604",
         title: "监听时长归一与接收目录实际路径解析",
         body: [
