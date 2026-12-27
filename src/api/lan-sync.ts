@@ -2540,8 +2540,14 @@ export interface LanSyncTask {
     scanProgressIntervalSec?: number;
     /** 拉取写盘前要求的最小磁盘剩余空间：MiB 数字或百分比字符串（如 256 / "1%"；空 = 默认 256MB） */
     minDiskFreeMb?: number | string;
-    /** 单轮最大并发传输/写入数（空 = 默认：推送 6 / 拉取 4；1~256，参考 Syncthing maxConcurrentWritesLimit） */
+    /** 单轮最大并发传输/写入数（空 = 默认：推送 6；拉取未设 copiers 时沿用此值；1~256，参考 Syncthing maxConcurrentWritesLimit） */
     maxConcurrentWrites?: number;
+    /**
+     * 拉取文件级并发协程数（参考 Syncthing FolderConfiguration.Copiers / defaultCopiers）：
+     * 空/0 = 自动（默认 2 路，封顶 2×CPU 核数，与 Syncthing 一致）；正数向下取整并按 2×CPU 核数封顶；
+     * 设置后仅覆盖拉取文件并发，推送并发仍由 maxConcurrentWrites 控制。
+     */
+    copiers?: number;
     /** 拉取待写入内存预算 KiB（参考 Syncthing PullerMaxPendingKiB；空/0 = 默认 32768，最小 16384） */
     maxPendingKiB?: number;
     /** 修改时间容差秒：缺哈希时 |mtime 差| ≤ 容差视为未变化（空 = 0） */
@@ -3567,6 +3573,63 @@ export async function runLanScanHashPool<T>(
         }
     };
     await Promise.all(Array.from({length: n}, () => run()));
+}
+
+// ===== 拉取文件并发（参考 Syncthing FolderConfiguration.Copiers / defaultCopiers） =====
+/** Syncthing defaultCopiers：任务未配置 Copiers 时拉取文件协程默认 2 路 */
+export const LAN_SYNC_COPIERS_DEFAULT = 2;
+/** Copiers 输入上限（实际运行还会按 Syncthing 语义以 2×CPU 核数封顶） */
+export const LAN_SYNC_COPIERS_INPUT_MAX = 256;
+
+function lanSyncCpuCount(explicit?: number): number {
+    let cpu = Math.floor(Number(explicit));
+    if (!Number.isFinite(cpu) || cpu < 1) {
+        try {
+            cpu = Math.floor(Number((globalThis as any).navigator?.hardwareConcurrency));
+        } catch { cpu = 0; }
+    }
+    if (!Number.isFinite(cpu) || cpu < 1) cpu = 4;
+    return cpu;
+}
+
+/** 规范化任务级 Copiers：空/0/负数/非法回退 0=自动；正数向下取整并限制输入上限 256。 */
+export function normalizeLanSyncCopiers(value: unknown): number {
+    if (value === undefined || value === null || String(value).trim() === "") return 0;
+    const n = Math.floor(Number(value));
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.min(LAN_SYNC_COPIERS_INPUT_MAX, n);
+}
+
+/**
+ * 解析本轮实际生效的拉取文件协程数（参考 Syncthing folder_sendrecv 的 defaultCopiers=2
+ * 与 f.Copiers = min(f.Copiers, 2*runtime.NumCPU())）：空/0 自动取 2，正数取指定值，
+ * 结果至少 1 且不超过 2×CPU 核数；CPU 核数缺省时取 navigator.hardwareConcurrency（再缺省 4）。
+ */
+export function resolveLanSyncCopiers(value: unknown, cpuCount?: number): number {
+    const cpu = lanSyncCpuCount(cpuCount);
+    const cap = Math.max(1, cpu * 2);
+    const configured = normalizeLanSyncCopiers(value);
+    const wanted = configured > 0 ? configured : LAN_SYNC_COPIERS_DEFAULT;
+    return Math.max(1, Math.min(wanted, cap));
+}
+
+/**
+ * 解析拉取文件并发：显式 Copiers 优先并遵循 2×CPU 封顶；未配置 Copiers 时兼容旧任务，
+ * 若设置了 maxConcurrentWrites 则沿用旧行为作为拉取并发，否则按 Syncthing 默认 Copiers=2。
+ */
+export function resolveLanPullConcurrency(copiersRaw: unknown, maxConcurrentWritesRaw: unknown, cpuCount?: number): number {
+    const copiers = normalizeLanSyncCopiers(copiersRaw);
+    if (copiers > 0) return resolveLanSyncCopiers(copiers, cpuCount);
+    const legacy = normalizeLanMaxConcurrentWrites(maxConcurrentWritesRaw);
+    if (legacy > 0) return legacy;
+    return resolveLanSyncCopiers(0, cpuCount);
+}
+
+export function lanSyncCopiersLabel(value: unknown): string {
+    const n = normalizeLanSyncCopiers(value);
+    return n === 0
+        ? `自动（copiers=0，默认 ${LAN_SYNC_COPIERS_DEFAULT} 路，封顶 2×CPU）`
+        : `指定 ${n} 路（copiers=${n}，封顶 2×CPU）`;
 }
 
 function lanRemoteHostOf(rawUrl: string): string {
@@ -13738,6 +13801,8 @@ export interface ThreeWaySyncOptions {
     maxPendingKiB?: number;
     /** 单轮最大并发传输/写入数（空/0 = 默认：推送 6 / 拉取 4；1~32） */
     maxConcurrentWrites?: number;
+    /** 拉取文件并发（参考 Syncthing FolderConfiguration.Copiers）：空/0=自动 2 路，正数指定并按 2×CPU 核数封顶 */
+    copiers?: number;
     /** 同一路径冲突副本保留上限（默认 10；0 = 不限） */
     maxConflicts?: number;
     /** 发送/接收限速 KB/s（0/空 = 不限） */
@@ -15228,7 +15293,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, copyOwnershipFromParent = false, syncOwnership = false, sendOwnership = false, syncXattrs = false, sendXattrs = false, xattrFilter, baselineFlushMs = 800, pathStrategy, transferOrder = "default", blockPullOrder = "inOrder", numConnections = 0, hashers = 0, versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, maxPendingKiB = 0, disableFsync = false, disableSparseFiles = false, ignorePermissions = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, copyOwnershipFromParent = false, syncOwnership = false, sendOwnership = false, syncXattrs = false, sendXattrs = false, xattrFilter, baselineFlushMs = 800, pathStrategy, transferOrder = "default", blockPullOrder = "inOrder", numConnections = 0, hashers = 0, versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, copiers = 0, maxPendingKiB = 0, disableFsync = false, disableSparseFiles = false, ignorePermissions = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
     const localIsWindows = opts.localIsWindows === true || (opts.localIsWindows === undefined && syncHostIsWindows());
     const remoteIsWindows = opts.remoteIsWindows === true;
     const remoteRenameAvailable = opts.remoteSupportsRename === true && typeof remote.rename === "function";
@@ -16972,8 +17037,9 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 缓冲)单独限成 1 路,避免 6 路大文件同时进内存把手机端顶爆。
     const customConcurrency = normalizeLanMaxConcurrentWrites(maxConcurrentWrites);
     const PUSH_CONCURRENCY = customConcurrency > 0 ? customConcurrency : 6;
-    // 拉取侧并发与 Syncthing MaxConcurrentWrites 对齐；内存由 PullerMaxPendingKiB 预算保护
-    const PULL_CONCURRENCY = customConcurrency > 0 ? customConcurrency : 4;
+    // 参考 Syncthing FolderConfiguration.Copiers：拉取文件并发优先取 copiers（默认 2，封顶 2×CPU 核数）；
+    // 未配置 copiers 时兼容旧任务 maxConcurrentWrites；内存由 PullerMaxPendingKiB 预算保护
+    const PULL_CONCURRENCY = resolveLanPullConcurrency(copiers, maxConcurrentWrites);
     const HEAVY_TRANSFER_BYTES = 8 * 1024 * 1024;
     let heavyActive = 0;
     const heavyWaiters: Array<() => void> = [];
@@ -18847,6 +18913,7 @@ async function runLanSyncTaskCore(
             copyRangeMethod: normalizeLanCopyRangeMethod(task.copyRangeMethod),
             maxConflicts: task.maxConflicts,
             maxConcurrentWrites: Number(task.maxConcurrentWrites) || 0,
+            copiers: normalizeLanSyncCopiers(task.copiers),
             maxPendingKiB: normalizeLanPullMaxPendingKiB(task.maxPendingKiB),
             // 参考 Syncthing LimitBandwidthInLan：关闭后对端属于局域网/本机地址时跳过限速；默认开启保持现有行为
             // 参考 Syncthing DeviceConfiguration.MaxSendKbps/MaxRecvKbps：命中该设备的连接方式限速与任务/全局限速叠加，取更严格者
@@ -23107,6 +23174,147 @@ export async function lanSyncHashers0640ForTest(): Promise<any> {
         })(), "桌面原生扫描在指定并发与自动并发下均产出正确 SHA-256");
     } catch (e: any) {
         record("hashers_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.641 自检：拉取文件并发（参考 Syncthing FolderConfiguration.Copiers / defaultCopiers）。
+ * 空/0 自动=2 路，正数指定并封顶 2×CPU 核数；显式 Copiers 覆盖拉取的 maxConcurrentWrites，
+ * 未设 Copiers 时兼容旧任务 maxConcurrentWrites，否则默认 2；任务配置往返保留 copiers；
+ * 实际拉取小文件并发峰值与解析值一致。
+ */
+export async function lanSyncCopiers0641ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    try {
+        record("normalize_and_resolve_copiers", (() => {
+            const normalized = {
+                undef: normalizeLanSyncCopiers(undefined),
+                empty: normalizeLanSyncCopiers(""),
+                zero: normalizeLanSyncCopiers(0),
+                negative: normalizeLanSyncCopiers(-2),
+                float: normalizeLanSyncCopiers("2.9"),
+                inputMax: normalizeLanSyncCopiers(999),
+                nan: normalizeLanSyncCopiers("abc"),
+            };
+            const resolved = {
+                autoCpu1: resolveLanSyncCopiers(0, 1),
+                autoCpu4: resolveLanSyncCopiers(undefined, 4),
+                autoCpu8: resolveLanSyncCopiers("", 8),
+                explicit1: resolveLanSyncCopiers(1, 8),
+                explicit3: resolveLanSyncCopiers(3, 8),
+                cappedCpu4: resolveLanSyncCopiers(99, 4),
+                cappedCpu1: resolveLanSyncCopiers(3, 1),
+            };
+            const labels = [lanSyncCopiersLabel(undefined), lanSyncCopiersLabel(0), lanSyncCopiersLabel(3), lanSyncCopiersLabel(999)];
+            return normalized.undef === 0 && normalized.empty === 0 && normalized.zero === 0 && normalized.negative === 0
+                && normalized.float === 2 && normalized.inputMax === LAN_SYNC_COPIERS_INPUT_MAX && normalized.nan === 0
+                && resolved.autoCpu1 === 2 && resolved.autoCpu4 === 2 && resolved.autoCpu8 === 2
+                && resolved.explicit1 === 1 && resolved.explicit3 === 3
+                && resolved.cappedCpu4 === 8 && resolved.cappedCpu1 === 2
+                && labels[0].includes("copiers=0") && labels[1].includes("copiers=0")
+                && labels[2].includes("3") && labels[3].includes("256")
+                && labels.every(l => !/localsend/i.test(l));
+        })(), "Copiers 规范化（空/0/负数/非法回退 0=自动、正数取整上限 256）与解析（默认 2、正数指定、封顶 2×CPU）");
+
+        record("pull_concurrency_precedence", (() => {
+            const cases = {
+                auto: resolveLanPullConcurrency(0, 0, 8),
+                legacy: resolveLanPullConcurrency(undefined, 7, 8),
+                explicit: resolveLanPullConcurrency(3, 7, 8),
+                explicitCap: resolveLanPullConcurrency(100, 7, 2),
+                invalid: resolveLanPullConcurrency("abc", "xyz", 8),
+                one: resolveLanPullConcurrency(1, 0, 8),
+            };
+            return cases.auto === 2 && cases.legacy === 7 && cases.explicit === 3
+                && cases.explicitCap === 4 && cases.invalid === 2 && cases.one === 1;
+        })(), "拉取并发优先级（显式 Copiers > 旧 maxConcurrentWrites > 默认 2；Copiers 受 2×CPU 封顶）");
+
+        record("task_parse_roundtrip_copiers", (() => {
+            const parsed = parseLanSyncTasks(JSON.stringify([
+                {id: "c1", localRoot: "a", copiers: 3},
+                {id: "c2", localRoot: "b", copiers: 0},
+                {id: "c3", localRoot: "c"},
+            ]));
+            const round = parseLanSyncTasks(serializeLanSyncTasks(parsed));
+            return parsed.length === 3 && parsed[0].copiers === 3 && parsed[1].copiers === 0 && parsed[2].copiers === undefined
+                && round[0].copiers === 3 && round[1].copiers === 0 && round[2].copiers === undefined;
+        })(), "任务配置解析/序列化往返保留 copiers");
+
+        const runPull = async (taskId: string, extra: Record<string, any>): Promise<{pulled: number; written: number; maxActive: number}> => {
+            const count = 8;
+            const data = new Uint8Array([114, 101, 108, 45, 48, 54, 52, 49]);
+            const listing: Record<string, {size: number; mtimeMs: number}> = {};
+            for (let i = 0; i < count; i++) listing[`f${i}.txt`] = {size: data.length, mtimeMs: 1700000000000 + i};
+            let active = 0;
+            let maxActive = 0;
+            const written: string[] = [];
+            const writtenStats = new Map<string, {size: number; mtimeMs: number}>();
+            const localFs: SyncFs = {
+                async scan() { return {}; },
+                async read() { throw new Error("新任务拉取不应读取本机旧内容"); },
+                async write(_root, rel, dataBase64, mtimeMs) {
+                    written.push(rel);
+                    writtenStats.set(rel, {size: base64ToBytes(dataBase64).length, mtimeMs: mtimeMs || 1700000000000});
+                },
+                async stat(_root, rel) { return writtenStats.get(rel) || null; },
+            } as SyncFs;
+            const remote = {
+                async list() { return listing; },
+                async read(rel: string) {
+                    active++;
+                    if (active > maxActive) maxActive = active;
+                    try {
+                        await new Promise<void>(resolve => setTimeout(resolve, 28));
+                        const meta = listing[rel];
+                        return {dataBase64: bytesToBase64(data), size: data.length, mtimeMs: meta.mtimeMs};
+                    } finally {
+                        active--;
+                    }
+                },
+                async write() { throw new Error("仅拉取不应写远端"); },
+                async remove() { throw new Error("仅拉取不应删远端"); },
+            } as RemoteFs;
+            const fakePlugin = {loadData: async () => null, saveData: async () => true} as any;
+            const rep = await runThreeWaySync(fakePlugin, {
+                taskId,
+                localRoot: `/mem-local-copiers-${taskId}`,
+                localFs,
+                remote,
+                remoteIdentity: "mem://remote-copiers-0641",
+                direction: "pull",
+                rules: {includeRules: "", excludeRules: ""},
+                ...extra,
+            });
+            return {pulled: rep.pulled.filter(r => listing[r]).length, written: written.length, maxActive} as any;
+        };
+
+        {
+            const id = `lan-sync-copiers-0641-default-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const r = await runPull(id, {});
+            record("pull_default_copiers_two", r.pulled === 8 && r.written === 8 && r.maxActive === 2,
+                JSON.stringify({pulled: r.pulled, written: r.written, maxActive: r.maxActive, expected: 2}));
+        }
+
+        {
+            const id = `lan-sync-copiers-0641-explicit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const expected = resolveLanSyncCopiers(3);
+            const r = await runPull(id, {copiers: 3, maxConcurrentWrites: 6});
+            record("pull_explicit_copiers_overrides_max_concurrent_writes", r.pulled === 8 && r.written === 8 && r.maxActive === expected,
+                JSON.stringify({pulled: r.pulled, written: r.written, maxActive: r.maxActive, expected}));
+        }
+
+        {
+            const id = `lan-sync-copiers-0641-legacy-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const r = await runPull(id, {maxConcurrentWrites: 4});
+            record("pull_legacy_max_concurrent_writes_compat", r.pulled === 8 && r.written === 8 && r.maxActive === 4,
+                JSON.stringify({pulled: r.pulled, written: r.written, maxActive: r.maxActive, expected: 4}));
+        }
+    } catch (e: any) {
+        record("copiers_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
 }

@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.641",
+        title: "局域网同步拉取文件并发（Copiers）",
+        body: [
+            "- 参考 Syncthing FolderConfiguration.Copiers 与 folder_sendrecv.go 的 defaultCopiers=2、Copiers=min(Copiers, 2×NumCPU) 语义：任务级 copiers（空/0/负数/非法回退 0=自动，默认 2 路；正数向下取整，输入上限 256，运行时按 2×CPU 核数封顶）",
+            "- 显式 copiers 覆盖拉取侧文件并发；未配置 copiers 时兼容旧任务 maxConcurrentWrites，否则按 Syncthing 默认 Copiers=2；推送并发仍由 maxConcurrentWrites 控制；拉取内存仍受 PullerMaxPendingKiB 预算约束",
+            "- 任务对话框「最大并发写入」后新增「拉取文件并发」数字输入（空/0=自动 2 路，1~256）；任务列表摘要显示「复制 N 路」，诊断摘要与 JSON 导出展示 copiers 与 copiersLabel（Copiers）",
+            "- 新增 lanSyncCopiers0641ForTest() 6 项自检（规范化与解析、并发优先级、任务配置往返、默认 2 路实际拉取并发峰值、显式 Copiers 覆盖 maxConcurrentWrites、旧 maxConcurrentWrites 兼容），由 lanSyncCopiers0641ForTestHook() 暴露；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.640",
         title: "局域网同步扫描哈希并发（Hashers）",
         body: [
