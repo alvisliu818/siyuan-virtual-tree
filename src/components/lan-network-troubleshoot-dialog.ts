@@ -758,7 +758,7 @@ function lanDebugSecurityBodyHtml(
                 <span class="fn__flex-1"></span>
                 <span class="syfe-lansec__badge" data-lansec-source="${details.custom ? "custom" : "generated"}">${details.custom ? "当前：自定义证书" : "当前：自动生成"}</span>
             </div>
-            <div class="syfe-lansec__hint">导入 PEM 或 DER 格式的自签 X.509 证书与匹配的未加密 PEM 私钥（参考文件同步客户端自定义 HTTPS 证书能力）；单个文件上限 64 KB，应用后立即重启 HTTPS 互传旁路并核验实际生效指纹，若未生效则自动恢复原证书；指纹变化需对端重新确认身份。</div>
+            <div class="syfe-lansec__hint">导入 PEM 或 DER 格式的自签 X.509 证书与匹配的未加密 PEM 私钥（参考文件同步客户端自定义 HTTPS 证书能力）；单个文件上限 64 KB，应用后立即重启 HTTPS 互传旁路并核验实际生效指纹，若未生效则自动恢复原证书；证书公钥仅支持 RSA 与 EC P-256/P-384，Ed25519、Ed448、EC P-521 等 Android 客户端无法连接的类型会在导入前校验中拒绝；指纹变化需对端重新确认身份。</div>
             ${details.customError ? `<div class="syfe-lansec__hint syfe-lansec__warn" data-lansec-customerr="1">已配置的自定义证书不可用：${esc(details.customError)}，当前已回退为自动生成证书。</div>` : ""}
             <div class="syfe-lansec__customrow">
                 <button class="b3-button b3-button--outline syfe-lansec__btn" data-lansec-pick="cert" title="选择自定义 HTTPS 证书文件（PEM/DER，上限 64 KB）">选择证书文件…</button>

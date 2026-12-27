@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.599",
+        title: "自定义 HTTPS 证书拒绝 Android 无法连接的密钥类型",
+        body: [
+            "- 参考 Syncthing Android 分支 `customHttpsCert` 新提交 `95c05aa5`（fix(customHttpsCert): refuse key types Android cannot connect to）：自定义 HTTPS 证书此前允许导入任意有效期内自签证书，Ed25519/Ed448 与 EC P-521 等密钥类型在支持生成/解析的环境能通过桌面端校验，但 Android 原生 TLS/WebView 无法连接该证书，应用后会导致手机端互传失败",
+            "- 证书导入校验新增「公钥类型兼容」检查（`keyType`）：只允许 RSA 与 EC P-256（`prime256v1`/`secp256r1`）或 EC P-384（`secp384r1`）公钥；Ed25519、Ed448、EC P-521、secp256k1 与未知 EC 曲线等直接判 FAIL，并在导入前校验面板给出「Android 客户端无法连接该证书公钥类型…仅支持 RSA 与 EC P-256/P-384」，存在该失败项时禁用应用按钮；`applyCustomLocalSendIdentity`、`verifyLocalSendIdentityApplied` 与已保存自定义证书加载复用同一校验，旧配置中的不兼容证书会自动回退为自动生成 RSA-2048 证书并显示原因",
+            "- 新增纯函数 `evaluateLocalSendHttpsKeyCompatibility` 与 `lanTempCustomCertKeyType0599ForTest` 自检 / `lanTempCustomCertKeyType0599ForTestHook`（桌面 17 项：9 项公钥类型纯判定 + 真实 RSA/EC P-256/P-384 证书通过、EC P-521/Ed25519 真实证书拒绝、Ed448 在当前桌面加密库不支持生成时回退纯判定并标注跳过、不兼容证书应用被拒且配置不变、已保存不兼容证书回退自动证书；移动端 10 项：9 项纯判定 + 原生加密跳过说明）；全部改动并入现有 `src/api/lan-sync-discovery.ts`、`src/components/lan-network-troubleshoot-dialog.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.598",
         title: "局域网发现跳过点对点/蜂窝与非组播网卡",
         body: [

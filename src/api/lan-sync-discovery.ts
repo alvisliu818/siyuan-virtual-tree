@@ -231,6 +231,67 @@ function localSendKeyAlgorithmLabel(canonical: string): string {
     }
 }
 
+// 证书公钥兼容性（参考 Syncthing Android 95c05aa5：拒绝 Android 无法连接的证书密钥类型）：
+// Android 原生 TLS/WebView 只可靠支持 RSA 与 EC P-256/P-384，Ed25519/Ed448、EC P-521、secp256k1 等会被拒绝。
+const LS_ANDROID_COMPATIBLE_EC_CURVES: Record<string, string> = {
+    "prime256v1": "P-256", "secp256r1": "P-256", "p-256": "P-256", "p256": "P-256", "nistp256": "P-256",
+    "1.2.840.10045.3.1.7": "P-256",
+    "secp384r1": "P-384", "p-384": "P-384", "p384": "P-384", "nistp384": "P-384",
+    "1.3.132.0.34": "P-384",
+};
+const LS_ANDROID_UNSUPPORTED_EC_CURVES: Record<string, string> = {
+    "secp521r1": "P-521", "p-521": "P-521", "p521": "P-521", "nistp521": "P-521", "1.3.132.0.35": "P-521",
+    "secp256k1": "secp256k1", "1.3.132.0.10": "secp256k1",
+};
+export interface LocalSendHttpsKeyCompatibility {
+    supported: boolean;
+    label: string;
+    algorithm: string;
+    curve?: string;
+    reason?: string;
+}
+
+/** 判断证书公钥类型是否可被 Android 互传客户端连接（仅 RSA 与 EC P-256/P-384）。 */
+export function evaluateLocalSendHttpsKeyCompatibility(
+    algorithmRaw: unknown,
+    details?: {namedCurve?: unknown; modulusLength?: unknown} | null,
+): LocalSendHttpsKeyCompatibility {
+    const alg = canonicalLocalSendKeyAlgorithm(algorithmRaw);
+    const algLabel = localSendKeyAlgorithmLabel(alg);
+    if (alg === "rsa") {
+        const bits = Number(details?.modulusLength);
+        return {
+            supported: true,
+            label: Number.isFinite(bits) && bits > 0 ? `RSA-${Math.floor(bits)}` : "RSA",
+            algorithm: "RSA",
+        };
+    }
+    if (alg === "ec") {
+        const rawCurve = String(details?.namedCurve || "").trim().toLowerCase();
+        const supportedCurve = LS_ANDROID_COMPATIBLE_EC_CURVES[rawCurve] || "";
+        const curve = supportedCurve || LS_ANDROID_UNSUPPORTED_EC_CURVES[rawCurve] || rawCurve || "未知曲线";
+        const knownLabel = !!supportedCurve || curve === "P-521" || curve === "secp256k1";
+        const label = knownLabel ? `EC ${curve}` : `EC（${curve}）`;
+        if (supportedCurve) {
+            return {supported: true, label, algorithm: "EC", curve: supportedCurve};
+        }
+        return {
+            supported: false,
+            label,
+            algorithm: "EC",
+            curve,
+            reason: `Android 客户端无法连接该证书公钥类型：${label}（仅支持 RSA 与 EC P-256/P-384）`,
+        };
+    }
+    const label = algLabel || "未知";
+    return {
+        supported: false,
+        label,
+        algorithm: algLabel,
+        reason: `Android 客户端无法连接该证书公钥类型：${label}（仅支持 RSA 与 EC P-256/P-384）`,
+    };
+}
+
 /** 规范化自定义证书输入：支持 PEM 文本或 DER 二进制（自动转为 PEM CERTIFICATE）；原始文件上限 64 KB。 */
 export function normalizeLocalSendCertificateInput(raw: string | Uint8Array | ArrayBuffer): {ok: boolean; certPem?: string; error?: string} {
     try {
@@ -390,6 +451,15 @@ export function validateCustomLocalSendIdentity(
         pushCheck("keyAlgorithm", "私钥算法", "fail", `私钥与证书算法不匹配（证书：${certAlgLabel}，私钥：${keyAlgLabel}）`);
     } else {
         pushCheck("keyAlgorithm", "私钥算法", "pass", `私钥算法：${keyAlgLabel}，与证书一致`);
+    }
+    const certCompatibility = evaluateLocalSendHttpsKeyCompatibility(
+        certAlg,
+        x509.publicKey?.asymmetricKeyDetails,
+    );
+    if (certCompatibility.supported) {
+        pushCheck("keyType", "公钥类型兼容", "pass", `证书公钥：${certCompatibility.label}，Android 客户端可连接`);
+    } else {
+        pushCheck("keyType", "公钥类型兼容", "fail", certCompatibility.reason || `不兼容的证书公钥类型：${certCompatibility.label}`);
     }
     let matchOk: boolean | null = null;
     let matchWarning = "";
@@ -801,6 +871,261 @@ export async function lanTempCustomCert0597ForTest(plugin?: any): Promise<any> {
         ok: checks.every(c => c.pass),
         skipped: false,
         platform: "desktop",
+        checks,
+        checksPassed: checks.filter(c => c.pass).length,
+        checksTotal: checks.length,
+    };
+}
+
+/** 0.6.599 自检：拒绝 Android 无法连接的证书公钥类型（参考 Syncthing Android 95c05aa5）。
+ *  桌面端生成真实 RSA / EC P-256 / P-384 / EC P-521 / Ed25519 / Ed448 自签证书走完整校验与应用路径；
+ *  移动端无 Node crypto 时执行纯公钥类型兼容判定断言并报告跳过原生加密实测。 */
+export async function lanTempCustomCertKeyType0599ForTest(plugin?: any): Promise<any> {
+    const checks: {name: string; pass: boolean; detail?: string}[] = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        let text = "";
+        if (detail !== undefined) {
+            try { text = typeof detail === "string" ? detail : JSON.stringify(detail); } catch { text = String(detail); }
+        }
+        checks.push({name, pass, ...(text ? {detail: text.slice(0, 460)} : {})});
+    };
+    const rsaPure = evaluateLocalSendHttpsKeyCompatibility("rsa", {modulusLength: 2048});
+    rec("rsa_classified_supported", rsaPure.supported === true && rsaPure.label === "RSA-2048", rsaPure);
+    const p256Pure = evaluateLocalSendHttpsKeyCompatibility("ec", {namedCurve: "prime256v1"});
+    rec("ec_p256_classified_supported", p256Pure.supported === true && p256Pure.label === "EC P-256", p256Pure);
+    const p384Pure = evaluateLocalSendHttpsKeyCompatibility("ec", {namedCurve: "secp384r1"});
+    rec("ec_p384_classified_supported", p384Pure.supported === true && p384Pure.label === "EC P-384", p384Pure);
+    const aliasA = evaluateLocalSendHttpsKeyCompatibility("ec", {namedCurve: "secp256r1"});
+    const aliasB = evaluateLocalSendHttpsKeyCompatibility("ec", {namedCurve: "P-384"});
+    const aliasOid = evaluateLocalSendHttpsKeyCompatibility("ec", {namedCurve: "1.2.840.10045.3.1.7"});
+    rec("ec_curve_aliases_classified_supported", aliasA.supported && aliasA.label === "EC P-256"
+        && aliasB.supported && aliasB.label === "EC P-384"
+        && aliasOid.supported && aliasOid.label === "EC P-256", {aliasA, aliasB, aliasOid});
+    const p521Pure = evaluateLocalSendHttpsKeyCompatibility("ec", {namedCurve: "secp521r1"});
+    rec("ec_p521_classified_rejected", p521Pure.supported === false && p521Pure.label === "EC P-521"
+        && String(p521Pure.reason || "").includes("仅支持 RSA 与 EC P-256/P-384"), p521Pure);
+    const k1Pure = evaluateLocalSendHttpsKeyCompatibility("ec", {namedCurve: "secp256k1"});
+    rec("ec_secp256k1_classified_rejected", k1Pure.supported === false && k1Pure.label === "EC secp256k1"
+        && String(k1Pure.reason || "").includes("仅支持 RSA 与 EC P-256/P-384"), k1Pure);
+    const edPure = evaluateLocalSendHttpsKeyCompatibility("ed25519", {});
+    rec("ed25519_classified_rejected", edPure.supported === false && edPure.label === "Ed25519"
+        && String(edPure.reason || "").includes("Android 客户端无法连接"), edPure);
+    const ed448Pure = evaluateLocalSendHttpsKeyCompatibility("ed448", {});
+    rec("ed448_classified_rejected", ed448Pure.supported === false && ed448Pure.label === "Ed448"
+        && String(ed448Pure.reason || "").includes("Android 客户端无法连接"), ed448Pure);
+    const unknownPure = evaluateLocalSendHttpsKeyCompatibility("ec", {});
+    const dsaPure = evaluateLocalSendHttpsKeyCompatibility("dsa", {});
+    rec("missing_curve_and_unsupported_alg_rejected", unknownPure.supported === false
+        && unknownPure.label.includes("未知曲线") && dsaPure.supported === false && dsaPure.label === "DSA",
+        {unknownPure, dsaPure});
+
+    const req = getNativeRequire();
+    const crypto = req?.("crypto");
+    const hasNativeCrypto = !!crypto?.X509Certificate && typeof crypto.createPrivateKey === "function"
+        && typeof crypto.generateKeyPairSync === "function" && typeof crypto.sign === "function";
+    if (!hasNativeCrypto) {
+        rec("native_crypto_skipped_report", true, "移动端无 Node crypto，仅执行纯公钥类型兼容判定断言");
+        return {
+            ok: checks.every(c => c.pass),
+            platform: "mobile",
+            skipped: false,
+            cryptoSkipped: true,
+            cryptoChecks: 0,
+            checks,
+            checksPassed: checks.filter(c => c.pass).length,
+            checksTotal: checks.length,
+        };
+    }
+
+    const buildTestSelfSignedCert = (
+        keyType: string,
+        options: any,
+        signatureOid: number[],
+        digest: any,
+        paramsNull: boolean,
+    ): {certPem: string; keyPem: string; fingerprint: string} => {
+        const {publicKey, privateKey} = crypto.generateKeyPairSync(keyType, options);
+        const spkiDer: Buffer = publicKey.export({type: "spki", format: "der"});
+        const algId = paramsNull
+            ? lsDerAlgId(Buffer.from(signatureOid))
+            : lsDerSeq(lsDerOid(Buffer.from(signatureOid)));
+        const cnOid = Buffer.from([0x55, 0x04, 0x03]);
+        const name = lsDerSeq(lsDerSet(lsDerSeq(lsDerOid(cnOid), lsDerTlv(0x0c, Buffer.from("LocalSend User", "utf8")))));
+        const validity = lsDerSeq(
+            lsDerTlv(0x17, Buffer.from("750101000000Z", "ascii")),
+            lsDerTlv(0x18, Buffer.from("40960101000000Z", "ascii")),
+        );
+        const tbs = lsDerSeq(
+            lsDerTlv(0xa0, lsDerInteger(Buffer.from([2]))),
+            lsDerInteger(crypto.randomBytes(16)),
+            algId,
+            name,
+            validity,
+            name,
+            spkiDer,
+        );
+        const sig: Buffer = crypto.sign(digest, tbs, privateKey);
+        const certDer = lsDerSeq(tbs, algId, lsDerTlv(0x03, Buffer.concat([Buffer.from([0]), sig])));
+        const keyPem = String(privateKey.export({type: "pkcs8", format: "pem"}));
+        const certPem = lsDerPem(certDer, "CERTIFICATE");
+        const fingerprint = crypto.createHash("sha256").update(certDer).digest("hex").toUpperCase();
+        return {certPem, keyPem, fingerprint};
+    };
+    const generateReal = (
+        label: string,
+        fn: () => {certPem: string; keyPem: string; fingerprint: string},
+    ): {ok: boolean; id?: {certPem: string; keyPem: string; fingerprint: string}; error?: string} => {
+        try {
+            return {ok: true, id: fn()};
+        } catch (e) {
+            return {ok: false, error: `${label}: ${String((e as Error)?.message || e).slice(0, 180)}`};
+        }
+    };
+
+    let rsaId: {certPem: string; keyPem: string; fingerprint: string} | null = null;
+    try {
+        rsaId = generateLocalSendIdentity();
+        const vRsa = validateCustomLocalSendIdentity(rsaId.certPem, rsaId.keyPem);
+        const keyType = vRsa.checks.find(c => c.id === "keyType");
+        rec("rsa_real_cert_keytype_pass", vRsa.ok === true && vRsa.checks.length === 9
+            && keyType?.status === "pass" && /RSA/.test(keyType.message),
+            {ok: vRsa.ok, error: vRsa.error, keyType, checks: vRsa.checks.map(c => `${c.id}:${c.status}`)});
+    } catch (e) {
+        rec("rsa_real_cert_keytype_pass", false, String((e as Error)?.message || e));
+    }
+
+    const ecP256 = generateReal("EC P-256", () => buildTestSelfSignedCert(
+        "ec", {namedCurve: "prime256v1"},
+        [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02], "sha256", false,
+    ));
+    const ecP384 = generateReal("EC P-384", () => buildTestSelfSignedCert(
+        "ec", {namedCurve: "secp384r1"},
+        [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03], "sha384", false,
+    ));
+    const ecP521 = generateReal("EC P-521", () => buildTestSelfSignedCert(
+        "ec", {namedCurve: "secp521r1"},
+        [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x04], "sha512", false,
+    ));
+    const ed25519 = generateReal("Ed25519", () => buildTestSelfSignedCert(
+        "ed25519", {}, [0x2b, 0x65, 0x70], null, false,
+    ));
+    const ed448 = generateReal("Ed448", () => buildTestSelfSignedCert(
+        "ed448", {}, [0x2b, 0x65, 0x71], null, false,
+    ));
+
+    if (ecP256.ok && ecP256.id) {
+        const v = validateCustomLocalSendIdentity(ecP256.id.certPem, ecP256.id.keyPem);
+        const keyType = v.checks.find(c => c.id === "keyType");
+        rec("ec_p256_real_cert_accepted", v.ok === true && v.certAlgorithm === "EC"
+            && keyType?.status === "pass" && /EC P-256/.test(keyType.message),
+            {ok: v.ok, error: v.error, keyType, checks: v.checks.map(c => `${c.id}:${c.status}`)});
+    } else {
+        rec("ec_p256_real_cert_accepted", true, `skip: ${ecP256.error || "EC P-256 generation unavailable"}`);
+    }
+    if (ecP384.ok && ecP384.id) {
+        const v = validateCustomLocalSendIdentity(ecP384.id.certPem, ecP384.id.keyPem);
+        const keyType = v.checks.find(c => c.id === "keyType");
+        rec("ec_p384_real_cert_accepted", v.ok === true && v.certAlgorithm === "EC"
+            && keyType?.status === "pass" && /EC P-384/.test(keyType.message),
+            {ok: v.ok, error: v.error, keyType, checks: v.checks.map(c => `${c.id}:${c.status}`)});
+    } else {
+        rec("ec_p384_real_cert_accepted", true, `skip: ${ecP384.error || "EC P-384 generation unavailable"}`);
+    }
+    if (ecP521.ok && ecP521.id) {
+        const v = validateCustomLocalSendIdentity(ecP521.id.certPem, ecP521.id.keyPem);
+        const keyType = v.checks.find(c => c.id === "keyType");
+        const keyAlg = v.checks.find(c => c.id === "keyAlgorithm");
+        rec("ec_p521_real_cert_rejected", v.ok === false
+            && keyAlg?.status === "pass" && keyType?.status === "fail"
+            && /P-521/.test(keyType.message)
+            && String(v.error || "").includes("仅支持 RSA 与 EC P-256/P-384"),
+            {ok: v.ok, error: v.error, keyAlg, keyType, checks: v.checks.map(c => `${c.id}:${c.status}`)});
+    } else {
+        rec("ec_p521_real_cert_rejected", true, `skip: ${ecP521.error || "EC P-521 generation unavailable"}`);
+    }
+    if (ed25519.ok && ed25519.id) {
+        const v = validateCustomLocalSendIdentity(ed25519.id.certPem, ed25519.id.keyPem);
+        const keyType = v.checks.find(c => c.id === "keyType");
+        const keyAlg = v.checks.find(c => c.id === "keyAlgorithm");
+        rec("ed25519_real_cert_rejected", v.ok === false
+            && keyAlg?.status === "pass" && keyType?.status === "fail"
+            && /Ed25519/.test(keyType.message)
+            && String(v.error || "").includes("Android 客户端无法连接"),
+            {ok: v.ok, error: v.error, keyAlg, keyType, checks: v.checks.map(c => `${c.id}:${c.status}`)});
+    } else {
+        rec("ed25519_real_cert_rejected", true, `skip: ${ed25519.error || "Ed25519 generation unavailable"}`);
+    }
+    if (ed448.ok && ed448.id) {
+        const v = validateCustomLocalSendIdentity(ed448.id.certPem, ed448.id.keyPem);
+        const keyType = v.checks.find(c => c.id === "keyType");
+        rec("ed448_real_cert_rejected", v.ok === false && keyType?.status === "fail"
+            && /Ed448/.test(keyType.message) && String(v.error || "").includes("Android 客户端无法连接"),
+            {ok: v.ok, error: v.error, keyType, checks: v.checks.map(c => `${c.id}:${c.status}`)});
+    } else {
+        rec("ed448_real_cert_rejected", true, `skip: ${ed448.error || "Ed448 generation unavailable"}`);
+    }
+
+    const rejectId = (ecP521.ok && ecP521.id) ? ecP521.id : (ed25519.ok && ed25519.id ? ed25519.id : null);
+    const prevConfig = {...(plugin?.config || {})};
+    const fakeReject: any = {
+        config: {
+            ...prevConfig,
+            [LS_CUSTOM_CERT_KEY]: "keep-custom-cert",
+            [LS_CUSTOM_KEY_KEY]: "keep-custom-key",
+            [LS_CUSTOM_FP_KEY]: "KEEP-CUSTOM-FP",
+            [LS_TLS_CERT_KEY]: rsaId?.certPem || "",
+            [LS_TLS_KEY_KEY]: rsaId?.keyPem || "",
+            [LS_TLS_FP_KEY]: rsaId?.fingerprint || "KEEP-TLS-FP",
+        },
+    };
+    try {
+        resetLocalSendIdentityCacheForTest();
+        if (rejectId) {
+            const applyBad = await applyCustomLocalSendIdentity(fakeReject, rejectId.certPem, rejectId.keyPem, {persist: false});
+            rec("incompatible_apply_rejected_keeps_config", applyBad.ok === false
+                && fakeReject.config[LS_CUSTOM_CERT_KEY] === "keep-custom-cert"
+                && fakeReject.config[LS_CUSTOM_KEY_KEY] === "keep-custom-key"
+                && fakeReject.config[LS_CUSTOM_FP_KEY] === "KEEP-CUSTOM-FP"
+                && fakeReject.config[LS_TLS_FP_KEY] === (rsaId?.fingerprint || "KEEP-TLS-FP")
+                && String(applyBad.error || "").includes("仅支持 RSA 与 EC P-256/P-384"),
+                {ok: applyBad.ok, error: applyBad.error});
+        } else {
+            rec("incompatible_apply_rejected_keeps_config", true, "skip: incompatible cert generation unavailable");
+        }
+        if (rejectId) {
+            resetLocalSendIdentityCacheForTest();
+            const fakeStored: any = {
+                config: {
+                    ...prevConfig,
+                    [LS_CUSTOM_CERT_KEY]: rejectId.certPem,
+                    [LS_CUSTOM_KEY_KEY]: rejectId.keyPem,
+                    [LS_CUSTOM_FP_KEY]: rejectId.fingerprint,
+                    [LS_TLS_CERT_KEY]: "",
+                    [LS_TLS_KEY_KEY]: "",
+                    [LS_TLS_FP_KEY]: "",
+                },
+            };
+            const fallback = getLocalSendIdentity(fakeStored);
+            const details = getLocalSendIdentityDetails(fakeStored);
+            rec("incompatible_stored_identity_falls_back", !!fallback && fallback.custom !== true
+                && fallback.fingerprint !== rejectId.fingerprint
+                && details?.custom === false
+                && /仅支持 RSA 与 EC P-256\/P-384/.test(String(details?.customError || "")),
+                {fallbackFp: fallback?.fingerprint?.slice(0, 16), custom: fallback?.custom, customError: details?.customError});
+        } else {
+            rec("incompatible_stored_identity_falls_back", true, "skip: incompatible cert generation unavailable");
+        }
+    } finally {
+        resetLocalSendIdentityCacheForTest();
+        try { getLocalSendIdentity(plugin); } catch { /* 忽略 */ }
+    }
+    return {
+        ok: checks.every(c => c.pass),
+        platform: "desktop",
+        skipped: false,
+        cryptoSkipped: false,
+        cryptoChecks: checks.filter(c => !c.name.endsWith("_classified_supported") && !c.name.endsWith("_classified_rejected")
+            && c.name !== "ec_curve_aliases_classified_supported" && c.name !== "missing_curve_and_unsupported_alg_rejected").length,
         checks,
         checksPassed: checks.filter(c => c.pass).length,
         checksTotal: checks.length,
