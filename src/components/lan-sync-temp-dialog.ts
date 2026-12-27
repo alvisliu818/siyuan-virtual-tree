@@ -120,6 +120,24 @@ function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+/**
+ * 替换可滚动列表的 HTML 并保留滚动位置。
+ * 参考 LocalSend 2733c962：接收页/列表因轮询刷新、新请求插入或状态变化重绘时，
+ * 不应把正在查看列表的用户跳回顶部。滚动范围变小时夹取到新的最大值。
+ */
+export function replaceHtmlPreservingScroll(el: HTMLElement | null, html: string): void {
+    if (!el) return;
+    const top = Math.max(0, Number(el.scrollTop) || 0);
+    const left = Math.max(0, Number(el.scrollLeft) || 0);
+    el.innerHTML = html;
+    if (top > 0) {
+        el.scrollTop = Math.min(top, Math.max(0, el.scrollHeight - el.clientHeight));
+    }
+    if (left > 0) {
+        el.scrollLeft = Math.min(left, Math.max(0, el.scrollWidth - el.clientWidth));
+    }
+}
+
 /** 拖拽文件时 DataTransfer.types 同时兼容 FrozenArray（includes）与 DOMStringList（length/item）。 */
 export function isLanFileDragData(dataTransfer: any): boolean {
     if (!dataTransfer) return false;
@@ -1819,7 +1837,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         if (!pickedPaths.length && !pendingClipboardFiles.length) {
             pathSummaryEl.hidden = true;
             pathSummaryEl.innerHTML = "";
-            pathsEl.innerHTML = `<div class="syfe-lantemp__empty">还没有选择文件或文件夹</div>`;
+            replaceHtmlPreservingScroll(pathsEl, `<div class="syfe-lantemp__empty">还没有选择文件或文件夹</div>`);
             return;
         }
         const mobile = isMobileFrontend();
@@ -1873,7 +1891,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-remove-clipboard="${i}" title="从发送清单移除这张剪贴板图片">移除</button>
             </div>`;
         }).join("");
-        pathsEl.innerHTML = pathRows + clipRows;
+        replaceHtmlPreservingScroll(pathsEl, pathRows + clipRows);
         bindTempThumbFallbacks(pathsEl);
     };
 
@@ -2138,7 +2156,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const empty = `<div class="syfe-lantemp__empty">暂无临时接收请求。开启上方「允许临时接收」后，同一局域网设备即可看到本机。</div>`;
             if (!force && empty === lastTransfersHtml) return;
             lastTransfersHtml = empty;
-            transfersEl.innerHTML = empty;
+            replaceHtmlPreservingScroll(transfersEl, empty);
             return;
         }
         const order: Record<string, number> = {pending: 0, accepted: 1, receiving: 2, completed: 3, failed: 4, rejected: 5, cancelled: 6, expired: 7};
@@ -2272,7 +2290,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }).join("");
         if (!force && html === lastTransfersHtml) return;
         lastTransfersHtml = html;
-        transfersEl.innerHTML = html;
+        replaceHtmlPreservingScroll(transfersEl, html);
     };
 
     const renderHistory = (force = false): void => {
@@ -2305,7 +2323,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         if (!force && html === lastHistoryHtml) return;
         lastHistoryHtml = html;
-        historyEl.innerHTML = html;
+        replaceHtmlPreservingScroll(historyEl, html);
     };
     let snapshots: LanTempTransferView[] = [];
 

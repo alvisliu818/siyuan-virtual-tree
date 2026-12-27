@@ -425,7 +425,7 @@ import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {createLanTransferDockConfig, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
 import {buildLanFavoritePrefillFromPeer, createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanDeviceDiscoveryDialogWithFavorites, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
 import {openLanSendDialog} from "./components/lan-sync-send-dialog";
-import {formatLanTempHistoryInfoRows, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempNoticeDialogSnapshot, resolveLanDropFilePaths, setLanTempPickerOverrideForTest} from "./components/lan-sync-temp-dialog";
+import {formatLanTempHistoryInfoRows, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempNoticeDialogSnapshot, replaceHtmlPreservingScroll, resolveLanDropFilePaths, setLanTempPickerOverrideForTest} from "./components/lan-sync-temp-dialog";
 import {buildLanNetworkInterfacesPreviewForTest, buildLanTroubleshootReport, openLanNetworkInterfacesDialog, openLanTroubleshootDialog, readLanNetworkInterfacesDialogSnapshot, readLanTroubleshootDialogSnapshot, openLanTransferDebugDialog, readLanTransferDebugDialogSnapshot} from "./components/lan-network-troubleshoot-dialog";
 import {
     acceptLanTempTransfer,
@@ -14698,6 +14698,62 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     lanTempGetTransferForTest(id: string): any {
         return getLanTempTransfer(id);
+    }
+
+    /** 0.6.625 参考 LocalSend 2733c962：可滚动列表重绘时保持滚动位置，避免跳回顶部。 */
+    lanTempScrollPreserve0625ForTestHook(): any {
+        const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+        const rows = (n: number, label: string): string => Array.from({length: n}, (_, i) =>
+            `<div style="height:30px;line-height:30px;white-space:nowrap;width:600px" data-row="${i}">${label}-${i}</div>`).join("");
+        const makeBox = (maxHeight: number, width = 120): HTMLElement => {
+            const el = document.createElement("div");
+            el.style.cssText = `position:fixed;left:-99999px;top:0;width:${width}px;max-height:${maxHeight}px;overflow:auto;`;
+            document.body.appendChild(el);
+            return el;
+        };
+        const boxes: HTMLElement[] = [];
+        try {
+            const box = makeBox(120);
+            boxes.push(box);
+            box.innerHTML = rows(30, "old");
+            const beforeMax = box.scrollHeight - box.clientHeight;
+            box.scrollTop = 90;
+            box.scrollLeft = 45;
+            const beforeTop = box.scrollTop;
+            const beforeLeft = box.scrollLeft;
+            replaceHtmlPreservingScroll(box, rows(31, "new"));
+            const near = (a: number, b: number): boolean => Math.abs(a - b) <= 0.5;
+            checks.push({name: "vertical_preserved", pass: beforeMax > 90 && Math.round(beforeTop) === 90 && near(box.scrollTop, beforeTop),
+                detail: {max: beforeMax, beforeTop, afterTop: box.scrollTop}});
+            checks.push({name: "horizontal_preserved", pass: Math.round(beforeLeft) === 45 && near(box.scrollLeft, beforeLeft),
+                detail: {beforeLeft, afterLeft: box.scrollLeft}});
+            checks.push({name: "html_replaced", pass: !!box.querySelector('[data-row="30"]') && String(box.textContent || "").includes("new-30")});
+
+            const shrink = makeBox(120);
+            boxes.push(shrink);
+            shrink.innerHTML = rows(30, "big");
+            shrink.scrollTop = 600;
+            const shrinkBefore = shrink.scrollTop;
+            replaceHtmlPreservingScroll(shrink, rows(2, "small"));
+            checks.push({name: "clamped_when_shrunk", pass: shrinkBefore > 0 && shrink.scrollTop === 0,
+                detail: {before: shrinkBefore, after: shrink.scrollTop, scrollHeight: shrink.scrollHeight}});
+
+            const zero = makeBox(120);
+            boxes.push(zero);
+            zero.innerHTML = rows(30, "zero");
+            zero.scrollTop = 0;
+            replaceHtmlPreservingScroll(zero, rows(30, "zero2"));
+            checks.push({name: "top_stays_top", pass: zero.scrollTop === 0 && String(zero.textContent || "").includes("zero2-29")});
+
+            let nullOk = true;
+            try { replaceHtmlPreservingScroll(null, "<div>x</div>"); } catch { nullOk = false; }
+            checks.push({name: "null_safe", pass: nullOk});
+            return {ok: checks.every(c => c.pass), skipped: false, checks};
+        } finally {
+            for (const el of boxes) {
+                try { el.remove(); } catch { /* ignore */ }
+            }
+        }
     }
 
     /** 测试用：重置临时传送内存状态（接收/发送会话与暂存目录）。 */

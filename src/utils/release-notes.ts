@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.625",
+        title: "临时传送列表刷新保持滚动位置",
+        body: [
+            "- 参考 LocalSend 既有提交 `2733c962`（fix: receive tab jumps at the beginning）：临时传送对话框的待接收/接收中列表（`.syfe-lantemp__transfers`）、接收历史（`.syfe-lantemp__histlist`）与发送文件清单（`.syfe-lantemp__paths`）在轮询刷新、新请求插入、进度文字变化、状态切换或列表清空重绘时保留用户当前滚动位置，不再把正在查看列表的用户跳回顶部；列表为空的分支同样保持滚动状态",
+            "- 新增公共函数 `replaceHtmlPreservingScroll(el, html)`：替换 `innerHTML` 前记录 `scrollTop` 与 `scrollLeft`，替换后恢复原位置；内容变短、滚动范围变小时自动夹取到新的最大值；原位置为 0 时继续停留在顶部；空元素安全忽略。输入框聚焦时跳过强制重绘的既有保护保持不变，已选清单缩略图回退绑定仍作用于替换后的节点",
+            "- 新增 `lanTempScrollPreserve0625ForTestHook()` 6 项自检（`vertical_preserved`、`horizontal_preserved`、`html_replaced`、`clamped_when_shrunk`、`top_stays_top`、`null_safe`）；配合桌面与安卓模拟器 CDP 实测真实打开接收页、注入多条待接收请求后滚动列表并触发新请求重绘，校验滚动位置保持不变；全部改动并入现有 `src/components/lan-sync-temp-dialog.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.624",
         title: "点击收藏先预填编辑弹窗、取消收藏二次确认",
         body: [
