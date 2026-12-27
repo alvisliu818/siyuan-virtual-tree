@@ -184,6 +184,8 @@ interface LanTempIncomingState extends LanTempTransferView {
     v2SenderFingerprint?: string;
     /** LocalSend v2 每个文件已开始上传次数（最多 3 次；校验失败 422 后同 token 可重试，参考 MAX_UPLOAD_ATTEMPTS） */
     v2UploadAttempts?: number[];
+    /** LocalSend v2 已完成文件的原保存目标：同一会话同一文件重复上传（响应丢失等）时按原路径覆盖，不再生成 (1) 副本（参考 LocalSend c493a4fa） */
+    v2SavedTargets?: Array<{path: string; rel: string} | undefined>;
     /** 插件私有临时协议每个文件已开始上传次数（最多 3 次；校验失败 422 后重置暂存分片等待重发，参考 MAX_UPLOAD_ATTEMPTS） */
     uploadAttempts?: number[];
 }
@@ -4054,6 +4056,227 @@ export async function lanTempCancel0622ForTest(): Promise<any> {
     } finally {
         try { server?.closeAllConnections?.(); } catch { /* 忽略 */ }
         try { server?.close?.(); } catch { /* 忽略 */ }
+        try { if (tmpDir) fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+    }
+    return {
+        ok: checks.length > 0 && checks.every(c => c.pass),
+        skipped: false,
+        platform: isMobileFrontend() ? "mobile" : "desktop",
+        checks,
+    };
+}
+
+/**
+ * 0.6.623 自检：LocalSend v2 已完成文件幂等重传（参考 LocalSend c493a4fa「重新打开原目标而非删除/新建」）。
+ * 真实本地 HTTP 服务直接挂接 handleLocalSendRequest：同一会话同一 fileId 完成后重复上传按原保存路径覆盖，
+ * 不生成 (1)/(2) 副本；重传失败或校验不匹配保留首次已保存文件与会话完成态；未完成会话中已完成文件也可幂等重传。
+ */
+export async function lanTempDuplicateUpload0623ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const rec = (name: string, pass: boolean, detail: any = ""): void => {
+        checks.push({name, pass: !!pass, detail: typeof detail === "string" ? detail.slice(0, 600) : JSON.stringify(detail).slice(0, 600)});
+    };
+    const req = getNativeRequire();
+    if (!req) {
+        return {
+            ok: true,
+            skipped: true,
+            platform: "mobile",
+            checks,
+            skippedReason: "移动端无 Node http 模块，LocalSend v2 接收幂等重传自检在桌面端实测",
+        };
+    }
+    const http = req("http");
+    const fs = req("fs");
+    const os = req("os");
+    const pathMod = req("path");
+    const cryptoMod = req("crypto");
+    let tmpDir = "";
+    let server: any = null;
+    const sessions: string[] = [];
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-dup0623-"));
+        const recvDir = pathMod.join(tmpDir, "recv");
+        fs.mkdirSync(recvDir, {recursive: true});
+        fs.writeFileSync(pathMod.join(recvDir, "same.txt"), "origin");
+        const plugin: any = {
+            config: {
+                lanTempReceiveEnabled: true,
+                lanTempLocalSendCompat: true,
+                lanTempAutoAccept: true,
+                lanTempAutoAcceptMode: "on",
+                lanTempReceiveDir: recvDir,
+                lanTempSaveHistory: false,
+                lanTempOverwrite: false,
+                lanTempVerifyChecksums: true,
+                lanTempWebShareEnabled: false,
+                lanTempReceivePin: "",
+                lanSyncDeviceName: "重复上传自检",
+            },
+        };
+        const sendJson = (res: any, status: number, obj: any): void => {
+            if (!res || res.writableEnded || res.destroyed) return;
+            try {
+                res.statusCode = status;
+                res.setHeader("Content-Type", "application/json");
+                res.end(JSON.stringify(obj));
+            } catch { /* 忽略 */ }
+        };
+        server = http.createServer((request: any, res: any) => {
+            let u: URL;
+            try { u = new URL(request.url || "/", "http://127.0.0.1"); } catch { res.statusCode = 400; res.end(); return; }
+            void handleLocalSendRequest(plugin, request, res, u.pathname, u.searchParams, {json: sendJson}).catch((e: any) => {
+                sendJson(res, 500, {error: String(e?.message || e)});
+            });
+        });
+        await new Promise<void>((resolve, reject) => {
+            server.once("error", reject);
+            server.listen(0, "127.0.0.1", () => resolve());
+        });
+        const port = Number(server.address?.().port) || 0;
+        const call = (method: string, pathName: string, body: string | Buffer = "", contentType = ""): Promise<{status: number; json: any}> => new Promise((resolve, reject) => {
+            const buf = Buffer.isBuffer(body) ? body : Buffer.from(String(body), "utf8");
+            const headers: Record<string, string> = {};
+            if (contentType) headers["Content-Type"] = contentType;
+            if (buf.length || method === "POST" || method === "PUT") headers["Content-Length"] = String(buf.length);
+            const r = http.request({host: "127.0.0.1", port, path: pathName, method, headers}, (resp: any) => {
+                const chunks: Buffer[] = [];
+                resp.on("data", (c: Buffer) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+                resp.on("end", () => {
+                    const text = Buffer.concat(chunks).toString("utf8");
+                    let parsed: any = null;
+                    try { parsed = text ? JSON.parse(text) : null; } catch { /* 非 JSON */ }
+                    resolve({status: Number(resp.statusCode) || 0, json: parsed});
+                });
+            });
+            r.on("error", reject);
+            if (buf.length) r.write(buf);
+            r.end();
+        });
+        const prepare = async (files: Record<string, any>): Promise<{status: number; sessionId: string; files: Record<string, string>}> => {
+            const payload = {
+                info: {alias: "幂等重传自检端", version: "2.2", deviceModel: "Test", deviceType: "desktop", protocol: "http", port: 53317},
+                files,
+            };
+            const out = await call("POST", "/api/localsend/v2/prepare-upload", JSON.stringify(payload), "application/json");
+            const sessionId = String(out.json?.sessionId || "");
+            if (sessionId) sessions.push(sessionId);
+            return {status: out.status, sessionId, files: out.json?.files || {}};
+        };
+        const uploadPath = (sid: string, fileId: string, token: string): string =>
+            `/api/localsend/v2/upload?sessionId=${encodeURIComponent(sid)}&fileId=${encodeURIComponent(fileId)}&token=${encodeURIComponent(token)}`;
+        const upload = (sid: string, fileId: string, token: string, data: string): Promise<{status: number; json: any}> =>
+            call("POST", uploadPath(sid, fileId, token), Buffer.from(data, "utf8"), "application/octet-stream");
+        const readText = (name: string): string => {
+            try { return fs.readFileSync(pathMod.join(recvDir, name), "utf8"); } catch { return ""; }
+        };
+        const listNames = (): string[] => {
+            try { return fs.readdirSync(recvDir).filter((n: string) => n !== "staging").sort(); } catch { return []; }
+        };
+
+        try {
+            // A：同名文件已存在——首次保存为 (1)，完成后重复上传仍覆盖 (1)，不生成 (2)。
+            const prepA = await prepare({f1: {id: "f1", fileName: "same.txt", size: 5, fileType: "text/plain"}});
+            const tokA = String(prepA.files?.f1 || "");
+            const firstA = await upload(prepA.sessionId, "f1", tokA, "alpha");
+            const stateA1: any = incomingTransfers.get(prepA.sessionId);
+            rec("prepare_and_first_upload",
+                prepA.status === 200 && !!prepA.sessionId && !!tokA && firstA.status === 200
+                && readText("same.txt") === "origin" && readText("same (1).txt") === "alpha"
+                && stateA1?.status === "completed" && stateA1?.savedFiles?.length === 1,
+                {prep: prepA.status, first: firstA.status, names: listNames()});
+
+            const dupA = await upload(prepA.sessionId, "f1", tokA, "bravo");
+            const stateA2: any = incomingTransfers.get(prepA.sessionId);
+            rec("completed_retry_reuses_numbered_target",
+                dupA.status === 200 && readText("same.txt") === "origin" && readText("same (1).txt") === "bravo"
+                && !fs.existsSync(pathMod.join(recvDir, "same (2).txt"))
+                && stateA2?.status === "completed" && stateA2?.savedFiles?.length === 1 && stateA2?.receivedBytes === 5,
+                {status: dupA.status, names: listNames(), saved: stateA2?.savedFiles?.length, bytes: stateA2?.receivedBytes});
+
+            const badTok = await upload(prepA.sessionId, "f1", "wrong-token", "xxxxx");
+            rec("invalid_token_still_rejected_after_complete",
+                badTok.status === 403 && readText("same (1).txt") === "bravo",
+                {status: badTok.status});
+
+            const shortDup = await upload(prepA.sessionId, "f1", tokA, "xy");
+            const stateA3: any = incomingTransfers.get(prepA.sessionId);
+            rec("failed_retry_keeps_completed_file",
+                shortDup.status === 400 && readText("same (1).txt") === "bravo"
+                && stateA3?.status === "completed" && !stateA3?.error && stateA3?.savedFiles?.length === 1,
+                {status: shortDup.status, state: stateA3?.status, error: stateA3?.error || ""});
+
+            const recoverA = await upload(prepA.sessionId, "f1", tokA, "alpha");
+            rec("completed_retry_remains_available_after_failed_attempt",
+                recoverA.status === 200 && readText("same (1).txt") === "alpha"
+                && !fs.existsSync(pathMod.join(recvDir, "same (2).txt")),
+                {status: recoverA.status, names: listNames()});
+        } catch (e: any) {
+            rec("scenario_completed_retry", false, String(e?.stack || e));
+        }
+
+        try {
+            // B：多文件会话中已完成文件在其余文件仍上传时被重复上传；全部完成后末尾文件可再次幂等重传。
+            const prepB = await prepare({
+                f0: {id: "f0", fileName: "a.txt", size: 3, fileType: "text/plain"},
+                f1: {id: "f1", fileName: "b.txt", size: 3, fileType: "text/plain"},
+            });
+            const t0 = String(prepB.files?.f0 || "");
+            const t1 = String(prepB.files?.f1 || "");
+            const bf0 = await upload(prepB.sessionId, "f0", t0, "aaa");
+            const bf0dup = await upload(prepB.sessionId, "f0", t0, "zzz");
+            const stateB1: any = incomingTransfers.get(prepB.sessionId);
+            rec("done_file_retry_while_session_receiving",
+                bf0.status === 200 && bf0dup.status === 200
+                && readText("a.txt") === "zzz" && !fs.existsSync(pathMod.join(recvDir, "b.txt"))
+                && stateB1?.status === "receiving" && stateB1?.savedFiles?.length === 1,
+                {first: bf0.status, dup: bf0dup.status, state: stateB1?.status, saved: stateB1?.savedFiles?.length});
+
+            const bf1 = await upload(prepB.sessionId, "f1", t1, "bbb");
+            const bf1dup = await upload(prepB.sessionId, "f1", t1, "ccc");
+            const stateB2: any = incomingTransfers.get(prepB.sessionId);
+            rec("multi_file_final_retry_keeps_state_and_count",
+                bf1.status === 200 && bf1dup.status === 200
+                && readText("a.txt") === "zzz" && readText("b.txt") === "ccc"
+                && !fs.existsSync(pathMod.join(recvDir, "a (1).txt")) && !fs.existsSync(pathMod.join(recvDir, "b (1).txt"))
+                && stateB2?.status === "completed" && stateB2?.savedFiles?.length === 2 && stateB2?.receivedBytes === 6,
+                {first: bf1.status, dup: bf1dup.status, state: stateB2?.status, saved: stateB2?.savedFiles?.length, names: listNames()});
+        } catch (e: any) {
+            rec("scenario_multi_file_retry", false, String(e?.stack || e));
+        }
+
+        try {
+            // C：带 SHA-256 校验：重传内容不匹配时保留首次已保存文件并返回终态 422；再次正确重传恢复 200。
+            const shaHello = cryptoMod.createHash("sha256").update("hello", "utf8").digest("hex");
+            const prepC = await prepare({f0: {id: "f0", fileName: "hash.txt", size: 5, fileType: "text/plain", sha256: shaHello}});
+            const tokC = String(prepC.files?.f0 || "");
+            const okC = await upload(prepC.sessionId, "f0", tokC, "hello");
+            const mismatchC = await upload(prepC.sessionId, "f0", tokC, "world");
+            const stateC1: any = incomingTransfers.get(prepC.sessionId);
+            rec("checksum_mismatch_retry_preserves_original",
+                okC.status === 200 && mismatchC.status === 422 && mismatchC.json?.checksumMismatch === true
+                && mismatchC.json?.attempt === 3 && mismatchC.json?.maxAttempts === 3
+                && readText("hash.txt") === "hello" && stateC1?.status === "completed" && !stateC1?.error
+                && stateC1?.savedFiles?.length === 1,
+                {first: okC.status, mismatch: mismatchC.status, body: mismatchC.json, text: readText("hash.txt"), state: stateC1?.status, error: stateC1?.error || ""});
+
+            fs.rmSync(pathMod.join(recvDir, "hash.txt"), {force: true});
+            const restoreC = await upload(prepC.sessionId, "f0", tokC, "hello");
+            rec("completed_retry_recreates_missing_target",
+                restoreC.status === 200 && readText("hash.txt") === "hello",
+                {status: restoreC.status, exists: fs.existsSync(pathMod.join(recvDir, "hash.txt"))});
+        } catch (e: any) {
+            rec("scenario_checksum_retry", false, String(e?.stack || e));
+        }
+    } catch (e: any) {
+        rec("setup_failed", false, String(e?.stack || e));
+    } finally {
+        try { server?.closeAllConnections?.(); } catch { /* 忽略 */ }
+        try { server?.close?.(); } catch { /* 忽略 */ }
+        for (const sid of sessions) {
+            try { clearIncomingPendingTimer(sid); } catch { /* 忽略 */ }
+            try { incomingTransfers.delete(sid); } catch { /* 忽略 */ }
+        }
         try { if (tmpDir) fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
     }
     return {
@@ -8060,10 +8283,6 @@ export async function handleLocalSendRequest(
             invalidToken();
             return;
         }
-        if (state.status !== "accepted" && state.status !== "receiving") {
-            invalidToken();
-            return;
-        }
         const index = (state.v2FileIds || []).indexOf(fileId);
         if (index < 0 || index >= state.files.length) {
             invalidToken();
@@ -8073,21 +8292,40 @@ export async function handleLocalSendRequest(
             invalidToken();
             return;
         }
-        if (state.doneFiles[index] === true || state.files[index].skipped === true) {
+        const entry = state.files[index];
+        if (entry.skipped === true) {
             invalidToken();
             return;
         }
-        const entry = state.files[index];
+        // 同一会话同一 fileId 在文件完成后再次上传（响应丢失、发送端幂等重试）：
+        // 只要令牌/来源匹配，按首次保存的原路径覆盖并返回 200，不再生成 (1) 副本（参考 LocalSend c493a4fa）。
+        const alreadyDone = state.doneFiles[index] === true;
+        if (alreadyDone) {
+            if (!state.v2SavedTargets?.[index] || (state.status !== "completed" && state.status !== "receiving" && state.status !== "accepted")) {
+                invalidToken();
+                return;
+            }
+        } else if (state.status !== "accepted" && state.status !== "receiving") {
+            invalidToken();
+            return;
+        }
         if (!state.v2UploadAttempts) state.v2UploadAttempts = state.files.map(() => 0);
-        const uploadAttempt = Math.max(0, Number(state.v2UploadAttempts[index]) || 0) + 1;
-        state.v2UploadAttempts[index] = uploadAttempt;
+        const uploadAttempt = alreadyDone ? 1 : (Math.max(0, Number(state.v2UploadAttempts[index]) || 0) + 1);
+        if (!alreadyDone) state.v2UploadAttempts[index] = uploadAttempt;
         const maxUploadAttempts = 3;
         const {fs, path: pathMod} = readNodeFs();
         let partAbs = "";
         const unregisterUpload = registerTempIncomingUpload(state.id, req);
         // 参考 LocalSend 0b4639ad：取消/关闭会话时中断中的上传不得继续落盘，也不得把已取消会话改写成失败。
+        // 已完成文件的幂等重传本身处于 completed 状态，不属于取消；只有会话被移除、取消或转为其他终态才丢弃本次暂存。
         const discardCancelledUpload = (): boolean => {
-            if (isTempIncomingSessionLive(state)) return false;
+            const registered = incomingTransfers.get(state.id) === state;
+            const sessionLive = registered && (
+                state.status === "accepted"
+                || state.status === "receiving"
+                || (alreadyDone && state.status === "completed")
+            );
+            if (sessionLive) return false;
             try { if (partAbs) fs.rmSync(partAbs, {force: true}); } catch { /* 忽略 */ }
             removeDirQuiet(state.stagingDir);
             return true;
@@ -8098,7 +8336,7 @@ export async function handleLocalSendRequest(
         };
         try {
             tempDirReady(state);
-            if (state.status === "accepted") {
+            if (!alreadyDone && state.status === "accepted") {
                 state.status = "receiving";
                 state.updatedAt = Date.now();
                 emitTempChanged(plugin, state.id, "receiving", state);
@@ -8108,7 +8346,7 @@ export async function handleLocalSendRequest(
             lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
             const diskCheck = lanTempCheckIncomingDiskSpace(plugin, state);
             if (!diskCheck.ok) {
-                failTempState(state, diskCheck.message, plugin);
+                if (!alreadyDone) failTempState(state, diskCheck.message, plugin);
                 respondIfOpen(507, {error: diskCheck.message});
                 return;
             }
@@ -8122,7 +8360,7 @@ export async function handleLocalSendRequest(
                     respondIfOpen(409, {error: "Transfer cancelled"});
                     return;
                 }
-                failTempState(state, `上传失败: ${(e as Error)?.message || "连接中断"}`, plugin);
+                if (!alreadyDone) failTempState(state, `上传失败: ${(e as Error)?.message || "连接中断"}`, plugin);
                 respondIfOpen(400, {error: (e as Error)?.message || "上传失败"});
                 return;
             }
@@ -8132,7 +8370,7 @@ export async function handleLocalSendRequest(
             }
             if (streamed.received !== entry.size) {
                 try { fs.rmSync(partAbs, {force: true}); } catch { /* 忽略 */ }
-                failTempState(state, `文件大小与清单不一致: ${entry.rel}`, plugin);
+                if (!alreadyDone) failTempState(state, `文件大小与清单不一致: ${entry.rel}`, plugin);
                 respondIfOpen(400, {error: "文件大小与清单不一致"});
                 return;
             }
@@ -8143,6 +8381,15 @@ export async function handleLocalSendRequest(
                     try { fs.rmSync(partAbs, {force: true}); } catch { /* 忽略 */ }
                     if (discardCancelledUpload()) {
                         respondIfOpen(409, {error: "Transfer cancelled"});
+                        return;
+                    }
+                    if (alreadyDone) {
+                        // 已完成文件的重传校验失败：保留首次已保存好的文件与会话终态，直接告诉发送端本次重传失败且不再重试。
+                        recordLanVerbose("server", `局域网互传已完成文件的重传校验失败，保留原文件: ${entry.rel}`, {
+                            sessionId: state.id,
+                            fileId,
+                        });
+                        respondIfOpen(422, {error: "Checksum mismatch", checksumMismatch: true, attempt: maxUploadAttempts, maxAttempts: maxUploadAttempts});
                         return;
                     }
                     // 参考 LocalSend v2.rs MAX_UPLOAD_ATTEMPTS：校验不一致最多允许同一 token 重试 3 次
@@ -8171,36 +8418,48 @@ export async function handleLocalSendRequest(
                 respondIfOpen(409, {error: "Transfer cancelled"});
                 return;
             }
-            state.savedDir = state.destDir || resolveLanTempReceiveDir(plugin);
-            fs.mkdirSync(state.savedDir, {recursive: true});
-            lanTempAssertNativePathWithinRoot(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
+            const reused = alreadyDone ? state.v2SavedTargets?.[index] : undefined;
+            if (!alreadyDone) {
+                state.savedDir = state.destDir || resolveLanTempReceiveDir(plugin);
+                fs.mkdirSync(state.savedDir, {recursive: true});
+                lanTempAssertNativePathWithinRoot(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
+            }
             lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
-            const dest = pickDestinationAbs(state.savedDir, entry.rel, fs, pathMod, lanTempOverwriteEnabled(plugin));
-            fs.mkdirSync(pathMod.dirname(dest.abs), {recursive: true});
+            const dest = reused
+                ? {abs: reused.path, rel: reused.rel, overwrite: true}
+                : pickDestinationAbs(state.savedDir, entry.rel, fs, pathMod, lanTempOverwriteEnabled(plugin));
+            if (!reused) fs.mkdirSync(pathMod.dirname(dest.abs), {recursive: true});
             lanTempAssertNativePathWithinRoot(state.savedDir, dest.abs, dest.rel, fs, pathMod);
             lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
             moveIntoPlaceAbs(partAbs, dest.abs, dest.overwrite, fs);
             applyTempMtimeAbs(fs, dest.abs, entry.mtimeMs, entry.atimeMs);
-            const savedFile: LanTempSavedFile = {
-                rel: dest.rel, path: dest.abs, size: entry.size,
-                ...(entry.sha256 ? {sha256: entry.sha256} : {}),
-                ...(verified ? {verified: true} : {}),
-            };
-            state.savedFiles.push(savedFile);
-            if (state.fileVerified) state.fileVerified[index] = verified;
-            state.fileWritten[index] = entry.size;
-            state.receivedBytes = state.fileWritten.reduce((n, v) => n + Math.max(0, Number(v) || 0), 0);
-            recordTempHistory(plugin, state, savedFile);
-            state.doneFiles[index] = true;
-            state.updatedAt = Date.now();
-            const allDone = state.doneFiles.every(Boolean);
-            if (allDone) {
-                state.status = "completed";
-                state.error = "";
-                removeDirQuiet(state.stagingDir);
-                emitTempChanged(plugin, state.id, "completed", state);
+            if (!alreadyDone) {
+                const savedFile: LanTempSavedFile = {
+                    rel: dest.rel, path: dest.abs, size: entry.size,
+                    ...(entry.sha256 ? {sha256: entry.sha256} : {}),
+                    ...(verified ? {verified: true} : {}),
+                };
+                state.savedFiles.push(savedFile);
+                if (!state.v2SavedTargets) state.v2SavedTargets = [];
+                state.v2SavedTargets[index] = {path: dest.abs, rel: dest.rel};
+                if (state.fileVerified) state.fileVerified[index] = verified;
+                state.fileWritten[index] = entry.size;
+                state.receivedBytes = state.fileWritten.reduce((n, v) => n + Math.max(0, Number(v) || 0), 0);
+                recordTempHistory(plugin, state, savedFile);
+                state.doneFiles[index] = true;
+                state.updatedAt = Date.now();
+                const allDone = state.doneFiles.every(Boolean);
+                if (allDone) {
+                    state.status = "completed";
+                    state.error = "";
+                    removeDirQuiet(state.stagingDir);
+                    emitTempChanged(plugin, state.id, "completed", state);
+                } else {
+                    emitTempChanged(plugin, state.id, "progress", state);
+                }
             } else {
-                emitTempChanged(plugin, state.id, "progress", state);
+                // 幂等重传成功：内容已按原路径覆盖，savedFiles/接收历史/进度保持不变。
+                state.updatedAt = Date.now();
             }
             localSendEmpty(res, 200);
         } catch (e) {
@@ -8208,8 +8467,12 @@ export async function handleLocalSendRequest(
                 respondIfOpen(409, {error: "Transfer cancelled"});
                 return;
             }
-            failTempState(state, `保存文件失败: ${(e as Error)?.message || e}`, plugin);
-            respondIfOpen(500, {error: state.error});
+            if (!alreadyDone) {
+                failTempState(state, `保存文件失败: ${(e as Error)?.message || e}`, plugin);
+                respondIfOpen(500, {error: state.error});
+            } else {
+                respondIfOpen(500, {error: (e as Error)?.message || "重复上传保存失败"});
+            }
         } finally {
             unregisterUpload();
         }

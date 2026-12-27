@@ -557,6 +557,7 @@ import {
     lanTempAutoPick0620ForTest,
     lanTempProgress0621ForTest,
     lanTempCancel0622ForTest,
+    lanTempDuplicateUpload0623ForTest,
     lanTempFavoritePin0581ForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     handleLanTempRequest,
@@ -13306,6 +13307,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 0.6.622 自检：私有临时传送取消立即中断请求并通知对端清理会话（参考 LocalSend e05d12a9 / 84b17d4b / 0b4639ad）。 */
     async lanTempCancel0622ForTestHook(): Promise<any> {
         return await lanTempCancel0622ForTest();
+    }
+
+    /** 0.6.623 自检：LocalSend v2 已完成文件重传按原保存路径覆盖且保持幂等，不生成 (1) 副本（参考 LocalSend c493a4fa）。 */
+    async lanTempDuplicateUpload0623ForTestHook(): Promise<any> {
+        return await lanTempDuplicateUpload0623ForTest();
     }
 
     /** 0.6.620 仅测试使用：替换临时传送的系统文件选择器返回值，null 恢复真实选择器。 */

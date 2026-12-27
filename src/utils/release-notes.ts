@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.623",
+        title: "LocalSend v2 已完成文件幂等重传复用原保存路径",
+        body: [
+            "- 参考 LocalSend 既有提交 `c493a4fa`（reopen file instead of deleting and creating）：LocalSend v2 接收端为每个已完成文件记录首次保存目标（包含同名冲突自动改名生成的 `(1)` 等路径）；同一会话、同一 fileId 在文件完成后带合法令牌与来源再次上传（响应丢失或发送端幂等重试）时，重新写入该原目标并返回 200，不再返回 403 或生成 `(2)` 副本，`savedFiles`、接收历史、已接收字节与会话终态保持不变",
+            "- 多文件会话中其他文件仍在上传时也允许对已完成文件幂等重传；重传遇到连接中断、长度不符或 SHA-256 不匹配时只清理本次暂存，不改写已完成状态、错误信息与首次已保存文件（校验不匹配固定返回终态 422 / attempt=3 / maxAttempts=3，避免发送端无限重试）；原保存目标被手工删除后重传会按原路径重新落盘；无效令牌、已跳过文件、已取消/失败会话仍按原规则拒绝",
+            "- 新增 `lanTempDuplicateUpload0623ForTest` / `lanTempDuplicateUpload0623ForTestHook()` 9 项真实本地 HTTP 服务自检（直接挂接 `handleLocalSendRequest`）：`prepare_and_first_upload`、`completed_retry_reuses_numbered_target`、`invalid_token_still_rejected_after_complete`、`failed_retry_keeps_completed_file`、`completed_retry_remains_available_after_failed_attempt`、`done_file_retry_while_session_receiving`、`multi_file_final_retry_keeps_state_and_count`、`checksum_mismatch_retry_preserves_original`、`completed_retry_recreates_missing_target`；全部改动并入现有 `src/api/lan-sync-temp.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.622",
         title: "临时传送取消立即中断请求并通知对端清理会话",
         body: [
