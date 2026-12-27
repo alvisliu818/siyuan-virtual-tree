@@ -459,6 +459,17 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 </label>
                             </div>
                             <div class="syfe-gitrepo__field">
+                                <span>扩展属性</span>
+                                <label class="syfe-lansync__check" title="参考 Syncthing SyncXattrs：开启后，扫描并发送本机 POSIX 扩展属性（xattr），拉取/接收文件时按远端属性集合增删改（空集合清空受允许属性，未允许的既有属性保持不变）。仅桌面原生 Linux/macOS 生效，Windows 与移动端自动忽略">
+                                    <input id="syfe-ls-sync-xattrs" type="checkbox" />
+                                    同步扩展属性（xattr，仅 Linux/macOS 桌面端生效）
+                                </label>
+                                <label class="syfe-lansync__check" title="参考 Syncthing SendXattrs：开启后，扫描本机文件时发送 POSIX 扩展属性给对端（对端需开启同步扩展属性才会应用）。仅 Linux/macOS 桌面端本机目录生效">
+                                    <input id="syfe-ls-send-xattrs" type="checkbox" />
+                                    发送本机扩展属性给对端（仅 Linux/macOS 桌面端生效）
+                                </label>
+                            </div>
+                            <div class="syfe-gitrepo__field">
                                 <span>忽略路径</span>
                                 <label class="syfe-lansync__check" title="只对本任务放行；不修改设置里的全局忽略路径">
                                     <input id="syfe-ls-allow-ignored" type="checkbox" />
@@ -840,7 +851,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         tasksEl.innerHTML = tasks.map(t => `
             <div class="syfe-lansync__task${t.id === currentId ? " syfe-lansync__task--on" : ""}" data-id="${esc(t.id)}">
                 <span class="syfe-lansync__task-name">${esc(t.name || t.id)}</span>
-                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.copyOwnershipFromParent ? " · 属主继承" : ""}${t.syncOwnership ? " · 同步属主" : ""}${t.sendOwnership ? " · 发送属主" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
+                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.copyOwnershipFromParent ? " · 属主继承" : ""}${t.syncOwnership ? " · 同步属主" : ""}${t.sendOwnership ? " · 发送属主" : ""}${t.syncXattrs ? " · 同步扩展属性" : ""}${t.sendXattrs ? " · 发送扩展属性" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
             </div>`).join("");
     };
 
@@ -874,6 +885,8 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-sync-ownership").checked = t?.syncOwnership === true;
         inputOf("#syfe-ls-send-ownership").checked = t?.sendOwnership === true;
         syncOwnershipFieldState();
+        inputOf("#syfe-ls-sync-xattrs").checked = t?.syncXattrs === true;
+        inputOf("#syfe-ls-send-xattrs").checked = t?.sendXattrs === true;
         inputOf("#syfe-ls-encrypt").checked = t?.encrypt === true;
         inputOf("#syfe-ls-mirror-deletes").checked = t?.mirrorDeletes === true;
         inputOf("#syfe-ls-ignore-remote-deletes").checked = t?.ignoreRemoteDeletes === true;
@@ -1032,6 +1045,9 @@ export function openLanSyncDialog(plugin: any): Dialog {
             copyOwnershipFromParent: (!inputOf("#syfe-ls-sync-ownership").checked && inputOf("#syfe-ls-copy-ownership").checked) || undefined,
             syncOwnership: inputOf("#syfe-ls-sync-ownership").checked || undefined,
             sendOwnership: inputOf("#syfe-ls-send-ownership").checked || undefined,
+            syncXattrs: inputOf("#syfe-ls-sync-xattrs").checked || undefined,
+            sendXattrs: inputOf("#syfe-ls-send-xattrs").checked || undefined,
+            ...(existing?.xattrFilter ? {xattrFilter: existing.xattrFilter} : {}),
             encrypt: inputOf("#syfe-ls-encrypt").checked || undefined,
             mirrorDeletes: inputOf("#syfe-ls-mirror-deletes").checked || undefined,
             ignoreRemoteDeletes: inputOf("#syfe-ls-ignore-remote-deletes").checked || undefined,

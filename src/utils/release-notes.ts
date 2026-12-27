@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.635",
+        title: "局域网同步扩展属性（xattr）同步",
+        body: [
+            "- 参考 Syncthing FolderConfiguration.SyncXattrs / SendXattrs / XattrFilter、ScanXattrs = SendXattrs || SyncXattrs、IgnoreXattrs = !SyncXattrs、xattrsEqual 与 basicfs_xattr_unix.go 的 GetXattr / SetXattr 语义：新增任务级开关 syncXattrs 与 sendXattrs（默认关闭），任务对话框新增「扩展属性」两项勾选，任务列表摘要与诊断导出同步展示",
+            "- 扫描本机文件时在 sendXattrs 或 syncXattrs 开启下采集 POSIX 扩展属性（Linux getfattr / macOS xattr），按任务 xattrFilter 过滤并限制单条 1024 字节、总计 4096 字节；entries 为空默认允许全部，否则按顺序首次 glob 匹配决定允许/拒绝，未匹配默认拒绝；/list、/stat、/write、/write-finish、/write-bin 与设备隧道 agent 的 list/stat/write/writeFinish 全链路严格校验、透传并回读 xattrs（分片上传仅最后一片携带）",
+            "- 接收端仅在 syncXattrs 开启时应用远端属性集合：移除受允许但不在新集合中的旧属性，仅对新增或值变化的属性写入，相同值跳过，空数组清空受允许属性，未允许的既有属性保持不变；未开启 SyncXattrs 时忽略对端扩展属性，不写入基线也不触发变更",
+            "- 基线记录 localXattrs / remoteXattrs，两侧均已知且变化时纳入三方变更判定；Windows、移动端、缺少原生扩展属性命令或写入失败时自动忽略，不影响内容同步",
+            "- 新增 lanSyncCrossXattrs0635ForTest() 9 项纯逻辑自检（规范化/严格解析、过滤器 glob 与大小限制、空值相等与变化判定、getfattr/macOS xattr 输出解析、后端增删改跳过与拒绝项保留、空集合清理与失败降级、扫描过滤与平台门控、/list 严格校验、隧道 writeFinish 与 query 解析），由 lanSyncCrossXattrs0635ForTestHook() 暴露；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.634",
         title: "局域网同步跨设备属主/属组元数据同步",
         body: [
