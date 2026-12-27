@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.632",
+        title: "局域网同步保留并同步 POSIX 文件权限位",
+        body: [
+            "- 参考 Syncthing 既有实现（FolderConfiguration.IgnorePerms、FileInfo.Permissions 与写盘 chmod）：桌面原生文件系统（Linux/macOS）扫描时采集文件 0o777 权限位，写入 /api/lan-sync/list、/stat 与隧道 list 清单",
+            "- 远端清单解析严格校验权限位字段：缺省（旧对端/Windows/移动端）保持兼容，若携带则必须是 0..511 的整数；非法值给该路径记扫描错误并保留既有基线，不破坏其他条目",
+            "- 推送与拉取均保留权限位：整文件写入、分片续传（JSON / 二进制直传）、agent 分块写入（/write-finish）都透传 permissions，落盘并校准 mtime 后 best-effort chmod；服务端写入响应回传实际权限位，拉取/推送成功后写入基线 localPermissions / remotePermissions",
+            "- 基线两侧权限位都已知且发生变化时，按本机/远端变更参与三方比对（旧基线缺字段、Windows 与移动端不产生权限字段，不会触发误变更或整轮重传）；无 chmod 能力的文件系统/失败时仍按原逻辑完成内容同步",
+            "- 新增 `lanSyncPermissions0632ForTest()` 9 项纯逻辑自检（权限规范化/区间/特殊位掩码/未知忽略/清单合法与非法值/隧道写完成透传），由 `lanSyncPermissions0632ForTestHook()` 暴露；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.631",
         title: "仅拉取本机改动与远端内容一致时自动并回基线",
         body: [

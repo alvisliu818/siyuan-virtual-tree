@@ -134,6 +134,136 @@ function syncHostIsDarwin(): boolean {
     }
 }
 
+// ===== 文件权限位同步（参考 Syncthing FolderConfiguration.IgnorePerms / FileInfo.Permissions） =====
+/** 权限位掩码：只同步 rwx 低 9 位，不携带 setuid/setgid/sticky。 */
+export const LAN_SYNC_PERMISSIONS_MASK = 0o777;
+
+/** 规范化权限位：整数 0..0o777；空/非法值返回 undefined。 */
+export function normalizeLanSyncPermissions(value: unknown): number | undefined {
+    if (value === undefined || value === null || value === "") return undefined;
+    if (typeof value !== "number" && typeof value !== "string") return undefined;
+    if (typeof value === "string" && !/^\s*\d+\s*$/.test(value)) return undefined;
+    const n = Number(value);
+    if (!Number.isInteger(n) || n < 0 || n > LAN_SYNC_PERMISSIONS_MASK) return undefined;
+    return n;
+}
+
+/** 严格解析可选权限位参数：缺省/null 视为未提供；数字只接受 0..0o777 整数；query 字符串只接受十进制整数。 */
+function parseLanOptionalPermissions(raw: unknown, allowString = true): {ok: boolean; value?: number} {
+    if (raw === undefined || raw === null) return {ok: true};
+    if (typeof raw === "string") {
+        if (!allowString || !/^\s*\d+\s*$/.test(raw)) return {ok: false};
+        const n = Number(raw);
+        if (!Number.isInteger(n) || n < 0 || n > LAN_SYNC_PERMISSIONS_MASK) return {ok: false};
+        return {ok: true, value: n};
+    }
+    if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 0 || raw > LAN_SYNC_PERMISSIONS_MASK) return {ok: false};
+    return {ok: true, value: raw};
+}
+
+/**
+ * 当前进程是否参与 POSIX 权限位同步：
+ * - Windows 不参与（stat.mode 只有合成只读位，同步 0o444/0o666 会破坏可写性）；
+ * - 移动端内核/共享存储桥不暴露 chmod，不参与；
+ * - 仅桌面原生文件系统（Linux/macOS）参与。
+ */
+export function lanSyncPermissionsSupported(): boolean {
+    if (syncHostIsWindows()) return false;
+    try {
+        return isNativeFsAvailable() && !isMobileFrontend();
+    } catch {
+        return false;
+    }
+}
+
+/** 从 stat 提取 0o777 权限位；不支持/非普通文件返回 undefined。 */
+function lanSyncPermissionsFromStat(st: any): number | undefined {
+    if (!lanSyncPermissionsSupported() || !st?.isFile?.()) return undefined;
+    return normalizeLanSyncPermissions((Number(st?.mode) || 0) & LAN_SYNC_PERMISSIONS_MASK);
+}
+
+/** 权限位变化判定：只有两侧都已知时才比较，旧基线/不支持平台不触发变更。 */
+function lanSyncPermissionsChanged(a: unknown, b: unknown): boolean {
+    const x = normalizeLanSyncPermissions(a);
+    const y = normalizeLanSyncPermissions(b);
+    return x !== undefined && y !== undefined && x !== y;
+}
+
+/** 写盘后 best-effort 应用权限位；FAT/网络盘等不支持 chmod 时不影响内容落盘。 */
+function lanSyncApplyPermissionsSync(f: any, abs: string, raw: unknown): number | undefined {
+    const p = normalizeLanSyncPermissions(raw);
+    if (p === undefined || !lanSyncPermissionsSupported()) return undefined;
+    try {
+        f.chmodSync(abs, p);
+        return p;
+    } catch {
+        return undefined;
+    }
+}
+
+/** 文件权限位纯逻辑自检（桌面/移动共用，不依赖真实 chmod）。 */
+export function lanSyncPermissions0632ForTest(): Record<string, boolean> {
+    const rec: Record<string, boolean> = {};
+    const safe = (name: string, fn: () => boolean): void => {
+        try { rec[name] = !!fn(); } catch { rec[name] = false; }
+    };
+    safe("normalize_valid", () => normalizeLanSyncPermissions(0o755) === 0o755
+        && normalizeLanSyncPermissions("416") === 0o640
+        && normalizeLanSyncPermissions(0) === 0
+        && normalizeLanSyncPermissions(0o777) === 0o777);
+    safe("normalize_invalid", () => normalizeLanSyncPermissions(undefined) === undefined
+        && normalizeLanSyncPermissions(null) === undefined
+        && normalizeLanSyncPermissions("") === undefined
+        && normalizeLanSyncPermissions(-1) === undefined
+        && normalizeLanSyncPermissions(0o1000) === undefined
+        && normalizeLanSyncPermissions(1.5) === undefined
+        && normalizeLanSyncPermissions("0o644") === undefined
+        && normalizeLanSyncPermissions("755x") === undefined
+        && normalizeLanSyncPermissions(true) === undefined);
+    safe("changed_both_known", () => lanSyncPermissionsChanged(0o755, 0o644) === true
+        && lanSyncPermissionsChanged(0o644, 0o644) === false
+        && lanSyncPermissionsChanged("644", 0o644) === false);
+    safe("changed_unknown_ignored", () => lanSyncPermissionsChanged(undefined, 0o644) === false
+        && lanSyncPermissionsChanged(0o644, undefined) === false
+        && lanSyncPermissionsChanged(null, 0o600) === false);
+    safe("mask_excludes_special_bits", () => normalizeLanSyncPermissions(0o4755 & LAN_SYNC_PERMISSIONS_MASK) === 0o755
+        && normalizeLanSyncPermissions(0o1755 & LAN_SYNC_PERMISSIONS_MASK) === 0o755);
+    safe("apply_noop_when_unsupported_or_invalid", () => {
+        let called = false;
+        const fakeFs = {chmodSync: () => { called = true; }};
+        const got = lanSyncApplyPermissionsSync(fakeFs, "/tmp/x", "bad");
+        return got === undefined && called === false;
+    });
+    safe("list_accepts_valid_permissions", () => {
+        const parsed = parseLanRemoteListPayload({files: {
+            "a.txt": {size: 3, mtimeMs: 1000, permissions: 0o640},
+            "b.txt": {size: 4, mtimeMs: 2000},
+        }});
+        return parsed.scanErrors.length === 0
+            && parsed.files["a.txt"]?.permissions === 0o640
+            && parsed.files["b.txt"] !== undefined
+            && !Object.prototype.hasOwnProperty.call(parsed.files["b.txt"], "permissions");
+    });
+    safe("list_rejects_invalid_permissions", () => {
+        const cases: any[] = [0o1000, "644", 1.5, -1, null, true];
+        return cases.every((bad, i) => {
+            const parsed = parseLanRemoteListPayload({files: {[`bad${i}.txt`]: {size: 1, mtimeMs: 1000, permissions: bad}}});
+            return parsed.scanErrors.length === 1 && parsed.scanErrors[0].rel === `bad${i}.txt`
+                && !parsed.files[`bad${i}.txt`];
+        });
+    });
+    safe("tunnel_finish_permissions_roundtrip", () => {
+        const withPerm = normalizeLanTunnelWriteRequest("writeFinish", {path: "a.txt", size: 3, mtimeMs: 1000, permissions: 0o755});
+        const without = normalizeLanTunnelWriteRequest("writeFinish", {path: "a.txt", size: 3, mtimeMs: 1000});
+        let badRejected = false;
+        try { normalizeLanTunnelWriteRequest("writeFinish", {path: "a.txt", size: 3, mtimeMs: 1000, permissions: "755"}); } catch { badRejected = true; }
+        let rangeRejected = false;
+        try { normalizeLanTunnelWriteRequest("writeFinish", {path: "a.txt", size: 3, mtimeMs: 1000, permissions: 0o1000}); } catch { rangeRejected = true; }
+        return withPerm.permissions === 0o755 && !("permissions" in without) && badRejected && rangeRejected;
+    });
+    return rec;
+}
+
 /** 同步相对路径的安全校验:禁止绝对路径、盘符、空片段与 .. 穿越。 */
 function isValidSyncRelPath(rel: string): boolean {
     const s = String(rel || "");
@@ -1063,7 +1193,13 @@ export function normalizeLanTunnelWriteRequest(op: string, body: any): Record<st
             }
             throw lanSyncProtocolError("文件大小无效");
         }
-        return {rel, mtimeMs, size};
+        const out: Record<string, unknown> = {rel, mtimeMs, size};
+        if (op === "writeFinish" && body?.permissions !== undefined) {
+            const parsed = parseLanOptionalPermissions(body.permissions, false);
+            if (!parsed.ok || parsed.value === undefined) throw lanSyncProtocolError("权限位参数无效");
+            out.permissions = parsed.value;
+        }
+        return out;
     }
     if (op === "writeBlock") {
         const offset = parseLanSyncWriteOffset(body?.offset);
@@ -2576,7 +2712,7 @@ export interface LanRemoteListInfo {
     scanErrorsTruncated: boolean;
 }
 export interface LanRemoteListResult extends LanRemoteListInfo {
-    files: Record<string, {size: number; mtimeMs: number}>;
+    files: Record<string, {size: number; mtimeMs: number; permissions?: number}>;
 }
 function normalizeLanRemoteListScanErrorRel(raw: unknown): string {
     const s = String(raw ?? "").trim().replace(/\\/g, "/");
@@ -2613,14 +2749,18 @@ function isValidLanRemoteListRelPath(rel: string): boolean {
     if (rel.startsWith("/") || /^[A-Za-z]:/.test(rel) || rel === "__proto__") return false;
     return rel.split("/").every(part => !!part && part !== "." && part !== "..");
 }
-function isValidLanRemoteListEntry(entry: unknown): entry is {size: number; mtimeMs: number} {
+function isValidLanRemoteListEntry(entry: unknown): entry is {size: number; mtimeMs: number; permissions?: number} {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
     const e = entry as any;
     // size = -1 是移动端内核 readDir 无体积时的「未知」哨兵；mtimeMs = 0 表示时间未知。
     const sizeOk = typeof e.size === "number" && Number.isFinite(e.size)
         && Number.isInteger(e.size) && (e.size >= 0 || e.size === SIZE_UNKNOWN);
     const mtimeOk = typeof e.mtimeMs === "number" && Number.isFinite(e.mtimeMs) && e.mtimeMs >= 0;
-    return sizeOk && mtimeOk;
+    // 权限位可选：旧对端/Windows/移动端不携带；一旦携带必须是 0..0o777 的整数（拒绝字符串/超范围值）。
+    const permissionsOk = e.permissions === undefined
+        || (typeof e.permissions === "number" && Number.isInteger(e.permissions)
+            && normalizeLanSyncPermissions(e.permissions) !== undefined);
+    return sizeOk && mtimeOk && permissionsOk;
 }
 /**
  * 严格解析对端 /list 清单（参考 Syncthing 协议消息严格校验 + LocalSend 请求边界加固）：
@@ -2669,7 +2809,7 @@ function parseLanRemoteListPayload(raw: unknown): LanRemoteListResult {
             scanErrors.unshift({rel: "", reason});
         }
     };
-    const files: Record<string, {size: number; mtimeMs: number}> = {};
+    const files: Record<string, {size: number; mtimeMs: number; permissions?: number}> = {};
     if (!data || !data.files || typeof data.files !== "object" || Array.isArray(data.files)) {
         addRootError("对端清单格式无效：缺少有效的 files 清单，远端目录状态未知");
     } else {
@@ -2689,7 +2829,8 @@ function parseLanRemoteListPayload(raw: unknown): LanRemoteListResult {
                     addScanError(rel, "对端清单条目格式无效，已跳过该路径");
                     continue;
                 }
-                files[rel] = {size: entry.size, mtimeMs: entry.mtimeMs};
+                const permissions = normalizeLanSyncPermissions(entry.permissions);
+                files[rel] = {size: entry.size, mtimeMs: entry.mtimeMs, ...(permissions !== undefined ? {permissions} : {})};
             }
         }
     }
@@ -2704,7 +2845,7 @@ const rootListCache = new Map<string, {
     at: number;
     revision: number;
     updatedAt: number;
-    files: Record<string, {size: number; mtimeMs: number}>;
+    files: Record<string, {size: number; mtimeMs: number; permissions?: number}>;
 }>();
 const rootListInflight = new Map<string, Promise<LanRemoteListResult>>();
 const ROOT_LIST_CACHE_MS = 4000;
@@ -3708,7 +3849,7 @@ function walkFiles(
     pathMod: any,
     abs: string,
     rel: string,
-    out: Record<string, {size: number; mtimeMs: number; ctimeMs?: number}>,
+    out: Record<string, {size: number; mtimeMs: number; ctimeMs?: number; permissions?: number}>,
     allow?: (rel: string) => boolean,
 ): void {
     if (Object.keys(out).length >= MAX_SCAN_FILES) return;
@@ -3732,7 +3873,8 @@ function walkFiles(
         } else if (e.isFile()) {
             try {
                 const st = f.statSync(childAbs);
-                out[childRel] = {size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs};
+                const permissions = lanSyncPermissionsFromStat(st);
+                out[childRel] = {size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ...(permissions !== undefined ? {permissions} : {})};
             } catch { /* 单文件失败忽略 */ }
         }
     }
@@ -4052,7 +4194,8 @@ async function walkFilesAsync(
             try {
                 throwIfLanScanAborted(signal);
                 const st: any = await withFsTimeout(fsp.stat(childAbs), 20000, childRel);
-                out[childRel] = {size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs};
+                const permissions = lanSyncPermissionsFromStat(st);
+                out[childRel] = {size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ...(permissions !== undefined ? {permissions} : {})};
             } catch (e) {
                 // 文件在扫描期间被删除/改名（ENOENT/ENOTDIR）静默跳过，其他失败按 scanErrors 上报。
                 if (!isLanWalkTransientMissingError(e)) onScanError?.(childRel, `读取文件信息失败: ${(e as Error)?.message || e}`);
@@ -5898,7 +6041,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 const nreq = reqNode();
                 const f = nreq("fs");
                 const pathMod = nreq("path");
-                const files: Record<string, {size: number; mtimeMs: number}> = {};
+                const files: Record<string, {size: number; mtimeMs: number; permissions?: number}> = {};
                 const startedAt = Date.now();
                 const scanCollector = createLanListScanErrorCollector();
                 markAgentScan({running: true, dir: "", files: 0, startedAt});
@@ -5969,7 +6112,8 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const pathMod = nreq("path");
             const full = lanSyncGuardNativeReadPath(abs, rel, f, pathMod);
             const st = f.lstatSync(full);
-            json(res, 200, {size: st.size, mtimeMs: Math.round(st.mtimeMs)});
+            const permissions = st.isFile() ? lanSyncPermissionsFromStat(st) : undefined;
+            json(res, 200, {size: st.size, mtimeMs: Math.round(st.mtimeMs), ...(permissions !== undefined ? {permissions} : {})});
         } catch {
             json(res, 200, {size: -1, mtimeMs: 0});
         }
@@ -6251,6 +6395,11 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 json(res, 400, {error: "参数无效"});
                 return;
             }
+            const binPerm = parseLanOptionalPermissions(query.get("permissions"));
+            if (!binPerm.ok) {
+                json(res, 400, {error: "权限位参数无效"});
+                return;
+            }
             if (!(await acquireLanIncomingRequestBudget(plugin, res, Number(req.headers["content-length"]) || CHUNK_BYTES, incomingLinkPair))) return;
             const mtimeMs = Number(query.get("mtimeMs")) || 0;
             const mtimeKey = Number.isFinite(mtimeMs) && mtimeMs > 0 ? Math.round(mtimeMs) : 0;
@@ -6300,12 +6449,14 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                         await f.promises.utimes(full, new Date(mtimeMs), new Date(mtimeMs));
                     } catch { /* utimes 失败不影响写入 */ }
                 }
+                lanSyncApplyPermissionsSync(f, full, binPerm.value);
                 const st: any = await withFsTimeout(f.promises.lstat(full), 20000, rel);
                 if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
+                const permissions = lanSyncPermissionsFromStat(st);
                 touchRootRevision(rootId, true, clientOrigin);
                 detailLog(netTaskId(rootId), "net", "net:write-bin",
                     `对端二进制分片写完成 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
-                json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs});
+                json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs, ...(permissions !== undefined ? {permissions} : {})});
             } finally {
                 restoreWritable();
             }
@@ -6323,10 +6474,16 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 json(res, 400, {error: "设备隧道不支持分片上传,请使用桌面端共享根"});
                 return;
             }
+            const writePerm = parseLanOptionalPermissions(body.permissions, false);
+            if (!writePerm.ok) {
+                json(res, 400, {error: "权限位参数无效"});
+                return;
+            }
             if (await tryAgentRoute("write", String(body.rootId || ""), {
                 rel: String(body.path || ""),
                 dataBase64: String(body.data || ""),
                 mtimeMs: Number(body.mtimeMs) || 0,
+                ...(writePerm.value !== undefined ? {permissions: writePerm.value} : {}),
             })) return;
             const abs = findRoot(String(body.rootId || ""));
             const rel = String(body.path || "");
@@ -6394,12 +6551,14 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                             f.utimesSync(full, new Date(mtimeMs), new Date(mtimeMs));
                         } catch { /* utimes 失败不影响写入 */ }
                     }
+                    lanSyncApplyPermissionsSync(f, full, writePerm.value);
                     const st = f.lstatSync(full);
                     if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
+                    const permissions = lanSyncPermissionsFromStat(st);
                     touchRootRevision(String(body.rootId || ""), true, clientOrigin);
                     detailLog(netTaskId(String(body.rootId || "")), "net", "net:write",
                         `对端分片写完成 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
-                    json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs});
+                    json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs, ...(permissions !== undefined ? {permissions} : {})});
                     return;
                 }
                 const buf = Buffer.from(String(body.data || ""), "base64");
@@ -6442,12 +6601,14 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                         f.utimesSync(full, new Date(mtimeMs), new Date(mtimeMs));
                     } catch { /* utimes 失败不影响写入 */ }
                 }
+                lanSyncApplyPermissionsSync(f, full, writePerm.value);
                 const st = f.lstatSync(full);
                 if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
+                const permissions = lanSyncPermissionsFromStat(st);
                 touchRootRevision(String(body.rootId || ""), true, clientOrigin);
                 detailLog(netTaskId(String(body.rootId || "")), "net", "net:write",
                     `对端整文件写入 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
-                json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs});
+                json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs, ...(permissions !== undefined ? {permissions} : {})});
             } finally {
                 restoreWritable();
             }
@@ -8278,9 +8439,10 @@ async function lanUploadOffset(task: LanSyncTask, rel: string, total: number, mt
     return Number(data?.offset) || 0;
 }
 
-async function lanWriteRangeBytes(task: LanSyncTask, rel: string, bytes: Uint8Array, offset: number, total: number, mtimeMs: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean} | null> {
+async function lanWriteRangeBytes(task: LanSyncTask, rel: string, bytes: Uint8Array, offset: number, total: number, mtimeMs: number, permissions?: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean; permissions?: number} | null> {
     if (!lanBinaryUsable(task)) return null;
-    const url = remoteUrl(task, `/api/lan-sync/write-bin?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}&offset=${offset}&total=${total}&mtimeMs=${Math.round(mtimeMs || 0)}`);
+    const permQuery = permissions !== undefined ? `&permissions=${encodeURIComponent(String(permissions))}` : "";
+    const url = remoteUrl(task, `/api/lan-sync/write-bin?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}&offset=${offset}&total=${total}&mtimeMs=${Math.round(mtimeMs || 0)}${permQuery}`);
     const origin = lanOriginOf(url);
     let resp: LanHttpResponse;
     try {
@@ -8310,35 +8472,39 @@ async function lanWriteRangeBytes(task: LanSyncTask, rel: string, bytes: Uint8Ar
         mtimeMs: Number(body?.mtimeMs) || 0,
         done: !!body?.done,
         resync: !!body?.resync,
+        ...(normalizeLanSyncPermissions(body?.permissions) !== undefined ? {permissions: normalizeLanSyncPermissions(body?.permissions)} : {}),
     };
 }
 
-async function lanWriteRange(task: LanSyncTask, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean}> {
-    const body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs, offset, total}), 300000, {data: true});
+async function lanWriteRange(task: LanSyncTask, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number, permissions?: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean; permissions?: number}> {
+    const body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs, offset, total, ...(permissions !== undefined ? {permissions} : {})}), 300000, {data: true});
     return {
         offset: Number(body?.offset) || 0,
         size: Number(body?.size) || 0,
         mtimeMs: Number(body?.mtimeMs) || 0,
         done: !!body?.done,
         resync: !!body?.resync,
+        ...(normalizeLanSyncPermissions(body?.permissions) !== undefined ? {permissions: normalizeLanSyncPermissions(body?.permissions)} : {}),
     };
 }
 
-async function lanWrite(task: LanSyncTask, rel: string, dataBase64: string, mtimeMs: number): Promise<{size: number; mtimeMs: number}> {
+async function lanWrite(task: LanSyncTask, rel: string, dataBase64: string, mtimeMs: number, permissions?: number): Promise<{size: number; mtimeMs: number; permissions?: number}> {
     let body: any;
     try {
         const agent = localAgentFor(task);
+        const permField = permissions !== undefined ? {permissions} : {};
         if (agent) {
-            body = await forwardToAgent(agent, {op: "write", rootId: task.remoteRootId, rel, dataBase64, mtimeMs});
+            body = await forwardToAgent(agent, {op: "write", rootId: task.remoteRootId, rel, dataBase64, mtimeMs, ...permField});
             touchRootRevision(task.remoteRootId, true, localClientInstanceId);
         } else {
-            body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs}), 300000, {data: true});
+            body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs, ...permField}), 300000, {data: true});
         }
     } catch (e) {
         throw new Error(`写入对端「${rel}」失败: ${(e as Error)?.message || e}`);
     }
     // 服务端 utimes 后回读的真实值;agent 隧道同形状
-    return {size: Number(body?.size) || 0, mtimeMs: Number(body?.mtimeMs) || 0};
+    const outPermissions = normalizeLanSyncPermissions(body?.permissions);
+    return {size: Number(body?.size) || 0, mtimeMs: Number(body?.mtimeMs) || 0, ...(outPermissions !== undefined ? {permissions: outPermissions} : {})};
 }
 
 async function lanDelete(task: LanSyncTask, rel: string): Promise<void> {
@@ -8401,15 +8567,17 @@ async function lanWriteBlock(task: LanSyncTask, rel: string, offset: number, dat
     }
 }
 
-async function lanWriteFinish(task: LanSyncTask, rel: string, size: number, mtimeMs: number): Promise<{size: number; mtimeMs: number; hash?: string}> {
+async function lanWriteFinish(task: LanSyncTask, rel: string, size: number, mtimeMs: number, permissions?: number): Promise<{size: number; mtimeMs: number; hash?: string; permissions?: number}> {
     try {
         const agent = localAgentFor(task);
+        const permField = permissions !== undefined ? {permissions} : {};
         const body = agent
-            ? await forwardToAgent(agent, {op: "writeFinish", rootId: task.remoteRootId, rel, size, mtimeMs})
+            ? await forwardToAgent(agent, {op: "writeFinish", rootId: task.remoteRootId, rel, size, mtimeMs, ...permField})
             : await remoteJson(task, "/api/lan-sync/write-finish", "POST",
-                JSON.stringify({rootId: task.remoteRootId, path: rel, size, mtimeMs}), 120000);
+                JSON.stringify({rootId: task.remoteRootId, path: rel, size, mtimeMs, ...permField}), 120000);
         if (agent) touchRootRevision(task.remoteRootId, true, localClientInstanceId);
-        return {size: Number(body?.size) || 0, mtimeMs: Number(body?.mtimeMs) || 0, hash: body?.hash || undefined};
+        const outPermissions = normalizeLanSyncPermissions(body?.permissions);
+        return {size: Number(body?.size) || 0, mtimeMs: Number(body?.mtimeMs) || 0, hash: body?.hash || undefined, ...(outPermissions !== undefined ? {permissions: outPermissions} : {})};
     } catch (e) {
         throw new Error(`完成写入「${rel}」失败: ${(e as Error)?.message || e}`);
     }
@@ -8670,6 +8838,8 @@ export interface FileMeta {
     mtimeMs: number;
     /** 内容哈希(本地 sha256:…;OneDrive qx:/sha1:…)。两侧各与自己基线比较,不要求同算法 */
     hash?: string;
+    /** POSIX 权限位 0o777（参考 Syncthing FileInfo.Permissions；Windows/移动端不产生该字段） */
+    permissions?: number;
 }
 
 /** 上一轮基线里可用于“跳过重复哈希”的本端状态 */
@@ -8707,6 +8877,8 @@ export function lanPeerAddresses(): Record<string, string> {
 export interface SyncWriteOptions {
     /** 跳过 fsync（参考 Syncthing DisableFsync；仅原生桌面文件系统写盘生效） */
     disableFsync?: boolean;
+    /** 落盘后应用的 POSIX 权限位 0o777（参考 Syncthing FileInfo.Permissions；Windows/移动端忽略） */
+    permissions?: number;
 }
 export interface SyncScanOptions {
     /** 将 Windows junction（目录联接）当目录遍历，并用真实路径防循环（参考 Syncthing JunctionsAsDirs） */
@@ -9177,7 +9349,7 @@ const nativeSyncFs: SyncFs = {
             throw new Error(`本地同步目录不存在或无法读取：「${root}」`);
         }
         if (!rootStat.isDirectory()) throw new Error(`本地同步目录不是文件夹：「${root}」`);
-        const files: Record<string, {size: number; mtimeMs: number; ctimeMs?: number}> = {};
+        const files: Record<string, {size: number; mtimeMs: number; ctimeMs?: number; permissions?: number}> = {};
         await walkFilesAsync(f.promises, pathMod, root, "", files, allow, undefined, onScan, undefined, opts?.junctionsAsDirs === true, opts?.autoNormalize === true, opts?.keepTemporariesMs, opts?.onScanError, opts?.signal);
         throwIfLanScanAborted(opts?.signal);
         if (opts?.skipCloudPlaceholders === true) {
@@ -9323,6 +9495,8 @@ const nativeSyncFs: SyncFs = {
                     const postRename: any = await f.promises.lstat(full);
                     if (postRename.isSymbolicLink() || !postRename.isFile()) throw lanSyncNotRegularFileError(rel);
                 }
+                // 落盘并改完 mtime 后应用权限位（在根边界与普通文件校验之后，避免给符号链接/目录 chmod）
+                lanSyncApplyPermissionsSync(f, full, opts?.permissions);
             } catch (e) {
                 try { await f.promises.unlink(tmp); } catch { /* 忽略 */ }
                 throw e;
@@ -9339,7 +9513,8 @@ const nativeSyncFs: SyncFs = {
             const full = lanSyncGuardNativeReadPath(root, rel, f, pathMod);
             const st: any = await withFsTimeout(f.promises.lstat(full), 20000, rel);
             if (st.isSymbolicLink() || !st.isFile()) return null;
-            return {size: st.size, mtimeMs: st.mtimeMs};
+            const permissions = lanSyncPermissionsFromStat(st);
+            return {size: st.size, mtimeMs: st.mtimeMs, ...(permissions !== undefined ? {permissions} : {})};
         } catch {
             return null;
         }
@@ -9502,7 +9677,11 @@ const nativeSyncFs: SyncFs = {
             }
             const st = f.lstatSync(full);
             if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
-            return {size: st.size, mtimeMs: st.mtimeMs};
+            lanSyncApplyPermissionsSync(f, full, opts?.permissions);
+            const finalSt = f.lstatSync(full);
+            if (finalSt.isSymbolicLink() || !finalSt.isFile()) throw lanSyncNotRegularFileError(rel);
+            const permissions = lanSyncPermissionsFromStat(finalSt);
+            return {size: finalSt.size, mtimeMs: finalSt.mtimeMs, ...(permissions !== undefined ? {permissions} : {})};
         } finally {
             restoreWritable();
         }
@@ -9973,9 +10152,11 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
     if (op === "stat") {
         try {
             const st = await localFs.stat(root, rel);
+            const stPermissions = normalizeLanSyncPermissions(st?.permissions);
             return {
                 size: st && sizeKnown(st.size) ? st.size : SIZE_UNKNOWN,
                 mtimeMs: st?.mtimeMs || 0,
+                ...(stPermissions !== undefined ? {permissions: stPermissions} : {}),
             };
         } catch {
             return {size: SIZE_UNKNOWN, mtimeMs: 0};
@@ -10022,9 +10203,15 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             };
         }
         if (op === "write") {
-            await localFs.write(root, rel, String(args.dataBase64 || ""), Number(args.mtimeMs) || 0, {disableFsync: task.disableFsync === true});
+            const writePerm = parseLanOptionalPermissions(args?.permissions, false);
+            if (!writePerm.ok) throw lanSyncProtocolError("权限位参数无效");
+            await localFs.write(root, rel, String(args.dataBase64 || ""), Number(args.mtimeMs) || 0, {
+                disableFsync: task.disableFsync === true,
+                ...(writePerm.value !== undefined ? {permissions: writePerm.value} : {}),
+            });
             const st = await localFs.stat(root, rel);
-            return {ok: true, size: st?.size || 0, mtimeMs: st?.mtimeMs || 0};
+            const permissions = normalizeLanSyncPermissions(st?.permissions);
+            return {ok: true, size: st?.size || 0, mtimeMs: st?.mtimeMs || 0, ...(permissions !== undefined ? {permissions} : {})};
         }
         // ----- 分块写入 -----
         if (op === "writeBegin") {
@@ -10124,6 +10311,8 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             if (size === null) throw lanSyncProtocolError("文件大小无效");
             const mtimeArg = parseLanSyncWriteMtime(args?.mtimeMs);
             if (mtimeArg === null) throw lanSyncProtocolError("修改时间参数无效");
+            const finishPerm = parseLanOptionalPermissions(args?.permissions, false);
+            if (!finishPerm.ok) throw lanSyncProtocolError("权限位参数无效");
             const key = root + "|" + rel;
             const st = agentPartials.get(key);
             if (!st) throw lanSyncProtocolError("没有分块会话(可能已超时),请重传");
@@ -10132,9 +10321,13 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             const mtimeFinal = st.mtimeMs || mtimeArg || 0;
             if (st.kind === "shared") {
                 if (!localFs.commitPart) throw new Error("当前环境不支持分段落盘");
-                const meta = await localFs.commitPart(root, rel, st.size, mtimeFinal, {disableFsync: task.disableFsync === true});
+                const meta = await localFs.commitPart(root, rel, st.size, mtimeFinal, {
+                    disableFsync: task.disableFsync === true,
+                    ...(finishPerm.value !== undefined ? {permissions: finishPerm.value} : {}),
+                });
                 await dropAgentPartial(key);
-                return {ok: true, size: meta.size || st.size, mtimeMs: meta.mtimeMs || st.mtimeMs};
+                const permissions = normalizeLanSyncPermissions(meta.permissions);
+                return {ok: true, size: meta.size || st.size, mtimeMs: meta.mtimeMs || st.mtimeMs, ...(permissions !== undefined ? {permissions} : {})};
             }
             if (st.kind === "opfs") {
                 if (!st.writerClosed) {
@@ -10164,11 +10357,16 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
                 return {ok: true, size: st.size, mtimeMs: mtimeOut};
             }
             const hash = await sha256Hex(st.buf);
+            const finishWriteOpts: SyncWriteOptions = {
+                disableFsync: task.disableFsync === true,
+                ...(finishPerm.value !== undefined ? {permissions: finishPerm.value} : {}),
+            };
             if (localFs.writeBytes) await localFs.writeBytes(root, rel, st.buf, mtimeFinal);
-            else await localFs.write(root, rel, bytesToBase64(st.buf), mtimeFinal, {disableFsync: task.disableFsync === true});
+            else await localFs.write(root, rel, bytesToBase64(st.buf), mtimeFinal, finishWriteOpts);
             await dropAgentPartial(key);
             const st2 = await localFs.stat(root, rel);
-            return {ok: true, size: st2?.size || st.size, mtimeMs: st2?.mtimeMs || st.mtimeMs, hash};
+            const permissions = normalizeLanSyncPermissions(st2?.permissions);
+            return {ok: true, size: st2?.size || st.size, mtimeMs: st2?.mtimeMs || st.mtimeMs, hash, ...(permissions !== undefined ? {permissions} : {})};
         }
         if (op === "writeAbort") {
             await dropAgentPartial(root + "|" + rel);
@@ -11077,6 +11275,9 @@ export interface LanSyncBaselineEntry {
     /** 上次同步时两侧各自的内容哈希(缺失=该侧回退 size+mtime 判定) */
     localHash?: string;
     remoteHash?: string;
+    /** 上次同步时两侧各自的 POSIX 权限位 0o777（缺失=旧基线/Windows/移动端，不参与变更判定） */
+    localPermissions?: number;
+    remotePermissions?: number;
 }
 
 type BaselineEntry = LanSyncBaselineEntry;
@@ -11467,8 +11668,8 @@ export interface RemoteFs {
     /** 递归文件清单 {rel: {size, mtimeMs}};hints 仅作共享目录截断补齐线索;onListInfo 回传扫描失败路径等清单元信息 */
     list(hints?: Record<string, ScanHint>, onListInfo?: (info: LanRemoteListInfo) => void): Promise<Record<string, FileMeta>>;
     read(rel: string): Promise<{dataBase64: string; size: number; mtimeMs: number}>;
-    /** 写入;返回远端**真实** size/mtime(OneDrive 是服务端时间,LAN 是 utimes 后的值)与内容哈希 */
-    write(rel: string, dataBase64: string, mtimeMs: number): Promise<{size: number; mtimeMs: number; hash?: string}>;
+    /** 写入;返回远端**真实** size/mtime(OneDrive 是服务端时间,LAN 是 utimes 后的值)与内容哈希；permissions 为 POSIX 权限位 */
+    write(rel: string, dataBase64: string, mtimeMs: number, permissions?: number): Promise<{size: number; mtimeMs: number; hash?: string; permissions?: number}>;
     /** 删除远端文件;返回远端对象 id(若后端提供),供回收站记录恢复线索 */
     remove(rel: string): Promise<string | void>;
     /** 重命名远端文件(重命名捷径;旧对端无此能力时不设置,引擎回退删旧+重传) */
@@ -11476,11 +11677,11 @@ export interface RemoteFs {
     // ===== 分片/断点续传(后端不支持时引擎回退整文件) =====
     readRange?(rel: string, offset: number, length: number): Promise<{dataBase64?: string; bytes?: Uint8Array; size: number; total: number; mtimeMs: number; eof: boolean}>;
     /** 单文件体积(可选)。设备隧道用它补上内核 readDir 缺失的 size */
-    stat?(rel: string): Promise<{size: number; mtimeMs: number} | null>;
+    stat?(rel: string): Promise<{size: number; mtimeMs: number; permissions?: number} | null>;
     uploadOffset?(rel: string, total: number, mtimeMs: number): Promise<number>;
-    writeRange?(rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean}>;
+    writeRange?(rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number, permissions?: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean; permissions?: number}>;
     /** 裸二进制分片写入(明文直连用);返回 null 表示当前环境/对端不支持,调用方可回退 writeRange */
-    writeRangeBytes?(rel: string, bytes: Uint8Array, offset: number, total: number, mtimeMs: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean} | null>;
+    writeRangeBytes?(rel: string, bytes: Uint8Array, offset: number, total: number, mtimeMs: number, permissions?: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean; permissions?: number} | null>;
     /**
      * 流式写入:按块从本机读、逐块发送,避免整文件进内存。
      * 仅设备隧道实现(块协议);其余后端用 write/readRange。
@@ -11491,7 +11692,8 @@ export interface RemoteFs {
         size: number,
         mtimeMs: number,
         onSent?: (sent: number) => void,
-    ): Promise<{size: number; mtimeMs: number; hash?: string}>;
+        permissions?: number,
+    ): Promise<{size: number; mtimeMs: number; hash?: string; permissions?: number}>;
     /** 对端扫描进度(可选)。设备隧道对端在另一台机器上遍历目录,靠它报「正在扫哪个目录」 */
     scanState?(): Promise<{running: boolean; dir: string; files: number} | null>;
     /** 绑定本轮取消信号:后端应把它传给长请求,暂停/取消/超时时尽快退出 */
@@ -13490,18 +13692,22 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         return Math.abs(a - b) > mtWindow;
     };
     const localChangedOf = (l: FileMeta, b: BaselineEntry): boolean =>
-        l.hash && b.localHash ? l.hash !== b.localHash : sizeDiffers(l.size, b.size) || mtimeDiffers(l.mtimeMs, b.localMtime);
+        (l.hash && b.localHash ? l.hash !== b.localHash : sizeDiffers(l.size, b.size) || mtimeDiffers(l.mtimeMs, b.localMtime))
+        || lanSyncPermissionsChanged(l.permissions, b.localPermissions);
     const remoteChangedOf = (r: FileMeta, b: BaselineEntry): boolean =>
-        r.hash && b.remoteHash ? r.hash !== b.remoteHash : sizeDiffers(r.size, b.remoteSize) || mtimeDiffers(r.mtimeMs, b.remoteMtime);
+        (r.hash && b.remoteHash ? r.hash !== b.remoteHash : sizeDiffers(r.size, b.remoteSize) || mtimeDiffers(r.mtimeMs, b.remoteMtime))
+        || lanSyncPermissionsChanged(r.permissions, b.remotePermissions);
     const baselineSidesAgree = (b: BaselineEntry): boolean => {
         if (b.localHash && b.remoteHash) return b.localHash === b.remoteHash;
         return !(sizeKnown(b.size) && sizeKnown(b.remoteSize) && b.size !== b.remoteSize);
     };
     const baselineLocalMatches = (l: FileMeta, b: BaselineEntry): boolean => {
+        if (lanSyncPermissionsChanged(l.permissions, b.localPermissions)) return false;
         if (l.hash && b.localHash) return l.hash === b.localHash;
         return !sizeDiffers(l.size, b.size) && l.mtimeMs > 0 && b.localMtime > 0 && !mtimeDiffers(l.mtimeMs, b.localMtime);
     };
     const baselineRemoteMatches = (r: FileMeta, b: BaselineEntry): boolean => {
+        if (lanSyncPermissionsChanged(r.permissions, b.remotePermissions)) return false;
         if (r.hash && b.remoteHash) return r.hash === b.remoteHash;
         return !sizeDiffers(r.size, b.remoteSize) && r.mtimeMs > 0 && b.remoteMtime > 0 && !mtimeDiffers(r.mtimeMs, b.remoteMtime);
     };
@@ -13588,11 +13794,17 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         }
     };
     // 未改动/跳过时顺手把补算出来的哈希写进基线(旧基线升级后下一轮即可走哈希)
-    const refresh = (b: BaselineEntry, l?: FileMeta, r?: FileMeta): BaselineEntry => ({
-        ...b,
-        ...(l?.hash ? {localHash: l.hash} : {}),
-        ...(r?.hash ? {remoteHash: r.hash} : {}),
-    });
+    const refresh = (b: BaselineEntry, l?: FileMeta, r?: FileMeta): BaselineEntry => {
+        const lp = normalizeLanSyncPermissions(l?.permissions);
+        const rp = normalizeLanSyncPermissions(r?.permissions);
+        return {
+            ...b,
+            ...(l?.hash ? {localHash: l.hash} : {}),
+            ...(r?.hash ? {remoteHash: r.hash} : {}),
+            ...(lp !== undefined ? {localPermissions: lp} : {}),
+            ...(rp !== undefined ? {remotePermissions: rp} : {}),
+        };
+    };
     const rels = Array.from(new Set([...Object.keys(local), ...Object.keys(remoteMap), ...Object.keys(baseline)]));
     // 文件传输顺序（Syncthing Pull Order 对齐）：random/alphabetic/smallest/largest/oldest/newest
     if (transferOrder && transferOrder !== "default") {
@@ -14072,7 +14284,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (await tombstoneBlocks(rel, meta.mtimeMs)) {
             throw new Error("路径有删除墓碑,拒绝把旧内容推送复活");
         }
-        let wr: {size: number; mtimeMs: number; hash?: string} | undefined;
+        let wr: {size: number; mtimeMs: number; hash?: string; permissions?: number} | undefined;
         let localHash = meta.hash;
         // 块协议:边读边发(每块 1MiB),桌面端不再把整个文件读进内存。
         // 仅在设备隧道实现;小块文件仍走整文件,省掉 begin/finish 两个往返。
@@ -14121,6 +14333,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                             onProgress?.(`推送 ${rel} ${pct}%`);
                         }
                     },
+                    meta.permissions,
                 ), signal);
             } catch (e) {
                 debugLanPush(`stream-err\t${(e as Error)?.message || e}\t${rel}`);
@@ -14132,7 +14345,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         } else if (streamable) {
             let offset = await withRetry(() => remote.uploadOffset!(rel, meta.size, meta.mtimeMs), signal);
             if (!Number.isFinite(offset) || offset < 0 || offset >= meta.size) offset = 0;
-            let last: {size: number; mtimeMs: number} | undefined;
+            let last: {size: number; mtimeMs: number; permissions?: number} | undefined;
             let guard = 0;
             const maxSteps = Math.ceil(meta.size / CHUNK_BYTES) + 16;
             while (offset < meta.size) {
@@ -14143,23 +14356,23 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 }
                 if (++guard > maxSteps) throw new Error("分片上传重试次数过多,已中止");
                 const want = Math.min(CHUNK_BYTES, meta.size - offset);
-                let res: {offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean};
+                let res: {offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean; permissions?: number};
                 if (remote.writeRangeBytes && localFs.readRangeBytes) {
                     // 明文直连快路径:本地读裸字节 → 裸二进制 POST,省掉 33% base64 与 JSON 编解码
                     const chunk = await localFs.readRangeBytes(localRoot, rel, offset, want);
                     if (!chunk.size) throw new Error(`读取本地分片失败:${rel}`);
                     await sendLimiter.consume(chunk.size);
                     res = await withRetry(async () => {
-                        const fast = await remote.writeRangeBytes!(rel, chunk.bytes, offset, meta.size, meta.mtimeMs);
+                        const fast = await remote.writeRangeBytes!(rel, chunk.bytes, offset, meta.size, meta.mtimeMs, meta.permissions);
                         if (fast) return fast;
-                        return await remote.writeRange!(rel, bytesToBase64(chunk.bytes), offset, meta.size, meta.mtimeMs);
+                        return await remote.writeRange!(rel, bytesToBase64(chunk.bytes), offset, meta.size, meta.mtimeMs, meta.permissions);
                     }, signal);
                     if (!res.resync) offset = res.size > 0 ? res.size : offset + chunk.size;
                 } else {
                     const chunk = await localFs.readRange!(localRoot, rel, offset, want);
                     if (!chunk.size) throw new Error(`读取本地分片失败:${rel}`);
                     await sendLimiter.consume(chunk.size);
-                    res = await withRetry(() => remote.writeRange!(rel, chunk.dataBase64 || "", offset, meta.size, meta.mtimeMs), signal);
+                    res = await withRetry(() => remote.writeRange!(rel, chunk.dataBase64 || "", offset, meta.size, meta.mtimeMs, meta.permissions), signal);
                     if (!res.resync) offset = res.size > 0 ? res.size : offset + chunk.size;
                 }
                 if (res.resync) {
@@ -14167,11 +14380,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     offset = res.offset >= 0 && res.offset <= meta.size ? res.offset : 0;
                     continue;
                 }
-                last = {size: res.size || offset, mtimeMs: res.mtimeMs || 0};
+                last = {size: res.size || offset, mtimeMs: res.mtimeMs || 0, ...(res.permissions !== undefined ? {permissions: res.permissions} : {})};
                 if (res.done) break;
                 onProgress?.(`推送 ${rel} ${Math.min(100, Math.round(offset / meta.size * 100))}%`);
             }
-            wr = {size: last?.size || meta.size, mtimeMs: last?.mtimeMs || meta.mtimeMs};
+            wr = {size: last?.size || meta.size, mtimeMs: last?.mtimeMs || meta.mtimeMs, ...(last?.permissions !== undefined ? {permissions: last.permissions} : {})};
         } else {
             // 对端不支持分片(旧版/设备隧道/移动端内核):整文件 base64 读入内存,
             // 桌面端超过 64MB 直接拒绝,避免把渲染进程内存打爆
@@ -14182,7 +14395,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             fullBuf = fb;
             debugLanPush(`read-ok\t${fb.size}\t${rel}`);
             await sendLimiter.consume(fb.size || meta.size);
-            wr = await withRetry(() => remote.write(rel, fb.dataBase64, meta.mtimeMs), signal);
+            wr = await withRetry(() => remote.write(rel, fb.dataBase64, meta.mtimeMs, meta.permissions), signal);
             debugLanPush(`write-ok\t${wr?.size || 0}\t${rel}`);
             if (!localHash && meta.size <= HASH_MAX_BYTES) {
                 localHash = await sha256Hex(base64ToBytes(fb.dataBase64));
@@ -14211,6 +14424,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             remoteMtime: wr?.mtimeMs && wr.mtimeMs > 0 ? wr.mtimeMs : meta.mtimeMs,
             ...(localHash ? {localHash} : {}),
             ...(wr?.hash ? {remoteHash: wr.hash} : {}),
+            ...(meta.permissions !== undefined ? {localPermissions: meta.permissions} : {}),
+            ...(wr?.permissions !== undefined ? {remotePermissions: wr.permissions} : {}),
         });
         if (historyCapture && fullBuf) {
             const afterText = decodeHistoryText(base64ToBytes(fullBuf.dataBase64));
@@ -14253,7 +14468,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 try {
                     const st = await withRetry(() => remote.stat!(rel), signal);
                     if (st && sizeKnown(st.size)) {
-                        rmeta = {...rmeta, size: st.size, mtimeMs: st.mtimeMs || rmeta.mtimeMs};
+                        rmeta = {...rmeta, size: st.size, mtimeMs: st.mtimeMs || rmeta.mtimeMs, ...(st.permissions !== undefined ? {permissions: st.permissions} : {})};
                         detailLog(taskId, "info", "pull:size", `对端 stat 体积 ${sizeLabel(rmeta.size)}`, {
                             rel, data: {字节: rmeta.size},
                         });
@@ -14295,6 +14510,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         // 大文件走分片下载:先落 .lansync-part 断点文件,到齐后 rename 成正式文件。
         // 中途断网/退出时断点保留,下一次从 partSize 继续,不重下整个文件。
         const streamable = !!(remote.readRange && localFs.partSize && localFs.appendPart && localFs.commitPart && localFs.dropPart) && rmeta.size > HASH_MAX_BYTES;
+        const pullWriteOpts: SyncWriteOptions = {...writeOpts, ...(rmeta.permissions !== undefined ? {permissions: rmeta.permissions} : {})};
         const historyLocalMeta = local[rel];
         const historyCapture = !streamable && historyWanted(rel, sizeKnown(rmeta.size) ? rmeta.size : undefined);
         let historyBefore: string | undefined;
@@ -14340,7 +14556,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 onProgress?.(`拉取 ${rel} ${Math.min(100, Math.round(offset / rmeta.size * 100))}%`);
             }
             await archiveLocalBeforeChange(rel, "分片拉取覆盖");
-            const st = await localFs.commitPart!(localRoot, rel, rmeta.size, rmeta.mtimeMs);
+            const st = await localFs.commitPart!(localRoot, rel, rmeta.size, rmeta.mtimeMs, pullWriteOpts);
             if (!st || (rmeta.size > 0 && st.size !== rmeta.size)) {
                 // commitPart 已替换目标文件但校验失败：尽量不留半成品基线；旧版本在提交前已归档
                 throw new Error(`写入后校验失败(期望 ${rmeta.size} 字节,实际 ${st ? st.size : "无"})`);
@@ -14352,6 +14568,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 remoteSize: rmeta.size,
                 remoteMtime: rmeta.mtimeMs,
                 ...(rmeta.hash ? {remoteHash: rmeta.hash} : {}),
+                ...(st.permissions !== undefined ? {localPermissions: st.permissions} : {}),
+                ...(rmeta.permissions !== undefined ? {remotePermissions: rmeta.permissions} : {}),
             });
             if (!preview) scheduleBaselineSave(plugin, baselineFlushMs);
             pulledSizes.set(rel, rmeta.size);
@@ -14374,7 +14592,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         }
         ensureDiskSpace(localRoot, realSize, "本地磁盘", minDiskMargin);
         await archiveLocalBeforeChange(rel, "拉取覆盖");
-        await localFs.write(localRoot, rel, buf.dataBase64, buf.mtimeMs || rmeta.mtimeMs, writeOpts);
+        await localFs.write(localRoot, rel, buf.dataBase64, buf.mtimeMs || rmeta.mtimeMs, pullWriteOpts);
         const st = await localFs.stat(localRoot, rel);
         if (!st || (realSize > 0 && st.size !== realSize)) {
             throw new Error(`写入后校验失败(期望 ${realSize} 字节,实际 ${st ? st.size : "无"})`);
@@ -14395,6 +14613,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             remoteMtime: rmeta.mtimeMs,
             ...(localHash ? {localHash} : {}),
             ...(rmeta.hash ? {remoteHash: rmeta.hash} : {}),
+            ...(st.permissions !== undefined ? {localPermissions: st.permissions} : {}),
+            ...(rmeta.permissions !== undefined ? {remotePermissions: rmeta.permissions} : {}),
         });
         if (historyCapture && downloaded.length <= LAN_HISTORY_MAX_SIDE_BYTES) {
             const afterText = decodeHistoryText(downloaded);
@@ -15951,7 +16171,7 @@ function lanRemoteFs(task: LanSyncTask, chunked = false, stignoreRules = ""): Re
             const rd = await withRetry(() => lanRead(task, rel));
             return {dataBase64: rd.data, size: rd.size, mtimeMs: rd.mtimeMs};
         },
-        write: async (rel, dataBase64, mtimeMs) => await withRetry(() => lanWrite(task, rel, dataBase64, mtimeMs)),
+        write: async (rel, dataBase64, mtimeMs, permissions) => await withRetry(() => lanWrite(task, rel, dataBase64, mtimeMs, permissions)),
         remove: (rel) => withRetry(() => lanDelete(task, rel)),
         rename: (fromRel, toRel) => withRetry(() => lanRename(task, fromRel, toRel)),
         // 设备隧道:问对端要单文件真实体积(内核 readDir 不带 size)
@@ -15961,7 +16181,8 @@ function lanRemoteFs(task: LanSyncTask, chunked = false, stignoreRules = ""): Re
                 ? await withRetry(() => forwardToAgent(agent, {op: "stat", rootId: task.remoteRootId, rel}))
                 : await withRetry(() => remoteJson(task, `/api/lan-sync/stat?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}`, "GET", undefined, 12000));
             const size = Number(r?.size);
-            return {size: sizeKnown(size) ? size : SIZE_UNKNOWN, mtimeMs: Number(r?.mtimeMs) || 0};
+            const permissions = normalizeLanSyncPermissions(r?.permissions);
+            return {size: sizeKnown(size) ? size : SIZE_UNKNOWN, mtimeMs: Number(r?.mtimeMs) || 0, ...(permissions !== undefined ? {permissions} : {})};
         },
         // 对端扫描进度:list 是一次长请求,靠它显示「对端正在扫哪个目录、已多少个文件」
         scanState: async () => {
@@ -15982,9 +16203,9 @@ function lanRemoteFs(task: LanSyncTask, chunked = false, stignoreRules = ""): Re
         // agent 根的写入仍由下方 writeStream 块协议承担,不挂 /upload-status、/write-bin 分片接口
         if (!String(task.remoteRootId || "").startsWith("agent:")) {
             fs.uploadOffset = (rel, total, mtimeMs) => lanUploadOffset(task, rel, total, mtimeMs);
-            fs.writeRange = (rel, dataBase64, offset, total, mtimeMs) => lanWriteRange(task, rel, dataBase64, offset, total, mtimeMs);
+            fs.writeRange = (rel, dataBase64, offset, total, mtimeMs, permissions) => lanWriteRange(task, rel, dataBase64, offset, total, mtimeMs, permissions);
             if (lanBinaryUsable(task)) {
-                fs.writeRangeBytes = (rel, bytes, offset, total, mtimeMs) => lanWriteRangeBytes(task, rel, bytes, offset, total, mtimeMs);
+                fs.writeRangeBytes = (rel, bytes, offset, total, mtimeMs, permissions) => lanWriteRangeBytes(task, rel, bytes, offset, total, mtimeMs, permissions);
             }
         }
     }
@@ -15993,7 +16214,7 @@ function lanRemoteFs(task: LanSyncTask, chunked = false, stignoreRules = ""): Re
     // 参考 Syncthing f6428af4c:每块都必须带 SHA-256 并在接收端校验(缺失/格式错/内容不符均拒绝),
     // 发送端对即将发送的字节计算一次,接收端校验通过后才写入临时分块。
     if (String(task.remoteRootId || "").startsWith("agent:")) {
-        fs.writeStream = async (rel, readChunk, size, mtimeMs, onSent) => {
+        fs.writeStream = async (rel, readChunk, size, mtimeMs, onSent, permissions) => {
             const begin = await withRetry(() => lanWriteBegin(task, rel, size, mtimeMs));
             let offset = Math.max(0, Math.min(begin.have, size));
             let guard = 0;
@@ -16014,8 +16235,9 @@ function lanRemoteFs(task: LanSyncTask, chunked = false, stignoreRules = ""): Re
                 offset = res.size > 0 ? res.size : offset + part.size;
                 onSent?.(offset);
             }
-            const fin = await withRetry(() => lanWriteFinish(task, rel, size, mtimeMs));
-            return {size: fin.size || size, mtimeMs: fin.mtimeMs || mtimeMs, hash: fin.hash};
+            const fin = await withRetry(() => lanWriteFinish(task, rel, size, mtimeMs, permissions));
+            const outPermissions = normalizeLanSyncPermissions(fin.permissions);
+            return {size: fin.size || size, mtimeMs: fin.mtimeMs || mtimeMs, hash: fin.hash, ...(outPermissions !== undefined ? {permissions: outPermissions} : {})};
         };
     }
     return fs;
