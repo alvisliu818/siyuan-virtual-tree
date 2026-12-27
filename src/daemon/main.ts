@@ -30,7 +30,7 @@ import {parsePropertyNote, type PropertyNote} from "../utils/property-parse";
 import {cleanOcrEnv, ocrEngineRoot, ocrVenvPython, resolveUvPath, toOcrLines} from "../utils/ocr-node";
 import {OCR_ONE_SHOT_SOURCE, OCR_WORKER_SOURCE} from "../utils/ocr-scripts";
 import {getLanSyncState, isLanTaskRunning, markLanSyncEngineInDaemon, runLanSync} from "../api/lan-sync-runtime";
-import type {LanSyncTask} from "../api/lan-sync";
+import {countLanSyncReportFailures, type LanSyncTask} from "../api/lan-sync";
 import {configureLanSyncAudit, resetLanSyncVerboseLog, trimLogFileTailConstantMemory, LAN_DAEMON_LOG_CHUNK_BYTES, LAN_DAEMON_LOG_KEEP_BYTES, LAN_DAEMON_LOG_MAX_BYTES} from "../api/lan-sync-events";
 import {clearDetailLog, detailEntries, seedDetailLogFromFile} from "../utils/lan-detail-log";
 import {lanHistoryFileName, type LanHistoryDoc} from "../utils/lan-history";
@@ -465,6 +465,9 @@ function lanReportCompactSummary(report: any): Record<string, any> {
         localDeletions: count("localDeletions"),
         revertedLocal: count("revertedLocal"),
         verifyFailed: Array.isArray(report?.verify?.failed) ? report.verify.failed.length : 0,
+        failedItems: countLanSyncReportFailures(report),
+        incomplete: report?.incomplete === true,
+        partial: report?.partial === true,
         stats: report?.stats && typeof report.stats === "object" ? report.stats : undefined,
         cancelled: report?.cancelled === true,
     };

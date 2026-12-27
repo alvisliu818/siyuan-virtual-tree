@@ -1740,6 +1740,124 @@ export function getLanFailedItemsFromReport(report: LanSyncReport | undefined | 
     return out;
 }
 
+/** 一轮同步报告中的失败项数量（推送/拉取/删除失败与收尾校验未通过，路径去重）。 */
+export function countLanSyncReportFailures(report: LanSyncReport | null | undefined): number {
+    return getLanFailedItemsFromReport(report).length;
+}
+
+/**
+ * 一轮同步是否真正成功收尾（参考 Syncthing f57e92c20 pull(): changed == 0 && pullErrNum == 0）：
+ * 取消、时间片未跑完（partial）、断点未续完（incomplete），或存在推送/拉取/删除/校验失败项时
+ * 都不能标记完成，也不应更新上次成功时间或通知对端「已同步」。
+ */
+export function isLanSyncReportCompleteSuccess(report: LanSyncReport | null | undefined): boolean {
+    if (!report) return false;
+    if (report.cancelled || report.partial || report.incomplete) return false;
+    return countLanSyncReportFailures(report) === 0;
+}
+
+export interface LanSyncCompletionSummary {
+    complete: boolean;
+    failureCount: number;
+    verifyFailed: number;
+    incomplete: boolean;
+    partial: boolean;
+    message: string;
+}
+
+/**
+ * 统一各端（进程内/daemon/移动端）对一轮同步完成态的文案与成功判定：
+ * 校验未通过或存在失败项时不能显示成「同步完成」，断点未续完也不能显示成完成。
+ */
+export function summarizeLanSyncReportCompletion(
+    report: LanSyncReport | null | undefined,
+    opts?: {preview?: boolean; paused?: boolean; cancelled?: boolean},
+): LanSyncCompletionSummary {
+    const r = report || emptyLanSyncReport();
+    const verifyFailed = Array.isArray(r.verify?.failed) ? r.verify!.failed.length : 0;
+    const failureCount = countLanSyncReportFailures(r);
+    const incomplete = r.incomplete === true;
+    const partial = r.partial === true;
+    const cancelled = opts?.cancelled === true || r.cancelled === true;
+    const preview = opts?.preview === true;
+    const paused = opts?.paused === true;
+    let message: string;
+    if (preview) message = "预览完成";
+    else if (paused) message = "同步已暂停,可继续";
+    else if (cancelled) message = "同步已取消(已完成部分保留)";
+    else if (partial) message = `本轮完成 ${r.pushed.length + r.pulled.length} 个文件,自动续跑…`;
+    else if (incomplete) message = "同步未完成：部分文件保留断点，待续传";
+    else if (verifyFailed > 0) message = `同步未完成：${verifyFailed} 个文件校验未通过`;
+    else if (failureCount > 0) message = `同步未完成：${failureCount} 个文件同步失败`;
+    else message = "同步完成";
+    return {
+        complete: !preview && !paused && !cancelled && !partial && !incomplete && failureCount === 0,
+        failureCount,
+        verifyFailed,
+        incomplete,
+        partial,
+        message,
+    };
+}
+
+/** 0.6.627 自检：完成态判定（对齐 Syncthing f57e92c20 的 pullErrNum 语义）与统一文案。 */
+export function lanSyncCompletion0627ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: string}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const add = (name: string, pass: boolean, detail: any = ""): void => {
+        checks.push({name, pass: !!pass, detail: typeof detail === "string" ? detail.slice(0, 500) : JSON.stringify(detail).slice(0, 500)});
+    };
+    const base = (): LanSyncReport => ({...emptyLanSyncReport(), pushed: ["a.txt"]});
+    const clean = base();
+    add("clean_success", isLanSyncReportCompleteSuccess(clean) === true
+        && countLanSyncReportFailures(clean) === 0
+        && summarizeLanSyncReportCompletion(clean).message === "同步完成", summarizeLanSyncReportCompletion(clean));
+
+    const verifyFail: LanSyncReport = {...base(), verify: {checked: 2, failed: ["a.txt"]}};
+    const verifyInfo = summarizeLanSyncReportCompletion(verifyFail);
+    add("verify_failed_not_success", isLanSyncReportCompleteSuccess(verifyFail) === false
+        && verifyInfo.complete === false && verifyInfo.failureCount === 1 && verifyInfo.verifyFailed === 1
+        && verifyInfo.message.includes("校验未通过") && !verifyInfo.message.startsWith("同步完成"), verifyInfo);
+
+    const pushFail: LanSyncReport = {...base(), skippedDetail: [{rel: "b.txt", reason: "推送失败: disk full"}], skipped: ["b.txt(推送失败: disk full)"]};
+    const pushInfo = summarizeLanSyncReportCompletion(pushFail);
+    add("push_failed_not_success", isLanSyncReportCompleteSuccess(pushFail) === false
+        && pushInfo.failureCount === 1 && pushInfo.verifyFailed === 0
+        && pushInfo.message.includes("1 个文件同步失败"), pushInfo);
+
+    const limitSkip: LanSyncReport = {...base(), skippedDetail: [{rel: "big.bin", reason: "超过上限 10MB"}], skipped: ["big.bin(超过上限 10MB)"]};
+    add("capacity_skip_still_success", isLanSyncReportCompleteSuccess(limitSkip) === true
+        && summarizeLanSyncReportCompletion(limitSkip).failureCount === 0, summarizeLanSyncReportCompletion(limitSkip));
+
+    const partialReport: LanSyncReport = {...base(), partial: true};
+    const partialInfo = summarizeLanSyncReportCompletion(partialReport);
+    add("partial_not_success", isLanSyncReportCompleteSuccess(partialReport) === false
+        && partialInfo.complete === false && partialInfo.message.includes("自动续跑"), partialInfo);
+
+    const incompleteReport: LanSyncReport = {...base(), incomplete: true};
+    const incompleteInfo = summarizeLanSyncReportCompletion(incompleteReport);
+    add("incomplete_not_success", isLanSyncReportCompleteSuccess(incompleteReport) === false
+        && incompleteInfo.incomplete === true && incompleteInfo.message.includes("待续传"), incompleteInfo);
+
+    const cancelledReport: LanSyncReport = {...base(), cancelled: true};
+    const pausedInfo = summarizeLanSyncReportCompletion(cancelledReport, {paused: true});
+    add("cancelled_paused_not_success", isLanSyncReportCompleteSuccess(cancelledReport) === false
+        && summarizeLanSyncReportCompletion(cancelledReport).complete === false
+        && pausedInfo.complete === false && pausedInfo.message.includes("已暂停"), pausedInfo);
+
+    const previewInfo = summarizeLanSyncReportCompletion(clean, {preview: true});
+    add("preview_not_complete_success", previewInfo.complete === false && previewInfo.message === "预览完成", previewInfo);
+
+    const dedupReport: LanSyncReport = {
+        ...base(),
+        skippedDetail: [{rel: "a.txt", reason: "推送失败: timeout"}],
+        verify: {checked: 1, failed: ["a.txt"]},
+    };
+    add("failed_items_dedup_by_path", countLanSyncReportFailures(dedupReport) === 1
+        && summarizeLanSyncReportCompletion(dedupReport).verifyFailed === 1, summarizeLanSyncReportCompletion(dedupReport));
+
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /**
  * 根据一轮同步报告更新失败项存储（只在正式同步时调用，预览不会写盘）：
  * - 成功推送/拉取/删除/重命名/冲突副本/还原的路径自动清除失败记录；
@@ -6637,6 +6755,9 @@ function compactReportSummary(report: any): Record<string, any> {
         localDeletions: count("localDeletions"),
         revertedLocal: count("revertedLocal"),
         verifyFailed: Array.isArray(report?.verify?.failed) ? report.verify.failed.length : 0,
+        failedItems: countLanSyncReportFailures(report),
+        incomplete: report?.incomplete === true,
+        partial: report?.partial === true,
         stats: report?.stats && typeof report.stats === "object" ? report.stats : undefined,
         cancelled: report?.cancelled === true,
     };

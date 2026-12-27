@@ -47,6 +47,7 @@
  0.6.624 参考 LocalSend 既有提交 `f39ee29b`（feat: confirm on favorite tap）：点击未收藏设备的收藏按钮不再直接写入收藏，而是打开预填设备名称、地址与端口的收藏编辑弹窗，保存后才加入收藏（设备 ID、协议、临时令牌、PIN 要求、HTTPS 与证书指纹一并保留，改动名称后标记自定义别名）；点击已收藏设备（发现面板、在线/离线设备行与收藏列表）先弹出「取消收藏设备」二次确认，取消保持原收藏，确认后才移除并刷新；编辑收藏弹窗的取消收藏按钮复用同一确认弹窗，取消时编辑弹窗保持打开；新增 `lanFavoritePrefillDialogOpenForTest` / `lanDiscoveryFavoritePrefillForTest` / `lanFavoritePeerPrefillForTest` 测试钩子；全部改动并入现有 `src/`，未新增模块目录或独立插件。
  0.6.625 参考 LocalSend 既有提交 `2733c962`（fix: receive tab jumps at the beginning）：临时传送对话框的待接收/接收中列表、接收历史与发送文件清单在轮询刷新、新增请求或状态变化重绘时保留 `scrollTop/scrollLeft`，不再跳回列表顶部（滚动范围变小时夹取到新的最大值，空列表分支与输入框聚焦保护保持一致）；新增公共函数 `replaceHtmlPreservingScroll` 与 `lanTempScrollPreserve0625ForTestHook` 自检；全部改动并入现有 `src/`，未新增模块目录或独立插件。
  0.6.626 参考 Syncthing Android 既有提交 `b29ca0e3`（SyncthingRunnable: Truncate log file in constant memory）：后台守护进程 `daemon.log` 超过 2MB 时不再整文件清空，而是以 64 KiB 单块常量内存扫描换行并只保留尾部约 1MB 的完整行（临时文件原子替换，失败时保留原清空兜底）；新增 `trimLogFileTailConstantMemory` 与 `lanDaemonLogTail0626ForTestHook` 自检；全部改动并入现有 `src/`，未新增模块目录或独立插件。
+ 0.6.627 参考 Syncthing 既有提交 `f57e92c20`（chore: tweak pull retry logic：`changed == 0 && pullErrNum == 0` 才算本轮同步成功）：统一进程内/后台守护进程/移动端完成态判定与文案——收尾校验未通过、推送/拉取/删除失败项、大文件断点未续完或时间片待续跑时不再显示「同步完成」，不更新上次成功时间、不通知对端已同步；状态栏/侧栏任务行/历史记录/对端消息统一提示校验异常、失败项、待续传或自动续跑；新增 `countLanSyncReportFailures`、`isLanSyncReportCompleteSuccess`、`summarizeLanSyncReportCompletion` 与 `lanSyncCompletion0627ForTestHook` 9 项自检；全部改动并入现有 `src/`，未新增模块目录或独立插件。
 
 ### 云同步与远程挂载
 

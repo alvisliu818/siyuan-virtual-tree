@@ -41,6 +41,10 @@ export interface LanSyncRunDetails {
     skippedDetail: Array<{rel: string; reason: string}>;
     /** 收尾校验结果:本轮实际回查了多少、哪些没落地 */
     verify?: {checked: number; failed: string[]};
+    /** 有大文件只下载了一部分，断点已保留、尚待续传 */
+    incomplete?: boolean;
+    /** 时间片用完提前结束，仍待自动续跑 */
+    partial?: boolean;
     /** 文件夹摘要统计（参考 Syncthing FolderSummary） */
     stats?: LanSyncSummaryStats;
     planItems: number;
@@ -311,6 +315,8 @@ export async function recordLanSyncRun(
             skipped: cap(report?.skipped),
             skippedDetail: capSkipDetail(skippedDetail),
             verify: capVerify(report?.verify),
+            incomplete: report?.incomplete === true || undefined,
+            partial: report?.partial === true || undefined,
             stats: capStats(report?.stats),
             planItems: report?.plan?.length || 0,
         },

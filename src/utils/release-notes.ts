@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.627",
+        title: "同步收尾完成态判定：失败项与断点不再显示已同步",
+        body: [
+            "- 参考 Syncthing 既有提交 `f57e92c20`（chore: tweak pull retry logic (#10491)）：Syncthing 只有在 `changed == 0 && pullErrNum == 0` 时才把本轮 pull 视为成功；本插件此前在收尾校验未通过、推送/拉取/删除失败项、断点未续完或时间片用尽时仍显示「同步完成」，自动/实时同步还会更新上次成功时间并通知对端已同步",
+            "- 在 `src/api/lan-sync.ts` 新增 `countLanSyncReportFailures`、`isLanSyncReportCompleteSuccess` 与 `summarizeLanSyncReportCompletion` 统一完成态与文案：校验未通过→同步未完成：N 个文件校验未通过；推送/拉取/删除失败→同步未完成：N 个文件同步失败；断点未续完→同步未完成：部分文件保留断点，待续传；时间片用尽→本轮完成 N 个文件,自动续跑…；容量超限/云盘跳过等正常跳过仍算完成；进程中与后台守护进程任务行、侧栏状态、历史摘要、状态栏及对端回传消息统一按失败项/校验/断点/续跑显示警告，不再一律显示「已同步/同步完成」",
+            "- 自动同步仅在本轮真正成功收尾时更新上次成功时间并清空失败退避，非取消且非时间片续跑的未完成轮次累计失败退避；实时同步在校验失败或断点时抛错进入失败重试且不更新上次成功时间；仅真正成功收尾时才向对端回传「已同步」。新增 `lanSyncCompletion0627ForTestHook()` 9 项自检（干净成功、校验失败/推送失败不算成功、容量跳过仍成功、时间片/断点/取消/预览不算成功、失败项按路径去重）；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.626",
         title: "守护进程日志超限常量内存保留尾部",
         body: [

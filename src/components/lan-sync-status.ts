@@ -2,7 +2,7 @@
 // 显示当前是同步中 / 已同步(绿) / 失败(红) / 暂停或校验异常(橙) / 待同步,
 // 点击打开侧边栏「局域网同步」面板。判定口径与 LAN 同步面板保持一致,
 // 避免重启后本地残留「上次同步被中断」把已成功的任务标成失败。
-import {parseLanSyncTasks, type LanSyncTask} from "../api/lan-sync";
+import {countLanSyncReportFailures, parseLanSyncTasks, type LanSyncTask} from "../api/lan-sync";
 import {
     LAN_SYNC_STATE_EVENT,
     fetchLanDaemonRun,
@@ -207,6 +207,29 @@ async function refresh(plugin: any): Promise<void> {
             const statsForDiff = drReport
                 ? drReport.stats
                 : (useHistory && histRun ? histRun.details?.stats : st?.summary?.stats);
+            // 完成态判定必须和面板/运行态同一来源：校验未通过、失败项、断点待续传都不能显示「已同步」。
+            const histVerifyFailed = Number(histRun?.details?.verify?.failed?.length) || 0;
+            const verifyFailed = drReport
+                ? Number(drReport.verify?.failed?.length) || 0
+                : useHistory && histRun
+                    ? histVerifyFailed
+                    : Math.max(0, Number(st?.summary?.verifyFailed) || 0);
+            const failedItems = drReport
+                ? countLanSyncReportFailures(drReport)
+                : useHistory && histRun
+                    ? countLanSyncReportFailures(histRun.details as any)
+                    : Math.max(verifyFailed, Number(st?.summary?.failedItems) || 0);
+            const incomplete = drReport
+                ? drReport.incomplete === true
+                : useHistory && histRun
+                    ? histRun.details?.incomplete === true
+                    : st?.summary?.incomplete === true;
+            const partial = drReport
+                ? drReport.partial === true
+                : useHistory && histRun
+                    ? histRun.details?.partial === true
+                    : st?.summary?.partial === true;
+            const failureDetail = failedItems > 0 ? `${failedItems} 项失败` : (incomplete ? "部分文件断点待续传" : (partial ? "时间片用完，自动续跑" : ""));
 
             let tone: StatusTone = "idle";
             let text = "待同步";
@@ -224,9 +247,18 @@ async function refresh(plugin: any): Promise<void> {
                 if (drReport.cancelled) {
                     tone = "warn";
                     text = "已取消";
-                } else if (Number(drReport.verify?.failed?.length) > 0) {
+                } else if (partial) {
                     tone = "warn";
-                    text = "校验异常";
+                    text = "待续跑";
+                    detail = failureDetail;
+                } else if (incomplete) {
+                    tone = "warn";
+                    text = "待续传";
+                    detail = failureDetail;
+                } else if (failedItems > 0) {
+                    tone = "warn";
+                    text = verifyFailed > 0 ? "校验异常" : "同步异常";
+                    detail = failureDetail;
                 } else {
                     tone = "done";
                     text = "已同步";
@@ -249,9 +281,18 @@ async function refresh(plugin: any): Promise<void> {
                 } else if (histRun.phase === "cancelled") {
                     tone = "warn";
                     text = "已取消";
-                } else if (Number(histRun.details?.verify?.failed?.length) > 0) {
+                } else if (partial) {
                     tone = "warn";
-                    text = "校验异常";
+                    text = "待续跑";
+                    detail = failureDetail;
+                } else if (incomplete) {
+                    tone = "warn";
+                    text = "待续传";
+                    detail = failureDetail;
+                } else if (failedItems > 0) {
+                    tone = "warn";
+                    text = verifyFailed > 0 ? "校验异常" : "同步异常";
+                    detail = failureDetail;
                 } else {
                     tone = "done";
                     text = "已同步";
@@ -262,6 +303,18 @@ async function refresh(plugin: any): Promise<void> {
                     tone = "idle";
                     text = "预览完成";
                     detail = "仅预览差异，尚未执行同步";
+                } else if (partial) {
+                    tone = "warn";
+                    text = "待续跑";
+                    detail = failureDetail;
+                } else if (incomplete) {
+                    tone = "warn";
+                    text = "待续传";
+                    detail = failureDetail;
+                } else if (failedItems > 0) {
+                    tone = "warn";
+                    text = verifyFailed > 0 ? "校验异常" : "同步异常";
+                    detail = failureDetail;
                 } else {
                     tone = "done";
                     text = "已同步";

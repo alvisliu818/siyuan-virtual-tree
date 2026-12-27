@@ -394,6 +394,7 @@ import {getNativeRequire} from "./utils/native-require";
 import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup, normalizeLanSyncBackupDirInput, resolveLanSyncBackupDir, writeLanSyncBackupFileToDir, readLatestLanSyncBackupFromDir, getLanSystemPathsSnapshot, getLanSystemVersionSnapshot, formatLanSystemPathsDetail, formatLanSystemVersionDetail} from "./api/lan-sync-diagnostics";
 import {buildLanSyncPrometheusMetrics, formatLanPrometheusMetrics} from "./api/lan-sync-metrics";
 import {recordLanSyncRun} from "./api/lan-diagnostics";
+import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackup, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, lanBackupPasswordVisibility0618ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
 import {openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
 import {openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
@@ -14701,6 +14702,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     /** 0.6.625 参考 LocalSend 2733c962：可滚动列表重绘时保持滚动位置，避免跳回顶部。 */
+    /** 测试用：0.6.627 同步收尾完成态判定：校验未通过/失败项/断点/时间片不能显示成已同步（参考 Syncthing f57e92c20）。 */
+    lanSyncCompletion0627ForTestHook(): any {
+        return lanSyncCompletion0627ForTest();
+    }
+
     /** 测试用：0.6.626 守护进程日志超限按尾部完整行常量内存裁剪（参考 Syncthing Android b29ca0e3）。 */
     lanDaemonLogTail0626ForTestHook(): Promise<any> {
         return lanDaemonLogTail0626ForTest();

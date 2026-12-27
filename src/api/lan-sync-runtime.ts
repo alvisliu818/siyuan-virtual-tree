@@ -35,6 +35,8 @@ import {
     resolveLanProgressIntervalMs,
     relPathAllowed,
     runLanVersionCleanupIfDue,
+    isLanSyncReportCompleteSuccess,
+    summarizeLanSyncReportCompletion,
     SyncContentHooks,
 } from "./lan-sync";
 import {applyLanLinkAddressToTasks, applyLinksToConfig, matchingLanLinksForTask, parseLanLinks, pausedLanLinkForTask, resolveLanTaskTarget, serializeLanLinks} from "../utils/lan-links";
@@ -94,6 +96,14 @@ export interface LanSyncRunState {
         revertedLocal?: number;
         renamedLocal?: number;
         renamedRemote?: number;
+        /** 本轮失败项数量（推送/拉取/删除失败与收尾校验未通过，参考 Syncthing pullErrNum） */
+        failedItems?: number;
+        /** 收尾校验未通过的路径数 */
+        verifyFailed?: number;
+        /** 有大文件只下载了一部分，断点已保留、尚待续传 */
+        incomplete?: boolean;
+        /** 时间片用完提前结束，仍待自动续跑 */
+        partial?: boolean;
         /** 文件夹摘要统计（参考 Syncthing FolderSummary） */
         stats?: LanSyncSummaryStats;
     };
@@ -583,17 +593,11 @@ export async function runLanSync(
             // 轮询恰好在 done 前结束,localStorage 就永远停在 running,下次打开思源
             // 被 markStaleLanRunning 判成「上次同步已中断」——明明同步成功了却显示失败。
             const cancelled = !!report.cancelled;
-            const verifyFailed = report.verify?.failed.length || 0;
+            const completion = summarizeLanSyncReportCompletion(report, {preview, cancelled});
             const doneState: LanSyncRunState = {
                 taskId: task.id,
                 phase: cancelled ? "cancelled" : "done",
-                message: preview
-                    ? "预览完成"
-                    : cancelled
-                        ? "同步已取消(已完成部分保留)"
-                        : verifyFailed
-                            ? `同步完成,${verifyFailed} 个文件校验未通过`
-                            : "同步完成",
+                message: completion.message,
                 startedAt,
                 finishedAt: Date.now(),
                 preview,
@@ -615,6 +619,10 @@ export async function runLanSync(
                     localAdditions: report.localAdditions?.length || 0,
                     localDeletions: report.localDeletions?.length || 0,
                     revertedLocal: report.revertedLocal?.length || 0,
+                    failedItems: completion.failureCount,
+                    verifyFailed: completion.verifyFailed,
+                    incomplete: completion.incomplete,
+                    partial: completion.partial,
                     stats: report.stats,
                 },
             };
@@ -629,7 +637,8 @@ export async function runLanSync(
             } catch (e) {
                 console.warn("[siyuan-file-editor] 写入局域网同步记录失败:", e);
             }
-            if (!preview && !report.cancelled && task.remoteRootId.startsWith("agent:")) {
+            // 只有真正成功收尾才通知对端任务记下完成时间；取消、时间片、断点或失败项都不能算成功。
+            if (!preview && isLanSyncReportCompleteSuccess(report) && task.remoteRootId.startsWith("agent:")) {
                 notifyAgentSynced(task.remoteRootId, Date.now());
             }
             return report;
@@ -752,16 +761,11 @@ export async function runLanSync(
         const paused = !!report.cancelled && active.intent === "pause";
         const cancelled = !!report.cancelled;
         const partial = !!report.partial && !paused && !cancelled && !preview;
+        const completion = summarizeLanSyncReportCompletion(report, {preview, paused, cancelled});
         state = {
             ...state,
             phase: paused ? "paused" : cancelled ? "cancelled" : "done",
-            message: paused
-                ? "同步已暂停,可继续"
-                : cancelled
-                    ? "同步已取消(已完成部分保留)"
-                    : partial
-                        ? `本轮完成 ${report.pushed.length + report.pulled.length} 个文件,自动续跑…`
-                        : (preview ? "预览完成" : "同步完成"),
+            message: completion.message,
             finishedAt: Date.now(),
             cancelled: cancelled || undefined,
             paused: paused || undefined,
@@ -780,6 +784,12 @@ export async function runLanSync(
                 localAdditions: report.localAdditions?.length || 0,
                 localDeletions: report.localDeletions?.length || 0,
                 revertedLocal: report.revertedLocal?.length || 0,
+                renamedLocal: report.renamedLocal?.length || 0,
+                renamedRemote: report.renamedRemote?.length || 0,
+                failedItems: completion.failureCount,
+                verifyFailed: completion.verifyFailed,
+                incomplete: completion.incomplete,
+                partial: completion.partial,
                 stats: report.stats,
             },
         };
@@ -809,8 +819,9 @@ export async function runLanSync(
             // 记录失败不影响同步结果
             console.warn("[siyuan-file-editor] 写入局域网同步记录失败:", e);
         }
-        // 对端由 agent 隧道共享根时,把完成时间回传;手机端任务才不会一直显示「尚未同步」
-        if (!preview && !cancelled && task.remoteRootId.startsWith("agent:")) {
+        // 对端由 agent 隧道共享根时,把完成时间回传;手机端任务才不会一直显示「尚未同步」。
+        // 只有真正成功收尾才回传：取消/时间片/断点/失败项都不能让手机端误以为已同步。
+        if (!preview && isLanSyncReportCompleteSuccess(report) && task.remoteRootId.startsWith("agent:")) {
             notifyAgentSynced(task.remoteRootId, Date.now());
         }
         // 时间片用完:隔 2 秒自动续跑下一轮,直到没有剩余差异(用户暂停/取消则不续)
@@ -1959,7 +1970,10 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
                 continue;
             }
             const report = await runLanSync(plugin, task, false, undefined, {trigger: "auto"});
-            if (!report.cancelled) {
+            const completion = summarizeLanSyncReportCompletion(report);
+            // 只有真正成功收尾才更新「上次同步」时间；校验未通过/存在失败项/断点未续完不算完成
+            // （参考 Syncthing f57e92c20：pullErrNum > 0 时不能报告本轮已同步）。
+            if (completion.complete) {
                 const fresh = parseLanSyncTasks(plugin.config?.lanSyncTasks);
                 const hit = fresh.find(t => t.id === task.id);
                 if (hit) {
@@ -1967,11 +1981,22 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
                     await saveLanSyncTasks(plugin, fresh);
                 }
             }
-            console.log("[siyuan-file-editor] 局域网自动同步完成:", formatLanSyncReport(report));
-            autoErrLast.delete(task.id);
-            if (!report.cancelled) {
+            console.log("[siyuan-file-editor] 局域网自动同步结束:", formatLanSyncReport(report));
+            if (completion.complete) {
+                autoErrLast.delete(task.id);
                 autoFailures.delete(task.id);
                 autoBackoffUntil.delete(task.id);
+            } else if (!report.cancelled && !completion.partial) {
+                const msg = String(completion.message || "同步未完成").replace(/^同步未完成：/, "");
+                const failures = (autoFailures.get(task.id) || 0) + 1;
+                const delayMs = resolveLanPullBackoffMs(task, failures);
+                autoFailures.set(task.id, failures);
+                autoBackoffUntil.set(task.id, Date.now() + delayMs);
+                markLanConditionSkip(task.id, `上次同步未完成（${msg}），将在退避后重试`);
+                if (autoErrLast.get(task.id) !== msg) {
+                    autoErrLast.set(task.id, msg);
+                    console.warn("[siyuan-file-editor] 局域网自动同步未完成:", task.name || task.id, msg);
+                }
             }
         } catch (e) {
             const msg = String((e as Error)?.message || e);
@@ -2883,15 +2908,26 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
             message: reason === "remote" ? "对端改动触发实时同步" : "本机改动触发实时同步",
         });
         const report = await runLanSync(plugin, task, false, undefined, {trigger: "live"});
-        resetLiveBackoff(live);
         live.suppressUntil = Date.now() + 5000;
-        if (!report.cancelled) {
-            const fresh = parseLanSyncTasks(plugin.config?.lanSyncTasks);
-            const hit = fresh.find(t => t.id === task.id);
-            if (hit) {
-                hit.lastSyncTs = Date.now();
-                await saveLanSyncTasks(plugin, fresh);
-            }
+        if (report.cancelled) {
+            recordLanSyncEvent({
+                source: "client",
+                kind: "run",
+                taskId: task.id,
+                taskName: task.name || task.id,
+                message: "实时同步已取消",
+            });
+            return;
+        }
+        const completion = summarizeLanSyncReportCompletion(report);
+        // 校验未通过/存在失败项/断点未续完：走失败退避重试，不更新上次成功时间。
+        if (!completion.complete) throw new Error(completion.message);
+        resetLiveBackoff(live);
+        const fresh = parseLanSyncTasks(plugin.config?.lanSyncTasks);
+        const hit = fresh.find(t => t.id === task.id);
+        if (hit) {
+            hit.lastSyncTs = Date.now();
+            await saveLanSyncTasks(plugin, fresh);
         }
         console.log(`[siyuan-file-editor] 局域网实时同步完成(${reason === "remote" ? "对端改动" : "本机改动"}):`, formatLanSyncReport(report));
         recordLanSyncEvent({

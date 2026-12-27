@@ -14,6 +14,7 @@ import {
     parseLanSyncTasks,
     lanPeerAddresses,
     listLanFailedItems,
+    countLanSyncReportFailures,
     saveLanSyncTasks,
     setAllLanSyncTasksPaused,
 } from "../api/lan-sync";
@@ -249,19 +250,43 @@ function stateSummary(st?: LanSyncRunState, hasSynced = false): string {
     if (st.phase === "cancelled") return "已取消 · 已完成部分保留";
     if (st.phase === "error") return `失败 · ${st.error || st.message || "未知错误"}`;
     const s = st.summary;
+    const verifyFailed = Math.max(0, Number(s?.verifyFailed) || 0);
+    const failed = Math.max(verifyFailed, Number(s?.failedItems) || 0);
+    const incomplete = s?.incomplete === true;
+    const partial = s?.partial === true;
+    const head = st.preview
+        ? "预览完成"
+        : partial
+            ? "本轮完成，自动续跑"
+            : incomplete
+                ? "同步未完成"
+                : failed
+                    ? (verifyFailed ? "校验异常" : "同步异常")
+                    : "同步完成";
     const counts = s
-        ? `推送 ${s.pushed} · 拉取 ${s.pulled}${s.deletedRemote ? ` · 对端删除 ${s.deletedRemote}` : ""}${s.deletedLocal ? ` · 本机删除 ${s.deletedLocal}` : ""}${s.conflicts ? ` · 冲突 ${s.conflicts}` : ""}${s.skipped ? ` · 跳过 ${s.skipped}` : ""}`
+        ? `推送 ${s.pushed} · 拉取 ${s.pulled}${s.deletedRemote ? ` · 对端删除 ${s.deletedRemote}` : ""}${s.deletedLocal ? ` · 本机删除 ${s.deletedLocal}` : ""}${s.conflicts ? ` · 冲突 ${s.conflicts}` : ""}${s.skipped ? ` · 跳过 ${s.skipped}` : ""}${failed ? ` · 失败项 ${failed}` : ""}${incomplete ? " · 断点待续传" : ""}`
         : "";
-    return `${st.preview ? "预览完成" : "同步完成"}${counts ? ` · ${counts}` : ""}`;
+    return `${head}${counts ? ` · ${counts}` : ""}`;
 }
 
 /** 历史记录摘要:失败/取消的轮次没有文件计数时不能补「两侧已一致」,否则会同时出现失败和一致 */
 function historyStateSummary(run: LanSyncRunRecord, counts: string): string {
     const label = lanPhaseLabel(run);
-    if (counts) return `${label} · ${counts}`;
+    const details: any = run.details;
+    const verifyFailed = Array.isArray(details?.verify?.failed) ? details.verify.failed.length : 0;
+    const failed = countLanSyncReportFailures(details);
+    const incomplete = details?.incomplete === true;
+    const partial = details?.partial === true;
+    const shownLabel = run.phase === "done"
+        ? (partial ? "本轮完成，自动续跑" : incomplete ? "同步未完成" : failed ? (verifyFailed ? "校验异常" : "同步异常") : label)
+        : label;
+    if (counts) return `${shownLabel} · ${counts}`;
     if (run.phase === "error") return `失败 · ${run.error || run.message || "原因见同步记录"}`;
     if (run.phase === "cancelled") return "已取消";
     if (run.phase === "paused") return "已暂停";
+    if (partial) return "本轮完成，自动续跑";
+    if (incomplete) return "同步未完成 · 断点待续传";
+    if (failed) return `${shownLabel} · 失败项 ${failed}`;
     return `${label} · 两侧已一致`;
 }
 
@@ -350,6 +375,10 @@ function reportCounts(r: any): string {
         parts.push(`仅拉取保护 ${n("localChanges") + n("localAdditions") + n("localDeletions")}`);
     }
     if (n("conflictCopies")) parts.push(`冲突 ${n("conflictCopies")}`);
+    const verifyFailedCount = Array.isArray(r?.verify?.failed) ? r.verify.failed.length : 0;
+    if (verifyFailedCount) parts.push(`校验失败 ${verifyFailedCount} 项`);
+    const failedItemCount = countLanSyncReportFailures(r);
+    if (failedItemCount > verifyFailedCount) parts.push(`失败项 ${failedItemCount - verifyFailedCount}`);
     if (n("skipped")) {
         // 跳过里既有「超过上限」这种预期内的,也有「写入失败」这种真问题;
         // 把原因分布直接标出来,避免一句「跳过 25」让人以为有 25 个不同问题。
@@ -388,7 +417,10 @@ function compactSummaryCounts(s: any): string {
     if (n("conflictCopies")) parts.push(`冲突 ${n("conflictCopies")}`);
     else if (n("conflicts")) parts.push(`冲突 ${n("conflicts")}`);
     if (n("skipped")) parts.push(`跳过 ${n("skipped")}`);
-    if (n("verifyFailed")) parts.push(`校验失败 ${n("verifyFailed")} 项`);
+    const verifyFailed = n("verifyFailed");
+    const totalFailed = Math.max(verifyFailed, n("failedItems"));
+    if (verifyFailed) parts.push(`校验失败 ${verifyFailed} 项`);
+    if (totalFailed > verifyFailed) parts.push(`失败 ${totalFailed - verifyFailed} 项`);
     return parts.join(" · ");
 }
 
@@ -397,7 +429,19 @@ function agentFinalStateText(f: ReturnType<typeof getLanAgentRemoteFinal>): stri
     const counts = compactSummaryCounts(f.summary);
     if (f.phase === "error") return `对端消息：失败 · ${f.error || counts || "原因见桌面端日志"}`;
     if (f.phase === "cancelled") return `对端消息：已取消${counts ? ` · ${counts}` : ""}`;
-    return `对端消息：${f.preview ? "预览完成" : "同步完成"}${counts ? ` · ${counts}` : " · 两侧已一致"}`;
+    if (f.preview) return `对端消息：预览完成${counts ? ` · ${counts}` : ""}`;
+    const verifyFailed = Math.max(0, Number(f.summary?.verifyFailed) || 0);
+    const totalFailed = Math.max(verifyFailed, Number(f.summary?.failedItems) || 0);
+    if (f.summary?.partial === true) {
+        return `对端消息：本轮完成，自动续跑${counts ? ` · ${counts}` : ""}`;
+    }
+    if (f.summary?.incomplete === true) {
+        return `对端消息：同步未完成（有文件待续传）${counts ? ` · ${counts}` : ""}`;
+    }
+    if (totalFailed > 0) {
+        return `对端消息：同步未完成（${totalFailed} 项失败${verifyFailed ? "，含校验未通过" : ""}）${counts ? ` · ${counts}` : ""}`;
+    }
+    return `对端消息：同步完成${counts ? ` · ${counts}` : " · 两侧已一致"}`;
 }
 
 /** 把报告里的文件清单摊平成可渲染的行(推送/拉取/删除/冲突/跳过/错误) */
@@ -834,13 +878,35 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     const useHistory = !incomingActive && !drRunning && !dr?.error && !drReport && !useAgentFinal && !!histRun
                         && phase !== "paused" && (phase !== "error" || staleInterrupted)
                         && !historySuperseded;
+                    const histVerifyFailed = Number(histRun?.details?.verify?.failed?.length) || 0;
                     const verifyFailed = drReport
                         ? Number(drReport.verify?.failed?.length) || 0
                         : useAgentFinal
                             ? Number(agentFinal!.summary?.verifyFailed) || 0
                             : useHistory
-                                ? Number(histRun?.details?.verify?.failed?.length) || 0
-                                : 0;
+                                ? histVerifyFailed
+                                : Math.max(0, Number(st?.summary?.verifyFailed) || 0);
+                    const failedItems = drReport
+                        ? countLanSyncReportFailures(drReport)
+                        : useAgentFinal
+                            ? Math.max(verifyFailed, Number(agentFinal!.summary?.failedItems) || 0)
+                            : useHistory
+                                ? countLanSyncReportFailures(histRun?.details as any)
+                                : Math.max(verifyFailed, Number(st?.summary?.failedItems) || 0);
+                    const incomplete = drReport
+                        ? drReport.incomplete === true
+                        : useAgentFinal
+                            ? agentFinal!.summary?.incomplete === true
+                            : useHistory
+                                ? histRun?.details?.incomplete === true
+                                : st?.summary?.incomplete === true;
+                    const partial = drReport
+                        ? drReport.partial === true
+                        : useAgentFinal
+                            ? agentFinal!.summary?.partial === true
+                            : useHistory
+                                ? histRun?.details?.partial === true
+                                : st?.summary?.partial === true;
                     const phaseShown: string = incomingActive
                         ? "running"
                         : drRunning
@@ -856,8 +922,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                             : phase;
                     const busy = incomingActive || drRunning || phase === "running" || isLanTaskRunning(t.id);
                     const paused = phase === "paused";
-                    // 成功就整行绿(文字与圆点同一套颜色);只有校验未落地才退成橙色提示。
-                    const stateTone = phaseShown === "error" ? "error" : phaseShown === "done" ? (verifyFailed ? "warn" : "done") : "";
+                    // 成功就整行绿(文字与圆点同一套颜色);校验未落地、失败项或断点待续传统一显示橙色。
+                    const stateTone = phaseShown === "error" ? "error" : phaseShown === "done" ? ((failedItems > 0 || incomplete || partial) ? "warn" : "done") : "";
                     // 圆点颜色和文字颜色同源:完成=绿,校验失败=橙,失败=红,避免文字/圆点再出现矛盾色
                     const dotShown = busy ? "running" : stateTone === "done" ? "done" : stateTone === "warn" ? "paused" : stateTone === "error" ? "error" : phaseShown;
                     // 对端同步引擎的进度文本以「对端」为视角(手机就是它的对端),
@@ -882,7 +948,21 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             : dr?.error
                                 ? `失败 · ${dr.error}`
                                 : drReport
-                                    ? `${drReport.cancelled ? "已取消" : "同步完成"}${reportCounts(drReport) ? ` · ${reportCounts(drReport)}` : " · 两侧已一致"}`
+                                    ? (() => {
+                                        const head = drReport.cancelled
+                                            ? "已取消"
+                                            : drReport.partial
+                                                ? "本轮完成，自动续跑"
+                                                : drReport.incomplete
+                                                    ? "同步未完成"
+                                                    : failedItems > 0
+                                                        ? (verifyFailed > 0 ? "校验异常" : "同步异常")
+                                                        : "同步完成";
+                                        const counts = reportCounts(drReport);
+                                        const extra = !drReport.cancelled && drReport.incomplete ? "断点待续传" : "";
+                                        const tail = [counts, extra].filter(Boolean).join(" · ");
+                                        return `${head}${tail ? ` · ${tail}` : (drReport.cancelled ? "" : " · 两侧已一致")}`;
+                                    })()
                                     : useAgentFinal
                                         ? agentFinalStateText(agentFinal)
                                         : useHistory

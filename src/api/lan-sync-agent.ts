@@ -716,6 +716,9 @@ export interface LanAgentRemoteFinal {
         conflictCopies?: number;
         skipped?: number;
         verifyFailed?: number;
+        failedItems?: number;
+        incomplete?: boolean;
+        partial?: boolean;
         /** 文件夹摘要统计（参考 Syncthing FolderSummary；旧版对端可能不传） */
         stats?: LanSyncSummaryStats;
     };
