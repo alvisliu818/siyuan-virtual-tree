@@ -216,6 +216,14 @@ export interface LanLink {
     autoAcceptFolders?: boolean;
     /** 设备级忽略共享目录 rootId 列表（参考 Syncthing DeviceConfiguration.IgnoredFolders）：入站请求这些目录时不自动接受、也不记入待确认 */
     ignoredFolders?: string[];
+    /** 引入者设备（参考 Syncthing DeviceConfiguration.Introducer）：已认证对端同步 ping 时返回本机其他电脑端链路，由对端自动引入/更新/移除；不受信任设备不可设为引入者 */
+    introducer?: boolean;
+    /** 保留引入设备（参考 Syncthing DeviceConfiguration.SkipIntroductionRemovals）：引入者返回清单不再包含某设备时保留其自动引入的链路 */
+    skipIntroductionRemovals?: boolean;
+    /** 由哪个本地连接方式自动引入（参考 Syncthing DeviceConfiguration.IntroducedBy）：值为引入者连接的本地 id */
+    introducedBy?: string;
+    /** 引入者侧源链路 id：用于引入清单更新/移除时匹配同一条已引入链路 */
+    introducedFromId?: string;
     /** server 链路地址被本机网卡刷新为最新 IP 的时间(随配置同步给接入端,用于判断是否需要跟随换网) */
     urlUpdatedAt?: number;
     createdAt: number;
@@ -278,6 +286,13 @@ export function normalizeLanLinkIgnoredFolders(raw: unknown): string[] | undefin
         if (out.length >= 128) break;
     }
     return out.length ? out : undefined;
+}
+
+/** 规范化连接方式关联 id（引入者 id / 引入来源 id）：去空白，最长 128 字符，空为 undefined */
+export function normalizeLanLinkRefId(raw: unknown): string | undefined {
+    const text = String(raw ?? "").trim();
+    if (!text || text.length > 128 || /[\u0000-\u001f\u007f]/.test(text)) return undefined;
+    return text;
 }
 
 function randomId(prefix: string): string {
@@ -398,6 +413,10 @@ export function parseLanLinks(raw: string | undefined | null): LanLinksStore {
             allowedNetworks: normalizeLanLinkAllowedNetworks(l.allowedNetworks),
             ...(l.autoAcceptFolders === true && l.untrusted !== true ? {autoAcceptFolders: true} : {}),
             ignoredFolders: normalizeLanLinkIgnoredFolders(l.ignoredFolders),
+            ...(l.introducer === true && l.untrusted !== true ? {introducer: true} : {}),
+            ...(l.skipIntroductionRemovals === true && l.untrusted !== true ? {skipIntroductionRemovals: true} : {}),
+            introducedBy: normalizeLanLinkRefId(l.introducedBy),
+            introducedFromId: normalizeLanLinkRefId(l.introducedFromId),
             urlUpdatedAt: Number(l.urlUpdatedAt) > 0 ? Number(l.urlUpdatedAt) : undefined,
             conditions: normalizeLinkConditions(l.conditions),
             createdAt: Number(l.createdAt) || Date.now(),
@@ -484,6 +503,10 @@ export function addLink(store: LanLinksStore, role: LanLinkRole, init: Partial<L
         allowedNetworks: normalizeLanLinkAllowedNetworks(init.allowedNetworks),
         ...(init.autoAcceptFolders === true && init.untrusted !== true ? {autoAcceptFolders: true} : {}),
         ignoredFolders: normalizeLanLinkIgnoredFolders(init.ignoredFolders),
+        ...(init.introducer === true && init.untrusted !== true ? {introducer: true} : {}),
+        ...(init.skipIntroductionRemovals === true && init.untrusted !== true ? {skipIntroductionRemovals: true} : {}),
+        introducedBy: normalizeLanLinkRefId(init.introducedBy),
+        introducedFromId: normalizeLanLinkRefId(init.introducedFromId),
         conditions: normalizeLinkConditions(init.conditions),
         createdAt: Date.now(),
     };
@@ -897,6 +920,234 @@ export function lanLinkAllowedNetworkRuleSetsForIncoming(config: any, pairId: st
         if (rules && rules.length) out.push(rules);
     }
     return out;
+}
+
+/** 入站请求命中的首个连接方式（按配对 id 优先，缺失时回退令牌）。 */
+export function lanLinkMatchedForIncoming(config: any, pairId: string, token?: string): LanLink | undefined {
+    return matchedLanLinksForIncoming(config, pairId, token)[0];
+}
+
+/** 引入清单条目（参考 Syncthing DeviceConfiguration.Introducer：介绍者对端可引入的其他电脑端连接方式）。 */
+export interface LanLinkIntroduction {
+    id: string;
+    name?: string;
+    url: string;
+    token: string;
+    pairId?: string;
+    group?: string;
+    compression?: LanCompressionMode;
+    allowedNetworks?: string[];
+    autoAcceptFolders?: boolean;
+    ignoredFolders?: string[];
+    untrusted?: boolean;
+    maxSendKbps?: number;
+    maxRecvKbps?: number;
+    maxRequestKiB?: number;
+}
+
+function normalizeIntroducerUrl(raw: unknown): string {
+    const text = String(raw ?? "").trim();
+    if (!text) return "";
+    try {
+        const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `http://${text}`);
+        if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+        if (!u.hostname) return "";
+        return text.replace(/\/+$/, "");
+    } catch {
+        return "";
+    }
+}
+
+function linkFnvHash(text: string): string {
+    let hash = 2166136261;
+    for (let i = 0; i < text.length; i++) {
+        hash ^= text.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    return (hash >>> 0).toString(36);
+}
+
+/**
+ * 引入者导出清单：仅当指定连接方式开启 introducer 且非不受信任时，返回其可向已认证对端介绍的其他电脑端链路。
+ * 排除自己、同令牌/同配对别名、无效 URL 或缺少令牌的条目；不受信任设备导出时清除自动接受目录标记。
+ */
+export function lanIntroductionsForLink(config: any, linkId: string): LanLinkIntroduction[] {
+    const store = parseLanLinks(config?.lanLinks);
+    const self = store.links.find(l => l.id === linkId);
+    if (!self || self.introducer !== true || self.untrusted === true) return [];
+    const out: LanLinkIntroduction[] = [];
+    for (const l of store.links) {
+        if (l.id === self.id || l.role !== "server") continue;
+        if ((self.pairId && l.pairId === self.pairId) || (self.token && l.token === self.token)) continue;
+        const url = normalizeIntroducerUrl(l.url);
+        const token = String(l.token || "").trim();
+        if (!url || !token) continue;
+        const untrusted = l.untrusted === true;
+        out.push({
+            id: l.id,
+            name: String(l.name || "").trim().slice(0, 100) || autoLinkName(l),
+            url,
+            token,
+            pairId: String(l.pairId || "").trim() || undefined,
+            group: normalizeLanGroupName(l.group),
+            compression: normalizeLanCompression(l.compression),
+            allowedNetworks: normalizeLanLinkAllowedNetworks(l.allowedNetworks),
+            autoAcceptFolders: l.autoAcceptFolders === true && !untrusted ? true : undefined,
+            ignoredFolders: normalizeLanLinkIgnoredFolders(l.ignoredFolders),
+            untrusted: untrusted ? true : undefined,
+            maxSendKbps: normalizeLanLinkRateLimit(l.maxSendKbps),
+            maxRecvKbps: normalizeLanLinkRateLimit(l.maxRecvKbps),
+            maxRequestKiB: normalizeLanLinkRequestLimitKiB(l.maxRequestKiB),
+        });
+    }
+    return out;
+}
+
+export interface LanIntroductionApplyResult {
+    added: number;
+    updated: number;
+    removed: number;
+    skipped: number;
+    changed: boolean;
+    matchedFromIds: string[];
+}
+
+/**
+ * 应用引入清单（参考 Syncthing Introducer / SkipIntroductionRemovals / IntroducedBy）：
+ * - 校验并规范化清单条目，拒绝无效/自引入条目；
+ * - 对 introducer 连接方式名下已引入链路按 introducedFromId 更新，缺失时新增（role=server、port 留空避免服务器地址自动刷新）；
+ * - 清单中不再出现且未设置 skipIntroductionRemovals 的旧自动引入链路被移除；与手动已有链路同配对/同令牌/同端点时跳过新增避免重复。
+ */
+export function applyLanLinkIntroductions(
+    store: LanLinksStore,
+    introducerId: string,
+    rawIntroductions: unknown,
+    now = Date.now(),
+): LanIntroductionApplyResult {
+    const result: LanIntroductionApplyResult = {added: 0, updated: 0, removed: 0, skipped: 0, changed: false, matchedFromIds: []};
+    const introducer = store.links.find(l => l.id === introducerId);
+    if (!introducer || introducer.introducer !== true || introducer.untrusted === true) return result;
+    if (!Array.isArray(rawIntroductions)) return result;
+    const normalizedSelfUrl = normalizeIntroducerUrl(introducer.url);
+    const incoming = new Map<string, Required<Pick<LanLinkIntroduction, "id" | "url" | "token">> & LanLinkIntroduction>();
+    for (const raw of rawIntroductions) {
+        if (!raw || typeof raw !== "object") { result.skipped++; continue; }
+        const src = raw as any;
+        const id = normalizeLanLinkRefId(src.id);
+        const url = normalizeIntroducerUrl(src.url);
+        const token = String(src.token || "").trim();
+        if (!id || !url || !token || token.length > 256) { result.skipped++; continue; }
+        if (id === introducer.id || token === introducer.token || (introducer.pairId && String(src.pairId || "").trim() === introducer.pairId)
+            || (normalizedSelfUrl && url === normalizedSelfUrl)) {
+            result.skipped++;
+            continue;
+        }
+        const untrusted = src.untrusted === true;
+        incoming.set(id, {
+            id,
+            name: String(src.name || "").trim().slice(0, 100) || `引入电脑 · ${stripScheme(url)}`,
+            url,
+            token,
+            pairId: String(src.pairId || "").trim() || undefined,
+            group: normalizeLanGroupName(src.group),
+            compression: normalizeLanCompression(src.compression),
+            allowedNetworks: normalizeLanLinkAllowedNetworks(src.allowedNetworks),
+            autoAcceptFolders: src.autoAcceptFolders === true && !untrusted ? true : undefined,
+            ignoredFolders: normalizeLanLinkIgnoredFolders(src.ignoredFolders),
+            untrusted: untrusted ? true : undefined,
+            maxSendKbps: normalizeLanLinkRateLimit(src.maxSendKbps),
+            maxRecvKbps: normalizeLanLinkRateLimit(src.maxRecvKbps),
+            maxRequestKiB: normalizeLanLinkRequestLimitKiB(src.maxRequestKiB),
+        });
+    }
+    const existingIntroduced = store.links.filter(l => l.introducedBy === introducerId);
+    const looksLikeSameEndpoint = (l: LanLink, inc: LanLinkIntroduction): boolean => {
+        if (inc.pairId && l.pairId && l.pairId === inc.pairId) return true;
+        if (l.token && l.token === inc.token) return true;
+        return peerEndpointKey(l.url) === peerEndpointKey(inc.url);
+    };
+    for (const inc of incoming.values()) {
+        result.matchedFromIds.push(inc.id);
+        const existing = existingIntroduced.find(l => l.introducedFromId === inc.id);
+        if (existing) {
+            const before = JSON.stringify([existing.name, existing.url, existing.token, existing.pairId, existing.group, existing.compression,
+                existing.allowedNetworks, existing.autoAcceptFolders, existing.ignoredFolders, existing.untrusted,
+                existing.maxSendKbps, existing.maxRecvKbps, existing.maxRequestKiB]);
+            const endpointChanged = existing.url !== inc.url || existing.token !== inc.token || existing.pairId !== (inc.pairId || pairIdOf(inc.token));
+            existing.role = "server";
+            existing.name = inc.name || existing.name;
+            existing.autoName = false;
+            existing.url = inc.url;
+            existing.token = inc.token;
+            existing.pairId = inc.pairId || pairIdOf(inc.token);
+            existing.port = undefined;
+            existing.group = inc.group;
+            existing.compression = inc.compression;
+            existing.allowedNetworks = inc.allowedNetworks;
+            existing.untrusted = inc.untrusted;
+            existing.autoAcceptFolders = inc.autoAcceptFolders;
+            existing.ignoredFolders = inc.ignoredFolders;
+            existing.maxSendKbps = inc.maxSendKbps;
+            existing.maxRecvKbps = inc.maxRecvKbps;
+            existing.maxRequestKiB = inc.maxRequestKiB;
+            existing.introducer = undefined;
+            existing.skipIntroductionRemovals = undefined;
+            existing.introducedBy = introducerId;
+            existing.introducedFromId = inc.id;
+            if (endpointChanged) existing.lastOkAt = undefined;
+            const after = JSON.stringify([existing.name, existing.url, existing.token, existing.pairId, existing.group, existing.compression,
+                existing.allowedNetworks, existing.autoAcceptFolders, existing.ignoredFolders, existing.untrusted,
+                existing.maxSendKbps, existing.maxRecvKbps, existing.maxRequestKiB]);
+            if (before !== after) { result.updated++; result.changed = true; }
+            continue;
+        }
+        const duplicate = store.links.find(l => l.id !== introducerId && looksLikeSameEndpoint(l, inc));
+        if (duplicate) { result.skipped++; continue; }
+        let newId = `intro-${linkFnvHash(`${introducerId}:${inc.id}`)}`;
+        let suffix = 2;
+        while (store.links.some(l => l.id === newId)) newId = `intro-${linkFnvHash(`${introducerId}:${inc.id}`)}-${suffix++}`;
+        const introducedLink: LanLink = {
+            id: newId,
+            pairId: inc.pairId || pairIdOf(inc.token),
+            role: "server",
+            name: inc.name || `引入电脑 · ${stripScheme(inc.url)}`,
+            autoName: false,
+            url: inc.url,
+            token: inc.token,
+            port: undefined,
+            group: inc.group,
+            maxSendKbps: inc.maxSendKbps,
+            maxRecvKbps: inc.maxRecvKbps,
+            maxRequestKiB: inc.maxRequestKiB,
+            compression: inc.compression,
+            ...(inc.untrusted === true ? {untrusted: true} : {}),
+            allowedNetworks: inc.allowedNetworks,
+            ...(inc.autoAcceptFolders === true && inc.untrusted !== true ? {autoAcceptFolders: true} : {}),
+            ignoredFolders: inc.ignoredFolders,
+            introducedBy: introducerId,
+            introducedFromId: inc.id,
+            createdAt: now,
+        };
+        store.links.push(introducedLink);
+        result.added++;
+        result.changed = true;
+    }
+    const keepIds = new Set(result.matchedFromIds);
+    const removeIds: string[] = [];
+    for (const l of store.links) {
+        if (l.introducedBy !== introducerId) continue;
+        if (l.introducedFromId && keepIds.has(l.introducedFromId)) continue;
+        if (introducer.skipIntroductionRemovals === true) { result.skipped++; continue; }
+        removeIds.push(l.id);
+    }
+    if (removeIds.length) {
+        const removeSet = new Set(removeIds);
+        store.links = store.links.filter(l => !removeSet.has(l.id));
+        result.removed += removeIds.length;
+        result.changed = true;
+        if (!store.links.find(l => l.id === store.activeId)) store.activeId = store.links[0]?.id || "";
+    }
+    return result;
 }
 
 function matchedLanLinksForIncoming(config: any, pairId: string, token?: string): LanLink[] {

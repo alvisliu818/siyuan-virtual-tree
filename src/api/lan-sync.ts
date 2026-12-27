@@ -89,7 +89,7 @@ import {
 } from "./lan-sync-crypto";
 import {mergeTextThreeWay} from "../diff/text-diff";
 import {autoSwitchLanSyncTask, scanLanSyncServer} from "../utils/lan-auto-switch";
-import {addLink, applyRemoteDeviceNameToLinks, filterPausedLanDialStatuses, lanAutoAcceptFolderSegment, lanCompressionLabel, lanIncomingUnknownFolderAction, lanLinkAllowedNetworkRuleSetsForIncoming, lanLinkAllowedNetworkRuleSetsForTask, lanTaskAllowedForUntrustedLink, lanUntrustedLinkConflictForTask, lanUntrustedLinkViolations, localAgentLink, matchingLanLinksForTask, minLanRateLimit, normalizeLanCompression, normalizeLanGroupName, normalizeLanLinkAllowedNetworks, normalizeLanLinkIgnoredFolders, parseLanLinks, pausedLanLinkForTask, resolveLanLinkRateLimitForTask, resolveLanLinkRequestLimitBytes, resolveLanTaskTarget, serializeLanLinks, withLanOutgoingHeaders, type LanCompressionMode} from "../utils/lan-links";
+import {addLink, applyLanLinkIntroductions, applyRemoteDeviceNameToLinks, filterPausedLanDialStatuses, lanAutoAcceptFolderSegment, lanCompressionLabel, lanIncomingUnknownFolderAction, lanIntroductionsForLink, lanLinkAllowedNetworkRuleSetsForIncoming, lanLinkAllowedNetworkRuleSetsForTask, lanLinkMatchedForIncoming, lanTaskAllowedForUntrustedLink, lanUntrustedLinkConflictForTask, lanUntrustedLinkViolations, localAgentLink, matchingLanLinksForTask, minLanRateLimit, normalizeLanCompression, normalizeLanGroupName, normalizeLanLinkAllowedNetworks, normalizeLanLinkIgnoredFolders, parseLanLinks, pausedLanLinkForTask, resolveLanLinkRateLimitForTask, resolveLanLinkRequestLimitBytes, resolveLanTaskTarget, saveLanLinks, serializeLanLinks, withLanOutgoingHeaders, type LanCompressionMode, type LanLinkIntroduction} from "../utils/lan-links";
 import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
 import {LAN_HISTORY_MAX_SIDE_BYTES, type LanHistoryFileEntry} from "../utils/lan-history";
 import {
@@ -8002,6 +8002,13 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     };
 
     if (pathname === "/api/lan-sync/ping" && req.method === "GET") {
+        // 参考 Syncthing DeviceConfiguration.Introducer：已认证对端命中开启引入者的连接方式时，
+        // 在 ping 响应携带本机其他电脑端连接方式清单（空数组也返回，供对端按 SkipIntroductionRemovals 决定是否移除旧引入链路）。
+        const requesterConfig = (plugin as any)?.config;
+        const requesterLink = lanLinkMatchedForIncoming(requesterConfig, incomingLinkPair, serverToken);
+        const introductions = requesterLink?.introducer === true && requesterLink.untrusted !== true
+            ? lanIntroductionsForLink(requesterConfig, requesterLink.id)
+            : undefined;
         json(res, 200, {
             device: "SiYuan",
             // 本地任务根 + 各 agent 设备上报的根(移动端经隧道接入)
@@ -8011,6 +8018,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 ...roots.map(r => ({id: r.id, name: r.name, chunked: true, rename: true, windows: syncHostIsWindows()})),
                 ...agentRootsAll().map(r => ({id: r.id, name: r.name, chunked: r.chunked === true, rename: r.rename === true, windows: r.windows === true, ip: r.ip || ""})),
             ],
+            ...(introductions ? {introductions} : {}),
         });
         return;
     }
@@ -10429,6 +10437,36 @@ async function remoteJson(task: LanSyncTask, pathQuery: string, method: "GET" | 
 export interface LanPingResult {
     device: string;
     roots: Array<{id: string; name: string; chunked?: boolean; rename?: boolean; windows?: boolean}>;
+    /** 引入者连接方式返回的其他电脑端链路清单（参考 Syncthing DeviceConfiguration.Introducer） */
+    introductions?: LanLinkIntroduction[];
+}
+
+/**
+ * 同步任务 ping 成功后应用引入者清单（参考 Syncthing Introducer / SkipIntroductionRemovals / IntroducedBy）：
+ * 任务命中的连接方式开启 introducer 且 ping 返回 introductions 数组时，按清单新增/更新/移除由它引入的链路并持久化。
+ */
+async function applyIntroducerPingToLinks(plugin: any, task: LanSyncTask, ping: LanPingResult, preview: boolean): Promise<void> {
+    if (!plugin || preview || !ping || !Array.isArray(ping.introductions)) return;
+    try {
+        const store = parseLanLinks(plugin.config?.lanLinks);
+        const matched = matchingLanLinksForTask(plugin.config, task, true);
+        const introducer = matched.find(l => l.introducer === true && l.untrusted !== true);
+        if (!introducer) return;
+        const result = applyLanLinkIntroductions(store, introducer.id, ping.introductions, Date.now());
+        if (!result.changed) return;
+        await saveLanLinks(plugin, store);
+        recordLanVerbose("client", `设备引入更新（Introducer）: 新增 ${result.added}、更新 ${result.updated}、移除 ${result.removed}、跳过 ${result.skipped}`, {
+            taskId: task.id,
+            introducerId: introducer.id,
+            introducerName: introducer.name || "",
+            added: result.added,
+            updated: result.updated,
+            removed: result.removed,
+            skipped: result.skipped,
+        });
+    } catch (e) {
+        recordLanVerbose("client", `设备引入清单处理失败: ${(e as Error)?.message || e}`, {taskId: task.id});
+    }
 }
 
 // 网络抖动重试:只对瞬时错误(5xx/超时/连接重置)退避重试,
@@ -20022,6 +20060,7 @@ async function runLanSyncTaskCore(
                 }
             }
         }
+        await applyIntroducerPingToLinks(plugin, task, ping, preview);
         let remoteRoot = ping.roots.find(r => r.id === task.remoteRootId);
         if (!remoteRoot) {
             const wantedAgent = task.remoteRootId.startsWith("agent:");
@@ -25570,6 +25609,169 @@ export async function lanSyncAutoAcceptFolders0646ForTest(): Promise<any> {
             `seg1=${seg1} seg3=${seg3} segOk=${segOk}`);
     } catch (e: any) {
         record("auto_accept_folders_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.647 自检：设备级引入者与自动引入链路
+ * （参考 Syncthing DeviceConfiguration.Introducer / SkipIntroductionRemovals / IntroducedBy）。
+ */
+export async function lanSyncIntroducer0647ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    try {
+        const store = parseLanLinks("");
+        const intro = addLink(store, "server", {
+            url: "http://192.168.66.10:39447", token: "tok-intro-0647", pairId: "pair-intro-0647",
+            name: "引入者电脑", autoName: false, introducer: true, skipIntroductionRemovals: true,
+        });
+        intro.port = undefined;
+        const peer = addLink(store, "server", {
+            url: "http://192.168.66.20:39447", token: "tok-peer-0647", pairId: "pair-peer-0647",
+            name: "被引入电脑", autoName: false, group: "g1", autoAcceptFolders: true, ignoredFolders: ["skip-a"],
+        });
+        peer.port = undefined;
+        const phone = addLink(store, "agent", {
+            url: "http://192.168.66.30:39447", token: "tok-phone-0647", name: "手机端", autoName: false,
+        });
+        phone.port = undefined;
+        const untrustedPeer = addLink(store, "server", {
+            url: "http://192.168.66.40:39447", token: "tok-untrusted-0647", name: "不受信任电脑", autoName: false,
+            untrusted: true, autoAcceptFolders: true,
+        });
+        untrustedPeer.port = undefined;
+        const round = parseLanLinks(serializeLanLinks(store));
+        const pIntro = round.links.find(l => l.id === intro.id);
+        const pPeer = round.links.find(l => l.id === peer.id);
+        const pUntrusted = round.links.find(l => l.id === untrustedPeer.id);
+        const uStore = parseLanLinks("");
+        const uLink = addLink(uStore, "server", {
+            url: "http://192.168.66.50:39447", token: "tok-u-0647", untrusted: true,
+            introducer: true, skipIntroductionRemovals: true, autoAcceptFolders: true,
+        });
+        uLink.port = undefined;
+        const pU = parseLanLinks(serializeLanLinks(uStore)).links.find(l => l.id === uLink.id);
+        record("link_parse_roundtrip_introducer",
+            !!pIntro && pIntro.introducer === true && pIntro.skipIntroductionRemovals === true && pIntro.introducedBy === undefined
+            && !!pPeer && pPeer.introducer === undefined && pPeer.skipIntroductionRemovals === undefined
+            && !!pUntrusted && pUntrusted.untrusted === true && pUntrusted.autoAcceptFolders === undefined
+            && !!pU && pU.untrusted === true && pU.introducer === undefined && pU.skipIntroductionRemovals === undefined && pU.autoAcceptFolders === undefined,
+            `intro=${pIntro?.introducer}/${pIntro?.skipIntroductionRemovals} u=${pU?.untrusted}/${pU?.introducer}/${pU?.skipIntroductionRemovals}/${pU?.autoAcceptFolders}`);
+
+        const config = {lanLinks: serializeLanLinks(store)};
+        const list = lanIntroductionsForLink(config, intro.id);
+        const gotPeer = list.find(l => l.id === peer.id);
+        const gotUntrusted = list.find(l => l.id === untrustedPeer.id);
+        const matchedPair = lanLinkMatchedForIncoming(config, intro.pairId, "wrong-token-0647");
+        const matchedToken = lanLinkMatchedForIncoming(config, "", intro.token);
+        record("introducer_export_and_incoming_match",
+            list.length === 2 && !list.some(l => l.id === intro.id || l.id === phone.id)
+            && !!gotPeer && gotPeer.url === "http://192.168.66.20:39447" && gotPeer.token === "tok-peer-0647"
+            && gotPeer.group === "g1" && gotPeer.autoAcceptFolders === true
+            && JSON.stringify(gotPeer.ignoredFolders) === JSON.stringify(["skip-a"])
+            && !!gotUntrusted && gotUntrusted.untrusted === true && gotUntrusted.autoAcceptFolders === undefined
+            && lanIntroductionsForLink(config, peer.id).length === 0
+            && matchedPair?.id === intro.id && matchedToken?.id === intro.id,
+            `count=${list.length} peer=${gotPeer?.name} untrustedAuto=${gotUntrusted?.autoAcceptFolders} pair=${matchedPair?.id} token=${matchedToken?.id}`);
+
+        const target = parseLanLinks("");
+        const targetIntro = addLink(target, "server", {
+            url: "http://192.168.66.10:39447", token: "tok-target-intro-0647", pairId: "pair-target-intro-0647",
+            name: "我的引入者", autoName: false, introducer: true,
+        });
+        targetIntro.port = undefined;
+        const unrelated = addLink(target, "server", {
+            url: "http://192.168.66.99:39447", token: "tok-unrelated-0647", name: "本地手动", autoName: false,
+        });
+        unrelated.port = undefined;
+        const payload = [
+            {id: "src-b", name: "电脑B", url: "http://192.168.66.20:39447", token: "tok-b-0647", pairId: "pair-b-0647", group: "gB", autoAcceptFolders: true, ignoredFolders: ["skip-b"]},
+            {id: "src-c", name: "电脑C", url: "http://192.168.66.21:39447", token: "tok-c-0647"},
+        ];
+        const r1 = applyLanLinkIntroductions(target, targetIntro.id, payload, 1700000000000);
+        const b1 = target.links.find(l => l.introducedFromId === "src-b");
+        const c1 = target.links.find(l => l.introducedFromId === "src-c");
+        const b1Group = b1?.group;
+        const b1AutoAccept = b1?.autoAcceptFolders;
+        const b1Ignored = JSON.stringify(b1?.ignoredFolders);
+        const b1Created = b1?.createdAt;
+        const r2 = applyLanLinkIntroductions(target, targetIntro.id, [
+            {id: "src-b", name: "电脑B新", url: "http://192.168.66.25:39447", token: "tok-b-0647", pairId: "pair-b-0647"},
+        ], 1700000001000);
+        const b2 = target.links.find(l => l.introducedFromId === "src-b");
+        const r3 = applyLanLinkIntroductions(target, targetIntro.id, [
+            {id: "src-b", name: "电脑B新", url: "http://192.168.66.25:39447", token: "tok-b-0647", pairId: "pair-b-0647"},
+        ], 1700000002000);
+        record("introducer_merge_add_update_remove",
+            r1.added === 2 && r1.updated === 0 && r1.removed === 0 && r1.changed === true
+            && target.links.length === 3 && !!b1 && !!c1
+            && b1.role === "server" && b1.port === undefined && b1.autoName === false
+            && b1.introducedBy === targetIntro.id && b1Group === "gB" && b1AutoAccept === true
+            && b1Ignored === JSON.stringify(["skip-b"]) && b1Created === 1700000000000
+            && r2.added === 0 && r2.updated === 1 && r2.removed === 1 && r2.changed === true
+            && !!b2 && b2.name === "电脑B新" && b2.url === "http://192.168.66.25:39447" && b2.autoAcceptFolders === undefined
+            && !target.links.some(l => l.introducedFromId === "src-c")
+            && target.links.some(l => l.id === unrelated.id) && target.links.some(l => l.id === targetIntro.id)
+            && r3.added === 0 && r3.updated === 0 && r3.removed === 0 && r3.changed === false,
+            `r1=${r1.added}/${r1.updated}/${r1.removed} r2=${r2.added}/${r2.updated}/${r2.removed} r3=${r3.changed} count=${target.links.length} b2=${b2?.name}/${b2?.url}`);
+
+        targetIntro.skipIntroductionRemovals = true;
+        const rSkip = applyLanLinkIntroductions(target, targetIntro.id, [], 1700000003000);
+        const target2 = parseLanLinks("");
+        const intro2 = addLink(target2, "server", {
+            url: "http://192.168.66.11:39447", token: "tok-target-intro2-0647", pairId: "pair-target-intro2-0647",
+            name: "引入者2", autoName: false, introducer: true,
+        });
+        intro2.port = undefined;
+        const rAdd2 = applyLanLinkIntroductions(target2, intro2.id, payload, 1700000004000);
+        const rRemove2 = applyLanLinkIntroductions(target2, intro2.id, [], 1700000005000);
+        record("introducer_skip_removals",
+            rSkip.removed === 0 && rSkip.changed === false && rSkip.skipped === 1 && target.links.some(l => l.introducedFromId === "src-b")
+            && rAdd2.added === 2 && rRemove2.removed === 2 && rRemove2.changed === true
+            && target2.links.length === 1 && target2.links[0].id === intro2.id,
+            `skip=${rSkip.removed}/${rSkip.skipped}/${rSkip.changed} remove2=${rRemove2.removed} left=${target2.links.length}`);
+
+        const guard = parseLanLinks("");
+        const guardIntro = addLink(guard, "server", {
+            url: "http://192.168.66.12:39447", token: "tok-guard-intro-0647", pairId: "pair-guard-intro-0647",
+            name: "校验引入者", autoName: false, introducer: true,
+        });
+        guardIntro.port = undefined;
+        const untrustedStore = parseLanLinks("");
+        const uIntro = addLink(untrustedStore, "server", {
+            url: "http://192.168.66.13:39447", token: "tok-u-intro-0647", untrusted: true, introducer: true,
+        });
+        uIntro.port = undefined;
+        const invalidPayload = [
+            null,
+            {id: "bad-url", url: "ftp://192.168.66.1:39447", token: "t1"},
+            {id: "no-token", url: "http://192.168.66.1:39447", token: "  "},
+            {id: guardIntro.id, url: "http://192.168.66.1:39447", token: "other-token-0647"},
+            {id: "same-token", url: "http://192.168.66.2:39447", token: guardIntro.token},
+            {id: "same-url", url: guardIntro.url, token: "other-token-0648"},
+        ];
+        const rInvalid = applyLanLinkIntroductions(guard, guardIntro.id, invalidPayload, 1700000006000);
+        const manualDup = addLink(guard, "server", {
+            url: "http://192.168.66.3:39447", token: "tok-dup-0647", pairId: "pair-dup-0647", name: "手动已有", autoName: false,
+        });
+        manualDup.port = undefined;
+        const rDup = applyLanLinkIntroductions(guard, guardIntro.id, [
+            {id: "dup-src", name: "重复设备", url: "http://192.168.66.3:39447", token: "tok-dup-0647"},
+        ], 1700000007000);
+        const rUntrusted = applyLanLinkIntroductions(untrustedStore, uIntro.id, [
+            {id: "valid-src", url: "http://192.168.66.4:39447", token: "tok-valid-0647"},
+        ], 1700000008000);
+        record("introducer_reject_invalid_untrusted_duplicate",
+            rInvalid.added === 0 && rInvalid.changed === false && rInvalid.skipped === 6
+            && rDup.added === 0 && rDup.skipped === 1 && rDup.changed === false && guard.links.length === 2
+            && rUntrusted.added === 0 && rUntrusted.changed === false && untrustedStore.links.length === 1
+            && lanIntroductionsForLink({lanLinks: serializeLanLinks(untrustedStore)}, uIntro.id).length === 0,
+            `invalid=${rInvalid.skipped}/${rInvalid.added} dup=${rDup.skipped}/${rDup.added} untrusted=${rUntrusted.added}`);
+    } catch (e: any) {
+        record("introducer_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
 }

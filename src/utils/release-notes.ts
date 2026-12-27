@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.647",
+        title: "局域网同步设备级引入者与自动引入链路（DeviceConfiguration.Introducer / SkipIntroductionRemovals / IntroducedBy）",
+        body: [
+            "- 参考 Syncthing DeviceConfiguration.Introducer / SkipIntroductionRemovals / IntroducedBy 与 lib/model 的设备引入语义：连接方式新增 introducer、skipIntroductionRemovals、introducedBy、introducedFromId；不受信任设备自动关闭并禁止开启 introducer/skipIntroductionRemovals",
+            "- 开启 introducer 且已认证对端命中时，/api/lan-sync/ping 响应附带 introductions 清单（本机其他电脑端链路，排除自身与手机端，不受信任项清 autoAcceptFolders）；同步任务 ping 后自动新增/更新/移除引入链路（role=server、port 留空、autoName=false、intro-<fnvHash> 稳定 id，同配对/同令牌/同端点或非法项跳过），引入清单缺失时按 skipIntroductionRemovals 保留或移除",
+            "- 连接方式对话框新增「引入者设备」「保留引入设备」复选框与列表「引入者设备 / + 引入者」「保留引入设备 / + 保留引入」「由「…」引入」点击切换；诊断摘要与 JSON 导出展示引入者/保留引入/自动引入数量与字段；新增 lanSyncIntroducer0647ForTest() 5 项自检（字段往返、清单导出与入站匹配、新增/更新/移除、保留引入设备、非法/重复/不受信任拒绝），由 lanSyncIntroducer0647ForTestHook() 暴露；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.646",
         title: "局域网同步设备级自动接受共享目录与忽略目录（DeviceConfiguration.AutoAcceptFolders / IgnoredFolders）",
         body: [
