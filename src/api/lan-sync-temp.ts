@@ -6828,6 +6828,10 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
   var currentXhr = null;
   var prepareAbort = null;
   var activeSessionId = "";
+  try {
+    var urlPin = (new URLSearchParams(location.search).get("pin") || "").trim().slice(0, 32);
+    if (urlPin) pinEl.value = urlPin;
+  } catch (urlPinErr) { /* 忽略不支持 URLSearchParams 的环境 */ }
   function fmtSize(bytes) {
     var n = Math.max(0, Number(bytes) || 0);
     if (n < 1000) return n + " B";
@@ -7306,48 +7310,67 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
       download: false
     };
     setStatus("正在提交文件清单，等待接收方确认…", "");
-    var prepareUrl = "/api/localsend/v2/prepare-upload" + (pin ? "?pin=" + encodeURIComponent(pin) : "");
-    var prepareOpts = {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Syfe-WebShare": "upload" },
-      body: JSON.stringify({ info: info, files: filesDto })
-    };
-    if (typeof AbortController === "function") {
-      prepareAbort = new AbortController();
-      prepareOpts.signal = prepareAbort.signal;
-    }
-    var resp;
-    try {
-      resp = await fetch(prepareUrl, prepareOpts);
-    } catch (e) {
+    var prepareBody = JSON.stringify({ info: info, files: filesDto });
+    var firstAttempt = true;
+    var resp = null;
+    while (true) {
+      var prepareUrl = "/api/localsend/v2/prepare-upload" + (pin ? "?pin=" + encodeURIComponent(pin) : "");
+      var prepareOpts = {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Syfe-WebShare": "upload" },
+        body: prepareBody
+      };
+      if (typeof AbortController === "function") {
+        prepareAbort = new AbortController();
+        prepareOpts.signal = prepareAbort.signal;
+      }
+      try {
+        resp = await fetch(prepareUrl, prepareOpts);
+      } catch (e) {
+        if (uploadCancelled) {
+          markAllUnuploaded(files, "已取消");
+          setStatus("已取消上传。", "");
+          finishUpload();
+          return;
+        }
+        setStatus("提交文件清单失败：" + (e && e.message ? e.message : e) + "（请确认仍在同一局域网且服务未被关闭）", "err");
+        finishUpload();
+        return;
+      }
       if (uploadCancelled) {
         markAllUnuploaded(files, "已取消");
         setStatus("已取消上传。", "");
         finishUpload();
         return;
       }
-      setStatus("提交文件清单失败：" + (e && e.message ? e.message : e) + "（请确认仍在同一局域网且服务未被关闭）", "err");
-      finishUpload();
-      return;
-    }
-    if (uploadCancelled) {
-      markAllUnuploaded(files, "已取消");
-      setStatus("已取消上传。", "");
-      finishUpload();
-      return;
-    }
-    if (resp.status === 401) {
-      for (var s = 0; s < files.length; s++) setProgress(s, "未上传");
-      setStatus("需要接收 PIN，或 PIN 错误。请输入正确的接收 PIN 后重试。", "err");
-      pinEl.focus();
-      finishUpload();
-      return;
-    }
-    if (resp.status === 429) {
-      for (var s2 = 0; s2 < files.length; s2++) setProgress(s2, "未上传");
-      setStatus("PIN 尝试次数过多，请稍后再试。", "err");
-      finishUpload();
-      return;
+      if (resp.status === 401) {
+        var newPin = "";
+        try {
+          newPin = window.prompt("请输入接收 PIN" + (firstAttempt ? "" : "\\nPIN 错误，请重新输入"));
+        } catch (promptErr) {
+          newPin = null;
+        }
+        if (!newPin) {
+          for (var s = 0; s < files.length; s++) setProgress(s, "未上传");
+          setStatus("需要接收 PIN，或 PIN 错误。请输入正确的接收 PIN 后重试。", "err");
+          pinEl.focus();
+          finishUpload();
+          return;
+        }
+        pin = String(newPin).trim();
+        pinEl.value = pin;
+        firstAttempt = false;
+        for (var sRetry = 0; sRetry < files.length; sRetry++) setProgress(sRetry, "等待中");
+        setStatus("正在提交文件清单，等待接收方确认…", "");
+        continue;
+      }
+      if (resp.status === 429) {
+        for (var s2 = 0; s2 < files.length; s2++) setProgress(s2, "未上传");
+        setStatus("PIN 尝试次数过多，请稍后再试。", "err");
+        finishUpload();
+        return;
+      }
+      break;
     }
     if (resp.status === 403) {
       var rejMsg = "接收方拒绝了本次上传。";
@@ -13801,6 +13824,46 @@ export async function lanWebUploadCancel0573ForTest(): Promise<any> {
     assertCase("notify-server-cancel", has("/api/localsend/v2/cancel?sessionId=") && has("notifyServerCancel"), null);
     assertCase("cancel-summary-copy", has("已取消上传：已完成 ") && has("已取消上传。"), null);
     assertCase("hidden-css", has("[hidden] { display: none !important; }"), null);
+    let syntaxOk = false;
+    let syntaxErr = "";
+    try {
+        const m = html.match(/<script>([\s\S]*)<\/script>/);
+        if (!m) syntaxErr = "script tag missing";
+        else {
+            new Function(m[1]);
+            syntaxOk = true;
+        }
+    } catch (e) {
+        syntaxErr = (e as Error)?.message || String(e);
+    }
+    assertCase("embedded-script-syntax", syntaxOk, syntaxErr);
+    return {ok: checks.every(c => c.ok), platform: "all", checks};
+}
+
+/** 0.6.654 自检：网页上传页读取 ?pin= 并在 401 时弹窗输入 PIN 自动重试（参考 LocalSend PIN on web receive）。 */
+export async function lanTempWebPinUpload0654ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const assertCase = (name: string, cond: boolean, detail?: any): void => {
+        checks.push({name, ok: !!cond, ...(cond ? {} : {detail})});
+    };
+    const samplePin = "ab+12&34#56";
+    const queryPin = new URLSearchParams("?pin=" + encodeURIComponent(samplePin)).get("pin") || "";
+    assertCase("pin-query-roundtrip", queryPin === samplePin, queryPin);
+    let html = "";
+    try {
+        html = getLanTempWebUploadHtmlForTest({config: {lanSyncDeviceName: "自检设备"}});
+    } catch (e) {
+        checks.push({name: "html-build", ok: false, detail: (e as Error)?.message || String(e)});
+    }
+    const has = (s: string): boolean => html.includes(s);
+    assertCase("pin-url-prefill", has("URLSearchParams(location.search).get(\"pin\")") && has("pinEl.value = urlPin") && has("pinEl.value = pin"), null);
+    assertCase("pin-query-send", has("\"/api/localsend/v2/prepare-upload\" + (pin ? \"?pin=\" + encodeURIComponent(pin) : \"\")"), null);
+    const i401 = html.indexOf("if (resp.status === 401)");
+    const i429 = html.indexOf("if (resp.status === 429)");
+    const branch401 = i401 >= 0 && i429 > i401 ? html.slice(i401, i429) : "";
+    assertCase("pin-401-prompt", branch401.includes("window.prompt(\"请输入接收 PIN\" + (firstAttempt ? \"\" : \"\\nPIN 错误，请重新输入\"))") && branch401.includes("pin = String(newPin).trim()") && branch401.includes("pinEl.value = pin") && branch401.includes("firstAttempt = false") && branch401.includes("continue;"), branch401.slice(0, 300));
+    assertCase("pin-401-cancel-focus", branch401.includes("if (!newPin)") && branch401.includes("pinEl.focus()") && branch401.includes("需要接收 PIN，或 PIN 错误"), null);
+    assertCase("pin-429-limited", i429 >= 0 && has("PIN 尝试次数过多，请稍后再试。"), null);
     let syntaxOk = false;
     let syntaxErr = "";
     try {

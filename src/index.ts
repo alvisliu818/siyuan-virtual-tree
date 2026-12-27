@@ -540,6 +540,7 @@ import {
     lanTempCheckSourceReadableForTest,
     lanTempDiskSpace0572ForTest,
     lanWebUploadCancel0573ForTest,
+    lanTempWebPinUpload0654ForTest,
     lanTempWebDownloadPreview0576ForTest,
     lanTempStagedScan0577ForTest,
     lanTempFavoriteAlias0578ForTest,
@@ -14006,6 +14007,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.573 网页互传上传进度百分比与取消上传（中止请求并通知接收方清理会话）。 */
     async lanWebUploadCancel0573ForTestHook(): Promise<any> {
         return await lanWebUploadCancel0573ForTest();
+    }
+
+    /** 测试用：0.6.654 网页上传页读取 ?pin= 并在 401 时弹窗输入 PIN 自动重试（参考 LocalSend PIN on web receive）。 */
+    async lanTempWebPinUpload0654ForTestHook(): Promise<any> {
+        return await lanTempWebPinUpload0654ForTest();
     }
 
     /** 测试用：0.6.572 临时接收/共享下载磁盘余量保护（MinDiskFree 思路）。 */

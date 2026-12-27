@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.654",
+        title: "网页上传 PIN 自动填入与 401 重试（LocalSend PIN on web receive）",
+        body: [
+            "- 参考 LocalSend 既有提交 a6772e7c（feat: PIN on web receive）：网页互传上传页启动时读取 URL ?pin= 并预填接收 PIN 输入框（最长 32 字符），与二维码内嵌 PIN 衔接，扫码打开上传页可自动填入；不改变展示/复制的明文地址",
+            "- prepare-upload 返回 401 时弹出 PIN 输入提示（首次「请输入接收 PIN」，再次失败追加「PIN 错误，请重新输入」），确认后写回输入框并自动重试提交文件清单；取消/空输入保留原错误提示并聚焦输入框，429 仍提示尝试次数过多；取消上传与 AbortController 中断语义保持不变",
+            "- 新增 lanTempWebPinUpload0654ForTest() 7 项自检与 lanTempWebPinUpload0654ForTestHook()；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.653",
         title: "连接方式对端网页互传端口（Syncthing RemoteGUIPort）",
         body: [
