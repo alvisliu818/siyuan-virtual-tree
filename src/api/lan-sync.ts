@@ -15443,6 +15443,29 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             continue;
         }
         if (localChanged && !remoteChanged && !pushable && pullable) {
+            // 参考 Syncthing d7df27a36(reconcileReceiveOnlyChanged)：仅拉取模式下，
+            // 本机改动若经校验与远端（全局）条目内容一致，直接并回基线，不再永久计入「仅拉取未回传」；
+            // 内容确实不同仍走保护逻辑，且校验期间本机再次变化则留到下一轮重新扫描。
+            const reconcile = await sameContentAcrossSides(rel, l, r);
+            if (reconcile === "stale") {
+                plan(rel, "skip", l, r, "本机文件在扫描后发生变化,下一轮重新扫描");
+                skipRel(rel, "本机文件在扫描后发生变化,本轮跳过(下一轮重新扫描)");
+                commit(rel, b || null);
+                continue;
+            }
+            if (reconcile === "same") {
+                plan(rel, "skip", l, r, "仅拉取：本机改动与远端内容一致，仅更新基线");
+                commit(rel, {
+                    ...b,
+                    size: l.size,
+                    localMtime: l.mtimeMs,
+                    remoteSize: r.size,
+                    remoteMtime: r.mtimeMs,
+                    ...(l.hash ? {localHash: l.hash} : {}),
+                    ...(r.hash ? {remoteHash: r.hash} : {}),
+                });
+                continue;
+            }
             // 仅拉取(Receive Only)：本机修改默认受保护，不覆盖、不改基线；
             // 用户点「还原本地更改」时走上面的 revert 分支。
             report.localChanges ||= [];
@@ -19754,4 +19777,172 @@ export async function lanSyncExternalVersionCommand0594ForTest(): Promise<any> {
         record("runtime_rejects_empty_before_spawn", false, String(e?.stack || e));
     }
     return {skipped: false, integrationSkipped: false, checks, ok: checks.every(c => c.pass)};
+}
+/** 调试/测试：0.6.631 仅拉取本机改动与远端内容一致时自动并回基线（参考 Syncthing d7df27a36）。 */
+export async function lanSyncReceiveOnlyReconcile0631ForTest(plugin: PluginWithConfig): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail: String(detail).slice(0, 500)} : {})});
+    };
+    const MTIME = 1700000000000;
+    const LOCAL_MTIME = MTIME + 5000;
+    const HELLO = "aGVsbG8="; // hello
+    const WORLD = "d29ybGQ="; // world
+    const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
+    if (!plugin?.config) {
+        record("plugin_config_available", false, "plugin.config unavailable");
+        return {skipped: true, checks, ok: false};
+    }
+    const runId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const taskId = `__syfe_0631_receive_only_reconcile_${runId}`;
+    try {
+        await clearSyncBaseline(plugin as any, taskId);
+        await clearLanFailedItems(plugin as any, taskId);
+        const seeded: Record<string, any> = {
+            "same.txt": {size: 5, localMtime: MTIME, remoteSize: 5, remoteMtime: MTIME},
+            "diff.txt": {size: 5, localMtime: MTIME, remoteSize: 5, remoteMtime: MTIME},
+            "hash.txt": {
+                size: 5, localMtime: MTIME, remoteSize: 5, remoteMtime: MTIME,
+                localHash: "sha256:old", remoteHash: "sha256:new",
+            },
+        };
+        await seedLanSyncBaselineForTest(plugin as any, taskId, seeded as any);
+        const localScan: Record<string, any> = {
+            "same.txt": {size: 5, mtimeMs: LOCAL_MTIME},
+            "diff.txt": {size: 5, mtimeMs: LOCAL_MTIME},
+            "hash.txt": {size: 5, mtimeMs: LOCAL_MTIME, hash: "sha256:new"},
+            "new-local.txt": {size: 5, mtimeMs: LOCAL_MTIME},
+        };
+        const remoteList: Record<string, any> = {
+            "same.txt": {size: 5, mtimeMs: MTIME},
+            "diff.txt": {size: 5, mtimeMs: MTIME},
+            "hash.txt": {size: 5, mtimeMs: MTIME, hash: "sha256:new"},
+        };
+        const localWrites: string[] = [];
+        const remoteWrites: string[] = [];
+        const localReads: string[] = [];
+        const remoteReads: string[] = [];
+        let localRemoves = 0;
+        let remoteRemoves = 0;
+        const localFs: SyncFs = {
+            async scan(_root, allow) {
+                const out: Record<string, any> = {};
+                for (const [rel, m] of Object.entries(localScan)) {
+                    if (!allow || allow(rel)) out[rel] = clone(m);
+                }
+                return out;
+            },
+            async read(_root, rel) {
+                localReads.push(rel);
+                if (rel === "same.txt") return {dataBase64: HELLO, size: 5, mtimeMs: LOCAL_MTIME};
+                if (rel === "diff.txt") return {dataBase64: HELLO, size: 5, mtimeMs: LOCAL_MTIME};
+                throw new Error(`unexpected local read: ${rel}`);
+            },
+            async write(_root, rel) { localWrites.push(rel); },
+            async stat(_root, rel) { return localScan[rel] ? clone(localScan[rel]) : null; },
+            async remove() { localRemoves++; },
+        };
+        const remote: RemoteFs = {
+            async list(_hints, onListInfo) {
+                onListInfo?.({scanErrors: [], scanErrorsTruncated: false});
+                return clone(remoteList);
+            },
+            async read(rel) {
+                remoteReads.push(rel);
+                if (rel === "same.txt") return {dataBase64: HELLO, size: 5, mtimeMs: MTIME};
+                if (rel === "diff.txt") return {dataBase64: WORLD, size: 5, mtimeMs: MTIME};
+                throw new Error(`unexpected remote read: ${rel}`);
+            },
+            async write(rel: string) { remoteWrites.push(rel); return {size: 5, mtimeMs: MTIME}; },
+            async remove() { remoteRemoves++; },
+        };
+        const opts = {
+            taskId,
+            localRoot: "mem://local-0631-receive-only-reconcile",
+            localFs,
+            remote,
+            remoteIdentity: "mem://remote-0631-receive-only-reconcile",
+            direction: "pull" as const,
+            mirrorDeletes: false,
+            rules: {includeRules: "", excludeRules: ""},
+        };
+        const previewRep = await runThreeWaySync(plugin as any, {...opts, preview: true});
+        const baseAfterPreview = await getLanSyncBaselineEntries(plugin as any, taskId);
+        const previewPlan = Object.fromEntries((previewRep.plan || []).map((p: any) => [String(p.path || ""), p]));
+        record("preview_reconciles_visibly_without_persisting_baseline",
+            (previewRep.localChanges || []).length === 1
+            && (previewRep.localChanges || []).includes("diff.txt")
+            && !(previewRep.localChanges || []).includes("same.txt")
+            && !(previewRep.localChanges || []).includes("hash.txt")
+            && previewPlan["same.txt"]?.kind === "skip"
+            && /内容一致/.test(String(previewPlan["same.txt"]?.reason || ""))
+            && /内容一致/.test(String(previewPlan["hash.txt"]?.reason || ""))
+            && baseAfterPreview["same.txt"]?.localMtime === MTIME
+            && baseAfterPreview["hash.txt"]?.localHash === "sha256:old"
+            && localWrites.length === 0 && remoteWrites.length === 0 && localRemoves === 0 && remoteRemoves === 0,
+            JSON.stringify({
+                localChanges: previewRep.localChanges,
+                samePlan: previewPlan["same.txt"], hashPlan: previewPlan["hash.txt"],
+                baseSame: baseAfterPreview["same.txt"], baseHash: baseAfterPreview["hash.txt"],
+            }));
+
+        localReads.length = 0;
+        remoteReads.length = 0;
+        const rep = await runThreeWaySync(plugin as any, {...opts, preview: false});
+        const baseAfter = await getLanSyncBaselineEntries(plugin as any, taskId);
+        const planMap = Object.fromEntries((rep.plan || []).map((p: any) => [String(p.path || ""), p]));
+        record("same_content_with_changed_local_mtime_reconciled_to_baseline",
+            !(rep.localChanges || []).includes("same.txt")
+            && planMap["same.txt"]?.kind === "skip"
+            && /内容一致/.test(String(planMap["same.txt"]?.reason || ""))
+            && baseAfter["same.txt"]?.localMtime === LOCAL_MTIME
+            && baseAfter["same.txt"]?.remoteMtime === MTIME
+            && baseAfter["same.txt"]?.size === 5
+            && baseAfter["same.txt"]?.remoteSize === 5,
+            JSON.stringify({localChanges: rep.localChanges, plan: planMap["same.txt"], base: baseAfter["same.txt"]}));
+        record("matching_local_and_remote_hash_reconciled_to_baseline",
+            !(rep.localChanges || []).includes("hash.txt")
+            && /内容一致/.test(String(planMap["hash.txt"]?.reason || ""))
+            && baseAfter["hash.txt"]?.localHash === "sha256:new"
+            && baseAfter["hash.txt"]?.remoteHash === "sha256:new"
+            && baseAfter["hash.txt"]?.localMtime === LOCAL_MTIME
+            && baseAfter["hash.txt"]?.remoteMtime === MTIME,
+            JSON.stringify({localChanges: rep.localChanges, plan: planMap["hash.txt"], base: baseAfter["hash.txt"]}));
+        record("different_content_same_size_remains_protected",
+            (rep.localChanges || []).length === 1
+            && (rep.localChanges || []).includes("diff.txt")
+            && /已保护/.test(String(planMap["diff.txt"]?.reason || ""))
+            && baseAfter["diff.txt"]?.localMtime === MTIME,
+            JSON.stringify({localChanges: rep.localChanges, plan: planMap["diff.txt"], base: baseAfter["diff.txt"]}));
+        record("receive_only_local_addition_still_protected",
+            (rep.localAdditions || []).length === 1
+            && (rep.localAdditions || []).includes("new-local.txt")
+            && !baseAfter["new-local.txt"],
+            JSON.stringify({localAdditions: rep.localAdditions, baseNew: baseAfter["new-local.txt"]}));
+        record("reconcile_transfers_no_files_and_reads_only_candidates",
+            localWrites.length === 0 && remoteWrites.length === 0 && localRemoves === 0 && remoteRemoves === 0
+            && localReads.slice().sort().join(",") === "diff.txt,same.txt"
+            && remoteReads.slice().sort().join(",") === "diff.txt,same.txt",
+            JSON.stringify({localWrites, remoteWrites, localRemoves, remoteRemoves, localReads, remoteReads}));
+
+        const rep2 = await runThreeWaySync(plugin as any, {...opts, preview: false});
+        const baseAfter2 = await getLanSyncBaselineEntries(plugin as any, taskId);
+        record("second_run_no_longer_reports_reconciled_paths",
+            (rep2.localChanges || []).length === 1
+            && (rep2.localChanges || []).includes("diff.txt")
+            && !(rep2.localChanges || []).includes("same.txt")
+            && !(rep2.localChanges || []).includes("hash.txt")
+            && baseAfter2["same.txt"]?.localMtime === LOCAL_MTIME
+            && baseAfter2["hash.txt"]?.localHash === "sha256:new",
+            JSON.stringify({
+                localChanges: rep2.localChanges,
+                baseSame: baseAfter2["same.txt"], baseHash: baseAfter2["hash.txt"],
+            }));
+    } catch (e: any) {
+        record("reconcile_test_exception", false, String(e?.stack || e));
+    } finally {
+        try { await clearSyncBaseline(plugin as any, taskId); } catch { /* 忽略清理失败 */ }
+        try { await clearLanFailedItems(plugin as any, taskId); } catch { /* 忽略清理失败 */ }
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
 }

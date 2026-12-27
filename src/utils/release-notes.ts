@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.631",
+        title: "仅拉取本机改动与远端内容一致时自动并回基线",
+        body: [
+            "- 参考 Syncthing 既有提交 `d7df27a36`（fix(model): correctly handle receive-only changed directories，修复 #8004）：按本插件文件级同步引擎适配——仅拉取任务中，本机改动（如 mtime 变化或基线哈希不同）若校验后与远端/全局内容一致，不再永久计入「仅拉取本机变更」",
+            "- 在 `src/api/lan-sync.ts` 的 `runThreeWaySync` 仅拉取保护分支前调用现有 `sameContentAcrossSides`：哈希一致走快路径，否则同大小且不超过 8 MiB 时读取两侧内容比较 sha256（每轮最多 120 项），并复核扫描后本机 stat 是否变化；一致时跳过并更新基线大小/本地与远端 mtime/可用哈希，不执行任何本地或远端文件写入/删除",
+            "- 校验期间本机又发生变化（stale）本轮跳过并等待下一轮重扫；内容确实不同的本地修改仍按原逻辑保护并计入本机变更；本机单侧新增仍受保护；预览同步显示跳过原因但不持久化基线",
+            "- 新增 `lanSyncReceiveOnlyReconcile0631ForTest()` 7 项自检，由 `lanSyncReceiveOnlyReconcile0631ForTestHook()` 汇总；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.630",
         title: "局域网同步与临时传送文件大小统一十进制单位",
         body: [
