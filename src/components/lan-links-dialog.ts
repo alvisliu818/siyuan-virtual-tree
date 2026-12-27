@@ -14,6 +14,7 @@ import {
     lanCompressionLabel,
     normalizeLanGroupName,
     normalizeLanCompression,
+    normalizeLanLinkIgnoredFolders,
     normalizeLanLinkRateLimit,
     normalizeLanLinkRequestLimitKiB,
     lanUntrustedLinkViolations,
@@ -155,6 +156,8 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                         <option value="always">全部数据（always）</option>
                     </select>
                     <input class="b3-text-field" data-field="allowedNetworks" placeholder="允许网络 CIDR(可选,逗号分隔,! 开头拒绝,如 192.168.0.0/16,!192.168.1.0/24)" title="参考 Syncthing DeviceConfiguration.AllowedNetworks：设备级允许网络，CIDR/IP 逗号或空白分隔，! 开头为拒绝规则，按顺序首个命中生效；留空不限制。入站按来源 IP、出站按对端地址校验" />
+                    <input class="b3-text-field" data-field="ignoredFolders" placeholder="忽略共享目录 rootId(可选,逗号分隔；参考 Syncthing DeviceConfiguration.IgnoredFolders)" title="参考 Syncthing DeviceConfiguration.IgnoredFolders：已认证对端请求这些共享根 rootId 时，不自动接受、也不记入待确认访问；留空不忽略" />
+                    <label class="syfe-lanlinks__auto" title="参考 Syncthing DeviceConfiguration.AutoAcceptFolders：已认证对端请求本机不存在的共享目录时，自动在默认接收目录建立共享根并接受访问；不受信任设备不可开启"><input type="checkbox" data-field="autoAcceptFolders" /> 自动接受共享目录</label>
                     <label class="syfe-lanlinks__auto"><input type="checkbox" data-field="autoName" checked /> 自动命名</label>
                     <label class="syfe-lanlinks__auto" title="参考 Syncthing DeviceConfiguration.Untrusted：勾选后该连接方式视为不受信任设备，匹配任务必须勾选「接收端加密目录」或填写加密密码并选择「仅推送」"><input type="checkbox" data-field="untrusted" /> 不受信任设备（仅允许加密发送或接收端加密目录）</label>
                     <button class="b3-button b3-button--outline" data-action="add">添加</button>
@@ -197,6 +200,9 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                 const untrusted = link.untrusted === true;
                 const allowedNets = Array.isArray(link.allowedNetworks) ? link.allowedNetworks : [];
                 const hasAllowed = allowedNets.length > 0;
+                const autoAccept = link.autoAcceptFolders === true && !untrusted;
+                const ignoredFolders = Array.isArray(link.ignoredFolders) ? link.ignoredFolders : [];
+                const hasIgnored = ignoredFolders.length > 0;
                 const condOn = link.role === "agent" && link.conditions?.enabled === true;
                 const condBtn = link.role === "agent"
                     ? `<button class="b3-button b3-button--text" data-cond="${esc(link.id)}" title="设备级自定义同步条件（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE）：仅约束使用该链路的自动/实时同步，手动「立即同步」仍可运行">条件${condOn ? "·开" : ""}</button>`
@@ -214,11 +220,13 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                         <span class="syfe-lanlinks__name" data-rename="${esc(link.id)}" title="双击改名">${esc(link.name || autoLinkName(link))}</span>
                         <span class="syfe-lanlinks__groupchip${link.group ? "" : " syfe-lanlinks__groupchip--empty"}" data-group-edit="${esc(link.id)}" title="点击设置设备分组（参考 Syncthing DeviceConfiguration.Group）">${link.group ? `分组 ${esc(link.group)}` : "+ 分组"}</span>
                         <span class="syfe-lanlinks__untrusted syfe-lanlinks__netchip${hasAllowed ? "" : " syfe-lanlinks__untrusted--off"}" data-allowed-edit="${esc(link.id)}" title="点击设置设备级允许网络（参考 Syncthing DeviceConfiguration.AllowedNetworks）：CIDR/IP 逗号分隔，! 开头拒绝，按顺序首个命中生效；留空不限制">${hasAllowed ? `允许网络 ${allowedNets.length} 条` : "+ 允许网络"}</span>
+                        <span class="syfe-lanlinks__untrusted syfe-lanlinks__netchip${autoAccept ? "" : " syfe-lanlinks__untrusted--off"}" data-autoaccept-toggle="${esc(link.id)}" title="点击切换设备级自动接受共享目录（参考 Syncthing DeviceConfiguration.AutoAcceptFolders）：入站未知共享目录时自动在默认接收目录建立共享根；不受信任设备不可开启">${autoAccept ? "自动接受共享目录" : "+ 自动接受"}</span>
+                        <span class="syfe-lanlinks__untrusted syfe-lanlinks__netchip${hasIgnored ? "" : " syfe-lanlinks__untrusted--off"}" data-ignored-edit="${esc(link.id)}" title="点击设置设备级忽略共享目录（参考 Syncthing DeviceConfiguration.IgnoredFolders）：入站请求这些 rootId 时不自动接受也不记待确认">${hasIgnored ? `忽略目录 ${ignoredFolders.length} 条` : "+ 忽略目录"}</span>
                         <span class="syfe-lanlinks__untrusted${untrusted ? "" : " syfe-lanlinks__untrusted--off"}" data-untrusted-toggle="${esc(link.id)}" title="点击切换是否视为不受信任设备（参考 Syncthing DeviceConfiguration.Untrusted）：不受信任时，匹配任务必须勾选接收端加密目录，或填写加密密码并选择仅推送">${untrusted ? "不受信任·仅加密" : "+ 不受信任"}</span>
                         ${paused ? `<span class="syfe-lanlinks__paused" title="已暂停：使用该连接方式的自动/实时同步会跳过（参考 Syncthing DeviceConfiguration.Paused）">已暂停</span>` : ""}
                     </span>
                     <span class="syfe-lanlinks__url" title="${esc(link.token ? "令牌已设置" : "未设置令牌")}">${esc(target)}</span>
-                    <span class="syfe-lanlinks__meta">${active ? "当前使用" : `最近连通 ${esc(lastOk)}`}${condOn ? " · 设备条件开" : ""}${hasRate ? " · 设备限速开" : ""}${hasReq ? " · 请求预算自定义" : ""}${hasComp ? ` · 设备压缩 ${esc(lanCompressionLabel(link.compression))}` : ""}${untrusted ? " · 不受信任" : ""}${hasAllowed ? " · 允许网络" : ""}</span>
+                    <span class="syfe-lanlinks__meta">${active ? "当前使用" : `最近连通 ${esc(lastOk)}`}${condOn ? " · 设备条件开" : ""}${hasRate ? " · 设备限速开" : ""}${hasReq ? " · 请求预算自定义" : ""}${hasComp ? ` · 设备压缩 ${esc(lanCompressionLabel(link.compression))}` : ""}${untrusted ? " · 不受信任" : ""}${hasAllowed ? " · 允许网络" : ""}${autoAccept ? " · 自动接受共享目录" : ""}${hasIgnored ? " · 忽略共享目录" : ""}</span>
                     <span class="syfe-lanlinks__ops">
                         <button class="b3-button b3-button--text" data-rate="${esc(link.id)}" title="${esc(rateTitle)}">限速${hasRate || hasReq || hasComp ? "·开" : ""}</button>
                         ${condBtn}
@@ -279,6 +287,52 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
             showMessage(`已保存设备级允许网络：${link.name || link.id}（${nets.join(", ")}）`, 3200, "info");
             return;
         }
+        const ignoredEl = el.closest("[data-ignored-edit]") as HTMLElement | null;
+        if (ignoredEl) {
+            const link = current.links.find(l => l.id === String(ignoredEl.dataset.ignoredEdit || ""));
+            if (!link) return;
+            const next = window.prompt("设备级忽略共享目录（参考 Syncthing DeviceConfiguration.IgnoredFolders）：填写共享根 rootId，逗号或空白分隔；留空 = 不忽略", (link.ignoredFolders || []).join(", "));
+            if (next === null) return;
+            const raw = String(next || "").trim();
+            if (!raw) {
+                link.ignoredFolders = undefined;
+                await save(current, false);
+                render();
+                showMessage(`已清空设备级忽略共享目录：${link.name || link.id}`, 2500, "info");
+                return;
+            }
+            const folders = normalizeLanLinkIgnoredFolders(raw);
+            if (!folders || !folders.length) {
+                showMessage("忽略目录格式无效：请填写共享根 rootId（不能包含 / 或 \\，逗号或空白分隔，最多 128 条）", 5000, "error");
+                return;
+            }
+            link.ignoredFolders = folders;
+            await save(current, false);
+            render();
+            showMessage(`已保存设备级忽略共享目录：${link.name || link.id}（${folders.join(", ")}）`, 3200, "info");
+            return;
+        }
+        const autoAcceptEl = el.closest("[data-autoaccept-toggle]") as HTMLElement | null;
+        if (autoAcceptEl) {
+            const link = current.links.find(l => l.id === String(autoAcceptEl.dataset.autoacceptToggle || ""));
+            if (!link) return;
+            if (link.autoAcceptFolders === true) {
+                link.autoAcceptFolders = undefined;
+                await save(current, false);
+                render();
+                showMessage(`已关闭设备级自动接受共享目录：${link.name || link.id}`, 2500, "info");
+                return;
+            }
+            if (link.untrusted === true) {
+                showMessage("不受信任设备不能开启自动接受共享目录（参考 Syncthing DeviceConfiguration.AutoAcceptFolders）", 5000, "error");
+                return;
+            }
+            link.autoAcceptFolders = true;
+            await save(current, false);
+            render();
+            showMessage(`已开启设备级自动接受共享目录：${link.name || link.id}（入站未知共享目录将自动建共享根并接受）`, 3200, "info");
+            return;
+        }
         if (action === "add") {
             const role = (field("role").value === "server" ? "server" : "agent") as LanLinkRole;
             const url = field("url").value.trim();
@@ -293,6 +347,12 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                 showMessage("允许网络格式无效：请输入 CIDR/IP（如 192.168.0.0/16,!192.168.1.0/24），! 开头为拒绝规则", 5000, "error");
                 return;
             }
+            const ignoredRaw = field("ignoredFolders").value;
+            const ignoredFolders = normalizeLanLinkIgnoredFolders(ignoredRaw);
+            if (ignoredRaw.trim() && !ignoredFolders?.length) {
+                showMessage("忽略目录格式无效：请填写共享根 rootId（不能包含 / 或 \\，逗号或空白分隔，最多 128 条）", 5000, "error");
+                return;
+            }
             const prevActiveId = current.activeId;
             const link = addLink(current, role, {
                 url, token,
@@ -304,6 +364,8 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                 maxRequestKiB: normalizeLanLinkRequestLimitKiB(field("maxRequest").value),
                 compression: normalizeLanCompression(field("compression").value),
                 allowedNetworks: allowedNets,
+                autoAcceptFolders: field("autoAcceptFolders").checked || undefined,
+                ignoredFolders,
                 untrusted: field("untrusted").checked || undefined,
                 autoName: field("autoName").checked,
             });
@@ -420,6 +482,7 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
             const link = current.links.find(l => l.id === String(untrustedEl.dataset.untrustedToggle || ""));
             if (!link) return;
             if (link.untrusted !== true) {
+                const hadAutoAccept = link.autoAcceptFolders === true;
                 link.untrusted = true;
                 const conflict = untrustedConflictMessage(current);
                 if (conflict) {
@@ -427,9 +490,10 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                     showMessage(conflict, 5000, "error");
                     return;
                 }
+                if (hadAutoAccept) link.autoAcceptFolders = undefined;
                 await save(current, false);
                 render();
-                showMessage(`已设为不受信任设备：${link.name || link.id}（仅允许接收端加密目录或仅推送+加密密码任务）`, 3200, "info");
+                showMessage(`已设为不受信任设备：${link.name || link.id}（仅允许接收端加密目录或仅推送+加密密码任务）${hadAutoAccept ? "；已自动关闭自动接受共享目录" : ""}`, 3200, "info");
                 return;
             }
             link.untrusted = undefined;

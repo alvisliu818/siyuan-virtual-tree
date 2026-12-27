@@ -212,6 +212,10 @@ export interface LanLink {
     untrusted?: boolean;
     /** 设备级允许网络规则（参考 Syncthing DeviceConfiguration.AllowedNetworks）：CIDR 允许列表，! 开头为拒绝，按顺序首个命中生效；空 = 不限制 */
     allowedNetworks?: string[];
+    /** 设备级自动接受共享目录（参考 Syncthing DeviceConfiguration.AutoAcceptFolders）：已认证对端请求未知 rootId 时自动在默认接收目录建立共享根并接受访问；不受信任设备不可开启 */
+    autoAcceptFolders?: boolean;
+    /** 设备级忽略共享目录 rootId 列表（参考 Syncthing DeviceConfiguration.IgnoredFolders）：入站请求这些目录时不自动接受、也不记入待确认 */
+    ignoredFolders?: string[];
     /** server 链路地址被本机网卡刷新为最新 IP 的时间(随配置同步给接入端,用于判断是否需要跟随换网) */
     urlUpdatedAt?: number;
     createdAt: number;
@@ -252,6 +256,25 @@ export function normalizeLanLinkAllowedNetworks(raw: unknown): string[] | undefi
         if (seen.has(key)) continue;
         seen.add(key);
         out.push(key);
+        if (out.length >= 128) break;
+    }
+    return out.length ? out : undefined;
+}
+
+/** 规范化设备级忽略共享目录列表（参考 Syncthing DeviceConfiguration.IgnoredFolders）：支持逗号/空白分隔，去重保序，最多 128 条 */
+export function normalizeLanLinkIgnoredFolders(raw: unknown): string[] | undefined {
+    const list: string[] = Array.isArray(raw)
+        ? raw.map(v => String(v ?? ""))
+        : String(raw ?? "").split(/[\s,;，；]+/);
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of list) {
+        const text = String(item ?? "").trim();
+        if (!text || text === "." || text === "..") continue;
+        if (text.length > 128 || /[\u0000-\u001f\u007f]/.test(text) || /[\\/]/.test(text)) continue;
+        if (seen.has(text)) continue;
+        seen.add(text);
+        out.push(text);
         if (out.length >= 128) break;
     }
     return out.length ? out : undefined;
@@ -373,6 +396,8 @@ export function parseLanLinks(raw: string | undefined | null): LanLinksStore {
             compression: normalizeLanCompression(l.compression),
             ...(l.untrusted === true ? {untrusted: true} : {}),
             allowedNetworks: normalizeLanLinkAllowedNetworks(l.allowedNetworks),
+            ...(l.autoAcceptFolders === true && l.untrusted !== true ? {autoAcceptFolders: true} : {}),
+            ignoredFolders: normalizeLanLinkIgnoredFolders(l.ignoredFolders),
             urlUpdatedAt: Number(l.urlUpdatedAt) > 0 ? Number(l.urlUpdatedAt) : undefined,
             conditions: normalizeLinkConditions(l.conditions),
             createdAt: Number(l.createdAt) || Date.now(),
@@ -457,6 +482,8 @@ export function addLink(store: LanLinksStore, role: LanLinkRole, init: Partial<L
         compression: normalizeLanCompression(init.compression),
         ...(init.untrusted === true ? {untrusted: true} : {}),
         allowedNetworks: normalizeLanLinkAllowedNetworks(init.allowedNetworks),
+        ...(init.autoAcceptFolders === true && init.untrusted !== true ? {autoAcceptFolders: true} : {}),
+        ignoredFolders: normalizeLanLinkIgnoredFolders(init.ignoredFolders),
         conditions: normalizeLinkConditions(init.conditions),
         createdAt: Date.now(),
     };
@@ -870,6 +897,45 @@ export function lanLinkAllowedNetworkRuleSetsForIncoming(config: any, pairId: st
         if (rules && rules.length) out.push(rules);
     }
     return out;
+}
+
+function matchedLanLinksForIncoming(config: any, pairId: string, token?: string): LanLink[] {
+    const store = parseLanLinks(config?.lanLinks);
+    if (!store.links.length) return [];
+    const pid = String(pairId || "").trim();
+    let matched = pid ? store.links.filter(l => !!l.pairId && l.pairId === pid) : [];
+    if (!matched.length) {
+        const tok = String(token || "").trim();
+        if (tok) matched = store.links.filter(l => !!l.token && l.token === tok);
+    }
+    return matched;
+}
+
+/** 入站未知共享目录的处理动作（参考 Syncthing DeviceConfiguration.AutoAcceptFolders / IgnoredFolders）：ignore 优先于 auto-accept。 */
+export function lanIncomingUnknownFolderAction(config: any, pairId: string, token: string | undefined, rootId: string): "auto-accept" | "ignore" | "pending" {
+    const rid = String(rootId || "").trim();
+    if (!rid) return "pending";
+    const matched = matchedLanLinksForIncoming(config, pairId, token);
+    for (const link of matched) {
+        const ignored = normalizeLanLinkIgnoredFolders(link.ignoredFolders);
+        if (ignored && ignored.includes(rid)) return "ignore";
+    }
+    for (const link of matched) {
+        if (link.autoAcceptFolders === true && link.untrusted !== true) return "auto-accept";
+    }
+    return "pending";
+}
+
+/** 设备级自动接受共享目录：用 rootId 生成安全目录段（过滤非法字符并附稳定哈希防碰撞）。 */
+export function lanAutoAcceptFolderSegment(rootId: string): string {
+    const raw = String(rootId || "").trim();
+    const cleaned = raw.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "_").slice(0, 64) || "root";
+    let hash = 2166136261;
+    for (let i = 0; i < raw.length; i++) {
+        hash ^= raw.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    return `${cleaned}-${(hash >>> 0).toString(36)}`;
 }
 
 export interface LanUntrustedTaskInput extends LanTaskAddressInput {

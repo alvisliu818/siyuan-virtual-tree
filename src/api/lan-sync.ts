@@ -89,7 +89,7 @@ import {
 } from "./lan-sync-crypto";
 import {mergeTextThreeWay} from "../diff/text-diff";
 import {autoSwitchLanSyncTask, scanLanSyncServer} from "../utils/lan-auto-switch";
-import {addLink, applyRemoteDeviceNameToLinks, filterPausedLanDialStatuses, lanCompressionLabel, lanLinkAllowedNetworkRuleSetsForIncoming, lanLinkAllowedNetworkRuleSetsForTask, lanTaskAllowedForUntrustedLink, lanUntrustedLinkConflictForTask, lanUntrustedLinkViolations, localAgentLink, matchingLanLinksForTask, minLanRateLimit, normalizeLanCompression, normalizeLanGroupName, normalizeLanLinkAllowedNetworks, parseLanLinks, pausedLanLinkForTask, resolveLanLinkRateLimitForTask, resolveLanLinkRequestLimitBytes, resolveLanTaskTarget, serializeLanLinks, withLanOutgoingHeaders, type LanCompressionMode} from "../utils/lan-links";
+import {addLink, applyRemoteDeviceNameToLinks, filterPausedLanDialStatuses, lanAutoAcceptFolderSegment, lanCompressionLabel, lanIncomingUnknownFolderAction, lanLinkAllowedNetworkRuleSetsForIncoming, lanLinkAllowedNetworkRuleSetsForTask, lanTaskAllowedForUntrustedLink, lanUntrustedLinkConflictForTask, lanUntrustedLinkViolations, localAgentLink, matchingLanLinksForTask, minLanRateLimit, normalizeLanCompression, normalizeLanGroupName, normalizeLanLinkAllowedNetworks, normalizeLanLinkIgnoredFolders, parseLanLinks, pausedLanLinkForTask, resolveLanLinkRateLimitForTask, resolveLanLinkRequestLimitBytes, resolveLanTaskTarget, serializeLanLinks, withLanOutgoingHeaders, type LanCompressionMode} from "../utils/lan-links";
 import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
 import {LAN_HISTORY_MAX_SIDE_BYTES, type LanHistoryFileEntry} from "../utils/lan-history";
 import {
@@ -7707,6 +7707,98 @@ export function resetLanIncomingRequestBudgetDebug(): void {
 
 const lanLinkAllowedNetworkRejectStats = {total: 0, lastPair: "", lastIp: "", lastPath: "", lastAt: 0, lastRules: [] as string[][]};
 
+// 设备级自动接受/忽略共享目录（参考 Syncthing DeviceConfiguration.AutoAcceptFolders / IgnoredFolders）运行统计。
+const lanAutoAcceptStats = {total: 0, ignored: 0, lastRootId: "", lastPath: "", lastPair: "", lastAt: 0, acceptedRoots: [] as string[]};
+
+export function resetLanAutoAcceptStatsForTest(): void {
+    lanAutoAcceptStats.total = 0;
+    lanAutoAcceptStats.ignored = 0;
+    lanAutoAcceptStats.lastRootId = "";
+    lanAutoAcceptStats.lastPath = "";
+    lanAutoAcceptStats.lastPair = "";
+    lanAutoAcceptStats.lastAt = 0;
+    lanAutoAcceptStats.acceptedRoots = [];
+}
+
+export function getLanAutoAcceptStatsForTest(): {total: number; ignored: number; lastRootId: string; lastPath: string; lastPair: string; lastAt: number; acceptedRoots: string[]} {
+    return {
+        total: lanAutoAcceptStats.total,
+        ignored: lanAutoAcceptStats.ignored,
+        lastRootId: lanAutoAcceptStats.lastRootId,
+        lastPath: lanAutoAcceptStats.lastPath,
+        lastPair: lanAutoAcceptStats.lastPair,
+        lastAt: lanAutoAcceptStats.lastAt,
+        acceptedRoots: [...lanAutoAcceptStats.acceptedRoots],
+    };
+}
+
+const LAN_AUTO_ACCEPT_KERNEL_PREFIX = "/data/storage/siyuan-virtual-tree/lan-auto-accept";
+
+/**
+ * 处理已认证对端请求未知共享目录：
+ * - 命中链路 IgnoredFolders：不自动接受、不记待确认；
+ * - 命中链路 AutoAcceptFolders（且非不受信任）：在默认接收目录建目录并登记为独立共享根，立即返回可访问路径；
+ * - 其余返回 pending 交由调用方 recordLanPendingFolderRequest。
+ */
+function resolveIncomingUnknownFolder(
+    plugin: any,
+    rootId: string,
+    pairId: string,
+    token: string,
+    pathname: string,
+): {abs: string | null; suppressPending: boolean; action: "auto-accept" | "ignore" | "pending"} {
+    const action = lanIncomingUnknownFolderAction(plugin?.config, pairId, token, rootId);
+    if (action === "ignore") {
+        lanAutoAcceptStats.ignored++;
+        lanAutoAcceptStats.lastRootId = rootId;
+        lanAutoAcceptStats.lastPath = pathname;
+        lanAutoAcceptStats.lastPair = pairId;
+        lanAutoAcceptStats.lastAt = Date.now();
+        recordLanVerbose("server", `设备级忽略共享目录 ${rootId}`, {pair: pairId, path: pathname});
+        return {abs: null, suppressPending: true, action};
+    }
+    if (action !== "auto-accept") return {abs: null, suppressPending: false, action};
+    try {
+        const kernelPath = `${LAN_AUTO_ACCEPT_KERNEL_PREFIX}/${lanAutoAcceptFolderSegment(rootId)}`;
+        const abs = resolveRootAbs(kernelPath);
+        const fs = getNativeRequire()?.("fs");
+        if (!fs?.mkdirSync) return {abs: null, suppressPending: false, action: "pending"};
+        fs.mkdirSync(abs, {recursive: true});
+        const roots = parseLanSharedRoots(plugin?.config?.lanSyncSharedRoots);
+        if (!roots.some(r => r.id === rootId)) {
+            const safeName = `自动接收-${rootId}`.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 80);
+            roots.push({id: rootId, name: safeName || `自动接收-${rootId.slice(0, 64)}`, path: kernelPath});
+            plugin.config.lanSyncSharedRoots = serializeLanSharedRoots(roots);
+            void (async () => {
+                try {
+                    const {saveConfig} = await import("../utils/config");
+                    await saveConfig(plugin, plugin.config);
+                } catch (e) {
+                    recordLanVerbose("server", `保存自动接受共享根失败: ${(e as Error)?.message || e}`, {rootId});
+                }
+                try {
+                    if (server) watchServerRoots(plugin);
+                    window.dispatchEvent(new CustomEvent(SYNC_TASKS_CHANGED_EVENT));
+                } catch { /* 监听刷新失败不影响已建根 */ }
+            })();
+        }
+        lanAutoAcceptStats.total++;
+        lanAutoAcceptStats.lastRootId = rootId;
+        lanAutoAcceptStats.lastPath = pathname;
+        lanAutoAcceptStats.lastPair = pairId;
+        lanAutoAcceptStats.lastAt = Date.now();
+        if (!lanAutoAcceptStats.acceptedRoots.includes(rootId)) {
+            lanAutoAcceptStats.acceptedRoots.push(rootId);
+            if (lanAutoAcceptStats.acceptedRoots.length > 50) lanAutoAcceptStats.acceptedRoots.shift();
+        }
+        recordLanVerbose("server", `设备级自动接受共享目录 ${rootId} -> ${kernelPath}`, {pair: pairId, path: pathname});
+        return {abs, suppressPending: true, action};
+    } catch (e) {
+        recordLanVerbose("server", `设备级自动接受共享目录失败 ${rootId}: ${(e as Error)?.message || e}`, {pair: pairId, path: pathname});
+        return {abs: null, suppressPending: false, action: "pending"};
+    }
+}
+
 export function resetLanLinkAllowedNetworkRejectStatsForTest(): void {
     lanLinkAllowedNetworkRejectStats.total = 0;
     lanLinkAllowedNetworkRejectStats.lastPair = "";
@@ -7874,6 +7966,11 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     const findRoot = (id: string) => {
         const t = roots.find(r => r.id === id);
         if (!t && id) {
+            // 参考 Syncthing DeviceConfiguration.AutoAcceptFolders / IgnoredFolders：
+            // 命中自动接受的连接方式直接建共享根返回；命中忽略目录则既不接受也不记待确认。
+            const unknown = resolveIncomingUnknownFolder(plugin, id, incomingLinkPair, serverToken, pathname);
+            if (unknown.abs) return unknown.abs;
+            if (unknown.suppressPending) return null;
             // 参考 Syncthing /rest/cluster/pending/folders：已认证对端请求未知共享目录时记录待确认项。
             try {
                 recordLanPendingFolderRequest({
@@ -7921,19 +8018,26 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         const rootId = query.get("rootId") || "";
         // agent 隧道根在手机离线时 findAgentForRoot 会返回空,但任务仍然有效;
         // 这里按前缀认作已知根,避免把「暂时离线」误判成旧版对端而停掉实时轮询。
-        const known = roots.some(r => r.id === rootId) || rootId.startsWith("agent:") || rootRevisions.has(rootId);
+        let known = roots.some(r => r.id === rootId) || rootId.startsWith("agent:") || rootRevisions.has(rootId);
         if (!known) {
-            try {
-                recordLanPendingFolderRequest({
-                    rootId,
-                    deviceId: clientDeviceId,
-                    deviceName: clientDeviceName,
-                    address: remoteAddrForStats,
-                    path: pathname,
-                });
-            } catch { /* 记录失败不影响 404 响应 */ }
-            json(res, 404, {error: "共享根不存在(对端可能没有同名任务)"});
-            return;
+            const unknown = resolveIncomingUnknownFolder(plugin, rootId, incomingLinkPair, serverToken, pathname);
+            if (unknown.abs) {
+                known = true;
+            } else {
+                if (!unknown.suppressPending) {
+                    try {
+                        recordLanPendingFolderRequest({
+                            rootId,
+                            deviceId: clientDeviceId,
+                            deviceName: clientDeviceName,
+                            address: remoteAddrForStats,
+                            path: pathname,
+                        });
+                    } catch { /* 记录失败不影响 404 响应 */ }
+                }
+                json(res, 404, {error: "共享根不存在(对端可能没有同名任务)"});
+                return;
+            }
         }
         const rev = rootRevisions.get(rootId);
         json(res, 200, {
@@ -7957,15 +8061,18 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         const hintDirs = body?.hintDirs && typeof body.hintDirs === "object" ? body.hintDirs : undefined;
         if (await tryAgentRoute("list", rootId, hintDirs ? {hintDirs} : {})) return;
         if (rootId && !roots.some(r => r.id === rootId)) {
-            try {
-                recordLanPendingFolderRequest({
-                    rootId,
-                    deviceId: clientDeviceId,
-                    deviceName: clientDeviceName,
-                    address: remoteAddrForStats,
-                    path: pathname,
-                });
-            } catch { /* 记录失败不影响响应 */ }
+            const unknown = resolveIncomingUnknownFolder(plugin, rootId, incomingLinkPair, serverToken, pathname);
+            if (!unknown.suppressPending) {
+                try {
+                    recordLanPendingFolderRequest({
+                        rootId,
+                        deviceId: clientDeviceId,
+                        deviceName: clientDeviceName,
+                        address: remoteAddrForStats,
+                        path: pathname,
+                    });
+                } catch { /* 记录失败不影响响应 */ }
+            }
         }
         // 本地根不需要截断补齐,让客户端退回 GET(保持旧对端/本地根兼容)
         json(res, 405, {error: "POST list 仅用于 agent 隧道根"});
@@ -25380,6 +25487,89 @@ export async function lanSyncAllowedNetworks0645ForTest(): Promise<any> {
             `byToken=${JSON.stringify(byToken)} unknown=${unknown.length} bareRuleSets=${emptyRules.length}`);
     } catch (e: any) {
         record("allowed_networks_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.646 自检：设备级自动接受共享目录与忽略目录
+ * （参考 Syncthing DeviceConfiguration.AutoAcceptFolders / IgnoredFolders）。
+ */
+export async function lanSyncAutoAcceptFolders0646ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    try {
+        const store = parseLanLinks("");
+        const auto = addLink(store, "server", {
+            url: "http://192.168.64.30:39446",
+            token: "tok-auto-0646",
+            autoAcceptFolders: true,
+            ignoredFolders: ["root-skip", "root-dup", "root-skip", "bad/root", "", "..", "root-ok"],
+        });
+        auto.port = undefined;
+        const plain = addLink(store, "agent", {
+            url: "http://192.168.64.31:39446",
+            token: "tok-plain-0646",
+        });
+        const round = parseLanLinks(serializeLanLinks(store));
+        const pAuto = round.links.find(l => l.id === auto.id);
+        const pPlain = round.links.find(l => l.id === plain.id);
+        const norm = normalizeLanLinkIgnoredFolders(["root-a", " root-a ", "bad\\id", "root-b"]);
+        record("link_parse_roundtrip_autoaccept_ignored",
+            !!pAuto && pAuto.autoAcceptFolders === true
+            && JSON.stringify(pAuto.ignoredFolders) === JSON.stringify(["root-skip", "root-dup", "root-ok"])
+            && !!pPlain && pPlain.autoAcceptFolders === undefined && pPlain.ignoredFolders === undefined
+            && JSON.stringify(norm) === JSON.stringify(["root-a", "root-b"])
+            && normalizeLanLinkIgnoredFolders(" , ; ") === undefined,
+            `auto=${pAuto?.autoAcceptFolders} ignored=${JSON.stringify(pAuto?.ignoredFolders)} norm=${JSON.stringify(norm)}`);
+
+        const untrustedStore = parseLanLinks("");
+        const untrusted = addLink(untrustedStore, "server", {
+            url: "http://192.168.64.32:39446",
+            token: "tok-untrusted-0646",
+            untrusted: true,
+            autoAcceptFolders: true,
+            ignoredFolders: ["still-ignored"],
+        });
+        untrusted.port = undefined;
+        const uRound = parseLanLinks(serializeLanLinks(untrustedStore));
+        const pUntrusted = uRound.links.find(l => l.id === untrusted.id);
+        const untrustedConfig = {lanLinks: serializeLanLinks(untrustedStore)};
+        const untrustedActionNew = lanIncomingUnknownFolderAction(untrustedConfig, untrusted.pairId, untrusted.token, "new-root");
+        const untrustedActionIgnored = lanIncomingUnknownFolderAction(untrustedConfig, untrusted.pairId, untrusted.token, "still-ignored");
+        record("untrusted_disables_auto_accept",
+            !!pUntrusted && pUntrusted.untrusted === true && pUntrusted.autoAcceptFolders === undefined
+            && JSON.stringify(pUntrusted.ignoredFolders) === JSON.stringify(["still-ignored"])
+            && untrustedActionNew === "pending" && untrustedActionIgnored === "ignore",
+            `round=${pUntrusted?.untrusted}/${pUntrusted?.autoAcceptFolders} new=${untrustedActionNew} ignored=${untrustedActionIgnored}`);
+
+        const config = {lanLinks: serializeLanLinks(store)};
+        const byPairNew = lanIncomingUnknownFolderAction(config, auto.pairId, "wrong-token", "root-new-0646");
+        const byTokenNew = lanIncomingUnknownFolderAction(config, "", auto.token, "root-new-0646");
+        const skipPair = lanIncomingUnknownFolderAction(config, auto.pairId, auto.token, "root-skip");
+        const skipToken = lanIncomingUnknownFolderAction(config, "", auto.token, "root-ok");
+        const unknownBoth = lanIncomingUnknownFolderAction(config, "pair-unknown-0646", "tok-unknown-0646", "root-new-0646");
+        const plainOnly = lanIncomingUnknownFolderAction(config, plain.pairId, plain.token, "root-new-0646");
+        const emptyRoot = lanIncomingUnknownFolderAction(config, auto.pairId, auto.token, "");
+        record("incoming_unknown_folder_actions",
+            byPairNew === "auto-accept" && byTokenNew === "auto-accept"
+            && skipPair === "ignore" && skipToken === "ignore"
+            && unknownBoth === "pending" && plainOnly === "pending" && emptyRoot === "pending",
+            `pair=${byPairNew} token=${byTokenNew} skipPair=${skipPair} skipToken=${skipToken} unknown=${unknownBoth} plain=${plainOnly}`);
+
+        const seg1 = lanAutoAcceptFolderSegment("../../evil/root");
+        const seg2 = lanAutoAcceptFolderSegment("../../evil/root");
+        const seg3 = lanAutoAcceptFolderSegment("..\\..\\other?root");
+        const segOk = lanAutoAcceptFolderSegment("root-a_0646");
+        record("auto_accept_segment_safe",
+            !!seg1 && seg1 === seg2 && !seg1.includes("/") && !seg1.includes("\\") && !seg1.startsWith(".")
+            && !seg3.includes("/") && !seg3.includes("\\") && !seg3.startsWith(".") && seg1 !== seg3
+            && segOk.includes("root-a_0646") && seg1.length <= 80 && /^[A-Za-z0-9._-]+$/.test(seg1),
+            `seg1=${seg1} seg3=${seg3} segOk=${segOk}`);
+    } catch (e: any) {
+        record("auto_accept_folders_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
 }

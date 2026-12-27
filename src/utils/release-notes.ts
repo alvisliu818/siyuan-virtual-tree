@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.646",
+        title: "局域网同步设备级自动接受共享目录与忽略目录（DeviceConfiguration.AutoAcceptFolders / IgnoredFolders）",
+        body: [
+            "- 参考 Syncthing DeviceConfiguration.AutoAcceptFolders / DeviceConfiguration.IgnoredFolders 与 lib/model 的自动接受目录语义：连接方式新增 autoAcceptFolders 与 ignoredFolders（rootId 列表，逗号或空白分隔、去重保序、最多 128 条、拒绝路径分隔符/控制字符）",
+            "- 已认证对端请求本机不存在的共享根时：命中 ignoredFolders 的目录不自动接受也不记待确认；命中 autoAcceptFolders（且非不受信任设备）的连接方式自动在默认接收目录建立共享根 data/storage/siyuan-virtual-tree/lan-auto-accept/<安全目录段> 并立即接受访问；不受信任设备与自动接受互斥（按 Syncthing prepare 语义自动关闭自动接受）",
+            "- 连接方式对话框新增「忽略共享目录 rootId」输入、「自动接受共享目录」复选框与列表点击编辑/切换（非法忽略目录拒绝保存、留空清除）；诊断摘要与 JSON 导出展示自动接受/忽略目录数量与入站统计；新增 lanSyncAutoAcceptFolders0646ForTest() 4 项自检（字段往返、不受信任互斥、入站动作解析、安全目录段），由 lanSyncAutoAcceptFolders0646ForTestHook() 暴露；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.645",
         title: "局域网同步设备级允许网络（DeviceConfiguration.AllowedNetworks）",
         body: [
