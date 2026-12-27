@@ -40,6 +40,7 @@ import {
     resolveLanTaskCompression,
     describeLanTaskCompression,
     lanCompressionStatsForTest,
+    getLanLinkAllowedNetworkRejectStatsForTest,
     resetLanSyncBaselinesForImportedTasks,
 } from "./lan-sync";
 import {getLanSyncAutoDebug, getLanSyncLiveStatus, getLanSyncStates, formatLanGlobalRunConditions, normalizeLanGlobalRunConditions, describeLanWatcherIssue, formatLanRunDecision, getLanSyncForceMode, getLanRunConditionSkip, getLanRunConditionAllow} from "./lan-sync-runtime";
@@ -237,6 +238,8 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
     const requestLimitLinkCount = linkStore.links.filter(l => l.role === "server" && typeof l.maxRequestKiB === "number").length;
     const compressionLinkCount = linkStore.links.filter(l => l.compression === "metadata" || l.compression === "always" || l.compression === "never").length;
     const untrustedLinkCount = linkStore.links.filter(l => l.untrusted === true).length;
+    const allowedNetworkLinkCount = linkStore.links.filter(l => Array.isArray(l.allowedNetworks) && l.allowedNetworks.length > 0).length;
+    const allowedNetworkRejectStats = getLanLinkAllowedNetworkRejectStatsForTest();
     const compressionStats = lanCompressionStatsForTest();
     const savedBytes = (raw: number, wire: number): number => Math.max(0, raw - wire);
     const states = getLanSyncStates();
@@ -327,7 +330,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 同步时间显示精确时间:${config.lanSyncShowExactTimes === true ? "开启" : "关闭"}（参考 Syncthing Android PREF_SHOW_EXACT_TIMES）`,
         `- 全局运行条件:${formatLanGlobalRunConditions(config)}`,
         `- 设备级自定义同步条件:${conditionedLinkCount} 条 agent 连接方式启用（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE）`,
-        `- 连接方式:${linkStore.links.length} 条 · 已暂停 ${pausedLinkCount} 条（参考 Syncthing DeviceConfiguration.Paused）· 已分组 ${groupedLinkCount} 条（DeviceConfiguration.Group）· 入站请求预算自定义 ${requestLimitLinkCount} 条（DeviceConfiguration.MaxRequestKiB）· 传输压缩已配置 ${compressionLinkCount} 条（DeviceConfiguration.Compression：never/metadata/always）· 不受信任设备 ${untrustedLinkCount} 条（DeviceConfiguration.Untrusted：仅允许接收端加密目录或仅推送加密密码任务）`,
+        `- 连接方式:${linkStore.links.length} 条 · 已暂停 ${pausedLinkCount} 条（参考 Syncthing DeviceConfiguration.Paused）· 已分组 ${groupedLinkCount} 条（DeviceConfiguration.Group）· 入站请求预算自定义 ${requestLimitLinkCount} 条（DeviceConfiguration.MaxRequestKiB）· 传输压缩已配置 ${compressionLinkCount} 条（DeviceConfiguration.Compression：never/metadata/always）· 不受信任设备 ${untrustedLinkCount} 条（DeviceConfiguration.Untrusted：仅允许接收端加密目录或仅推送加密密码任务）· 设备级允许网络 ${allowedNetworkLinkCount} 条（DeviceConfiguration.AllowedNetworks：CIDR/IP 与 !拒绝按顺序首命中，入站校验来源 IP、出站校验对端地址）· 允许网络已拒绝入站请求 ${allowedNetworkRejectStats.total} 次`,
         `- 待确认访问:${formatLanPendingAccessDetail(pendingAccess)}（参考 Syncthing /rest/cluster/pending/devices、/rest/cluster/pending/folders）`,
         `- 设备与文件夹统计:${formatLanStatsSummaryDetail(persistentStats)}（参考 Syncthing /rest/stats/device、/rest/stats/folder 与 Syncthing Android RestApi 的 DeviceStat lastSeen 缓存）`,
         `- 对端完成度与总体同步进度:${formatLanCompletionSummaryDetail(completionTotal, {allRecordedDevices: true})}（参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion / LocalCompletion / RestApi.getTotalSyncCompletion）`,
@@ -1327,6 +1330,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             maxRequestKiB: l.maxRequestKiB === undefined ? null : l.maxRequestKiB,
             compression: l.compression || "",
             untrusted: l.untrusted === true,
+            allowedNetworks: Array.isArray(l.allowedNetworks) ? [...l.allowedNetworks] : [],
         })),
         discoverySettings: getLanDiscoverySettings(plugin),
         recentPeers: listLanRecentPeers(),

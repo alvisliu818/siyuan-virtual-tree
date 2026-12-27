@@ -210,6 +210,8 @@ export interface LanLink {
     conditions?: LanLinkConditions;
     /** 不受信任设备（参考 Syncthing DeviceConfiguration.Untrusted）：匹配任务必须为接收端加密目录，或仅推送并填写加密密码 */
     untrusted?: boolean;
+    /** 设备级允许网络规则（参考 Syncthing DeviceConfiguration.AllowedNetworks）：CIDR 允许列表，! 开头为拒绝，按顺序首个命中生效；空 = 不限制 */
+    allowedNetworks?: string[];
     /** server 链路地址被本机网卡刷新为最新 IP 的时间(随配置同步给接入端,用于判断是否需要跟随换网) */
     urlUpdatedAt?: number;
     createdAt: number;
@@ -227,6 +229,32 @@ export function normalizeLanGroupName(raw: unknown): string | undefined {
     const text = String(raw ?? "").trim().replace(/\s+/g, " ");
     if (!text) return undefined;
     return Array.from(text).slice(0, 40).join("");
+}
+
+/** 规范化设备级允许网络规则（参考 Syncthing DeviceConfiguration.AllowedNetworks）：支持逗号/空白分隔与 ! 拒绝前缀，去重保序 */
+export function normalizeLanLinkAllowedNetworks(raw: unknown): string[] | undefined {
+    const list: string[] = Array.isArray(raw)
+        ? raw.map(v => String(v ?? ""))
+        : String(raw ?? "").split(/[\s,;，；]+/);
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of list) {
+        let text = String(item ?? "").trim().toLowerCase();
+        if (!text) continue;
+        let deny = false;
+        if (text.startsWith("!")) {
+            deny = true;
+            text = text.slice(1).trim();
+        }
+        if (!text || text.length > 80 || /[\s,;，；]/.test(text)) continue;
+        text = text.replace(/^\[([^\]]+)\](?=\/|$)/, "$1");
+        const key = `${deny ? "!" : ""}${text}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(key);
+        if (out.length >= 128) break;
+    }
+    return out.length ? out : undefined;
 }
 
 function randomId(prefix: string): string {
@@ -344,6 +372,7 @@ export function parseLanLinks(raw: string | undefined | null): LanLinksStore {
             maxRequestKiB: normalizeLanLinkRequestLimitKiB(l.maxRequestKiB),
             compression: normalizeLanCompression(l.compression),
             ...(l.untrusted === true ? {untrusted: true} : {}),
+            allowedNetworks: normalizeLanLinkAllowedNetworks(l.allowedNetworks),
             urlUpdatedAt: Number(l.urlUpdatedAt) > 0 ? Number(l.urlUpdatedAt) : undefined,
             conditions: normalizeLinkConditions(l.conditions),
             createdAt: Number(l.createdAt) || Date.now(),
@@ -427,6 +456,7 @@ export function addLink(store: LanLinksStore, role: LanLinkRole, init: Partial<L
         maxRequestKiB: normalizeLanLinkRequestLimitKiB(init.maxRequestKiB),
         compression: normalizeLanCompression(init.compression),
         ...(init.untrusted === true ? {untrusted: true} : {}),
+        allowedNetworks: normalizeLanLinkAllowedNetworks(init.allowedNetworks),
         conditions: normalizeLinkConditions(init.conditions),
         createdAt: Date.now(),
     };
@@ -808,6 +838,38 @@ export function matchingLanLinksForTask(config: any, task: LanTaskAddressInput, 
 /** 返回导致该任务被暂停的连接方式（参考 Syncthing DeviceConfiguration.Paused）；未暂停返回 undefined。 */
 export function pausedLanLinkForTask(config: any, task: LanTaskAddressInput): LanLink | undefined {
     return matchingLanLinksForTask(config, task, true).find(l => l.paused === true);
+}
+
+/**
+ * 任务命中的设备级允许网络规则组（参考 Syncthing DeviceConfiguration.AllowedNetworks）：
+ * 含同 pairId 配对组内配置了 allowedNetworks 的连接方式；每组独立按「首个命中生效」判断，组间取交集。
+ * 空数组表示未配置设备级允许网络。
+ */
+export function lanLinkAllowedNetworkRuleSetsForTask(config: any, task: LanTaskAddressInput): string[][] {
+    const out: string[][] = [];
+    for (const link of matchingLanLinksForTask(config, task, true)) {
+        const rules = normalizeLanLinkAllowedNetworks(link.allowedNetworks);
+        if (rules && rules.length) out.push(rules);
+    }
+    return out;
+}
+
+/** 按配对 id/令牌找出入站请求命中的连接方式的设备级允许网络规则组。 */
+export function lanLinkAllowedNetworkRuleSetsForIncoming(config: any, pairId: string, token?: string): string[][] {
+    const store = parseLanLinks(config?.lanLinks);
+    if (!store.links.length) return [];
+    const pid = String(pairId || "").trim();
+    let matched = pid ? store.links.filter(l => !!l.pairId && l.pairId === pid) : [];
+    if (!matched.length) {
+        const tok = String(token || "").trim();
+        if (tok) matched = store.links.filter(l => !!l.token && l.token === tok);
+    }
+    const out: string[][] = [];
+    for (const link of matched) {
+        const rules = normalizeLanLinkAllowedNetworks(link.allowedNetworks);
+        if (rules && rules.length) out.push(rules);
+    }
+    return out;
 }
 
 export interface LanUntrustedTaskInput extends LanTaskAddressInput {

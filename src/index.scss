@@ -26568,6 +26568,11 @@ body.syfe-dock-bars-hidden .layout__dockr {
     opacity: 1;
 }
 
+.syfe-lanlinks__netchip {
+    color: var(--b3-theme-primary);
+    border-color: var(--b3-theme-primary);
+}
+
 .syfe-lanlinks__auto {
     display: flex;
     align-items: flex-start;

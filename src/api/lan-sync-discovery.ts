@@ -1658,6 +1658,72 @@ export function isLanIpInNets(rawIp: string, rawNets: unknown): boolean {
     return rules.some(rule => ipMatchesLanRule(ip!, rule));
 }
 
+/** 判断字符串是否为 IP 字面量（IPv4/IPv6，忽略端口方括号与 %zone）。 */
+export function isLanIpLiteral(raw: unknown): boolean {
+    return !!parseLanIp(String(raw ?? "").trim());
+}
+
+function lanAllowedNetworkRuleTokens(raw: unknown): string[] {
+    const out: string[] = [];
+    const push = (value: unknown): void => {
+        for (const item of String(value ?? "").split(/[\s,;，；]+/)) {
+            const text = item.trim();
+            if (text) out.push(text);
+        }
+    };
+    if (Array.isArray(raw)) raw.forEach(push);
+    else push(raw);
+    return out;
+}
+
+function parseLanAllowedNetworkRuleList(raw: unknown): Array<{allow: boolean; text: string; rule: LanNetRule}> {
+    const out: Array<{allow: boolean; text: string; rule: LanNetRule}> = [];
+    const seen = new Set<string>();
+    for (const token of lanAllowedNetworkRuleTokens(raw)) {
+        let text = token.toLowerCase();
+        let allow = true;
+        if (text.startsWith("!")) {
+            allow = false;
+            text = text.slice(1).trim();
+        }
+        const rule = ruleFromLanText(text);
+        if (!rule) continue;
+        const key = `${allow ? "+" : "-"}${rule.text}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({allow, rule, text: `${allow ? "" : "!"}${rule.text}`});
+        if (out.length >= 128) break;
+    }
+    return out;
+}
+
+/**
+ * 规范化设备级允许网络规则（参考 Syncthing DeviceConfiguration.AllowedNetworks）：
+ * 支持 CIDR/IP 与 ! 拒绝前缀；只保留可解析规则并规范化为网络地址/前缀，按原顺序去重。
+ */
+export function normalizeLanAllowedNetworkRules(raw: unknown): string[] {
+    return parseLanAllowedNetworkRuleList(raw).map(item => item.text);
+}
+
+/**
+ * 判断单个 IP 是否被设备级允许网络规则放行（参考 Syncthing connections.IsAllowedNetwork）：
+ * 规则按顺序逐条匹配，首个命中的 CIDR 决定允许/拒绝；无规则 = 不限制；有规则但全部无效 = 拒绝（fail-closed）。
+ */
+export function lanAllowedNetworkRulesAllowIp(rawIp: string, rawRules: unknown): boolean {
+    if (!lanAllowedNetworkRuleTokens(rawRules).length) return true;
+    const rules = parseLanAllowedNetworkRuleList(rawRules);
+    if (!rules.length) return false;
+    let ip = parseLanIp(String(rawIp || "").trim());
+    if (!ip) return false;
+    if (ip.family === 6 && ip.words.slice(0, 5).every(w => w === 0) && ip.words[5] === 0xffff) {
+        ip = {family: 4, value: ((ip.words[6] << 16) | ip.words[7]) >>> 0};
+    }
+    for (const item of rules) {
+        if (ipMatchesLanRule(ip, item.rule)) return item.allow;
+    }
+    return false;
+}
+
 /**
  * 判断对端地址是否属于局域网/本机（参考 Syncthing connections.isLANHost）：
  * 环回、链路本地、私有网段、本机各网卡同网段地址、以及用户配置的 AlwaysLocalNets 视为 LAN。

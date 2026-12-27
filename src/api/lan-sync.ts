@@ -49,7 +49,7 @@ import {deviceLocalRoot, type PlatformScopedRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, saveLocalStateJson, saveLocalStateText} from "../utils/local-state";
 import {lanSyncDataFolderPath} from "../utils/external-storage";
 import {deleteToTrash} from "../utils/trash";
-import {setLanDiscoveryAdvertise, isLanOrLocalHost, normalizeLanAllowedRemoteNets, isLanIpInNets, lanDeviceDisplayName, lanLocalDeviceId, getLocalSendIdentity, verifyLocalSendSelfSignedCert, setLocalSendHttpsEndpoint, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, ensureLocalSendIdentityApplied, sanitizeLanRemoteSingleLineText, normalizeLanRemoteAlias} from "./lan-sync-discovery";
+import {setLanDiscoveryAdvertise, isLanOrLocalHost, isLanIpLiteral, normalizeLanAllowedNetworkRules, lanAllowedNetworkRulesAllowIp, normalizeLanAllowedRemoteNets, isLanIpInNets, lanDeviceDisplayName, lanLocalDeviceId, getLocalSendIdentity, verifyLocalSendSelfSignedCert, setLocalSendHttpsEndpoint, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, ensureLocalSendIdentityApplied, sanitizeLanRemoteSingleLineText, normalizeLanRemoteAlias} from "./lan-sync-discovery";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest} from "./lan-sync-pending";
 import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
@@ -89,7 +89,7 @@ import {
 } from "./lan-sync-crypto";
 import {mergeTextThreeWay} from "../diff/text-diff";
 import {autoSwitchLanSyncTask, scanLanSyncServer} from "../utils/lan-auto-switch";
-import {addLink, applyRemoteDeviceNameToLinks, filterPausedLanDialStatuses, lanCompressionLabel, lanTaskAllowedForUntrustedLink, lanUntrustedLinkConflictForTask, lanUntrustedLinkViolations, localAgentLink, matchingLanLinksForTask, minLanRateLimit, normalizeLanCompression, normalizeLanGroupName, parseLanLinks, pausedLanLinkForTask, resolveLanLinkRateLimitForTask, resolveLanLinkRequestLimitBytes, resolveLanTaskTarget, serializeLanLinks, withLanOutgoingHeaders, type LanCompressionMode} from "../utils/lan-links";
+import {addLink, applyRemoteDeviceNameToLinks, filterPausedLanDialStatuses, lanCompressionLabel, lanLinkAllowedNetworkRuleSetsForIncoming, lanLinkAllowedNetworkRuleSetsForTask, lanTaskAllowedForUntrustedLink, lanUntrustedLinkConflictForTask, lanUntrustedLinkViolations, localAgentLink, matchingLanLinksForTask, minLanRateLimit, normalizeLanCompression, normalizeLanGroupName, normalizeLanLinkAllowedNetworks, parseLanLinks, pausedLanLinkForTask, resolveLanLinkRateLimitForTask, resolveLanLinkRequestLimitBytes, resolveLanTaskTarget, serializeLanLinks, withLanOutgoingHeaders, type LanCompressionMode} from "../utils/lan-links";
 import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
 import {LAN_HISTORY_MAX_SIDE_BYTES, type LanHistoryFileEntry} from "../utils/lan-history";
 import {
@@ -4037,37 +4037,58 @@ function lanRemoteHostOf(rawUrl: string): string {
 }
 
 /**
- * 校验任务允许访问的远端网段（参考 Syncthing DeviceConfiguration AllowedNetworks）。
- * 留空/无远端 URL（设备隧道）放行；主机名按当前 DNS 解析结果逐地址校验，任一地址命中即放行。
+ * 校验任务允许访问的远端网段（参考 Syncthing DeviceConfiguration AllowedNetworks）：
+ * - 任务级 allowedRemoteNets 与命中的连接方式级 allowedNetworks 同时生效（交集）；
+ * - 连接方式允许网络按 Syncthing connections.IsAllowedNetwork 语义逐条匹配、首个命中生效（支持 !CIDR 拒绝）；
+ * - 留空放行；IP 字面量不依赖 Node DNS，主机名按当前 DNS 解析结果逐地址校验，任一地址同时命中即放行。
  */
 export async function assertLanRemoteAllowed(
-    task: Pick<LanSyncTask, "remoteUrl" | "remoteRootId" | "allowedRemoteNets">,
+    task: Pick<LanSyncTask, "remoteUrl" | "remoteRootId" | "allowedRemoteNets"> & {id?: string; name?: string; remoteToken?: string},
     urlOverride?: string,
+    config?: any,
 ): Promise<void> {
     const nets = normalizeLanAllowedRemoteNets(task.allowedRemoteNets);
-    if (!nets.length) return;
+    const effectiveConfig = config ?? (window as any)?.syfePlugin?.config;
+    const linkRuleSets = lanLinkAllowedNetworkRuleSetsForTask(effectiveConfig, task);
+    if (!nets.length && !linkRuleSets.length) return;
     const url = String(urlOverride || task.remoteUrl || "").trim();
     if (!url) return;
     const host = lanRemoteHostOf(url);
-    if (!host) throw new Error("远端地址格式无效，无法校验允许的远端网段");
+    if (!host) throw new Error("远端地址格式无效，无法校验允许的远端网段或连接方式允许网络");
     let addresses: string[] = [];
-    try {
-        const dns = reqNode()("dns");
-        const list = await dns.promises.lookup(host, {all: true});
-        addresses = (Array.isArray(list) ? list : [list]).map((item: any) => String(item?.address || "")).filter(Boolean);
-    } catch {
-        addresses = [];
+    if (isLanIpLiteral(host)) {
+        addresses = [host];
+    } else {
+        try {
+            const dns = reqNode()("dns");
+            const list = await dns.promises.lookup(host, {all: true});
+            addresses = (Array.isArray(list) ? list : [list]).map((item: any) => String(item?.address || "")).filter(Boolean);
+        } catch {
+            addresses = [];
+        }
     }
     if (!addresses.length && host === "localhost") addresses = ["127.0.0.1", "::1"];
-    if (!addresses.length && isLanIpInNets(host, nets)) {
-        recordLanVerbose("allowed-net", `远端 ${host} 命中允许网段`, {nets});
+    const taskAllowed = (ip: string): boolean => !nets.length || isLanIpInNets(ip, nets);
+    const linkAllowed = (ip: string): boolean => linkRuleSets.every(rules => lanAllowedNetworkRulesAllowIp(ip, rules));
+    if (!addresses.length) {
+        if (!linkRuleSets.length && isLanIpInNets(host, nets)) {
+            recordLanVerbose("allowed-net", `远端 ${host} 命中允许网段`, {nets});
+            return;
+        }
+        throw new Error(`无法解析远端主机 ${host}，无法校验允许的远端网段或连接方式允许网络`);
+    }
+    if (addresses.some(ip => taskAllowed(ip) && linkAllowed(ip))) {
+        recordLanVerbose("allowed-net", `远端 ${host} 命中允许网段/设备级允许网络`, {addresses, nets, linkRuleSets});
         return;
     }
-    if (!addresses.length) throw new Error(`无法解析远端主机 ${host}，无法校验允许的远端网段`);
-    if (!addresses.some(ip => isLanIpInNets(ip, nets))) {
+    const linkText = linkRuleSets.map(rules => rules.join(", ")).join("；");
+    if (nets.length && linkRuleSets.length) {
+        throw new Error(`远端地址 ${host}（${addresses.join(", ")}）不满足任务允许的远端网段（${nets.join(", ")}）与连接方式允许的网络（DeviceConfiguration.AllowedNetworks：${linkText}）的交集限制`);
+    }
+    if (nets.length) {
         throw new Error(`远端地址 ${host}（${addresses.join(", ")}）不在任务允许的远端网段内：${nets.join(", ")}`);
     }
-    recordLanVerbose("allowed-net", `远端 ${host} 命中允许网段`, {addresses, nets});
+    throw new Error(`远端地址 ${host}（${addresses.join(", ")}）不在连接方式允许的网络内（DeviceConfiguration.AllowedNetworks）：${linkText}`);
 }
 
 export async function saveLanSyncTasks(plugin: PluginWithConfig, tasks: LanSyncTask[]): Promise<void> {
@@ -7684,6 +7705,37 @@ export function resetLanIncomingRequestBudgetDebug(): void {
     lanIncomingBudgetStats.devicePeakQueued = lanIncomingBudgetQueue.filter(w => !!w.deviceCap).length;
 }
 
+const lanLinkAllowedNetworkRejectStats = {total: 0, lastPair: "", lastIp: "", lastPath: "", lastAt: 0, lastRules: [] as string[][]};
+
+export function resetLanLinkAllowedNetworkRejectStatsForTest(): void {
+    lanLinkAllowedNetworkRejectStats.total = 0;
+    lanLinkAllowedNetworkRejectStats.lastPair = "";
+    lanLinkAllowedNetworkRejectStats.lastIp = "";
+    lanLinkAllowedNetworkRejectStats.lastPath = "";
+    lanLinkAllowedNetworkRejectStats.lastAt = 0;
+    lanLinkAllowedNetworkRejectStats.lastRules = [];
+}
+
+export function getLanLinkAllowedNetworkRejectStatsForTest(): {total: number; lastPair: string; lastIp: string; lastPath: string; lastAt: number; lastRules: string[][]} {
+    return {
+        total: lanLinkAllowedNetworkRejectStats.total,
+        lastPair: lanLinkAllowedNetworkRejectStats.lastPair,
+        lastIp: lanLinkAllowedNetworkRejectStats.lastIp,
+        lastPath: lanLinkAllowedNetworkRejectStats.lastPath,
+        lastAt: lanLinkAllowedNetworkRejectStats.lastAt,
+        lastRules: lanLinkAllowedNetworkRejectStats.lastRules.map(r => [...r]),
+    };
+}
+
+/** 服务端入站校验：参考 Syncthing connections.service 对 DeviceConfiguration.AllowedNetworks 的检查（来源 IP 须全部规则组放行）。 */
+function checkLanLinkIncomingNetworkAllowed(plugin: any, pairId: string, token: string, remoteIp: string): {ok: boolean; rules: string[][]} {
+    const ruleSets = lanLinkAllowedNetworkRuleSetsForIncoming(plugin?.config, pairId, token);
+    if (!ruleSets.length) return {ok: true, rules: []};
+    const ip = String(remoteIp || "").replace(/^\[|\]$/g, "").split("%")[0] || "127.0.0.1";
+    const ok = ruleSets.every(rules => lanAllowedNetworkRulesAllowIp(ip, rules));
+    return {ok, rules: ruleSets};
+}
+
 async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> {
     const url = String(req.url || "");
     const pathname = url.split("?")[0];
@@ -7778,6 +7830,22 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     } catch { /* 设备统计失败不影响同步请求 */ }
     const clientOrigin = String(req.headers[LAN_SYNC_CLIENT_HEADER] || "").trim();
     const incomingLinkPair = String(req.headers[LAN_SYNC_LINK_PAIR_HEADER] || "").trim();
+    // 设备级允许网络（参考 Syncthing DeviceConfiguration.AllowedNetworks）：按配对 id（或令牌）命中的连接方式规则
+    // 检查来源 IP；被拒绝的请求不进入任何同步接口，统计用于诊断与测试。
+    {
+        const incomingNet = checkLanLinkIncomingNetworkAllowed(plugin, incomingLinkPair, serverToken, remoteAddrForStats);
+        if (!incomingNet.ok) {
+            lanLinkAllowedNetworkRejectStats.total++;
+            lanLinkAllowedNetworkRejectStats.lastPair = incomingLinkPair;
+            lanLinkAllowedNetworkRejectStats.lastIp = remoteAddrForStats;
+            lanLinkAllowedNetworkRejectStats.lastPath = pathname;
+            lanLinkAllowedNetworkRejectStats.lastAt = Date.now();
+            lanLinkAllowedNetworkRejectStats.lastRules = incomingNet.rules.map(r => [...r]);
+            recordLanVerbose("server", `设备级允许网络拒绝 ${remoteAddrForStats} ${pathname}`, {pair: incomingLinkPair, rules: incomingNet.rules});
+            json(res, 403, {error: `来源地址 ${remoteAddrForStats || "未知"} 不在连接方式允许的网络内（DeviceConfiguration.AllowedNetworks）：${incomingNet.rules.map(r => r.join(", ")).join("；")}`});
+            return;
+        }
+    }
     // 一键局域网更新插件:下载服务端当前已安装插件的 .syplugin.zip
     if (pathname === "/api/lan-sync/plugin-package" && req.method === "GET") {
         try {
@@ -19768,6 +19836,7 @@ async function runLanSyncTaskCore(
 ): Promise<LanSyncReport> {
     assertLanFolderEncryptTaskUsable(task);
     assertLanUntrustedLinkTaskUsable(plugin?.config, task);
+    await assertLanRemoteAllowed(task, undefined, plugin?.config);
     const {fs: localFs, root: localRoot} = pickSyncFs(task);
     const releaseAwake = holdScreenAwake();
     // 同步期间本机写盘不是「新改动」:挂起共享根监听,避免把对端内容写回后再推给对端
@@ -19778,7 +19847,6 @@ async function runLanSyncTaskCore(
         {data: {本端: localRoot, 对端: task.remoteUrl, 共享根: task.remoteRootId, 上限MB: Math.round((task.maxFileBytes || 0) / 1048576)}});
 
     try {
-        await assertLanRemoteAllowed(task);
         if (!preview) {
             onProgress?.("检查工作空间磁盘余量...");
             checkLanHomeDiskFree(plugin, `同步任务「${task.name || task.id}」`);
@@ -19821,7 +19889,7 @@ async function runLanSyncTaskCore(
                 if (!switched) {
                     ping = await withRetry(pingOnce, options?.signal);
                 } else {
-                    await assertLanRemoteAllowed(task, switched.url);
+                    await assertLanRemoteAllowed(task, switched.url, plugin?.config);
                     const oldUrl = task.remoteUrl || "";
                     task.remoteUrl = switched.url;
                     // 本轮固定使用切到的新地址:预览不落盘,正式同步也避免请求前又被配置里的旧地址解析回去
@@ -25180,6 +25248,138 @@ export async function lanSyncUntrustedLink0644ForTest(): Promise<any> {
             "运行与预演在读写/联网前拒绝未加密任务，加密发送与接收端加密目录通过守卫");
     } catch (e: any) {
         record("untrusted_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.645 自检：设备级允许网络（参考 Syncthing DeviceConfiguration.AllowedNetworks / connections.IsAllowedNetwork）。
+ * 覆盖连接方式 allowedNetworks 往返、CIDR 与 !拒绝首命中规则、任务/入站规则组解析、出站守卫、入站规则判定。
+ */
+export async function lanSyncAllowedNetworks0645ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    try {
+        const store = parseLanLinks("");
+        const limited = addLink(store, "server", {
+            url: "http://192.168.64.20:39445",
+            token: "tok-allowed-0645",
+            allowedNetworks: ["192.168.0.0/16", "!192.168.1.0/24", "192.168.0.0/16"],
+        });
+        limited.port = undefined;
+        const plain = addLink(store, "server", {
+            url: "http://192.168.64.21:39445",
+            token: "tok-allowed-0645",
+            pairId: limited.pairId,
+            allowedNetworks: ["10.0.0.0/8"],
+        });
+        plain.port = undefined;
+        const bare = addLink(store, "server", {
+            url: "http://192.168.64.22:39445",
+            token: "tok-allowed-0645",
+        });
+        bare.port = undefined;
+        const round = parseLanLinks(serializeLanLinks(store));
+        const pLimited = round.links.find(l => l.id === limited.id);
+        const pPlain = round.links.find(l => l.id === plain.id);
+        const pBare = round.links.find(l => l.id === bare.id);
+        const normBrackets = normalizeLanLinkAllowedNetworks(["!10.0.0.5/8", "[::1]/128", "[::1]/128"]);
+        record("link_parse_roundtrip_allowed_nets",
+            !!pLimited && JSON.stringify(pLimited.allowedNetworks) === JSON.stringify(["192.168.0.0/16", "!192.168.1.0/24"])
+            && !!pPlain && JSON.stringify(pPlain.allowedNetworks) === JSON.stringify(["10.0.0.0/8"])
+            && !!pBare && pBare.allowedNetworks === undefined
+            && JSON.stringify(normBrackets) === JSON.stringify(["!10.0.0.5/8", "::1/128"])
+            && normalizeLanLinkAllowedNetworks(" , ; ") === undefined,
+            "serialize/parse 往返保留允许网络规则；空/空白不落盘；去重保序");
+
+        const canon = normalizeLanAllowedNetworkRules("!192.168.1.99/24, 192.168.0.0/16, ::1/128, bad, 999.1.1.1/8");
+        const denyExplicit = lanAllowedNetworkRulesAllowIp("192.168.1.5", ["!192.168.1.0/24", "192.168.0.0/16"]);
+        const allowWide = lanAllowedNetworkRulesAllowIp("192.168.2.5", ["!192.168.1.0/24", "192.168.0.0/16"]);
+        const denyDefault = lanAllowedNetworkRulesAllowIp("10.0.0.1", ["!192.168.1.0/24", "192.168.0.0/16"]);
+        const allowV6 = lanAllowedNetworkRulesAllowIp("::1", ["::1/128", "192.168.0.0/16"]);
+        const mappedV4 = lanAllowedNetworkRulesAllowIp("::ffff:192.168.2.5", ["!192.168.1.0/24", "192.168.0.0/16"]);
+        const invalidFailClosed = lanAllowedNetworkRulesAllowIp("192.168.2.5", ["bad", "999.1.1.1/8"]);
+        const emptyAllow = lanAllowedNetworkRulesAllowIp("192.168.2.5", []);
+        const firstMatchOrder = lanAllowedNetworkRulesAllowIp("192.168.1.5", ["192.168.0.0/16", "!192.168.1.0/24"]);
+        record("allowed_network_rules_first_match",
+            JSON.stringify(canon) === JSON.stringify(["!192.168.1.0/24", "192.168.0.0/16", "::1/128"])
+            && denyExplicit === false && allowWide === true && denyDefault === false && allowV6 === true
+            && mappedV4 === true && invalidFailClosed === false && emptyAllow === true && firstMatchOrder === true,
+            `canon=${canon.join(",")} explicit=${denyExplicit} wide=${allowWide} default=${denyDefault} v6=${allowV6} mapped=${mappedV4} invalid=${invalidFailClosed} empty=${emptyAllow} order=${firstMatchOrder}`);
+
+        const config = {lanLinks: serializeLanLinks(store)};
+        const taskBase = {
+            id: "a-task-0645",
+            name: "allowed-task",
+            localRoot: window.innerWidth <= 480 ? "/data/lan-allowed-hook-0645" : "E:/HOME/Local/siyuan-test-ws/tmp/lan-allowed-hook-0645",
+            remoteRootId: "root-a-0645",
+            remoteToken: "tok-allowed-0645",
+            includeRules: "",
+            excludeRules: "",
+            direction: "both",
+        };
+        const matchedTask = {...taskBase, remoteUrl: "http://192.168.64.20:39445"} as LanSyncTask;
+        const unrelatedTask = {...taskBase, remoteUrl: "http://192.168.64.99:39445", remoteToken: "tok-other-0645"} as LanSyncTask;
+        const matchedSets = lanLinkAllowedNetworkRuleSetsForTask(config, matchedTask);
+        const unrelatedSets = lanLinkAllowedNetworkRuleSetsForTask(config, unrelatedTask);
+        const pairSets = lanLinkAllowedNetworkRuleSetsForIncoming(config, limited.pairId, "ignored-token");
+        record("task_matching_and_incoming_rule_sets",
+            matchedSets.length === 2
+            && JSON.stringify(matchedSets[0]) === JSON.stringify(["192.168.0.0/16", "!192.168.1.0/24"])
+            && JSON.stringify(matchedSets[1]) === JSON.stringify(["10.0.0.0/8"])
+            && unrelatedSets.length === 0
+            && pairSets.length === 2,
+            `matched=${JSON.stringify(matchedSets)} unrelated=${unrelatedSets.length} pair=${pairSets.length}`);
+
+        const storeA = parseLanLinks("");
+        const only = addLink(storeA, "server", {
+            url: "http://192.168.2.5:39445",
+            token: "tok-allowed-0645",
+            allowedNetworks: ["!192.168.1.0/24", "192.168.0.0/16"],
+        });
+        only.port = undefined;
+        const configA = {lanLinks: serializeLanLinks(storeA)};
+        const storeB = parseLanLinks("");
+        const deniedLink = addLink(storeB, "server", {
+            url: "http://192.168.1.5:39445",
+            token: "tok-allowed-0645",
+            allowedNetworks: ["!192.168.1.0/24", "192.168.0.0/16"],
+        });
+        deniedLink.port = undefined;
+        const configB = {lanLinks: serializeLanLinks(storeB)};
+        const capture = async (fn: () => Promise<any>): Promise<string> => {
+            try { await fn(); return ""; } catch (e: any) { return String(e?.message || e || ""); }
+        };
+        const okTask = {...taskBase, remoteUrl: "http://192.168.2.5:39445"} as LanSyncTask;
+        const deniedTask = {...taskBase, remoteUrl: "http://192.168.1.5:39445"} as LanSyncTask;
+        const okMsg = await capture(() => assertLanRemoteAllowed(okTask, undefined, configA));
+        const denyMsg = await capture(() => assertLanRemoteAllowed(deniedTask, undefined, configB));
+        const overrideMsg = await capture(() => assertLanRemoteAllowed(okTask, "http://192.168.1.5:39445", configA));
+        const intersectMsg = await capture(() => assertLanRemoteAllowed({...okTask, allowedRemoteNets: "10.0.0.0/8"}, undefined, configA));
+        const tunnelMsg = await capture(() => assertLanRemoteAllowed({...taskBase, remoteUrl: ""} as LanSyncTask, undefined, configA));
+        const fakePlugin = {config: {...configB, lanSyncMaxFolderConcurrency: 0}, loadData: async () => null, saveData: async () => true} as any;
+        const runMsg = await capture(() => runLanSyncTask(fakePlugin, deniedTask));
+        record("remote_allowed_guard",
+            okMsg === "" && denyMsg.includes("连接方式允许的网络") && denyMsg.includes("DeviceConfiguration.AllowedNetworks")
+            && overrideMsg.includes("连接方式允许的网络") && intersectMsg.includes("任务允许的远端网段")
+            && intersectMsg.includes("连接方式允许的网络") && tunnelMsg === ""
+            && runMsg.includes("连接方式允许的网络"),
+            `ok=${okMsg || "pass"} deny=${denyMsg.slice(0, 90)} override=${!!overrideMsg} intersect=${!!intersectMsg} run=${runMsg.slice(0, 60)}`);
+
+        const byToken = lanLinkAllowedNetworkRuleSetsForIncoming(configA, "", "tok-allowed-0645");
+        const unknown = lanLinkAllowedNetworkRuleSetsForIncoming(configA, "pair-unknown-0645", "tok-unknown-0645");
+        const bareStore = parseLanLinks(""); const bareOnly = addLink(bareStore, "agent", {url: "http://192.168.64.22:39445", token: "tok-bare-0645"}); const bareConfig = {lanLinks: serializeLanLinks(bareStore)}; const emptyRules = lanLinkAllowedNetworkRuleSetsForIncoming(bareConfig, bareOnly.pairId, bareOnly.token);
+        const allowIp = (rules: string[][], ip: string): boolean => rules.every(r => lanAllowedNetworkRulesAllowIp(ip, r));
+        record("incoming_rule_sets_lookup",
+            JSON.stringify(byToken) === JSON.stringify([["!192.168.1.0/24", "192.168.0.0/16"]])
+            && unknown.length === 0 && emptyRules.length === 0
+            && allowIp(byToken, "192.168.2.5") === true && allowIp(byToken, "192.168.1.5") === false
+            && allowIp(byToken, "10.0.0.1") === false,
+            `byToken=${JSON.stringify(byToken)} unknown=${unknown.length} bareRuleSets=${emptyRules.length}`);
+    } catch (e: any) {
+        record("allowed_networks_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
 }

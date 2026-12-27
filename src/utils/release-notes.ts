@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.645",
+        title: "局域网同步设备级允许网络（DeviceConfiguration.AllowedNetworks）",
+        body: [
+            "- 参考 Syncthing DeviceConfiguration.AllowedNetworks / connections.IsAllowedNetwork：连接方式新增 allowedNetworks 规则列表（CIDR/IP，! 开头拒绝，逗号或空白分隔，按顺序首个命中生效，空表示不限制）",
+            "- 出站同步/预演在联网前按连接方式允许网络与任务级 allowedRemoteNets 取交集校验对端地址，主机名解析逐地址匹配，IP 字面量不依赖 Node DNS；服务端入站按配对 id（无配对头时回退令牌）命中的连接方式规则校验来源 IP，未命中返回 403 并计入拒绝次数",
+            "- 连接方式对话框新增表单「允许网络 CIDR」输入与列表「允许网络 N 条 / + 允许网络」点击编辑（非法规则拒绝保存、规范化网络与前缀）；诊断摘要与 JSON 导出展示设备级允许网络数量与规则；新增 lanSyncAllowedNetworks0645ForTest() 5 项自检（字段往返、首命中规则、任务/入站规则组、出站守卫、入站规则查找），由 lanSyncAllowedNetworks0645ForTestHook() 暴露；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.644",
         title: "局域网同步不受信任设备链路（DeviceConfiguration.Untrusted）",
         body: [

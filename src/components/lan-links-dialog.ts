@@ -23,6 +23,7 @@ import {
     saveLanLinks,
 } from "../utils/lan-links";
 import {attachDialogHost} from "../tabs/dialog-host-tab";
+import {normalizeLanAllowedNetworkRules} from "../api/lan-sync-discovery";
 
 export interface ILanLinksHost {
     config: any;
@@ -153,6 +154,7 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                         <option value="metadata">仅元数据（metadata）</option>
                         <option value="always">全部数据（always）</option>
                     </select>
+                    <input class="b3-text-field" data-field="allowedNetworks" placeholder="允许网络 CIDR(可选,逗号分隔,! 开头拒绝,如 192.168.0.0/16,!192.168.1.0/24)" title="参考 Syncthing DeviceConfiguration.AllowedNetworks：设备级允许网络，CIDR/IP 逗号或空白分隔，! 开头为拒绝规则，按顺序首个命中生效；留空不限制。入站按来源 IP、出站按对端地址校验" />
                     <label class="syfe-lanlinks__auto"><input type="checkbox" data-field="autoName" checked /> 自动命名</label>
                     <label class="syfe-lanlinks__auto" title="参考 Syncthing DeviceConfiguration.Untrusted：勾选后该连接方式视为不受信任设备，匹配任务必须勾选「接收端加密目录」或填写加密密码并选择「仅推送」"><input type="checkbox" data-field="untrusted" /> 不受信任设备（仅允许加密发送或接收端加密目录）</label>
                     <button class="b3-button b3-button--outline" data-action="add">添加</button>
@@ -193,6 +195,8 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                 const lastOk = link.lastOkAt ? new Date(link.lastOkAt).toLocaleString() : "从未连上";
                 const paused = link.paused === true;
                 const untrusted = link.untrusted === true;
+                const allowedNets = Array.isArray(link.allowedNetworks) ? link.allowedNetworks : [];
+                const hasAllowed = allowedNets.length > 0;
                 const condOn = link.role === "agent" && link.conditions?.enabled === true;
                 const condBtn = link.role === "agent"
                     ? `<button class="b3-button b3-button--text" data-cond="${esc(link.id)}" title="设备级自定义同步条件（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE）：仅约束使用该链路的自动/实时同步，手动「立即同步」仍可运行">条件${condOn ? "·开" : ""}</button>`
@@ -209,11 +213,12 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                     <span class="syfe-lanlinks__namewrap">
                         <span class="syfe-lanlinks__name" data-rename="${esc(link.id)}" title="双击改名">${esc(link.name || autoLinkName(link))}</span>
                         <span class="syfe-lanlinks__groupchip${link.group ? "" : " syfe-lanlinks__groupchip--empty"}" data-group-edit="${esc(link.id)}" title="点击设置设备分组（参考 Syncthing DeviceConfiguration.Group）">${link.group ? `分组 ${esc(link.group)}` : "+ 分组"}</span>
+                        <span class="syfe-lanlinks__untrusted syfe-lanlinks__netchip${hasAllowed ? "" : " syfe-lanlinks__untrusted--off"}" data-allowed-edit="${esc(link.id)}" title="点击设置设备级允许网络（参考 Syncthing DeviceConfiguration.AllowedNetworks）：CIDR/IP 逗号分隔，! 开头拒绝，按顺序首个命中生效；留空不限制">${hasAllowed ? `允许网络 ${allowedNets.length} 条` : "+ 允许网络"}</span>
                         <span class="syfe-lanlinks__untrusted${untrusted ? "" : " syfe-lanlinks__untrusted--off"}" data-untrusted-toggle="${esc(link.id)}" title="点击切换是否视为不受信任设备（参考 Syncthing DeviceConfiguration.Untrusted）：不受信任时，匹配任务必须勾选接收端加密目录，或填写加密密码并选择仅推送">${untrusted ? "不受信任·仅加密" : "+ 不受信任"}</span>
                         ${paused ? `<span class="syfe-lanlinks__paused" title="已暂停：使用该连接方式的自动/实时同步会跳过（参考 Syncthing DeviceConfiguration.Paused）">已暂停</span>` : ""}
                     </span>
                     <span class="syfe-lanlinks__url" title="${esc(link.token ? "令牌已设置" : "未设置令牌")}">${esc(target)}</span>
-                    <span class="syfe-lanlinks__meta">${active ? "当前使用" : `最近连通 ${esc(lastOk)}`}${condOn ? " · 设备条件开" : ""}${hasRate ? " · 设备限速开" : ""}${hasReq ? " · 请求预算自定义" : ""}${hasComp ? ` · 设备压缩 ${esc(lanCompressionLabel(link.compression))}` : ""}${untrusted ? " · 不受信任" : ""}</span>
+                    <span class="syfe-lanlinks__meta">${active ? "当前使用" : `最近连通 ${esc(lastOk)}`}${condOn ? " · 设备条件开" : ""}${hasRate ? " · 设备限速开" : ""}${hasReq ? " · 请求预算自定义" : ""}${hasComp ? ` · 设备压缩 ${esc(lanCompressionLabel(link.compression))}` : ""}${untrusted ? " · 不受信任" : ""}${hasAllowed ? " · 允许网络" : ""}</span>
                     <span class="syfe-lanlinks__ops">
                         <button class="b3-button b3-button--text" data-rate="${esc(link.id)}" title="${esc(rateTitle)}">限速${hasRate || hasReq || hasComp ? "·开" : ""}</button>
                         ${condBtn}
@@ -249,12 +254,43 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
             render();
             return;
         }
+        const allowedEl = el.closest("[data-allowed-edit]") as HTMLElement | null;
+        if (allowedEl) {
+            const link = current.links.find(l => l.id === String(allowedEl.dataset.allowedEdit || ""));
+            if (!link) return;
+            const next = window.prompt("设备级允许网络（参考 Syncthing DeviceConfiguration.AllowedNetworks）：CIDR/IP 逗号或空白分隔，! 开头拒绝，按顺序首个命中生效；留空 = 不限制", (link.allowedNetworks || []).join(", "));
+            if (next === null) return;
+            const raw = String(next || "").trim();
+            if (!raw) {
+                link.allowedNetworks = undefined;
+                await save(current, false);
+                render();
+                showMessage(`已清空设备级允许网络：${link.name || link.id}`, 2500, "info");
+                return;
+            }
+            const nets = normalizeLanAllowedNetworkRules(raw);
+            if (!nets.length) {
+                showMessage("允许网络格式无效：请输入 CIDR/IP（如 192.168.0.0/16,!192.168.1.0/24），! 开头为拒绝规则", 5000, "error");
+                return;
+            }
+            link.allowedNetworks = nets;
+            await save(current, false);
+            render();
+            showMessage(`已保存设备级允许网络：${link.name || link.id}（${nets.join(", ")}）`, 3200, "info");
+            return;
+        }
         if (action === "add") {
             const role = (field("role").value === "server" ? "server" : "agent") as LanLinkRole;
             const url = field("url").value.trim();
             const token = field("token").value.trim();
             if (!url && !token) {
                 showMessage("至少填地址或令牌", 2500, "error");
+                return;
+            }
+            const allowedRaw = field("allowedNetworks").value;
+            const allowedNets = normalizeLanAllowedNetworkRules(allowedRaw);
+            if (allowedRaw.trim() && !allowedNets.length) {
+                showMessage("允许网络格式无效：请输入 CIDR/IP（如 192.168.0.0/16,!192.168.1.0/24），! 开头为拒绝规则", 5000, "error");
                 return;
             }
             const prevActiveId = current.activeId;
@@ -267,6 +303,7 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                 maxRecvKbps: normalizeLanLinkRateLimit(field("maxRecv").value),
                 maxRequestKiB: normalizeLanLinkRequestLimitKiB(field("maxRequest").value),
                 compression: normalizeLanCompression(field("compression").value),
+                allowedNetworks: allowedNets,
                 untrusted: field("untrusted").checked || undefined,
                 autoName: field("autoName").checked,
             });
