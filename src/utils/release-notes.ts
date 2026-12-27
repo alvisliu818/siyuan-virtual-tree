@@ -252,6 +252,14 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.660",
+        title: "网页互传大文件分片与断点续传（参考 LocalSend Web Share 上传链路）",
+        body: [
+            "- 网页互传上传页对大文件按 8 MiB 分片上传：上传请求显式携带 offset 时服务端进入分片模式，按 offset 追加写入同一暂存文件；前序分片返回 202 与已收字节并实时刷新接收方进度，末片收齐后沿用原有大小检查、跨分片 SHA-256 校验、同名编号与幂等重传收口；传统整文件上传（不带 offset）保持原行为",
+            "- 断点续传：服务端已收大于 offset 时截断重写，已收小于 offset 时返回 409 Offset mismatch 与已收偏移，浏览器自动按已收偏移重发；网络中断保留暂存并从已确认偏移重试（最多 3 次），分片不重复累计上传尝试次数；新增 lanTempChunkedUpload0660ForTest() 8 项自检与 lanTempChunkedUpload0660ForTestHook()；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.659",
         title: "临时接收历史保留条数可配置（LocalSend c95a1893 历史上限思路）",
         body: [

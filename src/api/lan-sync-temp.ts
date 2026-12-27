@@ -66,6 +66,8 @@ const TEMP_TERMINAL_HISTORY_MS = 2 * 60 * 60 * 1000;
 const TEMP_WEB_DOWNLOAD_PENDING_TTL_MS = 5 * 60 * 1000;
 // 参考 LocalSend message_preview.dart / cli sending.rs：单条文本消息内联预览上限 16 KiB。
 export const LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES = 16 * 1024;
+// 网页互传浏览器端分片大小：大文件按 8 MiB 分片上传，网络抖动时可从服务端已确认偏移续传。
+export const LAN_TEMP_WEB_UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024;
 // 参考 LocalSend pin.rs：同一 IP 连续 3 次 PIN 错误后暂时拒绝（429），成功一次即清零；
 // 额外加 5 分钟窗口避免永久锁死。
 const TEMP_PIN_MAX_ATTEMPTS = 3;
@@ -4338,6 +4340,269 @@ export async function lanTempDuplicateUpload0623ForTest(): Promise<any> {
 }
 
 /**
+ * 0.6.660 自检：网页互传浏览器端分片/断点续传上传。
+ * 真实本地 HTTP 服务直接挂接 handleLocalSendRequest，覆盖：多分片 202 进度与单次尝试计数、
+ * 偏移不一致 409 按服务端已收偏移重发、半途重试截断重写、跨分片 SHA-256 校验、传统整文件上传兼容、
+ * 空文件分片上传、非法 offset 拒绝，以及网页上传脚本分片标记/语法。
+ */
+export async function lanTempChunkedUpload0660ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const rec = (name: string, pass: boolean, detail: any = ""): void => {
+        checks.push({name, pass: !!pass, detail: typeof detail === "string" ? detail.slice(0, 600) : JSON.stringify(detail).slice(0, 600)});
+    };
+    // 网页上传脚本分片标记与语法：移动端也可执行。
+    try {
+        const html = getLanTempWebUploadHtmlForTest({config: {lanSyncDeviceName: "分片自检"}});
+        let syntaxOk = false;
+        let syntaxErr = "";
+        try {
+            const m = html.match(/<script>([\s\S]*)<\/script>/);
+            if (!m) syntaxErr = "script tag missing";
+            else { new Function(m[1]); syntaxOk = true; }
+        } catch (se: any) {
+            syntaxErr = String(se?.message || se);
+        }
+        rec("web_page_chunk_markers",
+            html.includes(`var WEB_UPLOAD_CHUNK_BYTES = ${LAN_TEMP_WEB_UPLOAD_CHUNK_BYTES};`)
+            && html.includes(`"&offset=" + encodeURIComponent(String(upOffset))`)
+            && html.includes(`up.status === 202 && upData && typeof upData.received === "number"`)
+            && html.includes(`up.status === 409 && upData && typeof upData.received === "number"`)
+            && html.includes(`续传`) && html.includes(`8 MB 分片`)
+            && syntaxOk,
+            {syntaxOk, syntaxErr, hasChunkConst: html.includes(`var WEB_UPLOAD_CHUNK_BYTES = ${LAN_TEMP_WEB_UPLOAD_CHUNK_BYTES};`)});
+    } catch (e: any) {
+        rec("web_page_chunk_markers", false, String(e?.stack || e));
+    }
+    const req = getNativeRequire();
+    if (!req) return {ok: checks.every(c => c.pass), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node http 模块，分片上传 HTTP 自检在桌面端实测"};
+    const http = req("http");
+    const fs = req("fs");
+    const os = req("os");
+    const pathMod = req("path");
+    const cryptoMod = req("crypto");
+    let tmpDir = "";
+    let server: any = null;
+    const sessions: string[] = [];
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-chunk0660-"));
+        const recvDir = pathMod.join(tmpDir, "recv");
+        fs.mkdirSync(recvDir, {recursive: true});
+        const plugin: any = {
+            config: {
+                lanTempReceiveEnabled: true,
+                lanTempLocalSendCompat: true,
+                lanTempAutoAccept: true,
+                lanTempAutoAcceptMode: "on",
+                lanTempReceiveDir: recvDir,
+                lanTempSaveHistory: false,
+                lanTempOverwrite: false,
+                lanTempVerifyChecksums: true,
+                lanTempWebShareEnabled: false,
+                lanTempReceivePin: "",
+                lanSyncDeviceName: "分片上传自检",
+            },
+        };
+        const sendJson = (res: any, status: number, obj: any): void => {
+            if (!res || res.writableEnded || res.destroyed) return;
+            try {
+                res.statusCode = status;
+                res.setHeader("Content-Type", "application/json");
+                res.end(JSON.stringify(obj));
+            } catch { /* 忽略 */ }
+        };
+        server = http.createServer((request: any, res: any) => {
+            let u: URL;
+            try { u = new URL(request.url || "/", "http://127.0.0.1"); } catch { res.statusCode = 400; res.end(); return; }
+            void handleLocalSendRequest(plugin, request, res, u.pathname, u.searchParams, {json: sendJson}).catch((e: any) => {
+                sendJson(res, 500, {error: String(e?.message || e)});
+            });
+        });
+        await new Promise<void>((resolve, reject) => {
+            server.once("error", reject);
+            server.listen(0, "127.0.0.1", () => resolve());
+        });
+        const port = Number(server.address?.().port) || 0;
+        const call = (method: string, pathName: string, body: string | Buffer = "", contentType = ""): Promise<{status: number; json: any}> => new Promise((resolve, reject) => {
+            const buf = Buffer.isBuffer(body) ? body : Buffer.from(String(body), "utf8");
+            const headers: Record<string, string> = {};
+            if (contentType) headers["Content-Type"] = contentType;
+            if (buf.length || method === "POST" || method === "PUT") headers["Content-Length"] = String(buf.length);
+            const r = http.request({host: "127.0.0.1", port, path: pathName, method, headers}, (resp: any) => {
+                const chunks: Buffer[] = [];
+                resp.on("data", (c: Buffer) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+                resp.on("end", () => {
+                    const text = Buffer.concat(chunks).toString("utf8");
+                    let parsed: any = null;
+                    try { parsed = text ? JSON.parse(text) : null; } catch { /* 非 JSON */ }
+                    resolve({status: Number(resp.statusCode) || 0, json: parsed});
+                });
+            });
+            r.on("error", reject);
+            if (buf.length) r.write(buf);
+            r.end();
+        });
+        const prepare = async (files: Record<string, any>): Promise<{status: number; sessionId: string; files: Record<string, string>}> => {
+            const payload = {
+                info: {alias: "分片上传自检端", version: "2.2", deviceModel: "Test", deviceType: "desktop", protocol: "http", port: 53317},
+                files,
+            };
+            const out = await call("POST", "/api/localsend/v2/prepare-upload", JSON.stringify(payload), "application/json");
+            const sessionId = String(out.json?.sessionId || "");
+            if (sessionId) sessions.push(sessionId);
+            return {status: out.status, sessionId, files: out.json?.files || {}};
+        };
+        const uploadAt = (sid: string, fileId: string, token: string, data: string | Buffer, offset?: number): Promise<{status: number; json: any}> => {
+            const buf = Buffer.isBuffer(data) ? data : Buffer.from(data, "utf8");
+            const base = `/api/localsend/v2/upload?sessionId=${encodeURIComponent(sid)}&fileId=${encodeURIComponent(fileId)}&token=${encodeURIComponent(token)}`;
+            return call("POST", typeof offset === "number" ? `${base}&offset=${offset}` : base, buf, "application/octet-stream");
+        };
+        const readBuf = (name: string): Buffer | null => {
+            try { return fs.readFileSync(pathMod.join(recvDir, name)); } catch { return null; }
+        };
+
+        // A：三个分片依次上传，前两片 202 且进度递增，尝试次数仍为 1；最后一片 200 落盘。
+        try {
+            const prep = await prepare({f1: {id: "f1", fileName: "chunk.txt", size: 11, fileType: "text/plain"}});
+            const tok = String(prep.files?.f1 || "");
+            const s0: any = incomingTransfers.get(prep.sessionId);
+            const a1 = await uploadAt(prep.sessionId, "f1", tok, "hello", 0);
+            const s1: any = incomingTransfers.get(prep.sessionId);
+            const s1Snap = {status: s1?.status, receivedBytes: s1?.receivedBytes, written: s1?.fileWritten?.[0]};
+            const a2 = await uploadAt(prep.sessionId, "f1", tok, " wor", 5);
+            const s2: any = incomingTransfers.get(prep.sessionId);
+            const s2Snap = {status: s2?.status, receivedBytes: s2?.receivedBytes, written: s2?.fileWritten?.[0]};
+            const a3 = await uploadAt(prep.sessionId, "f1", tok, "ld", 9);
+            const s3: any = incomingTransfers.get(prep.sessionId);
+            rec("chunked_three_parts_progress_and_attempts",
+                prep.status === 200 && !!tok && !!s0
+                && a1.status === 202 && a1.json?.received === 5 && a1.json?.complete === false
+                && a2.status === 202 && a2.json?.received === 9
+                && a3.status === 200 && readBuf("chunk.txt")?.toString("utf8") === "hello world"
+                && s1Snap.status === "receiving" && s1Snap.receivedBytes === 5 && s1Snap.written === 5
+                && s2Snap.status === "receiving" && s2Snap.receivedBytes === 9 && s2Snap.written === 9
+                && s3?.status === "completed" && s3?.receivedBytes === 11 && s3?.savedFiles?.length === 1
+                && s3?.v2UploadAttempts?.[0] === 1,
+                {a1: a1.status, a2: a2.status, a3: a3.status, s1: s1Snap, s2: s2Snap, s3: [s3?.status, s3?.receivedBytes, s3?.v2UploadAttempts], text: readBuf("chunk.txt")?.toString("utf8")});
+        } catch (e: any) {
+            rec("chunked_three_parts_progress_and_attempts", false, String(e?.stack || e));
+        }
+
+        try {
+            // B：跳片 offset 返回 409 received=当前已收偏移，按回执重发后完成。
+            const prep = await prepare({f1: {id: "f1", fileName: "resync.txt", size: 6, fileType: "text/plain"}});
+            const tok = String(prep.files?.f1 || "");
+            const early = await uploadAt(prep.sessionId, "f1", tok, "cdef", 2);
+            const p0 = await uploadAt(prep.sessionId, "f1", tok, "abc", 0);
+            const skip = await uploadAt(prep.sessionId, "f1", tok, "f", 5);
+            const done = await uploadAt(prep.sessionId, "f1", tok, "def", 3);
+            const st: any = incomingTransfers.get(prep.sessionId);
+            rec("offset_mismatch_resync_409",
+                early.status === 409 && early.json?.received === 0 && early.json?.error === "Offset mismatch"
+                && p0.status === 202 && p0.json?.received === 3
+                && skip.status === 409 && skip.json?.received === 3
+                && done.status === 200 && readBuf("resync.txt")?.toString("utf8") === "abcdef"
+                && st?.status === "completed",
+                {early: [early.status, early.json], p0: [p0.status, p0.json], skip: [skip.status, skip.json], done: done.status, text: readBuf("resync.txt")?.toString("utf8")});
+        } catch (e: any) {
+            rec("offset_mismatch_resync_409", false, String(e?.stack || e));
+        }
+
+        try {
+            // C：同一 offset 重发时截断上次半途内容并重写，不残留多余尾字节。
+            const prep = await prepare({f1: {id: "f1", fileName: "rewrite.txt", size: 6, fileType: "text/plain"}});
+            const tok = String(prep.files?.f1 || "");
+            const first = await uploadAt(prep.sessionId, "f1", tok, "abc", 0);
+            const retry = await uploadAt(prep.sessionId, "f1", tok, "abcdef", 0);
+            const buf = readBuf("rewrite.txt");
+            const st: any = incomingTransfers.get(prep.sessionId);
+            rec("partial_retry_truncates_and_rewrites",
+                first.status === 202 && first.json?.received === 3 && retry.status === 200
+                && buf?.toString("utf8") === "abcdef" && buf?.length === 6
+                && st?.status === "completed" && st?.receivedBytes === 6,
+                {first: [first.status, first.json], retry: retry.status, text: buf?.toString("utf8"), len: buf?.length});
+        } catch (e: any) {
+            rec("partial_retry_truncates_and_rewrites", false, String(e?.stack || e));
+        }
+
+        try {
+            // D：跨分片上传在最后一片收齐后按整文件 SHA-256 校验。
+            const sha = cryptoMod.createHash("sha256").update("hello world", "utf8").digest("hex");
+            const prep = await prepare({f1: {id: "f1", fileName: "sum.txt", size: 11, fileType: "text/plain", sha256: sha}});
+            const tok = String(prep.files?.f1 || "");
+            const c1 = await uploadAt(prep.sessionId, "f1", tok, "hello", 0);
+            const c2 = await uploadAt(prep.sessionId, "f1", tok, " world", 5);
+            const st: any = incomingTransfers.get(prep.sessionId);
+            rec("checksum_verified_across_chunks",
+                c1.status === 202 && c2.status === 200 && readBuf("sum.txt")?.toString("utf8") === "hello world"
+                && st?.status === "completed" && st?.savedFiles?.[0]?.verified === true
+                && st?.fileVerified?.[0] === true && st?.v2UploadAttempts?.[0] === 1,
+                {c1: c1.status, c2: c2.status, saved: st?.savedFiles, verified: st?.fileVerified, attempts: st?.v2UploadAttempts});
+        } catch (e: any) {
+            rec("checksum_verified_across_chunks", false, String(e?.stack || e));
+        }
+
+        try {
+            // E：传统整文件上传（不带 offset）保持原有行为。
+            const prep = await prepare({f1: {id: "f1", fileName: "legacy.txt", size: 5, fileType: "text/plain"}});
+            const tok = String(prep.files?.f1 || "");
+            const out = await uploadAt(prep.sessionId, "f1", tok, "alpha");
+            const st: any = incomingTransfers.get(prep.sessionId);
+            rec("legacy_whole_upload_preserved",
+                out.status === 200 && readBuf("legacy.txt")?.toString("utf8") === "alpha" && st?.status === "completed",
+                {status: out.status, text: readBuf("legacy.txt")?.toString("utf8"), state: st?.status});
+        } catch (e: any) {
+            rec("legacy_whole_upload_preserved", false, String(e?.stack || e));
+        }
+
+        try {
+            // F：空文件用 offset=0 的空分片上传直接完成。
+            const prep = await prepare({f1: {id: "f1", fileName: "empty.txt", size: 0, fileType: "text/plain"}});
+            const tok = String(prep.files?.f1 || "");
+            const out = await uploadAt(prep.sessionId, "f1", tok, Buffer.alloc(0), 0);
+            const st: any = incomingTransfers.get(prep.sessionId);
+            const buf = readBuf("empty.txt");
+            rec("empty_file_chunk_upload",
+                out.status === 200 && !!buf && buf.length === 0 && st?.status === "completed" && st?.savedFiles?.length === 1,
+                {status: out.status, exists: !!buf, len: buf?.length, state: st?.status});
+        } catch (e: any) {
+            rec("empty_file_chunk_upload", false, String(e?.stack || e));
+        }
+
+        try {
+            // G：非法/越界 offset 在读取请求体前拒绝，不增加上传尝试次数。
+            const prep = await prepare({f1: {id: "f1", fileName: "bad.txt", size: 4, fileType: "text/plain"}});
+            const tok = String(prep.files?.f1 || "");
+            const badText = await call("POST", `/api/localsend/v2/upload?sessionId=${encodeURIComponent(prep.sessionId)}&fileId=f1&token=${encodeURIComponent(tok)}&offset=abc`, Buffer.alloc(0), "application/octet-stream");
+            const tooFar = await uploadAt(prep.sessionId, "f1", tok, "", 5);
+            const st: any = incomingTransfers.get(prep.sessionId);
+            rec("invalid_offset_rejected_before_attempt",
+                badText.status === 400 && badText.json?.error === "Invalid offset"
+                && tooFar.status === 400 && tooFar.json?.error === "Invalid offset"
+                && st?.v2UploadAttempts?.[0] === 0 && st?.status === "accepted",
+                {badText: [badText.status, badText.json], tooFar: [tooFar.status, tooFar.json], attempts: st?.v2UploadAttempts, state: st?.status});
+        } catch (e: any) {
+            rec("invalid_offset_rejected_before_attempt", false, String(e?.stack || e));
+        }
+    } catch (e: any) {
+        rec("setup_failed", false, String(e?.stack || e));
+    } finally {
+        try { server?.closeAllConnections?.(); } catch { /* 忽略 */ }
+        try { server?.close?.(); } catch { /* 忽略 */ }
+        for (const sid of sessions) {
+            try { clearIncomingPendingTimer(sid); } catch { /* 忽略 */ }
+            try { incomingTransfers.delete(sid); } catch { /* 忽略 */ }
+        }
+        try { if (tmpDir) fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+    }
+    return {
+        ok: checks.length > 0 && checks.every(c => c.pass),
+        skipped: false,
+        platform: isMobileFrontend() ? "mobile" : "desktop",
+        checks,
+    };
+}
+
+/**
  * 计算接收进度统计：整体百分比、瞬时平滑速度、剩余时间、已完成文件数与当前接收文件。
  * prev 为上一次轮询样本；未提供时速度按 0 处理（等待下一轮计算）。
  * 累计字节少于 500 KiB 时不估算速度与剩余时间（与发送进度同口径，参考 LocalSend 8e999736）。
@@ -6573,6 +6838,95 @@ function streamLocalSendUpload(
     });
 }
 
+/**
+ * 0.6.660 浏览器端分片/断点续传上传：按 offset 追加写入同一 .part 暂存文件。
+ * - 已有暂存文件大于 offset：截断回 offset 后重写（上次分片半途中断后的安全重试）；
+ * - 已有暂存文件小于 offset：返回 offsetMismatch + received，浏览器按服务端已收偏移重发；
+ * - 收满声明大小才算该文件完成；仅在完成且需要校验时读取整文件计算 SHA-256。
+ */
+function streamLocalSendUploadChunk(
+    req: any,
+    partAbs: string,
+    fs: any,
+    offset: number,
+    expectedSize: number,
+    verifyHash: boolean,
+): Promise<{received: number; complete: boolean; sha256?: string}> {
+    return new Promise((resolve, reject) => {
+        let fd = -1;
+        let writePos = offset;
+        let settled = false;
+        const finish = (fn: () => void): void => {
+            if (settled) return;
+            settled = true;
+            try { if (fd >= 0) fs.closeSync(fd); } catch { /* 忽略 */ }
+            fn();
+        };
+        const rejectWith = (e: any): void => {
+            try { if (e && typeof e === "object" && e.received === undefined) e.received = writePos; } catch { /* 忽略 */ }
+            finish(() => reject(e));
+        };
+        try {
+            fs.mkdirSync(partAbs.slice(0, Math.max(partAbs.lastIndexOf("/"), partAbs.lastIndexOf("\\"))), {recursive: true});
+            const existed = fs.existsSync(partAbs);
+            const existing = existed ? Math.max(0, Number(fs.statSync(partAbs).size) || 0) : 0;
+            if (existing < offset) {
+                const mismatch: any = new Error("Offset mismatch");
+                mismatch.offsetMismatch = true;
+                mismatch.received = existing;
+                settled = true;
+                try { req.resume?.(); } catch { /* 忽略 */ }
+                reject(mismatch);
+                return;
+            }
+            if (existed && existing > offset) fs.truncateSync(partAbs, offset);
+            fd = fs.openSync(partAbs, existed ? "r+" : "w+");
+        } catch (e) {
+            rejectWith(e);
+            return;
+        }
+        req.on("data", (chunk: Buffer) => {
+            if (settled) return;
+            try {
+                if (writePos + chunk.length > expectedSize) throw new Error("上传内容超过声明大小");
+                if (chunk.length > 0) {
+                    fs.writeSync(fd, chunk, 0, chunk.length, writePos);
+                    writePos += chunk.length;
+                }
+            } catch (e) {
+                rejectWith(e);
+                try { req.destroy(); } catch { /* 忽略 */ }
+            }
+        });
+        req.on("end", () => {
+            finish(() => {
+                const complete = writePos === expectedSize;
+                let sha256: string | undefined;
+                if (verifyHash && complete) {
+                    const hasher = createTempSha256();
+                    const readFd = fs.openSync(partAbs, "r");
+                    const buf = Buffer.allocUnsafe(1024 * 1024);
+                    let pos = 0;
+                    try {
+                        for (;;) {
+                            const n = fs.readSync(readFd, buf, 0, buf.length, pos);
+                            if (!(n > 0)) break;
+                            hasher.update(n === buf.length ? buf : buf.subarray(0, n));
+                            pos += n;
+                        }
+                    } finally {
+                        try { fs.closeSync(readFd); } catch { /* 忽略 */ }
+                    }
+                    sha256 = hasher.hex();
+                }
+                resolve({received: writePos, complete, ...(sha256 ? {sha256} : {})});
+            });
+        });
+        req.on("error", (e: Error) => rejectWith(e));
+        req.on("aborted", () => rejectWith(new Error("上传连接已中断")));
+    });
+}
+
 // ===== 网页互传（参考 LocalSend Web Share）：GET /、/i18n.json 与上传/下载/403 页面 =====
 // 浏览器不需要安装客户端，也不需要客户端证书；页面沿用接收 PIN、自动接收、校验和、逐文件跳过/重命名与接收历史。
 const LOCAL_SEND_WEB_I18N: Record<string, string> = {
@@ -6824,7 +7178,7 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     <p class="hint">在同一局域网用浏览器直接发送文件到接收方。提交后会等待接收方确认；若接收方开启了自动接收则直接保存。接收 PIN、校验和、逐文件跳过/重命名与接收历史沿用接收方设置。</p>
     <div class="drop" id="drop-zone" role="button" tabindex="0">
       <div id="drop-text">点击选择文件，或将文件/文件夹拖拽到页面任意位置</div>
-      <div class="hint" id="drop-hint">可一次选择或拖入多个文件，也支持拖入文件夹或点击下方「选择文件夹」（保留相对路径，最多 2000 个文件）；文件较大时请保持页面打开，上传过程中可点击「取消上传」中止本次传输。</div>
+      <div class="hint" id="drop-hint">可一次选择或拖入多个文件，也支持拖入文件夹或点击下方「选择文件夹」（保留相对路径，最多 2000 个文件）；大文件按 8 MB 分片上传，网络抖动时自动从已接收位置续传；上传过程中可点击「取消上传」中止本次传输。</div>
     </div>
     <input id="file-input" type="file" multiple hidden>
     <input id="folder-input" type="file" webkitdirectory multiple hidden>
@@ -6859,6 +7213,7 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
   var cancelBtn = $("cancel-btn");
   var statusEl = $("status");
   var MAX_WEB_UPLOAD_FILES = 2000;
+  var WEB_UPLOAD_CHUNK_BYTES = ${LAN_TEMP_WEB_UPLOAD_CHUNK_BYTES};
   var selected = [];
   var progressItems = [];
   var busy = false;
@@ -7497,34 +7852,78 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
         var upDone = false;
         var upLastErr = null;
         var upTotal = Number(files[k].size) || 0;
-        for (var upAttempt = 0; upAttempt < 3; upAttempt++) {
-          var upUrl = "/api/localsend/v2/upload?sessionId=" + encodeURIComponent(sessionId) + "&fileId=" + encodeURIComponent(fileId) + "&token=" + encodeURIComponent(token);
-          var up = await uploadFileWithProgress(upUrl, files[k].blob || files[k], function (loaded, sentTotal) {
-            var effectiveTotal = (Number(sentTotal) || 0) > 0 ? Number(sentTotal) : upTotal;
-            var info = uploadProgressInfo(loaded, effectiveTotal);
-            var label = effectiveTotal > 0 && info.percent >= 100 ? "已发送，等待接收方校验…" : info.label;
-            if (!progressItems[k] || progressItems[k].status === label) return;
-            setProgress(k, label);
-            setStatus("正在上传 " + (k + 1) + "/" + files.length + "：" + (files[k].rel || files[k].name) + "（" + label + "，已完成 " + doneCount + "/" + files.length + "）", "");
-          });
-          if (up.status >= 200 && up.status < 300) {
-            upDone = true;
-            break;
-          }
-          var upMsg = "";
-          var upData = null;
-          try { upData = JSON.parse(up.responseText || "null"); upMsg = upData && upData.error ? upData.error : ""; } catch (e5) { /* 忽略 */ }
-          if (up.status === 422 && upData && upData.checksumMismatch === true) {
-            var srvAttempt = Math.max(1, Number(upData.attempt) || (upAttempt + 1));
-            var srvMax = Math.max(srvAttempt, Number(upData.maxAttempts) || 3);
-            if (srvAttempt < srvMax) {
-              upLastErr = new Error("Checksum mismatch");
-              setProgress(k, "校验不一致，重试 " + (srvAttempt + 1) + "/" + srvMax + "…");
-              setStatus("正在上传 " + (k + 1) + "/" + files.length + "：" + (files[k].rel || files[k].name) + "（校验不一致，自动重试 " + (srvAttempt + 1) + "/" + srvMax + "）", "");
+        var upSource = files[k].blob || files[k];
+        for (var upAttempt = 0; upAttempt < 3 && !upDone; upAttempt++) {
+          var upOffset = 0;
+          var chunkRetries = 0;
+          while (!upDone) {
+            var upEnd = Math.min(upTotal, upOffset + WEB_UPLOAD_CHUNK_BYTES);
+            var upPart = upTotal === 0 ? upSource.slice(0, 0) : upSource.slice(upOffset, upEnd);
+            var upUrl = "/api/localsend/v2/upload?sessionId=" + encodeURIComponent(sessionId) + "&fileId=" + encodeURIComponent(fileId) + "&token=" + encodeURIComponent(token) + "&offset=" + encodeURIComponent(String(upOffset));
+            var up = null;
+            try {
+              up = await uploadFileWithProgress(upUrl, upPart, (function (chunkOffset) {
+                return function (loaded, sentTotal) {
+                  var absoluteLoaded = Math.min(upTotal, chunkOffset + (Number(loaded) || 0));
+                  var info = uploadProgressInfo(absoluteLoaded, upTotal);
+                  var label = upTotal > 0 && info.percent >= 100 ? "已发送，等待接收方校验…" : info.label;
+                  if (!progressItems[k] || progressItems[k].status === label) return;
+                  setProgress(k, label);
+                  setStatus("正在上传 " + (k + 1) + "/" + files.length + "：" + (files[k].rel || files[k].name) + "（" + label + "，已完成 " + doneCount + "/" + files.length + "）", "");
+                };
+              })(upOffset));
+            } catch (netErr) {
+              if (uploadCancelled || (netErr && netErr.aborted)) throw netErr;
+              chunkRetries++;
+              if (chunkRetries > 3) throw new Error("分片上传失败：" + (netErr && netErr.message ? netErr.message : netErr));
+              setProgress(k, "分片上传中断，将从 " + fmtSize(upOffset) + " 续传重试 " + chunkRetries + "/3…");
+              setStatus("正在上传 " + (k + 1) + "/" + files.length + "：" + (files[k].rel || files[k].name) + "（网络中断，从 " + fmtSize(upOffset) + " 续传重试 " + chunkRetries + "/3）", "");
+              await new Promise(function (resolve) { setTimeout(resolve, 300 * chunkRetries); });
               continue;
             }
+            var upMsg = "";
+            var upData = null;
+            try { upData = JSON.parse(up.responseText || "null"); upMsg = upData && upData.error ? upData.error : ""; } catch (e5) { /* 忽略 */ }
+            if (up.status === 202 && upData && typeof upData.received === "number") {
+              var ackReceived = Math.max(0, Math.min(upTotal, Number(upData.received) || 0));
+              if (ackReceived > upOffset) {
+                upOffset = ackReceived;
+                chunkRetries = 0;
+              } else {
+                chunkRetries++;
+                if (chunkRetries > 3) throw new Error("分片上传进度停滞");
+                await new Promise(function (resolve) { setTimeout(resolve, 300 * chunkRetries); });
+              }
+              continue;
+            }
+            if (up.status === 409 && upData && typeof upData.received === "number") {
+              var resyncOffset = Math.max(0, Math.min(upTotal, Number(upData.received) || 0));
+              if (resyncOffset !== upOffset) {
+                upOffset = resyncOffset;
+                chunkRetries = 0;
+              } else {
+                chunkRetries++;
+                if (chunkRetries > 3) throw new Error("分片偏移不一致");
+                await new Promise(function (resolve) { setTimeout(resolve, 300 * chunkRetries); });
+              }
+              continue;
+            }
+            if (up.status >= 200 && up.status < 300) {
+              upDone = true;
+              break;
+            }
+            if (up.status === 422 && upData && upData.checksumMismatch === true) {
+              var srvAttempt = Math.max(1, Number(upData.attempt) || (upAttempt + 1));
+              var srvMax = Math.max(srvAttempt, Number(upData.maxAttempts) || 3);
+              if (srvAttempt < srvMax) {
+                upLastErr = new Error("Checksum mismatch");
+                setProgress(k, "校验不一致，重试 " + (srvAttempt + 1) + "/" + srvMax + "…");
+                setStatus("正在上传 " + (k + 1) + "/" + files.length + "：" + (files[k].rel || files[k].name) + "（校验不一致，自动重试 " + (srvAttempt + 1) + "/" + srvMax + "）", "");
+                break;
+              }
+            }
+            throw new Error("HTTP " + up.status + (upMsg ? "：" + upMsg : ""));
           }
-          throw new Error("HTTP " + up.status + (upMsg ? "：" + upMsg : ""));
         }
         if (!upDone) throw upLastErr || new Error("上传未完成");
         doneCount++;
@@ -8370,6 +8769,21 @@ export async function handleLocalSendRequest(
             invalidToken();
             return;
         }
+        // 0.6.660 网页互传分片上传：仅当请求显式携带 offset 时启用；传统整文件上传保持原行为不变。
+        const offsetRaw = query.get("offset");
+        const chunkMode = offsetRaw !== null;
+        let chunkOffset = 0;
+        if (chunkMode) {
+            if (!/^\d{1,12}$/.test(String(offsetRaw || ""))) {
+                json(res, 400, {error: "Invalid offset"});
+                return;
+            }
+            chunkOffset = Number(offsetRaw);
+            if (!Number.isSafeInteger(chunkOffset) || chunkOffset < 0 || chunkOffset > entry.size) {
+                json(res, 400, {error: "Invalid offset"});
+                return;
+            }
+        }
         // 同一会话同一 fileId 在文件完成后再次上传（响应丢失、发送端幂等重试）：
         // 只要令牌/来源匹配，按首次保存的原路径覆盖并返回 200，不再生成 (1) 副本（参考 LocalSend c493a4fa）。
         const alreadyDone = state.doneFiles[index] === true;
@@ -8383,7 +8797,9 @@ export async function handleLocalSendRequest(
             return;
         }
         if (!state.v2UploadAttempts) state.v2UploadAttempts = state.files.map(() => 0);
-        const uploadAttempt = alreadyDone ? 1 : (Math.max(0, Number(state.v2UploadAttempts[index]) || 0) + 1);
+        // 分片上传的后续分片不重复计入“上传尝试次数”，否则大文件拆成多片会提前耗尽校验重试上限。
+        const priorAttempts = Math.max(0, Number(state.v2UploadAttempts[index]) || 0);
+        const uploadAttempt = alreadyDone ? 1 : (chunkMode && chunkOffset > 0 && priorAttempts > 0 ? priorAttempts : priorAttempts + 1);
         if (!alreadyDone) state.v2UploadAttempts[index] = uploadAttempt;
         const maxUploadAttempts = 3;
         const {fs, path: pathMod} = readNodeFs();
@@ -8424,10 +8840,36 @@ export async function handleLocalSendRequest(
                 return;
             }
             const verifyHash = state.verifyChecksums === true && !!entry.sha256;
-            let streamed: {received: number; sha256?: string};
+            let streamed: {received: number; sha256?: string; complete?: boolean};
             try {
-                streamed = await streamLocalSendUpload(req, partAbs, fs, entry.size, verifyHash);
+                streamed = chunkMode
+                    ? await streamLocalSendUploadChunk(req, partAbs, fs, chunkOffset, entry.size, verifyHash)
+                    : await streamLocalSendUpload(req, partAbs, fs, entry.size, verifyHash);
             } catch (e) {
+                if ((e as any)?.offsetMismatch === true) {
+                    if (discardCancelledUpload()) {
+                        respondIfOpen(409, {error: "Transfer cancelled"});
+                        return;
+                    }
+                    respondIfOpen(409, {error: "Offset mismatch", received: Math.max(0, Number((e as any).received) || 0)});
+                    return;
+                }
+                if (chunkMode) {
+                    // 分片上传中断时保留 .part 暂存：浏览器会按同一 offset 重试（服务端会截断回 offset 再写），不把整个会话判失败。
+                    if (discardCancelledUpload()) {
+                        respondIfOpen(409, {error: "Transfer cancelled"});
+                        return;
+                    }
+                    const partialReceived = Math.max(0, Math.min(entry.size, Number((e as any)?.received) || chunkOffset));
+                    if (!alreadyDone) {
+                        state.fileWritten[index] = partialReceived;
+                        state.receivedBytes = state.fileWritten.reduce((n, v) => n + Math.max(0, Number(v) || 0), 0);
+                        state.updatedAt = Date.now();
+                        emitTempChanged(plugin, state.id, "progress", state);
+                    }
+                    respondIfOpen(400, {error: (e as Error)?.message || "上传失败", received: partialReceived});
+                    return;
+                }
                 try { fs.rmSync(partAbs, {force: true}); } catch { /* 忽略 */ }
                 if (discardCancelledUpload()) {
                     respondIfOpen(409, {error: "Transfer cancelled"});
@@ -8439,6 +8881,16 @@ export async function handleLocalSendRequest(
             }
             if (discardCancelledUpload()) {
                 respondIfOpen(409, {error: "Transfer cancelled"});
+                return;
+            }
+            if (chunkMode && streamed.complete === false) {
+                if (!alreadyDone) {
+                    state.fileWritten[index] = streamed.received;
+                    state.receivedBytes = state.fileWritten.reduce((n, v) => n + Math.max(0, Number(v) || 0), 0);
+                    state.updatedAt = Date.now();
+                    emitTempChanged(plugin, state.id, "progress", state);
+                }
+                respondIfOpen(202, {received: streamed.received, complete: false});
                 return;
             }
             if (streamed.received !== entry.size) {

@@ -490,6 +490,7 @@ import {
     lanTempLocalSendDownloadFile,
     lanTempLocalSendPrepareDownload,
     lanTempLocalSend0574ForTest,
+    lanTempChunkedUpload0660ForTest,
     lanTempPinRequired,
     lanTempReceivePin,
     lanTempReceiveSupported,
@@ -13408,6 +13409,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             configureLanHttpConnectionLimits(plugin);
         }
         return {skipped: false, checks, ok: checks.length === 6 && checks.every(c => c.pass === true)};
+    }
+
+    /** 0.6.660 自检：网页互传浏览器端分片/断点续传上传（8 MiB 分片、offset 续传、跨分片校验与传统整文件上传兼容）。 */
+    async lanTempChunkedUpload0660ForTestHook(): Promise<any> {
+        return await lanTempChunkedUpload0660ForTest();
     }
 
     /** 0.6.659 自检：临时接收历史保留条数配置（参考 LocalSend c95a1893 调整接收历史上限）。 */
