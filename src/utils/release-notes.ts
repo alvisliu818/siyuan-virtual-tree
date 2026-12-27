@@ -252,6 +252,14 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.661",
+        title: "网页互传 PWA 清单、图标与 Service Worker 离线壳",
+        body: [
+            "- 网页互传新增 /manifest.webmanifest（兼容 /manifest.json）PWA 清单、/sw.js Service Worker 与内嵌 192/512 PNG 图标（/icons/icon-192.png、/icons/icon-512.png），声明独立窗口显示、主题色与上传/下载快捷方式；上传、下载、403 页面统一接入 manifest、theme-color、apple-touch-icon 与 Service Worker 注册，响应 CSP 增加 manifest-src/worker-src 'self'；PWA 安装与 Service Worker 仅在 localhost 或受信任 HTTPS 等安全上下文生效，普通 HTTP 局域网仍可正常收发文件",
+            "- Service Worker 安装时缓存清单/图标静态资源，激活时清理旧版本缓存；页面导航网络优先并在断网/接收方离线时回退已缓存页面壳或离线提示页，/i18n.json 网络优先回退缓存；所有 /api/ 上传下载接口与 Range 请求完全直连不拦截；网页互传关闭时 PWA 静态资源仍可访问以便离线壳展示关闭原因页；新增 lanTempWebPwa0661ForTest() 9 项自检与 lanTempWebPwa0661ForTestHook()；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.660",
         title: "网页互传大文件分片与断点续传（参考 LocalSend Web Share 上传链路）",
         body: [
