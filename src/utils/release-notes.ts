@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.622",
+        title: "临时传送取消立即中断请求并通知对端清理会话",
+        body: [
+            "- 参考 LocalSend 既有提交 `e05d12a9`（stop a send session that was cancelled while prepare-upload was answering）、`84b17d4b`（let cancellation interrupt reading prepare-upload and upload responses）与 `0b4639ad`（remove the file of an upload that did not complete）：私有临时传送协议（插件间直传）的 HTTP 请求补齐取消信号支持，取消发送后不再等到 20 秒/120 秒请求超时或 600ms 轮询睡眠结束，而是立即中断在途状态查询、分片上传与退避等待",
+            "- offer 请求在途时取消会先给已到达的响应 500ms 宽限期，拿到对端会话编号后立即 POST 通知对端取消，避免对端留下孤立待接收会话；取消发生在等待确认或分片上传阶段时，中断请求后统一 best-effort 通知对端清理会话与未完成暂存分片，并保留 AbortError 让界面按“已取消”收尾；普通上传失败仍保留原始错误并通知对端清理",
+            "- 新增 `tempAbortError`、`tempWaitAbortable`、`tempRequest` 第 6 个 `signal` 参数与 `lanTempCancel0622ForTest` 6 项真实本地 HTTP 桩自检（`offer_abort_cancels_remote_session`、`upload_abort_interrupts_request_and_cancels`、`pending_wait_abort_cancels_and_stops_sleep`、`offer_hang_aborts_after_grace`、`pre_aborted_signal_rejects_immediately`、`upload_failure_preserves_error_and_cancels`）及 `src/index.ts` 的 `lanTempCancel0622ForTestHook`；全部改动并入现有 `src/api/lan-sync-temp.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.621",
         title: "临时传送发送与共享下载进度按 50 次/秒节流",
         body: [

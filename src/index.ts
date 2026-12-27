@@ -556,6 +556,7 @@ import {
     lanTempDngRenamePreview0619ForTest,
     lanTempAutoPick0620ForTest,
     lanTempProgress0621ForTest,
+    lanTempCancel0622ForTest,
     lanTempFavoritePin0581ForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     handleLanTempRequest,
@@ -13300,6 +13301,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 0.6.621 自检：临时传送高频进度按 20ms/50 次每秒采样节流，完成帧与阶段关键帧直通（参考 LocalSend 02e478ec / 22d6f2b7）。 */
     async lanTempProgress0621ForTestHook(): Promise<any> {
         return lanTempProgress0621ForTest();
+    }
+
+    /** 0.6.622 自检：私有临时传送取消立即中断请求并通知对端清理会话（参考 LocalSend e05d12a9 / 84b17d4b / 0b4639ad）。 */
+    async lanTempCancel0622ForTestHook(): Promise<any> {
+        return await lanTempCancel0622ForTest();
     }
 
     /** 0.6.620 仅测试使用：替换临时传送的系统文件选择器返回值，null 恢复真实选择器。 */

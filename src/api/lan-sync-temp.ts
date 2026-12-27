@@ -3867,6 +3867,204 @@ export function lanTempProgress0621ForTest(): any {
 }
 
 /**
+ * 0.6.622 自检：私有临时传送取消（参考 LocalSend e05d12a9 / 84b17d4b / 0b4639ad）。
+ * 使用真实本地 HTTP 桩验证：offer 响应宽限期内拿到会话号立即通知取消、等待/上传中途取消立即中断请求并通知取消、
+ * 取消请求无响应时按宽限期中断、已取消信号立即拒绝、普通上传失败仍通知取消并保留原始错误。
+ */
+export async function lanTempCancel0622ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const rec = (name: string, pass: boolean, detail: any = ""): void => {
+        checks.push({name, pass: !!pass, detail: typeof detail === "string" ? detail.slice(0, 600) : JSON.stringify(detail).slice(0, 600)});
+    };
+    const req = getNativeRequire();
+    if (!req) {
+        return {
+            ok: true,
+            skipped: true,
+            platform: "mobile",
+            checks,
+            skippedReason: "移动端无 Node http 模块，私有临时传送取消本地桩在桌面端实测",
+        };
+    }
+    const http = req("http");
+    const fs = req("fs");
+    const os = req("os");
+    const pathMod = req("path");
+    let tmpDir = "";
+    let server: any = null;
+    const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+    let currentMode = "";
+    const events: string[] = [];
+    const sendJson = (res: any, status: number, obj: any): void => {
+        if (!res || res.writableEnded || res.destroyed) return;
+        try {
+            res.statusCode = status;
+            res.setHeader("Content-Type", "application/json");
+            res.end(JSON.stringify(obj));
+        } catch { /* 连接可能已断开 */ }
+    };
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-cancel0622-"));
+        const fileAbs = pathMod.join(tmpDir, "a.bin");
+        fs.writeFileSync(fileAbs, Buffer.from("hello"));
+        server = http.createServer((request: any, res: any) => {
+            let u: URL;
+            try { u = new URL(request.url || "/", "http://127.0.0.1"); } catch { res.statusCode = 400; res.end(); return; }
+            const chunks: Buffer[] = [];
+            request.on("data", (c: Buffer) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+            request.on("end", () => {
+                const pathName = u.pathname;
+                let body: any = null;
+                try { body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : null; } catch { /* 非 JSON */ }
+                if (pathName.endsWith("/offer")) {
+                    events.push("offer-started");
+                    if (currentMode === "offer-hang") return;
+                    if (currentMode === "offer-delay") {
+                        setTimeout(() => {
+                            events.push("offer-responded");
+                            sendJson(res, 200, {id: "s-offer", status: "accepted", files: [{rel: "a.bin", size: 5}]});
+                        }, 140);
+                        return;
+                    }
+                    if (currentMode === "wait-pending") {
+                        events.push("offer-responded");
+                        sendJson(res, 200, {id: "s-wait", status: "pending", files: [{rel: "a.bin", size: 5}]});
+                        return;
+                    }
+                    events.push("offer-responded");
+                    sendJson(res, 200, {id: "s-upload", status: "accepted", files: [{rel: "a.bin", size: 5}]});
+                    return;
+                }
+                if (pathName.endsWith("/status")) {
+                    events.push("status-called");
+                    sendJson(res, 200, {status: "pending", files: [{rel: "a.bin", size: 5}]});
+                    return;
+                }
+                if (pathName.endsWith("/upload")) {
+                    if (currentMode === "upload-reject") {
+                        events.push("upload-rejected");
+                        sendJson(res, 400, {error: "boom-0622"});
+                        return;
+                    }
+                    events.push("upload-started");
+                    return; // 故意挂起响应，等待客户端取消中断
+                }
+                if (pathName.endsWith("/cancel")) {
+                    events.push(`cancel:${body?.id}:${body?.reason}`);
+                    sendJson(res, 200, {ok: true});
+                    return;
+                }
+                sendJson(res, 200, {ok: true});
+            });
+        });
+        await new Promise<void>((resolve, reject) => {
+            server.once("error", reject);
+            server.listen(0, "127.0.0.1", () => resolve());
+        });
+        const addr = server.address?.();
+        const baseUrl = `http://127.0.0.1:${Number(addr?.port) || 0}`;
+        const conn: LanTempConnection = {baseUrl, token: "tok-0622", peerId: "peer-0622"};
+        const waitEvent = async (marker: string, timeoutMs = 1800): Promise<boolean> => {
+            const deadline = Date.now() + timeoutMs;
+            while (Date.now() < deadline) {
+                if (events.some(e => e === marker || e.startsWith(marker))) return true;
+                await delay(5);
+            }
+            return false;
+        };
+        const runCase = async (
+            modeName: string,
+            opts: {waitMarker?: string; abortDelayMs?: number; preAbort?: boolean} = {},
+        ): Promise<{result: any; events: string[]; elapsed: number}> => {
+            currentMode = modeName;
+            events.length = 0;
+            const controller = new AbortController();
+            if (opts.preAbort) controller.abort();
+            const startedAt = Date.now();
+            let abortedAt = startedAt;
+            const promise = lanTempSendPaths(conn, [fileAbs], {signal: controller.signal, waitTimeoutMs: 5000})
+                .then(res => ({ok: true, res}), err => ({ok: false, err}));
+            if (opts.waitMarker) {
+                const seen = await waitEvent(opts.waitMarker, 1800);
+                if (opts.abortDelayMs) await delay(opts.abortDelayMs);
+                abortedAt = Date.now();
+                controller.abort();
+                if (!seen) events.push("missing-marker:" + opts.waitMarker);
+            }
+            const timeout = delay(2500).then(() => ({ok: false, err: {name: "TestTimeout", message: "case timeout"}}));
+            const result: any = await Promise.race([promise, timeout]);
+            await delay(70);
+            return {result, events: [...events], elapsed: Date.now() - abortedAt};
+        };
+
+        try {
+            const offerAbort = await runCase("offer-delay", {waitMarker: "offer-started", abortDelayMs: 20});
+            rec("offer_abort_cancels_remote_session",
+                offerAbort.result?.ok === false
+                && offerAbort.result?.err?.name === "AbortError"
+                && offerAbort.events.includes("cancel:s-offer:已取消")
+                && offerAbort.elapsed < 1200,
+                {name: offerAbort.result?.err?.name, events: offerAbort.events, elapsed: offerAbort.elapsed});
+
+            const uploadAbort = await runCase("upload-hang", {waitMarker: "upload-started", abortDelayMs: 20});
+            rec("upload_abort_interrupts_request_and_cancels",
+                uploadAbort.result?.ok === false
+                && uploadAbort.result?.err?.name === "AbortError"
+                && uploadAbort.events.includes("cancel:s-upload:已取消")
+                && uploadAbort.elapsed < 1200,
+                {name: uploadAbort.result?.err?.name, events: uploadAbort.events, elapsed: uploadAbort.elapsed});
+
+            const pendingAbort = await runCase("wait-pending", {waitMarker: "offer-responded", abortDelayMs: 60});
+            rec("pending_wait_abort_cancels_and_stops_sleep",
+                pendingAbort.result?.ok === false
+                && pendingAbort.result?.err?.name === "AbortError"
+                && pendingAbort.events.includes("cancel:s-wait:已取消")
+                && pendingAbort.elapsed < 450,
+                {name: pendingAbort.result?.err?.name, events: pendingAbort.events, elapsed: pendingAbort.elapsed});
+
+            const offerHang = await runCase("offer-hang", {waitMarker: "offer-started"});
+            rec("offer_hang_aborts_after_grace",
+                offerHang.result?.ok === false
+                && offerHang.result?.err?.name === "AbortError"
+                && offerHang.elapsed >= 400 && offerHang.elapsed < 1600
+                && !offerHang.events.some(e => e.startsWith("cancel:")),
+                {name: offerHang.result?.err?.name, events: offerHang.events, elapsed: offerHang.elapsed});
+
+            const preAbort = await runCase("offer-delay", {preAbort: true});
+            rec("pre_aborted_signal_rejects_immediately",
+                preAbort.result?.ok === false
+                && preAbort.result?.err?.name === "AbortError"
+                && preAbort.events.length === 0
+                && preAbort.elapsed < 300,
+                {name: preAbort.result?.err?.name, events: preAbort.events, elapsed: preAbort.elapsed});
+
+            const uploadReject = await runCase("upload-reject");
+            rec("upload_failure_preserves_error_and_cancels",
+                uploadReject.result?.ok === false
+                && uploadReject.result?.err?.name !== "AbortError"
+                && /boom-0622/.test(String(uploadReject.result?.err?.message || ""))
+                && uploadReject.events.includes("cancel:s-upload:发送失败或已取消")
+                && uploadReject.elapsed < 1000,
+                {name: uploadReject.result?.err?.name, message: uploadReject.result?.err?.message, events: uploadReject.events, elapsed: uploadReject.elapsed});
+        } catch (e: any) {
+            rec("test_harness", false, String(e?.stack || e));
+        }
+    } catch (e: any) {
+        rec("setup_failed", false, String(e?.stack || e));
+    } finally {
+        try { server?.closeAllConnections?.(); } catch { /* 忽略 */ }
+        try { server?.close?.(); } catch { /* 忽略 */ }
+        try { if (tmpDir) fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+    }
+    return {
+        ok: checks.length > 0 && checks.every(c => c.pass),
+        skipped: false,
+        platform: isMobileFrontend() ? "mobile" : "desktop",
+        checks,
+    };
+}
+
+/**
  * 计算接收进度统计：整体百分比、瞬时平滑速度、剩余时间、已完成文件数与当前接收文件。
  * prev 为上一次轮询样本；未提供时速度按 0 处理（等待下一轮计算）。
  * 累计字节少于 500 KiB 时不估算速度与剩余时间（与发送进度同口径，参考 LocalSend 8e999736）。
@@ -8408,7 +8606,9 @@ async function tempRequest(
     method: "GET" | "POST",
     body: any | undefined,
     timeoutMs = 15000,
+    signal?: AbortSignal,
 ): Promise<any> {
+    if (signal?.aborted) throw tempAbortError();
     const baseUrl = tempNormalizeBase(conn.baseUrl);
     const token = String(conn.token || "").trim();
     if (!token) throw new Error("缺少临时传送令牌（请重新从连接码或附近设备获取）");
@@ -8433,11 +8633,14 @@ async function tempRequest(
     try {
         resp = await localHttp(baseUrl + urlPath, method, requestHeaders, payload, timeoutMs, {
             maxResponseBytes: LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
+            signal,
         });
     } catch (e) {
-        const safeErr = redactLanTempHttpErrorText((e as Error)?.message || e);
+        const aborted = signal?.aborted === true || String((e as any)?.name || "") === "AbortError";
+        const safeErr = aborted ? "已取消" : redactLanTempHttpErrorText((e as Error)?.message || e);
         try { recordLanHttpLog({direction: "out", source: "temp", method, path: urlPath, status: 0, ms: Date.now() - logStartedAt, bytes: 0, peer: logPeer, tls: /^https:/i.test(baseUrl)}); } catch { /* 忽略 */ }
         recordLanDeviceOutbound({peerId: conn.peerId, baseUrl, ok: false, error: safeErr});
+        if (aborted) throw tempAbortError();
         const bounded = /响应体过大|响应不完整|响应被截断/.test(safeErr);
         throw new Error(`${bounded ? "临时传送响应异常" : `无法连接 ${redactLanTempHttpErrorText(baseUrl)}`}: ${safeErr}`);
     }
@@ -12336,12 +12539,44 @@ export async function lanTempPing(conn: LanTempConnection, timeoutMs = 6000): Pr
     return await tempRequest(conn, "/api/lan-sync/temp/ping", "GET", undefined, timeoutMs);
 }
 
+function tempAbortError(): Error {
+    const err = new Error("已取消");
+    err.name = "AbortError";
+    return err;
+}
+
 function checkAbort(signal?: AbortSignal): void {
-    if (signal?.aborted) {
-        const err = new Error("已取消");
-        err.name = "AbortError";
-        throw err;
-    }
+    if (signal?.aborted) throw tempAbortError();
+}
+
+/** 可取消等待：取消信号触发时立即结束等待并抛出 AbortError（不等本轮 sleep 跑完）。 */
+function tempWaitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.reject(tempAbortError());
+    const delay = Math.max(0, Number(ms) || 0);
+    return new Promise<void>((resolve, reject) => {
+        let timer: any = null;
+        const cleanup = (): void => {
+            if (timer) {
+                clearTimeout(timer);
+                timer = null;
+            }
+            try { signal?.removeEventListener("abort", onAbort); } catch { /* 忽略 */ }
+        };
+        const onAbort = (): void => {
+            cleanup();
+            reject(tempAbortError());
+        };
+        timer = setTimeout(() => {
+            cleanup();
+            resolve();
+        }, delay);
+        try {
+            signal?.addEventListener("abort", onAbort, {once: true});
+        } catch {
+            cleanup();
+            reject(tempAbortError());
+        }
+    });
 }
 
 interface TempSendScanEntry {
@@ -12846,6 +13081,27 @@ async function lanTempSendPathsInner(
         }
     }
     checkAbort(opts.signal);
+    const outerSignal = opts.signal;
+    // 参考 LocalSend e05d12a9 / 84b17d4b：取消发生在 offer 请求在途时，先给已到达的响应短暂宽限期拿到会话编号，
+    // 以便立即通知对端取消其刚创建的会话；宽限期仍无响应才真正中断 HTTP 读取，避免留下孤立待接收会话。
+    const offerController = new AbortController();
+    let offerSettled = false;
+    let offerAbortTimer: any = null;
+    const onOfferAbort = (): void => {
+        if (offerSettled || offerController.signal.aborted || offerAbortTimer) return;
+        offerAbortTimer = setTimeout(() => {
+            offerAbortTimer = null;
+            try { offerController.abort(); } catch { /* 忽略 */ }
+        }, LOCALSEND_CANCEL_RESPONSE_GRACE_MS);
+        try { offerAbortTimer?.unref?.(); } catch { /* 忽略 */ }
+    };
+    if (outerSignal) {
+        if (outerSignal.aborted) {
+            offerController.abort();
+        } else {
+            outerSignal.addEventListener("abort", onOfferAbort, {once: true});
+        }
+    }
     let offer: any;
     try {
         offer = await tempRequest(requestConn, "/api/lan-sync/temp/offer", "POST", {
@@ -12858,65 +13114,79 @@ async function lanTempSendPathsInner(
                 mtimeMs: f.mtimeMs,
                 ...(f.sha256 ? {sha256: f.sha256} : {}),
             })),
-        }, 20000);
+        }, 20000, offerController.signal);
     } catch (e) {
+        if (outerSignal?.aborted) throw tempAbortError();
         const raw: any = e;
         const err: any = new Error(`发送请求失败: ${redactLanTempHttpErrorText((e as Error)?.message || e)}`);
         err.status = raw?.status;
         err.data = raw?.data;
         throw err;
+    } finally {
+        offerSettled = true;
+        if (offerAbortTimer) {
+            clearTimeout(offerAbortTimer);
+            offerAbortTimer = null;
+        }
+        try { outerSignal?.removeEventListener("abort", onOfferAbort); } catch { /* 忽略 */ }
     }
     const id = String(offer?.id || "");
     if (!id) throw new Error("对端未返回临时传送编号");
     const files: LanTempFileEntry[] = Array.isArray(offer?.files) ? offer.files : scan.map(f => ({rel: f.rel, size: f.size}));
-    report({
-        stage: "waiting",
-        message: offer?.status === "accepted" ? "对方已接受，准备发送…" : "等待对方确认接收…",
-        current: 0,
-        total: files.length,
-        bytesDone: 0,
-        bytesTotal: totalBytes,
-        transferId: id,
-    });
-    const waitDeadline = Date.now() + Math.max(5000, Number(opts.waitTimeoutMs) || TEMP_STATUS_WAIT_MS);
-    let status = String(offer?.status || "pending");
-    while (status === "pending") {
-        checkAbort(opts.signal);
-        if (Date.now() > waitDeadline) {
-            try {
-                await tempRequest(requestConn, "/api/lan-sync/temp/cancel", "POST", {id, reason: "等待确认超时"}, 6000);
-            } catch { /* 忽略 */ }
-            throw new Error("等待对方确认超时，已取消发送");
-        }
-        await new Promise(r => setTimeout(r, 600));
-        checkAbort(opts.signal);
-        const st = await tempRequest(requestConn, `/api/lan-sync/temp/status?id=${encodeURIComponent(id)}`, "GET", undefined, 8000);
-        status = String(st?.status || "pending");
-        if (status === "rejected") throw new Error("对方拒绝了接收");
-        if (status === "cancelled") throw new Error("对方已取消接收");
-        if (status === "expired") throw new Error("接收请求已过期");
-        if (status === "failed") throw new Error(st?.error || "接收方处理失败");
-        if (status === "accepted" || status === "receiving") break;
-    }
-    if (status !== "accepted" && status !== "receiving" && status !== "completed") {
-        throw new Error(`对方未接受请求（${status}）`);
-    }
-    // 接收方可能在确认前跳过/重命名了文件：以最终 status 里的清单为准（顺序仍与 offer 一致）。
-    try {
-        const finalSt: any = await tempRequest(requestConn, `/api/lan-sync/temp/status?id=${encodeURIComponent(id)}`, "GET", undefined, 8000);
-        if (Array.isArray(finalSt?.files) && finalSt.files.length === files.length) {
-            for (let i = 0; i < files.length; i++) {
-                files[i] = {...files[i], ...finalSt.files[i]};
-            }
-        }
-    } catch { /* 状态拉取失败时沿用 offer 清单 */ }
     let bytesDone = 0;
     const sentFiles: string[] = [];
     const skippedFiles: string[] = [];
     const sentPaths: string[] = [];
     const totalFiles = files.length;
+    let cancelReason = "发送失败或已取消";
+    let skipCancelOnError = false;
     try {
+        // 参考 LocalSend e05d12a9：取消发生在 offer 响应返回途中时，拿到对端会话编号后立即通知对端取消。
+        if (outerSignal?.aborted) throw tempAbortError();
+        report({
+            stage: "waiting",
+            message: offer?.status === "accepted" ? "对方已接受，准备发送…" : "等待对方确认接收…",
+            current: 0,
+            total: files.length,
+            bytesDone: 0,
+            bytesTotal: totalBytes,
+            transferId: id,
+        });
+        const waitDeadline = Date.now() + Math.max(5000, Number(opts.waitTimeoutMs) || TEMP_STATUS_WAIT_MS);
+        let status = String(offer?.status || "pending");
+        while (status === "pending") {
+            checkAbort(outerSignal);
+            if (Date.now() > waitDeadline) {
+                cancelReason = "等待确认超时";
+                throw new Error("等待对方确认超时，已取消发送");
+            }
+            await tempWaitAbortable(600, outerSignal);
+            checkAbort(outerSignal);
+            const st = await tempRequest(requestConn, `/api/lan-sync/temp/status?id=${encodeURIComponent(id)}`, "GET", undefined, 8000, outerSignal);
+            status = String(st?.status || "pending");
+            if (status === "rejected") { skipCancelOnError = true; throw new Error("对方拒绝了接收"); }
+            if (status === "cancelled") { skipCancelOnError = true; throw new Error("对方已取消接收"); }
+            if (status === "expired") { skipCancelOnError = true; throw new Error("接收请求已过期"); }
+            if (status === "failed") { skipCancelOnError = true; throw new Error(st?.error || "接收方处理失败"); }
+            if (status === "accepted" || status === "receiving") break;
+        }
+        if (status !== "accepted" && status !== "receiving" && status !== "completed") {
+            throw new Error(`对方未接受请求（${status}）`);
+        }
+        // 接收方可能在确认前跳过/重命名了文件：以最终 status 里的清单为准（顺序仍与 offer 一致）。
+        try {
+            const finalSt: any = await tempRequest(requestConn, `/api/lan-sync/temp/status?id=${encodeURIComponent(id)}`, "GET", undefined, 8000, outerSignal);
+            if (Array.isArray(finalSt?.files) && finalSt.files.length === files.length) {
+                for (let i = 0; i < files.length; i++) {
+                    files[i] = {...files[i], ...finalSt.files[i]};
+                }
+            }
+        } catch (e) {
+            if (outerSignal?.aborted || String((e as any)?.name || "") === "AbortError") throw tempAbortError();
+            /* 状态拉取失败时沿用 offer 清单 */
+        }
         for (let i = 0; i < totalFiles; i++) {
+            checkAbort(outerSignal);
             const entry = files[i];
             const local = scan[i];
             if (entry.skipped === true) {
@@ -12949,13 +13219,14 @@ async function lanTempSendPathsInner(
                 });
                 let uploadRes: any = null;
                 for (let attempt = 0; attempt < 3; attempt++) {
-                    checkAbort(opts.signal);
+                    checkAbort(outerSignal);
                     try {
                         uploadRes = await tempRequest(requestConn, "/api/lan-sync/temp/upload", "POST", {
                             id, index: i, offset: 0, total: 0, data: "",
-                        }, 60000);
+                        }, 60000, outerSignal);
                         break;
                     } catch (e: any) {
+                        if (outerSignal?.aborted || String(e?.name || "") === "AbortError") throw tempAbortError();
                         const attemptNo = Math.max(1, Number(e?.data?.attempt) || attempt + 1);
                         const maxAttempts = Math.max(attemptNo, Number(e?.data?.maxAttempts) || 3);
                         if (Number(e?.status) === 422 && e?.data?.checksumMismatch === true && attemptNo < maxAttempts) {
@@ -13016,7 +13287,7 @@ async function lanTempSendPathsInner(
                 let lastErr: unknown = null;
                 let resync = false;
                 for (let attempt = 0; attempt < 4; attempt++) {
-                    checkAbort(opts.signal);
+                    checkAbort(outerSignal);
                     try {
                         res = await tempRequest(requestConn, "/api/lan-sync/temp/upload", "POST", {
                             id,
@@ -13024,9 +13295,10 @@ async function lanTempSendPathsInner(
                             offset,
                             total: size,
                             data: chunkBase64,
-                        }, 120000);
+                        }, 120000, outerSignal);
                         break;
                     } catch (e: any) {
+                        if (outerSignal?.aborted || String(e?.name || "") === "AbortError") throw tempAbortError();
                         lastErr = e;
                         const httpStatus = Number(e?.status) || 0;
                         if (httpStatus === 422 && e?.data?.checksumMismatch === true) {
@@ -13055,7 +13327,7 @@ async function lanTempSendPathsInner(
                             break;
                         }
                         if (httpStatus >= 400 && httpStatus < 500) throw e;
-                        if (attempt < 3) await new Promise(r => setTimeout(r, 700 * (attempt + 1)));
+                        if (attempt < 3) await tempWaitAbortable(700 * (attempt + 1), outerSignal);
                     }
                 }
                 if (resync) continue;
@@ -13075,10 +13347,15 @@ async function lanTempSendPathsInner(
             }
         }
     } catch (e) {
-        checkAbort(opts.signal);
-        try {
-            await tempRequest(requestConn, "/api/lan-sync/temp/cancel", "POST", {id, reason: "发送失败或已取消"}, 6000);
-        } catch { /* 忽略 */ }
+        const cancelled = outerSignal?.aborted === true || String((e as any)?.name || "") === "AbortError";
+        if (cancelled) cancelReason = "已取消";
+        // 取消/失败统一 best-effort 通知对端清理会话与未完成暂存分片；不再因为本地已取消而跳过通知。
+        if (!skipCancelOnError) {
+            try {
+                await tempRequest(requestConn, "/api/lan-sync/temp/cancel", "POST", {id, reason: cancelReason}, 6000);
+            } catch { /* 忽略 */ }
+        }
+        if (cancelled) throw tempAbortError();
         throw e instanceof Error ? e : new Error(String(e));
     }
     if (sentFiles.length === 0 && skippedFiles.length > 0) {
