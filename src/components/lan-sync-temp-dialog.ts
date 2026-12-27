@@ -2291,7 +2291,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     };
 
     const renderHistory = (force = false): void => {
-        const list = listLanTempHistory(60);
+        const list = listLanTempHistory(60, plugin);
         let html = "";
         if (!list.length) {
             html = `<div class="syfe-lantemp__empty">暂无接收历史；收到文件后会记录文件名、来源、大小与保存位置（仅保存在本机）。</div>`;
@@ -3361,7 +3361,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         await openLanTempReceiveFolder(dir, true);
     });
     q<HTMLButtonElement>("#syfe-lantemp-clear-history").addEventListener("click", () => {
-        const count = listLanTempHistory().length;
+        const count = listLanTempHistory(0, plugin).length;
         if (!count) {
             showMessage("接收历史已为空", 1800, "info");
             return;
@@ -3394,7 +3394,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             || actionEl.getAttribute("data-history-copy")
             || actionEl.getAttribute("data-history-remove")
             || "");
-        const entry: LanTempHistoryEntry | undefined = listLanTempHistory().find(item => item.id === id);
+        const entry: LanTempHistoryEntry | undefined = listLanTempHistory(0, plugin).find(item => item.id === id);
         if (!entry) {
             showMessage("历史记录不存在", 2000, "error");
             renderHistory(true);
@@ -3445,7 +3445,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         if (removeEl) {
             e.preventDefault();
-            removeLanTempHistoryEntry(id);
+            removeLanTempHistoryEntry(id, plugin);
             renderHistory(true);
             showMessage("已从接收历史移除（文件未删除）", 2200, "info");
         }

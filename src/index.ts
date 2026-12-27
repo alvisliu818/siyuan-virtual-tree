@@ -503,12 +503,15 @@ import {
     listLanTempFavorites,
     listLanTempHistory,
     listLanTempTransfers,
+    normalizeLanTempHistoryMax,
     normalizeLanTempPin,
     normalizeLanTempSha256,
     parseLanTempConnectionString,
+    pushLanTempHistoryForTest,
     rejectLanTempTransfer,
     removeLanTempFavorite,
     removeLanTempHistoryEntry,
+    sliceLanTempHistory,
     resetLanTempState,
     resetLanTempPinFailures,
     resetLanTempDownloadShareForTest,
@@ -2454,6 +2457,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanTempCreateChecksumsInput?: HTMLInputElement;
     private lanTempVerifyChecksumsInput?: HTMLInputElement;
     private lanTempSaveHistoryInput?: HTMLInputElement;
+    private lanTempHistoryMaxInput?: HTMLInputElement;
     private lanTempLocalSendCompatInput?: HTMLInputElement;
     private lanTempWebShareEnabledInput?: HTMLInputElement;
     private lanTempWebShareAutoAcceptInput?: HTMLInputElement;
@@ -13406,6 +13410,128 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return {skipped: false, checks, ok: checks.length === 6 && checks.every(c => c.pass === true)};
     }
 
+    /** 0.6.659 自检：临时接收历史保留条数配置（参考 LocalSend c95a1893 调整接收历史上限）。 */
+    async lanTempHistoryMax0659ForTestHook(): Promise<any> {
+        const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+        const add = (name: string, pass: boolean, detail?: any): void => {
+            checks.push({name, pass: pass === true, detail});
+        };
+        const plugin = this as any;
+        const origConfig = plugin.config;
+        const hadConfig = !!origConfig;
+        if (!plugin.config) plugin.config = {};
+        const cfg = plugin.config;
+        const hasOrig = Object.prototype.hasOwnProperty.call(cfg, "lanTempHistoryMax");
+        const origMax = cfg.lanTempHistoryMax;
+        const origSaveHistory = cfg.lanTempSaveHistory;
+        const histKey = "syfe.lanTemp.history.v1";
+        let origRaw: string | null = null;
+        try { origRaw = localStorage.getItem(histKey); } catch { /* 忽略 */ }
+        try {
+            const defaults = [
+                normalizeLanTempHistoryMax(undefined), normalizeLanTempHistoryMax(null),
+                normalizeLanTempHistoryMax(""), normalizeLanTempHistoryMax("abc"),
+                normalizeLanTempHistoryMax(0), normalizeLanTempHistoryMax(-3),
+            ];
+            const normalized = [
+                normalizeLanTempHistoryMax("30"), normalizeLanTempHistoryMax(1),
+                normalizeLanTempHistoryMax(2.9), normalizeLanTempHistoryMax(" 45 "),
+                normalizeLanTempHistoryMax(99999), normalizeLanTempHistoryMax(5000),
+            ];
+            add("default_and_bounds",
+                defaults.every(v => v === 500)
+                && normalized[0] === 30 && normalized[1] === 1 && normalized[2] === 2
+                && normalized[3] === 45 && normalized[4] === 5000 && normalized[5] === 5000
+                && (DEFAULT_CONFIG as any)?.lanTempHistoryMax === 500,
+                {defaults, normalized});
+
+            const src = Array.from({length: 40}, (_, i) => ({id: `i${i}`}));
+            const s30 = sliceLanTempHistory(src, 30);
+            const sDefault = sliceLanTempHistory(src, undefined);
+            const sOne = sliceLanTempHistory(src, 1);
+            const sHuge = sliceLanTempHistory(src, 99999);
+            add("slice_entries_by_limit",
+                s30.length === 30 && s30[0].id === "i0" && s30[29].id === "i29"
+                && sDefault.length === 40 && sOne.length === 1 && sOne[0].id === "i0"
+                && sHuge.length === 40 && src.length === 40,
+                {l30: s30.length, lDefault: sDefault.length, lOne: sOne.length, lHuge: sHuge.length});
+
+            localStorage.removeItem(histKey);
+            cfg.lanTempSaveHistory = true;
+            cfg.lanTempHistoryMax = 5;
+            for (let i = 1; i <= 8; i++) pushLanTempHistoryForTest(plugin, `f${i}.txt`);
+            const list5 = listLanTempHistory(0, plugin);
+            const stored5 = JSON.parse(localStorage.getItem(histKey) || "[]");
+            cfg.lanTempHistoryMax = 30;
+            for (let i = 9; i <= 38; i++) pushLanTempHistoryForTest(plugin, `f${i}.txt`);
+            const list30 = listLanTempHistory(100, plugin);
+            const stored30 = JSON.parse(localStorage.getItem(histKey) || "[]");
+            const list60 = listLanTempHistory(60, plugin);
+            add("push_and_list_use_plugin_limit",
+                list5.length === 5 && list5[0].fileName === "f8.txt" && list5[4].fileName === "f4.txt"
+                && stored5.length === 5
+                && list30.length === 30 && list30[0].fileName === "f38.txt" && list30[29].fileName === "f9.txt"
+                && stored30.length === 30 && list60.length === 30,
+                {l5: list5.length, first5: list5[0]?.fileName, l30: list30.length, first30: list30[0]?.fileName, last30: list30[29]?.fileName, stored30: stored30.length});
+
+            cfg.lanTempHistoryMax = 5;
+            const view5 = listLanTempHistory(0, plugin);
+            const view3 = listLanTempHistory(3, plugin);
+            const storedStill30 = JSON.parse(localStorage.getItem(histKey) || "[]").length;
+            cfg.lanTempHistoryMax = 30;
+            const viewBack30 = listLanTempHistory(0, plugin);
+            add("list_view_respects_current_limit_without_early_truncate",
+                view5.length === 5 && view3.length === 3 && storedStill30 === 30 && viewBack30.length === 30,
+                {view5: view5.length, view3: view3.length, storedStill30, viewBack30: viewBack30.length});
+
+            localStorage.removeItem(histKey);
+            cfg.lanTempHistoryMax = 3;
+            for (let i = 1; i <= 5; i++) pushLanTempHistoryForTest(plugin, `r${i}.txt`);
+            const beforeRemove = listLanTempHistory(0, plugin);
+            const removeId = beforeRemove[0]?.id || "";
+            removeLanTempHistoryEntry(removeId, plugin);
+            const afterRemove = listLanTempHistory(0, plugin);
+            const storedAfterRemove = JSON.parse(localStorage.getItem(histKey) || "[]");
+            add("remove_uses_plugin_limit",
+                beforeRemove.length === 3 && beforeRemove[0]?.fileName === "r5.txt"
+                && afterRemove.length === 2 && afterRemove[0]?.fileName === "r4.txt" && afterRemove[1]?.fileName === "r3.txt"
+                && storedAfterRemove.length === 2 && !storedAfterRemove.some((item: any) => item.id === removeId),
+                {before: beforeRemove.map((x: any) => x.fileName), after: afterRemove.map((x: any) => x.fileName), stored: storedAfterRemove.length});
+
+            let backupOk = false;
+            let backupDetail: any = null;
+            cfg.lanTempHistoryMax = 30;
+            const exported = serializeLanSyncConfigBackup(plugin);
+            const cfg30 = JSON.parse(exported.json).config || {};
+            const dst30: any = {config: {}};
+            await applyLanSyncConfigBackup(dst30, exported.json);
+            cfg.lanTempHistoryMax = 1;
+            const exported1 = serializeLanSyncConfigBackup(plugin);
+            const cfg1 = JSON.parse(exported1.json).config || {};
+            const dst1: any = {config: {}};
+            await applyLanSyncConfigBackup(dst1, exported1.json);
+            backupOk = cfg30.lanTempHistoryMax === 30 && (dst30.config || {}).lanTempHistoryMax === 30
+                && cfg1.lanTempHistoryMax === 1 && (dst1.config || {}).lanTempHistoryMax === 1;
+            backupDetail = {
+                exported30: cfg30.lanTempHistoryMax, imported30: (dst30.config || {}).lanTempHistoryMax,
+                exported1: cfg1.lanTempHistoryMax, imported1: (dst1.config || {}).lanTempHistoryMax,
+            };
+            add("backup_roundtrip_preserves_history_max", backupOk, backupDetail);
+        } catch (e) {
+            add("hook_exception", false, String((e as Error)?.stack || e));
+        } finally {
+            if (hasOrig) cfg.lanTempHistoryMax = origMax;
+            else delete cfg.lanTempHistoryMax;
+            cfg.lanTempSaveHistory = origSaveHistory;
+            try {
+                if (origRaw === null) localStorage.removeItem(histKey);
+                else localStorage.setItem(histKey, origRaw);
+            } catch { /* 忽略 */ }
+            if (!hadConfig) delete plugin.config;
+        }
+        return {skipped: false, checks, ok: checks.length === 6 && checks.every(c => c.pass === true)};
+    }
+
     /** 0.6.656 自检：发现公告携带本机网卡地址开关（参考 Syncthing Options.AnnounceLANAddresses）。 */
     async lanDiscoveryAnnounceAddresses0656ForTestHook(): Promise<any> {
         const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -14816,7 +14942,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     async lanTempHistoryInfoOpenForTest(id: string): Promise<any> {
-        const entry = listLanTempHistory().find(item => item.id === id);
+        const entry = listLanTempHistory(0, this).find(item => item.id === id);
         if (entry) openLanTempHistoryInfoDialog(entry);
         await new Promise(resolve => setTimeout(resolve, 120));
         return readLanTempHistoryInfoSnapshot();
@@ -22534,7 +22660,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanTempSaveHistoryInput.id = "syfe-ls-settings-temp-save-history";
         this.lanTempSaveHistoryInput.type = "checkbox";
         this.lanTempSaveHistoryInput.className = "b3-switch";
-        addRow("lanSync", "保存临时接收历史", "默认开启：在本机记录已接收文件的文件名、大小、发送方、留言、时间与保存路径（最多 500 条，不保存文件内容），可在「局域网临时传送 → 接收文件」里查看、打开位置、复制路径或清空", this.lanTempSaveHistoryInput);
+        addRow("lanSync", "保存临时接收历史", "默认开启：在本机记录已接收文件的文件名、大小、发送方、留言、时间与保存路径（保留条数由下方「临时接收历史保留条数」控制，默认 500 条，不保存文件内容），可在「局域网临时传送 → 接收文件」里查看、打开位置、复制路径或清空", this.lanTempSaveHistoryInput);
+
+        this.lanTempHistoryMaxInput = document.createElement("input");
+        this.lanTempHistoryMaxInput.id = "syfe-ls-settings-temp-history-max";
+        this.lanTempHistoryMaxInput.type = "number";
+        this.lanTempHistoryMaxInput.className = "b3-text-field";
+        this.lanTempHistoryMaxInput.min = "1";
+        this.lanTempHistoryMaxInput.max = "5000";
+        this.lanTempHistoryMaxInput.step = "1";
+        addRow("lanSync", "临时接收历史保留条数", "默认 500（范围 1~5000，非法/空/0 保存时回退默认值，超过 5000 自动收敛）；仅限制本机接收历史保存与展示的条数，不删除已接收文件；设为 30 可对齐局域网互传客户端的精简历史上限策略", this.lanTempHistoryMaxInput);
 
         this.lanTempLocalSendCompatInput = document.createElement("input");
         this.lanTempLocalSendCompatInput.id = "syfe-ls-settings-temp-localsend-compat";
@@ -23766,6 +23901,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanTempCreateChecksumsInput) this.lanTempCreateChecksumsInput.checked = this.config.lanTempCreateChecksums === true;
         if (this.lanTempVerifyChecksumsInput) this.lanTempVerifyChecksumsInput.checked = this.config.lanTempVerifyChecksums !== false;
         if (this.lanTempSaveHistoryInput) this.lanTempSaveHistoryInput.checked = this.config.lanTempSaveHistory !== false;
+        if (this.lanTempHistoryMaxInput) this.lanTempHistoryMaxInput.value = String(normalizeLanTempHistoryMax(this.config.lanTempHistoryMax));
         if (this.lanTempLocalSendCompatInput) this.lanTempLocalSendCompatInput.checked = this.config.lanTempLocalSendCompat !== false;
         if (this.lanTempWebShareEnabledInput) this.lanTempWebShareEnabledInput.checked = this.config.lanTempWebShareEnabled === true;
         if (this.lanTempWebShareAutoAcceptInput) this.lanTempWebShareAutoAcceptInput.checked = this.config.lanTempWebShareAutoAccept === true;
@@ -24658,6 +24794,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanTempCreateChecksums: this.lanTempCreateChecksumsInput ? this.lanTempCreateChecksumsInput.checked : this.config.lanTempCreateChecksums === true,
             lanTempVerifyChecksums: this.lanTempVerifyChecksumsInput ? this.lanTempVerifyChecksumsInput.checked : this.config.lanTempVerifyChecksums !== false,
             lanTempSaveHistory: this.lanTempSaveHistoryInput ? this.lanTempSaveHistoryInput.checked : this.config.lanTempSaveHistory !== false,
+            lanTempHistoryMax: normalizeLanTempHistoryMax(this.lanTempHistoryMaxInput ? this.lanTempHistoryMaxInput.value : this.config.lanTempHistoryMax),
             lanTempLocalSendCompat: this.lanTempLocalSendCompatInput ? this.lanTempLocalSendCompatInput.checked : this.config.lanTempLocalSendCompat !== false,
             lanTempWebShareEnabled: this.lanTempWebShareEnabledInput ? this.lanTempWebShareEnabledInput.checked : this.config.lanTempWebShareEnabled === true,
             lanTempWebShareAutoAccept: this.lanTempWebShareAutoAcceptInput ? this.lanTempWebShareAutoAcceptInput.checked : this.config.lanTempWebShareAutoAccept === true,

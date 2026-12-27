@@ -252,6 +252,14 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.659",
+        title: "临时接收历史保留条数可配置（LocalSend c95a1893 历史上限思路）",
+        body: [
+            "- 参考 LocalSend 提交 c95a1893（reduce receive history size to 30 items）：临时接收历史此前硬编码最多 500 条改为设置页 lanSync 分组可配置「临时接收历史保留条数」，默认仍为 500（避免升级时静默截断既有历史），范围 1~5000，非法/空/0 保存时回退默认，超过 5000 自动收敛，可设为 30 对齐精简历史上限",
+            "- 接收历史读取、写入、列表展示与单条移除立即按当前配置裁剪，调低上限仅限制展示与后续写入、不删除已接收文件；配置备份导出/导入保留 lanTempHistoryMax 并校验 1~5000，诊断报告显示当前保留上限；新增 lanTempHistoryMax0659ForTest() 6 项自检与 lanTempHistoryMax0659ForTestHook()；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.658",
         title: "同步服务连接限额可配置（Syncthing ConnectionLimitEnough / ConnectionLimitMax 思路）",
         body: [

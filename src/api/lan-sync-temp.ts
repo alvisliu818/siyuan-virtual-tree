@@ -1689,13 +1689,35 @@ export function resetLanTempPinFailures(): void {
 
 // ===== 接收历史（参考 LocalSend ReceiveHistoryEntry，持久化 localStorage） =====
 
-function readTempHistory(): LanTempHistoryEntry[] {
+const TEMP_HISTORY_MAX_LIMIT = 5000;
+
+/** 规范化接收历史保留条数（参考 LocalSend c95a1893 调整历史上限；默认保持 500，范围 1~5000；0/非法/负数回退默认，避免意外清空历史）。 */
+export function normalizeLanTempHistoryMax(raw: any): number {
+    if (raw === undefined || raw === null || raw === "") return TEMP_HISTORY_MAX;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return TEMP_HISTORY_MAX;
+    const i = Math.floor(n);
+    if (i < 1) return TEMP_HISTORY_MAX;
+    return Math.min(TEMP_HISTORY_MAX_LIMIT, i);
+}
+
+/** 按配置上限裁剪接收历史列表（纯函数，供读写与自检复用）。 */
+export function sliceLanTempHistory<T>(list: T[], maxRaw?: any): T[] {
+    if (!Array.isArray(list)) return [];
+    return list.slice(0, normalizeLanTempHistoryMax(maxRaw));
+}
+
+function tempHistoryMaxFor(plugin?: any): number {
+    return normalizeLanTempHistoryMax(plugin?.config?.lanTempHistoryMax);
+}
+
+function readTempHistory(plugin?: any): LanTempHistoryEntry[] {
     try {
         const raw = localStorage.getItem(TEMP_HISTORY_KEY) || "";
         if (!raw) return [];
         const parsed = JSON.parse(raw);
         if (!Array.isArray(parsed)) return [];
-        return parsed.filter(item => item && typeof item === "object" && String(item.id || "")).map(item => ({
+        return sliceLanTempHistory(parsed.filter(item => item && typeof item === "object" && String(item.id || "")).map(item => ({
             id: String(item.id),
             transferId: String(item.transferId || ""),
             fileName: String(item.fileName || ""),
@@ -1709,27 +1731,27 @@ function readTempHistory(): LanTempHistoryEntry[] {
             sha256: item.sha256 ? String(item.sha256) : undefined,
             verified: item.verified === true,
             ...(item.isMessage === true ? {isMessage: true} : {}),
-        })).slice(0, TEMP_HISTORY_MAX);
+        })), tempHistoryMaxFor(plugin));
     } catch {
         return [];
     }
 }
 
-function writeTempHistory(list: LanTempHistoryEntry[]): void {
+function writeTempHistory(list: LanTempHistoryEntry[], plugin?: any): void {
     try {
-        localStorage.setItem(TEMP_HISTORY_KEY, JSON.stringify(list.slice(0, TEMP_HISTORY_MAX)));
+        localStorage.setItem(TEMP_HISTORY_KEY, JSON.stringify(sliceLanTempHistory(list, tempHistoryMaxFor(plugin))));
     } catch { /* 隐私模式/存储超限时忽略 */ }
 }
 
-export function listLanTempHistory(limit = 100): LanTempHistoryEntry[] {
+export function listLanTempHistory(limit = 100, plugin?: any): LanTempHistoryEntry[] {
     const max = Math.max(0, Math.floor(Number(limit) || 0));
-    return readTempHistory().slice(0, max || TEMP_HISTORY_MAX);
+    return readTempHistory(plugin).slice(0, max || tempHistoryMaxFor(plugin));
 }
 
-export function removeLanTempHistoryEntry(id: string): void {
+export function removeLanTempHistoryEntry(id: string, plugin?: any): void {
     const key = String(id || "");
     if (!key) return;
-    writeTempHistory(readTempHistory().filter(item => item.id !== key));
+    writeTempHistory(readTempHistory(plugin).filter(item => item.id !== key), plugin);
 }
 
 export function clearLanTempHistory(): void {
@@ -1744,9 +1766,25 @@ function pushTempHistory(plugin: any, entry: Omit<LanTempHistoryEntry, "id">): v
         id: "th" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
         ...entry,
     };
-    const list = readTempHistory();
+    const list = readTempHistory(plugin);
     list.unshift(full);
-    writeTempHistory(list);
+    writeTempHistory(list, plugin);
+}
+
+/** 自检用：向接收历史追加一条最小记录并应用当前配置上限。 */
+export function pushLanTempHistoryForTest(plugin: any, fileName: string): void {
+    pushTempHistory(plugin, {
+        transferId: "test-transfer",
+        fileName: String(fileName || ""),
+        fileSize: 1,
+        senderId: "test-peer",
+        senderName: "测试设备",
+        message: "",
+        path: `/tmp/${String(fileName || "")}`,
+        savedDir: "/tmp",
+        timestamp: Date.now(),
+        verified: true,
+    });
 }
 
 function recordTempHistory(plugin: any, state: LanTempIncomingState, file: LanTempSavedFile): void {

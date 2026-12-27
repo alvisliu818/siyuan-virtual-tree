@@ -66,7 +66,7 @@ import {lanSyncDataFolderPath, workspaceRuntimeRoot} from "../utils/external-sto
 import {deviceLocalRoot} from "../utils/sync-root";
 import {serializeLanSharedRoots} from "../utils/lan-shared-roots";
 import {lanCompressionLabel, parseLanLinks, filterPausedLanDialStatuses} from "../utils/lan-links";
-import {getLanTempWebSharePagesSnapshot, normalizeLanTempSendMode, listLanTempOutgoingJobs} from "./lan-sync-temp";
+import {getLanTempWebSharePagesSnapshot, normalizeLanTempSendMode, listLanTempOutgoingJobs, normalizeLanTempHistoryMax} from "./lan-sync-temp";
 import {describeLanTombstoneRetention, listLanTombstones, normalizeLanTombstoneRetentionDays} from "./lan-sync-tombstones";
 import {getNativeRequire} from "../utils/native-require";
 import {buildLanSyncPrometheusMetrics} from "./lan-sync-metrics";
@@ -363,6 +363,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 发现公告携带本机地址:${plugin?.config?.lanDiscoveryAnnounceAddresses !== false ? "开启（公告附带本机网卡地址）" : "关闭（公告不附带 addrs，对端按数据包来源地址识别）"}（参考 Syncthing Options.AnnounceLANAddresses）`,
         `- 第三方互传组播发现:IPv4 ${getLanDiscoverySettings(plugin).localSendMulticastGroup}:53317 · IPv6 [${LOCALSEND_MULTICAST_GROUP_V6_DEFAULT}]:53317（参考第三方局域网互传客户端 multicastGroup / group_v6，启动与刷新时按 100ms / 500ms / 2000ms 突发公告并按网卡逐地址发送）`,
         `- 临时传送设备标识:类型 ${lanDeviceType(plugin)} · 型号 ${lanDeviceModel(plugin)}（参考第三方局域网互传客户端 DeviceType / deviceModel）`,
+        `- 临时传送接收历史:${plugin?.config?.lanTempSaveHistory === false ? "关闭" : "开启"} · 最多保留 ${normalizeLanTempHistoryMax(plugin?.config?.lanTempHistoryMax)} 条（参考局域网互传客户端调整接收历史上限；默认 500，范围 1~5000）`,
         `- 网页互传自定义模板:${(() => { const s = getLanTempWebSharePagesSnapshot(plugin); if (!s.desktop) return "当前端不支持本地文件系统，使用内嵌页面"; if (!s.loaded.length) return `未加载自定义页面（目录 ${s.dir || "未解析"}；缺失时使用内嵌页面）`; return `已加载 ${s.loaded.join("、")}（目录 ${s.dir}）${s.errors.length ? `；异常 ${s.errors.join("；")}` : ""}`; })()}（参考 LocalSend deab2010：upload.html / download.html / error-403.html，单页 ≤2 MiB，缺失自动回退内嵌页面）`,
         `- 发现通道:${describeLanDiscoveryChannels(discoveryChannels)}（参考 Syncthing Android StatusFragment announce server 的 connected/total 语义；广播需本机同步服务正在运行）`,
         `- 发现错误:${formatLanDiscoveryErrors(discoveryChannels) || "无"}（参考 Syncthing /rest/system/status discoveryErrors）`,
@@ -623,7 +624,7 @@ const LAN_BACKUP_NUM_KEYS = new Set([
     "lanSyncMaxSendKbps", "lanSyncMaxRecvKbps",
     "lanSyncReconnectIntervalSec", "lanSyncMaxConcurrentIncomingMb", "lanSyncMaxConnections", "lanSyncMaxConnectionsPerIp",
     "lanDiscoveryPort", "lanDiscoveryIntervalSec", "lanDiscoveryTimeoutSec",
-    "lanTempLocalSendHttpsPort",
+    "lanTempLocalSendHttpsPort", "lanTempHistoryMax",
     "lanSyncRunMinBatteryPct", "lanSyncRunSyncDurationMin", "lanSyncRunSleepIntervalMin",
 ]);
 const LAN_BACKUP_STRING_KEYS = new Set([
@@ -965,6 +966,9 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
             } else if (key === "lanTempLocalSendHttpsPort") {
                 if (n < 1 || n > 65535) throw new Error("备份中的第三方局域网互传 HTTPS 端口必须在 1~65535 之间");
                 patch[key] = Math.floor(n);
+            } else if (key === "lanTempHistoryMax") {
+                if (n < 1 || n > 5000) throw new Error("备份中的临时接收历史保留条数必须在 1~5000 之间（默认 500）");
+                patch[key] = normalizeLanTempHistoryMax(n);
             } else if (key === "lanSyncRunMinBatteryPct") {
                 if (n < 0 || n > 100) throw new Error("备份中的全局最低电量必须在 0~100% 之间");
                 patch[key] = Math.floor(n);

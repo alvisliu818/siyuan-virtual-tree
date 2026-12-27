@@ -364,6 +364,8 @@ export interface EditorConfig {
     lanTempCreateChecksums: boolean; // 发送临时文件时生成 SHA-256 校验和（参考 LocalSend createChecksums，默认关）
     lanTempVerifyChecksums: boolean; // 接收临时文件时校验发送端提供的 SHA-256（参考 LocalSend verifyChecksums，默认开）
     lanTempSaveHistory: boolean;    // 保存临时接收历史记录（参考 LocalSend saveToHistory，默认开）
+    /** 临时接收历史最多保留条数（参考 LocalSend c95a1893 调整历史上限；默认 500，范围 1~5000） */
+    lanTempHistoryMax?: number;
     lanTempLocalSendCompat?: boolean; // 临时接收服务兼容 LocalSend v2 客户端（参考 LocalSend HTTP v2 协议，默认开）
     lanTempWebShareEnabled?: boolean; // 网页互传：浏览器访问本机服务 / 上传/下载页面（参考 LocalSend Web Share，默认关）
     lanTempWebShareAutoAccept?: boolean; // 网页互传上传自动接收（参考 LocalSend receiveViaLinkAutoAccept，默认关；仅对网页上传清单生效且仍需 PIN）
@@ -1049,6 +1051,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
             lanTempCreateChecksums: false,
             lanTempVerifyChecksums: true,
             lanTempSaveHistory: true,
+            lanTempHistoryMax: 500,
             lanTempLocalSendCompat: true,
             lanTempWebShareEnabled: false,
             lanTempWebShareAutoAccept: false,
