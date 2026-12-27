@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.601",
+        title: "公告探测背压与服务端接收连接韧性",
+        body: [
+            "- 参考 LocalSend 既有提交 `bbb308ce`（事件积压时仍应答 register 并完成扫描收尾）与 `d1075458`（单次 accept/连接失败后继续接受新连接）：此前大量不同设备公告同时到达时会无上限并发发起 register 探测，可能积压连接并拖慢发现扫描收尾，且本机 HTTP 服务未显式处理畸形请求的 clientError；本轮补齐有界探测池与接收连接韧性",
+            "- 公告应答探测有界池：`LAN_LOCALSEND_ANNOUNCEMENT_PROBE_MAX_CONCURRENCY = 8`、`LAN_LOCALSEND_ANNOUNCEMENT_PROBE_MAX_QUEUED = 64`；同一设备/通道的突发公告仍合并为一次 Promise（包含排队中的重复公告）；超过并发与排队上限的新公告立即返回 `{ok:false, unreachable:false, loggedUnreachable:false, skipped:\"queue-full\"}`，不触发网络请求、不写不可达诊断、不标失败通道、不进入在线设备表，等待下一次组播公告重试；`skipDedupe` 的手动/测试探测保持立即执行且不占用池",
+            "- 服务端畸形请求保护：新增 `attachLanServerClientErrorGuard`，HTTP/HTTPS 监听收到解析失败的客户端连接时显式返回 `400 Bad Request` 并继续接受后续连接，`ECONNRESET` 或不可写 socket 直接销毁，维护 `count/badRequest/reset/lastCode/lastMessage` 诊断计数；主同步 HTTP 服务与 LocalSend HTTPS 旁路均接入，重复挂载幂等",
+            "- 新增 `lanTempAnnouncementBackpressure0601ForTest`（4 项：并发上限与排空、100 公告洪峰溢出丢弃最新 28 条、排队中重复公告合并、skipDedupe 旁路）与 `lanSyncServerAcceptResilience0601ForTest`（桌面：畸形请求 400 后正常 GET 200、连续畸形仍可服务、运行中的真实同步监听畸形请求后仍能鉴权 ping；移动端跳过 Node HTTP 运行时并给出说明）及对应 `src/index.ts` 测试钩子；全部改动并入现有 `src/api/lan-sync-temp.ts`、`src/api/lan-sync.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.600",
         title: "临时收发时间戳保真（modified / accessed）",
         body: [

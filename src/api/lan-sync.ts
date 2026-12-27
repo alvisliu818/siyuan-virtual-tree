@@ -2250,6 +2250,177 @@ export function getLanHttpConnectionLimitStats(): LanHttpConnectionLimitStats {
 export function resetLanHttpConnectionLimiterForTest(): void {
     httpConnectionLimiter.resetForTest();
 }
+
+export interface LanClientErrorGuardStats {
+    count: number;
+    badRequest: number;
+    reset: number;
+    lastCode: string;
+    lastMessage: string;
+}
+const LAN_CLIENT_ERROR_BAD_REQUEST_RESPONSE = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 11\r\n\r\nBad Request";
+const lanClientErrorGuardStats = new WeakMap<object, LanClientErrorGuardStats>();
+
+/** 参考 LocalSend d1075458：单个连接解析失败/accept 失败后服务端继续接受后续连接。
+ *  Node HTTP 服务对畸形请求默认直接销毁 socket；这里显式回 400 并保留监听，同时记录违规计数供诊断。 */
+export function attachLanServerClientErrorGuard(srv: any, opts: {label?: string} = {}): boolean {
+    if (!srv || typeof srv.on !== "function" || (srv as any).__syfeClientErrorGuardAttached) return false;
+    (srv as any).__syfeClientErrorGuardAttached = true;
+    const stats: LanClientErrorGuardStats = {count: 0, badRequest: 0, reset: 0, lastCode: "", lastMessage: ""};
+    try { lanClientErrorGuardStats.set(srv, stats); } catch { /* 忽略 */ }
+    srv.on("clientError", (err: any, socket: any) => {
+        const code = String(err?.code || "ERR_HTTP_CLIENT_ERROR");
+        stats.count++;
+        stats.lastCode = code;
+        stats.lastMessage = String(err?.message || err || "").slice(0, 200);
+        try {
+            recordLanVerbose("server", `${opts.label || "http"} 收到无效 HTTP 请求，已忽略该连接并继续监听`, {code});
+        } catch { /* 日志失败不影响监听 */ }
+        if (code === "ECONNRESET") {
+            stats.reset++;
+            try { socket?.destroy?.(); } catch { /* 忽略 */ }
+            return;
+        }
+        if (!socket || socket.destroyed || socket.writable === false) {
+            stats.reset++;
+            try { socket?.destroy?.(); } catch { /* 忽略 */ }
+            return;
+        }
+        try {
+            stats.badRequest++;
+            socket.end(LAN_CLIENT_ERROR_BAD_REQUEST_RESPONSE);
+        } catch {
+            stats.reset++;
+            try { socket?.destroy?.(); } catch { /* 忽略 */ }
+        }
+    });
+    return true;
+}
+
+export function getLanClientErrorGuardStats(srv: any): LanClientErrorGuardStats | null {
+    try { return srv ? (lanClientErrorGuardStats.get(srv) || null) : null; } catch { return null; }
+}
+
+/** 0.6.601 自检：畸形 HTTP 请求返回 400 且监听继续接受后续连接（参考 LocalSend d1075458）。 */
+export async function lanSyncServerAcceptResilience0601ForTest(): Promise<{
+    ok: boolean;
+    skipped: boolean;
+    platform: string;
+    liveChecked: boolean;
+    checks: Array<{name: string; pass: boolean; detail?: string}>;
+}> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const add = (name: string, pass: boolean, detail?: string): void => { checks.push({name, pass: !!pass, ...(detail ? {detail} : {})}); };
+    let current: any = null;
+    const cleanup = (): void => {
+        try { current?.close?.(); } catch { /* 忽略 */ }
+        current = null;
+    };
+    try {
+        const nreq = getNativeRequire();
+        const http = nreq?.("http");
+        const net = nreq?.("net");
+        if (!http?.createServer || !net?.connect) {
+            add("node_http_runtime_skipped", true, "移动端不提供 Node HTTP 监听运行时，服务端畸形请求保护仅桌面端生效");
+            return {ok: true, skipped: true, platform: "mobile", liveChecked: false, checks};
+        }
+        const rawExchange = (port: number, payload: string, timeoutMs = 2500): Promise<string> => new Promise(resolve => {
+            let buf = "";
+            let done = false;
+            let sock: any = null;
+            const finish = (): void => {
+                if (done) return;
+                done = true;
+                try { sock?.destroy?.(); } catch { /* 忽略 */ }
+                resolve(buf);
+            };
+            try {
+                sock = net.connect({host: "127.0.0.1", port});
+                sock.setTimeout?.(timeoutMs, finish);
+                sock.on("connect", () => { try { sock.write(payload); } catch { finish(); } });
+                sock.on("data", (d: any) => { buf += d.toString("utf8"); });
+                sock.on("end", finish);
+                sock.on("close", finish);
+                sock.on("error", finish);
+            } catch {
+                finish();
+            }
+        });
+        const httpGet = (port: number, path: string, headers: Record<string, string> = {}): Promise<{status: number; body: string}> => new Promise((resolve, reject) => {
+            const req = http.get({host: "127.0.0.1", port, path, headers, timeout: 3000}, (res: any) => {
+                let body = "";
+                res.on("data", (d: any) => { body += d.toString("utf8"); });
+                res.on("end", () => resolve({status: Number(res.statusCode) || 0, body}));
+                res.on("error", reject);
+            });
+            req.on("timeout", () => { try { req.destroy(new Error("timeout")); } catch { /* 忽略 */ } });
+            req.on("error", reject);
+        });
+
+        // 1. 独立 HTTP 服务：畸形请求回 400，同一监听继续处理正常 GET，二次畸形仍回 400 且计数累加
+        try {
+            const srv = http.createServer((req: any, res: any) => {
+                if (req.url === "/ok") {
+                    res.writeHead(200, {"Content-Type": "application/json"});
+                    res.end(JSON.stringify({ok: true}));
+                    return;
+                }
+                res.writeHead(404, {"Content-Type": "application/json"});
+                res.end(JSON.stringify({error: "not found"}));
+            });
+            current = srv;
+            const attached = attachLanServerClientErrorGuard(srv, {label: "test"});
+            const attachedAgain = attachLanServerClientErrorGuard(srv, {label: "test"});
+            await new Promise<void>((resolve, reject) => {
+                srv.once("error", reject);
+                srv.listen(0, "127.0.0.1", () => resolve());
+            });
+            const port = Number(srv.address?.()?.port) || 0;
+            const bad1 = await rawExchange(port, "GET /ok HTTP/1.1\r\nHost: 127.0.0.1\r\nBrokenHeaderWithoutColon\r\n\r\n");
+            const ok1 = await httpGet(port, "/ok");
+            const stats1 = getLanClientErrorGuardStats(srv);
+            const pass1 = attached === true && attachedAgain === false && port > 0
+                && /^HTTP\/1\.1 400 Bad Request\r\n/.test(bad1) && /Bad Request$/.test(bad1)
+                && ok1.status === 200 && ok1.body.includes('"ok":true')
+                && stats1?.count === 1 && stats1?.badRequest === 1 && stats1?.lastCode === "HPE_INVALID_HEADER_TOKEN";
+            add("malformed_request_400_then_valid_200", pass1, JSON.stringify({attached, attachedAgain, port, bad1, ok1, stats1}));
+
+            // 2. 再发两条畸形请求并穿插正常请求：监听保持可用且每次都回 400
+            const bad2 = await rawExchange(port, "GET /ok HTTP/1.1\r\nHost: 127.0.0.1\r\nBad Header\r\n\r\n");
+            const bad3 = await rawExchange(port, "G@T /ok HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+            const ok2 = await httpGet(port, "/ok");
+            const stats2 = getLanClientErrorGuardStats(srv);
+            const pass2 = /^HTTP\/1\.1 400 Bad Request\r\n/.test(bad2) && bad3.length > 0
+                && ok2.status === 200 && ok2.body.includes('"ok":true')
+                && stats2?.count === 3 && stats2?.badRequest === 3;
+            add("repeated_bad_connections_keep_listening", pass2, JSON.stringify({bad2, bad3, ok2, stats2}));
+            cleanup();
+        } catch (e) { add("standalone_http_resilience", false, String((e as Error)?.stack || e)); cleanup(); }
+
+        // 3. 真实局域网服务（运行中时）：畸形请求回 400 后仍能用正确令牌访问 /api/lan-sync/ping
+        let liveChecked = false;
+        try {
+            if (isLanSyncServerRunning() && serverPort > 0) {
+                liveChecked = true;
+                const guardBefore = getLanClientErrorGuardStats(server)?.count || 0;
+                const bad = await rawExchange(serverPort, "GET /api/lan-sync/ping HTTP/1.1\r\nHost: 127.0.0.1\r\nBrokenHeaderWithoutColon\r\n\r\n");
+                const ping = await httpGet(serverPort, "/api/lan-sync/ping", serverToken ? {"x-lansync-token": serverToken} : {});
+                const guard = getLanClientErrorGuardStats(server);
+                let pingJson: any = null;
+                try { pingJson = JSON.parse(ping.body); } catch { /* 忽略 */ }
+                const pass = /^HTTP\/1\.1 400 Bad Request\r\n/.test(bad) && ping.status === 200 && pingJson?.device === "SiYuan"
+                    && guard?.count === guardBefore + 1;
+                add("live_server_malformed_keeps_accepting", pass, JSON.stringify({port: serverPort, badPrefix: bad.slice(0, 80), pingStatus: ping.status, pingDevice: pingJson?.device, guard}));
+            } else {
+                add("live_server_not_running", true, "局域网服务未运行，跳过真实监听检查");
+            }
+        } catch (e) { add("live_server_malformed_keeps_accepting", false, String((e as Error)?.stack || e)); }
+        return {ok: checks.every(c => c.pass), skipped: false, platform: "desktop", liveChecked, checks};
+    } catch (e) {
+        add("accept_resilience_test_exception", false, String((e as Error)?.stack || e));
+        return {ok: false, skipped: false, platform: "desktop", liveChecked: false, checks};
+    }
+}
 let localSendHttpsPort = 0;
 let serverPort = 0;
 let serverListenHost = "";
@@ -6606,6 +6777,7 @@ async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, li
         return;
     }
     attachLanHttpConnectionLimit(srv);
+    attachLanServerClientErrorGuard(srv, {label: "localsend-https"});
     srv.on("secureConnection", (socket: any) => {
         try {
             const peerRaw = socket.getPeerCertificate?.(true)?.raw;
@@ -6757,6 +6929,7 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
     server = srv;
     attachLanSyncExpectContinueGuard(srv, onRequest);
     attachLanHttpConnectionLimit(srv);
+    attachLanServerClientErrorGuard(srv, {label: "lan-sync-http"});
     noteLanServerStarting(listenHost, port);
     // 参考 Syncthing /rest/system/status 的 connectionServiceStatus.error：监听及运行期错误都保留给诊断面板
     srv.on("error", (e: any) => {

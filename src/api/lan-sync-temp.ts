@@ -8644,6 +8644,88 @@ export function isLanLocalSendUnreachableProbeError(error: unknown): boolean {
 }
 
 const localSendAnnouncementProbes = new Map<string, Promise<LanLocalSendAnnouncementProbeResult>>();
+/** 参考 LocalSend bbb308ce：限制公告应答并发探测与排队上限，突发公告洪水时快速丢弃新事件而不阻塞 register 响应与扫描收尾。 */
+export const LAN_LOCALSEND_ANNOUNCEMENT_PROBE_MAX_CONCURRENCY = 8;
+export const LAN_LOCALSEND_ANNOUNCEMENT_PROBE_MAX_QUEUED = 64;
+export interface LanLocalSendAnnouncementProbePoolStats {
+    active: number;
+    queued: number;
+    dropped: number;
+    completed: number;
+    peakActive: number;
+    peakQueued: number;
+}
+const localSendAnnouncementProbeQueue: Array<() => void> = [];
+const localSendAnnouncementProbePool = {active: 0, queued: 0, dropped: 0, completed: 0, peakActive: 0, peakQueued: 0};
+
+function snapshotLocalSendAnnouncementProbePool(): LanLocalSendAnnouncementProbePoolStats {
+    return {
+        active: localSendAnnouncementProbePool.active,
+        queued: localSendAnnouncementProbePool.queued,
+        dropped: localSendAnnouncementProbePool.dropped,
+        completed: localSendAnnouncementProbePool.completed,
+        peakActive: localSendAnnouncementProbePool.peakActive,
+        peakQueued: localSendAnnouncementProbePool.peakQueued,
+    };
+}
+
+function drainLocalSendAnnouncementProbeQueue(): void {
+    localSendAnnouncementProbePool.queued = localSendAnnouncementProbeQueue.length;
+    while (localSendAnnouncementProbePool.active < LAN_LOCALSEND_ANNOUNCEMENT_PROBE_MAX_CONCURRENCY && localSendAnnouncementProbeQueue.length > 0) {
+        const start = localSendAnnouncementProbeQueue.shift()!;
+        localSendAnnouncementProbePool.queued = localSendAnnouncementProbeQueue.length;
+        start();
+    }
+}
+
+function finishLocalSendAnnouncementProbe(): void {
+    if (localSendAnnouncementProbePool.active > 0) localSendAnnouncementProbePool.active--;
+    localSendAnnouncementProbePool.completed++;
+    drainLocalSendAnnouncementProbeQueue();
+}
+
+function scheduleLocalSendAnnouncementProbe(
+    run: () => Promise<LanLocalSendAnnouncementProbeResult>,
+): Promise<LanLocalSendAnnouncementProbeResult> {
+    const startNow = (): Promise<LanLocalSendAnnouncementProbeResult> => {
+        localSendAnnouncementProbePool.active++;
+        localSendAnnouncementProbePool.peakActive = Math.max(localSendAnnouncementProbePool.peakActive, localSendAnnouncementProbePool.active);
+        let p: Promise<LanLocalSendAnnouncementProbeResult>;
+        try {
+            p = run();
+        } catch (e) {
+            p = Promise.reject(e);
+        }
+        return p.then(
+            value => { finishLocalSendAnnouncementProbe(); return value; },
+            err => { finishLocalSendAnnouncementProbe(); throw err; },
+        );
+    };
+    if (localSendAnnouncementProbePool.active < LAN_LOCALSEND_ANNOUNCEMENT_PROBE_MAX_CONCURRENCY) return startNow();
+    if (localSendAnnouncementProbeQueue.length >= LAN_LOCALSEND_ANNOUNCEMENT_PROBE_MAX_QUEUED) {
+        localSendAnnouncementProbePool.dropped++;
+        return Promise.resolve({ok: false, unreachable: false, loggedUnreachable: false, skipped: "queue-full"});
+    }
+    return new Promise<LanLocalSendAnnouncementProbeResult>((resolve, reject) => {
+        localSendAnnouncementProbeQueue.push(() => {
+            startNow().then(resolve, reject);
+        });
+        localSendAnnouncementProbePool.queued = localSendAnnouncementProbeQueue.length;
+        localSendAnnouncementProbePool.peakQueued = Math.max(localSendAnnouncementProbePool.peakQueued, localSendAnnouncementProbePool.queued);
+    });
+}
+
+/** 测试用：池空闲后清空统计，不打断正在进行的探测。 */
+function resetLocalSendAnnouncementProbePoolStatsForTest(): boolean {
+    if (localSendAnnouncementProbePool.active > 0 || localSendAnnouncementProbeQueue.length > 0) return false;
+    localSendAnnouncementProbePool.active = 0;
+    localSendAnnouncementProbePool.queued = 0;
+    localSendAnnouncementProbePool.dropped = 0;
+    localSendAnnouncementProbePool.completed = 0;
+    localSendAnnouncementProbePool.peakActive = 0;
+    localSendAnnouncementProbePool.peakQueued = 0;
+    return true;
+}
 
 function lanLocalSendAnnouncementProbeKey(peer: LanPeer): string {
     return `${String(peer?.deviceId || "")}|${peer?.tls === true ? "https" : "http"}|${String(peer?.address || "").toLowerCase()}|${Math.max(0, Math.round(Number(peer?.port) || 0))}`;
@@ -8727,11 +8809,17 @@ export function answerLanTempLocalSendAnnouncement(peer: LanPeer, options: LanLo
         const existing = localSendAnnouncementProbes.get(key);
         if (existing) return existing;
     }
+    const run = (): Promise<LanLocalSendAnnouncementProbeResult> => runLanLocalSendAnnouncementProbe(peer, options);
     let promise: Promise<LanLocalSendAnnouncementProbeResult>;
-    promise = runLanLocalSendAnnouncementProbe(peer, options).finally(() => {
-        if (localSendAnnouncementProbes.get(key) === promise) localSendAnnouncementProbes.delete(key);
-    });
-    if (!options.skipDedupe) localSendAnnouncementProbes.set(key, promise);
+    if (options.skipDedupe) {
+        promise = run();
+    } else {
+        // 同一公告突发（同设备/同通道）仍合并为一次；不同设备的并发探测进入有界池，队列满直接跳过等待下次公告重试。
+        promise = scheduleLocalSendAnnouncementProbe(run).finally(() => {
+            if (localSendAnnouncementProbes.get(key) === promise) localSendAnnouncementProbes.delete(key);
+        });
+        localSendAnnouncementProbes.set(key, promise);
+    }
     return promise;
 }
 
@@ -9862,6 +9950,158 @@ export async function lanTempAnnouncementProbe0580ForTest(): Promise<{ok: boolea
 
     resetBoth();
     return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.601 自检：公告应答探测有界并发池与队列背压（参考 LocalSend bbb308ce，避免公告洪水阻塞 register 响应与扫描收尾）。 */
+export async function lanTempAnnouncementBackpressure0601ForTest(): Promise<{
+    ok: boolean;
+    skipped: boolean;
+    platform: string;
+    maxConcurrency: number;
+    maxQueued: number;
+    checks: Array<{name: string; pass: boolean; detail?: string}>;
+}> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const add = (name: string, pass: boolean, detail?: string): void => { checks.push({name, pass: !!pass, ...(detail ? {detail} : {})}); };
+    const makePeer = (i: number): LanPeer => {
+        const fp = `FP-0601-${i}`;
+        return {
+            deviceId: `localsend:${fp}`, name: `Peer ${i}`, address: `192.168.61.${(i % 200) + 1}`, port: 54000 + i, roots: [], lastSeen: Date.now(),
+            tempEnabled: true, tempToken: "", tempPinRequired: false, tempSenderId: fp, protocol: "localsend", version: "2.2", deviceModel: "Test", tls: false,
+        };
+    };
+    const baseOptions = (p: LanPeer, probeRegister: (baseUrl: string, timeoutMs: number, signal?: AbortSignal, expectedFingerprint?: string) => Promise<any>) => ({
+        observe: () => p,
+        log: () => undefined,
+        recordFailure: () => undefined,
+        probeRegister,
+        probeV3: async () => { throw new Error("v3 should not be called"); },
+    });
+    const waitIdle = async (): Promise<boolean> => {
+        for (let i = 0; i < 150; i++) {
+            const st = snapshotLocalSendAnnouncementProbePool();
+            if (st.active === 0 && st.queued === 0) return true;
+            await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        return false;
+    };
+    try {
+        const idle = await waitIdle();
+        const resetOk = idle && resetLocalSendAnnouncementProbePoolStatsForTest();
+        if (!resetOk) throw new Error("probe pool did not become idle before test");
+
+        // 1. 24 个不同设备的公告同时到达：最多 8 个并发探测，其余排队，全部最终确认成功
+        try {
+            let running = 0;
+            let peakRunning = 0;
+            const peers = Array.from({length: 24}, (_, i) => makePeer(100 + i));
+            const results = await Promise.all(peers.map(p => answerLanTempLocalSendAnnouncement(p, baseOptions(p, async () => {
+                running++;
+                peakRunning = Math.max(peakRunning, running);
+                await new Promise(resolve => setTimeout(resolve, 25));
+                running--;
+                return {name: p.name, fingerprint: p.tempSenderId, version: "2.2", deviceModel: "Test"};
+            }))));
+            const st = snapshotLocalSendAnnouncementProbePool();
+            const pass = results.every(r => r.ok === true) && peakRunning <= LAN_LOCALSEND_ANNOUNCEMENT_PROBE_MAX_CONCURRENCY
+                && st.peakActive === LAN_LOCALSEND_ANNOUNCEMENT_PROBE_MAX_CONCURRENCY && st.dropped === 0
+                && st.active === 0 && st.queued === 0 && st.completed === 24 && st.peakQueued > 0;
+            add("concurrency_cap_and_drain", pass, JSON.stringify({peakRunning, st}));
+        } catch (e) { add("concurrency_cap_and_drain", false, String((e as Error)?.stack || e)); }
+
+        await waitIdle();
+        resetLocalSendAnnouncementProbePoolStatsForTest();
+
+        // 2. 100 个不同设备公告洪峰：8 个执行 + 64 个排队，其余 28 个立即以 queue-full 丢弃且不触发探测
+        try {
+            let releaseGate: () => void = () => undefined;
+            const gate = new Promise<void>(resolve => { releaseGate = resolve; });
+            let started = 0;
+            let running = 0;
+            let peakRunning = 0;
+            const peers = Array.from({length: 100}, (_, i) => makePeer(300 + i));
+            const promises = peers.map(p => answerLanTempLocalSendAnnouncement(p, baseOptions(p, async () => {
+                started++;
+                running++;
+                peakRunning = Math.max(peakRunning, running);
+                await gate;
+                running--;
+                return {name: p.name, fingerprint: p.tempSenderId, version: "2.2", deviceModel: "Test"};
+            })));
+            const before = snapshotLocalSendAnnouncementProbePool();
+            // 让已入队微任务有机会启动，但闸门未放开前并发数不会超过 8
+            await new Promise(resolve => setTimeout(resolve, 10));
+            const mid = snapshotLocalSendAnnouncementProbePool();
+            releaseGate();
+            const results = await Promise.all(promises);
+            const okCount = results.filter(r => r.ok === true).length;
+            const queueFull = results.filter(r => r.skipped === "queue-full" && r.unreachable === false && r.loggedUnreachable === false).length;
+            const after = snapshotLocalSendAnnouncementProbePool();
+            const pass = before.active === 8 && before.queued === 64 && before.dropped === 28
+                && mid.active === 8 && mid.queued === 64 && mid.dropped === 28
+                && started === 72 && peakRunning === 8 && okCount === 72 && queueFull === 28
+                && after.active === 0 && after.queued === 0 && after.dropped === 28 && after.completed === 72;
+            add("overflow_drops_newest_queue_full", pass, JSON.stringify({before, mid, after, started, peakRunning, okCount, queueFull}));
+        } catch (e) { add("overflow_drops_newest_queue_full", false, String((e as Error)?.stack || e)); }
+
+        await waitIdle();
+        resetLocalSendAnnouncementProbePoolStatsForTest();
+
+        // 3. 排队中的同一设备重复公告仍合并为同一个 Promise，只探测一次
+        try {
+            let releaseGate: () => void = () => undefined;
+            const gate = new Promise<void>(resolve => { releaseGate = resolve; });
+            let started = 0;
+            const peers = Array.from({length: 9}, (_, i) => makePeer(500 + i));
+            const optionsFor = (p: LanPeer) => baseOptions(p, async () => {
+                started++;
+                await gate;
+                return {name: p.name, fingerprint: p.tempSenderId, version: "2.2", deviceModel: "Test"};
+            });
+            const firstEight = peers.slice(0, 8).map(p => answerLanTempLocalSendAnnouncement(p, optionsFor(p)));
+            await new Promise(resolve => setTimeout(resolve, 5));
+            const queuedPeer = peers[8];
+            const a = answerLanTempLocalSendAnnouncement(queuedPeer, optionsFor(queuedPeer));
+            const b = answerLanTempLocalSendAnnouncement(queuedPeer, optionsFor(queuedPeer));
+            const queuedState = snapshotLocalSendAnnouncementProbePool();
+            releaseGate();
+            const [ra, rb] = await Promise.all([a, b]);
+            const rest = await Promise.all(firstEight);
+            const pass = a === b && queuedState.queued === 1 && ra.ok === true && rb.ok === true
+                && rest.every(r => r.ok === true) && started === 9
+                && snapshotLocalSendAnnouncementProbePool().active === 0 && snapshotLocalSendAnnouncementProbePool().queued === 0;
+            add("queued_duplicate_still_deduped", pass, JSON.stringify({samePromise: a === b, queuedState, started}));
+        } catch (e) { add("queued_duplicate_still_deduped", false, String((e as Error)?.stack || e)); }
+
+        // 4. 显式 skipDedupe（测试/手动探测）不进入有界池，保持立即执行语义
+        try {
+            await waitIdle();
+            resetLocalSendAnnouncementProbePoolStatsForTest();
+            let bypassPool: boolean = false;
+            const p = makePeer(700);
+            const res = await answerLanTempLocalSendAnnouncement(p, {
+                ...baseOptions(p, async () => {
+                    const during = snapshotLocalSendAnnouncementProbePool();
+                    bypassPool = during.active === 0 && during.completed === 0;
+                    return {name: p.name, fingerprint: p.tempSenderId, version: "2.2", deviceModel: "Test"};
+                }),
+                skipDedupe: true,
+            });
+            const st = snapshotLocalSendAnnouncementProbePool();
+            add("skip_dedupe_bypasses_pool", res.ok === true && Boolean(bypassPool) && st.active === 0 && st.completed === 0, JSON.stringify({bypassPool, st}));
+        } catch (e) { add("skip_dedupe_bypasses_pool", false, String((e as Error)?.stack || e)); }
+    } catch (e) {
+        add("pool_test_exception", false, String((e as Error)?.stack || e));
+    }
+    await waitIdle();
+    return {
+        ok: checks.every(c => c.pass),
+        skipped: false,
+        platform: "shared",
+        maxConcurrency: LAN_LOCALSEND_ANNOUNCEMENT_PROBE_MAX_CONCURRENCY,
+        maxQueued: LAN_LOCALSEND_ANNOUNCEMENT_PROBE_MAX_QUEUED,
+        checks,
+    };
 }
 
 /** 0.6.581 自检：收藏/最近设备指纹固定与 HTTP 声明指纹核对、探测回退链路透传（参考 LocalSend 179ac170）。 */
