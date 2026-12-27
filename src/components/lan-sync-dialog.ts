@@ -448,6 +448,17 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 </label>
                             </div>
                             <div class="syfe-gitrepo__field">
+                                <span>跨设备属主</span>
+                                <label class="syfe-lansync__check" title="参考 Syncthing SyncOwnership：开启后，扫描本机文件时携带 POSIX 属主/属组元数据，写入/拉取时按名称优先、数值回退尝试 chown；与「属主继承」同时开启时本项优先且互斥。仅 Linux/macOS 桌面端本机目录生效；Windows、移动端或权限不足时自动忽略，不影响内容同步">
+                                    <input id="syfe-ls-sync-ownership" type="checkbox" />
+                                    同步属主/属组（拉取时应用对端属主，优先于属主继承；仅 Linux/macOS 桌面端生效）
+                                </label>
+                                <label class="syfe-lansync__check" title="参考 Syncthing SendOwnership：开启后，扫描本机文件时发送 POSIX 属主/属组元数据给对端（对端需开启同步属主才会应用）。仅 Linux/macOS 桌面端本机目录生效">
+                                    <input id="syfe-ls-send-ownership" type="checkbox" />
+                                    发送本机属主/属组给对端（仅 Linux/macOS 桌面端生效）
+                                </label>
+                            </div>
+                            <div class="syfe-gitrepo__field">
                                 <span>忽略路径</span>
                                 <label class="syfe-lansync__check" title="只对本任务放行；不修改设置里的全局忽略路径">
                                     <input id="syfe-ls-allow-ignored" type="checkbox" />
@@ -769,6 +780,16 @@ export function openLanSyncDialog(plugin: any): Dialog {
         if (watcherLabel) watcherLabel.style.opacity = watcherUsable ? "" : "0.55";
     };
     q("#syfe-ls-live").addEventListener("change", syncAutoFieldState);
+    // 对齐 Syncthing FolderConfiguration 规范化：SyncOwnership 优先于 CopyOwnershipFromParent，勾选时互斥禁用属主继承
+    const syncOwnershipInput = inputOf("#syfe-ls-sync-ownership") as HTMLInputElement;
+    const copyOwnershipInput = inputOf("#syfe-ls-copy-ownership") as HTMLInputElement;
+    const syncOwnershipFieldState = (): void => {
+        if (syncOwnershipInput.checked) copyOwnershipInput.checked = false;
+        copyOwnershipInput.disabled = syncOwnershipInput.checked;
+        const copyLabel = copyOwnershipInput.closest("label") as HTMLElement | null;
+        if (copyLabel) copyLabel.style.opacity = syncOwnershipInput.checked ? "0.55" : "";
+    };
+    syncOwnershipInput.addEventListener("change", syncOwnershipFieldState);
     q("#syfe-ls-dir").addEventListener("change", () => {
         syncAutoFieldState();
         refreshRunButtons();
@@ -819,7 +840,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         tasksEl.innerHTML = tasks.map(t => `
             <div class="syfe-lansync__task${t.id === currentId ? " syfe-lansync__task--on" : ""}" data-id="${esc(t.id)}">
                 <span class="syfe-lansync__task-name">${esc(t.name || t.id)}</span>
-                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.copyOwnershipFromParent ? " · 属主继承" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
+                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.copyOwnershipFromParent ? " · 属主继承" : ""}${t.syncOwnership ? " · 同步属主" : ""}${t.sendOwnership ? " · 发送属主" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
             </div>`).join("");
     };
 
@@ -849,7 +870,10 @@ export function openLanSyncDialog(plugin: any): Dialog {
         syncAutoFieldState();
         inputOf("#syfe-ls-collab").checked = t?.collab === true;
         inputOf("#syfe-ls-skip-cloud-placeholders").checked = t?.skipCloudPlaceholders === true;
-        inputOf("#syfe-ls-copy-ownership").checked = t?.copyOwnershipFromParent === true;
+        inputOf("#syfe-ls-copy-ownership").checked = t?.copyOwnershipFromParent === true && t?.syncOwnership !== true;
+        inputOf("#syfe-ls-sync-ownership").checked = t?.syncOwnership === true;
+        inputOf("#syfe-ls-send-ownership").checked = t?.sendOwnership === true;
+        syncOwnershipFieldState();
         inputOf("#syfe-ls-encrypt").checked = t?.encrypt === true;
         inputOf("#syfe-ls-mirror-deletes").checked = t?.mirrorDeletes === true;
         inputOf("#syfe-ls-ignore-remote-deletes").checked = t?.ignoreRemoteDeletes === true;
@@ -1005,7 +1029,9 @@ export function openLanSyncDialog(plugin: any): Dialog {
             fsWatcherEnabled: inputOf("#syfe-ls-fswatch").checked,
             collab: inputOf("#syfe-ls-collab").checked || undefined,
             skipCloudPlaceholders: inputOf("#syfe-ls-skip-cloud-placeholders").checked || undefined,
-            copyOwnershipFromParent: inputOf("#syfe-ls-copy-ownership").checked || undefined,
+            copyOwnershipFromParent: (!inputOf("#syfe-ls-sync-ownership").checked && inputOf("#syfe-ls-copy-ownership").checked) || undefined,
+            syncOwnership: inputOf("#syfe-ls-sync-ownership").checked || undefined,
+            sendOwnership: inputOf("#syfe-ls-send-ownership").checked || undefined,
             encrypt: inputOf("#syfe-ls-encrypt").checked || undefined,
             mirrorDeletes: inputOf("#syfe-ls-mirror-deletes").checked || undefined,
             ignoreRemoteDeletes: inputOf("#syfe-ls-ignore-remote-deletes").checked || undefined,

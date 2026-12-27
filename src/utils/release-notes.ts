@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.634",
+        title: "局域网同步跨设备属主/属组元数据同步",
+        body: [
+            "- 参考 Syncthing FolderConfiguration.SyncOwnership / SendOwnership、ScanOwnership = SendOwnership || SyncOwnership、IgnoreOwnership = !SyncOwnership && !SendOwnership 与 folder_sendrecv_unix.go 的 syncOwnership / copyOwnershipFromParent 优先级：新增任务级开关 syncOwnership 与 sendOwnership（默认关闭），任务对话框新增「跨设备属主」两项勾选，任务列表摘要与诊断导出同步展示",
+            "- 扫描本机文件时在 sendOwnership 或 syncOwnership 开启下采集 POSIX uid/gid 并按 /etc/passwd、/etc/group（60 秒缓存）补齐用户名/组名（0 无名称时记为 root）；/list、/stat、/write、/write-bin 与设备隧道 agent 的 list/stat/write/writeBlock/writeFinish 全链路严格校验、透传并回读展示 ownership",
+            "- 接收端仅在 syncOwnership 开启时按 OwnerName/GroupName 优先、数值 UID/GID 回退 best-effort chown；SyncOwnership 与 CopyOwnershipFromParent 同时开启时 SyncOwnership 优先并屏蔽父目录继承；未开启 SyncOwnership 时忽略对端属主，不写入基线也不触发变更",
+            "- 基线记录 localOwnership / remoteOwnership，两侧均已知且变化时纳入三方变更判定；Windows、移动端、权限不足或 chown 失败时自动忽略，不影响内容同步",
+            "- 新增 lanSyncCrossOwnership0634ForTest() 9 项纯逻辑自检（规范化、名称优先/数值回退、stat 采集、chown 应用、相同跳过与失败降级、变更判定、SyncOwnership 优先于父目录继承、/list 严格校验、隧道 writeFinish 与 query 解析），由 lanSyncCrossOwnership0634ForTestHook() 暴露；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.633",
         title: "局域网同步新建目录与文件继承父目录属主",
         body: [

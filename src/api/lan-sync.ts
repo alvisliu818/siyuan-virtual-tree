@@ -358,9 +358,14 @@ export function lanSyncMkdirWithOwnershipSync(f: any, pathMod: any, dirAbs: stri
     ensure(dirAbs);
 }
 
-/** 落盘后按任务开关把文件属主调整为父目录属主（best-effort，不阻断内容同步）。 */
-function lanSyncApplyFileOwnershipSync(f: any, pathMod: any, absPath: string, copyOwnership: boolean): void {
-    if (copyOwnership === true) lanSyncApplyParentOwnershipSync(f, pathMod, absPath, lanSyncOwnershipSupported());
+/** 落盘后按任务开关应用属主：SyncOwnership 优先于 CopyOwnershipFromParent（对齐 Syncthing setPlatformData），best-effort。 */
+export function lanSyncApplyFileOwnershipSync(f: any, pathMod: any, absPath: string, copyOwnership: boolean, ownership?: unknown, supported = lanSyncOwnershipSupported()): void {
+    const syncOwnership = normalizeLanSyncOwnership(ownership);
+    if (syncOwnership) {
+        lanSyncApplyOwnershipSync(f, absPath, syncOwnership, supported);
+        return;
+    }
+    if (copyOwnership === true) lanSyncApplyParentOwnershipSync(f, pathMod, absPath, supported);
 }
 
 /** 父目录属主复制纯逻辑自检（桌面/移动共用，不依赖真实 chown）。 */
@@ -482,6 +487,313 @@ export function lanSyncOwnership0633ForTest(): Record<string, boolean> {
         };
         lanSyncMkdirWithOwnershipSync(fakeFs, {dirname: (p: string) => p === "/root" ? "/" : "/root"}, "/root/new", true, true);
         return recursiveCalls >= 1 && !chowned;
+    });
+    return rec;
+}
+
+// ===== 跨设备属主/属组同步（参考 Syncthing SyncOwnership / SendOwnership / UnixData） =====
+export interface LanSyncOwnership {
+    uid?: number;
+    gid?: number;
+    ownerName?: string;
+    groupName?: string;
+}
+
+const LAN_SYNC_OWNERSHIP_ID_MAX = 0xffffffff;
+const LAN_SYNC_OWNERSHIP_NAME_MAX = 255;
+const LAN_SYNC_OWNERSHIP_KEYS = new Set(["uid", "gid", "ownerName", "groupName"]);
+
+function isValidLanOwnershipId(n: unknown): n is number {
+    return typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= LAN_SYNC_OWNERSHIP_ID_MAX;
+}
+
+function normalizeLanOwnershipName(raw: unknown): string | undefined {
+    if (typeof raw !== "string") return undefined;
+    const s = raw.trim();
+    if (!s || s.length > LAN_SYNC_OWNERSHIP_NAME_MAX || /[\x00-\x1f\x7f]/.test(s)) return undefined;
+    return s;
+}
+
+/** 规范化属主元数据；空对象/非对象/无任何有效字段返回 undefined。 */
+export function normalizeLanSyncOwnership(raw: unknown): LanSyncOwnership | undefined {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+    const o = raw as Record<string, unknown>;
+    const out: LanSyncOwnership = {};
+    if (isValidLanOwnershipId(o.uid)) out.uid = o.uid;
+    if (isValidLanOwnershipId(o.gid)) out.gid = o.gid;
+    const ownerName = normalizeLanOwnershipName(o.ownerName);
+    const groupName = normalizeLanOwnershipName(o.groupName);
+    if (ownerName) out.ownerName = ownerName;
+    if (groupName) out.groupName = groupName;
+    return Object.keys(out).length ? out : undefined;
+}
+
+/** 严格解析可选属主字段：缺省/null 视为未提供；对象或 query JSON 字符串内所有出现字段必须合法且至少含一项。 */
+function parseLanOptionalOwnership(raw: unknown, allowJsonString = false): {ok: boolean; value?: LanSyncOwnership} {
+    if (raw === undefined || raw === null) return {ok: true};
+    let value: unknown = raw;
+    if (typeof raw === "string") {
+        if (!allowJsonString || !raw.trim()) return {ok: false};
+        try { value = JSON.parse(raw); } catch { return {ok: false}; }
+    }
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {ok: false};
+    const o = value as Record<string, unknown>;
+    if (Object.keys(o).some(k => !LAN_SYNC_OWNERSHIP_KEYS.has(k))) return {ok: false};
+    const out: LanSyncOwnership = {};
+    if (Object.prototype.hasOwnProperty.call(o, "uid")) {
+        if (!isValidLanOwnershipId(o.uid)) return {ok: false};
+        out.uid = o.uid;
+    }
+    if (Object.prototype.hasOwnProperty.call(o, "gid")) {
+        if (!isValidLanOwnershipId(o.gid)) return {ok: false};
+        out.gid = o.gid;
+    }
+    if (Object.prototype.hasOwnProperty.call(o, "ownerName")) {
+        const name = normalizeLanOwnershipName(o.ownerName);
+        if (!name || name !== o.ownerName) return {ok: false};
+        out.ownerName = name;
+    }
+    if (Object.prototype.hasOwnProperty.call(o, "groupName")) {
+        const name = normalizeLanOwnershipName(o.groupName);
+        if (!name || name !== o.groupName) return {ok: false};
+        out.groupName = name;
+    }
+    if (!Object.keys(out).length) return {ok: false};
+    return {ok: true, value: out};
+}
+
+function lanSyncOwnershipEquals(a: unknown, b: unknown): boolean {
+    const x = normalizeLanSyncOwnership(a);
+    const y = normalizeLanSyncOwnership(b);
+    if (!x || !y) return false;
+    return x.uid === y.uid && x.gid === y.gid
+        && (x.ownerName || "") === (y.ownerName || "") && (x.groupName || "") === (y.groupName || "");
+}
+
+/** 属主变化判定：仅两侧都已知时比较，旧基线/不支持平台不触发变更。 */
+function lanSyncOwnershipChanged(a: unknown, b: unknown): boolean {
+    const x = normalizeLanSyncOwnership(a);
+    const y = normalizeLanSyncOwnership(b);
+    return !!x && !!y && !lanSyncOwnershipEquals(x, y);
+}
+
+interface LanOwnershipDb {
+    users: Map<string, number>;
+    userNames: Map<number, string>;
+    groups: Map<string, number>;
+    groupNames: Map<number, string>;
+}
+
+function emptyLanOwnershipDb(): LanOwnershipDb {
+    return {users: new Map(), userNames: new Map(), groups: new Map(), groupNames: new Map()};
+}
+
+/** 解析 /etc/passwd 或 /etc/group 文本：用户按 name:x:uid:...，组按 name:x:gid:...。 */
+export function parseLanOwnershipDbText(kind: "user" | "group", content: string): {byName: Map<string, number>; byId: Map<number, string>} {
+    const byName = new Map<string, number>();
+    const byId = new Map<number, string>();
+    for (const rawLine of String(content || "").split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("#")) continue;
+        const parts = line.split(":");
+        const name = String(parts[0] || "").trim();
+        const id = Number(parts[2]);
+        if (!name || !Number.isInteger(id) || id < 0 || id > LAN_SYNC_OWNERSHIP_ID_MAX) continue;
+        if (!byName.has(name)) byName.set(name, id);
+        if (!byId.has(id)) byId.set(id, name);
+    }
+    return {byName, byId};
+}
+
+let lanOwnershipDbCache: {at: number; db: LanOwnershipDb} | null = null;
+const LAN_OWNERSHIP_DB_TTL_MS = 60000;
+
+/** 读取本机 passwd/group（仅 POSIX 桌面且可用时，60 秒缓存；读取失败返回空表，不影响数字 uid/gid）。 */
+function lanSyncOwnershipDb(): LanOwnershipDb {
+    if (lanOwnershipDbCache && Date.now() - lanOwnershipDbCache.at < LAN_OWNERSHIP_DB_TTL_MS) {
+        return lanOwnershipDbCache.db;
+    }
+    const db = emptyLanOwnershipDb();
+    try {
+        if (!syncHostIsWindows() && lanSyncOwnershipSupported()) {
+            const f = reqNode()("fs");
+            const users = parseLanOwnershipDbText("user", f.readFileSync("/etc/passwd", "utf8"));
+            const groups = parseLanOwnershipDbText("group", f.readFileSync("/etc/group", "utf8"));
+            db.users = users.byName;
+            db.userNames = users.byId;
+            db.groups = groups.byName;
+            db.groupNames = groups.byId;
+        }
+    } catch { /* 无权限/非标准系统：仅使用数字 uid/gid */ }
+    lanOwnershipDbCache = {at: Date.now(), db};
+    return db;
+}
+
+/** 把远端属主解析为 uid/gid：按 Syncthing syncOwnership，先按用户名查表，查不到再退回数值 UID/GID。 */
+export function lanSyncResolveOwnershipIds(raw: unknown, db?: Pick<LanOwnershipDb, "users" | "groups">): {uid?: number; gid?: number} | undefined {
+    const own = normalizeLanSyncOwnership(raw);
+    if (!own) return undefined;
+    let uid: number | undefined;
+    let gid: number | undefined;
+    const source = db || (own.ownerName || own.groupName ? lanSyncOwnershipDb() : undefined);
+    if (own.ownerName) uid = source?.users.get(own.ownerName);
+    if (uid === undefined) uid = own.uid;
+    if (own.groupName) gid = source?.groups.get(own.groupName);
+    if (gid === undefined) gid = own.gid;
+    if (uid === undefined && gid === undefined) return undefined;
+    return {...(uid !== undefined ? {uid} : {}), ...(gid !== undefined ? {gid} : {})};
+}
+
+/** 从 stat 提取 uid/gid 与可解析到的用户名/组名（参考 Syncthing unixPlatformData）。 */
+export function lanSyncOwnershipFromStat(st: any, supported = lanSyncOwnershipSupported(), db?: LanOwnershipDb): LanSyncOwnership | undefined {
+    if (!supported) return undefined;
+    if (typeof st?.isFile === "function" && !st.isFile()) return undefined;
+    const uid = Number(st?.uid);
+    const gid = Number(st?.gid);
+    if (!isValidLanOwnershipId(uid) || !isValidLanOwnershipId(gid)) return undefined;
+    const source = db || lanSyncOwnershipDb();
+    let ownerName = source.userNames.get(uid);
+    let groupName = source.groupNames.get(gid);
+    if (!ownerName && uid === 0) ownerName = "root";
+    if (!groupName && gid === 0) groupName = "root";
+    return {uid, gid, ...(ownerName ? {ownerName} : {}), ...(groupName ? {groupName} : {})};
+}
+
+/**
+ * 把远端属主/属组应用到本机文件（对齐 Syncthing syncOwnership / Lchown）：
+ * 用户名优先查本地用户表，查不到退回数值 UID；属组同理；已是同一属主时不调用 chown。
+ * 仅桌面原生 Linux/macOS 生效；无权限或 chown 失败返回 false，不阻断内容落盘。
+ */
+export function lanSyncApplyOwnershipSync(
+    f: any,
+    absPath: string,
+    raw: unknown,
+    supported = lanSyncOwnershipSupported(),
+    db?: LanOwnershipDb,
+): boolean {
+    if (!supported) return false;
+    const own = normalizeLanSyncOwnership(raw);
+    if (!own) return false;
+    const target = lanSyncResolveOwnershipIds(own, db);
+    if (!target) return false;
+    try {
+        let cur: any;
+        try {
+            cur = typeof f?.lstatSync === "function" ? f.lstatSync(absPath) : undefined;
+        } catch { cur = undefined; }
+        if (cur && (target.uid === undefined || cur.uid === target.uid) && (target.gid === undefined || cur.gid === target.gid)) {
+            return true;
+        }
+        if (typeof f?.chownSync !== "function") return false;
+        f.chownSync(absPath, target.uid ?? -1, target.gid ?? -1);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/** 同步属主/发送属主纯逻辑自检（桌面/移动共用，不依赖真实 chown）。 */
+export function lanSyncCrossOwnership0634ForTest(): Record<string, boolean> {
+    const rec: Record<string, boolean> = {};
+    const safe = (name: string, fn: () => boolean): void => {
+        try { rec[name] = !!fn(); } catch { rec[name] = false; }
+    };
+    const db: LanOwnershipDb = {
+        users: parseLanOwnershipDbText("user", "root:x:0:0::/root:/bin/sh\nalice:x:1000:1000::/home/alice:/bin/sh\n").byName,
+        userNames: parseLanOwnershipDbText("user", "root:x:0:0::/root:/bin/sh\nalice:x:1000:1000::/home/alice:/bin/sh\n").byId,
+        groups: parseLanOwnershipDbText("group", "root:x:0:\nstaff:x:2000:\n").byName,
+        groupNames: parseLanOwnershipDbText("group", "root:x:0:\nstaff:x:2000:\n").byId,
+    };
+    safe("normalize_valid_and_invalid", () => lanSyncOwnershipEquals(
+        normalizeLanSyncOwnership({uid: 1000, gid: 2000, ownerName: "alice", groupName: "staff"}),
+        {uid: 1000, gid: 2000, ownerName: "alice", groupName: "staff"},
+    ) && normalizeLanSyncOwnership({uid: -1, gid: 1.5, ownerName: "", groupName: " a\u0000"}) === undefined
+        && normalizeLanSyncOwnership([]) === undefined
+        && normalizeLanSyncOwnership("x") === undefined);
+    safe("parse_lookup_and_fallback", () => {
+        const byName = lanSyncResolveOwnershipIds({ownerName: "alice", groupName: "staff"}, db);
+        const fallback = lanSyncResolveOwnershipIds({uid: 1234, gid: 5678, ownerName: "missing", groupName: "missing"}, db);
+        const none = lanSyncResolveOwnershipIds({ownerName: "missing"}, db);
+        return byName?.uid === 1000 && byName?.gid === 2000
+            && fallback?.uid === 1234 && fallback?.gid === 5678
+            && none === undefined;
+    });
+    safe("stat_extracts_uid_gid_names", () => {
+        const got = lanSyncOwnershipFromStat({isFile: () => true, uid: 1000, gid: 2000}, true, db);
+        return got?.uid === 1000 && got.gid === 2000 && got.ownerName === "alice" && got.groupName === "staff"
+            && lanSyncOwnershipFromStat({isFile: () => true, uid: 1000, gid: 2000}, false, db) === undefined
+            && lanSyncOwnershipFromStat({isFile: () => false, uid: 1000, gid: 2000}, true, db) === undefined;
+    });
+    safe("apply_prefers_name_then_uid", () => {
+        const calls: Array<[string, number, number]> = [];
+        const fakeFs = {
+            lstatSync: () => ({uid: 1, gid: 2}),
+            chownSync: (p: string, uid: number, gid: number) => calls.push([p, uid, gid]),
+        };
+        const ok = lanSyncApplyOwnershipSync(fakeFs, "/root/a.txt", {uid: 999, gid: 888, ownerName: "alice", groupName: "staff"}, true, db);
+        return ok && calls.length === 1 && calls[0][1] === 1000 && calls[0][2] === 2000;
+    });
+    safe("apply_skip_when_same_and_failure_best_effort", () => {
+        let called = false;
+        const same = {lstatSync: () => ({uid: 1000, gid: 2000}), chownSync: () => { called = true; }};
+        const okSame = lanSyncApplyOwnershipSync(same, "/x", {uid: 1000, gid: 2000}, true, db);
+        const bad = {lstatSync: () => ({uid: 1, gid: 2}), chownSync: () => { throw Object.assign(new Error("EPERM"), {code: "EPERM"}); }};
+        const okBad = lanSyncApplyOwnershipSync(bad, "/x", {uid: 1000, gid: 2000}, true, db);
+        const unsupported = {chownSync: () => { called = true; }};
+        const okUn = lanSyncApplyOwnershipSync(unsupported, "/x", {uid: 1000, gid: 2000}, false, db);
+        return okSame && !called && okBad === false && okUn === false;
+    });
+    safe("changed_only_when_both_known", () => lanSyncOwnershipChanged({uid: 1, gid: 2}, {uid: 1, gid: 2}) === false
+        && lanSyncOwnershipChanged({uid: 1, gid: 2}, {uid: 3, gid: 2}) === true
+        && lanSyncOwnershipChanged(undefined, {uid: 3, gid: 2}) === false
+        && lanSyncOwnershipChanged({uid: 1, gid: 2}, undefined) === false);
+    safe("sync_ownership_overrides_copy_from_parent", () => {
+        const calls: Array<[string, number, number]> = [];
+        const stats: Record<string, any> = {
+            "/root/a": {uid: 111, gid: 222},
+            "/root/a/f.txt": {uid: 1, gid: 2},
+        };
+        const fakeFs = {
+            lstatSync: (p: string) => stats[p],
+            chownSync: (p: string, uid: number, gid: number) => calls.push([p, uid, gid]),
+        };
+        const syncOwn = {uid: 1000, gid: 2000};
+        // 直接走文件级 helper 的优先级：SyncOwnership 存在时按同步属主落盘，不再复制父目录属主
+        const prevDbCache = lanOwnershipDbCache;
+        lanOwnershipDbCache = {at: Date.now(), db};
+        try {
+            lanSyncApplyFileOwnershipSync(fakeFs, {dirname: (p: string) => p.slice(0, p.lastIndexOf("/")) || "/"}, "/root/a/f.txt", true, syncOwn, true);
+        } finally {
+            lanOwnershipDbCache = prevDbCache;
+        }
+        return calls.length === 1 && calls[0][1] === 1000 && calls[0][2] === 2000;
+    });
+    safe("list_accepts_and_rejects_ownership", () => {
+        const parsed = parseLanRemoteListPayload({files: {
+            "ok.txt": {size: 3, mtimeMs: 1000, ownership: {uid: 1000, gid: 2000, ownerName: "alice", groupName: "staff"}},
+            "no.txt": {size: 4, mtimeMs: 2000},
+            "bad1.txt": {size: 1, mtimeMs: 1000, ownership: {uid: -1}},
+            "bad2.txt": {size: 1, mtimeMs: 1000, ownership: {ownerName: "x", extra: 1}},
+            "bad3.txt": {size: 1, mtimeMs: 1000, ownership: {}},
+            "bad4.txt": {size: 1, mtimeMs: 1000, ownership: "x"},
+        }});
+        const okOwn = parsed.files["ok.txt"]?.ownership;
+        const noOwn = parsed.files["no.txt"];
+        return okOwn?.uid === 1000 && okOwn?.ownerName === "alice"
+            && !!noOwn && !Object.prototype.hasOwnProperty.call(noOwn, "ownership")
+            && ["bad1.txt", "bad2.txt", "bad3.txt", "bad4.txt"].every(rel => !parsed.files[rel] && parsed.scanErrors.some(e => e.rel === rel))
+            && parsed.scanErrors.length === 4;
+    });
+    safe("tunnel_finish_and_parse_ownership", () => {
+        const own = {uid: 1000, gid: 2000, ownerName: "alice", groupName: "staff"};
+        const norm = normalizeLanTunnelWriteRequest("writeFinish", {path: "a.txt", size: 3, mtimeMs: 1000, ownership: own});
+        const noOwn = normalizeLanTunnelWriteRequest("writeFinish", {path: "a.txt", size: 3, mtimeMs: 1000});
+        let bad = false;
+        try { normalizeLanTunnelWriteRequest("writeFinish", {path: "a.txt", size: 3, mtimeMs: 1000, ownership: {uid: "1000"}}); } catch { bad = true; }
+        const q = parseLanOptionalOwnership(JSON.stringify(own), true);
+        const qBad = parseLanOptionalOwnership("not-json", true);
+        return lanSyncOwnershipEquals(norm.ownership, own) && !("ownership" in noOwn)
+            && bad && q.ok && lanSyncOwnershipEquals(q.value, own) && !qBad.ok;
     });
     return rec;
 }
@@ -1421,6 +1733,11 @@ export function normalizeLanTunnelWriteRequest(op: string, body: any): Record<st
             if (!parsed.ok || parsed.value === undefined) throw lanSyncProtocolError("权限位参数无效");
             out.permissions = parsed.value;
         }
+        if (op === "writeFinish" && body?.ownership !== undefined) {
+            const parsedOwn = parseLanOptionalOwnership(body.ownership, false);
+            if (!parsedOwn.ok || parsedOwn.value === undefined) throw lanSyncProtocolError("属主参数无效");
+            out.ownership = parsedOwn.value;
+        }
         return out;
     }
     if (op === "writeBlock") {
@@ -1519,6 +1836,14 @@ export interface LanSyncTask {
      * 落盘文件在应用权限位后再尽量对齐父目录属主。Windows、移动端或权限不足时忽略，不阻断同步。
      */
     copyOwnershipFromParent?: boolean;
+    /**
+     * 同步属主/属组（参考 Syncthing FolderConfiguration.SyncOwnership）：扫描并发送本端属主元数据，
+     * 拉取/接收文件时按远端属主应用 chown（用户名优先查本地用户表，查不到退回数值 UID/GID）。
+     * 与 CopyOwnershipFromParent 同时开启时 SyncOwnership 优先；仅桌面原生 Linux/macOS 生效。
+     */
+    syncOwnership?: boolean;
+    /** 仅发送属主元数据（参考 Syncthing SendOwnership）：扫描并在清单/写入请求中携带本端属主，但不应用对端属主。 */
+    sendOwnership?: boolean;
     /** 链路加密(AES-256-GCM,密钥由对端令牌派生);两端都需为 0.6.20+ */
     encrypt?: boolean;
     /**
@@ -2940,7 +3265,7 @@ export interface LanRemoteListInfo {
     scanErrorsTruncated: boolean;
 }
 export interface LanRemoteListResult extends LanRemoteListInfo {
-    files: Record<string, {size: number; mtimeMs: number; permissions?: number}>;
+    files: Record<string, {size: number; mtimeMs: number; permissions?: number; ownership?: LanSyncOwnership}>;
 }
 function normalizeLanRemoteListScanErrorRel(raw: unknown): string {
     const s = String(raw ?? "").trim().replace(/\\/g, "/");
@@ -2977,7 +3302,7 @@ function isValidLanRemoteListRelPath(rel: string): boolean {
     if (rel.startsWith("/") || /^[A-Za-z]:/.test(rel) || rel === "__proto__") return false;
     return rel.split("/").every(part => !!part && part !== "." && part !== "..");
 }
-function isValidLanRemoteListEntry(entry: unknown): entry is {size: number; mtimeMs: number; permissions?: number} {
+function isValidLanRemoteListEntry(entry: unknown): entry is {size: number; mtimeMs: number; permissions?: number; ownership?: LanSyncOwnership} {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
     const e = entry as any;
     // size = -1 是移动端内核 readDir 无体积时的「未知」哨兵；mtimeMs = 0 表示时间未知。
@@ -2988,7 +3313,10 @@ function isValidLanRemoteListEntry(entry: unknown): entry is {size: number; mtim
     const permissionsOk = e.permissions === undefined
         || (typeof e.permissions === "number" && Number.isInteger(e.permissions)
             && normalizeLanSyncPermissions(e.permissions) !== undefined);
-    return sizeOk && mtimeOk && permissionsOk;
+    // 属主元数据可选；一旦携带必须是严格对象（uid/gid 非负整数，用户名/组名为非空字符串，不能有额外字段）。
+    const ownershipOk = e.ownership === undefined
+        || (e.ownership !== null && parseLanOptionalOwnership(e.ownership, false).ok);
+    return sizeOk && mtimeOk && permissionsOk && ownershipOk;
 }
 /**
  * 严格解析对端 /list 清单（参考 Syncthing 协议消息严格校验 + LocalSend 请求边界加固）：
@@ -3037,7 +3365,7 @@ function parseLanRemoteListPayload(raw: unknown): LanRemoteListResult {
             scanErrors.unshift({rel: "", reason});
         }
     };
-    const files: Record<string, {size: number; mtimeMs: number; permissions?: number}> = {};
+    const files: Record<string, {size: number; mtimeMs: number; permissions?: number; ownership?: LanSyncOwnership}> = {};
     if (!data || !data.files || typeof data.files !== "object" || Array.isArray(data.files)) {
         addRootError("对端清单格式无效：缺少有效的 files 清单，远端目录状态未知");
     } else {
@@ -3058,7 +3386,13 @@ function parseLanRemoteListPayload(raw: unknown): LanRemoteListResult {
                     continue;
                 }
                 const permissions = normalizeLanSyncPermissions(entry.permissions);
-                files[rel] = {size: entry.size, mtimeMs: entry.mtimeMs, ...(permissions !== undefined ? {permissions} : {})};
+                const ownershipParsed = parseLanOptionalOwnership((entry as any).ownership, false);
+                files[rel] = {
+                    size: entry.size,
+                    mtimeMs: entry.mtimeMs,
+                    ...(permissions !== undefined ? {permissions} : {}),
+                    ...(ownershipParsed.ok && ownershipParsed.value !== undefined ? {ownership: ownershipParsed.value} : {}),
+                };
             }
         }
     }
@@ -3073,7 +3407,7 @@ const rootListCache = new Map<string, {
     at: number;
     revision: number;
     updatedAt: number;
-    files: Record<string, {size: number; mtimeMs: number; permissions?: number}>;
+    files: Record<string, {size: number; mtimeMs: number; permissions?: number; ownership?: LanSyncOwnership}>;
 }>();
 const rootListInflight = new Map<string, Promise<LanRemoteListResult>>();
 const ROOT_LIST_CACHE_MS = 4000;
@@ -4077,8 +4411,9 @@ function walkFiles(
     pathMod: any,
     abs: string,
     rel: string,
-    out: Record<string, {size: number; mtimeMs: number; ctimeMs?: number; permissions?: number}>,
+    out: Record<string, {size: number; mtimeMs: number; ctimeMs?: number; permissions?: number; ownership?: LanSyncOwnership}>,
     allow?: (rel: string) => boolean,
+    scanOwnership = false,
 ): void {
     if (Object.keys(out).length >= MAX_SCAN_FILES) return;
     let entries: any[];
@@ -4096,13 +4431,20 @@ function walkFiles(
         if (isLanSyncInternalRel(childRel)) continue;
         if (allow && !allow(e.isDirectory() ? childRel + "/" : childRel)) continue;
         if (e.isDirectory()) {
-            walkFiles(f, pathMod, childAbs, childRel, out, allow);
+            walkFiles(f, pathMod, childAbs, childRel, out, allow, scanOwnership);
             if (Object.keys(out).length >= MAX_SCAN_FILES) return;
         } else if (e.isFile()) {
             try {
                 const st = f.statSync(childAbs);
                 const permissions = lanSyncPermissionsFromStat(st);
-                out[childRel] = {size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ...(permissions !== undefined ? {permissions} : {})};
+                const ownership = scanOwnership ? lanSyncOwnershipFromStat(st) : undefined;
+                out[childRel] = {
+                    size: st.size,
+                    mtimeMs: st.mtimeMs,
+                    ctimeMs: st.ctimeMs,
+                    ...(permissions !== undefined ? {permissions} : {}),
+                    ...(ownership !== undefined ? {ownership} : {}),
+                };
             } catch { /* 单文件失败忽略 */ }
         }
     }
@@ -4331,7 +4673,7 @@ async function walkFilesAsync(
     pathMod: any,
     abs: string,
     rel: string,
-    out: Record<string, {size: number; mtimeMs: number; ctimeMs?: number}>,
+    out: Record<string, {size: number; mtimeMs: number; ctimeMs?: number; permissions?: number; ownership?: LanSyncOwnership}>,
     allow?: (rel: string) => boolean,
     limiter?: WalkLimiter,
     onScan?: (dir: string, files: number) => void,
@@ -4341,6 +4683,7 @@ async function walkFilesAsync(
     keepTemporariesMs?: number,
     onScanError?: (rel: string, reason: string) => void,
     signal?: AbortSignal,
+    scanOwnership = false,
 ): Promise<void> {
     throwIfLanScanAborted(signal);
     const slot: WalkLimiter = limiter || {active: 0, queue: [] as Array<() => void>, head: 0, files: Object.keys(out).length};
@@ -4410,7 +4753,7 @@ async function walkFilesAsync(
         const childAbs = pathMod.join(abs, entryName);
         const childRel = rel ? rel + "/" + entryName : entryName;
         if (e.isDirectory() || junctionIsDir) {
-            pending.push(walkFilesAsync(fsp, pathMod, childAbs, childRel, out, allow, slot, onScan, visitedDirs, junctionsAsDirs, autoNormalize, keepTemporariesMs, onScanError, signal));
+            pending.push(walkFilesAsync(fsp, pathMod, childAbs, childRel, out, allow, slot, onScan, visitedDirs, junctionsAsDirs, autoNormalize, keepTemporariesMs, onScanError, signal, scanOwnership));
             continue;
         }
         if (!e.isFile()) continue;
@@ -4423,7 +4766,14 @@ async function walkFilesAsync(
                 throwIfLanScanAborted(signal);
                 const st: any = await withFsTimeout(fsp.stat(childAbs), 20000, childRel);
                 const permissions = lanSyncPermissionsFromStat(st);
-                out[childRel] = {size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ...(permissions !== undefined ? {permissions} : {})};
+                const ownership = scanOwnership ? lanSyncOwnershipFromStat(st) : undefined;
+                out[childRel] = {
+                    size: st.size,
+                    mtimeMs: st.mtimeMs,
+                    ctimeMs: st.ctimeMs,
+                    ...(permissions !== undefined ? {permissions} : {}),
+                    ...(ownership !== undefined ? {ownership} : {}),
+                };
             } catch (e) {
                 // 文件在扫描期间被删除/改名（ENOENT/ENOTDIR）静默跳过，其他失败按 scanErrors 上报。
                 if (!isLanWalkTransientMissingError(e)) onScanError?.(childRel, `读取文件信息失败: ${(e as Error)?.message || e}`);
@@ -6256,7 +6606,8 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         };
         const ownRulesKey = JSON.stringify([rootTask?.ignoreSyntax || "regex", String(rootTask?.includeRules || ""), ownExclude]);
         const rootSkipCloud = rootTask?.skipCloudPlaceholders === true;
-        const cacheKey = `${rootId}|${rootMarker}|${rootVersionDir}|${rootTask?.junctionsAsDirs === true ? "j" : "n"}|${rootTask?.autoNormalize === false ? "A" : "a"}|${resolveLanKeepTemporariesMs(rootTask)}|${ownRulesKey}|${rawRules}|${rootSkipCloud ? "c" : "n"}`;
+        const rootScanOwnership = rootTask?.syncOwnership === true || rootTask?.sendOwnership === true;
+        const cacheKey = `${rootId}|${rootMarker}|${rootVersionDir}|${rootTask?.junctionsAsDirs === true ? "j" : "n"}|${rootTask?.autoNormalize === false ? "A" : "a"}|${resolveLanKeepTemporariesMs(rootTask)}|${ownRulesKey}|${rawRules}|${rootSkipCloud ? "c" : "n"}|${rootScanOwnership ? "o" : "n"}`;
         const rev = rootRevisions.get(rootId);
         const currentRevision = rev?.revision || 0;
         const cached = rootListCache.get(cacheKey);
@@ -6274,14 +6625,14 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 const nreq = reqNode();
                 const f = nreq("fs");
                 const pathMod = nreq("path");
-                const files: Record<string, {size: number; mtimeMs: number; permissions?: number}> = {};
+                const files: Record<string, {size: number; mtimeMs: number; permissions?: number; ownership?: LanSyncOwnership}> = {};
                 const startedAt = Date.now();
                 const scanCollector = createLanListScanErrorCollector();
                 markAgentScan({running: true, dir: "", files: 0, startedAt});
                 try {
                     await walkFilesAsync(f.promises, pathMod, abs, "", files as any, allow, undefined, (dir, count) => {
                         markAgentScan({running: true, dir, files: count});
-                    }, undefined, rootTask?.junctionsAsDirs === true, rootTask?.autoNormalize !== false, resolveLanKeepTemporariesMs(rootTask), (rel, reason) => scanCollector.add(rel, reason));
+                    }, undefined, rootTask?.junctionsAsDirs === true, rootTask?.autoNormalize !== false, resolveLanKeepTemporariesMs(rootTask), (rel, reason) => scanCollector.add(rel, reason), undefined, rootScanOwnership);
                     if (rootSkipCloud) {
                         const skippedCloud = await detectWindowsCloudPlaceholderRels(abs, Object.keys(files));
                         for (const rel of skippedCloud) delete files[rel];
@@ -6346,7 +6697,17 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const full = lanSyncGuardNativeReadPath(abs, rel, f, pathMod);
             const st = f.lstatSync(full);
             const permissions = st.isFile() ? lanSyncPermissionsFromStat(st) : undefined;
-            json(res, 200, {size: st.size, mtimeMs: Math.round(st.mtimeMs), ...(permissions !== undefined ? {permissions} : {})});
+            const statRootId = query.get("rootId") || "";
+            const statTask = parseLanSyncTasks((plugin as any)?.config?.lanSyncTasks).find(t => t.id === statRootId);
+            const ownership = st.isFile() && (statTask?.syncOwnership === true || statTask?.sendOwnership === true)
+                ? lanSyncOwnershipFromStat(st)
+                : undefined;
+            json(res, 200, {
+                size: st.size,
+                mtimeMs: Math.round(st.mtimeMs),
+                ...(permissions !== undefined ? {permissions} : {}),
+                ...(ownership !== undefined ? {ownership} : {}),
+            });
         } catch {
             json(res, 200, {size: -1, mtimeMs: 0});
         }
@@ -6633,6 +6994,14 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 json(res, 400, {error: "权限位参数无效"});
                 return;
             }
+            const binOwnershipRaw = query.get("ownership");
+            const binOwn = binOwnershipRaw === null || binOwnershipRaw === undefined
+                ? {ok: true as const, value: undefined}
+                : parseLanOptionalOwnership(binOwnershipRaw, true);
+            if (!binOwn.ok) {
+                json(res, 400, {error: "属主参数无效"});
+                return;
+            }
             if (!(await acquireLanIncomingRequestBudget(plugin, res, Number(req.headers["content-length"]) || CHUNK_BYTES, incomingLinkPair))) return;
             const mtimeMs = Number(query.get("mtimeMs")) || 0;
             const mtimeKey = Number.isFinite(mtimeMs) && mtimeMs > 0 ? Math.round(mtimeMs) : 0;
@@ -6642,7 +7011,8 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const full = pathMod.join(abs, rel);
             // 参考 Syncthing CopyOwnershipFromParent：按接收任务配置决定新建父目录与落盘文件是否沿用父目录属主
             const binTask = parseLanSyncTasks((plugin as any)?.config?.lanSyncTasks).find(t => t.id === String(rootId || ""));
-            const binCopyOwnership = binTask?.copyOwnershipFromParent === true;
+            const binCopyOwnership = binTask?.copyOwnershipFromParent === true && binTask?.syncOwnership !== true;
+            const binApplyOwnership = binTask?.syncOwnership === true ? binOwn.value : undefined;
             // 参考 Syncthing inWritableDir / 738262989：只读父目录临时放宽前先做链接与根真实路径复核
             lanSyncGuardNativePathParents(abs, rel, f, pathMod);
             lanSyncAssertNativePathWithinRoot(abs, full, rel, f, pathMod, {allowFinalSymlink: true});
@@ -6686,14 +7056,22 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                     } catch { /* utimes 失败不影响写入 */ }
                 }
                 lanSyncApplyPermissionsSync(f, full, binPerm.value);
-                lanSyncApplyFileOwnershipSync(f, pathMod, full, binCopyOwnership);
+                lanSyncApplyFileOwnershipSync(f, pathMod, full, binCopyOwnership, binApplyOwnership);
                 const st: any = await withFsTimeout(f.promises.lstat(full), 20000, rel);
                 if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
                 const permissions = lanSyncPermissionsFromStat(st);
+                const outOwnership = binTask?.syncOwnership === true ? lanSyncOwnershipFromStat(st) : undefined;
                 touchRootRevision(rootId, true, clientOrigin);
                 detailLog(netTaskId(rootId), "net", "net:write-bin",
                     `对端二进制分片写完成 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
-                json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs, ...(permissions !== undefined ? {permissions} : {})});
+                json(res, 200, {
+                    ok: true,
+                    done: true,
+                    size: st.size,
+                    mtimeMs: st.mtimeMs,
+                    ...(permissions !== undefined ? {permissions} : {}),
+                    ...(outOwnership !== undefined ? {ownership: outOwnership} : {}),
+                });
             } finally {
                 restoreWritable();
             }
@@ -6716,11 +7094,17 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 json(res, 400, {error: "权限位参数无效"});
                 return;
             }
+            const writeOwn = parseLanOptionalOwnership(body.ownership, false);
+            if (!writeOwn.ok) {
+                json(res, 400, {error: "属主参数无效"});
+                return;
+            }
             if (await tryAgentRoute("write", String(body.rootId || ""), {
                 rel: String(body.path || ""),
                 dataBase64: String(body.data || ""),
                 mtimeMs: Number(body.mtimeMs) || 0,
                 ...(writePerm.value !== undefined ? {permissions: writePerm.value} : {}),
+                ...(writeOwn.value !== undefined ? {ownership: writeOwn.value} : {}),
             })) return;
             const abs = findRoot(String(body.rootId || ""));
             const rel = String(body.path || "");
@@ -6731,7 +7115,8 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             // 参考 Syncthing DisableFsync：默认在 rename 前 fsync 临时文件；任务显式关闭时跳过
             const writeTask = parseLanSyncTasks((plugin as any)?.config?.lanSyncTasks).find(t => t.id === String(body.rootId || ""));
             const disableFsync = writeTask?.disableFsync === true;
-            const writeCopyOwnership = writeTask?.copyOwnershipFromParent === true;
+            const writeCopyOwnership = writeTask?.copyOwnershipFromParent === true && writeTask?.syncOwnership !== true;
+            const writeApplyOwnership = writeTask?.syncOwnership === true ? writeOwn.value : undefined;
             const writeDiskMargin = resolveLanMinDiskFreeBytes(writeTask?.minDiskFreeMb, abs);
             checkLanHomeDiskFree(plugin, `接收 ${rel}`);
             const nreq = reqNode();
@@ -6790,14 +7175,22 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                         } catch { /* utimes 失败不影响写入 */ }
                     }
                     lanSyncApplyPermissionsSync(f, full, writePerm.value);
-                    lanSyncApplyFileOwnershipSync(f, pathMod, full, writeCopyOwnership);
+                    lanSyncApplyFileOwnershipSync(f, pathMod, full, writeCopyOwnership, writeApplyOwnership);
                     const st = f.lstatSync(full);
                     if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
                     const permissions = lanSyncPermissionsFromStat(st);
+                    const outOwnership = writeTask?.syncOwnership === true ? lanSyncOwnershipFromStat(st) : undefined;
                     touchRootRevision(String(body.rootId || ""), true, clientOrigin);
                     detailLog(netTaskId(String(body.rootId || "")), "net", "net:write",
                         `对端分片写完成 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
-                    json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs, ...(permissions !== undefined ? {permissions} : {})});
+                    json(res, 200, {
+                        ok: true,
+                        done: true,
+                        size: st.size,
+                        mtimeMs: st.mtimeMs,
+                        ...(permissions !== undefined ? {permissions} : {}),
+                        ...(outOwnership !== undefined ? {ownership: outOwnership} : {}),
+                    });
                     return;
                 }
                 const buf = Buffer.from(String(body.data || ""), "base64");
@@ -6841,14 +7234,22 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                     } catch { /* utimes 失败不影响写入 */ }
                 }
                 lanSyncApplyPermissionsSync(f, full, writePerm.value);
-                lanSyncApplyFileOwnershipSync(f, pathMod, full, writeCopyOwnership);
+                lanSyncApplyFileOwnershipSync(f, pathMod, full, writeCopyOwnership, writeApplyOwnership);
                 const st = f.lstatSync(full);
                 if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
                 const permissions = lanSyncPermissionsFromStat(st);
+                const outOwnership = writeTask?.syncOwnership === true ? lanSyncOwnershipFromStat(st) : undefined;
                 touchRootRevision(String(body.rootId || ""), true, clientOrigin);
                 detailLog(netTaskId(String(body.rootId || "")), "net", "net:write",
                     `对端整文件写入 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
-                json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs, ...(permissions !== undefined ? {permissions} : {})});
+                json(res, 200, {
+                    ok: true,
+                    done: true,
+                    size: st.size,
+                    mtimeMs: st.mtimeMs,
+                    ...(permissions !== undefined ? {permissions} : {}),
+                    ...(outOwnership !== undefined ? {ownership: outOwnership} : {}),
+                });
             } finally {
                 restoreWritable();
             }
@@ -7060,7 +7461,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                         const pathMod = nreq("path");
                         const full = pathMod.join(abs, rel);
                         const collabTask = parseLanSyncTasks((plugin as any)?.config?.lanSyncTasks).find(t => t.id === rootId);
-                        const collabCopyOwnership = collabTask?.copyOwnershipFromParent === true;
+                        const collabCopyOwnership = collabTask?.copyOwnershipFromParent === true && collabTask?.syncOwnership !== true;
                         // 参考 Syncthing inWritableDir / 738262989：只读父目录放宽前先做链接与根真实路径复核
                         lanSyncGuardNativePathParents(abs, rel, f, pathMod);
                         lanSyncAssertNativePathWithinRoot(abs, full, rel, f, pathMod, {allowFinalSymlink: true});
@@ -8682,10 +9083,11 @@ async function lanUploadOffset(task: LanSyncTask, rel: string, total: number, mt
     return Number(data?.offset) || 0;
 }
 
-async function lanWriteRangeBytes(task: LanSyncTask, rel: string, bytes: Uint8Array, offset: number, total: number, mtimeMs: number, permissions?: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean; permissions?: number} | null> {
+async function lanWriteRangeBytes(task: LanSyncTask, rel: string, bytes: Uint8Array, offset: number, total: number, mtimeMs: number, permissions?: number, ownership?: LanSyncOwnership): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean; permissions?: number; ownership?: LanSyncOwnership} | null> {
     if (!lanBinaryUsable(task)) return null;
     const permQuery = permissions !== undefined ? `&permissions=${encodeURIComponent(String(permissions))}` : "";
-    const url = remoteUrl(task, `/api/lan-sync/write-bin?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}&offset=${offset}&total=${total}&mtimeMs=${Math.round(mtimeMs || 0)}${permQuery}`);
+    const ownQuery = ownership !== undefined ? `&ownership=${encodeURIComponent(JSON.stringify(ownership))}` : "";
+    const url = remoteUrl(task, `/api/lan-sync/write-bin?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}&offset=${offset}&total=${total}&mtimeMs=${Math.round(mtimeMs || 0)}${permQuery}${ownQuery}`);
     const origin = lanOriginOf(url);
     let resp: LanHttpResponse;
     try {
@@ -8716,11 +9118,12 @@ async function lanWriteRangeBytes(task: LanSyncTask, rel: string, bytes: Uint8Ar
         done: !!body?.done,
         resync: !!body?.resync,
         ...(normalizeLanSyncPermissions(body?.permissions) !== undefined ? {permissions: normalizeLanSyncPermissions(body?.permissions)} : {}),
+        ...(normalizeLanSyncOwnership(body?.ownership) !== undefined ? {ownership: normalizeLanSyncOwnership(body?.ownership)} : {}),
     };
 }
 
-async function lanWriteRange(task: LanSyncTask, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number, permissions?: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean; permissions?: number}> {
-    const body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs, offset, total, ...(permissions !== undefined ? {permissions} : {})}), 300000, {data: true});
+async function lanWriteRange(task: LanSyncTask, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number, permissions?: number, ownership?: LanSyncOwnership): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean; permissions?: number; ownership?: LanSyncOwnership}> {
+    const body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs, offset, total, ...(permissions !== undefined ? {permissions} : {}), ...(ownership !== undefined ? {ownership} : {})}), 300000, {data: true});
     return {
         offset: Number(body?.offset) || 0,
         size: Number(body?.size) || 0,
@@ -8728,26 +9131,34 @@ async function lanWriteRange(task: LanSyncTask, rel: string, dataBase64: string,
         done: !!body?.done,
         resync: !!body?.resync,
         ...(normalizeLanSyncPermissions(body?.permissions) !== undefined ? {permissions: normalizeLanSyncPermissions(body?.permissions)} : {}),
+        ...(normalizeLanSyncOwnership(body?.ownership) !== undefined ? {ownership: normalizeLanSyncOwnership(body?.ownership)} : {}),
     };
 }
 
-async function lanWrite(task: LanSyncTask, rel: string, dataBase64: string, mtimeMs: number, permissions?: number): Promise<{size: number; mtimeMs: number; permissions?: number}> {
+async function lanWrite(task: LanSyncTask, rel: string, dataBase64: string, mtimeMs: number, permissions?: number, ownership?: LanSyncOwnership): Promise<{size: number; mtimeMs: number; permissions?: number; ownership?: LanSyncOwnership}> {
     let body: any;
     try {
         const agent = localAgentFor(task);
         const permField = permissions !== undefined ? {permissions} : {};
+        const ownField = ownership !== undefined ? {ownership} : {};
         if (agent) {
-            body = await forwardToAgent(agent, {op: "write", rootId: task.remoteRootId, rel, dataBase64, mtimeMs, ...permField});
+            body = await forwardToAgent(agent, {op: "write", rootId: task.remoteRootId, rel, dataBase64, mtimeMs, ...permField, ...ownField});
             touchRootRevision(task.remoteRootId, true, localClientInstanceId);
         } else {
-            body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs, ...permField}), 300000, {data: true});
+            body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs, ...permField, ...ownField}), 300000, {data: true});
         }
     } catch (e) {
         throw new Error(`写入对端「${rel}」失败: ${(e as Error)?.message || e}`);
     }
     // 服务端 utimes 后回读的真实值;agent 隧道同形状
     const outPermissions = normalizeLanSyncPermissions(body?.permissions);
-    return {size: Number(body?.size) || 0, mtimeMs: Number(body?.mtimeMs) || 0, ...(outPermissions !== undefined ? {permissions: outPermissions} : {})};
+    const outOwnership = normalizeLanSyncOwnership(body?.ownership);
+    return {
+        size: Number(body?.size) || 0,
+        mtimeMs: Number(body?.mtimeMs) || 0,
+        ...(outPermissions !== undefined ? {permissions: outPermissions} : {}),
+        ...(outOwnership !== undefined ? {ownership: outOwnership} : {}),
+    };
 }
 
 async function lanDelete(task: LanSyncTask, rel: string): Promise<void> {
@@ -8810,17 +9221,25 @@ async function lanWriteBlock(task: LanSyncTask, rel: string, offset: number, dat
     }
 }
 
-async function lanWriteFinish(task: LanSyncTask, rel: string, size: number, mtimeMs: number, permissions?: number): Promise<{size: number; mtimeMs: number; hash?: string; permissions?: number}> {
+async function lanWriteFinish(task: LanSyncTask, rel: string, size: number, mtimeMs: number, permissions?: number, ownership?: LanSyncOwnership): Promise<{size: number; mtimeMs: number; hash?: string; permissions?: number; ownership?: LanSyncOwnership}> {
     try {
         const agent = localAgentFor(task);
         const permField = permissions !== undefined ? {permissions} : {};
+        const ownField = ownership !== undefined ? {ownership} : {};
         const body = agent
-            ? await forwardToAgent(agent, {op: "writeFinish", rootId: task.remoteRootId, rel, size, mtimeMs, ...permField})
+            ? await forwardToAgent(agent, {op: "writeFinish", rootId: task.remoteRootId, rel, size, mtimeMs, ...permField, ...ownField})
             : await remoteJson(task, "/api/lan-sync/write-finish", "POST",
-                JSON.stringify({rootId: task.remoteRootId, path: rel, size, mtimeMs, ...permField}), 120000);
+                JSON.stringify({rootId: task.remoteRootId, path: rel, size, mtimeMs, ...permField, ...ownField}), 120000);
         if (agent) touchRootRevision(task.remoteRootId, true, localClientInstanceId);
         const outPermissions = normalizeLanSyncPermissions(body?.permissions);
-        return {size: Number(body?.size) || 0, mtimeMs: Number(body?.mtimeMs) || 0, hash: body?.hash || undefined, ...(outPermissions !== undefined ? {permissions: outPermissions} : {})};
+        const outOwnership = normalizeLanSyncOwnership(body?.ownership);
+        return {
+            size: Number(body?.size) || 0,
+            mtimeMs: Number(body?.mtimeMs) || 0,
+            hash: body?.hash || undefined,
+            ...(outPermissions !== undefined ? {permissions: outPermissions} : {}),
+            ...(outOwnership !== undefined ? {ownership: outOwnership} : {}),
+        };
     } catch (e) {
         throw new Error(`完成写入「${rel}」失败: ${(e as Error)?.message || e}`);
     }
@@ -9083,6 +9502,8 @@ export interface FileMeta {
     hash?: string;
     /** POSIX 权限位 0o777（参考 Syncthing FileInfo.Permissions；Windows/移动端不产生该字段） */
     permissions?: number;
+    /** POSIX 属主/属组元数据（参考 Syncthing FileInfo.PlatformData.Unix；仅 SyncOwnership/SendOwnership 扫描产生） */
+    ownership?: LanSyncOwnership;
 }
 
 /** 上一轮基线里可用于“跳过重复哈希”的本端状态 */
@@ -9124,8 +9545,12 @@ export interface SyncWriteOptions {
     permissions?: number;
     /** 新建目录与落盘文件沿用父目录属主（参考 Syncthing CopyOwnershipFromParent；仅桌面 Linux/macOS 生效） */
     copyOwnershipFromParent?: boolean;
+    /** 落盘后应用的远端属主/属组（参考 Syncthing SyncOwnership；优先于 CopyOwnershipFromParent，仅桌面 Linux/macOS 生效） */
+    ownership?: LanSyncOwnership;
 }
 export interface SyncScanOptions {
+    /** 扫描时读取 POSIX uid/gid 与用户名/组名（参考 Syncthing ScanOwnership = SendOwnership || SyncOwnership） */
+    scanOwnership?: boolean;
     /** 将 Windows junction（目录联接）当目录遍历，并用真实路径防循环（参考 Syncthing JunctionsAsDirs） */
     junctionsAsDirs?: boolean;
     /** 自动把非规范文件名（非 NFC；macOS 为 NFD）改名为规范形式（参考 Syncthing AutoNormalize） */
@@ -9594,8 +10019,8 @@ const nativeSyncFs: SyncFs = {
             throw new Error(`本地同步目录不存在或无法读取：「${root}」`);
         }
         if (!rootStat.isDirectory()) throw new Error(`本地同步目录不是文件夹：「${root}」`);
-        const files: Record<string, {size: number; mtimeMs: number; ctimeMs?: number; permissions?: number}> = {};
-        await walkFilesAsync(f.promises, pathMod, root, "", files, allow, undefined, onScan, undefined, opts?.junctionsAsDirs === true, opts?.autoNormalize === true, opts?.keepTemporariesMs, opts?.onScanError, opts?.signal);
+        const files: Record<string, {size: number; mtimeMs: number; ctimeMs?: number; permissions?: number; ownership?: LanSyncOwnership}> = {};
+        await walkFilesAsync(f.promises, pathMod, root, "", files, allow, undefined, onScan, undefined, opts?.junctionsAsDirs === true, opts?.autoNormalize === true, opts?.keepTemporariesMs, opts?.onScanError, opts?.signal, opts?.scanOwnership === true);
         throwIfLanScanAborted(opts?.signal);
         if (opts?.skipCloudPlaceholders === true) {
             const skippedCloud = await detectWindowsCloudPlaceholderRels(root, Object.keys(files));
@@ -9687,7 +10112,8 @@ const nativeSyncFs: SyncFs = {
         const restoreWritable = lanSyncBeginWritableParent(f, pathMod, full);
         try {
             lanSyncPrepareNativeWritePath(root, rel, f, pathMod);
-            await ensureParentDirsAsync(f, pathMod, full, {copyOwnershipFromParent: opts?.copyOwnershipFromParent === true});
+            const copyOwnerDirs = opts?.copyOwnershipFromParent === true && normalizeLanSyncOwnership(opts?.ownership) === undefined;
+            await ensureParentDirsAsync(f, pathMod, full, {copyOwnershipFromParent: copyOwnerDirs});
             lanSyncAssertNativePathWithinRoot(root, full, rel, f, pathMod, {allowFinalSymlink: true});
             const buf = Buffer.from(dataBase64, "base64");
             const disableFsync = opts?.disableFsync === true;
@@ -9742,8 +10168,8 @@ const nativeSyncFs: SyncFs = {
                 }
                 // 落盘并改完 mtime 后应用权限位（在根边界与普通文件校验之后，避免给符号链接/目录 chmod）
                 lanSyncApplyPermissionsSync(f, full, opts?.permissions);
-                // 参考 Syncthing CopyOwnershipFromParent：开启时把落盘文件属主对齐父目录（仅桌面 Linux/macOS，best-effort）
-                lanSyncApplyFileOwnershipSync(f, pathMod, full, opts?.copyOwnershipFromParent === true);
+                // 参考 Syncthing CopyOwnershipFromParent / SyncOwnership：SyncOwnership 优先；仅桌面 Linux/macOS，best-effort
+                lanSyncApplyFileOwnershipSync(f, pathMod, full, opts?.copyOwnershipFromParent === true, opts?.ownership);
             } catch (e) {
                 try { await f.promises.unlink(tmp); } catch { /* 忽略 */ }
                 throw e;
@@ -9761,7 +10187,13 @@ const nativeSyncFs: SyncFs = {
             const st: any = await withFsTimeout(f.promises.lstat(full), 20000, rel);
             if (st.isSymbolicLink() || !st.isFile()) return null;
             const permissions = lanSyncPermissionsFromStat(st);
-            return {size: st.size, mtimeMs: st.mtimeMs, ...(permissions !== undefined ? {permissions} : {})};
+            const ownership = lanSyncOwnershipFromStat(st);
+            return {
+                size: st.size,
+                mtimeMs: st.mtimeMs,
+                ...(permissions !== undefined ? {permissions} : {}),
+                ...(ownership !== undefined ? {ownership} : {}),
+            };
         } catch {
             return null;
         }
@@ -9869,7 +10301,7 @@ const nativeSyncFs: SyncFs = {
         try {
             // 参考 Syncthing CopyOwnershipFromParent：分片拉取先准备父目录（含类型冲突处理），并按任务开关沿用父目录属主
             lanSyncPrepareNativeWritePath(root, rel, f, pathMod);
-            const copyOwner = opts?.copyOwnershipFromParent === true;
+            const copyOwner = opts?.copyOwnershipFromParent === true && normalizeLanSyncOwnership(opts?.ownership) === undefined;
             if (copyOwner) await ensureParentDirsAsync(f, pathMod, full, {copyOwnershipFromParent: true});
             else await ensureParentDirsAsync(f, pathMod, full);
             lanSyncAssertNativePathWithinRoot(root, p, rel, f, pathMod);
@@ -9932,11 +10364,17 @@ const nativeSyncFs: SyncFs = {
             const st = f.lstatSync(full);
             if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
             lanSyncApplyPermissionsSync(f, full, opts?.permissions);
-            lanSyncApplyFileOwnershipSync(f, pathMod, full, opts?.copyOwnershipFromParent === true);
+            lanSyncApplyFileOwnershipSync(f, pathMod, full, opts?.copyOwnershipFromParent === true, opts?.ownership);
             const finalSt = f.lstatSync(full);
             if (finalSt.isSymbolicLink() || !finalSt.isFile()) throw lanSyncNotRegularFileError(rel);
             const permissions = lanSyncPermissionsFromStat(finalSt);
-            return {size: finalSt.size, mtimeMs: finalSt.mtimeMs, ...(permissions !== undefined ? {permissions} : {})};
+            const ownership = lanSyncOwnershipFromStat(finalSt);
+            return {
+                size: finalSt.size,
+                mtimeMs: finalSt.mtimeMs,
+                ...(permissions !== undefined ? {permissions} : {}),
+                ...(ownership !== undefined ? {ownership} : {}),
+            };
         } finally {
             restoreWritable();
         }
@@ -10384,6 +10822,7 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
                 autoNormalize: task.autoNormalize !== false,
                 keepTemporariesMs: resolveLanKeepTemporariesMs(task),
                 skipCloudPlaceholders: task.skipCloudPlaceholders === true,
+                scanOwnership: task.syncOwnership === true || task.sendOwnership === true,
                 onScanError: (rel, reason) => listScanCollector.add(rel, reason),
             });
             const rootListError = listScanCollector.scanErrors.find(item => item.rel === "");
@@ -10408,10 +10847,14 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
         try {
             const st = await localFs.stat(root, rel);
             const stPermissions = normalizeLanSyncPermissions(st?.permissions);
+            const stOwnership = task.syncOwnership === true || task.sendOwnership === true
+                ? normalizeLanSyncOwnership((st as any)?.ownership)
+                : undefined;
             return {
                 size: st && sizeKnown(st.size) ? st.size : SIZE_UNKNOWN,
                 mtimeMs: st?.mtimeMs || 0,
                 ...(stPermissions !== undefined ? {permissions: stPermissions} : {}),
+                ...(stOwnership !== undefined ? {ownership: stOwnership} : {}),
             };
         } catch {
             return {size: SIZE_UNKNOWN, mtimeMs: 0};
@@ -10460,13 +10903,26 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
         if (op === "write") {
             const writePerm = parseLanOptionalPermissions(args?.permissions, false);
             if (!writePerm.ok) throw lanSyncProtocolError("权限位参数无效");
+            const writeOwn = parseLanOptionalOwnership(args?.ownership, false);
+            if (!writeOwn.ok) throw lanSyncProtocolError("属主参数无效");
+            const writeCopyOwner = task.copyOwnershipFromParent === true && task.syncOwnership !== true;
+            const applyOwn = task.syncOwnership === true ? writeOwn.value : undefined;
             await localFs.write(root, rel, String(args.dataBase64 || ""), Number(args.mtimeMs) || 0, {
                 disableFsync: task.disableFsync === true,
                 ...(writePerm.value !== undefined ? {permissions: writePerm.value} : {}),
+                ...(writeCopyOwner ? {copyOwnershipFromParent: true} : {}),
+                ...(applyOwn !== undefined ? {ownership: applyOwn} : {}),
             });
             const st = await localFs.stat(root, rel);
             const permissions = normalizeLanSyncPermissions(st?.permissions);
-            return {ok: true, size: st?.size || 0, mtimeMs: st?.mtimeMs || 0, ...(permissions !== undefined ? {permissions} : {})};
+            const outOwnership = task.syncOwnership === true ? normalizeLanSyncOwnership((st as any)?.ownership) : undefined;
+            return {
+                ok: true,
+                size: st?.size || 0,
+                mtimeMs: st?.mtimeMs || 0,
+                ...(permissions !== undefined ? {permissions} : {}),
+                ...(outOwnership !== undefined ? {ownership: outOwnership} : {}),
+            };
         }
         // ----- 分块写入 -----
         if (op === "writeBegin") {
@@ -10546,10 +11002,11 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
                 throw lanSyncProtocolError(lanBlockHashErrorMessage(verified.reason, offset));
             }
             if (st.kind === "shared") {
+                const appendOpts = {copyOwnershipFromParent: task.copyOwnershipFromParent === true && task.syncOwnership !== true};
                 if (localFs.appendPartBytes) {
-                    await localFs.appendPartBytes(root, rel, bytes, offset, st.size, st.mtimeMs, {copyOwnershipFromParent: task.copyOwnershipFromParent === true});
+                    await localFs.appendPartBytes(root, rel, bytes, offset, st.size, st.mtimeMs, appendOpts);
                 } else {
-                    await localFs.appendPart!(root, rel, String(args?.dataBase64 || ""), offset, st.size, st.mtimeMs, {copyOwnershipFromParent: task.copyOwnershipFromParent === true});
+                    await localFs.appendPart!(root, rel, String(args?.dataBase64 || ""), offset, st.size, st.mtimeMs, appendOpts);
                 }
             } else if (st.kind === "opfs") {
                 await st.writer.seek(offset);
@@ -10568,6 +11025,10 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             if (mtimeArg === null) throw lanSyncProtocolError("修改时间参数无效");
             const finishPerm = parseLanOptionalPermissions(args?.permissions, false);
             if (!finishPerm.ok) throw lanSyncProtocolError("权限位参数无效");
+            const finishOwn = parseLanOptionalOwnership(args?.ownership, false);
+            if (!finishOwn.ok) throw lanSyncProtocolError("属主参数无效");
+            const finishCopyOwner = task.copyOwnershipFromParent === true && task.syncOwnership !== true;
+            const finishApplyOwn = task.syncOwnership === true ? finishOwn.value : undefined;
             const key = root + "|" + rel;
             const st = agentPartials.get(key);
             if (!st) throw lanSyncProtocolError("没有分块会话(可能已超时),请重传");
@@ -10578,12 +11039,20 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
                 if (!localFs.commitPart) throw new Error("当前环境不支持分段落盘");
                 const meta = await localFs.commitPart(root, rel, st.size, mtimeFinal, {
                     disableFsync: task.disableFsync === true,
-                    ...(task.copyOwnershipFromParent === true ? {copyOwnershipFromParent: true} : {}),
+                    ...(finishCopyOwner ? {copyOwnershipFromParent: true} : {}),
                     ...(finishPerm.value !== undefined ? {permissions: finishPerm.value} : {}),
+                    ...(finishApplyOwn !== undefined ? {ownership: finishApplyOwn} : {}),
                 });
                 await dropAgentPartial(key);
                 const permissions = normalizeLanSyncPermissions(meta.permissions);
-                return {ok: true, size: meta.size || st.size, mtimeMs: meta.mtimeMs || st.mtimeMs, ...(permissions !== undefined ? {permissions} : {})};
+                const ownership = task.syncOwnership === true ? normalizeLanSyncOwnership(meta.ownership) : undefined;
+                return {
+                    ok: true,
+                    size: meta.size || st.size,
+                    mtimeMs: meta.mtimeMs || st.mtimeMs,
+                    ...(permissions !== undefined ? {permissions} : {}),
+                    ...(ownership !== undefined ? {ownership} : {}),
+                };
             }
             if (st.kind === "opfs") {
                 if (!st.writerClosed) {
@@ -10615,15 +11084,24 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             const hash = await sha256Hex(st.buf);
             const finishWriteOpts: SyncWriteOptions = {
                 disableFsync: task.disableFsync === true,
-                ...(task.copyOwnershipFromParent === true ? {copyOwnershipFromParent: true} : {}),
+                ...(finishCopyOwner ? {copyOwnershipFromParent: true} : {}),
                 ...(finishPerm.value !== undefined ? {permissions: finishPerm.value} : {}),
+                ...(finishApplyOwn !== undefined ? {ownership: finishApplyOwn} : {}),
             };
             if (localFs.writeBytes) await localFs.writeBytes(root, rel, st.buf, mtimeFinal);
             else await localFs.write(root, rel, bytesToBase64(st.buf), mtimeFinal, finishWriteOpts);
             await dropAgentPartial(key);
             const st2 = await localFs.stat(root, rel);
             const permissions = normalizeLanSyncPermissions(st2?.permissions);
-            return {ok: true, size: st2?.size || st.size, mtimeMs: st2?.mtimeMs || st.mtimeMs, hash, ...(permissions !== undefined ? {permissions} : {})};
+            const outOwnership = task.syncOwnership === true ? normalizeLanSyncOwnership((st2 as any)?.ownership) : undefined;
+            return {
+                ok: true,
+                size: st2?.size || st.size,
+                mtimeMs: st2?.mtimeMs || st.mtimeMs,
+                hash,
+                ...(permissions !== undefined ? {permissions} : {}),
+                ...(outOwnership !== undefined ? {ownership: outOwnership} : {}),
+            };
         }
         if (op === "writeAbort") {
             await dropAgentPartial(root + "|" + rel);
@@ -11535,6 +12013,9 @@ export interface LanSyncBaselineEntry {
     /** 上次同步时两侧各自的 POSIX 权限位 0o777（缺失=旧基线/Windows/移动端，不参与变更判定） */
     localPermissions?: number;
     remotePermissions?: number;
+    /** 上次同步时两侧各自的 POSIX 属主元数据（缺失=旧基线/未开启属主同步/不支持平台） */
+    localOwnership?: LanSyncOwnership;
+    remoteOwnership?: LanSyncOwnership;
 }
 
 type BaselineEntry = LanSyncBaselineEntry;
@@ -11926,7 +12407,7 @@ export interface RemoteFs {
     list(hints?: Record<string, ScanHint>, onListInfo?: (info: LanRemoteListInfo) => void): Promise<Record<string, FileMeta>>;
     read(rel: string): Promise<{dataBase64: string; size: number; mtimeMs: number}>;
     /** 写入;返回远端**真实** size/mtime(OneDrive 是服务端时间,LAN 是 utimes 后的值)与内容哈希；permissions 为 POSIX 权限位 */
-    write(rel: string, dataBase64: string, mtimeMs: number, permissions?: number): Promise<{size: number; mtimeMs: number; hash?: string; permissions?: number}>;
+    write(rel: string, dataBase64: string, mtimeMs: number, permissions?: number, ownership?: LanSyncOwnership): Promise<{size: number; mtimeMs: number; hash?: string; permissions?: number; ownership?: LanSyncOwnership}>;
     /** 删除远端文件;返回远端对象 id(若后端提供),供回收站记录恢复线索 */
     remove(rel: string): Promise<string | void>;
     /** 重命名远端文件(重命名捷径;旧对端无此能力时不设置,引擎回退删旧+重传) */
@@ -11934,11 +12415,11 @@ export interface RemoteFs {
     // ===== 分片/断点续传(后端不支持时引擎回退整文件) =====
     readRange?(rel: string, offset: number, length: number): Promise<{dataBase64?: string; bytes?: Uint8Array; size: number; total: number; mtimeMs: number; eof: boolean}>;
     /** 单文件体积(可选)。设备隧道用它补上内核 readDir 缺失的 size */
-    stat?(rel: string): Promise<{size: number; mtimeMs: number; permissions?: number} | null>;
+    stat?(rel: string): Promise<{size: number; mtimeMs: number; permissions?: number; ownership?: LanSyncOwnership} | null>;
     uploadOffset?(rel: string, total: number, mtimeMs: number): Promise<number>;
-    writeRange?(rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number, permissions?: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean; permissions?: number}>;
+    writeRange?(rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number, permissions?: number, ownership?: LanSyncOwnership): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean; permissions?: number; ownership?: LanSyncOwnership}>;
     /** 裸二进制分片写入(明文直连用);返回 null 表示当前环境/对端不支持,调用方可回退 writeRange */
-    writeRangeBytes?(rel: string, bytes: Uint8Array, offset: number, total: number, mtimeMs: number, permissions?: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean; permissions?: number} | null>;
+    writeRangeBytes?(rel: string, bytes: Uint8Array, offset: number, total: number, mtimeMs: number, permissions?: number, ownership?: LanSyncOwnership): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean; permissions?: number; ownership?: LanSyncOwnership} | null>;
     /**
      * 流式写入:按块从本机读、逐块发送,避免整文件进内存。
      * 仅设备隧道实现(块协议);其余后端用 write/readRange。
@@ -11950,7 +12431,8 @@ export interface RemoteFs {
         mtimeMs: number,
         onSent?: (sent: number) => void,
         permissions?: number,
-    ): Promise<{size: number; mtimeMs: number; hash?: string; permissions?: number}>;
+        ownership?: LanSyncOwnership,
+    ): Promise<{size: number; mtimeMs: number; hash?: string; permissions?: number; ownership?: LanSyncOwnership}>;
     /** 对端扫描进度(可选)。设备隧道对端在另一台机器上遍历目录,靠它报「正在扫哪个目录」 */
     scanState?(): Promise<{running: boolean; dir: string; files: number} | null>;
     /** 绑定本轮取消信号:后端应把它传给长请求,暂停/取消/超时时尽快退出 */
@@ -12195,6 +12677,10 @@ export interface ThreeWaySyncOptions {
     skipCloudPlaceholders?: boolean;
     /** 新建目录与拉取文件沿用父目录属主（参考 Syncthing CopyOwnershipFromParent；仅桌面 Linux/macOS 生效） */
     copyOwnershipFromParent?: boolean;
+    /** 跨设备属主同步（参考 Syncthing SyncOwnership；与 CopyOwnershipFromParent 互斥且优先） */
+    syncOwnership?: boolean;
+    /** 仅发送本端属主元数据（参考 Syncthing SendOwnership） */
+    sendOwnership?: boolean;
     /**
      * 本轮时间上限(ms)。到点后不再开始新文件,提前返回 partial=true。
      * 设备隧道批量首同步靠它切成时间片,避免单轮跑太久把渲染进程拖死。
@@ -13598,7 +14084,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, copyOwnershipFromParent = false, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, maxPendingKiB = 0, disableFsync = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, copyOwnershipFromParent = false, syncOwnership = false, sendOwnership = false, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, maxPendingKiB = 0, disableFsync = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
     const localIsWindows = opts.localIsWindows === true || (opts.localIsWindows === undefined && syncHostIsWindows());
     const remoteIsWindows = opts.remoteIsWindows === true;
     const remoteRenameAvailable = opts.remoteSupportsRename === true && typeof remote.rename === "function";
@@ -13611,7 +14097,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             if (report.pulled.includes(rel) && !report.revertedLocal.includes(rel)) report.revertedLocal.push(rel);
         }
     };
-    const writeOpts: SyncWriteOptions = {disableFsync, ...(copyOwnershipFromParent ? {copyOwnershipFromParent: true} : {})};
+    const scanLocalOwnership = syncOwnership === true || sendOwnership === true;
+    const applyRemoteOwnership = syncOwnership === true;
+    // 对齐 Syncthing FolderConfiguration 规范化：SyncOwnership 与 CopyOwnershipFromParent 同时开启时 SyncOwnership 优先
+    const effectiveCopyOwnershipFromParent = copyOwnershipFromParent === true && syncOwnership !== true;
+    const writeOpts: SyncWriteOptions = {disableFsync, ...(effectiveCopyOwnershipFromParent ? {copyOwnershipFromParent: true} : {})};
     // 版本归档运行时：仅真正同步且开启版本保留时启用；收尾统一清理并落盘清单
     let versionRuntime: LanVersioningRuntime | null = null;
     if (versioning && !preview) {
@@ -13741,6 +14231,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         autoNormalize,
         keepTemporariesMs,
         skipCloudPlaceholders,
+        scanOwnership: scanLocalOwnership,
         ...(signal ? {signal} : {}),
         onCloudPlaceholderSkip: (rel: string) => cloudSkipped.add(rel),
         onScanError: (rel, reason) => {
@@ -13851,12 +14342,29 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 任务规则只作用于**同步范围**(双方都按同一套规则过滤,范围不一致的一侧条目按"另一侧不存在"处理)
     const local: Record<string, FileMeta> = {};
     for (const [rel, st] of Object.entries(allLocal)) {
-        if (allowPath(rel) && !cloudSkipped.has(rel)) local[rel] = st;
+        if (allowPath(rel) && !cloudSkipped.has(rel)) {
+            const own = scanLocalOwnership ? normalizeLanSyncOwnership(st.ownership) : undefined;
+            if (own) local[rel] = {...st, ownership: own};
+            else {
+                const rest = {...st};
+                delete rest.ownership;
+                local[rel] = rest;
+            }
+        }
     }
     const remoteMap: Record<string, FileMeta> = {};
     for (const [rel, st] of Object.entries(allRemote)) {
         // 本端是未下载的云盘占位文件时，即使对端有同名文件也先跳过：不拉取覆盖、不触发下载
-        if (allowPath(rel) && !cloudSkipped.has(rel) && !isRemoteScanErrorPath(rel)) remoteMap[rel] = st;
+        if (allowPath(rel) && !cloudSkipped.has(rel) && !isRemoteScanErrorPath(rel)) {
+            // 对齐 Syncthing IgnoreOwnership（!SyncOwnership）：仅发送属主或未开启时不把对端属主纳入比对与基线
+            const own = applyRemoteOwnership ? normalizeLanSyncOwnership(st.ownership) : undefined;
+            if (own) remoteMap[rel] = {...st, ownership: own};
+            else {
+                const rest = {...st};
+                delete rest.ownership;
+                remoteMap[rel] = rest;
+            }
+        }
     }
     if (cloudSkipped.size) {
         onProgress?.(`已跳过 ${cloudSkipped.size} 个未下载的云盘占位文件`);
@@ -13952,21 +14460,25 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     };
     const localChangedOf = (l: FileMeta, b: BaselineEntry): boolean =>
         (l.hash && b.localHash ? l.hash !== b.localHash : sizeDiffers(l.size, b.size) || mtimeDiffers(l.mtimeMs, b.localMtime))
-        || lanSyncPermissionsChanged(l.permissions, b.localPermissions);
+        || lanSyncPermissionsChanged(l.permissions, b.localPermissions)
+        || lanSyncOwnershipChanged(l.ownership, b.localOwnership);
     const remoteChangedOf = (r: FileMeta, b: BaselineEntry): boolean =>
         (r.hash && b.remoteHash ? r.hash !== b.remoteHash : sizeDiffers(r.size, b.remoteSize) || mtimeDiffers(r.mtimeMs, b.remoteMtime))
-        || lanSyncPermissionsChanged(r.permissions, b.remotePermissions);
+        || lanSyncPermissionsChanged(r.permissions, b.remotePermissions)
+        || lanSyncOwnershipChanged(r.ownership, b.remoteOwnership);
     const baselineSidesAgree = (b: BaselineEntry): boolean => {
         if (b.localHash && b.remoteHash) return b.localHash === b.remoteHash;
         return !(sizeKnown(b.size) && sizeKnown(b.remoteSize) && b.size !== b.remoteSize);
     };
     const baselineLocalMatches = (l: FileMeta, b: BaselineEntry): boolean => {
         if (lanSyncPermissionsChanged(l.permissions, b.localPermissions)) return false;
+        if (lanSyncOwnershipChanged(l.ownership, b.localOwnership)) return false;
         if (l.hash && b.localHash) return l.hash === b.localHash;
         return !sizeDiffers(l.size, b.size) && l.mtimeMs > 0 && b.localMtime > 0 && !mtimeDiffers(l.mtimeMs, b.localMtime);
     };
     const baselineRemoteMatches = (r: FileMeta, b: BaselineEntry): boolean => {
         if (lanSyncPermissionsChanged(r.permissions, b.remotePermissions)) return false;
+        if (lanSyncOwnershipChanged(r.ownership, b.remoteOwnership)) return false;
         if (r.hash && b.remoteHash) return r.hash === b.remoteHash;
         return !sizeDiffers(r.size, b.remoteSize) && r.mtimeMs > 0 && b.remoteMtime > 0 && !mtimeDiffers(r.mtimeMs, b.remoteMtime);
     };
@@ -14056,12 +14568,16 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     const refresh = (b: BaselineEntry, l?: FileMeta, r?: FileMeta): BaselineEntry => {
         const lp = normalizeLanSyncPermissions(l?.permissions);
         const rp = normalizeLanSyncPermissions(r?.permissions);
+        const lo = scanLocalOwnership ? normalizeLanSyncOwnership(l?.ownership) : undefined;
+        const ro = applyRemoteOwnership ? normalizeLanSyncOwnership(r?.ownership) : undefined;
         return {
             ...b,
             ...(l?.hash ? {localHash: l.hash} : {}),
             ...(r?.hash ? {remoteHash: r.hash} : {}),
             ...(lp !== undefined ? {localPermissions: lp} : {}),
             ...(rp !== undefined ? {remotePermissions: rp} : {}),
+            ...(lo !== undefined ? {localOwnership: lo} : {}),
+            ...(ro !== undefined ? {remoteOwnership: ro} : {}),
         };
     };
     const rels = Array.from(new Set([...Object.keys(local), ...Object.keys(remoteMap), ...Object.keys(baseline)]));
@@ -14543,7 +15059,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (await tombstoneBlocks(rel, meta.mtimeMs)) {
             throw new Error("路径有删除墓碑,拒绝把旧内容推送复活");
         }
-        let wr: {size: number; mtimeMs: number; hash?: string; permissions?: number} | undefined;
+        let wr: {size: number; mtimeMs: number; hash?: string; permissions?: number; ownership?: LanSyncOwnership} | undefined;
         let localHash = meta.hash;
         // 块协议:边读边发(每块 1MiB),桌面端不再把整个文件读进内存。
         // 仅在设备隧道实现;小块文件仍走整文件,省掉 begin/finish 两个往返。
@@ -14593,6 +15109,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                         }
                     },
                     meta.permissions,
+                    meta.ownership,
                 ), signal);
             } catch (e) {
                 debugLanPush(`stream-err\t${(e as Error)?.message || e}\t${rel}`);
@@ -14604,7 +15121,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         } else if (streamable) {
             let offset = await withRetry(() => remote.uploadOffset!(rel, meta.size, meta.mtimeMs), signal);
             if (!Number.isFinite(offset) || offset < 0 || offset >= meta.size) offset = 0;
-            let last: {size: number; mtimeMs: number; permissions?: number} | undefined;
+            let last: {size: number; mtimeMs: number; permissions?: number; ownership?: LanSyncOwnership} | undefined;
             let guard = 0;
             const maxSteps = Math.ceil(meta.size / CHUNK_BYTES) + 16;
             while (offset < meta.size) {
@@ -14615,23 +15132,23 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 }
                 if (++guard > maxSteps) throw new Error("分片上传重试次数过多,已中止");
                 const want = Math.min(CHUNK_BYTES, meta.size - offset);
-                let res: {offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean; permissions?: number};
+                let res: {offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean; permissions?: number; ownership?: LanSyncOwnership};
                 if (remote.writeRangeBytes && localFs.readRangeBytes) {
                     // 明文直连快路径:本地读裸字节 → 裸二进制 POST,省掉 33% base64 与 JSON 编解码
                     const chunk = await localFs.readRangeBytes(localRoot, rel, offset, want);
                     if (!chunk.size) throw new Error(`读取本地分片失败:${rel}`);
                     await sendLimiter.consume(chunk.size);
                     res = await withRetry(async () => {
-                        const fast = await remote.writeRangeBytes!(rel, chunk.bytes, offset, meta.size, meta.mtimeMs, meta.permissions);
+                        const fast = await remote.writeRangeBytes!(rel, chunk.bytes, offset, meta.size, meta.mtimeMs, meta.permissions, meta.ownership);
                         if (fast) return fast;
-                        return await remote.writeRange!(rel, bytesToBase64(chunk.bytes), offset, meta.size, meta.mtimeMs, meta.permissions);
+                        return await remote.writeRange!(rel, bytesToBase64(chunk.bytes), offset, meta.size, meta.mtimeMs, meta.permissions, meta.ownership);
                     }, signal);
                     if (!res.resync) offset = res.size > 0 ? res.size : offset + chunk.size;
                 } else {
                     const chunk = await localFs.readRange!(localRoot, rel, offset, want);
                     if (!chunk.size) throw new Error(`读取本地分片失败:${rel}`);
                     await sendLimiter.consume(chunk.size);
-                    res = await withRetry(() => remote.writeRange!(rel, chunk.dataBase64 || "", offset, meta.size, meta.mtimeMs, meta.permissions), signal);
+                    res = await withRetry(() => remote.writeRange!(rel, chunk.dataBase64 || "", offset, meta.size, meta.mtimeMs, meta.permissions, meta.ownership), signal);
                     if (!res.resync) offset = res.size > 0 ? res.size : offset + chunk.size;
                 }
                 if (res.resync) {
@@ -14639,11 +15156,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     offset = res.offset >= 0 && res.offset <= meta.size ? res.offset : 0;
                     continue;
                 }
-                last = {size: res.size || offset, mtimeMs: res.mtimeMs || 0, ...(res.permissions !== undefined ? {permissions: res.permissions} : {})};
+                last = {size: res.size || offset, mtimeMs: res.mtimeMs || 0, ...(res.permissions !== undefined ? {permissions: res.permissions} : {}), ...(res.ownership !== undefined ? {ownership: res.ownership} : {})};
                 if (res.done) break;
                 onProgress?.(`推送 ${rel} ${Math.min(100, Math.round(offset / meta.size * 100))}%`);
             }
-            wr = {size: last?.size || meta.size, mtimeMs: last?.mtimeMs || meta.mtimeMs, ...(last?.permissions !== undefined ? {permissions: last.permissions} : {})};
+            wr = {size: last?.size || meta.size, mtimeMs: last?.mtimeMs || meta.mtimeMs, ...(last?.permissions !== undefined ? {permissions: last.permissions} : {}), ...(last?.ownership !== undefined ? {ownership: last.ownership} : {})};
         } else {
             // 对端不支持分片(旧版/设备隧道/移动端内核):整文件 base64 读入内存,
             // 桌面端超过 64MB 直接拒绝,避免把渲染进程内存打爆
@@ -14654,7 +15171,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             fullBuf = fb;
             debugLanPush(`read-ok\t${fb.size}\t${rel}`);
             await sendLimiter.consume(fb.size || meta.size);
-            wr = await withRetry(() => remote.write(rel, fb.dataBase64, meta.mtimeMs, meta.permissions), signal);
+            wr = await withRetry(() => remote.write(rel, fb.dataBase64, meta.mtimeMs, meta.permissions, meta.ownership), signal);
             debugLanPush(`write-ok\t${wr?.size || 0}\t${rel}`);
             if (!localHash && meta.size <= HASH_MAX_BYTES) {
                 localHash = await sha256Hex(base64ToBytes(fb.dataBase64));
@@ -14685,6 +15202,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             ...(wr?.hash ? {remoteHash: wr.hash} : {}),
             ...(meta.permissions !== undefined ? {localPermissions: meta.permissions} : {}),
             ...(wr?.permissions !== undefined ? {remotePermissions: wr.permissions} : {}),
+            ...(scanLocalOwnership && meta.ownership !== undefined ? {localOwnership: meta.ownership} : {}),
+            ...(applyRemoteOwnership && wr?.ownership !== undefined ? {remoteOwnership: wr.ownership} : {}),
         });
         if (historyCapture && fullBuf) {
             const afterText = decodeHistoryText(base64ToBytes(fullBuf.dataBase64));
@@ -14727,7 +15246,13 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 try {
                     const st = await withRetry(() => remote.stat!(rel), signal);
                     if (st && sizeKnown(st.size)) {
-                        rmeta = {...rmeta, size: st.size, mtimeMs: st.mtimeMs || rmeta.mtimeMs, ...(st.permissions !== undefined ? {permissions: st.permissions} : {})};
+                        rmeta = {
+                            ...rmeta,
+                            size: st.size,
+                            mtimeMs: st.mtimeMs || rmeta.mtimeMs,
+                            ...(st.permissions !== undefined ? {permissions: st.permissions} : {}),
+                            ...(applyRemoteOwnership && st.ownership !== undefined ? {ownership: st.ownership} : {}),
+                        };
                         detailLog(taskId, "info", "pull:size", `对端 stat 体积 ${sizeLabel(rmeta.size)}`, {
                             rel, data: {字节: rmeta.size},
                         });
@@ -14769,7 +15294,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         // 大文件走分片下载:先落 .lansync-part 断点文件,到齐后 rename 成正式文件。
         // 中途断网/退出时断点保留,下一次从 partSize 继续,不重下整个文件。
         const streamable = !!(remote.readRange && localFs.partSize && localFs.appendPart && localFs.commitPart && localFs.dropPart) && rmeta.size > HASH_MAX_BYTES;
-        const pullWriteOpts: SyncWriteOptions = {...writeOpts, ...(rmeta.permissions !== undefined ? {permissions: rmeta.permissions} : {})};
+        const pullWriteOpts: SyncWriteOptions = {
+            ...writeOpts,
+            ...(rmeta.permissions !== undefined ? {permissions: rmeta.permissions} : {}),
+            ...(applyRemoteOwnership && rmeta.ownership !== undefined ? {ownership: rmeta.ownership} : {}),
+        };
         const historyLocalMeta = local[rel];
         const historyCapture = !streamable && historyWanted(rel, sizeKnown(rmeta.size) ? rmeta.size : undefined);
         let historyBefore: string | undefined;
@@ -14829,6 +15358,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 ...(rmeta.hash ? {remoteHash: rmeta.hash} : {}),
                 ...(st.permissions !== undefined ? {localPermissions: st.permissions} : {}),
                 ...(rmeta.permissions !== undefined ? {remotePermissions: rmeta.permissions} : {}),
+                ...(scanLocalOwnership && st.ownership !== undefined ? {localOwnership: st.ownership} : {}),
+                ...(applyRemoteOwnership && rmeta.ownership !== undefined ? {remoteOwnership: rmeta.ownership} : {}),
             });
             if (!preview) scheduleBaselineSave(plugin, baselineFlushMs);
             pulledSizes.set(rel, rmeta.size);
@@ -14874,6 +15405,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             ...(rmeta.hash ? {remoteHash: rmeta.hash} : {}),
             ...(st.permissions !== undefined ? {localPermissions: st.permissions} : {}),
             ...(rmeta.permissions !== undefined ? {remotePermissions: rmeta.permissions} : {}),
+            ...(scanLocalOwnership && st.ownership !== undefined ? {localOwnership: st.ownership} : {}),
+            ...(applyRemoteOwnership && rmeta.ownership !== undefined ? {remoteOwnership: rmeta.ownership} : {}),
         });
         if (historyCapture && downloaded.length <= LAN_HISTORY_MAX_SIDE_BYTES) {
             const afterText = decodeHistoryText(downloaded);
@@ -16430,7 +16963,7 @@ function lanRemoteFs(task: LanSyncTask, chunked = false, stignoreRules = ""): Re
             const rd = await withRetry(() => lanRead(task, rel));
             return {dataBase64: rd.data, size: rd.size, mtimeMs: rd.mtimeMs};
         },
-        write: async (rel, dataBase64, mtimeMs, permissions) => await withRetry(() => lanWrite(task, rel, dataBase64, mtimeMs, permissions)),
+        write: async (rel, dataBase64, mtimeMs, permissions, ownership) => await withRetry(() => lanWrite(task, rel, dataBase64, mtimeMs, permissions, ownership)),
         remove: (rel) => withRetry(() => lanDelete(task, rel)),
         rename: (fromRel, toRel) => withRetry(() => lanRename(task, fromRel, toRel)),
         // 设备隧道:问对端要单文件真实体积(内核 readDir 不带 size)
@@ -16441,7 +16974,13 @@ function lanRemoteFs(task: LanSyncTask, chunked = false, stignoreRules = ""): Re
                 : await withRetry(() => remoteJson(task, `/api/lan-sync/stat?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}`, "GET", undefined, 12000));
             const size = Number(r?.size);
             const permissions = normalizeLanSyncPermissions(r?.permissions);
-            return {size: sizeKnown(size) ? size : SIZE_UNKNOWN, mtimeMs: Number(r?.mtimeMs) || 0, ...(permissions !== undefined ? {permissions} : {})};
+            const ownership = normalizeLanSyncOwnership(r?.ownership);
+            return {
+                size: sizeKnown(size) ? size : SIZE_UNKNOWN,
+                mtimeMs: Number(r?.mtimeMs) || 0,
+                ...(permissions !== undefined ? {permissions} : {}),
+                ...(ownership !== undefined ? {ownership} : {}),
+            };
         },
         // 对端扫描进度:list 是一次长请求,靠它显示「对端正在扫哪个目录、已多少个文件」
         scanState: async () => {
@@ -16462,9 +17001,9 @@ function lanRemoteFs(task: LanSyncTask, chunked = false, stignoreRules = ""): Re
         // agent 根的写入仍由下方 writeStream 块协议承担,不挂 /upload-status、/write-bin 分片接口
         if (!String(task.remoteRootId || "").startsWith("agent:")) {
             fs.uploadOffset = (rel, total, mtimeMs) => lanUploadOffset(task, rel, total, mtimeMs);
-            fs.writeRange = (rel, dataBase64, offset, total, mtimeMs, permissions) => lanWriteRange(task, rel, dataBase64, offset, total, mtimeMs, permissions);
+            fs.writeRange = (rel, dataBase64, offset, total, mtimeMs, permissions, ownership) => lanWriteRange(task, rel, dataBase64, offset, total, mtimeMs, permissions, ownership);
             if (lanBinaryUsable(task)) {
-                fs.writeRangeBytes = (rel, bytes, offset, total, mtimeMs, permissions) => lanWriteRangeBytes(task, rel, bytes, offset, total, mtimeMs, permissions);
+                fs.writeRangeBytes = (rel, bytes, offset, total, mtimeMs, permissions, ownership) => lanWriteRangeBytes(task, rel, bytes, offset, total, mtimeMs, permissions, ownership);
             }
         }
     }
@@ -16473,7 +17012,7 @@ function lanRemoteFs(task: LanSyncTask, chunked = false, stignoreRules = ""): Re
     // 参考 Syncthing f6428af4c:每块都必须带 SHA-256 并在接收端校验(缺失/格式错/内容不符均拒绝),
     // 发送端对即将发送的字节计算一次,接收端校验通过后才写入临时分块。
     if (String(task.remoteRootId || "").startsWith("agent:")) {
-        fs.writeStream = async (rel, readChunk, size, mtimeMs, onSent, permissions) => {
+        fs.writeStream = async (rel, readChunk, size, mtimeMs, onSent, permissions, ownership) => {
             const begin = await withRetry(() => lanWriteBegin(task, rel, size, mtimeMs));
             let offset = Math.max(0, Math.min(begin.have, size));
             let guard = 0;
@@ -16494,9 +17033,16 @@ function lanRemoteFs(task: LanSyncTask, chunked = false, stignoreRules = ""): Re
                 offset = res.size > 0 ? res.size : offset + part.size;
                 onSent?.(offset);
             }
-            const fin = await withRetry(() => lanWriteFinish(task, rel, size, mtimeMs, permissions));
+            const fin = await withRetry(() => lanWriteFinish(task, rel, size, mtimeMs, permissions, ownership));
             const outPermissions = normalizeLanSyncPermissions(fin.permissions);
-            return {size: fin.size || size, mtimeMs: fin.mtimeMs || mtimeMs, hash: fin.hash, ...(outPermissions !== undefined ? {permissions: outPermissions} : {})};
+            const outOwnership = normalizeLanSyncOwnership(fin.ownership);
+            return {
+                size: fin.size || size,
+                mtimeMs: fin.mtimeMs || mtimeMs,
+                hash: fin.hash,
+                ...(outPermissions !== undefined ? {permissions: outPermissions} : {}),
+                ...(outOwnership !== undefined ? {ownership: outOwnership} : {}),
+            };
         };
     }
     return fs;
@@ -16982,7 +17528,9 @@ async function runLanSyncTaskCore(
             ignoreRemoteDeletes: task.ignoreRemoteDeletes === true,
             ignoreDeletes: task.ignoreDeletes === true,
             skipCloudPlaceholders: task.skipCloudPlaceholders === true,
-            copyOwnershipFromParent: task.copyOwnershipFromParent === true,
+            copyOwnershipFromParent: task.copyOwnershipFromParent === true && task.syncOwnership !== true,
+            syncOwnership: task.syncOwnership === true,
+            sendOwnership: task.sendOwnership === true,
             ignoredDeletePeer: task.remoteUrl || task.remoteRootId,
             // 仅拉取还原本地更改 / 仅推送覆盖对端更改（参考 Syncthing Receive Only / Send Only）
             receiveOnlyRevert: options?.receiveOnlyRevert === true && task.direction === "pull",
