@@ -2503,6 +2503,12 @@ export interface LanSyncTask {
      * 收齐后仍按偏移升序写入，内存窗口随连接数扩大并由拉取待写入预算约束。
      */
     numConnections?: number;
+    /**
+     * 扫描阶段并行计算文件 SHA-256 的哈希协程数（参考 Syncthing FolderConfiguration.Hashers）：
+     * 空/0/负数 = 自动（Windows/Android 取 CPU 核数 1/4，其余平台取 1/2，至少 1）；
+     * 正数按指定值取整（上限 64），实际工作协程数不超过本轮待哈希文件数。
+     */
+    hashers?: number;
     /** 本端发送压缩（参考 Syncthing DeviceConfiguration.Compression）：未设置跟随连接方式，never=关闭，metadata=仅元数据，always=全部数据（含文件内容与响应） */
     compression?: LanCompressionMode;
     /** 文件版本保留：none（默认）/ simple / staggered / trashcan / external（外部命令，仅桌面端本机目录） */
@@ -3467,6 +3473,100 @@ export function normalizeLanSyncNumConnections(value: unknown): number {
 export function lanSyncNumConnectionsLabel(value: unknown): string {
     const n = normalizeLanSyncNumConnections(value);
     return n <= 1 ? "单路顺序（numConnections=1）" : `并发 ${n} 路（numConnections=${n}）`;
+}
+
+// ===== 扫描哈希并发（参考 Syncthing FolderConfiguration.Hashers / model.numHashers） =====
+/** 扫描哈希协程数上限（插件侧防误填；参考 Syncthing Hashers 正数语义） */
+export const LAN_SYNC_HASHERS_MAX = 64;
+
+/**
+ * 规范化任务级 Hashers：空/0/负数/非数字 → 0（自动，按平台与 CPU 核数推导）；
+ * 正数向下取整，超过上限封顶。
+ */
+export function normalizeLanSyncHashers(value: unknown): number {
+    if (value === undefined || value === null || String(value).trim() === "") return 0;
+    const n = Math.floor(Number(value));
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.min(LAN_SYNC_HASHERS_MAX, n);
+}
+
+export interface LanScanHasherEnv {
+    cpuCount?: number;
+    platform?: string;
+    mobile?: boolean;
+}
+
+/** 读取当前运行环境的哈希并发推导参数：CPU 逻辑核数、Node 平台名、是否移动端前端。 */
+export function lanSyncScanHasherEnv(): LanScanHasherEnv {
+    let platform = "";
+    try {
+        platform = String((globalThis as any).process?.platform || "");
+    } catch { /* 移动端可能无 process */ }
+    let mobile = false;
+    try {
+        mobile = isMobileFrontend();
+    } catch { /* 忽略平台探测失败 */ }
+    return {platform, mobile};
+}
+
+/**
+ * Syncthing model.numHashers 的无配置默认值：Windows / 移动端等交互或受限系统取 CPU 核数 1/4，
+ * 其余取 1/2，均至少 1；CPU 核数拿不到时按 4 核估算。
+ */
+export function lanSyncDefaultHasherCount(env: LanScanHasherEnv = {}): number {
+    let cpu = Math.floor(Number(env.cpuCount));
+    if (!Number.isFinite(cpu) || cpu < 1) {
+        try {
+            cpu = Math.floor(Number((globalThis as any).navigator?.hardwareConcurrency));
+        } catch { cpu = 0; }
+    }
+    if (!Number.isFinite(cpu) || cpu < 1) cpu = 4;
+    let platform = String(env.platform || "").trim().toLowerCase();
+    if (!platform) {
+        try {
+            platform = String((globalThis as any).process?.platform || "").trim().toLowerCase();
+        } catch { platform = ""; }
+    }
+    const constrained = env.mobile === true || platform === "android" || platform === "ios" || platform === "win32";
+    return Math.max(1, Math.floor(constrained ? cpu / 4 : cpu / 2));
+}
+
+/** 解析本轮扫描实际启用的哈希协程数：无待哈希文件为 0；否则取配置值或自动值，且不超过待哈希文件数。 */
+export function resolveLanScanHasherWorkers(value: unknown, jobCount: number, env: LanScanHasherEnv = {}): number {
+    const jobs = Math.max(0, Math.floor(Number(jobCount) || 0));
+    if (jobs <= 0) return 0;
+    const configured = normalizeLanSyncHashers(value);
+    const wanted = configured > 0 ? configured : lanSyncDefaultHasherCount(env);
+    return Math.max(1, Math.min(wanted, jobs));
+}
+
+export function lanSyncHashersLabel(value: unknown): string {
+    const n = normalizeLanSyncHashers(value);
+    return n === 0 ? "自动（hashers=0，按平台与 CPU 核数）" : `指定 ${n} 路（hashers=${n}）`;
+}
+
+/**
+ * 用固定数量的工作协程并发消费哈希任务：每个协程循环领取下一个下标，
+ * 任一任务抛错/取消后不再领取新任务，等待在途协程结束（由调用方汇总异常）。
+ */
+export async function runLanScanHashPool<T>(
+    jobs: readonly T[],
+    workers: number,
+    worker: (job: T, index: number) => Promise<void>,
+    signal?: AbortSignal,
+): Promise<void> {
+    if (!jobs.length) return;
+    const n = Math.max(1, Math.min(Math.floor(Number(workers) || 1), jobs.length));
+    let cursor = 0;
+    const run = async (): Promise<void> => {
+        while (true) {
+            throwIfLanScanAborted(signal);
+            const i = cursor++;
+            if (i >= jobs.length) return;
+            await worker(jobs[i], i);
+        }
+    };
+    await Promise.all(Array.from({length: n}, () => run()));
 }
 
 function lanRemoteHostOf(rawUrl: string): string {
@@ -10448,6 +10548,8 @@ export interface SyncScanOptions {
     onCloudPlaceholderSkip?: (rel: string) => void;
     /** 取消信号：扫描过程中命中后尽快抛 AbortError，避免取消后仍遍历完整目录树（参考 Syncthing f7f2e7c70） */
     signal?: AbortSignal;
+    /** 扫描阶段并行计算文件哈希的协程数（参考 Syncthing FolderConfiguration.Hashers）：空/0=自动按平台与 CPU 核数推导 */
+    hashers?: number;
 }
 
 /** 解析任务保留临时文件的小时数：默认 24 小时（Syncthing KeepTemporariesH）；0 = 扫描时立即清理。 */
@@ -10915,10 +11017,13 @@ const nativeSyncFs: SyncFs = {
             }
         }
         const out: Record<string, FileMeta> = {};
+        const order: string[] = [];
+        const hashJobs: Array<{rel: string; m: FileMeta; meta: any}> = [];
         for (const [rel, meta] of Object.entries(files)) {
             throwIfLanScanAborted(opts?.signal);
             const m = metaOf(rel, meta);
             if (!m) continue;
+            order.push(rel);
             const hint = hints?.[rel];
             // 基线里同 size+mtime 且已有哈希:内容不可能变,直接复用基线哈希,
             // 不再读盘。基线没有哈希(大文件)或没有基线条目(新文件)时也不需要
@@ -10930,31 +11035,57 @@ const nativeSyncFs: SyncFs = {
             // 8MB 以内算内容哈希(size+mtime+ctime 相同则命中缓存,不重复读盘)
             if (m.size <= HASH_MAX_BYTES) {
                 const key = hashKey(root, rel, m.size, m.mtimeMs, Number(meta.ctimeMs) || 0);
-                let hash = cachedHash(key);
-                if (!hash) {
-                    try {
-                        const full = lanSyncGuardNativeReadPath(root, rel, f, pathMod);
-                        const fh: any = await withFsTimeout(lanSyncOpenReadHandleAsync(f, full, rel, {root, pathMod}), 20000, rel);
-                        try {
-                            const fst: any = await fh.stat();
-                            if (!fst.isFile() || Number(fst.size) > HASH_MAX_BYTES) throw lanSyncNotRegularFileError(rel);
-                            const buf: any = await withFsTimeout(fh.readFile(), 60000, rel);
-                            if (buf.length === m.size) {
-                                hash = rememberHash(key, "sha256:" + crypto.createHash("sha256").update(buf).digest("hex"));
-                            }
-                        } finally {
-                            try { await fh.close(); } catch { /* 忽略 */ }
-                        }
-                    } catch { /* 单文件读失败或边界拒绝:回退 size+mtime */ }
-                }
+                const hash = cachedHash(key);
                 if (hash) {
                     out[rel] = {...m, hash};
                     continue;
                 }
+                hashJobs.push({rel, m, meta});
+                continue;
             }
             out[rel] = m;
         }
-        return out;
+        // 参考 Syncthing FolderConfiguration.Hashers / model.numHashers：待哈希小文件按
+        // 固定数量协程并行计算，默认自动（Windows/移动端 CPU 核数 1/4，其余 1/2，至少 1）。
+        const hasherWorkers = resolveLanScanHasherWorkers(opts?.hashers, hashJobs.length, lanSyncScanHasherEnv());
+        const hashResults: Record<string, string> = {};
+        if (hashJobs.length > 0) {
+            await runLanScanHashPool(hashJobs, hasherWorkers, async job => {
+                const {rel, m, meta} = job;
+                const key = hashKey(root, rel, m.size, m.mtimeMs, Number(meta.ctimeMs) || 0);
+                const cached = cachedHash(key);
+                if (cached) {
+                    hashResults[rel] = cached;
+                    return;
+                }
+                try {
+                    const full = lanSyncGuardNativeReadPath(root, rel, f, pathMod);
+                    const fh: any = await withFsTimeout(lanSyncOpenReadHandleAsync(f, full, rel, {root, pathMod}), 20000, rel);
+                    try {
+                        const fst: any = await fh.stat();
+                        if (!fst.isFile() || Number(fst.size) > HASH_MAX_BYTES) throw lanSyncNotRegularFileError(rel);
+                        const buf: any = await withFsTimeout(fh.readFile(), 60000, rel);
+                        if (buf.length === m.size) {
+                            const h = rememberHash(key, "sha256:" + crypto.createHash("sha256").update(buf).digest("hex"));
+                            if (h) hashResults[rel] = h;
+                        }
+                    } finally {
+                        try { await fh.close(); } catch { /* 忽略 */ }
+                    }
+                } catch { /* 单文件读失败或边界拒绝:回退 size+mtime */ }
+            }, opts?.signal);
+        }
+        throwIfLanScanAborted(opts?.signal);
+        for (const {rel, m} of hashJobs) {
+            const hash = hashResults[rel] || cachedHash(hashKey(root, rel, m.size, m.mtimeMs, Number(files[rel]?.ctimeMs) || 0));
+            out[rel] = hash ? {...m, hash} : m;
+        }
+        // 保持遍历期间的稳定字段顺序，避免并发哈希完成顺序影响目录清单的序列化顺序。
+        const ordered: Record<string, FileMeta> = {};
+        for (const rel of order) {
+            if (out[rel]) ordered[rel] = out[rel];
+        }
+        return ordered;
     },
     async read(root: string, rel: string, opts?: {allowSymlinkFinal?: boolean}): Promise<{dataBase64: string; size: number}> {
         const nreq = reqNode();
@@ -11770,6 +11901,7 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
                 scanOwnership: task.syncOwnership === true || task.sendOwnership === true,
                 scanXattrs: task.syncXattrs === true || task.sendXattrs === true,
                 xattrFilter: resolveLanSyncXattrFilter(task),
+                hashers: normalizeLanSyncHashers(task.hashers),
                 onScanError: (rel, reason) => listScanCollector.add(rel, reason),
             });
             const rootListError = listScanCollector.scanErrors.find(item => item.rel === "");
@@ -12547,28 +12679,24 @@ const kernelSyncFs: SyncFs = {
             if (!hint || !hint.hash) return false;
             return !(hint.size === m.size && hint.mtimeMs > 0 && hint.mtimeMs === m.mtimeMs);
         });
-        let hashCursor = 0;
-        const hashWorkers = Array.from({length: Math.min(6, hashJobs.length)}, async () => {
-            while (true) {
-                throwIfLanScanAborted(opts?.signal);
-                const i = hashCursor++;
-                if (i >= hashJobs.length) return;
-                const [rel, meta] = hashJobs[i];
-                const key = hashKey(root, rel, meta.size, meta.mtimeMs);
-                let hash = cachedHash(key);
-                if (!hash) {
-                    try {
-                        const buf = new Uint8Array(await readBinaryFile(joinPath(root, rel)));
-                        if (buf.length === meta.size) {
-                            const h = await sha256Hex(buf);
-                            if (h) hash = rememberHash(key, h);
-                        }
-                    } catch { /* 读失败回退 size+mtime */ }
-                }
-                if (hash) out[rel] = {...meta, hash};
+        // 参考 Syncthing FolderConfiguration.Hashers / model.numHashers：待哈希小文件按
+        // 固定数量协程并行计算；空/0 自动（Android/Windows CPU 核数 1/4，其余 1/2，至少 1）。
+        const kernelHasherWorkers = resolveLanScanHasherWorkers(opts?.hashers, hashJobs.length, lanSyncScanHasherEnv());
+        await runLanScanHashPool(hashJobs, kernelHasherWorkers, async job => {
+            const [rel, meta] = job;
+            const key = hashKey(root, rel, meta.size, meta.mtimeMs);
+            let hash = cachedHash(key);
+            if (!hash) {
+                try {
+                    const buf = new Uint8Array(await readBinaryFile(joinPath(root, rel)));
+                    if (buf.length === meta.size) {
+                        const h = await sha256Hex(buf);
+                        if (h) hash = rememberHash(key, h);
+                    }
+                } catch { /* 读失败回退 size+mtime */ }
             }
-        });
-        await Promise.all(hashWorkers);
+            if (hash) out[rel] = {...meta, hash};
+        }, opts?.signal);
         return out;
     },
     async read(root: string, rel: string): Promise<{dataBase64: string; size: number}> {
@@ -12815,23 +12943,18 @@ const sharedSyncFs: SyncFs = {
             if (!hint || !hint.hash) return false;
             return !(hint.size === m.size && hint.mtimeMs > 0 && hint.mtimeMs === m.mtimeMs);
         });
-        let sharedHashCursor = 0;
-        const sharedHashWorkers = Array.from({length: Math.min(4, hashJobs.length)}, async () => {
-            while (true) {
-                throwIfLanScanAborted(opts?.signal);
-                const i = sharedHashCursor++;
-                if (i >= hashJobs.length) return;
-                const [rel, meta] = hashJobs[i];
-                try {
-                    const buf = new Uint8Array(await sharedReadBinaryFile(joinPath(root, rel)));
-                    if (buf.length === meta.size) {
-                        const hash = await sha256Hex(buf);
-                        if (hash) out[rel] = {...meta, hash};
-                    }
-                } catch { /* 单文件读失败:回退 size+mtime */ }
-            }
-        });
-        await Promise.all(sharedHashWorkers);
+        // 参考 Syncthing FolderConfiguration.Hashers / model.numHashers：与内核后端同口径并行哈希。
+        const sharedHasherWorkers = resolveLanScanHasherWorkers(opts?.hashers, hashJobs.length, lanSyncScanHasherEnv());
+        await runLanScanHashPool(hashJobs, sharedHasherWorkers, async job => {
+            const [rel, meta] = job;
+            try {
+                const buf = new Uint8Array(await sharedReadBinaryFile(joinPath(root, rel)));
+                if (buf.length === meta.size) {
+                    const hash = await sha256Hex(buf);
+                    if (hash) out[rel] = {...meta, hash};
+                }
+            } catch { /* 单文件读失败:回退 size+mtime */ }
+        }, opts?.signal);
         return out;
     },
     async read(root: string, rel: string): Promise<{dataBase64: string; size: number}> {
@@ -13591,6 +13714,8 @@ export interface ThreeWaySyncOptions {
     blockPullOrder?: LanSyncBlockPullOrder;
     /** 大文件分片并行拉取连接数（参考 Syncthing DeviceConfiguration.NumConnections）：空/0/负数=1（默认单路），1~8 */
     numConnections?: number;
+    /** 扫描哈希并发（参考 Syncthing FolderConfiguration.Hashers）：空/0=自动按平台与 CPU 核数，正数指定协程数 */
+    hashers?: number;
     /** 覆盖写盘/删除前保留旧版本（Syncthing simple/staggered/trashcan 语义） */
     versioning?: {
         type: "simple" | "staggered" | "trashcan" | "external";
@@ -15103,7 +15228,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, copyOwnershipFromParent = false, syncOwnership = false, sendOwnership = false, syncXattrs = false, sendXattrs = false, xattrFilter, baselineFlushMs = 800, pathStrategy, transferOrder = "default", blockPullOrder = "inOrder", numConnections = 0, versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, maxPendingKiB = 0, disableFsync = false, disableSparseFiles = false, ignorePermissions = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, copyOwnershipFromParent = false, syncOwnership = false, sendOwnership = false, syncXattrs = false, sendXattrs = false, xattrFilter, baselineFlushMs = 800, pathStrategy, transferOrder = "default", blockPullOrder = "inOrder", numConnections = 0, hashers = 0, versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, maxPendingKiB = 0, disableFsync = false, disableSparseFiles = false, ignorePermissions = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
     const localIsWindows = opts.localIsWindows === true || (opts.localIsWindows === undefined && syncHostIsWindows());
     const remoteIsWindows = opts.remoteIsWindows === true;
     const remoteRenameAvailable = opts.remoteSupportsRename === true && typeof remote.rename === "function";
@@ -15268,6 +15393,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         scanOwnership: scanLocalOwnership,
         scanXattrs: scanLocalXattrs,
         xattrFilter: resolvedXattrFilter,
+        // 参考 Syncthing FolderConfiguration.Hashers：0 表示自动按平台与 CPU 核数推导
+        hashers: normalizeLanSyncHashers(hashers),
         ...(signal ? {signal} : {}),
         onCloudPlaceholderSkip: (rel: string) => cloudSkipped.add(rel),
         onScanError: (rel, reason) => {
@@ -18704,7 +18831,8 @@ async function runLanSyncTaskCore(
             budgetMs: options?.budgetMs,
             transferOrder: task.transferOrder && task.transferOrder !== "default" ? task.transferOrder : undefined,
             blockPullOrder: normalizeLanSyncBlockPullOrder(task.blockPullOrder),
-                numConnections: normalizeLanSyncNumConnections(task.numConnections),
+            numConnections: normalizeLanSyncNumConnections(task.numConnections),
+            hashers: normalizeLanSyncHashers(task.hashers),
             versioning: task.versioningType && task.versioningType !== "none" ? {
                 type: task.versioningType,
                 keep: task.versionKeep,
@@ -22823,6 +22951,162 @@ export async function lanSyncNumConnections0639ForTest(): Promise<any> {
         }
     } catch (e: any) {
         record("num_connections_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
+}
+/**
+ * 0.6.640 自检：扫描哈希并发（参考 Syncthing FolderConfiguration.Hashers / model.numHashers）。
+ * 空/0 自动（Windows/Android CPU 核数 1/4，其余 1/2，至少 1），正数指定并封顶 64；
+ * 哈希协程池并发不超过配置值且全部领取处理；任务配置往返保留 hashers；
+ * runThreeWaySync 将 hashers 透传到本端扫描选项；桌面原生扫描按配置并发产出正确 SHA-256。
+ */
+export async function lanSyncHashers0640ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    try {
+        record("normalize_and_label_hashers", (() => {
+            const normalized = {
+                undef: normalizeLanSyncHashers(undefined),
+                empty: normalizeLanSyncHashers(""),
+                zero: normalizeLanSyncHashers(0),
+                negative: normalizeLanSyncHashers(-3),
+                float: normalizeLanSyncHashers("3.9"),
+                max: normalizeLanSyncHashers(LAN_SYNC_HASHERS_MAX),
+                clamped: normalizeLanSyncHashers(99),
+                nan: normalizeLanSyncHashers("abc"),
+            };
+            const labels = [
+                lanSyncHashersLabel(undefined),
+                lanSyncHashersLabel(0),
+                lanSyncHashersLabel(4),
+                lanSyncHashersLabel(99),
+            ];
+            return normalized.undef === 0 && normalized.empty === 0 && normalized.zero === 0 && normalized.negative === 0
+                && normalized.float === 3 && normalized.max === 64 && normalized.clamped === 64 && normalized.nan === 0
+                && labels[0].includes("hashers=0") && labels[1].includes("hashers=0")
+                && labels[2].includes("4") && labels[3].includes("64")
+                && labels.every(l => !/localsend/i.test(l));
+        })(), "Hashers 规范化（空/0/负数/非法回退 0=自动、正数取整封顶 64）与标签无品牌词");
+
+        record("resolve_hasher_workers_explicit_and_auto", (() => {
+            const explicit = {
+                jobs9: resolveLanScanHasherWorkers(4, 9, {cpuCount: 16, platform: "linux"}),
+                jobs2: resolveLanScanHasherWorkers(4, 2, {cpuCount: 16, platform: "linux"}),
+                jobs0: resolveLanScanHasherWorkers(4, 0, {cpuCount: 16, platform: "linux"}),
+                clampedJobs: resolveLanScanHasherWorkers(99, 100, {cpuCount: 16, platform: "linux"}),
+            };
+            const auto = {
+                win16: resolveLanScanHasherWorkers(0, 100, {cpuCount: 16, platform: "win32"}),
+                android8: resolveLanScanHasherWorkers(undefined, 100, {cpuCount: 8, platform: "", mobile: true}),
+                linux16: resolveLanScanHasherWorkers("", 100, {cpuCount: 16, platform: "linux"}),
+                linux2: resolveLanScanHasherWorkers(0, 100, {cpuCount: 2, platform: "linux"}),
+                linux1: resolveLanScanHasherWorkers(0, 100, {cpuCount: 1, platform: "linux"}),
+                fallbackCpu: resolveLanScanHasherWorkers(0, 100, {cpuCount: 3, platform: "win32"}),
+                androidPlatform: resolveLanScanHasherWorkers(0, 100, {cpuCount: 8, platform: "android"}),
+            };
+            return explicit.jobs9 === 4 && explicit.jobs2 === 2 && explicit.jobs0 === 0 && explicit.clampedJobs === 64
+                && auto.win16 === 4 && auto.android8 === 2 && auto.androidPlatform === 2 && auto.linux16 === 8
+                && auto.linux2 === 1 && auto.linux1 === 1 && auto.fallbackCpu === 1;
+        })(), "Hashers 协程数解析（指定值不超过作业数；自动：Windows/移动端 1/4、其余 1/2、至少 1）");
+
+        record("hash_pool_concurrency_cap_and_complete", await (async () => {
+            const jobs = Array.from({length: 9}, (_, i) => i);
+            const seen: number[] = [];
+            let active = 0;
+            let maxActive = 0;
+            await runLanScanHashPool(jobs, 3, async i => {
+                active++;
+                if (active > maxActive) maxActive = active;
+                try {
+                    await new Promise<void>(resolve => setTimeout(resolve, 12));
+                    seen.push(i);
+                } finally {
+                    active--;
+                }
+            });
+            return maxActive === 3 && seen.length === 9 && new Set(seen).size === 9 && active === 0;
+        })(), "哈希协程池同时最多 3 路且 9 个作业全部处理");
+
+        record("hash_pool_abort_prevents_claiming", await (async () => {
+            const ctrl = new AbortController();
+            ctrl.abort();
+            let processed = 0;
+            let threw = false;
+            try {
+                await runLanScanHashPool([1, 2, 3, 4, 5], 2, async () => { processed++; }, ctrl.signal);
+            } catch {
+                threw = true;
+            }
+            return threw && processed === 0;
+        })(), "哈希协程池取消后不再领取任何分片任务");
+
+        record("task_parse_roundtrip_hashers", (() => {
+            const parsed = parseLanSyncTasks(JSON.stringify([
+                {id: "h1", localRoot: "a", hashers: 4},
+                {id: "h2", localRoot: "b", hashers: 0},
+                {id: "h3", localRoot: "c"},
+            ]));
+            const round = parseLanSyncTasks(serializeLanSyncTasks(parsed));
+            return parsed.length === 3 && parsed[0].hashers === 4 && parsed[1].hashers === 0 && parsed[2].hashers === undefined
+                && round[0].hashers === 4 && round[1].hashers === 0 && round[2].hashers === undefined;
+        })(), "任务配置解析/序列化往返保留 hashers");
+
+        record("scan_options_pass_hashers", await (async () => {
+            let captured: SyncScanOptions | undefined;
+            const localFs: SyncFs = {
+                async scan(_root, _allow, _hints, _onScan, scanOpts) {
+                    captured = scanOpts;
+                    return {};
+                },
+                async read() { throw new Error("空目录预演不应读取文件"); },
+                async write() { throw new Error("预演不应写入文件"); },
+                async stat() { return null; },
+            } as SyncFs;
+            const remote = {
+                async list() { return {}; },
+                async read() { throw new Error("空目录预演不应读取远端"); },
+                async write() { throw new Error("空目录预演不应写入远端"); },
+                async remove() { throw new Error("空目录预演不应删除远端"); },
+            } as RemoteFs;
+            const fakePlugin = {loadData: async () => null, saveData: async () => true} as any;
+            await runThreeWaySync(fakePlugin, {
+                taskId: "lan-sync-hashers-0640-scan-options",
+                localRoot: "/mem-local-hashers-0640",
+                localFs,
+                remote,
+                direction: "pull",
+                rules: {includeRules: "", excludeRules: ""},
+                preview: true,
+                hashers: 5,
+            });
+            return captured?.hashers === 5;
+        })(), "runThreeWaySync 将 hashers 透传到本端扫描选项");
+
+        record("native_scan_hashers_matches_sha256", await (async () => {
+            const nreq = getNativeRequire();
+            if (!nreq) return true; // Android/无 Node 环境跳过原生扫描集成用例
+            const f = nreq("fs");
+            const pathMod = nreq("path");
+            const os = nreq("os");
+            const crypto = nreq("crypto");
+            const tmp = f.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-hashers-0640-"));
+            try {
+                f.writeFileSync(pathMod.join(tmp, "a.txt"), "alpha-0640");
+                f.writeFileSync(pathMod.join(tmp, "b.txt"), "bravo-0640-longer");
+                const out1 = await nativeSyncFs.scan(tmp, undefined, undefined, undefined, {hashers: 3});
+                const out2 = await nativeSyncFs.scan(tmp, undefined, undefined, undefined, {hashers: 0});
+                const sha = (s: string): string => "sha256:" + crypto.createHash("sha256").update(s).digest("hex");
+                const okA = out1["a.txt"]?.hash === sha("alpha-0640") && out1["b.txt"]?.hash === sha("bravo-0640-longer");
+                const okB = out2["a.txt"]?.hash === out1["a.txt"]?.hash && out2["b.txt"]?.hash === out1["b.txt"]?.hash;
+                return okA && okB;
+            } finally {
+                try { f.rmSync(tmp, {recursive: true, force: true}); } catch { /* 忽略清理失败 */ }
+            }
+        })(), "桌面原生扫描在指定并发与自动并发下均产出正确 SHA-256");
+    } catch (e: any) {
+        record("hashers_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
 }

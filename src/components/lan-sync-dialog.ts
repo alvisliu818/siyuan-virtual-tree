@@ -26,6 +26,7 @@ import {
     normalizeLanCopyRangeMethod,
     normalizeLanSyncBlockPullOrder,
     normalizeLanSyncNumConnections,
+    normalizeLanSyncHashers,
     parseLanSyncVersionMaxSizeMb,
     type LanSyncVersionEntry,
     type LanSyncVersionGroup,
@@ -646,6 +647,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <input class="b3-text-field" id="syfe-ls-watcher-timeout" type="number" min="0" step="1" placeholder="实时最长等待秒（空=自动）" style="flex:1;min-width:150px" />
                                 <input class="b3-text-field" id="syfe-ls-marker-name" type="text" placeholder="文件夹标记名（默认 .stfolder）" style="flex:1;min-width:170px" />
                                 <input class="b3-text-field" id="syfe-ls-scan-progress-interval" type="number" min="0" max="3600" step="0.1" placeholder="扫描进度间隔秒（空/0=默认 0.3 秒）" style="flex:1;min-width:200px" title="参考 Syncthing ScanProgressIntervalS：扫描阶段界面进度刷新最小间隔秒数；空或 0 沿用默认 0.3 秒，正数越大刷新越少" />
+                                <input class="b3-text-field" id="syfe-ls-hashers" type="number" min="0" max="64" step="1" aria-label="扫描哈希并发" placeholder="扫描哈希并发（空/0=自动按 CPU；可填 1~64）" style="flex:1;min-width:230px" title="参考 Syncthing FolderConfiguration.Hashers / model.numHashers：扫描阶段并行计算文件 SHA-256 的哈希协程数；空或 0 为自动（Windows/Android 取 CPU 核数 1/4，其余平台取 1/2，至少 1），正数按指定值取整（上限 64），实际协程数不超过待哈希文件数" />
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span></span>
@@ -875,7 +877,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         tasksEl.innerHTML = tasks.map(t => `
             <div class="syfe-lansync__task${t.id === currentId ? " syfe-lansync__task--on" : ""}" data-id="${esc(t.id)}">
                 <span class="syfe-lansync__task-name">${esc(t.name || t.id)}</span>
-                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.ignorePermissions ? " · 忽略权限" : ""}${t.copyOwnershipFromParent ? " · 属主继承" : ""}${t.syncOwnership ? " · 同步属主" : ""}${t.sendOwnership ? " · 发送属主" : ""}${t.syncXattrs ? " · 同步扩展属性" : ""}${t.sendXattrs ? " · 发送扩展属性" : ""}${t.disableSparseFiles ? " · 禁用稀疏文件" : ""}${t.blockPullOrder && normalizeLanSyncBlockPullOrder(t.blockPullOrder) !== "inOrder" ? ` · 块顺序 ${normalizeLanSyncBlockPullOrder(t.blockPullOrder) === "random" ? "随机" : "标准"}` : ""}${t.numConnections && normalizeLanSyncNumConnections(t.numConnections) > 1 ? ` · 并行 ${normalizeLanSyncNumConnections(t.numConnections)} 路` : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
+                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.ignorePermissions ? " · 忽略权限" : ""}${t.copyOwnershipFromParent ? " · 属主继承" : ""}${t.syncOwnership ? " · 同步属主" : ""}${t.sendOwnership ? " · 发送属主" : ""}${t.syncXattrs ? " · 同步扩展属性" : ""}${t.sendXattrs ? " · 发送扩展属性" : ""}${t.disableSparseFiles ? " · 禁用稀疏文件" : ""}${t.blockPullOrder && normalizeLanSyncBlockPullOrder(t.blockPullOrder) !== "inOrder" ? ` · 块顺序 ${normalizeLanSyncBlockPullOrder(t.blockPullOrder) === "random" ? "随机" : "标准"}` : ""}${t.numConnections && normalizeLanSyncNumConnections(t.numConnections) > 1 ? ` · 并行 ${normalizeLanSyncNumConnections(t.numConnections)} 路` : ""}${t.hashers && normalizeLanSyncHashers(t.hashers) > 0 ? ` · 哈希 ${normalizeLanSyncHashers(t.hashers)} 路` : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
             </div>`).join("");
     };
 
@@ -952,6 +954,8 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-watcher-timeout").value = optStr(t?.fsWatcherTimeoutSec);
         inputOf("#syfe-ls-marker-name").value = t?.markerName || "";
         inputOf("#syfe-ls-scan-progress-interval").value = optStr(t?.scanProgressIntervalSec);
+        const hz = normalizeLanSyncHashers(t?.hashers);
+        inputOf("#syfe-ls-hashers").value = hz > 0 ? String(hz) : "";
         inputOf("#syfe-ls-pull-delay").value = optStr(t?.pullDelaySec);
         inputOf("#syfe-ls-pull-pause").value = optStr(t?.pullPauseSec);
         inputOf("#syfe-ls-keep-temp").value = optStr(t?.keepTemporariesHours);
@@ -1053,6 +1057,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         const order = (q("#syfe-ls-order") as HTMLSelectElement).value || "default";
         const blockPullOrder = normalizeLanSyncBlockPullOrder((q("#syfe-ls-block-pull-order") as HTMLSelectElement).value);
         const numConnections = normalizeLanSyncNumConnections((q("#syfe-ls-num-connections") as HTMLInputElement).value);
+        const hashers = normalizeLanSyncHashers((q("#syfe-ls-hashers") as HTMLInputElement).value);
         const compression = normalizeLanCompression((q("#syfe-ls-compression") as HTMLSelectElement).value);
         const versionType = (q("#syfe-ls-version-type") as HTMLSelectElement).value || "none";
         const powerSource = (q("#syfe-ls-power-source") as HTMLSelectElement).value || "any";
@@ -1095,6 +1100,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             transferOrder: order !== "default" ? order as LanSyncTask["transferOrder"] : undefined,
             blockPullOrder: blockPullOrder !== "inOrder" ? blockPullOrder : undefined,
             numConnections: numConnections > 1 ? numConnections : undefined,
+            hashers: hashers > 0 ? hashers : undefined,
             compression,
             versioningType: versionType !== "none" ? versionType as LanSyncTask["versioningType"] : undefined,
             versionKeep: optInt("#syfe-ls-version-keep", 1),

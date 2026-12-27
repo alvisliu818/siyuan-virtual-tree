@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.640",
+        title: "局域网同步扫描哈希并发（Hashers）",
+        body: [
+            "- 参考 Syncthing FolderConfiguration.Hashers / model.numHashers 语义：任务级 hashers（空/0/负数/非法回退 0=自动；正数向下取整，上限 64；实际协程数不超过本轮待哈希文件数）；自动值在 Windows/Android/移动端取 CPU 核数 1/4，其余平台取 1/2，均至少 1",
+            "- 桌面原生、内核与共享存储三种扫描后端的哈希阶段统一改用哈希协程池 runLanScanHashPool 并发领取待哈希小文件；哈希结果仍按原遍历顺序写入清单，取消后不再领取新任务；内核/共享存储原有的固定 6/4 路上限改为遵循 Hashers 配置",
+            "- 任务对话框「扫描进度间隔秒」后新增「扫描哈希并发」数字输入（空/0=自动，1~64）；任务列表摘要显示「哈希 N 路」，诊断摘要与 JSON 导出展示 hashers 与 hashersLabel（Hashers）",
+            "- 新增 lanSyncHashers0640ForTest() 7 项自检（规范化与标签、指定/自动协程数解析、协程池并发上限与全部处理、取消后不再领取、任务配置往返、runThreeWaySync 透传扫描选项、桌面原生扫描指定与自动并发下 SHA-256 一致），由 lanSyncHashers0640ForTestHook() 暴露；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.639",
         title: "局域网同步分片并行拉取连接数（NumConnections）",
         body: [
