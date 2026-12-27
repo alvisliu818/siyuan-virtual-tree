@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.608",
+        title: "自动接收双开关互斥归一",
+        body: [
+            "- 参考 LocalSend 既有提交 `afd76634`（Quick Save 与 Quick Save Favorites 互斥，`app/lib/pages/tabs/settings_tab.dart`）：新增 `normalizeLanTempAutoAcceptSettings` 统一归一 `lanTempAutoAccept` 与 `lanTempAutoAcceptFavoritesOnly` 两个开关，开启「自动接收所有设备」时清除「仅自动接收收藏设备」，开启「仅自动接收收藏设备」时清除「自动接收所有设备」，归一后二者不可能同时为 true",
+            "- 兼容旧配置二者同时为 true：`lanTempAutoAcceptMode` 按收藏优先（保持既有实际生效行为）并归一为仅收藏模式；设置页保存时以当前实际生效模式保留总开关状态再与收藏复选框一起归一，避免旧配置取消收藏后意外恢复为自动接收所有设备；临时传送对话框与侧栏「局域网收发」面板的勾选状态严格对应实际生效模式，侧栏收藏模式下提示当前模式且勾选会切换为所有设备，切换自动接收时同步清除仅收藏标记",
+            "- 新增 `lanTempAutoAccept0608ForTest`（4 项跨端纯逻辑：四种组合与空值/非布尔归一、模式优先级与旧配置 both=true、临时传送与侧栏切换互斥、设置页保存与显示一致）并接入 `src/index.ts` 的 `lanTempAutoAccept0608ForTestHook`；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.607",
         title: "发送端上传文件名 NFC 归一",
         body: [

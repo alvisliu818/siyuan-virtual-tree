@@ -15,7 +15,9 @@ import {
     cleanupStaleLanTempArtifacts,
     clearFinishedLanTempTransfers,
     ensureLanTempToken,
+    lanTempAutoAcceptMode,
     lanTempConnectionString,
+    normalizeLanTempAutoAcceptSettings,
     lanTempSendPaths,
     lanTempReceiveSupported,
     listLanTempTransfers,
@@ -223,7 +225,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                             <button class="b3-button b3-button--text syfe-lantransfer__btn" data-action="open-temp">完整设置…</button>
                         </div>
                         <label class="syfe-lantransfer__check"><input type="checkbox" id="syfe-lantransfer-recv-enabled" /> 允许附近设备发送文件到本机</label>
-                        <label class="syfe-lantransfer__check"><input type="checkbox" id="syfe-lantransfer-auto-accept" /> 自动接收（无需逐个确认）</label>
+                        <label class="syfe-lantransfer__check" title="开启后自动接收所有设备发来的临时文件；与「仅自动接收收藏设备」互斥，开启时会自动关闭后者"><input type="checkbox" id="syfe-lantransfer-auto-accept" /> 自动接收（无需逐个确认）</label>
                         <label class="syfe-lantransfer__check" title="参考 Syncthing Android「允许覆盖已有文件」：开启后收到同名文件直接覆盖接收目录中的已有文件；关闭时自动改名为 (1) 副本；目标同名是文件夹时始终自动改名"><input type="checkbox" id="syfe-lantransfer-overwrite" /> 同名文件覆盖已有文件</label>
                         <div class="syfe-lantransfer__addrow">
                             <input type="text" class="b3-text-field syfe-lantransfer__input" id="syfe-lantransfer-dir" placeholder="留空默认下载目录 / shared://Download" />
@@ -461,7 +463,14 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
 
             const renderReceiveControls = (): void => {
                 recvEnabledEl.checked = plugin.config?.lanTempReceiveEnabled === true;
-                autoAcceptEl.checked = plugin.config?.lanTempAutoAccept === true;
+                const autoMode = lanTempAutoAcceptMode(plugin);
+                autoAcceptEl.checked = autoMode === "on";
+                const autoLabel = autoAcceptEl.closest("label") as HTMLElement | null;
+                if (autoLabel) {
+                    autoLabel.title = autoMode === "favorites"
+                        ? "当前为仅自动接收收藏设备模式；勾选此处会改为自动接收所有设备，并关闭仅自动接收收藏设备"
+                        : "开启后自动接收所有设备发来的临时文件；与「仅自动接收收藏设备」互斥，开启时会自动关闭后者";
+                }
                 overwriteEl.checked = plugin.config?.lanTempOverwrite === true;
                 if (document.activeElement !== dirInput) dirInput.value = String(plugin.config?.lanTempReceiveDir || "");
                 dirInfoEl.textContent = `实际接收目录：${resolveLanTempReceiveDir(plugin)}`;
@@ -891,10 +900,16 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                 }
                 if (target === autoAcceptEl) {
                     void (async () => {
-                        plugin.config.lanTempAutoAccept = autoAcceptEl.checked;
+                        const want = autoAcceptEl.checked;
+                        const normalized = normalizeLanTempAutoAcceptSettings({
+                            lanTempAutoAccept: want,
+                            lanTempAutoAcceptFavoritesOnly: false,
+                        });
+                        plugin.config.lanTempAutoAccept = normalized.lanTempAutoAccept;
+                        plugin.config.lanTempAutoAcceptFavoritesOnly = normalized.lanTempAutoAcceptFavoritesOnly;
                         await saveConfig(plugin as any, plugin.config);
                         syncReceiveControls();
-                        showMessage(autoAcceptEl.checked ? "已开启自动接收" : "已关闭自动接收，新请求需手动确认", 2500, "info");
+                        showMessage(want ? "已开启自动接收（所有设备；已关闭仅自动接收收藏设备）" : "已关闭自动接收，新请求需手动确认", 2800, "info");
                     })();
                     return;
                 }

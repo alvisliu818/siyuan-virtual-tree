@@ -1511,11 +1511,23 @@ export function lanTempAutoFinishEnabled(plugin: any): boolean {
     return configOf(plugin).lanTempAutoFinish === true;
 }
 
+/**
+ * 归一化自动接收双开关（参考 LocalSend Quick Save 与 Quick Save Favorites 互斥）：
+ * 「自动接收所有设备」与「仅自动接收收藏设备」不能同时为 true；
+ * 旧配置若同时为 true，保留当前实际生效的收藏模式并关闭总开关。
+ */
+export function normalizeLanTempAutoAcceptSettings(input: any): {lanTempAutoAccept: boolean; lanTempAutoAcceptFavoritesOnly: boolean} {
+    const cfg = input && typeof input === "object" ? input : {};
+    if (cfg.lanTempAutoAcceptFavoritesOnly === true) return {lanTempAutoAccept: false, lanTempAutoAcceptFavoritesOnly: true};
+    if (cfg.lanTempAutoAccept === true) return {lanTempAutoAccept: true, lanTempAutoAcceptFavoritesOnly: false};
+    return {lanTempAutoAccept: false, lanTempAutoAcceptFavoritesOnly: false};
+}
+
 /** 自动接收模式（参考 LocalSend QuickSaveMode：off / on / paired=仅收藏设备）。 */
 export function lanTempAutoAcceptMode(plugin: any): "off" | "on" | "favorites" {
-    const cfg = configOf(plugin);
-    if (cfg.lanTempAutoAcceptFavoritesOnly === true) return "favorites";
-    if (cfg.lanTempAutoAccept === true) return "on";
+    const normalized = normalizeLanTempAutoAcceptSettings(configOf(plugin));
+    if (normalized.lanTempAutoAcceptFavoritesOnly) return "favorites";
+    if (normalized.lanTempAutoAccept) return "on";
     return "off";
 }
 
@@ -1524,6 +1536,91 @@ export function lanTempShouldAutoAccept(plugin: any, senderId: string): boolean 
     if (mode === "on") return true;
     if (mode === "favorites") return isLanTempFavorite(senderId);
     return false;
+}
+
+/**
+ * 测试用：0.6.608 自动接收双开关互斥归一（参考 LocalSend afd76634 Quick Save / Quick Save Favorites）。
+ * 覆盖旧配置 both=true、设置页保存、临时传送对话框与侧栏面板显示/切换。
+ */
+export function lanTempAutoAccept0608ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const rec = (name: string, pass: boolean, detail: any = ""): void => {
+        checks.push({name, pass: !!pass, detail: typeof detail === "string" ? detail.slice(0, 500) : JSON.stringify(detail).slice(0, 500)});
+    };
+    const pair = (p: {lanTempAutoAccept: boolean; lanTempAutoAcceptFavoritesOnly: boolean}): string =>
+        `${p.lanTempAutoAccept ? 1 : 0}/${p.lanTempAutoAcceptFavoritesOnly ? 1 : 0}`;
+    const norm = normalizeLanTempAutoAcceptSettings;
+    const mode = (cfg: any): string => lanTempAutoAcceptMode({config: cfg});
+    try {
+        const off = norm({lanTempAutoAccept: false, lanTempAutoAcceptFavoritesOnly: false});
+        const on = norm({lanTempAutoAccept: true, lanTempAutoAcceptFavoritesOnly: false});
+        const fav = norm({lanTempAutoAccept: false, lanTempAutoAcceptFavoritesOnly: true});
+        const both = norm({lanTempAutoAccept: true, lanTempAutoAcceptFavoritesOnly: true});
+        const empty = norm(undefined);
+        const loose = norm({lanTempAutoAccept: 1, lanTempAutoAcceptFavoritesOnly: "yes"});
+        rec("normalize_all_modes",
+            pair(off) === "0/0" && pair(on) === "1/0" && pair(fav) === "0/1" && pair(both) === "0/1"
+            && pair(empty) === "0/0" && pair(loose) === "0/0",
+            {off: pair(off), on: pair(on), fav: pair(fav), both: pair(both), empty: pair(empty), loose: pair(loose)});
+    } catch (e: any) {
+        rec("normalize_all_modes", false, String(e?.stack || e));
+    }
+    try {
+        const mOff = mode({lanTempAutoAccept: false, lanTempAutoAcceptFavoritesOnly: false});
+        const mOn = mode({lanTempAutoAccept: true, lanTempAutoAcceptFavoritesOnly: false});
+        const mFav = mode({lanTempAutoAccept: false, lanTempAutoAcceptFavoritesOnly: true});
+        const mBoth = mode({lanTempAutoAccept: true, lanTempAutoAcceptFavoritesOnly: true});
+        const mEmpty = mode({});
+        rec("mode_precedence_legacy_both",
+            mOff === "off" && mOn === "on" && mFav === "favorites" && mBoth === "favorites" && mEmpty === "off",
+            {mOff, mOn, mFav, mBoth, mEmpty});
+    } catch (e: any) {
+        rec("mode_precedence_legacy_both", false, String(e?.stack || e));
+    }
+    try {
+        // 临时传送对话框：开启快速保存会清掉收藏模式，开启仅收藏会清掉快速保存
+        const fromFavToOn = norm({...{lanTempAutoAccept: false, lanTempAutoAcceptFavoritesOnly: true}, lanTempAutoAccept: true, lanTempAutoAcceptFavoritesOnly: false});
+        const fromOnToFav = norm({lanTempAutoAccept: false, lanTempAutoAcceptFavoritesOnly: true});
+        const onOff = norm({...{lanTempAutoAccept: true, lanTempAutoAcceptFavoritesOnly: false}, lanTempAutoAccept: false});
+        // 侧栏面板：收藏模式下勾选总开关会清除收藏；取消勾选则是关闭
+        const dockLegacyFav = norm({lanTempAutoAccept: true, lanTempAutoAcceptFavoritesOnly: true});
+        const dockCheck = norm({lanTempAutoAccept: true, lanTempAutoAcceptFavoritesOnly: false});
+        const dockUncheck = norm({...{lanTempAutoAccept: true, lanTempAutoAcceptFavoritesOnly: false}, lanTempAutoAccept: false});
+        rec("toggle_quick_save_and_favorites_exclusive",
+            pair(fromFavToOn) === "1/0" && pair(fromOnToFav) === "0/1" && pair(onOff) === "0/0"
+            && pair(dockLegacyFav) === "0/1" && pair(dockCheck) === "1/0" && pair(dockUncheck) === "0/0",
+            {fromFavToOn: pair(fromFavToOn), fromOnToFav: pair(fromOnToFav), onOff: pair(onOff), dockLegacyFav: pair(dockLegacyFav), dockCheck: pair(dockCheck), dockUncheck: pair(dockUncheck)});
+    } catch (e: any) {
+        rec("toggle_quick_save_and_favorites_exclusive", false, String(e?.stack || e));
+    }
+    try {
+        // 设置页没有总开关控件：保存时以当前实际模式保留总开关，再与收藏复选框一起归一
+        const rawBoth = {lanTempAutoAccept: true, lanTempAutoAcceptFavoritesOnly: true};
+        const effectiveAuto = mode(rawBoth) === "on";
+        const saveFavOn = norm({lanTempAutoAccept: effectiveAuto, lanTempAutoAcceptFavoritesOnly: true});
+        const saveFavOff = norm({lanTempAutoAccept: effectiveAuto, lanTempAutoAcceptFavoritesOnly: false});
+        const rawOn = {lanTempAutoAccept: true, lanTempAutoAcceptFavoritesOnly: false};
+        const saveOnPreserved = norm({lanTempAutoAccept: mode(rawOn) === "on", lanTempAutoAcceptFavoritesOnly: false});
+        // 任一输入组合归一后不可能同时为 true，且显示勾选与生效模式严格对应
+        const combos = [
+            [false, false], [true, false], [false, true], [true, true],
+        ];
+        const allConsistent = combos.every(([a, f]) => {
+            const raw = {lanTempAutoAccept: a, lanTempAutoAcceptFavoritesOnly: f};
+            const n = norm(raw);
+            const m = mode(raw);
+            const autoChecked = m === "on";
+            const favChecked = m === "favorites";
+            return !(n.lanTempAutoAccept && n.lanTempAutoAcceptFavoritesOnly)
+                && autoChecked === n.lanTempAutoAccept && favChecked === n.lanTempAutoAcceptFavoritesOnly;
+        });
+        rec("settings_save_and_display_consistent",
+            pair(saveFavOn) === "0/1" && pair(saveFavOff) === "0/0" && pair(saveOnPreserved) === "1/0" && allConsistent,
+            {saveFavOn: pair(saveFavOn), saveFavOff: pair(saveFavOff), saveOnPreserved: pair(saveOnPreserved), allConsistent});
+    } catch (e: any) {
+        rec("settings_save_and_display_consistent", false, String(e?.stack || e));
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
 }
 
 /** 校验接收 PIN：返回 null 表示通过；否则返回 {status, error, pinRequired}。 */

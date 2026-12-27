@@ -468,6 +468,7 @@ import {
     recordLanTempRecentDevice,
     summarizeLanTempPickItems,
     lanTempAutoAcceptMode,
+    normalizeLanTempAutoAcceptSettings,
     lanTempAutoFinishEnabled,
     lanTempConnectionString,
     lanTempCreateChecksumsEnabled,
@@ -547,6 +548,7 @@ import {
     lanTempReceivePath0604ForTest,
     lanTempReceiveShortcut0606ForTest,
     lanTempWireNames0607ForTest,
+    lanTempAutoAccept0608ForTest,
     lanTempFavoritePin0581ForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     handleLanTempRequest,
@@ -13171,6 +13173,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return await lanTempWireNames0607ForTest();
     }
 
+    /** 0.6.608 自检：自动接收所有设备与仅收藏设备双开关互斥归一（参考 LocalSend afd76634）。 */
+    async lanTempAutoAccept0608ForTestHook(): Promise<any> {
+        return await lanTempAutoAccept0608ForTest();
+    }
+
     /** 测试用：扫描遍历期间子项瞬时缺失（ENOENT/ENOTDIR）不记扫描错误，其他错误仍上报。 */
     async lanSyncWalkTransientMissingForTest(): Promise<any> {
         return await lanSyncWalkTransientMissingForTest();
@@ -21734,7 +21741,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanTempAutoAcceptFavoritesOnlyInput.id = "syfe-ls-settings-temp-fav-autoreceive";
         this.lanTempAutoAcceptFavoritesOnlyInput.type = "checkbox";
         this.lanTempAutoAcceptFavoritesOnlyInput.className = "b3-switch";
-        addRow("lanSync", "仅自动接收收藏设备", "对齐局域网互传自动接收模式：开启后只有收藏设备发来的临时文件会自动接收，其他设备仍需手动确认；收藏与取消收藏在侧栏「局域网设备」面板操作，离线收藏设备也可在临时传送里直达发送", this.lanTempAutoAcceptFavoritesOnlyInput);
+        addRow("lanSync", "仅自动接收收藏设备", "对齐局域网互传自动接收模式：开启后只有收藏设备发来的临时文件会自动接收，其他设备仍需手动确认；与「自动接收所有设备」互斥，开启时会自动关闭后者；收藏与取消收藏在侧栏「局域网设备」面板操作，离线收藏设备也可在临时传送里直达发送", this.lanTempAutoAcceptFavoritesOnlyInput);
 
         this.lanTempReceivePinInput = document.createElement("input");
         this.lanTempReceivePinInput.id = "syfe-ls-settings-temp-pin";
@@ -23604,6 +23611,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.config?.lanSyncKnownWifiSsids,
             parseLanWifiWhitelist(globalRunSaved.wifiWhitelist),
         ));
+        // 自动接收双开关互斥：设置页没有总开关控件，保留当前实际生效的总开关状态后再与收藏复选框一起归一
+        const lanTempAutoAcceptSaved = normalizeLanTempAutoAcceptSettings({
+            lanTempAutoAccept: lanTempAutoAcceptMode(this as any) === "on",
+            lanTempAutoAcceptFavoritesOnly: this.lanTempAutoAcceptFavoritesOnlyInput
+                ? this.lanTempAutoAcceptFavoritesOnlyInput.checked
+                : this.config?.lanTempAutoAcceptFavoritesOnly === true,
+        });
         this.config = {
             // 编辑器相关的字段不再由本面板直接编辑(已并入「代码编辑器」分组),
             // 这里从 settings.json 的生效值回写,保证读 plugin.config 的老代码一致
@@ -23849,9 +23863,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanSyncToken: (this.lanSyncTokenInput?.value || "").trim(),
             lanTempReceiveDir: this.lanTempReceiveDirInput ? (this.lanTempReceiveDirInput.value || "").trim() : String(this.config.lanTempReceiveDir || ""),
             lanTempReceiveEnabled: this.config.lanTempReceiveEnabled === true,
-            lanTempAutoAccept: this.config.lanTempAutoAccept === true,
+            lanTempAutoAccept: lanTempAutoAcceptSaved.lanTempAutoAccept,
             lanTempOverwrite: this.lanTempOverwriteInput ? this.lanTempOverwriteInput.checked : this.config.lanTempOverwrite === true,
-            lanTempAutoAcceptFavoritesOnly: this.lanTempAutoAcceptFavoritesOnlyInput ? this.lanTempAutoAcceptFavoritesOnlyInput.checked : this.config.lanTempAutoAcceptFavoritesOnly === true,
+            lanTempAutoAcceptFavoritesOnly: lanTempAutoAcceptSaved.lanTempAutoAcceptFavoritesOnly,
             lanTempReceivePin: this.lanTempReceivePinInput ? normalizeLanTempPin(this.lanTempReceivePinInput.value) : normalizeLanTempPin(this.config.lanTempReceivePin),
             lanTempCreateChecksums: this.lanTempCreateChecksumsInput ? this.lanTempCreateChecksumsInput.checked : this.config.lanTempCreateChecksums === true,
             lanTempVerifyChecksums: this.lanTempVerifyChecksumsInput ? this.lanTempVerifyChecksumsInput.checked : this.config.lanTempVerifyChecksums !== false,
