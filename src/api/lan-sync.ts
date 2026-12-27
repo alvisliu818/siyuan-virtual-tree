@@ -4883,10 +4883,34 @@ function buildLanRuleAllow(includeRules: string, excludeRules: string, ignoreSyn
 
 let server: any = null;
 let localSendHttpsServer: any = null;
-// ===== HTTP 连接限额（参考 LocalSend http/server/connection_limit.rs） =====
-// 总并发连接 64，单 IP 最多 8；回环地址只计入总数不限制单 IP；IPv4-mapped IPv6 规范成 IPv4；超限直接断开。
+// ===== HTTP 连接限额（参考 LocalSend http/server/connection_limit.rs 与 Syncthing Options.ConnectionLimitEnough / ConnectionLimitMax 思路） =====
+// 默认总并发连接 64、单 IP 最多 8；回环地址只计入总数不限制单 IP；IPv4-mapped IPv6 规范成 IPv4；超限直接断开。
+// 0.6.658：总连接数与单 IP 连接数改为设置页可配置（0 = 不限；空/非法回退默认；正数封顶 1024）。
 export const LAN_HTTP_MAX_CONNECTIONS = 64;
 export const LAN_HTTP_MAX_CONNECTIONS_PER_IP = 8;
+export const LAN_HTTP_CONNECTION_LIMIT_MAX = 1024;
+
+/** 规范化同步服务最大并发连接数：空/非法/负数回退默认 64；0 = 不限；正数向下取整并封顶 1024。 */
+export function normalizeLanHttpMaxConnections(raw: unknown): number {
+    if (raw === undefined || raw === null) return LAN_HTTP_MAX_CONNECTIONS;
+    const text = String(raw).trim();
+    if (!text) return LAN_HTTP_MAX_CONNECTIONS;
+    const n = Number(text);
+    if (!Number.isFinite(n) || n < 0) return LAN_HTTP_MAX_CONNECTIONS;
+    if (n === 0) return 0;
+    return Math.min(LAN_HTTP_CONNECTION_LIMIT_MAX, Math.max(1, Math.floor(n)));
+}
+
+/** 规范化同步服务单 IP 最大并发连接数：空/非法/负数回退默认 8；0 = 不限；正数向下取整并封顶 1024。 */
+export function normalizeLanHttpMaxConnectionsPerIp(raw: unknown): number {
+    if (raw === undefined || raw === null) return LAN_HTTP_MAX_CONNECTIONS_PER_IP;
+    const text = String(raw).trim();
+    if (!text) return LAN_HTTP_MAX_CONNECTIONS_PER_IP;
+    const n = Number(text);
+    if (!Number.isFinite(n) || n < 0) return LAN_HTTP_MAX_CONNECTIONS_PER_IP;
+    if (n === 0) return 0;
+    return Math.min(LAN_HTTP_CONNECTION_LIMIT_MAX, Math.max(1, Math.floor(n)));
+}
 // 参考 LocalSend 612aeef2 的服务端接入加固：关闭 Nagle，并启用 60 秒空闲 TCP keepalive，
 // 让掉线/离开局域网但没正常关连接的半开连接尽快释放，避免长期占用连接名额。
 export const LAN_HTTP_KEEPALIVE_DELAY_MS = 60000;
@@ -4932,15 +4956,21 @@ class LanHttpConnectionLimiter {
     private acceptedTotal = 0;
     private rejectedTotal = 0;
     private rejectedPerIp = 0;
+    private maxTotal = LAN_HTTP_MAX_CONNECTIONS;
+    private maxPerIp = LAN_HTTP_MAX_CONNECTIONS_PER_IP;
+    configure(maxTotalRaw: unknown, maxPerIpRaw: unknown): void {
+        this.maxTotal = normalizeLanHttpMaxConnections(maxTotalRaw);
+        this.maxPerIp = normalizeLanHttpMaxConnectionsPerIp(maxPerIpRaw);
+    }
     tryAcquire(rawIp: unknown): (() => void) | null {
         const ip = normalizeLanHttpPeerIp(rawIp);
-        if (this.total >= LAN_HTTP_MAX_CONNECTIONS) {
+        if (this.maxTotal > 0 && this.total >= this.maxTotal) {
             this.rejectedTotal++;
             return null;
         }
         const limited = !isLanHttpLoopbackIp(ip);
         const current = limited ? (this.perIp.get(ip) || 0) : 0;
-        if (limited && current >= LAN_HTTP_MAX_CONNECTIONS_PER_IP) {
+        if (limited && this.maxPerIp > 0 && current >= this.maxPerIp) {
             this.rejectedTotal++;
             this.rejectedPerIp++;
             return null;
@@ -4963,9 +4993,9 @@ class LanHttpConnectionLimiter {
     snapshot(): LanHttpConnectionLimitStats {
         return {
             total: this.total,
-            maxTotal: LAN_HTTP_MAX_CONNECTIONS,
+            maxTotal: this.maxTotal,
             perIpPeers: this.perIp.size,
-            maxPerIp: LAN_HTTP_MAX_CONNECTIONS_PER_IP,
+            maxPerIp: this.maxPerIp,
             acceptedTotal: this.acceptedTotal,
             rejectedTotal: this.rejectedTotal,
             rejectedPerIp: this.rejectedPerIp,
@@ -4977,9 +5007,23 @@ class LanHttpConnectionLimiter {
         this.acceptedTotal = 0;
         this.rejectedTotal = 0;
         this.rejectedPerIp = 0;
+        this.maxTotal = LAN_HTTP_MAX_CONNECTIONS;
+        this.maxPerIp = LAN_HTTP_MAX_CONNECTIONS_PER_IP;
     }
 }
 const httpConnectionLimiter = new LanHttpConnectionLimiter();
+
+/** 应用当前配置到 HTTP 连接限额（支持传完整 plugin 或 {config}）；已建立的连接计数保持不变。 */
+export function configureLanHttpConnectionLimits(pluginOrConfig: any): {maxTotal: number; maxPerIp: number} {
+    const cfg = pluginOrConfig?.config && typeof pluginOrConfig.config === "object" ? pluginOrConfig.config : (pluginOrConfig || {});
+    httpConnectionLimiter.configure(cfg.lanSyncMaxConnections, cfg.lanSyncMaxConnectionsPerIp);
+    return {maxTotal: httpConnectionLimiter.snapshot().maxTotal, maxPerIp: httpConnectionLimiter.snapshot().maxPerIp};
+}
+
+/** 测试用：为当前连接限额申请/释放一个连接名额（不改配置、不建真实连接）。 */
+export function tryAcquireLanHttpConnectionForTest(rawIp: unknown): (() => void) | null {
+    return httpConnectionLimiter.tryAcquire(rawIp);
+}
 function attachLanHttpConnectionLimit(srv: any): void {
     if (!srv || typeof srv.on !== "function" || srv.__syfeConnLimitAttached) return;
     srv.__syfeConnLimitAttached = true;
@@ -10283,6 +10327,7 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
         throw new Error("局域网同步需要思源桌面端");
     }
     stopLanSyncServer();
+    configureLanHttpConnectionLimits(plugin);
     const nreq = reqNode();
     const http = nreq("http");
     const port = Number(plugin.config?.lanSyncPort) || 39099;

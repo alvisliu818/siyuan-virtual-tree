@@ -362,7 +362,7 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, buildExternalLanVersionEnv, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncFirstSyncFastSameContent, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, seedLanSyncBaselineForTest, hasAnySyncBaseline, clearSyncBaseline, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER, inspectLanIgnorePath, lanFetchDirectForTest, getLanHttpConnectionLimitStats, resetLanHttpConnectionLimiterForTest, detectLanCloudPlaceholderRelsForTest, groupLanSyncVersions, filterLanSyncVersionGroups, pruneLanSyncVersionSelections, applyLanSyncVersionMassAction, restoreLanSyncVersionsBatch, resolveLanTaskCompression, describeLanTaskCompression, lanCompressionStatsForTest, resetLanCompressionStatsForTest, lanCompressionSelfTestForTest, lanCompressionDecodeBoundForTest, lanCompressionDecodeLimitsForTest, lanSyncRemoteJsonForTest as lanSyncRemoteJsonForTestApi} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, buildExternalLanVersionEnv, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncFirstSyncFastSameContent, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, seedLanSyncBaselineForTest, hasAnySyncBaseline, clearSyncBaseline, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER, inspectLanIgnorePath, lanFetchDirectForTest, getLanHttpConnectionLimitStats, resetLanHttpConnectionLimiterForTest, normalizeLanHttpMaxConnections, normalizeLanHttpMaxConnectionsPerIp, configureLanHttpConnectionLimits, tryAcquireLanHttpConnectionForTest, detectLanCloudPlaceholderRelsForTest, groupLanSyncVersions, filterLanSyncVersionGroups, pruneLanSyncVersionSelections, applyLanSyncVersionMassAction, restoreLanSyncVersionsBatch, resolveLanTaskCompression, describeLanTaskCompression, lanCompressionStatsForTest, resetLanCompressionStatsForTest, lanCompressionSelfTestForTest, lanCompressionDecodeBoundForTest, lanCompressionDecodeLimitsForTest, lanSyncRemoteJsonForTest as lanSyncRemoteJsonForTestApi} from "./api/lan-sync";
 import {recordLanRecentChangesFromReport, listLanRecentChanges, clearLanRecentChanges, filterLanRecentChanges, withoutUselessRecentChanges, formatLanRecentFolderPath, fileNameOfRecentPath, canOpenLanRecentChange, formatLanRecentTime, LAN_RECENT_CHANGES_KEY} from "./api/lan-sync-recent-changes";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest, summarizeLanPendingAccess, getLanPendingAccessStore, resetLanPendingAccessForTest, restoreLanPendingAccessForTest, ignoreLanPendingDevice, ignoreLanPendingFolder, dismissLanPendingDevice, dismissLanPendingFolder, restoreLanIgnoredDevice, restoreLanIgnoredFolder, clearLanPendingRequests, formatLanPendingAccessDetail, formatLanPendingDeviceLine, formatLanPendingFolderLine, LAN_PENDING_TTL_MS} from "./api/lan-sync-pending";
 import {recordLanDeviceSeen, recordLanFolderScan, recordLanFolderStatsFromReport, getLanDeviceStatsSnapshot, getLanFolderStatsForTask, getLanPeerStatsStoreForTest, restoreLanPersistentStatsForTest, resetLanPersistentStatsForTest, flushLanPersistentStats, summarizeLanPersistentStats, formatLanStatsSummaryDetail, formatLanDeviceStatsBrief, formatLanFolderStatsBrief, formatLanFolderStatsLine, LAN_PEER_STATS_SESSION_GAP_MS, LAN_PEER_STATS_MAX_DEVICES} from "./api/lan-sync-peer-stats";
@@ -2477,6 +2477,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncLimitBandwidthInLanInput?: HTMLInputElement;
     private lanSyncReconnectIntervalSecInput?: HTMLInputElement;
     private lanSyncMaxConcurrentIncomingMbInput?: HTMLInputElement;
+    private lanSyncMaxConnectionsInput?: HTMLInputElement;
+    private lanSyncMaxConnectionsPerIpInput?: HTMLInputElement;
     private lanSyncAlwaysLocalNetsInput?: HTMLInputElement;
     private lanSyncMinHomeDiskFreeInput?: HTMLInputElement;
     private lanSyncOverwriteRemoteDevNamesInput?: HTMLInputElement;
@@ -2957,6 +2959,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 恢复的页签初始化,那时才知道开关就来不及了。
         try {
             this.config = await loadConfig(this);
+            configureLanHttpConnectionLimits(this as any);
             configureLanSyncAudit({
                 enabled: this.config?.lanSyncAuditEnabled === true,
                 file: this.config?.lanSyncAuditFile,
@@ -2970,6 +2973,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             configureChineseWordSegmentation({moveEnabled: this.config?.cm6ChineseWordMove !== false, customDict: String(this.config?.cm6ChineseWordDict || "")});
         } catch {
             this.config = {...DEFAULT_CONFIG};
+            configureLanHttpConnectionLimits(this as any);
             setTableFormatPadEnabled(true);
         }
         // 参考 Syncthing Android PREF_KNOWN_WIFI_SSIDS：运行时探测到 SSID 就累加到已知 Wi‑Fi 缓存
@@ -6961,6 +6965,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             window.setTimeout(() => this.promptBrowserConflict(), 4000);
         }
         this.config = await loadConfig(this);
+        configureLanHttpConnectionLimits(this as any);
         configureLanSyncAudit({
             enabled: this.config?.lanSyncAuditEnabled === true,
             file: this.config?.lanSyncAuditFile,
@@ -13252,6 +13257,151 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 if (origHasOwn) origConfig.lanSyncTombstoneRetentionDays = origValue;
                 else delete origConfig.lanSyncTombstoneRetentionDays;
             }
+        }
+        return {skipped: false, checks, ok: checks.length === 6 && checks.every(c => c.pass === true)};
+    }
+
+    /** 0.6.658 自检：同步服务连接限额配置（参考 Syncthing Options.ConnectionLimitEnough / ConnectionLimitMax 思路与 LocalSend HTTP 连接限额）。 */
+    async lanSyncConnectionLimits0658ForTestHook(): Promise<any> {
+        const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+        const add = (name: string, pass: boolean, detail?: any): void => {
+            checks.push({name, pass: pass === true, detail});
+        };
+        const plugin = this as any;
+        const origConfig = plugin.config;
+        const origHasMax = !!origConfig && Object.prototype.hasOwnProperty.call(origConfig, "lanSyncMaxConnections");
+        const origHasPerIp = !!origConfig && Object.prototype.hasOwnProperty.call(origConfig, "lanSyncMaxConnectionsPerIp");
+        const origMax = origConfig?.lanSyncMaxConnections;
+        const origPerIp = origConfig?.lanSyncMaxConnectionsPerIp;
+        const releases: Array<() => void> = [];
+        const releaseAll = (): void => {
+            while (releases.length) {
+                try { releases.pop()!(); } catch { /* 忽略 */ }
+            }
+        };
+        try {
+            const defaults = [normalizeLanHttpMaxConnections(undefined), normalizeLanHttpMaxConnections(""), normalizeLanHttpMaxConnections("abc"), normalizeLanHttpMaxConnections(-1)];
+            const configDefaults = [normalizeLanHttpMaxConnectionsPerIp(undefined), normalizeLanHttpMaxConnectionsPerIp(null), normalizeLanHttpMaxConnectionsPerIp("abc"), normalizeLanHttpMaxConnectionsPerIp(-2)];
+            const normalized = [
+                normalizeLanHttpMaxConnections(0), normalizeLanHttpMaxConnections("0"),
+                normalizeLanHttpMaxConnections(128), normalizeLanHttpMaxConnections("1.9"), normalizeLanHttpMaxConnections(4096),
+                normalizeLanHttpMaxConnectionsPerIp(0), normalizeLanHttpMaxConnectionsPerIp("0"),
+                normalizeLanHttpMaxConnectionsPerIp(5), normalizeLanHttpMaxConnectionsPerIp("9999"),
+            ];
+            add("normalize_defaults_and_bounds",
+                defaults.every(v => v === 64) && configDefaults.every(v => v === 8)
+                && normalized[0] === 0 && normalized[1] === 0 && normalized[2] === 128 && normalized[3] === 1 && normalized[4] === 1024
+                && normalized[5] === 0 && normalized[6] === 0 && normalized[7] === 5 && normalized[8] === 1024
+                && (DEFAULT_CONFIG as any)?.lanSyncMaxConnections === 64
+                && (DEFAULT_CONFIG as any)?.lanSyncMaxConnectionsPerIp === 8,
+                {defaults, configDefaults, normalized});
+
+            resetLanHttpConnectionLimiterForTest();
+            configureLanHttpConnectionLimits({config: {lanSyncMaxConnections: 2, lanSyncMaxConnectionsPerIp: 0}});
+            const a = tryAcquireLanHttpConnectionForTest("198.51.100.1");
+            const b = tryAcquireLanHttpConnectionForTest("198.51.100.2");
+            const blocked = tryAcquireLanHttpConnectionForTest("198.51.100.3");
+            if (a) releases.push(a);
+            if (b) releases.push(b);
+            const preReleaseStats = getLanHttpConnectionLimitStats();
+            try { a?.(); } catch { /* 忽略 */ }
+            const d = tryAcquireLanHttpConnectionForTest("198.51.100.4");
+            if (d) releases.push(d);
+            const postStats = getLanHttpConnectionLimitStats();
+            releaseAll();
+            add("global_limit_acquire_release",
+                !!a && !!b && blocked === null && !!d
+                && preReleaseStats.total === 2 && preReleaseStats.acceptedTotal === 2 && preReleaseStats.rejectedTotal === 1
+                && postStats.total === 2 && postStats.acceptedTotal === 3 && postStats.maxTotal === 2 && postStats.maxPerIp === 0,
+                {preReleaseStats, postStats});
+
+            resetLanHttpConnectionLimiterForTest();
+            configureLanHttpConnectionLimits({config: {lanSyncMaxConnections: 8, lanSyncMaxConnectionsPerIp: 1}});
+            const p1 = tryAcquireLanHttpConnectionForTest("203.0.113.9");
+            const p2 = tryAcquireLanHttpConnectionForTest("::ffff:203.0.113.9");
+            const other = tryAcquireLanHttpConnectionForTest("198.51.100.7");
+            const loop1 = tryAcquireLanHttpConnectionForTest("127.0.0.1");
+            const loop2 = tryAcquireLanHttpConnectionForTest("::1");
+            for (const fn of [p1, other, loop1, loop2]) if (fn) releases.push(fn);
+            const perIpStats = getLanHttpConnectionLimitStats();
+            releaseAll();
+            add("per_ip_limit_mapping_and_loopback_exemption",
+                !!p1 && p2 === null && !!other && !!loop1 && !!loop2
+                && perIpStats.maxTotal === 8 && perIpStats.maxPerIp === 1
+                && perIpStats.total === 4 && perIpStats.acceptedTotal === 4
+                && perIpStats.rejectedTotal === 1 && perIpStats.rejectedPerIp === 1 && perIpStats.perIpPeers === 2,
+                {perIpStats, mappedBlocked: p2 === null});
+
+            resetLanHttpConnectionLimiterForTest();
+            configureLanHttpConnectionLimits({config: {lanSyncMaxConnections: 0, lanSyncMaxConnectionsPerIp: 0}});
+            let unlimitedOk = true;
+            for (let i = 0; i < 24; i++) {
+                const hold = tryAcquireLanHttpConnectionForTest(`192.0.2.${i + 1}`);
+                if (!hold) unlimitedOk = false;
+                else releases.push(hold);
+            }
+            const unlimitedStats = getLanHttpConnectionLimitStats();
+            releaseAll();
+            add("zero_means_unlimited",
+                unlimitedOk && unlimitedStats.maxTotal === 0 && unlimitedStats.maxPerIp === 0
+                && unlimitedStats.total === 24 && unlimitedStats.acceptedTotal === 24 && unlimitedStats.rejectedTotal === 0,
+                {unlimitedOk, unlimitedStats});
+
+            let backupOk = false;
+            let backupDetail: any = null;
+            if (origConfig) {
+                origConfig.lanSyncMaxConnections = 128;
+                origConfig.lanSyncMaxConnectionsPerIp = 12;
+                const exported = serializeLanSyncConfigBackup(plugin);
+                const cfg = JSON.parse(exported.json).config || {};
+                const dst: any = {config: {}};
+                await applyLanSyncConfigBackup(dst, exported.json);
+                origConfig.lanSyncMaxConnections = 0;
+                origConfig.lanSyncMaxConnectionsPerIp = 0;
+                const exported0 = serializeLanSyncConfigBackup(plugin);
+                const cfg0 = JSON.parse(exported0.json).config || {};
+                const dst0: any = {config: {}};
+                await applyLanSyncConfigBackup(dst0, exported0.json);
+                backupOk = cfg.lanSyncMaxConnections === 128 && cfg.lanSyncMaxConnectionsPerIp === 12
+                    && (dst.config || {}).lanSyncMaxConnections === 128 && (dst.config || {}).lanSyncMaxConnectionsPerIp === 12
+                    && cfg0.lanSyncMaxConnections === 0 && cfg0.lanSyncMaxConnectionsPerIp === 0
+                    && (dst0.config || {}).lanSyncMaxConnections === 0 && (dst0.config || {}).lanSyncMaxConnectionsPerIp === 0;
+                backupDetail = {
+                    exported: [cfg.lanSyncMaxConnections, cfg.lanSyncMaxConnectionsPerIp],
+                    imported: [(dst.config || {}).lanSyncMaxConnections, (dst.config || {}).lanSyncMaxConnectionsPerIp],
+                    exportedZero: [cfg0.lanSyncMaxConnections, cfg0.lanSyncMaxConnectionsPerIp],
+                    importedZero: [(dst0.config || {}).lanSyncMaxConnections, (dst0.config || {}).lanSyncMaxConnectionsPerIp],
+                };
+            }
+            add("backup_roundtrip_preserves_limits", backupOk, backupDetail);
+
+            if (origConfig) {
+                if (origHasMax) origConfig.lanSyncMaxConnections = origMax;
+                else delete origConfig.lanSyncMaxConnections;
+                if (origHasPerIp) origConfig.lanSyncMaxConnectionsPerIp = origPerIp;
+                else delete origConfig.lanSyncMaxConnectionsPerIp;
+            }
+            resetLanHttpConnectionLimiterForTest();
+            const expectedMax = normalizeLanHttpMaxConnections(origConfig?.lanSyncMaxConnections);
+            const expectedPerIp = normalizeLanHttpMaxConnectionsPerIp(origConfig?.lanSyncMaxConnectionsPerIp);
+            const applied = configureLanHttpConnectionLimits(plugin);
+            const runtimeStats = getLanHttpConnectionLimitStats();
+            add("runtime_config_applied",
+                applied.maxTotal === expectedMax && applied.maxPerIp === expectedPerIp
+                && runtimeStats.maxTotal === expectedMax && runtimeStats.maxPerIp === expectedPerIp,
+                {applied, runtimeStats, expectedMax, expectedPerIp});
+        } catch (e) {
+            add("hook_exception", false, String((e as Error)?.stack || e));
+        } finally {
+            releaseAll();
+            if (origConfig) {
+                if (origHasMax) origConfig.lanSyncMaxConnections = origMax;
+                else delete origConfig.lanSyncMaxConnections;
+                if (origHasPerIp) origConfig.lanSyncMaxConnectionsPerIp = origPerIp;
+                else delete origConfig.lanSyncMaxConnectionsPerIp;
+            }
+            resetLanHttpConnectionLimiterForTest();
+            configureLanHttpConnectionLimits(plugin);
         }
         return {skipped: false, checks, ok: checks.length === 6 && checks.every(c => c.pass === true)};
     }
@@ -22686,6 +22836,28 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncMaxConcurrentIncomingMbInput.placeholder = "0 = 默认 256MB";
         addRow("lanSync", "最大并发入站请求", "参考 Syncthing MaxConcurrentIncomingRequestKiB：限制服务端同时处理的入站读写请求数据总量（单位 MB；0/留空 = 默认 256MB，-1 = 不限；正数最低按 32MB 生效）。超过上限的请求会排队等待，避免多端并发大文件占满内存", this.lanSyncMaxConcurrentIncomingMbInput);
 
+        this.lanSyncMaxConnectionsInput = document.createElement("input");
+        this.lanSyncMaxConnectionsInput.id = "syfe-ls-settings-max-connections";
+        this.lanSyncMaxConnectionsInput.type = "number";
+        this.lanSyncMaxConnectionsInput.min = "0";
+        this.lanSyncMaxConnectionsInput.max = "1024";
+        this.lanSyncMaxConnectionsInput.step = "1";
+        this.lanSyncMaxConnectionsInput.className = "b3-text-field";
+        this.lanSyncMaxConnectionsInput.style.width = "120px";
+        this.lanSyncMaxConnectionsInput.placeholder = "默认 64（0=不限）";
+        addRow("lanSync", "同步服务最大连接数", "参考 Syncthing Options.ConnectionLimitMax 思路与第三方互传客户端 HTTP 连接限额：限制同步服务（HTTP 与 HTTPS/mTLS 旁路共用）同时接受的入站连接总数（范围 1~1024，默认 64；0 = 不限；空/非法回退默认）。超过上限的新连接直接断开，减少异常客户端占满连接；修改保存后立即生效，无需重启服务", this.lanSyncMaxConnectionsInput);
+
+        this.lanSyncMaxConnectionsPerIpInput = document.createElement("input");
+        this.lanSyncMaxConnectionsPerIpInput.id = "syfe-ls-settings-max-connections-per-ip";
+        this.lanSyncMaxConnectionsPerIpInput.type = "number";
+        this.lanSyncMaxConnectionsPerIpInput.min = "0";
+        this.lanSyncMaxConnectionsPerIpInput.max = "1024";
+        this.lanSyncMaxConnectionsPerIpInput.step = "1";
+        this.lanSyncMaxConnectionsPerIpInput.className = "b3-text-field";
+        this.lanSyncMaxConnectionsPerIpInput.style.width = "120px";
+        this.lanSyncMaxConnectionsPerIpInput.placeholder = "默认 8（0=不限）";
+        addRow("lanSync", "同步服务单 IP 最大连接数", "参考 Syncthing Options.ConnectionLimitEnough 思路与第三方互传客户端 HTTP 连接限额：限制同一对端 IP 同时占用的入站连接数（范围 1~1024，默认 8；0 = 不限；空/非法回退默认）。回环地址（127.0.0.1 / ::1）只计入总连接数，不受单 IP 上限限制；修改保存后立即生效", this.lanSyncMaxConnectionsPerIpInput);
+
         this.lanSyncMinHomeDiskFreeInput = document.createElement("input");
         this.lanSyncMinHomeDiskFreeInput.id = "syfe-ls-settings-min-home-disk";
         this.lanSyncMinHomeDiskFreeInput.type = "text";
@@ -23637,6 +23809,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             const rawIncoming = this.config.lanSyncMaxConcurrentIncomingMb;
             this.lanSyncMaxConcurrentIncomingMbInput.value = rawIncoming === undefined || rawIncoming === null ? "0" : String(rawIncoming);
         }
+        if (this.lanSyncMaxConnectionsInput) this.lanSyncMaxConnectionsInput.value = String(normalizeLanHttpMaxConnections(this.config.lanSyncMaxConnections));
+        if (this.lanSyncMaxConnectionsPerIpInput) this.lanSyncMaxConnectionsPerIpInput.value = String(normalizeLanHttpMaxConnectionsPerIp(this.config.lanSyncMaxConnectionsPerIp));
         if (this.lanSyncMinHomeDiskFreeInput) this.lanSyncMinHomeDiskFreeInput.value = normalizeLanMinHomeDiskFree(this.config.lanSyncMinHomeDiskFree);
         if (this.lanSyncBackupPasswordInput) this.lanSyncBackupPasswordInput.value = String(this.config.lanSyncBackupPassword || "");
         if (this.lanSyncBackupDirInput) this.lanSyncBackupDirInput.value = String(this.config.lanSyncBackupDir || "");
@@ -24542,6 +24716,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 if (base === 0) return 0;
                 return Math.min(1048576, Math.max(32, Math.floor(base)));
             })(),
+            lanSyncMaxConnections: normalizeLanHttpMaxConnections(this.lanSyncMaxConnectionsInput?.value ?? this.config.lanSyncMaxConnections),
+            lanSyncMaxConnectionsPerIp: normalizeLanHttpMaxConnectionsPerIp(this.lanSyncMaxConnectionsPerIpInput?.value ?? this.config.lanSyncMaxConnectionsPerIp),
             lanSyncMinHomeDiskFree: normalizeLanMinHomeDiskFree(this.lanSyncMinHomeDiskFreeInput?.value ?? this.config.lanSyncMinHomeDiskFree),
             lanSyncBackupPassword: String(this.lanSyncBackupPasswordInput?.value ?? this.config.lanSyncBackupPassword ?? ""),
             lanSyncBackupDir: normalizeLanSyncBackupDirInput(this.lanSyncBackupDirInput?.value ?? this.config.lanSyncBackupDir ?? ""),
@@ -24765,6 +24941,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             // 环境扫描失败不影响其他设置保存
         }
         await saveConfig(this, this.config);
+        configureLanHttpConnectionLimits(this as any);
         configureLanSyncAudit({
             enabled: this.config.lanSyncAuditEnabled === true,
             file: this.config.lanSyncAuditFile,

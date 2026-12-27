@@ -36,6 +36,8 @@ import {
     resolveLanProgressIntervalMs,
     resolveLanPullDelaySec,
     resolveLanSyncMaxConcurrentIncomingMb,
+    normalizeLanHttpMaxConnections,
+    normalizeLanHttpMaxConnectionsPerIp,
     lanSyncCompletionPercent,
     resolveLanTaskCompression,
     describeLanTaskCompression,
@@ -329,6 +331,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 删除墓碑保留期:${describeLanTombstoneRetention(config)}（参考 Syncthing DBDeleteRetentionInterval / 7a76685d7：默认 455 天 = 15 个月 / 10920 小时；0 = 永久保留；正数下限 1 天 = 24 小时）`,
         `- 进度刷新间隔:${resolveLanProgressIntervalMs(config.lanSyncProgressIntervalSec)} ms${resolveLanProgressIntervalMs(config.lanSyncProgressIntervalSec) === 0 ? "（不节流）" : "（参考 Syncthing ProgressUpdateIntervalS / ScanProgressIntervalS）"}`,
         `- 最大并发入站请求:${resolveLanSyncMaxConcurrentIncomingMb(config.lanSyncMaxConcurrentIncomingMb)} MB${resolveLanSyncMaxConcurrentIncomingMb(config.lanSyncMaxConcurrentIncomingMb) <= 0 ? "（不限）" : "（参考 Syncthing MaxConcurrentIncomingRequestKiB）"}`,
+        `- 同步服务连接限额:总连接 ${normalizeLanHttpMaxConnections(config.lanSyncMaxConnections) === 0 ? "不限" : normalizeLanHttpMaxConnections(config.lanSyncMaxConnections)} · 单 IP ${normalizeLanHttpMaxConnectionsPerIp(config.lanSyncMaxConnectionsPerIp) === 0 ? "不限" : normalizeLanHttpMaxConnectionsPerIp(config.lanSyncMaxConnectionsPerIp)}（参考 Syncthing ConnectionLimitEnough / ConnectionLimitMax 思路与 LocalSend http 连接限额；回环地址不限单 IP）`,
         `- 断线重连间隔:${normalizeLanSyncReconnectIntervalSec(config.lanSyncReconnectIntervalSec)} 秒（参考 Syncthing ReconnectIntervalS）`,
         `- 局域网内限速:${config.lanSyncLimitBandwidthInLan === false ? "关闭（局域网/本机地址跳过限速）" : "开启"}（参考 Syncthing LimitBandwidthInLan）`,
         `- 配置备份密码:${String(config.lanSyncBackupPassword || "") ? "已设置（AES-GCM，密码不写入导出备份/诊断）" : "未设置（明文备份）"}（参考 Syncthing Android PREF_BACKUP_PASSWORD）`,
@@ -618,7 +621,7 @@ const LAN_BACKUP_NUM_KEYS = new Set([
     "lanSyncPort", "lanSyncMobileMaxMb", "lanSyncMaxFolderConcurrency", "lanSyncTombstoneRetentionDays",
     "lanSyncProgressIntervalSec", "lanSyncAutoMinutes",
     "lanSyncMaxSendKbps", "lanSyncMaxRecvKbps",
-    "lanSyncReconnectIntervalSec", "lanSyncMaxConcurrentIncomingMb",
+    "lanSyncReconnectIntervalSec", "lanSyncMaxConcurrentIncomingMb", "lanSyncMaxConnections", "lanSyncMaxConnectionsPerIp",
     "lanDiscoveryPort", "lanDiscoveryIntervalSec", "lanDiscoveryTimeoutSec",
     "lanTempLocalSendHttpsPort",
     "lanSyncRunMinBatteryPct", "lanSyncRunSyncDurationMin", "lanSyncRunSleepIntervalMin",
@@ -944,6 +947,12 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
             } else if (key === "lanSyncMaxConcurrentIncomingMb") {
                 if (n < -1 || n > 1048576) throw new Error("备份中的并发入站请求上限必须在 -1~1048576 MB 之间（0 = 默认 256MB，-1 = 不限）");
                 patch[key] = Math.floor(n);
+            } else if (key === "lanSyncMaxConnections") {
+                if (n < 0 || n > 1024) throw new Error("备份中的同步服务最大并发连接数必须在 0~1024 之间（0 = 不限，默认 64）");
+                patch[key] = normalizeLanHttpMaxConnections(n);
+            } else if (key === "lanSyncMaxConnectionsPerIp") {
+                if (n < 0 || n > 1024) throw new Error("备份中的同步服务单 IP 最大并发连接数必须在 0~1024 之间（0 = 不限，默认 8）");
+                patch[key] = normalizeLanHttpMaxConnectionsPerIp(n);
             } else if (key === "lanDiscoveryPort") {
                 if (n < 1024 || n > 65535) throw new Error("备份中的设备发现 UDP 端口必须在 1024~65535 之间");
                 patch[key] = Math.floor(n);

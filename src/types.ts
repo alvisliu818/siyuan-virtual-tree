@@ -405,6 +405,10 @@ export interface EditorConfig {
     lanSyncReconnectIntervalSec?: number;
     /** 服务端最大并发入站请求数据量 MB（参考 Syncthing MaxConcurrentIncomingRequestKiB；0 = 默认 256MB；-1 = 不限；正数最低按 32MB 生效） */
     lanSyncMaxConcurrentIncomingMb?: number;
+    /** 同步服务最大并发连接数（参考 Syncthing Options.ConnectionLimitMax 思路与 LocalSend http 连接限额；默认 64；0 = 不限；1~1024） */
+    lanSyncMaxConnections?: number;
+    /** 同步服务单 IP 最大并发连接数（参考 Syncthing Options.ConnectionLimitEnough 思路与 LocalSend http 连接限额；默认 8；0 = 不限；回环地址不限；1~1024） */
+    lanSyncMaxConnectionsPerIp?: number;
     /** 配置备份密码（参考 Syncthing Android PREF_BACKUP_PASSWORD；留空 = 导出明文 JSON；非空 = AES-GCM 加密，不写入导出备份） */
     lanSyncBackupPassword?: string;
     /** 配置备份目录（参考 Syncthing Android PREF_BACKUP_REL_PATH_TO_ZIP；留空 = 浏览器下载；相对路径基于工作空间解析，也可填绝对路径；不写入导出备份） */
@@ -1074,6 +1078,8 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanSyncLimitBandwidthInLan: true, // 局域网内连接也受限速（保持现有行为；关闭后局域网地址跳过限速）
     lanSyncReconnectIntervalSec: 5,  // 隧道/连接重连间隔秒（参考 Syncthing ReconnectIntervalS；保留现有 5 秒默认）
     lanSyncMaxConcurrentIncomingMb: 0, // 服务端并发入站请求上限 MB（0 = 默认 256MB；-1 = 不限）
+    lanSyncMaxConnections: 64,       // 同步服务最大并发连接数（默认 64；0 = 不限；1~1024）
+    lanSyncMaxConnectionsPerIp: 8,   // 同步服务单 IP 最大并发连接数（默认 8；0 = 不限；回环不限；1~1024）
     lanSyncBackupPassword: "",       // 配置备份加密密码（可选；不写入导出备份）
     lanSyncBackupDir: "",            // 配置备份目录（可选；留空 = 浏览器下载；参考 Syncthing Android PREF_BACKUP_REL_PATH_TO_ZIP）
     lanSyncListenHost: "0.0.0.0",     // 服务端监听地址（参考 Syncthing ListenAddresses；0.0.0.0 = 全部网卡）

@@ -252,6 +252,14 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.658",
+        title: "同步服务连接限额可配置（Syncthing ConnectionLimitEnough / ConnectionLimitMax 思路）",
+        body: [
+            "- 参考 Syncthing OptionsConfiguration 的 ConnectionLimitEnough / ConnectionLimitMax（提交 0b193b76c，0 = 不限）思路与第三方互传客户端 HTTP 连接限额：同步服务此前硬编码的总连接 64、单 IP 8 改为设置页 lanSync 分组可配置「同步服务最大连接数」「同步服务单 IP 最大连接数」，默认 64 / 8，范围 1~1024，0 = 不限，空/非法回退默认",
+            "- 回环地址（127.0.0.1 / ::1）只计入总连接数、不受单 IP 上限限制，IPv4-mapped IPv6 归一后计数；保存设置或启动服务时立即应用到 HTTP 与 HTTPS/mTLS 旁路共用的连接限额器，无需重启；配置备份导出/导入保留 lanSyncMaxConnections / lanSyncMaxConnectionsPerIp 并校验 0~1024，诊断报告显示当前连接限额；新增 lanSyncConnectionLimits0658ForTest() 6 项自检与 lanSyncConnectionLimits0658ForTestHook()；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.657",
         title: "删除墓碑保留期配置（Syncthing DBDeleteRetentionInterval）",
         body: [
