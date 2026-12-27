@@ -639,6 +639,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <span>文件夹行为</span>
                                 <label class="syfe-lansync__check" title="对应 Syncthing IgnoreDelete；勾选后忽略对端发来的删除：本端保留文件与基线，不跟随删除、不写忽略标记；本端修改后会重新推送，本端删除仍正常同步到对端"><input id="syfe-ls-ignore-deletes" type="checkbox" />忽略对端删除（本端保留，不跟随删除）</label>
                                 <label class="syfe-lansync__check" title="对应 Syncthing DisableFsync；默认写盘后 fsync，关闭可提速但崩溃时可能丢最近写入"><input id="syfe-ls-disable-fsync" type="checkbox" />关闭写盘 fsync（更快，掉电可能损坏）</label>
+                                <label class="syfe-lansync__check" title="对应 Syncthing DisableSparseFiles；默认拉取全零分片时不传输字节并优先扩展文件长度留空（支持稀疏文件系统时），勾选后强制写入零字节"><input id="syfe-ls-disable-sparse-files" type="checkbox" />禁用稀疏文件（全零分片强制写零）</label>
                                 <label class="syfe-lansync__check" title="对应 Syncthing CaseSensitiveFS；默认在 Windows/macOS 检测仅大小写不同的同名路径并阻断覆盖，勾选后关闭检测"><input id="syfe-ls-case-sensitive" type="checkbox" />假定文件系统大小写敏感（关闭大小写冲突检测）</label>
                                 <label class="syfe-lansync__check" title="对应 Syncthing JunctionsAsDirs；默认跳过符号链接/junction，勾选后把 Windows 目录联接按普通目录扫描（真实路径防循环）"><input id="syfe-ls-junctions" type="checkbox" />将 Windows junction（目录联接）当作目录扫描</label>
                                 <label class="syfe-lansync__check" title="对应 Syncthing AutoNormalize；默认开启。扫描时自动把非 NFC（Linux/Windows）/非 NFD（macOS）文件名改成规范形式，规范化后同名已存在则跳过该非规范条目"><input id="syfe-ls-auto-normalize" type="checkbox" />自动规范化文件名（Unicode NFC/NFD，默认开启）</label>
@@ -851,7 +852,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         tasksEl.innerHTML = tasks.map(t => `
             <div class="syfe-lansync__task${t.id === currentId ? " syfe-lansync__task--on" : ""}" data-id="${esc(t.id)}">
                 <span class="syfe-lansync__task-name">${esc(t.name || t.id)}</span>
-                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.copyOwnershipFromParent ? " · 属主继承" : ""}${t.syncOwnership ? " · 同步属主" : ""}${t.sendOwnership ? " · 发送属主" : ""}${t.syncXattrs ? " · 同步扩展属性" : ""}${t.sendXattrs ? " · 发送扩展属性" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
+                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.copyOwnershipFromParent ? " · 属主继承" : ""}${t.syncOwnership ? " · 同步属主" : ""}${t.sendOwnership ? " · 发送属主" : ""}${t.syncXattrs ? " · 同步扩展属性" : ""}${t.sendXattrs ? " · 发送扩展属性" : ""}${t.disableSparseFiles ? " · 禁用稀疏文件" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
             </div>`).join("");
     };
 
@@ -927,6 +928,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-keep-temp").value = optStr(t?.keepTemporariesHours);
         inputOf("#syfe-ls-rescan-interval").value = optStr(t?.rescanIntervalSec);
         inputOf("#syfe-ls-disable-fsync").checked = t?.disableFsync === true;
+        inputOf("#syfe-ls-disable-sparse-files").checked = t?.disableSparseFiles === true;
         inputOf("#syfe-ls-case-sensitive").checked = t?.caseSensitiveFS === true;
         inputOf("#syfe-ls-junctions").checked = t?.junctionsAsDirs === true;
         // 新任务默认开启自动文件名规范化（对齐 Syncthing AutoNormalize 默认 true）；旧任务未保存字段时按开启显示
@@ -1109,6 +1111,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             keepTemporariesHours: optNum("#syfe-ls-keep-temp", 0),
             rescanIntervalSec: optInt("#syfe-ls-rescan-interval", 0) || undefined,
             disableFsync: inputOf("#syfe-ls-disable-fsync").checked || undefined,
+            disableSparseFiles: inputOf("#syfe-ls-disable-sparse-files").checked || undefined,
             caseSensitiveFS: inputOf("#syfe-ls-case-sensitive").checked || undefined,
             junctionsAsDirs: inputOf("#syfe-ls-junctions").checked || undefined,
             autoNormalize: inputOf("#syfe-ls-auto-normalize").checked ? undefined : false,

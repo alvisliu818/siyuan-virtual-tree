@@ -2323,6 +2323,63 @@ export function clampLanSyncRangeWindow(offset: number, length: number, total: n
     const end = Math.min(size, start + want);
     return {start, end, length: Math.max(0, end - start)};
 }
+
+/**
+ * 判断分片字节是否全零（参考 Syncthing protocol.BlockInfo.IsEmpty / folder_sendrecv.go pullBlock 全零块跳过语义）。
+ * 空分片不算全零分片，保持零长度读取的既有响应。
+ */
+export function lanSyncIsAllZeroBytes(bytes: Uint8Array | ArrayLike<number> | null | undefined): boolean {
+    if (!bytes || !(Number(bytes.length) > 0)) return false;
+    const n = Number(bytes.length) || 0;
+    for (let i = 0; i < n; i++) {
+        if (Number(bytes[i]) !== 0) return false;
+    }
+    return true;
+}
+
+/**
+ * 服务端是否省略全零分片负载：必须由新版客户端显式带 zero=1/zeroOk 协商（旧客户端仍收到完整字节，避免破协议），
+ * 且分片非空、内容全零。
+ */
+export function lanSyncShouldEmitZeroRange(bytes: Uint8Array | ArrayLike<number> | null | undefined, zeroRequested: boolean): boolean {
+    return zeroRequested === true && lanSyncIsAllZeroBytes(bytes);
+}
+
+/**
+ * 客户端校验服务端零分片标记：仅当显式声明 zero && 逻辑长度 > 0 && 实际未携带负载时才认作全零分片；
+ * 旧服务端无 zero 标记（或异常地同时带负载）都按普通分片处理。
+ */
+export function isLanSyncZeroRangeResponse(zero: unknown, size: number, payloadLength: number): boolean {
+    return zero === true && Number(size) > 0 && Number(payloadLength) === 0;
+}
+
+/** 服务端读取响应负载：协商且全零时返回空负载与 zero 标记，否则原样返回字节。 */
+export function resolveLanSyncReadRangePayload(bytes: Uint8Array, zeroOk: boolean): {bytes: Uint8Array; zero: boolean} {
+    const zero = lanSyncShouldEmitZeroRange(bytes, zeroOk);
+    return {bytes: zero ? new Uint8Array(0) : bytes, zero};
+}
+
+/** 构造 /api/lan-sync/read JSON 响应（/read-bin 与 agent 隧道零分片语义与此一致）。 */
+export function buildLanSyncReadJsonPayload(input: {
+    bytes: Uint8Array;
+    size: number;
+    total: number;
+    mtimeMs: number;
+    offset: number;
+    eof: boolean;
+    zeroOk: boolean;
+}): {data: string; mtimeMs: number; size: number; total: number; offset: number; eof: boolean; zero?: boolean} {
+    const resolved = resolveLanSyncReadRangePayload(input.bytes, input.zeroOk);
+    return {
+        data: resolved.zero ? "" : bytesToBase64(resolved.bytes),
+        mtimeMs: input.mtimeMs,
+        size: input.size,
+        total: input.total,
+        offset: input.offset,
+        eof: input.eof,
+        ...(resolved.zero ? {zero: true} : {}),
+    };
+}
 // 旧版对端(不支持 offset 分片)单次整文件读取的上限;超过则明确要求升级
 const LEGACY_READ_LIMIT = 64 * 1024 * 1024;
 // 请求体上限:兼容旧版整文件上传(最大 64MB → base64 约 85MB)
@@ -2467,6 +2524,8 @@ export interface LanSyncTask {
     markerName?: string;
     /** 关闭写盘后的 fsync（默认开启；关闭可提速，但断电/崩溃时可能丢最近写入；参考 Syncthing DisableFsync） */
     disableFsync?: boolean;
+    /** 禁用稀疏文件（参考 Syncthing DisableSparseFiles）：拉取全零分片默认省略传输并优先扩展长度留空；开启后强制写入零字节 */
+    disableSparseFiles?: boolean;
     /** 假定本机文件系统大小写敏感，关闭大小写冲突检测（默认关闭；Windows/macOS 自动检测仅大小写不同的同名路径） */
     caseSensitiveFS?: boolean;
     /** 将 Windows junction（目录联接）视作普通目录扫描（参考 Syncthing JunctionsAsDirs；默认跳过） */
@@ -5859,18 +5918,7 @@ export function lanSyncInspectChunkPartSync(f: any, tmp: string, rel: string): {
  * 防止任务根内被放置符号链接把分片内容写到根外）。给出 root 时全程复核真实路径边界，
  * 并可在写入前把更长分片截断到指定长度（断点回退），写入使用显式偏移而非路径级 O_APPEND。
  */
-export async function lanSyncAppendChunkPartAsync(
-    f: any,
-    tmp: string,
-    rel: string,
-    bytes: Buffer | Uint8Array,
-    opts?: {fsync?: boolean; root?: string; pathMod?: any; truncateTo?: number},
-): Promise<{size: number; existed: boolean}> {
-    if (opts?.root) {
-        lanSyncGuardNativePathParents(opts.root, rel, f, opts.pathMod);
-        lanSyncAssertNativePathWithinRoot(opts.root, tmp, rel, f, opts.pathMod);
-    }
-    const part = lanSyncInspectChunkPartSync(f, tmp, rel);
+async function lanSyncOpenChunkPartHandleAsync(f: any, tmp: string, rel: string, part: {exists: boolean; size: number}): Promise<any> {
     const openExisting = async (): Promise<any> => {
         const c = f?.constants || {};
         const noFollow = Number(c.O_NOFOLLOW) || 0;
@@ -5892,17 +5940,30 @@ export async function lanSyncAppendChunkPartAsync(
             throw e;
         }
     };
-    let fh: any;
     if (!part.exists) {
         try {
-            fh = await f.promises.open(tmp, "wx", 0o666);
+            return await f.promises.open(tmp, "wx", 0o666);
         } catch (e: any) {
             if (e?.code !== "EEXIST") throw e;
-            fh = await openExisting();
+            return await openExisting();
         }
-    } else {
-        fh = await openExisting();
     }
+    return await openExisting();
+}
+
+export async function lanSyncAppendChunkPartAsync(
+    f: any,
+    tmp: string,
+    rel: string,
+    bytes: Buffer | Uint8Array,
+    opts?: {fsync?: boolean; root?: string; pathMod?: any; truncateTo?: number},
+): Promise<{size: number; existed: boolean}> {
+    if (opts?.root) {
+        lanSyncGuardNativePathParents(opts.root, rel, f, opts.pathMod);
+        lanSyncAssertNativePathWithinRoot(opts.root, tmp, rel, f, opts.pathMod);
+    }
+    const part = lanSyncInspectChunkPartSync(f, tmp, rel);
+    const fh = await lanSyncOpenChunkPartHandleAsync(f, tmp, rel, part);
     try {
         const st = await fh.stat();
         if (!st.isFile()) throw lanSyncNotRegularFileError(rel);
@@ -5936,6 +5997,53 @@ export async function lanSyncAppendChunkPartAsync(
         if (opts?.fsync) await fh.sync();
         const st2 = await fh.stat();
         return {size: Number(st2.size) || (written ? pos + written : 0), existed: part.exists};
+    } finally {
+        try { await fh.close(); } catch { /* 忽略 */ }
+    }
+}
+
+/**
+ * 通过扩展分片临时文件长度跳过全零分片（参考 Syncthing 全零块不写盘、由稀疏空洞读作零）。
+ * 先按需把更长断点截断到 truncateTo，再扩展到 targetSize；文件系统不支持扩展/截断时由调用方回退为显式写零。
+ */
+export async function lanSyncExtendChunkPartAsync(
+    f: any,
+    tmp: string,
+    rel: string,
+    targetSize: number,
+    opts?: {fsync?: boolean; root?: string; pathMod?: any; truncateTo?: number},
+): Promise<{size: number; existed: boolean}> {
+    if (opts?.root) {
+        lanSyncGuardNativePathParents(opts.root, rel, f, opts.pathMod);
+        lanSyncAssertNativePathWithinRoot(opts.root, tmp, rel, f, opts.pathMod);
+    }
+    const part = lanSyncInspectChunkPartSync(f, tmp, rel);
+    const fh = await lanSyncOpenChunkPartHandleAsync(f, tmp, rel, part);
+    try {
+        const st = await fh.stat();
+        if (!st.isFile()) throw lanSyncNotRegularFileError(rel);
+        if (opts?.root) lanSyncAssertNativePathWithinRoot(opts.root, tmp, rel, f, opts.pathMod);
+        let pos = Number(st.size) || 0;
+        const trunc = opts?.truncateTo;
+        if (trunc !== undefined) {
+            const target = Math.max(0, Number(trunc) || 0);
+            if (pos > target) {
+                if (typeof fh.truncate === "function") await fh.truncate(target);
+                else if (typeof fh.truncateSync === "function") fh.truncateSync(target);
+                else throw new Error(`无法截断分片临时文件: ${rel}`);
+                pos = target;
+            }
+        }
+        const target = Math.max(0, Math.floor(Number(targetSize) || 0));
+        if (target > pos) {
+            if (typeof fh.truncate === "function") await fh.truncate(target);
+            else if (typeof fh.truncateSync === "function") fh.truncateSync(target);
+            else throw new Error(`无法扩展分片临时文件: ${rel}`);
+            pos = target;
+        }
+        if (opts?.fsync) await fh.sync();
+        const st2 = await fh.stat();
+        return {size: Number(st2.size) || pos, existed: part.exists};
     } finally {
         try { await fh.close(); } catch { /* 忽略 */ }
     }
@@ -7303,6 +7411,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         }
         const plannedOffset = parseLanSyncReadOffset(query.get("offset"));
         const plannedLength = parseLanSyncReadLength(query.get("length"), CHUNK_BYTES);
+        const readBinZeroOk = query.get("zero") === "1";
         if (plannedOffset === null || plannedLength === null) {
             json(res, 400, {error: "读取范围参数无效"});
             return;
@@ -7337,24 +7446,31 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             } finally {
                 await fh.close().catch(() => undefined);
             }
+            // 参考 Syncthing 全零块不请求/不写盘：仅对显式带 zero=1 的新版客户端省略负载，旧客户端仍收完整字节。
+            const binPayload = resolveLanSyncReadRangePayload(body, readBinZeroOk);
+            const zeroBody = binPayload.zero;
+            const payload = binPayload.bytes;
             detailLog(netTaskId(query.get("rootId") || ""), "net", "net:read-bin",
-                `对端二进制分片读取 ${(body.length / 1024).toFixed(0)}KB`, {
+                zeroBody
+                    ? `对端二进制分片读取：全零分片 ${(body.length / 1024).toFixed(0)}KB（省略传输）`
+                    : `对端二进制分片读取 ${(body.length / 1024).toFixed(0)}KB`, {
                     rel,
-                    data: {字节: body.length, 起点: usedOffset, 总大小: st2.size},
+                    data: {字节: body.length, 起点: usedOffset, 总大小: st2.size, ...(zeroBody ? {零分片: true} : {})},
                 });
             res.writeHead(200, {
                 "Content-Type": "application/octet-stream",
-                "Content-Length": String(body.length),
+                "Content-Length": String(payload.length),
                 "Cache-Control": "no-store",
                 "x-lansync-size": String(body.length),
                 "x-lansync-total": String(st2.size),
                 "x-lansync-mtime": String(st2.mtimeMs),
                 "x-lansync-offset": String(usedOffset),
                 "x-lansync-eof": usedOffset + body.length >= Number(st2.size) ? "1" : "0",
+                ...(zeroBody ? {"x-lansync-zero": "1"} : {}),
                 ...lanCorsHeaders(),
             });
-            res.end(body);
-            if (countServerTransfer) recordLanTransfer("up", body.length);
+            res.end(payload);
+            if (countServerTransfer) recordLanTransfer("up", payload.length);
         } catch (e) {
             if (["LAN_SYMLINK_TRAVERSAL", "LAN_NOT_REGULAR_FILE", "LAN_INVALID_REL_PATH"].includes(String((e as any)?.code || ""))) {
                 json(res, 403, {error: String((e as Error)?.message || e), code: String((e as any)?.code || "LAN_SYMLINK_TRAVERSAL")});
@@ -7369,6 +7485,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     if (pathname === "/api/lan-sync/read" && req.method === "GET") {
         const rootId = query.get("rootId") || "";
         const rel = query.get("path") || "";
+        const readZeroOk = query.get("zero") === "1";
         // 设备隧道分片读取:仅对已声明 readRange 能力的新版 agent 开放;旧版返回 400 提示升级
         if (query.has("offset") && findAgentForRoot(rootId)) {
             const agent = findAgentForRoot(rootId)!;
@@ -7387,21 +7504,26 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 return;
             }
             try {
-                const result = await forwardToAgent(agent, {op: "readRange", rootId, rel, offset, length});
+                const result = await forwardToAgent(agent, {op: "readRange", rootId, rel, offset, length, ...(readZeroOk ? {zeroOk: true} : {})});
                 const size = Number(result?.size) || 0;
                 const total = Number(result?.total) || 0;
+                const rawData = String(result?.data || "");
+                const zeroResp = isLanSyncZeroRangeResponse(result?.zero, size, rawData.length ? 1 : 0);
                 detailLog(netTaskId(rootId), "net", "net:read",
-                    `对端读取 分片 ${(size / 1024).toFixed(0)}KB`, {
+                    zeroResp
+                        ? `对端读取：全零分片 ${(size / 1024).toFixed(0)}KB（省略传输）`
+                        : `对端读取 分片 ${(size / 1024).toFixed(0)}KB`, {
                         rel,
-                        data: {字节: size, 起点: offset, 总大小: total},
+                        data: {字节: size, 起点: offset, 总大小: total, ...(zeroResp ? {零分片: true} : {})},
                     });
                 json(res, 200, {
-                    data: String(result?.data || ""),
+                    data: zeroResp ? "" : rawData,
                     mtimeMs: Number(result?.mtimeMs) || 0,
                     size,
                     total,
                     offset,
                     eof: result?.eof === true || offset + size >= total,
+                    ...(zeroResp ? {zero: true} : {}),
                 });
             } catch (e) {
                 json(res, 502, {error: `设备隧道失败: ${(e as Error)?.message || e}`});
@@ -7470,20 +7592,24 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const st2: any = await withFsTimeout(fh.stat(), 20000, rel);
             await fh.close().catch(() => undefined);
             fh = null;
+            const zeroData = lanSyncShouldEmitZeroRange(data, ranged && readZeroOk);
             detailLog(netTaskId(query.get("rootId") || ""), "net", "net:read",
-                `对端读取 ${ranged ? "分片" : "整文件"} ${(data.length / 1024).toFixed(0)}KB`, {
+                zeroData
+                    ? `对端读取 ${ranged ? "分片" : "整文件"}：全零 ${(data.length / 1024).toFixed(0)}KB（省略传输）`
+                    : `对端读取 ${ranged ? "分片" : "整文件"} ${(data.length / 1024).toFixed(0)}KB`, {
                     rel,
-                    data: {字节: data.length, 起点: offset, 总大小: st2.size},
+                    data: {字节: data.length, 起点: offset, 总大小: st2.size, ...(zeroData ? {零分片: true} : {})},
                 });
-            json(res, 200, {
-                data: data.toString("base64"),
-                mtimeMs: st2.mtimeMs,
+            json(res, 200, buildLanSyncReadJsonPayload({
+                bytes: data,
                 size: ranged ? data.length : st2.size,
                 total: st2.size,
+                mtimeMs: st2.mtimeMs,
                 offset,
                 eof: offset + data.length >= st2.size,
-            });
-            if (countServerTransfer) recordLanTransfer("up", data.length);
+                zeroOk: ranged && readZeroOk,
+            }));
+            if (countServerTransfer) recordLanTransfer("up", zeroData ? 0 : data.length);
         } catch (e) {
             if (["LAN_SYMLINK_TRAVERSAL", "LAN_NOT_REGULAR_FILE", "LAN_INVALID_REL_PATH"].includes(String((e as any)?.code || ""))) {
                 json(res, 403, {error: String((e as Error)?.message || e), code: String((e as any)?.code || "LAN_SYMLINK_TRAVERSAL")});
@@ -9607,15 +9733,18 @@ async function lanRead(task: LanSyncTask, rel: string): Promise<{data: string; m
 // 移动端 WebView 直连时优先裸二进制(/read-bin),避免 base64 + JSON 往返;
 // 加密链路、旧版服务端或直连不可用时自动回退 JSON 分片。
 // 本机 agent 根(设备隧道)的拉取分片直接走 forwardToAgent,少绕一次本地 HTTP。
-async function lanReadRangeRaw(task: LanSyncTask, rel: string, offset: number, length: number): Promise<{dataBase64?: string; bytes?: Uint8Array; size: number; total: number; mtimeMs: number; eof: boolean}> {
+async function lanReadRangeRaw(task: LanSyncTask, rel: string, offset: number, length: number): Promise<{dataBase64?: string; bytes?: Uint8Array; zero?: boolean; size: number; total: number; mtimeMs: number; eof: boolean}> {
     const agent = localAgentFor(task);
     if (agent) {
-        const r = await forwardToAgent(agent, {op: "readRange", rootId: task.remoteRootId, rel, offset, length});
+        const r = await forwardToAgent(agent, {op: "readRange", rootId: task.remoteRootId, rel, offset, length, zeroOk: true});
         noteRemoteTaskPeerSeen(task);
         const size = Number(r?.size) || 0;
         const total = Number(r?.total) || 0;
+        const rawData = String(r?.data || "");
+        const zero = isLanSyncZeroRangeResponse(r?.zero, size, rawData.length ? 1 : 0);
         return {
-            dataBase64: String(r?.data || ""),
+            dataBase64: zero ? "" : rawData,
+            zero,
             size,
             total,
             mtimeMs: Number(r?.mtimeMs) || 0,
@@ -9623,7 +9752,7 @@ async function lanReadRangeRaw(task: LanSyncTask, rel: string, offset: number, l
         };
     }
     if (lanBinaryUsable(task)) {
-        const url = remoteUrl(task, `/api/lan-sync/read-bin?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}&offset=${offset}&length=${length}`);
+        const url = remoteUrl(task, `/api/lan-sync/read-bin?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}&offset=${offset}&length=${length}&zero=1`);
         const origin = lanOriginOf(url);
         let resp: LanHttpResponse | null = null;
         try {
@@ -9640,9 +9769,12 @@ async function lanReadRangeRaw(task: LanSyncTask, rel: string, offset: number, l
                 noteRemoteTaskPeerSeen(task);
                 const bytes = new Uint8Array(resp.bytes);
                 const h = resp.headers;
+                const size = Number(h["x-lansync-size"]) || bytes.length;
+                const zero = isLanSyncZeroRangeResponse(h["x-lansync-zero"] === "1", size, bytes.length);
                 return {
-                    bytes,
-                    size: Number(h["x-lansync-size"]) || bytes.length,
+                    bytes: zero ? new Uint8Array(0) : bytes,
+                    zero,
+                    size,
                     total: Number(h["x-lansync-total"]) || 0,
                     mtimeMs: Number(h["x-lansync-mtime"]) || 0,
                     eof: h["x-lansync-eof"] === "1",
@@ -9652,17 +9784,21 @@ async function lanReadRangeRaw(task: LanSyncTask, rel: string, offset: number, l
             }
         }
     }
-    const data = await remoteJson(task, `/api/lan-sync/read?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}&offset=${offset}&length=${length}`, "GET", undefined, 300000, {data: true});
+    const data = await remoteJson(task, `/api/lan-sync/read?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}&offset=${offset}&length=${length}&zero=1`, "GET", undefined, 300000, {data: true});
+    const size = Number(data?.size) || 0;
+    const rawData = String(data?.data || "");
+    const zero = isLanSyncZeroRangeResponse(data?.zero, size, rawData.length ? 1 : 0);
     return {
-        dataBase64: String(data?.data || ""),
-        size: Number(data?.size) || 0,
+        dataBase64: zero ? "" : rawData,
+        zero,
+        size,
         total: Number(data?.total) || 0,
         mtimeMs: Number(data?.mtimeMs) || 0,
         eof: !!data?.eof,
     };
 }
 
-async function lanReadRange(task: LanSyncTask, rel: string, offset: number, length: number): Promise<{dataBase64?: string; bytes?: Uint8Array; size: number; total: number; mtimeMs: number; eof: boolean}> {
+async function lanReadRange(task: LanSyncTask, rel: string, offset: number, length: number): Promise<{dataBase64?: string; bytes?: Uint8Array; zero?: boolean; size: number; total: number; mtimeMs: number; eof: boolean}> {
     try {
         return await lanReadRangeRaw(task, rel, offset, length);
     } catch (e) {
@@ -10145,6 +10281,8 @@ export function lanPeerAddresses(): Record<string, string> {
 export interface SyncWriteOptions {
     /** 跳过 fsync（参考 Syncthing DisableFsync；仅原生桌面文件系统写盘生效） */
     disableFsync?: boolean;
+    /** 禁用稀疏文件（参考 Syncthing DisableSparseFiles）：全零分片默认扩展长度留空，开启后强制写零 */
+    disableSparseFiles?: boolean;
     /** 落盘后应用的 POSIX 权限位 0o777（参考 Syncthing FileInfo.Permissions；Windows/移动端忽略） */
     permissions?: number;
     /** 新建目录与落盘文件沿用父目录属主（参考 Syncthing CopyOwnershipFromParent；仅桌面 Linux/macOS 生效） */
@@ -10325,16 +10463,18 @@ interface SyncFs {
     /** 大文件分段落盘收尾:以磁盘 Blob 作为 multipart body 交给内核,避免整文件进 JS 内存 */
     writeBlob?(root: string, rel: string, blob: Blob, mtimeMs: number): Promise<void>;
     // ===== 分片/断点续传(原生/共享/内核流式缓存后端都提供) =====
-    /** 读取本地文件的 [offset, offset+length) 片段 */
-    readRange?(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number; mtimeMs?: number}>;
+    /** 读取本地文件的 [offset, offset+length) 片段；zero=true 表示该分片全零（参考 Syncthing 全零块） */
+    readRange?(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number; mtimeMs?: number; zero?: boolean}>;
     /** 读取本地分片(裸字节,二进制直连用,省掉 base64 编解码) */
-    readRangeBytes?(root: string, rel: string, offset: number, length: number): Promise<{bytes: Uint8Array; size: number; total: number}>;
+    readRangeBytes?(root: string, rel: string, offset: number, length: number): Promise<{bytes: Uint8Array; size: number; total: number; zero?: boolean}>;
     /** 已下载的断点字节数(没有断点或断点与本次 total/mtime 不匹配返回 0) */
     partSize?(root: string, rel: string, total: number, mtimeMs: number): Promise<number>;
     /** 追加分片到断点文件;返回追加后的字节数 */
     appendPart?(root: string, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number, opts?: SyncWriteOptions): Promise<number>;
     /** 追加原始字节分片(二进制直连用,省掉 base64 解码) */
     appendPartBytes?(root: string, rel: string, bytes: Uint8Array, offset: number, total: number, mtimeMs: number, opts?: SyncWriteOptions): Promise<number>;
+    /** 追加逻辑全零分片（参考 Syncthing 全零块跳过写盘/DisableSparseFiles）；返回追加后的字节数 */
+    appendZeroPart?(root: string, rel: string, length: number, offset: number, total: number, mtimeMs: number, opts?: SyncWriteOptions): Promise<number>;
     /** 断点文件落成正式文件(rename + 对齐 mtime),返回真实 stat */
     commitPart?(root: string, rel: string, total: number, mtimeMs: number, opts?: SyncWriteOptions): Promise<FileMeta>;
     /** 丢弃断点文件 */
@@ -10861,7 +11001,7 @@ const nativeSyncFs: SyncFs = {
             restoreFrom();
         }
     },
-    async readRange(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number}> {
+    async readRange(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number; zero?: boolean}> {
         const nreq = reqNode();
         const f = nreq("fs");
         const pathMod = nreq("path");
@@ -10889,7 +11029,7 @@ const nativeSyncFs: SyncFs = {
                 try { await handle.close(); } catch { /* 忽略 */ }
             }
         });
-        return {dataBase64: buf.subarray(0, read).toString("base64"), size: read, total};
+        return {dataBase64: buf.subarray(0, read).toString("base64"), size: read, total, ...(lanSyncIsAllZeroBytes(buf.subarray(0, read)) ? {zero: true} : {})};
     },
     async partSize(root: string, rel: string, total: number, mtimeMs: number): Promise<number> {
         const nreq = reqNode();
@@ -10932,6 +11072,59 @@ const nativeSyncFs: SyncFs = {
                 ...(offset < cur ? {truncateTo: offset} : {}),
             });
             return Number(appended.size) || 0;
+        } finally {
+            restoreWritable();
+        }
+    },
+    async appendZeroPart(root: string, rel: string, length: number, offset: number, total: number, mtimeMs: number, opts?: SyncWriteOptions): Promise<number> {
+        const nreq = reqNode();
+        const f = nreq("fs");
+        const pathMod = nreq("path");
+        const len = Math.max(0, Math.floor(Number(length) || 0));
+        if (len <= 0) return 0;
+        const p = partPathFor(root, rel, total, mtimeMs);
+        const full = pathMod.join(root, rel);
+        lanSyncGuardNativePathParents(root, rel, f, pathMod);
+        lanSyncAssertNativePathWithinRoot(root, p, rel, f, pathMod);
+        const restoreWritable = lanSyncBeginWritableParent(f, pathMod, p);
+        try {
+            lanSyncPrepareNativeWritePath(root, rel, f, pathMod);
+            const copyOwner = opts?.copyOwnershipFromParent === true && normalizeLanSyncOwnership(opts?.ownership) === undefined;
+            if (copyOwner) await ensureParentDirsAsync(f, pathMod, full, {copyOwnershipFromParent: true});
+            else await ensureParentDirsAsync(f, pathMod, full);
+            lanSyncAssertNativePathWithinRoot(root, p, rel, f, pathMod);
+            const part = lanSyncInspectChunkPartSync(f, p, rel);
+            const cur = part.exists ? part.size : 0;
+            if (offset > cur) return cur;
+            // 参考 Syncthing 默认不写全零块（稀疏文件）；DisableSparseFiles=true 时才显式写入零字节。
+            if (opts?.disableSparseFiles !== true) {
+                try {
+                    const extended = await lanSyncExtendChunkPartAsync(f, p, rel, offset + len, {
+                        root,
+                        pathMod,
+                        ...(offset < cur ? {truncateTo: offset} : {}),
+                    });
+                    return Number(extended.size) || 0;
+                } catch { /* 文件系统不支持扩展/截断时回退显式写零 */ }
+            }
+            const zeroSlice = Buffer.alloc(Math.min(len, 1024 * 1024));
+            let pos = offset;
+            let remaining = len;
+            let first = true;
+            while (remaining > 0) {
+                const n = Math.min(remaining, zeroSlice.length);
+                const appended = await lanSyncAppendChunkPartAsync(f, p, rel, n === zeroSlice.length ? zeroSlice : zeroSlice.subarray(0, n), {
+                    root,
+                    pathMod,
+                    ...(first || offset < cur ? {truncateTo: offset} : {}),
+                });
+                first = false;
+                const next = Number(appended.size) || 0;
+                if (next !== pos + n) throw new Error(`写入全零分片临时文件失败: ${rel}`);
+                pos = next;
+                remaining -= n;
+            }
+            return pos;
         } finally {
             restoreWritable();
         }
@@ -11517,8 +11710,10 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
                     mtimeMs = st?.mtimeMs || 0;
                 } catch { /* 时间戳拿不到时由客户端按 total 校验 */ }
             }
+            const zeroPart = args?.zeroOk === true && part.zero === true && Number(part.size) > 0;
             return {
-                data: part.dataBase64,
+                data: zeroPart ? "" : part.dataBase64,
+                ...(zeroPart ? {zero: true} : {}),
                 size: part.size,
                 total: part.total,
                 mtimeMs,
@@ -12238,7 +12433,7 @@ const kernelSyncFs: SyncFs = {
         const buf = new Uint8Array(await readBinaryFile(joinPath(root, rel)));
         return {dataBase64: bytesToBase64(buf), size: buf.length};
     },
-    async readRange(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number; mtimeMs?: number}> {
+    async readRange(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number; mtimeMs?: number; zero?: boolean}> {
         const {entry} = await ensureKernelRangeEntry(root, rel);
         const f = await entry.fileHandle.getFile();
         const total = f.size;
@@ -12247,7 +12442,7 @@ const kernelSyncFs: SyncFs = {
         if (len <= 0) return {dataBase64: "", size: 0, total, mtimeMs: entry.mtimeMs || 0};
         const ab = await f.slice(start, end).arrayBuffer();
         const bytes = new Uint8Array(ab);
-        return {dataBase64: bytesToBase64(bytes), size: bytes.length, total, mtimeMs: entry.mtimeMs || 0};
+        return {dataBase64: bytesToBase64(bytes), size: bytes.length, total, mtimeMs: entry.mtimeMs || 0, ...(lanSyncIsAllZeroBytes(bytes) ? {zero: true} : {})};
     },
     async write(root: string, rel: string, dataBase64: string, mtimeMs: number): Promise<void> {
         await kernelEnsureDirs(root, rel);
@@ -12546,11 +12741,11 @@ const sharedSyncFs: SyncFs = {
         }
         await sharedRename(fromFull, toFull);
     },
-    async readRangeBytes(root: string, rel: string, offset: number, length: number): Promise<{bytes: Uint8Array; size: number; total: number}> {
+    async readRangeBytes(root: string, rel: string, offset: number, length: number): Promise<{bytes: Uint8Array; size: number; total: number; zero?: boolean}> {
         const {bytes, total} = await sharedReadRange(joinPath(root, rel), offset, length);
-        return {bytes, size: bytes.length, total};
+        return {bytes, size: bytes.length, total, ...(lanSyncIsAllZeroBytes(bytes) ? {zero: true} : {})};
     },
-    async readRange(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number}> {
+    async readRange(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number; zero?: boolean}> {
         // 零长度请求不发起分片读取，仅用 stat 返回真实总大小（避免 sharedReadRange 在 0 字节循环时把 total 误报为 0）。
         if (!(Number(length) > 0)) {
             let total = 0;
@@ -12561,7 +12756,7 @@ const sharedSyncFs: SyncFs = {
             return {dataBase64: "", size: 0, total};
         }
         const {bytes, total} = await sharedReadRange(joinPath(root, rel), offset, length);
-        return {dataBase64: bytesToBase64(bytes), size: bytes.length, total};
+        return {dataBase64: bytesToBase64(bytes), size: bytes.length, total, ...(lanSyncIsAllZeroBytes(bytes) ? {zero: true} : {})};
     },
     async partSize(root: string, rel: string, total: number, mtimeMs: number): Promise<number> {
         try {
@@ -12579,6 +12774,21 @@ const sharedSyncFs: SyncFs = {
     async appendPart(root: string, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number): Promise<number> {
         const partVPath = joinPath(root, sharedPartRelPath(rel, total, mtimeMs));
         return await sharedWriteRange(partVPath, offset, decodeBase64(dataBase64), 0);
+    },
+    async appendZeroPart(root: string, rel: string, length: number, offset: number, total: number, mtimeMs: number): Promise<number> {
+        const len = Math.max(0, Math.floor(Number(length) || 0));
+        if (len <= 0) return 0;
+        const partVPath = joinPath(root, sharedPartRelPath(rel, total, mtimeMs));
+        const slice = new Uint8Array(Math.min(len, 1024 * 1024));
+        let written = 0;
+        while (written < len) {
+            const n = Math.min(slice.length, len - written);
+            const chunk = n === slice.length ? slice : slice.subarray(0, n);
+            const end = await sharedWriteRange(partVPath, offset + written, chunk, 0);
+            if (Number(end) < offset + written + n) throw new Error(`写入共享文件夹全零分片失败: ${rel}`);
+            written += n;
+        }
+        return offset + written;
     },
     async commitPart(root: string, rel: string, total: number, mtimeMs: number): Promise<FileMeta> {
         const full = joinPath(root, rel);
@@ -13058,7 +13268,7 @@ export interface RemoteFs {
     /** 重命名远端文件(重命名捷径;旧对端无此能力时不设置,引擎回退删旧+重传) */
     rename?(fromRel: string, toRel: string): Promise<{size?: number; mtimeMs?: number}>;
     // ===== 分片/断点续传(后端不支持时引擎回退整文件) =====
-    readRange?(rel: string, offset: number, length: number): Promise<{dataBase64?: string; bytes?: Uint8Array; size: number; total: number; mtimeMs: number; eof: boolean}>;
+    readRange?(rel: string, offset: number, length: number): Promise<{dataBase64?: string; bytes?: Uint8Array; zero?: boolean; size: number; total: number; mtimeMs: number; eof: boolean}>;
     /** 单文件体积(可选)。设备隧道用它补上内核 readDir 缺失的 size */
     stat?(rel: string): Promise<{size: number; mtimeMs: number; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]} | null>;
     uploadOffset?(rel: string, total: number, mtimeMs: number): Promise<number>;
@@ -13213,6 +13423,8 @@ export interface ThreeWaySyncOptions {
     rules: {includeRules: string; excludeRules: string; localRoot?: string; ignoreSyntax?: "regex" | "glob"; markerName?: string};
     /** 关闭原生写盘 fsync（参考 Syncthing DisableFsync；默认开启 fsync） */
     disableFsync?: boolean;
+    /** 禁用稀疏文件（参考 Syncthing DisableSparseFiles）：全零分片默认扩展长度留空，开启后强制写零 */
+    disableSparseFiles?: boolean;
     /** 假定文件系统大小写敏感；默认在 Windows/macOS 检测仅大小写不同的同名路径并阻断覆盖（参考 Syncthing CaseSensitiveFS） */
     caseSensitiveFS?: boolean;
     /** 本机落盘环境是否为 Windows（非法文件名防护；缺省按当前进程平台判断） */
@@ -14634,6 +14846,8 @@ interface LanRateLimiter {
     readonly bytesPerSec: number;
     /** 预约传输 bytes 字节的发送时间槽；超速时在真正传输前等待 */
     consume(bytes: number): Promise<void>;
+    /** 实际未传输字节（如全零分片省略负载）时归还已预约的时间槽 */
+    refund(bytes: number): void;
 }
 function makeLanRateLimiter(kbps: number): LanRateLimiter {
     const n = Number(kbps);
@@ -14649,6 +14863,11 @@ function makeLanRateLimiter(kbps: number): LanRateLimiter {
             nextAt = start + duration;
             const wait = start - now;
             if (wait > 0) await sleepMs(Math.min(wait, 30000));
+        },
+        refund(bytes: number): void {
+            if (!bytesPerSec || bytes <= 0) return;
+            const duration = (bytes / bytesPerSec) * 1000;
+            nextAt = Math.max(Date.now(), nextAt - duration);
         },
     };
 }
@@ -14736,7 +14955,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, copyOwnershipFromParent = false, syncOwnership = false, sendOwnership = false, syncXattrs = false, sendXattrs = false, xattrFilter, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, maxPendingKiB = 0, disableFsync = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, copyOwnershipFromParent = false, syncOwnership = false, sendOwnership = false, syncXattrs = false, sendXattrs = false, xattrFilter, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, maxPendingKiB = 0, disableFsync = false, disableSparseFiles = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
     const localIsWindows = opts.localIsWindows === true || (opts.localIsWindows === undefined && syncHostIsWindows());
     const remoteIsWindows = opts.remoteIsWindows === true;
     const remoteRenameAvailable = opts.remoteSupportsRename === true && typeof remote.rename === "function";
@@ -14758,6 +14977,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     const resolvedXattrFilter = normalizeLanSyncXattrFilter(xattrFilter);
     const writeOpts: SyncWriteOptions = {
         disableFsync,
+        ...(disableSparseFiles ? {disableSparseFiles: true} : {}),
         ...(effectiveCopyOwnershipFromParent ? {copyOwnershipFromParent: true} : {}),
         ...(scanLocalXattrs ? {xattrFilter: resolvedXattrFilter} : {}),
     };
@@ -16013,6 +16233,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             // 落盘前先确认空间,避免传到一半写爆磁盘(拿不到磁盘信息时跳过)
             ensureDiskSpace(localRoot, Math.max(0, rmeta.size - offset), "本地磁盘", minDiskMargin);
             let guard = 0;
+            let zeroChunks = 0;
             const maxSteps = Math.ceil(rmeta.size / CHUNK_BYTES) + 16;
             while (offset < rmeta.size) {
                 if (signal?.aborted) {
@@ -16031,10 +16252,27 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 if (chunk.mtimeMs && rmeta.mtimeMs && Math.abs(chunk.mtimeMs - rmeta.mtimeMs) > 2000) {
                     throw new Error("对端文件在传输过程中被修改,本轮跳过(下一轮重新同步)");
                 }
-                const append = localFs.appendPartBytes;
-                const next = chunk.bytes && append
-                    ? await append(localRoot, rel, chunk.bytes, offset, rmeta.size, rmeta.mtimeMs, pullWriteOpts)
-                    : await localFs.appendPart!(localRoot, rel, chunk.dataBase64 || "", offset, rmeta.size, rmeta.mtimeMs, pullWriteOpts);
+                let next: number;
+                if (chunk.zero === true) {
+                    if (chunk.size > want) throw new Error("对端返回全零分片长度超过请求");
+                    // 全零分片未传输负载，不占接收限速额度（参考 Syncthing 全零块不拉取）
+                    recvLimiter.refund(want);
+                    zeroChunks++;
+                    if (localFs.appendZeroPart) {
+                        next = await localFs.appendZeroPart(localRoot, rel, chunk.size, offset, rmeta.size, rmeta.mtimeMs, pullWriteOpts);
+                    } else {
+                        const zeros = new Uint8Array(chunk.size);
+                        const append = localFs.appendPartBytes;
+                        next = append
+                            ? await append(localRoot, rel, zeros, offset, rmeta.size, rmeta.mtimeMs, pullWriteOpts)
+                            : await localFs.appendPart!(localRoot, rel, bytesToBase64(zeros), offset, rmeta.size, rmeta.mtimeMs, pullWriteOpts);
+                    }
+                } else {
+                    const append = localFs.appendPartBytes;
+                    next = chunk.bytes && append
+                        ? await append(localRoot, rel, chunk.bytes, offset, rmeta.size, rmeta.mtimeMs, pullWriteOpts)
+                        : await localFs.appendPart!(localRoot, rel, chunk.dataBase64 || "", offset, rmeta.size, rmeta.mtimeMs, pullWriteOpts);
+                }
                 if (next <= offset) throw new Error("断点写入失败");
                 offset = next;
                 onProgress?.(`拉取 ${rel} ${Math.min(100, Math.round(offset / rmeta.size * 100))}%`);
@@ -16061,9 +16299,9 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             });
             if (!preview) scheduleBaselineSave(plugin, baselineFlushMs);
             pulledSizes.set(rel, rmeta.size);
-            detailLog(taskId, "info", "pull:done", `完成 ${sizeLabel(rmeta.size)} 用时 ${Date.now() - pullT0}ms(分片续传)`, {
+            detailLog(taskId, "info", "pull:done", `完成 ${sizeLabel(rmeta.size)} 用时 ${Date.now() - pullT0}ms(分片续传${zeroChunks ? `，全零分片 ${zeroChunks} 个省略传输` : ""})`, {
                 rel,
-                data: {字节: rmeta.size, 毫秒: Date.now() - pullT0},
+                data: {字节: rmeta.size, 毫秒: Date.now() - pullT0, ...(zeroChunks ? {零分片: zeroChunks} : {})},
             });
             return;
         }
@@ -18278,6 +18516,7 @@ async function runLanSyncTaskCore(
             minDiskFreeBytes: resolveLanMinDiskFreeBytes(task.minDiskFreeMb, localRoot),
             modTimeWindowMs: Math.max(0, Number(task.modTimeWindowSec) || 0) * 1000,
             disableFsync: task.disableFsync === true,
+            disableSparseFiles: task.disableSparseFiles === true,
             caseSensitiveFS: task.caseSensitiveFS === true,
             junctionsAsDirs: task.junctionsAsDirs === true,
             autoNormalize: task.autoNormalize !== false,
@@ -21682,4 +21921,184 @@ export async function lanSyncReceiveOnlyReconcile0631ForTest(plugin: PluginWithC
         try { await clearLanFailedItems(plugin as any, taskId); } catch { /* 忽略清理失败 */ }
     }
     return {skipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.636 自检：拉取全零分片协商、省略传输、稀疏留空与 DisableSparseFiles 强制写零。
+ * 参考 Syncthing protocol.BlockInfo.IsEmpty / folder_sendrecv.go pullBlock 与 FolderConfiguration.DisableSparseFiles。
+ */
+export async function lanSyncSparseZero0636ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail: String(detail).slice(0, 300)} : {})});
+    };
+    try {
+        {
+            const zeros = new Uint8Array([0, 0, 0, 0]);
+            const mixed = new Uint8Array([0, 0, 1, 0]);
+            record("zero_detection_and_negotiation",
+                lanSyncIsAllZeroBytes(new Uint8Array(0)) === false
+                && lanSyncIsAllZeroBytes(null) === false
+                && lanSyncIsAllZeroBytes(zeros) === true
+                && lanSyncIsAllZeroBytes(mixed) === false
+                && lanSyncShouldEmitZeroRange(zeros, true) === true
+                && lanSyncShouldEmitZeroRange(zeros, false) === false
+                && lanSyncShouldEmitZeroRange(mixed, true) === false
+                && lanSyncShouldEmitZeroRange(new Uint8Array(0), true) === false,
+                `empty=${lanSyncIsAllZeroBytes(new Uint8Array(0))},zeros=${lanSyncIsAllZeroBytes(zeros)}`);
+        }
+        {
+            const zeros = new Uint8Array(4096);
+            const jsonZero = buildLanSyncReadJsonPayload({bytes: zeros, size: 4096, total: 16384, mtimeMs: 123, offset: 8192, eof: false, zeroOk: true});
+            const jsonLegacy = buildLanSyncReadJsonPayload({bytes: zeros, size: 4096, total: 16384, mtimeMs: 123, offset: 8192, eof: false, zeroOk: false});
+            const binZero = resolveLanSyncReadRangePayload(zeros, true);
+            const binLegacy = resolveLanSyncReadRangePayload(zeros, false);
+            const nonZero = new Uint8Array([1, 0, 0, 0]);
+            const binMixed = resolveLanSyncReadRangePayload(nonZero, true);
+            record("zero_read_payload_json_and_binary",
+                jsonZero.zero === true && jsonZero.data === "" && jsonZero.size === 4096 && jsonZero.total === 16384 && jsonZero.offset === 8192 && jsonZero.eof === false
+                && jsonLegacy.zero === undefined && jsonLegacy.size === 4096 && base64ToBytes(jsonLegacy.data).length === 4096
+                && binZero.zero === true && binZero.bytes.length === 0
+                && binLegacy.zero === false && binLegacy.bytes.length === 4096
+                && binMixed.zero === false && binMixed.bytes.length === 4,
+                JSON.stringify({jsonZero, jsonLegacyLen: jsonLegacy.data.length, binZeroLen: binZero.bytes.length, binLegacyLen: binLegacy.bytes.length}));
+        }
+        {
+            record("zero_response_client_validation",
+                isLanSyncZeroRangeResponse(true, 4096, 0) === true
+                && isLanSyncZeroRangeResponse("1", 4096, 0) === false
+                && isLanSyncZeroRangeResponse(true, 0, 0) === false
+                && isLanSyncZeroRangeResponse(true, 4096, 1) === false
+                && isLanSyncZeroRangeResponse(undefined, 4096, 0) === false,
+                `ok=${isLanSyncZeroRangeResponse(true, 4096, 0)},zeroSize=${isLanSyncZeroRangeResponse(true, 0, 0)},payload=${isLanSyncZeroRangeResponse(true, 4096, 1)}`);
+        }
+        if (!isMobileFrontend() && !syncHostIsWindows()) { /* placeholder 无操作，保持跨端结构一致 */ }
+        if (syncHostIsWindows() || (!isMobileFrontend() && String((globalThis as any).process?.versions?.node || "") >= "18")) {
+            // 原生桌面文件系统实盘验证：稀疏留空扩展 + 强制写零 + 更长断点截断对齐
+            let tmpRoot = "";
+            try {
+                const nreq = reqNode();
+                const f = nreq("fs");
+                const pathMod = nreq("path");
+                const osMod = nreq("os");
+                tmpRoot = await f.promises.mkdtemp(pathMod.join(osMod.tmpdir(), "syfe-zero-0636-"));
+                const mtime = 1700000000000;
+                const total = 8;
+                const rel = "sparse.bin";
+                const n1 = await nativeSyncFs.appendPart!(tmpRoot, rel, Buffer.from("ab").toString("base64"), 0, total, mtime, {});
+                const n2 = await nativeSyncFs.appendZeroPart!(tmpRoot, rel, 4, 2, total, mtime, {});
+                const n3 = await nativeSyncFs.appendPart!(tmpRoot, rel, Buffer.from("cd").toString("base64"), 6, total, mtime, {});
+                const committed = await nativeSyncFs.commitPart!(tmpRoot, rel, total, mtime, {disableFsync: true});
+                const got = await f.promises.readFile(pathMod.join(tmpRoot, rel));
+                const expected = Buffer.from([97, 98, 0, 0, 0, 0, 99, 100]);
+                const denseRel = "dense.bin";
+                const d1 = await nativeSyncFs.appendPart!(tmpRoot, denseRel, Buffer.from("xy").toString("base64"), 0, 7, mtime, {});
+                const d2 = await nativeSyncFs.appendZeroPart!(tmpRoot, denseRel, 4, 2, 7, mtime, {disableSparseFiles: true});
+                const d3 = await nativeSyncFs.appendPart!(tmpRoot, denseRel, Buffer.from("z").toString("base64"), 6, 7, mtime, {});
+                await nativeSyncFs.commitPart!(tmpRoot, denseRel, 7, mtime, {disableFsync: true});
+                const denseGot = await f.promises.readFile(pathMod.join(tmpRoot, denseRel));
+                const denseExpected = Buffer.from([120, 121, 0, 0, 0, 0, 122]);
+                const truncRel = "trunc.bin";
+                await nativeSyncFs.appendPart!(tmpRoot, truncRel, Buffer.from("0123456789").toString("base64"), 0, 12, mtime, {});
+                const t2 = await nativeSyncFs.appendZeroPart!(tmpRoot, truncRel, 4, 2, 12, mtime, {});
+                const truncSize = await nativeSyncFs.partSize!(tmpRoot, truncRel, 12, mtime);
+                await nativeSyncFs.dropPart!(tmpRoot, truncRel, 12, mtime);
+                record("native_append_zero_part_sparse_and_dense",
+                    n1 === 2 && n2 === 6 && n3 === 8 && committed.size === 8
+                    && got.length === expected.length && got.equals(expected)
+                    && d1 === 2 && d2 === 6 && d3 === 7
+                    && denseGot.length === denseExpected.length && denseGot.equals(denseExpected)
+                    && t2 === 6 && truncSize === 6,
+                    JSON.stringify({n1, n2, n3, committed: committed.size, got: got.length, d2, d3, denseGot: denseGot.length, t2, truncSize}));
+            } catch (e: any) {
+                record("native_append_zero_part_sparse_and_dense", false, String(e?.stack || e));
+            } finally {
+                try {
+                    if (tmpRoot) {
+                        const nreq = reqNode();
+                        await nreq("fs").promises.rm(tmpRoot, {recursive: true, force: true});
+                    }
+                } catch { /* 忽略清理失败 */ }
+            }
+        } else {
+            record("native_append_zero_part_sparse_and_dense", true, "skipped: 当前平台无原生 Node 文件系统，移动端走共享/内核后端");
+        }
+        {
+            // 通过 runThreeWaySync + 内存后端验证：全零分片不要求 dataBase64，且把 disableSparseFiles 传给 appendZeroPart
+            const SIZE = HASH_MAX_BYTES + 8;
+            const CHUNK = CHUNK_BYTES;
+            const MTIME = 1700000000123;
+            const runOnce = async (taskId: string, disableSparseFiles: boolean, startPart: number): Promise<any> => {
+                const zeroCalls: Array<{length: number; offset: number; flag: boolean}> = [];
+                let partLen = startPart;
+                let committedSize = -1;
+                let localStat: any = null;
+                const localFs: SyncFs = {
+                    async scan() { return {}; },
+                    async read() { return {dataBase64: "", size: 0}; },
+                    async write() { /* 不涉及 */ },
+                    async stat(root, rel) { return rel === "big.bin" ? localStat : null; },
+                    async partSize() { return partLen; },
+                    async appendPart() { throw new Error("全零分片不应走 base64 追加"); },
+                    async appendPartBytes() { throw new Error("全零分片不应走显式字节追加"); },
+                    async appendZeroPart(root, rel, length, offset, total, mtimeMs, opts) {
+                        zeroCalls.push({length, offset, flag: opts?.disableSparseFiles === true});
+                        if (offset !== partLen) throw new Error(`offset ${offset} != partLen ${partLen}`);
+                        partLen = offset + length;
+                        return partLen;
+                    },
+                    async commitPart(root, rel, total) {
+                        committedSize = partLen;
+                        localStat = {size: total, mtimeMs: MTIME};
+                        return {size: total, mtimeMs: MTIME};
+                    },
+                    async dropPart() { partLen = 0; },
+                };
+                const remote: RemoteFs = {
+                    async list() { return {"big.bin": {size: SIZE, mtimeMs: MTIME}}; },
+                    async read() { throw new Error("流式拉取不应走整文件 read"); },
+                    async write() { throw new Error("仅拉取不应写远端"); },
+                    async remove() { throw new Error("仅拉取不应删远端"); },
+                    async readRange(rel, offset, length) {
+                        const want = Math.min(length, SIZE - offset);
+                        return {zero: true, size: want, total: SIZE, mtimeMs: MTIME, eof: offset + want >= SIZE};
+                    },
+                };
+                const plugin = {config: {}, saveData: async () => undefined} as any;
+                try {
+                    const rep = await runThreeWaySync(plugin, {
+                        taskId,
+                        localRoot: "mem://zero-0636",
+                        localFs,
+                        remote,
+                        remoteIdentity: "mem://remote-zero-0636",
+                        direction: "pull",
+                        rules: {includeRules: "", excludeRules: ""},
+                        disableSparseFiles,
+                    });
+                    return {rep, zeroCalls, committedSize};
+                } finally {
+                    try { await clearSyncBaseline(plugin, taskId); } catch { /* 忽略 */ }
+                    try { await clearLanFailedItems(plugin, taskId); } catch { /* 忽略 */ }
+                }
+            };
+            const first = await runOnce("lan-sync-zero-0636-sparse", false, CHUNK);
+            const second = await runOnce("lan-sync-zero-0636-dense", true, 0);
+            const expectedOffsets1 = [CHUNK, CHUNK * 2];
+            const expectedOffsets2 = [0, CHUNK, CHUNK * 2];
+            record("pull_zero_chunk_calls_append_zero_and_passes_flag",
+                first.rep.pulled.includes("big.bin")
+                && first.committedSize === SIZE
+                && first.zeroCalls.length === expectedOffsets1.length
+                && first.zeroCalls.every((c: {length: number; offset: number; flag: boolean}, i: number) => c.offset === expectedOffsets1[i] && c.flag === false)
+                && second.rep.pulled.includes("big.bin")
+                && second.committedSize === SIZE
+                && second.zeroCalls.length === expectedOffsets2.length
+                && second.zeroCalls.every((c: {length: number; offset: number; flag: boolean}, i: number) => c.offset === expectedOffsets2[i] && c.flag === true),
+                JSON.stringify({first: first.zeroCalls, second: second.zeroCalls, size: SIZE, chunk: CHUNK}));
+        }
+    } catch (e: any) {
+        record("sparse_zero_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
 }

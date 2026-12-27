@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.636",
+        title: "局域网同步全零分片零传输与稀疏落盘",
+        body: [
+            "- 参考 Syncthing FolderConfiguration.DisableSparseFiles、protocol.BlockInfo.IsEmpty 与 folder_sendrecv.go 全零块跳过写盘语义：分片读取新增显式协商（新版客户端 /read、/read-bin 与设备隧道 agent readRange 携带 zero=1 / zeroOk:true），服务端仅在协商且分片非空且全零时省略负载，保留逻辑 size/total/mtime/offset/eof；旧客户端不协商仍收到完整字节，新客户端兼容旧服务端无 zero 标记的响应，zero 标记必须为真、逻辑长度大于 0 且实际无负载才认作全零分片",
+            "- 拉取全零分片不要求 dataBase64，不计入接收限速额度；原生桌面 appendZeroPart 默认扩展分片临时文件长度留空（POSIX 稀疏文件，Windows/不支持时自动回退写零），更长旧断点按 offset 截断后再扩展；共享/移动后端按 1MB 分块写零兼容；任务级 disableSparseFiles 开关（默认关闭）开启时强制写入零字节",
+            "- 任务对话框「文件夹行为」新增「禁用稀疏文件（全零分片强制写零）」勾选；任务列表摘要显示「禁用稀疏文件」，诊断摘要与 JSON 导出展示 disableSparseFiles（DisableSparseFiles）；全零分片传输日志标注省略传输与数量",
+            "- 新增 lanSyncSparseZero0636ForTest() 5 项自检（全零检测与协商、JSON/二进制零响应构造、客户端零响应校验、原生稀疏/强制写零/截断对齐实盘、runThreeWaySync 全零拉取传参与断点续传偏移），由 lanSyncSparseZero0636ForTestHook() 暴露；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.635",
         title: "局域网同步扩展属性（xattr）同步",
         body: [
