@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.598",
+        title: "局域网发现跳过点对点/蜂窝与非组播网卡",
+        body: [
+            "- 参考 Syncthing 既有提交 `801ef0e22`（fix(beacon): don't join multicast groups on non-multicast interfaces）与 `b7b494b7c`（fix(beacon): skip point-to-point interfaces on Android）：局域网发现原先遍历所有非回环网卡加入 IPv4/IPv6 组播组并发送广播/组播公告，在 Android 蜂窝/点对点接口（rmnet/ccmni/pdp/wwan 等）与 tun/utun/tap/wg/ppp/p2p/WireGuard/OpenVPN 等隧道或点对点网卡上会反复加入失败或从不可用接口泄漏公告；网络接口预览也缺少对应的忽略原因",
+            "- 新增 `describeLanInterfaceEligibility`：显式 `multicast`/`supportsMulticast` 为 false 的网卡判为「不支持组播」；蜂窝/点对点网卡（Android 标注「Android 蜂窝/点对点接口」）与点对点/隧道网卡（含 Windows 常见隧道适配器名称关键词）判为点对点忽略；IPv4/IPv6 枚举、本机地址/广播地址、组播加入与第三方互传 IPv4/IPv6 公告、IPv6 scope 对应 IPv4 解析、同网段局域网判定统一跳过被忽略网卡；`buildLanNetworkInterfacePreview` 新增可选平台参数并在预览中显示「Android 蜂窝/点对点接口」「点对点/隧道接口」「不支持组播」忽略原因，正常网卡（含 Windows「Local Area Connection」等名称）不受影响",
+            "- 新增 `lanDiscoveryInterfaceGuard0598ForTest` 自检与 `lanDiscoveryInterfaceGuard0598ForTestHook`（桌面 21 项：13 项纯函数/预览 + 8 项临时替换 `os.networkInterfaces` 的原生枚举/广播/scope 解析；移动端 14 项：13 项纯函数/预览 + 1 项原生枚举跳过说明）；全部改动并入现有 `src/api/lan-sync-discovery.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.597",
         title: "自定义 HTTPS 证书校验加固与回滚",
         body: [

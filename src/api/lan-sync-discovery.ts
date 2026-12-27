@@ -1150,8 +1150,11 @@ function localInterfaceLanRules(): LanNetRule[] {
         const req = getNativeRequire();
         const os = req?.("os");
         const nets = os?.networkInterfaces?.() || {};
-        for (const list of Object.values(nets) as any[][]) {
-            for (const item of list || []) {
+        for (const [name, list] of Object.entries(nets)) {
+            const entries = Array.isArray(list) ? list : [];
+            if (!entries.length) continue;
+            if (!describeLanInterfaceEligibility(name, entries).eligible) continue;
+            for (const item of entries) {
                 if (!item || item.internal) continue;
                 const familyText = String(item.family || "");
                 const isV6 = familyText === "IPv6" || familyText === "6" || Number(item.family) === 6;
@@ -1402,6 +1405,107 @@ function interfaceEntriesAllowed(addresses: unknown[], configOverride?: any): bo
     return isLanInterfaceFilterAllowed(addresses, filter.whitelist, filter.blacklist);
 }
 
+// 参考 Syncthing lib/beacon（801ef0e22 跳过不支持组播的网卡、b7b494b7c Android 跳过点对点/蜂窝网卡）：
+// Node os.networkInterfaces() 不提供 IFF_MULTICAST/IFF_POINTOPOINT 标志，这里结合接口命名特征
+// （tun/utun/tap/wg/ppp/p2p、rmnet/ccmni 等蜂窝与隧道接口）和可选的 multicast:false 标志统一判定。
+const LAN_NON_MULTICAST_TUNNEL_IFACE_RE = /^(?:lo\d*|tun\d*|utun\d*|tap\d*|wg\d*|ppp\d*|ip6tnl\d*|sit\d*|gre\d*|erspan\d*|vti\d*|xfrm\d*|p2p(?:[\d_-].*)?|dummy\d*|ifb\d*|nlmon\d*|bonding_masters)$/i;
+const LAN_TUNNEL_IFACE_KEYWORD_RE = /wireguard|wintun|openvpn|tap-windows|clash|mihomo|sing-box|nordlynx|(?:^|[\s_-])meta(?:$|[\s_-])/i;
+const LAN_CELLULAR_P2P_IFACE_RE = /^(?:rmnet(?:_|$)|ccmni\d*|pdp\d*|seth\d*|wwan\d*|clat\d*)/i;
+
+export interface LanInterfaceEligibility {
+    /** 是否允许参与设备发现/组播/广播地址枚举 */
+    eligible: boolean;
+    /** 被忽略时的中文原因；允许时为空串 */
+    reason: string;
+    pointToPoint: boolean;
+    nonMulticast: boolean;
+    androidCellular: boolean;
+    tunnel: boolean;
+}
+
+function lanRuntimePlatform(): string {
+    try {
+        const req = getNativeRequire();
+        const proc = req?.("process");
+        const p = String(proc?.platform || "").trim().toLowerCase();
+        if (p) return p;
+    } catch {
+        // 非桌面端没有 process 模块时回退 UA 判断
+    }
+    try {
+        const ua = typeof navigator !== "undefined" ? String(navigator.userAgent || "") : "";
+        if (/Android/i.test(ua)) return "android";
+    } catch {
+        // 忽略
+    }
+    return "";
+}
+
+/**
+ * 判断一块网卡是否允许参与设备发现与收发组播：
+ * - 显式标记 multicast/supportsMulticast 全为 false 的网卡：不支持组播；
+ * - 蜂窝/点对点网卡（rmnet/ccmni/pdp/wwan 等，尤其 Android 蜂窝接口）：跳过；
+ * - 点对点/隧道网卡（tun/utun/tap/wg/ppp/p2p/WireGuard/OpenVPN 等）：跳过。
+ */
+export function describeLanInterfaceEligibility(
+    name: string,
+    entries: any[] = [],
+    platformOverride?: string,
+): LanInterfaceEligibility {
+    const ifaceName = String(name || "").trim();
+    const list = Array.isArray(entries) ? entries : [];
+    const explicitValues = list.map(item => {
+        if (!item || typeof item !== "object") return undefined;
+        if (typeof item.multicast === "boolean") return item.multicast;
+        if (typeof item.supportsMulticast === "boolean") return item.supportsMulticast;
+        return undefined;
+    }).filter((value): value is boolean => typeof value === "boolean");
+    const explicitNonMulticast = explicitValues.length > 0 && explicitValues.every(value => value === false);
+    const platform = String(platformOverride ?? lanRuntimePlatform()).trim().toLowerCase();
+    const android = platform === "android" || /android/i.test(platform);
+    const cellular = LAN_CELLULAR_P2P_IFACE_RE.test(ifaceName);
+    const tunnel = !cellular && (LAN_NON_MULTICAST_TUNNEL_IFACE_RE.test(ifaceName)
+        || LAN_TUNNEL_IFACE_KEYWORD_RE.test(ifaceName));
+    if (explicitNonMulticast) {
+        return {
+            eligible: false,
+            reason: "不支持组播",
+            pointToPoint: cellular || tunnel,
+            nonMulticast: true,
+            androidCellular: false,
+            tunnel,
+        };
+    }
+    if (cellular) {
+        return {
+            eligible: false,
+            reason: android ? "Android 蜂窝/点对点接口" : "蜂窝/点对点接口",
+            pointToPoint: true,
+            nonMulticast: false,
+            androidCellular: android,
+            tunnel: false,
+        };
+    }
+    if (tunnel) {
+        return {
+            eligible: false,
+            reason: "点对点/隧道接口",
+            pointToPoint: true,
+            nonMulticast: false,
+            androidCellular: false,
+            tunnel: true,
+        };
+    }
+    return {
+        eligible: true,
+        reason: "",
+        pointToPoint: false,
+        nonMulticast: false,
+        androidCellular: false,
+        tunnel: false,
+    };
+}
+
 export interface LanNetworkInterfacePreview {
     index: number;
     name: string;
@@ -1426,6 +1530,7 @@ export function buildLanNetworkInterfacePreview(
     nets: Record<string, any[]>,
     whitelistRaw?: unknown,
     blacklistRaw?: unknown,
+    platformOverride?: string,
 ): LanNetworkInterfacePreview[] {
     const whitelist = normalizeLanDiscoveryInterfaceList(whitelistRaw);
     const blacklist = normalizeLanDiscoveryInterfaceList(blacklistRaw);
@@ -1457,6 +1562,7 @@ export function buildLanNetworkInterfacePreview(
         const blacklistHit = blacklist.length > 0
             && normalized.some(address => blacklist.some(pattern => lanInterfacePatternRegExp(pattern)?.test(address) === true));
         const filterAllowed = whitelistHit && !blacklistHit;
+        const eligibility = describeLanInterfaceEligibility(name, entries, platformOverride);
         const internal = entries.every(item => item?.internal === true);
         const virtual = isVirtualInterface(name, mac);
         const usable = entries.some(item => {
@@ -1468,6 +1574,7 @@ export function buildLanNetworkInterfacePreview(
         let reason = "使用中";
         if (!filterAllowed) reason = whitelistHit ? "命中黑名单" : "白名单未命中";
         else if (internal) reason = "回环/内部接口";
+        else if (!eligibility.eligible) reason = eligibility.reason;
         else if (virtual) reason = "虚拟网卡";
         else if (!usable) reason = "无可用地址";
         out.push({
@@ -1480,7 +1587,7 @@ export function buildLanNetworkInterfacePreview(
             virtual,
             filterAllowed,
             usable,
-            ignored: !filterAllowed || internal || virtual || !usable,
+            ignored: !filterAllowed || !eligibility.eligible || internal || virtual || !usable,
             reason,
         });
     }
@@ -1499,6 +1606,114 @@ export function listLanNetworkInterfaces(configOverride?: any): LanNetworkInterf
     } catch {
         return [];
     }
+}
+
+export interface LanDiscoveryInterfaceGuardCheck {
+    name: string;
+    pass: boolean;
+    detail?: string;
+}
+
+export interface LanDiscoveryInterfaceGuardResult {
+    ok: boolean;
+    checks: LanDiscoveryInterfaceGuardCheck[];
+    nativeChecks: number;
+}
+
+/**
+ * 0.6.598 测试钩子：验证局域网发现跳过点对点/蜂窝/隧道/不支持组播网卡（参考 Syncthing 801ef0e22、b7b494b7c）。
+ * 纯函数检查在桌面与移动端均执行；桌面端额外临时替换 os.networkInterfaces 验证原生枚举/广播/scope 解析链路。
+ */
+export function lanDiscoveryInterfaceGuard0598ForTest(): LanDiscoveryInterfaceGuardResult {
+    const checks: LanDiscoveryInterfaceGuardCheck[] = [];
+    const add = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail: String(detail).slice(0, 240)} : {})});
+    };
+    const fakeNets: Record<string, any[]> = {
+        "WLAN": [
+            {address: "192.168.1.23", family: "IPv4", internal: false, mac: "aa:bb:cc:dd:ee:ff"},
+            {address: "fe80::1234", family: "IPv6", internal: false, mac: "aa:bb:cc:dd:ee:ff", scopeid: 77},
+        ],
+        "tun0": [
+            {address: "198.18.0.1", family: "IPv4", internal: false, mac: "00:00:00:00:00:00"},
+            {address: "fe80::9", family: "IPv6", internal: false, mac: "00:00:00:00:00:00", scopeid: 88},
+        ],
+        "rmnet_data0": [
+            {address: "10.55.0.8", family: "IPv4", internal: false, mac: "00:00:00:00:00:00"},
+        ],
+        "p2p-wlan0-0": [
+            {address: "192.168.49.1", family: "IPv4", internal: false, mac: "aa:bb:cc:dd:ee:01"},
+        ],
+        "lo": [
+            {address: "127.0.0.1", family: "IPv4", internal: true},
+        ],
+        "non-multicast": [
+            {address: "192.168.2.9", family: "IPv4", internal: false, multicast: false, mac: "aa:bb:cc:dd:ee:02"},
+        ],
+    };
+    const preview = buildLanNetworkInterfacePreview(fakeNets, "", "", "android");
+    const byName = new Map(preview.map(row => [row.name, row]));
+    const row = (name: string): LanNetworkInterfacePreview | undefined => byName.get(name);
+    add("wifi_kept", row("WLAN")?.ignored === false && row("WLAN")?.reason === "使用中", row("WLAN")?.reason);
+    add("tunnel_ignored", row("tun0")?.ignored === true && /点对点/.test(row("tun0")?.reason || ""), row("tun0")?.reason);
+    add("android_cellular_ignored", row("rmnet_data0")?.ignored === true && /Android/.test(row("rmnet_data0")?.reason || ""), row("rmnet_data0")?.reason);
+    add("p2p_ignored", row("p2p-wlan0-0")?.ignored === true && /点对点/.test(row("p2p-wlan0-0")?.reason || ""), row("p2p-wlan0-0")?.reason);
+    add("loopback_reason_kept", row("lo")?.ignored === true && /回环/.test(row("lo")?.reason || ""), row("lo")?.reason);
+    add("non_multicast_ignored", row("non-multicast")?.ignored === true && /组播/.test(row("non-multicast")?.reason || ""), row("non-multicast")?.reason);
+    const wifiElig = describeLanInterfaceEligibility("WLAN", fakeNets.WLAN, "android");
+    add("descriptor_wifi_eligible", wifiElig.eligible === true && !wifiElig.pointToPoint && !wifiElig.nonMulticast);
+    const windowsLanElig = describeLanInterfaceEligibility("Local Area Connection", [{address: "192.168.1.24", family: "IPv4", internal: false}], "win32");
+    add("descriptor_windows_local_name_kept", windowsLanElig.eligible === true && !windowsLanElig.tunnel);
+    const cellularElig = describeLanInterfaceEligibility("rmnet_data0", fakeNets.rmnet_data0, "android");
+    add("descriptor_android_cellular", cellularElig.eligible === false && cellularElig.androidCellular && cellularElig.pointToPoint && /Android/.test(cellularElig.reason), cellularElig.reason);
+    const tunnelElig = describeLanInterfaceEligibility("wg0", [{address: "10.0.0.2", family: "IPv4", internal: false}], "win32");
+    add("descriptor_tunnel", tunnelElig.eligible === false && tunnelElig.pointToPoint && !tunnelElig.androidCellular, tunnelElig.reason);
+    const nonMcElig = describeLanInterfaceEligibility("eth9", fakeNets["non-multicast"], "win32");
+    add("descriptor_explicit_non_multicast", nonMcElig.eligible === false && nonMcElig.nonMulticast, nonMcElig.reason);
+    add("desktop_cellular_ignored", buildLanNetworkInterfacePreview(fakeNets, "", "", "win32").find(item => item.name === "rmnet_data0")?.ignored === true);
+    add("windows_tunnel_keyword_ignored", describeLanInterfaceEligibility("Clash", [{address: "198.18.0.2", family: "IPv4"}], "win32").eligible === false);
+    let nativeChecks = 0;
+    const req = getNativeRequire();
+    let os: any = null;
+    if (req) {
+        try { os = req("os"); } catch { os = null; }
+    }
+    if (os?.networkInterfaces) {
+        const original = os.networkInterfaces;
+        try {
+            os.networkInterfaces = () => fakeNets;
+            const v4 = ipv4Entries({});
+            add("native_ipv4_skips_filtered", v4.length === 1 && v4[0].name === "WLAN" && v4[0].address === "192.168.1.23", JSON.stringify(v4));
+            const v6 = ipv6InterfaceEntries({});
+            add("native_ipv6_skips_filtered", v6.length === 1 && v6[0].name === "WLAN" && v6[0].address === "fe80::1234", JSON.stringify(v6.map(item => `${item.name}/${item.address}`)));
+            const local = localIPv4({});
+            add("native_local_ipv4_clean", local.length === 1 && local[0] === "192.168.1.23", JSON.stringify(local));
+            const broadcast = broadcastAddresses({});
+            add("native_broadcast_clean", broadcast.includes("192.168.1.255")
+                && !broadcast.includes("198.18.0.255")
+                && !broadcast.includes("10.55.0.255")
+                && !broadcast.includes("192.168.49.255"), JSON.stringify(broadcast));
+            const scopeV4 = interfaceIPv4ForScope("fe80::abcd%77");
+            add("native_scope_ipv4_eligible", scopeV4 === "192.168.1.23", scopeV4);
+            const scopeFiltered = interfaceIPv4ForScope("fe80::abcd%88");
+            add("native_scope_filtered_empty", scopeFiltered === "", scopeFiltered);
+            const resolved = resolveLanDiscoveryPeerAddress("fe80::abcd%77", []);
+            add("native_peer_resolve_scope", resolved === "192.168.1.23", resolved);
+            const list = listLanNetworkInterfaces({});
+            const listWifi = list.find(item => item.name === "WLAN");
+            const listTun = list.find(item => item.name === "tun0");
+            add("native_preview_clean", Array.isArray(list) && list.length === 6 && listWifi?.ignored === false
+                && listTun?.ignored === true, JSON.stringify(list.map(item => `${item.name}:${item.ignored}:${item.reason}`)));
+            nativeChecks = 8;
+        } catch (e) {
+            add("native_check_error", false, String((e as Error)?.message || e));
+        } finally {
+            try { os.networkInterfaces = original; } catch { /* 忽略 */ }
+        }
+    } else {
+        add("native_os_skipped_report", true, "当前环境无 Node os.networkInterfaces，已跳过原生枚举检查");
+    }
+    return {ok: checks.every(item => item.pass), checks, nativeChecks};
 }
 
 /**
@@ -2576,6 +2791,8 @@ function ipv6InterfaceEntries(configOverride?: any): Array<{name: string; addres
         for (const [name, list] of Object.entries(nets) as Array<[string, any[]]>) {
             const entries = list || [];
             if (!entries.length) continue;
+            // 跳过点对点/蜂窝/隧道与不支持组播的网卡（参考 Syncthing 801ef0e22 / b7b494b7c）
+            if (!describeLanInterfaceEligibility(name, entries).eligible) continue;
             // 网卡白名单/黑名单按整张网卡全部地址匹配（参考 LocalSend networkWhitelist/networkBlacklist）
             if (!interfaceEntriesAllowed(entries.map(item => item?.address), configOverride)) continue;
             for (const item of entries) {
@@ -2622,7 +2839,8 @@ function interfaceIPv4ForScope(rawAddress: string): string {
         let virtualFallback = "";
         for (const [name, list] of Object.entries(nets) as Array<[string, any[]]>) {
             const entries = list || [];
-            if (!entries.length || !interfaceEntriesAllowed(entries.map(item => item?.address))) continue;
+            if (!entries.length || !describeLanInterfaceEligibility(name, entries).eligible) continue;
+            if (!interfaceEntriesAllowed(entries.map(item => item?.address))) continue;
             const matched = entries.some(item => {
                 if (!item || item.internal || !isIpv6Family(item.family)) return false;
                 return String(item.scopeid || "") === scope
@@ -2700,10 +2918,12 @@ function ipv4Entries(configOverride?: any): Array<{name: string; address: string
         for (const [name, list] of Object.entries(nets) as Array<[string, any[]]>) {
             const entries = list || [];
             if (!entries.length) continue;
+            // 跳过点对点/蜂窝/隧道与不支持组播的网卡（参考 Syncthing 801ef0e22 / b7b494b7c）
+            if (!describeLanInterfaceEligibility(name, entries).eligible) continue;
             // 网卡白名单/黑名单按整张网卡全部地址匹配（参考 LocalSend networkWhitelist/networkBlacklist）
             if (!interfaceEntriesAllowed(entries.map(item => item?.address), configOverride)) continue;
             for (const item of entries) {
-                if (!item || item.internal || item.family !== "IPv4") continue;
+                if (!item || item.internal || !isIpv4Family(item.family)) continue;
                 const address = String(item.address || "");
                 if (!address || address.startsWith("169.254.") || address.startsWith("127.")) continue;
                 out.push({name, address, mac: String(item.mac || "").toLowerCase()});
