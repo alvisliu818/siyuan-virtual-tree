@@ -3554,6 +3554,76 @@ export function lanTempDuration0614ForTest(): any {
 }
 
 /**
+ * 0.6.619 自检：DNG 作为图片识别（参考 LocalSend 8bd9a1d8），以及快捷重命名示例扩展名保留大小写、
+ * 隐藏文件前导点不作为扩展名（与 LocalSend 89881acb 的 withCount 语义一致）。
+ */
+export function lanTempDngRenamePreview0619ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const rec = (name: string, pass: boolean, detail: any = ""): void => {
+        checks.push({name, pass: !!pass, detail: typeof detail === "string" ? detail.slice(0, 600) : JSON.stringify(detail).slice(0, 600)});
+    };
+    const safe = (name: string, fn: () => void): void => {
+        try { fn(); } catch (e: any) { rec(name, false, String(e?.stack || e)); }
+    };
+    safe("dng_classified_as_image", () => {
+        const info = getLanTempFileKindInfo("photo.dng");
+        rec("dng_classified_as_image", info.category === "image" && info.label === "图" && info.title === "图片" && info.mime === "image/x-adobe-dng", info);
+    });
+    safe("dng_nested_uppercase_extension", () => {
+        const info = getLanTempFileKindInfo("DCIM/RAW/IMG_0001.DNG");
+        rec("dng_nested_uppercase_extension", info.category === "image" && info.mime === "image/x-adobe-dng", info);
+    });
+    safe("existing_image_and_text_unchanged", () => {
+        const jpg = getLanTempFileKindInfo("photo.jpg");
+        const txt = getLanTempFileKindInfo("notes.txt");
+        rec("existing_image_and_text_unchanged", jpg.category === "image" && jpg.mime === "image/jpeg" && txt.category === "text", {jpg, txt});
+    });
+    safe("preview_ext_preserves_case", () => {
+        const got = lanTempRenameExtSuffix("Photo.JPG");
+        rec("preview_ext_preserves_case", got === ".JPG", {got});
+    });
+    safe("preview_ext_hidden_leading_dot", () => {
+        const bashrc = lanTempRenameExtSuffix(".bashrc");
+        const config = lanTempRenameExtSuffix(".config.json");
+        rec("preview_ext_hidden_leading_dot", bashrc === "" && config === ".json", {bashrc, config});
+    });
+    safe("preview_ext_without_extension", () => {
+        const got = lanTempRenameExtSuffix("README");
+        rec("preview_ext_without_extension", got === "", {got});
+    });
+    safe("preview_ext_nested_path", () => {
+        const got = lanTempRenameExtSuffix("dir/a/Photo.JPEG");
+        rec("preview_ext_nested_path", got === ".JPEG", {got});
+    });
+    safe("quick_rename_matches_preview", () => {
+        const rel = "dir/Photo.JPG";
+        const example = lanTempRenameExtSuffix(rel);
+        const res = computeLanTempQuickRenameMap([{rel}], {mode: "counter", prefix: "IMG_"});
+        const got = res.rels[0];
+        rec("quick_rename_matches_preview", res.ok && example === ".JPG" && got === "dir/IMG_1.JPG" && got.endsWith(example), {example, got});
+    });
+    safe("quick_rename_hidden_and_no_extension", () => {
+        const files = [{rel: "dir/Photo.JPG"}, {rel: "README"}, {rel: ".bashrc"}, {rel: "dir/.config.json"}];
+        const res = computeLanTempQuickRenameMap(files, {mode: "counter", prefix: "IMG_"});
+        const got = [0, 1, 2, 3].map(i => res.rels[i]);
+        const expected = ["dir/IMG_1.JPG", "IMG_2", "IMG_3", "dir/IMG_4.json"];
+        rec("quick_rename_hidden_and_no_extension", res.ok && JSON.stringify(got) === JSON.stringify(expected), {got, expected});
+    });
+    safe("quick_rename_pad_zero_width", () => {
+        const files = Array.from({length: 12}, (_, i) => ({rel: `f${i}.TXT`}));
+        const res = computeLanTempQuickRenameMap(files, {mode: "counter", prefix: "file-", padZero: true});
+        const got = [res.rels[0], res.rels[11]];
+        rec("quick_rename_pad_zero_width", res.ok && got[0] === "file-01.TXT" && got[1] === "file-12.TXT", {got});
+    });
+    return {
+        ok: checks.every(c => c.pass),
+        skipped: false,
+        platform: isMobileFrontend() ? "mobile" : "desktop",
+        checks,
+    };
+}
+
+/**
  * 计算接收进度统计：整体百分比、瞬时平滑速度、剩余时间、已完成文件数与当前接收文件。
  * prev 为上一次轮询样本；未提供时速度按 0 处理（等待下一轮计算）。
  * 累计字节少于 500 KiB 时不估算速度与剩余时间（与发送进度同口径，参考 LocalSend 8e999736）。
@@ -3991,6 +4061,15 @@ function validateLanTempQuickRenamePrefix(prefix: string): string {
     if (prefix === "." || prefix === "..") return "前缀不能是 . 或 ..";
     if (/[ .]$/.test(prefix)) return "前缀不能以空格或句点结尾";
     return "";
+}
+
+/** 参考 LocalSend 89881acb：快捷重命名示例扩展名保留原大小写，隐藏文件前导点不作为扩展名分隔符。 */
+export function lanTempRenameExtSuffix(rel: string): string {
+    const slash = rel.lastIndexOf("/");
+    const base = slash >= 0 ? rel.slice(slash + 1) : rel;
+    const dot = base.lastIndexOf(".");
+    const ext = dot > 0 ? base.slice(dot + 1) : "";
+    return ext ? `.${ext}` : "";
 }
 
 function lanTempRenameBaseKeepExt(rel: string, newBase: string): string {
@@ -11007,7 +11086,7 @@ const LOCAL_SEND_MIME_BY_EXT: Record<string, string> = {"123":"application/vnd.l
     "dist":"application/octet-stream","distz":"application/octet-stream","djv":"image/vnd.djvu",
     "djvu":"image/vnd.djvu","dll":"application/x-msdownload","dmg":"application/x-apple-diskimage",
     "dmp":"application/vnd.tcpdump.pcap","dms":"application/octet-stream","dna":"application/vnd.dna",
-    "doc":"application/msword","docm":"application/vnd.ms-word.document.macroenabled.12",
+    "dng":"image/x-adobe-dng","doc":"application/msword","docm":"application/vnd.ms-word.document.macroenabled.12",
     "docx":"application/vnd.openxmlformats-officedocument.wordprocessingml.document","dot":"application/msword",
     "dotm":"application/vnd.ms-word.template.macroenabled.12",
     "dotx":"application/vnd.openxmlformats-officedocument.wordprocessingml.template","dp":"application/vnd.osgi.dp",

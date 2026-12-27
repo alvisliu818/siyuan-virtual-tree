@@ -49,6 +49,7 @@ import {
     lanTempPing,
     lanTempReceivePin,
     lanTempReceiveSupported,
+    lanTempRenameExtSuffix,
     lanTempSendPaths,
     lanTempSendText,
     lanTempSendModeOf,
@@ -846,13 +847,13 @@ function openLanTempQuickRenameDialog(
 ): void {
     const kept = transfer.files.filter(f => f.skipped !== true);
     const keptCount = kept.length;
-    const exampleExt = lanTempExtSuffix(kept[0]?.rel || transfer.files[0]?.rel || "");
+    const exampleExt = lanTempRenameExtSuffix(kept[0]?.rel || transfer.files[0]?.rel || "");
     const modal = new Dialog({
         title: "快捷重命名",
         width: "440px",
         height: "460px",
         content: `<div class="b3-dialog__content syfe-lanquick" data-lan-quick-dialog="1" data-quick-transfer-id="${esc(transfer.id)}" data-quick-kept="${keptCount}" data-quick-ext="${esc(exampleExt)}">
-            <div class="syfe-lanquick__hint">仅重命名未跳过的 ${keptCount} 个文件，保留目录与扩展名（扩展名转小写）。</div>
+            <div class="syfe-lanquick__hint">仅重命名未跳过的 ${keptCount} 个文件，保留目录与扩展名（扩展名大小写不变，隐藏文件前导点属于文件名）。</div>
             <div class="syfe-lanquick__tabs" role="radiogroup" aria-label="快捷重命名方式">
                 <label class="syfe-lanquick__tab"><input type="radio" name="syfe-lanquick-mode" value="counter" checked /> 计数器</label>
                 <label class="syfe-lanquick__tab"><input type="radio" name="syfe-lanquick-mode" value="random" /> 随机 UUID</label>

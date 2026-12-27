@@ -553,6 +553,7 @@ import {
    lanTempSpeed0611ForTest,
     lanTempVisualHashtags0613ForTest,
     lanTempDuration0614ForTest,
+    lanTempDngRenamePreview0619ForTest,
     lanTempFavoritePin0581ForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     handleLanTempRequest,
@@ -13282,6 +13283,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 0.6.614 自检：超长剩余时间按天/小时/分展示（参考 LocalSend 07650f46）。 */
     async lanTempDuration0614ForTestHook(): Promise<any> {
         return lanTempDuration0614ForTest();
+    }
+
+    /** 0.6.619 自检：DNG 识别为图片，快捷重命名示例扩展名保留原大小写与隐藏文件前导点语义（参考 LocalSend 8bd9a1d8 / 89881acb）。 */
+    async lanTempDngRenamePreview0619ForTestHook(): Promise<any> {
+        return lanTempDngRenamePreview0619ForTest();
     }
 
     /** 0.6.615 自检：最低电量门槛仅电池供电时生效，充电时不阻止且运行原因准确（参考 Syncthing Android 095976dd）。 */

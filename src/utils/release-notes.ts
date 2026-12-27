@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.619",
+        title: "DNG 图片识别与快捷重命名示例扩展名一致",
+        body: [
+            "- 参考 LocalSend 既有提交 `8bd9a1d8`（detect DNG files as images）：在临时传送的 MIME/文件类别映射中补充 `dng → image/x-adobe-dng`，`.dng`（含大写扩展名与子目录路径）在发送文件清单中按「图片」类别识别与展示，既有 JPG/文本等类别保持不变",
+            "- 补齐快捷重命名示例与 LocalSend `89881acb` 重命名语义的一致性：新增 `lanTempRenameExtSuffix`，示例扩展名保留原大小写（`Photo.JPG` 显示 `.JPG`），隐藏文件前导点不作为扩展名（`.bashrc` 无扩展名、`.config.json` 为 `.json`），无扩展名不追加尾点，并同步修正对话框提示文案为「扩展名大小写不变，隐藏文件前导点属于文件名」",
+            "- 新增 `lanTempDngRenamePreview0619ForTest`（DNG 图片识别、既有类别不变、示例扩展名保留大小写/隐藏文件/无扩展名/嵌套路径、重命名结果与示例一致、零填充宽度共 10 项）及 `src/index.ts` 的 `lanTempDngRenamePreview0619ForTestHook`；全部改动并入现有 `src/api/lan-sync-temp.ts`、`src/components/lan-sync-temp-dialog.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.618",
         title: "备份密码支持显示/隐藏切换",
         body: [

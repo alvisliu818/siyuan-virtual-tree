@@ -39,6 +39,7 @@
  0.6.616 参考 Syncthing Android 既有提交 `394749ea`（版本总大小上限）：任务「版本总大小上限 MiB」支持最多 6 位小数（如 `0.5`/`1.25`），空串归零、非法输入保留原值，并按 `Math.round(MiB × 1024 × 1024)` 四舍五入为字节后执行容量清理；新增 `lanSyncVersionMaxSize0616ForTest` 9 项自检钩子，全部改动并入现有 `src/`，未新增模块目录或独立插件。
  0.6.617 参考 Syncthing Android 既有提交 `b9618ac6`（导入配置后自动重置数据库）：导入局域网同步配置备份后，对本端目录未配置/不存在/非文件夹、文件夹标记名无效或标记目录缺失的任务自动重置同步基线与范围记录（不删文件、不创建标记、有效任务保留基线），导入提示显示重置任务数；新增 `lanSyncImportReset0617ForTest` 9 项自检及备份导入集成校验，全部改动并入现有 `src/`，未新增模块目录或独立插件。
  0.6.618 参考 Syncthing Android 既有提交 `9995624e`（备份密码显示/隐藏切换）：设置页「配置备份与诊断」备份密码与导入配置弹窗备份密码输入框右侧新增「显示/隐藏」按钮，初始密文、点击切换明文且不清空输入值，按钮文案/title/aria-label/aria-pressed 同步；新增公共辅助函数与 `lanBackupPasswordVisibility0618ForTest` 7 项自检，全部改动并入现有 `src/`，未新增模块目录或独立插件。
+ 0.6.619 参考 LocalSend 既有提交 `8bd9a1d8`（detect DNG files as images）与 `89881acb` 重命名语义：临时传送补充 `dng → image/x-adobe-dng` 图片类别识别；快捷重命名示例扩展名保留原大小写、隐藏文件前导点不作为扩展名并修正对话框提示文案；新增 `lanTempDngRenamePreview0619ForTest` 10 项自检，全部改动并入现有 `src/`，未新增模块目录或独立插件。
 
 ### 云同步与远程挂载
 
