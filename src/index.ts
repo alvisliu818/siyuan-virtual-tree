@@ -425,7 +425,7 @@ import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {createLanTransferDockConfig, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
 import {createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
 import {openLanSendDialog} from "./components/lan-sync-send-dialog";
-import {formatLanTempHistoryInfoRows, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempNoticeDialogSnapshot, resolveLanDropFilePaths} from "./components/lan-sync-temp-dialog";
+import {formatLanTempHistoryInfoRows, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempNoticeDialogSnapshot, resolveLanDropFilePaths, setLanTempPickerOverrideForTest} from "./components/lan-sync-temp-dialog";
 import {buildLanNetworkInterfacesPreviewForTest, buildLanTroubleshootReport, openLanNetworkInterfacesDialog, openLanTroubleshootDialog, readLanNetworkInterfacesDialogSnapshot, readLanTroubleshootDialogSnapshot, openLanTransferDebugDialog, readLanTransferDebugDialogSnapshot} from "./components/lan-network-troubleshoot-dialog";
 import {
     acceptLanTempTransfer,
@@ -554,6 +554,7 @@ import {
     lanTempVisualHashtags0613ForTest,
     lanTempDuration0614ForTest,
     lanTempDngRenamePreview0619ForTest,
+    lanTempAutoPick0620ForTest,
     lanTempFavoritePin0581ForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     handleLanTempRequest,
@@ -13288,6 +13289,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 0.6.619 自检：DNG 识别为图片，快捷重命名示例扩展名保留原大小写与隐藏文件前导点语义（参考 LocalSend 8bd9a1d8 / 89881acb）。 */
     async lanTempDngRenamePreview0619ForTestHook(): Promise<any> {
         return lanTempDngRenamePreview0619ForTest();
+    }
+
+    /** 0.6.620 自检：无已选内容时选设备/连接/链接分享/发送的自动文件选择器判定（参考 LocalSend fba682ff / 6192d439）。 */
+    async lanTempAutoPick0620ForTestHook(): Promise<any> {
+        return lanTempAutoPick0620ForTest();
+    }
+
+    /** 0.6.620 仅测试使用：替换临时传送的系统文件选择器返回值，null 恢复真实选择器。 */
+    lanTempSetPickerOverrideForTest(fn: unknown): void {
+        setLanTempPickerOverrideForTest(fn);
     }
 
     /** 0.6.615 自检：最低电量门槛仅电池供电时生效，充电时不阻止且运行原因准确（参考 Syncthing Android 095976dd）。 */

@@ -3624,6 +3624,51 @@ export function lanTempDngRenamePreview0619ForTest(): any {
 }
 
 /**
+ * 0.6.620 无已选文件时点击设备/手动连接/链接分享/发送，桌面端先弹出文件选择器（参考 LocalSend
+ * fba682ff 与 6192d439）；已有文件/文本/剪贴板图片、移动端或选择器已打开时不重复弹出的判定。
+ */
+export function shouldLanTempAutoPickBeforeAction0620(hasSelection: boolean, mobile: boolean, busy: boolean): boolean {
+    return !hasSelection && !mobile && !busy;
+}
+
+export function lanTempAutoPick0620ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const rec = (name: string, pass: boolean, detail: any = ""): void => {
+        checks.push({name, pass: !!pass, detail: typeof detail === "string" ? detail.slice(0, 600) : JSON.stringify(detail).slice(0, 600)});
+    };
+    const safe = (name: string, fn: () => void): void => {
+        try { fn(); } catch (e: any) { rec(name, false, String(e?.stack || e)); }
+    };
+    safe("desktop_empty_selection_opens_picker", () => {
+        const got = shouldLanTempAutoPickBeforeAction0620(false, false, false);
+        rec("desktop_empty_selection_opens_picker", got === true, {got});
+    });
+    safe("existing_selection_skips_picker", () => {
+        const got = shouldLanTempAutoPickBeforeAction0620(true, false, false);
+        rec("existing_selection_skips_picker", got === false, {got});
+    });
+    safe("mobile_skips_picker", () => {
+        const got = shouldLanTempAutoPickBeforeAction0620(false, true, false);
+        rec("mobile_skips_picker", got === false, {got});
+    });
+    safe("busy_guard_skips_duplicate_picker", () => {
+        const got = shouldLanTempAutoPickBeforeAction0620(false, false, true);
+        rec("busy_guard_skips_duplicate_picker", got === false, {got});
+    });
+    safe("desktop_with_selection_and_idle_never_reopens", () => {
+        const a = shouldLanTempAutoPickBeforeAction0620(false, false, false);
+        const b = shouldLanTempAutoPickBeforeAction0620(true, false, true);
+        rec("desktop_with_selection_and_idle_never_reopens", a === true && b === false, {a, b});
+    });
+    return {
+        ok: checks.every(c => c.pass),
+        skipped: false,
+        platform: isMobileFrontend() ? "mobile" : "desktop",
+        checks,
+    };
+}
+
+/**
  * 计算接收进度统计：整体百分比、瞬时平滑速度、剩余时间、已完成文件数与当前接收文件。
  * prev 为上一次轮询样本；未提供时速度按 0 处理（等待下一轮计算）。
  * 累计字节少于 500 KiB 时不估算速度与剩余时间（与发送进度同口径，参考 LocalSend 8e999736）。

@@ -78,6 +78,7 @@ import {
     resolveLanTempReceiveDir,
     resolveLanTempReceiveShortcut,
     resolveLanLocalSendPinnedFingerprint,
+    shouldLanTempAutoPickBeforeAction0620,
     createLanTempScanSlot,
     startLanLocalSendStagedScan,
     setLanTempPendingDestination,
@@ -277,7 +278,22 @@ function statusText(status: LanTempTransferView["status"]): string {
     }
 }
 
+let lanTempPickerOverrideForTest: ((kind: "file" | "dir") => Promise<string[]>) | null = null;
+
+/** 仅自动化测试使用：替换系统文件选择器返回路径；传入 null 恢复真实选择器。 */
+export function setLanTempPickerOverrideForTest(fn: unknown): void {
+    lanTempPickerOverrideForTest = typeof fn === "function" ? fn as (kind: "file" | "dir") => Promise<string[]> : null;
+}
+
 async function pickNativePaths(kind: "file" | "dir"): Promise<string[]> {
+    if (lanTempPickerOverrideForTest) {
+        try {
+            const res = await lanTempPickerOverrideForTest(kind);
+            return (Array.isArray(res) ? res : []).map(p => String(p || "").trim()).filter(Boolean);
+        } catch {
+            return [];
+        }
+    }
     const req = getNativeRequire();
     if (req) {
         try {
@@ -958,6 +974,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         : null;
     let manualTarget: TempTarget | null = null;
     let pickedPaths: string[] = Array.isArray(opts.initialPaths) ? opts.initialPaths.filter(Boolean) : [];
+    let autoPickBusy = false;
     let pendingClipboardFiles: Array<{id: string; name: string; mime: string; bytes: Uint8Array; mtimeMs: number}> = [];
     let clipboardSeq = 0;
     let busy = false;
@@ -1878,6 +1895,31 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         return {added, duplicates};
     };
 
+    const hasSendSelection = (): boolean => pickedPaths.length > 0 || pendingTexts.length > 0 || pendingClipboardFiles.length > 0;
+    const autoPickFilesIfEmpty = async (onlyFiles = false): Promise<void> => {
+        const hasSelection = onlyFiles ? pickedPaths.length > 0 : hasSendSelection();
+        if (closed || !shouldLanTempAutoPickBeforeAction0620(hasSelection, isMobileFrontend(), autoPickBusy)) return;
+        autoPickBusy = true;
+        try {
+            // 桌面端无已选内容时先弹出文件选择器，取消或无结果时保持原流程（参考 LocalSend fba682ff / 6192d439）
+            const paths = await pickNativePaths("file");
+            if (!closed && paths.length) addPaths(paths);
+        } catch {
+            // 选择器异常按取消处理，不阻断后续提示
+        } finally {
+            autoPickBusy = false;
+        }
+    };
+    const autoPickForTarget = async (targetName?: string): Promise<void> => {
+        const before = pickedPaths.length;
+        await autoPickFilesIfEmpty(false);
+        if (closed) return;
+        const added = pickedPaths.length - before;
+        if (added > 0) {
+            showMessage(`已选择 ${added} 项文件或文件夹，点击「发送」发送给 ${targetName || selectedTarget?.name || "当前设备"}`, 3200, "info");
+        }
+    };
+
     const renderPeers = (force = false): void => {
         const peers = listLanPeers();
         const favList = listLanTempFavorites();
@@ -2381,7 +2423,15 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             download: hit.download === true,
         };
         renderPeers(true);
-        if (sendMode === "multiple" && (pickedPaths.length > 0 || pendingTexts.length > 0 || pendingClipboardFiles.length > 0)) {
+        if (!hasSendSelection()) {
+            void autoPickForTarget(hit.name).then(() => {
+                if (closed || sendMode !== "multiple" || !hasSendSelection()) return;
+                const autoTarget = ensureSendTarget();
+                if (autoTarget) startBackgroundSend(autoTarget);
+            });
+            return;
+        }
+        if (sendMode === "multiple" && hasSendSelection()) {
             const autoTarget = ensureSendTarget();
             if (autoTarget) startBackgroundSend(autoTarget);
         }
@@ -2441,6 +2491,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         renderPeers(true);
         renderRecentDevices();
         showMessage(`已连接：${manualTarget.name}（第三方互传 v2 接收端${lsPing?.tls ? " · HTTPS" : ""}${lsPing?.version ? " · v" + lsPing.version : ""}，可直接发送）`, 3500, "info");
+        void autoPickForTarget(manualTarget.name);
     };
 
     const connectLocalSendBase = async (baseUrl: string, prev?: {pinRequired?: boolean; fingerprint?: string}): Promise<void> => {
@@ -2552,6 +2603,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             } else {
                 showMessage(`已连接：${manualTarget.name}（临时接收已开启）`, 3000, "info");
             }
+            void autoPickForTarget(manualTarget.name);
         } catch (e) {
             showMessage(`连接失败：${(e as Error)?.message || e}`, 5000, "error");
         } finally {
@@ -2718,7 +2770,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         try { recvPinInput.focus(); } catch { /* 忽略 */ }
         showMessage("已生成 6 位随机 PIN，点击「保存 PIN」后生效", 3000, "info");
     });
-    const startShareDownload = async (): Promise<void> => {
+    const startShareDownload = async (source: "share" | "link" = "share"): Promise<void> => {
         if (isMobileFrontend()) {
             showMessage("共享下载需要思源桌面端", 3000, "error");
             return;
@@ -2733,8 +2785,12 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             setTab("receive");
             return;
         }
+        if (!pickedPaths.length) await autoPickFilesIfEmpty(true);
+        if (closed) return;
         if (!pickedPaths.length) {
-            showMessage("请先选择要共享下载的文件或文件夹", 3000, "error");
+            showMessage(source === "link"
+                ? "请先选择要链接分享的文件或文件夹（文本消息请使用「发送」）"
+                : "请先选择要共享下载的文件或文件夹", 3500, "error");
             return;
         }
         shareStartBtn.disabled = true;
@@ -2749,13 +2805,9 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             renderShareControls();
         }
     };
-    shareStartBtn.addEventListener("click", () => { void startShareDownload(); });
+    shareStartBtn.addEventListener("click", () => { void startShareDownload("share"); });
     sendLinkBtn.addEventListener("click", () => {
-        if (!pickedPaths.length) {
-            showMessage("请先选择要链接分享的文件或文件夹（文本消息请使用「发送」）", 3500, "error");
-            return;
-        }
-        void startShareDownload();
+        void startShareDownload("link");
     });
     shareStopBtn.addEventListener("click", () => {
         stopLanTempDownloadShare();
@@ -3723,7 +3775,9 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         const sendTarget = ensureSendTarget();
         if (!sendTarget) return;
-        if (!pickedPaths.length && !pendingTexts.length && !pendingClipboardFiles.length) {
+        if (!hasSendSelection()) await autoPickFilesIfEmpty(false);
+        if (closed) return;
+        if (!hasSendSelection()) {
             showMessage("请先添加要发送的文件、文件夹、剪贴板图片，或把文本消息加入发送清单", 3500, "error");
             return;
         }

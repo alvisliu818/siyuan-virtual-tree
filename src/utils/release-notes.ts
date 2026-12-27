@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.620",
+        title: "未选文件时选设备与链接分享自动弹文件选择器",
+        body: [
+            "- 参考 LocalSend 既有提交 `fba682ff`（选择设备时若无已选文件先弹出添加文件对话框）与 `6192d439`（地址/收藏/链接分享无文件时同样先弹文件选择器）：临时传送对话框在未选文件、文本消息或剪贴板图片时，点击附近设备、最近设备/收藏连接、手动连接成功、点击「链接分享」或「发送」，桌面端自动弹出文件选择器，选完加入发送清单并保留当前目标设备",
+            "- 取消或选择器返回空结果时继续原有提示与流程，已选目标与既有入口行为不变；已有文件/文本/剪贴板图片、移动端（无桌面文件选择器）或文件选择器已打开时不重复弹出；新增 `shouldLanTempAutoPickBeforeAction0620` 统一判定，并给 `pickNativePaths` 增加仅测试可注入的选择器覆盖（`setLanTempPickerOverrideForTest`）",
+            "- 新增 `lanTempAutoPick0620ForTest` 5 项自检（`desktop_empty_selection_opens_picker`、`existing_selection_skips_picker`、`mobile_skips_picker`、`busy_guard_skips_duplicate_picker`、`desktop_with_selection_and_idle_never_reopens`）与 `src/index.ts` 的 `lanTempAutoPick0620ForTestHook`、`lanTempSetPickerOverrideForTest`；全部改动并入现有 `src/api/lan-sync-temp.ts`、`src/components/lan-sync-temp-dialog.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.619",
         title: "DNG 图片识别与快捷重命名示例扩展名一致",
         body: [
