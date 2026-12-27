@@ -1206,7 +1206,7 @@ export interface LanSyncTask {
     versionCleanoutDays?: number;
     /** staggered：最长保留天数（默认 365） */
     versionMaxAgeDays?: number;
-    /** 所有版本目录总大小上限 MiB（0/空 = 不限） */
+    /** 所有版本目录总大小上限 MiB（0/空 = 不限；0.6.616 支持最多 6 位小数，如 0.5/1.25，按字节四舍五入） */
     versionMaxSizeMb?: number;
     /** 同一路径最多保留的冲突副本数（空 = 默认 10；0 = 不限） */
     maxConflicts?: number;
@@ -12021,6 +12021,30 @@ async function flushVersionStoreSave(rt: LanVersioningRuntime): Promise<void> {
     await saveLocalStateJson(LAN_VERSIONS_KEY, rt.store);
 }
 
+/** 0.6.616：版本总大小上限最大可保存到 JS 安全整数可表示字节数对应的 MiB（参考 Syncthing Android Long.MAX_VALUE 边界）。 */
+export const LAN_SYNC_VERSION_MAX_SIZE_MB_MAX = Math.floor(Number.MAX_SAFE_INTEGER / (1024 * 1024));
+
+/**
+ * 解析版本总大小上限（MiB）：0.6.616 参考 Syncthing Android 394749ea VersioningMaxSize。
+ * 空串视为 0（不限）；支持最多 6 位小数（按 0.###### 四舍五入）；负数/非数字/超上限返回 undefined，调用方保留原值。
+ */
+export function parseLanSyncVersionMaxSizeMb(raw: unknown): number | undefined {
+    const text = String(raw ?? "").trim();
+    if (!text) return 0;
+    const n = Number(text);
+    if (!Number.isFinite(n) || n < 0) return undefined;
+    const rounded = Math.round(n * 1_000_000) / 1_000_000;
+    if (!Number.isFinite(rounded) || rounded > LAN_SYNC_VERSION_MAX_SIZE_MB_MAX) return undefined;
+    return rounded > 0 ? rounded : 0;
+}
+
+/** 版本总大小上限 MiB 折算为字节（参考 394749ea：Math.round(mebibytes * 1 MiB)，避免小数 MiB 截断误差）。 */
+export function lanSyncVersionMaxSizeBytes(mb: unknown): number {
+    const n = Number(mb);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.min(Number.MAX_SAFE_INTEGER, Math.round(Math.min(n, LAN_SYNC_VERSION_MAX_SIZE_MB_MAX) * 1024 * 1024));
+}
+
 export function pruneVersionList(rt: LanVersioningRuntime, now = Date.now()): LanSyncVersionEntry[] {
     const {cfg} = rt;
     const removed: LanSyncVersionEntry[] = [];
@@ -12034,7 +12058,7 @@ export function pruneVersionList(rt: LanVersioningRuntime, now = Date.now()): La
     const cleanoutMs = Math.max(0, Number(cfg.cleanoutDays) || 0) * 86400 * 1000;
     const maxAgeMs = Math.max(1, Number(cfg.maxAgeDays) || 365) * 86400 * 1000;
     const keepCount = Math.max(1, Number(cfg.keep) || 5);
-    const maxTotalBytes = Math.max(0, Number(cfg.maxSizeMb) || 0) * 1024 * 1024;
+    const maxTotalBytes = lanSyncVersionMaxSizeBytes(cfg.maxSizeMb);
     const forEachRel = (fn: (rel: string, items: LanSyncVersionEntry[]) => LanSyncVersionEntry[]): void => {
         for (const [rel, items] of groups) {
             groups.set(rel, fn(rel, items));
@@ -12177,6 +12201,48 @@ export async function lanSyncVersionDirCleanup0612ForTest(): Promise<any> {
         emptyDirs = {skipped: true, reason: String((e as any)?.message || e)};
     }
     return {maxSizeTie, emptyDirs};
+}
+
+/** 0.6.616 自检：版本总大小上限支持小数 MiB、最多 6 位小数、按字节四舍五入与非法输入保护（参考 Syncthing Android 394749ea）。 */
+export function lanSyncVersionMaxSize0616ForTest(): any {
+    const now = Date.now();
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => { checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})}); };
+    add("parse_blank_zero", parseLanSyncVersionMaxSizeMb("") === 0 && parseLanSyncVersionMaxSizeMb("   ") === 0 && parseLanSyncVersionMaxSizeMb(undefined) === 0);
+    add("parse_decimal", parseLanSyncVersionMaxSizeMb("0.5") === 0.5 && parseLanSyncVersionMaxSizeMb("1.25") === 1.25
+        && parseLanSyncVersionMaxSizeMb("5") === 5 && parseLanSyncVersionMaxSizeMb("1e3") === 1000 && parseLanSyncVersionMaxSizeMb(2.5) === 2.5);
+    const rounded = parseLanSyncVersionMaxSizeMb("1.2345678");
+    const tiny = parseLanSyncVersionMaxSizeMb("0.0000004");
+    add("parse_round_six_decimals", rounded === 1.234568 && tiny === 0, {rounded, tiny});
+    add("parse_negative_reject", parseLanSyncVersionMaxSizeMb("-0.5") === undefined && parseLanSyncVersionMaxSizeMb(-1) === undefined);
+    add("parse_invalid_reject", parseLanSyncVersionMaxSizeMb("abc") === undefined && parseLanSyncVersionMaxSizeMb("Infinity") === undefined
+        && parseLanSyncVersionMaxSizeMb("NaN") === undefined);
+    const maxValid = parseLanSyncVersionMaxSizeMb(LAN_SYNC_VERSION_MAX_SIZE_MB_MAX);
+    const overMax = parseLanSyncVersionMaxSizeMb(LAN_SYNC_VERSION_MAX_SIZE_MB_MAX + 1);
+    add("parse_max_bounds", maxValid === LAN_SYNC_VERSION_MAX_SIZE_MB_MAX && overMax === undefined, {maxValid, overMax});
+    const bytes05 = lanSyncVersionMaxSizeBytes(0.5);
+    const bytes01 = lanSyncVersionMaxSizeBytes(0.1);
+    const bytes15 = lanSyncVersionMaxSizeBytes(1.5);
+    add("bytes_rounding", bytes05 === 524288 && bytes01 === 104858 && bytes15 === 1572864
+        && lanSyncVersionMaxSizeBytes(0) === 0 && lanSyncVersionMaxSizeBytes(-1) === 0, {bytes05, bytes01, bytes15});
+    const pruneWith = (maxSizeMb: number): {removed: string[]; kept: string[]} => {
+        const rt: any = {
+            cfg: {type: "simple", keep: 5, cleanoutDays: 0, maxAgeDays: 365, maxSizeMb, dir: ".lansync-versions"},
+            list: [
+                {rel: "b.md", name: "b.md", archiveRel: ".lansync-versions/b-2.md", archivedAt: now - 1000, size: 300 * 1024, taskId: "probe-0616", kind: "simple"},
+                {rel: "a.md", name: "a.md", archiveRel: ".lansync-versions/a-1.md", archivedAt: now - 2000, size: 300 * 1024, taskId: "probe-0616", kind: "simple"},
+            ],
+            byRel: new Map(), dirty: false, store: {}, taskId: "probe-0616",
+        };
+        const removed = pruneVersionList(rt, now);
+        return {removed: removed.map((e: any) => e.rel), kept: rt.list.map((e: any) => e.rel)};
+    };
+    const halfMiB = pruneWith(0.5);
+    add("prune_decimal_limit", halfMiB.removed.length === 1 && halfMiB.removed[0] === "a.md"
+        && halfMiB.kept.length === 1 && halfMiB.kept[0] === "b.md", halfMiB);
+    const wholeMiB = pruneWith(1);
+    add("prune_whole_mib_keeps_both", wholeMiB.removed.length === 0 && wholeMiB.kept.length === 2, wholeMiB);
+    return {ok: checks.every(c => c.pass), skipped: false, checks};
 }
 
 /** 拆分外部命令:支持单/双引号与空白分隔;反斜杠仅转义引号或空白,保留 Windows 路径分隔符。 */

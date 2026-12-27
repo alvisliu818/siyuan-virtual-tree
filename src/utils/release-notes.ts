@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.616",
+        title: "版本总大小上限支持小数 MiB",
+        body: [
+            "- 参考 Syncthing Android 既有提交 `394749ea`（feat(folder, ui): add max file size to trashcan and simple versioners）中 `VersioningMaxSize` 的 `0.######` 展示/解析与 `Math.round(mebibytes * MEBIBYTE)` 字节换算口径：任务高级设置「版本总大小上限 MiB」由仅整数改为支持最多 6 位小数（如 `0.5`、`1.25`），空串视为 0（不限），保存时按字节四舍五入",
+            "- 新增 `parseLanSyncVersionMaxSizeMb` 与 `lanSyncVersionMaxSizeBytes`：负数、非数字、NaN/Infinity 与超过 JS 安全整数可表示字节数的值返回 `undefined`（保存时保留原值），小数按 6 位四舍五入，`pruneVersionList` 总大小上限按字节比较避免小数 MiB 截断误差；任务对话框输入框改为 `step='any'`，占位提示「版本总大小上限 MiB（0=不限，可填小数）」，悬停说明 6 位小数、字节四舍五入与非法输入保留原值",
+            "- 新增 `lanSyncVersionMaxSize0616ForTest`（空串归零、小数/指数/数字解析、6 位小数四舍五入与极小值归零、负数拒绝、非法值拒绝、上下界、0.5/0.1/1.5 MiB 折算字节、0.5 MiB 上限按旧→新删除 `a.md` 保留 `b.md`、1 MiB 上限两份都保留）9 项自检并接入 `src/index.ts` 的 `lanSyncVersionMaxSize0616ForTestHook`；全部改动并入现有 `src/api/lan-sync.ts`、`src/components/lan-sync-dialog.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.615",
         title: "运行条件最低电量仅电池供电生效与说明修正",
         body: [

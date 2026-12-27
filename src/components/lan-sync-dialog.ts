@@ -24,6 +24,7 @@ import {
     normalizeLanVersionEnv,
     validateLanExternalVersionCommand,
     normalizeLanCopyRangeMethod,
+    parseLanSyncVersionMaxSizeMb,
     type LanSyncVersionEntry,
     type LanSyncVersionGroup,
     type LanSyncVersionSelections,
@@ -297,7 +298,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <input class="b3-text-field" id="syfe-ls-version-keep" type="number" min="1" step="1" placeholder="simple 保留份数（默认 5）" style="flex:1;min-width:130px" />
                                 <input class="b3-text-field" id="syfe-ls-version-cleanout" type="number" min="0" step="1" placeholder="清理天数（0=不限）" style="flex:1;min-width:130px" />
                                 <input class="b3-text-field" id="syfe-ls-version-maxage" type="number" min="1" step="1" placeholder="staggered 最长天数（默认 365）" style="flex:1;min-width:150px" />
-                                <input class="b3-text-field" id="syfe-ls-version-maxsize" type="number" min="0" step="1" placeholder="版本总大小上限 MiB（0=不限）" style="flex:1;min-width:160px" title="对齐 Syncthing 版本总大小上限（MiB，1 MiB = 1024×1024 字节）：超出后按归档时间从旧到新删除（同时间按相对路径稳定排序），清理后同时递归移除版本目录内的空目录" />
+                                <input class="b3-text-field" id="syfe-ls-version-maxsize" type="number" min="0" step="any" placeholder="版本总大小上限 MiB（0=不限，可填小数）" style="flex:1;min-width:160px" title="对齐 Syncthing 版本总大小上限（MiB，1 MiB = 1024×1024 字节；支持最多 6 位小数，如 0.5/1.25，保存时按字节四舍五入，非法输入保留原值）：超出后按归档时间从旧到新删除（同时间按相对路径稳定排序），清理后同时递归移除版本目录内的空目录" />
                                 <input class="b3-text-field" id="syfe-ls-version-cleanup" type="number" min="0" step="1" placeholder="版本清理间隔分钟（空/0=每次同步后清理）" style="flex:1;min-width:190px" />
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
@@ -683,6 +684,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             const n = Number(raw);
             return Number.isFinite(n) ? Math.max(min, n) : undefined;
         };
+        const versionMaxSizeParsed = parseLanSyncVersionMaxSizeMb(inputOf("#syfe-ls-version-maxsize").value);
         const ignoreSyntax = (q("#syfe-ls-ignore-syntax") as HTMLSelectElement).value === "glob" ? "glob" : undefined;
         const order = (q("#syfe-ls-order") as HTMLSelectElement).value || "default";
         const compression = normalizeLanCompression((q("#syfe-ls-compression") as HTMLSelectElement).value);
@@ -723,7 +725,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             versionKeep: optInt("#syfe-ls-version-keep", 1),
             versionCleanoutDays: optInt("#syfe-ls-version-cleanout", 0),
             versionMaxAgeDays: optInt("#syfe-ls-version-maxage", 1),
-            versionMaxSizeMb: optInt("#syfe-ls-version-maxsize", 0),
+            versionMaxSizeMb: versionMaxSizeParsed === undefined ? existing?.versionMaxSizeMb : versionMaxSizeParsed,
             versionCleanupIntervalMin: optInt("#syfe-ls-version-cleanup", 0),
             versionCommand: versionType === "external" ? (inputOf("#syfe-ls-version-command").value.trim() || undefined) : undefined,
             versionEnv: versionType === "external" ? (normalizeLanVersionEnv(taOf("#syfe-ls-version-env").value) || undefined) : undefined,
