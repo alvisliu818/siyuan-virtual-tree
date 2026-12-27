@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.638",
+        title: "局域网同步块拉取顺序（BlockPullOrder）",
+        body: [
+            "- 参考 Syncthing FolderConfiguration.BlockPullOrder 与 blockpullreorderer.go 语义：任务级 blockPullOrder（inOrder 默认 / standard / random），inOrder 保持既有按偏移顺序拉取；standard 按设备数把待拉取分片分块、本机设备序号对应块优先、其余块整体随机（块内保持顺序）；random 做 Fisher-Yates 洗牌",
+            "- 流式拉取按 4 个分片一窗构造待拉取分片，经 lanSyncReorderBlockPull 重排后按重排顺序请求 remote.readRange，收齐窗口后仍按偏移升序追加 .lansync-part（窗口最多约 16MB 内存），保持全零分片、短分片丢弃重试与断点续传语义",
+            "- 任务对话框「传输顺序」后新增「块拉取顺序」下拉（按偏移顺序/标准/随机）；任务列表摘要显示「块顺序 标准/随机」，诊断摘要与 JSON 导出展示 blockPullOrder（BlockPullOrder）",
+            "- 新增 lanSyncBlockPullOrder0638ForTest() 5 项自检（规范化与标签、重排规则与边界、任务配置解析/序列化往返、inOrder 顺序请求与落盘、standard 窗口请求重排但升序落盘），由 lanSyncBlockPullOrder0638ForTestHook() 暴露；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.637",
         title: "局域网同步忽略权限位（IgnorePerms）",
         body: [

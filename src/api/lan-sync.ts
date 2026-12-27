@@ -2491,6 +2491,12 @@ export interface LanSyncTask {
     ignoreSyntax?: "regex" | "glob";
     /** 文件传输顺序（默认沿用既有顺序） */
     transferOrder?: "default" | "alphabetic" | "smallest" | "largest" | "oldest" | "newest" | "random";
+    /**
+     * 大文件分片拉取顺序（参考 Syncthing FolderConfiguration.BlockPullOrder）：
+     * inOrder（默认，按偏移顺序，保持既有行为）/ standard（本机设备序号对应分块优先，其余分块整体随机）/
+     * random（分片请求随机顺序）。仅在分片流式拉取时按 4 个分片一窗重排请求顺序，再按偏移顺序落盘，内存上限受窗口约束。
+     */
+    blockPullOrder?: LanSyncBlockPullOrder;
     /** 本端发送压缩（参考 Syncthing DeviceConfiguration.Compression）：未设置跟随连接方式，never=关闭，metadata=仅元数据，always=全部数据（含文件内容与响应） */
     compression?: LanCompressionMode;
     /** 文件版本保留：none（默认）/ simple / staggered / trashcan / external（外部命令，仅桌面端本机目录） */
@@ -3356,6 +3362,86 @@ export function normalizeLanVersionEnv(raw: unknown): string {
 /** 规范化文件复制方式（参考 Syncthing CopyRangeMethod：默认 standard；all = 写时复制优先、失败回退）。 */
 export function normalizeLanCopyRangeMethod(raw: unknown): "standard" | "all" {
     return String(raw ?? "").trim().toLowerCase() === "all" ? "all" : "standard";
+}
+
+/** 分片拉取顺序（参考 Syncthing FolderConfiguration.BlockPullOrder）。缺省 inOrder 保持既有行为。 */
+export type LanSyncBlockPullOrder = "inOrder" | "standard" | "random";
+
+/** 规范化分片拉取顺序：兼容 Syncthing JSON 值（inOrder/standard/random）与常见别名；无法识别时回退 inOrder。 */
+export function normalizeLanSyncBlockPullOrder(raw: unknown): LanSyncBlockPullOrder {
+    const text = String(raw ?? "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+    if (text === "standard") return "standard";
+    if (text === "random" || text === "shuffle" || text === "shuffled") return "random";
+    return "inOrder";
+}
+
+/** 分片拉取顺序的中文说明（界面与诊断共用）。 */
+export function lanSyncBlockPullOrderLabel(raw: unknown): string {
+    const mode = normalizeLanSyncBlockPullOrder(raw);
+    if (mode === "standard") return "标准（本机分块优先，其余分块随机；standard）";
+    if (mode === "random") return "随机（random）";
+    return "按偏移顺序（inOrder）";
+}
+
+/**
+ * 标准块顺序下的本机设备序号（参考 Syncthing standardBlockPullReorderer）：
+ * 两台设备按 ID 字典序排序，返回本机位于前(0)还是后(1)。缺少任一侧标识时按 0 处理。
+ */
+export function lanSyncBlockPullDeviceIndex(localId: unknown, remoteId: unknown): number {
+    const a = String(localId ?? "").trim();
+    const b = String(remoteId ?? "").trim();
+    if (!a || !b) return 0;
+    return a <= b ? 0 : 1;
+}
+
+/**
+ * 按 Syncthing blockPullReorderer 规则重排待拉取分片（不改原数组，返回新数组）：
+ * - inOrder：原顺序；
+ * - random：Fisher-Yates 洗牌（rng 可注入用于测试）；
+ * - standard：按设备数把分片切成若干块，本机序号对应的块优先，其余块整体随机排列（块内保持原顺序）。
+ */
+export function lanSyncReorderBlockPull<T>(
+    blocks: readonly T[],
+    order: unknown,
+    opts?: {myIndex?: number; deviceCount?: number; rng?: () => number},
+): T[] {
+    const items = Array.isArray(blocks) ? blocks.slice() : [];
+    const mode = normalizeLanSyncBlockPullOrder(order);
+    if (items.length <= 1 || mode === "inOrder") return items;
+    const rng = typeof opts?.rng === "function" ? opts.rng : Math.random;
+    const randomInt = (maxExclusive: number): number => {
+        const r = Number(rng());
+        const v = Math.floor((Number.isFinite(r) ? Math.max(0, Math.min(0.999999999, r)) : 0) * maxExclusive);
+        return Math.max(0, Math.min(maxExclusive - 1, v));
+    };
+    if (mode === "random") {
+        for (let i = items.length - 1; i > 0; i--) {
+            const j = randomInt(i + 1);
+            const tmp = items[i];
+            items[i] = items[j];
+            items[j] = tmp;
+        }
+        return items;
+    }
+    const deviceCount = Math.max(1, Math.floor(Number(opts?.deviceCount ?? 2) || 2));
+    if (deviceCount <= 1) return items;
+    const myIndex = Math.max(0, Math.min(deviceCount - 1, Math.floor(Number(opts?.myIndex ?? 0) || 0)));
+    // 与 Syncthing chunk(blocks, partCount) 一致：chunkSize=ceil(n/partCount)，块数可能少于设备数
+    const chunkSize = Math.ceil(items.length / deviceCount);
+    const chunks: T[][] = [];
+    for (let i = 0; i < items.length; i += chunkSize) chunks.push(items.slice(i, i + chunkSize));
+    const result: T[] = [];
+    if (myIndex < chunks.length) result.push(...chunks[myIndex]);
+    const others: number[] = [];
+    for (let i = 0; i < chunks.length; i++) if (i !== myIndex) others.push(i);
+    for (let i = others.length - 1; i > 0; i--) {
+        const j = randomInt(i + 1);
+        const tmp = others[i];
+        others[i] = others[j];
+        others[j] = tmp;
+    }
+    for (const idx of others) result.push(...chunks[idx]);
+    return result;
 }
 
 function lanRemoteHostOf(rawUrl: string): string {
@@ -13476,6 +13562,8 @@ export interface ThreeWaySyncOptions {
     scanProgressIntervalSec?: number;
     /** 文件传输顺序（默认 default 保持旧顺序） */
     transferOrder?: "default" | "alphabetic" | "smallest" | "largest" | "oldest" | "newest" | "random";
+    /** 分片拉取顺序（参考 Syncthing BlockPullOrder）：inOrder（默认）/ standard / random */
+    blockPullOrder?: LanSyncBlockPullOrder;
     /** 覆盖写盘/删除前保留旧版本（Syncthing simple/staggered/trashcan 语义） */
     versioning?: {
         type: "simple" | "staggered" | "trashcan" | "external";
@@ -14988,7 +15076,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, copyOwnershipFromParent = false, syncOwnership = false, sendOwnership = false, syncXattrs = false, sendXattrs = false, xattrFilter, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, maxPendingKiB = 0, disableFsync = false, disableSparseFiles = false, ignorePermissions = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, copyOwnershipFromParent = false, syncOwnership = false, sendOwnership = false, syncXattrs = false, sendXattrs = false, xattrFilter, baselineFlushMs = 800, pathStrategy, transferOrder = "default", blockPullOrder = "inOrder", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, maxPendingKiB = 0, disableFsync = false, disableSparseFiles = false, ignorePermissions = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
     const localIsWindows = opts.localIsWindows === true || (opts.localIsWindows === undefined && syncHostIsWindows());
     const remoteIsWindows = opts.remoteIsWindows === true;
     const remoteRenameAvailable = opts.remoteSupportsRename === true && typeof remote.rename === "function";
@@ -15010,6 +15098,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     const syncPermissions = ignorePermissions !== true;
     const applyRemoteXattrs = syncXattrs === true;
     const resolvedXattrFilter = normalizeLanSyncXattrFilter(xattrFilter);
+    // 参考 Syncthing BlockPullOrder：仅在显式选择 standard/random 时按窗口重排分片请求顺序，inOrder 保持既有顺传
+    const blockPullOrderMode = normalizeLanSyncBlockPullOrder(blockPullOrder);
     const writeOpts: SyncWriteOptions = {
         disableFsync,
         ...(disableSparseFiles ? {disableSparseFiles: true} : {}),
@@ -16273,47 +16363,83 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             let guard = 0;
             let zeroChunks = 0;
             const maxSteps = Math.ceil(rmeta.size / CHUNK_BYTES) + 16;
+            // 参考 Syncthing BlockPullOrder：非 inOrder 时按 4 个分片一窗重排请求顺序，收齐窗口后仍按偏移顺序追加，
+            // 既改变对端读取顺序又保持 .lansync-part 只能顺序追加与断点续传语义，内存最多缓冲一个窗口。
+            const pullWindowChunks = blockPullOrderMode === "inOrder" ? 1 : 4;
+            const pullDeviceIndex = blockPullOrderMode === "standard"
+                ? lanSyncBlockPullDeviceIndex(lanLocalDeviceId(), remoteIdentity || "remote")
+                : 0;
+            type PullRangeChunk = {dataBase64?: string; bytes?: Uint8Array; zero?: boolean; size: number; total: number; mtimeMs: number; eof: boolean};
             while (offset < rmeta.size) {
                 if (signal?.aborted) {
                     const err = new Error("已取消");
                     err.name = "AbortError";
                     throw err;
                 }
-                if (++guard > maxSteps) throw new Error("分片下载重试次数过多,已中止");
-                const want = Math.min(CHUNK_BYTES, rmeta.size - offset);
-                await recvLimiter.consume(want);
-                const chunk = await withRetry(() => remote.readRange!(rel, offset, want), signal);
-                if (!chunk.size) throw new Error(`对端返回空分片:${rel}`);
-                if (chunk.total && chunk.total !== rmeta.size) {
-                    throw new Error("对端文件在传输过程中发生变化,本轮跳过(下一轮重新同步)");
+                const batch: Array<{offset: number; want: number}> = [];
+                let batchEnd = offset;
+                for (let i = 0; i < pullWindowChunks && batchEnd < rmeta.size; i++) {
+                    const want = Math.min(CHUNK_BYTES, rmeta.size - batchEnd);
+                    batch.push({offset: batchEnd, want});
+                    batchEnd += want;
                 }
-                if (chunk.mtimeMs && rmeta.mtimeMs && Math.abs(chunk.mtimeMs - rmeta.mtimeMs) > 2000) {
-                    throw new Error("对端文件在传输过程中被修改,本轮跳过(下一轮重新同步)");
-                }
-                let next: number;
-                if (chunk.zero === true) {
-                    if (chunk.size > want) throw new Error("对端返回全零分片长度超过请求");
-                    // 全零分片未传输负载，不占接收限速额度（参考 Syncthing 全零块不拉取）
-                    recvLimiter.refund(want);
-                    zeroChunks++;
-                    if (localFs.appendZeroPart) {
-                        next = await localFs.appendZeroPart(localRoot, rel, chunk.size, offset, rmeta.size, rmeta.mtimeMs, pullWriteOpts);
-                    } else {
-                        const zeros = new Uint8Array(chunk.size);
-                        const append = localFs.appendPartBytes;
-                        next = append
-                            ? await append(localRoot, rel, zeros, offset, rmeta.size, rmeta.mtimeMs, pullWriteOpts)
-                            : await localFs.appendPart!(localRoot, rel, bytesToBase64(zeros), offset, rmeta.size, rmeta.mtimeMs, pullWriteOpts);
+                const fetchOrder = blockPullOrderMode === "inOrder"
+                    ? batch
+                    : lanSyncReorderBlockPull(batch, blockPullOrderMode, {myIndex: pullDeviceIndex, deviceCount: 2});
+                const fetched: Array<PullRangeChunk | undefined> = new Array(batch.length);
+                const indexByOffset = new Map<number, number>();
+                batch.forEach((item, idx) => indexByOffset.set(item.offset, idx));
+                for (const item of fetchOrder) {
+                    if (signal?.aborted) {
+                        const err = new Error("已取消");
+                        err.name = "AbortError";
+                        throw err;
                     }
-                } else {
-                    const append = localFs.appendPartBytes;
-                    next = chunk.bytes && append
-                        ? await append(localRoot, rel, chunk.bytes, offset, rmeta.size, rmeta.mtimeMs, pullWriteOpts)
-                        : await localFs.appendPart!(localRoot, rel, chunk.dataBase64 || "", offset, rmeta.size, rmeta.mtimeMs, pullWriteOpts);
+                    if (++guard > maxSteps) throw new Error("分片下载重试次数过多,已中止");
+                    await recvLimiter.consume(item.want);
+                    const chunk = await withRetry(() => remote.readRange!(rel, item.offset, item.want), signal);
+                    if (!chunk.size) throw new Error(`对端返回空分片:${rel}`);
+                    if (chunk.total && chunk.total !== rmeta.size) {
+                        throw new Error("对端文件在传输过程中发生变化,本轮跳过(下一轮重新同步)");
+                    }
+                    if (chunk.mtimeMs && rmeta.mtimeMs && Math.abs(chunk.mtimeMs - rmeta.mtimeMs) > 2000) {
+                        throw new Error("对端文件在传输过程中被修改,本轮跳过(下一轮重新同步)");
+                    }
+                    if (chunk.zero === true) {
+                        if (chunk.size > item.want) throw new Error("对端返回全零分片长度超过请求");
+                        // 全零分片未传输负载，不占接收限速额度（参考 Syncthing 全零块不拉取）
+                        recvLimiter.refund(item.want);
+                    }
+                    fetched[indexByOffset.get(item.offset)!] = chunk;
                 }
-                if (next <= offset) throw new Error("断点写入失败");
-                offset = next;
-                onProgress?.(`拉取 ${rel} ${Math.min(100, Math.round(offset / rmeta.size * 100))}%`);
+                for (let bi = 0; bi < batch.length; bi++) {
+                    const item = batch[bi];
+                    // 对端返回短分片时丢弃窗口内剩余预取，下一轮从实际落盘偏移重新组织窗口
+                    if (offset !== item.offset) break;
+                    const chunk = fetched[bi];
+                    if (!chunk) throw new Error(`分片拉取缺失:${rel}`);
+                    let next: number;
+                    if (chunk.zero === true) {
+                        zeroChunks++;
+                        if (localFs.appendZeroPart) {
+                            next = await localFs.appendZeroPart(localRoot, rel, chunk.size, offset, rmeta.size, rmeta.mtimeMs, pullWriteOpts);
+                        } else {
+                            const zeros = new Uint8Array(chunk.size);
+                            const append = localFs.appendPartBytes;
+                            next = append
+                                ? await append(localRoot, rel, zeros, offset, rmeta.size, rmeta.mtimeMs, pullWriteOpts)
+                                : await localFs.appendPart!(localRoot, rel, bytesToBase64(zeros), offset, rmeta.size, rmeta.mtimeMs, pullWriteOpts);
+                        }
+                    } else {
+                        const append = localFs.appendPartBytes;
+                        next = chunk.bytes && append
+                            ? await append(localRoot, rel, chunk.bytes, offset, rmeta.size, rmeta.mtimeMs, pullWriteOpts)
+                            : await localFs.appendPart!(localRoot, rel, chunk.dataBase64 || "", offset, rmeta.size, rmeta.mtimeMs, pullWriteOpts);
+                    }
+                    if (next <= offset) throw new Error("断点写入失败");
+                    offset = next;
+                    onProgress?.(`拉取 ${rel} ${Math.min(100, Math.round(offset / rmeta.size * 100))}%`);
+                }
             }
             await archiveLocalBeforeChange(rel, "分片拉取覆盖");
             const st = await localFs.commitPart!(localRoot, rel, rmeta.size, rmeta.mtimeMs, pullWriteOpts);
@@ -18522,6 +18648,7 @@ async function runLanSyncTaskCore(
             // 设备隧道:每次最多跑 8 分钟就开始收尾,由调用方自动续跑,避免单轮太久
             budgetMs: options?.budgetMs,
             transferOrder: task.transferOrder && task.transferOrder !== "default" ? task.transferOrder : undefined,
+            blockPullOrder: normalizeLanSyncBlockPullOrder(task.blockPullOrder),
             versioning: task.versioningType && task.versioningType !== "none" ? {
                 type: task.versioningType,
                 keep: task.versionKeep,
@@ -22323,6 +22450,166 @@ export async function lanSyncIgnorePerms0637ForTest(): Promise<any> {
         }
     } catch (e: any) {
         record("ignore_perms_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.638 自检：块拉取顺序（BlockPullOrder）。
+ * 参考 Syncthing FolderConfiguration.BlockPullOrder / blockpullreorderer.go：
+ * inOrder 按偏移顺序（默认，保持既有行为）；standard 按设备数分块、本机分块优先、其余分块整体随机；random Fisher-Yates 洗牌。
+ * 拉取端以 4 分片窗口重排请求顺序，收齐窗口后仍按偏移升序写 .lansync-part。
+ */
+export async function lanSyncBlockPullOrder0638ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    try {
+        record("normalize_and_label_block_pull_order", (() => {
+            const normalized = {
+                standard: normalizeLanSyncBlockPullOrder(" Standard "),
+                random: normalizeLanSyncBlockPullOrder("RANDOM"),
+                shuffle: normalizeLanSyncBlockPullOrder("shuffle"),
+                dashed: normalizeLanSyncBlockPullOrder("in-order"),
+                bogus: normalizeLanSyncBlockPullOrder("bogus-mode"),
+                undef: normalizeLanSyncBlockPullOrder(undefined),
+                empty: normalizeLanSyncBlockPullOrder(""),
+            };
+            const labels = [
+                lanSyncBlockPullOrderLabel("standard"),
+                lanSyncBlockPullOrderLabel("random"),
+                lanSyncBlockPullOrderLabel("inOrder"),
+                lanSyncBlockPullOrderLabel("bogus"),
+            ];
+            return normalized.standard === "standard" && normalized.random === "random" && normalized.shuffle === "random"
+                && normalized.dashed === "inOrder" && normalized.bogus === "inOrder" && normalized.undef === "inOrder" && normalized.empty === "inOrder"
+                && labels[0].includes("standard") && labels[1].includes("random") && labels[2].includes("inOrder") && labels[3].includes("inOrder")
+                && labels.every(l => !/localsend/i.test(l));
+        })(), "BlockPullOrder 规范化（standard/random/别名/非法回退 inOrder）与标签无品牌词");
+
+        record("repeat_order_rules_standard_random_in_order", (() => {
+            const base = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+            const snapshot = base.slice();
+            const inOrder = lanSyncReorderBlockPull(base, "inOrder", {rng: () => 0});
+            const randomA = lanSyncReorderBlockPull(base, "random", {rng: () => 0});
+            const randomB = lanSyncReorderBlockPull(base, "random", {rng: () => 0.5});
+            const standardMy1 = lanSyncReorderBlockPull(base, "standard", {myIndex: 1, deviceCount: 4, rng: () => 0.9});
+            const standardMy2Swap = lanSyncReorderBlockPull(base, "standard", {myIndex: 2, deviceCount: 4, rng: () => 0});
+            const standardTwoDevices = lanSyncReorderBlockPull(base, "standard", {myIndex: 1, deviceCount: 2, rng: () => 0.5});
+            const single = lanSyncReorderBlockPull([7], "standard", {myIndex: 1, deviceCount: 2, rng: () => 0});
+            const overflowDevices = lanSyncReorderBlockPull([1, 2, 3], "standard", {myIndex: 99, deviceCount: 5, rng: () => 0.5});
+            const eq = (a: number[], b: number[]): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
+            const isPerm = (a: number[], src: number[] = base): boolean => {
+                const sortedA = a.slice().sort((x, y) => x - y);
+                const sortedSrc = src.slice().sort((x, y) => x - y);
+                return sortedA.length === sortedSrc.length && sortedA.every((v, i) => v === sortedSrc[i]);
+            };
+            // random rng=0 时每次 j=0：逆序交换首尾
+            return eq(inOrder, base) && eq(base, snapshot)
+                && isPerm(randomA) && !eq(randomA, base)
+                && isPerm(randomB) && !eq(randomB, base)
+                // 9 项 / 4 设备 → chunkSize=3 → chunks [0..2],[3..5],[6..8]
+                && eq(standardMy1, [3, 4, 5, 0, 1, 2, 6, 7, 8])
+                && eq(standardMy2Swap, [6, 7, 8, 3, 4, 5, 0, 1, 2])
+                // 9 项 / 2 设备 → chunkSize=5 → chunks [0..4],[5..8]，本机序号 1 时后块优先
+                && eq(standardTwoDevices, [5, 6, 7, 8, 0, 1, 2, 3, 4])
+                && eq(single, [7]) && isPerm(overflowDevices, [1, 2, 3]) && eq(base, snapshot);
+        })(), "inOrder/random/standard 重排规则、块内保持顺序、不修改原数组与边界情况");
+
+        record("task_parse_roundtrip_block_pull_order", (() => {
+            const parsed = parseLanSyncTasks(JSON.stringify([
+                {id: "t1", localRoot: "a", blockPullOrder: "standard"},
+                {id: "t2", localRoot: "b", blockPullOrder: "random"},
+                {id: "t3", localRoot: "c"},
+            ]));
+            const round = parseLanSyncTasks(serializeLanSyncTasks(parsed));
+            return parsed.length === 3 && parsed[0].blockPullOrder === "standard" && parsed[1].blockPullOrder === "random" && parsed[2].blockPullOrder === undefined
+                && round[0].blockPullOrder === "standard" && round[1].blockPullOrder === "random" && round[2].blockPullOrder === undefined;
+        })(), "任务配置解析/序列化往返保留 blockPullOrder");
+
+        {
+            const SIZE = HASH_MAX_BYTES + 8;
+            const MTIME = 1700000000123;
+            const makeFakeFs = () => {
+                const requested: number[] = [];
+                const appended: number[] = [];
+                let partLen = 0;
+                let committedSize = -1;
+                let localStat: any = null;
+                const localFs: SyncFs = {
+                    async scan() { return {}; },
+                    async read() { return {dataBase64: "", size: 0}; },
+                    async write() { /* 仅拉取 */ },
+                    async stat(_root, rel) { return rel === "big.bin" ? localStat : null; },
+                    async partSize() { return partLen; },
+                    async appendPart() { throw new Error("期望走 appendPartBytes"); },
+                    async appendPartBytes(_root, _rel, bytes, offset) {
+                        if (offset !== partLen) throw new Error(`offset ${offset} != partLen ${partLen}`);
+                        appended.push(offset);
+                        partLen = offset + bytes.length;
+                        return partLen;
+                    },
+                    async appendZeroPart() { throw new Error("非零分片不应走 appendZeroPart"); },
+                    async commitPart(_root, _rel, total) {
+                        committedSize = partLen;
+                        localStat = {size: total, mtimeMs: MTIME};
+                        return {size: total, mtimeMs: MTIME};
+                    },
+                    async dropPart() { partLen = 0; },
+                };
+                const remote: RemoteFs = {
+                    async list() { return {"big.bin": {size: SIZE, mtimeMs: MTIME}}; },
+                    async read() { throw new Error("流式拉取不应走整文件 read"); },
+                    async write() { throw new Error("仅拉取不应写远端"); },
+                    async remove() { throw new Error("仅拉取不应删远端"); },
+                    async readRange(_rel, offset, length) {
+                        requested.push(offset);
+                        const want = Math.min(length, SIZE - offset);
+                        return {bytes: new Uint8Array(want), size: want, total: SIZE, mtimeMs: MTIME, eof: offset + want >= SIZE};
+                    },
+                };
+                return {localFs, remote, requested, appended, get committedSize() { return committedSize; }};
+            };
+            const runPull = async (taskId: string, blockPullOrder: LanSyncBlockPullOrder, remoteIdentity: string): Promise<any> => {
+                const fake = makeFakeFs();
+                const plugin = {config: {}, saveData: async () => undefined} as any;
+                try {
+                    const rep = await runThreeWaySync(plugin, {
+                        taskId,
+                        localRoot: "mem://block-order-0638",
+                        localFs: fake.localFs,
+                        remote: fake.remote,
+                        remoteIdentity,
+                        direction: "pull",
+                        rules: {includeRules: "", excludeRules: ""},
+                        blockPullOrder,
+                    });
+                    return {rep, requested: fake.requested, appended: fake.appended, committedSize: fake.committedSize};
+                } finally {
+                    try { await clearSyncBaseline(plugin, taskId); } catch { /* 忽略 */ }
+                    try { await clearLanFailedItems(plugin, taskId); } catch { /* 忽略 */ }
+                }
+            };
+            const CHUNK = CHUNK_BYTES;
+            const inOrder = await runPull("lan-sync-block-order-0638-inorder", "inOrder", "mem://remote-block-order-0638");
+            const stdExpectReq = [CHUNK * 2, 0, CHUNK];
+            const appendExpect = [0, CHUNK, CHUNK * 2];
+            record("in_order_pull_requests_offsets_ascending",
+                inOrder.rep.pulled.includes("big.bin") && inOrder.committedSize === SIZE
+                && JSON.stringify(inOrder.requested) === JSON.stringify(appendExpect)
+                && JSON.stringify(inOrder.appended) === JSON.stringify(appendExpect),
+                JSON.stringify({requested: inOrder.requested, appended: inOrder.appended, size: SIZE, chunk: CHUNK}));
+            // 远端标识 "!!!" 小于本机设备 ID，standard 下本机序号为 1：3 个待拉分片切成 2 块 [[0,4MB],[8MB]]，请求先 8MB 再 0/4MB，落盘仍升序
+            const standard = await runPull("lan-sync-block-order-0638-standard", "standard", "!!!");
+            record("standard_pull_reorders_window_requests_but_appends_in_order",
+                standard.rep.pulled.includes("big.bin") && standard.committedSize === SIZE
+                && JSON.stringify(standard.requested) === JSON.stringify(stdExpectReq)
+                && JSON.stringify(standard.appended) === JSON.stringify(appendExpect),
+                JSON.stringify({requested: standard.requested, expectedRequested: stdExpectReq, appended: standard.appended, size: SIZE, chunk: CHUNK}));
+        }
+    } catch (e: any) {
+        record("block_pull_order_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
 }

@@ -24,6 +24,7 @@ import {
     normalizeLanVersionEnv,
     validateLanExternalVersionCommand,
     normalizeLanCopyRangeMethod,
+    normalizeLanSyncBlockPullOrder,
     parseLanSyncVersionMaxSizeMb,
     type LanSyncVersionEntry,
     type LanSyncVersionGroup,
@@ -567,6 +568,15 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 </select>
                             </div>
                             <div class="syfe-gitrepo__field">
+                                <span>块拉取顺序</span>
+                                <select class="b3-select" id="syfe-ls-block-pull-order" title="参考 Syncthing FolderConfiguration.BlockPullOrder：控制大文件分片拉取时向对端请求各分片的顺序；inOrder 按偏移顺序（默认，保持既有行为）；standard 按本机与对端设备 ID 排序决定本机分块优先，其余分块整体随机；random 分片请求随机顺序。均按 4 个分片一窗重排，收齐后仍按偏移顺序写入断点文件">
+                                    <option value="inOrder">按偏移顺序（inOrder，默认）</option>
+                                    <option value="standard">标准（standard，本机分块优先）</option>
+                                    <option value="random">随机（random）</option>
+                                </select>
+                                <span class="syfe-lansync__hint">仅影响大文件分片拉取时的请求顺序，不改动落盘顺序</span>
+                            </div>
+                            <div class="syfe-gitrepo__field">
                                 <span>传输压缩</span>
                                 <select class="b3-select" id="syfe-ls-compression" title="参考 Syncthing DeviceConfiguration.Compression：发送给对端时启用 gzip 压缩，metadata 仅压缩清单/状态等元数据，always 同时压缩文件内容与对端响应；未设置跟随连接方式（设备级）设置，默认关闭以兼容旧版对端；两端都需为支持压缩的版本">
                                     <option value="">跟随连接方式（默认关闭）</option>
@@ -859,7 +869,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         tasksEl.innerHTML = tasks.map(t => `
             <div class="syfe-lansync__task${t.id === currentId ? " syfe-lansync__task--on" : ""}" data-id="${esc(t.id)}">
                 <span class="syfe-lansync__task-name">${esc(t.name || t.id)}</span>
-                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.ignorePermissions ? " · 忽略权限" : ""}${t.copyOwnershipFromParent ? " · 属主继承" : ""}${t.syncOwnership ? " · 同步属主" : ""}${t.sendOwnership ? " · 发送属主" : ""}${t.syncXattrs ? " · 同步扩展属性" : ""}${t.sendXattrs ? " · 发送扩展属性" : ""}${t.disableSparseFiles ? " · 禁用稀疏文件" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
+                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.ignorePermissions ? " · 忽略权限" : ""}${t.copyOwnershipFromParent ? " · 属主继承" : ""}${t.syncOwnership ? " · 同步属主" : ""}${t.sendOwnership ? " · 发送属主" : ""}${t.syncXattrs ? " · 同步扩展属性" : ""}${t.sendXattrs ? " · 发送扩展属性" : ""}${t.disableSparseFiles ? " · 禁用稀疏文件" : ""}${t.blockPullOrder && normalizeLanSyncBlockPullOrder(t.blockPullOrder) !== "inOrder" ? ` · 块顺序 ${normalizeLanSyncBlockPullOrder(t.blockPullOrder) === "random" ? "随机" : "标准"}` : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
             </div>`).join("");
     };
 
@@ -908,6 +918,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         const optStr = (v: any): string => v === undefined || v === null ? "" : String(v);
         inputOf("#syfe-ls-ignore-syntax").value = t?.ignoreSyntax === "glob" ? "glob" : "regex";
         inputOf("#syfe-ls-order").value = t?.transferOrder || "default";
+        (q("#syfe-ls-block-pull-order") as HTMLSelectElement).value = normalizeLanSyncBlockPullOrder(t?.blockPullOrder);
         inputOf("#syfe-ls-compression").value = normalizeLanCompression(t?.compression) || "";
         inputOf("#syfe-ls-version-type").value = t?.versioningType || "none";
         inputOf("#syfe-ls-version-keep").value = optStr(t?.versionKeep);
@@ -1030,6 +1041,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         const versionMaxSizeParsed = parseLanSyncVersionMaxSizeMb(inputOf("#syfe-ls-version-maxsize").value);
         const ignoreSyntax = (q("#syfe-ls-ignore-syntax") as HTMLSelectElement).value === "glob" ? "glob" : undefined;
         const order = (q("#syfe-ls-order") as HTMLSelectElement).value || "default";
+        const blockPullOrder = normalizeLanSyncBlockPullOrder((q("#syfe-ls-block-pull-order") as HTMLSelectElement).value);
         const compression = normalizeLanCompression((q("#syfe-ls-compression") as HTMLSelectElement).value);
         const versionType = (q("#syfe-ls-version-type") as HTMLSelectElement).value || "none";
         const powerSource = (q("#syfe-ls-power-source") as HTMLSelectElement).value || "any";
@@ -1070,6 +1082,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                 : undefined,
             ...(ignoreSyntax ? {ignoreSyntax} : {}),
             transferOrder: order !== "default" ? order as LanSyncTask["transferOrder"] : undefined,
+            blockPullOrder: blockPullOrder !== "inOrder" ? blockPullOrder : undefined,
             compression,
             versioningType: versionType !== "none" ? versionType as LanSyncTask["versioningType"] : undefined,
             versionKeep: optInt("#syfe-ls-version-keep", 1),
