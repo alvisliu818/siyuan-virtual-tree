@@ -45,7 +45,7 @@ import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncR
 import {lanSyncDataFolderPath, workspaceRuntimeRoot} from "../utils/external-storage";
 import {deviceLocalRoot} from "../utils/sync-root";
 import {serializeLanSharedRoots} from "../utils/lan-shared-roots";
-import {lanCompressionLabel, parseLanLinks} from "../utils/lan-links";
+import {lanCompressionLabel, parseLanLinks, filterPausedLanDialStatuses} from "../utils/lan-links";
 import {getLanTempWebSharePagesSnapshot, normalizeLanTempSendMode, listLanTempOutgoingJobs} from "./lan-sync-temp";
 import {listLanTombstones} from "./lan-sync-tombstones";
 import {getNativeRequire} from "../utils/native-require";
@@ -233,7 +233,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
     const runtimeStatus = getLanRuntimeStatusSnapshot();
     const discoveryChannels = getLanDiscoveryChannelStatus();
     const serverStatus = getLanConnectionServiceStatus();
-    const dialStatuses = getLanDialStatuses();
+    const dialStatuses = filterPausedLanDialStatuses(getLanDialStatuses(), linkStore);
     const systemErrors = getLanSystemErrors();
     const systemLogs = listLanSystemLogs({limit: LAN_SYSTEM_LOG_MAX});
     const systemLogCount = getLanSystemLogCount();
@@ -1365,7 +1365,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             return {ipv4: channels.ipv4Error || "", ipv6: channels.ipv6Error || ""};
         })(),
         connectionServiceStatus: getLanConnectionServiceStatus(),
-        lastDialStatus: getLanDialStatuses(),
+        lastDialStatus: filterPausedLanDialStatuses(getLanDialStatuses(), config.lanLinks),
         folderHealth: getLanFolderHealthStates(),
         autoConnect,
         autoDebug,

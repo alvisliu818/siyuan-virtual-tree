@@ -67,7 +67,7 @@ import {loadLanIgnoredDeleteStore, saveLanIgnoredDeleteStore, type LanIgnoredDel
 import {LAN_SYNC_ENC_HEADER, decryptLanJsonText, encryptLanJsonText, encryptLanPayload, lanEncryptionSupported} from "./lan-sync-crypto";
 import {mergeTextThreeWay} from "../diff/text-diff";
 import {autoSwitchLanSyncTask, scanLanSyncServer} from "../utils/lan-auto-switch";
-import {addLink, applyRemoteDeviceNameToLinks, lanCompressionLabel, localAgentLink, matchingLanLinksForTask, minLanRateLimit, normalizeLanCompression, normalizeLanGroupName, parseLanLinks, pausedLanLinkForTask, resolveLanLinkRateLimitForTask, resolveLanLinkRequestLimitBytes, resolveLanTaskTarget, serializeLanLinks, withLanOutgoingHeaders, type LanCompressionMode} from "../utils/lan-links";
+import {addLink, applyRemoteDeviceNameToLinks, filterPausedLanDialStatuses, lanCompressionLabel, localAgentLink, matchingLanLinksForTask, minLanRateLimit, normalizeLanCompression, normalizeLanGroupName, parseLanLinks, pausedLanLinkForTask, resolveLanLinkRateLimitForTask, resolveLanLinkRequestLimitBytes, resolveLanTaskTarget, serializeLanLinks, withLanOutgoingHeaders, type LanCompressionMode} from "../utils/lan-links";
 import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
 import {LAN_HISTORY_MAX_SIDE_BYTES, type LanHistoryFileEntry} from "../utils/lan-history";
 import {
@@ -4092,6 +4092,66 @@ function lanSyncCallRealpathSync(f: any, p: string): string {
     throw new Error("realpathSync unavailable");
 }
 
+interface LanSyncAbsPathParts {
+    volume: string;
+    segments: string[];
+}
+
+function lanSyncParseAbsPathParts(raw: string, windows: boolean): LanSyncAbsPathParts | null {
+    let p = String(raw ?? "");
+    if (!p) return null;
+    if (windows) {
+        p = p.replace(/\\/g, "/");
+        if (p.startsWith("//?/UNC/")) p = "//" + p.slice(8);
+        else if (p.startsWith("//?/")) p = p.slice(4);
+    }
+    let volume = "";
+    let rest = "";
+    if (windows) {
+        const drive = /^([A-Za-z]):(?:\/|$)/.exec(p);
+        if (drive) {
+            volume = drive[1] + ":";
+            rest = p.slice(drive[0].length);
+        } else if (p.startsWith("//")) {
+            const body = p.slice(2).split("/").filter(Boolean);
+            if (body.length < 2) return null;
+            volume = `//${body[0]}/${body[1]}`;
+            rest = body.slice(2).join("/");
+        } else {
+            return null;
+        }
+    } else {
+        if (!p.startsWith("/")) return null;
+        volume = "/";
+        rest = p.slice(1);
+    }
+    const segments: string[] = [];
+    for (const seg of rest.split("/")) {
+        if (!seg || seg === ".") continue;
+        if (seg === "..") return null;
+        segments.push(seg);
+    }
+    return {volume, segments};
+}
+
+/**
+ * 参考 Syncthing 8b76c4fae：判断已解析的绝对目标是否位于同步根内并返回剩余相对路径（保留目标原大小写与 Unicode 形式）。
+ * 不依赖 path.relative 的字符串长度切片：Windows 大小写、长 s（ſ）、NFC/NFD 等价字符折叠后会改变路径长度，
+ * 逐段折叠比较可避免把根内路径误判为 `..` 越界；不在根内/非绝对路径返回 null，根自身返回空字符串。
+ */
+export function lanSyncPathRelUnderRoot(targetAbs: string, rootAbs: string, windows = false): string | null {
+    const root = lanSyncParseAbsPathParts(rootAbs, windows);
+    const target = lanSyncParseAbsPathParts(targetAbs, windows);
+    if (!root || !target) return null;
+    const fold = (s: string): string => windows ? lanSyncFoldPath(s) : s;
+    if (fold(root.volume) !== fold(target.volume)) return null;
+    if (root.segments.length > target.segments.length) return null;
+    for (let i = 0; i < root.segments.length; i++) {
+        if (fold(root.segments[i]) !== fold(target.segments[i])) return null;
+    }
+    return target.segments.slice(root.segments.length).join("/");
+}
+
 /**
  * 同步根真实路径边界（参考 Syncthing 738262989 的 os.Root 沙箱）：
  * lstat 链检查只防已知名称的链接，无法识别在检查后被替换的父目录/Windows junction/内存文件系统别名。
@@ -4108,9 +4168,9 @@ export function lanSyncAssertNativePathWithinRoot(
     const pair = nativeFsPair(f, pathMod);
     const absRoot = pair.pathMod.resolve(root);
     const absTarget = pair.pathMod.resolve(targetAbs);
-    const lexRel = String(pair.pathMod.relative(absRoot, absTarget) || "");
-    const lexEscape = lexRel === ".." || lexRel.startsWith(".." + pair.pathMod.sep) || pair.pathMod.isAbsolute(lexRel);
-    if (lexEscape) throw lanSyncRootEscapeError(rel, absTarget);
+    const windowsPath = pair.pathMod.sep === "\\";
+    const lexRel = lanSyncPathRelUnderRoot(absTarget, absRoot, windowsPath);
+    if (lexRel === null) throw lanSyncRootEscapeError(rel, absTarget);
     if (typeof pair.f?.realpathSync !== "function") return absTarget;
     const realRoot = lanSyncCallRealpathSync(pair.f, absRoot);
     let finalIsSymlink = false;
@@ -4145,8 +4205,8 @@ export function lanSyncAssertNativePathWithinRoot(
     const realTarget = finalIsSymlink
         ? pair.pathMod.join(resolveNearest(pair.pathMod.dirname(absTarget)), pair.pathMod.basename(absTarget))
         : resolveNearest(absTarget);
-    const realRel = String(pair.pathMod.relative(realRoot, realTarget) || "");
-    if (realRel === ".." || realRel.startsWith(".." + pair.pathMod.sep) || pair.pathMod.isAbsolute(realRel)) {
+    const realRel = lanSyncPathRelUnderRoot(realTarget, realRoot, windowsPath);
+    if (realRel === null) {
         throw lanSyncRootEscapeError(rel, absTarget);
     }
     return absTarget;
@@ -18630,6 +18690,119 @@ export function lanSyncRemoteListStrict0602ForTest(): any {
             JSON.stringify(withErrors.scanErrors));
     } catch (e: any) {
         record("parse_valid_list_preserves_remote_scan_errors", false, String(e?.stack || e));
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
+/** 调试/测试：0.6.603 同步根路径分段折叠相对解析（参考 Syncthing 8b76c4fae，纯逻辑跨端）。 */
+export function lanSyncRootFoldRel0603ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail: String(detail).slice(0, 500)} : {})});
+    };
+    try {
+        const cases: Array<[string, string, string, boolean, string | null]> = [
+            ["long_s_fold", "C:\\ſync\\dir\\File.txt", "C:\\Sync", true, "dir/File.txt"],
+            ["case_fold", "C:\\SYNC\\Sub\\X.txt", "c:\\sync", true, "Sub/X.txt"],
+            ["root_self", "c:\\SYNC", "C:\\Sync", true, ""],
+            ["nfd_equivalent", "C:\\cafe\u0301\\sub\\x.txt", "C:\\café", true, "sub/x.txt"],
+            ["unc_fold", "\\\\SERVER\\Share\\ſync\\a\\b.txt", "\\\\server\\share\\Sync", true, "a/b.txt"],
+        ];
+        const failures: string[] = [];
+        for (const [name, target, root, win, expected] of cases) {
+            if (lanSyncPathRelUnderRoot(target, root, win) !== expected) failures.push(name);
+        }
+        record("windows_folded_segment_relative", failures.length === 0, `failures=${failures.join(",")}`);
+    } catch (e: any) {
+        record("windows_folded_segment_relative", false, String(e?.stack || e));
+    }
+    try {
+        const outsideCases: Array<[string, string, string, boolean]> = [
+            ["sibling_prefix", "C:\\SyncOther\\x.txt", "C:\\Sync", true],
+            ["different_drive", "D:\\Sync\\x.txt", "C:\\Sync", true],
+            ["parent_traversal", "C:\\Sync\\..\\x.txt", "C:\\Sync", true],
+            ["relative_path", "Sync\\x.txt", "C:\\Sync", true],
+            ["posix_case_mismatch", "/Sync/x.txt", "/sync", false],
+        ];
+        const failures: string[] = [];
+        for (const [name, target, root, win] of outsideCases) {
+            if (lanSyncPathRelUnderRoot(target, root, win) !== null) failures.push(name);
+        }
+        record("outside_root_rejected_strictly", failures.length === 0, `failures=${failures.join(",")}`);
+    } catch (e: any) {
+        record("outside_root_rejected_strictly", false, String(e?.stack || e));
+    }
+    try {
+        const ok = lanSyncPathRelUnderRoot("/sync/Sub/x.txt", "/sync", false) === "Sub/x.txt"
+            && lanSyncPathRelUnderRoot("/sync", "/sync", false) === ""
+            && lanSyncPathRelUnderRoot("/syncx/a.txt", "/sync", false) === null
+            && lanSyncPathRelUnderRoot("/sync/../a.txt", "/sync", false) === null
+            && lanSyncPathRelUnderRoot("relative/x", "/sync", false) === null;
+        record("posix_relative_case_sensitive", ok,
+            `${lanSyncPathRelUnderRoot("/sync/Sub/x.txt", "/sync", false)}`);
+    } catch (e: any) {
+        record("posix_relative_case_sensitive", false, String(e?.stack || e));
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
+/** 调试/测试：0.6.603 暂停连接的失败拨号状态隐藏（参考 Syncthing 421505891，纯逻辑跨端）。 */
+export function lanSyncPausedDialFilter0603ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail: String(detail).slice(0, 500)} : {})});
+    };
+    const linksRaw = JSON.stringify({
+        activeId: "p1",
+        links: [
+            {id: "p1", role: "agent", name: "暂停设备", url: "http://192.168.1.20:39199/path?x=1", token: "abcdef123456", paused: true},
+            {id: "s1", role: "server", name: "本机服务", url: "http://192.168.1.10:39199", token: "abcdef654321"},
+            {id: "p2", role: "agent", name: "启用设备", url: "https://192.168.1.30:39199", token: "abcdef777777"},
+        ],
+    });
+    const mk = (target: string, ok: boolean, at: number): any => ({
+        target, ok, status: ok ? 200 : 0, error: ok ? "" : "ETIMEDOUT", via: "direct", at, ms: 2,
+    });
+    try {
+        const base = [mk("http://192.168.1.20:39199", false, 1)];
+        const filtered = filterPausedLanDialStatuses(base, linksRaw);
+        record("paused_link_failure_hidden", filtered.length === 0 && base.length === 1,
+            JSON.stringify(filtered));
+    } catch (e: any) {
+        record("paused_link_failure_hidden", false, String(e?.stack || e));
+    }
+    try {
+        const entries = [
+            mk("http://192.168.1.20:39199", false, 1),
+            mk("http://192.168.1.10:39199", false, 2),
+            mk("http://192.168.1.30:39199", false, 3),
+            mk("http://192.168.1.20:39199", true, 4),
+            mk("http://192.168.1.99:39199", false, 5),
+        ];
+        const filtered = filterPausedLanDialStatuses(entries, linksRaw);
+        const keys = filtered.map(e => `${e.target}:${e.ok ? "ok" : "fail"}`).join(",");
+        record("only_paused_link_failures_hidden",
+            keys === "http://192.168.1.10:39199:fail,http://192.168.1.30:39199:fail,http://192.168.1.20:39199:ok,http://192.168.1.99:39199:fail",
+            keys);
+    } catch (e: any) {
+        record("only_paused_link_failures_hidden", false, String(e?.stack || e));
+    }
+    try {
+        const entries = [mk("http://192.168.1.20:39199", false, 1)];
+        const noPaused = filterPausedLanDialStatuses(entries, JSON.stringify({
+            activeId: "p2",
+            links: [{id: "p2", role: "agent", url: "https://192.168.1.30:39199", token: "abcdef777777"}],
+        }));
+        const storeObject = filterPausedLanDialStatuses(entries, parseLanLinks(linksRaw));
+        const invalid = filterPausedLanDialStatuses(entries, "{bad json");
+        const missing = filterPausedLanDialStatuses(entries, undefined);
+        const empty = filterPausedLanDialStatuses([], linksRaw);
+        record("no_paused_or_invalid_config_keeps_entries",
+            noPaused.length === 1 && storeObject.length === 0 && invalid.length === 1
+            && missing.length === 1 && Array.isArray(empty) && empty.length === 0,
+            JSON.stringify({noPaused: noPaused.length, storeObject: storeObject.length, invalid: invalid.length, missing: missing.length}));
+    } catch (e: any) {
+        record("no_paused_or_invalid_config_keeps_entries", false, String(e?.stack || e));
     }
     return {skipped: false, checks, ok: checks.every(c => c.pass)};
 }

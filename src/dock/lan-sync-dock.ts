@@ -69,7 +69,7 @@ import {formatLanSyncNeedBrief, getLanSyncNeedSummaries, type LanSyncNeedSummary
 import {openOdRecoveryDialog} from "../components/od-recovery-dialog";
 import {openLanLinksDialog} from "../components/lan-links-dialog";
 import {openLanDetailLogTab} from "../tabs/lan-detail-log-tab";
-import {parseLanLinks, saveLanLinks, localLanIPv4} from "../utils/lan-links";
+import {parseLanLinks, filterPausedLanDialStatuses, saveLanLinks, localLanIPv4} from "../utils/lan-links";
 import {normalizeSkipDetails, lanSkipCompactSummary, lanSkipCategory, lanSkipCategoryLabel} from "../utils/lan-skip-reason";
 import {openWithExternalApp} from "../utils/external-app";
 import {isMobileFrontend} from "../utils/platform";
@@ -714,7 +714,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 const netDetail = formatLanTransferStatsDetail(netStats, showExactTimes);
                 const runtimeDetail = formatLanRuntimeStatusDetail(getLanRuntimeStatusSnapshot(), getLanDiscoveryChannelStatus());
                 const serverStatusDetail = formatLanServerStatusDetail(getLanConnectionServiceStatus());
-                const dialStatuses = getLanDialStatuses();
+                const dialStatuses = filterPausedLanDialStatuses(getLanDialStatuses(), plugin.config?.lanLinks);
                 const latestDial = dialStatuses[0];
                 const latestDialText = latestDial ? `${formatLanDialStatusSummary(latestDial)} · ${relativeTime(latestDial.at, showExactTimes)}` : "";
                 const allDialTitle = formatLanDialStatusDetail(dialStatuses, showExactTimes);

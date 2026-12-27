@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.603",
+        title: "同步根折叠路径解析与暂停链路拨号提示",
+        body: [
+            "- 参考 Syncthing 路径折叠长度变化修复 `8b76c4fae`（Windows 大小写、长 s、NFC/NFD 等价字符折叠后路径长度改变时 `path.relative` 会误判越界）与暂停设备隐藏拨号错误 `421505891`，修复同步根真实路径边界在等价折叠路径上的误拒绝，并让暂停连接的失败拨号不再作为最近连接异常展示",
+            "- 同步根路径分段折叠解析：新增 `lanSyncPathRelUnderRoot`，将绝对路径拆为卷标与路径段后逐段折叠比较（Windows 折叠大小写、`ſ` 与 NFC/NFD 等价字符，POSIX 保持大小写敏感），保留目标原大小写/Unicode 形式返回相对路径；`lanSyncAssertNativePathWithinRoot` 的词法路径与真实路径包含校验均改用该函数，不再依赖 `path.relative` 的字符串长度切片，同时严格拒绝同前缀兄弟目录、跨盘符、`..` 与相对路径",
+            "- 暂停链路失败拨号隐藏：新增 `filterPausedLanDialStatuses`，按暂停连接 URL 规范化后的 `protocol//host:port` 匹配失败拨号记录，侧栏「最近连接」与诊断报告/支持包中的 `lastDialStatus` 均过滤暂停连接的失败记录，其他连接失败与成功记录保留，无暂停连接或配置非法时原样返回",
+            "- 新增 `lanSyncRootFoldRel0603ForTest`（3 项纯逻辑：Windows 折叠相对路径保留目标形式、根外路径严格拒绝、POSIX 大小写敏感相对路径）与 `lanSyncPausedDialFilter0603ForTest`（3 项纯逻辑：暂停失败隐藏、仅暂停失败隐藏且保留成功/其他连接、无暂停或非法配置保持原样），接入 `src/index.ts` 测试钩子；全部改动并入现有 `src/api/lan-sync.ts`、`src/utils/lan-links.ts`、`src/dock/lan-sync-dock.ts`、`src/api/lan-sync-diagnostics.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.602",
         title: "对端清单严格校验与状态栏差异提示",
         body: [

@@ -327,6 +327,45 @@ export function serializeLanLinks(store: LanLinksStore): string {
     return JSON.stringify({activeId: store.activeId, links: store.links});
 }
 
+function pausedDialTargetKey(url: string): string {
+    const raw = String(url || "").trim();
+    if (!raw) return "";
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`;
+    try {
+        const u = new URL(withScheme);
+        if (u.protocol === "http:" || u.protocol === "https:" || u.protocol === "ws:" || u.protocol === "wss:") {
+            return `${u.protocol}//${u.host}`;
+        }
+        return withScheme;
+    } catch {
+        return raw;
+    }
+}
+
+/**
+ * 参考 Syncthing GUI 暂停设备隐藏拨号错误（421505891）：
+ * 已暂停连接的失败拨号不再作为“最近连接”错误展示，其他连接与成功记录不受影响。
+ */
+export function filterPausedLanDialStatuses<T extends {target: string; ok: boolean}>(entries: T[], rawLinks?: string | LanLinksStore | null): T[] {
+    if (!Array.isArray(entries) || entries.length === 0) return Array.isArray(entries) ? entries : [];
+    const store = typeof rawLinks === "string"
+        ? parseLanLinks(rawLinks)
+        : (rawLinks && Array.isArray((rawLinks as LanLinksStore).links) ? rawLinks as LanLinksStore : null);
+    if (!store || store.links.length === 0) return entries;
+    const pausedTargets = new Set<string>();
+    for (const link of store.links) {
+        if (link.paused !== true) continue;
+        const key = pausedDialTargetKey(String(link.url || ""));
+        if (key) pausedTargets.add(key);
+    }
+    if (pausedTargets.size === 0) return entries;
+    return entries.filter(entry => {
+        if (entry && entry.ok === true) return true;
+        const key = pausedDialTargetKey(String(entry?.target || ""));
+        return !key || !pausedTargets.has(key);
+    });
+}
+
 export function activeLink(store: LanLinksStore, role?: LanLinkRole): LanLink | undefined {
     const hit = store.links.find(l => l.id === store.activeId);
     if (hit && (!role || hit.role === role)) return hit;
