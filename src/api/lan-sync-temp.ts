@@ -918,6 +918,24 @@ export function buildLanTempHashtagHosts(code: number, localIps?: string[]): str
     return out;
 }
 
+/** 参考 LocalSend 25b3019c visualId：把本机各 IPv4 的末位段整理为 `#N` 互传识别码（去重、保持网卡顺序，忽略非法地址）。 */
+export function buildLanTempVisualHashtags(localIps?: string[]): string[] {
+    const ips = Array.isArray(localIps) ? localIps : lanLocalIPv4();
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of ips) {
+        const parts = String(raw || "").trim().split(".");
+        if (parts.length !== 4 || parts.some(p => !/^\d{1,3}$/.test(p))) continue;
+        const octets = parts.map(p => Number(p));
+        if (octets.some(n => !Number.isInteger(n) || n < 0 || n > 255)) continue;
+        const tag = `#${octets[3]}`;
+        if (seen.has(tag)) continue;
+        seen.add(tag);
+        out.push(tag);
+    }
+    return out;
+}
+
 /** 为待发送文本清单生成内存 .txt 文件（参考 LocalSend SelectedFilesPage 文本消息条目）；同名时追加序号。 */
 export function buildLanTempMessageVirtualFiles(texts: string[], now = Date.now()): Array<{rel: string; bytes: Uint8Array; mtimeMs: number; preview: string}> {
     const list = (Array.isArray(texts) ? texts : []).map(t => String(t ?? ""));
@@ -3452,6 +3470,45 @@ export function lanTempSpeed0611ForTest(): any {
         skipped: false,
         platform: isMobileFrontend() ? "mobile" : "desktop",
         minBytes,
+        checks,
+    };
+}
+
+/** 0.6.613 自检：本机 IPv4 末位互传识别码（去重保持顺序、忽略非法地址、与连接输入解析一致；参考 LocalSend 25b3019c visualId）。 */
+export function lanTempVisualHashtags0613ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const rec = (name: string, pass: boolean, detail: any = ""): void => {
+        checks.push({name, pass: !!pass, detail: typeof detail === "string" ? detail.slice(0, 600) : JSON.stringify(detail).slice(0, 600)});
+    };
+    const safe = (name: string, fn: () => void): void => {
+        try { fn(); } catch (e: any) { rec(name, false, String(e?.stack || e)); }
+    };
+    safe("visual_id_dedupe_order", () => {
+        const got = buildLanTempVisualHashtags(["192.168.1.23", "10.0.0.23", "172.16.0.7"]);
+        rec("visual_id_dedupe_order", JSON.stringify(got) === JSON.stringify(["#23", "#7"]), {got});
+    });
+    safe("visual_id_ignores_invalid", () => {
+        const got = buildLanTempVisualHashtags(["bad", "1.2.3", "1.2.3.999", "192.168.1.abc", " 10.1.2.9 ", "10.1.2.9"]);
+        rec("visual_id_ignores_invalid", JSON.stringify(got) === JSON.stringify(["#9"]), {got});
+    });
+    safe("visual_id_matches_hashtag_input", () => {
+        const tags = buildLanTempVisualHashtags(["192.168.1.23", "172.16.0.45"]);
+        const parsed = tags.map(tag => parseLanTempHashtagCode(tag));
+        rec("visual_id_matches_hashtag_input", JSON.stringify(tags) === JSON.stringify(["#23", "#45"])
+            && JSON.stringify(parsed) === JSON.stringify([23, 45]) && parseLanTempHashtagCode("# 7") === 7, {tags, parsed});
+    });
+    safe("visual_id_empty_and_live", () => {
+        const empty = buildLanTempVisualHashtags([]);
+        const live = buildLanTempVisualHashtags();
+        rec("visual_id_empty_and_live", Array.isArray(empty) && empty.length === 0 && Array.isArray(live)
+            && live.every(tag => /^#\d{1,3}$/.test(tag)) && new Set(live).size === live.length, {empty, live});
+    });
+    return {
+        ok: checks.every(c => c.pass),
+        skipped: false,
+        platform: isMobileFrontend() ? "mobile" : "desktop",
+        actual: buildLanTempVisualHashtags(),
+        localIps: lanLocalIPv4(),
         checks,
     };
 }

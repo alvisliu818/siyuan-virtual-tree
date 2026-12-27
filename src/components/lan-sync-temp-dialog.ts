@@ -36,6 +36,7 @@ import {
     type LanTempMessageLinkInfo,
     LOCALSEND_DEFAULT_PORT,
     buildLanTempClipboardFileName,
+    buildLanTempVisualHashtags,
     lanTempConnectionString,
     lanTempWebShareHttpsUrl,
     lanTempWebShareHttpsUrls,
@@ -1008,7 +1009,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-verify-target" type="button" title="与对端比对联合证书指纹（参考 LocalSend 发送页验证按钮）">验证设备身份</button>
             </div>
             <div class="syfe-lantemp__row">
-                <input class="b3-text-field fn__flex-1" id="syfe-lantemp-code" placeholder="填对端地址/连接码，或第三方互传末位数字（如 123 探测同网段 .123）" />
+                <input class="b3-text-field fn__flex-1" id="syfe-lantemp-code" placeholder="填对端地址/连接码，或互传识别码（如 #123 探测同网段 .123）" />
                 <input class="b3-text-field syfe-lantemp__token" id="syfe-lantemp-token" placeholder="令牌（连接码自带可留空）" />
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-connect">连接</button>
                 <button class="b3-button b3-button--text syfe-lantemp__scanbtn" id="syfe-lantemp-scan-qr" type="button" title="选择二维码图片（连接码、地址或设备 ID 二维码）并识别填入">扫码识图</button>
@@ -1671,7 +1672,13 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         const code = lanTempConnectionString(plugin);
         codeInfoEl.textContent = code || (recvEnabled.checked ? "正在生成连接码…" : "开启临时接收后生成连接码");
         const ips = lanLocalIPv4(plugin);
-        localEl.textContent = `${lanDeviceDisplayName(plugin)}${ips.length ? ` · ${ips[0]}` : ""}`;
+        const visualHashtags = buildLanTempVisualHashtags(ips);
+        const visualText = visualHashtags.join(" ");
+        localEl.textContent = `${lanDeviceDisplayName(plugin)}${visualText ? ` · ${visualText}` : ""}${ips.length ? ` · ${ips[0]}` : ""}`;
+        localEl.title = ips.length
+            ? `本机地址：${ips.join("、")}${visualText ? `\n局域网互传识别码：${visualText}（对端在地址框输入末位数字即可探测同网段主机）` : ""}`
+            : "未检测到可用的局域网 IPv4 地址；临时接收仍可通过连接码访问";
+        localEl.setAttribute("data-lantemp-hashtags", visualText);
         syncPinHint();
         syncWebShareControls();
     };

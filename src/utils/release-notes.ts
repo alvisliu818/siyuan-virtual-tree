@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.613",
+        title: "临时传送本机互传识别码展示",
+        body: [
+            "- 参考 LocalSend 既有提交 `25b3019c`（feat: restore hashtags，`ip_helper.dart` 的 `visualId`）：新增 `buildLanTempVisualHashtags(localIps?)`，从本机各 IPv4 地址末位段生成去重、保持网卡顺序的 `#N` 识别码，忽略非法地址与越界段；临时传送顶栏 `#syfe-lantemp-local` 在设备名后展示本机全部识别码（如 `#23 #7`），并继续保留首个 IPv4 地址，悬停 `title` 列出全部本机地址与识别码用途",
+            "- 顶栏元素写入 `data-lantemp-hashtags` 属性供自动化核对；地址输入框 `#syfe-lantemp-code` 占位改为「填对端地址/连接码，或互传识别码（如 #123 探测同网段 .123）」，与既有 `parseLanTempHashtagCode` 的 `#123` / `123` 末位数字探测输入保持一致",
+            "- 新增 `lanTempVisualHashtags0613ForTest`（去重保持顺序、忽略非法地址、展示识别码可被连接输入解析、空列表与当前本机 IPv4 列表校验）并接入 `src/index.ts` 的 `lanTempVisualHashtags0613ForTestHook`；全部改动并入现有 `src/api/lan-sync-temp.ts`、`src/components/lan-sync-temp-dialog.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.612",
         title: "版本清理空目录与容量上限口径",
         body: [

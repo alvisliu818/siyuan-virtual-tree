@@ -551,6 +551,7 @@ import {
     lanTempAutoAccept0608ForTest,
     lanTempScanAbort0610ForTest,
    lanTempSpeed0611ForTest,
+    lanTempVisualHashtags0613ForTest,
     lanTempFavoritePin0581ForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     handleLanTempRequest,
@@ -13198,6 +13199,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 0.6.612 自检：版本清理同时间稳定排序与版本目录空目录递归清理（参考 Syncthing cleanByAgeAndSize）。 */
     async lanSyncVersionDirCleanup0612ForTestHook(): Promise<any> {
         return lanSyncVersionDirCleanup0612ForTest();
+    }
+
+    /** 0.6.613 自检：本机 IPv4 末位互传识别码去重、顺序与输入解析一致（参考 LocalSend 25b3019c visualId）。 */
+    async lanTempVisualHashtags0613ForTestHook(): Promise<any> {
+        return lanTempVisualHashtags0613ForTest();
     }
 
     /** 测试用：扫描遍历期间子项瞬时缺失（ENOENT/ENOTDIR）不记扫描错误，其他错误仍上报。 */
