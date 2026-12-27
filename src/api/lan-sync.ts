@@ -2497,6 +2497,12 @@ export interface LanSyncTask {
      * random（分片请求随机顺序）。仅在分片流式拉取时按 4 个分片一窗重排请求顺序，再按偏移顺序落盘，内存上限受窗口约束。
      */
     blockPullOrder?: LanSyncBlockPullOrder;
+    /**
+     * 大文件分片并行拉取连接数（参考 Syncthing DeviceConfiguration.NumConnections）：
+     * 空/0/负数 = 1（默认，保持既有单路顺序）；1~8（上限封顶），大于 1 时同一窗口内按重排顺序并发请求分片，
+     * 收齐后仍按偏移升序写入，内存窗口随连接数扩大并由拉取待写入预算约束。
+     */
+    numConnections?: number;
     /** 本端发送压缩（参考 Syncthing DeviceConfiguration.Compression）：未设置跟随连接方式，never=关闭，metadata=仅元数据，always=全部数据（含文件内容与响应） */
     compression?: LanCompressionMode;
     /** 文件版本保留：none（默认）/ simple / staggered / trashcan / external（外部命令，仅桌面端本机目录） */
@@ -3442,6 +3448,25 @@ export function lanSyncReorderBlockPull<T>(
     }
     for (const idx of others) result.push(...chunks[idx]);
     return result;
+}
+
+/** 分片并行拉取连接数上限（参考 Syncthing DeviceConfiguration.NumConnections；插件按 8 路封顶控制内存与连接数） */
+export const LAN_SYNC_NUM_CONNECTIONS_MAX = 8;
+
+/**
+ * 规范化大文件分片并行拉取连接数（参考 Syncthing DeviceConfiguration.NumConnections）：
+ * 空/0/负数/非数字 → 1（默认保持既有单路顺序拉取，兼容旧任务），1~8 原样取整，超过 8 封顶。
+ */
+export function normalizeLanSyncNumConnections(value: unknown): number {
+    if (value === undefined || value === null || String(value).trim() === "") return 1;
+    const n = Math.floor(Number(value));
+    if (!Number.isFinite(n) || n <= 0) return 1;
+    return Math.min(LAN_SYNC_NUM_CONNECTIONS_MAX, n);
+}
+
+export function lanSyncNumConnectionsLabel(value: unknown): string {
+    const n = normalizeLanSyncNumConnections(value);
+    return n <= 1 ? "单路顺序（numConnections=1）" : `并发 ${n} 路（numConnections=${n}）`;
 }
 
 function lanRemoteHostOf(rawUrl: string): string {
@@ -13564,6 +13589,8 @@ export interface ThreeWaySyncOptions {
     transferOrder?: "default" | "alphabetic" | "smallest" | "largest" | "oldest" | "newest" | "random";
     /** 分片拉取顺序（参考 Syncthing BlockPullOrder）：inOrder（默认）/ standard / random */
     blockPullOrder?: LanSyncBlockPullOrder;
+    /** 大文件分片并行拉取连接数（参考 Syncthing DeviceConfiguration.NumConnections）：空/0/负数=1（默认单路），1~8 */
+    numConnections?: number;
     /** 覆盖写盘/删除前保留旧版本（Syncthing simple/staggered/trashcan 语义） */
     versioning?: {
         type: "simple" | "staggered" | "trashcan" | "external";
@@ -15076,7 +15103,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, copyOwnershipFromParent = false, syncOwnership = false, sendOwnership = false, syncXattrs = false, sendXattrs = false, xattrFilter, baselineFlushMs = 800, pathStrategy, transferOrder = "default", blockPullOrder = "inOrder", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, maxPendingKiB = 0, disableFsync = false, disableSparseFiles = false, ignorePermissions = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, copyOwnershipFromParent = false, syncOwnership = false, sendOwnership = false, syncXattrs = false, sendXattrs = false, xattrFilter, baselineFlushMs = 800, pathStrategy, transferOrder = "default", blockPullOrder = "inOrder", numConnections = 0, versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, maxPendingKiB = 0, disableFsync = false, disableSparseFiles = false, ignorePermissions = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
     const localIsWindows = opts.localIsWindows === true || (opts.localIsWindows === undefined && syncHostIsWindows());
     const remoteIsWindows = opts.remoteIsWindows === true;
     const remoteRenameAvailable = opts.remoteSupportsRename === true && typeof remote.rename === "function";
@@ -15100,6 +15127,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     const resolvedXattrFilter = normalizeLanSyncXattrFilter(xattrFilter);
     // 参考 Syncthing BlockPullOrder：仅在显式选择 standard/random 时按窗口重排分片请求顺序，inOrder 保持既有顺传
     const blockPullOrderMode = normalizeLanSyncBlockPullOrder(blockPullOrder);
+    // 参考 Syncthing DeviceConfiguration.NumConnections：分片并行拉取连接数，默认 1 保持既有单路顺序
+    const pullConnections = normalizeLanSyncNumConnections(numConnections);
     const writeOpts: SyncWriteOptions = {
         disableFsync,
         ...(disableSparseFiles ? {disableSparseFiles: true} : {}),
@@ -16365,7 +16394,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             const maxSteps = Math.ceil(rmeta.size / CHUNK_BYTES) + 16;
             // 参考 Syncthing BlockPullOrder：非 inOrder 时按 4 个分片一窗重排请求顺序，收齐窗口后仍按偏移顺序追加，
             // 既改变对端读取顺序又保持 .lansync-part 只能顺序追加与断点续传语义，内存最多缓冲一个窗口。
-            const pullWindowChunks = blockPullOrderMode === "inOrder" ? 1 : 4;
+            // 参考 Syncthing DeviceConfiguration.NumConnections：并行连接数大于 1 时扩大窗口，同一窗口内按重排顺序并发请求分片。
+            const pullWindowChunks = Math.max(blockPullOrderMode === "inOrder" ? 1 : 4, pullConnections);
             const pullDeviceIndex = blockPullOrderMode === "standard"
                 ? lanSyncBlockPullDeviceIndex(lanLocalDeviceId(), remoteIdentity || "remote")
                 : 0;
@@ -16389,7 +16419,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 const fetched: Array<PullRangeChunk | undefined> = new Array(batch.length);
                 const indexByOffset = new Map<number, number>();
                 batch.forEach((item, idx) => indexByOffset.set(item.offset, idx));
-                for (const item of fetchOrder) {
+                const fetchChunk = async (item: {offset: number; want: number}): Promise<void> => {
                     if (signal?.aborted) {
                         const err = new Error("已取消");
                         err.name = "AbortError";
@@ -16411,6 +16441,31 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                         recvLimiter.refund(item.want);
                     }
                     fetched[indexByOffset.get(item.offset)!] = chunk;
+                };
+                if (pullConnections <= 1 || fetchOrder.length <= 1) {
+                    for (const item of fetchOrder) await fetchChunk(item);
+                } else {
+                    // 并发上限 pullConnections：按 fetchOrder 顺序领取任务，收齐整个窗口后再按偏移顺序落盘
+                    let cursor = 0;
+                    let firstError: unknown = null;
+                    const workerCount = Math.min(pullConnections, fetchOrder.length);
+                    const workers: Array<Promise<void>> = [];
+                    for (let wi = 0; wi < workerCount; wi++) {
+                        workers.push((async () => {
+                            while (!firstError) {
+                                const fi = cursor++;
+                                if (fi >= fetchOrder.length) return;
+                                try {
+                                    await fetchChunk(fetchOrder[fi]);
+                                } catch (e) {
+                                    if (!firstError) firstError = e;
+                                    return;
+                                }
+                            }
+                        })());
+                    }
+                    await Promise.all(workers);
+                    if (firstError) throw firstError;
                 }
                 for (let bi = 0; bi < batch.length; bi++) {
                     const item = batch[bi];
@@ -18649,6 +18704,7 @@ async function runLanSyncTaskCore(
             budgetMs: options?.budgetMs,
             transferOrder: task.transferOrder && task.transferOrder !== "default" ? task.transferOrder : undefined,
             blockPullOrder: normalizeLanSyncBlockPullOrder(task.blockPullOrder),
+                numConnections: normalizeLanSyncNumConnections(task.numConnections),
             versioning: task.versioningType && task.versioningType !== "none" ? {
                 type: task.versioningType,
                 keep: task.versionKeep,
@@ -22610,6 +22666,163 @@ export async function lanSyncBlockPullOrder0638ForTest(): Promise<any> {
         }
     } catch (e: any) {
         record("block_pull_order_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.639 自检：分片并行拉取连接数（参考 Syncthing DeviceConfiguration.NumConnections）。
+ * 空/0/负数默认 1（保持既有单路顺序），1~8 可配；并行时同一窗口按 BlockPullOrder 重排顺序并发请求，
+ * 收齐整窗后仍按偏移升序写 .lansync-part，并发不超过配置值。
+ */
+export async function lanSyncNumConnections0639ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    try {
+        record("normalize_and_label_num_connections", (() => {
+            const normalized = {
+                undef: normalizeLanSyncNumConnections(undefined),
+                empty: normalizeLanSyncNumConnections(""),
+                zero: normalizeLanSyncNumConnections(0),
+                negative: normalizeLanSyncNumConnections(-3),
+                one: normalizeLanSyncNumConnections(1),
+                float: normalizeLanSyncNumConnections("3.9"),
+                max: normalizeLanSyncNumConnections(LAN_SYNC_NUM_CONNECTIONS_MAX),
+                clamped: normalizeLanSyncNumConnections(99),
+                nan: normalizeLanSyncNumConnections("abc"),
+            };
+            const labels = [
+                lanSyncNumConnectionsLabel(undefined),
+                lanSyncNumConnectionsLabel(1),
+                lanSyncNumConnectionsLabel(3),
+                lanSyncNumConnectionsLabel(99),
+            ];
+            return normalized.undef === 1 && normalized.empty === 1 && normalized.zero === 1 && normalized.negative === 1
+                && normalized.one === 1 && normalized.float === 3 && normalized.max === 8 && normalized.clamped === 8 && normalized.nan === 1
+                && labels[0].includes("1") && labels[1].includes("1") && labels[2].includes("3") && labels[3].includes("8")
+                && labels.every(l => !/localsend/i.test(l));
+        })(), "NumConnections 规范化（空/0/负数回退 1、1~8 取整封顶）与标签无品牌词");
+
+        record("task_parse_roundtrip_num_connections", (() => {
+            const parsed = parseLanSyncTasks(JSON.stringify([
+                {id: "t1", localRoot: "a", numConnections: 3},
+                {id: "t2", localRoot: "b", numConnections: 1},
+                {id: "t3", localRoot: "c"},
+            ]));
+            const round = parseLanSyncTasks(serializeLanSyncTasks(parsed));
+            return parsed.length === 3 && parsed[0].numConnections === 3 && parsed[1].numConnections === 1 && parsed[2].numConnections === undefined
+                && round[0].numConnections === 3 && round[1].numConnections === 1 && round[2].numConnections === undefined;
+        })(), "任务配置解析/序列化往返保留 numConnections");
+
+        {
+            const SIZE = HASH_MAX_BYTES + 8; // HASH_MAX_BYTES=4MB → 3 个待拉分片
+            const MTIME = 1700000000123;
+            const CHUNK = CHUNK_BYTES;
+            const makeFakeFs = (delayMs: number) => {
+                const requested: number[] = [];
+                const appended: number[] = [];
+                let active = 0;
+                let maxActive = 0;
+                let partLen = 0;
+                let committedSize = -1;
+                let localStat: any = null;
+                const gate = delayMs > 0 ? new Promise<void>(resolve => setTimeout(resolve, delayMs)) : null;
+                const localFs: SyncFs = {
+                    async scan() { return {}; },
+                    async read() { return {dataBase64: "", size: 0}; },
+                    async write() { /* 仅拉取 */ },
+                    async stat(_root, rel) { return rel === "big.bin" ? localStat : null; },
+                    async partSize() { return partLen; },
+                    async appendPart() { throw new Error("期望走 appendPartBytes"); },
+                    async appendPartBytes(_root, _rel, bytes, offset) {
+                        if (offset !== partLen) throw new Error(`offset ${offset} != partLen ${partLen}`);
+                        appended.push(offset);
+                        partLen = offset + bytes.length;
+                        return partLen;
+                    },
+                    async appendZeroPart() { throw new Error("非零分片不应走 appendZeroPart"); },
+                    async commitPart(_root, _rel, total) {
+                        committedSize = partLen;
+                        localStat = {size: total, mtimeMs: MTIME};
+                        return {size: total, mtimeMs: MTIME};
+                    },
+                    async dropPart() { partLen = 0; },
+                };
+                const remote: RemoteFs = {
+                    async list() { return {"big.bin": {size: SIZE, mtimeMs: MTIME}}; },
+                    async read() { throw new Error("流式拉取不应走整文件 read"); },
+                    async write() { throw new Error("仅拉取不应写远端"); },
+                    async remove() { throw new Error("仅拉取不应删远端"); },
+                    async readRange(_rel, offset, length) {
+                        requested.push(offset);
+                        active++;
+                        if (active > maxActive) maxActive = active;
+                        try {
+                            if (gate) await gate;
+                            const want = Math.min(length, SIZE - offset);
+                            return {bytes: new Uint8Array(want), size: want, total: SIZE, mtimeMs: MTIME, eof: offset + want >= SIZE};
+                        } finally {
+                            active--;
+                        }
+                    },
+                };
+                return {localFs, remote, requested, appended, get maxActive() { return maxActive; }, get committedSize() { return committedSize; }};
+            };
+            const runPull = async (taskId: string, blockPullOrder: LanSyncBlockPullOrder, numConnections: number | undefined, remoteIdentity: string, delayMs: number): Promise<any> => {
+                const fake = makeFakeFs(delayMs);
+                const plugin = {config: {}, saveData: async () => undefined} as any;
+                try {
+                    const rep = await runThreeWaySync(plugin, {
+                        taskId,
+                        localRoot: "mem://num-conn-0639",
+                        localFs: fake.localFs,
+                        remote: fake.remote,
+                        remoteIdentity,
+                        direction: "pull",
+                        rules: {includeRules: "", excludeRules: ""},
+                        blockPullOrder,
+                        ...(numConnections === undefined ? {} : {numConnections}),
+                    });
+                    return {rep, requested: fake.requested, appended: fake.appended, maxActive: fake.maxActive, committedSize: fake.committedSize};
+                } finally {
+                    try { await clearSyncBaseline(plugin, taskId); } catch { /* 忽略 */ }
+                    try { await clearLanFailedItems(plugin, taskId); } catch { /* 忽略 */ }
+                }
+            };
+            const appendExpect = [0, CHUNK, CHUNK * 2];
+
+            const seq = await runPull("lan-sync-num-conn-0639-seq", "inOrder", 3, "mem://remote-num-conn-0639", 25);
+            record("parallel_in_order_pull_uses_configured_connections_and_appends_in_order",
+                seq.rep.pulled.includes("big.bin") && seq.committedSize === SIZE && seq.maxActive === 3
+                && JSON.stringify(seq.requested) === JSON.stringify(appendExpect)
+                && JSON.stringify(seq.appended) === JSON.stringify(appendExpect),
+                JSON.stringify({maxActive: seq.maxActive, requested: seq.requested, appended: seq.appended, size: SIZE, chunk: CHUNK}));
+
+            const std2 = await runPull("lan-sync-num-conn-0639-std2", "standard", 2, "!!!", 25);
+            const stdReq = [CHUNK * 2, 0, CHUNK];
+            record("parallel_standard_pull_reorders_requests_and_caps_concurrency",
+                std2.rep.pulled.includes("big.bin") && std2.committedSize === SIZE && std2.maxActive === 2
+                && JSON.stringify(std2.requested) === JSON.stringify(stdReq)
+                && JSON.stringify(std2.appended) === JSON.stringify(appendExpect),
+                JSON.stringify({maxActive: std2.maxActive, requested: std2.requested, expectedRequested: stdReq, appended: std2.appended}));
+
+            const dflt = await runPull("lan-sync-num-conn-0639-default", "standard", undefined, "!!!", 10);
+            record("default_single_connection_keeps_sequential_pull",
+                dflt.rep.pulled.includes("big.bin") && dflt.committedSize === SIZE && dflt.maxActive === 1
+                && JSON.stringify(dflt.requested) === JSON.stringify(stdReq)
+                && JSON.stringify(dflt.appended) === JSON.stringify(appendExpect),
+                JSON.stringify({maxActive: dflt.maxActive, requested: dflt.requested, appended: dflt.appended}));
+
+            const clamped = await runPull("lan-sync-num-conn-0639-clamped", "inOrder", 99, "mem://remote-num-conn-0639", 15);
+            record("num_connections_clamped_to_max_eight",
+                clamped.rep.pulled.includes("big.bin") && clamped.committedSize === SIZE
+                && clamped.maxActive === 3 && JSON.stringify(clamped.appended) === JSON.stringify(appendExpect),
+                JSON.stringify({maxActive: clamped.maxActive, configuredLimit: LAN_SYNC_NUM_CONNECTIONS_MAX, chunks: 3}));
+        }
+    } catch (e: any) {
+        record("num_connections_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
 }

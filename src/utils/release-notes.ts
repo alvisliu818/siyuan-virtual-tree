@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.639",
+        title: "局域网同步分片并行拉取连接数（NumConnections）",
+        body: [
+            "- 参考 Syncthing DeviceConfiguration.NumConnections 语义：任务级 numConnections（空/0/负数回退 1；1~8，超过 8 封顶），默认 1 保持既有单路顺序与旧任务兼容；大于 1 时按块拉取顺序并发请求分片，收齐整窗后仍按偏移升序写入 .lansync-part，保持断点续传、全零分片、短分片丢弃重试与文件变更校验语义",
+            "- 流式拉取窗口扩大为 max(块拉取顺序窗口 1/4, numConnections)，最多 numConnections 个并发工作协程按重排顺序领取 remote.readRange 请求；任一请求失败立即停止领取新分片并等待在途请求结束后抛出错误；仍走接收限速器与重试包装，并行内存窗口最高约 32MB（8 路 × 4MB，与默认拉取待写入预算一致）",
+            "- 任务对话框「块拉取顺序」后新增「分片并行连接」数字输入（1~8，留空为 1）；任务列表摘要显示「并行 N 路」，诊断摘要与 JSON 导出展示 numConnections 与 numConnectionsLabel（NumConnections）",
+            "- 新增 lanSyncNumConnections0639ForTest() 6 项自检（规范化与标签、任务配置解析/序列化往返、并行 inOrder 并发数与顺序落盘、并行 standard 重排请求与并发上限、默认单路保持顺序、超限封顶 8 路），由 lanSyncNumConnections0639ForTestHook() 暴露；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.638",
         title: "局域网同步块拉取顺序（BlockPullOrder）",
         body: [
