@@ -425,6 +425,8 @@ export interface EditorConfig {
     lanDiscoveryMulticast?: boolean;
     /** 局域网设备发现 IPv6 组播地址（参考 Syncthing LocalAnnMCAddr；留空 = [ff12::8384]:发现端口；可填 [组播组]:端口） */
     lanDiscoveryMulticastAddr?: string;
+    /** 局域网发现公告是否携带本机网卡地址（参考 Syncthing Options.AnnounceLANAddresses；默认开；关闭后公告不附带 addrs，对端按数据包来源地址识别） */
+    lanDiscoveryAnnounceAddresses?: boolean;
     /** 局域网设备发现在线超时秒（参考 LocalSend discoveryTimeout；默认 20；5~300） */
     lanDiscoveryTimeoutSec?: number;
     /** 局域网设备发现网卡白名单（参考 LocalSend networkWhitelist；逗号/分号/换行分隔，支持 192.168.1.*；留空不限制） */
@@ -1080,6 +1082,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanDiscoveryIntervalSec: 5,      // 局域网发现广播间隔秒（参考 Syncthing 本地发现间隔）
     lanDiscoveryMulticast: true,     // 局域网发现 IPv6 组播默认开启（参考 Syncthing LocalAnnMCAddr）
     lanDiscoveryMulticastAddr: "",   // 空 = [ff12::8384]:发现端口（参考 Syncthing LocalAnnMCAddr）
+    lanDiscoveryAnnounceAddresses: true, // 发现公告携带本机网卡地址（参考 Syncthing AnnounceLANAddresses；默认开启）
     lanDiscoveryTimeoutSec: 20,      // 在线设备超时秒（参考 LocalSend discoveryTimeout）
     lanDiscoveryInterfaceWhitelist: "", // 发现网卡白名单（参考 LocalSend networkWhitelist；空 = 不限制）
     lanDiscoveryInterfaceBlacklist: "", // 发现网卡黑名单（参考 LocalSend networkBlacklist；空 = 不限制）

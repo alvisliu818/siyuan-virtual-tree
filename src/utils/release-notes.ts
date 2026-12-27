@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.656",
+        title: "发现公告本机地址开关（Syncthing AnnounceLANAddresses）",
+        body: [
+            "- 参考 Syncthing 既有提交 b19b5c95d（lib/connections: Announce LAN addresses by default (fixes #6928) (#6896)）与 Options.AnnounceLANAddresses：设置页新增全局开关「发现公告携带本机地址」（默认开启），开启时局域网发现公告的 addrs 字段附带本机参与发现的网卡地址",
+            "- 关闭后发现公告不再携带 addrs 列表，其他设备仍可按 UDP 数据包来源地址发现本机，但不会从公告获知本机其他网卡地址；不影响手动填写的地址/连接串、服务监听地址与网页互传地址；保存设置后立即重启发现服务",
+            "- 配置备份导出/导入保留 lanDiscoveryAnnounceAddresses 开关，局域网诊断报告显示当前状态；新增 lanDiscoveryAnnounceAddresses0656ForTest() 6 项自检与 lanDiscoveryAnnounceAddresses0656ForTestHook()；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.655",
         title: "局域网同步基于上一版哈希改进冲突检测（Syncthing PreviousBlocksHash）",
         body: [

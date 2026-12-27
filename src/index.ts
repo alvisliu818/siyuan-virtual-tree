@@ -375,7 +375,7 @@ import {refreshLanFolderHealth} from "./api/lan-sync-health";
 import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget, noteLanSystemError, getLanSystemErrors, getLanSystemErrorCount, clearLanSystemErrors, restoreLanSystemErrorsForTest, resetLanSystemErrorsForTest, formatLanSystemErrorLine, formatLanSystemErrorDetail} from "./api/lan-sync-stats";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {restartLocalSendHttpsServer, probeLanSyncServerListener, simulateLanSyncServerListenerDeathForTest, lanSyncWalkTransientMissingForTest, readLanSyncBodyForTest, attachLanSyncExpectContinueGuardForTest, lanSyncBodyErrorStatus, lanSyncRequestBodyLimitsForTest, lanSyncPathSafety0571ForTest, lanSyncIgnoreDelete0575ForTest, lanSyncBlockHash0582ForTest, lanSyncScanAbort0583ForTest, lanSyncFsGuards0584ForTest, lanSyncZeroSize0585ForTest, lanSyncHardening0586ForTest, lanSyncWriteProtocol0587ForTest, lanSyncShortcutVerify0588ForTest, lanSyncIgnoreUnicode0589ForTest, lanSyncScanErrorGuard0590ForTest, lanSyncRootConfinement0591ForTest, lanSyncRemoteScanErrorGuard0592ForTest, lanSyncRootWatchAggregator0593ForTest, lanSyncExternalVersionCommand0594ForTest, lanSyncServerAcceptResilience0601ForTest, lanSyncRemoteListStrict0602ForTest, lanSyncRootFoldRel0603ForTest, lanSyncPausedDialFilter0603ForTest, lanSyncDuration0604ForTest, pruneLanSyncVersionEmptyDirs, lanSyncVersionDirCleanup0612ForTest, lanSyncVersionMaxSize0616ForTest, lanSyncImportReset0617ForTest, lanSyncReceiveOnlyReconcile0631ForTest, lanSyncPermissions0632ForTest, lanSyncOwnership0633ForTest, lanSyncCrossOwnership0634ForTest, lanSyncCrossXattrs0635ForTest, lanSyncSparseZero0636ForTest, lanSyncIgnorePerms0637ForTest, lanSyncBlockPullOrder0638ForTest, lanSyncNumConnections0639ForTest, lanSyncHashers0640ForTest, lanSyncCopiers0641ForTest, lanSyncBlockIndex0642ForTest, lanSyncFolderEncrypt0643ForTest, lanSyncUntrustedLink0644ForTest, lanSyncAllowedNetworks0645ForTest, getLanLinkAllowedNetworkRejectStatsForTest, resetLanLinkAllowedNetworkRejectStatsForTest, lanSyncAutoAcceptFolders0646ForTest, getLanAutoAcceptStatsForTest, resetLanAutoAcceptStatsForTest, lanSyncIntroducer0647ForTest, lanSyncIntroducerUntrusted0648ForTest, lanSyncOwnership0649ForTest, lanSyncTaskEdit0650ForTest, lanSyncDeleteConflictWins0651ForTest, lanSyncConflictPrevHash0655ForTest} from "./api/lan-sync";
-import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalDeviceId, lanLocalIPv4, generateLanDeviceAlias, lanLocalSystemName, parseLanSystemNameFromUserAgent, getLanDiscoveryDebug, announceLanDiscoveryNow, buildLanDiscoveryCacheSnapshot, clearLanDiscoveryDebugLogs, getLanDiscoveryDebugLogCount, listLanDiscoveryDebugLogs, recordLanDiscoveryDebugLog, resetLanDiscoveryDebugLogsForTest, formatLanDiscoveryDebugLogLine, formatLanDiscoveryDebugLogsForCopy, formatLanDiscoveryDebugLogTime, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryTimeoutSec, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, isLanInterfaceFilterAllowed, lanDeviceType, lanDeviceModel, getLanDiscoverySettings, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_DEFAULT, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, LOCALSEND_ANNOUNCE_DELAYS_MS, injectLanLocalSendAnnouncementForTest, buildLocalSendAnnouncementForTest, generateLocalSendIdentity, verifyLocalSendSelfSignedCert, getLocalSendIdentity, resetLocalSendIdentityCacheForTest, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, LS_HTTPS_DEFAULT_PORT, listLanDiscoveryRecords, resetLanDiscoveryStoreForTest, getLanDeviceDiscoveryRecord, getLanDeviceBestChannel, getLanDeviceReachability, computeLanDiscoveryReachability, getLanDeviceChannel, clearLanDeviceDiscoveryLogs, recordLanDeviceMulticast, recordLanDeviceReached, recordLanDeviceInbound, recordLanDeviceOutbound, resolveLanPreferredBaseUrl, listLanNetworkInterfaces, buildLanNetworkInterfacePreview, getLocalSendIdentityDetails, resetLocalSendIdentity, applyCustomLocalSendIdentity, validateCustomLocalSendIdentity, lanTempCustomCert0597ForTest, lanDiscoveryInterfaceGuard0598ForTest, lanTempCustomCertKeyType0599ForTest, lanSyncRemoteText0605ForTest} from "./api/lan-sync-discovery";
+import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalDeviceId, lanLocalIPv4, generateLanDeviceAlias, lanLocalSystemName, parseLanSystemNameFromUserAgent, getLanDiscoveryDebug, announceLanDiscoveryNow, buildLanDiscoveryCacheSnapshot, clearLanDiscoveryDebugLogs, getLanDiscoveryDebugLogCount, listLanDiscoveryDebugLogs, recordLanDiscoveryDebugLog, resetLanDiscoveryDebugLogsForTest, formatLanDiscoveryDebugLogLine, formatLanDiscoveryDebugLogsForCopy, formatLanDiscoveryDebugLogTime, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryTimeoutSec, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, isLanInterfaceFilterAllowed, lanDeviceType, lanDeviceModel, getLanDiscoverySettings, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_DEFAULT, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, LOCALSEND_ANNOUNCE_DELAYS_MS, injectLanLocalSendAnnouncementForTest, buildLocalSendAnnouncementForTest, buildLanDiscoveryPacketForTest, generateLocalSendIdentity, verifyLocalSendSelfSignedCert, getLocalSendIdentity, resetLocalSendIdentityCacheForTest, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, LS_HTTPS_DEFAULT_PORT, listLanDiscoveryRecords, resetLanDiscoveryStoreForTest, getLanDeviceDiscoveryRecord, getLanDeviceBestChannel, getLanDeviceReachability, computeLanDiscoveryReachability, getLanDeviceChannel, clearLanDeviceDiscoveryLogs, recordLanDeviceMulticast, recordLanDeviceReached, recordLanDeviceInbound, recordLanDeviceOutbound, resolveLanPreferredBaseUrl, listLanNetworkInterfaces, buildLanNetworkInterfacePreview, getLocalSendIdentityDetails, resetLocalSendIdentity, applyCustomLocalSendIdentity, validateCustomLocalSendIdentity, lanTempCustomCert0597ForTest, lanDiscoveryInterfaceGuard0598ForTest, lanTempCustomCertKeyType0599ForTest, lanSyncRemoteText0605ForTest} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, describeLanWatcherIssue, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions, formatLanRunDecision, getLanRunConditionAllow, getLanRunConditionSkip, isLanRunMinBatteryDisabledByPowerSource, lanTempMinBattery0615ForTest} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
@@ -2525,6 +2525,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanDiscoveryInterfaceBlacklistInput?: HTMLInputElement | HTMLTextAreaElement;
     private lanDiscoveryMulticastInput?: HTMLInputElement;
     private lanDiscoveryMulticastAddrInput?: HTMLInputElement;
+    private lanDiscoveryAnnounceAddressesInput?: HTMLInputElement;
     private lanSyncMobileMaxInput?: HTMLSelectElement;
     private syncIgnorePathInput?: HTMLInputElement;
     private lanSyncAgentEnabledInput?: HTMLInputElement;
@@ -13145,6 +13146,70 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return lanDiscoveryInterfaceGuard0598ForTest();
     }
 
+    /** 0.6.656 自检：发现公告携带本机网卡地址开关（参考 Syncthing Options.AnnounceLANAddresses）。 */
+    async lanDiscoveryAnnounceAddresses0656ForTestHook(): Promise<any> {
+        const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+        const add = (name: string, pass: boolean, detail?: any): void => {
+            checks.push({name, pass: pass === true, detail});
+        };
+        const plugin = this as any;
+        const origConfig = plugin.config;
+        const origHasOwn = !!origConfig && Object.prototype.hasOwnProperty.call(origConfig, "lanDiscoveryAnnounceAddresses");
+        const origValue = origConfig?.lanDiscoveryAnnounceAddresses;
+        try {
+            const parsePacket = (raw: string): any => {
+                try { return JSON.parse(String(raw || "{}")); } catch { return null; }
+            };
+            const defaultPacket = parsePacket(buildLanDiscoveryPacketForTest(plugin, {lanDiscoveryAnnounceAddresses: undefined}));
+            add("default_includes_addrs", !!defaultPacket && Array.isArray(defaultPacket.addrs), defaultPacket?.addrs);
+            const truePacket = parsePacket(buildLanDiscoveryPacketForTest(plugin, {lanDiscoveryAnnounceAddresses: true}));
+            add("explicit_true_includes_addrs", !!truePacket && Array.isArray(truePacket.addrs)
+                && JSON.stringify(truePacket.addrs) === JSON.stringify(defaultPacket?.addrs), truePacket?.addrs);
+            const falsePacket = parsePacket(buildLanDiscoveryPacketForTest(plugin, {lanDiscoveryAnnounceAddresses: false}));
+            add("false_omits_addrs", !!falsePacket && !Object.prototype.hasOwnProperty.call(falsePacket, "addrs"), falsePacket ? Object.keys(falsePacket) : null);
+            add("false_keeps_beacon_fields", !!falsePacket && !!falsePacket.magic && falsePacket.v === 1
+                && typeof falsePacket.id === "string" && falsePacket.id.length > 0
+                && typeof falsePacket.name === "string" && typeof falsePacket.port === "number"
+                && Array.isArray(falsePacket.roots) && !!falsePacket.temp && Array.isArray(falsePacket.agents)
+                && typeof falsePacket.ts === "number", falsePacket);
+            const untouched = origConfig ? origConfig.lanDiscoveryAnnounceAddresses === origValue : true;
+            add("helper_keeps_config_untouched", untouched, {origValue, after: origConfig?.lanDiscoveryAnnounceAddresses});
+            let backupOk = false;
+            let backupDetail: any = null;
+            if (origConfig) {
+                origConfig.lanDiscoveryAnnounceAddresses = false;
+                const exported = serializeLanSyncConfigBackup(plugin);
+                const exportedCfg = JSON.parse(exported.json).config || {};
+                const dstFalse: any = {config: {lanDiscoveryAnnounceAddresses: true}};
+                await applyLanSyncConfigBackup(dstFalse, exported.json);
+                origConfig.lanDiscoveryAnnounceAddresses = true;
+                const exportedTrue = serializeLanSyncConfigBackup(plugin);
+                const exportedCfgTrue = JSON.parse(exportedTrue.json).config || {};
+                const dstTrue: any = {config: {lanDiscoveryAnnounceAddresses: false}};
+                await applyLanSyncConfigBackup(dstTrue, exportedTrue.json);
+                backupOk = exportedCfg.lanDiscoveryAnnounceAddresses === false
+                    && (dstFalse.config || {}).lanDiscoveryAnnounceAddresses === false
+                    && exportedCfgTrue.lanDiscoveryAnnounceAddresses === true
+                    && (dstTrue.config || {}).lanDiscoveryAnnounceAddresses === true;
+                backupDetail = {
+                    exportedFalse: exportedCfg.lanDiscoveryAnnounceAddresses,
+                    importedFalse: (dstFalse.config || {}).lanDiscoveryAnnounceAddresses,
+                    exportedTrue: exportedCfgTrue.lanDiscoveryAnnounceAddresses,
+                    importedTrue: (dstTrue.config || {}).lanDiscoveryAnnounceAddresses,
+                };
+            }
+            add("backup_roundtrip_preserves_switch", backupOk, backupDetail);
+        } catch (e) {
+            add("hook_exception", false, String((e as Error)?.stack || e));
+        } finally {
+            if (origConfig) {
+                if (origHasOwn) origConfig.lanDiscoveryAnnounceAddresses = origValue;
+                else delete origConfig.lanDiscoveryAnnounceAddresses;
+            }
+        }
+        return {skipped: false, checks, ok: checks.length === 6 && checks.every(c => c.pass === true)};
+    }
+
     /** 0.6.599 自检：拒绝 Android 无法连接的自定义 HTTPS 证书公钥类型。 */
     async lanTempCustomCertKeyType0599ForTestHook(): Promise<any> {
         return await lanTempCustomCertKeyType0599ForTest(this as any);
@@ -22402,6 +22467,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanDiscoveryMulticastAddrInput.placeholder = "默认 [ff12::8384]:发现端口";
         addRow("lanSync", "IPv6 组播地址", "参考 Syncthing LocalAnnMCAddr：格式为 IPv6 组播组或 [组播组]:端口，例如 ff12::8384 或 [ff12::8384]:39098；留空跟随设备发现 UDP 端口，组播组必须在 ff00::/8 范围内，自定义端口范围 1024~65535", this.lanDiscoveryMulticastAddrInput);
 
+        this.lanDiscoveryAnnounceAddressesInput = document.createElement("input");
+        this.lanDiscoveryAnnounceAddressesInput.id = "syfe-ls-settings-discovery-announce-addresses";
+        this.lanDiscoveryAnnounceAddressesInput.type = "checkbox";
+        this.lanDiscoveryAnnounceAddressesInput.className = "b3-switch";
+        addRow("lanSync", "发现公告携带本机地址", "参考 Syncthing Options.AnnounceLANAddresses（b19b5c95d）：默认开启，局域网发现公告的 addrs 字段附带本机参与发现的网卡地址；关闭后公告不再携带 addrs 列表，其他设备仍可按 UDP 数据包来源地址发现本机，但不会从公告获知本机其他网卡地址；不影响手动填写的地址/连接串、服务监听地址与网页互传地址；保存设置后立即重启发现服务", this.lanDiscoveryAnnounceAddressesInput);
+
         this.lanDiscoveryInterfaceWhitelistInput = document.createElement("textarea");
         this.lanDiscoveryInterfaceWhitelistInput.id = "syfe-ls-settings-discovery-interface-whitelist";
         this.lanDiscoveryInterfaceWhitelistInput.className = "b3-text-field";
@@ -23485,6 +23556,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanDiscoveryInterfaceBlacklistInput) this.lanDiscoveryInterfaceBlacklistInput.value = normalizeLanDiscoveryInterfaceList(this.config.lanDiscoveryInterfaceBlacklist).join(", ");
         if (this.lanDiscoveryMulticastInput) this.lanDiscoveryMulticastInput.checked = this.config.lanDiscoveryMulticast !== false;
         if (this.lanDiscoveryMulticastAddrInput) this.lanDiscoveryMulticastAddrInput.value = String(this.config.lanDiscoveryMulticastAddr || "");
+        if (this.lanDiscoveryAnnounceAddressesInput) this.lanDiscoveryAnnounceAddressesInput.checked = this.config.lanDiscoveryAnnounceAddresses !== false;
         if (this.lanSyncMobileMaxInput) this.lanSyncMobileMaxInput.value = String(this.config.lanSyncMobileMaxMb || 20);
         if (this.syncIgnorePathInput) this.syncIgnorePathInput.value = this.config.syncIgnorePath ?? DEFAULT_SYNC_IGNORE_PATH;
         if (this.odSyncOnStartupInput) this.odSyncOnStartupInput.checked = this.config.odSyncOnStartup === true;
@@ -24382,6 +24454,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanDiscoveryInterfaceBlacklist: normalizeLanDiscoveryInterfaceList(this.lanDiscoveryInterfaceBlacklistInput?.value ?? this.config.lanDiscoveryInterfaceBlacklist).join(", "),
             lanDiscoveryMulticast: this.lanDiscoveryMulticastInput?.checked ?? this.config.lanDiscoveryMulticast !== false,
             lanDiscoveryMulticastAddr: normalizeLanDiscoveryMulticastAddr(this.lanDiscoveryMulticastAddrInput?.value ?? this.config.lanDiscoveryMulticastAddr),
+            lanDiscoveryAnnounceAddresses: this.lanDiscoveryAnnounceAddressesInput?.checked ?? this.config.lanDiscoveryAnnounceAddresses !== false,
             // 任务列表由「同步任务管理」对话框维护,设置保存时原样保留
             lanSyncTasks: this.config.lanSyncTasks || "",
             // 独立共享根由「共享根管理」对话框维护

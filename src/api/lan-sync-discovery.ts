@@ -3558,7 +3558,13 @@ function sharedRoots(): LanPeerRoot[] {
     return out;
 }
 
+/** 发现公告是否携带本机网卡地址（参考 Syncthing Options.AnnounceLANAddresses；默认开启，仅显式 false 关闭）。 */
+function discoveryAnnounceAddressesEnabled(): boolean {
+    return pluginRef?.config?.lanDiscoveryAnnounceAddresses !== false;
+}
+
 function discoveryAdvertisedAddresses(): string[] {
+    if (!discoveryAnnounceAddressesEnabled()) return [];
     const out = localIPv4().slice();
     for (const entry of ipv6InterfaceEntries()) {
         if (!entry.routable || isVirtualInterface(entry.name, entry.mac)) continue;
@@ -3577,6 +3583,7 @@ function packet(): Uint8Array {
         pinRequired: a.pinRequired === true,
         senderId: String(a.senderId || ""),
     }));
+    const announceAddresses = discoveryAnnounceAddressesEnabled();
     const payload = JSON.stringify({
         magic: MAGIC,
         v: 1,
@@ -3588,7 +3595,7 @@ function packet(): Uint8Array {
             ? {enabled: true, token: String(pluginRef?.config?.lanTempToken || ""), pinRequired: tempPinRequired, senderId: deviceId()}
             : {enabled: false},
         agents,
-        addrs: discoveryAdvertisedAddresses(),
+        ...(announceAddresses ? {addrs: discoveryAdvertisedAddresses()} : {}),
         ts: Date.now(),
     });
     return new Uint8Array(new TextEncoder().encode(payload));
@@ -3987,6 +3994,19 @@ export function buildLocalSendAnnouncementForTest(): string {
         return packet ? new TextDecoder().decode(packet) : "";
     } catch {
         return "";
+    }
+}
+
+/** 测试用：构建当前局域网发现公告 JSON（参考 Syncthing Options.AnnounceLANAddresses；不发送数据包）。 */
+export function buildLanDiscoveryPacketForTest(plugin?: any, configOverride?: Record<string, any>): string {
+    const prevRef = pluginRef;
+    try {
+        if (plugin) {
+            pluginRef = configOverride ? {...plugin, config: {...(plugin.config || {}), ...configOverride}} : plugin;
+        }
+        return new TextDecoder().decode(packet());
+    } finally {
+        pluginRef = prevRef;
     }
 }
 
