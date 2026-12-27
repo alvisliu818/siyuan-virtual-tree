@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.607",
+        title: "发送端上传文件名 NFC 归一",
+        body: [
+            "- 参考 LocalSend 既有提交 `58955fd5`（文件名 NFC 归一）与 `send_controller/dto_v2` 上传字典构造，新增 `buildLocalSendPrepareUploadPayload` 统一生成 `/api/localsend/v2/prepare-upload` 的 `fileIds`、`filesDto` 与 `messagePreview`；发送端每个文件的 `fileName` 在发出前经 `normalizeLanTempWireFileName` 做 NFC 归一并按 1024 字符截断，避免 macOS 等来源的分解韩文、重音字符文件名在 Windows 对端显示为拆开字母，本地扫描路径 `scan[].rel` 仍保持原样用于上传读取与进度展示",
+            "- 保持上传 DTO 边界不变：仅单个文本文件且内容 ≤16 KiB、不含 NUL 时才附带内联 `preview`，多文件、非文本、超限或空预览均不写入 `preview`；`sha256` 与 `metadata.modified/accessed` 照旧传递，缺失或非法 `mtimeMs` 回退当前时间",
+            "- 新增 `lanTempWireNames0607ForTest`（4 项跨端纯逻辑：DTO 文件名 NFC 归一且源路径不变、先 NFC 再按 1024 截断、内联预览仅限单个短文本、多个文件 ID 顺序与缺省元数据）并接入 `src/index.ts` 的 `lanTempWireNames0607ForTestHook`；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.606",
         title: "接收快捷键聚焦边界与相对路径加固",
         body: [

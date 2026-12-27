@@ -2606,6 +2606,137 @@ export function lanTempReceiveShortcut0606ForTest(): any {
     return {skipped: false, checks, ok: checks.every(c => c.pass)};
 }
 
+export interface LanTempPrepareUploadFileInput {
+    rel: string;
+    size: number;
+    mtimeMs?: number;
+    atimeMs?: number;
+    sha256?: string;
+}
+
+/**
+ * 构造第三方互传 v2 prepare-upload 的 files 字典（参考 LocalSend send_controller/dto_v2）：
+ * - 单文本文件且 ≤16 KiB 时附带 preview，官方客户端会内联展示为文本消息；
+ * - 发送端 DTO 文件名先归一为 NFC，避免源磁盘上的分解字符（如 macOS 文件名）让对端在 Windows 上显示异常。
+ */
+export function buildLocalSendPrepareUploadPayload(
+    scan: LanTempPrepareUploadFileInput[],
+    opts?: {messagePreview?: string},
+): {fileIds: string[]; filesDto: Record<string, any>; messagePreview: string} {
+    const list = Array.isArray(scan) ? scan : [];
+    const previewInput = opts?.messagePreview;
+    const messagePreview = list.length === 1
+        && guessLocalSendFileType(String(list[0].rel || "")).toLowerCase().startsWith("text/")
+        && typeof previewInput === "string"
+        && !!previewInput
+        && !previewInput.includes("\0")
+        && tempUtf8ByteLength(previewInput) <= LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES
+        ? previewInput
+        : "";
+    const fileIds: string[] = [];
+    const filesDto: Record<string, any> = {};
+    for (let i = 0; i < list.length; i++) {
+        const f = list[i];
+        const fid = `f${i}`;
+        fileIds.push(fid);
+        const modifiedMs = Number.isFinite(f.mtimeMs) && Number(f.mtimeMs) > 0 ? Number(f.mtimeMs) : Date.now();
+        filesDto[fid] = {
+            id: fid,
+            fileName: normalizeLanTempWireFileName(String(f.rel ?? "")),
+            size: f.size,
+            fileType: guessLocalSendFileType(String(f.rel || "")),
+            ...(messagePreview ? {preview: messagePreview} : {}),
+            ...(f.sha256 ? {sha256: f.sha256} : {}),
+            metadata: buildLocalSendFileMetadata(modifiedMs, f.atimeMs),
+        };
+    }
+    return {fileIds, filesDto, messagePreview};
+}
+
+/** 测试用：0.6.607 发送端 prepare-upload DTO 文件名 NFC 归一、截断顺序与预览/元数据边界（参考 LocalSend 58955fd5 / send_controller dto_v2）。 */
+export function lanTempWireNames0607ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const rec = (name: string, pass: boolean, detail: any = ""): void => {
+        checks.push({name, pass: !!pass, detail: typeof detail === "string" ? detail.slice(0, 500) : JSON.stringify(detail).slice(0, 500)});
+    };
+    const hasOwn = (obj: any, key: string): boolean => !!obj && Object.prototype.hasOwnProperty.call(obj, key);
+    try {
+        const nfd = "cafe\u0301/docs/\u1112\u1161\u11ab\u1100\u1173\u11af \u1102\u1161\u11af.txt";
+        const nfc = nfd.normalize("NFC");
+        const hash = "ab".repeat(32);
+        const input = {rel: nfd, size: 12, mtimeMs: 1700000000000, atimeMs: 1700000001000, sha256: hash};
+        const built = buildLocalSendPrepareUploadPayload([input], {messagePreview: "hello"});
+        const dto = built.filesDto.f0;
+        rec("upload_dto_file_name_normalized_nfc",
+            nfd !== nfc && built.fileIds.length === 1 && built.fileIds[0] === "f0"
+            && dto?.fileName === nfc && input.rel === nfd
+            && dto?.size === 12 && dto?.sha256 === hash && dto?.preview === "hello"
+            && dto?.metadata?.modified === new Date(1700000000000).toISOString()
+            && dto?.metadata?.accessed === new Date(1700000001000).toISOString(),
+            {wire: dto?.fileName, expected: nfc, sameAsNfc: dto?.fileName === nfc, originalKept: input.rel === nfd});
+    } catch (e: any) {
+        rec("upload_dto_file_name_normalized_nfc", false, String(e?.stack || e));
+    }
+    try {
+        const nfdStem = "a".repeat(1023) + "e\u0301";
+        const nfcStem = nfdStem.normalize("NFC");
+        const built = buildLocalSendPrepareUploadPayload([{rel: nfdStem, size: 1}], {});
+        const wire = String(built.filesDto.f0?.fileName || "");
+        rec("upload_dto_normalizes_before_cap",
+            nfdStem.length === 1025 && nfcStem.length === 1024
+            && wire.length === 1024 && wire === nfcStem && wire.endsWith("\u00e9"),
+            {rawLen: nfdStem.length, nfcLen: nfcStem.length, wireLen: wire.length, tail: wire.slice(-4)});
+    } catch (e: any) {
+        rec("upload_dto_normalizes_before_cap", false, String(e?.stack || e));
+    }
+    try {
+        const single = buildLocalSendPrepareUploadPayload([{rel: "note.txt", size: 5}], {messagePreview: "短文"});
+        const multi = buildLocalSendPrepareUploadPayload([{rel: "a.txt", size: 1}, {rel: "b.txt", size: 2}], {messagePreview: "hello"});
+        const binary = buildLocalSendPrepareUploadPayload([{rel: "photo.bin", size: 3}], {messagePreview: "hello"});
+        const oversize = buildLocalSendPrepareUploadPayload([{rel: "note.txt", size: 5}], {messagePreview: "x".repeat(LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES + 1)});
+        const nul = buildLocalSendPrepareUploadPayload([{rel: "note.txt", size: 5}], {messagePreview: "a\u0000b"});
+        const empty = buildLocalSendPrepareUploadPayload([{rel: "note.txt", size: 5}], {messagePreview: ""});
+        const ok = single.messagePreview === "短文" && single.filesDto.f0?.preview === "短文"
+            && multi.messagePreview === "" && !hasOwn(multi.filesDto.f0, "preview") && !hasOwn(multi.filesDto.f1, "preview")
+            && binary.messagePreview === "" && !hasOwn(binary.filesDto.f0, "preview")
+            && oversize.messagePreview === "" && !hasOwn(oversize.filesDto.f0, "preview")
+            && nul.messagePreview === "" && !hasOwn(nul.filesDto.f0, "preview")
+            && empty.messagePreview === "" && !hasOwn(empty.filesDto.f0, "preview");
+        rec("upload_dto_preview_only_single_short_text", ok, {
+            single: single.filesDto.f0?.preview,
+            multi: hasOwn(multi.filesDto.f0, "preview"),
+            binary: hasOwn(binary.filesDto.f0, "preview"),
+            oversize: hasOwn(oversize.filesDto.f0, "preview"),
+            nul: hasOwn(nul.filesDto.f0, "preview"),
+            empty: hasOwn(empty.filesDto.f0, "preview"),
+        });
+    } catch (e: any) {
+        rec("upload_dto_preview_only_single_short_text", false, String(e?.stack || e));
+    }
+    try {
+        const built = buildLocalSendPrepareUploadPayload([
+            {rel: "nfd/dir/e\u0301.md", size: 7, mtimeMs: 0, atimeMs: 0},
+            {rel: "plain/\u1112\u1161\u11ab\u1100\u1173\u11af.txt", size: 9, mtimeMs: 1700000005000},
+        ], {});
+        const f0 = built.filesDto.f0;
+        const f1 = built.filesDto.f1;
+        const f0Modified = new Date(f0?.metadata?.modified || "").getTime();
+        rec("upload_dto_multiple_ids_order_and_defaults",
+            JSON.stringify(built.fileIds) === JSON.stringify(["f0", "f1"])
+            && Object.keys(built.filesDto).join(",") === "f0,f1"
+            && f0?.id === "f0" && f1?.id === "f1"
+            && f0?.fileName === "nfd/dir/\u00e9.md" && f1?.fileName === "plain/\ud55c\uae00.txt"
+            && f0?.size === 7 && f1?.size === 9
+            && Number.isFinite(f0Modified) && f0Modified > 0
+            && !hasOwn(f0?.metadata, "accessed")
+            && f1?.metadata?.modified === new Date(1700000005000).toISOString(),
+            {fileIds: built.fileIds, names: [f0?.fileName, f1?.fileName], f0ModifiedOk: Number.isFinite(f0Modified)});
+    } catch (e: any) {
+        rec("upload_dto_multiple_ids_order_and_defaults", false, String(e?.stack || e));
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
 function cleanTempRel(input: string): string {
     return sanitizeLanTempRelPath(input);
 }
@@ -10910,32 +11041,7 @@ async function lanTempLocalSendSendPaths(
         protocol: httpsIdentity ? "https" : "http",
         download: isLanTempDownloadShareActive(),
     };
-    const fileIds: string[] = [];
-    const filesDto: Record<string, any> = {};
-    // 参考 LocalSend send_controller/dto_v2：单文本文件且 ≤16 KiB 时附带 preview，官方客户端会内联展示为文本消息。
-    const messagePreview = scan.length === 1
-        && guessLocalSendFileType(scan[0].rel).toLowerCase().startsWith("text/")
-        && typeof opts.messagePreview === "string"
-        && !!opts.messagePreview
-        && !opts.messagePreview.includes("\0")
-        && tempUtf8ByteLength(opts.messagePreview) <= LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES
-        ? opts.messagePreview
-        : "";
-    for (let i = 0; i < scan.length; i++) {
-        const f = scan[i];
-        const fid = `f${i}`;
-        fileIds.push(fid);
-        const modifiedMs = Number.isFinite(f.mtimeMs) && f.mtimeMs > 0 ? f.mtimeMs : Date.now();
-        filesDto[fid] = {
-            id: fid,
-            fileName: f.rel,
-            size: f.size,
-            fileType: guessLocalSendFileType(f.rel),
-            ...(messagePreview ? {preview: messagePreview} : {}),
-            ...(f.sha256 ? {sha256: f.sha256} : {}),
-            metadata: buildLocalSendFileMetadata(modifiedMs, f.atimeMs),
-        };
-    }
+    const {fileIds, filesDto, messagePreview} = buildLocalSendPrepareUploadPayload(scan, {messagePreview: opts.messagePreview});
     const waitMs = Math.max(5000, Number(opts.waitTimeoutMs) || TEMP_STATUS_WAIT_MS);
     report({
         stage: "waiting",
