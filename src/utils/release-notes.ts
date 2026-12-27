@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.643",
+        title: "局域网同步接收端加密镜像（FolderTypeReceiveEncrypted / EncryptionPassword）",
+        body: [
+            "- 参考 Syncthing FolderTypeReceiveEncrypted / EncryptionPassword：任务字段新增 folderEncryptionPassword（受信任端加密密码）与 receiveEncrypted（对端仅存密文的接收端加密目录标记）；接收端拒绝本机读取/主动同步，受信任端只能「仅推送」",
+            "- 加密格式：PBKDF2-HMAC-SHA256（100000 次，任务 id 盐）派生 256-bit 密钥；文件按 4 MiB 明文块独立 AES-256-GCM 加密（每块 12 字节随机 nonce + 16 字节标签，AAD 绑定路径与块号）；相对路径经 HMAC-SHA256 映射为 32 位十六进制 id，远端仅保存 .lanenc/index.enc 加密索引与 .lanenc/files/<id>.bin 密文",
+            "- RemoteFs 加密包装层支持整文件写入、4 MiB 对齐分片续传上传（uploadOffset / writeRange 明文↔密文偏移映射）、分片流式拉取与跨块 readRange、stat/remove 与加密索引更新；错误密码读取索引明确报错且不覆盖远端；任务对话框「文件夹行为」新增「接收端加密目录」复选框与加密密码输入框（互斥），任务摘要、诊断摘要与 JSON 导出展示状态（不导出密码）",
+            "- 新增 lanSyncFolderEncrypt0643ForTest() 8 项自检（任务字段往返、PBKDF2/AES-GCM 加解密与篡改/AAD/错误密钥拒绝、接收端/方向守卫、密文镜像推送无明文、拉回逐字节一致含 8MiB+ 流式拉取、错误密码拒绝、跨块 readRange、stat/remove 与索引更新），由 lanSyncFolderEncrypt0643ForTestHook() 暴露；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.642",
         title: "局域网同步块索引与跨文件夹块复用（BlockIndexing / CrossFolderBlockReuse）",
         body: [

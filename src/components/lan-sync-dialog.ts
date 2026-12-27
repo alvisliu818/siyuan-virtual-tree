@@ -672,6 +672,8 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <label class="syfe-lansync__check" title="对应 Syncthing AutoNormalize；默认开启。扫描时自动把非 NFC（Linux/Windows）/非 NFD（macOS）文件名改成规范形式，规范化后同名已存在则跳过该非规范条目"><input id="syfe-ls-auto-normalize" type="checkbox" />自动规范化文件名（Unicode NFC/NFD，默认开启）</label>
                                 <label class="syfe-lansync__check" title="对应 Syncthing BlockIndexing；默认开启：扫描后维护本任务文件 SHA-256 分块索引，拉取大文件时优先复用本任务已有块，并作为跨文件夹块复用的前提；关闭后丢弃/不建立索引"><input id="syfe-ls-block-indexing" type="checkbox" />块索引（BlockIndexing，默认开启）</label>
                                 <label class="syfe-lansync__check" title="对应 Syncthing CrossFolderBlockReuse；默认开启：需本任务与其他任务都开启 BlockIndexing 且其他任务开启本开关，拉取大文件时可复用其他任务块索引中的块"><input id="syfe-ls-cross-folder-block-reuse" type="checkbox" />跨文件夹块复用（CrossFolderBlockReuse，默认开启）</label>
+                                <label class="syfe-lansync__check" title="对应 Syncthing FolderTypeReceiveEncrypted；勾选后该目录只作为对端加密镜像保存 .lanenc 密文与加密索引，本机不读取内容也不主动同步（请在对端受信任任务填写相同密码并用「仅推送」）"><input id="syfe-ls-receive-encrypted" type="checkbox" />接收端加密目录（仅存密文，本机不主动同步）</label>
+                                <input class="b3-text-field" id="syfe-ls-folder-encryption-password" type="password" autocomplete="new-password" placeholder="加密密码（受信任端填写；仅推送，对端只存密文，留空=不加密）" style="flex:1;min-width:260px" title="对应 Syncthing EncryptionPassword：受信任端在推送前把文件按 4MiB 分块用 AES-256-GCM 加密，对端只看得到 .lanenc 密文与不可逆文件 id；本任务仅支持「仅推送」方向" />
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>暂停</span>
@@ -831,6 +833,26 @@ export function openLanSyncDialog(plugin: any): Dialog {
         if (copyLabel) copyLabel.style.opacity = syncOwnershipInput.checked ? "0.55" : "";
     };
     syncOwnershipInput.addEventListener("change", syncOwnershipFieldState);
+    // 接收端加密目录与受信任端加密密码互斥：接收端只存密文，不需要也不能填写密码
+    const receiveEncryptedInput = inputOf("#syfe-ls-receive-encrypted") as HTMLInputElement;
+    const folderEncPasswordInput = inputOf("#syfe-ls-folder-encryption-password") as HTMLInputElement;
+    const syncFolderEncFieldState = (): void => {
+        folderEncPasswordInput.disabled = receiveEncryptedInput.checked;
+        const passLabel = folderEncPasswordInput;
+        passLabel.title = receiveEncryptedInput.checked
+            ? "当前任务为接收端加密目录：仅保存密文，密码请填在受信任端任务里"
+            : "对应 Syncthing EncryptionPassword：受信任端在推送前把文件按 4MiB 分块用 AES-256-GCM 加密，对端只看得到 .lanenc 密文与不可逆文件 id；本任务仅支持「仅推送」方向";
+    };
+    receiveEncryptedInput.addEventListener("change", () => {
+        if (receiveEncryptedInput.checked) folderEncPasswordInput.value = "";
+        syncFolderEncFieldState();
+    });
+    folderEncPasswordInput.addEventListener("input", () => {
+        if (folderEncPasswordInput.value.trim()) {
+            receiveEncryptedInput.checked = false;
+            syncFolderEncFieldState();
+        }
+    });
     q("#syfe-ls-dir").addEventListener("change", () => {
         syncAutoFieldState();
         refreshRunButtons();
@@ -881,7 +903,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         tasksEl.innerHTML = tasks.map(t => `
             <div class="syfe-lansync__task${t.id === currentId ? " syfe-lansync__task--on" : ""}" data-id="${esc(t.id)}">
                 <span class="syfe-lansync__task-name">${esc(t.name || t.id)}</span>
-                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.ignorePermissions ? " · 忽略权限" : ""}${t.copyOwnershipFromParent ? " · 属主继承" : ""}${t.syncOwnership ? " · 同步属主" : ""}${t.sendOwnership ? " · 发送属主" : ""}${t.syncXattrs ? " · 同步扩展属性" : ""}${t.sendXattrs ? " · 发送扩展属性" : ""}${t.disableSparseFiles ? " · 禁用稀疏文件" : ""}${t.blockPullOrder && normalizeLanSyncBlockPullOrder(t.blockPullOrder) !== "inOrder" ? ` · 块顺序 ${normalizeLanSyncBlockPullOrder(t.blockPullOrder) === "random" ? "随机" : "标准"}` : ""}${t.numConnections && normalizeLanSyncNumConnections(t.numConnections) > 1 ? ` · 并行 ${normalizeLanSyncNumConnections(t.numConnections)} 路` : ""}${t.hashers && normalizeLanSyncHashers(t.hashers) > 0 ? ` · 哈希 ${normalizeLanSyncHashers(t.hashers)} 路` : ""}${t.copiers && normalizeLanSyncCopiers(t.copiers) > 0 ? ` · 复制 ${normalizeLanSyncCopiers(t.copiers)} 路` : ""}${t.blockIndexing === false ? " · 无块索引" : " · 块索引"}${t.blockIndexing !== false && t.crossFolderBlockReuse !== false ? " · 跨文件夹块复用" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
+                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.ignorePermissions ? " · 忽略权限" : ""}${t.copyOwnershipFromParent ? " · 属主继承" : ""}${t.syncOwnership ? " · 同步属主" : ""}${t.sendOwnership ? " · 发送属主" : ""}${t.syncXattrs ? " · 同步扩展属性" : ""}${t.sendXattrs ? " · 发送扩展属性" : ""}${t.disableSparseFiles ? " · 禁用稀疏文件" : ""}${t.blockPullOrder && normalizeLanSyncBlockPullOrder(t.blockPullOrder) !== "inOrder" ? ` · 块顺序 ${normalizeLanSyncBlockPullOrder(t.blockPullOrder) === "random" ? "随机" : "标准"}` : ""}${t.numConnections && normalizeLanSyncNumConnections(t.numConnections) > 1 ? ` · 并行 ${normalizeLanSyncNumConnections(t.numConnections)} 路` : ""}${t.hashers && normalizeLanSyncHashers(t.hashers) > 0 ? ` · 哈希 ${normalizeLanSyncHashers(t.hashers)} 路` : ""}${t.copiers && normalizeLanSyncCopiers(t.copiers) > 0 ? ` · 复制 ${normalizeLanSyncCopiers(t.copiers)} 路` : ""}${t.blockIndexing === false ? " · 无块索引" : " · 块索引"}${t.blockIndexing !== false && t.crossFolderBlockReuse !== false ? " · 跨文件夹块复用" : ""}${t.receiveEncrypted ? " · 接收端加密" : ""}${String(t.folderEncryptionPassword || "").trim() ? " · 加密发送" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
             </div>`).join("");
     };
 
@@ -975,6 +997,9 @@ export function openLanSyncDialog(plugin: any): Dialog {
         // 新任务与旧任务缺省均开启块索引/跨文件夹块复用（对齐 Syncthing BlockIndexing / CrossFolderBlockReuse 默认 true）
         inputOf("#syfe-ls-block-indexing").checked = t ? t.blockIndexing !== false : true;
         inputOf("#syfe-ls-cross-folder-block-reuse").checked = t ? t.crossFolderBlockReuse !== false : true;
+        receiveEncryptedInput.checked = t?.receiveEncrypted === true;
+        folderEncPasswordInput.value = t?.folderEncryptionPassword || "";
+        syncFolderEncFieldState();
         inputOf("#syfe-ls-paused").checked = t?.paused === true;
         inputOf("#syfe-ls-wifi-only").checked = t?.syncWifiOnly === true;
         inputOf("#syfe-ls-allow-mobile").checked = t?.syncAllowMobileData !== false;
@@ -1168,6 +1193,11 @@ export function openLanSyncDialog(plugin: any): Dialog {
             autoNormalize: inputOf("#syfe-ls-auto-normalize").checked ? undefined : false,
             blockIndexing: inputOf("#syfe-ls-block-indexing").checked ? undefined : false,
             crossFolderBlockReuse: inputOf("#syfe-ls-cross-folder-block-reuse").checked ? undefined : false,
+            receiveEncrypted: inputOf("#syfe-ls-receive-encrypted").checked || undefined,
+            folderEncryptionPassword: (() => {
+                const raw = inputOf("#syfe-ls-folder-encryption-password").value.trim();
+                return raw || undefined;
+            })(),
             paused: inputOf("#syfe-ls-paused").checked || undefined,
             syncWifiOnly: inputOf("#syfe-ls-wifi-only").checked || undefined,
             syncAllowMobileData: inputOf("#syfe-ls-allow-mobile").checked ? undefined : false,
@@ -1225,6 +1255,14 @@ export function openLanSyncDialog(plugin: any): Dialog {
             showMessage(isMobileFrontend()
                 ? "请填写本端目录:移动端填工作空间内路径(如 /data/笔记 或 /external)或共享文件夹路径(如 shared://Download/SiYuan)"
                 : "请填写本端目录:/data/笔记 或本机路径 E:\\Notes", 4000, "error");
+            return;
+        }
+        if (t.receiveEncrypted && t.folderEncryptionPassword) {
+            showMessage("接收端加密目录与加密密码不能同时设置：受信任端填密码，对端只勾选接收端加密目录", 4500, "error");
+            return;
+        }
+        if (t.folderEncryptionPassword && t.direction !== "push") {
+            showMessage("接收端加密任务仅支持「仅推送」方向（受信任端 → 接收端加密目录）", 4500, "error");
             return;
         }
         const idx = tasks.findIndex(x => x.id === t.id);

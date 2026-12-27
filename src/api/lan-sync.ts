@@ -64,7 +64,29 @@ import {recordLanSyncEvent, recordLanVerbose, traceLanHttpResponse} from "./lan-
 import {noteLanTransferRequest, recordLanTransfer, noteLanServerStarting, noteLanServerListening, noteLanServerStopped, noteLanServerFailed, noteLanServerError, noteLanDialAttempt} from "./lan-sync-stats";
 import {addLanTombstone, clearLanTombstone, getLanTombstone} from "./lan-sync-tombstones";
 import {loadLanIgnoredDeleteStore, saveLanIgnoredDeleteStore, type LanIgnoredDeleteStore, type LanIgnoredRemoteDelete} from "./lan-sync-ignored-deletes";
-import {LAN_SYNC_ENC_HEADER, decryptLanJsonText, encryptLanJsonText, encryptLanPayload, lanEncryptionSupported} from "./lan-sync-crypto";
+import {
+    LAN_SYNC_ENC_HEADER,
+    decryptLanJsonText,
+    encryptLanJsonText,
+    encryptLanPayload,
+    lanEncryptionSupported,
+    deriveLanFolderEncKey,
+    lanFolderEncFileId,
+    encryptLanFolderBytes,
+    decryptLanFolderBytes,
+    lanFolderEncChunkAad,
+    lanFolderEncIndexAad,
+    lanFolderEncChunkCount,
+    lanFolderEncChunkPlainSize,
+    lanFolderEncCipherSize,
+    lanFolderEncCipherChunkOffset,
+    lanFolderEncPlainSizeFromCipher,
+    lanFolderEncPlainOffsetFromCipher,
+    LAN_FOLDER_ENC_CHUNK_BYTES,
+    LAN_FOLDER_ENC_OVERHEAD,
+    LAN_FOLDER_ENC_INDEX_PATH,
+    LAN_FOLDER_ENC_FILES_DIR,
+} from "./lan-sync-crypto";
 import {mergeTextThreeWay} from "../diff/text-diff";
 import {autoSwitchLanSyncTask, scanLanSyncServer} from "../utils/lan-auto-switch";
 import {addLink, applyRemoteDeviceNameToLinks, filterPausedLanDialStatuses, lanCompressionLabel, localAgentLink, matchingLanLinksForTask, minLanRateLimit, normalizeLanCompression, normalizeLanGroupName, parseLanLinks, pausedLanLinkForTask, resolveLanLinkRateLimitForTask, resolveLanLinkRequestLimitBytes, resolveLanTaskTarget, serializeLanLinks, withLanOutgoingHeaders, type LanCompressionMode} from "../utils/lan-links";
@@ -2463,6 +2485,14 @@ export interface LanSyncTask {
     /** 链路加密(AES-256-GCM,密钥由对端令牌派生);两端都需为 0.6.20+ */
     encrypt?: boolean;
     /**
+     * 接收端加密镜像（参考 Syncthing FolderTypeReceiveEncrypted / EncryptionPassword）：
+     * 受信任端填写加密密码后，推送到对端的内容只保存 AES-256-GCM 密文与加密索引 (.lanenc/)；
+     * 对端无需密码、看不到真实文件名与内容，也不在本机读取/主动同步该目录。
+     */
+    folderEncryptionPassword?: string;
+    /** 对端是接收端加密目录：只作为密文镜像被受信任端写入，本机任务不参与双向同步 */
+    receiveEncrypted?: boolean;
+    /**
      * 跟随删除:对端删了本端还没改过的文件,本端也移入插件回收站(可恢复),
      * 不再只报告等人确认。默认关闭;桌面端/移动端各自保存本机目录,该开关随任务同步。
      */
@@ -3681,6 +3711,18 @@ export function lanSyncBlockIndexingLabel(raw: unknown): string {
 
 export function lanSyncCrossFolderBlockReuseLabel(raw: unknown): string {
     return normalizeLanCrossFolderBlockReuse(raw) ? "开启（crossFolderBlockReuse=true）" : "关闭（crossFolderBlockReuse=false）";
+}
+
+/** 接收端加密镜像状态文案（参考 Syncthing FolderTypeReceiveEncrypted / EncryptionPassword）。 */
+export function lanSyncFolderEncryptionLabel(task: Pick<LanSyncTask, "receiveEncrypted" | "folderEncryptionPassword"> | null | undefined): string {
+    if (task?.receiveEncrypted === true) return "接收端加密目录（仅存密文，本机不主动同步）";
+    if (String(task?.folderEncryptionPassword || "").trim()) return "加密发送（AES-256-GCM 分块镜像，仅推送）";
+    return "未启用";
+}
+
+/** 任务是否启用接收端加密镜像（受信任端填密码；接收端标记不参与本地同步）。 */
+export function isLanFolderEncryptedTask(task: Pick<LanSyncTask, "receiveEncrypted" | "folderEncryptionPassword"> | null | undefined): boolean {
+    return task?.receiveEncrypted === true || !!String(task?.folderEncryptionPassword || "").trim();
 }
 
 /**
@@ -18932,6 +18974,377 @@ function logRunSummary(taskId: string, report: LanSyncReport, preview: boolean):
     }
 }
 
+// ===== 接收端加密镜像（参考 Syncthing FolderTypeReceiveEncrypted / EncryptionPassword）=====
+export interface LanFolderEncIndexEntry {
+    id?: string;
+    size: number;
+    mtimeMs: number;
+    permissions?: number;
+    ownership?: LanSyncOwnership;
+    xattrs?: LanSyncXattr[];
+}
+
+interface LanFolderEncIndex {
+    v: number;
+    files: Record<string, LanFolderEncIndexEntry>;
+}
+
+function lanConcatBytes(parts: Uint8Array[]): Uint8Array {
+    const total = parts.reduce((n, p) => n + p.length, 0);
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const p of parts) {
+        out.set(p, offset);
+        offset += p.length;
+    }
+    return out;
+}
+
+function isLanEncNotFoundError(e: unknown): boolean {
+    const err = e as any;
+    if (!err) return false;
+    if (err.status === 404 || err.statusCode === 404 || err.code === 404 || err.code === "ENOENT" || err.code === "LAN_NOT_FOUND") return true;
+    return /\b404\b|not found|不存在|ENOENT/i.test(String(err.message || err || ""));
+}
+
+function normalizeLanFolderEncIndex(raw: any): LanFolderEncIndex {
+    const files: Record<string, LanFolderEncIndexEntry> = {};
+    const src = raw && typeof raw === "object" && raw.files && typeof raw.files === "object" ? raw.files : {};
+    for (const [rel, rawEntry] of Object.entries(src)) {
+        if (!rel || rel.includes("..") || rel.startsWith("/") || rel.includes("\\")) continue;
+        const e = rawEntry as any;
+        if (!e || typeof e !== "object") continue;
+        const size = Math.max(0, Math.floor(Number(e.size) || 0));
+        const mtimeMs = Number(e.mtimeMs) || 0;
+        const entry: LanFolderEncIndexEntry = {size, mtimeMs};
+        if (typeof e.id === "string" && /^[0-9a-f]{16,64}$/i.test(e.id)) entry.id = e.id;
+        if (e.permissions !== undefined && Number.isFinite(Number(e.permissions))) entry.permissions = Number(e.permissions);
+        if (e.ownership && typeof e.ownership === "object") entry.ownership = e.ownership;
+        if (Array.isArray(e.xattrs)) entry.xattrs = e.xattrs;
+        files[rel] = entry;
+    }
+    return {v: 1, files};
+}
+
+/**
+ * 把真实远端（只存 `.lanenc/index.enc` + `.lanenc/files/<不可逆id>.bin` 的接收端目录）
+ * 包装成普通 RemoteFs：同步引擎看到的仍是明文虚拟文件表，读写经 AES-256-GCM 分块加解密。
+ */
+export async function createLanEncryptedRemoteFs(task: LanSyncTask, base: RemoteFs, key: Uint8Array): Promise<RemoteFs> {
+    let index: LanFolderEncIndex | null = null;
+    const ensureIndex = async (): Promise<LanFolderEncIndex> => {
+        if (index) return index;
+        try {
+            const rd = await base.read(LAN_FOLDER_ENC_INDEX_PATH);
+            const cipher = base64ToBytes(rd.dataBase64 || "");
+            const plain = await decryptLanFolderBytes(cipher, key, lanFolderEncIndexAad());
+            let parsed: any;
+            try {
+                parsed = JSON.parse(new TextDecoder("utf-8").decode(plain));
+            } catch {
+                throw new Error("加密镜像索引损坏或密码不正确");
+            }
+            index = normalizeLanFolderEncIndex(parsed);
+        } catch (e) {
+            if (isLanEncNotFoundError(e)) {
+                index = {v: 1, files: {}};
+                return index;
+            }
+            const msg = String((e as Error)?.message || e);
+            if (/索引损坏|密码不正确/.test(msg)) throw new Error("加密镜像索引解析失败：密码错误或对端镜像已损坏");
+            throw new Error(`读取加密镜像索引失败（密码错误或镜像损坏）：${msg}`);
+        }
+        return index;
+    };
+    const saveIndex = async (): Promise<void> => {
+        const cur = await ensureIndex();
+        const plain = new TextEncoder().encode(JSON.stringify(cur));
+        const cipher = await encryptLanFolderBytes(plain, key, lanFolderEncIndexAad());
+        await base.write(LAN_FOLDER_ENC_INDEX_PATH, bytesToBase64(cipher), Date.now());
+    };
+    const fileIdFor = async (rel: string, entry?: LanFolderEncIndexEntry): Promise<string> => {
+        if (entry?.id) return entry.id;
+        return lanFolderEncFileId(key, rel);
+    };
+    const encRelFor = (id: string): string => `${LAN_FOLDER_ENC_FILES_DIR}/${id}.bin`;
+    const readPlain = async (rel: string): Promise<{bytes: Uint8Array; entry: LanFolderEncIndexEntry}> => {
+        const cur = await ensureIndex();
+        const entry = cur.files[rel];
+        if (!entry) throw new Error(`加密镜像中不存在文件: ${rel}`);
+        const encRel = encRelFor(await fileIdFor(rel, entry));
+        const ctSize = lanFolderEncCipherSize(entry.size);
+        let cipher: Uint8Array;
+        if (base.readRange) {
+            cipher = await readCipherBytes(encRel, 0, ctSize, ctSize);
+        } else {
+            const rd = await base.read(encRel);
+            cipher = base64ToBytes(rd.dataBase64 || "");
+        }
+        if (cipher.length !== ctSize) throw new Error(`加密镜像文件长度不符: ${rel}（期望 ${ctSize}，实际 ${cipher.length}）`);
+        const chunks = lanFolderEncChunkCount(entry.size);
+        const out = new Uint8Array(entry.size);
+        let plainOff = 0;
+        for (let i = 0; i < chunks; i++) {
+            const start = lanFolderEncCipherChunkOffset(i);
+            const chunkCtLen = lanFolderEncChunkPlainSize(entry.size, i) + LAN_FOLDER_ENC_OVERHEAD;
+            const plain = await decryptLanFolderBytes(cipher.slice(start, start + chunkCtLen), key, lanFolderEncChunkAad(rel, i));
+            if (plain.length !== lanFolderEncChunkPlainSize(entry.size, i)) throw new Error(`加密镜像文件块长度不符: ${rel}`);
+            out.set(plain, plainOff);
+            plainOff += plain.length;
+        }
+        return {bytes: out, entry};
+    };
+    const readCipherBytes = async (encRel: string, offset: number, length: number, total: number): Promise<Uint8Array> => {
+        const out = new Uint8Array(Math.max(0, length));
+        let pos = 0;
+        while (pos < length) {
+            const want = Math.min(LAN_FOLDER_ENC_CHUNK_BYTES, length - pos);
+            const r = await base.readRange!(encRel, offset + pos, want);
+            let chunk: Uint8Array;
+            if (r.bytes) chunk = r.bytes;
+            else if (r.zero) chunk = new Uint8Array(Math.min(want, Math.max(0, Math.floor(Number(r.size) || 0))));
+            else chunk = base64ToBytes(r.dataBase64 || "");
+            if (!chunk.length) throw new Error("加密镜像分片读取为空");
+            if (chunk.length > want) chunk = chunk.slice(0, want);
+            out.set(chunk, pos);
+            pos += chunk.length;
+        }
+        return out;
+    };
+    const readPlainRange = async (rel: string, offset: number, length: number): Promise<{bytes: Uint8Array; entry: LanFolderEncIndexEntry}> => {
+        const cur = await ensureIndex();
+        const entry = cur.files[rel];
+        if (!entry) throw new Error(`加密镜像中不存在文件: ${rel}`);
+        const start = Math.max(0, Math.min(entry.size, Math.floor(Number(offset) || 0)));
+        const len = Math.max(0, Math.min(entry.size - start, Math.floor(Number(length) || 0)));
+        if (!len) return {bytes: new Uint8Array(0), entry};
+        const encRel = encRelFor(await fileIdFor(rel, entry));
+        const ctSize = lanFolderEncCipherSize(entry.size);
+        const firstChunk = Math.floor(start / LAN_FOLDER_ENC_CHUNK_BYTES);
+        const lastChunk = Math.floor((start + len - 1) / LAN_FOLDER_ENC_CHUNK_BYTES);
+        const parts: Uint8Array[] = [];
+        for (let i = firstChunk; i <= lastChunk; i++) {
+            const chunkPlainStart = i * LAN_FOLDER_ENC_CHUNK_BYTES;
+            const chunkPlainLen = lanFolderEncChunkPlainSize(entry.size, i);
+            const chunkCtStart = lanFolderEncCipherChunkOffset(i);
+            const chunkCtLen = chunkPlainLen + LAN_FOLDER_ENC_OVERHEAD;
+            let ct: Uint8Array;
+            if (base.readRange) {
+                ct = await readCipherBytes(encRel, chunkCtStart, chunkCtLen, ctSize);
+            } else {
+                const rd = await base.read(encRel);
+                const all = base64ToBytes(rd.dataBase64 || "");
+                ct = all.slice(chunkCtStart, chunkCtStart + chunkCtLen);
+            }
+            if (ct.length !== chunkCtLen) throw new Error(`加密镜像文件块长度不符: ${rel}`);
+            const plain = await decryptLanFolderBytes(ct, key, lanFolderEncChunkAad(rel, i));
+            if (plain.length !== chunkPlainLen) throw new Error(`加密镜像文件块长度不符: ${rel}`);
+            const from = Math.max(start, chunkPlainStart) - chunkPlainStart;
+            const to = Math.min(start + len, chunkPlainStart + chunkPlainLen) - chunkPlainStart;
+            parts.push(plain.slice(from, to));
+        }
+        return {bytes: lanConcatBytes(parts), entry};
+    };
+    const writeWholeEncrypted = async (
+        rel: string,
+        plain: Uint8Array,
+        mtimeMs: number,
+        permissions?: number,
+        ownership?: LanSyncOwnership,
+        xattrs?: LanSyncXattr[],
+    ): Promise<{size: number; mtimeMs: number; hash?: string; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]}> => {
+        const cur = await ensureIndex();
+        const prev = cur.files[rel];
+        const id = await fileIdFor(rel, prev);
+        const chunks = lanFolderEncChunkCount(plain.length);
+        const parts: Uint8Array[] = [];
+        for (let i = 0; i < chunks; i++) {
+            const from = i * LAN_FOLDER_ENC_CHUNK_BYTES;
+            const to = Math.min(plain.length, from + LAN_FOLDER_ENC_CHUNK_BYTES);
+            parts.push(await encryptLanFolderBytes(plain.subarray(from, to), key, lanFolderEncChunkAad(rel, i)));
+        }
+        const cipher = lanConcatBytes(parts);
+        const res = await base.write(encRelFor(id), bytesToBase64(cipher), mtimeMs, undefined, undefined, undefined);
+        const entry: LanFolderEncIndexEntry = {
+            id,
+            size: plain.length,
+            mtimeMs: Number(res?.mtimeMs) || mtimeMs || Date.now(),
+            ...(permissions !== undefined ? {permissions} : {}),
+            ...(ownership !== undefined ? {ownership} : {}),
+            ...(xattrs !== undefined ? {xattrs} : {}),
+        };
+        cur.files[rel] = entry;
+        await saveIndex();
+        return {
+            size: entry.size,
+            mtimeMs: entry.mtimeMs,
+            ...(entry.permissions !== undefined ? {permissions: entry.permissions} : {}),
+            ...(entry.ownership !== undefined ? {ownership: entry.ownership} : {}),
+            ...(entry.xattrs !== undefined ? {xattrs: entry.xattrs} : {}),
+        };
+    };
+    const writeEncryptedRange = async (
+        rel: string,
+        plain: Uint8Array,
+        offset: number,
+        total: number,
+        mtimeMs: number,
+        permissions?: number,
+        ownership?: LanSyncOwnership,
+        xattrs?: LanSyncXattr[],
+    ): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]}> => {
+        const off = Math.floor(Number(offset) || 0);
+        const totalPlain = Math.max(0, Math.floor(Number(total) || 0));
+        if (off < 0 || totalPlain < 0 || off % LAN_FOLDER_ENC_CHUNK_BYTES !== 0) {
+            throw new Error("接收端加密镜像仅支持按 4MB 明文块分片写入");
+        }
+        if (off + plain.length > totalPlain) {
+            throw new Error("接收端加密镜像分片长度超过文件总大小");
+        }
+        const cur = await ensureIndex();
+        const prev = cur.files[rel];
+        const id = await fileIdFor(rel, prev);
+        const chunkIndex = Math.floor(off / LAN_FOLDER_ENC_CHUNK_BYTES);
+        const expectedPlain = Math.min(plain.length, lanFolderEncChunkPlainSize(totalPlain, chunkIndex));
+        const chunkPlain = plain.slice(0, expectedPlain);
+        const cipher = await encryptLanFolderBytes(chunkPlain, key, lanFolderEncChunkAad(rel, chunkIndex));
+        const ctTotal = lanFolderEncCipherSize(totalPlain);
+        const ctOff = lanFolderEncCipherChunkOffset(chunkIndex);
+        const res = await base.writeRange!(encRelFor(id), bytesToBase64(cipher), ctOff, ctTotal, mtimeMs, undefined, undefined, undefined);
+        if (res.resync) {
+            const plainFromServer = lanFolderEncPlainOffsetFromCipher(totalPlain, Number(res.offset) || 0);
+            return {offset: plainFromServer, size: plainFromServer, mtimeMs: Number(res.mtimeMs) || mtimeMs || Date.now(), done: false, resync: true};
+        }
+        const nextPlain = Math.min(totalPlain, off + expectedPlain);
+        const done = res.done === true || nextPlain >= totalPlain;
+        const resMtime = Number(res.mtimeMs) || mtimeMs || Date.now();
+        if (done) {
+            const entry: LanFolderEncIndexEntry = {
+                id,
+                size: totalPlain,
+                mtimeMs: resMtime,
+                ...(permissions !== undefined ? {permissions} : {}),
+                ...(ownership !== undefined ? {ownership} : {}),
+                ...(xattrs !== undefined ? {xattrs} : {}),
+            };
+            cur.files[rel] = entry;
+            await saveIndex();
+            return {
+                offset: totalPlain,
+                size: totalPlain,
+                mtimeMs: entry.mtimeMs,
+                done: true,
+                ...(res.resync ? {resync: true} : {}),
+                ...(entry.permissions !== undefined ? {permissions: entry.permissions} : {}),
+                ...(entry.ownership !== undefined ? {ownership: entry.ownership} : {}),
+                ...(entry.xattrs !== undefined ? {xattrs: entry.xattrs} : {}),
+            };
+        }
+        if (prev) prev.mtimeMs = resMtime;
+        return {
+            offset: nextPlain,
+            size: nextPlain,
+            mtimeMs: resMtime,
+            done: false,
+            ...(res.resync ? {resync: true} : {}),
+        };
+    };
+
+    const wrapped: RemoteFs = {
+        list: async () => {
+            const cur = await ensureIndex();
+            const out: Record<string, FileMeta> = {};
+            for (const [rel, entry] of Object.entries(cur.files)) {
+                out[rel] = {
+                    size: entry.size,
+                    mtimeMs: entry.mtimeMs,
+                    ...(entry.permissions !== undefined ? {permissions: entry.permissions} : {}),
+                    ...(entry.ownership !== undefined ? {ownership: entry.ownership} : {}),
+                    ...(entry.xattrs !== undefined ? {xattrs: entry.xattrs} : {}),
+                };
+            }
+            return out;
+        },
+        read: async (rel) => {
+            const {bytes, entry} = await readPlain(rel);
+            return {dataBase64: bytesToBase64(bytes), size: entry.size, mtimeMs: entry.mtimeMs};
+        },
+        write: (rel, dataBase64, mtimeMs, permissions, ownership, xattrs) => writeWholeEncrypted(rel, base64ToBytes(dataBase64 || ""), mtimeMs, permissions, ownership, xattrs),
+        remove: async (rel) => {
+            const cur = await ensureIndex();
+            const entry = cur.files[rel];
+            if (!entry) return;
+            const id = await fileIdFor(rel, entry);
+            try {
+                await base.remove(encRelFor(id));
+            } catch (e) {
+                if (!isLanEncNotFoundError(e)) throw e;
+            }
+            delete cur.files[rel];
+            await saveIndex();
+        },
+        stat: async (rel) => {
+            const cur = await ensureIndex();
+            const entry = cur.files[rel];
+            if (!entry) return null;
+            return {
+                size: entry.size,
+                mtimeMs: entry.mtimeMs,
+                ...(entry.permissions !== undefined ? {permissions: entry.permissions} : {}),
+                ...(entry.ownership !== undefined ? {ownership: entry.ownership} : {}),
+                ...(entry.xattrs !== undefined ? {xattrs: entry.xattrs} : {}),
+            };
+        },
+        readBlocks: async () => null,
+        scanState: base.scanState ? () => base.scanState!() : undefined,
+        setSignal: base.setSignal ? (signal) => base.setSignal!(signal) : undefined,
+    };
+    if (base.readRange) {
+        wrapped.readRange = async (rel, offset, length) => {
+            const cur = await ensureIndex();
+            const entry = cur.files[rel];
+            if (!entry) throw new Error(`加密镜像中不存在文件: ${rel}`);
+            const r = await readPlainRange(rel, offset, length);
+            return {
+                bytes: r.bytes,
+                dataBase64: bytesToBase64(r.bytes),
+                size: r.bytes.length,
+                total: entry.size,
+                mtimeMs: entry.mtimeMs,
+                eof: Math.max(0, Math.floor(Number(offset) || 0)) + r.bytes.length >= entry.size,
+            };
+        };
+    }
+    if (base.writeRange && base.uploadOffset) {
+        wrapped.uploadOffset = async (rel, total, mtimeMs) => {
+            const cur = await ensureIndex();
+            const entry = cur.files[rel];
+            const id = entry?.id || await lanFolderEncFileId(key, rel);
+            const plainTotal = Math.max(0, Math.floor(Number(total) || 0));
+            const ctTotal = lanFolderEncCipherSize(plainTotal);
+            const ctHave = await base.uploadOffset!(encRelFor(id), ctTotal, mtimeMs);
+            return lanFolderEncPlainOffsetFromCipher(plainTotal, ctHave);
+        };
+        wrapped.writeRange = (rel, dataBase64, offset, total, mtimeMs, permissions, ownership, xattrs) =>
+            writeEncryptedRange(rel, base64ToBytes(dataBase64 || ""), offset, total, mtimeMs, permissions, ownership, xattrs);
+        wrapped.writeRangeBytes = async (rel, bytes, offset, total, mtimeMs, permissions, ownership, xattrs) =>
+            writeEncryptedRange(rel, bytes, offset, total, mtimeMs, permissions, ownership, xattrs);
+    }
+    return wrapped;
+}
+
+/** 同步执行前校验接收端加密任务配置：接收端不主动同步，受信任端只能「仅推送」。 */
+export function assertLanFolderEncryptTaskUsable(task: LanSyncTask): void {
+    if (task.receiveEncrypted === true) {
+        throw new Error("该任务标记为「接收端加密目录」：只保存来自受信任端的密文，本机不读取也不主动同步；请在受信任端配置同 id 的仅推送任务");
+    }
+    const pass = String(task.folderEncryptionPassword || "");
+    if (!pass) return;
+    if (task.direction !== "push") {
+        throw new Error("接收端加密任务仅支持「仅推送」方向（受信任端→接收端加密目录）");
+    }
+}
+
 // LAN 远端实现:HTTP 对端直连/内核代理/agent 隧道请求(写入返回远端 utimes 后的真实值)
 function lanRemoteFs(task: LanSyncTask, chunked = false, stignoreRules = ""): RemoteFs {
     const fs: RemoteFs = {
@@ -19347,6 +19760,7 @@ async function runLanSyncTaskCore(
     onProgress?: LanSyncProgress,
     options?: LanSyncRunOptions,
 ): Promise<LanSyncReport> {
+    assertLanFolderEncryptTaskUsable(task);
     const {fs: localFs, root: localRoot} = pickSyncFs(task);
     const releaseAwake = holdScreenAwake();
     // 同步期间本机写盘不是「新改动」:挂起共享根监听,避免把对端内容写回后再推给对端
@@ -19480,11 +19894,16 @@ async function runLanSyncTaskCore(
         // 对端 /list 的规则剪枝也要带上本端 .stignore（尤其是 ! 取反重新包含的文件）：
         // 否则客户端允许 task-excluded.md，但服务端按原任务黑名单提前剪掉，会被误判成对端已删除。
         const stignoreRules = task.ignoreSyntax === "glob" ? await loadLanStignoreRules(localFs, localRoot) : "";
+        const baseRemote = lanRemoteFs(task, remoteRoot.chunked === true, stignoreRules);
+        const folderEncPassword = String(task.folderEncryptionPassword || "");
+        const remote = folderEncPassword
+            ? await createLanEncryptedRemoteFs(task, baseRemote, await deriveLanFolderEncKey(task.id, folderEncPassword))
+            : baseRemote;
         const report = await runThreeWaySync(plugin, {
             taskId: task.id,
             localRoot,
             localFs,
-            remote: lanRemoteFs(task, remoteRoot.chunked === true, stignoreRules),
+            remote,
             remoteIdentity: lanRemoteIdentity(task),
             direction: task.direction,
             rules: task,
@@ -24272,6 +24691,388 @@ export async function lanSyncBlockIndex0642ForTest(): Promise<any> {
         }
     } catch (e: any) {
         record("block_index_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.643 自检：接收端加密镜像（参考 Syncthing FolderTypeReceiveEncrypted / EncryptionPassword）。
+ * 覆盖密码派生与分块 AES-256-GCM、任务字段往返/守卫、推送到密文镜像（远端无明文路径/内容/索引）、
+ * 从密文镜像拉回逐字节一致（含跨 4MiB 块 readRange）、错误密码拒绝、删除与索引更新、跨块分片读取。
+ */
+export async function lanSyncFolderEncrypt0643ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    const makeBytes = (len: number, seed: number): Uint8Array => {
+        const out = new Uint8Array(len);
+        let x = (seed || 1) >>> 0;
+        for (let i = 0; i < len; i++) {
+            x ^= x << 13; x >>>= 0;
+            x ^= x >>> 17; x ^= x << 5; x >>>= 0;
+            out[i] = x & 0xff;
+        }
+        return out;
+    };
+    const bytesEqual = (a: Uint8Array, b: Uint8Array): boolean => {
+        if (a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+        return true;
+    };
+    const containsBytes = (haystack: Uint8Array, needle: Uint8Array): boolean => {
+        if (!needle.length || needle.length > haystack.length) return false;
+        outer: for (let i = 0; i <= haystack.length - needle.length; i++) {
+            for (let j = 0; j < needle.length; j++) {
+                if (haystack[i + j] !== needle[j]) continue outer;
+            }
+            return true;
+        }
+        return false;
+    };
+    try {
+        const password = "syfe-enc-pw-0643";
+        const taskId = `lan-sync-enc-0643-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+        record("task_parse_roundtrip_folder_encryption", (() => {
+            const parsed = parseLanSyncTasks(JSON.stringify([
+                {id: "enc1", name: "enc-send", localRoot: "/a", direction: "push", folderEncryptionPassword: password},
+                {id: "enc2", name: "enc-recv", localRoot: "/b", receiveEncrypted: true},
+                {id: "plain", name: "plain", localRoot: "/c"},
+            ]));
+            const round = parseLanSyncTasks(serializeLanSyncTasks(parsed));
+            return parsed.length === 3
+                && round[0].folderEncryptionPassword === password
+                && round[0].receiveEncrypted === undefined
+                && round[1].receiveEncrypted === true
+                && round[2].folderEncryptionPassword === undefined
+                && round[2].receiveEncrypted === undefined
+                && isLanFolderEncryptedTask(round[0]) === true
+                && isLanFolderEncryptedTask(round[1]) === true
+                && isLanFolderEncryptedTask(round[2]) === false
+                && lanSyncFolderEncryptionLabel(round[0]).includes("加密发送")
+                && lanSyncFolderEncryptionLabel(round[1]).includes("接收端加密")
+                && lanSyncFolderEncryptionLabel(round[2]).includes("未启用");
+        })(), "任务解析/序列化往返保留 folderEncryptionPassword 与 receiveEncrypted，标签文案正确");
+
+        record("folder_enc_crypto_roundtrip_and_tamper", await (async () => {
+            const keyA = await deriveLanFolderEncKey("task-crypto-0643", "pw-A");
+            const keyB = await deriveLanFolderEncKey("task-crypto-0643", "pw-B");
+            const sample = makeBytes(4097, 0x643);
+            const aad = lanFolderEncChunkAad("alpha/sample.bin", 0);
+            const ct = await encryptLanFolderBytes(sample, keyA, aad);
+            const plain = await decryptLanFolderBytes(ct, keyA, aad);
+            const ct2 = await encryptLanFolderBytes(sample, keyA, aad);
+            let tamperErr = false;
+            const bad = ct.slice();
+            bad[bad.length - 1] ^= 0x5a;
+            try { await decryptLanFolderBytes(bad, keyA, aad); } catch { tamperErr = true; }
+            let aadErr = false;
+            try { await decryptLanFolderBytes(ct2, keyA, lanFolderEncChunkAad("alpha/sample.bin", 1)); } catch { aadErr = true; }
+            let wrongKeyErr = false;
+            try { await decryptLanFolderBytes(ct2, keyB, aad); } catch { wrongKeyErr = true; }
+            const id1 = await lanFolderEncFileId(keyA, "alpha/sample.bin");
+            const id2 = await lanFolderEncFileId(keyA, "alpha/sample.bin");
+            const id3 = await lanFolderEncFileId(keyA, "alpha/other.bin");
+            const id4 = await lanFolderEncFileId(keyB, "alpha/sample.bin");
+            const sizes = [0, 1, 12345, LAN_FOLDER_ENC_CHUNK_BYTES, LAN_FOLDER_ENC_CHUNK_BYTES + 1, LAN_FOLDER_ENC_CHUNK_BYTES * 2 + 77];
+            const sizeOk = sizes.every(n => lanFolderEncPlainSizeFromCipher(lanFolderEncCipherSize(n)) === n);
+            const emptyCt = await encryptLanFolderBytes(new Uint8Array(0), keyA, lanFolderEncChunkAad("empty.bin", 0));
+            const emptyPlain = await decryptLanFolderBytes(emptyCt, keyA, lanFolderEncChunkAad("empty.bin", 0));
+            const partialOk = lanFolderEncPlainOffsetFromCipher(LAN_FOLDER_ENC_CHUNK_BYTES * 2 + 50,
+                LAN_FOLDER_ENC_CHUNK_BYTES + LAN_FOLDER_ENC_OVERHEAD + 19) === LAN_FOLDER_ENC_CHUNK_BYTES;
+            return bytesEqual(sample, plain)
+                && ct.length === sample.length + LAN_FOLDER_ENC_OVERHEAD
+                && ct2.length === ct.length
+                && tamperErr && aadErr && wrongKeyErr
+                && id1 === id2 && id1 !== id3 && id1 !== id4 && id1.length === 32
+                && sizeOk && emptyCt.length === LAN_FOLDER_ENC_OVERHEAD && emptyPlain.length === 0 && partialOk;
+        })(), "PBKDF2 派生密钥、4MiB 分块 AES-256-GCM 往返、篡改/AAD/错误密钥拒绝、密文尺寸与 id 映射");
+
+        record("folder_enc_task_guard", await (async () => {
+            const fakePlugin = {config: {lanSyncMaxFolderConcurrency: 0}, loadData: async () => null, saveData: async () => true} as any;
+            const baseTask = {
+                id: "enc-guard-0643",
+                name: "enc-guard",
+                localRoot: "/mem-guard-0643",
+                direction: "push",
+                remoteRootId: "root-enc-guard",
+                remoteUrl: "http://127.0.0.1:1",
+                remoteToken: "token",
+                includeRules: "",
+                excludeRules: "",
+            } as LanSyncTask;
+            const capture = async (fn: () => Promise<any>): Promise<string> => {
+                try { await fn(); return ""; } catch (e: any) { return String(e?.message || e || ""); }
+            };
+            const receiveMsg = await capture(() => runLanSyncTask(fakePlugin, {...baseTask, receiveEncrypted: true}));
+            const badDirMsg = await capture(() => runLanSyncTask(fakePlugin, {...baseTask, direction: "both", folderEncryptionPassword: password}));
+            let directReceiveThrow = "";
+            try { assertLanFolderEncryptTaskUsable({...baseTask, receiveEncrypted: true} as LanSyncTask); } catch (e: any) { directReceiveThrow = String(e?.message || e || ""); }
+            let directPushPass = true;
+            try { assertLanFolderEncryptTaskUsable({...baseTask, folderEncryptionPassword: password} as LanSyncTask); } catch { directPushPass = false; }
+            return receiveMsg.includes("接收端加密目录")
+                && badDirMsg.includes("仅支持「仅推送」")
+                && directReceiveThrow.includes("接收端加密目录")
+                && directPushPass;
+        })(), "接收端任务拒绝本地运行，加密密码仅允许仅推送方向");
+
+        const bigLen = HASH_MAX_BYTES + 12345;
+        const files: Record<string, {bytes: Uint8Array; mtimeMs: number}> = {
+            "alpha/small.txt": {bytes: new TextEncoder().encode("PLAINTEXT-MARKER-ALPHA-0643-small-file"), mtimeMs: 1700000001000},
+            "empty.bin": {bytes: new Uint8Array(0), mtimeMs: 1700000002000},
+            "big/random.bin": {bytes: makeBytes(bigLen, 0x0643), mtimeMs: 1700000003000},
+        };
+        const rawStore = new Map<string, {bytes: Uint8Array; mtimeMs: number}>();
+        const rawUploads = new Map<string, {buf: Uint8Array; len: number; total: number; mtimeMs: number}>();
+        let rawRangeCalls = 0;
+        let rawWriteRangeCalls = 0;
+        const raw: RemoteFs = {
+            list: async () => {
+                const out: Record<string, FileMeta> = {};
+                for (const [rel, e] of rawStore) out[rel] = {size: e.bytes.length, mtimeMs: e.mtimeMs};
+                return out;
+            },
+            read: async (rel) => {
+                const e = rawStore.get(rel);
+                if (!e) {
+                    const err: any = new Error("404 not found");
+                    err.status = 404;
+                    throw err;
+                }
+                return {dataBase64: bytesToBase64(e.bytes), size: e.bytes.length, mtimeMs: e.mtimeMs};
+            },
+            write: async (rel, dataBase64, mtimeMs) => {
+                const bytes = base64ToBytes(dataBase64 || "");
+                rawStore.set(rel, {bytes, mtimeMs: mtimeMs || Date.now()});
+                return {size: bytes.length, mtimeMs: mtimeMs || Date.now()};
+            },
+            remove: async (rel) => {
+                if (!rawStore.delete(rel)) {
+                    const err: any = new Error("404 not found");
+                    err.status = 404;
+                    throw err;
+                }
+            },
+            readRange: async (rel, offset, length) => {
+                rawRangeCalls++;
+                const e = rawStore.get(rel);
+                if (!e) {
+                    const err: any = new Error("404 not found");
+                    err.status = 404;
+                    throw err;
+                }
+                const want = Math.min(Math.max(0, Math.floor(length) || 0), LAN_FOLDER_ENC_CHUNK_BYTES);
+                const slice = e.bytes.slice(Math.max(0, offset), Math.max(0, offset) + want);
+                return {
+                    bytes: slice,
+                    dataBase64: bytesToBase64(slice),
+                    size: slice.length,
+                    total: e.bytes.length,
+                    mtimeMs: e.mtimeMs,
+                    eof: offset + slice.length >= e.bytes.length,
+                };
+            },
+            uploadOffset: async (rel, total, mtimeMs) => {
+                const u = rawUploads.get(rel);
+                return u && u.total === total && u.mtimeMs === mtimeMs ? u.len : 0;
+            },
+            writeRange: async (rel, dataBase64, offset, total, mtimeMs) => {
+                rawWriteRangeCalls++;
+                const bytes = base64ToBytes(dataBase64 || "");
+                let u = rawUploads.get(rel);
+                if (!u || u.total !== total || u.mtimeMs !== mtimeMs) {
+                    u = {buf: new Uint8Array(total), len: 0, total, mtimeMs};
+                    rawUploads.set(rel, u);
+                }
+                if (offset !== u.len) {
+                    return {offset: u.len, size: u.len, mtimeMs, done: false, resync: true};
+                }
+                u.buf.set(bytes, offset);
+                u.len = offset + bytes.length;
+                const done = u.len >= total;
+                if (done) {
+                    rawStore.set(rel, {bytes: u.buf.slice(0, total), mtimeMs});
+                    rawUploads.delete(rel);
+                }
+                return {offset: u.len, size: u.len, mtimeMs, done};
+            },
+        };
+        const makeLocalFs = (source: Record<string, {bytes: Uint8Array; mtimeMs: number}>, withReadRange: boolean, withParts: boolean): {fs: SyncFs; files: Map<string, {bytes: Uint8Array; mtimeMs: number}>; partsUsed: Set<string>} => {
+            const map = new Map(Object.entries(source).map(([rel, e]) => [rel, {bytes: e.bytes, mtimeMs: e.mtimeMs}]));
+            const parts = new Map<string, {buf: Uint8Array; len: number; total: number; mtimeMs: number}>();
+            const partsUsed = new Set<string>();
+            const fs: any = {
+                scan: async () => {
+                    const out: Record<string, FileMeta> = {};
+                    for (const [rel, e] of map) out[rel] = {size: e.bytes.length, mtimeMs: e.mtimeMs};
+                    return out;
+                },
+                read: async (_root: string, rel: string) => {
+                    const e = map.get(rel);
+                    if (!e) throw new Error(`本机不存在: ${rel}`);
+                    return {dataBase64: bytesToBase64(e.bytes), size: e.bytes.length};
+                },
+                write: async (_root: string, rel: string, dataBase64: string, mtimeMs: number) => {
+                    const bytes = base64ToBytes(dataBase64 || "");
+                    map.set(rel, {bytes, mtimeMs: mtimeMs || Date.now()});
+                },
+                stat: async (_root: string, rel: string) => {
+                    const e = map.get(rel);
+                    return e ? {size: e.bytes.length, mtimeMs: e.mtimeMs} : null;
+                },
+                remove: async (_root: string, rel: string) => { map.delete(rel); },
+            };
+            if (withReadRange) {
+                fs.readRange = async (_root: string, rel: string, offset: number, length: number) => {
+                    const e = map.get(rel);
+                    if (!e) throw new Error(`本机不存在: ${rel}`);
+                    const slice = e.bytes.slice(offset, Math.min(e.bytes.length, offset + length));
+                    return {dataBase64: bytesToBase64(slice), size: slice.length, total: e.bytes.length, mtimeMs: e.mtimeMs};
+                };
+            }
+            if (withParts) {
+                fs.partSize = async (_root: string, rel: string, total: number, mtimeMs: number) => {
+                    const p = parts.get(rel);
+                    return p && p.total === total && p.mtimeMs === mtimeMs ? p.len : 0;
+                };
+                fs.appendPart = async (_root: string, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number) => {
+                    let p = parts.get(rel);
+                    if (!p || p.total !== total || p.mtimeMs !== mtimeMs) {
+                        p = {buf: new Uint8Array(total), len: 0, total, mtimeMs};
+                        parts.set(rel, p);
+                    }
+                    const bytes = base64ToBytes(dataBase64 || "");
+                    if (offset !== p.len) throw new Error("断点偏移不一致");
+                    p.buf.set(bytes, offset);
+                    p.len = offset + bytes.length;
+                    return p.len;
+                };
+                fs.commitPart = async (_root: string, rel: string, total: number, mtimeMs: number) => {
+                    const p = parts.get(rel);
+                    if (!p || p.len !== total) throw new Error("断点未收齐");
+                    map.set(rel, {bytes: p.buf.slice(0, total), mtimeMs});
+                    parts.delete(rel);
+                    partsUsed.add(rel);
+                    return {size: total, mtimeMs};
+                };
+                fs.dropPart = async (_root: string, rel: string) => { parts.delete(rel); };
+            }
+            return {fs: fs as SyncFs, files: map, partsUsed};
+        };
+        const fakePlugin = {loadData: async () => null, saveData: async () => true, config: {}} as any;
+        const encTask = {
+            id: taskId,
+            name: "enc-0643",
+            localRoot: "/mem-enc-local-0643",
+            direction: "push",
+            remoteRootId: "root-enc-0643",
+            remoteUrl: "http://127.0.0.1:1",
+            remoteToken: "token",
+            includeRules: "",
+            excludeRules: "",
+            folderEncryptionPassword: password,
+        } as LanSyncTask;
+        const key = await deriveLanFolderEncKey(taskId, password);
+        const sourceLocal = makeLocalFs(files, true, false);
+
+        record("folder_enc_push_ciphertext_only", await (async () => {
+            const wrapper = await createLanEncryptedRemoteFs(encTask, raw, key);
+            const rep = await runThreeWaySync(fakePlugin, {
+                taskId,
+                localRoot: "/mem-enc-local-0643",
+                localFs: sourceLocal.fs,
+                remote: wrapper,
+                remoteIdentity: "mem://enc-0643",
+                direction: "push",
+                rules: encTask,
+            });
+            const rawKeys = [...rawStore.keys()];
+            const indexEntry = rawStore.get(LAN_FOLDER_ENC_INDEX_PATH);
+            const marker = new TextEncoder().encode("PLAINTEXT-MARKER-ALPHA-0643");
+            const nameMarkerA = new TextEncoder().encode("alpha/small.txt");
+            const nameMarkerB = new TextEncoder().encode("big/random.bin");
+            let noPlainMarker = true;
+            let noPlainName = true;
+            for (const e of rawStore.values()) {
+                if (containsBytes(e.bytes, marker) || containsBytes(e.bytes, nameMarkerA) || containsBytes(e.bytes, nameMarkerB)) noPlainName = noPlainMarker = false;
+            }
+            let sizesOk = true;
+            for (const [rel, e] of Object.entries(files)) {
+                const id = await lanFolderEncFileId(key, rel);
+                const ct = rawStore.get(`${LAN_FOLDER_ENC_FILES_DIR}/${id}.bin`);
+                if (!ct || ct.bytes.length !== lanFolderEncCipherSize(e.bytes.length)) sizesOk = false;
+            }
+            const allUnderEnc = rawKeys.length === 4 && rawKeys.every(k => k.startsWith(".lanenc/")) && !!indexEntry;
+            return rep.pushed.length === 3 && rep.skipped.length === 0 && rep.conflicts.length === 0
+                && allUnderEnc && noPlainMarker && noPlainName && sizesOk
+                && rawWriteRangeCalls >= 3;
+        })(), "推送 3 个文件到加密镜像：远端仅 .lanenc 密文与加密索引，无明文文件名/内容，大文件走分片密文写入");
+
+        const wrapperPull = await createLanEncryptedRemoteFs(encTask, raw, key);
+        const destLocal = makeLocalFs({}, false, true);
+        record("folder_enc_pull_roundtrip_including_large_stream", await (async () => {
+            const rep = await runThreeWaySync(fakePlugin, {
+                taskId: `${taskId}-pull`,
+                localRoot: "/mem-enc-dest-0643",
+                localFs: destLocal.fs,
+                remote: wrapperPull,
+                remoteIdentity: "mem://enc-0643-pull",
+                direction: "pull",
+                rules: encTask,
+            });
+            const smallOk = !!destLocal.files.get("alpha/small.txt") && bytesEqual(destLocal.files.get("alpha/small.txt")!.bytes, files["alpha/small.txt"].bytes);
+            const emptyOk = !!destLocal.files.get("empty.bin") && destLocal.files.get("empty.bin")!.bytes.length === 0;
+            const bigFile = destLocal.files.get("big/random.bin");
+            const bigOk = !!bigFile && bytesEqual(bigFile.bytes, files["big/random.bin"].bytes);
+            return rep.pulled.length === 3 && rep.skipped.length === 0 && rep.conflicts.length === 0
+                && smallOk && emptyOk && bigOk && destLocal.partsUsed.has("big/random.bin");
+        })(), "从加密镜像拉回 3 个文件逐字节一致，8MiB+ 大文件走 4MiB 分片流式拉取并解密");
+
+        record("folder_enc_wrong_password_rejected", await (async () => {
+            const before = rawStore.size;
+            let msg = "";
+            try {
+                const wrongWrapper = await createLanEncryptedRemoteFs(encTask, raw, await deriveLanFolderEncKey(taskId, "wrong-password-0643"));
+                await wrongWrapper.list();
+            } catch (e: any) {
+                msg = String(e?.message || e || "");
+            }
+            return (msg.includes("解密") || msg.includes("密码")) && rawStore.size === before;
+        })(), "错误密码读取加密镜像会明确报错且不把远端当作空目录，避免覆盖已有密文");
+
+        record("folder_enc_cross_chunk_read_range", await (async () => {
+            const offset = LAN_FOLDER_ENC_CHUNK_BYTES - 128;
+            const r = await wrapperPull.readRange!("big/random.bin", offset, 512);
+            const bytes = r.bytes || base64ToBytes(r.dataBase64 || "");
+            const expected = files["big/random.bin"].bytes.slice(offset, offset + 512);
+            const r2 = await wrapperPull.readRange!("big/random.bin", LAN_FOLDER_ENC_CHUNK_BYTES, 64);
+            const bytes2 = r2.bytes || base64ToBytes(r2.dataBase64 || "");
+            const expected2 = files["big/random.bin"].bytes.slice(LAN_FOLDER_ENC_CHUNK_BYTES, LAN_FOLDER_ENC_CHUNK_BYTES + 64);
+            return bytesEqual(bytes, expected) && r.size === 512 && r.total === bigLen
+                && bytesEqual(bytes2, expected2) && r2.size === 64 && r2.total === bigLen
+                && rawRangeCalls > 0;
+        })(), "跨 4MiB 加密块边界的 readRange 偏移映射与认证解密正确");
+
+        record("folder_enc_stat_remove_and_index_update", await (async () => {
+            const beforeKeys = rawStore.size;
+            const st = await wrapperPull.stat!("alpha/small.txt");
+            await wrapperPull.remove!("alpha/small.txt");
+            const afterList = await wrapperPull.list();
+            const stGone = await wrapperPull.stat!("alpha/small.txt");
+            let readGone = false;
+            try { await wrapperPull.read("alpha/small.txt"); } catch { readGone = true; }
+            const fresh = await createLanEncryptedRemoteFs(encTask, raw, key);
+            const freshList = await fresh.list();
+            const id = await lanFolderEncFileId(key, "alpha/small.txt");
+            return !!st && st.size === files["alpha/small.txt"].bytes.length
+                && rawStore.size === beforeKeys - 1
+                && !rawStore.has(`${LAN_FOLDER_ENC_FILES_DIR}/${id}.bin`)
+                && !afterList["alpha/small.txt"] && stGone === null && readGone
+                && Object.keys(freshList).length === 2 && !!freshList["big/random.bin"] && freshList["empty.bin"]?.size === 0;
+        })(), "stat 返回明文元信息；remove 删除对应密文并更新加密索引，重新加载后仍一致");
+    } catch (e: any) {
+        record("folder_encrypt_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
 }
