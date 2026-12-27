@@ -581,7 +581,7 @@ import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAge
 import {WsConn as LanRevisionWsConn, LAN_REVISION_WS_MAX_MESSAGE_BYTES} from "./api/lan-sync-revision";
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync, getOdSyncState} from "./api/onedrive-sync";
 import {flushOdVersions, listOdVersions, removeOdVersion} from "./api/od-versions";
-import {clearLanTombstones, listLanTombstones} from "./api/lan-sync-tombstones";
+import {clearLanTombstones, listLanTombstones, LAN_TOMBSTONE_DEFAULT_RETENTION_DAYS, normalizeLanTombstoneRetentionDays, lanTombstoneRetentionDays, lanTombstoneRetentionMs, describeLanTombstoneRetention, isLanTombstoneExpired} from "./api/lan-sync-tombstones";
 import {lanEncryptionSupported} from "./api/lan-sync-crypto";
 import {openOdSyncDialog} from "./components/od-sync-dialog";
 import {openOdRecoveryDialog} from "./components/od-recovery-dialog";
@@ -2470,6 +2470,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncAutoConnectInput?: HTMLInputElement;
     private lanSyncForceModeInput?: HTMLSelectElement;
     private lanSyncMaxFolderConcurrencyInput?: HTMLInputElement;
+    private lanSyncTombstoneRetentionDaysInput?: HTMLInputElement;
     private lanSyncProgressIntervalSecInput?: HTMLInputElement;
     private lanSyncMaxSendKbpsInput?: HTMLInputElement;
     private lanSyncMaxRecvKbpsInput?: HTMLInputElement;
@@ -13146,6 +13147,115 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return lanDiscoveryInterfaceGuard0598ForTest();
     }
 
+    /** 0.6.657 自检：删除墓碑保留期配置（参考 Syncthing DBDeleteRetentionInterval / 7a76685d7）。 */
+    async lanSyncTombstoneRetention0657ForTestHook(): Promise<any> {
+        const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+        const add = (name: string, pass: boolean, detail?: any): void => {
+            checks.push({name, pass: pass === true, detail});
+        };
+        const plugin = this as any;
+        const origConfig = plugin.config;
+        const origHasOwn = !!origConfig && Object.prototype.hasOwnProperty.call(origConfig, "lanSyncTombstoneRetentionDays");
+        const origValue = origConfig?.lanSyncTombstoneRetentionDays;
+        const DAY = 24 * 60 * 60 * 1000;
+        const DEFAULT_DAYS = 455;
+        const DEFAULT_MS = DEFAULT_DAYS * DAY;
+        const cfg = (value: any) => ({config: {lanSyncTombstoneRetentionDays: value}});
+        try {
+            const defaultDays = normalizeLanTombstoneRetentionDays(undefined);
+            const defaultMs = lanTombstoneRetentionMs({config: {}});
+            const defaultConfigValue = (DEFAULT_CONFIG as any)?.lanSyncTombstoneRetentionDays;
+            add("default_455_days",
+                defaultDays === DEFAULT_DAYS
+                && normalizeLanTombstoneRetentionDays("") === DEFAULT_DAYS
+                && defaultMs === DEFAULT_MS
+                && lanTombstoneRetentionDays({config: {}}) === DEFAULT_DAYS
+                && defaultConfigValue === DEFAULT_DAYS,
+                {defaultDays, defaultMs, defaultConfigValue});
+
+            const minDays = normalizeLanTombstoneRetentionDays(0.5);
+            const explicitMs = lanTombstoneRetentionMs(cfg(30));
+            add("explicit_days_and_min_one_day",
+                normalizeLanTombstoneRetentionDays(30) === 30
+                && normalizeLanTombstoneRetentionDays("1.5") === 1.5
+                && minDays === 1
+                && normalizeLanTombstoneRetentionDays(0.001) === 1
+                && explicitMs === 30 * DAY
+                && lanTombstoneRetentionDays(cfg(30)) === 30,
+                {minDays, explicitMs});
+
+            add("zero_or_negative_never_expire",
+                normalizeLanTombstoneRetentionDays(0) === 0
+                && normalizeLanTombstoneRetentionDays(-5) === 0
+                && normalizeLanTombstoneRetentionDays("-1") === 0
+                && lanTombstoneRetentionMs(cfg(0)) === 0
+                && lanTombstoneRetentionMs(cfg(-3)) === 0,
+                {zero: lanTombstoneRetentionMs(cfg(0)), negative: normalizeLanTombstoneRetentionDays(-5)});
+
+            add("invalid_falls_back_default",
+                normalizeLanTombstoneRetentionDays(null) === DEFAULT_DAYS
+                && normalizeLanTombstoneRetentionDays("abc") === DEFAULT_DAYS
+                && normalizeLanTombstoneRetentionDays(NaN) === DEFAULT_DAYS
+                && normalizeLanTombstoneRetentionDays(Infinity) === DEFAULT_DAYS
+                && lanTombstoneRetentionMs(cfg("bad")) === DEFAULT_MS,
+                {bad: normalizeLanTombstoneRetentionDays("abc"), inf: normalizeLanTombstoneRetentionDays(Infinity)});
+
+            const now = Date.UTC(2026, 11, 28, 0, 0, 0);
+            const defaultTtl = DEFAULT_MS;
+            const expiryOk = isLanTombstoneExpired(now - 30 * DAY, now, defaultTtl) === false
+                && isLanTombstoneExpired(now - 454 * DAY, now, defaultTtl) === false
+                && isLanTombstoneExpired(now - 455 * DAY, now, defaultTtl) === false
+                && isLanTombstoneExpired(now - 455 * DAY - 1, now, defaultTtl) === true
+                && isLanTombstoneExpired(now - 30 * DAY, now, 30 * DAY) === false
+                && isLanTombstoneExpired(now - 30 * DAY - 1, now, 30 * DAY) === true
+                && isLanTombstoneExpired(now - 100000 * DAY, now, 0) === false
+                && describeLanTombstoneRetention(cfg(455)) === "455 天"
+                && describeLanTombstoneRetention(cfg(0)) === "永久保留";
+            add("expiry_matrix_and_description", expiryOk, {
+                default30d: isLanTombstoneExpired(now - 30 * DAY, now, defaultTtl),
+                default456d: isLanTombstoneExpired(now - 456 * DAY, now, defaultTtl),
+                custom30d31: isLanTombstoneExpired(now - 31 * DAY, now, 30 * DAY),
+                forever: isLanTombstoneExpired(now - 100000 * DAY, now, 0),
+                label455: describeLanTombstoneRetention(cfg(455)),
+                label0: describeLanTombstoneRetention(cfg(0)),
+            });
+
+            let backupOk = false;
+            let backupDetail: any = null;
+            if (origConfig) {
+                origConfig.lanSyncTombstoneRetentionDays = 30;
+                const exported30 = serializeLanSyncConfigBackup(plugin);
+                const cfg30 = JSON.parse(exported30.json).config || {};
+                const dst30: any = {config: {lanSyncTombstoneRetentionDays: 0}};
+                await applyLanSyncConfigBackup(dst30, exported30.json);
+                origConfig.lanSyncTombstoneRetentionDays = 0;
+                const exported0 = serializeLanSyncConfigBackup(plugin);
+                const cfg0 = JSON.parse(exported0.json).config || {};
+                const dst0: any = {config: {lanSyncTombstoneRetentionDays: 455}};
+                await applyLanSyncConfigBackup(dst0, exported0.json);
+                backupOk = cfg30.lanSyncTombstoneRetentionDays === 30
+                    && (dst30.config || {}).lanSyncTombstoneRetentionDays === 30
+                    && cfg0.lanSyncTombstoneRetentionDays === 0
+                    && (dst0.config || {}).lanSyncTombstoneRetentionDays === 0;
+                backupDetail = {
+                    exported30: cfg30.lanSyncTombstoneRetentionDays,
+                    imported30: (dst30.config || {}).lanSyncTombstoneRetentionDays,
+                    exported0: cfg0.lanSyncTombstoneRetentionDays,
+                    imported0: (dst0.config || {}).lanSyncTombstoneRetentionDays,
+                };
+            }
+            add("backup_roundtrip_preserves_retention", backupOk, backupDetail);
+        } catch (e) {
+            add("hook_exception", false, String((e as Error)?.stack || e));
+        } finally {
+            if (origConfig) {
+                if (origHasOwn) origConfig.lanSyncTombstoneRetentionDays = origValue;
+                else delete origConfig.lanSyncTombstoneRetentionDays;
+            }
+        }
+        return {skipped: false, checks, ok: checks.length === 6 && checks.every(c => c.pass === true)};
+    }
+
     /** 0.6.656 自检：发现公告携带本机网卡地址开关（参考 Syncthing Options.AnnounceLANAddresses）。 */
     async lanDiscoveryAnnounceAddresses0656ForTestHook(): Promise<any> {
         const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -22403,6 +22513,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncMaxFolderConcurrencyInput.placeholder = "空/0 = CPU 核心数";
         addRow("lanSync", "并发同步上限", "参考 Syncthing MaxFolderConcurrency：同一时间最多并行运行多少个局域网同步任务/扫描（跨自动、实时与手动任务）；空或 0 = 按 CPU 核心数，-1 = 不限，正数 = 上限（1~64）。超出的任务显示「等待并发同步槽位」，上一轮完成后自动接续", this.lanSyncMaxFolderConcurrencyInput);
 
+        this.lanSyncTombstoneRetentionDaysInput = document.createElement("input");
+        this.lanSyncTombstoneRetentionDaysInput.id = "syfe-ls-settings-tombstone-retention-days";
+        this.lanSyncTombstoneRetentionDaysInput.type = "number";
+        this.lanSyncTombstoneRetentionDaysInput.min = "0";
+        this.lanSyncTombstoneRetentionDaysInput.step = "1";
+        this.lanSyncTombstoneRetentionDaysInput.className = "b3-text-field";
+        this.lanSyncTombstoneRetentionDaysInput.style.width = "140px";
+        this.lanSyncTombstoneRetentionDaysInput.placeholder = "默认 455 天（0=永久）";
+        addRow("lanSync", "删除墓碑保留期（天）", "参考 Syncthing DBDeleteRetentionInterval（7a76685d7）：默认 455 天（10920 小时 ≈ 15 个月，此前固定 30 天）；0 = 永久保留；正数最短按 1 天（24 小时）生效，支持小数天（如 1.5）；控制删除墓碑在保留期内阻止旧内容被重新推回/拉回，与文件历史版本保留期互不影响；修改后下一轮扫描/同步生效", this.lanSyncTombstoneRetentionDaysInput);
+
         this.lanSyncProgressIntervalSecInput = document.createElement("input");
         this.lanSyncProgressIntervalSecInput.id = "syfe-ls-settings-progress-interval";
         this.lanSyncProgressIntervalSecInput.type = "number";
@@ -23494,6 +23614,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             const rawMax = this.config.lanSyncMaxFolderConcurrency;
             this.lanSyncMaxFolderConcurrencyInput.value = rawMax === undefined || rawMax === null ? "" : String(rawMax);
         }
+        if (this.lanSyncTombstoneRetentionDaysInput) this.lanSyncTombstoneRetentionDaysInput.value = String(lanTombstoneRetentionDays(this.config));
         if (this.lanSyncProgressIntervalSecInput) {
             const rawInterval = this.config.lanSyncProgressIntervalSec;
             this.lanSyncProgressIntervalSecInput.value = rawInterval === undefined || rawInterval === null ? "" : String(rawInterval);
@@ -24447,6 +24568,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanSyncRunSyncDurationMin: globalRunSaved.syncDurationMin,
             lanSyncRunSleepIntervalMin: globalRunSaved.sleepIntervalMin,
             lanDiscoveryEnabled: this.lanDiscoveryEnabledInput?.checked ?? this.config.lanDiscoveryEnabled !== false,
+            lanSyncTombstoneRetentionDays: normalizeLanTombstoneRetentionDays(this.lanSyncTombstoneRetentionDaysInput?.value ?? this.config.lanSyncTombstoneRetentionDays),
             lanDiscoveryPort: normalizeLanDiscoveryPort(this.lanDiscoveryPortInput?.value ?? this.config.lanDiscoveryPort),
             lanDiscoveryIntervalSec: normalizeLanDiscoveryIntervalSec(this.lanDiscoveryIntervalSecInput?.value ?? this.config.lanDiscoveryIntervalSec),
             lanDiscoveryTimeoutSec: normalizeLanDiscoveryTimeoutSec(this.lanDiscoveryTimeoutSecInput?.value ?? this.config.lanDiscoveryTimeoutSec),

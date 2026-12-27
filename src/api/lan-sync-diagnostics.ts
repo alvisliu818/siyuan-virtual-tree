@@ -65,7 +65,7 @@ import {deviceLocalRoot} from "../utils/sync-root";
 import {serializeLanSharedRoots} from "../utils/lan-shared-roots";
 import {lanCompressionLabel, parseLanLinks, filterPausedLanDialStatuses} from "../utils/lan-links";
 import {getLanTempWebSharePagesSnapshot, normalizeLanTempSendMode, listLanTempOutgoingJobs} from "./lan-sync-temp";
-import {listLanTombstones} from "./lan-sync-tombstones";
+import {describeLanTombstoneRetention, listLanTombstones, normalizeLanTombstoneRetentionDays} from "./lan-sync-tombstones";
 import {getNativeRequire} from "../utils/native-require";
 import {buildLanSyncPrometheusMetrics} from "./lan-sync-metrics";
 function maskToken(value: string | undefined): string {
@@ -326,6 +326,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 连接时覆盖远端设备名称:${config.lanSyncOverwriteRemoteDevNames === true ? "开启" : "关闭"}（参考 Syncthing OverwriteRemoteDeviceNamesOnConnect）`,
         `- 令牌:${maskToken(config.lanSyncToken)}`,
         `- 并发同步上限:${resolveLanMaxFolderConcurrency(config.lanSyncMaxFolderConcurrency)}${Number(config.lanSyncMaxFolderConcurrency) < 0 ? "（不限）" : "（参考 Syncthing MaxFolderConcurrency）"}`,
+        `- 删除墓碑保留期:${describeLanTombstoneRetention(config)}（参考 Syncthing DBDeleteRetentionInterval / 7a76685d7：默认 455 天 = 15 个月 / 10920 小时；0 = 永久保留；正数下限 1 天 = 24 小时）`,
         `- 进度刷新间隔:${resolveLanProgressIntervalMs(config.lanSyncProgressIntervalSec)} ms${resolveLanProgressIntervalMs(config.lanSyncProgressIntervalSec) === 0 ? "（不节流）" : "（参考 Syncthing ProgressUpdateIntervalS / ScanProgressIntervalS）"}`,
         `- 最大并发入站请求:${resolveLanSyncMaxConcurrentIncomingMb(config.lanSyncMaxConcurrentIncomingMb)} MB${resolveLanSyncMaxConcurrentIncomingMb(config.lanSyncMaxConcurrentIncomingMb) <= 0 ? "（不限）" : "（参考 Syncthing MaxConcurrentIncomingRequestKiB）"}`,
         `- 断线重连间隔:${normalizeLanSyncReconnectIntervalSec(config.lanSyncReconnectIntervalSec)} 秒（参考 Syncthing ReconnectIntervalS）`,
@@ -522,7 +523,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
                 `- 方向:${task.direction === "push" ? "仅推送" : task.direction === "pull" ? "仅拉取" : "双向"}`,
                 `- 允许的远端网段:${normalizeLanAllowedRemoteNets(task.allowedRemoteNets).join(", ") || "不限"}（参考 Syncthing AllowedNetworks）· 文件复制:${normalizeLanCopyRangeMethod(task.copyRangeMethod) === "all" ? "写时复制优先（失败回退）" : "标准"}（CopyRangeMethod）· 外部版本环境变量:${Object.keys(parseLanVersionEnv(task.versionEnv)).length} 项`,
                 `- 自动:${Number(task.autoMinutes) > 0 ? `${Number(task.autoMinutes)} 分钟` : "关闭"} · 实时:${task.liveSync ? "开启" : "关闭"} · 本机监听:${task.fsWatcherEnabled === false ? "关闭（仅对端实时通知）" : "开启"}（FSWatcherEnabled）· 对端聚合延迟:${resolveLanPullDelaySec(task)} 秒（PullerDelayS）· 拉取待写入上限:${normalizeLanPullMaxPendingKiB(task.maxPendingKiB)} KiB（PullerMaxPendingKiB）· 跳过未下载云盘文件:${task.skipCloudPlaceholders === true ? "开启" : "关闭"} · 忽略权限位:${task.ignorePermissions === true ? "开启" : "关闭"}（IgnorePerms）· 块拉取顺序:${lanSyncBlockPullOrderLabel(task.blockPullOrder)}（BlockPullOrder）· 分片并行连接:${lanSyncNumConnectionsLabel(task.numConnections)}（NumConnections）· 扫描哈希并发:${lanSyncHashersLabel(task.hashers)}（Hashers）· 拉取文件并发:${lanSyncCopiersLabel(task.copiers)}（Copiers）· 块索引:${lanSyncBlockIndexingLabel(task.blockIndexing)}（BlockIndexing）· 跨文件夹块复用:${lanSyncCrossFolderBlockReuseLabel(task.crossFolderBlockReuse)}（CrossFolderBlockReuse）· 接收端加密镜像:${lanSyncFolderEncryptionLabel(task)}（FolderTypeReceiveEncrypted / EncryptionPassword）· 属主继承:${task.copyOwnershipFromParent === true ? "开启" : "关闭"}（CopyOwnershipFromParent）· 同步属主:${task.syncOwnership === true ? "开启" : "关闭"}（SyncOwnership）· 发送属主:${task.sendOwnership === true ? "开启" : "关闭"}（SendOwnership）· 同步扩展属性:${task.syncXattrs === true ? "开启" : "关闭"}（SyncXattrs）· 发送扩展属性:${task.sendXattrs === true ? "开启" : "关闭"}（SendXattrs）· 扩展属性过滤:${(() => { const f = normalizeLanSyncXattrFilter(task.xattrFilter); return `${f.entries.length ? f.entries.map(e => `${e.permit ? "+" : "-"}${e.match}`).join(",") : "全部允许"}（单条上限 ${f.maxSingleEntrySize} / 总计 ${f.maxTotalSize} 字节）`; })()}（XattrFilter）· 稀疏文件:${task.disableSparseFiles === true ? "禁用（全零分片强制写零）" : "启用（全零分片省略传输并留空）"}（DisableSparseFiles）`,
-                `- 加密:${task.encrypt ? "AES-256-GCM" : "明文"} · 删除墓碑:${tombstones.filter(t => t.taskId === task.id).length} 条(保留 30 天) · 失败项:${failedItems.filter(item => item.taskId === task.id).length} 条（参考 Syncthing Failed Items）`,
+                `- 加密:${task.encrypt ? "AES-256-GCM" : "明文"} · 删除墓碑:${tombstones.filter(t => t.taskId === task.id).length} 条(保留期 ${describeLanTombstoneRetention(config)}) · 失败项:${failedItems.filter(item => item.taskId === task.id).length} 条（参考 Syncthing Failed Items）`,
                 `- 传输压缩:${describeLanTaskCompression(task)}（参考 Syncthing DeviceConfiguration.Compression：metadata 仅元数据，always 同时压缩文件内容）`,
                 `- 当前:${runStateLabel(state)}`,
                 `- 运行判定:${runDecision}（参考 Syncthing Android RunConditionMonitor.getRunDecisionExplanation）`,
@@ -614,7 +615,7 @@ const LAN_BACKUP_BOOL_KEYS = new Set([
     "lanSyncRunRespectBatterySaving", "lanSyncRunRespectMasterSync", "lanSyncRunAllowFlightMode", "lanSyncRunTimeSchedule",
 ]);
 const LAN_BACKUP_NUM_KEYS = new Set([
-    "lanSyncPort", "lanSyncMobileMaxMb", "lanSyncMaxFolderConcurrency",
+    "lanSyncPort", "lanSyncMobileMaxMb", "lanSyncMaxFolderConcurrency", "lanSyncTombstoneRetentionDays",
     "lanSyncProgressIntervalSec", "lanSyncAutoMinutes",
     "lanSyncMaxSendKbps", "lanSyncMaxRecvKbps",
     "lanSyncReconnectIntervalSec", "lanSyncMaxConcurrentIncomingMb",
@@ -926,6 +927,8 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
                 const i = Math.trunc(n);
                 if (i < -1) throw new Error("备份中的并发上限不能小于 -1（-1 = 不限，0 = CPU 核心数）");
                 patch[key] = Math.min(64, i);
+            } else if (key === "lanSyncTombstoneRetentionDays") {
+                patch[key] = normalizeLanTombstoneRetentionDays(n);
             } else if (key === "lanSyncProgressIntervalSec") {
                 if (n < 0 || n > 3600) throw new Error("备份中的进度刷新间隔必须在 0~3600 秒之间");
                 patch[key] = n;

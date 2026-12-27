@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.657",
+        title: "删除墓碑保留期配置（Syncthing DBDeleteRetentionInterval）",
+        body: [
+            "- 参考 Syncthing 既有提交 7a76685d7（increase default delete retention to 15 months）与 DBDeleteRetentionInterval：删除墓碑保留期不再固定 30 天，设置页 lanSync 分组新增全局「删除墓碑保留期（天）」，默认 455 天（10920 小时 ≈ 15 个月）",
+            "- 0 = 永久保留；正数最低按 1 天（24 小时）生效，支持小数天（如 1.5）；保留期同时作用于本地删除与对端删除墓碑，超过保留期的墓碑自动失效清理，与文件历史版本保留期互不影响",
+            "- 配置备份导出/导入保留 lanSyncTombstoneRetentionDays 并在导入时按同一规则规范化，诊断报告显示当前保留期与每条任务的墓碑数量；新增 lanSyncTombstoneRetention0657ForTest() 6 项自检与 lanSyncTombstoneRetention0657ForTestHook()；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.656",
         title: "发现公告本机地址开关（Syncthing AnnounceLANAddresses）",
         body: [

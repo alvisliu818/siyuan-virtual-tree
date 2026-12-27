@@ -391,6 +391,8 @@ export interface EditorConfig {
     lanSyncForceMode?: "" | "force-start" | "force-stop";
     /** 全局局域网同步并发上限（参考 Syncthing MaxFolderConcurrency；空/0 = CPU 核心数；-1 = 不限；正数 = 上限） */
     lanSyncMaxFolderConcurrency?: number;
+    /** 删除墓碑保留天数（参考 Syncthing DBDeleteRetentionInterval / 7a76685d7；默认 455 = 15 个月；0 = 永久保留；正数下限 1 天） */
+    lanSyncTombstoneRetentionDays?: number;
     /** 局域网同步进度广播最小间隔秒（参考 Syncthing ProgressUpdateIntervalS；默认 1；0 = 不节流） */
     lanSyncProgressIntervalSec?: number;
     /** 全局默认发送限速 KB/s（参考 Syncthing Android outgoingRateLimit / Syncthing MaxSendKbps；0 = 不限；任务留空时跟随） */
@@ -1065,6 +1067,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanSyncAutoConnect: true,        // 启动/换网时自动连接局域网同步
     lanSyncForceMode: "",            // 全局强制启动/停止自动同步（空 = 按任务条件）
     lanSyncMaxFolderConcurrency: 0,  // 并发同步上限：0 = CPU 核心数；-1 = 不限
+    lanSyncTombstoneRetentionDays: 455, // 删除墓碑保留天数（参考 Syncthing 7a76685d7：默认 15 个月 = 455 天；0 = 永久保留；正数最低 1 天）
     lanSyncProgressIntervalSec: 1,   // 进度广播最小间隔秒（默认 1；0 = 不节流）
     lanSyncMaxSendKbps: 0,           // 全局默认发送限速 KB/s（0 = 不限）
     lanSyncMaxRecvKbps: 0,           // 全局默认接收限速 KB/s（0 = 不限）

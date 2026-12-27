@@ -17795,7 +17795,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     }
     if (!rels.length) onProgress?.("没有需要同步的差异");
 
-    // 删除墓碑:同一路径被删除后 30 天内,旧 mtime 的内容不允许被推回/拉回。
+    // 删除墓碑:同一路径被删除后在保留期内(默认 455 天,可在设置中调整,0=永久保留),旧 mtime 的内容不允许被推回/拉回。
     // 用户删除后重新创建同名文件时 mtime 更新,墓碑自动失效。
     const tombstoneBlocks = async (rel: string, mtimeMs?: number): Promise<boolean> => {
         if (preview || forcedPath(rel)) return false;

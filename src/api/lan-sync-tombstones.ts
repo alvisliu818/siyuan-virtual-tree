@@ -2,13 +2,22 @@
 //
 // 对端离线时被删除的文件，如果只靠基线，离线设备重新上线后可能把旧文件
 // 当成「本地新增」再推回来。墓碑记录「某任务某路径在什么时候被删除」，
-// 30 天内拒绝旧内容复活；用户在删除后重新创建同名文件（mtime 更新）时，
+// 在保留期内拒绝旧内容复活；用户在删除后重新创建同名文件（mtime 更新）时，
 // 墓碑自动失效，不会阻止正常编辑。
+//
+// 保留期参考 Syncthing DBDeleteRetentionInterval（7a76685d7：默认由 6 个月
+// 提高到 15 个月 = 10920 小时 = 455 天；正数最短 24 小时；0 或负数表示永不过期）。
 import type {Plugin} from "siyuan";
 import {loadLocalStateTextMigrated, saveLocalStateJson} from "../utils/local-state";
 
 export const LAN_TOMBSTONES_STORE = "lan-sync-tombstones.json";
-export const LAN_TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** 参考 Syncthing 7a76685d7：默认保留 15 个月（10920 小时 = 455 天）。 */
+export const LAN_TOMBSTONE_DEFAULT_RETENTION_DAYS = 455;
+/** 正数保留期下限 24 小时（1 天）；小于等于 0 表示永久保留。 */
+export const LAN_TOMBSTONE_MIN_RETENTION_DAYS = 1;
+export const LAN_TOMBSTONE_DEFAULT_TTL_MS = LAN_TOMBSTONE_DEFAULT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+/** 兼容旧引用：未配置时使用的默认 TTL（不再固定为 30 天）。 */
+export const LAN_TOMBSTONE_TTL_MS = LAN_TOMBSTONE_DEFAULT_TTL_MS;
 const STORE_VERSION = 1;
 const MAX_PER_TASK = 5000;
 
@@ -32,12 +41,52 @@ function emptyStore(): TombstoneStore {
     return {version: STORE_VERSION, tasks: {}};
 }
 
-function prune(store: TombstoneStore, now = Date.now()): void {
-    const cutoff = now - LAN_TOMBSTONE_TTL_MS;
+function configOf(pluginOrConfig: any): any {
+    if (pluginOrConfig && typeof pluginOrConfig === "object" && pluginOrConfig.config && typeof pluginOrConfig.config === "object") {
+        return pluginOrConfig.config;
+    }
+    return pluginOrConfig && typeof pluginOrConfig === "object" ? pluginOrConfig : {};
+}
+
+/** 规范化删除墓碑保留天数：缺省/非法回退默认 455 天；<=0 = 永久保留（0）；正数最低 1 天（24 小时）。 */
+export function normalizeLanTombstoneRetentionDays(value: any): number {
+    if (value === undefined || value === null || value === "") return LAN_TOMBSTONE_DEFAULT_RETENTION_DAYS;
+    const n = Number(value);
+    if (!Number.isFinite(n)) return LAN_TOMBSTONE_DEFAULT_RETENTION_DAYS;
+    if (n <= 0) return 0;
+    return Math.max(LAN_TOMBSTONE_MIN_RETENTION_DAYS, n);
+}
+
+/** 当前配置的删除墓碑保留天数（0 = 永久保留）。 */
+export function lanTombstoneRetentionDays(pluginOrConfig: any): number {
+    return normalizeLanTombstoneRetentionDays(configOf(pluginOrConfig).lanSyncTombstoneRetentionDays);
+}
+
+/** 当前配置的删除墓碑保留毫秒数；0 表示永不过期。 */
+export function lanTombstoneRetentionMs(pluginOrConfig: any): number {
+    const days = lanTombstoneRetentionDays(pluginOrConfig);
+    return days > 0 ? days * 24 * 60 * 60 * 1000 : 0;
+}
+
+/** 诊断/界面展示用的保留期文本。 */
+export function describeLanTombstoneRetention(pluginOrConfig: any): string {
+    const days = lanTombstoneRetentionDays(pluginOrConfig);
+    if (days === 0) return "永久保留";
+    return `${Number.isInteger(days) ? days : Number(days.toFixed(3))} 天`;
+}
+
+/** 判断墓碑是否已超过保留期；ttlMs 为 0 时永不过期。 */
+export function isLanTombstoneExpired(deletedAt: number, now: number, ttlMs: number): boolean {
+    if (!Number.isFinite(deletedAt)) return true;
+    if (!(Number(ttlMs) > 0)) return false;
+    return deletedAt < now - ttlMs;
+}
+
+function prune(store: TombstoneStore, now = Date.now(), ttlMs = LAN_TOMBSTONE_DEFAULT_TTL_MS): void {
     for (const [taskId, paths] of Object.entries(store.tasks)) {
         let count = 0;
         for (const [rel, entry] of Object.entries(paths)) {
-            if (!entry || !Number.isFinite(entry.deletedAt) || entry.deletedAt < cutoff) {
+            if (!entry || isLanTombstoneExpired(entry.deletedAt, now, ttlMs)) {
                 delete paths[rel];
                 continue;
             }
@@ -72,7 +121,7 @@ async function load(plugin: Plugin): Promise<TombstoneStore> {
             }
             if (Object.keys(out).length) cache.tasks[taskId] = out;
         }
-        prune(cache);
+        prune(cache, Date.now(), lanTombstoneRetentionMs(plugin));
         return cache;
     } catch {
         cache = emptyStore();
@@ -117,7 +166,7 @@ export async function addLanTombstone(
     const current = paths[rel];
     if (current && current.deletedAt >= deletedAt) return;
     paths[rel] = {deletedAt, ...(by ? {by} : {})};
-    prune(store);
+    prune(store, Date.now(), lanTombstoneRetentionMs(plugin));
     scheduleSave(plugin);
 }
 
@@ -126,7 +175,7 @@ export async function getLanTombstone(plugin: Plugin, taskId: string, rel: strin
     const store = await load(plugin);
     const entry = store.tasks[taskId]?.[rel];
     if (!entry) return undefined;
-    if (entry.deletedAt < Date.now() - LAN_TOMBSTONE_TTL_MS) {
+    if (isLanTombstoneExpired(entry.deletedAt, Date.now(), lanTombstoneRetentionMs(plugin))) {
         delete store.tasks[taskId][rel];
         scheduleSave(plugin);
         return undefined;
@@ -153,7 +202,7 @@ export interface LanTombstoneEntry {
 
 export async function listLanTombstones(plugin: Plugin, taskId?: string): Promise<LanTombstoneEntry[]> {
     const store = await load(plugin);
-    prune(store);
+    prune(store, Date.now(), lanTombstoneRetentionMs(plugin));
     const out: LanTombstoneEntry[] = [];
     for (const [id, paths] of Object.entries(store.tasks)) {
         if (taskId && id !== taskId) continue;
