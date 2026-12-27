@@ -6,6 +6,7 @@
 //   - 移除标记：恢复普通同步（若任务仍开启忽略，下次看到对端删除还会再标记）；
 //   - 按任务/关键字筛选，勾选单文件/整个文件夹批量操作。
 import {Dialog, showMessage} from "siyuan";
+import {formatLanFileSize} from "../utils/lan-links";
 import type {Plugin} from "siyuan";
 import {parseLanSyncTasks, type LanSyncTask} from "../api/lan-sync";
 import {
@@ -44,10 +45,7 @@ function fmtTime(ts?: number): string {
 
 function fmtSize(n?: number): string {
     if (n === undefined || !Number.isFinite(n) || n < 0) return "";
-    if (n < 1024) return `${n} B`;
-    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-    if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-    return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+    return formatLanFileSize(n);
 }
 
 function entryKey(e: LanIgnoredRemoteDelete): string {

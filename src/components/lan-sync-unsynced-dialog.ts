@@ -3,6 +3,7 @@
 // 同步面板里每个任务各有一份计划，任务多了要逐个展开看。这里把各任务的
 // 预览结果聚到一张表，按方向筛选，并可勾选一批文件直接按默认策略执行。
 import {confirm, Dialog, showMessage} from "siyuan";
+import {formatLanFileSize} from "../utils/lan-links";
 import type {Plugin} from "siyuan";
 import {
     LanSyncTask,
@@ -36,9 +37,7 @@ const KIND_LABEL: Record<SyncPlanKind, string> = {
 
 function formatSize(n?: number): string {
     if (!n || n < 0) return "";
-    if (n < 1024) return `${n} B`;
-    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-    return `${(n / 1024 / 1024).toFixed(1)} MB`;
+    return formatLanFileSize(n);
 }
 
 interface UnsyncedItem {

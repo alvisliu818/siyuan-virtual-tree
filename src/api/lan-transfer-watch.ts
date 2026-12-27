@@ -6,6 +6,7 @@
 // - 发送后文件再次被修改，则状态变为「已修改·待重发」。
 // 数据保存在插件数据文件 lan-transfer-watch.json 中（按工作空间隔离）。
 import type {Plugin} from "siyuan";
+import {formatLanFileSize} from "../utils/lan-links";
 import {getNativeRequire} from "../utils/native-require";
 
 export const LAN_TRANSFER_STATE_FILE = "lan-transfer-watch.json";
@@ -413,10 +414,7 @@ export function recordLanTransferSent(state: LanTransferTrackState, rawPaths: st
 
 export function formatLanTransferSize(n: number): string {
     if (!Number.isFinite(n) || n <= 0) return "0 B";
-    if (n < 1024) return `${n} B`;
-    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-    if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-    return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+    return formatLanFileSize(n);
 }
 
 export function sourceDisplayName(p: string): string {

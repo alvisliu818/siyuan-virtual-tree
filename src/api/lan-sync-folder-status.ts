@@ -9,6 +9,7 @@
 // 因此 Syncthing FolderStatus 中的 directories / symlinks / sequence 等块存储字段不适用，
 // 这里只记录本插件真实扫描和统计到的字段，不伪造未提供的数据。
 import type {LanSyncSummaryStats, LanSyncTask} from "./lan-sync";
+import {formatLanFileSize} from "../utils/lan-links";
 import {getLanFolderHealth, lanFolderHealthLabel} from "./lan-sync-health";
 import {deviceLocalRoot} from "../utils/sync-root";
 
@@ -484,11 +485,7 @@ export function lanFolderStatusTriggerLabel(trigger: string, preview: boolean): 
 }
 
 export function formatLanFolderStatusBytes(bytes: number): string {
-    const n = Math.max(0, Number(bytes) || 0);
-    if (n < 1024) return `${n} B`;
-    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    return formatLanFileSize(bytes);
 }
 
 export function formatLanFolderStatusTime(ms: number): string {

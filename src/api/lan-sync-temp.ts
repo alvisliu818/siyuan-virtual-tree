@@ -13,7 +13,7 @@ import {lanSyncDataFolderPath} from "../utils/external-storage";
 import {isMobileFrontend} from "../utils/platform";
 import {isSharedStoragePath, sharedStorageParent} from "../utils/shared-storage-path";
 import {decodeBase64} from "../utils/base64";
-import {withLanOutgoingHeaders} from "../utils/lan-links";
+import {formatLanFileSize, withLanOutgoingHeaders} from "../utils/lan-links";
 import {isSharedStorageBridgeAvailable, sharedListDir, sharedMkdir, sharedReadRange, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
 import {localHttp, localHttpProxyForTest, resetLocalHttpProxyModeForTest, sanitizeLocalHttpUrlForError} from "./search-service";
 import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel, getLanDeviceDiscoveryRecord, recordLanDiscoveryDebugLog, announceLanDiscoveryNow, getLanDiscoveryConfirmationCount, resetLanDiscoveryStoreForTest, clearLanPeers, listLanPeers, setLanDiscoveryFavoriteAliasUpdater, setLanDiscoveryLocalSendAnnouncementHandler, injectLanLocalSendAnnouncementForTest, sanitizeLanRemoteSingleLineText, sanitizeLanRemoteMultiLineText, normalizeLanRemoteAlias} from "./lan-sync-discovery";
@@ -397,11 +397,7 @@ function notifyLanTempOutgoingJobsChanged(id: string, status?: string): void {
 
 function formatOutgoingJobSize(n: number): string {
     // 参考 LocalSend 1.18.0 asReadableFileSize：十进制单位（1 KB = 1000 B），KB/MB/GB 固定一位小数。
-    const v = Math.max(0, Number(n) || 0);
-    if (v < 1000) return `${v} B`;
-    if (v < 1000 * 1000) return `${(v / 1000).toFixed(1)} KB`;
-    if (v < 1000 * 1000 * 1000) return `${(v / 1000 / 1000).toFixed(1)} MB`;
-    return `${(v / 1000 / 1000 / 1000).toFixed(1)} GB`;
+    return formatLanFileSize(n);
 }
 
 /** 临时接收/共享下载磁盘余量保护（参考 Syncthing MinDiskFree 与目标同步侧 ensureDiskSpace）：至少保留 256MB 兜底。 */

@@ -70,7 +70,7 @@ import {formatLanSyncNeedBrief, getLanSyncNeedSummaries, type LanSyncNeedSummary
 import {openOdRecoveryDialog} from "../components/od-recovery-dialog";
 import {openLanLinksDialog} from "../components/lan-links-dialog";
 import {openLanDetailLogTab} from "../tabs/lan-detail-log-tab";
-import {parseLanLinks, filterPausedLanDialStatuses, saveLanLinks, localLanIPv4} from "../utils/lan-links";
+import {formatLanFileSize, parseLanLinks, filterPausedLanDialStatuses, saveLanLinks, localLanIPv4} from "../utils/lan-links";
 import {normalizeSkipDetails, lanSkipCompactSummary, lanSkipCategory, lanSkipCategoryLabel} from "../utils/lan-skip-reason";
 import {openWithExternalApp} from "../utils/external-app";
 import {isMobileFrontend} from "../utils/platform";
@@ -329,9 +329,7 @@ function planKindIcon(kind: SyncPlanKind): string {
 
 function formatSize(n?: number): string {
     if (!n || n < 0) return "";
-    if (n < 1024) return `${n} B`;
-    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-    return `${(n / 1024 / 1024).toFixed(1)} MB`;
+    return formatLanFileSize(n);
 }
 
 /** 文件夹摘要统计一行文本（参考 Syncthing FolderSummary） */

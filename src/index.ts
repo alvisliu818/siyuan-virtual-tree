@@ -409,6 +409,7 @@ import {
     autoLinkName,
     effectiveAgentConfig,
     localAgentLink,
+    lanFileSizeDecimal0630ForTest,
     lanOutgoingUserAgent,
     withLanOutgoingHeaders,
     matchingLanLinksForTask,
@@ -14721,6 +14722,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             ...(secret.checks || []).map(c => ({...c, group: "secret"})),
         ];
         return {ok: pending.ok === true && secret.ok === true && checks.every(c => c.pass === true), pending, secret, checks};
+    }
+
+    /** 测试用：0.6.630 局域网同步/临时传送十进制文件大小统一（参考 LocalSend fdec9196）。 */
+    lanSyncFileSize0630ForTestHook(): any {
+        return lanFileSizeDecimal0630ForTest();
     }
 
     /** 测试用：0.6.626 守护进程日志超限按尾部完整行常量内存裁剪（参考 Syncthing Android b29ca0e3）。 */

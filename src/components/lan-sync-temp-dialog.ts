@@ -1,6 +1,7 @@
 // 局域网临时文件传送对话框：附近设备/手动连接码、发送进度、
 // 接收开关与目录设置、待确认请求的接受/拒绝、接收进度与会话记录。
 import {Dialog, showMessage} from "siyuan";
+import {formatLanFileSize} from "../utils/lan-links";
 import type {Plugin} from "siyuan";
 import {isLanSyncServerRunning} from "../api/lan-sync";
 import {
@@ -269,11 +270,7 @@ export function createLanDropOverlay(): LanDropOverlayHandle {
 
 function fmtSize(bytes: number): string {
     // 参考 LocalSend 1.18.0 asReadableFileSize：十进制单位（1 KB = 1000 B），KB/MB/GB 固定一位小数。
-    const n = Math.max(0, Number(bytes) || 0);
-    if (n < 1000) return `${n} B`;
-    if (n < 1000 * 1000) return `${(n / 1000).toFixed(1)} KB`;
-    if (n < 1000 * 1000 * 1000) return `${(n / 1000 / 1000).toFixed(1)} MB`;
-    return `${(n / 1000 / 1000 / 1000).toFixed(1)} GB`;
+    return formatLanFileSize(bytes);
 }
 
 function fmtTime(ts: number): string {

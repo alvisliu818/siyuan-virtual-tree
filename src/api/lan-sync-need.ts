@@ -9,6 +9,7 @@
 // 本插件局域网同步是文件级协议，没有 Syncthing 的块级队列与 progress/queued/rest 运行态，
 // 因此只记录真实存在的路径与计划动作，不伪造进度或块级字段。
 import type {Plugin} from "siyuan";
+import {formatLanFileSize} from "../utils/lan-links";
 import type {LanSyncReport, LanSyncTask, SyncPlanItem} from "./lan-sync";
 import {deviceLocalRoot} from "../utils/sync-root";
 import {
@@ -605,11 +606,7 @@ export function lanSyncNeedTriggerLabel(trigger: string, preview: boolean): stri
 }
 
 export function formatLanSyncNeedBytes(bytes: number): string {
-    const n = Math.max(0, Number(bytes) || 0);
-    if (n < 1024) return `${n} B`;
-    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    return formatLanFileSize(bytes);
 }
 
 export function formatLanSyncNeedTime(ms: number): string {

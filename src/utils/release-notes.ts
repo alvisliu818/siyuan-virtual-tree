@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.630",
+        title: "局域网同步与临时传送文件大小统一十进制单位",
+        body: [
+            "- 参考 LocalSend 既有提交 `fdec9196`（feat: change file size calculation to decimal）：文件大小展示改用十进制单位（1 KB = 1000 B、1 MB = 1000 KB、1 GB = 1000 MB），KB/MB/GB 固定一位小数，非法或负值按 0 B",
+            "- 在 `src/utils/lan-links.ts` 新增共用 `formatLanFileSize`：同步完成度、文件索引与单文件详情、文件夹状态、待处理/对端还需/仅拉取本机变更、版本保留列表、运行历史、已忽略对端删除、未同步中心、侧栏摘要、收发监控，以及临时传送对话框/发送任务统一复用该实现，消除同一界面下临时传送十进制、同步面板二进制（1024）混用的问题",
+            "- 配置上限与日志里的 MiB/MB 语义保持原样；原各 `format*Bytes` / `formatSize` 导出函数与界面入口保留并委托新共用实现",
+            "- 新增 `lanFileSizeDecimal0630ForTest()` 11 项自检，由 `lanSyncFileSize0630ForTestHook()` 汇总；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.629",
         title: "待确认移除提示明确不忽略，令牌/连接串输入禁用自动填充",
         body: [

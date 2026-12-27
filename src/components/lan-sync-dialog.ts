@@ -56,7 +56,7 @@ import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileI
 import {openLanPairingDialog, parseLanScannedQrPayload, pickAndDecodeLanQrImage} from "./lan-sync-pairing-dialog";
 import {openSyncScopeTreeDialog} from "./sync-scope-tree-dialog";
 import {lanEncryptionSupported} from "../api/lan-sync-crypto";
-import {normalizeLanCompression, normalizeLanGroupName} from "../utils/lan-links";
+import {formatLanFileSize, normalizeLanCompression, normalizeLanGroupName} from "../utils/lan-links";
 import {scanLanSyncServer} from "../utils/lan-auto-switch";
 import {isSharedStorageBridgeAvailable} from "../api/shared-storage";
 import {openSharedStorageDialog} from "./shared-storage-dialog";
@@ -1673,12 +1673,7 @@ export function openLanSyncVersionsDialog(plugin: any, task: LanSyncTask): Dialo
     let errors: Array<{rel: string; error: string}> = [];
     let busy = false;
     const fmtTime = (ms: number): string => new Date(ms || Date.now()).toLocaleString("zh-CN", {hour12: false});
-    const fmtSize = (n: number): string => {
-        const v = Number(n) || 0;
-        if (v >= 1024 * 1024) return `${(v / 1024 / 1024).toFixed(1)} MB`;
-        if (v >= 1024) return `${Math.round(v / 1024)} KB`;
-        return `${v} B`;
-    };
+    const fmtSize = (n: number): string => formatLanFileSize(n);
     const pad2 = (n: number): string => String(n).padStart(2, "0");
     const dateInputValue = (d: Date): string => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
     const parseDayMs = (raw: string, endOfDay: boolean): number | undefined => {

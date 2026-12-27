@@ -9,6 +9,7 @@
 // 还需字节/文件数按全部未暂停任务累加；没有任何任务记录时返回 null，避免给未同步过的设备误报 100%。
 // 总体同步进度按 Android RestApi.getTotalSyncCompletion：在线设备数为 0 时不可用（-1）；
 // 本机任务完成度 100% 时直接取设备完成度，否则取两者平均并向下取整。
+import {formatLanFileSize} from "../utils/lan-links";
 
 export const LAN_COMPLETION_STORAGE_KEY = "syfe-lan-sync-completion";
 export const LAN_COMPLETION_EVENT = "syfe-lan-sync-completion";
@@ -390,11 +391,7 @@ export function buildLanCompletionSnapshot(pausedTaskIds?: Iterable<string>): La
 }
 
 export function formatLanCompletionBytes(n: number): string {
-    const num = Math.max(0, Number(n) || 0);
-    if (num < 1024) return `${Math.floor(num)} B`;
-    if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KB`;
-    if (num < 1024 * 1024 * 1024) return `${(num / 1024 / 1024).toFixed(1)} MB`;
-    return `${(num / 1024 / 1024 / 1024).toFixed(1)} GB`;
+    return formatLanFileSize(n);
 }
 
 export function formatLanTaskCompletionLine(rec: LanTaskCompletionRecord, opts: {exactTimes?: boolean; now?: number} = {}): string {

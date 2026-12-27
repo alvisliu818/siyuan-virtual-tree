@@ -14,6 +14,38 @@ import {getNativeRequire} from "./native-require";
 import {isMobileFrontend} from "./platform";
 import pluginMeta from "../../plugin.json";
 
+/**
+ * 局域网同步与临时传送共用的文件大小展示：十进制单位（1 KB = 1000 B、1 MB = 1000 KB、1 GB = 1000 MB），
+ * KB/MB/GB 固定一位小数，非法或负值按 0 B。参考 LocalSend fdec9196（asReadableFileSize）。
+ */
+export function formatLanFileSize(bytes: number): string {
+    const n = Math.max(0, Number(bytes) || 0);
+    if (n < 1000) return `${Math.floor(n)} B`;
+    if (n < 1000 * 1000) return `${(n / 1000).toFixed(1)} KB`;
+    if (n < 1000 * 1000 * 1000) return `${(n / 1000 / 1000).toFixed(1)} MB`;
+    return `${(n / 1000 / 1000 / 1000).toFixed(1)} GB`;
+}
+
+/** 0.6.630 自检：十进制文件大小换算（参考 LocalSend fdec9196）。 */
+export function lanFileSizeDecimal0630ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, actual: string, expected: string): void => {
+        checks.push({name, pass: actual === expected, detail: {actual, expected}});
+    };
+    add("zero_bytes", formatLanFileSize(0), "0 B");
+    add("under_1kb_bytes", formatLanFileSize(999), "999 B");
+    add("kilobyte_boundary", formatLanFileSize(1000), "1.0 KB");
+    add("kilobyte_decimal", formatLanFileSize(1500), "1.5 KB");
+    add("megabyte_boundary_decimal", formatLanFileSize(1000000), "1.0 MB");
+    add("megabyte_decimal", formatLanFileSize(1500000), "1.5 MB");
+    add("gigabyte_boundary", formatLanFileSize(1000000000), "1.0 GB");
+    add("gigabyte_decimal", formatLanFileSize(1500000000), "1.5 GB");
+    add("binary_mebibyte_is_decimal_mb", formatLanFileSize(1048576), "1.0 MB");
+    add("negative_sanitized", formatLanFileSize(-100), "0 B");
+    add("nan_sanitized", formatLanFileSize(Number.NaN), "0 B");
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 外发 HTTP 请求的 User-Agent（参考 Syncthing Device ID 之外的客户端身份标识：所有出站请求统一带产品/版本号）。 */
 export function lanOutgoingUserAgent(version?: string): string {
     let v = String(version || "").trim();

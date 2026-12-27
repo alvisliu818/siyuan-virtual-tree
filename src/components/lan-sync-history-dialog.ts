@@ -2,6 +2,7 @@
 // 耗时与文件变更明细。记录来自 api/lan-diagnostics.ts 的 lan-sync-runs.json,
 // 预览(计划生成)不写入,避免只读扫描与真正同步混在一起。
 import {Dialog, confirm, showMessage} from "siyuan";
+import {formatLanFileSize} from "../utils/lan-links";
 import type {LanSyncTask} from "../api/lan-sync";
 import type {LanSyncRunRecord} from "../api/lan-diagnostics";
 import {
@@ -96,9 +97,7 @@ function histOpLabel(op: LanHistoryFileEntry["op"]): string {
 
 function histSizeText(size?: number): string {
     if (size === undefined || !Number.isFinite(size) || size < 0) return "";
-    if (size < 1024) return `${size} B`;
-    if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
-    return `${(size / 1024 / 1024).toFixed(1)} MB`;
+    return formatLanFileSize(size);
 }
 
 function openLanHistoryFileDialog(run: LanSyncRunRecord, file: LanHistoryFileEntry): void {

@@ -8,6 +8,7 @@
 //  - 历史版本条目（.lansync-versions）与最近变更记录。
 // 不重新扫描磁盘或网络；点击文件时仅按需 stat 本机对应路径显示实时存在/大小/修改时间。
 import type {Plugin} from "siyuan";
+import {formatLanFileSize} from "../utils/lan-links";
 import {
     getLanSyncBaselineEntries,
     listLanFailedItems,
@@ -191,11 +192,7 @@ export function lanSyncVersionKindLabel(kind: string): string {
 }
 
 export function formatLanSyncFileBytes(bytes: number): string {
-    const v = Math.max(0, Number(bytes) || 0);
-    if (v >= 1024 * 1024 * 1024) return `${(v / 1024 / 1024 / 1024).toFixed(2)} GB`;
-    if (v >= 1024 * 1024) return `${(v / 1024 / 1024).toFixed(1)} MB`;
-    if (v >= 1024) return `${(v / 1024).toFixed(1)} KB`;
-    return `${Math.floor(v)} B`;
+    return formatLanFileSize(bytes);
 }
 
 export function formatLanSyncFileTime(ms: number): string {
