@@ -2597,6 +2597,8 @@ const ROOT_LIST_CACHE_MS = 4000;
 export const LAN_ROOT_WATCH_MAX_EVENTS = 512;
 export const LAN_ROOT_WATCH_MAX_PER_DIR = 128;
 export const LAN_ROOT_WATCH_DEFAULT_DELAY_MS = 1200;
+/** 定时器延迟上限（32 位有符号毫秒），避免浮点秒换算/超长配置溢出后 setTimeout 退化为 1ms 忙轮询。 */
+export const LAN_ROOT_WATCH_MAX_DELAY_MS = 2147483647;
 export type LanRootWatchEventKind = "change" | "remove" | "mixed";
 export type LanRootWatchCollapseReason = "root-event" | "total-limit" | "per-dir-limit";
 export interface LanRootWatchAggregatorSummary {
@@ -2631,19 +2633,24 @@ export interface LanRootWatchAggregator {
 export function resolveLanWatcherTimeoutMs(task: Pick<LanSyncTask, "fsWatcherTimeoutSec"> | undefined | null, delaySec: number): number {
     const raw = Number(task?.fsWatcherTimeoutSec);
     const delay = Math.max(0, Number.isFinite(delaySec) ? delaySec : 3.5);
-    if (Number.isFinite(raw) && raw > 0) return Math.round(Math.max(raw, delay) * 1000);
-    if (delay < 10) return Math.round(delay * 6 * 1000);
+    const clampTimerMs = (ms: number): number => Math.min(LAN_ROOT_WATCH_MAX_DELAY_MS, Math.max(0, Math.round(ms)));
+    if (Number.isFinite(raw) && raw > 0) return clampTimerMs(Math.max(raw, delay) * 1000);
+    if (delay < 10) return clampTimerMs(delay * 6 * 1000);
     if (delay < 60) return 60_000;
-    return Math.round(delay * 1000);
+    return clampTimerMs(delay * 1000);
 }
 
-/** 共享根服务端监听防抖：默认沿用 1.2 秒；任务显式配置 watcherDelaySec 时跟随该值（参考 FSWatcherDelayS）。 */
+/**
+ * 共享根服务端监听防抖：默认沿用 1.2 秒；任务显式配置 watcherDelaySec 时跟随该值（参考 FSWatcherDelayS）。
+ * 参考 Syncthing 9bb4747df：浮点秒先换算为整数毫秒再传给定时器，避免 0.3 秒变成 300.00000000000006 毫秒；
+ * 同时限制在 32 位定时器上限内，极大/溢出值不再退化为 1ms 忙轮询（参考 9bb4747df 正确的浮点时长转换）。
+ */
 export function resolveLanRootWatchDelayMs(task?: Pick<LanSyncTask, "watcherDelaySec"> | null): number {
     const raw = task?.watcherDelaySec;
     if (raw === undefined || raw === null || String(raw) === "") return LAN_ROOT_WATCH_DEFAULT_DELAY_MS;
     const n = Number(raw);
     if (!Number.isFinite(n) || n < 0) return LAN_ROOT_WATCH_DEFAULT_DELAY_MS;
-    return n * 1000;
+    return Math.min(LAN_ROOT_WATCH_MAX_DELAY_MS, Math.max(0, Math.round(n * 1000)));
 }
 
 export function createLanRootWatchAggregator(opts?: {maxTotal?: number; maxPerDir?: number}): LanRootWatchAggregator {
@@ -18803,6 +18810,43 @@ export function lanSyncPausedDialFilter0603ForTest(): any {
             JSON.stringify({noPaused: noPaused.length, storeObject: storeObject.length, invalid: invalid.length, missing: missing.length}));
     } catch (e: any) {
         record("no_paused_or_invalid_config_keeps_entries", false, String(e?.stack || e));
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
+/** 调试/测试：0.6.604 监听浮点秒换算为整数毫秒与定时器上限（参考 Syncthing 9bb4747df，跨端纯逻辑）。 */
+export function lanSyncDuration0604ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail: String(detail).slice(0, 500)} : {})});
+    };
+    try {
+        const d03 = resolveLanRootWatchDelayMs({watcherDelaySec: 0.3});
+        const d35 = resolveLanRootWatchDelayMs({watcherDelaySec: 3.5});
+        const dHalfMs = resolveLanRootWatchDelayMs({watcherDelaySec: 0.0005});
+        const dSubMs = resolveLanRootWatchDelayMs({watcherDelaySec: 0.0001});
+        record("fractional_seconds_integer_ms",
+            d03 === 300 && d35 === 3500 && dHalfMs === 1 && dSubMs === 0
+            && Number.isInteger(d03) && Number.isInteger(d35),
+            JSON.stringify({d03, d35, dHalfMs, dSubMs}));
+    } catch (e: any) {
+        record("fractional_seconds_integer_ms", false, String(e?.stack || e));
+    }
+    try {
+        const huge = resolveLanRootWatchDelayMs({watcherDelaySec: 1e12});
+        const overflow = resolveLanRootWatchDelayMs({watcherDelaySec: 1e308});
+        const negative = resolveLanRootWatchDelayMs({watcherDelaySec: -0.5});
+        const nan = resolveLanRootWatchDelayMs({watcherDelaySec: "abc" as any});
+        const timeoutHuge = resolveLanWatcherTimeoutMs({fsWatcherTimeoutSec: 1e12}, 1.2);
+        const timeoutFraction = resolveLanWatcherTimeoutMs(undefined, 0.3 / 1000);
+        record("timer_delay_clamped_and_invalid_fallback",
+            huge === LAN_ROOT_WATCH_MAX_DELAY_MS && overflow === LAN_ROOT_WATCH_MAX_DELAY_MS
+            && negative === LAN_ROOT_WATCH_DEFAULT_DELAY_MS && nan === LAN_ROOT_WATCH_DEFAULT_DELAY_MS
+            && timeoutHuge === LAN_ROOT_WATCH_MAX_DELAY_MS && timeoutFraction === 2
+            && LAN_ROOT_WATCH_MAX_DELAY_MS === 2147483647,
+            JSON.stringify({huge, overflow, negative, nan, timeoutHuge, timeoutFraction}));
+    } catch (e: any) {
+        record("timer_delay_clamped_and_invalid_fallback", false, String(e?.stack || e));
     }
     return {skipped: false, checks, ok: checks.every(c => c.pass)};
 }

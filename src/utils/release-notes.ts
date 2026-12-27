@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.604",
+        title: "监听时长归一与接收目录实际路径解析",
+        body: [
+            "- 参考 Syncthing 浮点等待时长转换修复 `9bb4747df` 与 LocalSend 实际保存位置解析 `1e15f5cd`，修正实时监听防抖秒值换算为浮点毫秒及超大值溢出定时器的问题，并让接收目录展示与保存记录使用解析符号链接后的真实落盘路径",
+            "- 监听防抖与最长等待统一换算为整数毫秒：`resolveLanRootWatchDelayMs` 对 `watcherDelaySec` 乘以 1000 后四舍五入为整数，不再产生 `300.00000000000006` 这类浮点毫秒；新增 `LAN_ROOT_WATCH_MAX_DELAY_MS`（32 位定时器上限 `2147483647`），`resolveLanRootWatchDelayMs` 与 `resolveLanWatcherTimeoutMs` 对极大值/溢出值统一钳制，非法负数与空值仍回退默认 1.2 秒，避免 setTimeout 溢出后退化为 1ms 忙轮询",
+            "- 接收目录实际路径解析：新增 `resolveLanTempReceiveActualPath`，桌面端通过 `fs.realpathSync.native`（回退 `fs.realpathSync`）解析系统下载目录、自定义接收目录与回退目录中的符号链接，路径不存在或无权限时保持原路径，移动端 `shared://` 共享目录保持原样；侧栏「实际接收目录」、待确认/接收历史、共享下载目标与保存文件记录均使用实际路径，避免 macOS 沙盒 Downloads 等链接目录展示成符号链接路径",
+            "- 新增 `lanSyncDuration0604ForTest`（2 项纯逻辑：0.3/3.5/亚毫秒秒值换算整数毫秒、极大/溢出/负数/非法值回退与钳制）与 `lanTempReceivePath0604ForTest`（3 项跨端纯逻辑：native realpath 解析、legacy realpath 回退、路径不存在/空值/shared:// 保持原样，桌面另校验真实目录与目录符号链接/junction 解析），接入 `src/index.ts` 测试钩子；全部改动并入现有 `src/api/lan-sync.ts`、`src/api/lan-sync-temp.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.603",
         title: "同步根折叠路径解析与暂停链路拨号提示",
         body: [

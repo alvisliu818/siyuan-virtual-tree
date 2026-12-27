@@ -2313,6 +2313,38 @@ export function lanTempSha256HexForTest(input: string | Uint8Array, pure = false
     return h.hex();
 }
 
+/**
+ * 把目录路径解析为实际落盘位置（参考 LocalSend 1e15f5cd：Downloads 可能是符号链接，例如 macOS 沙盒下载目录）。
+ * 路径尚不存在、无权限或没有 Node fs 时保持原路径；shared:// 共享目录不解析。
+ */
+function resolveLanTempActualPathWithFs(raw: string, fsMod: any): string {
+    const p = String(raw || "");
+    if (!p || isSharedStoragePath(p) || !fsMod) return p;
+    try {
+        if (typeof fsMod.realpathSync?.native === "function") {
+            const actual = fsMod.realpathSync.native(p);
+            return actual ? String(actual) : p;
+        }
+        if (typeof fsMod.realpathSync === "function") {
+            const actual = fsMod.realpathSync(p);
+            return actual ? String(actual) : p;
+        }
+    } catch { /* 路径不存在/权限不足时保持平台给出的路径 */ }
+    return p;
+}
+
+/** 解析接收目录的实际路径（供界面“实际接收目录”与保存历史展示；可注入 fs 用于跨端纯逻辑测试）。 */
+export function resolveLanTempReceiveActualPath(raw: string, fsOverride?: any): string {
+    const p = String(raw || "");
+    if (!p || isSharedStoragePath(p)) return p;
+    if (fsOverride !== undefined) return resolveLanTempActualPathWithFs(p, fsOverride);
+    const req = getNativeRequire();
+    if (!req) return p;
+    let fsMod: any = null;
+    try { fsMod = req("fs"); } catch { /* 忽略 */ }
+    return resolveLanTempActualPathWithFs(p, fsMod);
+}
+
 /** 默认接收目录：电脑端系统下载目录，移动端共享目录的下载目录（shared://Download）。 */
 export function defaultLanTempReceiveDir(): string {
     if (isMobileFrontend()) return LAN_TEMP_DEFAULT_MOBILE_DIR;
@@ -2321,17 +2353,17 @@ export function defaultLanTempReceiveDir(): string {
         try {
             const electron = req("electron");
             const downloads = electron?.app?.getPath?.("downloads");
-            if (downloads) return String(downloads);
+            if (downloads) return resolveLanTempReceiveActualPath(String(downloads));
         } catch { /* 回退到 os.homedir()/Downloads */ }
         try {
             const os = req("os");
             const pathMod = req("path");
             const home = String(os?.homedir?.() || "");
-            if (home) return pathMod.join(home, LAN_TEMP_DEFAULT_DESKTOP_DIR);
+            if (home) return resolveLanTempReceiveActualPath(pathMod.join(home, LAN_TEMP_DEFAULT_DESKTOP_DIR));
         } catch { /* 回退到工作空间 */ }
     }
     const ws = getWorkspacePath();
-    if (ws) return (ws.replace(/[\\/]+$/, "") + "/Downloads");
+    if (ws) return resolveLanTempReceiveActualPath(ws.replace(/[\\/]+$/, "") + "/Downloads");
     return LAN_TEMP_DEFAULT_MOBILE_DIR;
 }
 
@@ -2351,7 +2383,7 @@ export function resolveLanTempReceiveDir(plugin: any): string {
             abs = pathMod.normalize(abs);
         } catch { /* 保持原样 */ }
     }
-    return abs;
+    return resolveLanTempReceiveActualPath(abs);
 }
 
 export function lanTempReceiveSupported(): boolean {
@@ -12850,4 +12882,91 @@ export async function lanTempFileTimes0600ForTest(plugin?: any): Promise<any> {
         }
     }
     return finish(true, nativeCount);
+}
+
+/** 调试/测试：0.6.604 接收目录解析为实际落盘路径（参考 LocalSend 1e15f5cd，纯逻辑跨端 + 桌面符号链接校验）。 */
+export function lanTempReceivePath0604ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        let text = "";
+        if (detail !== undefined) {
+            try { text = typeof detail === "string" ? detail : JSON.stringify(detail); } catch { text = String(detail); }
+        }
+        checks.push({name, pass: !!pass, ...(text ? {detail: text.slice(0, 460)} : {})});
+    };
+    try {
+        const fakeNative = {realpathSync: Object.assign((p: string) => p, {native: (p: string) => p === "/var/Downloads" ? "/private/var/Downloads" : p})};
+        rec("native_realpath_resolves_symlinked_downloads",
+            resolveLanTempReceiveActualPath("/var/Downloads", fakeNative) === "/private/var/Downloads"
+            && resolveLanTempReceiveActualPath("C:\\Users\\a\\Downloads", {realpathSync: {native: () => "D:\\Real\\Downloads"}}) === "D:\\Real\\Downloads",
+            resolveLanTempReceiveActualPath("/var/Downloads", fakeNative));
+    } catch (e: any) {
+        rec("native_realpath_resolves_symlinked_downloads", false, String(e?.stack || e));
+    }
+    try {
+        const fakeLegacy = {realpathSync: (p: string) => p + "/actual"};
+        rec("legacy_realpath_fallback",
+            resolveLanTempReceiveActualPath("/downloads", fakeLegacy) === "/downloads/actual",
+            resolveLanTempReceiveActualPath("/downloads", fakeLegacy));
+    } catch (e: any) {
+        rec("legacy_realpath_fallback", false, String(e?.stack || e));
+    }
+    try {
+        const throwing = {realpathSync: () => { throw new Error("ENOENT"); }};
+        rec("missing_or_unresolvable_keeps_original",
+            resolveLanTempReceiveActualPath("/not/exist/Downloads", throwing) === "/not/exist/Downloads"
+            && resolveLanTempReceiveActualPath("", throwing) === ""
+            && resolveLanTempReceiveActualPath("shared://Download", {realpathSync: {native: () => "/should-not-use"}}) === "shared://Download",
+            resolveLanTempReceiveActualPath("/not/exist/Downloads", throwing));
+    } catch (e: any) {
+        rec("missing_or_unresolvable_keeps_original", false, String(e?.stack || e));
+    }
+    let nativeCount = 0;
+    const native = (name: string, pass: boolean, detail?: any): void => {
+        nativeCount += 1;
+        rec(name, pass, detail);
+    };
+    const req = getNativeRequire();
+    if (req) {
+        let tmpDir = "";
+        try {
+            const fsMod = req("fs");
+            const pathMod = req("path");
+            const osMod = req("os");
+            tmpDir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), "syfe-receive-path-0604-"));
+            const target = pathMod.join(tmpDir, "TargetDir");
+            fsMod.mkdirSync(target);
+            const realTarget = fsMod.realpathSync(target);
+            native("desktop_existing_dir_resolved", resolveLanTempReceiveActualPath(target) === realTarget,
+                {resolved: resolveLanTempReceiveActualPath(target), realTarget});
+            const link = pathMod.join(tmpDir, "LinkDir");
+            let linked = false;
+            try {
+                fsMod.symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+                linked = true;
+            } catch { /* 平台不允许创建目录链接时跳过该断言 */ }
+            if (linked) {
+                // LinkDir 解析到目标真实目录（Windows junction 可能保留目标原名大小写）。
+                const resolvedLink = resolveLanTempReceiveActualPath(link);
+                let resolvedExpected = realTarget;
+                try { resolvedExpected = fsMod.realpathSync(link); } catch { /* 忽略 */ }
+                native("desktop_symlink_dir_resolved", resolvedLink === resolvedExpected, {resolvedLink, resolvedExpected});
+            }
+        } catch (e: any) {
+            native("desktop_existing_dir_resolved", false, String(e?.stack || e));
+        } finally {
+            if (tmpDir) {
+                try { req("fs").rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+            }
+        }
+    }
+    return {
+        skipped: false,
+        platform: req ? "desktop" : "mobile",
+        checks,
+        ok: checks.every(c => c.pass),
+        checksPassed: checks.filter(c => c.pass).length,
+        checksTotal: checks.length,
+        nativeChecks: nativeCount,
+    };
 }
