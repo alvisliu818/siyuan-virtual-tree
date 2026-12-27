@@ -176,6 +176,11 @@ export function lanSyncPermissionsSupported(): boolean {
     }
 }
 
+/** 忽略权限位（参考 Syncthing IgnorePerms）时有效权限位恒为 undefined：不比较、不发送、不应用。 */
+function lanSyncEffectivePermissions(ignorePermissions: unknown, raw: unknown): number | undefined {
+    return ignorePermissions === true ? undefined : normalizeLanSyncPermissions(raw);
+}
+
 /** 从 stat 提取 0o777 权限位；不支持/非普通文件返回 undefined。 */
 function lanSyncPermissionsFromStat(st: any): number | undefined {
     if (!lanSyncPermissionsSupported() || !st?.isFile?.()) return undefined;
@@ -189,8 +194,9 @@ function lanSyncPermissionsChanged(a: unknown, b: unknown): boolean {
     return x !== undefined && y !== undefined && x !== y;
 }
 
-/** 写盘后 best-effort 应用权限位；FAT/网络盘等不支持 chmod 时不影响内容落盘。 */
-function lanSyncApplyPermissionsSync(f: any, abs: string, raw: unknown): number | undefined {
+/** 写盘后 best-effort 应用权限位；FAT/网络盘等不支持 chmod 时不影响内容落盘；ignorePermissions=true 时不调用 chmod。 */
+function lanSyncApplyPermissionsSync(f: any, abs: string, raw: unknown, ignorePermissions?: boolean): number | undefined {
+    if (ignorePermissions === true) return undefined;
     const p = normalizeLanSyncPermissions(raw);
     if (p === undefined || !lanSyncPermissionsSupported()) return undefined;
     try {
@@ -2424,6 +2430,12 @@ export interface LanSyncTask {
      * 仅 Windows 桌面端本机目录生效（按 FILE_ATTRIBUTE_OFFLINE / RECALL_ON_OPEN / RECALL_ON_DATA_ACCESS 识别）。
      */
     skipCloudPlaceholders?: boolean;
+    /**
+     * 忽略权限位（参考 Syncthing FolderConfiguration.IgnorePerms）：扫描、比对和推送时不携带 POSIX 权限位，
+     * 拉取/接收写入时不应用对端权限位，本机保持现有权限；权限位变化也不会触发同步。
+     * 权限位同步仅在桌面原生 Linux/macOS 生效，Windows、移动端与不支持 chmod 的环境自动忽略。
+     */
+    ignorePermissions?: boolean;
     /**
      * 新建目录与拉取文件沿用父目录属主（参考 Syncthing FolderConfiguration.CopyOwnershipFromParent）。
      * 仅桌面原生 Linux/macOS 生效：创建缺失父目录时自顶向下逐级 chown 成父目录 uid/gid；
@@ -7276,8 +7288,9 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         const rootSkipCloud = rootTask?.skipCloudPlaceholders === true;
         const rootScanOwnership = rootTask?.syncOwnership === true || rootTask?.sendOwnership === true;
         const rootScanXattrs = rootTask?.syncXattrs === true || rootTask?.sendXattrs === true;
+        const rootIgnorePermissions = rootTask?.ignorePermissions === true;
         const rootXattrFilter = resolveLanSyncXattrFilter(rootTask);
-        const cacheKey = `${rootId}|${rootMarker}|${rootVersionDir}|${rootTask?.junctionsAsDirs === true ? "j" : "n"}|${rootTask?.autoNormalize === false ? "A" : "a"}|${resolveLanKeepTemporariesMs(rootTask)}|${ownRulesKey}|${rawRules}|${rootSkipCloud ? "c" : "n"}|${rootScanOwnership ? "o" : "n"}|${rootScanXattrs ? `x${JSON.stringify(rootXattrFilter)}` : "n"}`;
+        const cacheKey = `${rootId}|${rootMarker}|${rootVersionDir}|${rootTask?.junctionsAsDirs === true ? "j" : "n"}|${rootTask?.autoNormalize === false ? "A" : "a"}|${resolveLanKeepTemporariesMs(rootTask)}|${ownRulesKey}|${rawRules}|${rootSkipCloud ? "c" : "n"}|${rootScanOwnership ? "o" : "n"}|${rootScanXattrs ? `x${JSON.stringify(rootXattrFilter)}` : "n"}|${rootIgnorePermissions ? "i" : "I"}`;
         const rev = rootRevisions.get(rootId);
         const currentRevision = rev?.revision || 0;
         const cached = rootListCache.get(cacheKey);
@@ -7303,6 +7316,10 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                     await walkFilesAsync(f.promises, pathMod, abs, "", files as any, allow, undefined, (dir, count) => {
                         markAgentScan({running: true, dir, files: count});
                     }, undefined, rootTask?.junctionsAsDirs === true, rootTask?.autoNormalize !== false, resolveLanKeepTemporariesMs(rootTask), (rel, reason) => scanCollector.add(rel, reason), undefined, rootScanOwnership, rootScanXattrs, rootXattrFilter);
+                    // 对齐 Syncthing IgnorePerms：共享根任务忽略权限位时，清单不带权限位，对端不会据此比较/应用
+                    if (rootIgnorePermissions) {
+                        for (const entry of Object.values(files)) delete entry.permissions;
+                    }
                     if (rootSkipCloud) {
                         const skippedCloud = await detectWindowsCloudPlaceholderRels(abs, Object.keys(files));
                         for (const rel of skippedCloud) delete files[rel];
@@ -7366,9 +7383,9 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const pathMod = nreq("path");
             const full = lanSyncGuardNativeReadPath(abs, rel, f, pathMod);
             const st = f.lstatSync(full);
-            const permissions = st.isFile() ? lanSyncPermissionsFromStat(st) : undefined;
             const statRootId = query.get("rootId") || "";
             const statTask = parseLanSyncTasks((plugin as any)?.config?.lanSyncTasks).find(t => t.id === statRootId);
+            const permissions = st.isFile() ? lanSyncEffectivePermissions(statTask?.ignorePermissions, lanSyncPermissionsFromStat(st)) : undefined;
             const ownership = st.isFile() && (statTask?.syncOwnership === true || statTask?.sendOwnership === true)
                 ? lanSyncOwnershipFromStat(st)
                 : undefined;
@@ -7711,6 +7728,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const full = pathMod.join(abs, rel);
             // 参考 Syncthing CopyOwnershipFromParent：按接收任务配置决定新建父目录与落盘文件是否沿用父目录属主
             const binTask = parseLanSyncTasks((plugin as any)?.config?.lanSyncTasks).find(t => t.id === String(rootId || ""));
+            const binIgnorePermissions = binTask?.ignorePermissions === true;
             const binCopyOwnership = binTask?.copyOwnershipFromParent === true && binTask?.syncOwnership !== true;
             const binApplyOwnership = binTask?.syncOwnership === true ? binOwn.value : undefined;
             const binApplyXattrs = binTask?.syncXattrs === true ? binXattrs.value : undefined;
@@ -7757,12 +7775,12 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                         await f.promises.utimes(full, new Date(mtimeMs), new Date(mtimeMs));
                     } catch { /* utimes 失败不影响写入 */ }
                 }
-                lanSyncApplyPermissionsSync(f, full, binPerm.value);
+                lanSyncApplyPermissionsSync(f, full, binPerm.value, binIgnorePermissions);
                 lanSyncApplyFileOwnershipSync(f, pathMod, full, binCopyOwnership, binApplyOwnership);
                 lanSyncApplyFileXattrsSync(full, binApplyXattrs, binXattrFilter);
                 const st: any = await withFsTimeout(f.promises.lstat(full), 20000, rel);
                 if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
-                const permissions = lanSyncPermissionsFromStat(st);
+                const permissions = binIgnorePermissions ? undefined : lanSyncPermissionsFromStat(st);
                 const outOwnership = binTask?.syncOwnership === true ? lanSyncOwnershipFromStat(st) : undefined;
                 const outXattrs = binTask?.syncXattrs === true ? lanSyncXattrsFromPath(full, binXattrFilter) : undefined;
                 touchRootRevision(rootId, true, clientOrigin);
@@ -7809,11 +7827,14 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 json(res, 400, {error: "扩展属性参数无效"});
                 return;
             }
+            // 参考 Syncthing IgnorePerms：接收任务开启忽略权限位时不把权限位转给 agent / 不应用到本机、不回传
+            const writeTask = parseLanSyncTasks((plugin as any)?.config?.lanSyncTasks).find(t => t.id === String(body.rootId || ""));
+            const writeIgnorePermissions = writeTask?.ignorePermissions === true;
             if (await tryAgentRoute("write", String(body.rootId || ""), {
                 rel: String(body.path || ""),
                 dataBase64: String(body.data || ""),
                 mtimeMs: Number(body.mtimeMs) || 0,
-                ...(writePerm.value !== undefined ? {permissions: writePerm.value} : {}),
+                ...(writePerm.value !== undefined && !writeIgnorePermissions ? {permissions: writePerm.value} : {}),
                 ...(writeOwn.value !== undefined ? {ownership: writeOwn.value} : {}),
                 ...(writeXattrs.value !== undefined ? {xattrs: writeXattrs.value} : {}),
             })) return;
@@ -7824,7 +7845,6 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 return;
             }
             // 参考 Syncthing DisableFsync：默认在 rename 前 fsync 临时文件；任务显式关闭时跳过
-            const writeTask = parseLanSyncTasks((plugin as any)?.config?.lanSyncTasks).find(t => t.id === String(body.rootId || ""));
             const disableFsync = writeTask?.disableFsync === true;
             const writeCopyOwnership = writeTask?.copyOwnershipFromParent === true && writeTask?.syncOwnership !== true;
             const writeApplyOwnership = writeTask?.syncOwnership === true ? writeOwn.value : undefined;
@@ -7887,12 +7907,12 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                             f.utimesSync(full, new Date(mtimeMs), new Date(mtimeMs));
                         } catch { /* utimes 失败不影响写入 */ }
                     }
-                    lanSyncApplyPermissionsSync(f, full, writePerm.value);
+                    lanSyncApplyPermissionsSync(f, full, writePerm.value, writeIgnorePermissions);
                     lanSyncApplyFileOwnershipSync(f, pathMod, full, writeCopyOwnership, writeApplyOwnership);
                     lanSyncApplyFileXattrsSync(full, writeApplyXattrs, writeXattrFilter);
                     const st = f.lstatSync(full);
                     if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
-                    const permissions = lanSyncPermissionsFromStat(st);
+                    const permissions = writeIgnorePermissions ? undefined : lanSyncPermissionsFromStat(st);
                     const outOwnership = writeTask?.syncOwnership === true ? lanSyncOwnershipFromStat(st) : undefined;
                     const outXattrs = writeTask?.syncXattrs === true ? lanSyncXattrsFromPath(full, writeXattrFilter) : undefined;
                     touchRootRevision(String(body.rootId || ""), true, clientOrigin);
@@ -7949,12 +7969,12 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                         f.utimesSync(full, new Date(mtimeMs), new Date(mtimeMs));
                     } catch { /* utimes 失败不影响写入 */ }
                 }
-                lanSyncApplyPermissionsSync(f, full, writePerm.value);
+                lanSyncApplyPermissionsSync(f, full, writePerm.value, writeIgnorePermissions);
                 lanSyncApplyFileOwnershipSync(f, pathMod, full, writeCopyOwnership, writeApplyOwnership);
                 lanSyncApplyFileXattrsSync(full, writeApplyXattrs, writeXattrFilter);
                 const st = f.lstatSync(full);
                 if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
-                const permissions = lanSyncPermissionsFromStat(st);
+                const permissions = writeIgnorePermissions ? undefined : lanSyncPermissionsFromStat(st);
                 const outOwnership = writeTask?.syncOwnership === true ? lanSyncOwnershipFromStat(st) : undefined;
                 const outXattrs = writeTask?.syncXattrs === true ? lanSyncXattrsFromPath(full, writeXattrFilter) : undefined;
                 touchRootRevision(String(body.rootId || ""), true, clientOrigin);
@@ -10285,6 +10305,8 @@ export interface SyncWriteOptions {
     disableSparseFiles?: boolean;
     /** 落盘后应用的 POSIX 权限位 0o777（参考 Syncthing FileInfo.Permissions；Windows/移动端忽略） */
     permissions?: number;
+    /** 忽略权限位（参考 Syncthing IgnorePerms）：为 true 时即使给出 permissions 也不调用 chmod，且写完成结果不返回权限位 */
+    ignorePermissions?: boolean;
     /** 新建目录与落盘文件沿用父目录属主（参考 Syncthing CopyOwnershipFromParent；仅桌面 Linux/macOS 生效） */
     copyOwnershipFromParent?: boolean;
     /** 落盘后应用的远端属主/属组（参考 Syncthing SyncOwnership；优先于 CopyOwnershipFromParent，仅桌面 Linux/macOS 生效） */
@@ -10919,7 +10941,7 @@ const nativeSyncFs: SyncFs = {
                     if (postRename.isSymbolicLink() || !postRename.isFile()) throw lanSyncNotRegularFileError(rel);
                 }
                 // 落盘并改完 mtime 后应用权限位（在根边界与普通文件校验之后，避免给符号链接/目录 chmod）
-                lanSyncApplyPermissionsSync(f, full, opts?.permissions);
+                lanSyncApplyPermissionsSync(f, full, opts?.permissions, opts?.ignorePermissions);
                 // 参考 Syncthing CopyOwnershipFromParent / SyncOwnership：SyncOwnership 优先；仅桌面 Linux/macOS，best-effort
                 lanSyncApplyFileOwnershipSync(f, pathMod, full, opts?.copyOwnershipFromParent === true, opts?.ownership);
                 // 参考 Syncthing SyncXattrs：同步远端扩展属性集合（best-effort，不影响内容落盘）
@@ -11172,12 +11194,12 @@ const nativeSyncFs: SyncFs = {
             }
             const st = f.lstatSync(full);
             if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
-            lanSyncApplyPermissionsSync(f, full, opts?.permissions);
+            lanSyncApplyPermissionsSync(f, full, opts?.permissions, opts?.ignorePermissions);
             lanSyncApplyFileOwnershipSync(f, pathMod, full, opts?.copyOwnershipFromParent === true, opts?.ownership);
             lanSyncApplyFileXattrsSync(full, opts?.xattrs, opts?.xattrFilter);
             const finalSt = f.lstatSync(full);
             if (finalSt.isSymbolicLink() || !finalSt.isFile()) throw lanSyncNotRegularFileError(rel);
-            const permissions = lanSyncPermissionsFromStat(finalSt);
+            const permissions = opts?.ignorePermissions === true ? undefined : lanSyncPermissionsFromStat(finalSt);
             const ownership = lanSyncOwnershipFromStat(finalSt);
             const xattrs = opts?.xattrs !== undefined ? lanSyncXattrsFromPath(full, opts?.xattrFilter) : undefined;
             return {
@@ -11641,6 +11663,10 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             });
             const rootListError = listScanCollector.scanErrors.find(item => item.rel === "");
             if (rootListError) throw new Error(rootListError.reason || "读取共享根目录失败");
+            // 对齐 Syncthing IgnorePerms：共享根任务忽略权限位时，设备隧道清单不带权限位
+            if (task.ignorePermissions === true) {
+                for (const entry of Object.values(files)) delete entry.permissions;
+            }
             return {
                 files,
                 ...(listScanCollector.scanErrors.length ? {scanErrors: listScanCollector.scanErrors} : {}),
@@ -11662,7 +11688,7 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             const agentXattrFilter = resolveLanSyncXattrFilter(task);
             const agentStatXattrs = task.syncXattrs === true || task.sendXattrs === true;
             const st = await localFs.stat(root, rel, agentStatXattrs ? {scanXattrs: true, xattrFilter: agentXattrFilter} : undefined);
-            const stPermissions = normalizeLanSyncPermissions(st?.permissions);
+            const stPermissions = task.ignorePermissions === true ? undefined : normalizeLanSyncPermissions(st?.permissions);
             const stOwnership = task.syncOwnership === true || task.sendOwnership === true
                 ? normalizeLanSyncOwnership((st as any)?.ownership)
                 : undefined;
@@ -11728,18 +11754,20 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             const writeXattrs = parseLanOptionalXattrs(args?.xattrs, false);
             if (!writeXattrs.ok) throw lanSyncProtocolError("扩展属性参数无效");
             const writeCopyOwner = task.copyOwnershipFromParent === true && task.syncOwnership !== true;
+            const writeIgnorePermissions = task.ignorePermissions === true;
             const applyOwn = task.syncOwnership === true ? writeOwn.value : undefined;
             const applyXattrs = task.syncXattrs === true ? writeXattrs.value : undefined;
             const writeXattrFilter = resolveLanSyncXattrFilter(task);
             await localFs.write(root, rel, String(args.dataBase64 || ""), Number(args.mtimeMs) || 0, {
                 disableFsync: task.disableFsync === true,
-                ...(writePerm.value !== undefined ? {permissions: writePerm.value} : {}),
+                ...(writeIgnorePermissions ? {ignorePermissions: true} : {}),
+                ...(writePerm.value !== undefined && !writeIgnorePermissions ? {permissions: writePerm.value} : {}),
                 ...(writeCopyOwner ? {copyOwnershipFromParent: true} : {}),
                 ...(applyOwn !== undefined ? {ownership: applyOwn} : {}),
                 ...(applyXattrs !== undefined ? {xattrs: applyXattrs, xattrFilter: writeXattrFilter} : {}),
             });
             const st = await localFs.stat(root, rel, task.syncXattrs === true ? {scanXattrs: true, xattrFilter: writeXattrFilter} : undefined);
-            const permissions = normalizeLanSyncPermissions(st?.permissions);
+            const permissions = writeIgnorePermissions ? undefined : normalizeLanSyncPermissions(st?.permissions);
             const outOwnership = task.syncOwnership === true ? normalizeLanSyncOwnership((st as any)?.ownership) : undefined;
             const outXattrs = task.syncXattrs === true ? normalizeLanSyncXattrList((st as any)?.xattrs) : undefined;
             return {
@@ -11857,6 +11885,7 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             const finishXattrs = parseLanOptionalXattrs(args?.xattrs, false);
             if (!finishXattrs.ok) throw lanSyncProtocolError("扩展属性参数无效");
             const finishCopyOwner = task.copyOwnershipFromParent === true && task.syncOwnership !== true;
+            const finishIgnorePermissions = task.ignorePermissions === true;
             const finishApplyOwn = task.syncOwnership === true ? finishOwn.value : undefined;
             const finishApplyXattrs = task.syncXattrs === true ? finishXattrs.value : undefined;
             const finishXattrFilter = resolveLanSyncXattrFilter(task);
@@ -11870,13 +11899,14 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
                 if (!localFs.commitPart) throw new Error("当前环境不支持分段落盘");
                 const meta = await localFs.commitPart(root, rel, st.size, mtimeFinal, {
                     disableFsync: task.disableFsync === true,
+                    ...(finishIgnorePermissions ? {ignorePermissions: true} : {}),
                     ...(finishCopyOwner ? {copyOwnershipFromParent: true} : {}),
-                    ...(finishPerm.value !== undefined ? {permissions: finishPerm.value} : {}),
+                    ...(finishPerm.value !== undefined && !finishIgnorePermissions ? {permissions: finishPerm.value} : {}),
                     ...(finishApplyOwn !== undefined ? {ownership: finishApplyOwn} : {}),
                     ...(finishApplyXattrs !== undefined ? {xattrs: finishApplyXattrs, xattrFilter: finishXattrFilter} : {}),
                 });
                 await dropAgentPartial(key);
-                const permissions = normalizeLanSyncPermissions(meta.permissions);
+                const permissions = finishIgnorePermissions ? undefined : normalizeLanSyncPermissions(meta.permissions);
                 const ownership = task.syncOwnership === true ? normalizeLanSyncOwnership(meta.ownership) : undefined;
                 const outXattrs = task.syncXattrs === true ? normalizeLanSyncXattrList(meta.xattrs) : undefined;
                 return {
@@ -11918,8 +11948,9 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             const hash = await sha256Hex(st.buf);
             const finishWriteOpts: SyncWriteOptions = {
                 disableFsync: task.disableFsync === true,
+                ...(finishIgnorePermissions ? {ignorePermissions: true} : {}),
                 ...(finishCopyOwner ? {copyOwnershipFromParent: true} : {}),
-                ...(finishPerm.value !== undefined ? {permissions: finishPerm.value} : {}),
+                ...(finishPerm.value !== undefined && !finishIgnorePermissions ? {permissions: finishPerm.value} : {}),
                 ...(finishApplyOwn !== undefined ? {ownership: finishApplyOwn} : {}),
                 ...(finishApplyXattrs !== undefined ? {xattrs: finishApplyXattrs, xattrFilter: finishXattrFilter} : {}),
             };
@@ -11927,7 +11958,7 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             else await localFs.write(root, rel, bytesToBase64(st.buf), mtimeFinal, finishWriteOpts);
             await dropAgentPartial(key);
             const st2 = await localFs.stat(root, rel, task.syncXattrs === true ? {scanXattrs: true, xattrFilter: finishXattrFilter} : undefined);
-            const permissions = normalizeLanSyncPermissions(st2?.permissions);
+            const permissions = finishIgnorePermissions ? undefined : normalizeLanSyncPermissions(st2?.permissions);
             const outOwnership = task.syncOwnership === true ? normalizeLanSyncOwnership((st2 as any)?.ownership) : undefined;
             const outXattrs = task.syncXattrs === true ? normalizeLanSyncXattrList((st2 as any)?.xattrs) : undefined;
             return {
@@ -13425,6 +13456,8 @@ export interface ThreeWaySyncOptions {
     disableFsync?: boolean;
     /** 禁用稀疏文件（参考 Syncthing DisableSparseFiles）：全零分片默认扩展长度留空，开启后强制写零 */
     disableSparseFiles?: boolean;
+    /** 忽略权限位（参考 Syncthing IgnorePerms）：不比较/不发送/不应用 POSIX 权限位，本机保持现有权限 */
+    ignorePermissions?: boolean;
     /** 假定文件系统大小写敏感；默认在 Windows/macOS 检测仅大小写不同的同名路径并阻断覆盖（参考 Syncthing CaseSensitiveFS） */
     caseSensitiveFS?: boolean;
     /** 本机落盘环境是否为 Windows（非法文件名防护；缺省按当前进程平台判断） */
@@ -14955,7 +14988,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, copyOwnershipFromParent = false, syncOwnership = false, sendOwnership = false, syncXattrs = false, sendXattrs = false, xattrFilter, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, maxPendingKiB = 0, disableFsync = false, disableSparseFiles = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, copyOwnershipFromParent = false, syncOwnership = false, sendOwnership = false, syncXattrs = false, sendXattrs = false, xattrFilter, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, maxPendingKiB = 0, disableFsync = false, disableSparseFiles = false, ignorePermissions = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
     const localIsWindows = opts.localIsWindows === true || (opts.localIsWindows === undefined && syncHostIsWindows());
     const remoteIsWindows = opts.remoteIsWindows === true;
     const remoteRenameAvailable = opts.remoteSupportsRename === true && typeof remote.rename === "function";
@@ -14973,11 +15006,14 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 对齐 Syncthing FolderConfiguration 规范化：SyncOwnership 与 CopyOwnershipFromParent 同时开启时 SyncOwnership 优先
     const effectiveCopyOwnershipFromParent = copyOwnershipFromParent === true && syncOwnership !== true;
     const scanLocalXattrs = syncXattrs === true || sendXattrs === true;
+    // 对齐 Syncthing IgnorePerms：忽略权限位时扫描结果与对端清单都不带入权限位，权限差异不参与比对/基线/推送
+    const syncPermissions = ignorePermissions !== true;
     const applyRemoteXattrs = syncXattrs === true;
     const resolvedXattrFilter = normalizeLanSyncXattrFilter(xattrFilter);
     const writeOpts: SyncWriteOptions = {
         disableFsync,
         ...(disableSparseFiles ? {disableSparseFiles: true} : {}),
+        ...(ignorePermissions ? {ignorePermissions: true} : {}),
         ...(effectiveCopyOwnershipFromParent ? {copyOwnershipFromParent: true} : {}),
         ...(scanLocalXattrs ? {xattrFilter: resolvedXattrFilter} : {}),
     };
@@ -15229,6 +15265,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             const rest = {...st};
             delete rest.ownership;
             delete rest.xattrs;
+            if (!syncPermissions) delete rest.permissions;
             local[rel] = {
                 ...rest,
                 ...(own ? {ownership: own} : {}),
@@ -15247,6 +15284,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             const rest = {...st};
             delete rest.ownership;
             delete rest.xattrs;
+            if (!syncPermissions) delete rest.permissions;
             remoteMap[rel] = {
                 ...rest,
                 ...(own ? {ownership: own} : {}),
@@ -16111,8 +16149,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             remoteMtime: wr?.mtimeMs && wr.mtimeMs > 0 ? wr.mtimeMs : meta.mtimeMs,
             ...(localHash ? {localHash} : {}),
             ...(wr?.hash ? {remoteHash: wr.hash} : {}),
-            ...(meta.permissions !== undefined ? {localPermissions: meta.permissions} : {}),
-            ...(wr?.permissions !== undefined ? {remotePermissions: wr.permissions} : {}),
+            ...(syncPermissions && meta.permissions !== undefined ? {localPermissions: meta.permissions} : {}),
+            ...(syncPermissions && wr?.permissions !== undefined ? {remotePermissions: wr.permissions} : {}),
             ...(scanLocalOwnership && meta.ownership !== undefined ? {localOwnership: meta.ownership} : {}),
             ...(applyRemoteOwnership && wr?.ownership !== undefined ? {remoteOwnership: wr.ownership} : {}),
             ...(scanLocalXattrs && meta.xattrs !== undefined ? {localXattrs: meta.xattrs} : {}),
@@ -16163,7 +16201,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                             ...rmeta,
                             size: st.size,
                             mtimeMs: st.mtimeMs || rmeta.mtimeMs,
-                            ...(st.permissions !== undefined ? {permissions: st.permissions} : {}),
+                            ...(syncPermissions && st.permissions !== undefined ? {permissions: st.permissions} : {}),
                             ...(applyRemoteOwnership && st.ownership !== undefined ? {ownership: st.ownership} : {}),
                             ...(applyRemoteXattrs && st.xattrs !== undefined ? {xattrs: st.xattrs} : {}),
                         };
@@ -16210,7 +16248,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         const streamable = !!(remote.readRange && localFs.partSize && localFs.appendPart && localFs.commitPart && localFs.dropPart) && rmeta.size > HASH_MAX_BYTES;
         const pullWriteOpts: SyncWriteOptions = {
             ...writeOpts,
-            ...(rmeta.permissions !== undefined ? {permissions: rmeta.permissions} : {}),
+            ...(syncPermissions && rmeta.permissions !== undefined ? {permissions: rmeta.permissions} : {}),
             ...(applyRemoteOwnership && rmeta.ownership !== undefined ? {ownership: rmeta.ownership} : {}),
             ...(applyRemoteXattrs && rmeta.xattrs !== undefined ? {xattrs: rmeta.xattrs} : {}),
             ...(scanLocalXattrs ? {xattrFilter: resolvedXattrFilter} : {}),
@@ -16290,8 +16328,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 remoteSize: rmeta.size,
                 remoteMtime: rmeta.mtimeMs,
                 ...(rmeta.hash ? {remoteHash: rmeta.hash} : {}),
-                ...(st.permissions !== undefined ? {localPermissions: st.permissions} : {}),
-                ...(rmeta.permissions !== undefined ? {remotePermissions: rmeta.permissions} : {}),
+                ...(syncPermissions && st.permissions !== undefined ? {localPermissions: st.permissions} : {}),
+                ...(syncPermissions && rmeta.permissions !== undefined ? {remotePermissions: rmeta.permissions} : {}),
                 ...(scanLocalOwnership && st.ownership !== undefined ? {localOwnership: st.ownership} : {}),
                 ...(applyRemoteOwnership && rmeta.ownership !== undefined ? {remoteOwnership: rmeta.ownership} : {}),
                 ...(scanLocalXattrs && st.xattrs !== undefined ? {localXattrs: st.xattrs} : {}),
@@ -16339,8 +16377,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             remoteMtime: rmeta.mtimeMs,
             ...(localHash ? {localHash} : {}),
             ...(rmeta.hash ? {remoteHash: rmeta.hash} : {}),
-            ...(st.permissions !== undefined ? {localPermissions: st.permissions} : {}),
-            ...(rmeta.permissions !== undefined ? {remotePermissions: rmeta.permissions} : {}),
+            ...(syncPermissions && st.permissions !== undefined ? {localPermissions: st.permissions} : {}),
+            ...(syncPermissions && rmeta.permissions !== undefined ? {remotePermissions: rmeta.permissions} : {}),
             ...(scanLocalOwnership && st.ownership !== undefined ? {localOwnership: st.ownership} : {}),
             ...(applyRemoteOwnership && rmeta.ownership !== undefined ? {remoteOwnership: rmeta.ownership} : {}),
             ...(scanLocalXattrs && st.xattrs !== undefined ? {localXattrs: st.xattrs} : {}),
@@ -18517,6 +18555,7 @@ async function runLanSyncTaskCore(
             modTimeWindowMs: Math.max(0, Number(task.modTimeWindowSec) || 0) * 1000,
             disableFsync: task.disableFsync === true,
             disableSparseFiles: task.disableSparseFiles === true,
+            ignorePermissions: task.ignorePermissions === true,
             caseSensitiveFS: task.caseSensitiveFS === true,
             junctionsAsDirs: task.junctionsAsDirs === true,
             autoNormalize: task.autoNormalize !== false,
@@ -22099,6 +22138,191 @@ export async function lanSyncSparseZero0636ForTest(): Promise<any> {
         }
     } catch (e: any) {
         record("sparse_zero_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.637 自检：忽略权限位（IgnorePerms）。
+ * 参考 Syncthing FolderConfiguration.IgnorePerms / protocol.FileInfo.NoPermissions：
+ * 扫描、比对、推送不携带权限位；拉取/接收不应用权限位；权限位变化不触发同步。
+ */
+export async function lanSyncIgnorePerms0637ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    try {
+        record("effective_permissions_and_apply_noop", (() => {
+            let chmodCalled = false;
+            const fakeFs = {chmodSync: () => { chmodCalled = true; }};
+            const ignored = lanSyncEffectivePermissions(true, 0o600);
+            const kept = lanSyncEffectivePermissions(false, 0o600);
+            const undef = lanSyncEffectivePermissions(undefined, 0o640);
+            const badIgnored = lanSyncEffectivePermissions(true, "bad");
+            const applied = lanSyncApplyPermissionsSync(fakeFs, "/tmp/x", 0o600, true);
+            const ignoredNoChmod = applied === undefined && chmodCalled === false;
+            // 非忽略时仍走既有逻辑（非 POSIX 平台直接返回 undefined，不强行断言 chmod 结果）
+            const normal = lanSyncApplyPermissionsSync(fakeFs, "/tmp/x", 0o600, false);
+            return ignored === undefined && kept === 0o600 && undef === 0o640 && badIgnored === undefined
+                && ignoredNoChmod && (lanSyncPermissionsSupported() ? normal === 0o600 : normal === undefined);
+        })(), "IgnorePerms=true 时有效权限位与 chmod 均为空操作，关闭时保持原语义");
+
+        record("task_parse_roundtrip_ignore_permissions", (() => {
+            const parsed = parseLanSyncTasks(JSON.stringify([
+                {id: "t1", localRoot: "a", ignorePermissions: true},
+                {id: "t2", localRoot: "b"},
+            ]));
+            const round = parseLanSyncTasks(serializeLanSyncTasks(parsed));
+            return parsed.length === 2 && parsed[0].ignorePermissions === true && parsed[1].ignorePermissions !== true
+                && round[0].ignorePermissions === true && round[1].ignorePermissions !== true;
+        })(), "任务配置解析/序列化往返保留 ignorePermissions");
+
+        {
+            const runPush = async (taskId: string, ignorePermissions: boolean): Promise<any> => {
+                let permArg: any = "unset";
+                let writeCount = 0;
+                const plugin = {config: {}, saveData: async () => undefined} as any;
+                const localFs: SyncFs = {
+                    async scan() { return {"p.txt": {size: 3, mtimeMs: 2000, permissions: 0o600}}; },
+                    async read() { return {dataBase64: bytesToBase64(new TextEncoder().encode("new")), size: 3}; },
+                    async write() { /* 仅推送 */ },
+                    async stat() { return null; },
+                };
+                const remote: RemoteFs = {
+                    async list() { return {}; },
+                    async read() { return {dataBase64: bytesToBase64(new TextEncoder().encode("old")), size: 3, mtimeMs: 1000}; },
+                    async write(_rel, _data, mtimeMs, permissions) {
+                        writeCount++;
+                        permArg = permissions;
+                        return {size: 3, mtimeMs, permissions: 0o600};
+                    },
+                    async remove() {},
+                };
+                try {
+                    const rep = await runThreeWaySync(plugin, {
+                        taskId,
+                        localRoot: "mem://ignore-perm-push",
+                        localFs,
+                        remote,
+                        remoteIdentity: "mem://remote-ignore-perm-push",
+                        direction: "push",
+                        rules: {includeRules: "", excludeRules: ""},
+                        ignorePermissions,
+                    });
+                    return {rep, permArg, writeCount};
+                } finally {
+                    try { await clearSyncBaseline(plugin, taskId); } catch { /* 忽略 */ }
+                    try { await clearLanFailedItems(plugin, taskId); } catch { /* 忽略 */ }
+                }
+            };
+            const ignored = await runPush("lan-sync-ignore-perm-0637-push-ignored", true);
+            const normal = await runPush("lan-sync-ignore-perm-0637-push-normal", false);
+            record("push_omits_permissions_when_ignored",
+                ignored.rep.pushed.includes("p.txt") && ignored.writeCount === 1 && ignored.permArg === undefined
+                && normal.rep.pushed.includes("p.txt") && normal.writeCount === 1 && normal.permArg === 0o600,
+                JSON.stringify({ignored: ignored.permArg, normal: normal.permArg}));
+        }
+        {
+            const runPull = async (taskId: string, ignorePermissions: boolean): Promise<any> => {
+                let writeCount = 0;
+                let writeOpts: SyncWriteOptions | undefined;
+                const plugin = {config: {}, saveData: async () => undefined} as any;
+                const localFs: SyncFs = {
+                    async scan() { return {}; },
+                    async read() { return {dataBase64: "", size: 0}; },
+                    async write(_root, _rel, _data, _mtimeMs, opts) { writeCount++; writeOpts = opts; },
+                    async stat() { return {size: 3, mtimeMs: 1000, permissions: 0o600}; },
+                };
+                const remote: RemoteFs = {
+                    async list() { return {"q.txt": {size: 3, mtimeMs: 1000, permissions: 0o644}}; },
+                    async read() { return {dataBase64: bytesToBase64(new TextEncoder().encode("new")), size: 3, mtimeMs: 1000}; },
+                    async write() { return {size: 0, mtimeMs: 0}; },
+                    async remove() {},
+                };
+                try {
+                    const rep = await runThreeWaySync(plugin, {
+                        taskId,
+                        localRoot: "mem://ignore-perm-pull",
+                        localFs,
+                        remote,
+                        remoteIdentity: "mem://remote-ignore-perm-pull",
+                        direction: "pull",
+                        rules: {includeRules: "", excludeRules: ""},
+                        ignorePermissions,
+                    });
+                    const entry = (await loadBaseline(plugin))[taskId]?.["q.txt"];
+                    return {rep, writeOpts, writeCount, entry};
+                } finally {
+                    try { await clearSyncBaseline(plugin, taskId); } catch { /* 忽略 */ }
+                    try { await clearLanFailedItems(plugin, taskId); } catch { /* 忽略 */ }
+                }
+            };
+            const ignored = await runPull("lan-sync-ignore-perm-0637-pull-ignored", true);
+            const normal = await runPull("lan-sync-ignore-perm-0637-pull-normal", false);
+            const io = ignored.writeOpts || {};
+            const no = normal.writeOpts || {};
+            record("pull_skips_permissions_and_baseline_when_ignored",
+                ignored.rep.pulled.includes("q.txt") && ignored.writeCount === 1
+                && io.permissions === undefined && io.ignorePermissions === true
+                && ignored.entry && ignored.entry.localPermissions === undefined && ignored.entry.remotePermissions === undefined
+                && normal.rep.pulled.includes("q.txt") && normal.writeCount === 1
+                && no.permissions === 0o644 && no.ignorePermissions !== true
+                && normal.entry && normal.entry.localPermissions === 0o600 && normal.entry.remotePermissions === 0o644,
+                JSON.stringify({ignored: io, normal: no, ignoredEntry: ignored.entry, normalEntry: normal.entry}));
+        }
+        {
+            // 仅权限位变化：基线两侧 0o600；本机扫描变 0o644、远端仍 0o600。忽略时不应推送，关闭时按权限变更推送。
+            const runPermissionOnly = async (taskId: string, ignorePermissions: boolean): Promise<any> => {
+                let writeCount = 0;
+                const plugin = {config: {}, saveData: async () => undefined} as any;
+                await seedLanSyncBaselineForTest(plugin, taskId, {
+                    "c.txt": {
+                        size: 3, localMtime: 1000, remoteSize: 3, remoteMtime: 1000,
+                        localPermissions: 0o600, remotePermissions: 0o600,
+                    },
+                });
+                const localFs: SyncFs = {
+                    async scan() { return {"c.txt": {size: 3, mtimeMs: 1000, permissions: 0o644}}; },
+                    async read() { return {dataBase64: bytesToBase64(new TextEncoder().encode("new")), size: 3}; },
+                    async write() { writeCount++; },
+                    async stat() { return null; },
+                };
+                const remote: RemoteFs = {
+                    async list() { return {"c.txt": {size: 3, mtimeMs: 1000, permissions: 0o600}}; },
+                    async read() { return {dataBase64: bytesToBase64(new TextEncoder().encode("new")), size: 3, mtimeMs: 1000}; },
+                    async write(_rel, _data, mtimeMs, permissions) {
+                        writeCount++;
+                        return {size: 3, mtimeMs, ...(permissions !== undefined ? {permissions} : {})};
+                    },
+                    async remove() {},
+                };
+                try {
+                    const rep = await runThreeWaySync(plugin, {
+                        taskId,
+                        localRoot: "mem://ignore-perm-change",
+                        localFs,
+                        remote,
+                        remoteIdentity: "mem://remote-ignore-perm-change",
+                        direction: "both",
+                        rules: {includeRules: "", excludeRules: ""},
+                        ignorePermissions,
+                    });
+                    return {rep, writeCount};
+                } finally {
+                    try { await clearSyncBaseline(plugin, taskId); } catch { /* 忽略 */ }
+                    try { await clearLanFailedItems(plugin, taskId); } catch { /* 忽略 */ }
+                }
+            };
+            const ignored = await runPermissionOnly("lan-sync-ignore-perm-0637-change-ignored", true);
+            const normal = await runPermissionOnly("lan-sync-ignore-perm-0637-change-normal", false);
+            record("permission_only_change_not_synced_when_ignored",
+                ignored.writeCount === 0 && !ignored.rep.pushed.includes("c.txt")
+                && normal.writeCount === 1 && normal.rep.pushed.includes("c.txt"),
+                JSON.stringify({ignored: {write: ignored.writeCount, pushed: ignored.rep.pushed}, normal: {write: normal.writeCount, pushed: normal.rep.pushed}}));
+        }
+    } catch (e: any) {
+        record("ignore_perms_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
 }

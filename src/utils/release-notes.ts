@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.637",
+        title: "局域网同步忽略权限位（IgnorePerms）",
+        body: [
+            "- 参考 Syncthing FolderConfiguration.IgnorePerms 与 protocol.FileInfo.NoPermissions 语义：任务级 ignorePermissions 开关（默认关闭）开启后扫描结果与对端清单都不携带 POSIX 权限位，权限位差异不参与三方比对与基线，推送/拉取/接收均不发送、不应用权限位，本机保持现有权限；权限位同步仅桌面原生 Linux/macOS 生效，Windows、移动端与不支持 chmod 的环境自动忽略",
+            "- 服务端 /list、/stat、/write、/write-bin 与设备隧道 agent list/stat/write/writeFinish 按任务配置过滤或忽略权限位；SyncWriteOptions.ignorePermissions 使原生写盘跳过 chmod 且提交结果不返回权限位",
+            "- 任务对话框「文件夹行为」新增「忽略权限位（不比较、不同步、不应用远端权限）」勾选；任务列表摘要显示「忽略权限」，诊断摘要与 JSON 导出展示 ignorePermissions（IgnorePerms）",
+            "- 新增 lanSyncIgnorePerms0637ForTest() 5 项自检（有效权限与 chmod 空操作、任务配置解析/序列化往返、推送省略权限、拉取不应用权限且基线不记录、仅权限变化不触发同步），由 lanSyncIgnorePerms0637ForTestHook() 暴露；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.636",
         title: "局域网同步全零分片零传输与稀疏落盘",
         body: [

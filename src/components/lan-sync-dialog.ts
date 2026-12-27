@@ -441,6 +441,13 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 </label>
                             </div>
                             <div class="syfe-gitrepo__field">
+                                <span>权限位</span>
+                                <label class="syfe-lansync__check" title="参考 Syncthing IgnorePerms：开启后扫描、比对和推送时不携带 POSIX 权限位，拉取/接收写入时不应用对端权限位，本机保持现有权限，权限位变化也不再触发同步；仅桌面原生 Linux/macOS 参与权限同步，Windows、移动端与不支持 chmod 的环境自动忽略">
+                                    <input id="syfe-ls-ignore-permissions" type="checkbox" />
+                                    忽略权限位（不比较、不同步、不应用远端权限）
+                                </label>
+                            </div>
+                            <div class="syfe-gitrepo__field">
                                 <span>属主继承</span>
                                 <label class="syfe-lansync__check" title="参考 Syncthing CopyOwnershipFromParent：开启后，拉取写入时新建的各级父目录与落盘文件会尽量沿用其父目录的 POSIX 用户/组属主（chown）。仅 Linux/macOS 桌面端本机目录生效；Windows、移动端或权限不足时自动忽略，不影响内容同步">
                                     <input id="syfe-ls-copy-ownership" type="checkbox" />
@@ -852,7 +859,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         tasksEl.innerHTML = tasks.map(t => `
             <div class="syfe-lansync__task${t.id === currentId ? " syfe-lansync__task--on" : ""}" data-id="${esc(t.id)}">
                 <span class="syfe-lansync__task-name">${esc(t.name || t.id)}</span>
-                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.copyOwnershipFromParent ? " · 属主继承" : ""}${t.syncOwnership ? " · 同步属主" : ""}${t.sendOwnership ? " · 发送属主" : ""}${t.syncXattrs ? " · 同步扩展属性" : ""}${t.sendXattrs ? " · 发送扩展属性" : ""}${t.disableSparseFiles ? " · 禁用稀疏文件" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
+                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.ignorePermissions ? " · 忽略权限" : ""}${t.copyOwnershipFromParent ? " · 属主继承" : ""}${t.syncOwnership ? " · 同步属主" : ""}${t.sendOwnership ? " · 发送属主" : ""}${t.syncXattrs ? " · 同步扩展属性" : ""}${t.sendXattrs ? " · 发送扩展属性" : ""}${t.disableSparseFiles ? " · 禁用稀疏文件" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
             </div>`).join("");
     };
 
@@ -882,6 +889,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         syncAutoFieldState();
         inputOf("#syfe-ls-collab").checked = t?.collab === true;
         inputOf("#syfe-ls-skip-cloud-placeholders").checked = t?.skipCloudPlaceholders === true;
+        inputOf("#syfe-ls-ignore-permissions").checked = t?.ignorePermissions === true;
         inputOf("#syfe-ls-copy-ownership").checked = t?.copyOwnershipFromParent === true && t?.syncOwnership !== true;
         inputOf("#syfe-ls-sync-ownership").checked = t?.syncOwnership === true;
         inputOf("#syfe-ls-send-ownership").checked = t?.sendOwnership === true;
@@ -1044,6 +1052,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             fsWatcherEnabled: inputOf("#syfe-ls-fswatch").checked,
             collab: inputOf("#syfe-ls-collab").checked || undefined,
             skipCloudPlaceholders: inputOf("#syfe-ls-skip-cloud-placeholders").checked || undefined,
+            ignorePermissions: inputOf("#syfe-ls-ignore-permissions").checked || undefined,
             copyOwnershipFromParent: (!inputOf("#syfe-ls-sync-ownership").checked && inputOf("#syfe-ls-copy-ownership").checked) || undefined,
             syncOwnership: inputOf("#syfe-ls-sync-ownership").checked || undefined,
             sendOwnership: inputOf("#syfe-ls-send-ownership").checked || undefined,
