@@ -338,6 +338,205 @@ function appendLanSyncAudit(event: LanSyncEvent): void {
     }
 }
 
+export const LAN_DAEMON_LOG_MAX_BYTES = 2 * 1024 * 1024;
+export const LAN_DAEMON_LOG_KEEP_BYTES = 1024 * 1024;
+export const LAN_DAEMON_LOG_CHUNK_BYTES = 64 * 1024;
+
+export interface LanLogTailTrimResult {
+    trimmed: boolean;
+    beforeBytes: number;
+    afterBytes: number;
+    droppedBytes: number;
+    keepFrom: number;
+    chunksRead: number;
+    maxChunkBytes: number;
+}
+
+/**
+ * 常量内存按尾部裁剪日志（参考 Syncthing Android b29ca0e3：Truncate log file in constant memory）：
+ * 超限时只保留文件尾部最近的完整行，从尾部向前/向后分块扫描换行并分块复制到临时文件后原子替换，
+ * 内存占用始终只有单个 chunk，不把整个日志读入内存，也不像整文件清空那样丢失近期日志。
+ */
+export function trimLogFileTailConstantMemory(filePath: string, opts: {maxBytes?: number; keepBytes?: number; chunkBytes?: number; fs?: any} = {}): LanLogTailTrimResult {
+    const empty = (beforeBytes = 0): LanLogTailTrimResult => ({trimmed: false, beforeBytes, afterBytes: beforeBytes, droppedBytes: 0, keepFrom: 0, chunksRead: 0, maxChunkBytes: 0});
+    let fs = opts.fs;
+    if (!fs) {
+        try { fs = getNativeRequire()?.("fs"); } catch { fs = null; }
+    }
+    if (!fs || !filePath) return empty();
+    let size = 0;
+    try {
+        const st = fs.statSync(filePath);
+        if (!st || (typeof st.isFile === "function" && !st.isFile())) return empty();
+        size = Number(st.size) || 0;
+    } catch {
+        return empty();
+    }
+    const rawMax = Math.floor(Number(opts.maxBytes));
+    const maxBytes = Math.max(2, Number.isFinite(rawMax) && rawMax > 0 ? rawMax : LAN_DAEMON_LOG_MAX_BYTES);
+    if (size <= maxBytes) return empty(size);
+    const rawKeep = Math.floor(Number(opts.keepBytes));
+    const keepBytes = Math.max(1, Math.min(maxBytes - 1, Number.isFinite(rawKeep) && rawKeep > 0 ? rawKeep : LAN_DAEMON_LOG_KEEP_BYTES));
+    const rawChunk = Math.floor(Number(opts.chunkBytes));
+    const chunkBytes = Math.max(1, Number.isFinite(rawChunk) && rawChunk > 0 ? rawChunk : LAN_DAEMON_LOG_CHUNK_BYTES);
+
+    let fd = -1;
+    let outFd = -1;
+    let tmp = "";
+    let chunksRead = 0;
+    let maxChunkBytes = 0;
+    try {
+        fd = fs.openSync(filePath, "r");
+        const buf = new Uint8Array(chunkBytes);
+        const readChunk = (pos: number, len: number): number => {
+            const want = Math.max(0, Math.min(chunkBytes, len));
+            if (!want) return 0;
+            const n = Number(fs.readSync(fd, buf, 0, want, pos)) || 0;
+            if (n > 0) {
+                chunksRead++;
+                if (n > maxChunkBytes) maxChunkBytes = n;
+            }
+            return n;
+        };
+        const start = Math.max(0, size - keepBytes);
+        // 从候选起点向后找第一个换行，丢掉被截断的半行；保留其后的完整行。
+        let keepFrom = start;
+        let newlineFound = false;
+        let scanPos = start;
+        while (scanPos < size) {
+            const n = readChunk(scanPos, size - scanPos);
+            if (n <= 0) break;
+            let idx = -1;
+            for (let i = 0; i < n; i++) {
+                if (buf[i] === 0x0A) { idx = i; break; }
+            }
+            if (idx >= 0) {
+                keepFrom = scanPos + idx + 1;
+                newlineFound = true;
+                break;
+            }
+            scanPos += n;
+        }
+        // 极端情况：整个尾部没有任何换行（单条超长行），保留最后 keepBytes 原始字节，避免裁成空文件。
+        if (!newlineFound) keepFrom = start;
+        const afterBytes = Math.max(0, size - keepFrom);
+        tmp = `${filePath}.trim-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}.tmp`;
+        outFd = fs.openSync(tmp, "wx", 0o666);
+        let pos = keepFrom;
+        let remain = afterBytes;
+        while (remain > 0) {
+            const n = readChunk(pos, remain);
+            if (n <= 0) throw new Error("日志尾部读取提前结束");
+            let written = 0;
+            while (written < n) {
+                const w = Number(fs.writeSync(outFd, buf, written, n - written)) || 0;
+                if (w <= 0) throw new Error("日志尾部写入失败");
+                written += w;
+            }
+            pos += n;
+            remain -= n;
+        }
+        fs.closeSync(outFd);
+        outFd = -1;
+        fs.closeSync(fd);
+        fd = -1;
+        fs.renameSync(tmp, filePath);
+        tmp = "";
+        return {trimmed: true, beforeBytes: size, afterBytes, droppedBytes: keepFrom, keepFrom, chunksRead, maxChunkBytes};
+    } finally {
+        try { if (outFd >= 0) fs.closeSync(outFd); } catch { /* 忽略 */ }
+        try { if (fd >= 0) fs.closeSync(fd); } catch { /* 忽略 */ }
+        if (tmp) {
+            try { fs.unlinkSync(tmp); } catch { /* 忽略 */ }
+        }
+    }
+}
+
+/** 0.6.626 自检：常量内存日志尾部裁剪（供桌面 CDP 调用）。 */
+export async function lanDaemonLogTail0626ForTest(): Promise<{ok: boolean; skipped?: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const req = getNativeRequire();
+    if (!req) return {ok: true, skipped: true, checks: [{name: "desktop_native_require", pass: true, detail: "移动端跳过原生日志文件裁剪实测"}]};
+    const fs = req("fs");
+    const os = req("os");
+    const pathMod = req("path");
+    const dir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-logtail-0626-"));
+    const join = (name: string): string => pathMod.join(dir, name);
+    try {
+        // 1) 未超限完全不动，chunksRead 为 0（不读内容）
+        const small = join("small.log");
+        fs.writeFileSync(small, "line1\nline2\n", "utf8");
+        const smallRes = trimLogFileTailConstantMemory(small, {maxBytes: 100, keepBytes: 50, chunkBytes: 16});
+        checks.push({name: "below_threshold_untouched", pass: !smallRes.trimmed && smallRes.beforeBytes === 12 && smallRes.afterBytes === 12 && smallRes.chunksRead === 0
+            && fs.readFileSync(small, "utf8") === "line1\nline2\n", detail: smallRes});
+
+        // 2) 等于上限不动
+        const exact = join("exact.log");
+        fs.writeFileSync(exact, "0123456789", "utf8");
+        const exactRes = trimLogFileTailConstantMemory(exact, {maxBytes: 10, keepBytes: 5, chunkBytes: 4});
+        checks.push({name: "exactly_max_untouched", pass: !exactRes.trimmed && fs.readFileSync(exact, "utf8") === "0123456789", detail: exactRes});
+
+        // 3) 超限只保留尾部完整行：首行为完整行、末行保留、体积 <= keepBytes
+        const log = join("big.log");
+        const lines: string[] = [];
+        for (let i = 0; i < 1200; i++) lines.push(`2026-12-27T00:00:00.000Z line-${String(i).padStart(5, "0")} payload-${"x".repeat(24)}\n`);
+        const full = lines.join("");
+        fs.writeFileSync(log, full, "utf8");
+        const r = trimLogFileTailConstantMemory(log, {maxBytes: 8000, keepBytes: 3000, chunkBytes: 257});
+        const kept = fs.readFileSync(log, "utf8");
+        const keptLines = kept.split("\n").filter((x: string) => x.length > 0);
+        const expectedFirst = lines.filter((_, i) => i >= 1200 - keptLines.length).join("");
+        checks.push({name: "keeps_tail_full_lines", pass: r.trimmed && r.afterBytes <= 3000 && r.afterBytes === kept.length
+            && kept.endsWith(lines[lines.length - 1]) && kept === expectedFirst && keptLines[0].startsWith("2026-12-27T00:00:00.000Z line-")
+            && r.droppedBytes > 0 && r.keepFrom === r.droppedBytes, detail: {before: r.beforeBytes, after: r.afterBytes, lines: keptLines.length, first: keptLines[0]?.slice(0, 52), chunksRead: r.chunksRead, maxChunkBytes: r.maxChunkBytes}});
+
+        // 4) 常量内存：所有 read/write 的 buffer 长度均 <= chunkBytes，且不会整文件一次读取
+        let maxBufferLen = 0;
+        let fullLengthReads = 0;
+        const countingFs = Object.create(fs);
+        countingFs.readSync = function (fd: number, buffer: any, offset: number, length: number, position: any): number {
+            maxBufferLen = Math.max(maxBufferLen, length);
+            if (length >= r.beforeBytes) fullLengthReads++;
+            return fs.readSync(fd, buffer, offset, length, position);
+        };
+        countingFs.writeSync = function (fd: number, buffer: any, offset: number, length: number, position?: any): number {
+            maxBufferLen = Math.max(maxBufferLen, length);
+            return fs.writeSync(fd, buffer, offset, length, position);
+        };
+        const log2 = join("big2.log");
+        fs.writeFileSync(log2, full, "utf8");
+        const r2 = trimLogFileTailConstantMemory(log2, {maxBytes: 8000, keepBytes: 3000, chunkBytes: 257, fs: countingFs});
+        checks.push({name: "constant_memory_chunks", pass: r2.trimmed && maxBufferLen <= 257 && r2.maxChunkBytes <= 257 && fullLengthReads === 0 && r2.chunksRead >= 4 && r2.chunksRead <= 20,
+            detail: {maxBufferLen, chunksRead: r2.chunksRead, maxChunkBytes: r2.maxChunkBytes, fullLengthReads}});
+
+        // 5) 幂等：裁剪后再次调用不重复裁剪
+        const again = trimLogFileTailConstantMemory(log, {maxBytes: 8000, keepBytes: 3000, chunkBytes: 257});
+        checks.push({name: "idempotent_second_call", pass: !again.trimmed && again.beforeBytes === fs.statSync(log).size && again.chunksRead === 0, detail: again});
+
+        // 6) 无换行超长行：保留最后 keepBytes 原始字节，不产生空文件
+        const giant = join("giant.log");
+        const giantRaw = "A".repeat(1000) + "B".repeat(1000) + "C".repeat(500);
+        fs.writeFileSync(giant, giantRaw, "utf8");
+        const gr = trimLogFileTailConstantMemory(giant, {maxBytes: 1200, keepBytes: 800, chunkBytes: 97});
+        checks.push({name: "giant_single_line_keeps_tail_bytes", pass: gr.trimmed && gr.afterBytes === 800 && fs.readFileSync(giant, "utf8") === giantRaw.slice(-800), detail: gr});
+
+        // 7) 不存在的文件安全返回未裁剪，不产生临时文件或异常
+        const missingRes = trimLogFileTailConstantMemory(join("missing.log"), {maxBytes: 1200, keepBytes: 800, chunkBytes: 97});
+        checks.push({name: "missing_file_safe", pass: !missingRes.trimmed && missingRes.beforeBytes === 0 && missingRes.chunksRead === 0 && !fs.existsSync(join("missing.log")), detail: missingRes});
+
+        // 7) 临时文件清理，目录仅保留日志文件
+        const names = fs.readdirSync(dir).sort();
+        checks.push({name: "no_temp_left", pass: names.every((n: string) => !n.endsWith(".tmp")), detail: names});
+
+        return {ok: checks.every(c => c.pass), skipped: false, checks};
+    } catch (e: any) {
+        checks.push({name: "exception", pass: false, detail: String(e?.stack || e)});
+        return {ok: false, skipped: false, checks};
+    } finally {
+        try { fs.rmSync(dir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+    }
+}
+
 export type LanSyncEventSource = "server" | "client" | "agent";
 export type LanSyncEventKind = "server" | "ws" | "revision" | "local" | "run" | "error";
 

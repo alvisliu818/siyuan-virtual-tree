@@ -31,7 +31,7 @@ import {cleanOcrEnv, ocrEngineRoot, ocrVenvPython, resolveUvPath, toOcrLines} fr
 import {OCR_ONE_SHOT_SOURCE, OCR_WORKER_SOURCE} from "../utils/ocr-scripts";
 import {getLanSyncState, isLanTaskRunning, markLanSyncEngineInDaemon, runLanSync} from "../api/lan-sync-runtime";
 import type {LanSyncTask} from "../api/lan-sync";
-import {configureLanSyncAudit, resetLanSyncVerboseLog} from "../api/lan-sync-events";
+import {configureLanSyncAudit, resetLanSyncVerboseLog, trimLogFileTailConstantMemory, LAN_DAEMON_LOG_CHUNK_BYTES, LAN_DAEMON_LOG_KEEP_BYTES, LAN_DAEMON_LOG_MAX_BYTES} from "../api/lan-sync-events";
 import {clearDetailLog, detailEntries, seedDetailLogFromFile} from "../utils/lan-detail-log";
 import {lanHistoryFileName, type LanHistoryDoc} from "../utils/lan-history";
 import {configureExternalStorage, lanSyncDataFolderPath} from "../utils/external-storage";
@@ -114,12 +114,24 @@ setLanHost({
 seedDetailLogFromFile(args.workspace);
 markLanSyncEngineInDaemon();
 
-// ===== 日志（超过 2MB 直接截断，不做多份轮转） =====
+// ===== 日志（超过 2MB 时按尾部保留最近 1MB 完整行，常量内存分块裁剪，参考 Syncthing Android b29ca0e3；不再整文件清空） =====
 function log(msg: string): void {
     const line = `${new Date().toISOString()} ${msg}\n`;
     try {
         const st = fs.existsSync(logFile) ? fs.statSync(logFile) : null;
-        if (st && st.size > 2 * 1024 * 1024) fs.writeFileSync(logFile, "");
+        if (st && st.size > LAN_DAEMON_LOG_MAX_BYTES) {
+            try {
+                trimLogFileTailConstantMemory(logFile, {
+                    maxBytes: LAN_DAEMON_LOG_MAX_BYTES,
+                    keepBytes: LAN_DAEMON_LOG_KEEP_BYTES,
+                    chunkBytes: LAN_DAEMON_LOG_CHUNK_BYTES,
+                    fs,
+                });
+            } catch {
+                // 裁剪失败时退回原有清空策略，保证日志体积有界。
+                fs.writeFileSync(logFile, "");
+            }
+        }
         fs.appendFileSync(logFile, line, {encoding: "utf8"});
     } catch {
         // 日志失败不影响主流程

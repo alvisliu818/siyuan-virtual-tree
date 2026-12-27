@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.626",
+        title: "守护进程日志超限常量内存保留尾部",
+        body: [
+            "- 参考 Syncthing Android 既有提交 `b29ca0e3`（SyncthingRunnable: Truncate log file in constant memory）：后台守护进程 `daemon.log` 超过 2MB 时不再用 `writeFileSync(..., \"\")` 整文件清空导致近期同步/后台日志全部丢失，改为只保留文件尾部约 1MB 的完整行",
+            "- 新增公共函数 `trimLogFileTailConstantMemory(filePath, opts)`（位于 `src/api/lan-sync-events.ts`）：从尾部候选起点向后按 64 KiB 分块扫描换行，丢弃被截断的半行，保留其后完整行；再按 64 KiB 分块复制到同目录临时文件并关闭句柄后原子替换原文件，内存占用始终只有单个 chunk，不把整个日志读入内存；无换行超长单行回退为保留最后 keepBytes 字节避免裁成空文件；裁剪失败时 `src/daemon/main.ts` 仍退回原有清空兜底保证体积有界",
+            "- 新增 `lanDaemonLogTail0626ForTestHook()` 8 项自检（`below_threshold_untouched`、`exactly_max_untouched`、`keeps_tail_full_lines`、`constant_memory_chunks`、`idempotent_second_call`、`giant_single_line_keeps_tail_bytes`、`missing_file_safe`、`no_temp_left`）；全部改动并入现有 `src/api/lan-sync-events.ts`、`src/daemon/main.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.625",
         title: "临时传送列表刷新保持滚动位置",
         body: [

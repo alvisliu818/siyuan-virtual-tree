@@ -389,7 +389,7 @@ import {
     subnetOf,
     type NativeHttpGet,
 } from "./utils/lan-auto-switch";
-import {configureLanSyncAudit, listLanSyncEvents, recordLanSyncEvent, configureLanSyncVerboseLog, resetLanSyncVerboseLog, recordLanVerbose, listLanVerboseLogs, formatLanVerboseLogs, isLanSyncVerboseLogEnabled, normalizeLanDebugFacilitiesText, LAN_SYSTEM_LOG_MAX, clearLanSystemLogs, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, normalizeLanSystemLogLevel, recordLanSystemLog, resetLanSystemLogsForTest, restoreLanSystemLogsForTest, LAN_HTTP_LOG_MAX, recordLanHttpLog, listLanHttpLogs, clearLanHttpLogs, getLanHttpLogCount, formatLanHttpLogLine, formatLanHttpLogsForCopy, restoreLanHttpLogsForTest, resetLanHttpLogsForTest} from "./api/lan-sync-events";
+import {configureLanSyncAudit, listLanSyncEvents, recordLanSyncEvent, configureLanSyncVerboseLog, resetLanSyncVerboseLog, recordLanVerbose, listLanVerboseLogs, formatLanVerboseLogs, isLanSyncVerboseLogEnabled, normalizeLanDebugFacilitiesText, LAN_SYSTEM_LOG_MAX, clearLanSystemLogs, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, normalizeLanSystemLogLevel, recordLanSystemLog, resetLanSystemLogsForTest, restoreLanSystemLogsForTest, LAN_HTTP_LOG_MAX, recordLanHttpLog, listLanHttpLogs, clearLanHttpLogs, getLanHttpLogCount, formatLanHttpLogLine, formatLanHttpLogsForCopy, restoreLanHttpLogsForTest, resetLanHttpLogsForTest, lanDaemonLogTail0626ForTest} from "./api/lan-sync-events";
 import {getNativeRequire} from "./utils/native-require";
 import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup, normalizeLanSyncBackupDirInput, resolveLanSyncBackupDir, writeLanSyncBackupFileToDir, readLatestLanSyncBackupFromDir, getLanSystemPathsSnapshot, getLanSystemVersionSnapshot, formatLanSystemPathsDetail, formatLanSystemVersionDetail} from "./api/lan-sync-diagnostics";
 import {buildLanSyncPrometheusMetrics, formatLanPrometheusMetrics} from "./api/lan-sync-metrics";
@@ -14701,6 +14701,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     /** 0.6.625 参考 LocalSend 2733c962：可滚动列表重绘时保持滚动位置，避免跳回顶部。 */
+    /** 测试用：0.6.626 守护进程日志超限按尾部完整行常量内存裁剪（参考 Syncthing Android b29ca0e3）。 */
+    lanDaemonLogTail0626ForTestHook(): Promise<any> {
+        return lanDaemonLogTail0626ForTest();
+    }
+
     lanTempScrollPreserve0625ForTestHook(): any {
         const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
         const rows = (n: number, label: string): string => Array.from({length: n}, (_, i) =>
