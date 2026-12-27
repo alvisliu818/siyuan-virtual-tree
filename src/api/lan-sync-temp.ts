@@ -9294,6 +9294,117 @@ export interface LanLocalSendScanOptions {
     onProgress?: (done: number, total: number) => void;
 }
 
+/** 0.6.610 临时传送发送页扫描句柄：仅暴露只读取消信号，防止调用方误替换控制器。 */
+export interface LanTempScanHandle {
+    readonly signal: AbortSignal;
+}
+
+export interface LanTempScanSlot {
+    begin(): LanTempScanHandle;
+    abort(): boolean;
+    finish(handle: LanTempScanHandle | null | undefined): boolean;
+}
+
+/**
+ * 0.6.610 临时传送发送页扫描控制器槽位（参考 LocalSend 1d0f5a1b）：
+ * 离开发送页/关闭窗口时 abort 当前扫描；过期扫描的收尾不会清掉后续新扫描状态。
+ */
+export function createLanTempScanSlot(): LanTempScanSlot {
+    let current: {handle: LanTempScanHandle; controller: AbortController} | null = null;
+    return {
+        begin(): LanTempScanHandle {
+            const previous = current;
+            current = null;
+            if (previous) {
+                try { previous.controller.abort(); } catch { /* 忽略 */ }
+            }
+            const controller = new AbortController();
+            const handle: LanTempScanHandle = {signal: controller.signal};
+            current = {handle, controller};
+            return handle;
+        },
+        abort(): boolean {
+            const active = current;
+            current = null;
+            if (!active) return false;
+            try { active.controller.abort(); } catch { /* 忽略 */ }
+            return true;
+        },
+        finish(handle: LanTempScanHandle | null | undefined): boolean {
+            if (!handle || !current || current.handle !== handle) return false;
+            current = null;
+            return true;
+        },
+    };
+}
+
+/** 0.6.610 自检：发送页扫描槽位、过期收尾隔离与宽限阶段取消后不再回退 /24 子网扫描。 */
+export async function lanTempScanAbort0610ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, detail: (typeof detail === "string" ? detail : JSON.stringify(detail || "")).slice(0, 500)});
+    };
+    const signalAborted = (h: {signal: AbortSignal} | null | undefined): boolean => Boolean(h?.signal?.aborted);
+    try {
+        const slot = createLanTempScanSlot();
+        const idleAbort = slot.abort();
+        const idleFinish = slot.finish(null);
+        const h1 = slot.begin();
+        const beforeAbort = !signalAborted(h1);
+        const aborted = slot.abort();
+        const afterAbort = signalAborted(h1);
+        add("slot_idle_and_abort",
+            idleAbort === false && idleFinish === false && beforeAbort && aborted === true
+            && afterAbort && slot.abort() === false && slot.finish(h1) === false,
+            {idleAbort, idleFinish, beforeAbort, aborted, h1Aborted: afterAbort});
+    } catch (e: any) { add("slot_idle_and_abort", false, String(e?.stack || e)); }
+    try {
+        const slot = createLanTempScanSlot();
+        const h1 = slot.begin();
+        const h2 = slot.begin();
+        const oldFinish = slot.finish(h1);
+        const currentFinish = slot.finish(h2);
+        const duplicateFinish = slot.finish(h2);
+        add("slot_stale_finish_isolated",
+            signalAborted(h1) && !signalAborted(h2)
+            && oldFinish === false && currentFinish === true && duplicateFinish === false && slot.abort() === false,
+            {h1Aborted: signalAborted(h1), h2Aborted: signalAborted(h2), oldFinish, currentFinish, duplicateFinish});
+    } catch (e: any) { add("slot_stale_finish_isolated", false, String(e?.stack || e)); }
+    try {
+        const slot = createLanTempScanSlot();
+        const h1 = slot.begin();
+        const aborted = slot.abort();
+        const h2 = slot.begin();
+        const fresh = !signalAborted(h2) && signalAborted(h1);
+        const finished = slot.finish(h2);
+        add("slot_abort_then_rebegin", aborted === true && fresh && finished === true && slot.finish(h2) === false,
+            {aborted, h1Aborted: signalAborted(h1), h2Aborted: signalAborted(h2), finished});
+    } catch (e: any) { add("slot_abort_then_rebegin", false, String(e?.stack || e)); }
+    try {
+        let subnetCalled = false;
+        const slot = createLanTempScanSlot();
+        const handle = slot.begin();
+        const pending = startLanLocalSendStagedScan({
+            signal: handle.signal,
+            favorites: [],
+            interfaceIps: ["192.168.1.5"],
+            graceMs: 5000,
+            announce: () => undefined,
+            confirmationCount: () => 0,
+            probeFavorites: async () => ({probes: 0, foundPeers: []}),
+            runSubnetScan: async () => { subnetCalled = true; throw new Error("subnet scan should be skipped after abort"); },
+        });
+        const aborted = slot.abort();
+        const res = await pending;
+        const finished = slot.finish(handle);
+        add("integration_abort_skips_subnet",
+            aborted === true && signalAborted(handle) && res.canceled === true && res.escalated === false
+            && res.subnet === null && !subnetCalled && res.probes === 0 && finished === false,
+            {aborted, handleAborted: signalAborted(handle), canceled: res.canceled, escalated: res.escalated, subnet: res.subnet, subnetCalled, probes: res.probes, finished});
+    } catch (e: any) { add("integration_abort_skips_subnet", false, String(e?.stack || e)); }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
 let lastLocalSendSubnetScan: LanLocalSendScanState | null = null;
 const activeLocalSendSubnetScans = new Map<string, Promise<LanPeer[]>>();
 

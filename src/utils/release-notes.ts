@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.610",
+        title: "离开发送页中止设备扫描",
+        body: [
+            "- 参考 LocalSend 既有提交 `1d0f5a1b`（`feat: abort network scan if user left send tab`，`app/lib/provider/network/scan_facade.dart` 在离开发送页后不再启动遗留子网扫描）：在现有 `src/api/lan-sync-temp.ts` 新增 `createLanTempScanSlot` 扫描控制器槽位，扫描句柄只暴露只读 `AbortSignal`，重复开始会先中止上一轮扫描，过期扫描收尾不能清掉后续新扫描状态",
+            "- 临时传送对话框发送页点击「扫描互传设备」时把 `signal` 传入分级快速发现（主动公告 + 收藏通道探测 → 宽限等待 → 无确认才回退 /24 子网）；切换到「接收文件」页或关闭对话框/窗口会立即中止当前扫描并恢复扫描按钮，已取消或过期的扫描不再展示发现结果/错误提示，也不会在宽限期结束后继续回退扫描子网",
+            "- 新增 `lanTempScanAbort0610ForTest`（4 项自检：空闲与重复中止、过期收尾隔离、中止后重新开始、宽限阶段中止后不再回退子网）并接入 `src/index.ts` 的 `lanTempScanAbort0610ForTestHook`；全部改动并入现有 `src/`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.609",
         title: "非加密连接不提供身份验证入口",
         body: [

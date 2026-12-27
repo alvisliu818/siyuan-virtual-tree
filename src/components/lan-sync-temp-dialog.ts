@@ -75,6 +75,7 @@ import {
     resolveLanTempReceiveDir,
     resolveLanTempReceiveShortcut,
     resolveLanLocalSendPinnedFingerprint,
+    createLanTempScanSlot,
     startLanLocalSendStagedScan,
     setLanTempPendingDestination,
     startLanTempDownloadShare,
@@ -959,6 +960,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     let busy = false;
     let sendMode: LanTempSendMode = lanTempSendModeOf(plugin);
     let controller: AbortController | null = null;
+    const scanSlot = createLanTempScanSlot();
     let progress: LanTempSendProgress | null = null;
     let sendResult = "";
     let sendError = "";
@@ -1393,7 +1395,17 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const tempRateCache = new Map<string, {t: number; bytes: number; speedBps: number}>();
     let sendStartedAt = 0;
 
+    const cancelActiveScan = (): void => {
+        if (!scanSlot.abort()) return;
+        const btn = root.querySelector<HTMLButtonElement>("#syfe-lantemp-scan-ls");
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = "扫描互传设备";
+        }
+    };
+
     const setTab = (tab: "send" | "receive"): void => {
+        if (tab !== "send") cancelActiveScan();
         activeTab = tab;
         root.querySelectorAll<HTMLElement>("[data-temp-tab]").forEach(el => {
             el.classList.toggle("syfe-lantemp__tab--active", el.dataset.tempTab === tab);
@@ -2270,6 +2282,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         cancelAutoFinish();
         if (closed) return;
         closed = true;
+        cancelActiveScan();
         if (controller) {
             try { controller.abort(); } catch { /* 忽略 */ }
             controller = null;
@@ -2368,11 +2381,12 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const scanLsBtn = q<HTMLButtonElement>("#syfe-lantemp-scan-ls");
     scanLsBtn.addEventListener("click", async () => {
         if (scanLsBtn.disabled) return;
+        const handle = scanSlot.begin();
         scanLsBtn.disabled = true;
         scanLsBtn.textContent = "扫描中…";
         try {
-            const res = await startLanLocalSendStagedScan({plugin: plugin as any});
-            if (closed) return;
+            const res = await startLanLocalSendStagedScan({plugin: plugin as any, signal: handle.signal});
+            if (closed || activeTab !== "send" || handle.signal.aborted || res?.canceled) return;
             renderPeers(true);
             if (res.found > 0) {
                 if (res.escalated) showMessage(`发现 ${res.found} 台局域网互传设备`, 3000, "info");
@@ -2383,10 +2397,12 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 showMessage(`已探测 ${res.scannedInterfaces.length || res.interfaces.length} 个网卡的 /24 子网，未发现局域网互传设备`, 3500, "info");
             } else showMessage("未检测到可扫描的 IPv4 网卡，请检查网络接口白名单/黑名单", 3500, "info");
         } catch (e) {
-            if (!closed) showMessage(`扫描失败：${(e as Error)?.message || e}`, 4000, "error");
+            if (!closed && activeTab === "send" && !handle.signal.aborted) showMessage(`扫描失败：${(e as Error)?.message || e}`, 4000, "error");
         } finally {
-            scanLsBtn.disabled = false;
-            scanLsBtn.textContent = "扫描互传设备";
+            if (scanSlot.finish(handle)) {
+                scanLsBtn.disabled = false;
+                scanLsBtn.textContent = "扫描互传设备";
+            }
         }
     });
 

@@ -549,6 +549,7 @@ import {
     lanTempReceiveShortcut0606ForTest,
     lanTempWireNames0607ForTest,
     lanTempAutoAccept0608ForTest,
+    lanTempScanAbort0610ForTest,
     lanTempFavoritePin0581ForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     handleLanTempRequest,
@@ -13181,6 +13182,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 0.6.609 自检：非加密连接不提供身份验证入口（参考 LocalSend a075ce9f）。 */
     async lanVerifyIdentity0609ForTestHook(): Promise<any> {
         return await Promise.resolve(lanVerifyIdentity0609ForTest());
+    }
+
+    /** 0.6.610 自检：离开发送页/关闭窗口中止临时传送扫描，过期收尾不干扰新扫描（参考 LocalSend 1d0f5a1b）。 */
+    async lanTempScanAbort0610ForTestHook(): Promise<any> {
+        return await lanTempScanAbort0610ForTest();
     }
 
     /** 测试用：扫描遍历期间子项瞬时缺失（ENOENT/ENOTDIR）不记扫描错误，其他错误仍上报。 */
