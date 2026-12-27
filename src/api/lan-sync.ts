@@ -11052,6 +11052,189 @@ export async function resetAllLanSyncBaselines(plugin: Plugin): Promise<{tasks: 
     await saveBaselineScopes(plugin);
     return {tasks, entries};
 }
+
+export interface LanSyncImportBaselineResetResult {
+    checked: number;
+    resetTaskIds: string[];
+}
+
+/**
+ * 0.6.617：导入配置备份后检查任务本端同步目录与文件夹标记，缺失/无效时重置该任务同步基线
+ * （参考 Syncthing Android b9618ac6 导入配置后清理无效路径/缺失标记的数据库）。
+ * 只清该任务的基线与范围记录，不删除任何用户文件，也不创建标记或修改标记保护记录。
+ * 仅检查本机原生文件系统目录；共享存储路径不参与标记保护，直接跳过。
+ */
+export async function resetLanSyncBaselinesForImportedTasks(plugin: Plugin, tasks: LanSyncTask[]): Promise<LanSyncImportBaselineResetResult> {
+    const out: LanSyncImportBaselineResetResult = {checked: 0, resetTaskIds: []};
+    let nreq: any;
+    try {
+        nreq = reqNode();
+    } catch {
+        return out;
+    }
+    if (!nreq) return out;
+    const fs = nreq("fs");
+    const pathMod = nreq("path");
+    const seen = new Set<string>();
+    for (const task of Array.isArray(tasks) ? tasks : []) {
+        if (!task || typeof task !== "object") continue;
+        const taskId = String((task as any).id || "").trim();
+        if (!taskId || seen.has(taskId)) continue;
+        seen.add(taskId);
+        out.checked++;
+        let invalidReason = "";
+        let rootAbs = "";
+        let markerName = "";
+        try {
+            const rootRaw = String(deviceLocalRoot(task as any) || "").trim();
+            if (!rootRaw || isSharedStoragePath(rootRaw)) {
+                if (!rootRaw) invalidReason = "未配置本端同步目录";
+            } else {
+                rootAbs = resolveRootAbs(rootRaw);
+                let st: any = null;
+                try {
+                    st = fs.statSync(rootAbs);
+                } catch {
+                    st = null;
+                }
+                if (!st) {
+                    invalidReason = "本端同步目录不存在";
+                } else if (!st.isDirectory()) {
+                    invalidReason = "本端同步目录不是文件夹";
+                } else {
+                    try {
+                        markerName = resolveFolderMarkerName(task as any);
+                    } catch {
+                        invalidReason = "文件夹标记名无效";
+                    }
+                    if (!invalidReason) {
+                        const markerAbs = pathMod.join(rootAbs, markerName);
+                        let hasMarker = false;
+                        try {
+                            hasMarker = fs.statSync(markerAbs).isDirectory();
+                        } catch { /* 标记不存在 */ }
+                        if (!hasMarker) invalidReason = `文件夹标记缺失（${markerName}）`;
+                    }
+                }
+            }
+        } catch (e) {
+            invalidReason = String((e as Error)?.message || e);
+        }
+        if (!invalidReason) continue;
+        try {
+            await clearSyncBaseline(plugin, taskId);
+            out.resetTaskIds.push(taskId);
+            recordLanVerbose("fs", "导入配置后任务本端目录或文件夹标记异常，已重置同步基线", {taskId, root: rootAbs, markerName, reason: invalidReason});
+        } catch (e) {
+            recordLanVerbose("fs", "导入配置后重置同步基线失败", {taskId, reason: String((e as Error)?.message || e)});
+        }
+    }
+    return out;
+}
+
+/** 0.6.617 自检：导入配置后仅对本端目录缺失、标记缺失/无效或未配置本端目录的任务重置基线，有效任务保持不变。 */
+export async function lanSyncImportReset0617ForTest(plugin: Plugin): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    let nreq: any;
+    try {
+        nreq = reqNode();
+    } catch (e) {
+        return {ok: true, skipped: true, platform: "mobile", checks: [], reason: String((e as Error)?.message || e)};
+    }
+    if (!nreq) return {ok: true, skipped: true, platform: "mobile", checks: []};
+    const f = nreq("fs");
+    const pathMod = nreq("path");
+    const os = nreq("os");
+    const tag = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    const ids = {
+        valid: `probe-0617-valid-${tag}`,
+        customValid: `probe-0617-custom-${tag}`,
+        missingRoot: `probe-0617-missing-root-${tag}`,
+        missingMarker: `probe-0617-missing-marker-${tag}`,
+        invalidMarker: `probe-0617-invalid-marker-${tag}`,
+        emptyRoot: `probe-0617-empty-root-${tag}`,
+    };
+    const tmp = f.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-import-reset-0617-"));
+    let result: LanSyncImportBaselineResetResult = {checked: 0, resetTaskIds: []};
+    try {
+        const validRoot = pathMod.join(tmp, "valid");
+        const customRoot = pathMod.join(tmp, "custom");
+        const markerRoot = pathMod.join(tmp, "marker");
+        const missingRoot = pathMod.join(tmp, "missing");
+        f.mkdirSync(pathMod.join(validRoot, ".stfolder"), {recursive: true});
+        f.mkdirSync(pathMod.join(customRoot, ".marker0617"), {recursive: true});
+        f.mkdirSync(markerRoot, {recursive: true});
+        const tasks: any[] = [
+            {id: ids.valid, name: "valid", localRootDesktop: validRoot, remoteUrl: "http://127.0.0.1:1"},
+            {id: ids.customValid, name: "custom", localRootDesktop: customRoot, markerName: ".marker0617", remoteUrl: "http://127.0.0.1:1"},
+            {id: ids.missingRoot, name: "missing-root", localRootDesktop: missingRoot, remoteUrl: "http://127.0.0.1:1"},
+            {id: ids.missingMarker, name: "missing-marker", localRootDesktop: markerRoot, remoteUrl: "http://127.0.0.1:1"},
+            {id: ids.invalidMarker, name: "invalid-marker", localRootDesktop: validRoot, markerName: "../escape", remoteUrl: "http://127.0.0.1:1"},
+            {id: ids.emptyRoot, name: "empty-root", localRootDesktop: "", localRootMobile: "", localRoot: "", remoteUrl: "http://127.0.0.1:1"},
+        ];
+        const roots: Record<string, string> = {
+            [ids.valid]: validRoot,
+            [ids.customValid]: customRoot,
+            [ids.missingRoot]: missingRoot,
+            [ids.missingMarker]: markerRoot,
+            [ids.invalidMarker]: validRoot,
+            [ids.emptyRoot]: "",
+        };
+        const scopes = await loadBaselineScopes(plugin);
+        for (const id of Object.values(ids)) {
+            await seedLanSyncBaselineForTest(plugin, id, {"a.md": {size: 1, localMtime: 1, remoteSize: 1, remoteMtime: 1}});
+            scopes[id] = {localRoot: normBaselineScope(roots[id]), remoteIdentity: "peer|root"};
+        }
+        await saveBaselineScopes(plugin);
+        result = await resetLanSyncBaselinesForImportedTasks(plugin, tasks as any);
+        const resetSet = new Set(result.resetTaskIds);
+        add("checked_all_tasks", result.checked === tasks.length && result.resetTaskIds.length === 4, {checked: result.checked, reset: result.resetTaskIds});
+        add("reset_missing_root", resetSet.has(ids.missingRoot));
+        add("reset_missing_marker", resetSet.has(ids.missingMarker));
+        add("reset_invalid_marker", resetSet.has(ids.invalidMarker));
+        add("reset_empty_root", resetSet.has(ids.emptyRoot));
+        add("keep_valid_folders", !resetSet.has(ids.valid) && !resetSet.has(ids.customValid));
+        const all = await loadBaseline(plugin);
+        const sc = await loadBaselineScopes(plugin);
+        add("baseline_cleared_only_invalid",
+            !all[ids.missingRoot] && !all[ids.missingMarker] && !all[ids.invalidMarker] && !all[ids.emptyRoot]
+            && !!all[ids.valid] && !!all[ids.customValid]);
+        add("scope_cleared_only_invalid",
+            !sc[ids.missingRoot] && !sc[ids.missingMarker] && !sc[ids.invalidMarker] && !sc[ids.emptyRoot]
+            && !!sc[ids.valid] && !!sc[ids.customValid]);
+        add("marker_not_created", !f.existsSync(pathMod.join(markerRoot, ".stfolder")));
+    } catch (e) {
+        add("unexpected_error", false, String((e as Error)?.stack || e));
+    } finally {
+        try {
+            const all = await loadBaseline(plugin);
+            let allChanged = false;
+            for (const id of Object.values(ids)) {
+                if (all[id]) {
+                    delete all[id];
+                    allChanged = true;
+                }
+            }
+            if (allChanged) await flushBaseline(plugin);
+            const sc = await loadBaselineScopes(plugin);
+            let scChanged = false;
+            for (const id of Object.values(ids)) {
+                if (sc[id]) {
+                    delete sc[id];
+                    scChanged = true;
+                }
+            }
+            if (scChanged) await saveBaselineScopes(plugin);
+        } catch { /* 清理失败不影响断言结果 */ }
+        try {
+            f.rmSync(tmp, {recursive: true, force: true});
+        } catch { /* 忽略 */ }
+    }
+    return {ok: checks.every(c => c.pass), skipped: false, platform: "desktop", resetTaskIds: result.resetTaskIds, checks};
+}
 let baselineWriteChain: Promise<void> = Promise.resolve();
 let baselineFlushTimer: ReturnType<typeof setTimeout> | null = null;
 

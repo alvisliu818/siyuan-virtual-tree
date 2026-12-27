@@ -25,6 +25,7 @@ import {
     resolveLanTaskCompression,
     describeLanTaskCompression,
     lanCompressionStatsForTest,
+    resetLanSyncBaselinesForImportedTasks,
 } from "./lan-sync";
 import {getLanSyncAutoDebug, getLanSyncLiveStatus, getLanSyncStates, formatLanGlobalRunConditions, normalizeLanGlobalRunConditions, describeLanWatcherIssue, formatLanRunDecision, getLanSyncForceMode, getLanRunConditionSkip, getLanRunConditionAllow} from "./lan-sync-runtime";
 import {listLanRecentChanges, lanRecentActionLabel, lanRecentTypeLabel} from "./lan-sync-recent-changes";
@@ -1066,7 +1067,7 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
 }
 
 /** 应用局域网同步配置备份：只覆盖备份中包含的局域网字段并持久化（运行态由插件入口统一重启）。 */
-export async function applyLanSyncConfigBackup(plugin: Plugin & {config: any}, raw: string, password = ""): Promise<{fields: number; tasks: number; sharedRoots: number}> {
+export async function applyLanSyncConfigBackup(plugin: Plugin & {config: any}, raw: string, password = ""): Promise<{fields: number; tasks: number; sharedRoots: number; resetBaselines: number; resetBaselineTasks: string[]}> {
     const plainRaw = await decryptLanSyncConfigBackup(raw, password);
     const parsed = parseLanSyncConfigBackup(plainRaw);
     const merged = {...(plugin.config || {}), ...parsed.patch};
@@ -1083,10 +1084,24 @@ export async function applyLanSyncConfigBackup(plugin: Plugin & {config: any}, r
     if (typeof (plugin as any).saveData === "function") {
         await (plugin as any).saveData("config.json", JSON.stringify(merged));
     }
+    // 0.6.617：参考 Syncthing Android b9618ac6，导入后若任务本端目录/文件夹标记缺失或无效，
+    // 自动重置该任务同步基线，避免沿用旧安装的基线误判删除或冲突；不清用户文件、不创建标记。
+    let resetBaselineTasks: string[] = [];
+    if ("lanSyncTasks" in parsed.patch) {
+        try {
+            const importedTasks = parseLanSyncTasks(parsed.patch.lanSyncTasks);
+            const reset = await resetLanSyncBaselinesForImportedTasks(plugin, importedTasks);
+            resetBaselineTasks = reset.resetTaskIds.slice();
+        } catch (e) {
+            console.warn("[siyuan-file-editor] 导入配置后检查文件夹路径/标记失败:", e);
+        }
+    }
     return {
         fields: parsed.fields,
         tasks: "lanSyncTasks" in parsed.patch ? parsed.tasks : beforeTasks,
         sharedRoots: "lanSyncSharedRoots" in parsed.patch ? parsed.sharedRoots : beforeRootsLen,
+        resetBaselines: resetBaselineTasks.length,
+        resetBaselineTasks,
     };
 }
 

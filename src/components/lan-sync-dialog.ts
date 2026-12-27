@@ -1831,7 +1831,9 @@ export function openLanSyncImportDialog(plugin: any): Dialog {
                     : JSON.stringify(await applyLanSyncConfigBackup(plugin, text, password));
                 const res = JSON.parse(String(raw || "{}"));
                 statusEl.textContent = "导入成功";
-                showMessage(`已导入局域网同步配置：${res.fields || 0} 项字段、${res.tasks || 0} 个任务、${res.sharedRoots || 0} 个共享根`, 5000, "info");
+                const resetCount = Number(res.resetBaselines || 0);
+                const resetNote = resetCount > 0 ? `，并重置 ${resetCount} 个目录/标记缺失任务的同步基线` : "";
+                showMessage(`已导入局域网同步配置：${res.fields || 0} 项字段、${res.tasks || 0} 个任务、${res.sharedRoots || 0} 个共享根${resetNote}`, 5000, "info");
                 dialog.destroy();
             } catch (e) {
                 const msg = String((e as Error)?.message || e);

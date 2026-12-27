@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.617",
+        title: "导入配置后缺失目录或标记自动重置基线",
+        body: [
+            "- 参考 Syncthing Android 既有提交 `b9618ac6`（feature: auto reset database after import for invalid path and missing marker errors）：导入局域网同步配置备份后，逐个检查配置任务的本端同步目录与文件夹标记；未配置本端目录、目录不存在或不是文件夹、标记名无效、标记目录缺失时，自动重置该任务的同步基线与范围记录，有效任务保持原基线不受影响",
+            "- 新增 `resetLanSyncBaselinesForImportedTasks` 并接入 `applyLanSyncConfigBackup`，仅清理异常任务的基线/范围记录，不删除任何用户文件、不创建标记、不改写标记保护记录；仅检查桌面原生文件系统路径，共享存储路径跳过；备份导入结果新增 `resetBaselines` / `resetBaselineTasks`，导入成功提示追加「并重置 N 个目录/标记缺失任务的同步基线」",
+            "- 新增 `lanSyncImportReset0617ForTest`（检查任务数、缺失目录/缺失标记/无效标记名/空本端目录重置、有效标记与自定义标记保留、仅异常任务清基线、仅异常任务清范围记录、不自动创建标记共 9 项）及 `src/index.ts` 的 `lanSyncImportReset0617ForTestHook`（追加备份导入集成校验）；全部改动并入现有 `src/api/lan-sync.ts`、`src/api/lan-sync-diagnostics.ts`、`src/components/lan-sync-dialog.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.616",
         title: "版本总大小上限支持小数 MiB",
         body: [
