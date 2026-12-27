@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.642",
+        title: "局域网同步块索引与跨文件夹块复用（BlockIndexing / CrossFolderBlockReuse）",
+        body: [
+            "- 参考 Syncthing FolderConfiguration.BlockIndexing / CrossFolderBlockReuse 与 protocol.BlockSize（128 KiB 起按 DesiredPerFileBlocks=2000 翻倍，上限 16 MiB）：任务级 blockIndexing、crossFolderBlockReuse 默认 true；关闭 blockIndexing 时丢弃/不建立块索引并回退现有分片拉取",
+            "- 拉取超过 8 MiB 的大文件时经对端 /api/lan-sync/blocks 或 agent blocks 能力获取块规划，优先复用本机旧版本同路径块、同任务块索引，再按 id != 当前任务 && 另一任务 blockIndexing && 另一任务 crossFolderBlockReuse 复用其他任务块索引；命中块校验 SHA-256 后本地落盘，未命中块合并不超过 4 MiB 连续区间向对端拉取，旧对端无接口自动回退",
+            "- 块索引存入本机 lan-sync-block-index.json（全量重置/清空基线同步清理，拉取完成写入远端块规划）；任务对话框「文件夹行为」新增「块索引」「跨文件夹块复用」复选框，任务摘要、诊断摘要与 JSON 导出展示，同步报告新增 blockReuse 统计（files/reusedBlocks/sameFileBlocks/sameFolderBlocks/crossFolderBlocks/reusedBytes/fetchedBytes）",
+            "- 新增 lanSyncBlockIndex0642ForTest() 8 项自检（块大小与元数据规范化、任务配置往返、同文件块复用拉取、关闭 BlockIndexing 回退、关闭跨文件夹块复用仍同文件复用、跨文件夹来源优先级与过期过滤、桌面端跨文件夹块复用集成），由 lanSyncBlockIndex0642ForTestHook() 暴露；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.641",
         title: "局域网同步拉取文件并发（Copiers）",
         body: [

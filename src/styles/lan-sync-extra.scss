@@ -833,11 +833,13 @@
 
 .syfe-lansync__check {
     display: inline-flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 4px;
     font-size: 12px;
     cursor: pointer;
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    max-width: 100%;
     color: var(--b3-theme-on-surface);
 }
 

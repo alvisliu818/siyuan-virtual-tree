@@ -2548,6 +2548,16 @@ export interface LanSyncTask {
      * 设置后仅覆盖拉取文件并发，推送并发仍由 maxConcurrentWrites 控制。
      */
     copiers?: number;
+    /**
+     * 块索引（参考 Syncthing FolderConfiguration.BlockIndexing，默认开启）：
+     * 扫描后维护本任务文件的 SHA-256 分块索引，拉取大文件时复用本任务已有块，并作为跨文件夹块复用的前提；关闭后丢弃/不建立索引。
+     */
+    blockIndexing?: boolean;
+    /**
+     * 跨文件夹块复用（参考 Syncthing FolderConfiguration.CrossFolderBlockReuse，默认开启）：
+     * 本任务与另一任务都开启 BlockIndexing，且另一任务开启本开关时，拉取大文件可复用另一任务块索引中的块。
+     */
+    crossFolderBlockReuse?: boolean;
     /** 拉取待写入内存预算 KiB（参考 Syncthing PullerMaxPendingKiB；空/0 = 默认 32768，最小 16384） */
     maxPendingKiB?: number;
     /** 修改时间容差秒：缺哈希时 |mtime 差| ≤ 容差视为未变化（空 = 0） */
@@ -2882,6 +2892,19 @@ export interface LanSyncReport {
     revertedLocal?: string[];
     /** 文件夹摘要统计（参考 Syncthing FolderSummary） */
     stats?: LanSyncSummaryStats;
+    /** 块索引复用统计（参考 Syncthing BlockIndexing / CrossFolderBlockReuse） */
+    blockReuse?: LanSyncBlockReuseStats;
+}
+
+export interface LanSyncBlockReuseStats {
+    /** 走分块复用路径拉取的文件数 */
+    files: number;
+    reusedBlocks: number;
+    sameFileBlocks: number;
+    sameFolderBlocks: number;
+    crossFolderBlocks: number;
+    reusedBytes: number;
+    fetchedBytes: number;
 }
 
 export function emptyLanSyncReport(): LanSyncReport {
@@ -3630,6 +3653,334 @@ export function lanSyncCopiersLabel(value: unknown): string {
     return n === 0
         ? `自动（copiers=0，默认 ${LAN_SYNC_COPIERS_DEFAULT} 路，封顶 2×CPU）`
         : `指定 ${n} 路（copiers=${n}，封顶 2×CPU）`;
+}
+
+// ===== 块索引与跨文件夹块复用（参考 Syncthing FolderConfiguration.BlockIndexing / CrossFolderBlockReuse） =====
+/** 参考 Syncthing protocol.MinBlockSize（128 KiB） */
+export const LAN_SYNC_BLOCK_MIN_BYTES = 128 * 1024;
+/** 参考 Syncthing protocol.MaxBlockSize（16 MiB） */
+export const LAN_SYNC_BLOCK_MAX_BYTES = 16 * 1024 * 1024;
+/** 参考 Syncthing protocol.DesiredPerFileBlocks（每个文件期望块数上限） */
+export const LAN_SYNC_BLOCK_DESIRED_PER_FILE = 2000;
+
+export function normalizeLanBlockIndexing(raw: unknown): boolean {
+    if (raw === false || raw === 0) return false;
+    const text = String(raw ?? "").trim().toLowerCase();
+    return !(text === "false" || text === "0" || text === "off" || text === "no");
+}
+
+export function normalizeLanCrossFolderBlockReuse(raw: unknown): boolean {
+    if (raw === false || raw === 0) return false;
+    const text = String(raw ?? "").trim().toLowerCase();
+    return !(text === "false" || text === "0" || text === "off" || text === "no");
+}
+
+export function lanSyncBlockIndexingLabel(raw: unknown): string {
+    return normalizeLanBlockIndexing(raw) ? "开启（blockIndexing=true）" : "关闭（blockIndexing=false）";
+}
+
+export function lanSyncCrossFolderBlockReuseLabel(raw: unknown): string {
+    return normalizeLanCrossFolderBlockReuse(raw) ? "开启（crossFolderBlockReuse=true）" : "关闭（crossFolderBlockReuse=false）";
+}
+
+/**
+ * 参考 Syncthing protocol.BlockSize：从 128 KiB 开始每次翻倍，选择首个满足
+ * fileSize < DesiredPerFileBlocks × blockSize 的块大小，最大 16 MiB。
+ */
+export function resolveLanBlockSize(fileSize: number): number {
+    const size = Math.max(0, Math.floor(Number(fileSize) || 0));
+    let blockSize = LAN_SYNC_BLOCK_MIN_BYTES;
+    while (blockSize < LAN_SYNC_BLOCK_MAX_BYTES && size >= LAN_SYNC_BLOCK_DESIRED_PER_FILE * blockSize) {
+        blockSize *= 2;
+    }
+    return blockSize;
+}
+
+/** 按块大小把文件拆成 [offset, offset+size) 区间；空文件无块。 */
+export function lanSyncBlockRanges(fileSize: number, blockSize?: number): Array<{offset: number; size: number}> {
+    const size = Math.max(0, Math.floor(Number(fileSize) || 0));
+    if (size <= 0) return [];
+    const bs = Math.max(1, Math.floor(Number(blockSize) || 0)) || resolveLanBlockSize(size);
+    const out: Array<{offset: number; size: number}> = [];
+    for (let offset = 0; offset < size; offset += bs) {
+        out.push({offset, size: Math.min(bs, size - offset)});
+    }
+    return out;
+}
+
+export interface LanSyncBlockMeta {
+    blockSize: number;
+    hashes: string[];
+    /** 远端已知文件体积时的总大小（可选） */
+    size?: number;
+}
+
+/** 校验并规范化远端返回的分块元数据（blockSize 必须为 128KiB~16MiB 的 2 次幂；哈希必须为 sha256:<64hex>）。 */
+export function normalizeLanBlockMeta(raw: unknown, knownSize?: number): LanSyncBlockMeta | null {
+    if (!raw || typeof raw !== "object") return null;
+    const data = raw as any;
+    const blockSize = Number(data.blockSize);
+    if (!Number.isInteger(blockSize) || blockSize < LAN_SYNC_BLOCK_MIN_BYTES || blockSize > LAN_SYNC_BLOCK_MAX_BYTES
+        || (blockSize & (blockSize - 1)) !== 0) return null;
+    const rawList = Array.isArray(data.hashes) ? data.hashes : Array.isArray(data.blocks) ? data.blocks.map((b: any) => b?.hash) : null;
+    if (!rawList) return null;
+    const hashes: string[] = [];
+    for (const item of rawList) {
+        const hash = normalizeLanBlockHash(String(item ?? ""));
+        if (!hash) return null;
+        hashes.push(hash);
+    }
+    const rawSize = Number(data.size);
+    const size = sizeKnown(knownSize) ? Number(knownSize) : (sizeKnown(rawSize) ? rawSize : undefined);
+    if (size !== undefined) {
+        const expected = Math.ceil(size / blockSize);
+        if (hashes.length !== expected) return null;
+    }
+    return {blockSize, hashes, ...(size !== undefined ? {size} : {})};
+}
+
+/** 计算一段字节的连续分块 SHA-256 列表（测试/内存复用）。 */
+export async function computeLanBlockHashesFromBytes(bytes: Uint8Array, blockSize: number): Promise<string[]> {
+    const ranges = lanSyncBlockRanges(bytes.length, blockSize);
+    const hashes: string[] = [];
+    for (const range of ranges) {
+        hashes.push(await computeLanBlockHash(bytes.subarray(range.offset, range.offset + range.size)));
+    }
+    return hashes;
+}
+
+async function readFsRangeBytesForBlock(fs: SyncFs, root: string, rel: string, offset: number, length: number): Promise<Uint8Array> {
+    if (fs.readRangeBytes) {
+        const r = await fs.readRangeBytes(root, rel, offset, length);
+        if (r.bytes) return r.bytes;
+        if (r.zero) return new Uint8Array(Math.max(0, length));
+        return new Uint8Array(0);
+    }
+    if (fs.readRange) {
+        const r = await fs.readRange(root, rel, offset, length);
+        if (r.zero) return new Uint8Array(Math.max(0, length));
+        return base64ToBytes(String(r.dataBase64 || ""));
+    }
+    throw new Error("当前文件系统不支持分片读取");
+}
+
+async function computeLanBlockHashesFromFs(fs: SyncFs, root: string, rel: string, size: number, blockSize: number): Promise<string[]> {
+    const ranges = lanSyncBlockRanges(size, blockSize);
+    const hashes: string[] = [];
+    for (const range of ranges) {
+        const bytes = await readFsRangeBytesForBlock(fs, root, rel, range.offset, range.size);
+        if (bytes.length !== range.size) throw new Error(`分块读取长度不符:${rel}@${range.offset}`);
+        hashes.push(await computeLanBlockHash(bytes));
+    }
+    return hashes;
+}
+
+export interface LanSyncBlockIndexEntry {
+    size: number;
+    mtimeMs: number;
+    blockSize: number;
+    hashes: string[];
+}
+
+export type LanSyncBlockIndexStore = Record<string, Record<string, LanSyncBlockIndexEntry>>;
+
+const BLOCK_INDEX_KEY = "lan-sync-block-index.json";
+let blockIndexCache: LanSyncBlockIndexStore | null = null;
+let blockIndexWriteChain: Promise<void> = Promise.resolve();
+
+async function loadLanBlockIndex(plugin: Plugin): Promise<LanSyncBlockIndexStore> {
+    if (blockIndexCache) return blockIndexCache;
+    try {
+        const data = await loadLocalStateJsonMigrated<LanSyncBlockIndexStore>(plugin, BLOCK_INDEX_KEY);
+        blockIndexCache = data && typeof data === "object" ? data : {};
+    } catch {
+        blockIndexCache = {};
+    }
+    return blockIndexCache;
+}
+
+async function flushLanBlockIndex(): Promise<void> {
+    if (!blockIndexCache) return;
+    const snapshot = JSON.stringify(blockIndexCache);
+    blockIndexWriteChain = blockIndexWriteChain.then(async () => {
+        try {
+            await saveLocalStateText(BLOCK_INDEX_KEY, snapshot);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 保存块索引失败:", e);
+        }
+    });
+    await blockIndexWriteChain;
+}
+
+/** 清空某任务的块索引（重置基线/关闭 BlockIndexing 时同步丢弃，参考 Syncthing reconcileBlockIndex）。 */
+export async function clearLanBlockIndexForTask(plugin: Plugin, taskId: string): Promise<void> {
+    if (!taskId) return;
+    const all = await loadLanBlockIndex(plugin);
+    if (all[taskId]) {
+        delete all[taskId];
+        await flushLanBlockIndex();
+    }
+}
+
+/** 调试/测试：替换指定任务块索引并落盘（用 clearLanBlockIndexForTask 清理）。 */
+export async function seedLanBlockIndexForTest(
+    plugin: Plugin,
+    taskId: string,
+    entries: Record<string, LanSyncBlockIndexEntry>,
+): Promise<void> {
+    if (!taskId) return;
+    const all = await loadLanBlockIndex(plugin);
+    all[taskId] = JSON.parse(JSON.stringify(entries || {}));
+    await flushLanBlockIndex();
+}
+
+/** 更新单文件块索引（拉取完成后直接写入远端块规划，下一轮扫描无需重新读取该文件）。 */
+export async function upsertLanBlockIndexEntry(
+    plugin: Plugin,
+    taskId: string,
+    rel: string,
+    entry: LanSyncBlockIndexEntry,
+): Promise<void> {
+    if (!taskId || !rel) return;
+    const all = await loadLanBlockIndex(plugin);
+    const bucket = all[taskId] || (all[taskId] = {});
+    bucket[rel] = {
+        size: entry.size,
+        mtimeMs: entry.mtimeMs,
+        blockSize: entry.blockSize,
+        hashes: entry.hashes.slice(),
+    };
+    await flushLanBlockIndex();
+}
+
+/**
+ * 扫描后更新任务块索引：size/mtime 未变的文件复用已有索引，单块文件复用扫描哈希，
+ * 其余按分块读取计算；关闭 BlockIndexing 时丢弃该任务索引（不建立块索引）。
+ */
+export async function updateLanBlockIndexForTask(
+    plugin: Plugin,
+    taskId: string,
+    localFs: SyncFs,
+    localRoot: string,
+    local: Record<string, FileMeta>,
+    blockIndexing: boolean,
+): Promise<Record<string, LanSyncBlockIndexEntry>> {
+    const all = await loadLanBlockIndex(plugin);
+    if (!blockIndexing) {
+        if (all[taskId]) {
+            delete all[taskId];
+            await flushLanBlockIndex();
+        }
+        return {};
+    }
+    const prev = all[taskId] || {};
+    const next: Record<string, LanSyncBlockIndexEntry> = {};
+    for (const [rel, meta] of Object.entries(local || {})) {
+        if (!meta || !sizeKnown(meta.size) || meta.size < 0) continue;
+        const blockSize = resolveLanBlockSize(meta.size);
+        const ranges = lanSyncBlockRanges(meta.size, blockSize);
+        const old = prev[rel];
+        const mtimeMs = Number(meta.mtimeMs) || 0;
+        if (old && old.size === meta.size && Math.abs(Number(old.mtimeMs) - mtimeMs) <= 1
+            && old.blockSize === blockSize && Array.isArray(old.hashes) && old.hashes.length === ranges.length
+            && old.hashes.every(h => !!normalizeLanBlockHash(h))) {
+            next[rel] = old;
+            continue;
+        }
+        if (ranges.length === 0) {
+            next[rel] = {size: meta.size, mtimeMs, blockSize, hashes: []};
+            continue;
+        }
+        const singleHash = ranges.length === 1 && meta.hash ? normalizeLanBlockHash(meta.hash) : "";
+        if (singleHash) {
+            next[rel] = {size: meta.size, mtimeMs, blockSize, hashes: [singleHash]};
+            continue;
+        }
+        try {
+            const hashes = await computeLanBlockHashesFromFs(localFs, localRoot, rel, meta.size, blockSize);
+            next[rel] = {size: meta.size, mtimeMs, blockSize, hashes};
+        } catch {
+            // 单个文件读不到时跳过该文件索引，不阻断同步
+        }
+    }
+    all[taskId] = next;
+    await flushLanBlockIndex();
+    return next;
+}
+
+export interface LanBlockReuseSource {
+    kind: "current" | "cross-folder";
+    taskId: string;
+    root: string;
+    rel: string;
+    offset: number;
+    size: number;
+    fs: SyncFs;
+}
+
+export interface LanBlockFolderSource {
+    taskId: string;
+    root: string;
+    fs: SyncFs;
+    entries: Record<string, LanSyncBlockIndexEntry>;
+}
+
+/**
+ * 构造 hash → 可复用本地块来源列表：同任务索引按文件路径优先（供同文件/同任务复用），
+ * 其余开启 BlockIndexing + CrossFolderBlockReuse 的任务排在后面（跨文件夹复用）。
+ */
+export function buildLanBlockReuseLookup(args: {
+    taskId: string;
+    localRoot: string;
+    localFs: SyncFs;
+    local: Record<string, FileMeta>;
+    currentIndex?: Record<string, LanSyncBlockIndexEntry>;
+    otherFolders?: LanBlockFolderSource[];
+}): Map<string, LanBlockReuseSource[]> {
+    const lookup = new Map<string, LanBlockReuseSource[]>();
+    const add = (hash: string, source: LanBlockReuseSource): void => {
+        const list = lookup.get(hash) || [];
+        list.push(source);
+        lookup.set(hash, list);
+    };
+    for (const [rel, entry] of Object.entries(args.currentIndex || {})) {
+        if (!entry || !Array.isArray(entry.hashes) || entry.hashes.length !== Math.ceil(Math.max(0, entry.size) / entry.blockSize)) continue;
+        const live = args.local?.[rel];
+        if (!live || live.size !== entry.size || Math.abs((Number(live.mtimeMs) || 0) - entry.mtimeMs) > 1) continue;
+        entry.hashes.forEach((rawHash, i) => {
+            const hash = normalizeLanBlockHash(rawHash);
+            if (!hash) return;
+            const offset = i * entry.blockSize;
+            const size = Math.min(entry.blockSize, entry.size - offset);
+            if (size <= 0) return;
+            add(hash, {kind: "current", taskId: args.taskId, root: args.localRoot, rel, offset, size, fs: args.localFs});
+        });
+    }
+    for (const folder of args.otherFolders || []) {
+        for (const [rel, entry] of Object.entries(folder.entries || {})) {
+            if (!entry || !Array.isArray(entry.hashes) || entry.hashes.length !== Math.ceil(Math.max(0, entry.size) / entry.blockSize)) continue;
+            entry.hashes.forEach((rawHash, i) => {
+                const hash = normalizeLanBlockHash(rawHash);
+                if (!hash) return;
+                const offset = i * entry.blockSize;
+                const size = Math.min(entry.blockSize, entry.size - offset);
+                if (size <= 0) return;
+                add(hash, {kind: "cross-folder", taskId: folder.taskId, root: folder.root, rel, offset, size, fs: folder.fs});
+            });
+        }
+    }
+    return lookup;
+}
+
+async function readLanBlockReuseBytes(source: LanBlockReuseSource, expectedHash: string): Promise<Uint8Array | null> {
+    try {
+        const bytes = await readFsRangeBytesForBlock(source.fs, source.root, source.rel, source.offset, source.size);
+        if (!bytes || bytes.length !== source.size) return null;
+        const check = await verifyLanBlockHash(expectedHash, bytes);
+        return check.ok ? bytes : null;
+    } catch {
+        return null;
+    }
 }
 
 function lanRemoteHostOf(rawUrl: string): string {
@@ -7639,6 +7990,64 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         // 对端扫描进度:list 是一次长请求,对端靠轮询这里显示「正在扫哪个目录」
         if (await tryAgentRoute("scanState", query.get("rootId") || "", {})) return;
         json(res, 200, readAgentScanState());
+        return;
+    }
+    if (pathname === "/api/lan-sync/blocks" && req.method === "GET") {
+        // 单文件分块哈希（参考 Syncthing BlockIndexing）：对端拉取大文件时据此复用本地已有块。
+        const blocksRootId = query.get("rootId") || "";
+        const blocksRel = query.get("path") || "";
+        if (await tryAgentRoute("blocks", blocksRootId, {rel: blocksRel})) return;
+        const blocksAbs = findRoot(blocksRootId);
+        if (!blocksAbs || !blocksRel || blocksRel.includes("..")) {
+            json(res, 400, {error: "参数无效"});
+            return;
+        }
+        const blocksTask = parseLanSyncTasks((window as any)?.syfePlugin?.config?.lanSyncTasks).find(t => t.id === blocksRootId);
+        if (!normalizeLanBlockIndexing(blocksTask?.blockIndexing)) {
+            json(res, 200, {disabled: true});
+            return;
+        }
+        if (await isLanCloudPlaceholderSkipped(blocksTask, blocksAbs, blocksRel)) {
+            json(res, 409, {error: "文件尚未从云盘下载到本地（占位文件），已按任务开关跳过读取", code: "LAN_CLOUD_PLACEHOLDER"});
+            return;
+        }
+        try {
+            const nreq = reqNode();
+            const f = nreq("fs");
+            const pathMod = nreq("path");
+            const full = lanSyncGuardNativeReadPath(blocksAbs, blocksRel, f, pathMod);
+            const st = await f.promises.stat(full);
+            if (!st.isFile()) {
+                json(res, 403, {error: "仅支持读取普通文件分块", code: "LAN_NOT_REGULAR_FILE"});
+                return;
+            }
+            const size = Number(st.size) || 0;
+            const blockSize = resolveLanBlockSize(size);
+            const ranges = lanSyncBlockRanges(size, blockSize);
+            const hashes: string[] = [];
+            if (ranges.length) {
+                const fh = await f.promises.open(full, "r");
+                try {
+                    for (const range of ranges) {
+                        const buf = Buffer.allocUnsafe(range.size);
+                        let read = 0;
+                        while (read < range.size) {
+                            const r: any = await fh.read(buf, read, range.size - read, range.offset + read);
+                            const n = Number(r?.bytesRead) || 0;
+                            if (!n || n <= 0) break;
+                            read += n;
+                        }
+                        if (read !== range.size) throw new Error(`分块读取长度不符:${blocksRel}@${range.offset}`);
+                        hashes.push(await computeLanBlockHash(new Uint8Array(buf.buffer, buf.byteOffset, read)));
+                    }
+                } finally {
+                    await fh.close().catch(() => undefined);
+                }
+            }
+            json(res, 200, {size, mtimeMs: Math.round(Number(st.mtimeMs) || 0), blockSize, hashes});
+        } catch (e) {
+            json(res, 409, {error: `无法读取共享根文件分块（可能尚未从云盘下载到本地）: ${String((e as Error)?.message || e)}`, code: "LAN_LOCAL_READ_FAILED"});
+        }
         return;
     }
     if (pathname === "/api/lan-sync/stat" && req.method === "GET") {
@@ -12010,6 +12419,23 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             return {size: SIZE_UNKNOWN, mtimeMs: 0};
         }
     }
+    // 块索引：返回单文件分块大小与逐块 SHA-256，供对端拉取时复用本地块
+    if (op === "blocks") {
+        if (!normalizeLanBlockIndexing(task.blockIndexing)) return {disabled: true};
+        if (await isLanCloudPlaceholderSkipped(task, root, rel)) {
+            throw new Error(`文件尚未从云盘下载到本地（占位文件），已按任务开关跳过读取: ${rel}`);
+        }
+        try {
+            const st = await localFs.stat(root, rel);
+            const size = st && sizeKnown(st.size) ? st.size : SIZE_UNKNOWN;
+            if (!sizeKnown(size) || size < 0) return {disabled: true, size};
+            const blockSize = resolveLanBlockSize(size);
+            const hashes = await computeLanBlockHashesFromFs(localFs, root, rel, size, blockSize);
+            return {size, mtimeMs: st?.mtimeMs || 0, blockSize, hashes};
+        } catch (e) {
+            throw new Error(`blocks ${rel} → ${(e as Error)?.message || e}`);
+        }
+    }
     // 出错时把 op 和相对路径带回去:同步失败信息里只有内核原文("invalid file path")
     // 时无法定位是哪个文件,排障成本极高。
     try {
@@ -13273,13 +13699,15 @@ export async function clearSyncBaseline(plugin: Plugin, taskId: string): Promise
         delete scopes[taskId];
         await saveBaselineScopes(plugin);
     }
+    await clearLanBlockIndexForTask(plugin, taskId);
 }
 
 /** 重置全部同步基线（参考 Syncthing Android“重置数据库”）：只清基线/范围记录，不删除任何用户文件，下次同步重新比对建基线。 */
 export async function resetAllLanSyncBaselines(plugin: Plugin): Promise<{tasks: number; entries: number}> {
     const all = await loadBaseline(plugin);
     const scopes = await loadBaselineScopes(plugin);
-    const ids = new Set([...Object.keys(all), ...Object.keys(scopes)]);
+    const blockAll = await loadLanBlockIndex(plugin);
+    const ids = new Set([...Object.keys(all), ...Object.keys(scopes), ...Object.keys(blockAll)]);
     let tasks = 0;
     let entries = 0;
     for (const id of ids) {
@@ -13291,8 +13719,14 @@ export async function resetAllLanSyncBaselines(plugin: Plugin): Promise<{tasks: 
         if (all[id]) delete all[id];
         if (scopes[id]) delete scopes[id];
     }
+    let blockChanged = false;
+    for (const id of Object.keys(blockAll)) {
+        delete blockAll[id];
+        blockChanged = true;
+    }
     await flushBaseline(plugin);
     await saveBaselineScopes(plugin);
+    if (blockChanged) await flushLanBlockIndex();
     return {tasks, entries};
 }
 
@@ -13599,6 +14033,8 @@ export interface RemoteFs {
     readRange?(rel: string, offset: number, length: number): Promise<{dataBase64?: string; bytes?: Uint8Array; zero?: boolean; size: number; total: number; mtimeMs: number; eof: boolean}>;
     /** 单文件体积(可选)。设备隧道用它补上内核 readDir 缺失的 size */
     stat?(rel: string): Promise<{size: number; mtimeMs: number; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]} | null>;
+    /** 单文件分块哈希(可选，参考 Syncthing BlockIndexing)：旧对端不支持时引擎回退现有分片/整文件拉取 */
+    readBlocks?(rel: string): Promise<{size?: number; blockSize: number; hashes: string[]} | null>;
     uploadOffset?(rel: string, total: number, mtimeMs: number): Promise<number>;
     writeRange?(rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number, permissions?: number, ownership?: LanSyncOwnership, xattrs?: LanSyncXattr[]): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]}>;
     /** 裸二进制分片写入(明文直连用);返回 null 表示当前环境/对端不支持,调用方可回退 writeRange */
@@ -13803,6 +14239,10 @@ export interface ThreeWaySyncOptions {
     maxConcurrentWrites?: number;
     /** 拉取文件并发（参考 Syncthing FolderConfiguration.Copiers）：空/0=自动 2 路，正数指定并按 2×CPU 核数封顶 */
     copiers?: number;
+    /** 块索引（参考 Syncthing FolderConfiguration.BlockIndexing；默认开启）：关闭后不建立/丢弃索引，拉取也不复用块 */
+    blockIndexing?: boolean;
+    /** 跨文件夹块复用（参考 Syncthing FolderConfiguration.CrossFolderBlockReuse；默认开启，需双方 BlockIndexing 开启） */
+    crossFolderBlockReuse?: boolean;
     /** 同一路径冲突副本保留上限（默认 10；0 = 不限） */
     maxConflicts?: number;
     /** 发送/接收限速 KB/s（0/空 = 不限） */
@@ -15293,7 +15733,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, copyOwnershipFromParent = false, syncOwnership = false, sendOwnership = false, syncXattrs = false, sendXattrs = false, xattrFilter, baselineFlushMs = 800, pathStrategy, transferOrder = "default", blockPullOrder = "inOrder", numConnections = 0, hashers = 0, versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, copiers = 0, maxPendingKiB = 0, disableFsync = false, disableSparseFiles = false, ignorePermissions = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoreDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, skipCloudPlaceholders = false, copyOwnershipFromParent = false, syncOwnership = false, sendOwnership = false, syncXattrs = false, sendXattrs = false, xattrFilter, baselineFlushMs = 800, pathStrategy, transferOrder = "default", blockPullOrder = "inOrder", numConnections = 0, hashers = 0, versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, copiers = 0, blockIndexing = true, crossFolderBlockReuse = true, maxPendingKiB = 0, disableFsync = false, disableSparseFiles = false, ignorePermissions = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
     const localIsWindows = opts.localIsWindows === true || (opts.localIsWindows === undefined && syncHostIsWindows());
     const remoteIsWindows = opts.remoteIsWindows === true;
     const remoteRenameAvailable = opts.remoteSupportsRename === true && typeof remote.rename === "function";
@@ -15319,6 +15759,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     const blockPullOrderMode = normalizeLanSyncBlockPullOrder(blockPullOrder);
     // 参考 Syncthing DeviceConfiguration.NumConnections：分片并行拉取连接数，默认 1 保持既有单路顺序
     const pullConnections = normalizeLanSyncNumConnections(numConnections);
+    // 参考 Syncthing BlockIndexing / CrossFolderBlockReuse：默认开启；关闭块索引时不再跨文件夹复用
+    const blockIndexingEnabled = normalizeLanBlockIndexing(blockIndexing);
+    const crossFolderBlockReuseEnabled = blockIndexingEnabled && normalizeLanCrossFolderBlockReuse(crossFolderBlockReuse);
+    let localBlockIndex: Record<string, LanSyncBlockIndexEntry> = {};
+    let blockReuseLookupPromise: Promise<Map<string, LanBlockReuseSource[]>> | null = null;
     const writeOpts: SyncWriteOptions = {
         disableFsync,
         ...(disableSparseFiles ? {disableSparseFiles: true} : {}),
@@ -15686,6 +16131,55 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         prevScope.remoteIdentity = scope.remoteIdentity;
         await saveBaselineScopes(plugin);
     }
+    // 参考 Syncthing BlockIndexing：每轮扫描后更新块索引；关闭时丢弃该任务索引。
+    // 放在基线范围重置之后，避免刚重置的目录继续沿用旧块索引。
+    if (!preview) {
+        try {
+            localBlockIndex = await updateLanBlockIndexForTask(plugin, taskId, localFs, localRoot, local, blockIndexingEnabled);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 更新块索引失败:", e);
+        }
+    }
+    const ensureLanBlockReuseLookup = async (): Promise<Map<string, LanBlockReuseSource[]>> => {
+        if (blockReuseLookupPromise) return blockReuseLookupPromise;
+        blockReuseLookupPromise = (async () => {
+            const otherFolders: LanBlockFolderSource[] = [];
+            if (crossFolderBlockReuseEnabled) {
+                try {
+                    const cached = await loadLanBlockIndex(plugin);
+                    const configuredTasks = parseLanSyncTasks((plugin as any)?.config?.lanSyncTasks);
+                    for (const t of configuredTasks) {
+                        if (!t || t.id === taskId) continue;
+                        // 参考 Syncthing blockReuseFilesystems：id != f.ID && cfg.BlockIndexing && cfg.CrossFolderBlockReuse
+                        if (!normalizeLanBlockIndexing(t.blockIndexing)) continue;
+                        if (!normalizeLanCrossFolderBlockReuse(t.crossFolderBlockReuse)) continue;
+                        const entries = cached[t.id];
+                        if (!entries || !Object.keys(entries).length) continue;
+                        try {
+                            const picked = pickSyncFs(t);
+                            otherFolders.push({taskId: t.id, root: picked.root, fs: picked.fs, entries});
+                        } catch { /* 其它任务目录当前不可用，跳过该来源 */ }
+                    }
+                } catch { /* 跨文件夹来源不可用时仅做同任务复用 */ }
+            }
+            const lookup = buildLanBlockReuseLookup({
+                taskId,
+                localRoot,
+                localFs,
+                local,
+                currentIndex: localBlockIndex,
+                otherFolders,
+            });
+            if (lookup.size || otherFolders.length) {
+                detailLog(taskId, "info", "block:lookup",
+                    `块复用索引 ${lookup.size} 个哈希（跨文件夹来源 ${otherFolders.length} 个）`, {
+                        data: {哈希数: lookup.size, 跨文件夹任务数: otherFolders.length},
+                    });
+            }
+            return lookup;
+        })();
+        return blockReuseLookupPromise;
+    };
     // 同侧前后比较:有哈希用哈希,任何一侧缺哈希就回退 size+mtime。
     // size 任意一侧未知(SIZE_UNKNOWN,内核 readDir 不给体积)时,只比 mtime —— 未知不等于 0。
     const sizeDiffers = (a: number, b: number): boolean => sizeKnown(a) && sizeKnown(b) && a !== b;
@@ -16583,7 +17077,131 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             ensureDiskSpace(localRoot, Math.max(0, rmeta.size - offset), "本地磁盘", minDiskMargin);
             let guard = 0;
             let zeroChunks = 0;
-            const maxSteps = Math.ceil(rmeta.size / CHUNK_BYTES) + 16;
+            const maxSteps = Math.ceil(rmeta.size / LAN_SYNC_BLOCK_MIN_BYTES) + Math.ceil(rmeta.size / CHUNK_BYTES) * 4 + 64;
+            // 参考 Syncthing BlockIndexing / CrossFolderBlockReuse：向对端取分块哈希，
+            // 优先复用本机旧版本/同任务索引/其它任务块索引中的块，未命中块才按分片向对端拉取。
+            let remoteBlockPlan: LanSyncBlockMeta | null = null;
+            if (blockIndexingEnabled && remote.readBlocks) {
+                try {
+                    remoteBlockPlan = normalizeLanBlockMeta(await remote.readBlocks(rel), rmeta.size);
+                } catch {
+                    remoteBlockPlan = null; // 旧对端不支持/接口失败时回退现有分片续传
+                }
+            }
+            let blockPlan = remoteBlockPlan;
+            if (blockPlan && offset > 0 && offset % blockPlan.blockSize !== 0) {
+                // 断点已写到块中间，无法按块对齐复用；保持旧续传逻辑继续拉取
+                blockPlan = null;
+            }
+            let usedBlockPath = false;
+            if (blockPlan) {
+                usedBlockPath = true;
+                const plan = blockPlan;
+                const bs = plan.blockSize;
+                const hashes = plan.hashes;
+                const lookup = await ensureLanBlockReuseLookup();
+                const reuseStats = report.blockReuse || (report.blockReuse = {
+                    files: 0,
+                    reusedBlocks: 0,
+                    sameFileBlocks: 0,
+                    sameFolderBlocks: 0,
+                    crossFolderBlocks: 0,
+                    reusedBytes: 0,
+                    fetchedBytes: 0,
+                });
+                reuseStats.files++;
+                const appendBytes = async (bytes: Uint8Array, at: number, zero: boolean): Promise<number> => {
+                    if (zero && localFs.appendZeroPart) {
+                        return await localFs.appendZeroPart(localRoot, rel, bytes.length, at, rmeta.size, rmeta.mtimeMs, pullWriteOpts);
+                    }
+                    return localFs.appendPartBytes
+                        ? await localFs.appendPartBytes(localRoot, rel, bytes, at, rmeta.size, rmeta.mtimeMs, pullWriteOpts)
+                        : await localFs.appendPart!(localRoot, rel, bytesToBase64(bytes), at, rmeta.size, rmeta.mtimeMs, pullWriteOpts);
+                };
+                while (offset < rmeta.size) {
+                    if (signal?.aborted) {
+                        const err = new Error("已取消");
+                        err.name = "AbortError";
+                        throw err;
+                    }
+                    // ① 尝试按块复用本地已有内容（参考 Syncthing copyBlock：旧版本 → 同任务索引 → 跨文件夹）
+                    if (offset % bs === 0) {
+                        const blockIndex = Math.floor(offset / bs);
+                        const blockLen = Math.min(bs, rmeta.size - offset);
+                        const blockHash = hashes[blockIndex];
+                        if (blockHash && blockLen > 0) {
+                            const candidates = lookup.get(blockHash) || [];
+                            for (const source of candidates) {
+                                if (source.size !== blockLen) continue;
+                                if (++guard > maxSteps) throw new Error("分片下载重试次数过多,已中止");
+                                const bytes = await readLanBlockReuseBytes(source, blockHash);
+                                if (!bytes) continue;
+                                const next = await appendBytes(bytes, offset, false);
+                                if (next <= offset) throw new Error("断点写入失败");
+                                offset = next;
+                                reuseStats.reusedBlocks++;
+                                reuseStats.reusedBytes += blockLen;
+                                if (source.kind === "cross-folder") reuseStats.crossFolderBlocks++;
+                                else if (source.rel === rel) reuseStats.sameFileBlocks++;
+                                else reuseStats.sameFolderBlocks++;
+                                onProgress?.(`拉取 ${rel} ${Math.min(100, Math.round(offset / rmeta.size * 100))}%`);
+                                break;
+                            }
+                            if (offset % bs === 0 && offset < rmeta.size) {
+                                // 当前块已被复用（offset 恰好前进一个块）则直接进入下一块
+                                const nextBlockIndex = Math.floor(offset / bs);
+                                if (nextBlockIndex === blockIndex + 1) continue;
+                            } else if (offset >= rmeta.size) {
+                                break;
+                            }
+                        }
+                    }
+                    // ② 未命中块合并为不超过 CHUNK_BYTES 的远端分片，遇到后续可复用块前停下
+                    let runEnd = offset;
+                    while (runEnd < rmeta.size && runEnd - offset < CHUNK_BYTES) {
+                        const bi = Math.floor(runEnd / bs);
+                        const bStart = bi * bs;
+                        const bEnd = Math.min(rmeta.size, bStart + bs);
+                        if (runEnd === bStart && runEnd > offset) {
+                            const hash = hashes[bi];
+                            if (hash && (lookup.get(hash) || []).some(s => s.size === bEnd - bStart)) break;
+                        }
+                        runEnd = bEnd;
+                        if (bEnd === rmeta.size) break;
+                    }
+                    if (runEnd <= offset) runEnd = Math.min(rmeta.size, offset + bs);
+                    if (runEnd - offset > CHUNK_BYTES) runEnd = offset + CHUNK_BYTES;
+                    const want = runEnd - offset;
+                    if (++guard > maxSteps) throw new Error("分片下载重试次数过多,已中止");
+                    await recvLimiter.consume(want);
+                    const chunk = await withRetry(() => remote.readRange!(rel, offset, want), signal);
+                    if (!chunk.size) throw new Error(`对端返回空分片:${rel}`);
+                    if (chunk.total && chunk.total !== rmeta.size) {
+                        throw new Error("对端文件在传输过程中发生变化,本轮跳过(下一轮重新同步)");
+                    }
+                    if (chunk.mtimeMs && rmeta.mtimeMs && Math.abs(chunk.mtimeMs - rmeta.mtimeMs) > 2000) {
+                        throw new Error("对端文件在传输过程中被修改,本轮跳过(下一轮重新同步)");
+                    }
+                    if (chunk.zero === true) {
+                        if (chunk.size > want) throw new Error("对端返回全零分片长度超过请求");
+                        recvLimiter.refund(want);
+                        zeroChunks++;
+                        const zeros = new Uint8Array(chunk.size);
+                        const next = await appendBytes(zeros, offset, true);
+                        if (next <= offset) throw new Error("断点写入失败");
+                        offset = next;
+                    } else {
+                        const bytes = chunk.bytes || base64ToBytes(String(chunk.dataBase64 || ""));
+                        if (bytes.length !== chunk.size) throw new Error(`分片数据长度不符:${rel}`);
+                        reuseStats.fetchedBytes += bytes.length;
+                        const next = await appendBytes(bytes, offset, false);
+                        if (next <= offset) throw new Error("断点写入失败");
+                        offset = next;
+                    }
+                    onProgress?.(`拉取 ${rel} ${Math.min(100, Math.round(offset / rmeta.size * 100))}%`);
+                }
+            }
+            if (!usedBlockPath) {
             // 参考 Syncthing BlockPullOrder：非 inOrder 时按 4 个分片一窗重排请求顺序，收齐窗口后仍按偏移顺序追加，
             // 既改变对端读取顺序又保持 .lansync-part 只能顺序追加与断点续传语义，内存最多缓冲一个窗口。
             // 参考 Syncthing DeviceConfiguration.NumConnections：并行连接数大于 1 时扩大窗口，同一窗口内按重排顺序并发请求分片。
@@ -16688,11 +17306,24 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     onProgress?.(`拉取 ${rel} ${Math.min(100, Math.round(offset / rmeta.size * 100))}%`);
                 }
             }
+            }
             await archiveLocalBeforeChange(rel, "分片拉取覆盖");
             const st = await localFs.commitPart!(localRoot, rel, rmeta.size, rmeta.mtimeMs, pullWriteOpts);
             if (!st || (rmeta.size > 0 && st.size !== rmeta.size)) {
                 // commitPart 已替换目标文件但校验失败：尽量不留半成品基线；旧版本在提交前已归档
                 throw new Error(`写入后校验失败(期望 ${rmeta.size} 字节,实际 ${st ? st.size : "无"})`);
+            }
+            if (!preview && remoteBlockPlan) {
+                try {
+                    await upsertLanBlockIndexEntry(plugin, taskId, rel, {
+                        size: rmeta.size,
+                        mtimeMs: st.mtimeMs,
+                        blockSize: remoteBlockPlan.blockSize,
+                        hashes: remoteBlockPlan.hashes,
+                    });
+                } catch (e) {
+                    console.warn("[siyuan-virtual-tree] 写入拉取文件块索引失败:", e);
+                }
             }
             report.pulled.push(rel);
             commit(rel, {
@@ -18334,6 +18965,27 @@ function lanRemoteFs(task: LanSyncTask, chunked = false, stignoreRules = ""): Re
                 ...(xattrs !== undefined ? {xattrs} : {}),
             };
         },
+        // 单文件分块哈希（参考 Syncthing BlockIndexing）：旧对端无此接口时返回 null，回退既有分片拉取
+        readBlocks: async (rel) => {
+            try {
+                const agent = localAgentFor(task);
+                const r = agent
+                    ? await withRetry(() => forwardToAgent(agent, {op: "blocks", rootId: task.remoteRootId, rel}))
+                    : await withRetry(() => remoteJson(task, `/api/lan-sync/blocks?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}`, "GET", undefined, 60000));
+                if (!r || r.disabled === true) return null;
+                const rawSize = Number(r?.size);
+                const size = sizeKnown(rawSize) ? rawSize : undefined;
+                const meta = normalizeLanBlockMeta(r, size);
+                if (!meta) return null;
+                return {
+                    ...(size !== undefined ? {size} : {}),
+                    blockSize: meta.blockSize,
+                    hashes: meta.hashes,
+                };
+            } catch {
+                return null;
+            }
+        },
         // 对端扫描进度:list 是一次长请求,靠它显示「对端正在扫哪个目录、已多少个文件」
         scanState: async () => {
             try {
@@ -18914,6 +19566,8 @@ async function runLanSyncTaskCore(
             maxConflicts: task.maxConflicts,
             maxConcurrentWrites: Number(task.maxConcurrentWrites) || 0,
             copiers: normalizeLanSyncCopiers(task.copiers),
+            blockIndexing: normalizeLanBlockIndexing(task.blockIndexing),
+            crossFolderBlockReuse: normalizeLanCrossFolderBlockReuse(task.crossFolderBlockReuse),
             maxPendingKiB: normalizeLanPullMaxPendingKiB(task.maxPendingKiB),
             // 参考 Syncthing LimitBandwidthInLan：关闭后对端属于局域网/本机地址时跳过限速；默认开启保持现有行为
             // 参考 Syncthing DeviceConfiguration.MaxSendKbps/MaxRecvKbps：命中该设备的连接方式限速与任务/全局限速叠加，取更严格者
@@ -23315,6 +23969,309 @@ export async function lanSyncCopiers0641ForTest(): Promise<any> {
         }
     } catch (e: any) {
         record("copiers_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.642 自检：块索引与跨文件夹块复用（参考 Syncthing BlockIndexing / CrossFolderBlockReuse）。
+ * 覆盖块大小/元数据规范化、任务配置往返、同文件块复用拉取、关闭 BlockIndexing 回退旧分片拉取，
+ * 以及跨文件夹块来源查找优先级（同任务优先，其余任务按索引候选）。
+ */
+export async function lanSyncBlockIndex0642ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    try {
+        record("normalize_block_config_and_plan", (() => {
+            const fakeHash = "sha256:" + "a".repeat(64);
+            const sizes = {
+                empty: resolveLanBlockSize(0),
+                small: resolveLanBlockSize(1024),
+                boundaryBelow: resolveLanBlockSize(2000 * 128 * 1024 - 1),
+                boundaryAt: resolveLanBlockSize(2000 * 128 * 1024),
+                eightMb: resolveLanBlockSize(8 * 1024 * 1024),
+                huge: resolveLanBlockSize(40 * 1024 * 1024 * 1024),
+            };
+            const ranges = lanSyncBlockRanges(128 * 1024 + 5, 128 * 1024);
+            const meta = normalizeLanBlockMeta({blockSize: 128 * 1024, hashes: [fakeHash]}, 10);
+            const mismatch = normalizeLanBlockMeta({blockSize: 128 * 1024, hashes: [fakeHash]}, 128 * 1024 + 1);
+            const badHash = normalizeLanBlockMeta({blockSize: 128 * 1024, hashes: ["bad"]}, 10);
+            const badSize = normalizeLanBlockMeta({blockSize: 1000, hashes: []}, 0);
+            const norm = {
+                def: normalizeLanBlockIndexing(undefined),
+                f: normalizeLanBlockIndexing(false),
+                zero: normalizeLanBlockIndexing(0),
+                strFalse: normalizeLanBlockIndexing("false"),
+                t: normalizeLanBlockIndexing(true),
+                crossDef: normalizeLanCrossFolderBlockReuse(undefined),
+                crossFalse: normalizeLanCrossFolderBlockReuse("0"),
+            };
+            return sizes.empty === LAN_SYNC_BLOCK_MIN_BYTES && sizes.small === LAN_SYNC_BLOCK_MIN_BYTES
+                && sizes.boundaryBelow === LAN_SYNC_BLOCK_MIN_BYTES && sizes.boundaryAt === 256 * 1024
+                && sizes.eightMb === 128 * 1024 && sizes.huge === LAN_SYNC_BLOCK_MAX_BYTES
+                && ranges.length === 2 && ranges[0].offset === 0 && ranges[0].size === 128 * 1024 && ranges[1].size === 5
+                && !!meta && meta.size === 10 && meta.hashes[0] === fakeHash
+                && mismatch === null && badHash === null && badSize === null
+                && norm.def === true && norm.f === false && norm.zero === false && norm.strFalse === false
+                && norm.t === true && norm.crossDef === true && norm.crossFalse === false
+                && lanSyncBlockIndexingLabel(undefined).includes("开启")
+                && lanSyncBlockIndexingLabel(false).includes("关闭")
+                && lanSyncCrossFolderBlockReuseLabel(undefined).includes("开启")
+                && lanSyncCrossFolderBlockReuseLabel(false).includes("关闭");
+        })(), "块大小规划（128KiB 起翻倍、上限 16MiB）、元数据校验与 BlockIndexing/CrossFolderBlockReuse 默认值");
+
+        record("task_parse_roundtrip_block_flags", (() => {
+            const parsed = parseLanSyncTasks(JSON.stringify([
+                {id: "bi1", localRoot: "a", blockIndexing: false, crossFolderBlockReuse: false},
+                {id: "bi2", localRoot: "b"},
+            ]));
+            const round = parseLanSyncTasks(serializeLanSyncTasks(parsed));
+            return parsed.length === 2
+                && parsed[0].blockIndexing === false && parsed[0].crossFolderBlockReuse === false
+                && parsed[1].blockIndexing === undefined && parsed[1].crossFolderBlockReuse === undefined
+                && round[0].blockIndexing === false && round[0].crossFolderBlockReuse === false
+                && round[1].blockIndexing === undefined && round[1].crossFolderBlockReuse === undefined;
+        })(), "任务配置解析/序列化往返保留 blockIndexing 与 crossFolderBlockReuse=false");
+
+        // 构造固定长度的块内容：同块签名才命中哈希，避免全零块走稀疏分支
+        const BLOCK_BS = 128 * 1024;
+        const fileSize = HASH_MAX_BYTES + 3 * BLOCK_BS + 777;
+        const blockCount = Math.ceil(fileSize / BLOCK_BS);
+        const sharedBlocks = Math.floor(blockCount / 2);
+        const makeBlockBytes = (bytes: Uint8Array, blockIndex: number, salt: number): void => {
+            const start = blockIndex * BLOCK_BS;
+            const end = Math.min(bytes.length, start + BLOCK_BS);
+            // 用 xorshift 让每个块字节依赖块号与 salt，避免简单周期偏移造成不同块偶然同哈希
+            let x = ((((blockIndex + 1) * 0x9e3779b1) >>> 0) ^ (((salt + 1) * 0x85ebca6b) >>> 0)) >>> 0;
+            for (let i = start; i < end; i++) {
+                x ^= x << 13; x >>>= 0;
+                x ^= x >>> 17;
+                x ^= x << 5; x >>>= 0;
+                bytes[i] = x & 0xff;
+            }
+        };
+        const makeFile = (sharedSalt: number, otherSalt: number): Uint8Array => {
+            const bytes = new Uint8Array(fileSize);
+            for (let i = 0; i < blockCount; i++) makeBlockBytes(bytes, i, i < sharedBlocks ? sharedSalt : otherSalt);
+            return bytes;
+        };
+        const oldBytes = makeFile(7, 111);
+        const remoteBytes = makeFile(7, 222);
+        const remoteHashes = await computeLanBlockHashesFromBytes(remoteBytes, BLOCK_BS);
+        const oldHashes = await computeLanBlockHashesFromBytes(oldBytes, BLOCK_BS);
+        const localOldMtime = 1700000001000;
+        const remoteNewMtime = 1700000002000;
+
+        record("block_hashes_layout", remoteHashes.length === blockCount && oldHashes.length === blockCount
+            && remoteHashes.slice(0, sharedBlocks).every((h, i) => h === oldHashes[i])
+            && remoteHashes.slice(sharedBlocks).every((h, i) => h !== oldHashes[sharedBlocks + i]),
+            JSON.stringify({blockCount, sharedBlocks, first: remoteHashes[0]?.slice(0, 12)}));
+
+        // 块来源查找：同文件/同任务优先于跨文件夹；本端 mtime 过期的索引不参与复用
+        {
+            const otherHash = oldHashes[sharedBlocks] || remoteHashes[0];
+            const fakeOtherFs = {readRangeBytes: async () => ({bytes: new Uint8Array(0), size: 0, total: 0})} as unknown as SyncFs;
+            const lookup = buildLanBlockReuseLookup({
+                taskId: "bi-current",
+                localRoot: "/mem-current",
+                localFs: {readRangeBytes: async () => ({bytes: new Uint8Array(0), size: 0, total: 0})} as unknown as SyncFs,
+                local: {"old.bin": {size: fileSize, mtimeMs: localOldMtime}},
+                currentIndex: {"old.bin": {size: fileSize, mtimeMs: localOldMtime, blockSize: BLOCK_BS, hashes: oldHashes}},
+                otherFolders: [{
+                    taskId: "bi-other",
+                    root: "/mem-other",
+                    fs: fakeOtherFs,
+                    entries: {"other.bin": {size: fileSize, mtimeMs: localOldMtime, blockSize: BLOCK_BS, hashes: remoteHashes.slice()}},
+                }],
+            });
+            const sharedList = lookup.get(remoteHashes[0]) || [];
+            const crossOnlyHash = remoteHashes[sharedBlocks];
+            const crossList = lookup.get(crossOnlyHash) || [];
+            const stale = buildLanBlockReuseLookup({
+                taskId: "bi-current",
+                localRoot: "/mem-current",
+                localFs: fakeOtherFs,
+                local: {"old.bin": {size: fileSize, mtimeMs: localOldMtime + 5}},
+                currentIndex: {"old.bin": {size: fileSize, mtimeMs: localOldMtime, blockSize: BLOCK_BS, hashes: oldHashes}},
+                otherFolders: [],
+            });
+            record("block_lookup_priority_and_stale_filter",
+                sharedList.length === 2 && sharedList[0].kind === "current" && sharedList[0].rel === "old.bin"
+                && sharedList[1].kind === "cross-folder" && sharedList[1].taskId === "bi-other"
+                && (crossList.length === 1 && crossList[0].kind === "cross-folder")
+                && !stale.has(remoteHashes[0]),
+                JSON.stringify({shared: sharedList.map(s => s.kind), cross: crossList.map(s => s.kind)}));
+        }
+
+        const runBlockPull = async (taskId: string, extra: Record<string, any>, cfg?: {tasks?: any[]; seedTaskId?: string; seedEntries?: Record<string, LanSyncBlockIndexEntry>}): Promise<any> => {
+            let part: Uint8Array | null = null;
+            let finalBytes: Uint8Array | null = null;
+            let blocksCalls = 0;
+            const rangesFetched: Array<{offset: number; length: number}> = [];
+            let fetched = 0;
+            const localFs: SyncFs = {
+                async scan() { return {"big.bin": {size: fileSize, mtimeMs: localOldMtime}}; },
+                async read() { throw new Error("分片拉取不应整文件读取"); },
+                async write() { throw new Error("大文件分片拉取不应整文件写入"); },
+                async readRangeBytes(_root, _rel, offset, length) {
+                    return {bytes: oldBytes.slice(offset, offset + length), size: Math.min(length, fileSize - offset), total: fileSize};
+                },
+                async stat(_root, rel) {
+                    return finalBytes && rel === "big.bin" ? {size: finalBytes.length, mtimeMs: remoteNewMtime} : null;
+                },
+                async partSize() { return part ? part.length : 0; },
+                async appendPartBytes(_root, _rel, bytes, offset) {
+                    if (offset !== (part ? part.length : 0)) throw new Error(`断点偏移不符:${offset}`);
+                    const next = new Uint8Array((part ? part.length : 0) + bytes.length);
+                    if (part) next.set(part, 0);
+                    next.set(bytes, part ? part.length : 0);
+                    part = next;
+                    return next.length;
+                },
+                async appendPart(_root, _rel, dataBase64, offset) {
+                    return await localFs.appendPartBytes!("/", "big.bin", base64ToBytes(dataBase64), offset, fileSize, remoteNewMtime);
+                },
+                async dropPart() { part = null; },
+                async commitPart(_root, _rel, _total, mtimeMs) {
+                    finalBytes = part;
+                    part = null;
+                    return {size: finalBytes ? finalBytes.length : 0, mtimeMs: mtimeMs || remoteNewMtime};
+                },
+            } as SyncFs;
+            const remote = {
+                async list() { return {"big.bin": {size: fileSize, mtimeMs: remoteNewMtime}}; },
+                async read() { throw new Error("应走分片拉取"); },
+                async write() { throw new Error("仅拉取不应写远端"); },
+                async remove() { throw new Error("仅拉取不应删远端"); },
+                async readBlocks(rel: string) {
+                    blocksCalls++;
+                    if (rel !== "big.bin") return null;
+                    return {size: fileSize, blockSize: BLOCK_BS, hashes: remoteHashes};
+                },
+                async readRange(_rel: string, offset: number, length: number) {
+                    rangesFetched.push({offset, length});
+                    const len = Math.max(0, Math.min(length, fileSize - offset));
+                    fetched += len;
+                    return {
+                        bytes: remoteBytes.slice(offset, offset + len),
+                        size: len,
+                        total: fileSize,
+                        mtimeMs: remoteNewMtime,
+                        eof: offset + len >= fileSize,
+                    };
+                },
+            } as RemoteFs;
+            const fakePlugin: any = {loadData: async () => null, saveData: async () => true, config: {lanSyncTasks: JSON.stringify(cfg?.tasks || [])}};
+            if (cfg?.seedTaskId && cfg.seedEntries) await seedLanBlockIndexForTest(fakePlugin, cfg.seedTaskId, cfg.seedEntries);
+            await seedLanSyncBaselineForTest(fakePlugin, taskId, {
+                "big.bin": {size: fileSize, localMtime: localOldMtime, remoteSize: fileSize, remoteMtime: localOldMtime},
+            });
+            try {
+                const report = await runThreeWaySync(fakePlugin, {
+                    taskId,
+                    localRoot: `/mem-block-${taskId}`,
+                    localFs,
+                    remote,
+                    remoteIdentity: `mem://block-0642-${taskId}`,
+                    direction: "pull",
+                    rules: {includeRules: "", excludeRules: ""},
+                    ...extra,
+                });
+                const fb = finalBytes as Uint8Array | null;
+                const finalOk = !!fb && fb.length === remoteBytes.length
+                    && await computeLanBlockHash(fb) === await computeLanBlockHash(remoteBytes);
+                return {report, finalOk, blocksCalls, rangesFetched, fetched};
+            } finally {
+                try { await clearSyncBaseline(fakePlugin, taskId); } catch { /* 忽略清理失败 */ }
+                if (cfg?.seedTaskId) {
+                    try { await clearSyncBaseline(fakePlugin, cfg.seedTaskId); } catch { /* 忽略清理失败 */ }
+                }
+            }
+        };
+
+        {
+            const taskId = `lan-sync-block-0642-default-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const r = await runBlockPull(taskId, {});
+            const br = r.report.blockReuse;
+            const expectedReusedBytes = sharedBlocks * BLOCK_BS;
+            record("pull_reuses_same_file_blocks",
+                r.finalOk && r.report.pulled.includes("big.bin") && r.blocksCalls === 1
+                && !!br && br.files === 1 && br.reusedBlocks === sharedBlocks
+                && br.sameFileBlocks === sharedBlocks && br.sameFolderBlocks === 0 && br.crossFolderBlocks === 0
+                && br.reusedBytes === expectedReusedBytes
+                && br.fetchedBytes === fileSize - expectedReusedBytes
+                && r.fetched === br.fetchedBytes
+                && r.rangesFetched.length > 0,
+                JSON.stringify({finalOk: r.finalOk, blocksCalls: r.blocksCalls, blockReuse: br, fetched: r.fetched, ranges: r.rangesFetched.length, expectedReusedBytes}));
+        }
+
+        {
+            const taskId = `lan-sync-block-0642-disabled-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const r = await runBlockPull(taskId, {blockIndexing: false});
+            record("pull_block_indexing_false_falls_back",
+                r.finalOk && r.report.pulled.includes("big.bin") && r.blocksCalls === 0
+                && r.report.blockReuse === undefined && r.fetched === fileSize
+                && r.rangesFetched.length === Math.ceil(fileSize / CHUNK_BYTES),
+                JSON.stringify({finalOk: r.finalOk, blocksCalls: r.blocksCalls, fetched: r.fetched, ranges: r.rangesFetched.length, expectedChunks: Math.ceil(fileSize / CHUNK_BYTES)}));
+        }
+
+        {
+            const taskId = `lan-sync-block-0642-cross-off-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const r = await runBlockPull(taskId, {crossFolderBlockReuse: false});
+            const br = r.report.blockReuse;
+            const expectedReusedBytes = sharedBlocks * BLOCK_BS;
+            record("pull_cross_folder_false_keeps_same_file_reuse",
+                r.finalOk && r.blocksCalls === 1 && !!br
+                && br.sameFileBlocks === sharedBlocks && br.crossFolderBlocks === 0
+                && br.reusedBytes === expectedReusedBytes,
+                JSON.stringify({finalOk: r.finalOk, blockReuse: br}));
+        }
+
+        {
+            // 跨文件夹块复用集成：桌面端用真实临时目录作为其他任务根，移动端跳过（纯查找优先级已在上面覆盖）
+            let nreq: any = null;
+            try { nreq = reqNode(); } catch { nreq = null; }
+            if (!nreq || isMobileFrontend()) {
+                record("pull_cross_folder_reuse_desktop_skip_mobile", true, "移动端跳过原生临时目录集成；跨文件夹查找优先级已单独覆盖");
+            } else {
+                const f = nreq("fs");
+                const pathMod = nreq("path");
+                const os = nreq("os");
+                const tempRoot = pathMod.join(os.tmpdir(), `syfe-block-0642-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+                const otherTaskId = `lan-sync-block-0642-other-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                const taskId = `lan-sync-block-0642-cross-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                try {
+                    f.mkdirSync(tempRoot, {recursive: true});
+                    const otherBytes = makeFile(333, 222);
+                    const otherHashes = await computeLanBlockHashesFromBytes(otherBytes, BLOCK_BS);
+                    f.writeFileSync(pathMod.join(tempRoot, "other.bin"), otherBytes);
+                    const r = await runBlockPull(taskId, {}, {
+                        tasks: [
+                            {id: taskId, name: "current", localRoot: `/mem-block-${taskId}`, blockIndexing: true, crossFolderBlockReuse: true},
+                            {id: otherTaskId, name: "other", localRoot: tempRoot, blockIndexing: true, crossFolderBlockReuse: true},
+                        ],
+                        seedTaskId: otherTaskId,
+                        seedEntries: {"other.bin": {size: fileSize, mtimeMs: localOldMtime, blockSize: BLOCK_BS, hashes: otherHashes}},
+                    });
+                    const br = r.report.blockReuse;
+                    record("pull_reuses_cross_folder_blocks",
+                        r.finalOk && !!br
+                        && br.sameFileBlocks === sharedBlocks
+                        && br.crossFolderBlocks === blockCount - sharedBlocks
+                        && br.sameFolderBlocks === 0
+                        && br.reusedBytes === fileSize
+                        && br.fetchedBytes === 0
+                        && r.fetched === 0 && r.rangesFetched.length === 0,
+                        JSON.stringify({finalOk: r.finalOk, blockReuse: br, fetched: r.fetched, expectedFileSize: fileSize}));
+                } finally {
+                    try { f.rmSync(tempRoot, {recursive: true, force: true}); } catch { /* 忽略清理失败 */ }
+                }
+            }
+        }
+    } catch (e: any) {
+        record("block_index_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
 }

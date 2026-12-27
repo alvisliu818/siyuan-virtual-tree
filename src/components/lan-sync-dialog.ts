@@ -670,6 +670,8 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <label class="syfe-lansync__check" title="对应 Syncthing CaseSensitiveFS；默认在 Windows/macOS 检测仅大小写不同的同名路径并阻断覆盖，勾选后关闭检测"><input id="syfe-ls-case-sensitive" type="checkbox" />假定文件系统大小写敏感（关闭大小写冲突检测）</label>
                                 <label class="syfe-lansync__check" title="对应 Syncthing JunctionsAsDirs；默认跳过符号链接/junction，勾选后把 Windows 目录联接按普通目录扫描（真实路径防循环）"><input id="syfe-ls-junctions" type="checkbox" />将 Windows junction（目录联接）当作目录扫描</label>
                                 <label class="syfe-lansync__check" title="对应 Syncthing AutoNormalize；默认开启。扫描时自动把非 NFC（Linux/Windows）/非 NFD（macOS）文件名改成规范形式，规范化后同名已存在则跳过该非规范条目"><input id="syfe-ls-auto-normalize" type="checkbox" />自动规范化文件名（Unicode NFC/NFD，默认开启）</label>
+                                <label class="syfe-lansync__check" title="对应 Syncthing BlockIndexing；默认开启：扫描后维护本任务文件 SHA-256 分块索引，拉取大文件时优先复用本任务已有块，并作为跨文件夹块复用的前提；关闭后丢弃/不建立索引"><input id="syfe-ls-block-indexing" type="checkbox" />块索引（BlockIndexing，默认开启）</label>
+                                <label class="syfe-lansync__check" title="对应 Syncthing CrossFolderBlockReuse；默认开启：需本任务与其他任务都开启 BlockIndexing 且其他任务开启本开关，拉取大文件时可复用其他任务块索引中的块"><input id="syfe-ls-cross-folder-block-reuse" type="checkbox" />跨文件夹块复用（CrossFolderBlockReuse，默认开启）</label>
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>暂停</span>
@@ -879,7 +881,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         tasksEl.innerHTML = tasks.map(t => `
             <div class="syfe-lansync__task${t.id === currentId ? " syfe-lansync__task--on" : ""}" data-id="${esc(t.id)}">
                 <span class="syfe-lansync__task-name">${esc(t.name || t.id)}</span>
-                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.ignorePermissions ? " · 忽略权限" : ""}${t.copyOwnershipFromParent ? " · 属主继承" : ""}${t.syncOwnership ? " · 同步属主" : ""}${t.sendOwnership ? " · 发送属主" : ""}${t.syncXattrs ? " · 同步扩展属性" : ""}${t.sendXattrs ? " · 发送扩展属性" : ""}${t.disableSparseFiles ? " · 禁用稀疏文件" : ""}${t.blockPullOrder && normalizeLanSyncBlockPullOrder(t.blockPullOrder) !== "inOrder" ? ` · 块顺序 ${normalizeLanSyncBlockPullOrder(t.blockPullOrder) === "random" ? "随机" : "标准"}` : ""}${t.numConnections && normalizeLanSyncNumConnections(t.numConnections) > 1 ? ` · 并行 ${normalizeLanSyncNumConnections(t.numConnections)} 路` : ""}${t.hashers && normalizeLanSyncHashers(t.hashers) > 0 ? ` · 哈希 ${normalizeLanSyncHashers(t.hashers)} 路` : ""}${t.copiers && normalizeLanSyncCopiers(t.copiers) > 0 ? ` · 复制 ${normalizeLanSyncCopiers(t.copiers)} 路` : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
+                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${t.group ? ` · 分组 ${t.group}` : ""}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.skipCloudPlaceholders ? " · 跳过未下载" : ""}${t.ignorePermissions ? " · 忽略权限" : ""}${t.copyOwnershipFromParent ? " · 属主继承" : ""}${t.syncOwnership ? " · 同步属主" : ""}${t.sendOwnership ? " · 发送属主" : ""}${t.syncXattrs ? " · 同步扩展属性" : ""}${t.sendXattrs ? " · 发送扩展属性" : ""}${t.disableSparseFiles ? " · 禁用稀疏文件" : ""}${t.blockPullOrder && normalizeLanSyncBlockPullOrder(t.blockPullOrder) !== "inOrder" ? ` · 块顺序 ${normalizeLanSyncBlockPullOrder(t.blockPullOrder) === "random" ? "随机" : "标准"}` : ""}${t.numConnections && normalizeLanSyncNumConnections(t.numConnections) > 1 ? ` · 并行 ${normalizeLanSyncNumConnections(t.numConnections)} 路` : ""}${t.hashers && normalizeLanSyncHashers(t.hashers) > 0 ? ` · 哈希 ${normalizeLanSyncHashers(t.hashers)} 路` : ""}${t.copiers && normalizeLanSyncCopiers(t.copiers) > 0 ? ` · 复制 ${normalizeLanSyncCopiers(t.copiers)} 路` : ""}${t.blockIndexing === false ? " · 无块索引" : " · 块索引"}${t.blockIndexing !== false && t.crossFolderBlockReuse !== false ? " · 跨文件夹块复用" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
             </div>`).join("");
     };
 
@@ -970,6 +972,9 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-junctions").checked = t?.junctionsAsDirs === true;
         // 新任务默认开启自动文件名规范化（对齐 Syncthing AutoNormalize 默认 true）；旧任务未保存字段时按开启显示
         inputOf("#syfe-ls-auto-normalize").checked = t ? t.autoNormalize !== false : true;
+        // 新任务与旧任务缺省均开启块索引/跨文件夹块复用（对齐 Syncthing BlockIndexing / CrossFolderBlockReuse 默认 true）
+        inputOf("#syfe-ls-block-indexing").checked = t ? t.blockIndexing !== false : true;
+        inputOf("#syfe-ls-cross-folder-block-reuse").checked = t ? t.crossFolderBlockReuse !== false : true;
         inputOf("#syfe-ls-paused").checked = t?.paused === true;
         inputOf("#syfe-ls-wifi-only").checked = t?.syncWifiOnly === true;
         inputOf("#syfe-ls-allow-mobile").checked = t?.syncAllowMobileData !== false;
@@ -1161,6 +1166,8 @@ export function openLanSyncDialog(plugin: any): Dialog {
             caseSensitiveFS: inputOf("#syfe-ls-case-sensitive").checked || undefined,
             junctionsAsDirs: inputOf("#syfe-ls-junctions").checked || undefined,
             autoNormalize: inputOf("#syfe-ls-auto-normalize").checked ? undefined : false,
+            blockIndexing: inputOf("#syfe-ls-block-indexing").checked ? undefined : false,
+            crossFolderBlockReuse: inputOf("#syfe-ls-cross-folder-block-reuse").checked ? undefined : false,
             paused: inputOf("#syfe-ls-paused").checked || undefined,
             syncWifiOnly: inputOf("#syfe-ls-wifi-only").checked || undefined,
             syncAllowMobileData: inputOf("#syfe-ls-allow-mobile").checked ? undefined : false,

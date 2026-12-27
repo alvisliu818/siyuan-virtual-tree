@@ -1251,7 +1251,7 @@ function buildAgentRegister(plugin: PluginWithConfig): Record<string, unknown> {
         type: "register",
         device: cfg.device || "设备",
         deviceId: cfg.deviceId || "",
-        caps: ["readRange", "rename", ...(isWindows ? ["windows"] : [])],
+        caps: ["readRange", "rename", "blocks", ...(isWindows ? ["windows"] : [])],
         roots,
         temp: {
             enabled: tempEnabled && !!tempToken,
