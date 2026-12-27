@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.652",
+        title: "局域网同步每十次启动触发版本清理（Syncthing Android 66cfe60e）",
+        body: [
+            "- 参考 Syncthing Android 66cfe60e（feat(RestApi): Trigger versioning cleanup every 10th app start to save resources）：插件启动时持久化递增启动计数（超过 JS 安全整数时回卷为 1），仅第 10 次启动对启用内建版本器（simple/trashcan/staggered）的局域网同步任务强制清理过期版本、删除过期归档与空版本目录，并刷新空闲清理时间戳",
+            "- 非第 10 次启动不扫描版本目录；none/external 任务不参与；手动清空历史版本、恢复历史版本与既有空闲版本清理行为保持不变；不新增或迁移界面入口",
+            "- 新增 lanSyncStartupVersionCleanup0652ForTest() 4 项自检与 lanSyncStartupVersionCleanup0652ForTestHook()；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.651",
         title: "局域网同步对端删除优先冲突选项（Syncthing 7c07610ab）",
         body: [

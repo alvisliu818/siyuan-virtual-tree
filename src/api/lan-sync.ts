@@ -46,7 +46,7 @@ import {isMobileFrontend} from "../utils/platform";
 import {detailLog} from "../utils/lan-detail-log";
 import {lanSkipCategoryLabel, lanSkipCategorySummary, lanSkipCategory} from "../utils/lan-skip-reason";
 import {deviceLocalRoot, type PlatformScopedRoot} from "../utils/sync-root";
-import {loadLocalStateJsonMigrated, saveLocalStateJson, saveLocalStateText} from "../utils/local-state";
+import {loadLocalStateJsonMigrated, removeLocalState, saveLocalStateJson, saveLocalStateText} from "../utils/local-state";
 import {lanSyncDataFolderPath} from "../utils/external-storage";
 import {deleteToTrash} from "../utils/trash";
 import {setLanDiscoveryAdvertise, isLanOrLocalHost, isLanIpLiteral, normalizeLanAllowedNetworkRules, lanAllowedNetworkRulesAllowIp, normalizeLanAllowedRemoteNets, isLanIpInNets, lanDeviceDisplayName, lanLocalDeviceId, getLocalSendIdentity, verifyLocalSendSelfSignedCert, setLocalSendHttpsEndpoint, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, ensureLocalSendIdentityApplied, sanitizeLanRemoteSingleLineText, normalizeLanRemoteAlias} from "./lan-sync-discovery";
@@ -3702,6 +3702,135 @@ export async function lanSyncDeleteConflictWins0651ForTest(plugin: PluginWithCon
         try { await clearSyncBaseline(plugin as any, taskId); } catch { /* 忽略清理失败 */ }
     }
     return {skipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.652 自检（参考 Syncthing Android 66cfe60e：每第 10 次启动触发版本清理）：
+ * 计数持久化且仅第 10 次触发、安全整数边界回卷、触发时强制修剪过期版本并删除归档和空目录、
+ * 同步更新清理时间戳，同时跳过 none/external 任务并保留其他任务的清理时间戳。
+ */
+export async function lanSyncStartupVersionCleanup0652ForTest(plugin: PluginWithConfig): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => { checks.push({name, pass, detail}); };
+    const keys = [LAN_VERSIONS_KEY, LAN_VERSION_CLEANUP_KEY, LAN_VERSION_STARTUP_KEY];
+    const snapshots: Array<{key: string; value: any}> = [];
+    for (const key of keys) {
+        try { snapshots.push({key, value: await loadLocalStateJsonMigrated<any>(plugin, key)}); }
+        catch { snapshots.push({key, value: null}); }
+    }
+    const startupBeforeTest = Number(snapshots.find(s => s.key === LAN_VERSION_STARTUP_KEY)?.value?.count) || 0;
+    const taskId = `__syfe_0652_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const now = Date.now();
+    let mobile = false;
+    try { mobile = isMobileFrontend(); } catch { mobile = false; }
+    let f: any = null;
+    let pathMod: any = null;
+    let tmp = "";
+    if (!mobile) {
+        try {
+            const nreq = reqNode();
+            f = nreq("fs");
+            pathMod = nreq("path");
+            tmp = f.mkdtempSync(pathMod.join(nreq("os").tmpdir(), "syfe-0652-"));
+        } catch { f = null; pathMod = null; tmp = ""; }
+    }
+    const task: any = {
+        id: taskId,
+        name: "启动版本清理自检",
+        versioningType: "simple",
+        versionKeep: 1,
+        versionCleanoutDays: 0,
+        versionMaxAgeDays: 365,
+        versionMaxSizeMb: 0,
+        localRootDesktop: tmp || "/syfe-0652-unused",
+        localRootMobile: `shared://Download/syfe-test-0652-${Math.random().toString(36).slice(2, 8)}`,
+        remoteUrl: "http://127.0.0.1:1",
+    };
+    const archiveOld = ".lansync-versions/many-old.md";
+    const archiveNew = ".lansync-versions/many-new.md";
+    const archiveSingle = ".lansync-versions/single-1.md";
+    const entries: LanSyncVersionEntry[] = [
+        {rel: "many.md", archiveRel: archiveOld, archivedAt: now - 5000, size: 3, kind: "simple"},
+        {rel: "single.md", archiveRel: archiveSingle, archivedAt: now - 3000, size: 2, kind: "simple"},
+        {rel: "many.md", archiveRel: archiveNew, archivedAt: now - 1000, size: 4, kind: "simple"},
+    ];
+    const writeArchive = (rel: string, text: string): void => {
+        if (!f || !pathMod || !tmp) return;
+        const abs = pathMod.join(tmp, rel.replace(/\//g, pathMod.sep));
+        f.mkdirSync(pathMod.dirname(abs), {recursive: true});
+        f.writeFileSync(abs, text);
+    };
+    try {
+        await saveLocalStateJson(LAN_VERSION_STARTUP_KEY, {count: 0});
+        const runs: LanStartupVersionCleanupResult[] = [];
+        for (let i = 1; i <= 10; i++) {
+            runs.push(await runLanStartupVersionCleanup(plugin, {tasks: [], now: now + i, every: 10}));
+        }
+        const stateAfterTen = await readVersionStartupState(plugin);
+        record("runs_only_on_tenth_startup",
+            runs.slice(0, 9).every((r, i) => !r.ran && r.count === i + 1 && r.removed === 0)
+            && runs[9].ran === true && runs[9].count === 10
+            && stateAfterTen.count === 10 && stateAfterTen.lastRunAt === now + 10,
+            JSON.stringify({flags: runs.map(r => r.ran), counts: runs.map(r => r.count), stateAfterTen}));
+
+        await saveLocalStateJson(LAN_VERSION_STARTUP_KEY, {count: Number.MAX_SAFE_INTEGER});
+        const wrapped = await runLanStartupVersionCleanup(plugin, {tasks: [], now: now + 20});
+        record("counter_wraps_at_safe_integer",
+            wrapped.ran === false && wrapped.count === 1 && wrapped.removed === 0,
+            JSON.stringify(wrapped));
+
+        await saveLocalStateJson(LAN_VERSIONS_KEY, {[taskId]: entries});
+        await saveLocalStateJson(LAN_VERSION_CLEANUP_KEY, {keepOldTask: 123});
+        await saveLocalStateJson(LAN_VERSION_STARTUP_KEY, {count: 9});
+        writeArchive(archiveOld, "old");
+        writeArchive(archiveNew, "new");
+        writeArchive(archiveSingle, "single");
+        const pruned = await runLanStartupVersionCleanup(plugin, {tasks: [task], now: now + 100});
+        const kept = await loadLanSyncVersions(plugin, taskId);
+        const cleanup = await readVersionCleanupStore(plugin);
+        let filesOk = true;
+        let filesDetail = "skip-mobile";
+        if (f && pathMod && tmp) {
+            const exists = (rel: string): boolean => f.existsSync(pathMod.join(tmp, rel.replace(/\//g, pathMod.sep)));
+            filesOk = !exists(archiveOld) && exists(archiveNew) && exists(archiveSingle);
+            filesDetail = JSON.stringify({old: exists(archiveOld), neu: exists(archiveNew), single: exists(archiveSingle)});
+        }
+        record("tenth_start_prunes_versions_and_removes_archives",
+            pruned.ran === true && pruned.count === 10 && pruned.tasks === 1 && pruned.removed === 1
+            && kept.length === 2
+            && !kept.some(e => e.archiveRel === archiveOld)
+            && kept.some(e => e.archiveRel === archiveNew)
+            && kept.some(e => e.archiveRel === archiveSingle)
+            && cleanup[taskId] === now + 100 && cleanup.keepOldTask === 123 && filesOk,
+            JSON.stringify({pruned, kept: kept.map(e => e.archiveRel), marker: cleanup[taskId], keepOldTask: cleanup.keepOldTask, filesDetail}));
+
+        await saveLocalStateJson(LAN_VERSION_STARTUP_KEY, {count: 9});
+        const skipped = await runLanStartupVersionCleanup(plugin, {
+            tasks: [
+                {...task, id: `${taskId}-none`, versioningType: "none"},
+                {...task, id: `${taskId}-ext`, versioningType: "external"},
+            ],
+            now: now + 200,
+        });
+        const keptAfterSkip = await loadLanSyncVersions(plugin, taskId);
+        record("skips_none_external_and_preserves_versions",
+            skipped.ran === true && skipped.count === 10 && skipped.tasks === 0 && skipped.removed === 0
+            && keptAfterSkip.length === 2,
+            JSON.stringify({skipped, keptLength: keptAfterSkip.length}));
+    } catch (e: any) {
+        record("harness_exception", false, String(e?.message || e));
+    } finally {
+        for (const snap of snapshots) {
+            try {
+                if (snap.value === null || snap.value === undefined) await removeLocalState(snap.key);
+                else await saveLocalStateJson(snap.key, snap.value);
+            } catch { /* 忽略恢复失败 */ }
+        }
+        if (f && tmp) {
+            try { f.rmSync(tmp, {recursive: true, force: true}); } catch { /* 忽略清理失败 */ }
+        }
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass), startupCountBeforeTest: startupBeforeTest};
 }
 
 /** 解析 external 版本器附加环境变量（参考 Syncthing Android PREF_ENVIRONMENT_VARIABLES：每行 KEY=VALUE）。 */
@@ -14902,7 +15031,16 @@ export function syncMaxFileBytes(): number {
 // ===== 文件版本归档（参考 Syncthing simple / staggered / trashcan） =====
 const LAN_VERSIONS_KEY = "lan-sync-versions.json";
 const LAN_VERSION_CLEANUP_KEY = "lan-sync-version-cleanup.json";
+const LAN_VERSION_STARTUP_KEY = "lan-sync-version-startup.json";
+/** 0.6.652：参考 Syncthing Android 66cfe60e，每 10 次插件启动强制做一次版本清理，避免每次启动扫描版本目录。 */
+export const LAN_VERSION_STARTUP_CLEANUP_EVERY = 10;
 const LAN_VERSIONS_DIR = ".lansync-versions";
+
+interface LanVersionStartupState {
+    count?: number;
+    lastRunAt?: number;
+    updatedAt?: number;
+}
 
 type LanVersionStore = Record<string, LanSyncVersionEntry[]>;
 
@@ -15950,6 +16088,37 @@ async function readVersionCleanupStore(plugin: PluginWithConfig): Promise<Record
     }
 }
 
+async function readVersionStartupState(plugin: PluginWithConfig): Promise<LanVersionStartupState> {
+    try {
+        const raw = await loadLocalStateJsonMigrated<LanVersionStartupState>(plugin, LAN_VERSION_STARTUP_KEY);
+        return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    } catch {
+        return {};
+    }
+}
+
+function buildTaskVersionCleanupRuntime(plugin: PluginWithConfig, task: LanSyncTask, store: LanVersionStore): LanVersioningRuntime | null {
+    const type = task?.versioningType;
+    if (!type || type === "none" || type === "external") return null;
+    const {fs, root} = pickSyncFs(task);
+    return buildVersioningRuntime(plugin, {
+        taskId: task.id,
+        localRoot: root,
+        localFs: fs,
+        preview: false,
+        versioning: {
+            type,
+            keep: task.versionKeep,
+            cleanoutDays: task.versionCleanoutDays,
+            maxAgeDays: task.versionMaxAgeDays,
+            maxSizeMb: task.versionMaxSizeMb,
+            cleanupIntervalMin: task.versionCleanupIntervalMin,
+            dir: safeLanVersionDir(task),
+            command: task.versionCommand,
+        },
+    } as any, store);
+}
+
 async function finalizeVersioning(rt: LanVersioningRuntime | null, forceCleanup = false): Promise<void> {
     if (!rt) return;
     try {
@@ -16005,23 +16174,7 @@ export async function runLanVersionCleanupIfDue(plugin: PluginWithConfig, task: 
         const store = await readLanVersionStore(plugin);
         const list = Array.isArray(store[task.id]) ? store[task.id] : [];
         if (!list.length) return 0;
-        const {fs, root} = pickSyncFs(task);
-        const rt = buildVersioningRuntime(plugin, {
-            taskId: task.id,
-            localRoot: root,
-            localFs: fs,
-            preview: false,
-            versioning: {
-                type,
-                keep: task.versionKeep,
-                cleanoutDays: task.versionCleanoutDays,
-                maxAgeDays: task.versionMaxAgeDays,
-                maxSizeMb: task.versionMaxSizeMb,
-                cleanupIntervalMin: intervalMin,
-                dir: safeLanVersionDir(task),
-                command: task.versionCommand,
-            },
-        } as any, store);
+        const rt = buildTaskVersionCleanupRuntime(plugin, task, store);
         if (!rt) return 0;
         const before = rt.list.length;
         await finalizeVersioning(rt, false);
@@ -16032,6 +16185,80 @@ export async function runLanVersionCleanupIfDue(plugin: PluginWithConfig, task: 
         detailLog(task.id, "warn", "version-cleanup", `空闲版本清理失败: ${(e as Error)?.message || e}`);
         return 0;
     }
+}
+
+export interface LanStartupVersionCleanupOptions {
+    /** 测试/调用方显式传入任务列表；缺省读取插件配置里的任务。 */
+    tasks?: LanSyncTask[];
+    now?: number;
+    every?: number;
+}
+
+export interface LanStartupVersionCleanupResult {
+    ran: boolean;
+    count: number;
+    removed: number;
+    tasks: number;
+}
+
+/**
+ * 0.6.652 启动版本清理（参考 Syncthing Android 66cfe60e：每第 10 次启动触发一次版本清理以节省资源）：
+ * 每次插件启动递增持久化计数（超过 JS 安全整数时回到 1）；仅当计数为 10 的倍数时，
+ * 对全部启用了内建版本器（simple/trashcan/staggered）的任务强制修剪一次并移除过期归档/空目录，
+ * 同步更新空闲清理的最近清理时间戳。非第 10 次启动不扫描版本目录；external/none 任务不参与。
+ */
+export async function runLanStartupVersionCleanup(plugin: PluginWithConfig, opts: LanStartupVersionCleanupOptions = {}): Promise<LanStartupVersionCleanupResult> {
+    const everyRaw = Math.floor(Number(opts.every) || 0);
+    const every = everyRaw > 0 ? everyRaw : LAN_VERSION_STARTUP_CLEANUP_EVERY;
+    const now = Number.isFinite(Number(opts.now)) ? Number(opts.now) : Date.now();
+    const state = await readVersionStartupState(plugin);
+    const prev = Math.max(0, Math.floor(Number(state.count) || 0));
+    const count = prev >= Number.MAX_SAFE_INTEGER ? 1 : prev + 1;
+    const ran = count % every === 0;
+    state.count = count;
+    state.updatedAt = now;
+    if (ran) state.lastRunAt = now;
+    await saveLocalStateJson(LAN_VERSION_STARTUP_KEY, state);
+    if (!ran) return {ran: false, count, removed: 0, tasks: 0};
+    let tasks: LanSyncTask[] = [];
+    if (Array.isArray(opts.tasks)) {
+        tasks = opts.tasks;
+    } else {
+        try { tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks); } catch { tasks = []; }
+    }
+    const cleanupStore = await readVersionCleanupStore(plugin);
+    let processed = 0;
+    let removedTotal = 0;
+    let markerChanged = false;
+    for (const task of tasks) {
+        const type = task?.versioningType;
+        if (!task?.id || !type || type === "none" || type === "external") continue;
+        processed++;
+        try {
+            const store = await readLanVersionStore(plugin);
+            const list = Array.isArray(store[task.id]) ? store[task.id] : [];
+            if (!list.length) {
+                cleanupStore[task.id] = now;
+                markerChanged = true;
+                continue;
+            }
+            const rt = buildTaskVersionCleanupRuntime(plugin, task, store);
+            if (!rt) continue;
+            const before = rt.list.length;
+            await finalizeVersioning(rt, true);
+            const removed = Math.max(0, before - rt.list.length);
+            removedTotal += removed;
+            cleanupStore[task.id] = now;
+            markerChanged = true;
+            if (removed > 0) detailLog(task.id, "info", "version-cleanup", `每 ${every} 次启动版本清理移除 ${removed} 个过期版本`);
+        } catch (e) {
+            detailLog(task.id, "warn", "version-cleanup", `启动版本清理失败: ${(e as Error)?.message || e}`);
+        }
+    }
+    if (markerChanged) {
+        try { await saveLocalStateJson(LAN_VERSION_CLEANUP_KEY, cleanupStore); } catch { /* 忽略清理时间戳保存失败 */ }
+    }
+    return {ran: true, count, removed: removedTotal, tasks: processed};
 }
 
 /** 手动清理某任务的全部历史版本。 */

@@ -395,6 +395,7 @@ import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSy
 import {buildLanSyncPrometheusMetrics, formatLanPrometheusMetrics} from "./api/lan-sync-metrics";
 import {recordLanSyncRun} from "./api/lan-diagnostics";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
+import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
 import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackup, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
 import {openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
 import {openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
@@ -7221,6 +7222,17 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             } catch (e) {
                 console.warn("[siyuan-virtual-tree] 启动局域网自动连接失败:", e);
             }
+            // 版本清理（参考 Syncthing Android 66cfe60e）：每第 10 次启动才修剪一次历史版本，
+            // 避免每次启动都扫描版本目录；延迟到启动流程稳定后执行，不阻塞首屏。
+            window.setTimeout(() => {
+                void runLanStartupVersionCleanup(this as any).then(res => {
+                    if (res.ran && res.removed > 0) {
+                        console.info(`[siyuan-virtual-tree] 启动版本清理：移除 ${res.removed} 个过期版本（第 ${res.count} 次启动）`);
+                    }
+                }).catch(e => {
+                    console.warn("[siyuan-virtual-tree] 启动版本清理失败:", e);
+                });
+            }, 1500);
         }
         // 记录最近使用的思源文档(必须在 loadRecents 之后注册,否则会被加载结果覆盖)
         this.eventBus.on("switch-protyle", (e: any) => {
@@ -14839,6 +14851,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
     async lanSyncDeleteConflictWins0651ForTestHook(): Promise<any> {
         return await lanSyncDeleteConflictWins0651ForTest(this as any);
+    }
+
+    async lanSyncStartupVersionCleanup0652ForTestHook(): Promise<any> {
+        return await lanSyncStartupVersionCleanup0652ForTest(this as any);
     }
 
     /** 测试用：打开连接方式管理对话框，核对不受信任设备开关与保存校验。 */
