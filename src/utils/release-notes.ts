@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.655",
+        title: "局域网同步基于上一版哈希改进冲突检测（Syncthing PreviousBlocksHash）",
+        body: [
+            "- 参考 Syncthing 既有提交 d037681fd（fix: improve conflict detection by tracking previous file hash (fixes #10349) (#10351)）：/list 返回文件上一版内容哈希 prevHash（仅当文件相对本机基线已变化时附带；校验 sha256: 前缀与 64 位十六进制格式），HTTP /api/lan-sync/list 缓存与实时扫描、agent 隧道 list 均附带",
+            "- 双向同步两侧都改时，若对端 prevHash 与本机当前哈希一致（对端基于本机当前内容修改），直接拉取对端版本而不产生冲突副本或自动合并；prevHash 来自旧基线或缺失时仍按既有冲突/合并策略处理，逐项显式选择保持原语义，预览模式只报告拉取不改动本机",
+            "- 新增 lanSyncConflictPrevHash0655ForTest() 7 项自检与 lanSyncConflictPrevHash0655ForTestHook()；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.654",
         title: "网页上传 PIN 自动填入与 401 重试（LocalSend PIN on web receive）",
         body: [

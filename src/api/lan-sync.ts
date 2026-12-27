@@ -3705,6 +3705,226 @@ export async function lanSyncDeleteConflictWins0651ForTest(plugin: PluginWithCon
 }
 
 /**
+ * 0.6.655 自检（参考 Syncthing d037681fd PreviousBlocksHash / InConflictWith）：
+ * 对端新文件携带的上一版内容哈希等于本机当前哈希时，不再误判为两侧冲突而直接拉取；
+ * 上一版哈希来自旧基线、缺失或用户显式选择时仍按冲突处理；/list 只为相对基线已变化的文件附带 prevHash，
+ * 且对端清单只接受合法 sha256 格式的 prevHash。预览模式只报告拉取、不改动本机文件也不产生冲突副本。
+ */
+export async function lanSyncConflictPrevHash0655ForTest(plugin: PluginWithConfig): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => { checks.push({name, pass, detail}); };
+    const taskId = `__syfe_0655_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    const b64 = (text: string): string => bytesToBase64(enc.encode(text));
+    const textOf = (b64Text: string): string => dec.decode(base64ToBytes(b64Text));
+    const hashOf = async (text: string): Promise<string> => await sha256Hex(enc.encode(text)) || "";
+    let clock = Date.now() - 120000;
+    const nextMtime = (): number => ++clock;
+    type MemEntry = {data: Uint8Array; mtimeMs: number};
+    const memLocal = new Map<string, MemEntry>();
+    const memRemote = new Map<string, MemEntry>();
+    // 仅用于模拟对端 /list 返回的上一版内容哈希
+    const remotePrev = new Map<string, string>();
+    const mkScan = (store: Map<string, MemEntry>, withPrev: boolean) => async (_root: string, allow?: (rel: string) => boolean, _hints?: any, onScan?: (dir: string, files: number) => void): Promise<Record<string, FileMeta>> => {
+        const out: Record<string, FileMeta> = {};
+        for (const [rel, entry] of store) {
+            if (isLanSyncInternalRel(rel)) continue;
+            if (allow && !allow(rel)) continue;
+            const hash = await sha256Hex(entry.data);
+            const prev = withPrev ? remotePrev.get(rel) : undefined;
+            out[rel] = {size: entry.data.length, mtimeMs: entry.mtimeMs, ...(hash ? {hash} : {}), ...(prev ? {prevHash: prev} : {})};
+        }
+        onScan?.("/", store.size);
+        return out;
+    };
+    const memLocalFs: SyncFs = {
+        scan: mkScan(memLocal, false),
+        async read(_root, rel) {
+            const entry = memLocal.get(rel);
+            if (!entry) throw new Error(`ENOENT: ${rel}`);
+            return {dataBase64: bytesToBase64(entry.data), size: entry.data.length};
+        },
+        async write(_root, rel, dataBase64, mtimeMs) {
+            memLocal.set(rel, {data: base64ToBytes(dataBase64).slice(), mtimeMs: mtimeMs || nextMtime()});
+        },
+        async stat(_root, rel) {
+            const entry = memLocal.get(rel);
+            if (!entry) return null;
+            const hash = await sha256Hex(entry.data);
+            return {size: entry.data.length, mtimeMs: entry.mtimeMs, ...(hash ? {hash} : {})};
+        },
+        async remove(_root, rel) { memLocal.delete(rel); },
+        async rename(_root, fromRel, toRel) {
+            const entry = memLocal.get(fromRel);
+            if (!entry || memLocal.has(toRel)) throw new Error(`rename failed: ${fromRel}`);
+            memLocal.delete(fromRel);
+            memLocal.set(toRel, entry);
+        },
+    };
+    const memRemoteFs: RemoteFs = {
+        async list(hints) { return await mkScan(memRemote, true)("", undefined, hints); },
+        async read(rel) {
+            const entry = memRemote.get(rel);
+            if (!entry) throw new Error(`ENOENT: ${rel}`);
+            return {dataBase64: bytesToBase64(entry.data), size: entry.data.length, mtimeMs: entry.mtimeMs};
+        },
+        async write(rel, dataBase64, mtimeMs) {
+            const data = base64ToBytes(dataBase64).slice();
+            const mt = mtimeMs || nextMtime();
+            memRemote.set(rel, {data, mtimeMs: mt});
+            const hash = await sha256Hex(data);
+            return {size: data.length, mtimeMs: mt, ...(hash ? {hash} : {})};
+        },
+        async remove(rel) { memRemote.delete(rel); },
+    };
+    const putLocal = (rel: string, text: string): void => {
+        memLocal.set(rel, {data: enc.encode(text), mtimeMs: nextMtime()});
+    };
+    const putRemote = (rel: string, text: string): void => {
+        memRemote.set(rel, {data: enc.encode(text), mtimeMs: nextMtime()});
+    };
+    const localText = (rel: string): string => {
+        const entry = memLocal.get(rel);
+        return entry ? textOf(bytesToBase64(entry.data)) : "";
+    };
+    const remoteText = (rel: string): string => {
+        const entry = memRemote.get(rel);
+        return entry ? dec.decode(entry.data) : "";
+    };
+    const opts = (extra: Record<string, any> = {}): ThreeWaySyncOptions => ({
+        taskId,
+        localRoot: "mem://local-0655",
+        localFs: memLocalFs,
+        remote: memRemoteFs,
+        remoteIdentity: "mem://remote-0655",
+        direction: "both",
+        rules: {includeRules: "", excludeRules: ""},
+        ...extra,
+    });
+    const seed = async (rel: string, text: string): Promise<void> => {
+        putLocal(rel, text);
+        const r = await runThreeWaySync(plugin, opts());
+        if (!r.pushed.includes(rel) || remoteText(rel) !== text) throw new Error(`seed failed: ${rel} ${JSON.stringify({pushed: r.pushed, remote: remoteText(rel)})}`);
+    };
+    const copyKeys = (rel: string): string[] => Array.from(memLocal.keys())
+        .filter(k => k !== rel && lanSyncIsConflictCopyForOrigin(rel, k));
+    const remoteCopyKeys = (rel: string): string[] => Array.from(memRemote.keys())
+        .filter(k => k !== rel && lanSyncIsConflictCopyForOrigin(rel, k));
+    try {
+        await clearSyncBaseline(plugin as any, taskId);
+
+        // 1) 对端新内容基于本机当前内容修改：直接拉取，不产生冲突副本
+        const relMatch = "prev-match.md";
+        await seed(relMatch, "v1");
+        putLocal(relMatch, "v2-local");
+        putRemote(relMatch, "v3-remote");
+        remotePrev.set(relMatch, await hashOf("v2-local"));
+        const rMatch = await runThreeWaySync(plugin, opts());
+        record("prevhash_matches_local_pulls_without_conflict",
+            rMatch.pulled.includes(relMatch) && !rMatch.conflicts.includes(relMatch)
+            && localText(relMatch) === "v3-remote" && remoteText(relMatch) === "v3-remote"
+            && copyKeys(relMatch).length === 0 && remoteCopyKeys(relMatch).length === 0,
+            JSON.stringify({pulled: rMatch.pulled, conflicts: rMatch.conflicts, local: localText(relMatch), copies: copyKeys(relMatch)}));
+
+        // 2) 对端基于旧基线修改（prevHash 为 v1 而非本机 v2）：仍判冲突并保留副本
+        const relOther = "prev-other.md";
+        await seed(relOther, "v1");
+        putLocal(relOther, "v2-local");
+        putRemote(relOther, "v3-remote");
+        remotePrev.set(relOther, await hashOf("v1"));
+        const rOther = await runThreeWaySync(plugin, opts());
+        const rOtherRemoteCopies = remoteCopyKeys(relOther);
+        record("prevhash_from_old_baseline_still_conflicts",
+            !rOther.pulled.includes(relOther)
+            && rOther.plan.some((p: any) => p.path === relOther && p.kind === "conflict")
+            && localText(relOther) === "v2-local" && remoteText(relOther) === "v2-local"
+            && rOtherRemoteCopies.length === 1 && remoteText(rOtherRemoteCopies[0]) === "v3-remote"
+            && copyKeys(relOther).length === 0,
+            JSON.stringify({pushed: rOther.pushed, pulled: rOther.pulled, plan: rOther.plan, local: localText(relOther), remote: remoteText(relOther), remoteCopies: rOtherRemoteCopies}));
+
+        // 3) 旧对端不提供 prevHash：保持原有冲突行为
+        const relMissing = "prev-missing.md";
+        await seed(relMissing, "v1");
+        putLocal(relMissing, "v2-local");
+        putRemote(relMissing, "v3-remote");
+        const rMissing = await runThreeWaySync(plugin, opts());
+        const rMissingRemoteCopies = remoteCopyKeys(relMissing);
+        record("missing_prevhash_still_conflicts",
+            !rMissing.pulled.includes(relMissing)
+            && rMissing.plan.some((p: any) => p.path === relMissing && p.kind === "conflict")
+            && localText(relMissing) === "v2-local" && remoteText(relMissing) === "v2-local"
+            && rMissingRemoteCopies.length === 1 && remoteText(rMissingRemoteCopies[0]) === "v3-remote"
+            && copyKeys(relMissing).length === 0,
+            JSON.stringify({pushed: rMissing.pushed, pulled: rMissing.pulled, plan: rMissing.plan, local: localText(relMissing), remote: remoteText(relMissing), remoteCopies: rMissingRemoteCopies}));
+
+        // 4) 用户逐项显式选择优先：即使 prevHash 命中本机内容也不自动覆盖
+        const relChoice = "prev-choice.md";
+        await seed(relChoice, "v1");
+        putLocal(relChoice, "v2-local");
+        putRemote(relChoice, "v3-remote");
+        remotePrev.set(relChoice, await hashOf("v2-local"));
+        const rChoice = await runThreeWaySync(plugin, opts({choices: {[relChoice]: "skip"}}));
+        record("explicit_choice_keeps_manual_resolution",
+            rChoice.conflicts.includes(relChoice) && !rChoice.pulled.includes(relChoice)
+            && localText(relChoice) === "v2-local" && remoteText(relChoice) === "v3-remote"
+            && copyKeys(relChoice).length === 0,
+            JSON.stringify({conflicts: rChoice.conflicts, pulled: rChoice.pulled, local: localText(relChoice), remote: remoteText(relChoice), copies: copyKeys(relChoice)}));
+
+        // 5) 预览模式：报告拉取、不报冲突、不改动本机文件也不产生副本
+        const relPreview = "prev-preview.md";
+        await seed(relPreview, "v1");
+        putLocal(relPreview, "v2-local");
+        putRemote(relPreview, "v3-remote");
+        remotePrev.set(relPreview, await hashOf("v2-local"));
+        const rPreview = await runThreeWaySync(plugin, opts({preview: true}));
+        record("preview_reports_pull_without_conflict_or_mutation",
+            rPreview.pulled.includes(relPreview) && !rPreview.conflicts.includes(relPreview)
+            && localText(relPreview) === "v2-local" && remoteText(relPreview) === "v3-remote"
+            && copyKeys(relPreview).length === 0,
+            JSON.stringify({pulled: rPreview.pulled, conflicts: rPreview.conflicts, local: localText(relPreview), copies: copyKeys(relPreview)}));
+
+        // 6) /list 附带 prevHash：仅相对基线已变化的文件携带旧内容哈希
+        const hOld = "sha256:" + "1".repeat(64);
+        const hNew = "sha256:" + "2".repeat(64);
+        const listed: Record<string, {size: number; mtimeMs: number; hash?: string; prevHash?: string}> = {
+            same: {size: 5, mtimeMs: 100, hash: hOld},
+            changedHash: {size: 5, mtimeMs: 100, hash: hNew},
+            changedStat: {size: 6, mtimeMs: 200},
+            fresh: {size: 1, mtimeMs: 1, hash: hNew},
+        };
+        const ownBaseline: Record<string, any> = {
+            same: {size: 5, localMtime: 100, remoteSize: 5, remoteMtime: 100, localHash: hOld, remoteHash: hOld},
+            changedHash: {size: 5, localMtime: 100, remoteSize: 5, remoteMtime: 100, localHash: hOld, remoteHash: hOld},
+            changedStat: {size: 5, localMtime: 100, remoteSize: 5, remoteMtime: 100, localHash: hOld, remoteHash: hOld},
+        };
+        attachLanListPrevHashes(listed, ownBaseline);
+        record("list_prevhash_only_for_changed_files",
+            listed.same.prevHash === undefined && listed.changedHash.prevHash === hOld
+            && listed.changedStat.prevHash === hOld && listed.fresh.prevHash === undefined,
+            JSON.stringify(listed));
+
+        // 7) 对端 /list 解析：接受并规范化合法 prevHash，非法格式条目按扫描错误跳过
+        const parsed = parseLanRemoteListPayload({
+            files: {
+                ok: {size: 3, mtimeMs: 1, prevHash: hOld.toUpperCase()},
+                bad: {size: 3, mtimeMs: 1, prevHash: "sha256:xyz"},
+                plain: {size: 4, mtimeMs: 2},
+            },
+        });
+        record("remote_list_prevhash_validated",
+            parsed.files.ok?.prevHash === hOld && parsed.files.plain && !parsed.files.plain.prevHash
+            && !parsed.files.bad && parsed.scanErrors.some(item => item.rel === "bad"),
+            JSON.stringify({files: parsed.files, scanErrors: parsed.scanErrors}));
+    } catch (e: any) {
+        record("harness_exception", false, String(e?.message || e));
+    } finally {
+        try { await clearSyncBaseline(plugin as any, taskId); } catch { /* 忽略清理失败 */ }
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
+/**
  * 0.6.652 自检（参考 Syncthing Android 66cfe60e：每第 10 次启动触发版本清理）：
  * 计数持久化且仅第 10 次触发、安全整数边界回卷、触发时强制修剪过期版本并删除归档和空目录、
  * 同步更新清理时间戳，同时跳过 none/external 任务并保留其他任务的清理时间戳。
@@ -4999,7 +5219,7 @@ export interface LanRemoteListInfo {
     scanErrorsTruncated: boolean;
 }
 export interface LanRemoteListResult extends LanRemoteListInfo {
-    files: Record<string, {size: number; mtimeMs: number; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]}>;
+    files: Record<string, {size: number; mtimeMs: number; prevHash?: string; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]}>;
 }
 function normalizeLanRemoteListScanErrorRel(raw: unknown): string {
     const s = String(raw ?? "").trim().replace(/\\/g, "/");
@@ -5036,13 +5256,16 @@ function isValidLanRemoteListRelPath(rel: string): boolean {
     if (rel.startsWith("/") || /^[A-Za-z]:/.test(rel) || rel === "__proto__") return false;
     return rel.split("/").every(part => !!part && part !== "." && part !== "..");
 }
-function isValidLanRemoteListEntry(entry: unknown): entry is {size: number; mtimeMs: number; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]} {
+function isValidLanRemoteListEntry(entry: unknown): entry is {size: number; mtimeMs: number; prevHash?: string; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]} {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
     const e = entry as any;
     // size = -1 是移动端内核 readDir 无体积时的「未知」哨兵；mtimeMs = 0 表示时间未知。
     const sizeOk = typeof e.size === "number" && Number.isFinite(e.size)
         && Number.isInteger(e.size) && (e.size >= 0 || e.size === SIZE_UNKNOWN);
     const mtimeOk = typeof e.mtimeMs === "number" && Number.isFinite(e.mtimeMs) && e.mtimeMs >= 0;
+    // 上一版内容哈希可选：必须是本插件 sha256 哈希格式；非法值使该条目按格式无效跳过。
+    const prevHashOk = e.prevHash === undefined
+        || (typeof e.prevHash === "string" && /^sha256:[0-9a-f]{64}$/i.test(e.prevHash));
     // 权限位可选：旧对端/Windows/移动端不携带；一旦携带必须是 0..0o777 的整数（拒绝字符串/超范围值）。
     const permissionsOk = e.permissions === undefined
         || (typeof e.permissions === "number" && Number.isInteger(e.permissions)
@@ -5053,7 +5276,30 @@ function isValidLanRemoteListEntry(entry: unknown): entry is {size: number; mtim
     // 扩展属性可选；一旦携带必须是合法数组（允许空数组表示对端已扫描且无属性）。
     const xattrsOk = e.xattrs === undefined
         || (e.xattrs !== null && parseLanOptionalXattrs(e.xattrs, false).ok);
-    return sizeOk && mtimeOk && permissionsOk && ownershipOk && xattrsOk;
+    return sizeOk && mtimeOk && prevHashOk && permissionsOk && ownershipOk && xattrsOk;
+}
+/**
+ * 0.6.655 出站 /list 附带上一版内容哈希（参考 Syncthing d037681fd PreviousBlocksHash）：
+ * 文件相对上次同步基线已变化时，把基线里的旧 localHash 作为 prevHash 告诉对端；
+ * 对端据此判断「对端修改基于本机当前内容」时不产生冲突并直接拉取。
+ */
+function attachLanListPrevHashes(
+    files: Record<string, {size: number; mtimeMs: number; hash?: string; prevHash?: string}>,
+    ownBaseline: Record<string, LanSyncBaselineEntry> | undefined,
+): void {
+    if (!ownBaseline) return;
+    for (const [rel, meta] of Object.entries(files)) {
+        const b = ownBaseline[rel];
+        if (!b?.localHash) {
+            delete meta.prevHash;
+            continue;
+        }
+        const changed = meta.hash && b.localHash
+            ? meta.hash !== b.localHash
+            : (meta.size !== b.size || meta.mtimeMs !== b.localMtime);
+        if (changed) meta.prevHash = b.localHash;
+        else delete meta.prevHash;
+    }
 }
 /**
  * 严格解析对端 /list 清单（参考 Syncthing 协议消息严格校验 + LocalSend 请求边界加固）：
@@ -5102,7 +5348,7 @@ function parseLanRemoteListPayload(raw: unknown): LanRemoteListResult {
             scanErrors.unshift({rel: "", reason});
         }
     };
-    const files: Record<string, {size: number; mtimeMs: number; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]}> = {};
+    const files: Record<string, {size: number; mtimeMs: number; prevHash?: string; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]}> = {};
     if (!data || !data.files || typeof data.files !== "object" || Array.isArray(data.files)) {
         addRootError("对端清单格式无效：缺少有效的 files 清单，远端目录状态未知");
     } else {
@@ -5128,6 +5374,7 @@ function parseLanRemoteListPayload(raw: unknown): LanRemoteListResult {
                 files[rel] = {
                     size: entry.size,
                     mtimeMs: entry.mtimeMs,
+                    ...(typeof entry.prevHash === "string" ? {prevHash: entry.prevHash.toLowerCase()} : {}),
                     ...(permissions !== undefined ? {permissions} : {}),
                     ...(ownershipParsed.ok && ownershipParsed.value !== undefined ? {ownership: ownershipParsed.value} : {}),
                     ...(xattrsParsed.ok && xattrsParsed.value !== undefined ? {xattrs: xattrsParsed.value} : {}),
@@ -5146,7 +5393,7 @@ const rootListCache = new Map<string, {
     at: number;
     revision: number;
     updatedAt: number;
-    files: Record<string, {size: number; mtimeMs: number; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]}>;
+    files: Record<string, {size: number; mtimeMs: number; prevHash?: string; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]}>;
 }>();
 const rootListInflight = new Map<string, Promise<LanRemoteListResult>>();
 const ROOT_LIST_CACHE_MS = 4000;
@@ -8574,6 +8821,12 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         const cached = rootListCache.get(cacheKey);
         if (cached && Date.now() - cached.at < ROOT_LIST_CACHE_MS
             && cached.revision === currentRevision && cached.updatedAt === (rev?.updatedAt || 0)) {
+            if (rootTask) {
+                try {
+                    const cachedBaseline = await loadBaseline(plugin);
+                    attachLanListPrevHashes(cached.files, cachedBaseline[rootId]);
+                } catch { /* 基线读取失败时按旧对端处理，不附带 prevHash */ }
+            }
             json(res, 200, {files: cached.files});
             return;
         }
@@ -8586,7 +8839,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 const nreq = reqNode();
                 const f = nreq("fs");
                 const pathMod = nreq("path");
-                const files: Record<string, {size: number; mtimeMs: number; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]}> = {};
+                const files: Record<string, {size: number; mtimeMs: number; prevHash?: string; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]}> = {};
                 const startedAt = Date.now();
                 const scanCollector = createLanListScanErrorCollector();
                 markAgentScan({running: true, dir: "", files: 0, startedAt});
@@ -8608,6 +8861,14 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 // 根目录本身不可读/消失：不能返回空清单（会被对端当成目录被清空并传播删除），直接按 500 报错。
                 const rootError = scanCollector.scanErrors.find(item => item.rel === "");
                 if (rootError) throw new Error(rootError.reason || "读取共享根目录失败");
+                // 0.6.655 参考 Syncthing d037681fd：给相对基线已变化的文件附带上一次同步的内容哈希，
+                // 让对端能识别「基于本机当前内容修改」而不再误判冲突。
+                if (rootTask) {
+                    try {
+                        const ownBaseline = await loadBaseline(plugin);
+                        attachLanListPrevHashes(files, ownBaseline[rootId]);
+                    } catch { /* 基线读取失败时保持旧清单格式 */ }
+                }
                 const clean = scanCollector.scanErrors.length === 0 && !scanCollector.truncated;
                 if (clean) {
                     rootListCache.set(cacheKey, {
@@ -11624,6 +11885,8 @@ export interface FileMeta {
     mtimeMs: number;
     /** 内容哈希(本地 sha256:…;OneDrive qx:/sha1:…)。两侧各与自己基线比较,不要求同算法 */
     hash?: string;
+    /** 上一版文件内容哈希(参考 Syncthing PreviousBlocksHash)：对端 /list 返回其修改前的内容哈希，用于判断新内容是否基于本机当前文件修改 */
+    prevHash?: string;
     /** POSIX 权限位 0o777（参考 Syncthing FileInfo.Permissions；Windows/移动端不产生该字段） */
     permissions?: number;
     /** POSIX 属主/属组元数据（参考 Syncthing FileInfo.PlatformData.Unix；仅 SyncOwnership/SendOwnership 扫描产生） */
@@ -13065,6 +13328,11 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             if (task.ignorePermissions === true) {
                 for (const entry of Object.values(files)) delete entry.permissions;
             }
+            // 0.6.655 参考 Syncthing d037681fd：附带相对基线已变化文件的上一版内容哈希
+            try {
+                const ownBaseline = await loadBaseline(plugin);
+                attachLanListPrevHashes(files, ownBaseline[taskId]);
+            } catch { /* 基线读取失败时按旧清单返回 */ }
             return {
                 files,
                 ...(listScanCollector.scanErrors.length ? {scanErrors: listScanCollector.scanErrors} : {}),
@@ -19510,6 +19778,25 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 });
                 continue;
             }
+        }
+        // 0.6.655 参考 Syncthing d037681fd（PreviousBlocksHash → InConflictWith）：
+        // 对端新内容的上一版哈希等于本机当前内容时，说明对端修改基于本机这份内容，
+        // 不再按「两侧都改」报冲突，直接拉取对端新版本覆盖本机原路径（不产生冲突副本）。
+        if (b && !explicitChoice && pullable && l.hash && r.prevHash && r.prevHash === l.hash) {
+            if (r.size > capFor(rel)) {
+                skipRel(rel, `超过上限 ${(capFor(rel) / 1024 / 1024).toFixed(0)}MB`);
+                plan(rel, "skip", l, r, "超过单文件上限");
+                continue;
+            }
+            plan(rel, "pull", l, r, "对端基于本机当前内容修改,无冲突");
+            if (!preview) {
+                queuePull(rel, r, () => commit(rel, refresh(b, l, r)));
+                await waitPullSlot();
+            } else {
+                report.pulled.push(rel);
+                commit(rel, refresh(b, l, r));
+            }
+            continue;
         }
         // 两侧都改:先尝试非重叠文本自动合并;失败再按逐项选择/任务级冲突策略裁决。
         if (!explicitChoice) {
