@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.733",
+        title: "共享下载落盘收尾取消防护",
+        body: [
+            "- 参考 LocalSend v2 共享下载与取消后不得继续写入落盘语义（复核参考仓库无新增可迁移提交）：共享下载客户端下载流结束后 finalize 在关闭 writer、选择同名目标、创建目标父目录、路径校验、改名落盘、回写时间与写历史之间存在多个 await；期间用户取消会由 onAbort 置 settled 并清理 .part，但 finalize 只检查入口 settled，仍会继续创建父目录、尝试改名，甚至在取消后写入下载历史",
+            "- 修复：src/api/lan-sync-temp.ts 新增 tempDownloadFinalizeCanProceed(settled, signal) 并在 finalize 每个 await（关闭 writer、pickDestinationAbsAsync、ensureTempDirAsync、两次根边界校验、moveIntoPlaceAsync、applyTempMtimeAsync）之后复查，取消/失败已 settled 或 signal.aborted 时立即停止，不再创建目标父目录、改名落盘或写历史；.part 清理仍由 cancel/fail 路径负责",
+            "- 测试钩子：新增 lanTempDownloadFinalizeCancel0733ForTestHook（桌面与移动端均 6 项：active_proceeds、settled_stops、aborted_signal_stops、aborted_and_settled_stops、no_signal_active_proceeds、no_signal_settled_stops）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.732",
         title: "prepare-upload 断连收口与槽位释放",
         body: [

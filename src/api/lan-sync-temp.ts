@@ -18592,6 +18592,29 @@ export interface LanTempLocalSendDownloadResult {
     savedDir: string;
 }
 
+/** 0.6.733：共享下载落盘收尾每步 await 后的存活性复查（取消/失败已 settled 后不得继续建目录、改名或写历史）。 */
+function tempDownloadFinalizeCanProceed(settled: boolean, signal?: AbortSignal): boolean {
+    return !settled && signal?.aborted !== true;
+}
+
+/** 0.6.733：共享下载落盘收尾取消防护测试钩子。 */
+export function lanTempDownloadFinalizeCancel0733ForTest(): Record<string, boolean> {
+    const map: Record<string, boolean> = {};
+    try {
+        const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        map.active_proceeds = tempDownloadFinalizeCanProceed(false, ctrl?.signal) === true;
+        map.settled_stops = tempDownloadFinalizeCanProceed(true, ctrl?.signal) === false;
+        if (ctrl) ctrl.abort();
+        map.aborted_signal_stops = tempDownloadFinalizeCanProceed(false, ctrl?.signal) === false;
+        map.aborted_and_settled_stops = tempDownloadFinalizeCanProceed(true, ctrl?.signal) === false;
+        map.no_signal_active_proceeds = tempDownloadFinalizeCanProceed(false, undefined) === true;
+        map.no_signal_settled_stops = tempDownloadFinalizeCanProceed(true, undefined) === false;
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
 /** 客户端：GET /api/localsend/v2/download 流式下载共享文件到本机接收目录（.part 临时文件 + 原子改名 + 同名策略 + 历史记录）。 */
 export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTempLocalSendDownloadOptions): Promise<LanTempLocalSendDownloadResult> {
     const base = normalizeLocalSendBase(baseUrl);
@@ -18672,6 +18695,7 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
             if (settled) return;
             try {
                 await closeLanTempPartWriterAsync(fs, writer);
+                if (!tempDownloadFinalizeCanProceed(settled, signal)) return;
                 const received = Number(receivedBytes);
                 if (opts.size != null && Number(opts.size) >= 0 && received !== Number(opts.size)) {
                     throw new Error(`下载文件大小不匹配（期望 ${opts.size} 字节，实际 ${received} 字节）`);
@@ -18685,11 +18709,18 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
                 }
                 const relClean = cleanTempRel(opts.fileName || "download.bin");
                 const dest = await pickDestinationAbsAsync(receiveDir, relClean, fs, pathMod, lanTempOverwriteEnabled(plugin));
+                // 0.6.733：取消/失败已在收尾 await 期间发生时，不再创建目标父目录、改名落盘或写历史。
+                if (!tempDownloadFinalizeCanProceed(settled, signal)) return;
                 await ensureTempDirAsync(fs, pathMod.dirname(dest.abs));
+                if (!tempDownloadFinalizeCanProceed(settled, signal)) return;
                 await lanTempAssertNativePathWithinRootAsync(receiveDir, dest.abs, dest.rel, fs, pathMod);
+                if (!tempDownloadFinalizeCanProceed(settled, signal)) return;
                 await lanTempAssertNativePathWithinRootAsync(receiveDir, partAbs, "下载临时文件", fs, pathMod);
+                if (!tempDownloadFinalizeCanProceed(settled, signal)) return;
                 await moveIntoPlaceAsync(fs, partAbs, dest.abs, dest.overwrite);
+                if (!tempDownloadFinalizeCanProceed(settled, signal)) return;
                 await applyTempMtimeAsync(fs, dest.abs, opts.mtimeMs, opts.atimeMs, opts.mtimeNs, opts.atimeNs);
+                if (!tempDownloadFinalizeCanProceed(settled, signal)) return;
                 const saved: LanTempSavedFile = {
                     rel: dest.rel,
                     path: dest.abs,
