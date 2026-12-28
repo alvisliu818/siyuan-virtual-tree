@@ -1735,7 +1735,7 @@ function expireIncomingPendingTransfer(plugin: any, id: string): boolean {
     state.error = "等待确认超时";
     state.updatedAt = Date.now();
     abortTempIncomingUploads(key);
-    removeDirQuiet(state.stagingDir);
+    scheduleRemoveDirQuiet(state.stagingDir);
     emitTempChanged((typeof window !== "undefined" ? (window as any)?.syfePlugin : null) || plugin, key, "expired", state);
     return true;
 }
@@ -6680,6 +6680,8 @@ export function formatLanTempSystemDateTime(ts: number, opts: {timeOnly?: boolea
     }
 }
 
+const tempDirCleanupTasks = new Set<Promise<void>>();
+
 function removeDirQuiet(abs: string): void {
     if (!abs) return;
     if (isSharedStoragePath(abs)) {
@@ -6691,6 +6693,56 @@ function removeDirQuiet(abs: string): void {
         if (!req) return;
         req("fs").rmSync(abs, {recursive: true, force: true});
     } catch { /* 忽略 */ }
+}
+
+/** 0.6.697：异步清理临时目录；共享存储路径走既有桥接，桌面端优先 fs.promises.rm 并保留同步回退。 */
+async function removeDirQuietPathAsync(abs: string, fsOverride?: any): Promise<void> {
+    if (!abs) return;
+    if (isSharedStoragePath(abs)) {
+        try { await sharedRemove(abs); } catch { /* 目录可能还不存在或已清理 */ }
+        return;
+    }
+    let fs = fsOverride;
+    if (!fs) {
+        try {
+            const req = getNativeRequire();
+            if (!req) return;
+            fs = req("fs");
+        } catch { return; }
+    }
+    const promises = fs?.promises;
+    if (promises && typeof promises.rm === "function") {
+        try { await promises.rm(abs, {recursive: true, force: true}); } catch { /* 忽略清理失败 */ }
+        return;
+    }
+    try { fs?.rmSync?.(abs, {recursive: true, force: true}); } catch { /* 忽略清理失败 */ }
+}
+
+/** 0.6.697：同步生命周期接口只登记后台异步清理，避免在 UI 线程同步删除暂存目录。 */
+function scheduleRemoveDirQuiet(abs: string, fsOverride?: any): void {
+    if (!abs) return;
+    const task = removeDirQuietPathAsync(abs, fsOverride).catch(() => { /* 清理静默 */ });
+    tempDirCleanupTasks.add(task);
+    void task.then(() => { tempDirCleanupTasks.delete(task); });
+}
+
+/** 0.6.697：等待所有后台临时目录清理任务结束（测试收尾/优雅退出用）。 */
+export async function flushLanTempDirCleanupAsync(): Promise<void> {
+    while (tempDirCleanupTasks.size > 0) {
+        try { await Promise.all(Array.from(tempDirCleanupTasks)); } catch { /* 忽略 */ }
+    }
+}
+
+/** 0.6.697：临时文本消息落盘优先 fs.promises，缺失时回退同步 fs（无原生 fs 环境不调用）。 */
+async function writeLanTempTextFileAsync(fs: any, dir: string, abs: string, content: string): Promise<void> {
+    const promises = fs?.promises;
+    if (promises && typeof promises.mkdir === "function" && typeof promises.writeFile === "function") {
+        await promises.mkdir(dir, {recursive: true});
+        await promises.writeFile(abs, content, "utf8");
+        return;
+    }
+    fs.mkdirSync(dir, {recursive: true});
+    fs.writeFileSync(abs, content, "utf8");
 }
 
 function isTerminalTempStatus(status: LanTempTransferStatus): boolean {
@@ -6756,7 +6808,7 @@ function failTempState(state: LanTempIncomingState, message: string, plugin: any
     state.error = message;
     state.updatedAt = Date.now();
     abortTempIncomingUploads(state.id);
-    removeDirQuiet(state.stagingDir);
+    scheduleRemoveDirQuiet(state.stagingDir);
     emitTempChanged(plugin, state.id, "failed", state);
 }
 
@@ -7518,7 +7570,7 @@ function finalizeLanTempTransferAcceptance(
     if (keptCount === 0) {
         state.status = "completed";
         state.error = "";
-        removeDirQuiet(state.stagingDir);
+        scheduleRemoveDirQuiet(state.stagingDir);
         emitTempChanged(plugin, state.id, "completed", state);
         return tempView(state);
     }
@@ -7537,7 +7589,7 @@ export function acceptLanTempTransfer(
     const state = incomingTransfers.get(String(id || ""));
     if (!state || state.status !== "pending") return state ? tempView(state) : null;
     if (typeof state.messagePreview === "string") {
-        removeDirQuiet(state.stagingDir);
+        scheduleRemoveDirQuiet(state.stagingDir);
         return completeLanTempMessageAcceptance(plugin, state);
     }
     try {
@@ -7601,7 +7653,7 @@ export function rejectLanTempTransfer(plugin: any, id: string): LanTempTransferV
     state.error = "接收方拒绝了请求";
     state.updatedAt = Date.now();
     abortTempIncomingUploads(state.id);
-    removeDirQuiet(state.stagingDir);
+    scheduleRemoveDirQuiet(state.stagingDir);
     emitTempChanged(plugin, state.id, "rejected", state);
     return tempView(state);
 }
@@ -7633,7 +7685,7 @@ export function cancelLanTempTransfer(plugin: any, id: string, opts?: {notifySen
     state.error = "传输已取消";
     state.updatedAt = Date.now();
     abortTempIncomingUploads(state.id);
-    removeDirQuiet(state.stagingDir);
+    scheduleRemoveDirQuiet(state.stagingDir);
     emitTempChanged(plugin, state.id, "cancelled", state);
     return tempView(state);
 }
@@ -7664,7 +7716,7 @@ export function cancelActiveLanTempTransfers(plugin: any, reason = "接收方已
         state.error = msg;
         state.updatedAt = Date.now();
         abortTempIncomingUploads(state.id);
-        removeDirQuiet(state.stagingDir);
+        scheduleRemoveDirQuiet(state.stagingDir);
         emitTempChanged(plugin, state.id, "cancelled", state);
         count++;
     }
@@ -7766,7 +7818,7 @@ export function resetLanTempState(): void {
     for (const id of Array.from(activeTempUploads.keys())) abortTempIncomingUploads(id);
     releaseAllIncomingPendingTimers();
     releaseAllIncomingAwakeHolds();
-    for (const state of incomingTransfers.values()) removeDirQuiet(state.stagingDir);
+    for (const state of incomingTransfers.values()) scheduleRemoveDirQuiet(state.stagingDir);
     incomingTransfers.clear();
     for (const out of outboundLocalSendSessions.values()) {
         try { out.abort(); } catch { /* 忽略 */ }
@@ -8470,7 +8522,7 @@ export async function handleLanTempRequest(
             state.error = String(body?.reason || "发送方已取消").slice(0, 200);
             state.updatedAt = Date.now();
             abortTempIncomingUploads(state.id);
-            removeDirQuiet(state.stagingDir);
+            await removeDirQuietPathAsync(state.stagingDir);
             emitTempChanged(plugin, state.id, "cancelled", state);
         }
         json(res, 200, tempStatusPayload(state));
@@ -9106,7 +9158,7 @@ export function handleLocalSendCancelNotification(plugin: any, sessionId: string
             state.error = "发送方已取消";
             state.updatedAt = Date.now();
             abortTempIncomingUploads(state.id);
-            removeDirQuiet(state.stagingDir);
+            scheduleRemoveDirQuiet(state.stagingDir);
             emitTempChanged(plugin, state.id, "cancelled", state);
             matched = true;
         }
@@ -9119,7 +9171,7 @@ export function handleLocalSendCancelNotification(plugin: any, sessionId: string
             state.error = "发送方已取消";
             state.updatedAt = Date.now();
             abortTempIncomingUploads(state.id);
-            removeDirQuiet(state.stagingDir);
+            scheduleRemoveDirQuiet(state.stagingDir);
             emitTempChanged(plugin, state.id, "cancelled", state);
             matched = true;
         }
@@ -12533,7 +12585,7 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                 state.status = "completed";
                 state.error = "";
                 state.updatedAt = Date.now();
-                removeDirQuiet(state.stagingDir);
+                await removeDirQuietPathAsync(state.stagingDir);
                 emitTempChanged(plugin, state.id, "completed", state);
             } else {
                 emitTempChanged(plugin, state.id, "progress", state);
@@ -12557,7 +12609,7 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
             state.status = "cancelled";
             state.error = String(args?.reason || "发送方已取消").slice(0, 200);
             state.updatedAt = Date.now();
-            removeDirQuiet(state.stagingDir);
+            await removeDirQuietPathAsync(state.stagingDir);
             emitTempChanged(plugin, state.id, "cancelled", state);
         }
         return tempStatusPayload(state);
@@ -18266,8 +18318,7 @@ export async function lanTempSendText(
     const dir = pathMod.join(base, `syfe-lantemp-text-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
     const abs = pathMod.join(dir, tempFileName);
     try {
-        fs.mkdirSync(dir, {recursive: true});
-        fs.writeFileSync(abs, content, "utf8");
+        await writeLanTempTextFileAsync(fs, dir, abs, content);
         const res = await lanTempSendPaths(conn, [abs], {
             ...opts,
             message: opts.message || "文本消息",
@@ -18281,7 +18332,7 @@ export async function lanTempSendText(
         });
         return {...res, text: content, tempFileName};
     } finally {
-        try { fs.rmSync(dir, {recursive: true, force: true}); } catch { /* 忽略清理失败 */ }
+        await removeDirQuietPathAsync(dir, fs);
     }
 }
 
@@ -22486,6 +22537,113 @@ export async function lanTempPickAsync0694ForTest(): Promise<any> {
                 big: bigThumb.reason, dir: dirThumb.reason, mobile: mobileThumb.reason});
     } catch (e: any) {
         checks.push({name: "pick_async_0694_exception", ok: false, detail: String(e?.stack || e)});
+    } finally {
+        if (tmpDir) {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+
+/** 0.6.697：快捷文本落盘/清理异步化与终态暂存目录后台清理队列自检。 */
+export async function lanTempIoAsync0697ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("temp_io_async_api_ready",
+        typeof writeLanTempTextFileAsync === "function"
+        && typeof removeDirQuietPathAsync === "function"
+        && typeof scheduleRemoveDirQuiet === "function"
+        && typeof flushLanTempDirCleanupAsync === "function",
+        {write: typeof writeLanTempTextFileAsync, remove: typeof removeDirQuietPathAsync, schedule: typeof scheduleRemoveDirQuiet});
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，临时文本落盘与目录清理异步化用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+    const runTimed = async <T>(fn: () => Promise<T>): Promise<{value: T; ticks: number}> => {
+        let ticks = 0;
+        const timer = setInterval(() => { ticks++; }, 2);
+        try {
+            const value = await fn();
+            return {value, ticks};
+        } finally {
+            clearInterval(timer);
+        }
+    };
+    let tmpDir = "";
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-io0697-"));
+        const dir = pathMod.join(tmpDir, "text-dir");
+        const file = pathMod.join(dir, "message-0697.txt");
+        const slowFs: any = {
+            promises: {
+                mkdir: async (...args: any[]) => { await delay(12); return fs.promises.mkdir(...args); },
+                writeFile: async (...args: any[]) => { await delay(12); return fs.promises.writeFile(...args); },
+                rm: async (...args: any[]) => { await delay(12); return fs.promises.rm(...args); },
+            },
+        };
+        const writeTimed = await runTimed(() => writeLanTempTextFileAsync(slowFs, dir, file, "HELLO-0697"));
+        const wrote = fs.existsSync(file) && fs.readFileSync(file, "utf8") === "HELLO-0697";
+        const rmTimed = await runTimed(() => removeDirQuietPathAsync(dir, slowFs));
+        const removed = !fs.existsSync(dir);
+        rec("temp_text_file_async_yields_and_cleans",
+            writeTimed.value === undefined && wrote && writeTimed.ticks >= 1
+            && rmTimed.value === undefined && removed && rmTimed.ticks >= 1,
+            {wrote, removed, writeTicks: writeTimed.ticks, rmTicks: rmTimed.ticks});
+
+        const syncOps: string[] = [];
+        const syncOnlyFs: any = {
+            mkdirSync: (d: string) => { syncOps.push("mkdir:" + d); },
+            writeFileSync: (f: string, _content: string, enc: string) => { syncOps.push("write:" + pathMod.basename(f) + ":" + enc); },
+            rmSync: (d: string, opts: any) => { syncOps.push("rm:" + pathMod.basename(d) + ":" + (opts?.recursive === true)); },
+        };
+        await writeLanTempTextFileAsync(syncOnlyFs, "/x/dir", "/x/dir/a.txt", "abc");
+        await removeDirQuietPathAsync("/x/dir", syncOnlyFs);
+        const rejectFs: any = {
+            promises: {
+                mkdir: async () => { throw new Error("mkdir failed"); },
+                writeFile: async () => { /* 不应执行 */ },
+                rm: async () => { throw new Error("rm busy"); },
+            },
+        };
+        let writeRejected = false;
+        try { await writeLanTempTextFileAsync(rejectFs, "/y", "/y/a.txt", "abc"); } catch { writeRejected = true; }
+        let cleanupRejected = false;
+        try { await removeDirQuietPathAsync("/y", rejectFs); } catch { cleanupRejected = true; }
+        rec("temp_text_file_sync_fallback_and_errors",
+            syncOps.join(",") === "mkdir:/x/dir,write:a.txt:utf8,rm:dir:true"
+            && writeRejected && !cleanupRejected,
+            {syncOps, writeRejected, cleanupRejected});
+
+        const rmCalls: string[] = [];
+        let releaseGate: () => void = () => { /* 占位 */ };
+        const gate = new Promise<void>(resolve => { releaseGate = resolve; });
+        const gatedFs: any = {
+            promises: {
+                rm: async (p: string) => { rmCalls.push(p); await gate; },
+            },
+        };
+        const beforeCount = tempDirCleanupTasks.size;
+        scheduleRemoveDirQuiet("/fake/one", gatedFs);
+        scheduleRemoveDirQuiet("/fake/two", gatedFs);
+        scheduleRemoveDirQuiet("/fake/bad", {
+            promises: { rm: async () => { throw new Error("busy"); } },
+        });
+        const pendingNow = tempDirCleanupTasks.size - beforeCount;
+        releaseGate();
+        await flushLanTempDirCleanupAsync();
+        const afterCount = tempDirCleanupTasks.size;
+        rec("temp_cleanup_schedule_tracks_and_finishes",
+            pendingNow >= 3 && afterCount === 0 && rmCalls.length === 2
+            && rmCalls.includes("/fake/one") && rmCalls.includes("/fake/two"),
+            {pendingNow, afterCount, rmCalls});
+    } catch (e: any) {
+        checks.push({name: "temp_io_async_0697_exception", ok: false, detail: String(e?.stack || e)});
     } finally {
         if (tmpDir) {
             try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }

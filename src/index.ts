@@ -603,6 +603,7 @@ import {
     lanTempDuplicateUpload0623ForTest,
     lanTempFavoritePin0581ForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
+    lanTempIoAsync0697ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -14918,6 +14919,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const skipped = audit?.skipped === true && watch?.skipped === true;
         const skippedReason = [audit?.skippedReason, watch?.skippedReason].filter(Boolean).join("；");
         return {ok, skipped, skippedReason, checks};
+    }
+
+    /** 测试用：0.6.697 临时文本落盘/清理异步化与终态暂存目录后台清理队列。 */
+    async lanTempIoAsync0697ForTestHook(): Promise<any> {
+        return await lanTempIoAsync0697ForTest();
     }
 
     /** 测试用：0.6.694 配置备份目录读写异步化与插件包装方法。 */

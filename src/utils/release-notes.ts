@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.697",
+        title: "临时文本落盘与终态清理异步化",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的异步 IO 行为（本次复核 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 本地 581a252fd / 远端 41437745c、LocalSend 本地 c9c3e3fc0 / 远端 0ec50e582，上游无新增可迁移提交，本轮为插件自身审计）：0.6.696 已异步化同步实时监听与事件审计，但临时收发仍有同步阻塞热点——`lanTempSendText` 桌面端发送快捷文本时用 `fs.mkdirSync/writeFileSync` 写暂存文件并在 `finally` 用 `fs.rmSync` 清理；临时接收终态（超时、失败、拒绝、取消、消息接受、自动清理、重置及移动端 agent 完成/取消）仍直接调用 `removeDirQuiet` 同步 `rmSync` 删除暂存目录，暂存大文件残留或慢盘时会阻塞渲染进程与网络回调",
+            "- 快捷文本落盘异步化：`src/api/lan-sync-temp.ts` 新增 `writeLanTempTextFileAsync`（优先 `fs.promises.mkdir/writeFile`，缺失 promises 回退同步）与 `removeDirQuietPathAsync`（共享存储路径沿用 `sharedRemove`，桌面端优先 `fs.promises.rm`，缺失回退 `rmSync`，清理失败静默）；`lanTempSendText` 改用二者，移动端无 Node fs 的虚拟文件发送分支保持不变",
+            "- 终态清理后台队列：新增 `scheduleRemoveDirQuiet` / `tempDirCleanupTasks` / `flushLanTempDirCleanupAsync`，`expireIncomingPendingTransfer`、`failTempState`、`acceptLanTempTransfer`、`rejectLanTempTransfer`、`cancelLanTempTransfer`、`cancelActiveLanTempTransfers`、`resetLanTempState` 与发送方取消通知等同步生命周期入口改为登记后台异步清理；HTTP 取消、agent 完成/取消等异步路径直接 `await removeDirQuietPathAsync`，避免同步 `rmSync`",
+            "- 新增 `lanTempIoAsync0697ForTest` / `lanTempIoAsync0697ForTestHook` 自检（桌面 4 项、移动端 1 项且 `skipped:true`）：`temp_io_async_api_ready`、`temp_text_file_async_yields_and_cleans`、`temp_text_file_sync_fallback_and_errors`、`temp_cleanup_schedule_tracks_and_finishes`；注入延迟 promises 验证文本写入/目录清理让出事件循环与真实文件读写删除、同步回退与错误分支、后台清理队列跟踪/异常静默/收尾清空",
+            "- 全部改动并入现有 `src/api/lan-sync-temp.ts` 与 `src/index.ts`，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.696",
         title: "实时监听元数据判定与事件审计异步化",
         body: [
