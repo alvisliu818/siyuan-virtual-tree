@@ -625,7 +625,7 @@ import {WsConn as LanRevisionWsConn, LAN_REVISION_WS_MAX_MESSAGE_BYTES} from "./
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync, getOdSyncState} from "./api/onedrive-sync";
 import {flushOdVersions, listOdVersions, removeOdVersion} from "./api/od-versions";
 import {clearLanTombstones, listLanTombstones, LAN_TOMBSTONE_DEFAULT_RETENTION_DAYS, normalizeLanTombstoneRetentionDays, lanTombstoneRetentionDays, lanTombstoneRetentionMs, describeLanTombstoneRetention, isLanTombstoneExpired} from "./api/lan-sync-tombstones";
-import {lanEncryptionSupported} from "./api/lan-sync-crypto";
+import {lanEncryptionSupported, lanSyncCryptoAsync0710ForTest} from "./api/lan-sync-crypto";
 import {openOdSyncDialog} from "./components/od-sync-dialog";
 import {openOdRecoveryDialog} from "./components/od-recovery-dialog";
 import {buildLanQrPayloadWithPin, decodeLanQrFromImageData, decodeLanQrImageDataUrl, openLanDeviceIdDialog, openLanPairingDialog, openLanQrCodeDialog, openLanTextZoomDialog, parseLanScannedQrPayload, readLanDeviceIdDialogSnapshot, readLanQrDialogSnapshot, readLanZoomDialogSnapshot} from "./components/lan-sync-pairing-dialog";
@@ -15093,6 +15093,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             res.ok = res.checks.every((c: any) => c.pass === true || c.ok === true);
         }
         return res;
+    }
+
+    /** 测试用：0.6.710 文件夹加密密钥派生与 AES-256-GCM 异步化（不阻塞事件循环、旧密文互通、篡改/AAD 拒绝）。 */
+    async lanSyncCryptoAsync0710ForTestHook(): Promise<any> {
+        return lanSyncCryptoAsync0710ForTest();
     }
 
     /** 测试用：0.6.694 配置备份目录读写异步化与插件包装方法。 */

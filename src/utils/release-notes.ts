@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.710",
+        title: "文件夹加密密钥派生与 AES-GCM 异步化",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的非阻塞界面行为（复核参考仓库无新增可迁移提交）：接收端加密镜像的 PBKDF2 密钥派生仍用 crypto.pbkdf2Sync（100000 次迭代），AES-256-GCM 分块/索引加解密虽有 async 签名但仍走 Node 同步 createCipheriv / createDecipheriv，大文件、多块或大索引加解密时占用界面线程",
+            "- 密钥派生异步化：src/api/lan-sync-crypto.ts 的 deriveLanFolderEncKey 在桌面端优先调用 crypto.pbkdf2 异步回调（libuv 线程池），移动端/无 Node 回调环境使用 WebCrypto deriveBits，极旧环境保留 pbkdf2Sync 同步回退；三种路径派生出的 32 字节密钥完全一致，密码为空仍报错",
+            "- AES-GCM 异步优先：encryptLanFolderBytes / decryptLanFolderBytes 通过 subtle() 优先使用桌面端 Node WebCrypto（libuv 线程池异步；实测 Electron 渲染进程自带 WebCrypto 的 AES-GCM 仍会占用界面线程）与移动端浏览器 WebCrypto subtle 异步加解密，缺失时回退 Node createCipheriv / createDecipheriv；密文布局保持 iv || ciphertext || tag、12 字节随机 nonce、16 字节标签与 AAD 绑定，旧版 Node 加密的密文与索引可无缝解密，篡改/AAD 错误照旧拒绝",
+            "- 测试钩子：新增 lanSyncCryptoAsync0710ForTestHook（桌面 6 项：crypto_async_api_ready、pbkdf2_async_vector_parity、pbkdf2_async_nonblocking、aes_cross_version_node_cipher_compat、aes_async_roundtrip_and_tamper、aes_async_nonblocking；移动端 4 项：就绪、PBKDF2 固定向量、旧密文互通、AES 往返与篡改/AAD 拒绝）：验证事件循环计时器在 PBKDF2 与 16 MiB 块加密期间先触发，异步结果与同步向量/旧密文完全一致",
+            "- 范围：全部改动并入现有 src/api/lan-sync-crypto.ts 与 src/index.ts，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.709",
         title: "Wi‑Fi 探测异步化与设置页异步刷新",
         body: [

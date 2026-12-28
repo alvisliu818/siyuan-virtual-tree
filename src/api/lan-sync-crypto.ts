@@ -26,6 +26,12 @@ function reqNode(): any | null {
 }
 
 function subtle(): any | null {
+    // 0.6.710：桌面端优先 Node WebCrypto（libuv 线程池异步执行），实测渲染进程 WebCrypto 的 AES-GCM 仍会占用界面线程；
+    // 移动端无 Node 时再使用浏览器 WebCrypto。
+    try {
+        const node = reqNode();
+        if (node?.webcrypto?.subtle) return node.webcrypto.subtle;
+    } catch { /* 忽略 */ }
     try {
         return (globalThis as any).crypto?.subtle || null;
     } catch {
@@ -182,14 +188,29 @@ export async function deriveLanFolderEncKey(taskId: string, password: string): P
     if (!pass) throw new Error("加密密码不能为空");
     const salt = new TextEncoder().encode(`syfe-lan-folder-enc-v1:${String(taskId || "")}`);
     const node = reqNode();
-    if (node?.pbkdf2Sync) {
-        return new Uint8Array(node.pbkdf2Sync(Buffer.from(pass, "utf8"), Buffer.from(salt), LAN_FOLDER_ENC_KDF_ITERATIONS, 32, "sha256"));
+    // 0.6.710：桌面端优先走 crypto.pbkdf2 异步回调（libuv 线程池），避免 100000 次 PBKDF2 同步阻塞界面线程。
+    if (node && typeof node.pbkdf2 === "function") {
+        return await new Promise<Uint8Array>((resolve, reject) => {
+            try {
+                node.pbkdf2(Buffer.from(pass, "utf8"), Buffer.from(salt), LAN_FOLDER_ENC_KDF_ITERATIONS, 32, "sha256",
+                    (err: any, derivedKey: any) => {
+                        if (err) reject(err);
+                        else resolve(new Uint8Array(derivedKey));
+                    });
+            } catch (e) {
+                reject(e);
+            }
+        });
     }
     const s = subtle();
     if (s?.importKey && s?.deriveBits) {
         const baseKey = await s.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveBits"]);
         const bits = await s.deriveBits({name: "PBKDF2", salt, iterations: LAN_FOLDER_ENC_KDF_ITERATIONS, hash: "SHA-256"}, baseKey, 256);
         return new Uint8Array(bits);
+    }
+    // 极旧环境（无异步 pbkdf2 且无 WebCrypto）保留同步回退，密钥字节与异步路径完全一致。
+    if (node?.pbkdf2Sync) {
+        return new Uint8Array(node.pbkdf2Sync(Buffer.from(pass, "utf8"), Buffer.from(salt), LAN_FOLDER_ENC_KDF_ITERATIONS, 32, "sha256"));
     }
     throw new Error("当前环境不支持加密(需要 WebCrypto 或桌面端 Node)");
 }
@@ -221,6 +242,13 @@ export function lanFolderEncIndexAad(): Uint8Array {
 /** 加密一段明文字节（含 nonce 前缀与 GCM 标签）；aad 绑定路径与块序号，防止密文块调换。 */
 export async function encryptLanFolderBytes(plain: Uint8Array, key: Uint8Array, aad: Uint8Array): Promise<Uint8Array> {
     const iv = randomBytes(LAN_FOLDER_ENC_IV_BYTES);
+    // 0.6.710：优先 WebCrypto 异步实现，4 MiB 块加密/大索引加密期间让出界面线程；密文布局仍为 iv || ciphertext || tag。
+    const s = subtle();
+    if (s?.importKey && s?.encrypt) {
+        const cryptoKey = await s.importKey("raw", key, {name: "AES-GCM"}, false, ["encrypt"]);
+        const out = new Uint8Array(await s.encrypt({name: "AES-GCM", iv, additionalData: aad, tagLength: 128}, cryptoKey, plain));
+        return concatBytes([iv, out]);
+    }
     const node = reqNode();
     if (node?.createCipheriv) {
         const cipher = node.createCipheriv("aes-256-gcm", Buffer.from(key), Buffer.from(iv));
@@ -228,12 +256,6 @@ export async function encryptLanFolderBytes(plain: Uint8Array, key: Uint8Array, 
         const enc = Buffer.concat([cipher.update(Buffer.from(plain)), cipher.final()]);
         const tag = cipher.getAuthTag();
         return concatBytes([iv, new Uint8Array(enc), new Uint8Array(tag)]);
-    }
-    const s = subtle();
-    if (s?.importKey && s?.encrypt) {
-        const cryptoKey = await s.importKey("raw", key, {name: "AES-GCM"}, false, ["encrypt"]);
-        const out = new Uint8Array(await s.encrypt({name: "AES-GCM", iv, additionalData: aad, tagLength: 128}, cryptoKey, plain));
-        return concatBytes([iv, out]);
     }
     throw new Error("当前环境不支持加密");
 }
@@ -243,6 +265,12 @@ export async function decryptLanFolderBytes(enc: Uint8Array, key: Uint8Array, aa
     if (!(enc instanceof Uint8Array) || enc.length < LAN_FOLDER_ENC_OVERHEAD) throw new Error("加密数据块格式无效");
     const iv = enc.slice(0, LAN_FOLDER_ENC_IV_BYTES);
     const body = enc.slice(LAN_FOLDER_ENC_IV_BYTES);
+    // 0.6.710：优先 WebCrypto 异步解密（与 Node 路径密文布局兼容），大索引/多块拉取期间不阻塞界面线程。
+    const s = subtle();
+    if (s?.importKey && s?.decrypt) {
+        const cryptoKey = await s.importKey("raw", key, {name: "AES-GCM"}, false, ["decrypt"]);
+        return new Uint8Array(await s.decrypt({name: "AES-GCM", iv, additionalData: aad, tagLength: 128}, cryptoKey, body));
+    }
     const node = reqNode();
     if (node?.createDecipheriv) {
         const data = body.slice(0, body.length - LAN_FOLDER_ENC_TAG_BYTES);
@@ -252,11 +280,6 @@ export async function decryptLanFolderBytes(enc: Uint8Array, key: Uint8Array, aa
         decipher.setAuthTag(Buffer.from(tag));
         const plain = Buffer.concat([decipher.update(Buffer.from(data)), decipher.final()]);
         return new Uint8Array(plain);
-    }
-    const s = subtle();
-    if (s?.importKey && s?.decrypt) {
-        const cryptoKey = await s.importKey("raw", key, {name: "AES-GCM"}, false, ["decrypt"]);
-        return new Uint8Array(await s.decrypt({name: "AES-GCM", iv, additionalData: aad, tagLength: 128}, cryptoKey, body));
     }
     throw new Error("当前环境不支持解密");
 }
@@ -303,4 +326,118 @@ export function lanFolderEncPlainOffsetFromCipher(plainSize: number, cipherOffse
     const have = Math.max(0, Math.floor(Number(cipherOffset) || 0));
     const fullChunks = Math.floor(have / (LAN_FOLDER_ENC_CHUNK_BYTES + LAN_FOLDER_ENC_OVERHEAD));
     return Math.max(0, Math.min(size, fullChunks * LAN_FOLDER_ENC_CHUNK_BYTES));
+}
+
+/**
+ * 0.6.710 测试钩子：文件夹加密密钥派生与 AES-256-GCM 异步化。
+ * 覆盖：异步接口就绪、PBKDF2 向量与旧同步实现一致、PBKDF2 不阻塞事件循环（桌面 Node 回调路径）、
+ * 旧版 Node 密文与新异步实现互通、AES-GCM 往返与篡改/AAD 拒绝、16 MiB 块加密不阻塞事件循环（桌面）。
+ */
+export async function lanSyncCryptoAsync0710ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail !== undefined ? {detail} : {})});
+    };
+    rec("crypto_async_api_ready",
+        typeof deriveLanFolderEncKey === "function"
+        && typeof encryptLanFolderBytes === "function"
+        && typeof decryptLanFolderBytes === "function");
+    const nodeCrypto = reqNode();
+    const s = subtle();
+    if (!nodeCrypto && !(s?.importKey && s?.deriveBits)) {
+        const reason = "当前环境无 Node crypto 或 WebCrypto，跳过异步加密用例";
+        return {skipped: true, skippedReason: reason, reason, checks, ok: checks.every(c => c.pass)};
+    }
+    const now = (): number => (typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now());
+    const hexToBytes = (hex: string): Uint8Array => {
+        const out = new Uint8Array(Math.floor(hex.length / 2));
+        for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+        return out;
+    };
+    const equalBytes = (a: Uint8Array, b: Uint8Array): boolean => {
+        if (a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+        return true;
+    };
+    const timerLead = async (run: () => Promise<any>, timerMs = 1): Promise<{elapsed: number; timerAt: number; value: any}> => {
+        const t0 = now();
+        let timerAt = -1;
+        const timerP = new Promise<void>(resolve => {
+            setTimeout(() => { timerAt = now() - t0; resolve(); }, timerMs);
+        });
+        const value = await run();
+        const elapsed = now() - t0;
+        await timerP;
+        return {elapsed, timerAt, value};
+    };
+    try {
+        // 与旧同步实现 pbkdf2Sync 的固定向量一致（task-crypto-0710 / pw-0710）。
+        const key = await deriveLanFolderEncKey("task-crypto-0710", "pw-0710");
+        const keyHex = bytesToHex(key);
+        rec("pbkdf2_async_vector_parity",
+            keyHex === "c0b4b9581317874464a77f39ef6306801f1647643e1787bc5eccd01fc72101d8" && key.length === 32,
+            {keyHex});
+
+        if (nodeCrypto) {
+            let best = {elapsed: 0, timerAt: -1};
+            for (let attempt = 0; attempt < 2; attempt++) {
+                const m = await timerLead(() => deriveLanFolderEncKey("task-crypto-0710", "pw-0710"));
+                if (m.elapsed - m.timerAt > best.elapsed - best.timerAt) best = {elapsed: m.elapsed, timerAt: m.timerAt};
+                if (m.elapsed - m.timerAt >= 2) break;
+            }
+            rec("pbkdf2_async_nonblocking",
+                best.timerAt >= 0 && best.elapsed - best.timerAt >= 1,
+                {elapsed: Math.round(best.elapsed * 10) / 10, timerAt: Math.round(best.timerAt * 10) / 10});
+        }
+
+        // 旧 Node createCipheriv 生成的固定密文（iv 00..0b + 密文 + 标签）可被新实现的 WebCrypto 路径解开。
+        const vecKey = Uint8Array.from({length: 32}, (_, i) => i);
+        const vecPlain = await decryptLanFolderBytes(
+            hexToBytes("000102030405060708090a0b7733e428f1d0f42cb578f6e9d28d1d0b14da336805a3faf997c86b1bfcc9c172"),
+            vecKey,
+            new TextEncoder().encode("aad-0710"),
+        );
+        rec("aes_cross_version_node_cipher_compat",
+            new TextDecoder().decode(vecPlain) === "0123456789abcdef" && vecPlain.length === 16,
+            {plain: new TextDecoder().decode(vecPlain)});
+
+        const plain = new Uint8Array(96 * 1024);
+        for (let i = 0; i < plain.length; i++) plain[i] = (i * 31 + 7) & 255;
+        const aad = new TextEncoder().encode("syfe-0710-roundtrip");
+        const aesKey = await deriveLanFolderEncKey("task-crypto-0710-r", "pw-r-0710");
+        const ct = await encryptLanFolderBytes(plain, aesKey, aad);
+        const dec = await decryptLanFolderBytes(ct, aesKey, aad);
+        let tamperRejected = false;
+        try {
+            const bad = ct.slice();
+            bad[bad.length - 1] ^= 1;
+            await decryptLanFolderBytes(bad, aesKey, aad);
+        } catch { tamperRejected = true; }
+        let aadRejected = false;
+        try {
+            await decryptLanFolderBytes(ct, aesKey, new TextEncoder().encode("syfe-0710-other-aad"));
+        } catch { aadRejected = true; }
+        rec("aes_async_roundtrip_and_tamper",
+            ct.length === plain.length + LAN_FOLDER_ENC_OVERHEAD && equalBytes(dec, plain) && tamperRejected && aadRejected,
+            {cipherLen: ct.length, plainLen: plain.length, roundtrip: equalBytes(dec, plain), tamperRejected, aadRejected});
+
+        if (nodeCrypto) {
+            const big = new Uint8Array(16 * 1024 * 1024);
+            big.fill(7);
+            const bigAad = new TextEncoder().encode("syfe-0710-big");
+            let best = {elapsed: 0, timerAt: -1, okLen: false};
+            for (let attempt = 0; attempt < 2; attempt++) {
+                const m = await timerLead(() => encryptLanFolderBytes(big, aesKey, bigAad));
+                const okLen = m.value?.length === big.length + LAN_FOLDER_ENC_OVERHEAD;
+                if (m.elapsed - m.timerAt > best.elapsed - best.timerAt) best = {elapsed: m.elapsed, timerAt: m.timerAt, okLen};
+                if (okLen && m.elapsed - m.timerAt >= 1) break;
+            }
+            rec("aes_async_nonblocking",
+                best.okLen && best.timerAt >= 0 && best.elapsed - best.timerAt >= 1,
+                {elapsed: Math.round(best.elapsed * 10) / 10, timerAt: Math.round(best.timerAt * 10) / 10, okLen: best.okLen});
+        }
+    } catch (e: any) {
+        rec("crypto_async_hook_error", false, {error: String(e?.stack || e)});
+    }
+    return {ok: checks.every(c => c.pass), checks};
 }
