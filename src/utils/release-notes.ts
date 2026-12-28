@@ -252,6 +252,18 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.714",
+        title: "局域网互传 HTTPS 证书身份异步生成与重置",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的非阻塞界面行为（复核参考仓库无新增可迁移提交）：LocalSend HTTPS/mTLS 旁路首次启用、重置证书身份或首次 TLS 互传时，getLocalSendIdentity / resetLocalSendIdentity 仍同步调用 crypto.generateKeyPairSync(\"rsa\", 2048) 生成 RSA-2048 自签证书，生成密钥期间会阻塞界面线程",
+            "- 异步生成证书：src/api/lan-sync-discovery.ts 新增 generateLocalSendIdentityAsync，桌面端优先使用 Node crypto.generateKeyPair 异步回调（libuv 线程池），再复用与同步版完全相同的 DER 自签证书构造逻辑（CN=LocalSend User、1975~4096、无扩展、SHA-256(DER) 大写指纹）；移动端保持“局域网互传 HTTPS 证书生成需要思源桌面端”的明确报错",
+            "- 异步读取与并发复用：新增 getLocalSendIdentityAsync，与同步版共用已有身份解析与配置提交逻辑（自定义证书优先、损坏自动回退、配置指纹与异步保存语义不变）；并发调用复用同一个在途 Promise，测试重置或重置身份使旧在途生成失效，不会覆盖新身份",
+            "- 接入异步链路：startLocalSendHttpsServer、restartLocalSendHttpsServer 自动身份核验、resetLocalSendIdentity、openLocalSendTlsSocket 与 LocalSend 发送 prepare-upload 的本机 HTTPS 身份读取改为 await 异步版；同步 getLocalSendIdentity 保留兼容",
+            "- 测试钩子：新增 lanSyncIdentityAsync0714ForTestHook（桌面 3 项：identity_async_generate_and_validate、identity_async_nonblocking、identity_async_cache_dedupe；移动端 3 项：校验异步生成按平台拒绝且 getLocalSendIdentityAsync 返回 null，桌面专属用例按平台跳过），验证异步生成证书可被 validateCustomLocalSendIdentity 通过、RSA-2048 生成期间 1ms 计时器先触发、并发读取复用同一身份并写入配置",
+            "- 范围：全部改动并入现有 src/api/lan-sync-discovery.ts、src/api/lan-sync.ts、src/api/lan-sync-temp.ts 与 src/index.ts，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.713",
         title: "远程内容 SHA-1 校验桌面端优先异步线程池",
         body: [

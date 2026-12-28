@@ -16,7 +16,7 @@ import {decodeBase64} from "../utils/base64";
 import {formatLanFileSize, withLanOutgoingHeaders} from "../utils/lan-links";
 import {isSharedStorageBridgeAvailable, sharedListDir, sharedMkdir, sharedReadRange, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
 import {localHttp, localHttpProxyForTest, resetLocalHttpProxyModeForTest, sanitizeLocalHttpUrlForError} from "./search-service";
-import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, decodeLanScopedIpv6Host, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel, getLanDeviceDiscoveryRecord, recordLanDiscoveryDebugLog, announceLanDiscoveryNow, getLanDiscoveryConfirmationCount, resetLanDiscoveryStoreForTest, clearLanPeers, listLanPeers, setLanDiscoveryFavoriteAliasUpdater, setLanDiscoveryLocalSendAnnouncementHandler, injectLanLocalSendAnnouncementForTest, sanitizeLanRemoteSingleLineText, sanitizeLanRemoteMultiLineText, normalizeLanRemoteAlias} from "./lan-sync-discovery";
+import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, decodeLanScopedIpv6Host, getLocalSendIdentity, getLocalSendIdentityAsync, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel, getLanDeviceDiscoveryRecord, recordLanDiscoveryDebugLog, announceLanDiscoveryNow, getLanDiscoveryConfirmationCount, resetLanDiscoveryStoreForTest, clearLanPeers, listLanPeers, setLanDiscoveryFavoriteAliasUpdater, setLanDiscoveryLocalSendAnnouncementHandler, injectLanLocalSendAnnouncementForTest, sanitizeLanRemoteSingleLineText, sanitizeLanRemoteMultiLineText, normalizeLanRemoteAlias} from "./lan-sync-discovery";
 import {recordLanHttpLog, recordLanVerbose} from "./lan-sync-events";
 import {getScreenAwakeMode, holdScreenAwake, screenAwakeHoldCount} from "../utils/screen-awake";
 
@@ -13885,7 +13885,7 @@ function hasLocalSendNativeHttp(): boolean {
 
 /** 与 LocalSend 客户端一致：先以本机自签证书（同时作客户端证书）完成 mTLS 握手，
  *  在发送任何 HTTP 字节前校验对端自签证书签名/有效期，并按发现公告的指纹 pin。 */
-function openLocalSendTlsSocket(
+async function openLocalSendTlsSocket(
     ep: LocalSendEndpointInfo,
     expectedFingerprint: string | undefined,
     timeoutMs: number,
@@ -13894,7 +13894,7 @@ function openLocalSendTlsSocket(
     const nodeReq = getNativeRequire();
     const tlsMod = nodeReq?.("tls");
     if (!tlsMod) return Promise.reject(new Error("第三方互传 HTTPS 需要思源桌面端"));
-    const identity = getLocalSendIdentity((globalThis as any)?.syfePlugin);
+    const identity = await getLocalSendIdentityAsync((globalThis as any)?.syfePlugin);
     if (!identity) return Promise.reject(new Error("无法读取本机局域网互传 HTTPS 证书"));
     return new Promise((resolve, reject) => {
         let settled = false;
@@ -17102,7 +17102,7 @@ async function lanTempLocalSendSendPaths(
     }
     const pin = normalizeLanTempPin(opts.pin ?? conn.pin) || undefined;
     const httpsEndpoint = getLocalSendHttpsEndpoint();
-    const httpsIdentity = httpsEndpoint.port > 0 ? getLocalSendIdentity(sendPlugin) : null;
+    const httpsIdentity = httpsEndpoint.port > 0 ? await getLocalSendIdentityAsync(sendPlugin) : null;
     const info = {
         alias: lanDeviceDisplayName(sendPlugin),
         version: LOCALSEND_PROTOCOL_VERSION,

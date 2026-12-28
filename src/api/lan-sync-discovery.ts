@@ -151,7 +151,9 @@ const LS_CUSTOM_FP_KEY = "lanTempLocalSendCustomFingerprint";
 // 同时避免过大输入占用配置与渲染进程内存）。
 const LS_CUSTOM_PEM_MAX_BYTES = 64 * 1024;
 const LS_HTTPS_DEFAULT_PORT = 53317;
-let lsIdentityCache: {certPem: string; keyPem: string; fingerprint: string; custom?: boolean} | null = null;
+let lsIdentityCache: LocalSendIdentity | null = null;
+let lsIdentityPending: Promise<LocalSendIdentity | null> | null = null;
+let lsIdentityEpoch = 0;
 let lsIdentityCustom = false;
 let lsIdentityCustomError = "";
 interface LocalSendIdentityApplySnapshot {
@@ -231,12 +233,15 @@ function lsDerPem(der: Buffer, label: string): string {
     return `-----BEGIN ${label}-----\n${b64.join("\n")}\n-----END ${label}-----\n`;
 }
 
-/** 生成一张 LocalSend 兼容的 RSA-2048 自签证书（CN=LocalSend User、1975~4096、无扩展）。 */
-export function generateLocalSendIdentity(): {certPem: string; keyPem: string; fingerprint: string} {
-    const req = getNativeRequire();
-    const crypto = req?.("crypto");
-    if (!crypto) throw new Error("局域网互传 HTTPS 证书生成需要思源桌面端");
-    const {privateKey, publicKey} = crypto.generateKeyPairSync("rsa", {modulusLength: 2048});
+interface LocalSendIdentity {
+    certPem: string;
+    keyPem: string;
+    fingerprint: string;
+    custom?: boolean;
+}
+
+/** 由已生成的 RSA 密钥对构造 LocalSend 兼容自签证书（CN=LocalSend User、1975~4096、无扩展）。 */
+function buildLocalSendIdentityFromKeyPair(crypto: any, privateKey: any, publicKey: any): {certPem: string; keyPem: string; fingerprint: string} {
     const spkiDer: Buffer = publicKey.export({type: "spki", format: "der"});
     const sha256WithRsa = Buffer.from([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]);
     const cnOid = Buffer.from([0x55, 0x04, 0x03]);
@@ -260,6 +265,50 @@ export function generateLocalSendIdentity(): {certPem: string; keyPem: string; f
     const certPem = lsDerPem(certDer, "CERTIFICATE");
     const fingerprint = crypto.createHash("sha256").update(certDer).digest("hex").toUpperCase();
     return {certPem, keyPem, fingerprint};
+}
+
+/** 生成一张 LocalSend 兼容的 RSA-2048 自签证书（CN=LocalSend User、1975~4096、无扩展）。 */
+export function generateLocalSendIdentity(): {certPem: string; keyPem: string; fingerprint: string} {
+    const req = getNativeRequire();
+    const crypto = req?.("crypto");
+    if (!crypto) throw new Error("局域网互传 HTTPS 证书生成需要思源桌面端");
+    const {privateKey, publicKey} = crypto.generateKeyPairSync("rsa", {modulusLength: 2048});
+    return buildLocalSendIdentityFromKeyPair(crypto, privateKey, publicKey);
+}
+
+/**
+ * 0.6.714：异步生成 LocalSend 兼容的 RSA-2048 自签证书。
+ * 桌面端优先使用 Node crypto.generateKeyPair 异步回调（libuv 线程池），避免首次启用 HTTPS / 重置证书身份时
+ * 同步生成密钥阻塞界面线程；移动端或旧环境无异步 API 时保持原有同步回退/报错语义。
+ */
+export function generateLocalSendIdentityAsync(): Promise<{certPem: string; keyPem: string; fingerprint: string}> {
+    return new Promise((resolve, reject) => {
+        const req = getNativeRequire();
+        const crypto = req?.("crypto");
+        if (!crypto) {
+            reject(new Error("局域网互传 HTTPS 证书生成需要思源桌面端"));
+            return;
+        }
+        if (typeof crypto.generateKeyPair !== "function") {
+            Promise.resolve().then(() => resolve(generateLocalSendIdentity())).catch(reject);
+            return;
+        }
+        try {
+            crypto.generateKeyPair("rsa", {modulusLength: 2048}, (err: any, publicKey: any, privateKey: any) => {
+                if (err) {
+                    reject(err);
+                    return;
+                }
+                try {
+                    resolve(buildLocalSendIdentityFromKeyPair(crypto, privateKey, publicKey));
+                } catch (e) {
+                    reject(e);
+                }
+            });
+        } catch (e) {
+            reject(e);
+        }
+    });
 }
 
 /** 校验自签证书签名与有效期；成功返回 SHA-256(DER) 大写指纹。 */
@@ -748,9 +797,8 @@ export async function ensureLocalSendIdentityApplied(
     return {ok: false, rolledBack: false, error: `证书未能生效，且回滚失败：${rolled.error || reason}`};
 }
 
-/** 读取/生成并持久化本机 LocalSend HTTPS 证书身份（自定义证书优先，缺失或损坏时回退自动生成）。 */
-export function getLocalSendIdentity(plugin?: any): {certPem: string; keyPem: string; fingerprint: string; custom?: boolean} | null {
-    const pl = plugin || pluginRef;
+/** 读取已有/已缓存的可直接复用身份（自定义证书优先，其次校验配置中的自动证书）；未命中时返回 null 交给生成流程。 */
+function resolveExistingLocalSendIdentity(pl: any): LocalSendIdentity | null {
     const cfg = pl?.config;
     if (cfg && typeof cfg === "object") {
         const customCert = String(cfg[LS_CUSTOM_CERT_KEY] || "").trim();
@@ -812,26 +860,133 @@ export function getLocalSendIdentity(plugin?: any): {certPem: string; keyPem: st
             }
         }
     }
-    if (!lsIdentityCache || lsIdentityCache.custom) {
-        try {
-            lsIdentityCache = {...generateLocalSendIdentity(), custom: false};
-        } catch (e) {
-            lsHttpsError = String((e as Error)?.message || e).slice(0, 200);
-            return null;
-        }
-    }
+    if (lsIdentityCache && !lsIdentityCache.custom) return lsIdentityCache;
+    return null;
+}
+
+/** 把新生成/已就绪的自动证书身份写入缓存与配置（配置有变化时异步保存，不阻塞调用方）。 */
+function commitLocalSendIdentity(pl: any, identity: LocalSendIdentity): LocalSendIdentity {
+    lsIdentityCache = identity;
+    const cfg = pl?.config;
     if (cfg && typeof cfg === "object") {
-        const changed = String(cfg[LS_TLS_CERT_KEY] || "") !== lsIdentityCache.certPem
-            || String(cfg[LS_TLS_KEY_KEY] || "") !== lsIdentityCache.keyPem
-            || String(cfg[LS_TLS_FP_KEY] || "").toUpperCase() !== lsIdentityCache.fingerprint;
-        cfg[LS_TLS_CERT_KEY] = lsIdentityCache.certPem;
-        cfg[LS_TLS_KEY_KEY] = lsIdentityCache.keyPem;
-        cfg[LS_TLS_FP_KEY] = lsIdentityCache.fingerprint;
+        const changed = String(cfg[LS_TLS_CERT_KEY] || "") !== identity.certPem
+            || String(cfg[LS_TLS_KEY_KEY] || "") !== identity.keyPem
+            || String(cfg[LS_TLS_FP_KEY] || "").toUpperCase() !== identity.fingerprint;
+        cfg[LS_TLS_CERT_KEY] = identity.certPem;
+        cfg[LS_TLS_KEY_KEY] = identity.keyPem;
+        cfg[LS_TLS_FP_KEY] = identity.fingerprint;
         if (changed) {
             void import("../utils/config").then(({saveConfig}) => saveConfig(pl, cfg)).catch(() => undefined);
         }
     }
-    return lsIdentityCache;
+    return identity;
+}
+
+/** 读取/生成并持久化本机 LocalSend HTTPS 证书身份（自定义证书优先，缺失或损坏时回退自动生成）。 */
+export function getLocalSendIdentity(plugin?: any): {certPem: string; keyPem: string; fingerprint: string; custom?: boolean} | null {
+    const pl = plugin || pluginRef;
+    const existing = resolveExistingLocalSendIdentity(pl);
+    if (existing) return existing;
+    let generated: LocalSendIdentity;
+    try {
+        generated = {...generateLocalSendIdentity(), custom: false};
+    } catch (e) {
+        lsHttpsError = String((e as Error)?.message || e).slice(0, 200);
+        return null;
+    }
+    return commitLocalSendIdentity(pl, generated);
+}
+
+/**
+ * 0.6.714：读取/生成并持久化本机 LocalSend HTTPS 证书身份的异步版。
+ * 需要新生成 RSA-2048 证书时走 generateLocalSendIdentityAsync（Node libuv 线程池），避免首次启用 HTTPS、
+ * 重置证书或首次 TLS 互传时同步生成密钥阻塞界面；并发调用复用同一个在途 Promise。
+ */
+export async function getLocalSendIdentityAsync(plugin?: any): Promise<{certPem: string; keyPem: string; fingerprint: string; custom?: boolean} | null> {
+    const pl = plugin || pluginRef;
+    const existing = resolveExistingLocalSendIdentity(pl);
+    if (existing) return existing;
+    if (lsIdentityPending) return await lsIdentityPending;
+    const epoch = lsIdentityEpoch;
+    let pending: Promise<LocalSendIdentity | null> | null = null;
+    pending = (async (): Promise<LocalSendIdentity | null> => {
+        try {
+            const generated = await generateLocalSendIdentityAsync();
+            if (epoch !== lsIdentityEpoch) return null;
+            return commitLocalSendIdentity(pl, {...generated, custom: false});
+        } catch (e) {
+            if (epoch === lsIdentityEpoch) lsHttpsError = String((e as Error)?.message || e).slice(0, 200);
+            return null;
+        } finally {
+            if (lsIdentityPending === pending) lsIdentityPending = null;
+        }
+    })();
+    lsIdentityPending = pending;
+    return await pending;
+}
+
+/** 0.6.714 自检：LocalSend HTTPS 身份异步生成、非阻塞与并发缓存复用。 */
+export async function lanSyncIdentityAsync0714ForTest(plugin?: any): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const desktop = !!getNativeRequire()?.("crypto");
+    try {
+        if (!desktop) {
+            let rejected = false;
+            try { await generateLocalSendIdentityAsync(); } catch (e: any) { rejected = String(e?.message || e).includes("思源桌面端"); }
+            const asyncNull = (await getLocalSendIdentityAsync({config: {}})) === null;
+            rec("identity_async_generate_and_validate", rejected && asyncNull, {desktop: false, rejected, asyncNull});
+            rec("identity_async_nonblocking", true, {desktop: false, skipped: true});
+            rec("identity_async_cache_dedupe", true, {desktop: false, skipped: true});
+        } else {
+            const generated = await generateLocalSendIdentityAsync();
+            const validated = validateCustomLocalSendIdentity(generated.certPem, generated.keyPem);
+            const vectorOk = validated.ok === true && validated.fingerprint === generated.fingerprint
+                && generated.fingerprint.length === 64 && generated.certPem.includes("BEGIN CERTIFICATE")
+                && generated.keyPem.includes("BEGIN PRIVATE KEY");
+            rec("identity_async_generate_and_validate", vectorOk, {
+                desktop: true, ok: validated.ok, fpMatch: validated.fingerprint === generated.fingerprint,
+                algorithm: validated.certAlgorithm || "", error: validated.error || "",
+            });
+
+            const t0 = performance.now();
+            let timerAt = -1;
+            const timer = new Promise<void>(resolve => setTimeout(() => {
+                timerAt = performance.now() - t0;
+                resolve();
+            }, 1));
+            const pending = generateLocalSendIdentityAsync();
+            const second = await pending;
+            const elapsedMs = performance.now() - t0;
+            await timer;
+            const timerLeadMs = elapsedMs - timerAt;
+            rec("identity_async_nonblocking", !!second.fingerprint && second.fingerprint !== generated.fingerprint && timerAt >= 0 && timerLeadMs >= 1.5, {
+                desktop: true, elapsedMs: Math.round(elapsedMs * 10) / 10,
+                timerAtMs: Math.round(timerAt * 10) / 10, timerLeadMs: Math.round(timerLeadMs * 10) / 10,
+            });
+
+            resetLocalSendIdentityCacheForTest();
+            const fake: any = {config: {}, saveData: async () => undefined};
+            const [a, b] = await Promise.all([getLocalSendIdentityAsync(fake), getLocalSendIdentityAsync(fake)]);
+            const syncSame = getLocalSendIdentity(fake);
+            const persisted = !!a && fake.config[LS_TLS_CERT_KEY] === a.certPem
+                && fake.config[LS_TLS_KEY_KEY] === a.keyPem && fake.config[LS_TLS_FP_KEY] === a.fingerprint;
+            const dedupeOk = !!a && !!b && a === b && a.custom !== true
+                && !!syncSame && syncSame.fingerprint === a.fingerprint && persisted
+                && validated.fingerprint !== a.fingerprint;
+            rec("identity_async_cache_dedupe", dedupeOk, {
+                desktop: true, sameObject: a === b, persisted,
+                syncMatch: syncSame?.fingerprint === a?.fingerprint, fp: String(a?.fingerprint || "").slice(0, 16),
+            });
+        }
+        return {ok: checks.every(c => c.ok), skipped: false, platform: desktop ? "desktop" : "mobile", checks};
+    } catch (e: any) {
+        rec("identity_async_0714_unexpected_error", false, String(e?.stack || e?.message || e));
+        return {ok: false, skipped: false, platform: desktop ? "desktop" : "mobile", checks};
+    } finally {
+        resetLocalSendIdentityCacheForTest();
+        try { if (desktop) getLocalSendIdentity(plugin); } catch { /* 恢复真实插件身份缓存失败不影响自检结果 */ }
+    }
 }
 
 /** 0.6.597 自检：自定义 HTTPS 证书/私钥校验加固与应用后指纹核验/回滚（参考 Syncthing Android da8016d1）。 */
@@ -1233,6 +1388,8 @@ export async function lanTempCustomCertKeyType0599ForTest(plugin?: any): Promise
 
 export function resetLocalSendIdentityCacheForTest(): void {
     lsIdentityCache = null;
+    lsIdentityPending = null;
+    lsIdentityEpoch++;
     lsIdentityCustom = false;
     lsIdentityCustomError = "";
     lsLastApplyRollback = null;
@@ -1312,7 +1469,9 @@ export function getLocalSendIdentityDetails(plugin?: any): LocalSendIdentityDeta
 export async function resetLocalSendIdentity(plugin?: any): Promise<{ok: boolean; fingerprint?: string; error?: string}> {
     const pl = plugin || pluginRef;
     try {
-        const next = {...generateLocalSendIdentity(), custom: false};
+        lsIdentityEpoch++;
+        lsIdentityPending = null;
+        const next = {...(await generateLocalSendIdentityAsync()), custom: false};
         lsIdentityCache = next;
         lsIdentityCustom = false;
         lsIdentityCustomError = "";

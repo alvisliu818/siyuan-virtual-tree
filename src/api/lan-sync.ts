@@ -50,7 +50,7 @@ import {deviceLocalRoot, type PlatformScopedRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, removeLocalState, saveLocalStateJson, saveLocalStateText} from "../utils/local-state";
 import {lanSyncDataFolderPath} from "../utils/external-storage";
 import {deleteToTrash} from "../utils/trash";
-import {setLanDiscoveryAdvertise, isLanOrLocalHost, isLanIpLiteral, normalizeLanAllowedNetworkRules, lanAllowedNetworkRulesAllowIp, normalizeLanAllowedRemoteNets, isLanIpInNets, lanDeviceDisplayName, lanLocalDeviceId, getLocalSendIdentity, verifyLocalSendSelfSignedCert, setLocalSendHttpsEndpoint, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, ensureLocalSendIdentityApplied, sanitizeLanRemoteSingleLineText, normalizeLanRemoteAlias, decodeLanScopedIpv6Host} from "./lan-sync-discovery";
+import {setLanDiscoveryAdvertise, isLanOrLocalHost, isLanIpLiteral, normalizeLanAllowedNetworkRules, lanAllowedNetworkRulesAllowIp, normalizeLanAllowedRemoteNets, isLanIpInNets, lanDeviceDisplayName, lanLocalDeviceId, getLocalSendIdentityAsync, verifyLocalSendSelfSignedCert, setLocalSendHttpsEndpoint, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, ensureLocalSendIdentityApplied, sanitizeLanRemoteSingleLineText, normalizeLanRemoteAlias, decodeLanScopedIpv6Host} from "./lan-sync-discovery";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest} from "./lan-sync-pending";
 import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
@@ -11621,7 +11621,7 @@ async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, li
         return;
     }
     const port = normalizeLocalSendHttpsPort(plugin.config?.lanTempLocalSendHttpsPort);
-    const identity = getLocalSendIdentity(plugin);
+    const identity = await getLocalSendIdentityAsync(plugin);
     if (!identity?.certPem || !identity?.keyPem || !identity?.fingerprint) {
         setLocalSendHttpsEndpoint(0, "局域网互传 HTTPS 证书不可用");
         recordLanVerbose("server", "局域网互传 HTTPS 旁路未启动: 证书不可用");
@@ -11747,7 +11747,7 @@ export async function restartLocalSendHttpsServer(
         if (autoExpected) {
             // 恢复自动生成身份后没有自定义证书可校验/回滚：只核对内存与配置中实际生效的自动指纹，
             // 避免复用自定义证书核验逻辑时错误地尝试回滚已清除的自定义配置。
-            const current = getLocalSendIdentity(plugin);
+            const current = await getLocalSendIdentityAsync(plugin);
             const actual = String(current?.fingerprint || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
             if (!forceReason && actual === expected) return {ok: true, fingerprint: actual};
             return {
