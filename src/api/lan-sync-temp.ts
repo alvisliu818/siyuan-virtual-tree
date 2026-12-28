@@ -9723,6 +9723,79 @@ async function localSendDownloadListPayloadAsync(plugin: any, share: LanTempDown
     return buildLocalSendDownloadListPayload(share, sessionId, await localSendDeviceInfoAsync(plugin, tls));
 }
 
+/** 0.6.736：仅剩最后一个等待连接的待确认共享下载请求在连接关闭时过期；同一 sessionId 的重复等待仍有存活连接时只移除断开的那一路。 */
+function pendingDownloadWaiterCloseExpiresRequest(record: LanTempWebDownloadRequestInternal): boolean {
+    return record.status === "pending" && record.waiters.size <= 1;
+}
+
+/** 0.6.736：共享下载重复等待连接关闭语义测试钩子。 */
+export async function lanTempDownloadWaiterClose0736ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    const fakeRes = (): any => {
+        const handlers: Record<string, Array<(...args: any[]) => void>> = {};
+        return {
+            writableEnded: false,
+            destroyed: false,
+            once(event: string, fn: (...args: any[]) => void): void { (handlers[event] ||= []).push(fn); },
+            removeListener(event: string, fn: (...args: any[]) => void): void { handlers[event] = (handlers[event] || []).filter(x => x !== fn); },
+            emit(event: string): void { for (const fn of [...(handlers[event] || [])]) fn(); },
+            listenerCount(event: string): number { return (handlers[event] || []).length; },
+        };
+    };
+    const fakeShare: any = {files: []};
+    const makeRecord = (id: string): LanTempWebDownloadRequestInternal => ({id, ip: "127.0.0.1", deviceInfo: "test", createdAt: Date.now(), acceptedAt: 0, status: "pending", waiters: new Set()});
+    try {
+        // 场景一：同一待确认请求被重复等待，第一路断开不应过期整个请求
+        const rt1: any = {share: fakeShare, sessions: new Map(), requests: new Map(), seq: 0};
+        const rec1 = makeRecord("dup");
+        rt1.requests.set(rec1.id, rec1);
+        const res1 = fakeRes();
+        const res2 = fakeRes();
+        const p1 = waitWebDownloadDecision(rt1, rec1, res1, fakeShare);
+        const p2 = waitWebDownloadDecision(rt1, rec1, res2, fakeShare);
+        map.duplicate_waiters_registered = rec1.waiters.size === 2 && res1.listenerCount("close") === 1 && res2.listenerCount("close") === 1;
+        res1.emit("close");
+        map.duplicate_first_resolves_false = (await p1) === false;
+        map.duplicate_waiter_removed = rec1.waiters.size === 1 && res1.listenerCount("close") === 0;
+        map.duplicate_close_keeps_pending = rec1.status === "pending" && rt1.requests.get("dup") === rec1;
+        settleWebDownloadRequest(rt1, "dup", true);
+        map.duplicate_accept_second_true = (await p2) === true;
+        map.duplicate_session_created = rt1.sessions.has("dup") && rec1.waiters.size === 0;
+        // 场景二：最后一个等待连接断开时仍按过期清理
+        const rt2: any = {share: fakeShare, sessions: new Map(), requests: new Map(), seq: 0};
+        const rec2 = makeRecord("last");
+        rt2.requests.set(rec2.id, rec2);
+        const res3 = fakeRes();
+        const p3 = waitWebDownloadDecision(rt2, rec2, res3, fakeShare);
+        res3.emit("close");
+        map.last_close_resolves_false = (await p3) === false;
+        map.last_close_expires_request = rec2.status === "expired" && !rt2.requests.has("last") && rec2.waiters.size === 0;
+        // 场景三：辅助判定覆盖非 pending 与多个 waiter
+        map.helper_pending_single = pendingDownloadWaiterCloseExpiresRequest((() => { const r = makeRecord("single"); r.waiters.add(() => { /* noop */ }); return r; })()) === true;
+        const rec3 = makeRecord("multi");
+        rec3.waiters.add(() => { /* noop */ });
+        rec3.waiters.add(() => { /* noop */ });
+        map.helper_pending_multi = pendingDownloadWaiterCloseExpiresRequest(rec3) === false;
+        rec3.status = "accepted";
+        rec3.waiters.clear();
+        map.helper_accepted_never_expires = pendingDownloadWaiterCloseExpiresRequest(rec3) === false;
+        // 场景四：响应已正常结束后的 close 事件不触发过期
+        const rt4: any = {share: fakeShare, sessions: new Map(), requests: new Map(), seq: 0};
+        const rec4 = makeRecord("ended");
+        rt4.requests.set(rec4.id, rec4);
+        const res4 = fakeRes();
+        res4.writableEnded = true;
+        const p4 = waitWebDownloadDecision(rt4, rec4, res4, fakeShare);
+        res4.emit("close");
+        map.ended_response_close_keeps_pending = rec4.status === "pending" && rt4.requests.has("ended");
+        settleWebDownloadRequest(rt4, "ended", true);
+        map.ended_response_accept_true = (await p4) === true;
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
 async function waitWebDownloadDecision(rt: LanTempDownloadRuntime, record: LanTempWebDownloadRequestInternal, res: any, share: LanTempDownloadShareInternal): Promise<boolean> {
     if (record.status === "accepted" && rt.sessions.has(record.id) && rt.share === share) return true;
     if (rt.share !== share || record.status !== "pending") return false;
@@ -9741,8 +9814,13 @@ async function waitWebDownloadDecision(rt: LanTempDownloadRuntime, record: LanTe
             finish(ok && rt.share === share && record.status === "accepted" && rt.sessions.has(record.id));
         };
         const onClose = (): void => {
+            if (!record.waiters.has(waiter)) return;
             if (res.writableEnded) return;
             if (record.status === "pending") {
+                if (!pendingDownloadWaiterCloseExpiresRequest(record)) {
+                    finish(false);
+                    return;
+                }
                 record.status = "expired";
                 rt.requests.delete(record.id);
                 for (const w of [...record.waiters]) {

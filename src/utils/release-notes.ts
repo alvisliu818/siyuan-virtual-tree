@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.736",
+        title: "共享下载重复等待断连不误过期",
+        body: [
+            "- 参考 LocalSend web.rs prepare-download 会话等待与 web_download 并发请求语义（复核参考仓库无新增可迁移提交）：prepare-download 允许同一来源 IP 使用同一 sessionId 重复等待待确认请求，多个连接共享同一个 pending 记录；此前任意一路连接关闭都会把整个请求标记为 expired 并从 rt.requests 删除、通知所有 waiter 失败，导致仍在线的重复等待连接被误判过期",
+            "- 修复：src/api/lan-sync-temp.ts 新增 pendingDownloadWaiterCloseExpiresRequest(record)，仅在 pending 请求的 waiters 只剩当前这一路时，连接关闭才过期整个请求；仍有其他存活等待连接时只移除断开的那一路（finish(false)），保留请求等待确认或自动接受；onClose 同时忽略已移除 waiter 的迟到 close 事件",
+            "- 测试钩子：新增 lanTempDownloadWaiterClose0736ForTestHook（桌面与移动端均 13 项，覆盖重复等待第一路断开保活并由接受唤醒第二路、最后一路断开过期清理、非 pending/多 waiter 判定、writableEnded 响应 close 不误过期）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.735",
         title: "共享下载确认断连回收孤立会话",
         body: [

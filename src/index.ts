@@ -629,6 +629,7 @@ import {
     lanTempDownloadFinalizeCancel0733ForTest,
     lanTempDownloadServeAbort0734ForTest,
     lanTempDownloadPrepareAbort0735ForTest,
+    lanTempDownloadWaiterClose0736ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15148,6 +15149,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.736 共享下载重复等待连接关闭不误过期。 */
+    async lanTempDownloadWaiterClose0736ForTestHook(): Promise<any> {
+        const map = await lanTempDownloadWaiterClose0736ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
 
     /** 测试用：0.6.735 prepare-download 确认响应断连回收孤立下载会话。 */
