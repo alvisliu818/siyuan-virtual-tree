@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.709",
+        title: "Wi‑Fi 探测异步化与设置页异步刷新",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的异步非阻塞行为（本期复核本地与远端参考仓库无新增可迁移提交）：同步条件评估与设置页「记录当前 Wi‑Fi」仍调用 probeLanWifiInfo 的 execFileSync（netsh / airport / iwgetid，超时 2.5 秒），无线命令慢或不可用时阻塞界面",
+            "- 插件异步快照：src/api/lan-sync-runtime.ts 新增 probeLanWifiInfoAsync / probeLanWifiSsidAsync，使用 child_process.execFile 异步执行探测，保留 10 秒缓存、并发在途 Promise 合并、失败返回空结果与 SSID 采集回调；同步 probeLanWifiInfo / probeLanWifiSsid 保留兼容既有调用；Wi‑Fi 白名单或仅 Wi‑Fi 且网络类型未知时的条件评估改为 await 异步探测",
+            "- 设置页异步刷新：src/index.ts 的 refreshLanKnownWifiList 改为异步，先显示「正在读取当前 Wi‑Fi…」并禁用按钮为「正在读取…」，用刷新序号丢弃过期结果，完成后恢复按钮并合并已知 Wi‑Fi 列表与保存配置；点击「记录当前 Wi‑Fi」与设置页初始化都不再同步阻塞",
+            "- 测试钩子：新增 lanSyncWifiAsync0709ForTestHook（桌面 6 项：wifi_async_api_ready、win32_probe_nonblocking、cache_hit_and_fresh、inflight_coalesced、error_returns_empty、wifi_ui_async_refresh_ready；移动端跳过真实探测并返回 2 项就绪检查，skipped=true）：注入延迟 execFile 验证事件循环计时器先触发、缓存命中与 fresh 绕过、并发只探测一次、失败回退空结果",
+            "- 范围：全部改动并入现有 src/api/lan-sync-runtime.ts 与 src/index.ts，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与连接排障全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.708",
         title: "连接排障弹窗接收目录异步解析",
         body: [

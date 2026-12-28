@@ -376,7 +376,7 @@ import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, n
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {restartLocalSendHttpsServer, probeLanSyncServerListener, simulateLanSyncServerListenerDeathForTest, lanSyncWalkTransientMissingForTest, readLanSyncBodyForTest, attachLanSyncExpectContinueGuardForTest, lanSyncBodyErrorStatus, lanSyncRequestBodyLimitsForTest, lanSyncPathSafety0571ForTest, lanSyncIgnoreDelete0575ForTest, lanSyncBlockHash0582ForTest, lanSyncScanAbort0583ForTest, lanSyncFsGuards0584ForTest, lanSyncZeroSize0585ForTest, lanSyncHardening0586ForTest, lanSyncWriteProtocol0587ForTest, lanSyncShortcutVerify0588ForTest, lanSyncIgnoreUnicode0589ForTest, lanSyncScanErrorGuard0590ForTest, lanSyncRootConfinement0591ForTest, lanSyncRemoteScanErrorGuard0592ForTest, lanSyncRootWatchAggregator0593ForTest, lanSyncExternalVersionCommand0594ForTest, lanSyncServerAcceptResilience0601ForTest, lanSyncRemoteListStrict0602ForTest, lanSyncRootFoldRel0603ForTest, lanSyncPausedDialFilter0603ForTest, lanSyncDuration0604ForTest, pruneLanSyncVersionEmptyDirs, lanSyncVersionDirCleanup0612ForTest, lanSyncVersionMaxSize0616ForTest, lanSyncImportReset0617ForTest, lanSyncImportResetAsync0702ForTest, lanSyncReceiveOnlyReconcile0631ForTest, lanSyncPermissions0632ForTest, lanSyncOwnership0633ForTest, lanSyncCrossOwnership0634ForTest, lanSyncCrossXattrs0635ForTest, lanSyncSparseZero0636ForTest, lanSyncIgnorePerms0637ForTest, lanSyncBlockPullOrder0638ForTest, lanSyncNumConnections0639ForTest, lanSyncHashers0640ForTest, lanSyncCopiers0641ForTest, lanSyncBlockIndex0642ForTest, lanSyncFolderEncrypt0643ForTest, lanSyncUntrustedLink0644ForTest, lanSyncAllowedNetworks0645ForTest, getLanLinkAllowedNetworkRejectStatsForTest, resetLanLinkAllowedNetworkRejectStatsForTest, lanSyncAutoAcceptFolders0646ForTest, getLanAutoAcceptStatsForTest, resetLanAutoAcceptStatsForTest, lanSyncIntroducer0647ForTest, lanSyncIntroducerUntrusted0648ForTest, lanSyncOwnership0649ForTest, lanSyncTaskEdit0650ForTest, lanSyncDeleteConflictWins0651ForTest, lanSyncConflictPrevHash0655ForTest, lanSyncHttpTimeouts0675ForTest, lanSyncWriteAsync0687ForTest, lanSyncPathGuardAsync0688ForTest, lanSyncDirectoryAsync0689ForTest, lanSyncWatchAsync0690ForTest, lanSyncPluginPackageAsync0691ForTest, lanSyncMetadataAsync0695ForTest} from "./api/lan-sync";
 import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalDeviceId, lanLocalIPv4, generateLanDeviceAlias, lanLocalSystemName, parseLanSystemNameFromUserAgent, getLanDiscoveryDebug, announceLanDiscoveryNow, buildLanDiscoveryCacheSnapshot, clearLanDiscoveryDebugLogs, getLanDiscoveryDebugLogCount, listLanDiscoveryDebugLogs, recordLanDiscoveryDebugLog, resetLanDiscoveryDebugLogsForTest, formatLanDiscoveryDebugLogLine, formatLanDiscoveryDebugLogsForCopy, formatLanDiscoveryDebugLogTime, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryTimeoutSec, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, isLanInterfaceFilterAllowed, lanDeviceType, lanDeviceModel, getLanDiscoverySettings, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_DEFAULT, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, LOCALSEND_ANNOUNCE_DELAYS_MS, injectLanLocalSendAnnouncementForTest, buildLocalSendAnnouncementForTest, buildLanDiscoveryPacketForTest, generateLocalSendIdentity, verifyLocalSendSelfSignedCert, getLocalSendIdentity, resetLocalSendIdentityCacheForTest, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, LS_HTTPS_DEFAULT_PORT, listLanDiscoveryRecords, resetLanDiscoveryStoreForTest, getLanDeviceDiscoveryRecord, getLanDeviceBestChannel, getLanDeviceReachability, computeLanDiscoveryReachability, getLanDeviceChannel, clearLanDeviceDiscoveryLogs, recordLanDeviceMulticast, recordLanDeviceReached, recordLanDeviceInbound, recordLanDeviceOutbound, resolveLanPreferredBaseUrl, listLanNetworkInterfaces, buildLanNetworkInterfacePreview, getLocalSendIdentityDetails, resetLocalSendIdentity, applyCustomLocalSendIdentity, validateCustomLocalSendIdentity, lanTempCustomCert0597ForTest, lanDiscoveryInterfaceGuard0598ForTest, lanTempCustomCertKeyType0599ForTest, lanSyncRemoteText0605ForTest, lanScopedHost0663ForTest} from "./api/lan-sync-discovery";
-import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, describeLanWatcherIssue, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions, formatLanRunDecision, getLanRunConditionAllow, getLanRunConditionSkip, isLanRunMinBatteryDisabledByPowerSource, lanTempMinBattery0615ForTest, lanSyncWatchAsync0696ForTest} from "./api/lan-sync-runtime";
+import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, describeLanWatcherIssue, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, probeLanWifiSsidAsync, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions, formatLanRunDecision, getLanRunConditionAllow, getLanRunConditionSkip, isLanRunMinBatteryDisabledByPowerSource, lanTempMinBattery0615ForTest, lanSyncWatchAsync0696ForTest, lanSyncWifiAsync0709ForTest} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
     buildSubnetProbeAddresses,
@@ -2550,6 +2550,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncKnownWifiListEl?: HTMLElement;
     private lanSyncKnownWifiStatusEl?: HTMLElement;
     private lanSyncKnownWifiRefreshBtn?: HTMLButtonElement;
+    private lanKnownWifiRefreshSeq = 0;
     private lanSyncRunPowerSourceInput?: HTMLSelectElement;
     private lanSyncRunMinBatteryPctInput?: HTMLInputElement;
     private lanSyncRunRespectBatterySavingInput?: HTMLInputElement;
@@ -15081,6 +15082,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return {skipped: false, checks, ok: checks.every(c => c.pass)};
     }
 
+    /** 测试用：0.6.709 Wi‑Fi 探测异步化（不阻塞事件循环、缓存/刷新、并发合并、失败回退）与设置页异步刷新入口。 */
+    async lanSyncWifiAsync0709ForTestHook(): Promise<any> {
+        const res = await lanSyncWifiAsync0709ForTest();
+        if (res && Array.isArray(res.checks)) {
+            res.checks.push({
+                name: "wifi_ui_async_refresh_ready",
+                pass: typeof (this as any).refreshLanKnownWifiList === "function",
+            });
+            res.ok = res.checks.every((c: any) => c.pass === true || c.ok === true);
+        }
+        return res;
+    }
+
     /** 测试用：0.6.694 配置备份目录读写异步化与插件包装方法。 */
     async lanSyncBackupAsync0694ForTestHook(): Promise<any> {
         const res = await lanSyncBackupAsync0694ForTest();
@@ -23828,7 +23842,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncKnownWifiRefreshBtn.className = "b3-button b3-button--outline";
         this.lanSyncKnownWifiRefreshBtn.textContent = "记录当前 Wi‑Fi";
         this.lanSyncKnownWifiRefreshBtn.style.cssText = "padding:2px 8px;font-size:12px;flex:none;";
-        this.lanSyncKnownWifiRefreshBtn.addEventListener("click", () => this.refreshLanKnownWifiList(true));
+        this.lanSyncKnownWifiRefreshBtn.addEventListener("click", () => void this.refreshLanKnownWifiList(true));
         this.lanSyncKnownWifiStatusEl = document.createElement("span");
         this.lanSyncKnownWifiStatusEl.id = "syfe-ls-known-wifi-status";
         this.lanSyncKnownWifiStatusEl.style.cssText = "color:var(--b3-theme-on-surface-light);font-size:12px;";
@@ -24707,7 +24721,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         this.renderLanKnownWifiList("");
         setTimeout(() => {
-            if (this.lanSyncKnownWifiListEl?.isConnected) this.refreshLanKnownWifiList(true);
+            if (this.lanSyncKnownWifiListEl?.isConnected) void this.refreshLanKnownWifiList(true);
         }, 30);
         if (this.lanDiscoveryEnabledInput) this.lanDiscoveryEnabledInput.checked = this.config.lanDiscoveryEnabled !== false;
         if (this.lanDiscoveryPortInput) this.lanDiscoveryPortInput.value = String(this.config.lanDiscoveryPort ?? 39098);
@@ -25027,9 +25041,22 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
     }
 
-    private refreshLanKnownWifiList(fresh = false): void {
+    private async refreshLanKnownWifiList(fresh = false): Promise<void> {
+        const seq = ++this.lanKnownWifiRefreshSeq;
+        const statusEl = this.lanSyncKnownWifiStatusEl;
+        const btn = this.lanSyncKnownWifiRefreshBtn;
+        if (statusEl) statusEl.textContent = "正在读取当前 Wi‑Fi…";
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = "正在读取…";
+        }
         let current = "";
-        try { current = probeLanWifiSsid(fresh); } catch { /* 读取失败按未检测到处理 */ }
+        try { current = await probeLanWifiSsidAsync(fresh); } catch { /* 读取失败按未检测到处理 */ }
+        if (seq !== this.lanKnownWifiRefreshSeq) return;
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = "记录当前 Wi‑Fi";
+        }
         const whitelist = parseLanWifiWhitelist(this.lanSyncRunWifiWhitelistInput?.value || "");
         const before = String(this.config?.lanSyncKnownWifiSsids || "");
         const merged = serializeLanKnownWifiSsids(mergeLanKnownWifiSsids(before, whitelist, current ? [current] : []));

@@ -1226,12 +1226,90 @@ function readLanEnvMock(): any {
     return src && typeof src === "object" ? src : {};
 }
 
+interface LanWifiProbeInfo {
+    ssid?: string;
+    isWifi?: boolean;
+}
+
+interface LanWifiProbeOptions {
+    fresh?: boolean;
+    childProcess?: any;
+    platform?: string;
+    timeoutMs?: number;
+}
+
 let lanWifiProbeCache: {at: number; ssid?: string; isWifi?: boolean} | null = null;
+let lanWifiProbeInFlight: Promise<{at: number; ssid?: string; isWifi?: boolean}> | null = null;
 let lanWifiSsidRecorder: ((ssid: string) => void) | null = null;
 
 /** 注册已知 Wi‑Fi 采集回调：运行时探测到新 SSID 时交给插件持久化。 */
 export function setLanWifiSsidRecorder(recorder: ((ssid: string) => void) | null): void {
     lanWifiSsidRecorder = recorder;
+}
+
+function probeLanWifiPlatformCommand(platform: string): {file: string; args: string[]} | null {
+    if (platform === "win32") return {file: "netsh", args: ["wlan", "show", "interfaces"]};
+    if (platform === "darwin") {
+        return {
+            file: "/System/Library/PrivateFrameworks/Apple80211.framework/Versions/Current/Resources/airport",
+            args: ["-I"],
+        };
+    }
+    if (platform) return {file: "iwgetid", args: ["-r"]};
+    return null;
+}
+
+function parseLanWifiProbeOutput(platform: string, stdout: string): LanWifiProbeInfo {
+    const out = String(stdout || "");
+    if (platform === "win32") {
+        const m = /^\s*SSID\s*:\s*(.+?)\s*$/mi.exec(out);
+        const ssid = normalizeLanWifiSsid(m?.[1] || "") || undefined;
+        return ssid ? {ssid, isWifi: true} : {};
+    }
+    if (platform === "darwin") {
+        const m = /^\s*SSID:\s*(.+?)\s*$/mi.exec(out);
+        const ssid = normalizeLanWifiSsid(m?.[1] || "") || undefined;
+        return ssid ? {ssid, isWifi: true} : {};
+    }
+    const ssid = normalizeLanWifiSsid(out) || undefined;
+    return ssid ? {ssid, isWifi: true} : {};
+}
+
+function execLanWifiProbeFileAsync(cp: any, file: string, args: string[], timeoutMs: number): Promise<string> {
+    return new Promise((resolve, reject) => {
+        if (!cp || typeof cp.execFile !== "function") {
+            reject(new Error("child_process.execFile unavailable"));
+            return;
+        }
+        let settled = false;
+        const done = (err: any, stdout: any) => {
+            if (settled) return;
+            settled = true;
+            if (err) reject(err);
+            else resolve(String(stdout ?? ""));
+        };
+        try {
+            cp.execFile(file, args, {encoding: "utf8", timeout: timeoutMs, windowsHide: true}, done);
+        } catch (e) {
+            done(e, "");
+        }
+    });
+}
+
+function commitLanWifiProbeInfo(info: LanWifiProbeInfo): {at: number; ssid?: string; isWifi?: boolean} {
+    const ssid = normalizeLanWifiSsid(info.ssid) || undefined;
+    const isWifi = info.isWifi !== undefined ? !!info.isWifi : (ssid ? true : undefined);
+    if (ssid) {
+        try { lanWifiSsidRecorder?.(ssid); } catch { /* 记录失败不影响同步条件判断 */ }
+    }
+    lanWifiProbeCache = {at: Date.now(), ...(ssid ? {ssid} : {}), ...(isWifi !== undefined ? {isWifi} : {})};
+    return lanWifiProbeCache;
+}
+
+/** 测试辅助：清空 Wi‑Fi 探测缓存与在途请求，避免注入的探测结果影响后续条件判断。 */
+export function resetLanWifiProbeCacheForTest(): void {
+    lanWifiProbeCache = null;
+    lanWifiProbeInFlight = null;
 }
 
 /** 读取当前 Wi‑Fi SSID（无法读取/未连 Wi‑Fi 返回空串）；fresh=true 绕过 10 秒探测缓存。 */
@@ -1240,7 +1318,7 @@ export function probeLanWifiSsid(fresh = false): string {
     return normalizeLanWifiSsid(probeLanWifiInfo().ssid);
 }
 
-function probeLanWifiInfo(): {ssid?: string; isWifi?: boolean} {
+function probeLanWifiInfo(): LanWifiProbeInfo {
     if (lanWifiProbeCache && Date.now() - lanWifiProbeCache.at < 10000) return lanWifiProbeCache;
     let ssid: string | undefined;
     let isWifi: boolean | undefined;
@@ -1274,11 +1352,135 @@ function probeLanWifiInfo(): {ssid?: string; isWifi?: boolean} {
             }
         }
     } catch { /* 没有无线网卡/命令不可用/权限不足 */ }
-    if (ssid) {
-        try { lanWifiSsidRecorder?.(ssid); } catch { /* 记录失败不影响同步条件判断 */ }
+    return commitLanWifiProbeInfo({ssid, isWifi});
+}
+
+/**
+ * 异步读取当前 Wi‑Fi 信息：用 child_process.execFile 代替 execFileSync，避免 netsh/airport/iwgetid
+ * 最长 2.5 秒超时阻塞渲染进程；并发非 fresh 调用复用同一个在途 Promise，10 秒缓存与同步版本共享。
+ */
+export async function probeLanWifiInfoAsync(opts: LanWifiProbeOptions = {}): Promise<LanWifiProbeInfo> {
+    const fresh = opts.fresh === true;
+    if (!fresh && lanWifiProbeCache && Date.now() - lanWifiProbeCache.at < 10000) {
+        return {...lanWifiProbeCache};
     }
-    lanWifiProbeCache = {at: Date.now(), ...(ssid ? {ssid} : {}), ...(isWifi !== undefined ? {isWifi} : {})};
-    return lanWifiProbeCache;
+    if (lanWifiProbeInFlight) return {...await lanWifiProbeInFlight};
+    if (fresh) lanWifiProbeCache = null;
+    const run = (async (): Promise<{at: number; ssid?: string; isWifi?: boolean}> => {
+        let info: LanWifiProbeInfo = {};
+        try {
+            const cp = opts.childProcess || getNativeRequire()?.("child_process");
+            const platform = String(opts.platform ?? (globalThis as any).process?.platform ?? "");
+            const command = probeLanWifiPlatformCommand(platform);
+            if (cp && command) {
+                const timeoutMs = Math.max(1, Number(opts.timeoutMs) || 2500);
+                const out = await execLanWifiProbeFileAsync(cp, command.file, command.args, timeoutMs);
+                info = parseLanWifiProbeOutput(platform, out);
+            }
+        } catch { /* 没有无线网卡/命令不可用/权限不足/超时 */ }
+        return commitLanWifiProbeInfo(info);
+    })();
+    lanWifiProbeInFlight = run;
+    try {
+        return {...await run};
+    } finally {
+        if (lanWifiProbeInFlight === run) lanWifiProbeInFlight = null;
+    }
+}
+
+/** 异步读取当前 Wi‑Fi SSID（无法读取/未连 Wi‑Fi 返回空串）；fresh=true 绕过 10 秒探测缓存。 */
+export async function probeLanWifiSsidAsync(fresh = false, opts: Omit<LanWifiProbeOptions, "fresh"> = {}): Promise<string> {
+    return normalizeLanWifiSsid((await probeLanWifiInfoAsync({...opts, fresh})).ssid);
+}
+
+/**
+ * 0.6.709 测试钩子：验证 Wi‑Fi 探测异步化（不阻塞事件循环、缓存/强制刷新、并发合并、失败回退）。
+ * 使用注入的 child_process.execFile，不调用真实无线命令；移动端无 Node child_process 仅检查接口就绪。
+ */
+export async function lanSyncWifiAsync0709ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail !== undefined ? {detail} : {})});
+    };
+    rec("wifi_async_api_ready",
+        typeof probeLanWifiInfoAsync === "function" && typeof probeLanWifiSsidAsync === "function");
+    if (!getNativeRequire()) {
+        const reason = "移动端无 Node child_process，跳过 Wi‑Fi 异步探测用例";
+        return {skipped: true, skippedReason: reason, reason, checks, ok: checks.every(c => c.pass)};
+    }
+    const sleep = (ms: number): Promise<void> => new Promise<void>(resolve => setTimeout(resolve, ms));
+    try {
+        resetLanWifiProbeCacheForTest();
+        let calls = 0;
+        const fakeCp: any = {
+            execFile(_file: string, _args: string[], _opts: any, cb: (err: any, stdout?: string, stderr?: string) => void) {
+                calls++;
+                setTimeout(() => cb(null, "    Name : Wi-Fi\n    SSID : Home 5G\n", ""), 120);
+                return {};
+            },
+        };
+        const started = Date.now();
+        let timerAt = -1;
+        const timerP = sleep(20).then(() => { timerAt = Date.now() - started; });
+        const info = await probeLanWifiInfoAsync({fresh: true, childProcess: fakeCp, platform: "win32"});
+        await timerP;
+        const elapsed = Date.now() - started;
+        rec("win32_probe_nonblocking",
+            info.ssid === "Home 5G" && info.isWifi === true && calls === 1
+            && timerAt >= 0 && timerAt < 110 && elapsed >= 100,
+            {ssid: info.ssid, isWifi: info.isWifi, calls, timerAt, elapsed});
+
+        let calls2 = 0;
+        const fakeCp2: any = {
+            execFile(_file: string, _args: string[], _opts: any, cb: (err: any, stdout?: string, stderr?: string) => void) {
+                calls2++;
+                setTimeout(() => cb(null, "    Name : Wi-Fi\n    SSID : Office\n", ""), 25);
+                return {};
+            },
+        };
+        const cached = await probeLanWifiSsidAsync(false, {childProcess: fakeCp2, platform: "win32"});
+        const cachedCalls = calls2;
+        const freshSsid = await probeLanWifiSsidAsync(true, {childProcess: fakeCp2, platform: "win32"});
+        rec("cache_hit_and_fresh",
+            cached === "Home 5G" && cachedCalls === 0 && freshSsid === "Office" && calls2 === 1,
+            {cached, cachedCalls, freshSsid, calls: calls2});
+
+        resetLanWifiProbeCacheForTest();
+        let calls3 = 0;
+        const fakeSlow: any = {
+            execFile(_file: string, _args: string[], _opts: any, cb: (err: any, stdout?: string, stderr?: string) => void) {
+                calls3++;
+                setTimeout(() => cb(null, "Pixel Hotspot\n", ""), 80);
+                return {};
+            },
+        };
+        const [a, b] = await Promise.all([
+            probeLanWifiSsidAsync(false, {childProcess: fakeSlow, platform: "linux"}),
+            probeLanWifiSsidAsync(false, {childProcess: fakeSlow, platform: "linux"}),
+        ]);
+        rec("inflight_coalesced",
+            calls3 === 1 && a === "Pixel Hotspot" && b === "Pixel Hotspot",
+            {a, b, calls: calls3});
+
+        resetLanWifiProbeCacheForTest();
+        let calls4 = 0;
+        const badCp: any = {
+            execFile(_file: string, _args: string[], _opts: any, cb: (err: any, stdout?: string, stderr?: string) => void) {
+                calls4++;
+                setTimeout(() => cb(new Error("probe timeout"), "", ""), 15);
+                return {};
+            },
+        };
+        const bad = await probeLanWifiInfoAsync({fresh: true, childProcess: badCp, platform: "win32"});
+        rec("error_returns_empty",
+            bad.ssid === undefined && bad.isWifi === undefined && calls4 === 1,
+            {ssid: bad.ssid, isWifi: bad.isWifi, calls: calls4});
+    } catch (e: any) {
+        rec("wifi_async_hook_error", false, {error: String(e?.stack || e)});
+    } finally {
+        resetLanWifiProbeCacheForTest();
+    }
+    return {ok: checks.every(c => c.pass), checks};
 }
 
 async function readLanBatterySnapshot(): Promise<{pct?: number; charging?: boolean}> {
@@ -1491,7 +1693,7 @@ async function evaluateLanTaskConditions(task: LanSyncTask): Promise<LanRunCondi
     let wifiInfo: {ssid?: string; isWifi?: boolean} = {};
     const netTypeKnown = !!netType && netType !== "unknown" && netType !== "none" && netType !== "other";
     const needProbe = !offlineAllowed && (whitelist.length > 0 || (task.syncWifiOnly === true && !netTypeKnown));
-    if (needProbe) wifiInfo = {...probeLanWifiInfo()};
+    if (needProbe) wifiInfo = {...await probeLanWifiInfoAsync()};
     if (mock.ssid !== undefined) wifiInfo.ssid = String(mock.ssid || "");
     if (mock.isWifi !== undefined) wifiInfo.isWifi = !!mock.isWifi;
     if (task.syncWifiOnly === true && !netTypeKnown && wifiInfo.isWifi === true) netType = "wifi";
