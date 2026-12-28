@@ -19824,7 +19824,8 @@ async function lanTempSendPathsInner(
                     transferId: id,
                 });
                 let uploadRes: any = null;
-                for (let attempt = 0; attempt < 3; attempt++) {
+                // 0.6.731：空文件上传与非空分片统一使用 planTempChunkRetry（409 inProgress 退避重试、网络/5xx 最多 4 次、422 校验重传、其他 4xx 立即失败）。
+                for (let attempt = 0; attempt < 4; attempt++) {
                     checkAbort(outerSignal);
                     try {
                         uploadRes = await tempRequest(requestConn, "/api/lan-sync/temp/upload", "POST", {
@@ -19833,18 +19834,25 @@ async function lanTempSendPathsInner(
                         break;
                     } catch (e: any) {
                         if (outerSignal?.aborted || String(e?.name || "") === "AbortError") throw tempAbortError();
-                        const attemptNo = Math.max(1, Number(e?.data?.attempt) || attempt + 1);
-                        const maxAttempts = Math.max(attemptNo, Number(e?.data?.maxAttempts) || 3);
-                        if (Number(e?.status) === 422 && e?.data?.checksumMismatch === true && attemptNo < maxAttempts) {
-                            report({
-                                stage: "uploading",
-                                message: `校验不一致，重新发送 ${i + 1}/${totalFiles}（重试 ${attemptNo + 1}/${maxAttempts}）: ${entry.rel}`,
-                                current: i + 1,
-                                total: totalFiles,
-                                bytesDone,
-                                bytesTotal: totalBytes,
-                                transferId: id,
-                            });
+                        const plan = planTempChunkRetry(Number(e?.status) || 0, e?.data, attempt, 0, 0);
+                        if (plan.kind === "resync") {
+                            if (plan.checksum) {
+                                const attemptNo = Math.max(1, Number(e?.data?.attempt) || 1);
+                                const maxAttempts = Math.max(attemptNo, Number(e?.data?.maxAttempts) || 3);
+                                report({
+                                    stage: "uploading",
+                                    message: `校验不一致，重新发送 ${i + 1}/${totalFiles}（重试 ${attemptNo + 1}/${maxAttempts}）: ${entry.rel}`,
+                                    current: i + 1,
+                                    total: totalFiles,
+                                    bytesDone,
+                                    bytesTotal: totalBytes,
+                                    transferId: id,
+                                });
+                            }
+                            continue;
+                        }
+                        if (plan.kind === "wait") {
+                            await tempWaitAbortable(plan.waitMs, outerSignal);
                             continue;
                         }
                         throw e;

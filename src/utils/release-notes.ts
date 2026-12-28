@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.731",
+        title: "空文件上传忙重试与退避一致性",
+        body: [
+            "- 参考 LocalSend v2 上传失败可重试到上限语义（复核参考仓库无新增可迁移提交）：0.6.729 已让非空分片统一使用 planTempChunkRetry，但私有临时协议空文件上传分支仍是独立的三次循环，只处理 422 校验不一致；服务端返回 409 inProgress 或遇到瞬时网络错误/5xx 时直接失败，与同协议非空文件的重试与退避行为不一致",
+            "- 修复：src/api/lan-sync-temp.ts 空文件上传分支改为最多 4 次尝试并复用 planTempChunkRetry（传入 size=0、offset=0）：409 inProgress 与网络/5xx 按 700/1400/2100ms 退避重试，422 校验不一致按 attempt/maxAttempts 触发校验重传提示，其他 4xx 立即失败；取消信号在等待期间照常生效",
+            "- 测试：复用 lanTempSendBusyRetry0729ForTestHook 的 16 项分片重试决策检查，空文件分支与非空分片共用同一 planTempChunkRetry；桌面与安卓均 87/87 通过",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.730",
         title: "v2 单会话槽并发预占与互斥",
         body: [
