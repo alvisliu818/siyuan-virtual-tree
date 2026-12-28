@@ -252,6 +252,18 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.680",
+        title: "临时发送分片读取异步化与可取消",
+        body: [
+            "- 参考 Syncthing / LocalSend 的异步分片传输与可取消行为（本次审计 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 581a252fd / 41437745c、LocalSend c9c3e3fc0 / 0ec50e582，上游无新增可迁移功能提交，本轮为插件自身审计）：0.6.676~0.6.679 已让临时发送/共享扫描、校验和计算与可读性预检异步化，但真正上传时的磁盘分片读取仍调用同步 `readFileChunk`（`openSync/readSync/closeSync`），LocalSend v2 流式上传、LocalSend 整块上传与设备间临时传送分片上传在大文件或慢速链路中每片仍阻塞主线程，取消也无法在单次读盘期间即时生效",
+            "- 新增 `readFileChunkAsync`：优先使用 `fs.promises.open` 与 `FileHandle.read` 按请求偏移/长度循环读满分片（不阻塞事件循环），在打开前、打开后、每次读取前后与返回前复查 `AbortSignal`，无论成功、取消还是读错都在 `finally` 中 `await handle.close()` 关闭文件句柄；`fs.promises` 不可用时回退既有同步 `readFileChunk` 并复查取消信号",
+            "- 0 字节分片直接返回空 `Buffer` 不打开文件；打开失败/读取不足保留「无法读取文件」与「读取文件分片不足（期望 N 字节，实际 M 字节）」真实错误语义；同时兼容 `FileHandle.read` 返回 `{bytesRead}` 对象或数字的 mock 形态",
+            "- LocalSend v2 流式上传（`localSendUploadFile` 每 4MB 分片）、LocalSend 整块读取（`localSendReadEntryBytes` 桌面磁盘分片）与设备间临时传送 `/api/lan-sync/temp/upload` 分片 base64 构造三处同步读盘全部替换为 `await readFileChunkAsync(..., signal)` 并透传取消信号，慢速上传/取消可即时生效；校验和同步回退路径 `hashLocalFile` 仍保留 `readFileChunk` 作为回退",
+            "- 新增 `lanTempChunkReadAsync0680ForTest` / `lanTempChunkReadAsync0680ForTestHook` 自检（桌面 6 项、移动端 1 项）：覆盖 API 形态、跨 4MB 边界两片异步读取与 0ms 定时器先触发/字节一致、预取消零打开、打开后取消抛 `AbortError` 且在 Windows 下可立即改名（句柄已关闭）、缺失文件/短读真实错误与 0 字节不打开、`fs.promises` 缺失时同步回退与预取消",
+            "- 全部改动并入现有 `src/api/lan-sync-temp.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.679",
         title: "临时发送可读性预检异步化与可取消",
         body: [

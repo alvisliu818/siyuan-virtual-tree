@@ -13299,7 +13299,7 @@ async function localSendUploadFile(
                     await throttleTempBytes(sendPlugin, "send", length, signal, baseUrl);
                     checkAbort(signal);
                     if (settled) return;
-                    const chunk = readFileChunk(fs, absPath, offset, length, label);
+                    const chunk = await readFileChunkAsync(fs, absPath, offset, length, label, signal);
                     // 响应已返回或已取消时不再继续读盘/写入；Promise.race 也用于唤醒卡在背压里的 write 回调。
                     await Promise.race([
                         new Promise<void>((resolveWrite, rejectWrite) => {
@@ -13376,7 +13376,7 @@ async function localSendReadEntryBytes(
     while (offset < size) {
         checkAbort(signal);
         const length = Math.min(LAN_TEMP_CHUNK_BYTES, size - offset);
-        const chunk = readFileChunk(fs, entry.absPath, offset, length, entry.rel);
+        const chunk = await readFileChunkAsync(fs, entry.absPath, offset, length, entry.rel, signal);
         out.set(chunk, offset);
         offset += chunk.length;
         try { onBytes?.(offset); } catch { /* 忽略 */ }
@@ -17056,6 +17056,61 @@ function readFileChunk(fs: any, absPath: string, offset: number, length: number,
     }
 }
 
+/**
+ * 0.6.680：异步分片读取本地文件字节。优先 fs.promises.open/FileHandle.read（不阻塞主线程），
+ * 打开、读取与 finally 关闭全程复查 AbortSignal；fs.promises 不可用时回退同步 readFileChunk 并复查取消。
+ */
+async function readFileChunkAsync(
+    fs: any,
+    absPath: string,
+    offset: number,
+    length: number,
+    label?: string,
+    signal?: AbortSignal,
+): Promise<Buffer> {
+    checkAbort(signal);
+    const buf = Buffer.alloc(length);
+    const name = label || absPath;
+    if (length === 0) return buf;
+    const promises = fs?.promises;
+    if (!promises || typeof promises.open !== "function") {
+        const chunk = readFileChunk(fs, absPath, offset, length, label);
+        checkAbort(signal);
+        return chunk;
+    }
+    let handle: any = null;
+    try {
+        try {
+            handle = await promises.open(absPath, "r");
+        } catch (e) {
+            throw tempReadableFileError(name, e);
+        }
+        checkAbort(signal);
+        let read = 0;
+        while (read < length) {
+            checkAbort(signal);
+            let n = 0;
+            try {
+                const res = await handle.read(buf, read, length - read, offset + read);
+                n = Number(typeof res === "object" && res ? res.bytesRead : res) || 0;
+            } catch (e) {
+                throw tempReadableFileError(name, e);
+            }
+            if (!n) break;
+            read += n;
+        }
+        checkAbort(signal);
+        if (read !== length) {
+            throw tempReadableFileError(name, new Error(`读取文件分片不足（期望 ${length} 字节，实际 ${read} 字节）`));
+        }
+        return buf;
+    } finally {
+        if (handle) {
+            try { await handle.close(); } catch { /* 忽略 */ }
+        }
+    }
+}
+
 /** 读取本地文件并计算 SHA-256（参考 LocalSend createChecksums，仅在发送端开启生成时调用）。 */
 function hashLocalFile(fs: any, absPath: string, size: number, onBytes?: (bytes: number) => void, label?: string, signal?: AbortSignal): string {
     checkAbort(signal);
@@ -17560,7 +17615,7 @@ async function lanTempSendPathsInner(
                     chunkBase64 = tempBase64Encode(part.bytes);
                 } else {
                     const {fs} = readNodeFs();
-                    chunkBase64 = readFileChunk(fs, local.absPath, offset, length, local.rel).toString("base64");
+                    chunkBase64 = (await readFileChunkAsync(fs, local.absPath, offset, length, local.rel, outerSignal)).toString("base64");
                 }
                 let res: any = null;
                 let lastErr: unknown = null;
@@ -19253,6 +19308,135 @@ export async function lanTempPreflightAsync0679ForTest(): Promise<any> {
             {fallbackOk, fallbackMismatch, fallbackPreAborted});
     } catch (e: any) {
         checks.push({name: "preflight0679_exception", ok: false, detail: String(e?.stack || e)});
+    } finally {
+        if (tmpDir) {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+
+export async function lanTempChunkReadAsync0680ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("chunk_read_api_ready",
+        typeof readFileChunkAsync === "function" && readFileChunkAsync.length >= 6
+        && typeof readFileChunk === "function" && LAN_TEMP_CHUNK_BYTES > 0,
+        {chunkAsyncType: typeof readFileChunkAsync, chunkAsyncArity: typeof readFileChunkAsync === "function" ? readFileChunkAsync.length : -1,
+            chunkType: typeof readFileChunk, chunkBytes: LAN_TEMP_CHUNK_BYTES});
+
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，分片异步读取磁盘用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    let tmpDir = "";
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-chunk0680-"));
+        const tail = 12345;
+        const size = LAN_TEMP_CHUNK_BYTES + tail;
+        const pattern = Buffer.alloc(size, 0x5a);
+        pattern.writeUInt32LE(0x12345678, 0);
+        pattern.writeUInt32LE(0x9abcdef0, LAN_TEMP_CHUNK_BYTES - 4);
+        pattern.writeUInt32LE(0x0badf00d, LAN_TEMP_CHUNK_BYTES);
+        pattern.writeUInt32LE(0x13579bdf, size - 4);
+        const bigFile = pathMod.join(tmpDir, "big.bin");
+        fs.writeFileSync(bigFile, pattern);
+
+        // 1) 异步分片读取跨 4MB 边界：两片内容与源一致，读取期间让出事件循环（0ms 定时器先触发）。
+        let timerFired = false;
+        const timer = setTimeout(() => { timerFired = true; }, 0);
+        const c1 = await readFileChunkAsync(fs, bigFile, 0, LAN_TEMP_CHUNK_BYTES, "big.bin");
+        const c2 = await readFileChunkAsync(fs, bigFile, LAN_TEMP_CHUNK_BYTES, tail, "big.bin");
+        clearTimeout(timer);
+        rec("chunk_async_read_and_yields",
+            timerFired && c1.length === LAN_TEMP_CHUNK_BYTES && c2.length === tail
+            && c1.equals(pattern.subarray(0, LAN_TEMP_CHUNK_BYTES))
+            && c2.equals(pattern.subarray(LAN_TEMP_CHUNK_BYTES, size)),
+            {timerFired, c1Len: c1.length, c2Len: c2.length, c1Match: c1.equals(pattern.subarray(0, LAN_TEMP_CHUNK_BYTES)), c2Match: c2.equals(pattern.subarray(LAN_TEMP_CHUNK_BYTES, size))});
+
+        // 2) 预取消：不打开文件、不读取任何字节即抛 AbortError。
+        const pre = new AbortController();
+        pre.abort();
+        let preOpens = 0;
+        const preSpy = {promises: {open: async (...args: any[]) => { preOpens += 1; return fs.promises.open(...args); }}};
+        let preAborted = false;
+        try {
+            await readFileChunkAsync(preSpy, bigFile, 0, 16, "pre.bin", pre.signal);
+        } catch (e: any) {
+            preAborted = e?.name === "AbortError";
+        }
+        rec("chunk_preaborted_no_open", preAborted && pre.signal.aborted && preOpens === 0, {preAborted, preOpens});
+
+        // 3) 打开后取消：立即抛 AbortError 并在 finally 关闭句柄（Windows 下可立即改名验证）。
+        const ac = new AbortController();
+        let midOpens = 0;
+        const midSpy = {promises: {open: async (...args: any[]) => {
+            midOpens += 1;
+            const h = await fs.promises.open(...args);
+            ac.abort();
+            return h;
+        }}};
+        let midAborted = false;
+        try {
+            await readFileChunkAsync(midSpy, bigFile, 0, 16, "mid.bin", ac.signal);
+        } catch (e: any) {
+            midAborted = e?.name === "AbortError";
+        }
+        let handleClosed = false;
+        try {
+            fs.renameSync(bigFile, bigFile + ".renamed");
+            handleClosed = true;
+            fs.renameSync(bigFile + ".renamed", bigFile);
+        } catch { /* 句柄未关闭时 Windows rename 会失败 */ }
+        rec("chunk_abort_after_open_closes_handle", midAborted && ac.signal.aborted && midOpens === 1 && handleClosed,
+            {midAborted, midOpens, handleClosed});
+
+        // 4) 缺失文件与短读保留真实错误，0 字节读取不打开文件。
+        let missingMsg = "";
+        try {
+            await readFileChunkAsync(fs, pathMod.join(tmpDir, "missing.bin"), 0, 16, "missing.bin");
+        } catch (e: any) {
+            missingMsg = String(e?.message || "");
+        }
+        let shortMsg = "";
+        try {
+            await readFileChunkAsync(fs, bigFile, size - 5, 16, "short.bin");
+        } catch (e: any) {
+            shortMsg = String(e?.message || "");
+        }
+        let zeroOpens = 0;
+        const zeroSpy = {promises: {open: async () => { zeroOpens += 1; throw new Error("不应打开"); }}};
+        const zero = await readFileChunkAsync(zeroSpy, bigFile, 0, 0, "zero.bin");
+        rec("chunk_errors_and_empty_no_open",
+            missingMsg.includes("无法读取文件") && missingMsg.includes("missing.bin")
+            && shortMsg.includes("读取文件分片不足") && shortMsg.includes("期望 16 字节，实际 5 字节")
+            && zero.length === 0 && zeroOpens === 0,
+            {missingMsg, shortMsg, zeroLen: zero.length, zeroOpens});
+
+        // 5) fs.promises 不可用时回退同步读取：偏移读取准确，预取消立即中止。
+        const fakeFs = {openSync: fs.openSync.bind(fs), readSync: fs.readSync.bind(fs), closeSync: fs.closeSync.bind(fs)};
+        const fb1 = await readFileChunkAsync(fakeFs, bigFile, 0, 64, "fallback.bin");
+        const fb2 = await readFileChunkAsync(fakeFs, bigFile, LAN_TEMP_CHUNK_BYTES, 32, "fallback.bin");
+        const pre2 = new AbortController();
+        pre2.abort();
+        let fallbackPreAborted = false;
+        try {
+            await readFileChunkAsync(fakeFs, bigFile, 0, 16, "fallback.bin", pre2.signal);
+        } catch (e: any) {
+            fallbackPreAborted = e?.name === "AbortError";
+        }
+        rec("chunk_sync_fallback",
+            fb1.equals(pattern.subarray(0, 64))
+            && fb2.equals(pattern.subarray(LAN_TEMP_CHUNK_BYTES, LAN_TEMP_CHUNK_BYTES + 32))
+            && fallbackPreAborted,
+            {fb1Match: fb1.equals(pattern.subarray(0, 64)), fb2Match: fb2.equals(pattern.subarray(LAN_TEMP_CHUNK_BYTES, LAN_TEMP_CHUNK_BYTES + 32)), fallbackPreAborted});
+    } catch (e: any) {
+        checks.push({name: "chunk0680_exception", ok: false, detail: String(e?.stack || e)});
     } finally {
         if (tmpDir) {
             try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
