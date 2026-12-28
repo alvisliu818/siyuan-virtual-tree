@@ -29,6 +29,7 @@ import {
     formatLanTempSpeed,
     formatLanTempSystemDateTime,
     generateLanTempPin,
+    describeLanTempPickedPathAsync,
     getLanTempFileKindInfo,
     getLanTempDownloadShareSnapshot,
     getLanTempTransfer,
@@ -68,6 +69,7 @@ import {
     retryLanTempOutgoingFailedFiles,
     startLanTempOutgoingJob,
     recordLanTempRecentDevice,
+    readLanTempPickedThumbAsync,
     declineLanTempWebDownloadRequest,
     ensureLanTempWebSharePagesDirAsync,
     getLanTempWebSharePagesSnapshotAsync,
@@ -2188,6 +2190,9 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     };
     const tempThumbUrls = new Map<string, string>();
     let tempThumbCreated = 0;
+    const tempThumbPending = new Set<string>();
+    const pickedPathInfoCache = new Map<string, {isDir: boolean; missing: boolean; size?: number}>();
+    const pickedPathInfoPending = new Set<string>();
 
     const revokeTempThumbUrls = (): void => {
         for (const u of tempThumbUrls.values()) {
@@ -2195,6 +2200,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             try { URL.revokeObjectURL(u); } catch { /* 忽略 */ }
         }
         tempThumbUrls.clear();
+        tempThumbPending.clear();
         tempThumbCreated = 0;
     };
 
@@ -2229,25 +2235,34 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             tempThumbUrls.set(key, "");
             return "";
         }
-        const req = getNativeRequire();
-        if (!req) return "";
-        try {
-            const fs = req("fs");
-            const st = fs.statSync(p);
-            if (!st.isFile() || st.size <= 0 || st.size > LAN_TEMP_THUMB_MAX_BYTES) {
+        if (!getNativeRequire()) return "";
+        if (tempThumbPending.has(key)) return "";
+        // 0.6.694：缩略图读取改为异步（优先 fs.promises），首次返回占位，完成后重绘界面。
+        tempThumbPending.add(key);
+        void readLanTempPickedThumbAsync(p, {mime, maxBytes: LAN_TEMP_THUMB_MAX_BYTES}).then(res => {
+            tempThumbPending.delete(key);
+            if (closed) return;
+            if (!res.bytes || !res.bytes.length || tempThumbCreated >= LAN_TEMP_THUMB_MAX_COUNT) {
                 tempThumbUrls.set(key, "");
-                return "";
+                return;
             }
-            const bytes = fs.readFileSync(p);
-            const blob = new Blob([bytes], {type: mime});
-            const url = URL.createObjectURL(blob);
-            tempThumbUrls.set(key, url);
-            tempThumbCreated++;
-            return url;
-        } catch {
-            tempThumbUrls.set(key, "");
-            return "";
-        }
+            try {
+                const blob = new Blob([res.bytes as any], {type: res.mime || mime});
+                const url = URL.createObjectURL(blob);
+                tempThumbUrls.set(key, url);
+                tempThumbCreated++;
+                if (pickedPaths.includes(p)) {
+                    renderPaths();
+                    if (typeof renderSendProgress === "function") renderSendProgress();
+                }
+            } catch {
+                tempThumbUrls.set(key, "");
+            }
+        }).catch(() => {
+            tempThumbPending.delete(key);
+            if (!closed) tempThumbUrls.set(key, "");
+        });
+        return "";
     };
 
     const bindTempThumbFallbacks = (container: HTMLElement): void => {
@@ -2271,22 +2286,29 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         });
     };
 
-    const describePickedPath = (p: string): {isDir: boolean; missing: boolean; size?: number} => {
+    const describePickedPath = (p: string): {isDir: boolean; missing: boolean; size?: number; pending?: boolean} => {
         if (/[\\/]$/.test(p)) return {isDir: true, missing: false};
-        if (!isMobileFrontend()) {
-            const req = getNativeRequire();
-            if (req) {
-                try {
-                    const fs = req("fs");
-                    const st = fs.statSync(p);
-                    if (st.isDirectory()) return {isDir: true, missing: false};
-                    return {isDir: false, missing: false, size: Math.max(0, Number(st.size) || 0)};
-                } catch {
-                    return {isDir: false, missing: true};
-                }
+        if (isMobileFrontend()) return {isDir: false, missing: false};
+        const cached = pickedPathInfoCache.get(p);
+        if (cached) return cached;
+        if (!getNativeRequire()) return {isDir: false, missing: false};
+        if (pickedPathInfoPending.has(p)) return {isDir: false, missing: false, pending: true};
+        // 0.6.694：路径元信息异步 stat 并缓存，避免每次重绘/定时刷新同步阻塞界面。
+        pickedPathInfoPending.add(p);
+        void describeLanTempPickedPathAsync(p).then(info => {
+            pickedPathInfoPending.delete(p);
+            if (closed) return;
+            pickedPathInfoCache.set(p, info);
+            if (pickedPaths.includes(p)) renderPaths();
+        }).catch(() => {
+            pickedPathInfoPending.delete(p);
+            if (!closed) {
+                const fallback = {isDir: false, missing: true};
+                pickedPathInfoCache.set(p, fallback);
+                if (pickedPaths.includes(p)) renderPaths();
             }
-        }
-        return {isDir: false, missing: false};
+        });
+        return {isDir: false, missing: false, pending: true};
     };
 
     const renderPaths = (): void => {
@@ -2299,6 +2321,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         const mobile = isMobileFrontend();
         const infos = pickedPaths.map(describePickedPath);
         const summary = summarizeLanTempPickItems(infos);
+        const hasPendingInfo = infos.some(info => info.pending);
         const clipboardBytes = pendingClipboardFiles.reduce((n, f) => n + f.bytes.length, 0);
         const countBits: string[] = [];
         if (summary.fileCount > 0) countBits.push(`${summary.fileCount} 个文件`);
@@ -2306,7 +2329,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         if (pendingClipboardFiles.length > 0) countBits.push(`${pendingClipboardFiles.length} 张剪贴板图片`);
         if (summary.missingCount > 0) countBits.push(`${summary.missingCount} 项不可用`);
         const bits: string[] = [];
-        if (summary.fileCount > 0) bits.push(`文件合计 ${fmtSize(summary.fileBytes)}`);
+        if (hasPendingInfo) bits.push("正在读取文件信息…");
+        else if (summary.fileCount > 0) bits.push(`文件合计 ${fmtSize(summary.fileBytes)}`);
         if (summary.dirCount > 0) bits.push(`${summary.dirCount} 个文件夹发送前扫描`);
         if (pendingClipboardFiles.length > 0) bits.push(`剪贴板图片 ${fmtSize(clipboardBytes)}`);
         if (summary.missingCount > 0) bits.push(`${summary.missingCount} 项路径不可用`);
@@ -2319,8 +2343,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         const pathRows = pickedPaths.map((p, i) => {
             const info = infos[i];
             const kind = getLanTempFileKindInfo(p, info.isDir);
-            const meta = info.missing ? "路径不可用" : (info.isDir ? "文件夹" : (typeof info.size === "number" ? fmtSize(info.size) : ""));
-            const thumbUrl = !mobile && !info.isDir && !info.missing && kind.category === "image" ? getPathThumbUrl(p, info.size) : "";
+            const meta = info.pending ? "正在读取…" : (info.missing ? "路径不可用" : (info.isDir ? "文件夹" : (typeof info.size === "number" ? fmtSize(info.size) : "")));
+            const thumbUrl = !mobile && !info.isDir && !info.missing && !info.pending && kind.category === "image" ? getPathThumbUrl(p, info.size) : "";
             const kindBadge = `<span class="syfe-lantemp__pathkind syfe-lantemp__pathkind--${kind.category}" title="${esc(kind.title)}">${esc(kind.label)}</span>`;
             const kindHtml = thumbUrl
                 ? `<span class="syfe-lantemp__paththumb" data-temp-thumb-wrap="1" data-temp-thumb-kind="row" data-temp-path-thumb="${i}" data-fallback-cat="${esc(kind.category)}" data-fallback-title="${esc(kind.title)}" data-fallback-label="${esc(kind.label)}"><img data-temp-thumb-img="1" src="${esc(thumbUrl)}" alt="${esc(kind.title)}" /></span>`
@@ -2362,6 +2386,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 continue;
             }
             pickedPaths.push(p);
+            pickedPathInfoCache.delete(p);
             added++;
         }
         if (added) {
@@ -2541,7 +2566,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         for (const p of pickedPaths) {
             if (out.length >= 8) break;
             const info = describePickedPath(p);
-            if (info.isDir || info.missing || getLanTempFileKindInfo(p, false).category !== "image") continue;
+            if (info.isDir || info.missing || info.pending || getLanTempFileKindInfo(p, false).category !== "image") continue;
             const url = getPathThumbUrl(p, info.size);
             if (url) out.push(`<span class="syfe-lantemp__sendthumb" data-temp-thumb-wrap="1" data-temp-thumb-kind="strip" title="${esc(p)}"><img data-temp-thumb-img="1" src="${esc(url)}" alt="" /></span>`);
         }

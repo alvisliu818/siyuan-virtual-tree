@@ -10138,6 +10138,59 @@ export async function ensureLanTempWebSharePagesDirAsync(plugin?: any, opts?: {f
     }
 }
 
+/** 0.6.694：异步读取临时发送已选路径元信息（优先 fs.promises.stat，缺失时回退同步 stat；移动端保持轻量默认值）。 */
+export async function describeLanTempPickedPathAsync(
+    p: string,
+    opts?: {native?: boolean; fs?: any; trailingIsDir?: boolean},
+): Promise<{isDir: boolean; missing: boolean; size?: number}> {
+    const raw = String(p ?? "");
+    if (opts?.trailingIsDir !== false && /[\\/]$/.test(raw)) return {isDir: true, missing: false};
+    const desktop = opts?.native !== undefined ? opts.native === true : !!getNativeRequire();
+    if (!desktop) return {isDir: false, missing: false};
+    let fs: any = opts?.fs;
+    if (!fs) {
+        try { fs = readNodeFs().fs; } catch { return {isDir: false, missing: false}; }
+    }
+    try {
+        const st: any = typeof fs?.promises?.stat === "function" ? await fs.promises.stat(raw) : fs.statSync(raw);
+        if (st?.isDirectory?.()) return {isDir: true, missing: false};
+        return {isDir: false, missing: false, size: Math.max(0, Number(st?.size) || 0)};
+    } catch {
+        return {isDir: false, missing: true};
+    }
+}
+
+/** 0.6.694：异步读取临时发送已选图片缩略图字节（优先 fs.promises，限制大小，供界面生成 Blob URL）。 */
+export async function readLanTempPickedThumbAsync(
+    p: string,
+    opts?: {mime?: string; maxBytes?: number; native?: boolean; fs?: any},
+): Promise<{bytes: Uint8Array | null; mime: string; size: number; reason?: string; error?: string}> {
+    const mime = String(opts?.mime || "");
+    const maxBytes = Math.max(1, Number(opts?.maxBytes) || 8 * 1024 * 1024);
+    const desktop = opts?.native !== undefined ? opts.native === true : !!getNativeRequire();
+    if (!desktop) return {bytes: null, mime, size: 0, reason: "mobile"};
+    if (!mime) return {bytes: null, mime, size: 0, reason: "unsupported-mime"};
+    let fs: any = opts?.fs;
+    if (!fs) {
+        try { fs = readNodeFs().fs; } catch (e: any) {
+            return {bytes: null, mime, size: 0, reason: "error", error: String(e?.message || e)};
+        }
+    }
+    const rawPath = String(p ?? "");
+    try {
+        const st: any = typeof fs?.promises?.stat === "function" ? await fs.promises.stat(rawPath) : fs.statSync(rawPath);
+        if (!st?.isFile?.()) return {bytes: null, mime, size: Math.max(0, Number(st?.size) || 0), reason: "not-file"};
+        const statSize = Math.max(0, Number(st.size) || 0);
+        if (statSize <= 0 || statSize > maxBytes) return {bytes: null, mime, size: statSize, reason: "invalid-size"};
+        const raw: any = typeof fs?.promises?.readFile === "function" ? await fs.promises.readFile(rawPath) : fs.readFileSync(rawPath);
+        const bytes: Uint8Array = raw instanceof Uint8Array ? raw : new Uint8Array(raw || []);
+        if (!bytes.length || bytes.length > maxBytes) return {bytes: null, mime, size: bytes.length, reason: "invalid-size"};
+        return {bytes, mime, size: bytes.length};
+    } catch (e: any) {
+        return {bytes: null, mime, size: 0, reason: "error", error: String(e?.message || e)};
+    }
+}
+
 const LOCAL_SEND_WEB_CSS = `
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -22292,6 +22345,147 @@ export async function lanTempWebTemplateAsync0693ForTest(): Promise<any> {
             {ensuredSync, syncDirCalls, syncExists: !!syncStat?.isDirectory?.(), ensuredBlocked, ensuredMobile});
     } catch (e: any) {
         checks.push({name: "web_template_async_0693_exception", ok: false, detail: String(e?.stack || e)});
+    } finally {
+        if (tmpDir) {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+
+/** 0.6.694：临时发送已选路径元信息/缩略图异步读取与同步回退回归。 */
+export async function lanTempPickAsync0694ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("pick_async_api_ready",
+        typeof describeLanTempPickedPathAsync === "function"
+        && typeof readLanTempPickedThumbAsync === "function",
+        {describeAsync: typeof describeLanTempPickedPathAsync, thumbAsync: typeof readLanTempPickedThumbAsync});
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，临时发送选路元信息/缩略图异步用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+    const runTimed = async <T>(fn: () => Promise<T>): Promise<{value: T; ticks: number}> => {
+        let ticks = 0;
+        const timer = setInterval(() => { ticks++; }, 2);
+        try {
+            const value = await fn();
+            return {value, ticks};
+        } finally {
+            clearInterval(timer);
+        }
+    };
+    let tmpDir = "";
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-pick0694-"));
+        const imgPath = pathMod.join(tmpDir, "pick-0694.png");
+        const imgBytes = Buffer.from("PICK-THUMB-0694", "utf8");
+        fs.writeFileSync(imgPath, imgBytes);
+        const dirPath = pathMod.join(tmpDir, "folder-0694");
+        fs.mkdirSync(dirPath);
+        const missPath = pathMod.join(tmpDir, "missing-0694.png");
+
+        const calls = {stat: 0, sync: 0};
+        const slowFs: any = {
+            promises: {
+                stat: async (...args: any[]) => {
+                    calls.stat++;
+                    await delay(20);
+                    return (fs.promises.stat as any)(...args);
+                },
+            },
+            statSync: () => { calls.sync++; throw new Error("sync statSync called"); },
+        };
+        const loaded = await runTimed(async () => {
+            const file = await describeLanTempPickedPathAsync(imgPath, {fs: slowFs});
+            const dir = await describeLanTempPickedPathAsync(dirPath, {fs: slowFs});
+            const missing = await describeLanTempPickedPathAsync(missPath, {fs: slowFs});
+            const trailing = await describeLanTempPickedPathAsync(imgPath + pathMod.sep, {fs: slowFs});
+            const mobile = await describeLanTempPickedPathAsync(imgPath, {native: false, fs: slowFs});
+            return {file, dir, missing, trailing, mobile};
+        });
+        const lv = loaded.value;
+        const pickAsyncOk = lv.file.isDir === false && lv.file.missing === false && lv.file.size === imgBytes.length
+            && lv.dir.isDir === true && lv.dir.missing === false
+            && lv.missing.isDir === false && lv.missing.missing === true
+            && lv.trailing.isDir === true && lv.trailing.missing === false
+            && lv.mobile.isDir === false && lv.mobile.missing === false
+            && calls.stat === 3 && calls.sync === 0 && loaded.ticks >= 2;
+        rec("pick_async_stats_and_mobile_skip", pickAsyncOk, {lv, ticks: loaded.ticks, calls});
+
+        const fbCalls = {stat: 0};
+        const syncOnlyFs: any = {
+            statSync: (p: string) => { fbCalls.stat++; return fs.statSync(p); },
+        };
+        const fbFile = await describeLanTempPickedPathAsync(imgPath, {fs: syncOnlyFs});
+        const fbDir = await describeLanTempPickedPathAsync(dirPath, {fs: syncOnlyFs});
+        const fbMiss = await describeLanTempPickedPathAsync(missPath, {fs: syncOnlyFs});
+        const pickFallbackOk = fbFile.isDir === false && fbFile.missing === false && fbFile.size === imgBytes.length
+            && fbDir.isDir === true && fbDir.missing === false
+            && fbMiss.isDir === false && fbMiss.missing === true && fbCalls.stat === 3;
+        rec("pick_sync_fallback", pickFallbackOk, {fbFile, fbDir, fbMiss, fbCalls});
+
+        const thumbCalls = {stat: 0, readFile: 0, sync: 0};
+        const slowThumbFs: any = {
+            promises: {
+                stat: async (...args: any[]) => {
+                    thumbCalls.stat++;
+                    await delay(20);
+                    return (fs.promises.stat as any)(...args);
+                },
+                readFile: async (...args: any[]) => {
+                    thumbCalls.readFile++;
+                    await delay(20);
+                    return (fs.promises.readFile as any)(...args);
+                },
+            },
+            statSync: () => { thumbCalls.sync++; throw new Error("sync statSync called"); },
+            readFileSync: () => { thumbCalls.sync++; throw new Error("sync readFileSync called"); },
+        };
+        const thumbLoaded = await runTimed(() => readLanTempPickedThumbAsync(imgPath, {mime: "image/png", fs: slowThumbFs}));
+        const tv = thumbLoaded.value;
+        const thumbAsyncOk = !!tv.bytes && tv.mime === "image/png" && tv.size === imgBytes.length
+            && Buffer.compare(Buffer.from(tv.bytes), imgBytes) === 0
+            && thumbCalls.stat === 1 && thumbCalls.readFile === 1 && thumbCalls.sync === 0
+            && thumbLoaded.ticks >= 1;
+        rec("pick_thumb_async_yields_and_reads", thumbAsyncOk,
+            {mime: tv.mime, size: tv.size, reason: tv.reason, ticks: thumbLoaded.ticks, thumbCalls});
+
+        const fbThumbCalls = {stat: 0, readFile: 0};
+        const syncOnlyThumbFs: any = {
+            statSync: (p: string) => { fbThumbCalls.stat++; return fs.statSync(p); },
+            readFileSync: (p: string) => { fbThumbCalls.readFile++; return fs.readFileSync(p); },
+        };
+        const fbThumb = await readLanTempPickedThumbAsync(imgPath, {mime: "image/png", fs: syncOnlyThumbFs});
+        const fbMissThumb = await readLanTempPickedThumbAsync(missPath, {mime: "image/png", fs: syncOnlyThumbFs});
+        const noMime = await readLanTempPickedThumbAsync(imgPath, {mime: "", fs: syncOnlyThumbFs});
+        const bigFs: any = {
+            promises: {
+                stat: async () => ({isFile: () => true, size: 8 * 1024 * 1024 + 1}),
+                readFile: async () => { throw new Error("should not read oversized"); },
+            },
+        };
+        const bigThumb = await readLanTempPickedThumbAsync(imgPath, {mime: "image/png", maxBytes: 8 * 1024 * 1024, fs: bigFs});
+        const dirThumb = await readLanTempPickedThumbAsync(dirPath, {mime: "image/png", fs: syncOnlyThumbFs});
+        const mobileThumb = await readLanTempPickedThumbAsync(imgPath, {mime: "image/png", native: false, fs: syncOnlyThumbFs});
+        const thumbFallbackOk = !!fbThumb.bytes && Buffer.compare(Buffer.from(fbThumb.bytes), imgBytes) === 0
+            && fbThumbCalls.stat === 3 && fbThumbCalls.readFile === 1
+            && fbMissThumb.bytes === null && fbMissThumb.reason === "error"
+            && noMime.bytes === null && noMime.reason === "unsupported-mime"
+            && bigThumb.bytes === null && bigThumb.reason === "invalid-size"
+            && dirThumb.bytes === null && dirThumb.reason === "not-file"
+            && mobileThumb.bytes === null && mobileThumb.reason === "mobile";
+        rec("pick_thumb_fallback_and_guards", thumbFallbackOk,
+            {fbSize: fbThumb.size, fbCalls: fbThumbCalls, fbMiss: fbMissThumb.reason, noMime: noMime.reason,
+                big: bigThumb.reason, dir: dirThumb.reason, mobile: mobileThumb.reason});
+    } catch (e: any) {
+        checks.push({name: "pick_async_0694_exception", ok: false, detail: String(e?.stack || e)});
     } finally {
         if (tmpDir) {
             try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }

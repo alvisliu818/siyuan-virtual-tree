@@ -740,17 +740,25 @@ export function normalizeLanSyncBackupDirInput(value: any): string {
     return raw.length > 1024 ? raw.slice(0, 1024) : raw;
 }
 
-/** 解析配置备份目录：留空返回 null；相对路径基于工作空间解析，绝对路径直接规范化。仅桌面端可解析。 */
-export function resolveLanSyncBackupDir(configured: string, workspaceDir?: string): string | null {
+function resolveLanSyncBackupDirWithPath(configured: string, workspaceDir: string | undefined, pathMod: any): string | null {
     const raw = normalizeLanSyncBackupDirInput(configured);
-    if (!raw) return null;
+    if (!raw || !pathMod) return null;
     try {
-        const req = getNativeRequire();
-        if (!req) return null;
-        const pathMod = req("path");
         const ws = String(workspaceDir || (globalThis as any)?.siyuan?.config?.system?.workspaceDir || "").trim();
         if (pathMod.isAbsolute(raw)) return pathMod.normalize(raw);
         return ws ? pathMod.resolve(ws, raw) : null;
+    } catch {
+        return null;
+    }
+}
+
+/** 解析配置备份目录：留空返回 null；相对路径基于工作空间解析，绝对路径直接规范化。仅桌面端可解析。 */
+export function resolveLanSyncBackupDir(configured: string, workspaceDir?: string): string | null {
+    if (!normalizeLanSyncBackupDirInput(configured)) return null;
+    try {
+        const req = getNativeRequire();
+        if (!req) return null;
+        return resolveLanSyncBackupDirWithPath(configured, workspaceDir, req("path"));
     } catch {
         return null;
     }
@@ -815,6 +823,128 @@ export function readLatestLanSyncBackupFromDir(configured: string, workspaceDir?
     if (!candidates.length) throw new Error(`配置备份目录里还没有配置备份：${dir}`);
     const fileName = candidates[0].name;
     const raw = String(f.readFileSync(pathMod.join(dir, fileName), "utf8") || "");
+    return {dir, fileName, raw, size: new TextEncoder().encode(raw).length};
+}
+
+export interface LanSyncBackupFsOptions {
+    native?: boolean;
+    fs?: any;
+    pathMod?: any;
+}
+
+/** 0.6.694：异步写入配置备份/支持包到配置目录（优先 fs.promises，缺失时回退同步 API）。 */
+export async function writeLanSyncBackupFileToDirAsync(
+    configured: string,
+    workspaceDir: string | undefined,
+    fileName: string,
+    content: string | Uint8Array,
+    opts?: LanSyncBackupFsOptions,
+): Promise<string> {
+    if (!normalizeLanSyncBackupDirInput(configured)) return "";
+    const req = opts?.native === false ? null : getNativeRequire();
+    const f: any = opts?.fs || (req ? req("fs") : null);
+    const pathMod: any = opts?.pathMod || (req ? req("path") : null);
+    if (!f || !pathMod) throw new Error("仅桌面端支持保存备份到本地目录");
+    const dir = resolveLanSyncBackupDirWithPath(configured, workspaceDir, pathMod);
+    if (!dir) throw new Error("配置备份目录无法解析（相对路径需要工作空间目录，或请填写绝对路径）");
+    const safeName = pathMod.basename(String(fileName || ""));
+    if (!safeName || safeName !== String(fileName || "")) throw new Error("备份文件名无效");
+    const promiseFs = f.promises || {};
+    const unlinkQuiet = async (target: string): Promise<void> => {
+        try {
+            if (typeof promiseFs.unlink === "function") await promiseFs.unlink(target);
+            else {
+                let exists = true;
+                if (typeof f.existsSync === "function") {
+                    try { exists = !!f.existsSync(target); } catch { exists = true; }
+                }
+                if (exists) f.unlinkSync(target);
+            }
+        } catch { /* 忽略 */ }
+    };
+    try {
+        const target = pathMod.join(dir, safeName);
+        const tmp = `${target}.tmp-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+        if (typeof promiseFs.mkdir === "function") await promiseFs.mkdir(dir, {recursive: true});
+        else f.mkdirSync(dir, {recursive: true});
+        try {
+            if (typeof promiseFs.writeFile === "function") await promiseFs.writeFile(tmp, content);
+            else f.writeFileSync(tmp, content);
+            try {
+                if (typeof promiseFs.rename === "function") await promiseFs.rename(tmp, target);
+                else f.renameSync(tmp, target);
+            } catch {
+                // Windows 目标被占用或只读时退化为直接覆盖（先清只读属性）
+                await unlinkQuiet(tmp);
+                try {
+                    const st: any = typeof promiseFs.stat === "function" ? await promiseFs.stat(target) : f.statSync(target);
+                    if ((Number(st?.mode) & 0o200) === 0) {
+                        const nextMode = (Number(st.mode) & 0o7777) | 0o600;
+                        if (typeof promiseFs.chmod === "function") await promiseFs.chmod(target, nextMode);
+                        else f.chmodSync(target, nextMode);
+                    }
+                } catch { /* 目标不存在 */ }
+                if (typeof promiseFs.writeFile === "function") await promiseFs.writeFile(target, content);
+                else f.writeFileSync(target, content);
+            }
+        } catch (e) {
+            await unlinkQuiet(tmp);
+            throw e;
+        }
+        return target;
+    } catch (e) {
+        throw new Error(`写入配置备份目录失败：${(e as Error)?.message || e}`);
+    }
+}
+
+/** 0.6.694：异步读取配置备份目录最新一份备份（优先 fs.promises，缺失时回退同步 API）。 */
+export async function readLatestLanSyncBackupFromDirAsync(
+    configured: string,
+    workspaceDir?: string,
+    opts?: LanSyncBackupFsOptions,
+): Promise<{dir: string; fileName: string; raw: string; size: number}> {
+    const req = opts?.native === false ? null : getNativeRequire();
+    const f: any = opts?.fs || (req ? req("fs") : null);
+    const pathMod: any = opts?.pathMod || (req ? req("path") : null);
+    if (!f || !pathMod) throw new Error("仅桌面端支持从备份目录读取配置备份");
+    const dir = resolveLanSyncBackupDirWithPath(configured, workspaceDir, pathMod);
+    if (!dir) throw new Error(normalizeLanSyncBackupDirInput(configured) ? "配置备份目录无法解析（相对路径需要工作空间目录，或请填写绝对路径）" : "未配置配置备份目录");
+    const promiseFs = f.promises || {};
+    let dirStat: any;
+    if (typeof promiseFs.stat === "function") {
+        try {
+            dirStat = await promiseFs.stat(dir);
+        } catch (e: any) {
+            if (e?.code === "ENOENT") throw new Error(`配置备份目录不存在：${dir}`);
+            throw e;
+        }
+    } else {
+        if (typeof f.existsSync === "function" && !f.existsSync(dir)) throw new Error(`配置备份目录不存在：${dir}`);
+        dirStat = f.statSync(dir);
+    }
+    if (!dirStat?.isDirectory?.()) throw new Error(`配置备份路径不是目录：${dir}`);
+    const rawEntries: any = typeof promiseFs.readdir === "function" ? await promiseFs.readdir(dir) : f.readdirSync(dir);
+    const entryNames: string[] = Array.isArray(rawEntries)
+        ? rawEntries.map(name => String(name))
+        : Array.from(rawEntries || [], (name: any) => String(name));
+    const candidates = await Promise.all(entryNames
+        .filter(name => LAN_BACKUP_FILE_RE.test(name))
+        .map(async name => {
+            let mtimeMs = 0;
+            try {
+                const stat: any = typeof promiseFs.stat === "function"
+                    ? await promiseFs.stat(pathMod.join(dir, name))
+                    : f.statSync(pathMod.join(dir, name));
+                mtimeMs = Number(stat?.mtimeMs) || 0;
+            } catch { /* 忽略 */ }
+            return {name, mtimeMs};
+        }));
+    candidates.sort((a, b) => b.name.localeCompare(a.name) || b.mtimeMs - a.mtimeMs);
+    if (!candidates.length) throw new Error(`配置备份目录里还没有配置备份：${dir}`);
+    const fileName = candidates[0].name;
+    const raw = String((typeof promiseFs.readFile === "function"
+        ? await promiseFs.readFile(pathMod.join(dir, fileName), "utf8")
+        : f.readFileSync(pathMod.join(dir, fileName), "utf8")) || "");
     return {dir, fileName, raw, size: new TextEncoder().encode(raw).length};
 }
 
@@ -1631,4 +1761,177 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
     const zip = new JSZip();
     for (const [name, text] of Object.entries(files)) zip.file(name, text);
     return {fileName, files, zip};
+}
+
+/** 0.6.694：配置备份目录读写异步化与同步回退回归。 */
+export async function lanSyncBackupAsync0694ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("backup_async_api_ready",
+        typeof writeLanSyncBackupFileToDirAsync === "function"
+        && typeof readLatestLanSyncBackupFromDirAsync === "function",
+        {writeAsync: typeof writeLanSyncBackupFileToDirAsync, readAsync: typeof readLatestLanSyncBackupFromDirAsync});
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，配置备份目录读写异步用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+    const runTimed = async <T>(fn: () => Promise<T>): Promise<{value: T; ticks: number}> => {
+        let ticks = 0;
+        const timer = setInterval(() => { ticks++; }, 2);
+        try {
+            const value = await fn();
+            return {value, ticks};
+        } finally {
+            clearInterval(timer);
+        }
+    };
+    const errorMessage = async (fn: () => Promise<any>): Promise<string> => {
+        try {
+            await fn();
+            return "";
+        } catch (e: any) {
+            return String(e?.message || e);
+        }
+    };
+    let tmpDir = "";
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-bak0694-"));
+        const backupDir = pathMod.join(tmpDir, "backups");
+        const olderName = "siyuan-virtual-tree-lan-sync-backup-20261228-235800.json";
+        const latestName = "siyuan-virtual-tree-lan-sync-backup-20261228-235900.json";
+        const payload = JSON.stringify({kind: "syfe-backup-0694", value: 694}, null, 2);
+        await fs.promises.mkdir(backupDir, {recursive: true});
+        await fs.promises.writeFile(pathMod.join(backupDir, olderName), "{\"old\":true}", "utf8");
+
+        const calls = {mkdir: 0, writeFile: 0, rename: 0, stat: 0, readdir: 0, readFile: 0, sync: 0};
+        const slowFs: any = {
+            promises: {
+                mkdir: async (...args: any[]) => { calls.mkdir++; await delay(20); return (fs.promises.mkdir as any)(...args); },
+                writeFile: async (...args: any[]) => { calls.writeFile++; await delay(20); return (fs.promises.writeFile as any)(...args); },
+                rename: async (...args: any[]) => { calls.rename++; await delay(20); return (fs.promises.rename as any)(...args); },
+                stat: async (...args: any[]) => { calls.stat++; await delay(20); return (fs.promises.stat as any)(...args); },
+                readdir: async (...args: any[]) => { calls.readdir++; await delay(20); return (fs.promises.readdir as any)(...args); },
+                readFile: async (...args: any[]) => { calls.readFile++; await delay(20); return (fs.promises.readFile as any)(...args); },
+            },
+            mkdirSync: () => { calls.sync++; throw new Error("sync mkdirSync called"); },
+            writeFileSync: () => { calls.sync++; throw new Error("sync writeFileSync called"); },
+            renameSync: () => { calls.sync++; throw new Error("sync renameSync called"); },
+            statSync: () => { calls.sync++; throw new Error("sync statSync called"); },
+            readdirSync: () => { calls.sync++; throw new Error("sync readdirSync called"); },
+            readFileSync: () => { calls.sync++; throw new Error("sync readFileSync called"); },
+            chmodSync: () => { calls.sync++; throw new Error("sync chmodSync called"); },
+            unlinkSync: () => { calls.sync++; throw new Error("sync unlinkSync called"); },
+            existsSync: () => { calls.sync++; throw new Error("sync existsSync called"); },
+        };
+        const target = pathMod.join(backupDir, latestName);
+        const writeTimed = await runTimed(() => writeLanSyncBackupFileToDirAsync(backupDir, undefined, latestName, payload, {fs: slowFs, pathMod}));
+        const readTimed = await runTimed(() => readLatestLanSyncBackupFromDirAsync(backupDir, undefined, {fs: slowFs, pathMod}));
+        const rv = readTimed.value;
+        const asyncRoundtripOk = writeTimed.value === target && writeTimed.ticks >= 2
+            && readTimed.ticks >= 1 && rv.dir === backupDir && rv.fileName === latestName
+            && rv.raw === payload && rv.size === Buffer.byteLength(payload)
+            && fs.readFileSync(target, "utf8") === payload
+            && calls.mkdir === 1 && calls.writeFile === 1 && calls.rename === 1
+            && calls.stat === 3 && calls.readdir === 1 && calls.readFile === 1 && calls.sync === 0;
+        rec("backup_async_write_and_read_latest", asyncRoundtripOk,
+            {saved: writeTimed.value, fileName: rv.fileName, size: rv.size,
+                writeTicks: writeTimed.ticks, readTicks: readTimed.ticks, calls});
+
+        const replaceTarget = pathMod.join(backupDir, "fallback-readonly.json");
+        fs.writeFileSync(replaceTarget, "OLD-0694", "utf8");
+        const repCalls = {mkdir: 0, tmpWrite: 0, targetWrite: 0, rename: 0, stat: 0, chmod: 0, unlink: 0, sync: 0};
+        const replaceFs: any = {
+            promises: {
+                mkdir: async () => { repCalls.mkdir++; },
+                writeFile: async (p: any, data: any) => {
+                    if (String(p) === replaceTarget) repCalls.targetWrite++;
+                    else repCalls.tmpWrite++;
+                    return fs.promises.writeFile(p, data);
+                },
+                rename: async () => { repCalls.rename++; throw new Error("EBUSY simulated"); },
+                stat: async (p: any) => {
+                    repCalls.stat++;
+                    if (String(p) === replaceTarget) return {isFile: () => true, mode: 0o444};
+                    return fs.promises.stat(p);
+                },
+                chmod: async (p: any, mode: any) => { repCalls.chmod++; return fs.promises.chmod(p, mode); },
+                unlink: async (p: any) => { repCalls.unlink++; return fs.promises.unlink(p); },
+            },
+            mkdirSync: () => { repCalls.sync++; throw new Error("sync mkdirSync called"); },
+            writeFileSync: () => { repCalls.sync++; throw new Error("sync writeFileSync called"); },
+            renameSync: () => { repCalls.sync++; throw new Error("sync renameSync called"); },
+            statSync: () => { repCalls.sync++; throw new Error("sync statSync called"); },
+            chmodSync: () => { repCalls.sync++; throw new Error("sync chmodSync called"); },
+            unlinkSync: () => { repCalls.sync++; throw new Error("sync unlinkSync called"); },
+            existsSync: () => { repCalls.sync++; throw new Error("sync existsSync called"); },
+        };
+        const newPayload = "{\"fallback\":\"0694\"}";
+        const repSaved = await writeLanSyncBackupFileToDirAsync(backupDir, undefined, "fallback-readonly.json", newPayload, {fs: replaceFs, pathMod});
+        const replaceOk = repSaved === replaceTarget && fs.readFileSync(replaceTarget, "utf8") === newPayload
+            && repCalls.mkdir === 1 && repCalls.tmpWrite === 1 && repCalls.rename === 1
+            && repCalls.stat === 1 && repCalls.chmod === 1 && repCalls.unlink === 1
+            && repCalls.targetWrite === 1 && repCalls.sync === 0;
+        rec("backup_write_replace_fallback_async", replaceOk, {repSaved, repCalls});
+
+        const syncDir = pathMod.join(tmpDir, "sync-backups");
+        const syncName = latestName;
+        const syncPayload = "{\"syncFallback\":\"0694\"}";
+        const syncCalls = {mkdir: 0, writeFile: 0, rename: 0, exists: 0, stat: 0, readdir: 0, readFile: 0};
+        const syncOnlyFs: any = {
+            mkdirSync: (p: any, o: any) => { syncCalls.mkdir++; return fs.mkdirSync(p, o); },
+            writeFileSync: (p: any, d: any) => { syncCalls.writeFile++; return fs.writeFileSync(p, d); },
+            renameSync: (a: any, b: any) => { syncCalls.rename++; return fs.renameSync(a, b); },
+            existsSync: (p: any) => { syncCalls.exists++; return fs.existsSync(p); },
+            statSync: (p: any) => { syncCalls.stat++; return fs.statSync(p); },
+            readdirSync: (p: any) => { syncCalls.readdir++; return fs.readdirSync(p); },
+            readFileSync: (p: any, e?: any) => { syncCalls.readFile++; return fs.readFileSync(p, e); },
+            unlinkSync: () => { throw new Error("unexpected unlinkSync"); },
+        };
+        const syncSaved = await writeLanSyncBackupFileToDirAsync(syncDir, undefined, syncName, syncPayload, {fs: syncOnlyFs, pathMod});
+        const syncRead = await readLatestLanSyncBackupFromDirAsync(syncDir, undefined, {fs: syncOnlyFs, pathMod});
+        const syncFallbackOk = syncSaved === pathMod.join(syncDir, syncName)
+            && syncRead.fileName === syncName && syncRead.raw === syncPayload
+            && syncRead.size === Buffer.byteLength(syncPayload)
+            && syncCalls.mkdir === 1 && syncCalls.writeFile === 1 && syncCalls.rename === 1
+            && syncCalls.exists === 1 && syncCalls.stat === 2 && syncCalls.readdir === 1 && syncCalls.readFile === 1;
+        rec("backup_async_sync_fallback", syncFallbackOk, {syncSaved, syncCalls, syncFileName: syncRead.fileName});
+
+        const notDirPath = pathMod.join(tmpDir, "not-dir-0694");
+        fs.writeFileSync(notDirPath, "plain-file", "utf8");
+        const emptyDir = pathMod.join(tmpDir, "empty-dir-0694");
+        fs.mkdirSync(emptyDir);
+        const missingDir = pathMod.join(tmpDir, "missing-dir-0694");
+        const emptyConfiguredSaved = await writeLanSyncBackupFileToDirAsync("   ", undefined, "x.json", "{}", {fs: slowFs, pathMod});
+        const badNameMsg = await errorMessage(() => writeLanSyncBackupFileToDirAsync(backupDir, undefined, "../evil.json", "{}", {fs: slowFs, pathMod}));
+        const mobileWriteMsg = await errorMessage(() => writeLanSyncBackupFileToDirAsync(backupDir, undefined, "x.json", "{}", {native: false, pathMod}));
+        const mobileReadMsg = await errorMessage(() => readLatestLanSyncBackupFromDirAsync(backupDir, undefined, {native: false, pathMod}));
+        const emptyConfiguredReadMsg = await errorMessage(() => readLatestLanSyncBackupFromDirAsync("", undefined, {fs: slowFs, pathMod}));
+        const missingDirMsg = await errorMessage(() => readLatestLanSyncBackupFromDirAsync(missingDir, undefined, {fs: slowFs, pathMod}));
+        const notDirMsg = await errorMessage(() => readLatestLanSyncBackupFromDirAsync(notDirPath, undefined, {fs: slowFs, pathMod}));
+        const noBackupMsg = await errorMessage(() => readLatestLanSyncBackupFromDirAsync(emptyDir, undefined, {fs: slowFs, pathMod}));
+        const errorBranchesOk = emptyConfiguredSaved === ""
+            && badNameMsg.includes("备份文件名无效")
+            && mobileWriteMsg.includes("仅桌面端支持保存备份到本地目录")
+            && mobileReadMsg.includes("仅桌面端支持从备份目录读取配置备份")
+            && emptyConfiguredReadMsg.includes("未配置配置备份目录")
+            && missingDirMsg.includes("配置备份目录不存在")
+            && notDirMsg.includes("配置备份路径不是目录")
+            && noBackupMsg.includes("还没有配置备份");
+        rec("backup_async_error_branches", errorBranchesOk,
+            {emptyConfiguredSaved, badNameMsg, mobileWriteMsg, mobileReadMsg,
+                emptyConfiguredReadMsg, missingDirMsg, notDirMsg, noBackupMsg});
+    } catch (e: any) {
+        checks.push({name: "backup_async_0694_exception", ok: false, detail: String(e?.stack || e)});
+    } finally {
+        if (tmpDir) {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
 }

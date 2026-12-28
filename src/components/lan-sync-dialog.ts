@@ -2130,6 +2130,16 @@ function saveLanSyncBackupToConfiguredDir(plugin: any, fileName: string, content
     return saved ? String(saved) : "";
 }
 
+/** 0.6.694：优先使用插件异步备份写入，保留旧同步方法回退。 */
+async function saveLanSyncBackupToConfiguredDirAsync(plugin: any, fileName: string, content: string | Uint8Array): Promise<string> {
+    if (!lanConfiguredBackupDir(plugin)) return "";
+    if (typeof plugin?.lanSyncSaveBackupFileAsync === "function") {
+        const saved = await plugin.lanSyncSaveBackupFileAsync(fileName, content);
+        return saved ? String(saved) : "";
+    }
+    return saveLanSyncBackupToConfiguredDir(plugin, fileName, content);
+}
+
 /** 导出局域网同步配置为 JSON 备份文件（任务、共享根、令牌、连接方式与全局局域网开关；不含其它插件设置）。
  *  填写「配置备份目录」时直接保存到该目录并返回完整路径，留空则走浏览器下载并返回文件名。 */
 export function downloadLanSyncConfigBackup(plugin: any): string {
@@ -2140,10 +2150,19 @@ export function downloadLanSyncConfigBackup(plugin: any): string {
     return fileName;
 }
 
+/** 0.6.694：异步导出局域网同步配置备份（备份目录写入不阻塞界面，行为与同步版一致）。 */
+export async function downloadLanSyncConfigBackupAsync(plugin: any): Promise<string> {
+    const {fileName, json} = serializeLanSyncConfigBackup(plugin);
+    const savedPath = await saveLanSyncBackupToConfiguredDirAsync(plugin, fileName, json);
+    if (savedPath) return savedPath;
+    triggerLanBlobDownload(new Blob([json], {type: "application/json;charset=utf-8"}), fileName);
+    return fileName;
+}
+
 /** 按设置页密码导出配置备份；密码非空时由插件用 AES-GCM 加密信封输出。 */
 export async function downloadLanSyncConfigBackupWithPassword(plugin: any, password: string): Promise<string> {
     const pass = String(password || "");
-    if (!pass) return downloadLanSyncConfigBackup(plugin);
+    if (!pass) return downloadLanSyncConfigBackupAsync(plugin);
     let fileName = "";
     let json = "";
     if (typeof plugin?.lanSyncExportConfigBackupWithPassword === "function") {
@@ -2157,7 +2176,7 @@ export async function downloadLanSyncConfigBackupWithPassword(plugin: any, passw
         json = await encryptLanSyncConfigBackup(plain, pass);
     }
     if (!fileName || !json) throw new Error("生成加密配置备份失败");
-    const savedPath = saveLanSyncBackupToConfiguredDir(plugin, fileName, json);
+    const savedPath = await saveLanSyncBackupToConfiguredDirAsync(plugin, fileName, json);
     if (savedPath) return savedPath;
     triggerLanBlobDownload(new Blob([json], {type: "application/json;charset=utf-8"}), fileName);
     return fileName;
@@ -2168,7 +2187,7 @@ export async function downloadLanSyncSupportBundle(plugin: any): Promise<string>
     const bundle = await buildLanSyncSupportBundle(plugin);
     if (lanConfiguredBackupDir(plugin)) {
         const bytes = await bundle.zip.generateAsync({type: "uint8array", compression: "DEFLATE"});
-        const savedPath = saveLanSyncBackupToConfiguredDir(plugin, bundle.fileName, bytes);
+        const savedPath = await saveLanSyncBackupToConfiguredDirAsync(plugin, bundle.fileName, bytes);
         if (savedPath) return savedPath;
     }
     const blob = await bundle.zip.generateAsync({type: "blob", compression: "DEFLATE"});
@@ -2224,20 +2243,32 @@ export function openLanSyncImportDialog(plugin: any): Dialog {
 
     q("#syfe-ls-import-pick").addEventListener("click", () => fileInput.click());
     fromDirBtn.addEventListener("click", () => {
-        try {
-            if (typeof plugin?.lanSyncReadLatestConfigBackup !== "function") throw new Error("当前环境不支持读取备份目录");
-            const parsed = JSON.parse(String(plugin.lanSyncReadLatestConfigBackup() || "{}"));
-            const raw = String(parsed.raw || "");
-            if (!raw) throw new Error("最新备份文件为空");
-            textarea.value = raw;
-            const sizeKb = Math.max(1, Math.round(Number(parsed.size || 0) / 1024));
-            fileLabel.textContent = `${parsed.fileName || "最新备份"}（${sizeKb} KB）`;
-            statusEl.textContent = `已读取备份目录最新备份：${parsed.fileName || ""}；点击「导入并应用」生效`;
-        } catch (e) {
-            const msg = String((e as Error)?.message || e);
-            statusEl.textContent = `读取备份目录失败：${msg}`;
-            showMessage(`读取备份目录失败：${msg}`, 4000, "error");
-        }
+        if (fromDirBtn.disabled) return;
+        fromDirBtn.disabled = true;
+        void (async () => {
+            try {
+                let parsed: any;
+                if (typeof plugin?.lanSyncReadLatestConfigBackupAsync === "function") {
+                    parsed = JSON.parse(String(await plugin.lanSyncReadLatestConfigBackupAsync() || "{}"));
+                } else if (typeof plugin?.lanSyncReadLatestConfigBackup === "function") {
+                    parsed = JSON.parse(String(plugin.lanSyncReadLatestConfigBackup() || "{}"));
+                } else {
+                    throw new Error("当前环境不支持读取备份目录");
+                }
+                const raw = String(parsed.raw || "");
+                if (!raw) throw new Error("最新备份文件为空");
+                textarea.value = raw;
+                const sizeKb = Math.max(1, Math.round(Number(parsed.size || 0) / 1024));
+                fileLabel.textContent = `${parsed.fileName || "最新备份"}（${sizeKb} KB）`;
+                statusEl.textContent = `已读取备份目录最新备份：${parsed.fileName || ""}；点击「导入并应用」生效`;
+            } catch (e) {
+                const msg = String((e as Error)?.message || e);
+                statusEl.textContent = `读取备份目录失败：${msg}`;
+                showMessage(`读取备份目录失败：${msg}`, 4000, "error");
+            } finally {
+                fromDirBtn.disabled = false;
+            }
+        })();
     });
     fileInput.addEventListener("change", () => {
         const file = fileInput.files && fileInput.files[0];

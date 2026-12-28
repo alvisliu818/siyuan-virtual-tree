@@ -252,6 +252,19 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.694",
+        title: "临时发送选路与配置备份异步化",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的异步 IO 行为（本次复核 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 本地 581a252fd / 远端 41437745c、LocalSend 本地 c9c3e3fc0 / 远端 0ec50e582，上游无新增可迁移提交，本轮为插件自身审计）：0.6.693 已把网页模板快照与接收目录显示异步化，但临时发送窗口的已选路径元信息（`describePickedPath` 每次 `statSync`）与图片缩略图（`getPathThumbUrl` 首次 `statSync/readFileSync` 读取整图，上限 8 MiB）仍同步执行，`renderPaths`、`renderSendThumbs` 与 800ms 定时刷新会在慢盘/大图时阻塞界面；配置备份目录写入（`writeLanSyncBackupFileToDir`）与读取最新备份（`readLatestLanSyncBackupFromDir`）也仍全同步，导出配置/支持包与导入弹窗读取会阻塞界面",
+            "- 临时发送选路元信息/缩略图异步接口：`src/api/lan-sync-temp.ts` 新增 `describeLanTempPickedPathAsync` 与 `readLanTempPickedThumbAsync`，优先 `fs.promises.stat/readFile`，缺失时同步回退；保留尾斜杠判目录、移动端跳过、缺失路径语义、8 MiB 上限、非普通文件/非图片拒绝与可注入 `fs/native/mime/maxBytes`；同步 `describePickedPath` 等旧逻辑保留兼容",
+            "- 临时发送窗口异步缓存与占位刷新：`src/components/lan-sync-temp-dialog.ts` 为已选路径元信息增加 `pickedPathInfoCache` 与在途去重，未完成时显示「正在读取…」/「正在读取文件信息…」并在完成后重绘；图片缩略图改为异步读取后创建/缓存 Blob URL，在途去重、关闭窗口不再写 DOM，保留 24 张与 8 MiB 限制、发送进度缩略条异步刷新与旧 URL 回收，移除已选路径无同步 IO",
+            "- 配置备份目录读写异步化：`src/api/lan-sync-diagnostics.ts` 新增 `writeLanSyncBackupFileToDirAsync` 与 `readLatestLanSyncBackupFromDirAsync`，优先 `fs.promises.mkdir/writeFile/rename/stat/chmod/unlink/readdir/readFile`，缺失时同步回退；保留文件名安全校验、临时文件替换、Windows 只读目标覆盖回退、按时间戳取最新备份、缺失/非目录/空目录等错误语义；原同步函数保留兼容",
+            "- 插件包装与界面异步调用：`src/index.ts` 新增 `lanSyncSaveBackupFileAsync` / `lanSyncReadLatestConfigBackupAsync` 并保留旧同步方法，新增 `lanTempSeedPickUi0694ForTest` / `lanTempCleanupPickUi0694ForTest` 夹具；`src/components/lan-sync-dialog.ts` 的导出配置、加密导出、诊断支持包与导入弹窗「读取备份目录最新」改为 await 异步方法并保留旧同步回退，导出按钮增加禁用/恢复状态",
+            "- 新增 `lanTempPickAsync0694ForTest` / `lanTempPickAsync0694ForTestHook`（桌面 5 项、移动端 1 项）与 `lanSyncBackupAsync0694ForTest` / `lanSyncBackupAsync0694ForTestHook`（桌面 6 项、移动端 1 项）自检：注入 20ms 延迟 `promises` 且同步 API 抛错验证事件循环让出、同步回退、大小/跳过/错误分支、临时文件替换与只读回退、插件包装方法异步往返；移动端仅校验 API 形态并标记 `skipped:true`",
+            "- 全部改动并入现有 `src/api/lan-sync-temp.ts`、`src/api/lan-sync-diagnostics.ts`、`src/components/lan-sync-temp-dialog.ts`、`src/components/lan-sync-dialog.ts` 与 `src/index.ts`，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.693",
         title: "网页模板快照缓存与界面异步刷新",
         body: [

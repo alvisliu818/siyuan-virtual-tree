@@ -391,12 +391,12 @@ import {
 } from "./utils/lan-auto-switch";
 import {configureLanSyncAudit, listLanSyncEvents, recordLanSyncEvent, configureLanSyncVerboseLog, resetLanSyncVerboseLog, recordLanVerbose, listLanVerboseLogs, formatLanVerboseLogs, isLanSyncVerboseLogEnabled, normalizeLanDebugFacilitiesText, LAN_SYSTEM_LOG_MAX, clearLanSystemLogs, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, normalizeLanSystemLogLevel, recordLanSystemLog, resetLanSystemLogsForTest, restoreLanSystemLogsForTest, LAN_HTTP_LOG_MAX, recordLanHttpLog, listLanHttpLogs, clearLanHttpLogs, getLanHttpLogCount, formatLanHttpLogLine, formatLanHttpLogsForCopy, restoreLanHttpLogsForTest, resetLanHttpLogsForTest, lanDaemonLogTail0626ForTest} from "./api/lan-sync-events";
 import {getNativeRequire} from "./utils/native-require";
-import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup, normalizeLanSyncBackupDirInput, resolveLanSyncBackupDir, writeLanSyncBackupFileToDir, readLatestLanSyncBackupFromDir, getLanSystemPathsSnapshot, getLanSystemVersionSnapshot, formatLanSystemPathsDetail, formatLanSystemVersionDetail} from "./api/lan-sync-diagnostics";
+import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup, normalizeLanSyncBackupDirInput, resolveLanSyncBackupDir, writeLanSyncBackupFileToDir, readLatestLanSyncBackupFromDir, writeLanSyncBackupFileToDirAsync, readLatestLanSyncBackupFromDirAsync, lanSyncBackupAsync0694ForTest, getLanSystemPathsSnapshot, getLanSystemVersionSnapshot, formatLanSystemPathsDetail, formatLanSystemVersionDetail} from "./api/lan-sync-diagnostics";
 import {buildLanSyncPrometheusMetrics, formatLanPrometheusMetrics} from "./api/lan-sync-metrics";
 import {recordLanSyncRun} from "./api/lan-diagnostics";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
-import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackup, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
+import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
 import {openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
 import {openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
 import {openLanUnsyncedDialog} from "./components/lan-sync-unsynced-dialog";
@@ -519,6 +519,7 @@ import {
     lanTempWebPagesAsync0691ForTest,
     lanTempPathGuardsAsync0692ForTest,
     lanTempWebTemplateAsync0693ForTest,
+    lanTempPickAsync0694ForTest,
     LAN_TEMP_WEB_SESSION_DEFAULT_DURATION_SEC,
     LAN_TEMP_WEB_SESSION_MAX_AGE_NO_EXPIRY,
     normalizeLanTempWebSessionCookiePath,
@@ -13725,6 +13726,42 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return await lanTempWebTemplateAsync0693ForTest();
     }
 
+    /** 0.6.694 自检：临时发送已选路径元信息/缩略图异步读取与同步回退。 */
+    async lanTempPickAsync0694ForTestHook(): Promise<any> {
+        return await lanTempPickAsync0694ForTest();
+    }
+
+    /** 0.6.694 自检夹具：创建临时 PNG/TXT/缺失路径供发送清单 UI 异步元信息与缩略图验证。 */
+    lanTempSeedPickUi0694ForTest(): any {
+        const req = getNativeRequire();
+        if (!req) return {skipped: true};
+        const fs = req("fs");
+        const pathMod = req("path");
+        const os = req("os");
+        const dir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-pickui0694-"));
+        const pngPath = pathMod.join(dir, "pick-ui-0694.png");
+        fs.writeFileSync(pngPath, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nWQAAAAASUVORK5CYII=", "base64"));
+        const txtPath = pathMod.join(dir, "pick-ui-0694.txt");
+        fs.writeFileSync(txtPath, "pick-ui-0694", "utf8");
+        return {dir, pngPath, txtPath, missingPath: pathMod.join(dir, "missing-ui-0694.png")};
+    }
+
+    /** 0.6.694 自检清理：删除临时发送清单 UI 夹具目录（只接受本测试前缀目录）。 */
+    lanTempCleanupPickUi0694ForTest(dir: string): boolean {
+        const req = getNativeRequire();
+        if (!req || !dir) return false;
+        const fs = req("fs");
+        const pathMod = req("path");
+        const base = pathMod.basename(String(dir));
+        if (!/^syfe-pickui0694-/.test(base)) return false;
+        try {
+            fs.rmSync(dir, {recursive: true, force: true});
+            return !fs.existsSync(dir);
+        } catch {
+            return false;
+        }
+    }
+
     /** 0.6.669 自检：自动接收完成打开文件提示判定（纯逻辑）。 */
     async lanTempAutoOpen0669ForTestHook(): Promise<any> {
         const result = lanTempAutoOpen0669ForTest();
@@ -14865,6 +14902,49 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.691 插件更新包异步构建与缓存合并。 */
     async lanSyncPluginPackageAsync0691ForTestHook(): Promise<any> {
         return await lanSyncPluginPackageAsync0691ForTest();
+    }
+
+    /** 测试用：0.6.694 配置备份目录读写异步化与插件包装方法。 */
+    async lanSyncBackupAsync0694ForTestHook(): Promise<any> {
+        const res = await lanSyncBackupAsync0694ForTest();
+        if (res?.skipped || !Array.isArray(res?.checks)) return res;
+        try {
+            const req = getNativeRequire();
+            if (req && this.config) {
+                const fs = req("fs");
+                const pathMod = req("path");
+                const os = req("os");
+                let tmpDir = "";
+                const origDir = this.config.lanSyncBackupDir;
+                try {
+                    tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-bak-plugin0694-"));
+                    this.config.lanSyncBackupDir = tmpDir;
+                    const fileName = "siyuan-virtual-tree-lan-sync-backup-20991231-235959.json";
+                    const content = JSON.stringify({kind: "syfe-plugin-backup-roundtrip-0694"});
+                    const saved = await this.lanSyncSaveBackupFileAsync(fileName, content);
+                    const parsed = JSON.parse(await this.lanSyncReadLatestConfigBackupAsync());
+                    res.checks.push({
+                        name: "backup_plugin_methods_async_roundtrip",
+                        ok: saved === pathMod.join(tmpDir, fileName) && parsed?.dir === tmpDir
+                            && parsed?.fileName === fileName && parsed?.raw === content,
+                        ...(saved === pathMod.join(tmpDir, fileName) && parsed?.dir === tmpDir
+                            && parsed?.fileName === fileName && parsed?.raw === content
+                            ? {} : {detail: {saved, parsed}}),
+                    });
+                } catch (e: any) {
+                    res.checks.push({name: "backup_plugin_methods_async_roundtrip", ok: false, detail: String(e?.message || e)});
+                } finally {
+                    this.config.lanSyncBackupDir = origDir;
+                    if (tmpDir) {
+                        try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+                    }
+                }
+            }
+        } catch (e: any) {
+            res.checks.push({name: "backup_plugin_methods_async_roundtrip", ok: false, detail: String(e?.message || e)});
+        }
+        res.ok = res.checks.every((c: any) => c.ok);
+        return res;
     }
 
     /** 测试用：0.6.588 同内容捷径本地扫描快照核验与仅拉取条目一致性。 */
@@ -16341,6 +16421,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 从配置备份目录读取最新一份配置备份：返回 {dir,fileName,raw,size} 的 JSON 字符串 */
     lanSyncReadLatestConfigBackup(): string {
         return JSON.stringify(readLatestLanSyncBackupFromDir(String(this.config?.lanSyncBackupDir || ""), this.lanSyncWorkspaceDir()));
+    }
+
+    /** 0.6.694：异步写入配置备份/支持包（优先 fs.promises，保留同步方法兼容旧调用）。 */
+    async lanSyncSaveBackupFileAsync(fileName: string, content: string | Uint8Array): Promise<string> {
+        return await writeLanSyncBackupFileToDirAsync(String(this.config?.lanSyncBackupDir || ""), this.lanSyncWorkspaceDir(), fileName, content);
+    }
+
+    /** 0.6.694：异步读取备份目录最新一份配置备份。 */
+    async lanSyncReadLatestConfigBackupAsync(): Promise<string> {
+        return JSON.stringify(await readLatestLanSyncBackupFromDirAsync(String(this.config?.lanSyncBackupDir || ""), this.lanSyncWorkspaceDir()));
     }
 
     /** 导入局域网同步配置备份并立即应用（只覆盖局域网同步字段，刷新设置页；加密备份需传 password） */
@@ -23696,23 +23786,17 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         lanExportBtn.title = "导出局域网同步任务、共享根、令牌、连接方式与全局开关为 JSON 备份（参考 Syncthing Android 配置备份）；填写右侧备份密码时自动用 AES-GCM 加密";
         lanExportBtn.addEventListener("click", () => {
             const pass = this.lanSyncBackupPasswordInput?.value || "";
-            try {
-                if (!pass) {
-                    const name = downloadLanSyncConfigBackup(this as any);
-                    showMessage(`局域网同步配置已导出：${name}`, 4000, "info");
-                    return;
-                }
-                lanExportBtn.disabled = true;
-                void downloadLanSyncConfigBackupWithPassword(this as any, pass).then(name => {
-                    showMessage(`局域网同步配置已加密导出：${name}`, 4000, "info");
-                }).catch(e => {
-                    showMessage(`导出配置失败：${(e as Error)?.message || e}`, 4000, "error");
-                }).finally(() => {
-                    lanExportBtn.disabled = false;
-                });
-            } catch (e) {
+            lanExportBtn.disabled = true;
+            const task = pass
+                ? downloadLanSyncConfigBackupWithPassword(this as any, pass)
+                : downloadLanSyncConfigBackupAsync(this as any);
+            void task.then(name => {
+                showMessage(`局域网同步配置${pass ? "已加密导出" : "已导出"}：${name}`, 4000, "info");
+            }).catch(e => {
                 showMessage(`导出配置失败：${(e as Error)?.message || e}`, 4000, "error");
-            }
+            }).finally(() => {
+                lanExportBtn.disabled = false;
+            });
         });
         const lanImportBtn = document.createElement("button");
         lanImportBtn.id = "syfe-ls-settings-import";
