@@ -222,6 +222,28 @@ function claimTempIncomingUploadSlot(state: LanTempIncomingState, index: number)
     return true;
 }
 
+/** 0.6.723：已跳过文件的私有/代理上传统一预检响应（桌面私有协议与移动端代理 handler 共用）。 */
+function tempUploadSkippedError(state: LanTempIncomingState, index: number): {error: string; skipped: true; status: string} | null {
+    const entry = state.files[index];
+    if (!entry || entry.skipped !== true) return null;
+    return {error: `接收方已跳过文件: ${entry.rel}`, skipped: true, status: state.status};
+}
+
+/**
+ * 0.6.723：记录一次整文件校验失败尝试（最多 3 次，参考 LocalSend MAX_UPLOAD_ATTEMPTS）。
+ * 统一清空该文件暂存进度与哈希、重算 receivedBytes，并返回本次尝试序号；是否终止会话由调用方按 attempt 判断。
+ */
+function noteTempUploadChecksumFailure(state: LanTempIncomingState, index: number): number {
+    if (!state.uploadAttempts) state.uploadAttempts = state.files.map(() => 0);
+    const attempt = Math.max(0, Number(state.uploadAttempts[index]) || 0) + 1;
+    state.uploadAttempts[index] = attempt;
+    if (state.hashes) state.hashes[index] = null;
+    state.fileWritten[index] = 0;
+    state.receivedBytes = state.fileWritten.reduce((n, v) => n + Math.max(0, Number(v) || 0), 0);
+    state.updatedAt = Date.now();
+    return attempt;
+}
+
 /** 0.6.721：释放并发上传槽（幂等；无槽或非法下标安全忽略）。 */
 function releaseTempIncomingUploadSlot(state: LanTempIncomingState, index: number): void {
     if (!Number.isInteger(index) || index < 0 || index >= state.files.length) return;
@@ -6937,6 +6959,51 @@ export function lanTempPrivateUploadConcurrency0722ForTest(): Record<string, boo
     return map;
 }
 
+/**
+ * 0.6.723：移动端代理临时上传预检/并发槽/校验失败重试一致性测试钩子。
+ * 覆盖跳过文件拒绝、正常文件放行、上传槽互斥与释放、三次校验重试计数及失败后暂存进度清空。
+ */
+export function lanTempAgentUploadConsistency0723ForTest(): Record<string, boolean> {
+    const state = {
+        status: "accepted",
+        files: [{rel: "skip.bin", size: 4, skipped: true}, {rel: "keep.bin", size: 4}],
+        fileWritten: [0, 0],
+        hashes: [{hex: () => "deadbeef"}, {hex: () => "cafebabe"}],
+        uploadAttempts: [0, 0],
+        receivedBytes: 0,
+    } as unknown as LanTempIncomingState;
+    const map: Record<string, boolean> = {};
+    const skipErr = tempUploadSkippedError(state, 0);
+    map.skipped_file_error_present = !!skipErr;
+    map.skipped_file_error_marked_skipped = skipErr?.skipped === true;
+    map.skipped_file_error_has_status = skipErr?.status === "accepted";
+    map.skipped_file_error_names_file = String(skipErr?.error || "").includes("skip.bin");
+    map.normal_file_not_rejected = tempUploadSkippedError(state, 1) === null;
+    map.missing_index_not_rejected_externally = tempUploadSkippedError(state, 9) === null;
+    map.agent_busy_slot_rejects_duplicate = claimTempIncomingUploadSlot(state, 1) === true && claimTempIncomingUploadSlot(state, 1) === false;
+    map.agent_busy_slot_keeps_progress = state.fileWritten[1] === 0 && state.receivedBytes === 0;
+    releaseTempIncomingUploadSlot(state, 1);
+    map.agent_released_slot_allows_retry = claimTempIncomingUploadSlot(state, 1) === true;
+    releaseTempIncomingUploadSlot(state, 1);
+    state.fileWritten[1] = 4;
+    state.receivedBytes = 4;
+    const first = noteTempUploadChecksumFailure(state, 1);
+    map.checksum_first_attempt_counted = first === 1 && state.uploadAttempts?.[1] === 1;
+    map.checksum_first_attempt_clears_written = state.fileWritten[1] === 0;
+    map.checksum_first_attempt_clears_hash = state.hashes?.[1] === null;
+    map.checksum_first_attempt_recomputes_received = state.receivedBytes === 0;
+    state.fileWritten[1] = 4;
+    state.receivedBytes = 4;
+    const second = noteTempUploadChecksumFailure(state, 1);
+    map.checksum_second_attempt_counted = second === 2 && state.fileWritten[1] === 0;
+    state.fileWritten[1] = 4;
+    state.receivedBytes = 4;
+    const third = noteTempUploadChecksumFailure(state, 1);
+    map.checksum_third_attempt_reached_limit = third === 3 && third >= 3;
+    map.checksum_third_attempt_resets_progress = state.fileWritten[1] === 0 && state.receivedBytes === 0 && state.uploadAttempts?.[1] === 3;
+    return map;
+}
+
 function emitTempChanged(plugin: any, id: string, kind: string, state?: LanTempIncomingState): void {
     if (state && state.status !== "pending") clearIncomingPendingTimer(id);
     syncIncomingAwakeHold(state);
@@ -8528,8 +8595,9 @@ export async function handleLanTempRequest(
             return;
         }
         const entry = state.files[index];
-        if (entry.skipped === true) {
-            json(res, 409, {error: `接收方已跳过文件: ${entry.rel}`, skipped: true, status: state.status});
+        const skippedErr = tempUploadSkippedError(state, index);
+        if (skippedErr) {
+            json(res, 409, skippedErr);
             return;
         }
         const offset = Number(body?.offset);
@@ -12863,6 +12931,8 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
         const index = Number(args?.index);
         if (!Number.isInteger(index) || index < 0 || index >= state.files.length) return tempAgentError(400, "文件序号无效");
         const entry = state.files[index];
+        const skippedErr = tempUploadSkippedError(state, index);
+        if (skippedErr) return {...tempAgentError(409, skippedErr.error), skipped: true, status: skippedErr.status};
         const offset = Number(args?.offset);
         if (!Number.isInteger(offset) || offset < 0 || offset > entry.size) return tempAgentError(400, "分片偏移无效");
         if (args?.total !== undefined && Number(args.total) !== entry.size) return tempAgentError(400, "文件大小与清单不一致");
@@ -12876,6 +12946,10 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
         if (chunk.length > LAN_TEMP_CHUNK_BYTES) return tempAgentError(413, "分片过大");
         if (offset + chunk.length > entry.size) return tempAgentError(400, "分片超过文件大小");
         if (offset === entry.size && entry.size > 0) return tempAgentError(400, "文件已接收完成");
+        // 0.6.723：移动端代理分片上传与桌面私有协议保持一致：单文件上传槽占用在状态推进与写入之前，拒绝重复并发分片。
+        if (!claimTempIncomingUploadSlot(state, index)) {
+            return {...tempAgentError(409, "该文件正在上传"), inProgress: true, status: state.status, fileIndex: index};
+        }
         try {
             if (state.status === "accepted") {
                 await sharedMkdir(state.stagingDir);
@@ -12924,8 +12998,14 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                         : String(state.hashes?.[index]?.hex() || TEMP_SHA256_EMPTY);
                     if (actual !== entry.sha256.toLowerCase()) {
                         try { await sharedRemove(partVPath); } catch { /* 忽略 */ }
-                        await failTempStateAsync(state, `文件校验失败（SHA-256 不匹配）: ${entry.rel}`, plugin);
-                        return {...tempAgentError(422, state.error), checksumMismatch: true};
+                        const attempt = noteTempUploadChecksumFailure(state, index);
+                        const maxAttempts = 3;
+                        if (attempt < maxAttempts) {
+                            emitTempChanged(plugin, state.id, "receiving", state);
+                            return {...tempAgentError(422, "Checksum mismatch"), checksumMismatch: true, attempt, maxAttempts, expectedOffset: 0, receivedBytes: state.receivedBytes};
+                        }
+                        await failTempStateAsync(state, `文件校验失败（SHA-256 不匹配，已重试 ${maxAttempts} 次）: ${entry.rel}`, plugin);
+                        return {...tempAgentError(422, state.error), checksumMismatch: true, attempt, maxAttempts, expectedOffset: 0, receivedBytes: 0};
                     }
                     verified = true;
                 }
@@ -12973,6 +13053,8 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
         } catch (e) {
             await failTempStateAsync(state, `保存文件失败: ${(e as Error)?.message || e}`, plugin);
             return tempAgentError(500, state.error);
+        } finally {
+            releaseTempIncomingUploadSlot(state, index);
         }
     }
     if (op === "tempCancel") {

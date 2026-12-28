@@ -617,6 +617,7 @@ import {
     lanTempPruneExpiry0720ForTest,
     lanTempUploadConcurrency0721ForTest,
     lanTempPrivateUploadConcurrency0722ForTest,
+    lanTempAgentUploadConsistency0723ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15136,6 +15137,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.723 移动端代理临时上传跳过拒绝、并发槽互斥与三次校验重试一致性。 */
+    async lanTempAgentUploadConsistency0723ForTestHook(): Promise<any> {
+        const map = lanTempAgentUploadConsistency0723ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
 
     /** 测试用：0.6.722 私有临时协议同文件并发上传互斥槽（同下标拒绝、不改进度、跨文件并行、异常 finally 释放）。 */

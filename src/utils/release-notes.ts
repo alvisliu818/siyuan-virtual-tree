@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.723",
+        title: "移动端代理临时上传一致性",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 接收校验重试与跳过语义（复核参考仓库无新增可迁移提交）：移动端代理临时上传 tempUpload 与桌面私有协议不一致：接收方先跳过文件后仍未拒绝该文件上传，并发分片缺少上传槽互斥，且整文件 SHA-256 首次不匹配就直接失败，而桌面/参考 LocalSend 最多允许 3 次重试并从 0 重传",
+            "- 修复：src/api/lan-sync-temp.ts 抽取 tempUploadSkippedError 供桌面私有协议与移动端代理共用（已跳过文件返回 409 带 skipped=true），代理 tempUpload 增加单文件上传槽 claimTempIncomingUploadSlot/finally release；抽取 noteTempUploadChecksumFailure 统一清空该文件暂存进度与哈希并重算 receivedBytes；代理校验失败前两次返回 422 Checksum mismatch（attempt/maxAttempts=3/expectedOffset=0），第三次才失败",
+            "- 测试钩子：新增 lanTempAgentUploadConsistency0723ForTestHook（桌面与移动端均 16 项：skipped_file_error_present、skipped_file_error_marked_skipped、skipped_file_error_has_status、skipped_file_error_names_file、normal_file_not_rejected、missing_index_not_rejected_externally、agent_busy_slot_rejects_duplicate、agent_busy_slot_keeps_progress、agent_released_slot_allows_retry、checksum_first_attempt_counted、checksum_first_attempt_clears_written、checksum_first_attempt_clears_hash、checksum_first_attempt_recomputes_received、checksum_second_attempt_counted、checksum_third_attempt_reached_limit、checksum_third_attempt_resets_progress）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.722",
         title: "私有临时协议并发上传互斥",
         body: [
