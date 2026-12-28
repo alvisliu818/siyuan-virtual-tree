@@ -49,7 +49,7 @@ import {deviceLocalRoot, type PlatformScopedRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, removeLocalState, saveLocalStateJson, saveLocalStateText} from "../utils/local-state";
 import {lanSyncDataFolderPath} from "../utils/external-storage";
 import {deleteToTrash} from "../utils/trash";
-import {setLanDiscoveryAdvertise, isLanOrLocalHost, isLanIpLiteral, normalizeLanAllowedNetworkRules, lanAllowedNetworkRulesAllowIp, normalizeLanAllowedRemoteNets, isLanIpInNets, lanDeviceDisplayName, lanLocalDeviceId, getLocalSendIdentity, verifyLocalSendSelfSignedCert, setLocalSendHttpsEndpoint, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, ensureLocalSendIdentityApplied, sanitizeLanRemoteSingleLineText, normalizeLanRemoteAlias} from "./lan-sync-discovery";
+import {setLanDiscoveryAdvertise, isLanOrLocalHost, isLanIpLiteral, normalizeLanAllowedNetworkRules, lanAllowedNetworkRulesAllowIp, normalizeLanAllowedRemoteNets, isLanIpInNets, lanDeviceDisplayName, lanLocalDeviceId, getLocalSendIdentity, verifyLocalSendSelfSignedCert, setLocalSendHttpsEndpoint, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, ensureLocalSendIdentityApplied, sanitizeLanRemoteSingleLineText, normalizeLanRemoteAlias, decodeLanScopedIpv6Host} from "./lan-sync-discovery";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest} from "./lan-sync-pending";
 import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
@@ -10796,6 +10796,114 @@ function lanBase64ByteLength(raw: unknown): number {
     return Math.max(0, Math.floor(text.length * 3 / 4) - padding);
 }
 
+function lanScopedHttpTarget(url: string): {dialHost: string; urlObj: URL} | null {
+    try {
+        const urlObj = new URL(url);
+        const host = urlObj.hostname.replace(/^\[|\]$/g, "");
+        const dialHost = decodeLanScopedIpv6Host(host);
+        return dialHost ? {dialHost, urlObj} : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * 0.6.663 参考 LocalSend scoped_host：URL 只有合成主机名，思源内核代理无法解析，
+ * 桌面端使用 Node http 直连并把主机还原成 fe80::1%scope（Node 支持带 scope 的 IPv6 lookup）。
+ */
+async function lanScopedHostNodeRequest(
+    url: string,
+    method: string,
+    headers: Record<string, string>,
+    body: LanHttpBody,
+    timeoutMs: number,
+): Promise<LanHttpResponse> {
+    const target = lanScopedHttpTarget(url);
+    if (!target) throw new Error("无法识别目标地址");
+    const reqMod = isNodeModulesAvailable() ? getNativeRequire()?.("http") : null;
+    if (!reqMod) throw new Error("IPv6 链路本地作用域地址需要思源桌面端直连支持");
+    let payload: Buffer | null = null;
+    if (body !== null && body !== undefined) {
+        if (typeof body === "string") payload = Buffer.from(body, "utf8");
+        else if (typeof Blob !== "undefined" && body instanceof Blob) payload = Buffer.from(await body.arrayBuffer());
+        else if (body instanceof ArrayBuffer) payload = Buffer.from(new Uint8Array(body));
+        else payload = Buffer.from(body as any);
+    }
+    const urlObj = target.urlObj;
+    const reqHeaders: Record<string, string | number> = {...headers};
+    if (payload) reqHeaders["Content-Length"] = payload.length;
+    if (!Object.keys(reqHeaders).some(key => key.toLowerCase() === "host")) reqHeaders["Host"] = urlObj.host;
+    return await new Promise((resolve, reject) => {
+        let settled = false;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        let req: any = null;
+        const finish = (fn: () => void): void => {
+            if (settled) return;
+            settled = true;
+            if (timer) {
+                clearTimeout(timer);
+                timer = null;
+            }
+            fn();
+        };
+        const fail = (err: unknown): void => {
+            finish(() => reject(err instanceof Error ? err : new Error(String(err))));
+            try { req?.destroy(); } catch { /* 忽略 */ }
+        };
+        try {
+            req = reqMod.request({
+                host: target.dialHost,
+                port: Number(urlObj.port) || 80,
+                path: `${urlObj.pathname || "/"}${urlObj.search}`,
+                method,
+                headers: reqHeaders,
+            }, (res: any) => {
+                const chunks: Buffer[] = [];
+                let total = 0;
+                const maxBytes = 512 * 1024 * 1024;
+                res.on("data", (chunk: Buffer) => {
+                    if (settled) return;
+                    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                    total += buf.length;
+                    if (total > maxBytes) {
+                        fail(new Error("响应内容过大"));
+                        try { res.destroy(); } catch { /* 忽略 */ }
+                        return;
+                    }
+                    chunks.push(buf);
+                });
+                res.on("end", () => {
+                    if (settled) return;
+                    const buf = Buffer.concat(chunks);
+                    const bytes = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
+                    const outHeaders: Record<string, string> = {};
+                    for (const [key, value] of Object.entries(res.headers || {})) {
+                        if (value !== undefined) outHeaders[String(key).toLowerCase()] = Array.isArray(value) ? value.join(", ") : String(value);
+                    }
+                    finish(() => resolve({
+                        status: Number(res.statusCode) || 0,
+                        bytes,
+                        headers: outHeaders,
+                        direct: true,
+                    }));
+                });
+                res.on("error", (e: Error) => fail(e));
+            });
+        } catch (e) {
+            fail(e);
+            return;
+        }
+        timer = setTimeout(() => {
+            const err: any = new Error("请求超时");
+            err.name = "TimeoutError";
+            fail(err);
+        }, Math.max(300, timeoutMs));
+        req.on("error", (e: Error) => fail(e));
+        if (payload) req.write(payload);
+        req.end();
+    });
+}
+
 async function lanHttpRequest(
     url: string,
     method: string,
@@ -10809,6 +10917,30 @@ async function lanHttpRequest(
     // Node 端显式关闭 keep-alive，切换热点/Wi-Fi 后不复用已失效的连接。
     const outHeaders = withLanOutgoingHeaders(headers, {close: isNodeModulesAvailable()});
     recordLanVerbose("http", `${method} ${url}`);
+    if (lanScopedHttpTarget(url)) {
+        try {
+            const resp = await lanScopedHostNodeRequest(url, method, outHeaders, body, timeoutMs);
+            recordLanTransfer("up", requestBytes);
+            recordLanTransfer("down", lanResponseByteLength(resp));
+            if (isLanSyncRedirectStatus(resp.status)) throw lanSyncRedirectError(resp.status);
+            noteLanDialAttempt({
+                url, ok: resp.status < 500, status: resp.status,
+                error: resp.status >= 500 ? `HTTP ${resp.status}` : "",
+                via: "direct", at: Date.now(), ms: Date.now() - startedAt,
+            });
+            recordLanVerbose("http", `作用域 IPv6 直连响应 ${resp.status}`, {ms: Date.now() - startedAt, bytes: (resp.bytes as ArrayBuffer).byteLength});
+            return resp;
+        } catch (e) {
+            noteLanTransferRequest(false);
+            const timeout = (e as any)?.name === "TimeoutError" || /timeout|timed out|超时/i.test(String((e as any)?.message || e || ""));
+            noteLanDialAttempt({
+                url, ok: false, error: String((e as Error)?.message || e) || "连接失败",
+                via: "direct", at: Date.now(), ms: Date.now() - startedAt,
+            });
+            recordLanVerbose("http", "作用域 IPv6 直连失败", {ms: Date.now() - startedAt, error: (e as Error)?.message || String(e), timeout});
+            throw e;
+        }
+    }
     if (lanCanUseDirect(url)) {
         try {
             const resp = await lanFetchDirect(url, method, outHeaders, body, timeoutMs);

@@ -16,7 +16,7 @@ import {decodeBase64} from "../utils/base64";
 import {formatLanFileSize, withLanOutgoingHeaders} from "../utils/lan-links";
 import {isSharedStorageBridgeAvailable, sharedListDir, sharedMkdir, sharedReadRange, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
 import {localHttp, localHttpProxyForTest, resetLocalHttpProxyModeForTest, sanitizeLocalHttpUrlForError} from "./search-service";
-import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel, getLanDeviceDiscoveryRecord, recordLanDiscoveryDebugLog, announceLanDiscoveryNow, getLanDiscoveryConfirmationCount, resetLanDiscoveryStoreForTest, clearLanPeers, listLanPeers, setLanDiscoveryFavoriteAliasUpdater, setLanDiscoveryLocalSendAnnouncementHandler, injectLanLocalSendAnnouncementForTest, sanitizeLanRemoteSingleLineText, sanitizeLanRemoteMultiLineText, normalizeLanRemoteAlias} from "./lan-sync-discovery";
+import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, decodeLanScopedIpv6Host, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel, getLanDeviceDiscoveryRecord, recordLanDiscoveryDebugLog, announceLanDiscoveryNow, getLanDiscoveryConfirmationCount, resetLanDiscoveryStoreForTest, clearLanPeers, listLanPeers, setLanDiscoveryFavoriteAliasUpdater, setLanDiscoveryLocalSendAnnouncementHandler, injectLanLocalSendAnnouncementForTest, sanitizeLanRemoteSingleLineText, sanitizeLanRemoteMultiLineText, normalizeLanRemoteAlias} from "./lan-sync-discovery";
 import {recordLanHttpLog, recordLanVerbose} from "./lan-sync-events";
 import {getScreenAwakeMode, holdScreenAwake, screenAwakeHoldCount} from "../utils/screen-awake";
 
@@ -10477,6 +10477,9 @@ function localSendParseJson(bytes: Uint8Array): any {
 interface LocalSendEndpointInfo {
     baseUrl: string;
     hostname: string;
+    urlHostname: string;
+    dialHost: string;
+    scoped: boolean;
     port: number;
     tls: boolean;
 }
@@ -10490,11 +10493,61 @@ function localSendEndpointInfo(baseUrl: string): LocalSendEndpointInfo {
     }
     const protocol = url.protocol.toLowerCase();
     if (protocol !== "http:" && protocol !== "https:") throw new Error("无法识别目标地址");
-    const hostname = url.hostname.replace(/^\[|\]$/g, "");
-    if (!hostname) throw new Error("无法识别目标地址");
+    const urlHostname = url.hostname.replace(/^\[|\]$/g, "");
+    if (!urlHostname) throw new Error("无法识别目标地址");
+    // 参考 LocalSend scoped_host：URL 中只放合成主机名，实际拨号和日志仍用 fe80::1%scope。
+    const scopedHost = decodeLanScopedIpv6Host(urlHostname);
+    const hostname = scopedHost || urlHostname;
     const tls = protocol === "https:";
     const port = Number(url.port) || (tls ? 443 : 80);
-    return {baseUrl: `${protocol}//${url.hostname}:${port}`, hostname, port, tls};
+    return {
+        baseUrl: `${protocol}//${url.hostname}:${port}`,
+        hostname,
+        urlHostname,
+        dialHost: hostname,
+        scoped: !!scopedHost,
+        port,
+        tls,
+    };
+}
+
+/** 0.6.663 自检：LocalSend 客户端对 scoped IPv6 合成主机名的解析、Host 头与拨号地址。 */
+export function lanTempScopedHost0663ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: pass === true, detail});
+    };
+    const synthetic = "fe80--1s3.scoped.localsend.internal";
+    const scoped = localSendEndpointInfo(`http://${synthetic}:53390/api/localsend/v2/info`);
+    add("scoped_endpoint_decode",
+        scoped.hostname === "fe80::1%3" && scoped.urlHostname === synthetic
+        && scoped.dialHost === "fe80::1%3" && scoped.scoped === true
+        && scoped.port === 53390 && scoped.tls === false,
+        JSON.stringify(scoped));
+    add("scoped_host_header", localSendHostHeader(scoped) === `${synthetic}:53390`, localSendHostHeader(scoped));
+    const plain = localSendEndpointInfo("http://[fe80::1]:53390/api/localsend/v2/info");
+    add("plain_ipv6_endpoint_unchanged",
+        plain.hostname === "fe80::1" && plain.urlHostname === "fe80::1"
+        && plain.dialHost === "fe80::1" && plain.scoped === false
+        && localSendHostHeader(plain) === "[fe80::1]:53390",
+        JSON.stringify(plain));
+    const tlsScoped = localSendEndpointInfo(`https://${synthetic}:53391/`);
+    add("scoped_https_endpoint",
+        tlsScoped.tls === true && tlsScoped.scoped === true
+        && tlsScoped.baseUrl === `https://${synthetic}:53391`
+        && localSendHostHeader(tlsScoped) === `${synthetic}:53391`,
+        JSON.stringify(tlsScoped));
+    const invalid = localSendEndpointInfo("http://fe80--1sx.scoped.localsend.internal:53390/");
+    add("invalid_scoped_name_not_decoded", invalid.scoped === false && invalid.dialHost === "fe80--1sx.scoped.localsend.internal",
+        JSON.stringify(invalid));
+    const failed = checks.filter(item => !item.pass).map(item => item.name);
+    return {
+        name: "lanTempScopedHost0663",
+        passed: failed.length === 0,
+        total: checks.length,
+        failed,
+        checks,
+    };
 }
 
 function hasLocalSendNativeHttp(): boolean {
@@ -10548,7 +10601,7 @@ function openLocalSendTlsSocket(
         }, Math.max(300, timeoutMs));
         try {
             socket = tlsMod.connect({
-                host: ep.hostname,
+                host: ep.dialHost,
                 port: ep.port,
                 key: identity.keyPem,
                 cert: identity.certPem,
@@ -10581,7 +10634,7 @@ function openLocalSendTlsSocket(
 }
 
 function localSendHostHeader(ep: LocalSendEndpointInfo): string {
-    return `${ep.hostname.includes(":") ? `[${ep.hostname}]` : ep.hostname}:${ep.port}`;
+    return `${ep.urlHostname.includes(":") ? `[${ep.urlHostname}]` : ep.urlHostname}:${ep.port}`;
 }
 
 /** 读取 Node HTTP 响应并限制字节数与截断（LocalSend 互传 JSON 响应共用）。 */
@@ -10669,6 +10722,7 @@ export async function localSendRawRequest(
         } catch { /* 日志失败不影响请求 */ }
     };
     if (!reqMod) {
+        if (ep.scoped) throw new Error("IPv6 链路本地作用域地址需要思源桌面端直连支持");
         if (ep.tls) throw new Error(LOCALSEND_MOBILE_HTTPS_UNSUPPORTED);
         if (signal?.aborted) throw localSendAbortError();
         const mobileHeaders = withLanOutgoingHeaders(headers, {close: false});
@@ -10771,11 +10825,11 @@ export async function localSendRawRequest(
         };
         try {
             const options: any = {
-                host: ep.hostname,
+                host: ep.dialHost,
                 port: ep.port,
                 path: pathQuery,
                 method,
-                headers: ep.tls ? {...reqHeaders, Host: localSendHostHeader(ep), Connection: "close"} : reqHeaders,
+                headers: {...reqHeaders, Host: localSendHostHeader(ep), Connection: "close"},
             };
             if (ep.tls) options.createConnection = () => tlsSocket;
             req = reqMod.request(options, (res: any) => {
@@ -10962,12 +11016,10 @@ async function localSendUploadFile(
             const headers: Record<string, string> = withLanOutgoingHeaders({
                 "Content-Type": "application/octet-stream",
                 "Content-Length": String(Math.max(0, size)),
+                Host: localSendHostHeader(ep),
             }, {close: true});
-            if (ep.tls) {
-                headers.Host = localSendHostHeader(ep);
-            }
             const options: any = {
-                host: ep.hostname,
+                host: ep.dialHost,
                 port: ep.port,
                 path: pathQuery,
                 method: "POST",
@@ -14198,12 +14250,9 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
             }
         };
         try {
-            const headers: Record<string, string> = withLanOutgoingHeaders({Accept: "application/octet-stream"}, {close: true});
-            if (ep.tls) {
-                headers.Host = localSendHostHeader(ep);
-            }
+            const headers: Record<string, string> = withLanOutgoingHeaders({Accept: "application/octet-stream", Host: localSendHostHeader(ep)}, {close: true});
             const options: any = {
-                host: ep.hostname,
+                host: ep.dialHost,
                 port: ep.port,
                 path: pathQuery,
                 method: "GET",

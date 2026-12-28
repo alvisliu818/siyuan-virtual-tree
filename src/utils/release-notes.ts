@@ -252,6 +252,14 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.663",
+        title: "IPv6 链路本地作用域地址支持（scoped_host）",
+        body: [
+            "- 参考 LocalSend packages/core/src/http/client/scoped_host.rs 与 url.rs：新增 encodeLanScopedIpv6Host / decodeLanScopedIpv6Host，把带数字 scope 的 IPv6 链路本地地址（如 fe80::1%3）编码为 URL 可表示的合成主机名 fe80--1s3.scoped.localsend.internal，并在拨号前还原为 fe80::1%3；拒绝非 IPv6、非数字 scope、越界 scope 与 IPv4 映射写法",
+            "- 发现阶段仅在优先尝试 IPv4 与可路由 IPv6 之后，纯 IPv6 链路本地网络回退保留带 scope 的链路本地地址；formatLanHostForUrl 输出合成主机，新增 formatLanHostForDisplay 在设备卡片/提示中显示 [fe80::1%3]；第三方互传桌面端 HTTP/HTTPS 上传下载统一用还原后的带 scope 主机拨号并发送合成 Host 头，移动端无原生直连时提示需桌面端；局域网同步对合成主机地址使用 Node HTTP 直连绕过内核代理；新增 lanScopedHost0663ForTest() 与 lanTempScopedHost0663ForTest() 共 11 项自检与 lanScopedHost0663ForTestHook()；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.662",
         title: "网页互传中英双语 i18n 与语言协商",
         body: [

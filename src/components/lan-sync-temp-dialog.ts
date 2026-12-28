@@ -97,7 +97,7 @@ import {
     type LanTempSendProgress,
     type LanTempTransferView,
 } from "../api/lan-sync-temp";
-import {formatLanHostForUrl, lanDeviceDisplayName, lanLocalIPv4, listLanPeers, refreshLanDiscovery, resolveLanPreferredBaseUrl} from "../api/lan-sync-discovery";
+import {formatLanHostForUrl, formatLanHostForDisplay, lanDeviceDisplayName, lanLocalIPv4, listLanPeers, refreshLanDiscovery, resolveLanPreferredBaseUrl} from "../api/lan-sync-discovery";
 import {openLanFingerprintVerifyDialog, openLanQrCodeDialog, openLanTextZoomDialog, parseLanScannedQrPayload, pickAndDecodeLanQrImage} from "./lan-sync-pairing-dialog";
 import {canVerifyLanTempTargetIdentity, isLanCertificateFingerprint} from "../api/lan-sync-verify";
 import {refreshLanSyncAgentRegistration} from "../api/lan-sync-agent";
@@ -2049,7 +2049,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const key = `${p.peerId}|${p.baseUrl}`;
             const on = key === selectedKey;
             const clickable = p.tempEnabled;
-            const addr = p.address ? `${formatLanHostForUrl(p.address)}:${p.port}` : p.baseUrl;
+            const addr = p.address ? `${formatLanHostForDisplay(p.address)}:${p.port}` : p.baseUrl;
             const protoBadge = lanProtocolBadgeHtml(p.protocol, p.tls);
             const tags = [
                 p.protocol === "localsend" ? `第三方互传 v2${p.version ? " · " + p.version : ""}` : "",

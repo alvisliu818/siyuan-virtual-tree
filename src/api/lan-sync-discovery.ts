@@ -3391,14 +3391,128 @@ export function resolveLanDiscoveryPeerAddress(rinfoAddress: string, advertised?
         const v6Loop = words.slice(0, 7).every(w => w === 0) && words[7] === 1;
         return !v6Loop && (words[0] & 0xffc0) !== 0xfe80 && (words[0] & 0xff00) !== 0xff00;
     });
-    return adv6 ? formatIpv6Words(adv6.words) : "";
+    if (adv6) return formatIpv6Words(adv6.words);
+    // 纯 IPv6 链路本地网络：WHATWG URL 不接受 [fe80::1%scope]，沿用 LocalSend
+    // scoped_host 思路保留数值 scope，由传输层编码成合成主机名再还原拨号地址。
+    if (linkLocal && raw.includes("%")) {
+        const scopeText = raw.slice(raw.indexOf("%") + 1).trim();
+        if (/^\d{1,10}$/.test(scopeText) && Number(scopeText) <= 4294967295) {
+            return `${formatIpv6Words(ip.words)}%${Number(scopeText)}`;
+        }
+    }
+    return "";
 }
 
-/** 生成 URL/连接码可用的主机部分：IPv6 地址加方括号，IPv4/主机名原样返回。 */
+/** LocalSend scoped_host 合成主机后缀：内部保留域，不会在公网 DNS 解析（参考 scoped_host.rs）。 */
+const LAN_SCOPED_HOST_SUFFIX = ".scoped.localsend.internal";
+
+/**
+ * 把带数字接口作用域的 IPv6 链路本地地址编码成 URL 可表示的合成主机名。
+ * 参考 LocalSend scoped_host::encode：fe80::1%3 -> fe80--1s3.scoped.localsend.internal。
+ * 仅接受 IPv6 字面量 + u32 数字 scope；其它输入返回空串。
+ */
+export function encodeLanScopedIpv6Host(host: string): string {
+    const raw = String(host || "").trim().replace(/^\[|\]$/g, "");
+    const percent = raw.indexOf("%");
+    if (percent <= 0 || percent !== raw.lastIndexOf("%")) return "";
+    const addressText = raw.slice(0, percent);
+    const scopeText = raw.slice(percent + 1);
+    if (!/^\d{1,10}$/.test(scopeText)) return "";
+    const scope = Number(scopeText);
+    if (!Number.isInteger(scope) || scope < 0 || scope > 4294967295) return "";
+    // 与 Rust Ipv6Addr Display 对齐：拒绝含点号的 IPv4 映射写法，输出压缩小写形式。
+    if (addressText.includes(".")) return "";
+    const words = parseIpv6Words(addressText);
+    if (!words) return "";
+    return `${formatIpv6Words(words).replace(/:/g, "-")}s${scope}${LAN_SCOPED_HOST_SUFFIX}`;
+}
+
+/**
+ * 把合成主机名还原成可拨号的带 scope IPv6 地址；非合成主机或非法编码返回空串。
+ * 参考 LocalSend scoped_host::decode。
+ */
+export function decodeLanScopedIpv6Host(host: string): string {
+    const raw = String(host || "").trim().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+    if (!raw.endsWith(LAN_SCOPED_HOST_SUFFIX)) return "";
+    const encoded = raw.slice(0, raw.length - LAN_SCOPED_HOST_SUFFIX.length);
+    const split = encoded.indexOf("s");
+    if (split <= 0 || split === encoded.length - 1) return "";
+    const addressText = encoded.slice(0, split).replace(/-/g, ":");
+    const scopeText = encoded.slice(split + 1);
+    if (!/^\d{1,10}$/.test(scopeText)) return "";
+    const scope = Number(scopeText);
+    if (!Number.isInteger(scope) || scope < 0 || scope > 4294967295) return "";
+    const words = parseIpv6Words(addressText);
+    if (!words) return "";
+    return `${formatIpv6Words(words)}%${scope}`;
+}
+
+/** 生成 URL 可表示的主机部分：带作用域的 IPv6 编码为合成主机名，其它 IPv6 加方括号。 */
 export function formatLanHostForUrl(address: string): string {
     const raw = String(address || "").trim().replace(/^\[|\]$/g, "");
     if (!raw) return "";
+    const scoped = encodeLanScopedIpv6Host(raw);
+    if (scoped) return scoped;
     return raw.includes(":") ? `[${raw}]` : raw;
+}
+
+/** 生成界面展示/复制用的主机部分：把合成作用域主机名还原成 [fe80::1%3] 形式。 */
+export function formatLanHostForDisplay(address: string): string {
+    const decoded = decodeLanScopedIpv6Host(address);
+    const raw = decoded || String(address || "").trim().replace(/^\[|\]$/g, "");
+    if (!raw) return "";
+    return raw.includes(":") ? `[${raw}]` : raw;
+}
+
+/** 0.6.663 自检：IPv6 链路本地作用域地址编码/解码、URL 格式与发现地址选择。 */
+export function lanScopedHost0663ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: pass === true, detail});
+    };
+    const enc = encodeLanScopedIpv6Host("fe80::1%3");
+    const encMax = encodeLanScopedIpv6Host("fe80::abcd:ef12:3456:789a%4294967295");
+    const encCanonical = encodeLanScopedIpv6Host("FE80:0:0:0:0:0:0:1%03");
+    add("encode_scoped_host", enc === "fe80--1s3.scoped.localsend.internal"
+        && encMax === "fe80--abcd-ef12-3456-789as4294967295.scoped.localsend.internal"
+        && encCanonical === enc, JSON.stringify({enc, encMax, encCanonical}));
+    const rejects = ["fe80::1", "192.168.1.1", "example.com", "fe80::1%eth0", "not-an-address%3", "::ffff:192.168.1.1%3", "fe80::1%4294967296"]
+        .every(value => encodeLanScopedIpv6Host(value) === "");
+    add("encode_rejects_non_scoped_or_invalid", rejects);
+    const dec = decodeLanScopedIpv6Host("fe80--1s3.scoped.localsend.internal");
+    const decMax = decodeLanScopedIpv6Host("fe80--abcd-ef12-3456-789as4294967295.scoped.localsend.internal");
+    add("decode_reverses_encode", dec === "fe80::1%3" && decMax === "fe80::abcd:ef12:3456:789a%4294967295",
+        JSON.stringify({dec, decMax}));
+    const decodeRejects = ["example.com", "fe80--1.scoped.localsend.internal", "fe80--1sx.scoped.localsend.internal", "s3.scoped.localsend.internal"]
+        .every(value => decodeLanScopedIpv6Host(value) === "");
+    add("decode_rejects_other_names", decodeRejects);
+    const urlEncoded = formatLanHostForUrl("fe80::abcd%77");
+    const urlV6 = formatLanHostForUrl("fd00::5");
+    const displayScoped = formatLanHostForDisplay("fe80::abcd%77");
+    const displaySynthetic = formatLanHostForDisplay("fe80--abcds77.scoped.localsend.internal");
+    const displayV6 = formatLanHostForDisplay("fd00::5");
+    add("format_url_and_display_hosts",
+        urlEncoded === "fe80--abcds77.scoped.localsend.internal"
+        && urlV6 === "[fd00::5]"
+        && displayScoped === "[fe80::abcd%77]"
+        && displaySynthetic === "[fe80::abcd%77]"
+        && displayV6 === "[fd00::5]",
+        JSON.stringify({urlEncoded, urlV6, displayScoped, displaySynthetic, displayV6}));
+    const scopedPeer = resolveLanDiscoveryPeerAddress("fe80::abcd%77", []);
+    const prefV4 = resolveLanDiscoveryPeerAddress("fe80::abcd%77", ["192.168.1.5"]);
+    const advV6 = resolveLanDiscoveryPeerAddress("fe80::abcd%77", ["fd12::9"]);
+    const unscoped = resolveLanDiscoveryPeerAddress("fe80::1", []);
+    add("resolve_peer_link_local_scope",
+        scopedPeer === "fe80::abcd%77" && prefV4 === "192.168.1.5" && advV6 === "fd12::9" && unscoped === "",
+        JSON.stringify({scopedPeer, prefV4, advV6, unscoped}));
+    const failed = checks.filter(item => !item.pass).map(item => item.name);
+    return {
+        name: "lanScopedHost0663",
+        passed: failed.length === 0,
+        total: checks.length,
+        failed,
+        checks,
+    };
 }
 
 function ipv4Entries(configOverride?: any): Array<{name: string; address: string; mac: string}> {
