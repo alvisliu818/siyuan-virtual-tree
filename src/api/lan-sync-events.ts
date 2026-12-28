@@ -518,6 +518,372 @@ export function trimLogFileTailConstantMemory(filePath: string, opts: {maxBytes?
     }
 }
 
+function canUseAsyncFs(fs: any): boolean {
+    const p = fs?.promises;
+    return !!(p && typeof p.stat === "function" && typeof p.open === "function" && typeof p.rename === "function");
+}
+
+/**
+ * 0.6.698：常量内存日志尾部裁剪的异步版本。
+ * 与同步版保持相同的分块扫描、完整行保留与原子替换语义；优先使用 fs.promises，
+ * 缺少异步 API 时同步回退，避免后台守护进程写日志/裁剪时阻塞事件循环。
+ */
+export async function trimLogFileTailConstantMemoryAsync(filePath: string, opts: {maxBytes?: number; keepBytes?: number; chunkBytes?: number; fs?: any} = {}): Promise<LanLogTailTrimResult> {
+    const empty = (beforeBytes = 0): LanLogTailTrimResult => ({trimmed: false, beforeBytes, afterBytes: beforeBytes, droppedBytes: 0, keepFrom: 0, chunksRead: 0, maxChunkBytes: 0});
+    let fs = opts.fs;
+    if (!fs) {
+        try { fs = getNativeRequire()?.("fs"); } catch { fs = null; }
+    }
+    if (!fs || !filePath) return empty();
+    if (!canUseAsyncFs(fs)) return trimLogFileTailConstantMemory(filePath, opts);
+    const p = fs.promises;
+    let size = 0;
+    try {
+        const st = await p.stat(filePath);
+        if (!st || (typeof st.isFile === "function" && !st.isFile())) return empty();
+        size = Number(st.size) || 0;
+    } catch {
+        return empty();
+    }
+    const rawMax = Math.floor(Number(opts.maxBytes));
+    const maxBytes = Math.max(2, Number.isFinite(rawMax) && rawMax > 0 ? rawMax : LAN_DAEMON_LOG_MAX_BYTES);
+    if (size <= maxBytes) return empty(size);
+    const rawKeep = Math.floor(Number(opts.keepBytes));
+    const keepBytes = Math.max(1, Math.min(maxBytes - 1, Number.isFinite(rawKeep) && rawKeep > 0 ? rawKeep : LAN_DAEMON_LOG_KEEP_BYTES));
+    const rawChunk = Math.floor(Number(opts.chunkBytes));
+    const chunkBytes = Math.max(1, Number.isFinite(rawChunk) && rawChunk > 0 ? rawChunk : LAN_DAEMON_LOG_CHUNK_BYTES);
+
+    let fh: any = null;
+    let outFh: any = null;
+    let tmp = "";
+    let chunksRead = 0;
+    let maxChunkBytes = 0;
+    try {
+        fh = await p.open(filePath, "r");
+        const buf = new Uint8Array(chunkBytes);
+        const readChunk = async (pos: number, len: number): Promise<number> => {
+            const want = Math.max(0, Math.min(chunkBytes, len));
+            if (!want) return 0;
+            const r = await fh.read(buf, 0, want, pos);
+            const n = Number(r?.bytesRead ?? r) || 0;
+            if (n > 0) {
+                chunksRead++;
+                if (n > maxChunkBytes) maxChunkBytes = n;
+            }
+            return n;
+        };
+        const start = Math.max(0, size - keepBytes);
+        let keepFrom = start;
+        let newlineFound = false;
+        let scanPos = start;
+        while (scanPos < size) {
+            const n = await readChunk(scanPos, size - scanPos);
+            if (n <= 0) break;
+            let idx = -1;
+            for (let i = 0; i < n; i++) {
+                if (buf[i] === 0x0A) { idx = i; break; }
+            }
+            if (idx >= 0) {
+                keepFrom = scanPos + idx + 1;
+                newlineFound = true;
+                break;
+            }
+            scanPos += n;
+        }
+        if (!newlineFound) keepFrom = start;
+        const afterBytes = Math.max(0, size - keepFrom);
+        tmp = `${filePath}.trim-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}.tmp`;
+        outFh = await p.open(tmp, "wx", 0o666);
+        let pos = keepFrom;
+        let remain = afterBytes;
+        while (remain > 0) {
+            const n = await readChunk(pos, remain);
+            if (n <= 0) throw new Error("日志尾部读取提前结束");
+            let written = 0;
+            while (written < n) {
+                const r = await outFh.write(buf, written, n - written, null);
+                const w = Number(r?.bytesWritten ?? r) || 0;
+                if (w <= 0) throw new Error("日志尾部写入失败");
+                written += w;
+            }
+            pos += n;
+            remain -= n;
+        }
+        await outFh.close();
+        outFh = null;
+        await fh.close();
+        fh = null;
+        await p.rename(tmp, filePath);
+        tmp = "";
+        return {trimmed: true, beforeBytes: size, afterBytes, droppedBytes: keepFrom, keepFrom, chunksRead, maxChunkBytes};
+    } finally {
+        try { if (outFh) await outFh.close(); } catch { /* 忽略 */ }
+        try { if (fh) await fh.close(); } catch { /* 忽略 */ }
+        if (tmp) {
+            try {
+                if (typeof p.unlink === "function") await p.unlink(tmp);
+                else if (typeof fs.unlinkSync === "function") fs.unlinkSync(tmp);
+            } catch { /* 忽略 */ }
+        }
+    }
+}
+
+export interface LanDaemonLogWriter {
+    log(line: string): void;
+    flush(): Promise<void>;
+    pending(): number;
+}
+
+/**
+ * 0.6.698：后台守护进程的异步日志写入队列。
+ * 串行写入、按已写入字节数判断是否超过阈值并异步按尾部裁剪；缺少 fs.promises 时同步回退。
+ * 写入与裁剪失败静默并重置尺寸缓存，不阻塞、不抛出、不影响后台服务主流程。
+ */
+export function createLanDaemonLogWriter(opts: {filePath: string; maxBytes?: number; keepBytes?: number; chunkBytes?: number; fs?: any}): LanDaemonLogWriter {
+    const filePath = String(opts?.filePath || "");
+    let fs = opts?.fs;
+    if (!fs) {
+        try { fs = getNativeRequire()?.("fs"); } catch { fs = null; }
+    }
+    const rawMax = Math.floor(Number(opts?.maxBytes));
+    const maxBytes = Math.max(2, Number.isFinite(rawMax) && rawMax > 0 ? rawMax : LAN_DAEMON_LOG_MAX_BYTES);
+    const rawKeep = Math.floor(Number(opts?.keepBytes));
+    const keepBytes = Math.max(1, Math.min(maxBytes - 1, Number.isFinite(rawKeep) && rawKeep > 0 ? rawKeep : LAN_DAEMON_LOG_KEEP_BYTES));
+    const rawChunk = Math.floor(Number(opts?.chunkBytes));
+    const chunkBytes = Math.max(1, Number.isFinite(rawChunk) && rawChunk > 0 ? rawChunk : LAN_DAEMON_LOG_CHUNK_BYTES);
+    const p = fs?.promises;
+    const asyncReady = canUseAsyncFs(fs);
+    const encoder = new TextEncoder();
+    let chain: Promise<void> = Promise.resolve();
+    let pendingCount = 0;
+    let knownSize: number | null = null;
+
+    const readSize = async (): Promise<number> => {
+        if (asyncReady && typeof p.stat === "function") {
+            try { return Number((await p.stat(filePath))?.size) || 0; } catch { return 0; }
+        }
+        try { return Number(fs.statSync(filePath)?.size) || 0; } catch { return 0; }
+    };
+
+    const writeLine = async (line: string): Promise<void> => {
+        try {
+            if (!fs || !filePath) return;
+            let nextSize = knownSize === null ? await readSize() : knownSize;
+            if (nextSize > maxBytes) {
+                try {
+                    const res = asyncReady
+                        ? await trimLogFileTailConstantMemoryAsync(filePath, {maxBytes, keepBytes, chunkBytes, fs})
+                        : trimLogFileTailConstantMemory(filePath, {maxBytes, keepBytes, chunkBytes, fs});
+                    nextSize = res.afterBytes;
+                } catch {
+                    try {
+                        if (asyncReady && typeof p.writeFile === "function") await p.writeFile(filePath, "", "utf8");
+                        else fs.writeFileSync(filePath, "", {encoding: "utf8"});
+                    } catch { /* 忽略 */ }
+                    nextSize = 0;
+                }
+            }
+            if (asyncReady && typeof p.appendFile === "function") await p.appendFile(filePath, line, "utf8");
+            else fs.appendFileSync(filePath, line, {encoding: "utf8"});
+            knownSize = nextSize + encoder.encode(line).length;
+        } catch {
+            knownSize = null;
+        }
+    };
+
+    return {
+        log(line: string): void {
+            pendingCount++;
+            const run = async (): Promise<void> => {
+                try { await writeLine(line); } finally { pendingCount--; }
+            };
+            chain = chain.then(run, run);
+        },
+        async flush(): Promise<void> {
+            for (;;) {
+                const current = chain;
+                try { await current; } catch { /* 忽略 */ }
+                if (current === chain && pendingCount === 0) return;
+            }
+        },
+        pending(): number { return pendingCount; },
+    };
+}
+
+/** 0.6.698 自检：异步日志尾部裁剪与守护进程日志写入队列（供桌面 CDP 调用）。 */
+export async function lanDaemonLogAsync0698ForTest(): Promise<{ok: boolean; skipped?: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const apiReady = typeof trimLogFileTailConstantMemoryAsync === "function" && typeof createLanDaemonLogWriter === "function";
+    checks.push({name: "daemon_log_async_api_ready", pass: apiReady, detail: "trimLogFileTailConstantMemoryAsync/createLanDaemonLogWriter 已导出"});
+    if (!apiReady) return {ok: false, checks};
+    const req = getNativeRequire();
+    if (!req) return {ok: true, skipped: true, checks};
+    const fs = req("fs");
+    const os = req("os");
+    const pathMod = req("path");
+    const dir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-daemonlog-0698-"));
+    const join = (name: string): string => pathMod.join(dir, name);
+    const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+    const wrapSlowFs = (base: any, ms: number, extra?: {failRename?: boolean}): any => {
+        const out: any = Object.create(base);
+        const realP = base.promises;
+        const promises: any = {};
+        for (const key of ["stat", "open", "rename", "unlink", "writeFile", "appendFile"]) {
+            promises[key] = async (...args: any[]): Promise<any> => {
+                await delay(ms);
+                if (key === "rename" && extra?.failRename) throw new Error("simulated rename failure");
+                return (realP as any)[key](...args);
+            };
+        }
+        Object.defineProperty(out, "promises", {value: promises, configurable: true, enumerable: true, writable: true});
+        return out;
+    };
+    const runTimed = async <T>(fn: () => Promise<T>): Promise<{value?: T; error?: any; ticks: number}> => {
+        let ticks = 0;
+        const timer = setInterval(() => { ticks++; }, 1);
+        try {
+            return {value: await fn(), ticks};
+        } catch (error) {
+            return {error, ticks};
+        } finally {
+            clearInterval(timer);
+        }
+    };
+    try {
+        // 1) 与同步版裁剪结果逐项一致且执行期间事件循环有让出
+        const srcLines: string[] = [];
+        for (let i = 0; i < 360; i++) srcLines.push(`2026-12-28T00:00:00.000Z line-${String(i).padStart(4, "0")} payload-${"y".repeat(23)}\n`);
+        const original = srcLines.join("");
+        const asyncFile = join("async-big.log");
+        const syncFile = join("sync-big.log");
+        fs.writeFileSync(asyncFile, original, "utf8");
+        fs.writeFileSync(syncFile, original, "utf8");
+        const opts = {maxBytes: 3600, keepBytes: 1800, chunkBytes: 257};
+        const syncRes = trimLogFileTailConstantMemory(syncFile, opts);
+        const timed = await runTimed(() => trimLogFileTailConstantMemoryAsync(asyncFile, {...opts, fs: wrapSlowFs(fs, 10)}));
+        const asyncRes = timed.value;
+        const tempLeft = fs.readdirSync(dir).filter((n: string) => n.includes(".trim-"));
+        checks.push({
+            name: "log_tail_trim_async_matches_sync",
+            pass: !!asyncRes && asyncRes.trimmed && syncRes.trimmed
+                && asyncRes.beforeBytes === syncRes.beforeBytes && asyncRes.afterBytes === syncRes.afterBytes
+                && asyncRes.droppedBytes === syncRes.droppedBytes && asyncRes.keepFrom === syncRes.keepFrom
+                && asyncRes.chunksRead === syncRes.chunksRead && asyncRes.maxChunkBytes === syncRes.maxChunkBytes
+                && fs.readFileSync(asyncFile, "utf8") === fs.readFileSync(syncFile, "utf8")
+                && asyncRes.droppedBytes > 0 && asyncRes.afterBytes > 0
+                && timed.ticks >= 1 && tempLeft.length === 0,
+            detail: {syncRes, asyncRes, ticks: timed.ticks, tempLeft},
+        });
+
+        // 2) 边界与失败清理：低于/等于阈值不动、单条超长行保留尾部、文件不存在、rename 失败不破坏原文件且清掉临时文件
+        const small = join("small.log");
+        fs.writeFileSync(small, "line1\nline2\n", "utf8");
+        const smallRes = await trimLogFileTailConstantMemoryAsync(small, {maxBytes: 100, keepBytes: 50, chunkBytes: 16});
+        const exact = join("exact.log");
+        fs.writeFileSync(exact, "0123456789", "utf8");
+        const exactRes = await trimLogFileTailConstantMemoryAsync(exact, {maxBytes: 10, keepBytes: 5, chunkBytes: 4});
+        const huge = join("huge.log");
+        fs.writeFileSync(huge, "x".repeat(500), "utf8");
+        const hugeRes = await trimLogFileTailConstantMemoryAsync(huge, {maxBytes: 200, keepBytes: 50, chunkBytes: 32});
+        const missingRes = await trimLogFileTailConstantMemoryAsync(join("missing.log"), {maxBytes: 10, keepBytes: 5, chunkBytes: 4});
+        const failFile = join("rename-fail.log");
+        const failContent = srcLines.slice(0, 80).join("");
+        fs.writeFileSync(failFile, failContent, "utf8");
+        const failed = await runTimed(() => trimLogFileTailConstantMemoryAsync(failFile, {maxBytes: 500, keepBytes: 200, chunkBytes: 33, fs: wrapSlowFs(fs, 5, {failRename: true})}));
+        const failTempLeft = fs.readdirSync(dir).filter((n: string) => n.includes(".trim-"));
+        checks.push({
+            name: "log_tail_trim_async_edges_cleanup",
+            pass: !smallRes.trimmed && smallRes.beforeBytes === 12 && smallRes.chunksRead === 0 && fs.readFileSync(small, "utf8") === "line1\nline2\n"
+                && !exactRes.trimmed && fs.readFileSync(exact, "utf8") === "0123456789"
+                && hugeRes.trimmed && hugeRes.keepFrom === 450 && hugeRes.droppedBytes === 450 && hugeRes.afterBytes === 50
+                && fs.readFileSync(huge, "utf8") === "x".repeat(50)
+                && !missingRes.trimmed && missingRes.beforeBytes === 0 && missingRes.chunksRead === 0
+                && !!failed.error && fs.readFileSync(failFile, "utf8") === failContent && failTempLeft.length === 0,
+            detail: {smallRes, exactRes, hugeRes, missingRes, failed: {error: failed.error?.message || String(failed.error)}, failTempLeft},
+        });
+
+        // 3) 写入队列串行保序、阈值触发异步裁剪、flush 后无待写入且无临时文件
+        const writerFile = join("writer.log");
+        const writerOpts = {filePath: writerFile, maxBytes: 330, keepBytes: 160, chunkBytes: 32};
+        const writer = createLanDaemonLogWriter({...writerOpts, fs: wrapSlowFs(fs, 4)});
+        const writerLines: string[] = [];
+        for (let i = 0; i < 20; i++) writerLines.push(`L${String(i).padStart(2, "0")}-${"z".repeat(50)}\n`);
+        const pendingBeforeFlush: number[] = [];
+        const writerTimed = await runTimed(async () => {
+            for (const line of writerLines) writer.log(line);
+            pendingBeforeFlush.push(writer.pending());
+            await writer.flush();
+            return {pendingAfter: writer.pending(), content: fs.readFileSync(writerFile, "utf8")};
+        });
+        const writerContent = writerTimed.value?.content || "";
+        const finalLines = writerContent.split("\n").filter((x: string) => x.length > 0);
+        const idxs = finalLines.map((x: string) => Number(x.slice(1, 3)));
+        const ordered = idxs.every((n: number, i: number) => Number.isFinite(n) && (i === 0 || n > idxs[i - 1]));
+        const lastLineBytes = new TextEncoder().encode(writerLines[writerLines.length - 1]).length;
+        const writerTempLeft = fs.readdirSync(dir).filter((n: string) => n.includes(".trim-"));
+        checks.push({
+            name: "daemon_log_writer_serializes_rotates_flushes",
+            pass: !!writerTimed.value && pendingBeforeFlush[0] > 0 && writerTimed.value.pendingAfter === 0
+                && ordered && idxs.length >= 2 && idxs[idxs.length - 1] === 19 && idxs[0] > 0
+                && writerContent.endsWith(writerLines[writerLines.length - 1])
+                && fs.statSync(writerFile).size <= 330 + lastLineBytes && writerTempLeft.length === 0,
+            detail: {pendingBeforeFlush: pendingBeforeFlush[0], pendingAfter: writerTimed.value?.pendingAfter, idxs, size: fs.statSync(writerFile).size, lastLineBytes, ticks: writerTimed.ticks},
+        });
+
+        // 4) 缺少 fs.promises 时同步回退可写可裁剪；写入/读取异常静默并清零 pending
+        const syncOnly: any = {};
+        for (const key of ["statSync", "openSync", "readSync", "writeSync", "closeSync", "renameSync", "unlinkSync", "appendFileSync", "writeFileSync"]) {
+            syncOnly[key] = (...args: any[]): any => (fs as any)[key](...args);
+        }
+        const fallbackFile = join("writer-sync-fallback.log");
+        const fallbackWriter = createLanDaemonLogWriter({filePath: fallbackFile, maxBytes: 260, keepBytes: 120, chunkBytes: 32, fs: syncOnly});
+        const fallbackLines: string[] = [];
+        for (let i = 0; i < 10; i++) fallbackLines.push(`S${String(i).padStart(2, "0")}-${"q".repeat(46)}\n`);
+        for (const line of fallbackLines) fallbackWriter.log(line);
+        await fallbackWriter.flush();
+        const fallbackContent = fs.readFileSync(fallbackFile, "utf8");
+        const fallbackFinal = fallbackContent.split("\n").filter((x: string) => x.length > 0);
+        const badWriterFile = join("writer-bad.log");
+        const badFs: any = Object.create(fs);
+        Object.defineProperty(badFs, "promises", {
+            value: {
+                stat: async () => { throw new Error("stat fail"); },
+                open: async () => { throw new Error("open fail"); },
+                rename: async () => { throw new Error("rename fail"); },
+                appendFile: async () => { throw new Error("append fail"); },
+                unlink: async () => { throw new Error("unlink fail"); },
+            },
+            configurable: true,
+            enumerable: true,
+            writable: true,
+        });
+        const badWriter = createLanDaemonLogWriter({filePath: badWriterFile, fs: badFs});
+        badWriter.log("oops\n");
+        await badWriter.flush();
+        const badSyncFs = {
+            statSync: () => 0,
+            appendFileSync: () => { throw new Error("sync append fail"); },
+            writeFileSync: () => { throw new Error("sync write fail"); },
+            openSync: () => { throw new Error("sync open fail"); },
+            unlinkSync: () => { /* ignore */ },
+        };
+        const badSyncWriter = createLanDaemonLogWriter({filePath: join("writer-bad-sync.log"), fs: badSyncFs});
+        badSyncWriter.log("oops-sync\n");
+        await badSyncWriter.flush();
+        checks.push({
+            name: "daemon_log_writer_sync_fallback_silences_errors",
+            pass: fallbackWriter.pending() === 0 && fallbackContent.endsWith(fallbackLines[fallbackLines.length - 1])
+                && fallbackContent.split("\n").filter((x: string) => x.length > 0).length >= 2
+                && fallbackFinal.length < fallbackLines.length
+                && badWriter.pending() === 0 && badSyncWriter.pending() === 0,
+            detail: {fallbackLines: fallbackFinal.length, badPending: badWriter.pending(), badSyncPending: badSyncWriter.pending()},
+        });
+    } finally {
+        try { fs.rmSync(dir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+    }
+    return {ok: checks.every((c) => c.pass), checks};
+}
+
 /** 0.6.626 自检：常量内存日志尾部裁剪（供桌面 CDP 调用）。 */
 export async function lanDaemonLogTail0626ForTest(): Promise<{ok: boolean; skipped?: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];

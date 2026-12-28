@@ -31,7 +31,7 @@ import {cleanOcrEnv, ocrEngineRoot, ocrVenvPython, resolveUvPath, toOcrLines} fr
 import {OCR_ONE_SHOT_SOURCE, OCR_WORKER_SOURCE} from "../utils/ocr-scripts";
 import {getLanSyncState, isLanTaskRunning, markLanSyncEngineInDaemon, runLanSync} from "../api/lan-sync-runtime";
 import {countLanSyncReportFailures, type LanSyncTask} from "../api/lan-sync";
-import {configureLanSyncAudit, resetLanSyncVerboseLog, trimLogFileTailConstantMemory, LAN_DAEMON_LOG_CHUNK_BYTES, LAN_DAEMON_LOG_KEEP_BYTES, LAN_DAEMON_LOG_MAX_BYTES} from "../api/lan-sync-events";
+import {configureLanSyncAudit, resetLanSyncVerboseLog, createLanDaemonLogWriter, LAN_DAEMON_LOG_CHUNK_BYTES, LAN_DAEMON_LOG_KEEP_BYTES, LAN_DAEMON_LOG_MAX_BYTES} from "../api/lan-sync-events";
 import {clearDetailLog, detailEntries, seedDetailLogFromFile} from "../utils/lan-detail-log";
 import {lanHistoryFileName, type LanHistoryDoc} from "../utils/lan-history";
 import {configureExternalStorage, lanSyncDataFolderPath} from "../utils/external-storage";
@@ -114,28 +114,21 @@ setLanHost({
 seedDetailLogFromFile(args.workspace);
 markLanSyncEngineInDaemon();
 
-// ===== 日志（超过 2MB 时按尾部保留最近 1MB 完整行，常量内存分块裁剪，参考 Syncthing Android b29ca0e3；不再整文件清空） =====
+// ===== 日志（0.6.698：串行异步队列写入；超过 2MB 时异步按尾部保留最近 1MB 完整行，常量内存分块裁剪，参考 Syncthing Android b29ca0e3） =====
+const daemonLogWriter = createLanDaemonLogWriter({
+    filePath: logFile,
+    maxBytes: LAN_DAEMON_LOG_MAX_BYTES,
+    keepBytes: LAN_DAEMON_LOG_KEEP_BYTES,
+    chunkBytes: LAN_DAEMON_LOG_CHUNK_BYTES,
+    fs,
+});
 function log(msg: string): void {
-    const line = `${new Date().toISOString()} ${msg}\n`;
-    try {
-        const st = fs.existsSync(logFile) ? fs.statSync(logFile) : null;
-        if (st && st.size > LAN_DAEMON_LOG_MAX_BYTES) {
-            try {
-                trimLogFileTailConstantMemory(logFile, {
-                    maxBytes: LAN_DAEMON_LOG_MAX_BYTES,
-                    keepBytes: LAN_DAEMON_LOG_KEEP_BYTES,
-                    chunkBytes: LAN_DAEMON_LOG_CHUNK_BYTES,
-                    fs,
-                });
-            } catch {
-                // 裁剪失败时退回原有清空策略，保证日志体积有界。
-                fs.writeFileSync(logFile, "");
-            }
-        }
-        fs.appendFileSync(logFile, line, {encoding: "utf8"});
-    } catch {
-        // 日志失败不影响主流程
-    }
+    daemonLogWriter.log(`${new Date().toISOString()} ${msg}\n`);
+}
+/** 退出前等待队列中已排队日志落盘，避免退出/重复实例提示丢失；失败静默。 */
+async function flushDaemonLogAndExit(code = 0): Promise<never> {
+    try { await daemonLogWriter.flush(); } catch { /* 忽略 */ }
+    process.exit(code);
 }
 
 log(`daemon start pid=${process.pid} version=${VERSION} workspace=${args.workspace} idle=${args.idleMinutes} tray=${args.tray}`);
@@ -1642,7 +1635,7 @@ function shutdown(reason: string): void {
     } catch {
         // ignore
     }
-    server.close(() => process.exit(0));
+    server.close(() => { void flushDaemonLogAndExit(0); });
     // keep-alive 连接会让 server.close 等不到回调（只能靠下面 3 秒兜底强退）；
     // 稍等 shutdown 响应刷出后主动断开连接，切换/停止实例能立刻完成。
     setTimeout(() => {
@@ -1652,7 +1645,7 @@ function shutdown(reason: string): void {
             // ignore
         }
     }, 100);
-    setTimeout(() => process.exit(0), 3000);
+    setTimeout(() => { void flushDaemonLogAndExit(0); }, 3000);
 }
 
 // ===== 跟随思源内核退出 =====
@@ -1747,7 +1740,7 @@ async function startDaemon(): Promise<void> {
     }
     if (!ok) {
         log("同一工作空间已有后台服务，本实例退出");
-        process.exit(0);
+        await flushDaemonLogAndExit(0);
     }
     loadIndexCache();
     startKernelWatchdog();

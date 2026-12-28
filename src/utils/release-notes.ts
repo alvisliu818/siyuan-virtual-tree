@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.698",
+        title: "后台同步日志异步写入与尾部裁剪",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的异步 IO 行为（本次复核 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 本地 581a252fd / 远端 41437745c、LocalSend 本地 c9c3e3fc0 / 远端 0ec50e582，上游无新增可迁移提交，本轮为插件自身审计）：0.6.697 已异步化临时文本落盘与终态目录清理，但后台守护进程日志热路径仍逐行同步阻塞——`src/daemon/main.ts` 的 `log()` 每写一行都执行 `fs.existsSync/statSync/appendFileSync`，日志超过 2MB 时调用同步 `trimLogFileTailConstantMemory`（内部 `openSync/readSync/writeSync/renameSync` 分块裁剪），高频同步日志与慢盘会阻塞守护进程事件循环",
+            "- 日志尾部裁剪异步化：`src/api/lan-sync-events.ts` 新增 `canUseAsyncFs` 与 `trimLogFileTailConstantMemoryAsync`，优先使用 `fs.promises.stat/open/rename/unlink` 和 FileHandle 分块读写（`read`/`write` 循环处理短读短写），保持与同步版一致的完整行保留、单条超长行保留尾部、临时文件原子替换和 `finally` 清理语义，失败时原文件不变；缺少 `fs.promises` 时同步回退到原 `trimLogFileTailConstantMemory`",
+            "- 守护进程日志异步队列：同一模块新增 `createLanDaemonLogWriter`（`log`/`flush`/`pending`），以串行 Promise 队列保序写入并跟踪已写入字节数，超过阈值时异步尾部裁剪，裁剪失败时清空回退、写入/读取异常静默不影响主流程；`src/daemon/main.ts` 改用 writer，`shutdown` 的 `server.close` 回调与 3 秒兜底、重复实例退出均通过 `flushDaemonLogAndExit` 等待已排队日志落盘后再退出",
+            "- 测试钩子：新增 `lanDaemonLogAsync0698ForTest` 与 `lanDaemonLogAsync0698ForTestHook`（桌面 5 项、移动端 1 项且 `skipped:true`）：`daemon_log_async_api_ready`、`log_tail_trim_async_matches_sync`、`log_tail_trim_async_edges_cleanup`、`daemon_log_writer_serializes_rotates_flushes`、`daemon_log_writer_sync_fallback_silences_errors`；注入延迟 `fs.promises` 验证异步裁剪结果与同步版逐项一致且事件循环让出、rename 失败保留原文件并清理临时文件、写入队列串行保序/阈值裁剪/flush 清空 pending、缺失 promises 同步回退与异常静默",
+            "- 范围：全部改动并入现有 `src/api/lan-sync-events.ts`、`src/daemon/main.ts` 与 `src/index.ts`，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.697",
         title: "临时文本落盘与终态清理异步化",
         body: [

@@ -389,7 +389,7 @@ import {
     subnetOf,
     type NativeHttpGet,
 } from "./utils/lan-auto-switch";
-import {configureLanSyncAudit, listLanSyncEvents, recordLanSyncEvent, configureLanSyncVerboseLog, resetLanSyncVerboseLog, recordLanVerbose, listLanVerboseLogs, formatLanVerboseLogs, isLanSyncVerboseLogEnabled, normalizeLanDebugFacilitiesText, LAN_SYSTEM_LOG_MAX, clearLanSystemLogs, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, normalizeLanSystemLogLevel, recordLanSystemLog, resetLanSystemLogsForTest, restoreLanSystemLogsForTest, LAN_HTTP_LOG_MAX, recordLanHttpLog, listLanHttpLogs, clearLanHttpLogs, getLanHttpLogCount, formatLanHttpLogLine, formatLanHttpLogsForCopy, restoreLanHttpLogsForTest, resetLanHttpLogsForTest, lanDaemonLogTail0626ForTest, lanSyncAuditAsync0696ForTest} from "./api/lan-sync-events";
+import {configureLanSyncAudit, listLanSyncEvents, recordLanSyncEvent, configureLanSyncVerboseLog, resetLanSyncVerboseLog, recordLanVerbose, listLanVerboseLogs, formatLanVerboseLogs, isLanSyncVerboseLogEnabled, normalizeLanDebugFacilitiesText, LAN_SYSTEM_LOG_MAX, clearLanSystemLogs, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, normalizeLanSystemLogLevel, recordLanSystemLog, resetLanSystemLogsForTest, restoreLanSystemLogsForTest, LAN_HTTP_LOG_MAX, recordLanHttpLog, listLanHttpLogs, clearLanHttpLogs, getLanHttpLogCount, formatLanHttpLogLine, formatLanHttpLogsForCopy, restoreLanHttpLogsForTest, resetLanHttpLogsForTest, lanDaemonLogTail0626ForTest, lanSyncAuditAsync0696ForTest, lanDaemonLogAsync0698ForTest} from "./api/lan-sync-events";
 import {getNativeRequire} from "./utils/native-require";
 import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup, normalizeLanSyncBackupDirInput, resolveLanSyncBackupDir, writeLanSyncBackupFileToDir, readLatestLanSyncBackupFromDir, writeLanSyncBackupFileToDirAsync, readLatestLanSyncBackupFromDirAsync, lanSyncBackupAsync0694ForTest, getLanSystemPathsSnapshot, getLanSystemVersionSnapshot, formatLanSystemPathsDetail, formatLanSystemVersionDetail} from "./api/lan-sync-diagnostics";
 import {buildLanSyncPrometheusMetrics, formatLanPrometheusMetrics} from "./api/lan-sync-metrics";
@@ -14924,6 +14924,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.697 临时文本落盘/清理异步化与终态暂存目录后台清理队列。 */
     async lanTempIoAsync0697ForTestHook(): Promise<any> {
         return await lanTempIoAsync0697ForTest();
+    }
+
+    /** 测试用：0.6.698 守护进程日志异步写入与尾部裁剪异步化。 */
+    async lanDaemonLogAsync0698ForTestHook(): Promise<any> {
+        return await lanDaemonLogAsync0698ForTest();
     }
 
     /** 测试用：0.6.694 配置备份目录读写异步化与插件包装方法。 */
