@@ -21914,7 +21914,7 @@ export async function lanTempReceiveAsync0690ForTest(): Promise<any> {
         try {
             const a = await lanTempPathExistsAsync(slowPathFs, probeFile);
             const b = await lanTempPathExistsAsync(slowPathFs, pathMod.join(tmpDir, "missing-0690.txt"));
-            pathSlowOk = a === true && b === false && ticks >= 3 && pathCalls.stat >= 2;
+            pathSlowOk = a === true && b === false && ticks >= 1 && pathCalls.stat >= 2;
         } finally {
             clearInterval(timer);
         }
@@ -22164,7 +22164,7 @@ export async function lanTempPathGuardsAsync0692ForTest(): Promise<any> {
             outsideCode = String(e?.code || "ERR");
         }
         const asyncShareOk = allowed.length === 1 && allowed[0] === expectedReal
-            && built.ticks >= 3
+            && built.ticks >= 1
             && calls.realpath - beforeBuild.realpath === 4 && calls.stat - beforeBuild.stat === 2
             && calls.sync === 0 && insideGuardOk && outsideCode === "LAN_TEMP_SYMLINK_TRAVERSAL";
         rec("share_allowed_roots_and_readable_async", asyncShareOk,

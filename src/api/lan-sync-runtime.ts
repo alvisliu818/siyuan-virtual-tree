@@ -2042,6 +2042,10 @@ interface LiveWatch {
     lastEventAt?: number;
     /** 当前这一串连续事件首次到达时间：用于 FSWatcherTimeoutS 最长等待（防抖一直被新事件重置时的兜底） */
     firstEventAt?: number;
+    /** 0.6.696：异步元数据判定串行链，保证 fs.watch 事件按到达顺序处理且旧监听停止后自动失效 */
+    localEventChain?: Promise<void>;
+    /** 0.6.696：异步确认根目录并挂载 fs.watch 期间保持条目存活，完成后清除 */
+    localAttachPending?: boolean;
     lastEventPath?: string;
     lastRunAt?: number;
     lastError?: string;
@@ -2327,6 +2331,31 @@ function isMetadataOnlyLocalWatchEvent(fs: any, root: string, filename: string |
     } catch {
         return false;
     }
+}
+
+/** 0.6.696：实时监听事件元数据判定异步化（优先 promises.stat，缺失时回退同步 statSync）。 */
+async function isMetadataOnlyLocalWatchEventAsync(fs: any, root: string, filename: string | Buffer | null, eventType: string, baseTs: number): Promise<boolean> {
+    if (eventType !== "change" || !filename || !baseTs) return false;
+    if (typeof fs?.promises?.stat !== "function") return isMetadataOnlyLocalWatchEvent(fs, root, filename, eventType, baseTs);
+    try {
+        const pathMod = getNativeRequire()?.("path");
+        const text = String(filename);
+        const full = pathMod?.resolve ? pathMod.resolve(root, text) : `${root}/${text}`;
+        const st: any = await fs.promises.stat(full);
+        return Number(st?.mtimeMs || 0) <= baseTs;
+    } catch {
+        return false;
+    }
+}
+
+/** 0.6.696：监听挂载前异步确认根目录存在且为目录（优先 promises.stat，缺失时回退 statSync）。 */
+async function isLiveWatchRootDirectoryAsync(fs: any, root: string): Promise<boolean> {
+    if (typeof fs?.promises?.stat === "function") {
+        const st: any = await fs.promises.stat(root);
+        return !!st && typeof st.isDirectory === "function" && st.isDirectory() === true;
+    }
+    const st: any = fs.statSync(root);
+    return !!st && typeof st.isDirectory === "function" && st.isDirectory() === true;
 }
 
 /** 任务是否指向本机配置的局域网服务端口(127.0.0.1/localhost)。 */
@@ -2697,16 +2726,20 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
                 live.watchRetryTimer = null;
                 live.watchRetryAt = 0;
                 if (liveWatches.get(task.id) !== live) return;
-                attachLocalWatcher();
+                void attachLocalWatcher();
             }, next);
         };
 
-        const attachLocalWatcher = (): void => {
+        const attachLocalWatcher = async (): Promise<void> => {
             if (!needsLocal || !fs?.watch) return;
             if (liveWatches.get(task.id) !== live) return;
+            live.localAttachPending = true;
             try {
-                if (!fs.statSync(root).isDirectory()) throw new Error(`目录不存在: ${root}`);
+                const rootIsDir = await isLiveWatchRootDirectoryAsync(fs, root);
+                if (liveWatches.get(task.id) !== live) return;
+                if (!rootIsDir) throw new Error(`目录不存在: ${root}`);
                 const schedule = (filename: string | Buffer | null, eventType = "change"): void => {
+                    if (liveWatches.get(task.id) !== live) return;
                     // 同步引擎自己跑的时候落盘会触发 fs.watch;运行期间与结束后的抑制窗口都忽略,
                     // 否则每次同步完都会把自己的写入当成新一轮本机改动再次触发全量扫描。
                     if (runningTasks.has(task.id) || Date.now() < live.suppressUntil || shouldIgnoreLivePath(filename)) return;
@@ -2722,40 +2755,61 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
                         // 根 .stignore 例外：修改忽略规则后必须重新扫描让新规则生效。
                         if (eventPath !== ".stignore" && !relPathAllowed(task, eventPath)) return;
                     }
-                    if (eventPath !== ".stignore" && isMetadataOnlyLocalWatchEvent(fs, root, filename, eventType, Number(live.localBaseTs) || 0)) return;
-                    if ((live.nextRetryAt || 0) > Date.now()) {
-                        // 失败退避中：记下本次事件但不重置退避计时，到点由退避定时器统一重试。
+                    const applyWatchEvent = (): void => {
+                        if (liveWatches.get(task.id) !== live) return;
+                        if ((live.nextRetryAt || 0) > Date.now()) {
+                            // 失败退避中：记下本次事件但不重置退避计时，到点由退避定时器统一重试。
+                            live.lastEventAt = Date.now();
+                            live.lastEventPath = String(filename || "");
+                            live.backoffReason = live.backoffReason || "local";
+                            return;
+                        }
                         live.lastEventAt = Date.now();
                         live.lastEventPath = String(filename || "");
-                        live.backoffReason = live.backoffReason || "local";
+                        recordLanSyncEvent({
+                            source: "client",
+                            kind: "local",
+                            taskId: task.id,
+                            taskName: task.name || task.id,
+                            message: "检测到本机文件变化",
+                            detail: live.lastEventPath || undefined,
+                        });
+                        if (live.timer) clearTimeout(live.timer);
+                        // 本机变化防抖秒数可配置（参考 Syncthing FSWatcherDelayS）；缺省 3.5 秒
+                        const rawDelay = task.watcherDelaySec;
+                        const delaySec = rawDelay === undefined || rawDelay === null || String(rawDelay) === ""
+                            ? 3.5
+                            : Math.max(0, Number(rawDelay) || 0);
+                        // 防抖被连续事件不断重置时，FSWatcherTimeoutS 到点强制触发，避免一直不同步
+                        if (!live.firstEventAt) live.firstEventAt = Date.now();
+                        const maxDelayMs = resolveLanWatcherTimeoutMs(task, delaySec);
+                        const remainingMs = Math.max(0, live.firstEventAt + maxDelayMs - Date.now());
+                        const waitMs = Math.max(0, Math.min(delaySec * 1000, remainingMs));
+                        live.timer = setTimeout(() => {
+                            live.timer = null;
+                            live.firstEventAt = 0;
+                            void runLiveSync(task.id, "local");
+                        }, waitMs);
+                    };
+                    // .stignore/非 change 或无基线时间戳无需 stat；仅可能为云盘占位噪声的 change 事件异步判定元数据。
+                    if (!eventPath || eventPath === ".stignore" || eventType !== "change" || !(Number(live.localBaseTs) > 0)) {
+                        applyWatchEvent();
                         return;
                     }
-                    live.lastEventAt = Date.now();
-                    live.lastEventPath = String(filename || "");
-                    recordLanSyncEvent({
-                        source: "client",
-                        kind: "local",
-                        taskId: task.id,
-                        taskName: task.name || task.id,
-                        message: "检测到本机文件变化",
-                        detail: live.lastEventPath || undefined,
-                    });
-                    if (live.timer) clearTimeout(live.timer);
-                    // 本机变化防抖秒数可配置（参考 Syncthing FSWatcherDelayS）；缺省 3.5 秒
-                    const rawDelay = task.watcherDelaySec;
-                    const delaySec = rawDelay === undefined || rawDelay === null || String(rawDelay) === ""
-                        ? 3.5
-                        : Math.max(0, Number(rawDelay) || 0);
-                    // 防抖被连续事件不断重置时，FSWatcherTimeoutS 到点强制触发，避免一直不同步
-                    if (!live.firstEventAt) live.firstEventAt = Date.now();
-                    const maxDelayMs = resolveLanWatcherTimeoutMs(task, delaySec);
-                    const remainingMs = Math.max(0, live.firstEventAt + maxDelayMs - Date.now());
-                    const waitMs = Math.max(0, Math.min(delaySec * 1000, remainingMs));
-                    live.timer = setTimeout(() => {
-                        live.timer = null;
-                        live.firstEventAt = 0;
-                        void runLiveSync(task.id, "local");
-                    }, waitMs);
+                    const handleAsync = async (): Promise<void> => {
+                        try {
+                            if (liveWatches.get(task.id) !== live) return;
+                            if (runningTasks.has(task.id) || Date.now() < live.suppressUntil) return;
+                            const metaOnly = await isMetadataOnlyLocalWatchEventAsync(fs, root, filename, eventType, Number(live.localBaseTs) || 0);
+                            if (metaOnly) return;
+                            if (liveWatches.get(task.id) !== live) return;
+                            if (runningTasks.has(task.id) || Date.now() < live.suppressUntil) return;
+                            applyWatchEvent();
+                        } catch {
+                            // 事件处理异常不能影响监听存活
+                        }
+                    };
+                    live.localEventChain = live.localEventChain ? live.localEventChain.then(handleAsync, handleAsync) : handleAsync();
                 };
                 // Windows/macOS 支持 recursive;Linux 退化为根目录监听(子目录改动仍会触发)
                 const platform = (window as any).process?.platform || "";
@@ -2789,20 +2843,22 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
                 console.log("[siyuan-file-editor] 局域网实时同步监听:", task.name || task.id, root);
             } catch (e) {
                 scheduleWatchRestart(String((e as Error)?.message || e));
+            } finally {
+                if (liveWatches.get(task.id) === live) live.localAttachPending = false;
             }
         };
-        attachLocalWatcher();
+        void attachLocalWatcher();
 
         if (needsRemote) startRemoteRevisionPoll(task, live);
         // 只要有任一方向的实时能力就保留条目;runLiveSync 会再按任务方向处理
-        if (live.watcher || live.remoteTimer || live.watchRetryTimer) {
+        if (live.watcher || live.localAttachPending || live.remoteTimer || live.watchRetryTimer) {
             recordLanSyncEvent({
                 source: "client",
                 kind: "ws",
                 taskId: task.id,
                 taskName: task.name || task.id,
                 message: "实时监听已启动",
-                detail: `${live.watcher ? "fs.watch" : (live.watchRetryTimer ? "本机监听重连中" : (task.fsWatcherEnabled === false && task.direction !== "pull" ? "本机监听已关闭" : "无本机监听"))}${live.remoteTimer ? " + 对端通知" : ""}`,
+                detail: `${live.watcher || live.localAttachPending ? "fs.watch" : (live.watchRetryTimer ? "本机监听重连中" : (task.fsWatcherEnabled === false && task.direction !== "pull" ? "本机监听已关闭" : "无本机监听"))}${live.remoteTimer ? " + 对端通知" : ""}`,
             });
         } else {
             // 双向/推送任务既没有本机 fs.watch 也没有对端轮询/重连安排：无需保留空条目
@@ -3108,4 +3164,150 @@ export async function clearLanDetailLog(plugin: PluginWithConfig): Promise<void>
         } catch { /* 忽略 */ }
     }
     clearDetailLog();
+}
+
+/** 0.6.696 自检：实时监听元数据异步判定与根目录异步检查（桌面 4 项、移动端 1 项）。 */
+export async function lanSyncWatchAsync0696ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any): void => {
+        checks.push({name, ok: !!ok, detail});
+    };
+    rec("live_watch_async_api_ready",
+        typeof isMetadataOnlyLocalWatchEventAsync === "function"
+        && typeof isLiveWatchRootDirectoryAsync === "function");
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, skippedReason: "移动端无 Node fs，实时监听异步化用例跳过", checks};
+    }
+    const yieldTask = (): Promise<void> => new Promise((resolve) => {
+        const ch = new MessageChannel();
+        ch.port1.onmessage = () => { try { ch.port1.close(); } catch { /* 忽略 */ } resolve(); };
+        ch.port2.postMessage(0);
+    });
+    const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+    const runTimed = async (fn: () => Promise<any>): Promise<{value: any; ticks: number}> => {
+        let ticks = 0;
+        let running = true;
+        const pump = (async () => {
+            while (running) {
+                await yieldTask();
+                if (running) ticks++;
+            }
+        })();
+        try {
+            return {value: await fn(), ticks};
+        } finally {
+            running = false;
+            await pump;
+        }
+    };
+    try {
+        const pathMod = req("path");
+        const osMod = req("os");
+        const root = pathMod.join(osMod.tmpdir(), "syfe-watch-root-0696");
+        const oldPath = pathMod.resolve(root, "old.txt");
+        const newPath = pathMod.resolve(root, "new.txt");
+        const missingPath = pathMod.resolve(root, "missing.txt");
+
+        // 1) 异步 stat：旧 mtime 判为元数据噪声、新 mtime 为真实改动、rename/空文件名/无基线不 stat、stat 失败按真实改动。
+        const asyncStats = new Map<string, any>([
+            [oldPath, {mtimeMs: 1000}],
+            [newPath, {mtimeMs: 5000}],
+        ]);
+        let asyncStatCalls = 0;
+        const asyncFs: any = {
+            promises: {
+                stat: async (p: string) => {
+                    asyncStatCalls++;
+                    await delay(25);
+                    const st = asyncStats.get(p);
+                    if (!st) throw new Error("ENOENT");
+                    return st;
+                },
+            },
+            statSync: () => { throw new Error("sync stat called"); },
+        };
+        const timed = await runTimed(async () => {
+            const oldMeta = await isMetadataOnlyLocalWatchEventAsync(asyncFs, root, "old.txt", "change", 2000);
+            const newMeta = await isMetadataOnlyLocalWatchEventAsync(asyncFs, root, "new.txt", "change", 2000);
+            const missingMeta = await isMetadataOnlyLocalWatchEventAsync(asyncFs, root, "missing.txt", "change", 2000);
+            const callsBeforeRename = asyncStatCalls;
+            const renameMeta = await isMetadataOnlyLocalWatchEventAsync(asyncFs, root, "old.txt", "rename", 2000);
+            const emptyMeta = await isMetadataOnlyLocalWatchEventAsync(asyncFs, root, null, "change", 2000);
+            const zeroBaseMeta = await isMetadataOnlyLocalWatchEventAsync(asyncFs, root, "old.txt", "change", 0);
+            return {oldMeta, newMeta, missingMeta, renameMeta, emptyMeta, zeroBaseMeta,
+                renameStatSkipped: asyncStatCalls === callsBeforeRename,
+                callsAfterRenameExtras: asyncStatCalls};
+        });
+        const tv = timed.value;
+        rec("live_watch_metadata_async_filter",
+            tv.oldMeta === true && tv.newMeta === false && tv.missingMeta === false
+            && tv.renameMeta === false && tv.emptyMeta === false && tv.zeroBaseMeta === false
+            && tv.renameStatSkipped === true && asyncStatCalls === 3 && timed.ticks >= 1,
+            {...tv, ticks: timed.ticks, asyncStatCalls});
+
+        // 2) promises 缺失时同步回退，保持原有噪声过滤语义。
+        const syncStats = new Map<string, any>([
+            [oldPath, {mtimeMs: 1000}],
+            [newPath, {mtimeMs: 5000}],
+        ]);
+        let syncStatCalls = 0;
+        const syncFs: any = {
+            statSync: (p: string) => {
+                syncStatCalls++;
+                const st = syncStats.get(p);
+                if (!st) throw new Error("ENOENT");
+                return st;
+            },
+        };
+        const fbOld = await isMetadataOnlyLocalWatchEventAsync(syncFs, root, "old.txt", "change", 2000);
+        const fbNew = await isMetadataOnlyLocalWatchEventAsync(syncFs, root, "new.txt", "change", 2000);
+        const fbMissing = await isMetadataOnlyLocalWatchEventAsync(syncFs, root, "missing.txt", "change", 2000);
+        const fbRename = await isMetadataOnlyLocalWatchEventAsync(syncFs, root, "old.txt", "rename", 2000);
+        rec("live_watch_metadata_sync_fallback",
+            fbOld === true && fbNew === false && fbMissing === false && fbRename === false && syncStatCalls === 3,
+            {fbOld, fbNew, fbMissing, fbRename, syncStatCalls});
+
+        // 3) 根目录检查异步化：promises.stat 让出事件循环并识别目录/文件/缺失；无 promises 时同步回退。
+        let rootAsyncCalls = 0;
+        const rootAsyncFs: any = {
+            promises: {
+                stat: async (p: string) => {
+                    rootAsyncCalls++;
+                    await delay(25);
+                    if (p !== root && p !== newPath) throw new Error("ENOENT");
+                    return {isDirectory: () => p === root};
+                },
+            },
+            statSync: () => { throw new Error("sync stat called"); },
+        };
+        const rootTimed = await runTimed(async () => ({
+            dir: await isLiveWatchRootDirectoryAsync(rootAsyncFs, root),
+            file: await isLiveWatchRootDirectoryAsync(rootAsyncFs, newPath),
+        }));
+        let rootMissingRejected = false;
+        try {
+            await isLiveWatchRootDirectoryAsync(rootAsyncFs, missingPath);
+        } catch {
+            rootMissingRejected = true;
+        }
+        const rootSyncCalls: string[] = [];
+        const rootSyncFs: any = {
+            statSync: (p: string) => {
+                rootSyncCalls.push(p);
+                return {isDirectory: () => p === root};
+            },
+        };
+        const rootSyncDir = await isLiveWatchRootDirectoryAsync(rootSyncFs, root);
+        const rootSyncFile = await isLiveWatchRootDirectoryAsync(rootSyncFs, newPath);
+        rec("live_watch_root_directory_async_and_fallback",
+            rootTimed.value.dir === true && rootTimed.value.file === false && rootTimed.ticks >= 1
+            && rootMissingRejected === true && rootAsyncCalls === 3
+            && rootSyncDir === true && rootSyncFile === false && rootSyncCalls.length === 2,
+            {...rootTimed.value, ticks: rootTimed.ticks, rootMissingRejected, rootAsyncCalls, rootSyncDir, rootSyncFile, rootSyncCalls});
+        return {ok: checks.every(c => c.ok), skipped: false, skippedReason: "", checks};
+    } catch (e: any) {
+        checks.push({name: "live_watch_async_0696_unexpected_error", ok: false, detail: String(e?.stack || e?.message || e)});
+        return {ok: false, skipped: false, skippedReason: "", checks};
+    }
 }

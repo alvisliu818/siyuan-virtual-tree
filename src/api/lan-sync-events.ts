@@ -316,25 +316,91 @@ export function getLanSyncAuditFilePath(): string | null {
     return auditFilePath;
 }
 
-function appendLanSyncAudit(event: LanSyncEvent): void {
-    if (!auditFilePath) return;
+interface LanSyncAuditWriteDeps {
+    fs?: any;
+    pathMod?: any;
+    maxBytes?: number;
+}
+
+// 0.6.696：审计写入改为单队列异步串行，避免每次同步事件/本机 fs.watch 回调都在渲染进程同步写盘。
+let auditQueue: Promise<void> = Promise.resolve();
+
+function resolveAuditWriteDeps(deps?: LanSyncAuditWriteDeps): {fs: any; pathMod: any} | null {
+    if (deps && ("fs" in deps || "pathMod" in deps)) {
+        return deps.fs && deps.pathMod ? {fs: deps.fs, pathMod: deps.pathMod} : null;
+    }
     try {
         const req = getNativeRequire();
-        if (!req) return;
-        const fs = req("fs");
-        const pathMod = req("path");
-        const line = JSON.stringify(event) + "\n";
-        const lineBytes = new TextEncoder().encode(line).length;
-        fs.mkdirSync(pathMod.dirname(auditFilePath), {recursive: true});
-        let size = 0;
-        try { size = fs.statSync(auditFilePath).size; } catch { size = 0; }
-        if (size > 0 && size + lineBytes > AUDIT_MAX_BYTES) {
-            try { fs.renameSync(auditFilePath, `${auditFilePath}.1`); } catch { /* 旧备份占用时直接追加 */ }
-            size = 0;
+        if (!req) return null;
+        return {fs: req("fs"), pathMod: req("path")};
+    } catch {
+        return null;
+    }
+}
+
+/** 0.6.696：异步写入单条审计日志（优先 fs.promises，缺失时同步回退；超过上限先轮转为 `.1`）。 */
+async function writeLanSyncAuditLineAsync(filePath: string, line: string, deps?: LanSyncAuditWriteDeps): Promise<boolean> {
+    const resolved = resolveAuditWriteDeps(deps);
+    if (!resolved) return false;
+    const {fs, pathMod} = resolved;
+    const maxBytes = Math.max(1, Number(deps?.maxBytes) || AUDIT_MAX_BYTES);
+    const lineBytes = new TextEncoder().encode(line).length;
+    const p = fs?.promises;
+    if (p && typeof p.mkdir === "function" && typeof p.stat === "function"
+        && typeof p.rename === "function" && typeof p.appendFile === "function") {
+        try {
+            await p.mkdir(pathMod.dirname(filePath), {recursive: true});
+            let size = 0;
+            try {
+                const st = await p.stat(filePath);
+                size = Number(st?.size) || 0;
+            } catch {
+                size = 0;
+            }
+            if (size > 0 && size + lineBytes > maxBytes) {
+                try { await p.rename(filePath, `${filePath}.1`); } catch { /* 旧备份占用时直接追加 */ }
+            }
+            await p.appendFile(filePath, line, "utf8");
+            return true;
+        } catch {
+            return false;
         }
-        fs.appendFileSync(auditFilePath, line, "utf8");
+    }
+    try {
+        fs.mkdirSync(pathMod.dirname(filePath), {recursive: true});
+        let size = 0;
+        try { size = Number(fs.statSync(filePath)?.size) || 0; } catch { size = 0; }
+        if (size > 0 && size + lineBytes > maxBytes) {
+            try { fs.renameSync(filePath, `${filePath}.1`); } catch { /* 旧备份占用时直接追加 */ }
+        }
+        fs.appendFileSync(filePath, line, "utf8");
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/** 0.6.696：把事件追加到异步审计队列（路径与内容在入队时快照，串行保序；失败静默不影响同步）。 */
+function enqueueLanSyncAudit(event: LanSyncEvent): void {
+    const target = auditFilePath;
+    if (!target) return;
+    try {
+        const resolved = resolveAuditWriteDeps();
+        if (!resolved) return;
+        const line = JSON.stringify(event) + "\n";
+        const write = (): Promise<boolean> => writeLanSyncAuditLineAsync(target, line, resolved);
+        auditQueue = auditQueue.then(write, write).then(() => undefined, () => undefined);
     } catch {
         // 审计日志失败不能影响同步主流程
+    }
+}
+
+/** 等待当前已入队的审计写入全部完成（用于测试与退出前收尾）。 */
+export async function flushLanSyncAudit(): Promise<void> {
+    for (;;) {
+        const current = auditQueue;
+        try { await current; } catch { /* 忽略 */ }
+        if (current === auditQueue) return;
     }
 }
 
@@ -584,7 +650,7 @@ export function recordLanSyncEvent(input: {
     };
     events.push(event);
     if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS);
-    appendLanSyncAudit(event);
+    enqueueLanSyncAudit(event);
     try {
         const taskLabel = event.taskName || event.taskId ? `[${event.taskName || event.taskId}] ` : "";
         const level: LanSystemLogLevel = event.kind === "error" ? "ERROR" : event.kind === "run" || event.kind === "server" || event.kind === "ws" || event.kind === "revision" ? "INFO" : "DEBUG";
@@ -928,4 +994,151 @@ export function traceLanHttpResponse(req: any, res: any, meta: {direction?: LanH
             }
         });
     } catch { /* HTTP 日志埋点失败不能影响请求 */ }
+}
+
+/** 0.6.696 自检：事件审计异步写入、轮转、错误分支、同步回退与全局队列往返（桌面 4 项、移动端 1 项）。 */
+export async function lanSyncAuditAsync0696ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any): void => {
+        checks.push({name, ok: !!ok, detail});
+    };
+    rec("audit_async_api_ready",
+        typeof writeLanSyncAuditLineAsync === "function"
+        && typeof enqueueLanSyncAudit === "function"
+        && typeof flushLanSyncAudit === "function"
+        && getLanSyncAuditFilePath() !== undefined);
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, skippedReason: "移动端无 Node fs，同步事件审计异步化用例跳过", checks};
+    }
+    const yieldTask = (): Promise<void> => new Promise((resolve) => {
+        const ch = new MessageChannel();
+        ch.port1.onmessage = () => { try { ch.port1.close(); } catch { /* 忽略 */ } resolve(); };
+        ch.port2.postMessage(0);
+    });
+    const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+    const runTimed = async (fn: () => Promise<any>): Promise<{value: any; ticks: number}> => {
+        let ticks = 0;
+        let running = true;
+        const pump = (async () => {
+            while (running) {
+                await yieldTask();
+                if (running) ticks++;
+            }
+        })();
+        try {
+            return {value: await fn(), ticks};
+        } finally {
+            running = false;
+            await pump;
+        }
+    };
+    let tmpDir = "";
+    let fsNative: any = null;
+    try {
+        fsNative = req("fs");
+        const pathNative = req("path");
+        const osNative = req("os");
+        const pathMod = {dirname: (p: string) => pathNative.dirname(p)};
+
+        // 1) 异步写入 + 超限轮转 + 让出事件循环；rename 失败仍继续追加。
+        const ops: string[] = [];
+        const appended: string[] = [];
+        const line = "0123456789\n";
+        const basePromises = {
+            mkdir: async (_p: string, _o: any) => { ops.push("mkdir"); await delay(25); },
+            stat: async (_p: string) => { ops.push("stat"); await delay(25); return {size: 90}; },
+            rename: async (_p: string, _to: string) => { ops.push("rename"); await delay(25); },
+            appendFile: async (_p: string, text: string, _e: string) => { ops.push("append"); await delay(25); appended.push(String(text)); },
+        };
+        const syncThrows = {
+            mkdirSync: () => { throw new Error("sync mkdir called"); },
+            statSync: () => { throw new Error("sync stat called"); },
+            renameSync: () => { throw new Error("sync rename called"); },
+            appendFileSync: () => { throw new Error("sync append called"); },
+        };
+        const fakeFs = {promises: basePromises, ...syncThrows};
+        const timed = await runTimed(() => writeLanSyncAuditLineAsync("/d/a.jsonl", line, {fs: fakeFs, pathMod, maxBytes: 100}));
+        const firstOps = ops.join(",");
+        const firstAppended = appended.length === 1 && appended[0] === line;
+        ops.length = 0;
+        const renameFailFs = {
+            promises: {
+                ...basePromises,
+                rename: async (_p: string, _to: string) => { ops.push("rename"); await delay(10); throw new Error("busy"); },
+            },
+            ...syncThrows,
+        };
+        const renameFail = await writeLanSyncAuditLineAsync("/d/a.jsonl", line, {fs: renameFailFs, pathMod, maxBytes: 100});
+        rec("audit_async_write_rotates_and_yields",
+            timed.value === true && timed.ticks >= 1 && firstOps === "mkdir,stat,rename,append"
+            && firstAppended && renameFail === true && ops.join(",") === "mkdir,stat,rename,append",
+            {value: timed.value, ticks: timed.ticks, firstOps, firstAppended, renameFail, renameFailOps: ops.slice()});
+
+        // 2) 错误分支与 promises 缺失时的同步回退。
+        let syncFallbackCalls = 0;
+        const failMkdirFs = {
+            promises: {
+                mkdir: async () => { throw new Error("mkdir failed"); },
+                stat: basePromises.stat, rename: basePromises.rename, appendFile: basePromises.appendFile,
+            },
+            ...syncThrows,
+            mkdirSync: () => { syncFallbackCalls++; },
+        };
+        const failMkdir = await writeLanSyncAuditLineAsync("/d/a.jsonl", line, {fs: failMkdirFs, pathMod, maxBytes: 100});
+        const failAppendFs = {
+            promises: {
+                mkdir: async () => undefined, stat: async () => ({size: 0}), rename: async () => undefined,
+                appendFile: async () => { throw new Error("append failed"); },
+            },
+            ...syncThrows,
+        };
+        const failAppend = await writeLanSyncAuditLineAsync("/d/a.jsonl", line, {fs: failAppendFs, pathMod, maxBytes: 100});
+        const syncOps: string[] = [];
+        const syncFallbackFs = {
+            promises: {},
+            mkdirSync: () => { syncOps.push("mkdir"); },
+            statSync: () => ({size: 200}),
+            renameSync: () => { syncOps.push("rename"); },
+            appendFileSync: () => { syncOps.push("append"); },
+        };
+        const syncFallback = await writeLanSyncAuditLineAsync("/d/b.jsonl", line, {fs: syncFallbackFs, pathMod, maxBytes: 100});
+        const nullDeps = await writeLanSyncAuditLineAsync("/d/b.jsonl", line, {fs: null, pathMod: null});
+        rec("audit_async_error_branches_and_sync_fallback",
+            failMkdir === false && syncFallbackCalls === 0 && failAppend === false
+            && syncFallback === true && syncOps.join(",") === "mkdir,rename,append" && nullDeps === false,
+            {failMkdir, syncFallbackCalls, failAppend, syncFallback, syncOps, nullDeps});
+
+        // 3) 全局审计队列：启用后按调用顺序逐行落盘、自动建目录；关闭后不再写入；恢复原配置。
+        tmpDir = fsNative.mkdtempSync(pathNative.join(osNative.tmpdir(), "syfe-audit0696-"));
+        const prevAuditPath = getLanSyncAuditFilePath();
+        try {
+            const target = pathNative.join(tmpDir, "nested", "lan-sync-audit.jsonl");
+            configureLanSyncAudit({enabled: true, file: target});
+            recordLanSyncEvent({source: "client", kind: "local", taskId: "t0696", message: "审计异步一", detail: "d1"});
+            recordLanSyncEvent({source: "client", kind: "run", taskId: "t0696", message: "审计异步二", detail: {x: 1}});
+            recordLanSyncEvent({source: "client", kind: "error", taskId: "t0696", message: "审计异步三"});
+            await flushLanSyncAudit();
+            const text1 = fsNative.readFileSync(target, "utf8");
+            const lines = String(text1 || "").trim().split(/\r?\n/).filter(Boolean).map((s: string) => JSON.parse(s));
+            const orderOk = lines.length === 3
+                && lines[0].message === "审计异步一" && lines[1].message === "审计异步二" && lines[2].message === "审计异步三"
+                && lines.every((e: any) => e.taskId === "t0696") && lines[1].detail === "{\"x\":1}";
+            configureLanSyncAudit({enabled: false});
+            recordLanSyncEvent({source: "client", kind: "local", taskId: "t0696", message: "关闭后不应写入"});
+            await flushLanSyncAudit();
+            const text2 = fsNative.readFileSync(target, "utf8");
+            rec("audit_queue_roundtrip_and_disable", orderOk && text2 === text1,
+                {orderOk, lineCount: lines.length, unchangedAfterDisable: text2 === text1, messages: lines.map((e: any) => e.message)});
+        } finally {
+            if (prevAuditPath) configureLanSyncAudit({enabled: true, file: prevAuditPath});
+            else configureLanSyncAudit({enabled: false});
+        }
+        return {ok: checks.every(c => c.ok), skipped: false, skippedReason: "", checks};
+    } catch (e: any) {
+        checks.push({name: "audit_async_0696_unexpected_error", ok: false, detail: String(e?.stack || e?.message || e)});
+        return {ok: false, skipped: false, skippedReason: "", checks};
+    } finally {
+        try { if (tmpDir && fsNative) fsNative.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+    }
 }

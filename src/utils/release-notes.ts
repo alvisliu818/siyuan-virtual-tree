@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.696",
+        title: "实时监听元数据判定与事件审计异步化",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的异步 IO 行为（本次复核 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 本地 581a252fd / 远端 41437745c、LocalSend 本地 c9c3e3fc0 / 远端 0ec50e582，上游无新增可迁移提交，本轮为插件自身审计）：0.6.695 已异步化同步权限/属主/扩展属性应用，但局域网同步本机实时监听仍有同步磁盘探测——`attachLocalWatcher` 每次挂载/重连用 `fs.statSync(root)` 探测根目录，`fs.watch` 的 change 回调每次用 `fs.statSync(full)` 判断云盘占位元数据噪声；事件审计 `appendLanSyncAudit` 在每次 `recordLanSyncEvent`（含本机 `fs.watch` 事件）中同步执行 `mkdirSync/statSync/renameSync/appendFileSync`，审计目录位于同步盘或慢盘时会阻塞渲染进程事件循环",
+            "- 审计写入异步队列：`src/api/lan-sync-events.ts` 新增串行 Promise 队列 `auditQueue`、`resolveAuditWriteDeps`、`writeLanSyncAuditLineAsync`（优先 `fs.promises.mkdir/stat/rename/appendFile`，保留 16MB 轮转 `.1`、rename 失败继续 append 与失败静默，缺失 promises 回退同步，支持测试注入 `{fs, pathMod, maxBytes}`）、`enqueueLanSyncAudit`（入队时快照目标路径与 JSONL 行保证顺序）与 `flushLanSyncAudit`；`recordLanSyncEvent` 改用 `enqueueLanSyncAudit`，`configureLanSyncAudit` / `getLanSyncAuditFilePath` 语义不变",
+            "- 实时监听异步判定：`src/api/lan-sync-runtime.ts` 保留同步 `isMetadataOnlyLocalWatchEvent` 作为回退，新增 `isMetadataOnlyLocalWatchEventAsync`（优先 `fs.promises.stat`，缺失回退同步 helper，保持仅 change + filename + 基线才判定、异常返回 false）与 `isLiveWatchRootDirectoryAsync`（优先 `fs.promises.stat(root).isDirectory()`，缺失回退 `statSync`）；`LiveWatch` 新增 `localEventChain` / `localAttachPending`，`attachLocalWatcher` 异步化并在 await 后校验监听实例身份防止旧监听复活，失败仍走 `scheduleWatchRestart`，`finally` 清理 pending；`schedule` 拆为同步快速守卫 + `applyWatchEvent` + 异步串行 `localEventChain`，仅在需要 stat 时异步让出，await 前后均复核 map 身份、`runningTasks` 与 `suppressUntil`；实时监听启动保活判据纳入 `localAttachPending`",
+            "- 新增 `lanSyncAuditAsync0696ForTest` 与 `lanSyncWatchAsync0696ForTest`，由 `lanSyncWatchAuditAsync0696ForTestHook` 合并（桌面 8 项、移动端 2 项且 `skipped:true`）：`audit_async_api_ready`、`audit_async_write_rotates_and_yields`、`audit_async_error_branches_and_sync_fallback`、`audit_queue_roundtrip_and_disable`、`live_watch_async_api_ready`、`live_watch_metadata_async_filter`、`live_watch_metadata_sync_fallback`、`live_watch_root_directory_async_and_fallback`；覆盖审计队列轮转/让出/错误分支/同步回退/真实文件开关往返与实时监听延迟 promises、rename/空文件名/无基线不 stat、stat 异常与同步回退、根目录异步检查",
+            "- 全部改动并入现有 `src/api/lan-sync-events.ts`、`src/api/lan-sync-runtime.ts` 与 `src/index.ts`，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.695",
         title: "同步权限属主与扩展属性异步化",
         body: [
