@@ -205,10 +205,27 @@ interface LanTempIncomingState extends LanTempTransferView {
     v2UploadAttempts?: number[];
     /** LocalSend v2 已完成文件的原保存目标：同一会话同一文件重复上传（响应丢失等）时按原路径覆盖，不再生成 (1) 副本（参考 LocalSend c493a4fa） */
     v2SavedTargets?: Array<{path: string; rel: string} | undefined>;
+    /** 0.6.721：同一 fileId 同时只允许一个活跃上传（参考 LocalSend FileStatusV2::InProgress 拒绝重复并发上传）；分片续传串行释放后继续 */
+    v2ActiveUploads?: boolean[];
     /** 插件私有临时协议每个文件已开始上传次数（最多 3 次；校验失败 422 后重置暂存分片等待重发，参考 MAX_UPLOAD_ATTEMPTS） */
     uploadAttempts?: number[];
     /** 0.6.699：接收目录修改版本号（异步解析目录路径期间若有更新，过期的异步结果不得覆盖新设置） */
     destRevision?: number;
+}
+
+/** 0.6.721：占用指定 fileId 的并发上传槽；未释放前拒绝同一文件的第二个并发上传（不同文件互不影响）。 */
+function claimTempIncomingUploadSlot(state: LanTempIncomingState, index: number): boolean {
+    if (!Number.isInteger(index) || index < 0 || index >= state.files.length) return false;
+    if (!state.v2ActiveUploads) state.v2ActiveUploads = state.files.map(() => false);
+    if (state.v2ActiveUploads[index]) return false;
+    state.v2ActiveUploads[index] = true;
+    return true;
+}
+
+/** 0.6.721：释放并发上传槽（幂等；无槽或非法下标安全忽略）。 */
+function releaseTempIncomingUploadSlot(state: LanTempIncomingState, index: number): void {
+    if (!Number.isInteger(index) || index < 0 || index >= state.files.length) return;
+    if (state.v2ActiveUploads) state.v2ActiveUploads[index] = false;
 }
 
 export interface LanTempConnection {
@@ -6866,6 +6883,32 @@ export function lanTempPruneExpiry0720ForTest(): any {
     return {ok: checks.length === 9 && checks.every(c => c.ok), skipped: false, platform: getNativeRequire() ? "desktop" : "mobile", checks};
 }
 
+/**
+ * 0.6.721：LocalSend v2 同文件并发上传槽测试钩子。
+ * 校验同一 fileId 仅允许一个活跃上传、不同 fileId 可并行、释放后可重新占用、非法下标安全拒绝。
+ */
+export function lanTempUploadConcurrency0721ForTest(): Record<string, boolean> {
+    const state = {files: [{rel: "a.bin", size: 3}, {rel: "b.bin", size: 4}]} as unknown as LanTempIncomingState;
+    const map: Record<string, boolean> = {};
+    map.slot_empty_before_first_claim = state.v2ActiveUploads === undefined;
+    map.first_claim_accepted = claimTempIncomingUploadSlot(state, 0) === true;
+    map.slot_initialized_lazily = Array.isArray(state.v2ActiveUploads) && state.v2ActiveUploads.length === 2;
+    map.concurrent_same_file_rejected = claimTempIncomingUploadSlot(state, 0) === false;
+    map.other_file_parallel_allowed = claimTempIncomingUploadSlot(state, 1) === true;
+    map.slots_isolated = state.v2ActiveUploads?.[0] === true && state.v2ActiveUploads?.[1] === true;
+    releaseTempIncomingUploadSlot(state, 0);
+    map.release_clears_only_target = state.v2ActiveUploads?.[0] === false && state.v2ActiveUploads?.[1] === true;
+    map.reclaim_after_release = claimTempIncomingUploadSlot(state, 0) === true;
+    releaseTempIncomingUploadSlot(state, 0);
+    releaseTempIncomingUploadSlot(state, 0);
+    map.release_idempotent = state.v2ActiveUploads?.[0] === false && state.v2ActiveUploads?.[1] === true;
+    map.invalid_index_rejected = claimTempIncomingUploadSlot(state, 2) === false && claimTempIncomingUploadSlot(state, -1) === false;
+    let invalidReleaseSafe = true;
+    try { releaseTempIncomingUploadSlot(state, 99); releaseTempIncomingUploadSlot(state, -1); } catch { invalidReleaseSafe = false; }
+    map.invalid_release_safe = invalidReleaseSafe && state.v2ActiveUploads?.[1] === true;
+    return map;
+}
+
 function emitTempChanged(plugin: any, id: string, kind: string, state?: LanTempIncomingState): void {
     if (state && state.status !== "pending") clearIncomingPendingTimer(id);
     syncIncomingAwakeHold(state);
@@ -12325,13 +12368,21 @@ export async function handleLocalSendRequest(
             invalidToken();
             return;
         }
+        // 0.6.721：同一会话同一 fileId 的并发上传只允许一个（参考 LocalSend 文件槽 InProgress 语义），
+        // 避免两个请求同时写同一 ${index}.part 导致后写截断/覆盖；不同 fileId 仍可并行，分片上传串行释放后可续传。
+        // 槽在任何尝试次数自增与文件写入之前占用，被拒绝的并发请求不消耗重试次数。
+        const {fs, path: pathMod} = readNodeFs();
+        if (!claimTempIncomingUploadSlot(state, index)) {
+            json(res, 409, {error: "File upload already in progress"});
+            return;
+        }
+        try {
         if (!state.v2UploadAttempts) state.v2UploadAttempts = state.files.map(() => 0);
         // 分片上传的后续分片不重复计入“上传尝试次数”，否则大文件拆成多片会提前耗尽校验重试上限。
         const priorAttempts = Math.max(0, Number(state.v2UploadAttempts[index]) || 0);
         const uploadAttempt = alreadyDone ? 1 : (chunkMode && chunkOffset > 0 && priorAttempts > 0 ? priorAttempts : priorAttempts + 1);
         if (!alreadyDone) state.v2UploadAttempts[index] = uploadAttempt;
         const maxUploadAttempts = 3;
-        const {fs, path: pathMod} = readNodeFs();
         let partAbs = "";
         const unregisterUpload = registerTempIncomingUpload(state.id, req);
         // 参考 LocalSend 0b4639ad：取消/关闭会话时中断中的上传不得继续落盘，也不得把已取消会话改写成失败。
@@ -12529,6 +12580,9 @@ export async function handleLocalSendRequest(
             }
         } finally {
             unregisterUpload();
+        }
+        } finally {
+            releaseTempIncomingUploadSlot(state, index);
         }
         return;
     }

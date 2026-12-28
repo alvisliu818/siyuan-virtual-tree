@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.721",
+        title: "同文件并发上传互斥",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 并发接收语义（复核参考仓库无新增可迁移提交）：LocalSend 参考服务端在文件槽处于 InProgress 时拒绝同一 fileId 的第二个并发上传；插件 v2 upload 此前未限制同一 fileId 的并发请求，两个请求可同时写同一 \`${index}.part\`，导致互相截断/覆盖并可能把接收字节数算错",
+            "- 修复：src/api/lan-sync-temp.ts 的 /api/localsend/v2/upload 在尝试次数自增与任何文件写入前占用单文件上传槽 claimTempIncomingUploadSlot；同一 fileId 已有活跃请求时返回 409 File upload already in progress 且不消耗重试次数，不同 fileId 仍可并行，分片上传串行响应后释放槽可正常续传，异常/中断也在最外层 finally 释放",
+            "- 测试钩子：新增 lanTempUploadConcurrency0721ForTestHook（桌面与移动端均 11 项：slot_empty_before_first_claim、first_claim_accepted、slot_initialized_lazily、concurrent_same_file_rejected、other_file_parallel_allowed、slots_isolated、release_clears_only_target、reclaim_after_release、release_idempotent、invalid_index_rejected、invalid_release_safe）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.720",
         title: "过期待确认兜底清理一致性",
         body: [

@@ -615,6 +615,7 @@ import {
     lanTempAgentAsync0718ForTest,
     lanTempCancelRouting0719ForTest,
     lanTempPruneExpiry0720ForTest,
+    lanTempUploadConcurrency0721ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15134,6 +15135,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.721 LocalSend v2 同文件并发上传互斥槽（同 fileId 拒绝、不同 fileId 并行、释放可续传、非法下标安全）。 */
+    async lanTempUploadConcurrency0721ForTestHook(): Promise<any> {
+        const map = lanTempUploadConcurrency0721ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
 
     /** 测试用：0.6.720 过期待确认兜底清理一致性（中断上传、释放屏幕常亮、派发过期事件、终态历史裁剪）。 */
