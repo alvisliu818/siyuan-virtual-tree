@@ -503,6 +503,7 @@ import {
     lanTempWebLoginToken0673ForTest,
     lanTempTimestampPrecision0674ForTest,
     lanTempScanCancellable0676ForTest,
+    lanTempShareScanCancellable0677ForTest,
     LAN_TEMP_WEB_SESSION_DEFAULT_DURATION_SEC,
     LAN_TEMP_WEB_SESSION_MAX_AGE_NO_EXPIRY,
     normalizeLanTempWebSessionCookiePath,
@@ -13632,6 +13633,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 0.6.676 自检：临时发送/共享目录扫描时间片让出、周期进度与可取消。 */
     async lanTempScanCancellable0676ForTestHook(): Promise<any> {
         return lanTempScanCancellable0676ForTest();
+    }
+
+    /** 0.6.677 自检：共享下载启动扫描异步文件系统、进度与取消保留旧共享。 */
+    async lanTempShareScanCancellable0677ForTestHook(): Promise<any> {
+        return lanTempShareScanCancellable0677ForTest();
     }
 
     /** 0.6.669 自检：自动接收完成打开文件提示判定（纯逻辑）。 */

@@ -3061,12 +3061,19 @@ async function readLanTempDownloadSharePreview(absPath: string, size: number): P
     }
 }
 
-/** 开始共享下载：扫描选中的文件/文件夹并快照文件清单，清空旧下载会话。 */
-export async function startLanTempDownloadShare(plugin: any, paths: string[]): Promise<LanTempDownloadShareSnapshot> {
+export interface LanTempDownloadShareScanOptions {
+    onProgress?: (p: LanTempSendProgress) => void;
+    signal?: AbortSignal;
+}
+
+/** 开始共享下载：扫描选中的文件/文件夹并快照文件清单，清空旧下载会话。0.6.677 支持扫描进度与取消（取消时保留旧共享状态）。 */
+export async function startLanTempDownloadShare(plugin: any, paths: string[], opts?: LanTempDownloadShareScanOptions): Promise<LanTempDownloadShareSnapshot> {
     const cleanPaths = (Array.isArray(paths) ? paths : []).map(p => String(p || "").trim()).filter(Boolean);
     if (!cleanPaths.length) throw new Error("请先选择要共享下载的文件或文件夹");
+    checkAbort(opts?.signal);
     const allowedRoots = lanTempBuildShareAllowedRoots(cleanPaths);
-    const scanned = await scanTempSendPaths(cleanPaths);
+    const scanned = await scanTempSendPaths(cleanPaths, opts?.onProgress, opts?.signal);
+    checkAbort(opts?.signal);
     const files: Array<LanTempDownloadFileView & {absPath: string; mtimeMs: number; atimeMs?: number; mtimeNs?: string; atimeNs?: string}> = scanned.map((item, i) => ({
         id: `d${i}`,
         fileName: item.rel,
@@ -3100,6 +3107,8 @@ export async function startLanTempDownloadShare(plugin: any, paths: string[]): P
         const preview = previewSafe ? await readLanTempDownloadSharePreview(files[0].absPath, files[0].size) : null;
         if (preview !== null) files[0].preview = preview;
     }
+    // 扫描/预览期间可能已取消：取消后不得改写当前共享状态，返回中止错误让调用方提示已取消。
+    checkAbort(opts?.signal);
     const rt = sharedDownloadRuntime();
     clearWebDownloadRequests(rt);
     rt.autoAccept = lanTempWebShareDownloadAutoAcceptEnabled(plugin);
@@ -4252,6 +4261,50 @@ function statTempPathWithNs(fs: any, abs: string): {st: any; size: number; mtime
         mtimeMs: Number.isFinite(mtimeMs) ? mtimeMs : 0,
         ...(Number.isFinite(atimeMs) && atimeMs > 0 ? {atimeMs} : {}),
     };
+}
+
+/** 0.6.677：异步 stat 版本（同样优先纳秒时间），扫描大目录时不阻塞事件循环；不支持 fs.promises 时回退同步实现。 */
+async function statTempPathWithNsAsync(fs: any, abs: string): Promise<{st: any; size: number; mtimeMs: number; atimeMs?: number; mtimeNs?: string; atimeNs?: string}> {
+    const promises = fs?.promises;
+    if (promises && typeof promises.stat === "function") {
+        try {
+            const bst = await promises.stat(abs, {bigint: true});
+            if (bst && typeof bst.mtimeNs === "bigint") {
+                const mtimeMs = Number(bst.mtimeNs) / 1_000_000;
+                const atimeMs = typeof bst.atimeNs === "bigint" ? Number(bst.atimeNs) / 1_000_000 : 0;
+                const mtimeNs = bst.mtimeNs > BigInt(0) ? normalizeTempTimestampNs(bst.mtimeNs) : undefined;
+                const atimeNs = typeof bst.atimeNs === "bigint" && bst.atimeNs > BigInt(0) ? normalizeTempTimestampNs(bst.atimeNs) : undefined;
+                return {
+                    st: bst,
+                    size: Number(bst.size) || 0,
+                    mtimeMs: Number.isFinite(mtimeMs) ? mtimeMs : 0,
+                    ...(Number.isFinite(atimeMs) && atimeMs > 0 ? {atimeMs} : {}),
+                    ...(mtimeNs ? {mtimeNs} : {}),
+                    ...(atimeNs ? {atimeNs} : {}),
+                };
+            }
+        } catch { /* bigint stat 不可用时继续尝试普通异步 stat */ }
+        try {
+            const st = await promises.stat(abs);
+            const mtimeMs = Number(st?.mtimeMs);
+            const atimeMs = Number(st?.atimeMs);
+            return {
+                st,
+                size: Number(st?.size) || 0,
+                mtimeMs: Number.isFinite(mtimeMs) ? mtimeMs : 0,
+                ...(Number.isFinite(atimeMs) && atimeMs > 0 ? {atimeMs} : {}),
+            };
+        } catch { /* 回退同步路径保持原有错误语义 */ }
+    }
+    return statTempPathWithNs(fs, abs);
+}
+
+async function readTempDirEntriesAsync(fs: any, dir: string): Promise<any[]> {
+    const promises = fs?.promises;
+    if (promises && typeof promises.readdir === "function") {
+        return await promises.readdir(dir, {withFileTypes: true});
+    }
+    return fs.readdirSync(dir, {withFileTypes: true});
 }
 
 async function applyTempMtimeShared(vpath: string, size: number, mtimeMs?: number): Promise<void> {
@@ -16741,7 +16794,7 @@ async function walkTempSendDir(
     checkAbort(ctx.signal);
     let entries: any[];
     try {
-        entries = fs.readdirSync(dir, {withFileTypes: true});
+        entries = await readTempDirEntriesAsync(fs, dir);
     } catch (e) {
         throw new Error(`读取文件夹失败: ${(e as Error)?.message || e}`);
     }
@@ -16753,7 +16806,7 @@ async function walkTempSendDir(
         if (e.isDirectory()) {
             await walkTempSendDir(fs, pathMod, abs, rel, ctx, depth + 1);
         } else if (e.isFile()) {
-            const info = statTempPathWithNs(fs, abs);
+            const info = await statTempPathWithNsAsync(fs, abs);
             ctx.out.push({
                 rel, absPath: abs, size: info.size, mtimeMs: info.mtimeMs,
                 ...(info.mtimeNs ? {mtimeNs: info.mtimeNs} : {}),
@@ -16776,9 +16829,9 @@ async function scanTempSendPaths(paths: string[], onProgress?: (p: LanTempSendPr
         checkAbort(signal);
         const src = String(raw || "").trim().replace(/[\\/]+$/, "");
         if (!src) continue;
-        let info: ReturnType<typeof statTempPathWithNs>;
+        let info: Awaited<ReturnType<typeof statTempPathWithNsAsync>>;
         try {
-            info = statTempPathWithNs(fs, src);
+            info = await statTempPathWithNsAsync(fs, src);
         } catch {
             throw new Error(`本地路径不存在: ${src}`);
         }
@@ -18652,6 +18705,119 @@ export async function lanTempScanCancellable0676ForTest(): Promise<any> {
     } catch (e: any) {
         checks.push({name: "scan0676_exception", ok: false, detail: String(e?.stack || e)});
     } finally {
+        if (tmpDir) {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+
+/** 0.6.677 自检：共享下载启动扫描的异步文件系统、进度上报与取消（取消不得改写已有共享；移动端仅校验 API 形态）。 */
+export async function lanTempShareScanCancellable0677ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("share_scan_api_ready", typeof startLanTempDownloadShare === "function" && startLanTempDownloadShare.length >= 3,
+        {arity: typeof startLanTempDownloadShare === "function" ? startLanTempDownloadShare.length : -1});
+
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，共享下载扫描磁盘用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    let tmpDir = "";
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-share0677-"));
+        const oldFile = pathMod.join(tmpDir, "old.txt");
+        fs.writeFileSync(oldFile, "old-share");
+        const bigDir = pathMod.join(tmpDir, "big");
+        fs.mkdirSync(bigDir);
+        const total = LAN_TEMP_SCAN_PROGRESS_EVERY + 44;
+        for (let i = 0; i < total; i++) {
+            fs.writeFileSync(pathMod.join(bigDir, `f${String(i).padStart(4, "0")}.txt`), "x");
+        }
+
+        // 1) 异步 stat / readdir 与同步实现语义一致（纳秒时间保真 + Dirent 列表）。
+        const asyncInfo = await statTempPathWithNsAsync(fs, oldFile);
+        const syncInfo = statTempPathWithNs(fs, oldFile);
+        const entries = await readTempDirEntriesAsync(fs, bigDir);
+        rec("async_fs_helpers",
+            asyncInfo.size === syncInfo.size
+            && asyncInfo.mtimeMs === syncInfo.mtimeMs
+            && asyncInfo.mtimeNs === syncInfo.mtimeNs
+            && Array.isArray(entries) && entries.length === total,
+            {asyncSize: asyncInfo.size, syncSize: syncInfo.size, entries: Array.isArray(entries) ? entries.length : -1, total});
+
+        resetLanTempDownloadShareForTest();
+        const oldSnap = await startLanTempDownloadShare({}, [oldFile]);
+        const oldStartedAt = oldSnap.startedAt;
+
+        // 2) 扫描前已取消：直接 AbortError，不上报进度，且原共享保持不变。
+        const pre = new AbortController();
+        pre.abort();
+        let preProgress = 0;
+        let preAborted = false;
+        try {
+            await startLanTempDownloadShare({}, [bigDir], {
+                signal: pre.signal,
+                onProgress: () => { preProgress += 1; },
+            });
+        } catch (e: any) {
+            preAborted = e?.name === "AbortError";
+        }
+        const afterPre = getLanTempDownloadShareSnapshot({});
+        rec("share_preaborted_preserves_existing",
+            preAborted && preProgress === 0 && !!afterPre
+            && afterPre.startedAt === oldStartedAt && afterPre.fileCount === 1 && afterPre.totalBytes === 9,
+            {preAborted, preProgress, snapshot: afterPre ? {startedAt: afterPre.startedAt, fileCount: afterPre.fileCount, totalBytes: afterPre.totalBytes} : null, oldStartedAt});
+
+        // 3) 共享扫描进度 + 异步让出：0ms 定时器在完成前触发，周期 256 与最终 300 文件进度齐全，快照正确。
+        let timerFired: boolean = false;
+        const timer = setTimeout(() => { timerFired = true; }, 0);
+        const progress: string[] = [];
+        const snap = await startLanTempDownloadShare({}, [bigDir], {
+            onProgress: (p) => { progress.push(String(p?.message || "")); },
+        });
+        clearTimeout(timer);
+        rec("share_scan_progress_and_snapshot",
+            (timerFired as boolean)
+            && progress.length >= 2
+            && progress[0].includes(`已扫描 ${LAN_TEMP_SCAN_PROGRESS_EVERY} 个文件`)
+            && progress[progress.length - 1].includes(`已扫描 ${total} 个文件`)
+            && snap.fileCount === total
+            && snap.totalBytes === total,
+            {timerFired, progress, fileCount: snap.fileCount, totalBytes: snap.totalBytes, total});
+
+        // 4) 扫描中途取消：首次进度（256）时取消，只上报一次、抛 AbortError，并保留此前已开始的共享。
+        resetLanTempDownloadShareForTest();
+        const oldSnapMid = await startLanTempDownloadShare({}, [oldFile]);
+        const oldStartedAtMid = oldSnapMid.startedAt;
+        const mid = new AbortController();
+        const midProgress: string[] = [];
+        let midAborted = false;
+        try {
+            await startLanTempDownloadShare({}, [bigDir], {
+                signal: mid.signal,
+                onProgress: (p) => {
+                    midProgress.push(String(p?.message || ""));
+                    mid.abort();
+                },
+            });
+        } catch (e: any) {
+            midAborted = e?.name === "AbortError";
+        }
+        const afterMid = getLanTempDownloadShareSnapshot({});
+        rec("share_abort_midway_preserves_existing",
+            midAborted && mid.signal.aborted && midProgress.length === 1 && midProgress[0].includes(`已扫描 ${LAN_TEMP_SCAN_PROGRESS_EVERY} 个文件`)
+            && !!afterMid && afterMid.startedAt === oldStartedAtMid && afterMid.fileCount === 1 && afterMid.totalBytes === 9,
+            {midAborted, progressCount: midProgress.length, first: midProgress[0], snapshot: afterMid ? {startedAt: afterMid.startedAt, fileCount: afterMid.fileCount, totalBytes: afterMid.totalBytes} : null, oldStartedAtMid});
+    } catch (e: any) {
+        checks.push({name: "share0677_exception", ok: false, detail: String(e?.stack || e)});
+    } finally {
+        resetLanTempDownloadShareForTest();
         if (tmpDir) {
             try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
         }

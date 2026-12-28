@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.677",
+        title: "共享下载扫描进度与取消、异步磁盘扫描",
+        body: [
+            "- 参考 Syncthing / LocalSend 的异步扫描与可取消行为（本次审计 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 581a252fd / 41437745c、LocalSend c9c3e3fc0 / 0ec50e582，上游无新增可迁移功能提交，本轮为插件自身审计）：共享下载启动扫描此前没有进度与取消信号，且桌面目录扫描仍用同步 `readdirSync/statSync`，大文件夹在扫描阶段仍可能阻塞主线程",
+            "- 磁盘扫描的目录列举与文件 stat 改为真正异步 `fs.promises.readdir` / `fs.promises.stat`（优先 bigint 纳秒时间，失败回退同步以兼容 mock/旧环境），配合既有每 128 条目让出事件循环与每 256 文件进度上报，扫描大目录期间界面可持续刷新",
+            "- `startLanTempDownloadShare` 新增可选 `{onProgress, signal}`：共享下载启动扫描显示「已扫描 N 个文件…」，提供「取消扫描」按钮并在关闭窗口时自动取消；扫描前/扫描中/预览后取消都抛出 `AbortError`，不会改写或清空此前已经开始的共享下载状态；开始扫描期间临时禁用「开始共享下载」与「链接分享」避免并发扫描",
+            "- 新增 `lanTempShareScanCancellable0677ForTest` / `lanTempShareScanCancellable0677ForTestHook` 自检（桌面 5 项、移动端 1 项）：覆盖异步 fs 辅助与纳秒时间一致、预取消保留旧共享、300 文件进度与事件循环让出、快照正确、中途取消只上报一次且保留旧共享",
+            "- 全部改动并入现有 `src/api/lan-sync-temp.ts`、`src/components/lan-sync-temp-dialog.ts` 与 `src/index.ts`，未新增模块目录或独立插件；完成类型检查、四套 production 构建及独立测试库桌面/安卓模拟器实测",
+        ].join("\n"),
+    },
+    {
         version: "0.6.676",
         title: "临时发送目录扫描可取消与进度刷新",
         body: [

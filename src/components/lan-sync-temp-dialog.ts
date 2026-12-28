@@ -1414,6 +1414,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             <div class="syfe-lantemp__hint">支持多文件/文件夹；单文件上限 4GB、总量 16GB，按 4MB 分片传输；同名文件自动改名不覆盖。剪贴板图片以 clipboard_日期_时间.png 命名，与文件一起发送。</div>
             <div class="syfe-lantemp__row">
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-share-start" title="把上方选择的文件/文件夹通过第三方局域网互传 v2.2 下载接口共享，供对端客户端拉取；需先在「接收文件」页开启允许临时接收并兼容第三方互传，关闭窗口会停止共享">开始共享下载</button>
+                <button class="b3-button b3-button--text" id="syfe-lantemp-share-cancel" hidden title="取消正在进行的共享文件扫描；已开始的旧共享保持不变">取消扫描</button>
                 <button class="b3-button b3-button--text" id="syfe-lantemp-share-stop" hidden>停止共享下载</button>
                 <span class="syfe-lantemp__muted" id="syfe-lantemp-share-info">未共享下载</span>
             </div>
@@ -1618,8 +1619,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const dlInfoEl = q<HTMLElement>("#syfe-lantemp-dl-info");
     const dlFilesEl = q<HTMLElement>("#syfe-lantemp-dl-files");
     const shareStartBtn = q<HTMLButtonElement>("#syfe-lantemp-share-start");
+    const shareCancelBtn = q<HTMLButtonElement>("#syfe-lantemp-share-cancel");
     const shareStopBtn = q<HTMLButtonElement>("#syfe-lantemp-share-stop");
     const shareInfoEl = q<HTMLElement>("#syfe-lantemp-share-info");
+    let shareScanAbort: AbortController | null = null;
+    let shareScanMessage = "";
     const sendModeSelect = q<HTMLSelectElement>("#syfe-lantemp-send-mode");
     const sendModeHelpBtn = q<HTMLButtonElement>("#syfe-lantemp-send-mode-help");
     const sendLinkBtn = q<HTMLButtonElement>("#syfe-lantemp-send-link");
@@ -1995,13 +1999,19 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
 
     const renderShareControls = (): void => {
         const snap = getLanTempDownloadShareSnapshot(plugin);
-        shareStartBtn.hidden = !!snap;
+        const scanning = shareScanAbort !== null;
+        shareStartBtn.hidden = !!snap || scanning;
+        shareStartBtn.disabled = !!snap || scanning;
+        if (sendLinkBtn) sendLinkBtn.disabled = scanning;
+        shareCancelBtn.hidden = !scanning;
+        shareCancelBtn.disabled = false;
         shareStopBtn.hidden = !snap;
-        shareStartBtn.disabled = !!snap;
         const pendingDl = snap?.pendingDownloads || 0;
-        shareInfoEl.textContent = snap
-            ? `共享中：${snap.fileCount} 个文件 · ${fmtSize(snap.totalBytes)}${snap.pinRequired ? " · 需要 PIN" : ""}${pendingDl > 0 ? ` · ${pendingDl} 个下载请求等待确认` : ""}${snap.autoAcceptDownloads ? " · 下载自动接受" : ""}（关闭窗口即停止）`
-            : "未共享下载";
+        shareInfoEl.textContent = scanning
+            ? `${shareScanMessage || "正在扫描共享文件…"}（点击「取消扫描」停止）`
+            : snap
+                ? `共享中：${snap.fileCount} 个文件 · ${fmtSize(snap.totalBytes)}${snap.pinRequired ? " · 需要 PIN" : ""}${pendingDl > 0 ? ` · ${pendingDl} 个下载请求等待确认` : ""}${snap.autoAcceptDownloads ? " · 下载自动接受" : ""}（关闭窗口即停止）`
+                : "未共享下载";
         syncWebShareControls();
         renderWebDownloadRequests(true);
     };
@@ -2739,6 +2749,10 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         cancelAutoFinish();
         if (closed) return;
         closed = true;
+        if (shareScanAbort) {
+            try { shareScanAbort.abort(); } catch { /* 忽略 */ }
+            shareScanAbort = null;
+        }
         cancelActiveScan();
         if (controller) {
             try { controller.abort(); } catch { /* 忽略 */ }
@@ -3196,6 +3210,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         showMessage("已生成 6 位随机网页互传 PIN，点击「保存 PIN」后生效", 3000, "info");
     });
     const startShareDownload = async (source: "share" | "link" = "share"): Promise<void> => {
+        if (shareScanAbort) return;
         if (isMobileFrontend()) {
             showMessage("共享下载需要思源桌面端", 3000, "error");
             return;
@@ -3218,21 +3233,49 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 : "请先选择要共享下载的文件或文件夹", 3500, "error");
             return;
         }
-        shareStartBtn.disabled = true;
+        const scanAbort = new AbortController();
+        shareScanAbort = scanAbort;
+        shareScanMessage = "正在扫描共享文件…";
+        renderShareControls();
         try {
-            const snap = await startLanTempDownloadShare(plugin, pickedPaths);
+            const snap = await startLanTempDownloadShare(plugin, pickedPaths, {
+                signal: scanAbort.signal,
+                onProgress: (p) => {
+                    if (closed || shareScanAbort !== scanAbort) return;
+                    shareScanMessage = String(p?.message || "正在扫描共享文件…");
+                    if (!scanAbort.signal.aborted) {
+                        shareInfoEl.textContent = `${shareScanMessage}（点击「取消扫描」停止）`;
+                    }
+                },
+            });
             refreshLanDiscovery();
-            renderShareControls();
+            if (!closed) renderShareControls();
             showMessage(`已开始共享下载：${snap.fileCount} 个文件（${fmtSize(snap.totalBytes)}）${snap.pinRequired ? `，对端拉取需填写${lanTempWebShareHasIndependentPin(plugin) ? "网页互传独立 PIN" : "接收 PIN"}` : ""}`, 4000, "info");
         } catch (e) {
-            showMessage(`开始共享下载失败：${(e as Error)?.message || e}`, 5000, "error");
+            if ((e as any)?.name === "AbortError") {
+                showMessage("已取消共享下载扫描", 3000, "info");
+            } else {
+                showMessage(`开始共享下载失败：${(e as Error)?.message || e}`, 5000, "error");
+            }
         } finally {
-            renderShareControls();
+            if (shareScanAbort === scanAbort) {
+                shareScanAbort = null;
+                shareScanMessage = "";
+            }
+            if (!closed) renderShareControls();
         }
     };
     shareStartBtn.addEventListener("click", () => { void startShareDownload("share"); });
     sendLinkBtn.addEventListener("click", () => {
         void startShareDownload("link");
+    });
+    shareCancelBtn.addEventListener("click", () => {
+        const ctrl = shareScanAbort;
+        if (!ctrl) return;
+        shareScanMessage = "正在取消扫描…";
+        shareInfoEl.textContent = "正在取消扫描…";
+        shareCancelBtn.disabled = true;
+        try { ctrl.abort(); } catch { /* 忽略 */ }
     });
     shareStopBtn.addEventListener("click", () => {
         stopLanTempDownloadShare();
