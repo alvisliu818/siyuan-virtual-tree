@@ -637,6 +637,7 @@ import {
     lanTempRetransmitPart0741ForTest,
     lanTempDownloadReuseAlive0742ForTest,
     lanTempDiskCheckAction0743ForTest,
+    lanTempStaleArtifactName0744ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15156,6 +15157,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.744 接收目录过期临时产物判定覆盖幂等重传暂存。 */
+    async lanTempStaleArtifactName0744ForTestHook(): Promise<any> {
+        const map = lanTempStaleArtifactName0744ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
 
     /** 测试用：0.6.743 磁盘检查返回后的取消优先处置。 */

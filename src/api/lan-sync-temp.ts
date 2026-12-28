@@ -8613,9 +8613,36 @@ export interface LanTempStaleCleanupResult {
 }
 
 /**
+ * 0.6.744：接收目录过期临时产物判定——除 .syfe-temp-* 暂存目录与共享下载 .syfe-ldl-*.part 外，
+ * 本地已保存文件幂等重传使用的 .syfe-retransmit-*.part 同目录隐藏暂存也应纳入，避免中断重传后永久残留。
+ */
+function isLanTempStaleArtifactName(name: string, isDir: boolean): boolean {
+    if (!name) return false;
+    if (name.startsWith(".syfe-temp-")) return isDir;
+    return !isDir && /^\.syfe-(?:ldl|retransmit)-.*\.part$/.test(name);
+}
+
+/** 0.6.744：接收目录过期临时产物判定测试钩子。 */
+export function lanTempStaleArtifactName0744ForTest(): Record<string, boolean> {
+    const map: Record<string, boolean> = {};
+    try {
+        map.temp_dir_candidate = isLanTempStaleArtifactName(".syfe-temp-abc", true) === true;
+        map.temp_file_not_candidate = isLanTempStaleArtifactName(".syfe-temp-abc", false) === false;
+        map.ldl_part_candidate = isLanTempStaleArtifactName(".syfe-ldl-abc.part", false) === true;
+        map.retransmit_part_candidate = isLanTempStaleArtifactName(".syfe-retransmit-lsabc-0.part", false) === true;
+        map.retransmit_dir_not_candidate = isLanTempStaleArtifactName(".syfe-retransmit-lsabc-0.part", true) === false;
+        map.normal_file_not_candidate = isLanTempStaleArtifactName("report.txt", false) === false;
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
+/**
  * 清理接收目录下崩溃/强制退出遗留的临时产物：
  * - `.syfe-temp-*` 暂存目录（仅目录，且跳过仍在进行的会话）；
- * - `.syfe-ldl-*.part` 远端共享下载写到一半的临时文件。
+ * - `.syfe-ldl-*.part` 远端共享下载写到一半的临时文件；
+ * - `.syfe-retransmit-*.part` 已完成文件幂等重传的同目录隐藏临时文件（仅文件）。
  * 默认只清理超过 24 小时（参考 Syncthing KeepTemporariesH）的条目，支持本地目录与移动端共享目录。
  */
 export async function cleanupStaleLanTempArtifacts(
@@ -8635,11 +8662,7 @@ export async function cleanupStaleLanTempArtifacts(
         const base = state.stagingDir.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
         if (base) activeNames.add(base);
     }
-    const isCandidate = (name: string, isDir: boolean): boolean => {
-        if (!name) return false;
-        if (name.startsWith(".syfe-temp-")) return isDir;
-        return /^\.syfe-ldl-.*\.part$/.test(name);
-    };
+    const isCandidate = isLanTempStaleArtifactName;
     if (isSharedStoragePath(dir)) {
         if (!isSharedStorageBridgeAvailable()) return out;
         try {

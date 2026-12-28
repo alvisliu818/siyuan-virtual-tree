@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.744",
+        title: "过期清理覆盖幂等重传暂存",
+        body: [
+            "- 参考 Syncthing 过期临时文件统一清理与 LocalSend 重传临时产物可回收语义（复核参考仓库无新增可迁移提交）：0.6.741 将已完成文件幂等重传暂存改为目标同目录的 .syfe-retransmit-<session>-<index>.part，但 cleanupStaleLanTempArtifacts 的候选判定只识别 .syfe-temp-* 目录与共享下载 .syfe-ldl-*.part，重传中断遗留的同目录隐藏 .part 不在过期清理范围内，会永久残留",
+            "- 修复：src/api/lan-sync-temp.ts 抽出 isLanTempStaleArtifactName(name, isDir)：保留 .syfe-temp-* 仅目录判定与 .syfe-ldl-*.part 判定，新增识别 .syfe-retransmit-*.part（仅文件，目录同名不误删），cleanupStaleLanTempArtifacts 桌面本地与安卓共享目录两条清理路径共用该判定，并按既有时长阈值清理",
+            "- 测试钩子：新增 lanTempStaleArtifactName0744ForTestHook（桌面与移动端均 6 项：temp_dir_candidate、temp_file_not_candidate、ldl_part_candidate、retransmit_part_candidate、retransmit_dir_not_candidate、normal_file_not_candidate）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.743",
         title: "上传磁盘预检取消优先收口",
         body: [
