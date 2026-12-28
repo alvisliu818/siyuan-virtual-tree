@@ -10109,6 +10109,42 @@ function localSendDownloadResponseAlive(res: any): boolean {
     return !!res && res.destroyed !== true && res.writableEnded !== true;
 }
 
+/** 0.6.739：共享下载只读取响应头声明的长度范围（空文件返回 null 直接结束），避免文件在打开后增长导致发送超过 Content-Length 的字节。 */
+function localSendDownloadReadRange(declaredSize: number): {start: number; end: number} | null {
+    const n = Math.floor(Number(declaredSize));
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return {start: 0, end: n - 1};
+}
+
+/** 0.6.739：共享下载流结束时核对已发送字节数与声明长度一致；源文件缩短时不静默按成功结束，而是销毁响应让客户端感知截断。 */
+function localSendDownloadStreamComplete(declaredSize: number, sentBytes: number): boolean {
+    const declared = Math.floor(Number(declaredSize));
+    const sent = Math.floor(Number(sentBytes));
+    return Number.isFinite(declared) && declared >= 0 && sent === declared;
+}
+
+/** 0.6.739：共享下载按声明长度限流读取与截断核对测试钩子。 */
+export function lanTempDownloadRange0739ForTest(): Record<string, boolean> {
+    const map: Record<string, boolean> = {};
+    try {
+        const r10 = localSendDownloadReadRange(10);
+        map.range_positive = r10?.start === 0 && r10?.end === 9;
+        const r1 = localSendDownloadReadRange(1);
+        map.range_single_byte = r1?.start === 0 && r1?.end === 0;
+        map.range_zero_null = localSendDownloadReadRange(0) === null;
+        map.range_negative_null = localSendDownloadReadRange(-3) === null;
+        map.range_nan_null = localSendDownloadReadRange(Number.NaN) === null;
+        map.complete_equal = localSendDownloadStreamComplete(10, 10) === true;
+        map.complete_empty = localSendDownloadStreamComplete(0, 0) === true;
+        map.complete_short_false = localSendDownloadStreamComplete(10, 9) === false;
+        map.complete_over_false = localSendDownloadStreamComplete(10, 11) === false;
+        map.complete_nan_false = localSendDownloadStreamComplete(Number.NaN, 0) === false;
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
 /** 0.6.734：共享下载服务端响应断连防护测试钩子。 */
 export function lanTempDownloadServeAbort0734ForTest(): Record<string, boolean> {
     const map: Record<string, boolean> = {};
@@ -10202,23 +10238,32 @@ async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, quer
         await lanTempCloseSharedDownloadOpenAsync(fs, opened);
         return;
     }
+    const declaredSize = Math.max(0, Math.floor(Number(stat.size) || 0));
+    // 0.6.739：空文件已写 Content-Length: 0 头，直接关闭句柄并正常结束响应，不再创建空读取流。
+    if (declaredSize === 0) {
+        await lanTempCloseSharedDownloadOpenAsync(fs, opened);
+        try { if (!res.writableEnded) res.end(); } catch { /* 忽略 */ }
+        return;
+    }
+    const range = localSendDownloadReadRange(declaredSize)!;
     let stream: any;
     try {
         // 已提前打开文件句柄，避免 stat 与 createReadStream 之间源文件消失时先发送 200 头却返回空/截断内容。
+        // 0.6.739：start/end 限定在声明长度内，源文件打开后增长也不会发送超过 Content-Length 的字节。
         if (opened.handle) {
             if (typeof opened.handle.createReadStream === "function") {
-                stream = opened.handle.createReadStream({autoClose: true});
+                stream = opened.handle.createReadStream({autoClose: true, ...range});
                 opened.handle = null;
             } else {
                 const handle = opened.handle;
                 const fd = handle.fd;
-                stream = fs.createReadStream(file.absPath, {fd, autoClose: true});
+                stream = fs.createReadStream(file.absPath, {fd, autoClose: true, ...range});
                 opened.handle = null;
                 opened.fd = -1;
                 stream.once?.("close", () => { try { void handle.close?.(); } catch { /* 忽略 */ } });
             }
         } else {
-            stream = fs.createReadStream(file.absPath, {fd: opened.fd, autoClose: true});
+            stream = fs.createReadStream(file.absPath, {fd: opened.fd, autoClose: true, ...range});
             opened.fd = -1;
         }
     } catch {
@@ -10227,6 +10272,7 @@ async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, quer
         return;
     }
     let closed = false;
+    let sentBytes = 0;
     let chain = Promise.resolve();
     const closeAll = (): void => {
         if (closed) return;
@@ -10247,6 +10293,7 @@ async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, quer
                 closeAll();
                 return;
             }
+            sentBytes += buf.length;
             if (!res.write(buf)) {
                 await new Promise<void>(resolveDrain => {
                     const onDrain = (): void => { res.removeListener?.("close", onClose); resolveDrain(); };
@@ -10265,6 +10312,11 @@ async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, quer
         void chain.then(() => {
             if (closed) return;
             closed = true;
+            // 0.6.739：源文件在下载期间被截短时不静默结束响应（会与 Content-Length 不符），销毁连接让客户端感知截断。
+            if (!localSendDownloadStreamComplete(declaredSize, sentBytes)) {
+                try { res.destroy(); } catch { /* 忽略 */ }
+                return;
+            }
             try { if (!res.writableEnded) res.end(); } catch { /* 忽略 */ }
         });
     });

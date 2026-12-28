@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.739",
+        title: "共享下载声明长度限流与截断核对",
+        body: [
+            "- 参考 Syncthing 发送端按声明大小读取/截断检测语义（复核参考仓库无新增可迁移提交）：共享下载服务端在打开文件后按 stat.size 写入 Content-Length，但 createReadStream 未限定 start/end；文件在共享打开后被追加增长时会发送超过 Content-Length 的字节破坏 HTTP 响应，源文件被截短时流提前 end 仍正常 res.end，无法明确标识截断；空文件也创建无意义的读取流",
+            "- 修复：src/api/lan-sync-temp.ts 新增 localSendDownloadReadRange(declaredSize) 返回 start=0/end=size-1 并传给 handle.createReadStream 与回退 fs.createReadStream；声明长度为 0 时关闭句柄并直接正常结束响应；新增 localSendDownloadStreamComplete(declaredSize, sentBytes) 在流 end 收尾核对已发送字节数，不一致时销毁响应让客户端感知截断，不再静默结束",
+            "- 测试钩子：新增 lanTempDownloadRange0739ForTestHook（桌面与移动端均 10 项：range_positive、range_single_byte、range_zero_null、range_negative_null、range_nan_null、complete_equal、complete_empty、complete_short_false、complete_over_false、complete_nan_false）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.738",
         title: "共享下载文件校验阶段取消响应",
         body: [
