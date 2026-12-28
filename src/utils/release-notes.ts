@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.718",
+        title: "局域网互传插件入口与代理接收目录异步化",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的非阻塞界面行为（复核参考仓库无新增可迁移提交）：局域网互传插件公开入口 lanTempAccept 仍同步调用 acceptLanTempTransfer 初始化接收目录，移动端接收代理 tempOffer/tempUpload 仍同步解析接收目录，文件校验失败与保存失败收尾仍在异步请求内调用同步封装",
+            "- 异步插件入口：src/index.ts 的 lanTempAccept 改为 async/await 并改用 acceptLanTempTransferAsync（接收目录与暂存目录经 fs.promises 创建并异步校验根目录边界，文本消息暂存异步清理），同步底层 acceptLanTempTransfer 保留兼容既有调用与测试",
+            "- 异步代理接收目录：src/api/lan-sync-temp.ts 新增 resolveAgentReceiveDirAsync（经 resolveLanTempReceiveDirAsync 解析并保持 shared:// 共享路径校验），handleLanAgentTempOp 的 tempOffer 与 tempUpload 改走异步解析；校验和失败与保存失败收尾改用 failTempStateAsync 等待暂存目录异步清理",
+            "- 测试钩子：新增 lanSyncTempAgentAsync0718ForTestHook（桌面与移动端均 8 项：agent_shared_dir_normalized、agent_temp_offer_async、agent_offer_stored_pending、agent_offer_reject_cleanup、agent_non_shared_dir_rejected、plugin_temp_accept_returns_promise、plugin_temp_accept_message_completed、plugin_temp_accept_unknown_returns_null），验证代理共享目录规范化、异步 offer 与拒绝、非共享目录拒绝，以及插件接受入口返回 Promise、文本消息完成与未知请求返回 null",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.717",
         title: "局域网互传协议载荷与发现公告异步读取",
         body: [

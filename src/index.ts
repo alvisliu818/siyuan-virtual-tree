@@ -434,7 +434,6 @@ import {openLanSendDialog} from "./components/lan-sync-send-dialog";
 import {formatLanTempHistoryInfoRows, installLanTempAutoOpenPromptListener, disposeLanTempAutoOpenPromptListener, lanTempDestDialogFallback0707ForTest, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempIdentityDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempIdentityDialogSnapshot, readLanTempNoticeDialogSnapshot, replaceHtmlPreservingScroll, resolveLanDropFilePaths, setLanTempPickerOverrideForTest} from "./components/lan-sync-temp-dialog";
 import {buildLanNetworkInterfacesPreviewForTest, buildLanTroubleshootReport, buildLanTroubleshootReportAsync, openLanNetworkInterfacesDialog, openLanTroubleshootDialog, readLanNetworkInterfacesDialogSnapshot, readLanTroubleshootDialogSnapshot, openLanTransferDebugDialog, readLanTransferDebugDialogSnapshot} from "./components/lan-network-troubleshoot-dialog";
 import {
-    acceptLanTempTransfer,
     acceptLanTempTransferAsync,
     acceptLanTempWebDownloadRequest,
     addLanTempFavorite,
@@ -613,6 +612,7 @@ import {
     lanTempHashSliceAsync0712ForTest,
     lanTempReceiveInfoAsync0715ForTest,
     lanTempProtocolPayloadAsync0717ForTest,
+    lanTempAgentAsync0718ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -13028,8 +13028,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return listLanTempTransfers();
     }
 
-    lanTempAccept(id: string): any {
-        return acceptLanTempTransfer(this as any, id);
+    /** 0.6.718：异步确认临时接收，接收目录初始化与文本消息落盘走 fs.promises，不阻塞界面线程。 */
+    async lanTempAccept(id: string): Promise<any> {
+        return await acceptLanTempTransferAsync(this as any, id);
     }
 
     lanTempReject(id: string): any {
@@ -15131,6 +15132,30 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.718 临时接收插件入口与移动端代理目录异步化（接受入口返回 Promise、文本消息完成、未知 ID、代理目录与 offer 校验）。 */
+    async lanSyncTempAgentAsync0718ForTestHook(): Promise<any> {
+        const res = await lanTempAgentAsync0718ForTest();
+        const checks: Array<{name: string; ok: boolean; detail?: any}> = Array.isArray(res?.checks) ? res.checks : [];
+        const fake: any = {config: {}};
+        try {
+            const seeded = seedLanTempPendingTransferForTest([{rel: "note.txt", size: 3}], {messagePreview: "异步确认测试", senderId: "test-0718-message"});
+            const ret = (this as any).lanTempAccept.call(fake, seeded.id);
+            const isPromise = !!ret && typeof ret.then === "function";
+            checks.push({name: "plugin_temp_accept_returns_promise", ok: isPromise, detail: {isPromise}});
+            const accepted = isPromise ? await ret : ret;
+            const view = accepted || getLanTempTransfer(seeded.id);
+            const completed = !!view && view.status === "completed"
+                && Array.isArray(view.savedFiles) && view.savedFiles.length === 0
+                && String((view as any).error || "") === "";
+            checks.push({name: "plugin_temp_accept_message_completed", ok: completed, detail: {status: view?.status, savedFiles: view?.savedFiles?.length, error: view?.error}});
+            const missing = await (this as any).lanTempAccept.call(fake, "__missing_0718__");
+            checks.push({name: "plugin_temp_accept_unknown_returns_null", ok: missing === null, detail: {missing: missing === null ? null : typeof missing}});
+        } catch (e: any) {
+            checks.push({name: "plugin_temp_accept_async_0718_exception", ok: false, detail: String(e?.stack || e)});
+        }
+        return {...res, checks, ok: checks.length > 0 && checks.every(c => c.ok)};
     }
 
     /** 测试用：0.6.715 临时接收目录信息快照默认路径异步解析（默认目录不阻塞、留空只解析一次、自定义并行、移动端共享路径直返）。 */

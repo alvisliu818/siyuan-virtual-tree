@@ -12389,6 +12389,15 @@ function resolveAgentReceiveDir(plugin: any): string {
     return dir;
 }
 
+/** 0.6.718：异步解析移动端代理接收目录（优先 resolveLanTempReceiveDirAsync，不阻塞事件循环；校验与同步版一致）。 */
+async function resolveAgentReceiveDirAsync(plugin: any): Promise<string> {
+    const dir = String(await resolveLanTempReceiveDirAsync(plugin) || "").replace(/\/+$/, "");
+    if (!isSharedStoragePath(dir) || !dir.replace(/^shared:\/\//i, "").replace(/\/+$/, "")) {
+        throw new Error("移动端临时接收目录需为共享文件夹路径（如 shared://Download）");
+    }
+    return dir;
+}
+
 /** 共享存储版父级目录段冲突防护：父段已存在且不是目录时改写为 `名称 (1)`…，已有目录复用。 */
 async function resolveParentRelShared(receiveDir: string, rel: string): Promise<string> {
     const segs = rel.split("/");
@@ -12528,7 +12537,7 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
         }
         let receiveDir: string;
         try {
-            receiveDir = resolveAgentReceiveDir(plugin);
+            receiveDir = await resolveAgentReceiveDirAsync(plugin);
         } catch (e) {
             return tempAgentError(400, (e as Error)?.message || String(e));
         }
@@ -12657,12 +12666,12 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                         : String(state.hashes?.[index]?.hex() || TEMP_SHA256_EMPTY);
                     if (actual !== entry.sha256.toLowerCase()) {
                         try { await sharedRemove(partVPath); } catch { /* 忽略 */ }
-                        failTempState(state, `文件校验失败（SHA-256 不匹配）: ${entry.rel}`, plugin);
+                        await failTempStateAsync(state, `文件校验失败（SHA-256 不匹配）: ${entry.rel}`, plugin);
                         return {...tempAgentError(422, state.error), checksumMismatch: true};
                     }
                     verified = true;
                 }
-                state.savedDir = state.destDir || resolveAgentReceiveDir(plugin);
+                state.savedDir = state.destDir || await resolveAgentReceiveDirAsync(plugin);
                 await sharedMkdir(state.savedDir);
                 const dest = await pickDestinationShared(state.savedDir, entry.rel, lanTempOverwriteEnabled(plugin));
                 await ensureSharedParent(dest.vpath);
@@ -12704,7 +12713,7 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                 savedName: fileDone ? state.savedFiles[state.savedFiles.length - 1]?.rel : undefined,
             };
         } catch (e) {
-            failTempState(state, `保存文件失败: ${(e as Error)?.message || e}`, plugin);
+            await failTempStateAsync(state, `保存文件失败: ${(e as Error)?.message || e}`, plugin);
             return tempAgentError(500, state.error);
         }
     }
@@ -23090,6 +23099,56 @@ export async function lanTempReceiveInfoAsync0715ForTest(): Promise<any> {
             {info: mobileInfo, mobileFsCalls});
     } catch (e: any) {
         rec("receive_info_async_0715_exception", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: getNativeRequire() ? "desktop" : "mobile", checks};
+}
+
+/** 0.6.718：验证临时接收移动端代理目录异步解析、代理 offer 异步链路与非共享目录拒绝（不落盘）。 */
+export async function lanTempAgentAsync0718ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any): void => {
+        checks.push({name, ok, ...(detail !== undefined ? {detail} : {})});
+    };
+    const makePlugin = () => ({config: {
+        lanTempReceiveEnabled: true,
+        lanTempReceiveDir: "shared://Download/",
+        lanTempPin: "",
+        lanTempAutoAccept: false,
+    }});
+    try {
+        const resolved = await resolveAgentReceiveDirAsync(makePlugin());
+        rec("agent_shared_dir_normalized", resolved === "shared://Download", {resolved});
+
+        const offerPlugin = makePlugin();
+        const offer = await handleLanAgentTempOp(offerPlugin, "tempOffer", {
+            files: [{rel: "agent-async-0718.txt", size: 3, mtimeMs: Date.now()}],
+            senderId: "test-0718",
+            senderName: "测试设备",
+        });
+        const offerOk = !!(offer && typeof offer.id === "string" && offer.status === "pending" && !offer.error);
+        rec("agent_temp_offer_async", offerOk, offer);
+        if (offer?.id) {
+            const pendingView = getLanTempTransfer(offer.id);
+            rec("agent_offer_stored_pending",
+                !!pendingView && pendingView.status === "pending"
+                && pendingView.files?.[0]?.rel === "agent-async-0718.txt",
+                {status: pendingView?.status, files: pendingView?.files?.map((f: any) => f.rel)});
+            rejectLanTempTransfer(offerPlugin, offer.id);
+            const after = getLanTempTransfer(offer.id);
+            rec("agent_offer_reject_cleanup", after?.status === "rejected", {status: after?.status});
+        }
+
+        const bad = await handleLanAgentTempOp({
+            config: {...makePlugin().config, lanTempReceiveDir: "/data/Download"},
+        }, "tempOffer", {
+            files: [{rel: "bad.txt", size: 1, mtimeMs: Date.now()}],
+            senderId: "test-0718-bad",
+        });
+        rec("agent_non_shared_dir_rejected",
+            bad?.__status === 400 && String(bad?.error || "").includes("共享文件夹路径"),
+            bad);
+    } catch (e: any) {
+        rec("agent_async_0718_exception", false, String(e?.stack || e));
     }
     return {ok: checks.every(c => c.ok), skipped: false, platform: getNativeRequire() ? "desktop" : "mobile", checks};
 }
