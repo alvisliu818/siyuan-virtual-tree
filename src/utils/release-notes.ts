@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.685",
+        title: "过期临时产物清理异步化与同步回退",
+        body: [
+            "- 参考 Syncthing / LocalSend 的过期临时文件清理与异步 IO 行为（本次审计 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 581a252fd / 41437745c、LocalSend c9c3e3fc0 / 0ec50e582，上游无新增可迁移功能提交，本轮为插件自身审计）：0.6.681~0.6.684 已让临时接收写入、收尾、目标解析与共享下载落盘异步化，但 `cleanupStaleLanTempArtifacts` 本地接收目录分支虽声明为 async，仍在同步执行 `existsSync` / `readdirSync` / `statSync` / `rmSync` 扫描与删除 `.syfe-temp-*` 暂存目录和 `.syfe-ldl-*.part` 半成品；接收目录位于慢速云盘/网络盘或崩溃遗留大量临时目录时，启动清理或手动清理仍会阻塞事件循环",
+            "- 新增异步清理辅助 `lanTempReaddirAsync`、`lanTempStatAsync`、`lanTempRemoveRecursiveAsync`：优先 `fs.promises.readdir({withFileTypes:true})` / `fs.promises.stat` / `fs.promises.rm({recursive:true,force:true})`，`fs.promises` 缺失时自动回退 `readdirSync` / `statSync` / `rmSync`；删除失败不再吞掉而是向调用方抛出，便于按条目记入清理错误列表",
+            "- `cleanupStaleLanTempArtifacts` 本地分支改为异步：目录存在性检查改用异步 stat（缺失静默返回空结果）、目录项读取改用异步 readdir、逐个候选用异步 stat 读取 mtime、过期候选改用异步递归删除，过期阈值（默认 24 小时，支持 `maxAgeMs`/`receiveDir` 覆盖）、只清理 `.syfe-temp-*` 目录与 `.syfe-ldl-*.part` 文件、跳过进行中会话暂存目录、共享存储桥接分支与结果统计（removed/scanned/errors）保持原有语义",
+            "- 新增 `lanTempStaleCleanupAsync0685ForTest` / `lanTempStaleCleanupAsync0685ForTestHook` 自检（桌面 5 项、移动端 1 项）：覆盖 API 形态、异步 readdir/stat/rm 不阻塞事件循环与实际效果、同步回退、过期产物清理端到端（旧暂存目录与旧半成品删除，新产物、普通文件与活跃会话暂存目录保留）、缺失接收目录静默无错误",
+            "- 全部改动并入现有 `src/api/lan-sync-temp.ts` 与 `src/index.ts`，未新增模块目录或独立插件；既有目标解析、落盘、发送、接收、共享下载与同步自检全部保留",
+        ].join("\n"),
+    },
+    {
         version: "0.6.684",
         title: "临时接收目标解析与共享下载时间回写异步化",
         body: [

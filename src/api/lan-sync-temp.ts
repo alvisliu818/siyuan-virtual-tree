@@ -3916,6 +3916,30 @@ async function lanTempLstatExistsAsync(fs: any, absPath: string): Promise<boolea
     return !!(await lanTempLstatAsync(fs, absPath));
 }
 
+/** 0.6.685：异步读取目录项（优先 fs.promises.readdir，缺失时回退 readdirSync）。 */
+async function lanTempReaddirAsync(fs: any, dir: string): Promise<any[]> {
+    const fn = fs?.promises?.readdir;
+    if (typeof fn === "function") return await fn.call(fs.promises, dir, {withFileTypes: true});
+    return fs.readdirSync(dir, {withFileTypes: true});
+}
+
+/** 0.6.685：异步 stat（优先 fs.promises.stat，缺失时回退 statSync）；错误原样抛出。 */
+async function lanTempStatAsync(fs: any, absPath: string): Promise<any> {
+    const fn = fs?.promises?.stat;
+    if (typeof fn === "function") return await fn.call(fs.promises, absPath);
+    return fs.statSync(absPath);
+}
+
+/** 0.6.685：严格递归删除（优先 fs.promises.rm，缺失时回退 rmSync）；失败抛出供调用方汇总。 */
+async function lanTempRemoveRecursiveAsync(fs: any, absPath: string): Promise<void> {
+    const fn = fs?.promises?.rm;
+    if (typeof fn === "function") {
+        await fn.call(fs.promises, absPath, {recursive: true, force: true});
+        return;
+    }
+    await fs.rmSync(absPath, {recursive: true, force: true});
+}
+
 /**
  * 0.6.684：临时传送根目录边界异步版（与 lanTempAssertNativePathWithinRoot 同等语义）。
  * 慢速云盘/网络目录下逐级 lstat/realpath 不阻塞事件循环；fs.promises 不可用时自动回退同步实现。
@@ -7420,8 +7444,12 @@ export async function cleanupStaleLanTempArtifacts(
     try {
         const fs = req("fs");
         const pathMod = req("path");
-        if (!fs.existsSync(dir)) return out;
-        for (const ent of fs.readdirSync(dir, {withFileTypes: true})) {
+        try {
+            await lanTempStatAsync(fs, dir);
+        } catch {
+            return out;
+        }
+        for (const ent of await lanTempReaddirAsync(fs, dir)) {
             const name = String(ent?.name || "");
             const isDir = !!ent?.isDirectory?.();
             if (!isCandidate(name, isDir) || activeNames.has(name)) continue;
@@ -7429,13 +7457,13 @@ export async function cleanupStaleLanTempArtifacts(
             const full = pathMod.join(dir, name);
             let mtimeMs = 0;
             try {
-                mtimeMs = Number(fs.statSync(full).mtimeMs) || 0;
+                mtimeMs = Number((await lanTempStatAsync(fs, full))?.mtimeMs) || 0;
             } catch {
                 continue;
             }
             if (mtimeMs > 0 && now - mtimeMs < maxAgeMs) continue;
             try {
-                fs.rmSync(full, {recursive: true, force: true});
+                await lanTempRemoveRecursiveAsync(fs, full);
                 out.removed++;
             } catch (err) {
                 out.errors.push(`${name}: ${(err as Error)?.message || err}`);
@@ -20875,6 +20903,129 @@ export async function lanTempDestinationAsync0684ForTest(): Promise<any> {
         try { if (lsSessionId) { clearIncomingPendingTimer(lsSessionId); incomingTransfers.delete(lsSessionId); } } catch { /* 忽略 */ }
         try { lsServer?.closeAllConnections?.(); } catch { /* 忽略 */ }
         try { await new Promise<void>(resolve => { try { lsServer?.close?.(() => resolve()); } catch { resolve(); } }); } catch { /* 忽略 */ }
+        if (tmpDir) {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+
+/**
+ * 0.6.685：清理过期临时产物（.syfe-temp-* 与 .syfe-ldl-*.part）本地分支异步化自检：
+ * 异步 readdir/stat/rm 不阻塞事件循环与同步回退、过期清理端到端（旧产物删除、新产物/普通文件/活跃暂存保留）、缺失目录静默。
+ */
+export async function lanTempStaleCleanupAsync0685ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("stale_cleanup_async_api_ready",
+        typeof lanTempReaddirAsync === "function" && typeof lanTempStatAsync === "function"
+        && typeof lanTempRemoveRecursiveAsync === "function" && typeof cleanupStaleLanTempArtifacts === "function",
+        {readdir: typeof lanTempReaddirAsync, stat: typeof lanTempStatAsync, rm: typeof lanTempRemoveRecursiveAsync});
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，临时残留清理异步化用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    let tmpDir = "";
+    let liveKey = "";
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-stale0685-"));
+        const probeDir = pathMod.join(tmpDir, "probe-recv");
+        fs.mkdirSync(probeDir, {recursive: true});
+        fs.writeFileSync(pathMod.join(probeDir, "child.txt"), "x");
+        const slowRmDir = pathMod.join(tmpDir, "slow-rm");
+        fs.mkdirSync(slowRmDir, {recursive: true});
+        fs.writeFileSync(pathMod.join(slowRmDir, "inside.txt"), "inside");
+        const slowFs = {
+            promises: {
+                readdir: async (p: any, o: any) => {
+                    await new Promise<void>(resolve => setTimeout(resolve, 5));
+                    return fs.promises.readdir(p, o);
+                },
+                stat: async (p: any) => {
+                    await new Promise<void>(resolve => setTimeout(resolve, 5));
+                    return fs.promises.stat(p);
+                },
+                rm: async (p: any, o: any) => {
+                    await new Promise<void>(resolve => setTimeout(resolve, 5));
+                    return fs.promises.rm(p, o);
+                },
+            },
+        };
+        const yields = async (fn: () => Promise<any>): Promise<boolean> => {
+            let fired = false;
+            const timer = setTimeout(() => { fired = true; }, 0);
+            try { await fn(); } finally { clearTimeout(timer); }
+            return fired;
+        };
+        const yReaddir = await yields(() => lanTempReaddirAsync(slowFs, probeDir));
+        const yStat = await yields(() => lanTempStatAsync(slowFs, pathMod.join(probeDir, "child.txt")));
+        const yRm = await yields(() => lanTempRemoveRecursiveAsync(slowFs, slowRmDir));
+        const slowNames = (await lanTempReaddirAsync(slowFs, probeDir)).map((e: any) => String(e?.name || ""));
+        rec("stale_cleanup_async_fs_nonblocking_and_effects",
+            yReaddir && yStat && yRm && slowNames.includes("child.txt") && !fs.existsSync(slowRmDir),
+            {yReaddir, yStat, yRm, slowNames, slowRmExists: fs.existsSync(slowRmDir)});
+
+        const fbDir = pathMod.join(tmpDir, "fallback-recv");
+        fs.mkdirSync(fbDir, {recursive: true});
+        fs.writeFileSync(pathMod.join(fbDir, "child.txt"), "fallback");
+        const fbRmDir = pathMod.join(tmpDir, "fallback-rm");
+        fs.mkdirSync(fbRmDir, {recursive: true});
+        fs.writeFileSync(pathMod.join(fbRmDir, "inside.txt"), "fallback");
+        const syncFs = {
+            readdirSync: fs.readdirSync.bind(fs),
+            statSync: fs.statSync.bind(fs),
+            rmSync: fs.rmSync.bind(fs),
+        };
+        const fbEntries = await lanTempReaddirAsync(syncFs, fbDir);
+        const fbStat = await lanTempStatAsync(syncFs, pathMod.join(fbDir, "child.txt"));
+        await lanTempRemoveRecursiveAsync(syncFs, fbRmDir);
+        rec("stale_cleanup_sync_fallback",
+            fbEntries.map((e: any) => String(e?.name || "")).includes("child.txt") && !!fbStat?.isFile?.() && !fs.existsSync(fbRmDir),
+            {fbNames: fbEntries.map((e: any) => String(e?.name || "")), fbIsFile: !!fbStat?.isFile?.(), fbRmExists: fs.existsSync(fbRmDir)});
+
+        const recv2 = pathMod.join(tmpDir, "cleanup-recv");
+        fs.mkdirSync(recv2, {recursive: true});
+        const oldDir = pathMod.join(recv2, ".syfe-temp-old");
+        fs.mkdirSync(oldDir, {recursive: true});
+        fs.writeFileSync(pathMod.join(oldDir, "x.bin"), "old");
+        const oldPart = pathMod.join(recv2, ".syfe-ldl-old.part");
+        fs.writeFileSync(oldPart, "old-part");
+        const freshDir = pathMod.join(recv2, ".syfe-temp-fresh");
+        fs.mkdirSync(freshDir, {recursive: true});
+        fs.writeFileSync(pathMod.join(freshDir, "y.bin"), "fresh");
+        const freshPart = pathMod.join(recv2, ".syfe-ldl-fresh.part");
+        fs.writeFileSync(freshPart, "fresh-part");
+        const liveDir = pathMod.join(recv2, ".syfe-temp-live");
+        fs.mkdirSync(liveDir, {recursive: true});
+        fs.writeFileSync(pathMod.join(liveDir, "z.bin"), "live");
+        const keepFile = pathMod.join(recv2, "keep.txt");
+        fs.writeFileSync(keepFile, "keep");
+        const oldSec = (Date.now() - 120000) / 1000;
+        for (const p of [oldDir, oldPart, liveDir]) fs.utimesSync(p, oldSec, oldSec);
+        liveKey = "stale0685-live";
+        incomingTransfers.set(liveKey, {id: liveKey, status: "receiving", stagingDir: liveDir} as any);
+        const cleaned = await cleanupStaleLanTempArtifacts({config: {lanTempReceiveDir: recv2}}, {receiveDir: recv2, maxAgeMs: 60000});
+        rec("stale_cleanup_removes_old_keeps_fresh_regular_and_active",
+            cleaned.removed === 2 && cleaned.scanned === 4 && cleaned.errors.length === 0
+            && !fs.existsSync(oldDir) && !fs.existsSync(oldPart)
+            && fs.existsSync(freshDir) && fs.existsSync(freshPart) && fs.existsSync(liveDir) && fs.existsSync(keepFile),
+            {cleaned, oldDir: fs.existsSync(oldDir), oldPart: fs.existsSync(oldPart), freshDir: fs.existsSync(freshDir),
+                freshPart: fs.existsSync(freshPart), liveDir: fs.existsSync(liveDir), keep: fs.existsSync(keepFile)});
+
+        const missing = await cleanupStaleLanTempArtifacts({config: {lanTempReceiveDir: recv2}}, {
+            receiveDir: pathMod.join(tmpDir, "not-exists-0685"), maxAgeMs: 0,
+        });
+        rec("stale_cleanup_missing_dir_no_error",
+            missing.removed === 0 && missing.scanned === 0 && missing.errors.length === 0, {missing});
+    } catch (e: any) {
+        checks.push({name: "stale_cleanup_0685_exception", ok: false, detail: String(e?.stack || e)});
+    } finally {
+        try { if (liveKey) incomingTransfers.delete(liveKey); } catch { /* 忽略 */ }
         if (tmpDir) {
             try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
         }
