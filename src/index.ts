@@ -455,6 +455,7 @@ import {
     clearFinishedLanTempTransfers,
     clearLanTempFavorites,
     clearLanTempHistory,
+    defaultLanTempReceiveDirAsync,
     defaultLanTempReceiveDir,
     getLanTempDownloadShareSnapshot,
     getLanTempFileKindInfo,
@@ -563,6 +564,7 @@ import {
     completeLanTempReceivingForTest,
     getLanTempTransfer,
     resolveLanTempReceiveDir,
+    resolveLanTempReceiveDirInfoAsync,
     resolveLanTempReceiveDirAsync,
     setLanTempPendingDestination,
     validateLanTempDestinationInput,
@@ -609,6 +611,7 @@ import {
     lanTempIoAsync0697ForTest,
     lanTempDestAsync0699ForTest,
     lanTempHashSliceAsync0712ForTest,
+    lanTempReceiveInfoAsync0715ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -12944,12 +12947,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openLanTempDialog(this as any, {tab, initialPaths});
     }
 
-    lanTempInfoForReceiveDir(receiveDir: string): Record<string, any> {
+    /** 0.6.715：接收目录信息快照可传入已异步解析的默认目录，避免异步快照路径再同步 realpath。 */
+    lanTempInfoForReceiveDir(receiveDir: string, defaultReceiveDir?: string): Record<string, any> {
         return {
             receiveEnabled: this.config?.lanTempReceiveEnabled === true,
             autoAccept: this.config?.lanTempAutoAccept === true,
             serverRunning: isLanSyncServerRunning(),
-            defaultReceiveDir: defaultLanTempReceiveDir(),
+            defaultReceiveDir: defaultReceiveDir !== undefined ? defaultReceiveDir : defaultLanTempReceiveDir(),
             receiveDir,
             connectionString: lanTempConnectionString(this),
             webShareEnabled: this.config?.lanTempWebShareEnabled === true,
@@ -12972,13 +12976,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     /** 0.6.708：异步解析接收目录的插件信息快照，供连接排障弹窗等界面热路径使用，避免同步 realpath 阻塞。 */
     async lanTempInfoAsync(): Promise<Record<string, any>> {
-        let receiveDir = "";
+        let dirs: {receiveDir: string; defaultReceiveDir: string};
         try {
-            receiveDir = await resolveLanTempReceiveDirAsync(this);
+            dirs = await resolveLanTempReceiveDirInfoAsync(this);
         } catch {
-            receiveDir = String(this.config?.lanTempReceiveDir || "");
+            dirs = {
+                receiveDir: String(this.config?.lanTempReceiveDir || ""),
+                defaultReceiveDir: "",
+            };
         }
-        return this.lanTempInfoForReceiveDir(receiveDir);
+        return this.lanTempInfoForReceiveDir(dirs.receiveDir, dirs.defaultReceiveDir);
     }
 
     /** 保存网络接口过滤规则（参考 LocalSend NetworkInterfacesPage）：写入配置并同步设置页输入框，桌面端立即重启发现服务。 */
@@ -15081,6 +15088,26 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             try { if (root) await fs.promises.rm(root, {recursive: true, force: true}); } catch { /* 忽略 */ }
         }
         return {skipped: false, checks, ok: checks.every(c => c.pass)};
+    }
+
+    /** 测试用：0.6.715 临时接收目录信息快照默认路径异步解析（默认目录不阻塞、留空只解析一次、自定义并行、移动端共享路径直返）。 */
+    async lanSyncTempInfoAsync0715ForTestHook(): Promise<any> {
+        const res = await lanTempReceiveInfoAsync0715ForTest();
+        const checks: Array<{name: string; ok: boolean; detail?: any}> = Array.isArray(res?.checks) ? res.checks : [];
+        const origDir = this.config?.lanTempReceiveDir;
+        try {
+            if (this.config) this.config.lanTempReceiveDir = "";
+            const info = await this.lanTempInfoAsync();
+            const defaultDir = String(info?.defaultReceiveDir || "");
+            const ok = String(info?.receiveDir || "") === defaultDir
+                && (defaultDir === "shared://Download" || defaultDir.length > 0);
+            checks.push({name: "plugin_info_async_default_snapshot", ok, detail: {receiveDir: info?.receiveDir, defaultReceiveDir: defaultDir}});
+        } catch (e: any) {
+            checks.push({name: "plugin_info_async_default_snapshot", ok: false, detail: String(e?.message || e)});
+        } finally {
+            if (this.config) this.config.lanTempReceiveDir = origDir;
+        }
+        return {...res, checks, ok: checks.every(c => c.ok)};
     }
 
     /** 测试用：0.6.709 Wi‑Fi 探测异步化（不阻塞事件循环、缓存/刷新、并发合并、失败回退）与设置页异步刷新入口。 */

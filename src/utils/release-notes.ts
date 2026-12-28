@@ -252,6 +252,18 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.715",
+        title: "局域网互传接收目录信息默认路径异步解析",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的非阻塞界面行为（复核参考仓库无新增可迁移提交）：客户端接收目录信息快照 lanTempInfoAsync() 在调用 lanTempInfoForReceiveDir 时仍同步调用 defaultLanTempReceiveDir() 执行 realpathSync，默认下载目录位于网络盘或慢磁盘时打开排障弹窗、刷新收发信息仍会阻塞界面线程",
+            "- 默认目录异步解析：src/api/lan-sync-temp.ts 新增 defaultLanTempReceiveDirAsync，与同步 defaultLanTempReceiveDir 保持相同回退顺序（移动端 shared://Download、Electron downloads、os.homedir()/Downloads、工作空间 Downloads），优先 await fs.promises.realpath，缺失时同步回退",
+            "- 接收目录信息异步解析：新增 resolveLanTempReceiveDirInfoAsync，目录留空时只解析一次默认目录并同时用于 receiveDir/defaultReceiveDir，配置自定义目录时与默认目录并行解析；resolveLanTempReceiveDirAsync 复用同一默认目录异步实现，保持既有语义",
+            "- 接入界面快照：lanTempInfoForReceiveDir 新增可选 defaultReceiveDir 参数（同步调用方未传时仍走原同步逻辑兼容）；lanTempInfoAsync 改用 resolveLanTempReceiveDirInfoAsync 并同时传入 receiveDir 与 defaultReceiveDir，快照内不再同步 realpath；同步 lanTempInfo 保留兼容",
+            "- 测试钩子：新增 lanSyncTempInfoAsync0715ForTestHook（桌面 5 项、移动端 5 项：receive_info_async_api_ready、default_dir_async_nonblocking、custom_dir_async_parallel_default、mobile_shared_default_no_fs、plugin_info_async_default_snapshot），验证默认目录异步解析期间计时器先触发、同步 realpath 零调用、留空只解析一次、自定义目录并行解析且字段独立、移动端共享路径不触盘、插件异步快照两项目录一致",
+            "- 范围：全部改动并入现有 src/api/lan-sync-temp.ts 与 src/index.ts，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.714",
         title: "局域网互传 HTTPS 证书身份异步生成与重置",
         body: [

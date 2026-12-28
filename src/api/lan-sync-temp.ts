@@ -3458,6 +3458,37 @@ export async function resolveLanTempReceiveActualPathAsync(raw: string, fsOverri
     return await resolveLanTempActualPathWithFsAsync(p, fsMod);
 }
 
+/** 0.6.715：异步解析默认接收目录（与同步 defaultLanTempReceiveDir 语义一致，优先 fs.promises.realpath，避免在网络盘/慢磁盘阻塞）。 */
+export async function defaultLanTempReceiveDirAsync(
+    deps?: {fs?: any; pathMod?: any; mobile?: boolean; workspace?: string; electron?: any; os?: any},
+): Promise<string> {
+    const mobile = deps?.mobile !== undefined ? deps.mobile === true : isMobileFrontend();
+    if (mobile) return LAN_TEMP_DEFAULT_MOBILE_DIR;
+    const req = getNativeRequire();
+    const electronProvided = deps !== undefined && Object.prototype.hasOwnProperty.call(deps, "electron");
+    let electron = deps?.electron;
+    if (!electronProvided && req) {
+        try { electron = req("electron"); } catch { /* 回退到 os.homedir()/Downloads */ }
+    }
+    try {
+        const downloads = electron?.app?.getPath?.("downloads");
+        if (downloads) return await resolveLanTempReceiveActualPathAsync(String(downloads), deps?.fs);
+    } catch { /* 回退到 os.homedir()/Downloads */ }
+    let pathMod = deps?.pathMod;
+    let osMod = deps?.os;
+    if (req) {
+        try { if (!pathMod) pathMod = req("path"); } catch { /* 保持原样 */ }
+        try { if (!osMod) osMod = req("os"); } catch { /* 保持原样 */ }
+    }
+    try {
+        const home = String(osMod?.homedir?.() || "");
+        if (home && pathMod) return await resolveLanTempReceiveActualPathAsync(pathMod.join(home, LAN_TEMP_DEFAULT_DESKTOP_DIR), deps?.fs);
+    } catch { /* 回退到工作空间 */ }
+    const ws = deps?.workspace !== undefined ? deps.workspace : getWorkspacePath();
+    if (ws) return await resolveLanTempReceiveActualPathAsync(ws.replace(/[\\/]+$/, "") + "/Downloads", deps?.fs);
+    return LAN_TEMP_DEFAULT_MOBILE_DIR;
+}
+
 /** 0.6.692：异步解析接收目录（网页/上传/下载/清理等异步热路径使用；语义与同步版一致，默认目录与真实路径解析不阻塞事件循环）。 */
 export async function resolveLanTempReceiveDirAsync(
     plugin: any,
@@ -3465,32 +3496,7 @@ export async function resolveLanTempReceiveDirAsync(
 ): Promise<string> {
     const raw = String(configOf(plugin).lanTempReceiveDir || "").trim();
     const mobile = deps?.mobile !== undefined ? deps.mobile === true : isMobileFrontend();
-    if (!raw) {
-        if (mobile) return LAN_TEMP_DEFAULT_MOBILE_DIR;
-        const req = getNativeRequire();
-        const electronProvided = deps !== undefined && Object.prototype.hasOwnProperty.call(deps, "electron");
-        let electron = deps?.electron;
-        if (!electronProvided && req) {
-            try { electron = req("electron"); } catch { /* 回退到 os.homedir()/Downloads */ }
-        }
-        try {
-            const downloads = electron?.app?.getPath?.("downloads");
-            if (downloads) return await resolveLanTempReceiveActualPathAsync(String(downloads), deps?.fs);
-        } catch { /* 回退到 os.homedir()/Downloads */ }
-        let pathMod = deps?.pathMod;
-        let osMod = deps?.os;
-        if (req) {
-            try { if (!pathMod) pathMod = req("path"); } catch { /* 保持原样 */ }
-            try { if (!osMod) osMod = req("os"); } catch { /* 保持原样 */ }
-        }
-        try {
-            const home = String(osMod?.homedir?.() || "");
-            if (home && pathMod) return await resolveLanTempReceiveActualPathAsync(pathMod.join(home, LAN_TEMP_DEFAULT_DESKTOP_DIR), deps?.fs);
-        } catch { /* 回退到工作空间 */ }
-        const ws = deps?.workspace !== undefined ? deps.workspace : getWorkspacePath();
-        if (ws) return await resolveLanTempReceiveActualPathAsync(ws.replace(/[\\/]+$/, "") + "/Downloads", deps?.fs);
-        return LAN_TEMP_DEFAULT_MOBILE_DIR;
-    }
+    if (!raw) return await defaultLanTempReceiveDirAsync(deps);
     if (isSharedStoragePath(raw)) return raw;
     if (mobile) return raw;
     let abs = raw;
@@ -3510,6 +3516,23 @@ export async function resolveLanTempReceiveDirAsync(
         } catch { /* 保持原样 */ }
     }
     return await resolveLanTempReceiveActualPathAsync(abs, deps?.fs);
+}
+
+/** 0.6.715：异步解析临时接收目录信息快照这两项路径（目录留空时只解析一次默认目录，自定义目录时与默认目录并行解析，避免界面快照同步 realpath）。 */
+export async function resolveLanTempReceiveDirInfoAsync(
+    plugin: any,
+    deps?: {fs?: any; pathMod?: any; mobile?: boolean; workspace?: string; electron?: any; os?: any},
+): Promise<{receiveDir: string; defaultReceiveDir: string}> {
+    const raw = String(configOf(plugin).lanTempReceiveDir || "").trim();
+    if (!raw) {
+        const defaultReceiveDir = await defaultLanTempReceiveDirAsync(deps);
+        return {receiveDir: defaultReceiveDir, defaultReceiveDir};
+    }
+    const [receiveDir, defaultReceiveDir] = await Promise.all([
+        resolveLanTempReceiveDirAsync(plugin, deps),
+        defaultLanTempReceiveDirAsync(deps),
+    ]);
+    return {receiveDir, defaultReceiveDir};
 }
 
 export function lanTempReceiveSupported(): boolean {
@@ -22915,4 +22938,94 @@ export async function lanTempHashSliceAsync0712ForTest(): Promise<any> {
         rec("hash_slice_async_0712_unexpected_error", false, String(e?.stack || e?.message || e));
         return {ok: false, skipped: false, platform: getNativeRequire() ? "desktop" : "mobile", checks};
     }
+}
+
+/** 0.6.715：临时接收目录信息快照默认路径异步解析（默认目录不阻塞、留空目录只解析一次、自定义目录并行解析、移动端共享路径直返）。 */
+export async function lanTempReceiveInfoAsync0715ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+    const runTimed = async <T>(fn: () => Promise<T>): Promise<{value: T; ticks: number}> => {
+        let ticks = 0;
+        const timer = setInterval(() => { ticks++; }, 2);
+        try {
+            const value = await fn();
+            return {value, ticks};
+        } finally {
+            clearInterval(timer);
+        }
+    };
+    try {
+        rec("receive_info_async_api_ready",
+            typeof defaultLanTempReceiveDirAsync === "function"
+            && typeof resolveLanTempReceiveDirInfoAsync === "function"
+            && typeof resolveLanTempReceiveDirAsync === "function",
+            {defaultAsync: typeof defaultLanTempReceiveDirAsync, infoAsync: typeof resolveLanTempReceiveDirInfoAsync});
+        const makeSlowFs = (map: (p: string) => string) => {
+            const calls = {async: 0, sync: 0};
+            const fsMod: any = {
+                promises: {
+                    realpath: async (p: string) => {
+                        calls.async++;
+                        await delay(24);
+                        return map(String(p));
+                    },
+                },
+                realpathSync: Object.assign(
+                    () => { calls.sync++; throw new Error("sync realpathSync called"); },
+                    {native: () => { calls.sync++; throw new Error("sync realpathSync.native called"); }},
+                ),
+            };
+            return {fsMod, calls};
+        };
+        const pathMod: any = {join: (...parts: string[]) => parts.filter(Boolean).join("/"), normalize: (p: string) => p, isAbsolute: () => true};
+        const desktopDeps = (fsMod: any, downloads: string) => ({
+            mobile: false, fs: fsMod, pathMod, workspace: "/fake/ws",
+            electron: {app: {getPath: (name: string) => name === "downloads" ? downloads : ""}},
+            os: {homedir: () => "/fake/home"},
+        });
+        const defaultCase = makeSlowFs((p) => p.endsWith("Downloads") ? "/resolved/Downloads" : p);
+        const timedDefault = await runTimed(() => resolveLanTempReceiveDirInfoAsync(
+            {config: {lanTempReceiveDir: ""}},
+            desktopDeps(defaultCase.fsMod, "/fake/home/Downloads"),
+        ));
+        rec("default_dir_async_nonblocking",
+            timedDefault.value.receiveDir === "/resolved/Downloads"
+            && timedDefault.value.defaultReceiveDir === "/resolved/Downloads"
+            && timedDefault.ticks >= 2
+            && defaultCase.calls.async === 1
+            && defaultCase.calls.sync === 0,
+            {info: timedDefault.value, ticks: timedDefault.ticks, calls: defaultCase.calls});
+
+        const customCase = makeSlowFs((p) => p.endsWith("/custom") ? "/resolved/custom" : "/resolved/Downloads");
+        const timedCustom = await runTimed(() => resolveLanTempReceiveDirInfoAsync(
+            {config: {lanTempReceiveDir: "/fake/custom"}},
+            desktopDeps(customCase.fsMod, "/fake/home/Downloads"),
+        ));
+        rec("custom_dir_async_parallel_default",
+            timedCustom.value.receiveDir === "/resolved/custom"
+            && timedCustom.value.defaultReceiveDir === "/resolved/Downloads"
+            && timedCustom.ticks >= 2
+            && customCase.calls.async === 2
+            && customCase.calls.sync === 0,
+            {info: timedCustom.value, ticks: timedCustom.ticks, calls: customCase.calls});
+
+        let mobileFsCalls = 0;
+        const mobileFs: any = {
+            promises: {realpath: async (p: string) => { mobileFsCalls++; return p; }},
+            realpathSync: Object.assign(() => { mobileFsCalls++; throw new Error("sync realpathSync called"); }, {native: () => { mobileFsCalls++; throw new Error("sync native called"); }}),
+        };
+        const mobileInfo = await resolveLanTempReceiveDirInfoAsync(
+            {config: {lanTempReceiveDir: ""}},
+            {mobile: true, fs: mobileFs, pathMod, workspace: "/fake/ws", electron: {app: {getPath: () => "/never"}}},
+        );
+        rec("mobile_shared_default_no_fs",
+            mobileInfo.receiveDir === LAN_TEMP_DEFAULT_MOBILE_DIR
+            && mobileInfo.defaultReceiveDir === LAN_TEMP_DEFAULT_MOBILE_DIR
+            && mobileFsCalls === 0,
+            {info: mobileInfo, mobileFsCalls});
+    } catch (e: any) {
+        rec("receive_info_async_0715_exception", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: getNativeRequire() ? "desktop" : "mobile", checks};
 }
