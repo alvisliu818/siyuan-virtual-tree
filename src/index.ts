@@ -608,6 +608,7 @@ import {
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     lanTempIoAsync0697ForTest,
     lanTempDestAsync0699ForTest,
+    lanTempHashSliceAsync0712ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15102,6 +15103,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     async lanSyncScanHashAsync0711ForTestHook(): Promise<any> {
         return lanSyncScanHashAsync0711ForTest();
+    }
+
+    async lanTempHashSliceAsync0712ForTestHook(): Promise<any> {
+        return lanTempHashSliceAsync0712ForTest();
     }
 
     /** 测试用：0.6.694 配置备份目录读写异步化与插件包装方法。 */

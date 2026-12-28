@@ -8437,7 +8437,7 @@ export async function handleLanTempRequest(
                 if (state.verifyChecksums === true && entry.sha256) {
                     if (!state.hashes) state.hashes = [];
                     if (!state.hashes[index]) state.hashes[index] = createTempSha256();
-                    state.hashes[index]!.update(chunk);
+                    await updateTempHashSlicedAsync(state.hashes[index]!, chunk);
                 }
             }
             const newSize = currentSize + chunk.length;
@@ -9447,7 +9447,7 @@ async function streamLocalSendUpload(
             if (received > expectedSize) throw new Error("上传内容超过声明大小");
             if (chunk.length > 0) {
                 await writeTempChunkAtAsync(handle, chunk, received - chunk.length);
-                if (hasher) hasher.update(chunk);
+                if (hasher) await updateTempHashSlicedAsync(hasher, chunk);
             }
         }
         await handle.close();
@@ -12578,7 +12578,7 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                 if (state.verifyChecksums === true && entry.sha256) {
                     if (!state.hashes) state.hashes = [];
                     if (!state.hashes[index]) state.hashes[index] = createTempSha256();
-                    state.hashes[index]!.update(chunk);
+                    await updateTempHashSlicedAsync(state.hashes[index]!, chunk);
                 }
             }
             const newSize = currentSize + chunk.length;
@@ -17633,7 +17633,7 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
                             throw new Error("下载内容超过声明的文件大小");
                         }
                         await writeLanTempPartWriterAsync(fs, writer, buf, receivedBytes - buf.length);
-                        hasher?.update(buf);
+                        if (hasher) await updateTempHashSlicedAsync(hasher, buf, signal);
                         try { opts.onProgress?.(receivedBytes); } catch { /* 忽略进度回调异常 */ }
                         if (!settled) res.resume();
                     }).catch((e: any) => fail(e));
@@ -17871,6 +17871,23 @@ async function tempHashYield(signal?: AbortSignal): Promise<void> {
     checkAbort(signal);
 }
 
+/** 0.6.712：大块校验和更新再细分为 256 KiB 小片并让出事件循环，避免移动端纯 JS 哈希或桌面大块摘要长时间占用界面线程。 */
+const TEMP_HASH_UPDATE_SLICE_BYTES = 256 * 1024;
+async function updateTempHashSlicedAsync(
+    hasher: {update(data: Uint8Array): void},
+    data: Uint8Array,
+    signal?: AbortSignal,
+): Promise<void> {
+    if (!hasher || !data || !data.length) return;
+    const slice = TEMP_HASH_UPDATE_SLICE_BYTES;
+    for (let off = 0; off < data.length; off += slice) {
+        checkAbort(signal);
+        const end = Math.min(off + slice, data.length);
+        hasher.update(data.subarray(off, end));
+        if (end < data.length) await tempHashYield(signal);
+    }
+}
+
 async function hashTempSendEntry(local: TempSendScanEntry, onBytes?: (n: number) => void, signal?: AbortSignal): Promise<string> {
     checkAbort(signal);
     if (local.bytes) {
@@ -17880,7 +17897,7 @@ async function hashTempSendEntry(local: TempSendScanEntry, onBytes?: (n: number)
         while (offset < size) {
             checkAbort(signal);
             const length = Math.min(LAN_TEMP_CHUNK_BYTES, size - offset);
-            h.update(local.bytes.subarray(offset, offset + length));
+            await updateTempHashSlicedAsync(h, local.bytes.subarray(offset, offset + length), signal);
             offset += length;
             try { onBytes?.(length); } catch { /* 忽略回调异常 */ }
             checkAbort(signal);
@@ -17904,7 +17921,7 @@ async function hashTempSendEntry(local: TempSendScanEntry, onBytes?: (n: number)
             if (!part?.bytes?.length) {
                 throw tempReadableFileError(local.rel, new Error(`读取共享文件夹分片不足（期望 ${length} 字节，实际 0 字节）`));
             }
-            h.update(part.bytes);
+            await updateTempHashSlicedAsync(h, part.bytes, signal);
             offset += part.bytes.length;
             try { onBytes?.(part.bytes.length); } catch { /* 忽略回调异常 */ }
             checkAbort(signal);
@@ -18312,7 +18329,7 @@ async function hashLocalFileAsync(
                 throw tempReadableFileError(name, new Error(`读取文件分片不足（期望 ${length} 字节，实际 ${read} 字节）`));
             }
             checkAbort(signal);
-            h.update(read === buf.length ? buf : buf.subarray(0, read));
+            await updateTempHashSlicedAsync(h, read === buf.length ? buf : buf.subarray(0, read), signal);
             offset += length;
             try { onBytes?.(length); } catch { /* 忽略进度回调异常 */ }
             checkAbort(signal);
@@ -22840,4 +22857,62 @@ export async function lanTempDestAsync0699ForTest(): Promise<any> {
         }
     }
     return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+
+/** 测试/诊断：使用生产同款 256 KiB 分片让出逻辑计算 SHA-256（可指定纯 JS 哈希器与取消信号）。 */
+export async function lanTempSha256SlicedAsync0712ForTest(
+    input: string | Uint8Array,
+    opts?: {pure?: boolean; signal?: AbortSignal},
+): Promise<string> {
+    const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
+    const h = opts?.pure ? new TempPureSha256() : createTempSha256();
+    await updateTempHashSlicedAsync(h, bytes, opts?.signal);
+    return h.hex();
+}
+
+/** 0.6.712：临时收发校验和更新按 256 KiB 分片让出事件循环，验证向量一致、定时器先触发与取消可中断。 */
+export async function lanTempHashSliceAsync0712ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    try {
+        const buf = new Uint8Array(512 * 1024);
+        for (let i = 0; i < buf.length; i++) buf[i] = i % 251;
+        const expected = "61d1d9c5745bdaa4fab39240651bc242a5186b15393fd475082fcf6e84f400ab";
+        const pure = await lanTempSha256SlicedAsync0712ForTest(buf, {pure: true});
+        const native = await lanTempSha256SlicedAsync0712ForTest(buf, {pure: false});
+        rec("sliced_hash_vectors", pure === expected && native === expected, {pure, native, expected});
+
+        const bigBuf = new Uint8Array(4 * 1024 * 1024);
+        bigBuf.fill(7);
+        const bigExpected = "c756100d738b97b9535069044e02c5a92cb0f62c4aecd7a92016feb1192d2f6f";
+        const t0 = performance.now();
+        let timerAt = -1;
+        const timer = new Promise<void>(resolve => setTimeout(() => {
+            timerAt = performance.now() - t0;
+            resolve();
+        }, 1));
+        const timedHex = await lanTempSha256SlicedAsync0712ForTest(bigBuf, {pure: true});
+        const doneAt = performance.now() - t0;
+        await timer;
+        rec("sliced_hash_yields_nonblocking", timedHex === bigExpected && timerAt >= 0 && timerAt < doneAt,
+            {timerAt, doneAt, elapsed: doneAt});
+
+        const ac = new AbortController();
+        const abortTimer = setTimeout(() => ac.abort(), 1);
+        const big = new Uint8Array(1024 * 1024);
+        big.fill(7);
+        let abortName = "";
+        try {
+            await lanTempSha256SlicedAsync0712ForTest(big, {pure: true, signal: ac.signal});
+        } catch (e: any) {
+            abortName = String(e?.name || "");
+        } finally {
+            clearTimeout(abortTimer);
+        }
+        rec("sliced_hash_abort", abortName === "AbortError", {abortName});
+        return {ok: checks.every(c => c.ok), skipped: false, platform: getNativeRequire() ? "desktop" : "mobile", checks};
+    } catch (e: any) {
+        rec("hash_slice_async_0712_unexpected_error", false, String(e?.stack || e?.message || e));
+        return {ok: false, skipped: false, platform: getNativeRequire() ? "desktop" : "mobile", checks};
+    }
 }

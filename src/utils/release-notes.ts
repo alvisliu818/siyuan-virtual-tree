@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.712",
+        title: "临时收发校验和细化分片更新与取消",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的非阻塞界面行为（复核参考仓库无新增可迁移提交）：临时收发校验和虽已异步分片读取并在 4 MiB 分片之间让出事件循环，但每个 4 MiB 分片仍一次性执行哈希 update；移动端纯 JS SHA-256 对 4 MiB 单次更新可能长时间占用 WebView 界面线程，桌面端大块摘要也可能造成卡顿，取消信号只能等整块哈希结束才生效",
+            "- 校验和细化分片：src/api/lan-sync-temp.ts 新增 updateTempHashSlicedAsync，将任意大块按 256 KiB 小片依次 update，并在小片之间复用 tempHashYield 让出事件循环、复查 AbortSignal；SHA-256 累计结果与一次性更新完全一致",
+            "- 接入全部异步收发路径：临时接收分片累积/网页互传上传/共享暂存/第三方共享下载/发送端内存、共享目录与本地文件哈希，以及 hashLocalFileAsync 均使用细化分片更新；同步回退路径与既有校验和不匹配重试逻辑保持不变",
+            "- 测试钩子：新增 lanTempHashSliceAsync0712ForTestHook（桌面与移动端均 3 项：sliced_hash_vectors、sliced_hash_yields_nonblocking、sliced_hash_abort），验证 512 KiB 固定向量、纯 JS 哈希期间 1ms 计时器先触发，以及 1 MiB 纯 JS 哈希可在分片间被 AbortSignal 及时取消",
+            "- 范围：全部改动并入现有 src/api/lan-sync-temp.ts 与 src/index.ts，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.711",
         title: "扫描内容哈希与分块哈希校验异步化",
         body: [
