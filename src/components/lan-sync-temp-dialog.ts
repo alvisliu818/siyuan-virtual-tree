@@ -84,7 +84,6 @@ import {
     removeLanTempHistoryEntry,
     renameLanTempPendingFile,
     resetLanTempPendingSelection,
-    resolveLanTempReceiveDir,
     resolveLanTempReceiveDirAsync,
     resolveLanTempWebSharePagesDir,
     resolveLanTempAutoOpenPrompt,
@@ -1011,8 +1010,10 @@ export function openLanTempDestinationDialog(
         activeTempDestDialog = null;
     }
     const mobile = isMobileFrontend();
-    const fallbackDefault = resolveLanTempReceiveDir(plugin as any);
-    const currentDir = String(transfer.savedDir || (transfer.destDir || fallbackDefault)).trim() || fallbackDefault;
+    const initialDir = String(transfer.savedDir || transfer.destDir || "").trim();
+    // 0.6.707：没有已保存/已指定目录时，先用解析中占位异步求默认目录，避免打开弹窗时同步 realpath 阻塞界面
+    const pendingDefaultText = "正在解析默认目录…";
+    const currentDir = initialDir || pendingDefaultText;
     const modal = new Dialog({
         title: "更改接收目录",
         width: "560px",
@@ -1037,10 +1038,25 @@ export function openLanTempDestinationDialog(
     const q = <T extends HTMLElement = HTMLElement>(sel: string): T => modal.element.querySelector(sel) as T;
     const input = q<HTMLInputElement>("[data-lan-tempdest-input]");
     const errEl = q<HTMLElement>("[data-dest-err]");
+    const currentEl = q<HTMLElement>("[data-dest-current]");
+    let closed = false;
     const close = (): void => {
+        closed = true;
         if (activeTempDestDialog === modal) activeTempDestDialog = null;
         try { modal.destroy(); } catch { /* 忽略 */ }
     };
+    if (!initialDir) {
+        void resolveLanTempReceiveDirAsync(plugin as any).then(actual => {
+            if (closed || activeTempDestDialog !== modal) return;
+            const dir = String(actual || "").trim() || "默认接收目录";
+            currentEl.textContent = dir;
+            if (!input.value.trim()) input.placeholder = `留空 = ${dir}`;
+        }).catch(() => {
+            if (closed || activeTempDestDialog !== modal) return;
+            currentEl.textContent = "默认接收目录";
+            if (!input.value.trim()) input.placeholder = "留空 = 默认接收目录";
+        });
+    }
     const showErr = (msg: string): void => {
         errEl.textContent = msg;
         errEl.hidden = !msg;
@@ -1118,6 +1134,97 @@ export function readLanTempDestinationDialogSnapshot(): {open: boolean; id?: str
         error: errEl && !errEl.hidden ? String(errEl.textContent || "") : "",
         mobile: root.dataset.tempdestMobile === "1",
     };
+}
+
+/**
+ * 0.6.707：离屏验证「更改接收目录」弹窗默认目录异步解析：
+ * 未指定 savedDir/destDir 时先显示「正在解析默认目录…」并异步解析到 realpath（junction 还原目标），
+ * 输入框占位随解析结果更新；已有 savedDir 时直接展示，不经过解析中状态。
+ */
+export async function lanTempDestDialogFallback0707ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail !== undefined ? {detail} : {})});
+    };
+    rec("dest_dialog_fallback_api_ready", typeof openLanTempDestinationDialog === "function" && typeof resolveLanTempReceiveDirAsync === "function");
+    if (isMobileFrontend()) {
+        const reason = "移动端无 Node fs，跳过离屏弹窗真实默认目录解析用例";
+        return {skipped: true, skippedReason: reason, reason, checks, ok: checks.every(c => c.pass)};
+    }
+    const req = getNativeRequire();
+    const fs: any = req ? req("fs") : null;
+    const pathMod: any = req ? req("path") : null;
+    const os: any = req ? req("os") : null;
+    if (!fs || !pathMod || !os || typeof fs.promises?.mkdtemp !== "function" || typeof fs.promises?.rm !== "function" || typeof fs.promises?.symlink !== "function") {
+        return {skipped: true, skippedReason: "缺少 Node fs/path/os，跳过离屏弹窗真实默认目录解析用例", checks, ok: checks.every(c => c.pass)};
+    }
+    const sleep = (ms: number): Promise<void> => new Promise<void>(resolve => setTimeout(resolve, ms));
+    const waitFor = async (fn: () => boolean, timeoutMs = 4000): Promise<boolean> => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+            try { if (fn()) return true; } catch { /* 继续轮询 */ }
+            await sleep(5);
+        }
+        try { return !!fn(); } catch { return false; }
+    };
+    const closeDialog = (id: string): void => {
+        try {
+            const root = document.querySelector(`.syfe-lantempdest[data-lan-tempdest-dialog][data-transfer-id="${id}"]`);
+            const cancel = root?.querySelector("#syfe-lantempdest-cancel") as HTMLElement | null;
+            cancel?.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true}));
+        } catch { /* 忽略 */ }
+    };
+    let root = "";
+    try {
+        root = await fs.promises.mkdtemp(pathMod.join(os.tmpdir(), "syfe-dest-dialog-0707-"));
+        const target = pathMod.join(root, "target");
+        const link = pathMod.join(root, "link");
+        await fs.promises.mkdir(target, {recursive: true});
+        await fs.promises.symlink(target, link, "junction");
+        const expected = await fs.promises.realpath(target);
+        const plugin: any = {config: {lanTempReceiveDir: link}};
+        const transferId = "t-0707";
+        openLanTempDestinationDialog(plugin, {id: transferId, status: "pending", savedDir: "", destDir: "", files: []} as any);
+        const dialogRoot = document.querySelector(`.syfe-lantempdest[data-lan-tempdest-dialog][data-transfer-id="${transferId}"]`) as HTMLElement | null;
+        const currentEl = dialogRoot?.querySelector("[data-dest-current]") as HTMLElement | null;
+        const input = dialogRoot?.querySelector("[data-lan-tempdest-input]") as HTMLInputElement | null;
+        const currentText = (): string => String(currentEl?.textContent || "");
+        const placeholderText = (): string => String(input?.placeholder || "");
+        rec("dest_dialog_shows_pending_default", !!dialogRoot && currentText() === "正在解析默认目录…" && placeholderText() === "留空 = 正在解析默认目录…", {
+            open: !!dialogRoot,
+            current: currentText(),
+            placeholder: placeholderText(),
+            link,
+        });
+        const resolved = await waitFor(() => currentText() === expected && placeholderText() === `留空 = ${expected}`, 5000);
+        rec("dest_dialog_async_resolves_default", resolved, {
+            current: currentText(),
+            placeholder: placeholderText(),
+            expected,
+        });
+        closeDialog(transferId);
+        const presetId = "t-0707-preset";
+        const presetPath = pathMod.join(root, "preset-dir");
+        openLanTempDestinationDialog(plugin, {id: presetId, status: "pending", savedDir: presetPath, destDir: "", files: []} as any);
+        const presetRoot = document.querySelector(`.syfe-lantempdest[data-lan-tempdest-dialog][data-transfer-id="${presetId}"]`) as HTMLElement | null;
+        const presetCurrent = String(presetRoot?.querySelector("[data-dest-current]")?.textContent || "");
+        await sleep(30);
+        const presetCurrentAfter = String(presetRoot?.querySelector("[data-dest-current]")?.textContent || "");
+        rec("dest_dialog_saved_dir_no_pending", !!presetRoot && presetCurrent === presetPath && presetCurrentAfter === presetPath, {
+            open: !!presetRoot,
+            current: presetCurrent,
+            after: presetCurrentAfter,
+            presetPath,
+        });
+        closeDialog(presetId);
+    } catch (e) {
+        rec("dest_dialog_fallback_runtime", false, String((e as Error)?.message || e));
+        closeDialog("t-0707");
+        closeDialog("t-0707-preset");
+    } finally {
+        try { if (root) await fs.promises.rm(root, {recursive: true, force: true}); } catch { /* 忽略 */ }
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
 }
 
 /** 待接收单文件改名对话框（参考 LocalSend FileNameInputDialog：仅改文件名、保留扩展名、行内校验）。 */

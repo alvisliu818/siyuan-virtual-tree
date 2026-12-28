@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.707",
+        title: "更改接收目录弹窗默认目录异步解析",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的行为与既有异步目录解析审计（本期复核本地与远端参考仓库无新增可迁移提交）：待确认请求打开「更改接收目录」弹窗时仍同步调用 resolveLanTempReceiveDir 执行 realpath，默认接收目录位于网络盘或慢磁盘时会阻塞弹窗打开",
+            "- 异步默认目录：src/components/lan-sync-temp-dialog.ts 的 openLanTempDestinationDialog 在没有 savedDir/destDir 时先显示「正在解析默认目录…」，通过 resolveLanTempReceiveDirAsync 异步解析真实路径，再更新当前生效目录与输入框占位；已有 savedDir/destDir 时直接展示，不进入解析中状态",
+            "- 过期与关闭保护：异步结果返回时核对弹窗是否仍为当前活动弹窗且未关闭，用户取消或重新打开弹窗后旧结果不会回写；解析失败时回退显示「默认接收目录」",
+            "- 测试钩子：新增 lanTempDestDialogFallback0707ForTest 与 lanTempDestDialogFallback0707ForTestHook（桌面 4 项，移动端无 Node fs 跳过真实目录解析仅核对接口就绪）：dest_dialog_fallback_api_ready、dest_dialog_shows_pending_default、dest_dialog_async_resolves_default、dest_dialog_saved_dir_no_pending；离屏弹窗以临时目录 junction 验证先显示解析中、完成后展示 realpath 目标并更新占位，已有 savedDir 时直接展示不经过解析中",
+            "- 范围：全部改动并入现有 src/components/lan-sync-temp-dialog.ts 与 src/index.ts，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.706",
         title: "收发面板接收目录异步解析",
         body: [
