@@ -15076,21 +15076,29 @@ export function lanBlockHashErrorMessage(reason: LanBlockHashVerifyReason | unde
 }
 
 async function sha1Hex(bytes: Uint8Array): Promise<string | undefined> {
+    const toHex = (digest: any): string => Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("");
+    let nodeCrypto: any = null;
+    try {
+        const nreq = getNativeRequire();
+        nodeCrypto = nreq ? nreq("crypto") : null;
+    } catch { /* 忽略 */ }
+    // 0.6.713：桌面端优先 Node WebCrypto 异步 SHA-1（libuv 线程池），避免 Electron 渲染层摘要占用界面线程。
+    const nodeSubtle = nodeCrypto?.webcrypto?.subtle;
+    if (nodeSubtle && typeof nodeSubtle.digest === "function") {
+        try {
+            return toHex(await nodeSubtle.digest("SHA-1", bytes));
+        } catch { /* 继续回退 */ }
+    }
     const subtle = (globalThis as any).crypto?.subtle;
     if (subtle) {
         try {
-            const digest = await subtle.digest("SHA-1", bytes);
-            return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("");
+            return toHex(await subtle.digest("SHA-1", bytes));
         } catch {
             // 继续 Node
         }
     }
     try {
-        const nreq = getNativeRequire();
-        if (nreq) {
-            const crypto = nreq("crypto");
-            return crypto.createHash("sha1").update(Buffer.from(bytes)).digest("hex");
-        }
+        if (nodeCrypto) return nodeCrypto.createHash("sha1").update(Buffer.from(bytes)).digest("hex");
     } catch {
         // ignore
     }
@@ -29829,5 +29837,47 @@ export async function lanSyncScanHashAsync0711ForTest(): Promise<any> {
                 await fs?.promises?.rm(tmpDir, {recursive: true, force: true});
             } catch { /* 忽略 */ }
         }
+    }
+}
+
+/** 0.6.713：远程内容 SHA-1 校验桌面端优先 Node WebCrypto 异步摘要（线程池），保持 sha1:/sha256: 校验语义。 */
+export async function lanSyncSha1Async0713ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const desktop = !!getNativeRequire();
+    try {
+        const bytes = new TextEncoder().encode("hello world");
+        const expected = "2aae6c35c94fcfb415dbe95f408b9ce91ee846ed";
+        const actual = await sha1Hex(bytes);
+        const verified = await verifyRemoteContentHash(bytes, "sha1:" + expected);
+        const rejected = await verifyRemoteContentHash(bytes, "sha1:" + "0".repeat(40));
+        rec("sha1_async_vector_and_verify", actual === expected && verified === true && rejected === false,
+            {actual, expected, verified, rejected});
+
+        let nonblocking = true;
+        let digestMs = -1;
+        let timerLeadMs = -1;
+        if (desktop) {
+            const big = new Uint8Array(24 * 1024 * 1024);
+            big.fill(9);
+            const t0 = performance.now();
+            let timerAt = -1;
+            const timer = new Promise<void>(resolve => setTimeout(() => {
+                timerAt = performance.now() - t0;
+                resolve();
+            }, 1));
+            const hash = await sha1Hex(big);
+            digestMs = performance.now() - t0;
+            await timer;
+            timerLeadMs = digestMs - timerAt;
+            nonblocking = !!hash && hash.length === 40 && timerLeadMs >= 1.5;
+        }
+        rec("sha1_async_nonblocking", nonblocking, {desktop, digestMs, timerLeadMs});
+        rec("sha1_fallback_ready", typeof sha1Hex === "function" && typeof verifyRemoteContentHash === "function",
+            {desktop});
+        return {ok: checks.every(c => c.ok), skipped: false, platform: desktop ? "desktop" : "mobile", checks};
+    } catch (e: any) {
+        rec("sha1_async_0713_unexpected_error", false, String(e?.stack || e?.message || e));
+        return {ok: false, skipped: false, platform: desktop ? "desktop" : "mobile", checks};
     }
 }

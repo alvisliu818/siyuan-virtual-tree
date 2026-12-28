@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.713",
+        title: "远程内容 SHA-1 校验桌面端优先异步线程池",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的非阻塞界面行为（复核参考仓库无新增可迁移提交）：远程内容校验 verifyRemoteContentHash 支持 sha256:/sha1:/qx:，其中 sha1Hex 仍优先使用 Electron 渲染层 globalThis.crypto.subtle（AES-GCM 场景已验证会占用界面线程），大文件 SHA-1 校验会阻塞界面",
+            "- SHA-1 异步优先：src/api/lan-sync.ts 的 sha1Hex 桌面端优先调用 Node WebCrypto subtle.digest SHA-1（libuv 线程池），移动端使用浏览器 WebCrypto，最后兜底 Node createHash；输出仍为 40 位小写十六进制，verifyRemoteContentHash 的 sha1:/sha256: 校验与拒绝语义不变",
+            "- 测试钩子：新增 lanSyncSha1Async0713ForTestHook（桌面 3 项与移动端 3 项：sha1_async_vector_and_verify、sha1_async_nonblocking、sha1_fallback_ready），验证 hello world 固定向量与匹配/拒绝，以及桌面 24 MiB SHA-1 期间 1ms 计时器先触发",
+            "- 范围：全部改动并入现有 src/api/lan-sync.ts 与 src/index.ts，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.712",
         title: "临时收发校验和细化分片更新与取消",
         body: [
