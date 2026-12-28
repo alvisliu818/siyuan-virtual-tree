@@ -16754,17 +16754,26 @@ export interface LanSyncImportBaselineResetResult {
  * 只清该任务的基线与范围记录，不删除任何用户文件，也不创建标记或修改标记保护记录。
  * 仅检查本机原生文件系统目录；共享存储路径不参与标记保护，直接跳过。
  */
-export async function resetLanSyncBaselinesForImportedTasks(plugin: Plugin, tasks: LanSyncTask[]): Promise<LanSyncImportBaselineResetResult> {
+export async function resetLanSyncBaselinesForImportedTasks(
+    plugin: Plugin,
+    tasks: LanSyncTask[],
+    opts?: {native?: boolean; fs?: any; pathMod?: any},
+): Promise<LanSyncImportBaselineResetResult> {
     const out: LanSyncImportBaselineResetResult = {checked: 0, resetTaskIds: []};
-    let nreq: any;
-    try {
-        nreq = reqNode();
-    } catch {
-        return out;
+    let fs: any = opts?.fs;
+    let pathMod: any = opts?.pathMod;
+    if (!fs || !pathMod) {
+        if (opts?.native === false) return out;
+        let nreq: any;
+        try {
+            nreq = reqNode();
+        } catch {
+            return out;
+        }
+        if (!nreq) return out;
+        if (!fs) fs = nreq("fs");
+        if (!pathMod) pathMod = nreq("path");
     }
-    if (!nreq) return out;
-    const fs = nreq("fs");
-    const pathMod = nreq("path");
     const seen = new Set<string>();
     for (const task of Array.isArray(tasks) ? tasks : []) {
         if (!task || typeof task !== "object") continue;
@@ -16783,7 +16792,8 @@ export async function resetLanSyncBaselinesForImportedTasks(plugin: Plugin, task
                 rootAbs = resolveRootAbs(rootRaw);
                 let st: any = null;
                 try {
-                    st = fs.statSync(rootAbs);
+                    // 0.6.702：云盘/网络盘上的同步目录探测改走 fs.promises.stat，避免导入配置后连续 statSync 卡住渲染进程
+                    st = await lanSyncStatAsync(fs, rootAbs);
                 } catch {
                     st = null;
                 }
@@ -16801,7 +16811,7 @@ export async function resetLanSyncBaselinesForImportedTasks(plugin: Plugin, task
                         const markerAbs = pathMod.join(rootAbs, markerName);
                         let hasMarker = false;
                         try {
-                            hasMarker = fs.statSync(markerAbs).isDirectory();
+                            hasMarker = (await lanSyncStatAsync(fs, markerAbs))?.isDirectory?.() === true;
                         } catch { /* 标记不存在 */ }
                         if (!hasMarker) invalidReason = `文件夹标记缺失（${markerName}）`;
                     }
@@ -16925,6 +16935,198 @@ export async function lanSyncImportReset0617ForTest(plugin: Plugin): Promise<any
     }
     return {ok: checks.every(c => c.pass), skipped: false, platform: "desktop", resetTaskIds: result.resetTaskIds, checks};
 }
+
+/** 0.6.702 自检：导入配置后任务基线重置检查改用 fs.promises.stat（桌面 5 项、移动端 1 项 skipped）。 */
+export async function lanSyncImportResetAsync0702ForTest(plugin: Plugin): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    add("import_reset_async_api_ready",
+        typeof resetLanSyncBaselinesForImportedTasks === "function"
+        && typeof lanSyncStatAsync === "function",
+        {reset: typeof resetLanSyncBaselinesForImportedTasks, statAsync: typeof lanSyncStatAsync});
+    let nreq: any;
+    try {
+        nreq = reqNode();
+    } catch (e) {
+        return {ok: checks.every(c => c.pass), skipped: true, platform: "mobile", checks, reason: String((e as Error)?.message || e)};
+    }
+    if (!nreq) return {ok: checks.every(c => c.pass), skipped: true, platform: "mobile", checks};
+    const f = nreq("fs");
+    const pathMod = nreq("path");
+    const os = nreq("os");
+    const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+    const runTimed = async <T>(fn: () => Promise<T>): Promise<{value: T; ticks: number}> => {
+        let ticks = 0;
+        const timer = setInterval(() => { ticks++; }, 2);
+        try {
+            const value = await fn();
+            return {value, ticks};
+        } finally {
+            clearInterval(timer);
+        }
+    };
+    const tag = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    const ids: Record<string, string> = {
+        valid: `probe-0702-valid-${tag}`,
+        custom: `probe-0702-custom-${tag}`,
+        missingRoot: `probe-0702-missing-root-${tag}`,
+        missingMarker: `probe-0702-missing-marker-${tag}`,
+        invalidMarker: `probe-0702-invalid-marker-${tag}`,
+        emptyRoot: `probe-0702-empty-${tag}`,
+        notDir: `probe-0702-not-dir-${tag}`,
+        shared: `probe-0702-shared-${tag}`,
+        duplicate: `probe-0702-dup-${tag}`,
+    };
+    let tmp = "";
+    try {
+        tmp = f.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-import-async-0702-"));
+        const validRoot = pathMod.join(tmp, "valid");
+        const customRoot = pathMod.join(tmp, "custom");
+        const markerRoot = pathMod.join(tmp, "marker");
+        const fileRoot = pathMod.join(tmp, "file-root.txt");
+        const missingRoot = pathMod.join(tmp, "missing");
+        f.mkdirSync(pathMod.join(validRoot, ".stfolder"), {recursive: true});
+        f.mkdirSync(pathMod.join(customRoot, ".m0702"), {recursive: true});
+        f.mkdirSync(markerRoot, {recursive: true});
+        f.writeFileSync(fileRoot, "not a directory", "utf8");
+        const task = (id: string, root: string, extra?: any): any => ({id, name: id, localRootDesktop: root, remoteUrl: "http://127.0.0.1:1", ...(extra || {})});
+        const tasks: any[] = [
+            task(ids.valid, validRoot),
+            task(ids.custom, customRoot, {markerName: ".m0702"}),
+            task(ids.missingRoot, missingRoot),
+            task(ids.missingMarker, markerRoot),
+            task(ids.invalidMarker, validRoot, {markerName: "../escape"}),
+            task(ids.emptyRoot, ""),
+            task(ids.notDir, fileRoot),
+            task(ids.shared, "shared://Download"),
+        ];
+        const seedAll = async (): Promise<void> => {
+            for (const id of Object.values(ids)) {
+                await seedLanSyncBaselineForTest(plugin, id, {"a.md": {size: 1, localMtime: 1, remoteSize: 1, remoteMtime: 1}});
+            }
+        };
+        await seedAll();
+        let syncCalls = 0;
+        let statCalls = 0;
+        const slowFs: any = {
+            statSync() { syncCalls++; throw new Error("sync statSync should not be called"); },
+            promises: {
+                stat: async (p: string) => { await delay(8); statCalls++; return f.promises.stat(p); },
+            },
+        };
+        const timed = await runTimed(() => resetLanSyncBaselinesForImportedTasks(plugin, tasks as any, {fs: slowFs, pathMod}));
+        const res = timed.value;
+        const resetSet = new Set(res.resetTaskIds);
+        const wantReset = [ids.missingRoot, ids.missingMarker, ids.invalidMarker, ids.emptyRoot, ids.notDir];
+        const kept = [ids.valid, ids.custom, ids.shared];
+        const allAfter = await loadBaseline(plugin);
+        add("import_reset_async_yields_and_classifies",
+            res.checked === tasks.length
+            && wantReset.every(id => resetSet.has(id))
+            && kept.every(id => !resetSet.has(id))
+            && res.resetTaskIds.length === wantReset.length
+            && kept.every(id => !!allAfter[id])
+            && wantReset.every(id => !allAfter[id])
+            && timed.ticks >= 1
+            && statCalls >= 9
+            && syncCalls === 0,
+            {checked: res.checked, resetTaskIds: res.resetTaskIds, ticks: timed.ticks, statCalls, syncCalls});
+
+        // 2) 缺失 fs.promises 时回退同步 stat；同步与异步结果一致
+        await seedAll();
+        let fallbackStat = 0;
+        const syncOnlyFs: any = {
+            statSync(p: string) { fallbackStat++; return f.statSync(p); },
+        };
+        const fbRes = await resetLanSyncBaselinesForImportedTasks(plugin, [tasks[0], tasks[1], tasks[3], tasks[6]] as any, {fs: syncOnlyFs, pathMod});
+        const fbSet = new Set(fbRes.resetTaskIds);
+        add("import_reset_async_sync_fallback",
+            fbRes.checked === 4
+            && fbSet.has(ids.missingMarker) && fbSet.has(ids.notDir)
+            && !fbSet.has(ids.valid) && !fbSet.has(ids.custom)
+            && fallbackStat >= 4,
+            {checked: fbRes.checked, resetTaskIds: fbRes.resetTaskIds, fallbackStat});
+
+        // 3) 异常/拒绝路径、重复任务去重与 native:false 守卫
+        await seedAll();
+        let badCalls = 0;
+        const badFs: any = {
+            statSync() { badCalls++; throw new Error("sync should not be called"); },
+            promises: {
+                stat: async () => { badCalls++; throw new Error("boom"); },
+            },
+        };
+        const dupTasks = [task(ids.duplicate, validRoot), task(ids.duplicate, validRoot)];
+        const dupRes = await resetLanSyncBaselinesForImportedTasks(plugin, dupTasks as any, {fs: badFs, pathMod});
+        const mobileRes = await resetLanSyncBaselinesForImportedTasks(plugin, tasks as any, {native: false});
+        const emptyRes = await resetLanSyncBaselinesForImportedTasks(plugin, [] as any, {fs: badFs, pathMod});
+        add("import_reset_async_errors_and_guards",
+            dupRes.checked === 1 && dupRes.resetTaskIds.length === 1 && dupRes.resetTaskIds[0] === ids.duplicate
+            && badCalls === 1
+            && mobileRes.checked === 0 && mobileRes.resetTaskIds.length === 0
+            && emptyRes.checked === 0,
+            {dupRes, badCalls, mobileRes, emptyRes});
+
+        // 4) 共享存储路径不做原生 fs 探测；无 fs 参数时默认原生路径正常；单个任务异常不阻断其余任务
+        await seedAll();
+        let sharedCalls = 0;
+        const throwingFs: any = {
+            statSync() { sharedCalls++; throw new Error("unexpected"); },
+            promises: {stat: async () => { sharedCalls++; throw new Error("unexpected"); }},
+        };
+        const sharedRes = await resetLanSyncBaselinesForImportedTasks(plugin, [task(ids.shared, "shared://Download")] as any, {fs: throwingFs, pathMod});
+        let mixedCalls = 0;
+        const selectiveFs: any = {
+            statSync() { mixedCalls++; throw new Error("sync should not be called"); },
+            promises: {
+                stat: async (p: string) => {
+                    if (String(p).includes("missing")) throw new Error("selected failure");
+                    mixedCalls++;
+                    return f.promises.stat(p);
+                },
+            },
+        };
+        const mixedRes = await resetLanSyncBaselinesForImportedTasks(plugin, [task(ids.missingRoot, missingRoot), task(ids.valid, validRoot)] as any, {fs: selectiveFs, pathMod});
+        const mixedSet = new Set(mixedRes.resetTaskIds);
+        add("import_reset_async_shared_and_default_fs",
+            sharedRes.checked === 1 && sharedRes.resetTaskIds.length === 0 && sharedCalls === 0
+            && mixedRes.checked === 2 && mixedSet.has(ids.missingRoot) && !mixedSet.has(ids.valid)
+            && mixedCalls >= 2,
+            {sharedRes, sharedCalls, mixedRes, mixedCalls});
+
+        // 5) 空任务列表/非法输入不抛错；native:false 下重复调用幂等
+        const nullRes = await resetLanSyncBaselinesForImportedTasks(plugin, null as any, {fs: slowFs, pathMod});
+        const undefRes = await resetLanSyncBaselinesForImportedTasks(plugin, undefined as any, {native: false});
+        add("import_reset_async_noop_inputs",
+            nullRes.checked === 0 && nullRes.resetTaskIds.length === 0
+            && undefRes.checked === 0 && undefRes.resetTaskIds.length === 0,
+            {nullRes, undefRes});
+    } catch (e) {
+        add("import_reset_async_unexpected_error", false, {error: String(e), stack: (e as any)?.stack});
+    } finally {
+        try {
+            if (tmp) f.rmSync(tmp, {recursive: true, force: true});
+        } catch { /* 忽略清理失败 */ }
+        try {
+            const all = await loadBaseline(plugin);
+            let changed = false;
+            for (const id of Object.values(ids)) {
+                if (all[id]) { delete all[id]; changed = true; }
+            }
+            if (changed) await flushBaseline(plugin);
+            const sc = await loadBaselineScopes(plugin);
+            let scChanged = false;
+            for (const id of Object.values(ids)) {
+                if (sc[id]) { delete sc[id]; scChanged = true; }
+            }
+            if (scChanged) await saveBaselineScopes(plugin);
+        } catch { /* 忽略清理失败 */ }
+    }
+    return {ok: checks.every(c => c.pass), skipped: false, platform: "desktop", checks};
+}
+
 let baselineWriteChain: Promise<void> = Promise.resolve();
 let baselineFlushTimer: ReturnType<typeof setTimeout> | null = null;
 

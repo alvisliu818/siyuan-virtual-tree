@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.702",
+        title: "导入配置基线重置检查异步化",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的异步 IO 行为（本次复核 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 本地 581a252fd / 远端 41437745c、LocalSend 本地 c9c3e3fc0 / 远端 0ec50e582，上游无新增可迁移提交，本轮为插件自身审计）：导入配置备份后 resetLanSyncBaselinesForImportedTasks 已是 async 函数，但逐个任务检查本端同步目录与文件夹标记仍调用同步 fs.statSync，任务多且目录位于云盘/网络盘时会连续阻塞渲染进程",
+            "- 检查异步化：src/api/lan-sync.ts 的 resetLanSyncBaselinesForImportedTasks 改为 await lanSyncStatAsync（优先 fs.promises.stat，缺失 promises 时同步回退），支持可选 opts 注入 native/fs/pathMod 便于测试；本端目录存在性、是否文件夹与文件夹标记目录检查全部异步，任务去重、缺失/无效原因、仅重置异常任务基线、共享存储路径跳过与不创建标记等语义保持不变",
+            "- 测试钩子：新增 lanSyncImportResetAsync0702ForTest 与 lanSyncImportResetAsync0702ForTestHook（桌面 6 项、移动端 1 项且 skipped:true）：import_reset_async_api_ready、import_reset_async_yields_and_classifies、import_reset_async_sync_fallback、import_reset_async_errors_and_guards、import_reset_async_shared_and_default_fs、import_reset_async_noop_inputs；注入延迟 fs.promises.stat 验证异步让出且不调用同步 stat、缺失目录/缺失标记/非法标记/空目录/非目录分类与基线清理、缺失 promises 同步回退、异常 stat 不阻断、重复任务去重、native:false 与空输入守卫、共享路径零探测",
+            "- 范围：全部改动并入现有 src/api/lan-sync.ts 与 src/index.ts，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.701",
         title: "局域网收发面板扫描异步化",
         body: [
