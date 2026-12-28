@@ -492,6 +492,7 @@ import {
     lanTempLocalSend0574ForTest,
     lanTempChunkedUpload0660ForTest,
     lanTempWebPwa0661ForTest,
+    lanTempWebI18n0662ForTest,
     lanTempPinRequired,
     lanTempReceivePin,
     lanTempReceiveSupported,
@@ -13420,6 +13421,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 0.6.661 自检：网页互传 PWA 清单、内嵌 192/512 图标、Service Worker 与页面接入及路由回包。 */
     async lanTempWebPwa0661ForTestHook(): Promise<any> {
         return await lanTempWebPwa0661ForTest(this);
+    }
+
+    /** 0.6.662 自检：网页互传中英双语 i18n、语言协商（?lang / Cookie / Accept-Language）与页面本地化。 */
+    async lanTempWebI18n0662ForTestHook(): Promise<any> {
+        return await lanTempWebI18n0662ForTest(this);
     }
 
     /** 0.6.659 自检：临时接收历史保留条数配置（参考 LocalSend c95a1893 调整接收历史上限）。 */

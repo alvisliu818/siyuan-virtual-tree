@@ -252,6 +252,14 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.662",
+        title: "网页互传中英双语 i18n 与语言协商",
+        body: [
+            "- 网页互传 /i18n.json 改为按当前协商语言返回简体中文或 English 字典（与上游 WebI18n 字段对齐：waiting/enterPin/invalidPin/tooManyAttempts/rejected/uploadRejected/busy/files/fileName/size/dropHint）；语言优先级为 ?lang > Cookie syfe_web_lang > Accept-Language（支持 q 权重并忽略未知语言）> 默认中文；显式 ?lang 写入一年期 SameSite=Lax Cookie",
+            "- 上传页、下载页、403 页及全部动态状态（文件选择/拖拽/扫描、PIN 401/429 提示、提交清单与分片续传/校验重试/取消/完成统计、下载等待/拒绝/失败提示、文本预览复制）支持双语，英文页面可见文本不含中文；页脚提供简体中文/English 切换入口；页面响应带 Content-Language 与 Vary: Accept-Language, Cookie；Service Worker 离线提示页同步双语；新增 lanTempWebI18n0662ForTest() 8 项自检与 lanTempWebI18n0662ForTestHook()；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.661",
         title: "网页互传 PWA 清单、图标与 Service Worker 离线壳",
         body: [

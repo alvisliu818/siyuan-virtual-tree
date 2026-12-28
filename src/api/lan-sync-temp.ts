@@ -4870,6 +4870,323 @@ export async function lanTempWebPwa0661ForTest(pluginOverride?: any): Promise<an
 }
 
 /**
+ * 0.6.662 自检：网页互传中英双语 i18n、语言协商与页面本地化。
+ * 纯逻辑在桌面/移动端均执行；桌面端额外起本机 HTTP 服务校验 /i18n.json、页面、403 页与响应头。
+ */
+export async function lanTempWebI18n0662ForTest(pluginOverride?: any): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail: any = ""): void => {
+        checks.push({name, pass: !!pass, detail: typeof detail === "string" ? detail.slice(0, 600) : JSON.stringify(detail).slice(0, 600)});
+    };
+    const zhDict = LOCAL_SEND_WEB_I18N_BY_LANG["zh-CN"];
+    const enDict = LOCAL_SEND_WEB_I18N_BY_LANG["en-US"];
+    const testPlugin: any = {
+        ...(pluginOverride || {}),
+        config: {
+            ...((pluginOverride && pluginOverride.config) || {}),
+            lanSyncDeviceName: "i18n-check-device",
+            lanTempReceiveEnabled: true,
+            lanTempLocalSendCompat: true,
+            lanTempAutoAccept: true,
+            lanTempAutoAcceptMode: "on",
+            lanTempSaveHistory: false,
+            lanTempVerifyChecksums: false,
+            lanTempReceivePin: "",
+            lanTempWebShareEnabled: true,
+        },
+    };
+
+    // 1) 语言解析与优先级矩阵（?lang > Cookie > Accept-Language > 默认中文）
+    try {
+        const q = (s: string): URLSearchParams => new URLSearchParams(s);
+        const cases: Array<[string, any, string, LocalSendWebLang, boolean]> = [
+            ["normalize-zh", null, "", "zh-CN", false],
+            ["normalize-zh-hans", null, "", "zh-CN", false],
+            ["normalize-en-gb", null, "", "en-US", false],
+            ["normalize-unknown", null, "", "zh-CN", false],
+            ["query-en", {headers: {"accept-language": "zh-CN"}}, "lang=en-US", "en-US", true],
+            ["query-zh-over-cookie", {headers: {cookie: "syfe_web_lang=en-US"}}, "lang=zh-CN", "zh-CN", true],
+            ["cookie-over-header", {headers: {cookie: "a=1; syfe_web_lang=en-US", "accept-language": "zh-CN"}}, "", "en-US", false],
+            ["query-invalid-falls-cookie", {headers: {cookie: "syfe_web_lang=en-US"}}, "lang=fr", "en-US", false],
+            ["header-en-list", {headers: {"accept-language": "fr-FR,en-GB;q=0.9,zh-CN;q=0.5"}}, "", "en-US", false],
+            ["header-zh-after-unknown", {headers: {"accept-language": "de-DE,zh-CN;q=0.8,en;q=0.6"}}, "", "zh-CN", false],
+            ["header-zero-q", {headers: {"accept-language": "en;q=0,zh-CN;q=0.5"}}, "", "zh-CN", false],
+            ["default-zh", {headers: {}}, "", "zh-CN", false],
+        ];
+        const detail: any[] = [];
+        let ok = true;
+        for (const [name, reqObj, queryStr, expLang, expExplicit] of cases) {
+            let lang = "";
+            let explicit = false;
+            if (name.startsWith("normalize-")) {
+                const input = name === "normalize-zh" ? "zh" : name === "normalize-zh-hans" ? "zh-Hans" : name === "normalize-en-gb" ? "en_GB" : "fr-FR";
+                lang = normalizeLocalSendWebLang(input);
+                explicit = lang === "zh-CN" ? false : false;
+                const pass = lang === (name === "normalize-unknown" ? "" : expLang);
+                if (!pass) ok = false;
+                detail.push({name, lang});
+                continue;
+            }
+            const resolved = resolveLocalSendWebLang(reqObj, q(queryStr));
+            lang = resolved.lang;
+            explicit = resolved.explicit;
+            if (lang !== expLang || explicit !== expExplicit) {
+                ok = false;
+                detail.push({name, lang, explicit, expLang, expExplicit});
+            }
+        }
+        rec("language_negotiation_matrix", ok && normalizeLocalSendWebLang("zh-Hans") === "zh-CN" && normalizeLocalSendWebLang("en_GB") === "en-US" && normalizeLocalSendWebLang("fr-FR") === "", detail);
+    } catch (e: any) {
+        rec("language_negotiation_matrix", false, String(e?.stack || e));
+    }
+
+    // 2) 双语字典契约：字段与上游 WebI18n 对齐、同键同量、非空，英文不含中文，品牌文案合规
+    try {
+        const keys = ["waiting", "enterPin", "invalidPin", "tooManyAttempts", "rejected", "uploadRejected", "busy", "files", "fileName", "size", "dropHint"];
+        const zhKeys = Object.keys(zhDict).sort();
+        const enKeys = Object.keys(enDict).sort();
+        const allFilled = keys.every(k => typeof zhDict[k] === "string" && zhDict[k].trim().length > 0 && typeof enDict[k] === "string" && enDict[k].trim().length > 0);
+        const enNoCjk = keys.every(k => !/[\u4e00-\u9fff]/.test(enDict[k]));
+        const sameKeys = JSON.stringify(zhKeys) === JSON.stringify([...keys].sort()) && JSON.stringify(enKeys) === JSON.stringify([...keys].sort());
+        const brandOk = !/localsend/i.test(JSON.stringify([zhDict, enDict]));
+        rec("i18n_dictionary_contract", sameKeys && allFilled && enNoCjk && brandOk, {zhKeys, enKeys, allFilled, enNoCjk, brandOk});
+    } catch (e: any) {
+        rec("i18n_dictionary_contract", false, String(e?.stack || e));
+    }
+
+    // 3) 三页中英内容与可见文本检查（英文页可见文本不含中文；语言切换入口保留「简体中文」）
+    try {
+        const visible = (html: string): string => html
+            .replace(/<script[\s\S]*?<\/script>/gi, "")
+            .replace(/<style[\s\S]*?<\/style>/gi, "")
+            .replace(/简体中文/g, "");
+        const hasCjk = (text: string): boolean => /[\u4e00-\u9fff]/.test(text);
+        const zhUp = getLanTempWebUploadHtmlForTest(testPlugin);
+        const enUp = getLanTempWebUploadHtmlForTest(testPlugin, "en-US");
+        const enDown = getLanTempWebDownloadHtmlForTest(testPlugin, "en-US");
+        const zhDown = getLanTempWebDownloadHtmlForTest(testPlugin);
+        const en403 = buildLocalSendWebForbiddenHtml(testPlugin, "Web sharing is disabled.", "en-US");
+        const zh403 = buildLocalSendWebForbiddenHtml(testPlugin, "网页互传未开启。", "zh-CN");
+        const ok = zhUp.includes(`<html lang="zh-CN">`) && zhUp.includes("局域网互传 · 网页上传") && zhUp.includes("开始上传") && zhUp.includes(`data-web-lang="en-US"`)
+            && enUp.includes(`<html lang="en-US">`) && enUp.includes("LAN Transfer · Web Upload") && enUp.includes("Choose Folder") && enUp.includes("Start Upload") && enUp.includes("Receive PIN (leave empty if not set)") && enUp.includes(`data-web-lang="zh-CN"`)
+            && enDown.includes("LAN Transfer · Web Download") && enDown.includes("Load Shared Files") && enDown.includes("Text Preview") && enDown.includes("Upload files to the receiver instead")
+            && zhDown.includes("局域网互传 · 网页下载") && zhDown.includes("加载共享文件")
+            && en403.includes("Receiver:") && en403.includes("Web sharing is disabled.") && en403.includes("For local network use only")
+            && zh403.includes("接收方：") && zh403.includes("网页互传未开启。")
+            && !hasCjk(visible(enUp)) && !hasCjk(visible(enDown)) && !hasCjk(visible(en403));
+        rec("localized_pages_content", ok, {
+            zhUp: [zhUp.includes("局域网互传 · 网页上传"), zhUp.includes("开始上传")],
+            enUpVisibleCjk: hasCjk(visible(enUp)),
+            enDownVisibleCjk: hasCjk(visible(enDown)),
+            en403VisibleCjk: hasCjk(visible(en403)),
+            enUpMarkers: [enUp.includes("Choose Folder"), enUp.includes("Start Upload")],
+        });
+    } catch (e: any) {
+        rec("localized_pages_content", false, String(e?.stack || e));
+    }
+
+    // 4) 中英脚本语法、T 助手、语言切换点击脚本与 PWA 接入
+    try {
+        const pages = {
+            zhUpload: getLanTempWebUploadHtmlForTest(testPlugin),
+            enUpload: getLanTempWebUploadHtmlForTest(testPlugin, "en-US"),
+            zhDownload: getLanTempWebDownloadHtmlForTest(testPlugin),
+            enDownload: getLanTempWebDownloadHtmlForTest(testPlugin, "en-US"),
+        };
+        const detail: any = {};
+        let allOk = true;
+        for (const [name, html] of Object.entries(pages)) {
+            let syntaxOk = false;
+            let syntaxErr = "";
+            try {
+                const m = html.match(/<script>([\s\S]*)<\/script>/);
+                if (!m) syntaxErr = "script tag missing";
+                else { new Function(m[1]); syntaxOk = true; }
+            } catch (se: any) { syntaxErr = String(se?.message || se); }
+            const lang = name.startsWith("en") ? "en-US" : "zh-CN";
+            const markersOk = html.includes(`var LANG = ${JSON.stringify(lang)}`)
+                && html.includes("function T(zh, en)") && html.includes("data-web-lang")
+                && html.includes("location.href = url.toString()")
+                && html.includes(`<link rel="manifest" href="${LOCAL_SEND_WEB_PWA_MANIFEST_PATH}">`)
+                && html.includes(`navigator.serviceWorker.register("/sw.js")`);
+            detail[name] = {syntaxOk, markersOk, ...(syntaxErr ? {syntaxErr} : {})};
+            if (!syntaxOk || !markersOk) allOk = false;
+        }
+        rec("scripts_syntax_and_switch", allOk, detail);
+    } catch (e: any) {
+        rec("scripts_syntax_and_switch", false, String(e?.stack || e));
+    }
+
+    const req = getNativeRequire();
+    if (!req) return {ok: checks.length > 0 && checks.every(c => c.pass), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node http 模块，网页互传 i18n 路由 HTTP 自检在桌面端实测"};
+
+    const http = req("http");
+    const fs = req("fs");
+    const os = req("os");
+    const pathMod = req("path");
+    let tmpDir = "";
+    let server: any = null;
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-i18n0662-"));
+        const recvDir = pathMod.join(tmpDir, "recv");
+        fs.mkdirSync(recvDir, {recursive: true});
+        testPlugin.config.lanTempReceiveDir = recvDir;
+        const sendJson = (res: any, status: number, obj: any): void => {
+            if (!res || res.writableEnded || res.destroyed) return;
+            try { res.statusCode = status; res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(obj)); } catch { /* 忽略 */ }
+        };
+        server = http.createServer((request: any, res: any) => {
+            let u: URL;
+            try { u = new URL(request.url || "/", "http://127.0.0.1"); } catch { res.statusCode = 400; res.end(); return; }
+            void handleLocalSendRequest(testPlugin, request, res, u.pathname, u.searchParams, {json: sendJson}).catch((e: any) => {
+                sendJson(res, 500, {error: String(e?.message || e)});
+            });
+        });
+        await new Promise<void>((resolve, reject) => {
+            server.once("error", reject);
+            server.listen(0, "127.0.0.1", () => resolve());
+        });
+        const port = Number(server.address?.().port) || 0;
+        const call = (method: string, pathName: string, headers: Record<string, string> = {}): Promise<{status: number; headers: Record<string, string>; text: string; buf: any}> => new Promise((resolve, reject) => {
+            const r = http.request({host: "127.0.0.1", port, path: pathName, method, headers}, (resp: any) => {
+                const chunks: any[] = [];
+                resp.on("data", (c: any) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+                resp.on("end", () => {
+                    const buf = Buffer.concat(chunks);
+                    const hdrs: Record<string, string> = {};
+                    for (const [k, v] of Object.entries(resp.headers || {})) hdrs[String(k).toLowerCase()] = Array.isArray(v) ? v.join(", ") : String(v ?? "");
+                    resolve({status: Number(resp.statusCode) || 0, headers: hdrs, text: buf.toString("utf8"), buf});
+                });
+            });
+            r.on("error", reject);
+            r.end();
+        });
+        const visible = (html: string): string => html
+            .replace(/<script[\s\S]*?<\/script>/gi, "")
+            .replace(/<style[\s\S]*?<\/style>/gi, "")
+            .replace(/简体中文/g, "");
+        const hasCjk = (text: string): boolean => /[\u4e00-\u9fff]/.test(text);
+
+        // 5) /i18n.json 双语字典、查询参数 Cookie 与响应头
+        try {
+            const zh = await call("GET", "/i18n.json");
+            const enHeader = await call("GET", "/i18n.json", {"Accept-Language": "en-US,en;q=0.9"});
+            const enQuery = await call("GET", "/i18n.json?lang=en-US", {"Accept-Language": "zh-CN"});
+            const zhQuery = await call("GET", "/i18n.json?lang=zh-CN", {"Cookie": "syfe_web_lang=en-US"});
+            const enCookie = await call("GET", "/i18n.json", {"Cookie": "a=1; syfe_web_lang=en-US", "Accept-Language": "zh-CN"});
+            const invalidQuery = await call("GET", "/i18n.json?lang=fr", {"Cookie": "syfe_web_lang=en-US"});
+            const jZh = JSON.parse(zh.text || "{}");
+            const jEn = JSON.parse(enHeader.text || "{}");
+            const jQuery = JSON.parse(enQuery.text || "{}");
+            const jZhQ = JSON.parse(zhQuery.text || "{}");
+            const jCookie = JSON.parse(enCookie.text || "{}");
+            const ok = zh.status === 200 && jZh.waiting === zhDict.waiting && zh.headers["content-language"] === "zh-CN"
+                && String(zh.headers["vary"] || "").toLowerCase().includes("accept-language") && String(zh.headers["vary"] || "").toLowerCase().includes("cookie")
+                && !zh.headers["set-cookie"]
+                && enHeader.status === 200 && jEn.waiting === enDict.waiting && jEn.enterPin === "Enter receive PIN" && enHeader.headers["content-language"] === "en-US"
+                && enQuery.status === 200 && jQuery.waiting === enDict.waiting && enQuery.headers["content-language"] === "en-US"
+                && String(enQuery.headers["set-cookie"] || "").includes("syfe_web_lang=en-US; Path=/; Max-Age=31536000; SameSite=Lax")
+                && zhQuery.status === 200 && jZhQ.waiting === zhDict.waiting && String(zhQuery.headers["set-cookie"] || "").includes("syfe_web_lang=zh-CN;")
+                && enCookie.status === 200 && jCookie.waiting === enDict.waiting && enCookie.headers["content-language"] === "en-US" && !enCookie.headers["set-cookie"]
+                && invalidQuery.status === 200 && JSON.parse(invalidQuery.text || "{}").waiting === enDict.waiting && !invalidQuery.headers["set-cookie"];
+            rec("http_i18n_negotiation_and_headers", ok, {
+                zh: [zh.status, zh.headers["content-language"], jZh.waiting],
+                enHeader: [enHeader.status, enHeader.headers["content-language"], jEn.waiting],
+                enQuery: [enQuery.status, enQuery.headers["set-cookie"]],
+                zhQuery: [zhQuery.status, zhQuery.headers["set-cookie"]],
+                enCookie: [enCookie.status, enCookie.headers["content-language"]],
+            });
+        } catch (e: any) {
+            rec("http_i18n_negotiation_and_headers", false, String(e?.stack || e));
+        }
+
+        // 6) 上传/下载页语言协商、Cookie 设置与 HEAD
+        try {
+            const zhUp = await call("GET", "/?mode=upload");
+            const enUp = await call("GET", "/?mode=upload", {"Accept-Language": "en-GB,en;q=0.9"});
+            const enUpQuery = await call("GET", "/?mode=upload&lang=en-US", {"Accept-Language": "zh-CN"});
+            const enDown = await call("GET", "/?mode=download&lang=en-US");
+            const headEn = await call("HEAD", "/?mode=upload&lang=en-US");
+            const ok = zhUp.status === 200 && zhUp.headers["content-language"] === "zh-CN" && zhUp.text.includes(`<html lang="zh-CN">`) && zhUp.text.includes("局域网互传 · 网页上传") && !zhUp.headers["set-cookie"]
+                && enUp.status === 200 && enUp.headers["content-language"] === "en-US" && enUp.text.includes(`<html lang="en-US">`) && enUp.text.includes("LAN Transfer · Web Upload") && enUp.text.includes("Start Upload") && enUp.text.includes(`data-web-lang="zh-CN"`) && !hasCjk(visible(enUp.text)) && !enUp.headers["set-cookie"]
+                && enUpQuery.status === 200 && String(enUpQuery.headers["set-cookie"] || "").includes("syfe_web_lang=en-US;")
+                && enDown.status === 200 && enDown.headers["content-language"] === "en-US" && enDown.text.includes("LAN Transfer · Web Download") && enDown.text.includes("Load Shared Files") && !hasCjk(visible(enDown.text))
+                && headEn.status === 200 && headEn.headers["content-language"] === "en-US" && headEn.buf.length === 0;
+            rec("http_pages_i18n_and_head", ok, {
+                zhUp: [zhUp.status, zhUp.headers["content-language"]],
+                enUp: [enUp.status, enUp.headers["content-language"], hasCjk(visible(enUp.text))],
+                enUpQuery: [enUpQuery.status, enUpQuery.headers["set-cookie"]],
+                enDown: [enDown.status, enDown.headers["content-language"], hasCjk(visible(enDown.text))],
+                headEn: [headEn.status, headEn.headers["content-language"], headEn.buf.length],
+            });
+        } catch (e: any) {
+            rec("http_pages_i18n_and_head", false, String(e?.stack || e));
+        }
+
+        // 7) 403 页中英双语与关闭网页互传后的 /i18n.json 行为
+        try {
+            testPlugin.config.lanTempReceiveEnabled = false;
+            const zh403 = await call("GET", "/?mode=upload");
+            const en403 = await call("GET", "/?mode=upload", {"Accept-Language": "en-US"});
+            testPlugin.config.lanTempWebShareEnabled = false;
+            const rootEn = await call("GET", "/", {"Accept-Language": "en-US"});
+            const i18nOffEn = await call("GET", "/i18n.json?lang=en-US");
+            const i18nOffZh = await call("GET", "/i18n.json");
+            const ok = zh403.status === 403 && zh403.headers["content-language"] === "zh-CN" && zh403.text.includes("本机尚未开启")
+                && en403.status === 403 && en403.headers["content-language"] === "en-US" && en403.text.includes("web uploads are temporarily unavailable") && en403.text.includes(`<html lang="en-US">`) && !hasCjk(visible(en403.text))
+                && rootEn.status === 403 && rootEn.headers["content-language"] === "en-US" && rootEn.text.includes("Web sharing is disabled.") && rootEn.text.includes("For local network use only") && !hasCjk(visible(rootEn.text))
+                && i18nOffEn.status === 403 && i18nOffEn.headers["content-language"] === "en-US" && String(i18nOffEn.headers["set-cookie"] || "").includes("syfe_web_lang=en-US;") && i18nOffEn.text.includes("Web sharing is disabled")
+                && i18nOffZh.status === 403 && i18nOffZh.headers["content-language"] === "zh-CN" && i18nOffZh.text.includes("网页互传未开启");
+            rec("http_forbidden_and_disabled_i18n", ok, {
+                zh403: [zh403.status, zh403.headers["content-language"]],
+                en403: [en403.status, en403.headers["content-language"], hasCjk(visible(en403.text))],
+                rootEn: [rootEn.status, rootEn.headers["content-language"], rootEn.text.includes("Web sharing is disabled.")],
+                i18nOffEn: [i18nOffEn.status, i18nOffEn.headers["set-cookie"], i18nOffEn.text.slice(0, 100)],
+                i18nOffZh: [i18nOffZh.status, i18nOffZh.text.slice(0, 100)],
+            });
+        } catch (e: any) {
+            rec("http_forbidden_and_disabled_i18n", false, String(e?.stack || e));
+        } finally {
+            testPlugin.config.lanTempWebShareEnabled = true;
+            testPlugin.config.lanTempReceiveEnabled = true;
+        }
+
+        // 8) Vary/Content-Language/CSP 与 POST 方法保护（i18n 路由）
+        try {
+            const getEn = await call("GET", "/i18n.json?lang=en-US");
+            const post = await call("POST", "/i18n.json?lang=en-US", {"Content-Length": "0"});
+            const csp = String(getEn.headers["content-security-policy"] || "");
+            const vary = String(getEn.headers["vary"] || "").toLowerCase();
+            const ok = getEn.status === 200 && vary.includes("accept-language") && vary.includes("cookie")
+                && String(getEn.headers["cache-control"] || "") === "no-store"
+                && getEn.headers["x-content-type-options"] === "nosniff"
+                && String(getEn.headers["content-type"] || "").startsWith("application/json")
+                && post.status === 405 && post.text.includes("Method not allowed")
+                && String(post.headers["x-content-type-options"] || "") === "nosniff"
+                && (csp === "" || csp.includes("default-src"));
+            rec("http_headers_and_method_guard", ok, {
+                status: getEn.status, vary: getEn.headers["vary"], cache: getEn.headers["cache-control"],
+                contentType: getEn.headers["content-type"], post: [post.status, post.text.slice(0, 80)],
+            });
+        } catch (e: any) {
+            rec("http_headers_and_method_guard", false, String(e?.stack || e));
+        }
+    } catch (e: any) {
+        rec("setup_failed", false, String(e?.stack || e));
+    } finally {
+        try { server?.closeAllConnections?.(); } catch { /* 忽略 */ }
+        try { server?.close?.(); } catch { /* 忽略 */ }
+        try { if (tmpDir) fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+    }
+    return {
+        ok: checks.length > 0 && checks.every(c => c.pass),
+        skipped: false,
+        platform: isMobileFrontend() ? "mobile" : "desktop",
+        checks,
+    };
+}
+
+/**
  * 计算接收进度统计：整体百分比、瞬时平滑速度、剩余时间、已完成文件数与当前接收文件。
  * prev 为上一次轮询样本；未提供时速度按 0 处理（等待下一轮计算）。
  * 累计字节少于 500 KiB 时不估算速度与剩余时间（与发送进度同口径，参考 LocalSend 8e999736）。
@@ -7196,19 +7513,125 @@ function streamLocalSendUploadChunk(
 
 // ===== 网页互传（参考 LocalSend Web Share）：GET /、/i18n.json 与上传/下载/403 页面 =====
 // 浏览器不需要安装客户端，也不需要客户端证书；页面沿用接收 PIN、自动接收、校验和、逐文件跳过/重命名与接收历史。
-const LOCAL_SEND_WEB_I18N: Record<string, string> = {
-    waiting: "等待接收方确认…",
-    enterPin: "请输入接收 PIN",
-    invalidPin: "PIN 错误，请重新输入",
-    tooManyAttempts: "PIN 尝试次数过多，请稍后再试",
-    rejected: "接收方拒绝了本次请求",
-    uploadRejected: "接收方拒绝了本次上传",
-    busy: "接收方正忙，请稍后重试",
-    files: "文件",
-    fileName: "文件名",
-    size: "大小",
-    dropHint: "选择或拖拽要发送的文件",
+const LOCAL_SEND_WEB_LANG_COOKIE = "syfe_web_lang";
+type LocalSendWebLang = "zh-CN" | "en-US";
+const LOCAL_SEND_WEB_I18N_BY_LANG: Record<LocalSendWebLang, Record<string, string>> = {
+    "zh-CN": {
+        waiting: "等待接收方确认…",
+        enterPin: "请输入接收 PIN",
+        invalidPin: "PIN 错误，请重新输入",
+        tooManyAttempts: "PIN 尝试次数过多，请稍后再试",
+        rejected: "接收方拒绝了本次请求",
+        uploadRejected: "接收方拒绝了本次上传",
+        busy: "接收方正忙，请稍后重试",
+        files: "文件",
+        fileName: "文件名",
+        size: "大小",
+        dropHint: "选择或拖拽要发送的文件",
+    },
+    "en-US": {
+        waiting: "Waiting for the receiver to confirm…",
+        enterPin: "Enter receive PIN",
+        invalidPin: "Incorrect PIN, please try again",
+        tooManyAttempts: "Too many PIN attempts, please try again later",
+        rejected: "The receiver rejected this request",
+        uploadRejected: "The receiver rejected this upload",
+        busy: "The receiver is busy, please try again later",
+        files: "Files",
+        fileName: "File name",
+        size: "Size",
+        dropHint: "Choose or drop files to send",
+    },
 };
+
+/** 0.6.662：解析/协商网页互传语言（?lang 优先，其次 Cookie，再按 Accept-Language，默认中文）。 */
+export function normalizeLocalSendWebLang(raw: any): LocalSendWebLang | "" {
+    const v = String(raw ?? "").trim().toLowerCase().replace(/_/g, "-");
+    if (!v) return "";
+    if (v === "zh" || v.startsWith("zh-")) return "zh-CN";
+    if (v === "en" || v.startsWith("en-")) return "en-US";
+    return "";
+}
+
+export function localSendWebLangFromCookie(cookieHeader: any): LocalSendWebLang | "" {
+    const raw = String(cookieHeader || "");
+    if (!raw) return "";
+    const pairs = raw.split(";");
+    for (const pair of pairs) {
+        const idx = pair.indexOf("=");
+        if (idx < 0) continue;
+        const name = pair.slice(0, idx).trim();
+        if (name !== LOCAL_SEND_WEB_LANG_COOKIE) continue;
+        let value = pair.slice(idx + 1).trim();
+        try { value = decodeURIComponent(value); } catch { /* 保留原值 */ }
+        const lang = normalizeLocalSendWebLang(value);
+        if (lang) return lang;
+    }
+    return "";
+}
+
+export function localSendWebLangFromAcceptLanguage(header: any): LocalSendWebLang | "" {
+    const raw = String(header || "").trim();
+    if (!raw) return "";
+    const entries = raw.split(",").map((part, index) => {
+        const pieces = part.trim().split(";");
+        const tag = String(pieces[0] || "").trim();
+        let q = 1;
+        for (let i = 1; i < pieces.length; i++) {
+            const param = String(pieces[i] || "").trim();
+            if (/^q\s*=/i.test(param)) {
+                const parsed = Number(param.split("=")[1]);
+                q = Number.isFinite(parsed) ? Math.max(0, Math.min(1, parsed)) : 0;
+            }
+        }
+        return {tag, q, index};
+    }).filter(e => e.tag);
+    entries.sort((a, b) => (b.q - a.q) || (a.index - b.index));
+    for (const entry of entries) {
+        if (entry.q <= 0) continue;
+        const lang = normalizeLocalSendWebLang(entry.tag);
+        if (lang) return lang;
+    }
+    return "";
+}
+
+export function resolveLocalSendWebLang(req: any, query?: URLSearchParams): {lang: LocalSendWebLang; explicit: boolean} {
+    const q = normalizeLocalSendWebLang(query && typeof query.get === "function" ? query.get("lang") : "");
+    if (q) return {lang: q, explicit: true};
+    const headers = req && req.headers ? req.headers : {};
+    const cookie = localSendWebLangFromCookie(headers.cookie || headers.Cookie || "");
+    if (cookie) return {lang: cookie, explicit: false};
+    const accept = localSendWebLangFromAcceptLanguage(headers["accept-language"] || headers["Accept-Language"] || "");
+    if (accept) return {lang: accept, explicit: false};
+    return {lang: "zh-CN", explicit: false};
+}
+
+function localSendWebLangSwitch(lang: LocalSendWebLang): string {
+    if (lang === "en-US") {
+        return `<span class="lang-switch"><a href="?lang=zh-CN" data-web-lang="zh-CN">简体中文</a><span class="lang-sep">·</span><span class="lang-current">English</span></span>`;
+    }
+    return `<span class="lang-switch"><span class="lang-current">简体中文</span><span class="lang-sep">·</span><a href="?lang=en-US" data-web-lang="en-US">English</a></span>`;
+}
+
+function localSendWebLangSwitchScript(): string {
+    return `(function () {
+  document.addEventListener("click", function (e) {
+    var node = e.target;
+    while (node && node !== document) {
+      if (node.getAttribute && node.getAttribute("data-web-lang")) {
+        e.preventDefault();
+        try {
+          var url = new URL(location.href);
+          url.searchParams.set("lang", node.getAttribute("data-web-lang"));
+          location.href = url.toString();
+        } catch (err) { /* 忽略 */ }
+        return;
+      }
+      node = node.parentNode;
+    }
+  });
+})();`;
+}
 
 // 0.6.661：网页互传 PWA 清单、图标与 Service Worker（参考 LocalSend Web manifest 与 Flutter Web 的 manifest / service worker 安装思路）。
 // 图标为内嵌 PNG（192/512，透明圆角蓝色底 + 白色双向箭头），移动端与桌面端均可直接返回，不依赖额外资源文件。
@@ -7223,7 +7646,7 @@ const LOCAL_SEND_WEB_PWA_SW_PATH = "/sw.js";
 const LOCAL_SEND_WEB_PWA_ICON_192_PATH = "/icons/icon-192.png";
 const LOCAL_SEND_WEB_PWA_ICON_512_PATH = "/icons/icon-512.png";
 const LOCAL_SEND_WEB_PWA_CACHE_PREFIX = "syfe-lan-web-";
-const LOCAL_SEND_WEB_PWA_CACHE_NAME = "syfe-lan-web-0.6.661";
+const LOCAL_SEND_WEB_PWA_CACHE_NAME = "syfe-lan-web-0.6.662";
 const LOCAL_SEND_WEB_PWA_ICON_192_B64 = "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";
 const LOCAL_SEND_WEB_PWA_ICON_512_B64 = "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";
 
@@ -7254,11 +7677,11 @@ function buildLocalSendWebManifest(): string {
 }
 
 function buildLocalSendWebServiceWorker(): string {
-    return `/* 局域网互传 Service Worker（0.6.661）：静态资源缓存优先，页面与翻译网络优先，上传/下载 API 一律直连 */
+    return `/* 局域网互传 Service Worker（0.6.662）：静态资源缓存优先，页面与翻译网络优先，上传/下载 API 一律直连 */
 var CACHE_NAME = ${JSON.stringify(LOCAL_SEND_WEB_PWA_CACHE_NAME)};
 var CACHE_PREFIX = ${JSON.stringify(LOCAL_SEND_WEB_PWA_CACHE_PREFIX)};
 var STATIC_PATHS = ${JSON.stringify([LOCAL_SEND_WEB_PWA_MANIFEST_PATH, LOCAL_SEND_WEB_PWA_MANIFEST_ALIAS_PATH, LOCAL_SEND_WEB_PWA_ICON_192_PATH, LOCAL_SEND_WEB_PWA_ICON_512_PATH])};
-var OFFLINE_HTML = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>局域网互传 · 离线</title><style>body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;background:#f4f6f8;color:#1f2328}.card{max-width:460px;margin:15vh auto 0;padding:24px;background:#fff;border:1px solid #e1e5ea;border-radius:12px;line-height:1.7}h1{font-size:20px;margin:0 0 8px}p{margin:0;color:#667085;font-size:14px}</style></head><body><div class="card"><h1>暂时无法连接接收方</h1><p>页面壳已从本机缓存打开。请确认已连接同一局域网且接收方正在运行，然后刷新页面重试。</p></div></body></html>';
+var OFFLINE_HTML = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>局域网互传 · 离线 / Offline</title><style>body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;background:#f4f6f8;color:#1f2328}.card{max-width:460px;margin:15vh auto 0;padding:24px;background:#fff;border:1px solid #e1e5ea;border-radius:12px;line-height:1.7}h1{font-size:20px;margin:0 0 8px}p{margin:0;color:#667085;font-size:14px}</style></head><body><div class="card"><h1>暂时无法连接接收方 / Unable to reach recipient</h1><p>页面壳已从本机缓存打开。请确认已连接同一局域网且接收方正在运行，然后刷新页面重试。<br>The app shell was loaded from local cache. Make sure you are on the same LAN and the receiver is running, then refresh.</p></div></body></html>';
 
 self.addEventListener("install", function (event) {
   event.waitUntil(
@@ -7519,13 +7942,13 @@ export function lanWebUploadProgressInfo(loaded: number, total: number): {loaded
 }
 
 /** 供自检/自动化测试：生成网页互传上传页 HTML（含校验不一致自动重试脚本）。 */
-export function getLanTempWebUploadHtmlForTest(plugin: any): string {
-    return buildLocalSendWebUploadHtml(plugin);
+export function getLanTempWebUploadHtmlForTest(plugin: any, lang: LocalSendWebLang = "zh-CN"): string {
+    return buildLocalSendWebUploadHtml(plugin, lang);
 }
 
 /** 供自检/自动化测试：生成网页互传下载页 HTML（含单文本共享内联预览）。 */
-export function getLanTempWebDownloadHtmlForTest(plugin: any): string {
-    return buildLocalSendWebDownloadHtml(plugin);
+export function getLanTempWebDownloadHtmlForTest(plugin: any, lang: LocalSendWebLang = "zh-CN"): string {
+    return buildLocalSendWebDownloadHtml(plugin, lang);
 }
 
 /** 创建（如不存在）并返回自定义网页模板目录；不支持本地文件系统时返回空串。 */
@@ -7572,11 +7995,16 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .drop:focus { outline: 2px solid #2563eb; outline-offset: 2px; }
 footer { margin-top: 16px; display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
 footer a { color: #2563eb; text-decoration: none; }
+.lang-switch { display: inline-flex; align-items: center; gap: 6px; }
+.lang-switch a { color: #2563eb; text-decoration: none; }
+.lang-switch .lang-sep { color: #98a2b3; }
+.lang-switch .lang-current { color: #667085; }
 `;
 
-function localSendWebShell(title: string, body: string, script = ""): string {
+function localSendWebShell(title: string, body: string, script = "", lang: LocalSendWebLang = "zh-CN"): string {
+    const htmlLang = lang === "en-US" ? "en-US" : "zh-CN";
     return `<!doctype html>
-<html lang="zh-CN">
+<html lang="${htmlLang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7587,57 +8015,73 @@ ${localSendWebPwaHead()}
 </head>
 <body>
 ${body}
-<script>${script ? `${script}\n` : ""}${LOCAL_SEND_WEB_PWA_REGISTER_SCRIPT}</script>
+<script>${script ? `${script}\n` : ""}${LOCAL_SEND_WEB_PWA_REGISTER_SCRIPT}
+${localSendWebLangSwitchScript()}</script>
 </body>
 </html>`;
 }
 
-function buildLocalSendWebForbiddenHtml(plugin: any, reason: string): string {
+function buildLocalSendWebForbiddenHtml(plugin: any, reason: string, lang: LocalSendWebLang = "zh-CN"): string {
+    const en = lang === "en-US";
+    const L = (zhText: string, enText: string): string => en ? enText : zhText;
     const body = `<div class="page">
   <div class="card" data-forbidden="1">
-    <h1>局域网互传</h1>
-    <div class="device">接收方：<span>${localSendWebEscapeHtml(lanDeviceDisplayName(plugin))}</span></div>
+    <h1>${L("局域网互传", "LAN Transfer")}</h1>
+    <div class="device">${L("接收方：", "Receiver: ")}<span>${localSendWebEscapeHtml(lanDeviceDisplayName(plugin))}</span></div>
     <div class="status err">${localSendWebEscapeHtml(reason)}</div>
-    <p class="hint">请在接收方设备的「局域网临时传送 → 接收文件」中开启「网页互传」，并开启「允许附近设备临时发送文件到本机」或点击「开始共享下载」后重试。若本机防火墙拦截了端口，请放行对应的局域网服务端口。</p>
-    <footer><span>仅限局域网内使用</span></footer>
+    <p class="hint">${L(
+        "请在接收方设备的「局域网临时传送 → 接收文件」中开启「网页互传」，并开启「允许附近设备临时发送文件到本机」或点击「开始共享下载」后重试。若本机防火墙拦截了端口，请放行对应的局域网服务端口。",
+        "On the receiving device, open LAN Transfer → Receive Files, enable Web Share, and then enable Allow nearby devices to send files to this device or click Start sharing downloads and try again. If a firewall is blocking the port, allow the corresponding LAN service port."
+    )}</p>
+    <footer><span>${L("仅限局域网内使用", "For local network use only")}</span>${localSendWebLangSwitch(lang)}</footer>
   </div>
 </div>`;
-    return localSendWebShell("局域网互传", body);
+    return localSendWebShell(L("局域网互传", "LAN Transfer"), body, "", lang);
 }
 
-function buildLocalSendWebUploadHtml(plugin: any): string {
+function buildLocalSendWebUploadHtml(plugin: any, lang: LocalSendWebLang = "zh-CN"): string {
+    const en = lang === "en-US";
+    const L = (zhText: string, enText: string): string => en ? enText : zhText;
     const deviceName = lanDeviceDisplayName(plugin);
     const body = `<div class="page">
   <div class="card">
-    <h1>局域网互传</h1>
-    <div class="device">接收方：<span id="device-name"></span></div>
-    <p class="hint">在同一局域网用浏览器直接发送文件到接收方。提交后会等待接收方确认；若接收方开启了自动接收则直接保存。接收 PIN、校验和、逐文件跳过/重命名与接收历史沿用接收方设置。</p>
+    <h1>${L("局域网互传", "LAN Transfer")}</h1>
+    <div class="device">${L("接收方：", "Receiver: ")}<span id="device-name"></span></div>
+    <p class="hint">${L(
+        "在同一局域网用浏览器直接发送文件到接收方。提交后会等待接收方确认；若接收方开启了自动接收则直接保存。接收 PIN、校验和、逐文件跳过/重命名与接收历史沿用接收方设置。",
+        "Send files directly to the receiver from a browser on the same LAN. After submitting, wait for the receiver to confirm; if auto-accept is enabled, files are saved immediately. Receive PIN, checksum verification, per-file skip/rename and receive history follow the receiver's settings."
+    )}</p>
     <div class="drop" id="drop-zone" role="button" tabindex="0">
-      <div id="drop-text">点击选择文件，或将文件/文件夹拖拽到页面任意位置</div>
-      <div class="hint" id="drop-hint">可一次选择或拖入多个文件，也支持拖入文件夹或点击下方「选择文件夹」（保留相对路径，最多 2000 个文件）；大文件按 8 MB 分片上传，网络抖动时自动从已接收位置续传；上传过程中可点击「取消上传」中止本次传输。</div>
+      <div id="drop-text">${L("点击选择文件，或将文件/文件夹拖拽到页面任意位置", "Click to choose files, or drag files/folders anywhere on the page")}</div>
+      <div class="hint" id="drop-hint">${L(
+          "可一次选择或拖入多个文件，也支持拖入文件夹或点击下方「选择文件夹」（保留相对路径，最多 2000 个文件）；大文件按 8 MB 分片上传，网络抖动时自动从已接收位置续传；上传过程中可点击「取消上传」中止本次传输。",
+          "Select or drop multiple files at once, or drop folders / click Choose Folder below (relative paths preserved, up to 2000 files). Large files are uploaded in 8 MB chunks and resume automatically from the received offset after network interruptions. Click Cancel Upload to stop the transfer."
+      )}</div>
     </div>
     <input id="file-input" type="file" multiple hidden>
     <input id="folder-input" type="file" webkitdirectory multiple hidden>
     <div class="row">
-      <button id="folder-btn" type="button" class="secondary">选择文件夹</button>
-      <span class="hint">文件夹内的文件会按原目录结构保存到接收方</span>
+      <button id="folder-btn" type="button" class="secondary">${L("选择文件夹", "Choose Folder")}</button>
+      <span class="hint">${L("文件夹内的文件会按原目录结构保存到接收方", "Files inside folders keep their relative directory structure on the receiver")}</span>
     </div>
     <div class="files" id="selected"></div>
     <div class="row">
-      <input id="pin" type="password" placeholder="接收 PIN（接收方未设置可留空）" autocomplete="off" maxlength="32">
-      <button id="upload-btn" type="button" disabled>开始上传</button>
-      <button id="cancel-btn" type="button" class="secondary" hidden>取消上传</button>
+      <input id="pin" type="password" placeholder="${L("接收 PIN（接收方未设置可留空）", "Receive PIN (leave empty if not set)")}" autocomplete="off" maxlength="32">
+      <button id="upload-btn" type="button" disabled>${L("开始上传", "Start Upload")}</button>
+      <button id="cancel-btn" type="button" class="secondary" hidden>${L("取消上传", "Cancel Upload")}</button>
     </div>
     <div id="status" class="status" role="status" aria-live="polite"></div>
     <div class="files" id="progress-list"></div>
   </div>
-  <footer><span>仅限局域网内使用</span></footer>
+  <footer><span>${L("仅限局域网内使用", "For local network use only")}</span>${localSendWebLangSwitch(lang)}</footer>
 </div>`;
     const script = `(function () {
+  var LANG = ${JSON.stringify(lang)};
+  function T(zh, en) { return LANG === "en-US" ? en : zh; }
   var DEVICE_NAME = ${localSendWebJsonLiteral(deviceName)};
   var $ = function (id) { return document.getElementById(id); };
   var deviceEl = $("device-name");
-  if (deviceEl) deviceEl.textContent = DEVICE_NAME || "局域网设备";
+  if (deviceEl) deviceEl.textContent = DEVICE_NAME || T("局域网设备", "LAN Device");
   var dropZone = $("drop-zone");
   var fileInput = $("file-input");
   var folderInput = $("folder-input");
@@ -7672,9 +8116,9 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     var totalSafe = Math.max(0, Number(total) || 0);
     var loadedRaw = Math.max(0, Number(loaded) || 0);
     var loadedSafe = totalSafe > 0 ? Math.min(totalSafe, loadedRaw) : 0;
-    if (totalSafe <= 0) return {percent: 0, label: "上传中…"};
+    if (totalSafe <= 0) return {percent: 0, label: T("上传中…", "Uploading…")};
     var percent = Math.min(100, Math.floor(loadedSafe / totalSafe * 100));
-    return {percent: percent, label: "上传中 " + percent + "%（" + fmtSize(loadedSafe) + " / " + fmtSize(totalSafe) + "）"};
+    return {percent: percent, label: T("上传中 ", "Uploading ") + percent + T("%（", "% (") + fmtSize(loadedSafe) + " / " + fmtSize(totalSafe) + T("）", ")")};
   }
   function setStatus(text, cls) {
     statusEl.textContent = text || "";
@@ -7702,12 +8146,12 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
   }
   function updateButton() {
     uploadBtn.disabled = busy || !selected.length;
-    uploadBtn.textContent = busy ? "正在上传…" : "开始上传";
+    uploadBtn.textContent = busy ? T("正在上传…", "Uploading…") : T("开始上传", "Start Upload");
     if (folderBtn) folderBtn.disabled = busy;
     if (cancelBtn) {
       cancelBtn.hidden = !busy;
       cancelBtn.disabled = !busy || uploadCancelled;
-      cancelBtn.textContent = uploadCancelled ? "正在取消…" : "取消上传";
+      cancelBtn.textContent = uploadCancelled ? T("正在取消…", "Canceling…") : T("取消上传", "Cancel Upload");
     }
   }
   function renderSelected() {
@@ -7728,7 +8172,7 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
         var rm = document.createElement("button");
         rm.type = "button";
         rm.className = "secondary";
-        rm.textContent = "移除";
+        rm.textContent = T("移除", "Remove");
         rm.addEventListener("click", function () {
           if (busy) return;
           selected.splice(idx, 1);
@@ -7794,17 +8238,17 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
       };
       xhr.onerror = function () {
         if (currentXhr === xhr) currentXhr = null;
-        reject(new Error("网络错误"));
+        reject(new Error(T("网络错误", "Network error")));
       };
       xhr.onabort = function () {
         if (currentXhr === xhr) currentXhr = null;
-        var err = new Error("上传已取消");
+        var err = new Error(T("上传已取消", "Upload canceled"));
         err.aborted = true;
         reject(err);
       };
       xhr.ontimeout = function () {
         if (currentXhr === xhr) currentXhr = null;
-        reject(new Error("上传超时"));
+        reject(new Error(T("上传超时", "Upload timed out")));
       };
       xhr.send(blob);
     });
@@ -7824,11 +8268,11 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     if (currentXhr) {
       try { currentXhr.abort(); } catch (e) { /* 忽略 */ }
     }
-    setStatus("正在取消上传，已发送的分片会由接收方丢弃…", "");
+    setStatus(T("正在取消上传，已发送的分片会由接收方丢弃…", "Canceling upload; sent chunks will be discarded by the receiver…"), "");
   }
   function markAllUnuploaded(files, text) {
     for (var i = 0; i < files.length; i++) {
-      if (!progressItems[i] || progressItems[i].status === "等待中" || progressItems[i].status === "上传中…") setProgress(i, text);
+      if (!progressItems[i] || progressItems[i].status === T("等待中", "Waiting") || progressItems[i].status === T("上传中…", "Uploading…")) setProgress(i, text);
     }
   }
   var dragDepth = 0;
@@ -7881,13 +8325,13 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
   }
   function acceptSummary(meta, addedCount, duplicates) {
     var parts = [];
-    if (duplicates) parts.push("忽略 " + duplicates + " 个重复文件");
-    if (meta.emptyDirs) parts.push("跳过 " + meta.emptyDirs + " 个空文件夹");
-    if (meta.unreadable) parts.push("跳过 " + meta.unreadable + " 个无法读取的文件");
-    if (meta.skippedDirs) parts.push("跳过 " + meta.skippedDirs + " 个无法读取的文件夹");
-    if (meta.truncated) parts.push("文件数超出上限 " + MAX_WEB_UPLOAD_FILES + "，仅保留前 " + MAX_WEB_UPLOAD_FILES + " 个");
-    if (addedCount && meta.directories) parts.push("已遍历 " + meta.directories + " 个文件夹");
-    return parts.length ? "（" + parts.join("，") + "）" : "";
+    if (duplicates) parts.push(T("忽略 ", "Ignored ") + duplicates + T(" 个重复文件", " duplicate file(s)"));
+    if (meta.emptyDirs) parts.push(T("跳过 ", "Skipped ") + meta.emptyDirs + T(" 个空文件夹", " empty folder(s)"));
+    if (meta.unreadable) parts.push(T("跳过 ", "Skipped ") + meta.unreadable + T(" 个无法读取的文件", " unreadable file(s)"));
+    if (meta.skippedDirs) parts.push(T("跳过 ", "Skipped ") + meta.skippedDirs + T(" 个无法读取的文件夹", " unreadable folder(s)"));
+    if (meta.truncated) parts.push(T("文件数超出上限 ", "File count exceeds ") + MAX_WEB_UPLOAD_FILES + T("，仅保留前 ", ", keeping the first ") + MAX_WEB_UPLOAD_FILES + T(" 个", ""));
+    if (addedCount && meta.directories) parts.push(T("已遍历 ", "Scanned ") + meta.directories + T(" 个文件夹", " folder(s)"));
+    return parts.length ? T("（", " (") + parts.join(T("，", ", ")) + T("）", ")") : "";
   }
   async function readDroppedEntry(entry, parentRel, out) {
     if (!entry) return;
@@ -7990,15 +8434,15 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
       renderSelected();
       var extra = acceptSummary(meta, addedCount, duplicates);
       if (addedCount) {
-        setStatus("已添加 " + addedCount + " 个文件，共已选择 " + selected.length + " 个文件（" + fmtSize(totalBytes(selected)) + "）" + extra + "。填写 PIN（如需）后点击「开始上传」。", "");
+        setStatus(T("已添加 ", "Added ") + addedCount + T(" 个文件，共已选择 ", " file(s), selected ") + selected.length + T(" 个文件（", " file(s) in total (") + fmtSize(totalBytes(selected)) + T("）", ")") + extra + T("。填写 PIN（如需）后点击「开始上传」。", ". Enter PIN if needed, then click Start Upload."), "");
       } else if (meta.truncated) {
-        setStatus("文件数已达上限 " + MAX_WEB_UPLOAD_FILES + " 个，未添加" + (duplicates ? "（忽略 " + duplicates + " 个重复文件）" : "") + "。", "err");
+        setStatus(T("文件数已达上限 ", "File limit reached: ") + MAX_WEB_UPLOAD_FILES + T(" 个，未添加", ", nothing added") + (duplicates ? T("（忽略 ", " (ignored ") + duplicates + T(" 个重复文件）", " duplicate file(s))") : "") + T("。", "."), "err");
       } else if (duplicates) {
-        setStatus("拖入的文件已在选择列表中" + (extra ? extra : "") + "。", "");
+        setStatus(T("拖入的文件已在选择列表中", "Dropped files are already in the selection") + (extra ? extra : "") + T("。", "."), "");
       } else if (meta.emptyDirs || meta.unreadable || meta.skippedDirs) {
-        setStatus("未发现可上传的文件" + extra + "。请拖入包含文件的文件夹或选择文件。", "err");
+        setStatus(T("未发现可上传的文件", "No files available to upload") + extra + T("。请拖入包含文件的文件夹或选择文件。", ". Drop a folder containing files or choose files."), "err");
       } else if (meta.directories) {
-        setStatus("文件夹内没有可上传的文件。", "err");
+        setStatus(T("文件夹内没有可上传的文件。", "The folder contains no files available to upload."), "err");
       }
       return {accepted: addedCount, duplicates: duplicates, skippedDirs: meta.skippedDirs, emptyDirs: meta.emptyDirs, unreadable: meta.unreadable, truncated: meta.truncated, directories: meta.directories, total: selected.length};
     }
@@ -8012,11 +8456,11 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     renderSelected();
     var extra2 = acceptSummary(meta, selected.length, 0);
     if (selected.length) {
-      setStatus("已选择 " + selected.length + " 个文件，共 " + fmtSize(totalBytes(selected)) + "。" + extra2 + "填写 PIN（如需）后点击「开始上传」。", "");
+      setStatus(T("已选择 ", "Selected ") + selected.length + T(" 个文件，共 ", " file(s), total ") + fmtSize(totalBytes(selected)) + T("。", ".") + extra2 + T("填写 PIN（如需）后点击「开始上传」。", "Enter PIN if needed, then click Start Upload."), "");
     } else if (meta.truncated) {
-      setStatus("文件夹内文件超过上限 " + MAX_WEB_UPLOAD_FILES + " 个，请减少后重试。", "err");
+      setStatus(T("文件夹内文件超过上限 ", "Folder contains more than ") + MAX_WEB_UPLOAD_FILES + T(" 个，请减少后重试。", " files, please reduce and try again."), "err");
     } else if (meta.emptyDirs || meta.unreadable || meta.skippedDirs) {
-      setStatus("未发现可上传的文件" + extra2 + "。请选择包含文件的文件夹或文件。", "err");
+      setStatus(T("未发现可上传的文件", "No files available to upload") + extra2 + T("。请选择包含文件的文件夹或文件。", ". Please choose a folder containing files or individual files."), "err");
     } else {
       setStatus("", "");
     }
@@ -8026,7 +8470,7 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     if (busy || scanning) {
       var hasAny = false;
       try { hasAny = !!(dataTransfer && ((dataTransfer.items && dataTransfer.items.length) || (dataTransfer.files && dataTransfer.files.length))); } catch (e) { hasAny = false; }
-      if (hasAny) setStatus(busy ? "正在上传，请等待本次上传完成后再拖入新文件。" : "正在读取拖入的文件，请稍候…", "err");
+      if (hasAny) setStatus(busy ? T("正在上传，请等待本次上传完成后再拖入新文件。", "Upload in progress. Please wait for it to finish before dropping new files.") : T("正在读取拖入的文件，请稍候…", "Reading dropped files, please wait…"), "err");
       return {accepted: 0, duplicates: 0, skippedDirs: 0, emptyDirs: 0, unreadable: 0, truncated: false, total: selected.length, busy: busy || scanning};
     }
     scanning = true;
@@ -8085,11 +8529,11 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     try {
       Promise.resolve(handleDrop(e.dataTransfer)).catch(function (err) {
         scanning = false;
-        setStatus("读取拖入内容失败：" + (err && err.message ? err.message : err) + "。请重试或点击选择文件。", "err");
+        setStatus(T("读取拖入内容失败：", "Failed to read dropped content: ") + (err && err.message ? err.message : err) + T("。请重试或点击选择文件。", ". Please try again or click to choose files."), "err");
       });
     } catch (err) {
       scanning = false;
-      setStatus("读取拖入内容失败：" + (err && err.message ? err.message : err) + "。请重试或点击选择文件。", "err");
+      setStatus(T("读取拖入内容失败：", "Failed to read dropped content: ") + (err && err.message ? err.message : err) + T("。请重试或点击选择文件。", ". Please try again or click to choose files."), "err");
     }
   });
   pinEl.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); startUploadSafe(); } });
@@ -8106,14 +8550,14 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
   async function startUpload() {
     if (busy) return;
     var files = selected.slice();
-    if (!files.length) { setStatus("请先选择要上传的文件。", "err"); return; }
+    if (!files.length) { setStatus(T("请先选择要上传的文件。", "Please choose files to upload first."), "err"); return; }
     busy = true;
     uploadCancelled = false;
     currentXhr = null;
     prepareAbort = null;
     activeSessionId = "";
     updateButton();
-    progressItems = files.map(function (f) { return { name: f.rel || f.name, size: f.size, status: "等待中" }; });
+    progressItems = files.map(function (f) { return { name: f.rel || f.name, size: f.size, status: T("等待中", "Waiting") }; });
     renderProgress();
     var total = totalBytes(files);
     var pin = pinEl.value.trim();
@@ -8129,7 +8573,7 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
       };
     }
     var info = {
-      alias: "网页浏览器",
+      alias: T("网页浏览器", "Web Browser"),
       version: "2.2",
       deviceModel: "Web Browser",
       deviceType: "web",
@@ -8138,7 +8582,7 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
       protocol: location.protocol.replace(":", ""),
       download: false
     };
-    setStatus("正在提交文件清单，等待接收方确认…", "");
+    setStatus(T("正在提交文件清单，等待接收方确认…", "Submitting file list, waiting for the receiver to confirm…"), "");
     var prepareBody = JSON.stringify({ info: info, files: filesDto });
     var firstAttempt = true;
     var resp = null;
@@ -8157,31 +8601,31 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
         resp = await fetch(prepareUrl, prepareOpts);
       } catch (e) {
         if (uploadCancelled) {
-          markAllUnuploaded(files, "已取消");
-          setStatus("已取消上传。", "");
+          markAllUnuploaded(files, T("已取消", "Canceled"));
+          setStatus(T("已取消上传。", "Upload canceled."), "");
           finishUpload();
           return;
         }
-        setStatus("提交文件清单失败：" + (e && e.message ? e.message : e) + "（请确认仍在同一局域网且服务未被关闭）", "err");
+        setStatus(T("提交文件清单失败：", "Failed to submit file list: ") + (e && e.message ? e.message : e) + T("（请确认仍在同一局域网且服务未被关闭）", " (make sure you are still on the same LAN and the service is still running)"), "err");
         finishUpload();
         return;
       }
       if (uploadCancelled) {
-        markAllUnuploaded(files, "已取消");
-        setStatus("已取消上传。", "");
+        markAllUnuploaded(files, T("已取消", "Canceled"));
+        setStatus(T("已取消上传。", "Upload canceled."), "");
         finishUpload();
         return;
       }
       if (resp.status === 401) {
         var newPin = "";
         try {
-          newPin = window.prompt("请输入接收 PIN" + (firstAttempt ? "" : "\\nPIN 错误，请重新输入"));
+          newPin = window.prompt(T("请输入接收 PIN", "Enter receive PIN") + (firstAttempt ? "" : T("\\nPIN 错误，请重新输入", " - Incorrect PIN, please try again")));
         } catch (promptErr) {
           newPin = null;
         }
         if (!newPin) {
-          for (var s = 0; s < files.length; s++) setProgress(s, "未上传");
-          setStatus("需要接收 PIN，或 PIN 错误。请输入正确的接收 PIN 后重试。", "err");
+          for (var s = 0; s < files.length; s++) setProgress(s, T("未上传", "Not uploaded"));
+          setStatus(T("需要接收 PIN，或 PIN 错误。请输入正确的接收 PIN 后重试。", "Receive PIN required or incorrect. Enter the correct receive PIN and try again."), "err");
           pinEl.focus();
           finishUpload();
           return;
@@ -8189,56 +8633,56 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
         pin = String(newPin).trim();
         pinEl.value = pin;
         firstAttempt = false;
-        for (var sRetry = 0; sRetry < files.length; sRetry++) setProgress(sRetry, "等待中");
-        setStatus("正在提交文件清单，等待接收方确认…", "");
+        for (var sRetry = 0; sRetry < files.length; sRetry++) setProgress(sRetry, T("等待中", "Waiting"));
+        setStatus(T("正在提交文件清单，等待接收方确认…", "Submitting file list, waiting for the receiver to confirm…"), "");
         continue;
       }
       if (resp.status === 429) {
-        for (var s2 = 0; s2 < files.length; s2++) setProgress(s2, "未上传");
-        setStatus("PIN 尝试次数过多，请稍后再试。", "err");
+        for (var s2 = 0; s2 < files.length; s2++) setProgress(s2, T("未上传", "Not uploaded"));
+        setStatus(T("PIN 尝试次数过多，请稍后再试。", "Too many PIN attempts, please try again later."), "err");
         finishUpload();
         return;
       }
       break;
     }
     if (resp.status === 403) {
-      var rejMsg = "接收方拒绝了本次上传。";
+      var rejMsg = T("接收方拒绝了本次上传。", "The receiver rejected this upload.");
       try {
         var rej = await resp.json();
-        if (rej && rej.error === "Timed out") rejMsg = "等待接收方确认超时，请重试。";
-        else if (rej && rej.error === "No files provided") rejMsg = "文件清单为空。";
-        else if (rej && rej.error === "Rejected") rejMsg = "接收方拒绝了本次上传。";
+        if (rej && rej.error === "Timed out") rejMsg = T("等待接收方确认超时，请重试。", "Timed out waiting for the receiver to confirm, please try again.");
+        else if (rej && rej.error === "No files provided") rejMsg = T("文件清单为空。", "File list is empty.");
+        else if (rej && rej.error === "Rejected") rejMsg = T("接收方拒绝了本次上传。", "The receiver rejected this upload.");
       } catch (e2) { /* 忽略非 JSON 响应 */ }
-      for (var s3 = 0; s3 < files.length; s3++) setProgress(s3, "未上传");
+      for (var s3 = 0; s3 < files.length; s3++) setProgress(s3, T("未上传", "Not uploaded"));
       setStatus(rejMsg, "err");
       finishUpload();
       return;
     }
     if (resp.status === 409) {
-      for (var s4 = 0; s4 < files.length; s4++) setProgress(s4, "未上传");
-      setStatus("接收方正忙，请稍后重试。", "err");
+      for (var s4 = 0; s4 < files.length; s4++) setProgress(s4, T("未上传", "Not uploaded"));
+      setStatus(T("接收方正忙，请稍后重试。", "The receiver is busy, please try again later."), "err");
       finishUpload();
       return;
     }
     if (resp.status === 413) {
       var bigMsg = "";
       try { var big = await resp.json(); bigMsg = big && big.error ? big.error : ""; } catch (e3) { /* 忽略 */ }
-      for (var s5 = 0; s5 < files.length; s5++) setProgress(s5, "未上传");
-      setStatus("文件超出限制：" + (bigMsg || "文件数量或大小超过接收方上限"), "err");
+      for (var s5 = 0; s5 < files.length; s5++) setProgress(s5, T("未上传", "Not uploaded"));
+      setStatus(T("文件超出限制：", "File limit exceeded: ") + (bigMsg || T("文件数量或大小超过接收方上限", "File count or size exceeds the receiver's limit")), "err");
       finishUpload();
       return;
     }
     if (resp.status === 204) {
-      for (var s6 = 0; s6 < files.length; s6++) setProgress(s6, "已跳过");
-      setStatus("接收方跳过了全部文件。", "");
+      for (var s6 = 0; s6 < files.length; s6++) setProgress(s6, T("已跳过", "Skipped"));
+      setStatus(T("接收方跳过了全部文件。", "The receiver skipped all files."), "");
       finishUpload();
       return;
     }
     if (!resp.ok) {
       var errMsg = "";
       try { var errJson = await resp.json(); errMsg = errJson && errJson.error ? errJson.error : ""; } catch (e4) { /* 忽略 */ }
-      for (var s7 = 0; s7 < files.length; s7++) setProgress(s7, "未上传");
-      setStatus("接收方未接受上传（HTTP " + resp.status + (errMsg ? "：" + errMsg : "") + "）。", "err");
+      for (var s7 = 0; s7 < files.length; s7++) setProgress(s7, T("未上传", "Not uploaded"));
+      setStatus(T("接收方未接受上传（HTTP ", "The receiver did not accept the upload (HTTP ") + resp.status + (errMsg ? T("：", ": ") + errMsg : "") + T("）。", ")."), "err");
       finishUpload();
       return;
     }
@@ -8246,16 +8690,16 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     try {
       data = await resp.json();
     } catch (parseErr) {
-      for (var s8 = 0; s8 < files.length; s8++) setProgress(s8, "未上传");
-      setStatus("提交文件清单失败：接收方返回了无法解析的响应（HTTP " + resp.status + "）。请重试。", "err");
+      for (var s8 = 0; s8 < files.length; s8++) setProgress(s8, T("未上传", "Not uploaded"));
+      setStatus(T("提交文件清单失败：接收方返回了无法解析的响应（HTTP ", "Failed to submit file list: unparseable receiver response (HTTP ") + resp.status + T("）。请重试。", "). Please try again."), "err");
       finishUpload();
       return;
     }
     var sessionId = data && typeof data.sessionId === "string" ? data.sessionId.trim() : "";
     var tokens = data && data.files && typeof data.files === "object" && !Array.isArray(data.files) ? data.files : null;
     if (!sessionId || !tokens) {
-      for (var s9 = 0; s9 < files.length; s9++) setProgress(s9, "未上传");
-      setStatus("提交文件清单失败：接收方未返回有效上传会话。请重试。", "err");
+      for (var s9 = 0; s9 < files.length; s9++) setProgress(s9, T("未上传", "Not uploaded"));
+      setStatus(T("提交文件清单失败：接收方未返回有效上传会话。请重试。", "Failed to submit file list: receiver returned no valid upload session. Please try again."), "err");
       finishUpload();
       return;
     }
@@ -8263,8 +8707,8 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     if (uploadCancelled) {
       activeSessionId = "";
       notifyServerCancel(sessionId);
-      markAllUnuploaded(files, "已取消");
-      setStatus("已取消上传。", "");
+      markAllUnuploaded(files, T("已取消", "Canceled"));
+      setStatus(T("已取消上传。", "Upload canceled."), "");
       finishUpload();
       return;
     }
@@ -8279,11 +8723,11 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
       var token = tokens[fileId];
       if (!token) {
         skipCount++;
-        setProgress(k, "已跳过");
+        setProgress(k, T("已跳过", "Skipped"));
         continue;
       }
-      setProgress(k, "上传中…");
-      setStatus("正在上传 " + (k + 1) + "/" + files.length + "：" + (files[k].rel || files[k].name) + "（已完成 " + doneCount + "/" + files.length + "）", "");
+      setProgress(k, T("上传中…", "Uploading…"));
+      setStatus(T("正在上传 ", "Uploading ") + (k + 1) + "/" + files.length + T("：", ": ") + (files[k].rel || files[k].name) + T("（已完成 ", " (completed ") + doneCount + "/" + files.length + T("）", ")"), "");
       try {
         var upDone = false;
         var upLastErr = null;
@@ -8302,18 +8746,18 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
                 return function (loaded, sentTotal) {
                   var absoluteLoaded = Math.min(upTotal, chunkOffset + (Number(loaded) || 0));
                   var info = uploadProgressInfo(absoluteLoaded, upTotal);
-                  var label = upTotal > 0 && info.percent >= 100 ? "已发送，等待接收方校验…" : info.label;
+                  var label = upTotal > 0 && info.percent >= 100 ? T("已发送，等待接收方校验…", "Sent, waiting for receiver verification…") : info.label;
                   if (!progressItems[k] || progressItems[k].status === label) return;
                   setProgress(k, label);
-                  setStatus("正在上传 " + (k + 1) + "/" + files.length + "：" + (files[k].rel || files[k].name) + "（" + label + "，已完成 " + doneCount + "/" + files.length + "）", "");
+                  setStatus(T("正在上传 ", "Uploading ") + (k + 1) + "/" + files.length + T("：", ": ") + (files[k].rel || files[k].name) + T("（", " (") + label + T("，已完成 ", ", completed ") + doneCount + "/" + files.length + T("）", ")"), "");
                 };
               })(upOffset));
             } catch (netErr) {
               if (uploadCancelled || (netErr && netErr.aborted)) throw netErr;
               chunkRetries++;
-              if (chunkRetries > 3) throw new Error("分片上传失败：" + (netErr && netErr.message ? netErr.message : netErr));
-              setProgress(k, "分片上传中断，将从 " + fmtSize(upOffset) + " 续传重试 " + chunkRetries + "/3…");
-              setStatus("正在上传 " + (k + 1) + "/" + files.length + "：" + (files[k].rel || files[k].name) + "（网络中断，从 " + fmtSize(upOffset) + " 续传重试 " + chunkRetries + "/3）", "");
+              if (chunkRetries > 3) throw new Error(T("分片上传失败：", "Chunk upload failed: ") + (netErr && netErr.message ? netErr.message : netErr));
+              setProgress(k, T("分片上传中断，将从 ", "Chunk upload interrupted, resuming from ") + fmtSize(upOffset) + T(" 续传重试 ", ", retry ") + chunkRetries + "/3…");
+              setStatus(T("正在上传 ", "Uploading ") + (k + 1) + "/" + files.length + T("：", ": ") + (files[k].rel || files[k].name) + T("（网络中断，从 ", " (network interrupted, resuming from ") + fmtSize(upOffset) + T(" 续传重试 ", ", retry ") + chunkRetries + T("/3）", "/3)"), "");
               await new Promise(function (resolve) { setTimeout(resolve, 300 * chunkRetries); });
               continue;
             }
@@ -8327,7 +8771,7 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
                 chunkRetries = 0;
               } else {
                 chunkRetries++;
-                if (chunkRetries > 3) throw new Error("分片上传进度停滞");
+                if (chunkRetries > 3) throw new Error(T("分片上传进度停滞", "Chunk upload progress stalled"));
                 await new Promise(function (resolve) { setTimeout(resolve, 300 * chunkRetries); });
               }
               continue;
@@ -8339,7 +8783,7 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
                 chunkRetries = 0;
               } else {
                 chunkRetries++;
-                if (chunkRetries > 3) throw new Error("分片偏移不一致");
+                if (chunkRetries > 3) throw new Error(T("分片偏移不一致", "Chunk offset mismatch"));
                 await new Promise(function (resolve) { setTimeout(resolve, 300 * chunkRetries); });
               }
               continue;
@@ -8353,32 +8797,32 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
               var srvMax = Math.max(srvAttempt, Number(upData.maxAttempts) || 3);
               if (srvAttempt < srvMax) {
                 upLastErr = new Error("Checksum mismatch");
-                setProgress(k, "校验不一致，重试 " + (srvAttempt + 1) + "/" + srvMax + "…");
-                setStatus("正在上传 " + (k + 1) + "/" + files.length + "：" + (files[k].rel || files[k].name) + "（校验不一致，自动重试 " + (srvAttempt + 1) + "/" + srvMax + "）", "");
+                setProgress(k, T("校验不一致，重试 ", "Checksum mismatch, retrying ") + (srvAttempt + 1) + "/" + srvMax + "…");
+                setStatus(T("正在上传 ", "Uploading ") + (k + 1) + "/" + files.length + T("：", ": ") + (files[k].rel || files[k].name) + T("（校验不一致，自动重试 ", " (checksum mismatch, auto retry ") + (srvAttempt + 1) + "/" + srvMax + T("）", ")"), "");
                 break;
               }
             }
-            throw new Error("HTTP " + up.status + (upMsg ? "：" + upMsg : ""));
+            throw new Error("HTTP " + up.status + (upMsg ? T("：", ": ") + upMsg : ""));
           }
         }
-        if (!upDone) throw upLastErr || new Error("上传未完成");
+        if (!upDone) throw upLastErr || new Error(T("上传未完成", "Upload incomplete"));
         doneCount++;
-        setProgress(k, "已完成");
+        setProgress(k, T("已完成", "Completed"));
       } catch (e6) {
         if (uploadCancelled || (e6 && e6.aborted)) {
           cancelCount++;
-          setProgress(k, "已取消");
+          setProgress(k, T("已取消", "Canceled"));
           break;
         }
         failCount++;
-        setProgress(k, "失败：" + (e6 && e6.message ? e6.message : e6));
+        setProgress(k, T("失败：", "Failed: ") + (e6 && e6.message ? e6.message : e6));
       }
     }
     if (uploadCancelled) {
       for (var c = 0; c < files.length; c++) {
-        if (progressItems[c] && progressItems[c].status === "等待中") {
+        if (progressItems[c] && progressItems[c].status === T("等待中", "Waiting")) {
           cancelCount++;
-          setProgress(c, "已取消");
+          setProgress(c, T("已取消", "Canceled"));
         }
       }
       if (cancelCount > 0 && activeSessionId) {
@@ -8388,16 +8832,16 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
       }
     }
     if (uploadCancelled && cancelCount > 0) {
-      setStatus("已取消上传：已完成 " + doneCount + " 个" + (cancelCount ? "，取消 " + cancelCount + " 个" : "") + (skipCount ? "，跳过 " + skipCount + " 个" : "") + "。", "");
+      setStatus(T("已取消上传：已完成 ", "Upload canceled: completed ") + doneCount + T(" 个", "") + (cancelCount ? T("，取消 ", ", canceled ") + cancelCount + T(" 个", "") : "") + (skipCount ? T("，跳过 ", ", skipped ") + skipCount + T(" 个", "") : "") + T("。", "."), "");
     } else if (!failCount && !skipCount) {
-      setStatus("上传完成：" + doneCount + " 个文件，共 " + fmtSize(total) + "。", "ok");
+      setStatus(T("上传完成：", "Upload complete: ") + doneCount + T(" 个文件，共 ", " file(s), total ") + fmtSize(total) + T("。", "."), "ok");
     } else if (!failCount) {
-      setStatus("上传完成：" + doneCount + " 个文件" + (skipCount ? "，跳过 " + skipCount + " 个" : "") + "。", "ok");
+      setStatus(T("上传完成：", "Upload complete: ") + doneCount + T(" 个文件", " file(s)") + (skipCount ? T("，跳过 ", ", skipped ") + skipCount + T(" 个", "") : "") + T("。", "."), "ok");
     } else {
-      setStatus("上传结束：成功 " + doneCount + " 个，失败 " + failCount + " 个" + (skipCount ? "，跳过 " + skipCount + " 个" : "") + "。", "err");
+      setStatus(T("上传结束：成功 ", "Upload finished: succeeded ") + doneCount + T(" 个，失败 ", " file(s), failed ") + failCount + T(" 个", "") + (skipCount ? T("，跳过 ", ", skipped ") + skipCount + T(" 个", "") : "") + T("。", "."), "err");
     }
     } catch (e7) {
-      setStatus("上传过程发生异常：" + (e7 && e7.message ? e7.message : e7) + "。请重试。", "err");
+      setStatus(T("上传过程发生异常：", "Upload exception: ") + (e7 && e7.message ? e7.message : e7) + T("。请重试。", ". Please try again."), "err");
     } finally {
       finishUpload();
     }
@@ -8405,11 +8849,11 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
   function startUploadSafe() {
     try {
       Promise.resolve(startUpload()).catch(function (err) {
-        setStatus("上传失败：" + (err && err.message ? err.message : err) + "。请重试。", "err");
+        setStatus(T("上传失败：", "Upload failed: ") + (err && err.message ? err.message : err) + T("。请重试。", ". Please try again."), "err");
         if (busy) finishUpload();
       });
     } catch (err2) {
-      setStatus("上传失败：" + (err2 && err2.message ? err2.message : err2) + "。请重试。", "err");
+      setStatus(T("上传失败：", "Upload failed: ") + (err2 && err2.message ? err2.message : err2) + T("。请重试。", ". Please try again."), "err");
       if (busy) finishUpload();
     }
   }
@@ -8453,26 +8897,31 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     }
   };
 })();`;
-    return localSendWebShell("局域网互传 · 网页上传", body, script);
+    return localSendWebShell(L("局域网互传 · 网页上传", "LAN Transfer · Web Upload"), body, script, lang);
 }
 
-function buildLocalSendWebDownloadHtml(plugin: any): string {
+function buildLocalSendWebDownloadHtml(plugin: any, lang: LocalSendWebLang = "zh-CN"): string {
+    const en = lang === "en-US";
+    const L = (zhText: string, enText: string): string => en ? enText : zhText;
     const deviceName = lanDeviceDisplayName(plugin);
     const uploadLink = lanTempReceiveEnabled(plugin)
-        ? `<footer><a href="/?mode=upload">改用网页上传文件给接收方</a><span>仅限局域网内使用</span></footer>`
-        : `<footer><span>仅限局域网内使用</span></footer>`;
+        ? `<footer><a href="/?mode=upload">${L("改用网页上传文件给接收方", "Upload files to the receiver instead")}</a><span>${L("仅限局域网内使用", "For local network use only")}</span>${localSendWebLangSwitch(lang)}</footer>`
+        : `<footer><span>${L("仅限局域网内使用", "For local network use only")}</span>${localSendWebLangSwitch(lang)}</footer>`;
     const body = `<div class="page">
   <div class="card">
-    <h1>局域网互传</h1>
-    <div class="device">共享方：<span id="device-name"></span></div>
-    <p class="hint">从接收方共享的文件列表中选择要下载的文件。若共享方设置了接收 PIN，请输入正确的 PIN 后刷新列表。</p>
+    <h1>${L("局域网互传", "LAN Transfer")}</h1>
+    <div class="device">${L("共享方：", "Sharer: ")}<span id="device-name"></span></div>
+    <p class="hint">${L(
+        "从接收方共享的文件列表中选择要下载的文件。若共享方设置了接收 PIN，请输入正确的 PIN 后刷新列表。",
+        "Choose files to download from the list shared by the sharer. If the sharer set a receive PIN, enter the correct PIN and reload the list."
+    )}</p>
     <form id="download-form" class="row" autocomplete="off">
-      <input id="pin" type="password" placeholder="接收 PIN（共享方未设置可留空）" maxlength="32" autocomplete="off">
-      <button id="load-btn" type="submit">加载共享文件</button>
+      <input id="pin" type="password" placeholder="${L("接收 PIN（共享方未设置可留空）", "Receive PIN (leave empty if not set)")}" maxlength="32" autocomplete="off">
+      <button id="load-btn" type="submit">${L("加载共享文件", "Load Shared Files")}</button>
     </form>
-    <div id="status" class="status" role="status" aria-live="polite">正在连接共享方…</div>
+    <div id="status" class="status" role="status" aria-live="polite">${L("正在连接共享方…", "Connecting to the sharer…")}</div>
     <div id="text-preview" class="preview" hidden>
-      <div class="preview-head"><span>文本预览</span><button id="copy-preview" type="button" class="secondary">复制文本</button></div>
+      <div class="preview-head"><span>${L("文本预览", "Text Preview")}</span><button id="copy-preview" type="button" class="secondary">${L("复制文本", "Copy Text")}</button></div>
       <pre id="preview-text" class="preview-text"></pre>
     </div>
     <div id="file-list" class="files"></div>
@@ -8480,10 +8929,12 @@ function buildLocalSendWebDownloadHtml(plugin: any): string {
   ${uploadLink}
 </div>`;
     const script = `(function () {
+  var LANG = ${JSON.stringify(lang)};
+  function T(zh, en) { return LANG === "en-US" ? en : zh; }
   var DEVICE_NAME = ${localSendWebJsonLiteral(deviceName)};
   var $ = function (id) { return document.getElementById(id); };
   var deviceEl = $("device-name");
-  if (deviceEl) deviceEl.textContent = DEVICE_NAME || "局域网设备";
+  if (deviceEl) deviceEl.textContent = DEVICE_NAME || T("局域网设备", "LAN Device");
   var form = $("download-form");
   var pinEl = $("pin");
   var loadBtn = $("load-btn");
@@ -8522,7 +8973,7 @@ function buildLocalSendWebDownloadHtml(plugin: any): string {
     var value = typeof text === "string" ? text : "";
     if (previewText) previewText.textContent = value;
     if (previewBox) previewBox.hidden = !value;
-    if (copyPreviewBtn) copyPreviewBtn.textContent = "复制文本";
+    if (copyPreviewBtn) copyPreviewBtn.textContent = T("复制文本", "Copy Text");
   }
   function fallbackCopyText(text) {
     try {
@@ -8542,8 +8993,8 @@ function buildLocalSendWebDownloadHtml(plugin: any): string {
     if (!text) return;
     var done = function () {
       if (!copyPreviewBtn) return;
-      copyPreviewBtn.textContent = "已复制";
-      setTimeout(function () { if (copyPreviewBtn) copyPreviewBtn.textContent = "复制文本"; }, 1500);
+      copyPreviewBtn.textContent = T("已复制", "Copied");
+      setTimeout(function () { if (copyPreviewBtn) copyPreviewBtn.textContent = T("复制文本", "Copy Text"); }, 1500);
     };
     if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
       navigator.clipboard.writeText(text).then(done, function () { fallbackCopyText(text); done(); });
@@ -8558,7 +9009,7 @@ function buildLocalSendWebDownloadHtml(plugin: any): string {
     var ids = Object.keys(filesObj || {});
     if (!ids.length) {
       setPreviewText("");
-      setStatus("共享方的文件列表为空。", "");
+      setStatus(T("共享方的文件列表为空。", "The sharer's file list is empty."), "");
       return;
     }
     var singlePreview = "";
@@ -8584,7 +9035,7 @@ function buildLocalSendWebDownloadHtml(plugin: any): string {
       meta.textContent = fmtSize(size);
       var link = document.createElement("a");
       link.className = "btn";
-      link.textContent = "下载";
+      link.textContent = T("下载", "Download");
       link.href = "/api/localsend/v2/download?sessionId=" + encodeURIComponent(sessionId) + "&fileId=" + encodeURIComponent(fid);
       link.setAttribute("download", f.fileName || "");
       row.appendChild(name);
@@ -8592,14 +9043,14 @@ function buildLocalSendWebDownloadHtml(plugin: any): string {
       row.appendChild(link);
       listEl.appendChild(row);
     }
-    setStatus("共 " + ids.length + " 个共享文件，合计 " + fmtSize(total) + "。", "ok");
+    setStatus(T("共 ", "Total ") + ids.length + T(" 个共享文件，合计 ", " shared file(s), ") + fmtSize(total) + T("。", "."), "ok");
   }
   async function prepare() {
     if (busy) return;
     busy = true;
     loadBtn.disabled = true;
-    loadBtn.textContent = "等待确认…";
-    setStatus("正在等待共享方确认下载请求…（共享方开启自动接受时会直接加载）", "");
+    loadBtn.textContent = T("等待确认…", "Waiting for confirmation…");
+    setStatus(T("正在等待共享方确认下载请求…（共享方开启自动接受时会直接加载）", "Waiting for the sharer to confirm the download request… (loads directly if auto-accept is enabled)"), "");
     var qs = [];
     if (sessionId) qs.push("sessionId=" + encodeURIComponent(sessionId));
     var pin = pinEl.value.trim();
@@ -8611,7 +9062,7 @@ function buildLocalSendWebDownloadHtml(plugin: any): string {
         saveSession("");
         listEl.innerHTML = "";
         setPreviewText("");
-        setStatus("需要接收 PIN，或 PIN 错误。请输入正确的接收 PIN 后重试。", "err");
+        setStatus(T("需要接收 PIN，或 PIN 错误。请输入正确的接收 PIN 后重试。", "Receive PIN required or incorrect. Enter the correct receive PIN and try again."), "err");
         pinEl.focus();
         return;
       }
@@ -8619,7 +9070,7 @@ function buildLocalSendWebDownloadHtml(plugin: any): string {
         saveSession("");
         listEl.innerHTML = "";
         setPreviewText("");
-        setStatus("PIN 尝试次数过多，请稍后再试。", "err");
+        setStatus(T("PIN 尝试次数过多，请稍后再试。", "Too many PIN attempts, please try again later."), "err");
         return;
       }
       if (res.status === 403) {
@@ -8629,11 +9080,11 @@ function buildLocalSendWebDownloadHtml(plugin: any): string {
         var errText = "";
         try { var j = await res.json(); errText = j && j.error ? j.error : ""; } catch (e3) { /* 忽略 */ }
         if (errText === "Web download not initialized.") {
-          setStatus("共享方当前没有共享文件；请在对方设备点击「开始共享下载」后刷新本页。", "err");
+          setStatus(T("共享方当前没有共享文件；请在对方设备点击「开始共享下载」后刷新本页。", "The sharer currently has no shared files. Click Start sharing downloads on the other device and refresh this page."), "err");
         } else if (errText === "File transfer rejected.") {
-          setStatus("共享方拒绝了本次下载请求；可稍后重试或请对方接受。", "err");
+          setStatus(T("共享方拒绝了本次下载请求；可稍后重试或请对方接受。", "The sharer rejected this download request. Try again later or ask them to accept."), "err");
         } else {
-          setStatus("下载请求被拒绝，请稍后重试。", "err");
+          setStatus(T("下载请求被拒绝，请稍后重试。", "Download request was rejected, please try again later."), "err");
         }
         return;
       }
@@ -8642,7 +9093,7 @@ function buildLocalSendWebDownloadHtml(plugin: any): string {
         setPreviewText("");
         var failText = "";
         try { var j2 = await res.json(); failText = j2 && j2.error ? j2.error : ""; } catch (e4) { /* 忽略 */ }
-        setStatus("获取共享文件失败（HTTP " + res.status + (failText ? "：" + failText : "") + "）。", "err");
+        setStatus(T("获取共享文件失败（HTTP ", "Failed to fetch shared files (HTTP ") + res.status + (failText ? T("：", ": ") + failText : "") + T("）。", ")."), "err");
         return;
       }
       var data = await res.json();
@@ -8651,18 +9102,18 @@ function buildLocalSendWebDownloadHtml(plugin: any): string {
     } catch (e5) {
       listEl.innerHTML = "";
       setPreviewText("");
-      setStatus("获取共享文件失败：" + (e5 && e5.message ? e5.message : e5) + "（请确认仍在同一局域网且服务未被关闭）", "err");
+      setStatus(T("获取共享文件失败：", "Failed to fetch shared files: ") + (e5 && e5.message ? e5.message : e5) + T("（请确认仍在同一局域网且服务未被关闭）", " (make sure you are still on the same LAN and the service is still running)"), "err");
     } finally {
       busy = false;
       loadBtn.disabled = false;
-      loadBtn.textContent = "刷新文件列表";
+      loadBtn.textContent = T("刷新文件列表", "Refresh File List");
     }
   }
   form.addEventListener("submit", function (e) { e.preventDefault(); prepare(); });
   window.__syfeWebShareDownload = { refresh: prepare };
   prepare();
 })();`;
-    return localSendWebShell("局域网互传 · 网页下载", body, script);
+    return localSendWebShell(L("局域网互传 · 网页下载", "LAN Transfer · Web Download"), body, script, lang);
 }
 
 const LOCALSEND_WEB_SECURITY_HEADERS: Record<string, string> = {
@@ -8671,7 +9122,7 @@ const LOCALSEND_WEB_SECURITY_HEADERS: Record<string, string> = {
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
 };
 
-function writeLocalSendWebJson(res: any, status: number, payload: Record<string, any>): void {
+function writeLocalSendWebJson(res: any, status: number, payload: Record<string, any>, extraHeaders: Record<string, string> = {}): void {
     const body = JSON.stringify(payload);
     try {
         res.writeHead(status, {
@@ -8679,20 +9130,38 @@ function writeLocalSendWebJson(res: any, status: number, payload: Record<string,
             "Content-Length": String(Buffer.byteLength(body)),
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
+            ...extraHeaders,
             ...LOCALSEND_WEB_SECURITY_HEADERS,
         });
         res.end(body);
     } catch { /* 连接可能已关闭 */ }
 }
 
-function writeLocalSendWebHtml(res: any, status: number, html: string, headOnly = false): void {
+function writeLocalSendWebHtml(
+    res: any,
+    status: number,
+    html: string,
+    headOnly = false,
+    lang?: LocalSendWebLang,
+    setLangCookie = false,
+): void {
+    const headers: Record<string, string> = {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    };
+    if (lang) {
+        headers["Content-Language"] = lang;
+        headers["Vary"] = "Accept-Language, Cookie";
+        if (setLangCookie) {
+            headers["Set-Cookie"] = `${LOCAL_SEND_WEB_LANG_COOKIE}=${lang}; Path=/; Max-Age=31536000; SameSite=Lax`;
+        }
+    }
     try {
         res.writeHead(status, {
-            "Content-Type": "text/html; charset=utf-8",
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-            "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            ...headers,
             ...LOCALSEND_WEB_SECURITY_HEADERS,
         });
         res.end(headOnly ? undefined : html);
@@ -8756,12 +9225,18 @@ function handleLocalSendWebRequest(plugin: any, req: any, res: any, pathname: st
         return;
     }
     const enabled = lanTempWebShareEnabled(plugin);
+    const {lang: webLang, explicit: langExplicit} = resolveLocalSendWebLang(req, query);
+    const webLangHeaders: Record<string, string> = {
+        "Content-Language": webLang,
+        "Vary": "Accept-Language, Cookie",
+        ...(langExplicit ? {"Set-Cookie": `${LOCAL_SEND_WEB_LANG_COOKIE}=${webLang}; Path=/; Max-Age=31536000; SameSite=Lax`} : {}),
+    };
     if (pathname === "/i18n.json") {
         if (!enabled) {
-            writeLocalSendWebJson(res, 403, {error: "网页互传未开启"});
+            writeLocalSendWebJson(res, 403, {error: webLang === "en-US" ? "Web sharing is disabled" : "网页互传未开启"}, webLangHeaders);
             return;
         }
-        writeLocalSendWebJson(res, 200, LOCAL_SEND_WEB_I18N);
+        writeLocalSendWebJson(res, 200, LOCAL_SEND_WEB_I18N_BY_LANG[webLang], webLangHeaders);
         return;
     }
     if (!enabled) {
@@ -8769,8 +9244,8 @@ function handleLocalSendWebRequest(plugin: any, req: any, res: any, pathname: st
         const customError403 = loadLocalSendCustomWebPages(plugin).content.error403;
         const html = typeof customError403 === "string"
             ? customError403
-            : buildLocalSendWebForbiddenHtml(plugin, "网页互传未开启。");
-        writeLocalSendWebHtml(res, 403, html, headOnly);
+            : buildLocalSendWebForbiddenHtml(plugin, webLang === "en-US" ? "Web sharing is disabled." : "网页互传未开启。", webLang);
+        writeLocalSendWebHtml(res, 403, html, headOnly, webLang, langExplicit);
         return;
     }
     const mode = String(query.get("mode") || "").trim().toLowerCase();
@@ -8785,22 +9260,28 @@ function handleLocalSendWebRequest(plugin: any, req: any, res: any, pathname: st
     let status = 200;
     let html = "";
     if (mode === "upload") {
-        if (receive) html = customPage("upload", () => buildLocalSendWebUploadHtml(plugin));
+        if (receive) html = customPage("upload", () => buildLocalSendWebUploadHtml(plugin, webLang));
         else {
             status = 403;
-            html = customPage("error403", () => buildLocalSendWebForbiddenHtml(plugin, "本机尚未开启「允许附近设备临时发送文件到本机」，暂时不能通过网页上传文件。"));
+            const reason = webLang === "en-US"
+                ? "Allow nearby devices to send files to this device is not enabled on this device, so web uploads are temporarily unavailable."
+                : "本机尚未开启「允许附近设备临时发送文件到本机」，暂时不能通过网页上传文件。";
+            html = customPage("error403", () => buildLocalSendWebForbiddenHtml(plugin, reason, webLang));
         }
     } else if (mode === "download") {
-        html = customPage("download", () => buildLocalSendWebDownloadHtml(plugin));
+        html = customPage("download", () => buildLocalSendWebDownloadHtml(plugin, webLang));
     } else if (shareActive) {
-        html = customPage("download", () => buildLocalSendWebDownloadHtml(plugin));
+        html = customPage("download", () => buildLocalSendWebDownloadHtml(plugin, webLang));
     } else if (receive) {
-        html = customPage("upload", () => buildLocalSendWebUploadHtml(plugin));
+        html = customPage("upload", () => buildLocalSendWebUploadHtml(plugin, webLang));
     } else {
         status = 403;
-        html = customPage("error403", () => buildLocalSendWebForbiddenHtml(plugin, "网页互传已开启，但当前既没有开启临时接收，也没有共享中的下载文件。"));
+        const reason = webLang === "en-US"
+            ? "Web sharing is enabled, but neither temporary receive nor shared downloads are currently active."
+            : "网页互传已开启，但当前既没有开启临时接收，也没有共享中的下载文件。";
+        html = customPage("error403", () => buildLocalSendWebForbiddenHtml(plugin, reason, webLang));
     }
-    writeLocalSendWebHtml(res, status, html, headOnly);
+    writeLocalSendWebHtml(res, status, html, headOnly, webLang, langExplicit);
 }
 
 export interface LocalSendRegisterDialBackTarget {
@@ -14832,7 +15313,7 @@ export async function lanTempWebPinUpload0654ForTest(): Promise<any> {
     const i401 = html.indexOf("if (resp.status === 401)");
     const i429 = html.indexOf("if (resp.status === 429)");
     const branch401 = i401 >= 0 && i429 > i401 ? html.slice(i401, i429) : "";
-    assertCase("pin-401-prompt", branch401.includes("window.prompt(\"请输入接收 PIN\" + (firstAttempt ? \"\" : \"\\nPIN 错误，请重新输入\"))") && branch401.includes("pin = String(newPin).trim()") && branch401.includes("pinEl.value = pin") && branch401.includes("firstAttempt = false") && branch401.includes("continue;"), branch401.slice(0, 300));
+    assertCase("pin-401-prompt", branch401.includes("window.prompt(") && branch401.includes("请输入接收 PIN") && branch401.includes("PIN 错误，请重新输入") && branch401.includes("firstAttempt") && branch401.includes("pin = String(newPin).trim()") && branch401.includes("pinEl.value = pin") && branch401.includes("firstAttempt = false") && branch401.includes("continue;"), branch401.slice(0, 300));
     assertCase("pin-401-cancel-focus", branch401.includes("if (!newPin)") && branch401.includes("pinEl.focus()") && branch401.includes("需要接收 PIN，或 PIN 错误"), null);
     assertCase("pin-429-limited", i429 >= 0 && has("PIN 尝试次数过多，请稍后再试。"), null);
     let syntaxOk = false;
