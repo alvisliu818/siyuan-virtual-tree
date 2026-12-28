@@ -18739,6 +18739,31 @@ export interface LanTempLocalSendDownloadResult {
     savedDir: string;
 }
 
+/** 0.6.737：共享下载客户端启动阶段（目录解析/建目录/磁盘预检/打开暂存/建立 TLS）是否仍可继续；已取消时立即停止，不再创建后续资源。 */
+function tempDownloadStageAlive(signal?: AbortSignal | null): boolean {
+    return signal?.aborted !== true;
+}
+
+/** 0.6.737：共享下载客户端启动阶段取消防护测试钩子。 */
+export function lanTempDownloadStartCancel0737ForTest(): Record<string, boolean> {
+    const map: Record<string, boolean> = {};
+    try {
+        const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        map.idle_signal_proceeds = tempDownloadStageAlive(ctrl?.signal) === true;
+        map.no_signal_proceeds = tempDownloadStageAlive(undefined) === true;
+        map.null_signal_proceeds = tempDownloadStageAlive(null) === true;
+        if (ctrl) ctrl.abort();
+        map.aborted_signal_stops = tempDownloadStageAlive(ctrl?.signal) === false;
+        map.aborted_objects_stop = tempDownloadStageAlive({aborted: true} as any) === false;
+        map.active_objects_proceed = tempDownloadStageAlive({aborted: false} as any) === true;
+        map.abort_error_is_abort = localSendAbortError()?.name === "AbortError";
+        map.matches_finalize_guard = tempDownloadFinalizeCanProceed(false, ctrl?.signal) === tempDownloadStageAlive(ctrl?.signal);
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
 /** 0.6.733：共享下载落盘收尾每步 await 后的存活性复查（取消/失败已 settled 后不得继续建目录、改名或写历史）。 */
 function tempDownloadFinalizeCanProceed(settled: boolean, signal?: AbortSignal): boolean {
     return !settled && signal?.aborted !== true;
@@ -18775,12 +18800,18 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
     const sessionId = String(opts.sessionId || "").trim();
     const fileId = String(opts.fileId || "").trim();
     if (!sessionId || !fileId) throw new Error("缺少共享下载会话或文件编号");
+    const signal = opts.signal;
+    // 0.6.737：入口已取消时直接中止，不创建接收目录、不探测磁盘、不打开暂存文件或 TLS 连接。
+    if (!tempDownloadStageAlive(signal)) throw localSendAbortError();
     const configuredReceiveDir = opts.destDir || await resolveLanTempReceiveDirAsync(plugin);
+    if (!tempDownloadStageAlive(signal)) throw localSendAbortError();
     const receiveDir = String(configuredReceiveDir || "").trim();
     if (!receiveDir) throw new Error("无法确定下载目录");
     await ensureTempDirAsync(fs, receiveDir);
+    if (!tempDownloadStageAlive(signal)) throw localSendAbortError();
     const declaredSize = opts.size != null && Number.isFinite(Number(opts.size)) && Number(opts.size) >= 0 ? Number(opts.size) : 0;
     const diskCheck = await lanTempReceiveDiskSpaceCheckAsync(plugin, receiveDir, declaredSize);
+    if (!tempDownloadStageAlive(signal)) throw localSendAbortError();
     if (!diskCheck.ok) throw new Error(diskCheck.message);
     const partAbs = pathMod.join(receiveDir, ".syfe-ldl-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8) + ".part");
     await lanTempAssertNativePathWithinRootAsync(receiveDir, partAbs, "下载临时文件", fs, pathMod);
@@ -18788,8 +18819,13 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
     if (expectedSha === null) throw new Error("共享文件校验和格式无效");
     const shouldHash = !!expectedSha && lanTempVerifyChecksumsEnabled(plugin);
     const hasher = shouldHash ? createTempSha256() : null;
-    const signal = opts.signal;
     const writer = await openLanTempPartWriterAsync(fs, partAbs, "无法创建下载临时文件");
+    // 0.6.737：打开暂存文件 await 期间取消时关闭句柄并删除空暂存，不进入 TLS/HTTP 请求阶段。
+    if (!tempDownloadStageAlive(signal)) {
+        try { await closeLanTempPartWriterAsync(fs, writer); } catch { /* 忽略 */ }
+        await removeLanTempPartAsync(fs, partAbs);
+        throw localSendAbortError();
+    }
     let tlsSocket: any = null;
     if (ep.tls) {
         try {
@@ -18799,6 +18835,14 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
             try { await closeLanTempPartWriterAsync(fs, writer); } catch { /* 忽略 */ }
             await removeLanTempPartAsync(fs, partAbs);
             throw e instanceof Error ? e : new Error(String(e));
+        }
+        // 0.6.737：TLS 连接建立期间取消时销毁刚建立的连接并清理暂存文件。
+        if (!tempDownloadStageAlive(signal)) {
+            try { tlsSocket?.destroy?.(); } catch { /* 忽略 */ }
+            tlsSocket = null;
+            try { await closeLanTempPartWriterAsync(fs, writer); } catch { /* 忽略 */ }
+            await removeLanTempPartAsync(fs, partAbs);
+            throw localSendAbortError();
         }
     }
     const cleanupPart = async (): Promise<void> => {

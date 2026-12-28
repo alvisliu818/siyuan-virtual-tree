@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.737",
+        title: "共享下载启动阶段取消防护",
+        body: [
+            "- 参考 LocalSend 用户取消即停止请求/写入语义（复核参考仓库无新增可迁移提交）：共享下载客户端 lanTempLocalSendDownloadFile 在入口、接收目录解析、建目录与磁盘预检、打开 .part 暂存文件、建立 TLS 连接等启动阶段 await 期间未复查取消信号，已取消任务仍可能继续建目录、创建暂存文件甚至发起 TLS 连接，直到进入下载 Promise 才注册 abort 监听",
+            "- 修复：src/api/lan-sync-temp.ts 新增 tempDownloadStageAlive(signal)，并在入口、resolveLanTempReceiveDirAsync、ensureTempDirAsync、磁盘预检、openLanTempPartWriterAsync、openLocalSendTlsSocket 各 await 之后复查取消；入口已取消直接抛 AbortError，不创建目录或文件；打开暂存后取消关闭句柄并删除空暂存；TLS 建立后取消销毁连接并关闭/删除暂存",
+            "- 测试钩子：新增 lanTempDownloadStartCancel0737ForTestHook（桌面与移动端均 8 项：idle_signal_proceeds、no_signal_proceeds、null_signal_proceeds、aborted_signal_stops、aborted_objects_stop、active_objects_proceed、abort_error_is_abort、matches_finalize_guard）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.736",
         title: "共享下载重复等待断连不误过期",
         body: [
