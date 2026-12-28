@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.705",
+        title: "收发扫描取消按钮与暂停恢复",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 行为（本期复核本地与远端参考仓库无新增可迁移提交，LocalSend 3b563427 在导入文件时展示进度并允许取消，0.6.704 已补扫描进度回调与 AbortSignal，本轮把取消能力接到面板界面）：扫描大目录期间界面只能等待无法中止，取消后周期扫描也会立刻重新开始",
+            "- 面板取消按钮：src/dock/lan-transfer-dock.ts 的局域网收发面板扫描进行中显示「取消扫描」按钮；点击后通过 AbortController.abort 触发 AbortError，中止当前扫描并保留上次完整结果，不写入未完整扫描结果；显示「已取消扫描，点击工具栏刷新可重新扫描」并暂停 2500ms 周期扫描",
+            "- 恢复与销毁：点击工具栏刷新、添加/移除来源或发送完成后重新允许扫描；面板销毁时标记 disposed、中止进行中的扫描并清理监听，避免异步结果回写已销毁面板",
+            "- 测试钩子：新增 lanTransferScanCancel0705ForTest 与 lanTransferScanCancel0705ForTestHook（桌面 4 项、移动端跳过真实文件扫描仅核对接口就绪）：scan_cancel_ui_api_ready、scan_cancel_button_aborts_and_pauses、scan_cancel_pauses_periodic_scan、scan_cancel_refresh_resumes；离屏 Dock 加载含 4500 个文件的临时来源目录，验证取消按钮中止扫描、超过一个周期仍不自动重启、工具栏刷新恢复扫描",
+            "- 范围：全部改动并入现有 src/api/lan-transfer-watch.ts、src/dock/lan-transfer-dock.ts、src/styles/lan-sync-extra.scss 与 src/index.ts，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.704",
         title: "收发来源扫描进度回调与取消",
         body: [

@@ -443,6 +443,9 @@
 .syfe-lantransfer__srcrm { padding: 0 5px !important; min-height: 18px; line-height: 18px; font-size: 14px; cursor: pointer; opacity: .65; flex: none; }
 .syfe-lantransfer__srcrm:hover { opacity: 1; color: var(--b3-theme-error, #d04a4a); }
 .syfe-lantransfer__progress { font-size: 11px; color: var(--b3-theme-primary); line-height: 1.5; word-break: break-word; }
+.syfe-lantransfer__progressrow { display: flex; align-items: flex-start; gap: 8px; }
+.syfe-lantransfer__progressrow .syfe-lantransfer__progress { flex: 1; min-width: 0; }
+.syfe-lantransfer__scancancel { flex: none; padding: 0 6px; line-height: 1.5; font-size: 11px; }
 .syfe-lantransfer__files { display: flex; flex-direction: column; gap: 4px; }
 .syfe-lantransfer__file {
     display: flex;

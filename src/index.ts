@@ -428,7 +428,7 @@ import {openLanSyncEventsDialog} from "./components/lan-sync-events-dialog";
 import {openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-dialog";
 import {lanPendingDismissUi0629ForTest, openLanSyncPendingDialog} from "./components/lan-sync-pending-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
-import {createLanTransferDockConfig, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
+import {createLanTransferDockConfig, lanTransferScanCancel0705ForTest, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
 import {buildLanFavoritePrefillFromPeer, createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanDeviceDiscoveryDialogWithFavorites, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
 import {openLanSendDialog} from "./components/lan-sync-send-dialog";
 import {formatLanTempHistoryInfoRows, installLanTempAutoOpenPromptListener, disposeLanTempAutoOpenPromptListener, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempIdentityDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempIdentityDialogSnapshot, readLanTempNoticeDialogSnapshot, replaceHtmlPreservingScroll, resolveLanDropFilePaths, setLanTempPickerOverrideForTest} from "./components/lan-sync-temp-dialog";
@@ -14962,6 +14962,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 0.6.704 自检：局域网收发来源异步扫描进度回调与取消（桌面与移动端均 6 项）。 */
     async lanTransferWatchProgress0704ForTestHook(): Promise<any> {
         return await lanTransferWatchProgress0704ForTest();
+    }
+
+    /** 0.6.705 自检：局域收发面板扫描取消按钮、周期扫描暂停与刷新恢复。 */
+    async lanTransferScanCancel0705ForTestHook(): Promise<any> {
+        return await lanTransferScanCancel0705ForTest();
     }
 
     /** 测试用：0.6.694 配置备份目录读写异步化与插件包装方法。 */

@@ -90,6 +90,7 @@ interface LanTransferDockInstance {
     _dropOverlay?: LanDropOverlayHandle;
     _timer?: number;
     _toolbar?: PanelToolbarHandle;
+    _dispose?: () => void;
 }
 
 
@@ -215,7 +216,10 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                             <span class="fn__flex-1"></span>
                             <button class="b3-button b3-button--outline syfe-lantransfer__btn syfe-lantransfer__sendbtn" data-action="send-selected" id="syfe-lantransfer-send">发送选中</button>
                         </div>
-                        <div class="syfe-lantransfer__progress" id="syfe-lantransfer-progress"></div>
+                        <div class="syfe-lantransfer__progressrow">
+                            <div class="syfe-lantransfer__progress" id="syfe-lantransfer-progress"></div>
+                            <button class="b3-button b3-button--text syfe-lantransfer__btn syfe-lantransfer__scancancel" id="syfe-lantransfer-scan-cancel" data-action="cancel-scan" title="取消正在进行的发送来源扫描" style="display:none">取消扫描</button>
+                        </div>
                         <div class="syfe-lantransfer__files" id="syfe-lantransfer-files"></div>
                     </div>
                     <div class="syfe-lantransfer__sec">
@@ -251,6 +255,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             const peerSelect = q<HTMLSelectElement>("#syfe-lantransfer-peer");
             const filesEl = q<HTMLElement>("#syfe-lantransfer-files");
             const progressEl = q<HTMLElement>("#syfe-lantransfer-progress");
+            const scanCancelBtn = q<HTMLButtonElement>("#syfe-lantransfer-scan-cancel");
             const selectedEl = q<HTMLElement>("#syfe-lantransfer-selected");
             const selectAllEl = q<HTMLInputElement>("#syfe-lantransfer-selectall");
             const sendBtn = q<HTMLButtonElement>("#syfe-lantransfer-send");
@@ -278,6 +283,9 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             let scanStatusText = "";
             let lastError = "";
             let disposed = false;
+            let scanController: AbortController | null = null;
+            let scanPaused = false;
+            let scanNotice = "";
 
             const isLivePeer = (peer: any): boolean => !!(peer && peer.tempEnabled && peer.tempToken && peer.address && Number(peer.port) > 0);
             const peerBaseUrl = (peer: any): string => `http://${formatLanHostForUrl(peer.address)}:${peer.port}`;
@@ -533,19 +541,45 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                 progressEl.style.display = display ? "" : "none";
             };
 
+            const setScanCancelVisible = (visible: boolean): void => {
+                if (!scanCancelBtn) return;
+                scanCancelBtn.style.display = visible ? "" : "none";
+                if (!visible) {
+                    scanCancelBtn.disabled = false;
+                    scanCancelBtn.textContent = "取消扫描";
+                }
+            };
+
             const scanAndRender = async (force = false): Promise<void> => {
                 if (disposed || scanning) return;
+                if (!force && scanPaused) return;
+                if (force) {
+                    scanPaused = false;
+                    if (scanNotice) {
+                        scanNotice = "";
+                        scanStatusText = "";
+                        renderProgress();
+                    }
+                }
                 scanning = true;
+                const controller = new AbortController();
+                scanController = controller;
+                setScanCancelVisible(false);
                 try {
                     // 0.6.701：异步扫描并让出事件循环，避免文件夹来源/网络盘文件多时卡住侧栏界面
                     // 0.6.704：参考 LocalSend 导入文件进度提示，扫描大目录时显示已检查项/发现文件数
+                    // 0.6.705：扫描时可点击「取消扫描」中止并暂停周期扫描，刷新后恢复
                     const result = await scanLanTransferFilesAsync(state, {
+                        signal: controller.signal,
                         onProgress: p => {
                             if (disposed) return;
                             scanStatusText = `正在扫描发送来源 ${p.sourcesDone}/${p.sourcesTotal}：已检查 ${p.entries} 项，发现 ${p.files} 个文件`;
-                            if (!progressText && (p.entries > 0 || p.files > 0)) {
-                                progressEl.textContent = scanStatusText;
-                                progressEl.style.display = "";
+                            if (p.entries > 0 || p.files > 0) {
+                                setScanCancelVisible(true);
+                                if (!progressText) {
+                                    progressEl.textContent = scanStatusText;
+                                    progressEl.style.display = "";
+                                }
                             }
                         },
                     });
@@ -566,14 +600,29 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                         renderTransfers(false);
                     }
                 } catch (e) {
+                    if (disposed) return;
+                    if ((e as any)?.name === "AbortError" || controller.signal.aborted) {
+                        scanPaused = true;
+                        scanNotice = "已取消扫描，点击工具栏刷新可重新扫描";
+                        scanStatusText = scanNotice;
+                        lastError = "";
+                        if (!progressText) {
+                            progressEl.textContent = scanNotice;
+                            progressEl.style.display = "";
+                        }
+                        renderSummary();
+                        return;
+                    }
                     lastError = (e as Error)?.message || String(e);
                     renderSummary();
                 } finally {
+                    if (scanController === controller) scanController = null;
                     scanning = false;
-                    scanStatusText = "";
+                    setScanCancelVisible(false);
+                    scanStatusText = scanNotice;
                     if (!progressText) {
-                        progressEl.textContent = "";
-                        progressEl.style.display = "none";
+                        progressEl.textContent = scanNotice;
+                        progressEl.style.display = scanNotice ? "" : "none";
                     }
                 }
             };
@@ -699,6 +748,14 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                 const actionEl = target.closest("[data-action]") as HTMLElement | null;
                 if (actionEl) {
                     const action = actionEl.dataset.action || "";
+                    if (action === "cancel-scan") {
+                        if (scanController && !scanController.signal.aborted) {
+                            scanCancelBtn.disabled = true;
+                            scanCancelBtn.textContent = "正在取消…";
+                            scanController.abort();
+                        }
+                        return;
+                    }
                     if (action === "open-temp") {
                         openLanTempDialog(plugin as any);
                         return;
@@ -1017,6 +1074,11 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             this._clickHandler = onClick;
             this._changeHandler = onChange;
             this._tempHandler = onTempChanged;
+            this._dispose = () => {
+                disposed = true;
+                try { scanController?.abort(); } catch { /* 忽略 */ }
+                scanController = null;
+            };
             this.element.addEventListener("click", onClick);
             this.element.addEventListener("change", onChange);
             window.addEventListener("syfe:lan-temp-changed", onTempChanged);
@@ -1044,6 +1106,8 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             // 无需特殊处理
         },
         destroy(this: LanTransferDockInstance) {
+            try { this._dispose?.(); } catch { /* 忽略 */ }
+            this._dispose = undefined;
             if (this._toolbar) {
                 this._toolbar.destroy();
                 this._toolbar = undefined;
@@ -1069,4 +1133,107 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             this._timer = undefined;
         },
     };
+}
+
+/**
+ * 0.6.705 自检：局域收发面板扫描取消按钮。
+ * 用离屏 Dock 实例加载一个含大量文件的临时来源目录，点击「取消扫描」验证中止/暂停周期扫描，
+ * 再点击工具栏刷新验证恢复扫描；移动端跳过真实文件系统部分，仅核对接口就绪。
+ */
+export async function lanTransferScanCancel0705ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail !== undefined ? {detail} : {})});
+    };
+    rec("scan_cancel_ui_api_ready", typeof createLanTransferDockConfig === "function");
+    if (isMobileFrontend()) {
+        return {skipped: true, reason: "移动端无 Node fs，跳过离屏面板真实文件扫描取消用例", checks, ok: checks.every(c => c.pass)};
+    }
+    const req = getNativeRequire();
+    const fs: any = req ? req("fs") : null;
+    const pathMod: any = req ? req("path") : null;
+    const os: any = req ? req("os") : null;
+    if (!fs || !pathMod || !os || typeof fs.promises?.mkdtemp !== "function" || typeof fs.promises?.rm !== "function") {
+        return {skipped: true, reason: "缺少 Node fs/path/os，跳过离屏面板真实文件扫描取消用例", checks, ok: checks.every(c => c.pass)};
+    }
+    const sleep = (ms: number): Promise<void> => new Promise<void>(resolve => setTimeout(resolve, ms));
+    const waitFor = async (fn: () => boolean, timeoutMs = 4000): Promise<boolean> => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+            try { if (fn()) return true; } catch { /* 继续轮询 */ }
+            await sleep(10);
+        }
+        try { return !!fn(); } catch { return false; }
+    };
+    let root = "";
+    let ctx: any = null;
+    let cfg: any = null;
+    try {
+        root = await fs.promises.mkdtemp(pathMod.join(os.tmpdir(), "syfe-scan-cancel-0705-"));
+        const srcDir = pathMod.join(root, "src");
+        await fs.promises.mkdir(srcDir, {recursive: true});
+        // 扫描器每 200 项让出一次事件循环；4500 个文件（低于 5000 扫描上限）确保能稳定观察到进行中状态并点击取消
+        const totalFiles = 4500;
+        for (let i = 0; i < totalFiles; i++) {
+            fs.writeFileSync(pathMod.join(srcDir, `f${String(i).padStart(5, "0")}.txt`), "x");
+        }
+        const plugin: any = {
+            name: "siyuan-virtual-tree",
+            config: {},
+            async loadData(name: string): Promise<any> {
+                if (name === "lan-transfer-watch.json") {
+                    return {
+                        sources: [{id: "src1", path: srcDir, addedAt: 1}],
+                        sent: {},
+                        seen: {},
+                        changed: {},
+                        connection: null,
+                    };
+                }
+                return null;
+            },
+            async saveData(): Promise<any> {
+                return {code: 0};
+            },
+        };
+        const element = document.createElement("div");
+        ctx = {element};
+        cfg = createLanTransferDockConfig(plugin);
+        cfg.init.call(ctx);
+        const progressEl = element.querySelector("#syfe-lantransfer-progress") as HTMLElement | null;
+        const cancelBtn = element.querySelector("#syfe-lantransfer-scan-cancel") as HTMLButtonElement | null;
+        const refreshBtn = element.querySelector('[data-action="refresh"]') as HTMLElement | null;
+        const fileEls = (): number => element.querySelectorAll(".syfe-lantransfer__file").length;
+        const progressText = (): string => String(progressEl?.textContent || "");
+        const cancelVisible = (): boolean => !!cancelBtn && cancelBtn.style.display !== "none";
+        const started = await waitFor(() => cancelVisible() && /正在扫描发送来源/.test(progressText()), 5000);
+        if (started && cancelBtn) cancelBtn.click();
+        const canceled = await waitFor(() => /已取消扫描/.test(progressText()) && !cancelVisible(), 5000);
+        rec("scan_cancel_button_aborts_and_pauses", started && canceled && /点击工具栏刷新可重新扫描/.test(progressText()) && fileEls() === 0, {
+            started,
+            canceled,
+            progress: progressText(),
+            files: fileEls(),
+            cancelDisplay: cancelBtn?.style.display || "",
+        });
+        // 等超过一个 2500ms 周期，确认取消后不会自动重新开始扫描，也不会把未完整扫描结果写入清单
+        await sleep(2900);
+        const pausedText = progressText();
+        rec("scan_cancel_pauses_periodic_scan", /已取消扫描/.test(pausedText) && !/正在扫描/.test(pausedText) && !cancelVisible() && fileEls() === 0, {
+            progress: pausedText,
+            files: fileEls(),
+            cancelDisplay: cancelBtn?.style.display || "",
+        });
+        refreshBtn?.click();
+        const resumed = await waitFor(() => /正在扫描发送来源/.test(progressText()) && cancelVisible(), 5000);
+        rec("scan_cancel_refresh_resumes", resumed, {resumed, progress: progressText(), cancelDisplay: cancelBtn?.style.display || ""});
+        if (resumed && cancelBtn) cancelBtn.click();
+        await waitFor(() => /已取消扫描/.test(progressText()), 3000);
+    } catch (e) {
+        rec("scan_cancel_ui_runtime", false, String((e as Error)?.message || e));
+    } finally {
+        try { cfg?.destroy?.call(ctx); } catch { /* 忽略 */ }
+        try { if (root) await fs.promises.rm(root, {recursive: true, force: true}); } catch { /* 忽略 */ }
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
 }
