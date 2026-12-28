@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.701",
+        title: "局域网收发面板扫描异步化",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的异步 IO 行为（本次复核 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 本地 581a252fd / 远端 41437745c、LocalSend 本地 c9c3e3fc0 / 远端 0ec50e582，上游无新增可迁移提交，本轮为插件自身审计）：侧栏「局域网收发」面板添加文件来源时同步 fs.statSync 探测路径，周期扫描 scanLanTransferFiles 经 walkSourceDir/scanOneSource 同步 readdirSync/statSync 递归遍历最多 5000 个文件，文件夹或网络盘内容多时会长时间阻塞渲染线程导致侧栏卡顿",
+            "- 来源添加异步化：src/api/lan-transfer-watch.ts 新增 statTransferPathAsync（优先 fs.promises.stat，缺失 promises 时同步回退），addLanTransferSource 改为 await 异步探测文件/目录存在性并支持可选 opts.fs 注入；文件夹来源下添加子文件不再同步 statSync 判断目录，错误文案与去重语义保持「路径不存在」与返回已有来源",
+            "- 面板扫描异步化：新增 scanLanTransferFilesAsync(state, opts?)（优先 fs.promises.readdir/stat，缺失 promises 时同步回退，每 200 个目录项主动让出一次事件循环并支持注入 yieldEvery/yieldFn/maxFiles 便于测试）；提取 applyLanTransferScan 统一同步/异步扫描的 revisions、sent、changed 状态机与去重排序语义，保留同步 scanLanTransferFiles 兼容；src/dock/lan-transfer-dock.ts 的 scanAndRender 改用 await scanLanTransferFilesAsync，保留 scanning 防重入与 disposed 返回保护",
+            "- 测试钩子：新增 lanTransferScanAsync0701ForTest 与 lanTransferScanAsync0701ForTestHook（桌面 5 项、移动端 1 项且 skipped:true）：transfer_scan_async_api_ready、add_source_async_yields_and_dedupes、scan_async_walk_yields_and_limits、scan_async_revisions_and_errors、scan_async_sync_fallback_and_guards；注入延迟 fs.promises 验证添加来源与目录遍历异步让出且不触碰同步 API、临时上传分片跳过、maxFiles 上限返回来源错误、修改/已发/缺失来源状态机与同步扫描一致、缺失 promises 同步回退与异常 fs 守卫",
+            "- 范围：全部改动并入现有 src/api/lan-transfer-watch.ts、src/dock/lan-transfer-dock.ts 与 src/index.ts，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.700",
         title: "详细日志启动回填与清空异步化",
         body: [

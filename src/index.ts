@@ -423,6 +423,7 @@ import {
     serializeLanLinks,
 } from "./utils/lan-links";
 import {lanDetailLogAsync0700ForTest} from "./utils/lan-detail-log";
+import {lanTransferScanAsync0701ForTest} from "./api/lan-transfer-watch";
 import {openLanSyncEventsDialog} from "./components/lan-sync-events-dialog";
 import {openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-dialog";
 import {lanPendingDismissUi0629ForTest, openLanSyncPendingDialog} from "./components/lan-sync-pending-dialog";
@@ -14941,6 +14942,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.700 详细日志启动回填与清空异步化。 */
     async lanDetailLogAsync0700ForTestHook(): Promise<any> {
         return await lanDetailLogAsync0700ForTest();
+    }
+
+    /** 测试用：0.6.701 局域网收发来源添加与文件夹扫描异步化。 */
+    async lanTransferScanAsync0701ForTestHook(): Promise<any> {
+        return await lanTransferScanAsync0701ForTest();
     }
 
     /** 测试用：0.6.694 配置备份目录读写异步化与插件包装方法。 */

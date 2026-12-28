@@ -36,7 +36,7 @@ import {
     recordLanTransferSent,
     removeLanTransferSource,
     saveLanTransferState,
-    scanLanTransferFiles,
+    scanLanTransferFilesAsync,
     sourceDisplayName,
     type LanTransferConnection,
     type LanTransferFileView,
@@ -534,11 +534,14 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                 if (disposed || scanning) return;
                 scanning = true;
                 try {
-                    const result = scanLanTransferFiles(state);
+                    // 0.6.701：异步扫描并让出事件循环，避免文件夹来源/网络盘文件多时卡住侧栏界面
+                    const result = await scanLanTransferFilesAsync(state);
+                    if (disposed) return;
                     files = result.files;
                     scanErrors = result.errors;
                     syncSelection();
                     if (result.dirty) await saveLanTransferState(plugin, state);
+                    if (disposed) return;
                     const sig = files.map(f => `${f.path}:${f.status}:${f.revision}:${f.sentAt}:${f.changedAt}`).join("|") + `||${state.sources.map(s => s.id + ":" + s.path).join(",")}||${scanErrors.map(e => e.sourceId + ":" + e.error).join(",")}`;
                     if (force || sig !== lastFileSig) {
                         lastFileSig = sig;

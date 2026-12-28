@@ -200,13 +200,19 @@ function isUnderSource(filePath: string, sourcePath: string): boolean {
     return filePath.startsWith(sourcePath.endsWith(sep) ? sourcePath : sourcePath + sep);
 }
 
-export async function addLanTransferSource(plugin: Plugin, state: LanTransferTrackState, rawPath: string): Promise<LanTransferSource> {
+async function statTransferPathAsync(fs: any, target: string): Promise<any> {
+    if (fs?.promises?.stat) return await fs.promises.stat(target);
+    return fs.statSync(target);
+}
+
+export async function addLanTransferSource(plugin: Plugin, state: LanTransferTrackState, rawPath: string, opts?: {fs?: any}): Promise<LanTransferSource> {
     const path = normalizeSourcePath(rawPath);
     if (!path) throw new Error("请填写文件或文件夹路径");
-    const {fs} = readNodeFsPath();
+    const fs = opts?.fs || readNodeFsPath().fs;
     let st: any;
     try {
-        st = fs.statSync(path);
+        // 0.6.701：优先 fs.promises.stat，网络盘/慢磁盘添加来源时不阻塞界面；缺失 promises 时同步回退
+        st = await statTransferPathAsync(fs, path);
     } catch {
         throw new Error(`路径不存在：${path}`);
     }
@@ -218,7 +224,8 @@ export async function addLanTransferSource(plugin: Plugin, state: LanTransferTra
         for (const s of state.sources) {
             if (!isUnderSource(path, s.path)) continue;
             try {
-                if (fs.statSync(s.path).isDirectory()) return s;
+                const sst = await statTransferPathAsync(fs, s.path);
+                if (sst.isDirectory()) return s;
             } catch { /* 忽略损坏来源 */ }
         }
     }
@@ -252,12 +259,31 @@ export async function removeLanTransferSource(plugin: Plugin, state: LanTransfer
     return true;
 }
 
+type LanTransferFoundFile = {path: string; rel: string; size: number; mtimeMs: number};
+
+export interface LanTransferScanAsyncOptions {
+    fs?: any;
+    pathMod?: any;
+    maxFiles?: number;
+    /** 每扫描多少个目录项主动让出一次事件循环（默认 200），避免大目录长时间占用渲染线程 */
+    yieldEvery?: number;
+    yieldFn?: () => Promise<void>;
+}
+
+function defaultTransferYield(): Promise<void> {
+    return new Promise<void>(resolve => {
+        const g: any = globalThis;
+        if (typeof g.setTimeout === "function") g.setTimeout(resolve, 0);
+        else resolve();
+    });
+}
+
 function walkSourceDir(
     fs: any,
     pathMod: any,
     dir: string,
     root: string,
-    out: Array<{path: string; rel: string; size: number; mtimeMs: number}>,
+    out: LanTransferFoundFile[],
     depth: number,
 ): void {
     if (depth > 32) return;
@@ -285,11 +311,76 @@ function scanOneSource(
     fs: any,
     pathMod: any,
     source: LanTransferSource,
-): Array<{path: string; rel: string; size: number; mtimeMs: number}> {
-    const out: Array<{path: string; rel: string; size: number; mtimeMs: number}> = [];
+): LanTransferFoundFile[] {
+    const out: LanTransferFoundFile[] = [];
     const st = fs.statSync(source.path);
     if (st.isDirectory()) {
         walkSourceDir(fs, pathMod, source.path, source.path, out, 0);
+    } else if (st.isFile()) {
+        out.push({
+            path: pathMod.resolve(source.path),
+            rel: pathMod.basename(source.path),
+            size: Number(st.size) || 0,
+            mtimeMs: Number(st.mtimeMs) || 0,
+        });
+    }
+    return out;
+}
+
+async function readdirTransferPathAsync(fs: any, dir: string): Promise<any[]> {
+    if (fs?.promises?.readdir) return await fs.promises.readdir(dir, {withFileTypes: true});
+    return fs.readdirSync(dir, {withFileTypes: true});
+}
+
+async function walkSourceDirAsync(
+    fs: any,
+    pathMod: any,
+    dir: string,
+    root: string,
+    out: LanTransferFoundFile[],
+    depth: number,
+    budget: {entries: number},
+    yieldEvery: number,
+    maxFiles: number,
+    yieldFn: () => Promise<void>,
+): Promise<void> {
+    if (depth > 32) return;
+    const entries = await readdirTransferPathAsync(fs, dir);
+    for (const e of entries) {
+        budget.entries++;
+        const name = String(e?.name || "");
+        if (name && !name.includes(".syfe-temp-") && !name.includes(".lansync-part-") && !name.includes(".lansync-upload-")) {
+            const abs = pathMod.join(dir, name);
+            if (e.isDirectory()) {
+                await walkSourceDirAsync(fs, pathMod, abs, root, out, depth + 1, budget, yieldEvery, maxFiles, yieldFn);
+            } else if (e.isFile()) {
+                const st = await statTransferPathAsync(fs, abs);
+                out.push({
+                    path: pathMod.resolve(abs),
+                    rel: pathMod.relative(root, abs).replace(/\\/g, "/") || name,
+                    size: Number(st.size) || 0,
+                    mtimeMs: Number(st.mtimeMs) || 0,
+                });
+                if (out.length > maxFiles) throw new Error(`文件数超过上限 ${maxFiles}`);
+            }
+        }
+        if (yieldEvery > 0 && budget.entries % yieldEvery === 0) await yieldFn();
+    }
+}
+
+async function scanOneSourceAsync(
+    fs: any,
+    pathMod: any,
+    source: LanTransferSource,
+    budget: {entries: number},
+    yieldEvery: number,
+    maxFiles: number,
+    yieldFn: () => Promise<void>,
+): Promise<LanTransferFoundFile[]> {
+    const out: LanTransferFoundFile[] = [];
+    const st = await statTransferPathAsync(fs, source.path);
+    if (st.isDirectory()) {
+        await walkSourceDirAsync(fs, pathMod, source.path, source.path, out, 0, budget, yieldEvery, maxFiles, yieldFn);
     } else if (st.isFile()) {
         out.push({
             path: pathMod.resolve(source.path),
@@ -305,31 +396,23 @@ function revisionOf(size: number, mtimeMs: number): string {
     return `${size}:${Number(mtimeMs).toFixed(3)}`;
 }
 
-/**
- * 扫描全部已添加的文件/文件夹，更新「是否修改」与发送状态。
- * 同步扫描（面板在桌面端使用），单次最多 5000 个文件。
- */
-export function scanLanTransferFiles(state: LanTransferTrackState): LanTransferScanResult {
-    const now = Date.now();
+/** 将扫描得到文件列表合并进状态并生成视图（同步/异步扫描共用，保持原有去重与状态机语义）。 */
+function applyLanTransferScan(
+    state: LanTransferTrackState,
+    perSource: Array<{source: LanTransferSource; found: LanTransferFoundFile[]}>,
+    errors: Array<{sourceId: string; path: string; error: string}>,
+    now: number,
+    pathMod: any,
+): LanTransferScanResult {
     const files: LanTransferFileView[] = [];
-    const errors: Array<{sourceId: string; path: string; error: string}> = [];
     let dirty = false;
     let changedCount = 0;
-    const {fs, path: pathMod} = readNodeFsPath();
     const order = new Map<string, number>();
     state.sources.forEach((s, i) => order.set(s.id, i));
     // 同一文件可能同时被「文件夹来源」和「单文件来源」覆盖；按绝对路径（目录+文件名）去重，
     // 路径和文件名相同即视为同一个文件，只显示/发送一次、共用同一份发送记录。
     const emitted = new Set<string>();
-
-    for (const source of state.sources) {
-        let found: Array<{path: string; rel: string; size: number; mtimeMs: number}>;
-        try {
-            found = scanOneSource(fs, pathMod, source);
-        } catch (e) {
-            errors.push({sourceId: source.id, path: source.path, error: (e as Error)?.message || String(e)});
-            continue;
-        }
+    for (const {source, found} of perSource) {
         for (const f of found) {
             if (emitted.has(f.path)) continue;
             emitted.add(f.path);
@@ -381,6 +464,60 @@ export function scanLanTransferFiles(state: LanTransferTrackState): LanTransferS
     return {files, errors, changedCount, dirty};
 }
 
+/**
+ * 扫描全部已添加的文件/文件夹，更新「是否修改」与发送状态。
+ * 同步扫描（保留兼容），单次最多 5000 个文件；桌面面板已改用 scanLanTransferFilesAsync。
+ */
+export function scanLanTransferFiles(state: LanTransferTrackState): LanTransferScanResult {
+    const now = Date.now();
+    const perSource: Array<{source: LanTransferSource; found: LanTransferFoundFile[]}> = [];
+    const errors: Array<{sourceId: string; path: string; error: string}> = [];
+    const {fs, path: pathMod} = readNodeFsPath();
+    for (const source of state.sources) {
+        try {
+            perSource.push({source, found: scanOneSource(fs, pathMod, source)});
+        } catch (e) {
+            errors.push({sourceId: source.id, path: source.path, error: (e as Error)?.message || String(e)});
+            perSource.push({source, found: []});
+        }
+    }
+    return applyLanTransferScan(state, perSource, errors, now, pathMod);
+}
+
+/**
+ * 0.6.701：异步扫描（优先 fs.promises.readdir/stat，每 200 个目录项主动让出一次事件循环，
+ * 缺失 promises 时同步回退）；桌面侧栏面板周期扫描改用此入口，避免大目录/网络盘阻塞界面。
+ */
+export async function scanLanTransferFilesAsync(
+    state: LanTransferTrackState,
+    opts?: LanTransferScanAsyncOptions,
+): Promise<LanTransferScanResult> {
+    const now = Date.now();
+    let fs = opts?.fs;
+    let pathMod = opts?.pathMod;
+    if (!fs || !pathMod) {
+        const native = readNodeFsPath();
+        if (!fs) fs = native.fs;
+        if (!pathMod) pathMod = native.path;
+    }
+    const maxFiles = Number(opts?.maxFiles) > 0 ? Number(opts?.maxFiles) : MAX_SCAN_FILES;
+    const yieldEvery = typeof opts?.yieldEvery === "number" ? Math.max(0, opts.yieldEvery) : 200;
+    const yieldFn = opts?.yieldFn || defaultTransferYield;
+    const budget = {entries: 0};
+    const perSource: Array<{source: LanTransferSource; found: LanTransferFoundFile[]}> = [];
+    const errors: Array<{sourceId: string; path: string; error: string}> = [];
+    for (const source of state.sources) {
+        try {
+            const found = await scanOneSourceAsync(fs, pathMod, source, budget, yieldEvery, maxFiles, yieldFn);
+            perSource.push({source, found});
+        } catch (e) {
+            errors.push({sourceId: source.id, path: source.path, error: (e as Error)?.message || String(e)});
+            perSource.push({source, found: []});
+        }
+    }
+    return applyLanTransferScan(state, perSource, errors, now, pathMod);
+}
+
 /** 记录若干本地文件已成功发送（按当前扫描到的版本落发送记录并清掉修改标记）。 */
 export function recordLanTransferSent(state: LanTransferTrackState, rawPaths: string[], meta: LanTransferSentMeta): number {
     let count = 0;
@@ -419,4 +556,190 @@ export function formatLanTransferSize(n: number): string {
 
 export function sourceDisplayName(p: string): string {
     return sourceBasename(p);
+}
+
+/** 0.6.701 自检：局域网收发面板来源添加与文件夹扫描异步化（桌面 5 项，移动端 1 项 skipped）。 */
+export async function lanTransferScanAsync0701ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("transfer_scan_async_api_ready",
+        typeof scanLanTransferFilesAsync === "function"
+        && typeof scanLanTransferFiles === "function"
+        && typeof addLanTransferSource === "function",
+        {asyncScan: typeof scanLanTransferFilesAsync, syncScan: typeof scanLanTransferFiles});
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，局域网收发面板扫描异步用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+    const runTimed = async <T>(fn: () => Promise<T>): Promise<{value: T; ticks: number}> => {
+        let ticks = 0;
+        const timer = setInterval(() => { ticks++; }, 2);
+        try {
+            const value = await fn();
+            return {value, ticks};
+        } finally {
+            clearInterval(timer);
+        }
+    };
+    let tmpDir = "";
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-transfer0701-"));
+        const rootDir = pathMod.join(tmpDir, "src");
+        const subDir = pathMod.join(rootDir, "sub");
+        fs.mkdirSync(subDir, {recursive: true});
+        fs.writeFileSync(pathMod.join(rootDir, "a.txt"), "aaa", "utf8");
+        fs.writeFileSync(pathMod.join(subDir, "b.txt"), "bbbb", "utf8");
+        fs.writeFileSync(pathMod.join(rootDir, ".lansync-part-x"), "ignore", "utf8");
+        fs.writeFileSync(pathMod.join(subDir, ".lansync-upload-x"), "ignore", "utf8");
+
+        let saveCalls = 0;
+        const plugin: any = {
+            loadData: async () => null,
+            saveData: async () => { saveCalls++; },
+        };
+        let syncCalls = 0;
+        let statCalls = 0;
+        let readdirCalls = 0;
+        const slowFs = {
+            statSync() { syncCalls++; throw new Error("sync statSync should not be called"); },
+            readdirSync() { syncCalls++; throw new Error("sync readdirSync should not be called"); },
+            promises: {
+                stat: async (p: string) => { await delay(12); statCalls++; return fs.promises.stat(p); },
+                readdir: async (p: string, o: any) => { await delay(8); readdirCalls++; return fs.promises.readdir(p, o); },
+            },
+        };
+
+        // 1) 添加来源异步 stat 让出事件循环，文件夹内单文件去重不再 statSync
+        const state = emptyLanTransferState();
+        const timedAdd = await runTimed(() => addLanTransferSource(plugin, state, rootDir, {fs: slowFs as any}));
+        const firstSource = timedAdd.value;
+        const dup = await addLanTransferSource(plugin, state, pathMod.join(rootDir, "a.txt"), {fs: slowFs as any});
+        let missingErr = "";
+        try {
+            await addLanTransferSource(plugin, state, pathMod.join(tmpDir, "no-such"), {fs: slowFs as any});
+        } catch (e) {
+            missingErr = String((e as Error)?.message || e);
+        }
+        rec("add_source_async_yields_and_dedupes",
+            state.sources.length === 1
+            && firstSource.id === state.sources[0].id
+            && firstSource.path === pathMod.resolve(rootDir)
+            && saveCalls === 1
+            && timedAdd.ticks >= 1
+            && statCalls >= 2
+            && syncCalls === 0
+            && dup.id === firstSource.id
+            && missingErr.includes("路径不存在"),
+            {sources: state.sources, saveCalls, ticks: timedAdd.ticks, statCalls, syncCalls, dupId: dup?.id, missingErr});
+
+        // 2) 异步递归扫描：跳过临时上传分片、主动让出事件循环、maxFiles 上限返回来源错误
+        let asyncStatCalls = 0;
+        let asyncReaddirCalls = 0;
+        let asyncSyncCalls = 0;
+        let yields = 0;
+        const walkFs = {
+            statSync() { asyncSyncCalls++; throw new Error("sync statSync should not be called"); },
+            readdirSync() { asyncSyncCalls++; throw new Error("sync readdirSync should not be called"); },
+            promises: {
+                stat: async (p: string) => { await delay(10); asyncStatCalls++; return fs.promises.stat(p); },
+                readdir: async (p: string, o: any) => { await delay(6); asyncReaddirCalls++; return fs.promises.readdir(p, o); },
+            },
+        };
+        const state2: LanTransferTrackState = {...emptyLanTransferState(), sources: [{id: "s1", path: rootDir, addedAt: 1}]};
+        const timedScan = await runTimed(() => scanLanTransferFilesAsync(state2, {
+            fs: walkFs as any,
+            pathMod,
+            yieldEvery: 1,
+            yieldFn: async () => { yields++; await delay(0); },
+        }));
+        const scanResult = timedScan.value;
+        const rels = scanResult.files.map(f => f.rel);
+        const stateLimit: LanTransferTrackState = {...emptyLanTransferState(), sources: [{id: "s1", path: rootDir, addedAt: 1}]};
+        const limitResult = await scanLanTransferFilesAsync(stateLimit, {fs: walkFs as any, pathMod, maxFiles: 1, yieldEvery: 100});
+        rec("scan_async_walk_yields_and_limits",
+            scanResult.files.length === 2
+            && rels.includes("a.txt")
+            && rels.includes("sub/b.txt")
+            && scanResult.files.every(f => f.kind === "TXT 文件")
+            && scanResult.errors.length === 0
+            && scanResult.dirty === true
+            && timedScan.ticks >= 1
+            && yields >= 1
+            && asyncSyncCalls === 0
+            && asyncStatCalls >= 3
+            && asyncReaddirCalls >= 2
+            && limitResult.files.length === 0
+            && limitResult.errors.length === 1
+            && limitResult.errors[0].error.includes("文件数超过上限 1"),
+            {files: scanResult.files, errors: scanResult.errors, ticks: timedScan.ticks, yields, asyncSyncCalls, asyncStatCalls, asyncReaddirCalls, limitResult});
+
+        // 3) 版本变化/发送记录/缺失来源状态机与同步函数一致
+        const state3: LanTransferTrackState = {
+            ...emptyLanTransferState(),
+            sources: [{id: "s1", path: rootDir, addedAt: 1}, {id: "missing", path: pathMod.join(tmpDir, "missing-dir"), addedAt: 2}],
+        };
+        const first = await scanLanTransferFilesAsync(state3);
+        const pathA = pathMod.resolve(pathMod.join(rootDir, "a.txt"));
+        await delay(15);
+        fs.writeFileSync(pathA, "aaaaaa", "utf8");
+        const second = await scanLanTransferFilesAsync(state3);
+        const aChanged = second.files.find(f => f.path === pathA);
+        const recorded = recordLanTransferSent(state3, [pathA], {deviceName: "测试电脑", deviceUrl: "http://127.0.0.1:1", transferId: "tf1"});
+        const third = await scanLanTransferFilesAsync(state3);
+        const aSent = third.files.find(f => f.path === pathA);
+        rec("scan_async_revisions_and_errors",
+            first.files.length === 2
+            && first.errors.length === 1
+            && first.errors[0].sourceId === "missing"
+            && first.dirty === true
+            && second.changedCount === 1
+            && !!aChanged && aChanged.status === "modified" && aChanged.changedAt > 0
+            && recorded === 1
+            && !!aSent && aSent.status === "sent" && aSent.sentBefore === true
+            && aSent.changedAt === 0 && aSent.sentDeviceName === "测试电脑"
+            && third.changedCount === 0
+            && third.dirty === false,
+            {firstErrors: first.errors, secondChanged: second.changedCount, aChanged, recorded, aSent, thirdChanged: third.changedCount, thirdDirty: third.dirty});
+
+        // 4) 缺少 fs.promises 时同步回退；异常 fs 扫描返回来源错误、添加来源抛出路径不存在
+        let fallbackStat = 0;
+        let fallbackReaddir = 0;
+        const syncOnlyFs = {
+            statSync(p: string) { fallbackStat++; return fs.statSync(p); },
+            readdirSync(p: string, o: any) { fallbackReaddir++; return fs.readdirSync(p, o); },
+        };
+        const state4 = emptyLanTransferState();
+        const savedSrc = await addLanTransferSource(plugin, state4, rootDir, {fs: syncOnlyFs as any});
+        const syncFallbackResult = await scanLanTransferFilesAsync(state4, {fs: syncOnlyFs as any, pathMod});
+        const brokenState: LanTransferTrackState = {...emptyLanTransferState(), sources: [{id: "broken", path: rootDir, addedAt: 1}]};
+        const brokenResult = await scanLanTransferFilesAsync(brokenState, {fs: {} as any, pathMod});
+        let addBrokenErr = "";
+        try {
+            await addLanTransferSource(plugin, emptyLanTransferState(), rootDir, {fs: {} as any});
+        } catch (e) {
+            addBrokenErr = String((e as Error)?.message || e);
+        }
+        rec("scan_async_sync_fallback_and_guards",
+            !!savedSrc && state4.sources.length === 1
+            && fallbackStat >= 3
+            && fallbackReaddir >= 2
+            && syncFallbackResult.files.length === 2
+            && syncFallbackResult.errors.length === 0
+            && brokenResult.files.length === 0
+            && brokenResult.errors.length === 1
+            && brokenResult.errors[0].sourceId === "broken"
+            && addBrokenErr.includes("路径不存在"),
+            {fallbackStat, fallbackReaddir, syncFallbackFiles: syncFallbackResult.files.length, brokenResult, addBrokenErr});
+    } catch (e) {
+        rec("transfer_scan_async_unexpected_error", false, {error: String(e), stack: (e as any)?.stack});
+    } finally {
+        try { if (tmpDir) fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 清理临时目录失败不影响结果 */ }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
 }
