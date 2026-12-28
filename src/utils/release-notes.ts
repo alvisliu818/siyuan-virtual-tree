@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.706",
+        title: "收发面板接收目录异步解析",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的行为与既有异步目录解析审计（本期复核本地与远端参考仓库无新增可迁移提交）：局域网收发面板每次渲染接收区仍同步调用 resolveLanTempReceiveDir 执行 realpath，接收目录位于网络盘或慢磁盘时会卡住面板打开与刷新",
+            "- 异步解析与缓存：src/dock/lan-transfer-dock.ts 的 renderReceiveControls 改为先用「实际接收目录：正在解析…」占位，再通过 resolveLanTempReceiveDirAsync 异步解析真实路径并更新显示；同一配置值命中缓存时不重复解析，解析结果返回时核对 disposed 与配置值，过期结果不覆盖新配置",
+            "- 刷新与保存目录：点击工具栏刷新或保存接收目录时清空缓存并重新异步解析；保存目录后的提示改为等待异步解析结果再显示路径，失败时回退为「接收目录已保存」，不再在界面线程同步执行 realpath",
+            "- 测试钩子：新增 lanTransferReceiveDirUi0706ForTest 与 lanTransferReceiveDirUi0706ForTestHook（桌面 4 项，移动端无 Node fs 跳过真实目录解析仅核对接口就绪）：receive_dir_async_api_ready、receive_dir_shows_pending_without_blocking、receive_dir_async_resolves_real_path、receive_dir_change_re_resolves；离屏 Dock 以临时目录 junction 验证打开面板先显示解析中、完成后展示 realpath 目标，修改配置并刷新后重新异步解析并更新",
+            "- 范围：全部改动并入现有 src/dock/lan-transfer-dock.ts 与 src/index.ts，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.705",
         title: "收发扫描取消按钮与暂停恢复",
         body: [

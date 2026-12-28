@@ -24,7 +24,7 @@ import {
     openLanTempReceiveFolder,
     parseLanTempConnectionString,
     rejectLanTempTransfer,
-    resolveLanTempReceiveDir,
+    resolveLanTempReceiveDirAsync,
     type LanTempConnection,
     type LanTempTransferView,
 } from "../api/lan-sync-temp";
@@ -286,6 +286,10 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             let scanController: AbortController | null = null;
             let scanPaused = false;
             let scanNotice = "";
+            // 0.6.706：接收目录的实际路径异步解析并缓存，避免打开/刷新侧栏时在网络盘或慢磁盘上同步 realpath 卡界面
+            let receiveDirResolvedKey: string | null = null;
+            let receiveDirResolvedPath = "";
+            let receiveDirSeq = 0;
 
             const isLivePeer = (peer: any): boolean => !!(peer && peer.tempEnabled && peer.tempToken && peer.address && Number(peer.port) > 0);
             const peerBaseUrl = (peer: any): string => `http://${formatLanHostForUrl(peer.address)}:${peer.port}`;
@@ -482,8 +486,27 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                 }
                 overwriteEl.checked = plugin.config?.lanTempOverwrite === true;
                 if (document.activeElement !== dirInput) dirInput.value = String(plugin.config?.lanTempReceiveDir || "");
-                dirInfoEl.textContent = `实际接收目录：${resolveLanTempReceiveDir(plugin)}`;
-                dirInfoEl.title = dirInfoEl.textContent;
+                const rawReceiveDir = String(plugin.config?.lanTempReceiveDir || "");
+                if (receiveDirResolvedKey === rawReceiveDir && receiveDirResolvedPath) {
+                    dirInfoEl.textContent = `实际接收目录：${receiveDirResolvedPath}`;
+                    dirInfoEl.title = dirInfoEl.textContent;
+                } else {
+                    dirInfoEl.textContent = "实际接收目录：正在解析…";
+                    dirInfoEl.title = "正在异步解析实际接收目录，不阻塞界面";
+                    const seq = ++receiveDirSeq;
+                    void resolveLanTempReceiveDirAsync(plugin).then(actual => {
+                        if (disposed || seq !== receiveDirSeq) return;
+                        if (String(plugin.config?.lanTempReceiveDir || "") !== rawReceiveDir) return;
+                        receiveDirResolvedKey = rawReceiveDir;
+                        receiveDirResolvedPath = actual;
+                        dirInfoEl.textContent = `实际接收目录：${actual}`;
+                        dirInfoEl.title = dirInfoEl.textContent;
+                    }).catch(e => {
+                        if (disposed || seq !== receiveDirSeq) return;
+                        dirInfoEl.textContent = `实际接收目录：解析失败（${(e as Error)?.message || String(e)}）`;
+                        dirInfoEl.title = dirInfoEl.textContent;
+                    });
+                }
                 const code = lanTempConnectionString(plugin);
                 codeInfoEl.textContent = code || "开启临时接收后生成连接码";
                 codeInfoEl.title = code || "";
@@ -761,6 +784,8 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                         return;
                     }
                     if (action === "refresh") {
+                        receiveDirSeq++;
+                        receiveDirResolvedKey = null;
                         void scanAndRender(true);
                         return;
                     }
@@ -820,8 +845,15 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                         void (async () => {
                             plugin.config.lanTempReceiveDir = dirInput.value.trim();
                             await saveConfig(plugin as any, plugin.config);
+                            receiveDirSeq++;
+                            receiveDirResolvedKey = null;
                             syncReceiveControls();
-                            showMessage(`接收目录已保存：${resolveLanTempReceiveDir(plugin)}`, 3500, "info");
+                            try {
+                                const savedActual = await resolveLanTempReceiveDirAsync(plugin as any);
+                                if (!disposed) showMessage(`接收目录已保存：${savedActual}`, 3500, "info");
+                            } catch {
+                                if (!disposed) showMessage("接收目录已保存", 3500, "info");
+                            }
                         })();
                         return;
                     }
@@ -1232,6 +1264,100 @@ export async function lanTransferScanCancel0705ForTest(): Promise<any> {
     } catch (e) {
         rec("scan_cancel_ui_runtime", false, String((e as Error)?.message || e));
     } finally {
+        try { cfg?.destroy?.call(ctx); } catch { /* 忽略 */ }
+        try { if (root) await fs.promises.rm(root, {recursive: true, force: true}); } catch { /* 忽略 */ }
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.706：离屏 Dock 验证侧栏「实际接收目录」改为异步解析与缓存：
+ * 打开面板先显示「正在解析…」不阻塞界面，解析完成后展示 realpath（符号链接/联接点会还原目标），
+ * 修改接收目录并刷新后重新异步解析并更新显示；移动端跳过真实目录用例，仅核对接口就绪。
+ */
+export async function lanTransferReceiveDirUi0706ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail !== undefined ? {detail} : {})});
+    };
+    rec("receive_dir_async_api_ready", typeof createLanTransferDockConfig === "function" && typeof resolveLanTempReceiveDirAsync === "function");
+    if (isMobileFrontend()) {
+        return {skipped: true, skippedReason: "移动端无 Node fs，跳过离屏面板真实接收目录解析用例", reason: "移动端无 Node fs，跳过离屏面板真实接收目录解析用例", checks, ok: checks.every(c => c.pass)};
+    }
+    const req = getNativeRequire();
+    const fs: any = req ? req("fs") : null;
+    const pathMod: any = req ? req("path") : null;
+    const os: any = req ? req("os") : null;
+    if (!fs || !pathMod || !os || typeof fs.promises?.mkdtemp !== "function" || typeof fs.promises?.rm !== "function" || typeof fs.promises?.symlink !== "function") {
+        return {skipped: true, skippedReason: "缺少 Node fs/path/os，跳过离屏面板真实接收目录解析用例", checks, ok: checks.every(c => c.pass)};
+    }
+    const sleep = (ms: number): Promise<void> => new Promise<void>(resolve => setTimeout(resolve, ms));
+    const waitFor = async (fn: () => boolean, timeoutMs = 4000): Promise<boolean> => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+            try { if (fn()) return true; } catch { /* 继续轮询 */ }
+            await sleep(5);
+        }
+        try { return !!fn(); } catch { return false; }
+    };
+    let root = "";
+    let ctx: any = null;
+    let cfg: any = null;
+    let observer: MutationObserver | null = null;
+    try {
+        root = await fs.promises.mkdtemp(pathMod.join(os.tmpdir(), "syfe-recv-dir-0706-"));
+        const target1 = pathMod.join(root, "target-one");
+        const target2 = pathMod.join(root, "target-two");
+        const link1 = pathMod.join(root, "link-one");
+        const link2 = pathMod.join(root, "link-two");
+        await fs.promises.mkdir(target1, {recursive: true});
+        await fs.promises.mkdir(target2, {recursive: true});
+        await fs.promises.symlink(target1, link1, "junction");
+        await fs.promises.symlink(target2, link2, "junction");
+        const expected1 = await fs.promises.realpath(target1);
+        const expected2 = await fs.promises.realpath(target2);
+        const plugin: any = {
+            name: "siyuan-virtual-tree",
+            config: {lanTempReceiveDir: link1},
+            async loadData(): Promise<any> {
+                return null;
+            },
+            async saveData(): Promise<any> {
+                return {code: 0};
+            },
+        };
+        const element = document.createElement("div");
+        ctx = {element};
+        cfg = createLanTransferDockConfig(plugin);
+        cfg.init.call(ctx);
+        const dirInfoEl = element.querySelector("#syfe-lantransfer-dirinfo") as HTMLElement | null;
+        const text = (): string => String(dirInfoEl?.textContent || "");
+        rec("receive_dir_shows_pending_without_blocking", text() === "实际接收目录：正在解析…", {initialText: text(), link: link1});
+        const resolved1 = await waitFor(() => text() === `实际接收目录：${expected1}`, 5000);
+        rec("receive_dir_async_resolves_real_path", resolved1, {text: text(), expected: `实际接收目录：${expected1}`, link: link1});
+        const seen: string[] = [];
+        observer = new MutationObserver(() => {
+            const current = text();
+            if (seen[seen.length - 1] !== current) seen.push(current);
+        });
+        if (dirInfoEl) observer.observe(dirInfoEl, {childList: true, characterData: true, subtree: true});
+        plugin.config.lanTempReceiveDir = link2;
+        const refreshBtn = element.querySelector('[data-action="refresh"]') as HTMLElement | null;
+        refreshBtn?.click();
+        const resolved2 = await waitFor(() => text() === `实际接收目录：${expected2}`, 5000);
+        const sawPending = seen.includes("实际接收目录：正在解析…");
+        rec("receive_dir_change_re_resolves", !!refreshBtn && resolved2 && sawPending, {
+            hasRefresh: !!refreshBtn,
+            resolved2,
+            sawPending,
+            text: text(),
+            expected: `实际接收目录：${expected2}`,
+            seen,
+        });
+    } catch (e) {
+        rec("receive_dir_ui_runtime", false, String((e as Error)?.message || e));
+    } finally {
+        try { observer?.disconnect(); } catch { /* 忽略 */ }
         try { cfg?.destroy?.call(ctx); } catch { /* 忽略 */ }
         try { if (root) await fs.promises.rm(root, {recursive: true, force: true}); } catch { /* 忽略 */ }
     }
