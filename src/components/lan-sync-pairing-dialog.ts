@@ -10,7 +10,7 @@ import {
     formatLanHostForUrl,
     getLanDeviceBestChannel,
     getLanDeviceDiscoveryRecord,
-    getLocalSendIdentity,
+    getLocalSendIdentityAsync,
     lanDeviceDisplayName,
     lanLocalDeviceId,
     listLanPeers,
@@ -614,13 +614,13 @@ export function parseLanScannedQrPayload(rawInput: string, plugin?: any): Parsed
     return null;
 }
 
-export function openLanFingerprintVerifyDialog(peerFingerprintRaw: string, peerName = "", plugin?: any): Dialog | null {
+export async function openLanFingerprintVerifyDialog(peerFingerprintRaw: string, peerName = "", plugin?: any): Promise<Dialog | null> {
     const pl = plugin || (window as any)?.syfePlugin;
     if (!isLanCertificateFingerprint(peerFingerprintRaw)) {
         showMessage("该设备尚未提供可验证的 HTTPS 证书指纹", 3000, "error");
         return null;
     }
-    const identity = getLocalSendIdentity(pl);
+    const identity = await getLocalSendIdentityAsync(pl);
     const myFp = identity?.fingerprint || "";
     if (!myFp) {
         showMessage("本机缺少 HTTPS 证书身份，无法验证设备身份", 3000, "error");

@@ -13,6 +13,7 @@ import {
     formatLanDiscoveryDebugLogTime,
     formatLanDiscoveryDebugLogsForCopy,
     getLocalSendIdentityDetails,
+    getLocalSendIdentityDetailsAsync,
     isValidLanInterfaceFilterRule,
     LAN_DISCOVERY_DEBUG_LOG_MAX,
     lanLocalIPv4,
@@ -771,9 +772,9 @@ function lanDebugCustomValidationHtml(validation?: LocalSendCustomIdentityValida
 function lanDebugSecurityBodyHtml(
     plugin: any,
     armed: boolean,
-    pending?: {certName?: string; keyName?: string; applying?: boolean; validation?: LocalSendCustomIdentityValidation | null},
+    pending: {certName?: string; keyName?: string; applying?: boolean; validation?: LocalSendCustomIdentityValidation | null} | undefined,
+    details: ReturnType<typeof getLocalSendIdentityDetails>,
 ): string {
-    const details = getLocalSendIdentityDetails(plugin);
     if (!details) {
         return `<div class="syfe-lansec__empty" data-lansec-empty="1">当前环境无法读取或生成本机第三方互传 HTTPS 证书身份（需要桌面端或移动端内置加密支持）。</div>`;
     }
@@ -987,19 +988,25 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
             : `<div class="syfe-lanhttp__empty" data-lanhttp-empty="1">${total === 0 ? "暂无 HTTP 请求日志。触发一次局域网收发、互传探测或网页互传请求后会显示在这里。" : "没有符合当前筛选条件的 HTTP 日志。"}</div>`;
     };
 
-    const renderSecurity = (): void => {
+    let securityRenderToken = 0;
+    let lastSecurityDetails: ReturnType<typeof getLocalSendIdentityDetails> = null;
+    const renderSecurity = async (): Promise<void> => {
+        const token = ++securityRenderToken;
         const pendingValidation = pendingCustomCert && pendingCustomKey
             ? validateCustomLocalSendIdentity(pendingCustomCert.bytes, pendingCustomKey.bytes)
             : null;
+        const details = await getLocalSendIdentityDetailsAsync(plugin);
+        if (token !== securityRenderToken || !secBody.isConnected) return;
+        lastSecurityDetails = details;
         secBody.innerHTML = lanDebugSecurityBodyHtml(plugin, resetArmed, {
             certName: pendingCustomCert?.name || "",
             keyName: pendingCustomKey?.name || "",
             applying: applyingCustomCert,
             validation: pendingValidation,
-        });
+        }, details);
         secBody.querySelectorAll<HTMLButtonElement>("[data-lansec-copy]").forEach(btn => {
             btn.addEventListener("click", () => {
-                const d = getLocalSendIdentityDetails(plugin);
+                const d = lastSecurityDetails;
                 if (!d) { showErr("当前环境无法读取本机证书身份"); return; }
                 const what = btn.dataset.lansecCopy || "";
                 if (what === "fp") void copyText(d.fingerprint, "已复制本机证书指纹");
@@ -1026,7 +1033,7 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
                 void readFileBytes(file).then(bytes => {
                     if (kind === "key") pendingCustomKey = {name: file.name || "私钥", bytes};
                     else pendingCustomCert = {name: file.name || "证书", bytes};
-                    if (modal.element?.isConnected) renderSecurity();
+                    if (modal.element?.isConnected) void renderSecurity();
                 }).catch((e: any) => {
                     showErr(`读取${kind === "key" ? "私钥" : "证书"}文件失败：${String(e?.message || e)}`);
                 });
@@ -1038,11 +1045,11 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
                 if (applyingCustomCert || !pendingCustomCert || !pendingCustomKey) return;
                 showErr("");
                 applyingCustomCert = true;
-                renderSecurity();
+                void renderSecurity();
                 const res = await applyCustomLocalSendIdentity(plugin, pendingCustomCert.bytes, pendingCustomKey.bytes);
                 if (!res.ok) {
                     applyingCustomCert = false;
-                    if (modal.element?.isConnected) renderSecurity();
+                    if (modal.element?.isConnected) void renderSecurity();
                     showErr(`应用自定义证书失败：${res.error || "未知错误"}`);
                     showMessage("应用自定义证书失败", 3200, "error");
                     return;
@@ -1051,7 +1058,7 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
                 applyingCustomCert = false;
                 if (side.rolledBack) {
                     // 新证书未被实际生效（加载失败/服务端回退/旁路启动失败），已恢复上一份证书身份；保留已选文件便于重新尝试。
-                    if (modal.element?.isConnected) renderSecurity();
+                    if (modal.element?.isConnected) void renderSecurity();
                     showErr(side.error || "自定义证书未能生效，已恢复原证书身份");
                     showMessage("自定义证书未生效，已恢复原证书身份", 3800, "error");
                     return;
@@ -1059,7 +1066,7 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
                 pendingCustomCert = null;
                 pendingCustomKey = null;
                 if (!modal.element?.isConnected) return;
-                renderSecurity();
+                void renderSecurity();
                 if (side.error) {
                     showErr(`自定义证书已应用，但 HTTPS 旁路重启失败：${side.error}`);
                     showMessage("自定义证书已应用，但 HTTPS 旁路重启失败", 3600, "error");
@@ -1076,7 +1083,7 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
                 showErr("");
                 if (!resetArmed) {
                     resetArmed = true;
-                    renderSecurity();
+                    void renderSecurity();
                     return;
                 }
                 resetArmed = false;
@@ -1086,14 +1093,14 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
                 resetBtn.disabled = true;
                 const res = await resetLocalSendIdentity(plugin);
                 if (!res.ok) {
-                    renderSecurity();
+                    void renderSecurity();
                     showErr(`重置证书身份失败：${res.error || "未知错误"}`);
                     showMessage("重置证书身份失败", 3200, "error");
                     return;
                 }
                 const side = await restartLocalSendHttpsServer(plugin as any);
                 if (!modal.element?.isConnected) return;
-                renderSecurity();
+                void renderSecurity();
                 if (side.error) {
                     showErr(`证书身份已重置，但 HTTPS 旁路重启失败：${side.error}`);
                     showMessage("证书身份已重置，但 HTTPS 旁路重启失败", 3600, "error");
@@ -1145,7 +1152,7 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
         securityPanel.hidden = tab !== "security";
         discoveryPanel.hidden = tab !== "discovery";
         if (tab === "http") renderHttp();
-        else if (tab === "security") renderSecurity();
+        else if (tab === "security") void renderSecurity();
         else renderDiscovery();
     };
 
@@ -1228,7 +1235,7 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
         if (activeTransferDebugDialog === modal) activeTransferDebugDialog = null;
         try { modal.destroy(); } catch { /* 忽略 */ }
     });
-    if (activeTab === "security") renderSecurity();
+    if (activeTab === "security") void renderSecurity();
     else if (activeTab === "discovery") renderDiscovery();
     else renderHttp();
     return modal;

@@ -252,6 +252,18 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.716",
+        title: "局域网互传证书身份详情异步读取",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的非阻塞界面行为（复核参考仓库无新增可迁移提交）：证书身份详情 getLocalSendIdentityDetails、设备发现/配对验证弹窗、证书身份管理弹窗与排障安全页签仍同步调用 getLocalSendIdentity，缓存冷且 HTTPS 服务未启动时会同步生成 RSA-2048 证书阻塞界面；诊断报告与支持包虽为异步函数却仍同步读取身份详情",
+            "- 身份详情异步 API：src/api/lan-sync-discovery.ts 抽出 buildLocalSendIdentityDetails，新增 getLocalSendIdentityDetailsAsync（经 getLocalSendIdentityAsync 在 libuv 线程池生成/复用身份，返回公开详情且不包含私钥字段，读取失败或异常返回 null），同步 getLocalSendIdentityDetails 保留兼容",
+            "- 诊断与支持包接入：buildLanSyncDiagnosticsReport 与 buildLanSyncSupportBundle 改 await getLocalSendIdentityDetailsAsync，不再在报告/支持包生成时同步生成证书",
+            "- 弹窗接入：证书身份管理弹窗的身份渲染与显示私钥改为异步读取并带请求序号防止过期回写；排障窗口安全页签异步加载身份详情，复制按钮复用当前详情；设备发现验证页与独立证书验证弹窗改用 getLocalSendIdentityAsync，等待期间不阻塞界面",
+            "- 测试钩子：新增 lanSyncIdentityDetailsAsync0716ForTestHook（桌面与移动端均 5 项：identity_details_async_api_ready、details_async_nonblocking、details_async_config_and_no_private_key、details_async_error_returns_null、plugin_details_async_snapshot），验证异步延迟加载期间计时器先触发、配置字段与私钥隔离、异常回退 null、插件异步详情快照无泄漏",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.715",
         title: "局域网互传接收目录信息默认路径异步解析",
         body: [

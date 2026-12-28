@@ -62,7 +62,7 @@ import {collectLanFolderIgnores, formatLanFolderIgnoresReportLines, summarizeLan
 import {formatLanFolderStatusReportLines, formatLanFolderStatusSummaryDetail, getLanFolderStatusSnapshots, summarizeLanFolderStatus} from "./lan-sync-folder-status";
 import {listLanSyncNeedSnapshots, formatLanSyncNeedReportLines, formatLanSyncNeedSummaryDetail, summarizeLanSyncNeed, summarizeLanSyncNeedSnapshots} from "./lan-sync-need";
 import {loadLanSyncFileIndex, summarizeLanSyncFileIndexBundle, summarizeLanSyncFileIndexBundles, formatLanSyncFileIndexAggregateDetail, formatLanSyncFileIndexReportLines, type LanSyncFileIndexBundle} from "./lan-sync-file-index";
-import {getLanDiscoverySettings, getLanDiscoveryDebug, lanLocalIPv4, listLanRecentPeers, listLanDiscoveryRecords, buildLanDiscoveryCacheSnapshot, listLanDiscoveryDebugLogs, formatLanDiscoveryDebugLogsForCopy, LAN_DISCOVERY_DEBUG_LOG_MAX, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, lanDeviceType, lanDeviceModel, getLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryErrors, getLocalSendIdentityDetails} from "./lan-sync-discovery";
+import {getLanDiscoverySettings, getLanDiscoveryDebug, lanLocalIPv4, listLanRecentPeers, listLanDiscoveryRecords, buildLanDiscoveryCacheSnapshot, listLanDiscoveryDebugLogs, formatLanDiscoveryDebugLogsForCopy, LAN_DISCOVERY_DEBUG_LOG_MAX, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, lanDeviceType, lanDeviceModel, getLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryErrors, getLocalSendIdentityDetails, getLocalSendIdentityDetailsAsync} from "./lan-sync-discovery";
 import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVerboseLogs, normalizeLanDebugFacilities, normalizeLanDebugFacilitiesText, resolveLanSyncAuditFilePath, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, LAN_SYSTEM_LOG_MAX, LAN_HTTP_LOG_MAX, getLanHttpLogCount, listLanHttpLogs, formatLanHttpLogLine, formatLanHttpLogsForCopy} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
 import {lanSyncDataFolderPath, workspaceRuntimeRoot} from "../utils/external-storage";
@@ -327,6 +327,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
     } catch { /* 读取 .stignore 失败不影响其它诊断内容 */ }
     const systemPaths = getLanSystemPathsSnapshot(plugin);
     const versionInfo = await getLanSystemVersionSnapshotAsync(plugin);
+    const localSendIdentityDetails = await getLocalSendIdentityDetailsAsync(plugin as any).catch(() => null);
     let webSharePages: Awaited<ReturnType<typeof getLanTempWebSharePagesSnapshotAsync>>;
     try {
         webSharePages = await getLanTempWebSharePagesSnapshotAsync(plugin);
@@ -514,19 +515,15 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         "",
         "## HTTPS 互传证书身份（公开信息，不含私钥）",
         "",
-        ...(() => {
-            const identity = getLocalSendIdentityDetails(plugin as any);
-            if (!identity) return ["- 状态:当前环境无法读取证书身份"];
-            return [
-                `- 证书指纹(SHA-256):${identity.fingerprint}`,
-                `- 主题:${identity.subject || "—"}`,
-                `- 颁发者:${identity.issuer || "—"}`,
-                `- 有效期:${identity.validFrom || "—"} ~ ${identity.validTo || "—"}`,
-                `- 公钥算法:${identity.publicKeyType || "—"}`,
-                `- 配置端口:${identity.configuredPort} · HTTPS 启用:${identity.httpsEnabled ? "是" : "否"} · HTTPS 端口:${identity.httpsPort || "未运行"}${identity.httpsError ? `（${identity.httpsError}）` : ""} · 最低 TLS 版本:${config.lanTempRequireTls13 === true ? "1.3（仅允许）" : "1.2（兼容）"}`,
-                "- 说明:仅列出公开证书信息，不包含私钥；可在「局域网设备 → 收发调试 → 证书身份」中查看证书/公钥并重置身份。",
-            ];
-        })(),
+        ...(localSendIdentityDetails ? [
+            `- 证书指纹(SHA-256):${localSendIdentityDetails.fingerprint}`,
+            `- 主题:${localSendIdentityDetails.subject || "—"}`,
+            `- 颁发者:${localSendIdentityDetails.issuer || "—"}`,
+            `- 有效期:${localSendIdentityDetails.validFrom || "—"} ~ ${localSendIdentityDetails.validTo || "—"}`,
+            `- 公钥算法:${localSendIdentityDetails.publicKeyType || "—"}`,
+            `- 配置端口:${localSendIdentityDetails.configuredPort} · HTTPS 启用:${localSendIdentityDetails.httpsEnabled ? "是" : "否"} · HTTPS 端口:${localSendIdentityDetails.httpsPort || "未运行"}${localSendIdentityDetails.httpsError ? `（${localSendIdentityDetails.httpsError}）` : ""} · 最低 TLS 版本:${config.lanTempRequireTls13 === true ? "1.3（仅允许）" : "1.2（兼容）"}`,
+            "- 说明:仅列出公开证书信息，不包含私钥；可在「局域网设备 → 收发调试 → 证书身份」中查看证书/公钥并重置身份。",
+        ] : ["- 状态:当前环境无法读取证书身份"]),
         "",
         "## 设备隧道(移动端 agent)",
         "",
@@ -1479,9 +1476,9 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
     const bundleHttpLogs = listLanHttpLogs({limit: 200});
     const bundleDiscoveryCache = buildLanDiscoveryCacheSnapshot();
     const bundleDiscoveryDebugLogs = listLanDiscoveryDebugLogs();
-    let bundleLocalSendIdentity: ReturnType<typeof getLocalSendIdentityDetails> = null;
+    let bundleLocalSendIdentity: Awaited<ReturnType<typeof getLocalSendIdentityDetailsAsync>> = null;
     try {
-        bundleLocalSendIdentity = getLocalSendIdentityDetails(plugin as any);
+        bundleLocalSendIdentity = await getLocalSendIdentityDetailsAsync(plugin as any);
     } catch { /* 证书身份只读失败不影响支持包 */ }
     const runtime = {
         generatedAt: generatedAt.toISOString(),

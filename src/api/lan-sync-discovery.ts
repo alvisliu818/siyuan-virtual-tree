@@ -1417,11 +1417,11 @@ export interface LocalSendIdentityDetails {
     customError: string;
 }
 
-/** 读取本机 LocalSend HTTPS 证书身份详情（供安全调试窗口展示；不返回私钥）。 */
-export function getLocalSendIdentityDetails(plugin?: any): LocalSendIdentityDetails | null {
-    const pl = plugin || pluginRef;
-    const identity = getLocalSendIdentity(pl);
-    if (!identity) return null;
+/** 把已读取的本机证书身份组装为展示详情（不包含私钥字段）。 */
+function buildLocalSendIdentityDetails(
+    pl: any,
+    identity: {certPem: string; fingerprint: string; custom?: boolean},
+): LocalSendIdentityDetails {
     const ep = getLocalSendHttpsEndpoint();
     const cfg = pl?.config || {};
     const details: LocalSendIdentityDetails = {
@@ -1463,6 +1463,93 @@ export function getLocalSendIdentityDetails(plugin?: any): LocalSendIdentityDeta
         }
     } catch { /* 证书详情解析失败时仍返回指纹与 PEM */ }
     return details;
+}
+
+/** 读取本机 LocalSend HTTPS 证书身份详情（同步兼容入口，供旧调用方/测试使用；不返回私钥）。 */
+export function getLocalSendIdentityDetails(plugin?: any): LocalSendIdentityDetails | null {
+    const pl = plugin || pluginRef;
+    const identity = getLocalSendIdentity(pl);
+    if (!identity) return null;
+    return buildLocalSendIdentityDetails(pl, identity);
+}
+
+/**
+ * 0.6.716：异步读取本机 LocalSend HTTPS 证书身份详情（供安全调试窗口、诊断报告与支持包使用）。
+ * 缓存冷或 HTTPS 未启动时经 getLocalSendIdentityAsync 在 libuv 线程池生成 RSA 证书，避免阻塞界面/事件循环。
+ */
+export async function getLocalSendIdentityDetailsAsync(
+    plugin?: any,
+    deps?: {getIdentityAsync?: (plugin?: any) => Promise<{certPem: string; fingerprint: string; custom?: boolean} | null>},
+): Promise<LocalSendIdentityDetails | null> {
+    const pl = plugin || pluginRef;
+    try {
+        const loader = deps?.getIdentityAsync || getLocalSendIdentityAsync;
+        const identity = await loader(pl);
+        if (!identity) return null;
+        return buildLocalSendIdentityDetails(pl, identity);
+    } catch {
+        return null;
+    }
+}
+
+/** 0.6.716 自检：证书身份详情异步读取（不阻塞事件循环、配置字段与私钥隔离、失败安全回退）。 */
+export async function lanSyncIdentityDetailsAsync0716ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const apiReady = typeof getLocalSendIdentityDetailsAsync === "function"
+        && typeof getLocalSendIdentityDetails === "function"
+        && typeof getLocalSendIdentityAsync === "function";
+    rec("identity_details_async_api_ready", apiReady);
+    const fp = "9".repeat(64);
+    const certPem = "-----BEGIN CERTIFICATE-----\nFAKE-DETAILS-CERT\n-----END CERTIFICATE-----";
+    const keyPem = "-----BEGIN PRIVATE KEY-----\nSECRET-DETAILS-KEY\n-----END PRIVATE KEY-----";
+    const fake: any = {config: {
+        lanTempLocalSendHttps: true,
+        lanTempLocalSendHttpsPort: 53320,
+        lanTempLocalSendCustomCert: certPem,
+        lanTempLocalSendCustomKey: keyPem,
+    }};
+    let ticks = 0;
+    const timer = setInterval(() => { ticks++; }, 0);
+    const t0 = performance.now();
+    let details: any = null;
+    try {
+        details = await getLocalSendIdentityDetailsAsync(fake, {
+            getIdentityAsync: async () => {
+                await new Promise(resolve => setTimeout(resolve, 24));
+                return {certPem, keyPem, fingerprint: fp, custom: true};
+            },
+        });
+    } finally {
+        clearInterval(timer);
+    }
+    const elapsedMs = performance.now() - t0;
+    rec("details_async_nonblocking", !!details && elapsedMs >= 18 && ticks >= 2, {
+        elapsedMs: Math.round(elapsedMs * 10) / 10, ticks,
+    });
+    const serialized = details ? JSON.stringify(details) : "";
+    const configOk = !!details && details.fingerprint === fp
+        && details.certPem === certPem
+        && details.custom === true
+        && details.customConfigured === true
+        && details.httpsEnabled === true
+        && details.configuredPort === 53320
+        && !("keyPem" in details)
+        && !serialized.includes("SECRET-DETAILS-KEY");
+    rec("details_async_config_and_no_private_key", configOk, {
+        fingerprint: details?.fingerprint, custom: details?.custom,
+        customConfigured: details?.customConfigured, configuredPort: details?.configuredPort,
+    });
+    let rejectedResult: any = "not-called";
+    try {
+        rejectedResult = await getLocalSendIdentityDetailsAsync(fake, {
+            getIdentityAsync: async () => { throw new Error("fake details failure"); },
+        });
+    } catch (e: any) {
+        rejectedResult = "threw:" + String(e?.message || e);
+    }
+    rec("details_async_error_returns_null", rejectedResult === null, {result: rejectedResult});
+    return {skipped: false, checks, ok: checks.every(c => c.ok)};
 }
 
 /** 重置本机 LocalSend HTTPS 证书身份：清除自定义证书并生成新的 RSA-2048 自签证书持久化（参考 LocalSend ResetSecurityContextAction）。 */

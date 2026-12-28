@@ -109,7 +109,7 @@ import {
     type LanTempTransferView,
     type LanTempWebSharePagesSnapshot,
 } from "../api/lan-sync-temp";
-import {formatLanHostForUrl, formatLanHostForDisplay, lanDeviceDisplayName, lanLocalIPv4, listLanPeers, refreshLanDiscovery, resolveLanPreferredBaseUrl, getLocalSendIdentityDetails, getLocalSendIdentity, validateCustomLocalSendIdentity, applyCustomLocalSendIdentity, resetLocalSendIdentity, type LocalSendCustomIdentityValidation} from "../api/lan-sync-discovery";
+import {formatLanHostForUrl, formatLanHostForDisplay, lanDeviceDisplayName, lanLocalIPv4, listLanPeers, refreshLanDiscovery, resolveLanPreferredBaseUrl, getLocalSendIdentityDetailsAsync, getLocalSendIdentityAsync, validateCustomLocalSendIdentity, applyCustomLocalSendIdentity, resetLocalSendIdentity, type LocalSendCustomIdentityValidation} from "../api/lan-sync-discovery";
 import {openPluginDialog} from "./plugin-dialog";
 import {openLanFingerprintVerifyDialog, openLanQrCodeDialog, openLanTextZoomDialog, parseLanScannedQrPayload, pickAndDecodeLanQrImage} from "./lan-sync-pairing-dialog";
 import {canVerifyLanTempTargetIdentity, isLanCertificateFingerprint} from "../api/lan-sync-verify";
@@ -1681,7 +1681,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     verifyTargetBtn.addEventListener("click", () => {
         const fp = verifyTargetBtn.dataset.verifyFingerprint || "";
         if (!fp) return;
-        openLanFingerprintVerifyDialog(fp, verifyTargetBtn.dataset.verifyName || "局域网设备", plugin);
+        void openLanFingerprintVerifyDialog(fp, verifyTargetBtn.dataset.verifyName || "局域网设备", plugin);
     });
     const badgeEl = q<HTMLElement>("#syfe-lantemp-badge");
     const pathsEl = q<HTMLElement>("#syfe-lantemp-paths");
@@ -4300,7 +4300,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 showMessage("该请求没有可用的发送方证书指纹", 2600, "info");
                 return;
             }
-            openLanFingerprintVerifyDialog(view.senderFingerprint, view.senderName || "局域网设备", plugin);
+            void openLanFingerprintVerifyDialog(view.senderFingerprint, view.senderName || "局域网设备", plugin);
             return;
         }
         const acceptEl = target.closest("[data-temp-accept]") as HTMLElement | null;
@@ -5017,9 +5017,12 @@ export function openLanTempIdentityDialog(plugin: any): Dialog | null {
                     : `校验未通过：${validation.error || "证书或私钥无效"}`;
                 showResultHtml(kind, `<div class="syfe-ls-identity__result-title">${esc(title)}</div>${fp}${warning}${checksHtml(validation)}`);
             };
-            const setPrivateVisible = (visible: boolean): void => {
+            let privateToggleSeq = 0;
+            const setPrivateVisible = async (visible: boolean): Promise<void> => {
+                const seq = ++privateToggleSeq;
                 if (visible) {
-                    const identity = getLocalSendIdentity(plugin);
+                    const identity = await getLocalSendIdentityAsync(plugin);
+                    if (seq !== privateToggleSeq) return;
                     const key = String(identity?.keyPem || "");
                     if (!key) {
                         showMessage("无法读取当前私钥", 2500, "error");
@@ -5038,8 +5041,13 @@ export function openLanTempIdentityDialog(plugin: any): Dialog | null {
                     copyKeyBtn.disabled = true;
                 }
             };
-            const renderIdentity = (): void => {
-                const details = getLocalSendIdentityDetails(plugin);
+            let identityRenderSeq = 0;
+            const renderIdentity = async (): Promise<void> => {
+                const seq = ++identityRenderSeq;
+                root.dataset.identityLoading = "1";
+                const details = await getLocalSendIdentityDetailsAsync(plugin);
+                if (seq !== identityRenderSeq || !root.isConnected) return;
+                root.dataset.identityLoading = "0";
                 if (!details) {
                     root.dataset.identityAvailable = "0";
                     sourceEl.textContent = "当前环境不可用";
@@ -5104,7 +5112,7 @@ export function openLanTempIdentityDialog(plugin: any): Dialog | null {
                 copyCertBtn.disabled = !details.certPem;
                 copyPubBtn.disabled = !details.publicKeyPem;
                 toggleKeyBtn.disabled = false;
-                setPrivateVisible(false);
+                void setPrivateVisible(false);
             };
             const armAction = (kind: "apply" | "reset"): void => {
                 clearArmTimer();
@@ -5136,7 +5144,7 @@ export function openLanTempIdentityDialog(plugin: any): Dialog | null {
                 if (!publicPem.value) return;
                 void copyLanTempText(publicPem.value, "已复制公钥 PEM", "公钥 PEM");
             });
-            toggleKeyBtn.addEventListener("click", () => setPrivateVisible(!privateVisible));
+            toggleKeyBtn.addEventListener("click", () => { void setPrivateVisible(!privateVisible); });
             copyKeyBtn.addEventListener("click", () => {
                 if (!privateVisible || !privatePem.value) return;
                 void copyLanTempText(privatePem.value, "已复制私钥 PEM", "私钥 PEM");
@@ -5174,7 +5182,7 @@ export function openLanTempIdentityDialog(plugin: any): Dialog | null {
                         if (!applied.ok) {
                             setBusy(false);
                             showPlainResult("fail", `应用失败：${applied.error || "自定义证书无效"}`);
-                            renderIdentity();
+                            void renderIdentity();
                             return;
                         }
                         const restarted = await restartLocalSendHttpsServer(plugin, {expectedFingerprint: applied.fingerprint || ""});
@@ -5183,13 +5191,13 @@ export function openLanTempIdentityDialog(plugin: any): Dialog | null {
                             setBusy(false);
                             const suffix = restarted.rolledBack ? "，已恢复原证书身份" : "";
                             showPlainResult("fail", `HTTPS 互传服务重启失败${suffix}：${restarted.error || "未知错误"}`);
-                            renderIdentity();
+                            void renderIdentity();
                             return;
                         }
                         certInput.value = "";
                         keyInput.value = "";
                         setBusy(false);
-                        renderIdentity();
+                        void renderIdentity();
                         const checks = checked.checks || [];
                         const fp = applied.fingerprint ? `<div class="syfe-ls-identity__result-meta">证书指纹：${esc(formatLanIdentityFingerprint(applied.fingerprint))}</div>` : "";
                         const msg = restarted.port > 0
@@ -5199,7 +5207,7 @@ export function openLanTempIdentityDialog(plugin: any): Dialog | null {
                     } catch (e) {
                         setBusy(false);
                         showPlainResult("fail", `应用失败：${String((e as Error)?.message || e).slice(0, 240)}`);
-                        renderIdentity();
+                        void renderIdentity();
                     }
                 })();
             });
@@ -5227,7 +5235,7 @@ export function openLanTempIdentityDialog(plugin: any): Dialog | null {
                         certInput.value = "";
                         keyInput.value = "";
                         setBusy(false);
-                        renderIdentity();
+                        void renderIdentity();
                         if (restarted.error || restarted.rolledBack) {
                             showPlainResult("fail", `已生成新的自动身份，但 HTTPS 互传服务重启失败：${restarted.error || "未知错误"}`);
                             return;
@@ -5240,14 +5248,14 @@ export function openLanTempIdentityDialog(plugin: any): Dialog | null {
                     } catch (e) {
                         setBusy(false);
                         showPlainResult("fail", `恢复失败：${String((e as Error)?.message || e).slice(0, 240)}`);
-                        renderIdentity();
+                        void renderIdentity();
                     }
                 })();
             });
 
             root.dataset.busy = "0";
             root.dataset.armed = "";
-            renderIdentity();
+            void renderIdentity();
         },
     });
     return dialog;

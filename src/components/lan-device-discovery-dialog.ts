@@ -9,7 +9,7 @@ import {
     computeLanDiscoveryReachability,
     getLanDeviceBestChannel,
     getLanDeviceDiscoveryRecord,
-    getLocalSendIdentity,
+    getLocalSendIdentityAsync,
     lanLocalDeviceId,
     listLanDiscoveryRecords,
     type LanDiscoveryChannel,
@@ -269,14 +269,14 @@ export function openLanDeviceDiscoveryDialog(deviceId?: string, plugin?: any, fa
         bodyEl.scrollTop = scrollTop;
     };
 
-    const openVerify = (id: string): void => {
+    const openVerify = async (id: string): Promise<void> => {
         const record = getLanDeviceDiscoveryRecord(id);
         if (!record) return;
         if (!canVerifyLanDiscoveryIdentity(record)) {
             showMessage(record.verified ? "尚未获取到该设备的证书指纹，无法验证身份" : "仅 HTTPS 已验证的设备支持身份验证，明文连接不提供验证入口", 3000, "error");
             return;
         }
-        const identity = getLocalSendIdentity(pl);
+        const identity = await getLocalSendIdentityAsync(pl);
         const myFp = identity?.fingerprint || "";
         if (!myFp) {
             showMessage("本机缺少 HTTPS 证书身份，无法验证设备身份", 3000, "error");
@@ -372,7 +372,7 @@ export function openLanDeviceDiscoveryDialog(deviceId?: string, plugin?: any, fa
         if (verify) {
             if (verify.disabled) return;
             const id = verify.getAttribute("data-discovery-verify") || "";
-            if (id) openVerify(id);
+            if (id) void openVerify(id);
             return;
         }
         const copy = target.closest("[data-discovery-copy-logs]") as HTMLButtonElement | null;
