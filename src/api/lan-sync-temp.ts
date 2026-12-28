@@ -4078,6 +4078,44 @@ export function lanTempAssertShareFileReadable(
     throw lanTempRootGuardError(label, raw, "escape");
 }
 
+/** 0.6.689：共享文件可读性异步校验（realpath/stat 优先走 fs.promises，避免云盘/网络根下阻塞事件循环；缺失异步 API 时回退同步版）。 */
+export async function lanTempAssertShareFileReadableAsync(
+    allowedRoots: string[] | undefined,
+    absPath: string,
+    label: string,
+    fsArg?: any,
+    pathModArg?: any,
+): Promise<void> {
+    const roots = Array.isArray(allowedRoots) ? allowedRoots.filter(Boolean) : [];
+    if (!roots.length) return;
+    const req = getNativeRequire();
+    const fs = fsArg || req?.("fs");
+    const pathMod = pathModArg || req?.("path");
+    if (!fs || !pathMod) return;
+    if (typeof fs?.promises?.realpath !== "function" || typeof fs?.promises?.stat !== "function") {
+        lanTempAssertShareFileReadable(allowedRoots, absPath, label, fs, pathMod);
+        return;
+    }
+    const raw = String(absPath || "");
+    const realTarget = await lanTempCallRealpathAsync(fs, pathMod.resolve(raw));
+    for (const root of roots) {
+        let st: any = null;
+        try {
+            st = await lanTempStatAsync(fs, root);
+        } catch (e: any) {
+            if (e?.code === "ENOENT") continue;
+            throw e;
+        }
+        const rel = String(pathMod.relative(root, realTarget) || "");
+        if (st?.isDirectory?.()) {
+            if (!lanTempRelativeEscapesRoot(rel, pathMod.sep)) return;
+        } else if (rel === "") {
+            return;
+        }
+    }
+    throw lanTempRootGuardError(label, raw, "escape");
+}
+
 /**
  * 父级路径段同名文件冲突防护（扩展 LocalSend 1.18 最终路径防覆盖思路）：
  * 例如发送 `docs/a.txt` 时本机接收目录已存在同名普通文件 `docs`，目录段会被改写为 `docs (1)`、`docs (2)`…
@@ -8683,8 +8721,53 @@ export function localSendDownloadContentDisposition(fileName: string): string {
     return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
 }
 
+interface LanTempSharedDownloadOpen {
+    handle: any;
+    fd: number;
+    stat: any;
+}
+
+/** 0.6.689：共享下载打开文件与取句柄属性异步化；fs.promises 不可用时回退同步 open/fstat。 */
+async function lanTempOpenSharedDownloadFileAsync(fs: any, absPath: string): Promise<LanTempSharedDownloadOpen> {
+    const promises = fs?.promises;
+    if (promises && typeof promises.open === "function") {
+        const handle = await promises.open(absPath, "r");
+        try {
+            let stat: any;
+            if (typeof handle?.stat === "function") stat = await handle.stat();
+            else if (typeof promises.fstat === "function") stat = await promises.fstat(handle.fd);
+            else stat = fs.fstatSync(handle.fd);
+            return {handle, fd: -1, stat};
+        } catch (e) {
+            try { await handle?.close?.(); } catch { /* 忽略 */ }
+            throw e;
+        }
+    }
+    const fd = fs.openSync(absPath, "r");
+    try {
+        return {handle: null, fd, stat: fs.fstatSync(fd)};
+    } catch (e) {
+        try { fs.closeSync(fd); } catch { /* 忽略 */ }
+        throw e;
+    }
+}
+
+async function lanTempCloseSharedDownloadOpenAsync(fs: any, opened: LanTempSharedDownloadOpen): Promise<void> {
+    if (opened.handle) {
+        const handle = opened.handle;
+        opened.handle = null;
+        try { await handle.close?.(); } catch { /* 忽略 */ }
+        return;
+    }
+    if (opened.fd >= 0) {
+        const fd = opened.fd;
+        opened.fd = -1;
+        try { fs.closeSync(fd); } catch { /* 忽略 */ }
+    }
+}
+
 /** GET /api/localsend/v2/download?sessionId=&fileId=：校验会话 IP 后流式返回文件（受全局限速约束）。 */
-function handleLocalSendDownloadFile(plugin: any, req: any, res: any, query: URLSearchParams, remoteAddr: string, json: LanTempRequestIo["json"]): void {
+async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, query: URLSearchParams, remoteAddr: string, json: LanTempRequestIo["json"]): Promise<void> {
     const rt = sharedDownloadRuntime();
     const share = rt.share;
     if (!share) {
@@ -8715,31 +8798,24 @@ function handleLocalSendDownloadFile(plugin: any, req: any, res: any, query: URL
     }
     // 参考 Syncthing 738262989 os.Root：共享开始后文件若被替换成指向共享根外的符号链接，拒绝继续读取。
     try {
-        lanTempAssertShareFileReadable(share.allowedRoots, file.absPath, file.fileName, fs, pathMod);
+        await lanTempAssertShareFileReadableAsync(share.allowedRoots, file.absPath, file.fileName, fs, pathMod);
     } catch (e: any) {
         if (e?.code === "ENOENT") json(res, 404, {error: "File not found"});
         else if (e?.code === "LAN_TEMP_SYMLINK_TRAVERSAL") json(res, 403, {error: "共享文件路径已越出共享根或为符号链接"});
         else json(res, 500, {error: "读取共享文件失败"});
         return;
     }
-    let fd = -1;
-try {
-        fd = fs.openSync(file.absPath, "r");
+    let opened: LanTempSharedDownloadOpen;
+    try {
+        opened = await lanTempOpenSharedDownloadFileAsync(fs, file.absPath);
     } catch (e: any) {
         if (e?.code === "ENOENT") json(res, 404, {error: "File not found"});
         else json(res, 500, {error: "读取共享文件失败"});
         return;
     }
-    let stat: any;
-    try {
-        stat = fs.fstatSync(fd);
-    } catch {
-        try { fs.closeSync(fd); } catch { /* 忽略 */ }
-        json(res, 500, {error: "读取共享文件失败"});
-        return;
-    }
+    const stat = opened.stat;
     if (!stat?.isFile?.()) {
-        try { fs.closeSync(fd); } catch { /* 忽略 */ }
+        await lanTempCloseSharedDownloadOpenAsync(fs, opened);
         json(res, 404, {error: "File not found"});
         return;
     }
@@ -8752,16 +8828,30 @@ try {
             "X-Content-Type-Options": "nosniff",
         });
     } catch {
-        try { fs.closeSync(fd); } catch { /* 忽略 */ }
+        await lanTempCloseSharedDownloadOpenAsync(fs, opened);
         return;
     }
     let stream: any;
     try {
-        // 已提前打开 fd，避免 stat 与 createReadStream 之间源文件消失时先发送 200 头却返回空/截断内容。
-        stream = fs.createReadStream(file.absPath, {fd, autoClose: true});
-        fd = -1;
+        // 已提前打开文件句柄，避免 stat 与 createReadStream 之间源文件消失时先发送 200 头却返回空/截断内容。
+        if (opened.handle) {
+            if (typeof opened.handle.createReadStream === "function") {
+                stream = opened.handle.createReadStream({autoClose: true});
+                opened.handle = null;
+            } else {
+                const handle = opened.handle;
+                const fd = handle.fd;
+                stream = fs.createReadStream(file.absPath, {fd, autoClose: true});
+                opened.handle = null;
+                opened.fd = -1;
+                stream.once?.("close", () => { try { void handle.close?.(); } catch { /* 忽略 */ } });
+            }
+        } else {
+            stream = fs.createReadStream(file.absPath, {fd: opened.fd, autoClose: true});
+            opened.fd = -1;
+        }
     } catch {
-        try { fs.closeSync(fd); } catch { /* 忽略 */ }
+        await lanTempCloseSharedDownloadOpenAsync(fs, opened);
         try { res.destroy(); } catch { /* 忽略 */ }
         return;
     }
@@ -11205,7 +11295,7 @@ export async function handleLocalSendRequest(
         return;
     }
     if (method === "GET" && pathname === "/api/localsend/v2/download") {
-        handleLocalSendDownloadFile(plugin, req, res, query, remoteAddr, json);
+        await handleLocalSendDownloadFile(plugin, req, res, query, remoteAddr, json);
         return;
     }
     if (!lanTempReceiveEnabled(plugin)) {
@@ -21226,6 +21316,149 @@ export async function lanTempAcceptAsync0686ForTest(): Promise<any> {
     } finally {
         try { for (const id of seededIds) incomingTransfers.delete(id); } catch { /* 忽略 */ }
         try { if (msgId) clearIncomingPendingTimer(msgId); } catch { /* 忽略 */ }
+        if (tmpDir) {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+
+export async function lanTempShareReadableAsync0689ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("share_download_async_api_ready",
+        typeof lanTempAssertShareFileReadableAsync === "function"
+        && typeof lanTempOpenSharedDownloadFileAsync === "function"
+        && typeof lanTempCloseSharedDownloadOpenAsync === "function"
+        && typeof handleLocalSendDownloadFile === "function",
+        {readableAsync: typeof lanTempAssertShareFileReadableAsync, openAsync: typeof lanTempOpenSharedDownloadFileAsync});
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，共享下载异步打开用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+    const readStreamText = (stream: any): Promise<string> => new Promise((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        stream.on("data", (c: any) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+        stream.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+        stream.on("error", reject);
+    });
+    let tmpDir = "";
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-dl0689-"));
+        const root = pathMod.join(tmpDir, "root");
+        const outside = pathMod.join(tmpDir, "outside");
+        await fs.promises.mkdir(root, {recursive: true});
+        await fs.promises.mkdir(outside, {recursive: true});
+        const payload = "HELLO-SHARED-0689";
+        const inside = pathMod.join(root, "ok.bin");
+        const secret = pathMod.join(outside, "secret.bin");
+        await fs.promises.writeFile(inside, payload);
+        await fs.promises.writeFile(secret, "SECRET-0689");
+        const link = pathMod.join(root, "link.bin");
+        try { fs.symlinkSync(secret, link, "file"); } catch { /* 无符号链接权限时跳过链接用例 */ }
+        const hasLink = await fs.promises.access(link).then(() => true, () => false);
+
+        let insideOk = true;
+        try { await lanTempAssertShareFileReadableAsync([root], inside, "ok.bin", fs, pathMod); } catch { insideOk = false; }
+        let outsideCode = "OK";
+        try { await lanTempAssertShareFileReadableAsync([root], secret, "secret.bin", fs, pathMod); } catch (e: any) { outsideCode = String(e?.code || "ERR"); }
+        let linkCode = "SKIP";
+        if (hasLink) {
+            try { await lanTempAssertShareFileReadableAsync([root], link, "link.bin", fs, pathMod); linkCode = "OK"; } catch (e: any) { linkCode = String(e?.code || "ERR"); }
+        }
+        let fileRootOk = true;
+        try { await lanTempAssertShareFileReadableAsync([inside], inside, "ok.bin", fs, pathMod); } catch { fileRootOk = false; }
+        rec("share_readable_async_rejects_escape_and_symlink",
+            insideOk && outsideCode === "LAN_TEMP_SYMLINK_TRAVERSAL"
+            && (!hasLink || linkCode === "LAN_TEMP_SYMLINK_TRAVERSAL") && fileRootOk,
+            {insideOk, outsideCode, hasLink, linkCode, fileRootOk});
+
+        const slowReadableFs: any = {
+            promises: {
+                realpath: async (...args: any[]) => { await delay(12); return (fs.promises.realpath as any)(...args); },
+                stat: async (...args: any[]) => { await delay(12); return (fs.promises.stat as any)(...args); },
+            },
+            realpathSync: () => { throw new Error("sync realpathSync called"); },
+            statSync: () => { throw new Error("sync statSync called"); },
+            lstatSync: () => { throw new Error("sync lstatSync called"); },
+        };
+        let ticks = 0;
+        let timer = setInterval(() => { ticks++; }, 2);
+        let slowReadable = false;
+        let slowReadableErr = "";
+        try {
+            await lanTempAssertShareFileReadableAsync([root], inside, "ok.bin", slowReadableFs, pathMod);
+            slowReadable = ticks >= 3;
+        } catch (e: any) {
+            slowReadableErr = String(e?.stack || e);
+        } finally {
+            clearInterval(timer);
+        }
+        rec("share_readable_async_yields_no_sync", slowReadable, {ticks, err: slowReadableErr});
+
+        const slowOpenFs: any = {
+            promises: {
+                open: async (...args: any[]) => { await delay(30); return (fs.promises.open as any)(...args); },
+            },
+            openSync: () => { throw new Error("sync openSync called"); },
+            fstatSync: () => { throw new Error("sync fstatSync called"); },
+            closeSync: () => { throw new Error("sync closeSync called"); },
+        };
+        ticks = 0;
+        timer = setInterval(() => { ticks++; }, 2);
+        let opened: LanTempSharedDownloadOpen | null = null;
+        let text = "";
+        let missingCode = "OK";
+        let openDetail: any = {};
+        try {
+            opened = await lanTempOpenSharedDownloadFileAsync(slowOpenFs, inside);
+            const handle = opened.handle;
+            opened.handle = null;
+            const stream = handle.createReadStream({autoClose: true});
+            text = await readStreamText(stream);
+            openDetail = {ticks, size: opened.stat?.size, isFile: opened.stat?.isFile?.(), hasCreateReadStream: typeof handle?.createReadStream === "function"};
+            try { await lanTempOpenSharedDownloadFileAsync(slowOpenFs, pathMod.join(root, "missing.bin")); missingCode = "OPENED"; } catch (e: any) { missingCode = String(e?.code || "ERR"); }
+        } catch (e: any) {
+            openDetail = {error: String(e?.stack || e), ticks};
+        } finally {
+            clearInterval(timer);
+            if (opened?.handle) await lanTempCloseSharedDownloadOpenAsync(slowOpenFs, opened);
+        }
+        rec("share_download_open_async_yields_and_stats",
+            !openDetail.error && openDetail.isFile === true && openDetail.size === Buffer.byteLength(payload)
+            && openDetail.hasCreateReadStream === true && text === payload
+            && openDetail.ticks >= 3 && missingCode === "ENOENT",
+            {...openDetail, text, missingCode});
+
+        const syncOnlyFs: any = {
+            openSync: (...args: any[]) => fs.openSync(...args),
+            fstatSync: (...args: any[]) => fs.fstatSync(...args),
+            closeSync: (...args: any[]) => fs.closeSync(...args),
+        };
+        const fb = await lanTempOpenSharedDownloadFileAsync(syncOnlyFs, inside);
+        let fbText = "";
+        if (fb.fd >= 0) {
+            const stream = fs.createReadStream(inside, {fd: fb.fd, autoClose: true});
+            fb.fd = -1;
+            fbText = await readStreamText(stream);
+        }
+        const fb2 = await lanTempOpenSharedDownloadFileAsync(syncOnlyFs, inside);
+        const fb2FdBefore = fb2.fd;
+        await lanTempCloseSharedDownloadOpenAsync(syncOnlyFs, fb2);
+        const fb2Closed = fb2.fd === -1;
+        rec("share_download_open_sync_fallback",
+            fb.stat?.isFile?.() === true && fb.stat?.size === Buffer.byteLength(payload)
+            && fbText === payload && fb2FdBefore >= 0 && fb2Closed,
+            {statSize: fb.stat?.size, fbText, fb2FdBefore, fb2Closed});
+    } catch (e: any) {
+        checks.push({name: "share_download_async_0689_exception", ok: false, detail: String(e?.stack || e)});
+    } finally {
         if (tmpDir) {
             try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
         }

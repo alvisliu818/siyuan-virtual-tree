@@ -7488,6 +7488,60 @@ export async function lanSyncBeginWritableParentAsync(f: any, pathMod: any, targ
     };
 }
 
+// ===== 0.6.689：同步目录健康检查、标记、完成脚本与自动接受目录异步化 =====
+// 云盘/网络盘上的目录 stat/mkdir/write/readdir 同步调用会卡住渲染进程（同时是局域网 HTTP 服务线程），
+// 统一优先走 fs.promises，仅在旧运行环境缺失异步 API 时回退同步实现。
+async function lanSyncStatAsync(f: any, p: string, opts?: any): Promise<any> {
+    if (typeof f?.promises?.stat === "function") return opts === undefined ? await f.promises.stat(p) : await f.promises.stat(p, opts);
+    return opts === undefined ? f.statSync(p) : f.statSync(p, opts);
+}
+
+async function lanSyncMkdirAsync(f: any, p: string, opts?: any): Promise<any> {
+    if (typeof f?.promises?.mkdir === "function") return opts === undefined ? await f.promises.mkdir(p) : await f.promises.mkdir(p, opts);
+    return opts === undefined ? f.mkdirSync(p) : f.mkdirSync(p, opts);
+}
+
+async function lanSyncWriteFileAsync(f: any, p: string, data: any, enc?: string): Promise<void> {
+    if (typeof f?.promises?.writeFile === "function") {
+        if (enc !== undefined) await f.promises.writeFile(p, data, enc);
+        else await f.promises.writeFile(p, data);
+        return;
+    }
+    if (enc !== undefined) f.writeFileSync(p, data, enc);
+    else f.writeFileSync(p, data);
+}
+
+async function lanSyncReaddirAsync(f: any, p: string, opts?: any): Promise<any[]> {
+    if (typeof f?.promises?.readdir === "function") return opts === undefined ? await f.promises.readdir(p) : await f.promises.readdir(p, opts);
+    return opts === undefined ? f.readdirSync(p) : f.readdirSync(p, opts);
+}
+
+async function lanSyncCreateFolderMarkerAsync(
+    f: any,
+    pathMod: any,
+    markerAbs: string,
+    taskId: string,
+    rootAbs: string,
+    markerName: string,
+): Promise<void> {
+    await lanSyncMkdirAsync(f, markerAbs, {recursive: true});
+    await lanSyncWriteFileAsync(
+        f,
+        pathMod.join(markerAbs, "siyuan-virtual-tree"),
+        JSON.stringify({taskId, root: rootAbs, markerName, createdAt: Date.now()}, null, 2),
+        "utf8",
+    );
+}
+
+async function lanSyncListCompleteScriptsAsync(f: any, scriptDir: string): Promise<string[]> {
+    try {
+        const names = (await lanSyncReaddirAsync(f, scriptDir)) as unknown[];
+        return names.map(n => String(n)).filter(n => n.toLowerCase().endsWith(".sh")).sort();
+    } catch {
+        return [];
+    }
+}
+
 /** 异步版路径准备：父级链接/根边界/文件↔目录冲突另存均不阻塞事件循环。 */
 export async function lanSyncPathGuardAsync0688ForTest(): Promise<any> {
     const checks: Array<{name: string; pass: boolean; detail: string}> = [];
@@ -7637,6 +7691,109 @@ export async function lanSyncPathGuardAsync0688ForTest(): Promise<any> {
             && !!nativeSt && nativeSt.size === "NATIVE-0688".length
             && nativeText === "NATIVE-0688",
             JSON.stringify({replaced, nativeReadSize: nativeRead.size, nativeSt, nativeText}));
+    } catch (e: any) {
+        record("harness_exception", false, String(e?.stack || e?.message || e));
+    } finally {
+        try { await f.promises.rm(base, {recursive: true, force: true}); } catch { /* 忽略清理失败 */ }
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
+export async function lanSyncDirectoryAsync0689ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => { checks.push({name, pass, detail}); };
+    let mobile = false;
+    try { mobile = isMobileFrontend(); } catch { mobile = false; }
+    record("directory_async_api_ready",
+        typeof lanSyncStatAsync === "function"
+        && typeof lanSyncMkdirAsync === "function"
+        && typeof lanSyncWriteFileAsync === "function"
+        && typeof lanSyncReaddirAsync === "function"
+        && typeof resolveIncomingUnknownFolderAsync === "function",
+        mobile ? "mobile-api-only" : "desktop");
+    if (mobile) return {skipped: true, checks, ok: checks.every(c => c.pass)};
+    let nreq: any = null;
+    try { nreq = reqNode(); } catch { nreq = null; }
+    if (!nreq) return {skipped: true, checks, ok: checks.every(c => c.pass)};
+    const f = nreq("fs");
+    const pathMod = nreq("path");
+    const os = nreq("os");
+    const base = f.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-0689-"));
+    const root = pathMod.join(base, "root");
+    const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+    try {
+        const task: any = {
+            id: "syfe-0689-health", name: "health", direction: "bidirectional",
+            localRootDesktop: root, localRootMobile: root, markerName: ".stfolder",
+            remoteUrl: "http://127.0.0.1:1", remoteRootId: "x",
+        };
+        const fakePlugin: any = {config: {}, loadData: async () => null, saveData: async () => undefined};
+        const hMissing = await checkLanFolderHealth(fakePlugin, task);
+        await f.promises.writeFile(root, "FILE-0689");
+        const hFile = await checkLanFolderHealth(fakePlugin, task);
+        await f.promises.rm(root, {force: true});
+        await f.promises.mkdir(pathMod.join(root, ".stfolder"), {recursive: true});
+        const hOk = await checkLanFolderHealth(fakePlugin, task);
+        record("folder_health_async_states",
+            hMissing?.state === "path-missing"
+            && hFile?.state === "path-not-directory"
+            && hOk?.state === "ok" && hOk?.ok === true,
+            JSON.stringify({missing: hMissing?.state, file: hFile?.state, ok: hOk?.state}));
+
+        const calls = {stat: 0, mkdir: 0, writeFile: 0, readdir: 0};
+        const slowFs: any = {
+            promises: {
+                stat: async (...args: any[]) => { calls.stat++; await delay(15); return (f.promises.stat as any)(...args); },
+                mkdir: async (...args: any[]) => { calls.mkdir++; await delay(15); return (f.promises.mkdir as any)(...args); },
+                writeFile: async (...args: any[]) => { calls.writeFile++; await delay(15); return (f.promises.writeFile as any)(...args); },
+                readdir: async (...args: any[]) => { calls.readdir++; await delay(15); return (f.promises.readdir as any)(...args); },
+            },
+            statSync: () => { throw new Error("sync statSync called"); },
+            mkdirSync: () => { throw new Error("sync mkdirSync called"); },
+            writeFileSync: () => { throw new Error("sync writeFileSync called"); },
+            readdirSync: () => { throw new Error("sync readdirSync called"); },
+        };
+        const markerDir = pathMod.join(base, "slow-root", ".stfolder");
+        await f.promises.mkdir(pathMod.dirname(markerDir), {recursive: true});
+        let ticks = 0;
+        const timer = setInterval(() => { ticks++; }, 2);
+        let slowDetail: any = {};
+        let slowOk = false;
+        try {
+            await lanSyncCreateFolderMarkerAsync(slowFs, pathMod, markerDir, "t-0689", pathMod.dirname(markerDir), ".stfolder");
+            await f.promises.writeFile(pathMod.join(markerDir, "b.SH"), "");
+            await f.promises.writeFile(pathMod.join(markerDir, "a.sh"), "");
+            await f.promises.writeFile(pathMod.join(markerDir, "ignore.txt"), "");
+            const markerJson = JSON.parse(await f.promises.readFile(pathMod.join(markerDir, "siyuan-virtual-tree"), "utf8"));
+            const dirStat = await lanSyncStatAsync(slowFs, markerDir);
+            const scriptNames = await lanSyncListCompleteScriptsAsync(slowFs, markerDir);
+            const missingScripts = await lanSyncListCompleteScriptsAsync(slowFs, pathMod.join(base, "missing-scripts"));
+            slowOk = markerJson?.taskId === "t-0689" && markerJson?.markerName === ".stfolder"
+                && dirStat?.isDirectory?.() === true
+                && JSON.stringify(scriptNames) === JSON.stringify(["a.sh", "b.SH"])
+                && missingScripts.length === 0 && ticks >= 3
+                && calls.stat >= 1 && calls.mkdir >= 1 && calls.writeFile >= 1 && calls.readdir >= 2;
+            slowDetail = {markerJson, dirIsDir: dirStat?.isDirectory?.(), scriptNames, missingScripts, ticks, calls};
+        } finally {
+            clearInterval(timer);
+        }
+        record("directory_async_io_yields_and_no_sync", slowOk, JSON.stringify(slowDetail));
+
+        const syncOnlyFs: any = {
+            statSync: (...args: any[]) => f.statSync(...args),
+            mkdirSync: (...args: any[]) => f.mkdirSync(...args),
+            writeFileSync: (...args: any[]) => f.writeFileSync(...args),
+            readdirSync: (...args: any[]) => f.readdirSync(...args),
+        };
+        const fallbackDir = pathMod.join(base, "fallback", ".stfolder");
+        await lanSyncCreateFolderMarkerAsync(syncOnlyFs, pathMod, fallbackDir, "t-fb", pathMod.dirname(fallbackDir), ".stfolder");
+        const fallbackStat = await lanSyncStatAsync(syncOnlyFs, fallbackDir);
+        const fallbackScripts = await lanSyncListCompleteScriptsAsync(syncOnlyFs, fallbackDir);
+        record("directory_helpers_sync_fallback",
+            fallbackStat?.isDirectory?.() === true
+            && await f.promises.readFile(pathMod.join(fallbackDir, "siyuan-virtual-tree"), "utf8").then((t: string) => t.includes("t-fb"))
+            && fallbackScripts.length === 0,
+            JSON.stringify({isDir: fallbackStat?.isDirectory?.(), scripts: fallbackScripts}));
     } catch (e: any) {
         record("harness_exception", false, String(e?.stack || e?.message || e));
     } finally {
@@ -9006,13 +9163,13 @@ const LAN_AUTO_ACCEPT_KERNEL_PREFIX = "/data/storage/siyuan-virtual-tree/lan-aut
  * - 命中链路 AutoAcceptFolders（且非不受信任）：在默认接收目录建目录并登记为独立共享根，立即返回可访问路径；
  * - 其余返回 pending 交由调用方 recordLanPendingFolderRequest。
  */
-function resolveIncomingUnknownFolder(
+async function resolveIncomingUnknownFolderAsync(
     plugin: any,
     rootId: string,
     pairId: string,
     token: string,
     pathname: string,
-): {abs: string | null; suppressPending: boolean; action: "auto-accept" | "ignore" | "pending"} {
+): Promise<{abs: string | null; suppressPending: boolean; action: "auto-accept" | "ignore" | "pending"}> {
     const action = lanIncomingUnknownFolderAction(plugin?.config, pairId, token, rootId);
     if (action === "ignore") {
         lanAutoAcceptStats.ignored++;
@@ -9028,8 +9185,8 @@ function resolveIncomingUnknownFolder(
         const kernelPath = `${LAN_AUTO_ACCEPT_KERNEL_PREFIX}/${lanAutoAcceptFolderSegment(rootId)}`;
         const abs = resolveRootAbs(kernelPath);
         const fs = getNativeRequire()?.("fs");
-        if (!fs?.mkdirSync) return {abs: null, suppressPending: false, action: "pending"};
-        fs.mkdirSync(abs, {recursive: true});
+        if (!fs?.promises?.mkdir && !fs?.mkdirSync) return {abs: null, suppressPending: false, action: "pending"};
+        await lanSyncMkdirAsync(fs, abs, {recursive: true});
         const roots = parseLanSharedRoots(plugin?.config?.lanSyncSharedRoots);
         if (!roots.some(r => r.id === rootId)) {
             const safeName = `自动接收-${rootId}`.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 80);
@@ -9229,12 +9386,12 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         (res as any).__lansyncEncSecret = serverToken;
     }
     const roots = serverRoots();
-    const findRoot = (id: string) => {
+    const findRoot = async (id: string): Promise<string | null> => {
         const t = roots.find(r => r.id === id);
         if (!t && id) {
             // 参考 Syncthing DeviceConfiguration.AutoAcceptFolders / IgnoredFolders：
             // 命中自动接受的连接方式直接建共享根返回；命中忽略目录则既不接受也不记待确认。
-            const unknown = resolveIncomingUnknownFolder(plugin, id, incomingLinkPair, serverToken, pathname);
+            const unknown = await resolveIncomingUnknownFolderAsync(plugin, id, incomingLinkPair, serverToken, pathname);
             if (unknown.abs) return unknown.abs;
             if (unknown.suppressPending) return null;
             // 参考 Syncthing /rest/cluster/pending/folders：已认证对端请求未知共享目录时记录待确认项。
@@ -9294,7 +9451,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         // 这里按前缀认作已知根,避免把「暂时离线」误判成旧版对端而停掉实时轮询。
         let known = roots.some(r => r.id === rootId) || rootId.startsWith("agent:") || rootRevisions.has(rootId);
         if (!known) {
-            const unknown = resolveIncomingUnknownFolder(plugin, rootId, incomingLinkPair, serverToken, pathname);
+            const unknown = await resolveIncomingUnknownFolderAsync(plugin, rootId, incomingLinkPair, serverToken, pathname);
             if (unknown.abs) {
                 known = true;
             } else {
@@ -9335,7 +9492,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         const hintDirs = body?.hintDirs && typeof body.hintDirs === "object" ? body.hintDirs : undefined;
         if (await tryAgentRoute("list", rootId, hintDirs ? {hintDirs} : {})) return;
         if (rootId && !roots.some(r => r.id === rootId)) {
-            const unknown = resolveIncomingUnknownFolder(plugin, rootId, incomingLinkPair, serverToken, pathname);
+            const unknown = await resolveIncomingUnknownFolderAsync(plugin, rootId, incomingLinkPair, serverToken, pathname);
             if (!unknown.suppressPending) {
                 try {
                     recordLanPendingFolderRequest({
@@ -9355,7 +9512,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     if (pathname === "/api/lan-sync/list" && req.method === "GET") {
         const rootId = query.get("rootId") || "";
         if (await tryAgentRoute("list", rootId, {})) return;
-        const abs = findRoot(rootId);
+        const abs = await findRoot(rootId);
         if (!abs) {
             json(res, 404, {error: "共享根不存在(对端可能没有同名任务)"});
             return;
@@ -9502,7 +9659,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         const blocksRootId = query.get("rootId") || "";
         const blocksRel = query.get("path") || "";
         if (await tryAgentRoute("blocks", blocksRootId, {rel: blocksRel})) return;
-        const blocksAbs = findRoot(blocksRootId);
+        const blocksAbs = await findRoot(blocksRootId);
         if (!blocksAbs || !blocksRel || blocksRel.includes("..")) {
             json(res, 400, {error: "参数无效"});
             return;
@@ -9559,7 +9716,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         // 单文件体积:设备隧道对端的内核 readDir 不给 size,拉取大文件前用它判断上限,
         // 避免「体积未知」直接整文件读进内存。
         if (await tryAgentRoute("stat", query.get("rootId") || "", {rel: query.get("path") || ""})) return;
-        const abs = findRoot(query.get("rootId") || "");
+        const abs = await findRoot(query.get("rootId") || "");
         const rel = query.get("path") || "";
         if (!abs || !rel || rel.includes("..")) {
             json(res, 400, {error: "参数无效"});
@@ -9603,7 +9760,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             json(res, 400, {error: "加密链路不支持二进制分片读取"});
             return;
         }
-        const abs = findRoot(query.get("rootId") || "");
+        const abs = await findRoot(query.get("rootId") || "");
         const rel = query.get("path") || "";
         if (!abs || !rel || rel.includes("..")) {
             json(res, 400, {error: "参数无效"});
@@ -9736,7 +9893,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             return;
         }
         if (await tryAgentRoute("read", rootId, {rel})) return;
-        const abs = findRoot(rootId);
+        const abs = await findRoot(rootId);
         if (!abs || !rel || rel.includes("..")) {
             json(res, 400, {error: "参数无效"});
             return;
@@ -9879,7 +10036,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 json(res, 400, {error: "加密链路不支持二进制分片上传"});
                 return;
             }
-            const abs = findRoot(rootId);
+            const abs = await findRoot(rootId);
             const rel = query.get("path") || "";
             const total = Number(query.get("total")) || 0;
             if (!abs || !rel || rel.includes("..") || !Number.isFinite(total) || total <= 0 || total > MAX_FILE_BYTES) {
@@ -10026,7 +10183,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 ...(writeOwn.value !== undefined ? {ownership: writeOwn.value} : {}),
                 ...(writeXattrs.value !== undefined ? {xattrs: writeXattrs.value} : {}),
             })) return;
-            const abs = findRoot(String(body.rootId || ""));
+            const abs = await findRoot(String(body.rootId || ""));
             const rel = String(body.path || "");
             if (!abs || !rel || rel.includes("..")) {
                 json(res, 400, {error: "参数无效"});
@@ -10187,7 +10344,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     }
     // 分片续传进度:客户端重试前先问服务端已经收到多少字节
     if (pathname === "/api/lan-sync/upload-status" && req.method === "GET") {
-        const abs = findRoot(query.get("rootId") || "");
+        const abs = await findRoot(query.get("rootId") || "");
         const rel = query.get("path") || "";
         if (!abs || !rel || rel.includes("..")) {
             json(res, 400, {error: "参数无效"});
@@ -10225,7 +10382,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         try {
             const body = await readJsonBody(req, res);
             if (await tryAgentRoute("delete", String(body.rootId || ""), {rel: String(body.path || "")})) return;
-            const abs = findRoot(String(body.rootId || ""));
+            const abs = await findRoot(String(body.rootId || ""));
             const rel = String(body.path || "");
             if (!abs || !rel || rel.includes("..")) {
                 json(res, 400, {error: "参数无效"});
@@ -10265,7 +10422,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const fromRel = String(body.from ?? body.path ?? "");
             const toRel = String(body.to ?? body.newPath ?? "");
             if (await tryAgentRoute("rename", rootId, {from: fromRel, to: toRel})) return;
-            const abs = findRoot(rootId);
+            const abs = await findRoot(rootId);
             if (!abs || !isValidSyncRelPath(fromRel) || !isValidSyncRelPath(toRel) || fromRel === toRel) {
                 json(res, 400, {error: "参数无效"});
                 return;
@@ -10313,7 +10470,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             json(res, 400, {error: "参数无效"});
             return;
         }
-        const absRoot = findRoot(rootId);
+        const absRoot = await findRoot(rootId);
         if (!absRoot) {
             json(res, 404, {error: "共享根不存在(对端可能没有同名任务)"});
             return;
@@ -10370,7 +10527,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 json(res, 400, {error: "包含无效的协作操作"});
                 return;
             }
-            if (!findRoot(rootId)) {
+            if (!(await findRoot(rootId))) {
                 json(res, 404, {error: "共享根不存在(对端可能没有同名任务)"});
                 return;
             }
@@ -10380,7 +10537,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 scheduleLanCollabStoreSave(plugin as PluginWithConfig);
                 // 服务端落盘合并后的文本：即使此刻服务端没人打开这篇笔记，
                 // 共享根里也能看到最新内容，后续整文件同步/重开编辑器不会回退。
-                const abs = findRoot(rootId);
+                const abs = await findRoot(rootId);
                 if (abs && result.text.length <= MAX_FILE_BYTES) {
                     try {
                         const nreq = reqNode();
@@ -10435,7 +10592,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             json(res, 400, {error: "参数无效"});
             return;
         }
-        if (!findRoot(rootId)) {
+        if (!(await findRoot(rootId))) {
             json(res, 404, {error: "共享根不存在(对端可能没有同名任务)"});
             return;
         }
@@ -21820,7 +21977,7 @@ export async function checkLanFolderHealth(plugin: PluginWithConfig, task: LanSy
     const rootAbs = resolveRootAbs(localRoot);
     let st: any;
     try {
-        st = fs.statSync(rootAbs);
+        st = await lanSyncStatAsync(fs, rootAbs);
     } catch {
         return folderHealthResult(task.id, "path-missing", rootAbs, markerName, `本端同步目录不存在或未挂载：${rootAbs}`);
     }
@@ -21830,7 +21987,7 @@ export async function checkLanFolderHealth(plugin: PluginWithConfig, task: LanSy
     const markerAbs = pathMod.join(rootAbs, markerName);
     let hasMarker = false;
     try {
-        hasMarker = fs.statSync(markerAbs).isDirectory();
+        hasMarker = (await lanSyncStatAsync(fs, markerAbs)).isDirectory();
     } catch { /* 不存在 */ }
     if (hasMarker) return folderHealthResult(task.id, "ok", rootAbs, markerName);
     // 与 ensureLanFolderMarker 同一判断：只有「之前确实用过该标记」时缺失才算错误；
@@ -21892,7 +22049,7 @@ async function ensureLanFolderMarker(
     const rootAbs = resolveRootAbs(localRoot);
     let st: any;
     try {
-        st = fs.statSync(rootAbs);
+        st = await lanSyncStatAsync(fs, rootAbs);
     } catch {
         if (preview) return;
         throw new Error(`本端同步目录不存在或未挂载：${rootAbs}`);
@@ -21904,7 +22061,7 @@ async function ensureLanFolderMarker(
     const markerAbs = pathMod.join(rootAbs, markerName);
     let hasMarker = false;
     try {
-        hasMarker = fs.statSync(markerAbs).isDirectory();
+        hasMarker = (await lanSyncStatAsync(fs, markerAbs)).isDirectory();
     } catch { /* 不存在 */ }
     let store: Record<string, LanFolderMarkerRecord> = {};
     try {
@@ -21923,13 +22080,7 @@ async function ensureLanFolderMarker(
         }
         if (preview) return;
         try {
-            fs.mkdirSync(markerAbs, {recursive: true});
-            fs.writeFileSync(markerAbs + pathMod.sep + "siyuan-virtual-tree", JSON.stringify({
-                taskId: task.id,
-                root: rootAbs,
-                markerName,
-                createdAt: Date.now(),
-            }, null, 2), "utf8");
+            await lanSyncCreateFolderMarkerAsync(fs, pathMod, markerAbs, task.id, rootAbs, markerName);
         } catch (e) {
             throw new Error(`创建文件夹标记 ${markerName} 失败：${(e as Error)?.message || e}`);
         }
@@ -21954,13 +22105,7 @@ async function runLanSyncCompleteScripts(task: LanSyncTask, localRoot: string, l
     const cp = nreq("child_process");
     const rootAbs = resolveRootAbs(localRoot);
     const scriptDir = pathMod.join(rootAbs, resolveFolderMarkerName(task));
-    let names: string[] = [];
-    try {
-        names = (fs.readdirSync(scriptDir) as unknown[])
-            .map(n => String(n))
-            .filter(n => n.toLowerCase().endsWith(".sh"))
-            .sort();
-    } catch { /* 没有 .stfolder 或不可读 */ }
+    const names = await lanSyncListCompleteScriptsAsync(fs, scriptDir);
     for (const name of names) {
         const scriptPath = pathMod.join(scriptDir, name);
         await new Promise<void>(resolve => {

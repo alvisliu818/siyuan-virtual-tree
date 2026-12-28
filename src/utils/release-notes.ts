@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.689",
+        title: "同步目录健康与共享下载异步化",
+        body: [
+            "- 参考 Syncthing / LocalSend 的目录健康检查、文件夹标记、完成脚本与共享下载可读性校验/打开行为（本次审计 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 581a252fd / 41437745c、LocalSend c9c3e3fc0 / 0ec50e582，上游无新增可迁移功能提交，本轮为插件自身审计）：0.6.688 已把局域网同步路径守卫、读写与冲突准备异步化，但同步目录健康检查 `checkLanFolderHealth`、文件夹标记 `ensureLanFolderMarker`、完成脚本扫描 `runLanSyncCompleteScripts` 仍使用同步 `fs.statSync/mkdirSync/writeFileSync/readdirSync`，传入未知目录时 `resolveIncomingUnknownFolder` 同步 `mkdirSync` 并阻塞请求处理；临时收发共享下载 `handleLocalSendDownloadFile` 在返回响应前同步 `realpathSync/statSync/openSync/fstatSync` 校验共享源文件并打开下载句柄，慢速云盘或网络盘下会阻塞同步服务与界面主线程",
+            "- 新增同步目录异步辅助：`lanSyncStatAsync`、`lanSyncMkdirAsync`、`lanSyncWriteFileAsync`、`lanSyncReaddirAsync`（优先 `fs.promises`，缺失回退同步）、`lanSyncCreateFolderMarkerAsync`（异步建目录并写入插件标记文件）、`lanSyncListCompleteScriptsAsync`（异步扫描 `.sh` 完成脚本并排序校验）；`resolveIncomingUnknownFolderAsync` 替代同步目录创建并保留忽略/待确认/自动接受与根目录登记语义；同步服务端 `findRoot` 改为 `async` 并在全部路由 `await`，`checkLanFolderHealth`、`ensureLanFolderMarker` 的根/标记检查与标记创建、`runLanSyncCompleteScripts` 的脚本目录扫描全部切换为异步辅助",
+            "- 新增共享下载异步校验与句柄打开：`lanTempAssertShareFileReadableAsync`（优先 `fs.promises.realpath/stat`，缺失回退同步，保留多允许根、单文件根与目录根符号链接/越界 `LAN_TEMP_SYMLINK_TRAVERSAL` 语义）、`lanTempOpenSharedDownloadFileAsync` / `lanTempCloseSharedDownloadOpenAsync`（优先 `fs.promises.open` 与句柄 `stat/fstat`，缺失回退 `openSync/fstatSync`，失败关闭句柄并保留 ENOENT 等错误）；`handleLocalSendDownloadFile` 改为 `async` 并用异步校验、异步打开及 `createReadStream({autoClose:true})` 流式发送，保留 403/404/500 分支与限速流式逻辑",
+            "- 新增 `lanSyncDirectoryAsync0689ForTest` / `lanSyncDirectoryAsync0689ForTestHook`（桌面 4 项、移动端 1 项）与 `lanTempShareReadableAsync0689ForTest` / `lanTempShareReadableAsync0689ForTestHook`（桌面 5 项、移动端 1 项）自检：覆盖异步目录辅助 API、根缺失/根为文件/带标记目录健康状态、注入慢速 fs 让出事件循环且不调用同步 API、同步回退、共享源文件越界与符号链接拒绝、共享下载异步打开并真实读回内容、缺失文件 ENOENT 与同步回退；移动端仅校验 API 形态并标记 `skipped:true`",
+            "- 全部改动并入现有 `src/api/lan-sync.ts`、`src/api/lan-sync-temp.ts` 与 `src/index.ts`，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.688",
         title: "同步路径守卫与冲突准备异步化",
         body: [
