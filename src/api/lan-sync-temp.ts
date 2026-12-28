@@ -10109,6 +10109,41 @@ function localSendDownloadResponseAlive(res: any): boolean {
     return !!res && res.destroyed !== true && res.writableEnded !== true;
 }
 
+/** 0.6.740：共享下载失败清理前先等待已排队的写入任务结束（无论成功/失败），避免关闭句柄/删除 .part 与在途写入并发导致 Windows 删除失败残留。 */
+function tempDownloadFailureCleanupAfterQueue(queue: Promise<any>, cleanup: () => Promise<void>): Promise<void> {
+    return Promise.resolve(queue).catch(() => { /* 队列失败也必须清理 */ }).then(() => cleanup());
+}
+
+/** 0.6.740：共享下载失败清理串行等待写入队列测试钩子。 */
+export async function lanTempDownloadAbortQueue0740ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    try {
+        let releaseGate: () => void = () => { /* noop */ };
+        const gate = new Promise<void>(resolve => { releaseGate = resolve; });
+        const order: string[] = [];
+        let cleaned = false;
+        const pendingWrite = gate.then(() => { order.push("write-end"); });
+        const p = tempDownloadFailureCleanupAfterQueue(pendingWrite, async () => { order.push("cleanup"); cleaned = true; });
+        await new Promise(resolve => setTimeout(resolve, 0));
+        map.cleanup_waits_for_queue = !cleaned && order.length === 0;
+        releaseGate();
+        await p;
+        map.cleanup_runs_after_queue = cleaned && order.join(",") === "write-end,cleanup";
+        let rejectedCleaned = false;
+        await tempDownloadFailureCleanupAfterQueue(Promise.reject(new Error("write-failed")), async () => { rejectedCleaned = true; });
+        map.rejected_queue_still_cleans = !!rejectedCleaned;
+        let resolvedCleaned = false;
+        await tempDownloadFailureCleanupAfterQueue(Promise.resolve(), async () => { resolvedCleaned = true; });
+        map.resolved_queue_cleans = !!resolvedCleaned;
+        let count = 0;
+        await tempDownloadFailureCleanupAfterQueue(Promise.resolve("ok"), async () => { count++; });
+        map.cleanup_runs_once = count === 1;
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
 /** 0.6.739：共享下载只读取响应头声明的长度范围（空文件返回 null 直接结束），避免文件在打开后增长导致发送超过 Content-Length 的字节。 */
 function localSendDownloadReadRange(declaredSize: number): {start: number; end: number} | null {
     const n = Math.floor(Number(declaredSize));
@@ -19010,7 +19045,11 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
             cleanup();
             try { resRef?.destroy?.(); } catch { /* 忽略 */ }
             destroySockets();
-            void cleanupPart().finally(() => {
+            // 0.6.740：等待已排队写入结束再关闭句柄/删除暂存，避免与在途写入并发。
+            const pendingQueue = queue;
+            void tempDownloadFailureCleanupAfterQueue(pendingQueue, cleanupPart).then(() => {
+                reject(err instanceof Error ? err : new Error(String(err)));
+            }, () => {
                 reject(err instanceof Error ? err : new Error(String(err)));
             });
         };
@@ -19106,7 +19145,7 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
                     if (settled) return;
                     res.pause();
                     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-                    queue = queue.then(async () => {
+                    const writeTask = queue.then(async () => {
                         if (settled) return;
                         await throttleTempBytes(plugin, "recv", buf.length, signal, base);
                         if (settled) return;
@@ -19118,7 +19157,10 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
                         if (hasher) await updateTempHashSlicedAsync(hasher, buf, signal);
                         try { opts.onProgress?.(receivedBytes); } catch { /* 忽略进度回调异常 */ }
                         if (!settled) res.resume();
-                    }).catch((e: any) => fail(e));
+                    });
+                    queue = writeTask;
+                    // 0.6.740：不让 fail 的等待链依赖自身回调，队列失败时单独触发 fail（fail 会等该 writeTask 落定后再清理）。
+                    void writeTask.catch((e: any) => { fail(e); });
                 });
                 res.on("end", () => {
                     void queue.then(async () => { if (!settled) await finalize(); }).catch((e: any) => fail(e));

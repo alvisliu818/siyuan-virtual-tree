@@ -633,6 +633,7 @@ import {
     lanTempDownloadStartCancel0737ForTest,
     lanTempShareVerifyCancel0738ForTest,
     lanTempDownloadRange0739ForTest,
+    lanTempDownloadAbortQueue0740ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15152,6 +15153,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.740 共享下载失败清理串行等待写入队列。 */
+    async lanTempDownloadAbortQueue0740ForTestHook(): Promise<any> {
+        const map = await lanTempDownloadAbortQueue0740ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
 
     /** 测试用：0.6.739 共享下载按声明长度限流读取与截断核对。 */

@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.740",
+        title: "共享下载失败清理等待写入队列",
+        body: [
+            "- 参考 Syncthing 接收端写入完成后再收尾清理的串行语义（复核参考仓库无新增可迁移提交）：Shared 下载失败/取消时 fail() 立即调用 cleanupPart() 关闭写入句柄并删除 .part，但数据队列中可能仍有在途 fs.promises 写入与哈希校验；在 Windows 上句柄尚未关闭时删除失败会被吞掉，留下残留 .part 文件",
+            "- 修复：src/api/lan-sync-temp.ts 新增 tempDownloadFailureCleanupAfterQueue(queue, cleanup)，fail() 捕获当前写入队列并在队列成功或失败落定后再执行关闭句柄与删除暂存，再统一拒绝下载 Promise；数据块排队不再把 fail 串进 queue 链，改为独立 catch 触发，避免 fail 等待自身造成死锁；取消时队列内任务因 settled/AbortError 快速结束",
+            "- 测试钩子：新增 lanTempDownloadAbortQueue0740ForTestHook（桌面与移动端均 5 项：cleanup_waits_for_queue、cleanup_runs_after_queue、rejected_queue_still_cleans、resolved_queue_cleans、cleanup_runs_once）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.739",
         title: "共享下载声明长度限流与截断核对",
         body: [
