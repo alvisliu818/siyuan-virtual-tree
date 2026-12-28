@@ -252,6 +252,14 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.664",
+        title: "接收文件与响应头控制字符补齐 Unicode Cc（含 C1）",
+        body: [
+            "- 参考 LocalSend util/filename.rs 的 char::is_control()（Unicode Cc：C0 U+0000–001F、DEL U+007F、C1 U+0080–009F）：接收路径分段清理、单文件改名校验、批量重命名前缀校验、共享下载 Content-Disposition、临时接收消息链接解析与 v2 prepare-upload 文件编号统一拒绝或替换 C1 控制字符",
+            "- 新增 hasLanTempControlChar 公共判定与 lanTempUnicodeControl0664ForTest() / lanTempUnicodeControl0664ForTestHook() 共 7 项自检，覆盖 C0/C1/DEL 替换、完整路径分隔符保留、改名与前缀拒绝、下载响应头无控制字符、协议 fileId 拒绝、消息链接拒绝；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.663",
         title: "IPv6 链路本地作用域地址支持（scoped_host）",
         body: [

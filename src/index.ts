@@ -494,6 +494,7 @@ import {
     lanTempWebPwa0661ForTest,
     lanTempWebI18n0662ForTest,
     lanTempScopedHost0663ForTest,
+    lanTempUnicodeControl0664ForTest,
     lanTempPinRequired,
     lanTempReceivePin,
     lanTempReceiveSupported,
@@ -13444,6 +13445,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             discovery,
             temp,
+        };
+    }
+
+    /** 0.6.664 自检：LocalSend filename.rs 控制字符（含 C1）对齐——接收路径清理、文件名/前缀校验、共享下载响应头、协议 fileId 与消息链接拒绝。 */
+    async lanTempUnicodeControl0664ForTestHook(): Promise<any> {
+        const result = lanTempUnicodeControl0664ForTest();
+        return {
+            name: "lanTempUnicodeControl0664",
+            ok: result?.passed === true,
+            passed: result?.passed === true,
+            total: result?.total || 0,
+            failed: result?.failed || [],
+            checks: result?.checks || [],
         };
     }
 

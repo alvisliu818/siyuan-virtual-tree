@@ -1083,7 +1083,7 @@ const LAN_TEMP_BLOCKED_LINK_SCHEMES = new Set([
  */
 export function parseLanTempMessageLink(text: unknown): LanTempMessageLinkInfo | null {
     const raw = String(text ?? "").trim();
-    if (!raw || raw.length > 4096 || /\s/.test(raw) || /[\u0000-\u001f\u007f]/.test(raw)) return null;
+    if (!raw || raw.length > 4096 || /\s/.test(raw) || hasLanTempControlChar(raw)) return null;
     const m = /^([a-z][a-z0-9+.-]*):([\s\S]*)$/i.exec(raw);
     if (!m) return null;
     const scheme = m[1].toLowerCase();
@@ -2604,8 +2604,15 @@ function readNodeFs(): {fs: any; path: any} {
 
 // 参考 LocalSend util/filename.rs：Windows/FAT 通用非法字符、尾部 . / 空格折叠为 "_"、
 // Windows 保留设备名前缀加 "_"、按 UTF-8 字节 255 截断、空名/相对名回退 "untitled"。
+// 控制字符按 Unicode Cc 处理（C0 U+0000–001F、DEL U+007F、C1 U+0080–009F），与 Rust char::is_control() 一致。
 const LAN_TEMP_MAX_NAME_BYTES = 255;
 const LAN_TEMP_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
+const LAN_TEMP_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
+
+/** 是否包含 Unicode Cc 控制字符（含 C1 U+0080–009F，参考 LocalSend filename.rs is_control）。 */
+export function hasLanTempControlChar(raw: unknown): boolean {
+    return LAN_TEMP_CONTROL_CHAR_RE.test(String(raw ?? ""));
+}
 
 function truncateTempUtf8Bytes(value: string, maxBytes: number): string {
     if (tempUtf8ByteLength(value) <= maxBytes) return value;
@@ -2623,7 +2630,7 @@ function truncateTempUtf8Bytes(value: string, maxBytes: number): string {
 /** 单段文件名清理（保留多级目录结构；路径穿越由 cleanTempRel 先行拒绝）。 */
 export function sanitizeLanTempRelSegment(raw: string): string {
     let name = String(raw ?? "").normalize("NFC")
-        .replace(/[<>:"|?*\x00-\x1f\x7f]/g, "_")
+        .replace(/[<>:"|?*\u0000-\u001f\u007f-\u009f]/g, "_")
         .trim();
     if (!name) return "untitled";
     name = name.replace(/[. ]+$/g, "_");
@@ -5427,7 +5434,7 @@ export function validateLanTempSingleFileName(
     if (!name) return {ok: false, error: "文件名不能为空"};
     if (name === "." || name === "..") return {ok: false, error: "文件名不能为 . 或 .."};
     if (/[\\/]/.test(name)) return {ok: false, error: "文件名不能包含路径分隔符 / 或 \\"};
-    if (/[<>:"|?*\u0000-\u001f\u007f]/.test(name)) return {ok: false, error: "文件名不能包含 \\ / : * ? \" < > | 或控制字符"};
+    if (/[<>:"|?*]/.test(name) || hasLanTempControlChar(name)) return {ok: false, error: "文件名不能包含 \\ / : * ? \" < > | 或控制字符"};
     if (/[ .]$/.test(name)) return {ok: false, error: "文件名不能以空格或句点结尾"};
     let extended = false;
     const originalDot = originalBase.lastIndexOf(".");
@@ -5620,7 +5627,7 @@ function lanTempUuidV4(): string {
 
 function validateLanTempQuickRenamePrefix(prefix: string): string {
     if (prefix.length > 180) return "前缀过长（最多 180 个字符）";
-    if (/[<>:"/\\|?*\u0000-\u001f]/.test(prefix)) return "前缀不能包含 \\ / : * ? \" < > | 或控制字符";
+    if (/[<>:"/\\|?*]/.test(prefix) || hasLanTempControlChar(prefix)) return "前缀不能包含 \\ / : * ? \" < > | 或控制字符";
     if (prefix === "." || prefix === "..") return "前缀不能是 . 或 ..";
     if (/[ .]$/.test(prefix)) return "前缀不能以空格或句点结尾";
     return "";
@@ -6261,7 +6268,7 @@ export function validateLocalSendPrepareUploadEnvelope(body: any): LocalSendPrep
     }
     const rawFiles: Record<string, any> = Object.create(null);
     for (const fid of fileIds) {
-        if (!fid || fid.length > LOCALSEND_FILE_ID_MAX_CHARS || /[\u0000-\u001f\u007f]/.test(fid) || LOCALSEND_UNSAFE_OBJECT_KEYS.has(fid)) {
+        if (!fid || fid.length > LOCALSEND_FILE_ID_MAX_CHARS || hasLanTempControlChar(fid) || LOCALSEND_UNSAFE_OBJECT_KEYS.has(fid)) {
             return {ok: false, status: 400, error: "文件编号无效"};
         }
         const dto = sourceFiles[fid];
@@ -7191,7 +7198,7 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
 /** 共享下载 Content-Disposition：同时提供 ASCII 回退 filename 与 RFC 5987 filename*（UTF-8），并清理控制字符/引号/路径分隔符。 */
 export function localSendDownloadContentDisposition(fileName: string): string {
     const base = String(fileName || "download.bin").replace(/[\/\\]/g, "-");
-    const clean = base.replace(/[\u0000-\u001f\u007f"]/g, "_").trim() || "download.bin";
+    const clean = base.replace(/[\u0000-\u001f\u007f-\u009f"]/g, "_").trim() || "download.bin";
     const asciiFallback = clean.replace(/[^\x20-\x7e]/g, "_");
     const encoded = encodeURIComponent(clean).replace(/['()*]/g, ch => "%" + ch.charCodeAt(0).toString(16).toUpperCase());
     return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
@@ -10543,6 +10550,84 @@ export function lanTempScopedHost0663ForTest(): any {
     const failed = checks.filter(item => !item.pass).map(item => item.name);
     return {
         name: "lanTempScopedHost0663",
+        passed: failed.length === 0,
+        total: checks.length,
+        failed,
+        checks,
+    };
+}
+
+/** 0.6.664 自检：LocalSend filename.rs char::is_control() 对齐，补齐 C1 控制字符（U+0080–009F）处理。 */
+export function lanTempUnicodeControl0664ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: pass === true, detail});
+    };
+    try {
+        const seg1 = sanitizeLanTempRelSegment("bad\u0085name\u009f.txt\u007f");
+        const seg2 = sanitizeLanTempRelSegment("a\u0001b\u0085c\u007fd\u009fe.txt");
+        add("sanitize_segment_replaces_c0_c1_del",
+            seg1 === "bad_name_.txt_" && seg2 === "a_b_c_d_e.txt" && hasLanTempControlChar("\u0085") && !hasLanTempControlChar("正常📁.txt"),
+            {seg1, seg2});
+    } catch (e: any) {
+        add("sanitize_segment_replaces_c0_c1_del", false, String(e?.stack || e));
+    }
+    try {
+        const rel = sanitizeLanTempRelPath("./dir/\u009b31mreport\u0085.txt");
+        add("sanitize_path_replaces_c1_keeps_separator", rel === "dir/_31mreport_.txt", rel);
+    } catch (e: any) {
+        add("sanitize_path_replaces_c1_keeps_separator", false, String(e?.stack || e));
+    }
+    try {
+        const c1 = validateLanTempSingleFileName("ok.txt", "bad\u0085.txt");
+        const del = validateLanTempSingleFileName("ok.txt", "bad\u007f.txt");
+        const okFile = validateLanTempSingleFileName("ok.txt", "正常-文件😀.txt");
+        add("rename_validation_rejects_unicode_controls",
+            !c1.ok && !del.ok && okFile.ok === true && okFile.rel === "正常-文件😀.txt",
+            {c1, del, okFile});
+    } catch (e: any) {
+        add("rename_validation_rejects_unicode_controls", false, String(e?.stack || e));
+    }
+    try {
+        const c1Err = validateLanTempQuickRenamePrefix("前缀\u0085-");
+        const delErr = validateLanTempQuickRenamePrefix("前缀\u007f-");
+        const okErr = validateLanTempQuickRenamePrefix("前缀-");
+        add("rename_prefix_rejects_c1_and_del",
+            !!c1Err && !!delErr && okErr === "" && c1Err === delErr,
+            {c1Err, delErr, okErr});
+    } catch (e: any) {
+        add("rename_prefix_rejects_c1_and_del", false, String(e?.stack || e));
+    }
+    try {
+        const header = localSendDownloadContentDisposition('报告\u0085"\u009f.txt');
+        add("download_disposition_cleans_c1",
+            !hasLanTempControlChar(header)
+            && header === "attachment; filename=\"_____.txt\"; filename*=UTF-8''%E6%8A%A5%E5%91%8A___.txt",
+            header);
+    } catch (e: any) {
+        add("download_disposition_cleans_c1", false, String(e?.stack || e));
+    }
+    try {
+        const bad = validateLocalSendPrepareUploadEnvelope({files: {"bad\u0085id": {fileName: "a.txt", size: 1}}, info: {}});
+        const good = validateLocalSendPrepareUploadEnvelope({files: {"id-1": {fileName: "a.txt", size: 1}}, info: {}});
+        add("prepare_upload_file_id_rejects_c1",
+            bad.ok === false && bad.status === 400 && bad.error === "文件编号无效" && good.ok === true && good.fileIds[0] === "id-1",
+            {bad, goodOk: good.ok});
+    } catch (e: any) {
+        add("prepare_upload_file_id_rejects_c1", false, String(e?.stack || e));
+    }
+    try {
+        const link = parseLanTempMessageLink("mailto:a\u0085b@example.com");
+        const okLink = parseLanTempMessageLink("https://example.com/ok");
+        add("message_link_rejects_c1",
+            link === null && okLink?.isWeb === true && okLink?.url === "https://example.com/ok",
+            {link, okLink});
+    } catch (e: any) {
+        add("message_link_rejects_c1", false, String(e?.stack || e));
+    }
+    const failed = checks.filter(item => !item.pass).map(item => item.name);
+    return {
+        name: "lanTempUnicodeControl0664",
         passed: failed.length === 0,
         total: checks.length,
         failed,
