@@ -3223,12 +3223,100 @@ export interface LanTempDownloadShareScanOptions {
     signal?: AbortSignal;
 }
 
+/** 0.6.738：共享下载扫描后的逐文件可读性复核；每个文件检查取消，取消错误不误报成路径越界，剩余文件不再复核。 */
+async function lanTempVerifyShareFilesReadableAsync(
+    files: Array<{absPath: string; fileName: string}>,
+    allowedRoots: string[],
+    signal?: AbortSignal,
+    assertFn: (roots: string[], absPath: string, fileName: string) => Promise<void> = lanTempAssertShareFileReadableAsync,
+): Promise<void> {
+    if (!allowedRoots.length) return;
+    for (const file of files) {
+        checkAbort(signal);
+        try {
+            await assertFn(allowedRoots, file.absPath, file.fileName);
+        } catch (e: any) {
+            if (signal?.aborted || e?.name === "AbortError") throw tempAbortError();
+            if (e?.code === "ENOENT") throw new Error(`共享文件不存在: ${file.fileName}`);
+            throw new Error(`共享文件路径越出共享根或已变为符号链接: ${file.fileName}`);
+        }
+        checkAbort(signal);
+    }
+}
+
+/** 0.6.738：共享下载文件校验阶段取消响应测试钩子。 */
+export async function lanTempShareVerifyCancel0738ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    const files = [
+        {absPath: "/share/a.txt", fileName: "a.txt"},
+        {absPath: "/share/b.txt", fileName: "b.txt"},
+        {absPath: "/share/c.txt", fileName: "c.txt"},
+    ];
+    try {
+        let calls = 0;
+        await lanTempVerifyShareFilesReadableAsync(files, [], undefined, async () => { calls++; });
+        map.no_roots_skips_assert = calls === 0;
+        calls = 0;
+        await lanTempVerifyShareFilesReadableAsync(files, ["/share"], undefined, async () => { calls++; });
+        map.all_files_verified = calls === 3;
+        const pre = new AbortController();
+        pre.abort();
+        calls = 0;
+        let preErr: any = null;
+        try { await lanTempVerifyShareFilesReadableAsync(files, ["/share"], pre.signal, async () => { calls++; }); } catch (e) { preErr = e; }
+        map.pre_aborted_skips_first = calls === 0 && preErr?.name === "AbortError";
+        const mid = new AbortController();
+        calls = 0;
+        let midErr: any = null;
+        try {
+            await lanTempVerifyShareFilesReadableAsync(files, ["/share"], mid.signal, async (_r, abs) => {
+                calls++;
+                if (abs.endsWith("b.txt")) mid.abort();
+            });
+        } catch (e) { midErr = e; }
+        map.abort_mid_loop_stops_next = calls === 2 && midErr?.name === "AbortError";
+        const inner = new AbortController();
+        let innerErr: any = null;
+        try {
+            await lanTempVerifyShareFilesReadableAsync(files, ["/share"], inner.signal, async () => {
+                const err: any = new Error("aborted");
+                err.name = "AbortError";
+                throw err;
+            });
+        } catch (e) { innerErr = e; }
+        map.abort_inside_assert_keeps_abort_error = innerErr?.name === "AbortError" && innerErr?.message === "已取消";
+        let missingErr: any = null;
+        try {
+            await lanTempVerifyShareFilesReadableAsync([files[0]], ["/share"], undefined, async () => {
+                const err: any = new Error("gone");
+                err.code = "ENOENT";
+                throw err;
+            });
+        } catch (e) { missingErr = e; }
+        map.missing_file_message = missingErr?.message === "共享文件不存在: a.txt";
+        let escapeErr: any = null;
+        try {
+            await lanTempVerifyShareFilesReadableAsync([files[1]], ["/share"], undefined, async () => {
+                const err: any = new Error("escape");
+                err.code = "LAN_TEMP_SYMLINK_TRAVERSAL";
+                throw err;
+            });
+        } catch (e) { escapeErr = e; }
+        map.escape_file_message = escapeErr?.message === "共享文件路径越出共享根或已变为符号链接: b.txt";
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
 /** 开始共享下载：扫描选中的文件/文件夹并快照文件清单，清空旧下载会话。0.6.677 支持扫描进度与取消（取消时保留旧共享状态）。 */
 export async function startLanTempDownloadShare(plugin: any, paths: string[], opts?: LanTempDownloadShareScanOptions): Promise<LanTempDownloadShareSnapshot> {
     const cleanPaths = (Array.isArray(paths) ? paths : []).map(p => String(p || "").trim()).filter(Boolean);
     if (!cleanPaths.length) throw new Error("请先选择要共享下载的文件或文件夹");
     checkAbort(opts?.signal);
     const allowedRoots = await lanTempBuildShareAllowedRootsAsync(cleanPaths);
+    // 0.6.738：解析真实共享根 await 后立即复查取消，避免已取消任务继续扫描/复核文件。
+    checkAbort(opts?.signal);
     const scanned = await scanTempSendPaths(cleanPaths, opts?.onProgress, opts?.signal);
     checkAbort(opts?.signal);
     const files: Array<LanTempDownloadFileView & {absPath: string; mtimeMs: number; atimeMs?: number; mtimeNs?: string; atimeNs?: string}> = scanned.map((item, i) => ({
@@ -3247,14 +3335,7 @@ export async function startLanTempDownloadShare(plugin: any, paths: string[], op
     const totalBytes = files.reduce((sum, item) => sum + item.size, 0);
     if (totalBytes > LAN_TEMP_MAX_TOTAL_BYTES) throw new Error("共享文件总量超过 16GB 上限");
     if (allowedRoots.length) {
-        for (const file of files) {
-            try {
-                await lanTempAssertShareFileReadableAsync(allowedRoots, file.absPath, file.fileName);
-            } catch (e: any) {
-                if (e?.code === "ENOENT") throw new Error(`共享文件不存在: ${file.fileName}`);
-                throw new Error(`共享文件路径越出共享根或已变为符号链接: ${file.fileName}`);
-            }
-        }
+        await lanTempVerifyShareFilesReadableAsync(files, allowedRoots, opts?.signal);
     }
     if (files.length === 1 && shouldLanTempEmbedDownloadPreview(files.length, files[0].fileType)) {
         let previewSafe = true;

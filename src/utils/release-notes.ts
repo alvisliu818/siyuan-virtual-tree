@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.738",
+        title: "共享下载文件校验阶段取消响应",
+        body: [
+            "- 参考 LocalSend 用户取消后立即停止后续文件处理语义（复核参考仓库无新增可迁移提交）：共享下载 startLanTempDownloadShare 在解析真实共享根 await 之后未复查取消，扫描完成后逐文件调用 lanTempAssertShareFileReadableAsync 复核可读性期间也不检查取消信号；大型共享计划取消后仍会继续复核全部文件并把剩余文件逐个 stat/lstat，取消错误还可能被误映射为路径越界提示",
+            "- 修复：src/api/lan-sync-temp.ts 解析共享根后立即 checkAbort；抽出 lanTempVerifyShareFilesReadableAsync(files, allowedRoots, signal, assertFn)，在每个文件复核前后检查取消，取消/AbortError 原样抛回已取消错误不再映射成 ENOENT 或路径越界；保留 missing/escape 原有中文错误文案",
+            "- 测试钩子：新增 lanTempShareVerifyCancel0738ForTestHook（桌面与移动端均 7 项：no_roots_skips_assert、all_files_verified、pre_aborted_skips_first、abort_mid_loop_stops_next、abort_inside_assert_keeps_abort_error、missing_file_message、escape_file_message）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.737",
         title: "共享下载启动阶段取消防护",
         body: [

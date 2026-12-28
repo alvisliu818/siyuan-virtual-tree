@@ -631,6 +631,7 @@ import {
     lanTempDownloadPrepareAbort0735ForTest,
     lanTempDownloadWaiterClose0736ForTest,
     lanTempDownloadStartCancel0737ForTest,
+    lanTempShareVerifyCancel0738ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15150,6 +15151,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.738 共享下载文件校验阶段取消响应。 */
+    async lanTempShareVerifyCancel0738ForTestHook(): Promise<any> {
+        const map = await lanTempShareVerifyCancel0738ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
 
     /** 测试用：0.6.737 共享下载客户端启动阶段取消防护。 */
