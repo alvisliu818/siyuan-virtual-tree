@@ -500,6 +500,7 @@ import {
     seedLanTempAutoCompleted0669ForTest,
     lanTempWebSharePin0666ForTest,
     lanTempWebSession0672ForTest,
+    lanTempWebLoginToken0673ForTest,
     LAN_TEMP_WEB_SESSION_DEFAULT_DURATION_SEC,
     LAN_TEMP_WEB_SESSION_MAX_AGE_NO_EXPIRY,
     normalizeLanTempWebSessionCookiePath,
@@ -13598,6 +13599,24 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         };
     }
 
+    /** 0.6.673 自检：网页互传一次性免 PIN 登录令牌（参考 Syncthing 9da9c11ef magic token）与 307 去 token 重定向。 */
+    async lanTempWebLoginToken0673ForTestHook(): Promise<any> {
+        const result = await lanTempWebLoginToken0673ForTest();
+        const checks: Array<{name: string; pass: boolean; detail?: any}> = [...(result?.checks || [])];
+        const skipped = result?.skipped === true;
+        const failed = checks.filter(c => c.pass !== true).map(c => c.name);
+        const ok = failed.length === 0 && checks.length === (skipped ? 5 : 6) && !(isMobileFrontend() === false && skipped);
+        return {
+            name: "lanTempWebLoginToken0673",
+            skipped,
+            ok,
+            passed: ok,
+            total: checks.length,
+            failed,
+            checks,
+        };
+    }
+
     /** 0.6.669 自检：自动接收完成打开文件提示判定（纯逻辑）。 */
     async lanTempAutoOpen0669ForTestHook(): Promise<any> {
         const result = lanTempAutoOpen0669ForTest();
@@ -23006,12 +23025,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             webSessionClearBtn.id = "syfe-ls-settings-temp-websession-clear";
             webSessionClearBtn.className = "b3-button b3-button--outline";
             webSessionClearBtn.textContent = "清除全部网页互传会话";
-            webSessionClearBtn.title = "立即清除本机内存中全部网页互传浏览器会话，已登录浏览器下次操作需重新输入 PIN";
+            webSessionClearBtn.title = "立即清除本机内存中全部网页互传浏览器会话与一次性登录令牌，已登录浏览器下次操作需重新输入 PIN";
             webSessionClearBtn.addEventListener("click", () => {
                 clearLanTempWebSessions();
-                showMessage("已清除全部网页互传会话，已登录浏览器下次操作需重新输入 PIN", 2600, "info");
+                showMessage("已清除全部网页互传会话与一次性登录令牌，已登录浏览器下次操作需重新输入 PIN", 2600, "info");
             });
-            addRow("lanSync", "清除网页互传会话", "立即清除内存中全部网页互传登录会话（参考 Syncthing 会话退出）：已有浏览器 Cookie 随即失效，需重新输入 PIN；不影响接收历史、共享文件与局域网同步任务", webSessionClearBtn);
+            addRow("lanSync", "清除网页互传会话", "立即清除内存中全部网页互传登录会话与一次性登录令牌（参考 Syncthing 会话退出）：已有浏览器 Cookie 与未使用的免 PIN 登录链接随即失效，需重新输入 PIN；不影响接收历史、共享文件与局域网同步任务", webSessionClearBtn);
         }
 
         this.lanTempRequireTls13Input = document.createElement("input");

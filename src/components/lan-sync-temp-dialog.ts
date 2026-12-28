@@ -42,6 +42,7 @@ import {
     lanTempConnectionString,
     lanTempWebShareHttpsUrl,
     lanTempWebShareHttpsUrls,
+    createLanTempWebShareLoginUrl,
     lanTempWebShareUrl,
     lanTempWebShareUrls,
     lanTempWebSharePin,
@@ -3696,7 +3697,9 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             showMessage("请先开启网页互传", 2000, "info");
             return;
         }
-        openExternalUrl(url);
+        // 参考 Syncthing 9da9c11ef magic token：需要网页互传 PIN 时使用 10 秒一次性免 PIN 登录链接，
+        // 服务端消费后签发会话 Cookie 并 307 去掉地址栏 token；无需 PIN 或签发失败时回退普通地址。
+        openExternalUrl(createLanTempWebShareLoginUrl(plugin, url) || url);
     });
     webPagesDirBtn.addEventListener("click", async () => {
         const dir = ensureLanTempWebSharePagesDir(plugin);

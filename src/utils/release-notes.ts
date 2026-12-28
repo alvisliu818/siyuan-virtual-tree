@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.673",
+        title: "网页互传一次性免 PIN 登录令牌与 307 去 token 重定向",
+        body: [
+            "- 参考 Syncthing 提交 9da9c11ef（feat(api): magic token authentication from syncthing browse）：网页互传对话框「在浏览器打开」在需要 PIN 时先签发一次性免 PIN 登录令牌（32 字节随机十六进制，10 秒有效、同时最多 5 个，超出淘汰最早项，仅存进程内存、不写日志），把 token 拼到网页地址后交给系统浏览器；未设置 PIN、未开启网页互传或签发失败时回退原地址",
+            "- 服务端收到带 ?token= 的请求时先消费令牌（一次性，重复/过期/改 PIN/关闭网页互传/清除会话均失效）：令牌有效且当前还没有有效会话 Cookie 时签发网页互传会话 Cookie（沿用 0.6.672 的路径、有效期、HttpOnly/SameSite=Lax、HTTPS Secure 与滑过期配置），已有有效会话则复用不重复下发；无论令牌是否有效均以 307 重定向到移除 token 后的同一路径并保留其余查询参数，避免 token 留在地址栏、历史记录或 Referer 中，随后按原流程进入页面或要求 PIN",
+            "- 诊断报告与支持包 runtime.json 的 webSession 统计新增活跃一次性登录令牌数与上限、令牌有效期，设置页「清除全部网页互传会话」同时清除会话与未使用的登录令牌；改 PIN、关闭网页互传、导入配置、点击清除或重启插件都会使旧令牌失效",
+            "- 新增 lanTempWebLoginToken0673ForTest() / lanTempWebLoginToken0673ForTestHook 自检（桌面端 6 项、移动端 5 项），覆盖令牌格式/10 秒有效期/最多 5 个淘汰最早项、一次性消费/过期/改 PIN/关闭/无 PIN、登录地址拼接与旧 token 替换、无效令牌不签发会话、有效令牌签发会话 Cookie 并复用已有会话、统计与清除，以及桌面端真实 HTTP 307 去 token 重定向、Location 保留查询参数、Set-Cookie 与 prepare-upload Cookie 鉴权链路",
+            "- 全部改动并入现有 src/api/lan-sync-temp.ts、src/components/lan-sync-temp-dialog.ts、src/api/lan-sync-diagnostics.ts 与 src/index.ts，未新增模块目录或独立插件；四套 production 构建与独立测试库桌面/安卓模拟器验证通过",
+        ].join("\n"),
+    },
+    {
         version: "0.6.672",
         title: "网页互传 PIN 会话 Cookie（路径与有效期可配置）",
         body: [
