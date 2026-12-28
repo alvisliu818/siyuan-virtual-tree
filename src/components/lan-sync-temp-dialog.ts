@@ -6,7 +6,7 @@ import type {Plugin} from "siyuan";
 import {isLanSyncServerRunning, restartLocalSendHttpsServer} from "../api/lan-sync";
 import {
     acquireLanTempUi,
-    acceptLanTempTransfer,
+    acceptLanTempTransferAsync,
     acceptLanTempWebDownloadRequest,
     applyLanTempPendingQuickRename,
     cancelActiveLanTempTransfers,
@@ -4061,7 +4061,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             }
             const wasPending = view?.status === "pending";
             await copyLanTempText(text, wasPending ? "已复制文本消息并记入接收历史" : "已复制文本消息", "文本消息");
-            if (wasPending) acceptLanTempTransfer(plugin as any, id);
+            if (wasPending) await acceptLanTempTransferAsync(plugin as any, id);
             renderTransfers(true);
             renderHistory(true);
             return;
@@ -4073,8 +4073,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const text = String(view?.messagePreview || "");
             const wasPending = view?.status === "pending";
             // 外部协议需用户在确认弹窗点「确认打开」后才接收待确认请求并打开；取消时不接收、不记入历史。
-            openLanTempMessageLinkUrl(text, (info) => {
-                if (wasPending) acceptLanTempTransfer(plugin as any, id);
+            openLanTempMessageLinkUrl(text, async (info) => {
+                if (wasPending) await acceptLanTempTransferAsync(plugin as any, id);
                 openExternalUrl(info.url);
                 const doneText = info.isWeb
                     ? (wasPending ? "已打开链接并记入接收历史" : "已在浏览器打开链接")
@@ -4098,7 +4098,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         const acceptEl = target.closest("[data-temp-accept]") as HTMLElement | null;
         if (acceptEl) {
-            const view = acceptLanTempTransfer(plugin as any, String(acceptEl.dataset.tempAccept || ""));
+            const view = await acceptLanTempTransferAsync(plugin as any, String(acceptEl.dataset.tempAccept || ""));
             if (view?.status === "failed") showMessage(view.error || "创建接收目录失败", 5000, "error");
             else if (view?.status === "completed" && view.files.length > 0 && view.files.every(f => f.skipped === true)) {
                 showMessage("已接受请求，但跳过了全部文件", 3000, "info");
@@ -4386,7 +4386,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
     });
 
-    root.addEventListener("keydown", (e) => {
+    root.addEventListener("keydown", async (e) => {
         const target = e.target as HTMLElement | null;
         const pending = snapshots.find(t => t.status === "pending");
         const interactive = !!target && typeof target.closest === "function"
@@ -4409,8 +4409,10 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         if (!action || !pending) return;
         e.preventDefault();
         e.stopPropagation();
-        if (action === "accept") acceptLanTempTransfer(plugin as any, pending.id);
-        else rejectLanTempTransfer(plugin as any, pending.id);
+        if (action === "accept") {
+            const view = await acceptLanTempTransferAsync(plugin as any, pending.id);
+            if (view?.status === "failed") showMessage(view.error || "创建接收目录失败", 5000, "error");
+        } else rejectLanTempTransfer(plugin as any, pending.id);
         renderTransfers(true);
     });
 

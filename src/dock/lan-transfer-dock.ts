@@ -9,7 +9,7 @@ import type {Plugin} from "siyuan";
 import {LAN_TRANSFER_DOCK_TYPE} from "../constants";
 import {isLanSyncServerRunning} from "../api/lan-sync";
 import {
-    acceptLanTempTransfer,
+    acceptLanTempTransferAsync,
     cancelActiveLanTempTransfers,
     cancelLanTempTransfer,
     cleanupStaleLanTempArtifacts,
@@ -789,9 +789,11 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
 
                 const acceptEl = target.closest("[data-tf-accept]") as HTMLElement | null;
                 if (acceptEl) {
-                    const view = acceptLanTempTransfer(plugin as any, String(acceptEl.dataset.tfAccept || ""));
-                    if (view?.status === "failed") showMessage(view.error || "创建接收目录失败", 5000, "error");
-                    renderTransfers(true);
+                    void (async () => {
+                        const view = await acceptLanTempTransferAsync(plugin as any, String(acceptEl.dataset.tfAccept || ""));
+                        if (view?.status === "failed") showMessage(view.error || "创建接收目录失败", 5000, "error");
+                        renderTransfers(true);
+                    })();
                     return;
                 }
                 const destEl = target.closest("[data-tf-dest]") as HTMLElement | null;

@@ -433,6 +433,7 @@ import {formatLanTempHistoryInfoRows, installLanTempAutoOpenPromptListener, disp
 import {buildLanNetworkInterfacesPreviewForTest, buildLanTroubleshootReport, openLanNetworkInterfacesDialog, openLanTroubleshootDialog, readLanNetworkInterfacesDialogSnapshot, readLanTroubleshootDialogSnapshot, openLanTransferDebugDialog, readLanTransferDebugDialogSnapshot} from "./components/lan-network-troubleshoot-dialog";
 import {
     acceptLanTempTransfer,
+    acceptLanTempTransferAsync,
     acceptLanTempWebDownloadRequest,
     addLanTempFavorite,
     cancelLanTempTransfer,
@@ -512,6 +513,7 @@ import {
     lanTempFinalizeAsync0683ForTest,
     lanTempDestinationAsync0684ForTest,
     lanTempStaleCleanupAsync0685ForTest,
+    lanTempAcceptAsync0686ForTest,
     LAN_TEMP_WEB_SESSION_DEFAULT_DURATION_SEC,
     LAN_TEMP_WEB_SESSION_MAX_AGE_NO_EXPIRY,
     normalizeLanTempWebSessionCookiePath,
@@ -13686,6 +13688,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 0.6.685 自检：过期临时产物清理的异步 readdir/stat/rm、同步回退与端到端清理验证。 */
     async lanTempStaleCleanupAsync0685ForTestHook(): Promise<any> {
         return lanTempStaleCleanupAsync0685ForTest();
+    }
+
+    /** 0.6.686 自检：临时接收接受流程异步化（异步建目录/边界校验/逐文件选择/文本消息不落盘）验证。 */
+    async lanTempAcceptAsync0686ForTestHook(): Promise<any> {
+        return lanTempAcceptAsync0686ForTest();
     }
 
     /** 0.6.669 自检：自动接收完成打开文件提示判定（纯逻辑）。 */

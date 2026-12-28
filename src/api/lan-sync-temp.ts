@@ -6540,6 +6540,19 @@ function failTempState(state: LanTempIncomingState, message: string, plugin: any
     emitTempChanged(plugin, state.id, "failed", state);
 }
 
+/** 0.6.686：异步失败收尾版（暂存目录异步删除，语义与 failTempState 一致）。 */
+async function failTempStateAsync(state: LanTempIncomingState, message: string, plugin: any): Promise<void> {
+    state.status = "failed";
+    state.error = message;
+    state.updatedAt = Date.now();
+    abortTempIncomingUploads(state.id);
+    const req = getNativeRequire();
+    let fs: any;
+    try { fs = req?.("fs"); } catch { /* 忽略 */ }
+    await removeDirQuietAsync(fs, state.stagingDir);
+    emitTempChanged(plugin, state.id, "failed", state);
+}
+
 export function listLanTempTransfers(): LanTempTransferView[] {
     pruneTempIncoming();
     return Array.from(incomingTransfers.values())
@@ -7072,10 +7085,11 @@ export function resetLanTempPendingSelection(
 /** 测试/调试：直接注入一条待确认的临时接收请求（桌面端与移动端界面测试共用，不经过网络）。 */
 export function seedLanTempPendingTransferForTest(
     files: Array<{rel: string; size?: number; skipped?: boolean}>,
-    opts?: {senderName?: string; message?: string; senderId?: string; senderFingerprint?: string; messagePreview?: string},
+    opts?: {senderName?: string; message?: string; senderId?: string; senderFingerprint?: string; messagePreview?: string; destDir?: string},
 ): LanTempTransferView {
     const now = Date.now();
     const id = "test" + now.toString(36) + (++tempSeq).toString(36);
+    const destDir = String(opts?.destDir || "").trim();
     const used = new Set<string>();
     const entries: LanTempFileEntry[] = [];
     let totalBytes = 0;
@@ -7100,10 +7114,11 @@ export function seedLanTempPendingTransferForTest(
         autoAccepted: false,
         autoAcceptedFromFavorite: false,
         autoAcceptedFromWebShare: false,
-        savedDir: "",
+        ...(destDir ? {destDir} : {}),
+        savedDir: destDir,
         savedFiles: [],
         error: "",
-        stagingDir: "",
+        stagingDir: destDir ? tempStagingDirIn(destDir, id) : "",
         fileWritten: entries.map(() => 0),
         doneFiles: entries.map(() => false),
         hashes: [],
@@ -7205,58 +7220,44 @@ export function completeLanTempReceivingForTest(id: string): LanTempTransferView
     return tempView(state);
 }
 
-export function acceptLanTempTransfer(
-    plugin: any,
-    id: string,
-    selection?: {keep?: boolean[]; rename?: Record<number, string>},
-): LanTempTransferView | null {
-    pruneTempIncoming();
-    const state = incomingTransfers.get(String(id || ""));
-    if (!state || state.status !== "pending") return state ? tempView(state) : null;
+/** 0.6.686：临时接收文本消息确认（不落盘，直接记入历史并让发送端收到 204）。 */
+function completeLanTempMessageAcceptance(plugin: any, state: LanTempIncomingState): LanTempTransferView {
     // 参考 LocalSend ReceiveSession message：单文本文件 + preview 视为文本消息，不落盘；确认后直接记入历史并让发送端收到 204。
-    if (typeof state.messagePreview === "string") {
-        const content = state.messagePreview;
-        const bytes = tempUtf8ByteLength(content);
-        state.savedDir = "";
-        state.savedFiles = [];
-        state.totalBytes = bytes;
-        state.receivedBytes = bytes;
-        for (let i = 0; i < state.files.length; i++) {
-            state.fileWritten[i] = 0;
-            state.doneFiles[i] = true;
-        }
-        state.status = "completed";
-        state.error = "";
-        state.updatedAt = Date.now();
-        removeDirQuiet(state.stagingDir);
-        pushTempHistory(plugin, {
-            transferId: state.id,
-            fileName: content,
-            fileSize: bytes,
-            senderId: state.senderId,
-            senderName: state.senderName || "局域网设备",
-            message: state.message || "文本消息",
-            path: "",
-            savedDir: "",
-            timestamp: Date.now(),
-            isMessage: true,
-        });
-        emitTempChanged(plugin, state.id, "completed", state);
-        return tempView(state);
+    const content = state.messagePreview as string;
+    const bytes = tempUtf8ByteLength(content);
+    state.savedDir = "";
+    state.savedFiles = [];
+    state.totalBytes = bytes;
+    state.receivedBytes = bytes;
+    for (let i = 0; i < state.files.length; i++) {
+        state.fileWritten[i] = 0;
+        state.doneFiles[i] = true;
     }
-    try {
-        state.savedDir = state.destDir || resolveLanTempReceiveDir(plugin);
-        if (state.destDir) state.stagingDir = tempStagingDirIn(state.savedDir, state.id);
-        if (isSharedStoragePath(state.savedDir)) {
-            // 共享文件夹走 Android 桥接(异步):目录在首个分片到达时创建
-            if (!isSharedStorageBridgeAvailable()) throw new Error("当前客户端不支持共享文件夹写入");
-        } else {
-            tempDirReady(state);
-        }
-    } catch (e) {
-        failTempState(state, `创建接收目录失败: ${(e as Error)?.message || e}`, plugin);
-        return tempView(state);
-    }
+    state.status = "completed";
+    state.error = "";
+    state.updatedAt = Date.now();
+    pushTempHistory(plugin, {
+        transferId: state.id,
+        fileName: content,
+        fileSize: bytes,
+        senderId: state.senderId,
+        senderName: state.senderName || "局域网设备",
+        message: state.message || "文本消息",
+        path: "",
+        savedDir: "",
+        timestamp: Date.now(),
+        isMessage: true,
+    });
+    emitTempChanged(plugin, state.id, "completed", state);
+    return tempView(state);
+}
+
+/** 0.6.686：应用接收方逐文件选择并将待确认会话切换为已接受（同步/异步入口共用）。 */
+function finalizeLanTempTransferAcceptance(
+    plugin: any,
+    state: LanTempIncomingState,
+    selection?: {keep?: boolean[]; rename?: Record<number, string>},
+): LanTempTransferView {
     // 应用接收方逐文件选择：跳过的不下载、不计入总大小；保留的文件按最终名称去重。
     const keepArr = Array.isArray(selection?.keep) ? selection!.keep : [];
     const renameMap = selection?.rename && typeof selection.rename === "object" ? selection.rename : {};
@@ -7305,6 +7306,71 @@ export function acceptLanTempTransfer(
     state.error = "";
     emitTempChanged(plugin, state.id, "accepted", state);
     return tempView(state);
+}
+
+export function acceptLanTempTransfer(
+    plugin: any,
+    id: string,
+    selection?: {keep?: boolean[]; rename?: Record<number, string>},
+): LanTempTransferView | null {
+    pruneTempIncoming();
+    const state = incomingTransfers.get(String(id || ""));
+    if (!state || state.status !== "pending") return state ? tempView(state) : null;
+    if (typeof state.messagePreview === "string") {
+        removeDirQuiet(state.stagingDir);
+        return completeLanTempMessageAcceptance(plugin, state);
+    }
+    try {
+        state.savedDir = state.destDir || resolveLanTempReceiveDir(plugin);
+        if (!state.stagingDir || state.destDir) state.stagingDir = tempStagingDirIn(state.savedDir, state.id);
+        if (isSharedStoragePath(state.savedDir)) {
+            // 共享文件夹走 Android 桥接(异步):目录在首个分片到达时创建
+            if (!isSharedStorageBridgeAvailable()) throw new Error("当前客户端不支持共享文件夹写入");
+        } else {
+            tempDirReady(state);
+        }
+    } catch (e) {
+        failTempState(state, `创建接收目录失败: ${(e as Error)?.message || e}`, plugin);
+        return tempView(state);
+    }
+    return finalizeLanTempTransferAcceptance(plugin, state, selection);
+}
+
+/**
+ * 0.6.686：异步接受临时接收请求（参考 LocalSend 异步接收/目录初始化与 Syncthing os.Root 边界语义）。
+ * 接收目录与暂存目录通过 fs.promises 创建，并逐级用异步 lstat/realpath 校验根目录边界；慢速云盘/网络盘
+ * 不再阻塞主线程。文本消息不落盘直接记历史；共享存储走桥接在首个分片到达时再建目录；选择跳过/重命名、
+ * 完成历史与已有同步版 acceptLanTempTransfer 语义保持一致。
+ */
+export async function acceptLanTempTransferAsync(
+    plugin: any,
+    id: string,
+    selection?: {keep?: boolean[]; rename?: Record<number, string>},
+): Promise<LanTempTransferView | null> {
+    pruneTempIncoming();
+    const state = incomingTransfers.get(String(id || ""));
+    if (!state || state.status !== "pending") return state ? tempView(state) : null;
+    if (typeof state.messagePreview === "string") {
+        const req = getNativeRequire();
+        let fs: any;
+        try { fs = req?.("fs"); } catch { /* 忽略 */ }
+        await removeDirQuietAsync(fs, state.stagingDir);
+        return completeLanTempMessageAcceptance(plugin, state);
+    }
+    try {
+        state.savedDir = state.destDir || resolveLanTempReceiveDir(plugin);
+        if (!state.stagingDir || state.destDir) state.stagingDir = tempStagingDirIn(state.savedDir, state.id);
+        if (isSharedStoragePath(state.savedDir)) {
+            // 共享文件夹走 Android 桥接(异步):目录在首个分片到达时创建
+            if (!isSharedStorageBridgeAvailable()) throw new Error("当前客户端不支持共享文件夹写入");
+        } else {
+            await tempDirReadyAsync(state);
+        }
+    } catch (e) {
+        await failTempStateAsync(state, `创建接收目录失败: ${(e as Error)?.message || e}`, plugin);
+        return tempView(state);
+    }
+    return finalizeLanTempTransferAcceptance(plugin, state, selection);
 }
 
 export function rejectLanTempTransfer(plugin: any, id: string): LanTempTransferView | null {
@@ -7924,7 +7990,7 @@ export async function handleLanTempRequest(
         incomingTransfers.set(id, state);
         if (lanTempShouldAutoAccept(plugin, senderId)) {
             const favoritesMode = lanTempAutoAcceptMode(plugin) === "favorites";
-            acceptLanTempTransfer(plugin, id);
+            await acceptLanTempTransferAsync(plugin, id);
             state.autoAccepted = state.status === "accepted";
             state.autoAcceptedFromFavorite = state.autoAccepted && favoritesMode;
         }
@@ -8964,14 +9030,19 @@ async function removeDirQuietAsync(fs: any, abs: string): Promise<void> {
     try { fs?.rmSync?.(abs, {recursive: true, force: true}); } catch { /* 忽略 */ }
 }
 
-/** 0.6.683：接收目录与暂存目录异步创建 + 根目录/符号链接越界校验（与 tempDirReady 等价的异步版）。 */
+/** 0.6.686：可注入 fs 的异步目录初始化 + 根目录/符号链接越界校验（便于使用异步 fs.promises 与自检）。 */
+async function tempDirReadyWithFsAsync(fs: any, pathMod: any, state: LanTempIncomingState): Promise<void> {
+    await ensureTempDirAsync(fs, state.savedDir);
+    await lanTempAssertNativePathWithinRootAsync(state.savedDir, state.savedDir, "接收目录", fs, pathMod);
+    // 参考 Syncthing 738262989 os.Root：创建前先拦截预置的暂存目录符号链接，避免把分片写到接收根外。
+    await lanTempAssertNativePathWithinRootAsync(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
+    await ensureTempDirAsync(fs, state.stagingDir);
+}
+
+/** 0.6.683/0.6.686：接收目录与暂存目录异步创建 + 异步根目录/符号链接越界校验（与 tempDirReady 等价的异步版）。 */
 async function tempDirReadyAsync(state: LanTempIncomingState): Promise<void> {
     const {fs, path: pathMod} = readNodeFs();
-    await ensureTempDirAsync(fs, state.savedDir);
-    lanTempAssertNativePathWithinRoot(state.savedDir, state.savedDir, "接收目录", fs, pathMod);
-    await ensureTempDirAsync(fs, state.stagingDir);
-    // 参考 Syncthing 738262989 os.Root：暂存目录也必须真实位于接收目录内，避免预置符号链接把分片写到根外。
-    lanTempAssertNativePathWithinRoot(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
+    await tempDirReadyWithFsAsync(fs, pathMod, state);
 }
 
 /**
@@ -11358,7 +11429,7 @@ export async function handleLocalSendRequest(
         // 文本消息请求不自动接收（含旧版超大预览请求）：参考 LocalSend 消息请求需在接收页人工确认；仅在 allowlist 规则下才自动接收普通文件。
         if (!messageRequest && (lanTempShouldAutoAccept(plugin, senderId) || webShareUploadAutoAccept)) {
             const favoritesMode = lanTempAutoAcceptMode(plugin) === "favorites" && !webShareUploadAutoAccept;
-            acceptLanTempTransfer(plugin, sessionId);
+            await acceptLanTempTransferAsync(plugin, sessionId);
             state.autoAccepted = state.status === "accepted" || state.status === "completed";
             state.autoAcceptedFromFavorite = state.autoAccepted && favoritesMode;
             state.autoAcceptedFromWebShare = state.autoAccepted && webShareUploadAutoAccept;
@@ -11895,7 +11966,7 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
         incomingTransfers.set(id, state);
         if (lanTempShouldAutoAccept(plugin, senderId)) {
             const favoritesMode = lanTempAutoAcceptMode(plugin) === "favorites";
-            acceptLanTempTransfer(plugin, id);
+            await acceptLanTempTransferAsync(plugin, id);
             state.autoAccepted = state.status === "accepted";
             state.autoAcceptedFromFavorite = state.autoAccepted && favoritesMode;
         }
@@ -21026,6 +21097,135 @@ export async function lanTempStaleCleanupAsync0685ForTest(): Promise<any> {
         checks.push({name: "stale_cleanup_0685_exception", ok: false, detail: String(e?.stack || e)});
     } finally {
         try { if (liveKey) incomingTransfers.delete(liveKey); } catch { /* 忽略 */ }
+        if (tmpDir) {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+
+/**
+ * 0.6.686：临时接收接受流程异步化自检：
+ * 异步接受 API、可注入慢速 fs 的 tempDirReadyWithFsAsync 不阻塞事件循环并创建目录、端到端接受应用逐文件选择/重命名、
+ * 预置暂存符号链接越界被拦截、文本消息不落盘直接完成。
+ */
+export async function lanTempAcceptAsync0686ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("accept_async_api_ready",
+        typeof acceptLanTempTransferAsync === "function" && typeof tempDirReadyWithFsAsync === "function"
+        && typeof finalizeLanTempTransferAcceptance === "function" && typeof completeLanTempMessageAcceptance === "function",
+        {acceptAsync: typeof acceptLanTempTransferAsync, readyAsync: typeof tempDirReadyWithFsAsync});
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，临时接收接受流程异步化用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+    let tmpDir = "";
+    const seededIds: string[] = [];
+    let msgId = "";
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-accept0686-"));
+
+        // 1) 可注入慢速 fs：mkdir/lstat/realpath 各延时 5ms，事件循环仍能响应 0ms 定时器，目录创建完成。
+        const slowRecv = pathMod.join(tmpDir, "slow-recv");
+        const slowStaging = pathMod.join(slowRecv, ".syfe-temp-slow");
+        const calls = {mkdir: 0, lstat: 0, realpath: 0};
+        const slowFs = {
+            promises: {
+                mkdir: async (...args: any[]) => {
+                    calls.mkdir++;
+                    await delay(5);
+                    return (fs.promises.mkdir as any)(...args);
+                },
+                lstat: async (...args: any[]) => {
+                    calls.lstat++;
+                    await delay(5);
+                    return (fs.promises.lstat as any)(...args);
+                },
+                realpath: async (...args: any[]) => {
+                    calls.realpath++;
+                    await delay(5);
+                    return (fs.promises.realpath as any)(...args);
+                },
+            },
+        };
+        let fired = false;
+        const timer = setTimeout(() => { fired = true; }, 0);
+        let readyErr: any = null;
+        try {
+            await tempDirReadyWithFsAsync(slowFs, pathMod, {savedDir: slowRecv, stagingDir: slowStaging} as any);
+        } catch (e) {
+            readyErr = e;
+        } finally {
+            clearTimeout(timer);
+        }
+        rec("temp_dir_ready_async_nonblocking_and_creates_dirs",
+            !readyErr && fired && fs.existsSync(slowRecv) && fs.existsSync(slowStaging)
+            && calls.mkdir >= 2 && calls.lstat >= 1 && calls.realpath >= 1,
+            {err: readyErr ? String(readyErr?.message || readyErr) : "", fired, calls,
+                recv: fs.existsSync(slowRecv), staging: fs.existsSync(slowStaging)});
+
+        const fakePlugin = {config: {lanTempSaveHistory: false}};
+
+        // 2) 端到端异步接受：创建接收/暂存目录，应用 keep/rename，跳过文件不计入总大小且不落盘。
+        const recvSel = pathMod.join(tmpDir, "recv-selection");
+        const selSeed = seedLanTempPendingTransferForTest([
+            {rel: "a.txt", size: 3}, {rel: "b.txt", size: 5},
+        ], {destDir: recvSel});
+        seededIds.push(selSeed.id);
+        const accepted = await acceptLanTempTransferAsync(fakePlugin, selSeed.id, {keep: [true, false], rename: {0: "renamed.txt"}});
+        const selStaging = tempStagingDirIn(recvSel, selSeed.id);
+        rec("accept_async_creates_dirs_and_applies_selection",
+            accepted?.status === "accepted" && accepted?.error === ""
+            && accepted?.savedDir === recvSel && fs.existsSync(recvSel) && fs.existsSync(selStaging)
+            && accepted?.files?.[0]?.rel === "renamed.txt" && accepted?.files?.[1]?.skipped === true
+            && accepted?.totalBytes === 3 && accepted?.receivedBytes === 0,
+            {status: accepted?.status, error: accepted?.error, savedDir: accepted?.savedDir,
+                recvExists: fs.existsSync(recvSel), stagingExists: fs.existsSync(selStaging),
+                files: accepted?.files, totalBytes: accepted?.totalBytes, receivedBytes: accepted?.receivedBytes});
+
+        // 3) 预置暂存目录为指向接收根外的 junction：异步接受应失败并保留边界错误，不创建分片目录。
+        const recvLink = pathMod.join(tmpDir, "recv-link");
+        const outside = pathMod.join(tmpDir, "outside");
+        fs.mkdirSync(recvLink, {recursive: true});
+        fs.mkdirSync(outside, {recursive: true});
+        const linkSeed = seedLanTempPendingTransferForTest([{rel: "x.txt", size: 4}], {destDir: recvLink});
+        seededIds.push(linkSeed.id);
+        const linkStaging = tempStagingDirIn(recvLink, linkSeed.id);
+        fs.symlinkSync(outside, linkStaging, "junction");
+        const linkView = await acceptLanTempTransferAsync(fakePlugin, linkSeed.id);
+        rec("accept_async_rejects_symlink_staging_escape",
+            linkView?.status === "failed" && /临时暂存目录/.test(String(linkView?.error || ""))
+            && /符号链接|越出/.test(String(linkView?.error || "")) && fs.existsSync(outside),
+            {status: linkView?.status, error: linkView?.error, outsideExists: fs.existsSync(outside)});
+
+        // 4) 文本消息：messagePreview 直接完成，不创建接收目录、savedDir 为空、totalBytes 按 UTF-8 字节计。
+        const recvMsg = pathMod.join(tmpDir, "recv-message-should-not-exist");
+        const messageText = "你好0686";
+        const msgSeed = seedLanTempPendingTransferForTest([
+            {rel: "message.txt", size: 99},
+        ], {destDir: recvMsg, messagePreview: messageText, message: "文本消息"});
+        seededIds.push(msgSeed.id);
+        msgId = msgSeed.id;
+        const msgView = await acceptLanTempTransferAsync(fakePlugin, msgSeed.id);
+        const expectBytes = Buffer.byteLength(messageText, "utf8");
+        rec("accept_async_message_preview_completes_without_fs",
+            msgView?.status === "completed" && msgView?.savedDir === "" && msgView?.savedFiles?.length === 0
+            && msgView?.totalBytes === expectBytes && msgView?.receivedBytes === expectBytes
+            && !fs.existsSync(recvMsg) && msgView?.fileDone?.every(Boolean) === true,
+            {status: msgView?.status, savedDir: msgView?.savedDir, savedFiles: msgView?.savedFiles,
+                totalBytes: msgView?.totalBytes, expectBytes, recvExists: fs.existsSync(recvMsg), fileDone: msgView?.fileDone});
+    } catch (e: any) {
+        checks.push({name: "accept_async_0686_exception", ok: false, detail: String(e?.stack || e)});
+    } finally {
+        try { for (const id of seededIds) incomingTransfers.delete(id); } catch { /* 忽略 */ }
+        try { if (msgId) clearIncomingPendingTimer(msgId); } catch { /* 忽略 */ }
         if (tmpDir) {
             try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
         }

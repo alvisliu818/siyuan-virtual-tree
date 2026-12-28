@@ -252,6 +252,18 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.686",
+        title: "临时接收接受流程异步化与暂存边界前置拦截",
+        body: [
+            "- 参考 Syncthing / LocalSend 的异步接收初始化、根目录边界保护与逐文件确认语义（本次审计 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 581a252fd / 41437745c、LocalSend c9c3e3fc0 / 0ec50e582，上游无新增可迁移功能提交，本轮为插件自身审计）：0.6.681~0.6.685 已让临时接收写入、收尾、目标解析、共享下载与过期残留清理异步化，但用户点击接受、键盘确认、消息链接确认、自动接收（私有 temp/offer、LocalSend v2 prepare-upload、移动端 agent tempOffer）仍调用同步 `acceptLanTempTransfer`——本地接收目录分支同步执行 `tempDirReady`（`mkdirSync` 建接收与暂存目录，同步 `lstatSync/realpathSync` 逐级校验根目录边界），失败收尾也同步 `removeDirQuiet`；慢速云盘/网络盘下接受请求仍会阻塞主线程，且 0.6.683 的 `tempDirReadyAsync` 仍在调用同步边界校验",
+            "- 新增导出异步接受入口 `acceptLanTempTransferAsync(plugin, id, selection?)`：文本消息不落盘直接走 `completeLanTempMessageAcceptance` 记入历史并完成；共享存储继续走桥接在首个分片到达时建目录；本地目录 `await tempDirReadyAsync(state)`；失败改用 `await failTempStateAsync` 异步清理暂存目录并置 failed；逐文件跳过/重命名/去重/总大小统计/零保留完成语义与同步版共用 `finalizeLanTempTransferAcceptance`；原同步 `acceptLanTempTransfer` 保留并复用同一组收尾 helper，兼容既有调用方与 `lanTempAccept` 方法",
+            "- 新增可注入 fs 的 `tempDirReadyWithFsAsync(fs, pathMod, state)`：目录创建改用 `ensureTempDirAsync`，根目录与暂存目录边界校验改用 `lanTempAssertNativePathWithinRootAsync`（`fs.promises.lstat/realpath` 异步逐级核对，缺失自动回退同步实现），并在创建暂存目录前先校验暂存路径，预置的符号链接/junction 或越界路径在 mkdir 前即被 `LAN_TEMP_SYMLINK_TRAVERSAL` 拦截；`tempDirReadyAsync` 委托该实现，上传路由同样受益",
+            "- 异步调用方全面迁移到 `await acceptLanTempTransferAsync`：`src/api/lan-sync-temp.ts` 的 `/api/lan-sync/temp/offer` 自动接收、LocalSend v2 prepare-upload 自动接收与移动端 agent `tempOffer` 自动接收；`src/components/lan-sync-temp-dialog.ts` 的接受按钮、文本消息确认/消息内链接确认、键盘快捷键接受回调，以及 `src/dock/lan-transfer-dock.ts` 侧栏接受按钮，失败时均提示接收目录创建失败原因并刷新列表",
+            "- 新增 `seedLanTempPendingTransferForTest` 的 `destDir` 选项（同时初始化 `savedDir`/`stagingDir`）与 `lanTempAcceptAsync0686ForTest` / `lanTempAcceptAsync0686ForTestHook` 自检（桌面 5 项、移动端 1 项）：覆盖异步接受 API 形态、可注入慢速 fs 的目录初始化不阻塞事件循环并创建目录、端到端异步接受应用 keep/rename 与 skipped 跳过、预置暂存目录 junction 越界被边界校验拦截、文本消息 `messagePreview` 不落盘直接完成且 UTF-8 字节统计正确",
+            "- 全部改动并入现有 `src/api/lan-sync-temp.ts`、`src/components/lan-sync-temp-dialog.ts`、`src/dock/lan-transfer-dock.ts` 与 `src/index.ts`，未新增模块目录或独立插件；既有同步/异步接收、发送、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.685",
         title: "过期临时产物清理异步化与同步回退",
         body: [
