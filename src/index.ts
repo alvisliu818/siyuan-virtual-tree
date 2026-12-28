@@ -545,7 +545,7 @@ import {
     getLanTempWebSharePagesSnapshot, getLanTempWebUploadHtmlForTest, resolveLanTempWebSharePagesDir, ensureLanTempWebSharePagesDir, resolveLocalSendSenderIdentity,
     localSendDownloadContentDisposition,
     cancelActiveLanTempTransfers, cleanupStaleLanTempArtifacts, getLocalSendV3NonceSnapshot,
-    lanTempSendModeOf, normalizeLanTempSendMode, startLanTempOutgoingJob, cancelLanTempOutgoingJob, retryLanTempOutgoingJob, dismissLanTempOutgoingJob,
+    lanTempSendModeOf, normalizeLanTempSendMode, startLanTempOutgoingJob, cancelLanTempOutgoingJob, retryLanTempOutgoingJob, retryLanTempOutgoingFailedFiles, dismissLanTempOutgoingJob,
     clearFinishedLanTempOutgoingJobs, clearLanTempOutgoingJobs, listLanTempOutgoingJobs, getLanTempOutgoingJob,
     setLanTempOutgoingJobTestModeForTest, resetLanTempOutgoingJobsForTest,
     lanTempAwakeDebugForTest, lanTempPrepareUploadEnvelopeForTest,
@@ -15561,6 +15561,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     lanTempRetryOutgoingJobForTest(id: string): any {
         return retryLanTempOutgoingJob(this as any, id) || null;
+    }
+
+    lanTempRetryOutgoingFailedFilesForTest(id: string): any {
+        return retryLanTempOutgoingFailedFiles(this as any, id) || null;
     }
 
     lanTempDismissOutgoingJobForTest(id: string): boolean {

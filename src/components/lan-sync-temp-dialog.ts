@@ -64,6 +64,7 @@ import {
     normalizeLanTempSendMode,
     parseLanTempHashtagCode,
     retryLanTempOutgoingJob,
+    retryLanTempOutgoingFailedFiles,
     startLanTempOutgoingJob,
     recordLanTempRecentDevice,
     declineLanTempWebDownloadRequest,
@@ -1734,20 +1735,55 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                         ? "已取消发送"
                         : (job.error || "发送失败");
             const proto = job.protocol === "localsend" ? `第三方 v2${job.tls ? " HTTPS" : ""}` : "思源设备";
+            const jobFiles = Array.isArray(job.files) ? job.files : [];
+            const doneCount = jobFiles.filter(f => f.status === "done").length;
+            const skippedCount = jobFiles.filter(f => f.status === "skipped").length;
+            const failedCount = jobFiles.filter(f => f.status === "failed").length;
+            const failedRetryCount = Math.max(0, Number(job.retryableFailedFiles) || 0);
+            const statusLabelOf = (status: string): string => status === "done"
+                ? "完成"
+                : status === "skipped"
+                    ? "跳过"
+                    : status === "failed"
+                        ? "失败"
+                        : status === "sending"
+                            ? "发送中"
+                            : "待发送";
+            const filesHtml = jobFiles.length ? `<div class="syfe-lantemp__jobfiles">${jobFiles.slice(0, 50).map((f, idx) => {
+                const detail = f.status === "failed" && f.error
+                    ? f.error
+                    : f.status === "sending" && f.size > 0
+                        ? `${Math.min(100, Math.round(((Number(f.bytesDone) || 0) / f.size) * 100))}% · ${fmtSize(f.bytesDone || 0)} / ${fmtSize(f.size)}`
+                        : f.size > 0
+                            ? fmtSize(f.size)
+                            : "";
+                return `<div class="syfe-lantemp__jobfile syfe-lantemp__jobfile--${esc(f.status)}" data-job-file-index="${idx}" data-job-file-status="${esc(f.status)}" title="${esc(f.rel)}${f.error ? ` · ${esc(f.error)}` : ""}">
+                    <span class="syfe-lantemp__jobfilestate">${esc(statusLabelOf(f.status))}</span>
+                    <span class="syfe-lantemp__jobfilename">${esc(f.rel)}</span>
+                    <span class="syfe-lantemp__jobfiledetail">${esc(detail)}</span>
+                </div>`;
+            }).join("")}${jobFiles.length > 50 ? `<div class="syfe-lantemp__jobfilesmore">另有 ${jobFiles.length - 50} 个文件未展开</div>` : ""}</div>` : "";
+            const fileSummary = jobFiles.length
+                ? `<div class="syfe-lantemp__jobfilesum" data-job-files-total="${jobFiles.length}" data-job-files-done="${doneCount}" data-job-files-skipped="${skippedCount}" data-job-files-failed="${failedCount}">文件 ${doneCount}/${jobFiles.length} 完成${skippedCount ? ` · 跳过 ${skippedCount}` : ""}${failedCount ? ` · 失败 ${failedCount}` : ""}</div>`
+                : "";
             return `<div class="syfe-lantemp__job syfe-lantemp__job--${job.status}" data-job-id="${esc(job.id)}" data-job-status="${job.status}">
                 <div class="syfe-lantemp__jobhead">
                     <span class="syfe-lantemp__jobtarget" title="${esc(job.targetBaseUrl)}">${esc(job.targetName)}</span>
                     <span class="syfe-lantemp__jobproto">${esc(proto)}</span>
                     <span class="syfe-lantemp__jobstatus">${esc(statusText)}</span>
                     <span class="fn__flex-1"></span>
+                    ${job.status === "error" && failedRetryCount > 0
+                        ? `<button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-job-retry-failed="${esc(job.id)}" type="button" title="仅对未送达的文件创建新的后台发送任务（保留相对路径）">重试失败文件 (${failedRetryCount})</button>` : ""}
                     ${job.status === "error" && job.retryable
                         ? `<button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-job-retry="${esc(job.id)}" type="button" title="沿用原目标和发送清单重新创建后台发送任务">重试</button>` : ""}
                     ${job.status === "running"
                         ? `<button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-job-cancel="${esc(job.id)}" type="button">取消</button>`
                         : `<button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-job-dismiss="${esc(job.id)}" type="button">移除</button>`}
                 </div>
+                ${fileSummary}
                 ${job.status === "running" ? `<div class="syfe-lantemp__jobbar"><span class="syfe-lantemp__jobfill" style="width:${pct}%"></span></div>
                 <div class="syfe-lantemp__jobmeta">${esc(p.message || "")}${pct ? ` · ${pct}%` : ""}</div>` : ""}
+                ${filesHtml}
             </div>`;
         }).join("") : `<div class="syfe-lantemp__jobs-empty">暂无后台发送任务。选择文件后点击附近设备、最近连接或「发送」即可创建 1:n 后台任务。</div>`;
         if (html !== lastJobsHtml) {
@@ -4412,6 +4448,26 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 lastJobsHtml = "";
                 renderJobs();
                 showMessage("已取消该后台发送任务", 2500, "info");
+            }
+            return;
+        }
+        const retryFailedEl = target.closest("[data-job-retry-failed]") as HTMLElement | null;
+        if (retryFailedEl) {
+            const id = String(retryFailedEl.dataset.jobRetryFailed || "");
+            if (id) {
+                try {
+                    const next = retryLanTempOutgoingFailedFiles(plugin, id);
+                    if (next) {
+                        lastJobsHtml = "";
+                        renderJobs();
+                        const n = Array.isArray(next.files) ? next.files.length : 0;
+                        showMessage(`已重试 ${n} 个失败文件：${next.targetName}`, 2800, "info");
+                    } else {
+                        showMessage("该任务当前没有可重试的失败文件", 2500, "info");
+                    }
+                } catch (e) {
+                    showMessage(`重试失败文件失败：${(e as Error)?.message || e}`, 4000, "error");
+                }
             }
             return;
         }

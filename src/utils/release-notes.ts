@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.670",
+        title: "后台发送逐文件状态与失败文件重试（ProgressPage）",
+        body: [
+            "- 参考 LocalSend app/lib/pages/progress_page.dart 与 app/lib/provider/network/send_provider.dart 的逐文件状态/失败文件重试（sendFile isRetry）：后台发送任务新增 files 逐文件列表（文件名、大小、状态 pending/sending/done/skipped/failed、已发送字节与失败原因）及 retryableFailedFiles 计数；扫描完成后回传实际扫描条目，发送中实时更新当前文件进度，失败时把未送达文件统一标为 failed 并记录原因，已完成/已跳过文件保持原状态",
+            "- lanTempSendPaths / lanTempLocalSendSendPaths / 单条文本与混合清单（文本虚拟文件、剪贴板内存文件）均接入 onScanEntries / onFileProgress：第三方 v2 逐文件上传与私有临时协议分片上传都会报告 sending/进度/done/skipped/failed；失败文件重试通过 presetEntries 直接复用原扫描条目，保留目录相对路径、SHA-256 与内存文件内容，不需要重新扫描目录或续传已成功文件",
+            "- 新增 retryLanTempOutgoingFailedFiles(plugin, id)：失败任务可点击「重试失败文件 (N)」仅把 failed 文件创建为新后台任务（沿用原目标、PIN、消息说明与文本/剪贴板内容），旧任务重试标记与整批「重试」入口保持，重试后旧任务 retryableFailedFiles 归零且不会重复触发；同时保留整批「重试」兼容",
+            "- 临时传送窗口后台任务卡片新增逐文件状态列表（最多展开 50 行，超出显示剩余数量，窄屏独立滚动）、完成/跳过/失败汇总与「重试失败文件 (N)」按钮（data-job-retry-failed / data-job-file-index / data-job-file-status / data-job-files-total/done/skipped/failed），样式并入现有 src/styles/lan-sync-extra.scss；全部改动并入现有 src/、样式与入口，未新增模块目录或独立插件，界面文案不出现第三方品牌",
+            "- 新增 setLanTempOutgoingJobTestModeForTest(\"partial\") 局部失败测试模式与 lanTempRetryOutgoingFailedFilesForTest 入口；CDP 覆盖逐文件状态、失败文件数量、仅重试失败文件、混合清单虚拟文件与失败重试防重复触发；四套 production 构建与独立测试库/安卓模拟器验证通过",
+        ].join("\n"),
+    },
+    {
         version: "0.6.669",
         title: "自动接收完成打开文件倒计时弹窗（参考 LocalSend OpenFileDialog）",
         body: [

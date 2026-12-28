@@ -212,6 +212,36 @@ export interface LanTempConnection {
     download?: boolean;
 }
 
+export type LanTempOutgoingJobFileStatus = "pending" | "sending" | "done" | "skipped" | "failed";
+
+/** 后台发送任务中的逐文件状态（参考 LocalSend ProgressPage 逐文件发送结果与单文件重试）。 */
+export interface LanTempOutgoingJobFile {
+    rel: string;
+    size: number;
+    status: LanTempOutgoingJobFileStatus;
+    bytesDone: number;
+    error?: string;
+}
+
+export interface LanTempSendFileProgress {
+    index: number;
+    rel: string;
+    size: number;
+    status: LanTempOutgoingJobFileStatus;
+    bytesDone: number;
+    error?: string;
+}
+
+export interface LanTempSendScanFile {
+    rel: string;
+    absPath: string;
+    size: number;
+    mtimeMs?: number;
+    atimeMs?: number;
+    sha256?: string;
+    bytes?: Uint8Array;
+}
+
 export interface LanTempSendProgress {
     stage: "scanning" | "hashing" | "waiting" | "uploading" | "done";
     message: string;
@@ -248,6 +278,12 @@ export interface LanTempSendOptions {
     virtualFiles?: Array<{rel: string; bytes: Uint8Array; mtimeMs?: number}>;
     /** 追加到已选文件清单后的内存文件（参考 LocalSend SelectedFilesPage：文本消息可与文件一起发送） */
     extraVirtualFiles?: Array<{rel: string; bytes: Uint8Array; mtimeMs?: number}>;
+    /** 内部：扫描完成后回传扫描条目（用于失败文件重试时保留相对路径与内存文件内容） */
+    onScanEntries?: (entries: LanTempSendScanFile[]) => void;
+    /** 内部：逐文件发送状态变化（开始/进度/完成/跳过/失败） */
+    onFileProgress?: (progress: LanTempSendFileProgress) => void;
+    /** 内部：失败文件重试直接发送指定扫描条目，忽略 paths/virtualFiles/extraVirtualFiles */
+    presetEntries?: LanTempSendScanFile[];
 }
 
 /** 最近手动连接的局域网互传设备（参考 LocalSend LastDevicesService，仅用于快速重连，最多 5 条）。 */
@@ -342,6 +378,10 @@ export interface LanTempOutgoingJob {
     sentFiles: number;
     skippedFiles: number;
     totalBytes: number;
+    /** 逐文件状态列表（参考 LocalSend ProgressPage 逐文件结果展示） */
+    files: LanTempOutgoingJobFile[];
+    /** 失败任务中可按失败文件单独重试的文件数（整批重试或失败文件重试后归零） */
+    retryableFailedFiles: number;
     /** 发送失败后可用原目标与清单重新创建后台任务（参考 LocalSend 109cb4f0 失败重试） */
     retryable: boolean;
 }
@@ -355,6 +395,8 @@ export interface LanTempOutgoingJobInput {
     binaryFiles?: Array<{rel: string; bytes: Uint8Array; mtimeMs?: number}>;
     /** 快速发送单条文本（走 lanTempSendText） */
     singleText?: string;
+    /** 内部：失败文件单独重试时直接发送的扫描条目（保留相对路径） */
+    presetEntries?: LanTempSendScanFile[];
     message?: string;
     pin?: string;
 }
@@ -367,6 +409,10 @@ interface LanTempOutgoingJobInternal {
     retryInput: LanTempOutgoingJobInput;
     /** 已发起过重试的旧任务不再重复触发，避免重复发送 */
     retryConsumed?: boolean;
+    /** 扫描得到的发送条目快照，用于按失败文件精确重试 */
+    scannedEntries?: TempSendScanEntry[];
+    /** 已发起过失败文件重试的旧任务不再重复触发 */
+    failedRetryConsumed?: boolean;
 }
 
 interface LanTempOutgoingJobRuntime {
@@ -376,7 +422,7 @@ interface LanTempOutgoingJobRuntime {
 
 const LAN_TEMP_OUTGOING_MAX_RUNNING = 8;
 const LAN_TEMP_OUTGOING_MAX_JOBS = 30;
-let lanTempOutgoingJobTestMode: "" | "success" | "error" | "slow" = "";
+let lanTempOutgoingJobTestMode: "" | "success" | "error" | "slow" | "partial" = "";
 
 function outgoingJobRuntime(): LanTempOutgoingJobRuntime {
     try {
@@ -392,7 +438,136 @@ function outgoingJobRuntime(): LanTempOutgoingJobRuntime {
 }
 
 function snapshotOutgoingJob(job: LanTempOutgoingJobInternal): LanTempOutgoingJob {
-    return {...job.view, progress: {...(job.view.progress || {stage: "scanning", message: "", current: 0, total: 0, bytesDone: 0, bytesTotal: 0})}};
+    return {
+        ...job.view,
+        files: Array.isArray(job.view.files) ? job.view.files.map(f => ({...f})) : [],
+        progress: {...(job.view.progress || {stage: "scanning", message: "", current: 0, total: 0, bytesDone: 0, bytesTotal: 0})},
+    };
+}
+
+function cloneTempSendScanFile(entry: TempSendScanEntry | LanTempSendScanFile): LanTempSendScanFile {
+    return {
+        rel: String(entry.rel || ""),
+        absPath: String(entry.absPath || entry.rel || ""),
+        size: Math.max(0, Number(entry.size) || 0),
+        mtimeMs: Number.isFinite(Number(entry.mtimeMs)) ? Number(entry.mtimeMs) : Date.now(),
+        ...(Number.isFinite(Number(entry.atimeMs)) ? {atimeMs: Number(entry.atimeMs)} : {}),
+        ...(String(entry.sha256 || "").trim() ? {sha256: String(entry.sha256)} : {}),
+        ...(entry.bytes ? {bytes: new Uint8Array(entry.bytes)} : {}),
+    };
+}
+
+function normalizeTempPresetEntries(list: LanTempSendScanFile[] | undefined): TempSendScanEntry[] {
+    const out: TempSendScanEntry[] = [];
+    for (const raw of Array.isArray(list) ? list : []) {
+        if (!raw) continue;
+        const rel = cleanTempRel(String(raw.rel || raw.absPath || ""));
+        if (!rel) continue;
+        const bytes = raw.bytes ? new Uint8Array(raw.bytes) : undefined;
+        const entry: TempSendScanEntry = {
+            rel,
+            absPath: String(raw.absPath || rel),
+            size: bytes ? bytes.length : Math.max(0, Number(raw.size) || 0),
+            mtimeMs: Number.isFinite(Number(raw.mtimeMs)) ? Number(raw.mtimeMs) : Date.now(),
+            ...(Number.isFinite(Number(raw.atimeMs)) ? {atimeMs: Number(raw.atimeMs)} : {}),
+            ...(String(raw.sha256 || "").trim() ? {sha256: String(raw.sha256)} : {}),
+            ...(bytes ? {bytes} : {}),
+        };
+        out.push(entry);
+    }
+    return out;
+}
+
+function buildInitialOutgoingJobFiles(
+    singleText: string | undefined,
+    paths: string[],
+    texts: string[],
+    binaryFiles: Array<{rel: string; bytes: Uint8Array; mtimeMs?: number}>,
+    presetEntries: TempSendScanEntry[],
+): LanTempOutgoingJobFile[] {
+    const make = (rel: string, size: number): LanTempOutgoingJobFile => ({
+        rel,
+        size: Math.max(0, Number(size) || 0),
+        status: "pending",
+        bytesDone: 0,
+    });
+    if (presetEntries.length) return presetEntries.map(e => make(e.rel, e.size));
+    if (singleText !== undefined) {
+        return [make("message.txt", new TextEncoder().encode(singleText).length)];
+    }
+    const out: LanTempOutgoingJobFile[] = [];
+    for (const p of paths) {
+        const base = String(p).split(/[\\/]/).filter(Boolean).pop() || "file";
+        out.push(make(base, 0));
+    }
+    if (texts.length) {
+        try {
+            for (const v of buildLanTempMessageVirtualFiles(texts)) out.push(make(v.rel, v.bytes.length));
+        } catch {
+            for (let i = 0; i < texts.length; i++) out.push(make(`message-${i + 1}.txt`, 0));
+        }
+    }
+    for (const f of binaryFiles) out.push(make(String(f.rel || "clipboard.png"), f.bytes?.length || 0));
+    return out;
+}
+
+function buildOutgoingTestScanEntries(
+    singleText: string | undefined,
+    paths: string[],
+    texts: string[],
+    binaryFiles: Array<{rel: string; bytes: Uint8Array; mtimeMs?: number}>,
+    presetEntries: TempSendScanEntry[],
+): TempSendScanEntry[] {
+    if (presetEntries.length) return presetEntries.map(e => cloneTempSendScanFile(e) as TempSendScanEntry);
+    if (singleText !== undefined) {
+        const bytes = new TextEncoder().encode(singleText);
+        return [{rel: "message.txt", absPath: "message.txt", size: bytes.length, mtimeMs: Date.now(), bytes}];
+    }
+    const out: TempSendScanEntry[] = [];
+    for (const p of paths) {
+        const raw = String(p);
+        const rel = raw.split(/[\\/]/).filter(Boolean).pop() || "file";
+        out.push({rel, absPath: raw, size: 1024, mtimeMs: Date.now()});
+    }
+    for (let i = 0; i < texts.length; i++) {
+        const bytes = new TextEncoder().encode(texts[i]);
+        out.push({rel: `message-${i + 1}.txt`, absPath: `message-${i + 1}.txt`, size: bytes.length, mtimeMs: Date.now(), bytes});
+    }
+    for (const f of binaryFiles) {
+        out.push({
+            rel: String(f.rel || "clipboard.png"),
+            absPath: String(f.rel || "clipboard.png"),
+            size: f.bytes?.length || 0,
+            mtimeMs: Number(f.mtimeMs) || Date.now(),
+            bytes: f.bytes,
+        });
+    }
+    return out;
+}
+
+function reportLanTempScanEntries(opts: LanTempSendOptions, entries: TempSendScanEntry[]): void {
+    try { opts.onScanEntries?.(entries.map(e => cloneTempSendScanFile(e))); } catch { /* 忽略界面回调异常 */ }
+}
+
+function reportLanTempFileProgress(
+    opts: LanTempSendOptions,
+    index: number,
+    rel: string,
+    size: number,
+    status: LanTempOutgoingJobFileStatus,
+    bytesDone = 0,
+    error?: string,
+): void {
+    try {
+        opts.onFileProgress?.({
+            index,
+            rel,
+            size: Math.max(0, Number(size) || 0),
+            status,
+            bytesDone: Math.max(0, Number(bytesDone) || 0),
+            ...(error ? {error} : {}),
+        });
+    } catch { /* 忽略界面回调异常 */ }
 }
 
 function notifyLanTempOutgoingJobsChanged(id: string, status?: string): void {
@@ -597,24 +772,49 @@ async function runOutgoingJobTestMode(
     texts: string[],
     singleText: string | undefined,
     opts: LanTempSendOptions,
-    binaryFiles: Array<{rel: string}> = [],
+    binaryFiles: Array<{rel: string; bytes?: Uint8Array; mtimeMs?: number}> = [],
+    presetEntries: TempSendScanEntry[] = [],
 ): Promise<any> {
     const signal = opts.signal || new AbortController().signal;
+    const entries = buildOutgoingTestScanEntries(singleText, paths, texts, binaryFiles.map(f => ({
+        rel: String(f.rel || "clipboard.png"),
+        bytes: f.bytes || new Uint8Array(0),
+        mtimeMs: f.mtimeMs,
+    })), presetEntries);
+    reportLanTempScanEntries(opts, entries);
+    const names = entries.map(e => e.rel);
     if (mode === "slow") {
         await waitOutgoingJobTestDelay(30000, signal);
     } else if (mode === "error") {
         await waitOutgoingJobTestDelay(30, signal);
         throw new Error("模拟发送失败");
+    } else if (mode === "partial") {
+        await waitOutgoingJobTestDelay(30, signal);
+        if (entries.length) {
+            const first = entries[0];
+            reportLanTempFileProgress(opts, 0, first.rel, first.size, "sending", 0);
+            await waitOutgoingJobTestDelay(20, signal);
+            reportLanTempFileProgress(opts, 0, first.rel, first.size, "done", first.size);
+        }
+        await waitOutgoingJobTestDelay(20, signal);
+        const failIndex = Math.min(1, Math.max(0, entries.length - 1));
+        const failed = entries[failIndex];
+        const err = new Error("模拟部分文件发送失败");
+        if (failed) {
+            reportLanTempFileProgress(opts, failIndex, failed.rel, failed.size, "sending", 0);
+            reportLanTempFileProgress(opts, failIndex, failed.rel, failed.size, "failed", 0, err.message);
+        }
+        throw err;
     } else {
         await waitOutgoingJobTestDelay(120, signal);
     }
-    const names = singleText !== undefined
-        ? ["message.txt"]
-        : [
-            ...paths.map(p => String(p).split(/[\\/]/).pop() || "file"),
-            ...texts.map((_, i) => `message-${i + 1}.txt`),
-            ...binaryFiles.map(f => String(f.rel || "clipboard.png")),
-        ];
+    if (mode === "success") {
+        for (let i = 0; i < entries.length; i++) {
+            const e = entries[i];
+            reportLanTempFileProgress(opts, i, e.rel, e.size, "sending", 0);
+            reportLanTempFileProgress(opts, i, e.rel, e.size, "done", e.size);
+        }
+    }
     return {
         transferId: `test-job-${Date.now().toString(36)}`,
         sentFiles: names,
@@ -643,6 +843,7 @@ export function cancelLanTempOutgoingJob(id: string): boolean {
     job.view.status = "cancelled";
     job.view.error = "已取消发送";
     job.view.retryable = false;
+    job.view.retryableFailedFiles = 0;
     job.view.endedAt = Date.now();
     job.view.progress = {...job.view.progress, message: "已取消发送"};
     notifyLanTempOutgoingJobsChanged(job.view.id, "cancelled");
@@ -660,9 +861,13 @@ export function retryLanTempOutgoingJob(plugin: any, id: string): LanTempOutgoin
     const binaryFiles = Array.isArray(snapshot?.binaryFiles)
         ? snapshot.binaryFiles.map(f => ({...f, bytes: new Uint8Array(f.bytes)}))
         : [];
+    const presetEntries = Array.isArray(snapshot?.presetEntries)
+        ? snapshot.presetEntries.map(e => cloneTempSendScanFile(e))
+        : [];
     // 先标记旧任务已重试，避免新任务启动失败（例如达到并发上限）后旧任务仍可被重复点击
     job.retryConsumed = true;
     job.view.retryable = false;
+    job.view.retryableFailedFiles = 0;
     notifyLanTempOutgoingJobsChanged(job.view.id, "retrying");
     try {
         return startLanTempOutgoingJob(plugin, {
@@ -673,6 +878,7 @@ export function retryLanTempOutgoingJob(plugin: any, id: string): LanTempOutgoin
             ...(paths.length ? {paths} : {}),
             ...(texts.length ? {texts} : {}),
             ...(binaryFiles.length ? {binaryFiles} : {}),
+            ...(presetEntries.length ? {presetEntries} : {}),
             ...(snapshot?.singleText !== undefined ? {singleText: snapshot.singleText} : {}),
             ...(snapshot?.message !== undefined ? {message: snapshot.message} : {}),
             ...(snapshot?.pin !== undefined ? {pin: snapshot.pin} : {}),
@@ -680,6 +886,112 @@ export function retryLanTempOutgoingJob(plugin: any, id: string): LanTempOutgoin
     } catch (e) {
         job.retryConsumed = false;
         job.view.retryable = true;
+        job.view.retryableFailedFiles = Array.isArray(job.view.files)
+            ? job.view.files.filter(f => f.status === "failed").length
+            : 0;
+        notifyLanTempOutgoingJobsChanged(job.view.id, "error");
+        throw e;
+    }
+}
+
+/** 仅重试失败任务中未送达的文件（参考 LocalSend ProgressPage 逐文件失败重试）：保留原目标、相对路径与内存文件源。 */
+export function retryLanTempOutgoingFailedFiles(plugin: any, id: string): LanTempOutgoingJob | null {
+    const job = outgoingJobRuntime().jobs.get(String(id || ""));
+    if (!job || job.view.status !== "error" || job.failedRetryConsumed) return null;
+    const files = Array.isArray(job.view.files) ? job.view.files : [];
+    const failedIdx: number[] = [];
+    for (let i = 0; i < files.length; i++) {
+        if (files[i]?.status === "failed") failedIdx.push(i);
+    }
+    if (!failedIdx.length) return null;
+    const snapshot = job.retryInput || {} as LanTempOutgoingJobInput;
+    const target = snapshot.target;
+    const scanned = Array.isArray(job.scannedEntries) && job.scannedEntries.length === files.length
+        ? job.scannedEntries
+        : undefined;
+    let retryInput: LanTempOutgoingJobInput;
+    if (scanned) {
+        const picked = failedIdx
+            .map(i => scanned[i])
+            .filter(Boolean)
+            .map(e => cloneTempSendScanFile(e));
+        if (!picked.length) return null;
+        retryInput = {
+            target: {...(target || {}), baseUrl: String(target?.baseUrl || job.view.targetBaseUrl || "")},
+            presetEntries: picked,
+            ...(snapshot.message !== undefined ? {message: snapshot.message} : {}),
+            ...(snapshot.pin !== undefined ? {pin: snapshot.pin} : {}),
+        };
+    } else {
+        const preset = Array.isArray(snapshot.presetEntries) ? snapshot.presetEntries : [];
+        if (preset.length) {
+            const picked = failedIdx
+                .filter(i => i >= 0 && i < preset.length)
+                .map(i => cloneTempSendScanFile(preset[i]));
+            if (!picked.length) return null;
+            retryInput = {
+                target: {...(target || {}), baseUrl: String(target?.baseUrl || job.view.targetBaseUrl || "")},
+                presetEntries: picked,
+                ...(snapshot.message !== undefined ? {message: snapshot.message} : {}),
+                ...(snapshot.pin !== undefined ? {pin: snapshot.pin} : {}),
+            };
+        } else if (snapshot.singleText !== undefined) {
+            if (!failedIdx.includes(0)) return null;
+            retryInput = {
+                target: {...(target || {}), baseUrl: String(target?.baseUrl || job.view.targetBaseUrl || "")},
+                singleText: snapshot.singleText,
+                ...(snapshot.message !== undefined ? {message: snapshot.message} : {}),
+                ...(snapshot.pin !== undefined ? {pin: snapshot.pin} : {}),
+            };
+        } else {
+            const paths = Array.isArray(snapshot.paths) ? snapshot.paths : [];
+            const texts = Array.isArray(snapshot.texts) ? snapshot.texts : [];
+            const binaries = Array.isArray(snapshot.binaryFiles) ? snapshot.binaryFiles : [];
+            let textVirtualCount = texts.length;
+            try {
+                textVirtualCount = texts.length ? buildLanTempMessageVirtualFiles(texts).length : 0;
+            } catch { /* 保持原始条数 */ }
+            const pathsOffset = 0;
+            const textsOffset = paths.length;
+            const binariesOffset = paths.length + textVirtualCount;
+            const pickedPaths: string[] = [];
+            const pickedTexts: string[] = [];
+            const pickedBinaries: LanTempOutgoingJobInput["binaryFiles"] = [];
+            for (const idx of failedIdx) {
+                if (idx < textsOffset) {
+                    const p = paths[idx - pathsOffset];
+                    if (p) pickedPaths.push(p);
+                } else if (idx < binariesOffset) {
+                    const t = texts[idx - textsOffset];
+                    if (t !== undefined) pickedTexts.push(t);
+                } else {
+                    const b = binaries[idx - binariesOffset];
+                    if (b) pickedBinaries.push({...b, bytes: new Uint8Array(b.bytes)});
+                }
+            }
+            if (!pickedPaths.length && !pickedTexts.length && !pickedBinaries.length) return null;
+            retryInput = {
+                target: {...(target || {}), baseUrl: String(target?.baseUrl || job.view.targetBaseUrl || "")},
+                ...(pickedPaths.length ? {paths: pickedPaths} : {}),
+                ...(pickedTexts.length ? {texts: pickedTexts} : {}),
+                ...(pickedBinaries.length ? {binaryFiles: pickedBinaries} : {}),
+                ...(snapshot.message !== undefined ? {message: snapshot.message} : {}),
+                ...(snapshot.pin !== undefined ? {pin: snapshot.pin} : {}),
+            };
+        }
+    }
+    job.failedRetryConsumed = true;
+    job.retryConsumed = true;
+    job.view.retryable = false;
+    job.view.retryableFailedFiles = 0;
+    notifyLanTempOutgoingJobsChanged(job.view.id, "retrying-failed");
+    try {
+        return startLanTempOutgoingJob(plugin, retryInput);
+    } catch (e) {
+        job.failedRetryConsumed = false;
+        job.retryConsumed = false;
+        job.view.retryable = true;
+        job.view.retryableFailedFiles = failedIdx.length;
         notifyLanTempOutgoingJobsChanged(job.view.id, "error");
         throw e;
     }
@@ -727,7 +1039,7 @@ export function clearLanTempOutgoingJobs(): number {
 
 /** 测试用：控制后台任务执行器（不触碰网络，验证并发、取消、失败与界面状态）；空串恢复真实发送。 */
 export function setLanTempOutgoingJobTestModeForTest(mode: string): void {
-    lanTempOutgoingJobTestMode = mode === "success" || mode === "error" || mode === "slow" ? mode : "";
+    lanTempOutgoingJobTestMode = mode === "success" || mode === "error" || mode === "slow" || mode === "partial" ? mode : "";
 }
 
 export function resetLanTempOutgoingJobsForTest(): void {
@@ -748,9 +1060,10 @@ export function startLanTempOutgoingJob(plugin: any, input: LanTempOutgoingJobIn
     const binaryFiles = (Array.isArray(input?.binaryFiles) ? input.binaryFiles : [])
         .filter(f => f && String(f.rel || "").trim() && (f.bytes as any)?.byteLength > 0)
         .map(f => ({rel: String(f.rel).trim(), bytes: f.bytes, ...(Number.isFinite(Number(f.mtimeMs)) ? {mtimeMs: Number(f.mtimeMs)} : {})}));
+    const presetEntries = normalizeTempPresetEntries(input?.presetEntries);
     const singleText = input?.singleText !== undefined ? String(input.singleText) : undefined;
     if (singleText !== undefined && !singleText.trim()) throw new Error("请输入要发送的文本消息");
-    if (singleText === undefined && !paths.length && !texts.length && !binaryFiles.length) throw new Error("请先选择要发送的文件或把文本加入发送清单");
+    if (singleText === undefined && !paths.length && !texts.length && !binaryFiles.length && !presetEntries.length) throw new Error("请先选择要发送的文件或把文本加入发送清单");
     if (singleText !== undefined && singleText.length > 200000) throw new Error("文本消息过长（最多 20 万字）");
     for (const t of texts) {
         if (t.length > 200000) throw new Error("文本消息过长（最多 20 万字）");
@@ -776,7 +1089,9 @@ export function startLanTempOutgoingJob(plugin: any, input: LanTempOutgoingJobIn
     const id = `job${Date.now().toString(36)}-${(++rt.seq).toString(36)}`;
     const tls = target.tls === true || /^https:\/\//i.test(baseUrl);
     const extras = texts.length + binaryFiles.length;
-    const kind: LanTempOutgoingJob["kind"] = singleText !== undefined ? "text" : (extras ? ((paths.length || binaryFiles.length) ? "batch" : "text") : "files");
+    const kind: LanTempOutgoingJob["kind"] = presetEntries.length
+        ? "files"
+        : (singleText !== undefined ? "text" : (extras ? ((paths.length || binaryFiles.length) ? "batch" : "text") : "files"));
     const targetName = String(target.name || baseUrl.replace(/^https?:\/\//, "")).slice(0, 120);
     const view: LanTempOutgoingJob = {
         id,
@@ -798,6 +1113,8 @@ export function startLanTempOutgoingJob(plugin: any, input: LanTempOutgoingJobIn
         sentFiles: 0,
         skippedFiles: 0,
         totalBytes: 0,
+        files: buildInitialOutgoingJobFiles(singleText, paths, texts, binaryFiles, presetEntries),
+        retryableFailedFiles: 0,
         retryable: false,
     };
     const controller = new AbortController();
@@ -806,6 +1123,7 @@ export function startLanTempOutgoingJob(plugin: any, input: LanTempOutgoingJobIn
         ...(paths.length ? {paths: paths.slice()} : {}),
         ...(texts.length ? {texts: texts.slice()} : {}),
         ...(binaryFiles.length ? {binaryFiles: binaryFiles.map(f => ({...f, bytes: new Uint8Array(f.bytes)}))} : {}),
+        ...(presetEntries.length ? {presetEntries: presetEntries.map(e => cloneTempSendScanFile(e))} : {}),
         ...(singleText !== undefined ? {singleText} : {}),
         ...(input?.message !== undefined ? {message: String(input.message || "")} : {}),
         ...(input?.pin !== undefined ? {pin: String(input.pin || "")} : {}),
@@ -829,21 +1147,44 @@ export function startLanTempOutgoingJob(plugin: any, input: LanTempOutgoingJobIn
             if (internal.view.status !== "running") return;
             internal.view.progress = {...p};
         };
+        const onScanEntries = (entries: LanTempSendScanFile[]): void => {
+            if (internal.view.status !== "running") return;
+            const cloned = entries.map(e => cloneTempSendScanFile(e));
+            internal.scannedEntries = cloned.map(e => normalizeTempPresetEntries([e])[0]).filter(Boolean);
+            internal.view.files = cloned.map(e => ({rel: e.rel, size: e.size, status: "pending", bytesDone: 0}));
+        };
+        const onFileProgress = (u: LanTempSendFileProgress): void => {
+            if (internal.view.status !== "running") return;
+            if (!Array.isArray(internal.view.files)) internal.view.files = [];
+            const idx = Math.max(0, Math.floor(Number(u.index) || 0));
+            const current = internal.view.files[idx];
+            if (!current) return;
+            if (u.rel) current.rel = String(u.rel);
+            if (Number.isFinite(Number(u.size))) current.size = Math.max(0, Number(u.size) || 0);
+            current.status = u.status;
+            current.bytesDone = Math.max(0, Math.min(current.size || Number.MAX_SAFE_INTEGER, Number(u.bytesDone) || 0));
+            if (u.error) current.error = String(u.error);
+            else delete current.error;
+        };
         try {
             const pin = normalizeLanTempPin(input?.pin ?? target.pin);
             const opts: LanTempSendOptions = {
                 message: String(input?.message || ""),
                 signal: controller.signal,
                 onProgress,
+                onScanEntries,
+                onFileProgress,
                 ...(pin ? {pin} : {}),
             };
             let res: any;
             let virtualFiles: Array<{rel: string}> = [];
             if (lanTempOutgoingJobTestMode) {
                 if (singleText === undefined && texts.length) virtualFiles = buildLanTempMessageVirtualFiles(texts);
-                res = await runOutgoingJobTestMode(lanTempOutgoingJobTestMode, paths, texts, singleText, opts, binaryFiles);
+                res = await runOutgoingJobTestMode(lanTempOutgoingJobTestMode, paths, texts, singleText, opts, binaryFiles, presetEntries);
             } else if (singleText !== undefined) {
                 res = await lanTempSendText(conn, singleText, opts);
+            } else if (presetEntries.length) {
+                res = await lanTempSendPaths(conn, [], {...opts, presetEntries: presetEntries.map(e => cloneTempSendScanFile(e))});
             } else if (texts.length || binaryFiles.length) {
                 virtualFiles = texts.length ? buildLanTempMessageVirtualFiles(texts) : [];
                 const extraVirtualFiles = [
@@ -862,6 +1203,14 @@ export function startLanTempOutgoingJob(plugin: any, input: LanTempOutgoingJobIn
             if (internal.view.status !== "running") return;
             internal.view.status = "done";
             internal.view.retryable = false;
+            internal.view.retryableFailedFiles = 0;
+            for (const f of internal.view.files || []) {
+                if (f.status === "pending" || f.status === "sending") {
+                    f.status = "done";
+                    f.bytesDone = f.size;
+                    delete f.error;
+                }
+            }
             internal.view.endedAt = Date.now();
             internal.view.sentFiles = Array.isArray(res?.sentFiles) ? res.sentFiles.length : 0;
             internal.view.skippedFiles = Array.isArray(res?.skippedFiles) ? res.skippedFiles.length : 0;
@@ -884,7 +1233,18 @@ export function startLanTempOutgoingJob(plugin: any, input: LanTempOutgoingJobIn
             internal.view.status = aborted ? "cancelled" : "error";
             internal.view.retryable = !aborted && !!internal.retryInput && !internal.retryConsumed;
             internal.view.endedAt = Date.now();
-            internal.view.error = aborted ? "已取消发送" : `发送失败：${(e as Error)?.message || e}`;
+            const rawReason = String((e as Error)?.message || e || "");
+            internal.view.error = aborted ? "已取消发送" : `发送失败：${rawReason}`;
+            if (!aborted) {
+                for (const f of internal.view.files || []) {
+                    if (f.status === "done" || f.status === "skipped") continue;
+                    f.status = "failed";
+                    if (!f.error) f.error = rawReason;
+                }
+                internal.view.retryableFailedFiles = (internal.view.files || []).filter(f => f.status === "failed").length;
+            } else {
+                internal.view.retryableFailedFiles = 0;
+            }
             internal.view.progress = {...internal.view.progress, message: internal.view.error};
             notifyLanTempOutgoingJobsChanged(id, internal.view.status);
             if (!aborted) {
@@ -14319,7 +14679,8 @@ async function lanTempLocalSendSendPaths(
     const cleanPaths = (Array.isArray(paths) ? paths : []).map(p => String(p || "").trim()).filter(Boolean);
     const virtualFiles = Array.isArray(opts.virtualFiles) ? opts.virtualFiles : [];
     const extraVirtualFiles = Array.isArray(opts.extraVirtualFiles) ? opts.extraVirtualFiles : [];
-    if (!cleanPaths.length && !virtualFiles.length && !extraVirtualFiles.length) throw new Error("请先选择要发送的文件或文件夹");
+    const presetEntries = Array.isArray(opts.presetEntries) ? opts.presetEntries : [];
+    if (!cleanPaths.length && !virtualFiles.length && !extraVirtualFiles.length && !presetEntries.length) throw new Error("请先选择要发送的文件或文件夹");
     checkAbort(opts.signal);
     report({stage: "scanning", message: "正在扫描本地文件…", current: 0, total: 0, bytesDone: 0, bytesTotal: 0});
     const virtualScan = (list: Array<{rel: string; bytes: Uint8Array; mtimeMs?: number}>): TempSendScanEntry[] => list.map(v => {
@@ -14328,7 +14689,9 @@ async function lanTempLocalSendSendPaths(
     });
     const extraScan = virtualScan(extraVirtualFiles);
     let scan: TempSendScanEntry[];
-    if (virtualFiles.length) {
+    if (presetEntries.length) {
+        scan = validateTempSendScan(normalizeTempPresetEntries(presetEntries));
+    } else if (virtualFiles.length) {
         scan = validateTempSendScan([...virtualScan(virtualFiles), ...extraScan]);
     } else if (!hasLocalSendNativeHttp()) {
         const shared = cleanPaths.length ? await scanTempSharedSendPaths(cleanPaths, report) : [];
@@ -14337,6 +14700,7 @@ async function lanTempLocalSendSendPaths(
         const disk = cleanPaths.length ? scanTempSendPaths(cleanPaths, report) : [];
         scan = validateTempSendScan([...disk, ...extraScan]);
     }
+    reportLanTempScanEntries(opts, scan);
     const totalBytes = scan.reduce((n, f) => n + f.size, 0);
     checkAbort(opts.signal);
     // 扫描后、发起 prepare-upload 前先验证源文件仍可读且大小未变，避免源文件消失时仍建立对端会话。
@@ -14506,6 +14870,7 @@ async function lanTempLocalSendSendPaths(
             const token = typeof tokens[fid] === "string" ? String(tokens[fid]) : "";
             if (!token) {
                 skippedFiles.push(entry.rel);
+                reportLanTempFileProgress(opts, i, entry.rel, entry.size, "skipped", 0);
                 report({
                     stage: "uploading",
                     message: `已跳过 ${i + 1}/${scan.length}: ${entry.rel}`,
@@ -14553,6 +14918,7 @@ async function lanTempLocalSendSendPaths(
             // 等待接收方确认期间源文件也可能被删除/替换：上传前再次校验，发现异常抛出真实原因并走 cancel。
             await assertTempSendEntryReadable(entry);
             const qs = `sessionId=${encodeURIComponent(sessionId)}&fileId=${encodeURIComponent(fid)}&token=${encodeURIComponent(token)}`;
+            reportLanTempFileProgress(opts, i, entry.rel, entry.size, "sending", 0);
             reportUpload(i, `发送 ${i + 1}/${scan.length}: ${entry.rel}`);
             let uploadResp: {status: number; bytes: Uint8Array} = {status: 0, bytes: new Uint8Array(0)};
             for (let attempt = 1; attempt <= 3; attempt++) {
@@ -14571,6 +14937,7 @@ async function lanTempLocalSendSendPaths(
                             if (uploadAbort.signal.aborted) return;
                             fileBytesSent = Math.min(entry.size, fileBytesSent + Math.max(0, Number(n) || 0));
                             activeBytes.set(i, fileBytesSent);
+                            reportLanTempFileProgress(opts, i, entry.rel, entry.size, "sending", fileBytesSent);
                             reportUpload(i, `发送 ${i + 1}/${scan.length}: ${entry.rel}`);
                         },
                     });
@@ -14590,6 +14957,7 @@ async function lanTempLocalSendSendPaths(
             activeBytes.delete(i);
             completedBytes += entry.size;
             completedResults.set(i, {rel: entry.rel, absPath: entry.absPath});
+            reportLanTempFileProgress(opts, i, entry.rel, entry.size, "done", entry.size);
             reportUpload(i, `发送 ${i + 1}/${scan.length}: ${entry.rel}`);
         };
         let cursor = 0;
@@ -14601,6 +14969,11 @@ async function lanTempLocalSendSendPaths(
                     await uploadOne(uploadQueue[idx]);
                 } catch (e) {
                     const err = e instanceof Error ? e : new Error(String(e));
+                    const failedIndex = uploadQueue[idx];
+                    const failedEntry = scan[failedIndex];
+                    if (failedEntry && !outerSignal?.aborted && !remoteCancelled && (err as any)?.name !== "AbortError") {
+                        reportLanTempFileProgress(opts, failedIndex, failedEntry.rel, failedEntry.size, "failed", activeBytes.get(failedIndex) || 0, err.message);
+                    }
                     if (!firstUploadError && !outerSignal?.aborted && !remoteCancelled) firstUploadError = err;
                     try { uploadAbort.abort(); } catch { /* 忽略 */ }
                     return;
@@ -15432,6 +15805,7 @@ async function lanTempSendPathsInner(
 ): Promise<LanTempSendResult> {
     const virtualFiles = Array.isArray(opts.virtualFiles) ? opts.virtualFiles : [];
     const extraVirtualFiles = Array.isArray(opts.extraVirtualFiles) ? opts.extraVirtualFiles : [];
+    const presetEntries = Array.isArray(opts.presetEntries) ? opts.presetEntries : [];
     const cleanPaths = (Array.isArray(paths) ? paths : []).map(p => String(p || "").trim()).filter(Boolean);
     if (conn.protocol === "localsend") {
         return await lanTempLocalSendSendPaths(conn, cleanPaths, opts);
@@ -15446,7 +15820,7 @@ async function lanTempSendPathsInner(
         pin: normalizeLanTempPin(opts.pin ?? conn.pin) || undefined,
         pinRequired: conn.pinRequired === true || !!normalizeLanTempPin(opts.pin ?? conn.pin),
     };
-    if (!cleanPaths.length && !virtualFiles.length && !extraVirtualFiles.length) throw new Error("请先选择要发送的文件或文件夹");
+    if (!cleanPaths.length && !virtualFiles.length && !extraVirtualFiles.length && !presetEntries.length) throw new Error("请先选择要发送的文件或文件夹");
     checkAbort(opts.signal);
     report({stage: "scanning", message: "正在扫描本地文件…", current: 0, total: 0, bytesDone: 0, bytesTotal: 0});
     const extraScan: TempSendScanEntry[] = extraVirtualFiles.map(v => {
@@ -15460,7 +15834,9 @@ async function lanTempSendPathsInner(
         };
     });
     let scan: TempSendScanEntry[];
-    if (virtualFiles.length) {
+    if (presetEntries.length) {
+        scan = validateTempSendScan(normalizeTempPresetEntries(presetEntries));
+    } else if (virtualFiles.length) {
         scan = validateTempSendScan([...virtualFiles.map(v => {
             const rel = cleanTempRel(String(v.rel || ""));
             return {
@@ -15478,6 +15854,7 @@ async function lanTempSendPathsInner(
         const disk = cleanPaths.length ? scanTempSendPaths(cleanPaths, report) : [];
         scan = validateTempSendScan([...disk, ...extraScan]);
     }
+    reportLanTempScanEntries(opts, scan);
     const totalBytes = scan.reduce((n, f) => n + f.size, 0);
     checkAbort(opts.signal);
     // 扫描后、发起 offer 前校验每个磁盘/共享源文件当前可读且大小未变，避免对端收到无法完成的接收请求。
@@ -15618,8 +15995,11 @@ async function lanTempSendPathsInner(
             checkAbort(outerSignal);
             const entry = files[i];
             const local = scan[i];
+            const fileRel = String(entry?.rel || local?.rel || "");
+            const fileSize = Math.max(0, Number(entry?.size) || Number(local?.size) || 0);
             if (entry.skipped === true) {
                 skippedFiles.push(entry.rel);
+                reportLanTempFileProgress(opts, i, fileRel, fileSize, "skipped", 0);
                 report({
                     stage: "uploading",
                     message: `已跳过 ${i + 1}/${totalFiles}: ${entry.rel}`,
@@ -15635,6 +16015,7 @@ async function lanTempSendPathsInner(
             // 等待对方确认/跳过期间源文件可能被删除或改写：每个文件上传前重新校验可读性与大小。
             await assertTempSendEntryReadable(local);
             const size = Number(entry.size) || 0;
+            reportLanTempFileProgress(opts, i, fileRel, fileSize, "sending", 0);
             let offset = 0;
             if (size === 0) {
                 report({
@@ -15677,6 +16058,7 @@ async function lanTempSendPathsInner(
                 if (!uploadRes?.done && uploadRes?.error) throw new Error(String(uploadRes.error));
                 sentFiles.push(entry.rel);
                 sentPaths.push(local.absPath);
+                reportLanTempFileProgress(opts, i, fileRel, fileSize, "done", fileSize);
                 continue;
             }
             const sendPlugin = (globalThis as any)?.syfePlugin;
@@ -15762,16 +16144,19 @@ async function lanTempSendPathsInner(
                 if (resync) continue;
                 if (!res) throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || "分片上传失败"));
                 offset += length;
+                reportLanTempFileProgress(opts, i, fileRel, fileSize, "sending", offset);
                 if (res?.done) {
                     bytesDone += size;
                     sentFiles.push(entry.rel);
                     sentPaths.push(local.absPath);
+                    reportLanTempFileProgress(opts, i, fileRel, fileSize, "done", fileSize);
                     break;
                 }
                 if (offset >= size) {
                     bytesDone += size;
                     sentFiles.push(entry.rel);
                     sentPaths.push(local.absPath);
+                    reportLanTempFileProgress(opts, i, fileRel, fileSize, "done", fileSize);
                 }
             }
         }
