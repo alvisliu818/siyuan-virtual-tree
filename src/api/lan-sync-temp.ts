@@ -15950,7 +15950,7 @@ async function lanTempLocalSendSendPaths(
                     bytesDone: Math.min(totalBytes, hashedBytes),
                     bytesTotal: totalBytes,
                 });
-            });
+            }, opts.signal);
         }
     }
     checkAbort(opts.signal);
@@ -16744,16 +16744,27 @@ async function scanTempSharedSendPaths(paths: string[], onProgress?: (p: LanTemp
     return validateTempSendScan(ctx.out);
 }
 
-async function hashTempSendEntry(local: TempSendScanEntry, onBytes?: (n: number) => void): Promise<string> {
+/** 0.6.678：分片之间让出事件循环，确保校验和计算期间界面可刷新且取消信号能及时生效。 */
+async function tempHashYield(signal?: AbortSignal): Promise<void> {
+    checkAbort(signal);
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    checkAbort(signal);
+}
+
+async function hashTempSendEntry(local: TempSendScanEntry, onBytes?: (n: number) => void, signal?: AbortSignal): Promise<string> {
+    checkAbort(signal);
     if (local.bytes) {
         const h = createTempSha256();
         const size = Math.max(0, local.size);
         let offset = 0;
         while (offset < size) {
+            checkAbort(signal);
             const length = Math.min(LAN_TEMP_CHUNK_BYTES, size - offset);
             h.update(local.bytes.subarray(offset, offset + length));
             offset += length;
             try { onBytes?.(length); } catch { /* 忽略回调异常 */ }
+            checkAbort(signal);
+            if (offset < size) await tempHashYield(signal);
         }
         return h.hex();
     }
@@ -16762,6 +16773,7 @@ async function hashTempSendEntry(local: TempSendScanEntry, onBytes?: (n: number)
         const size = Math.max(0, local.size);
         let offset = 0;
         while (offset < size) {
+            checkAbort(signal);
             const length = Math.min(LAN_TEMP_CHUNK_BYTES, size - offset);
             let part: any;
             try {
@@ -16775,11 +16787,13 @@ async function hashTempSendEntry(local: TempSendScanEntry, onBytes?: (n: number)
             h.update(part.bytes);
             offset += part.bytes.length;
             try { onBytes?.(part.bytes.length); } catch { /* 忽略回调异常 */ }
+            checkAbort(signal);
+            if (offset < size) await tempHashYield(signal);
         }
         return h.hex();
     }
     const {fs} = readNodeFs();
-    return hashLocalFile(fs, local.absPath, local.size, onBytes, local.rel);
+    return await hashLocalFileAsync(fs, local.absPath, local.size, onBytes, local.rel, signal);
 }
 
 async function walkTempSendDir(
@@ -16953,16 +16967,87 @@ function readFileChunk(fs: any, absPath: string, offset: number, length: number,
 }
 
 /** 读取本地文件并计算 SHA-256（参考 LocalSend createChecksums，仅在发送端开启生成时调用）。 */
-function hashLocalFile(fs: any, absPath: string, size: number, onBytes?: (bytes: number) => void, label?: string): string {
+function hashLocalFile(fs: any, absPath: string, size: number, onBytes?: (bytes: number) => void, label?: string, signal?: AbortSignal): string {
+    checkAbort(signal);
     const h = createTempSha256();
     let offset = 0;
     while (offset < size) {
+        checkAbort(signal);
         const length = Math.min(LAN_TEMP_CHUNK_BYTES, size - offset);
         h.update(readFileChunk(fs, absPath, offset, length, label));
         offset += length;
         try { onBytes?.(length); } catch { /* 忽略进度回调异常 */ }
+        checkAbort(signal);
     }
     return h.hex();
+}
+
+/**
+ * 0.6.678：异步分片读取本地文件计算 SHA-256，参考 LocalSend createChecksums 与 Syncthing 可取消扫描：
+ * 优先 fs.promises.open/read（读取期间不阻塞主线程），每片结束让出事件循环并复查 AbortSignal；
+ * fs.promises 不可用时回退同步实现（仍逐片校验取消信号）。无论成功、取消还是读错都关闭文件句柄。
+ */
+async function hashLocalFileAsync(
+    fs: any,
+    absPath: string,
+    size: number,
+    onBytes?: (bytes: number) => void,
+    label?: string,
+    signal?: AbortSignal,
+): Promise<string> {
+    checkAbort(signal);
+    const promises = fs?.promises;
+    if (!promises || typeof promises.open !== "function") {
+        return hashLocalFile(fs, absPath, size, onBytes, label, signal);
+    }
+    const name = label || absPath;
+    let handle: any = null;
+    try {
+        try {
+            handle = await promises.open(absPath, "r");
+        } catch (e) {
+            throw tempReadableFileError(name, e);
+        }
+        if (!handle || typeof handle.read !== "function") {
+            try { await handle?.close?.(); } catch { /* 忽略 */ }
+            handle = null;
+            return hashLocalFile(fs, absPath, size, onBytes, label, signal);
+        }
+        const h = createTempSha256();
+        let offset = 0;
+        while (offset < size) {
+            checkAbort(signal);
+            const length = Math.min(LAN_TEMP_CHUNK_BYTES, size - offset);
+            const buf = Buffer.allocUnsafe(length);
+            let read = 0;
+            while (read < length) {
+                checkAbort(signal);
+                let n = 0;
+                try {
+                    const res = await handle.read(buf, read, length - read, offset + read);
+                    n = typeof res === "number" ? res : Math.max(0, Number(res?.bytesRead) || 0);
+                } catch (e) {
+                    throw tempReadableFileError(name, e);
+                }
+                if (!n) break;
+                read += n;
+            }
+            if (read !== length) {
+                throw tempReadableFileError(name, new Error(`读取文件分片不足（期望 ${length} 字节，实际 ${read} 字节）`));
+            }
+            checkAbort(signal);
+            h.update(read === buf.length ? buf : buf.subarray(0, read));
+            offset += length;
+            try { onBytes?.(length); } catch { /* 忽略进度回调异常 */ }
+            checkAbort(signal);
+            if (offset < size) await tempHashYield(signal);
+        }
+        return h.hex();
+    } finally {
+        if (handle) {
+            try { await handle.close(); } catch { /* 忽略 */ }
+        }
+    }
 }
 
 /** 快速发送纯文本消息（参考 LocalSend 快捷文本：生成临时 .txt 文件走同一临时传送链路，发送后清理本地临时文件）。 */
@@ -17173,7 +17258,7 @@ async function lanTempSendPathsInner(
                     bytesDone: Math.min(totalBytes, hashedBytes),
                     bytesTotal: totalBytes,
                 });
-            });
+            }, opts.signal);
         }
     }
     checkAbort(opts.signal);
@@ -18818,6 +18903,124 @@ export async function lanTempShareScanCancellable0677ForTest(): Promise<any> {
         checks.push({name: "share0677_exception", ok: false, detail: String(e?.stack || e)});
     } finally {
         resetLanTempDownloadShareForTest();
+        if (tmpDir) {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+
+export async function lanTempHashAsync0678ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("hash_api_ready",
+        typeof hashTempSendEntry === "function" && hashTempSendEntry.length >= 3
+        && typeof hashLocalFileAsync === "function" && hashLocalFileAsync.length >= 6,
+        {hashEntryArity: typeof hashTempSendEntry === "function" ? hashTempSendEntry.length : -1,
+            hashAsyncArity: typeof hashLocalFileAsync === "function" ? hashLocalFileAsync.length : -1});
+
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，校验和异步读取磁盘用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    let tmpDir = "";
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-hash0678-"));
+        const size = LAN_TEMP_CHUNK_BYTES + 1024 * 1024 + 321;
+        const pattern = Buffer.alloc(size, 0x5a);
+        pattern.writeUInt32LE(0x12345678, 0);
+        pattern.writeUInt32LE(0x9abcdef0, size - 4);
+        const bigFile = pathMod.join(tmpDir, "big.bin");
+        fs.writeFileSync(bigFile, pattern);
+        const expectedHasher = createTempSha256();
+        expectedHasher.update(pattern);
+        const expected = expectedHasher.hex();
+        const bigEntry: TempSendScanEntry = {rel: "big.bin", absPath: bigFile, size, mtimeMs: 0};
+
+        // 1) 异步分片读取：5MB+ 文件分 2 片，分片间让出事件循环（0ms 定时器先触发），摘要与字节进度准确。
+        let timerFired = false;
+        const timer = setTimeout(() => { timerFired = true; }, 0);
+        let bytes = 0;
+        let chunkCalls = 0;
+        const actual = await hashTempSendEntry(bigEntry, (n) => {
+            bytes += n;
+            chunkCalls += 1;
+        });
+        clearTimeout(timer);
+        rec("hash_async_yields_and_matches",
+            timerFired && actual === expected && bytes === size && chunkCalls === 2,
+            {timerFired, hashMatch: actual === expected, bytes, size, chunkCalls, actual, expected});
+
+        // 2) 预取消：未读取任何分片即抛 AbortError。
+        const pre = new AbortController();
+        pre.abort();
+        let preBytes = 0;
+        let preCalls = 0;
+        let preAborted = false;
+        try {
+            await hashTempSendEntry(bigEntry, (n) => {
+                preBytes += n;
+                preCalls += 1;
+            }, pre.signal);
+        } catch (e: any) {
+            preAborted = e?.name === "AbortError";
+        }
+        rec("hash_preaborted_no_reads",
+            preAborted && pre.signal.aborted && preCalls === 0 && preBytes === 0,
+            {preAborted, preCalls, preBytes});
+
+        // 3) 首片回调内取消：只上报一次、抛 AbortError，且文件句柄已关闭（Windows 下可立即改名）。
+        const mid = new AbortController();
+        let midBytes = 0;
+        let midCalls = 0;
+        let midAborted = false;
+        try {
+            await hashTempSendEntry(bigEntry, (n) => {
+                midBytes += n;
+                midCalls += 1;
+                if (midCalls === 1) mid.abort();
+            }, mid.signal);
+        } catch (e: any) {
+            midAborted = e?.name === "AbortError";
+        }
+        let handleClosed = false;
+        try {
+            fs.renameSync(bigFile, bigFile + ".renamed");
+            handleClosed = true;
+        } catch { /* 句柄未关闭时 Windows rename 会失败 */ }
+        rec("hash_abort_midway_closes_handle",
+            midAborted && mid.signal.aborted && midCalls === 1 && midBytes === LAN_TEMP_CHUNK_BYTES && handleClosed,
+            {midAborted, midCalls, midBytes, chunk: LAN_TEMP_CHUNK_BYTES, handleClosed});
+
+        // 4) 内存虚拟文件分片哈希同样让出事件循环；空文件返回标准空 SHA-256。
+        let vTimerFired = false;
+        const vTimer = setTimeout(() => { vTimerFired = true; }, 0);
+        let vBytes = 0;
+        const virtualEntry: TempSendScanEntry = {
+            rel: "virtual.bin", absPath: "virtual.bin", size, mtimeMs: 0,
+            bytes: new Uint8Array(pattern.buffer, pattern.byteOffset, pattern.byteLength),
+        };
+        const virtualActual = await hashTempSendEntry(virtualEntry, (n) => { vBytes += n; });
+        clearTimeout(vTimer);
+        const emptyFile = pathMod.join(tmpDir, "empty.bin");
+        fs.writeFileSync(emptyFile, Buffer.alloc(0));
+        let emptyBytes = 0;
+        const emptyActual = await hashTempSendEntry(
+            {rel: "empty.bin", absPath: emptyFile, size: 0, mtimeMs: 0},
+            (n) => { emptyBytes += n; },
+        );
+        rec("hash_virtual_and_empty",
+            vTimerFired && virtualActual === expected && vBytes === size
+            && emptyActual === TEMP_SHA256_EMPTY && emptyBytes === 0,
+            {vTimerFired, virtualMatch: virtualActual === expected, vBytes, size, emptyMatch: emptyActual === TEMP_SHA256_EMPTY, emptyBytes});
+    } catch (e: any) {
+        checks.push({name: "hash0678_exception", ok: false, detail: String(e?.stack || e)});
+    } finally {
         if (tmpDir) {
             try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
         }

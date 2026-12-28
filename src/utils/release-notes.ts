@@ -252,6 +252,18 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.678",
+        title: "临时发送校验和异步计算与可取消",
+        body: [
+            "- 参考 Syncthing / LocalSend 的异步扫描、createChecksums 与可取消行为（本次审计 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 581a252fd / 41437745c、LocalSend c9c3e3fc0 / 0ec50e582，上游无新增可迁移功能提交，本轮为插件自身审计）：临时发送开启「发送时生成 SHA-256 校验和」后，桌面大文件仍通过 `readSync` 同步逐片读取且整段哈希期间不让出事件循环、不检查取消信号，发送进度在哈希阶段卡住、取消无法及时生效",
+            "- 新增 `hashLocalFileAsync`：优先使用 `fs.promises.open` / `FileHandle.read` 异步分片读取本地文件（`LAN_TEMP_CHUNK_BYTES` 4MB/片），`fs.promises` 不可用时回退既有同步实现并逐片复查取消信号；无论成功、取消还是读错都通过 `finally` 关闭文件句柄",
+            "- `hashTempSendEntry` 新增第三个参数 `AbortSignal`：内存虚拟文件、移动端共享存储分片、桌面本地文件三条哈希路径统一在分片前后检查取消，并在分片之间通过 `setTimeout(0)` 让出事件循环，使发送进度可持续刷新、中途取消立即抛出 `AbortError` 且不建立传输会话",
+            "- 本地文件与共享/虚拟文件哈希的进度回调仍按实际已哈希字节上报；哈希过程中取消或文件读取不足/读错分别保持 `AbortError` 与「无法读取文件」语义，取消后文件句柄已关闭不占用文件",
+            "- 新增 `lanTempHashAsync0678ForTest` / `lanTempHashAsync0678ForTestHook` 自检（桌面 5 项、移动端 1 项）：覆盖 API 形态、5MB+ 文件异步分片让出事件循环且 SHA-256/字节进度与同步结果一致、预取消零读取、首片回调内取消仅上报一次并在 Windows 下可立即改名（句柄已关闭）、内存虚拟文件让出与空文件标准空 SHA-256",
+            "- 全部改动并入现有 `src/api/lan-sync-temp.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.677",
         title: "共享下载扫描进度与取消、异步磁盘扫描",
         body: [
