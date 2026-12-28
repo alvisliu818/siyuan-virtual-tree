@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.743",
+        title: "上传磁盘预检取消优先收口",
+        body: [
+            "- 参考 LocalSend 接收端取消后不再写入失败状态或返回误导响应的终态优先语义（复核参考仓库无新增可迁移提交）：私有临时协议分片上传与 LocalSend v2 整文件上传在 await 异步磁盘空间检查返回后，先处理磁盘不足分支；若检查期间会话已被取消/过期/裁剪且磁盘结果不足，会先尝试 failTempState（已被终态保护忽略）再返回 507 空间不足，而不是 409 取消并清理暂存",
+            "- 修复：src/api/lan-sync-temp.ts 新增 tempUploadDiskCheckAction(dead, diskOk) 统一返回 cancelled / low / ok，取消优先于磁盘不足；私有协议分片上传在 cancelled 时清理暂存并返回 409，仅活动会话 low 时标记失败并返回 507；LocalSend v2 整文件上传用 isLocalSendUploadSessionLive 判定存活，cancelled 时走 discardCancelledUpload 清理暂存并回 409，避免对已完成文件重传或活动会话误判",
+            "- 测试钩子：新增 lanTempDiskCheckAction0743ForTestHook（桌面与移动端均 5 项：dead_low_cancelled、dead_ok_cancelled、alive_low_low、alive_ok_ok、combination_table）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.742",
         title: "共享下载复用响应断连防护",
         body: [

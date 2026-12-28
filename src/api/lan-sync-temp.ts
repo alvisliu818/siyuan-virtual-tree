@@ -896,6 +896,35 @@ async function lanTempCheckIncomingDiskSpace(plugin: any, state: LanTempIncoming
     return await lanTempReceiveDiskSpaceCheckAsync(plugin, dir, lanTempIncomingRemainingBytes(state));
 }
 
+/**
+ * 0.6.743：异步磁盘/剩余空间检查返回后的统一处置——会话已取消/过期/裁剪优先返回 cancelled（409），
+ * 不再在已取消会话上尝试写入 failed 或回复误导性的 507 空间不足；仅活动会话空间不足才返回 low。
+ */
+function tempUploadDiskCheckAction(dead: boolean, diskOk: boolean): "cancelled" | "low" | "ok" {
+    if (dead) return "cancelled";
+    return diskOk ? "ok" : "low";
+}
+
+/** 0.6.743：磁盘检查返回后的取消优先处置测试钩子。 */
+export function lanTempDiskCheckAction0743ForTest(): Record<string, boolean> {
+    const map: Record<string, boolean> = {};
+    try {
+        map.dead_low_cancelled = tempUploadDiskCheckAction(true, false) === "cancelled";
+        map.dead_ok_cancelled = tempUploadDiskCheckAction(true, true) === "cancelled";
+        map.alive_low_low = tempUploadDiskCheckAction(false, false) === "low";
+        map.alive_ok_ok = tempUploadDiskCheckAction(false, true) === "ok";
+        map.combination_table = [
+            tempUploadDiskCheckAction(true, false),
+            tempUploadDiskCheckAction(true, true),
+            tempUploadDiskCheckAction(false, false),
+            tempUploadDiskCheckAction(false, true),
+        ].join(",") === "cancelled,cancelled,low,ok";
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
 /** 参考 LocalSend fe1bc539：校验和计算按已处理字节显示进度（含当前文件与总字节百分比）。 */
 export function formatLanTempChecksumProgress(index: number, total: number, rel: string, doneBytes: number, totalBytes: number): string {
     const safeTotal = Math.max(0, Number(totalBytes) || 0);
@@ -9246,7 +9275,14 @@ export async function handleLanTempRequest(
             }
             if (chunk.length > 0) {
                 const diskCheck = await lanTempCheckIncomingDiskSpace(plugin, state);
-                if (!diskCheck.ok) {
+                // 0.6.743：取消/过期优先于磁盘空间不足，避免在已取消会话上尝试写 failed 并返回误导性 507。
+                const diskAction = tempUploadDiskCheckAction(isTempUploadSessionDead(state), diskCheck.ok);
+                if (diskAction === "cancelled") {
+                    scheduleRemoveDirQuiet(state.stagingDir);
+                    json(res, 409, {error: "Transfer cancelled", status: state.status});
+                    return;
+                }
+                if (diskAction === "low") {
                     failTempState(state, diskCheck.message, plugin);
                     json(res, 507, {error: diskCheck.message, status: state.status});
                     return;
@@ -13564,7 +13600,13 @@ export async function handleLocalSendRequest(
                 await lanTempAssertNativePathWithinRootAsync(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
             }
             const diskCheck = await lanTempCheckIncomingDiskSpace(plugin, state);
-            if (!diskCheck.ok) {
+            // 0.6.743：磁盘检查 await 期间会话被取消/裁剪时优先 409 并清理暂存，不再尝试在取消会话上写 failed 或返回 507。
+            const diskAction = tempUploadDiskCheckAction(!isLocalSendUploadSessionLive(state, alreadyDone), diskCheck.ok);
+            if (diskAction === "cancelled") {
+                if (await discardCancelledUpload()) respondIfOpen(409, {error: "Transfer cancelled"});
+                return;
+            }
+            if (diskAction === "low") {
                 if (!alreadyDone) failTempState(state, diskCheck.message, plugin);
                 respondIfOpen(507, {error: diskCheck.message});
                 return;
