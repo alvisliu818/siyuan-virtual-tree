@@ -275,6 +275,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             let lastPeerSig = "";
             let lastTransferSig = "";
             let progressText = "";
+            let scanStatusText = "";
             let lastError = "";
             let disposed = false;
 
@@ -527,7 +528,9 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                 renderPeers();
                 renderReceiveControls();
                 renderTransfers(true);
-                progressEl.textContent = progressText;
+                const display = progressText || scanStatusText;
+                progressEl.textContent = display;
+                progressEl.style.display = display ? "" : "none";
             };
 
             const scanAndRender = async (force = false): Promise<void> => {
@@ -535,7 +538,17 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                 scanning = true;
                 try {
                     // 0.6.701：异步扫描并让出事件循环，避免文件夹来源/网络盘文件多时卡住侧栏界面
-                    const result = await scanLanTransferFilesAsync(state);
+                    // 0.6.704：参考 LocalSend 导入文件进度提示，扫描大目录时显示已检查项/发现文件数
+                    const result = await scanLanTransferFilesAsync(state, {
+                        onProgress: p => {
+                            if (disposed) return;
+                            scanStatusText = `正在扫描发送来源 ${p.sourcesDone}/${p.sourcesTotal}：已检查 ${p.entries} 项，发现 ${p.files} 个文件`;
+                            if (!progressText && (p.entries > 0 || p.files > 0)) {
+                                progressEl.textContent = scanStatusText;
+                                progressEl.style.display = "";
+                            }
+                        },
+                    });
                     if (disposed) return;
                     files = result.files;
                     scanErrors = result.errors;
@@ -557,12 +570,18 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                     renderSummary();
                 } finally {
                     scanning = false;
+                    scanStatusText = "";
+                    if (!progressText) {
+                        progressEl.textContent = "";
+                        progressEl.style.display = "none";
+                    }
                 }
             };
 
             const renderProgress = (): void => {
-                progressEl.textContent = progressText;
-                progressEl.style.display = progressText ? "" : "none";
+                const display = progressText || scanStatusText;
+                progressEl.textContent = display;
+                progressEl.style.display = display ? "" : "none";
             };
 
             const addPaths = async (paths: string[]): Promise<{added: number; lastErr: string}> => {

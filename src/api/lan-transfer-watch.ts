@@ -261,6 +261,13 @@ export async function removeLanTransferSource(plugin: Plugin, state: LanTransfer
 
 type LanTransferFoundFile = {path: string; rel: string; size: number; mtimeMs: number};
 
+export interface LanTransferScanProgress {
+    sourcesDone: number;
+    sourcesTotal: number;
+    entries: number;
+    files: number;
+}
+
 export interface LanTransferScanAsyncOptions {
     fs?: any;
     pathMod?: any;
@@ -268,6 +275,25 @@ export interface LanTransferScanAsyncOptions {
     /** 每扫描多少个目录项主动让出一次事件循环（默认 200），避免大目录长时间占用渲染线程 */
     yieldEvery?: number;
     yieldFn?: () => Promise<void>;
+    /** 0.6.704：扫描进度回调（每让出一次及每个来源结束触发；回调异常不影响扫描） */
+    onProgress?: (p: LanTransferScanProgress) => void;
+    /** 0.6.704：取消信号（参考 LocalSend 导入文件时显示进度并可取消）；中止时抛出 name=AbortError */
+    signal?: AbortSignal;
+}
+
+function makeLanTransferScanAbortError(): Error {
+    const err: any = new Error("已取消扫描发送来源");
+    err.name = "AbortError";
+    return err;
+}
+
+function throwIfLanTransferScanAborted(signal?: AbortSignal): void {
+    if (signal?.aborted) throw makeLanTransferScanAbortError();
+}
+
+function emitLanTransferScanProgress(onProgress: ((p: LanTransferScanProgress) => void) | undefined, p: LanTransferScanProgress): void {
+    if (!onProgress) return;
+    try { onProgress({...p}); } catch { /* 进度回调异常不影响扫描 */ }
 }
 
 function defaultTransferYield(): Promise<void> {
@@ -339,32 +365,47 @@ async function walkSourceDirAsync(
     root: string,
     out: LanTransferFoundFile[],
     depth: number,
-    budget: {entries: number},
+    budget: {entries: number; files: number},
     yieldEvery: number,
     maxFiles: number,
     yieldFn: () => Promise<void>,
+    progress?: {sourcesDone: number; sourcesTotal: number; onProgress?: (p: LanTransferScanProgress) => void; signal?: AbortSignal},
 ): Promise<void> {
     if (depth > 32) return;
+    throwIfLanTransferScanAborted(progress?.signal);
     const entries = await readdirTransferPathAsync(fs, dir);
+    throwIfLanTransferScanAborted(progress?.signal);
     for (const e of entries) {
         budget.entries++;
         const name = String(e?.name || "");
         if (name && !name.includes(".syfe-temp-") && !name.includes(".lansync-part-") && !name.includes(".lansync-upload-")) {
             const abs = pathMod.join(dir, name);
             if (e.isDirectory()) {
-                await walkSourceDirAsync(fs, pathMod, abs, root, out, depth + 1, budget, yieldEvery, maxFiles, yieldFn);
+                await walkSourceDirAsync(fs, pathMod, abs, root, out, depth + 1, budget, yieldEvery, maxFiles, yieldFn, progress);
             } else if (e.isFile()) {
+                throwIfLanTransferScanAborted(progress?.signal);
                 const st = await statTransferPathAsync(fs, abs);
+                throwIfLanTransferScanAborted(progress?.signal);
                 out.push({
                     path: pathMod.resolve(abs),
                     rel: pathMod.relative(root, abs).replace(/\\/g, "/") || name,
                     size: Number(st.size) || 0,
                     mtimeMs: Number(st.mtimeMs) || 0,
                 });
+                budget.files++;
                 if (out.length > maxFiles) throw new Error(`文件数超过上限 ${maxFiles}`);
             }
         }
-        if (yieldEvery > 0 && budget.entries % yieldEvery === 0) await yieldFn();
+        if (yieldEvery > 0 && budget.entries % yieldEvery === 0) {
+            emitLanTransferScanProgress(progress?.onProgress, {
+                sourcesDone: progress?.sourcesDone ?? 0,
+                sourcesTotal: progress?.sourcesTotal ?? 0,
+                entries: budget.entries,
+                files: budget.files,
+            });
+            await yieldFn();
+            throwIfLanTransferScanAborted(progress?.signal);
+        }
     }
 }
 
@@ -372,15 +413,18 @@ async function scanOneSourceAsync(
     fs: any,
     pathMod: any,
     source: LanTransferSource,
-    budget: {entries: number},
+    budget: {entries: number; files: number},
     yieldEvery: number,
     maxFiles: number,
     yieldFn: () => Promise<void>,
+    progress?: {sourcesDone: number; sourcesTotal: number; onProgress?: (p: LanTransferScanProgress) => void; signal?: AbortSignal},
 ): Promise<LanTransferFoundFile[]> {
+    throwIfLanTransferScanAborted(progress?.signal);
     const out: LanTransferFoundFile[] = [];
     const st = await statTransferPathAsync(fs, source.path);
+    throwIfLanTransferScanAborted(progress?.signal);
     if (st.isDirectory()) {
-        await walkSourceDirAsync(fs, pathMod, source.path, source.path, out, 0, budget, yieldEvery, maxFiles, yieldFn);
+        await walkSourceDirAsync(fs, pathMod, source.path, source.path, out, 0, budget, yieldEvery, maxFiles, yieldFn, progress);
     } else if (st.isFile()) {
         out.push({
             path: pathMod.resolve(source.path),
@@ -388,6 +432,7 @@ async function scanOneSourceAsync(
             size: Number(st.size) || 0,
             mtimeMs: Number(st.mtimeMs) || 0,
         });
+        budget.files++;
     }
     return out;
 }
@@ -503,18 +548,36 @@ export async function scanLanTransferFilesAsync(
     const maxFiles = Number(opts?.maxFiles) > 0 ? Number(opts?.maxFiles) : MAX_SCAN_FILES;
     const yieldEvery = typeof opts?.yieldEvery === "number" ? Math.max(0, opts.yieldEvery) : 200;
     const yieldFn = opts?.yieldFn || defaultTransferYield;
-    const budget = {entries: 0};
+    const budget = {entries: 0, files: 0};
     const perSource: Array<{source: LanTransferSource; found: LanTransferFoundFile[]}> = [];
     const errors: Array<{sourceId: string; path: string; error: string}> = [];
-    for (const source of state.sources) {
+    const signal = opts?.signal;
+    const onProgress = opts?.onProgress;
+    const sourcesTotal = state.sources.length;
+    emitLanTransferScanProgress(onProgress, {sourcesDone: 0, sourcesTotal, entries: 0, files: 0});
+    for (let i = 0; i < state.sources.length; i++) {
+        const source = state.sources[i];
+        throwIfLanTransferScanAborted(signal);
         try {
-            const found = await scanOneSourceAsync(fs, pathMod, source, budget, yieldEvery, maxFiles, yieldFn);
+            const found = await scanOneSourceAsync(fs, pathMod, source, budget, yieldEvery, maxFiles, yieldFn, {
+                sourcesDone: i,
+                sourcesTotal,
+                onProgress,
+                signal,
+            });
             perSource.push({source, found});
+            emitLanTransferScanProgress(onProgress, {sourcesDone: i + 1, sourcesTotal, entries: budget.entries, files: budget.files});
         } catch (e) {
+            if ((e as any)?.name === "AbortError" || signal?.aborted) {
+                if ((e as any)?.name === "AbortError") throw e;
+                throw makeLanTransferScanAbortError();
+            }
             errors.push({sourceId: source.id, path: source.path, error: (e as Error)?.message || String(e)});
             perSource.push({source, found: []});
+            emitLanTransferScanProgress(onProgress, {sourcesDone: i + 1, sourcesTotal, entries: budget.entries, files: budget.files});
         }
     }
+    throwIfLanTransferScanAborted(signal);
     return applyLanTransferScan(state, perSource, errors, now, pathMod);
 }
 
@@ -742,4 +805,166 @@ export async function lanTransferScanAsync0701ForTest(): Promise<any> {
         try { if (tmpDir) fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 清理临时目录失败不影响结果 */ }
     }
     return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+
+/** 0.6.704 自检：局域网收发来源异步扫描进度回调、取消与错误来源区分（纯内存，桌面与移动端均运行）。 */
+export async function lanTransferWatchProgress0704ForTest(): Promise<{ok: boolean; skipped?: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const pathMod: any = {
+        sep: "/",
+        join: (...parts: string[]): string => parts.filter(Boolean).join("/").replace(/\/+/g, "/"),
+        resolve: (p: string): string => p,
+        relative: (from: string, to: string): string => to.startsWith(from + "/") ? to.slice(from.length + 1) : to,
+        basename: (p: string): string => p.split("/").pop() || p,
+        dirname: (p: string): string => p.split("/").slice(0, -1).join("/") || "/",
+        extname: (p: string): string => {
+            const b = p.split("/").pop() || "";
+            const i = b.lastIndexOf(".");
+            return i > 0 ? b.slice(i) : "";
+        },
+    };
+    const ent = (name: string, dir = false): any => ({name, isDirectory: () => dir, isFile: () => !dir});
+    const makeSt = (size: number, mtimeMs: number, dir = false): any => ({size, mtimeMs, isDirectory: () => dir, isFile: () => !dir, isSymbolicLink: () => false});
+    const makeFs = (opts?: {broken?: string; count?: {stat: number; readdir: number}}) => ({
+        statSync: () => { throw new Error("sync stat must not be used"); },
+        readdirSync: () => { throw new Error("sync readdir must not be used"); },
+        promises: {
+            stat: async (p: string) => {
+                if (opts?.count) opts.count.stat++;
+                await Promise.resolve();
+                if (p === "/broken") throw new Error("ENOENT");
+                if (p === "/root") return makeSt(0, 0, true);
+                if (p === "/root/a.txt") return makeSt(10, 100);
+                if (p === "/root/sub") return makeSt(0, 0, true);
+                if (p === "/root/sub/b.txt") return makeSt(20, 200);
+                if (p === "/other/d.txt") return makeSt(30, 300);
+                throw new Error("ENOENT " + p);
+            },
+            readdir: async (p: string) => {
+                if (opts?.count) opts.count.readdir++;
+                await Promise.resolve();
+                if (p === "/root") return [ent("a.txt"), ent("sub", true)];
+                if (p === "/root/sub") return [ent("b.txt")];
+                throw new Error("ENOENT " + p);
+            },
+        },
+    });
+    const apiReady = typeof scanLanTransferFilesAsync === "function" && typeof emptyLanTransferState === "function";
+    add("transfer_progress_api_ready", apiReady);
+    if (!apiReady) return {ok: false, checks};
+
+    {
+        const state = emptyLanTransferState();
+        state.sources = [{id: "s1", path: "/root", addedAt: 1}, {id: "s2", path: "/other/d.txt", addedAt: 2}];
+        const progress: LanTransferScanProgress[] = [];
+        let yields = 0;
+        const result = await scanLanTransferFilesAsync(state, {
+            fs: makeFs() as any,
+            pathMod,
+            yieldEvery: 1,
+            yieldFn: async () => { yields++; await Promise.resolve(); },
+            onProgress: p => progress.push(p),
+        });
+        const monotonic = progress.every((p, i) => i === 0 || (p.entries >= progress[i - 1].entries && p.files >= progress[i - 1].files && p.sourcesDone >= progress[i - 1].sourcesDone));
+        const first = progress[0];
+        const last = progress[progress.length - 1];
+        add("transfer_progress_sequence",
+            result.files.length === 3 && result.errors.length === 0 && yields === 3
+            && !!first && first.sourcesDone === 0 && first.sourcesTotal === 2 && first.entries === 0 && first.files === 0
+            && !!last && last.sourcesDone === 2 && last.sourcesTotal === 2 && last.entries === 3 && last.files === 3
+            && progress.some(p => p.sourcesDone === 1 && p.entries === 3 && p.files === 2)
+            && monotonic,
+            {files: result.files.length, yields, progress, monotonic});
+    }
+
+    {
+        const state = emptyLanTransferState();
+        state.sources = [{id: "s1", path: "/root", addedAt: 1}];
+        let cbCalls = 0;
+        const result = await scanLanTransferFilesAsync(state, {
+            fs: makeFs() as any,
+            pathMod,
+            yieldEvery: 1,
+            yieldFn: async () => undefined,
+            onProgress: () => { cbCalls++; throw new Error("listener boom"); },
+        });
+        add("transfer_progress_listener_error_ignored",
+            result.files.length === 2 && result.errors.length === 0 && cbCalls >= 3,
+            {files: result.files.length, errors: result.errors.length, cbCalls});
+    }
+
+    {
+        const state = emptyLanTransferState();
+        state.sources = [{id: "s1", path: "/root", addedAt: 1}];
+        const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const count = {stat: 0, readdir: 0};
+        let errName = "";
+        let progressCalls = 0;
+        if (ctrl) ctrl.abort();
+        try {
+            await scanLanTransferFilesAsync(state, {
+                fs: makeFs({count}) as any,
+                pathMod,
+                yieldEvery: 1,
+                yieldFn: async () => undefined,
+                signal: ctrl ? ctrl.signal : ({aborted: true} as any),
+                onProgress: () => { progressCalls++; },
+            });
+            add("transfer_progress_pre_abort", false, {unexpected: "resolved"});
+        } catch (e: any) {
+            errName = String(e?.name || "");
+            add("transfer_progress_pre_abort",
+                errName === "AbortError" && count.stat === 0 && count.readdir === 0 && progressCalls === 1,
+                {errName, count, progressCalls});
+        }
+    }
+
+    {
+        const state = emptyLanTransferState();
+        state.sources = [{id: "s1", path: "/root", addedAt: 1}, {id: "s2", path: "/other/d.txt", addedAt: 2}];
+        const ctrl: any = {aborted: false};
+        const seen: LanTransferScanProgress[] = [];
+        let errName = "";
+        try {
+            await scanLanTransferFilesAsync(state, {
+                fs: makeFs() as any,
+                pathMod,
+                yieldEvery: 1,
+                yieldFn: async () => undefined,
+                signal: ctrl as any,
+                onProgress: p => {
+                    seen.push(p);
+                    if (p.entries >= 1) ctrl.aborted = true;
+                },
+            });
+        } catch (e: any) {
+            errName = String(e?.name || "");
+        }
+        add("transfer_progress_abort_mid_scan",
+            errName === "AbortError" && seen.length >= 2 && seen[seen.length - 1].sourcesDone === 0 && !seen.some(p => p.sourcesDone > 0),
+            {errName, seen});
+    }
+
+    {
+        const state = emptyLanTransferState();
+        state.sources = [{id: "bad", path: "/broken", addedAt: 1}, {id: "good", path: "/other/d.txt", addedAt: 2}];
+        const progress: LanTransferScanProgress[] = [];
+        const result = await scanLanTransferFilesAsync(state, {
+            fs: makeFs() as any,
+            pathMod,
+            yieldEvery: 1,
+            yieldFn: async () => undefined,
+            onProgress: p => progress.push(p),
+        });
+        const badDone = progress.some(p => p.sourcesDone === 1 && p.sourcesTotal === 2 && p.files === 0);
+        const last = progress[progress.length - 1];
+        add("transfer_progress_errors_keep_scanning",
+            result.files.length === 1 && result.errors.length === 1 && result.errors[0].sourceId === "bad" && badDone
+            && !!last && last.sourcesDone === 2 && last.files === 1,
+            {files: result.files.length, errors: result.errors, progress});
+    }
+    return {ok: checks.every(c => c.pass), checks};
 }

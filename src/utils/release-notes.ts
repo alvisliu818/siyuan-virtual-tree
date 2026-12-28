@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.704",
+        title: "收发来源扫描进度回调与取消",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 行为（本期复核本地与远端参考仓库无新增可迁移提交，LocalSend 3b563427 在导入文件时展示进度，本轮为插件自身收发来源扫描补齐可观测性与取消）：批量发送前周期扫描发送来源，大目录只能在扫描结束后看到结果，界面无法得知进度也无法中止",
+            "- 进度与取消：src/api/lan-transfer-watch.ts 的 scanLanTransferFilesAsync 新增 LanTransferScanProgress 进度回调（sourcesDone/sourcesTotal/entries/files）与 AbortSignal 取消信号；每次让出事件循环、每个来源完成或失败都会上报进度，回调异常不影响扫描；取消在目录读取/文件 stat/让出后生效并抛出 name=AbortError 的取消错误，不被来源错误吞掉；错误来源仍记录错误并继续后续来源",
+            "- 侧栏面板：src/dock/lan-transfer-dock.ts 的局域网收发面板在扫描大目录时显示「正在扫描发送来源 x/y：已检查 N 项，发现 M 个文件」，发送进度优先显示、扫描结束自动收起，不改变既有发送/接收流程与按钮",
+            "- 测试钩子：新增 lanTransferWatchProgress0704ForTest 与 lanTransferWatchProgress0704ForTestHook（桌面与移动端均 6 项）：transfer_progress_api_ready、transfer_progress_sequence、transfer_progress_listener_error_ignored、transfer_progress_pre_abort、transfer_progress_abort_mid_scan、transfer_progress_errors_keep_scanning",
+            "- 范围：全部改动并入现有 src/api/lan-transfer-watch.ts、src/dock/lan-transfer-dock.ts 与 src/index.ts，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.703",
         title: "运行指标版本读取异步化",
         body: [
