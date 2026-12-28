@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.692",
+        title: "临时接收目录与共享边界异步解析",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的异步 IO 行为（本次复核 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 本地 581a252fd / 远端 41437745c、LocalSend 本地 c9c3e3fc0 / 远端 0ec50e582，上游无新增可迁移提交，本轮为插件自身审计）：0.6.691 已把插件更新包与网页互传模板异步化，但临时收发热路径仍残留同步路径守卫：`resolveLanTempReceiveDir` 在每次 offer/接受/上传完成/清理/共享下载时同步 `realpathSync` 解析接收目录；旧版分片上传与 Localsend v2 上传仍每个分片同步调用 `lanTempAssertNativePathWithinRoot`（逐级 `lstatSync/realpathSync`）；共享下载开始后仍同步构建允许根并逐文件同步可读性校验，慢盘/云盘接收目录下会阻塞请求、上传与 UI 事件循环",
+            "- 接收目录异步解析：新增 `resolveLanTempActualPathWithFsAsync`、`resolveLanTempReceiveActualPathAsync` 与 `resolveLanTempReceiveDirAsync`（支持注入 `fs/pathMod/mobile/workspace/electron/os` 便于跨端验证）；保留相对路径按工作空间解析、`/data` 转换、移动端 `shared://` 直返、默认下载目录解析与失败回退原路径等语义；优先 `fs.promises.realpath`，缺失时回退 `realpathSync.native`/`realpathSync`；同步 `resolveLanTempReceiveDir` 保留兼容",
+            "- 共享下载与临时接收热路径异步化：新增 `lanTempBuildShareAllowedRootsAsync`（`fs.promises.realpath` 解析共享允许根），`startLanTempDownloadShare` 改用异步允许根并逐文件/预览 `await lanTempAssertShareFileReadableAsync`；`lanTempCheckIncomingDiskSpace`、`acceptLanTempTransferAsync`、`cleanupStaleLanTempArtifacts`、临时接收 offer 处理、旧版分片上传/完成落盘、Localsend v2 offer/上传/完成落盘与 `lanTempLocalSendDownloadFile` 均改用 `await resolveLanTempReceiveDirAsync`，并把残留的同步 `lanTempAssertNativePathWithinRoot` 调用替换为 `await lanTempAssertNativePathWithinRootAsync`；同步接受/同步路径守卫/设置页调用保持兼容",
+            "- 新增 `lanTempPathGuardsAsync0692ForTest` / `lanTempPathGuardsAsync0692ForTestHook`（桌面 4 项、移动端 1 项）自检：覆盖异步 API 形态、注入 12ms 延迟 `promises.realpath/stat` 且同步 API 抛错验证事件循环让出、共享允许根与文件可读边界（根外文件仍返回 `LAN_TEMP_SYMLINK_TRAVERSAL`）、缺失路径/`shared://` 原样返回、默认下载目录异步解析与同步回退分支；移动端仅校验 API 形态并标记 `skipped:true`",
+            "- 全部改动并入现有 `src/api/lan-sync-temp.ts` 与 `src/index.ts`，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.691",
         title: "插件更新包构建与网页互传模板加载异步化",
         body: [

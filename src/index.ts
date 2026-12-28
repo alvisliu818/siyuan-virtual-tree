@@ -517,6 +517,7 @@ import {
     lanTempShareReadableAsync0689ForTest,
     lanTempReceiveAsync0690ForTest,
     lanTempWebPagesAsync0691ForTest,
+    lanTempPathGuardsAsync0692ForTest,
     LAN_TEMP_WEB_SESSION_DEFAULT_DURATION_SEC,
     LAN_TEMP_WEB_SESSION_MAX_AGE_NO_EXPIRY,
     normalizeLanTempWebSessionCookiePath,
@@ -13711,6 +13712,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 0.6.691 自检：网页互传自定义模板异步加载。 */
     async lanTempWebPagesAsync0691ForTestHook(): Promise<any> {
         return await lanTempWebPagesAsync0691ForTest();
+    }
+
+    /** 0.6.692 自检：临时接收目录与共享边界异步解析。 */
+    async lanTempPathGuardsAsync0692ForTestHook(): Promise<any> {
+        return await lanTempPathGuardsAsync0692ForTest();
     }
 
     /** 0.6.669 自检：自动接收完成打开文件提示判定（纯逻辑）。 */

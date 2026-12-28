@@ -801,7 +801,7 @@ function lanTempIncomingRemainingBytes(state: LanTempIncomingState): number {
 
 /** 接收会话当前未完成文件剩余总量校验（发送端分片/整文件上传前调用，空间不足返回 507）。 */
 async function lanTempCheckIncomingDiskSpace(plugin: any, state: LanTempIncomingState): Promise<LanTempReceiveDiskSpaceResult> {
-    const dir = state.savedDir || state.destDir || resolveLanTempReceiveDir(plugin);
+    const dir = state.savedDir || state.destDir || await resolveLanTempReceiveDirAsync(plugin);
     return await lanTempReceiveDiskSpaceCheckAsync(plugin, dir, lanTempIncomingRemainingBytes(state));
 }
 
@@ -3137,7 +3137,7 @@ export async function startLanTempDownloadShare(plugin: any, paths: string[], op
     const cleanPaths = (Array.isArray(paths) ? paths : []).map(p => String(p || "").trim()).filter(Boolean);
     if (!cleanPaths.length) throw new Error("请先选择要共享下载的文件或文件夹");
     checkAbort(opts?.signal);
-    const allowedRoots = lanTempBuildShareAllowedRoots(cleanPaths);
+    const allowedRoots = await lanTempBuildShareAllowedRootsAsync(cleanPaths);
     const scanned = await scanTempSendPaths(cleanPaths, opts?.onProgress, opts?.signal);
     checkAbort(opts?.signal);
     const files: Array<LanTempDownloadFileView & {absPath: string; mtimeMs: number; atimeMs?: number; mtimeNs?: string; atimeNs?: string}> = scanned.map((item, i) => ({
@@ -3158,7 +3158,7 @@ export async function startLanTempDownloadShare(plugin: any, paths: string[], op
     if (allowedRoots.length) {
         for (const file of files) {
             try {
-                lanTempAssertShareFileReadable(allowedRoots, file.absPath, file.fileName);
+                await lanTempAssertShareFileReadableAsync(allowedRoots, file.absPath, file.fileName);
             } catch (e: any) {
                 if (e?.code === "ENOENT") throw new Error(`共享文件不存在: ${file.fileName}`);
                 throw new Error(`共享文件路径越出共享根或已变为符号链接: ${file.fileName}`);
@@ -3168,7 +3168,7 @@ export async function startLanTempDownloadShare(plugin: any, paths: string[], op
     if (files.length === 1 && shouldLanTempEmbedDownloadPreview(files.length, files[0].fileType)) {
         let previewSafe = true;
         if (allowedRoots.length) {
-            try { lanTempAssertShareFileReadable(allowedRoots, files[0].absPath, files[0].fileName); } catch { previewSafe = false; }
+            try { await lanTempAssertShareFileReadableAsync(allowedRoots, files[0].absPath, files[0].fileName); } catch { previewSafe = false; }
         }
         const preview = previewSafe ? await readLanTempDownloadSharePreview(files[0].absPath, files[0].size) : null;
         if (preview !== null) files[0].preview = preview;
@@ -3420,6 +3420,94 @@ export function resolveLanTempReceiveDir(plugin: any): string {
         } catch { /* 保持原样 */ }
     }
     return resolveLanTempReceiveActualPath(abs);
+}
+
+/** 0.6.692：异步解析接收目录真实路径（优先 fs.promises.realpath，缺失或失败时保持平台给出的路径）。 */
+async function resolveLanTempActualPathWithFsAsync(raw: string, fsMod: any): Promise<string> {
+    const p = String(raw || "");
+    if (!p || isSharedStoragePath(p) || !fsMod) return p;
+    try {
+        const fn = fsMod?.promises?.realpath;
+        if (typeof fn === "function") {
+            const actual = await fn.call(fsMod.promises, p);
+            return actual ? String(actual) : p;
+        }
+        if (typeof fsMod.realpathSync?.native === "function") {
+            const actual = fsMod.realpathSync.native(p);
+            return actual ? String(actual) : p;
+        }
+        if (typeof fsMod.realpathSync === "function") {
+            const actual = fsMod.realpathSync(p);
+            return actual ? String(actual) : p;
+        }
+    } catch { /* 路径不存在/权限不足时保持平台给出的路径 */ }
+    return p;
+}
+
+export async function resolveLanTempReceiveActualPathAsync(raw: string, fsOverride?: any): Promise<string> {
+    const p = String(raw || "");
+    if (!p || isSharedStoragePath(p)) return p;
+    let fsMod: any = fsOverride;
+    if (!fsMod) {
+        const req = getNativeRequire();
+        if (!req) return p;
+        try { fsMod = req("fs"); } catch { return p; }
+    }
+    return await resolveLanTempActualPathWithFsAsync(p, fsMod);
+}
+
+/** 0.6.692：异步解析接收目录（网页/上传/下载/清理等异步热路径使用；语义与同步版一致，默认目录与真实路径解析不阻塞事件循环）。 */
+export async function resolveLanTempReceiveDirAsync(
+    plugin: any,
+    deps?: {fs?: any; pathMod?: any; mobile?: boolean; workspace?: string; electron?: any; os?: any},
+): Promise<string> {
+    const raw = String(configOf(plugin).lanTempReceiveDir || "").trim();
+    const mobile = deps?.mobile !== undefined ? deps.mobile === true : isMobileFrontend();
+    if (!raw) {
+        if (mobile) return LAN_TEMP_DEFAULT_MOBILE_DIR;
+        const req = getNativeRequire();
+        const electronProvided = deps !== undefined && Object.prototype.hasOwnProperty.call(deps, "electron");
+        let electron = deps?.electron;
+        if (!electronProvided && req) {
+            try { electron = req("electron"); } catch { /* 回退到 os.homedir()/Downloads */ }
+        }
+        try {
+            const downloads = electron?.app?.getPath?.("downloads");
+            if (downloads) return await resolveLanTempReceiveActualPathAsync(String(downloads), deps?.fs);
+        } catch { /* 回退到 os.homedir()/Downloads */ }
+        let pathMod = deps?.pathMod;
+        let osMod = deps?.os;
+        if (req) {
+            try { if (!pathMod) pathMod = req("path"); } catch { /* 保持原样 */ }
+            try { if (!osMod) osMod = req("os"); } catch { /* 保持原样 */ }
+        }
+        try {
+            const home = String(osMod?.homedir?.() || "");
+            if (home && pathMod) return await resolveLanTempReceiveActualPathAsync(pathMod.join(home, LAN_TEMP_DEFAULT_DESKTOP_DIR), deps?.fs);
+        } catch { /* 回退到工作空间 */ }
+        const ws = deps?.workspace !== undefined ? deps.workspace : getWorkspacePath();
+        if (ws) return await resolveLanTempReceiveActualPathAsync(ws.replace(/[\\/]+$/, "") + "/Downloads", deps?.fs);
+        return LAN_TEMP_DEFAULT_MOBILE_DIR;
+    }
+    if (isSharedStoragePath(raw)) return raw;
+    if (mobile) return raw;
+    let abs = raw;
+    const ws = deps?.workspace !== undefined ? deps.workspace : getWorkspacePath();
+    if (/^\/data(\/|$)/i.test(raw)) abs = toSystemPath(raw, ws);
+    let pathMod = deps?.pathMod;
+    if (!pathMod) {
+        const req = getNativeRequire();
+        if (req) {
+            try { pathMod = req("path"); } catch { /* 保持原样 */ }
+        }
+    }
+    if (pathMod) {
+        try {
+            if (!pathMod.isAbsolute(abs)) abs = pathMod.join(ws, abs);
+            abs = pathMod.normalize(abs);
+        } catch { /* 保持原样 */ }
+    }
+    return await resolveLanTempReceiveActualPathAsync(abs, deps?.fs);
 }
 
 export function lanTempReceiveSupported(): boolean {
@@ -4103,6 +4191,34 @@ function lanTempBuildShareAllowedRoots(paths: string[]): string[] {
         if (!src || isSharedStoragePath(src)) continue;
         try {
             const rp = lanTempCallRealpathSync(fs, pathMod.resolve(src));
+            if (rp && !roots.includes(rp)) roots.push(rp);
+        } catch { /* 启动扫描阶段会给出路径不存在/不可读错误 */ }
+    }
+    return roots;
+}
+
+/** 0.6.692：共享下载允许根异步解析（优先 fs.promises.realpath，缺失时回退同步实现）。 */
+async function lanTempBuildShareAllowedRootsAsync(
+    paths: string[],
+    deps?: {fs?: any; pathMod?: any},
+): Promise<string[]> {
+    let fs = deps?.fs;
+    let pathMod = deps?.pathMod;
+    if (!fs || !pathMod) {
+        const req = getNativeRequire();
+        if (!req) return [];
+        try {
+            if (!fs) fs = req("fs");
+            if (!pathMod) pathMod = req("path");
+        } catch { return []; }
+    }
+    if (!fs || !pathMod) return [];
+    const roots: string[] = [];
+    for (const raw of Array.isArray(paths) ? paths : []) {
+        const src = String(raw || "").trim();
+        if (!src || isSharedStoragePath(src)) continue;
+        try {
+            const rp = await lanTempCallRealpathAsync(fs, pathMod.resolve(src));
             if (rp && !roots.includes(rp)) roots.push(rp);
         } catch { /* 启动扫描阶段会给出路径不存在/不可读错误 */ }
     }
@@ -7462,7 +7578,7 @@ export async function acceptLanTempTransferAsync(
         return completeLanTempMessageAcceptance(plugin, state);
     }
     try {
-        state.savedDir = state.destDir || resolveLanTempReceiveDir(plugin);
+        state.savedDir = state.destDir || await resolveLanTempReceiveDirAsync(plugin);
         if (!state.stagingDir || state.destDir) state.stagingDir = tempStagingDirIn(state.savedDir, state.id);
         if (isSharedStoragePath(state.savedDir)) {
             // 共享文件夹走 Android 桥接(异步):目录在首个分片到达时创建
@@ -7574,7 +7690,8 @@ export async function cleanupStaleLanTempArtifacts(
     const out: LanTempStaleCleanupResult = {removed: 0, scanned: 0, errors: []};
     const configuredAge = Number(opts?.maxAgeMs);
     const maxAgeMs = Number.isFinite(configuredAge) && configuredAge >= 0 ? configuredAge : LAN_TEMP_STALE_ARTIFACT_MS;
-    const dir = String(opts?.receiveDir || resolveLanTempReceiveDir(plugin) || "").trim();
+    const configuredDir = opts?.receiveDir || await resolveLanTempReceiveDirAsync(plugin);
+    const dir = String(configuredDir || "").trim();
     if (!dir) return out;
     const now = Date.now();
     const activeNames = new Set<string>();
@@ -8049,7 +8166,7 @@ export async function handleLanTempRequest(
                 ...(sha ? {sha256: sha} : {}),
             });
         }
-        const receiveDir = resolveLanTempReceiveDir(plugin);
+        const receiveDir = await resolveLanTempReceiveDirAsync(plugin);
         const diskPrecheck = await lanTempReceiveDiskSpaceCheckAsync(plugin, receiveDir, totalBytes);
         if (!diskPrecheck.ok) {
             json(res, 507, {error: diskPrecheck.message});
@@ -8219,8 +8336,8 @@ export async function handleLanTempRequest(
                 }
                 await throttleTempBytes(plugin, "recv", chunk.length, undefined, remoteAddr);
                 await ensureTempDirAsync(fs, state.stagingDir);
-                lanTempAssertNativePathWithinRoot(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
-                lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
+                await lanTempAssertNativePathWithinRootAsync(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
+                await lanTempAssertNativePathWithinRootAsync(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
                 await appendTempFileChunkAsync(fs, partAbs, chunk, entry.rel);
                 if (state.verifyChecksums === true && entry.sha256) {
                     if (!state.hashes) state.hashes = [];
@@ -8282,17 +8399,17 @@ export async function handleLanTempRequest(
                     }
                     verified = true;
                 }
-                state.savedDir = state.destDir || resolveLanTempReceiveDir(plugin);
+                state.savedDir = state.destDir || await resolveLanTempReceiveDirAsync(plugin);
                 await ensureTempDirAsync(fs, state.savedDir);
-                lanTempAssertNativePathWithinRoot(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
-                lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
+                await lanTempAssertNativePathWithinRootAsync(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
+                await lanTempAssertNativePathWithinRootAsync(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
                 const dest = await pickDestinationAbsAsync(state.savedDir, entry.rel, fs, pathMod, lanTempOverwriteEnabled(plugin));
                 await ensureTempDirAsync(fs, pathMod.dirname(dest.abs));
                 await lanTempAssertNativePathWithinRootAsync(state.savedDir, dest.abs, dest.rel, fs, pathMod);
                 if (entry.size === 0) {
                     await writeLanTempEmptyFileAsync(fs, partAbs);
                 }
-                lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
+                await lanTempAssertNativePathWithinRootAsync(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
                 await moveIntoPlaceAsync(fs, partAbs, dest.abs, dest.overwrite);
                 await applyTempMtimeAsync(fs, dest.abs, entry.mtimeMs, entry.atimeMs, entry.mtimeNs, entry.atimeNs);
                 const savedFile: LanTempSavedFile = {
@@ -11614,7 +11731,7 @@ export async function handleLocalSendRequest(
             json(res, 409, {error: "Blocked by another session"});
             return;
         }
-        const receiveDir = resolveLanTempReceiveDir(plugin);
+        const receiveDir = await resolveLanTempReceiveDirAsync(plugin);
         const diskPrecheck = await lanTempReceiveDiskSpaceCheckAsync(plugin, receiveDir, totalBytes);
         if (!diskPrecheck.ok) {
             json(res, 507, {error: diskPrecheck.message});
@@ -11835,8 +11952,8 @@ export async function handleLocalSendRequest(
                 emitTempChanged(plugin, state.id, "receiving", state);
             }
             partAbs = pathMod.join(state.stagingDir, `${index}.part`);
-            lanTempAssertNativePathWithinRoot(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
-            lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
+            await lanTempAssertNativePathWithinRootAsync(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
+            await lanTempAssertNativePathWithinRootAsync(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
             const diskCheck = await lanTempCheckIncomingDiskSpace(plugin, state);
             if (!diskCheck.ok) {
                 if (!alreadyDone) failTempState(state, diskCheck.message, plugin);
@@ -11949,17 +12066,17 @@ export async function handleLocalSendRequest(
             }
             const reused = alreadyDone ? state.v2SavedTargets?.[index] : undefined;
             if (!alreadyDone) {
-                state.savedDir = state.destDir || resolveLanTempReceiveDir(plugin);
+                state.savedDir = state.destDir || await resolveLanTempReceiveDirAsync(plugin);
                 await ensureTempDirAsync(fs, state.savedDir);
-                lanTempAssertNativePathWithinRoot(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
+                await lanTempAssertNativePathWithinRootAsync(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
             }
-            lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
+            await lanTempAssertNativePathWithinRootAsync(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
             const dest = reused
                 ? {abs: reused.path, rel: reused.rel, overwrite: true}
                 : await pickDestinationAbsAsync(state.savedDir, entry.rel, fs, pathMod, lanTempOverwriteEnabled(plugin));
             if (!reused) await ensureTempDirAsync(fs, pathMod.dirname(dest.abs));
             await lanTempAssertNativePathWithinRootAsync(state.savedDir, dest.abs, dest.rel, fs, pathMod);
-            lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
+            await lanTempAssertNativePathWithinRootAsync(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
             await moveIntoPlaceAsync(fs, partAbs, dest.abs, dest.overwrite);
             await applyTempMtimeAsync(fs, dest.abs, entry.mtimeMs, entry.atimeMs, entry.mtimeNs, entry.atimeNs);
             if (!alreadyDone) {
@@ -17184,14 +17301,15 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
     const sessionId = String(opts.sessionId || "").trim();
     const fileId = String(opts.fileId || "").trim();
     if (!sessionId || !fileId) throw new Error("缺少共享下载会话或文件编号");
-    const receiveDir = String(opts.destDir || resolveLanTempReceiveDir(plugin) || "").trim();
+    const configuredReceiveDir = opts.destDir || await resolveLanTempReceiveDirAsync(plugin);
+    const receiveDir = String(configuredReceiveDir || "").trim();
     if (!receiveDir) throw new Error("无法确定下载目录");
     await ensureTempDirAsync(fs, receiveDir);
     const declaredSize = opts.size != null && Number.isFinite(Number(opts.size)) && Number(opts.size) >= 0 ? Number(opts.size) : 0;
     const diskCheck = await lanTempReceiveDiskSpaceCheckAsync(plugin, receiveDir, declaredSize);
     if (!diskCheck.ok) throw new Error(diskCheck.message);
     const partAbs = pathMod.join(receiveDir, ".syfe-ldl-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8) + ".part");
-    lanTempAssertNativePathWithinRoot(receiveDir, partAbs, "下载临时文件", fs, pathMod);
+    await lanTempAssertNativePathWithinRootAsync(receiveDir, partAbs, "下载临时文件", fs, pathMod);
     const expectedSha = opts.sha256 ? normalizeLanTempSha256(opts.sha256) : "";
     if (expectedSha === null) throw new Error("共享文件校验和格式无效");
     const shouldHash = !!expectedSha && lanTempVerifyChecksumsEnabled(plugin);
@@ -17265,7 +17383,7 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
                 const dest = await pickDestinationAbsAsync(receiveDir, relClean, fs, pathMod, lanTempOverwriteEnabled(plugin));
                 await ensureTempDirAsync(fs, pathMod.dirname(dest.abs));
                 await lanTempAssertNativePathWithinRootAsync(receiveDir, dest.abs, dest.rel, fs, pathMod);
-                lanTempAssertNativePathWithinRoot(receiveDir, partAbs, "下载临时文件", fs, pathMod);
+                await lanTempAssertNativePathWithinRootAsync(receiveDir, partAbs, "下载临时文件", fs, pathMod);
                 await moveIntoPlaceAsync(fs, partAbs, dest.abs, dest.overwrite);
                 await applyTempMtimeAsync(fs, dest.abs, opts.mtimeMs, opts.atimeMs, opts.mtimeNs, opts.atimeNs);
                 const saved: LanTempSavedFile = {
@@ -21830,6 +21948,176 @@ export async function lanTempWebPagesAsync0691ForTest(): Promise<any> {
             {loaded: fbSnap.loaded, missing: fbSnap.missing, errors: fbSnap.errors, fbCalls, mobileDesktop: mobileRes?.snapshot?.desktop});
     } catch (e: any) {
         checks.push({name: "web_pages_async_0691_exception", ok: false, detail: String(e?.stack || e)});
+    } finally {
+        if (tmpDir) {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+
+/** 0.6.692：临时接收目录与共享边界异步解析（promises.realpath/stat 让出、失败回退原路径、同步回退分支）。 */
+export async function lanTempPathGuardsAsync0692ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("temp_path_guards_async_api_ready",
+        typeof resolveLanTempReceiveDirAsync === "function"
+        && typeof resolveLanTempReceiveActualPathAsync === "function"
+        && typeof lanTempBuildShareAllowedRootsAsync === "function"
+        && typeof lanTempAssertShareFileReadableAsync === "function"
+        && typeof lanTempAssertNativePathWithinRootAsync === "function",
+        {
+            resolveDirAsync: typeof resolveLanTempReceiveDirAsync,
+            resolveActualAsync: typeof resolveLanTempReceiveActualPathAsync,
+            buildRootsAsync: typeof lanTempBuildShareAllowedRootsAsync,
+            assertShareAsync: typeof lanTempAssertShareFileReadableAsync,
+            assertRootAsync: typeof lanTempAssertNativePathWithinRootAsync,
+        });
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，临时接收目录与共享边界异步用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+    const runTimed = async <T>(fn: () => Promise<T>): Promise<{value: T; ticks: number}> => {
+        let ticks = 0;
+        const timer = setInterval(() => { ticks++; }, 2);
+        try {
+            const value = await fn();
+            return {value, ticks};
+        } finally {
+            clearInterval(timer);
+        }
+    };
+    let tmpDir = "";
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-path0692-"));
+        const receiveDir = pathMod.join(tmpDir, "receive");
+        const nestedDir = pathMod.join(receiveDir, "nested");
+        await fs.promises.mkdir(nestedDir, {recursive: true});
+        const insideFile = pathMod.join(nestedDir, "a.txt");
+        await fs.promises.writeFile(insideFile, "INSIDE-0692", "utf8");
+        const outsideDir = pathMod.join(tmpDir, "outside");
+        await fs.promises.mkdir(outsideDir, {recursive: true});
+        const outsideFile = pathMod.join(outsideDir, "secret.txt");
+        await fs.promises.writeFile(outsideFile, "SECRET-0692", "utf8");
+
+        const calls = {realpath: 0, stat: 0, sync: 0};
+        const slowFs: any = {
+            promises: {
+                realpath: async (...args: any[]) => {
+                    calls.realpath++;
+                    await delay(12);
+                    return (fs.promises.realpath as any)(...args);
+                },
+                stat: async (...args: any[]) => {
+                    calls.stat++;
+                    await delay(12);
+                    return (fs.promises.stat as any)(...args);
+                },
+            },
+            realpathSync: Object.assign(
+                () => { calls.sync++; throw new Error("sync realpathSync called"); },
+                {native: () => { calls.sync++; throw new Error("sync realpathSync.native called"); }},
+            ),
+            statSync: () => { calls.sync++; throw new Error("sync statSync called"); },
+        };
+        const expectedReal = String(await fs.promises.realpath(receiveDir));
+        const plugin: any = {config: {lanTempReceiveDir: "receive"}};
+        const relResolved = await runTimed(() => resolveLanTempReceiveDirAsync(plugin, {
+            fs: slowFs, pathMod, mobile: false, workspace: tmpDir,
+        }));
+        const sharedResolved = await resolveLanTempReceiveDirAsync(
+            {config: {lanTempReceiveDir: "shared://Download"}},
+            {fs: slowFs, pathMod, mobile: true},
+        );
+        const sharedActual = await resolveLanTempReceiveActualPathAsync("shared://Download", slowFs);
+        const missingPath = pathMod.join(tmpDir, "missing", "child");
+        const missingResolved = await resolveLanTempReceiveActualPathAsync(missingPath, slowFs);
+        const defaultDir = pathMod.join(tmpDir, "Downloads");
+        const defaultResolved = await resolveLanTempReceiveDirAsync(
+            {config: {}},
+            {fs: slowFs, pathMod, mobile: false, os: {homedir: () => tmpDir}, electron: null, workspace: tmpDir},
+        );
+        const syncCalls = {native: 0, legacy: 0};
+        const syncActualFs: any = {
+            realpathSync: Object.assign(
+                (p: string) => { syncCalls.legacy++; return fs.realpathSync(p); },
+                {native: (p: string) => { syncCalls.native++; return fs.realpathSync.native(p); }},
+            ),
+        };
+        const fallbackResolved = await resolveLanTempReceiveActualPathAsync(receiveDir, syncActualFs);
+        const fallbackExpected = typeof fs.realpathSync.native === "function"
+            ? String(fs.realpathSync.native(receiveDir))
+            : String(fs.realpathSync(receiveDir));
+        const pathOk = relResolved.value === expectedReal && relResolved.ticks >= 2
+            && calls.realpath === 3 && calls.stat === 0 && calls.sync === 0
+            && sharedResolved === "shared://Download" && sharedActual === "shared://Download"
+            && missingResolved === missingPath
+            && defaultResolved === defaultDir
+            && fallbackResolved === fallbackExpected
+            && (typeof fs.realpathSync.native === "function" ? (syncCalls.native >= 1 && syncCalls.legacy === 0) : syncCalls.legacy >= 1);
+        rec("receive_dir_actual_path_async_yields_and_fallback", pathOk,
+            {relResolved, expectedReal, calls, sharedResolved, sharedActual, missingResolved, defaultResolved, defaultDir, fallbackResolved, fallbackExpected, syncCalls});
+
+        const beforeBuild = {...calls};
+        const built = await runTimed(() => lanTempBuildShareAllowedRootsAsync(
+            [receiveDir, "shared://Download", pathMod.join(tmpDir, "not-exist-share")],
+            {fs: slowFs, pathMod},
+        ));
+        const allowed = built.value;
+        let insideGuardOk = false;
+        try {
+            await lanTempAssertShareFileReadableAsync(allowed, insideFile, "a.txt", slowFs, pathMod);
+            insideGuardOk = true;
+        } catch { insideGuardOk = false; }
+        let outsideCode = "";
+        try {
+            await lanTempAssertShareFileReadableAsync(allowed, outsideFile, "secret.txt", slowFs, pathMod);
+        } catch (e: any) {
+            outsideCode = String(e?.code || "ERR");
+        }
+        const asyncShareOk = allowed.length === 1 && allowed[0] === expectedReal
+            && built.ticks >= 3
+            && calls.realpath - beforeBuild.realpath === 4 && calls.stat - beforeBuild.stat === 2
+            && calls.sync === 0 && insideGuardOk && outsideCode === "LAN_TEMP_SYMLINK_TRAVERSAL";
+        rec("share_allowed_roots_and_readable_async", asyncShareOk,
+            {allowed, ticks: built.ticks, beforeBuild, calls, insideGuardOk, outsideCode});
+
+        const fbCalls = {native: 0, legacy: 0, statSync: 0};
+        const syncShareFs: any = {
+            realpathSync: Object.assign(
+                (p: string) => { fbCalls.legacy++; return fs.realpathSync(p); },
+                {native: (p: string) => { fbCalls.native++; return fs.realpathSync.native(p); }},
+            ),
+            statSync: (p: string) => { fbCalls.statSync++; return fs.statSync(p); },
+        };
+        const fbAllowed = await lanTempBuildShareAllowedRootsAsync(
+            [receiveDir, "shared://Download"],
+            {fs: syncShareFs, pathMod},
+        );
+        let fbInsideOk = false;
+        try {
+            await lanTempAssertShareFileReadableAsync(fbAllowed, insideFile, "a.txt", syncShareFs, pathMod);
+            fbInsideOk = true;
+        } catch { fbInsideOk = false; }
+        let fbOutsideCode = "";
+        try {
+            await lanTempAssertShareFileReadableAsync(fbAllowed, outsideFile, "secret.txt", syncShareFs, pathMod);
+        } catch (e: any) {
+            fbOutsideCode = String(e?.code || "ERR");
+        }
+        const fallbackShareOk = fbAllowed.length === 1 && fbAllowed[0] === expectedReal
+            && fbInsideOk && fbOutsideCode === "LAN_TEMP_SYMLINK_TRAVERSAL"
+            && fbCalls.native >= 2 && fbCalls.statSync >= 2;
+        rec("share_allowed_roots_and_readable_sync_fallback", fallbackShareOk,
+            {fbAllowed, fbInsideOk, fbOutsideCode, fbCalls});
+    } catch (e: any) {
+        checks.push({name: "temp_path_guards_async_0692_exception", ok: false, detail: String(e?.stack || e)});
     } finally {
         if (tmpDir) {
             try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
