@@ -95,7 +95,7 @@ import {
     isLanTempSendProgressKeyFrame,
     createLanTempScanSlot,
     startLanLocalSendStagedScan,
-    setLanTempPendingDestination,
+    setLanTempPendingDestinationAsync,
     startLanTempDownloadShare,
     stopLanTempDownloadShare,
     summarizeLanTempPickItems,
@@ -1045,26 +1045,40 @@ export function openLanTempDestinationDialog(
         errEl.textContent = msg;
         errEl.hidden = !msg;
     };
-    const apply = (raw: string): void => {
-        const res = setLanTempPendingDestination(plugin as any, transfer.id, raw);
-        if (!res.ok) {
-            showErr(res.error || "保存失败");
-            return;
+    const saveBtn = q<HTMLButtonElement>("#syfe-lantempdest-save");
+    const resetBtn = q<HTMLButtonElement>("#syfe-lantempdest-reset");
+    let applying = false;
+    const apply = async (raw: string): Promise<void> => {
+        if (applying) return;
+        applying = true;
+        saveBtn.disabled = true;
+        resetBtn.disabled = true;
+        try {
+            const res = await setLanTempPendingDestinationAsync(plugin as any, transfer.id, raw);
+            if (!res.ok) {
+                showErr(res.error || "保存失败");
+                return;
+            }
+            showErr("");
+            close();
+            if (res.view) onSaved?.(res.view);
+            showMessage(res.view?.destDir
+                ? `本次接收目录已改为：${res.view.savedDir}`
+                : `本次接收已恢复默认目录：${res.view?.savedDir || ""}`, 3200, "info");
+        } catch (e) {
+            showErr(`保存失败：${(e as Error)?.message || e}`);
+        } finally {
+            applying = false;
+            try { saveBtn.disabled = false; resetBtn.disabled = false; } catch { /* 弹窗已关闭 */ }
         }
-        showErr("");
-        close();
-        if (res.view) onSaved?.(res.view);
-        showMessage(res.view?.destDir
-            ? `本次接收目录已改为：${res.view.savedDir}`
-            : `本次接收已恢复默认目录：${res.view?.savedDir || ""}`, 3200, "info");
     };
     input.addEventListener("input", () => showErr(""));
     q("#syfe-lantempdest-cancel").addEventListener("click", close);
-    q("#syfe-lantempdest-reset").addEventListener("click", () => {
+    resetBtn.addEventListener("click", () => {
         input.value = "";
-        apply("");
+        void apply("");
     });
-    q("#syfe-lantempdest-save").addEventListener("click", () => apply(input.value.trim()));
+    saveBtn.addEventListener("click", () => void apply(input.value.trim()));
     const pickBtn = modal.element.querySelector<HTMLButtonElement>("#syfe-lantempdest-pick");
     if (pickBtn) {
         pickBtn.addEventListener("click", async () => {
@@ -1082,7 +1096,7 @@ export function openLanTempDestinationDialog(
     input.addEventListener("keydown", (e) => {
         if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
             e.preventDefault();
-            apply(input.value.trim());
+            void apply(input.value.trim());
         }
     });
     window.setTimeout(() => {

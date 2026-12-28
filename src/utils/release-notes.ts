@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.699",
+        title: "临时接收目标切换与并发保护异步化",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的异步 IO 行为（本次复核 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 本地 581a252fd / 远端 41437745c、LocalSend 本地 c9c3e3fc0 / 远端 0ec50e582，上游无新增可迁移提交，本轮为插件自身审计）：0.6.692 已为临时接收目录解析提供异步入口，但待确认请求的单次目标目录切换仍走同步 setLanTempPendingDestination——恢复默认目录时调用同步 resolveLanTempReceiveDir（内部 realpathSync），在网络盘/慢磁盘或下载目录失效时点击保存或恢复默认会阻塞界面；同时目录解析期间若请求被接受/拒绝或目录被其他操作更新，异步完成后存在覆盖新设置的风险",
+            "- 目标目录切换异步化：src/api/lan-sync-temp.ts 新增 setLanTempPendingDestinationAsync(plugin, id, rawDir, deps?)（导出并复用 validateLanTempDestinationInput 校验与 applyLanTempPendingDestinationState 收尾），恢复默认目录时调用 resolveLanTempReceiveDirAsync(fs.promises.realpath 优先，缺失 promises 时同步回退，移动端 shared:// 路径直接返回)，自定义目录仍即时落内存不触碰磁盘；待确认状态新增 destRevision 版本号，异步解析完成后复核请求仍存在、仍为 pending 且版本号未变化，过期结果返回“接收请求已更新，本次目录修改未应用”而不覆盖新设置；同步 setLanTempPendingDestination 保留并同样递增版本号，兼容既有调用与测试",
+            "- 弹窗异步保存：src/components/lan-sync-temp-dialog.ts 的目标目录弹窗保存/恢复默认/回车改用 await setLanTempPendingDestinationAsync，保存期间禁用保存与恢复按钮避免重复提交，捕获异常并在原错误区展示；成功关闭弹窗、通知刷新并提示新的生效目录",
+            "- 测试钩子：新增 lanTempDestAsync0699ForTest 与 lanTempDestAsync0699ForTestHook（桌面 5 项、移动端 1 项且 skipped:true）：dest_async_api_ready、dest_async_reset_yields_and_clears、dest_async_custom_save_is_sync、dest_async_stale_result_guard、dest_async_sync_fallback_and_guards；注入延迟 fs.promises.realpath 验证恢复默认异步让出、清空单次 destDir、更新 savedDir/stagingDir 与版本号，自定义目录不触碰 fs，解析期间同步修改后过期异步结果被拦截，缺失 promises 时同步回退，缺失/已完成请求、非法目录与移动端 shared:// 路径边界均保持原语义",
+            "- 范围：全部改动并入现有 src/api/lan-sync-temp.ts、src/components/lan-sync-temp-dialog.ts 与 src/index.ts，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.698",
         title: "后台同步日志异步写入与尾部裁剪",
         body: [

@@ -604,6 +604,7 @@ import {
     lanTempFavoritePin0581ForTest,
     lanTempPendingTimerDebugForTest, expireLanTempPendingTransferForTest,
     lanTempIoAsync0697ForTest,
+    lanTempDestAsync0699ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -14929,6 +14930,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.698 守护进程日志异步写入与尾部裁剪异步化。 */
     async lanDaemonLogAsync0698ForTestHook(): Promise<any> {
         return await lanDaemonLogAsync0698ForTest();
+    }
+
+    /** 测试用：0.6.699 临时接收目标目录切换异步化与并发过期保护。 */
+    async lanTempDestAsync0699ForTestHook(): Promise<any> {
+        return await lanTempDestAsync0699ForTest();
     }
 
     /** 测试用：0.6.694 配置备份目录读写异步化与插件包装方法。 */

@@ -207,6 +207,8 @@ interface LanTempIncomingState extends LanTempTransferView {
     v2SavedTargets?: Array<{path: string; rel: string} | undefined>;
     /** 插件私有临时协议每个文件已开始上传次数（最多 3 次；校验失败 422 后重置暂存分片等待重发，参考 MAX_UPLOAD_ATTEMPTS） */
     uploadAttempts?: number[];
+    /** 0.6.699：接收目录修改版本号（异步解析目录路径期间若有更新，过期的异步结果不得覆盖新设置） */
+    destRevision?: number;
 }
 
 export interface LanTempConnection {
@@ -7184,6 +7186,16 @@ export function validateLanTempDestinationInput(plugin: any, rawDir: string): {o
     return {ok: true, path: abs};
 }
 
+/** 0.6.699：将一次接收目录变更写入待确认请求；递增版本号供异步解析完成后检测过期并发修改。 */
+function applyLanTempPendingDestinationState(state: LanTempIncomingState, destDir: string, savedDir: string): void {
+    if (destDir) state.destDir = destDir;
+    else delete state.destDir;
+    state.savedDir = savedDir;
+    if (savedDir) state.stagingDir = tempStagingDirIn(savedDir, state.id);
+    state.updatedAt = Date.now();
+    state.destRevision = (Number(state.destRevision) || 0) + 1;
+}
+
 /**
  * 更改某条待确认临时接收请求的单次目标目录（参考 LocalSend ReceiveOptionsPage.setSessionDestinationDir）。
  * 仅 pending 状态可改；只影响本次接收，不修改全局 lanTempReceiveDir 设置；传空字符串恢复默认目录。
@@ -7201,15 +7213,46 @@ export function setLanTempPendingDestination(
     const checked = validateLanTempDestinationInput(plugin, rawDir);
     if (!checked.ok) return {ok: false, error: checked.error || "接收目录无效", view: tempView(state)};
     if (checked.reset) {
-        delete state.destDir;
-        state.savedDir = resolveLanTempReceiveDir(plugin);
+        applyLanTempPendingDestinationState(state, "", resolveLanTempReceiveDir(plugin));
     } else {
-        state.destDir = checked.path || "";
-        state.savedDir = state.destDir;
+        applyLanTempPendingDestinationState(state, checked.path || "", checked.path || "");
     }
-    if (state.savedDir) state.stagingDir = tempStagingDirIn(state.savedDir, state.id);
-    state.updatedAt = Date.now();
     return {ok: true, view: tempView(state)};
+}
+
+/**
+ * 0.6.699：异步更改待确认临时接收请求的单次目标目录。
+ * 恢复默认目录时使用 resolveLanTempReceiveDirAsync 避免在网络盘/慢磁盘 realpath 阻塞界面；
+ * 解析完成前若请求已结束或目录被其他操作更新，则丢弃过期结果并返回失败，避免覆盖新设置。
+ */
+export async function setLanTempPendingDestinationAsync(
+    plugin: any,
+    id: string,
+    rawDir: string,
+    deps?: {fs?: any; pathMod?: any; mobile?: boolean; workspace?: string; electron?: any; os?: any},
+): Promise<{ok: boolean; error?: string; view?: LanTempTransferView}> {
+    pruneTempIncoming();
+    const state = incomingTransfers.get(String(id || ""));
+    if (!state || state.status !== "pending") {
+        return {ok: false, error: "当前状态不可修改接收目录", view: state ? tempView(state) : undefined};
+    }
+    const checked = validateLanTempDestinationInput(plugin, rawDir);
+    if (!checked.ok) return {ok: false, error: checked.error || "接收目录无效", view: tempView(state)};
+    if (!checked.reset) {
+        applyLanTempPendingDestinationState(state, checked.path || "", checked.path || "");
+        return {ok: true, view: tempView(state)};
+    }
+    const revisionBefore = Number(state.destRevision) || 0;
+    const savedDir = await resolveLanTempReceiveDirAsync(plugin, deps);
+    const current = incomingTransfers.get(String(id || ""));
+    if (!current || current !== state || current.status !== "pending") {
+        return {ok: false, error: "当前状态不可修改接收目录", view: current ? tempView(current) : undefined};
+    }
+    if ((Number(current.destRevision) || 0) !== revisionBefore) {
+        return {ok: false, error: "接收请求已更新，本次目录修改未应用", view: tempView(current)};
+    }
+    applyLanTempPendingDestinationState(current, "", savedDir);
+    return {ok: true, view: tempView(current)};
 }
 
 export interface LanTempQuickRenameOptions {
@@ -22645,6 +22688,153 @@ export async function lanTempIoAsync0697ForTest(): Promise<any> {
     } catch (e: any) {
         checks.push({name: "temp_io_async_0697_exception", ok: false, detail: String(e?.stack || e)});
     } finally {
+        if (tmpDir) {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+
+/** 0.6.699：临时接收目标目录切换异步化、并发过期保护与同步回退回归。 */
+export async function lanTempDestAsync0699ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("dest_async_api_ready",
+        typeof setLanTempPendingDestinationAsync === "function"
+        && typeof resolveLanTempReceiveDirAsync === "function"
+        && typeof setLanTempPendingDestination === "function",
+        {asyncSet: typeof setLanTempPendingDestinationAsync, asyncResolve: typeof resolveLanTempReceiveDirAsync});
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，临时接收目标目录切换异步用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+    const runTimed = async <T>(fn: () => Promise<T>): Promise<{value: T; ticks: number}> => {
+        let ticks = 0;
+        const timer = setInterval(() => { ticks++; }, 2);
+        try {
+            const value = await fn();
+            return {value, ticks};
+        } finally {
+            clearInterval(timer);
+        }
+    };
+    let tmpDir = "";
+    const cleanupIds: string[] = [];
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-dest0699-"));
+        const targetDir = pathMod.join(tmpDir, "receive-0699");
+        fs.mkdirSync(targetDir);
+        const expectedReal = await fs.promises.realpath(targetDir);
+        const plugin = {config: {lanTempReceiveDir: targetDir}};
+        const seedOne = seedLanTempPendingTransferForTest([{rel: "a.txt", size: 12}], {destDir: pathMod.join(tmpDir, "custom-before")});
+        cleanupIds.push(seedOne.id);
+
+        const calls = {realpath: 0, sync: 0};
+        const slowFs: any = {
+            promises: {
+                realpath: async (p: string) => {
+                    calls.realpath++;
+                    await delay(20);
+                    return await fs.promises.realpath(p);
+                },
+            },
+            realpathSync: Object.assign(
+                () => { calls.sync++; throw new Error("sync realpathSync called"); },
+                {native: () => { calls.sync++; throw new Error("sync realpathSync.native called"); }},
+            ),
+        };
+        const timed = await runTimed(() => setLanTempPendingDestinationAsync(plugin, seedOne.id, "", {fs: slowFs, pathMod, mobile: false, workspace: tmpDir}));
+        const stateOne = incomingTransfers.get(seedOne.id);
+        const resetOk = timed.value.ok === true
+            && !timed.value.view?.destDir
+            && timed.value.view?.savedDir === expectedReal
+            && !!stateOne && stateOne.savedDir === expectedReal && !stateOne.destDir
+            && stateOne.stagingDir === tempStagingDirIn(expectedReal, seedOne.id)
+            && stateOne.destRevision === 1
+            && calls.realpath === 1 && calls.sync === 0 && timed.ticks >= 1;
+        rec("dest_async_reset_yields_and_clears", resetOk, {value: timed.value, state: stateOne, calls, ticks: timed.ticks, expectedReal});
+
+        const customDir = pathMod.join(tmpDir, "custom-next");
+        const customRes = await setLanTempPendingDestinationAsync(plugin, seedOne.id, customDir, {fs: slowFs, pathMod, mobile: false, workspace: tmpDir});
+        const customNorm = pathMod.normalize(customDir);
+        const stateAfterCustom = incomingTransfers.get(seedOne.id);
+        const customOk = customRes.ok === true
+            && customRes.view?.destDir === customNorm && customRes.view?.savedDir === customNorm
+            && stateAfterCustom?.destDir === customNorm && stateAfterCustom?.savedDir === customNorm
+            && stateAfterCustom?.stagingDir === tempStagingDirIn(customNorm, seedOne.id)
+            && stateAfterCustom?.destRevision === 2
+            && calls.realpath === 1 && calls.sync === 0;
+        rec("dest_async_custom_save_is_sync", customOk, {customRes, state: stateAfterCustom, calls, customNorm});
+
+        let releaseGate: () => void = () => { /* 占位 */ };
+        const gate = new Promise<void>(resolve => { releaseGate = resolve; });
+        const gatedCalls = {realpath: 0, sync: 0};
+        const gatedFs: any = {
+            promises: {
+                realpath: async (p: string) => {
+                    gatedCalls.realpath++;
+                    await gate;
+                    return await fs.promises.realpath(p);
+                },
+            },
+            realpathSync: () => { gatedCalls.sync++; throw new Error("sync realpathSync called"); },
+        };
+        const stalePromise = setLanTempPendingDestinationAsync(plugin, seedOne.id, "", {fs: gatedFs, pathMod, mobile: false, workspace: tmpDir});
+        await delay(8);
+        const syncDest = pathMod.join(tmpDir, "sync-wins");
+        const syncRes = setLanTempPendingDestination(plugin, seedOne.id, syncDest);
+        releaseGate();
+        const staleRes = await stalePromise;
+        const stateAfterRace = incomingTransfers.get(seedOne.id);
+        const staleOk = syncRes.ok === true
+            && staleRes.ok === false && String(staleRes.error || "").includes("已更新")
+            && stateAfterRace?.destDir === pathMod.normalize(syncDest)
+            && stateAfterRace?.savedDir === pathMod.normalize(syncDest)
+            && stateAfterRace?.destRevision === 3
+            && gatedCalls.realpath === 1 && gatedCalls.sync === 0;
+        rec("dest_async_stale_result_guard", staleOk, {syncRes, staleRes, state: stateAfterRace, gatedCalls});
+
+        const fallbackCalls = {sync: 0};
+        const fallbackFs: any = {
+            realpathSync: (p: string) => { fallbackCalls.sync++; return fs.realpathSync(p); },
+        };
+        const seedTwo = seedLanTempPendingTransferForTest([{rel: "b.txt", size: 3}], {destDir: pathMod.join(tmpDir, "custom-two")});
+        cleanupIds.push(seedTwo.id);
+        const fallbackRes = await setLanTempPendingDestinationAsync(plugin, seedTwo.id, "", {fs: fallbackFs, pathMod, mobile: false, workspace: tmpDir});
+        const stateTwo = incomingTransfers.get(seedTwo.id);
+        const fbOk = fallbackRes.ok === true && fallbackRes.view?.savedDir === expectedReal
+            && stateTwo?.savedDir === expectedReal && fallbackCalls.sync === 1;
+
+        const missingRes = await setLanTempPendingDestinationAsync(plugin, "__missing_dest_0699__", "", {fs: fallbackFs, pathMod, mobile: false, workspace: tmpDir});
+        if (stateTwo) stateTwo.status = "completed";
+        const completedRes = await setLanTempPendingDestinationAsync(plugin, seedTwo.id, "", {fs: fallbackFs, pathMod, mobile: false, workspace: tmpDir});
+        const seedThree = seedLanTempPendingTransferForTest([{rel: "c.txt", size: 2}], {destDir: pathMod.join(tmpDir, "custom-three")});
+        cleanupIds.push(seedThree.id);
+        const beforeInvalid = incomingTransfers.get(seedThree.id)?.savedDir;
+        const invalidRes = await setLanTempPendingDestinationAsync(plugin, seedThree.id, "bad\npath", {fs: fallbackFs, pathMod, mobile: false, workspace: tmpDir});
+        const afterInvalid = incomingTransfers.get(seedThree.id);
+        const seedFour = seedLanTempPendingTransferForTest([{rel: "d.txt", size: 1}], {destDir: "shared://Download/old"});
+        cleanupIds.push(seedFour.id);
+        const mobilePlugin = {config: {lanTempReceiveDir: "shared://Download"}};
+        const mobileRes = await setLanTempPendingDestinationAsync(mobilePlugin, seedFour.id, "", {fs: fallbackFs, pathMod, mobile: true, workspace: tmpDir});
+        const stateFour = incomingTransfers.get(seedFour.id);
+        const guardsOk = missingRes.ok === false && completedRes.ok === false
+            && invalidRes.ok === false && !!afterInvalid && afterInvalid.savedDir === beforeInvalid
+            && mobileRes.ok === true && mobileRes.view?.savedDir === "shared://Download"
+            && !mobileRes.view?.destDir && stateFour?.savedDir === "shared://Download"
+            && fallbackCalls.sync === 1;
+        rec("dest_async_sync_fallback_and_guards", fbOk && guardsOk,
+            {fbOk, guardsOk, fallbackCalls, missing: missingRes.ok, completed: completedRes.ok, invalid: invalidRes.error, mobile: mobileRes});
+    } catch (e: any) {
+        checks.push({name: "dest_async_0699_exception", ok: false, detail: String(e?.stack || e)});
+    } finally {
+        for (const id of cleanupIds) incomingTransfers.delete(id);
         if (tmpDir) {
             try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
         }
