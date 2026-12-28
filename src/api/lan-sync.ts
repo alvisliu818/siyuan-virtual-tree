@@ -230,6 +230,27 @@ function lanSyncApplyPermissionsSync(f: any, abs: string, raw: unknown, ignorePe
     }
 }
 
+/** 0.6.695：权限位应用异步版（优先 fs.promises.chmod，缺失时回退 chmodSync；不支持平台/参数无效保持 no-op）。 */
+export async function lanSyncApplyPermissionsAsync(
+    f: any,
+    abs: string,
+    raw: unknown,
+    ignorePermissions?: boolean,
+    supported = lanSyncPermissionsSupported(),
+): Promise<number | undefined> {
+    if (ignorePermissions === true || !supported) return undefined;
+    const p = normalizeLanSyncPermissions(raw);
+    if (p === undefined) return undefined;
+    try {
+        if (typeof f?.promises?.chmod === "function") await f.promises.chmod(abs, p);
+        else if (typeof f?.chmodSync === "function") f.chmodSync(abs, p);
+        else return undefined;
+        return p;
+    } catch {
+        return undefined;
+    }
+}
+
 /** 文件权限位纯逻辑自检（桌面/移动共用，不依赖真实 chmod）。 */
 export function lanSyncPermissions0632ForTest(): Record<string, boolean> {
     const rec: Record<string, boolean> = {};
@@ -731,6 +752,215 @@ export function lanSyncApplyOwnershipSync(
     } catch {
         return false;
     }
+}
+
+// ===== 0.6.695：权限位/属主/属组/POSIX 扩展属性应用异步化（参考 Syncthing setPlatformData / copyOwnershipFromParent / BasicFilesystem.SetXattr） =====
+let lanOwnershipDbLoadPromise: Promise<LanOwnershipDb> | null = null;
+
+/** 异步读取本机 passwd/group（60 秒缓存，与同步版共享缓存；优先 fs.promises，缺失时回退 readFileSync）。 */
+async function lanSyncOwnershipDbAsync(): Promise<LanOwnershipDb> {
+    if (lanOwnershipDbCache && Date.now() - lanOwnershipDbCache.at < LAN_OWNERSHIP_DB_TTL_MS) return lanOwnershipDbCache.db;
+    if (lanOwnershipDbLoadPromise) return lanOwnershipDbLoadPromise;
+    const load = (async (): Promise<LanOwnershipDb> => {
+        const db = emptyLanOwnershipDb();
+        try {
+            if (!syncHostIsWindows() && lanSyncOwnershipSupported()) {
+                const f = reqNode()("fs");
+                let usersText = "";
+                let groupsText = "";
+                if (typeof f?.promises?.readFile === "function") {
+                    const [u, g] = await Promise.all([
+                        f.promises.readFile("/etc/passwd", "utf8"),
+                        f.promises.readFile("/etc/group", "utf8"),
+                    ]);
+                    usersText = String(u ?? "");
+                    groupsText = String(g ?? "");
+                } else {
+                    usersText = String(f.readFileSync("/etc/passwd", "utf8"));
+                    groupsText = String(f.readFileSync("/etc/group", "utf8"));
+                }
+                const users = parseLanOwnershipDbText("user", usersText);
+                const groups = parseLanOwnershipDbText("group", groupsText);
+                db.users = users.byName;
+                db.userNames = users.byId;
+                db.groups = groups.byName;
+                db.groupNames = groups.byId;
+            }
+        } catch { /* 无权限/非标准系统：仅使用数字 uid/gid */ }
+        lanOwnershipDbCache = {at: Date.now(), db};
+        return db;
+    })();
+    lanOwnershipDbLoadPromise = load;
+    try {
+        return await load;
+    } finally {
+        if (lanOwnershipDbLoadPromise === load) lanOwnershipDbLoadPromise = null;
+    }
+}
+
+/** 异步属主解析：按 Syncthing syncOwnership，先查用户名/组名，再退回数字 UID/GID。 */
+export async function lanSyncResolveOwnershipIdsAsync(raw: unknown, db?: Pick<LanOwnershipDb, "users" | "groups">): Promise<{uid?: number; gid?: number} | undefined> {
+    const own = normalizeLanSyncOwnership(raw);
+    if (!own) return undefined;
+    let uid: number | undefined;
+    let gid: number | undefined;
+    const source = db || (own.ownerName || own.groupName ? await lanSyncOwnershipDbAsync() : undefined);
+    if (own.ownerName) uid = source?.users.get(own.ownerName);
+    if (uid === undefined) uid = own.uid;
+    if (own.groupName) gid = source?.groups.get(own.groupName);
+    if (gid === undefined) gid = own.gid;
+    if (uid === undefined && gid === undefined) return undefined;
+    return {...(uid !== undefined ? {uid} : {}), ...(gid !== undefined ? {gid} : {})};
+}
+
+/** 异步从 stat 提取 uid/gid 与可解析到的用户名/组名（优先 fs.promises 读取用户表）。 */
+export async function lanSyncOwnershipFromStatAsync(st: any, supported = lanSyncOwnershipSupported(), db?: LanOwnershipDb): Promise<LanSyncOwnership | undefined> {
+    if (!supported) return undefined;
+    if (typeof st?.isFile === "function" && !st.isFile()) return undefined;
+    const uid = Number(st?.uid);
+    const gid = Number(st?.gid);
+    if (!isValidLanOwnershipId(uid) || !isValidLanOwnershipId(gid)) return undefined;
+    const source = db || await lanSyncOwnershipDbAsync();
+    let ownerName = source.userNames.get(uid);
+    let groupName = source.groupNames.get(gid);
+    if (!ownerName && uid === 0) ownerName = "root";
+    if (!groupName && gid === 0) groupName = "root";
+    return {uid, gid, ...(ownerName ? {ownerName} : {}), ...(groupName ? {groupName} : {})};
+}
+
+async function lanLstatAsync(f: any, absPath: string): Promise<any> {
+    if (typeof f?.promises?.lstat === "function") return f.promises.lstat(absPath);
+    if (typeof f?.promises?.stat === "function") return f.promises.stat(absPath);
+    if (typeof f?.lstatSync === "function") return f.lstatSync(absPath);
+    if (typeof f?.statSync === "function") return f.statSync(absPath);
+    const err: any = new Error(`无法读取文件信息: ${absPath}`);
+    err.code = "ENOSYS";
+    throw err;
+}
+
+async function lanMkdirAsync(f: any, dir: string, recursive: boolean): Promise<void> {
+    if (typeof f?.promises?.mkdir === "function") await f.promises.mkdir(dir, recursive ? {recursive: true} : undefined);
+    else if (typeof f?.mkdirSync === "function") f.mkdirSync(dir, recursive ? {recursive: true} : undefined);
+    else {
+        const err: any = new Error(`无法创建目录: ${dir}`);
+        err.code = "ENOSYS";
+        throw err;
+    }
+}
+
+/** 0.6.695：异步版父目录属主复制；已是同一 uid/gid 时不调用 chown，失败/不支持返回 false。 */
+export async function lanSyncApplyParentOwnershipAsync(
+    f: any,
+    pathMod: any,
+    absPath: string,
+    supported = lanSyncOwnershipSupported(),
+): Promise<boolean> {
+    if (!supported) return false;
+    try {
+        const parent = pathMod.dirname(absPath);
+        if (!parent || parent === absPath) return false;
+        const want = lanSyncStatOwnership(await lanLstatAsync(f, parent));
+        if (!want) return false;
+        let cur: {uid: number; gid: number} | undefined;
+        try { cur = lanSyncStatOwnership(await lanLstatAsync(f, absPath)); } catch { cur = undefined; }
+        if (cur && cur.uid === want.uid && cur.gid === want.gid) return true;
+        if (typeof f?.promises?.chown === "function") await f.promises.chown(absPath, want.uid, want.gid);
+        else if (typeof f?.chownSync === "function") f.chownSync(absPath, want.uid, want.gid);
+        else return false;
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/** 0.6.695：异步版安全建目录；开启 copyOwnership 时逐级创建并沿用父目录属主，已有目录不改属主。 */
+export async function lanSyncMkdirWithOwnershipAsync(
+    f: any,
+    pathMod: any,
+    dirAbs: string,
+    copyOwnership: boolean,
+    supported = lanSyncOwnershipSupported(),
+): Promise<void> {
+    if (!copyOwnership || !supported) {
+        await lanMkdirAsync(f, dirAbs, true);
+        return;
+    }
+    const ensure = async (dir: string): Promise<void> => {
+        let exists = true;
+        try {
+            await lanLstatAsync(f, dir);
+        } catch (e: any) {
+            if (e?.code === "ENOENT" || e?.code === "ENOTDIR") exists = false;
+            else throw e;
+        }
+        if (exists) {
+            await lanMkdirAsync(f, dir, true);
+            return;
+        }
+        const parent = pathMod.dirname(dir);
+        if (!parent || parent === dir) {
+            const err: any = new Error(`无法创建目录: ${dir}`);
+            err.code = "ENOENT";
+            throw err;
+        }
+        await ensure(parent);
+        try {
+            await lanMkdirAsync(f, dir, false);
+        } catch (e: any) {
+            if (e?.code === "EEXIST") {
+                await lanMkdirAsync(f, dir, true);
+                return;
+            }
+            throw e;
+        }
+        await lanSyncApplyParentOwnershipAsync(f, pathMod, dir, supported);
+    };
+    await ensure(dirAbs);
+}
+
+/** 0.6.695：异步版远端属主应用（SyncOwnership）；用户名/组名优先查本地表，失败/无权限返回 false。 */
+export async function lanSyncApplyOwnershipAsync(
+    f: any,
+    absPath: string,
+    raw: unknown,
+    supported = lanSyncOwnershipSupported(),
+    db?: LanOwnershipDb,
+): Promise<boolean> {
+    if (!supported) return false;
+    const own = normalizeLanSyncOwnership(raw);
+    if (!own) return false;
+    const target = await lanSyncResolveOwnershipIdsAsync(own, db);
+    if (!target) return false;
+    try {
+        let cur: any;
+        try { cur = await lanLstatAsync(f, absPath); } catch { cur = undefined; }
+        if (cur && (target.uid === undefined || cur.uid === target.uid) && (target.gid === undefined || cur.gid === target.gid)) {
+            return true;
+        }
+        if (typeof f?.promises?.chown === "function") await f.promises.chown(absPath, target.uid ?? -1, target.gid ?? -1);
+        else if (typeof f?.chownSync === "function") f.chownSync(absPath, target.uid ?? -1, target.gid ?? -1);
+        else return false;
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/** 0.6.695：异步落盘后应用属主；SyncOwnership 优先于 CopyOwnershipFromParent，best-effort。 */
+export async function lanSyncApplyFileOwnershipAsync(
+    f: any,
+    pathMod: any,
+    absPath: string,
+    copyOwnership: boolean,
+    ownership?: unknown,
+    supported = lanSyncOwnershipSupported(),
+): Promise<void> {
+    const syncOwnership = normalizeLanSyncOwnership(ownership);
+    if (syncOwnership) {
+        await lanSyncApplyOwnershipAsync(f, absPath, syncOwnership, supported);
+        return;
+    }
+    if (copyOwnership === true) await lanSyncApplyParentOwnershipAsync(f, pathMod, absPath, supported);
 }
 
 /** 同步属主/发送属主纯逻辑自检（桌面/移动共用，不依赖真实 chown）。 */
@@ -1243,6 +1473,154 @@ export function lanSyncApplyFileXattrsSync(
 ): void {
     if (rawXattrs === undefined) return;
     try { lanSyncApplyXattrsSync(absPath, rawXattrs, rawFilter, supported, backend); } catch { /* best-effort */ }
+}
+
+/** 0.6.695：异步扩展属性后端（与同步版接口对应，Promise 方法不阻塞渲染进程事件循环）。 */
+export interface LanSyncXattrAsyncBackend {
+    /** 返回全部当前扩展属性；不支持/失败返回 null。 */
+    list(absPath: string): Promise<LanSyncXattr[] | null>;
+    remove(absPath: string, name: string): Promise<boolean>;
+    set(absPath: string, name: string, valueBase64: string): Promise<boolean>;
+}
+
+type LanXattrAsyncSpawner = (cmd: string, args: string[]) => Promise<{ok: boolean; stdout: string}>;
+
+/** 异步执行 getfattr/setfattr/xattr：保留 8 秒超时与 8 MiB stdout 上限，避免 spawnSync 卡住 UI/同步事件循环。 */
+async function lanXattrSpawnAsync(cmd: string, args: string[], spawner?: LanXattrAsyncSpawner): Promise<{ok: boolean; stdout: string}> {
+    if (spawner) {
+        try { return await spawner(cmd, args); } catch { return {ok: false, stdout: ""}; }
+    }
+    return await new Promise(resolve => {
+        let settled = false;
+        const done = (ok: boolean, stdout = ""): void => {
+            if (settled) return;
+            settled = true;
+            try { if (timer) clearTimeout(timer); } catch { /* 忽略 */ }
+            resolve({ok, stdout});
+        };
+        let timer: any = null;
+        try {
+            const cp = reqNode()("child_process");
+            const child = cp.spawn(cmd, args, {stdio: ["ignore", "pipe", "ignore"], windowsHide: true});
+            let stdout = "";
+            let total = 0;
+            timer = setTimeout(() => {
+                try { child.kill?.(); } catch { /* 忽略 */ }
+                done(false);
+            }, 8000);
+            child.stdout?.on?.("data", (chunk: any) => {
+                const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk || ""), "utf8");
+                total += buf.length;
+                if (total > 8 * 1024 * 1024) {
+                    try { child.kill?.(); } catch { /* 忽略 */ }
+                    done(false);
+                    return;
+                }
+                stdout += buf.toString("utf8");
+            });
+            child.on?.("error", () => done(false));
+            child.on?.("close", (code: number | null) => done(code === 0, stdout));
+        } catch {
+            done(false);
+        }
+    });
+}
+
+/** 0.6.695：创建 POSIX 扩展属性命令异步后端；Linux 用 getfattr/setfattr，macOS 用 xattr，其他平台 no-op。 */
+export function createLanSyncXattrBackendAsync(
+    platform = String((globalThis as any).process?.platform || ""),
+    spawner?: LanXattrAsyncSpawner,
+): LanSyncXattrAsyncBackend {
+    if (platform === "linux") {
+        return {
+            list: async (absPath) => {
+                const r = await lanXattrSpawnAsync("getfattr", ["-h", "-d", "-m", "-", "-e", "base64", "--absolute-names", "--", absPath], spawner);
+                return r.ok ? parseLanGetfattrDump(r.stdout) : null;
+            },
+            remove: async (absPath, name) => (await lanXattrSpawnAsync("setfattr", ["-h", "-x", name, "--", absPath], spawner)).ok,
+            set: async (absPath, name, valueBase64) => (await lanXattrSpawnAsync("setfattr", ["-h", "-n", name, "-v", `0s${valueBase64}`, "--", absPath], spawner)).ok,
+        };
+    }
+    if (platform === "darwin") {
+        return {
+            list: async (absPath) => {
+                const r = await lanXattrSpawnAsync("xattr", ["-l", "-x", absPath], spawner);
+                return r.ok ? parseLanMacXattrList(r.stdout) : null;
+            },
+            remove: async (absPath, name) => (await lanXattrSpawnAsync("xattr", ["-d", name, absPath], spawner)).ok,
+            set: async (absPath, name, valueBase64) => (await lanXattrSpawnAsync("xattr", ["-w", "-x", name, lanXattrBase64ToHex(valueBase64), absPath], spawner)).ok,
+        };
+    }
+    return {
+        list: async () => null,
+        remove: async () => false,
+        set: async () => false,
+    };
+}
+
+/** 0.6.695：异步读取并过滤文件扩展属性；不支持/读取失败返回 undefined，受支持且无属性返回 []。 */
+export async function lanSyncXattrsFromPathAsync(
+    absPath: string,
+    rawFilter?: unknown,
+    supported = lanSyncXattrSupported(),
+    backend?: LanSyncXattrAsyncBackend,
+): Promise<LanSyncXattr[] | undefined> {
+    if (!supported) return undefined;
+    try {
+        const current = await (backend || createLanSyncXattrBackendAsync()).list(absPath);
+        if (current === null) return undefined;
+        return filterLanSyncXattrs(current, rawFilter);
+    } catch {
+        return undefined;
+    }
+}
+
+/** 0.6.695：异步版扩展属性同步（先清理不受新集合允许的旧属性，再仅 set 新增/变化项，结构对齐 Syncthing SetXattr）。 */
+export async function lanSyncApplyXattrsAsync(
+    absPath: string,
+    rawNew: unknown,
+    rawFilter?: unknown,
+    supported = lanSyncXattrSupported(),
+    backend?: LanSyncXattrAsyncBackend,
+): Promise<boolean> {
+    if (!supported) return false;
+    const normalizedNew = normalizeLanSyncXattrList(rawNew);
+    if (normalizedNew === undefined) return false;
+    try {
+        const be = backend || createLanSyncXattrBackendAsync();
+        const currentAll = await be.list(absPath);
+        if (currentAll === null) return false;
+        const want = filterLanSyncXattrs(normalizedNew, rawFilter);
+        const current = filterLanSyncXattrs(currentAll, rawFilter);
+        const wantMap = new Map<string, string>();
+        for (const attr of want) wantMap.set(attr.name, attr.value);
+        const curMap = new Map<string, string>();
+        for (const attr of current) curMap.set(attr.name, attr.value);
+        let ok = true;
+        for (const attr of current) {
+            if (wantMap.has(attr.name)) continue;
+            try { if (!(await be.remove(absPath, attr.name))) ok = false; } catch { ok = false; }
+        }
+        for (const attr of want) {
+            if (curMap.get(attr.name) === attr.value) continue;
+            try { if (!(await be.set(absPath, attr.name, attr.value))) ok = false; } catch { ok = false; }
+        }
+        return ok;
+    } catch {
+        return false;
+    }
+}
+
+/** 0.6.695：异步版文件落盘后扩展属性应用（仅桌面原生 Linux/macOS，best-effort）。 */
+export async function lanSyncApplyFileXattrsAsync(
+    absPath: string,
+    rawXattrs: unknown,
+    rawFilter?: unknown,
+    supported = lanSyncXattrSupported(),
+    backend?: LanSyncXattrAsyncBackend,
+): Promise<void> {
+    if (rawXattrs === undefined) return;
+    try { await lanSyncApplyXattrsAsync(absPath, rawXattrs, rawFilter, supported, backend); } catch { /* best-effort */ }
 }
 
 /** 扩展属性同步纯逻辑自检（桌面/移动共用，不依赖真实 getfattr/setfattr/xattr）。 */
@@ -6867,8 +7245,8 @@ async function walkFilesAsync(
                 throwIfLanScanAborted(signal);
                 const st: any = await withFsTimeout(fsp.stat(childAbs), 20000, childRel);
                 const permissions = lanSyncPermissionsFromStat(st);
-                const ownership = scanOwnership ? lanSyncOwnershipFromStat(st) : undefined;
-                const xattrs = scanXattrs ? lanSyncXattrsFromPath(childAbs, xattrFilter) : undefined;
+                const ownership = scanOwnership ? await lanSyncOwnershipFromStatAsync(st) : undefined;
+                const xattrs = scanXattrs ? await lanSyncXattrsFromPathAsync(childAbs, xattrFilter) : undefined;
                 out[childRel] = {
                     size: st.size,
                     mtimeMs: st.mtimeMs,
@@ -6950,7 +7328,7 @@ function ensureParentDirs(f: any, pathMod: any, absFile: string, opts?: {copyOwn
 async function ensureParentDirsAsync(f: any, pathMod: any, absFile: string, opts?: {copyOwnershipFromParent?: boolean}): Promise<void> {
     const dir = pathMod.dirname(absFile);
     if (opts?.copyOwnershipFromParent === true && lanSyncOwnershipSupported()) {
-        lanSyncMkdirWithOwnershipSync(f, pathMod, dir, true);
+        await lanSyncMkdirWithOwnershipAsync(f, pathMod, dir, true);
         return;
     }
     try { await f.promises.mkdir(dir, {recursive: true}); } catch { await f.mkdirSync(dir, {recursive: true}); }
@@ -10113,10 +10491,10 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const statTask = parseLanSyncTasks((plugin as any)?.config?.lanSyncTasks).find(t => t.id === statRootId);
             const permissions = st.isFile() ? lanSyncEffectivePermissions(statTask?.ignorePermissions, lanSyncPermissionsFromStat(st)) : undefined;
             const ownership = st.isFile() && (statTask?.syncOwnership === true || statTask?.sendOwnership === true)
-                ? lanSyncOwnershipFromStat(st)
+                ? await lanSyncOwnershipFromStatAsync(st)
                 : undefined;
             const statXattrs = st.isFile() && (statTask?.syncXattrs === true || statTask?.sendXattrs === true)
-                ? lanSyncXattrsFromPath(full, resolveLanSyncXattrFilter(statTask))
+                ? await lanSyncXattrsFromPathAsync(full, resolveLanSyncXattrFilter(statTask))
                 : undefined;
             json(res, 200, {
                 size: st.size,
@@ -10501,14 +10879,14 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                         await f.promises.utimes(full, new Date(mtimeMs), new Date(mtimeMs));
                     } catch { /* utimes 失败不影响写入 */ }
                 }
-                lanSyncApplyPermissionsSync(f, full, binPerm.value, binIgnorePermissions);
-                lanSyncApplyFileOwnershipSync(f, pathMod, full, binCopyOwnership, binApplyOwnership);
-                lanSyncApplyFileXattrsSync(full, binApplyXattrs, binXattrFilter);
+                await lanSyncApplyPermissionsAsync(f, full, binPerm.value, binIgnorePermissions);
+                await lanSyncApplyFileOwnershipAsync(f, pathMod, full, binCopyOwnership, binApplyOwnership);
+                await lanSyncApplyFileXattrsAsync(full, binApplyXattrs, binXattrFilter);
                 const st: any = await withFsTimeout(f.promises.lstat(full), 20000, rel);
                 if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
                 const permissions = binIgnorePermissions ? undefined : lanSyncPermissionsFromStat(st);
-                const outOwnership = binTask?.syncOwnership === true ? lanSyncOwnershipFromStat(st) : undefined;
-                const outXattrs = binTask?.syncXattrs === true ? lanSyncXattrsFromPath(full, binXattrFilter) : undefined;
+                const outOwnership = binTask?.syncOwnership === true ? await lanSyncOwnershipFromStatAsync(st) : undefined;
+                const outXattrs = binTask?.syncXattrs === true ? await lanSyncXattrsFromPathAsync(full, binXattrFilter) : undefined;
                 touchRootRevision(rootId, true, clientOrigin);
                 detailLog(netTaskId(rootId), "net", "net:write-bin",
                     `对端二进制分片写完成 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
@@ -10633,14 +11011,14 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                             await f.promises.utimes(full, new Date(mtimeMs), new Date(mtimeMs));
                         } catch { /* utimes 失败不影响写入 */ }
                     }
-                    lanSyncApplyPermissionsSync(f, full, writePerm.value, writeIgnorePermissions);
-                    lanSyncApplyFileOwnershipSync(f, pathMod, full, writeCopyOwnership, writeApplyOwnership);
-                    lanSyncApplyFileXattrsSync(full, writeApplyXattrs, writeXattrFilter);
+                    await lanSyncApplyPermissionsAsync(f, full, writePerm.value, writeIgnorePermissions);
+                    await lanSyncApplyFileOwnershipAsync(f, pathMod, full, writeCopyOwnership, writeApplyOwnership);
+                    await lanSyncApplyFileXattrsAsync(full, writeApplyXattrs, writeXattrFilter);
                     const st: any = await f.promises.lstat(full);
                     if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
                     const permissions = writeIgnorePermissions ? undefined : lanSyncPermissionsFromStat(st);
-                    const outOwnership = writeTask?.syncOwnership === true ? lanSyncOwnershipFromStat(st) : undefined;
-                    const outXattrs = writeTask?.syncXattrs === true ? lanSyncXattrsFromPath(full, writeXattrFilter) : undefined;
+                    const outOwnership = writeTask?.syncOwnership === true ? await lanSyncOwnershipFromStatAsync(st) : undefined;
+                    const outXattrs = writeTask?.syncXattrs === true ? await lanSyncXattrsFromPathAsync(full, writeXattrFilter) : undefined;
                     touchRootRevision(String(body.rootId || ""), true, clientOrigin);
                     detailLog(netTaskId(String(body.rootId || "")), "net", "net:write",
                         `对端分片写完成 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
@@ -10695,14 +11073,14 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                         await f.promises.utimes(full, new Date(mtimeMs), new Date(mtimeMs));
                     } catch { /* utimes 失败不影响写入 */ }
                 }
-                lanSyncApplyPermissionsSync(f, full, writePerm.value, writeIgnorePermissions);
-                lanSyncApplyFileOwnershipSync(f, pathMod, full, writeCopyOwnership, writeApplyOwnership);
-                lanSyncApplyFileXattrsSync(full, writeApplyXattrs, writeXattrFilter);
+                await lanSyncApplyPermissionsAsync(f, full, writePerm.value, writeIgnorePermissions);
+                await lanSyncApplyFileOwnershipAsync(f, pathMod, full, writeCopyOwnership, writeApplyOwnership);
+                await lanSyncApplyFileXattrsAsync(full, writeApplyXattrs, writeXattrFilter);
                 const st: any = await f.promises.lstat(full);
                 if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
                 const permissions = writeIgnorePermissions ? undefined : lanSyncPermissionsFromStat(st);
-                const outOwnership = writeTask?.syncOwnership === true ? lanSyncOwnershipFromStat(st) : undefined;
-                const outXattrs = writeTask?.syncXattrs === true ? lanSyncXattrsFromPath(full, writeXattrFilter) : undefined;
+                const outOwnership = writeTask?.syncOwnership === true ? await lanSyncOwnershipFromStatAsync(st) : undefined;
+                const outXattrs = writeTask?.syncXattrs === true ? await lanSyncXattrsFromPathAsync(full, writeXattrFilter) : undefined;
                 touchRootRevision(String(body.rootId || ""), true, clientOrigin);
                 detailLog(netTaskId(String(body.rootId || "")), "net", "net:write",
                     `对端整文件写入 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
@@ -10950,7 +11328,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                                 await lanSyncWriteFileNoFollowAsync(f, full, rel, textBuf, false, {root: abs, pathMod});
                                 await lanSyncAssertNativePathWithinRootAsync(abs, full, rel, f, pathMod);
                             }
-                            lanSyncApplyFileOwnershipSync(f, pathMod, full, collabCopyOwnership);
+                            await lanSyncApplyFileOwnershipAsync(f, pathMod, full, collabCopyOwnership);
                         } finally {
                             await restoreWritable();
                         }
@@ -14285,11 +14663,11 @@ const nativeSyncFs: SyncFs = {
                     if (postRename.isSymbolicLink() || !postRename.isFile()) throw lanSyncNotRegularFileError(rel);
                 }
                 // 落盘并改完 mtime 后应用权限位（在根边界与普通文件校验之后，避免给符号链接/目录 chmod）
-                lanSyncApplyPermissionsSync(f, full, opts?.permissions, opts?.ignorePermissions);
+                await lanSyncApplyPermissionsAsync(f, full, opts?.permissions, opts?.ignorePermissions);
                 // 参考 Syncthing CopyOwnershipFromParent / SyncOwnership：SyncOwnership 优先；仅桌面 Linux/macOS，best-effort
-                lanSyncApplyFileOwnershipSync(f, pathMod, full, opts?.copyOwnershipFromParent === true, opts?.ownership);
+                await lanSyncApplyFileOwnershipAsync(f, pathMod, full, opts?.copyOwnershipFromParent === true, opts?.ownership);
                 // 参考 Syncthing SyncXattrs：同步远端扩展属性集合（best-effort，不影响内容落盘）
-                lanSyncApplyFileXattrsSync(full, opts?.xattrs, opts?.xattrFilter);
+                await lanSyncApplyFileXattrsAsync(full, opts?.xattrs, opts?.xattrFilter);
             } catch (e) {
                 try { await f.promises.unlink(tmp); } catch { /* 忽略 */ }
                 throw e;
@@ -14307,8 +14685,8 @@ const nativeSyncFs: SyncFs = {
             const st: any = await withFsTimeout(f.promises.lstat(full), 20000, rel);
             if (st.isSymbolicLink() || !st.isFile()) return null;
             const permissions = lanSyncPermissionsFromStat(st);
-            const ownership = lanSyncOwnershipFromStat(st);
-            const xattrs = opts?.scanXattrs === true ? lanSyncXattrsFromPath(full, opts?.xattrFilter) : undefined;
+            const ownership = await lanSyncOwnershipFromStatAsync(st);
+            const xattrs = opts?.scanXattrs === true ? await lanSyncXattrsFromPathAsync(full, opts?.xattrFilter) : undefined;
             return {
                 size: st.size,
                 mtimeMs: st.mtimeMs,
@@ -14538,14 +14916,14 @@ const nativeSyncFs: SyncFs = {
             }
             const st: any = await f.promises.lstat(full);
             if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
-            lanSyncApplyPermissionsSync(f, full, opts?.permissions, opts?.ignorePermissions);
-            lanSyncApplyFileOwnershipSync(f, pathMod, full, opts?.copyOwnershipFromParent === true, opts?.ownership);
-            lanSyncApplyFileXattrsSync(full, opts?.xattrs, opts?.xattrFilter);
+            await lanSyncApplyPermissionsAsync(f, full, opts?.permissions, opts?.ignorePermissions);
+            await lanSyncApplyFileOwnershipAsync(f, pathMod, full, opts?.copyOwnershipFromParent === true, opts?.ownership);
+            await lanSyncApplyFileXattrsAsync(full, opts?.xattrs, opts?.xattrFilter);
             const finalSt: any = await f.promises.lstat(full);
             if (finalSt.isSymbolicLink() || !finalSt.isFile()) throw lanSyncNotRegularFileError(rel);
             const permissions = opts?.ignorePermissions === true ? undefined : lanSyncPermissionsFromStat(finalSt);
-            const ownership = lanSyncOwnershipFromStat(finalSt);
-            const xattrs = opts?.xattrs !== undefined ? lanSyncXattrsFromPath(full, opts?.xattrFilter) : undefined;
+            const ownership = await lanSyncOwnershipFromStatAsync(finalSt);
+            const xattrs = opts?.xattrs !== undefined ? await lanSyncXattrsFromPathAsync(full, opts?.xattrFilter) : undefined;
             return {
                 size: finalSt.size,
                 mtimeMs: finalSt.mtimeMs,
@@ -28859,6 +29237,320 @@ export async function lanSyncWriteAsync0687ForTest(): Promise<any> {
         return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
     } catch (e: any) {
         checks.push({name: "write_async_0687_unexpected_error", ok: false, detail: String(e?.stack || e?.message || e)});
+        return {ok: false, skipped: false, platform: "desktop", checks};
+    } finally {
+        try { if (tmpDir) fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+    }
+}
+
+/**
+ * 调试/测试：0.6.695 同步权限位/属主/扩展属性异步化。
+ * 覆盖：异步 API 就绪、权限位异步 chmod 与同步回退、属主解析/应用让出事件循环、
+ * 新建父目录逐级沿用父目录属主、异步 xattr 后端命令映射、xattr 过滤/增删改、
+ * 真实 fs 异步建目录集成与不支持平台 no-op。
+ */
+export async function lanSyncMetadataAsync0695ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("metadata_async_api_ready",
+        typeof lanSyncApplyPermissionsAsync === "function"
+        && typeof lanSyncApplyParentOwnershipAsync === "function"
+        && typeof lanSyncMkdirWithOwnershipAsync === "function"
+        && typeof lanSyncApplyOwnershipAsync === "function"
+        && typeof lanSyncApplyFileOwnershipAsync === "function"
+        && typeof lanSyncOwnershipFromStatAsync === "function"
+        && typeof lanSyncResolveOwnershipIdsAsync === "function"
+        && typeof lanSyncXattrsFromPathAsync === "function"
+        && typeof lanSyncApplyXattrsAsync === "function"
+        && typeof lanSyncApplyFileXattrsAsync === "function"
+        && typeof createLanSyncXattrBackendAsync === "function",
+        {permissions: typeof lanSyncApplyPermissionsAsync, ownership: typeof lanSyncApplyFileOwnershipAsync,
+            xattrs: typeof lanSyncApplyFileXattrsAsync, backend: typeof createLanSyncXattrBackendAsync});
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks,
+            skippedReason: "移动端无 Node fs，同步权限位/属主/扩展属性异步化用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+    const runTimed = async <T>(fn: () => Promise<T>): Promise<{value: T; ticks: number}> => {
+        let ticks = 0;
+        const timer = setInterval(() => { ticks++; }, 2);
+        try {
+            const value = await fn();
+            return {value, ticks};
+        } finally {
+            clearInterval(timer);
+        }
+    };
+    let tmpDir = "";
+    try {
+        // 1) 权限位：异步 chmod 让出事件循环；ignore/不支持/非法/失败 no-op；仅同步 chmodSync 时回退可用。
+        const permCalls: Array<[string, number]> = [];
+        const permFs: any = {
+            promises: {chmod: async (p: string, mode: number) => { permCalls.push([p, mode]); await delay(25); }},
+            chmodSync: () => { throw new Error("sync chmod should not be called"); },
+        };
+        const permTimed = await runTimed(async () => {
+            const ok = await lanSyncApplyPermissionsAsync(permFs, "/root/perm.txt", 0o640, false, true);
+            const ignored = await lanSyncApplyPermissionsAsync(permFs, "/root/perm.txt", 0o600, true, true);
+            const unsupported = await lanSyncApplyPermissionsAsync(permFs, "/root/perm.txt", 0o600, false, false);
+            const invalid = await lanSyncApplyPermissionsAsync(permFs, "/root/perm.txt", "bad", false, true);
+            return {ok, ignored, unsupported, invalid};
+        });
+        const pv = permTimed.value;
+        const failPermFs: any = {promises: {chmod: async () => { await delay(2); throw new Error("EPERM"); }}};
+        const permFailed = await lanSyncApplyPermissionsAsync(failPermFs, "/root/perm.txt", 0o600, false, true);
+        const fallbackPermCalls: Array<[string, number]> = [];
+        const syncPermFs: any = {chmodSync: (p: string, mode: number) => { fallbackPermCalls.push([p, mode]); }};
+        const fallbackPerm = await lanSyncApplyPermissionsAsync(syncPermFs, "/root/perm.txt", 0o755, false, true);
+        rec("permissions_async_yields_and_fallbacks",
+            pv.ok === 0o640 && pv.ignored === undefined && pv.unsupported === undefined && pv.invalid === undefined
+            && permCalls.length === 1 && permCalls[0][0] === "/root/perm.txt" && permCalls[0][1] === 0o640
+            && permTimed.ticks >= 1 && permFailed === undefined
+            && fallbackPerm === 0o755 && fallbackPermCalls.length === 1 && fallbackPermCalls[0][1] === 0o755,
+            {pv, permCalls, ticks: permTimed.ticks, permFailed, fallbackPerm, fallbackPermCalls});
+
+        // 2) 属主解析/应用：异步 lstat/chown 让出事件循环；已匹配不 chown；无 promises.chown 回退 chownSync。
+        const userDb = parseLanOwnershipDbText("user", "root:x:0:0::/root:/bin/sh\nalice:x:1000:1000::/home/alice:/bin/sh\n");
+        const groupDb = parseLanOwnershipDbText("group", "root:x:0:\nstaff:x:2000:\n");
+        const db: LanOwnershipDb = {users: userDb.byName, userNames: userDb.byId, groups: groupDb.byName, groupNames: groupDb.byId};
+        const resolvedByName = await lanSyncResolveOwnershipIdsAsync({ownerName: "alice", groupName: "staff"}, db);
+        const resolvedFallback = await lanSyncResolveOwnershipIdsAsync({uid: 1234, gid: 5678, ownerName: "missing", groupName: "missing"}, db);
+        const resolvedNone = await lanSyncResolveOwnershipIdsAsync({ownerName: "missing"}, db);
+        const fromStat = await lanSyncOwnershipFromStatAsync({isFile: () => true, uid: 1000, gid: 2000}, true, db);
+        const ownershipState = {uid: 1000, gid: 1000};
+        const chownCalls: Array<[number, number]> = [];
+        const ownFs: any = {
+            promises: {
+                lstat: async () => { await delay(10); return {uid: ownershipState.uid, gid: ownershipState.gid}; },
+                chown: async (_p: string, uid: number, gid: number) => {
+                    chownCalls.push([uid, gid]);
+                    await delay(25);
+                    ownershipState.uid = uid;
+                    ownershipState.gid = gid;
+                },
+            },
+            chownSync: () => { throw new Error("sync chown should not be called"); },
+        };
+        const ownTimed = await runTimed(async () => {
+            const first = await lanSyncApplyOwnershipAsync(ownFs, "/root/owned.txt", {ownerName: "alice", groupName: "staff"}, true, db);
+            const second = await lanSyncApplyOwnershipAsync(ownFs, "/root/owned.txt", {uid: 1000, gid: 2000}, true, db);
+            return {first, second};
+        });
+        const syncChownCalls: Array<[number, number]> = [];
+        const syncOwnFs: any = {
+            lstatSync: () => ({uid: 1, gid: 1}),
+            chownSync: (_p: string, uid: number, gid: number) => { syncChownCalls.push([uid, gid]); },
+        };
+        const syncOwnOk = await lanSyncApplyOwnershipAsync(syncOwnFs, "/root/owned.txt", {uid: 1, gid: 2}, true);
+        rec("ownership_async_resolve_and_yield",
+            resolvedByName?.uid === 1000 && resolvedByName?.gid === 2000
+            && resolvedFallback?.uid === 1234 && resolvedFallback?.gid === 5678 && resolvedNone === undefined
+            && fromStat?.ownerName === "alice" && fromStat?.groupName === "staff"
+            && ownTimed.value.first === true && ownTimed.value.second === true
+            && chownCalls.length === 1 && chownCalls[0][0] === 1000 && chownCalls[0][1] === 2000
+            && ownershipState.uid === 1000 && ownershipState.gid === 2000 && ownTimed.ticks >= 1
+            && syncOwnOk === true && syncChownCalls.length === 1 && syncChownCalls[0][0] === 1 && syncChownCalls[0][1] === 2,
+            {resolvedByName, resolvedFallback, resolvedNone, fromStat, ownTimed, chownCalls, ownershipState, syncOwnOk, syncChownCalls});
+
+        // 3) 新建父目录逐级沿用父目录属主；已有目录不改属主。
+        const dirStats = new Map<string, {uid: number; gid: number}>([
+            ["/root", {uid: 0, gid: 0}],
+            ["/root/a", {uid: 1000, gid: 2000}],
+            ["/root/a/existing", {uid: 55, gid: 66}],
+        ]);
+        const mkdirCalls: Array<{path: string; recursive: boolean}> = [];
+        const dirChowns: Array<[string, number, number]> = [];
+        const eNoEnt = (): Error => Object.assign(new Error("ENOENT"), {code: "ENOENT"});
+        const mkdirFs: any = {
+            promises: {
+                lstat: async (p: string) => {
+                    await delay(25);
+                    const st = dirStats.get(p);
+                    if (!st) throw eNoEnt();
+                    return {uid: st.uid, gid: st.gid};
+                },
+                mkdir: async (p: string, opts?: {recursive?: boolean}) => {
+                    await delay(25);
+                    const recursive = opts?.recursive === true;
+                    mkdirCalls.push({path: p, recursive});
+                    if (recursive) {
+                        if (!dirStats.has(p)) dirStats.set(p, {uid: 0, gid: 0});
+                        return;
+                    }
+                    if (dirStats.has(p)) throw Object.assign(new Error("EEXIST"), {code: "EEXIST"});
+                    dirStats.set(p, {uid: 0, gid: 0});
+                },
+                chown: async (p: string, uid: number, gid: number) => {
+                    dirChowns.push([p, uid, gid]);
+                    await delay(25);
+                    const st = dirStats.get(p);
+                    if (!st) throw eNoEnt();
+                    st.uid = uid;
+                    st.gid = gid;
+                },
+            },
+        };
+        const mkdirTimed = await runTimed(() => lanSyncMkdirWithOwnershipAsync(mkdirFs, pathMod, "/root/a/new/deep", true, true));
+        const newDir = dirStats.get("/root/a/new");
+        const deepDir = dirStats.get("/root/a/new/deep");
+        const chownsAfterCreate = dirChowns.length;
+        const mkCallsAfterCreate = mkdirCalls.length;
+        await lanSyncMkdirWithOwnershipAsync(mkdirFs, pathMod, "/root/a/existing", true, true);
+        const existingDir = dirStats.get("/root/a/existing");
+        rec("parent_ownership_and_mkdir_async",
+            newDir?.uid === 1000 && newDir?.gid === 2000
+            && deepDir?.uid === 1000 && deepDir?.gid === 2000
+            && chownsAfterCreate === 2
+            && dirChowns.some(c => c[0] === "/root/a/new" && c[1] === 1000 && c[2] === 2000)
+            && dirChowns.some(c => c[0] === "/root/a/new/deep" && c[1] === 1000 && c[2] === 2000)
+            && mkdirCalls.filter(c => !c.recursive).length === 2 && mkdirCalls.length > mkCallsAfterCreate
+            && mkdirTimed.ticks >= 1
+            && existingDir?.uid === 55 && existingDir?.gid === 66 && dirChowns.length === 2,
+            {newDir, deepDir, existingDir, mkdirCalls, dirChowns, ticks: mkdirTimed.ticks});
+
+        // 4) 异步 xattr 命令后端：Linux getfattr/setfattr、macOS xattr 参数映射；不支持平台 no-op。
+        const spawnCalls: Array<{cmd: string; args: string[]}> = [];
+        const linuxSpawner = async (cmd: string, args: string[]): Promise<{ok: boolean; stdout: string}> => {
+            spawnCalls.push({cmd, args});
+            await delay(25);
+            if (cmd === "getfattr") return {ok: true, stdout: "# file: /f\nuser.a=\"0sYQ==\"\n"};
+            return {ok: true, stdout: ""};
+        };
+        const linuxBe = createLanSyncXattrBackendAsync("linux", linuxSpawner);
+        const linuxTimed = await runTimed(async () => {
+            const list = await linuxBe.list("/f");
+            const rm = await linuxBe.remove("/f", "user.a");
+            const set = await linuxBe.set("/f", "user.b", "Yg==");
+            return {list, rm, set};
+        });
+        const lv = linuxTimed.value;
+        const darwinSpawner = async (cmd: string, args: string[]): Promise<{ok: boolean; stdout: string}> => {
+            spawnCalls.push({cmd, args});
+            await delay(10);
+            if (cmd === "xattr" && args[0] === "-l") return {ok: true, stdout: "user.mac: 61 62\n"};
+            return {ok: true, stdout: ""};
+        };
+        const darwinBe = createLanSyncXattrBackendAsync("darwin", darwinSpawner);
+        const darwinList = await darwinBe.list("/f");
+        const darwinSet = await darwinBe.set("/f", "user.mac", "Yg==");
+        const beforeUnsupported = spawnCalls.length;
+        const winBe = createLanSyncXattrBackendAsync("win32", darwinSpawner);
+        const winList = await winBe.list("/f");
+        const winRemove = await winBe.remove("/f", "user.a");
+        const winSet = await winBe.set("/f", "user.a", "YQ==");
+        const linuxSetCall = spawnCalls.find(c => c.cmd === "setfattr" && c.args.includes("-n"));
+        const darwinSetCall = spawnCalls.find(c => c.cmd === "xattr" && c.args[0] === "-w");
+        rec("xattr_backend_async_commands_and_yield",
+            lv.list?.length === 1 && lv.list[0].name === "user.a" && lv.list[0].value === "YQ=="
+            && lv.rm === true && lv.set === true && linuxTimed.ticks >= 1
+            && spawnCalls[0].cmd === "getfattr" && spawnCalls[0].args.includes("--absolute-names")
+            && !!linuxSetCall && linuxSetCall.args.includes("0sYg==")
+            && darwinList?.length === 1 && darwinList[0].value === "YWI=" && darwinSet === true
+            && !!darwinSetCall && darwinSetCall.args.includes("62")
+            && winList === null && winRemove === false && winSet === false && spawnCalls.length === beforeUnsupported,
+            {lv, ticks: linuxTimed.ticks, spawnCalls, darwinList, darwinSet, winList, winRemove, winSet});
+
+        // 5) xattr 异步过滤/应用：按 filter 去旧增新、相同值跳过、被拒绝属性不动、失败返回 false。
+        const attrMap = new Map<string, string>([
+            ["user.keep", "YQ=="],
+            ["user.drop", "Yg=="],
+            ["user.blocked", "Yw=="],
+            ["user.change", "YWJj"],
+        ]);
+        const attrCalls = {list: 0, remove: [] as string[], set: [] as Array<[string, string]>};
+        const attrBackend: LanSyncXattrAsyncBackend = {
+            list: async () => {
+                attrCalls.list++;
+                await delay(25);
+                return Array.from(attrMap.entries()).map(([name, value]) => ({name, value}));
+            },
+            remove: async (_p, name) => {
+                attrCalls.remove.push(name);
+                await delay(25);
+                attrMap.delete(name);
+                return true;
+            },
+            set: async (_p, name, value) => {
+                attrCalls.set.push([name, value]);
+                await delay(25);
+                attrMap.set(name, value);
+                return true;
+            },
+        };
+        const xattrFilter = {entries: [{match: "user.blocked", permit: false}, {match: "user.*", permit: true}]};
+        const attrTimed = await runTimed(() => lanSyncApplyXattrsAsync(
+            "/f",
+            [{name: "user.keep", value: "YQ=="}, {name: "user.change", value: "eA=="}, {name: "user.new", value: "eg=="}],
+            xattrFilter,
+            true,
+            attrBackend,
+        ));
+        const readFiltered = await lanSyncXattrsFromPathAsync("/f", xattrFilter, true, attrBackend);
+        const listCallsBeforeInvalid = attrCalls.list;
+        const invalidAttr = await lanSyncApplyXattrsAsync("/f", "bad", xattrFilter, true, attrBackend);
+        const failBackend: LanSyncXattrAsyncBackend = {
+            list: async () => [],
+            remove: async () => false,
+            set: async () => false,
+        };
+        const failedAttr = await lanSyncApplyXattrsAsync("/f", [{name: "user.x", value: "YQ=="}], undefined, true, failBackend);
+        const throwingBackend: LanSyncXattrAsyncBackend = {
+            list: async () => { throw new Error("list failed"); },
+            remove: async () => false,
+            set: async () => false,
+        };
+        const readThrow = await lanSyncXattrsFromPathAsync("/f", undefined, true, throwingBackend);
+        const readUnsupported = await lanSyncXattrsFromPathAsync("/f", undefined, false, attrBackend);
+        let noopListCalls = 0;
+        const noopBe: LanSyncXattrAsyncBackend = {
+            list: async () => { noopListCalls++; return []; },
+            remove: async () => true,
+            set: async () => true,
+        };
+        await lanSyncApplyFileXattrsAsync("/f", undefined, undefined, true, noopBe);
+        rec("xattr_apply_read_async_and_filter",
+            attrTimed.value === true && attrTimed.ticks >= 1
+            && attrCalls.list === 2 && attrCalls.remove.length === 1 && attrCalls.remove[0] === "user.drop"
+            && attrCalls.set.length === 2
+            && attrCalls.set.some(s => s[0] === "user.change" && s[1] === "eA==")
+            && attrCalls.set.some(s => s[0] === "user.new" && s[1] === "eg==")
+            && attrMap.get("user.keep") === "YQ==" && attrMap.get("user.blocked") === "Yw=="
+            && attrMap.get("user.change") === "eA==" && attrMap.get("user.new") === "eg=="
+            && readFiltered?.length === 3 && !readFiltered.some(a => a.name === "user.blocked")
+            && invalidAttr === false && attrCalls.list === listCallsBeforeInvalid
+            && failedAttr === false && readThrow === undefined && readUnsupported === undefined && noopListCalls === 0,
+            {attrTimed, attrCalls, attrMap: Array.from(attrMap.entries()), readFiltered, invalidAttr, failedAttr,
+                readThrow, readUnsupported, noopListCalls});
+
+        // 6) 真实 fs 集成：异步建父目录；属主不支持的平台 no-op；文件 xattr 缺省不动现有属性。
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-meta0695-"));
+        const targetAbs = pathMod.join(tmpDir, "nested", "dir", "file.txt");
+        await ensureParentDirsAsync(fs, pathMod, targetAbs, {copyOwnershipFromParent: false});
+        const nestedOk = (await fs.promises.stat(pathMod.dirname(targetAbs))).isDirectory();
+        let disabledChown = false;
+        const disabledOwnFs: any = {promises: {chown: async () => { disabledChown = true; }}};
+        await lanSyncApplyFileOwnershipAsync(disabledOwnFs, pathMod, "/root/f.txt", true, {uid: 1, gid: 1}, false);
+        let noMetadataCalls = 0;
+        const noMetadataFs: any = {
+            promises: {
+                chmod: async () => { noMetadataCalls++; },
+                chown: async () => { noMetadataCalls++; },
+                utimes: async () => { noMetadataCalls++; },
+            },
+        };
+        const disabledPerm = await lanSyncApplyPermissionsAsync(noMetadataFs, "/root/f.txt", 0o600, false, false);
+        rec("metadata_async_real_dir_and_noops",
+            nestedOk && disabledChown === false && disabledPerm === undefined && noMetadataCalls === 0,
+            {nestedOk, disabledChown, disabledPerm, noMetadataCalls});
+        return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+    } catch (e: any) {
+        checks.push({name: "metadata_async_0695_unexpected_error", ok: false, detail: String(e?.stack || e?.message || e)});
         return {ok: false, skipped: false, platform: "desktop", checks};
     } finally {
         try { if (tmpDir) fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }

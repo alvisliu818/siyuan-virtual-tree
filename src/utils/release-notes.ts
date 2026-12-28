@@ -252,6 +252,18 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.695",
+        title: "同步权限属主与扩展属性异步化",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的同步元数据与异步 IO 行为（本次复核 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 本地 581a252fd / 远端 41437745c、LocalSend 本地 c9c3e3fc0 / 远端 0ec50e582，上游无新增可迁移提交，本轮为插件自身审计）：0.6.694 已把临时发送选路与配置备份目录 IO 异步化，但局域网同步扫描与写盘后的 POSIX 权限位（`chmodSync`）、属主/属组（`lstatSync/chownSync`、首次读取 `/etc/passwd`/`/etc/group` 的 `readFileSync`）以及扩展属性（`getfattr/setfattr/xattr` 每条均 `spawnSync`，单条超时 8 秒）仍在桌面端渲染进程事件循环同步执行；`/api/lan-sync/list` 异步遍历、`/api/lan-sync/stat`、`/api/lan-sync/read`/`write`/`write-bin`、协作文本落盘与 `nativeSyncFs.writeFile/stat/commitPart` 在慢盘或属性较多时会阻塞同步 HTTP 服务与界面",
+            "- 权限位/属主异步接口：`src/api/lan-sync.ts` 新增 `lanSyncApplyPermissionsAsync`（优先 `fs.promises.chmod`，缺失回退 `chmodSync`，不支持平台/忽略权限/非法值保持 no-op）、`lanSyncOwnershipDbAsync`（优先 `fs.promises.readFile`，缺失回退同步并共享 60 秒缓存与在途合并）、`lanSyncResolveOwnershipIdsAsync`、`lanSyncOwnershipFromStatAsync`、`lanSyncApplyParentOwnershipAsync`、`lanSyncMkdirWithOwnershipAsync`（逐级异步建目录并沿用父目录属主，已有目录不改属主）、`lanSyncApplyOwnershipAsync` 与 `lanSyncApplyFileOwnershipAsync`（SyncOwnership 优先于 CopyOwnershipFromParent，best-effort）；原同步函数全部保留兼容",
+            "- 扩展属性异步接口：新增 `LanSyncXattrAsyncBackend`、`createLanSyncXattrBackendAsync`（异步 `spawn` 执行 getfattr/setfattr/xattr，保留 8 秒超时与 8 MiB stdout 上限，Linux/macOS 参数映射与同步后端一致）、`lanSyncXattrsFromPathAsync`、`lanSyncApplyXattrsAsync` 与 `lanSyncApplyFileXattrsAsync`（按 XattrFilter 先清理旧属性再仅 set 变化项，相同值跳过、被过滤属性不动，单条失败不阻断内容落盘）",
+            "- 同步写盘与扫描调用点接入：异步目录遍历 `walkFilesAsync`、`/api/lan-sync/stat`、`/api/lan-sync/read-bin`、`/api/lan-sync/write`（分片与整文件）、`/api/lan-sync/write-bin`、协作文本落盘 `collab/push`、`ensureParentDirsAsync`、`nativeSyncFs.writeFile/stat/commitPart` 全部改为 await 异步权限/属主/扩展属性 helper；Windows 与移动端保持原有 no-op 行为，界面文案不出现第三方品牌",
+            "- 新增 `lanSyncMetadataAsync0695ForTest` / `lanSyncMetadataAsync0695ForTestHook` 自检（桌面 7 项、移动端 1 项）：`metadata_async_api_ready`、`permissions_async_yields_and_fallbacks`、`ownership_async_resolve_and_yield`、`parent_ownership_and_mkdir_async`、`xattr_backend_async_commands_and_yield`、`xattr_apply_read_async_and_filter`、`metadata_async_real_dir_and_noops`；注入 25ms 延迟 promises、同步 API 抛错与模拟 xattr spawner，验证事件循环让出、同步回退、属主逐级复制、扩展属性命令映射/过滤/增删改与真实 fs 异步建目录集成，移动端仅校验 API 形态并标记 `skipped:true`",
+            "- 全部改动并入现有 `src/api/lan-sync.ts` 与 `src/index.ts`，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留",
+        ].join("\n"),
+    },
+    {
         version: "0.6.694",
         title: "临时发送选路与配置备份异步化",
         body: [
