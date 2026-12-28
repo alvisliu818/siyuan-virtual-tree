@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.742",
+        title: "共享下载复用响应断连防护",
+        body: [
+            "- 参考 LocalSend web 下载请求在响应连接断开后不再继续派发清单的语义（复核参考仓库无新增可迁移提交）：0.6.735 只对新建共享下载会话检查了响应连接；复用已有 sessionId 的已建立会话、复用同一 sessionId 的待确认请求在客户端断开后仍会异步构造文件清单并尝试写 200，可能抛写已销毁响应异常或做无用枚举；拒绝/未初始化分支也直接写 403",
+            "- 修复：src/api/lan-sync-temp.ts 新增 sendPreparedDownloadPayload(res, sendJson, buildPayload, onAbort)，在异步构造 payload 前与构造后都调用 localSendDownloadResponseAlive 检查，不可写时跳过发送并触发 onAbort；新会话分支沿用 onAbort 回收孤立会话，复用已建立会话/复用待确认请求分支不回收已有会话；prepare-download 的 403/未初始化响应统一先检查响应可写",
+            "- 测试钩子：新增 lanTempDownloadReuseAlive0742ForTestHook（桌面与移动端均 8 项：alive_returns_true、alive_sends_payload、pre_dead_skips_build、writable_ended_skips_build、dies_during_build_skips_json、dies_during_build_aborts、no_abort_callback_safe、builder_error_propagates）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.741",
         title: "已完成文件幂等重传暂存隔离",
         body: [

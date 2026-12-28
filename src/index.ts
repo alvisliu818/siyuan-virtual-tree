@@ -635,6 +635,7 @@ import {
     lanTempDownloadRange0739ForTest,
     lanTempDownloadAbortQueue0740ForTest,
     lanTempRetransmitPart0741ForTest,
+    lanTempDownloadReuseAlive0742ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15154,6 +15155,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.742 共享下载复用分支响应断连防护。 */
+    async lanTempDownloadReuseAlive0742ForTestHook(): Promise<any> {
+        const map = await lanTempDownloadReuseAlive0742ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
 
     /** 测试用：0.6.741 已完成文件幂等重传暂存路径隔离。 */

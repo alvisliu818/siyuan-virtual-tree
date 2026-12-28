@@ -9970,7 +9970,7 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
     if (existingSid) {
         const existing = rt.sessions.get(existingSid);
         if (existing && existing.ip === remoteAddr) {
-            json(res, 200, await localSendDownloadListPayloadAsync(plugin, share, existingSid, tls));
+            await sendPreparedDownloadPayload(res, json, () => localSendDownloadListPayloadAsync(plugin, share, existingSid, tls));
             return;
         }
         const existingReq = rt.requests.get(existingSid);
@@ -9978,10 +9978,10 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
             // 重复发起同一 sessionId：复用原待确认请求，不重复挂起
             const ok = await waitWebDownloadDecision(rt, existingReq, res, share);
             if (!ok) {
-                if (rt.share === share) json(res, 403, {error: "File transfer rejected."});
+                if (rt.share === share && localSendDownloadResponseAlive(res)) json(res, 403, {error: "File transfer rejected."});
                 return;
             }
-            json(res, 200, await localSendDownloadListPayloadAsync(plugin, share, existingSid, tls));
+            await sendPreparedDownloadPayload(res, json, () => localSendDownloadListPayloadAsync(plugin, share, existingSid, tls));
             return;
         }
     }
@@ -10028,26 +10028,22 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
         const ok = await waitWebDownloadDecision(rt, record, res, share);
         if (rt.share !== share) return;
         if (!ok || record.status !== "accepted" || !rt.sessions.has(sessionId)) {
-            json(res, 403, {error: "File transfer rejected."});
+            if (localSendDownloadResponseAlive(res)) json(res, 403, {error: "File transfer rejected."});
             return;
         }
         recordLanVerbose("server", `共享下载会话已建立：${share.files.length} 个文件`, {from: remoteAddr, sessionId});
     }
     if (rt.share !== share || !rt.sessions.has(sessionId)) {
-        json(res, 403, {error: "Web download not initialized."});
+        if (localSendDownloadResponseAlive(res)) json(res, 403, {error: "Web download not initialized."});
         return;
     }
-    // 0.6.735：等待确认/自动接受后，若响应连接已断开发送端拿不到 sessionId，回收孤立下载会话后直接返回。
-    if (!localSendDownloadResponseAlive(res)) {
-        dropUnconfirmedDownloadSession(rt, sessionId);
-        return;
-    }
-    const payload = await localSendDownloadListPayloadAsync(plugin, share, sessionId, tls);
-    if (!localSendDownloadResponseAlive(res)) {
-        dropUnconfirmedDownloadSession(rt, sessionId);
-        return;
-    }
-    json(res, 200, payload);
+    // 0.6.735/0.6.742：等待确认/自动接受后与异步构造 payload 前后均检查响应仍可写，断开则回收孤立会话后直接返回。
+    await sendPreparedDownloadPayload(
+        res,
+        json,
+        () => localSendDownloadListPayloadAsync(plugin, share, sessionId, tls),
+        () => dropUnconfirmedDownloadSession(rt, sessionId),
+    );
 }
 
 /** 共享下载 Content-Disposition：同时提供 ASCII 回退 filename 与 RFC 5987 filename*（UTF-8），并清理控制字符/引号/路径分隔符。 */
@@ -10107,6 +10103,92 @@ async function lanTempCloseSharedDownloadOpenAsync(fs: any, opened: LanTempShare
 /** 0.6.734：共享下载响应连接是否仍可写（异步校验/打开文件/写响应头期间客户端可能已断开）。 */
 function localSendDownloadResponseAlive(res: any): boolean {
     return !!res && res.destroyed !== true && res.writableEnded !== true;
+}
+
+/**
+ * 0.6.742：prepare-download 各复用分支统一在构造 payload 前与异步构造后检查响应是否仍可写，
+ * 客户端断开时不再构造/发送无法送达的清单；新会话分支通过 onAbort 回收孤立会话（与 0.6.735 一致）。
+ */
+async function sendPreparedDownloadPayload(
+    res: any,
+    sendJson: (res: any, code: number, data: any) => void,
+    buildPayload: () => Promise<any>,
+    onAbort?: () => void,
+): Promise<boolean> {
+    const abort = (): false => {
+        try { onAbort?.(); } catch { /* 忽略 */ }
+        return false;
+    };
+    if (!localSendDownloadResponseAlive(res)) return abort();
+    const payload = await buildPayload();
+    if (!localSendDownloadResponseAlive(res)) return abort();
+    sendJson(res, 200, payload);
+    return true;
+}
+
+/** 0.6.742：共享下载复用分支响应断连防护测试钩子。 */
+export async function lanTempDownloadReuseAlive0742ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    try {
+        let sent = 0;
+        let sentCode = 0;
+        let built = 0;
+        let aborted = 0;
+        const ok = await sendPreparedDownloadPayload(
+            {destroyed: false, writableEnded: false},
+            (_res, code) => { sent++; sentCode = code; },
+            async () => { built++; return {files: {}}; },
+            () => { aborted++; },
+        );
+        map.alive_returns_true = ok === true;
+        map.alive_sends_payload = sent === 1 && sentCode === 200 && built === 1;
+        let deadBuilt = 0;
+        const dead = {destroyed: true, writableEnded: false};
+        const preDead = await sendPreparedDownloadPayload(
+            dead,
+            () => { sent++; },
+            async () => { deadBuilt++; return {}; },
+            () => { aborted++; },
+        );
+        map.pre_dead_skips_build = preDead === false && deadBuilt === 0 && aborted === 1;
+        let endedBuilt = 0;
+        const abortBeforeEnded = aborted;
+        const preEnded = await sendPreparedDownloadPayload(
+            {destroyed: false, writableEnded: true},
+            () => { sent++; },
+            async () => { endedBuilt++; return {}; },
+            () => { aborted++; },
+        );
+        map.writable_ended_skips_build = preEnded === false && endedBuilt === 0 && aborted === abortBeforeEnded + 1;
+        let midSent = 0;
+        let midAborted = 0;
+        const midRes = {destroyed: false, writableEnded: false};
+        const midDead = await sendPreparedDownloadPayload(
+            midRes,
+            () => { midSent++; },
+            async () => { midRes.destroyed = true; return {files: {}}; },
+            () => { midAborted++; },
+        );
+        map.dies_during_build_skips_json = midDead === false && midSent === 0;
+        map.dies_during_build_aborts = midAborted === 1;
+        let noAbortSent = 0;
+        const noAbortRes = {destroyed: false, writableEnded: false};
+        let noAbortSafe = true;
+        try {
+            await sendPreparedDownloadPayload(noAbortRes, () => { noAbortSent++; }, async () => { noAbortRes.destroyed = true; return {}; });
+        } catch { noAbortSafe = false; }
+        map.no_abort_callback_safe = noAbortSafe && noAbortSent === 0;
+        let builderError = false;
+        try {
+            await sendPreparedDownloadPayload({destroyed: false, writableEnded: false}, () => { sent++; }, async () => { throw new Error("payload-failed"); });
+        } catch (e) {
+            builderError = String((e as Error)?.message || e) === "payload-failed";
+        }
+        map.builder_error_propagates = builderError && sent === 1;
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
 }
 
 /** 0.6.741：已完成文件幂等重传的暂存文件路径——与目标同目录的稳定隐藏文件，复用共享暂存目录会重建并在完成后留下空 .syfe-temp-* 目录（参考 LocalSend 重传按原目标覆盖并自行清理临时文件语义）。 */
