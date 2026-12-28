@@ -7799,7 +7799,7 @@ export async function handleLanTempRequest(
         const {fs, path: pathMod} = readNodeFs();
         try {
             if (state.status === "accepted") {
-                tempDirReady(state);
+                await tempDirReadyAsync(state);
                 state.status = "receiving";
                 state.updatedAt = Date.now();
                 emitTempChanged(plugin, state.id, "receiving", state);
@@ -7832,7 +7832,7 @@ export async function handleLanTempRequest(
                     return;
                 }
                 await throttleTempBytes(plugin, "recv", chunk.length, undefined, remoteAddr);
-                fs.mkdirSync(state.stagingDir, {recursive: true});
+                await ensureTempDirAsync(fs, state.stagingDir);
                 lanTempAssertNativePathWithinRoot(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
                 lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
                 await appendTempFileChunkAsync(fs, partAbs, chunk, entry.rel);
@@ -7854,7 +7854,7 @@ export async function handleLanTempRequest(
                         ? TEMP_SHA256_EMPTY
                         : String(state.hashes?.[index]?.hex() || TEMP_SHA256_EMPTY);
                     if (actual !== entry.sha256.toLowerCase()) {
-                        try { fs.rmSync(partAbs, {force: true}); } catch { /* 忽略 */ }
+                        await removeLanTempPartAsync(fs, partAbs);
                         if (!state.uploadAttempts) state.uploadAttempts = state.files.map(() => 0);
                         const attempt = Math.max(0, Number(state.uploadAttempts[index]) || 0) + 1;
                         state.uploadAttempts[index] = attempt;
@@ -7897,18 +7897,18 @@ export async function handleLanTempRequest(
                     verified = true;
                 }
                 state.savedDir = state.destDir || resolveLanTempReceiveDir(plugin);
-                fs.mkdirSync(state.savedDir, {recursive: true});
+                await ensureTempDirAsync(fs, state.savedDir);
                 lanTempAssertNativePathWithinRoot(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
                 lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
                 const dest = pickDestinationAbs(state.savedDir, entry.rel, fs, pathMod, lanTempOverwriteEnabled(plugin));
-                fs.mkdirSync(pathMod.dirname(dest.abs), {recursive: true});
+                await ensureTempDirAsync(fs, pathMod.dirname(dest.abs));
                 lanTempAssertNativePathWithinRoot(state.savedDir, dest.abs, dest.rel, fs, pathMod);
                 if (entry.size === 0) {
-                    if (!fs.existsSync(partAbs)) fs.writeFileSync(partAbs, Buffer.alloc(0));
+                    await writeLanTempEmptyFileAsync(fs, partAbs);
                 }
                 lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
-                moveIntoPlaceAbs(partAbs, dest.abs, dest.overwrite, fs);
-                applyTempMtimeAbs(fs, dest.abs, entry.mtimeMs, entry.atimeMs, entry.mtimeNs, entry.atimeNs);
+                await moveIntoPlaceAsync(fs, partAbs, dest.abs, dest.overwrite);
+                await applyTempMtimeAsync(fs, dest.abs, entry.mtimeMs, entry.atimeMs, entry.mtimeNs, entry.atimeNs);
                 const savedFile: LanTempSavedFile = {
                     rel: dest.rel, path: dest.abs, size: entry.size,
                     ...(entry.sha256 ? {sha256: entry.sha256} : {}),
@@ -7919,14 +7919,14 @@ export async function handleLanTempRequest(
                 recordTempHistory(plugin, state, savedFile);
                 state.doneFiles[index] = true;
                 fileDone = true;
-                try { fs.rmSync(pathMod.join(state.stagingDir, `${index}.part`), {force: true}); } catch { /* 忽略 */ }
+                await removeLanTempPartAsync(fs, pathMod.join(state.stagingDir, `${index}.part`));
             }
             const allDone = state.doneFiles.every(Boolean);
             if (allDone) {
                 state.status = "completed";
                 state.error = "";
                 state.updatedAt = Date.now();
-                removeDirQuiet(state.stagingDir);
+                await removeDirQuietAsync(fs, state.stagingDir);
                 emitTempChanged(plugin, state.id, "completed", state);
             } else {
                 emitTempChanged(plugin, state.id, "progress", state);
@@ -8682,6 +8682,80 @@ async function moveIntoPlaceAsync(fs: any, partAbs: string, destAbs: string, ove
         try { await promises.rm(destAbs, {force: true}); } catch { /* 忽略 */ }
         await promises.rename(partAbs, destAbs);
     }
+}
+
+/** 0.6.683：空文件（0 字节）异步创建，优先 fs.promises.writeFile，不可用时回退 writeFileSync/openSync/closeSync。 */
+async function writeLanTempEmptyFileAsync(fs: any, absPath: string): Promise<void> {
+    const promises = fs?.promises;
+    if (promises && typeof promises.writeFile === "function") {
+        await promises.writeFile(absPath, Buffer.alloc(0));
+        return;
+    }
+    if (typeof fs?.writeFileSync === "function") {
+        fs.writeFileSync(absPath, Buffer.alloc(0));
+        return;
+    }
+    const fd = fs.openSync(absPath, "w");
+    fs.closeSync(fd);
+}
+
+/** 0.6.683：保留发送端 mtime/atime 的异步回写版本（逻辑与 applyTempMtimeAbs 一致：纳秒优先，缺省时间保留已有值，失败忽略）。 */
+async function applyTempMtimeAsync(fs: any, abs: string, mtimeMs?: number, atimeMs?: number, mtimeNs?: string, atimeNs?: string): Promise<void> {
+    const mtArg = tempUtcTimeArg(mtimeMs, mtimeNs);
+    const atArg = tempUtcTimeArg(atimeMs, atimeNs);
+    if (mtArg === undefined && atArg === undefined) return;
+    const promises = fs?.promises;
+    if (!promises || typeof promises.stat !== "function" || typeof promises.utimes !== "function") {
+        applyTempMtimeAbs(fs, abs, mtimeMs, atimeMs, mtimeNs, atimeNs);
+        return;
+    }
+    try {
+        const asDate = (v: Date | number): Date => v instanceof Date ? new Date(v.getTime()) : new Date(v * 1000);
+        const mtFallback = mtArg !== undefined ? mtArg : atArg!;
+        const atFallback = atArg !== undefined ? atArg : mtArg!;
+        let keepAtime: Date | number = asDate(mtFallback);
+        let keepMtime: Date | number = asDate(atFallback);
+        try {
+            const bst = await promises.stat(abs, {bigint: true});
+            if (typeof bst?.atimeNs === "bigint" && bst.atimeNs > BigInt(0)) keepAtime = Number(bst.atimeNs) / 1_000_000_000;
+            else if (bst?.atime instanceof Date && Number.isFinite(bst.atime.getTime())) keepAtime = bst.atime;
+            if (typeof bst?.mtimeNs === "bigint" && bst.mtimeNs > BigInt(0)) keepMtime = Number(bst.mtimeNs) / 1_000_000_000;
+            else if (bst?.mtime instanceof Date && Number.isFinite(bst.mtime.getTime())) keepMtime = bst.mtime;
+        } catch { /* bigint stat 不可用时回退普通 stat 保留已有时间 */ }
+        if (keepAtime instanceof Date || keepMtime instanceof Date) {
+            try {
+                const st = await promises.stat(abs);
+                if (st?.atime instanceof Date && Number.isFinite(st.atime.getTime())) keepAtime = st.atime;
+                if (st?.mtime instanceof Date && Number.isFinite(st.mtime.getTime())) keepMtime = st.mtime;
+            } catch { /* 目标属性读取失败时退回只设置可用时间 */ }
+        }
+        await promises.utimes(abs, atArg !== undefined ? atArg : keepAtime, mtArg !== undefined ? mtArg : keepMtime);
+    } catch { /* 忽略 */ }
+}
+
+/** 0.6.683：异步递归删除暂存目录（共享存储走桥接，本地目录优先 fs.promises.rm，不可用时回退 rmSync，失败静默）。 */
+async function removeDirQuietAsync(fs: any, abs: string): Promise<void> {
+    if (!abs) return;
+    if (isSharedStoragePath(abs)) {
+        try { await sharedRemove(abs); } catch { /* 目录可能还不存在或已清理 */ }
+        return;
+    }
+    const promises = fs?.promises;
+    if (promises && typeof promises.rm === "function") {
+        try { await promises.rm(abs, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        return;
+    }
+    try { fs?.rmSync?.(abs, {recursive: true, force: true}); } catch { /* 忽略 */ }
+}
+
+/** 0.6.683：接收目录与暂存目录异步创建 + 根目录/符号链接越界校验（与 tempDirReady 等价的异步版）。 */
+async function tempDirReadyAsync(state: LanTempIncomingState): Promise<void> {
+    const {fs, path: pathMod} = readNodeFs();
+    await ensureTempDirAsync(fs, state.savedDir);
+    lanTempAssertNativePathWithinRoot(state.savedDir, state.savedDir, "接收目录", fs, pathMod);
+    await ensureTempDirAsync(fs, state.stagingDir);
+    // 参考 Syncthing 738262989 os.Root：暂存目录也必须真实位于接收目录内，避免预置符号链接把分片写到根外。
+    lanTempAssertNativePathWithinRoot(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
 }
 
 /**
@@ -11210,7 +11284,7 @@ export async function handleLocalSendRequest(
         const unregisterUpload = registerTempIncomingUpload(state.id, req);
         // 参考 LocalSend 0b4639ad：取消/关闭会话时中断中的上传不得继续落盘，也不得把已取消会话改写成失败。
         // 已完成文件的幂等重传本身处于 completed 状态，不属于取消；只有会话被移除、取消或转为其他终态才丢弃本次暂存。
-        const discardCancelledUpload = (): boolean => {
+        const discardCancelledUpload = async (): Promise<boolean> => {
             const registered = incomingTransfers.get(state.id) === state;
             const sessionLive = registered && (
                 state.status === "accepted"
@@ -11218,8 +11292,8 @@ export async function handleLocalSendRequest(
                 || (alreadyDone && state.status === "completed")
             );
             if (sessionLive) return false;
-            try { if (partAbs) fs.rmSync(partAbs, {force: true}); } catch { /* 忽略 */ }
-            removeDirQuiet(state.stagingDir);
+            if (partAbs) await removeLanTempPartAsync(fs, partAbs);
+            await removeDirQuietAsync(fs, state.stagingDir);
             return true;
         };
         const respondIfOpen = (status: number, payload: any): void => {
@@ -11227,7 +11301,7 @@ export async function handleLocalSendRequest(
             try { json(res, status, payload); } catch { /* 连接可能已随取消关闭 */ }
         };
         try {
-            tempDirReady(state);
+            await tempDirReadyAsync(state);
             if (!alreadyDone && state.status === "accepted") {
                 state.status = "receiving";
                 state.updatedAt = Date.now();
@@ -11250,7 +11324,7 @@ export async function handleLocalSendRequest(
                     : await streamLocalSendUpload(req, partAbs, fs, entry.size, verifyHash);
             } catch (e) {
                 if ((e as any)?.offsetMismatch === true) {
-                    if (discardCancelledUpload()) {
+                    if (await discardCancelledUpload()) {
                         respondIfOpen(409, {error: "Transfer cancelled"});
                         return;
                     }
@@ -11259,7 +11333,7 @@ export async function handleLocalSendRequest(
                 }
                 if (chunkMode) {
                     // 分片上传中断时保留 .part 暂存：浏览器会按同一 offset 重试（服务端会截断回 offset 再写），不把整个会话判失败。
-                    if (discardCancelledUpload()) {
+                    if (await discardCancelledUpload()) {
                         respondIfOpen(409, {error: "Transfer cancelled"});
                         return;
                     }
@@ -11273,8 +11347,8 @@ export async function handleLocalSendRequest(
                     respondIfOpen(400, {error: (e as Error)?.message || "上传失败", received: partialReceived});
                     return;
                 }
-                try { fs.rmSync(partAbs, {force: true}); } catch { /* 忽略 */ }
-                if (discardCancelledUpload()) {
+                await removeLanTempPartAsync(fs, partAbs);
+                if (await discardCancelledUpload()) {
                     respondIfOpen(409, {error: "Transfer cancelled"});
                     return;
                 }
@@ -11282,7 +11356,7 @@ export async function handleLocalSendRequest(
                 respondIfOpen(400, {error: (e as Error)?.message || "上传失败"});
                 return;
             }
-            if (discardCancelledUpload()) {
+            if (await discardCancelledUpload()) {
                 respondIfOpen(409, {error: "Transfer cancelled"});
                 return;
             }
@@ -11297,7 +11371,7 @@ export async function handleLocalSendRequest(
                 return;
             }
             if (streamed.received !== entry.size) {
-                try { fs.rmSync(partAbs, {force: true}); } catch { /* 忽略 */ }
+                await removeLanTempPartAsync(fs, partAbs);
                 if (!alreadyDone) failTempState(state, `文件大小与清单不一致: ${entry.rel}`, plugin);
                 respondIfOpen(400, {error: "文件大小与清单不一致"});
                 return;
@@ -11306,8 +11380,8 @@ export async function handleLocalSendRequest(
             if (verifyHash && entry.sha256) {
                 const actual = entry.size === 0 ? TEMP_SHA256_EMPTY : String(streamed.sha256 || TEMP_SHA256_EMPTY);
                 if (actual !== entry.sha256.toLowerCase()) {
-                    try { fs.rmSync(partAbs, {force: true}); } catch { /* 忽略 */ }
-                    if (discardCancelledUpload()) {
+                    await removeLanTempPartAsync(fs, partAbs);
+                    if (await discardCancelledUpload()) {
                         respondIfOpen(409, {error: "Transfer cancelled"});
                         return;
                     }
@@ -11342,25 +11416,25 @@ export async function handleLocalSendRequest(
                 }
                 verified = true;
             }
-            if (discardCancelledUpload()) {
+            if (await discardCancelledUpload()) {
                 respondIfOpen(409, {error: "Transfer cancelled"});
                 return;
             }
             const reused = alreadyDone ? state.v2SavedTargets?.[index] : undefined;
             if (!alreadyDone) {
                 state.savedDir = state.destDir || resolveLanTempReceiveDir(plugin);
-                fs.mkdirSync(state.savedDir, {recursive: true});
+                await ensureTempDirAsync(fs, state.savedDir);
                 lanTempAssertNativePathWithinRoot(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
             }
             lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
             const dest = reused
                 ? {abs: reused.path, rel: reused.rel, overwrite: true}
                 : pickDestinationAbs(state.savedDir, entry.rel, fs, pathMod, lanTempOverwriteEnabled(plugin));
-            if (!reused) fs.mkdirSync(pathMod.dirname(dest.abs), {recursive: true});
+            if (!reused) await ensureTempDirAsync(fs, pathMod.dirname(dest.abs));
             lanTempAssertNativePathWithinRoot(state.savedDir, dest.abs, dest.rel, fs, pathMod);
             lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
-            moveIntoPlaceAbs(partAbs, dest.abs, dest.overwrite, fs);
-            applyTempMtimeAbs(fs, dest.abs, entry.mtimeMs, entry.atimeMs, entry.mtimeNs, entry.atimeNs);
+            await moveIntoPlaceAsync(fs, partAbs, dest.abs, dest.overwrite);
+            await applyTempMtimeAsync(fs, dest.abs, entry.mtimeMs, entry.atimeMs, entry.mtimeNs, entry.atimeNs);
             if (!alreadyDone) {
                 const savedFile: LanTempSavedFile = {
                     rel: dest.rel, path: dest.abs, size: entry.size,
@@ -11380,7 +11454,7 @@ export async function handleLocalSendRequest(
                 if (allDone) {
                     state.status = "completed";
                     state.error = "";
-                    removeDirQuiet(state.stagingDir);
+                    await removeDirQuietAsync(fs, state.stagingDir);
                     emitTempChanged(plugin, state.id, "completed", state);
                 } else {
                     emitTempChanged(plugin, state.id, "progress", state);
@@ -11391,7 +11465,7 @@ export async function handleLocalSendRequest(
             }
             localSendEmpty(res, 200);
         } catch (e) {
-            if (discardCancelledUpload()) {
+            if (await discardCancelledUpload()) {
                 respondIfOpen(409, {error: "Transfer cancelled"});
                 return;
             }
@@ -20032,6 +20106,287 @@ export async function lanTempDownloadAsync0682ForTest(): Promise<any> {
     } catch (e: any) {
         checks.push({name: "download0682_exception", ok: false, detail: String(e?.stack || e)});
     } finally {
+        if (tmpDir) {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+
+/**
+ * 0.6.683 自检：临时接收落盘、时间回写与收尾清理异步化。
+ * 覆盖异步辅助 API 形态、空文件异步创建与同步回退、异步时间回写（保留 atime + 纳秒时间 + 同步回退）、
+ * 暂存目录异步删除与同步回退、私有临时传送真实路由 0 字节文件异步落盘/时间回写/暂存目录清理。
+ */
+export async function lanTempFinalizeAsync0683ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("finalize_async_api_ready",
+        typeof writeLanTempEmptyFileAsync === "function" && writeLanTempEmptyFileAsync.length >= 2
+        && typeof applyTempMtimeAsync === "function" && applyTempMtimeAsync.length >= 6
+        && typeof removeDirQuietAsync === "function" && removeDirQuietAsync.length >= 2
+        && typeof tempDirReadyAsync === "function" && tempDirReadyAsync.length >= 1
+        && typeof moveIntoPlaceAsync === "function" && moveIntoPlaceAsync.length >= 4
+        && typeof handleLanTempRequest === "function" && typeof handleLocalSendRequest === "function",
+        {emptyArity: typeof writeLanTempEmptyFileAsync === "function" ? writeLanTempEmptyFileAsync.length : -1,
+            mtimeArity: typeof applyTempMtimeAsync === "function" ? applyTempMtimeAsync.length : -1,
+            removeArity: typeof removeDirQuietAsync === "function" ? removeDirQuietAsync.length : -1});
+
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs/http，临时接收落盘异步化用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    const http = req("http");
+    const EventEmitter = req("events").EventEmitter;
+    let tmpDir = "";
+    let privState: any = null;
+    let privId = "";
+    let lsServer: any = null;
+    let lsSessionId = "";
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-fin0683-"));
+
+        // 1) 空文件异步创建：让出事件循环并生成 0 字节文件；fs.promises 缺失回退 writeFileSync；错误正常抛出。
+        const emptyDir = pathMod.join(tmpDir, "empty");
+        fs.mkdirSync(emptyDir, {recursive: true});
+        const emptyAsync = pathMod.join(emptyDir, "zero-async.txt");
+        let emptyTimer = false;
+        const et = setTimeout(() => { emptyTimer = true; }, 0);
+        await writeLanTempEmptyFileAsync(fs, emptyAsync);
+        clearTimeout(et);
+        const emptyFake = {writeFileSync: fs.writeFileSync.bind(fs)};
+        const emptySync = pathMod.join(emptyDir, "zero-sync.txt");
+        await writeLanTempEmptyFileAsync(emptyFake, emptySync);
+        let emptyErr = "";
+        try {
+            await writeLanTempEmptyFileAsync(fs, pathMod.join(emptyDir, "missing-dir", "zero.txt"));
+        } catch (e: any) {
+            emptyErr = String(e?.message || e);
+        }
+        rec("empty_file_async_and_fallback",
+            emptyTimer && fs.existsSync(emptyAsync) && fs.statSync(emptyAsync).size === 0
+            && fs.existsSync(emptySync) && fs.statSync(emptySync).size === 0 && !!emptyErr,
+            {emptyTimer, asyncSize: fs.existsSync(emptyAsync) ? fs.statSync(emptyAsync).size : -1,
+                syncExists: fs.existsSync(emptySync), emptyErr});
+
+        // 2) 异步时间回写：事件循环让出、仅传 mtime 时保留已有 atime、纳秒时间戳保真。
+        const mtFile = pathMod.join(tmpDir, "mtime.txt");
+        fs.writeFileSync(mtFile, "mtime");
+        fs.utimesSync(mtFile, 1600000000, 1600000100);
+        const mtMs = 1700000000123;
+        let mtTimer = false;
+        const mtt = setTimeout(() => { mtTimer = true; }, 0);
+        await applyTempMtimeAsync(fs, mtFile, mtMs, undefined);
+        clearTimeout(mtt);
+        const stMs = fs.statSync(mtFile);
+        const mtimeSecOK = Math.abs(stMs.mtimeMs / 1000 - mtMs / 1000) < 0.01;
+        const atimeKept = Math.abs(stMs.atimeMs / 1000 - 1600000000) < 1.5;
+        const MT_NS = "1710000000123456789";
+        const AT_NS = "1690000000987654321";
+        await applyTempMtimeAsync(fs, mtFile, undefined, undefined, MT_NS, AT_NS);
+        const stNs = fs.statSync(mtFile, {bigint: true});
+        const nsDiff = (a: bigint, b: string): bigint => {
+            const d = a - BigInt(b);
+            return d < BigInt(0) ? -d : d;
+        };
+        const mtimeNsOK = nsDiff(stNs.mtimeNs, MT_NS) < BigInt(1000000);
+        const atimeNsOK = nsDiff(stNs.atimeNs, AT_NS) < BigInt(1000000);
+        rec("mtime_async_preserves_and_ns",
+            mtTimer && mtimeSecOK && atimeKept && mtimeNsOK && atimeNsOK,
+            {mtTimer, mtimeMs: stMs.mtimeMs, atimeMs: stMs.atimeMs, mtimeSecOK, atimeKept, mtimeNsOK, atimeNsOK,
+                mtimeNs: String(stNs.mtimeNs), atimeNs: String(stNs.atimeNs)});
+
+        // 3) fs.promises 缺失时时间回写同步回退；无效时间或目标不存在静默忽略不抛错。
+        const fbFile = pathMod.join(tmpDir, "mtime-fallback.txt");
+        fs.writeFileSync(fbFile, "fallback");
+        fs.utimesSync(fbFile, 1600000000, 1600000100);
+        const fbFake = {statSync: fs.statSync.bind(fs), utimesSync: fs.utimesSync.bind(fs)};
+        const fbMs = 1700000300456;
+        await applyTempMtimeAsync(fbFake, fbFile, fbMs, undefined);
+        const stFb = fs.statSync(fbFile);
+        const fbMtimeOK = Math.abs(stFb.mtimeMs / 1000 - fbMs / 1000) < 0.01;
+        const fbAtimeKept = Math.abs(stFb.atimeMs / 1000 - 1600000000) < 1.5;
+        let fbErr = "";
+        try {
+            await applyTempMtimeAsync(fs, pathMod.join(tmpDir, "not-exist.txt"), 1700000000000, undefined);
+            await applyTempMtimeAsync(fs, fbFile, NaN, -1);
+        } catch (e: any) {
+            fbErr = String(e?.message || e);
+        }
+        rec("mtime_async_sync_fallback",
+            fbMtimeOK && fbAtimeKept && !fbErr,
+            {fbMtimeOK, fbAtimeKept, fbErr, mtimeMs: stFb.mtimeMs, atimeMs: stFb.atimeMs});
+
+        // 4) 暂存目录异步递归删除：事件循环让出、嵌套目录清空；fs.promises 缺失回退 rmSync；不存在目录静默。
+        const rmDir = pathMod.join(tmpDir, "rm-async");
+        fs.mkdirSync(pathMod.join(rmDir, "a", "b"), {recursive: true});
+        fs.writeFileSync(pathMod.join(rmDir, "a", "b", "one.part"), "1");
+        fs.writeFileSync(pathMod.join(rmDir, "two.part"), "2");
+        let rmTimer = false;
+        const rt = setTimeout(() => { rmTimer = true; }, 0);
+        await removeDirQuietAsync(fs, rmDir);
+        clearTimeout(rt);
+        const rmFakeDir = pathMod.join(tmpDir, "rm-fallback");
+        fs.mkdirSync(pathMod.join(rmFakeDir, "x"), {recursive: true});
+        fs.writeFileSync(pathMod.join(rmFakeDir, "x", "f.part"), "x");
+        const rmFake = {rmSync: fs.rmSync.bind(fs)};
+        await removeDirQuietAsync(rmFake, rmFakeDir);
+        let rmErr = "";
+        try {
+            await removeDirQuietAsync(fs, pathMod.join(tmpDir, "never-existed"));
+        } catch (e: any) {
+            rmErr = String(e?.message || e);
+        }
+        rec("remove_dir_async_and_fallback",
+            rmTimer && !fs.existsSync(rmDir) && !fs.existsSync(rmFakeDir) && !rmErr,
+            {rmTimer, asyncGone: !fs.existsSync(rmDir), fallbackGone: !fs.existsSync(rmFakeDir), rmErr});
+
+        // 5) 私有临时传送真实上传路由：0 字节文件异步落盘、纳秒 mtime/atime 回写、暂存目录异步清理、响应完成。
+        const privRoot = pathMod.join(tmpDir, "priv");
+        const privRecv = pathMod.join(privRoot, "recv");
+        fs.mkdirSync(privRecv, {recursive: true});
+        privId = "priv0683e2e";
+        const privStaging = pathMod.join(privRecv, ".syfe-temp-" + privId);
+        const P_MT_NS = "1720000000123456789";
+        const P_AT_NS = "1680000000987654321";
+        privState = {
+            id: privId, senderId: "peer-0683", senderName: "落盘自检端", senderAddress: "127.0.0.1", message: "",
+            files: [{rel: "zero.txt", originalRel: "zero.txt", size: 0, mtimeNs: P_MT_NS, atimeNs: P_AT_NS}],
+            totalBytes: 0, receivedBytes: 0, createdAt: Date.now(), updatedAt: Date.now(),
+            status: "accepted", autoAccepted: true, savedDir: privRecv, savedFiles: [], error: "",
+            stagingDir: privStaging, fileWritten: [0], doneFiles: [false], hashes: [null], fileVerified: [false],
+            verifyChecksums: false,
+        };
+        incomingTransfers.set(privId, privState);
+        const privPlugin: any = {
+            config: {
+                lanTempReceiveEnabled: true, lanTempReceiveDir: privRecv, lanTempSaveHistory: false,
+                lanTempOverwrite: false, lanTempVerifyChecksums: false, lanTempReceivePin: "",
+                lanSyncDeviceName: "落盘自检",
+            },
+        };
+        const privReq: any = new EventEmitter();
+        privReq.method = "POST";
+        privReq.socket = {remoteAddress: "127.0.0.1"};
+        const privBody = Buffer.from(JSON.stringify({id: privId, index: 0, offset: 0, data: "", total: 0}), "utf8");
+        privReq.headers = {"content-length": String(privBody.length), "content-type": "application/json"};
+        let privJson: any = null;
+        const privRes: any = {};
+        let privTimer = false;
+        const pt = setTimeout(() => { privTimer = true; }, 0);
+        setImmediate(() => {
+            try { privReq.emit("data", privBody); privReq.emit("end"); } catch { /* 忽略 */ }
+        });
+        await handleLanTempRequest(privPlugin, privReq, privRes, "/api/lan-sync/temp/upload", new URLSearchParams(), {
+            json: (_res: any, code: number, data: any) => { privJson = {code, data}; },
+        });
+        clearTimeout(pt);
+        const privDest = pathMod.join(privRecv, "zero.txt");
+        let privNsOK = false;
+        let privSize = -1;
+        if (fs.existsSync(privDest)) {
+            privSize = fs.statSync(privDest).size;
+            const pst = fs.statSync(privDest, {bigint: true});
+            privNsOK = nsDiff(pst.mtimeNs, P_MT_NS) < BigInt(1000000) && nsDiff(pst.atimeNs, P_AT_NS) < BigInt(1000000);
+        }
+        rec("private_upload_finalize_e2e_async",
+            privJson?.code === 200 && privJson?.data?.done === true && privJson?.data?.fileDone === true
+            && privSize === 0 && privNsOK && privState?.status === "completed"
+            && !fs.existsSync(privStaging) && privTimer,
+            {privJson, privSize, privNsOK, status: privState?.status, stagingGone: !fs.existsSync(privStaging),
+                privTimer, files: fs.existsSync(privRecv) ? fs.readdirSync(privRecv) : []});
+
+        // 6) LocalSend v2 完整上传路由：自动接收 → 空文件异步落盘、纳秒时间回写、暂存目录异步清理。
+        const lsRecv = pathMod.join(tmpDir, "ls-recv");
+        fs.mkdirSync(lsRecv, {recursive: true});
+        const lsPlugin: any = {
+            config: {
+                lanTempReceiveEnabled: true, lanTempLocalSendCompat: true, lanTempAutoAccept: true, lanTempAutoAcceptMode: "on",
+                lanTempReceiveDir: lsRecv, lanTempSaveHistory: false, lanTempOverwrite: false, lanTempVerifyChecksums: false,
+                lanTempWebShareEnabled: false, lanTempReceivePin: "", lanSyncDeviceName: "落盘自检",
+            },
+        };
+        lsServer = http.createServer((request: any, response: any) => {
+            let u: URL;
+            try { u = new URL(request.url || "/", "http://127.0.0.1"); } catch { response.statusCode = 400; response.end(); return; }
+            void handleLocalSendRequest(lsPlugin, request, response, u.pathname, u.searchParams, {
+                json: (r: any, code: number, data: any) => {
+                    if (!r || r.writableEnded || r.destroyed) return;
+                    try { r.statusCode = code; r.setHeader("Content-Type", "application/json"); r.end(JSON.stringify(data)); } catch { /* 忽略 */ }
+                },
+            }).catch((e: any) => {
+                if (!response?.writableEnded) { try { response.statusCode = 500; response.end(JSON.stringify({error: String(e?.message || e)})); } catch { /* 忽略 */ } }
+            });
+        });
+        await new Promise<void>((resolve, reject) => {
+            lsServer.once("error", reject);
+            lsServer.listen(0, "127.0.0.1", () => resolve());
+        });
+        const lsCall = (method: string, pathName: string, body: Buffer, contentType: string): Promise<{status: number; text: string}> => new Promise((resolve, reject) => {
+            const r = http.request({
+                host: "127.0.0.1", port: lsServer.address().port, path: pathName, method,
+                headers: {"Content-Type": contentType, "Content-Length": String(body.length)},
+            }, (resp: any) => {
+                const chunks: Buffer[] = [];
+                resp.on("data", (c: Buffer) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+                resp.on("end", () => resolve({status: Number(resp.statusCode) || 0, text: Buffer.concat(chunks).toString("utf8")}));
+            });
+            r.on("error", reject);
+            if (body.length) r.write(body);
+            r.end();
+        });
+        const LS_MT_NS = "1730000000123456789";
+        const LS_AT_NS = "1670043200987654321";
+        const lsPrepBody = Buffer.from(JSON.stringify({
+            info: {alias: "落盘自检端", version: "2.2", deviceModel: "Test", deviceType: "desktop", protocol: "http", port: 53317},
+            files: {f0: {
+                id: "f0", fileName: "empty-0683.txt", size: 0, fileType: "text/plain",
+                metadata: {modified: "2024-10-27T03:33:20.123456789Z", accessed: "2022-12-03T04:53:20.987654321Z"},
+            }},
+        }), "utf8");
+        const lsPrep = await lsCall("POST", "/api/localsend/v2/prepare-upload", lsPrepBody, "application/json");
+        let lsPrepJson: any = null;
+        try { lsPrepJson = JSON.parse(lsPrep.text); } catch { /* 忽略 */ }
+        lsSessionId = String(lsPrepJson?.sessionId || "");
+        const lsToken = String(lsPrepJson?.files?.f0 || "");
+        let lsUploadStatus = 0;
+        let lsTimer = false;
+        if (lsPrep.status === 200 && lsSessionId && lsToken) {
+            const lt = setTimeout(() => { lsTimer = true; }, 0);
+            const lsUploadPath = `/api/localsend/v2/upload?sessionId=${encodeURIComponent(lsSessionId)}&fileId=f0&token=${encodeURIComponent(lsToken)}`;
+            const lsUpload = await lsCall("POST", lsUploadPath, Buffer.alloc(0), "application/octet-stream");
+            clearTimeout(lt);
+            lsUploadStatus = lsUpload.status;
+        }
+        const lsDest = pathMod.join(lsRecv, "empty-0683.txt");
+        let lsSize = -1;
+        let lsNsOK = false;
+        if (fs.existsSync(lsDest)) {
+            lsSize = fs.statSync(lsDest).size;
+            const lst = fs.statSync(lsDest, {bigint: true});
+            const nsDiffLs = (a: bigint, b: string): bigint => {
+                const d = a - BigInt(b);
+                return d < BigInt(0) ? -d : d;
+            };
+            lsNsOK = nsDiffLs(lst.mtimeNs, LS_MT_NS) < BigInt(1000000) && nsDiffLs(lst.atimeNs, LS_AT_NS) < BigInt(1000000);
+        }
+        const lsStagingLeft = fs.existsSync(lsRecv) && fs.readdirSync(lsRecv).some((n: string) => n.startsWith(".syfe-temp-"));
+        rec("localsend_upload_finalize_e2e_async",
+            lsPrep.status === 200 && lsUploadStatus === 200 && lsSize === 0 && lsNsOK && !lsStagingLeft && lsTimer,
+            {prepStatus: lsPrep.status, uploadStatus: lsUploadStatus, lsSize, lsNsOK, lsStagingLeft, lsTimer,
+                files: fs.existsSync(lsRecv) ? fs.readdirSync(lsRecv) : []});
+    } catch (e: any) {
+        checks.push({name: "finalize0683_exception", ok: false, detail: String(e?.stack || e)});
+    } finally {
+        try { if (privId) incomingTransfers.delete(privId); } catch { /* 忽略 */ }
+        try { if (lsSessionId) { clearIncomingPendingTimer(lsSessionId); incomingTransfers.delete(lsSessionId); } } catch { /* 忽略 */ }
+        try { lsServer?.closeAllConnections?.(); } catch { /* 忽略 */ }
+        try { await new Promise<void>(resolve => { try { lsServer?.close?.(() => resolve()); } catch { resolve(); } }); } catch { /* 忽略 */ }
         if (tmpDir) {
             try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
         }

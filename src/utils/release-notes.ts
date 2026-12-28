@@ -252,6 +252,19 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.683",
+        title: "临时接收落盘、时间回写与收尾清理异步化",
+        body: [
+            "- 参考 Syncthing / LocalSend 的异步落盘、元数据回写与可取消清理行为（本次审计 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 581a252fd / 41437745c、LocalSend c9c3e3fc0 / 0ec50e582，上游无新增可迁移功能提交，本轮为插件自身审计）：0.6.681 已让接收流式写入与校验异步化、0.6.682 已把共享下载客户端落盘异步化，但私有 `/api/lan-sync/temp/upload` 与 LocalSend v2 `/upload` 在接收完成后的收尾仍在同步执行——`fs.mkdirSync` 建目录、`fs.writeFileSync` 创建 0 字节文件、`moveIntoPlaceAbs`（`renameSync/statSync/chmodSync/rmSync`）落盘、`applyTempMtimeAbs`（`statSync/utimesSync`）回写时间、完成/取消/失败时 `removeDirQuiet`（`rmSync`）清暂存目录，大文件、慢速网络盘或大量小文件场景下会阻塞主线程",
+            "- 新增 `writeLanTempEmptyFileAsync`：0 字节文件优先 `fs.promises.writeFile` 异步创建，不可用时回退 `writeFileSync` 或 `openSync/closeSync`，创建失败仍向调用方抛出真实错误",
+            "- 新增 `applyTempMtimeAsync`：优先 `fs.promises.stat({bigint:true})` / `fs.promises.stat` / `fs.promises.utimes` 异步回写 mtime/atime，逻辑与 `applyTempMtimeAbs` 一致（纳秒优先、仅提供一侧时间时保留另一侧已有精度、缺失/非法/失败静默忽略），`fs.promises` 不可用时回退同步实现",
+            "- 新增 `removeDirQuietAsync` 与 `tempDirReadyAsync`：本地暂存目录优先 `fs.promises.rm({recursive:true,force:true})`（共享存储走桥接、回退 `rmSync`、失败静默），接收目录与暂存目录改用 `ensureTempDirAsync` 异步创建并保留既有根目录/符号链接越界校验",
+            "- 私有临时传送与 LocalSend v2 两条接收路由的收尾统一接入异步辅助：目录创建改用 `ensureTempDirAsync`，0 字节文件改用 `writeLanTempEmptyFileAsync`，落盘统一 `await moveIntoPlaceAsync`，时间回写改用 `await applyTempMtimeAsync`，校验失败/大小不一致/中断时异步删除 `.part`，完成与取消收尾 `await removeDirQuietAsync`；LocalSend `discardCancelledUpload` 改为异步并在完成句柄/暂存清理后再响应 409；大小/校验和/幂等重传/错误文案与历史记录语义保持不变",
+            "- 新增 `lanTempFinalizeAsync0683ForTest` / `lanTempFinalizeAsync0683ForTestHook` 自检（桌面 7 项、移动端 1 项）：覆盖 API 形态、0 字节文件异步创建与同步回退及错误抛出、异步 mtime 回写（保留 atime 与纳秒精度）、时间回写同步回退与无效输入静默、暂存目录异步递归删除与同步回退、私有临时传送真实上传路由 0 字节文件异步落盘/时间回写/暂存清理、LocalSend v2 完整上传路由空文件异步落盘/纳秒时间回写/暂存清理",
+            "- 全部改动并入现有 `src/api/lan-sync-temp.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.682",
         title: "共享下载接收流式写入与落盘异步化",
         body: [
