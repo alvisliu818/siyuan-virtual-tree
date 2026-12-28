@@ -618,6 +618,7 @@ import {
     lanTempUploadConcurrency0721ForTest,
     lanTempPrivateUploadConcurrency0722ForTest,
     lanTempAgentUploadConsistency0723ForTest,
+    lanTempUploadCancelRace0724ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15137,6 +15138,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.724 私有临时上传取消竞态防护（存活/取消/过期/失败/完成/裁剪/替换状态判定）。 */
+    async lanTempUploadCancelRace0724ForTestHook(): Promise<any> {
+        const map = lanTempUploadCancelRace0724ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
 
     /** 测试用：0.6.723 移动端代理临时上传跳过拒绝、并发槽互斥与三次校验重试一致性。 */

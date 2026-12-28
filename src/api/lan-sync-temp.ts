@@ -222,6 +222,11 @@ function claimTempIncomingUploadSlot(state: LanTempIncomingState, index: number)
     return true;
 }
 
+/** 0.6.724：临时上传会话是否已不可继续提交（被取消/过期/失败/完成，或已被裁剪/替换出活动会话表）。 */
+function isTempUploadSessionDead(state: LanTempIncomingState): boolean {
+    return incomingTransfers.get(state.id) !== state || isTerminalTempStatus(state.status);
+}
+
 /** 0.6.723：已跳过文件的私有/代理上传统一预检响应（桌面私有协议与移动端代理 handler 共用）。 */
 function tempUploadSkippedError(state: LanTempIncomingState, index: number): {error: string; skipped: true; status: string} | null {
     const entry = state.files[index];
@@ -7004,6 +7009,47 @@ export function lanTempAgentUploadConsistency0723ForTest(): Record<string, boole
     return map;
 }
 
+/**
+ * 0.6.724：私有临时上传取消竞态防护测试钩子。
+ * 校验存活会话可继续提交、已取消/过期/失败/完成或被裁剪/替换出活动表的会话均不可再提交进度。
+ */
+export function lanTempUploadCancelRace0724ForTest(): Record<string, boolean> {
+    const make = (id: string, status: string) => ({id, status, files: [{rel: "a.bin", size: 4}], stagingDir: "x"}) as unknown as LanTempIncomingState;
+    const liveAccepted = make("race-accepted", "accepted");
+    const liveReceiving = make("race-receiving", "receiving");
+    const cancelled = make("race-cancelled", "cancelled");
+    const expired = make("race-expired", "expired");
+    const failed = make("race-failed", "failed");
+    const rejected = make("race-rejected", "rejected");
+    const completed = make("race-completed", "completed");
+    const removed = make("race-removed", "receiving");
+    const replaced = make("race-replaced", "receiving");
+    const replacement = make("race-replaced", "receiving");
+    for (const st of [liveAccepted, liveReceiving, cancelled, expired, failed, rejected, completed, replaced, replacement]) incomingTransfers.set(st.id, st);
+    incomingTransfers.delete(removed.id);
+    const map: Record<string, boolean> = {};
+    map.live_accepted_not_dead = isTempUploadSessionDead(liveAccepted) === false;
+    map.live_receiving_not_dead = isTempUploadSessionDead(liveReceiving) === false;
+    map.cancelled_is_dead = isTempUploadSessionDead(cancelled) === true;
+    map.expired_is_dead = isTempUploadSessionDead(expired) === true;
+    map.failed_is_dead = isTempUploadSessionDead(failed) === true;
+    map.rejected_is_dead = isTempUploadSessionDead(rejected) === true;
+    map.completed_is_dead = isTempUploadSessionDead(completed) === true;
+    map.pruned_removed_is_dead = isTempUploadSessionDead(removed) === true;
+    map.replaced_state_is_dead = isTempUploadSessionDead(replaced) === true;
+    for (const st of [liveAccepted, liveReceiving, cancelled, expired, failed, rejected, completed, replaced, replacement]) incomingTransfers.delete(st.id);
+    map.after_cancel_status_midflight_dead = (() => {
+        const st = make("race-midflight", "receiving");
+        incomingTransfers.set(st.id, st);
+        const before = isTempUploadSessionDead(st);
+        st.status = "cancelled";
+        const after = isTempUploadSessionDead(st);
+        incomingTransfers.delete(st.id);
+        return before === false && after === true;
+    })();
+    return map;
+}
+
 function emitTempChanged(plugin: any, id: string, kind: string, state?: LanTempIncomingState): void {
     if (state && state.status !== "pending") clearIncomingPendingTimer(id);
     syncIncomingAwakeHold(state);
@@ -8681,6 +8727,13 @@ export async function handleLanTempRequest(
                     await updateTempHashSlicedAsync(state.hashes[index]!, chunk);
                 }
             }
+            // 0.6.724：取消/过期可能发生在异步限速、磁盘检查、分片写入或哈希更新的 await 期间；
+            // 提交进度前必须重新确认会话仍存活，防止把已取消会话改回 receiving/继续写入或重建已被移除的暂存目录。
+            if (isTempUploadSessionDead(state)) {
+                scheduleRemoveDirQuiet(state.stagingDir);
+                json(res, 409, {error: "Transfer cancelled", status: state.status});
+                return;
+            }
             const newSize = currentSize + chunk.length;
             state.fileWritten[index] = newSize;
             state.receivedBytes = state.fileWritten.reduce((n, v) => n + Math.max(0, Number(v) || 0), 0);
@@ -8746,6 +8799,12 @@ export async function handleLanTempRequest(
                     await writeLanTempEmptyFileAsync(fs, partAbs);
                 }
                 await lanTempAssertNativePathWithinRootAsync(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
+                // 0.6.724：目标目录解析/同名探测期间可能收到取消，落盘改名之前再次确认会话存活。
+                if (isTempUploadSessionDead(state)) {
+                    scheduleRemoveDirQuiet(state.stagingDir);
+                    json(res, 409, {error: "Transfer cancelled", status: state.status});
+                    return;
+                }
                 await moveIntoPlaceAsync(fs, partAbs, dest.abs, dest.overwrite);
                 await applyTempMtimeAsync(fs, dest.abs, entry.mtimeMs, entry.atimeMs, entry.mtimeNs, entry.atimeNs);
                 const savedFile: LanTempSavedFile = {
@@ -12985,6 +13044,12 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                     await updateTempHashSlicedAsync(state.hashes[index]!, chunk);
                 }
             }
+            // 0.6.724：移动端代理同样在异步限速/共享写入/哈希更新的 await 后重新确认会话存活，
+            // 避免取消后仍把分片计入进度、重建暂存或把已取消会话覆盖为 completed。
+            if (isTempUploadSessionDead(state)) {
+                await removeDirQuietPathAsync(state.stagingDir);
+                return {...tempAgentError(409, "Transfer cancelled"), status: state.status};
+            }
             const newSize = currentSize + chunk.length;
             state.fileWritten[index] = newSize;
             state.receivedBytes = state.fileWritten.reduce((n, v) => n + Math.max(0, Number(v) || 0), 0);
@@ -13019,6 +13084,11 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                         await sharedMkdir(state.stagingDir);
                         await sharedWriteRange(partVPath, 0, new Uint8Array(0), 0);
                     }
+                }
+                // 0.6.724：移动端共享目录目标解析/空文件补齐期间可能已被取消，改名落盘前再次确认会话存活。
+                if (isTempUploadSessionDead(state)) {
+                    await removeDirQuietPathAsync(state.stagingDir);
+                    return {...tempAgentError(409, "Transfer cancelled"), status: state.status};
                 }
                 await moveIntoPlaceShared(partVPath, dest.vpath, dest.overwrite);
                 await applyTempMtimeShared(dest.vpath, entry.size, entry.mtimeMs);

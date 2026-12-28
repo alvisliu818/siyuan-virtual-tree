@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.724",
+        title: "私有临时上传取消竞态防护",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 取消后不得继续写入语义（复核参考仓库无新增可迁移提交）：私有临时协议 /api/lan-sync/temp/upload 与移动端代理 tempUpload 在异步限速、磁盘检查、分片写入、哈希更新或目标目录解析期间若会话被取消/过期/裁剪，恢复后仍会提交 fileWritten/receivedBytes、重建已被移除的暂存目录，甚至把 cancelled 会话覆盖为 completed 或落盘文件",
+            "- 修复：src/api/lan-sync-temp.ts 新增 isTempUploadSessionDead（活动会话表身份一致且非终态才存活），桌面私有上传在分片/哈希 await 后提交进度前、解析目标后改名落盘前两次复查；移动端代理 tempUpload 在共享写入/哈希 await 后与共享改名落盘前同样复查，失效则清理暂存并返回 409 Transfer cancelled（不再推进进度或覆盖取消状态）",
+            "- 测试钩子：新增 lanTempUploadCancelRace0724ForTestHook（桌面与移动端均 10 项：live_accepted_not_dead、live_receiving_not_dead、cancelled_is_dead、expired_is_dead、failed_is_dead、rejected_is_dead、completed_is_dead、pruned_removed_is_dead、replaced_state_is_dead、after_cancel_status_midflight_dead）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.723",
         title: "移动端代理临时上传一致性",
         body: [
