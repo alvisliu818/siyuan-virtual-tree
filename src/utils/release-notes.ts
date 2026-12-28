@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.675",
+        title: "局域网 HTTP 长时上传超时修正与空闲连接回收",
+        body: [
+            "- 参考 Syncthing / LocalSend 的流式上传与连接保活行为（本次审计 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 581a252fd / 41437745c、LocalSend c9c3e3fc0 / 0ec50e582，上游无新增可迁移功能提交）：修正 Node 默认 5 分钟整请求总时限 `requestTimeout=300000` 会误杀大文件/慢速流式上传的问题",
+            "- 统一配置局域网同步 HTTP 服务与网页互传 HTTPS 旁路服务：关闭整请求总时限（`requestTimeout=0`），保留 30 秒请求头超时（`headersTimeout=30000`）与 120 秒连接空闲超时（`timeout=120000`），持续写入的流式上传、分片续传、长时下载与带心跳的 WebSocket 不会被中断，真正空闲的连接自动回收；保留既有 TCP noDelay 与 60 秒 keepalive",
+            "- 新增 `configureLanHttpServerTimeouts`、`snapshotLanHttpServerTimeouts` 与 `lanSyncHttpTimeouts0675ForTest` / `lanSyncHttpTimeouts0675ForTestHook` 自检（桌面 9 项、移动端 3 项）：覆盖模拟服务配置、空值保护、部分属性不可写兜底、默认/修正后慢上传对照、空闲连接回收、WebSocket 心跳保活与同步 HTTP/HTTPS 实际服务超时快照",
+            "- 全部改动并入现有 `src/api/lan-sync.ts` 与 `src/index.ts`，未新增模块目录或独立插件；完成类型检查、四套 production 构建及独立测试库桌面/安卓模拟器实测",
+        ].join("\n"),
+    },
+    {
         version: "0.6.674",
         title: "临时收发纳秒级时间戳保真（参考 LocalSend ff2995c9）",
         body: [

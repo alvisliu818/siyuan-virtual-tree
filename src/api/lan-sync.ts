@@ -4931,6 +4931,47 @@ export function tuneLanHttpAcceptedSocket(socket: any): boolean {
     } catch { /* 忽略单个设置失败 */ }
     return tuned;
 }
+// 0.6.675 局域网 HTTP 超时加固（参考 Syncthing / LocalSend 的流式上传：不限制单请求总时长，只回收真正空闲的连接）：
+// Node 18+ 的 http.Server 默认 requestTimeout=300000（5 分钟）会按“从请求开始到请求体收完”的总时长中止大文件/慢速上传
+// （典型场景：LocalSend v2 /upload、网页互传单文件上传、共享下载的慢速链路），返回 408 并断连。
+// 关闭总请求超时，同时限制请求头读取时间（30 秒）和连接空闲时间（120 秒，数据/响应/WebSocket 心跳活动会刷新），
+// 既允许大文件持续传输数小时，也能及时回收真正卡死的半开或慢速连接。
+export const LAN_HTTP_HEADERS_TIMEOUT_MS = 30000;
+export const LAN_HTTP_IDLE_TIMEOUT_MS = 120000;
+export function configureLanHttpServerTimeouts(srv: any): boolean {
+    if (!srv || (typeof srv !== "object" && typeof srv !== "function")) return false;
+    let configured = false;
+    try { srv.requestTimeout = 0; configured = true; } catch { /* 忽略 */ }
+    try { srv.headersTimeout = LAN_HTTP_HEADERS_TIMEOUT_MS; configured = true; } catch { /* 忽略 */ }
+    try { srv.timeout = LAN_HTTP_IDLE_TIMEOUT_MS; configured = true; } catch { /* 忽略 */ }
+    return configured;
+}
+export interface LanHttpServerTimeoutSnapshot {
+    requestTimeout: number;
+    headersTimeout: number;
+    timeout: number;
+    keepAliveTimeout: number;
+}
+function snapshotLanHttpServerTimeouts(srv: any): LanHttpServerTimeoutSnapshot | null {
+    if (!srv) return null;
+    try {
+        return {
+            requestTimeout: Number(srv.requestTimeout),
+            headersTimeout: Number(srv.headersTimeout),
+            timeout: Number(srv.timeout),
+            keepAliveTimeout: Number(srv.keepAliveTimeout),
+        };
+    } catch {
+        return null;
+    }
+}
+/** 测试用：读取当前局域网同步 HTTP 与第三方互传 HTTPS 旁路的超时配置。 */
+export function getLanSyncHttpServerTimeoutSnapshotForTest(): {http: LanHttpServerTimeoutSnapshot | null; https: LanHttpServerTimeoutSnapshot | null} {
+    return {
+        http: snapshotLanHttpServerTimeouts(server),
+        https: snapshotLanHttpServerTimeouts(localSendHttpsServer),
+    };
+}
 export interface LanHttpConnectionLimitStats {
     total: number;
     maxTotal: number;
@@ -10207,6 +10248,7 @@ async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, li
         recordLanVerbose("server", `局域网互传 HTTPS 旁路创建失败: ${msg}`);
         return;
     }
+    configureLanHttpServerTimeouts(srv);
     attachLanHttpConnectionLimit(srv);
     attachLanServerClientErrorGuard(srv, {label: "localsend-https"});
     srv.on("secureConnection", (socket: any) => {
@@ -10374,6 +10416,7 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
     };
     const srv = http.createServer(onRequest);
     server = srv;
+    configureLanHttpServerTimeouts(srv);
     attachLanSyncExpectContinueGuard(srv, onRequest);
     attachLanHttpConnectionLimit(srv);
     attachLanServerClientErrorGuard(srv, {label: "lan-sync-http"});
@@ -27323,4 +27366,282 @@ export async function lanSyncIntroducerUntrusted0648ForTest(): Promise<any> {
         record("introducer_untrusted_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
+}
+/**
+ * 0.6.675 自检：局域网 HTTP 长时上传超时修正与空闲连接回收（参考 Syncthing / LocalSend 流式上传）。
+ * 验证关闭 Node 默认 5 分钟整请求超时后，持续有数据的慢速大文件上传不再被 408 中断；
+ * 同时空闲超时仍会回收卡死连接、WebSocket 周期心跳可保持连接不超时。
+ */
+export async function lanSyncHttpTimeouts0675ForTest(): Promise<{
+    name: string;
+    ok: boolean;
+    skipped: boolean;
+    platform: string;
+    total: number;
+    failed: string[];
+    checks: Array<{name: string; pass: boolean; detail?: string}>;
+}> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const add = (name: string, pass: boolean, detail?: string): void => { checks.push({name, pass: pass === true, ...(detail ? {detail} : {})}); };
+    const finish = (skipped: boolean, platform: string) => {
+        const failed = checks.filter(c => !c.pass).map(c => c.name);
+        return {name: "lanSyncHttpTimeouts0675", ok: failed.length === 0, skipped, platform, total: checks.length, failed, checks};
+    };
+
+    // 1) 纯逻辑：配置函数对普通/局部失败 mock 均安全生效
+    try {
+        const fake: any = {};
+        const configured = configureLanHttpServerTimeouts(fake);
+        add("configure_timeouts_on_server_mock",
+            configured === true
+            && fake.requestTimeout === 0
+            && fake.headersTimeout === LAN_HTTP_HEADERS_TIMEOUT_MS
+            && fake.timeout === LAN_HTTP_IDLE_TIMEOUT_MS
+            && LAN_HTTP_HEADERS_TIMEOUT_MS === 30000
+            && LAN_HTTP_IDLE_TIMEOUT_MS === 120000,
+            JSON.stringify(fake));
+        add("configure_timeouts_null_and_undefined_safe",
+            configureLanHttpServerTimeouts(null) === false
+            && configureLanHttpServerTimeouts(undefined) === false
+            && configureLanHttpServerTimeouts(0) === false,
+            "null/undefined/primitive return false");
+        const partial: any = {};
+        Object.defineProperty(partial, "requestTimeout", {set() { throw new Error("requestTimeout readonly"); }, configurable: true});
+        Object.defineProperty(partial, "headersTimeout", {set() { throw new Error("headersTimeout readonly"); }, configurable: true});
+        const partialOk = configureLanHttpServerTimeouts(partial) === true
+            && partial.timeout === LAN_HTTP_IDLE_TIMEOUT_MS;
+        add("configure_timeouts_partial_setter_failure", partialOk, JSON.stringify({timeout: partial.timeout}));
+    } catch (e: any) {
+        add("configure_timeouts_pure_exception", false, String(e?.stack || e));
+    }
+
+    const nreq = getNativeRequire();
+    const http = nreq?.("http");
+    const net = nreq?.("net");
+    if (!http?.createServer || !net?.connect) {
+        return finish(true, "mobile");
+    }
+// Electron 隐藏/后台窗口会节流渲染进程计时器，耗时探针放到独立 Node 子进程（同可执行文件 + ELECTRON_RUN_AS_NODE=1）执行，保证计时与网络事件不被页面节流
+    const timeoutProbeKey = "__LAN_HTTP_TIMEOUT_PROBE__";
+    const timeoutProbeScript = String.raw`
+const http = require("http");
+const net = require("net");
+const listen = (srv) => new Promise((resolve, reject) => {
+    const onErr = (e) => reject(e);
+    srv.once("error", onErr);
+    srv.listen(0, "127.0.0.1", () => {
+        try { srv.removeListener("error", onErr); } catch (e) {}
+        resolve(srv.address().port);
+    });
+});
+const closeSrv = (srv) => new Promise((resolve) => {
+    let done = false;
+    const fin = () => { if (done) return; done = true; resolve(); };
+    try { srv.close(() => fin()); } catch (e) { fin(); }
+    setTimeout(fin, 300);
+});
+const slowProbe = (configured) => new Promise((resolve) => {
+    const started = Date.now();
+    const srv = http.createServer((req, res) => {
+        let n = 0;
+        req.on("data", (c) => { n += c.length; });
+        req.on("end", () => {
+            try { res.writeHead(200, {"Content-Type": "text/plain", "Connection": "close", "Content-Length": "5"}); res.end("ok:" + n); } catch (e) {}
+        });
+        req.on("error", () => {});
+        res.on("error", () => {});
+    });
+    let checkIntervalSupported = true;
+    if (configured) {
+        srv.requestTimeout = 0;
+        srv.headersTimeout = 30000;
+        srv.timeout = 120000;
+        srv.timeout = 500;
+        try { srv.connectionsCheckingInterval = 20; } catch (e) {}
+    } else {
+        srv.requestTimeout = 150;
+        srv.headersTimeout = 150;
+        srv.timeout = 0;
+        try { srv.connectionsCheckingInterval = 40; checkIntervalSupported = srv.connectionsCheckingInterval === 40; } catch (e) { checkIntervalSupported = false; }
+    }
+    let sock = null;
+    let finished = false;
+    const finish = (status, hasOk) => {
+        if (finished) return;
+        finished = true;
+        try { if (sock) sock.destroy(); } catch (e) {}
+        closeSrv(srv).then(() => resolve({status, hasOk, elapsedMs: Date.now() - started, checkIntervalSupported}));
+    };
+    listen(srv).then((port) => {
+        sock = net.connect(port, "127.0.0.1", () => {
+            try {
+                sock.write("POST /slow-upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 10\r\nConnection: close\r\n\r\n");
+                const schedule = configured ? [80, 160, 240, 320, 400, 480, 560, 640, 720, 800] : [100, 300];
+                const chunks = configured ? ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"] : ["12345", "67890"];
+                schedule.forEach((ms, i) => setTimeout(() => {
+                    if (sock && !sock.destroyed && !finished) {
+                        try { sock.write(chunks[i]); } catch (e) {}
+                    }
+                }, ms));
+            } catch (e) {}
+        });
+        let out = "";
+        sock.on("data", (d) => { out += d.toString("utf8"); });
+        sock.on("error", () => {});
+        sock.on("close", () => finish(out.split("\r\n")[0] || "", out.indexOf("ok:10") >= 0));
+        setTimeout(() => finish(out.split("\r\n")[0] || "(timeout)", out.indexOf("ok:10") >= 0), 3000);
+    }).catch((e) => finish("(listen-error: " + String((e && e.message) || e) + ")", false));
+});
+const stalledProbe = () => new Promise((resolve) => {
+    const started = Date.now();
+    const srv = http.createServer((req, res) => {
+        req.on("data", () => {});
+        req.on("error", () => {});
+        res.on("error", () => {});
+    });
+    srv.requestTimeout = 0;
+    srv.headersTimeout = 30000;
+    srv.timeout = 120000;
+    srv.timeout = 300;
+    let sock = null;
+    let done = false;
+    const fin = (closed, status) => {
+        if (done) return;
+        done = true;
+        try { if (sock) sock.destroy(); } catch (e) {}
+        closeSrv(srv).then(() => resolve({closed, elapsedMs: Date.now() - started, status}));
+    };
+    listen(srv).then((port) => {
+        sock = net.connect(port, "127.0.0.1", () => {
+            try { sock.write("POST /stalled-upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 10\r\n\r\n123"); } catch (e) {}
+        });
+        let out = "";
+        sock.on("data", (d) => { out += d.toString("utf8"); });
+        sock.on("error", () => {});
+        sock.on("close", () => fin(true, out.split("\r\n")[0] || ""));
+        setTimeout(() => fin(false, out.split("\r\n")[0] || "(timeout)"), 1800);
+    }).catch((e) => fin(false, "listen-error: " + String((e && e.message) || e)));
+});
+const wsProbe = () => new Promise((resolve) => {
+    const srv = http.createServer((req, res) => { try { res.writeHead(404); res.end(); } catch (e) {} });
+    srv.requestTimeout = 0;
+    srv.headersTimeout = 30000;
+    srv.timeout = 120000;
+    srv.timeout = 500;
+    let serverSocket = null;
+    let interval = null;
+    let clientSocket = null;
+    let done = false;
+    let out = "";
+    const fin = (status101, stayedOpen, pingsSeen) => {
+        if (done) return;
+        done = true;
+        if (interval) clearInterval(interval);
+        try { if (clientSocket) clientSocket.destroy(); } catch (e) {}
+        try { if (serverSocket) serverSocket.destroy(); } catch (e) {}
+        closeSrv(srv).then(() => resolve({status101, stayedOpen, pingsSeen}));
+    };
+    srv.on("upgrade", (req, socket) => {
+        serverSocket = socket;
+        socket.on("data", () => {});
+        socket.on("error", () => {});
+        try { socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"); } catch (e) {}
+        interval = setInterval(() => {
+            try { if (!socket.destroyed) socket.write("ping-frame"); } catch (e) {}
+        }, 100);
+    });
+    listen(srv).then((port) => {
+        clientSocket = net.connect(port, "127.0.0.1", () => {
+            try { clientSocket.write("GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"); } catch (e) {}
+        });
+        clientSocket.on("data", (d) => {
+            out += d.toString("utf8");
+            if (out.indexOf("HTTP/1.1 101") >= 0) {
+                try { if (!clientSocket.destroyed) clientSocket.write("pong-frame"); } catch (e) {}
+            }
+        });
+        clientSocket.on("error", () => {});
+        setTimeout(() => {
+            const alive = !!clientSocket && !clientSocket.destroyed && !!serverSocket && !serverSocket.destroyed;
+            const pings = (out.match(/ping-frame/g) || []).length;
+            fin(out.indexOf("HTTP/1.1 101") === 0, alive && pings >= 3, pings);
+        }, 1500);
+    }).catch(() => fin(false, false, 0));
+});
+(async () => {
+    const results = await Promise.all([slowProbe(false), slowProbe(true), stalledProbe(), wsProbe()]);
+    console.log("${timeoutProbeKey}" + JSON.stringify({defaultContrast: results[0], configuredUpload: results[1], stalledUpload: results[2], wsHeartbeat: results[3]}));
+    process.exit(0);
+})().catch((e) => {
+    console.log("${timeoutProbeKey}" + JSON.stringify({error: String((e && e.stack) || e)}));
+    process.exit(0);
+});
+`;
+    let timeoutProbe: any = null;
+    let timeoutProbeError = "";
+    try {
+        const cp = nreq?.("child_process");
+        if (!cp?.spawnSync) {
+            timeoutProbeError = "child_process.spawnSync unavailable";
+        } else {
+            const probeRes = cp.spawnSync(process.execPath, ["-e", timeoutProbeScript], {
+                env: {...process.env, ELECTRON_RUN_AS_NODE: "1"},
+                encoding: "utf8",
+                timeout: 12000,
+                windowsHide: true,
+                stdio: ["ignore", "pipe", "pipe"],
+            });
+            const stdout = String(probeRes?.stdout || "");
+            const stderr = String(probeRes?.stderr || "");
+            const line = stdout.split(/\r?\n/).find((l: string) => l.startsWith(timeoutProbeKey));
+            if (line) {
+                timeoutProbe = JSON.parse(line.slice(timeoutProbeKey.length));
+            } else {
+                timeoutProbeError = "child status=" + String(probeRes?.status)
+                    + " signal=" + String(probeRes?.signal)
+                    + " error=" + String(probeRes?.error?.message || "")
+                    + " stderr=" + stderr.slice(0, 160)
+                    + " stdout=" + stdout.slice(0, 160);
+            }
+        }
+    } catch (e: any) {
+        timeoutProbeError = String((e && e.stack) || e);
+    }
+    if (!timeoutProbe || timeoutProbe.error) {
+        const detail = timeoutProbe && timeoutProbe.error ? String(timeoutProbe.error) : (timeoutProbeError || "no probe result");
+        add("default_request_timeout_408_contrast", false, detail);
+        add("configured_long_active_upload_succeeds", false, detail);
+        add("stalled_upload_closed_by_idle_timeout", false, detail);
+        add("websocket_heartbeat_survives_idle_timeout", false, detail);
+    } else {
+        const slowDefault = timeoutProbe.defaultContrast || {};
+        const slowConfigured = timeoutProbe.configuredUpload || {};
+        const stalledResult = timeoutProbe.stalledUpload || {};
+        const wsResult = timeoutProbe.wsHeartbeat || {};
+        // 2) 复现 Node 默认整请求超时：慢速上传总时长超过 requestTimeout 会被 408 中断
+        add("default_request_timeout_408_contrast",
+            slowDefault.checkIntervalSupported === false || String(slowDefault.status || "").includes("408"),
+            JSON.stringify(slowDefault));
+        // 3) 配置后：禁用整请求总时限，持续有数据的上传即使总时长远超 requestTimeout 仍成功完成（空闲计时按活动刷新）
+        add("configured_long_active_upload_succeeds",
+            String(slowConfigured.status || "").includes("200") && slowConfigured.hasOk === true && Number(slowConfigured.elapsedMs || 0) >= 500,
+            JSON.stringify(slowConfigured));
+        // 4) 卡死连接（发送一半请求体后无数据）按空闲超时关闭，不会永久占用连接名额
+        add("stalled_upload_closed_by_idle_timeout",
+            stalledResult.closed === true && Number(stalledResult.elapsedMs || 0) < 1500,
+            JSON.stringify(stalledResult));
+        // 5) WebSocket 升级后仍有周期心跳与客户端 pong 时不会被空闲超时误断（排查 30s 心跳 < 120s 空闲阈值）
+        add("websocket_heartbeat_survives_idle_timeout",
+            wsResult.status101 === true && wsResult.stayedOpen === true && Number(wsResult.pingsSeen || 0) >= 3,
+            JSON.stringify(wsResult));
+    }
+
+    // 6) 正在运行的同步 HTTP 与 HTTPS 旁路服务已应用超时配置（未启动时跳过该子项）
+    const live = getLanSyncHttpServerTimeoutSnapshotForTest();
+    const liveOk = (snap: LanHttpServerTimeoutSnapshot | null): boolean => !snap
+        || (snap.requestTimeout === 0 && snap.headersTimeout === LAN_HTTP_HEADERS_TIMEOUT_MS && snap.timeout === LAN_HTTP_IDLE_TIMEOUT_MS);
+    add("live_http_server_timeouts", liveOk(live.http), JSON.stringify(live.http));
+    add("live_https_server_timeouts", liveOk(live.https), JSON.stringify(live.https));
+
+    return finish(false, "desktop");
 }
