@@ -73,6 +73,13 @@ export const LAN_TEMP_WEB_UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024;
 // 参考 LocalSend pin.rs：同一 IP 连续 3 次 PIN 错误后暂时拒绝（429），成功一次即清零；
 // 额外加 5 分钟窗口避免永久锁死。
 const TEMP_PIN_MAX_ATTEMPTS = 3;
+// 参考 Syncthing 987e63117：网页互传 PIN 验证通过后建立 HttpOnly 会话 Cookie，路径/有效期可配置；
+// 默认 7 天，0/空恢复默认，负数永不过期（Max-Age=2147483647），同时最多保留 25 个活跃会话。
+export const LAN_TEMP_WEB_SESSION_COOKIE = "syfe_web_session";
+export const LAN_TEMP_WEB_SESSION_MAX_ACTIVE = 25;
+export const LAN_TEMP_WEB_SESSION_DEFAULT_DURATION_SEC = 7 * 24 * 60 * 60;
+export const LAN_TEMP_WEB_SESSION_MAX_AGE_NO_EXPIRY = 2147483647;
+const LAN_TEMP_WEB_SESSION_PATH_MAX = 512;
 
 /** 纯 JS UTF-8 字节数（移动端 WebView 没有 Buffer，文件名截断与文本消息体积都依赖它）。 */
 function tempUtf8ByteLength(value: string): number {
@@ -2120,6 +2127,228 @@ const tempPinFailures = new Map<string, {count: number; firstAt: number}>();
 /** 测试/清理用：清空 PIN 失败计数。 */
 export function resetLanTempPinFailures(): void {
     tempPinFailures.clear();
+}
+
+// ===== 网页互传 PIN 会话 Cookie（参考 Syncthing 987e63117：SessionCookiePath / SessionCookieDuration） =====
+
+type LanTempWebSessionEntry = {
+    expiresAt: number;
+    pinTag: string;
+};
+
+const tempWebSessions = new Map<string, LanTempWebSessionEntry>();
+let tempWebSessionNowForTest: number | null = null;
+
+function tempWebSessionNow(): number {
+    return tempWebSessionNowForTest === null ? Date.now() : tempWebSessionNowForTest;
+}
+
+/** 规范化网页互传会话 Cookie 路径：留空/非法回退 "/"，允许相对形式自动补前导斜杠，最多 512 字符。 */
+export function normalizeLanTempWebSessionCookiePath(raw: any): string {
+    const value = String(raw ?? "").trim();
+    if (!value) return "/";
+    if (value.length > LAN_TEMP_WEB_SESSION_PATH_MAX) return "/";
+    if (!/^[\x21-\x7e]+$/.test(value) || /[;?#"\\]/.test(value)) return "/";
+    return value.startsWith("/") ? value : `/${value}`;
+}
+
+/** 规范化网页互传会话有效期（秒）：默认 7 天；0/空/非法回退默认；负数永不过期（保存为 -1）；上限 2147483647。 */
+export function normalizeLanTempWebSessionDurationSec(raw: any): number {
+    if (raw === undefined || raw === null || raw === "") return LAN_TEMP_WEB_SESSION_DEFAULT_DURATION_SEC;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return LAN_TEMP_WEB_SESSION_DEFAULT_DURATION_SEC;
+    if (n < 0) return -1;
+    if (n === 0) return LAN_TEMP_WEB_SESSION_DEFAULT_DURATION_SEC;
+    const i = Math.floor(n);
+    if (i < 1) return LAN_TEMP_WEB_SESSION_DEFAULT_DURATION_SEC;
+    return Math.min(LAN_TEMP_WEB_SESSION_MAX_AGE_NO_EXPIRY, i);
+}
+
+export function lanTempWebSessionCookiePath(plugin: any): string {
+    return normalizeLanTempWebSessionCookiePath(configOf(plugin).lanTempWebSessionCookiePath);
+}
+
+export function lanTempWebSessionDurationSec(plugin: any): number {
+    return normalizeLanTempWebSessionDurationSec(configOf(plugin).lanTempWebSessionDurationSec);
+}
+
+function tempWebSessionPinTag(pin: string): string {
+    let hash = 2166136261;
+    for (let i = 0; i < pin.length; i++) {
+        hash ^= pin.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    return `${(hash >>> 0).toString(16)}:${pin.length}`;
+}
+
+function randomLanTempWebSessionToken(): string {
+    const bytes = new Uint8Array(32);
+    let filled = false;
+    try {
+        const cryptoObj = (globalThis as any)?.crypto;
+        if (cryptoObj && typeof cryptoObj.getRandomValues === "function") {
+            cryptoObj.getRandomValues(bytes);
+            filled = true;
+        }
+    } catch { /* 回退到 Math.random 组合 */ }
+    if (!filled) {
+        for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256) & 0xff;
+    }
+    let out = "";
+    for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, "0");
+    return out;
+}
+
+function parseLanTempCookieHeader(header: any): Record<string, string> {
+    const out: Record<string, string> = {};
+    const raw = Array.isArray(header) ? header.join("; ") : String(header ?? "");
+    for (const part of raw.split(";")) {
+        const index = part.indexOf("=");
+        if (index <= 0) continue;
+        const name = part.slice(0, index).trim();
+        if (!name) continue;
+        let value = part.slice(index + 1).trim();
+        if (value.length >= 2 && value.startsWith("\"") && value.endsWith("\"")) value = value.slice(1, -1);
+        out[name] = value;
+    }
+    return out;
+}
+
+function appendLanTempSetCookieHeader(res: any, cookie: string): void {
+    if (!res || typeof res.setHeader !== "function") return;
+    try {
+        if (res.headersSent === true) return;
+        const prev = typeof res.getHeader === "function" ? res.getHeader("Set-Cookie") : undefined;
+        if (prev === undefined || prev === null || prev === "") {
+            res.setHeader("Set-Cookie", cookie);
+        } else if (Array.isArray(prev)) {
+            res.setHeader("Set-Cookie", [...prev, cookie]);
+        } else {
+            res.setHeader("Set-Cookie", [String(prev), cookie]);
+        }
+    } catch { /* 无法写入响应头时不影响当前请求本身 */ }
+}
+
+function buildLanTempWebSessionCookieHeader(token: string, path: string, durationSec: number, secure: boolean): string {
+    const maxAge = durationSec < 0 ? LAN_TEMP_WEB_SESSION_MAX_AGE_NO_EXPIRY : durationSec;
+    return `${LAN_TEMP_WEB_SESSION_COOKIE}=${token}; Path=${path}; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`;
+}
+
+function tempRequestIsSecure(req: any): boolean {
+    return req?.socket?.__syfeTlsVerified === true || req?.socket?.encrypted === true;
+}
+
+function pruneLanTempWebSessions(now: number): void {
+    for (const [token, entry] of Array.from(tempWebSessions.entries())) {
+        if (entry.expiresAt !== 0 && entry.expiresAt <= now) tempWebSessions.delete(token);
+    }
+    while (tempWebSessions.size > LAN_TEMP_WEB_SESSION_MAX_ACTIVE) {
+        const first = tempWebSessions.keys().next().value;
+        if (!first) break;
+        tempWebSessions.delete(first);
+    }
+}
+
+function createLanTempWebSession(plugin: any, now: number = tempWebSessionNow()): {token: string; durationSec: number} {
+    pruneLanTempWebSessions(now);
+    while (tempWebSessions.size >= LAN_TEMP_WEB_SESSION_MAX_ACTIVE) {
+        const first = tempWebSessions.keys().next().value;
+        if (!first) break;
+        tempWebSessions.delete(first);
+    }
+    const durationSec = lanTempWebSessionDurationSec(plugin);
+    const token = randomLanTempWebSessionToken();
+    tempWebSessions.set(token, {
+        pinTag: tempWebSessionPinTag(lanTempWebSharePin(plugin)),
+        expiresAt: durationSec < 0 ? 0 : now + durationSec * 1000,
+    });
+    return {token, durationSec};
+}
+
+function validateLanTempWebSession(plugin: any, req: any, now: number = tempWebSessionNow()): {ok: boolean; token?: string} {
+    const token = parseLanTempCookieHeader(req?.headers?.cookie)[LAN_TEMP_WEB_SESSION_COOKIE];
+    if (!lanTempWebShareEnabled(plugin) || !lanTempWebSharePin(plugin)) {
+        if (token) tempWebSessions.delete(token);
+        return {ok: false};
+    }
+    if (!token) return {ok: false};
+    const entry = tempWebSessions.get(token);
+    if (!entry) return {ok: false};
+    if (entry.expiresAt !== 0 && entry.expiresAt <= now) {
+        tempWebSessions.delete(token);
+        return {ok: false};
+    }
+    if (entry.pinTag !== tempWebSessionPinTag(lanTempWebSharePin(plugin))) {
+        tempWebSessions.delete(token);
+        return {ok: false};
+    }
+    const durationSec = lanTempWebSessionDurationSec(plugin);
+    entry.expiresAt = durationSec < 0 ? 0 : now + durationSec * 1000;
+    return {ok: true, token};
+}
+
+function issueLanTempWebSessionCookie(plugin: any, req: any, res: any, created: {token: string; durationSec: number}): void {
+    const path = lanTempWebSessionCookiePath(plugin);
+    const cookie = buildLanTempWebSessionCookieHeader(created.token, path, created.durationSec, tempRequestIsSecure(req));
+    appendLanTempSetCookieHeader(res, cookie);
+}
+
+/**
+ * 网页互传 PIN / 会话鉴权：返回 null 表示通过；否则返回与 verifyLanTempPin 一致的错误对象。
+ * - 显式提供 PIN 时仍按 verifyLanTempPin 校验（错误 PIN 不会因已有会话被放行）；
+ * - 未提供 PIN 时，只有网页互传开启、当前 PIN 仍有效且 Cookie 会话未过期/未因改 PIN 失效才放行；
+ * - 通过显式 PIN 且尚无有效会话时签发会话 Cookie（HttpOnly; SameSite=Lax；HTTPS 时加 Secure）。
+ */
+export function authorizeLanTempWebSharePin(plugin: any, req: any, res: any, providedRaw: unknown, remoteAddr: string): {status: number; error: string; pinRequired?: boolean} | null {
+    const required = lanTempWebSharePin(plugin);
+    if (!required) return null;
+    const existing = validateLanTempWebSession(plugin, req);
+    const provided = normalizeLanTempPin(providedRaw);
+    if (!provided) {
+        if (existing.ok) return null;
+        return verifyLanTempPin(plugin, providedRaw, remoteAddr, "web");
+    }
+    const pinError = verifyLanTempPin(plugin, providedRaw, remoteAddr, "web");
+    if (pinError) return pinError;
+    if (existing.ok || !lanTempWebShareEnabled(plugin)) return null;
+    issueLanTempWebSessionCookie(plugin, req, res, createLanTempWebSession(plugin));
+    return null;
+}
+
+/** 清除全部网页互传浏览器会话（设置页按钮 / 测试钩子）。 */
+export function clearLanTempWebSessions(): void {
+    tempWebSessions.clear();
+}
+
+/** 诊断与设置页展示用的网页互传会话统计（不含 Cookie 值）。 */
+export function getLanTempWebSessionStats(plugin?: any): {
+    cookieName: string;
+    path: string;
+    durationSec: number;
+    defaultDurationSec: number;
+    noExpiry: boolean;
+    activeSessions: number;
+    maxActiveSessions: number;
+    webShareEnabled: boolean;
+    pinRequired: boolean;
+} {
+    const now = tempWebSessionNow();
+    pruneLanTempWebSessions(now);
+    const durationSec = normalizeLanTempWebSessionDurationSec(configOf(plugin).lanTempWebSessionDurationSec);
+    const webShareEnabled = lanTempWebShareEnabled(plugin);
+    const pinRequired = !!lanTempWebSharePin(plugin);
+    if (!webShareEnabled || !pinRequired) tempWebSessions.clear();
+    return {
+        cookieName: LAN_TEMP_WEB_SESSION_COOKIE,
+        path: normalizeLanTempWebSessionCookiePath(configOf(plugin).lanTempWebSessionCookiePath),
+        durationSec,
+        defaultDurationSec: LAN_TEMP_WEB_SESSION_DEFAULT_DURATION_SEC,
+        noExpiry: durationSec < 0,
+        activeSessions: tempWebSessions.size,
+        maxActiveSessions: LAN_TEMP_WEB_SESSION_MAX_ACTIVE,
+        webShareEnabled,
+        pinRequired,
+    };
 }
 
 // ===== 接收历史（参考 LocalSend ReceiveHistoryEntry，持久化 localStorage） =====
@@ -6748,6 +6977,7 @@ export function resetLanTempState(): void {
     localSendV3NonceState.generated.clear();
     localSendV3NonceState.lastReceivedBytes = 0;
     localSendV3NonceState.lastGeneratedBytes = 0;
+    tempWebSessions.clear();
 }
 
 export interface LanTempOpenPathResult {
@@ -7801,7 +8031,7 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
         }
     }
     const pin = normalizeLanTempPin(query.get("pin") || req?.headers?.["x-localsend-pin"] || "");
-    const pinErr = verifyLanTempPin(plugin, pin, remoteAddr, "web");
+    const pinErr = authorizeLanTempWebSharePin(plugin, req, res, pin, remoteAddr);
     if (pinErr) {
         json(res, pinErr.status, {error: pinErr.error, pinRequired: pinErr.pinRequired === true});
         return;
@@ -10131,7 +10361,7 @@ export async function handleLocalSendRequest(
 
     if (method === "POST" && pathname === "/api/localsend/v2/prepare-upload") {
         const pin = normalizeLanTempPin(query.get("pin") || req.headers["x-localsend-pin"] || "");
-        const pinErr = verifyLanTempPin(plugin, pin, remoteAddr, "web");
+        const pinErr = authorizeLanTempWebSharePin(plugin, req, res, pin, remoteAddr);
         if (pinErr) {
             json(res, pinErr.status, {error: pinErr.error, pinRequired: pinErr.pinRequired === true});
             return;
@@ -11410,6 +11640,353 @@ export function lanTempMessageText0665ForTest(): any {
         passed: failed.length === 0,
         total: checks.length,
         failed,
+        checks,
+    };
+}
+
+/**
+ * 0.6.672 自检：网页互传会话 Cookie（参考 Syncthing 987e63117 SessionCookiePath / SessionCookieDuration）。
+ * 纯逻辑在桌面/移动端均执行；桌面端额外起本机 HTTP 服务真实校验 prepare-upload 的 Pin -> Set-Cookie -> Cookie 复用链路。
+ */
+export async function lanTempWebSession0672ForTest(pluginOverride?: any): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail: any = ""): void => {
+        checks.push({name, pass: !!pass, detail: typeof detail === "string" ? detail.slice(0, 600) : JSON.stringify(detail).slice(0, 600)});
+    };
+    const makePlugin = (over: any = {}): any => ({
+        config: {
+            lanSyncDeviceName: "web-session-check",
+            lanTempReceiveEnabled: true,
+            lanTempWebShareEnabled: true,
+            lanTempLocalSendCompat: true,
+            lanTempReceivePin: "2468",
+            lanTempWebSharePin: "",
+            lanTempWebSessionCookiePath: "/",
+            lanTempWebSessionDurationSec: 60,
+            lanTempVerifyChecksums: false,
+            lanTempSaveHistory: false,
+            lanTempWebShareDownloadAutoAccept: false,
+            ...over,
+        },
+    });
+    const makeReq = (cookie = "", secure = false): any => ({
+        headers: cookie ? {cookie} : {},
+        socket: secure ? {encrypted: true} : {},
+    });
+    const makeRes = (): any => {
+        const headers: Record<string, any> = {};
+        return {
+            headers,
+            headersSent: false,
+            setHeader(k: string, v: any): void { headers[String(k).toLowerCase()] = v; },
+            getHeader(k: string): any { return headers[String(k).toLowerCase()]; },
+        };
+    };
+    const setCookieText = (res: any): string => {
+        const raw = res?.headers?.["set-cookie"];
+        return Array.isArray(raw) ? raw.join(", ") : String(raw || "");
+    };
+
+    try {
+        resetLanTempPinFailures();
+        const paths = [
+            normalizeLanTempWebSessionCookiePath(undefined),
+            normalizeLanTempWebSessionCookiePath(null),
+            normalizeLanTempWebSessionCookiePath(""),
+            normalizeLanTempWebSessionCookiePath("   "),
+            normalizeLanTempWebSessionCookiePath("gui"),
+            normalizeLanTempWebSessionCookiePath(" /api/localsend "),
+            normalizeLanTempWebSessionCookiePath("/a;b"),
+            normalizeLanTempWebSessionCookiePath("/a b"),
+            normalizeLanTempWebSessionCookiePath("/a?#"),
+            normalizeLanTempWebSessionCookiePath("/" + "a".repeat(600)),
+        ];
+        const durations = [
+            normalizeLanTempWebSessionDurationSec(undefined),
+            normalizeLanTempWebSessionDurationSec(null),
+            normalizeLanTempWebSessionDurationSec(""),
+            normalizeLanTempWebSessionDurationSec("abc"),
+            normalizeLanTempWebSessionDurationSec(0),
+            normalizeLanTempWebSessionDurationSec(" 120 "),
+            normalizeLanTempWebSessionDurationSec(2.9),
+            normalizeLanTempWebSessionDurationSec(-5),
+            normalizeLanTempWebSessionDurationSec(-1),
+            normalizeLanTempWebSessionDurationSec(999999999999),
+        ];
+        const normOk = paths[0] === "/" && paths[1] === "/" && paths[2] === "/" && paths[3] === "/"
+            && paths[4] === "/gui" && paths[5] === "/api/localsend"
+            && paths[6] === "/" && paths[7] === "/" && paths[8] === "/" && paths[9] === "/"
+            && durations.slice(0, 5).every(v => v === LAN_TEMP_WEB_SESSION_DEFAULT_DURATION_SEC)
+            && durations[5] === 120 && durations[6] === 2 && durations[7] === -1 && durations[8] === -1
+            && durations[9] === LAN_TEMP_WEB_SESSION_MAX_AGE_NO_EXPIRY;
+        rec("normalize_path_and_duration", normOk, {paths, durations});
+    } catch (e: any) {
+        rec("normalize_path_and_duration", false, String(e?.stack || e));
+    }
+
+    try {
+        const normal = buildLanTempWebSessionCookieHeader("abc123", "/api/localsend", 604800, false);
+        const secure = buildLanTempWebSessionCookieHeader("abc123", "/", -1, true);
+        const parsed1 = parseLanTempCookieHeader("a=1; syfe_web_session=abc123; b=2");
+        const parsed2 = parseLanTempCookieHeader('syfe_web_session="quoted-token"; other=x');
+        const ok = normal.includes(`${LAN_TEMP_WEB_SESSION_COOKIE}=abc123`) && normal.includes("Path=/api/localsend")
+            && normal.includes("Max-Age=604800") && normal.includes("HttpOnly") && normal.includes("SameSite=Lax")
+            && !normal.includes("; Secure")
+            && secure.includes("Path=/") && secure.includes(`Max-Age=${LAN_TEMP_WEB_SESSION_MAX_AGE_NO_EXPIRY}`) && secure.includes("; Secure")
+            && parsed1[LAN_TEMP_WEB_SESSION_COOKIE] === "abc123" && parsed2[LAN_TEMP_WEB_SESSION_COOKIE] === "quoted-token"
+            && parseLanTempCookieHeader("badcookie; syfe_web_session=")[LAN_TEMP_WEB_SESSION_COOKIE] === "";
+        rec("cookie_parse_serialize_attributes", ok, {normal, secure, parsed1, parsed2});
+    } catch (e: any) {
+        rec("cookie_parse_serialize_attributes", false, String(e?.stack || e));
+    }
+
+    try {
+        clearLanTempWebSessions();
+        resetLanTempPinFailures();
+        tempWebSessionNowForTest = 1_000_000;
+        const tp = makePlugin();
+        const res1 = makeRes();
+        const err1 = authorizeLanTempWebSharePin(tp, makeReq(), res1, "2468", "127.0.0.1");
+        const sc1 = setCookieText(res1);
+        const pair1 = String(sc1.split(";")[0] || "");
+        const token1 = pair1.split("=")[1] || "";
+        const res2 = makeRes();
+        const err2 = authorizeLanTempWebSharePin(tp, makeReq(pair1), res2, "", "127.0.0.1");
+        const res3 = makeRes();
+        const err3 = authorizeLanTempWebSharePin(tp, makeReq(pair1), res3, "2468", "127.0.0.1");
+        const res4 = makeRes();
+        const err4 = authorizeLanTempWebSharePin(tp, makeReq(pair1), res4, "0000", "127.0.0.1");
+        resetLanTempPinFailures();
+        const stats1 = getLanTempWebSessionStats(tp);
+        const res5 = makeRes();
+        const err5 = authorizeLanTempWebSharePin(tp, makeReq("", true), res5, "2468", "127.0.0.1");
+        const sc5 = setCookieText(res5);
+        clearLanTempWebSessions();
+        const err6 = authorizeLanTempWebSharePin(tp, makeReq(pair1), makeRes(), "", "127.0.0.1");
+        clearLanTempWebSessions();
+        const ok = err1 === null && /^[a-f0-9]{64}$/.test(token1)
+            && sc1.includes(`${LAN_TEMP_WEB_SESSION_COOKIE}=${token1}`) && sc1.includes("Path=/") && sc1.includes("Max-Age=60")
+            && sc1.includes("HttpOnly") && sc1.includes("SameSite=Lax")
+            && err2 === null && !setCookieText(res2)
+            && err3 === null && !setCookieText(res3) && stats1.activeSessions === 1
+            && err4?.status === 401
+            && err5 === null && sc5.includes("; Secure")
+            && err6?.status === 401;
+        rec("pin_success_issues_session_cookie_and_reuses", ok,
+            {err1, err2, err3, err4: err4?.status, err5, err6: err6?.status, stats1, sc1, sc5});
+    } catch (e: any) {
+        rec("pin_success_issues_session_cookie_and_reuses", false, String(e?.stack || e));
+    }
+
+    try {
+        clearLanTempWebSessions();
+        resetLanTempPinFailures();
+        tempWebSessionNowForTest = 1_000_000;
+        const tp = makePlugin();
+        const issueRes = makeRes();
+        const issueErr = authorizeLanTempWebSharePin(tp, makeReq(), issueRes, "2468", "127.0.0.1");
+        const pair = String(setCookieText(issueRes).split(";")[0] || "");
+        tempWebSessionNowForTest += 50_000;
+        const at50 = authorizeLanTempWebSharePin(tp, makeReq(pair), makeRes(), "", "127.0.0.1");
+        tempWebSessionNowForTest += 50_000;
+        const at100 = authorizeLanTempWebSharePin(tp, makeReq(pair), makeRes(), "", "127.0.0.1");
+        tempWebSessionNowForTest += 60_001;
+        const atExpired = authorizeLanTempWebSharePin(tp, makeReq(pair), makeRes(), "", "127.0.0.1");
+        clearLanTempWebSessions();
+        tp.config.lanTempWebSessionDurationSec = -1;
+        tempWebSessionNowForTest = 1_500_000;
+        const noExpRes = makeRes();
+        const noExpErr = authorizeLanTempWebSharePin(tp, makeReq(), noExpRes, "2468", "127.0.0.1");
+        const noExpCookie = setCookieText(noExpRes);
+        const noExpPair = String(noExpCookie.split(";")[0] || "");
+        tempWebSessionNowForTest += 365 * 24 * 3600 * 1000;
+        const noExpLater = authorizeLanTempWebSharePin(tp, makeReq(noExpPair), makeRes(), "", "127.0.0.1");
+        clearLanTempWebSessions();
+        const ok = issueErr === null && pair.length > 0
+            && at50 === null && at100 === null && atExpired?.status === 401
+            && noExpErr === null && noExpCookie.includes(`Max-Age=${LAN_TEMP_WEB_SESSION_MAX_AGE_NO_EXPIRY}`)
+            && noExpLater === null;
+        rec("session_expiry_sliding_and_never_expire", ok,
+            {at50, at100, atExpired: atExpired?.status, noExpLater, noExpCookie});
+    } catch (e: any) {
+        rec("session_expiry_sliding_and_never_expire", false, String(e?.stack || e));
+    }
+
+    try {
+        clearLanTempWebSessions();
+        resetLanTempPinFailures();
+        tempWebSessionNowForTest = 2_000_000;
+        const tp = makePlugin();
+        const tokens: string[] = [];
+        for (let i = 0; i < LAN_TEMP_WEB_SESSION_MAX_ACTIVE + 5; i++) {
+            const res = makeRes();
+            const err = authorizeLanTempWebSharePin(tp, makeReq(), res, "2468", "127.0.0.1");
+            if (err !== null) break;
+            tokens.push(String(setCookieText(res).split(";")[0] || ""));
+        }
+        const stats = getLanTempWebSessionStats(tp);
+        const oldest = authorizeLanTempWebSharePin(tp, makeReq(tokens[0]), makeRes(), "", "127.0.0.1");
+        const oldestSurviving = authorizeLanTempWebSharePin(tp, makeReq(tokens[5]), makeRes(), "", "127.0.0.1");
+        const newest = authorizeLanTempWebSharePin(tp, makeReq(tokens[tokens.length - 1]), makeRes(), "", "127.0.0.1");
+        const countOk = stats.activeSessions === LAN_TEMP_WEB_SESSION_MAX_ACTIVE && tokens.length === LAN_TEMP_WEB_SESSION_MAX_ACTIVE + 5;
+        const ok = countOk && oldest?.status === 401 && oldestSurviving === null && newest === null;
+        rec("max_active_sessions_evict_oldest", ok, {active: stats.activeSessions, issued: tokens.length, oldest: oldest?.status, oldestSurviving, newest});
+        clearLanTempWebSessions();
+    } catch (e: any) {
+        rec("max_active_sessions_evict_oldest", false, String(e?.stack || e));
+    }
+
+    try {
+        clearLanTempWebSessions();
+        resetLanTempPinFailures();
+        tempWebSessionNowForTest = 3_000_000;
+        const tp = makePlugin();
+        const res1 = makeRes();
+        const err1 = authorizeLanTempWebSharePin(tp, makeReq(), res1, "2468", "127.0.0.1");
+        const pair1 = String(setCookieText(res1).split(";")[0] || "");
+        tp.config.lanTempReceivePin = "1357";
+        const afterPinChange = authorizeLanTempWebSharePin(tp, makeReq(pair1), makeRes(), "", "127.0.0.1");
+        tp.config.lanTempReceivePin = "2468";
+        resetLanTempPinFailures();
+        const res2 = makeRes();
+        const err2 = authorizeLanTempWebSharePin(tp, makeReq(), res2, "2468", "127.0.0.1");
+        const pair2 = String(setCookieText(res2).split(";")[0] || "");
+        tp.config.lanTempWebShareEnabled = false;
+        const whileDisabled = authorizeLanTempWebSharePin(tp, makeReq(pair2), makeRes(), "", "127.0.0.1");
+        const disabledRes = makeRes();
+        const disabledExplicit = authorizeLanTempWebSharePin(tp, makeReq(), disabledRes, "2468", "127.0.0.1");
+        tp.config.lanTempWebShareEnabled = true;
+        const afterReenableOld = authorizeLanTempWebSharePin(tp, makeReq(pair2), makeRes(), "", "127.0.0.1");
+        clearLanTempWebSessions();
+        const ok = err1 === null && err2 === null && afterPinChange?.status === 401
+            && whileDisabled?.status === 401 && disabledExplicit === null && !setCookieText(disabledRes)
+            && afterReenableOld?.status === 401;
+        rec("pin_change_and_disable_invalidate_session", ok,
+            {err1, err2, afterPinChange: afterPinChange?.status, whileDisabled: whileDisabled?.status, disabledExplicit, afterReenableOld: afterReenableOld?.status});
+    } catch (e: any) {
+        rec("pin_change_and_disable_invalidate_session", false, String(e?.stack || e));
+    }
+
+    try {
+        clearLanTempWebSessions();
+        resetLanTempPinFailures();
+        tempWebSessionNowForTest = 4_000_000;
+        const tp = makePlugin({lanTempWebSessionCookiePath: "/api/localsend", lanTempWebSessionDurationSec: 120});
+        const res = makeRes();
+        const err = authorizeLanTempWebSharePin(tp, makeReq(), res, "2468", "127.0.0.1");
+        const sc = setCookieText(res);
+        const pair = String(sc.split(";")[0] || "");
+        const stats = getLanTempWebSessionStats(tp);
+        clearLanTempWebSessions();
+        const afterClear = authorizeLanTempWebSharePin(tp, makeReq(pair), makeRes(), "", "127.0.0.1");
+        const statsAfter = getLanTempWebSessionStats(tp);
+        const ok = err === null && sc.includes("Path=/api/localsend") && sc.includes("Max-Age=120")
+            && stats.cookieName === LAN_TEMP_WEB_SESSION_COOKIE && stats.path === "/api/localsend" && stats.durationSec === 120
+            && stats.activeSessions === 1 && stats.maxActiveSessions === LAN_TEMP_WEB_SESSION_MAX_ACTIVE
+            && stats.webShareEnabled === true && stats.pinRequired === true && stats.noExpiry === false
+            && afterClear?.status === 401 && statsAfter.activeSessions === 0;
+        rec("stats_and_clear_sessions", ok, {sc, stats, statsAfter, afterClear: afterClear?.status});
+    } catch (e: any) {
+        rec("stats_and_clear_sessions", false, String(e?.stack || e));
+    }
+
+    const nativeReq = getNativeRequire();
+    if (!nativeReq) {
+        tempWebSessionNowForTest = null;
+        clearLanTempWebSessions();
+        resetLanTempPinFailures();
+        return {skipped: true, ok: checks.length === 7 && checks.every(c => c.pass), platform: isMobileFrontend() ? "mobile" : "desktop", checks};
+    }
+
+    let fs: any = null;
+    let pathMod: any = null;
+    let os: any = null;
+    let http: any = null;
+    let tmpDir = "";
+    let server: any = null;
+    try {
+        tempWebSessionNowForTest = null;
+        clearLanTempWebSessions();
+        resetLanTempPinFailures();
+        fs = nativeReq("fs");
+        pathMod = nativeReq("path");
+        os = nativeReq("os");
+        http = nativeReq("http");
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-websession0672-"));
+        const recvDir = pathMod.join(tmpDir, "recv");
+        fs.mkdirSync(recvDir, {recursive: true});
+        const testPlugin = makePlugin({lanTempReceiveDir: recvDir});
+        const sendJson = (res: any, status: number, obj: any): void => {
+            if (!res || res.writableEnded || res.destroyed) return;
+            try { res.statusCode = status; res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(obj)); } catch { /* 忽略 */ }
+        };
+        server = http.createServer((request: any, res: any) => {
+            let u: URL;
+            try { u = new URL(request.url || "/", "http://127.0.0.1"); } catch { res.statusCode = 400; res.end(); return; }
+            void handleLocalSendRequest(testPlugin, request, res, u.pathname, u.searchParams, {json: sendJson}).catch((e: any) => {
+                sendJson(res, 500, {error: String(e?.message || e)});
+            });
+        });
+        await new Promise<void>((resolve, reject) => {
+            server.once("error", reject);
+            server.listen(0, "127.0.0.1", () => resolve());
+        });
+        const port = Number(server.address?.().port) || 0;
+        const call = (pathName: string, headers: Record<string, string> = {}, body = "{}"): Promise<{status: number; headers: Record<string, string>; text: string}> => new Promise((resolve, reject) => {
+            const hdrs: Record<string, string> = {"Content-Type": "application/json", "Content-Length": String(tempUtf8ByteLength(body)), ...headers};
+            const r = http.request({host: "127.0.0.1", port, path: pathName, method: "POST", headers: hdrs}, (resp: any) => {
+                const chunks: any[] = [];
+                resp.on("data", (c: any) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+                resp.on("end", () => {
+                    const buf = Buffer.concat(chunks);
+                    const hdrOut: Record<string, string> = {};
+                    for (const [k, v] of Object.entries(resp.headers || {})) hdrOut[String(k).toLowerCase()] = Array.isArray(v) ? v.join(", ") : String(v ?? "");
+                    resolve({status: Number(resp.statusCode) || 0, headers: hdrOut, text: buf.toString("utf8")});
+                });
+            });
+            r.on("error", reject);
+            r.end(body);
+        });
+        const prepare = "/api/localsend/v2/prepare-upload";
+        clearLanTempWebSessions();
+        resetLanTempPinFailures();
+        const r1 = await call(`${prepare}?pin=2468`);
+        const sc1 = String(r1.headers["set-cookie"] || "");
+        const pair1 = String(sc1.split(";")[0] || "");
+        const r2 = await call(prepare, {Cookie: pair1});
+        const r3 = await call(prepare);
+        const r4 = await call(`${prepare}?pin=0000`, {Cookie: pair1});
+        resetLanTempPinFailures();
+        testPlugin.config.lanTempWebSessionCookiePath = "/api/localsend";
+        clearLanTempWebSessions();
+        const r5 = await call(`${prepare}?pin=2468`);
+        const sc5 = String(r5.headers["set-cookie"] || "");
+        const pair5 = String(sc5.split(";")[0] || "");
+        const r6 = await call(prepare, {Cookie: pair5});
+        const ok = r1.status === 400 && sc1.includes(`${LAN_TEMP_WEB_SESSION_COOKIE}=`) && sc1.includes("HttpOnly")
+            && sc1.includes("SameSite=Lax") && sc1.includes("Path=/") && sc1.includes("Max-Age=60")
+            && pair1.includes(`${LAN_TEMP_WEB_SESSION_COOKIE}=`)
+            && r2.status === 400 && !String(r2.headers["set-cookie"] || "")
+            && r3.status === 401 && r3.text.includes("pinRequired")
+            && r4.status === 401
+            && r5.status === 400 && sc5.includes("Path=/api/localsend")
+            && r6.status === 400 && !String(r6.headers["set-cookie"] || "");
+        rec("http_prepare_upload_cookie_roundtrip", ok,
+            {r1: [r1.status, sc1], r2: [r2.status, r2.headers["set-cookie"] || ""], r3: [r3.status, r3.text], r4: r4.status, r5: [r5.status, sc5], r6: [r6.status, r6.headers["set-cookie"] || ""]});
+    } catch (e: any) {
+        rec("setup_failed", false, String(e?.stack || e));
+    } finally {
+        tempWebSessionNowForTest = null;
+        clearLanTempWebSessions();
+        resetLanTempPinFailures();
+        try { server?.closeAllConnections?.(); } catch { /* 忽略 */ }
+        try { server?.close?.(); } catch { /* 忽略 */ }
+        try { if (tmpDir && fs) fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+    }
+    return {
+        skipped: false,
+        ok: checks.length === 8 && checks.every(c => c.pass),
+        platform: isMobileFrontend() ? "mobile" : "desktop",
         checks,
     };
 }

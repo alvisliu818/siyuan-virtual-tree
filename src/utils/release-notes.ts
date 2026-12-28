@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.672",
+        title: "网页互传 PIN 会话 Cookie（路径与有效期可配置）",
+        body: [
+            "- 参考 Syncthing 提交 987e63117（feat(config): allow setting session cookie path/duration）：浏览器网页互传通过 PIN 校验后签发 HttpOnly; SameSite=Lax 会话 Cookie（HTTPS 自动附带 Secure），刷新页面或继续上传/下载无需重复输入 PIN；错误 PIN 不会因已有 Cookie 放行，未提供 PIN 时复用有效会话",
+            "- 设置页「局域网同步」新增「网页互传会话 Cookie 路径」（默认 /，允许相对形式自动补前导斜杠，含空白/分号/问号/井号/反斜杠/非 ASCII 或超过 512 字符回退 /）与「网页互传会话有效期（秒）」（默认 604800 = 7 天，0/留空/非法回退默认，负数永不过期并以 Max-Age=2147483647 输出，每次有效请求滑过期，同时最多保留 25 个活跃会话，超出淘汰最早会话），并提供「清除网页互传会话」按钮",
+            "- 修改网页互传 PIN/临时接收 PIN、关闭网页互传、导出恢复配置或重启插件都会使旧会话失效；会话仅存进程内存，Cookie 不暴露给脚本；配置备份校验/导入导出、诊断报告与支持包 runtime.json（webSession）同步收录路径、有效期与活跃会话统计，不输出 Cookie 值",
+            "- 新增 lanTempWebSession0672ForTest() / lanTempWebSession0672ForTestHook 自检（桌面端 9 项、移动端 8 项），覆盖路径与有效期规范化、Cookie 属性与解析、PIN 签发/复用/错误 PIN 拒绝、滑过期与永不过期、25 会话上限淘汰、改 PIN/关闭失效、统计与清除、配置备份往返，以及桌面端真实 HTTP prepare-upload 的 401/400/Set-Cookie/Cookie 复用链路",
+            "- 全部改动并入现有 src/api/lan-sync-temp.ts、src/api/lan-sync-diagnostics.ts、src/index.ts 与 src/types.ts，未新增模块目录或独立插件；四套 production 构建与独立测试库桌面/安卓模拟器验证通过",
+        ].join("\n"),
+    },
+    {
         version: "0.6.671",
         title: "局域网同步出站 HTTP/HTTPS 代理（CONNECT）",
         body: [

@@ -69,7 +69,7 @@ import {lanSyncDataFolderPath, workspaceRuntimeRoot} from "../utils/external-sto
 import {deviceLocalRoot} from "../utils/sync-root";
 import {serializeLanSharedRoots} from "../utils/lan-shared-roots";
 import {lanCompressionLabel, parseLanLinks, filterPausedLanDialStatuses} from "../utils/lan-links";
-import {getLanTempWebSharePagesSnapshot, normalizeLanTempSendMode, listLanTempOutgoingJobs, normalizeLanTempHistoryMax, lanTempWebSharePinRequired} from "./lan-sync-temp";
+import {getLanTempWebSharePagesSnapshot, normalizeLanTempSendMode, listLanTempOutgoingJobs, normalizeLanTempHistoryMax, lanTempWebSharePinRequired, normalizeLanTempWebSessionCookiePath, normalizeLanTempWebSessionDurationSec, getLanTempWebSessionStats, clearLanTempWebSessions} from "./lan-sync-temp";
 import {describeLanTombstoneRetention, listLanTombstones, normalizeLanTombstoneRetentionDays} from "./lan-sync-tombstones";
 import {getNativeRequire} from "../utils/native-require";
 import {buildLanSyncPrometheusMetrics} from "./lan-sync-metrics";
@@ -368,6 +368,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 第三方互传组播发现:IPv4 ${getLanDiscoverySettings(plugin).localSendMulticastGroup}:53317 · IPv6 [${LOCALSEND_MULTICAST_GROUP_V6_DEFAULT}]:53317（参考第三方局域网互传客户端 multicastGroup / group_v6，启动与刷新时按 100ms / 500ms / 2000ms 突发公告并按网卡逐地址发送）`,
         `- 临时传送设备标识:类型 ${lanDeviceType(plugin)} · 型号 ${lanDeviceModel(plugin)}（参考第三方局域网互传客户端 DeviceType / deviceModel）`,
         `- 临时传送接收历史:${plugin?.config?.lanTempSaveHistory === false ? "关闭" : "开启"} · 最多保留 ${normalizeLanTempHistoryMax(plugin?.config?.lanTempHistoryMax)} 条（参考局域网互传客户端调整接收历史上限；默认 500，范围 1~5000）`,
+        `- 网页互传会话 Cookie:${(() => { const s = getLanTempWebSessionStats(plugin); const dur = s.noExpiry ? "永不过期" : `${s.durationSec} 秒`; return `路径 ${s.path} · 有效期 ${dur} · 活跃 ${s.activeSessions}/${s.maxActiveSessions}${s.pinRequired ? "" : "（未设置 PIN，不签发）"}`; })()}（参考 Syncthing SessionCookiePath / SessionCookieDuration（987e63117）：PIN 通过后签发 HttpOnly; SameSite=Lax Cookie，默认路径 /、默认 7 天，最多 25 个会话滑过期；改 PIN、关闭网页互传或点「清除全部网页互传会话」立即失效）`,
         `- 网页互传自定义模板:${(() => { const s = getLanTempWebSharePagesSnapshot(plugin); if (!s.desktop) return "当前端不支持本地文件系统，使用内嵌页面"; if (!s.loaded.length) return `未加载自定义页面（目录 ${s.dir || "未解析"}；缺失时使用内嵌页面）`; return `已加载 ${s.loaded.join("、")}（目录 ${s.dir}）${s.errors.length ? `；异常 ${s.errors.join("；")}` : ""}`; })()}（参考 LocalSend deab2010：upload.html / download.html / error-403.html，单页 ≤2 MiB，缺失自动回退内嵌页面）`,
         `- 发现通道:${describeLanDiscoveryChannels(discoveryChannels)}（参考 Syncthing Android StatusFragment announce server 的 connected/total 语义；广播需本机同步服务正在运行）`,
         `- 发现错误:${formatLanDiscoveryErrors(discoveryChannels) || "无"}（参考 Syncthing /rest/system/status discoveryErrors）`,
@@ -628,12 +629,12 @@ const LAN_BACKUP_NUM_KEYS = new Set([
     "lanSyncMaxSendKbps", "lanSyncMaxRecvKbps",
     "lanSyncReconnectIntervalSec", "lanSyncMaxConcurrentIncomingMb", "lanSyncMaxConnections", "lanSyncMaxConnectionsPerIp",
     "lanDiscoveryPort", "lanDiscoveryIntervalSec", "lanDiscoveryTimeoutSec",
-    "lanTempLocalSendHttpsPort", "lanTempHistoryMax",
+    "lanTempLocalSendHttpsPort", "lanTempHistoryMax", "lanTempWebSessionDurationSec",
     "lanSyncRunMinBatteryPct", "lanSyncRunSyncDurationMin", "lanSyncRunSleepIntervalMin",
 ]);
 const LAN_BACKUP_STRING_KEYS = new Set([
     "lanSyncTasks", "lanSyncSharedRoots", "lanSyncToken", "lanTempToken", "lanTempReceiveDir", "lanTempReceivePin",
-        "lanTempWebSharePin",
+        "lanTempWebSharePin", "lanTempWebSessionCookiePath",
     "lanSyncDeviceName", "lanSyncForceMode", "lanSyncAgent", "lanLinks",
     "lanSyncAuditFile", "lanSyncListenHost", "lanSyncAlwaysLocalNets", "lanSyncMinHomeDiskFree", "lanSyncHttpProxyUrl", "lanSyncHttpProxyBypass",
     "lanSyncRunWifiWhitelist", "lanSyncKnownWifiSsids", "lanSyncRunPowerSource", "lanSyncDebugFacilities",
@@ -974,6 +975,8 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
             } else if (key === "lanTempHistoryMax") {
                 if (n < 1 || n > 5000) throw new Error("备份中的临时接收历史保留条数必须在 1~5000 之间（默认 500）");
                 patch[key] = normalizeLanTempHistoryMax(n);
+            } else if (key === "lanTempWebSessionDurationSec") {
+                patch[key] = normalizeLanTempWebSessionDurationSec(n);
             } else if (key === "lanSyncRunMinBatteryPct") {
                 if (n < 0 || n > 100) throw new Error("备份中的全局最低电量必须在 0~100% 之间");
                 patch[key] = Math.floor(n);
@@ -1013,6 +1016,9 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
         }
         if (key === "lanTempDeviceModel") {
             patch[key] = normalizeLanTempDeviceModel(patch[key]);
+        }
+        if (key === "lanTempWebSessionCookiePath") {
+            patch[key] = normalizeLanTempWebSessionCookiePath(patch[key]);
         }
         if (key === "lanTempSendMode") {
             const rawMode = String(patch[key] || "").trim();
@@ -1129,6 +1135,8 @@ export async function applyLanSyncConfigBackup(plugin: Plugin & {config: any}, r
         }
     })();
     plugin.config = merged;
+    // 0.6.672：导入配置后旧网页互传会话立即失效，避免沿用导入前的浏览器登录态。
+    clearLanTempWebSessions();
     if (typeof (plugin as any).saveData === "function") {
         await (plugin as any).saveData("config.json", JSON.stringify(merged));
     }
@@ -1327,6 +1335,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             webShareAutoAccept: config.lanTempWebShareAutoAccept === true,
             webShareDownloadAutoAccept: config.lanTempWebShareDownloadAutoAccept === true,
             webSharePinRequired: lanTempWebSharePinRequired(plugin),
+            webSession: getLanTempWebSessionStats(plugin),
         },
         webSharePages: getLanTempWebSharePagesSnapshot(plugin),
         concurrency: getLanSyncConcurrencyDebug(),

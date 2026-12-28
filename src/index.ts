@@ -499,6 +499,12 @@ import {
     lanTempAutoOpen0669ForTest,
     seedLanTempAutoCompleted0669ForTest,
     lanTempWebSharePin0666ForTest,
+    lanTempWebSession0672ForTest,
+    LAN_TEMP_WEB_SESSION_DEFAULT_DURATION_SEC,
+    LAN_TEMP_WEB_SESSION_MAX_AGE_NO_EXPIRY,
+    normalizeLanTempWebSessionCookiePath,
+    normalizeLanTempWebSessionDurationSec,
+    clearLanTempWebSessions,
     lanTempPinRequired,
     lanTempReceivePin,
     lanTempReceiveSupported,
@@ -2465,6 +2471,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanTempAutoAcceptFavoritesOnlyInput?: HTMLInputElement;
     private lanTempReceivePinInput?: HTMLInputElement;
     private lanTempWebSharePinInput?: HTMLInputElement;
+    private lanTempWebSessionCookiePathInput?: HTMLInputElement;
+    private lanTempWebSessionDurationSecInput?: HTMLInputElement;
     private lanTempCreateChecksumsInput?: HTMLInputElement;
     private lanTempVerifyChecksumsInput?: HTMLInputElement;
     private lanTempSaveHistoryInput?: HTMLInputElement;
@@ -13517,6 +13525,79 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         };
     }
 
+    /** 0.6.672 自检：网页互传会话 Cookie（参考 Syncthing SessionCookiePath / SessionCookieDuration）与配置备份。 */
+    async lanTempWebSession0672ForTestHook(): Promise<any> {
+        const result = await lanTempWebSession0672ForTest(this);
+        const checks: Array<{name: string; pass: boolean; detail?: any}> = [...(result?.checks || [])];
+        const add = (name: string, pass: boolean, detail?: any): void => {
+            checks.push({name, pass: pass === true, detail});
+        };
+        const plugin = this as any;
+        const hadConfig = !!plugin.config;
+        if (!plugin.config) plugin.config = {};
+        const cfg = plugin.config;
+        const hasPath = Object.prototype.hasOwnProperty.call(cfg, "lanTempWebSessionCookiePath");
+        const hasDuration = Object.prototype.hasOwnProperty.call(cfg, "lanTempWebSessionDurationSec");
+        const origPath = cfg.lanTempWebSessionCookiePath;
+        const origDuration = cfg.lanTempWebSessionDurationSec;
+        try {
+            cfg.lanTempWebSessionCookiePath = "/api/localsend";
+            cfg.lanTempWebSessionDurationSec = 120;
+            const exported1 = serializeLanSyncConfigBackup(plugin);
+            const expCfg1 = JSON.parse(exported1.json).config || {};
+            const dst1: any = {config: {}};
+            await applyLanSyncConfigBackup(dst1, exported1.json);
+            cfg.lanTempWebSessionCookiePath = " /api/localsend ";
+            const exportedRaw = serializeLanSyncConfigBackup(plugin);
+            const dstRaw: any = {config: {}};
+            await applyLanSyncConfigBackup(dstRaw, exportedRaw.json);
+            cfg.lanTempWebSessionCookiePath = "/";
+            cfg.lanTempWebSessionDurationSec = -1;
+            const exported2 = serializeLanSyncConfigBackup(plugin);
+            const expCfg2 = JSON.parse(exported2.json).config || {};
+            const dst2: any = {config: {}};
+            await applyLanSyncConfigBackup(dst2, exported2.json);
+            const ok = (DEFAULT_CONFIG as any)?.lanTempWebSessionCookiePath === "/"
+                && (DEFAULT_CONFIG as any)?.lanTempWebSessionDurationSec === 604800
+                && expCfg1.lanTempWebSessionCookiePath === "/api/localsend" && expCfg1.lanTempWebSessionDurationSec === 120
+                && (dst1.config || {}).lanTempWebSessionCookiePath === "/api/localsend" && (dst1.config || {}).lanTempWebSessionDurationSec === 120
+                && (dstRaw.config || {}).lanTempWebSessionCookiePath === "/api/localsend" && (dstRaw.config || {}).lanTempWebSessionDurationSec === 120
+                && expCfg2.lanTempWebSessionCookiePath === "/" && expCfg2.lanTempWebSessionDurationSec === -1
+                && (dst2.config || {}).lanTempWebSessionCookiePath === "/" && (dst2.config || {}).lanTempWebSessionDurationSec === -1;
+            add("default_config_and_backup_roundtrip", ok, {
+                defaultPath: (DEFAULT_CONFIG as any)?.lanTempWebSessionCookiePath,
+                defaultDuration: (DEFAULT_CONFIG as any)?.lanTempWebSessionDurationSec,
+                exported1: [expCfg1.lanTempWebSessionCookiePath, expCfg1.lanTempWebSessionDurationSec],
+                imported1: [(dst1.config || {}).lanTempWebSessionCookiePath, (dst1.config || {}).lanTempWebSessionDurationSec],
+                rawExportedPath: (JSON.parse(exportedRaw.json).config || {}).lanTempWebSessionCookiePath,
+                rawImported: [(dstRaw.config || {}).lanTempWebSessionCookiePath, (dstRaw.config || {}).lanTempWebSessionDurationSec],
+                exported2: [expCfg2.lanTempWebSessionCookiePath, expCfg2.lanTempWebSessionDurationSec],
+                imported2: [(dst2.config || {}).lanTempWebSessionCookiePath, (dst2.config || {}).lanTempWebSessionDurationSec],
+            });
+        } catch (e) {
+            add("default_config_and_backup_roundtrip", false, String((e as Error)?.stack || e));
+        } finally {
+            if (hasPath) cfg.lanTempWebSessionCookiePath = origPath;
+            else delete cfg.lanTempWebSessionCookiePath;
+            if (hasDuration) cfg.lanTempWebSessionDurationSec = origDuration;
+            else delete cfg.lanTempWebSessionDurationSec;
+            if (!hadConfig) delete plugin.config;
+        }
+        const skipped = result?.skipped === true;
+        const expectedTotal = skipped ? 8 : 9;
+        const failed = checks.filter(c => c.pass !== true).map(c => c.name);
+        const ok = failed.length === 0 && checks.length === expectedTotal && !(isMobileFrontend() === false && skipped);
+        return {
+            name: "lanTempWebSession0672",
+            skipped,
+            ok,
+            passed: ok,
+            total: checks.length,
+            failed,
+            checks,
+        };
+    }
+
     /** 0.6.669 自检：自动接收完成打开文件提示判定（纯逻辑）。 */
     async lanTempAutoOpen0669ForTestHook(): Promise<any> {
         const result = lanTempAutoOpen0669ForTest();
@@ -22899,6 +22980,38 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 webPinWrap.append(this.lanTempWebSharePinInput, webEyeBtn, webGenBtn);
                 addRow("lanSync", "网页互传独立 PIN", "参考 LocalSend WebShareDownload.pin / setWebPin：仅在「网页互传」开启且此处填写了非空 PIN 时生效，浏览器网页互传与第三方 v2 上传/下载（prepare-upload / prepare-download）都使用该独立 PIN（标准协议同一端口无法安全区分网页与第三方，统一校验避免省略请求头绕过）；留空沿用「临时接收 PIN」；附近设备临时接收、连接码与发现公告仍使用临时接收 PIN，互不影响；同一 IP 在该作用域内连续 3 次错误后暂时限制 429，5 分钟后自动解锁；允许特殊字符，最长 32 个字符，网页二维码会自动内嵌当前生效的网页 PIN", webPinWrap);
             }
+
+            this.lanTempWebSessionCookiePathInput = document.createElement("input");
+            this.lanTempWebSessionCookiePathInput.id = "syfe-ls-settings-temp-websession-path";
+            this.lanTempWebSessionCookiePathInput.className = "b3-text-field";
+            this.lanTempWebSessionCookiePathInput.type = "text";
+            this.lanTempWebSessionCookiePathInput.maxLength = 512;
+            this.lanTempWebSessionCookiePathInput.placeholder = "默认 /";
+            this.lanTempWebSessionCookiePathInput.style.width = "220px";
+            addRow("lanSync", "网页互传会话 Cookie 路径", "参考 Syncthing SessionCookiePath（987e63117）：浏览器网页互传输入正确 PIN 后签发 HttpOnly 会话 Cookie（SameSite=Lax，HTTPS 自动带 Secure），同一浏览器刷新页面或继续上传/下载无需重复输入 PIN；默认 /，填写时自动补前导斜杠；留空、含空白/分号/问号/井号或非法字符回退 /；若反向代理仅转发接口可设为 /api/localsend；仅网页互传开启且需要 PIN 时生效，不影响附近临时接收与第三方客户端", this.lanTempWebSessionCookiePathInput);
+
+            this.lanTempWebSessionDurationSecInput = document.createElement("input");
+            this.lanTempWebSessionDurationSecInput.id = "syfe-ls-settings-temp-websession-duration";
+            this.lanTempWebSessionDurationSecInput.className = "b3-text-field";
+            this.lanTempWebSessionDurationSecInput.type = "number";
+            this.lanTempWebSessionDurationSecInput.min = "-1";
+            this.lanTempWebSessionDurationSecInput.max = String(LAN_TEMP_WEB_SESSION_MAX_AGE_NO_EXPIRY);
+            this.lanTempWebSessionDurationSecInput.step = "1";
+            this.lanTempWebSessionDurationSecInput.placeholder = String(LAN_TEMP_WEB_SESSION_DEFAULT_DURATION_SEC);
+            this.lanTempWebSessionDurationSecInput.style.width = "150px";
+            addRow("lanSync", "网页互传会话有效期（秒）", "参考 Syncthing SessionCookieDuration（987e63117）：默认 604800 秒（7 天）；0/留空/非法值保存时回退默认；负数表示永不过期（Cookie Max-Age=2147483647）；每次有效请求滑过期；同时最多保留 25 个活跃会话，超出时淘汰最早会话；修改网页互传 PIN/临时接收 PIN、关闭网页互传或导出恢复配置都会使旧会话失效", this.lanTempWebSessionDurationSecInput);
+
+            const webSessionClearBtn = document.createElement("button");
+            webSessionClearBtn.type = "button";
+            webSessionClearBtn.id = "syfe-ls-settings-temp-websession-clear";
+            webSessionClearBtn.className = "b3-button b3-button--outline";
+            webSessionClearBtn.textContent = "清除全部网页互传会话";
+            webSessionClearBtn.title = "立即清除本机内存中全部网页互传浏览器会话，已登录浏览器下次操作需重新输入 PIN";
+            webSessionClearBtn.addEventListener("click", () => {
+                clearLanTempWebSessions();
+                showMessage("已清除全部网页互传会话，已登录浏览器下次操作需重新输入 PIN", 2600, "info");
+            });
+            addRow("lanSync", "清除网页互传会话", "立即清除内存中全部网页互传登录会话（参考 Syncthing 会话退出）：已有浏览器 Cookie 随即失效，需重新输入 PIN；不影响接收历史、共享文件与局域网同步任务", webSessionClearBtn);
         }
 
         this.lanTempRequireTls13Input = document.createElement("input");
@@ -24098,6 +24211,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanTempAutoAcceptFavoritesOnlyInput) this.lanTempAutoAcceptFavoritesOnlyInput.checked = this.config.lanTempAutoAcceptFavoritesOnly === true;
         if (this.lanTempReceivePinInput) this.lanTempReceivePinInput.value = String(this.config.lanTempReceivePin || "");
         if (this.lanTempWebSharePinInput) this.lanTempWebSharePinInput.value = String(this.config.lanTempWebSharePin || "");
+        if (this.lanTempWebSessionCookiePathInput) this.lanTempWebSessionCookiePathInput.value = normalizeLanTempWebSessionCookiePath(this.config.lanTempWebSessionCookiePath);
+        if (this.lanTempWebSessionDurationSecInput) this.lanTempWebSessionDurationSecInput.value = String(normalizeLanTempWebSessionDurationSec(this.config.lanTempWebSessionDurationSec));
         if (this.lanTempCreateChecksumsInput) this.lanTempCreateChecksumsInput.checked = this.config.lanTempCreateChecksums === true;
         if (this.lanTempVerifyChecksumsInput) this.lanTempVerifyChecksumsInput.checked = this.config.lanTempVerifyChecksums !== false;
         if (this.lanTempSaveHistoryInput) this.lanTempSaveHistoryInput.checked = this.config.lanTempSaveHistory !== false;
@@ -24686,6 +24801,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     // 保存设置
     private async saveSettings(): Promise<void> {
+        const prevLanTempWebSessionKey = `${normalizeLanTempPin(this.config?.lanTempWebSharePin)}|${normalizeLanTempPin(this.config?.lanTempReceivePin)}|${this.config?.lanTempWebShareEnabled === true ? 1 : 0}`;
         const prevDaemonAutoStart = (() => {
             try {
                 return loadDaemonPrefs().autoStart;
@@ -24994,6 +25110,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanTempAutoAcceptFavoritesOnly: lanTempAutoAcceptSaved.lanTempAutoAcceptFavoritesOnly,
             lanTempReceivePin: this.lanTempReceivePinInput ? normalizeLanTempPin(this.lanTempReceivePinInput.value) : normalizeLanTempPin(this.config.lanTempReceivePin),
             lanTempWebSharePin: this.lanTempWebSharePinInput ? normalizeLanTempPin(this.lanTempWebSharePinInput.value) : normalizeLanTempPin(this.config.lanTempWebSharePin),
+            lanTempWebSessionCookiePath: normalizeLanTempWebSessionCookiePath(this.lanTempWebSessionCookiePathInput ? this.lanTempWebSessionCookiePathInput.value : this.config.lanTempWebSessionCookiePath),
+            lanTempWebSessionDurationSec: normalizeLanTempWebSessionDurationSec(this.lanTempWebSessionDurationSecInput ? this.lanTempWebSessionDurationSecInput.value : this.config.lanTempWebSessionDurationSec),
             lanTempCreateChecksums: this.lanTempCreateChecksumsInput ? this.lanTempCreateChecksumsInput.checked : this.config.lanTempCreateChecksums === true,
             lanTempVerifyChecksums: this.lanTempVerifyChecksumsInput ? this.lanTempVerifyChecksumsInput.checked : this.config.lanTempVerifyChecksums !== false,
             lanTempSaveHistory: this.lanTempSaveHistoryInput ? this.lanTempSaveHistoryInput.checked : this.config.lanTempSaveHistory !== false,
@@ -25254,6 +25372,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             mountTreeClickBehavior: this.mountTreeClickBehaviorSelect?.value === "toggle" ? "toggle" : "open",
             mountTreePlaceholder: (this.mountTreePlaceholderInput?.value || "").trim(),
         };
+        if (prevLanTempWebSessionKey !== `${normalizeLanTempPin(this.config?.lanTempWebSharePin)}|${normalizeLanTempPin(this.config?.lanTempReceivePin)}|${this.config?.lanTempWebShareEnabled === true ? 1 : 0}`) {
+            clearLanTempWebSessions();
+        }
         // 连接方式:设置页上的端口/令牌/隧道地址回写到「当前激活的链路」,
         // 这样改端口或令牌等于改这条链路本身,切换回来还是同一套值。
         this.syncLanLinksFromSettings();
