@@ -613,6 +613,7 @@ import {
     lanTempReceiveInfoAsync0715ForTest,
     lanTempProtocolPayloadAsync0717ForTest,
     lanTempAgentAsync0718ForTest,
+    lanTempCancelRouting0719ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15132,6 +15133,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.719 LocalSend v2 取消通知路由（过期/未知 sessionId 不误取消新待确认会话、来源 IP 匹配、空 sessionId 仅同 IP 且有来源）。 */
+    async lanTempCancelRouting0719ForTestHook(): Promise<any> {
+        return lanTempCancelRouting0719ForTest();
     }
 
     /** 测试用：0.6.718 临时接收插件入口与移动端代理目录异步化（接受入口返回 Promise、文本消息完成、未知 ID、代理目录与 offer 校验）。 */

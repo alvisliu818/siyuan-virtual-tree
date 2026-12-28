@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.719",
+        title: "第三方互传取消通知路由防误取消",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的取消通知与来源匹配语义（复核参考仓库无新增可迁移提交）：第三方互传 v2 取消通知处理 handleLocalSendCancelNotification 在带未知或已过期的 sessionId 未命中时，会落入按来源 IP 清理待确认会话的分支，误取消同一 IP 上新建的待确认接收；无 sessionId 且缺失来源地址时也会取消所有待确认会话",
+            "- 取消通知路由修复：src/api/lan-sync-temp.ts 仅在请求未携带 sessionId 且来源 IP 明确时，才按来源 IP 取消对应的第三方互传待确认会话；带 sessionId 的取消仅匹配该会话且核对来源 IP（兼容 IPv4 映射地址）；带未知或过期 sessionId 不再降级误取消其他待确认接收",
+            "- 测试钩子：新增 lanTempCancelRouting0719ForTestHook（桌面与移动端均 9 项：stale_sid_keeps_new_pending、empty_sid_same_ip_cancels_pending、empty_sid_other_ip_ignored、empty_sid_missing_remote_ignored、sid_same_ip_cancels_pending、sid_other_ip_ignored、sid_ipv4_mapped_matches、outbound_sid_same_ip_aborts、outbound_sid_other_ip_ignored），覆盖过期 sessionId 不误取消、空 sessionId 仅同 IP 且有来源时生效、带 sessionId 的来源匹配与 IPv4 映射兼容、出站发送会话按匹配来源中止",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.718",
         title: "局域网互传插件入口与代理接收目录异步化",
         body: [

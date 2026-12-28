@@ -9259,7 +9259,9 @@ export function handleLocalSendCancelNotification(plugin: any, sessionId: string
     let matched = false;
     if (sid) {
         const state = incomingTransfers.get(sid);
-        if (state && !isTerminalTempStatus(state.status)) {
+        const senderOk = !remote || !String(state?.senderAddress || "").trim()
+            || isLocalSendPeerAddress(String(state?.senderAddress || ""), remoteAddr);
+        if (state && !isTerminalTempStatus(state.status) && senderOk) {
             state.status = "cancelled";
             state.error = "发送方已取消";
             state.updatedAt = Date.now();
@@ -9268,11 +9270,12 @@ export function handleLocalSendCancelNotification(plugin: any, sessionId: string
             emitTempChanged(plugin, state.id, "cancelled", state);
             matched = true;
         }
-    }
-    if (!matched) {
+    } else if (remote) {
+        // 0.6.719：仅当请求确实未带 sessionId（发送端取消等待确认的 prepare-upload）才按来源 IP 清理待确认会话；
+        // 带未知/过期 sessionId 的取消通知不得误伤同 IP 上新建的其他待确认会话；无来源 IP 时不猜测目标。
         for (const state of incomingTransfers.values()) {
             if (!state.v2Mode || state.status !== "pending") continue;
-            if (remote && normalizeLocalSendPeerHost(state.senderAddress) !== remote) continue;
+            if (!isLocalSendPeerAddress(state.senderAddress, remoteAddr)) continue;
             state.status = "cancelled";
             state.error = "发送方已取消";
             state.updatedAt = Date.now();
@@ -9291,6 +9294,98 @@ export function handleLocalSendCancelNotification(plugin: any, sessionId: string
         }
     }
     return matched;
+}
+
+/** 0.6.719：验证 LocalSend v2 取消通知路由，避免过期 sessionId 或无来源 IP 的空 sessionId 误取消新待确认会话。 */
+export function lanTempCancelRouting0719ForTest(): any {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any): void => {
+        checks.push({name, ok, ...(detail !== undefined ? {detail} : {})});
+    };
+    const fake: any = {config: {}};
+    const makePending = (id: string, senderAddress: string): any => {
+        const now = Date.now();
+        return {
+            id, senderId: "sender-0719", senderName: "测试设备", senderAddress,
+            files: [], totalBytes: 0, receivedBytes: 0, createdAt: now, updatedAt: now,
+            status: "pending", autoAccepted: false, autoAcceptedFromFavorite: false,
+            savedDir: "", savedFiles: [], error: "", stagingDir: "",
+            fileWritten: [], doneFiles: [], hashes: [], fileVerified: [], verifyChecksums: false,
+            v2Mode: true,
+        };
+    };
+    const prevIncoming = Array.from(incomingTransfers.entries());
+    const prevOutgoing = Array.from(outboundLocalSendSessions.entries());
+    const reset = (states: any[], outbound: Array<[string, any]> = []): void => {
+        incomingTransfers.clear();
+        outboundLocalSendSessions.clear();
+        for (const st of states) incomingTransfers.set(st.id, st);
+        for (const [k, v] of outbound) outboundLocalSendSessions.set(k, v);
+    };
+    try {
+        reset([makePending("new-pending", "192.168.50.10")]);
+        const stale = handleLocalSendCancelNotification(fake, "stale-old-session", "192.168.50.10");
+        rec("stale_sid_keeps_new_pending",
+            stale === false && incomingTransfers.get("new-pending")?.status === "pending",
+            {matched: stale, status: incomingTransfers.get("new-pending")?.status});
+
+        const emptySame = handleLocalSendCancelNotification(fake, "", "192.168.50.10");
+        rec("empty_sid_same_ip_cancels_pending",
+            emptySame === true && incomingTransfers.get("new-pending")?.status === "cancelled",
+            {matched: emptySame, status: incomingTransfers.get("new-pending")?.status});
+
+        reset([makePending("other-ip-pending", "192.168.50.20")]);
+        const emptyOther = handleLocalSendCancelNotification(fake, "", "192.168.50.21");
+        rec("empty_sid_other_ip_ignored",
+            emptyOther === false && incomingTransfers.get("other-ip-pending")?.status === "pending",
+            {matched: emptyOther, status: incomingTransfers.get("other-ip-pending")?.status});
+
+        reset([makePending("missing-remote-pending", "192.168.50.30")]);
+        const emptyMissing = handleLocalSendCancelNotification(fake, "", "");
+        rec("empty_sid_missing_remote_ignored",
+            emptyMissing === false && incomingTransfers.get("missing-remote-pending")?.status === "pending",
+            {matched: emptyMissing, status: incomingTransfers.get("missing-remote-pending")?.status});
+
+        reset([makePending("sid-same", "192.168.50.40")]);
+        const sidSame = handleLocalSendCancelNotification(fake, "sid-same", "192.168.50.40");
+        rec("sid_same_ip_cancels_pending",
+            sidSame === true && incomingTransfers.get("sid-same")?.status === "cancelled",
+            {matched: sidSame, status: incomingTransfers.get("sid-same")?.status});
+
+        reset([makePending("sid-other", "192.168.50.50")]);
+        const sidOther = handleLocalSendCancelNotification(fake, "sid-other", "192.168.50.51");
+        rec("sid_other_ip_ignored",
+            sidOther === false && incomingTransfers.get("sid-other")?.status === "pending",
+            {matched: sidOther, status: incomingTransfers.get("sid-other")?.status});
+
+        reset([makePending("sid-mapped", "192.168.50.70")]);
+        const mapped = handleLocalSendCancelNotification(fake, "sid-mapped", "::ffff:192.168.50.70");
+        rec("sid_ipv4_mapped_matches",
+            mapped === true && incomingTransfers.get("sid-mapped")?.status === "cancelled",
+            {matched: mapped, status: incomingTransfers.get("sid-mapped")?.status});
+
+        const out1: any = {sessionId: "out-1", host: "192.168.50.80", remoteCancelled: false, aborted: false, abort() { this.aborted = true; }};
+        reset([], [["out-1", out1]]);
+        const outOk = handleLocalSendCancelNotification(fake, "out-1", "192.168.50.80");
+        rec("outbound_sid_same_ip_aborts",
+            outOk === true && out1.remoteCancelled === true && out1.aborted === true,
+            {matched: outOk, remoteCancelled: out1.remoteCancelled, aborted: out1.aborted});
+
+        const out2: any = {sessionId: "out-2", host: "192.168.50.90", remoteCancelled: false, aborted: false, abort() { this.aborted = true; }};
+        reset([], [["out-2", out2]]);
+        const outOther = handleLocalSendCancelNotification(fake, "out-2", "192.168.50.91");
+        rec("outbound_sid_other_ip_ignored",
+            outOther === false && out2.remoteCancelled === false && out2.aborted === false,
+            {matched: outOther, remoteCancelled: out2.remoteCancelled, aborted: out2.aborted});
+    } catch (e: any) {
+        rec("cancel_routing_0719_exception", false, String(e?.stack || e));
+    } finally {
+        incomingTransfers.clear();
+        outboundLocalSendSessions.clear();
+        for (const [k, v] of prevIncoming) incomingTransfers.set(k, v);
+        for (const [k, v] of prevOutgoing) outboundLocalSendSessions.set(k, v);
+    }
+    return {ok: checks.length === 9 && checks.every(c => c.ok), skipped: false, platform: getNativeRequire() ? "desktop" : "mobile", checks};
 }
 
 async function writeTempChunkAtAsync(handle: any, chunk: Buffer, position: number): Promise<void> {
