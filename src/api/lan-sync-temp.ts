@@ -9769,6 +9769,32 @@ async function waitWebDownloadDecision(rt: LanTempDownloadRuntime, record: LanTe
     });
 }
 
+/** 0.6.735：prepare-download 响应连接已断开时回收刚建立的下载会话/请求，避免无法送达 sessionId 的孤立会话占用会话表。 */
+function dropUnconfirmedDownloadSession(rt: LanTempDownloadRuntime, sessionId: string): void {
+    if (!sessionId) return;
+    rt.sessions.delete(sessionId);
+    rt.requests.delete(sessionId);
+}
+
+/** 0.6.735：prepare-download 响应断连回收孤立下载会话测试钩子。 */
+export function lanTempDownloadPrepareAbort0735ForTest(): Record<string, boolean> {
+    const map: Record<string, boolean> = {};
+    try {
+        const rt = {sessions: new Map<string, any>([["target", {}], ["other", {}]]), requests: new Map<string, any>([["target", {}], ["other", {}]])} as unknown as LanTempDownloadRuntime;
+        dropUnconfirmedDownloadSession(rt, "target");
+        map.matching_session_removed = !rt.sessions.has("target");
+        map.matching_request_removed = !rt.requests.has("target");
+        map.other_session_kept = rt.sessions.has("other");
+        map.other_request_kept = rt.requests.has("other");
+        let emptySafe = true;
+        try { dropUnconfirmedDownloadSession(rt, ""); } catch { emptySafe = false; }
+        map.empty_id_safe = emptySafe && rt.sessions.has("other") && rt.requests.has("other");
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
 /** POST /api/localsend/v2/prepare-download：按客户端 IP 建立/复用下载会话。
  *  参考 LocalSend web.rs WebDownloadEvent::PrepareDownload：默认先挂起等待共享方确认（面板接受/拒绝，或开启自动接受）；
  *  支持 PIN 与 401/403/429；未确认前不建立可下载会话。 */
@@ -9852,7 +9878,17 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
         json(res, 403, {error: "Web download not initialized."});
         return;
     }
-    json(res, 200, await localSendDownloadListPayloadAsync(plugin, share, sessionId, tls));
+    // 0.6.735：等待确认/自动接受后，若响应连接已断开发送端拿不到 sessionId，回收孤立下载会话后直接返回。
+    if (!localSendDownloadResponseAlive(res)) {
+        dropUnconfirmedDownloadSession(rt, sessionId);
+        return;
+    }
+    const payload = await localSendDownloadListPayloadAsync(plugin, share, sessionId, tls);
+    if (!localSendDownloadResponseAlive(res)) {
+        dropUnconfirmedDownloadSession(rt, sessionId);
+        return;
+    }
+    json(res, 200, payload);
 }
 
 /** 共享下载 Content-Disposition：同时提供 ASCII 回退 filename 与 RFC 5987 filename*（UTF-8），并清理控制字符/引号/路径分隔符。 */

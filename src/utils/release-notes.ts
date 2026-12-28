@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.735",
+        title: "共享下载确认断连回收孤立会话",
+        body: [
+            "- 参考 LocalSend web.rs prepare-download 确认/会话生命周期语义（复核参考仓库无新增可迁移提交）：共享下载 prepare-download 在用户确认或自动接受后已经建立 rt.sessions/rt.requests 记录，再异步构造设备信息 payload 并返回 sessionId；若响应连接在这期间断开，发送端拿不到 sessionId，但刚建立的会话仍留在会话表直到 4 小时裁剪或 128 条容量淘汰，形成孤立会话并占用同 IP 新请求清理/会话表容量",
+            "- 修复：src/api/lan-sync-temp.ts 新增 dropUnconfirmedDownloadSession(rt, sessionId) 同时删除刚建立的 sessions 与 requests 记录；prepare-download 在确认完成、异步构造 payload 之前以及 payload 返回之后分别检查响应连接存活，断开时回收该孤立会话并直接返回；res 仍可写时照常返回 sessionId 与文件清单",
+            "- 测试钩子：新增 lanTempDownloadPrepareAbort0735ForTestHook（桌面与移动端均 5 项：matching_session_removed、matching_request_removed、other_session_kept、other_request_kept、empty_id_safe）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.734",
         title: "共享下载服务端断连防护",
         body: [
