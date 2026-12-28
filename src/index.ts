@@ -505,6 +505,7 @@ import {
     lanTempScanCancellable0676ForTest,
     lanTempShareScanCancellable0677ForTest,
     lanTempHashAsync0678ForTest,
+    lanTempPreflightAsync0679ForTest,
     LAN_TEMP_WEB_SESSION_DEFAULT_DURATION_SEC,
     LAN_TEMP_WEB_SESSION_MAX_AGE_NO_EXPIRY,
     normalizeLanTempWebSessionCookiePath,
@@ -13644,6 +13645,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 0.6.678 自检：临时发送校验和异步分片读取、事件循环让出、取消与句柄关闭。 */
     async lanTempHashAsync0678ForTestHook(): Promise<any> {
         return lanTempHashAsync0678ForTest();
+    }
+
+    /** 0.6.679 自检：临时发送可读性预检异步化、批量进度、事件循环让出、取消与同步回退。 */
+    async lanTempPreflightAsync0679ForTestHook(): Promise<any> {
+        return lanTempPreflightAsync0679ForTest();
     }
 
     /** 0.6.669 自检：自动接收完成打开文件提示判定（纯逻辑）。 */

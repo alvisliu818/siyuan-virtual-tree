@@ -13149,7 +13149,7 @@ async function localSendUploadFile(
     const {fs} = readNodeFs();
     const label = String(opts.label || absPath);
     // 参考 LocalSend 5db88c63：发送时源文件不可读/已消失必须报真实错误，绝不能把空内容当作完整文件上传。
-    assertTempDiskSourceReadable(fs, absPath, size, label);
+    await assertTempDiskSourceReadableAsync(fs, absPath, size, label, opts.signal);
     const signal = opts.signal;
     let tlsSocket: any = null;
     if (ep.tls) {
@@ -13392,7 +13392,7 @@ async function localSendUploadEntry(
     opts: {signal?: AbortSignal; onBytes?: (n: number) => void; expectedFingerprint?: string; label?: string; timeoutMs?: number},
 ): Promise<{status: number; bytes: Uint8Array}> {
     const ep = localSendEndpointInfo(baseUrl);
-    await assertTempSendEntryReadable(entry);
+    await assertTempSendEntryReadable(entry, opts.signal);
     if (hasLocalSendNativeHttp() && !entry.bytes && !isSharedStoragePath(entry.absPath)) {
         const resp = await localSendUploadFile(baseUrl, pathQuery, entry.absPath, entry.size, opts);
         return {status: resp.status, bytes: resp.bytes};
@@ -15925,7 +15925,7 @@ async function lanTempLocalSendSendPaths(
     const totalBytes = scan.reduce((n, f) => n + f.size, 0);
     checkAbort(opts.signal);
     // 扫描后、发起 prepare-upload 前先验证源文件仍可读且大小未变，避免源文件消失时仍建立对端会话。
-    for (const item of scan) await assertTempSendEntryReadable(item);
+    await preflightTempSendEntries(scan, {signal: opts.signal, onProgress: report});
     const sendPlugin = (globalThis as any)?.syfePlugin;
     if (lanTempCreateChecksumsEnabled(sendPlugin)) {
         let hashedBytes = 0;
@@ -16137,7 +16137,7 @@ async function lanTempLocalSendSendPaths(
             const token = typeof tokens[fid] === "string" ? String(tokens[fid]) : "";
             if (!token) return;
             // 等待接收方确认期间源文件也可能被删除/替换：上传前再次校验，发现异常抛出真实原因并走 cancel。
-            await assertTempSendEntryReadable(entry);
+            await assertTempSendEntryReadable(entry, uploadAbort.signal);
             const qs = `sessionId=${encodeURIComponent(sessionId)}&fileId=${encodeURIComponent(fid)}&token=${encodeURIComponent(token)}`;
             reportLanTempFileProgress(opts, i, entry.rel, entry.size, "sending", 0);
             reportUpload(i, `发送 ${i + 1}/${scan.length}: ${entry.rel}`);
@@ -16652,6 +16652,13 @@ function tempSharedBaseName(vpath: string): string {
 /** 0.6.676：临时发送扫描的时间片让出间隔（每处理多少个条目让出一次事件循环）与进度上报间隔（文件数）。 */
 const LAN_TEMP_SCAN_YIELD_EVERY = 128;
 const LAN_TEMP_SCAN_PROGRESS_EVERY = 256;
+/** 0.6.679：发送前可读性预检的时间片让出间隔、进度上报间隔与进度文案。 */
+const LAN_TEMP_PREFLIGHT_YIELD_EVERY = 64;
+const LAN_TEMP_PREFLIGHT_PROGRESS_EVERY = 128;
+
+export function formatLanTempPreflightProgress(current: number, total: number, rel: string): string {
+    return `正在检查文件可读性 ${Math.max(1, Math.floor(Number(current) || 0))}/${Math.max(1, Math.floor(Number(total) || 0))}: ${String(rel || "")}`;
+}
 
 interface TempSendScanContext {
     out: TempSendScanEntry[];
@@ -16899,8 +16906,50 @@ function assertTempDiskSourceReadable(fs: any, absPath: string, expectedSize: nu
     }
 }
 
+/** 0.6.679：异步校验磁盘源文件可读且大小未变；优先 fs.promises.stat/open（不阻塞事件循环），不可用时回退同步实现。 */
+async function assertTempDiskSourceReadableAsync(
+    fs: any,
+    absPath: string,
+    expectedSize: number | undefined,
+    label: string,
+    signal?: AbortSignal,
+): Promise<void> {
+    checkAbort(signal);
+    const promises = fs?.promises;
+    if (!promises || typeof promises.stat !== "function" || typeof promises.open !== "function") {
+        assertTempDiskSourceReadable(fs, absPath, expectedSize, label);
+        checkAbort(signal);
+        return;
+    }
+    let st: any;
+    try {
+        st = await promises.stat(absPath);
+    } catch (e) {
+        throw tempReadableFileError(label, e);
+    }
+    checkAbort(signal);
+    if (!st?.isFile?.()) throw tempReadableFileError(label, new Error("不是普通文件"));
+    if (expectedSize != null && Number(st.size) !== Number(expectedSize)) {
+        throw new Error(`文件在发送前发生变化，请重新发送「${label}」（大小 ${Number(expectedSize)} → ${Number(st.size) || 0} 字节）`);
+    }
+    let handle: any = null;
+    try {
+        try {
+            handle = await promises.open(absPath, "r");
+        } catch (e) {
+            throw tempReadableFileError(label, e);
+        }
+        checkAbort(signal);
+    } finally {
+        if (handle) {
+            try { await handle.close(); } catch { /* 忽略 */ }
+        }
+    }
+}
+
 /** 校验移动端共享存储源文件当前仍存在、可读且大小与扫描时一致。 */
-async function assertTempSharedSourceReadable(entry: {absPath: string; rel: string; size: number}): Promise<void> {
+async function assertTempSharedSourceReadable(entry: {absPath: string; rel: string; size: number}, signal?: AbortSignal): Promise<void> {
+    checkAbort(signal);
     const label = entry.rel || tempSharedBaseName(entry.absPath);
     let st: any;
     try {
@@ -16908,6 +16957,7 @@ async function assertTempSharedSourceReadable(entry: {absPath: string; rel: stri
     } catch (e) {
         throw tempReadableFileError(label, e);
     }
+    checkAbort(signal);
     if (!st) throw tempReadableFileError(label, new Error("文件不存在"));
     if (st.isDir) throw tempReadableFileError(label, new Error("不是普通文件"));
     if (Number(st.size) !== Number(entry.size)) {
@@ -16920,19 +16970,59 @@ async function assertTempSharedSourceReadable(entry: {absPath: string; rel: stri
         } catch (e) {
             throw tempReadableFileError(label, e);
         }
+        checkAbort(signal);
         if (!part?.bytes?.length) throw tempReadableFileError(label, new Error("读取首字节失败"));
     }
 }
 
 /** 校验扫描得到的发送源；内存虚拟文件无需磁盘/共享存储检查。 */
-async function assertTempSendEntryReadable(entry: TempSendScanEntry): Promise<void> {
+async function assertTempSendEntryReadable(entry: TempSendScanEntry, signal?: AbortSignal): Promise<void> {
+    checkAbort(signal);
     if (entry.bytes) return;
     if (isSharedStoragePath(entry.absPath)) {
-        await assertTempSharedSourceReadable(entry);
+        await assertTempSharedSourceReadable(entry, signal);
         return;
     }
     const {fs, path: pathMod} = readNodeFs();
-    assertTempDiskSourceReadable(fs, entry.absPath, entry.size, entry.rel || pathMod.basename(entry.absPath));
+    await assertTempDiskSourceReadableAsync(fs, entry.absPath, entry.size, entry.rel || pathMod.basename(entry.absPath), signal);
+}
+
+/**
+ * 0.6.679：批量发送前可读性预检。逐项异步 stat/open 并检查 AbortSignal，
+ * 每处理固定数量条目让出事件循环、周期性上报 scanning 阶段进度，避免大目录发送前卡住界面且可随时取消。
+ */
+async function preflightTempSendEntries(
+    entries: TempSendScanEntry[],
+    opts: {signal?: AbortSignal; onProgress?: (p: LanTempSendProgress) => void} = {},
+): Promise<void> {
+    checkAbort(opts.signal);
+    const total = entries.length;
+    let sinceYield = 0;
+    for (let i = 0; i < total; i++) {
+        checkAbort(opts.signal);
+        const item = entries[i];
+        await assertTempSendEntryReadable(item, opts.signal);
+        checkAbort(opts.signal);
+        if (opts.onProgress && (i === 0 || (i + 1) % LAN_TEMP_PREFLIGHT_PROGRESS_EVERY === 0 || i + 1 === total)) {
+            try {
+                opts.onProgress({
+                    stage: "scanning",
+                    message: formatLanTempPreflightProgress(i + 1, total, item.rel),
+                    current: i + 1,
+                    total,
+                    bytesDone: 0,
+                    bytesTotal: 0,
+                });
+            } catch { /* 忽略进度回调异常 */ }
+            checkAbort(opts.signal);
+        }
+        sinceYield += 1;
+        if (sinceYield >= LAN_TEMP_PREFLIGHT_YIELD_EVERY && i + 1 < total) {
+            sinceYield = 0;
+            await new Promise<void>(resolve => setTimeout(resolve, 0));
+            checkAbort(opts.signal);
+        }
+    }
 }
 
 function readFileChunk(fs: any, absPath: string, offset: number, length: number, label?: string): Buffer {
@@ -17153,7 +17243,7 @@ export async function lanTempCheckSourceReadableForTest(rawPath: string, expecte
             return {ok: true};
         }
         const {fs, path: pathMod} = readNodeFs();
-        assertTempDiskSourceReadable(fs, raw, expectedSize, pathMod.basename(raw) || raw);
+        await assertTempDiskSourceReadableAsync(fs, raw, expectedSize, pathMod.basename(raw) || raw);
         return {ok: true};
     } catch (e) {
         return {ok: false, error: (e as Error)?.message || String(e)};
@@ -17233,7 +17323,7 @@ async function lanTempSendPathsInner(
     const totalBytes = scan.reduce((n, f) => n + f.size, 0);
     checkAbort(opts.signal);
     // 扫描后、发起 offer 前校验每个磁盘/共享源文件当前可读且大小未变，避免对端收到无法完成的接收请求。
-    for (const item of scan) await assertTempSendEntryReadable(item);
+    await preflightTempSendEntries(scan, {signal: opts.signal, onProgress: report});
     const sendPluginForCfg = (globalThis as any)?.syfePlugin;
     if (lanTempCreateChecksumsEnabled(sendPluginForCfg)) {
         let hashedBytes = 0;
@@ -17391,7 +17481,7 @@ async function lanTempSendPathsInner(
             }
             if (!local) throw new Error(`找不到本地文件: ${entry.rel}`);
             // 等待对方确认/跳过期间源文件可能被删除或改写：每个文件上传前重新校验可读性与大小。
-            await assertTempSendEntryReadable(local);
+            await assertTempSendEntryReadable(local, outerSignal);
             const size = Number(entry.size) || 0;
             reportLanTempFileProgress(opts, i, fileRel, fileSize, "sending", 0);
             let offset = 0;
@@ -19020,6 +19110,149 @@ export async function lanTempHashAsync0678ForTest(): Promise<any> {
             {vTimerFired, virtualMatch: virtualActual === expected, vBytes, size, emptyMatch: emptyActual === TEMP_SHA256_EMPTY, emptyBytes});
     } catch (e: any) {
         checks.push({name: "hash0678_exception", ok: false, detail: String(e?.stack || e)});
+    } finally {
+        if (tmpDir) {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+
+export async function lanTempPreflightAsync0679ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("preflight_api_ready",
+        typeof preflightTempSendEntries === "function"
+        && typeof assertTempSendEntryReadable === "function"
+        && typeof assertTempDiskSourceReadableAsync === "function"
+        && typeof assertTempSharedSourceReadable === "function"
+        && typeof formatLanTempPreflightProgress === "function"
+        && LAN_TEMP_PREFLIGHT_YIELD_EVERY === 64
+        && LAN_TEMP_PREFLIGHT_PROGRESS_EVERY === 128,
+        {preflightType: typeof preflightTempSendEntries, diskAsyncType: typeof assertTempDiskSourceReadableAsync,
+            yieldEvery: LAN_TEMP_PREFLIGHT_YIELD_EVERY, progressEvery: LAN_TEMP_PREFLIGHT_PROGRESS_EVERY});
+
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，可读性预检异步磁盘用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    let tmpDir = "";
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-preflight0679-"));
+        const smallFile = pathMod.join(tmpDir, "small.bin");
+        fs.writeFileSync(smallFile, Buffer.from("0123456789", "utf8"));
+        const entries: TempSendScanEntry[] = Array.from({length: 140}, (_, i) => ({
+            rel: `f-${i}.bin`, absPath: smallFile, size: 10, mtimeMs: 0,
+        }));
+
+        // 1) 批量预检：140 项分成 3 次进度（1/140、128/140、140/140），期间让出事件循环（0ms 定时器先触发）。
+        let timerFired = false;
+        const timer = setTimeout(() => { timerFired = true; }, 0);
+        const progresses: LanTempSendProgress[] = [];
+        await preflightTempSendEntries(entries, {onProgress: (p) => { progresses.push(p); }});
+        clearTimeout(timer);
+        const pMsgs = progresses.map(p => p.message);
+        rec("preflight_async_progress_and_yields",
+            timerFired && progresses.length === 3
+            && progresses[0].stage === "scanning" && progresses[0].current === 1 && progresses[0].total === 140
+            && pMsgs[0].includes("正在检查文件可读性 1/140")
+            && pMsgs[1].includes("正在检查文件可读性 128/140")
+            && pMsgs[2].includes("正在检查文件可读性 140/140")
+            && progresses[2].current === 140,
+            {timerFired, progressCount: progresses.length, pMsgs});
+
+        // 2) 预取消：不检查任何条目、不上报进度，直接抛 AbortError。
+        const pre = new AbortController();
+        pre.abort();
+        let preCalls = 0;
+        let preAborted = false;
+        try {
+            await preflightTempSendEntries(entries, {signal: pre.signal, onProgress: () => { preCalls += 1; }});
+        } catch (e: any) {
+            preAborted = e?.name === "AbortError";
+        }
+        rec("preflight_preaborted_no_checks",
+            preAborted && pre.signal.aborted && preCalls === 0,
+            {preAborted, preCalls});
+
+        // 3) 进度回调中取消：只上报一次即抛 AbortError；文件句柄已关闭（Windows 下可立即改名）。
+        const mid = new AbortController();
+        let midCalls = 0;
+        let midAborted = false;
+        try {
+            await preflightTempSendEntries(entries, {
+                signal: mid.signal,
+                onProgress: () => { midCalls += 1; mid.abort(); },
+            });
+        } catch (e: any) {
+            midAborted = e?.name === "AbortError";
+        }
+        let handleClosed = false;
+        try {
+            fs.renameSync(smallFile, smallFile + ".renamed");
+            handleClosed = true;
+            fs.renameSync(smallFile + ".renamed", smallFile);
+        } catch { /* 句柄未关闭时 Windows rename 会失败 */ }
+        rec("preflight_cancel_midway_closes_handle",
+            midAborted && mid.signal.aborted && midCalls === 1 && handleClosed,
+            {midAborted, midCalls, handleClosed});
+
+        // 4) 大小变化、文件缺失与内存虚拟文件：真实错误文案保留，虚拟文件跳过磁盘检查。
+        const mismatchEntry: TempSendScanEntry = {rel: "mismatch.bin", absPath: smallFile, size: 11, mtimeMs: 0};
+        let mismatchMsg = "";
+        try {
+            await assertTempSendEntryReadable(mismatchEntry);
+        } catch (e: any) {
+            mismatchMsg = String(e?.message || "");
+        }
+        const missingEntry: TempSendScanEntry = {rel: "missing.bin", absPath: pathMod.join(tmpDir, "missing.bin"), size: 10, mtimeMs: 0};
+        let missingMsg = "";
+        try {
+            await assertTempSendEntryReadable(missingEntry);
+        } catch (e: any) {
+            missingMsg = String(e?.message || "");
+        }
+        let virtualOk = true;
+        try {
+            await assertTempSendEntryReadable({
+                rel: "virtual.bin", absPath: "virtual.bin", size: 3, mtimeMs: 0, bytes: new Uint8Array([1, 2, 3]),
+            });
+        } catch { virtualOk = false; }
+        rec("preflight_size_and_missing_errors",
+            mismatchMsg.includes("文件在发送前发生变化") && mismatchMsg.includes("mismatch.bin")
+            && missingMsg.includes("无法读取文件") && missingMsg.includes("missing.bin") && virtualOk,
+            {mismatchMsg, missingMsg, virtualOk});
+
+        // 5) fs.promises 不可用时回退同步 statSync/openSync：正常文件通过、大小不符报错、预取消立即中止。
+        const fakeFs = {statSync: fs.statSync.bind(fs), openSync: fs.openSync.bind(fs), closeSync: fs.closeSync.bind(fs)};
+        let fallbackOk = true;
+        try {
+            await assertTempDiskSourceReadableAsync(fakeFs, smallFile, 10, "fallback.bin");
+        } catch { fallbackOk = false; }
+        let fallbackMismatch = false;
+        try {
+            await assertTempDiskSourceReadableAsync(fakeFs, smallFile, 9, "fallback.bin");
+        } catch (e: any) {
+            fallbackMismatch = String(e?.message || "").includes("文件在发送前发生变化");
+        }
+        const pre2 = new AbortController();
+        pre2.abort();
+        let fallbackPreAborted = false;
+        try {
+            await assertTempDiskSourceReadableAsync(fakeFs, smallFile, 10, "fallback.bin", pre2.signal);
+        } catch (e: any) {
+            fallbackPreAborted = e?.name === "AbortError";
+        }
+        rec("preflight_sync_fallback",
+            fallbackOk && fallbackMismatch && fallbackPreAborted,
+            {fallbackOk, fallbackMismatch, fallbackPreAborted});
+    } catch (e: any) {
+        checks.push({name: "preflight0679_exception", ok: false, detail: String(e?.stack || e)});
     } finally {
         if (tmpDir) {
             try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }

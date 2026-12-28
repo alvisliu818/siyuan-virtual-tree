@@ -252,6 +252,18 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.679",
+        title: "临时发送可读性预检异步化与可取消",
+        body: [
+            "- 参考 Syncthing / LocalSend 的异步扫描、预检与可取消行为（本次审计 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 581a252fd / 41437745c、LocalSend c9c3e3fc0 / 0ec50e582，上游无新增可迁移功能提交，本轮为插件自身审计）：0.6.676~0.6.678 已让临时发送/共享扫描与校验和计算异步化，但扫描后、发起 prepare-upload / offer 前的源文件可读性预检仍逐项同步 `statSync` + `openSync` 且整段不让出事件循环、不检查取消信号，大量文件（尤其未开启校验和）发送前会卡住界面且无法取消",
+            "- 新增 `assertTempDiskSourceReadableAsync`：优先使用 `fs.promises.stat` / `fs.promises.open` 校验源文件仍是大小未变的可读普通文件，不读取文件内容、不触发云盘下载；`fs.promises` 不可用时回退既有同步实现并复查取消信号，无论成功、取消还是打开失败都 `await handle.close()` 关闭句柄",
+            "- `assertTempSendEntryReadable(entry, signal?)` 与 `assertTempSharedSourceReadable(entry, signal?)` 新增 `AbortSignal`：磁盘、移动端共享存储与内存虚拟文件三条发送源检查路径统一支持取消；`localSendUploadFile`、LocalSend v2 上传前复查、私有临时传送每文件上传前复查及 `lanTempCheckSourceReadableForTest` 全部切入异步预检并透传取消信号",
+            "- 新增 `preflightTempSendEntries` 批量预检：LocalSend v2 与设备间临时传送在发起 prepare-upload / offer 前统一调用，每检查一个条目异步 `stat/open` 并复查 `AbortSignal`，每 64 个条目通过 `setTimeout(0)` 让出事件循环，按 1/N、每 128 项及最终项上报 scanning 阶段「正在检查文件可读性 N/M: 文件名」进度；预取消零检查、中途取消立即抛出 `AbortError` 且不建立对端会话",
+            "- 新增 `formatLanTempPreflightProgress` 统一进度文案，新增 `lanTempPreflightAsync0679ForTest` / `lanTempPreflightAsync0679ForTestHook` 自检（桌面 6 项、移动端 1 项）：覆盖 API 形态、140 项批量预检事件循环让出与 1/140、128/140、140/140 进度、预取消零检查、进度回调内取消仅上报一次且 Windows 下可立即改名（句柄已关闭）、大小变化/文件缺失真实错误与虚拟文件跳过、`fs.promises` 缺失时同步回退与取消",
+            "- 全部改动并入现有 `src/api/lan-sync-temp.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.678",
         title: "临时发送校验和异步计算与可取消",
         body: [
