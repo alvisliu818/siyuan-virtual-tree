@@ -252,6 +252,18 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.684",
+        title: "临时接收目标解析与共享下载时间回写异步化",
+        body: [
+            "- 参考 Syncthing / LocalSend 的异步接收落盘、冲突改名与元数据回写行为（本次审计 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 581a252fd / 41437745c、LocalSend c9c3e3fc0 / 0ec50e582，上游无新增可迁移功能提交，本轮为插件自身审计）：0.6.681~0.6.683 已让接收流式写入、收尾清理与时间回写异步化，但落盘目标解析仍在同步执行——`resolveParentRelAbs` / `uniqueDestinationAbs` / `pickDestinationAbs` 逐个 `lstatSync` 探测父级同名文件与同名递增候选，`lanTempAssertNativePathWithinRoot` 逐级 `lstatSync` / `realpathSync` 校验根目录边界，共享下载收尾也仍调用同步 `applyTempMtimeAbs`；接收目录位于慢速云盘/网络盘或存在大量同名冲突时仍会阻塞主线程",
+            "- 新增异步路径辅助 `lanTempCallRealpathAsync`、`lanTempLstatAsync`、`lanTempLstatExistsAsync` 与 `lanTempAssertNativePathWithinRootAsync`：优先 `fs.promises.realpath/lstat`，与同步版保持同等边界语义（词法越界、逐级父链接/junction 真实路径核对、失效父链接拦截、最终符号链接按 allowFinalSymlink 处理、最近已存在祖先真实路径核对），`fs.promises` 缺失时自动回退同步实现，越界仍返回 `LAN_TEMP_SYMLINK_TRAVERSAL`",
+            "- 新增 `resolveParentRelAbsAsync`、`uniqueDestinationAbsAsync`、`pickDestinationAbsAsync`：逻辑与既有同步函数一致——父级目录段被同名普通文件占用时改写为 `名称 (1)` 并复用已有目录、最终同名文件递增 `名称 (1).ext`、`overwrite=true` 仅覆盖普通文件而不覆盖目录/符号链接、同名上限 10 万仍报错；原同步函数与既有自检保留",
+            "- 三条真实落盘路径统一接入异步目标解析：私有临时传送 `/api/lan-sync/temp/upload`、LocalSend v2 `/upload`、共享下载 `lanTempLocalSendDownloadFile` 改为 `await pickDestinationAbsAsync`，落盘后根目录边界复核改为 `await lanTempAssertNativePathWithinRootAsync`；共享下载时间回写由同步 `applyTempMtimeAbs` 改为 `await applyTempMtimeAsync`，纳秒级 mtime/atime、同名策略、历史记录与错误语义保持不变",
+            "- 新增 `lanTempDestinationAsync0684ForTest` / `lanTempDestinationAsync0684ForTestHook` 自检（桌面 8 项、移动端 1 项）：覆盖 API 形态、异步 lstat 不阻塞事件循环与同步回退、父级同名冲突改写/已有目录复用/新目录链、覆盖策略（普通文件覆盖、关闭时递增、目录始终改名）、根目录边界异步校验拦截父级符号链接越界、私有临时传送真实上传路由同名递增落盘、LocalSend v2 上传真实路由同名递增与纳秒时间回写、共享下载真实流式落盘同名递增与纳秒时间异步回写",
+            "- 全部改动并入现有 `src/api/lan-sync-temp.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.683",
         title: "临时接收落盘、时间回写与收尾清理异步化",
         body: [

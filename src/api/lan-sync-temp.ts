@@ -3886,6 +3886,121 @@ export function lanTempAssertNativePathWithinRoot(
     return absTarget;
 }
 
+/** 0.6.684：异步 realpath（优先 fs.promises.realpath，缺失时回退同步实现）。 */
+async function lanTempCallRealpathAsync(fs: any, absPath: string): Promise<string> {
+    const fn = fs?.promises?.realpath;
+    if (typeof fn === "function") return String(await fn.call(fs.promises, absPath));
+    return lanTempCallRealpathSync(fs, absPath);
+}
+
+/** 0.6.684：异步 lstat（不存在/非目录返回 null，优先 fs.promises.lstat，缺失时回退同步实现）。 */
+async function lanTempLstatAsync(fs: any, absPath: string): Promise<any | null> {
+    const fn = fs?.promises?.lstat;
+    if (typeof fn === "function") {
+        try {
+            return await fn.call(fs.promises, absPath);
+        } catch (e: any) {
+            if (e?.code === "ENOENT" || e?.code === "ENOTDIR") return null;
+            throw e;
+        }
+    }
+    try {
+        return fs.lstatSync(absPath);
+    } catch (e: any) {
+        if (e?.code === "ENOENT" || e?.code === "ENOTDIR") return null;
+        throw e;
+    }
+}
+
+async function lanTempLstatExistsAsync(fs: any, absPath: string): Promise<boolean> {
+    return !!(await lanTempLstatAsync(fs, absPath));
+}
+
+/**
+ * 0.6.684：临时传送根目录边界异步版（与 lanTempAssertNativePathWithinRoot 同等语义）。
+ * 慢速云盘/网络目录下逐级 lstat/realpath 不阻塞事件循环；fs.promises 不可用时自动回退同步实现。
+ */
+export async function lanTempAssertNativePathWithinRootAsync(
+    rootAbs: string,
+    targetAbs: string,
+    label: string,
+    fsArg?: any,
+    pathModArg?: any,
+    opts?: {allowFinalSymlink?: boolean},
+): Promise<string> {
+    const req = getNativeRequire();
+    const fs = fsArg || req?.("fs");
+    const pathMod = pathModArg || req?.("path");
+    const rawTarget = String(targetAbs || "");
+    if (!fs || !pathMod) return rawTarget;
+    const absRoot = pathMod.resolve(String(rootAbs || ""));
+    const absTarget = pathMod.resolve(rawTarget);
+    const lexRel = String(pathMod.relative(absRoot, absTarget) || "");
+    if (lanTempRelativeEscapesRoot(lexRel, pathMod.sep)) throw lanTempRootGuardError(label, absTarget, "escape");
+    const hasAsyncRealpath = typeof fs?.promises?.realpath === "function";
+    const hasSyncRealpath = typeof fs.realpathSync === "function";
+    if (!hasAsyncRealpath && !hasSyncRealpath) return absTarget;
+    const realRoot = await lanTempCallRealpathAsync(fs, absRoot);
+    const segs = lexRel.split(pathMod.sep).filter(Boolean);
+    let walk = absRoot;
+    for (let i = 0; i < segs.length - 1; i++) {
+        walk = pathMod.join(walk, segs[i]);
+        const st = await lanTempLstatAsync(fs, walk);
+        if (!st) break;
+        if (st?.isSymbolicLink?.()) {
+            let rp = "";
+            try {
+                rp = await lanTempCallRealpathAsync(fs, walk);
+            } catch {
+                throw lanTempRootGuardError(label, walk, "symlink");
+            }
+            if (lanTempRelativeEscapesRoot(String(pathMod.relative(realRoot, rp) || ""), pathMod.sep)) {
+                throw lanTempRootGuardError(label, walk, "escape");
+            }
+        }
+    }
+    const finalLstat = await lanTempLstatAsync(fs, absTarget);
+    if (finalLstat?.isSymbolicLink?.()) {
+        if (opts?.allowFinalSymlink !== true) throw lanTempRootGuardError(label, absTarget, "symlink");
+        let realTarget = "";
+        try {
+            realTarget = await lanTempCallRealpathAsync(fs, absTarget);
+        } catch {
+            throw lanTempRootGuardError(label, absTarget, "symlink");
+        }
+        if (lanTempRelativeEscapesRoot(String(pathMod.relative(realRoot, realTarget) || ""), pathMod.sep)) {
+            throw lanTempRootGuardError(label, absTarget, "escape");
+        }
+        return absTarget;
+    }
+    const resolveNearest = async (target: string): Promise<string> => {
+        try {
+            return await lanTempCallRealpathAsync(fs, target);
+        } catch (e: any) {
+            if (e?.code !== "ENOENT" && e?.code !== "ENOTDIR") throw e;
+        }
+        const tail: string[] = [];
+        let cur = target;
+        while (true) {
+            const parent = pathMod.dirname(cur);
+            if (!parent || parent === cur) return pathMod.resolve(target);
+            tail.unshift(pathMod.basename(cur));
+            cur = parent;
+            try {
+                const rp = await lanTempCallRealpathAsync(fs, cur);
+                return pathMod.join(rp, ...tail);
+            } catch (e: any) {
+                if (e?.code !== "ENOENT" && e?.code !== "ENOTDIR") throw e;
+            }
+        }
+    };
+    const realTarget = await resolveNearest(absTarget);
+    if (lanTempRelativeEscapesRoot(String(pathMod.relative(realRoot, realTarget) || ""), pathMod.sep)) {
+        throw lanTempRootGuardError(label, absTarget, "escape");
+    }
+    return absTarget;
+}
+
 /** 共享下载开始时的只读边界：对每个选中的桌面路径记录真实路径，作为后续分块读取允许的根。 */
 function lanTempBuildShareAllowedRoots(paths: string[]): string[] {
     const req = getNativeRequire();
@@ -4021,6 +4136,79 @@ function pickDestinationAbs(receiveDir: string, rel: string, fs: any, pathMod: a
         }
     }
     return {...uniqueDestinationAbs(receiveDir, parentResolved.rel, fs, pathMod), overwrite: false};
+}
+
+/** 0.6.684：父级路径段同名文件冲突解析异步版（逻辑与 resolveParentRelAbs 一致，逐级 lstat 异步执行）。 */
+async function resolveParentRelAbsAsync(receiveDir: string, rel: string, fs: any, pathMod: any): Promise<{abs: string; rel: string}> {
+    const segs = rel.split("/");
+    const fileName = segs.pop() as string;
+    const resolved: string[] = [];
+    let prefix = receiveDir;
+    for (const seg of segs) {
+        let chosen = seg;
+        const exists = await lanTempLstatAsync(fs, pathMod.join(prefix, seg));
+        if (exists && !exists.isDirectory()) {
+            let picked = false;
+            for (let n = 1; n < 100000; n++) {
+                const candidate = lanTempNameWithCount(seg, n);
+                const st = await lanTempLstatAsync(fs, pathMod.join(prefix, candidate));
+                if (!st) {
+                    chosen = candidate;
+                    picked = true;
+                    break;
+                }
+                if (st.isDirectory()) {
+                    chosen = candidate;
+                    picked = true;
+                    break;
+                }
+            }
+            if (!picked) throw new Error("同名目录过多，无法保存");
+        }
+        resolved.push(chosen);
+        prefix = pathMod.join(prefix, chosen);
+    }
+    resolved.push(fileName);
+    return {rel: resolved.join("/"), abs: pathMod.join(receiveDir, ...resolved)};
+}
+
+async function uniqueDestinationAbsAsync(receiveDir: string, rel: string, fs: any, pathMod: any): Promise<{abs: string; rel: string}> {
+    const parentResolved = await resolveParentRelAbsAsync(receiveDir, rel, fs, pathMod);
+    let candidateRel = parentResolved.rel;
+    let candidate = parentResolved.abs;
+    if (!(await lanTempLstatExistsAsync(fs, candidate))) {
+        await lanTempAssertNativePathWithinRootAsync(receiveDir, candidate, candidateRel, fs, pathMod);
+        return {abs: candidate, rel: candidateRel};
+    }
+    const slash = candidateRel.lastIndexOf("/");
+    const dir = slash >= 0 ? candidateRel.slice(0, slash + 1) : "";
+    const name = slash >= 0 ? candidateRel.slice(slash + 1) : candidateRel;
+    for (let n = 1; n < 100000; n++) {
+        candidateRel = `${dir}${lanTempNameWithCount(name, n)}`;
+        candidate = pathMod.join(receiveDir, ...candidateRel.split("/"));
+        if (!(await lanTempLstatExistsAsync(fs, candidate))) {
+            await lanTempAssertNativePathWithinRootAsync(receiveDir, candidate, candidateRel, fs, pathMod);
+            return {abs: candidate, rel: candidateRel};
+        }
+    }
+    throw new Error("同名文件过多，无法保存");
+}
+
+/**
+ * 0.6.684：接收落盘目标解析异步版（参考 LocalSend 异步接收/落盘不阻塞 UI）。
+ * 保留同名覆盖策略、父级同名文件改写、同名递增与根目录边界校验；fs.promises 缺失时自动回退同步 lstat。
+ */
+async function pickDestinationAbsAsync(receiveDir: string, rel: string, fs: any, pathMod: any, overwrite: boolean): Promise<{abs: string; rel: string; overwrite: boolean}> {
+    const parentResolved = await resolveParentRelAbsAsync(receiveDir, rel, fs, pathMod);
+    const candidate = parentResolved.abs;
+    if (overwrite) {
+        const st = await lanTempLstatAsync(fs, candidate);
+        if (st?.isFile?.()) {
+            await lanTempAssertNativePathWithinRootAsync(receiveDir, candidate, parentResolved.rel, fs, pathMod);
+            return {abs: candidate, rel: parentResolved.rel, overwrite: true};
+        }
+    }
+    return {...(await uniqueDestinationAbsAsync(receiveDir, parentResolved.rel, fs, pathMod)), overwrite: false};
 }
 
 /** 供自检/自动化测试：解析桌面端接收落盘目标（含嵌套父目录同名文件冲突处理）。 */
@@ -7900,9 +8088,9 @@ export async function handleLanTempRequest(
                 await ensureTempDirAsync(fs, state.savedDir);
                 lanTempAssertNativePathWithinRoot(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
                 lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
-                const dest = pickDestinationAbs(state.savedDir, entry.rel, fs, pathMod, lanTempOverwriteEnabled(plugin));
+                const dest = await pickDestinationAbsAsync(state.savedDir, entry.rel, fs, pathMod, lanTempOverwriteEnabled(plugin));
                 await ensureTempDirAsync(fs, pathMod.dirname(dest.abs));
-                lanTempAssertNativePathWithinRoot(state.savedDir, dest.abs, dest.rel, fs, pathMod);
+                await lanTempAssertNativePathWithinRootAsync(state.savedDir, dest.abs, dest.rel, fs, pathMod);
                 if (entry.size === 0) {
                     await writeLanTempEmptyFileAsync(fs, partAbs);
                 }
@@ -11429,9 +11617,9 @@ export async function handleLocalSendRequest(
             lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
             const dest = reused
                 ? {abs: reused.path, rel: reused.rel, overwrite: true}
-                : pickDestinationAbs(state.savedDir, entry.rel, fs, pathMod, lanTempOverwriteEnabled(plugin));
+                : await pickDestinationAbsAsync(state.savedDir, entry.rel, fs, pathMod, lanTempOverwriteEnabled(plugin));
             if (!reused) await ensureTempDirAsync(fs, pathMod.dirname(dest.abs));
-            lanTempAssertNativePathWithinRoot(state.savedDir, dest.abs, dest.rel, fs, pathMod);
+            await lanTempAssertNativePathWithinRootAsync(state.savedDir, dest.abs, dest.rel, fs, pathMod);
             lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
             await moveIntoPlaceAsync(fs, partAbs, dest.abs, dest.overwrite);
             await applyTempMtimeAsync(fs, dest.abs, entry.mtimeMs, entry.atimeMs, entry.mtimeNs, entry.atimeNs);
@@ -16735,12 +16923,12 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
                     }
                 }
                 const relClean = cleanTempRel(opts.fileName || "download.bin");
-                const dest = pickDestinationAbs(receiveDir, relClean, fs, pathMod, lanTempOverwriteEnabled(plugin));
+                const dest = await pickDestinationAbsAsync(receiveDir, relClean, fs, pathMod, lanTempOverwriteEnabled(plugin));
                 await ensureTempDirAsync(fs, pathMod.dirname(dest.abs));
-                lanTempAssertNativePathWithinRoot(receiveDir, dest.abs, dest.rel, fs, pathMod);
+                await lanTempAssertNativePathWithinRootAsync(receiveDir, dest.abs, dest.rel, fs, pathMod);
                 lanTempAssertNativePathWithinRoot(receiveDir, partAbs, "下载临时文件", fs, pathMod);
                 await moveIntoPlaceAsync(fs, partAbs, dest.abs, dest.overwrite);
-                applyTempMtimeAbs(fs, dest.abs, opts.mtimeMs, opts.atimeMs, opts.mtimeNs, opts.atimeNs);
+                await applyTempMtimeAsync(fs, dest.abs, opts.mtimeMs, opts.atimeMs, opts.mtimeNs, opts.atimeNs);
                 const saved: LanTempSavedFile = {
                     rel: dest.rel,
                     path: dest.abs,
@@ -20382,6 +20570,306 @@ export async function lanTempFinalizeAsync0683ForTest(): Promise<any> {
                 files: fs.existsSync(lsRecv) ? fs.readdirSync(lsRecv) : []});
     } catch (e: any) {
         checks.push({name: "finalize0683_exception", ok: false, detail: String(e?.stack || e)});
+    } finally {
+        try { if (privId) incomingTransfers.delete(privId); } catch { /* 忽略 */ }
+        try { if (lsSessionId) { clearIncomingPendingTimer(lsSessionId); incomingTransfers.delete(lsSessionId); } } catch { /* 忽略 */ }
+        try { lsServer?.closeAllConnections?.(); } catch { /* 忽略 */ }
+        try { await new Promise<void>(resolve => { try { lsServer?.close?.(() => resolve()); } catch { resolve(); } }); } catch { /* 忽略 */ }
+        if (tmpDir) {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+
+/**
+ * 0.6.684 自检：临时接收目标解析、同名冲突探测与共享下载时间回写异步化。
+ * 覆盖 API 形态、异步 lstat 不阻塞事件循环与同步回退、父级同名冲突改写、同名递增与覆盖策略、
+ * 根目录边界异步校验拦截符号链接越界，以及私有临时传送、LocalSend v2 上传、共享下载三条真实落盘路径。
+ */
+export async function lanTempDestinationAsync0684ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("destination_async_api_ready",
+        typeof pickDestinationAbsAsync === "function" && pickDestinationAbsAsync.length >= 5
+        && typeof uniqueDestinationAbsAsync === "function" && uniqueDestinationAbsAsync.length >= 4
+        && typeof resolveParentRelAbsAsync === "function" && resolveParentRelAbsAsync.length >= 4
+        && typeof lanTempAssertNativePathWithinRootAsync === "function" && lanTempAssertNativePathWithinRootAsync.length >= 3
+        && typeof lanTempLstatAsync === "function" && typeof lanTempLstatExistsAsync === "function"
+        && typeof lanTempCallRealpathAsync === "function",
+        {pickArity: typeof pickDestinationAbsAsync === "function" ? pickDestinationAbsAsync.length : -1,
+            guardArity: typeof lanTempAssertNativePathWithinRootAsync === "function" ? lanTempAssertNativePathWithinRootAsync.length : -1});
+
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs/http，接收目标解析异步化用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    const http = req("http");
+    const EventEmitter = req("events").EventEmitter;
+    let tmpDir = "";
+    let privId = "";
+    let lsServer: any = null;
+    let lsSessionId = "";
+    const nsDiff = (a: bigint, b: string): bigint => {
+        const d = a - BigInt(b);
+        return d < BigInt(0) ? -d : d;
+    };
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-dest0684-"));
+        const recv = pathMod.join(tmpDir, "recv");
+        fs.mkdirSync(recv, {recursive: true});
+
+        // 1) 异步 lstat 不阻塞事件循环；fs.promises 缺失时自动回退同步 lstat。
+        fs.writeFileSync(pathMod.join(recv, "same.txt"), "x");
+        const slowFs = {
+            promises: {
+                lstat: async (p: string) => {
+                    await new Promise<void>(resolve => setTimeout(resolve, 5));
+                    return fs.promises.lstat(p);
+                },
+                realpath: (p: string) => fs.promises.realpath(p),
+            },
+        };
+        let slowTimer = false;
+        const st = setTimeout(() => { slowTimer = true; }, 0);
+        const slowPick = await pickDestinationAbsAsync(recv, "same.txt", slowFs, pathMod, false);
+        clearTimeout(st);
+        const syncOnlyFs = {lstatSync: fs.lstatSync.bind(fs), realpathSync: fs.realpathSync.bind(fs)};
+        const fbPick = await pickDestinationAbsAsync(recv, "same.txt", syncOnlyFs, pathMod, false);
+        rec("destination_async_lstat_nonblocking_and_fallback",
+            slowTimer && slowPick.rel === "same (1).txt" && fbPick.rel === "same (1).txt" && slowPick.abs === fbPick.abs,
+            {slowTimer, slowRel: slowPick.rel, fbRel: fbPick.rel, sameAbs: slowPick.abs === fbPick.abs});
+
+        // 2) 父级目录段被同名普通文件占用时异步改写父目录；已有目录复用；新目录链正常返回。
+        const pc = pathMod.join(recv, "pc");
+        fs.mkdirSync(pathMod.join(pc, "docs (1)"), {recursive: true});
+        fs.mkdirSync(pathMod.join(pc, "nested"), {recursive: true});
+        fs.writeFileSync(pathMod.join(pc, "docs"), "blocking-file");
+        fs.writeFileSync(pathMod.join(pc, "docs (1)", "a.txt"), "existing");
+        const parentPick = await pickDestinationAbsAsync(pc, "docs/a.txt", fs, pathMod, false);
+        const reusePick = await pickDestinationAbsAsync(pc, "nested/new.txt", fs, pathMod, false);
+        const freshPick = await pickDestinationAbsAsync(pc, "fresh/deep/new.txt", fs, pathMod, false);
+        rec("destination_async_parent_and_unique_collision",
+            parentPick.rel === "docs (1)/a (1).txt" && reusePick.rel === "nested/new.txt"
+            && freshPick.rel === "fresh/deep/new.txt" && fs.readFileSync(pathMod.join(pc, "docs"), "utf8") === "blocking-file",
+            {parentRel: parentPick.rel, reuseRel: reusePick.rel, freshRel: freshPick.rel});
+
+        // 3) 同名覆盖策略：普通文件 overwrite=true 沿用原名；overwrite=false 递增；目标是目录时始终改名不覆盖目录。
+        const ow = pathMod.join(recv, "ow");
+        fs.mkdirSync(pathMod.join(ow, "subdir"), {recursive: true});
+        fs.writeFileSync(pathMod.join(ow, "regular.txt"), "old");
+        const owTrue = await pickDestinationAbsAsync(ow, "regular.txt", fs, pathMod, true);
+        const owFalse = await pickDestinationAbsAsync(ow, "regular.txt", fs, pathMod, false);
+        const owDir = await pickDestinationAbsAsync(ow, "subdir", fs, pathMod, true);
+        rec("destination_async_overwrite_policy",
+            owTrue.overwrite === true && owTrue.rel === "regular.txt"
+            && owFalse.overwrite === false && owFalse.rel === "regular (1).txt"
+            && owDir.overwrite === false && owDir.rel === "subdir (1)"
+            && fs.statSync(pathMod.join(ow, "subdir")).isDirectory(),
+            {owTrue, owFalse, owDir});
+
+        // 4) 根目录边界异步校验：父级符号链接指向根外时拒绝并返回 LAN_TEMP_SYMLINK_TRAVERSAL，普通路径放行。
+        const fakeRoot = pathMod.resolve(pathMod.join(tmpDir, "guard-fake-root"));
+        const fakeLink = pathMod.join(fakeRoot, "link");
+        const fakeOutside = pathMod.resolve(pathMod.join(tmpDir, "outside-root"));
+        const mkEnoent = (): any => { const e: any = new Error("ENOENT"); e.code = "ENOENT"; return e; };
+        const guardFs = {
+            promises: {
+                lstat: async (p: string) => {
+                    const rp = pathMod.resolve(p);
+                    if (rp === pathMod.resolve(fakeLink)) return {isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false};
+                    throw mkEnoent();
+                },
+                realpath: async (p: string) => {
+                    const rp = pathMod.resolve(p);
+                    if (rp === fakeRoot) return fakeRoot;
+                    if (rp === pathMod.resolve(fakeLink)) return fakeOutside;
+                    throw mkEnoent();
+                },
+            },
+        };
+        let guardCode = "";
+        try {
+            await lanTempAssertNativePathWithinRootAsync(fakeRoot, pathMod.join(fakeLink, "secret.txt"), "guard", guardFs, pathMod);
+        } catch (e: any) {
+            guardCode = String(e?.code || e?.message || e);
+        }
+        let guardNormalOk = false;
+        try {
+            await lanTempAssertNativePathWithinRootAsync(fakeRoot, pathMod.join(fakeRoot, "normal.txt"), "guard", guardFs, pathMod);
+            guardNormalOk = true;
+        } catch { /* 预期外 */ }
+        rec("destination_async_guard_blocks_symlink_escape",
+            guardCode === "LAN_TEMP_SYMLINK_TRAVERSAL" && guardNormalOk,
+            {guardCode, guardNormalOk});
+
+        // 5) 私有临时传送真实上传路由：已有同名及同名 (1) 时异步解析目标为 same (2).txt 并落盘。
+        const privRecv = pathMod.join(tmpDir, "priv-recv");
+        fs.mkdirSync(privRecv, {recursive: true});
+        fs.writeFileSync(pathMod.join(privRecv, "same.txt"), "origin");
+        fs.writeFileSync(pathMod.join(privRecv, "same (1).txt"), "origin1");
+        privId = "priv0684e2e";
+        const privStaging = pathMod.join(privRecv, ".syfe-temp-" + privId);
+        const privState: any = {
+            id: privId, senderId: "peer-0684", senderName: "目标自检端", senderAddress: "127.0.0.1", message: "",
+            files: [{rel: "same.txt", originalRel: "same.txt", size: 0}],
+            totalBytes: 0, receivedBytes: 0, createdAt: Date.now(), updatedAt: Date.now(),
+            status: "accepted", autoAccepted: true, savedDir: privRecv, savedFiles: [], error: "",
+            stagingDir: privStaging, fileWritten: [0], doneFiles: [false], hashes: [null], fileVerified: [false],
+            verifyChecksums: false,
+        };
+        incomingTransfers.set(privId, privState);
+        const privPlugin: any = {
+            config: {
+                lanTempReceiveEnabled: true, lanTempReceiveDir: privRecv, lanTempSaveHistory: false,
+                lanTempOverwrite: false, lanTempVerifyChecksums: false, lanTempReceivePin: "",
+                lanSyncDeviceName: "目标自检",
+            },
+        };
+        const privReq: any = new EventEmitter();
+        privReq.method = "POST";
+        privReq.socket = {remoteAddress: "127.0.0.1"};
+        const privBody = Buffer.from(JSON.stringify({id: privId, index: 0, offset: 0, data: "", total: 0}), "utf8");
+        privReq.headers = {"content-length": String(privBody.length), "content-type": "application/json"};
+        let privJson: any = null;
+        const privRes: any = {};
+        setImmediate(() => {
+            try { privReq.emit("data", privBody); privReq.emit("end"); } catch { /* 忽略 */ }
+        });
+        await handleLanTempRequest(privPlugin, privReq, privRes, "/api/lan-sync/temp/upload", new URLSearchParams(), {
+            json: (_res: any, code: number, data: any) => { privJson = {code, data}; },
+        });
+        const privSavedRel = String(privState?.savedFiles?.[0]?.rel || "");
+        rec("private_upload_destination_async_e2e",
+            privJson?.code === 200 && privJson?.data?.done === true && privSavedRel === "same (2).txt"
+            && fs.readFileSync(pathMod.join(privRecv, "same.txt"), "utf8") === "origin"
+            && fs.readFileSync(pathMod.join(privRecv, "same (1).txt"), "utf8") === "origin1"
+            && fs.existsSync(pathMod.join(privRecv, "same (2).txt")) && privState?.status === "completed"
+            && !fs.existsSync(privStaging),
+            {privJson, privSavedRel, status: privState?.status, files: fs.readdirSync(privRecv)});
+
+        // 6) LocalSend v2 上传真实路由：同名冲突自动改名 + 纳秒时间回写。
+        const lsRecv = pathMod.join(tmpDir, "ls-recv");
+        fs.mkdirSync(lsRecv, {recursive: true});
+        fs.writeFileSync(pathMod.join(lsRecv, "ls-same.txt"), "origin");
+        fs.writeFileSync(pathMod.join(lsRecv, "ls-same (1).txt"), "origin1");
+        const lsPlugin: any = {
+            config: {
+                lanTempReceiveEnabled: true, lanTempLocalSendCompat: true, lanTempAutoAccept: true, lanTempAutoAcceptMode: "on",
+                lanTempReceiveDir: lsRecv, lanTempSaveHistory: false, lanTempOverwrite: false, lanTempVerifyChecksums: false,
+                lanTempWebShareEnabled: false, lanTempReceivePin: "", lanSyncDeviceName: "目标自检",
+            },
+        };
+        lsServer = http.createServer((request: any, response: any) => {
+            let u: URL;
+            try { u = new URL(request.url || "/", "http://127.0.0.1"); } catch { response.statusCode = 400; response.end(); return; }
+            void handleLocalSendRequest(lsPlugin, request, response, u.pathname, u.searchParams, {
+                json: (r: any, code: number, data: any) => {
+                    if (!r || r.writableEnded || r.destroyed) return;
+                    try { r.statusCode = code; r.setHeader("Content-Type", "application/json"); r.end(JSON.stringify(data)); } catch { /* 忽略 */ }
+                },
+            }).catch((e: any) => {
+                if (!response?.writableEnded) { try { response.statusCode = 500; response.end(JSON.stringify({error: String(e?.message || e)})); } catch { /* 忽略 */ } }
+            });
+        });
+        await new Promise<void>((resolve, reject) => {
+            lsServer.once("error", reject);
+            lsServer.listen(0, "127.0.0.1", () => resolve());
+        });
+        const lsCall = (method: string, pathName: string, body: Buffer, contentType: string): Promise<{status: number; text: string}> => new Promise((resolve, reject) => {
+            const r = http.request({
+                host: "127.0.0.1", port: lsServer.address().port, path: pathName, method,
+                headers: {"Content-Type": contentType, "Content-Length": String(body.length)},
+            }, (resp: any) => {
+                const chunks: Buffer[] = [];
+                resp.on("data", (c: Buffer) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+                resp.on("end", () => resolve({status: Number(resp.statusCode) || 0, text: Buffer.concat(chunks).toString("utf8")}));
+            });
+            r.on("error", reject);
+            if (body.length) r.write(body);
+            r.end();
+        });
+        const LS_MT_NS = "1730000000123456789";
+        const LS_AT_NS = "1670043200987654321";
+        const lsPrepBody = Buffer.from(JSON.stringify({
+            info: {alias: "目标自检端", version: "2.2", deviceModel: "Test", deviceType: "desktop", protocol: "http", port: 53317},
+            files: {f0: {
+                id: "f0", fileName: "ls-same.txt", size: 0, fileType: "text/plain",
+                metadata: {modified: "2024-10-27T03:33:20.123456789Z", accessed: "2022-12-03T04:53:20.987654321Z"},
+            }},
+        }), "utf8");
+        const lsPrep = await lsCall("POST", "/api/localsend/v2/prepare-upload", lsPrepBody, "application/json");
+        let lsPrepJson: any = null;
+        try { lsPrepJson = JSON.parse(lsPrep.text); } catch { /* 忽略 */ }
+        lsSessionId = String(lsPrepJson?.sessionId || "");
+        let lsUploadStatus = 0;
+        if (lsPrep.status === 200 && lsSessionId) {
+            const lsToken = String(lsPrepJson?.files?.f0 || "");
+            const lsUpload = await lsCall("POST", `/api/localsend/v2/upload?sessionId=${encodeURIComponent(lsSessionId)}&fileId=f0&token=${encodeURIComponent(lsToken)}`, Buffer.alloc(0), "application/octet-stream");
+            lsUploadStatus = lsUpload.status;
+        }
+        const lsState: any = incomingTransfers.get(lsSessionId);
+        const lsSavedRel = String(lsState?.savedFiles?.[0]?.rel || "");
+        const lsDest = pathMod.join(lsRecv, "ls-same (2).txt");
+        let lsNsOK = false;
+        if (fs.existsSync(lsDest)) {
+            const lst = fs.statSync(lsDest, {bigint: true});
+            lsNsOK = nsDiff(lst.mtimeNs, LS_MT_NS) < BigInt(1000000) && nsDiff(lst.atimeNs, LS_AT_NS) < BigInt(1000000);
+        }
+        rec("localsend_destination_async_e2e",
+            lsPrep.status === 200 && lsUploadStatus === 200 && lsSavedRel === "ls-same (2).txt" && lsNsOK
+            && fs.readFileSync(pathMod.join(lsRecv, "ls-same.txt"), "utf8") === "origin"
+            && lsState?.status === "completed",
+            {prepStatus: lsPrep.status, uploadStatus: lsUploadStatus, lsSavedRel, lsNsOK, status: lsState?.status,
+                files: fs.existsSync(lsRecv) ? fs.readdirSync(lsRecv) : []});
+
+        // 7) 共享下载真实流式落盘：同名冲突改名 + 纳秒时间异步回写。
+        const dlRecv = pathMod.join(tmpDir, "dl-recv");
+        fs.mkdirSync(dlRecv, {recursive: true});
+        fs.writeFileSync(pathMod.join(dlRecv, "dl-0684.bin"), "old");
+        const dlPayload = Buffer.alloc(64 * 1024, 0x36);
+        const dlServer = http.createServer((_req: any, res: any) => {
+            res.writeHead(200, {"Content-Length": String(dlPayload.length), "Content-Type": "application/octet-stream"});
+            res.end(dlPayload);
+        });
+        await new Promise<void>((resolve, reject) => {
+            dlServer.once("error", reject);
+            dlServer.listen(0, "127.0.0.1", () => resolve());
+        });
+        const DL_MT_NS = "1735000000123456789";
+        const DL_AT_NS = "1675043200987654321";
+        let dlResult: any = null;
+        let dlErr: any = null;
+        try {
+            dlResult = await lanTempLocalSendDownloadFile(`http://127.0.0.1:${dlServer.address().port}`, {
+                sessionId: "s684", fileId: "f684", fileName: "dl-0684.bin", size: dlPayload.length,
+                mtimeNs: DL_MT_NS, atimeNs: DL_AT_NS, destDir: dlRecv, timeoutMs: 12000,
+            });
+        } catch (e) {
+            dlErr = e;
+        } finally {
+            try { dlServer.closeAllConnections?.(); } catch { /* 忽略 */ }
+            await new Promise<void>(resolve => { try { dlServer.close(() => resolve()); } catch { resolve(); } });
+        }
+        let dlNsOK = false;
+        let dlContentOK = false;
+        if (dlResult?.saved?.path && fs.existsSync(dlResult.saved.path)) {
+            const dst = fs.statSync(dlResult.saved.path, {bigint: true});
+            dlNsOK = nsDiff(dst.mtimeNs, DL_MT_NS) < BigInt(1000000) && nsDiff(dst.atimeNs, DL_AT_NS) < BigInt(1000000);
+            dlContentOK = fs.readFileSync(dlResult.saved.path).equals(dlPayload);
+        }
+        rec("shared_download_destination_mtime_async_e2e",
+            !dlErr && dlResult?.saved?.rel === "dl-0684 (1).bin" && dlContentOK && dlNsOK
+            && fs.readFileSync(pathMod.join(dlRecv, "dl-0684.bin"), "utf8") === "old",
+            {err: dlErr ? String(dlErr?.message || dlErr) : "", savedRel: dlResult?.saved?.rel,
+                dlContentOK, dlNsOK, files: fs.existsSync(dlRecv) ? fs.readdirSync(dlRecv) : []});
+    } catch (e: any) {
+        checks.push({name: "destination0684_exception", ok: false, detail: String(e?.stack || e)});
     } finally {
         try { if (privId) incomingTransfers.delete(privId); } catch { /* 忽略 */ }
         try { if (lsSessionId) { clearIncomingPendingTimer(lsSessionId); incomingTransfers.delete(lsSessionId); } } catch { /* 忽略 */ }
