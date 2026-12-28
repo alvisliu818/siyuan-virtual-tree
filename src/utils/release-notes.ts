@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.734",
+        title: "共享下载服务端断连防护",
+        body: [
+            "- 参考 LocalSend v2 共享下载与 Syncthing 文件句柄/断连清理语义（复核参考仓库无新增可迁移提交）：共享下载服务端在发送 200 响应前有异步根边界校验与异步打开文件（含 fstat）；若客户端在这期间断开，res.destroyed 已为 true，但处理器仍继续打开文件、writeHead 并创建读取流，读取流首轮写入因响应已销毁拿不到 drain/close 事件而停滞，文件句柄与读取流泄漏",
+            "- 修复：src/api/lan-sync-temp.ts 新增 localSendDownloadResponseAlive(res)（连接存在且未 destroyed、未 writableEnded）；handleLocalSendDownloadFile 在异步打开文件前、打开文件后以及 writeHead 之后检查连接存活，断开时关闭已打开句柄并直接返回，不再写响应头或创建读取流；正常路径行为不变",
+            "- 测试钩子：新增 lanTempDownloadServeAbort0734ForTestHook（桌面与移动端均 7 项：alive_response_can_stream、destroyed_response_rejected、writable_ended_response_rejected、both_flags_rejected、null_response_rejected、undefined_response_rejected、plain_response_allowed）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.733",
         title: "共享下载落盘收尾取消防护",
         body: [

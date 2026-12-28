@@ -9909,6 +9909,28 @@ async function lanTempCloseSharedDownloadOpenAsync(fs: any, opened: LanTempShare
     }
 }
 
+/** 0.6.734：共享下载响应连接是否仍可写（异步校验/打开文件/写响应头期间客户端可能已断开）。 */
+function localSendDownloadResponseAlive(res: any): boolean {
+    return !!res && res.destroyed !== true && res.writableEnded !== true;
+}
+
+/** 0.6.734：共享下载服务端响应断连防护测试钩子。 */
+export function lanTempDownloadServeAbort0734ForTest(): Record<string, boolean> {
+    const map: Record<string, boolean> = {};
+    try {
+        map.alive_response_can_stream = localSendDownloadResponseAlive({destroyed: false, writableEnded: false}) === true;
+        map.destroyed_response_rejected = localSendDownloadResponseAlive({destroyed: true, writableEnded: false}) === false;
+        map.writable_ended_response_rejected = localSendDownloadResponseAlive({destroyed: false, writableEnded: true}) === false;
+        map.both_flags_rejected = localSendDownloadResponseAlive({destroyed: true, writableEnded: true}) === false;
+        map.null_response_rejected = localSendDownloadResponseAlive(null) === false;
+        map.undefined_response_rejected = localSendDownloadResponseAlive(undefined) === false;
+        map.plain_response_allowed = localSendDownloadResponseAlive({}) === true;
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
 /** GET /api/localsend/v2/download?sessionId=&fileId=：校验会话 IP 后流式返回文件（受全局限速约束）。 */
 async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, query: URLSearchParams, remoteAddr: string, json: LanTempRequestIo["json"]): Promise<void> {
     const rt = sharedDownloadRuntime();
@@ -9948,12 +9970,18 @@ async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, quer
         else json(res, 500, {error: "读取共享文件失败"});
         return;
     }
+    if (!localSendDownloadResponseAlive(res)) return;
     let opened: LanTempSharedDownloadOpen;
     try {
         opened = await lanTempOpenSharedDownloadFileAsync(fs, file.absPath);
     } catch (e: any) {
         if (e?.code === "ENOENT") json(res, 404, {error: "File not found"});
         else json(res, 500, {error: "读取共享文件失败"});
+        return;
+    }
+    // 0.6.734：异步打开文件期间客户端断开时不保留文件句柄，也不继续写响应头/创建读取流。
+    if (!localSendDownloadResponseAlive(res)) {
+        await lanTempCloseSharedDownloadOpenAsync(fs, opened);
         return;
     }
     const stat = opened.stat;
@@ -9971,6 +9999,11 @@ async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, quer
             "X-Content-Type-Options": "nosniff",
         });
     } catch {
+        await lanTempCloseSharedDownloadOpenAsync(fs, opened);
+        return;
+    }
+    // 0.6.734：writeHead 期间/之后连接已断开时关闭已打开句柄，避免创建永不消费的读取流与 fd 泄漏。
+    if (!localSendDownloadResponseAlive(res)) {
         await lanTempCloseSharedDownloadOpenAsync(fs, opened);
         return;
     }
