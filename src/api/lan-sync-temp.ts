@@ -222,9 +222,26 @@ function claimTempIncomingUploadSlot(state: LanTempIncomingState, index: number)
     return true;
 }
 
+/** 0.6.726：会话仍是活动会话表中的同一对象且未进入终态；异步收尾恢复后据此判断能否继续提交。 */
+function isTempIncomingSessionActive(state: LanTempIncomingState): boolean {
+    return incomingTransfers.get(state.id) === state && !isTerminalTempStatus(state.status);
+}
+
 /** 0.6.724：临时上传会话是否已不可继续提交（被取消/过期/失败/完成，或已被裁剪/替换出活动会话表）。 */
 function isTempUploadSessionDead(state: LanTempIncomingState): boolean {
-    return incomingTransfers.get(state.id) !== state || isTerminalTempStatus(state.status);
+    return !isTempIncomingSessionActive(state);
+}
+
+/**
+ * 0.6.726：文件全部保存后统一收口终态（参考 Syncthing 终态不可回退语义）。
+ * 只有活动会话且所有文件已完成时才同步切到 completed；已取消/过期/裁剪的会话不得因异步收尾恢复而补写 completed。
+ */
+function completeTempUploadIfAllDone(state: LanTempIncomingState): boolean {
+    if (!isTempIncomingSessionActive(state) || !state.doneFiles.every(Boolean)) return false;
+    state.status = "completed";
+    state.error = "";
+    state.updatedAt = Date.now();
+    return true;
 }
 
 /** 0.6.723：已跳过文件的私有/代理上传统一预检响应（桌面私有协议与移动端代理 handler 共用）。 */
@@ -7090,6 +7107,105 @@ export function lanTempPostMoveCancelGuard0725ForTest(): Record<string, boolean>
     return map;
 }
 
+/**
+ * 0.6.726：临时接收收尾/异步接受终态保护测试钩子。
+ * 覆盖失败收尾不改写终态、异步接受在等待期间被取消不补写 accepted/completed、最后文件提交先置 completed 后清理且迟取消无效。
+ */
+export async function lanTempTerminalFinalizeGuard0726ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    const ids: string[] = [];
+    const make = (tag: string, status: string, extra?: Partial<LanTempIncomingState>): LanTempIncomingState => {
+        const id = `term0726-${tag}`;
+        ids.push(id);
+        const st = {
+            id, status, senderId: "s0726", senderName: "测试设备", senderAddress: "127.0.0.1",
+            message: "", files: [{rel: "a.bin", originalRel: "a.bin", size: 4}], totalBytes: 4, receivedBytes: 0,
+            createdAt: Date.now(), updatedAt: Date.now(), error: "",
+            autoAccepted: false, autoAcceptedFromFavorite: false, autoAcceptedFromWebShare: false,
+            savedDir: "", savedFiles: [], stagingDir: "", fileWritten: [0], doneFiles: [false],
+            hashes: [], fileVerified: [false], verifyChecksums: false,
+            ...(extra || {}),
+        } as unknown as LanTempIncomingState;
+        incomingTransfers.set(id, st);
+        return st;
+    };
+    try {
+        const livePending = make("live-pending", "pending");
+        map.pending_registered_is_active = isTempIncomingSessionActive(livePending) === true;
+        const liveReceiving = make("live-receiving", "receiving");
+        map.receiving_registered_is_active = isTempIncomingSessionActive(liveReceiving) === true;
+        const cancelled = make("cancelled", "cancelled");
+        map.cancelled_is_not_active = isTempIncomingSessionActive(cancelled) === false;
+        const removed = make("removed", "pending");
+        incomingTransfers.delete(removed.id);
+        map.removed_is_not_active = isTempIncomingSessionActive(removed) === false;
+
+        const failCancelled = make("fail-cancelled", "cancelled", {error: "传输已取消", fileWritten: [3], doneFiles: [false]});
+        const failBefore = failCancelled.updatedAt;
+        failTempState(failCancelled, "late failure", {config: {}});
+        map.fail_sync_keeps_cancelled = failCancelled.status === "cancelled" && failCancelled.error === "传输已取消" && failCancelled.updatedAt === failBefore;
+        const failLive = make("fail-live", "receiving");
+        failTempState(failLive, "disk error", {config: {}});
+        map.fail_sync_marks_live_failed = failLive.status === "failed" && failLive.error === "disk error";
+        const failAsyncCancelled = make("fail-async-cancelled", "cancelled", {error: "传输已取消", doneFiles: [false]});
+        const failAsyncBefore = failAsyncCancelled.updatedAt;
+        await failTempStateAsync(failAsyncCancelled, "late async failure", {config: {}});
+        map.fail_async_keeps_cancelled = failAsyncCancelled.status === "cancelled" && failAsyncCancelled.error === "传输已取消" && failAsyncCancelled.updatedAt === failAsyncBefore;
+        const failAsyncLive = make("fail-async-live", "receiving");
+        await failTempStateAsync(failAsyncLive, "async disk error", {config: {}});
+        map.fail_async_marks_live_failed = failAsyncLive.status === "failed" && failAsyncLive.error === "async disk error";
+
+        const acceptCancelled = make("accept-cancelled", "pending", {files: [{rel: "a.bin", originalRel: "a.bin", size: 4}, {rel: "b.bin", originalRel: "b.bin", size: 4}], fileWritten: [0, 0], doneFiles: [false, false]});
+        acceptCancelled.status = "cancelled";
+        acceptCancelled.error = "接收方取消了请求";
+        finalizeLanTempTransferAcceptance({config: {}}, acceptCancelled, {keep: [false, true], rename: {0: "x.bin"}});
+        map.accept_finalize_skips_cancelled = acceptCancelled.status === "cancelled" && acceptCancelled.files[0].rel === "a.bin" && acceptCancelled.files[0].skipped !== true;
+        const acceptRejected = make("accept-rejected", "pending");
+        acceptRejected.status = "rejected";
+        finalizeLanTempTransferAcceptance({config: {}}, acceptRejected, {keep: [false]});
+        map.accept_finalize_skips_rejected = acceptRejected.status === "rejected" && acceptRejected.files[0].skipped !== true;
+        const acceptRemoved = make("accept-removed", "pending");
+        incomingTransfers.delete(acceptRemoved.id);
+        finalizeLanTempTransferAcceptance({config: {}}, acceptRemoved, {keep: [false]});
+        map.accept_finalize_skips_removed = acceptRemoved.status === "pending" && acceptRemoved.files[0].skipped !== true;
+        const acceptLive = make("accept-live", "pending", {files: [{rel: "a.bin", originalRel: "a.bin", size: 4}, {rel: "b.bin", originalRel: "b.bin", size: 4}], fileWritten: [0, 0], doneFiles: [false, false]});
+        const acceptView = finalizeLanTempTransferAcceptance({config: {}}, acceptLive, {keep: [false, true], rename: {1: "renamed.bin"}});
+        map.accept_finalize_runs_pending = acceptView.status === "accepted" && acceptLive.files[0].skipped === true && acceptLive.files[1].rel === "renamed.bin" && acceptLive.totalBytes === 4;
+
+        const msgCancelled = make("msg-cancelled", "pending", {messagePreview: "hello", files: [{rel: "msg.txt", originalRel: "msg.txt", size: 5}], doneFiles: [false]});
+        msgCancelled.status = "cancelled";
+        const msgView = completeLanTempMessageAcceptance({config: {}}, msgCancelled);
+        map.message_acceptance_skips_cancelled = msgView.status === "cancelled" && msgCancelled.doneFiles[0] === false && msgCancelled.receivedBytes === 0;
+
+        const seeded = seedLanTempPendingTransferForTest([{rel: "race.txt", size: 5}], {messagePreview: "hello"});
+        const pendingAccept = acceptLanTempTransferAsync({config: {}}, seeded.id);
+        cancelLanTempTransfer({config: {}}, seeded.id, {notifySender: false});
+        const afterRace = await pendingAccept;
+        map.async_accept_cancel_during_await_keeps_cancelled = afterRace?.status === "cancelled" && getLanTempTransfer(seeded.id)?.status === "cancelled" && seeded.savedFiles.length === 0;
+
+        const commitLive = make("commit-live", "receiving", {doneFiles: [true]});
+        const completeLive = completeTempUploadIfAllDone(commitLive);
+        map.commit_helper_completes_live_last_file = completeLive === true && commitLive.status === "completed" && commitLive.error === "";
+        const commitCancelled = make("commit-cancelled", "receiving", {doneFiles: [true]});
+        commitCancelled.status = "cancelled";
+        commitCancelled.error = "传输已取消";
+        const completeCancelled = completeTempUploadIfAllDone(commitCancelled);
+        map.commit_helper_blocks_cancelled = completeCancelled === false && commitCancelled.status === "cancelled" && commitCancelled.error === "传输已取消";
+        const commitPartial = make("commit-partial", "receiving", {doneFiles: [true, false]});
+        const completePartial = completeTempUploadIfAllDone(commitPartial);
+        map.commit_helper_waits_remaining_files = completePartial === false && commitPartial.status === "receiving";
+        const commitThenCleanup = make("commit-then-cleanup", "receiving", {doneFiles: [true]});
+        const committed = completeTempUploadIfAllDone(commitThenCleanup);
+        const lateCancel = cancelLanTempTransfer({config: {}}, commitThenCleanup.id, {notifySender: false});
+        map.completed_commit_ignores_late_cancel = committed === true && lateCancel?.status === "completed" && commitThenCleanup.status === "completed";
+    } catch (e) {
+        map.hook_exception = false;
+    } finally {
+        for (const id of ids) incomingTransfers.delete(id);
+    }
+    return map;
+}
+
 function emitTempChanged(plugin: any, id: string, kind: string, state?: LanTempIncomingState): void {
     if (state && state.status !== "pending") clearIncomingPendingTimer(id);
     syncIncomingAwakeHold(state);
@@ -7126,6 +7242,8 @@ function tempDirReady(state: LanTempIncomingState): void {
 }
 
 function failTempState(state: LanTempIncomingState, message: string, plugin: any): void {
+    // 0.6.726：失败收尾只能在活动会话上提交；取消/过期/裁剪后恢复的迟到失败不得覆盖终态。
+    if (!isTempIncomingSessionActive(state)) return;
     state.status = "failed";
     state.error = message;
     state.updatedAt = Date.now();
@@ -7136,6 +7254,8 @@ function failTempState(state: LanTempIncomingState, message: string, plugin: any
 
 /** 0.6.686：异步失败收尾版（暂存目录异步删除，语义与 failTempState 一致）。 */
 async function failTempStateAsync(state: LanTempIncomingState, message: string, plugin: any): Promise<void> {
+    // 0.6.726：与同步失败收尾一致，已取消/过期/裁剪的会话不再改成 failed。
+    if (!isTempIncomingSessionActive(state)) return;
     state.status = "failed";
     state.error = message;
     state.updatedAt = Date.now();
@@ -7857,6 +7977,8 @@ export function completeLanTempReceivingForTest(id: string): LanTempTransferView
 
 /** 0.6.686：临时接收文本消息确认（不落盘，直接记入历史并让发送端收到 204）。 */
 function completeLanTempMessageAcceptance(plugin: any, state: LanTempIncomingState): LanTempTransferView {
+    // 0.6.726：消息确认同样只允许待确认会话提交，异步清理暂存期间被取消/拒绝后不得补记完成与历史。
+    if (!isTempIncomingSessionActive(state) || state.status !== "pending") return tempView(state);
     // 参考 LocalSend ReceiveSession message：单文本文件 + preview 视为文本消息，不落盘；确认后直接记入历史并让发送端收到 204。
     const content = state.messagePreview as string;
     const bytes = tempUtf8ByteLength(content);
@@ -7893,6 +8015,8 @@ function finalizeLanTempTransferAcceptance(
     state: LanTempIncomingState,
     selection?: {keep?: boolean[]; rename?: Record<number, string>},
 ): LanTempTransferView {
+    // 0.6.726：异步准备目录期间会话可能已被拒绝/取消/过期/裁剪，只允许仍待确认的活动会话进入 accepted。
+    if (!isTempIncomingSessionActive(state) || state.status !== "pending") return tempView(state);
     // 应用接收方逐文件选择：跳过的不下载、不计入总大小；保留的文件按最终名称去重。
     const keepArr = Array.isArray(selection?.keep) ? selection!.keep : [];
     const renameMap = selection?.rename && typeof selection.rename === "object" ? selection.rename : {};
@@ -7990,20 +8114,36 @@ export async function acceptLanTempTransferAsync(
         let fs: any;
         try { fs = req?.("fs"); } catch { /* 忽略 */ }
         await removeDirQuietAsync(fs, state.stagingDir);
+        // 0.6.726：清理暂存 await 期间会话可能被取消/拒绝/裁剪，恢复后必须停止确认，避免把终态覆盖成 completed。
+        if (!isTempIncomingSessionActive(state) || state.status !== "pending") {
+            return incomingTransfers.get(state.id) === state ? tempView(state) : null;
+        }
         return completeLanTempMessageAcceptance(plugin, state);
     }
     try {
-        state.savedDir = state.destDir || await resolveLanTempReceiveDirAsync(plugin);
+        const resolvedDir = state.destDir || await resolveLanTempReceiveDirAsync(plugin);
+        // 0.6.726：解析接收目录 await 期间若会话被拒绝/取消/裁剪，不再回写目录字段或继续接受。
+        if (!isTempIncomingSessionActive(state) || state.status !== "pending") {
+            return incomingTransfers.get(state.id) === state ? tempView(state) : null;
+        }
+        state.savedDir = resolvedDir;
         if (!state.stagingDir || state.destDir) state.stagingDir = tempStagingDirIn(state.savedDir, state.id);
         if (isSharedStoragePath(state.savedDir)) {
             // 共享文件夹走 Android 桥接(异步):目录在首个分片到达时创建
             if (!isSharedStorageBridgeAvailable()) throw new Error("当前客户端不支持共享文件夹写入");
         } else {
             await tempDirReadyAsync(state);
+            if (!isTempIncomingSessionActive(state) || state.status !== "pending") {
+                await removeDirQuietPathAsync(state.stagingDir);
+                return incomingTransfers.get(state.id) === state ? tempView(state) : null;
+            }
         }
     } catch (e) {
+        if (!isTempIncomingSessionActive(state)) {
+            scheduleRemoveDirQuiet(state.stagingDir);
+        }
         await failTempStateAsync(state, `创建接收目录失败: ${(e as Error)?.message || e}`, plugin);
-        return tempView(state);
+        return incomingTransfers.get(state.id) === state ? tempView(state) : null;
     }
     return finalizeLanTempTransferAcceptance(plugin, state, selection);
 }
@@ -8787,6 +8927,12 @@ export async function handleLanTempRequest(
                         : String(state.hashes?.[index]?.hex() || TEMP_SHA256_EMPTY);
                     if (actual !== entry.sha256.toLowerCase()) {
                         await removeLanTempPartAsync(fs, partAbs);
+                        // 0.6.726：删除校验失败暂存分片期间若会话被取消/裁剪，不再改写重试计数、进度或发布 receiving/failed。
+                        if (isTempUploadSessionDead(state)) {
+                            scheduleRemoveDirQuiet(state.stagingDir);
+                            json(res, 409, {error: "Transfer cancelled", status: state.status});
+                            return;
+                        }
                         if (!state.uploadAttempts) state.uploadAttempts = state.files.map(() => 0);
                         const attempt = Math.max(0, Number(state.uploadAttempts[index]) || 0) + 1;
                         state.uploadAttempts[index] = attempt;
@@ -8863,13 +9009,19 @@ export async function handleLanTempRequest(
                 recordTempHistory(plugin, state, savedFile);
                 state.doneFiles[index] = true;
                 fileDone = true;
+            }
+            // 0.6.726：最后文件保存提交后先同步标为 completed，再做异步删除分片/清理暂存；
+            // 否则清理 await 期间收到取消会把会话改成 cancelled，恢复后又被覆盖成 completed。
+            const allDone = completeTempUploadIfAllDone(state);
+            if (newSize === entry.size) {
                 await removeLanTempPartAsync(fs, pathMod.join(state.stagingDir, `${index}.part`));
             }
-            const allDone = state.doneFiles.every(Boolean);
+            if (!allDone && isTempUploadSessionDead(state)) {
+                scheduleRemoveDirQuiet(state.stagingDir);
+                json(res, 409, {error: "Transfer cancelled", status: state.status});
+                return;
+            }
             if (allDone) {
-                state.status = "completed";
-                state.error = "";
-                state.updatedAt = Date.now();
                 await removeDirQuietAsync(fs, state.stagingDir);
                 emitTempChanged(plugin, state.id, "completed", state);
             } else {
@@ -8883,8 +9035,18 @@ export async function handleLanTempRequest(
                 savedName: fileDone ? state.savedFiles[state.savedFiles.length - 1]?.rel : undefined,
             });
         } catch (e) {
-            failTempState(state, `保存文件失败: ${(e as Error)?.message || e}`, plugin);
-            json(res, 500, {error: state.error});
+            // 0.6.726：取消/裁剪后恢复的迟到异常不得把终态改写成 failed，也不向已取消上传返回保存失败语义。
+            if (isTempUploadSessionDead(state)) {
+                scheduleRemoveDirQuiet(state.stagingDir);
+                if (String(state.status) === "completed") {
+                    json(res, 200, {done: true, status: state.status, receivedBytes: state.receivedBytes, fileDone: true});
+                } else {
+                    json(res, 409, {error: "Transfer cancelled", status: state.status});
+                }
+            } else {
+                failTempState(state, `保存文件失败: ${(e as Error)?.message || e}`, plugin);
+                json(res, 500, {error: state.error});
+            }
         } finally {
             releaseTempIncomingUploadSlot(state, index);
         }
@@ -12767,10 +12929,8 @@ export async function handleLocalSendRequest(
                 recordTempHistory(plugin, state, savedFile);
                 state.doneFiles[index] = true;
                 state.updatedAt = Date.now();
-                const allDone = state.doneFiles.every(Boolean);
+                const allDone = completeTempUploadIfAllDone(state);
                 if (allDone) {
-                    state.status = "completed";
-                    state.error = "";
                     await removeDirQuietAsync(fs, state.stagingDir);
                     emitTempChanged(plugin, state.id, "completed", state);
                 } else {
@@ -13114,6 +13274,11 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                         : String(state.hashes?.[index]?.hex() || TEMP_SHA256_EMPTY);
                     if (actual !== entry.sha256.toLowerCase()) {
                         try { await sharedRemove(partVPath); } catch { /* 忽略 */ }
+                        // 0.6.726：共享暂存分片删除 await 期间被取消/裁剪时，不得改写重试计数或发布 receiving/failed。
+                        if (isTempUploadSessionDead(state)) {
+                            await removeDirQuietPathAsync(state.stagingDir);
+                            return {...tempAgentError(409, "Transfer cancelled"), status: state.status};
+                        }
                         const attempt = noteTempUploadChecksumFailure(state, index);
                         const maxAttempts = 3;
                         if (attempt < maxAttempts) {
@@ -13159,11 +13324,8 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                 state.doneFiles[index] = true;
                 fileDone = true;
             }
-            const allDone = state.doneFiles.every(Boolean);
+            const allDone = completeTempUploadIfAllDone(state);
             if (allDone) {
-                state.status = "completed";
-                state.error = "";
-                state.updatedAt = Date.now();
                 await removeDirQuietPathAsync(state.stagingDir);
                 emitTempChanged(plugin, state.id, "completed", state);
             } else {
@@ -13177,6 +13339,14 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                 savedName: fileDone ? state.savedFiles[state.savedFiles.length - 1]?.rel : undefined,
             };
         } catch (e) {
+            // 0.6.726：移动端代理迟到异常遇到已取消/裁剪会话时返回 409，不再把终态改写成 failed。
+            if (isTempUploadSessionDead(state)) {
+                await removeDirQuietPathAsync(state.stagingDir);
+                if (String(state.status) === "completed") {
+                    return {done: true, status: state.status, receivedBytes: state.receivedBytes, fileDone: true};
+                }
+                return {...tempAgentError(409, "Transfer cancelled"), status: state.status};
+            }
             await failTempStateAsync(state, `保存文件失败: ${(e as Error)?.message || e}`, plugin);
             return tempAgentError(500, state.error);
         } finally {

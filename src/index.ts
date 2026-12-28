@@ -620,6 +620,7 @@ import {
     lanTempAgentUploadConsistency0723ForTest,
     lanTempUploadCancelRace0724ForTest,
     lanTempPostMoveCancelGuard0725ForTest,
+    lanTempTerminalFinalizeGuard0726ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15139,6 +15140,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.726 临时接收收尾/失败/异步接受终态保护与提交后迟取消防护。 */
+    async lanTempTerminalFinalizeGuard0726ForTestHook(): Promise<any> {
+        const map = await lanTempTerminalFinalizeGuard0726ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
 
     /** 测试用：0.6.725 上传落盘后提交前取消竞态哨兵（改名/时间回写期间取消/过期/失败/裁剪/替换不提交状态）。 */

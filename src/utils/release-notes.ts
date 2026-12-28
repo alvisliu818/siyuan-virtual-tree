@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.726",
+        title: "临时接收收尾与异步接受终态保护",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 终态不可回退与取消后不得继续提交语义（复核参考仓库无新增可迁移提交）：0.6.725 只覆盖了落盘后提交前的存活复查，桌面私有上传提交最后文件后仍异步删除分片/清理暂存，期间取消会被随后覆盖为 completed；失败收尾 failTempState/failTempStateAsync 缺少活动会话判断，取消或裁剪后恢复的迟到失败会把 cancelled 改成 failed；异步接受 acceptLanTempTransferAsync 在解析目录、准备暂存或清理消息暂存期间被拒绝/取消/裁剪后仍会进入 finalize 或消息完成，覆盖为 accepted/completed",
+            "- 修复：src/api/lan-sync-temp.ts 新增 isTempIncomingSessionActive 与 completeTempUploadIfAllDone，失败收尾（同步/异步）、逐文件选择收尾与消息完成统一只在活动待确认/接收会话提交，异步接受在每次 await 后复查并按需清理暂存；桌面私有上传最后文件保存后先同步置 completed 再异步清理，分片/分片校验删除 await 后取消则返回 409 并清理暂存，桌面与移动端代理 catch 不再把终态改写成 failed",
+            "- 测试钩子：新增 lanTempTerminalFinalizeGuard0726ForTestHook（桌面与移动端均 18 项：pending_registered_is_active、receiving_registered_is_active、cancelled_is_not_active、removed_is_not_active、fail_sync_keeps_cancelled、fail_sync_marks_live_failed、fail_async_keeps_cancelled、fail_async_marks_live_failed、accept_finalize_skips_cancelled、accept_finalize_skips_rejected、accept_finalize_skips_removed、accept_finalize_runs_pending、message_acceptance_skips_cancelled、async_accept_cancel_during_await_keeps_cancelled、commit_helper_completes_live_last_file、commit_helper_blocks_cancelled、commit_helper_waits_remaining_files、completed_commit_ignores_late_cancel）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.725",
         title: "落盘后提交前取消竞态收口",
         body: [
