@@ -69,7 +69,7 @@ import {lanSyncDataFolderPath, workspaceRuntimeRoot} from "../utils/external-sto
 import {deviceLocalRoot} from "../utils/sync-root";
 import {serializeLanSharedRoots} from "../utils/lan-shared-roots";
 import {lanCompressionLabel, parseLanLinks, filterPausedLanDialStatuses} from "../utils/lan-links";
-import {getLanTempWebSharePagesSnapshot, normalizeLanTempSendMode, listLanTempOutgoingJobs, normalizeLanTempHistoryMax, lanTempWebSharePinRequired, normalizeLanTempWebSessionCookiePath, normalizeLanTempWebSessionDurationSec, getLanTempWebSessionStats, clearLanTempWebSessions} from "./lan-sync-temp";
+import {getLanTempWebSharePagesSnapshotAsync, normalizeLanTempSendMode, listLanTempOutgoingJobs, normalizeLanTempHistoryMax, lanTempWebSharePinRequired, normalizeLanTempWebSessionCookiePath, normalizeLanTempWebSessionDurationSec, getLanTempWebSessionStats, clearLanTempWebSessions} from "./lan-sync-temp";
 import {describeLanTombstoneRetention, listLanTombstones, normalizeLanTombstoneRetentionDays} from "./lan-sync-tombstones";
 import {getNativeRequire} from "../utils/native-require";
 import {buildLanSyncPrometheusMetrics} from "./lan-sync-metrics";
@@ -137,6 +137,25 @@ function readLanPluginManifestVersion(workspace: string): string {
     }
 }
 
+/** 0.6.693：诊断报告/支持包读取插件清单版本时优先使用 fs.promises，缺失时回退同步读取。 */
+async function readLanPluginManifestVersionAsync(workspace: string): Promise<string> {
+    try {
+        const req = getNativeRequire();
+        const fs = req?.("fs");
+        const pathMod = req?.("path");
+        if (!workspace || !pathMod?.join) return "";
+        const file = pathMod.join(workspace, "data", "plugins", "siyuan-virtual-tree", "plugin.json");
+        const raw: any = typeof fs?.promises?.readFile === "function"
+            ? await fs.promises.readFile(file, "utf8")
+            : (fs?.readFileSync ? fs.readFileSync(file, "utf8") : "");
+        if (!raw) return "";
+        const parsed = JSON.parse(String(raw));
+        return String(parsed?.version || "").trim();
+    } catch {
+        return "";
+    }
+}
+
 export function getLanSystemPathsSnapshot(plugin?: any): LanSystemPathsSnapshot {
     const config = plugin?.config || {};
     let pathMod: any = null;
@@ -173,7 +192,7 @@ export function getLanSystemPathsSnapshot(plugin?: any): LanSystemPathsSnapshot 
     };
 }
 
-export function getLanSystemVersionSnapshot(plugin?: any): LanSystemVersionSnapshot {
+function buildLanSystemVersionSnapshot(plugin: any, pluginVersionInput: string): LanSystemVersionSnapshot {
     const sys = (globalThis as any)?.siyuan?.config?.system || {};
     const app = (globalThis as any)?.siyuan || {};
     let platform = typeof navigator !== "undefined" ? String((navigator as any).platform || "") : "";
@@ -192,6 +211,17 @@ export function getLanSystemVersionSnapshot(plugin?: any): LanSystemVersionSnaps
             runtime = [electron ? `Electron ${electron}` : "", node ? `Node ${node}` : ""].filter(Boolean).join(" / ");
         }
     } catch { /* 非桌面端降级到 navigator 信息 */ }
+    return {
+        pluginVersion: String(pluginVersionInput || ""),
+        siyuanVersion: String(sys.kernelVersion || sys.version || app?.app?.version || ""),
+        platform,
+        arch,
+        runtime,
+        generatedAt: new Date().toISOString(),
+    };
+}
+
+export function getLanSystemVersionSnapshot(plugin?: any): LanSystemVersionSnapshot {
     const workspace = lanDiagWorkspaceDir(plugin);
     const pluginVersion = String(
         (plugin as any)?.manifest?.version
@@ -199,14 +229,14 @@ export function getLanSystemVersionSnapshot(plugin?: any): LanSystemVersionSnaps
         || readLanPluginManifestVersion(workspace)
         || ""
     );
-    return {
-        pluginVersion,
-        siyuanVersion: String(sys.kernelVersion || sys.version || app?.app?.version || ""),
-        platform,
-        arch,
-        runtime,
-        generatedAt: new Date().toISOString(),
-    };
+    return buildLanSystemVersionSnapshot(plugin, pluginVersion);
+}
+
+async function getLanSystemVersionSnapshotAsync(plugin?: any): Promise<LanSystemVersionSnapshot> {
+    const workspace = lanDiagWorkspaceDir(plugin);
+    let pluginVersion = String((plugin as any)?.manifest?.version || (plugin as any)?.version || "");
+    if (!pluginVersion) pluginVersion = await readLanPluginManifestVersionAsync(workspace);
+    return buildLanSystemVersionSnapshot(plugin, pluginVersion);
 }
 
 export function formatLanSystemPathsDetail(paths: LanSystemPathsSnapshot): string {
@@ -296,7 +326,20 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         folderIgnores = await collectLanFolderIgnores(tasks);
     } catch { /* 读取 .stignore 失败不影响其它诊断内容 */ }
     const systemPaths = getLanSystemPathsSnapshot(plugin);
-    const versionInfo = getLanSystemVersionSnapshot(plugin);
+    const versionInfo = await getLanSystemVersionSnapshotAsync(plugin);
+    let webSharePages: Awaited<ReturnType<typeof getLanTempWebSharePagesSnapshotAsync>>;
+    try {
+        webSharePages = await getLanTempWebSharePagesSnapshotAsync(plugin);
+    } catch (e) {
+        webSharePages = {
+            desktop: !!getNativeRequire(),
+            dir: "",
+            files: [],
+            loaded: [],
+            missing: [],
+            errors: [String((e as any)?.message || e)],
+        };
+    }
     const agent = lanSyncAgentStatus();
     const agentConfig = parseAgentConfig(config.lanSyncAgent);
     let tombstones: Awaited<ReturnType<typeof listLanTombstones>> = [];
@@ -369,7 +412,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 临时传送设备标识:类型 ${lanDeviceType(plugin)} · 型号 ${lanDeviceModel(plugin)}（参考第三方局域网互传客户端 DeviceType / deviceModel）`,
         `- 临时传送接收历史:${plugin?.config?.lanTempSaveHistory === false ? "关闭" : "开启"} · 最多保留 ${normalizeLanTempHistoryMax(plugin?.config?.lanTempHistoryMax)} 条（参考局域网互传客户端调整接收历史上限；默认 500，范围 1~5000）`,
         `- 网页互传会话 Cookie:${(() => { const s = getLanTempWebSessionStats(plugin); const dur = s.noExpiry ? "永不过期" : `${s.durationSec} 秒`; return `路径 ${s.path} · 有效期 ${dur} · 活跃 ${s.activeSessions}/${s.maxActiveSessions} · 一次性登录令牌 ${s.activeLoginTokens}/${s.maxLoginTokens}（${Math.round(s.loginTokenTtlMs / 1000)} 秒有效）${s.pinRequired ? "" : "（未设置 PIN，不签发）"}`; })()}（0.6.672 参考 Syncthing SessionCookiePath / SessionCookieDuration（987e63117）：PIN 通过后签发 HttpOnly; SameSite=Lax Cookie，默认路径 /、默认 7 天，最多 25 个会话滑过期；0.6.673 参考 Syncthing magic token（9da9c11ef）：「在浏览器打开」签发 10 秒一次性免 PIN 登录令牌，消费后建会话 Cookie 并 307 去除 URL token；改 PIN、关闭网页互传或点「清除全部网页互传会话」立即失效）`,
-        `- 网页互传自定义模板:${(() => { const s = getLanTempWebSharePagesSnapshot(plugin); if (!s.desktop) return "当前端不支持本地文件系统，使用内嵌页面"; if (!s.loaded.length) return `未加载自定义页面（目录 ${s.dir || "未解析"}；缺失时使用内嵌页面）`; return `已加载 ${s.loaded.join("、")}（目录 ${s.dir}）${s.errors.length ? `；异常 ${s.errors.join("；")}` : ""}`; })()}（参考 LocalSend deab2010：upload.html / download.html / error-403.html，单页 ≤2 MiB，缺失自动回退内嵌页面）`,
+        `- 网页互传自定义模板:${(() => { const s = webSharePages; if (!s.desktop) return "当前端不支持本地文件系统，使用内嵌页面"; if (!s.loaded.length) return `未加载自定义页面（目录 ${s.dir || "未解析"}；缺失时使用内嵌页面）`; return `已加载 ${s.loaded.join("、")}（目录 ${s.dir}）${s.errors.length ? `；异常 ${s.errors.join("；")}` : ""}`; })()}（参考 LocalSend deab2010：upload.html / download.html / error-403.html，单页 ≤2 MiB，缺失自动回退内嵌页面）`,
         `- 发现通道:${describeLanDiscoveryChannels(discoveryChannels)}（参考 Syncthing Android StatusFragment announce server 的 connected/total 语义；广播需本机同步服务正在运行）`,
         `- 发现错误:${formatLanDiscoveryErrors(discoveryChannels) || "无"}（参考 Syncthing /rest/system/status discoveryErrors）`,
         `- 最近在线设备缓存:${listLanRecentPeers().length} 台（参考 Syncthing Android PREF_CACHE_DEVICE_LASTSEEN_*；保留 30 天，不缓存令牌）`,
@@ -1263,7 +1306,20 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         await refreshLanFolderHealth(plugin, {force: true});
     } catch { /* 健康检查失败不影响支持包导出 */ }
     const bundleSystemPaths = getLanSystemPathsSnapshot(plugin);
-    const bundleVersionInfo = getLanSystemVersionSnapshot(plugin);
+    const bundleVersionInfo = await getLanSystemVersionSnapshotAsync(plugin);
+    let bundleWebSharePages: Awaited<ReturnType<typeof getLanTempWebSharePagesSnapshotAsync>>;
+    try {
+        bundleWebSharePages = await getLanTempWebSharePagesSnapshotAsync(plugin);
+    } catch (e) {
+        bundleWebSharePages = {
+            desktop: !!getNativeRequire(),
+            dir: "",
+            files: [],
+            loaded: [],
+            missing: [],
+            errors: [String((e as any)?.message || e)],
+        };
+    }
     const bundleSystemLogCount = getLanSystemLogCount();
     const bundlePendingAccess = summarizeLanPendingAccess();
     const bundleStatsSummary = summarizeLanPersistentStats();
@@ -1337,7 +1393,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             webSharePinRequired: lanTempWebSharePinRequired(plugin),
             webSession: getLanTempWebSessionStats(plugin),
         },
-        webSharePages: getLanTempWebSharePagesSnapshot(plugin),
+        webSharePages: bundleWebSharePages,
         concurrency: getLanSyncConcurrencyDebug(),
         resolvedConcurrencyLimit: resolveLanMaxFolderConcurrency(config.lanSyncMaxFolderConcurrency),
         resolvedProgressIntervalMs: resolveLanProgressIntervalMs(config.lanSyncProgressIntervalSec),

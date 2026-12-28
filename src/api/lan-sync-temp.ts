@@ -10075,6 +10075,14 @@ export function getLanTempWebSharePagesSnapshot(plugin?: any): LanTempWebSharePa
     return loadLocalSendCustomWebPages(plugin).snapshot;
 }
 
+/** 0.6.693：异步读取自定义网页快照（优先 fs.promises，供界面缓存刷新与诊断报告使用；缺失时回退同步调用）。 */
+export async function getLanTempWebSharePagesSnapshotAsync(
+    plugin?: any,
+    opts?: {native?: boolean; dir?: string; fs?: any; pathMod?: any},
+): Promise<LanTempWebSharePagesSnapshot> {
+    return (await loadLocalSendCustomWebPagesAsync(plugin, opts)).snapshot;
+}
+
 /** 网页互传上传进度：按已发送字节计算百分比与展示文案（与内嵌上传页脚本同口径）。 */
 export function lanWebUploadProgressInfo(loaded: number, total: number): {loaded: number; total: number; percent: number; label: string} {
     const totalSafe = Math.max(0, Number(total) || 0);
@@ -10103,6 +10111,27 @@ export function ensureLanTempWebSharePagesDir(plugin?: any): string {
     try {
         const {fs} = readNodeFs();
         fs.mkdirSync(dir, {recursive: true});
+        return dir;
+    } catch {
+        return "";
+    }
+}
+
+/** 0.6.693：异步创建自定义网页模板目录（优先 fs.promises.mkdir，缺失时回退同步 mkdirSync）。 */
+export async function ensureLanTempWebSharePagesDirAsync(plugin?: any, opts?: {fs?: any; dir?: string; native?: boolean}): Promise<string> {
+    if (opts?.native === false) return "";
+    const dir = opts && Object.prototype.hasOwnProperty.call(opts, "dir")
+        ? String(opts.dir || "")
+        : resolveLanTempWebSharePagesDir(plugin);
+    if (!dir) return "";
+    try {
+        let fs: any = opts?.fs;
+        if (!fs) {
+            const node = readNodeFs();
+            fs = node.fs;
+        }
+        if (typeof fs?.promises?.mkdir === "function") await fs.promises.mkdir(dir, {recursive: true});
+        else fs.mkdirSync(dir, {recursive: true});
         return dir;
     } catch {
         return "";
@@ -22118,6 +22147,151 @@ export async function lanTempPathGuardsAsync0692ForTest(): Promise<any> {
             {fbAllowed, fbInsideOk, fbOutsideCode, fbCalls});
     } catch (e: any) {
         checks.push({name: "temp_path_guards_async_0692_exception", ok: false, detail: String(e?.stack || e)});
+    } finally {
+        if (tmpDir) {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+
+/** 0.6.693：网页互传快照异步接口、模板目录异步创建与界面/诊断缓存刷新配套回归。 */
+export async function lanTempWebTemplateAsync0693ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("web_template_async_api_ready",
+        typeof getLanTempWebSharePagesSnapshotAsync === "function"
+        && typeof ensureLanTempWebSharePagesDirAsync === "function",
+        {
+            snapshotAsync: typeof getLanTempWebSharePagesSnapshotAsync,
+            ensureDirAsync: typeof ensureLanTempWebSharePagesDirAsync,
+        });
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，网页模板快照缓存与目录异步创建用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+    const runTimed = async <T>(fn: () => Promise<T>): Promise<{value: T; ticks: number}> => {
+        let ticks = 0;
+        const timer = setInterval(() => { ticks++; }, 2);
+        try {
+            const value = await fn();
+            return {value, ticks};
+        } finally {
+            clearInterval(timer);
+        }
+    };
+    let tmpDir = "";
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-tpl0693-"));
+        const plugin: any = {config: {}};
+        const pageDir = pathMod.join(tmpDir, "web");
+        await fs.promises.mkdir(pageDir, {recursive: true});
+        const uploadText = "CUSTOM-UPLOAD-0693";
+        const downloadText = "CUSTOM-DOWNLOAD-0693";
+        await fs.promises.writeFile(pathMod.join(pageDir, "upload.html"), uploadText, "utf8");
+        await fs.promises.writeFile(pathMod.join(pageDir, "download.html"), downloadText, "utf8");
+
+        const calls = {stat: 0, readFile: 0, sync: 0};
+        const slowFs: any = {
+            promises: {
+                stat: async (...args: any[]) => { calls.stat++; await delay(20); return (fs.promises.stat as any)(...args); },
+                readFile: async (...args: any[]) => { calls.readFile++; await delay(20); return (fs.promises.readFile as any)(...args); },
+            },
+            statSync: () => { calls.sync++; throw new Error("sync statSync called"); },
+            readFileSync: () => { calls.sync++; throw new Error("sync readFileSync called"); },
+            mkdirSync: () => { calls.sync++; throw new Error("sync mkdirSync called"); },
+        };
+        const loaded = await runTimed(() => getLanTempWebSharePagesSnapshotAsync(plugin, {
+            native: true, dir: pageDir, fs: slowFs, pathMod,
+        }));
+        const snap = loaded.value || {};
+        const fileMap = Object.fromEntries((snap.files || []).map((x: any) => [x.name, x]));
+        const snapshotOk = snap.desktop === true && snap.dir === pageDir
+            && JSON.stringify(snap.loaded) === JSON.stringify(["upload.html", "download.html"])
+            && JSON.stringify(snap.missing) === JSON.stringify(["error-403.html"])
+            && snap.files?.length === 3 && snap.errors?.length === 0
+            && fileMap["upload.html"]?.custom === true && fileMap["upload.html"]?.bytes === Buffer.byteLength(uploadText)
+            && fileMap["download.html"]?.custom === true && fileMap["error-403.html"]?.custom === false
+            && calls.stat === 3 && calls.readFile === 2 && calls.sync === 0
+            && loaded.ticks >= 2;
+        rec("snapshot_async_yields_custom_pages", snapshotOk,
+            {loaded: snap.loaded, missing: snap.missing, errors: snap.errors, ticks: loaded.ticks, calls, files: snap.files});
+
+        const fbDir = pathMod.join(tmpDir, "web-fallback");
+        await fs.promises.mkdir(pathMod.join(fbDir, "download.html"), {recursive: true});
+        await fs.promises.writeFile(pathMod.join(fbDir, "upload.html"), "FB-UPLOAD-0693", "utf8");
+        const fbCalls = {stat: 0, readFile: 0};
+        const syncOnlyFs: any = {
+            statSync: (p: string) => {
+                fbCalls.stat++;
+                if (String(p).endsWith("error-403.html")) {
+                    return {isFile: () => true, size: LOCALSEND_WEB_CUSTOM_PAGE_MAX_BYTES + 1, mtimeMs: Date.now()};
+                }
+                return fs.statSync(p);
+            },
+            readFileSync: (p: string, enc?: any) => {
+                fbCalls.readFile++;
+                return fs.readFileSync(p, enc);
+            },
+        };
+        const fbSnap = await getLanTempWebSharePagesSnapshotAsync(plugin, {native: true, dir: fbDir, fs: syncOnlyFs, pathMod});
+        const fbMap = Object.fromEntries((fbSnap.files || []).map((x: any) => [x.name, x]));
+        const fbErrors = (fbSnap.errors || []).join("；");
+        const mobileSnap = await getLanTempWebSharePagesSnapshotAsync(plugin, {native: false, dir: pageDir, fs: slowFs, pathMod});
+        const fallbackOk = fbSnap.desktop === true
+            && JSON.stringify(fbSnap.loaded) === JSON.stringify(["upload.html"])
+            && JSON.stringify(fbSnap.missing) === JSON.stringify(["download.html", "error-403.html"])
+            && fbSnap.files?.length === 3 && fbSnap.errors?.length === 2
+            && fbErrors.includes("不是普通文件") && fbErrors.includes("上限")
+            && fbMap["download.html"]?.custom === false && /不是普通文件/.test(String(fbMap["download.html"]?.error || ""))
+            && fbMap["error-403.html"]?.bytes === LOCALSEND_WEB_CUSTOM_PAGE_MAX_BYTES + 1
+            && fbCalls.stat === 3 && fbCalls.readFile === 1
+            && mobileSnap.desktop === false && mobileSnap.loaded.length === 0;
+        rec("snapshot_async_fallback_and_errors", fallbackOk,
+            {loaded: fbSnap.loaded, missing: fbSnap.missing, errors: fbSnap.errors, fbCalls, mobileDesktop: mobileSnap.desktop});
+
+        const createdDir = pathMod.join(tmpDir, "new-web", "nested");
+        const dirCalls = {mkdir: 0, sync: 0};
+        const slowMkdirFs: any = {
+            promises: {
+                mkdir: async (...args: any[]) => {
+                    dirCalls.mkdir++;
+                    await delay(25);
+                    return (fs.promises.mkdir as any)(...args);
+                },
+            },
+            mkdirSync: () => { dirCalls.sync++; throw new Error("sync mkdirSync called"); },
+        };
+        const ensured = await runTimed(() => ensureLanTempWebSharePagesDirAsync(plugin, {dir: createdDir, fs: slowMkdirFs}));
+        const statCreated = await fs.promises.stat(createdDir).catch(() => null);
+        const ensureAsyncOk = ensured.value === createdDir && dirCalls.mkdir === 1 && dirCalls.sync === 0
+            && ensured.ticks >= 1 && !!statCreated?.isDirectory?.();
+        rec("ensure_dir_async_yields_and_creates", ensureAsyncOk,
+            {ensured, dirCalls, createdExists: !!statCreated?.isDirectory?.()});
+
+        const syncCreatedDir = pathMod.join(tmpDir, "new-web-sync");
+        const syncDirCalls = {mkdir: 0};
+        const syncOnlyMkdirFs: any = {
+            mkdirSync: (p: string, opts: any) => { syncDirCalls.mkdir++; return fs.mkdirSync(p, opts); },
+        };
+        const ensuredSync = await ensureLanTempWebSharePagesDirAsync(plugin, {dir: syncCreatedDir, fs: syncOnlyMkdirFs});
+        const syncStat = await fs.promises.stat(syncCreatedDir).catch(() => null);
+        const blockedDir = pathMod.join(tmpDir, "upload.html");
+        const blockedFs: any = {promises: {mkdir: async () => { throw new Error("blocked"); }}};
+        const ensuredBlocked = await ensureLanTempWebSharePagesDirAsync(plugin, {dir: blockedDir, fs: blockedFs});
+        const ensuredMobile = await ensureLanTempWebSharePagesDirAsync(plugin, {dir: pathMod.join(tmpDir, "mobile-skip"), native: false, fs: slowMkdirFs});
+        const ensureFallbackOk = ensuredSync === syncCreatedDir && syncDirCalls.mkdir === 1
+            && !!syncStat?.isDirectory?.() && ensuredBlocked === "" && ensuredMobile === "";
+        rec("ensure_dir_sync_fallback_and_safe_empty", ensureFallbackOk,
+            {ensuredSync, syncDirCalls, syncExists: !!syncStat?.isDirectory?.(), ensuredBlocked, ensuredMobile});
+    } catch (e: any) {
+        checks.push({name: "web_template_async_0693_exception", ok: false, detail: String(e?.stack || e)});
     } finally {
         if (tmpDir) {
             try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }

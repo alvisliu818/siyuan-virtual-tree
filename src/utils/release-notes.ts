@@ -252,6 +252,18 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.693",
+        title: "网页模板快照缓存与界面异步刷新",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的异步 IO 行为（本次复核 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 本地 581a252fd / 远端 41437745c、LocalSend 本地 c9c3e3fc0 / 远端 0ec50e582，上游无新增可迁移提交，本轮为插件自身审计）：0.6.692 已把临时接收落盘与共享边界解析异步化，但临时传送窗口仍每 800ms 定时调用 `syncWebShareControls`，每次通过 `getLanTempWebSharePagesSnapshot` 同步 `statSync/readFileSync` 读取最多 3 个自定义模板（单页上限 2 MiB）；`dirInfoEl`、下载区与待确认接收行也每次同步调用 `resolveLanTempReceiveDir` 执行 `realpathSync`，慢盘/云盘接收目录与较大模板会反复阻塞 UI 事件循环",
+            "- 模板快照与目录创建异步接口：`src/api/lan-sync-temp.ts` 新增 `getLanTempWebSharePagesSnapshotAsync`（复用 `loadLocalSendCustomWebPagesAsync`，优先 `fs.promises.stat/readFile`，缺失回退同步读取）与 `ensureLanTempWebSharePagesDirAsync`（优先 `fs.promises.mkdir`，缺失回退 `mkdirSync`，支持注入 `fs/dir/native`）；同步 `getLanTempWebSharePagesSnapshot`、`ensureLanTempWebSharePagesDir` 保留兼容",
+            "- 临时传送窗口异步缓存刷新：`src/components/lan-sync-temp-dialog.ts` 将模板渲染与加载拆分，模板快照 5 秒 TTL 缓存并合并在途请求、按请求序号丢弃过期结果、窗口关闭后不再写 DOM；自定义网页目录按钮改用异步创建并强制刷新快照。接收目录显示改为异步缓存（打开窗口、保存接收目录、打开接收目录时刷新），800ms 定时刷新、下载区、待确认接收行与历史兜底均只读缓存，不再同步 `realpathSync`",
+            "- 诊断报告与支持包异步读取：`src/api/lan-sync-diagnostics.ts` 的报告与支持包改为 `await getLanTempWebSharePagesSnapshotAsync`，插件清单版本改由 `fs.promises.readFile` 异步读取（缺失回退同步），避免导出诊断/支持包时同步读取模板与 `plugin.json`",
+            "- 新增 `lanTempWebTemplateAsync0693ForTest` / `lanTempWebTemplateAsync0693ForTestHook`（桌面 5 项、移动端 1 项）自检：`web_template_async_api_ready`、`snapshot_async_yields_custom_pages`（注入 20ms 延迟 `promises.stat/readFile` 且同步 API 抛错，验证快照内容与事件循环让出）、`snapshot_async_fallback_and_errors`（仅同步 fs 回退、非普通文件/超限错误与移动端空快照）、`ensure_dir_async_yields_and_creates`（25ms 延迟 `promises.mkdir` 让出并创建嵌套目录）、`ensure_dir_sync_fallback_and_safe_empty`（同步回退、失败与移动端返回空串）；移动端仅校验 API 形态并标记 `skipped:true`",
+            "- 全部改动并入现有 `src/api/lan-sync-temp.ts`、`src/api/lan-sync-diagnostics.ts`、`src/components/lan-sync-temp-dialog.ts` 与 `src/index.ts`，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.692",
         title: "临时接收目录与共享边界异步解析",
         body: [

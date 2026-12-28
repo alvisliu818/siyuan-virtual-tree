@@ -69,8 +69,8 @@ import {
     startLanTempOutgoingJob,
     recordLanTempRecentDevice,
     declineLanTempWebDownloadRequest,
-    ensureLanTempWebSharePagesDir,
-    getLanTempWebSharePagesSnapshot,
+    ensureLanTempWebSharePagesDirAsync,
+    getLanTempWebSharePagesSnapshotAsync,
     listLanTempHistory,
     listLanTempWebDownloadRequests,
     listLanTempTransfers,
@@ -83,6 +83,8 @@ import {
     renameLanTempPendingFile,
     resetLanTempPendingSelection,
     resolveLanTempReceiveDir,
+    resolveLanTempReceiveDirAsync,
+    resolveLanTempWebSharePagesDir,
     resolveLanTempAutoOpenPrompt,
     resolveLanTempReceiveShortcut,
     resolveLanLocalSendPinnedFingerprint,
@@ -104,6 +106,7 @@ import {
     type LanTempSendMode,
     type LanTempSendProgress,
     type LanTempTransferView,
+    type LanTempWebSharePagesSnapshot,
 } from "../api/lan-sync-temp";
 import {formatLanHostForUrl, formatLanHostForDisplay, lanDeviceDisplayName, lanLocalIPv4, listLanPeers, refreshLanDiscovery, resolveLanPreferredBaseUrl, getLocalSendIdentityDetails, getLocalSendIdentity, validateCustomLocalSendIdentity, applyCustomLocalSendIdentity, resetLocalSendIdentity, type LocalSendCustomIdentityValidation} from "../api/lan-sync-discovery";
 import {openPluginDialog} from "./plugin-dialog";
@@ -1308,6 +1311,12 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     let timer: number | undefined;
     let dialogClosedObserver: MutationObserver | null = null;
     let activeTab: "send" | "receive" = opts.tab === "receive" ? "receive" : "send";
+    let receiveDirDisplay = "";
+    let receiveDirSeq = 0;
+    let webSharePagesSnapshot: LanTempWebSharePagesSnapshot | null = null;
+    let webSharePagesLoadedAt = 0;
+    let webSharePagesRequestSeq = 0;
+    let webSharePagesInflight = false;
     let selectedTarget: TempTarget | null = null;
     let pendingTarget: TempTarget | null = opts.target?.baseUrl
         ? {
@@ -1869,7 +1878,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             : "接收 PIN（对端设置了接收 PIN 时填写，可留空）";
     };
 
-    const syncWebShareControls = (): void => {
+    const renderWebShareControls = (): void => {
         const enabled = plugin.config?.lanTempWebShareEnabled === true;
         webShare.checked = enabled;
         webShareAutoAccept.checked = plugin.config?.lanTempWebShareAutoAccept === true;
@@ -1912,7 +1921,14 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             webUrlsEl.hidden = true;
             webUrlsEl.innerHTML = "";
         }
-        const pages = getLanTempWebSharePagesSnapshot(plugin);
+        const pages: LanTempWebSharePagesSnapshot = webSharePagesSnapshot || {
+            desktop: !isMobileFrontend(),
+            dir: resolveLanTempWebSharePagesDir(plugin),
+            files: [],
+            loaded: [],
+            missing: [],
+            errors: [],
+        };
         webCopyBtn.disabled = !url;
         webQrBtn.disabled = !(url || httpsUrl);
         webZoomBtn.disabled = !(url || httpsUrl);
@@ -1961,6 +1977,33 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             hint += " 未找到工作空间下的局域网同步数据目录，无法读取自定义网页模板，使用内嵌页面。";
         }
         webHintEl.textContent = hint;
+    };
+
+    // 0.6.693：模板快照异步缓存，避免 800ms 定时刷新每次同步 stat/readFileSync 读取模板文件。
+    const ensureWebSharePagesLoaded = (forceReload = false): void => {
+        if (closed) return;
+        const now = Date.now();
+        if (!forceReload) {
+            if (webSharePagesInflight) return;
+            if (webSharePagesSnapshot && now - webSharePagesLoadedAt < 5000) return;
+        }
+        const seq = ++webSharePagesRequestSeq;
+        webSharePagesInflight = true;
+        void getLanTempWebSharePagesSnapshotAsync(plugin).then((pages) => {
+            if (closed || seq !== webSharePagesRequestSeq) return;
+            webSharePagesInflight = false;
+            webSharePagesSnapshot = pages;
+            webSharePagesLoadedAt = Date.now();
+            renderWebShareControls();
+        }).catch(() => {
+            if (closed || seq !== webSharePagesRequestSeq) return;
+            webSharePagesInflight = false;
+        });
+    };
+
+    const syncWebShareControls = (forceReload = false): void => {
+        ensureWebSharePagesLoaded(forceReload);
+        renderWebShareControls();
     };
 
     const renderWebDownloadRequests = (force = false): void => {
@@ -2043,7 +2086,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         const prepared = dlPrepared && dlPrepared.key === key ? dlPrepared : null;
         const total = prepared ? prepared.files.reduce((sum, f) => sum + f.size, 0) : 0;
         const defaultInfo = prepared
-            ? (prepared.files.length ? `已获取 ${prepared.files.length} 个共享文件 · ${fmtSize(total)} · 保存到 ${resolveLanTempReceiveDir(plugin)}` : "对方共享列表为空")
+            ? (prepared.files.length ? `已获取 ${prepared.files.length} 个共享文件 · ${fmtSize(total)} · 保存到 ${receiveDirDisplay || "默认接收目录"}` : "对方共享列表为空")
             : (selectedTarget?.download ? "对方公告支持共享下载；点击「查看共享文件」获取列表。" : "点击「查看共享文件」探测对方是否开启共享下载（v2.2）。");
         const infoText = dlInfo || defaultInfo;
         const rows = prepared?.files.length
@@ -2102,7 +2145,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         if (document.activeElement !== recvPinInput) recvPinInput.value = String(plugin.config?.lanTempReceivePin || "");
         syncPinVisibilityLabel(recvPinInput, recvPinEyeBtn);
         if (document.activeElement !== dirInput) dirInput.value = String(plugin.config?.lanTempReceiveDir || "");
-        dirInfoEl.textContent = `实际保存位置：${resolveLanTempReceiveDir(plugin)}`;
+        dirInfoEl.textContent = `实际保存位置：${receiveDirDisplay || "正在解析…"}`;
         const code = lanTempConnectionString(plugin);
         codeInfoEl.textContent = code || (recvEnabled.checked ? "正在生成连接码…" : "开启临时接收后生成连接码");
         const ips = lanLocalIPv4(plugin);
@@ -2115,6 +2158,23 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         localEl.setAttribute("data-lantemp-hashtags", visualText);
         syncPinHint();
         syncWebShareControls();
+    };
+
+    const refreshReceiveDirDisplay = async (): Promise<string> => {
+        const seq = ++receiveDirSeq;
+        let dir = "";
+        try {
+            dir = String(await resolveLanTempReceiveDirAsync(plugin) || "");
+        } catch {
+            dir = "";
+        }
+        if (!closed && seq === receiveDirSeq) {
+            receiveDirDisplay = dir;
+            syncReceiveControls();
+            renderDownloadSection(true);
+            if (activeTab === "receive") renderTransfers(true);
+        }
+        return dir || receiveDirDisplay;
     };
 
     // 发送清单图片缩略图（参考 LocalSend SmartFileThumbnail）：仅桌面端读取本机栅格图片生成 Blob URL，
@@ -2613,7 +2673,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const destRow = t.status === "pending"
                 ? `<div class="syfe-lantemp__destrow" data-temp-dest-row="1">
                     <span class="syfe-lantemp__muted">接收目录：</span>
-                    <span class="syfe-lantemp__destpath" title="${esc(t.savedDir || resolveLanTempReceiveDir(plugin))}">${esc(t.savedDir || resolveLanTempReceiveDir(plugin))}${t.destDir ? "（仅本次）" : "（默认）"}</span>
+                    <span class="syfe-lantemp__destpath" title="${esc(t.savedDir || receiveDirDisplay || "默认接收目录")}">${esc(t.savedDir || receiveDirDisplay || "默认接收目录")}${t.destDir ? "（仅本次）" : "（默认）"}</span>
                     <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-dest-open="${esc(t.id)}" title="仅更改本次接收的保存目录">更改目录</button>
                 </div>`
                 : "";
@@ -3123,7 +3183,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             dlInfo = `下载完成 ${done}/${items.length} 个文件${errors.length ? `，失败 ${errors.length} 个` : ""}`;
             showMessage(`共享下载失败：${errors[0]}`, 6000, "error");
         } else {
-            dlInfo = `已下载 ${done} 个文件到 ${savedDir || resolveLanTempReceiveDir(plugin)}`;
+            dlInfo = `已下载 ${done} 个文件到 ${savedDir || receiveDirDisplay || await resolveLanTempReceiveDirAsync(plugin)}`;
             showMessage(dlInfo, 3500, "info");
         }
         renderHistory(true);
@@ -3747,14 +3807,14 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         openExternalUrl(createLanTempWebShareLoginUrl(plugin, url) || url);
     });
     webPagesDirBtn.addEventListener("click", async () => {
-        const dir = ensureLanTempWebSharePagesDir(plugin);
+        const dir = await ensureLanTempWebSharePagesDirAsync(plugin);
         if (!dir) {
             showMessage(isMobileFrontend() ? "自定义网页模板仅桌面端生效" : "无法定位工作空间下的局域网同步数据目录", 3200, "error");
             return;
         }
         const openResult = await openLanTempReceiveFolderResult(dir, true);
         if (!openResult.ok) showMessage(`无法打开自定义网页模板目录：${openResult.error}`, 3500, "error");
-        syncWebShareControls();
+        syncWebShareControls(true);
     });
     webQrBtn.addEventListener("click", () => {
         const url = lanTempWebShareUrl(plugin);
@@ -3826,7 +3886,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
     });
     q<HTMLButtonElement>("#syfe-lantemp-open-history-dir").addEventListener("click", async () => {
-        const dir = resolveLanTempReceiveDir(plugin);
+        const dir = await refreshReceiveDirDisplay();
         if (isMobileFrontend()) {
             showMessage(`接收目录：${dir}`, 3500, "info");
             return;
@@ -3936,8 +3996,9 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     q<HTMLButtonElement>("#syfe-lantemp-savedir").addEventListener("click", async () => {
         plugin.config.lanTempReceiveDir = dirInput.value.trim();
         await saveConfig(plugin as any, plugin.config);
+        const savedDir = await refreshReceiveDirDisplay();
         syncReceiveControls();
-        showMessage(`接收目录已保存：${resolveLanTempReceiveDir(plugin)}`, 3500, "info");
+        showMessage(`接收目录已保存：${savedDir}`, 3500, "info");
     });
     q<HTMLButtonElement>("#syfe-lantemp-copycode").addEventListener("click", async () => {
         const code = lanTempConnectionString(plugin);
@@ -4556,6 +4617,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     renderShareControls();
     syncReceiveControls();
     syncSendModeControls();
+    void refreshReceiveDirDisplay();
     setTab(activeTab);
     timer = window.setInterval(() => {
         if (closed) return;
