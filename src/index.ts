@@ -362,7 +362,7 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, buildExternalLanVersionEnv, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncFirstSyncFastSameContent, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, seedLanSyncBaselineForTest, hasAnySyncBaseline, clearSyncBaseline, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER, inspectLanIgnorePath, lanFetchDirectForTest, getLanHttpConnectionLimitStats, resetLanHttpConnectionLimiterForTest, normalizeLanHttpMaxConnections, normalizeLanHttpMaxConnectionsPerIp, configureLanHttpConnectionLimits, tryAcquireLanHttpConnectionForTest, detectLanCloudPlaceholderRelsForTest, groupLanSyncVersions, filterLanSyncVersionGroups, pruneLanSyncVersionSelections, applyLanSyncVersionMassAction, restoreLanSyncVersionsBatch, resolveLanTaskCompression, describeLanTaskCompression, lanCompressionStatsForTest, resetLanCompressionStatsForTest, lanCompressionSelfTestForTest, lanCompressionDecodeBoundForTest, lanCompressionDecodeLimitsForTest, lanSyncRemoteJsonForTest as lanSyncRemoteJsonForTestApi} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, buildExternalLanVersionEnv, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncFirstSyncFastSameContent, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, seedLanSyncBaselineForTest, hasAnySyncBaseline, clearSyncBaseline, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER, inspectLanIgnorePath, lanFetchDirectForTest, getLanHttpConnectionLimitStats, resetLanHttpConnectionLimiterForTest, normalizeLanHttpMaxConnections, normalizeLanHttpMaxConnectionsPerIp, configureLanHttpConnectionLimits, normalizeLanSyncHttpProxyUrl, normalizeLanSyncHttpProxyBypass, configureLanSyncOutboundProxy, lanSyncProxy0671SelfTest, tryAcquireLanHttpConnectionForTest, detectLanCloudPlaceholderRelsForTest, groupLanSyncVersions, filterLanSyncVersionGroups, pruneLanSyncVersionSelections, applyLanSyncVersionMassAction, restoreLanSyncVersionsBatch, resolveLanTaskCompression, describeLanTaskCompression, lanCompressionStatsForTest, resetLanCompressionStatsForTest, lanCompressionSelfTestForTest, lanCompressionDecodeBoundForTest, lanCompressionDecodeLimitsForTest, lanSyncRemoteJsonForTest as lanSyncRemoteJsonForTestApi} from "./api/lan-sync";
 import {recordLanRecentChangesFromReport, listLanRecentChanges, clearLanRecentChanges, filterLanRecentChanges, withoutUselessRecentChanges, formatLanRecentFolderPath, fileNameOfRecentPath, canOpenLanRecentChange, formatLanRecentTime, LAN_RECENT_CHANGES_KEY} from "./api/lan-sync-recent-changes";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest, summarizeLanPendingAccess, getLanPendingAccessStore, resetLanPendingAccessForTest, restoreLanPendingAccessForTest, ignoreLanPendingDevice, ignoreLanPendingFolder, dismissLanPendingDevice, dismissLanPendingFolder, restoreLanIgnoredDevice, restoreLanIgnoredFolder, clearLanPendingRequests, formatLanPendingAccessDetail, formatLanPendingDeviceLine, formatLanPendingFolderLine, LAN_PENDING_TTL_MS} from "./api/lan-sync-pending";
 import {recordLanDeviceSeen, recordLanFolderScan, recordLanFolderStatsFromReport, getLanDeviceStatsSnapshot, getLanFolderStatsForTask, getLanPeerStatsStoreForTest, restoreLanPersistentStatsForTest, resetLanPersistentStatsForTest, flushLanPersistentStats, summarizeLanPersistentStats, formatLanStatsSummaryDetail, formatLanDeviceStatsBrief, formatLanFolderStatsBrief, formatLanFolderStatsLine, LAN_PEER_STATS_SESSION_GAP_MS, LAN_PEER_STATS_MAX_DEVICES} from "./api/lan-sync-peer-stats";
@@ -2494,6 +2494,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncMaxConcurrentIncomingMbInput?: HTMLInputElement;
     private lanSyncMaxConnectionsInput?: HTMLInputElement;
     private lanSyncMaxConnectionsPerIpInput?: HTMLInputElement;
+    private lanSyncHttpProxyUrlInput?: HTMLInputElement;
+    private lanSyncHttpProxyBypassInput?: HTMLInputElement;
     private lanSyncAlwaysLocalNetsInput?: HTMLInputElement;
     private lanSyncMinHomeDiskFreeInput?: HTMLInputElement;
     private lanSyncOverwriteRemoteDevNamesInput?: HTMLInputElement;
@@ -2975,6 +2977,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         try {
             this.config = await loadConfig(this);
             configureLanHttpConnectionLimits(this as any);
+            configureLanSyncOutboundProxy(this as any);
             configureLanSyncAudit({
                 enabled: this.config?.lanSyncAuditEnabled === true,
                 file: this.config?.lanSyncAuditFile,
@@ -2989,6 +2992,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch {
             this.config = {...DEFAULT_CONFIG};
             configureLanHttpConnectionLimits(this as any);
+            configureLanSyncOutboundProxy(this as any);
             setTableFormatPadEnabled(true);
         }
         // 参考 Syncthing Android PREF_KNOWN_WIFI_SSIDS：运行时探测到 SSID 就累加到已知 Wi‑Fi 缓存
@@ -6981,6 +6985,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         this.config = await loadConfig(this);
         configureLanHttpConnectionLimits(this as any);
+        configureLanSyncOutboundProxy(this as any);
         configureLanSyncAudit({
             enabled: this.config?.lanSyncAuditEnabled === true,
             file: this.config?.lanSyncAuditFile,
@@ -13290,6 +13295,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     /** 0.6.658 自检：同步服务连接限额配置（参考 Syncthing Options.ConnectionLimitEnough / ConnectionLimitMax 思路与 LocalSend HTTP 连接限额）。 */
+    /** 0.6.671 自检：同步出站 HTTP/HTTPS 代理（CONNECT 隧道、排除直连、失败不回退、重定向拒绝、移动端明确报错）。 */
+    async lanSyncProxy0671ForTestHook(): Promise<any> {
+        const res = await lanSyncProxy0671SelfTest();
+        return {ok: res?.ok === true, checks: [...(res?.checks || [])]};
+    }
+
     async lanSyncConnectionLimits0658ForTestHook(): Promise<any> {
         const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
         const add = (name: string, pass: boolean, detail?: any): void => {
@@ -23165,6 +23176,22 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncMaxConnectionsPerIpInput.placeholder = "默认 8（0=不限）";
         addRow("lanSync", "同步服务单 IP 最大连接数", "参考 Syncthing Options.ConnectionLimitEnough 思路与第三方互传客户端 HTTP 连接限额：限制同一对端 IP 同时占用的入站连接数（范围 1~1024，默认 8；0 = 不限；空/非法回退默认）。回环地址（127.0.0.1 / ::1）只计入总连接数，不受单 IP 上限限制；修改保存后立即生效", this.lanSyncMaxConnectionsPerIpInput);
 
+        this.lanSyncHttpProxyUrlInput = document.createElement("input");
+        this.lanSyncHttpProxyUrlInput.id = "syfe-ls-settings-http-proxy-url";
+        this.lanSyncHttpProxyUrlInput.type = "text";
+        this.lanSyncHttpProxyUrlInput.className = "b3-text-field";
+        this.lanSyncHttpProxyUrlInput.style.width = "280px";
+        this.lanSyncHttpProxyUrlInput.placeholder = "http://127.0.0.1:7890（留空=直连）";
+        addRow("lanSync", "同步出站 HTTP/HTTPS 代理", "参考 Syncthing Dialer HTTP/HTTPS CONNECT 代理：配置后局域网同步的主动出站请求（清单、读取、写入、删除、健康检查等）经该代理建立 CONNECT 隧道；仅思源桌面端生效，移动端配置后请求会明确提示仅支持桌面端且不回退直连；留空 = 直连。支持 http:// / https:// 代理与 URL 内嵌 Basic 账号密码（诊断中脱敏展示）；只影响同步协议出站，不改变本机入站监听、局域网发现与临时收发", this.lanSyncHttpProxyUrlInput);
+
+        this.lanSyncHttpProxyBypassInput = document.createElement("input");
+        this.lanSyncHttpProxyBypassInput.id = "syfe-ls-settings-http-proxy-bypass";
+        this.lanSyncHttpProxyBypassInput.type = "text";
+        this.lanSyncHttpProxyBypassInput.className = "b3-text-field";
+        this.lanSyncHttpProxyBypassInput.style.width = "280px";
+        this.lanSyncHttpProxyBypassInput.placeholder = "localhost, 127.0.0.1, ::1";
+        addRow("lanSync", "代理排除主机", "逗号/分号分隔，命中主机直连不经过代理；支持精确主机、后缀 .example.com 与通配 *.example.com。留空恢复默认 localhost, 127.0.0.1, ::1（本机回环直连）；修改保存后立即生效", this.lanSyncHttpProxyBypassInput);
+
         this.lanSyncMinHomeDiskFreeInput = document.createElement("input");
         this.lanSyncMinHomeDiskFreeInput.id = "syfe-ls-settings-min-home-disk";
         this.lanSyncMinHomeDiskFreeInput.type = "text";
@@ -24120,6 +24147,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         if (this.lanSyncMaxConnectionsInput) this.lanSyncMaxConnectionsInput.value = String(normalizeLanHttpMaxConnections(this.config.lanSyncMaxConnections));
         if (this.lanSyncMaxConnectionsPerIpInput) this.lanSyncMaxConnectionsPerIpInput.value = String(normalizeLanHttpMaxConnectionsPerIp(this.config.lanSyncMaxConnectionsPerIp));
+        if (this.lanSyncHttpProxyUrlInput) this.lanSyncHttpProxyUrlInput.value = normalizeLanSyncHttpProxyUrl(this.config.lanSyncHttpProxyUrl);
+        if (this.lanSyncHttpProxyBypassInput) this.lanSyncHttpProxyBypassInput.value = normalizeLanSyncHttpProxyBypass(this.config.lanSyncHttpProxyBypass);
         if (this.lanSyncMinHomeDiskFreeInput) this.lanSyncMinHomeDiskFreeInput.value = normalizeLanMinHomeDiskFree(this.config.lanSyncMinHomeDiskFree);
         if (this.lanSyncBackupPasswordInput) this.lanSyncBackupPasswordInput.value = String(this.config.lanSyncBackupPassword || "");
         if (this.lanSyncBackupDirInput) this.lanSyncBackupDirInput.value = String(this.config.lanSyncBackupDir || "");
@@ -25029,6 +25058,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             })(),
             lanSyncMaxConnections: normalizeLanHttpMaxConnections(this.lanSyncMaxConnectionsInput?.value ?? this.config.lanSyncMaxConnections),
             lanSyncMaxConnectionsPerIp: normalizeLanHttpMaxConnectionsPerIp(this.lanSyncMaxConnectionsPerIpInput?.value ?? this.config.lanSyncMaxConnectionsPerIp),
+            lanSyncHttpProxyUrl: normalizeLanSyncHttpProxyUrl(this.lanSyncHttpProxyUrlInput?.value ?? this.config.lanSyncHttpProxyUrl),
+            lanSyncHttpProxyBypass: normalizeLanSyncHttpProxyBypass(this.lanSyncHttpProxyBypassInput?.value ?? this.config.lanSyncHttpProxyBypass),
             lanSyncMinHomeDiskFree: normalizeLanMinHomeDiskFree(this.lanSyncMinHomeDiskFreeInput?.value ?? this.config.lanSyncMinHomeDiskFree),
             lanSyncBackupPassword: String(this.lanSyncBackupPasswordInput?.value ?? this.config.lanSyncBackupPassword ?? ""),
             lanSyncBackupDir: normalizeLanSyncBackupDirInput(this.lanSyncBackupDirInput?.value ?? this.config.lanSyncBackupDir ?? ""),
@@ -25253,6 +25284,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         await saveConfig(this, this.config);
         configureLanHttpConnectionLimits(this as any);
+        configureLanSyncOutboundProxy(this as any);
         configureLanSyncAudit({
             enabled: this.config.lanSyncAuditEnabled === true,
             file: this.config.lanSyncAuditFile,

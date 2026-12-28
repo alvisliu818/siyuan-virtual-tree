@@ -21,6 +21,7 @@
 //   无基线且两侧都有 → 冲突跳过(猜哪侧对赌注太大)
 import type {Plugin} from "siyuan";
 import {getNativeRequire, isNodeModulesAvailable} from "../utils/native-require";
+import {openProxyTunnel, normalizeProxyUrl, normalizeProxyBypass, parseProxyUrl, shouldBypassProxy} from "./http-proxy";
 import {decodeBase64} from "../utils/base64";
 import {isNativeFsAvailable} from "./native-fs";
 import {toSystemPath, getWorkspacePath} from "../utils/system-path";
@@ -10631,6 +10632,8 @@ interface LanHttpResponse {
     bytes: ArrayBuffer;
     headers: Record<string, string>;
     direct: boolean;
+    /** 0.6.671：本次响应是否经新增的局域网出站 HTTP 代理隧道（区别于桌面端沿用内核代理的 direct=false）。 */
+    viaProxy?: boolean;
 }
 
 type LanHttpBody = string | Uint8Array | ArrayBuffer | Blob | null;
@@ -10764,16 +10767,81 @@ export async function lanFetchDirectForTest(
     }
 }
 
+// ===== 局域网同步出站 HTTP/HTTPS 代理（参考 Syncthing dialer 84c6b3791 HTTP CONNECT 方向） =====
+export const LAN_SYNC_HTTP_PROXY_DEFAULT_BYPASS = "localhost, 127.0.0.1, ::1";
+export const LAN_SYNC_HTTP_PROXY_DESKTOP_ONLY = "局域网同步出站 HTTP 代理仅支持思源桌面端；移动端请在设置中清空代理 URL 后直连";
+
+/** 规范化出站代理 URL：缺省协议补 http://，去掉路径/参数并保留账号密码；非 http/https 或非法返回空串。 */
+export function normalizeLanSyncHttpProxyUrl(raw: unknown): string {
+    return normalizeProxyUrl(raw);
+}
+
+/** 规范化代理排除主机列表；留空回退默认回环直连（localhost, 127.0.0.1, ::1）。 */
+export function normalizeLanSyncHttpProxyBypass(raw: unknown): string {
+    if (raw === undefined || raw === null) return LAN_SYNC_HTTP_PROXY_DEFAULT_BYPASS;
+    return normalizeProxyBypass(raw) || LAN_SYNC_HTTP_PROXY_DEFAULT_BYPASS;
+}
+
+/** 诊断展示用：隐藏代理 URL 里的账号密码，只保留协议与主机端口。 */
+export function sanitizeLanSyncHttpProxyForDisplay(raw: unknown): string {
+    const u = parseProxyUrl(raw);
+    return u ? `${u.protocol}//${u.host}` : "";
+}
+
+interface LanOutboundProxyState {
+    proxyUrl: string;
+    proxyBypass: string;
+    enabled: boolean;
+}
+
+let lanOutboundProxyState: LanOutboundProxyState = {
+    proxyUrl: "",
+    proxyBypass: LAN_SYNC_HTTP_PROXY_DEFAULT_BYPASS,
+    enabled: false,
+};
+
+/** 从插件配置应用出站代理设置（与 configureLanHttpConnectionLimits 同一加载/保存时机调用）。 */
+export function configureLanSyncOutboundProxy(pluginOrConfig: any): LanOutboundProxyState {
+    const cfg = pluginOrConfig?.config && typeof pluginOrConfig.config === "object" ? pluginOrConfig.config : (pluginOrConfig || {});
+    const proxyUrl = normalizeLanSyncHttpProxyUrl(cfg.lanSyncHttpProxyUrl);
+    const proxyBypass = normalizeLanSyncHttpProxyBypass(cfg.lanSyncHttpProxyBypass);
+    lanOutboundProxyState = {proxyUrl, proxyBypass, enabled: !!proxyUrl};
+    return {...lanOutboundProxyState};
+}
+
+export function getLanSyncOutboundProxyForTest(): LanOutboundProxyState {
+    return {...lanOutboundProxyState};
+}
+
+export function resetLanSyncOutboundProxyForTest(): void {
+    lanOutboundProxyState = {proxyUrl: "", proxyBypass: LAN_SYNC_HTTP_PROXY_DEFAULT_BYPASS, enabled: false};
+}
+
+function lanProxyTargetHost(url: string): string {
+    try {
+        return new URL(url).hostname.replace(/^\[|\]$/g, "");
+    } catch {
+        return "";
+    }
+}
+
+function lanShouldUseOutboundProxy(url: string): boolean {
+    if (!lanOutboundProxyState.enabled || !lanOutboundProxyState.proxyUrl) return false;
+    const host = lanProxyTargetHost(url);
+    if (!host) return false;
+    return !shouldBypassProxy(host, lanOutboundProxyState.proxyBypass);
+}
+
 export async function lanHttpRequestForTest(
     url: string,
     method: string,
     headers: Record<string, string>,
     body: LanHttpBody,
     timeoutMs = 5000,
-): Promise<{ok: boolean; status?: number; direct?: boolean; name?: string; message?: string; final?: boolean}> {
+): Promise<{ok: boolean; status?: number; direct?: boolean; via?: string; name?: string; message?: string; final?: boolean}> {
     try {
         const r = await lanHttpRequest(url, method, headers, body, timeoutMs);
-        return {ok: true, status: r.status, direct: r.direct};
+        return {ok: true, status: r.status, direct: r.direct, via: r.viaProxy === true ? "proxy" : "direct"};
     } catch (e) {
         return {
             ok: false,
@@ -10783,6 +10851,131 @@ export async function lanHttpRequestForTest(
             final: isLanSyncFinalDirectError(e),
         };
     }
+}
+
+/** 0.6.671 自检：出站代理规范化、桌面端真实 CONNECT 隧道/排除直连/失败不回退/拒绝重定向，以及移动端明确报错。 */
+export async function lanSyncProxy0671SelfTest(): Promise<{ok: boolean; checks: {name: string; pass: boolean; detail?: string}[]}> {
+    const checks: {name: string; pass: boolean; detail?: string}[] = [];
+    const add = (name: string, pass: boolean, detail = ""): void => {
+        checks.push({name, pass: pass === true, ...(detail ? {detail} : {})});
+    };
+    const oldState = {...lanOutboundProxyState};
+    try {
+        add("normalize_url", normalizeLanSyncHttpProxyUrl(" 127.0.0.1:7890/path?x=1 ") === "http://127.0.0.1:7890");
+        add("normalize_auth_display",
+            normalizeLanSyncHttpProxyUrl("https://u:p@proxy.local:8443") === "https://u:p@proxy.local:8443"
+            && sanitizeLanSyncHttpProxyForDisplay("https://u:p@proxy.local:8443") === "https://proxy.local:8443");
+        add("normalize_invalid_scheme", normalizeLanSyncHttpProxyUrl("socks5://127.0.0.1:1080") === "" && normalizeLanSyncHttpProxyUrl("") === "");
+        add("normalize_bypass",
+            normalizeLanSyncHttpProxyBypass("") === LAN_SYNC_HTTP_PROXY_DEFAULT_BYPASS
+            && normalizeLanSyncHttpProxyBypass(" Example.com; .foo.com ; example.com ") === "example.com, .foo.com");
+        add("bypass_matching",
+            shouldBypassProxy("sub.foo.com", ".foo.com") === true
+            && shouldBypassProxy("foo.com", ".foo.com") === true
+            && shouldBypassProxy("127.0.0.1", "localhost, 127.0.0.1, ::1") === true
+            && shouldBypassProxy("127.0.0.2", "localhost, 127.0.0.1, ::1") === false);
+        const state = configureLanSyncOutboundProxy({config: {lanSyncHttpProxyUrl: "127.0.0.1:7890", lanSyncHttpProxyBypass: ""}});
+        add("configure_state", state.enabled === true && state.proxyUrl === "http://127.0.0.1:7890"
+            && state.proxyBypass === LAN_SYNC_HTTP_PROXY_DEFAULT_BYPASS);
+        if (!isNodeModulesAvailable()) {
+            configureLanSyncOutboundProxy({config: {lanSyncHttpProxyUrl: "http://127.0.0.1:9", lanSyncHttpProxyBypass: "none.invalid"}});
+            const r = await lanHttpRequestForTest("http://192.0.2.1:39199/api/lan-sync/ping", "GET", {}, null, 1500);
+            add("mobile_proxy_desktop_only", r.ok === false && /仅支持思源桌面端/.test(String(r.message || "")), JSON.stringify(r));
+        } else {
+            const req = getNativeRequire();
+            const httpMod = req?.("http");
+            const netMod = req?.("net");
+            if (!httpMod || !netMod) throw new Error("Node http/net 模块不可用");
+            const proxyHits: string[] = [];
+            const targetHits: string[] = [];
+            let targetPort = 0;
+            const target = httpMod.createServer((rq: any, rs: any) => {
+                const u = String(rq.url || "");
+                targetHits.push(u);
+                if (u.startsWith("/redirect")) {
+                    rs.writeHead(302, {Location: `http://127.0.0.2:${targetPort}/proxy-check`});
+                    rs.end();
+                    return;
+                }
+                rs.writeHead(200, {"Content-Type": "application/json", "X-Test-Proxy": "yes"});
+                rs.end(JSON.stringify({ok: true}));
+            });
+            await new Promise<void>((resolve, reject) => {
+                target.once("error", reject);
+                target.listen(0, "0.0.0.0", () => resolve());
+            });
+            targetPort = Number(target.address()?.port) || 0;
+            const proxy = httpMod.createServer((_rq: any, rs: any) => { rs.writeHead(405); rs.end(); });
+            proxy.on("connect", (rq: any, clientSocket: any, head: any) => {
+                const hp = String(rq.url || "");
+                proxyHits.push(hp);
+                const idx = hp.lastIndexOf(":");
+                const host = hp.slice(0, idx).replace(/^\[|\]$/g, "");
+                const port = Number(hp.slice(idx + 1));
+                const up = netMod.connect(port, host, () => {
+                    try { clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n"); } catch { /* 忽略 */ }
+                    if (head && head.length) up.write(head);
+                    up.pipe(clientSocket);
+                    clientSocket.pipe(up);
+                });
+                up.on("error", () => { try { clientSocket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n"); } catch { /* 忽略 */ } });
+                clientSocket.on("error", () => { try { up.destroy(); } catch { /* 忽略 */ } });
+            });
+            await new Promise<void>((resolve, reject) => {
+                proxy.once("error", reject);
+                proxy.listen(0, "127.0.0.1", () => resolve());
+            });
+            const proxyPort = Number(proxy.address()?.port) || 0;
+            const closeSrv = (srv: any): Promise<void> => new Promise<void>((resolve) => {
+                try { srv.closeAllConnections?.(); } catch { /* 忽略 */ }
+                try { srv.close(() => resolve()); } catch { resolve(); }
+                setTimeout(resolve, 800);
+            });
+            try {
+                const targetUrl = `http://127.0.0.2:${targetPort}/proxy-check?x=1`;
+                configureLanSyncOutboundProxy({config: {lanSyncHttpProxyUrl: `127.0.0.1:${proxyPort}`, lanSyncHttpProxyBypass: "localhost, ::1"}});
+                proxyHits.length = 0;
+                targetHits.length = 0;
+                const viaProxy = await lanHttpRequestForTest(targetUrl, "GET", {"X-Test": "1"}, null, 4000);
+                add("desktop_connect_via_proxy",
+                    viaProxy.ok === true && viaProxy.status === 200 && viaProxy.via === "proxy" && viaProxy.direct === false
+                    && proxyHits.length === 1 && proxyHits[0] === `127.0.0.2:${targetPort}`
+                    && targetHits.length === 1 && targetHits[0] === "/proxy-check?x=1",
+                    JSON.stringify({viaProxy, proxyHits, targetHits}));
+                configureLanSyncOutboundProxy({config: {lanSyncHttpProxyUrl: `http://127.0.0.1:${proxyPort}`, lanSyncHttpProxyBypass: "127.0.0.2"}});
+                proxyHits.length = 0;
+                targetHits.length = 0;
+                const bypass = await lanHttpRequestForTest(targetUrl, "GET", {}, null, 4000);
+                add("desktop_bypass_direct",
+                    bypass.ok === true && bypass.status === 200 && bypass.via === "direct"
+                    && proxyHits.length === 0 && targetHits.length === 1,
+                    JSON.stringify({bypass, proxyHits, targetHits}));
+                configureLanSyncOutboundProxy({config: {lanSyncHttpProxyUrl: "http://127.0.0.1:1", lanSyncHttpProxyBypass: "none.invalid"}});
+                proxyHits.length = 0;
+                targetHits.length = 0;
+                const failed = await lanHttpRequestForTest(targetUrl, "GET", {}, null, 3000);
+                add("desktop_proxy_failure_no_fallback",
+                    failed.ok === false && /代理/.test(String(failed.message || "")) && targetHits.length === 0,
+                    JSON.stringify({failed, targetHits}));
+                configureLanSyncOutboundProxy({config: {lanSyncHttpProxyUrl: `http://127.0.0.1:${proxyPort}`, lanSyncHttpProxyBypass: "localhost, ::1"}});
+                proxyHits.length = 0;
+                targetHits.length = 0;
+                const redirect = await lanHttpRequestForTest(`http://127.0.0.2:${targetPort}/redirect`, "GET", {}, null, 4000);
+                add("desktop_redirect_rejected",
+                    redirect.ok === false && redirect.status === 302 && redirect.final === true
+                    && targetHits.length === 1 && targetHits[0] === "/redirect",
+                    JSON.stringify({redirect, targetHits}));
+            } finally {
+                await closeSrv(proxy);
+                await closeSrv(target);
+            }
+        }
+    } catch (e) {
+        add("self_test_exception", false, String((e as Error)?.stack || e));
+    } finally {
+        lanOutboundProxyState = oldState;
+    }
+    return {ok: checks.every(c => c.pass === true), checks};
 }
 
 function lanBodyByteLength(body: LanHttpBody): number {
@@ -10919,6 +11112,127 @@ async function lanScopedHostNodeRequest(
     });
 }
 
+/**
+ * 经显式 HTTP/HTTPS 代理（CONNECT 隧道）发送同步请求：仅桌面端可用。
+ * 隧道由 openProxyTunnel 建立（HTTPS 目标自动完成 TLS 包装，代理账号密码走 Basic 认证），
+ * 请求在隧道 socket 上手动发送且不自动跟随 30x；代理失败/超时直接报错，绝不回退直连或内核代理绕过代理策略。
+ */
+async function lanProxyNodeRequest(
+    url: string,
+    method: string,
+    headers: Record<string, string>,
+    body: LanHttpBody,
+    timeoutMs: number,
+): Promise<LanHttpResponse> {
+    const req = getNativeRequire();
+    if (!req) throw new Error(LAN_SYNC_HTTP_PROXY_DESKTOP_ONLY);
+    let target: URL;
+    try {
+        target = new URL(url);
+    } catch {
+        throw new Error(`URL 无效: ${url}`);
+    }
+    let payload: Buffer | null = null;
+    if (body !== null && body !== undefined) {
+        if (typeof body === "string") payload = Buffer.from(body, "utf8");
+        else if (typeof Blob !== "undefined" && body instanceof Blob) payload = Buffer.from(await body.arrayBuffer());
+        else if (body instanceof ArrayBuffer) payload = Buffer.from(new Uint8Array(body));
+        else payload = Buffer.from(body as any);
+    }
+    const reqHeaders: Record<string, string | number> = {...headers};
+    if (payload) reqHeaders["Content-Length"] = payload.length;
+    if (!Object.keys(reqHeaders).some(key => key.toLowerCase() === "host")) reqHeaders["Host"] = target.host;
+    let tunnel: Awaited<ReturnType<typeof openProxyTunnel>> = null;
+    try {
+        tunnel = await openProxyTunnel(url, lanOutboundProxyState.proxyUrl, lanOutboundProxyState.proxyBypass, {
+            timeoutMs: Math.min(60000, Math.max(1000, timeoutMs)),
+        });
+    } catch (e) {
+        throw new Error(`连接 HTTP 代理失败: ${(e as Error)?.message || String(e)}`);
+    }
+    if (!tunnel?.socket) throw new Error("HTTP 代理 URL 无效，无法建立 CONNECT 隧道");
+    return await new Promise<LanHttpResponse>((resolve, reject) => {
+        let settled = false;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        let r: any = null;
+        const cleanup = (): void => {
+            if (timer) {
+                clearTimeout(timer);
+                timer = null;
+            }
+        };
+        const fail = (err: unknown): void => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            try { r?.destroy?.(); } catch { /* 忽略 */ }
+            try { tunnel?.socket?.destroy?.(); } catch { /* 忽略 */ }
+            reject(err instanceof Error ? err : new Error(String(err)));
+        };
+        const finish = (fn: () => void): void => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            fn();
+        };
+        try {
+            const httpMod = req("http");
+            const agent = new httpMod.Agent({keepAlive: false});
+            agent.createConnection = () => tunnel!.socket;
+            r = httpMod.request({
+                method,
+                path: target.pathname + target.search,
+                headers: reqHeaders,
+                agent,
+                setHost: false,
+            }, (res: any) => {
+                const chunks: Buffer[] = [];
+                let total = 0;
+                const maxBytes = 512 * 1024 * 1024;
+                res.on("data", (chunk: Buffer) => {
+                    if (settled) return;
+                    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                    total += buf.length;
+                    if (total > maxBytes) {
+                        fail(new Error("响应内容过大"));
+                        try { res.destroy(); } catch { /* 忽略 */ }
+                        return;
+                    }
+                    chunks.push(buf);
+                });
+                res.on("end", () => {
+                    if (settled) return;
+                    const buf = Buffer.concat(chunks);
+                    const bytes = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
+                    const outHeaders: Record<string, string> = {};
+                    for (const [key, value] of Object.entries(res.headers || {})) {
+                        if (value !== undefined) outHeaders[String(key).toLowerCase()] = Array.isArray(value) ? value.join(", ") : String(value);
+                    }
+                    finish(() => resolve({
+                        status: Number(res.statusCode) || 0,
+                        bytes,
+                        headers: outHeaders,
+                        direct: false,
+                        viaProxy: true,
+                    }));
+                });
+                res.on("error", (e: Error) => fail(e));
+            });
+        } catch (e) {
+            fail(e);
+            return;
+        }
+        timer = setTimeout(() => {
+            const err: any = new Error("请求超时");
+            err.name = "TimeoutError";
+            fail(err);
+        }, Math.max(1000, timeoutMs));
+        r.on("error", (e: Error) => fail(e));
+        if (payload) r.write(payload);
+        r.end();
+    });
+}
+
 async function lanHttpRequest(
     url: string,
     method: string,
@@ -10932,6 +11246,41 @@ async function lanHttpRequest(
     // Node 端显式关闭 keep-alive，切换热点/Wi-Fi 后不复用已失效的连接。
     const outHeaders = withLanOutgoingHeaders(headers, {close: isNodeModulesAvailable()});
     recordLanVerbose("http", `${method} ${url}`);
+    if (lanShouldUseOutboundProxy(url)) {
+        if (!isNodeModulesAvailable()) {
+            noteLanTransferRequest(false);
+            noteLanDialAttempt({
+                url, ok: false, error: LAN_SYNC_HTTP_PROXY_DESKTOP_ONLY,
+                via: "proxy", at: Date.now(), ms: Date.now() - startedAt,
+            });
+            recordLanVerbose("http", "出站代理环境不支持", {error: LAN_SYNC_HTTP_PROXY_DESKTOP_ONLY});
+            throw new Error(LAN_SYNC_HTTP_PROXY_DESKTOP_ONLY);
+        }
+        try {
+            const resp = await lanProxyNodeRequest(url, method, outHeaders, body, timeoutMs);
+            recordLanTransfer("up", requestBytes);
+            recordLanTransfer("down", lanResponseByteLength(resp));
+            if (isLanSyncRedirectStatus(resp.status)) throw lanSyncRedirectError(resp.status);
+            noteLanDialAttempt({
+                url, ok: resp.status < 500, status: resp.status,
+                error: resp.status >= 500 ? `HTTP ${resp.status}` : "",
+                via: "proxy", at: Date.now(), ms: Date.now() - startedAt,
+            });
+            recordLanVerbose("http", `HTTP 代理响应 ${resp.status}`, {ms: Date.now() - startedAt, bytes: (resp.bytes as ArrayBuffer).byteLength});
+            return resp;
+        } catch (e) {
+            noteLanTransferRequest(false);
+            const timeout = (e as any)?.name === "TimeoutError" || /timeout|timed out|超时/i.test(String((e as any)?.message || e || ""));
+            noteLanDialAttempt({
+                url, ok: false, error: String((e as Error)?.message || e) || "代理连接失败",
+                via: "proxy", at: Date.now(), ms: Date.now() - startedAt,
+            });
+            recordLanVerbose("http", isLanSyncFinalDirectError(e) ? "HTTP 代理重定向已拒绝" : "HTTP 代理失败", {
+                ms: Date.now() - startedAt, error: (e as Error)?.message || String(e), timeout,
+            });
+            throw e;
+        }
+    }
     if (lanScopedHttpTarget(url)) {
         try {
             const resp = await lanScopedHostNodeRequest(url, method, outHeaders, body, timeoutMs);

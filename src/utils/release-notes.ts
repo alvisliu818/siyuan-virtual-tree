@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.671",
+        title: "局域网同步出站 HTTP/HTTPS 代理（CONNECT）",
+        body: [
+            "- 参考 Syncthing 提交 84c6b3791（feat(dialer): add HTTP/HTTPS proxy support via CONNECT）：为局域网同步的主动出站请求增加可选 HTTP/HTTPS 代理（桌面端经既有 openProxyTunnel 建立 CONNECT 隧道，HTTPS 目标自动 TLS 包装，支持代理 URL 内嵌 Basic 账号密码与 https:// 代理）",
+            "- 设置页新增「同步出站 HTTP/HTTPS 代理」与「代理排除主机」：代理 URL 留空直连，缺省协议补 http:// 并去掉路径；排除列表支持精确主机、.example.com 后缀与 *.example.com 通配，留空恢复默认 localhost, 127.0.0.1, ::1；保存后立即生效，配置备份/恢复包含两项字符串配置，诊断展示时隐藏代理账号密码",
+            "- 代理仅作用于同步协议出站（清单、读取、写入、删除、健康检查等），不影响本机入站监听、局域网发现与临时收发；命中排除主机直接直连；代理连接失败/超时明确报错且绝不回退直连或内核代理，30x 重定向仍按局域网同步安全策略拒绝并标记 final",
+            "- 移动端不支持 Node CONNECT 隧道：配置代理后请求直接给出「仅支持思源桌面端」错误且不绕过代理策略；新增 lanSyncProxy0671ForTestHook 自检覆盖规范化、CONNECT 转发、排除直连、代理失败不回退、重定向拒绝与移动端提示",
+            "- 全部改动并入现有 src/api/lan-sync.ts、src/index.ts、src/types.ts 与 src/api/lan-sync-diagnostics.ts，未新增模块目录或独立插件；四套 production 构建与独立测试库桌面/安卓模拟器验证通过",
+        ].join("\n"),
+    },
+    {
         version: "0.6.670",
         title: "后台发送逐文件状态与失败文件重试（ProgressPage）",
         body: [

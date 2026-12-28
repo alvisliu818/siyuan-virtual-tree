@@ -412,6 +412,10 @@ export interface EditorConfig {
     lanSyncMaxConnections?: number;
     /** 同步服务单 IP 最大并发连接数（参考 Syncthing Options.ConnectionLimitEnough 思路与 LocalSend http 连接限额；默认 8；0 = 不限；回环地址不限；1~1024） */
     lanSyncMaxConnectionsPerIp?: number;
+    /** 局域网同步出站 HTTP/HTTPS 代理 URL（参考 Syncthing Dialer CONNECT；仅桌面端生效；留空直连） */
+    lanSyncHttpProxyUrl?: string;
+    /** 出站代理排除主机（逗号/分号分隔；留空回退 localhost, 127.0.0.1, ::1） */
+    lanSyncHttpProxyBypass?: string;
     /** 配置备份密码（参考 Syncthing Android PREF_BACKUP_PASSWORD；留空 = 导出明文 JSON；非空 = AES-GCM 加密，不写入导出备份） */
     lanSyncBackupPassword?: string;
     /** 配置备份目录（参考 Syncthing Android PREF_BACKUP_REL_PATH_TO_ZIP；留空 = 浏览器下载；相对路径基于工作空间解析，也可填绝对路径；不写入导出备份） */
@@ -1085,6 +1089,8 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanSyncMaxConcurrentIncomingMb: 0, // 服务端并发入站请求上限 MB（0 = 默认 256MB；-1 = 不限）
     lanSyncMaxConnections: 64,       // 同步服务最大并发连接数（默认 64；0 = 不限；1~1024）
     lanSyncMaxConnectionsPerIp: 8,   // 同步服务单 IP 最大并发连接数（默认 8；0 = 不限；回环不限；1~1024）
+  lanSyncHttpProxyUrl: "",          // 同步出站 HTTP/HTTPS 代理 URL（仅桌面端生效；留空直连）
+  lanSyncHttpProxyBypass: "localhost, 127.0.0.1, ::1", // 代理排除主机（默认仅本机回环直连）
     lanSyncBackupPassword: "",       // 配置备份加密密码（可选；不写入导出备份）
     lanSyncBackupDir: "",            // 配置备份目录（可选；留空 = 浏览器下载；参考 Syncthing Android PREF_BACKUP_REL_PATH_TO_ZIP）
     lanSyncListenHost: "0.0.0.0",     // 服务端监听地址（参考 Syncthing ListenAddresses；0.0.0.0 = 全部网卡）
