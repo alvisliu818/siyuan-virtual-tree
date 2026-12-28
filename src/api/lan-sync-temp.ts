@@ -129,8 +129,12 @@ export interface LanTempFileEntry {
     originalRel?: string;
     size: number;
     mtimeMs?: number;
+    /** 修改时间的纳秒级 UTC 时间戳（epoch 纳秒十进制字符串；参考 LocalSend ff2995c9 保真 metadata.modified） */
+    mtimeNs?: string;
     /** 发送方提供的访问时间（LocalSend metadata.accessed，严格 RFC3339；缺省/非法时不回写访问时间） */
     atimeMs?: number;
+    /** 访问时间的纳秒级 UTC 时间戳（epoch 纳秒十进制字符串；参考 LocalSend ff2995c9 保真 metadata.accessed） */
+    atimeNs?: string;
     /** 可选 SHA-256 校验和（小写十六进制；参考 LocalSend createChecksums/verifyChecksums） */
     sha256?: string;
     /** 接收方确认前跳过该文件（参考 LocalSend receive options 跳过文件） */
@@ -248,7 +252,9 @@ export interface LanTempSendScanFile {
     absPath: string;
     size: number;
     mtimeMs?: number;
+    mtimeNs?: string;
     atimeMs?: number;
+    atimeNs?: string;
     sha256?: string;
     bytes?: Uint8Array;
 }
@@ -457,12 +463,16 @@ function snapshotOutgoingJob(job: LanTempOutgoingJobInternal): LanTempOutgoingJo
 }
 
 function cloneTempSendScanFile(entry: TempSendScanEntry | LanTempSendScanFile): LanTempSendScanFile {
+    const mtimeNs = normalizeTempTimestampNs(entry.mtimeNs);
+    const atimeNs = normalizeTempTimestampNs(entry.atimeNs);
     return {
         rel: String(entry.rel || ""),
         absPath: String(entry.absPath || entry.rel || ""),
         size: Math.max(0, Number(entry.size) || 0),
         mtimeMs: Number.isFinite(Number(entry.mtimeMs)) ? Number(entry.mtimeMs) : Date.now(),
+        ...(mtimeNs ? {mtimeNs} : {}),
         ...(Number.isFinite(Number(entry.atimeMs)) ? {atimeMs: Number(entry.atimeMs)} : {}),
+        ...(atimeNs ? {atimeNs} : {}),
         ...(String(entry.sha256 || "").trim() ? {sha256: String(entry.sha256)} : {}),
         ...(entry.bytes ? {bytes: new Uint8Array(entry.bytes)} : {}),
     };
@@ -475,12 +485,18 @@ function normalizeTempPresetEntries(list: LanTempSendScanFile[] | undefined): Te
         const rel = cleanTempRel(String(raw.rel || raw.absPath || ""));
         if (!rel) continue;
         const bytes = raw.bytes ? new Uint8Array(raw.bytes) : undefined;
+        const mtimeNs = normalizeTempTimestampNs(raw.mtimeNs);
+        const atimeNs = normalizeTempTimestampNs(raw.atimeNs);
         const entry: TempSendScanEntry = {
             rel,
             absPath: String(raw.absPath || rel),
             size: bytes ? bytes.length : Math.max(0, Number(raw.size) || 0),
-            mtimeMs: Number.isFinite(Number(raw.mtimeMs)) ? Number(raw.mtimeMs) : Date.now(),
+            mtimeMs: mtimeNs
+                ? Number(BigInt(mtimeNs) / BigInt(1_000_000))
+                : (Number.isFinite(Number(raw.mtimeMs)) ? Number(raw.mtimeMs) : Date.now()),
+            ...(mtimeNs ? {mtimeNs} : {}),
             ...(Number.isFinite(Number(raw.atimeMs)) ? {atimeMs: Number(raw.atimeMs)} : {}),
+            ...(atimeNs ? {atimeNs} : {}),
             ...(String(raw.sha256 || "").trim() ? {sha256: String(raw.sha256)} : {}),
             ...(bytes ? {bytes} : {}),
         };
@@ -2843,8 +2859,10 @@ export interface LanTempDownloadFileView {
     fileType: string;
     sha256?: string;
     mtimeMs?: number;
+    mtimeNs?: string;
     /** 共享文件的访问时间（仅桌面端本机路径扫描可得；LocalSend metadata.accessed） */
     atimeMs?: number;
+    atimeNs?: string;
     /** 单文本文件共享时内联的文本预览（参考 LocalSend buildWebDownloadState / createMessagePreview，≤16 KiB） */
     preview?: string;
 }
@@ -2877,7 +2895,7 @@ interface LanTempDownloadShareInternal {
     startedAt: number;
     totalBytes: number;
     pinRequired: boolean;
-    files: Array<LanTempDownloadFileView & {absPath: string; mtimeMs: number; atimeMs?: number}>;
+    files: Array<LanTempDownloadFileView & {absPath: string; mtimeMs: number; atimeMs?: number; mtimeNs?: string; atimeNs?: string}>;
     /** 开始共享时每个选中桌面路径的真实根；读取分块前复核，移动端共享存储为空（参考 Syncthing os.Root 根约束） */
     allowedRoots: string[];
 }
@@ -3049,14 +3067,16 @@ export async function startLanTempDownloadShare(plugin: any, paths: string[]): P
     if (!cleanPaths.length) throw new Error("请先选择要共享下载的文件或文件夹");
     const allowedRoots = lanTempBuildShareAllowedRoots(cleanPaths);
     const scanned = scanTempSendPaths(cleanPaths);
-    const files: Array<LanTempDownloadFileView & {absPath: string; mtimeMs: number; atimeMs?: number}> = scanned.map((item, i) => ({
+    const files: Array<LanTempDownloadFileView & {absPath: string; mtimeMs: number; atimeMs?: number; mtimeNs?: string; atimeNs?: string}> = scanned.map((item, i) => ({
         id: `d${i}`,
         fileName: item.rel,
         size: Math.max(0, Number(item.size) || 0),
         fileType: guessLocalSendFileType(item.rel),
         absPath: item.absPath,
         mtimeMs: Math.max(0, Number(item.mtimeMs) || Date.now()),
+        ...(item.mtimeNs ? {mtimeNs: item.mtimeNs} : {}),
         ...(Number.isFinite(Number(item.atimeMs)) && Number(item.atimeMs) > 0 ? {atimeMs: Number(item.atimeMs)} : {}),
+        ...(item.atimeNs ? {atimeNs: item.atimeNs} : {}),
     }));
     if (!files.length) throw new Error("选中的路径中没有可共享的文件");
     if (files.length > LAN_TEMP_MAX_FILES) throw new Error(`共享文件数超过上限（最多 ${LAN_TEMP_MAX_FILES} 个）`);
@@ -3558,7 +3578,9 @@ export interface LanTempPrepareUploadFileInput {
     rel: string;
     size: number;
     mtimeMs?: number;
+    mtimeNs?: string;
     atimeMs?: number;
+    atimeNs?: string;
     sha256?: string;
 }
 
@@ -3595,7 +3617,7 @@ export function buildLocalSendPrepareUploadPayload(
             fileType: guessLocalSendFileType(String(f.rel || "")),
             ...(messagePreview ? {preview: messagePreview} : {}),
             ...(f.sha256 ? {sha256: f.sha256} : {}),
-            metadata: buildLocalSendFileMetadata(modifiedMs, f.atimeMs),
+            metadata: buildLocalSendFileMetadata(modifiedMs, f.atimeMs, f.mtimeNs, f.atimeNs),
         };
     }
     return {fileIds, filesDto, messagePreview};
@@ -4021,13 +4043,12 @@ function moveIntoPlaceAbs(partAbs: string, destAbs: string, overwrite: boolean, 
     }
 }
 
-// ===== LocalSend 文件时间戳元数据（参考 LocalSend b13bbeb3 fix: timestamp handling on Android） =====
-// 发送端 metadata 同时携带 modified / accessed（RFC3339，UTC 带时区）；
-// 接收端严格按 RFC3339 解析，非法或缺时区的时间戳忽略，文件写完后再回写时间（失败不影响落盘）。
+// ===== LocalSend 文件时间戳元数据（参考 LocalSend b13bbeb3 fix: timestamp handling on Android / ff2995c9 nanosec metadata） =====
+// 发送端 metadata 同时携带 modified / accessed（RFC3339，保留至纳秒的原始精度）；
+// 接收端严格按 RFC3339 解析，非法或缺时区的时间戳忽略，文件写完后再按纳秒级时间回写（失败不影响落盘）。
 const LOCAL_SEND_RFC3339_RE = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:([Zz])|([+-])(\d{2}):(\d{2}))$/;
 
-/** 严格解析 RFC3339 时间戳为毫秒；缺时区、非法日期/偏移或非字符串返回 null。 */
-export function parseLocalSendTimestamp(raw: unknown): number | null {
+function parseLocalSendTimestampNsValue(raw: unknown): bigint | null {
     if (typeof raw !== "string") return null;
     const m = LOCAL_SEND_RFC3339_RE.exec(raw);
     if (!m) return null;
@@ -4057,7 +4078,61 @@ export function parseLocalSendTimestamp(raw: unknown): number | null {
         const offsetMs = (offHour * 60 + offMinute) * 60000 * (offSign === "-" ? -1 : 1);
         epoch -= offsetMs;
     }
-    return Number.isFinite(epoch) ? epoch : null;
+    const extraFrac = BigInt((frac + "000000").slice(3, 9));
+    return BigInt(epoch) * BigInt(1_000_000) + extraFrac;
+}
+
+/** 严格解析 RFC3339 时间戳为毫秒；缺时区、非法日期/偏移或非字符串返回 null。 */
+export function parseLocalSendTimestamp(raw: unknown): number | null {
+    const ns = parseLocalSendTimestampNsValue(raw);
+    if (ns === null) return null;
+    const ms = Number(ns / BigInt(1_000_000));
+    return Number.isFinite(ms) ? ms : null;
+}
+
+/** 严格解析 RFC3339 时间戳为 epoch 纳秒十进制字符串（保留完整小数秒精度；非法返回 null）。 */
+export function parseLocalSendTimestampNs(raw: unknown): string | null {
+    const ns = parseLocalSendTimestampNsValue(raw);
+    return ns === null ? null : ns.toString();
+}
+
+/** 将 epoch 纳秒十进制字符串格式化为 LocalSend 使用的 UTC RFC3339 字符串（保留最多 9 位小数并去掉末尾零）。 */
+export function formatLocalSendTimestampNs(raw: string | bigint): string {
+    let ns: bigint;
+    try {
+        if (typeof raw === "bigint") {
+            ns = raw;
+        } else {
+            const s = String(raw ?? "").trim();
+            if (!/^\d+$/.test(s)) return "";
+            ns = BigInt(s);
+        }
+    } catch {
+        return "";
+    }
+    if (ns <= BigInt(0)) return "";
+    const sec = ns / BigInt(1_000_000_000);
+    const sub = ns % BigInt(1_000_000_000);
+    if (sec > BigInt(253402300799)) return "";
+    const d = new Date(Number(sec) * 1000);
+    if (!Number.isFinite(d.getTime()) || d.getUTCFullYear() < 1) return "";
+    const base = d.toISOString().slice(0, 19);
+    if (sub === BigInt(0)) return `${base}Z`;
+    const frac = sub.toString().padStart(9, "0").replace(/0+$/, "");
+    return `${base}.${frac}Z`;
+}
+
+/** 校验并归一化协议/状态中的纳秒时间戳十进制字符串（仅接受 1~30 位正整数且需为有效 UTC 时间）。 */
+function normalizeTempTimestampNs(raw: unknown): string | undefined {
+    const s = typeof raw === "bigint" ? raw.toString() : (typeof raw === "string" ? raw.trim() : "");
+    if (!/^\d{1,30}$/.test(s)) return undefined;
+    try {
+        const ns = BigInt(s);
+        if (ns <= BigInt(0)) return undefined;
+        return formatLocalSendTimestampNs(ns) ? ns.toString() : undefined;
+    } catch {
+        return undefined;
+    }
 }
 
 /** 格式化为 LocalSend 协议使用的 UTC RFC3339 字符串（毫秒精度；非法值返回空串）。 */
@@ -4069,8 +4144,8 @@ export function formatLocalSendTimestamp(ms: number): string {
     return d.toISOString();
 }
 
-/** 解析 LocalSend FileDto.metadata 中的 modified / accessed（保留旧字段 lastModified 兼容）。 */
-export function normalizeLocalSendFileTimestamps(metadata: any): {modifiedMs?: number; accessedMs?: number} {
+/** 解析 LocalSend FileDto.metadata 中的 modified / accessed（保留旧字段 lastModified 兼容；同时返回纳秒级原始精度）。 */
+export function normalizeLocalSendFileTimestamps(metadata: any): {modifiedMs?: number; accessedMs?: number; modifiedNs?: string; accessedNs?: string} {
     const meta = metadata && typeof metadata === "object" && !Array.isArray(metadata) ? metadata : {};
     const firstString = (...values: any[]): string | undefined => {
         for (const v of values) {
@@ -4078,42 +4153,105 @@ export function normalizeLocalSendFileTimestamps(metadata: any): {modifiedMs?: n
         }
         return undefined;
     };
-    const modified = parseLocalSendTimestamp(firstString(meta.modified, meta.lastModified, meta.last_modified));
-    const accessed = parseLocalSendTimestamp(firstString(meta.accessed, meta.lastAccessed, meta.last_accessed));
-    const out: {modifiedMs?: number; accessedMs?: number} = {};
-    if (modified !== null && modified > 0) out.modifiedMs = modified;
-    if (accessed !== null && accessed > 0) out.accessedMs = accessed;
+    const modified = parseLocalSendTimestampNsValue(firstString(meta.modified, meta.lastModified, meta.last_modified));
+    const accessed = parseLocalSendTimestampNsValue(firstString(meta.accessed, meta.lastAccessed, meta.last_accessed));
+    const out: {modifiedMs?: number; accessedMs?: number; modifiedNs?: string; accessedNs?: string} = {};
+    if (modified !== null && modified > BigInt(0)) {
+        out.modifiedMs = Number(modified / BigInt(1_000_000));
+        out.modifiedNs = modified.toString();
+    }
+    if (accessed !== null && accessed > BigInt(0)) {
+        out.accessedMs = Number(accessed / BigInt(1_000_000));
+        out.accessedNs = accessed.toString();
+    }
     return out;
 }
 
-/** 构造发送端 LocalSend metadata：modified 始终给出（非法时用当前时间），accessed 有效时一并携带。 */
-export function buildLocalSendFileMetadata(modifiedMs?: number, accessedMs?: number): {modified: string; accessed?: string} {
+/** 构造发送端 LocalSend metadata：modified 始终给出（非法时用当前时间），accessed 有效时一并携带；优先使用纳秒级时间。 */
+export function buildLocalSendFileMetadata(
+    modifiedMs?: number,
+    accessedMs?: number,
+    modifiedNs?: string | bigint,
+    accessedNs?: string | bigint,
+): {modified: string; accessed?: string} {
     const mt = Number(modifiedMs);
     const at = Number(accessedMs);
-    const modified = formatLocalSendTimestamp(Number.isFinite(mt) && mt > 0 ? mt : Date.now()) || new Date().toISOString();
-    const accessed = formatLocalSendTimestamp(Number.isFinite(at) && at > 0 ? at : 0);
-    return Number.isFinite(at) && at > 0 && accessed
+    const modifiedNsText = modifiedNs === undefined || modifiedNs === null ? "" : formatLocalSendTimestampNs(modifiedNs);
+    const modified = modifiedNsText || formatLocalSendTimestamp(Number.isFinite(mt) && mt > 0 ? mt : Date.now()) || new Date().toISOString();
+    const accessedNsText = accessedNs === undefined || accessedNs === null ? "" : formatLocalSendTimestampNs(accessedNs);
+    const accessed = accessedNsText || formatLocalSendTimestamp(Number.isFinite(at) && at > 0 ? at : 0);
+    return (accessedNsText || (Number.isFinite(at) && at > 0)) && accessed
         ? {modified, accessed}
         : {modified};
 }
 
-/** 临时接收保留发送端 mtime/atime（与同步传输一致；写盘/改名后再回写，失败不影响文件落盘）。 */
-function applyTempMtimeAbs(fs: any, abs: string, mtimeMs?: number, atimeMs?: number): void {
-    const mt = Number(mtimeMs);
-    const at = Number(atimeMs);
-    const hasMt = Number.isFinite(mt) && mt > 0;
-    const hasAt = Number.isFinite(at) && at > 0;
-    if (!hasMt && !hasAt) return;
+function tempUtcTimeArg(ms?: number, ns?: string): Date | number | undefined {
+    const nsNorm = normalizeTempTimestampNs(ns);
+    if (nsNorm) {
+        const seconds = Number(BigInt(nsNorm)) / 1_000_000_000;
+        if (Number.isFinite(seconds) && seconds > 0) return seconds;
+    }
+    const n = Number(ms);
+    return Number.isFinite(n) && n > 0 ? new Date(n) : undefined;
+}
+
+/** 临时接收保留发送端 mtime/atime（与同步传输一致；优先纳秒级时间，写盘/改名后再回写，失败不影响文件落盘）。 */
+function applyTempMtimeAbs(fs: any, abs: string, mtimeMs?: number, atimeMs?: number, mtimeNs?: string, atimeNs?: string): void {
+    const mtArg = tempUtcTimeArg(mtimeMs, mtimeNs);
+    const atArg = tempUtcTimeArg(atimeMs, atimeNs);
+    if (mtArg === undefined && atArg === undefined) return;
     try {
-        let keepAtime = new Date(hasMt ? mt : at);
-        let keepMtime = new Date(hasAt ? at : mt);
+        const asDate = (v: Date | number): Date => v instanceof Date ? new Date(v.getTime()) : new Date(v * 1000);
+        const mtFallback = mtArg !== undefined ? mtArg : atArg!;
+        const atFallback = atArg !== undefined ? atArg : mtArg!;
+        let keepAtime: Date | number = asDate(mtFallback);
+        let keepMtime: Date | number = asDate(atFallback);
         try {
-            const st = fs.statSync(abs);
-            if (st?.atime instanceof Date && Number.isFinite(st.atime.getTime())) keepAtime = st.atime;
-            if (st?.mtime instanceof Date && Number.isFinite(st.mtime.getTime())) keepMtime = st.mtime;
-        } catch { /* 目标属性读取失败时退回只设置可用时间 */ }
-        fs.utimesSync(abs, hasAt ? new Date(at) : keepAtime, hasMt ? new Date(mt) : keepMtime);
+            const bst = fs.statSync(abs, {bigint: true});
+            if (typeof bst?.atimeNs === "bigint" && bst.atimeNs > BigInt(0)) keepAtime = Number(bst.atimeNs) / 1_000_000_000;
+            else if (bst?.atime instanceof Date && Number.isFinite(bst.atime.getTime())) keepAtime = bst.atime;
+            if (typeof bst?.mtimeNs === "bigint" && bst.mtimeNs > BigInt(0)) keepMtime = Number(bst.mtimeNs) / 1_000_000_000;
+            else if (bst?.mtime instanceof Date && Number.isFinite(bst.mtime.getTime())) keepMtime = bst.mtime;
+        } catch { /* bigint stat 不可用时回退普通 stat 保留已有时间 */ }
+        if (keepAtime instanceof Date || keepMtime instanceof Date) {
+            try {
+                const st = fs.statSync(abs);
+                if (st?.atime instanceof Date && Number.isFinite(st.atime.getTime())) keepAtime = st.atime;
+                if (st?.mtime instanceof Date && Number.isFinite(st.mtime.getTime())) keepMtime = st.mtime;
+            } catch { /* 目标属性读取失败时退回只设置可用时间 */ }
+        }
+        fs.utimesSync(abs, atArg !== undefined ? atArg : keepAtime, mtArg !== undefined ? mtArg : keepMtime);
     } catch { /* 忽略 */ }
+}
+
+/** 读取文件元数据并尽量保留纳秒级 mtime/atime（参考 LocalSend ff2995c9 read_file_metadata/stat in ns）。 */
+function statTempPathWithNs(fs: any, abs: string): {st: any; size: number; mtimeMs: number; atimeMs?: number; mtimeNs?: string; atimeNs?: string} {
+    try {
+        const bst = fs.statSync(abs, {bigint: true});
+        if (bst && typeof bst.mtimeNs === "bigint") {
+            const mtimeMs = Number(bst.mtimeNs) / 1_000_000;
+            const atimeMs = typeof bst.atimeNs === "bigint" ? Number(bst.atimeNs) / 1_000_000 : 0;
+            const mtimeNs = bst.mtimeNs > BigInt(0) ? normalizeTempTimestampNs(bst.mtimeNs) : undefined;
+            const atimeNs = typeof bst.atimeNs === "bigint" && bst.atimeNs > BigInt(0) ? normalizeTempTimestampNs(bst.atimeNs) : undefined;
+            return {
+                st: bst,
+                size: Number(bst.size) || 0,
+                mtimeMs: Number.isFinite(mtimeMs) ? mtimeMs : 0,
+                ...(Number.isFinite(atimeMs) && atimeMs > 0 ? {atimeMs} : {}),
+                ...(mtimeNs ? {mtimeNs} : {}),
+                ...(atimeNs ? {atimeNs} : {}),
+            };
+        }
+    } catch { /* 文件系统/mock 不支持 bigint stat 时回退普通 stat */ }
+    const st = fs.statSync(abs);
+    const mtimeMs = Number(st?.mtimeMs);
+    const atimeMs = Number(st?.atimeMs);
+    return {
+        st,
+        size: Number(st?.size) || 0,
+        mtimeMs: Number.isFinite(mtimeMs) ? mtimeMs : 0,
+        ...(Number.isFinite(atimeMs) && atimeMs > 0 ? {atimeMs} : {}),
+    };
 }
 
 async function applyTempMtimeShared(vpath: string, size: number, mtimeMs?: number): Promise<void> {
@@ -7459,7 +7597,18 @@ export async function handleLanTempRequest(
                 return;
             }
             const unique = dedupeTempRel(rel, used);
-            files.push({rel: unique, originalRel: unique, size, mtimeMs: Number(f?.mtimeMs) || Date.now(), ...(sha ? {sha256: sha} : {})});
+            const mtimeNs = normalizeTempTimestampNs(f?.mtimeNs);
+            const atimeNs = normalizeTempTimestampNs(f?.atimeNs);
+            const mtimeMs = mtimeNs ? Number(BigInt(mtimeNs) / BigInt(1_000_000)) : (Number(f?.mtimeMs) || Date.now());
+            const atimeMsRaw = atimeNs ? Number(BigInt(atimeNs) / BigInt(1_000_000)) : Number(f?.atimeMs);
+            const atimeMs = Number.isFinite(atimeMsRaw) && atimeMsRaw > 0 ? atimeMsRaw : undefined;
+            files.push({
+                rel: unique, originalRel: unique, size, mtimeMs,
+                ...(mtimeNs ? {mtimeNs} : {}),
+                ...(atimeMs !== undefined ? {atimeMs} : {}),
+                ...(atimeNs ? {atimeNs} : {}),
+                ...(sha ? {sha256: sha} : {}),
+            });
         }
         const receiveDir = resolveLanTempReceiveDir(plugin);
         const diskPrecheck = lanTempReceiveDiskSpaceCheck(plugin, receiveDir, totalBytes);
@@ -7706,7 +7855,7 @@ export async function handleLanTempRequest(
                 }
                 lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
                 moveIntoPlaceAbs(partAbs, dest.abs, dest.overwrite, fs);
-                applyTempMtimeAbs(fs, dest.abs, entry.mtimeMs, entry.atimeMs);
+                applyTempMtimeAbs(fs, dest.abs, entry.mtimeMs, entry.atimeMs, entry.mtimeNs, entry.atimeNs);
                 const savedFile: LanTempSavedFile = {
                     rel: dest.rel, path: dest.abs, size: entry.size,
                     ...(entry.sha256 ? {sha256: entry.sha256} : {}),
@@ -8052,7 +8201,7 @@ function localSendDownloadListPayload(plugin: any, share: LanTempDownloadShareIn
             fileType: file.fileType,
             ...(file.sha256 ? {sha256: file.sha256} : {}),
             ...(withPreview ? {preview: file.preview} : {}),
-            metadata: buildLocalSendFileMetadata(file.mtimeMs || Date.now(), file.atimeMs),
+            metadata: buildLocalSendFileMetadata(file.mtimeMs || Date.now(), file.atimeMs, file.mtimeNs, file.atimeNs),
         };
     }
     return {info: localSendDeviceInfo(plugin, tls), sessionId, files};
@@ -10537,7 +10686,13 @@ export async function handleLocalSendRequest(
             const ts = normalizeLocalSendFileTimestamps(dto?.metadata);
             const mtimeMs = ts.modifiedMs ?? Date.now();
             const unique = dedupeTempRel(rel, used);
-            files.push({rel: unique, originalRel: unique, size, mtimeMs, ...(ts.accessedMs ? {atimeMs: ts.accessedMs} : {}), ...(sha ? {sha256: sha} : {})});
+            files.push({
+                rel: unique, originalRel: unique, size, mtimeMs,
+                ...(ts.modifiedNs ? {mtimeNs: ts.modifiedNs} : {}),
+                ...(ts.accessedMs ? {atimeMs: ts.accessedMs} : {}),
+                ...(ts.accessedNs ? {atimeNs: ts.accessedNs} : {}),
+                ...(sha ? {sha256: sha} : {}),
+            });
         }
         // 参考 LocalSend FileDto.preview / message_preview.dart / cli message_of / 1f36be75：
         // 单文件文本类型（MIME text/* 或旧版枚举 fileType="text"）且带 preview 即为文本消息请求
@@ -10929,7 +11084,7 @@ export async function handleLocalSendRequest(
             lanTempAssertNativePathWithinRoot(state.savedDir, dest.abs, dest.rel, fs, pathMod);
             lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
             moveIntoPlaceAbs(partAbs, dest.abs, dest.overwrite, fs);
-            applyTempMtimeAbs(fs, dest.abs, entry.mtimeMs, entry.atimeMs);
+            applyTempMtimeAbs(fs, dest.abs, entry.mtimeMs, entry.atimeMs, entry.mtimeNs, entry.atimeNs);
             if (!alreadyDone) {
                 const savedFile: LanTempSavedFile = {
                     rel: dest.rel, path: dest.abs, size: entry.size,
@@ -11124,7 +11279,18 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                 return tempAgentError(413, `文件总量超过上限 ${Math.round(LAN_TEMP_MAX_TOTAL_BYTES / 1024 / 1024 / 1024)}GB`);
             }
             const unique = dedupeTempRel(rel, used);
-            files.push({rel: unique, originalRel: unique, size, mtimeMs: Number(f?.mtimeMs) || Date.now(), ...(sha ? {sha256: sha} : {})});
+            const mtimeNs = normalizeTempTimestampNs(f?.mtimeNs);
+            const atimeNs = normalizeTempTimestampNs(f?.atimeNs);
+            const mtimeMs = mtimeNs ? Number(BigInt(mtimeNs) / BigInt(1_000_000)) : (Number(f?.mtimeMs) || Date.now());
+            const atimeMsRaw = atimeNs ? Number(BigInt(atimeNs) / BigInt(1_000_000)) : Number(f?.atimeMs);
+            const atimeMs = Number.isFinite(atimeMsRaw) && atimeMsRaw > 0 ? atimeMsRaw : undefined;
+            files.push({
+                rel: unique, originalRel: unique, size, mtimeMs,
+                ...(mtimeNs ? {mtimeNs} : {}),
+                ...(atimeMs !== undefined ? {atimeMs} : {}),
+                ...(atimeNs ? {atimeNs} : {}),
+                ...(sha ? {sha256: sha} : {}),
+            });
         }
         let receiveDir: string;
         try {
@@ -16098,7 +16264,9 @@ export async function lanTempLocalSendPrepareDownload(baseUrl: string, opts: Lan
             fileType: String(dto.fileType || dto.file_type || "") || guessLocalSendFileType(fileName),
             ...(sha ? {sha256: sha} : {}),
             mtimeMs: ts.modifiedMs,
+            ...(ts.modifiedNs ? {mtimeNs: ts.modifiedNs} : {}),
             ...(ts.accessedMs ? {atimeMs: ts.accessedMs} : {}),
+            ...(ts.accessedNs ? {atimeNs: ts.accessedNs} : {}),
         });
     }
     return {sessionId, info: data.info && typeof data.info === "object" ? data.info : {}, files};
@@ -16111,7 +16279,9 @@ export interface LanTempLocalSendDownloadOptions {
     size?: number;
     sha256?: string;
     mtimeMs?: number;
+    mtimeNs?: string;
     atimeMs?: number;
+    atimeNs?: string;
     fingerprint?: string;
     signal?: AbortSignal;
     destDir?: string;
@@ -16225,7 +16395,7 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
                 lanTempAssertNativePathWithinRoot(receiveDir, dest.abs, dest.rel, fs, pathMod);
                 lanTempAssertNativePathWithinRoot(receiveDir, partAbs, "下载临时文件", fs, pathMod);
                 moveIntoPlaceAbs(partAbs, dest.abs, dest.overwrite, fs);
-                applyTempMtimeAbs(fs, dest.abs, opts.mtimeMs, opts.atimeMs);
+                applyTempMtimeAbs(fs, dest.abs, opts.mtimeMs, opts.atimeMs, opts.mtimeNs, opts.atimeNs);
                 const saved: LanTempSavedFile = {
                     rel: dest.rel,
                     path: dest.abs,
@@ -16388,8 +16558,10 @@ interface TempSendScanEntry {
     absPath: string;
     size: number;
     mtimeMs: number;
+    mtimeNs?: string;
     /** 本机文件访问时间（桌面端磁盘扫描可得；移动端共享存储桥不提供，缺省不发送 accessed） */
     atimeMs?: number;
+    atimeNs?: string;
     sha256?: string;
     /** 内存文件源（移动端快发文本等无本地路径场景） */
     bytes?: Uint8Array;
@@ -16537,8 +16709,13 @@ function walkTempSendDir(
         if (e.isDirectory()) {
             walkTempSendDir(fs, pathMod, abs, rel, out, depth + 1);
         } else if (e.isFile()) {
-            const st = fs.statSync(abs);
-            out.push({rel, absPath: abs, size: st.size, mtimeMs: st.mtimeMs, ...(Number.isFinite(Number(st.atimeMs)) && Number(st.atimeMs) > 0 ? {atimeMs: Number(st.atimeMs)} : {})});
+            const info = statTempPathWithNs(fs, abs);
+            out.push({
+                rel, absPath: abs, size: info.size, mtimeMs: info.mtimeMs,
+                ...(info.mtimeNs ? {mtimeNs: info.mtimeNs} : {}),
+                ...(info.atimeMs !== undefined ? {atimeMs: info.atimeMs} : {}),
+                ...(info.atimeNs ? {atimeNs: info.atimeNs} : {}),
+            });
         }
     }
 }
@@ -16549,17 +16726,22 @@ function scanTempSendPaths(paths: string[], onProgress?: (p: LanTempSendProgress
     for (const raw of paths) {
         const src = String(raw || "").trim().replace(/[\\/]+$/, "");
         if (!src) continue;
-        let st: any;
+        let info: ReturnType<typeof statTempPathWithNs>;
         try {
-            st = fs.statSync(src);
+            info = statTempPathWithNs(fs, src);
         } catch {
             throw new Error(`本地路径不存在: ${src}`);
         }
-        if (st.isDirectory()) {
+        if (info.st.isDirectory()) {
             const base = pathMod.basename(src);
             walkTempSendDir(fs, pathMod, src, base, out, 0);
-        } else if (st.isFile()) {
-            out.push({rel: pathMod.basename(src), absPath: src, size: st.size, mtimeMs: st.mtimeMs, ...(Number.isFinite(Number(st.atimeMs)) && Number(st.atimeMs) > 0 ? {atimeMs: Number(st.atimeMs)} : {})});
+        } else if (info.st.isFile()) {
+            out.push({
+                rel: pathMod.basename(src), absPath: src, size: info.size, mtimeMs: info.mtimeMs,
+                ...(info.mtimeNs ? {mtimeNs: info.mtimeNs} : {}),
+                ...(info.atimeMs !== undefined ? {atimeMs: info.atimeMs} : {}),
+                ...(info.atimeNs ? {atimeNs: info.atimeNs} : {}),
+            });
         }
         onProgress?.({stage: "scanning", message: `已扫描 ${out.length} 个文件…`, current: 0, total: 0, bytesDone: 0, bytesTotal: 0});
         if (out.length > LAN_TEMP_MAX_FILES) throw new Error(`文件数超过上限 ${LAN_TEMP_MAX_FILES}`);
@@ -16920,6 +17102,9 @@ async function lanTempSendPathsInner(
                 rel: f.rel,
                 size: f.size,
                 mtimeMs: f.mtimeMs,
+                ...(f.mtimeNs ? {mtimeNs: f.mtimeNs} : {}),
+                ...(f.atimeMs !== undefined ? {atimeMs: f.atimeMs} : {}),
+                ...(f.atimeNs ? {atimeNs: f.atimeNs} : {}),
                 ...(f.sha256 ? {sha256: f.sha256} : {}),
             })),
         }, 20000, offerController.signal);
@@ -18072,4 +18257,254 @@ export function lanTempReceivePath0604ForTest(): any {
         checksTotal: checks.length,
         nativeChecks: nativeCount,
     };
+}
+
+/**
+ * 0.6.674 自检：临时收发纳秒级时间戳保真（参考 LocalSend ff2995c9 read file metadata in nanosecs）。
+ * 纯逻辑在桌面/移动端均执行（RFC3339 1~9 位小数解析/格式化、metadata/prepare-upload/共享下载透传）；
+ * 桌面端额外用 bigint stat 验证落盘回写与扫描保留纳秒级 mtime/atime。
+ */
+export function lanTempTimestampPrecision0674ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        let text = "";
+        if (detail !== undefined) {
+            try { text = typeof detail === "string" ? detail : JSON.stringify(detail); } catch { text = String(detail); }
+        }
+        checks.push({name, pass: !!pass, ...(text ? {detail: text.slice(0, 500)} : {})});
+    };
+    const finish = (native: boolean, nativeChecks = 0): any => ({
+        ok: checks.every(c => c.pass),
+        platform: native ? "desktop" : "mobile",
+        skipped: false,
+        nativeSkipped: !native,
+        nativeChecks,
+        checks,
+        checksPassed: checks.filter(c => c.pass).length,
+        checksTotal: checks.length,
+    });
+
+    const MT_NS = "1622963289123456789";
+    const AT_NS = "1622959688123456125";
+    const MT_MS = Date.UTC(2021, 5, 6, 7, 8, 9, 123);
+    const AT_MS = Date.UTC(2021, 5, 6, 6, 8, 8, 123);
+
+    // 1) 严格解析 RFC3339 并保留最多 9 位小数（epoch 纳秒十进制字符串）
+    try {
+        const p1 = parseLocalSendTimestampNs("1970-01-01T00:00:00.123456789Z");
+        const p2 = parseLocalSendTimestampNs("2000-01-01T01:00:00.5+01:00");
+        const p3 = parseLocalSendTimestampNs("2021-06-06T07:08:09.123456789Z");
+        const pLegacy = parseLocalSendTimestamp("1970-01-01T00:00:00.123456789Z");
+        rec("ns_parse_preserves_nanoseconds",
+            p1 === "123456789" && p2 === "946684800500000000" && p3 === MT_NS && pLegacy === 123,
+            {p1, p2, p3, pLegacy});
+    } catch (e: any) {
+        rec("ns_parse_preserves_nanoseconds", false, String(e?.stack || e));
+    }
+
+    // 2) 非法/缺时区/超过 9 位小数拒绝
+    try {
+        const badInputs: any[] = [
+            undefined, null, "", 123,
+            "1970-01-01T00:00:00",
+            "1970-01-01T00:00:00.1234567890Z",
+            "2026-02-30T00:00:00Z",
+            "1970-01-01T00:00:00+25:00",
+        ];
+        const badResults = badInputs.map(v => parseLocalSendTimestampNs(v));
+        rec("ns_parse_rejects_invalid_and_overlong_fraction", badResults.every(v => v === null), badResults);
+    } catch (e: any) {
+        rec("ns_parse_rejects_invalid_and_overlong_fraction", false, String(e?.stack || e));
+    }
+
+    // 3) 格式化输出 UTC RFC3339，去掉末尾零并拒绝 0/非法值
+    try {
+        const f1 = formatLocalSendTimestampNs("123456789");
+        const f2 = formatLocalSendTimestampNs("1500600000");
+        const f3 = formatLocalSendTimestampNs("1000000000");
+        const roundtrip = parseLocalSendTimestampNs(formatLocalSendTimestampNs(MT_NS));
+        rec("ns_format_canonical_and_roundtrip",
+            f1 === "1970-01-01T00:00:00.123456789Z"
+            && f2 === "1970-01-01T00:00:01.5006Z"
+            && f3 === "1970-01-01T00:00:01Z"
+            && formatLocalSendTimestampNs("0") === ""
+            && formatLocalSendTimestampNs("bad") === ""
+            && roundtrip === MT_NS,
+            {f1, f2, f3, roundtrip});
+    } catch (e: any) {
+        rec("ns_format_canonical_and_roundtrip", false, String(e?.stack || e));
+    }
+
+    // 4) 接收 metadata 归一化保留纳秒并兼容旧毫秒字段
+    try {
+        const n1 = normalizeLocalSendFileTimestamps({
+            modified: "2021-06-06T09:08:09.123456789+02:00",
+            accessed: "2021-06-06T06:08:08.123456125Z",
+        });
+        const n2 = normalizeLocalSendFileTimestamps({lastModified: "2021-06-06T07:08:09.250Z"});
+        const n3 = normalizeLocalSendFileTimestamps({modified: "bad", accessed: "1970-01-01T00:00:00Z"});
+        rec("normalize_preserves_ns_and_ms_fallback",
+            n1.modifiedNs === MT_NS && n1.modifiedMs === MT_MS
+            && n1.accessedNs === AT_NS && n1.accessedMs === AT_MS
+            && n2.modifiedNs === "1622963289250000000" && n2.modifiedMs === Date.UTC(2021, 5, 6, 7, 8, 9, 250)
+            && n2.accessedNs === undefined
+            && n3.modifiedNs === undefined && n3.accessedNs === undefined,
+            {n1, n2, n3});
+    } catch (e: any) {
+        rec("normalize_preserves_ns_and_ms_fallback", false, String(e?.stack || e));
+    }
+
+    // 5) 发送端 metadata 优先纳秒，非法/缺失纳秒回退毫秒
+    try {
+        const b1 = buildLocalSendFileMetadata(MT_MS, AT_MS, MT_NS, AT_NS);
+        const b2 = buildLocalSendFileMetadata(MT_MS, AT_MS);
+        const b3 = buildLocalSendFileMetadata(MT_MS, AT_MS, "bad", "0");
+        const b4 = buildLocalSendFileMetadata(NaN, NaN, MT_NS, AT_NS);
+        rec("build_metadata_ns_and_ms_fallback",
+            b1.modified === "2021-06-06T07:08:09.123456789Z"
+            && b1.accessed === "2021-06-06T06:08:08.123456125Z"
+            && parseLocalSendTimestamp(b1.modified) === MT_MS
+            && parseLocalSendTimestamp(b1.accessed) === AT_MS
+            && b2.modified === "2021-06-06T07:08:09.123Z"
+            && b2.accessed === "2021-06-06T06:08:08.123Z"
+            && b3.modified === b2.modified && b3.accessed === b2.accessed
+            && b4.modified === b1.modified && b4.accessed === b1.accessed,
+            {b1, b2, b3, b4});
+    } catch (e: any) {
+        rec("build_metadata_ns_and_ms_fallback", false, String(e?.stack || e));
+    }
+
+    // 6) prepare-upload DTO 透传纳秒时间
+    try {
+        const built = buildLocalSendPrepareUploadPayload(
+            [{rel: "ns.txt", size: 3, mtimeMs: MT_MS, atimeMs: AT_MS, mtimeNs: MT_NS, atimeNs: AT_NS}],
+            {messagePreview: "abc"},
+        );
+        const dto = built.filesDto.f0 || {};
+        const meta = dto.metadata || {};
+        const fallbackBuilt = buildLocalSendPrepareUploadPayload([{rel: "ms.txt", size: 3, mtimeMs: MT_MS, atimeMs: AT_MS}]);
+        const fallbackMeta = fallbackBuilt.filesDto.f0?.metadata || {};
+        rec("upload_dto_metadata_carries_ns",
+            meta.modified === "2021-06-06T07:08:09.123456789Z"
+            && meta.accessed === "2021-06-06T06:08:08.123456125Z"
+            && dto.preview === "abc"
+            && fallbackMeta.modified === "2021-06-06T07:08:09.123Z"
+            && fallbackMeta.accessed === "2021-06-06T06:08:08.123Z",
+            {meta, fallbackMeta});
+    } catch (e: any) {
+        rec("upload_dto_metadata_carries_ns", false, String(e?.stack || e));
+    }
+
+    // 7) 共享下载清单 metadata 携带纳秒时间
+    try {
+        const share: any = {
+            startedAt: Date.now(), totalBytes: 3, pinRequired: false,
+            files: [{
+                id: "f0", fileName: "ns.txt", size: 3, fileType: "text/plain",
+                mtimeMs: MT_MS, atimeMs: AT_MS, mtimeNs: MT_NS, atimeNs: AT_NS, absPath: "ns.txt",
+            }],
+            allowedRoots: [],
+        };
+        const payload = localSendDownloadListPayload({config: {}}, share, "s0674", false);
+        const meta = payload?.files?.f0?.metadata || {};
+        rec("shared_download_metadata_carries_ns",
+            meta.modified === "2021-06-06T07:08:09.123456789Z"
+            && meta.accessed === "2021-06-06T06:08:08.123456125Z",
+            meta);
+    } catch (e: any) {
+        rec("shared_download_metadata_carries_ns", false, String(e?.stack || e));
+    }
+
+    const req = getNativeRequire();
+    const fsMod = req?.("fs");
+    const pathMod = req?.("path");
+    const osMod = req?.("os");
+    if (!req || !fsMod || !pathMod || !osMod) {
+        return finish(false, 0);
+    }
+
+    let tmpDir = "";
+    let nativeCount = 0;
+    const native = (name: string, pass: boolean, detail?: any): void => {
+        nativeCount += 1;
+        rec(name, pass, detail);
+    };
+    const nsOfMs = (ms: number): string => (BigInt(Math.trunc(ms)) * BigInt(1_000_000)).toString();
+    const within = (actual: any, expect: string): boolean => {
+        try {
+            if (typeof actual !== "bigint") return false;
+            const delta = actual - BigInt(expect);
+            return (delta < BigInt(0) ? -delta : delta) <= BigInt(5000);
+        } catch {
+            return false;
+        }
+    };
+    try {
+        tmpDir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), "syfe-ns-times-0674-"));
+
+        // 8) 纳秒回写：mtime/atime 均保留亚毫秒精度（Windows NTFS 100ns 粒度下允许 ±5µs 偏差）
+        const dstFile = pathMod.join(tmpDir, "ns-target.txt");
+        fsMod.writeFileSync(dstFile, "nanosecond-timestamp-0674");
+        applyTempMtimeAbs(fsMod, dstFile, undefined, undefined, MT_NS, AT_NS);
+        const stA = fsMod.statSync(dstFile, {bigint: true});
+        native("apply_ns_mtime_and_atime_roundtrip",
+            within(stA.mtimeNs, MT_NS) && within(stA.atimeNs, AT_NS)
+            && stA.mtimeNs % BigInt(1_000_000) !== BigInt(0)
+            && stA.atimeNs % BigInt(1_000_000) !== BigInt(0),
+            {mtimeNs: String(stA.mtimeNs), atimeNs: String(stA.atimeNs), MT_NS, AT_NS});
+
+        // 9) 仅提供 mtime 时保留原 atime 的纳秒精度
+        const MT_NS2 = "1622963289234567891";
+        const AT_NS2 = "1622959688234567891";
+        applyTempMtimeAbs(fsMod, dstFile, undefined, undefined, MT_NS2, undefined);
+        const stB = fsMod.statSync(dstFile, {bigint: true});
+        native("apply_ns_mtime_only_preserves_atime",
+            within(stB.mtimeNs, MT_NS2) && within(stB.atimeNs, AT_NS),
+            {mtimeNs: String(stB.mtimeNs), atimeNs: String(stB.atimeNs), MT_NS2, AT_NS});
+
+        // 10) 仅提供 atime 时保留原 mtime 的纳秒精度
+        applyTempMtimeAbs(fsMod, dstFile, undefined, undefined, undefined, AT_NS2);
+        const stC = fsMod.statSync(dstFile, {bigint: true});
+        native("apply_ns_atime_only_preserves_mtime",
+            within(stC.mtimeNs, MT_NS2) && within(stC.atimeNs, AT_NS2),
+            {mtimeNs: String(stC.mtimeNs), atimeNs: String(stC.atimeNs), MT_NS2, AT_NS2});
+
+        // 11) 单文件扫描返回纳秒级 mtime/atime，并由纳秒换算 mtimeMs
+        const scanOne = scanTempSendPaths([dstFile]);
+        const entry = scanOne[0] || {};
+        native("scan_send_file_reports_ns",
+            scanOne.length === 1
+            && entry.mtimeNs === String(stC.mtimeNs) && entry.atimeNs === String(stC.atimeNs)
+            && Math.abs(Number(entry.mtimeMs) - Number(stC.mtimeNs) / 1e6) < 0.000001,
+            {entry, actualMtimeNs: String(stC.mtimeNs), actualAtimeNs: String(stC.atimeNs)});
+
+        // 12) 目录递归扫描保留纳秒级时间
+        const subDir = pathMod.join(tmpDir, "sub");
+        fsMod.mkdirSync(subDir);
+        const nested = pathMod.join(subDir, "nested.txt");
+        fsMod.writeFileSync(nested, "nested-ns-0674");
+        applyTempMtimeAbs(fsMod, nested, undefined, undefined, MT_NS, AT_NS);
+        const stD = fsMod.statSync(nested, {bigint: true});
+        const scanDir = scanTempSendPaths([tmpDir]);
+        const nestedEntry = scanDir.find((f: any) => String(f.rel || "").endsWith("/sub/nested.txt"));
+        native("scan_send_directory_preserves_ns",
+            !!nestedEntry && nestedEntry.mtimeNs === String(stD.mtimeNs) && nestedEntry.atimeNs === String(stD.atimeNs),
+            {rel: nestedEntry?.rel, mtimeNs: nestedEntry?.mtimeNs, atimeNs: nestedEntry?.atimeNs, actualMtimeNs: String(stD.mtimeNs), actualAtimeNs: String(stD.atimeNs)});
+
+        // 13) 非法纳秒回退毫秒级回写
+        const mtMs2 = Date.UTC(2021, 5, 6, 8, 8, 8, 500);
+        const atMs2 = Date.UTC(2021, 5, 6, 8, 8, 9, 750);
+        applyTempMtimeAbs(fsMod, dstFile, mtMs2, atMs2, "not-ns", "0");
+        const stE = fsMod.statSync(dstFile, {bigint: true});
+        native("apply_invalid_ns_falls_back_ms",
+            within(stE.mtimeNs, nsOfMs(mtMs2)) && within(stE.atimeNs, nsOfMs(atMs2)),
+            {mtimeNs: String(stE.mtimeNs), atimeNs: String(stE.atimeNs), expectM: nsOfMs(mtMs2), expectA: nsOfMs(atMs2)});
+    } catch (e: any) {
+        native("desktop_timestamp_precision_suite", false, String(e?.stack || e));
+    } finally {
+        if (tmpDir) {
+            try { fsMod.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return finish(true, nativeCount);
 }

@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.674",
+        title: "临时收发纳秒级时间戳保真（参考 LocalSend ff2995c9）",
+        body: [
+            "- 参考 LocalSend 既有提交 ff2995c9（fix: read file metadata in nanosecs）：临时收发文件时间戳按 RFC3339 保留最多 9 位小数与原始纳秒精度，不再在扫描、metadata、收发协议或落盘时被截断为毫秒",
+            "- 发送扫描（单文件与目录递归）、私有 temp/offer、LocalSend v2 prepare-upload / prepare-download、共享下载清单与移动端 agent 均透传 mtimeNs/atimeNs；metadata 优先输出纳秒级 modified/accessed，缺失或非法时回退既有毫秒逻辑，旧对端与旧毫秒字段保持兼容",
+            "- 桌面端落盘回写优先按纳秒级 mtime/atime 设置（仅一侧提供时保留另一侧纳秒精度），接收与共享下载写盘后不丢失亚毫秒时间；新增 lanTempTimestampPrecision0674ForTest() / lanTempTimestampPrecision0674ForTestHook 自检（桌面 13 项、移动端 7 项），覆盖纳秒 RFC3339 解析/格式化、metadata 透传、NTFS 纳秒回写与扫描",
+            "- 全部改动并入现有 src/api/lan-sync-temp.ts、src/components/lan-sync-temp-dialog.ts 与 src/index.ts，未新增模块目录或独立插件；四套 production 构建与独立测试库桌面/安卓模拟器验证通过",
+        ].join("\n"),
+    },
+    {
         version: "0.6.673",
         title: "网页互传一次性免 PIN 登录令牌与 307 去 token 重定向",
         body: [

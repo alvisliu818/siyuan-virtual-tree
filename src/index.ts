@@ -501,6 +501,7 @@ import {
     lanTempWebSharePin0666ForTest,
     lanTempWebSession0672ForTest,
     lanTempWebLoginToken0673ForTest,
+    lanTempTimestampPrecision0674ForTest,
     LAN_TEMP_WEB_SESSION_DEFAULT_DURATION_SEC,
     LAN_TEMP_WEB_SESSION_MAX_AGE_NO_EXPIRY,
     normalizeLanTempWebSessionCookiePath,
@@ -13615,6 +13616,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             failed,
             checks,
         };
+    }
+
+    /** 0.6.674 自检：临时收发纳秒级时间戳保真（参考 LocalSend ff2995c9 read file metadata in nanosecs）。 */
+    async lanTempTimestampPrecision0674ForTestHook(): Promise<any> {
+        return lanTempTimestampPrecision0674ForTest();
     }
 
     /** 0.6.669 自检：自动接收完成打开文件提示判定（纯逻辑）。 */
