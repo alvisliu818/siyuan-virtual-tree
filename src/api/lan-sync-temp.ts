@@ -6863,6 +6863,29 @@ function isTerminalTempStatus(status: LanTempTransferStatus): boolean {
     return status === "completed" || status === "rejected" || status === "cancelled" || status === "expired" || status === "failed";
 }
 
+/** 0.6.732：v2 prepare-upload 等待响应连接提前断开时，任何非终态会话（含已自动/人工接受但令牌未送达的 accepted）都应收口，避免单会话槽永久被占。 */
+function shouldCancelIncomingOnPrepareDisconnect(status: LanTempTransferStatus): boolean {
+    return !isTerminalTempStatus(status);
+}
+
+/** 0.6.732：prepare-upload 响应连接断开时按会话状态决定是否收口测试钩子。 */
+export function lanTempPrepareDisconnect0732ForTest(): Record<string, boolean> {
+    const map: Record<string, boolean> = {};
+    try {
+        map.pending_disconnect_cancels = shouldCancelIncomingOnPrepareDisconnect("pending") === true;
+        map.accepted_disconnect_cancels = shouldCancelIncomingOnPrepareDisconnect("accepted") === true;
+        map.receiving_disconnect_cancels = shouldCancelIncomingOnPrepareDisconnect("receiving") === true;
+        map.completed_disconnect_keeps = shouldCancelIncomingOnPrepareDisconnect("completed") === false;
+        map.rejected_disconnect_keeps = shouldCancelIncomingOnPrepareDisconnect("rejected") === false;
+        map.cancelled_disconnect_keeps = shouldCancelIncomingOnPrepareDisconnect("cancelled") === false;
+        map.failed_disconnect_keeps = shouldCancelIncomingOnPrepareDisconnect("failed") === false;
+        map.expired_disconnect_keeps = shouldCancelIncomingOnPrepareDisconnect("expired") === false;
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
 function pruneTempIncoming(now = Date.now()): void {
     for (const [id, state] of incomingTransfers) {
         if (state.status === "pending" && now - state.createdAt > TEMP_PENDING_TTL_MS) {
@@ -12859,6 +12882,11 @@ export async function handleLocalSendRequest(
             json(res, 507, {error: diskPrecheck.message});
             return;
         }
+        // 0.6.732：磁盘预检期间发送端连接已断开时不再创建幽灵会话/发出 offer 事件，直接释放预占。
+        if (res?.destroyed || res?.writableEnded) {
+            releaseLanTempV2PrepareSlot();
+            return;
+        }
         const now = Date.now();
         const sessionId = "ls" + now.toString(36) + (++tempSeq).toString(36) + Math.random().toString(36).slice(2, 8);
         let stagingDir = "";
@@ -12923,7 +12951,11 @@ export async function handleLocalSendRequest(
         const deadline = now + Math.min(TEMP_PENDING_TTL_MS, 10 * 60 * 1000);
         for (;;) {
             if (res?.destroyed || res?.writableEnded) {
-                if (state.status === "pending") cancelLanTempTransfer(plugin, sessionId, {notifySender: false});
+                // 0.6.732：不仅 pending，自动/人工接受后响应连接断开导致令牌未送达时也要取消，
+                // 否则 accepted 无到期计时器且会一直占用 LocalSend v2 单会话槽。
+                if (shouldCancelIncomingOnPrepareDisconnect(state.status) && incomingTransfers.get(sessionId) === state) {
+                    cancelLanTempTransfer(plugin, sessionId, {notifySender: false});
+                }
                 return;
             }
             const cur = incomingTransfers.get(sessionId);

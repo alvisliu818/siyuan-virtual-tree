@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.732",
+        title: "prepare-upload 断连收口与槽位释放",
+        body: [
+            "- 参考 LocalSend v2 单会话槽与 prepare-upload 响应语义（复核参考仓库无新增可迁移提交）：prepare-upload 等待响应循环在响应连接断开时仅取消 pending；若会话已被自动/人工接受（accepted）但 409/确认响应尚未送达发送端就断连，状态既没有 pending 到期计时器，也没有上传请求会触发收尾，会永久占用 LocalSend v2 单会话槽，后续发送端持续收到 409 Blocked by another session",
+            "- 修复：src/api/lan-sync-temp.ts 新增 shouldCancelIncomingOnPrepareDisconnect（所有非终态 pending/accepted/receiving 均需收口，终态保持）；prepare-upload 等待循环检测到 res.destroyed/res.writableEnded 时对当前仍在表中的非终态会话取消并清理暂存（notifySender:false）；磁盘预检完成后、创建会话前复查连接状态，断连时只释放预占不创建幽灵会话、不派发 offer 事件",
+            "- 测试钩子：新增 lanTempPrepareDisconnect0732ForTestHook（桌面与移动端均 8 项：pending_disconnect_cancels、accepted_disconnect_cancels、receiving_disconnect_cancels、completed_disconnect_keeps、rejected_disconnect_keeps、cancelled_disconnect_keeps、failed_disconnect_keeps、expired_disconnect_keeps）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.731",
         title: "空文件上传忙重试与退避一致性",
         body: [
