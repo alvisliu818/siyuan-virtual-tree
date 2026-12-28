@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.690",
+        title: "共享根监听与接收空间预检异步化",
+        body: [
+            "- 参考 Syncthing / LocalSend 的文件监听与临时接收磁盘空间预检行为（本次审计 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 581a252fd / 41437745c、LocalSend c9c3e3fc0 / 0ec50e582，上游无新增可迁移功能提交，本轮为插件自身审计）：0.6.689 已把目录健康、文件夹标记、完成脚本、未知目录自动接收与共享下载可读性/打开异步化，但共享根监听 `watchServerRoots` 在初始化/重试时仍用 `fs.statSync(root.abs)` 判断目录，`isMetadataOnlyRootWatchEvent` 在每个 change 事件上同步 `statSync` 过滤云盘占位元数据抖动；临时接收在建立待确认会话前、分片/整文件上传及共享下载前仍用 `existsSync` 向父级探测目录并用 `statfsSync` 读取磁盘容量，打开已接收/所选文件前用 `existsSync` 检查路径存在性，慢速云盘或网络盘下会阻塞服务与界面主线程",
+            "- 共享根监听异步化：新增 `isMetadataOnlyRootWatchEventAsync`（优先 `lanSyncStatAsync` / `fs.promises.stat`，缺失时回退同步 `statSync`，保留 change 且 mtime 不晚于基线才视为元数据噪声、rename/删除/stat 失败仍按真实改动处理的语义）；`watchServerRoots` 内 `attachRoot` 改为 `async`，目录检查改用 `await lanSyncStatAsync(fs, root.abs)` 并在 await 后复核监听代际，重试定时器改用 `void attachRoot(root)`；change 事件通过异步元数据过滤后再复核代际/暂停/抑制并交给现有 watchaggregator 聚合，rename 等事件保持同步入队",
+            "- 临时接收空间预检与文件存在性检查异步化：新增 `lanTempPathExistsAsync`（优先 `fs.promises.stat`，缺失回退 `existsSync`）、`lanTempDiskSpaceBytesAsync`（优先 `promises.stat/promises.statfs` 向上探测最近已存在祖先并读取容量，共享目录/移动端/缺少 statfs 时返回 null 跳过预检，`fs.promises` 不可用时回退同步路径）、`lanTempReceiveDiskSpaceCheckAsync`；`lanTempCheckIncomingDiskSpace` 改为 `async`，私有临时传送请求、LocalSend v2 prepare/upload、分片/整文件上传剩余空间校验与共享下载预检全部 `await` 异步版本，保留 507 响应、配置余量与共享目录跳过语义；`openLanTempReceiveFolderResult` 改用 `await lanTempPathExistsAsync`，保留缺失提示与 Electron `openPath`/`showItemInFolder` 分支",
+            "- 新增 `lanSyncWatchAsync0690ForTest` / `lanSyncWatchAsync0690ForTestHook`（桌面 3 项、移动端 1 项）与 `lanTempReceiveAsync0690ForTest` / `lanTempReceiveAsync0690ForTestHook`（桌面 6 项、移动端 1 项）自检：覆盖异步 API 形态、注入慢速 promises fs 验证事件循环让出且不调用同步 API、元数据事件过滤（旧 mtime 过滤/新 mtime 保留/rename 与缺失文件保留）、同步回退、多级未创建目录向上探测、缺乏 statfs 跳过、空间不足判定、共享路径跳过、文件存在性异步检查与打开缺失文件提示；移动端仅校验 API 形态并标记 `skipped:true`",
+            "- 全部改动并入现有 `src/api/lan-sync.ts`、`src/api/lan-sync-temp.ts` 与 `src/index.ts`，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.689",
         title: "同步目录健康与共享下载异步化",
         body: [

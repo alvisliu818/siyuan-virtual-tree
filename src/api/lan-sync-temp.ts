@@ -678,14 +678,12 @@ export function lanTempDiskSpaceDecision(
 }
 
 /** 读取目录所在磁盘可用/总字节（移动端、共享目录或旧 Node 返回 null，不阻断接收）。 */
-function lanTempDiskSpaceBytes(dir: string): {free: number; total: number} | null {
+function lanTempDiskSpaceBytes(dir: string, probeFs?: any, probePath?: any): {free: number; total: number} | null {
     try {
         if (!dir || isSharedStoragePath(dir)) return null;
-        const req = getNativeRequire();
-        if (!req) return null;
-        const fs = req("fs");
-        const pathMod = req("path");
-        if (!fs || typeof fs.statfsSync !== "function" || !pathMod) return null;
+        const fs = probeFs || getNativeRequire()?.("fs");
+        const pathMod = probePath || getNativeRequire()?.("path");
+        if (!fs || !pathMod || typeof fs.statfsSync !== "function") return null;
         let probe = pathMod.resolve(dir);
         let guard = 0;
         while (!fs.existsSync(probe) && guard++ < 64) {
@@ -695,6 +693,62 @@ function lanTempDiskSpaceBytes(dir: string): {free: number; total: number} | nul
         }
         if (!fs.existsSync(probe)) return null;
         const st = fs.statfsSync(probe);
+        const free = Number(st.bavail) * Number(st.bsize);
+        const total = Number(st.blocks) * Number(st.bsize);
+        if (!Number.isFinite(free) || free < 0) return null;
+        return {free, total: Number.isFinite(total) && total > 0 ? total : 0};
+    } catch {
+        return null;
+    }
+}
+
+/** 异步探测本机路径是否存在（优先 fs.promises.stat，缺失时回退 existsSync）。 */
+async function lanTempPathExistsAsync(fs: any, target: string): Promise<boolean> {
+    try {
+        if (typeof fs?.promises?.stat === "function") {
+            await fs.promises.stat(target);
+            return true;
+        }
+        return typeof fs?.existsSync === "function" ? !!fs.existsSync(target) : false;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * 0.6.690 异步读取目录所在磁盘可用/总字节：
+ * 云盘/网络共享路径上的 statfs 可能被机会锁长时间阻塞，优先用 promises.stat + promises.statfs，
+ * 仅当 fs.promises 不可用（旧 Node/测试桩）时回退同步接口；共享目录与移动端照旧返回 null 跳过预检。
+ */
+async function lanTempDiskSpaceBytesAsync(dir: string, opts?: {fs?: any; pathMod?: any}): Promise<{free: number; total: number} | null> {
+    try {
+        if (!dir || isSharedStoragePath(dir)) return null;
+        let fs = opts?.fs;
+        let pathMod = opts?.pathMod;
+        if (!fs || !pathMod) {
+            const req = getNativeRequire();
+            if (!req) return null;
+            if (!fs) fs = req("fs");
+            if (!pathMod) pathMod = req("path");
+        }
+        if (!fs || !pathMod) return null;
+        const statAsync = fs?.promises?.stat;
+        const statfsAsync = fs?.promises?.statfs;
+        if (typeof statAsync !== "function" || typeof statfsAsync !== "function") {
+            // 回退同步路径时也必须走同一 fs/pathMod，保证注入桩与真实环境语义一致。
+            return lanTempDiskSpaceBytes(dir, fs, pathMod);
+        }
+        let probe = pathMod.resolve(dir);
+        let guard = 0;
+        let found = await lanTempPathExistsAsync(fs, probe);
+        while (!found && guard++ < 64) {
+            const parent = pathMod.dirname(probe);
+            if (!parent || parent === probe) break;
+            probe = parent;
+            found = await lanTempPathExistsAsync(fs, probe);
+        }
+        if (!found) return null;
+        const st = await statfsAsync(probe);
         const free = Number(st.bavail) * Number(st.bsize);
         const total = Number(st.blocks) * Number(st.bsize);
         if (!Number.isFinite(free) || free < 0) return null;
@@ -721,6 +775,18 @@ export function lanTempReceiveDiskSpaceCheck(plugin: any, dir: string, needBytes
     return {...decision, dir: target, skipped: false};
 }
 
+/** 0.6.690 异步版接收目录空间预检（promises.stat/statfs，不阻塞渲染进程）；语义与同步版一致。 */
+export async function lanTempReceiveDiskSpaceCheckAsync(plugin: any, dir: string, needBytes: number): Promise<LanTempReceiveDiskSpaceResult> {
+    const target = String(dir || "").trim();
+    const info = await lanTempDiskSpaceBytesAsync(target);
+    if (!info) {
+        const decision = lanTempDiskSpaceDecision(null, null, needBytes, configOf(plugin).lanSyncMinHomeDiskFree, target);
+        return {...decision, dir: target, skipped: true, ok: true, message: ""};
+    }
+    const decision = lanTempDiskSpaceDecision(info.free, info.total, needBytes, configOf(plugin).lanSyncMinHomeDiskFree, target);
+    return {...decision, dir: target, skipped: false};
+}
+
 function lanTempIncomingRemainingBytes(state: LanTempIncomingState): number {
     let total = 0;
     const files = Array.isArray(state.files) ? state.files : [];
@@ -734,9 +800,9 @@ function lanTempIncomingRemainingBytes(state: LanTempIncomingState): number {
 }
 
 /** 接收会话当前未完成文件剩余总量校验（发送端分片/整文件上传前调用，空间不足返回 507）。 */
-function lanTempCheckIncomingDiskSpace(plugin: any, state: LanTempIncomingState): LanTempReceiveDiskSpaceResult {
+async function lanTempCheckIncomingDiskSpace(plugin: any, state: LanTempIncomingState): Promise<LanTempReceiveDiskSpaceResult> {
     const dir = state.savedDir || state.destDir || resolveLanTempReceiveDir(plugin);
-    return lanTempReceiveDiskSpaceCheck(plugin, dir, lanTempIncomingRemainingBytes(state));
+    return await lanTempReceiveDiskSpaceCheckAsync(plugin, dir, lanTempIncomingRemainingBytes(state));
 }
 
 /** 参考 LocalSend fe1bc539：校验和计算按已处理字节显示进度（含当前文件与总字节百分比）。 */
@@ -7613,7 +7679,7 @@ export async function openLanTempReceiveFolderResult(pathToShow?: string, asDire
     if (!req) return {ok: false, error: "当前环境不支持打开本机文件"};
     try {
         const fs = req("fs");
-        if (fs?.existsSync && !fs.existsSync(target)) {
+        if (fs && !(await lanTempPathExistsAsync(fs, target))) {
             return {ok: false, missing: true, error: "文件或文件夹不存在，可能已被移动或删除"};
         }
     } catch { /* 无法检查时继续交给系统打开，由返回值给出原因 */ }
@@ -7984,7 +8050,7 @@ export async function handleLanTempRequest(
             });
         }
         const receiveDir = resolveLanTempReceiveDir(plugin);
-        const diskPrecheck = lanTempReceiveDiskSpaceCheck(plugin, receiveDir, totalBytes);
+        const diskPrecheck = await lanTempReceiveDiskSpaceCheckAsync(plugin, receiveDir, totalBytes);
         if (!diskPrecheck.ok) {
             json(res, 507, {error: diskPrecheck.message});
             return;
@@ -8145,7 +8211,7 @@ export async function handleLanTempRequest(
                 return;
             }
             if (chunk.length > 0) {
-                const diskCheck = lanTempCheckIncomingDiskSpace(plugin, state);
+                const diskCheck = await lanTempCheckIncomingDiskSpace(plugin, state);
                 if (!diskCheck.ok) {
                     failTempState(state, diskCheck.message, plugin);
                     json(res, 507, {error: diskCheck.message, status: state.status});
@@ -11465,7 +11531,7 @@ export async function handleLocalSendRequest(
             return;
         }
         const receiveDir = resolveLanTempReceiveDir(plugin);
-        const diskPrecheck = lanTempReceiveDiskSpaceCheck(plugin, receiveDir, totalBytes);
+        const diskPrecheck = await lanTempReceiveDiskSpaceCheckAsync(plugin, receiveDir, totalBytes);
         if (!diskPrecheck.ok) {
             json(res, 507, {error: diskPrecheck.message});
             return;
@@ -11687,7 +11753,7 @@ export async function handleLocalSendRequest(
             partAbs = pathMod.join(state.stagingDir, `${index}.part`);
             lanTempAssertNativePathWithinRoot(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
             lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
-            const diskCheck = lanTempCheckIncomingDiskSpace(plugin, state);
+            const diskCheck = await lanTempCheckIncomingDiskSpace(plugin, state);
             if (!diskCheck.ok) {
                 if (!alreadyDone) failTempState(state, diskCheck.message, plugin);
                 respondIfOpen(507, {error: diskCheck.message});
@@ -17038,7 +17104,7 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
     if (!receiveDir) throw new Error("无法确定下载目录");
     await ensureTempDirAsync(fs, receiveDir);
     const declaredSize = opts.size != null && Number.isFinite(Number(opts.size)) && Number(opts.size) >= 0 ? Number(opts.size) : 0;
-    const diskCheck = lanTempReceiveDiskSpaceCheck(plugin, receiveDir, declaredSize);
+    const diskCheck = await lanTempReceiveDiskSpaceCheckAsync(plugin, receiveDir, declaredSize);
     if (!diskCheck.ok) throw new Error(diskCheck.message);
     const partAbs = pathMod.join(receiveDir, ".syfe-ldl-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8) + ".part");
     lanTempAssertNativePathWithinRoot(receiveDir, partAbs, "下载临时文件", fs, pathMod);
@@ -21458,6 +21524,126 @@ export async function lanTempShareReadableAsync0689ForTest(): Promise<any> {
             {statSize: fb.stat?.size, fbText, fb2FdBefore, fb2Closed});
     } catch (e: any) {
         checks.push({name: "share_download_async_0689_exception", ok: false, detail: String(e?.stack || e)});
+    } finally {
+        if (tmpDir) {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+
+export async function lanTempReceiveAsync0690ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("receive_async_api_ready",
+        typeof lanTempDiskSpaceBytesAsync === "function"
+        && typeof lanTempReceiveDiskSpaceCheckAsync === "function"
+        && typeof lanTempPathExistsAsync === "function",
+        {diskAsync: typeof lanTempDiskSpaceBytesAsync, checkAsync: typeof lanTempReceiveDiskSpaceCheckAsync, pathExistsAsync: typeof lanTempPathExistsAsync});
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，接收空间预检异步用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+    const GB = 1024 * 1024 * 1024;
+    let tmpDir = "";
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-recv0690-"));
+        const probeFile = pathMod.join(tmpDir, "exists-0690.txt");
+        await fs.promises.writeFile(probeFile, "OK-0690");
+        const missingPath = pathMod.join(tmpDir, "not-created", "a", "b");
+
+        const calls = {stat: 0, statfs: 0};
+        const slowFs: any = {
+            promises: {
+                stat: async (...args: any[]) => { calls.stat++; await delay(12); return (fs.promises.stat as any)(...args); },
+                statfs: async () => { calls.statfs++; await delay(15); return {bavail: 100, bsize: 4096, blocks: 1000}; },
+            },
+            statSync: () => { throw new Error("sync statSync called"); },
+            statfsSync: () => { throw new Error("sync statfsSync called"); },
+            existsSync: () => { throw new Error("sync existsSync called"); },
+        };
+        let ticks = 0;
+        let timer = setInterval(() => { ticks++; }, 2);
+        let probeDetail: any = {};
+        let probeOk = false;
+        try {
+            // 先对存在的文件做一次异步 stat 校验辅助函数，再走不存在的多级目录向上探测到 tmpDir。
+            const existsOk = await lanTempPathExistsAsync(slowFs, probeFile);
+            const existsMissing = await lanTempPathExistsAsync(slowFs, pathMod.join(tmpDir, "nope.txt"));
+            const info = await lanTempDiskSpaceBytesAsync(missingPath, {fs: slowFs, pathMod});
+            const sharedInfo = await lanTempDiskSpaceBytesAsync("shared://Download", {fs: slowFs, pathMod});
+            probeOk = existsOk === true && existsMissing === false && sharedInfo === null
+                && info?.free === 409600 && info?.total === 4096000
+                && ticks >= 3 && calls.stat >= 6 && calls.statfs === 1;
+            probeDetail = {existsOk, existsMissing, info, sharedInfo, ticks, calls};
+        } finally {
+            clearInterval(timer);
+        }
+        rec("disk_space_async_probe_yields_no_sync", probeOk, probeDetail);
+
+        const noStatfsFs: any = {
+            promises: {
+                stat: async (...args: any[]) => (fs.promises.stat as any)(...args),
+            },
+        };
+        const noStatfsInfo = await lanTempDiskSpaceBytesAsync(tmpDir, {fs: noStatfsFs, pathMod});
+        rec("disk_space_async_missing_statfs_skips", noStatfsInfo === null, {noStatfsInfo});
+
+        const syncOnlyFs: any = {
+            existsSync: (...args: any[]) => fs.existsSync(...args),
+            statfsSync: typeof fs.statfsSync === "function" ? (...args: any[]) => fs.statfsSync(...args) : undefined,
+        };
+        const fbInfo = await lanTempDiskSpaceBytesAsync(tmpDir, {fs: syncOnlyFs, pathMod});
+        rec("disk_space_async_sync_fallback",
+            syncOnlyFs.statfsSync ? (fbInfo !== null && typeof fbInfo.free === "number" && fbInfo.free >= 0) : fbInfo === null,
+            {hasStatfsSync: !!syncOnlyFs.statfsSync, fbInfo});
+
+        const plugin: any = {config: {}};
+        const normalAsync = await lanTempReceiveDiskSpaceCheckAsync(plugin, tmpDir, 1024);
+        const uncreatedAsync = await lanTempReceiveDiskSpaceCheckAsync(plugin, missingPath, 1024);
+        const blockedAsync = await lanTempReceiveDiskSpaceCheckAsync(plugin, tmpDir, Number(normalAsync.freeBytes) + GB);
+        const sharedAsync = await lanTempReceiveDiskSpaceCheckAsync(plugin, "shared://Download", 1024);
+        rec("disk_space_async_check_decisions",
+            normalAsync.ok === true && normalAsync.skipped === false && typeof normalAsync.freeBytes === "number" && normalAsync.freeBytes > 0
+            && uncreatedAsync.ok === true && uncreatedAsync.skipped === false && typeof uncreatedAsync.freeBytes === "number"
+            && blockedAsync.ok === false && blockedAsync.skipped === false && /磁盘空间不足/.test(blockedAsync.message)
+            && sharedAsync.ok === true && sharedAsync.skipped === true,
+            {normalAsync, uncreatedAsync, blockedAsync, sharedAsync});
+
+        const pathCalls = {stat: 0};
+        const slowPathFs: any = {
+            promises: {
+                stat: async (...args: any[]) => { pathCalls.stat++; await delay(12); return (fs.promises.stat as any)(...args); },
+            },
+            statSync: () => { throw new Error("sync statSync called"); },
+            existsSync: () => { throw new Error("sync existsSync called"); },
+        };
+        ticks = 0;
+        timer = setInterval(() => { ticks++; }, 2);
+        let pathSlowOk = false;
+        try {
+            const a = await lanTempPathExistsAsync(slowPathFs, probeFile);
+            const b = await lanTempPathExistsAsync(slowPathFs, pathMod.join(tmpDir, "missing-0690.txt"));
+            pathSlowOk = a === true && b === false && ticks >= 3 && pathCalls.stat >= 2;
+        } finally {
+            clearInterval(timer);
+        }
+        const syncPathFs: any = {existsSync: (...args: any[]) => fs.existsSync(...args)};
+        const fallbackExists = await lanTempPathExistsAsync(syncPathFs, probeFile);
+        const fallbackMissing = await lanTempPathExistsAsync(syncPathFs, missingPath);
+        const openMissing = await openLanTempReceiveFolderResult(pathMod.join(tmpDir, "moved-away-0690.txt"), false);
+        rec("temp_path_exists_async_and_folder_missing",
+            pathSlowOk && fallbackExists === true && fallbackMissing === false
+            && openMissing?.ok === false && openMissing?.missing === true && /不存在/.test(String(openMissing?.error || "")),
+            {pathSlowOk, ticks, pathCalls, fallbackExists, fallbackMissing, openMissing});
+    } catch (e: any) {
+        checks.push({name: "receive_async_0690_exception", ok: false, detail: String(e?.stack || e)});
     } finally {
         if (tmpDir) {
             try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }

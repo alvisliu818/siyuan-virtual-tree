@@ -5923,6 +5923,18 @@ function isMetadataOnlyRootWatchEvent(fs: any, pathMod: any, rootAbs: string, re
     }
 }
 
+// 异步版：云盘占位/网络共享目录上的 stat 可能被机会锁长时间阻塞，改用 promises.stat 避免卡住渲染进程主线程。
+async function isMetadataOnlyRootWatchEventAsync(fs: any, pathMod: any, rootAbs: string, rel: string, eventType: string, baseTs: number): Promise<boolean> {
+    if (!baseTs || eventType !== "change" || !rel) return false;
+    try {
+        const st: any = await lanSyncStatAsync(fs, pathMod.join(rootAbs, rel));
+        const mt = Number(st?.mtimeMs) || 0;
+        return mt > 0 && mt <= baseTs;
+    } catch {
+        return false;
+    }
+}
+
 function watchServerRoots(plugin: PluginWithConfig): void {
     stopRootWatchers();
     if (!isNativeFsAvailable()) return;
@@ -5940,7 +5952,7 @@ function watchServerRoots(plugin: PluginWithConfig): void {
     const gen = rootWatchGeneration;
     const active = (): boolean => gen === rootWatchGeneration;
 
-    const attachRoot = (root: {id: string; name: string; abs: string}): void => {
+    const attachRoot = async (root: {id: string; name: string; abs: string}): Promise<void> => {
         if (!active()) return;
         const staleScheduler = rootWatchSchedulers.get(root.id);
         if (staleScheduler) {
@@ -5986,12 +5998,13 @@ function watchServerRoots(plugin: PluginWithConfig): void {
             const timer = setTimeout(() => {
                 rootWatchRetryTimers.delete(root.id);
                 if (!active()) return;
-                attachRoot(root);
+                void attachRoot(root);
             }, next);
             rootWatchRetryTimers.set(root.id, timer);
         };
         try {
-            if (!fs.statSync(root.abs).isDirectory()) throw new Error("目录不存在或不是文件夹");
+            if (!(await lanSyncStatAsync(fs, root.abs))?.isDirectory?.()) throw new Error("目录不存在或不是文件夹");
+            if (!active()) return;
             rootWatchBaseTs.set(root.id, Date.now());
             const rootWatchDelayMs = resolveLanRootWatchDelayMs(rootTask);
             const rootWatchTimeoutMs = resolveLanWatcherTimeoutMs(rootTask, rootWatchDelayMs / 1000);
@@ -6027,13 +6040,23 @@ function watchServerRoots(plugin: PluginWithConfig): void {
                 if (/(^|\/)\.(lansync-part-|syfe-lansync-)/i.test(rel)) return;
                 if (rel && (isUnderDirRel(rel, LAN_VERSIONS_DIR) || isUnderDirRel(rel, rootVersionDir))) return;
                 const kind = String(eventType || "change").toLowerCase();
-                if (isMetadataOnlyRootWatchEvent(fs, pathMod, root.abs, rel, kind, rootWatchBaseTs.get(root.id) || 0)) return;
-                // 同一次保存常连发多个 rename/change(Windows 上可能分成几批延迟送达);
-                // 按 Syncthing watchaggregator 聚合：防抖合并成一次版本推进，持续事件受最长等待上限约束，
-                // 事件过多时折叠为整根刷新，避免对端连续触发多轮同步或因防抖不断重置而永不推进。
-                const currentScheduler = rootWatchSchedulers.get(root.id);
-                if (!currentScheduler) return;
-                currentScheduler.record(rel || ".", kind);
+                const recordEvent = (): void => {
+                    if (!active() || rootWatchHolds.has(root.id)) return;
+                    if (Date.now() < (rootWatchSuppressUntil.get(root.id) || 0)) return;
+                    // 同一次保存常连发多个 rename/change(Windows 上可能分成几批延迟送达);
+                    // 按 Syncthing watchaggregator 聚合：防抖合并成一次版本推进，持续事件受最长等待上限约束，
+                    // 事件过多时折叠为整根刷新，避免对端连续触发多轮同步或因防抖不断重置而永不推进。
+                    const currentScheduler = rootWatchSchedulers.get(root.id);
+                    if (!currentScheduler) return;
+                    currentScheduler.record(rel || ".", kind);
+                };
+                if (kind === "change" && rel) {
+                    void isMetadataOnlyRootWatchEventAsync(fs, pathMod, root.abs, rel, kind, rootWatchBaseTs.get(root.id) || 0)
+                        .then((metadataOnly) => { if (!metadataOnly) recordEvent(); })
+                        .catch(() => { recordEvent(); });
+                    return;
+                }
+                recordEvent();
             };
             const attach = (recursive: boolean): any => fs.watch(root.abs, {recursive}, onEvent);
             let watcher: any;
@@ -6066,7 +6089,7 @@ function watchServerRoots(plugin: PluginWithConfig): void {
         }
     };
 
-    for (const root of serverRoots(plugin)) attachRoot(root);
+    for (const root of serverRoots(plugin)) void attachRoot(root);
 }
 
 
@@ -7794,6 +7817,76 @@ export async function lanSyncDirectoryAsync0689ForTest(): Promise<any> {
             && await f.promises.readFile(pathMod.join(fallbackDir, "siyuan-virtual-tree"), "utf8").then((t: string) => t.includes("t-fb"))
             && fallbackScripts.length === 0,
             JSON.stringify({isDir: fallbackStat?.isDirectory?.(), scripts: fallbackScripts}));
+    } catch (e: any) {
+        record("harness_exception", false, String(e?.stack || e?.message || e));
+    } finally {
+        try { await f.promises.rm(base, {recursive: true, force: true}); } catch { /* 忽略清理失败 */ }
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
+export async function lanSyncWatchAsync0690ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => { checks.push({name, pass, detail}); };
+    let mobile = false;
+    try { mobile = isMobileFrontend(); } catch { mobile = false; }
+    record("watch_async_api_ready",
+        typeof isMetadataOnlyRootWatchEventAsync === "function"
+        && typeof lanSyncStatAsync === "function",
+        mobile ? "mobile-api-only" : "desktop");
+    if (mobile) return {skipped: true, checks, ok: checks.every(c => c.pass)};
+    let nreq: any = null;
+    try { nreq = reqNode(); } catch { nreq = null; }
+    if (!nreq) return {skipped: true, checks, ok: checks.every(c => c.pass)};
+    const f = nreq("fs");
+    const pathMod = nreq("path");
+    const os = nreq("os");
+    const base = f.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-0690-watch-"));
+    const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+    try {
+        const oldFile = pathMod.join(base, "old.txt");
+        const newFile = pathMod.join(base, "new.txt");
+        await f.promises.writeFile(oldFile, "OLD-0690");
+        await f.promises.writeFile(newFile, "NEW-0690");
+        const oldTime = new Date(Date.now() - 30000);
+        const newTime = new Date(Date.now() + 30000);
+        await f.promises.utimes(oldFile, oldTime, oldTime);
+        await f.promises.utimes(newFile, newTime, newTime);
+        const baseTs = Date.now();
+        const calls = {stat: 0};
+        const slowFs: any = {
+            promises: {
+                stat: async (...args: any[]) => { calls.stat++; await delay(15); return (f.promises.stat as any)(...args); },
+            },
+            statSync: () => { throw new Error("sync statSync called"); },
+        };
+        let ticks = 0;
+        const timer = setInterval(() => { ticks++; }, 2);
+        let slowOk = false;
+        let slowDetail: any = {};
+        try {
+            const dirSt = await lanSyncStatAsync(slowFs, base);
+            const oldMeta = await isMetadataOnlyRootWatchEventAsync(slowFs, pathMod, base, "old.txt", "change", baseTs);
+            const newMeta = await isMetadataOnlyRootWatchEventAsync(slowFs, pathMod, base, "new.txt", "change", baseTs);
+            const renameMeta = await isMetadataOnlyRootWatchEventAsync(slowFs, pathMod, base, "old.txt", "rename", baseTs);
+            const missingMeta = await isMetadataOnlyRootWatchEventAsync(slowFs, pathMod, base, "missing.txt", "change", baseTs);
+            slowOk = dirSt?.isDirectory?.() === true && oldMeta === true && newMeta === false
+                && renameMeta === false && missingMeta === false && ticks >= 3 && calls.stat >= 4;
+            slowDetail = {dirIsDir: dirSt?.isDirectory?.(), oldMeta, newMeta, renameMeta, missingMeta, ticks, calls};
+        } finally {
+            clearInterval(timer);
+        }
+        record("watch_metadata_check_async_yields_no_sync", slowOk, JSON.stringify(slowDetail));
+
+        const syncOnlyFs: any = {
+            statSync: (...args: any[]) => f.statSync(...args),
+        };
+        const fbDir = await lanSyncStatAsync(syncOnlyFs, base);
+        const fbOld = await isMetadataOnlyRootWatchEventAsync(syncOnlyFs, pathMod, base, "old.txt", "change", baseTs);
+        const fbNew = await isMetadataOnlyRootWatchEventAsync(syncOnlyFs, pathMod, base, "new.txt", "change", baseTs);
+        record("watch_async_sync_fallback",
+            fbDir?.isDirectory?.() === true && fbOld === true && fbNew === false,
+            JSON.stringify({dirIsDir: fbDir?.isDirectory?.(), fbOld, fbNew}));
     } catch (e: any) {
         record("harness_exception", false, String(e?.stack || e?.message || e));
     } finally {
