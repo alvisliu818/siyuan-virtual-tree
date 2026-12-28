@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.722",
+        title: "私有临时协议并发上传互斥",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 并发接收语义（复核参考仓库无新增可迁移提交）：0.6.721 已为 LocalSend v2 上传增加同文件互斥，插件私有临时协议 /api/lan-sync/temp/upload 仍未限制同一文件下标的并发分片请求；两个请求可同时读到相同 currentSize / fileWritten 并重复追加同一分片，导致暂存文件重复写入、接收字节数错乱及校验哈希重复更新",
+            "- 修复：src/api/lan-sync-temp.ts 的私有临时上传处理器复用 claimTempIncomingUploadSlot 单文件上传槽，同一文件下标已有分片请求在处理时返回 409（该文件正在上传、inProgress=true），不修改 fileWritten/receivedBytes/hashes；不同文件下标仍可并行；所有成功/校验重试/异常路径都在 finally 幂等释放槽，后续分片可继续上传",
+            "- 测试钩子：新增 lanTempPrivateUploadConcurrency0722ForTestHook（桌面与移动端均 7 项：private_first_chunk_slot_acquired、private_duplicate_chunk_rejected、rejected_duplicate_keeps_progress、private_other_file_parallel_allowed、private_release_clears_both、private_next_chunk_reclaims_slot、private_exception_finally_releases）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.721",
         title: "同文件并发上传互斥",
         body: [

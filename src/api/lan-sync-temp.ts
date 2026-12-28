@@ -205,7 +205,7 @@ interface LanTempIncomingState extends LanTempTransferView {
     v2UploadAttempts?: number[];
     /** LocalSend v2 已完成文件的原保存目标：同一会话同一文件重复上传（响应丢失等）时按原路径覆盖，不再生成 (1) 副本（参考 LocalSend c493a4fa） */
     v2SavedTargets?: Array<{path: string; rel: string} | undefined>;
-    /** 0.6.721：同一 fileId 同时只允许一个活跃上传（参考 LocalSend FileStatusV2::InProgress 拒绝重复并发上传）；分片续传串行释放后继续 */
+    /** 0.6.721/0.6.722：同一文件下标同时只允许一个活跃上传（参考 LocalSend FileStatusV2::InProgress 拒绝重复并发上传）；LocalSend v2 与插件私有临时协议共用，分片续传串行释放后继续 */
     v2ActiveUploads?: boolean[];
     /** 插件私有临时协议每个文件已开始上传次数（最多 3 次；校验失败 422 后重置暂存分片等待重发，参考 MAX_UPLOAD_ATTEMPTS） */
     uploadAttempts?: number[];
@@ -213,7 +213,7 @@ interface LanTempIncomingState extends LanTempTransferView {
     destRevision?: number;
 }
 
-/** 0.6.721：占用指定 fileId 的并发上传槽；未释放前拒绝同一文件的第二个并发上传（不同文件互不影响）。 */
+/** 0.6.721/0.6.722：占用指定文件下标的并发上传槽；未释放前拒绝同一文件的第二个并发上传（不同文件互不影响）。 */
 function claimTempIncomingUploadSlot(state: LanTempIncomingState, index: number): boolean {
     if (!Number.isInteger(index) || index < 0 || index >= state.files.length) return false;
     if (!state.v2ActiveUploads) state.v2ActiveUploads = state.files.map(() => false);
@@ -6909,6 +6909,34 @@ export function lanTempUploadConcurrency0721ForTest(): Record<string, boolean> {
     return map;
 }
 
+/**
+ * 0.6.722：插件私有临时协议并发上传槽测试钩子。
+ * 校验同一文件下标已有分片处理时拒绝重复并发请求、不修改任何进度、不同文件可并行、释放后可重试。
+ */
+export function lanTempPrivateUploadConcurrency0722ForTest(): Record<string, boolean> {
+    const state = {
+        files: [{rel: "a.bin", size: 8}, {rel: "b.bin", size: 8}],
+        fileWritten: [0, 0],
+        doneFiles: [false, false],
+    } as unknown as LanTempIncomingState;
+    const map: Record<string, boolean> = {};
+    map.private_first_chunk_slot_acquired = claimTempIncomingUploadSlot(state, 0) === true;
+    map.private_duplicate_chunk_rejected = claimTempIncomingUploadSlot(state, 0) === false;
+    map.rejected_duplicate_keeps_progress = state.fileWritten[0] === 0 && state.fileWritten[1] === 0;
+    map.private_other_file_parallel_allowed = claimTempIncomingUploadSlot(state, 1) === true;
+    releaseTempIncomingUploadSlot(state, 0);
+    releaseTempIncomingUploadSlot(state, 1);
+    map.private_release_clears_both = state.v2ActiveUploads?.[0] === false && state.v2ActiveUploads?.[1] === false;
+    map.private_next_chunk_reclaims_slot = claimTempIncomingUploadSlot(state, 0) === true;
+    let exceptionSafe = false;
+    try {
+        try { throw new Error("simulated save failure"); } finally { releaseTempIncomingUploadSlot(state, 0); }
+    } catch { exceptionSafe = true; }
+    map.private_exception_finally_releases = exceptionSafe && claimTempIncomingUploadSlot(state, 0) === true;
+    releaseTempIncomingUploadSlot(state, 0);
+    return map;
+}
+
 function emitTempChanged(plugin: any, id: string, kind: string, state?: LanTempIncomingState): void {
     if (state && state.status !== "pending") clearIncomingPendingTimer(id);
     syncIncomingAwakeHold(state);
@@ -8533,7 +8561,13 @@ export async function handleLanTempRequest(
             json(res, 400, {error: "文件已接收完成"});
             return;
         }
+        // 0.6.722：私有临时协议与 LocalSend v2 共用单文件上传槽；同一文件已有分片请求在处理时拒绝并发请求，
+        // 避免两个请求都读到相同 currentSize / fileWritten 后重复追加同一分片造成文件损坏或哈希状态错乱。
         const {fs, path: pathMod} = readNodeFs();
+        if (!claimTempIncomingUploadSlot(state, index)) {
+            json(res, 409, {error: "该文件正在上传", inProgress: true, status: state.status, fileIndex: index});
+            return;
+        }
         try {
             if (state.status === "accepted") {
                 await tempDirReadyAsync(state);
@@ -8678,6 +8712,8 @@ export async function handleLanTempRequest(
         } catch (e) {
             failTempState(state, `保存文件失败: ${(e as Error)?.message || e}`, plugin);
             json(res, 500, {error: state.error});
+        } finally {
+            releaseTempIncomingUploadSlot(state, index);
         }
         return;
     }
