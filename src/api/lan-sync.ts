@@ -14478,7 +14478,6 @@ const nativeSyncFs: SyncFs = {
         const nreq = reqNode();
         const f = nreq("fs");
         const pathMod = nreq("path");
-        const crypto = nreq("crypto");
         let rootStat: any;
         try {
             rootStat = await withFsTimeout(f.promises.stat(root), 20000, root);
@@ -14546,7 +14545,8 @@ const nativeSyncFs: SyncFs = {
                         if (!fst.isFile() || Number(fst.size) > HASH_MAX_BYTES) throw lanSyncNotRegularFileError(rel);
                         const buf: any = await withFsTimeout(fh.readFile(), 60000, rel);
                         if (buf.length === m.size) {
-                            const h = rememberHash(key, "sha256:" + crypto.createHash("sha256").update(buf).digest("hex"));
+                            const digest = await sha256Hex(buf);
+                            const h = digest ? rememberHash(key, digest) : "";
                             if (h) hashResults[rel] = h;
                         }
                     } finally {
@@ -14996,22 +14996,33 @@ function rememberHash(key: string, hash: string): string {
     return hash;
 }
 
-// SHA-256(浏览器/Electron 渲染层用 WebCrypto;Node 环境兜底 crypto 模块)
+// SHA-256(桌面端优先 Node WebCrypto 异步摘要跑在 libuv 线程池；移动端使用浏览器 WebCrypto，最后兜底 crypto 同步模块)
 async function sha256Hex(bytes: Uint8Array): Promise<string | undefined> {
+    const toPrefixedHex = (digest: any): string =>
+        "sha256:" + Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("");
+    let nodeCrypto: any = null;
+    try {
+        const nreq = getNativeRequire();
+        nodeCrypto = nreq ? nreq("crypto") : null;
+    } catch { /* 忽略 */ }
+    // 0.6.711：桌面端优先 Node WebCrypto 异步 digest（不占用渲染线程）；扫描小文件哈希与分块哈希校验不再同步 createHash。
+    const nodeSubtle = nodeCrypto?.webcrypto?.subtle;
+    if (nodeSubtle && typeof nodeSubtle.digest === "function") {
+        try {
+            return toPrefixedHex(await nodeSubtle.digest("SHA-256", bytes));
+        } catch { /* WebCrypto 不可用时继续回退 */ }
+    }
     const subtle = (globalThis as any).crypto?.subtle;
     if (subtle) {
         try {
-            const digest = await subtle.digest("SHA-256", bytes);
-            return "sha256:" + Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("");
+            return toPrefixedHex(await subtle.digest("SHA-256", bytes));
         } catch {
             // WebCrypto 不可用(非安全上下文等):继续尝试 Node
         }
     }
     try {
-        const nreq = getNativeRequire();
-        if (nreq) {
-            const crypto = nreq("crypto");
-            return "sha256:" + crypto.createHash("sha256").update(Buffer.from(bytes)).digest("hex");
+        if (nodeCrypto) {
+            return "sha256:" + nodeCrypto.createHash("sha256").update(Buffer.from(bytes)).digest("hex");
         }
     } catch {
         // 哈希只是优化,算不出来就回退 size+mtime
@@ -29756,5 +29767,67 @@ export async function lanSyncMetadataAsync0695ForTest(): Promise<any> {
         return {ok: false, skipped: false, platform: "desktop", checks};
     } finally {
         try { if (tmpDir) fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+    }
+}
+
+/** 0.6.711：扫描内容哈希与分块哈希校验改为异步 WebCrypto（桌面端优先 Node WebCrypto 线程池）。 */
+export async function lanSyncScanHashAsync0711ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    let tmpDir = "";
+    const nreq = getNativeRequire();
+    const desktop = !!nreq;
+    try {
+        const vector = await sha256Hex(new TextEncoder().encode("hello world"));
+        const expectedVector = "sha256:b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9";
+        rec("sha256_async_vector", vector === expectedVector, {vector, expectedVector});
+
+        let nonblocking = true;
+        let timerLeadMs = -1;
+        let digestMs = -1;
+        if (desktop) {
+            const big = new Uint8Array(24 * 1024 * 1024);
+            big.fill(7);
+            const t0 = performance.now();
+            let timerAt = -1;
+            const timer = new Promise<void>(resolve => setTimeout(() => {
+                timerAt = performance.now() - t0;
+                resolve();
+            }, 1));
+            const bigHash = await sha256Hex(big);
+            digestMs = performance.now() - t0;
+            await timer;
+            timerLeadMs = digestMs - timerAt;
+            nonblocking = !!bigHash && bigHash.startsWith("sha256:") && timerLeadMs >= 1.5;
+        }
+        rec("sha256_async_nonblocking", nonblocking, {desktop, digestMs, timerLeadMs});
+
+        if (desktop) {
+            const fs = nreq("fs");
+            const os = nreq("os");
+            const pathMod = nreq("path");
+            const nodeCrypto = nreq("crypto");
+            tmpDir = await fs.promises.mkdtemp(pathMod.join(os.tmpdir(), "syfe-sha0711-"));
+            const payload = Buffer.alloc(3 * 1024 * 1024);
+            for (let i = 0; i < payload.length; i += 4096) payload[i] = (i / 4096) % 251;
+            await fs.promises.writeFile(pathMod.join(tmpDir, "large.bin"), payload);
+            const expected = "sha256:" + nodeCrypto.createHash("sha256").update(payload).digest("hex");
+            const scanned = await nativeSyncFs.scan(tmpDir);
+            const actual = scanned?.["large.bin"]?.hash;
+            rec("scan_content_hash_async_integration", actual === expected, {actual, expected});
+        } else {
+            rec("scan_content_hash_async_integration", true, {skipped: true, reason: "mobile-no-node-fs"});
+        }
+        return {ok: checks.every(c => c.ok), skipped: false, platform: desktop ? "desktop" : "mobile", checks};
+    } catch (e: any) {
+        rec("scan_hash_async_0711_unexpected_error", false, String(e?.stack || e?.message || e));
+        return {ok: false, skipped: false, platform: desktop ? "desktop" : "mobile", checks};
+    } finally {
+        if (tmpDir) {
+            try {
+                const fs = getNativeRequire()?.("fs");
+                await fs?.promises?.rm(tmpDir, {recursive: true, force: true});
+            } catch { /* 忽略 */ }
+        }
     }
 }

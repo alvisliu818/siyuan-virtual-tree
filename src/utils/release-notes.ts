@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.711",
+        title: "扫描内容哈希与分块哈希校验异步化",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的非阻塞界面行为（复核参考仓库无新增可迁移提交）：同步扫描读入 ≤8 MiB 文件后在扫描哈希池回调中同步执行 crypto.createHash('sha256').update(buf).digest('hex')，并发哈希池实际仍在界面线程串行占满 CPU；分块哈希校验 sha256Hex 优先使用 Electron 渲染层 globalThis.crypto.subtle（AES-GCM 场景已验证会占用界面线程）",
+            "- 扫描内容哈希异步化：src/api/lan-sync.ts 的 nativeSyncFs.scan 不再直接同步 createHash，统一调用异步 sha256Hex，并按原语义写入扫描结果与哈希缓存；哈希失败仍回退 size+mtime",
+            "- sha256Hex 异步优先级：桌面端优先 Node WebCrypto subtle.digest（libuv 线程池，不占用渲染线程），移动端使用浏览器 WebCrypto subtle，最后兜底 Node createHash；返回值仍为 sha256:<hex>，内容寻址与分块哈希格式不变",
+            "- 测试钩子：新增 lanSyncScanHashAsync0711ForTestHook（桌面 3 项：sha256_async_vector、sha256_async_nonblocking、scan_content_hash_async_integration；移动端 2 项 + 移动端 fs 跳过项），验证固定向量、24 MiB 摘要期间 1ms 计时器先触发，以及真实临时目录 3 MiB 扫描哈希与 Node 参考值一致",
+            "- 范围：全部改动并入现有 src/api/lan-sync.ts 与 src/index.ts，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.710",
         title: "文件夹加密密钥派生与 AES-GCM 异步化",
         body: [
