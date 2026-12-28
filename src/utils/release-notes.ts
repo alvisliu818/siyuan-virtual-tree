@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.688",
+        title: "同步路径守卫与冲突准备异步化",
+        body: [
+            "- 参考 Syncthing / LocalSend 的异步路径边界校验、文件↔目录冲突改名与只读目录恢复行为（本次审计 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 581a252fd / 41437745c、LocalSend c9c3e3fc0 / 0ec50e582，上游无新增可迁移功能提交，本轮为插件自身审计）：0.6.687 已把局域网同步写入、fsync、替换与分片提交改为 `fs.promises` 异步，但同步路径守卫与冲突副本准备仍大量同步——`lanSyncGuardNativeReadPath`/`lanSyncGuardNativePathParents`/`lanSyncAssertNativePathWithinRoot`/`lanSyncPrepareNativeWritePath` 内部使用 `lstatSync`/`existsSync`/`realpathSync`/`renameSync`，`lanSyncBeginWritableParent` 同步 `statSync/chmodSync`；`nativeSyncFs`、同步服务端 `/blocks`、`/stat`、`/read-bin`、`/read`、`/write-bin`、`/write`、`/upload-status`、`/delete`、`/rename`、`/collab/pull`、`/collab/push`、拉取侧归档与扫描哈希任务都直接调用这些同步守卫，云盘或网络盘下会阻塞同步服务与界面主线程",
+            "- 新增异步路径守卫与冲突准备 helper：`lanSyncLstatAsync`、`lanSyncPathExistsAsync`（优先 `fs.promises.access`）、`lanSyncCallRealpathAsync`、`lanSyncNativeSymlinkParentAsync`、`lanSyncAssertNativePathWithinRootAsync`（最近已存在祖先逐级异步 `realpath`，保留 `LAN_SYMLINK_TRAVERSAL` 边界语义）、`lanSyncGuardNativePathParentsAsync`、`lanSyncGuardNativeReadPathAsync`、`lanSyncGuardNativeFollowFinalPathAsync`、`lanSyncPrepareNativeWritePathAsync`（逐级异步 `lstat`，父级同名普通文件或目标目录冲突时通过异步 `lanSyncRenameReplace` 另存「名称（冲突副本 时间）」）、`lanSyncBeginWritableParentAsync`（异步 `stat/chmod` 放宽只读父目录，恢复函数异步 `chmod`）、`nextNativeConflictCopyPathAsync`；`fs.promises` 缺失时保留同步回退，原同步 helper 保留供兼容与既有自检使用",
+            "- 同步热点全面迁移为 `await` 异步守卫：`nativeSyncFs` 的 `read/write/stat/remove/rename/readRange/partSize/appendPart/appendZeroPart/commitPart/dropPart`；`lanSyncOpenReadHandleAsync`、`lanSyncOpenWriteNoFollowAsync`、`lanSyncAppendChunkPartAsync`、`lanSyncExtendChunkPartAsync`、`lanSyncWriteNewTempAsync`、`lanSyncWriteFileNoFollowAsync`、`lanSyncRenameReplace`、`fsyncNativeFileAsync`；服务端 `/blocks`、`/stat`、`/read-bin`、`/read`、`/write-bin`、`/write` 分片与整文件分支、`/upload-status`、`/delete`、`/rename`、`/collab/pull`、`/collab/push`；扫描哈希任务、版本归档复制与版本恢复路径。只读父目录恢复统一 `await restoreWritable()`，`nativeSyncFs.dropPart` 改用 `fs.promises.unlink`；根边界复核、符号链接/junction 拒绝、路径非法/不存在/非普通文件错误码、冲突副本命名、只读目录恢复、权限/属主/xattrs、断点续传、稀疏零块与 fsync 语义全部保留",
+            "- 新增 `lanSyncPathGuardAsync0688ForTest` / `lanSyncPathGuardAsync0688ForTestHook` 自检（桌面 7 项、移动端 1 项）：`path_guard_async_api_ready`、`read_guard_async_missing_and_symlink`（异步读取守卫缺失 ENOENT、越界 `LAN_INVALID_REL_PATH` 与符号链接 `LAN_SYMLINK_TRAVERSAL`）、`parent_guard_async_and_root_escape`（父级链接拒绝、根外真实路径拒绝、最终项跟随白名单）、`prepare_write_async_file_dir_conflict`（父级同名文件与目标同名目录另存冲突副本并保留内容）、`async_guard_does_not_call_sync_fs`（注入调用同步 fs API 即抛错的包装 fs 验证不回退同步调用）、`async_write_yields_event_loop`（注入 15ms 延迟 open 时事件循环仍让出）、`native_fs_async_read_write_rename`（真实桥接文件读写/改名/stat 与冲突替换）；移动端仅校验 API 形态并标记 `skipped:true`",
+            "- 全部改动并入现有 `src/api/lan-sync.ts` 与 `src/index.ts`，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.687",
         title: "同步写入与分片提交落盘异步化",
         body: [
