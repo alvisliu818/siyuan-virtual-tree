@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.741",
+        title: "已完成文件幂等重传暂存隔离",
+        body: [
+            "- 参考 LocalSend 收到已完成文件重复上传（响应丢失幂等重试）时按首次保存目标覆盖并自行处理临时文件的语义（复核参考仓库无新增可迁移提交）：v2 upload 对 alreadyDone 文件仍调用 tempDirReadyAsync 重建共享 .syfe-temp-* 暂存目录并写入 ${index}.part；首轮完成时该目录已被清理，重传成功后已完成分支不再清理暂存目录，留下空 .syfe-temp-* 目录；会话仍在接收其他文件时重传还会与共享暂存目录耦合",
+            "- 修复：src/api/lan-sync-temp.ts 新增 localSendRetransmitPartPath(pathMod, destAbs, sessionId, index)，已完成文件幂等重传改用目标同目录的稳定隐藏暂存文件 .syfe-retransmit-<session>-<index>.part，与目标同盘以便原子覆盖且成功后随改名消失；跳过 tempDirReadyAsync 不再重建共享暂存目录，仅确保目标父目录存在并校验重传暂存文件位于接收根内；分片重传沿用同一路径可续传，不同文件下标互不冲突",
+            "- 测试钩子：新增 lanTempRetransmitPart0741ForTestHook（桌面与移动端均 6 项：same_directory、expected_basename、not_in_staging_dir、stable_across_calls、different_index、sanitized_session）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.740",
         title: "共享下载失败清理等待写入队列",
         body: [

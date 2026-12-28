@@ -10109,6 +10109,40 @@ function localSendDownloadResponseAlive(res: any): boolean {
     return !!res && res.destroyed !== true && res.writableEnded !== true;
 }
 
+/** 0.6.741：已完成文件幂等重传的暂存文件路径——与目标同目录的稳定隐藏文件，复用共享暂存目录会重建并在完成后留下空 .syfe-temp-* 目录（参考 LocalSend 重传按原目标覆盖并自行清理临时文件语义）。 */
+function localSendRetransmitPartPath(pathMod: any, destAbs: string, sessionId: string, index: number): string {
+    const cleanSession = String(sessionId || "").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80) || "session";
+    const safeIndex = Math.max(0, Math.floor(Number(index) || 0));
+    return pathMod.join(pathMod.dirname(destAbs), `.syfe-retransmit-${cleanSession}-${safeIndex}.part`);
+}
+
+/** 0.6.741：共享下载已完成文件幂等重传暂存路径测试钩子（使用纯逻辑 path 适配器，移动端无 Node fs 也可运行）。 */
+export function lanTempRetransmitPart0741ForTest(): Record<string, boolean> {
+    const map: Record<string, boolean> = {};
+    try {
+        const pathMod = {
+            sep: "/",
+            dirname: (p: string): string => {
+                const i = p.lastIndexOf("/");
+                return i <= 0 ? "/" : p.slice(0, i);
+            },
+            join: (a: string, b: string): string => a.replace(/\/+$/, "") + "/" + b.replace(/^\/+/, ""),
+            basename: (p: string): string => p.slice(p.lastIndexOf("/") + 1),
+        };
+        const dest = "/recv/docs/报告.txt";
+        const p = localSendRetransmitPartPath(pathMod, dest, "lsabc123", 2);
+        map.same_directory = pathMod.dirname(p) === pathMod.dirname(dest);
+        map.expected_basename = pathMod.basename(p) === ".syfe-retransmit-lsabc123-2.part";
+        map.not_in_staging_dir = !p.includes(".syfe-temp-");
+        map.stable_across_calls = p === localSendRetransmitPartPath(pathMod, dest, "lsabc123", 2);
+        map.different_index = p !== localSendRetransmitPartPath(pathMod, dest, "lsabc123", 3);
+        map.sanitized_session = pathMod.basename(localSendRetransmitPartPath(pathMod, dest, "a/b\\c", 0)) === ".syfe-retransmit-a_b_c-0.part";
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
 /** 0.6.740：共享下载失败清理前先等待已排队的写入任务结束（无论成功/失败），避免关闭句柄/删除 .part 与在途写入并发导致 Windows 删除失败残留。 */
 function tempDownloadFailureCleanupAfterQueue(queue: Promise<any>, cleanup: () => Promise<void>): Promise<void> {
     return Promise.resolve(queue).catch(() => { /* 队列失败也必须清理 */ }).then(() => cleanup());
@@ -13405,6 +13439,11 @@ export async function handleLocalSendRequest(
         if (!alreadyDone) state.v2UploadAttempts[index] = uploadAttempt;
         const maxUploadAttempts = 3;
         let partAbs = "";
+        // 0.6.741：已完成文件幂等重传使用目标同目录的稳定隐藏暂存文件，不再重建/占用共享暂存目录。
+        const reused = alreadyDone ? state.v2SavedTargets?.[index] : undefined;
+        partAbs = alreadyDone && reused
+            ? localSendRetransmitPartPath(pathMod, reused.path, state.id, index)
+            : pathMod.join(state.stagingDir, `${index}.part`);
         const unregisterUpload = registerTempIncomingUpload(state.id, req);
         // 参考 LocalSend 0b4639ad：取消/关闭会话时中断中的上传不得继续落盘，也不得把已取消会话改写成失败。
         // 已完成文件的幂等重传本身处于 completed 状态，不属于取消；只有会话被移除、取消或转为其他终态才丢弃本次暂存。
@@ -13420,7 +13459,13 @@ export async function handleLocalSendRequest(
             try { json(res, status, payload); } catch { /* 连接可能已随取消关闭 */ }
         };
         try {
-            await tempDirReadyAsync(state);
+            if (!alreadyDone) {
+                await tempDirReadyAsync(state);
+            } else {
+                // 0.6.741：重传只确保目标父目录存在并校验重传暂存文件仍在接收根内，不创建共享 .syfe-temp-* 目录。
+                await ensureTempDirAsync(fs, pathMod.dirname(partAbs));
+                await lanTempAssertNativePathWithinRootAsync(state.savedDir, partAbs, "重传暂存文件", fs, pathMod);
+            }
             // 0.6.727：准备暂存目录 await 期间可能被取消/裁剪，首片后续的根校验、磁盘检查与流式写入全部不得继续。
             if (await discardCancelledUpload()) {
                 respondIfOpen(409, {error: "Transfer cancelled"});
@@ -13433,10 +13478,9 @@ export async function handleLocalSendRequest(
                     return;
                 }
                 if (wasAccepted) emitTempChanged(plugin, state.id, "receiving", state);
+                await lanTempAssertNativePathWithinRootAsync(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
+                await lanTempAssertNativePathWithinRootAsync(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
             }
-            partAbs = pathMod.join(state.stagingDir, `${index}.part`);
-            await lanTempAssertNativePathWithinRootAsync(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
-            await lanTempAssertNativePathWithinRootAsync(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
             const diskCheck = await lanTempCheckIncomingDiskSpace(plugin, state);
             if (!diskCheck.ok) {
                 if (!alreadyDone) failTempState(state, diskCheck.message, plugin);
@@ -13552,7 +13596,6 @@ export async function handleLocalSendRequest(
                 respondIfOpen(409, {error: "Transfer cancelled"});
                 return;
             }
-            const reused = alreadyDone ? state.v2SavedTargets?.[index] : undefined;
             if (!alreadyDone) {
                 const resolvedSavedDir = state.destDir || await resolveLanTempReceiveDirAsync(plugin);
                 // 0.6.727/0.6.728：解析接收目录 await 后取消则立即丢弃暂存并返回 409，不再回写目录字段/创建目标目录。
@@ -13568,7 +13611,7 @@ export async function handleLocalSendRequest(
                 }
                 await lanTempAssertNativePathWithinRootAsync(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
             }
-            await lanTempAssertNativePathWithinRootAsync(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
+            await lanTempAssertNativePathWithinRootAsync(alreadyDone ? state.savedDir : state.stagingDir, partAbs, alreadyDone ? "重传暂存文件" : `${index}.part`, fs, pathMod);
             const dest = reused
                 ? {abs: reused.path, rel: reused.rel, overwrite: true}
                 : await pickDestinationAbsAsync(state.savedDir, entry.rel, fs, pathMod, lanTempOverwriteEnabled(plugin));
@@ -13581,7 +13624,7 @@ export async function handleLocalSendRequest(
                 await ensureTempDirAsync(fs, pathMod.dirname(dest.abs));
             }
             await lanTempAssertNativePathWithinRootAsync(state.savedDir, dest.abs, dest.rel, fs, pathMod);
-            await lanTempAssertNativePathWithinRootAsync(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
+            await lanTempAssertNativePathWithinRootAsync(alreadyDone ? state.savedDir : state.stagingDir, partAbs, alreadyDone ? "重传暂存文件" : `${index}.part`, fs, pathMod);
             // 0.6.727：目标目录解析、同名探测与根边界校验都是 await；落盘改名之前再次复查，取消后不把分片移入目标目录。
             if (await discardCancelledUpload()) {
                 respondIfOpen(409, {error: "Transfer cancelled"});
