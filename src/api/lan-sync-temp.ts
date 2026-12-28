@@ -7384,6 +7384,75 @@ export function lanTempSendBusyRetry0729ForTest(): Record<string, boolean> {
     return map;
 }
 
+/** 0.6.730：LocalSend v2 单会话槽同步预占计数；prepare-upload 解析接收目录/磁盘预检期间也占用槽位，避免并发请求同时通过检查。 */
+let lanTempV2PrepareReservations = 0;
+
+function hasBusyLanTempV2Session(): boolean {
+    if (lanTempV2PrepareReservations > 0) return true;
+    return Array.from(incomingTransfers.values()).some(t =>
+        t.v2Mode === true && (t.status === "pending" || t.status === "accepted" || t.status === "receiving"));
+}
+
+function tryReserveLanTempV2PrepareSlot(): boolean {
+    if (hasBusyLanTempV2Session()) return false;
+    lanTempV2PrepareReservations++;
+    return true;
+}
+
+function releaseLanTempV2PrepareSlot(): void {
+    lanTempV2PrepareReservations = Math.max(0, lanTempV2PrepareReservations - 1);
+}
+
+/** 0.6.730：LocalSend v2 单会话槽预占测试钩子（覆盖并发 prepare-upload 在异步目录/磁盘预检期间互斥）。 */
+export function lanTempV2SlotReserve0730ForTest(): Record<string, boolean> {
+    const map: Record<string, boolean> = {};
+    const ids: string[] = [];
+    const prevReservations = lanTempV2PrepareReservations;
+    const make = (tag: string, status: string, v2Mode: boolean): LanTempIncomingState => {
+        const id = `v2slot0730-${tag}`;
+        ids.push(id);
+        const st = {id, status, v2Mode, files: [], stagingDir: ""} as unknown as LanTempIncomingState;
+        incomingTransfers.set(id, st);
+        return st;
+    };
+    try {
+        lanTempV2PrepareReservations = 0;
+        map.no_session_slot_free = hasBusyLanTempV2Session() === false;
+        const pending = make("pending", "pending", true);
+        map.v2_pending_busy = hasBusyLanTempV2Session() === true;
+        incomingTransfers.delete(pending.id);
+        const accepted = make("accepted", "accepted", true);
+        map.v2_accepted_busy = hasBusyLanTempV2Session() === true;
+        incomingTransfers.delete(accepted.id);
+        const receiving = make("receiving", "receiving", true);
+        map.v2_receiving_busy = hasBusyLanTempV2Session() === true;
+        incomingTransfers.delete(receiving.id);
+        const completed = make("completed", "completed", true);
+        map.v2_completed_not_busy = hasBusyLanTempV2Session() === false;
+        incomingTransfers.delete(completed.id);
+        const failed = make("failed", "failed", true);
+        map.v2_failed_not_busy = hasBusyLanTempV2Session() === false;
+        incomingTransfers.delete(failed.id);
+        const privatePending = make("private", "pending", false);
+        map.private_pending_not_busy = hasBusyLanTempV2Session() === false;
+        incomingTransfers.delete(privatePending.id);
+        map.first_reserve_ok = tryReserveLanTempV2PrepareSlot() === true;
+        map.reservation_marks_busy = hasBusyLanTempV2Session() === true;
+        map.concurrent_second_reserve_blocked = tryReserveLanTempV2PrepareSlot() === false;
+        releaseLanTempV2PrepareSlot();
+        map.release_allows_reserve = tryReserveLanTempV2PrepareSlot() === true;
+        releaseLanTempV2PrepareSlot();
+        releaseLanTempV2PrepareSlot();
+        map.double_release_floored = lanTempV2PrepareReservations === 0 && hasBusyLanTempV2Session() === false;
+    } catch (e) {
+        map.hook_exception = false;
+    } finally {
+        for (const id of ids) incomingTransfers.delete(id);
+        lanTempV2PrepareReservations = prevReservations;
+    }
+    return map;
+}
+
 function emitTempChanged(plugin: any, id: string, kind: string, state?: LanTempIncomingState): void {
     if (state && state.status !== "pending") clearIncomingPendingTimer(id);
     syncIncomingAwakeHold(state);
@@ -12770,15 +12839,23 @@ export async function handleLocalSendRequest(
             });
         }
         // 参考 LocalSend v2.rs 单会话槽位：同一时间只允许一个待确认/接收中的 v2 会话，其余返回 409
-        const busyV2 = Array.from(incomingTransfers.values()).find(t =>
-            t.v2Mode === true && (t.status === "pending" || t.status === "accepted" || t.status === "receiving"));
-        if (busyV2) {
+        // 0.6.730：在解析接收目录/磁盘预检的 await 之前同步预占槽位，避免两个并发 prepare-upload 同时通过检查各自建会话。
+        if (!tryReserveLanTempV2PrepareSlot()) {
             json(res, 409, {error: "Blocked by another session"});
             return;
         }
-        const receiveDir = await resolveLanTempReceiveDirAsync(plugin);
-        const diskPrecheck = await lanTempReceiveDiskSpaceCheckAsync(plugin, receiveDir, totalBytes);
+        let receiveDir: string;
+        let diskPrecheck: {ok: boolean; message?: string};
+        try {
+            receiveDir = await resolveLanTempReceiveDirAsync(plugin);
+            diskPrecheck = await lanTempReceiveDiskSpaceCheckAsync(plugin, receiveDir, totalBytes);
+        } catch (e) {
+            releaseLanTempV2PrepareSlot();
+            json(res, 500, {error: (e as Error)?.message || String(e)});
+            return;
+        }
         if (!diskPrecheck.ok) {
+            releaseLanTempV2PrepareSlot();
             json(res, 507, {error: diskPrecheck.message});
             return;
         }
@@ -12789,6 +12866,7 @@ export async function handleLocalSendRequest(
             const {path: pathMod} = readNodeFs();
             stagingDir = pathMod.join(receiveDir, ".syfe-temp-" + sessionId);
         } catch (e) {
+            releaseLanTempV2PrepareSlot();
             json(res, 500, {error: (e as Error)?.message || String(e)});
             return;
         }
@@ -12827,6 +12905,8 @@ export async function handleLocalSendRequest(
             v2UploadAttempts: files.map(() => 0),
         };
         incomingTransfers.set(sessionId, state);
+        // 会话对象已入表接替槽位占用，释放预占（后续请求按 busy 会话状态继续被拒绝）。
+        releaseLanTempV2PrepareSlot();
         const webShareUploadAutoAccept = lanTempWebShareUploadShouldAutoAccept(plugin, req?.headers);
         // 文本消息请求不自动接收（含旧版超大预览请求）：参考 LocalSend 消息请求需在接收页人工确认；仅在 allowlist 规则下才自动接收普通文件。
         if (!messageRequest && (lanTempShouldAutoAccept(plugin, senderId) || webShareUploadAutoAccept)) {

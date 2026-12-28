@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.730",
+        title: "v2 单会话槽并发预占与互斥",
+        body: [
+            "- 参考 LocalSend v2.rs 单会话槽语义（复核参考仓库无新增可迁移提交）：prepare-upload 先检查是否存在 pending/accepted/receiving 的 v2 会话，随后异步解析接收目录并做磁盘预检，最后才把新会话放入表；两个并发请求可在检查时都看到空闲，预检完成后同时创建会话，破坏同一时间只允许一个 v2 会话的约束",
+            "- 修复：src/api/lan-sync-temp.ts 新增 lanTempV2PrepareReservations 同步预占计数与 hasBusyLanTempV2Session/tryReserveLanTempV2PrepareSlot/releaseLanTempV2PrepareSlot；prepare-upload 在异步解析接收目录/磁盘预检前同步预占槽位，预检失败、异常或建会话失败均释放，会话对象入表后由会话状态继续占槽并释放预占，并发请求在任一等待阶段都返回 409 Blocked by another session",
+            "- 测试钩子：新增 lanTempV2SlotReserve0730ForTestHook（桌面与移动端均 12 项：no_session_slot_free、v2_pending_busy、v2_accepted_busy、v2_receiving_busy、v2_completed_not_busy、v2_failed_not_busy、private_pending_not_busy、first_reserve_ok、reservation_marks_busy、concurrent_second_reserve_blocked、release_allows_reserve、double_release_floored）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.729",
         title: "分片上传忙重试与重试决策",
         body: [

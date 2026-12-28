@@ -624,6 +624,7 @@ import {
     lanTempPreWriteCancelGuard0727ForTest,
     lanTempDestPrepareCancelGuard0728ForTest,
     lanTempSendBusyRetry0729ForTest,
+    lanTempV2SlotReserve0730ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15143,6 +15144,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.730 LocalSend v2 单会话槽并发预占（prepare-upload 异步预检期间互斥）。 */
+    async lanTempV2SlotReserve0730ForTestHook(): Promise<any> {
+        const map = lanTempV2SlotReserve0730ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
 
     /** 测试用：0.6.729 私有临时协议分片上传 409 忙重试/偏移对齐/校验重传决策。 */
