@@ -7348,6 +7348,42 @@ export async function lanTempDestPrepareCancelGuard0728ForTest(): Promise<Record
     return map;
 }
 
+/**
+ * 0.6.729：私有临时协议分片上传 409 忙重试/偏移对齐/校验重传决策测试钩子。
+ */
+export function lanTempSendBusyRetry0729ForTest(): Record<string, boolean> {
+    const map: Record<string, boolean> = {};
+    const isWait = (p: TempChunkRetryPlan, ms: number): boolean => p.kind === "wait" && p.waitMs === ms;
+    try {
+        map.busy_first_waits_700 = isWait(planTempChunkRetry(409, {inProgress: true}, 0, 1000, 0), 700);
+        map.busy_second_waits_1400 = isWait(planTempChunkRetry(409, {inProgress: true}, 1, 1000, 0), 1400);
+        map.busy_third_waits_2100 = isWait(planTempChunkRetry(409, {inProgress: true}, 2, 1000, 0), 2100);
+        map.busy_fourth_fatal = planTempChunkRetry(409, {inProgress: true}, 3, 1000, 0).kind === "fatal";
+        const expectedWins = planTempChunkRetry(409, {inProgress: true, expectedOffset: 256}, 0, 1000, 0);
+        map.offset_resync_wins_over_busy = expectedWins.kind === "resync" && expectedWins.offset === 256;
+        const offsetPlan = planTempChunkRetry(409, {expectedOffset: 512}, 0, 1000, 256);
+        map.offset_conflict_resyncs_expected = offsetPlan.kind === "resync" && offsetPlan.offset === 512;
+        map.offset_equal_is_fatal = planTempChunkRetry(409, {expectedOffset: 256}, 0, 1000, 256).kind === "fatal";
+        map.offset_out_of_range_fatal = planTempChunkRetry(409, {expectedOffset: 2000}, 0, 1000, 0).kind === "fatal";
+        const checksum = planTempChunkRetry(422, {checksumMismatch: true, attempt: 1, maxAttempts: 3, expectedOffset: 0}, 0, 1000, 0);
+        map.checksum_retry_resyncs_zero = checksum.kind === "resync" && checksum.offset === 0 && checksum.checksum === true;
+        const checksumMid = planTempChunkRetry(422, {checksumMismatch: true, attempt: 2, maxAttempts: 3, expectedOffset: 128}, 1, 1000, 128);
+        map.checksum_retry_resyncs_expected = checksumMid.kind === "resync" && checksumMid.offset === 128 && checksumMid.checksum === true;
+        map.checksum_last_attempt_fatal = planTempChunkRetry(422, {checksumMismatch: true, attempt: 3, maxAttempts: 3}, 2, 1000, 0).kind === "fatal";
+        map.checksum_retry_bad_offset_zero = (() => {
+            const p = planTempChunkRetry(422, {checksumMismatch: true, attempt: 1, maxAttempts: 3, expectedOffset: 9999}, 0, 1000, 0);
+            return p.kind === "resync" && p.offset === 0 && p.checksum === true;
+        })();
+        map.network_error_waits = isWait(planTempChunkRetry(0, null, 0, 1000, 0), 700);
+        map.network_fourth_fatal = planTempChunkRetry(0, null, 3, 1000, 0).kind === "fatal";
+        map.server_error_waits = isWait(planTempChunkRetry(503, null, 1, 1000, 0), 1400);
+        map.client_error_fatal = planTempChunkRetry(403, {error: "Invalid token"}, 0, 1000, 0).kind === "fatal";
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
 function emitTempChanged(plugin: any, id: string, kind: string, state?: LanTempIncomingState): void {
     if (state && state.status !== "pending") clearIncomingPendingTimer(id);
     syncIncomingAwakeHold(state);
@@ -19322,6 +19358,37 @@ async function hashLocalFileAsync(
     }
 }
 
+type TempChunkRetryPlan =
+    | {kind: "resync"; offset: number; checksum?: boolean}
+    | {kind: "wait"; waitMs: number}
+    | {kind: "fatal"};
+
+/**
+ * 0.6.729：私有临时协议分片上传重试决策（参考 LocalSend v2 上传失败可重试语义并扩展本协议 409 忙响应）。
+ * - 422 校验不一致且未到最后一次：按 expectedOffset 回退重传；
+ * - 409 带有效 expectedOffset 且与当前偏移不同：按对端进度对齐；
+ * - 409 inProgress：同一文件上一请求仍在服务端处理（如客户端超时重试），退避等待后重试，末次尝试才失败；
+ * - 其他 4xx 立即失败；网络/5xx 在当前分片最多 4 次尝试内按 700ms 递增退避。
+ */
+function planTempChunkRetry(status: number, data: any, attempt: number, size: number, offset: number): TempChunkRetryPlan {
+    const checksumAttempt = Math.max(1, Number(data?.attempt) || 1);
+    const checksumMax = Math.max(checksumAttempt, Number(data?.maxAttempts) || 3);
+    if (status === 422 && data?.checksumMismatch === true && checksumAttempt < checksumMax) {
+        const retryOffset = Number(data?.expectedOffset);
+        const safeOffset = Number.isFinite(retryOffset) && retryOffset >= 0 && retryOffset <= size ? retryOffset : 0;
+        return {kind: "resync", offset: safeOffset, checksum: true};
+    }
+    const expected = Number(data?.expectedOffset);
+    if (status === 409 && Number.isFinite(expected) && expected >= 0 && expected <= size && expected !== offset) {
+        return {kind: "resync", offset: expected};
+    }
+    if (status === 409 && data?.inProgress === true) {
+        return attempt < 3 ? {kind: "wait", waitMs: 700 * (attempt + 1)} : {kind: "fatal"};
+    }
+    if (status >= 400 && status < 500) return {kind: "fatal"};
+    return attempt < 3 ? {kind: "wait", waitMs: 700 * (attempt + 1)} : {kind: "fatal"};
+}
+
 /** 快速发送纯文本消息（参考 LocalSend 快捷文本：生成临时 .txt 文件走同一临时传送链路，发送后清理本地临时文件）。 */
 export async function lanTempSendText(
     conn: LanTempConnection,
@@ -19761,13 +19828,13 @@ async function lanTempSendPathsInner(
                         if (outerSignal?.aborted || String(e?.name || "") === "AbortError") throw tempAbortError();
                         lastErr = e;
                         const httpStatus = Number(e?.status) || 0;
-                        if (httpStatus === 422 && e?.data?.checksumMismatch === true) {
-                            const attemptNo = Math.max(1, Number(e?.data?.attempt) || 1);
-                            const maxAttempts = Math.max(attemptNo, Number(e?.data?.maxAttempts) || 3);
-                            if (attemptNo < maxAttempts) {
-                                const retryOffset = Number(e?.data?.expectedOffset);
-                                offset = Number.isFinite(retryOffset) && retryOffset >= 0 && retryOffset <= size ? retryOffset : 0;
-                                resync = true;
+                        const plan = planTempChunkRetry(httpStatus, e?.data, attempt, size, offset);
+                        if (plan.kind === "resync") {
+                            offset = plan.offset;
+                            resync = true;
+                            if (plan.checksum) {
+                                const attemptNo = Math.max(1, Number(e?.data?.attempt) || 1);
+                                const maxAttempts = Math.max(attemptNo, Number(e?.data?.maxAttempts) || 3);
                                 report({
                                     stage: "uploading",
                                     message: `校验不一致，重新发送 ${i + 1}/${totalFiles}（重试 ${attemptNo + 1}/${maxAttempts}）: ${entry.rel}`,
@@ -19777,17 +19844,14 @@ async function lanTempSendPathsInner(
                                     bytesTotal: totalBytes,
                                     transferId: id,
                                 });
-                                break;
                             }
-                        }
-                        const expected = Number(e?.data?.expectedOffset);
-                        if (httpStatus === 409 && Number.isFinite(expected) && expected >= 0 && expected <= size && expected !== offset) {
-                            offset = expected;
-                            resync = true;
                             break;
                         }
-                        if (httpStatus >= 400 && httpStatus < 500) throw e;
-                        if (attempt < 3) await tempWaitAbortable(700 * (attempt + 1), outerSignal);
+                        if (plan.kind === "wait") {
+                            await tempWaitAbortable(plan.waitMs, outerSignal);
+                            continue;
+                        }
+                        throw e;
                     }
                 }
                 if (resync) continue;

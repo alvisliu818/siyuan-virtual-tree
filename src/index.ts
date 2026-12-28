@@ -623,6 +623,7 @@ import {
     lanTempTerminalFinalizeGuard0726ForTest,
     lanTempPreWriteCancelGuard0727ForTest,
     lanTempDestPrepareCancelGuard0728ForTest,
+    lanTempSendBusyRetry0729ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15142,6 +15143,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.729 私有临时协议分片上传 409 忙重试/偏移对齐/校验重传决策。 */
+    async lanTempSendBusyRetry0729ForTestHook(): Promise<any> {
+        const map = lanTempSendBusyRetry0729ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
 
     /** 测试用：0.6.728 接收目录解析后回写与目标父目录准备取消防护。 */

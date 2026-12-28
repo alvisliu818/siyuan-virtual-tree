@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.729",
+        title: "分片上传忙重试与重试决策",
+        body: [
+            "- 参考 LocalSend v2 上传失败可重试到上限语义（复核参考仓库无新增可迁移提交）：接收端对同一文件并发/重叠上传返回 409 inProgress 后，私有协议发送端把 409 且无 expectedOffset 一律当作致命客户端错误并立即失败，客户端超时重试但服务端仍在写入/校验同文件时会中断整次传送",
+            "- 修复：src/api/lan-sync-temp.ts 抽出 planTempChunkRetry 统一分片上传重试决策：422 校验不一致未到最后一次按 expectedOffset 回退重传（非法偏移归零）；409 带有效且不同于当前偏移的 expectedOffset 时按对端进度对齐；409 inProgress 按 700/1400/2100ms 递增退避等待后重试，第 4 次尝试才失败；其他 4xx 立即失败，网络错误/5xx 在 4 次尝试内保持原有退避；发送循环改用该决策",
+            "- 测试钩子：新增 lanTempSendBusyRetry0729ForTestHook（桌面与移动端均 16 项：busy_first_waits_700、busy_second_waits_1400、busy_third_waits_2100、busy_fourth_fatal、offset_resync_wins_over_busy、offset_conflict_resyncs_expected、offset_equal_is_fatal、offset_out_of_range_fatal、checksum_retry_resyncs_zero、checksum_retry_resyncs_expected、checksum_last_attempt_fatal、checksum_retry_bad_offset_zero、network_error_waits、network_fourth_fatal、server_error_waits、client_error_fatal）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.728",
         title: "接收目录准备与父目录创建取消防护",
         body: [
