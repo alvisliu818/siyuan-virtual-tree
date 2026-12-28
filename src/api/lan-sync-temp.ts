@@ -8590,6 +8590,100 @@ async function writeTempChunkAtAsync(handle: any, chunk: Buffer, position: numbe
     }
 }
 
+interface LanTempPartWriter {
+    asyncIo: boolean;
+    handle: any;
+    fd: number;
+}
+
+/** 0.6.682：创建接收临时文件写入器，优先 fs.promises.open（异步），不可用时回退同步 openSync。 */
+async function openLanTempPartWriterAsync(fs: any, absPath: string, errorPrefix: string): Promise<LanTempPartWriter> {
+    const promises = fs?.promises;
+    if (promises && typeof promises.open === "function") {
+        try {
+            const handle = await promises.open(absPath, "w");
+            return {asyncIo: true, handle, fd: -1};
+        } catch (e) {
+            throw new Error(`${errorPrefix}：${(e as Error)?.message || e}`);
+        }
+    }
+    try {
+        const fd = fs.openSync(absPath, "w");
+        return {asyncIo: false, handle: null, fd};
+    } catch (e) {
+        throw new Error(`${errorPrefix}：${(e as Error)?.message || e}`);
+    }
+}
+
+async function writeLanTempPartWriterAsync(fs: any, writer: LanTempPartWriter, chunk: Buffer, position: number): Promise<void> {
+    if (writer.handle) {
+        await writeTempChunkAtAsync(writer.handle, chunk, position);
+        return;
+    }
+    if (writer.fd >= 0) {
+        fs.writeSync(writer.fd, chunk, 0, chunk.length, position);
+        return;
+    }
+    throw new Error("下载临时文件已关闭");
+}
+
+async function closeLanTempPartWriterAsync(fs: any, writer: LanTempPartWriter): Promise<void> {
+    if (writer.handle) {
+        const handle = writer.handle;
+        writer.handle = null;
+        await handle.close();
+        return;
+    }
+    if (writer.fd >= 0) {
+        const fd = writer.fd;
+        writer.fd = -1;
+        fs.closeSync(fd);
+    }
+}
+
+async function removeLanTempPartAsync(fs: any, absPath: string): Promise<void> {
+    const promises = fs?.promises;
+    if (promises && typeof promises.rm === "function") {
+        try { await promises.rm(absPath, {force: true}); } catch { /* 忽略 */ }
+        return;
+    }
+    try { fs.rmSync(absPath, {force: true}); } catch { /* 忽略 */ }
+}
+
+async function ensureTempDirAsync(fs: any, dir: string): Promise<void> {
+    const promises = fs?.promises;
+    if (promises && typeof promises.mkdir === "function") {
+        await promises.mkdir(dir, {recursive: true});
+        return;
+    }
+    fs.mkdirSync(dir, {recursive: true});
+}
+
+/** 0.6.682：覆盖落盘异步版（先异步 rename，Windows 占用/只读失败时清只读并删除目标后重试），不可用时回退同步实现。 */
+async function moveIntoPlaceAsync(fs: any, partAbs: string, destAbs: string, overwrite: boolean): Promise<void> {
+    const promises = fs?.promises;
+    if (!promises || typeof promises.rename !== "function" || typeof promises.rm !== "function"
+        || typeof promises.stat !== "function" || typeof promises.chmod !== "function") {
+        moveIntoPlaceAbs(partAbs, destAbs, overwrite, fs);
+        return;
+    }
+    if (!overwrite) {
+        await promises.rename(partAbs, destAbs);
+        return;
+    }
+    try {
+        await promises.rename(partAbs, destAbs);
+    } catch {
+        try {
+            const st = await promises.stat(destAbs);
+            const mode = Number(st?.mode) || 0;
+            if ((mode & 0o200) === 0) await promises.chmod(destAbs, (mode & 0o7777) | 0o600);
+        } catch { /* 目标不存在或无法读取属性 */ }
+        try { await promises.rm(destAbs, {force: true}); } catch { /* 忽略 */ }
+        await promises.rename(partAbs, destAbs);
+    }
+}
+
 /**
  * 0.6.681：第三方互传整文件上传改为异步流式写入（fs.promises + 请求异步迭代），
  * 天然具备背压且写入期间不阻塞主线程；fs.promises 不可用时回退同步实现。
@@ -16491,7 +16585,7 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
     if (!sessionId || !fileId) throw new Error("缺少共享下载会话或文件编号");
     const receiveDir = String(opts.destDir || resolveLanTempReceiveDir(plugin) || "").trim();
     if (!receiveDir) throw new Error("无法确定下载目录");
-    fs.mkdirSync(receiveDir, {recursive: true});
+    await ensureTempDirAsync(fs, receiveDir);
     const declaredSize = opts.size != null && Number.isFinite(Number(opts.size)) && Number(opts.size) >= 0 ? Number(opts.size) : 0;
     const diskCheck = lanTempReceiveDiskSpaceCheck(plugin, receiveDir, declaredSize);
     if (!diskCheck.ok) throw new Error(diskCheck.message);
@@ -16502,25 +16596,21 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
     const shouldHash = !!expectedSha && lanTempVerifyChecksumsEnabled(plugin);
     const hasher = shouldHash ? createTempSha256() : null;
     const signal = opts.signal;
-    let fd = -1;
-    try { fd = fs.openSync(partAbs, "w"); } catch (e) { throw new Error(`无法创建下载临时文件：${(e as Error)?.message || e}`); }
+    const writer = await openLanTempPartWriterAsync(fs, partAbs, "无法创建下载临时文件");
     let tlsSocket: any = null;
     if (ep.tls) {
         try {
             const opened = await openLocalSendTlsSocket(ep, normalizeLocalSendFingerprint(opts.fingerprint), Math.min(Math.max(1000, Number(opts.timeoutMs) || 12000), 12000), signal);
             tlsSocket = opened.socket;
         } catch (e) {
-            try { fs.closeSync(fd); } catch { /* 忽略 */ }
-            try { fs.rmSync(partAbs, {force: true}); } catch { /* 忽略 */ }
+            try { await closeLanTempPartWriterAsync(fs, writer); } catch { /* 忽略 */ }
+            await removeLanTempPartAsync(fs, partAbs);
             throw e instanceof Error ? e : new Error(String(e));
         }
     }
-    const cleanupPart = (): void => {
-        if (fd >= 0) {
-            try { fs.closeSync(fd); } catch { /* 忽略 */ }
-            fd = -1;
-        }
-        try { fs.rmSync(partAbs, {force: true}); } catch { /* 忽略 */ }
+    const cleanupPart = async (): Promise<void> => {
+        try { await closeLanTempPartWriterAsync(fs, writer); } catch { /* 忽略 */ }
+        await removeLanTempPartAsync(fs, partAbs);
     };
     const params = new URLSearchParams();
     params.set("sessionId", sessionId);
@@ -16549,17 +16639,16 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
             settled = true;
             cleanup();
             try { resRef?.destroy?.(); } catch { /* 忽略 */ }
-            cleanupPart();
             destroySockets();
-            reject(err instanceof Error ? err : new Error(String(err)));
+            void cleanupPart().finally(() => {
+                reject(err instanceof Error ? err : new Error(String(err)));
+            });
         };
         const onAbort = (): void => fail(localSendAbortError());
-        const finalize = (): void => {
+        const finalize = async (): Promise<void> => {
             if (settled) return;
             try {
-                if (fd < 0) throw new Error("下载临时文件已关闭");
-                fs.closeSync(fd);
-                fd = -1;
+                await closeLanTempPartWriterAsync(fs, writer);
                 const received = Number(receivedBytes);
                 if (opts.size != null && Number(opts.size) >= 0 && received !== Number(opts.size)) {
                     throw new Error(`下载文件大小不匹配（期望 ${opts.size} 字节，实际 ${received} 字节）`);
@@ -16573,10 +16662,10 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
                 }
                 const relClean = cleanTempRel(opts.fileName || "download.bin");
                 const dest = pickDestinationAbs(receiveDir, relClean, fs, pathMod, lanTempOverwriteEnabled(plugin));
-                fs.mkdirSync(pathMod.dirname(dest.abs), {recursive: true});
+                await ensureTempDirAsync(fs, pathMod.dirname(dest.abs));
                 lanTempAssertNativePathWithinRoot(receiveDir, dest.abs, dest.rel, fs, pathMod);
                 lanTempAssertNativePathWithinRoot(receiveDir, partAbs, "下载临时文件", fs, pathMod);
-                moveIntoPlaceAbs(partAbs, dest.abs, dest.overwrite, fs);
+                await moveIntoPlaceAsync(fs, partAbs, dest.abs, dest.overwrite);
                 applyTempMtimeAbs(fs, dest.abs, opts.mtimeMs, opts.atimeMs, opts.mtimeNs, opts.atimeNs);
                 const saved: LanTempSavedFile = {
                     rel: dest.rel,
@@ -16647,15 +16736,14 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
                         if (opts.size != null && Number(opts.size) >= 0 && receivedBytes > Number(opts.size)) {
                             throw new Error("下载内容超过声明的文件大小");
                         }
-                        if (fd < 0) throw new Error("下载临时文件已关闭");
-                        fs.writeSync(fd, buf);
+                        await writeLanTempPartWriterAsync(fs, writer, buf, receivedBytes - buf.length);
                         hasher?.update(buf);
                         try { opts.onProgress?.(receivedBytes); } catch { /* 忽略进度回调异常 */ }
                         if (!settled) res.resume();
                     }).catch((e: any) => fail(e));
                 });
                 res.on("end", () => {
-                    void queue.then(() => { if (!settled) finalize(); }).catch((e: any) => fail(e));
+                    void queue.then(async () => { if (!settled) await finalize(); }).catch((e: any) => fail(e));
                 });
                 res.on("error", (e: Error) => fail(e));
             });
@@ -19733,6 +19821,216 @@ export async function lanTempReceiveAsync0681ForTest(): Promise<any> {
             {fbFull, fbChunk, fullContent: fs.readFileSync(fallbackPath, "utf8"), chunkContent: fs.readFileSync(fallbackChunkPath, "utf8")});
     } catch (e: any) {
         checks.push({name: "receive0681_exception", ok: false, detail: String(e?.stack || e)});
+    } finally {
+        if (tmpDir) {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+
+export async function lanTempDownloadAsync0682ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("download_async_api_ready",
+        typeof openLanTempPartWriterAsync === "function" && openLanTempPartWriterAsync.length >= 3
+        && typeof writeLanTempPartWriterAsync === "function" && writeLanTempPartWriterAsync.length >= 4
+        && typeof closeLanTempPartWriterAsync === "function" && closeLanTempPartWriterAsync.length >= 2
+        && typeof removeLanTempPartAsync === "function" && removeLanTempPartAsync.length >= 2
+        && typeof ensureTempDirAsync === "function" && ensureTempDirAsync.length >= 2
+        && typeof moveIntoPlaceAsync === "function" && moveIntoPlaceAsync.length >= 4
+        && typeof lanTempLocalSendDownloadFile === "function" && typeof moveIntoPlaceAbs === "function",
+        {openArity: typeof openLanTempPartWriterAsync === "function" ? openLanTempPartWriterAsync.length : -1,
+            writeArity: typeof writeLanTempPartWriterAsync === "function" ? writeLanTempPartWriterAsync.length : -1,
+            removeArity: typeof removeLanTempPartAsync === "function" ? removeLanTempPartAsync.length : -1,
+            moveArity: typeof moveIntoPlaceAsync === "function" ? moveIntoPlaceAsync.length : -1});
+
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs/http，共享下载接收异步流式写入用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    const http = req("http");
+    const crypto = req("crypto");
+    const sha256 = (buf: Buffer): string => crypto.createHash("sha256").update(buf).digest("hex");
+    const closeServer = async (srv: any): Promise<void> => {
+        try { srv.closeAllConnections?.(); } catch { /* 忽略 */ }
+        await new Promise<void>(resolve => {
+            try { srv.close(() => resolve()); } catch { resolve(); }
+        });
+    };
+    let tmpDir = "";
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-dl0682-"));
+        const total = LAN_TEMP_CHUNK_BYTES + 1234;
+        const pattern = Buffer.alloc(total, 0x4d);
+        pattern.writeUInt32LE(0x2468ace0, 0);
+        pattern.writeUInt32LE(0x13579bdf, 1024 * 1024 - 4);
+        pattern.writeUInt32LE(0x0feedbca, LAN_TEMP_CHUNK_BYTES);
+        pattern.writeUInt32LE(0x76543210, total - 4);
+
+        // 1) 异步临时文件写入器：mkdir/open/write/close 全程让出事件循环，跨 4MB 偏移写入内容一致，关闭后可立即改名且 remove 删除成功。
+        const nested = pathMod.join(tmpDir, "nested", "deep");
+        const partPath = pathMod.join(nested, "part.bin");
+        let timerFired = false;
+        const timer = setTimeout(() => { timerFired = true; }, 0);
+        await ensureTempDirAsync(fs, nested);
+        const writer = await openLanTempPartWriterAsync(fs, partPath, "无法创建下载临时文件");
+        await writeLanTempPartWriterAsync(fs, writer, pattern.subarray(0, 1024 * 1024), 0);
+        await writeLanTempPartWriterAsync(fs, writer, pattern.subarray(1024 * 1024), 1024 * 1024);
+        await closeLanTempPartWriterAsync(fs, writer);
+        clearTimeout(timer);
+        const partActual = fs.readFileSync(partPath);
+        let closeByRename = false;
+        try {
+            fs.renameSync(partPath, partPath + ".moved");
+            fs.renameSync(partPath + ".moved", partPath);
+            closeByRename = true;
+        } catch { /* 句柄未关闭时 Windows rename 会失败 */ }
+        await removeLanTempPartAsync(fs, partPath);
+        rec("part_writer_async_yields_and_close",
+            writer.asyncIo === true && timerFired && closeByRename && partActual.equals(pattern) && !fs.existsSync(partPath),
+            {asyncIo: writer.asyncIo, timerFired, closeByRename, size: partActual.length, contentMatch: partActual.equals(pattern), removed: !fs.existsSync(partPath)});
+
+        // 2) fs.promises 缺失时写入器、mkdir、remove 与 moveIntoPlaceAsync 全部回退同步实现。
+        const fakeFs = {
+            mkdirSync: fs.mkdirSync.bind(fs), openSync: fs.openSync.bind(fs), writeSync: fs.writeSync.bind(fs),
+            closeSync: fs.closeSync.bind(fs), rmSync: fs.rmSync.bind(fs), renameSync: fs.renameSync.bind(fs),
+            existsSync: fs.existsSync.bind(fs), statSync: fs.statSync.bind(fs), chmodSync: fs.chmodSync.bind(fs),
+            lstatSync: fs.lstatSync.bind(fs),
+        };
+        const fbDir = pathMod.join(tmpDir, "fb-nested");
+        const fbPart = pathMod.join(fbDir, "fallback.part");
+        const fbDest = pathMod.join(fbDir, "fallback.done");
+        await ensureTempDirAsync(fakeFs, fbDir);
+        const fbWriter = await openLanTempPartWriterAsync(fakeFs, fbPart, "无法创建下载临时文件");
+        await writeLanTempPartWriterAsync(fakeFs, fbWriter, Buffer.from("hello "), 0);
+        await writeLanTempPartWriterAsync(fakeFs, fbWriter, Buffer.from("world"), 6);
+        await closeLanTempPartWriterAsync(fakeFs, fbWriter);
+        await moveIntoPlaceAsync(fakeFs, fbPart, fbDest, false);
+        const fbActual = fs.readFileSync(fbDest, "utf8");
+        const fbRemovePath = pathMod.join(fbDir, "rm.part");
+        fs.writeFileSync(fbRemovePath, "x");
+        await removeLanTempPartAsync(fakeFs, fbRemovePath);
+        rec("part_writer_sync_fallback_and_move",
+            fbWriter.asyncIo === false && fbActual === "hello world" && !fs.existsSync(fbPart) && !fs.existsSync(fbRemovePath),
+            {asyncIo: fbWriter.asyncIo, content: fbActual, partGone: !fs.existsSync(fbPart), removeGone: !fs.existsSync(fbRemovePath)});
+
+        // 3) 异步覆盖落盘：首次 rename 失败时 stat/rm 后重试成功，目标任务被替换。
+        const destDirMove = pathMod.join(tmpDir, "move");
+        fs.mkdirSync(destDirMove, {recursive: true});
+        const oldDest = pathMod.join(destDirMove, "same.bin");
+        fs.writeFileSync(oldDest, "old");
+        const newPart = pathMod.join(destDirMove, "new.part");
+        fs.writeFileSync(newPart, "new");
+        let renameCalls = 0;
+        const moveSpy = {
+            promises: {
+                rename: async (...args: any[]) => {
+                    renameCalls += 1;
+                    if (renameCalls === 1) throw new Error("dest busy");
+                    return fs.promises.rename(args[0], args[1]);
+                },
+                stat: (...args: any[]) => fs.promises.stat(...args),
+                chmod: (...args: any[]) => fs.promises.chmod(...args),
+                rm: (...args: any[]) => fs.promises.rm(...args),
+            },
+        };
+        await moveIntoPlaceAsync(moveSpy, newPart, oldDest, true);
+        rec("move_async_overwrite_retry",
+            renameCalls === 2 && fs.readFileSync(oldDest, "utf8") === "new" && !fs.existsSync(newPart),
+            {renameCalls, destContent: fs.readFileSync(oldDest, "utf8"), partGone: !fs.existsSync(newPart)});
+
+        // 4) 真实 HTTP 共享下载：4MB+ 响应分片异步写入不阻塞事件循环，大小/SHA-256/进度/临时文件清理全部正确。
+        const downloadDest = pathMod.join(tmpDir, "recv-full");
+        fs.mkdirSync(downloadDest, {recursive: true});
+        const server = http.createServer((_req: any, res: any) => {
+            res.writeHead(200, {"Content-Length": String(total), "Content-Type": "application/octet-stream"});
+            let off = 0;
+            const push = (): void => {
+                if (off >= total) { res.end(); return; }
+                const len = Math.min(512 * 1024, total - off);
+                const piece = pattern.subarray(off, off + len);
+                off += len;
+                res.write(piece, () => setTimeout(push, 1));
+            };
+            push();
+        });
+        await new Promise<void>((resolve, reject) => {
+            server.once("error", reject);
+            server.listen(0, "127.0.0.1", () => resolve());
+        });
+        let httpTimerFired = false;
+        const ht = setTimeout(() => { httpTimerFired = true; }, 0);
+        let lastProgress = 0;
+        let dlResult: any = null;
+        let dlErr: any = null;
+        try {
+            const port = server.address().port;
+            dlResult = await lanTempLocalSendDownloadFile(`http://127.0.0.1:${port}`, {
+                sessionId: "s682", fileId: "f682", fileName: "big-0682.bin", size: total,
+                sha256: sha256(pattern), destDir: downloadDest, timeoutMs: 12000,
+                onProgress: (n: number) => { lastProgress = n; },
+            });
+        } catch (e) {
+            dlErr = e;
+        } finally {
+            clearTimeout(ht);
+            await closeServer(server);
+        }
+        let savedActual = Buffer.alloc(0);
+        let savedRenameOk = false;
+        if (dlResult?.saved?.path && fs.existsSync(dlResult.saved.path)) {
+            savedActual = fs.readFileSync(dlResult.saved.path);
+            try {
+                fs.renameSync(dlResult.saved.path, dlResult.saved.path + ".moved");
+                fs.renameSync(dlResult.saved.path + ".moved", dlResult.saved.path);
+                savedRenameOk = true;
+            } catch { /* 句柄未关闭时 Windows rename 会失败 */ }
+        }
+        const partLeft = fs.readdirSync(downloadDest).some((n: string) => n.startsWith(".syfe-ldl-"));
+        rec("download_http_async_yields_and_hash",
+            !dlErr && dlResult?.saved?.size === total && savedActual.length === total && savedActual.equals(pattern)
+            && dlResult?.saved?.sha256 === sha256(pattern) && dlResult?.saved?.verified === true
+            && lastProgress === total && httpTimerFired && savedRenameOk && !partLeft,
+            {dlErr: dlErr ? String(dlErr?.stack || dlErr) : null, saved: dlResult?.saved || null, lastProgress,
+                httpTimerFired, savedRenameOk, partLeft, contentMatch: savedActual.equals(pattern)});
+
+        // 5) 下载中取消：Promise 以 AbortError 拒绝，关闭写入句柄并清理 .part，目标目录不残留文件。
+        const abortDest = pathMod.join(tmpDir, "recv-abort");
+        fs.mkdirSync(abortDest, {recursive: true});
+        const ac = new AbortController();
+        const abortServer = http.createServer((_req: any, res: any) => {
+            res.writeHead(200, {"Content-Length": String(8 * 1024 * 1024), "Content-Type": "application/octet-stream"});
+            res.write(Buffer.alloc(64 * 1024, 0x62));
+        });
+        await new Promise<void>((resolve, reject) => {
+            abortServer.once("error", reject);
+            abortServer.listen(0, "127.0.0.1", () => resolve());
+        });
+        let abortErr: any = null;
+        try {
+            const port = abortServer.address().port;
+            await lanTempLocalSendDownloadFile(`http://127.0.0.1:${port}`, {
+                sessionId: "s682a", fileId: "f682a", fileName: "abort-0682.bin", size: 8 * 1024 * 1024,
+                destDir: abortDest, timeoutMs: 12000, signal: ac.signal,
+                onProgress: () => { try { ac.abort(); } catch { /* 忽略 */ } },
+            });
+        } catch (e) {
+            abortErr = e;
+        } finally {
+            await closeServer(abortServer);
+        }
+        const abortFiles = fs.readdirSync(abortDest);
+        rec("download_abort_cleans_part",
+            abortErr?.name === "AbortError" && abortFiles.length === 0,
+            {errName: abortErr?.name, errMessage: abortErr?.message, files: abortFiles});
+    } catch (e: any) {
+        checks.push({name: "download0682_exception", ok: false, detail: String(e?.stack || e)});
     } finally {
         if (tmpDir) {
             try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }

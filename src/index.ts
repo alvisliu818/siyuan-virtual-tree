@@ -508,6 +508,7 @@ import {
     lanTempPreflightAsync0679ForTest,
     lanTempChunkReadAsync0680ForTest,
     lanTempReceiveAsync0681ForTest,
+    lanTempDownloadAsync0682ForTest,
     LAN_TEMP_WEB_SESSION_DEFAULT_DURATION_SEC,
     LAN_TEMP_WEB_SESSION_MAX_AGE_NO_EXPIRY,
     normalizeLanTempWebSessionCookiePath,
@@ -13662,6 +13663,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 0.6.681 自检：临时接收异步流式写入/校验、私有临时传送异步追加、错误语义与同步回退。 */
     async lanTempReceiveAsync0681ForTestHook(): Promise<any> {
         return lanTempReceiveAsync0681ForTest();
+    }
+
+    /** 0.6.682 自检：共享下载接收异步流式写入、落盘/清理异步化、取消清理与同步回退。 */
+    async lanTempDownloadAsync0682ForTestHook(): Promise<any> {
+        return lanTempDownloadAsync0682ForTest();
     }
 
     /** 0.6.669 自检：自动接收完成打开文件提示判定（纯逻辑）。 */

@@ -252,6 +252,18 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.682",
+        title: "共享下载接收流式写入与落盘异步化",
+        body: [
+            "- 参考 Syncthing / LocalSend 的异步流式传输、原子落盘与可取消行为（本次审计 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 581a252fd / 41437745c、LocalSend c9c3e3fc0 / 0ec50e582，上游无新增可迁移功能提交，本轮为插件自身审计）：0.6.681 已让 LocalSend 上传接收与私有临时传送分片异步化，但共享下载客户端 `lanTempLocalSendDownloadFile` 仍在每个 HTTP 响应分片用 `fs.writeSync(fd, buf)` 同步写盘，取消清理用 `closeSync/rmSync`，收尾用 `closeSync/mkdirSync/moveIntoPlaceAbs(renameSync)` 同步落盘，大文件或慢速链路会阻塞主线程",
+            "- 新增共享下载临时文件写入辅助：`openLanTempPartWriterAsync`（优先 `fs.promises.open`，缺失回退 `openSync`）、`writeLanTempPartWriterAsync`（`FileHandle.write` 循环写满并显式偏移，回退 `writeSync`）、`closeLanTempPartWriterAsync`（异步关句柄/回退 `closeSync`）、`removeLanTempPartAsync`（`fs.promises.rm` 回退 `rmSync`）、`ensureTempDirAsync`（`fs.promises.mkdir` 回退 `mkdirSync`）",
+            "- 新增 `moveIntoPlaceAsync`：优先 `fs.promises.rename`；覆盖写失败时异步 `stat`/必要时 `chmod`、`rm` 目标后再 `rename`，`fs.promises` 不可用时回退同步 `moveIntoPlaceAbs`；`lanTempLocalSendDownloadFile` 的接收目录创建、目标父目录创建、流式分片写入、收尾落盘与失败清理全部接入异步辅助",
+            "- 取消与错误语义保持：下载中取消仍以 `AbortError` 拒绝，Promise 在关闭写入句柄并删除 `.part` 后才结束；大小不匹配/超限/SHA-256 不匹配错误不变，进度回调与完成历史保持；`applyTempMtimeAbs` 仍为一次性 best-effort 时间戳回写",
+            "- 新增 `lanTempDownloadAsync0682ForTest` / `lanTempDownloadAsync0682ForTestHook` 自检（桌面 6 项、移动端 1 项）：覆盖 API 形态、异步临时文件写入/事件循环让出/关闭后改名/删除、`fs.promises` 缺失时写入/目录/删除/移动同步回退、覆盖落盘失败重试、真实 HTTP 共享下载 4MB+ 分片异步写入与 SHA-256/进度/无 `.part` 残留、下载中取消清理",
+            "- 全部改动并入现有 `src/api/lan-sync-temp.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.681",
         title: "临时接收流式写入与校验异步化",
         body: [
