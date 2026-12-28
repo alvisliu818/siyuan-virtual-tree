@@ -429,7 +429,7 @@ import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {createLanTransferDockConfig, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
 import {buildLanFavoritePrefillFromPeer, createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanDeviceDiscoveryDialogWithFavorites, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
 import {openLanSendDialog} from "./components/lan-sync-send-dialog";
-import {formatLanTempHistoryInfoRows, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempIdentityDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempIdentityDialogSnapshot, readLanTempNoticeDialogSnapshot, replaceHtmlPreservingScroll, resolveLanDropFilePaths, setLanTempPickerOverrideForTest} from "./components/lan-sync-temp-dialog";
+import {formatLanTempHistoryInfoRows, installLanTempAutoOpenPromptListener, disposeLanTempAutoOpenPromptListener, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempIdentityDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempIdentityDialogSnapshot, readLanTempNoticeDialogSnapshot, replaceHtmlPreservingScroll, resolveLanDropFilePaths, setLanTempPickerOverrideForTest} from "./components/lan-sync-temp-dialog";
 import {buildLanNetworkInterfacesPreviewForTest, buildLanTroubleshootReport, openLanNetworkInterfacesDialog, openLanTroubleshootDialog, readLanNetworkInterfacesDialogSnapshot, readLanTroubleshootDialogSnapshot, openLanTransferDebugDialog, readLanTransferDebugDialogSnapshot} from "./components/lan-network-troubleshoot-dialog";
 import {
     acceptLanTempTransfer,
@@ -496,6 +496,8 @@ import {
     lanTempScopedHost0663ForTest,
     lanTempUnicodeControl0664ForTest,
     lanTempMessageText0665ForTest,
+    lanTempAutoOpen0669ForTest,
+    seedLanTempAutoCompleted0669ForTest,
     lanTempWebSharePin0666ForTest,
     lanTempPinRequired,
     lanTempReceivePin,
@@ -7222,6 +7224,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 }
             }, 300);
         }
+        // 自动接收完成后的打开文件倒计时提示：监听临时接收 completed 事件（参考 LocalSend OpenFileDialog）
+        if (!isDetachedSiYuanWindow()) {
+            try {
+                installLanTempAutoOpenPromptListener(this as any);
+            } catch (e) {
+                console.warn("[siyuan-virtual-tree] 安装自动接收打开文件提示监听失败:", e);
+            }
+        }
         // 局域网同步发现:桌面端常驻 UDP 监听,服务端开启时广播本机端口/共享根,
         // 对端对话框可一键填入地址(令牌仍走设置页连接串,不参与广播)
         if (!mobile && !isDetachedSiYuanWindow()) startLanDiscovery(this);
@@ -7613,6 +7623,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         try {
             stopLanDiscovery();
+        } catch {
+            // ignore
+        }
+        try {
+            disposeLanTempAutoOpenPromptListener();
         } catch {
             // ignore
         }
@@ -13489,6 +13504,29 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             failed: result?.failed || [],
             checks: result?.checks || [],
         };
+    }
+
+    /** 0.6.669 自检：自动接收完成打开文件提示判定（纯逻辑）。 */
+    async lanTempAutoOpen0669ForTestHook(): Promise<any> {
+        const result = lanTempAutoOpen0669ForTest();
+        return {
+            name: "lanTempAutoOpen0669",
+            ok: result?.passed === true,
+            passed: result?.passed === true,
+            total: result?.total || 0,
+            failed: result?.failed || [],
+            checks: result?.checks || [],
+        };
+    }
+
+    /** 0.6.669 CDP 测试：构造已完成的自动接收会话并广播 completed 事件，驱动真实全局监听弹出打开文件提示。 */
+    async lanTempSeedAutoCompleted0669ForTest(opts?: any): Promise<any> {
+        return seedLanTempAutoCompleted0669ForTest(this as any, opts || {});
+    }
+
+    /** 0.6.669 CDP 测试清理：移除种子构造的已完成传输记录。 */
+    async lanTempClearFinished0669ForTest(): Promise<void> {
+        clearFinishedLanTempTransfers();
     }
 
     /** 0.6.659 自检：临时接收历史保留条数配置（参考 LocalSend c95a1893 调整接收历史上限）。 */

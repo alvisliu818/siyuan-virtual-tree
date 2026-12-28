@@ -5456,6 +5456,207 @@ export function getLanTempTransfer(id: string): LanTempTransferView | null {
     return state ? tempView(state) : null;
 }
 
+/** 自动接收完成后的「打开文件」提示数据（参考 LocalSend OpenFileDialog）。 */
+export interface LanTempAutoOpenPromptData {
+    fileName: string;
+    fileSize: number;
+    path: string;
+    savedDir: string;
+    transferId: string;
+    /** 接收历史中对应的真实条目（可用「从历史移除」；关闭历史记录或未命中时缺省）。 */
+    historyEntry?: LanTempHistoryEntry;
+}
+
+/**
+ * 判断一次刚完成的临时接收是否应弹出「打开文件」倒计时提示（参考 LocalSend receive_controller onFileUploadResult）：
+ * - 仅完整成功的自动接收（快速保存 / 仅收藏 / 网页互传自动接收，state.autoAccepted=true）；
+ * - 文本消息请求不弹出；
+ * - 取本次会话最后保存成功的文件（与 LocalSend 事件 filePath 一致）；
+ * - 命中接收历史时携带真实条目，便于打开失败弹窗中移除历史。
+ */
+export function resolveLanTempAutoOpenPrompt(view: LanTempTransferView | null | undefined, plugin?: any): LanTempAutoOpenPromptData | null {
+    if (!view || view.status !== "completed" || view.autoAccepted !== true) return null;
+    if (view.messageRequest === true) return null;
+    const saved = Array.isArray(view.savedFiles) && view.savedFiles.length ? view.savedFiles[view.savedFiles.length - 1] : null;
+    const targetPath = String(saved?.path || "");
+    if (!saved || !targetPath) return null;
+    const fileName = String(saved.rel || targetPath.split(/[\\/]/).filter(Boolean).pop() || targetPath);
+    const transferId = String(view.id || "");
+    let historyEntry: LanTempHistoryEntry | undefined;
+    try {
+        historyEntry = listLanTempHistory(tempHistoryMaxFor(plugin), plugin)
+            .find(item => item.transferId === transferId && item.isMessage !== true && item.path === targetPath);
+    } catch { /* 忽略历史读取失败 */ }
+    return {
+        fileName,
+        fileSize: Math.max(0, Number(saved.size) || 0),
+        path: targetPath,
+        savedDir: String(view.savedDir || ""),
+        transferId,
+        ...(historyEntry ? {historyEntry} : {}),
+    };
+}
+
+/**
+ * 测试用：构造一条已完成的自动接收会话并广播 completed 事件（用于 0.6.669 CDP 端到端验证）。
+ * 调用后由真实的事件监听器决定是否弹出打开文件提示。
+ */
+export function seedLanTempAutoCompleted0669ForTest(
+    plugin: any,
+    opts: {fileName?: string; filePath?: string; autoAccepted?: boolean; messageRequest?: boolean; withHistory?: boolean} = {},
+): {id: string; fileName: string; filePath: string; entryId: string} {
+    const now = Date.now();
+    const id = "auto0669" + now.toString(36) + (++tempSeq).toString(36);
+    const fileName = String(opts.fileName || "syfe-auto-open-0669.txt");
+    const fileSize = 321;
+    const filePath = String(opts.filePath || `E:/HOME/Local/siyuan-test-ws/${fileName}`);
+    const savedDir = filePath.replace(/[\\/][^\\/]*$/, "");
+    const files: LanTempFileEntry[] = [{rel: fileName, originalRel: fileName, size: fileSize, mtimeMs: now}];
+    const state: LanTempIncomingState = {
+        id,
+        senderId: "auto-0669-peer",
+        senderName: "自动接收测试设备",
+        senderAddress: "127.0.0.1",
+        message: opts.messageRequest === true ? "文本消息" : "自动接收完成",
+        ...(opts.messageRequest === true ? {messageRequest: true, messagePreview: "自动接收测试文本"} : {}),
+        files,
+        totalBytes: fileSize,
+        receivedBytes: fileSize,
+        createdAt: now,
+        updatedAt: now,
+        status: "completed",
+        autoAccepted: opts.autoAccepted !== false,
+        autoAcceptedFromFavorite: false,
+        autoAcceptedFromWebShare: false,
+        savedDir,
+        savedFiles: [{rel: fileName, path: filePath, size: fileSize, verified: true}],
+        error: "",
+        stagingDir: "",
+        fileWritten: [fileSize],
+        doneFiles: [true],
+        hashes: [],
+        fileVerified: [true],
+        verifyChecksums: false,
+    };
+    incomingTransfers.set(id, state);
+    let entryId = "";
+    if (opts.withHistory !== false) {
+        pushTempHistory(plugin, {
+            transferId: id,
+            fileName,
+            fileSize,
+            senderId: state.senderId,
+            senderName: state.senderName,
+            message: state.message,
+            path: filePath,
+            savedDir,
+            timestamp: now,
+            verified: true,
+        });
+        entryId = readTempHistory(plugin).find(item => item.transferId === id)?.id || "";
+    }
+    emitTempChanged(plugin, id, "completed", state);
+    return {id, fileName, filePath, entryId};
+}
+
+/** 0.6.669 自检：自动接收完成打开文件提示判定（纯逻辑，DOM 端到端由 CDP 覆盖）。 */
+export function lanTempAutoOpen0669ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: pass === true, detail});
+    };
+    const makeView = (patch: Partial<LanTempTransferView> = {}): LanTempTransferView => ({
+        id: "t-auto-0669",
+        senderId: "peer",
+        senderName: "测试设备",
+        senderAddress: "127.0.0.1",
+        message: "",
+        files: [{rel: "a.txt", originalRel: "a.txt", size: 10, mtimeMs: 1}, {rel: "b.txt", originalRel: "b.txt", size: 20, mtimeMs: 1}],
+        totalBytes: 30,
+        receivedBytes: 30,
+        createdAt: 1,
+        updatedAt: 2,
+        status: "completed",
+        autoAccepted: true,
+        savedDir: "/tmp/auto-0669",
+        savedFiles: [
+            {rel: "a.txt", path: "/tmp/auto-0669/a.txt", size: 10, verified: true},
+            {rel: "b.txt", path: "/tmp/auto-0669/b.txt", size: 20, verified: true},
+        ],
+        error: "",
+        ...patch,
+    });
+    try {
+        const data = resolveLanTempAutoOpenPrompt(makeView());
+        add("completed_auto_accept_returns_last_file", !!data && data.fileName === "b.txt" && data.path === "/tmp/auto-0669/b.txt" && data.fileSize === 20 && data.transferId === "t-auto-0669", data);
+    } catch (e: any) {
+        add("completed_auto_accept_returns_last_file", false, String(e?.stack || e));
+    }
+    try {
+        const pending = makeView({status: "pending"});
+        const failed = makeView({status: "failed"});
+        const manual = makeView({autoAccepted: false});
+        add("requires_completed_and_auto_accepted", resolveLanTempAutoOpenPrompt(pending) === null && resolveLanTempAutoOpenPrompt(failed) === null && resolveLanTempAutoOpenPrompt(manual) === null, {
+            pending: resolveLanTempAutoOpenPrompt(pending), failed: resolveLanTempAutoOpenPrompt(failed), manual: resolveLanTempAutoOpenPrompt(manual),
+        });
+    } catch (e: any) {
+        add("requires_completed_and_auto_accepted", false, String(e?.stack || e));
+    }
+    try {
+        const msg = makeView({messageRequest: true});
+        const previewMsg = makeView({messagePreview: "文本消息"});
+        const noSaved = makeView({savedFiles: []});
+        const emptyPath = makeView({savedFiles: [{rel: "x.txt", path: "", size: 1}]});
+        add("message_and_missing_file_excluded",
+            resolveLanTempAutoOpenPrompt(msg) === null && resolveLanTempAutoOpenPrompt(previewMsg) !== null
+            && resolveLanTempAutoOpenPrompt(noSaved) === null && resolveLanTempAutoOpenPrompt(emptyPath) === null, {
+                msg: resolveLanTempAutoOpenPrompt(msg), noSaved: resolveLanTempAutoOpenPrompt(noSaved), emptyPath: resolveLanTempAutoOpenPrompt(emptyPath),
+            });
+    } catch (e: any) {
+        add("message_and_missing_file_excluded", false, String(e?.stack || e));
+    }
+    try {
+        const favorite = makeView({autoAcceptedFromFavorite: true});
+        const web = makeView({autoAcceptedFromWebShare: true});
+        const a = resolveLanTempAutoOpenPrompt(favorite);
+        const b = resolveLanTempAutoOpenPrompt(web);
+        add("favorite_and_web_share_included", !!a && !!b && a.fileName === "b.txt" && b.fileName === "b.txt", {a, b});
+    } catch (e: any) {
+        add("favorite_and_web_share_included", false, String(e?.stack || e));
+    }
+    const KEY = "syfe.lanTemp.history.v1";
+    let origHist: string | null = null;
+    try {
+        origHist = localStorage.getItem(KEY);
+        const base = {id: "th-auto-0669", transferId: "t-auto-0669", fileName: "b.txt", fileSize: 20, senderId: "peer", senderName: "测试设备", message: "", path: "/tmp/auto-0669/b.txt", savedDir: "/tmp/auto-0669", timestamp: 2, verified: true};
+        localStorage.setItem(KEY, JSON.stringify([base]));
+        const hit = resolveLanTempAutoOpenPrompt(makeView());
+        localStorage.setItem(KEY, JSON.stringify([{...base, path: "/tmp/auto-0669/a.txt"}, {...base, id: "th-msg", isMessage: true}]));
+        const miss = resolveLanTempAutoOpenPrompt(makeView());
+        add("history_entry_matched_or_fallback", hit?.historyEntry?.id === "th-auto-0669" && hit?.historyEntry?.path === "/tmp/auto-0669/b.txt"
+            && miss?.historyEntry === undefined, {hit: hit?.historyEntry, miss: miss?.historyEntry});
+    } catch (e: any) {
+        add("history_entry_matched_or_fallback", false, String(e?.stack || e));
+    } finally {
+        try {
+            if (origHist == null) localStorage.removeItem(KEY); else localStorage.setItem(KEY, origHist);
+        } catch { /* 忽略 */ }
+    }
+    try {
+        const fakePlugin: any = {config: {lanTempSaveHistory: false}};
+        const seeded = seedLanTempAutoCompleted0669ForTest(fakePlugin, {fileName: "seed-0669.txt", withHistory: false});
+        const view = getLanTempTransfer(seeded.id);
+        const data = resolveLanTempAutoOpenPrompt(view, fakePlugin);
+        const ok = !!data && data.fileName === "seed-0669.txt" && data.path.endsWith("seed-0669.txt") && data.historyEntry === undefined && seeded.entryId === "";
+        clearFinishedLanTempTransfers();
+        add("seed_completed_view_and_resolve", ok, {seeded, data});
+    } catch (e: any) {
+        add("seed_completed_view_and_resolve", false, String(e?.stack || e));
+    }
+    const failed = checks.filter(c => !c.pass).map(c => c.name);
+    return {passed: failed.length === 0, total: checks.length, failed, checks};
+}
+
 /** 接收方在确认前修改待接收文件：跳过/恢复（参考 LocalSend 接收选项）或重命名目标相对路径。 */
 export function updateLanTempPendingSelection(
     plugin: any,

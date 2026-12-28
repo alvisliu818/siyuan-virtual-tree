@@ -81,6 +81,7 @@ import {
     renameLanTempPendingFile,
     resetLanTempPendingSelection,
     resolveLanTempReceiveDir,
+    resolveLanTempAutoOpenPrompt,
     resolveLanTempReceiveShortcut,
     resolveLanLocalSendPinnedFingerprint,
     shouldLanTempAutoPickBeforeAction0620,
@@ -94,6 +95,7 @@ import {
     summarizeLanTempPickItems,
     updateLanTempPendingSelection,
     type LanTempConnection,
+    type LanTempAutoOpenPromptData,
     type LanTempDownloadFileView,
     type LanTempHistoryEntry,
     type LanTempOutgoingJob,
@@ -628,6 +630,184 @@ export function readLanTempCannotOpenFileSnapshot(): {open: boolean; title?: str
         fileName: String(root.dataset.cannotOpenFileName || ""),
         canRemove: !!root.querySelector("#syfe-lancannotopen-remove"),
     };
+}
+
+export interface LanTempOpenFileDialogOptions {
+    plugin?: any;
+    onHistoryChanged?: () => void;
+    countdownSec?: number;
+}
+
+let activeOpenFileDialog: Dialog | null = null;
+let activeOpenFileTimer: number | undefined;
+let activeOpenFileRemaining = 0;
+let activeOpenFileTotal = 5;
+
+function closeActiveOpenFileDialog(): void {
+    if (activeOpenFileTimer !== undefined) {
+        window.clearInterval(activeOpenFileTimer);
+        activeOpenFileTimer = undefined;
+    }
+    const prev = activeOpenFileDialog;
+    activeOpenFileDialog = null;
+    activeOpenFileRemaining = 0;
+    try { prev?.destroy(); } catch { /* 忽略 */ }
+    try { (prev as any)?.element?.remove?.(); } catch { /* 忽略 */ }
+}
+
+/**
+ * 自动接收完成后的「打开文件」提示弹窗（参考 LocalSend OpenFileDialog）：
+ * - 展示刚接收的文件名/路径，提供「打开文件」「打开所在文件夹」（桌面端）或「查看保存路径」（移动端）；
+ * - 关闭按钮显示 5 秒倒计时，倒计时结束自动关闭；
+ * - 桌面端打开失败时转入「无法打开文件」弹窗（0.6.668），仍可复制路径/定位文件夹/从历史移除。
+ */
+export function openLanTempOpenFileDialog(data: LanTempAutoOpenPromptData, opts: LanTempOpenFileDialogOptions = {}): Dialog | null {
+    if (!data || !data.path) return null;
+    closeActiveOpenFileDialog();
+    const mobile = isMobileFrontend();
+    const targetPath = String(data.path);
+    const fileName = String(data.fileName || targetPath.split(/[\\/]/).filter(Boolean).pop() || targetPath);
+    const fileSize = Math.max(0, Number(data.fileSize) || 0);
+    const total = Math.max(1, Math.floor(Number(opts.countdownSec) || 5));
+    activeOpenFileTotal = total;
+    activeOpenFileRemaining = total;
+    const modal = new Dialog({
+        title: "打开文件",
+        width: "560px",
+        height: "360px",
+        content: `<div class="b3-dialog__content syfe-lanopen" data-lan-open-file-dialog="1" data-open-file-id="${esc(String(data.transferId || ""))}" data-open-file-path="${esc(targetPath)}" data-open-file-name="${esc(fileName)}" data-open-file-size="${fileSize}" data-open-file-total="${total}" data-open-file-remaining="${total}" data-open-file-mobile="${mobile ? "1" : "0"}">
+            <div class="syfe-lanopen__hint">是否打开刚接收的文件？</div>
+            <div class="syfe-lanopen__list">
+                <div class="syfe-lanopen__row">
+                    <div class="syfe-lanopen__label">文件名</div>
+                    <div class="syfe-lanopen__value" data-open-file-value="name">${esc(fileName)}</div>
+                </div>
+                <div class="syfe-lanopen__row">
+                    <div class="syfe-lanopen__label">文件大小</div>
+                    <div class="syfe-lanopen__value" data-open-file-value="size">${esc(fileSize > 0 ? fmtSize(fileSize) : "（未知）")}</div>
+                </div>
+                <div class="syfe-lanopen__row">
+                    <div class="syfe-lanopen__label">保存路径</div>
+                    <div class="syfe-lanopen__value syfe-lanopen__value--path" data-open-file-value="path">${esc(targetPath)}</div>
+                </div>
+            </div>
+            <div class="syfe-lanopen__actions">
+                <button class="b3-button b3-button--outline" id="syfe-lanopen-open">${mobile ? "查看保存路径" : "打开文件"}</button>
+                ${mobile ? "" : `<button class="b3-button b3-button--outline" id="syfe-lanopen-folder">打开所在文件夹</button>`}
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--outline" id="syfe-lanopen-close">关闭 (${total})</button>
+            </div>
+        </div>`,
+    });
+    activeOpenFileDialog = modal;
+    const refreshHistory = (): void => {
+        try { opts.onHistoryChanged?.(); } catch { /* 忽略 */ }
+        try {
+            window.dispatchEvent(new CustomEvent("syfe:lan-temp-changed", {detail: {id: String(data.transferId || ""), kind: "history"}}));
+        } catch { /* 忽略 */ }
+    };
+    const close = (): void => {
+        if (activeOpenFileDialog !== modal) return;
+        closeActiveOpenFileDialog();
+    };
+    const paintCountdown = (): void => {
+        const root = modal.element?.querySelector("[data-lan-open-file-dialog]") as HTMLElement | null;
+        if (root) root.dataset.openFileRemaining = String(activeOpenFileRemaining);
+        const btn = modal.element?.querySelector("#syfe-lanopen-close") as HTMLElement | null;
+        if (btn) btn.textContent = `关闭 (${activeOpenFileRemaining})`;
+    };
+    activeOpenFileTimer = window.setInterval(() => {
+        if (activeOpenFileDialog !== modal) return;
+        if (activeOpenFileRemaining > 1) {
+            activeOpenFileRemaining -= 1;
+            paintCountdown();
+        } else {
+            close();
+        }
+    }, 1000);
+    modal.element.querySelector("#syfe-lanopen-close")?.addEventListener("click", close);
+    modal.element.querySelector("#syfe-lanopen-open")?.addEventListener("click", async () => {
+        if (mobile) {
+            showMessage(`移动端保存路径：${targetPath}`, 3500, "info");
+            return;
+        }
+        const result = await openLanTempReceiveFolderResult(targetPath, true);
+        if (result.ok) {
+            close();
+            showMessage(`已打开文件：${fileName}`, 2400, "info");
+            return;
+        }
+        close();
+        openLanTempCannotOpenFileDialog(targetPath, result.error, {
+            missing: result.missing,
+            entry: data.historyEntry,
+            plugin: opts.plugin,
+            onHistoryChanged: refreshHistory,
+        });
+    });
+    modal.element.querySelector("#syfe-lanopen-folder")?.addEventListener("click", async () => {
+        if (mobile) return;
+        const result = await openLanTempReceiveFolderResult(targetPath, false);
+        if (!result.ok) {
+            showMessage(`无法打开所在文件夹：${result.error}`, 3500, "error");
+            return;
+        }
+        close();
+        showMessage(`已打开所在文件夹：${fileName}`, 2400, "info");
+    });
+    return modal;
+}
+
+export function readLanTempOpenFileDialogSnapshot(): {open: boolean; id?: string; fileName?: string; path?: string; remaining?: number; total?: number; mobile?: boolean; openLabel?: string; canRemoveOnError?: boolean} {
+    const root = activeOpenFileDialog?.element?.querySelector("[data-lan-open-file-dialog]") as HTMLElement | null;
+    if (!activeOpenFileDialog || !root || !root.isConnected || !root.closest(".b3-dialog--open")) return {open: false};
+    return {
+        open: true,
+        id: String(root.dataset.openFileId || ""),
+        fileName: String(root.dataset.openFileName || ""),
+        path: String(root.dataset.openFilePath || ""),
+        remaining: Number(root.dataset.openFileRemaining || 0),
+        total: Number(root.dataset.openFileTotal || 0),
+        mobile: root.dataset.openFileMobile === "1",
+        openLabel: String(root.querySelector("#syfe-lanopen-open")?.textContent || ""),
+    };
+}
+
+let autoOpenPromptListenerPlugin: any = null;
+let autoOpenPromptListenerHandler: ((ev: Event) => void) | null = null;
+const autoOpenPromptSeenTransferIds = new Set<string>();
+
+function onLanTempAutoOpenCompleted(ev: Event): void {
+    const detail = (ev as CustomEvent)?.detail as any;
+    if (!detail || detail.kind !== "completed" || !detail.id) return;
+    const view = getLanTempTransfer(String(detail.id));
+    if (!view) return;
+    const key = String(view.id || "");
+    if (!key || autoOpenPromptSeenTransferIds.has(key)) return;
+    const data = resolveLanTempAutoOpenPrompt(view, autoOpenPromptListenerPlugin);
+    if (!data) return;
+    autoOpenPromptSeenTransferIds.add(key);
+    const opened = openLanTempOpenFileDialog(data, {plugin: autoOpenPromptListenerPlugin});
+    if (!opened) autoOpenPromptSeenTransferIds.delete(key);
+}
+
+/** 安装自动接收完成监听（参考 LocalSend receive_controller 在快速保存完成后立即弹出 OpenFileDialog）。 */
+export function installLanTempAutoOpenPromptListener(plugin: any): void {
+    if (autoOpenPromptListenerHandler) return;
+    autoOpenPromptListenerPlugin = plugin;
+    autoOpenPromptListenerHandler = onLanTempAutoOpenCompleted;
+    window.addEventListener("syfe:lan-temp-changed", autoOpenPromptListenerHandler);
+}
+
+/** 卸载自动接收完成监听并关闭未关闭的倒计时弹窗（插件卸载/重载时调用）。 */
+export function disposeLanTempAutoOpenPromptListener(): void {
+    if (autoOpenPromptListenerHandler) {
+        window.removeEventListener("syfe:lan-temp-changed", autoOpenPromptListenerHandler);
+    }
+    autoOpenPromptListenerHandler = null;
+    autoOpenPromptListenerPlugin = null;
+    autoOpenPromptSeenTransferIds.clear();
+    closeActiveOpenFileDialog();
 }
 
 export type LanTempNoticeKind = "quickSave" | "quickSaveFavorites" | "encryptionDisabled" | "sendMode";

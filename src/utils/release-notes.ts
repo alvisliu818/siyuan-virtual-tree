@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.669",
+        title: "自动接收完成打开文件倒计时弹窗（参考 LocalSend OpenFileDialog）",
+        body: [
+            "- 参考 LocalSend app/lib/widget/dialogs/open_file_dialog.dart 与 receive_controller.dart 的 onFileUploadResult：快速保存（自动接收所有设备）、仅自动接收收藏设备或网页互传自动接收在全部文件成功写入后，立即弹出「打开文件」提示；文本消息请求、手动确认接收、失败/未完成会话不弹出，取本次会话最后保存成功的文件（与对端事件 filePath 一致）",
+            "- 新增公共弹窗 openLanTempOpenFileDialog（data-lan-open-file-dialog / data-open-file-id / data-open-file-path / data-open-file-name / data-open-file-total / data-open-file-remaining / data-open-file-mobile）：标题「打开文件」、提示「是否打开刚接收的文件？」并展示文件名/大小/保存路径；桌面端提供「打开文件」「打开所在文件夹」，移动端提供「查看保存路径」并隐藏打开所在文件夹；关闭按钮显示 5 秒倒计时「关闭 (5)」并逐秒递减后自动关闭，点击关闭立即关闭并清理计时器",
+            "- 桌面端「打开文件」复用 0.6.668 的 openLanTempReceiveFolderResult 检测与 Electron openPath 结果：成功给出提示并关闭，失败自动关闭提示并转入「无法打开文件」弹窗（保留路径缺失原因与从历史移除）；「打开所在文件夹」失败提示原因；同一接收会话只提示一次，完成后再次打开临时传送窗口不会重复弹窗；插件卸载/重载时摘除全局 completed 监听并关闭残留倒计时弹窗",
+            "- 新增 resolveLanTempAutoOpenPrompt / seedLanTempAutoCompleted0669ForTest / lanTempAutoOpen0669ForTest()（6 项纯逻辑自检，覆盖取最后文件、仅 completed 且 autoAccepted、排除文本消息与缺失保存路径、仅收藏/网页自动接收、历史命中与回退、种子会话解析）及 lanTempAutoOpen0669ForTestHook / lanTempSeedAutoCompleted0669ForTest；全部改动并入现有 src/、样式与入口，未新增模块目录或独立插件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.668",
         title: "无法打开已接收/所选文件提示弹窗（参考 LocalSend CannotOpenFileDialog）",
         body: [
