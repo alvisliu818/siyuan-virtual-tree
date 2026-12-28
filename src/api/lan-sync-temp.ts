@@ -7835,7 +7835,7 @@ export async function handleLanTempRequest(
                 fs.mkdirSync(state.stagingDir, {recursive: true});
                 lanTempAssertNativePathWithinRoot(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
                 lanTempAssertNativePathWithinRoot(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
-                fs.appendFileSync(partAbs, chunk);
+                await appendTempFileChunkAsync(fs, partAbs, chunk, entry.rel);
                 if (state.verifyChecksums === true && entry.sha256) {
                     if (!state.hashes) state.hashes = [];
                     if (!state.hashes[index]) state.hashes[index] = createTempSha256();
@@ -8580,7 +8580,136 @@ export function handleLocalSendCancelNotification(plugin: any, sessionId: string
     return matched;
 }
 
-function streamLocalSendUpload(
+async function writeTempChunkAtAsync(handle: any, chunk: Buffer, position: number): Promise<void> {
+    let written = 0;
+    while (written < chunk.length) {
+        const res = await handle.write(chunk, written, chunk.length - written, position + written);
+        const n = Number(typeof res === "object" && res ? res.bytesWritten : res) || 0;
+        if (!(n > 0)) throw new Error("写入临时文件失败：写入字节不足");
+        written += n;
+    }
+}
+
+/**
+ * 0.6.681：第三方互传整文件上传改为异步流式写入（fs.promises + 请求异步迭代），
+ * 天然具备背压且写入期间不阻塞主线程；fs.promises 不可用时回退同步实现。
+ */
+async function streamLocalSendUpload(
+    req: any,
+    partAbs: string,
+    fs: any,
+    expectedSize: number,
+    verifyHash: boolean,
+): Promise<{received: number; sha256?: string}> {
+    const promises = fs?.promises;
+    if (!promises || typeof promises.open !== "function" || typeof promises.mkdir !== "function" || typeof promises.rm !== "function") {
+        return streamLocalSendUploadSync(req, partAbs, fs, expectedSize, verifyHash);
+    }
+    const dir = partAbs.slice(0, Math.max(partAbs.lastIndexOf("/"), partAbs.lastIndexOf("\\")));
+    if (dir) await promises.mkdir(dir, {recursive: true});
+    await promises.rm(partAbs, {force: true});
+    let handle: any = null;
+    try {
+        handle = await promises.open(partAbs, "w");
+        if (!handle || typeof handle.write !== "function") {
+            try { await handle?.close?.(); } catch { /* 忽略 */ }
+            handle = null;
+            return streamLocalSendUploadSync(req, partAbs, fs, expectedSize, verifyHash);
+        }
+        let received = 0;
+        const hasher = verifyHash ? createTempSha256() : null;
+        for await (const raw of req as any) {
+            const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as any);
+            received += chunk.length;
+            if (received > expectedSize) throw new Error("上传内容超过声明大小");
+            if (chunk.length > 0) {
+                await writeTempChunkAtAsync(handle, chunk, received - chunk.length);
+                if (hasher) hasher.update(chunk);
+            }
+        }
+        await handle.close();
+        handle = null;
+        return {received, ...(hasher ? {sha256: hasher.hex()} : {})};
+    } catch (e) {
+        if (handle) {
+            try { await handle.close(); } catch { /* 忽略 */ }
+        }
+        throw e;
+    }
+}
+
+/**
+ * 0.6.681：浏览器端分片/断点续传上传改为异步流式写入与异步整文件校验，
+ * 保留 offset 不一致/超限错误语义（错误对象携带已写入偏移 received）与同步回退。
+ */
+async function streamLocalSendUploadChunk(
+    req: any,
+    partAbs: string,
+    fs: any,
+    offset: number,
+    expectedSize: number,
+    verifyHash: boolean,
+): Promise<{received: number; complete: boolean; sha256?: string}> {
+    const promises = fs?.promises;
+    if (!promises || typeof promises.open !== "function" || typeof promises.mkdir !== "function" || typeof promises.stat !== "function") {
+        return streamLocalSendUploadChunkSync(req, partAbs, fs, offset, expectedSize, verifyHash);
+    }
+    let writePos = offset;
+    let handle: any = null;
+    try {
+        const dir = partAbs.slice(0, Math.max(partAbs.lastIndexOf("/"), partAbs.lastIndexOf("\\")));
+        if (dir) await promises.mkdir(dir, {recursive: true});
+        let existed = false;
+        let existing = 0;
+        try {
+            const st = await promises.stat(partAbs);
+            existed = true;
+            existing = Math.max(0, Number(st?.size) || 0);
+        } catch (e: any) {
+            if (e?.code !== "ENOENT") throw e;
+        }
+        if (existing < offset) {
+            const mismatch: any = new Error("Offset mismatch");
+            mismatch.offsetMismatch = true;
+            mismatch.received = existing;
+            try { req.resume?.(); } catch { /* 忽略 */ }
+            throw mismatch;
+        }
+        handle = await promises.open(partAbs, existed ? "r+" : "w+");
+        if (!handle || typeof handle.write !== "function" || typeof handle.truncate !== "function") {
+            try { await handle?.close?.(); } catch { /* 忽略 */ }
+            handle = null;
+            return streamLocalSendUploadChunkSync(req, partAbs, fs, offset, expectedSize, verifyHash);
+        }
+        if (existed && existing > offset) await handle.truncate(offset);
+        for await (const raw of req as any) {
+            const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as any);
+            if (writePos + chunk.length > expectedSize) throw new Error("上传内容超过声明大小");
+            if (chunk.length > 0) {
+                await writeTempChunkAtAsync(handle, chunk, writePos);
+                writePos += chunk.length;
+            }
+        }
+        await handle.close();
+        handle = null;
+        const complete = writePos === expectedSize;
+        let sha256: string | undefined;
+        if (verifyHash && complete) {
+            sha256 = await hashLocalFileAsync(fs, partAbs, expectedSize, undefined, partAbs);
+        }
+        return {received: writePos, complete, ...(sha256 ? {sha256} : {})};
+    } catch (e) {
+        if (handle) {
+            try { await handle.close(); } catch { /* 忽略 */ }
+        }
+        if (e && typeof e === "object" && (e as any).received === undefined) {
+            try { (e as any).received = writePos; } catch { /* 忽略 */ }
+        }
+        throw e;
+    }
+}
+
+function streamLocalSendUploadSync(
     req: any,
     partAbs: string,
     fs: any,
@@ -8632,7 +8761,7 @@ function streamLocalSendUpload(
  * - 已有暂存文件小于 offset：返回 offsetMismatch + received，浏览器按服务端已收偏移重发；
  * - 收满声明大小才算该文件完成；仅在完成且需要校验时读取整文件计算 SHA-256。
  */
-function streamLocalSendUploadChunk(
+function streamLocalSendUploadChunkSync(
     req: any,
     partAbs: string,
     fs: any,
@@ -17060,6 +17189,24 @@ function readFileChunk(fs: any, absPath: string, offset: number, length: number,
  * 0.6.680：异步分片读取本地文件字节。优先 fs.promises.open/FileHandle.read（不阻塞主线程），
  * 打开、读取与 finally 关闭全程复查 AbortSignal；fs.promises 不可用时回退同步 readFileChunk 并复查取消。
  */
+/**
+ * 0.6.681：私有临时传送接收分片改为异步追加写入，避免每个网络分片同步阻塞主线程；
+ * fs.promises 不可用时回退同步追加，保持原有错误语义。
+ */
+async function appendTempFileChunkAsync(fs: any, absPath: string, chunk: Buffer, label?: string): Promise<void> {
+    const promises = fs?.promises;
+    if (!promises || typeof promises.appendFile !== "function") {
+        fs.appendFileSync(absPath, chunk);
+        return;
+    }
+    try {
+        await promises.appendFile(absPath, chunk);
+    } catch (e) {
+        const detail = String((e as any)?.message || e || "").trim();
+        throw new Error(`无法写入临时文件「${label || absPath}」${detail ? `: ${detail}` : ""}`);
+    }
+}
+
 async function readFileChunkAsync(
     fs: any,
     absPath: string,
@@ -19437,6 +19584,155 @@ export async function lanTempChunkReadAsync0680ForTest(): Promise<any> {
             {fb1Match: fb1.equals(pattern.subarray(0, 64)), fb2Match: fb2.equals(pattern.subarray(LAN_TEMP_CHUNK_BYTES, LAN_TEMP_CHUNK_BYTES + 32)), fallbackPreAborted});
     } catch (e: any) {
         checks.push({name: "chunk0680_exception", ok: false, detail: String(e?.stack || e)});
+    } finally {
+        if (tmpDir) {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+
+export async function lanTempReceiveAsync0681ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("receive_async_api_ready",
+        typeof streamLocalSendUpload === "function" && streamLocalSendUpload.length >= 5
+        && typeof streamLocalSendUploadChunk === "function" && streamLocalSendUploadChunk.length >= 6
+        && typeof appendTempFileChunkAsync === "function" && appendTempFileChunkAsync.length >= 3
+        && typeof streamLocalSendUploadSync === "function" && typeof streamLocalSendUploadChunkSync === "function",
+        {fullType: typeof streamLocalSendUpload, fullArity: typeof streamLocalSendUpload === "function" ? streamLocalSendUpload.length : -1,
+            chunkType: typeof streamLocalSendUploadChunk, chunkArity: typeof streamLocalSendUploadChunk === "function" ? streamLocalSendUploadChunk.length : -1,
+            appendType: typeof appendTempFileChunkAsync, appendArity: typeof appendTempFileChunkAsync === "function" ? appendTempFileChunkAsync.length : -1});
+
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，接收异步写入磁盘用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    const {Readable} = req("stream");
+    const crypto = req("crypto");
+    const sha256 = (buf: Buffer): string => crypto.createHash("sha256").update(buf).digest("hex");
+    let tmpDir = "";
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-recv0681-"));
+
+        // 1) 整文件流式上传：异步写入不阻塞事件循环（0ms 定时器先触发），内容与 SHA-256 正确且句柄已关闭。
+        const total = LAN_TEMP_CHUNK_BYTES + 1234;
+        const pattern = Buffer.alloc(total, 0x3c);
+        pattern.writeUInt32LE(0x11223344, 0);
+        pattern.writeUInt32LE(0x55667788, 1024 * 1024 - 4);
+        pattern.writeUInt32LE(0x99aabbcc, LAN_TEMP_CHUNK_BYTES);
+        pattern.writeUInt32LE(0xddeeff00, total - 4);
+        const fullPath = pathMod.join(tmpDir, "full.bin");
+        let fullTimerFired = false;
+        const ft = setTimeout(() => { fullTimerFired = true; }, 0);
+        const fullRes = await streamLocalSendUpload(
+            Readable.from([pattern.subarray(0, 1024 * 1024), pattern.subarray(1024 * 1024)]),
+            fullPath, fs, total, true,
+        );
+        clearTimeout(ft);
+        const fullActual = fs.readFileSync(fullPath);
+        let fullHandleClosed = false;
+        try {
+            fs.renameSync(fullPath, fullPath + ".moved");
+            fs.renameSync(fullPath + ".moved", fullPath);
+            fullHandleClosed = true;
+        } catch { /* 句柄未关闭时 Windows rename 会失败 */ }
+        rec("stream_full_async_yields_and_hash",
+            fullTimerFired && fullHandleClosed && fullRes.received === total
+            && fullRes.sha256 === sha256(pattern) && fullActual.equals(pattern),
+            {fullTimerFired, fullHandleClosed, received: fullRes.received, size: total, shaMatch: fullRes.sha256 === sha256(pattern), contentMatch: fullActual.equals(pattern)});
+
+        // 2) 分片续传：从已有偏移追加、完整后异步整文件校验；未收满时 complete=false 且不计算校验和。
+        const chunkPath = pathMod.join(tmpDir, "chunk.bin");
+        fs.writeFileSync(chunkPath, Buffer.from("ABCD"));
+        const resumeRes = await streamLocalSendUploadChunk(
+            Readable.from([Buffer.from("EF"), Buffer.from("GH")]),
+            chunkPath, fs, 4, 8, true,
+        );
+        const expectedChunkSha = sha256(Buffer.from("ABCDEFGH"));
+        const resumeActual = fs.readFileSync(chunkPath);
+        const partialRes = await streamLocalSendUploadChunk(
+            Readable.from([Buffer.from("IJ")]),
+            chunkPath, fs, 8, 12, true,
+        );
+        const partialActual = fs.readFileSync(chunkPath);
+        rec("stream_chunk_resume_hash_and_partial",
+            resumeRes.received === 8 && resumeRes.complete === true && resumeRes.sha256 === expectedChunkSha
+            && resumeActual.equals(Buffer.from("ABCDEFGH"))
+            && partialRes.received === 10 && partialRes.complete === false && !partialRes.sha256
+            && partialActual.equals(Buffer.from("ABCDEFGHIJ")),
+            {resume: resumeRes, resumeActual: resumeActual.toString(), partial: partialRes, partialActual: partialActual.toString()});
+
+        // 3) 偏移不一致与超限错误语义保持：offsetMismatch.received=已有大小，超限错误携带当前已写偏移。
+        fs.writeFileSync(chunkPath, Buffer.from("ABC"));
+        let mismatch: any = null;
+        try {
+            await streamLocalSendUploadChunk(Readable.from([Buffer.from("X")]), chunkPath, fs, 8, 12, false);
+        } catch (e: any) {
+            mismatch = e;
+        }
+        const overPath = pathMod.join(tmpDir, "over.bin");
+        let overErr: any = null;
+        try {
+            await streamLocalSendUploadChunk(Readable.from([Buffer.from("1234")]), overPath, fs, 0, 3, false);
+        } catch (e: any) {
+            overErr = e;
+        }
+        rec("stream_chunk_mismatch_and_oversize",
+            mismatch?.offsetMismatch === true && mismatch?.received === 3
+            && String(overErr?.message || "").includes("上传内容超过声明大小") && overErr?.received === 0,
+            {mismatch: mismatch ? {offsetMismatch: mismatch.offsetMismatch, received: mismatch.received, message: mismatch.message} : null,
+                overErr: overErr ? {message: overErr.message, received: overErr.received} : null});
+
+        // 4) 私有临时传送分片异步追加：让出事件循环并正确追加；fs.promises 缺失时回退同步追加；写入失败带文件标签。
+        const appendPath = pathMod.join(tmpDir, "append.txt");
+        let appendTimerFired = false;
+        const at = setTimeout(() => { appendTimerFired = true; }, 0);
+        await appendTempFileChunkAsync(fs, appendPath, Buffer.from("hello"), "append.txt");
+        await appendTempFileChunkAsync(fs, appendPath, Buffer.from(" world"), "append.txt");
+        clearTimeout(at);
+        const appendFake = {appendFileSync: fs.appendFileSync.bind(fs)};
+        await appendTempFileChunkAsync(appendFake, appendPath, Buffer.from("!"), "append.txt");
+        const appendActual = fs.readFileSync(appendPath, "utf8");
+        let appendErrMsg = "";
+        try {
+            await appendTempFileChunkAsync(fs, pathMod.join(tmpDir, "missing-dir", "x.part"), Buffer.from("x"), "missing/x.part");
+        } catch (e: any) {
+            appendErrMsg = String(e?.message || "");
+        }
+        rec("private_append_async_and_fallback",
+            appendTimerFired && appendActual === "hello world!"
+            && appendErrMsg.includes("无法写入临时文件") && appendErrMsg.includes("missing/x.part"),
+            {appendTimerFired, appendActual, appendErrMsg});
+
+        // 5) fs.promises 不可用时回退同步实现：整文件与分片续传均保持内容、大小、SHA-256 一致。
+        const fakeFull = {
+            mkdirSync: fs.mkdirSync.bind(fs), rmSync: fs.rmSync.bind(fs), openSync: fs.openSync.bind(fs),
+            writeSync: fs.writeSync.bind(fs), closeSync: fs.closeSync.bind(fs),
+        };
+        const fallbackPath = pathMod.join(tmpDir, "fallback-full.bin");
+        const fbFull = await streamLocalSendUpload(Readable.from([Buffer.from("he"), Buffer.from("llo")]), fallbackPath, fakeFull, 5, true);
+        const fakeChunk = {
+            mkdirSync: fs.mkdirSync.bind(fs), existsSync: fs.existsSync.bind(fs), statSync: fs.statSync.bind(fs),
+            truncateSync: fs.truncateSync.bind(fs), openSync: fs.openSync.bind(fs), writeSync: fs.writeSync.bind(fs),
+            closeSync: fs.closeSync.bind(fs), readSync: fs.readSync.bind(fs),
+        };
+        const fallbackChunkPath = pathMod.join(tmpDir, "fallback-chunk.bin");
+        fs.writeFileSync(fallbackChunkPath, Buffer.from("AB"));
+        const fbChunk = await streamLocalSendUploadChunk(Readable.from([Buffer.from("CD")]), fallbackChunkPath, fakeChunk, 2, 4, true);
+        rec("stream_sync_fallback",
+            fbFull.received === 5 && fbFull.sha256 === sha256(Buffer.from("hello"))
+            && fs.readFileSync(fallbackPath, "utf8") === "hello"
+            && fbChunk.received === 4 && fbChunk.complete === true && fbChunk.sha256 === sha256(Buffer.from("ABCD"))
+            && fs.readFileSync(fallbackChunkPath, "utf8") === "ABCD",
+            {fbFull, fbChunk, fullContent: fs.readFileSync(fallbackPath, "utf8"), chunkContent: fs.readFileSync(fallbackChunkPath, "utf8")});
+    } catch (e: any) {
+        checks.push({name: "receive0681_exception", ok: false, detail: String(e?.stack || e)});
     } finally {
         if (tmpDir) {
             try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }

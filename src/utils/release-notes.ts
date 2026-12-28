@@ -252,6 +252,18 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.681",
+        title: "临时接收流式写入与校验异步化",
+        body: [
+            "- 参考 Syncthing / LocalSend 的异步流式传输与可取消行为（本次审计 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 581a252fd / 41437745c、LocalSend c9c3e3fc0 / 0ec50e582，上游无新增可迁移功能提交，本轮为插件自身审计）：0.6.676~0.6.680 已让发送侧扫描/预检/读盘异步化，但接收侧磁盘写入与校验仍大量使用同步接口——LocalSend v2 整文件与分片上传通过 `openSync/writeSync/truncateSync/closeSync` 写盘，分片收满后同步 `readSync` 整文件计算 SHA-256；私有 `/api/lan-sync/temp/upload` 每个分片仍 `appendFileSync`，大文件或慢速链路会阻塞主线程",
+            "- LocalSend v2 整文件上传 `streamLocalSendUpload` 改为异步函数：使用 `fs.promises.open` 与 `FileHandle.write` 循环写满（新增 `writeTempChunkAtAsync`），通过 `for await (const chunk of req)` 异步迭代接收请求体（天然背压且不阻塞事件循环），流式校验声明大小并更新 SHA-256；成功或失败均 `await handle.close()` 关闭句柄；`fs.promises` 不可用时回退同步实现 `streamLocalSendUploadSync`",
+            "- LocalSend v2 分片/断点续传上传 `streamLocalSendUploadChunk` 改为异步：`fs.promises.stat/mkdir/open/truncate` 与按偏移写入，保留「Offset mismatch」(`offsetMismatch.received`)、超限「上传内容超过声明大小」与错误对象携带已写偏移 `received` 语义；收满需要校验时调用 `hashLocalFileAsync` 异步分片读取整文件计算 SHA-256，不再同步读盘；`fs.promises` 不可用时回退 `streamLocalSendUploadChunkSync`",
+            "- 新增 `appendTempFileChunkAsync`：私有临时传送 `/api/lan-sync/temp/upload` 接收分片改用 `fs.promises.appendFile` 异步追加（失败包装为「无法写入临时文件」并带文件标签），`fs.promises` 不可用时回退 `appendFileSync`",
+            "- 新增 `lanTempReceiveAsync0681ForTest` / `lanTempReceiveAsync0681ForTestHook` 自检（桌面 6 项、移动端 1 项）：覆盖 API 形态、整文件异步流式写入/事件循环让出/SHA-256 与句柄关闭、分片续传与未收满状态、偏移不一致与超限错误语义、私有临时传送异步追加/同步回退/错误标签、`fs.promises` 缺失时整文件与分片同步回退",
+            "- 全部改动并入现有 `src/api/lan-sync-temp.ts` 与 `src/index.ts`，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.680",
         title: "临时发送分片读取异步化与可取消",
         body: [
