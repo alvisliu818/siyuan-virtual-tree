@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.727",
+        title: "首片准备与写前取消复查",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 取消后不得继续写入与落盘语义（复核参考仓库无新增可迁移提交）：0.6.726 保护了收尾终态，但首个分片到达后准备暂存目录仍是异步等待：桌面私有上传与移动端代理在 await 后无条件把状态写回 receiving，期间取消会被复活并继续写首片；桌面私有上传在磁盘检查/限速/重建暂存与边界校验后、接收目录解析后仍会继续写入或落盘；LocalSend v2 在暂存准备、根校验/磁盘检查后没有写前复查，且在解析接收目录、同名探测与根边界校验后没有落盘前复查，取消后仍会移入目标目录",
+            "- 修复：src/api/lan-sync-temp.ts 新增 beginTempIncomingReceiving（仅活动会话把 accepted 推进为 receiving，终态/裁剪/替换返回 false）与 isLocalSendUploadSessionLive（拆除 discardCancelledUpload 内的会话判定以复用测试）：桌面私有上传在 tempDirReady 后、磁盘检查/限速后、暂存重建与边界校验后、写入分片前及解析接收目录后复查，失效则清理暂存并返回 409；移动端代理在共享目录准备后、限速/共享暂存重建后写前复查并返回 409；LocalSend v2 在 tempDirReady 后、限速/磁盘检查后开始流式写入前与落盘改名之前统一走 discardCancelledUpload，取消后丢弃暂存并返回 409",
+            "- 测试钩子：新增 lanTempPreWriteCancelGuard0727ForTestHook（桌面与移动端均 14 项：live_accepted_transitions_receiving、live_receiving_stays_receiving、cancelled_begin_rejected、expired_begin_rejected、failed_begin_rejected、removed_begin_rejected、replaced_begin_rejected、accepted_cancel_during_await_not_revived、localsend_accepted_live、localsend_receiving_live、localsend_completed_idempotent_retry_live、localsend_completed_not_live_for_new_upload、localsend_cancelled_dead、localsend_removed_dead）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.726",
         title: "临时接收收尾与异步接受终态保护",
         body: [
