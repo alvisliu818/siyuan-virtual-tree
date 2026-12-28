@@ -252,6 +252,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.668",
+        title: "无法打开已接收/所选文件提示弹窗（参考 LocalSend CannotOpenFileDialog）",
+        body: [
+            "- 参考 LocalSend app/lib/widget/dialogs/cannot_open_file_dialog.dart：此前接收历史「打开文件」/详情弹窗「打开文件」、发送清单「打开」与各类「打开目录」直接调用系统默认应用并丢弃 Electron openPath 返回的错误，文件被移动/删除或缺少默认应用时没有任何提示。本轮新增 openLanTempReceiveFolderResult 统一检查路径是否存在并返回 openPath 错误或 showItemInFolder 调用异常，原 openLanTempReceiveFolder 保留并复用该实现",
+            "- 新增「无法打开文件」公共弹窗（openLanTempCannotOpenFileDialog，data-lan-cannot-open-dialog / data-cannot-open-path / data-cannot-open-reason / data-cannot-open-missing）：展示文件名、完整路径与系统原因，路径不存在时提示可能已被移动或删除；提供「复制路径」「打开所在文件夹」（失败提示原因）；从接收历史打开文件时可「从历史移除」（只删本机历史、不删除文件，并即时刷新历史列表/关闭详情弹窗），以及「关闭」",
+            "- 接收历史行与详情弹窗的打开文件/打开文件夹、清空/打开接收目录、接收目录按钮、自定义网页模板目录、发送清单已选路径「打开」与接收完成项「打开目录」均改为按结果显示错误，不再静默失败；全部改动并入现有 src/ 与样式，未新增模块目录或独立插件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.667",
         title: "局域网互传证书身份管理弹窗（参考 LocalSend SecurityDebugPage / VerifyPage）",
         body: [

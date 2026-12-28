@@ -73,7 +73,7 @@ import {
     listLanTempWebDownloadRequests,
     listLanTempTransfers,
     normalizeLanTempPin,
-    openLanTempReceiveFolder,
+    openLanTempReceiveFolderResult,
     parseLanTempConnectionString,
     parseLanTempLocalSendAddress,
     rejectLanTempTransfer,
@@ -399,8 +399,13 @@ async function copyLanTempText(text: string, okMsg: string, fallbackLabel: strin
     }
 }
 
+export interface LanTempHistoryInfoDialogOptions {
+    plugin?: any;
+    onHistoryChanged?: () => void;
+}
+
 /** 接收历史单条详情弹窗（参考 LocalSend FileInfoDialog + ReceiveHistoryPage：文件名/路径/大小/来源/时间/校验信息，并可复制文本/链接/打开文件）。 */
-export function openLanTempHistoryInfoDialog(entry: LanTempHistoryEntry): Dialog | null {
+export function openLanTempHistoryInfoDialog(entry: LanTempHistoryEntry, opts: LanTempHistoryInfoDialogOptions = {}): Dialog | null {
     if (!entry) return null;
     if (activeHistoryInfoDialog) {
         const prev = activeHistoryInfoDialog;
@@ -455,12 +460,25 @@ export function openLanTempHistoryInfoDialog(entry: LanTempHistoryEntry): Dialog
             showMessage(`移动端保存路径：${filePath}`, 3500, "info");
             return;
         }
-        if (!filePath) return;
-        await openLanTempReceiveFolder(filePath, true);
+        if (!filePath) {
+            showMessage("该历史条目没有保存路径", 2500, "info");
+            return;
+        }
+        const result = await openLanTempReceiveFolderResult(filePath, true);
+        if (!result.ok) {
+            openLanTempCannotOpenFileDialog(filePath, result.error, {
+                missing: result.missing,
+                entry,
+                plugin: opts.plugin,
+                onHistoryChanged: opts.onHistoryChanged,
+                onRemoved: close,
+            });
+        }
     });
     modal.element.querySelector("#syfe-lanhistinfo-openfolder")?.addEventListener("click", async () => {
         if (!filePath || mobile) return;
-        await openLanTempReceiveFolder(filePath);
+        const result = await openLanTempReceiveFolderResult(filePath);
+        if (!result.ok) showMessage(`无法打开所在文件夹：${result.error}`, 3500, "error");
     });
     return modal;
 }
@@ -480,6 +498,135 @@ export function readLanTempHistoryInfoSnapshot(): {open: boolean; id?: string; k
         id: String(root.dataset.historyId || ""),
         kind: String(root.dataset.historyKind || ""),
         rows,
+    };
+}
+
+export interface LanTempCannotOpenFileDialogOptions {
+    missing?: boolean;
+    title?: string;
+    subject?: string;
+    entry?: LanTempHistoryEntry;
+    plugin?: any;
+    onHistoryChanged?: () => void;
+    onRemoved?: () => void;
+}
+
+let activeCannotOpenFileDialog: Dialog | null = null;
+
+function closeActiveCannotOpenFileDialog(): void {
+    const prev = activeCannotOpenFileDialog;
+    activeCannotOpenFileDialog = null;
+    try { prev?.destroy(); } catch { /* 忽略 */ }
+}
+
+function lanTempParentPath(target: string): string {
+    try {
+        const path = getNativeRequire()?.("path");
+        if (path?.dirname) return String(path.dirname(target));
+    } catch { /* 忽略 */ }
+    const idx = Math.max(target.lastIndexOf("/"), target.lastIndexOf("\\"));
+    return idx > 0 ? target.slice(0, idx) : target;
+}
+
+/**
+ * 无法打开已接收/所选文件提示弹窗（参考 LocalSend CannotOpenFileDialog）：
+ * 展示文件路径与系统返回原因；可复制路径、打开所在文件夹，接收历史条目可移除本机历史（不删除文件）。
+ */
+export function openLanTempCannotOpenFileDialog(filePath: string, reason: string, opts: LanTempCannotOpenFileDialogOptions = {}): Dialog | null {
+    closeActiveCannotOpenFileDialog();
+    const target = String(filePath || "");
+    const why = String(reason || "").trim() || "系统未能打开该文件";
+    const title = String(opts.title || "无法打开文件");
+    const subject = String(opts.subject || "文件");
+    const fileName = target.split(/[\\/]/).filter(Boolean).pop() || target || "（未知）";
+    const missing = opts.missing === true;
+    const entry = opts.entry;
+    const hint = missing
+        ? `该${subject}已不存在，可能已被移动或删除。`
+        : `可能是本机缺少可打开该${subject}的默认应用，或系统暂时无法调用它。`;
+    const modal = new Dialog({
+        title,
+        width: "580px",
+        height: "380px",
+        content: `<div class="b3-dialog__content syfe-lancannotopen" data-lan-cannot-open-dialog="1" data-cannot-open-title="${esc(title)}" data-cannot-open-path="${esc(target)}" data-cannot-open-reason="${esc(why)}" data-cannot-open-missing="${missing ? "1" : "0"}" data-cannot-open-file-name="${esc(fileName)}">
+            <div class="syfe-lancannotopen__hint">无法用系统默认应用打开该${esc(subject)}。${esc(hint)}</div>
+            <div class="syfe-lancannotopen__list">
+                <div class="syfe-lancannotopen__row" data-cannot-open-row="file">
+                    <div class="syfe-lancannotopen__label">${esc(subject)}名称</div>
+                    <div class="syfe-lancannotopen__value" data-cannot-open-value="file">${esc(fileName)}</div>
+                </div>
+                <div class="syfe-lancannotopen__row" data-cannot-open-row="path">
+                    <div class="syfe-lancannotopen__label">完整路径</div>
+                    <div class="syfe-lancannotopen__value syfe-lancannotopen__value--path" data-cannot-open-value="path">${esc(target || "（未记录）")}</div>
+                </div>
+                <div class="syfe-lancannotopen__row" data-cannot-open-row="reason">
+                    <div class="syfe-lancannotopen__label">系统原因</div>
+                    <div class="syfe-lancannotopen__value" data-cannot-open-value="reason">${esc(why)}</div>
+                </div>
+            </div>
+            <div class="syfe-lancannotopen__actions">
+                <button class="b3-button b3-button--text" id="syfe-lancannotopen-copy">复制路径</button>
+                <button class="b3-button b3-button--outline" id="syfe-lancannotopen-folder">打开所在文件夹</button>
+                ${entry ? `<button class="b3-button b3-button--outline" id="syfe-lancannotopen-remove">从历史移除</button>` : ""}
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--outline" id="syfe-lancannotopen-close">关闭</button>
+            </div>
+        </div>`,
+    });
+    activeCannotOpenFileDialog = modal;
+    const close = (): void => {
+        if (activeCannotOpenFileDialog === modal) activeCannotOpenFileDialog = null;
+        try { modal.destroy(); } catch { /* 忽略 */ }
+    };
+    modal.element.querySelector("#syfe-lancannotopen-close")?.addEventListener("click", close);
+    modal.element.querySelector("#syfe-lancannotopen-copy")?.addEventListener("click", async () => {
+        try {
+            await navigator.clipboard.writeText(target);
+            showMessage("已复制文件路径", 2000, "info");
+        } catch {
+            showMessage(`路径：${target}`, 4500, "info");
+        }
+    });
+    modal.element.querySelector("#syfe-lancannotopen-folder")?.addEventListener("click", async () => {
+        const parent = lanTempParentPath(target);
+        if (!parent || parent === target) {
+            showMessage("无法确定所在文件夹", 2500, "error");
+            return;
+        }
+        const result = await openLanTempReceiveFolderResult(parent, true);
+        if (!result.ok) {
+            showMessage(`无法打开所在文件夹：${result.error}`, 3500, "error");
+            return;
+        }
+        close();
+        showMessage(`已打开所在文件夹：${parent}`, 2800, "info");
+    });
+    modal.element.querySelector("#syfe-lancannotopen-remove")?.addEventListener("click", () => {
+        if (!entry) return;
+        close();
+        try {
+            removeLanTempHistoryEntry(entry.id, opts.plugin);
+            opts.onRemoved?.();
+            opts.onHistoryChanged?.();
+            showMessage("已从接收历史移除（文件未删除）", 2400, "info");
+        } catch (e) {
+            showMessage(`移除失败：${(e as Error)?.message || e}`, 3500, "error");
+        }
+    });
+    return modal;
+}
+
+export function readLanTempCannotOpenFileSnapshot(): {open: boolean; title?: string; path?: string; reason?: string; missing?: boolean; fileName?: string; canRemove?: boolean} {
+    const root = activeCannotOpenFileDialog?.element?.querySelector("[data-lan-cannot-open-dialog]") as HTMLElement | null;
+    if (!activeCannotOpenFileDialog || !root || !root.isConnected || !root.closest(".b3-dialog--open")) return {open: false};
+    return {
+        open: true,
+        title: String(root.dataset.cannotOpenTitle || ""),
+        path: String(root.dataset.cannotOpenPath || ""),
+        reason: String(root.dataset.cannotOpenReason || ""),
+        missing: root.dataset.cannotOpenMissing === "1",
+        fileName: String(root.dataset.cannotOpenFileName || ""),
+        canRemove: !!root.querySelector("#syfe-lancannotopen-remove"),
     };
 }
 
@@ -3102,7 +3249,16 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         if (openBtn) {
             const idx = Number(openBtn.dataset.tempOpenPath);
             const p = Number.isInteger(idx) ? pickedPaths[idx] : "";
-            if (p && !isMobileFrontend()) await openLanTempReceiveFolder(p, true);
+            if (p && !isMobileFrontend()) {
+                const result = await openLanTempReceiveFolderResult(p, true);
+                if (!result.ok) {
+                    openLanTempCannotOpenFileDialog(p, result.error, {
+                        missing: result.missing,
+                        title: "无法打开所选项目",
+                        subject: "文件或文件夹",
+                    });
+                }
+            }
             return;
         }
         const btn = target.closest("[data-temp-remove-path]") as HTMLElement | null;
@@ -3332,7 +3488,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             showMessage(isMobileFrontend() ? "自定义网页模板仅桌面端生效" : "无法定位工作空间下的局域网同步数据目录", 3200, "error");
             return;
         }
-        await openLanTempReceiveFolder(dir, true);
+        const openResult = await openLanTempReceiveFolderResult(dir, true);
+        if (!openResult.ok) showMessage(`无法打开自定义网页模板目录：${openResult.error}`, 3500, "error");
         syncWebShareControls();
     });
     webQrBtn.addEventListener("click", () => {
@@ -3410,7 +3567,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             showMessage(`接收目录：${dir}`, 3500, "info");
             return;
         }
-        await openLanTempReceiveFolder(dir, true);
+        const result = await openLanTempReceiveFolderResult(dir, true);
+        if (!result.ok) showMessage(`无法打开接收目录：${result.error}`, 3500, "error");
     });
     q<HTMLButtonElement>("#syfe-lantemp-clear-history").addEventListener("click", () => {
         const count = listLanTempHistory(0, plugin).length;
@@ -3454,7 +3612,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         if (infoEl) {
             e.preventDefault();
-            openLanTempHistoryInfoDialog(entry);
+            openLanTempHistoryInfoDialog(entry, {plugin, onHistoryChanged: () => renderHistory(true)});
             return;
         }
         if (openLinkEl) {
@@ -3472,7 +3630,15 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 showMessage("该历史条目没有保存路径", 2500, "info");
                 return;
             }
-            await openLanTempReceiveFolder(entry.path, true);
+            const result = await openLanTempReceiveFolderResult(entry.path, true);
+            if (!result.ok) {
+                openLanTempCannotOpenFileDialog(entry.path, result.error, {
+                    missing: result.missing,
+                    entry,
+                    plugin,
+                    onHistoryChanged: () => renderHistory(true),
+                });
+            }
             return;
         }
         if (openEl) {
@@ -3481,7 +3647,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 showMessage(`移动端保存路径：${entry.path || entry.savedDir}`, 3500, "info");
                 return;
             }
-            await openLanTempReceiveFolder(entry.path || entry.savedDir);
+            const result = await openLanTempReceiveFolderResult(entry.path || entry.savedDir);
+            if (!result.ok) showMessage(`无法打开接收目录：${result.error}`, 3500, "error");
             return;
         }
         if (copyEl) {
@@ -3705,7 +3872,10 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         const openEl = target.closest("[data-temp-open]") as HTMLElement | null;
         if (openEl) {
             const view = snapshots.find(t => t.id === String(openEl.dataset.tempOpen || ""));
-            if (view) await openLanTempReceiveFolder(view.savedDir);
+            if (view) {
+                const openResult = await openLanTempReceiveFolderResult(view.savedDir);
+                if (!openResult.ok) showMessage(`无法打开接收目录：${openResult.error}`, 3500, "error");
+            }
             return;
         }
     });

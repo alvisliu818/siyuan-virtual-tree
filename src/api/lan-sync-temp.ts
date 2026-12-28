@@ -6189,29 +6189,52 @@ export function resetLanTempState(): void {
     localSendV3NonceState.lastGeneratedBytes = 0;
 }
 
-export function openLanTempReceiveFolder(pathToShow?: string, asDirectory = false): Promise<void> {
-    return new Promise(resolve => {
-        try {
-            const req = getNativeRequire();
-            if (!req) {
-                resolve();
-                return;
-            }
-            const {shell} = req("electron");
-            if (asDirectory && pathToShow && shell?.openPath) {
-                resolve(shell.openPath(pathToShow));
-                return;
-            }
-            if (pathToShow && shell?.showItemInFolder) {
-                shell.showItemInFolder(pathToShow);
-                resolve();
-                return;
-            }
-            resolve(shell?.openPath ? shell.openPath(pathToShow || "") : undefined);
-        } catch {
-            resolve();
+export interface LanTempOpenPathResult {
+    ok: boolean;
+    error: string;
+    missing?: boolean;
+}
+
+/**
+ * 打开/定位本机路径并返回结果（参考 LocalSend CannotOpenFileDialog）：
+ * 文件不存在、没有可用默认应用或 Electron 调用失败时不再静默吞掉，交由界面提示并可处理历史记录。
+ */
+export async function openLanTempReceiveFolderResult(pathToShow?: string, asDirectory = false): Promise<LanTempOpenPathResult> {
+    const target = String(pathToShow || "");
+    if (!target) return {ok: false, error: "未记录保存路径"};
+    const req = getNativeRequire();
+    if (!req) return {ok: false, error: "当前环境不支持打开本机文件"};
+    try {
+        const fs = req("fs");
+        if (fs?.existsSync && !fs.existsSync(target)) {
+            return {ok: false, missing: true, error: "文件或文件夹不存在，可能已被移动或删除"};
         }
-    });
+    } catch { /* 无法检查时继续交给系统打开，由返回值给出原因 */ }
+    try {
+        const {shell} = req("electron");
+        if (asDirectory) {
+            if (!shell?.openPath) return {ok: false, error: "当前环境不支持调用系统默认应用"};
+            const err = await shell.openPath(target);
+            if (err) return {ok: false, error: String(err)};
+            return {ok: true, error: ""};
+        }
+        if (shell?.showItemInFolder) {
+            shell.showItemInFolder(target);
+            return {ok: true, error: ""};
+        }
+        if (shell?.openPath) {
+            const err = await shell.openPath(target);
+            if (err) return {ok: false, error: String(err)};
+            return {ok: true, error: ""};
+        }
+        return {ok: false, error: "当前环境不支持定位文件"};
+    } catch (e) {
+        return {ok: false, error: String((e as Error)?.message || e || "系统调用失败")};
+    }
+}
+
+export function openLanTempReceiveFolder(pathToShow?: string, asDirectory = false): Promise<void> {
+    return openLanTempReceiveFolderResult(pathToShow, asDirectory).then(() => undefined);
 }
 
 /** 读取插件私有临时请求 JSON（参考 LocalSend d73532df：超限返回 413，且不销毁连接以便回包）。 */

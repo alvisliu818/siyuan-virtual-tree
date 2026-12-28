@@ -2680,6 +2680,68 @@
     gap: 6px;
     margin-top: auto;
 }
+/* 0.6.668：无法打开已接收/所选文件提示弹窗（参考 LocalSend CannotOpenFileDialog） */
+.syfe-lancannotopen {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 0;
+    overflow: auto;
+    padding: 14px 24px;
+    box-sizing: border-box;
+}
+.syfe-lancannotopen__hint {
+    font-size: 13px;
+    line-height: 1.65;
+    color: var(--b3-theme-on-surface);
+}
+.syfe-lancannotopen__list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    overflow: auto;
+    padding: 10px 12px;
+    border-radius: 6px;
+    background: var(--b3-theme-surface);
+    border: 1px solid var(--b3-border-color);
+}
+.syfe-lancannotopen__row {
+    display: grid;
+    grid-template-columns: 84px minmax(0, 1fr);
+    gap: 8px;
+    align-items: start;
+    font-size: 12px;
+    line-height: 1.55;
+}
+.syfe-lancannotopen__label {
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-lancannotopen__value {
+    color: var(--b3-theme-on-surface);
+    white-space: pre-wrap;
+    word-break: break-all;
+    user-select: text;
+}
+.syfe-lancannotopen__value--path {
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+}
+.syfe-lancannotopen__actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: auto;
+}
+@media (max-width: 520px) {
+    .syfe-lancannotopen {
+        padding: 10px 12px;
+    }
+    .syfe-lancannotopen__row {
+        grid-template-columns: 72px minmax(0, 1fr);
+    }
+}
 @media (max-width: 520px) {
     .syfe-lanfavdlg,
     .syfe-lanhistinfo {
