@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.667",
+        title: "局域网互传证书身份管理弹窗（参考 LocalSend SecurityDebugPage / VerifyPage）",
+        body: [
+            "- 参考 LocalSend app/lib/pages/debug/security_debug_page.dart 的 Reset 按钮与 Certificate SHA-256 fingerprint / Certificate / Private Key / Public Key 展示，以及 verify_page.dart 的本机指纹展示：把此前仅提供 API/测试钩子的自定义 HTTPS 证书能力接入设置页「局域网互传证书身份（HTTPS 互传 / 指纹）」入口，桌面端点击「管理证书身份…」（#syfe-ls-settings-temp-identity-open）打开公共弹窗（注册 lanTempIdentity 分离窗口工厂）",
+            "- 弹窗展示当前 HTTPS 身份来源（自动生成 / 自定义导入 / 自定义无效已回退）、证书 SHA-256 指纹（大写十六进制按字节冒号分隔）、证书主体、签发者、有效期、序列号、公钥算法、HTTPS 旁路监听端口与错误，查看/复制证书 PEM、公钥 PEM，按需显示并复制私钥 PEM；私钥默认隐藏且关闭弹窗不保留在页面",
+            "- 自定义导入支持证书 PEM/Base64 DER 与未加密私钥（PKCS#8 / PKCS#1 / SEC1），先校验格式、配对、有效期与密钥类型并逐项展示结果；校验通过后需在 5 秒内二次点击确认应用（防止误换身份），应用后调用 restartLocalSendHttpsServer 校验实际生效指纹并在 HTTPS 旁路启动失败时回滚上一份证书身份，成功后刷新局域网发现与组播公告；恢复自动生成身份同样二次确认并重启、刷新公告",
+            "- 所有改动并入现有 src/ 与样式文件，未新增模块目录或独立插件，界面文案不出现第三方品牌；桌面端支持证书身份弹窗，安卓端因不运行本地 HTTPS 服务端不显示该设置行",
+        ].join("\n"),
+    },
+    {
         version: "0.6.666",
         title: "网页互传独立 PIN 会话开关（参考 LocalSend WebShareDownload.pin）",
         body: [

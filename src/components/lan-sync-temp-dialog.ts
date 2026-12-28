@@ -3,7 +3,7 @@
 import {Dialog, showMessage} from "siyuan";
 import {formatLanFileSize} from "../utils/lan-links";
 import type {Plugin} from "siyuan";
-import {isLanSyncServerRunning} from "../api/lan-sync";
+import {isLanSyncServerRunning, restartLocalSendHttpsServer} from "../api/lan-sync";
 import {
     acquireLanTempUi,
     acceptLanTempTransfer,
@@ -101,7 +101,8 @@ import {
     type LanTempSendProgress,
     type LanTempTransferView,
 } from "../api/lan-sync-temp";
-import {formatLanHostForUrl, formatLanHostForDisplay, lanDeviceDisplayName, lanLocalIPv4, listLanPeers, refreshLanDiscovery, resolveLanPreferredBaseUrl} from "../api/lan-sync-discovery";
+import {formatLanHostForUrl, formatLanHostForDisplay, lanDeviceDisplayName, lanLocalIPv4, listLanPeers, refreshLanDiscovery, resolveLanPreferredBaseUrl, getLocalSendIdentityDetails, getLocalSendIdentity, validateCustomLocalSendIdentity, applyCustomLocalSendIdentity, resetLocalSendIdentity, type LocalSendCustomIdentityValidation} from "../api/lan-sync-discovery";
+import {openPluginDialog} from "./plugin-dialog";
 import {openLanFingerprintVerifyDialog, openLanQrCodeDialog, openLanTextZoomDialog, parseLanScannedQrPayload, pickAndDecodeLanQrImage} from "./lan-sync-pairing-dialog";
 import {canVerifyLanTempTargetIdentity, isLanCertificateFingerprint} from "../api/lan-sync-verify";
 import {refreshLanSyncAgentRegistration} from "../api/lan-sync-agent";
@@ -4118,5 +4119,472 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         void startedAt;
     }, 800);
+    return dialog;
+}
+
+/** 证书指纹：大写十六进制按字节加冒号显示（复制仍保留无分隔原始指纹）。 */
+function formatLanIdentityFingerprint(raw: string): string {
+    const clean = String(raw || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
+    if (!clean) return "";
+    const pairs = clean.match(/.{2}/g) || [];
+    return pairs.join(":");
+}
+
+export interface LanTempIdentityDialogSnapshot {
+    open: boolean;
+    available?: boolean;
+    fingerprint?: string;
+    fingerprintDisplay?: string;
+    source?: string;
+    custom?: boolean;
+    customConfigured?: boolean;
+    customError?: string;
+    httpsEnabled?: boolean;
+    httpsPort?: number;
+    configuredPort?: number;
+    httpsError?: string;
+    detailsText?: string;
+    certText?: string;
+    publicKeyText?: string;
+    privateKeyVisible?: boolean;
+    privateKeyText?: string;
+    certInput?: string;
+    keyInput?: string;
+    resultKind?: string;
+    resultText?: string;
+    checks?: Array<{status: string; text: string}>;
+    armed?: string;
+    busy?: boolean;
+}
+
+/** 读取证书身份弹窗当前状态（供真实界面验证使用）。 */
+export function readLanTempIdentityDialogSnapshot(): LanTempIdentityDialogSnapshot {
+    const root = document.querySelector("[data-lan-temp-identity-dialog]") as HTMLElement | null;
+    if (!root) return {open: false};
+    const q = <T extends HTMLElement>(sel: string): T | null => root.querySelector(sel) as T | null;
+    const result = q<HTMLElement>("#syfe-ls-identity-result");
+    const checks = Array.from(root.querySelectorAll<HTMLElement>("[data-identity-check-status]")).map(el => ({
+        status: String(el.dataset.identityCheckStatus || ""),
+        text: String(el.textContent || "").trim(),
+    }));
+    return {
+        open: true,
+        available: root.dataset.identityAvailable === "1",
+        fingerprint: String(root.dataset.identityFingerprint || ""),
+        fingerprintDisplay: String(q<HTMLElement>("#syfe-ls-identity-fingerprint")?.textContent || "").trim(),
+        source: String(root.dataset.identitySource || ""),
+        custom: root.dataset.identityCustom === "1",
+        customConfigured: root.dataset.identityCustomConfigured === "1",
+        customError: String(root.dataset.identityCustomError || ""),
+        httpsEnabled: root.dataset.identityHttpsEnabled === "1",
+        httpsPort: Number(root.dataset.identityHttpsPort || 0),
+        configuredPort: Number(root.dataset.identityConfiguredPort || 0),
+        httpsError: String(root.dataset.identityHttpsError || ""),
+        detailsText: String(q<HTMLElement>("#syfe-ls-identity-details")?.textContent || "").trim(),
+        certText: String(q<HTMLTextAreaElement>("#syfe-ls-identity-cert-pem")?.value || ""),
+        publicKeyText: String(q<HTMLTextAreaElement>("#syfe-ls-identity-public-pem")?.value || ""),
+        privateKeyVisible: q<HTMLElement>("#syfe-ls-identity-private-wrap")?.hidden === false,
+        privateKeyText: String(q<HTMLTextAreaElement>("#syfe-ls-identity-private-pem")?.value || ""),
+        certInput: String(q<HTMLTextAreaElement>("#syfe-ls-identity-cert-input")?.value || ""),
+        keyInput: String(q<HTMLTextAreaElement>("#syfe-ls-identity-key-input")?.value || ""),
+        resultKind: String(result?.dataset.kind || ""),
+        resultText: String(result?.textContent || "").trim(),
+        checks,
+        armed: String(root.dataset.armed || ""),
+        busy: root.dataset.busy === "1",
+    };
+}
+
+let activeTempIdentityDialog: Dialog | null = null;
+
+/**
+ * 局域网互传证书身份管理与安全信息弹窗（参考 LocalSend SecurityDebugPage / VerifyPage
+ * 与 Syncthing Android 证书变更重启校验）：
+ * - 展示当前 HTTPS 身份来源、指纹、主体/签发者/有效期/序列号/公钥类型与 HTTPS 旁路状态；
+ * - 查看/复制证书与公钥、按需显示私钥；
+ * - 粘贴自定义证书与未加密私钥，先校验再二次确认应用，重启 HTTPS 旁路并在失败时回滚；
+ * - 恢复自动生成身份。
+ */
+export function openLanTempIdentityDialog(plugin: any): Dialog | null {
+    if (!plugin) return null;
+    if (activeTempIdentityDialog && activeTempIdentityDialog.element?.isConnected) {
+        try { activeTempIdentityDialog.destroy(); } catch { /* 忽略 */ }
+    }
+    activeTempIdentityDialog = null;
+    const dialog = openPluginDialog(plugin, {
+        title: "局域网互传证书身份",
+        width: "720px",
+        height: "82vh",
+        factoryId: "lanTempIdentity",
+        className: "syfe-ls-identity-dialog",
+        content: `<div class="syfe-ls-identity" data-lan-temp-identity-dialog="1" data-identity-available="0">
+            <div class="syfe-ls-identity__section">
+                <div class="syfe-ls-identity__section-title">当前生效身份</div>
+                <div class="syfe-ls-identity__summary" id="syfe-ls-identity-details">
+                    <div class="syfe-ls-identity__source-row">
+                        <span class="syfe-ls-identity__badge" id="syfe-ls-identity-source">读取中…</span>
+                        <span class="syfe-ls-identity__hint" id="syfe-ls-identity-https-status"></span>
+                    </div>
+                    <div class="syfe-ls-identity__fp">
+                        <div class="syfe-ls-identity__label">证书 SHA-256 指纹</div>
+                        <div class="syfe-ls-identity__fingerprint" id="syfe-ls-identity-fingerprint" title="证书 SHA-256 指纹"></div>
+                    </div>
+                    <div class="syfe-ls-identity__grid" id="syfe-ls-identity-meta"></div>
+                    <div class="syfe-ls-identity__warn" id="syfe-ls-identity-custom-error" hidden></div>
+                </div>
+                <div class="syfe-ls-identity__actions">
+                    <button class="b3-button b3-button--outline" id="syfe-ls-identity-copy-fp" data-identity-action="copy-fingerprint">复制指纹</button>
+                    <button class="b3-button b3-button--outline" id="syfe-ls-identity-copy-cert" data-identity-action="copy-cert">复制证书</button>
+                    <button class="b3-button b3-button--outline" id="syfe-ls-identity-copy-pub" data-identity-action="copy-public-key">复制公钥</button>
+                    <button class="b3-button b3-button--outline" id="syfe-ls-identity-toggle-key" data-identity-action="toggle-private-key">显示私钥</button>
+                    <button class="b3-button b3-button--outline" id="syfe-ls-identity-copy-key" data-identity-action="copy-private-key" disabled>复制私钥</button>
+                </div>
+                <div class="syfe-ls-identity__pem-block">
+                    <div class="syfe-ls-identity__label">证书 PEM</div>
+                    <textarea class="b3-text-field syfe-ls-identity__pem" id="syfe-ls-identity-cert-pem" readonly spellcheck="false"></textarea>
+                </div>
+                <div class="syfe-ls-identity__pem-block">
+                    <div class="syfe-ls-identity__label">公钥 PEM</div>
+                    <textarea class="b3-text-field syfe-ls-identity__pem" id="syfe-ls-identity-public-pem" readonly spellcheck="false"></textarea>
+                </div>
+                <div class="syfe-ls-identity__pem-block" id="syfe-ls-identity-private-wrap" hidden>
+                    <div class="syfe-ls-identity__label">私钥 PEM（仅本机显示，请勿泄露）</div>
+                    <textarea class="b3-text-field syfe-ls-identity__pem" id="syfe-ls-identity-private-pem" readonly spellcheck="false"></textarea>
+                </div>
+            </div>
+            <div class="syfe-ls-identity__section">
+                <div class="syfe-ls-identity__section-title">导入自定义身份</div>
+                <div class="syfe-ls-identity__hint">支持证书 PEM / Base64 DER 与未加密私钥（PKCS#8 / PKCS#1 / SEC1），证书与私钥必须配对。应用后会更换本机证书指纹并重启 HTTPS 互传旁路；新证书无法启动时会自动回滚上一份身份。已固定旧指纹的设备需要重新确认。</div>
+                <div class="syfe-ls-identity__pem-block">
+                    <div class="syfe-ls-identity__label">自定义证书</div>
+                    <textarea class="b3-text-field syfe-ls-identity__pem" id="syfe-ls-identity-cert-input" placeholder="粘贴证书 PEM（-----BEGIN CERTIFICATE-----）或 Base64 DER" spellcheck="false"></textarea>
+                </div>
+                <div class="syfe-ls-identity__pem-block">
+                    <div class="syfe-ls-identity__label">自定义私钥</div>
+                    <textarea class="b3-text-field syfe-ls-identity__pem" id="syfe-ls-identity-key-input" placeholder="粘贴未加密私钥 PEM（-----BEGIN PRIVATE KEY-----）或 Base64 DER" spellcheck="false"></textarea>
+                </div>
+                <div class="syfe-ls-identity__actions">
+                    <button class="b3-button b3-button--outline" id="syfe-ls-identity-validate" data-identity-action="validate">校验</button>
+                    <button class="b3-button b3-button--text" id="syfe-ls-identity-apply" data-identity-action="apply">应用自定义身份</button>
+                    <button class="b3-button b3-button--cancel" id="syfe-ls-identity-reset" data-identity-action="reset">恢复自动生成身份</button>
+                </div>
+                <div class="syfe-ls-identity__result" id="syfe-ls-identity-result" data-kind=""></div>
+            </div>
+        </div>`,
+        onMount: (modal) => {
+            activeTempIdentityDialog = modal;
+            const root = modal.element.querySelector("[data-lan-temp-identity-dialog]") as HTMLElement | null;
+            if (!root) return;
+            const q = <T extends HTMLElement>(sel: string): T | null => root.querySelector(sel) as T | null;
+            const sourceEl = q<HTMLElement>("#syfe-ls-identity-source");
+            const httpsEl = q<HTMLElement>("#syfe-ls-identity-https-status");
+            const fpEl = q<HTMLElement>("#syfe-ls-identity-fingerprint");
+            const metaEl = q<HTMLElement>("#syfe-ls-identity-meta");
+            const customErrEl = q<HTMLElement>("#syfe-ls-identity-custom-error");
+            const certPem = q<HTMLTextAreaElement>("#syfe-ls-identity-cert-pem");
+            const publicPem = q<HTMLTextAreaElement>("#syfe-ls-identity-public-pem");
+            const privateWrap = q<HTMLElement>("#syfe-ls-identity-private-wrap");
+            const privatePem = q<HTMLTextAreaElement>("#syfe-ls-identity-private-pem");
+            const certInput = q<HTMLTextAreaElement>("#syfe-ls-identity-cert-input");
+            const keyInput = q<HTMLTextAreaElement>("#syfe-ls-identity-key-input");
+            const resultEl = q<HTMLElement>("#syfe-ls-identity-result");
+            const copyFpBtn = q<HTMLButtonElement>("#syfe-ls-identity-copy-fp");
+            const copyCertBtn = q<HTMLButtonElement>("#syfe-ls-identity-copy-cert");
+            const copyPubBtn = q<HTMLButtonElement>("#syfe-ls-identity-copy-pub");
+            const toggleKeyBtn = q<HTMLButtonElement>("#syfe-ls-identity-toggle-key");
+            const copyKeyBtn = q<HTMLButtonElement>("#syfe-ls-identity-copy-key");
+            const validateBtn = q<HTMLButtonElement>("#syfe-ls-identity-validate");
+            const applyBtn = q<HTMLButtonElement>("#syfe-ls-identity-apply");
+            const resetBtn = q<HTMLButtonElement>("#syfe-ls-identity-reset");
+            if (!sourceEl || !httpsEl || !fpEl || !metaEl || !customErrEl || !certPem || !publicPem || !privateWrap || !privatePem || !certInput || !keyInput || !resultEl || !copyFpBtn || !copyCertBtn || !copyPubBtn || !toggleKeyBtn || !copyKeyBtn || !validateBtn || !applyBtn || !resetBtn) return;
+
+            let privateVisible = false;
+            let applyArmed = false;
+            let resetArmed = false;
+            let busy = false;
+            let armTimer: number | undefined;
+
+            const clearArmTimer = (): void => {
+                if (armTimer !== undefined) {
+                    window.clearTimeout(armTimer);
+                    armTimer = undefined;
+                }
+            };
+            const disarm = (): void => {
+                clearArmTimer();
+                applyArmed = false;
+                resetArmed = false;
+                applyBtn.textContent = "应用自定义身份";
+                resetBtn.textContent = "恢复自动生成身份";
+                root.dataset.armed = "";
+            };
+            const setBusy = (next: boolean): void => {
+                busy = next;
+                root.dataset.busy = next ? "1" : "0";
+                validateBtn.disabled = next;
+                applyBtn.disabled = next;
+                resetBtn.disabled = next;
+            };
+            const showResultHtml = (kind: string, html: string): void => {
+                resultEl.dataset.kind = kind;
+                resultEl.innerHTML = html;
+            };
+            const showPlainResult = (kind: string, message: string): void => {
+                showResultHtml(kind, `<div class="syfe-ls-identity__result-title">${esc(message)}</div>`);
+            };
+            const checksHtml = (validation: LocalSendCustomIdentityValidation): string => {
+                const checks = Array.isArray(validation.checks) ? validation.checks : [];
+                if (!checks.length) return "";
+                return `<div class="syfe-ls-identity__checks">${checks.map(c => {
+                    const status = c.status === "pass" ? "pass" : c.status === "warn" ? "warn" : "fail";
+                    const badge = status === "pass" ? "通过" : status === "warn" ? "警告" : "失败";
+                    return `<div class="syfe-ls-identity__check syfe-ls-identity__check--${status}" data-identity-check-status="${status}">
+                        <span class="syfe-ls-identity__check-badge">${badge}</span>
+                        <span class="syfe-ls-identity__check-text">${esc(c.label)}：${esc(c.message)}</span>
+                    </div>`;
+                }).join("")}</div>`;
+            };
+            const renderValidation = (validation: LocalSendCustomIdentityValidation): void => {
+                const kind = !validation.ok ? "fail" : (validation.warnings?.length ? "warn" : "pass");
+                const fp = validation.fingerprint ? `<div class="syfe-ls-identity__result-meta">证书指纹：${esc(formatLanIdentityFingerprint(validation.fingerprint))}</div>` : "";
+                const warning = validation.ok && validation.warnings?.length ? `<div class="syfe-ls-identity__result-meta">警告：${esc(validation.warnings.join("；"))}</div>` : "";
+                const title = validation.ok
+                    ? (validation.warnings?.length ? "校验通过（存在警告）" : "校验通过")
+                    : `校验未通过：${validation.error || "证书或私钥无效"}`;
+                showResultHtml(kind, `<div class="syfe-ls-identity__result-title">${esc(title)}</div>${fp}${warning}${checksHtml(validation)}`);
+            };
+            const setPrivateVisible = (visible: boolean): void => {
+                if (visible) {
+                    const identity = getLocalSendIdentity(plugin);
+                    const key = String(identity?.keyPem || "");
+                    if (!key) {
+                        showMessage("无法读取当前私钥", 2500, "error");
+                        return;
+                    }
+                    privatePem.value = key;
+                    privateVisible = true;
+                    privateWrap.hidden = false;
+                    toggleKeyBtn.textContent = "隐藏私钥";
+                    copyKeyBtn.disabled = false;
+                } else {
+                    privatePem.value = "";
+                    privateVisible = false;
+                    privateWrap.hidden = true;
+                    toggleKeyBtn.textContent = "显示私钥";
+                    copyKeyBtn.disabled = true;
+                }
+            };
+            const renderIdentity = (): void => {
+                const details = getLocalSendIdentityDetails(plugin);
+                if (!details) {
+                    root.dataset.identityAvailable = "0";
+                    sourceEl.textContent = "当前环境不可用";
+                    httpsEl.textContent = "证书身份详情需要思源桌面端";
+                    fpEl.textContent = "";
+                    metaEl.innerHTML = "";
+                    customErrEl.hidden = true;
+                    certPem.value = "";
+                    publicPem.value = "";
+                    copyFpBtn.disabled = true;
+                    copyCertBtn.disabled = true;
+                    copyPubBtn.disabled = true;
+                    toggleKeyBtn.disabled = true;
+                    copyKeyBtn.disabled = true;
+                    validateBtn.disabled = true;
+                    applyBtn.disabled = true;
+                    resetBtn.disabled = true;
+                    root.dataset.identityFingerprint = "";
+                    root.dataset.identitySource = "";
+                    root.dataset.identityCustom = "";
+                    return;
+                }
+                root.dataset.identityAvailable = "1";
+                const fallback = !details.custom && details.customConfigured && !!details.customError;
+                const source = details.custom ? "custom" : (fallback ? "fallback" : "auto");
+                const sourceLabel = details.custom ? "自定义导入身份" : (fallback ? "自动生成（自定义身份无效，已回退）" : "自动生成身份");
+                const httpsLabel = details.httpsEnabled
+                    ? (details.httpsPort > 0
+                        ? `HTTPS 互传旁路：已监听端口 ${details.httpsPort}`
+                        : `HTTPS 互传旁路：已启用，配置端口 ${details.configuredPort}，当前未监听`)
+                    : "HTTPS 互传旁路：已关闭";
+                sourceEl.textContent = sourceLabel;
+                httpsEl.textContent = details.httpsError ? `${httpsLabel}（${details.httpsError}）` : httpsLabel;
+                fpEl.textContent = formatLanIdentityFingerprint(details.fingerprint);
+                certPem.value = details.certPem || "";
+                publicPem.value = details.publicKeyPem || "";
+                metaEl.innerHTML = [
+                    ["证书主体", details.subject || "（无）"],
+                    ["签发者", details.issuer || "（无）"],
+                    ["有效期", `${details.validFrom || "未知"} 至 ${details.validTo || "未知"}`],
+                    ["序列号", details.serialNumber || "（无）"],
+                    ["公钥算法", details.publicKeyType || "（未知）"],
+                    ["配置端口", String(details.configuredPort || "")],
+                ].map(([label, value]) => `<div class="syfe-ls-identity__meta-row"><span class="syfe-ls-identity__meta-label">${esc(label)}</span><span class="syfe-ls-identity__meta-value">${esc(value)}</span></div>`).join("");
+                if (details.customError) {
+                    customErrEl.hidden = false;
+                    customErrEl.textContent = `自定义证书无效，已回退自动生成身份：${details.customError}`;
+                } else {
+                    customErrEl.hidden = true;
+                    customErrEl.textContent = "";
+                }
+                root.dataset.identityFingerprint = details.fingerprint || "";
+                root.dataset.identitySource = source;
+                root.dataset.identityCustom = details.custom ? "1" : "0";
+                root.dataset.identityCustomConfigured = details.customConfigured ? "1" : "0";
+                root.dataset.identityCustomError = details.customError || "";
+                root.dataset.identityHttpsEnabled = details.httpsEnabled ? "1" : "0";
+                root.dataset.identityHttpsPort = String(details.httpsPort || 0);
+                root.dataset.identityConfiguredPort = String(details.configuredPort || 0);
+                root.dataset.identityHttpsError = details.httpsError || "";
+                copyFpBtn.disabled = !details.fingerprint;
+                copyCertBtn.disabled = !details.certPem;
+                copyPubBtn.disabled = !details.publicKeyPem;
+                toggleKeyBtn.disabled = false;
+                setPrivateVisible(false);
+            };
+            const armAction = (kind: "apply" | "reset"): void => {
+                clearArmTimer();
+                if (kind === "apply") {
+                    applyArmed = true;
+                    resetArmed = false;
+                    applyBtn.textContent = "确认应用自定义身份";
+                    resetBtn.textContent = "恢复自动生成身份";
+                } else {
+                    resetArmed = true;
+                    applyArmed = false;
+                    resetBtn.textContent = "确认恢复自动身份";
+                    applyBtn.textContent = "应用自定义身份";
+                }
+                root.dataset.armed = kind;
+                armTimer = window.setTimeout(() => disarm(), 5000);
+            };
+
+            copyFpBtn.addEventListener("click", () => {
+                const fp = String(root.dataset.identityFingerprint || "");
+                if (!fp) return;
+                void copyLanTempText(fp, "已复制证书指纹", "证书指纹");
+            });
+            copyCertBtn.addEventListener("click", () => {
+                if (!certPem.value) return;
+                void copyLanTempText(certPem.value, "已复制证书 PEM", "证书 PEM");
+            });
+            copyPubBtn.addEventListener("click", () => {
+                if (!publicPem.value) return;
+                void copyLanTempText(publicPem.value, "已复制公钥 PEM", "公钥 PEM");
+            });
+            toggleKeyBtn.addEventListener("click", () => setPrivateVisible(!privateVisible));
+            copyKeyBtn.addEventListener("click", () => {
+                if (!privateVisible || !privatePem.value) return;
+                void copyLanTempText(privatePem.value, "已复制私钥 PEM", "私钥 PEM");
+            });
+
+            validateBtn.addEventListener("click", () => {
+                if (busy) return;
+                disarm();
+                const checked = validateCustomLocalSendIdentity(certInput.value, keyInput.value);
+                renderValidation(checked);
+            });
+
+            applyBtn.addEventListener("click", () => {
+                if (busy) return;
+                const certRaw = certInput.value;
+                const keyRaw = keyInput.value;
+                const checked = validateCustomLocalSendIdentity(certRaw, keyRaw);
+                if (!checked.ok) {
+                    disarm();
+                    renderValidation(checked);
+                    return;
+                }
+                if (!applyArmed) {
+                    renderValidation(checked);
+                    armAction("apply");
+                    resultEl.insertAdjacentHTML("afterbegin", `<div class="syfe-ls-identity__result-note" data-identity-confirm-note="apply">将更换本机证书身份并重启 HTTPS 互传服务；已固定旧指纹的设备需要重新确认。请在 5 秒内再次点击「确认应用自定义身份」。</div>`);
+                    return;
+                }
+                disarm();
+                void (async () => {
+                    setBusy(true);
+                    showPlainResult("pending", "正在应用自定义证书并重启 HTTPS 互传服务…");
+                    try {
+                        const applied = await applyCustomLocalSendIdentity(plugin, certRaw, keyRaw);
+                        if (!applied.ok) {
+                            setBusy(false);
+                            showPlainResult("fail", `应用失败：${applied.error || "自定义证书无效"}`);
+                            renderIdentity();
+                            return;
+                        }
+                        const restarted = await restartLocalSendHttpsServer(plugin, {expectedFingerprint: applied.fingerprint || ""});
+                        refreshLanDiscovery();
+                        if (restarted.error || restarted.rolledBack) {
+                            setBusy(false);
+                            const suffix = restarted.rolledBack ? "，已恢复原证书身份" : "";
+                            showPlainResult("fail", `HTTPS 互传服务重启失败${suffix}：${restarted.error || "未知错误"}`);
+                            renderIdentity();
+                            return;
+                        }
+                        certInput.value = "";
+                        keyInput.value = "";
+                        setBusy(false);
+                        renderIdentity();
+                        const checks = checked.checks || [];
+                        const fp = applied.fingerprint ? `<div class="syfe-ls-identity__result-meta">证书指纹：${esc(formatLanIdentityFingerprint(applied.fingerprint))}</div>` : "";
+                        const msg = restarted.port > 0
+                            ? `已应用自定义证书身份并重启 HTTPS 互传服务（监听端口 ${restarted.port}）`
+                            : "已应用自定义证书身份；HTTPS 互传服务当前未监听，下次启动时生效";
+                        showResultHtml("pass", `<div class="syfe-ls-identity__result-title">${esc(msg)}</div>${fp}${checksHtml({checks} as LocalSendCustomIdentityValidation)}`);
+                    } catch (e) {
+                        setBusy(false);
+                        showPlainResult("fail", `应用失败：${String((e as Error)?.message || e).slice(0, 240)}`);
+                        renderIdentity();
+                    }
+                })();
+            });
+
+            resetBtn.addEventListener("click", () => {
+                if (busy) return;
+                if (!resetArmed) {
+                    armAction("reset");
+                    showResultHtml("warn", `<div class="syfe-ls-identity__result-title">恢复自动生成身份会清除已导入的自定义证书与私钥、更换证书指纹并重启 HTTPS 互传服务。请在 5 秒内再次点击「确认恢复自动身份」。</div>`);
+                    return;
+                }
+                disarm();
+                void (async () => {
+                    setBusy(true);
+                    showPlainResult("pending", "正在恢复自动生成证书身份并重启 HTTPS 互传服务…");
+                    try {
+                        const reset = await resetLocalSendIdentity(plugin);
+                        if (!reset.ok) {
+                            setBusy(false);
+                            showPlainResult("fail", `恢复失败：${reset.error || "未知错误"}`);
+                            return;
+                        }
+                        const restarted = await restartLocalSendHttpsServer(plugin, {expectedFingerprint: reset.fingerprint || "", identityKind: "auto"});
+                        refreshLanDiscovery();
+                        certInput.value = "";
+                        keyInput.value = "";
+                        setBusy(false);
+                        renderIdentity();
+                        if (restarted.error || restarted.rolledBack) {
+                            showPlainResult("fail", `已生成新的自动身份，但 HTTPS 互传服务重启失败：${restarted.error || "未知错误"}`);
+                            return;
+                        }
+                        const msg = restarted.port > 0
+                            ? `已恢复自动生成身份并重启 HTTPS 互传服务（监听端口 ${restarted.port}）`
+                            : "已恢复自动生成身份；HTTPS 互传服务当前未监听，下次启动时生效";
+                        const fp = reset.fingerprint ? `<div class="syfe-ls-identity__result-meta">证书指纹：${esc(formatLanIdentityFingerprint(reset.fingerprint))}</div>` : "";
+                        showResultHtml("pass", `<div class="syfe-ls-identity__result-title">${esc(msg)}</div>${fp}`);
+                    } catch (e) {
+                        setBusy(false);
+                        showPlainResult("fail", `恢复失败：${String((e as Error)?.message || e).slice(0, 240)}`);
+                        renderIdentity();
+                    }
+                })();
+            });
+
+            root.dataset.busy = "0";
+            root.dataset.armed = "";
+            renderIdentity();
+        },
+    });
     return dialog;
 }

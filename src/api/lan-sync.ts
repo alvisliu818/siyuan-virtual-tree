@@ -10275,14 +10275,31 @@ async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, li
  *  恢复上一份证书身份并重新启动（参考 Syncthing Android applyCertChangeWithVerify）。 */
 export async function restartLocalSendHttpsServer(
     plugin: PluginWithConfig,
-    opts?: {expectedFingerprint?: string},
+    opts?: {expectedFingerprint?: string; identityKind?: "custom" | "auto"},
 ): Promise<{port: number; error: string; rolledBack?: boolean; fingerprint?: string}> {
     const expected = String(opts?.expectedFingerprint || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
+    const autoExpected = opts?.identityKind === "auto";
+    const verifyExpected = async (forceReason?: string): Promise<{ok: boolean; error?: string; rolledBack?: boolean; fingerprint?: string}> => {
+        if (autoExpected) {
+            // 恢复自动生成身份后没有自定义证书可校验/回滚：只核对内存与配置中实际生效的自动指纹，
+            // 避免复用自定义证书核验逻辑时错误地尝试回滚已清除的自定义配置。
+            const current = getLocalSendIdentity(plugin);
+            const actual = String(current?.fingerprint || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
+            if (!forceReason && actual === expected) return {ok: true, fingerprint: actual};
+            return {
+                ok: false,
+                rolledBack: false,
+                fingerprint: actual || undefined,
+                error: forceReason || `自动生成证书指纹与期望不一致（期望 ${expected.slice(0, 16)}…，实际 ${actual.slice(0, 16) || "无"}…）`,
+            };
+        }
+        return ensureLocalSendIdentityApplied(plugin, expected, forceReason ? {forceReason} : undefined);
+    };
     if (!isLanSyncServerRunning()) {
         if (expected) {
-            const ensured = await ensureLocalSendIdentityApplied(plugin, expected);
+            const ensured = await verifyExpected();
             if (!ensured.ok) {
-                return {port: 0, error: ensured.error || "自定义证书未能生效", rolledBack: ensured.rolledBack === true, fingerprint: ensured.fingerprint};
+                return {port: 0, error: ensured.error || "HTTPS 证书未能生效", rolledBack: ensured.rolledBack === true, fingerprint: ensured.fingerprint};
             }
         }
         return {port: 0, error: ""};
@@ -10294,10 +10311,8 @@ export async function restartLocalSendHttpsServer(
     }
     const ep = getLocalSendHttpsEndpoint();
     if (expected) {
-        const ensured = await ensureLocalSendIdentityApplied(
-            plugin,
-            expected,
-            ep.error ? {forceReason: `HTTPS 互传旁路重启失败：${ep.error}`} : undefined,
+        const ensured = await verifyExpected(
+            ep.error ? `HTTPS 互传旁路重启失败：${ep.error}` : undefined,
         );
         if (!ensured.ok) {
             if (ensured.rolledBack === true) {
@@ -10310,12 +10325,12 @@ export async function restartLocalSendHttpsServer(
                 const extra = restoredEp.error ? `；恢复原证书后 HTTPS 旁路仍不可用：${restoredEp.error}` : "";
                 return {
                     port: restoredEp.port,
-                    error: `${ensured.error || "自定义证书未能生效，已恢复原证书身份"}${extra}`,
+                    error: `${ensured.error || "HTTPS 证书未能生效，已恢复原证书身份"}${extra}`,
                     rolledBack: true,
                     fingerprint: ensured.fingerprint,
                 };
             }
-            return {port: ep.port, error: ensured.error || "自定义证书未能生效", rolledBack: false};
+            return {port: ep.port, error: ensured.error || "HTTPS 证书未能生效", rolledBack: false, fingerprint: ensured.fingerprint};
         }
         return {port: ep.port, error: ep.error, fingerprint: ensured.fingerprint};
     }

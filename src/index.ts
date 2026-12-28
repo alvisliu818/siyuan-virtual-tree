@@ -429,7 +429,7 @@ import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {createLanTransferDockConfig, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
 import {buildLanFavoritePrefillFromPeer, createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanDeviceDiscoveryDialogWithFavorites, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
 import {openLanSendDialog} from "./components/lan-sync-send-dialog";
-import {formatLanTempHistoryInfoRows, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempNoticeDialogSnapshot, replaceHtmlPreservingScroll, resolveLanDropFilePaths, setLanTempPickerOverrideForTest} from "./components/lan-sync-temp-dialog";
+import {formatLanTempHistoryInfoRows, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempIdentityDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempIdentityDialogSnapshot, readLanTempNoticeDialogSnapshot, replaceHtmlPreservingScroll, resolveLanDropFilePaths, setLanTempPickerOverrideForTest} from "./components/lan-sync-temp-dialog";
 import {buildLanNetworkInterfacesPreviewForTest, buildLanTroubleshootReport, openLanNetworkInterfacesDialog, openLanTroubleshootDialog, readLanNetworkInterfacesDialogSnapshot, readLanTroubleshootDialogSnapshot, openLanTransferDebugDialog, readLanTransferDebugDialogSnapshot} from "./components/lan-network-troubleshoot-dialog";
 import {
     acceptLanTempTransfer,
@@ -2158,6 +2158,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         registerDialogFactory("editingToolbarConfig", (p: any) => openEditingToolbarConfigDialog(p));
         registerDialogFactory("daemonPanel", () => openDaemonDialog());
         registerDialogFactory("lanTemp", (p: any) => openLanTempDialog(p));
+        registerDialogFactory("lanTempIdentity", (p: any) => openLanTempIdentityDialog(p));
         registerDialogFactory("diagnostics", (p: any) => openDiagnosticsDialog(p));
         registerDialogFactory("lanSync", (p: any) => openLanSyncDialog(p));
         registerDialogFactory("lanIgnoredDeletes", (p: any) => openLanIgnoredDeletesDialog(p));
@@ -22771,6 +22772,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.lanTempLocalSendHttpsPortInput.type = "text";
             this.lanTempLocalSendHttpsPortInput.placeholder = String(LS_HTTPS_DEFAULT_PORT);
             addRow("lanSync", "第三方局域网互传 HTTPS 端口", "默认 53317（与官方客户端组播发现端口一致）；修改后保存设置会自动重启局域网服务端与 HTTPS 旁路", this.lanTempLocalSendHttpsPortInput);
+
+            const lanTempIdentityBtn = document.createElement("button");
+            lanTempIdentityBtn.id = "syfe-ls-settings-temp-identity-open";
+            lanTempIdentityBtn.type = "button";
+            lanTempIdentityBtn.className = "b3-button b3-button--outline";
+            lanTempIdentityBtn.textContent = "管理证书身份…";
+            lanTempIdentityBtn.addEventListener("click", () => {
+                openLanTempIdentityDialog(this as any);
+            });
+            addRow("lanSync", "局域网互传证书身份（HTTPS 互传 / 指纹）", "查看当前 HTTPS 互传证书身份来源、SHA-256 指纹、主体/签发者/有效期/序列号/公钥算法、HTTPS 旁路监听状态与证书/公钥 PEM；可按需显示或复制私钥。支持粘贴自定义证书与未加密私钥：先校验配对与有效期，再二次确认应用并重启 HTTPS 旁路（失败自动回滚上一份证书身份），也可恢复自动生成身份。变更身份会更换本机证书指纹，已固定旧指纹的设备需要重新确认", lanTempIdentityBtn);
 
             this.lanTempLocalSendMulticastGroupInput = document.createElement("input");
             this.lanTempLocalSendMulticastGroupInput.id = "syfe-ls-settings-temp-localsend-multicast-group";
