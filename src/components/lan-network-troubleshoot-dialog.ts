@@ -371,7 +371,7 @@ function nativePlatform(): string {
 }
 
 /** 生成当前局域网同步/临时接收的连接排障报告（服务状态、发现/网卡状态、防火墙命令与常见问题）。 */
-export function buildLanTroubleshootReport(plugin: any): LanTroubleshootReport {
+export function buildLanTroubleshootReport(plugin: any, infoOverride?: Record<string, any>): LanTroubleshootReport {
     const cfg = plugin?.config || {};
     const configuredSyncPort = Number(cfg.lanSyncPort) || 39099;
     const actualPort = lanSyncServerPort();
@@ -380,9 +380,13 @@ export function buildLanTroubleshootReport(plugin: any): LanTroubleshootReport {
     const discovery = resolveLanDiscoverySettings(cfg);
     const localSendPort = normalizeLocalSendHttpsPort(cfg.lanTempLocalSendHttpsPort);
     let info: Record<string, any> = {};
-    try {
-        if (typeof plugin?.lanTempInfo === "function") info = plugin.lanTempInfo() || {};
-    } catch { /* 忽略 */ }
+    if (infoOverride && typeof infoOverride === "object") {
+        info = infoOverride;
+    } else {
+        try {
+            if (typeof plugin?.lanTempInfo === "function") info = plugin.lanTempInfo() || {};
+        } catch { /* 忽略 */ }
+    }
     const interfaces = listLanNetworkInterfaces(cfg);
     const localAddresses = lanLocalIPv4(plugin || cfg);
     const usedIfaces = interfaces.filter(item => !item.ignored);
@@ -409,7 +413,7 @@ export function buildLanTroubleshootReport(plugin: any): LanTroubleshootReport {
             label: "临时接收",
             ok: info.receiveEnabled === true && running,
             detail: info.receiveEnabled === true
-                ? (running ? `已开启 · 接收目录 ${info.receiveDir || ""}` : "已开启，但服务端未运行")
+                ? (running ? `已开启 · 接收目录 ${info.receiveDir || ""}` : `已开启，但服务端未运行${info.receiveDir ? ` · 接收目录 ${info.receiveDir}` : ""}`)
                 : "未开启（如需接收文件请开启「允许临时接收」）",
         },
         {
@@ -452,6 +456,18 @@ export function buildLanTroubleshootReport(plugin: any): LanTroubleshootReport {
         },
     ];
     return {platform, checks, commands, tips, syncPort, discoveryPort: discovery.port, localSendPort};
+}
+
+/** 0.6.708：异步构建排障报告，优先使用插件的 lanTempInfoAsync 异步解析接收目录，避免打开/刷新排障弹窗时同步 realpath 卡界面。 */
+export async function buildLanTroubleshootReportAsync(plugin: any): Promise<LanTroubleshootReport> {
+    if (typeof plugin?.lanTempInfoAsync === "function") {
+        let info: Record<string, any> | null = null;
+        try {
+            info = await plugin.lanTempInfoAsync();
+        } catch { /* 回退同步构建 */ }
+        if (info && typeof info === "object") return buildLanTroubleshootReport(plugin, info);
+    }
+    return buildLanTroubleshootReport(plugin);
 }
 
 function runWindowsFirewallCommands(commands: string[]): Promise<void> {
@@ -510,7 +526,17 @@ export function openLanTroubleshootDialog(plugin: Plugin & {config: any}): Dialo
         activeTroubleshootDialog = null;
     }
     const mobile = isMobileFrontend();
-    let report = buildLanTroubleshootReport(plugin);
+    const hasAsyncInfo = typeof (plugin as any)?.lanTempInfoAsync === "function";
+    // 0.6.708：有 lanTempInfoAsync 时先用轻量占位报告打开弹窗，异步解析接收目录后再刷新检查项
+    let report = buildLanTroubleshootReport(
+        plugin,
+        hasAsyncInfo
+            ? {
+                receiveEnabled: plugin.config?.lanTempReceiveEnabled === true,
+                receiveDir: "正在解析…",
+            }
+            : undefined,
+    );
     const showFirewall = !mobile && report.platform === "win32";
     const modal = new Dialog({
         title: "连接排障",
@@ -560,12 +586,23 @@ export function openLanTroubleshootDialog(plugin: Plugin & {config: any}): Dialo
         errEl.textContent = msg;
         errEl.hidden = !msg;
     };
-    const refresh = (): void => {
-        report = buildLanTroubleshootReport(plugin);
+    const applyReport = (next: LanTroubleshootReport): void => {
+        if (activeTroubleshootDialog !== modal) return;
+        report = next;
         root.dataset.lanTsPlatform = report.platform;
         checksEl.innerHTML = troubleshootChecksHtml(report);
         if (cmdEl) cmdEl.textContent = report.commands.join("\n");
     };
+    const refresh = (): void => {
+        if (hasAsyncInfo) {
+            void buildLanTroubleshootReportAsync(plugin).then(applyReport).catch(() => { /* 保留旧报告 */ });
+            return;
+        }
+        applyReport(buildLanTroubleshootReport(plugin));
+    };
+    if (hasAsyncInfo) {
+        void buildLanTroubleshootReportAsync(plugin).then(applyReport).catch(() => { /* 保留占位报告 */ });
+    }
 
     q("[data-lan-ts-refresh]").addEventListener("click", () => {
         showErr("");

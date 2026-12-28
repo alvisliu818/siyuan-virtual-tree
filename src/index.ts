@@ -432,7 +432,7 @@ import {createLanTransferDockConfig, lanTransferReceiveDirUi0706ForTest, lanTran
 import {buildLanFavoritePrefillFromPeer, createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanDeviceDiscoveryDialogWithFavorites, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
 import {openLanSendDialog} from "./components/lan-sync-send-dialog";
 import {formatLanTempHistoryInfoRows, installLanTempAutoOpenPromptListener, disposeLanTempAutoOpenPromptListener, lanTempDestDialogFallback0707ForTest, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempIdentityDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempIdentityDialogSnapshot, readLanTempNoticeDialogSnapshot, replaceHtmlPreservingScroll, resolveLanDropFilePaths, setLanTempPickerOverrideForTest} from "./components/lan-sync-temp-dialog";
-import {buildLanNetworkInterfacesPreviewForTest, buildLanTroubleshootReport, openLanNetworkInterfacesDialog, openLanTroubleshootDialog, readLanNetworkInterfacesDialogSnapshot, readLanTroubleshootDialogSnapshot, openLanTransferDebugDialog, readLanTransferDebugDialogSnapshot} from "./components/lan-network-troubleshoot-dialog";
+import {buildLanNetworkInterfacesPreviewForTest, buildLanTroubleshootReport, buildLanTroubleshootReportAsync, openLanNetworkInterfacesDialog, openLanTroubleshootDialog, readLanNetworkInterfacesDialogSnapshot, readLanTroubleshootDialogSnapshot, openLanTransferDebugDialog, readLanTransferDebugDialogSnapshot} from "./components/lan-network-troubleshoot-dialog";
 import {
     acceptLanTempTransfer,
     acceptLanTempTransferAsync,
@@ -563,6 +563,7 @@ import {
     completeLanTempReceivingForTest,
     getLanTempTransfer,
     resolveLanTempReceiveDir,
+    resolveLanTempReceiveDirAsync,
     setLanTempPendingDestination,
     validateLanTempDestinationInput,
     validateLanTempSingleFileName,
@@ -12941,13 +12942,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openLanTempDialog(this as any, {tab, initialPaths});
     }
 
-    lanTempInfo(): Record<string, any> {
+    lanTempInfoForReceiveDir(receiveDir: string): Record<string, any> {
         return {
             receiveEnabled: this.config?.lanTempReceiveEnabled === true,
             autoAccept: this.config?.lanTempAutoAccept === true,
             serverRunning: isLanSyncServerRunning(),
             defaultReceiveDir: defaultLanTempReceiveDir(),
-            receiveDir: resolveLanTempReceiveDir(this),
+            receiveDir,
             connectionString: lanTempConnectionString(this),
             webShareEnabled: this.config?.lanTempWebShareEnabled === true,
             webShareAutoAccept: this.config?.lanTempWebShareAutoAccept === true,
@@ -12961,6 +12962,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             deviceModel: lanDeviceModel(this),
             supported: lanTempReceiveSupported(),
         };
+    }
+
+    lanTempInfo(): Record<string, any> {
+        return this.lanTempInfoForReceiveDir(resolveLanTempReceiveDir(this));
+    }
+
+    /** 0.6.708：异步解析接收目录的插件信息快照，供连接排障弹窗等界面热路径使用，避免同步 realpath 阻塞。 */
+    async lanTempInfoAsync(): Promise<Record<string, any>> {
+        let receiveDir = "";
+        try {
+            receiveDir = await resolveLanTempReceiveDirAsync(this);
+        } catch {
+            receiveDir = String(this.config?.lanTempReceiveDir || "");
+        }
+        return this.lanTempInfoForReceiveDir(receiveDir);
     }
 
     /** 保存网络接口过滤规则（参考 LocalSend NetworkInterfacesPage）：写入配置并同步设置页输入框，桌面端立即重启发现服务。 */
@@ -14975,6 +14991,94 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     async lanTempDestDialogFallback0707ForTestHook(): Promise<any> {
         return await lanTempDestDialogFallback0707ForTest();
+    }
+
+    /**
+     * 0.6.708：验证 lanTempInfoAsync、异步排障报告以及连接排障弹窗打开时先显示「正在解析…」再异步更新接收目录。
+     * 桌面用临时目录 junction 验证 realpath；移动端无 Node fs，仅核对异步接口就绪。
+     */
+    async lanTroubleshootAsync0708ForTestHook(): Promise<any> {
+        const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+        const rec = (name: string, pass: boolean, detail?: any): void => {
+            checks.push({name, pass: !!pass, ...(detail !== undefined ? {detail} : {})});
+        };
+        rec("troubleshoot_async_api_ready", typeof (this as any).lanTempInfoAsync === "function" && typeof buildLanTroubleshootReportAsync === "function");
+        if (isMobileFrontend()) {
+            const reason = "移动端无 Node fs，跳过连接排障弹窗真实目录异步解析用例";
+            return {skipped: true, skippedReason: reason, reason, checks, ok: checks.every(c => c.pass)};
+        }
+        const req = getNativeRequire();
+        const fs: any = req ? req("fs") : null;
+        const pathMod: any = req ? req("path") : null;
+        const os: any = req ? req("os") : null;
+        if (!fs || !pathMod || !os || typeof fs.promises?.mkdtemp !== "function" || typeof fs.promises?.rm !== "function" || typeof fs.promises?.symlink !== "function") {
+            return {skipped: true, skippedReason: "缺少 Node fs/path/os，跳过连接排障弹窗真实目录异步解析用例", checks, ok: checks.every(c => c.pass)};
+        }
+        const sleep = (ms: number): Promise<void> => new Promise<void>(resolve => setTimeout(resolve, ms));
+        const waitFor = async (fn: () => boolean, timeoutMs = 5000): Promise<boolean> => {
+            const deadline = Date.now() + timeoutMs;
+            while (Date.now() < deadline) {
+                try { if (fn()) return true; } catch { /* 继续轮询 */ }
+                await sleep(5);
+            }
+            try { return !!fn(); } catch { return false; }
+        };
+        const origDir = this.config?.lanTempReceiveDir;
+        const origEnabled = this.config?.lanTempReceiveEnabled;
+        let root = "";
+        try {
+            root = await fs.promises.mkdtemp(pathMod.join(os.tmpdir(), "syfe-ts-async-0708-"));
+            const target = pathMod.join(root, "target");
+            const link = pathMod.join(root, "link");
+            await fs.promises.mkdir(target, {recursive: true});
+            await fs.promises.symlink(target, link, "junction");
+            const expected = await fs.promises.realpath(target);
+            if (!this.config) this.config = {} as any;
+            this.config.lanTempReceiveDir = link;
+            this.config.lanTempReceiveEnabled = true;
+            const info = await this.lanTempInfoAsync();
+            rec("info_async_resolves_receive_dir", !!info && info.receiveDir === expected && info.receiveEnabled === true, {
+                receiveDir: info?.receiveDir,
+                expected,
+                link,
+            });
+            const report = await buildLanTroubleshootReportAsync(this as any);
+            const check = (report.checks || []).find(c => c.id === "temp-receive");
+            rec("report_async_uses_resolved_dir", !!check && String(check.detail || "").includes(expected), {
+                detail: check?.detail,
+                expected,
+            });
+            openLanTroubleshootDialog(this as any);
+            const snap0 = readLanTroubleshootDialogSnapshot();
+            const initialDetail = String((snap0.checks || []).find(c => c.id === "temp-receive")?.detail || "");
+            const sawPending = snap0.open === true && initialDetail.includes("正在解析…");
+            const resolved = await waitFor(() => {
+                const snap = readLanTroubleshootDialogSnapshot();
+                const detail = String((snap.checks || []).find(c => c.id === "temp-receive")?.detail || "");
+                return snap.open === true && detail.includes(expected);
+            });
+            rec("dialog_pending_then_async_resolved", sawPending && resolved, {
+                open: snap0.open,
+                initialDetail,
+                sawPending,
+                resolved,
+                finalDetail: String((readLanTroubleshootDialogSnapshot().checks || []).find(c => c.id === "temp-receive")?.detail || ""),
+                expected,
+            });
+        } catch (e) {
+            rec("troubleshoot_async_runtime", false, String((e as Error)?.message || e));
+        } finally {
+            try {
+                const closeBtn = document.querySelector(".syfe-lantrouble [data-lan-ts-close]") as HTMLElement | null;
+                closeBtn?.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true}));
+            } catch { /* 忽略 */ }
+            if (this.config) {
+                this.config.lanTempReceiveDir = origDir;
+                this.config.lanTempReceiveEnabled = origEnabled;
+            }
+            try { if (root) await fs.promises.rm(root, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+        return {skipped: false, checks, ok: checks.every(c => c.pass)};
     }
 
     /** 测试用：0.6.694 配置备份目录读写异步化与插件包装方法。 */

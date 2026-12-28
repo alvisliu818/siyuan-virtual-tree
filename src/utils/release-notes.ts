@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.708",
+        title: "连接排障弹窗接收目录异步解析",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的排障与异步目录解析行为（本期复核本地与远端参考仓库无新增可迁移提交）：打开或重新检查连接排障弹窗时，lanTempInfo() 仍同步调用 resolveLanTempReceiveDir 执行 realpath，默认接收目录位于网络盘或慢磁盘时会阻塞弹窗打开与刷新",
+            "- 插件异步快照：src/index.ts 的 lanTempInfo 拆出 lanTempInfoForReceiveDir 并新增 lanTempInfoAsync，通过 resolveLanTempReceiveDirAsync 异步解析接收目录，失败时回退配置原值；同步 lanTempInfo 保留兼容既有调用",
+            "- 排障报告与弹窗：src/components/lan-network-troubleshoot-dialog.ts 新增 buildLanTroubleshootReportAsync，优先等待插件 lanTempInfoAsync 后构建完整报告；openLanTroubleshootDialog 先用轻量占位信息（接收目录「正在解析…」）打开弹窗，再异步刷新检查项与命令，刷新按钮和接口保存后的回调也走异步报告并核对弹窗仍活动，未运行服务时也在临时接收检查中展示接收目录",
+            "- 测试钩子：新增 lanTroubleshootAsync0708ForTestHook（桌面 4 项，移动端无 Node fs 跳过真实目录解析仅核对接口就绪）：troubleshoot_async_api_ready、info_async_resolves_receive_dir、report_async_uses_resolved_dir、dialog_pending_then_async_resolved；临时目录 junction 验证 lanTempInfoAsync 返回 realpath、异步报告使用解析结果、排障弹窗打开先显示「正在解析…」再更新为 realpath 目标",
+            "- 范围：全部改动并入现有 src/components/lan-network-troubleshoot-dialog.ts 与 src/index.ts，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.707",
         title: "更改接收目录弹窗默认目录异步解析",
         body: [
