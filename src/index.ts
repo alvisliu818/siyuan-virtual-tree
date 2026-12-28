@@ -619,6 +619,7 @@ import {
     lanTempPrivateUploadConcurrency0722ForTest,
     lanTempAgentUploadConsistency0723ForTest,
     lanTempUploadCancelRace0724ForTest,
+    lanTempPostMoveCancelGuard0725ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15138,6 +15139,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.725 上传落盘后提交前取消竞态哨兵（改名/时间回写期间取消/过期/失败/裁剪/替换不提交状态）。 */
+    async lanTempPostMoveCancelGuard0725ForTestHook(): Promise<any> {
+        const map = lanTempPostMoveCancelGuard0725ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
 
     /** 测试用：0.6.724 私有临时上传取消竞态防护（存活/取消/过期/失败/完成/裁剪/替换状态判定）。 */

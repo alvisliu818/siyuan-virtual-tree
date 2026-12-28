@@ -7050,6 +7050,46 @@ export function lanTempUploadCancelRace0724ForTest(): Record<string, boolean> {
     return map;
 }
 
+/**
+ * 0.6.725：私有/LocalSend 上传落盘后提交前取消竞态哨兵测试钩子。
+ * 模拟改名与时间回写 await 期间会话状态变化，校验提交守卫会阻止写入 savedFiles/doneFiles 与覆盖终态。
+ */
+export function lanTempPostMoveCancelGuard0725ForTest(): Record<string, boolean> {
+    const make = (id: string, status = "receiving") => ({
+        id, status, files: [{rel: "a.bin", size: 4}], savedFiles: [], doneFiles: [false], stagingDir: "x",
+    }) as unknown as LanTempIncomingState;
+    const runGuard = (mutate: (st: LanTempIncomingState, id: string) => void): {blocked: boolean; saved: number; done: boolean; status: string} => {
+        const st = make("postmove-" + Math.random().toString(36).slice(2));
+        incomingTransfers.set(st.id, st);
+        const before = !isTempUploadSessionDead(st);
+        mutate(st, st.id);
+        const blocked = isTempUploadSessionDead(st);
+        if (before && !blocked) {
+            st.savedFiles.push({rel: "a.bin", path: "/x/a.bin", size: 4});
+            st.doneFiles[0] = true;
+            if (st.doneFiles.every(Boolean)) st.status = "completed";
+        }
+        incomingTransfers.delete(st.id);
+        return {blocked, saved: st.savedFiles.length, done: st.doneFiles[0], status: st.status};
+    };
+    const map: Record<string, boolean> = {};
+    const normal = runGuard(() => {});
+    map.live_normal_commit_allowed = normal.blocked === false && normal.saved === 1 && normal.done === true && normal.status === "completed";
+    const cancelled = runGuard(st => { st.status = "cancelled"; });
+    map.cancel_during_move_blocks_commit = cancelled.blocked === true && cancelled.saved === 0 && cancelled.done === false && cancelled.status === "cancelled";
+    const expired = runGuard(st => { st.status = "expired"; });
+    map.expire_during_move_blocks_commit = expired.blocked === true && expired.saved === 0 && expired.done === false && expired.status === "expired";
+    const failed = runGuard(st => { st.status = "failed"; });
+    map.fail_during_move_blocks_commit = failed.blocked === true && failed.saved === 0 && failed.done === false && failed.status === "failed";
+    const removed = runGuard((_st, id) => { incomingTransfers.delete(id); });
+    map.prune_during_move_blocks_commit = removed.blocked === true && removed.saved === 0 && removed.done === false && removed.status === "receiving";
+    const replaced = runGuard((st, id) => { incomingTransfers.set(id, make(id)); });
+    map.replace_during_move_blocks_commit = replaced.blocked === true && replaced.saved === 0 && replaced.done === false && replaced.status === "receiving";
+    const terminal = runGuard(st => { st.status = "completed"; });
+    map.terminal_before_commit_blocks_overwrite = terminal.blocked === true && terminal.saved === 0 && terminal.done === false;
+    return map;
+}
+
 function emitTempChanged(plugin: any, id: string, kind: string, state?: LanTempIncomingState): void {
     if (state && state.status !== "pending") clearIncomingPendingTimer(id);
     syncIncomingAwakeHold(state);
@@ -8807,6 +8847,12 @@ export async function handleLanTempRequest(
                 }
                 await moveIntoPlaceAsync(fs, partAbs, dest.abs, dest.overwrite);
                 await applyTempMtimeAsync(fs, dest.abs, entry.mtimeMs, entry.atimeMs, entry.mtimeNs, entry.atimeNs);
+                // 0.6.725：落盘改名/时间回写期间会话被取消或裁剪时，不再追加 savedFiles/doneFiles，也不覆盖终态。
+                if (isTempUploadSessionDead(state)) {
+                    scheduleRemoveDirQuiet(state.stagingDir);
+                    json(res, 409, {error: "Transfer cancelled", status: state.status});
+                    return;
+                }
                 const savedFile: LanTempSavedFile = {
                     rel: dest.rel, path: dest.abs, size: entry.size,
                     ...(entry.sha256 ? {sha256: entry.sha256} : {}),
@@ -12701,6 +12747,11 @@ export async function handleLocalSendRequest(
             await lanTempAssertNativePathWithinRootAsync(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
             await moveIntoPlaceAsync(fs, partAbs, dest.abs, dest.overwrite);
             await applyTempMtimeAsync(fs, dest.abs, entry.mtimeMs, entry.atimeMs, entry.mtimeNs, entry.atimeNs);
+            // 0.6.725：改名与时间回写也是 await；落盘后若会话在改名期间被取消/过期/裁剪，不得再把已取消会话写成进度/完成。
+            if (await discardCancelledUpload()) {
+                respondIfOpen(409, {error: "Transfer cancelled"});
+                return;
+            }
             if (!alreadyDone) {
                 const savedFile: LanTempSavedFile = {
                     rel: dest.rel, path: dest.abs, size: entry.size,
@@ -13092,6 +13143,11 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                 }
                 await moveIntoPlaceShared(partVPath, dest.vpath, dest.overwrite);
                 await applyTempMtimeShared(dest.vpath, entry.size, entry.mtimeMs);
+                // 0.6.725：移动端共享改名/时间回写期间会话被取消或裁剪时，不再推进 savedFiles/doneFiles 或覆盖终态。
+                if (isTempUploadSessionDead(state)) {
+                    await removeDirQuietPathAsync(state.stagingDir);
+                    return {...tempAgentError(409, "Transfer cancelled"), status: state.status};
+                }
                 const savedFile: LanTempSavedFile = {
                     rel: dest.rel, path: dest.vpath, size: entry.size,
                     ...(entry.sha256 ? {sha256: entry.sha256} : {}),

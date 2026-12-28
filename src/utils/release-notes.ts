@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.725",
+        title: "落盘后提交前取消竞态收口",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 取消后不得继续提交语义（复核参考仓库无新增可迁移提交）：0.6.724 补齐了改名落盘前的会话存活复查，但改名 moveIntoPlace 与时间回写 applyTempMtime 本身也是异步 await；若取消/过期/裁剪发生在落盘与时间回写期间，LocalSend v2、桌面私有上传与移动端代理上传恢复后仍会追加 savedFiles/doneFiles、写接收历史并把 cancelled 会话覆盖为 completed",
+            "- 修复：src/api/lan-sync-temp.ts 在三条上传路径的 applyTempMtime 之后、追加 savedFiles/doneFiles 与接收历史之前再次复查：LocalSend v2 复用 discardCancelledUpload（失效清理并返回 409），桌面私有上传用 isTempUploadSessionDead（清理暂存并返回 409），移动端代理同样复查并返回 409 Transfer cancelled；被取消会话不再追加已保存文件、不改 doneFiles、不覆盖终态",
+            "- 测试钩子：新增 lanTempPostMoveCancelGuard0725ForTestHook（桌面与移动端均 7 项：live_normal_commit_allowed、cancel_during_move_blocks_commit、expire_during_move_blocks_commit、fail_during_move_blocks_commit、prune_during_move_blocks_commit、replace_during_move_blocks_commit、terminal_before_commit_blocks_overwrite）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.724",
         title: "私有临时上传取消竞态防护",
         body: [
