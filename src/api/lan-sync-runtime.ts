@@ -59,7 +59,7 @@ import {applySwitchedAddressToLinks} from "../utils/lan-auto-switch";
 import {detailLog} from "../utils/lan-detail-log";
 // 局域网同步不写内容版本(见 runLanSync 内 contentHooks 注释)
 import {notifyAgentSynced, resolveLanSyncReconnectIntervalMs} from "./lan-sync-agent";
-import {clearDetailLog, detailEntries} from "../utils/lan-detail-log";
+import {clearDetailLogAsync, detailEntries} from "../utils/lan-detail-log";
 import {readDaemonInfo} from "../utils/daemon-client";
 import {noteLanSystemError} from "./lan-sync-stats";
 
@@ -3163,7 +3163,8 @@ export async function clearLanDetailLog(plugin: PluginWithConfig): Promise<void>
             await discardFetchResponseBody(resp);
         } catch { /* 忽略 */ }
     }
-    clearDetailLog();
+    // 0.6.700：异步清空本进程环形缓冲与落盘文件，等旧批次落盘结束后再截断，避免旧日志回写或阻塞界面
+    await clearDetailLogAsync();
 }
 
 /** 0.6.696 自检：实时监听元数据异步判定与根目录异步检查（桌面 4 项、移动端 1 项）。 */

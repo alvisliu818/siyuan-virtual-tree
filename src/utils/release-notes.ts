@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.700",
+        title: "详细日志启动回填与清空异步化",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的异步 IO 行为（本次复核 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 本地 581a252fd / 远端 41437745c、LocalSend 本地 c9c3e3fc0 / 远端 0ec50e582，上游无新增可迁移提交，本轮为插件自身审计）：后台守护进程启动时同步 seedDetailLogFromFile 读取最多 16MB 的 lan-detail.log 会阻塞启动；清空详细日志 clearDetailLog 仍用同步 writeFileSync，且与已启动/进行中的异步 flushFile 存在竞态——已拼接待写批次可能在清空后追加回来，把刚清的日志写回",
+            "- 启动回填异步化：src/utils/lan-detail-log.ts 新增 seedDetailLogFromFileAsync(workspaceDir, opts?)（优先 fs.promises.access/readFile，缺失 promises 时同步回退，保留同步 seedDetailLogFromFile 兼容），支持 mergeLive 在回填等待期间保留新进入内存环的日志并排在旧文件日志之后；src/daemon/main.ts 启动改为登记 detailLogSeed 不阻塞服务启动，/lan-sync/log GET 与 /lan-sync/log/clear POST 先 await detailLogSeed，避免回填与查询/清空竞态",
+            "- 清空异步化与竞态保护：src/utils/lan-detail-log.ts 新增 clearDetailLogAsync(opts?)（优先 fs.promises.writeFile/truncate，缺失 promises 同步回退，失败静默），清空内存环与队列后等待在途 flush 结束再异步截断文件；新增 fileGeneration 代际号与 clearDepth 暂停定时落盘，旧代际 flush 在追加前后检查并终止，清空期间新日志暂存队列，截断完成后再调度落盘；保留同步 clearDetailLog 兼容并同样做旧批次二次截断；src/api/lan-sync-runtime.ts 的 clearLanDetailLog 改为 await clearDetailLogAsync",
+            "- 测试钩子：新增 lanDetailLogAsync0700ForTest 与 lanDetailLogAsync0700ForTestHook（桌面 6 项、移动端 1 项且 skipped:true）：detail_log_async_api_ready、seed_async_yields_and_merges、seed_async_merge_live_entries、seed_async_sync_fallback_and_missing、clear_async_waits_flush_and_truncates、clear_async_sync_fallback_and_errors；注入延迟 fs.promises 验证异步让出、单次读取与坏行跳过、回填期间新日志合并保留、缺失 promises 同步回退、缺失/读取异常返回 0、清空等待在途 append 后截断且旧批次不回写、异步失败静默不抛错",
+            "- 范围：全部改动并入现有 src/utils/lan-detail-log.ts、src/daemon/main.ts、src/api/lan-sync-runtime.ts 与 src/index.ts，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.699",
         title: "临时接收目标切换与并发保护异步化",
         body: [

@@ -32,7 +32,7 @@ import {OCR_ONE_SHOT_SOURCE, OCR_WORKER_SOURCE} from "../utils/ocr-scripts";
 import {getLanSyncState, isLanTaskRunning, markLanSyncEngineInDaemon, runLanSync} from "../api/lan-sync-runtime";
 import {countLanSyncReportFailures, type LanSyncTask} from "../api/lan-sync";
 import {configureLanSyncAudit, resetLanSyncVerboseLog, createLanDaemonLogWriter, LAN_DAEMON_LOG_CHUNK_BYTES, LAN_DAEMON_LOG_KEEP_BYTES, LAN_DAEMON_LOG_MAX_BYTES} from "../api/lan-sync-events";
-import {clearDetailLog, detailEntries, seedDetailLogFromFile} from "../utils/lan-detail-log";
+import {clearDetailLogAsync, detailEntries, seedDetailLogFromFileAsync} from "../utils/lan-detail-log";
 import {lanHistoryFileName, type LanHistoryDoc} from "../utils/lan-history";
 import {configureExternalStorage, lanSyncDataFolderPath} from "../utils/external-storage";
 import {UnifiedIndexService} from "./unified-index";
@@ -110,8 +110,10 @@ setLanHost({
     workspaceDir: args.workspace,
 });
 // 后台进程重启后把上一段落盘日志回填,否则「同步详细日志」页签会空白,
-// 用户会以为日志功能没了。
-seedDetailLogFromFile(args.workspace);
+// 用户会以为日志功能没了。0.6.700：改为异步回填（不阻塞启动，服务就绪前新日志合并保留），
+// 日志查询/清空路由等待回填结束后再读取或清空，避免启动竞态。
+const detailLogSeed: Promise<number> = seedDetailLogFromFileAsync(args.workspace, {mergeLive: true});
+void detailLogSeed.catch(() => undefined);
 markLanSyncEngineInDaemon();
 
 // ===== 日志（0.6.698：串行异步队列写入；超过 2MB 时异步按尾部保留最近 1MB 完整行，常量内存分块裁剪，参考 Syncthing Android b29ca0e3） =====
@@ -1590,6 +1592,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         }
         // 详细日志:引擎跑在 daemon 里,页面拿不到它的内存,只能从这里增量拉
         if (route === "/lan-sync/log" && req.method === "GET") {
+            try { await detailLogSeed; } catch { /* 回填失败不影响现有内存日志 */ }
             const taskId = url.searchParams.get("taskId") || "";
             const since = Number(url.searchParams.get("since")) || 0;
             const limit = Number(url.searchParams.get("limit")) || 5000;
@@ -1597,7 +1600,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
             return send(res, 200, {ok: true, ...detailEntries({taskId, since, limit, levels})});
         }
         if (route === "/lan-sync/log/clear" && req.method === "POST") {
-            clearDetailLog();
+            try { await detailLogSeed; } catch { /* 先等启动回填结束，避免回填把刚清空的日志又写回内存 */ }
+            await clearDetailLogAsync({workspaceDir: args.workspace});
             return send(res, 200, {ok: true});
         }
         send(res, 404, {ok: false, error: `unknown route ${route}`});
