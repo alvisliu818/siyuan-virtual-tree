@@ -3970,6 +3970,25 @@ function localSendDownloadActive(): boolean {
     }
 }
 
+function buildLocalSendAnnouncementPayload(
+    pl: any,
+    opts: {port: number; protocol: "http" | "https"; fingerprint: string; downloadActive: boolean},
+): Uint8Array | null {
+    if (!opts.port) return null;
+    const payload = JSON.stringify({
+        alias: deviceName(pl),
+        version: "2.2",
+        deviceModel: lanDeviceModel(pl),
+        deviceType: lanDeviceType(pl),
+        fingerprint: opts.fingerprint,
+        port: opts.port,
+        protocol: opts.protocol,
+        download: opts.downloadActive,
+        announce: true,
+    });
+    return new Uint8Array(new TextEncoder().encode(payload));
+}
+
 function localSendAnnouncementPacket(): Uint8Array | null {
     const downloadActive = localSendDownloadActive();
     if (pluginRef?.config?.lanTempReceiveEnabled !== true && !downloadActive) return null;
@@ -3985,19 +4004,39 @@ function localSendAnnouncementPacket(): Uint8Array | null {
             fingerprint = identity.fingerprint;
         }
     }
-    if (!port) return null;
-    const payload = JSON.stringify({
-        alias: deviceName(pluginRef),
-        version: "2.2",
-        deviceModel: lanDeviceModel(pluginRef),
-        deviceType: lanDeviceType(pluginRef),
-        fingerprint,
-        port,
-        protocol,
-        download: downloadActive,
-        announce: true,
-    });
-    return new Uint8Array(new TextEncoder().encode(payload));
+    return buildLocalSendAnnouncementPayload(pluginRef, {port, protocol, fingerprint, downloadActive});
+}
+
+/** 0.6.717：异步读取证书身份的互传发现公告构建；缓存冷/首次启用 HTTPS 时不阻塞发现与广播线程。 */
+async function localSendAnnouncementPacketAsync(pluginOverride?: any, deps?: {
+    getIdentityAsync?: (plugin?: any) => Promise<{fingerprint?: string} | null>;
+    httpsPort?: number;
+    advertisePort?: number;
+    downloadActive?: boolean;
+}): Promise<Uint8Array | null> {
+    const pl = pluginOverride !== undefined ? pluginOverride : pluginRef;
+    const downloadActive = deps && typeof deps.downloadActive === "boolean" ? deps.downloadActive : localSendDownloadActive();
+    if (pl?.config?.lanTempReceiveEnabled !== true && !downloadActive) return null;
+    if (pl?.config?.lanTempLocalSendCompat === false) return null;
+    let port = deps && typeof deps.advertisePort === "number" ? deps.advertisePort : advertisePort;
+    let protocol: "http" | "https" = "http";
+    let fingerprint = deviceId();
+    const httpsPort = deps && typeof deps.httpsPort === "number" ? deps.httpsPort : lsHttpsPort;
+    if (pl?.config?.lanTempLocalSendHttps !== false && httpsPort > 0) {
+        let identity: {fingerprint?: string} | null = null;
+        try {
+            const loader = deps?.getIdentityAsync || getLocalSendIdentityAsync;
+            identity = await loader(pl);
+        } catch {
+            identity = null;
+        }
+        if (identity) {
+            port = httpsPort;
+            protocol = "https";
+            fingerprint = String(identity.fingerprint || fingerprint);
+        }
+    }
+    return buildLocalSendAnnouncementPayload(pl, {port, protocol, fingerprint, downloadActive});
 }
 
 function broadcastMulticast(data: Uint8Array): void {
@@ -4103,11 +4142,15 @@ function sendLocalSendAnnouncementV6(data: Uint8Array): void {
     }
 }
 
-function sendLocalSendAnnouncementOnce(): void {
-    const lsPacket = localSendAnnouncementPacket();
-    if (!lsPacket) return;
-    sendLocalSendAnnouncementV4(lsPacket, localSendMulticastGroup());
-    sendLocalSendAnnouncementV6(lsPacket);
+async function sendLocalSendAnnouncementOnce(): Promise<void> {
+    try {
+        const lsPacket = await localSendAnnouncementPacketAsync();
+        if (!lsPacket) return;
+        sendLocalSendAnnouncementV4(lsPacket, localSendMulticastGroup());
+        sendLocalSendAnnouncementV6(lsPacket);
+    } catch {
+        /* 公告发送失败不影响发现主流程 */
+    }
 }
 
 function clearLocalSendAnnounceTimers(): void {
@@ -4122,7 +4165,7 @@ function scheduleLocalSendAnnouncementBurst(): void {
     for (const delay of LOCALSEND_ANNOUNCE_DELAYS_MS) {
         const timer = setTimeout(() => {
             localSendAnnounceTimers.delete(timer);
-            sendLocalSendAnnouncementOnce();
+            void sendLocalSendAnnouncementOnce();
         }, delay);
         localSendAnnounceTimers.add(timer);
     }
@@ -4154,7 +4197,7 @@ function broadcast(): void {
                 }
             }
         }
-        sendLocalSendAnnouncementOnce();
+        void sendLocalSendAnnouncementOnce();
     }
     broadcastMulticast(data);
 }
@@ -4422,7 +4465,7 @@ function startLocalSendV6Listener(dgram: any): void {
                 joined,
                 interfaces: entries.map(entry => entry.name),
             });
-            sendLocalSendAnnouncementOnce();
+            void sendLocalSendAnnouncementOnce();
         });
     } catch (e) {
         localSendV6Error = String((e as Error)?.message || e).slice(0, 200);
@@ -5077,7 +5120,7 @@ export function announceLanDiscoveryNow(): LanDiscoveryAnnounceResult {
     clearLocalSendAnnounceTimers();
     broadcast();
     // broadcast() 仅在 IPv4 监听可用时顺带发送第三方互传公告；若 IPv4 不可用但互传监听就绪，这里单独补发一次。
-    if (!ipv4 && localSend) sendLocalSendAnnouncementOnce();
+    if (!ipv4 && localSend) void sendLocalSendAnnouncementOnce();
     const parts: string[] = [];
     if (ipv4) parts.push("IPv4 广播");
     if (ipv6) parts.push(`IPv6 组播 ${multicastGroup}`);
@@ -5124,4 +5167,85 @@ export function parseLanConnectionString(text: string): ParsedLanConnection | nu
     } catch {
         return null;
     }
+}
+
+/** 0.6.717 自检：互传发现公告异步读取证书身份（不阻塞、无身份回退 HTTP、禁用时不调用加载器）。 */
+export async function localSendAnnouncementAsync0717ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+    const runTimed = async <T>(fn: () => Promise<T>): Promise<{value: T; ticks: number; elapsed: number}> => {
+        let ticks = 0;
+        const timer = setInterval(() => { ticks++; }, 2);
+        const start = Date.now();
+        try {
+            const value = await fn();
+            return {value, ticks, elapsed: Date.now() - start};
+        } finally {
+            clearInterval(timer);
+        }
+    };
+    try {
+        rec("announcement_async_api_ready",
+            typeof localSendAnnouncementPacketAsync === "function"
+            && typeof localSendAnnouncementPacket === "function"
+            && typeof sendLocalSendAnnouncementOnce === "function",
+            {asyncReady: typeof localSendAnnouncementPacketAsync === "function"});
+        const fake: any = {config: {
+            lanTempReceiveEnabled: true,
+            lanTempLocalSendCompat: true,
+            lanTempLocalSendHttps: true,
+            lanSyncDeviceName: "测试公告0717",
+        }};
+        const fp = "C".repeat(64);
+        let calls = 0;
+        const timed = await runTimed(() => localSendAnnouncementPacketAsync(fake, {
+            httpsPort: 53317,
+            advertisePort: 39099,
+            downloadActive: false,
+            getIdentityAsync: async () => {
+                calls++;
+                await delay(24);
+                return {fingerprint: fp};
+            },
+        }));
+        const parsed = timed.value ? JSON.parse(new TextDecoder().decode(timed.value)) : null;
+        rec("announcement_async_nonblocking",
+            !!parsed
+            && parsed.protocol === "https"
+            && parsed.port === 53317
+            && parsed.fingerprint === fp
+            && parsed.alias === "测试公告0717"
+            && parsed.announce === true
+            && calls === 1
+            && timed.ticks >= 2
+            && timed.elapsed >= 18,
+            {parsed, calls, ticks: timed.ticks, elapsed: timed.elapsed});
+
+        let nullCalls = 0;
+        const timedFallback = await runTimed(() => localSendAnnouncementPacketAsync(fake, {
+            httpsPort: 53318,
+            advertisePort: 39099,
+            downloadActive: false,
+            getIdentityAsync: async () => {
+                nullCalls++;
+                await delay(24);
+                return null;
+            },
+        }));
+        const fallback = timedFallback.value ? JSON.parse(new TextDecoder().decode(timedFallback.value)) : null;
+        rec("announcement_async_null_identity_fallback",
+            !!fallback
+            && fallback.protocol === "http"
+            && fallback.port === 39099
+            && typeof fallback.fingerprint === "string"
+            && fallback.fingerprint.length > 0
+            && fallback.fingerprint !== fp
+            && nullCalls === 1
+            && timedFallback.ticks >= 2,
+            {fallback, nullCalls, ticks: timedFallback.ticks, elapsed: timedFallback.elapsed});
+    } catch (e: any) {
+        rec("announcement_async_0717_exception", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: getNativeRequire() ? "desktop" : "mobile", checks};
 }

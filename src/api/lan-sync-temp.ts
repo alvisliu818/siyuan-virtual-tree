@@ -8603,8 +8603,23 @@ export async function handleLanTempRequest(
 // 直接落到现有分段/校验/历史/目录逻辑；另实现 v2.2 共享下载接口（prepare-download / download），
 // 仅在本机显式开始共享下载时声明 download:true 并放行；HTTPS 版本走独立 mTLS 旁路（requestCert + 自签证书校验 + 发现公告指纹固定）。
 
-function localSendDeviceInfo(plugin: any, tls = false): Record<string, any> {
-    const identity = tls ? getLocalSendIdentity(plugin) : null;
+interface LocalSendIdentityLoaderDeps {
+    getIdentityAsync?: (plugin?: any) => Promise<{fingerprint?: string} | null>;
+    httpsPort?: number;
+}
+
+async function loadLocalSendIdentitySafe(
+    loader: (plugin?: any) => Promise<{fingerprint?: string} | null>,
+    plugin: any,
+): Promise<{fingerprint?: string} | null> {
+    try {
+        return await loader(plugin);
+    } catch {
+        return null;
+    }
+}
+
+function buildLocalSendDeviceInfo(plugin: any, identity: {fingerprint?: string} | null): Record<string, any> {
     return {
         alias: lanDeviceDisplayName(plugin),
         version: "2.2",
@@ -8613,6 +8628,19 @@ function localSendDeviceInfo(plugin: any, tls = false): Record<string, any> {
         fingerprint: identity?.fingerprint || lanLocalDeviceId(),
         download: isLanTempDownloadShareActive(),
     };
+}
+
+function localSendDeviceInfo(plugin: any, tls = false): Record<string, any> {
+    const identity = tls ? getLocalSendIdentity(plugin) : null;
+    return buildLocalSendDeviceInfo(plugin, identity);
+}
+
+/** 0.6.717：异步读取证书身份的 DeviceInfo；缓存冷/首次启用 HTTPS 时不阻塞 HTTP 响应与发送流程。 */
+async function localSendDeviceInfoAsync(plugin: any, tls = false, deps?: LocalSendIdentityLoaderDeps): Promise<Record<string, any>> {
+    const identity = tls
+        ? await loadLocalSendIdentitySafe(deps?.getIdentityAsync || getLocalSendIdentityAsync, plugin)
+        : null;
+    return buildLocalSendDeviceInfo(plugin, identity);
 }
 
 /** 判断 LocalSend 指纹是否属于本机（HTTP 模式为设备 ID，HTTPS 模式为自签证书指纹），避免把自身探测记成对端设备。 */
@@ -8772,7 +8800,7 @@ async function handleLocalSendV3Register(
         return;
     }
     const tlsState = localSendRequestTlsState(req);
-    const info = localSendDeviceInfo(plugin, tlsState.tls);
+    const info = await localSendDeviceInfoAsync(plugin, tlsState.tls);
     const payload: Record<string, unknown> = {
         alias: info.alias,
         version: info.version,
@@ -8864,7 +8892,11 @@ function pruneLocalSendDownloadSessions(rt: LanTempDownloadRuntime): void {
     }
 }
 
-function localSendDownloadListPayload(plugin: any, share: LanTempDownloadShareInternal, sessionId: string, tls: boolean): Record<string, any> {
+function buildLocalSendDownloadListPayload(
+    share: LanTempDownloadShareInternal,
+    sessionId: string,
+    info: Record<string, any>,
+): Record<string, any> {
     const files: Record<string, any> = {};
     for (const file of share.files) {
         const withPreview = typeof file.preview === "string" && shouldLanTempEmbedDownloadPreview(share.files.length, file.fileType);
@@ -8878,7 +8910,15 @@ function localSendDownloadListPayload(plugin: any, share: LanTempDownloadShareIn
             metadata: buildLocalSendFileMetadata(file.mtimeMs || Date.now(), file.atimeMs, file.mtimeNs, file.atimeNs),
         };
     }
-    return {info: localSendDeviceInfo(plugin, tls), sessionId, files};
+    return {info, sessionId, files};
+}
+
+function localSendDownloadListPayload(plugin: any, share: LanTempDownloadShareInternal, sessionId: string, tls: boolean): Record<string, any> {
+    return buildLocalSendDownloadListPayload(share, sessionId, localSendDeviceInfo(plugin, tls));
+}
+
+async function localSendDownloadListPayloadAsync(plugin: any, share: LanTempDownloadShareInternal, sessionId: string, tls: boolean): Promise<Record<string, any>> {
+    return buildLocalSendDownloadListPayload(share, sessionId, await localSendDeviceInfoAsync(plugin, tls));
 }
 
 async function waitWebDownloadDecision(rt: LanTempDownloadRuntime, record: LanTempWebDownloadRequestInternal, res: any, share: LanTempDownloadShareInternal): Promise<boolean> {
@@ -8943,7 +8983,7 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
     if (existingSid) {
         const existing = rt.sessions.get(existingSid);
         if (existing && existing.ip === remoteAddr) {
-            json(res, 200, localSendDownloadListPayload(plugin, share, existingSid, tls));
+            json(res, 200, await localSendDownloadListPayloadAsync(plugin, share, existingSid, tls));
             return;
         }
         const existingReq = rt.requests.get(existingSid);
@@ -8954,7 +8994,7 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
                 if (rt.share === share) json(res, 403, {error: "File transfer rejected."});
                 return;
             }
-            json(res, 200, localSendDownloadListPayload(plugin, share, existingSid, tls));
+            json(res, 200, await localSendDownloadListPayloadAsync(plugin, share, existingSid, tls));
             return;
         }
     }
@@ -9010,7 +9050,7 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
         json(res, 403, {error: "Web download not initialized."});
         return;
     }
-    json(res, 200, localSendDownloadListPayload(plugin, share, sessionId, tls));
+    json(res, 200, await localSendDownloadListPayloadAsync(plugin, share, sessionId, tls));
 }
 
 /** 共享下载 Content-Disposition：同时提供 ASCII 回退 filename 与 RFC 5987 filename*（UTF-8），并清理控制字符/引号/路径分隔符。 */
@@ -11754,7 +11794,7 @@ export async function handleLocalSendRequest(
             json(res, 403, {error: "本机未开启临时接收"});
             return;
         }
-        json(res, 200, localSendDeviceInfo(plugin, localSendRequestTlsState(req).tls));
+        json(res, 200, await localSendDeviceInfoAsync(plugin, localSendRequestTlsState(req).tls));
         return;
     }
     if (method === "POST" && pathname === "/api/localsend/v2/prepare-download") {
@@ -11825,7 +11865,7 @@ export async function handleLocalSendRequest(
                 }
             }
         }
-        json(res, 200, localSendDeviceInfo(plugin, localSendRequestTlsState(req).tls));
+        json(res, 200, await localSendDeviceInfoAsync(plugin, localSendRequestTlsState(req).tls));
         return;
     }
 
@@ -14695,20 +14735,44 @@ export async function lanTempLocalSendPing(baseUrl: string, timeoutMs = 6000, si
 }
 
 /** 构造本机作为 LocalSend 客户端时上报/注册的 DeviceInfo（与发送 prepare-upload 的 info 同源）。 */
-function localSendOwnRegisterPayload(plugin?: any): Record<string, any> {
-    const pl = plugin || (globalThis as any)?.syfePlugin;
-    const httpsEndpoint = getLocalSendHttpsEndpoint();
-    const identity = httpsEndpoint.port > 0 ? getLocalSendIdentity(pl) : null;
+function buildLocalSendOwnRegisterPayload(
+    pl: any,
+    identity: {fingerprint?: string} | null,
+    httpsPort: number,
+): Record<string, any> {
     return {
         alias: lanDeviceDisplayName(pl),
         version: LOCALSEND_PROTOCOL_VERSION,
         deviceModel: lanDeviceModel(pl),
         deviceType: lanDeviceType(pl),
         fingerprint: identity?.fingerprint || lanLocalDeviceId(),
-        port: identity ? httpsEndpoint.port : Math.max(1, Number(configOf(pl)?.lanSyncPort) || 39099),
+        port: identity ? httpsPort : Math.max(1, Number(configOf(pl)?.lanSyncPort) || 39099),
         protocol: identity ? "https" : "http",
         download: isLanTempDownloadShareActive(),
     };
+}
+
+function localSendOwnRegisterPayload(plugin?: any): Record<string, any> {
+    const pl = plugin || (globalThis as any)?.syfePlugin;
+    const httpsEndpoint = getLocalSendHttpsEndpoint();
+    const identity = httpsEndpoint.port > 0 ? getLocalSendIdentity(pl) : null;
+    return buildLocalSendOwnRegisterPayload(pl, identity, httpsEndpoint.port);
+}
+
+/** 0.6.717：异步读取证书身份的本机注册/探测载荷，避免发送 register/nonce 时同步生成密钥阻塞。 */
+async function localSendOwnRegisterPayloadAsync(plugin?: any, deps?: LocalSendIdentityLoaderDeps): Promise<Record<string, any>> {
+    const pl = plugin || (globalThis as any)?.syfePlugin;
+    let endpointPort = 0;
+    try {
+        endpointPort = getLocalSendHttpsEndpoint().port;
+    } catch {
+        endpointPort = 0;
+    }
+    const httpsPort = deps && typeof deps.httpsPort === "number" ? deps.httpsPort : endpointPort;
+    const identity = httpsPort > 0
+        ? await loadLocalSendIdentitySafe(deps?.getIdentityAsync || getLocalSendIdentityAsync, pl)
+        : null;
+    return buildLocalSendOwnRegisterPayload(pl, identity, httpsPort);
 }
 
 /** 参考 LocalSend discovery::probe / client.register：POST /api/localsend/v2/register 登记并确认对端设备身份。
@@ -14718,7 +14782,7 @@ export async function lanTempLocalSendRegister(baseUrl: string, timeoutMs = 6000
     if (!base) throw new Error("无法识别第三方互传地址");
     const ep = localSendEndpointInfo(base);
     const expected = normalizeLanLocalSendFingerprint(expectedFingerprint) || undefined;
-    const body = JSON.stringify(localSendOwnRegisterPayload());
+    const body = JSON.stringify(await localSendOwnRegisterPayloadAsync());
     let resp: {status: number; bytes: Uint8Array; fingerprint?: string};
     try {
         resp = await localSendRawRequest(base, "/api/localsend/v2/register", "POST", {
@@ -14809,7 +14873,7 @@ export async function lanTempLocalSendV3Register(baseUrl: string, timeoutMs = 60
     if (!base) throw new Error("无法识别第三方互传地址");
     const ep = localSendEndpointInfo(base);
     const expected = normalizeLanLocalSendFingerprint(expectedFingerprint) || undefined;
-    const own = localSendOwnRegisterPayload();
+    const own = await localSendOwnRegisterPayloadAsync();
     const payload: Record<string, any> = {
         alias: own.alias,
         version: own.version,
@@ -23026,6 +23090,142 @@ export async function lanTempReceiveInfoAsync0715ForTest(): Promise<any> {
             {info: mobileInfo, mobileFsCalls});
     } catch (e: any) {
         rec("receive_info_async_0715_exception", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: getNativeRequire() ? "desktop" : "mobile", checks};
+}
+
+/** 0.6.717 自检：LocalSend DeviceInfo/注册载荷异步读取证书身份（不阻塞、无 HTTPS 不读取身份、异常回退）。 */
+export async function lanTempProtocolPayloadAsync0717ForTest(plugin?: any): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+    const runTimed = async <T>(fn: () => Promise<T>): Promise<{value: T; ticks: number; elapsed: number}> => {
+        let ticks = 0;
+        const timer = setInterval(() => { ticks++; }, 2);
+        const start = Date.now();
+        try {
+            const value = await fn();
+            return {value, ticks, elapsed: Date.now() - start};
+        } finally {
+            clearInterval(timer);
+        }
+    };
+    try {
+        rec("protocol_payload_async_api_ready",
+            typeof localSendDeviceInfoAsync === "function"
+            && typeof localSendDownloadListPayloadAsync === "function"
+            && typeof localSendOwnRegisterPayloadAsync === "function"
+            && typeof localSendDeviceInfo === "function"
+            && typeof localSendDownloadListPayload === "function"
+            && typeof localSendOwnRegisterPayload === "function",
+            {deviceAsync: typeof localSendDeviceInfoAsync, registerAsync: typeof localSendOwnRegisterPayloadAsync});
+        const fake: any = {config: {
+            lanSyncDeviceName: "测试设备0717",
+            lanSyncPort: 39123,
+        }};
+        const fp = "A".repeat(64);
+        let calls = 0;
+        const timedInfo = await runTimed(() => localSendDeviceInfoAsync(fake, true, {
+            getIdentityAsync: async () => {
+                calls++;
+                await delay(24);
+                return {fingerprint: fp};
+            },
+        }));
+        rec("device_info_async_nonblocking",
+            timedInfo.value.fingerprint === fp
+            && timedInfo.value.alias === "测试设备0717"
+            && calls === 1
+            && timedInfo.ticks >= 2
+            && timedInfo.elapsed >= 18,
+            {info: timedInfo.value, calls, ticks: timedInfo.ticks, elapsed: timedInfo.elapsed});
+
+        let httpCalls = 0;
+        const httpInfo = await localSendDeviceInfoAsync(fake, false, {
+            getIdentityAsync: async () => {
+                httpCalls++;
+                return {fingerprint: fp};
+            },
+        });
+        rec("device_info_http_no_identity_load",
+            httpCalls === 0
+            && !!httpInfo.fingerprint
+            && httpInfo.fingerprint !== fp
+            && httpInfo.alias === "测试设备0717",
+            {info: httpInfo, httpCalls});
+
+        const errorInfo = await localSendDeviceInfoAsync(fake, true, {
+            getIdentityAsync: async () => {
+                await delay(8);
+                throw new Error("identity unavailable");
+            },
+        });
+        rec("device_info_async_error_fallback",
+            !!errorInfo.fingerprint
+            && errorInfo.fingerprint !== fp
+            && errorInfo.alias === "测试设备0717",
+            {info: errorInfo});
+
+        const fp2 = "B".repeat(64);
+        let regCalls = 0;
+        const timedReg = await runTimed(() => localSendOwnRegisterPayloadAsync(fake, {
+            httpsPort: 53321,
+            getIdentityAsync: async () => {
+                regCalls++;
+                await delay(24);
+                return {fingerprint: fp2};
+            },
+        }));
+        rec("register_payload_async_nonblocking",
+            timedReg.value.fingerprint === fp2
+            && timedReg.value.protocol === "https"
+            && timedReg.value.port === 53321
+            && timedReg.value.alias === "测试设备0717"
+            && regCalls === 1
+            && timedReg.ticks >= 2
+            && timedReg.elapsed >= 18,
+            {reg: timedReg.value, regCalls, ticks: timedReg.ticks, elapsed: timedReg.elapsed});
+
+        let fallbackCalls = 0;
+        const noHttpsReg = await localSendOwnRegisterPayloadAsync(fake, {
+            httpsPort: 0,
+            getIdentityAsync: async () => {
+                fallbackCalls++;
+                return {fingerprint: fp2};
+            },
+        });
+        const nullIdentityReg = await localSendOwnRegisterPayloadAsync(fake, {
+            httpsPort: 53322,
+            getIdentityAsync: async () => {
+                fallbackCalls++;
+                await delay(8);
+                return null;
+            },
+        });
+        rec("register_payload_http_fallback",
+            fallbackCalls === 1
+            && noHttpsReg.protocol === "http"
+            && noHttpsReg.port === 39123
+            && noHttpsReg.fingerprint !== fp2
+            && nullIdentityReg.protocol === "http"
+            && nullIdentityReg.port === 39123
+            && nullIdentityReg.fingerprint !== fp2,
+            {noHttpsReg, nullIdentityReg, fallbackCalls});
+
+        if (plugin) {
+            const info = await localSendDeviceInfoAsync(plugin, true);
+            const reg = await localSendOwnRegisterPayloadAsync(plugin);
+            rec("plugin_protocol_async_snapshot",
+                !!info
+                && typeof info.alias === "string" && info.alias.length > 0
+                && typeof info.fingerprint === "string" && info.fingerprint.length > 0
+                && (reg.protocol === "https" || reg.protocol === "http")
+                && Number(reg.port) > 0
+                && typeof reg.fingerprint === "string" && reg.fingerprint.length > 0,
+                {alias: info.alias, fingerprint: String(info.fingerprint).slice(0, 16), protocol: reg.protocol, port: reg.port});
+        }
+    } catch (e: any) {
+        rec("protocol_payload_async_0717_exception", false, String(e?.stack || e));
     }
     return {ok: checks.every(c => c.ok), skipped: false, platform: getNativeRequire() ? "desktop" : "mobile", checks};
 }

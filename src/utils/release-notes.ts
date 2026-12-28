@@ -252,6 +252,18 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.717",
+        title: "局域网互传协议载荷与发现公告异步读取",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的非阻塞界面行为（复核参考仓库无新增可迁移提交）：LocalSend 设备信息 localSendDeviceInfo（/v2/info、/v2/register 响应与 v3 register）、共享下载清单 localSendDownloadListPayload、本机注册载荷 localSendOwnRegisterPayload（v2/v3 register 探测）与发现公告 localSendAnnouncementPacket 仍同步调用 getLocalSendIdentity，缓存冷且 HTTPS 服务未启动时会同步生成 RSA-2048 证书阻塞 HTTP 响应、发送流程与广播回调",
+            "- 异步协议载荷：src/api/lan-sync-temp.ts 抽出 buildLocalSendDeviceInfo、buildLocalSendDownloadListPayload、buildLocalSendOwnRegisterPayload，新增 localSendDeviceInfoAsync、localSendDownloadListPayloadAsync、localSendOwnRegisterPayloadAsync（经 getLocalSendIdentityAsync 异步读取身份，异常回退 HTTP 设备 ID，无 HTTPS 端口时不调用身份加载器）；同步入口保留兼容",
+            "- 异步发现公告：src/api/lan-sync-discovery.ts 抽出 buildLocalSendAnnouncementPayload，新增 localSendAnnouncementPacketAsync，公告回调 sendLocalSendAnnouncementOnce 改为异步并在失败时回退 HTTP 设备 ID 公告，不阻塞广播与发现流程；同步公告构建保留供测试兼容",
+            "- 接入调用方：v3 register 处理、共享下载 prepare-download、主路由 /v2/info 与 /v2/register 响应、v2/v3 客户端 register 探测与发现公告发送全部改走异步身份读取",
+            "- 测试钩子：新增 lanSyncProtocolIdentityAsync0717ForTestHook（桌面与移动端均 10 项：protocol_payload_async_api_ready、device_info_async_nonblocking、device_info_http_no_identity_load、device_info_async_error_fallback、register_payload_async_nonblocking、register_payload_http_fallback、plugin_protocol_async_snapshot、announcement_async_api_ready、announcement_async_nonblocking、announcement_async_null_identity_fallback），验证延迟加载期间计时器先触发、无 HTTPS 不调用加载器、异常回退 HTTP 设备 ID、插件快照可用",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.716",
         title: "局域网互传证书身份详情异步读取",
         body: [
