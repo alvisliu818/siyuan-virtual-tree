@@ -7374,6 +7374,20 @@ export function lanSyncInspectChunkPartSync(f: any, tmp: string, rel: string): {
     return {exists: true, size: Number(st.size) || 0};
 }
 
+/** 异步检查分片临时文件：不存在返回 exists=false；符号链接/非普通文件抛出边界错误（与同步版语义一致）。 */
+export async function lanSyncInspectChunkPartAsync(f: any, tmp: string, rel: string): Promise<{exists: boolean; size: number}> {
+    let st: any;
+    try {
+        st = await f.promises.lstat(tmp);
+    } catch (e: any) {
+        if (e?.code === "ENOENT" || e?.code === "ENOTDIR") return {exists: false, size: 0};
+        throw e;
+    }
+    if (st.isSymbolicLink()) throw symlinkTraversalError(rel, tmp);
+    if (!st.isFile()) throw lanSyncNotRegularFileError(rel);
+    return {exists: true, size: Number(st.size) || 0};
+}
+
 /**
  * 追加写分片临时文件（参考 Syncthing 738262989：新文件 O_EXCL 创建，断点续传用 O_NOFOLLOW 打开；
  * 防止任务根内被放置符号链接把分片内容写到根外）。给出 root 时全程复核真实路径边界，
@@ -7391,7 +7405,7 @@ async function lanSyncOpenChunkPartHandleAsync(f: any, tmp: string, rel: string,
                 throw e;
             }
         }
-        const cur = f.lstatSync(tmp);
+        const cur = await f.promises.lstat(tmp);
         if (cur.isSymbolicLink()) throw symlinkTraversalError(rel, tmp);
         if (!cur.isFile()) throw lanSyncNotRegularFileError(rel);
         try {
@@ -7423,7 +7437,7 @@ export async function lanSyncAppendChunkPartAsync(
         lanSyncGuardNativePathParents(opts.root, rel, f, opts.pathMod);
         lanSyncAssertNativePathWithinRoot(opts.root, tmp, rel, f, opts.pathMod);
     }
-    const part = lanSyncInspectChunkPartSync(f, tmp, rel);
+    const part = await lanSyncInspectChunkPartAsync(f, tmp, rel);
     const fh = await lanSyncOpenChunkPartHandleAsync(f, tmp, rel, part);
     try {
         const st = await fh.stat();
@@ -7478,7 +7492,7 @@ export async function lanSyncExtendChunkPartAsync(
         lanSyncGuardNativePathParents(opts.root, rel, f, opts.pathMod);
         lanSyncAssertNativePathWithinRoot(opts.root, tmp, rel, f, opts.pathMod);
     }
-    const part = lanSyncInspectChunkPartSync(f, tmp, rel);
+    const part = await lanSyncInspectChunkPartAsync(f, tmp, rel);
     const fh = await lanSyncOpenChunkPartHandleAsync(f, tmp, rel, part);
     try {
         const st = await fh.stat();
@@ -7606,6 +7620,110 @@ export function lanSyncWriteFileNoFollowSync(
     } finally {
         if (fd >= 0) {
             try { f.closeSync(fd); } catch { /* 忽略 */ }
+        }
+    }
+}
+
+/** 异步新建独占临时文件并写入（不跟随已存在的符号链接，用于原子写临时文件；与同步版语义一致）。 */
+export async function lanSyncWriteNewTempAsync(
+    f: any,
+    tmp: string,
+    rel: string,
+    bytes: Buffer | Uint8Array,
+    fsync = false,
+    opts?: {root?: string; pathMod?: any},
+): Promise<number> {
+    if (opts?.root) {
+        lanSyncGuardNativePathParents(opts.root, rel, f, opts.pathMod);
+        lanSyncAssertNativePathWithinRoot(opts.root, tmp, rel, f, opts.pathMod);
+    }
+    let fh: any = null;
+    try {
+        try {
+            fh = await f.promises.open(tmp, "wx", 0o666);
+        } catch (e: any) {
+            if (e?.code === "EEXIST") throw symlinkTraversalError(rel, tmp);
+            throw e;
+        }
+        const fst = await fh.stat();
+        if (!fst.isFile()) throw lanSyncNotRegularFileError(rel);
+        if (opts?.root) lanSyncAssertNativePathWithinRoot(opts.root, tmp, rel, f, opts.pathMod);
+        let written = 0;
+        while (written < bytes.length) {
+            const r = await fh.write(bytes, written, bytes.length - written, null);
+            const n = Number(r?.bytesWritten ?? r);
+            if (!Number.isFinite(n) || n <= 0) throw new Error(`写入临时文件失败: ${rel}`);
+            written += n;
+        }
+        if (fsync) await fh.sync();
+        const st = await fh.stat();
+        return Number(st.size) || written;
+    } finally {
+        if (fh) {
+            try { await fh.close(); } catch { /* 忽略 */ }
+        }
+    }
+}
+
+/** 异步覆盖写已有/新建目标但不跟随最终项符号链接（与同步版语义一致）。 */
+export async function lanSyncWriteFileNoFollowAsync(
+    f: any,
+    full: string,
+    rel: string,
+    bytes: Buffer | Uint8Array,
+    fsync = false,
+    opts?: {root?: string; pathMod?: any},
+): Promise<number> {
+    if (opts?.root) lanSyncAssertNativePathWithinRoot(opts.root, full, rel, f, opts.pathMod);
+    let fh: any = null;
+    try {
+        const c = f?.constants || {};
+        const noFollow = Number(c.O_NOFOLLOW) || 0;
+        if (!syncHostIsWindows() && noFollow > 0) {
+            try {
+                fh = await f.promises.open(full, (Number(c.O_WRONLY) || 0) | (Number(c.O_CREAT) || 0) | noFollow, 0o666);
+            } catch (e: any) {
+                if (e?.code === "ELOOP") throw symlinkTraversalError(rel, full);
+                throw e;
+            }
+        } else {
+            let st: any = null;
+            try { st = await f.promises.lstat(full); } catch (e: any) { if (e?.code !== "ENOENT") throw e; }
+            if (st?.isSymbolicLink()) throw symlinkTraversalError(rel, full);
+            if (st) {
+                fh = await f.promises.open(full, "r+");
+            } else {
+                try {
+                    fh = await f.promises.open(full, "wx", 0o666);
+                } catch (e: any) {
+                    if (e?.code === "EEXIST") {
+                        let cur: any = null;
+                        try { cur = await f.promises.lstat(full); } catch { /* 保持原错误 */ }
+                        if (cur?.isSymbolicLink()) throw symlinkTraversalError(rel, full);
+                    }
+                    throw e;
+                }
+            }
+        }
+        const fst = await fh.stat();
+        if (!fst.isFile()) throw lanSyncNotRegularFileError(rel);
+        if (opts?.root) lanSyncAssertNativePathWithinRoot(opts.root, full, rel, f, opts.pathMod);
+        // 先完成类型与根边界复核，再截断，避免竞态下误清空根外文件。
+        if (typeof fh.truncate === "function") await fh.truncate(0);
+        else throw new Error(`无法截断目标文件: ${rel}`);
+        let written = 0;
+        while (written < bytes.length) {
+            const r = await fh.write(bytes, written, bytes.length - written, null);
+            const n = Number(r?.bytesWritten ?? r);
+            if (!Number.isFinite(n) || n <= 0) throw new Error(`写入目标文件失败: ${rel}`);
+            written += n;
+        }
+        if (fsync) await fh.sync();
+        const st = await fh.stat();
+        return Number(st.size) || written;
+    } finally {
+        if (fh) {
+            try { await fh.close(); } catch { /* 忽略 */ }
         }
     }
 }
@@ -9427,7 +9545,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 lanSyncAssertNativePathWithinRoot(abs, full, rel, f, pathMod, {allowFinalSymlink: true});
                 const tmp = `${full}.lansync-upload-${total}-${mtimeKey}`;
                 lanSyncAssertNativePathWithinRoot(abs, tmp, rel, f, pathMod);
-                const partState = lanSyncInspectChunkPartSync(f, tmp, rel);
+                const partState = await lanSyncInspectChunkPartAsync(f, tmp, rel);
                 const cur = partState.size;
                 const offset = Number(query.get("offset")) || 0;
                 if (offset !== cur) {
@@ -9560,7 +9678,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                     const mtimeKey = Number.isFinite(mtimeMs) && mtimeMs > 0 ? Math.round(mtimeMs) : 0;
                     const tmp = `${full}.lansync-upload-${total}-${mtimeKey}`;
                     lanSyncAssertNativePathWithinRoot(abs, tmp, rel, f, pathMod);
-                    const partState = lanSyncInspectChunkPartSync(f, tmp, rel);
+                    const partState = await lanSyncInspectChunkPartAsync(f, tmp, rel);
                     const cur = partState.size;
                     const offset = Number(body.offset) || 0;
                     if (offset !== cur) {
@@ -9576,24 +9694,24 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                         return;
                     }
                     if (buf.length > 0) await lanSyncAppendChunkPartAsync(f, tmp, rel, buf, {fsync: !disableFsync, root: abs, pathMod});
-                    else if (!disableFsync) fsyncNativeFileSync(f, tmp, rel, {root: abs, pathMod});
+                    else if (!disableFsync) await fsyncNativeFileAsync(f, tmp, rel, {root: abs, pathMod});
                     const after = cur + buf.length;
                     if (after < total) {
                         json(res, 200, {ok: true, offset: after, size: after, mtimeMs: 0, done: false});
                         return;
                     }
                     lanSyncAssertNativePathWithinRoot(abs, tmp, rel, f, pathMod);
-                    lanSyncRenameReplaceSync(f, pathMod, tmp, full);
+                    await lanSyncRenameReplace(f, pathMod, tmp, full);
                     lanSyncAssertNativePathWithinRoot(abs, full, rel, f, pathMod);
                     if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
                         try {
-                            f.utimesSync(full, new Date(mtimeMs), new Date(mtimeMs));
+                            await f.promises.utimes(full, new Date(mtimeMs), new Date(mtimeMs));
                         } catch { /* utimes 失败不影响写入 */ }
                     }
                     lanSyncApplyPermissionsSync(f, full, writePerm.value, writeIgnorePermissions);
                     lanSyncApplyFileOwnershipSync(f, pathMod, full, writeCopyOwnership, writeApplyOwnership);
                     lanSyncApplyFileXattrsSync(full, writeApplyXattrs, writeXattrFilter);
-                    const st = f.lstatSync(full);
+                    const st: any = await f.promises.lstat(full);
                     if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
                     const permissions = writeIgnorePermissions ? undefined : lanSyncPermissionsFromStat(st);
                     const outOwnership = writeTask?.syncOwnership === true ? lanSyncOwnershipFromStat(st) : undefined;
@@ -9619,43 +9737,43 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 const atomicTmp = `${full}.lansync-part-atomic-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
                 let renamed = false;
                 try {
-                    lanSyncWriteNewTempSync(f, atomicTmp, rel, buf, !disableFsync, {root: abs, pathMod});
+                    await lanSyncWriteNewTempAsync(f, atomicTmp, rel, buf, !disableFsync, {root: abs, pathMod});
                     lanSyncAssertNativePathWithinRoot(abs, atomicTmp, rel, f, pathMod);
                     if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
                         try {
-                            f.utimesSync(atomicTmp, new Date(mtimeMs), new Date(mtimeMs));
+                            await f.promises.utimes(atomicTmp, new Date(mtimeMs), new Date(mtimeMs));
                         } catch { /* 忽略 */ }
                     }
                     try {
-                        lanSyncRenameReplaceSync(f, pathMod, atomicTmp, full);
+                        await lanSyncRenameReplace(f, pathMod, atomicTmp, full);
                         renamed = true;
                     } catch (renameErr) {
-                        try { f.unlinkSync(atomicTmp); } catch { /* 忽略 */ }
+                        try { await f.promises.unlink(atomicTmp); } catch { /* 忽略 */ }
                         // 目标若是符号链接，先移除链接本身再直接写，避免写穿到任务根外
-                        try { if (f.lstatSync(full).isSymbolicLink()) f.unlinkSync(full); } catch { /* 忽略 */ }
-                        lanSyncClearReadonlyBitSync(f, full);
-                        lanSyncWriteFileNoFollowSync(f, full, rel, buf, !disableFsync, {root: abs, pathMod});
+                        try { if ((await f.promises.lstat(full)).isSymbolicLink()) await f.promises.unlink(full); } catch { /* 忽略 */ }
+                        await lanSyncClearReadonlyBitAsync(f, full);
+                        await lanSyncWriteFileNoFollowAsync(f, full, rel, buf, !disableFsync, {root: abs, pathMod});
                         lanSyncAssertNativePathWithinRoot(abs, full, rel, f, pathMod);
                     }
                     if (renamed) {
                         lanSyncAssertNativePathWithinRoot(abs, full, rel, f, pathMod);
-                        const post: any = f.lstatSync(full);
+                        const post: any = await f.promises.lstat(full);
                         if (post.isSymbolicLink() || !post.isFile()) throw lanSyncNotRegularFileError(rel);
                     }
                 } catch (writeErr) {
-                    try { f.unlinkSync(atomicTmp); } catch { /* 忽略 */ }
+                    try { await f.promises.unlink(atomicTmp); } catch { /* 忽略 */ }
                     throw writeErr;
                 }
                 // 对齐对端的 mtime,后续三方比对的基线才有稳定参照
                 if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
                     try {
-                        f.utimesSync(full, new Date(mtimeMs), new Date(mtimeMs));
+                        await f.promises.utimes(full, new Date(mtimeMs), new Date(mtimeMs));
                     } catch { /* utimes 失败不影响写入 */ }
                 }
                 lanSyncApplyPermissionsSync(f, full, writePerm.value, writeIgnorePermissions);
                 lanSyncApplyFileOwnershipSync(f, pathMod, full, writeCopyOwnership, writeApplyOwnership);
                 lanSyncApplyFileXattrsSync(full, writeApplyXattrs, writeXattrFilter);
-                const st = f.lstatSync(full);
+                const st: any = await f.promises.lstat(full);
                 if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
                 const permissions = writeIgnorePermissions ? undefined : lanSyncPermissionsFromStat(st);
                 const outOwnership = writeTask?.syncOwnership === true ? lanSyncOwnershipFromStat(st) : undefined;
@@ -9700,7 +9818,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 lanSyncGuardNativePathParents(abs, rel, f, pathMod);
                 const tmp = `${full}.lansync-upload-${total}-${mtimeKey}`;
                 lanSyncAssertNativePathWithinRoot(abs, tmp, rel, f, pathMod);
-                const part = lanSyncInspectChunkPartSync(f, tmp, rel);
+                const part = await lanSyncInspectChunkPartAsync(f, tmp, rel);
                 offset = part.exists && (total <= 0 || part.size <= total) ? part.size : 0;
             } catch (partErr: any) {
                 const code = String(partErr?.code || "");
@@ -9890,21 +10008,21 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                         const restoreWritable = lanSyncBeginWritableParent(f, pathMod, full);
                         try {
                             lanSyncPrepareNativeWritePath(abs, rel, f, pathMod);
-                            ensureParentDirs(f, pathMod, full, {copyOwnershipFromParent: collabCopyOwnership});
+                            await ensureParentDirsAsync(f, pathMod, full, {copyOwnershipFromParent: collabCopyOwnership});
                             lanSyncAssertNativePathWithinRoot(abs, full, rel, f, pathMod, {allowFinalSymlink: true});
                             const textBuf: Buffer = Buffer.from(result.text, "utf8");
                             const tmp = `${full}.lan-collab-${Date.now().toString(36)}.tmp`;
                             try {
-                                lanSyncWriteNewTempSync(f, tmp, rel, textBuf, false, {root: abs, pathMod});
+                                await lanSyncWriteNewTempAsync(f, tmp, rel, textBuf, false, {root: abs, pathMod});
                                 lanSyncAssertNativePathWithinRoot(abs, tmp, rel, f, pathMod);
-                                lanSyncRenameReplaceSync(f, pathMod, tmp, full);
+                                await lanSyncRenameReplace(f, pathMod, tmp, full);
                                 lanSyncAssertNativePathWithinRoot(abs, full, rel, f, pathMod);
                             } catch {
-                                try { f.unlinkSync?.(tmp); } catch { /* 忽略 */ }
+                                try { await f.promises.unlink(tmp); } catch { /* 忽略 */ }
                                 // 目标若是符号链接，先移除链接本身再写，避免写穿到任务根外
-                                try { if (f.lstatSync(full).isSymbolicLink()) f.unlinkSync(full); } catch { /* 忽略 */ }
-                                lanSyncClearReadonlyBitSync(f, full);
-                                lanSyncWriteFileNoFollowSync(f, full, rel, textBuf, false, {root: abs, pathMod});
+                                try { if ((await f.promises.lstat(full)).isSymbolicLink()) await f.promises.unlink(full); } catch { /* 忽略 */ }
+                                await lanSyncClearReadonlyBitAsync(f, full);
+                                await lanSyncWriteFileNoFollowAsync(f, full, rel, textBuf, false, {root: abs, pathMod});
                                 lanSyncAssertNativePathWithinRoot(abs, full, rel, f, pathMod);
                             }
                             lanSyncApplyFileOwnershipSync(f, pathMod, full, collabCopyOwnership);
@@ -12836,6 +12954,14 @@ function lanSyncClearReadonlyBitSync(f: any, abs: string): void {
     } catch { /* 目标不存在或无法读取属性：交给原操作报错 */ }
 }
 
+async function lanSyncClearReadonlyBitAsync(f: any, abs: string): Promise<void> {
+    try {
+        const st: any = await f.promises.stat(abs);
+        const mode = Number(st?.mode) || 0;
+        if ((mode & 0o200) === 0) await f.promises.chmod(abs, (mode & 0o7777) | 0o600);
+    } catch { /* 目标不存在或无法读取属性：交给原操作报错 */ }
+}
+
 function lanSyncUnlinkForceSync(f: any, abs: string): void {
     try {
         f.unlinkSync(abs);
@@ -12854,7 +12980,7 @@ async function lanSyncUnlinkForce(f: any, abs: string): Promise<void> {
     } catch (e) {
         if (!lanSyncIsPermError(e)) throw e;
     }
-    lanSyncClearReadonlyBitSync(f, abs);
+    await lanSyncClearReadonlyBitAsync(f, abs);
     await f.promises.unlink(abs);
 }
 
@@ -12925,7 +13051,7 @@ async function lanSyncRenameReplace(f: any, pathMod: any, fromAbs: string, toAbs
         if (!srcExists) throw new Error(`源临时文件不存在：${fromAbs}`);
         if (f.existsSync(toAbs)) {
             try {
-                try { await f.promises.unlink(toAbs); } catch (e3) { if (!lanSyncIsPermError(e3)) throw e3; lanSyncClearReadonlyBitSync(f, toAbs); await f.promises.unlink(toAbs); }
+                try { await f.promises.unlink(toAbs); } catch (e3) { if (!lanSyncIsPermError(e3)) throw e3; await lanSyncClearReadonlyBitAsync(f, toAbs); await f.promises.unlink(toAbs); }
             } catch (e3) {
                 if (!lanSyncIsPermError(e3)) throw e3;
             }
@@ -12984,6 +13110,38 @@ function fsyncNativeFileSync(f: any, abs: string, rel = "", opts?: {root?: strin
     } finally {
         if (fd >= 0) {
             try { f.closeSync(fd); } catch { /* 忽略 */ }
+        }
+    }
+}
+
+/** 异步原生文件写盘后强制刷盘（与同步版语义一致，避免大文件 fsync 阻塞事件循环）。 */
+async function fsyncNativeFileAsync(f: any, abs: string, rel = "", opts?: {root?: string; pathMod?: any}): Promise<void> {
+    let fh: any = null;
+    try {
+        if (opts?.root) lanSyncAssertNativePathWithinRoot(opts.root, abs, rel, f, opts.pathMod, {allowFinalSymlink: false});
+        const c = f?.constants || {};
+        const noFollow = Number(c.O_NOFOLLOW) || 0;
+        if (!syncHostIsWindows() && noFollow > 0) {
+            try {
+                fh = await f.promises.open(abs, (Number(c.O_RDONLY) || 0) | noFollow);
+            } catch (e: any) {
+                if (e?.code === "ELOOP") throw symlinkTraversalError(rel || pathBaseName(abs), abs);
+                throw e;
+            }
+        } else {
+            const st: any = await f.promises.lstat(abs);
+            if (st.isSymbolicLink()) throw symlinkTraversalError(rel || pathBaseName(abs), abs);
+            if (!st.isFile()) throw lanSyncNotRegularFileError(rel || pathBaseName(abs));
+            // Windows 上对只读句柄调用 fsync 会返回 EPERM，改用可写句柄打开后再复核并刷盘。
+            fh = await f.promises.open(abs, syncHostIsWindows() ? "r+" : "r");
+        }
+        const fst = await fh.stat();
+        if (!fst.isFile()) throw lanSyncNotRegularFileError(rel || pathBaseName(abs));
+        if (opts?.root) lanSyncAssertNativePathWithinRoot(opts.root, abs, rel, f, opts.pathMod);
+        await fh.sync();
+    } finally {
+        if (fh) {
+            try { await fh.close(); } catch { /* 忽略 */ }
         }
     }
 }
@@ -13170,7 +13328,7 @@ const nativeSyncFs: SyncFs = {
                     try { await f.promises.unlink(tmp); } catch { /* 忽略 */ }
                     // 目标若是符号链接，先移除链接本身再直接写，避免写穿到任务根外
                     try { if ((await f.promises.lstat(full)).isSymbolicLink()) await f.promises.unlink(full); } catch { /* 忽略 */ }
-                    lanSyncClearReadonlyBitSync(f, full);
+                    await lanSyncClearReadonlyBitAsync(f, full);
                     await writeFull(full, false);
                     lanSyncAssertNativePathWithinRoot(root, full, rel, f, pathMod);
                     if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
@@ -13305,7 +13463,7 @@ const nativeSyncFs: SyncFs = {
             lanSyncGuardNativePathParents(root, rel, f, pathMod);
             const p = partPathFor(root, rel, total, mtimeMs);
             lanSyncAssertNativePathWithinRoot(root, p, rel, f, pathMod);
-            const part = lanSyncInspectChunkPartSync(f, p, rel);
+            const part = await lanSyncInspectChunkPartAsync(f, p, rel);
             return part.exists && part.size <= total ? part.size : 0;
         } catch {
             return 0;
@@ -13328,7 +13486,7 @@ const nativeSyncFs: SyncFs = {
             else await ensureParentDirsAsync(f, pathMod, full);
             lanSyncAssertNativePathWithinRoot(root, p, rel, f, pathMod);
             const buf = Buffer.from(dataBase64, "base64");
-            const part = lanSyncInspectChunkPartSync(f, p, rel);
+            const part = await lanSyncInspectChunkPartAsync(f, p, rel);
             const cur = part.exists ? part.size : 0;
             if (offset > cur) return cur;
             // 断点比客户端认为的长:截断到 offset 后继续; 比客户端短(文件被删/回滚):直接返回磁盘进度
@@ -13359,7 +13517,7 @@ const nativeSyncFs: SyncFs = {
             if (copyOwner) await ensureParentDirsAsync(f, pathMod, full, {copyOwnershipFromParent: true});
             else await ensureParentDirsAsync(f, pathMod, full);
             lanSyncAssertNativePathWithinRoot(root, p, rel, f, pathMod);
-            const part = lanSyncInspectChunkPartSync(f, p, rel);
+            const part = await lanSyncInspectChunkPartAsync(f, p, rel);
             const cur = part.exists ? part.size : 0;
             if (offset > cur) return cur;
             // 参考 Syncthing 默认不写全零块（稀疏文件）；DisableSparseFiles=true 时才显式写入零字节。
@@ -13408,40 +13566,40 @@ const nativeSyncFs: SyncFs = {
         const restoreWritable = lanSyncBeginWritableParent(f, pathMod, full);
         try {
             lanSyncPrepareNativeWritePath(root, rel, f, pathMod);
-            const part = lanSyncInspectChunkPartSync(f, p, rel);
+            const part = await lanSyncInspectChunkPartAsync(f, p, rel);
             if (!part.exists) {
                 const err: any = new Error(`分片临时文件不存在: ${rel}`);
                 err.code = "ENOENT";
                 throw err;
             }
-            if (opts?.disableFsync !== true) fsyncNativeFileSync(f, p, rel, {root, pathMod});
+            if (opts?.disableFsync !== true) await fsyncNativeFileAsync(f, p, rel, {root, pathMod});
             // 对齐 Syncthing 原子替换：先直接 rename 覆盖（同盘原子替换，目标始终可见）；
             // 目标只读/被占用时先清只读属性、确认分片仍在再删旧文件重试；POSIX 只读父目录临时放宽并在结束后恢复。
-            lanSyncRenameReplaceSync(f, pathMod, p, full);
+            await lanSyncRenameReplace(f, pathMod, p, full);
             lanSyncAssertNativePathWithinRoot(root, full, rel, f, pathMod);
             // 清掉同目标的历史断点(源文件改过导致 total/mtime 变了,旧断点已无意义)
             try {
                 const dir = pathMod.dirname(full);
                 const base = pathMod.basename(full) + ".lansync-part-";
-                for (const name of f.readdirSync(dir)) {
+                for (const name of await f.promises.readdir(dir)) {
                     if (String(name).startsWith(base) && pathMod.join(dir, String(name)) !== p) {
                         try {
-                            lanSyncUnlinkForceSync(f, pathMod.join(dir, String(name)));
+                            await lanSyncUnlinkForce(f, pathMod.join(dir, String(name)));
                         } catch { /* 忽略 */ }
                     }
                 }
             } catch { /* 清理失败不影响同步 */ }
             if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
                 try {
-                    f.utimesSync(full, new Date(mtimeMs), new Date(mtimeMs));
+                    await f.promises.utimes(full, new Date(mtimeMs), new Date(mtimeMs));
                 } catch { /* 忽略 */ }
             }
-            const st = f.lstatSync(full);
+            const st: any = await f.promises.lstat(full);
             if (st.isSymbolicLink() || !st.isFile()) throw lanSyncNotRegularFileError(rel);
             lanSyncApplyPermissionsSync(f, full, opts?.permissions, opts?.ignorePermissions);
             lanSyncApplyFileOwnershipSync(f, pathMod, full, opts?.copyOwnershipFromParent === true, opts?.ownership);
             lanSyncApplyFileXattrsSync(full, opts?.xattrs, opts?.xattrFilter);
-            const finalSt = f.lstatSync(full);
+            const finalSt: any = await f.promises.lstat(full);
             if (finalSt.isSymbolicLink() || !finalSt.isFile()) throw lanSyncNotRegularFileError(rel);
             const permissions = opts?.ignorePermissions === true ? undefined : lanSyncPermissionsFromStat(finalSt);
             const ownership = lanSyncOwnershipFromStat(finalSt);
@@ -27644,4 +27802,134 @@ const wsProbe = () => new Promise((resolve) => {
     add("live_https_server_timeouts", liveOk(live.https), JSON.stringify(live.https));
 
     return finish(false, "desktop");
+}
+
+/** 调试/测试：0.6.687 同步服务整文件/分片写盘异步化（新增异步 helper 语义、边界拒绝、事件循环让出与分片提交集成）。 */
+export async function lanSyncWriteAsync0687ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("write_async_api_ready",
+        typeof lanSyncInspectChunkPartAsync === "function"
+        && typeof lanSyncWriteNewTempAsync === "function"
+        && typeof lanSyncWriteFileNoFollowAsync === "function"
+        && typeof fsyncNativeFileAsync === "function",
+        {inspectAsync: typeof lanSyncInspectChunkPartAsync, newTempAsync: typeof lanSyncWriteNewTempAsync,
+            noFollowAsync: typeof lanSyncWriteFileNoFollowAsync, fsyncAsync: typeof fsyncNativeFileAsync});
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，同步写入异步化用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+    let tmpDir = "";
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-write0687-"));
+        const codeOf = async (fn: () => Promise<any>): Promise<string> => {
+            try { await fn(); return ""; } catch (e: any) { return String(e?.code || e?.message || e); }
+        };
+
+        // 1) 异步分片检查：不存在/普通文件尺寸/符号链接拒绝。
+        const inspectAbs = pathMod.join(tmpDir, "inspect.bin");
+        const missing = await lanSyncInspectChunkPartAsync(fs, inspectAbs, "inspect.bin");
+        await fs.promises.writeFile(inspectAbs, Buffer.from("abcde"));
+        const existing = await lanSyncInspectChunkPartAsync(fs, inspectAbs, "inspect.bin");
+        const fakeLinkFs: any = {
+            promises: {lstat: async () => ({isSymbolicLink: () => true, isFile: () => false})},
+        };
+        const linkInspectCode = await codeOf(() => lanSyncInspectChunkPartAsync(fakeLinkFs, "/root/link.bin", "link.bin"));
+        rec("inspect_async_missing_file_and_symlink_guard",
+            missing.exists === false && missing.size === 0
+            && existing.exists === true && existing.size === 5
+            && linkInspectCode === "LAN_SYMLINK_TRAVERSAL",
+            {missing, existing, linkInspectCode});
+
+        // 2) 独占临时文件异步写：完整写入 + fsync，已存在临时项拒绝覆盖（不破坏原内容）。
+        const newTempAbs = pathMod.join(tmpDir, "atomic.tmp");
+        const payload = Buffer.from("abcdef");
+        const tmpSize = await lanSyncWriteNewTempAsync(fs, newTempAbs, "atomic.tmp", payload, true, {root: tmpDir, pathMod});
+        const tmpContent = (await fs.promises.readFile(newTempAbs)).toString("utf8");
+        const exclusiveCode = await codeOf(() => lanSyncWriteNewTempAsync(fs, newTempAbs, "atomic.tmp", Buffer.from("BAD"), false, {root: tmpDir, pathMod}));
+        const tmpAfterReject = (await fs.promises.readFile(newTempAbs)).toString("utf8");
+        rec("write_new_temp_async_exclusive_and_fsync",
+            tmpSize === 6 && tmpContent === "abcdef" && exclusiveCode === "LAN_SYMLINK_TRAVERSAL" && tmpAfterReject === "abcdef",
+            {tmpSize, tmpContent, exclusiveCode, tmpAfterReject});
+
+        // 3) 无跟随覆盖写异步版：新建、覆盖截断、最终项符号链接拒绝。
+        const fullAbs = pathMod.join(tmpDir, "target.txt");
+        const size1 = await lanSyncWriteFileNoFollowAsync(fs, fullAbs, "target.txt", Buffer.from("hello world"), true, {root: tmpDir, pathMod});
+        const content1 = (await fs.promises.readFile(fullAbs)).toString("utf8");
+        const size2 = await lanSyncWriteFileNoFollowAsync(fs, fullAbs, "target.txt", Buffer.from("hi"), false, {root: tmpDir, pathMod});
+        const content2 = (await fs.promises.readFile(fullAbs)).toString("utf8");
+        let fakeOpenCalled = false;
+        const fakeLinkWriteFs: any = {
+            constants: {},
+            promises: {
+                lstat: async () => ({isSymbolicLink: () => true, isFile: () => false}),
+                open: async () => { fakeOpenCalled = true; throw new Error("open should not be called"); },
+            },
+        };
+        const noFollowLinkCode = await codeOf(() => lanSyncWriteFileNoFollowAsync(fakeLinkWriteFs, "/root/link.txt", "link.txt", Buffer.from("BAD"), false));
+        rec("write_no_follow_async_truncate_and_symlink_guard",
+            size1 === 11 && content1 === "hello world" && size2 === 2 && content2 === "hi"
+            && noFollowLinkCode === "LAN_SYMLINK_TRAVERSAL" && fakeOpenCalled === false,
+            {size1, content1, size2, content2, noFollowLinkCode, fakeOpenCalled});
+
+        // 4) 事件循环让出：注入 15ms 延迟的 open，写入期间 2ms 定时器仍多次触发。
+        const slowFs: any = Object.create(fs);
+        Object.defineProperty(slowFs, "promises", {
+            value: {...fs.promises, open: async (...args: any[]) => { await delay(15); return (fs.promises.open as any)(...args); }},
+        });
+        const slowAbs = pathMod.join(tmpDir, "slow.bin");
+        let ticks = 0;
+        const timer = setInterval(() => { ticks++; }, 2);
+        let slowSize = 0;
+        let slowErr = "";
+        try {
+            slowSize = await lanSyncWriteNewTempAsync(slowFs, slowAbs, "slow.bin", Buffer.alloc(1024, 7), false);
+        } catch (e: any) {
+            slowErr = String(e?.message || e);
+        } finally {
+            clearInterval(timer);
+        }
+        rec("write_async_yields_event_loop",
+            !slowErr && slowSize === 1024 && ticks >= 3 && (await fs.promises.stat(slowAbs)).size === 1024,
+            {slowErr, slowSize, ticks});
+
+        // 5) fsync 异步化：真实文件刷盘成功；符号链接目标拒绝。
+        const fsyncAbs = pathMod.join(tmpDir, "fsync.txt");
+        await fs.promises.writeFile(fsyncAbs, "sync-me");
+        let fsyncErr = "";
+        try { await fsyncNativeFileAsync(fs, fsyncAbs, "fsync.txt", {root: tmpDir, pathMod}); } catch (e: any) { fsyncErr = String(e?.message || e); }
+        const fakeFsyncLinkFs: any = {promises: {lstat: async () => ({isSymbolicLink: () => true, isFile: () => false})}};
+        const fsyncLinkCode = await codeOf(() => fsyncNativeFileAsync(fakeFsyncLinkFs, "/root/link.txt", "link.txt"));
+        rec("fsync_async_regular_and_symlink_guard", !fsyncErr && fsyncLinkCode === "LAN_SYMLINK_TRAVERSAL", {fsyncErr, fsyncLinkCode});
+
+        // 6) 只读文件异步强制删除 + 分片追加/扩展异步路径集成（nativeSyncFs appendPart/commitPart）。
+        const roAbs = pathMod.join(tmpDir, "readonly.txt");
+        await fs.promises.writeFile(roAbs, "ro");
+        try { fs.chmodSync(roAbs, 0o444); } catch { /* 忽略 */ }
+        await lanSyncUnlinkForce(fs, roAbs);
+        const commitRel = "commit.txt";
+        const commitBuf = Buffer.from("async-commit-part");
+        await nativeSyncFs.appendPart!(tmpDir, commitRel, commitBuf.toString("base64"), 0, commitBuf.length, 1700000000687);
+        const commitMeta: any = await nativeSyncFs.commitPart!(tmpDir, commitRel, commitBuf.length, 1700000000687, {disableFsync: true});
+        const commitAbs = pathMod.join(tmpDir, commitRel);
+        const commitContent = (await fs.promises.readFile(commitAbs)).toString("utf8");
+        const leftoverParts = (await fs.promises.readdir(tmpDir)).filter((n: string) => String(n).includes("lansync-part"));
+        rec("unlink_async_and_native_commit_part_async",
+            !fs.existsSync(roAbs) && commitContent === "async-commit-part"
+            && Number(commitMeta?.size) === commitBuf.length && leftoverParts.length === 0
+            && Math.abs(Number(commitMeta?.mtimeMs) - 1700000000687) < 3000,
+            {roGone: !fs.existsSync(roAbs), commitContent, commitMeta, leftoverParts});
+        return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+    } catch (e: any) {
+        checks.push({name: "write_async_0687_unexpected_error", ok: false, detail: String(e?.stack || e?.message || e)});
+        return {ok: false, skipped: false, platform: "desktop", checks};
+    } finally {
+        try { if (tmpDir) fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+    }
 }

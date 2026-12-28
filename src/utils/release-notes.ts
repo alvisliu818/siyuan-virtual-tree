@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.687",
+        title: "同步写入与分片提交落盘异步化",
+        body: [
+            "- 参考 Syncthing / LocalSend 的异步文件落盘、原子替换与根目录边界保护（本次审计 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 581a252fd / 41437745c、LocalSend c9c3e3fc0 / 0ec50e582，上游无新增可迁移功能提交，本轮为插件自身审计）：0.6.676~0.6.686 已让临时收发、共享下载与同步读取扫描异步化，但局域网同步服务端写入仍大量同步——`/api/lan-sync/write` 整文件分支用 `lanSyncWriteNewTempSync`/`lanSyncWriteFileNoFollowSync`（`openSync/writeSync/fsyncSync/closeSync`）、`utimesSync`、`lanSyncRenameReplaceSync` 与 `lstatSync`，分片分支用同步 `lstatSync`/`fsyncNativeFileSync`/`utimesSync`；`/api/lan-sync/write-bin`、`/upload-status`、`collab/push` 与 `nativeSyncFs.appendPart/appendZeroPart/commitPart` 也同步检查分片、提交改名、回写 mtime 与清理旧断点；大文件或云盘/网络盘下会阻塞同步服务与界面主线程",
+            "- 新增异步写入 helper：`lanSyncInspectChunkPartAsync`（`fs.promises.lstat`，缺失 ENOENT/ENOTDIR 返回 exists=false，符号链接/非普通文件保持 `LAN_SYMLINK_TRAVERSAL`/`LAN_NOT_REGULAR_FILE`）、`lanSyncWriteNewTempAsync`（`fs.promises.open(\"wx\")` 独占创建 + `FileHandle.write` 循环写满 + 可选 `sync`）、`lanSyncWriteFileNoFollowAsync`（Unix `O_NOFOLLOW`、其他平台异步 lstat 复核后打开/截断写入，拒绝最终项符号链接）、`fsyncNativeFileAsync`（异步打开、复核边界后 `FileHandle.sync`）、`lanSyncClearReadonlyBitAsync`；现有同步 helper 保留供兼容与既有自检使用",
+            "- 局域网同步服务写入路径迁移：`/api/lan-sync/write` 整文件原子写改为 `await lanSyncWriteNewTempAsync` + `await lanSyncRenameReplace` + `await fs.promises.utimes/lstat`，Windows 占用回退改为异步 unlink/lstat/清只读/`await lanSyncWriteFileNoFollowAsync`；分片分支改用 `await lanSyncInspectChunkPartAsync`、`await fsyncNativeFileAsync`、`await lanSyncRenameReplace`、异步 utimes/lstat。`/api/lan-sync/write-bin`、`/api/lan-sync/upload-status` 与 `/api/lan-sync/collab/push` 的合并文本落盘同样改用异步分片检查/临时写入/替换/清理；`nativeSyncFs.partSize/appendPart/appendZeroPart/commitPart` 改用异步分片检查、`fsyncNativeFileAsync`、`await lanSyncRenameReplace`、异步 readdir/utimes/lstat 与 `await lanSyncUnlinkForce` 清理历史断点。`lanSyncAppendChunkPartAsync`/`lanSyncExtendChunkPartAsync` 也改用异步分片检查与异步 lstat。路径守卫、边界复核与权限/属主/扩展属性应用保持既有语义（后者为快速元数据操作）；既有分片断点、稀疏全零块、fsync 开关、权限/属主/xattrs、符号链接与根边界语义全部保留",
+            "- 新增 `lanSyncWriteAsync0687ForTest` / `lanSyncWriteAsync0687ForTestHook` 自检（桌面 7 项、移动端 1 项）：覆盖异步 helper API 形态与分片检查语义、独占临时文件异步写入与重复创建拒绝、无跟随覆盖写截断与符号链接拒绝、注入慢速 `open` 时事件循环仍让出、异步 fsync 与符号链接目标拒绝、只读文件异步强制删除、`nativeSyncFs.appendPart/commitPart` 分片追加并异步提交落盘及 mtime 回写与无残留断点",
+            "- 全部改动并入现有 `src/api/lan-sync.ts` 与 `src/index.ts`，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.686",
         title: "临时接收接受流程异步化与暂存边界前置拦截",
         body: [
