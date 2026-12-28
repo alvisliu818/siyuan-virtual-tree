@@ -622,6 +622,7 @@ import {
     lanTempPostMoveCancelGuard0725ForTest,
     lanTempTerminalFinalizeGuard0726ForTest,
     lanTempPreWriteCancelGuard0727ForTest,
+    lanTempDestPrepareCancelGuard0728ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15141,6 +15142,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.728 接收目录解析后回写与目标父目录准备取消防护。 */
+    async lanTempDestPrepareCancelGuard0728ForTestHook(): Promise<any> {
+        const map = await lanTempDestPrepareCancelGuard0728ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
 
     /** 测试用：0.6.727 首片准备与写前取消防护（accepted 不复活终态、LocalSend 写前/落盘前取消复查）。 */

@@ -257,6 +257,13 @@ function beginTempIncomingReceiving(state: LanTempIncomingState): boolean {
     return state.status === "receiving";
 }
 
+/** 0.6.728：仅在会话仍活动时回写解析出的接收目录，取消/过期/裁剪后恢复不得再改目录字段（桌面、移动端代理、LocalSend 共用）。 */
+function commitTempSavedDirIfLive(state: LanTempIncomingState, resolvedDir: string): boolean {
+    if (isTempUploadSessionDead(state)) return false;
+    state.savedDir = resolvedDir;
+    return true;
+}
+
 /** 0.6.727：LocalSend v2 上传会话存活判定（已完成文件的幂等重传允许 completed；新上传仅允许 accepted/receiving）。 */
 function isLocalSendUploadSessionLive(state: LanTempIncomingState, alreadyDone: boolean): boolean {
     if (incomingTransfers.get(state.id) !== state) return false;
@@ -7286,6 +7293,61 @@ export async function lanTempPreWriteCancelGuard0727ForTest(): Promise<Record<st
     return map;
 }
 
+/**
+ * 0.6.728：接收目录解析后回写与目标父目录准备取消防护测试钩子。
+ * 覆盖仅活动会话可提交解析目录，取消/过期/失败/完成/裁剪/替换后迟到的目录解析结果不改写 savedDir。
+ */
+export async function lanTempDestPrepareCancelGuard0728ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    const ids: string[] = [];
+    const make = (tag: string, status: string): LanTempIncomingState => {
+        const id = `destprep0728-${tag}`;
+        ids.push(id);
+        const st = {
+            id, status, files: [{rel: "nested/a.bin", size: 4}], fileWritten: [0], doneFiles: [false],
+            savedDir: "old-dir", stagingDir: "", updatedAt: 1,
+        } as unknown as LanTempIncomingState;
+        incomingTransfers.set(id, st);
+        return st;
+    };
+    try {
+        const liveAccepted = make("accepted", "accepted");
+        map.live_accepted_commits_dir = commitTempSavedDirIfLive(liveAccepted, "new-a") === true && liveAccepted.savedDir === "new-a";
+        const liveReceiving = make("receiving", "receiving");
+        const recvUpdated = liveReceiving.updatedAt;
+        map.live_receiving_commits_dir = commitTempSavedDirIfLive(liveReceiving, "new-b") === true && liveReceiving.savedDir === "new-b";
+        map.commit_does_not_bump_updated = liveReceiving.updatedAt === recvUpdated;
+        const cancelled = make("cancelled", "cancelled");
+        map.cancelled_commit_rejected = commitTempSavedDirIfLive(cancelled, "new-c") === false && cancelled.savedDir === "old-dir";
+        const expired = make("expired", "expired");
+        map.expired_commit_rejected = commitTempSavedDirIfLive(expired, "new-d") === false && expired.savedDir === "old-dir";
+        const failed = make("failed", "failed");
+        map.failed_commit_rejected = commitTempSavedDirIfLive(failed, "new-e") === false && failed.savedDir === "old-dir";
+        const completed = make("completed", "completed");
+        map.completed_commit_rejected = commitTempSavedDirIfLive(completed, "new-f") === false && completed.savedDir === "old-dir";
+        const removed = make("removed", "accepted");
+        incomingTransfers.delete(removed.id);
+        map.removed_commit_rejected = commitTempSavedDirIfLive(removed, "new-g") === false && removed.savedDir === "old-dir";
+        const replaced = make("replaced", "accepted");
+        const replacement = make("replaced", "accepted");
+        map.replaced_commit_rejected = commitTempSavedDirIfLive(replaced, "new-h") === false
+            && replaced.savedDir === "old-dir" && replacement.savedDir === "old-dir";
+        const late = make("late", "accepted");
+        const resolved = await Promise.resolve("resolved-dir").then(d => {
+            late.status = "cancelled";
+            late.error = "Transfer cancelled";
+            return d;
+        });
+        map.late_resolve_after_cancel_rejected = commitTempSavedDirIfLive(late, resolved) === false
+            && late.savedDir === "old-dir" && late.status === "cancelled";
+    } catch (e) {
+        map.hook_exception = false;
+    } finally {
+        for (const id of ids) incomingTransfers.delete(id);
+    }
+    return map;
+}
+
 function emitTempChanged(plugin: any, id: string, kind: string, state?: LanTempIncomingState): void {
     if (state && state.status !== "pending") clearIncomingPendingTimer(id);
     syncIncomingAwakeHold(state);
@@ -9075,18 +9137,36 @@ export async function handleLanTempRequest(
                     }
                     verified = true;
                 }
-                state.savedDir = state.destDir || await resolveLanTempReceiveDirAsync(plugin);
-                // 0.6.727：解析接收目录 await 后取消则不再建目录/写空文件/落盘。
-                if (isTempUploadSessionDead(state)) {
+                const resolvedSavedDir = state.destDir || await resolveLanTempReceiveDirAsync(plugin);
+                // 0.6.727/0.6.728：解析接收目录 await 后取消则不再回写目录字段、建目录/写空文件/落盘。
+                if (isTempUploadSessionDead(state) || !commitTempSavedDirIfLive(state, resolvedSavedDir)) {
                     scheduleRemoveDirQuiet(state.stagingDir);
                     json(res, 409, {error: "Transfer cancelled", status: state.status});
                     return;
                 }
                 await ensureTempDirAsync(fs, state.savedDir);
+                // 0.6.728：创建接收目录期间也可能被取消，恢复后不再继续校验目标或创建子目录/空文件。
+                if (isTempUploadSessionDead(state)) {
+                    scheduleRemoveDirQuiet(state.stagingDir);
+                    json(res, 409, {error: "Transfer cancelled", status: state.status});
+                    return;
+                }
                 await lanTempAssertNativePathWithinRootAsync(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
                 await lanTempAssertNativePathWithinRootAsync(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
                 const dest = await pickDestinationAbsAsync(state.savedDir, entry.rel, fs, pathMod, lanTempOverwriteEnabled(plugin));
+                // 0.6.728：同名探测 await 后取消时不要创建目标父目录（嵌套相对路径）。
+                if (isTempUploadSessionDead(state)) {
+                    scheduleRemoveDirQuiet(state.stagingDir);
+                    json(res, 409, {error: "Transfer cancelled", status: state.status});
+                    return;
+                }
                 await ensureTempDirAsync(fs, pathMod.dirname(dest.abs));
+                // 0.6.728：目标父目录创建 await 后取消时不再补写空文件分片。
+                if (isTempUploadSessionDead(state)) {
+                    scheduleRemoveDirQuiet(state.stagingDir);
+                    json(res, 409, {error: "Transfer cancelled", status: state.status});
+                    return;
+                }
                 await lanTempAssertNativePathWithinRootAsync(state.savedDir, dest.abs, dest.rel, fs, pathMod);
                 if (entry.size === 0) {
                     await writeLanTempEmptyFileAsync(fs, partAbs);
@@ -13011,20 +13091,32 @@ export async function handleLocalSendRequest(
             }
             const reused = alreadyDone ? state.v2SavedTargets?.[index] : undefined;
             if (!alreadyDone) {
-                state.savedDir = state.destDir || await resolveLanTempReceiveDirAsync(plugin);
-                // 0.6.727：解析接收目录 await 后取消则立即丢弃暂存并返回 409，不再创建/校验目标目录。
-                if (await discardCancelledUpload()) {
+                const resolvedSavedDir = state.destDir || await resolveLanTempReceiveDirAsync(plugin);
+                // 0.6.727/0.6.728：解析接收目录 await 后取消则立即丢弃暂存并返回 409，不再回写目录字段/创建目标目录。
+                if (await discardCancelledUpload() || !commitTempSavedDirIfLive(state, resolvedSavedDir)) {
                     respondIfOpen(409, {error: "Transfer cancelled"});
                     return;
                 }
                 await ensureTempDirAsync(fs, state.savedDir);
+                // 0.6.728：接收目录创建 await 期间取消/裁剪后不再探测同名目标或创建目标父目录。
+                if (await discardCancelledUpload()) {
+                    respondIfOpen(409, {error: "Transfer cancelled"});
+                    return;
+                }
                 await lanTempAssertNativePathWithinRootAsync(state.savedDir, state.stagingDir, "临时暂存目录", fs, pathMod);
             }
             await lanTempAssertNativePathWithinRootAsync(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
             const dest = reused
                 ? {abs: reused.path, rel: reused.rel, overwrite: true}
                 : await pickDestinationAbsAsync(state.savedDir, entry.rel, fs, pathMod, lanTempOverwriteEnabled(plugin));
-            if (!reused) await ensureTempDirAsync(fs, pathMod.dirname(dest.abs));
+            if (!reused) {
+                // 0.6.728：通知磁盘/同名探测 await 后取消时，不再创建嵌套相对路径的目标父目录。
+                if (await discardCancelledUpload()) {
+                    respondIfOpen(409, {error: "Transfer cancelled"});
+                    return;
+                }
+                await ensureTempDirAsync(fs, pathMod.dirname(dest.abs));
+            }
             await lanTempAssertNativePathWithinRootAsync(state.savedDir, dest.abs, dest.rel, fs, pathMod);
             await lanTempAssertNativePathWithinRootAsync(state.stagingDir, partAbs, `${index}.part`, fs, pathMod);
             // 0.6.727：目标目录解析、同名探测与根边界校验都是 await；落盘改名之前再次复查，取消后不把分片移入目标目录。
@@ -13427,10 +13519,28 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                     }
                     verified = true;
                 }
-                state.savedDir = state.destDir || await resolveAgentReceiveDirAsync(plugin);
+                const resolvedDestDir = state.destDir || await resolveAgentReceiveDirAsync(plugin);
+                // 0.6.728：解析接收目录 await 期间取消/裁剪时，不回写目录字段、不创建接收目录或目标父目录。
+                if (!commitTempSavedDirIfLive(state, resolvedDestDir)) {
+                    await removeDirQuietPathAsync(state.stagingDir);
+                    return {...tempAgentError(409, "Transfer cancelled"), status: state.status};
+                }
                 await sharedMkdir(state.savedDir);
+                if (isTempUploadSessionDead(state)) {
+                    await removeDirQuietPathAsync(state.stagingDir);
+                    return {...tempAgentError(409, "Transfer cancelled"), status: state.status};
+                }
                 const dest = await pickDestinationShared(state.savedDir, entry.rel, lanTempOverwriteEnabled(plugin));
+                if (isTempUploadSessionDead(state)) {
+                    await removeDirQuietPathAsync(state.stagingDir);
+                    return {...tempAgentError(409, "Transfer cancelled"), status: state.status};
+                }
                 await ensureSharedParent(dest.vpath);
+                // 0.6.728：共享目标父目录创建 await 后取消时，不再补建暂存目录或写空分片。
+                if (isTempUploadSessionDead(state)) {
+                    await removeDirQuietPathAsync(state.stagingDir);
+                    return {...tempAgentError(409, "Transfer cancelled"), status: state.status};
+                }
                 if (entry.size === 0) {
                     const partSt = await sharedStat(partVPath);
                     if (!partSt) {

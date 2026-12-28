@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.728",
+        title: "接收目录准备与父目录创建取消防护",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 取消后不得继续写入落盘语义（复核参考仓库无新增可迁移提交）：0.6.727 已覆盖首片写前与落盘前复查，但三条上传路径在解析接收目录后仍先回写 savedDir，再经过创建接收目录、同名目标探测、创建嵌套相对路径父目录与补写空分片等异步步骤才复查；期间取消会在终态后改写目录字段、创建目标目录/父目录，移动端代理甚至在取消后补建暂存并写入空分片",
+            "- 修复：src/api/lan-sync-temp.ts 新增 commitTempSavedDirIfLive（仅活动会话可提交解析出的接收目录，终态/裁剪/替换返回 false 且不改 savedDir）；桌面私有上传、移动端代理与 LocalSend v2 在接收目录解析后统一经该函数回写，并在创建接收目录、同名目标探测、创建目标父目录与补写空分片/空暂存前后增加取消复查，失效时清理暂存并返回 409，不再创建目标目录或写盘",
+            "- 测试钩子：新增 lanTempDestPrepareCancelGuard0728ForTestHook（桌面与移动端均 10 项：live_accepted_commits_dir、live_receiving_commits_dir、commit_does_not_bump_updated、cancelled_commit_rejected、expired_commit_rejected、failed_commit_rejected、completed_commit_rejected、removed_commit_rejected、replaced_commit_rejected、late_resolve_after_cancel_rejected）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.727",
         title: "首片准备与写前取消复查",
         body: [
