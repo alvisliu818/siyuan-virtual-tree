@@ -392,7 +392,7 @@ import {
 import {configureLanSyncAudit, listLanSyncEvents, recordLanSyncEvent, configureLanSyncVerboseLog, resetLanSyncVerboseLog, recordLanVerbose, listLanVerboseLogs, formatLanVerboseLogs, isLanSyncVerboseLogEnabled, normalizeLanDebugFacilitiesText, LAN_SYSTEM_LOG_MAX, clearLanSystemLogs, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, normalizeLanSystemLogLevel, recordLanSystemLog, resetLanSystemLogsForTest, restoreLanSystemLogsForTest, LAN_HTTP_LOG_MAX, recordLanHttpLog, listLanHttpLogs, clearLanHttpLogs, getLanHttpLogCount, formatLanHttpLogLine, formatLanHttpLogsForCopy, restoreLanHttpLogsForTest, resetLanHttpLogsForTest, lanDaemonLogTail0626ForTest, lanSyncAuditAsync0696ForTest, lanDaemonLogAsync0698ForTest} from "./api/lan-sync-events";
 import {getNativeRequire} from "./utils/native-require";
 import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup, normalizeLanSyncBackupDirInput, resolveLanSyncBackupDir, writeLanSyncBackupFileToDir, readLatestLanSyncBackupFromDir, writeLanSyncBackupFileToDirAsync, readLatestLanSyncBackupFromDirAsync, lanSyncBackupAsync0694ForTest, getLanSystemPathsSnapshot, getLanSystemVersionSnapshot, formatLanSystemPathsDetail, formatLanSystemVersionDetail} from "./api/lan-sync-diagnostics";
-import {buildLanSyncPrometheusMetrics, formatLanPrometheusMetrics} from "./api/lan-sync-metrics";
+import {buildLanSyncPrometheusMetrics, formatLanPrometheusMetrics, lanSyncMetricsAsync0703ForTest} from "./api/lan-sync-metrics";
 import {recordLanSyncRun} from "./api/lan-diagnostics";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
@@ -14123,6 +14123,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 0.6.702 自检：导入配置后任务基线重置检查异步化（fs.promises.stat，桌面 6 项、移动端 1 项 skipped）。 */
     async lanSyncImportResetAsync0702ForTestHook(): Promise<any> {
         return await lanSyncImportResetAsync0702ForTest(this as any);
+    }
+
+    /** 0.6.703 自检：运行指标采集读取插件清单版本异步化（fs.promises.readFile 优先、同步回退、错误静默与指标输出冒烟）。 */
+    async lanSyncMetricsAsync0703ForTestHook(): Promise<any> {
+        return await lanSyncMetricsAsync0703ForTest();
     }
 
     /** 0.6.618 自检：备份密码显示/隐藏切换按钮文案、无障碍状态与输入值保持（参考 Syncthing Android 9995624e）。 */

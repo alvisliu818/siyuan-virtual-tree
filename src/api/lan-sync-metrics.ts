@@ -236,22 +236,171 @@ export function formatLanPrometheusMetrics(snapshot: LanPrometheusMetricsSnapsho
     return out.join("\n") + "\n";
 }
 
+export interface LanMetricsVersionReadOpts {
+    workspace?: string;
+    fs?: any;
+    pathMod?: any;
+    native?: boolean;
+}
+
+/** 0.6.703：指标采集读取插件清单版本时优先 fs.promises.readFile，缺失时回退同步读取，避免采集指标时阻塞渲染进程。 */
+export async function readLanMetricsPluginVersionAsync(opts?: LanMetricsVersionReadOpts): Promise<string> {
+    try {
+        const hasWorkspaceOpt = !!opts && Object.prototype.hasOwnProperty.call(opts, "workspace");
+        const workspace = String(hasWorkspaceOpt
+            ? opts?.workspace
+            : ((globalThis as any)?.siyuan?.config?.system?.workspaceDir || "")).trim();
+        if (!workspace) return "";
+        let fs = opts?.fs;
+        let pathMod = opts?.pathMod;
+        if (!fs || !pathMod) {
+            if (opts?.native === false) return "";
+            const req = (globalThis as any)?.require;
+            if (!fs) fs = req?.("fs");
+            if (!pathMod) pathMod = req?.("path");
+        }
+        if (!pathMod?.join) return "";
+        const file = pathMod.join(workspace, "data", "plugins", "siyuan-virtual-tree", "plugin.json");
+        const raw: any = typeof fs?.promises?.readFile === "function"
+            ? await fs.promises.readFile(file, "utf8")
+            : (typeof fs?.readFileSync === "function" ? fs.readFileSync(file, "utf8") : "");
+        if (!raw) return "";
+        const parsed = JSON.parse(String(raw));
+        return String(parsed?.version || "").trim();
+    } catch {
+        return "";
+    }
+}
+
+/** 0.6.703 自检：指标采集的插件版本读取异步优先、同步回退、错误静默与指标输出冒烟。 */
+export async function lanSyncMetricsAsync0703ForTest(): Promise<{ok: boolean; skipped?: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const apiReady = typeof readLanMetricsPluginVersionAsync === "function"
+        && typeof collectLanPrometheusMetrics === "function"
+        && typeof buildLanSyncPrometheusMetrics === "function";
+    add("metrics_version_async_api_ready", apiReady);
+    if (!apiReady) return {ok: false, checks};
+    const makePathMod = (): any => ({
+        join: (...parts: string[]): string => parts.join("\\"),
+    });
+    const expectedFile = "C:\\probe-ws\\data\\plugins\\siyuan-virtual-tree\\plugin.json";
+
+    {
+        let syncCalls = 0;
+        let joinedFile = "";
+        const pathMod = {
+            join: (...parts: string[]): string => {
+                joinedFile = parts.join("\\");
+                return joinedFile;
+            },
+        };
+        const fs = {
+            readFileSync: () => {
+                syncCalls++;
+                throw new Error("sync read should not be used");
+            },
+            promises: {
+                readFile: async (file: string, encoding: string): Promise<string> => {
+                    await new Promise((resolve) => setTimeout(resolve, 3));
+                    return file === expectedFile && encoding === "utf8" ? "{\"version\":\" 9.8.7-probe \"}" : "{}";
+                },
+            },
+        };
+        const version = await readLanMetricsPluginVersionAsync({workspace: "C:\\probe-ws", fs, pathMod});
+        add("metrics_version_uses_promises_read", version === "9.8.7-probe" && syncCalls === 0 && joinedFile === expectedFile,
+            {version, syncCalls, joinedFile});
+    }
+
+    {
+        let fallbackCalls = 0;
+        const fs = {
+            readFileSync: (file: string, encoding: string): string => {
+                fallbackCalls++;
+                if (file !== expectedFile || encoding !== "utf8") throw new Error("bad fallback args");
+                return "{\"version\":\"0.6.703-fallback\"}";
+            },
+        };
+        const version = await readLanMetricsPluginVersionAsync({workspace: "C:\\probe-ws", fs, pathMod: makePathMod()});
+        add("metrics_version_sync_fallback", version === "0.6.703-fallback" && fallbackCalls === 1,
+            {version, fallbackCalls});
+    }
+
+    {
+        const errFs = {
+            readFileSync: () => {
+                throw new Error("sync fallback must not be used after promise rejection");
+            },
+            promises: {readFile: async () => { throw Object.assign(new Error("ENOENT"), {code: "ENOENT"}); }},
+        };
+        const errVersion = await readLanMetricsPluginVersionAsync({workspace: "C:\\probe-ws", fs: errFs, pathMod: makePathMod()});
+        const badJsonFs = {
+            readFileSync: () => "{broken json",
+            promises: {readFile: async () => "{broken json"},
+        };
+        const badJsonVersion = await readLanMetricsPluginVersionAsync({workspace: "C:\\probe-ws", fs: badJsonFs, pathMod: makePathMod()});
+        const emptyRawFs = {promises: {readFile: async () => ""}};
+        const emptyRawVersion = await readLanMetricsPluginVersionAsync({workspace: "C:\\probe-ws", fs: emptyRawFs, pathMod: makePathMod()});
+        const noApiFs = {};
+        const noApiVersion = await readLanMetricsPluginVersionAsync({workspace: "C:\\probe-ws", fs: noApiFs, pathMod: makePathMod()});
+        add("metrics_version_invalid_and_missing",
+            errVersion === "" && badJsonVersion === "" && emptyRawVersion === "" && noApiVersion === "",
+            {errVersion, badJsonVersion, emptyRawVersion, noApiVersion});
+    }
+
+    {
+        let touched = 0;
+        const spyFs = {
+            readFileSync: () => { touched++; return "{\"version\":\"should-not-read\"}"; },
+            promises: {readFile: async () => { touched++; return "{\"version\":\"should-not-read\"}"; }},
+        };
+        const emptyWs = await readLanMetricsPluginVersionAsync({workspace: "", fs: spyFs, pathMod: makePathMod()});
+        const noNative = await readLanMetricsPluginVersionAsync({workspace: "C:\\probe-ws", native: false});
+        const whitespaceWs = await readLanMetricsPluginVersionAsync({workspace: "   ", fs: spyFs, pathMod: makePathMod()});
+        add("metrics_version_empty_and_native_guards",
+            emptyWs === "" && noNative === "" && whitespaceWs === "" && touched === 0,
+            {emptyWs, noNative, whitespaceWs, touched});
+    }
+
+    {
+        const noJoinFs = {
+            readFileSync: () => "{\"version\":\"9.9.9\"}",
+            promises: {readFile: async () => "{\"version\":\"9.9.9\"}"},
+        };
+        const noJoin = await readLanMetricsPluginVersionAsync({workspace: "C:\\probe-ws", fs: noJoinFs, pathMod: {}});
+        const wrongTypeFs = {
+            readFileSync: () => ({version: "buffer-like"}),
+        };
+        const wrongType = await readLanMetricsPluginVersionAsync({workspace: "C:\\probe-ws", fs: wrongTypeFs, pathMod: makePathMod()});
+        const unicodeFs = {
+            promises: {readFile: async () => "{\"version\":\"  测试-0.6.703  \"}"},
+        };
+        const unicodeVersion = await readLanMetricsPluginVersionAsync({workspace: "C:\\probe-ws", fs: unicodeFs, pathMod: makePathMod()});
+        add("metrics_version_edge_shapes",
+            noJoin === "" && wrongType === "" && unicodeVersion === "测试-0.6.703",
+            {noJoin, wrongType, unicodeVersion});
+    }
+
+    try {
+        const result = await collectLanPrometheusMetrics({config: {lanSyncTasks: "[]"}});
+        const text = String(result?.text || "");
+        add("metrics_collect_smoke",
+            !!result?.snapshot && text.includes("siyuan_lan_sync_tasks_total") && Array.isArray(result.snapshot.tasks)
+                && result.snapshot.tasks.length === 0 && typeof result.snapshot.version === "string",
+            {version: result?.snapshot?.version, hasMetrics: text.includes("siyuan_lan_sync_tasks_total")});
+    } catch (e: any) {
+        add("metrics_collect_smoke", false, {error: String(e?.message || e)});
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 收集当前运行态指标并返回快照与 Prometheus 文本。 */
 export async function collectLanPrometheusMetrics(plugin: any): Promise<{text: string; snapshot: LanPrometheusMetricsSnapshot}> {
     const config = plugin?.config || {};
     let pluginVersion = currentPluginVersion(plugin);
-    if (!pluginVersion) {
-        try {
-            const workspace = String((globalThis as any)?.siyuan?.config?.system?.workspaceDir || "");
-            const req = (globalThis as any)?.require;
-            const fs = req?.("fs");
-            const pathMod = req?.("path");
-            if (workspace && fs?.readFileSync && pathMod?.join) {
-                const manifest = JSON.parse(String(fs.readFileSync(pathMod.join(workspace, "data", "plugins", "siyuan-virtual-tree", "plugin.json"), "utf8") || "{}"));
-                pluginVersion = String(manifest?.version || "");
-            }
-        } catch { /* 版本缺失不影响指标 */ }
-    }
+    if (!pluginVersion) pluginVersion = await readLanMetricsPluginVersionAsync();
     const sys = (globalThis as any)?.siyuan?.config?.system || {};
     const siyuanVersion = String(sys.kernelVersion || sys.version || (globalThis as any)?.siyuan?.app?.version || "");
     let platform = typeof navigator !== "undefined" ? String((navigator as any).platform || "") : "";

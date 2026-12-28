@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.703",
+        title: "运行指标版本读取异步化",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的异步 IO 行为（本次复核 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 本地 581a252fd / 远端 41437745c、LocalSend 本地 c9c3e3fc0 / 远端 0ec50e582，上游无新增可迁移提交，本轮为插件自身审计）：运行指标采集 collectLanPrometheusMetrics 已是 async 函数，但插件实例未带版本时仍同步 fs.readFileSync 读取工作空间 plugin.json，磁盘或云盘变慢时会阻塞指标导出与界面交互",
+            "- 版本读取异步化：src/api/lan-sync-metrics.ts 新增 readLanMetricsPluginVersionAsync，优先 await fs.promises.readFile 读取插件清单并按字符串 trim 返回版本；缺失 promises 时同步回退，工作空间为空、native:false、清单缺失/非法 JSON、异步读取失败或字段类型异常均静默返回空串；collectLanPrometheusMetrics 改用该 helper，并支持注入 workspace/fs/pathMod/native 便于测试",
+            "- 测试钩子：新增 lanSyncMetricsAsync0703ForTest 与 lanSyncMetricsAsync0703ForTestHook（桌面与移动端均 7 项，无跳过）：metrics_version_async_api_ready、metrics_version_uses_promises_read、metrics_version_sync_fallback、metrics_version_invalid_and_missing、metrics_version_empty_and_native_guards、metrics_version_edge_shapes、metrics_collect_smoke",
+            "- 范围：全部改动并入现有 src/api/lan-sync-metrics.ts 与 src/index.ts，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.702",
         title: "导入配置基线重置检查异步化",
         body: [
