@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.691",
+        title: "插件更新包构建与网页互传模板加载异步化",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的异步 IO 行为（本次复核 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 本地 581a252fd / 远端 41437745c、LocalSend 本地 c9c3e3fc0 / 远端 0ec50e582，上游无新增可迁移提交，本轮为插件自身审计）：0.6.690 已把共享根监听、接收空间预检异步化，但局域网 HTTP 热路径仍有两处同步大 IO：`GET /api/lan-sync/plugin-package` 调用同步 `getPluginPackage` → `buildZipFromDir`，递归 `readdirSync/statSync/readFileSync` 并 `zlib.deflateRawSync` 打包整个插件目录（含约 25MB `index.js`），在“一键局域网更新”下载插件包时阻塞服务线程/渲染主线程；网页互传 `handleLocalSendWebRequest` 每次请求（含关闭网页互传时的 403 页面）同步调用 `loadLocalSendCustomWebPages` 用 `fs.statSync/readFileSync` 读取 `upload.html`/`download.html`/`error-403.html` 自定义模板，慢盘或云盘下阻塞请求处理",
+            "- 插件更新包构建异步化：新增 `lanSyncReadFileAsync`（优先 `fs.promises.readFile`，缺失回退同步）；新增 `zipDeflateRawAsync`（优先异步 `zlib.deflateRaw`，缺失回退 `deflateRawSync`）、`buildZipFromDirAsync`（递归异步遍历、兼容 Dirent/字符串项、跳过点文件与符号链接、异步 stat/readFile/deflate，保持原 ZIP 本地头/中央目录/EOCD 与 `plugin.json` 排序语义，返回 `{buf,version,count}`）、`getPluginPackageAsync`（沿用 20 秒缓存并用 `pluginPackagePromise` 合并同目录并发构建，完成后写入缓存）；`/api/lan-sync/plugin-package` 端点改用 `await getPluginPackageAsync(plugin)`，保留同步 `buildZipFromDir`/`getPluginPackage` 兼容",
+            "- 网页互传自定义模板异步加载：保留同步 `loadLocalSendCustomWebPages` 供网页互传页面快照/诊断使用；新增 `loadLocalSendCustomWebPagesAsync`，按 `LOCAL_SEND_WEB_CUSTOM_PAGE_FILES` 顺序用 `fs.promises.stat/readFile`（缺失回退同步）读取模板，保持 `desktop/dir/files/loaded/missing/errors` 快照、ENOENT 缺失、非普通文件与超过 2 MiB 上限等错误语义；`handleLocalSendWebRequest` 改为 `async`，关闭网页互传时的 403 自定义页与启用时的自定义模板均 `await` 异步加载，调用方 `handleLocalSendRequest` 同步 `await`",
+            "- 新增 `lanSyncPluginPackageAsync0691ForTest` / `lanSyncPluginPackageAsync0691ForTestHook`（桌面 3 项、移动端 1 项）与 `lanTempWebPagesAsync0691ForTest` / `lanTempWebPagesAsync0691ForTestHook`（桌面 3 项、移动端 1 项）自检：覆盖异步 API 形态、注入慢速 promises fs 且同步 API 抛错验证事件循环让出、ZIP 条目顺序/内容/CRC/大小解析校验、并发构建合并与缓存命中、同步回退、模板缺失/非普通文件/超上限错误快照与移动端跳过分支；移动端仅校验 API 形态并标记 `skipped:true`",
+            "- 全部改动并入现有 `src/api/lan-sync.ts`、`src/api/lan-sync-temp.ts` 与 `src/index.ts`，未新增模块目录或独立插件；既有局域网同步、临时收发、共享下载与同步自检全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.690",
         title: "共享根监听与接收空间预检异步化",
         body: [

@@ -9869,6 +9869,90 @@ function loadLocalSendCustomWebPages(plugin: any): {snapshot: LanTempWebSharePag
     return {snapshot, content};
 }
 
+/** 0.6.691：网页互传自定义模板异步加载（HTTP 请求路径使用；优先 fs.promises，缺失时回退同步调用）。 */
+async function loadLocalSendCustomWebPagesAsync(
+    plugin: any,
+    opts?: {native?: boolean; dir?: string; fs?: any; pathMod?: any},
+): Promise<{snapshot: LanTempWebSharePagesSnapshot; content: Partial<Record<LanTempWebPageKind, string>>}> {
+    const desktop = opts?.native !== undefined ? opts.native === true : !!getNativeRequire();
+    const dir = opts && Object.prototype.hasOwnProperty.call(opts, "dir")
+        ? String(opts.dir || "")
+        : resolveLanTempWebSharePagesDir(plugin);
+    const snapshot: LanTempWebSharePagesSnapshot = {
+        desktop,
+        dir,
+        files: [],
+        loaded: [],
+        missing: [],
+        errors: [],
+    };
+    const content: Partial<Record<LanTempWebPageKind, string>> = {};
+    if (!desktop) return {snapshot, content};
+    if (!dir) {
+        snapshot.errors.push("无法定位工作空间下的局域网同步数据目录");
+        return {snapshot, content};
+    }
+    let fs: any = opts?.fs;
+    let pathMod: any = opts?.pathMod;
+    if (!fs || !pathMod) {
+        try {
+            const node = readNodeFs();
+            if (!fs) fs = node.fs;
+            if (!pathMod) pathMod = node.path;
+        } catch (e) {
+            snapshot.errors.push(String((e as Error)?.message || e));
+            return {snapshot, content};
+        }
+    }
+    for (const def of LOCAL_SEND_WEB_CUSTOM_PAGE_FILES) {
+        const full = pathMod.join(dir, def.name);
+        try {
+            const stat: any = typeof fs?.promises?.stat === "function"
+                ? await fs.promises.stat(full)
+                : fs.statSync(full);
+            if (!stat?.isFile?.()) {
+                const err = "不是普通文件";
+                snapshot.files.push({kind: def.kind, name: def.name, custom: false, bytes: 0, mtimeMs: 0, error: err});
+                snapshot.errors.push(`${def.name}：${err}`);
+                snapshot.missing.push(def.name);
+                continue;
+            }
+            if (Number(stat.size) > LOCALSEND_WEB_CUSTOM_PAGE_MAX_BYTES) {
+                const err = `超过 ${Math.round(LOCALSEND_WEB_CUSTOM_PAGE_MAX_BYTES / 1024 / 1024)} MiB 上限`;
+                snapshot.files.push({kind: def.kind, name: def.name, custom: false, bytes: Number(stat.size) || 0, mtimeMs: Number(stat.mtimeMs) || 0, error: err});
+                snapshot.errors.push(`${def.name}：${err}`);
+                snapshot.missing.push(def.name);
+                continue;
+            }
+            const raw: any = typeof fs?.promises?.readFile === "function"
+                ? await fs.promises.readFile(full, "utf8")
+                : fs.readFileSync(full, "utf8");
+            const text = String(raw);
+            content[def.kind] = text;
+            snapshot.files.push({
+                kind: def.kind,
+                name: def.name,
+                custom: true,
+                bytes: Number(stat.size) || Buffer.byteLength(text, "utf8"),
+                mtimeMs: Number(stat.mtimeMs) || 0,
+            });
+            snapshot.loaded.push(def.name);
+        } catch (e) {
+            const err = e as any;
+            if (err?.code === "ENOENT") {
+                snapshot.files.push({kind: def.kind, name: def.name, custom: false, bytes: 0, mtimeMs: 0});
+                snapshot.missing.push(def.name);
+            } else {
+                const msg = String(err?.message || err);
+                snapshot.files.push({kind: def.kind, name: def.name, custom: false, bytes: 0, mtimeMs: 0, error: msg});
+                snapshot.missing.push(def.name);
+                snapshot.errors.push(`${def.name}：${msg}`);
+            }
+        }
+    }
+    return {snapshot, content};
+}
+
 /** 网页互传自定义页面快照（桌面端从局域网同步数据目录/web 读取；移动端仅使用内嵌页面）。 */
 export function getLanTempWebSharePagesSnapshot(plugin?: any): LanTempWebSharePagesSnapshot {
     return loadLocalSendCustomWebPages(plugin).snapshot;
@@ -11137,7 +11221,7 @@ function writeLocalSendWebAsset(
 }
 
 /** GET /、/index.html、/i18n.json、/favicon.ico、/manifest(.webmanifest)、/sw.js、/icons/*：网页互传页面、翻译与 PWA 资源。 */
-function handleLocalSendWebRequest(plugin: any, req: any, res: any, pathname: string, query: URLSearchParams): void {
+async function handleLocalSendWebRequest(plugin: any, req: any, res: any, pathname: string, query: URLSearchParams): Promise<void> {
     const method = String(req.method || "GET").toUpperCase();
     const headOnly = method === "HEAD";
     if (pathname === "/favicon.ico") {
@@ -11185,7 +11269,7 @@ function handleLocalSendWebRequest(plugin: any, req: any, res: any, pathname: st
     }
     if (!enabled) {
         // 参考 LocalSend 1.18.2：关闭网页互传时仍优先使用自定义 error-403.html 模板。
-        const customError403 = loadLocalSendCustomWebPages(plugin).content.error403;
+        const customError403 = (await loadLocalSendCustomWebPagesAsync(plugin)).content.error403;
         const html = typeof customError403 === "string"
             ? customError403
             : buildLocalSendWebForbiddenHtml(plugin, webLang === "en-US" ? "Web sharing is disabled." : "网页互传未开启。", webLang);
@@ -11196,7 +11280,7 @@ function handleLocalSendWebRequest(plugin: any, req: any, res: any, pathname: st
     const receive = lanTempReceiveEnabled(plugin);
     const shareActive = isLanTempDownloadShareActive();
     // 参考 LocalSend deab2010：优先使用局域网同步数据目录/web 下的自定义模板，缺失时回退内嵌页面。
-    const customPages = loadLocalSendCustomWebPages(plugin).content;
+    const customPages = (await loadLocalSendCustomWebPagesAsync(plugin)).content;
     const customPage = (kind: LanTempWebPageKind, fallback: () => string): string => {
         const text = customPages[kind];
         return typeof text === "string" ? text : fallback();
@@ -11308,7 +11392,7 @@ export async function handleLocalSendRequest(
         || pathname === LOCAL_SEND_WEB_PWA_MANIFEST_PATH || pathname === LOCAL_SEND_WEB_PWA_MANIFEST_ALIAS_PATH
         || pathname === LOCAL_SEND_WEB_PWA_SW_PATH || pathname === LOCAL_SEND_WEB_PWA_ICON_192_PATH || pathname === LOCAL_SEND_WEB_PWA_ICON_512_PATH
     ) {
-        handleLocalSendWebRequest(plugin, req, res, pathname, query);
+        await handleLocalSendWebRequest(plugin, req, res, pathname, query);
         return;
     }
     // 网页互传开启后即使关闭第三方客户端兼容，也放行网页页面依赖的本地 v2 接口；两者都关闭才返回 404
@@ -21644,6 +21728,108 @@ export async function lanTempReceiveAsync0690ForTest(): Promise<any> {
             {pathSlowOk, ticks, pathCalls, fallbackExists, fallbackMissing, openMissing});
     } catch (e: any) {
         checks.push({name: "receive_async_0690_exception", ok: false, detail: String(e?.stack || e)});
+    } finally {
+        if (tmpDir) {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
+}
+
+/** 0.6.691：网页互传自定义模板异步加载（异步让出、缺失/超限/非普通文件快照、同步回退）。 */
+export async function lanTempWebPagesAsync0691ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("web_pages_async_api_ready",
+        typeof loadLocalSendCustomWebPagesAsync === "function",
+        {loadAsync: typeof loadLocalSendCustomWebPagesAsync, handle: typeof handleLocalSendWebRequest});
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，网页互传自定义模板异步用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+    let tmpDir = "";
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-web0691-"));
+        const plugin: any = {config: {}};
+        const calls = {stat: 0, readFile: 0};
+        const slowFs: any = {
+            promises: {
+                stat: async (...args: any[]) => { calls.stat++; await delay(12); return (fs.promises.stat as any)(...args); },
+                readFile: async (...args: any[]) => { calls.readFile++; await delay(12); return (fs.promises.readFile as any)(...args); },
+            },
+            statSync: () => { throw new Error("sync statSync called"); },
+            readFileSync: () => { throw new Error("sync readFileSync called"); },
+        };
+        const uploadText = "CUSTOM-UPLOAD-0691";
+        const errorText = "CUSTOM-403-0691";
+        await fs.promises.writeFile(pathMod.join(tmpDir, "upload.html"), uploadText, "utf8");
+        await fs.promises.writeFile(pathMod.join(tmpDir, "error-403.html"), errorText, "utf8");
+        let ticks = 0;
+        let timer = setInterval(() => { ticks++; }, 2);
+        let loaded: any = null;
+        try {
+            loaded = await loadLocalSendCustomWebPagesAsync(plugin, {native: true, dir: tmpDir, fs: slowFs, pathMod});
+        } finally {
+            clearInterval(timer);
+        }
+        const snap = loaded?.snapshot || {};
+        const fileMap = Object.fromEntries((snap.files || []).map((x: any) => [x.name, x]));
+        const loadOk = snap.desktop === true && snap.dir === tmpDir
+            && JSON.stringify(snap.loaded) === JSON.stringify(["upload.html", "error-403.html"])
+            && JSON.stringify(snap.missing) === JSON.stringify(["download.html"])
+            && snap.files?.length === 3 && snap.errors?.length === 0
+            && loaded?.content?.upload === uploadText && loaded?.content?.error403 === errorText && loaded?.content?.download === undefined
+            && fileMap["upload.html"]?.custom === true && fileMap["upload.html"]?.bytes === Buffer.byteLength(uploadText)
+            && fileMap["upload.html"]?.mtimeMs > 0 && fileMap["error-403.html"]?.custom === true
+            && fileMap["download.html"]?.custom === false && fileMap["download.html"]?.bytes === 0
+            && ticks >= 3 && calls.stat === 3 && calls.readFile === 2;
+        rec("web_pages_async_loads_custom_and_yields", loadOk,
+            {loaded: snap.loaded, missing: snap.missing, errors: snap.errors, ticks, calls, files: snap.files});
+
+        const fbDir = pathMod.join(tmpDir, "fallback");
+        await fs.promises.mkdir(pathMod.join(fbDir, "download.html"), {recursive: true});
+        await fs.promises.writeFile(pathMod.join(fbDir, "upload.html"), "FB-UPLOAD-0691", "utf8");
+        const fbCalls = {stat: 0, readFile: 0};
+        const syncOnlyFs: any = {
+            statSync: (p: string) => {
+                fbCalls.stat++;
+                if (String(p).endsWith("error-403.html")) {
+                    return {isFile: () => true, size: LOCALSEND_WEB_CUSTOM_PAGE_MAX_BYTES + 1, mtimeMs: Date.now()};
+                }
+                return fs.statSync(p);
+            },
+            readFileSync: (p: string, enc?: any) => {
+                fbCalls.readFile++;
+                return fs.readFileSync(p, enc);
+            },
+        };
+        const fb = await loadLocalSendCustomWebPagesAsync(plugin, {native: true, dir: fbDir, fs: syncOnlyFs, pathMod});
+        const fbSnap = fb?.snapshot || {};
+        const fbMap = Object.fromEntries((fbSnap.files || []).map((x: any) => [x.name, x]));
+        const fbErrors = (fbSnap.errors || []).join("；");
+        const mobileRes = await loadLocalSendCustomWebPagesAsync(plugin, {native: false, dir: tmpDir, fs: slowFs, pathMod});
+        const fbOk = fbSnap.desktop === true
+            && JSON.stringify(fbSnap.loaded) === JSON.stringify(["upload.html"])
+            && JSON.stringify(fbSnap.missing) === JSON.stringify(["download.html", "error-403.html"])
+            && fbSnap.files?.length === 3 && fbSnap.errors?.length === 2
+            && fbErrors.includes("不是普通文件") && fbErrors.includes("上限")
+            && fb?.content?.upload === "FB-UPLOAD-0691" && fb?.content?.error403 === undefined
+            && fbMap["download.html"]?.custom === false && /不是普通文件/.test(String(fbMap["download.html"]?.error || ""))
+            && fbMap["error-403.html"]?.custom === false && fbMap["error-403.html"]?.bytes === LOCALSEND_WEB_CUSTOM_PAGE_MAX_BYTES + 1
+            && /上限/.test(String(fbMap["error-403.html"]?.error || ""))
+            && fbCalls.stat === 3 && fbCalls.readFile === 1
+            && mobileRes?.snapshot?.desktop === false && mobileRes?.snapshot?.loaded?.length === 0
+            && Object.keys(mobileRes?.content || {}).length === 0;
+        rec("web_pages_async_fallback_and_errors", fbOk,
+            {loaded: fbSnap.loaded, missing: fbSnap.missing, errors: fbSnap.errors, fbCalls, mobileDesktop: mobileRes?.snapshot?.desktop});
+    } catch (e: any) {
+        checks.push({name: "web_pages_async_0691_exception", ok: false, detail: String(e?.stack || e)});
     } finally {
         if (tmpDir) {
             try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }

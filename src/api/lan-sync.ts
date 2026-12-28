@@ -7539,6 +7539,12 @@ async function lanSyncReaddirAsync(f: any, p: string, opts?: any): Promise<any[]
     return opts === undefined ? f.readdirSync(p) : f.readdirSync(p, opts);
 }
 
+/** 0.6.691：异步读取文件（优先 fs.promises.readFile，缺失时回退 readFileSync）。 */
+async function lanSyncReadFileAsync(f: any, p: string, enc?: any): Promise<any> {
+    if (typeof f?.promises?.readFile === "function") return enc === undefined ? await f.promises.readFile(p) : await f.promises.readFile(p, enc);
+    return enc === undefined ? f.readFileSync(p) : f.readFileSync(p, enc);
+}
+
 async function lanSyncCreateFolderMarkerAsync(
     f: any,
     pathMod: any,
@@ -7890,6 +7896,127 @@ export async function lanSyncWatchAsync0690ForTest(): Promise<any> {
     } catch (e: any) {
         record("harness_exception", false, String(e?.stack || e?.message || e));
     } finally {
+        try { await f.promises.rm(base, {recursive: true, force: true}); } catch { /* 忽略清理失败 */ }
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.pass)};
+}
+
+export async function lanSyncPluginPackageAsync0691ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail: string}> = [];
+    const record = (name: string, pass: boolean, detail = ""): void => { checks.push({name, pass, detail}); };
+    let mobile = false;
+    try { mobile = isMobileFrontend(); } catch { mobile = false; }
+    record("plugin_package_async_api_ready",
+        typeof lanSyncReadFileAsync === "function"
+        && typeof buildZipFromDirAsync === "function"
+        && typeof getPluginPackageAsync === "function",
+        mobile ? "mobile-api-only" : "desktop");
+    if (mobile) return {skipped: true, checks, ok: checks.every(c => c.pass)};
+    let nreq: any = null;
+    try { nreq = reqNode(); } catch { nreq = null; }
+    if (!nreq) return {skipped: true, checks, ok: checks.every(c => c.pass)};
+    const f = nreq("fs");
+    const pathMod = nreq("path");
+    const os = nreq("os");
+    const zlib = nreq("zlib");
+    const base = f.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-0691-pkg-"));
+    const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+    const parseZip = (buf: Buffer): Array<{name: string; data: Buffer; crc: number; size: number; method: number}> => {
+        const list: Array<{name: string; data: Buffer; crc: number; size: number; method: number}> = [];
+        let p = 0;
+        while (p + 30 <= buf.length && buf.readUInt32LE(p) === 0x04034b50) {
+            const method = buf.readUInt16LE(p + 8);
+            const crc = buf.readUInt32LE(p + 14);
+            const csize = buf.readUInt32LE(p + 18);
+            const usize = buf.readUInt32LE(p + 22);
+            const nlen = buf.readUInt16LE(p + 26);
+            const xlen = buf.readUInt16LE(p + 28);
+            const name = buf.subarray(p + 30, p + 30 + nlen).toString("utf8");
+            const start = p + 30 + nlen + xlen;
+            const payload = buf.subarray(start, start + csize);
+            const data = method === 0 ? Buffer.from(payload) : zlib.inflateRawSync(payload);
+            list.push({name, data: Buffer.from(data), crc, size: usize, method});
+            p = start + csize;
+        }
+        return list;
+    };
+    const prevCache = pluginPackageCache;
+    const prevPromise = pluginPackagePromise;
+    try {
+        const dir = pathMod.join(base, "plugin");
+        await f.promises.mkdir(pathMod.join(dir, "nested"), {recursive: true});
+        const pluginJson = JSON.stringify({name: "siyuan-virtual-tree", version: "0.6.691-test"});
+        await f.promises.writeFile(pathMod.join(dir, "plugin.json"), pluginJson);
+        await f.promises.writeFile(pathMod.join(dir, "README.md"), "readme-0691");
+        await f.promises.writeFile(pathMod.join(dir, "nested", "a.txt"), "alpha-0691");
+        await f.promises.writeFile(pathMod.join(dir, ".hidden"), "secret-0691");
+        let symlinkCreated = false;
+        try {
+            await f.promises.symlink(pathMod.join(dir, "README.md"), pathMod.join(dir, "link.md"));
+            symlinkCreated = true;
+        } catch { /* Windows 无符号链接权限时跳过该项验证 */ }
+        const calls = {readdir: 0, stat: 0, readFile: 0};
+        const slowFs: any = {
+            promises: {
+                readdir: async (...args: any[]) => { calls.readdir++; await delay(12); return (f.promises.readdir as any)(...args); },
+                stat: async (...args: any[]) => { calls.stat++; await delay(12); return (f.promises.stat as any)(...args); },
+                readFile: async (...args: any[]) => { calls.readFile++; await delay(12); return (f.promises.readFile as any)(...args); },
+            },
+            readdirSync: () => { throw new Error("sync readdirSync called"); },
+            statSync: () => { throw new Error("sync statSync called"); },
+            readFileSync: () => { throw new Error("sync readFileSync called"); },
+        };
+        let ticks = 0;
+        const timer = setInterval(() => { ticks++; }, 2);
+        let built: any = null;
+        let entries: Array<{name: string; data: Buffer; crc: number; size: number; method: number}> = [];
+        try {
+            built = await buildZipFromDirAsync(dir, {fs: slowFs, pathMod, zlib});
+            entries = parseZip(built.buf);
+        } finally {
+            clearInterval(timer);
+        }
+        const entryMap = Object.fromEntries(entries.map(e => [e.name, e]));
+        const validEntries = entries.length === 3
+            && entries[0]?.name === "plugin.json"
+            && entryMap["plugin.json"]?.data.toString("utf8") === pluginJson
+            && entryMap["README.md"]?.data.toString("utf8") === "readme-0691"
+            && entryMap["nested/a.txt"]?.data.toString("utf8") === "alpha-0691"
+            && !entryMap[".hidden"] && !entryMap["link.md"]
+            && entries.every(e => e.size === e.data.length && e.crc === zipCrc32(e.data));
+        const slowOk = built?.version === "0.6.691-test" && built?.count === 3 && validEntries
+            && ticks >= 3 && calls.readdir >= 2 && calls.stat >= 3 && calls.readFile >= 3;
+        record("plugin_package_async_build_yields_valid_zip", slowOk,
+            JSON.stringify({version: built?.version, count: built?.count, names: entries.map(e => e.name), ticks, calls, symlinkCreated}));
+
+        pluginPackageCache = null;
+        pluginPackagePromise = null;
+        const syncCalls = {readdir: 0, stat: 0, readFile: 0};
+        const syncOnlyFs: any = {
+            readdirSync: (...args: any[]) => { syncCalls.readdir++; return (f.readdirSync as any)(...args); },
+            statSync: (...args: any[]) => { syncCalls.stat++; return (f.statSync as any)(...args); },
+            readFileSync: (...args: any[]) => { syncCalls.readFile++; return (f.readFileSync as any)(...args); },
+        };
+        const syncOnlyZlib: any = {deflateRawSync: zlib.deflateRawSync.bind(zlib)};
+        const [p1, p2] = await Promise.all([
+            getPluginPackageAsync(undefined, {dir, fs: syncOnlyFs, pathMod, zlib: syncOnlyZlib}),
+            getPluginPackageAsync(undefined, {dir, fs: syncOnlyFs, pathMod, zlib: syncOnlyZlib}),
+        ]);
+        const callsAfterBuild = {...syncCalls};
+        const p3 = await getPluginPackageAsync(undefined, {dir, fs: syncOnlyFs, pathMod, zlib: syncOnlyZlib});
+        const fallbackEntries = parseZip(p1.buf);
+        const fallbackOk = p1.version === "0.6.691-test" && p1.count === 3 && p2 === p1 && p3 === p1
+            && callsAfterBuild.readdir === 2 && callsAfterBuild.stat === 3 && callsAfterBuild.readFile === 3
+            && syncCalls.readdir === callsAfterBuild.readdir && syncCalls.stat === callsAfterBuild.stat && syncCalls.readFile === callsAfterBuild.readFile
+            && fallbackEntries.length === 3 && fallbackEntries[0]?.name === "plugin.json"
+            && fallbackEntries.some(e => e.name === "nested/a.txt" && e.data.toString("utf8") === "alpha-0691");
+        record("plugin_package_async_fallback_and_cache", fallbackOk,
+            JSON.stringify({version: p1.version, count: p1.count, sameP2: p2 === p1, sameP3: p3 === p1, callsAfterBuild, syncCalls}));
+    } catch (e: any) {
+        record("harness_exception", false, String(e?.stack || e?.message || e));
+    } finally {
+        pluginPackageCache = prevCache;
+        pluginPackagePromise = prevPromise;
         try { await f.promises.rm(base, {recursive: true, force: true}); } catch { /* 忽略清理失败 */ }
     }
     return {skipped: false, checks, ok: checks.every(c => c.pass)};
@@ -8989,6 +9116,167 @@ function getPluginPackage(plugin?: Plugin): {buf: Buffer; version: string; count
     return pluginPackageCache;
 }
 
+// ===== 0.6.691：一键局域网更新插件包构建异步化 =====
+// buildZipFromDir 原本同步 readdir/stat/readFile + deflateRawSync 遍历整个插件目录（含约 25MB index.js），
+// 会在 HTTP 请求线程和渲染进程主线程上长时间阻塞；异步版本逐项走 fs.promises 与 zlib 异步压缩，并合并并发构建。
+let pluginPackagePromise: {key: string; promise: Promise<{buf: Buffer; version: string; count: number}>} | null = null;
+
+function zipDeflateRawAsync(zlib: any, data: Buffer): Promise<Buffer> {
+    if (typeof zlib?.deflateRaw === "function") {
+        return new Promise<Buffer>((resolve, reject) => {
+            let settled = false;
+            try {
+                zlib.deflateRaw(data, {level: 6}, (err: any, out: Buffer) => {
+                    if (settled) return;
+                    settled = true;
+                    if (err) reject(err);
+                    else resolve(out);
+                });
+            } catch (e) {
+                if (!settled) {
+                    settled = true;
+                    reject(e);
+                }
+            }
+        });
+    }
+    return Promise.resolve(zlib.deflateRawSync(data, {level: 6}));
+}
+
+async function buildZipFromDirAsync(
+    dir: string,
+    deps?: {fs?: any; pathMod?: any; zlib?: any},
+): Promise<{buf: Buffer; version: string; count: number}> {
+    const nreq = reqNode();
+    const f = deps?.fs || nreq("fs");
+    const pathMod = deps?.pathMod || nreq("path");
+    const zlib = deps?.zlib || nreq("zlib");
+    const rels: string[] = [];
+    const walk = async (abs: string, rel: string): Promise<void> => {
+        let entries: any[];
+        try {
+            entries = await lanSyncReaddirAsync(f, abs, {withFileTypes: true});
+        } catch {
+            return;
+        }
+        for (const e of entries) {
+            const name = String(e?.name || "");
+            if (!name || name.startsWith(".")) continue;
+            if (typeof e?.isSymbolicLink === "function" && e.isSymbolicLink()) continue;
+            const childAbs = pathMod.join(abs, name);
+            const childRel = rel ? rel + "/" + name : name;
+            if (typeof e?.isDirectory === "function" && typeof e?.isFile === "function") {
+                if (e.isDirectory()) await walk(childAbs, childRel);
+                else if (e.isFile()) rels.push(childRel);
+                continue;
+            }
+            try {
+                const st: any = await lanSyncStatAsync(f, childAbs);
+                if (st?.isSymbolicLink?.()) continue;
+                if (st?.isDirectory?.()) await walk(childAbs, childRel);
+                else if (st?.isFile?.()) rels.push(childRel);
+            } catch { /* 忽略并发消失的目录项 */ }
+        }
+    };
+    await walk(dir, "");
+    if (!rels.includes("plugin.json")) throw new Error(`插件目录缺少 plugin.json: ${dir}`);
+    rels.sort((a, b) => (a === "plugin.json" ? -1 : b === "plugin.json" ? 1 : a.localeCompare(b)));
+    const localParts: Buffer[] = [];
+    const centralParts: Buffer[] = [];
+    let offset = 0;
+    let version = "";
+    for (const rel of rels) {
+        const abs = pathMod.join(dir, ...rel.split("/"));
+        let st: any;
+        try { st = await lanSyncStatAsync(f, abs); } catch { continue; }
+        if (!st?.isFile?.()) continue;
+        const fileData: any = await lanSyncReadFileAsync(f, abs);
+        const data: Buffer = Buffer.isBuffer(fileData) ? fileData : Buffer.from(fileData);
+        if (rel === "plugin.json") {
+            try { version = String(JSON.parse(data.toString("utf8")).version || ""); } catch { /* 保持空 */ }
+        }
+        const crc = zipCrc32(data);
+        let method = 8;
+        let payload: Buffer = await zipDeflateRawAsync(zlib, data);
+        if (payload.length >= data.length) {
+            method = 0;
+            payload = data;
+        }
+        const nameBuf = Buffer.from(rel, "utf8");
+        const {time, date} = zipDosDateTime(st.mtime instanceof Date ? st.mtime : new Date());
+        const local = Buffer.alloc(30);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt16LE(20, 4);
+        local.writeUInt16LE(0x0800, 6); // UTF-8 文件名
+        local.writeUInt16LE(method, 8);
+        local.writeUInt16LE(time, 10);
+        local.writeUInt16LE(date, 12);
+        local.writeUInt32LE(crc, 14);
+        local.writeUInt32LE(payload.length, 18);
+        local.writeUInt32LE(data.length, 22);
+        local.writeUInt16LE(nameBuf.length, 26);
+        local.writeUInt16LE(0, 28);
+        localParts.push(local, nameBuf, payload);
+        const central = Buffer.alloc(46);
+        central.writeUInt32LE(0x02014b50, 0);
+        central.writeUInt16LE(0x031e, 4);
+        central.writeUInt16LE(20, 6);
+        central.writeUInt16LE(0x0800, 8);
+        central.writeUInt16LE(method, 10);
+        central.writeUInt16LE(time, 12);
+        central.writeUInt16LE(date, 14);
+        central.writeUInt32LE(crc, 16);
+        central.writeUInt32LE(payload.length, 20);
+        central.writeUInt32LE(data.length, 24);
+        central.writeUInt16LE(nameBuf.length, 28);
+        central.writeUInt16LE(0, 30); // extra
+        central.writeUInt16LE(0, 32); // comment
+        central.writeUInt16LE(0, 34); // disk
+        central.writeUInt16LE(0, 36); // internal attr
+        central.writeUInt32LE(0, 38); // external attr
+        central.writeUInt32LE(offset, 42);
+        centralParts.push(central, nameBuf);
+        offset += local.length + nameBuf.length + payload.length;
+    }
+    const cdSize = centralParts.reduce((n, b) => n + b.length, 0);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(0, 4);
+    eocd.writeUInt16LE(0, 6);
+    eocd.writeUInt16LE(centralParts.length / 2, 8);
+    eocd.writeUInt16LE(centralParts.length / 2, 10);
+    eocd.writeUInt32LE(cdSize, 12);
+    eocd.writeUInt32LE(offset, 16);
+    eocd.writeUInt16LE(0, 20);
+    const buf = Buffer.concat([...localParts, ...centralParts, eocd]);
+    return {buf, version, count: centralParts.length / 2};
+}
+
+async function getPluginPackageAsync(
+    plugin?: Plugin,
+    deps?: {dir?: string; fs?: any; pathMod?: any; zlib?: any},
+): Promise<{buf: Buffer; version: string; count: number}> {
+    const dir = String(deps?.dir || pluginInstallDir(plugin));
+    const now = Date.now();
+    if (pluginPackageCache && pluginPackageCache.key === dir && now - pluginPackageCache.at < 20000) {
+        return pluginPackageCache;
+    }
+    if (pluginPackagePromise && pluginPackagePromise.key === dir) {
+        return await pluginPackagePromise.promise;
+    }
+    const promise = buildZipFromDirAsync(dir, deps).then((built) => {
+        const cached = {key: dir, at: Date.now(), ...built};
+        pluginPackageCache = cached;
+        return cached;
+    });
+    pluginPackagePromise = {key: dir, promise};
+    try {
+        return await promise;
+    } finally {
+        if (pluginPackagePromise?.promise === promise) pluginPackagePromise = null;
+    }
+}
+
 async function handleAgentTempProxy(plugin: Plugin, req: any, res: any, pathname: string, query: URLSearchParams, agent: AgentEntry): Promise<void> {
     const suffix = pathname.slice("/api/lan-sync/temp/".length);
     const method = String(req.method || "GET").toUpperCase();
@@ -9457,7 +9745,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     // 一键局域网更新插件:下载服务端当前已安装插件的 .syplugin.zip
     if (pathname === "/api/lan-sync/plugin-package" && req.method === "GET") {
         try {
-            const pkg = getPluginPackage(plugin);
+            const pkg = await getPluginPackageAsync(plugin);
             const fname = `siyuan-virtual-tree-${pkg.version || "latest"}.syplugin.zip`;
             res.writeHead(200, {
                 ...lanCorsHeaders(),
