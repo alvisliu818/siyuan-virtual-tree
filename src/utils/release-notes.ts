@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.676",
+        title: "临时发送目录扫描可取消与进度刷新",
+        body: [
+            "- 参考 Syncthing / LocalSend 的扫描可取消与异步进度行为（本次审计 Syncthing 本地 3875bc416 / 远端 3660f2d62、Syncthing Android 581a252fd / 41437745c、LocalSend c9c3e3fc0 / 0ec50e582，上游无新增可迁移功能提交，本轮为插件自身审计）：修复临时传送（本地目录/移动端共享目录）选中大文件夹发送或共享下载时，同步递归 `readdirSync/statSync` 长时间阻塞主线程、进度只在顶层路径扫描结束时刷新、点击取消无法及时生效的问题",
+            "- 扫描改为异步分片：每处理 128 个条目（文件/目录）让出一次事件循环并复查取消信号；每新增 256 个文件上报一次「已扫描 N 个文件…」进度，顶层路径结束时仍上报最终计数；磁盘目录与移动端共享存储目录扫描共用同一套进度/取消逻辑，扫描前已取消立即抛出 `AbortError`，扫描中取消会在下一时间片/条目终止且不会继续上传",
+            "- 文件数上限（2000）改为在递归扫描过程中即时拦截，避免扫描完成后才发现超限；共享下载 `startLanTempDownloadShare` 与临时发送入口全部改为 await 异步扫描，扫描期间界面保持可响应",
+            "- 新增 `lanTempScanCancellable0676ForTest` / `lanTempScanCancellable0676ForTestHook` 自检（桌面 7 项、移动端 3 项）：覆盖扫描常量、预取消立即拒绝、391 文件目录事件循环让出、256/总数周期进度、扫描中取消与让出点定时取消",
+            "- 全部改动并入现有 `src/api/lan-sync-temp.ts` 与 `src/index.ts`，未新增模块目录或独立插件；完成类型检查、四套 production 构建及独立测试库桌面/安卓模拟器实测",
+        ].join("\n"),
+    },
+    {
         version: "0.6.675",
         title: "局域网 HTTP 长时上传超时修正与空闲连接回收",
         body: [

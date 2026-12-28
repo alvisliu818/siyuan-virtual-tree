@@ -3066,7 +3066,7 @@ export async function startLanTempDownloadShare(plugin: any, paths: string[]): P
     const cleanPaths = (Array.isArray(paths) ? paths : []).map(p => String(p || "").trim()).filter(Boolean);
     if (!cleanPaths.length) throw new Error("请先选择要共享下载的文件或文件夹");
     const allowedRoots = lanTempBuildShareAllowedRoots(cleanPaths);
-    const scanned = scanTempSendPaths(cleanPaths);
+    const scanned = await scanTempSendPaths(cleanPaths);
     const files: Array<LanTempDownloadFileView & {absPath: string; mtimeMs: number; atimeMs?: number; mtimeNs?: string; atimeNs?: string}> = scanned.map((item, i) => ({
         id: `d${i}`,
         fileName: item.rel,
@@ -15862,10 +15862,10 @@ async function lanTempLocalSendSendPaths(
     } else if (virtualFiles.length) {
         scan = validateTempSendScan([...virtualScan(virtualFiles), ...extraScan]);
     } else if (!hasLocalSendNativeHttp()) {
-        const shared = cleanPaths.length ? await scanTempSharedSendPaths(cleanPaths, report) : [];
+        const shared = cleanPaths.length ? await scanTempSharedSendPaths(cleanPaths, report, opts.signal) : [];
         scan = validateTempSendScan([...shared, ...extraScan]);
     } else {
-        const disk = cleanPaths.length ? scanTempSendPaths(cleanPaths, report) : [];
+        const disk = cleanPaths.length ? await scanTempSendPaths(cleanPaths, report, opts.signal) : [];
         scan = validateTempSendScan([...disk, ...extraScan]);
     }
     reportLanTempScanEntries(opts, scan);
@@ -16596,8 +16596,42 @@ function tempSharedBaseName(vpath: string): string {
     return i >= 0 ? s.slice(i + 1) : s;
 }
 
-async function walkTempSharedSendDir(dir: string, relPrefix: string, out: TempSendScanEntry[], depth: number): Promise<void> {
+/** 0.6.676：临时发送扫描的时间片让出间隔（每处理多少个条目让出一次事件循环）与进度上报间隔（文件数）。 */
+const LAN_TEMP_SCAN_YIELD_EVERY = 128;
+const LAN_TEMP_SCAN_PROGRESS_EVERY = 256;
+
+interface TempSendScanContext {
+    out: TempSendScanEntry[];
+    signal?: AbortSignal;
+    onProgress?: (p: LanTempSendProgress) => void;
+    /** 距离上次让出事件循环已处理的条目数（文件 + 目录） */
+    sinceYield: number;
+    /** 上次上报扫描进度时的文件数（按文件数节流，避免大目录逐条刷新 UI） */
+    lastProgressCount: number;
+}
+
+function tempScanReportProgress(ctx: TempSendScanContext, force = false): void {
+    if (!ctx.onProgress) return;
+    if (!force && ctx.out.length - ctx.lastProgressCount < LAN_TEMP_SCAN_PROGRESS_EVERY) return;
+    ctx.lastProgressCount = ctx.out.length;
+    try {
+        ctx.onProgress({stage: "scanning", message: `已扫描 ${ctx.out.length} 个文件…`, current: 0, total: 0, bytesDone: 0, bytesTotal: 0});
+    } catch { /* 忽略进度回调异常，避免中断发送扫描 */ }
+}
+
+/** 每个条目/文件处理时计数，达到阈值后让出事件循环并复查取消信号；确保扫描大文件夹期间界面可刷新、可取消。 */
+async function tempScanTick(ctx: TempSendScanContext): Promise<void> {
+    checkAbort(ctx.signal);
+    ctx.sinceYield += 1;
+    if (ctx.sinceYield < LAN_TEMP_SCAN_YIELD_EVERY) return;
+    ctx.sinceYield = 0;
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    checkAbort(ctx.signal);
+}
+
+async function walkTempSharedSendDir(dir: string, relPrefix: string, ctx: TempSendScanContext, depth: number): Promise<void> {
     if (depth > 32) return;
+    checkAbort(ctx.signal);
     let entries: any[];
     try {
         entries = await sharedListDir(dir);
@@ -16605,24 +16639,29 @@ async function walkTempSharedSendDir(dir: string, relPrefix: string, out: TempSe
         throw new Error(`读取共享文件夹失败: ${(e as Error)?.message || e}`);
     }
     for (const e of entries) {
+        checkAbort(ctx.signal);
         const name = String(e?.name || "");
         if (!name) continue;
         if (name.includes(".syfe-temp-") || name.includes(".lansync-part-") || name.includes(".lansync-upload-")) continue;
         const abs = dir.replace(/\/+$/, "") + "/" + name;
         const rel = relPrefix ? `${relPrefix}/${name}` : name;
         if (e.isDir) {
-            await walkTempSharedSendDir(abs, rel, out, depth + 1);
+            await walkTempSharedSendDir(abs, rel, ctx, depth + 1);
         } else {
-            out.push({rel, absPath: abs, size: Number(e.size) || 0, mtimeMs: (Number(e.updated) || 0) * 1000});
+            ctx.out.push({rel, absPath: abs, size: Number(e.size) || 0, mtimeMs: (Number(e.updated) || 0) * 1000});
+            if (ctx.out.length > LAN_TEMP_MAX_FILES) throw new Error(`文件数超过上限 ${LAN_TEMP_MAX_FILES}`);
+            tempScanReportProgress(ctx);
         }
-        if (out.length > LAN_TEMP_MAX_FILES) throw new Error(`文件数超过上限 ${LAN_TEMP_MAX_FILES}`);
+        await tempScanTick(ctx);
     }
 }
 
 /** 移动端发送扫描：经 Android 共享存储桥读取 shared://… 文件/目录。 */
-async function scanTempSharedSendPaths(paths: string[], onProgress?: (p: LanTempSendProgress) => void): Promise<TempSendScanEntry[]> {
-    const out: TempSendScanEntry[] = [];
+async function scanTempSharedSendPaths(paths: string[], onProgress?: (p: LanTempSendProgress) => void, signal?: AbortSignal): Promise<TempSendScanEntry[]> {
+    checkAbort(signal);
+    const ctx: TempSendScanContext = {out: [], signal, onProgress, sinceYield: 0, lastProgressCount: 0};
     for (const raw of paths) {
+        checkAbort(signal);
         const src = String(raw || "").trim().replace(/\/+$/, "");
         if (!src) continue;
         if (!isSharedStoragePath(src)) {
@@ -16637,16 +16676,19 @@ async function scanTempSharedSendPaths(paths: string[], onProgress?: (p: LanTemp
         } catch (e) {
             throw new Error(`读取共享文件夹失败: ${(e as Error)?.message || e}`);
         }
+        checkAbort(signal);
         if (!st) throw new Error(`本地路径不存在: ${src}`);
         if (st.isDir) {
-            await walkTempSharedSendDir(src, tempSharedBaseName(src), out, 0);
+            await walkTempSharedSendDir(src, tempSharedBaseName(src), ctx, 0);
         } else {
-            out.push({rel: tempSharedBaseName(src), absPath: src, size: Number(st.size) || 0, mtimeMs: Number(st.mtimeMs) || 0});
+            ctx.out.push({rel: tempSharedBaseName(src), absPath: src, size: Number(st.size) || 0, mtimeMs: Number(st.mtimeMs) || 0});
+            if (ctx.out.length > LAN_TEMP_MAX_FILES) throw new Error(`文件数超过上限 ${LAN_TEMP_MAX_FILES}`);
         }
-        onProgress?.({stage: "scanning", message: `已扫描 ${out.length} 个文件…`, current: 0, total: 0, bytesDone: 0, bytesTotal: 0});
-        if (out.length > LAN_TEMP_MAX_FILES) throw new Error(`文件数超过上限 ${LAN_TEMP_MAX_FILES}`);
+        tempScanReportProgress(ctx, true);
+        await tempScanTick(ctx);
     }
-    return validateTempSendScan(out);
+    checkAbort(signal);
+    return validateTempSendScan(ctx.out);
 }
 
 async function hashTempSendEntry(local: TempSendScanEntry, onBytes?: (n: number) => void): Promise<string> {
@@ -16687,15 +16729,16 @@ async function hashTempSendEntry(local: TempSendScanEntry, onBytes?: (n: number)
     return hashLocalFile(fs, local.absPath, local.size, onBytes, local.rel);
 }
 
-function walkTempSendDir(
+async function walkTempSendDir(
     fs: any,
     pathMod: any,
     dir: string,
     relPrefix: string,
-    out: TempSendScanEntry[],
+    ctx: TempSendScanContext,
     depth: number,
-): void {
+): Promise<void> {
     if (depth > 32) return;
+    checkAbort(ctx.signal);
     let entries: any[];
     try {
         entries = fs.readdirSync(dir, {withFileTypes: true});
@@ -16703,27 +16746,34 @@ function walkTempSendDir(
         throw new Error(`读取文件夹失败: ${(e as Error)?.message || e}`);
     }
     for (const e of entries) {
+        checkAbort(ctx.signal);
         if (e.name.includes(".syfe-temp-") || e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
         const abs = pathMod.join(dir, e.name);
         const rel = relPrefix ? `${relPrefix}/${e.name}` : e.name;
         if (e.isDirectory()) {
-            walkTempSendDir(fs, pathMod, abs, rel, out, depth + 1);
+            await walkTempSendDir(fs, pathMod, abs, rel, ctx, depth + 1);
         } else if (e.isFile()) {
             const info = statTempPathWithNs(fs, abs);
-            out.push({
+            ctx.out.push({
                 rel, absPath: abs, size: info.size, mtimeMs: info.mtimeMs,
                 ...(info.mtimeNs ? {mtimeNs: info.mtimeNs} : {}),
                 ...(info.atimeMs !== undefined ? {atimeMs: info.atimeMs} : {}),
                 ...(info.atimeNs ? {atimeNs: info.atimeNs} : {}),
             });
+            if (ctx.out.length > LAN_TEMP_MAX_FILES) throw new Error(`文件数超过上限 ${LAN_TEMP_MAX_FILES}`);
+            tempScanReportProgress(ctx);
         }
+        // 0.6.676：目录项/文件处理完让出时间片，避免同步递归长时间阻塞主线程导致进度卡住、取消无响应。
+        await tempScanTick(ctx);
     }
 }
 
-function scanTempSendPaths(paths: string[], onProgress?: (p: LanTempSendProgress) => void): TempSendScanEntry[] {
+async function scanTempSendPaths(paths: string[], onProgress?: (p: LanTempSendProgress) => void, signal?: AbortSignal): Promise<TempSendScanEntry[]> {
+    checkAbort(signal);
     const {fs, path: pathMod} = readNodeFs();
-    const out: TempSendScanEntry[] = [];
+    const ctx: TempSendScanContext = {out: [], signal, onProgress, sinceYield: 0, lastProgressCount: 0};
     for (const raw of paths) {
+        checkAbort(signal);
         const src = String(raw || "").trim().replace(/[\\/]+$/, "");
         if (!src) continue;
         let info: ReturnType<typeof statTempPathWithNs>;
@@ -16732,21 +16782,24 @@ function scanTempSendPaths(paths: string[], onProgress?: (p: LanTempSendProgress
         } catch {
             throw new Error(`本地路径不存在: ${src}`);
         }
+        checkAbort(signal);
         if (info.st.isDirectory()) {
             const base = pathMod.basename(src);
-            walkTempSendDir(fs, pathMod, src, base, out, 0);
+            await walkTempSendDir(fs, pathMod, src, base, ctx, 0);
         } else if (info.st.isFile()) {
-            out.push({
+            ctx.out.push({
                 rel: pathMod.basename(src), absPath: src, size: info.size, mtimeMs: info.mtimeMs,
                 ...(info.mtimeNs ? {mtimeNs: info.mtimeNs} : {}),
                 ...(info.atimeMs !== undefined ? {atimeMs: info.atimeMs} : {}),
                 ...(info.atimeNs ? {atimeNs: info.atimeNs} : {}),
             });
+            if (ctx.out.length > LAN_TEMP_MAX_FILES) throw new Error(`文件数超过上限 ${LAN_TEMP_MAX_FILES}`);
         }
-        onProgress?.({stage: "scanning", message: `已扫描 ${out.length} 个文件…`, current: 0, total: 0, bytesDone: 0, bytesTotal: 0});
-        if (out.length > LAN_TEMP_MAX_FILES) throw new Error(`文件数超过上限 ${LAN_TEMP_MAX_FILES}`);
+        tempScanReportProgress(ctx, true);
+        await tempScanTick(ctx);
     }
-    return validateTempSendScan(out);
+    checkAbort(signal);
+    return validateTempSendScan(ctx.out);
 }
 
 /** 构造带源文件标识的可读错误（参考 LocalSend 5db88c63：显示真实读取/打开失败原因，而不是发送空内容）。 */
@@ -17032,10 +17085,10 @@ async function lanTempSendPathsInner(
             };
         }), ...extraScan]);
     } else if (isMobileFrontend() && !getNativeRequire()) {
-        const shared = cleanPaths.length ? await scanTempSharedSendPaths(cleanPaths, report) : [];
+        const shared = cleanPaths.length ? await scanTempSharedSendPaths(cleanPaths, report, opts.signal) : [];
         scan = validateTempSendScan([...shared, ...extraScan]);
     } else {
-        const disk = cleanPaths.length ? scanTempSendPaths(cleanPaths, report) : [];
+        const disk = cleanPaths.length ? await scanTempSendPaths(cleanPaths, report, opts.signal) : [];
         scan = validateTempSendScan([...disk, ...extraScan]);
     }
     reportLanTempScanEntries(opts, scan);
@@ -18101,7 +18154,7 @@ export async function lanTempFileTimes0600ForTest(plugin?: any): Promise<any> {
         const scanAt = base + 600000;
         const scanMt = base + 700000;
         fsMod.utimesSync(srcFile, new Date(scanAt), new Date(scanMt));
-        const scanned = scanTempSendPaths([srcFile]);
+        const scanned = await scanTempSendPaths([srcFile]);
         const scannedMeta = scanned.length ? buildLocalSendFileMetadata(scanned[0].mtimeMs, scanned[0].atimeMs) : null;
         native("scan_collects_atime_and_metadata",
             scanned.length === 1 && near(scanned[0].atimeMs || 0, scanAt) && near(scanned[0].mtimeMs, scanMt)
@@ -18264,7 +18317,7 @@ export function lanTempReceivePath0604ForTest(): any {
  * 纯逻辑在桌面/移动端均执行（RFC3339 1~9 位小数解析/格式化、metadata/prepare-upload/共享下载透传）；
  * 桌面端额外用 bigint stat 验证落盘回写与扫描保留纳秒级 mtime/atime。
  */
-export function lanTempTimestampPrecision0674ForTest(): any {
+export async function lanTempTimestampPrecision0674ForTest(): Promise<any> {
     const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
     const rec = (name: string, pass: boolean, detail?: any): void => {
         let text = "";
@@ -18470,7 +18523,7 @@ export function lanTempTimestampPrecision0674ForTest(): any {
             {mtimeNs: String(stC.mtimeNs), atimeNs: String(stC.atimeNs), MT_NS2, AT_NS2});
 
         // 11) 单文件扫描返回纳秒级 mtime/atime，并由纳秒换算 mtimeMs
-        const scanOne = scanTempSendPaths([dstFile]);
+        const scanOne = await scanTempSendPaths([dstFile]);
         const entry = scanOne[0] || {};
         native("scan_send_file_reports_ns",
             scanOne.length === 1
@@ -18485,7 +18538,7 @@ export function lanTempTimestampPrecision0674ForTest(): any {
         fsMod.writeFileSync(nested, "nested-ns-0674");
         applyTempMtimeAbs(fsMod, nested, undefined, undefined, MT_NS, AT_NS);
         const stD = fsMod.statSync(nested, {bigint: true});
-        const scanDir = scanTempSendPaths([tmpDir]);
+        const scanDir = await scanTempSendPaths([tmpDir]);
         const nestedEntry = scanDir.find((f: any) => String(f.rel || "").endsWith("/sub/nested.txt"));
         native("scan_send_directory_preserves_ns",
             !!nestedEntry && nestedEntry.mtimeNs === String(stD.mtimeNs) && nestedEntry.atimeNs === String(stD.atimeNs),
@@ -18507,4 +18560,101 @@ export function lanTempTimestampPrecision0674ForTest(): any {
         }
     }
     return finish(true, nativeCount);
+}
+
+/** 0.6.676 自检：临时发送/共享目录扫描的时间片让出、周期进度上报与 AbortSignal 取消（纯逻辑 + 桌面真实目录；移动端跳过磁盘目录用例）。 */
+export async function lanTempScanCancellable0676ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, ok: !!pass, ...(pass ? {} : {detail})});
+    };
+    rec("scan_constants", LAN_TEMP_SCAN_YIELD_EVERY === 128 && LAN_TEMP_SCAN_PROGRESS_EVERY === 256,
+        {yieldEvery: LAN_TEMP_SCAN_YIELD_EVERY, progressEvery: LAN_TEMP_SCAN_PROGRESS_EVERY});
+
+    // 1) 预取消：磁盘扫描与共享目录扫描都应在执行任何 IO/路径检查前立即抛出 AbortError。
+    const pre = new AbortController();
+    pre.abort();
+    try {
+        await scanTempSendPaths(["Z:\\__syfe_0676_not_exist__"], undefined, pre.signal);
+        rec("disk_preaborted_rejects", false, "未抛出 AbortError");
+    } catch (e: any) {
+        rec("disk_preaborted_rejects", e?.name === "AbortError", {name: e?.name, message: e?.message});
+    }
+    try {
+        await scanTempSharedSendPaths(["shared://Download/__syfe_0676_not_exist__"], undefined, pre.signal);
+        rec("shared_preaborted_rejects", false, "未抛出 AbortError");
+    } catch (e: any) {
+        rec("shared_preaborted_rejects", e?.name === "AbortError", {name: e?.name, message: e?.message});
+    }
+
+    const req = getNativeRequire();
+    if (!req) {
+        return {ok: checks.every(c => c.ok), skipped: true, platform: "mobile", checks, skippedReason: "移动端无 Node fs，磁盘目录时间片/取消用例跳过"};
+    }
+    const fs = req("fs");
+    const pathMod = req("path");
+    const os = req("os");
+    let tmpDir = "";
+    try {
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-scan0676-"));
+        const bigDir = pathMod.join(tmpDir, "big");
+        fs.mkdirSync(bigDir);
+        const total = LAN_TEMP_SCAN_YIELD_EVERY * 3 + 7;
+        for (let i = 0; i < total; i++) {
+            fs.writeFileSync(pathMod.join(bigDir, `f${String(i).padStart(4, "0")}.txt`), "");
+        }
+
+        // 2) 大目录扫描每 128 个条目让出事件循环：扫描开始前排队的 0ms 定时器应在扫描完成前触发。
+        let timerFired: boolean = false;
+        const timer = setTimeout(() => { timerFired = true; }, 0);
+        const progresses: string[] = [];
+        const scanned = await scanTempSendPaths([bigDir], p => { progresses.push(String(p?.message || "")); });
+        clearTimeout(timer);
+        rec("disk_scan_yields_event_loop", (timerFired as boolean) && scanned.length === total,
+            {timerFired, count: scanned.length, total});
+
+        // 3) 周期进度上报：至少一次 256 文件进度 + 最终顶层路径进度，且计数准确。
+        rec("disk_scan_periodic_progress",
+            progresses.length >= 2
+            && progresses[0].includes(`已扫描 ${LAN_TEMP_SCAN_PROGRESS_EVERY} 个文件`)
+            && progresses[progresses.length - 1].includes(`已扫描 ${total} 个文件`),
+            {progresses});
+
+        // 4) 扫描中用户取消（第一次进度上报时取消）：应尽快以 AbortError 结束，不再继续上报。
+        const mid = new AbortController();
+        const midProgress: string[] = [];
+        try {
+            await scanTempSendPaths([bigDir], p => {
+                midProgress.push(String(p?.message || ""));
+                mid.abort();
+            }, mid.signal);
+            rec("disk_scan_abort_midway", false, "未抛出 AbortError");
+        } catch (e: any) {
+            rec("disk_scan_abort_midway",
+                e?.name === "AbortError" && mid.signal.aborted && midProgress.length === 1,
+                {name: e?.name, progressCount: midProgress.length, first: midProgress[0]});
+        }
+
+        // 5) 扫描前 0ms 定时取消：在首个让出点（128 条目）即取消，来不及到达 256 周期进度上报。
+        const early = new AbortController();
+        const earlyProgress: string[] = [];
+        const abortTimer = setTimeout(() => { early.abort(); }, 0);
+        try {
+            await scanTempSendPaths([bigDir], p => { earlyProgress.push(String(p?.message || "")); }, early.signal);
+            rec("disk_scan_abort_during_yield", false, "未抛出 AbortError");
+        } catch (e: any) {
+            rec("disk_scan_abort_during_yield",
+                e?.name === "AbortError" && early.signal.aborted && earlyProgress.length === 0,
+                {name: e?.name, progressCount: earlyProgress.length});
+        } finally {
+            clearTimeout(abortTimer);
+        }
+    } catch (e: any) {
+        checks.push({name: "scan0676_exception", ok: false, detail: String(e?.stack || e)});
+    } finally {
+        if (tmpDir) {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
 }
