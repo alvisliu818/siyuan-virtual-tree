@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.720",
+        title: "过期待确认兜底清理一致性",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 的取消与会话超时收尾语义（复核参考仓库无新增可迁移提交）：插件兜底清理 pruneTempIncoming 在独立待确认定时器到期前先发现过期待确认会话时，此前直接改写状态而未经过 expireIncomingPendingTransfer，跳过中止上传、释放屏幕常亮、清理暂存目录与派发过期界面事件，可能导致界面停留在旧的待确认状态；终态历史裁剪也未清理暂存目录",
+            "- 收尾修复：src/api/lan-sync-temp.ts 的 pruneTempIncoming 对过期待确认会话统一复用 expireIncomingPendingTransfer 完整收尾路径（清除定时器、标记已过期、释放屏幕常亮、中止上传、异步清理暂存目录并派发 expired 事件）；终态历史裁剪补充 scheduleRemoveDirQuiet 清理残留暂存目录，保持待确认/终态清理一致",
+            "- 测试钩子：新增 lanTempPruneExpiry0720ForTestHook（桌面与移动端均 9 项：old_pending_marked_expired、old_pending_error_text、old_pending_updated_at_advanced、old_pending_emits_expired_event、old_pending_aborts_uploads、old_pending_releases_awake_hold、fresh_pending_remains_pending、old_terminal_removed_from_history、fresh_terminal_retained）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.719",
         title: "第三方互传取消通知路由防误取消",
         body: [

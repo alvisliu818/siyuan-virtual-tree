@@ -614,6 +614,7 @@ import {
     lanTempProtocolPayloadAsync0717ForTest,
     lanTempAgentAsync0718ForTest,
     lanTempCancelRouting0719ForTest,
+    lanTempPruneExpiry0720ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15133,6 +15134,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.720 过期待确认兜底清理一致性（中断上传、释放屏幕常亮、派发过期事件、终态历史裁剪）。 */
+    async lanTempPruneExpiry0720ForTestHook(): Promise<any> {
+        return lanTempPruneExpiry0720ForTest();
     }
 
     /** 测试用：0.6.719 LocalSend v2 取消通知路由（过期/未知 sessionId 不误取消新待确认会话、来源 IP 匹配、空 sessionId 仅同 IP 且有来源）。 */

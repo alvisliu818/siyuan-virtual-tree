@@ -6777,20 +6777,93 @@ function isTerminalTempStatus(status: LanTempTransferStatus): boolean {
 function pruneTempIncoming(now = Date.now()): void {
     for (const [id, state] of incomingTransfers) {
         if (state.status === "pending" && now - state.createdAt > TEMP_PENDING_TTL_MS) {
-            clearIncomingPendingTimer(id);
-            state.status = "expired";
-            state.error = "等待确认超时";
-            state.updatedAt = now;
-            syncIncomingAwakeHold(state);
+            // 0.6.720：兜底清理先于独立定时器命中时，必须走与过期定时器完全一致的收尾路径：
+            // 中止上传、释放屏幕常亮、清理暂存目录并派发过期事件，避免界面停留在待确认旧状态。
+            expireIncomingPendingTransfer((typeof window !== "undefined" ? (window as any)?.syfePlugin : null) || null, id);
             continue;
         }
         if (isTerminalTempStatus(state.status) && now - state.updatedAt > TEMP_TERMINAL_HISTORY_MS) {
             clearIncomingPendingTimer(id);
             releaseIncomingAwakeHold(id);
             abortTempIncomingUploads(id);
+            scheduleRemoveDirQuiet(state.stagingDir);
             incomingTransfers.delete(id);
         }
     }
+}
+
+/** 0.6.720：验证兜底清理过期待确认会话与终态历史裁剪的一致性。 */
+export function lanTempPruneExpiry0720ForTest(): any {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any): void => {
+        checks.push({name, ok, ...(detail !== undefined ? {detail} : {})});
+    };
+    const prevIncoming = Array.from(incomingTransfers.entries());
+    const prevAwake = Array.from(incomingAwakeHolds.entries());
+    const prevUploads = Array.from(activeTempUploads.entries());
+    const events: any[] = [];
+    const listener = (ev: any): void => {
+        if (ev?.detail?.id === "prune-expire-0720") events.push(ev.detail);
+    };
+    try {
+        window.addEventListener("syfe:lan-temp-changed", listener as any);
+        incomingTransfers.clear();
+        incomingAwakeHolds.clear();
+        activeTempUploads.clear();
+        const now = Date.now();
+        const oldPending: any = {
+            id: "prune-expire-0720", status: "pending",
+            createdAt: now - TEMP_PENDING_TTL_MS - 1000, updatedAt: now - TEMP_PENDING_TTL_MS - 1000,
+            stagingDir: "", error: "", files: [],
+        };
+        incomingTransfers.set(oldPending.id, oldPending);
+        let wakeReleased: boolean = false;
+        let uploadDestroyed: boolean = false;
+        incomingAwakeHolds.set(oldPending.id, () => { wakeReleased = true; });
+        activeTempUploads.set(oldPending.id, new Set([{destroy() { uploadDestroyed = true; }}]));
+        pruneTempIncoming(now);
+        rec("old_pending_marked_expired", oldPending.status === "expired", {status: oldPending.status});
+        rec("old_pending_error_text", oldPending.error === "等待确认超时", {error: oldPending.error});
+        rec("old_pending_updated_at_advanced", oldPending.updatedAt >= now, {updatedAt: oldPending.updatedAt, now});
+        rec("old_pending_emits_expired_event", events.some(d => d.kind === "expired"), {events: events.map(d => d.kind)});
+        rec("old_pending_aborts_uploads", uploadDestroyed, {uploadDestroyed});
+        rec("old_pending_releases_awake_hold", wakeReleased, {wakeReleased});
+
+        const freshPending: any = {
+            id: "prune-fresh-pending-0720", status: "pending", createdAt: now, updatedAt: now,
+            stagingDir: "", error: "", files: [],
+        };
+        const oldTerminal: any = {
+            id: "prune-old-terminal-0720", status: "completed",
+            createdAt: now - TEMP_TERMINAL_HISTORY_MS - 5000, updatedAt: now - TEMP_TERMINAL_HISTORY_MS - 5000,
+            stagingDir: "", error: "", files: [],
+        };
+        const freshTerminal: any = {
+            id: "prune-fresh-terminal-0720", status: "completed", createdAt: now, updatedAt: now,
+            stagingDir: "", error: "", files: [],
+        };
+        incomingTransfers.set(freshPending.id, freshPending);
+        incomingTransfers.set(oldTerminal.id, oldTerminal);
+        incomingTransfers.set(freshTerminal.id, freshTerminal);
+        pruneTempIncoming(now);
+        rec("fresh_pending_remains_pending", incomingTransfers.get(freshPending.id)?.status === "pending",
+            {status: incomingTransfers.get(freshPending.id)?.status});
+        rec("old_terminal_removed_from_history", !incomingTransfers.has(oldTerminal.id),
+            {exists: incomingTransfers.has(oldTerminal.id)});
+        rec("fresh_terminal_retained", incomingTransfers.has(freshTerminal.id),
+            {exists: incomingTransfers.has(freshTerminal.id)});
+    } catch (e: any) {
+        rec("prune_expiry_0720_exception", false, String(e?.stack || e));
+    } finally {
+        try { window.removeEventListener("syfe:lan-temp-changed", listener as any); } catch { /* 忽略 */ }
+        incomingTransfers.clear();
+        incomingAwakeHolds.clear();
+        activeTempUploads.clear();
+        for (const [k, v] of prevIncoming) incomingTransfers.set(k, v);
+        for (const [k, v] of prevAwake) incomingAwakeHolds.set(k, v);
+        for (const [k, v] of prevUploads) activeTempUploads.set(k, v);
+    }
+    return {ok: checks.length === 9 && checks.every(c => c.ok), skipped: false, platform: getNativeRequire() ? "desktop" : "mobile", checks};
 }
 
 function emitTempChanged(plugin: any, id: string, kind: string, state?: LanTempIncomingState): void {
