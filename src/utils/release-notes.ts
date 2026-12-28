@@ -252,6 +252,14 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.665",
+        title: "文本消息旧版协议兼容与发送清单标签 256 字节安全截断",
+        body: [
+            "- 参考 LocalSend FileDtoMapper.decode 与 CLI message_of：v2 prepare-upload 除 MIME text/* 外同时识别旧版枚举值 fileType=\"text\"，单文本消息带 preview 时按消息请求人工确认，满足 ≤16 KiB、严格 UTF-8 且不含 NUL 时内联展示不落盘；同时改用移动端可用的纯 JS UTF-8 字节计数，避免无 Buffer 的 WebView 环境报错",
+            "- 参考 LocalSend message_preview.dart createMessageLabel：发送清单文本消息单行标签改为按 UTF-8 前 256 字节截断并在多字节字符边界干净追加省略号，不再按 UTF-16 的 80 字符截断产生半个字符；新增 isLocalSendTextFileType / inspectLocalSendMessageRequest / buildLanTempMessageLabel 与 lanTempMessageText0665ForTest() / lanTempMessageText0665ForTestHook() 14 项自检；全部改动并入现有 src/，未新增模块目录或独立插件",
+        ].join("\n"),
+    },
+    {
         version: "0.6.664",
         title: "接收文件与响应头控制字符补齐 Unicode Cc（含 C1）",
         body: [

@@ -66,6 +66,8 @@ const TEMP_TERMINAL_HISTORY_MS = 2 * 60 * 60 * 1000;
 const TEMP_WEB_DOWNLOAD_PENDING_TTL_MS = 5 * 60 * 1000;
 // 参考 LocalSend message_preview.dart / cli sending.rs：单条文本消息内联预览上限 16 KiB。
 export const LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES = 16 * 1024;
+// 参考 LocalSend message_preview.dart createMessageLabel：发送清单文本消息单行标签只解码前 256 字节。
+export const LAN_TEMP_MESSAGE_LABEL_MAX_BYTES = 256;
 // 网页互传浏览器端分片大小：大文件按 8 MiB 分片上传，网络抖动时可从服务端已确认偏移续传。
 export const LAN_TEMP_WEB_UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024;
 // 参考 LocalSend pin.rs：同一 IP 连续 3 次 PIN 错误后暂时拒绝（429），成功一次即清零；
@@ -968,6 +970,44 @@ export function lanTempBatchMessagePreview(files: Array<{preview?: string}>, pic
     const preview = String(files[0]?.preview || "");
     if (!preview || preview.includes("\0")) return undefined;
     return tempUtf8ByteLength(preview) <= LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES ? preview : undefined;
+}
+
+/** 发送清单文本消息的单行标签（参考 LocalSend message_preview.dart createMessageLabel）：按 UTF-8 截取前 256 字节，截断处不留下半个字符。 */
+export function buildLanTempMessageLabel(text: unknown, maxBytes = LAN_TEMP_MESSAGE_LABEL_MAX_BYTES): string {
+    const raw = String(text ?? "");
+    const limit = Math.max(0, Math.floor(Number(maxBytes) || 0));
+    if (!raw || tempUtf8ByteLength(raw) <= limit) return raw;
+    const bytes = new TextEncoder().encode(raw);
+    let label = new TextDecoder("utf-8", {fatal: false}).decode(bytes.subarray(0, limit));
+    if (label.endsWith("\ufffd")) label = label.slice(0, -1);
+    return `${label}…`;
+}
+
+/** LocalSend FileDtoMapper.decode / cli message_of：既接受 MIME（text/*），也兼容旧版枚举值 fileType="text"。 */
+export function isLocalSendTextFileType(raw: unknown): boolean {
+    const type = String(raw ?? "").trim().toLowerCase();
+    return type === "text" || type.startsWith("text/");
+}
+
+/** 识别 LocalSend v2 prepare-upload 的单文本消息请求与可内联预览（参考 LocalSend message_preview.dart isMessageRequestOf / extractMessagePreview）。 */
+export function inspectLocalSendMessageRequest(
+    fileIds: string[],
+    rawFiles: Record<string, any> | null | undefined,
+): {messageRequest: boolean; messagePreview?: string} {
+    if (!Array.isArray(fileIds) || fileIds.length !== 1) return {messageRequest: false};
+    const onlyId = fileIds[0];
+    const dto: any = rawFiles?.[onlyId] || {};
+    if (!isLocalSendTextFileType(dto?.fileType ?? dto?.file_type)) return {messageRequest: false};
+    const rawPreview = dto?.preview;
+    if (typeof rawPreview !== "string") return {messageRequest: false};
+    const size = Math.max(0, Number(dto?.size) || 0);
+    if (!rawPreview.includes("\0")
+        && size <= LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES
+        && tempUtf8ByteLength(rawPreview) <= LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES) {
+        return {messageRequest: true, messagePreview: rawPreview};
+    }
+    // 旧版客户端可能内联超长预览：仍按消息请求人工确认，不自动接收，也不内联展示。
+    return {messageRequest: true};
 }
 
 /** 第三方互传 HTTPS 最低 TLS 版本（参考 Syncthing 718c411a5 默认只接受 TLS 1.3；这里做成可选开关，默认保持 TLS 1.2 兼容旧客户端）。 */
@@ -9522,27 +9562,13 @@ export async function handleLocalSendRequest(
             const unique = dedupeTempRel(rel, used);
             files.push({rel: unique, originalRel: unique, size, mtimeMs, ...(ts.accessedMs ? {atimeMs: ts.accessedMs} : {}), ...(sha ? {sha256: sha} : {})});
         }
-        // 参考 LocalSend FileDto.preview / message_preview.dart / 1f36be75：
-        // 单文件 text/* 且带 preview 即为文本消息请求（即使旧版客户端的 preview 超 16 KiB 不内联展示，也须人工确认、不自动接收）；
+        // 参考 LocalSend FileDto.preview / message_preview.dart / cli message_of / 1f36be75：
+        // 单文件文本类型（MIME text/* 或旧版枚举 fileType="text"）且带 preview 即为文本消息请求
+        // （即使旧版客户端的 preview 超 16 KiB 不内联展示，也须人工确认、不自动接收）；
         // 仅当 preview 非空、不含 NUL 且 preview 与 size 均不超 16 KiB 时才作为内联文本消息直接展示、不落盘。
-        let messageRequest = false;
-        let messagePreview: string | undefined;
-        if (fileIds.length === 1) {
-            const onlyId = fileIds[0];
-            const onlyDto: any = rawFiles[onlyId] || {};
-            const onlyType = String(onlyDto?.fileType || onlyDto?.file_type || "").trim().toLowerCase();
-            const rawPreview = onlyDto?.preview;
-            const pv = typeof rawPreview === "string" ? rawPreview : "";
-            const onlySize = Math.max(0, Number(onlyDto?.size) || 0);
-            if (onlyType.startsWith("text/") && typeof rawPreview === "string") {
-                messageRequest = true;
-                if (!pv.includes("\0")
-                    && onlySize <= LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES
-                    && Buffer.byteLength(pv, "utf8") <= LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES) {
-                    messagePreview = pv;
-                }
-            }
-        }
+        const messageInfo = inspectLocalSendMessageRequest(fileIds, rawFiles);
+        const messageRequest = messageInfo.messageRequest;
+        const messagePreview = messageInfo.messagePreview;
         const tlsState = localSendRequestTlsState(req);
         const tlsVerified = tlsState.verified;
         const tlsPeerFp = tlsState.peerFp;
@@ -10628,6 +10654,139 @@ export function lanTempUnicodeControl0664ForTest(): any {
     const failed = checks.filter(item => !item.pass).map(item => item.name);
     return {
         name: "lanTempUnicodeControl0664",
+        passed: failed.length === 0,
+        total: checks.length,
+        failed,
+        checks,
+    };
+}
+
+/** 0.6.665 自检：LocalSend 文本消息旧版 fileType="text" 识别与发送清单 256 字节 UTF-8 标签截断。 */
+export function lanTempMessageText0665ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: pass === true, detail});
+    };
+    const hasPreview = (value: any): boolean => !!value && Object.prototype.hasOwnProperty.call(value, "messagePreview");
+    try {
+        const accepted = ["text", "TEXT", " text/plain ", "text/markdown"].every(v => isLocalSendTextFileType(v));
+        const rejected = ["texture/plain", "application/json", "", null, undefined].every(v => !isLocalSendTextFileType(v));
+        add("text_type_alias_accepts_legacy_and_mime", accepted && rejected, {accepted, rejected});
+    } catch (e: any) {
+        add("text_type_alias_accepts_legacy_and_mime", false, String(e?.stack || e));
+    }
+    try {
+        const legacy = inspectLocalSendMessageRequest(["f0"], {f0: {fileType: "text", size: 5, preview: "hello"}});
+        const legacyUpper = inspectLocalSendMessageRequest(["f0"], {f0: {file_type: " TEXT ", size: 11, preview: "你好 👋"}});
+        add("legacy_text_message_inlined",
+            legacy.messageRequest === true && legacy.messagePreview === "hello"
+            && legacyUpper.messageRequest === true && legacyUpper.messagePreview === "你好 👋",
+            {legacy, legacyUpper});
+    } catch (e: any) {
+        add("legacy_text_message_inlined", false, String(e?.stack || e));
+    }
+    try {
+        const mime = inspectLocalSendMessageRequest(["f1"], {f1: {fileType: "text/plain", size: 12, preview: "web 消息 👋"}});
+        add("mime_text_message_inlined", mime.messageRequest === true && mime.messagePreview === "web 消息 👋", mime);
+    } catch (e: any) {
+        add("mime_text_message_inlined", false, String(e?.stack || e));
+    }
+    try {
+        const noPreview = inspectLocalSendMessageRequest(["f0"], {f0: {fileType: "text", size: 3}});
+        const nullPreview = inspectLocalSendMessageRequest(["f0"], {f0: {fileType: "text", size: 3, preview: null}});
+        add("text_without_preview_not_message", noPreview.messageRequest === false && nullPreview.messageRequest === false, {noPreview, nullPreview});
+    } catch (e: any) {
+        add("text_without_preview_not_message", false, String(e?.stack || e));
+    }
+    try {
+        const multi = inspectLocalSendMessageRequest(["f0", "f1"], {
+            f0: {fileType: "text", size: 3, preview: "one"},
+            f1: {fileType: "text", size: 3, preview: "two"},
+        });
+        const nonText = inspectLocalSendMessageRequest(["f0"], {f0: {fileType: "texture/plain", size: 3, preview: "no"}});
+        const image = inspectLocalSendMessageRequest(["f0"], {f0: {fileType: "image/png", size: 3, preview: "no"}});
+        add("multi_and_non_text_not_message",
+            multi.messageRequest === false && nonText.messageRequest === false && image.messageRequest === false,
+            {multi, nonText, image});
+    } catch (e: any) {
+        add("multi_and_non_text_not_message", false, String(e?.stack || e));
+    }
+    try {
+        const bigAscii = inspectLocalSendMessageRequest(["f0"], {f0: {fileType: "text", size: 10, preview: "a".repeat(LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES + 1)}});
+        const bigCjk = inspectLocalSendMessageRequest(["f0"], {f0: {fileType: "text", size: 10, preview: "中".repeat(6000)}});
+        const exact = inspectLocalSendMessageRequest(["f0"], {f0: {fileType: "text", size: 16, preview: "a".repeat(LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES)}});
+        add("oversized_preview_manual_only",
+            bigAscii.messageRequest === true && !hasPreview(bigAscii)
+            && bigCjk.messageRequest === true && !hasPreview(bigCjk)
+            && exact.messageRequest === true && exact.messagePreview === "a".repeat(LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES),
+            {bigAscii, bigCjk, exactLen: exact.messagePreview?.length});
+    } catch (e: any) {
+        add("oversized_preview_manual_only", false, String(e?.stack || e));
+    }
+    try {
+        const bigFile = inspectLocalSendMessageRequest(["f0"], {f0: {fileType: "text", size: LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES + 1, preview: "hi"}});
+        add("large_file_short_preview_manual_only", bigFile.messageRequest === true && !hasPreview(bigFile), bigFile);
+    } catch (e: any) {
+        add("large_file_short_preview_manual_only", false, String(e?.stack || e));
+    }
+    try {
+        const empty = inspectLocalSendMessageRequest(["f0"], {f0: {fileType: "text", size: 0, preview: ""}});
+        add("empty_preview_inline_message",
+            empty.messageRequest === true && hasPreview(empty) && empty.messagePreview === "",
+            {messageRequest: empty.messageRequest, hasPreview: hasPreview(empty), preview: empty.messagePreview});
+    } catch (e: any) {
+        add("empty_preview_inline_message", false, String(e?.stack || e));
+    }
+    try {
+        const nul = inspectLocalSendMessageRequest(["f0"], {f0: {fileType: "text", size: 3, preview: "a\u0000b"}});
+        add("nul_preview_not_inlined", nul.messageRequest === true && !hasPreview(nul), nul);
+    } catch (e: any) {
+        add("nul_preview_not_inlined", false, String(e?.stack || e));
+    }
+    try {
+        const short = "Hello 你好 👋\nhttps://localsend.org";
+        add("label_short_unchanged", buildLanTempMessageLabel(short) === short, buildLanTempMessageLabel(short));
+    } catch (e: any) {
+        add("label_short_unchanged", false, String(e?.stack || e));
+    }
+    try {
+        const cjk255 = "中".repeat(85);
+        const empty = buildLanTempMessageLabel("");
+        const nil = buildLanTempMessageLabel(null);
+        const under = buildLanTempMessageLabel(cjk255);
+        add("label_255_bytes_unchanged", empty === "" && nil === "" && under === cjk255, {empty, nil, underLen: under.length});
+    } catch (e: any) {
+        add("label_255_bytes_unchanged", false, String(e?.stack || e));
+    }
+    try {
+        const exact = "a".repeat(LAN_TEMP_MESSAGE_LABEL_MAX_BYTES);
+        const a = buildLanTempMessageLabel("a".repeat(100000));
+        const exactLabel = buildLanTempMessageLabel(exact);
+        const over = buildLanTempMessageLabel(exact + "b");
+        add("label_ascii_256_byte_limit",
+            a === exact + "…" && exactLabel === exact && over === exact + "…",
+            {aTail: a.slice(-3), exactLen: exactLabel.length, overTail: over.slice(-3)});
+    } catch (e: any) {
+        add("label_ascii_256_byte_limit", false, String(e?.stack || e));
+    }
+    try {
+        const c = buildLanTempMessageLabel("中".repeat(1000));
+        const boundary = buildLanTempMessageLabel("a".repeat(255) + "中");
+        add("label_cjk_boundary",
+            c === "中".repeat(85) + "…" && boundary === "a".repeat(255) + "…" && !boundary.includes("\ufffd"),
+            {cLen: c.length, boundaryTail: boundary.slice(-2)});
+    } catch (e: any) {
+        add("label_cjk_boundary", false, String(e?.stack || e));
+    }
+    try {
+        const emoji = buildLanTempMessageLabel("a".repeat(254) + "👋");
+        add("label_emoji_boundary", emoji === "a".repeat(254) + "…" && !emoji.includes("\ufffd"), emoji.slice(-3));
+    } catch (e: any) {
+        add("label_emoji_boundary", false, String(e?.stack || e));
+    }
+    const failed = checks.filter(item => !item.pass).map(item => item.name);
+    return {
+        name: "lanTempMessageText0665",
         passed: failed.length === 0,
         total: checks.length,
         failed,

@@ -18,6 +18,7 @@ import {
     clearLanTempHistory,
     clearLanTempOutgoingJobs,
     buildLanTempHashtagHosts,
+    buildLanTempMessageLabel,
     buildLanTempMessageVirtualFiles,
     clearLanTempRecentDevices,
     computeLanTempProgressStats,
@@ -1340,11 +1341,10 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                     </div>
                 </div>`;
             }
-            const preview = item.text.replace(/\s+/g, " ").trim();
-            const shown = preview.length > 80 ? preview.slice(0, 80) + "…" : preview;
+            const preview = buildLanTempMessageLabel(item.text).replace(/\s+/g, " ").trim();
             return `<div class="syfe-lantemp__textitem" data-temp-text-item="${esc(item.id)}">
                 <span class="syfe-lantemp__pathkind syfe-lantemp__pathkind--text" title="文本消息将以 message-日期时间.txt 发送">文本</span>
-                <span class="syfe-lantemp__textpreview" title="${esc(item.text)}">${esc(shown)}</span>
+                <span class="syfe-lantemp__textpreview" title="${esc(item.text)}">${esc(preview)}</span>
                 <span class="syfe-lantemp__muted">${esc(fmtSize(new TextEncoder().encode(item.text).length))}</span>
                 <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-text-edit="${esc(item.id)}" title="编辑这条文本消息">编辑</button>
                 <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-text-remove="${esc(item.id)}" title="从发送清单移除这条文本消息">移除</button>

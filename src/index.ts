@@ -495,6 +495,7 @@ import {
     lanTempWebI18n0662ForTest,
     lanTempScopedHost0663ForTest,
     lanTempUnicodeControl0664ForTest,
+    lanTempMessageText0665ForTest,
     lanTempPinRequired,
     lanTempReceivePin,
     lanTempReceiveSupported,
@@ -13453,6 +13454,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const result = lanTempUnicodeControl0664ForTest();
         return {
             name: "lanTempUnicodeControl0664",
+            ok: result?.passed === true,
+            passed: result?.passed === true,
+            total: result?.total || 0,
+            failed: result?.failed || [],
+            checks: result?.checks || [],
+        };
+    }
+
+    /** 0.6.665 自检：LocalSend 旧版 fileType="text" 文本消息识别与发送清单 256 字节 UTF-8 安全标签截断。 */
+    async lanTempMessageText0665ForTestHook(): Promise<any> {
+        const result = lanTempMessageText0665ForTest();
+        return {
+            name: "lanTempMessageText0665",
             ok: result?.passed === true,
             passed: result?.passed === true,
             total: result?.total || 0,
