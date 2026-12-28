@@ -1495,6 +1495,28 @@ export function lanTempPinRequired(plugin: any): boolean {
     return !!lanTempReceivePin(plugin);
 }
 
+/**
+ * 网页互传 / LocalSend v2 独立 PIN（参考 LocalSend WebShareDownload.pin 与 setWebPin）：
+ * 仅在网页互传开启且 lanTempWebSharePin 非空时生效；否则沿用接收 PIN，保持旧配置与第三方客户端兼容。
+ * 私有临时接收（/api/lan-sync/temp/*）、发现公告与连接码仍使用 lanTempReceivePin，不受此独立 PIN 影响。
+ */
+export function lanTempWebSharePin(plugin: any): string {
+    if (lanTempWebShareEnabled(plugin)) {
+        const custom = normalizeLanTempPin(configOf(plugin).lanTempWebSharePin);
+        if (custom) return custom;
+    }
+    return lanTempReceivePin(plugin);
+}
+
+export function lanTempWebSharePinRequired(plugin: any): boolean {
+    return !!lanTempWebSharePin(plugin);
+}
+
+/** 网页互传是否配置了有效的独立 PIN（仅开关开启且填写了 lanTempWebSharePin 时为 true）。 */
+export function lanTempWebShareHasIndependentPin(plugin: any): boolean {
+    return lanTempWebShareEnabled(plugin) && !!normalizeLanTempPin(configOf(plugin).lanTempWebSharePin);
+}
+
 /** 接收时校验 SHA-256（参考 LocalSend verifyChecksums，默认开启）。 */
 export function lanTempVerifyChecksumsEnabled(plugin: any): boolean {
     return configOf(plugin).lanTempVerifyChecksums !== false;
@@ -1700,26 +1722,37 @@ export function lanTempAutoAccept0608ForTest(): any {
 }
 
 /** 校验接收 PIN：返回 null 表示通过；否则返回 {status, error, pinRequired}。 */
-export function verifyLanTempPin(plugin: any, providedRaw: unknown, remoteAddr: string): {status: number; error: string; pinRequired?: boolean} | null {
-    const required = lanTempReceivePin(plugin);
+export type LanTempPinScope = "receive" | "web";
+
+/**
+ * 校验 PIN：返回 null 表示通过；否则返回 {status, error, pinRequired}。
+ * scope="receive"（默认）校验临时接收 PIN；scope="web" 校验网页互传/第三方 v2 上传下载 PIN
+ * （参考 LocalSend web.pin：启用网页互传且配置独立 PIN 时使用独立 PIN，否则回退接收 PIN）。
+ * 两种作用域的失败计数分开，避免浏览器错误尝试锁住附近设备正常发送。
+ */
+export function verifyLanTempPin(plugin: any, providedRaw: unknown, remoteAddr: string, scope: LanTempPinScope = "receive"): {status: number; error: string; pinRequired?: boolean} | null {
+    const webScope = scope === "web";
+    const required = webScope ? lanTempWebSharePin(plugin) : lanTempReceivePin(plugin);
     if (!required) return null;
     const ip = String(remoteAddr || "").replace(/^::ffff:/, "") || "unknown";
+    const failureKey = `${webScope ? "web" : "receive"}:${ip}`;
     const now = Date.now();
-    const entry = tempPinFailures.get(ip);
-    if (entry && now - entry.firstAt > TEMP_PIN_FAILURE_WINDOW_MS) tempPinFailures.delete(ip);
-    const cur = tempPinFailures.get(ip);
+    const entry = tempPinFailures.get(failureKey);
+    if (entry && now - entry.firstAt > TEMP_PIN_FAILURE_WINDOW_MS) tempPinFailures.delete(failureKey);
+    const cur = tempPinFailures.get(failureKey);
+    const pinLabel = webScope ? "网页互传 PIN" : "接收 PIN";
     if (cur && cur.count >= TEMP_PIN_MAX_ATTEMPTS) {
-        return {status: 429, error: "接收 PIN 尝试次数过多，请稍后再试", pinRequired: true};
+        return {status: 429, error: `${pinLabel}尝试次数过多，请稍后再试`, pinRequired: true};
     }
     const provided = normalizeLanTempPin(providedRaw);
-    if (!provided) return {status: 401, error: "需要接收 PIN", pinRequired: true};
+    if (!provided) return {status: 401, error: webScope ? "需要网页互传 PIN" : "需要接收 PIN", pinRequired: true};
     if (provided === required) {
-        tempPinFailures.delete(ip);
+        tempPinFailures.delete(failureKey);
         return null;
     }
     const next = cur ? {count: cur.count + 1, firstAt: cur.firstAt} : {count: 1, firstAt: now};
-    tempPinFailures.set(ip, next);
-    return {status: 401, error: "接收 PIN 错误", pinRequired: true};
+    tempPinFailures.set(failureKey, next);
+    return {status: 401, error: webScope ? "网页互传 PIN 错误" : "接收 PIN 错误", pinRequired: true};
 }
 
 const tempPinFailures = new Map<string, {count: number; firstAt: number}>();
@@ -2234,7 +2267,10 @@ export function isLanTempDownloadShareActive(): boolean {
 export function getLanTempDownloadShareSnapshot(plugin?: any): LanTempDownloadShareSnapshot | null {
     const rt = sharedDownloadRuntime();
     const snap = downloadShareSnapshot(rt);
-    if (snap && plugin) snap.autoAcceptDownloads = lanTempWebShareDownloadAutoAcceptEnabled(plugin);
+    if (snap && plugin) {
+        snap.autoAcceptDownloads = lanTempWebShareDownloadAutoAcceptEnabled(plugin);
+        snap.pinRequired = lanTempWebSharePinRequired(plugin);
+    }
     return snap;
 }
 
@@ -2356,7 +2392,7 @@ export async function startLanTempDownloadShare(plugin: any, paths: string[]): P
     rt.share = {
         startedAt: Date.now(),
         totalBytes,
-        pinRequired: lanTempPinRequired(plugin),
+        pinRequired: lanTempWebSharePinRequired(plugin),
         files,
         allowedRoots,
     };
@@ -7181,7 +7217,7 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
         }
     }
     const pin = normalizeLanTempPin(query.get("pin") || req?.headers?.["x-localsend-pin"] || "");
-    const pinErr = verifyLanTempPin(plugin, pin, remoteAddr);
+    const pinErr = verifyLanTempPin(plugin, pin, remoteAddr, "web");
     if (pinErr) {
         json(res, pinErr.status, {error: pinErr.error, pinRequired: pinErr.pinRequired === true});
         return;
@@ -9511,7 +9547,7 @@ export async function handleLocalSendRequest(
 
     if (method === "POST" && pathname === "/api/localsend/v2/prepare-upload") {
         const pin = normalizeLanTempPin(query.get("pin") || req.headers["x-localsend-pin"] || "");
-        const pinErr = verifyLanTempPin(plugin, pin, remoteAddr);
+        const pinErr = verifyLanTempPin(plugin, pin, remoteAddr, "web");
         if (pinErr) {
             json(res, pinErr.status, {error: pinErr.error, pinRequired: pinErr.pinRequired === true});
             return;
@@ -10787,6 +10823,132 @@ export function lanTempMessageText0665ForTest(): any {
     const failed = checks.filter(item => !item.pass).map(item => item.name);
     return {
         name: "lanTempMessageText0665",
+        passed: failed.length === 0,
+        total: checks.length,
+        failed,
+        checks,
+    };
+}
+
+/** 0.6.666 自检：网页互传 / LocalSend v2 独立 PIN（参考 LocalSend WebShareDownload.pin / setWebPin）与接收 PIN 隔离。 */
+export function lanTempWebSharePin0666ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: pass === true, detail});
+    };
+    const cfg = (over: any = {}): any => ({
+        config: {
+            lanTempReceivePin: "1111",
+            lanTempWebShareEnabled: true,
+            lanTempWebSharePin: " 2222 ",
+            ...over,
+        },
+    });
+    try {
+        resetLanTempPinFailures();
+        const p = cfg();
+        const pin = lanTempWebSharePin(p);
+        const independent = lanTempWebShareHasIndependentPin(p);
+        add("web_pin_priority_and_trim", pin === "2222" && independent === true, {pin, independent});
+    } catch (e: any) {
+        add("web_pin_priority_and_trim", false, String(e?.stack || e));
+    }
+    try {
+        const blank = cfg({lanTempWebSharePin: "   "});
+        const nil = cfg({lanTempWebSharePin: undefined});
+        add("web_pin_fallback_receive",
+            lanTempWebSharePin(blank) === "1111" && lanTempWebSharePin(nil) === "1111"
+            && lanTempWebShareHasIndependentPin(blank) === false && lanTempWebShareHasIndependentPin(nil) === false,
+            {blank: lanTempWebSharePin(blank), nil: lanTempWebSharePin(nil)});
+    } catch (e: any) {
+        add("web_pin_fallback_receive", false, String(e?.stack || e));
+    }
+    try {
+        resetLanTempPinFailures();
+        const disabled = cfg({lanTempWebShareEnabled: false});
+        const pin = lanTempWebSharePin(disabled);
+        const okReceive = verifyLanTempPin(disabled, "1111", "10.0.0.1", "web");
+        const badCustom = verifyLanTempPin(disabled, "2222", "10.0.0.1", "web");
+        add("web_pin_disabled_falls_back",
+            pin === "1111" && lanTempWebShareHasIndependentPin(disabled) === false
+            && okReceive === null && badCustom?.status === 401,
+            {pin, okReceive, badCustom});
+    } catch (e: any) {
+        add("web_pin_disabled_falls_back", false, String(e?.stack || e));
+    }
+    try {
+        resetLanTempPinFailures();
+        const p = cfg();
+        const okReceive = verifyLanTempPin(p, "1111", "10.0.0.2");
+        const badReceive = verifyLanTempPin(p, "2222", "10.0.0.2");
+        const okWeb = verifyLanTempPin(p, "2222", "10.0.0.3", "web");
+        const badWeb = verifyLanTempPin(p, "1111", "10.0.0.3", "web");
+        add("native_and_web_verify_separate",
+            okReceive === null && badReceive?.status === 401
+            && okWeb === null && badWeb?.status === 401,
+            {okReceive, badReceive: badReceive?.status, okWeb, badWeb: badWeb?.status});
+    } catch (e: any) {
+        add("native_and_web_verify_separate", false, String(e?.stack || e));
+    }
+    try {
+        resetLanTempPinFailures();
+        const p = cfg({lanTempReceivePin: "", lanTempWebSharePin: "3333"});
+        const receiveNoPin = verifyLanTempPin(p, "", "10.0.0.4");
+        const webNoPin = verifyLanTempPin(p, "", "10.0.0.5", "web");
+        const webWrong = verifyLanTempPin(p, "0000", "10.0.0.5", "web");
+        const webRight = verifyLanTempPin(p, "3333", "10.0.0.5", "web");
+        add("web_pin_without_receive_pin",
+            lanTempWebSharePin(p) === "3333" && receiveNoPin === null
+            && webNoPin?.status === 401 && webWrong?.status === 401 && webRight === null,
+            {receiveNoPin, webNoPin: webNoPin?.status, webWrong: webWrong?.status, webRight});
+    } catch (e: any) {
+        add("web_pin_without_receive_pin", false, String(e?.stack || e));
+    }
+    try {
+        resetLanTempPinFailures();
+        const p = cfg({lanTempWebSharePin: "  " + "A".repeat(40) + "  "});
+        const truncated = "A".repeat(32);
+        const pin = lanTempWebSharePin(p);
+        const ok = verifyLanTempPin(p, truncated, "10.0.0.6", "web");
+        const wrong = verifyLanTempPin(p, "A".repeat(31), "10.0.0.6", "web");
+        add("pin_max_length_truncated", pin === truncated && ok === null && wrong?.status === 401, {len: pin.length, ok, wrong: wrong?.status});
+    } catch (e: any) {
+        add("pin_max_length_truncated", false, String(e?.stack || e));
+    }
+    try {
+        resetLanTempPinFailures();
+        const p = cfg();
+        const ip = "10.9.8.7";
+        const wrongs = [verifyLanTempPin(p, "0000", ip, "web"), verifyLanTempPin(p, "0001", ip, "web"), verifyLanTempPin(p, "0002", ip, "web")];
+        const lockedWeb = verifyLanTempPin(p, "2222", ip, "web");
+        const nativeStillOk = verifyLanTempPin(p, "1111", ip);
+        add("web_failure_counter_isolated",
+            wrongs.every(r => r?.status === 401) && lockedWeb?.status === 429 && nativeStillOk === null,
+            {wrongs: wrongs.map(r => r?.status), lockedWeb: lockedWeb?.status, nativeStillOk});
+    } catch (e: any) {
+        add("web_failure_counter_isolated", false, String(e?.stack || e));
+    }
+    try {
+        resetLanTempPinFailures();
+        const p = cfg();
+        const okTexts = verifyLanTempPin(p, "2222", "10.9.8.8", "receive");
+        const webMissing = verifyLanTempPin(p, "", "10.9.8.8", "web");
+        const webWrong = verifyLanTempPin(p, "1111", "10.9.8.8", "web");
+        resetLanTempPinFailures();
+        const webAfterReset = verifyLanTempPin(p, "2222", "10.9.8.8", "web");
+        add("web_error_messages_and_reset",
+            okTexts?.status === 401 && okTexts?.error === "接收 PIN 错误"
+            && webMissing?.status === 401 && webMissing?.error === "需要网页互传 PIN"
+            && webWrong?.status === 401 && webWrong?.error === "网页互传 PIN 错误"
+            && webAfterReset === null,
+            {okTexts, webMissing, webWrong, webAfterReset});
+    } catch (e: any) {
+        add("web_error_messages_and_reset", false, String(e?.stack || e));
+    }
+    resetLanTempPinFailures();
+    const failed = checks.filter(item => !item.pass).map(item => item.name);
+    return {
+        name: "lanTempWebSharePin0666",
         passed: failed.length === 0,
         total: checks.length,
         failed,

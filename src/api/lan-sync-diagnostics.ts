@@ -66,7 +66,7 @@ import {lanSyncDataFolderPath, workspaceRuntimeRoot} from "../utils/external-sto
 import {deviceLocalRoot} from "../utils/sync-root";
 import {serializeLanSharedRoots} from "../utils/lan-shared-roots";
 import {lanCompressionLabel, parseLanLinks, filterPausedLanDialStatuses} from "../utils/lan-links";
-import {getLanTempWebSharePagesSnapshot, normalizeLanTempSendMode, listLanTempOutgoingJobs, normalizeLanTempHistoryMax} from "./lan-sync-temp";
+import {getLanTempWebSharePagesSnapshot, normalizeLanTempSendMode, listLanTempOutgoingJobs, normalizeLanTempHistoryMax, lanTempWebSharePinRequired} from "./lan-sync-temp";
 import {describeLanTombstoneRetention, listLanTombstones, normalizeLanTombstoneRetentionDays} from "./lan-sync-tombstones";
 import {getNativeRequire} from "../utils/native-require";
 import {buildLanSyncPrometheusMetrics} from "./lan-sync-metrics";
@@ -629,6 +629,7 @@ const LAN_BACKUP_NUM_KEYS = new Set([
 ]);
 const LAN_BACKUP_STRING_KEYS = new Set([
     "lanSyncTasks", "lanSyncSharedRoots", "lanSyncToken", "lanTempToken", "lanTempReceiveDir", "lanTempReceivePin",
+        "lanTempWebSharePin",
     "lanSyncDeviceName", "lanSyncForceMode", "lanSyncAgent", "lanLinks",
     "lanSyncAuditFile", "lanSyncListenHost", "lanSyncAlwaysLocalNets", "lanSyncMinHomeDiskFree",
     "lanSyncRunWifiWhitelist", "lanSyncKnownWifiSsids", "lanSyncRunPowerSource", "lanSyncDebugFacilities",
@@ -1321,6 +1322,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             outgoingJobsRunning: listLanTempOutgoingJobs().filter(j => j.status === "running").length,
             webShareAutoAccept: config.lanTempWebShareAutoAccept === true,
             webShareDownloadAutoAccept: config.lanTempWebShareDownloadAutoAccept === true,
+            webSharePinRequired: lanTempWebSharePinRequired(plugin),
         },
         webSharePages: getLanTempWebSharePagesSnapshot(plugin),
         concurrency: getLanSyncConcurrencyDebug(),

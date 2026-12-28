@@ -44,6 +44,9 @@ import {
     lanTempWebShareHttpsUrls,
     lanTempWebShareUrl,
     lanTempWebShareUrls,
+    lanTempWebSharePin,
+    lanTempWebSharePinRequired,
+    lanTempWebShareHasIndependentPin,
     lanTempBatchMessagePreview,
     lanTempLocalSendDownloadFile,
     lanTempLocalSendPrepareDownload,
@@ -1150,6 +1153,13 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             <label class="syfe-lantemp__check" title="开启后同一局域网设备用浏览器访问本机服务地址即可上传/下载文件；沿用接收 PIN、自动接收、校验和、逐文件跳过/重命名与接收历史；已共享下载时默认进入下载页，否则进入上传页；关闭时页面返回 403"><input type="checkbox" id="syfe-lantemp-webshare" /> 允许浏览器打开本机网页互传入口（默认关闭）</label>
             <label class="syfe-lantemp__check" title="开启后浏览器上传页提交的文件清单会自动接收，无需在待确认列表手动点接受；仍须先通过接收 PIN 校验，普通客户端的自动接收与仅收藏自动接收逻辑保持不变（默认关闭）"><input type="checkbox" id="syfe-lantemp-webshare-auto-accept" /> 网页互传上传自动接收（默认关闭）</label>
             <label class="syfe-lantemp__check" title="关闭时浏览器或第三方客户端请求下载共享文件会先挂起，在本列表等待手动接受或拒绝（5 分钟未确认自动失效）；开启后请求通过 PIN 校验即直接建立下载会话（默认关闭）"><input type="checkbox" id="syfe-lantemp-webshare-download-auto-accept" /> 共享下载自动接受（默认关闭）</label>
+            <div class="syfe-lantemp__row syfe-lantemp__pinrow">
+                <input class="b3-text-field fn__flex-1" id="syfe-lantemp-webshare-pin" type="password" placeholder="网页互传独立 PIN：留空沿用接收 PIN；设置后浏览器与第三方 v2 上传/下载必须填写" maxlength="32" autocomplete="off" />
+                <button type="button" class="b3-button b3-button--text syfe-lantemp__eyebtn" id="syfe-lantemp-webshare-pin-eye" title="显示/隐藏网页互传独立 PIN" aria-label="显示或隐藏网页互传独立 PIN">显示</button>
+                <button type="button" class="b3-button b3-button--outline" id="syfe-lantemp-webshare-pin-gen" title="生成 6 位不易混淆的随机网页互传 PIN">生成 PIN</button>
+                <button type="button" class="b3-button b3-button--outline" id="syfe-lantemp-webshare-pin-save">保存 PIN</button>
+            </div>
+            <div class="syfe-lantemp__hint" id="syfe-lantemp-webshare-pinhint">独立 PIN 仅作用于网页互传与第三方 v2 上传/下载；留空沿用接收 PIN。附近设备临时接收、连接码与发现仍使用接收 PIN。</div>
             <div class="syfe-lantemp__row">
                 <div class="syfe-lantemp__code" id="syfe-lantemp-weburl">网页互传未开启</div>
                 <button class="b3-button b3-button--text" id="syfe-lantemp-webcopy" disabled>复制网页地址</button>
@@ -1259,6 +1269,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const recvPinInput = q<HTMLInputElement>("#syfe-lantemp-recv-pin");
     const recvPinEyeBtn = q<HTMLButtonElement>("#syfe-lantemp-recv-pin-eye");
     const genPinBtn = q<HTMLButtonElement>("#syfe-lantemp-gen-pin");
+    const webSharePinInput = q<HTMLInputElement>("#syfe-lantemp-webshare-pin");
+    const webSharePinEyeBtn = q<HTMLButtonElement>("#syfe-lantemp-webshare-pin-eye");
+    const webSharePinGenBtn = q<HTMLButtonElement>("#syfe-lantemp-webshare-pin-gen");
+    const webSharePinSaveBtn = q<HTMLButtonElement>("#syfe-lantemp-webshare-pin-save");
+    const webSharePinHintEl = q<HTMLElement>("#syfe-lantemp-webshare-pinhint");
     const dirInput = q<HTMLInputElement>("#syfe-lantemp-dir");
     const sendBtn = q<HTMLButtonElement>("#syfe-lantemp-send");
     const cancelBtn = q<HTMLButtonElement>("#syfe-lantemp-cancel");
@@ -1490,6 +1505,15 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         webShare.checked = enabled;
         webShareAutoAccept.checked = plugin.config?.lanTempWebShareAutoAccept === true;
         webShareDownloadAutoAccept.checked = plugin.config?.lanTempWebShareDownloadAutoAccept === true;
+        const independentWebPin = lanTempWebShareHasIndependentPin(plugin);
+        const webPinRequired = lanTempWebSharePinRequired(plugin);
+        if (document.activeElement !== webSharePinInput) webSharePinInput.value = String(plugin.config?.lanTempWebSharePin || "");
+        syncPinVisibilityLabel(webSharePinInput, webSharePinEyeBtn);
+        webSharePinHintEl.textContent = independentWebPin
+            ? "独立 PIN 仅作用于网页互传与第三方 v2 上传/下载；附近设备临时接收、连接码与发现仍使用接收 PIN。留空并保存可关闭独立 PIN、改回沿用接收 PIN。"
+            : (webPinRequired
+                ? "未设置独立 PIN，当前网页互传与第三方 v2 上传/下载沿用接收 PIN；填写并保存后立即切换为独立 PIN，附近设备临时接收仍使用接收 PIN。"
+                : "未设置接收 PIN 或独立 PIN，当前网页互传与第三方 v2 上传/下载无需 PIN；填写并保存后浏览器与第三方 v2 上传/下载必须填写该独立 PIN，附近设备临时接收仍保持免 PIN。");
         const url = enabled ? lanTempWebShareUrl(plugin) : "";
         const urls = enabled ? lanTempWebShareUrls(plugin) : [];
         const httpsUrl = enabled ? lanTempWebShareHttpsUrl(plugin) : "";
@@ -1531,9 +1555,9 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         let hint = "";
         if (enabled) {
             if (shareActive) {
-                hint = `浏览器打开该地址进入下载页（已共享 ${snap ? snap.fileCount : 0} 个文件）；如需上传可改用 ${lanTempWebShareUrl(plugin, "upload")}${recvOn ? "" : "（需先开启允许临时接收）"}。页面沿用接收 PIN、自动接收、校验和、逐文件跳过/重命名与接收历史。`;
+                hint = `浏览器打开该地址进入下载页（已共享 ${snap ? snap.fileCount : 0} 个文件）；如需上传可改用 ${lanTempWebShareUrl(plugin, "upload")}${recvOn ? "" : "（需先开启允许临时接收）"}。页面使用${independentWebPin ? "独立网页 PIN" : "接收 PIN"}、自动接收、校验和、逐文件跳过/重命名与接收历史。`;
             } else if (recvOn) {
-                hint = "浏览器打开该地址进入上传页；点击「开始共享下载」后同一地址自动切换为下载页。也可追加 ?mode=upload 或 ?mode=download 强制指定；沿用接收 PIN、自动接收、校验和与接收历史。";
+                hint = `浏览器打开该地址进入上传页；点击「开始共享下载」后同一地址自动切换为下载页。也可追加 ?mode=upload 或 ?mode=download 强制指定；使用${independentWebPin ? "独立网页 PIN" : "接收 PIN"}、自动接收、校验和与接收历史。`;
             } else {
                 hint = "网页互传已开启，但尚未开启「允许附近设备临时发送文件到本机」，也没有共享下载；开启任一项后浏览器即可上传或下载。请确认防火墙放行本机局域网服务端口。";
             }
@@ -2792,6 +2816,18 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         try { recvPinInput.focus(); } catch { /* 忽略 */ }
         showMessage("已生成 6 位随机 PIN，点击「保存 PIN」后生效", 3000, "info");
     });
+    webSharePinEyeBtn.addEventListener("click", () => {
+        webSharePinInput.type = webSharePinInput.type === "password" ? "text" : "password";
+        syncPinVisibilityLabel(webSharePinInput, webSharePinEyeBtn);
+        try { webSharePinInput.focus(); } catch { /* 忽略 */ }
+    });
+    webSharePinGenBtn.addEventListener("click", () => {
+        webSharePinInput.value = generateLanTempPin(6);
+        webSharePinInput.type = "text";
+        syncPinVisibilityLabel(webSharePinInput, webSharePinEyeBtn);
+        try { webSharePinInput.focus(); } catch { /* 忽略 */ }
+        showMessage("已生成 6 位随机网页互传 PIN，点击「保存 PIN」后生效", 3000, "info");
+    });
     const startShareDownload = async (source: "share" | "link" = "share"): Promise<void> => {
         if (isMobileFrontend()) {
             showMessage("共享下载需要思源桌面端", 3000, "error");
@@ -2820,7 +2856,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const snap = await startLanTempDownloadShare(plugin, pickedPaths);
             refreshLanDiscovery();
             renderShareControls();
-            showMessage(`已开始共享下载：${snap.fileCount} 个文件（${fmtSize(snap.totalBytes)}）${snap.pinRequired ? "，对端拉取需填写接收 PIN" : ""}`, 4000, "info");
+            showMessage(`已开始共享下载：${snap.fileCount} 个文件（${fmtSize(snap.totalBytes)}）${snap.pinRequired ? `，对端拉取需填写${lanTempWebShareHasIndependentPin(plugin) ? "网页互传独立 PIN" : "接收 PIN"}` : ""}`, 4000, "info");
         } catch (e) {
             showMessage(`开始共享下载失败：${(e as Error)?.message || e}`, 5000, "error");
         } finally {
@@ -3240,7 +3276,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         if (!url) return;
         ev.stopPropagation();
         const activeDownloadShare = isLanTempDownloadShareActive();
-        const pin = lanTempReceivePin(plugin);
+        const pin = lanTempWebSharePin(plugin);
         if (copyBtn) {
             try {
                 await navigator.clipboard.writeText(url);
@@ -3307,7 +3343,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             return;
         }
         const activeDownloadShare = isLanTempDownloadShareActive();
-        const pin = lanTempReceivePin(plugin);
+        const pin = lanTempWebSharePin(plugin);
         openLanQrCodeDialog(
             qrText,
             "网页互传二维码",
@@ -3330,7 +3366,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             return;
         }
         const activeDownloadShare = isLanTempDownloadShareActive();
-        const pin = lanTempReceivePin(plugin);
+        const pin = lanTempWebSharePin(plugin);
         openLanTextZoomDialog(zoomText, "网页地址放大显示", plugin, {pin, watchPendingDownloads: activeDownloadShare});
     });
     autoFinish.addEventListener("change", async () => {
@@ -3351,6 +3387,21 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         refreshLanSyncAgentRegistration(plugin as any);
         syncReceiveControls();
         showMessage(pin ? "接收 PIN 已保存：附近设备发送到本机时需要填写该 PIN（同一 IP 连续 3 次错误会被暂时限制）" : "已关闭接收 PIN：发送到本机不再需要 PIN", pin ? 4000 : 2600, "info");
+    });
+    webSharePinSaveBtn.addEventListener("click", async () => {
+        const pin = normalizeLanTempPin(webSharePinInput.value);
+        plugin.config.lanTempWebSharePin = pin;
+        await saveConfig(plugin as any, plugin.config);
+        refreshLanDiscovery();
+        syncWebShareControls();
+        const enabled = plugin.config?.lanTempWebShareEnabled === true;
+        if (!pin) {
+            showMessage("已清空网页互传独立 PIN：网页互传与第三方 v2 上传/下载沿用接收 PIN", 3200, "info");
+        } else if (!enabled) {
+            showMessage("网页互传独立 PIN 已保存；当前网页互传未开启，开启后立即生效", 3600, "info");
+        } else {
+            showMessage("网页互传独立 PIN 已保存：浏览器与第三方 v2 上传/下载需填写该 PIN（同一 IP 连续 3 次错误会被暂时限制）；附近设备临时接收仍使用接收 PIN", 4500, "info");
+        }
     });
     q<HTMLButtonElement>("#syfe-lantemp-open-history-dir").addEventListener("click", async () => {
         const dir = resolveLanTempReceiveDir(plugin);

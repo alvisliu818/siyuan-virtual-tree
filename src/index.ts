@@ -496,6 +496,7 @@ import {
     lanTempScopedHost0663ForTest,
     lanTempUnicodeControl0664ForTest,
     lanTempMessageText0665ForTest,
+    lanTempWebSharePin0666ForTest,
     lanTempPinRequired,
     lanTempReceivePin,
     lanTempReceiveSupported,
@@ -2460,6 +2461,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanTempOverwriteInput?: HTMLInputElement;
     private lanTempAutoAcceptFavoritesOnlyInput?: HTMLInputElement;
     private lanTempReceivePinInput?: HTMLInputElement;
+    private lanTempWebSharePinInput?: HTMLInputElement;
     private lanTempCreateChecksumsInput?: HTMLInputElement;
     private lanTempVerifyChecksumsInput?: HTMLInputElement;
     private lanTempSaveHistoryInput?: HTMLInputElement;
@@ -13475,6 +13477,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         };
     }
 
+    /** 0.6.666 自检：网页互传 / LocalSend v2 独立 PIN（参考 LocalSend WebShareDownload.pin / setWebPin）与接收 PIN 隔离。 */
+    async lanTempWebSharePin0666ForTestHook(): Promise<any> {
+        const result = lanTempWebSharePin0666ForTest();
+        return {
+            name: "lanTempWebSharePin0666",
+            ok: result?.passed === true,
+            passed: result?.passed === true,
+            total: result?.total || 0,
+            failed: result?.failed || [],
+            checks: result?.checks || [],
+        };
+    }
+
     /** 0.6.659 自检：临时接收历史保留条数配置（参考 LocalSend c95a1893 调整接收历史上限）。 */
     async lanTempHistoryMax0659ForTestHook(): Promise<any> {
         const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -22781,6 +22796,45 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.lanTempWebShareDownloadAutoAcceptInput.type = "checkbox";
             this.lanTempWebShareDownloadAutoAcceptInput.className = "b3-switch";
             addRow("lanSync", "共享下载自动接受", "默认关闭：关闭时浏览器或第三方客户端请求下载本机共享文件会先挂起，在「局域网临时传送 → 接收文件」页的共享下载请求列表中等候手动接受或拒绝（5 分钟未确认自动失效）；开启后请求通过 PIN 校验即直接建立下载会话，无需确认；与「网页互传上传自动接收」互相独立", this.lanTempWebShareDownloadAutoAcceptInput);
+
+            this.lanTempWebSharePinInput = document.createElement("input");
+            this.lanTempWebSharePinInput.id = "syfe-ls-settings-temp-webshare-pin";
+            this.lanTempWebSharePinInput.type = "password";
+            this.lanTempWebSharePinInput.maxLength = 32;
+            this.lanTempWebSharePinInput.autocomplete = "off";
+            this.lanTempWebSharePinInput.className = "b3-text-field";
+            this.lanTempWebSharePinInput.placeholder = "(留空 = 沿用临时接收 PIN)";
+            {
+                const webPinWrap = document.createElement("div");
+                webPinWrap.className = "syfe-pin-field";
+                const webEyeBtn = document.createElement("button");
+                webEyeBtn.type = "button";
+                webEyeBtn.id = "syfe-ls-settings-temp-webshare-pin-eye";
+                webEyeBtn.className = "b3-button b3-button--text";
+                webEyeBtn.textContent = "显示";
+                webEyeBtn.title = "显示/隐藏网页互传独立 PIN";
+                webEyeBtn.addEventListener("click", () => {
+                    if (!this.lanTempWebSharePinInput) return;
+                    const show = this.lanTempWebSharePinInput.type === "password";
+                    this.lanTempWebSharePinInput.type = show ? "text" : "password";
+                    webEyeBtn.textContent = show ? "隐藏" : "显示";
+                });
+                const webGenBtn = document.createElement("button");
+                webGenBtn.type = "button";
+                webGenBtn.id = "syfe-ls-settings-temp-webshare-pin-gen";
+                webGenBtn.className = "b3-button b3-button--outline";
+                webGenBtn.textContent = "生成 PIN";
+                webGenBtn.title = "生成 6 位不易混淆的随机网页互传 PIN";
+                webGenBtn.addEventListener("click", () => {
+                    if (!this.lanTempWebSharePinInput) return;
+                    this.lanTempWebSharePinInput.value = generateLanTempPin(6);
+                    this.lanTempWebSharePinInput.type = "text";
+                    webEyeBtn.textContent = "隐藏";
+                    showMessage("已生成 6 位随机网页互传 PIN，点击「保存」后生效", 2600, "info");
+                });
+                webPinWrap.append(this.lanTempWebSharePinInput, webEyeBtn, webGenBtn);
+                addRow("lanSync", "网页互传独立 PIN", "参考 LocalSend WebShareDownload.pin / setWebPin：仅在「网页互传」开启且此处填写了非空 PIN 时生效，浏览器网页互传与第三方 v2 上传/下载（prepare-upload / prepare-download）都使用该独立 PIN（标准协议同一端口无法安全区分网页与第三方，统一校验避免省略请求头绕过）；留空沿用「临时接收 PIN」；附近设备临时接收、连接码与发现公告仍使用临时接收 PIN，互不影响；同一 IP 在该作用域内连续 3 次错误后暂时限制 429，5 分钟后自动解锁；允许特殊字符，最长 32 个字符，网页二维码会自动内嵌当前生效的网页 PIN", webPinWrap);
+            }
         }
 
         this.lanTempRequireTls13Input = document.createElement("input");
@@ -23963,6 +24017,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanTempOverwriteInput) this.lanTempOverwriteInput.checked = this.config.lanTempOverwrite === true;
         if (this.lanTempAutoAcceptFavoritesOnlyInput) this.lanTempAutoAcceptFavoritesOnlyInput.checked = this.config.lanTempAutoAcceptFavoritesOnly === true;
         if (this.lanTempReceivePinInput) this.lanTempReceivePinInput.value = String(this.config.lanTempReceivePin || "");
+        if (this.lanTempWebSharePinInput) this.lanTempWebSharePinInput.value = String(this.config.lanTempWebSharePin || "");
         if (this.lanTempCreateChecksumsInput) this.lanTempCreateChecksumsInput.checked = this.config.lanTempCreateChecksums === true;
         if (this.lanTempVerifyChecksumsInput) this.lanTempVerifyChecksumsInput.checked = this.config.lanTempVerifyChecksums !== false;
         if (this.lanTempSaveHistoryInput) this.lanTempSaveHistoryInput.checked = this.config.lanTempSaveHistory !== false;
@@ -24856,6 +24911,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanTempOverwrite: this.lanTempOverwriteInput ? this.lanTempOverwriteInput.checked : this.config.lanTempOverwrite === true,
             lanTempAutoAcceptFavoritesOnly: lanTempAutoAcceptSaved.lanTempAutoAcceptFavoritesOnly,
             lanTempReceivePin: this.lanTempReceivePinInput ? normalizeLanTempPin(this.lanTempReceivePinInput.value) : normalizeLanTempPin(this.config.lanTempReceivePin),
+            lanTempWebSharePin: this.lanTempWebSharePinInput ? normalizeLanTempPin(this.lanTempWebSharePinInput.value) : normalizeLanTempPin(this.config.lanTempWebSharePin),
             lanTempCreateChecksums: this.lanTempCreateChecksumsInput ? this.lanTempCreateChecksumsInput.checked : this.config.lanTempCreateChecksums === true,
             lanTempVerifyChecksums: this.lanTempVerifyChecksumsInput ? this.lanTempVerifyChecksumsInput.checked : this.config.lanTempVerifyChecksums !== false,
             lanTempSaveHistory: this.lanTempSaveHistoryInput ? this.lanTempSaveHistoryInput.checked : this.config.lanTempSaveHistory !== false,

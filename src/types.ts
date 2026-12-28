@@ -361,6 +361,7 @@ export interface EditorConfig {
     lanTempOverwrite: boolean;      // 临时传送接收同名文件时直接覆盖已有文件（默认关；关闭时自动改名 (1)）
     lanTempReceiveDir: string;      // 临时传送接收目录（空 = 电脑端系统下载目录 / 移动端 shared://Download）
     lanTempReceivePin: string;      // 临时传送接收 PIN（参考 LocalSend receivePin；留空 = 不需要 PIN）
+    lanTempWebSharePin?: string;    // 网页互传/第三方 v2 上传下载独立 PIN（参考 LocalSend WebShareDownload.pin / setWebPin；留空 = 沿用接收 PIN，仅网页互传开启时生效）
     lanTempCreateChecksums: boolean; // 发送临时文件时生成 SHA-256 校验和（参考 LocalSend createChecksums，默认关）
     lanTempVerifyChecksums: boolean; // 接收临时文件时校验发送端提供的 SHA-256（参考 LocalSend verifyChecksums，默认开）
     lanTempSaveHistory: boolean;    // 保存临时接收历史记录（参考 LocalSend saveToHistory，默认开）
@@ -1048,6 +1049,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
             lanTempOverwrite: false,
             lanTempReceiveDir: "",
             lanTempReceivePin: "",
+            lanTempWebSharePin: "",
             lanTempCreateChecksums: false,
             lanTempVerifyChecksums: true,
             lanTempSaveHistory: true,

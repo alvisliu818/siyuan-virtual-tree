@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.666",
+        title: "网页互传独立 PIN 会话开关（参考 LocalSend WebShareDownload.pin）",
+        body: [
+            "- 参考 LocalSend app/lib/pages/web_share_page.dart 的 require pin 复选框、server_provider.dart 的 setWebPin/restartServerWithWebDownload 与 packages/core/src/http/server/web.rs::prepare_download：新增可选配置 lanTempWebSharePin（默认空）；当「网页互传」开启且独立 PIN 非空时，网页互传与第三方 v2 的 prepare-upload / prepare-download 统一校验该独立 PIN；留空或网页互传关闭时回退临时接收 PIN，保持旧配置兼容",
+            "- 标准协议同一 HTTP/HTTPS 端口无法安全区分浏览器网页与第三方 v2 客户端，因此不信任可伪造的请求头，网页与第三方 v2 上传/下载全部使用独立 PIN，避免省略请求头绕过；私有临时接收协议（offer/ping 与设备隧道 tempOffer）、连接码、发现公告的 pinRequired 仍只使用临时接收 PIN；两种作用域失败计数按 scope+IP 隔离（同一 IP 在网页范围连续 3 次错误后 429，不影响附近设备发送），错误文案区分为「需要网页互传 PIN / 网页互传 PIN 错误 / 网页互传 PIN 尝试次数过多」",
+            "- 临时传送对话框网页互传区与设置页新增独立 PIN 密码框（显示/隐藏、随机生成、保存，留空沿用接收 PIN），二维码与放大显示自动内嵌当前生效的网页 PIN，共享下载快照 pinRequired 与启动提示同步反映独立 PIN；配置备份白名单收录 lanTempWebSharePin，诊断仅暴露 webSharePinRequired 布尔值不泄露 PIN 明文",
+            "- 新增 lanTempWebSharePin / lanTempWebSharePinRequired / lanTempWebShareHasIndependentPin 与 lanTempWebSharePin0666ForTest() / lanTempWebSharePin0666ForTestHook() 8 项自检（独立 PIN 优先与 trim、空白/缺省回退接收 PIN、网页互传关闭回退、native/web 校验互不串用、无接收 PIN 时独立 PIN 仍生效、32 字符截断、失败计数按作用域隔离、错误文案与 reset 清理）；全部改动并入现有 src/，未新增模块目录或独立插件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.665",
         title: "文本消息旧版协议兼容与发送清单标签 256 字节安全截断",
         body: [
