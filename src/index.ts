@@ -415,6 +415,7 @@ import {lanSyncIgnorePathPlatform0801ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreInternalTemp0802ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreTrailingSlash0803ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreDeletable0804ForTest} from "./api/lan-sync";
+import {lanSyncIgnoreAutoCaseFold0805ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
 import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
@@ -15384,6 +15385,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async lanSyncIgnoreDeletable0804ForTestHook(): Promise<any> {
         /** 测试用：0.6.804 Syncthing Pattern.result.WithDeletable / ignoreresult.R.IsDeletable 语义（(?d) 按首条命中置位，取反/临时/内部不置位）。 */
         const h = await lanSyncIgnoreDeletable0804ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
+    }
+    async lanSyncIgnoreAutoCaseFold0805ForTestHook(): Promise<any> {
+        /** 测试用：0.6.805 Syncthing ignoreresult.Ignored 平台默认 foldCase 语义（windows/darwin/ios 未写 (?i) 也大小写不敏感，POSIX 保持敏感）。 */
+        const h = await lanSyncIgnoreAutoCaseFold0805ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
     }

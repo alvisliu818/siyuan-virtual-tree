@@ -2377,7 +2377,7 @@ function globToRegExpSource(pattern: string): string {
  *  对齐 Syncthing parseLine：反复剥离 ! / (?i) / (?d) 后为空视为 "missing pattern"；
  *  再按 parseIgnoreFile / parseLine 实际编译的几种形态用 gobwas 兼容 glob 词法与正则编译校验，
  *  使 inspectLanStignore 能把非法规则写入 error（compileLanIgnoreRules 仍对非法规则保持宽松跳过）。 */
-function validateLanStignoreRuleLine(line: string): void {
+function validateLanStignoreRuleLine(line: string, platform?: string): void {
     let pattern = normalizeLanIgnoreUnicode(String(line || ""));
     let seenNeg = false;
     let seenCase = false;
@@ -2399,7 +2399,7 @@ function validateLanStignoreRuleLine(line: string): void {
         }
     }
     if (!pattern) throw new Error("missing pattern");
-    if (caseInsensitive) pattern = goStringsToLower(pattern);
+    if (caseInsensitive || lanIgnorePlatformFoldsCaseByDefault(platform)) pattern = goStringsToLower(pattern);
     // parseIgnoreFile：尾部 / 先展开为 /**（已有 /** 不变）再交给 parseLine。
     if (!pattern.endsWith("/**") && pattern.endsWith("/")) pattern += "**";
     const compileOne = (pat: string): void => {
@@ -2472,8 +2472,9 @@ function lanIgnoreRuleAllowsSkippingIgnoredDirs(negated: boolean, pattern: strin
     return !withoutTrailingStars.includes("**");
 }
 
-function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
+function compileLanIgnoreRules(raw: string, platform?: string): LanIgnoreRule[] {
     const rules: LanIgnoreRule[] = [];
+    const platformFoldsCase = lanIgnorePlatformFoldsCaseByDefault(platform);
     let lineNo = 0;
     for (const rawLine of String(raw || "").split(/\r?\n/)) {
         lineNo++;
@@ -2512,9 +2513,10 @@ function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
         // 与 Syncthing parseLine 对齐：前缀剥离后不再 TrimSpace，保留 `! foo` 中模式前导空白；
         // 文件读取阶段已在整行两端裁剪过 Go 空白，这里再次裁剪会误删 BOM 或前缀后的有效空格。
         if (!line) continue;
-        // 与 Go parseLine 一致：剥离前缀后若大小写折叠，先用 Go simple lower 把模式转小写，
-        // 再编译为大小写敏感正则；匹配时再对路径做同样的 simple lower（不使用 JS 正则 i 标志）。
-        if (caseInsensitive) line = goStringsToLower(line);
+        // 与 Go parseLine 一致：剥离前缀后若大小写折叠（显式 `(?i)` 或平台默认 foldCase），
+        // 先用 Go simple lower 把模式转小写，再编译为大小写敏感正则；匹配时再对路径做同样的 simple lower。
+        const caseFolded = caseInsensitive || platformFoldsCase;
+        if (caseFolded) line = goStringsToLower(line);
         // 与 parseIgnoreFile 对齐：尾部 /（尚无 /** 结尾时）先展开成 /**，再交给 parseLine。
         // 因此 "/" 会成为 "/**"（根锚定后匹配全部路径），"**/" 会成为 "**/**"（匹配任意含目录层级的路径），
         // 不能像旧实现那样把根斜杠剥离成空串后丢弃。
@@ -2556,14 +2558,14 @@ function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
                 regexes.push(new RegExp(`^${globToRegExpSource(form)}/?$`, "u"));
             } catch { /* 非法模式忽略 */ }
         }
-        if (regexes.length) rules.push({negated, caseFolded: caseInsensitive, deletable: !negated && deletable, allowsSkipDir, regexes, raw: original, line: lineNo});
+        if (regexes.length) rules.push({negated, caseFolded, deletable: !negated && deletable, allowsSkipDir, regexes, raw: original, line: lineNo});
     }
     return rules;
 }
 
 /** 列出可参与匹配的忽略规则（跳过空行、// 注释与 #escape/#include 指令；展开后的规则由调用方负责）。 */
-export function listLanIgnoreRuleSummaries(raw: string): LanIgnoreRuleSummary[] {
-    return compileLanIgnoreRules(raw).map(rule => ({
+export function listLanIgnoreRuleSummaries(raw: string, platform?: string): LanIgnoreRuleSummary[] {
+    return compileLanIgnoreRules(raw, platform).map(rule => ({
         line: rule.line || 0,
         raw: rule.raw || "",
         negated: rule.negated,
@@ -2626,28 +2628,30 @@ function matchLanIgnoreRules(rules: LanIgnoreRule[], rel: string, isDir = false,
 }
 
 /** 用与同步引擎完全一致的 glob 规则测试单个相对路径是否会被忽略，并返回首条命中的规则。 */
-export function inspectLanIgnorePath(raw: string, rel: string, isDir = false): LanIgnorePathMatch {
-    const detail = matchLanIgnoreRules(compileLanIgnoreRules(raw), rel, isDir);
+export function inspectLanIgnorePath(raw: string, rel: string, isDir = false, platform?: string): LanIgnorePathMatch {
+    const detail = matchLanIgnoreRules(compileLanIgnoreRules(raw, platform), rel, isDir, platform);
     return {ignored: detail.ignored, matched: detail.matched, deletable: detail.deletable};
 }
 
 const ignoreMatcherCache = new Map<string, (rel: string, isDir?: boolean) => LanIgnoreRuleMatchDetail>();
 
 /** 返回详细匹配结果（含 Syncthing CanSkipDir 标记）；按规则顺序首条命中生效。 */
-export function compileSyncthingIgnoreDetail(raw: string): (rel: string, isDir?: boolean) => LanIgnoreRuleMatchDetail {
-    const key = String(raw || "");
+export function compileSyncthingIgnoreDetail(raw: string, platform?: string): (rel: string, isDir?: boolean) => LanIgnoreRuleMatchDetail {
+    const rawKey = String(raw || "");
+    const effectivePlatform = stignoreHostPlatform(platform);
+    const key = `${effectivePlatform}\u0000${rawKey}`;
     const cached = ignoreMatcherCache.get(key);
     if (cached) return cached;
-    const rules = compileLanIgnoreRules(key);
-    const matcher = (rel: string, isDir = false): LanIgnoreRuleMatchDetail => matchLanIgnoreRules(rules, rel, isDir);
+    const rules = compileLanIgnoreRules(rawKey, effectivePlatform);
+    const matcher = (rel: string, isDir = false): LanIgnoreRuleMatchDetail => matchLanIgnoreRules(rules, rel, isDir, effectivePlatform);
     if (ignoreMatcherCache.size > 32) ignoreMatcherCache.clear();
     ignoreMatcherCache.set(key, matcher);
     return matcher;
 }
 
 /** 返回 (rel, isDir) => 是否被忽略；按规则顺序首条命中生效（! 例外规则需写在对应忽略规则之前）。 */
-export function compileSyncthingIgnore(raw: string): (rel: string, isDir?: boolean) => boolean {
-    const detailed = compileSyncthingIgnoreDetail(raw);
+export function compileSyncthingIgnore(raw: string, platform?: string): (rel: string, isDir?: boolean) => boolean {
+    const detailed = compileSyncthingIgnoreDetail(raw, platform);
     return (rel: string, isDir = false): boolean => detailed(rel, isDir).ignored;
 }
 
@@ -2670,14 +2674,25 @@ function stignoreDefaultEscapeChar(): string {
     }
 }
 
-function isStignoreWindowsHost(platform?: string): boolean {
+function stignoreHostPlatform(platform?: string): string {
+    if (platform !== undefined) return String(platform || "").toLowerCase();
     try {
         const proc = (globalThis as any)?.process || (typeof window !== "undefined" ? (window as any).process : null);
-        const host = platform !== undefined ? platform : proc?.platform;
-        return String(host || "").toLowerCase() === "win32";
+        return String(proc?.platform || "").toLowerCase();
     } catch {
-        return false;
+        return "";
     }
+}
+
+function isStignoreWindowsHost(platform?: string): boolean {
+    return stignoreHostPlatform(platform) === "win32";
+}
+
+/** 对齐 Syncthing ignoreresult.Ignored 的平台构建标签：windows/darwin/ios 默认带 foldCase 位，
+ *  即使规则未写 `(?i)` 也按 Go strings.ToLower 大小写不敏感匹配；其它平台默认大小写敏感。 */
+function lanIgnorePlatformFoldsCaseByDefault(platform?: string): boolean {
+    const host = stignoreHostPlatform(platform);
+    return host === "win32" || host === "darwin" || host === "ios";
 }
 
 /** 与 Go `strings.TrimSpace` 对齐：只裁剪 unicode.White_Space，不裁剪 UTF-8 BOM（U+FEFF，Go 视为非空白，
@@ -31153,11 +31168,15 @@ export async function lanSyncIgnoreCaseFold0792ForTest(): Promise<any> {
                 {upper: keepIns, lower: lowerIns, other: otherIns});
         }
         {
+            // Windows/Darwin/iOS 平台默认 foldCase 会让无 (?i) 的 BETA.txt 也匹配 beta.txt；
+            // 显式 (?i) 仍不得把折叠泄漏到其它平台的大小写敏感规则（POSIX 下 beta.txt 不匹配 BETA.txt）。
+            const autoFold = lanIgnorePlatformFoldsCaseByDefault();
             const raw = "(?i)alpha.txt\nBETA.txt";
             rec("casefold_does_not_leak_to_next_line",
-                m(raw, "ALPHA.TXT") === true && m(raw, "beta.txt") === false && m(raw, "BETA.txt") === true
-                && ins(raw, "beta.txt").ignored === false,
-                {alpha: m(raw, "ALPHA.TXT"), betaLower: m(raw, "beta.txt"), betaUpper: m(raw, "BETA.txt")});
+                m(raw, "ALPHA.TXT") === true && m(raw, "beta.txt") === autoFold
+                && m(raw, "BETA.txt") === true
+                && ins(raw, "beta.txt").ignored === autoFold,
+                {autoFold, alpha: m(raw, "ALPHA.TXT"), betaLower: m(raw, "beta.txt"), betaUpper: m(raw, "BETA.txt")});
         }
         {
             const accented = "(?i)CAF\u00C9.txt", cyr = "(?i)\u041F\u0420\u0418\u0412\u0415\u0422";
@@ -32657,6 +32676,149 @@ export async function lanSyncIgnoreDeletable0804ForTest(): Promise<any> {
                 && r.negated.ignored === false && r.negated.deletable === false
                 && r.dot.ignored === false && r.dot.deletable === false
                 && r.empty.ignored === false && r.empty.deletable === false, r);
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+/** 0.6.805：对齐 Syncthing ignoreresult.Ignored 的平台默认 foldCase 语义：
+ *  windows/darwin/ios 即使未写 (?i) 也按 Go simple lower 大小写不敏感，其它平台默认大小写敏感；
+ *  显式 (?i) 在大小写敏感平台仍生效，编译缓存按平台隔离，规则展示保留原始文本。 */
+export async function lanSyncIgnoreAutoCaseFold0805ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const matcher = (raw: string, platform?: string) => compileSyncthingIgnoreDetail(raw, platform);
+    try {
+        {
+            const d = matcher("*.TXT", "win32");
+            const r = {
+                lower: d("readme.txt").ignored,
+                mixed: d("README.TXT").ignored,
+                nested: d("docs/readme.txt").ignored,
+                other: d("readme.md").ignored,
+            };
+            rec("windows_default_case_insensitive",
+                r.lower === true && r.mixed === true && r.nested === true && r.other === false, r);
+        }
+        {
+            const d = matcher("*.TXT", "linux");
+            const explicit = matcher("(?i)*.TXT", "linux");
+            const r = {
+                lower: d("readme.txt").ignored,
+                exact: d("readme.TXT").ignored,
+                nestedLower: d("docs/readme.txt").ignored,
+                explicitLower: explicit("readme.txt").ignored,
+            };
+            rec("posix_default_case_sensitive",
+                r.lower === false && r.exact === true && r.nestedLower === false && r.explicitLower === true, r);
+        }
+        {
+            const dDarwin = matcher("Foo", "darwin");
+            const anchoredDarwin = matcher("/Root/File", "darwin");
+            const dIos = matcher("Foo", "ios");
+            const r = {
+                darwinLower: dDarwin("foo").ignored,
+                darwinUpper: dDarwin("FOO").ignored,
+                darwinRoot: anchoredDarwin("root/file").ignored,
+                darwinNested: anchoredDarwin("sub/root/file").ignored,
+                iosLower: dIos("foo").ignored,
+            };
+            rec("darwin_and_ios_default_case_insensitive",
+                r.darwinLower === true && r.darwinUpper === true && r.darwinRoot === true
+                && r.darwinNested === false && r.iosLower === true, r);
+        }
+        {
+            const winDefault = matcher("Foo", "win32");
+            const winExplicit = matcher("(?i)Foo", "win32");
+            const linuxDefault = matcher("Foo", "linux");
+            const r = {
+                winDefaultLower: winDefault("foo").ignored,
+                winExplicitLower: winExplicit("foo").ignored,
+                linuxDefaultLower: linuxDefault("foo").ignored,
+                linuxExact: linuxDefault("Foo").ignored,
+            };
+            rec("explicit_casefold_and_platform_cache_isolated",
+                r.winDefaultLower === true && r.winExplicitLower === true
+                && r.linuxDefaultLower === false && r.linuxExact === true, r);
+        }
+        {
+            const win = matcher("!KEEP.log\n*.log", "win32");
+            const linux = matcher("!KEEP.log\n*.log", "linux");
+            const wk = win("keep.log"), wo = win("other.log");
+            const lk = linux("keep.log"), lUpper = linux("KEEP.log");
+            const r = {wk, wo, lk, lUpper};
+            rec("negated_rule_uses_platform_casefold",
+                wk.ignored === false && wk.matched?.raw === "!KEEP.log"
+                && wo.ignored === true && wo.matched?.raw === "*.log"
+                && lk.ignored === true && lk.matched?.raw === "*.log"
+                && lUpper.ignored === false && lUpper.matched?.raw === "!KEEP.log", r);
+        }
+        {
+            const win = matcher("(?d)Cache", "win32");
+            const linux = matcher("(?d)Cache", "linux");
+            const r = {
+                winChild: win("cache/a.txt"),
+                linuxChild: linux("cache/a.txt").ignored,
+            };
+            rec("deletable_and_skipdir_with_default_casefold",
+                r.winChild.ignored === true && r.winChild.deletable === true
+                && r.winChild.canSkipDir === true && r.linuxChild === false, r);
+        }
+        {
+            const accented = matcher("CAFÉ.TXT", "win32");
+            const cyr = matcher("ПРИВЕТ", "win32");
+            const greek = matcher("ΟΣ", "win32");
+            const dottedWin = matcher("\u0130", "win32");
+            const dottedLinux = matcher("\u0130", "linux");
+            const dottedExplicit = matcher("(?i)\u0130", "linux");
+            const r = {
+                accented: accented("café.txt").ignored,
+                cyr: cyr("привет").ignored,
+                greekNonFinal: greek("οσ").ignored,
+                greekFinal: greek("ος").ignored,
+                dotted: dottedWin("i").ignored,
+                dottedLinux: dottedLinux("i").ignored,
+                dottedExplicit: dottedExplicit("i").ignored,
+            };
+            rec("unicode_simple_lower_automatic",
+                r.accented === true && r.cyr === true && r.greekNonFinal === true && r.greekFinal === false
+                && r.dotted === true && r.dottedLinux === false && r.dottedExplicit === true, r);
+        }
+        {
+            const d = matcher("/Root/File", "win32");
+            const r = {
+                root: d("root/file").ignored,
+                upper: d("ROOT/FILE").ignored,
+                nested: d("sub/root/file").ignored,
+                other: d("root/file2").ignored,
+            };
+            rec("anchored_and_nested_windows_default_casefold",
+                r.root === true && r.upper === true && r.nested === false && r.other === false, r);
+        }
+        {
+            let winThrows = false, linuxThrows = false, winValid = true, linuxValid = true;
+            try { validateLanStignoreRuleLine("[Z-a]", "win32"); } catch { winThrows = true; }
+            try { validateLanStignoreRuleLine("[Z-a]", "linux"); } catch { linuxThrows = true; }
+            try { validateLanStignoreRuleLine("Foo.TXT", "win32"); } catch { winValid = false; }
+            try { validateLanStignoreRuleLine("Foo.TXT", "linux"); } catch { linuxValid = false; }
+            const r = {winThrows, linuxThrows, winValid, linuxValid};
+            rec("validation_uses_platform_default_casefold",
+                winThrows === true && linuxThrows === false && winValid === true && linuxValid === true, r);
+        }
+        {
+            const hostFolds = lanIgnorePlatformFoldsCaseByDefault();
+            const hostDetail = matcher("ReadMe.MD");
+            const hostLower = hostDetail("readme.md").ignored;
+            const hostExact = hostDetail("ReadMe.MD").ignored;
+            const ins = inspectLanIgnorePath("*.TXT", "readme.txt");
+            const explicit = matcher("(?i)ReadMe.MD", "linux")("readme.md").ignored;
+            const wins = listLanIgnoreRuleSummaries("ReadMe.MD", "win32");
+            const r = {hostFolds, hostLower, hostExact, inspect: ins.ignored, explicit, wins};
+            rec("host_platform_default_and_raw_summary",
+                hostExact === true && hostLower === hostFolds && ins.ignored === hostFolds
+                && explicit === true && wins.length === 1 && wins[0].raw === "ReadMe.MD", r);
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));

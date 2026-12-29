@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.805",
+        title: "忽略规则平台默认大小写折叠语义对齐",
+        body: [
+            "- 参考 Syncthing lib/ignore/ignoreresult/ignoreresult_foldcase.go（//go:build windows || darwin || ios 时 Ignored = ignoreBit | foldCaseBit）与 ignoreresult_nofoldcase.go（其它平台 Ignored = ignoreBit），以及 lib/ignore/ignore.go parseLine（result 以 Ignored 初始化、IsCaseFolded 时用 strings.ToLower 小写模式并保留 raw）与 Matcher.Match（按规则 IsCaseFolded 使用小写路径匹配）；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 无新增可迁移代码提交",
+            "- 实现：src/api/lan-sync.ts 新增 stignoreHostPlatform 与 lanIgnorePlatformFoldsCaseByDefault（win32/darwin/ios 默认折叠），isStignoreWindowsHost 复用平台解析；compileLanIgnoreRules 在显式 (?i) 或平台默认折叠时对模式执行 goStringsToLower 并把 caseFolded 写入每条 LanIgnoreRule；validateLanStignoreRuleLine 同步按平台默认折叠校验（Windows 上 [Z-a] 先折叠为 [z-a] 再按下降范围报错）；matchLanIgnoreRules 复用规则 caseFolded 对路径 simple lower 后匹配；listLanIgnoreRuleSummaries 保留原始规则文本",
+            "- 行为与兼容：Windows 桌面与 macOS/iOS 未写 (?i) 的 *.TXT、Foo、/Root/File、!KEEP.log、(?d)Cache 等均默认大小写不敏感，首条命中、deletable、CanSkipDir 语义保持；Linux/Android 保持大小写敏感，仅显式 (?i) 折叠；显式 (?i) 只影响本条规则不泄漏到其它规则；compileSyncthingIgnoreDetail/compileSyncthingIgnore/inspectLanIgnorePath/listLanIgnoreRuleSummaries 增加可选 platform 参数，匹配器缓存键包含平台，避免同一规则文本跨平台串用；既有忽略规则加载/扫描/匹配、XattrFilter、临时与内部路径自动忽略全部保持",
+            "- 测试钩子：新增 lanSyncIgnoreAutoCaseFold0805ForTestHook（两端各 10 项：windows_default_case_insensitive、posix_default_case_sensitive、darwin_and_ios_default_case_insensitive、explicit_casefold_and_platform_cache_isolated、negated_rule_uses_platform_casefold、deletable_and_skipdir_with_default_casefold、unicode_simple_lower_automatic、anchored_and_nested_windows_default_casefold、validation_uses_platform_default_casefold、host_platform_default_and_raw_summary）；同步调整 lanSyncIgnoreCaseFold0792ForTest 的 casefold_does_not_leak_to_next_line 按宿主平台默认折叠断言（Windows 折叠 / Android 敏感）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.804",
         title: "可删除忽略标记 (?d) 匹配语义对齐",
         body: [
