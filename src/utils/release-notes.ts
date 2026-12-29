@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.801",
+        title: "忽略规则路径分隔符与根路径对齐",
+        body: [
+            "- 参考 Syncthing lib/ignore Matcher.Match（filepath.ToSlash 随平台转换反斜杠、根路径 \".\" 直接在规则匹配前返回 NotIgnored）与 lib/ignore/parseIgnoreFile / lib/fs：复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 无新增可迁移代码提交",
+            "- 实现：src/api/lan-sync.ts 的 matchLanIgnoreRules 新增可选 platform 参数：只有 Windows 平台先把反斜杠转成路径分隔符，POSIX（macOS/Linux/Android）保留反斜杠作为普通文件名字符；规范化后的相对路径为 \".\" 时在临时文件与规则匹配前直接返回 ignored=false、matched=null、canSkipDir=false；平台可选参数同时传给原生 Unicode 归一（NFC/NFD）；isStignoreWindowsHost 支持显式 platform 便于跨平台测试",
+            "- 行为与兼容：规则 *、**/*、. 不再忽略根路径 .；POSIX 上文件 a\\b 不再被 a/b 规则命中、? 可匹配反斜杠字符，Windows 上 a\\b 仍按 a/b 匹配；docs 与 dir/ 子树规则在 Windows 命中 docs\\sub\\a.txt，在 POSIX 不把反斜杠拆层；既有首条命中、CanSkipDir、临时文件自动忽略、Unicode 归一、花括号备选与正常相对路径/取反规则保持",
+            "- 测试钩子：新增 lanSyncIgnorePathPlatform0801ForTestHook（两端各 10 项：root_dot_never_ignored_by_rules、root_dot_inspect_and_can_skip_dir、posix_backslash_is_not_path_separator_for_match、windows_backslash_is_converted_to_slash_for_match、single_wildcard_treats_backslash_per_platform、darwin_uses_posix_separator_semantics、default_platform_uses_host_windows_detection、platform_override_keeps_native_unicode_normalization、subtree_and_trailing_slash_rules_follow_platform、relative_matches_and_negation_unaffected_by_dot_guard）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有忽略规则加载/扫描/匹配、XattrFilter、临时文件自动忽略、局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.800",
         title: "对齐 gobwas/glob 花括号备选解析",
         body: [

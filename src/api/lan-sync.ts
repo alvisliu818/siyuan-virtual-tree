@@ -2570,10 +2570,16 @@ interface LanIgnoreRuleMatchDetail extends LanIgnorePathMatch {
 }
 
 /** 按 Syncthing Matcher.Match 语义执行规则：首条命中立即返回，并维护 canSkipDir（遇到不允许跳目录的 ! 规则后永久关闭）。 */
-function matchLanIgnoreRules(rules: LanIgnoreRule[], rel: string, isDir = false): LanIgnoreRuleMatchDetail {
-    let norm = String(rel || "").replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
+function matchLanIgnoreRules(rules: LanIgnoreRule[], rel: string, isDir = false, platform?: string): LanIgnoreRuleMatchDetail {
+    // 对齐 Syncthing Matcher.Match：filepath.ToSlash 只在 Windows 把反斜杠当路径分隔符；
+    // POSIX（macOS/Linux/Android）文件名中的反斜杠是普通字符，不能拆成目录层级去匹配规则。
+    let rawRel = String(rel || "");
+    if (isStignoreWindowsHost(platform)) rawRel = rawRel.replace(/\\/g, "/");
+    let norm = rawRel.replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
     if (!norm) return {ignored: false, matched: null, canSkipDir: false};
-    norm = normalizeLanIgnoreUnicode(norm);
+    // 与 Syncthing Matcher.Match 一致：根路径 "." 不参与任何规则匹配，始终 NotIgnored。
+    if (norm === ".") return {ignored: false, matched: null, canSkipDir: false};
+    norm = normalizeLanIgnoreUnicode(norm, platform);
     // 对齐 Syncthing Matcher.Match 的首个分支：临时/内部文件不参与规则匹配，始终 IgnoreAndSkip。
     if (isLanSyncSyncthingTemporaryRel(norm)) return {ignored: true, matched: null, canSkipDir: true};
     const candidates = isDir ? [norm, `${norm}/`] : [norm];
@@ -2654,10 +2660,11 @@ function stignoreDefaultEscapeChar(): string {
     }
 }
 
-function isStignoreWindowsHost(): boolean {
+function isStignoreWindowsHost(platform?: string): boolean {
     try {
         const proc = (globalThis as any)?.process || (typeof window !== "undefined" ? (window as any).process : null);
-        return String(proc?.platform || "").toLowerCase() === "win32";
+        const host = platform !== undefined ? platform : proc?.platform;
+        return String(host || "").toLowerCase() === "win32";
     } catch {
         return false;
     }
@@ -32084,6 +32091,130 @@ export async function lanSyncBraceAlternatives0800ForTest(): Promise<any> {
             rec("trailing_escape_dropped_like_gobwas_lexer",
                 r.a === true && r.aSlash === false && r.altA === true && r.altB === true
                 && r.altBSlash === false && r.escapedStar === true && r.escapedStarOther === false, r);
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+/** 测试用（0.6.801）：对齐 Syncthing Matcher.Match 的根路径与平台路径分隔符语义：
+ *  "." 始终 NotIgnored；反斜杠只在 Windows 视作目录分隔符，POSIX 上是普通文件名字符。 */
+export async function lanSyncIgnorePathPlatform0801ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const detail = (raw: string, rel: string, isDir = false) => compileSyncthingIgnoreDetail(raw)(rel, isDir);
+    const matchP = (raw: string, rel: string, isDir: boolean, platform: string) =>
+        matchLanIgnoreRules(compileLanIgnoreRules(raw), rel, isDir, platform);
+    try {
+        {
+            const r = {
+                star: detail("*", "."),
+                glob: detail("**/*", "."),
+                dotRule: detail(".", "."),
+            };
+            rec("root_dot_never_ignored_by_rules",
+                r.star.ignored === false && r.star.matched === null
+                && r.glob.ignored === false && r.glob.matched === null
+                && r.dotRule.ignored === false && r.dotRule.matched === null, r);
+        }
+        {
+            const a = inspectLanIgnorePath("*", ".");
+            const d = detail("!x\n*", ".", true);
+            const normal = detail("*", "dir", true);
+            rec("root_dot_inspect_and_can_skip_dir",
+                a.ignored === false && a.matched === null
+                && d.ignored === false && d.matched === null && d.canSkipDir === false
+                && normal.ignored === true && normal.canSkipDir === true, {a, d, normal});
+        }
+        {
+            const r = {
+                slashRule: matchP("a/b", "a\\b", false, "linux"),
+                dirRule: matchP("dir/*", "dir\\a.txt", false, "linux"),
+                nestedDir: matchP("dir/*", "dir\\sub\\a.txt", false, "linux"),
+                bareDir: matchP("docs", "docs\\sub\\a.txt", false, "linux"),
+            };
+            rec("posix_backslash_is_not_path_separator_for_match",
+                r.slashRule.ignored === false && r.dirRule.ignored === false
+                && r.nestedDir.ignored === false && r.bareDir.ignored === false, r);
+        }
+        {
+            const r = {
+                slashRule: matchP("a/b", "a\\b", false, "win32"),
+                dirRule: matchP("dir/*", "dir\\a.txt", false, "win32"),
+                nestedDir: matchP("dir/*", "dir\\sub\\a.txt", false, "win32"),
+                bareDir: matchP("docs", "docs\\sub\\a.txt", false, "win32"),
+            };
+            rec("windows_backslash_is_converted_to_slash_for_match",
+                r.slashRule.ignored === true && r.dirRule.ignored === true
+                && r.nestedDir.ignored === true && r.bareDir.ignored === true, r);
+        }
+        {
+            const r = {
+                posixSingle: matchP("a?b", "a\\b", false, "linux"),
+                winSingle: matchP("a?b", "a\\b", false, "win32"),
+                posixName: matchP("d?x", "d\\x", false, "linux"),
+                winName: matchP("d?x", "d\\x", false, "win32"),
+            };
+            rec("single_wildcard_treats_backslash_per_platform",
+                r.posixSingle.ignored === true && r.winSingle.ignored === false
+                && r.posixName.ignored === true && r.winName.ignored === false, r);
+        }
+        {
+            const r = {
+                slash: matchP("a/b", "a\\b", false, "darwin"),
+                single: matchP("a?b", "a\\b", false, "darwin"),
+                dir: matchP("dir/*", "dir\\a.txt", false, "darwin"),
+            };
+            rec("darwin_uses_posix_separator_semantics",
+                r.slash.ignored === false && r.single.ignored === true && r.dir.ignored === false, r);
+        }
+        {
+            const winHost = isStignoreWindowsHost();
+            const slash = detail("a/b", "a\\b").ignored;
+            const wildcard = detail("a?b", "a\\b").ignored;
+            rec("default_platform_uses_host_windows_detection",
+                slash === winHost && wildcard === !winHost, {winHost, slash, wildcard});
+        }
+        {
+            const nfc = "caf\u00e9.txt";
+            const nfd = "cafe\u0301.txt";
+            const platform = isStignoreWindowsHost() ? "win32" : "linux";
+            const r = {
+                host: detail(nfc, nfd).ignored,
+                explicit: matchP(nfc, nfd, false, platform).ignored,
+            };
+            rec("platform_override_keeps_native_unicode_normalization",
+                r.host === true && r.explicit === true, r);
+        }
+        {
+            const r = {
+                winSubtree: matchP("docs", "docs\\sub\\a.txt", false, "win32"),
+                posixSubtree: matchP("docs", "docs\\sub\\a.txt", false, "linux"),
+                winDir: matchP("dir/", "dir\\x.txt", false, "win32"),
+                posixDir: matchP("dir/", "dir\\x.txt", false, "linux"),
+            };
+            rec("subtree_and_trailing_slash_rules_follow_platform",
+                r.winSubtree.ignored === true && r.winSubtree.matched?.raw === "docs"
+                && r.posixSubtree.ignored === false
+                && r.winDir.ignored === true && r.posixDir.ignored === false, r);
+        }
+        {
+            const r = {
+                file: detail("*", "a.txt"),
+                nested: detail("*.txt", "dir/a.txt"),
+                dir: detail("*", "dir", true),
+                dotDir: detail("*", ".", true),
+                keep: detail("!keep.txt\n*.txt", "keep.txt"),
+                other: detail("!keep.txt\n*.txt", "other.txt"),
+            };
+            rec("relative_matches_and_negation_unaffected_by_dot_guard",
+                r.file.ignored === true && r.file.matched?.raw === "*"
+                && r.nested.ignored === true && r.nested.matched?.raw === "*.txt"
+                && r.dir.ignored === true && r.dir.canSkipDir === true
+                && r.dotDir.ignored === false && r.dotDir.matched === null
+                && r.keep.ignored === false && r.keep.matched?.negated === true
+                && r.other.ignored === true, r);
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));
