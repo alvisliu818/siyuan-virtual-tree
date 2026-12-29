@@ -10519,19 +10519,10 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
     const rawExistingSid = localSendQueryLast(query, "sessionId");
     const existingSid = rawExistingSid === null ? "" : String(rawExistingSid);
     if (existingSid) {
-        const existing = rt.sessions.get(existingSid);
-        if (existing && existing.ip === remoteAddr) {
-            await sendPreparedDownloadPayload(res, json, () => localSendDownloadListPayloadAsync(plugin, share, existingSid, tls));
-            return;
-        }
-        const existingReq = rt.requests.get(existingSid);
-        if (existingReq && existingReq.ip === remoteAddr && existingReq.status === "pending") {
-            // 重复发起同一 sessionId：复用原待确认请求，不重复挂起
-            const ok = await waitWebDownloadDecision(rt, existingReq, res, share);
-            if (!ok) {
-                if (rt.share === share) sendLocalSendDownloadError(res, json, 403, {error: "File transfer rejected."});
-                return;
-            }
+        // 0.6.776：对齐 LocalSend web.rs prepare_download：仅已接受且同 IP 的有效会话可直接复用。
+        // sessionId 指向待确认请求、其他 IP 或过期会话时必须继续做 PIN 校验并替换旧请求，避免绕过 PIN。
+        const existing = resolveLocalSendDownloadSession(rt, existingSid, remoteAddr);
+        if (existing) {
             await sendPreparedDownloadPayload(res, json, () => localSendDownloadListPayloadAsync(plugin, share, existingSid, tls));
             return;
         }
@@ -12341,6 +12332,114 @@ export function lanTempSessionIdExact0775ForTest(): Record<string, boolean> {
         outboundLocalSendSessions.clear();
         for (const [k, v] of prevIncoming) incomingTransfers.set(k, v);
         for (const [k, v] of prevOutgoing) outboundLocalSendSessions.set(k, v);
+    }
+    return map;
+}
+
+/** 0.6.776：验证 LocalSend web.rs prepare_download 仅复用已接受且同 IP 会话，待确认 sessionId 不绕过 PIN，新请求替换旧待确认请求。 */
+export async function lanTempPrepareDownloadReuse0776ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    const rt = sharedDownloadRuntime();
+    const prevShare = rt.share;
+    const prevSessions = Array.from(rt.sessions.entries());
+    const prevRequests = Array.from(rt.requests.entries());
+    const prevSeq = rt.seq;
+    const prevAutoAccept = rt.autoAccept;
+    const prevActive = rt.activeDownloads ? Array.from(rt.activeDownloads) : [];
+    const mkShare = (): any => ({startedAt: Date.now(), totalBytes: 0, pinRequired: false, files: [], allowedRoots: []});
+    const mkReq = (ip: string): any => ({headers: {}, socket: {remoteAddress: ip}});
+    const mkRes = (): any => ({writableEnded: false, destroyed: false, headersSent: false, once() {}, removeListener() {}});
+    const mkPending = (id: string, ip: string): any => ({
+        id, ip, deviceInfo: "测试设备", createdAt: Date.now(), acceptedAt: 0, status: "pending", waiters: new Set(),
+    });
+    const reset = (): void => {
+        rt.share = mkShare();
+        rt.sessions.clear();
+        rt.requests.clear();
+        rt.seq = 0;
+        rt.autoAccept = true;
+        resetLanTempPinFailures();
+    };
+    const invoke = async (plugin: any, query: string, ip: string): Promise<{code: number; data: any}> => {
+        let got: {code: number; data: any} = {code: 0, data: null};
+        await handleLocalSendPrepareDownload(plugin, mkReq(ip), mkRes(), new URLSearchParams(query), ip, (_res: any, code: number, data: any) => {
+            got = {code, data};
+        });
+        return got;
+    };
+    try {
+        const pinPlugin: any = {config: {lanTempWebShareEnabled: true, lanTempWebShareDownloadAutoAccept: true, lanTempWebSharePin: "2468"}};
+        const openPlugin: any = {config: {lanTempWebShareEnabled: true, lanTempWebShareDownloadAutoAccept: true}};
+        const ip = "192.168.71.10";
+
+        reset();
+        rt.requests.set("lsdl-old", mkPending("lsdl-old", ip));
+        const noPin = await invoke(pinPlugin, "sessionId=lsdl-old", ip);
+        map.pending_session_id_requires_pin = noPin.code === 401 && noPin.data?.error === "PIN required"
+            && rt.requests.get("lsdl-old")?.status === "pending" && rt.sessions.size === 0 && rt.requests.size === 1;
+
+        reset();
+        rt.requests.set("lsdl-old", mkPending("lsdl-old", ip));
+        const wrongPin = await invoke(pinPlugin, "sessionId=lsdl-old&pin=0000", ip);
+        map.pending_session_id_wrong_pin_rejected = wrongPin.code === 401 && wrongPin.data?.error === "Invalid PIN"
+            && rt.requests.get("lsdl-old")?.status === "pending" && rt.sessions.size === 0 && rt.requests.size === 1;
+
+        reset();
+        rt.requests.set("lsdl-old", mkPending("lsdl-old", ip));
+        const withPin = await invoke(pinPlugin, "sessionId=lsdl-old&pin=2468", ip);
+        const newSid = withPin.data?.sessionId;
+        map.pending_session_id_with_pin_replaces_pending = withPin.code === 200
+            && typeof newSid === "string" && newSid !== "lsdl-old"
+            && !rt.requests.has("lsdl-old") && rt.requests.size === 1
+            && rt.sessions.get(newSid)?.ip === ip && rt.requests.get(newSid)?.status === "accepted";
+
+        reset();
+        rt.requests.set("lsdl-old", mkPending("lsdl-old", "192.168.71.20"));
+        const otherIp = await invoke(pinPlugin, "sessionId=lsdl-old", ip);
+        map.pending_session_id_other_ip_requires_pin = otherIp.code === 401 && otherIp.data?.error === "PIN required"
+            && rt.requests.get("lsdl-old")?.status === "pending" && rt.sessions.size === 0;
+
+        reset();
+        rt.sessions.set("lsdl-accepted", {ip, acceptedAt: Date.now()});
+        const reuse = await invoke(pinPlugin, "sessionId=lsdl-accepted", ip);
+        map.accepted_session_reuse_skips_pin = reuse.code === 200 && reuse.data?.sessionId === "lsdl-accepted"
+            && rt.sessions.has("lsdl-accepted") && rt.requests.size === 0;
+
+        reset();
+        rt.sessions.set("lsdl-accepted", {ip: "192.168.71.30", acceptedAt: Date.now()});
+        const wrongIp = await invoke(pinPlugin, "sessionId=lsdl-accepted", ip);
+        map.accepted_session_wrong_ip_requires_pin = wrongIp.code === 401 && wrongIp.data?.error === "PIN required"
+            && rt.sessions.get("lsdl-accepted")?.ip === "192.168.71.30" && rt.sessions.size === 1;
+
+        reset();
+        rt.requests.set("lsdl-old", mkPending("lsdl-old", ip));
+        const sessionless = await invoke(pinPlugin, "pin=2468", ip);
+        const sid7 = sessionless.data?.sessionId;
+        map.sessionless_request_with_pin_replaces_pending = sessionless.code === 200
+            && typeof sid7 === "string" && sid7 !== "lsdl-old"
+            && !rt.requests.has("lsdl-old") && rt.sessions.get(sid7)?.ip === ip;
+
+        reset();
+        const auto = await invoke(openPlugin, "", ip);
+        const sid8 = auto.data?.sessionId;
+        map.auto_accept_no_pin_creates_session = auto.code === 200
+            && typeof sid8 === "string" && rt.sessions.get(sid8)?.ip === ip
+            && rt.requests.get(sid8)?.status === "accepted";
+    } catch (e: any) {
+        map.hook_exception = false;
+    } finally {
+        resetLanTempPinFailures();
+        rt.share = prevShare;
+        rt.sessions.clear();
+        rt.requests.clear();
+        for (const [k, v] of prevSessions) rt.sessions.set(k, v);
+        for (const [k, v] of prevRequests) rt.requests.set(k, v);
+        rt.seq = prevSeq;
+        rt.autoAccept = prevAutoAccept;
+        if (rt.activeDownloads) {
+            rt.activeDownloads.clear();
+            for (const entry of prevActive) rt.activeDownloads.add(entry);
+        }
     }
     return map;
 }

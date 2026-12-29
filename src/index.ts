@@ -664,6 +664,7 @@ import {
     lanTempPinWire0770ForTest,
     lanTempCancelPriority0774ForTest,
     lanTempSessionIdExact0775ForTest,
+    lanTempPrepareDownloadReuse0776ForTest,
     lanTempEmptyChecksum0773ForTest,
     lanTempUploadFailureWire0772ForTest,
     lanTempQueryLast0771ForTest,
@@ -15262,6 +15263,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return {ok: checks.length === 9 && checks.every(c => c.pass), checks};
     }
 
+    /** 测试用：0.6.776 LocalSend web.rs prepare_download 仅复用已接受且同 IP 会话。 */
+    async lanTempPrepareDownloadReuse0776ForTestHook(): Promise<any> {
+        const map = await lanTempPrepareDownloadReuse0776ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length === 8 && checks.every(c => c.pass), checks};
+    }
     async lanTempEmptyChecksum0773ForTestHook(): Promise<any> {
         const map = lanTempEmptyChecksum0773ForTest();
         const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));

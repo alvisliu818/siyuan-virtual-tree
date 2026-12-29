@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.776",
+        title: "prepare_download 仅复用已接受会话",
+        body: [
+            "- 参考 LocalSend http/server/web.rs prepare_download（复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 均无新增可迁移提交）：上游仅已接受且同 IP 的有效会话可按 sessionId 直接复用并跳过 PIN 校验；sessionId 指向待确认请求、其他 IP 或过期会话时必须继续走 PIN 校验，随后清理并替换旧请求",
+            "- 修复：删除 handleLocalSendPrepareDownload 对待确认 sessionId 直接复用旧请求并跳过 PIN 的分支；已接受会话复用统一改为调用 resolveLocalSendDownloadSession（仅命中 rt.sessions 中同 IP 的有效会话）；待确认或其他 IP 的 sessionId 携带正确 PIN 时清理旧待确认请求并新建已接受会话，错误 PIN 返回 401 且保留旧请求，自动接受模式行为不变",
+            "- 测试钩子：新增 lanTempPrepareDownloadReuse0776ForTestHook（两端共用 8 项：pending_session_id_requires_pin、pending_session_id_wrong_pin_rejected、pending_session_id_with_pin_replaces_pending、pending_session_id_other_ip_requires_pin、accepted_session_reuse_skips_pin、accepted_session_wrong_ip_requires_pin、sessionless_request_with_pin_replaces_pending、auto_accept_no_pin_creates_session）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.775",
         title: "v2 sessionId 原样匹配对齐",
         body: [
