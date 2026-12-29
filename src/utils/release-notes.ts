@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.760",
+        title: "定时清理临时产物",
+        body: [
+            "- 参考 Syncthing CleanupIntervalS=3600 定时清理与 KeepTemporariesH=24 临时文件生命周期语义（复核参考仓库无新增可迁移提交）：插件此前只在服务启动或面板/窗口打开时清理过期临时暂存目录与分片文件，服务长期运行时中断遗留的产物可能一直保留到重启",
+            "- 修复：src/api/lan-sync.ts 在服务启动时开启 unref 运行期定时器，默认每 1 小时调用一次串行清理队列，单次清理完成后再排下一次避免任务堆积；停止服务、监听意外关闭或重启时以代数令牌取消旧定时器与旧清理回调的重排，避免后台残留任务；定时清理与启动清理统一输出已清理数量及扫描截断/错误数，removed 为 0 但存在截断或错误时也记录详细日志",
+            "- 测试钩子：新增 lanTempPeriodicCleanup0760ForTestHook（桌面 7 项：hourly_interval_constant、periodic_timer_scheduled_unref、periodic_cleanup_removes_stale_artifact、fresh_artifact_preserved、stop_clears_timer_and_reschedules、stop_prevents_further_cleanup、restart_runs_cleanup_again；移动端无 Node 文件系统返回 no_native_fs_on_mobile 跳过项）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.759",
         title: "上传流关闭收口",
         body: [

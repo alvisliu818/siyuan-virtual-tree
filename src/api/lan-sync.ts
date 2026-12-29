@@ -11802,6 +11802,81 @@ export async function restartLocalSendHttpsServer(
     return {port: ep.port, error: ep.error};
 }
 
+/**
+ * 0.6.760：运行期周期清理过期临时产物（参考 Syncthing CleanupIntervalS=3600 定时清理与 KeepTemporariesH=24 生命周期语义）。
+ * 之前只在服务启动或面板/窗口打开时触发，服务长期运行时中断遗留的暂存目录/分片文件可能一直留存到重启；
+ * 定时器 unref 不阻止进程退出，单次清理完成后再排下一次避免堆积，停止服务/监听意外关闭/重启用代数令牌取消旧任务。
+ */
+const LAN_TEMP_PERIODIC_CLEANUP_INTERVAL_MS = 3600 * 1000;
+let lanTempPeriodicCleanupTimer: any = null;
+let lanTempPeriodicCleanupGeneration = 0;
+
+function lanTempPeriodicTimersApi(): any {
+    try {
+        const timers = getNativeRequire()?.("timers");
+        return timers && typeof timers.setTimeout === "function" ? timers : null;
+    } catch {
+        return null;
+    }
+}
+
+function lanTempPeriodicSetTimeout(fn: () => void, ms: number): any {
+    const timers = lanTempPeriodicTimersApi();
+    return timers ? timers.setTimeout(fn, ms) : setTimeout(fn, ms);
+}
+
+function lanTempPeriodicClearTimeout(timer: any): void {
+    try {
+        const timers = lanTempPeriodicTimersApi();
+        if (timers && typeof timers.clearTimeout === "function") timers.clearTimeout(timer);
+        else clearTimeout(timer);
+    } catch { /* 忽略 */ }
+}
+
+function stopLanTempPeriodicCleanup(): void {
+    lanTempPeriodicCleanupGeneration++;
+    if (lanTempPeriodicCleanupTimer) {
+        lanTempPeriodicClearTimeout(lanTempPeriodicCleanupTimer);
+        lanTempPeriodicCleanupTimer = null;
+    }
+}
+
+function logLanTempCleanupResult(res: {removed: number; scanned?: number; errors?: string[]; truncated?: boolean}, prefix: string): void {
+    const errors = Array.isArray(res?.errors) ? res.errors : [];
+    const truncated = res?.truncated === true;
+    const removed = Number(res?.removed) || 0;
+    if (removed <= 0 && errors.length === 0 && !truncated) return;
+    const suffix = truncated ? "（扫描达到上限，剩余留待下次）" : "";
+    recordLanVerbose("server", `${prefix} ${removed} 个${suffix}`, {
+        scanned: Number(res?.scanned) || 0,
+        truncated,
+        errors: errors.slice(0, 5),
+        errorCount: errors.length,
+    });
+}
+
+function startLanTempPeriodicCleanup(plugin: any, intervalMs = LAN_TEMP_PERIODIC_CLEANUP_INTERVAL_MS): void {
+    stopLanTempPeriodicCleanup();
+    const gen = lanTempPeriodicCleanupGeneration;
+    const delay = Number.isFinite(Number(intervalMs)) && Number(intervalMs) > 0 ? Number(intervalMs) : LAN_TEMP_PERIODIC_CLEANUP_INTERVAL_MS;
+    const schedule = (waitMs: number): void => {
+        if (gen !== lanTempPeriodicCleanupGeneration) return;
+        const timer: any = lanTempPeriodicSetTimeout(() => {
+            if (lanTempPeriodicCleanupTimer === timer) lanTempPeriodicCleanupTimer = null;
+            if (gen !== lanTempPeriodicCleanupGeneration) return;
+            void cleanupStaleLanTempArtifacts(plugin).then(res => {
+                if (gen !== lanTempPeriodicCleanupGeneration) return;
+                logLanTempCleanupResult(res, "定时清理过期临时传送文件");
+            }).catch(() => undefined).finally(() => {
+                if (gen === lanTempPeriodicCleanupGeneration) schedule(delay);
+            });
+        }, waitMs);
+        try { timer.unref?.(); } catch { /* 忽略 */ }
+        lanTempPeriodicCleanupTimer = timer;
+    };
+    schedule(delay);
+}
+
 async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
     if (!isNativeFsAvailable()) {
         throw new Error("局域网同步需要思源桌面端");
@@ -11864,6 +11939,7 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
         stopAgentProgressBridge();
         stopLanRevisionSockets();
         stopLocalSendHttpsServer();
+        stopLanTempPeriodicCleanup();
         resetLanTempState();
         stopRootWatchers();
         setLanDiscoveryAdvertise(0);
@@ -11940,15 +12016,15 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
         message: "局域网同步服务已启动",
         detail: `端口 ${port} · ${serverRoots(plugin).length} 个共享根`,
     });
-    // 服务启动后异步清理崩溃/断电遗留的临时传送暂存目录与共享下载 .part 文件（只清理 24 小时前的条目）。
+    // 服务启动后异步清理崩溃/断电遗留的临时传送暂存目录与共享下载 .part 文件（只清理 24 小时前的条目），并开启运行期每小时周期清理。
+    startLanTempPeriodicCleanup(plugin);
     void cleanupStaleLanTempArtifacts(plugin).then(res => {
-        if (res.removed > 0) {
-            recordLanVerbose("server", `已清理过期临时传送文件 ${res.removed} 个`, {errors: res.errors.slice(0, 5)});
-        }
+        logLanTempCleanupResult(res, "已清理过期临时传送文件");
     }).catch(() => undefined);
 }
 
 export function stopLanSyncServer(): void {
+    stopLanTempPeriodicCleanup();
     stopAgentProgressBridge();
     stopLanRevisionSockets();
     stopLocalSendHttpsServer();
@@ -29882,4 +29958,68 @@ export async function lanSyncSha1Async0713ForTest(): Promise<any> {
         rec("sha1_async_0713_unexpected_error", false, String(e?.stack || e?.message || e));
         return {ok: false, skipped: false, platform: desktop ? "desktop" : "mobile", checks};
     }
+}
+
+/** 0.6.760：运行期周期清理过期临时产物测试钩子（真实定时器 + 临时接收目录验证启动、跳过未过期、停止取消与重启恢复）。 */
+export async function lanTempPeriodicCleanup0760ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    const nreq = getNativeRequire();
+    const fs = nreq ? nreq("fs") : null;
+    const pathMod = nreq ? nreq("path") : null;
+    const os = nreq ? nreq("os") : null;
+    if (!fs || !pathMod || !os) {
+        map.no_native_fs_on_mobile = true;
+        return map;
+    }
+    let root = "";
+    const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+    const waitUntil = async (fn: () => boolean, timeoutMs = 2000): Promise<boolean> => {
+        const end = Date.now() + timeoutMs;
+        while (Date.now() < end) {
+            try { if (fn()) return true; } catch { /* 继续等待 */ }
+            await sleep(15);
+        }
+        try { return fn(); } catch { return false; }
+    };
+    try {
+        root = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-clean0760-"));
+        const makeArtifact = (name: string, stale: boolean): string => {
+            const dir = pathMod.join(root, name);
+            fs.mkdirSync(dir, {recursive: true});
+            const file = pathMod.join(dir, "part.bin");
+            fs.writeFileSync(file, "x");
+            if (stale) {
+                const old = new Date(Date.now() - 48 * 3600 * 1000);
+                try { fs.utimesSync(file, old, old); fs.utimesSync(dir, old, old); } catch { /* 忽略 */ }
+            }
+            return dir;
+        };
+        const plugin = {config: {lanTempReceiveDir: root}};
+        const d1 = makeArtifact(".syfe-temp-0760-a", true);
+        const fresh = makeArtifact(".syfe-temp-0760-fresh", false);
+        map.hourly_interval_constant = LAN_TEMP_PERIODIC_CLEANUP_INTERVAL_MS === 3600 * 1000;
+        startLanTempPeriodicCleanup(plugin, 25);
+        map.periodic_timer_scheduled_unref = !!lanTempPeriodicCleanupTimer
+            && typeof lanTempPeriodicCleanupTimer.unref === "function";
+        const launched = await waitUntil(() => !fs.existsSync(d1));
+        map.periodic_cleanup_removes_stale_artifact = launched;
+        map.fresh_artifact_preserved = fs.existsSync(fresh);
+        const rescheduled = await waitUntil(() => !!lanTempPeriodicCleanupTimer);
+        stopLanTempPeriodicCleanup();
+        map.stop_clears_timer_and_reschedules = rescheduled && lanTempPeriodicCleanupTimer === null;
+        const d2 = makeArtifact(".syfe-temp-0760-b", true);
+        await sleep(120);
+        map.stop_prevents_further_cleanup = fs.existsSync(d2);
+        startLanTempPeriodicCleanup(plugin, 25);
+        map.restart_runs_cleanup_again = await waitUntil(() => !fs.existsSync(d2));
+        stopLanTempPeriodicCleanup();
+    } catch (e) {
+        map.hook_exception = false;
+    } finally {
+        try { stopLanTempPeriodicCleanup(); } catch { /* 忽略 */ }
+        if (root) {
+            try { fs.rmSync(root, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    }
+    return map;
 }
