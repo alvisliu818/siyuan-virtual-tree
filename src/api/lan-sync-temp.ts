@@ -10209,6 +10209,21 @@ function localSendEmpty(res: any, code: number): void {
 }
 
 /** 0.6.769：LocalSend v2 prepare-upload 等待期间失败时的协议错误文案（参考 v2.rs cancel 返回 403 Cancelled by sender）。 */
+/** 0.6.771：LocalSend v2 查询参数取值（参考 common/query.rs form_urlencoded::parse().collect::<HashMap>()：重复键后者覆盖前者，取最后一个值）。
+ *  兼容仅提供 get 的测试桩；URLSearchParams 走 getAll 取末项。 */
+export function localSendQueryLast(query: any, name: string): string | null {
+    if (query && typeof query.getAll === "function") {
+        const all = query.getAll(name);
+        if (!Array.isArray(all) || all.length === 0) return null;
+        return all[all.length - 1] == null ? null : String(all[all.length - 1]);
+    }
+    if (query && typeof query.get === "function") {
+        const one = query.get(name);
+        return one === null || one === undefined ? null : String(one);
+    }
+    return null;
+}
+
 /** 0.6.770：LocalSend v2 端点 PIN 校验协议错误文案（参考 common/pin.rs check_pin：PIN required / Invalid PIN / Too many requests）。
  *  仅在 LocalSend v2 线上响应中映射，网页互传/面板内部仍保留中文原因；query.pin 存在（含空串）即视为已提供凭证。 */
 export function localSendV2PinWireError(pinErr: any, query: URLSearchParams, req: any): {status: number; error: string; pinRequired: true} | null {
@@ -10217,7 +10232,7 @@ export function localSendV2PinWireError(pinErr: any, query: URLSearchParams, req
     if (Number(pinErr.status) === 401) {
         const headerRaw = req?.headers?.["x-localsend-pin"];
         const headerValue = String(Array.isArray(headerRaw) ? (headerRaw[0] || "") : (headerRaw ?? ""));
-        const credentialProvided = query?.get?.("pin") !== null || headerValue !== "";
+        const credentialProvided = localSendQueryLast(query, "pin") !== null || headerValue !== "";
         return {status: 401, error: credentialProvided ? "Invalid PIN" : "PIN required", pinRequired: true};
     }
     return {status: Number(pinErr.status) || 403, error: String(pinErr.error || "PIN error"), pinRequired: true};
@@ -10475,7 +10490,7 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
     }
     pruneLocalSendDownloadSessions(rt);
     const tls = req?.socket?.__syfeTlsVerified === true;
-    const existingSid = String(query.get("sessionId") || "").trim();
+    const existingSid = String(localSendQueryLast(query, "sessionId") || "").trim();
     if (existingSid) {
         const existing = rt.sessions.get(existingSid);
         if (existing && existing.ip === remoteAddr) {
@@ -10494,7 +10509,7 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
             return;
         }
     }
-    const pin = normalizeLanTempPin(query.get("pin") || req?.headers?.["x-localsend-pin"] || "");
+    const pin = normalizeLanTempPin(localSendQueryLast(query, "pin") || req?.headers?.["x-localsend-pin"] || "");
     const pinErr = authorizeLanTempWebSharePin(plugin, req, res, pin, remoteAddr);
     if (pinErr) {
         const wire = localSendV2PinWireError(pinErr, query, req)!;
@@ -12140,9 +12155,9 @@ export async function lanTempV2V3Envelope0764ForTest(): Promise<Record<string, b
  * 保留插件对超长参数的 400 Invalid parameters 防护。
  */
 export function parseLocalSendV2UploadParams(query: {get(name: string): string | null}): {ok: true; sessionId: string; fileId: string; token: string} | {ok: false; status: number; error: string} {
-    const sessionRaw = query.get("sessionId");
-    const fileRaw = query.get("fileId");
-    const tokenRaw = query.get("token");
+    const sessionRaw = localSendQueryLast(query, "sessionId");
+    const fileRaw = localSendQueryLast(query, "fileId");
+    const tokenRaw = localSendQueryLast(query, "token");
     if (sessionRaw === null || fileRaw === null || tokenRaw === null) {
         return {ok: false, status: 400, error: "Missing parameters"};
     }
@@ -12153,6 +12168,71 @@ export function parseLocalSendV2UploadParams(query: {get(name: string): string |
         return {ok: false, status: 400, error: "Invalid parameters"};
     }
     return {ok: true, sessionId, fileId, token};
+}
+
+/** 0.6.771：LocalSend v2 重复查询参数取末值测试钩子（纯函数 + 路由级，两端共用）。 */
+export async function lanTempQueryLast0771ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    const rt = sharedDownloadRuntime();
+    const prevShare = rt.share;
+    const prevIncoming = Array.from(incomingTransfers.entries());
+    try {
+        map.query_last_missing_returns_null = localSendQueryLast(new URLSearchParams("fileId=f1"), "sessionId") === null;
+        map.query_last_single_returns_value = localSendQueryLast(new URLSearchParams("sessionId=s1"), "sessionId") === "s1";
+        map.query_last_duplicate_returns_last = localSendQueryLast(new URLSearchParams("sessionId=old&sessionId=new"), "sessionId") === "new";
+        map.query_last_duplicate_empty_returns_empty = localSendQueryLast(new URLSearchParams("sessionId=new&sessionId="), "sessionId") === "";
+        const up = parseLocalSendV2UploadParams(new URLSearchParams("sessionId=old&sessionId=new&fileId=old&fileId=new&token=t1&token=t2"));
+        map.upload_params_duplicate_uses_last = up.ok === true && up.sessionId === "new" && up.fileId === "new" && up.token === "t2";
+        const ds = parseLocalSendDownloadSessionQuery(new URLSearchParams("sessionId=old&sessionId=new"));
+        map.download_session_duplicate_uses_last = ds.ok === true && ds.sessionId === "new";
+        const df = parseLocalSendDownloadFileQuery(new URLSearchParams("sessionId=new&fileId=old&fileId=new"), true);
+        map.download_file_duplicate_uses_last = df.ok === true && df.fileId === "new";
+
+        const makeState = (id: string, status: string): any => {
+            const now = Date.now();
+            return {
+                id, senderId: "sender-0771", senderName: "测试设备", senderAddress: "192.168.71.10",
+                files: [], totalBytes: 0, receivedBytes: 0, createdAt: now, updatedAt: now,
+                status, autoAccepted: false, autoAcceptedFromFavorite: false,
+                savedDir: "", savedFiles: [], error: "", stagingDir: "",
+                fileWritten: [], doneFiles: [], hashes: [], fileVerified: [], verifyChecksums: false, v2Mode: true,
+            };
+        };
+        incomingTransfers.clear();
+        const other = makeState("other", "pending");
+        const target = makeState("target", "pending");
+        incomingTransfers.set("other", other);
+        incomingTransfers.set("target", target);
+        const cancelRes: any = {status: 0, ended: false, writeHead(c: number) { this.status = c; }, end() { this.ended = true; }};
+        const cancelReq: any = {method: "POST", headers: {}, socket: {remoteAddress: "192.168.71.10"}};
+        const cancelPlugin: any = {config: {lanTempLocalSendCompat: true, lanTempWebShareEnabled: false}};
+        await handleLocalSendRequest(cancelPlugin, cancelReq, cancelRes, "/api/localsend/v2/cancel", new URLSearchParams("sessionId=other&sessionId=target"), {json() { /* 不应调用 */ }});
+        map.cancel_route_duplicate_sid_cancels_last_target = target.status === "cancelled" && other.status === "pending";
+
+        const invoke = async (path: string, search: string): Promise<{status: number; data: any}> => {
+            let got: {status: number; data: any} = {status: 0, data: null};
+            const req: any = {method: "POST", headers: {}, socket: {remoteAddress: "192.168.71.10"}};
+            const plugin: any = {config: {lanTempLocalSendCompat: true, lanTempWebShareEnabled: false, lanTempReceiveEnabled: true, lanTempReceivePin: "2468", lanTempWebShareDownloadAutoAccept: true}};
+            const json = (_res: any, status: number, data: any): void => { got = {status, data}; };
+            await handleLocalSendRequest(plugin, req, {} as any, path, new URLSearchParams(search), {json} as any);
+            return got;
+        };
+        rt.share = {startedAt: Date.now(), totalBytes: 0, pinRequired: true, files: [], allowedRoots: []} as any;
+        resetLanTempPinFailures();
+        const dl = await invoke("/api/localsend/v2/prepare-download", "pin=2468&pin=0000");
+        map.download_prepare_duplicate_pin_uses_last_wrong = dl.status === 401 && dl.data?.error === "Invalid PIN";
+        resetLanTempPinFailures();
+        const upWire = await invoke("/api/localsend/v2/prepare-upload", "pin=2468&pin=0000");
+        map.upload_duplicate_pin_uses_last_wrong = upWire.status === 401 && upWire.data?.error === "Invalid PIN";
+    } catch (e) {
+        map.hook_exception = false;
+    } finally {
+        rt.share = prevShare;
+        incomingTransfers.clear();
+        for (const [k, v] of prevIncoming) incomingTransfers.set(k, v);
+        resetLanTempPinFailures();
+    }
+    return map;
 }
 
 /** 0.6.770：LocalSend v2 prepare-upload/prepare-download PIN 协议错误文案测试钩子（纯函数 + 路由级，两端共用）。 */
@@ -12382,14 +12462,14 @@ export async function lanTempCancelPresence0768ForTest(): Promise<Record<string,
  * 会话有效后才检查 fileId 参数名（缺失 400 Missing fileId.），未知文件返回 403 Invalid fileId.。
  */
 export function parseLocalSendDownloadSessionQuery(query: {get(name: string): string | null}): {ok: true; sessionId: string} | {ok: false; status: number; error: string} {
-    const raw = query.get("sessionId");
+    const raw = localSendQueryLast(query, "sessionId");
     if (raw === null) return {ok: false, status: 400, error: "Missing sessionId."};
     return {ok: true, sessionId: String(raw)};
 }
 
 export function parseLocalSendDownloadFileQuery(query: {get(name: string): string | null}, sessionValid: boolean): {ok: true; fileId: string} | {ok: false; status: number; error: string} {
     if (!sessionValid) return {ok: false, status: 403, error: "Invalid sessionId."};
-    const raw = query.get("fileId");
+    const raw = localSendQueryLast(query, "fileId");
     if (raw === null) return {ok: false, status: 400, error: "Missing fileId."};
     return {ok: true, fileId: String(raw)};
 }
@@ -15555,7 +15635,7 @@ export async function handleLocalSendRequest(
     // 取消通知与会话状态/接收开关无关：官方 LocalSend 客户端取消正在接收的会话时，
     // 会按发送端 info.port 回 POST /v2/cancel 到本机服务端；只发送不接收时也必须能中止上传。
     if (method === "POST" && pathname === "/api/localsend/v2/cancel") {
-        const rawCancelSessionId = query.get("sessionId");
+        const rawCancelSessionId = localSendQueryLast(query, "sessionId");
         handleLocalSendCancelNotification(
             plugin,
             rawCancelSessionId === null ? "" : String(rawCancelSessionId),
@@ -15676,7 +15756,7 @@ export async function handleLocalSendRequest(
     }
 
     if (method === "POST" && pathname === "/api/localsend/v2/prepare-upload") {
-        const pin = normalizeLanTempPin(query.get("pin") || req.headers["x-localsend-pin"] || "");
+        const pin = normalizeLanTempPin(localSendQueryLast(query, "pin") || req.headers["x-localsend-pin"] || "");
         const pinErr = authorizeLanTempWebSharePin(plugin, req, res, pin, remoteAddr);
         if (pinErr) {
             const wire = localSendV2PinWireError(pinErr, query, req)!;

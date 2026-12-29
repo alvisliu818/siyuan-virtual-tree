@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.771",
+        title: "v2 重复查询参数取末值语义对齐",
+        body: [
+            "- 参考 LocalSend common/query.rs parse_query（复核参考仓库无新增可迁移提交）：查询串经 form_urlencoded::parse 收集到 HashMap，重复同名参数由后者覆盖前者，即取最后一个值；URLSearchParams.get 只取首值，会与上游协议语义不一致",
+            "- 修复：src/api/lan-sync-temp.ts 新增 localSendQueryLast(query, name)（URLSearchParams 走 getAll 取末项，兼容仅实现 get 的测试桩）；v2 upload 的 sessionId/fileId/token、v2 download 的 sessionId/fileId、v2 cancel 的 sessionId、v2 prepare-download 复用 sessionId 及两个 v2 端点的 PIN 取值全部改用末值，localSendV2PinWireError 判断是否提供 PIN 同样按末值存在性处理",
+            "- 兼容性：单值/缺失/空串查询参数语义保持不变，上游无重复参数场景不受影响；重复参数时与 form_urlencoded + HashMap 的末值覆盖保持一致，避免 pin=正确&pin=错误 或 sessionId 重复时插件误用首值",
+            "- 测试钩子：新增 lanTempQueryLast0771ForTestHook（纯函数 7 项 + 路由级 3 项，桌面与移动端共用：query_last_missing_returns_null、query_last_single_returns_value、query_last_duplicate_returns_last、query_last_duplicate_empty_returns_empty、upload_params_duplicate_uses_last、download_session_duplicate_uses_last、download_file_duplicate_uses_last、cancel_route_duplicate_sid_cancels_last_target、download_prepare_duplicate_pin_uses_last_wrong、upload_duplicate_pin_uses_last_wrong，两端各 10 项）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.770",
         title: "v2 PIN 校验错误文案对齐",
         body: [
