@@ -56,7 +56,7 @@ import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile, removeFile} from "./file";
 import {localHttp} from "./search-service";
-import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState} from "./lan-sync-temp";
+import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState, withLocalSendErrorMessage} from "./lan-sync-temp";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, handleAgentUpgrade, sendAgentProgress, waitAgentWritable, type AgentEntry} from "./lan-sync-agent";
 import {readDaemonInfo} from "../utils/daemon-client";
@@ -11661,7 +11661,7 @@ async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, li
             }
             const query = new URLSearchParams(url.split("?")[1] || "");
             void handleLocalSendRequest(plugin, req, res, pathname, query, {json}).catch((e: any) => {
-                try { json(res, 500, {error: String(e?.message || e)}); } catch { /* 响应已发出 */ }
+                try { json(res, 500, withLocalSendErrorMessage(500, {error: String(e?.message || e)})); } catch { /* 响应已发出 */ }
             });
         });
     } catch (e) {
@@ -11907,7 +11907,10 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
         void handleRequest(plugin, req, res).catch(e => {
             try {
                 const status = lanSyncBodyErrorStatus(e, 500);
-                json(res, status, {error: String((e as Error)?.message || e)});
+                const errPayload = {error: String((e as Error)?.message || e)};
+                const reqPath = String(req?.url || "").split("?")[0];
+                const localSendPath = reqPath.startsWith("/api/localsend/") || reqPath === "/" || reqPath === "/index.html" || reqPath === "/i18n.json";
+                json(res, status, localSendPath ? withLocalSendErrorMessage(status, errPayload) : errPayload);
             } catch { /* 响应已发出 */ }
         });
     };

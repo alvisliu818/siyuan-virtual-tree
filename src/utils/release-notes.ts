@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.762",
+        title: "错误响应兼容",
+        body: [
+            "- 参考 LocalSend dto.rs ErrorResponse 与 client/mod.rs into_error（复核参考仓库无新增可迁移提交）：上游 LocalSend 客户端与服务端错误响应字段均为 message，客户端解析失败时回退展示整段 JSON 原文；插件此前所有 LocalSend 兼容接口（v2/v3、共享下载、网页互传 JSON 接口）错误体只含 error 字段，真实客户端无法显示具体原因，只能展示 {\"error\":\"...\"} 原始文本",
+            "- 修复：src/api/lan-sync-temp.ts 新增 withLocalSendErrorMessage(status, payload)，对 LocalSend 处理入口、网页互传 JSON 响应以及 lan-sync.ts 中 LocalSend 路径的兜底异常统一补充 message 字段并保留既有 error 字段与 pinRequired 等附加字段；状态码 < 400、非对象负载、空错误文本、已带显式 message 的负载保持原样且不修改调用方传入对象",
+            "- 测试钩子：新增 lanTempErrorShape0762ForTestHook（桌面与移动端均为 12 项：adds_message_alias_for_400、adds_message_alias_for_500、preserves_explicit_message、fills_empty_message_from_error、skips_success_status、skips_non_object_payload、preserves_extra_fields、does_not_mutate_input、skips_empty_error、skips_missing_error、handler_404_error_includes_message、handler_405_v3_error_includes_message）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.761",
         title: "随机数编码对齐",
         body: [

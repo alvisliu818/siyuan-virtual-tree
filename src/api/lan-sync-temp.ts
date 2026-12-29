@@ -11675,6 +11675,53 @@ export async function lanTempUploadClose0759ForTest(): Promise<Record<string, bo
     return map;
 }
 
+/** 0.6.762：LocalSend 错误响应 message 字段兼容测试钩子（桌面与移动端共用纯函数与直接调用处理器验证）。 */
+export async function lanTempErrorShape0762ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    try {
+        const e400 = withLocalSendErrorMessage(400, {error: "bad request"});
+        map.adds_message_alias_for_400 = e400.error === "bad request" && e400.message === "bad request";
+        const e500 = withLocalSendErrorMessage(500, {error: "internal"});
+        map.adds_message_alias_for_500 = e500.error === "internal" && e500.message === "internal";
+        const eExplicit = withLocalSendErrorMessage(400, {error: "alias", message: "explicit"});
+        map.preserves_explicit_message = eExplicit.error === "alias" && eExplicit.message === "explicit";
+        const eEmptyMsg = withLocalSendErrorMessage(400, {error: "fallback", message: ""});
+        map.fills_empty_message_from_error = eEmptyMsg.error === "fallback" && eEmptyMsg.message === "fallback";
+        const eSuccess = withLocalSendErrorMessage(200, {error: "not-error"});
+        map.skips_success_status = eSuccess.error === "not-error" && eSuccess.message === undefined;
+        const nonObj = withLocalSendErrorMessage(400, null);
+        const arrPayload = withLocalSendErrorMessage(400, ["error"]);
+        map.skips_non_object_payload = nonObj === null && Array.isArray(arrPayload) && arrPayload.length === 1;
+        const eExtra = withLocalSendErrorMessage(401, {error: "pin", pinRequired: true});
+        map.preserves_extra_fields = eExtra.error === "pin" && eExtra.message === "pin" && eExtra.pinRequired === true;
+        const input = {error: "immutable"};
+        withLocalSendErrorMessage(400, input);
+        map.does_not_mutate_input = input.error === "immutable" && !("message" in input);
+        const eBlank = withLocalSendErrorMessage(400, {error: ""});
+        map.skips_empty_error = !("message" in eBlank);
+        const eMissing = withLocalSendErrorMessage(400, {pinRequired: true});
+        map.skips_missing_error = !("message" in eMissing) && eMissing.pinRequired === true;
+
+        const calls: Array<{code: number; data: any}> = [];
+        const rawJson = (_res: any, code: number, data: any): void => { calls.push({code, data}); };
+        const pluginOff: any = {config: {lanTempLocalSendCompat: false, lanTempWebShareEnabled: false}};
+        await handleLocalSendRequest(pluginOff, {method: "GET", headers: {}, socket: {}}, {}, "/api/localsend/v2/info", new URLSearchParams(), {json: rawJson});
+        const c404 = calls.shift();
+        map.handler_404_error_includes_message = c404?.code === 404
+            && typeof c404.data?.error === "string" && c404.data.error.includes("未启用")
+            && c404.data.message === c404.data.error;
+        const pluginOn: any = {config: {lanTempLocalSendCompat: true, lanTempWebShareEnabled: false, lanTempReceiveEnabled: true}};
+        await handleLocalSendRequest(pluginOn, {method: "GET", headers: {}, socket: {}}, {}, "/api/localsend/v3/nonce", new URLSearchParams(), {json: rawJson});
+        const c405 = calls.shift();
+        map.handler_405_v3_error_includes_message = c405?.code === 405
+            && c405.data?.error === "Method not allowed"
+            && c405.data.message === "Method not allowed";
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
 /** 0.6.761：LocalSend v3 nonce 编解码对齐上游 URL_SAFE_NO_PAD 测试钩子（桌面与移动端共用纯 Uint8Array 实现）。 */
 export async function lanTempV3NonceUrlSafe0761ForTest(): Promise<Record<string, boolean>> {
     const map: Record<string, boolean> = {};
@@ -14305,8 +14352,21 @@ const LOCALSEND_WEB_SECURITY_HEADERS: Record<string, string> = {
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
 };
 
+/**
+ * 0.6.762：参考 LocalSend dto.rs ErrorResponse（字段名 message）为 LocalSend 错误响应补充 message 别名。
+ * 插件既有前端与测试仍读取 error，故保留 error 字段并额外提供 message，状态码 < 400、非对象负载与空错误文本保持原样。
+ */
+export function withLocalSendErrorMessage(status: number, payload: any): any {
+    if (!(Number(status) >= 400)) return payload;
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return payload;
+    const err = typeof payload.error === "string" ? payload.error : "";
+    if (!err) return payload;
+    if (typeof payload.message === "string" && payload.message) return payload;
+    return {...payload, message: err};
+}
+
 function writeLocalSendWebJson(res: any, status: number, payload: Record<string, any>, extraHeaders: Record<string, string> = {}): void {
-    const body = JSON.stringify(payload);
+    const body = JSON.stringify(withLocalSendErrorMessage(status, payload));
     try {
         res.writeHead(status, {
             "Content-Type": "application/json; charset=utf-8",
@@ -14516,7 +14576,8 @@ export async function handleLocalSendRequest(
     query: URLSearchParams,
     io: LanTempRequestIo,
 ): Promise<void> {
-    const {json} = io;
+    const rawJson = io.json;
+    const json: LanTempRequestIo["json"] = (r, code, data) => rawJson(r, code, withLocalSendErrorMessage(code, data));
     const method = String(req.method || "GET").toUpperCase();
     const remoteAddr = String(req?.socket?.remoteAddress || "").replace(/^::ffff:/, "");
     // 参考 Syncthing 9da9c11ef magic token：一次性登录令牌消费后签发会话 Cookie，并 307 重定向去除 URL 中的 token，
