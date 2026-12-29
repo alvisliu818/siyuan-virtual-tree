@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.748",
+        title: "共享下载响应写入空闲超时",
+        body: [
+            "- 参考 Syncthing 连接/读写超时与 LocalSend 下载响应收口语义（复核参考仓库无新增可迁移提交）：0.6.747 已为客户端共享下载正文等待增加空闲超时，但服务端 handleLocalSendDownloadFile 在 res.write(buf) 返回 false 时仍无界等待 drain/close；客户端停止读取但保持 TCP 连接（接收窗口耗尽/浏览器卡死）时，读取流与文件句柄永久占用、限速队列无法释放",
+            "- 修复：src/api/lan-sync-temp.ts 新增 LOCALSEND_DOWNLOAD_WRITE_IDLE_TIMEOUT_MS（120 秒）与 waitTempDownloadResponseDrain(res, timeoutMs)，返回 drain/closed/timeout；等待前/后检查响应已 destroyed/writableEnded 直接按 closed 处理，监听 drain/close 并清理另一监听与定时器；共享下载写响应块遇背压时改用该入口，timeout 时 closeAll() 关闭读取流/句柄并 res.destroy() 释放连接，closed 时仅收口读取流",
+            "- 测试钩子：新增 lanTempDownloadDrainIdle0748ForTestHook（桌面与移动端均 8 项：timeout_default_120s、waits_until_drain、drain_resolves_drain、close_resolves_closed、timeout_resolves_timeout、already_destroyed_closed、already_ended_closed、drain_wins_and_cleans）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.747",
         title: "共享下载客户端正文空闲超时",
         body: [

@@ -55,6 +55,9 @@ export const LOCALSEND_UPLOAD_IDLE_TIMEOUT_MS = 120000;
 // 0.6.747：与上传空闲超时对称，共享下载客户端收到响应头后若响应正文停止到达（对端卡死/连接半开），
 // 不能永久等待 data/end；每收到数据块暂停计时、写盘并恢复读取后重新计时，正常持续传输的大文件不会触发。
 export const LOCALSEND_DOWNLOAD_IDLE_TIMEOUT_MS = 120000;
+// 0.6.748：与客户端正文空闲超时对称，服务端共享下载 res.write 返回 false 后若客户端停止读取但不断开连接，
+// 等待 drain 不能永久挂起（否则读取流与文件句柄长期占用）；超过该时长按超时销毁响应并关闭读取流。
+export const LOCALSEND_DOWNLOAD_WRITE_IDLE_TIMEOUT_MS = 120000;
 // 参考 LocalSend e05d12a9：取消时若 prepare-upload 响应即将到达，短暂等待拿到 sessionId 并通知对端取消，避免对端留下孤立会话。
 const LOCALSEND_CANCEL_RESPONSE_GRACE_MS = 500;
 // 参考 LocalSend deab2010：网页互传自定义 HTML 模板（目录下 upload.html / download.html / error-403.html），单页最大 2 MiB。
@@ -10452,6 +10455,91 @@ export function lanTempDownloadServeAbort0734ForTest(): Record<string, boolean> 
     return map;
 }
 
+type TempDownloadDrainOutcome = "drain" | "closed" | "timeout";
+
+/** 0.6.748：服务端共享下载 res.write 返回 false 后等待 drain；连接已断返回 closed，长时间既不 drain 也不关闭返回 timeout。 */
+function waitTempDownloadResponseDrain(res: any, timeoutMs: number): Promise<TempDownloadDrainOutcome> {
+    const delay = Math.max(1, Math.floor(Number(timeoutMs) || 0));
+    return new Promise<TempDownloadDrainOutcome>((resolve) => {
+        if (!res || res.destroyed === true || res.writableEnded === true) {
+            resolve("closed");
+            return;
+        }
+        let done = false;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        let onDrain: () => void = () => { /* noop */ };
+        let onClose: () => void = () => { /* noop */ };
+        const finish = (outcome: TempDownloadDrainOutcome): void => {
+            if (done) return;
+            done = true;
+            if (timer) {
+                try { clearTimeout(timer); } catch { /* 忽略 */ }
+                timer = null;
+            }
+            try { res.removeListener?.("drain", onDrain); } catch { /* 忽略 */ }
+            try { res.removeListener?.("close", onClose); } catch { /* 忽略 */ }
+            resolve(outcome);
+        };
+        onDrain = () => finish("drain");
+        onClose = () => finish("closed");
+        try {
+            res.once?.("drain", onDrain);
+            res.once?.("close", onClose);
+        } catch {
+            finish("closed");
+            return;
+        }
+        timer = setTimeout(() => finish("timeout"), delay);
+        if (res.destroyed === true || res.writableEnded === true) finish("closed");
+    });
+}
+
+/** 0.6.748：共享下载响应写入空闲超时测试钩子。 */
+export async function lanTempDownloadDrainIdle0748ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    const makeRes = (): any => {
+        const handlers: Record<string, Array<(...args: any[]) => void>> = {};
+        return {
+            destroyed: false,
+            writableEnded: false,
+            once(event: string, fn: (...args: any[]) => void): void { (handlers[event] ||= []).push(fn); },
+            removeListener(event: string, fn: (...args: any[]) => void): void { handlers[event] = (handlers[event] || []).filter(x => x !== fn); },
+            emit(event: string): void { for (const fn of [...(handlers[event] || [])]) fn(); },
+            listenerCount(event: string): number { return (handlers[event] || []).length; },
+        };
+    };
+    try {
+        map.timeout_default_120s = LOCALSEND_DOWNLOAD_WRITE_IDLE_TIMEOUT_MS === 120000;
+        const r1 = makeRes();
+        const p1 = waitTempDownloadResponseDrain(r1, 1000);
+        const t1 = await Promise.race([p1, new Promise(resolve => setTimeout(() => resolve("pending"), 40))]);
+        map.waits_until_drain = t1 === "pending" && r1.listenerCount("drain") === 1 && r1.listenerCount("close") === 1;
+        r1.emit("drain");
+        map.drain_resolves_drain = (await p1) === "drain" && r1.listenerCount("drain") === 0 && r1.listenerCount("close") === 0;
+        const r2 = makeRes();
+        const p2 = waitTempDownloadResponseDrain(r2, 1000);
+        r2.emit("close");
+        map.close_resolves_closed = (await p2) === "closed" && r2.listenerCount("drain") === 0;
+        const r3 = makeRes();
+        map.timeout_resolves_timeout = (await waitTempDownloadResponseDrain(r3, 30)) === "timeout"
+            && r3.listenerCount("drain") === 0 && r3.listenerCount("close") === 0;
+        const r4 = makeRes();
+        r4.destroyed = true;
+        map.already_destroyed_closed = (await waitTempDownloadResponseDrain(r4, 1000)) === "closed" && r4.listenerCount("drain") === 0;
+        const r5 = makeRes();
+        r5.writableEnded = true;
+        map.already_ended_closed = (await waitTempDownloadResponseDrain(r5, 1000)) === "closed";
+        const r6 = makeRes();
+        const p6 = waitTempDownloadResponseDrain(r6, 1000);
+        r6.emit("drain");
+        r6.emit("close");
+        map.drain_wins_and_cleans = (await p6) === "drain" && r6.listenerCount("close") === 0;
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
 /** GET /api/localsend/v2/download?sessionId=&fileId=：校验会话 IP 后流式返回文件（受全局限速约束）。 */
 async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, query: URLSearchParams, remoteAddr: string, json: LanTempRequestIo["json"]): Promise<void> {
     const rt = sharedDownloadRuntime();
@@ -10585,12 +10673,15 @@ async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, quer
             }
             sentBytes += buf.length;
             if (!res.write(buf)) {
-                await new Promise<void>(resolveDrain => {
-                    const onDrain = (): void => { res.removeListener?.("close", onClose); resolveDrain(); };
-                    const onClose = (): void => { res.removeListener?.("drain", onDrain); resolveDrain(); };
-                    res.once?.("drain", onDrain);
-                    res.once?.("close", onClose);
-                });
+                // 0.6.748：等待 drain 有界化，客户端停止读取但保持连接时超时关闭读取流并销毁响应。
+                const drainOutcome = await waitTempDownloadResponseDrain(res, LOCALSEND_DOWNLOAD_WRITE_IDLE_TIMEOUT_MS);
+                if (drainOutcome !== "drain") {
+                    closeAll();
+                    if (drainOutcome === "timeout") {
+                        try { res.destroy(); } catch { /* 忽略 */ }
+                    }
+                    return;
+                }
             }
             if (!closed) stream.resume();
         }).catch(() => {
