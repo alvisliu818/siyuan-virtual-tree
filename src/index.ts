@@ -658,6 +658,7 @@ import {
     lanTempErrorShape0762ForTest,
     lanTempFileDto0765ForTest,
     lanTempUploadQuery0766ForTest,
+    lanTempDownloadQuery0767ForTest,
     lanTempV2V3Envelope0764ForTest,
     lanTempV3RegisterWire0763ForTest,
     handleLanTempRequest,
@@ -15205,6 +15206,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.766 LocalSend v2 upload 查询参数与令牌错误语义。 */
     async lanTempUploadQuery0766ForTestHook(): Promise<any> {
         const map = await lanTempUploadQuery0766ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
+    }
+
+    /** 测试用：0.6.767 LocalSend v2 共享下载查询参数与错误语义。 */
+    async lanTempDownloadQuery0767ForTestHook(): Promise<any> {
+        const map = await lanTempDownloadQuery0767ForTest();
         const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
         return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }

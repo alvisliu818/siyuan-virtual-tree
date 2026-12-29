@@ -12131,6 +12131,93 @@ export function parseLocalSendV2UploadParams(query: {get(name: string): string |
     return {ok: true, sessionId, fileId, token};
 }
 
+/**
+ * 0.6.767：对应 LocalSend v2 web.rs prepare_download/download 查询参数校验顺序：
+ * sessionId 参数名缺失返回 400 Missing sessionId.；存在但会话无效返回 403 Invalid sessionId.；
+ * 会话有效后才检查 fileId 参数名（缺失 400 Missing fileId.），未知文件返回 403 Invalid fileId.。
+ */
+export function parseLocalSendDownloadSessionQuery(query: {get(name: string): string | null}): {ok: true; sessionId: string} | {ok: false; status: number; error: string} {
+    const raw = query.get("sessionId");
+    if (raw === null) return {ok: false, status: 400, error: "Missing sessionId."};
+    return {ok: true, sessionId: String(raw)};
+}
+
+export function parseLocalSendDownloadFileQuery(query: {get(name: string): string | null}, sessionValid: boolean): {ok: true; fileId: string} | {ok: false; status: number; error: string} {
+    if (!sessionValid) return {ok: false, status: 403, error: "Invalid sessionId."};
+    const raw = query.get("fileId");
+    if (raw === null) return {ok: false, status: 400, error: "Missing fileId."};
+    return {ok: true, fileId: String(raw)};
+}
+
+/** 0.6.767：LocalSend v2 共享下载查询参数与错误语义测试钩子（纯函数两端共用，桌面追加真实 handler 校验）。 */
+export async function lanTempDownloadQuery0767ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    try {
+        const q = (pairs: Record<string, string>): {get(name: string): string | null} => ({
+            get(name: string) { return Object.prototype.hasOwnProperty.call(pairs, name) ? pairs[name] : null; },
+        });
+        const missing = (r: any, status: number, error: string): boolean => r.ok === false && r.status === status && r.error === error;
+        map.download_query_missing_session_returns_missing_session_id = missing(parseLocalSendDownloadSessionQuery(q({fileId: "f1"})), 400, "Missing sessionId.");
+        const emptySid = parseLocalSendDownloadSessionQuery(q({sessionId: ""}));
+        map.download_query_empty_session_id_passes_presence = emptySid.ok === true && emptySid.sessionId === "";
+        map.download_query_valid_session_missing_file_returns_missing_file_id = missing(parseLocalSendDownloadFileQuery(q({sessionId: "s1"}), true), 400, "Missing fileId.");
+        const emptyFid = parseLocalSendDownloadFileQuery(q({sessionId: "s1", fileId: ""}), true);
+        map.download_query_empty_file_id_passes_presence = emptyFid.ok === true && emptyFid.fileId === "";
+        map.download_query_invalid_session_returns_invalid_session_id = missing(parseLocalSendDownloadFileQuery(q({sessionId: "bad", fileId: "f1"}), false), 403, "Invalid sessionId.");
+        map.download_query_invalid_session_checked_before_file_id = missing(parseLocalSendDownloadFileQuery(q({sessionId: "bad"}), false), 403, "Invalid sessionId.");
+        const ds = parseLocalSendDownloadSessionQuery(new URLSearchParams("sessionId=s%201%2B2"));
+        const df = parseLocalSendDownloadFileQuery(new URLSearchParams("sessionId=s1&fileId=f%2B1"), true);
+        map.download_query_decodes_url_search_params = ds.ok === true && ds.sessionId === "s 1+2"
+            && df.ok === true && df.fileId === "f+1";
+
+        const nativeReq = getNativeRequire();
+        if (nativeReq) {
+            const rt = sharedDownloadRuntime();
+            const prevShare = rt.share;
+            const prevSessions = Array.from(rt.sessions.entries());
+            const invoke = async (search: string): Promise<{code: number; data: any}> => {
+                let got: {code: number; data: any} = {code: 0, data: null};
+                const rawJson = (_res: any, code: number, data: any): void => { got = {code, data}; };
+                const req: any = {method: "GET", headers: {}, socket: {remoteAddress: "127.0.0.1"}};
+                const plugin: any = {config: {lanTempLocalSendCompat: true, lanTempWebShareEnabled: false, lanTempReceiveEnabled: true}};
+                await handleLocalSendRequest(plugin, req, {}, "/api/localsend/v2/download", new URLSearchParams(search), {json: rawJson});
+                return got;
+            };
+            try {
+                rt.share = null as any;
+                rt.sessions.clear();
+                const noShare = await invoke("sessionId=x&fileId=y");
+                map.handler_download_no_share_not_initialized = noShare.code === 403
+                    && noShare.data?.error === "Web download not initialized." && noShare.data?.message === "Web download not initialized.";
+                rt.share = {files: []} as any;
+                const missingSession = await invoke("fileId=y");
+                map.handler_download_missing_session = missingSession.code === 400
+                    && missingSession.data?.error === "Missing sessionId." && missingSession.data?.message === "Missing sessionId.";
+                const emptySession = await invoke("sessionId=&fileId=y");
+                map.handler_download_empty_session_invalid_session = emptySession.code === 403
+                    && emptySession.data?.error === "Invalid sessionId." && emptySession.data?.message === "Invalid sessionId.";
+                rt.sessions.set("s1", {ip: "127.0.0.1", acceptedAt: Date.now()});
+                const missingFile = await invoke("sessionId=s1");
+                map.handler_download_valid_session_missing_file_id = missingFile.code === 400
+                    && missingFile.data?.error === "Missing fileId." && missingFile.data?.message === "Missing fileId.";
+                const invalidFile = await invoke("sessionId=s1&fileId=nope");
+                map.handler_download_valid_session_invalid_file_id = invalidFile.code === 403
+                    && invalidFile.data?.error === "Invalid fileId." && invalidFile.data?.message === "Invalid fileId.";
+                const invalidSessionNoFile = await invoke("sessionId=other");
+                map.handler_download_invalid_session_missing_file_id = invalidSessionNoFile.code === 403
+                    && invalidSessionNoFile.data?.error === "Invalid sessionId." && invalidSessionNoFile.data?.message === "Invalid sessionId.";
+            } finally {
+                rt.share = prevShare;
+                rt.sessions.clear();
+                for (const [k, v] of prevSessions) rt.sessions.set(k, v);
+            }
+        }
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
 /** 0.6.766：LocalSend v2 upload 缺失/空参数与令牌错误语义测试钩子（纯函数两端共用，桌面追加真实 handler 校验）。 */
 export async function lanTempUploadQuery0766ForTest(): Promise<Record<string, boolean>> {
     const map: Record<string, boolean> = {};
@@ -12401,16 +12488,22 @@ async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, quer
         sendLocalSendDownloadError(res, json, 403, {error: "Web download not initialized."});
         return;
     }
-    const sessionId = String(query.get("sessionId") || "").trim();
-    const fileId = String(query.get("fileId") || "").trim();
-    const session = resolveLocalSendDownloadSession(rt, sessionId, remoteAddr);
-    if (!session) {
-        sendLocalSendDownloadError(res, json, 403, {error: "Invalid or expired download session"});
+    // 0.6.767：对齐 LocalSend web.rs：先校验 sessionId 存在性/会话有效性，再校验 fileId。
+    const sessionQuery = parseLocalSendDownloadSessionQuery(query);
+    if (!sessionQuery.ok) {
+        sendLocalSendDownloadError(res, json, sessionQuery.status, {error: sessionQuery.error});
         return;
     }
-    const file = fileId ? share.files.find(item => item.id === fileId) : undefined;
+    const session = resolveLocalSendDownloadSession(rt, sessionQuery.sessionId, remoteAddr);
+    const fileQuery = parseLocalSendDownloadFileQuery(query, !!session);
+    if (!fileQuery.ok) {
+        sendLocalSendDownloadError(res, json, fileQuery.status, {error: fileQuery.error});
+        return;
+    }
+    const fileId = fileQuery.fileId;
+    const file = share.files.find(item => item.id === fileId);
     if (!file) {
-        sendLocalSendDownloadError(res, json, 404, {error: "File not found"});
+        sendLocalSendDownloadError(res, json, 403, {error: "Invalid fileId."});
         return;
     }
     let fs: any;

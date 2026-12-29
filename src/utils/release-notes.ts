@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.767",
+        title: "v2 共享下载错误语义对齐",
+        body: [
+            "- 参考 LocalSend http/server/web.rs prepare_download/download（复核参考仓库无新增可迁移提交）：download 先检查 sessionId 参数名是否存在（缺失 400 Missing sessionId.），再校验会话是否有效（无效 403 Invalid sessionId.），会话有效后才检查 fileId 参数名（缺失 400 Missing fileId.），文件不存在返回 403 Invalid fileId.",
+            "- 修复：src/api/lan-sync-temp.ts 新增 parseLocalSendDownloadSessionQuery 与 parseLocalSendDownloadFileQuery，/api/localsend/v2/download 此前把缺失 sessionId/fileId 都折叠为 403 Invalid or expired download session/404 File not found，且未区分参数缺失与会话无效；现按上游顺序和错误文案返回 400/403，并保持文件实际缺失/路径越界的安全校验",
+            "- 兼容性：有效会话下载文件与 Content-Disposition/限速/取消/断连清理逻辑保持不变；空字符串参数按上游 presence 语义进入校验流程（空 sessionId 返回 403 Invalid sessionId.，空 fileId 返回 403 Invalid fileId.）",
+            "- 测试钩子：新增 lanTempDownloadQuery0767ForTestHook（纯函数 7 项：download_query_missing_session_returns_missing_session_id、download_query_empty_session_id_passes_presence、download_query_valid_session_missing_file_returns_missing_file_id、download_query_empty_file_id_passes_presence、download_query_invalid_session_returns_invalid_session_id、download_query_invalid_session_checked_before_file_id、download_query_decodes_url_search_params；桌面追加 6 项真实 handler 校验：handler_download_no_share_not_initialized、handler_download_missing_session、handler_download_empty_session_invalid_session、handler_download_valid_session_missing_file_id、handler_download_valid_session_invalid_file_id、handler_download_invalid_session_missing_file_id，共桌面 13 项、移动端 7 项）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.766",
         title: "v2 上传参数与令牌错误对齐",
         body: [
