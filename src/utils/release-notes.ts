@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.780",
+        title: "临时收发 JSON 整数语法语义",
+        body: [
+            "- 参考 LocalSend http/dto_v2.rs、http/dto.rs、model/transfer.rs 与 serde_json 反序列化语义（复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 均无新增可迁移提交）：DTO 的 port 为 u16、FileDto.size 为 u64，serde_json 只接受 JSON 整数字面量；1.0、1e2 等带小数/指数写法以及负数、超范围整数在反序列化阶段统一映射 400 Invalid JSON body",
+            "- 修复：复用 0.6.779 轻量 JSON AST 扫描并记录数字原始 token，LocalSend v2/v3 register 的 port 按 u16、prepare-upload 文件 DTO 的 size 按 u64 校验 JSON 整数字面量；拒绝小数/指数写法、负数（-0 归零除外）与超范围值并映射 400 Invalid JSON body；未知字段、私有临时协议保持原有 JSON.parse 语义",
+            "- 测试钩子：新增 lanTempLocalSendJsonIntegerSyntax0780ForTestHook（两端共用 10 项：register_v2_port_fraction_rejected、register_v2_port_exponent_rejected、register_v3_port_fraction_rejected、register_port_integer_boundaries_allowed、register_port_negative_and_overflow_rejected、prepare_upload_size_fraction_rejected、prepare_upload_size_exponent_rejected、prepare_upload_u64_boundary_and_negative、prepare_upload_nested_info_fractional_port_rejected、unknown_fraction_allowed_private_temp_last_and_wire_maps_400）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.779",
         title: "临时收发 JSON 重复字段语义",
         body: [

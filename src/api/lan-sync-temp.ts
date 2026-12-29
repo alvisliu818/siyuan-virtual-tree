@@ -9173,26 +9173,31 @@ export function openLanTempReceiveFolder(pathToShow?: string, asDirectory = fals
  */
 type LocalSendJsonStructSchema = {
     fields: Set<string>;
+    integers?: Record<string, "u16" | "u64">;
     children?: Record<string, LocalSendJsonSchema>;
 };
 type LocalSendJsonSchema = LocalSendJsonStructSchema | {mapOf: LocalSendJsonStructSchema};
 type LocalSendJsonAstNode =
     | {type: "object"; entries: Array<{key: string; value: LocalSendJsonAstNode}>}
     | {type: "array"; items: LocalSendJsonAstNode[]}
+    | {type: "number"; raw: string}
     | {type: "primitive"};
 type LocalSendJsonDuplicateSchema = "registerV2" | "prepareUpload" | "nonceV3" | "registerV3";
 
 const LOCALSEND_V2_REGISTER_STRUCT_SCHEMA: LocalSendJsonStructSchema = {
     fields: new Set(["alias", "version", "deviceModel", "deviceType", "fingerprint", "port", "protocol", "download"]),
+    integers: {port: "u16"},
 };
 const LOCALSEND_V3_REGISTER_STRUCT_SCHEMA: LocalSendJsonStructSchema = {
     fields: new Set(["alias", "version", "deviceModel", "deviceType", "token", "port", "protocol", "hasWebInterface"]),
+    integers: {port: "u16"},
 };
 const LOCALSEND_FILE_METADATA_STRUCT_SCHEMA: LocalSendJsonStructSchema = {
     fields: new Set(["modified", "accessed"]),
 };
 const LOCALSEND_FILE_DTO_STRUCT_SCHEMA: LocalSendJsonStructSchema = {
     fields: new Set(["id", "fileName", "size", "fileType", "sha256", "preview", "metadata"]),
+    integers: {size: "u64"},
     children: {metadata: LOCALSEND_FILE_METADATA_STRUCT_SCHEMA},
 };
 const LOCALSEND_V2_PREPARE_UPLOAD_STRUCT_SCHEMA: LocalSendJsonStructSchema = {
@@ -9270,12 +9275,15 @@ function scanLocalSendJsonAst(text: string): LocalSendJsonAstNode | null {
             parseString();
             return {type: "primitive"};
         }
+        const start = i;
         while (i < text.length) {
             const c = text[i];
             if (isWs(c) || c === "," || c === "}" || c === "]") break;
             i++;
         }
-        return {type: "primitive"};
+        const raw = text.slice(start, i);
+        if (raw === "true" || raw === "false" || raw === "null") return {type: "primitive"};
+        return {type: "number", raw};
     };
     try {
         const node = parseValue();
@@ -9318,11 +9326,55 @@ export function localSendJsonDuplicateStructField(text: string, kind: LocalSendJ
     return findLocalSendSchemaDuplicate(ast, localSendJsonSchemaForDuplicateCheck(kind));
 }
 
+/** 0.6.780：serde_json 对 u16/u64 只接受 JSON 整数字面量；带小数/指数、负数（-0 归零除外）或超范围均报 Invalid JSON body。 */
+function localSendJsonIntegerTokenValid(raw: string, kind: "u16" | "u64"): boolean {
+    if (!/^-?(0|[1-9][0-9]*)$/.test(raw)) return false;
+    if (raw[0] === "-") return raw === "-0";
+    const max = kind === "u16" ? "65535" : "18446744073709551615";
+    return raw.length < max.length || (raw.length === max.length && raw <= max);
+}
+
+function findLocalSendSchemaIssue(node: LocalSendJsonAstNode, schema: LocalSendJsonSchema): string {
+    if (!("fields" in schema)) {
+        if (node.type !== "object") return "";
+        for (const entry of node.entries) {
+            const issue = findLocalSendSchemaIssue(entry.value, schema.mapOf);
+            if (issue) return issue;
+        }
+        return "";
+    }
+    if (node.type !== "object") return "";
+    const seen = new Set<string>();
+    for (const entry of node.entries) {
+        if (schema.fields.has(entry.key)) {
+            if (seen.has(entry.key)) return "duplicate:" + entry.key;
+            seen.add(entry.key);
+            const integerKind = schema.integers?.[entry.key];
+            if (integerKind && entry.value.type === "number" && !localSendJsonIntegerTokenValid(entry.value.raw, integerKind)) {
+                return "number:" + entry.key;
+            }
+        }
+        const child = schema.children?.[entry.key];
+        if (child) {
+            const issue = findLocalSendSchemaIssue(entry.value, child);
+            if (issue) return issue;
+        }
+    }
+    return "";
+}
+
+function localSendJsonSchemaIssue(text: string, kind: LocalSendJsonDuplicateSchema): string {
+    const ast = scanLocalSendJsonAst(text);
+    if (!ast) return "";
+    return findLocalSendSchemaIssue(ast, localSendJsonSchemaForDuplicateCheck(kind));
+}
+
 /**
  * 0.6.778：解析有界 JSON 请求体文本。参考 LocalSend common/collect_to_json（serde_json::from_slice）：
  * LocalSend 路径的空请求体不再回退为 {}，而是与非法 JSON 一样返回 400 Invalid JSON body；
  * 插件私有临时协议保持既有空体回退 {} 语义。
  * 0.6.779：传入 duplicateSchema 时先按对应 DTO 结构体拒绝重复已知字段（400）。
+ * 0.6.780：同一份 AST 同时校验 u16/u64 字段的 JSON 整数字面量语法（拒绝 1.0 / 1e2 / 超范围，400）。
  */
 function parseBoundedJsonBodyText(text: string, rejectEmptyBody: boolean, duplicateSchema?: LocalSendJsonDuplicateSchema): any {
     if (!text && !rejectEmptyBody) return {};
@@ -9335,9 +9387,14 @@ function parseBoundedJsonBodyText(text: string, rejectEmptyBody: boolean, duplic
         throw err;
     }
     if (duplicateSchema) {
-        const dup = localSendJsonDuplicateStructField(text, duplicateSchema);
-        if (dup) {
-            const err: any = new Error(`请求体 JSON 对象包含重复字段: ${dup}`);
+        const issue = localSendJsonSchemaIssue(text, duplicateSchema);
+        if (issue) {
+            const sep = issue.indexOf(":");
+            const issueKind = sep >= 0 ? issue.slice(0, sep) : issue;
+            const field = sep >= 0 ? issue.slice(sep + 1) : "";
+            const err: any = new Error(issueKind === "duplicate"
+                ? `请求体 JSON 对象包含重复字段: ${field}`
+                : `请求体 JSON 整数数值字段不合法: ${field}`);
             err.status = 400;
             throw err;
         }
@@ -12900,6 +12957,81 @@ export async function lanTempLocalSendJsonBody0778ForTest(): Promise<Record<stri
     return map;
 }
 
+
+
+/** 0.6.780：LocalSend JSON 整数字面量语法语义（两端纯 JS + 桌面真实读取路径）。 */
+export async function lanTempLocalSendJsonIntegerSyntax0780ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    const parseTry = (raw: string, kind?: LocalSendJsonDuplicateSchema): {ok: boolean; value?: any; error?: any} => {
+        try {
+            return {ok: true, value: parseBoundedJsonBodyText(raw, true, kind)};
+        } catch (e) {
+            return {ok: false, error: e};
+        }
+    };
+    const regV2 = (portToken: string): string => `{"alias":"A","version":"2.2","fingerprint":"FP0780","port":${portToken},"protocol":"http"}`;
+    const regV3 = (portToken: string): string => `{"alias":"A","version":"3.0","token":"T","port":${portToken},"protocol":"HTTP","hasWebInterface":false}`;
+    const fileDto = (sizeToken: string): string => `{"id":"f1","fileName":"a.txt","size":${sizeToken},"fileType":"text/plain"}`;
+    const prepare = (sizeToken: string, portToken = "53317"): string => `{"info":${regV2(portToken)},"files":{"f1":${fileDto(sizeToken)}}}`;
+    const isInvalidJson = (r: {ok: boolean; error?: any}): boolean => r.ok === false && r.error?.status === 400
+        && localSendJsonBodyReadFailure(r.error).status === 400
+        && localSendJsonBodyReadFailure(r.error).error === "Invalid JSON body";
+    try {
+        map.register_v2_port_fraction_rejected = isInvalidJson(parseTry(regV2("53317.0"), "registerV2"));
+        map.register_v2_port_exponent_rejected = isInvalidJson(parseTry(regV2("5.3317e4"), "registerV2"))
+            && isInvalidJson(parseTry(regV2("53317E0"), "registerV2"));
+        map.register_v3_port_fraction_rejected = isInvalidJson(parseTry(regV3("53317.0"), "registerV3"));
+        map.register_port_integer_boundaries_allowed = parseTry(regV2("0"), "registerV2").ok === true
+            && parseTry(regV2("65535"), "registerV2").ok === true
+            && parseTry(regV2("-0"), "registerV2").ok === true
+            && parseTry(regV3("65535"), "registerV3").ok === true;
+        map.register_port_negative_and_overflow_rejected = isInvalidJson(parseTry(regV2("-1"), "registerV2"))
+            && isInvalidJson(parseTry(regV2("65536"), "registerV2"))
+            && isInvalidJson(parseTry(regV3("65536"), "registerV3"));
+        map.prepare_upload_size_fraction_rejected = isInvalidJson(parseTry(prepare("1.0"), "prepareUpload"));
+        map.prepare_upload_size_exponent_rejected = isInvalidJson(parseTry(prepare("1e2"), "prepareUpload"))
+            && isInvalidJson(parseTry(prepare("1E+2"), "prepareUpload"));
+        map.prepare_upload_u64_boundary_and_negative = parseTry(prepare("18446744073709551615"), "prepareUpload").ok === true
+            && parseTry(prepare("-0"), "prepareUpload").ok === true
+            && isInvalidJson(parseTry(prepare("18446744073709551616"), "prepareUpload"))
+            && isInvalidJson(parseTry(prepare("-1"), "prepareUpload"));
+        map.prepare_upload_nested_info_fractional_port_rejected = isInvalidJson(parseTry(prepare("1", "53317.0"), "prepareUpload"));
+        const unknownFractionRaw = `{"alias":"A","version":"2.2","fingerprint":"FP0780","port":53317,"protocol":"http","extra":1.5}`;
+        const unknownFraction = parseTry(unknownFractionRaw, "registerV2");
+        const privRaw = `{"port":53317.5}`;
+        const priv = parseBoundedJsonBodyText(privRaw, false);
+        const wireErr = parseTry(regV2("53317.0"), "registerV2");
+        let wireOk = false;
+        if (typeof Buffer !== "undefined") {
+            const listeners: Record<string, Array<(arg?: any) => void>> = {};
+            const req: any = {
+                headers: {},
+                on(event: string, cb: (arg?: any) => void) {
+                    (listeners[event] || (listeners[event] = [])).push(cb);
+                    return this;
+                },
+                removeAllListeners() { for (const k of Object.keys(listeners)) delete listeners[k]; return this; },
+                emit(event: string, arg?: any) { for (const cb of (listeners[event] || []).slice()) cb(arg); },
+            };
+            try {
+                const pending = readLocalSendJsonBody(req, 4096, "注册", "registerV2");
+                req.emit("data", Buffer.from(regV2("53317.0"), "utf8"));
+                req.emit("end");
+                await pending;
+            } catch (e) {
+                const failure = localSendJsonBodyReadFailure(e);
+                wireOk = failure.status === 400 && failure.error === "Invalid JSON body";
+            }
+        } else {
+            wireOk = isInvalidJson(wireErr);
+        }
+        map.unknown_fraction_allowed_private_temp_last_and_wire_maps_400 = unknownFraction.ok === true
+            && priv?.port === 53317.5 && wireErr.ok === false && wireErr.error?.status === 400 && wireOk;
+    } catch (e: any) {
+        map.hook_exception = false;
+    }
+    return map;
+}
 
 /** 0.6.779：LocalSend 入站 JSON 重复字段结构校验（两端纯 JS + 桌面真实读取路径）。 */
 export async function lanTempLocalSendJsonDuplicateFields0779ForTest(): Promise<Record<string, boolean>> {

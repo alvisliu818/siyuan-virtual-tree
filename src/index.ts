@@ -668,6 +668,7 @@ import {
     lanTempPinExact0777ForTest,
     lanTempLocalSendJsonBody0778ForTest,
     lanTempLocalSendJsonDuplicateFields0779ForTest,
+    lanTempLocalSendJsonIntegerSyntax0780ForTest,
     lanTempEmptyChecksum0773ForTest,
     lanTempUploadFailureWire0772ForTest,
     lanTempQueryLast0771ForTest,
@@ -15287,6 +15288,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.779 LocalSend JSON 重复字段结构体语义。 */
     async lanTempLocalSendJsonDuplicateFields0779ForTestHook(): Promise<any> {
         const map = await lanTempLocalSendJsonDuplicateFields0779ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length === 10 && checks.every(c => c.pass), checks};
+    }
+    /** 测试用：0.6.780 LocalSend JSON 整数字面量语法语义。 */
+    async lanTempLocalSendJsonIntegerSyntax0780ForTestHook(): Promise<any> {
+        const map = await lanTempLocalSendJsonIntegerSyntax0780ForTest();
         const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
         return {ok: checks.length === 10 && checks.every(c => c.pass), checks};
     }
