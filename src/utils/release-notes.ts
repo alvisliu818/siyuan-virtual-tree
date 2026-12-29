@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.838",
+        title: "块拉取远端分块哈希校验",
+        body: [
+            "参考 Syncthing puller.verifyBuffer：大文件按块方案拉取时，对端 readRange 返回的字节必须先按块方案中的分块 SHA-256 验证，只有完整且校验通过的块才写入 .lansync-part；哈希缺失/格式错误/内容不符立即报「块校验失败 offset=…」并跳过本轮，坏块字节不会污染断点文件",
+            "实现：src/api/lan-sync.ts 块拉取循环引入 pendingFetchedBytes 跨分片块缓冲：blockSize 大于 CHUNK_BYTES、服务端短读或零分片片段导致分片在块中间截断时先暂存未满一块的字节，凑齐整块并验证哈希后才落盘；校验通过的完整前缀保留在断点文件，下一轮从块边界续传；src/index.ts 新增汇总钩子 lanSyncBlockVerify0838ForTestHook",
+            "测试与范围：新增 lanSyncBlockVerify0838ForTest（4 项：远端中间坏块拒写且保留已校验前缀、远端修复后从块边界续传完成、末尾不足整块的分块坏哈希同样拒绝且报正确 offset、短读跨分片拼接完整块校验后正常落盘）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.837",
         title: "同轮大文件块方案复用",
         body: [
