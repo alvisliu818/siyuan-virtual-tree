@@ -2380,12 +2380,46 @@ function isStignoreWindowsHost(): boolean {
     }
 }
 
+/** 与 Go `strings.TrimSpace` 对齐：只裁剪 unicode.White_Space，不裁剪 UTF-8 BOM（U+FEFF，Go 视为非空白，
+ *  而 JavaScript `String.prototype.trim` 会把它当空白删除，导致 BOM 开头的 `.stignore` 与上游语义不一致）。 */
+const STIGNORE_GO_SPACE_CLASS = "\\t\\n\\v\\f\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000";
+const STIGNORE_GO_TRIM_RE = new RegExp("^[" + STIGNORE_GO_SPACE_CLASS + "]+|[" + STIGNORE_GO_SPACE_CLASS + "]+$", "g");
+function trimStignoreGoSpace(raw: string): string {
+    return String(raw || "").replace(STIGNORE_GO_TRIM_RE, "");
+}
+
+/** 与 Syncthing parseIgnoreFile 的 `bufio.Scanner` 默认 64 KiB token 上限对齐：
+ *  - 以 LF 结尾的物理行（含 CRLF/LF 换行符）总字节数不得超过 65536；
+ *  - EOF 处无换行的末行总字节数不得超过 65535；
+ *  - 先校验完整文件再解析，出现超长行时与上游一致地丢弃整份文件已读行；
+ *  - 保留 UTF-8 BOM（TextDecoder ignoreBOM=true），交给 trimStignoreGoSpace 维持 Go 语义。 */
+function scanStignoreScannerLines(bytes: Uint8Array): string[] {
+    const decoder = new TextDecoder("utf-8", {ignoreBOM: true});
+    const lines: string[] = [];
+    let start = 0;
+    for (let i = 0; i < bytes.length; i++) {
+        if (bytes[i] !== 0x0A) continue;
+        if (i - start + 1 > 65536) throw new Error("bufio.Scanner: token too long");
+        let end = i;
+        if (end > start && bytes[end - 1] === 0x0D) end--;
+        lines.push(decoder.decode(bytes.subarray(start, end)));
+        start = i + 1;
+    }
+    if (start < bytes.length) {
+        if (bytes.length - start > 65535) throw new Error("bufio.Scanner: token too long");
+        let end = bytes.length;
+        if (end > start && bytes[end - 1] === 0x0D) end--;
+        lines.push(decoder.decode(bytes.subarray(start, end)));
+    }
+    return lines;
+}
+
 /** 与 Syncthing parseIgnoreFile + utf8.RuneCountInString 对齐：`#escape=` 后允许任意单个 Unicode 码点（含 emoji）。
  *  按码点计数而非 UTF-16 代码单元，两个码点（含 ZWJ 序列/变体选择符）与空值均视为无效指令。 */
 function parseStignoreEscapeDirective(trimmedLine: string): string | null {
-    const body = String(trimmedLine || "").slice("#escape".length).trim();
+    const body = trimStignoreGoSpace(String(trimmedLine || "").slice("#escape".length));
     if (!body.startsWith("=")) return null;
-    const esc = body.slice(1).trim();
+    const esc = trimStignoreGoSpace(body.slice(1));
     return Array.from(esc).length === 1 ? esc : null;
 }
 
@@ -2395,12 +2429,12 @@ function parseStignoreEscapeDirective(trimmedLine: string): string | null {
 function parseStignoreIncludeDirective(line: string): string | null {
     const spaceIndex = line.indexOf(" ");
     if (spaceIndex < 0) return null;
-    const path = line.slice(spaceIndex + 1).trim();
+    const path = trimStignoreGoSpace(line.slice(spaceIndex + 1));
     return path ? path : null;
 }
 
 function normalizeStignoreIncludePath(baseFileRel: string, includeRel: string): string | null {
-    const rawText = String(includeRel || "").trim();
+    const rawText = trimStignoreGoSpace(String(includeRel || ""));
     // 与 Syncthing filepath.Join 的平台分隔符语义对齐：只有在 Windows 上反斜杠才是路径分隔符；
     // Linux/macOS/Android 上 #include 路径里的反斜杠属于文件名本身，不能改写成目录分隔符。
     const raw = isStignoreWindowsHost() ? rawText.replace(/\\/g, "/") : rawText;
@@ -2432,21 +2466,22 @@ async function loadStignoreInto(
         throw new Error(`#include 重复或循环引用: ${rel}`);
     }
     state.files.add(rel);
-    let text: string;
+    let rawBytes: Uint8Array;
     try {
         const raw = await fs.read(root, rel, {allowSymlinkFinal: true});
-        text = new TextDecoder("utf-8").decode(base64ToBytes(raw.dataBase64 || "")).replace(/^\uFEFF/, "");
+        rawBytes = base64ToBytes(raw.dataBase64 || "");
     } catch (e) {
         // 只有「文件不存在」才算可选忽略文件缺失；权限/占用等读取错误必须暴露给上层记日志，
         // 否则 .stignore 静默失效，用户完全看不出忽略规则为什么不生效。
         if (optional && String((e as any)?.code || "").toUpperCase() === "ENOENT") return false;
         throw new Error(`读取 ${optional ? "根目录 .stignore" : `#include 文件「${rel}」`} 失败: ${(e as Error)?.message || e}`);
     }
+    const scannedLines = scanStignoreScannerLines(rawBytes);
     let escapeChar = stignoreDefaultEscapeChar();
     let escapeSeen = false;
     let patternLineCount = 0;
-    for (const rawLine of text.split(/\r?\n/)) {
-        const trimmed = rawLine.trim();
+    for (const rawLine of scannedLines) {
+        const trimmed = trimStignoreGoSpace(rawLine);
         if (trimmed.startsWith("#escape")) {
             if (escapeSeen) throw new Error(`ignore 文件「${rel}」出现多个 #escape= 指令`);
             // 对齐 Syncthing parseIgnoreFile：本文件已有普通模式后不能再改转义符
@@ -2491,7 +2526,7 @@ export async function inspectLanStignore(
     let raw = "";
     try {
         const res = await fs.read(root, ".stignore", {allowSymlinkFinal: true});
-        raw = new TextDecoder("utf-8").decode(base64ToBytes(res.dataBase64 || "")).replace(/^\uFEFF/, "");
+        raw = new TextDecoder("utf-8", {ignoreBOM: true}).decode(base64ToBytes(res.dataBase64 || ""));
     } catch (e) {
         if (String((e as any)?.code || "").toUpperCase() === "ENOENT") {
             return {exists: false, raw: "", patterns: [], error: ""};
@@ -30455,4 +30490,104 @@ export async function lanSyncStignoreFollowSymlinkRoot0788ForTest(): Promise<any
         rec("unexpected_error", false, String(e?.stack || e));
     }
     return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+/** 0.6.789：对齐 Syncthing lib/ignore/ignore.go parseIgnoreFile 的 `bufio.Scanner` 逐行扫描边界：
+ *  64 KiB token 上限（含 LF/CRLF 换行字节）、EOF 末行上限、UTF-8 BOM 保留与 Go `strings.TrimSpace` 不裁剪 BOM。 */
+export async function lanSyncStignoreScannerBounds0789ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const makeFs = (files: Record<string, string>): SyncFs => ({
+        read: async (_root: string, rel: string) => {
+            if (!Object.prototype.hasOwnProperty.call(files, rel)) {
+                const e: any = new Error("ENOENT");
+                e.code = "ENOENT";
+                throw e;
+            }
+            const text = files[rel];
+            return {dataBase64: bytesToBase64(new TextEncoder().encode(text)), size: text.length};
+        },
+    } as any);
+    const inspect = (text: string, extra?: Record<string, string>) =>
+        inspectLanStignore(makeFs({".stignore": text, ...(extra || {})}), "/task");
+    try {
+        {
+            const ins = await inspect("\uFEFFsecret.txt\n");
+            rec("bom_first_pattern_preserves_marker",
+                ins.exists && ins.error === "" && ins.patterns.length === 1
+                && ins.patterns[0] === "\uFEFFsecret.txt" && ins.raw.startsWith("\uFEFF"),
+                {error: ins.error, patterns: ins.patterns, rawHead: ins.raw.slice(0, 3)});
+        }
+        {
+            // 使用非默认转义符 ~，避免 Windows 默认 | 在规则改写阶段改变该行，保证桌面/POSIX 两端期望一致。
+            const ins = await inspect("\uFEFF  #escape=~\n*.tmp\n");
+            rec("bom_leading_whitespace_and_directive_preserved",
+                ins.error === "" && ins.patterns.length === 2
+                && ins.patterns[0] === "\uFEFF  #escape=~" && ins.patterns[1] === "*.tmp",
+                {error: ins.error, patterns: ins.patterns});
+        }
+        {
+            const ins = await inspect("\uFEFF#include extra\n", {"extra": "included.txt\n"});
+            rec("bom_include_directive_not_recognized",
+                ins.error === "" && ins.patterns.length === 1 && ins.patterns[0] === "\uFEFF#include extra",
+                {error: ins.error, patterns: ins.patterns});
+        }
+        {
+            const longLine = "a".repeat(65535);
+            const ins = await inspect(longLine + "\n");
+            rec("lf_line_65535_bytes_allowed",
+                ins.error === "" && ins.patterns.length === 1 && ins.patterns[0] === longLine,
+                {error: ins.error, count: ins.patterns.length, len: ins.patterns[0]?.length || 0});
+        }
+        {
+            const ins = await inspect("a".repeat(65536) + "\n");
+            rec("lf_line_65536_bytes_rejected",
+                ins.patterns.length === 0 && ins.error.includes("bufio.Scanner: token too long"),
+                {error: ins.error, count: ins.patterns.length});
+        }
+        {
+            const line = "a".repeat(65534);
+            const ins = await inspect(line + "\r\n");
+            rec("crlf_line_65536_bytes_total_allowed",
+                ins.error === "" && ins.patterns.length === 1 && ins.patterns[0] === line,
+                {error: ins.error, count: ins.patterns.length, len: ins.patterns[0]?.length || 0});
+        }
+        {
+            const ins = await inspect("a".repeat(65535) + "\r\n");
+            rec("crlf_line_65537_bytes_total_rejected",
+                ins.patterns.length === 0 && ins.error.includes("bufio.Scanner: token too long"),
+                {error: ins.error, count: ins.patterns.length});
+        }
+        {
+            const line = "a".repeat(65535);
+            const ins = await inspect(line);
+            rec("eof_line_65535_bytes_allowed",
+                ins.error === "" && ins.patterns.length === 1 && ins.patterns[0] === line,
+                {error: ins.error, count: ins.patterns.length, len: ins.patterns[0]?.length || 0});
+        }
+        {
+            const ins = await inspect("a".repeat(65536));
+            rec("eof_line_65536_bytes_rejected",
+                ins.patterns.length === 0 && ins.error.includes("bufio.Scanner: token too long"),
+                {error: ins.error, count: ins.patterns.length});
+        }
+        {
+            const acceptedText = "中".repeat(21845) + "\n";
+            const rejectedText = "中".repeat(21846) + "\n";
+            const a = await inspect(acceptedText);
+            const b = await inspect(rejectedText);
+            rec("multibyte_utf8_limit_counts_bytes",
+                a.error === "" && a.patterns.length === 1 && a.patterns[0] === "中".repeat(21845)
+                && b.patterns.length === 0 && b.error.includes("bufio.Scanner: token too long"),
+                {aError: a.error, aCount: a.patterns.length, bError: b.error, bCount: b.patterns.length});
+        }
+        {
+            const ins = await inspect("first.txt\n" + "a".repeat(65536) + "\nlast.txt\n");
+            rec("overlong_line_discards_all_file_patterns",
+                ins.patterns.length === 0 && ins.error.includes("bufio.Scanner: token too long"),
+                {error: ins.error, patterns: ins.patterns});
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 11 && checks.every(c => c.ok), checks};
 }

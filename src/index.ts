@@ -399,6 +399,7 @@ import {lanSyncStignoreUnicodeEscape0785ForTest} from "./api/lan-sync";
 import {lanSyncStignoreIncludeDelimiter0786ForTest} from "./api/lan-sync";
 import {lanSyncStignoreIncludePlatformSeparator0787ForTest} from "./api/lan-sync";
 import {lanSyncStignoreFollowSymlinkRoot0788ForTest} from "./api/lan-sync";
+import {lanSyncStignoreScannerBounds0789ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
 import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
@@ -15328,6 +15329,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const map = await lanTempLocalSendJsonDepth0784ForTest();
         const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
         return {ok: checks.length === 10 && checks.every(c => c.pass), checks};
+    }
+    async lanSyncStignoreScannerBounds0789ForTestHook(): Promise<any> {
+        /** 测试用：0.6.789 `.stignore` Scanner 64 KiB 行上限、EOF 边界、UTF-8 BOM 与 Go TrimSpace 语义。 */
+        const h = await lanSyncStignoreScannerBounds0789ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 11 && checks.every((c: any) => c.ok === true), checks};
     }
     async lanSyncStignoreFollowSymlinkRoot0788ForTestHook(): Promise<any> {
         /** 测试用：0.6.788 `.stignore`/`#include` 符号链接跟随目标必须仍在同步根内。 */

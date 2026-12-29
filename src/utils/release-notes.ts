@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.789",
+        title: "忽略规则逐行扫描边界与 BOM 语义",
+        body: [
+            "- 参考 Syncthing lib/ignore/ignore.go 的 parseIgnoreFile 与 Go bufio.Scanner，新增 scanStignoreScannerLines 帮助函数对齐逐行扫描：`.stignore`/`#include` 单行按字节限制，含 LF/CRLF 换行的物理行总字节数不得超过 65536，EOF 无换行末行不得超过 65535，超长行报 bufio.Scanner: token too long 并丢弃整份文件已解析规则（复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 均无新增可迁移代码提交）",
+            "- 修复：TextDecoder 启用 ignoreBOM=true 保留 UTF-8 BOM，并新增 Go strings.TrimSpace 对齐裁剪（只裁剪 unicode.White_Space，不裁剪 U+FEFF）；修复旧实现剥离 BOM 及 JavaScript trim 把 BOM 当空白，导致 BOM 开头的首条规则、#include 或 #escape 指令与上游行为不一致的问题",
+            "- 行为保持：普通 #include/#escape、Unicode 转义符、Windows/POSIX 路径分隔符、最终符号链接根内约束、坏 include 保留此前规则及忽略匹配等既有语义不变",
+            "- 测试钩子：新增 lanSyncStignoreScannerBounds0789ForTestHook（两端共用 11 项：bom_first_pattern_preserves_marker、bom_leading_whitespace_and_directive_preserved、bom_include_directive_not_recognized、lf_line_65535_bytes_allowed、lf_line_65536_bytes_rejected、crlf_line_65536_bytes_total_allowed、crlf_line_65537_bytes_total_rejected、eof_line_65535_bytes_allowed、eof_line_65536_bytes_rejected、multibyte_utf8_limit_counts_bytes、overlong_line_discards_all_file_patterns）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.788",
         title: "忽略规则符号链接根内约束",
         body: [
