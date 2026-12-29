@@ -13992,7 +13992,7 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
     serverInstanceId = "srv" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
     rootRevisions.clear();
     await startLocalSendHttpsServer(plugin, nreq, listenHost);
-    setLanDiscoveryAdvertise(isLoopbackListenHost(listenHost) ? 0 : port);
+    setLanDiscoveryAdvertise(isLoopbackListenHost(listenHost) ? 0 : port, listenHost);
     watchServerRoots(plugin);
     startAgentProgressBridge(plugin);
     recordLanSyncEvent({

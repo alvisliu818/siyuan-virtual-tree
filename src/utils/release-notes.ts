@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.820",
+        title: "发现公告仅使用绑定监听地址",
+        body: [
+            "参考 Syncthing 632209146（fix(discover): only announce wildcard for TCP punching when listening on wildcard address (#10691)，lib/connections/tcp_listen.go + lib/discover/global.go）：只有确实在监听通配地址时才公告通配占位地址 0.0.0.0:0，绑定具体地址时不能公告未监听的地址；复核三个参考仓库本地/远端无其他新增可迁移代码提交",
+            "审计与实现：src/api/lan-sync-discovery.ts 的 discoveryAdvertisedAddresses 原先无论服务端绑定 0.0.0.0 还是具体网卡地址，公告 addrs 总是列出全部本机 IPv4 与可路由 IPv6；当设置页监听地址填了某块网卡 IP（如 192.168.1.9）时，对端可能拿到未监听的 10.0.0.2 等地址导致连接失败。新增并导出 filterLanDiscoveryAdvertisedAddresses：空/default/*/any/0.0.0.0/:: 以及非法主机名（与 normalizeLanSyncListenHost 回退 0.0.0.0 一致）返回全部地址；指定具体 IPv4/IPv6 时只返回该规范化地址；IPv4-mapped 还原为 IPv4，IPv6 去 %zone 后参与绑定公告；127.*、::1 及其映射地址属于回环监听不对外公告",
+            "链路：setLanDiscoveryAdvertise(port, listenHost) 记录当前绑定地址，服务端启动时由 src/api/lan-sync.ts 传入 listenHost，停止时清零恢复通配语义；packet() 生成的 addrs 经 filterLanDiscoveryAdvertisedAddresses 过滤；lanDiscoveryAnnounceAddresses=false 时仍直接返回空数组，不影响临时收发公告与第三方互传公告（它们不携带 addrs）",
+            "测试与范围：新增 lanDiscoveryBindAdvertise0820ForTestHook（两端各 12 项：wildcard_empty_all、wildcard_v4_all、wildcard_v6_all、default_keyword_all、specific_ipv4_only、specific_ipv6_only、mapped_host_to_ipv4、zone_stripped_for_bind、loopback_v4_no_announce、loopback_v6_no_announce、loopback_mapped_no_announce、invalid_hostname_fallback_all）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.819",
         title: "发现主机规范化 IPv4-mapped 与 IPv6",
         body: [

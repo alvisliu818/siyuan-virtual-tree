@@ -3532,6 +3532,7 @@ let boundInterfaceKey = "";
 let broadcastTimer: ReturnType<typeof setInterval> | null = null;
 let pluginRef: any = null;
 let advertisePort = 0;
+let advertiseListenHost = "";
 let boundPort = DISCOVERY_PORT;
 let boundIntervalMs = BROADCAST_INTERVAL_MS;
 let started = false;
@@ -3950,6 +3951,26 @@ function discoveryAnnounceAddressesEnabled(): boolean {
     return pluginRef?.config?.lanDiscoveryAnnounceAddresses !== false;
 }
 
+/**
+ * 绑定监听地址时过滤发现公告的 addrs（参考 Syncthing 632209146：只在通配监听时公告通配地址）：
+ * 通配/空/非法主机名回退全部地址；指定具体 IP 时只公告该规范化地址，避免对端拿到未监听网卡的地址；
+ * 回环监听不对外公告。
+ */
+export function filterLanDiscoveryAdvertisedAddresses(addresses: unknown, listenHostRaw: unknown): string[] {
+    const rawAll = Array.isArray(addresses) ? addresses.map(x => String(x ?? "").trim()).filter(Boolean) : [];
+    const all = Array.from(new Set(rawAll));
+    const raw = String(listenHostRaw ?? "").trim();
+    if (!raw || /^(default|\*|any)$/i.test(raw)) return all;
+    let host = canonicalizeLanDiscoveryHost(raw);
+    const pct = host.indexOf("%");
+    if (pct > 0) host = host.slice(0, pct);
+    const lower = host.toLowerCase();
+    if (!lower || lower === "0.0.0.0" || lower === "::") return all;
+    if (lower === "localhost" || lower === "::1" || /^127\./.test(lower)) return [];
+    if (parseLanIp(lower)) return [lower];
+    return all;
+}
+
 function discoveryAdvertisedAddresses(): string[] {
     if (!discoveryAnnounceAddressesEnabled()) return [];
     const out = localIPv4().slice();
@@ -3957,7 +3978,7 @@ function discoveryAdvertisedAddresses(): string[] {
         if (!entry.routable || isVirtualInterface(entry.name, entry.mac)) continue;
         out.push(entry.address);
     }
-    return Array.from(new Set(out));
+    return filterLanDiscoveryAdvertisedAddresses(out, advertiseListenHost);
 }
 
 function packet(): Uint8Array {
@@ -4727,6 +4748,34 @@ export function lanDiscoveryHostCanonical0819ForTest(): any {
     return {ok: checks.length === 12 && checks.every(c => c.ok), checks};
 }
 
+/** 测试用：0.6.820 Syncthing 632209146 绑定监听地址时只公告该绑定地址（通配/非法回退全部、回环不公告）。 */
+export function lanDiscoveryBindAdvertise0820ForTest(): any {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const check = (name: string, listenHost: unknown, want: string[]) => {
+        const got = filterLanDiscoveryAdvertisedAddresses(allAddrs, listenHost);
+        rec(name, JSON.stringify(got) === JSON.stringify(want), {got, want});
+    };
+    const allAddrs = ["192.168.1.9", "10.0.0.2", "2001:db8::9"];
+    try {
+        check("wildcard_empty_all", "", allAddrs);
+        check("wildcard_v4_all", "0.0.0.0", allAddrs);
+        check("wildcard_v6_all", "0:0:0:0:0:0:0:0", allAddrs);
+        check("default_keyword_all", "default", allAddrs);
+        check("specific_ipv4_only", "192.168.1.9", ["192.168.1.9"]);
+        check("specific_ipv6_only", "2001:0DB8::1", ["2001:db8::1"]);
+        check("mapped_host_to_ipv4", "::ffff:c0a8:109", ["192.168.1.9"]);
+        check("zone_stripped_for_bind", "fe80::1%eth0", ["fe80::1"]);
+        check("loopback_v4_no_announce", "127.0.0.2", []);
+        check("loopback_v6_no_announce", "::1", []);
+        check("loopback_mapped_no_announce", "::ffff:7f00:1", []);
+        check("invalid_hostname_fallback_all", "myhost.local", allAddrs);
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 12 && checks.every(c => c.ok), checks};
+}
+
 function shouldTryLanMulticastReusePort(): boolean {
     try {
         return typeof process !== "undefined" && !!process.versions && !!process.versions.node && process.platform !== "win32";
@@ -5245,8 +5294,9 @@ export function formatLanDiscoveryErrors(st: LanDiscoveryChannelStatus): string 
 }
 
 /** 服务端启动/停止时更新广播端口:0 表示本机未开同步服务,只监听不广播。 */
-export function setLanDiscoveryAdvertise(port: number): void {
+export function setLanDiscoveryAdvertise(port: number, listenHost = ""): void {
     advertisePort = Math.max(0, Number(port) || 0);
+    advertiseListenHost = advertisePort > 0 ? String(listenHost || "").trim() : "";
     if (advertisePort > 0) broadcast();
 }
 
