@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.824",
+        title: "第三方互传组播监听异常关闭后自动重启",
+        body: [
+            "参考 LocalSend 89303dcf（fix: auto restart dead http/multicast server）：组播监听套接字异常关闭后，公告收发会永久失效且原启动入口因套接字引用仍在而幂等跳过，需要由发现层感知关闭并自动重新绑定",
+            "实现：src/api/lan-sync-discovery.ts 为 bindLanMulticastSocketWithReusePort 增加绑定成功后的 onClose 回调，startLocalSendListener / startLocalSendV6Listener 在 IPv4/IPv6 组播套接字异常关闭时清理就绪状态并按 1s 起、每次翻倍、上限 30s 的退避定时重新绑定；两个套接字同时关闭只保留一个重启定时器，任意套接字重新绑定成功后重置退避；显式停止、关闭第三方互传兼容或插件卸载时取消定时器且不误触发重启，定时器 unref 不阻止进程退出",
+            "测试与范围：新增 nextLanLocalSendListenerRestartDelayMs、lanDiscoveryLocalSendRestart0824ForTest 与 lanDiscoveryLocalSendRestart0824ForTestHook（11 项：initial_delay_1000、invalid_delay_falls_back_1000、delays_double_and_round、delay_caps_at_30s、stale_close_ignored、v4_close_clears_and_schedules、second_close_reuses_pending_timer、timer_rebinds_both_sockets、bound_resets_backoff_to_base、stop_cancels_pending_timer 及 compat_disabled_no_restart 合计 11 项）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.823",
         title: "设备统计忽略本机自身连接",
         body: [

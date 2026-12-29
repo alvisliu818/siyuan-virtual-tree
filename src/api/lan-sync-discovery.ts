@@ -3522,6 +3522,13 @@ let localSendV6Ready = false;
 let localSendV6Error = "";
 let localSendV6Joined = 0;
 let localSendBoundGroup = "";
+let localSendDgram: any = null;
+let localSendRestartTimer: any = null;
+let localSendRestartDelayMs = 0;
+let localSendRestartTimerSet: ((fn: () => void, ms: number) => any) | null = null;
+let localSendRestartTimerClear: ((timer: any) => void) | null = null;
+const LOCALSEND_LISTENER_RESTART_BASE_MS = 1000;
+const LOCALSEND_LISTENER_RESTART_MAX_MS = 30000;
 const localSendAnnounceTimers = new Set<ReturnType<typeof setTimeout>>();
 const localSendPeers = new Map<string, LanPeer>();
 // 公告仅用于诊断去重（同一设备连续突发公告只记一次），不参与可发送设备表。
@@ -4496,6 +4503,7 @@ export function bindLanMulticastSocketWithReusePort(
         onMessage?: (msg: any, rinfo: any) => void;
         onBound: (sock: any, meta: LanMulticastBindMeta) => void;
         onError: (sock: any, err: any) => void;
+        onClose?: (sock: any) => void;
     },
 ): void {
     const baseOptions: any = {type: options.type, reuseAddr: true};
@@ -4524,6 +4532,14 @@ export function bindLanMulticastSocketWithReusePort(
         try { callbacks.onSocket?.(sock); } catch { /* 忽略 */ }
         if (callbacks.onMessage) {
             try { sock.on("message", (msg: any, rinfo: any) => callbacks.onMessage!(msg, rinfo)); } catch { /* 忽略 */ }
+        }
+        if (callbacks.onClose) {
+            try {
+                sock.on("close", () => {
+                    if (sock !== current || !settled) return;
+                    try { callbacks.onClose!(sock); } catch { /* 关闭回调异常不影响套接字生命周期 */ }
+                });
+            } catch { /* 忽略 */ }
         }
         try {
             sock.on("error", (err: any) => {
@@ -4784,6 +4800,56 @@ function shouldTryLanMulticastReusePort(): boolean {
     }
 }
 
+/** 0.6.824：参考 LocalSend 89303dcf，组播监听套接字异常关闭后按退避延迟自动重新绑定（1s 起、每次翻倍、上限 30s）。 */
+export function nextLanLocalSendListenerRestartDelayMs(prevDelayMs: unknown): number {
+    const n = Number(prevDelayMs);
+    if (!Number.isFinite(n) || n <= 0) return LOCALSEND_LISTENER_RESTART_BASE_MS;
+    return Math.min(LOCALSEND_LISTENER_RESTART_MAX_MS, Math.max(LOCALSEND_LISTENER_RESTART_BASE_MS, Math.round(n * 2)));
+}
+
+function armLocalSendListenerRestart(dgram: any): void {
+    if (!pluginRef || pluginRef.config?.lanTempLocalSendCompat === false) return;
+    if (localSendRestartTimer) return;
+    localSendRestartDelayMs = nextLanLocalSendListenerRestartDelayMs(localSendRestartDelayMs);
+    const setter = localSendRestartTimerSet || ((fn: () => void, ms: number) => {
+        const timer = setTimeout(fn, ms);
+        try { (timer as any).unref?.(); } catch { /* 忽略 */ }
+        return timer;
+    });
+    localSendRestartTimer = setter(() => {
+        localSendRestartTimer = null;
+        if (!pluginRef || pluginRef.config?.lanTempLocalSendCompat === false) return;
+        if (!localSendSocket) startLocalSendListener(dgram);
+        else if (!localSendSocket6) startLocalSendV6Listener(dgram);
+    }, localSendRestartDelayMs);
+}
+
+function clearLocalSendRestartTimer(): void {
+    if (!localSendRestartTimer) return;
+    const clearer = localSendRestartTimerClear || ((timer: any) => clearTimeout(timer));
+    try { clearer(localSendRestartTimer); } catch { /* 忽略 */ }
+    localSendRestartTimer = null;
+}
+
+function handleLocalSendListenerClosed(sock: any, v6: boolean): void {
+    if (v6) {
+        if (localSendSocket6 !== sock) return;
+        localSendSocket6 = null;
+        localSendV6Ready = false;
+        localSendV6Joined = 0;
+        localSendV6Error = "组播监听套接字已关闭";
+    } else {
+        if (localSendSocket !== sock) return;
+        localSendSocket = null;
+        localSendReady = false;
+        localSendJoined = 0;
+        localSendError = "组播监听套接字已关闭";
+    }
+    recordLanDiscoveryDebugLog(`第三方互传 ${v6 ? "IPv6 " : ""}组播监听套接字已关闭，准备自动重启`);
+    const dgram = localSendDgram || getNativeRequire()?.("dgram");
+    if (dgram) armLocalSendListenerRestart(dgram);
+}
+
 function startLocalSendV6Listener(dgram: any): void {
     if (localSendSocket6) return;
     localSendV6Ready = false;
@@ -4805,8 +4871,12 @@ function startLocalSendV6Listener(dgram: any): void {
                 localSendV6Error = String(err?.message || err).slice(0, 200);
                 recordLanVerbose("discovery", `LocalSend IPv6 组播发现监听错误: ${localSendV6Error}`);
             },
+            onClose(sock6) {
+                handleLocalSendListenerClosed(sock6, true);
+            },
             onBound(sock6, meta) {
                 if (localSendSocket6 !== sock6) return;
+                localSendRestartDelayMs = 0;
                 if (meta.reusePortAttempted && !meta.reusePortUsed) {
                     recordLanVerbose("discovery", `LocalSend IPv6 组播 SO_REUSEPORT 不可用，继续仅用 SO_REUSEADDR: ${meta.fallbackError}`);
                 }
@@ -4853,17 +4923,22 @@ function startLocalSendV6Listener(dgram: any): void {
         });
     } catch (e) {
         localSendV6Error = String((e as Error)?.message || e).slice(0, 200);
-        if (localSendSocket6) {
-            try { localSendSocket6.close(); } catch { /* 忽略 */ }
-        }
+        const dead = localSendSocket6;
         localSendSocket6 = null;
+        if (dead) {
+            try { dead.close(); } catch { /* 忽略 */ }
+        }
         recordLanVerbose("discovery", `LocalSend IPv6 组播发现启动失败: ${localSendV6Error}`);
     }
 }
 
 function startLocalSendListener(dgram: any): void {
     if (!pluginRef || pluginRef.config?.lanTempLocalSendCompat === false) return;
-    if (localSendSocket) return;
+    localSendDgram = dgram;
+    if (localSendSocket) {
+        if (!localSendSocket6) startLocalSendV6Listener(dgram);
+        return;
+    }
     const group = localSendMulticastGroup();
     localSendBoundGroup = group;
     localSendReady = false;
@@ -4884,8 +4959,12 @@ function startLocalSendListener(dgram: any): void {
                 localSendError = String(err?.message || err).slice(0, 200);
                 recordLanVerbose("discovery", `LocalSend 组播发现监听错误: ${localSendError}`);
             },
+            onClose(sock) {
+                handleLocalSendListenerClosed(sock, false);
+            },
             onBound(sock, meta) {
                 if (localSendSocket !== sock) return;
+                localSendRestartDelayMs = 0;
                 if (meta.reusePortAttempted && !meta.reusePortUsed) {
                     recordLanVerbose("discovery", `LocalSend 组播 SO_REUSEPORT 不可用，继续仅用 SO_REUSEADDR: ${meta.fallbackError}`);
                 }
@@ -4917,10 +4996,11 @@ function startLocalSendListener(dgram: any): void {
         });
     } catch (e) {
         localSendError = String((e as Error)?.message || e).slice(0, 200);
-        if (localSendSocket) {
-            try { localSendSocket.close(); } catch { /* 忽略 */ }
-        }
+        const dead = localSendSocket;
         localSendSocket = null;
+        if (dead) {
+            try { dead.close(); } catch { /* 忽略 */ }
+        }
         recordLanDiscoveryDebugLog(`第三方互传组播发现启动失败：${localSendError}`);
         recordLanVerbose("discovery", `LocalSend 组播发现启动失败: ${localSendError}`);
     }
@@ -4929,13 +5009,18 @@ function startLocalSendListener(dgram: any): void {
 
 function stopLocalSendListener(): void {
     clearLocalSendAnnounceTimers();
-    if (localSendSocket) {
-        try { localSendSocket.close(); } catch { /* 忽略 */ }
-        localSendSocket = null;
+    clearLocalSendRestartTimer();
+    localSendRestartDelayMs = 0;
+    localSendDgram = null;
+    const s4 = localSendSocket;
+    localSendSocket = null;
+    if (s4) {
+        try { s4.close(); } catch { /* 忽略 */ }
     }
-    if (localSendSocket6) {
-        try { localSendSocket6.close(); } catch { /* 忽略 */ }
-        localSendSocket6 = null;
+    const s6 = localSendSocket6;
+    localSendSocket6 = null;
+    if (s6) {
+        try { s6.close(); } catch { /* 忽略 */ }
     }
     localSendReady = false;
     localSendError = "";
@@ -5647,4 +5732,126 @@ export async function localSendAnnouncementAsync0717ForTest(): Promise<any> {
         rec("announcement_async_0717_exception", false, String(e?.stack || e));
     }
     return {ok: checks.every(c => c.ok), skipped: false, platform: getNativeRequire() ? "desktop" : "mobile", checks};
+}
+
+
+/** 测试用：0.6.824 参考 LocalSend 89303dcf 组播监听套接字关闭后自动重启与退避。 */
+export function lanDiscoveryLocalSendRestart0824ForTest(): any {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const savedPluginRef = pluginRef;
+    const savedTimerSet = localSendRestartTimerSet;
+    const savedTimerClear = localSendRestartTimerClear;
+    class FakeSock {
+        options: any;
+        listeners: Record<string, Array<(...args: any[]) => void>> = {};
+        closed = false;
+        constructor(options: any) { this.options = options; }
+        on(event: string, fn: (...args: any[]) => void): this {
+            (this.listeners[event] = this.listeners[event] || []).push(fn);
+            return this;
+        }
+        emit(event: string, ...args: any[]): void {
+            for (const fn of [...(this.listeners[event] || [])]) fn(...args);
+        }
+        bind(_port: number, cb: () => void): void { cb(); }
+        close(): void {
+            if (this.closed) return;
+            this.closed = true;
+            this.emit("close");
+        }
+        setMulticastTTL(): void {}
+        setMulticastLoopback(): void {}
+        setMulticastInterface(): void {}
+        setBroadcast(): void {}
+        addMembership(): void {}
+        dropMembership(): void {}
+        send(_data: any, _offset: number, _length: number, _port: number, _address: string, cb?: (err: Error | null) => void): void {
+            if (typeof cb === "function") try { cb(null); } catch { /* 忽略 */ }
+        }
+        address(): any { return {address: "127.0.0.1"}; }
+    }
+    try {
+        rec("initial_delay_1000", nextLanLocalSendListenerRestartDelayMs(0) === 1000 && nextLanLocalSendListenerRestartDelayMs(undefined) === 1000,
+            {zero: nextLanLocalSendListenerRestartDelayMs(0), undef: nextLanLocalSendListenerRestartDelayMs(undefined)});
+        const invalid = [NaN, -5, "abc", null].map(v => nextLanLocalSendListenerRestartDelayMs(v));
+        rec("invalid_delay_falls_back_1000", invalid.every(v => v === 1000), invalid);
+        const doubles = [nextLanLocalSendListenerRestartDelayMs(1000), nextLanLocalSendListenerRestartDelayMs(2000), nextLanLocalSendListenerRestartDelayMs(1750)];
+        rec("delays_double_and_round", doubles[0] === 2000 && doubles[1] === 4000 && doubles[2] === 3500, doubles);
+        const caps = [nextLanLocalSendListenerRestartDelayMs(20000), nextLanLocalSendListenerRestartDelayMs(30000), nextLanLocalSendListenerRestartDelayMs(60000)];
+        rec("delay_caps_at_30s", caps.every(v => v === 30000), caps);
+
+        const scheduled: Array<{fn: () => void; ms: number; cancelled: boolean}> = [];
+        localSendRestartTimerSet = (fn: () => void, ms: number) => {
+            const handle = {fn, ms, cancelled: false};
+            scheduled.push(handle);
+            return handle;
+        };
+        localSendRestartTimerClear = (handle: any) => { if (handle) handle.cancelled = true; };
+        pluginRef = {config: {lanTempLocalSendCompat: true, lanSyncDeviceName: "测试0824"}};
+        localSendRestartDelayMs = 0;
+        localSendSocket = null;
+        localSendSocket6 = null;
+        localSendReady = false;
+        localSendV6Ready = false;
+        const created: FakeSock[] = [];
+        const dgram = {
+            createSocket(opts: any) {
+                const sock = new FakeSock(opts);
+                created.push(sock);
+                return sock;
+            },
+        };
+        startLocalSendListener(dgram);
+        const v4 = created[0];
+        const v6 = created[1];
+        handleLocalSendListenerClosed({fake: true}, false);
+        rec("stale_close_ignored", created.length === 2 && scheduled.length === 0 && localSendSocket === v4 && localSendSocket6 === v6,
+            {created: created.length, scheduled: scheduled.length});
+        v4.emit("close");
+        rec("v4_close_clears_and_schedules",
+            localSendSocket === null && localSendSocket6 === v6 && scheduled.length === 1 && scheduled[0].ms === 1000
+            && !localSendReady && localSendError.includes("已关闭"),
+            {scheduled: scheduled.map(s => s.ms), err: localSendError, localSend6: !!localSendSocket6});
+        v6.emit("close");
+        rec("second_close_reuses_pending_timer",
+            scheduled.length === 1 && cancelledCount(scheduled) === 0 && localSendSocket6 === null,
+            {scheduled: scheduled.map(s => s.ms), cancelled: cancelledCount(scheduled)});
+        scheduled[0].fn();
+        const v4b = created[2];
+        const v6b = created[3];
+        rec("timer_rebinds_both_sockets",
+            created.length === 4 && v4b !== v4 && v6b !== v6 && localSendSocket === v4b && localSendSocket6 === v6b
+            && localSendReady && localSendV6Ready && scheduled.length === 1,
+            {created: created.length, ready: localSendReady, ready6: localSendV6Ready});
+        if (v4b) v4b.emit("close");
+        rec("bound_resets_backoff_to_base",
+            scheduled.length === 2 && scheduled[1].ms === 1000 && localSendSocket === null,
+            {scheduled: scheduled.map(s => s.ms)});
+        stopLocalSendListener();
+        rec("stop_cancels_pending_timer", scheduled.length === 2 && scheduled[1].cancelled === true && localSendRestartTimer === null && localSendSocket6 === null,
+            {scheduled: scheduled.map(s => ({ms: s.ms, cancelled: s.cancelled}))});
+        created.length = 0;
+        scheduled.length = 0;
+        startLocalSendListener(dgram);
+        const v4c = created[0];
+        pluginRef.config.lanTempLocalSendCompat = false;
+        if (v4c) v4c.emit("close");
+        rec("compat_disabled_no_restart", scheduled.length === 0 && localSendRestartTimer === null && localSendSocket === null,
+            {scheduled: scheduled.length, timer: !!localSendRestartTimer});
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    } finally {
+        try { stopLocalSendListener(); } catch { /* 忽略 */ }
+        localSendRestartTimerSet = savedTimerSet;
+        localSendRestartTimerClear = savedTimerClear;
+        pluginRef = savedPluginRef;
+        localSendRestartDelayMs = 0;
+        localSendDgram = null;
+    }
+    return {ok: checks.length === 11 && checks.every(c => c.ok), checks};
+}
+
+function cancelledCount(list: Array<{cancelled: boolean}>): number {
+    return list.filter(x => x.cancelled).length;
 }
