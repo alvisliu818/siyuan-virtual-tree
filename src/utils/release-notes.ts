@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.825",
+        title: "第三方互传 HTTPS 旁路监听异常关闭后自动重启",
+        body: [
+            "参考 LocalSend 89303dcf（fix: auto restart dead http/multicast server）：LocalSend HTTPS/mTLS 旁路监听套接字异常关闭后需感知关闭并清理端点状态，按退避延迟自动重新绑定；否则服务引用残留导致启动入口幂等跳过，官方客户端 HTTPS 互传永久不可用",
+            "实现：src/api/lan-sync.ts 的 startLocalSendHttpsServer 保存所属插件，并在监听成功后将 srv.on(\"close\") 绑定到关闭处理；关闭回调仅在事件来自当前实例时清空本地监听引用与端口、写入端点错误提示，并按 1s 起、每次翻倍、上限 30s 的单定时器退避调度重启（定时器 unref 不阻止进程退出）；重启回调再次校验主服务运行状态与 HTTPS 开关后重新绑定，重复关闭不会叠加定时器；stopLocalSendHttpsServer 取消定时器、重置退避延迟与 owner、先清空引用再关闭套接字，避免关闭事件误触发重启；主服务已停止或 HTTPS 开关关闭时不调度",
+            "测试与范围：新增 nextLanLocalSendHttpsRestartDelayMs、lanLocalSendHttpsRestart0825ForTest 与 lanLocalSendHttpsRestart0825ForTestHook（11 项：initial_delay_1000、invalid_delay_falls_back_1000、delays_double_and_round、delay_caps_at_30s、stale_close_ignored、close_clears_and_schedules、duplicate_close_single_timer、callback_runs_restart_runner、stop_cancels_timer_resets_state、main_server_stopped_no_schedule、https_disabled_no_schedule）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.824",
         title: "第三方互传组播监听异常关闭后自动重启",
         body: [

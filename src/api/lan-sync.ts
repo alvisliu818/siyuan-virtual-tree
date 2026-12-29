@@ -7239,6 +7239,14 @@ function buildLanRuleAllow(includeRules: string, excludeRules: string, ignoreSyn
 
 let server: any = null;
 let localSendHttpsServer: any = null;
+let localSendHttpsOwnerPlugin: PluginWithConfig | null = null;
+let localSendHttpsRestartTimer: any = null;
+let localSendHttpsRestartDelayMs = 0;
+let localSendHttpsRestartTimerSet: ((fn: () => void, ms: number) => any) | null = null;
+let localSendHttpsRestartTimerClear: ((timer: any) => void) | null = null;
+let localSendHttpsRestartRunner: ((plugin: PluginWithConfig) => Promise<void> | void) | null = null;
+const LOCALSEND_HTTPS_RESTART_BASE_MS = 1000;
+const LOCALSEND_HTTPS_RESTART_MAX_MS = 30000;
 // ===== HTTP 连接限额（参考 LocalSend http/server/connection_limit.rs 与 Syncthing Options.ConnectionLimitEnough / ConnectionLimitMax 思路） =====
 // 默认总并发连接 64、单 IP 最多 8；回环地址只计入总数不限制单 IP；IPv4-mapped IPv6 规范成 IPv4；超限直接断开。
 // 0.6.658：总连接数与单 IP 连接数改为设置页可配置（0 = 不限；空/非法回退默认；正数封顶 1024）。
@@ -13587,15 +13595,73 @@ export async function startLanSyncServer(plugin: PluginWithConfig): Promise<void
     return serverStartPromise;
 }
 
+/** 0.6.825：参考 LocalSend 89303dcf，LocalSend HTTPS 旁路监听套接字异常关闭后按退避延迟自动重新绑定（1s 起、每次翻倍、上限 30s）。 */
+export function nextLanLocalSendHttpsRestartDelayMs(prevDelayMs: unknown): number {
+    const n = Number(prevDelayMs);
+    if (!Number.isFinite(n) || n <= 0) return LOCALSEND_HTTPS_RESTART_BASE_MS;
+    return Math.min(LOCALSEND_HTTPS_RESTART_MAX_MS, Math.max(LOCALSEND_HTTPS_RESTART_BASE_MS, Math.round(n * 2)));
+}
+
+function clearLocalSendHttpsRestartTimer(): void {
+    if (!localSendHttpsRestartTimer) return;
+    const clearer = localSendHttpsRestartTimerClear || ((timer: any) => clearTimeout(timer));
+    try { clearer(localSendHttpsRestartTimer); } catch { /* 忽略 */ }
+    localSendHttpsRestartTimer = null;
+}
+
+function armLocalSendHttpsRestart(): void {
+    const owner = localSendHttpsOwnerPlugin;
+    if (!owner || !isLanSyncServerRunning() || owner.config?.lanTempLocalSendHttps === false) return;
+    if (localSendHttpsRestartTimer) return;
+    localSendHttpsRestartDelayMs = nextLanLocalSendHttpsRestartDelayMs(localSendHttpsRestartDelayMs);
+    const setter = localSendHttpsRestartTimerSet || ((fn: () => void, ms: number) => {
+        const timer = setTimeout(fn, ms);
+        try { (timer as any).unref?.(); } catch { /* 忽略 */ }
+        return timer;
+    });
+    localSendHttpsRestartTimer = setter(() => {
+        localSendHttpsRestartTimer = null;
+        const current = localSendHttpsOwnerPlugin;
+        if (!current || !isLanSyncServerRunning() || current.config?.lanTempLocalSendHttps === false) return;
+        const runner = localSendHttpsRestartRunner || ((p: PluginWithConfig) => startLocalSendHttpsServer(p, reqNode(), normalizeLanSyncListenHost(p.config?.lanSyncListenHost)));
+        try {
+            Promise.resolve(runner(current)).catch((e: any) => {
+                setLocalSendHttpsEndpointSafe(0, String(e?.message || e).slice(0, 200));
+                recordLanVerbose("server", `局域网互传 HTTPS 旁路自动重启失败: ${e?.message || e}`);
+            });
+        } catch (e: any) {
+            setLocalSendHttpsEndpointSafe(0, String(e?.message || e).slice(0, 200));
+            recordLanVerbose("server", `局域网互传 HTTPS 旁路自动重启异常: ${e?.message || e}`);
+        }
+    }, localSendHttpsRestartDelayMs);
+}
+
+function setLocalSendHttpsEndpointSafe(port: number, error: string): void {
+    try { setLocalSendHttpsEndpoint(port, error); } catch { /* 忽略 */ }
+}
+
+function handleLocalSendHttpsServerClosed(srv: any): void {
+    if (!srv || localSendHttpsServer !== srv) return;
+    localSendHttpsServer = null;
+    localSendHttpsPort = 0;
+    setLocalSendHttpsEndpointSafe(0, "HTTPS 监听已关闭，准备自动重启");
+    recordLanVerbose("server", "局域网互传 HTTPS 旁路监听意外关闭，准备自动重启");
+    armLocalSendHttpsRestart();
+}
+
 /** 关闭 LocalSend HTTPS/mTLS 旁路服务（与主 HTTP 服务同生命周期）。 */
 function stopLocalSendHttpsServer(): void {
-    if (localSendHttpsServer) {
-        // 0.6.756：停服时强制回收空闲与在途连接，避免关闭 HTTPS 旁路后旧连接继续访问临时收发接口。
-        closeLanHttpServerNow(localSendHttpsServer);
-        localSendHttpsServer = null;
-    }
+    clearLocalSendHttpsRestartTimer();
+    localSendHttpsRestartDelayMs = 0;
+    localSendHttpsOwnerPlugin = null;
+    const srv = localSendHttpsServer;
+    localSendHttpsServer = null;
     localSendHttpsPort = 0;
-    try { setLocalSendHttpsEndpoint(0, ""); } catch { /* 忽略 */ }
+    if (srv) {
+        // 0.6.756：停服时强制回收空闲与在途连接，避免关闭 HTTPS 旁路后旧连接继续访问临时收发接口。
+        closeLanHttpServerNow(srv);
+    }
+    setLocalSendHttpsEndpointSafe(0, "");
 }
 
 /** 启动 LocalSend v2 HTTPS/mTLS 旁路服务：官方客户端默认 HTTPS，强制客户端证书并校验自签/有效期。
@@ -13713,9 +13779,14 @@ async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, li
     if (!listening) return;
     localSendHttpsServer = srv;
     localSendHttpsPort = port;
+    localSendHttpsOwnerPlugin = plugin;
+    localSendHttpsRestartDelayMs = 0;
     setLocalSendHttpsEndpoint(port, "");
     srv.on("error", (e: any) => {
-        try { setLocalSendHttpsEndpoint(localSendHttpsPort, `HTTPS 端口 ${localSendHttpsPort}: ${e?.message || e}`); } catch { /* 忽略 */ }
+        setLocalSendHttpsEndpointSafe(localSendHttpsPort, `HTTPS 端口 ${localSendHttpsPort}: ${e?.message || e}`);
+    });
+    srv.on("close", () => {
+        handleLocalSendHttpsServerClosed(srv);
     });
     recordLanVerbose("server", `局域网互传 HTTPS 旁路已启动 端口 ${port}`, {fingerprint: identity.fingerprint});
 }
@@ -35586,3 +35657,117 @@ export function lanSyncGoUnicode0815ForTest(): any {
     return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
 }
 
+
+
+/** 测试用：0.6.825 参考 LocalSend 89303dcf，LocalSend HTTPS 旁路监听异常关闭后按退避延迟自动重启。 */
+export function lanLocalSendHttpsRestart0825ForTest(): any {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const savedServer = server;
+    const savedServerPort = serverPort;
+    const savedHttpsServer = localSendHttpsServer;
+    const savedHttpsPort = localSendHttpsPort;
+    const savedOwner = localSendHttpsOwnerPlugin;
+    const savedTimer = localSendHttpsRestartTimer;
+    const savedDelay = localSendHttpsRestartDelayMs;
+    const savedTimerSet = localSendHttpsRestartTimerSet;
+    const savedTimerClear = localSendHttpsRestartTimerClear;
+    const savedRunner = localSendHttpsRestartRunner;
+    const savedEndpoint = getLocalSendHttpsEndpoint();
+    const fakeSrv = () => ({listening: true, closed: false, close() { this.listening = false; this.closed = true; }, closeIdleConnections() {}, closeAllConnections() {}});
+    try {
+        rec("initial_delay_1000", nextLanLocalSendHttpsRestartDelayMs(0) === 1000 && nextLanLocalSendHttpsRestartDelayMs(undefined) === 1000,
+            {zero: nextLanLocalSendHttpsRestartDelayMs(0), undef: nextLanLocalSendHttpsRestartDelayMs(undefined)});
+        const invalid = [NaN, -5, "abc", null].map(v => nextLanLocalSendHttpsRestartDelayMs(v));
+        rec("invalid_delay_falls_back_1000", invalid.every(v => v === 1000), invalid);
+        const doubles = [nextLanLocalSendHttpsRestartDelayMs(1000), nextLanLocalSendHttpsRestartDelayMs(2000), nextLanLocalSendHttpsRestartDelayMs(1750)];
+        rec("delays_double_and_round", doubles[0] === 2000 && doubles[1] === 4000 && doubles[2] === 3500, doubles);
+        const caps = [nextLanLocalSendHttpsRestartDelayMs(20000), nextLanLocalSendHttpsRestartDelayMs(30000), nextLanLocalSendHttpsRestartDelayMs(60000)];
+        rec("delay_caps_at_30s", caps.every(v => v === 30000), caps);
+
+        const scheduled: Array<{fn: () => void; ms: number; cancelled: boolean}> = [];
+        localSendHttpsRestartTimerSet = (fn: () => void, ms: number) => {
+            const handle = {fn, ms, cancelled: false};
+            scheduled.push(handle);
+            return handle;
+        };
+        localSendHttpsRestartTimerClear = (handle: any) => { if (handle) handle.cancelled = true; };
+        const runnerCalls: PluginWithConfig[] = [];
+        localSendHttpsRestartRunner = (p: PluginWithConfig) => { runnerCalls.push(p); };
+        const plugin: any = {config: {lanTempLocalSendHttps: true, lanSyncListenHost: ""}};
+        server = {} as any;
+        serverPort = 39199;
+        localSendHttpsPort = 53317;
+        localSendHttpsOwnerPlugin = plugin;
+        localSendHttpsRestartDelayMs = 0;
+        localSendHttpsRestartTimer = null;
+        const s1 = fakeSrv();
+        localSendHttpsServer = s1;
+        handleLocalSendHttpsServerClosed({other: true});
+        rec("stale_close_ignored", localSendHttpsServer === s1 && localSendHttpsPort === 53317 && scheduled.length === 0,
+            {scheduled: scheduled.length, port: localSendHttpsPort});
+        handleLocalSendHttpsServerClosed(s1);
+        const epClosed = getLocalSendHttpsEndpoint();
+        rec("close_clears_and_schedules",
+            localSendHttpsServer === null && localSendHttpsPort === 0 && scheduled.length === 1 && scheduled[0].ms === 1000
+            && epClosed.port === 0 && epClosed.error.includes("自动重启"),
+            {scheduled: scheduled.map(s => s.ms), ep: epClosed});
+        handleLocalSendHttpsServerClosed(s1);
+        rec("duplicate_close_single_timer", scheduled.length === 1 && scheduled[0].cancelled === false, {scheduled: scheduled.length});
+        scheduled[0].fn();
+        rec("callback_runs_restart_runner", localSendHttpsRestartTimer === null && runnerCalls.length === 1 && runnerCalls[0] === plugin,
+            {runnerCalls: runnerCalls.length, timer: !!localSendHttpsRestartTimer});
+
+        const s2 = fakeSrv();
+        localSendHttpsServer = s2;
+        localSendHttpsPort = 53317;
+        localSendHttpsOwnerPlugin = plugin;
+        localSendHttpsRestartDelayMs = 0;
+        localSendHttpsRestartTimer = null;
+        handleLocalSendHttpsServerClosed(s2);
+        stopLocalSendHttpsServer();
+        rec("stop_cancels_timer_resets_state",
+            scheduled.length === 2 && scheduled[1].cancelled === true && localSendHttpsRestartTimer === null
+            && localSendHttpsOwnerPlugin === null && localSendHttpsRestartDelayMs === 0 && localSendHttpsServer === null && localSendHttpsPort === 0,
+            {scheduled: scheduled.map(s => ({ms: s.ms, cancelled: s.cancelled}))});
+
+        const scheduledBeforeStopped = scheduled.length;
+        localSendHttpsServer = fakeSrv();
+        localSendHttpsPort = 53317;
+        localSendHttpsOwnerPlugin = plugin;
+        localSendHttpsRestartDelayMs = 0;
+        localSendHttpsRestartTimer = null;
+        server = null;
+        serverPort = 0;
+        handleLocalSendHttpsServerClosed(localSendHttpsServer);
+        rec("main_server_stopped_no_schedule", scheduled.length === scheduledBeforeStopped && localSendHttpsServer === null && localSendHttpsPort === 0,
+            {scheduled: scheduled.length, before: scheduledBeforeStopped});
+
+        server = {} as any;
+        serverPort = 39199;
+        localSendHttpsServer = fakeSrv();
+        localSendHttpsPort = 53317;
+        localSendHttpsOwnerPlugin = {config: {lanTempLocalSendHttps: false}} as any;
+        localSendHttpsRestartDelayMs = 0;
+        localSendHttpsRestartTimer = null;
+        handleLocalSendHttpsServerClosed(localSendHttpsServer);
+        rec("https_disabled_no_schedule", scheduled.length === scheduledBeforeStopped && localSendHttpsServer === null,
+            {scheduled: scheduled.length, before: scheduledBeforeStopped});
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    } finally {
+        try { stopLocalSendHttpsServer(); } catch { /* 忽略 */ }
+        localSendHttpsRestartTimerSet = savedTimerSet;
+        localSendHttpsRestartTimerClear = savedTimerClear;
+        localSendHttpsRestartRunner = savedRunner;
+        server = savedServer;
+        serverPort = savedServerPort;
+        localSendHttpsServer = savedHttpsServer;
+        localSendHttpsPort = savedHttpsPort;
+        localSendHttpsOwnerPlugin = savedOwner;
+        localSendHttpsRestartTimer = savedTimer;
+        localSendHttpsRestartDelayMs = savedDelay;
+        setLocalSendHttpsEndpointSafe(savedEndpoint.port, savedEndpoint.error);
+    }
+    return {ok: checks.length === 11 && checks.every(c => c.ok), checks};
+}
