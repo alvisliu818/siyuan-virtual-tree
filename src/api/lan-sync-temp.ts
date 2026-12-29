@@ -5942,7 +5942,7 @@ export async function lanTempDuplicateUpload0623ForTest(): Promise<any> {
         });
         const prepare = async (files: Record<string, any>): Promise<{status: number; sessionId: string; files: Record<string, string>}> => {
             const payload = {
-                info: {alias: "幂等重传自检端", version: "2.2", deviceModel: "Test", deviceType: "desktop", protocol: "http", port: 53317},
+                info: {alias: "幂等重传自检端", version: "2.2", fingerprint: "selftest-idempotent-fp", deviceModel: "Test", deviceType: "desktop", protocol: "http", port: 53317},
                 files,
             };
             const out = await call("POST", "/api/localsend/v2/prepare-upload", JSON.stringify(payload), "application/json");
@@ -6178,7 +6178,7 @@ export async function lanTempChunkedUpload0660ForTest(): Promise<any> {
         });
         const prepare = async (files: Record<string, any>): Promise<{status: number; sessionId: string; files: Record<string, string>}> => {
             const payload = {
-                info: {alias: "分片上传自检端", version: "2.2", deviceModel: "Test", deviceType: "desktop", protocol: "http", port: 53317},
+                info: {alias: "分片上传自检端", version: "2.2", fingerprint: "selftest-chunked-fp", deviceModel: "Test", deviceType: "desktop", protocol: "http", port: 53317},
                 files,
             };
             const out = await call("POST", "/api/localsend/v2/prepare-upload", JSON.stringify(payload), "application/json");
@@ -9195,12 +9195,36 @@ function readLocalSendJsonBody(req: any, limit: number, label: string): Promise<
 // 拒绝非对象清单、非法/超长/原型污染文件 ID、非整数大小与畸形发送端信息，避免把异常值带进会话状态与令牌表。
 const LOCALSEND_FILE_ID_MAX_CHARS = 128;
 const LOCALSEND_FILE_NAME_MAX_CHARS = 4096;
-const LOCALSEND_INFO_FIELD_MAX_CHARS = 256;
-const LOCALSEND_INFO_MAX_KEYS = 64;
 const LOCALSEND_UNSAFE_OBJECT_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 
 function isPlainRecord(v: any): v is Record<string, any> {
     return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+const LOCALSEND_INVALID_JSON_BODY = "Invalid JSON body";
+
+/**
+ * 0.6.764：对应 LocalSend v2 dto_v2.rs `RegisterDtoV2` / discovery.rs `protocol_type_v2`。
+ * 必填 alias/version/fingerprint 为 string，port 为 0~65535 整数，protocol 仅接受精确小写 http/https；
+ * deviceModel/deviceType 允许 string 或 null，deviceType 未知字符串由上游回退 Desktop 不报错；
+ * download 缺省 false，存在时必须 boolean；未知字段忽略。校验失败统一返回 Invalid JSON body。
+ */
+export function validateLocalSendV2RegisterEnvelope(body: any): {ok: true} | {ok: false; error: string} {
+    const invalid = {ok: false as const, error: LOCALSEND_INVALID_JSON_BODY};
+    if (!isPlainRecord(body)) return invalid;
+    if (typeof body.alias !== "string" || typeof body.version !== "string" || typeof body.fingerprint !== "string") return invalid;
+    if (typeof body.port !== "number" || !Number.isInteger(body.port) || body.port < 0 || body.port > 65535) return invalid;
+    if (body.protocol !== "http" && body.protocol !== "https") return invalid;
+    if (body.deviceModel !== undefined && body.deviceModel !== null && typeof body.deviceModel !== "string") return invalid;
+    if (body.deviceType !== undefined && body.deviceType !== null && typeof body.deviceType !== "string") return invalid;
+    if (body.download !== undefined && typeof body.download !== "boolean") return invalid;
+    return {ok: true};
+}
+
+/** 0.6.764：对应 LocalSend v3 dto.rs `NonceRequest`，要求对象且 nonce 为 string，否则 400 Invalid JSON body。 */
+export function validateLocalSendV3NonceEnvelope(body: any): {ok: true} | {ok: false; error: string} {
+    if (!isPlainRecord(body) || typeof body.nonce !== "string") return {ok: false, error: LOCALSEND_INVALID_JSON_BODY};
+    return {ok: true};
 }
 
 interface LocalSendPrepareUploadEnvelope {
@@ -9211,11 +9235,13 @@ interface LocalSendPrepareUploadEnvelope {
 }
 
 export function validateLocalSendPrepareUploadEnvelope(body: any): LocalSendPrepareUploadEnvelope | {ok: false; status: number; error: string} {
-    if (!isPlainRecord(body)) return {ok: false, status: 400, error: "上传请求体格式无效"};
-    if (body.files !== undefined && !isPlainRecord(body.files)) {
-        return {ok: false, status: 400, error: "文件清单格式无效"};
-    }
-    const sourceFiles = body.files === undefined ? {} : body.files;
+    const invalidJson = {ok: false as const, status: 400, error: LOCALSEND_INVALID_JSON_BODY};
+    if (!isPlainRecord(body)) return invalidJson;
+    if (!isPlainRecord(body.files)) return invalidJson;
+    // 0.6.764：prepare-upload 顶层 info/files 在 serde 反序列化中均为必填，info 按 RegisterDtoV2 严格校验。
+    const infoChecked = validateLocalSendV2RegisterEnvelope(body.info);
+    if (!infoChecked.ok) return invalidJson;
+    const sourceFiles = body.files;
     const fileIds = Object.keys(sourceFiles);
     if (!fileIds.length) return {ok: false, status: 400, error: "No files provided"};
     if (fileIds.length > LAN_TEMP_MAX_FILES) {
@@ -9246,31 +9272,7 @@ export function validateLocalSendPrepareUploadEnvelope(body: any): LocalSendPrep
         }
         rawFiles[fid] = dto;
     }
-    if (body.info !== undefined && body.info !== null && !isPlainRecord(body.info)) {
-        return {ok: false, status: 400, error: "发送端信息格式无效"};
-    }
-    const info: Record<string, any> = isPlainRecord(body.info) ? body.info : {};
-    const infoKeys = Object.keys(info);
-    if (infoKeys.length > LOCALSEND_INFO_MAX_KEYS) {
-        return {ok: false, status: 400, error: "发送端信息字段过多"};
-    }
-    for (const key of ["alias", "version", "deviceModel", "deviceType", "fingerprint", "protocol"]) {
-        const v = info[key];
-        if (v === undefined || v === null) continue;
-        if (typeof v !== "string") return {ok: false, status: 400, error: `发送端信息字段无效: ${key}`};
-        if (v.length > LOCALSEND_INFO_FIELD_MAX_CHARS) return {ok: false, status: 400, error: `发送端信息字段过长: ${key}`};
-    }
-    if (typeof info.protocol === "string" && info.protocol !== "" && !/^https?$/i.test(info.protocol)) {
-        return {ok: false, status: 400, error: "发送端协议无效"};
-    }
-    if (info.port !== undefined && info.port !== null) {
-        if (typeof info.port !== "number" || !Number.isInteger(info.port) || info.port < 0 || info.port > 65535) {
-            return {ok: false, status: 400, error: "发送端端口无效"};
-        }
-    }
-    if (info.download !== undefined && typeof info.download !== "boolean") {
-        return {ok: false, status: 400, error: "发送端下载标记无效"};
-    }
+    const info: Record<string, any> = body.info;
     return {ok: true, fileIds, rawFiles, info};
 }
 
@@ -10088,10 +10090,10 @@ export function validateLocalSendV3RegisterEnvelope(body: any): {ok: true} | {ok
     return {ok: true};
 }
 
-function localSendV3BodyReadFailure(e: any): {status: number; error: string} {
+function localSendJsonBodyReadFailure(e: any): {status: number; error: string} {
     const status = Number(e?.status) || 400;
     // 上游 collect_to_json 把 JSON 解析失败与 DTO 反序列化失败统一映射为 400 Invalid JSON body。
-    if (status === 400) return {status, error: "Invalid JSON body"};
+    if (status === 400) return {status, error: LOCALSEND_INVALID_JSON_BODY};
     return {status, error: (e as Error)?.message || String(e)};
 }
 
@@ -10105,8 +10107,13 @@ async function handleLocalSendV3NonceExchange(
     try {
         body = await readLocalSendJsonBody(req, LOCALSEND_SMALL_JSON_BODY_LIMIT, "随机数交换");
     } catch (e) {
-        const failure = localSendV3BodyReadFailure(e);
+        const failure = localSendJsonBodyReadFailure(e);
         json(res, failure.status, {error: failure.error});
+        return;
+    }
+    const nonceChecked = validateLocalSendV3NonceEnvelope(body);
+    if (!nonceChecked.ok) {
+        json(res, 400, {error: nonceChecked.error});
         return;
     }
     const decoded = decodeLocalSendV3Nonce(body?.nonce);
@@ -10140,7 +10147,7 @@ async function handleLocalSendV3Register(
     try {
         body = await readLocalSendJsonBody(req, LOCALSEND_SMALL_JSON_BODY_LIMIT, "注册");
     } catch (e) {
-        const failure = localSendV3BodyReadFailure(e);
+        const failure = localSendJsonBodyReadFailure(e);
         json(res, failure.status, {error: failure.error});
         return;
     }
@@ -11948,6 +11955,145 @@ export async function lanTempV3RegisterWire0763ForTest(): Promise<Record<string,
             const malformedResp = await invoke("{");
             map.handler_rejects_malformed_json_with_400_invalid_json_body = malformedResp.code === 400
                 && malformedResp.data?.error === "Invalid JSON body";
+        }
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
+/** 0.6.764：LocalSend v2 RegisterDtoV2（含 prepare-upload info）与 v3 NonceRequest 入站 DTO 校验测试钩子。 */
+export async function lanTempV2V3Envelope0764ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    try {
+        const base = {alias: "A", version: "2.2", fingerprint: "FP", port: 53317, protocol: "http"};
+        map.v2_validate_accepts_minimal_required = validateLocalSendV2RegisterEnvelope(base).ok === true;
+        map.v2_validate_accepts_full_and_unknown_fields = validateLocalSendV2RegisterEnvelope({
+            ...base, deviceModel: "M", deviceType: "desktop", download: true, extraKey: {nested: 1},
+        }).ok === true && validateLocalSendV2RegisterEnvelope({
+            ...base, protocol: "https", deviceModel: null, deviceType: null, download: false,
+        }).ok === true;
+        map.v2_validate_accepts_empty_strings_and_boundary_ports = validateLocalSendV2RegisterEnvelope({
+            alias: "", version: "", fingerprint: "", port: 0, protocol: "http",
+        }).ok === true && validateLocalSendV2RegisterEnvelope({...base, port: 65535, protocol: "https"}).ok === true;
+        map.v2_validate_accepts_unknown_device_type_strings = ["desktop", "MOBILE", "tablet", ""].every(deviceType =>
+            validateLocalSendV2RegisterEnvelope({...base, deviceType}).ok === true);
+
+        const badBodies: any[] = [null, undefined, [], ["x"], "x", 1, true];
+        map.v2_validate_rejects_non_object = badBodies.every(body => {
+            const r = validateLocalSendV2RegisterEnvelope(body);
+            return r.ok === false && r.error === "Invalid JSON body";
+        });
+        const mutators: Array<(b: Record<string, any>) => void> = [
+            b => { delete b.alias; },
+            b => { b.alias = 1; },
+            b => { delete b.version; },
+            b => { b.version = null; },
+            b => { delete b.fingerprint; },
+            b => { b.fingerprint = false; },
+            b => { delete b.port; },
+            b => { b.port = "53317"; },
+            b => { delete b.protocol; },
+        ];
+        map.v2_validate_rejects_missing_or_wrong_required = mutators.every(mutate => {
+            const b: Record<string, any> = {...base};
+            mutate(b);
+            const r = validateLocalSendV2RegisterEnvelope(b);
+            return r.ok === false && r.error === "Invalid JSON body";
+        });
+        map.v2_validate_rejects_uppercase_or_unknown_protocol = ["HTTP", "HTTPS", "Https", "", null, 1].every(protocol => {
+            const r = validateLocalSendV2RegisterEnvelope({...base, protocol});
+            return r.ok === false && r.error === "Invalid JSON body";
+        });
+        map.v2_validate_rejects_invalid_port = [-1, 65536, 1.5, "53317", null, true, NaN, Infinity].every(port => {
+            const r = validateLocalSendV2RegisterEnvelope({...base, port});
+            return r.ok === false && r.error === "Invalid JSON body";
+        });
+        map.v2_validate_rejects_wrong_optional_types = [1, {}, true].every(deviceModel => {
+            const r = validateLocalSendV2RegisterEnvelope({...base, deviceModel});
+            return r.ok === false && r.error === "Invalid JSON body";
+        }) && [1, true, {}, []].every(deviceType => {
+            const r = validateLocalSendV2RegisterEnvelope({...base, deviceType});
+            return r.ok === false && r.error === "Invalid JSON body";
+        }) && ["true", 1, 0, null].every(download => {
+            const r = validateLocalSendV2RegisterEnvelope({...base, download});
+            return r.ok === false && r.error === "Invalid JSON body";
+        });
+
+        map.v3_nonce_validate_accepts_string_nonce = validateLocalSendV3NonceEnvelope({nonce: "A".repeat(43), extra: 1}).ok === true
+            && validateLocalSendV3NonceEnvelope({nonce: ""}).ok === true;
+        map.v3_nonce_validate_rejects_missing_or_non_string = badBodies.concat([{}, {nonce: 1}, {nonce: null}, {nonce: {}}, {nonce: true}]).every(body => {
+            const r = validateLocalSendV3NonceEnvelope(body);
+            return r.ok === false && r.error === "Invalid JSON body";
+        });
+
+        const validFiles = {f1: {id: "f1", fileName: "a.txt", size: 1, fileType: "text/plain"}};
+        map.prepare_upload_requires_valid_info = [
+            undefined,
+            null,
+            {},
+            {...base, fingerprint: 1},
+            {...base, protocol: "HTTP"},
+            {...base, download: null},
+        ].every(info => {
+            const r = validateLocalSendPrepareUploadEnvelope({info, files: validFiles});
+            return r.ok === false && r.status === 400 && r.error === "Invalid JSON body";
+        });
+        map.prepare_upload_requires_files_map = [
+            {info: base},
+            {info: base, files: null},
+            {info: base, files: []},
+            {info: base, files: "x"},
+        ].every(body => {
+            const r = validateLocalSendPrepareUploadEnvelope(body);
+            return r.ok === false && r.status === 400 && r.error === "Invalid JSON body";
+        }) && (() => {
+            const empty = validateLocalSendPrepareUploadEnvelope({info: base, files: {}});
+            return empty.ok === false && empty.status === 400 && empty.error === "No files provided";
+        })();
+        const infoWithUnknownType = {...base, deviceType: "TABLET", download: false};
+        const accepted = validateLocalSendPrepareUploadEnvelope({info: infoWithUnknownType, files: validFiles});
+        map.prepare_upload_accepts_valid_info_and_files = accepted.ok === true
+            && accepted.fileIds.length === 1 && accepted.fileIds[0] === "f1"
+            && accepted.info === infoWithUnknownType;
+
+        const nativeReq = getNativeRequire();
+        const EventEmitter = nativeReq ? nativeReq("events")?.EventEmitter : null;
+        if (EventEmitter && typeof Buffer !== "undefined") {
+            const makeReq = (method: string, raw: string): any => {
+                const req: any = new EventEmitter();
+                req.method = method;
+                req.headers = {"content-type": "application/json", "content-length": String(Buffer.byteLength(raw, "utf8"))};
+                req.socket = {remoteAddress: "127.0.0.1"};
+                req.resume = () => {};
+                queueMicrotask(() => {
+                    req.emit("data", Buffer.from(raw, "utf8"));
+                    req.emit("end");
+                });
+                return req;
+            };
+            const invoke = async (method: string, pathname: string, raw: string): Promise<{code: number; data: any}> => {
+                let got: {code: number; data: any} = {code: 0, data: null};
+                const rawJson = (_res: any, code: number, data: any): void => { got = {code, data}; };
+                const plugin: any = {config: {lanTempLocalSendCompat: true, lanTempWebShareEnabled: false, lanTempReceiveEnabled: true}};
+                await handleLocalSendRequest(plugin, makeReq(method, raw), {}, pathname, new URLSearchParams(), {json: rawJson});
+                return got;
+            };
+            const regEmpty = await invoke("POST", "/api/localsend/v2/register", "{}");
+            map.handler_v2_register_rejects_empty_object = regEmpty.code === 400
+                && regEmpty.data?.error === "Invalid JSON body" && regEmpty.data?.message === "Invalid JSON body";
+            const regUpper = await invoke("POST", "/api/localsend/v2/register", JSON.stringify({...base, protocol: "HTTP"}));
+            map.handler_v2_register_rejects_uppercase_protocol = regUpper.code === 400
+                && regUpper.data?.error === "Invalid JSON body" && regUpper.data?.message === "Invalid JSON body";
+            const prepMissing = await invoke("POST", "/api/localsend/v2/prepare-upload", JSON.stringify({files: validFiles}));
+            map.handler_v2_prepare_upload_rejects_missing_info = prepMissing.code === 400
+                && prepMissing.data?.error === "Invalid JSON body" && prepMissing.data?.message === "Invalid JSON body";
+            const nonceEmpty = await invoke("POST", "/api/localsend/v3/nonce", "{}");
+            map.handler_v3_nonce_rejects_missing_nonce = nonceEmpty.code === 400
+                && nonceEmpty.data?.error === "Invalid JSON body" && nonceEmpty.data?.message === "Invalid JSON body";
+            const nonceValid = await invoke("POST", "/api/localsend/v3/nonce", JSON.stringify({nonce: "A".repeat(43)}));
+            map.handler_v3_nonce_accepts_valid_nonce = nonceValid.code === 200
+                && typeof nonceValid.data?.nonce === "string" && /^[A-Za-z0-9_-]{43}$/.test(nonceValid.data.nonce);
         }
     } catch (e) {
         map.hook_exception = false;
@@ -14908,8 +15054,13 @@ export async function handleLocalSendRequest(
         try {
             body = await readLocalSendJsonBody(req, LOCALSEND_SMALL_JSON_BODY_LIMIT, "注册");
         } catch (e) {
-            const status = Number((e as any)?.status) || 400;
-            json(res, status, {error: (e as Error)?.message || String(e)});
+            const failure = localSendJsonBodyReadFailure(e);
+            json(res, failure.status, {error: failure.error});
+            return;
+        }
+        const regChecked = validateLocalSendV2RegisterEnvelope(body);
+        if (!regChecked.ok) {
+            json(res, 400, {error: regChecked.error});
             return;
         }
         const regAlias = normalizeLanRemoteAlias(body?.alias, "未知设备");
@@ -14972,8 +15123,8 @@ export async function handleLocalSendRequest(
         try {
             body = await readLocalSendJsonBody(req, LOCALSEND_PREPARE_UPLOAD_BODY_LIMIT, "上传清单");
         } catch (e) {
-            const status = Number((e as any)?.status) || 400;
-            json(res, status, {error: (e as Error)?.message || String(e)});
+            const failure = localSendJsonBodyReadFailure(e);
+            json(res, failure.status, {error: failure.error});
             return;
         }
         const checked = validateLocalSendPrepareUploadEnvelope(body);
@@ -16276,8 +16427,9 @@ export function lanTempUnicodeControl0664ForTest(): any {
         add("download_disposition_cleans_c1", false, String(e?.stack || e));
     }
     try {
-        const bad = validateLocalSendPrepareUploadEnvelope({files: {"bad\u0085id": {fileName: "a.txt", size: 1}}, info: {}});
-        const good = validateLocalSendPrepareUploadEnvelope({files: {"id-1": {fileName: "a.txt", size: 1}}, info: {}});
+        const validInfo = {alias: "编码自检端", version: "2.2", fingerprint: "selftest-unicode-fp", protocol: "http", port: 53317};
+        const bad = validateLocalSendPrepareUploadEnvelope({files: {"bad\u0085id": {fileName: "a.txt", size: 1}}, info: validInfo});
+        const good = validateLocalSendPrepareUploadEnvelope({files: {"id-1": {fileName: "a.txt", size: 1}}, info: validInfo});
         add("prepare_upload_file_id_rejects_c1",
             bad.ok === false && bad.status === 400 && bad.error === "文件编号无效" && good.ok === true && good.fileIds[0] === "id-1",
             {bad, goodOk: good.ok});
@@ -24747,7 +24899,7 @@ export async function lanTempFinalizeAsync0683ForTest(): Promise<any> {
         const LS_MT_NS = "1730000000123456789";
         const LS_AT_NS = "1670043200987654321";
         const lsPrepBody = Buffer.from(JSON.stringify({
-            info: {alias: "落盘自检端", version: "2.2", deviceModel: "Test", deviceType: "desktop", protocol: "http", port: 53317},
+            info: {alias: "落盘自检端", version: "2.2", fingerprint: "selftest-write-fp", deviceModel: "Test", deviceType: "desktop", protocol: "http", port: 53317},
             files: {f0: {
                 id: "f0", fileName: "empty-0683.txt", size: 0, fileType: "text/plain",
                 metadata: {modified: "2024-10-27T03:33:20.123456789Z", accessed: "2022-12-03T04:53:20.987654321Z"},
@@ -25013,7 +25165,7 @@ export async function lanTempDestinationAsync0684ForTest(): Promise<any> {
         const LS_MT_NS = "1730000000123456789";
         const LS_AT_NS = "1670043200987654321";
         const lsPrepBody = Buffer.from(JSON.stringify({
-            info: {alias: "目标自检端", version: "2.2", deviceModel: "Test", deviceType: "desktop", protocol: "http", port: 53317},
+            info: {alias: "目标自检端", version: "2.2", fingerprint: "selftest-target-fp", deviceModel: "Test", deviceType: "desktop", protocol: "http", port: 53317},
             files: {f0: {
                 id: "f0", fileName: "ls-same.txt", size: 0, fileType: "text/plain",
                 metadata: {modified: "2024-10-27T03:33:20.123456789Z", accessed: "2022-12-03T04:53:20.987654321Z"},

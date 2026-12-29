@@ -252,6 +252,18 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.764",
+        title: "v2/v3 入站 DTO 校验",
+        body: [
+            "- 参考 LocalSend dto_v2.rs RegisterDtoV2、model/discovery.rs protocol_type_v2、dto.rs NonceRequest、http/server/v2.rs 与 v3.rs、collect_to_json.rs（复核参考仓库无新增可迁移提交）：v2 register 请求体与 prepare-upload 的顶层 info 在服务端按 RegisterDtoV2 反序列化，缺必填字段、类型不符、protocol 非精确小写 http/https、port 超出 u16、download 非布尔等均返回 400 Invalid JSON body；v3 NonceRequest 缺 nonce 或 nonce 非字符串同样返回 400 Invalid JSON body",
+            "- 修复：src/api/lan-sync-temp.ts 新增 validateLocalSendV2RegisterEnvelope，严格校验 alias/version/fingerprint 为字符串、port 为 0~65535 整数、protocol 仅接受小写 http/https，deviceModel 与 deviceType 允许 string 或 null（deviceType 未知字符串按上游回退 Desktop 不报错），download 缺省 false 且存在时必须为 boolean，忽略未知字段；v2 /register 入站此前不校验任意 JSON 都返回 200，现对非法请求返回 400 Invalid JSON body",
+            "- prepare-upload 入站：validateLocalSendPrepareUploadEnvelope 现强制顶层 files 必须为对象、info 必填并按 RegisterDtoV2 严格校验，files 为空对象仍返回 400 No files provided；移除此前宽松的发送端信息字段白名单与自定字符/字段数上限；register 与 prepare-upload 的 JSON 解析失败及 400 读取错误统一为 Invalid JSON body",
+            "- v3 nonce 入站：新增 validateLocalSendV3NonceEnvelope 对齐 serde NonceRequest，要求对象且 nonce 为字符串，忽略未知字段；缺失或非字符串返回 400 Invalid JSON body，后续 base64 与长度校验仍返回 Invalid nonce format / Invalid nonce",
+            "- 测试夹具：源码内 4 处 prepare-upload 自检请求 info 补齐 fingerprint，并更新 0.6.664 文件编号控制字符检查的合法 info 夹具；新增 lanTempV2V3Envelope0764ForTestHook（纯函数 14 项：v2_validate_accepts_minimal_required、v2_validate_accepts_full_and_unknown_fields、v2_validate_accepts_empty_strings_and_boundary_ports、v2_validate_accepts_unknown_device_type_strings、v2_validate_rejects_non_object、v2_validate_rejects_missing_or_wrong_required、v2_validate_rejects_uppercase_or_unknown_protocol、v2_validate_rejects_invalid_port、v2_validate_rejects_wrong_optional_types、v3_nonce_validate_accepts_string_nonce、v3_nonce_validate_rejects_missing_or_non_string、prepare_upload_requires_valid_info、prepare_upload_requires_files_map、prepare_upload_accepts_valid_info_and_files；桌面具备原生流与 Buffer 时追加 5 项真实 handler 校验：handler_v2_register_rejects_empty_object、handler_v2_register_rejects_uppercase_protocol、handler_v2_prepare_upload_rejects_missing_info、handler_v3_nonce_rejects_missing_nonce、handler_v3_nonce_accepts_valid_nonce，共桌面 19 项、移动端 14 项）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.763",
         title: "v3 注册枚举对齐",
         body: [
