@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.840",
+        title: "元数据变化快捷同步",
+        body: [
+            "参考 Syncthing shortcutFile / BlocksEqual：当两侧内容一致、仅远端权限/属主/扩展属性/mtime 等元数据变化时，不再重新拉取整个文件内容，直接在本机就地更新元数据并推进基线",
+            "实现：src/api/lan-sync.ts 的 SyncFs 新增可选 applyMetadata（原生桌面后端实现权限/属主/xattr/mtime 更新并回读真实 stat）；拉取分支在用户未跳过/干预时先用整文件 SHA-256 一致或大文件本端块索引与远端块方案逐块哈希一致证明内容相同，再走 pull:metadata-shortcut；快捷更新失败不推进基线，下一轮继续重试或回退完整拉取；src/index.ts 新增汇总钩子 lanSyncMetadataShortcut0840ForTestHook",
+            "测试与范围：新增 lanSyncMetadataShortcut0840ForTest（4 项：仅权限变化不传内容就地更新、仅扩展属性变化不传内容就地更新、大文件无整文件哈希时按块方案一致走快捷路径、快捷更新失败不推进基线并在恢复后重试成功）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.839",
         title: "断点前缀分块哈希校验",
         body: [

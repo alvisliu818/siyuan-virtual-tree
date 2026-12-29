@@ -16290,6 +16290,12 @@ export interface SyncWriteOptions {
     /** 扩展属性过滤规则（参考 Syncthing XattrFilter） */
     xattrFilter?: LanSyncXattrFilter;
 }
+/** 远端元数据快捷更新选项（参考 Syncthing shortcutFile：内容一致时只更新权限/属主/扩展属性/mtime） */
+export interface SyncMetadataOptions extends SyncWriteOptions {
+    /** 对齐到远端修改时间 */
+    mtimeMs?: number;
+}
+
 export interface SyncScanOptions {
     /** 扫描时读取 POSIX uid/gid 与用户名/组名（参考 Syncthing ScanOwnership = SendOwnership || SyncOwnership） */
     scanOwnership?: boolean;
@@ -16469,6 +16475,8 @@ interface SyncFs {
     partSize?(root: string, rel: string, total: number, mtimeMs: number): Promise<number>;
     /** 读取当前断点文件片段（参考 Syncthing reuseBlocks 扫描旧临时文件：续传前按块方案校验已落盘前缀） */
     readPart?(root: string, rel: string, offset: number, length: number, total: number, mtimeMs: number): Promise<{dataBase64?: string; bytes?: Uint8Array; size: number}>;
+    /** 内容一致时仅更新本地文件元数据并返回真实 stat（参考 Syncthing shortcutFile；原生桌面后端实现） */
+    applyMetadata?(root: string, rel: string, opts: SyncMetadataOptions): Promise<FileMeta>;
     /** 追加分片到断点文件;返回追加后的字节数 */
     appendPart?(root: string, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number, opts?: SyncWriteOptions): Promise<number>;
     /** 追加原始字节分片(二进制直连用,省掉 base64 解码) */
@@ -17116,6 +17124,33 @@ const nativeSyncFs: SyncFs = {
             }
         });
         return {dataBase64: buf.subarray(0, read).toString("base64"), size: read, total, ...(lanSyncIsAllZeroBytes(buf.subarray(0, read)) ? {zero: true} : {})};
+    },
+    async applyMetadata(root: string, rel: string, opts: SyncMetadataOptions): Promise<FileMeta> {
+        const nreq = reqNode();
+        const f = nreq("fs");
+        const pathMod = nreq("path");
+        await lanSyncGuardNativePathParentsAsync(root, rel, f, pathMod);
+        const full = await lanSyncGuardNativeReadPathAsync(root, rel, f, pathMod);
+        await lanSyncApplyPermissionsAsync(f, full, opts.permissions, opts.ignorePermissions);
+        await lanSyncApplyFileOwnershipAsync(f, pathMod, full, opts.copyOwnershipFromParent === true, opts.ownership);
+        await lanSyncApplyFileXattrsAsync(full, opts.xattrs, opts.xattrFilter);
+        if (Number.isFinite(Number(opts.mtimeMs)) && Number(opts.mtimeMs) > 0) {
+            const mt = new Date(Number(opts.mtimeMs));
+            await withFsTimeout(f.promises.utimes(full, mt, mt), 20000, rel);
+        }
+        const finalSt: any = await f.promises.lstat(full);
+        if (finalSt.isSymbolicLink() || !finalSt.isFile()) throw lanSyncNotRegularFileError(rel);
+        await lanSyncAssertNativePathWithinRootAsync(root, full, rel, f, pathMod);
+        const permissions = opts.ignorePermissions === true ? undefined : lanSyncPermissionsFromStat(finalSt);
+        const ownership = await lanSyncOwnershipFromStatAsync(finalSt);
+        const xattrs = opts.xattrs !== undefined ? await lanSyncXattrsFromPathAsync(full, opts.xattrFilter) : undefined;
+        return {
+            size: finalSt.size,
+            mtimeMs: finalSt.mtimeMs,
+            ...(permissions !== undefined ? {permissions} : {}),
+            ...(ownership !== undefined ? {ownership} : {}),
+            ...(xattrs !== undefined ? {xattrs} : {}),
+        };
     },
     async partSize(root: string, rel: string, total: number, mtimeMs: number): Promise<number> {
         const nreq = reqNode();
@@ -23599,6 +23634,36 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             return "different";
         }
     };
+    // 参考 Syncthing shortcutFile 的 file.BlocksEqual(curFile) 判定：只有能证明两侧内容一致时才走元数据快捷路径。
+    // 小文件按整文件 SHA-256 一致；大文件（通常无整文件哈希）按本端已扫描块索引与远端块方案逐块哈希一致。
+    // 本端扫描项必须仍与磁盘一致，避免拿过期快照改元数据。
+    const sameContentForMetadataShortcut = async (rel: string, l: FileMeta, r: FileMeta): Promise<boolean> => {
+        if (l.hash && r.hash) {
+            const li = l.hash.indexOf(":");
+            const ri = r.hash.indexOf(":");
+            if (li > 0 && ri > 0 && l.hash.slice(0, li) === r.hash.slice(0, ri)) {
+                if (l.hash !== r.hash) return false;
+                return await lanSyncVerifyScannedLocalItem(localFs, localRoot, rel, l);
+            }
+        }
+        if (!blockIndexingEnabled || !remote.readBlocks) return false;
+        const localEntry = localBlockIndex?.[rel];
+        if (!localEntry || !sizeKnown(l.size) || Number(localEntry.size) !== l.size) return false;
+        if (Math.abs(Number(localEntry.mtimeMs || 0) - Number(l.mtimeMs || 0)) > 1) return false;
+        try {
+            const remotePlan = normalizeLanBlockMeta(await remote.readBlocks(rel), r.size);
+            if (!remotePlan || !sizeKnown(r.size) || remotePlan.size !== l.size) return false;
+            if (remotePlan.blockSize !== localEntry.blockSize || remotePlan.hashes.length !== localEntry.hashes.length) return false;
+            for (let i = 0; i < remotePlan.hashes.length; i++) {
+                const rh = normalizeLanBlockHash(remotePlan.hashes[i]);
+                const lh = normalizeLanBlockHash(localEntry.hashes[i]);
+                if (!rh || !lh || rh !== lh) return false;
+            }
+            return await lanSyncVerifyScannedLocalItem(localFs, localRoot, rel, l);
+        } catch {
+            return false;
+        }
+    };
     const resolveConflict = async (rel: string, l: FileMeta, r: FileMeta): Promise<void> => {
         if (l.size > capFor(rel) || r.size > capFor(rel)) {
             throw new Error(`超过上限 ${(capFor(rel) / 1024 / 1024).toFixed(0)}MB`);
@@ -24619,6 +24684,51 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 } else {
                     plan(rel, "skip", l, r, pullChoice2 === "skip" ? "用户跳过" : "仅拉取模式无法保留本机");
                     skipRel(rel, pullChoice2 === "skip" ? "用户跳过" : "仅拉取模式无法保留本机");
+                }
+                continue;
+            }
+            // 参考 Syncthing shortcutFile：两侧内容一致、仅远端元数据（权限/属主/扩展属性/mtime）变化时，
+            // 不搬运文件内容，直接就地更新本地元数据并推进基线。
+            if (!preview && localFs.applyMetadata && await sameContentForMetadataShortcut(rel, l, r)) {
+                const metaReason = "仅远端元数据变化,快捷更新本地元数据(不传内容)";
+                plan(rel, "pull", l, r, metaReason);
+                try {
+                    const st = await localFs.applyMetadata(localRoot, rel, {
+                        ...(Number.isFinite(Number(r.mtimeMs)) && Number(r.mtimeMs) > 0 ? {mtimeMs: Number(r.mtimeMs)} : {}),
+                        ...(syncPermissions && r.permissions !== undefined ? {permissions: r.permissions} : {}),
+                        ...(applyRemoteOwnership && r.ownership !== undefined ? {ownership: r.ownership} : {}),
+                        ...(effectiveCopyOwnershipFromParent ? {copyOwnershipFromParent: true} : {}),
+                        ...(applyRemoteXattrs && r.xattrs !== undefined ? {xattrs: r.xattrs} : {}),
+                        ...(scanLocalXattrs ? {xattrFilter: resolvedXattrFilter} : {}),
+                    });
+                    if (!st || (sizeKnown(l.size) && sizeKnown(st.size) && st.size !== l.size)) {
+                        throw new Error("元数据更新后文件大小不符");
+                    }
+                    report.pulled.push(rel);
+                    commit(rel, {
+                        size: sizeKnown(st.size) ? st.size : l.size,
+                        localMtime: st.mtimeMs,
+                        remoteSize: r.size,
+                        remoteMtime: r.mtimeMs,
+                        ...(l.hash ? {localHash: l.hash} : {}),
+                        ...(r.hash ? {remoteHash: r.hash} : {}),
+                        ...(syncPermissions && st.permissions !== undefined ? {localPermissions: st.permissions} : {}),
+                        ...(syncPermissions && r.permissions !== undefined ? {remotePermissions: r.permissions} : {}),
+                        ...(scanLocalOwnership && st.ownership !== undefined ? {localOwnership: st.ownership} : {}),
+                        ...(applyRemoteOwnership && r.ownership !== undefined ? {remoteOwnership: r.ownership} : {}),
+                        ...(scanLocalXattrs && st.xattrs !== undefined ? {localXattrs: st.xattrs} : {}),
+                        ...(applyRemoteXattrs && r.xattrs !== undefined ? {remoteXattrs: r.xattrs} : {}),
+                    });
+                    if (!preview) scheduleBaselineSave(plugin, baselineFlushMs);
+                    detailLog(taskId, "info", "pull:metadata-shortcut", `元数据快捷同步 ${rel}（内容一致，未传输文件内容）`, {
+                        rel,
+                        data: {大小: l.size, 权限: r.permissions, 属主: r.ownership ? "已更新" : "未变", 扩展属性: r.xattrs ? r.xattrs.length : 0},
+                    });
+                } catch (e) {
+                    if (isTransientSyncError(e)) throw e;
+                    skipRel(rel, `元数据快捷同步失败: ${(e as Error)?.message || e}`);
+                    // 不推进基线，下一轮继续重试（或回退为完整拉取）
+                    commit(rel, b || null);
                 }
                 continue;
             }
@@ -32114,6 +32224,267 @@ export async function lanSyncBlockVerify0838ForTest(): Promise<any> {
         }
     } catch (e: any) {
         record("block_verify_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.840 自检：仅远端元数据变化的快捷同步（参考 Syncthing shortcutFile / BlocksEqual 语义）。
+ * 覆盖：权限变化不传内容就地更新、扩展属性变化不传内容就地更新、大文件按块索引+远端块方案证明内容一致后更新、
+ * 快捷更新失败不推进基线并在下一轮成功重试。
+ */
+export async function lanSyncMetadataShortcut0840ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    const makeBytes = (len: number, seed: number): Uint8Array => {
+        const out = new Uint8Array(len);
+        let x = (seed || 1) >>> 0;
+        for (let i = 0; i < len; i++) {
+            x ^= x << 13; x >>>= 0;
+            x ^= x >>> 17; x ^= x << 5; x >>>= 0;
+            out[i] = x & 0xff;
+        }
+        return out;
+    };
+    type Entry = {bytes: Uint8Array; mtimeMs: number; hash?: string; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]};
+    const cloneEntry = (e: Entry): Entry => ({
+        bytes: e.bytes.slice(),
+        mtimeMs: e.mtimeMs,
+        ...(e.hash !== undefined ? {hash: e.hash} : {}),
+        ...(e.permissions !== undefined ? {permissions: e.permissions} : {}),
+        ...(e.ownership !== undefined ? {ownership: {...e.ownership}} : {}),
+        ...(e.xattrs !== undefined ? {xattrs: e.xattrs.map(x => ({...x}))} : {}),
+    });
+    const metaOf = (e: Entry, opts?: {scanOwnership?: boolean; scanXattrs?: boolean}): FileMeta => ({
+        size: e.bytes.length,
+        mtimeMs: e.mtimeMs,
+        permissions: e.permissions,
+        ...(e.hash ? {hash: e.hash} : {}),
+        ...(opts?.scanOwnership && e.ownership ? {ownership: {...e.ownership}} : {}),
+        ...(opts?.scanXattrs && e.xattrs ? {xattrs: e.xattrs.map(x => ({...x}))} : {}),
+    });
+    const createHarness = (initialLocal: Record<string, Entry>, initialRemote: Record<string, Entry>, opts: {
+        syncXattrs?: boolean;
+        blockIndexing?: boolean;
+    } = {}) => {
+        const localStore = new Map<string, Entry>();
+        const remoteStore = new Map<string, Entry>();
+        for (const [k, v] of Object.entries(initialLocal)) localStore.set(k, cloneEntry(v));
+        for (const [k, v] of Object.entries(initialRemote)) remoteStore.set(k, cloneEntry(v));
+        let applyCalls = 0;
+        let failApply = false;
+        let remoteReadCalls = 0;
+        let remoteRangeCalls = 0;
+        let localWriteCalls = 0;
+        const lastApplyOpts: any[] = [];
+        const blockHashCache = new Map<Uint8Array, string[]>();
+        const BS = 128 * 1024;
+        const localFs: SyncFs = {
+            async scan(_root: string, _allow?: any, _hints?: any, _onScan?: any, scanOpts?: any) {
+                const out: Record<string, FileMeta> = {};
+                for (const [rel, e] of localStore) out[rel] = metaOf(e, scanOpts);
+                return out;
+            },
+            async read() {
+                throw new Error("元数据快捷同步不应整文件读取本端内容");
+            },
+            async readRangeBytes(_root: string, rel: string, offset: number, length: number) {
+                const e = localStore.get(rel);
+                if (!e) throw new Error(`本地文件不存在:${rel}`);
+                const bytes = e.bytes.slice(offset, offset + length);
+                return {bytes, size: bytes.length, total: e.bytes.length};
+            },
+            async write() {
+                localWriteCalls++;
+                throw new Error("元数据快捷同步不应整文件写入");
+            },
+            async stat(_root: string, rel: string, scanOpts?: any) {
+                const e = localStore.get(rel);
+                return e ? metaOf(e, scanOpts) : null;
+            },
+            async remove(_root: string, rel: string) { return localStore.delete(rel); },
+            async applyMetadata(_root: string, rel: string, metaOpts: any) {
+                applyCalls++;
+                lastApplyOpts.push({...metaOpts});
+                if (failApply) throw new Error("模拟元数据更新失败");
+                const e = localStore.get(rel);
+                if (!e) throw new Error(`本地文件不存在:${rel}`);
+                if (metaOpts.permissions !== undefined) e.permissions = Number(metaOpts.permissions);
+                if (metaOpts.xattrs !== undefined) e.xattrs = metaOpts.xattrs.map((x: LanSyncXattr) => ({...x}));
+                if (metaOpts.ownership !== undefined) e.ownership = {...metaOpts.ownership};
+                if (Number.isFinite(Number(metaOpts.mtimeMs)) && Number(metaOpts.mtimeMs) > 0) e.mtimeMs = Number(metaOpts.mtimeMs);
+                return metaOf(e);
+            },
+        } as unknown as SyncFs;
+        const remote: RemoteFs = {
+            async list() {
+                const out: Record<string, FileMeta> = {};
+                for (const [rel, e] of remoteStore) out[rel] = metaOf(e, {scanOwnership: true, scanXattrs: true});
+                return out;
+            },
+            async stat(rel: string) {
+                const e = remoteStore.get(rel);
+                return e ? metaOf(e, {scanOwnership: true, scanXattrs: true}) : null;
+            },
+            async read() { remoteReadCalls++; throw new Error("元数据快捷同步不应读取远端内容"); },
+            async write() { throw new Error("仅拉取不应写远端"); },
+            async remove() { throw new Error("仅拉取不应删远端"); },
+            async readRange() { remoteRangeCalls++; throw new Error("元数据快捷同步不应请求远端分片"); },
+            async readBlocks(rel: string) {
+                const e = remoteStore.get(rel);
+                if (!e) return null;
+                let hs = blockHashCache.get(e.bytes);
+                if (!hs) {
+                    hs = await computeLanBlockHashesFromBytes(e.bytes, BS);
+                    blockHashCache.set(e.bytes, hs);
+                }
+                return {size: e.bytes.length, blockSize: BS, hashes: hs.slice()};
+            },
+        } as unknown as RemoteFs;
+        const fakePlugin: any = {loadData: async () => null, saveData: async () => true, config: {lanSyncTasks: "[]"}};
+        const run = async (taskId: string): Promise<any> => {
+            const report = await runThreeWaySync(fakePlugin, {
+                taskId,
+                localRoot: `/mem-metadata-shortcut-${taskId}`,
+                localFs,
+                remote,
+                remoteIdentity: `mem://metadata-shortcut-0840-${taskId}`,
+                direction: "pull",
+                rules: {includeRules: "", excludeRules: ""},
+                blockIndexing: opts.blockIndexing !== false,
+                blockPulling: true,
+                crossFolderBlockReuse: false,
+                syncXattrs: opts.syncXattrs === true,
+                sendXattrs: opts.syncXattrs === true,
+            });
+            return {report};
+        };
+        return {
+            run, localStore, remoteStore, lastApplyOpts,
+            setFailApply: (v: boolean) => { failApply = v; },
+            stats: () => ({applyCalls, remoteReadCalls, remoteRangeCalls, localWriteCalls}),
+        };
+    };
+    try {
+        const H1 = "sha256:" + "1".repeat(64);
+        const T0 = 1700005000000;
+        // 1) 仅远端权限变化：内容哈希一致 -> 就地感知权限，不读/写内容
+        {
+            const tag = `lan-sync-meta-0840-perm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const bytes = new TextEncoder().encode("metadata-shortcut-permission");
+            const l: Entry = {bytes, mtimeMs: T0, hash: H1, permissions: 0o644};
+            const r: Entry = {bytes, mtimeMs: T0, hash: H1, permissions: 0o600};
+            const h = createHarness({"perm.md": l}, {"perm.md": r});
+            const fakePlugin: any = {loadData: async () => null, saveData: async () => true, config: {lanSyncTasks: "[]"}};
+            try {
+                await seedLanSyncBaselineForTest(fakePlugin, tag, {"perm.md": {
+                    size: bytes.length, localMtime: T0, remoteSize: bytes.length, remoteMtime: T0,
+                    localHash: H1, remoteHash: H1, localPermissions: 0o644, remotePermissions: 0o644,
+                }});
+                const r1 = await h.run(tag);
+                const st = h.stats();
+                const entry = h.localStore.get("perm.md")!;
+                const reason = (r1.report.plan || []).find((p: any) => p.path === "perm.md")?.reason || "";
+                record("metadata_only_permission_change_applies_without_content_transfer",
+                    r1.report.pulled.includes("perm.md") && entry.permissions === 0o600
+                    && st.applyCalls === 1 && st.remoteReadCalls === 0 && st.remoteRangeCalls === 0 && st.localWriteCalls === 0
+                    && String(reason).includes("元数据"),
+                    JSON.stringify({pulled: r1.report.pulled, skipped: r1.report.skipped, entryPermissions: entry.permissions,
+                        stats: st, reason}));
+            } finally {
+                try { await clearSyncBaseline(fakePlugin, tag); } catch { /* 忽略 */ }
+            }
+        }
+        // 2) 仅远端扩展属性变化：内容哈希一致 -> 就地更新 xattrs，不读/写内容
+        {
+            const tag = `lan-sync-meta-0840-xattr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const bytes = new TextEncoder().encode("metadata-shortcut-xattr");
+            const oldX: LanSyncXattr[] = [{name: "user.tag", value: "YQ=="}];
+            const newX: LanSyncXattr[] = [{name: "user.tag", value: "Yg=="}];
+            const l: Entry = {bytes, mtimeMs: T0, hash: H1, permissions: 0o644, xattrs: oldX};
+            const r: Entry = {bytes, mtimeMs: T0, hash: H1, permissions: 0o644, xattrs: newX};
+            const h = createHarness({"xattr.md": l}, {"xattr.md": r}, {syncXattrs: true});
+            const fakePlugin: any = {loadData: async () => null, saveData: async () => true, config: {lanSyncTasks: "[]"}};
+            try {
+                await seedLanSyncBaselineForTest(fakePlugin, tag, {"xattr.md": {
+                    size: bytes.length, localMtime: T0, remoteSize: bytes.length, remoteMtime: T0,
+                    localHash: H1, remoteHash: H1, localPermissions: 0o644, remotePermissions: 0o644,
+                    localXattrs: oldX, remoteXattrs: oldX,
+                }});
+                const r1 = await h.run(tag);
+                const st = h.stats();
+                const entry = h.localStore.get("xattr.md")!;
+                const gotX = (entry.xattrs || []).find(x => x.name === "user.tag")?.value;
+                record("metadata_only_xattr_change_applies_without_content_transfer",
+                    r1.report.pulled.includes("xattr.md") && gotX === "Yg=="
+                    && st.applyCalls === 1 && st.remoteReadCalls === 0 && st.remoteRangeCalls === 0 && st.localWriteCalls === 0,
+                    JSON.stringify({pulled: r1.report.pulled, skipped: r1.report.skipped, gotX, stats: st}));
+            } finally {
+                try { await clearSyncBaseline(fakePlugin, tag); } catch { /* 忽略 */ }
+            }
+        }
+        // 3) 大文件无整文件哈希：本端块索引与远端块方案一致 -> 仅更新权限走元数据快捷路径
+        {
+            const tag = `lan-sync-meta-0840-large-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const fileSize = HASH_MAX_BYTES + 1024;
+            const bytes = makeBytes(fileSize, 0x8401);
+            const l: Entry = {bytes, mtimeMs: T0, permissions: 0o644};
+            const r: Entry = {bytes: bytes.slice(), mtimeMs: T0, permissions: 0o600};
+            const h = createHarness({"large.bin": l}, {"large.bin": r}, {blockIndexing: true});
+            const fakePlugin: any = {loadData: async () => null, saveData: async () => true, config: {lanSyncTasks: "[]"}};
+            try {
+                await seedLanSyncBaselineForTest(fakePlugin, tag, {"large.bin": {
+                    size: fileSize, localMtime: T0, remoteSize: fileSize, remoteMtime: T0,
+                    localPermissions: 0o644, remotePermissions: 0o644,
+                }});
+                const r1 = await h.run(tag);
+                const st = h.stats();
+                const entry = h.localStore.get("large.bin")!;
+                record("large_file_metadata_only_change_uses_block_plan_equality",
+                    r1.report.pulled.includes("large.bin") && entry.permissions === 0o600
+                    && st.applyCalls === 1 && st.remoteReadCalls === 0 && st.remoteRangeCalls === 0 && st.localWriteCalls === 0,
+                    JSON.stringify({pulled: r1.report.pulled, skipped: r1.report.skipped, entryPermissions: entry.permissions,
+                        stats: st, fileSize}));
+            } finally {
+                try { await clearSyncBaseline(fakePlugin, tag); } catch { /* 忽略 */ }
+            }
+        }
+        // 4) 快捷更新失败不推进基线：下一轮恢复后仍会重试成功
+        {
+            const tag = `lan-sync-meta-0840-retry-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const bytes = new TextEncoder().encode("metadata-shortcut-retry");
+            const l: Entry = {bytes, mtimeMs: T0, hash: H1, permissions: 0o644};
+            const r: Entry = {bytes, mtimeMs: T0, hash: H1, permissions: 0o600};
+            const h = createHarness({"retry.md": l}, {"retry.md": r});
+            const fakePlugin: any = {loadData: async () => null, saveData: async () => true, config: {lanSyncTasks: "[]"}};
+            try {
+                await seedLanSyncBaselineForTest(fakePlugin, tag, {"retry.md": {
+                    size: bytes.length, localMtime: T0, remoteSize: bytes.length, remoteMtime: T0,
+                    localHash: H1, remoteHash: H1, localPermissions: 0o644, remotePermissions: 0o644,
+                }});
+                h.setFailApply(true);
+                const r1 = await h.run(tag);
+                const st1 = h.stats();
+                const skipped1 = (r1.report.skipped || []).find((x: string) => x.includes("retry.md"));
+                const afterFail = h.localStore.get("retry.md")!.permissions;
+                h.setFailApply(false);
+                const r2 = await h.run(tag);
+                const st2 = h.stats();
+                const afterRetry = h.localStore.get("retry.md")!.permissions;
+                record("metadata_shortcut_failure_keeps_baseline_and_retries",
+                    !r1.report.pulled.includes("retry.md") && !!skipped1 && skipped1.includes("元数据快捷同步失败")
+                    && afterFail === 0o644 && st1.applyCalls === 1 && st1.remoteReadCalls === 0 && st1.localWriteCalls === 0
+                    && r2.report.pulled.includes("retry.md") && afterRetry === 0o600 && st2.applyCalls === 2,
+                    JSON.stringify({firstPulled: r1.report.pulled, firstSkipped: r1.report.skipped, afterFail,
+                        secondPulled: r2.report.pulled, afterRetry, st1, st2}));
+            } finally {
+                try { await clearSyncBaseline(fakePlugin, tag); } catch { /* 忽略 */ }
+            }
+        }
+    } catch (e: any) {
+        record("metadata_shortcut_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
 }
