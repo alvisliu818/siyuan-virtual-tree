@@ -2420,13 +2420,13 @@ function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
         // 根锚定模式统一去掉开头 "/" 后按完整相对路径匹配
         const forms = new Set<string>();
         if (dirPattern) {
+            // 与 Syncthing parseIgnoreFile 一致：尾部 / 先展开为 /**，parseLine 只生成子树模式，
+            // 不再额外加入裸目录名（否则 "foo/" 会误匹配同名文件 foo，违背 TestIssue3639）。
+            // 目录剪枝所需的目录候选 "foo/" 由 matchLanIgnoreRules 的 isDir 尾斜杠候选匹配 foo/** 的
+            // 空内容形式（"foo/"）完成，这样只影响 isDir=true 的目录，不影响同名普通文件。
             forms.add(`${line}/**`);
             if (!anchored) {
                 forms.add(`**/${line}/**`);
-                forms.add(line);
-                forms.add(`**/${line}`);
-            } else {
-                forms.add(line);
             }
         } else if (line.endsWith("/**")) {
             forms.add(line);
@@ -31395,6 +31395,108 @@ export async function lanSyncIgnoreRuneMatch0795ForTest(): Promise<any> {
             };
             rec("ascii_cjk_and_dir_wildcards_unchanged",
                 r.intlQ === true && r.intlClass === true && r.dir === true && r.ignoreException === false, r);
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+/** 0.6.796：尾部 / 规则只匹配目录子树，不再匹配同名普通文件（对齐 Syncthing TestIssue3639）。 */
+export async function lanSyncIgnoreTrailingSlash0796ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const detail = (raw: string, rel: string, isDir = false) => compileSyncthingIgnoreDetail(raw)(rel, isDir);
+    const ins = (raw: string, rel: string, isDir = false) => inspectLanIgnorePath(raw, rel, isDir);
+    try {
+        {
+            const r = {same: detail("foo/", "foo").ignored, txt: detail("foo/", "foo.txt").ignored};
+            rec("trailing_slash_does_not_match_same_name_file", r.same === false && r.txt === false, r);
+        }
+        {
+            const r = {nested: detail("foo/", "a/foo").ignored, deep: detail("foo/", "a/b/foo").ignored};
+            rec("trailing_slash_does_not_match_nested_same_name_file", r.nested === false && r.deep === false, r);
+        }
+        {
+            const r = {
+                child: detail("foo/", "foo/bar").ignored,
+                deep: detail("foo/", "foo/bar/baz.txt").ignored,
+                nested: detail("foo/", "a/foo/bar").ignored,
+            };
+            rec("trailing_slash_matches_directory_descendants",
+                r.child === true && r.deep === true && r.nested === true, r);
+        }
+        {
+            const r = {
+                dir: detail("foo/", "foo", true),
+                child: detail("foo/", "foo/bar", true),
+                file: detail("foo/", "foo", false).ignored,
+            };
+            rec("trailing_slash_keeps_directory_candidate_for_pruning",
+                r.dir.ignored === true && r.dir.canSkipDir === true && r.child.ignored === true && r.file === false, r);
+        }
+        {
+            const r = {
+                rootFile: detail("/foo/", "foo").ignored,
+                nestedFile: detail("/foo/", "a/foo").ignored,
+                child: detail("/foo/", "foo/x").ignored,
+                nestedChild: detail("/foo/", "a/foo/x").ignored,
+            };
+            rec("anchored_trailing_slash_only_matches_root_subtree",
+                r.rootFile === false && r.nestedFile === false && r.child === true && r.nestedChild === false, r);
+        }
+        {
+            const r = {
+                file: detail("**/foo/", "foo").ignored,
+                nestedFile: detail("**/foo/", "a/foo").ignored,
+                child: detail("**/foo/", "a/foo/x").ignored,
+                dir: detail("**/foo/", "a/foo", true).ignored,
+            };
+            rec("trailing_slash_globstar_prefix_keeps_file_unmatched",
+                r.file === false && r.nestedFile === false && r.child === true && r.dir === true, r);
+        }
+        {
+            const task = {includeRules: "", excludeRules: "cache/\n*.tmp", ignoreSyntax: "glob" as const};
+            const r = {
+                sameFile: relPathAllowed(task, "cache"),
+                dir: relPathAllowed(task, "cache/"),
+                child: relPathAllowed(task, "cache/a.txt"),
+                tmp: relPathAllowed(task, "other/x.tmp"),
+                safe: relPathAllowed(task, "cache2"),
+            };
+            rec("rel_path_allowed_trailing_slash_preserves_same_name_file",
+                r.sameFile === true && r.dir === false && r.child === false && r.tmp === false && r.safe === true, r);
+        }
+        {
+            const allow = buildLanRuleAllow("", "cache/\n*.tmp", "glob");
+            const r = {
+                sameFile: allow("cache"),
+                dir: allow("cache/"),
+                child: allow("cache/a.txt"),
+                tmp: allow("other/x.tmp"),
+                safe: allow("cache2/keep.txt"),
+            };
+            rec("build_rule_allow_trailing_slash_preserves_same_name_file",
+                r.sameFile === true && r.dir === false && r.child === false && r.tmp === false && r.safe === true, r);
+        }
+        {
+            const raw = "!cache/keep.txt\ncache/";
+            const keep = ins(raw, "cache/keep.txt");
+            const other = ins(raw, "cache/other.txt");
+            const same = ins(raw, "cache");
+            const r = {keep: keep.ignored, keepRaw: keep.matched?.raw, other: other.ignored, otherRaw: other.matched?.raw, same: same.ignored};
+            rec("trailing_slash_negation_order_preserved",
+                r.keep === false && r.keepRaw === "!cache/keep.txt" && r.other === true && r.otherRaw === "cache/" && r.same === false, r);
+        }
+        {
+            const r = {
+                bar: detail("foo/", "foo/bar").ignored,
+                foo: detail("foo/", "foo").ignored,
+                dir: detail("/cache/", "cache", true).ignored,
+                ext: detail("/cache/", "cache.bak").ignored,
+            };
+            rec("trailing_slash_matches_go_test_issue3639_matrix",
+                r.bar === true && r.foo === false && r.dir === true && r.ext === false, r);
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));

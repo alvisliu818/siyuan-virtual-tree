@@ -406,6 +406,7 @@ import {lanSyncIgnoreCaseFold0792ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreFirstMatch0793ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreSkipDir0794ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreRuneMatch0795ForTest} from "./api/lan-sync";
+import {lanSyncIgnoreTrailingSlash0796ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
 import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
@@ -15357,6 +15358,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async lanSyncIgnoreRuneMatch0795ForTestHook(): Promise<any> {
         /** 测试用：0.6.795 忽略规则 glob 的 ? / 字符类 / 范围按 Unicode 码点匹配（gobwas/glob rune 语义）。 */
         const h = await lanSyncIgnoreRuneMatch0795ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
+    }
+    async lanSyncIgnoreTrailingSlash0796ForTestHook(): Promise<any> {
+        /** 测试用：0.6.796 尾部 / 规则只匹配目录子树，不匹配同名普通文件（Syncthing TestIssue3639）。 */
+        const h = await lanSyncIgnoreTrailingSlash0796ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
     }

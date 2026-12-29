@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.796",
+        title: "忽略规则尾斜杠只匹配目录子树",
+        body: [
+            "- 参考 Syncthing lib/ignore/ignore_test.go TestIssue3639 与 ignore.go parseIgnoreFile/parseLine：尾部 / 规则先展开为 /**，parseLine 只生成子树模式，不生成裸目录名；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 无新增可迁移代码提交",
+            "- 修复：src/api/lan-sync.ts 的 compileLanIgnoreRules 在 dirPattern 分支只保留 目录/**（非锚定再加 **/目录/**），移除此前额外添加的裸目录名与 **/目录名 形式；此前 foo/ 会误忽略同名普通文件 foo、嵌套同名文件 a/foo、以及锚定 /foo/ 的根目录同名文件",
+            "- 行为：foo/ 只匹配 foo/bar、foo/bar/baz.txt、a/foo/bar；不匹配文件 foo、foo.txt、a/foo；目录候选 foo/（isDir=true）仍由 foo/** 匹配空子树内容 foo/ 而忽略，CanSkipDir=true 保持目录剪枝；/foo/ 仅匹配根锚定子树，**/foo/ 仅匹配任意层 foo 目录下的内容；首条命中与 !cache/keep.txt 例外顺序保持",
+            "- 测试钩子：新增 lanSyncIgnoreTrailingSlash0796ForTestHook（两端各 10 项：trailing_slash_does_not_match_same_name_file、trailing_slash_does_not_match_nested_same_name_file、trailing_slash_matches_directory_descendants、trailing_slash_keeps_directory_candidate_for_pruning、anchored_trailing_slash_only_matches_root_subtree、trailing_slash_globstar_prefix_keeps_file_unmatched、rel_path_allowed_trailing_slash_preserves_same_name_file、build_rule_allow_trailing_slash_preserves_same_name_file、trailing_slash_negation_order_preserved、trailing_slash_matches_go_test_issue3639_matrix）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有忽略规则加载/扫描/匹配、Unicode 码点通配、首条命中、CanSkipDir、XattrFilter、局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.795",
         title: "忽略规则 glob 单字符通配按 Unicode 码点匹配",
         body: [
