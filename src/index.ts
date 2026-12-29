@@ -419,7 +419,7 @@ import {lanSyncIgnoreAutoCaseFold0805ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreParseErrorAtomic0806ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreNativeUnicode0807ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreGlobstar0808ForTest} from "./api/lan-sync";
-import {lanSyncIgnoreGlobstar0809ForTest, lanSyncIgnoreEmptyBrace0810ForTest, lanSyncIgnoreExactGlob0811ForTest, lanSyncStignoreIncludeCycleAbsolute0812ForTest, lanSyncFoldUnicode0813ForTest, lanSyncXattrFilterEntries0814ForTest, lanSyncGoUnicode0815ForTest} from "./api/lan-sync";
+import {lanSyncIgnoreGlobstar0809ForTest, lanSyncIgnoreEmptyBrace0810ForTest, lanSyncIgnoreExactGlob0811ForTest, lanSyncStignoreIncludeCycleAbsolute0812ForTest, lanSyncFoldUnicode0813ForTest, lanSyncXattrFilterEntries0814ForTest, lanSyncGoUnicode0815ForTest, lanSyncZeroByteCompletion0817ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
 import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
@@ -15469,6 +15469,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async lanSyncGoUnicode0815ForTestHook(): Promise<any> {
         /** 测试用：0.6.815 Syncthing Go x/text Unicode NFC/NFD 规范化表差异对齐。 */
         const h = await lanSyncGoUnicode0815ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
+    }
+    async lanSyncZeroByteCompletion0817ForTestHook(): Promise<any> {
+        /** 测试用：0.6.817 Syncthing c9236b1ad 零字节待处理项完成度语义（needBytes=0 且有项时为 95%）。 */
+        const h = await lanSyncZeroByteCompletion0817ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
     }

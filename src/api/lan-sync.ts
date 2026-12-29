@@ -5179,14 +5179,16 @@ export function collectLanRemotePlannedPaths(input: {
     return out;
 }
 
-/** 计算文件夹完成度百分比（参考 Syncthing FolderCompletion.setCompletionPct / Android LocalCompletion）：
- *  空全局（0 字节）或无待处理字节时视为 100%；仅剩待处理项且没有字节可算时按 Syncthing 的 95% 处理。 */
+/** 计算文件夹完成度百分比（参考 Syncthing FolderCompletion.setCompletionPct / Android LocalCompletion，并同步 c9236b1ad）：
+ *  没有待处理项（needItems=0）时为 100%；只要还有待处理项但无需传输字节（零字节文件/删除/仅剩条目），即使全局字节为 0 也按 95% 处理；
+ *  其余按 (全局字节 - 还需字节) / 全局字节 向下取整。 */
 export function lanSyncCompletionPercent(globalBytes: number, needBytes: number, needItems = 0): number {
     const global = Math.max(0, Number(globalBytes) || 0);
     const need = Math.max(0, Number(needBytes) || 0);
-    if (global <= 0) return 100;
-    if (need <= 0) return needItems > 0 ? 95 : 100;
-    if (need > global) return 0;
+    const items = Math.max(0, Math.floor(Number(needItems) || 0));
+    if (items <= 0) return 100;
+    if (need <= 0) return 95;
+    if (global <= 0 || need > global) return 0;
     return Math.max(0, Math.min(100, Math.floor(((global - need) / global) * 100)));
 }
 
@@ -35455,6 +35457,46 @@ export function lanSyncXattrFilterEntries0814ForTest(): any {
                 && r.malformedStillNotCount === true
                 && r.defaults[0] === 1024 && r.defaults[1] === 4096, r);
         }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+/** 测试用：0.6.817 Syncthing c9236b1ad 零字节待处理项完成度（needTotalItems>0 且 needBytes=0 时为 95%，不再因 globalBytes=0 误报 100%）。 */
+export function lanSyncZeroByteCompletion0817ForTest(): any {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const pct = lanSyncCompletionPercent;
+    const stats = (local: Record<string, {size?: number}>, remote: Record<string, {size?: number}>, planned: string[], remotePlanned: string[] = []): any =>
+        computeLanSyncSummaryStats(local, remote, planned, 0, [], [], [], remotePlanned);
+    try {
+        rec("empty_no_need_is_100", pct(0, 0, 0) === 100 && pct(100, 0, 0) === 100, {a: pct(0, 0, 0), b: pct(100, 0, 0)});
+        rec("zero_global_with_items_is_95", pct(0, 0, 1) === 95 && pct(0, 0, 3) === 95, {one: pct(0, 0, 1), three: pct(0, 0, 3)});
+        rec("zero_need_with_items_is_95", pct(100, 0, 1) === 95 && pct(1024, 0, 2) === 95, {a: pct(100, 0, 1), b: pct(1024, 0, 2)});
+        rec("needs_bytes_keeps_ratio", pct(100, 25, 1) === 75 && pct(100, 100, 1) === 0 && pct(100, 1, 1) === 99,
+            {a: pct(100, 25, 1), b: pct(100, 100, 1), c: pct(100, 1, 1)});
+        rec("invalid_need_items_is_100", pct(0, 0, -3) === 100 && pct(0, 0, NaN) === 100, {a: pct(0, 0, -3), b: pct(0, 0, NaN)});
+        rec("zero_byte_file_pending_summary_is_95", (() => {
+            const r = stats({}, {"empty.md": {size: 0}}, ["empty.md"]);
+            return r.needFiles === 1 && r.needBytes === 0 && r.completion === 95;
+        })(), stats({}, {"empty.md": {size: 0}}, ["empty.md"]));
+        rec("zero_byte_delete_pending_summary_is_95", (() => {
+            const r = stats({"old.md": {size: 0}}, {}, ["old.md"]);
+            return r.needFiles === 1 && r.needBytes === 0 && r.completion === 95;
+        })(), stats({"old.md": {size: 0}}, {}, ["old.md"]));
+        rec("zero_byte_synced_summary_is_100", (() => {
+            const r = stats({"empty.md": {size: 0}}, {"empty.md": {size: 0}}, []);
+            return r.needFiles === 0 && r.completion === 100;
+        })(), stats({"empty.md": {size: 0}}, {"empty.md": {size: 0}}, []));
+        rec("remote_zero_byte_pending_completion_is_95", (() => {
+            const r = stats({}, {"empty.md": {size: 0}}, [], ["empty.md"]);
+            return r.remoteNeedFiles === 1 && r.remoteNeedBytes === 0 && r.remoteCompletion === 95;
+        })(), stats({}, {"empty.md": {size: 0}}, [], ["empty.md"]));
+        rec("mixed_zero_and_data_only_data_ratio", (() => {
+            const r = stats({"a.bin": {size: 100}, "empty.md": {size: 0}}, {}, ["a.bin", "empty.md"]);
+            return r.needFiles === 2 && r.needBytes === 100 && r.completion === 0;
+        })(), stats({"a.bin": {size: 100}, "empty.md": {size: 0}}, {}, ["a.bin", "empty.md"]));
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));
     }

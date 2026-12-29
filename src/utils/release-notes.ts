@@ -255,6 +255,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.817",
+        title: "零字节待处理项完成度对齐 95%",
+        body: [
+            "参考 Syncthing c9236b1ad（chore: stop treating dirs as having size 128 (#10750)）对 GUI syncPercentage 的调整：先判断 needTotalItems === 0 返回 100%；只要 needBytes == 0 且 needTotalItems > 0（零字节文件、删除、目录/符号链接等无需传输字节的待处理项）就返回 95%；移除 globalBytes == 0 直接返回 100% 的旧捷径。复核 Syncthing 本地 3875bc416/远端 3660f2d62、Syncthing Android 本地 581a252f/远端 41437745、LocalSend 本地 c9c3e3fc/远端 0ec50e58 无其他新增可迁移代码提交",
+            "修复前问题：src/api/lan-sync.ts 的 lanSyncCompletionPercent 先判断 global <= 0 就返回 100%，导致全局字节为 0 但仍有零字节文件或删除待处理时，computeLanSyncSummaryStats 的 completion/remoteCompletion、文件夹状态快照、对端/设备完成度、诊断文本与指标误报 100% 已完成；对端零字节待处理项还会被设备完成度汇总当作已完成项过滤",
+            "实现：lanSyncCompletionPercent 先归一 needItems 且无待处理项返回 100%；有待处理项但 needBytes <= 0 时统一返回 95%（不再受 globalBytes=0 影响）；globalBytes <= 0 或 needBytes > globalBytes 返回 0；其余继续按 (globalBytes - needBytes) / globalBytes 向下取整。computeLanSyncSummaryStats 已透传 needFiles 与 remoteNeedFiles，零字节文件、删除和仅条目待处理及其对端完成度统一得到 95%；真正全部同步完成仍为 100%",
+            "边界：有字节待处理保持原比例（global=100/need=25→75、need=100→0、need=1→99）；空目录/无可处理项保持 100%；负数或 NaN 待处理项数按 0 处理；有字节但 globalBytes 缺失或 need>global 时返回 0 不再误报 100%",
+            "测试与范围：新增 lanSyncZeroByteCompletion0817ForTestHook（两端各 10 项：empty_no_need_is_100、zero_global_with_items_is_95、zero_need_with_items_is_95、needs_bytes_keeps_ratio、invalid_need_items_is_100、zero_byte_file_pending_summary_is_95、zero_byte_delete_pending_summary_is_95、zero_byte_synced_summary_is_100、remote_zero_byte_pending_completion_is_95、mixed_zero_and_data_only_data_ratio）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.816",
         title: "移动端第三方互传大文件分片 Blob 上传（解除 64MB 限制）",
         body: [
