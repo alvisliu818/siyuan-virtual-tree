@@ -656,6 +656,7 @@ import {
     lanTempUploadClose0759ForTest,
     lanTempV3NonceUrlSafe0761ForTest,
     lanTempErrorShape0762ForTest,
+    lanTempFileDto0765ForTest,
     lanTempV2V3Envelope0764ForTest,
     lanTempV3RegisterWire0763ForTest,
     handleLanTempRequest,
@@ -15189,6 +15190,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.764 LocalSend v2 RegisterDtoV2 / prepare-upload info 与 v3 NonceRequest 入站校验。 */
     async lanTempV2V3Envelope0764ForTestHook(): Promise<any> {
         const map = await lanTempV2V3Envelope0764ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
+    }
+
+    /** 测试用：0.6.765 LocalSend v2 prepare-upload FileDto 入站 DTO 校验。 */
+    async lanTempFileDto0765ForTestHook(): Promise<any> {
+        const map = await lanTempFileDto0765ForTest();
         const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
         return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }

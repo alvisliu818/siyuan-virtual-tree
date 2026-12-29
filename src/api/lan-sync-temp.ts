@@ -9221,6 +9221,26 @@ export function validateLocalSendV2RegisterEnvelope(body: any): {ok: true} | {ok
     return {ok: true};
 }
 
+/** 0.6.765：对应 LocalSend v2 model/transfer.rs `FileDto`，必填 id/fileName/fileType 为 string、size 为 u64 非负整数；sha256/preview 为 string 或 null，metadata 为对象或 null 且 modified/accessed 为 string 或 null；未知字段忽略。 */
+export function validateLocalSendFileDtoEnvelope(dto: any): {ok: true} | {ok: false; error: string} {
+    const invalid = {ok: false as const, error: LOCALSEND_INVALID_JSON_BODY};
+    if (!isPlainRecord(dto)) return invalid;
+    if (typeof dto.id !== "string" || typeof dto.fileName !== "string" || typeof dto.fileType !== "string") return invalid;
+    if (typeof dto.size !== "number" || !Number.isFinite(dto.size) || !Number.isInteger(dto.size) || dto.size < 0) return invalid;
+    for (const key of ["sha256", "preview"]) {
+        const v = dto[key];
+        if (v !== undefined && v !== null && typeof v !== "string") return invalid;
+    }
+    if (dto.metadata !== undefined && dto.metadata !== null) {
+        if (!isPlainRecord(dto.metadata)) return invalid;
+        for (const key of ["modified", "accessed"]) {
+            const v = dto.metadata[key];
+            if (v !== undefined && v !== null && typeof v !== "string") return invalid;
+        }
+    }
+    return {ok: true};
+}
+
 /** 0.6.764：对应 LocalSend v3 dto.rs `NonceRequest`，要求对象且 nonce 为 string，否则 400 Invalid JSON body。 */
 export function validateLocalSendV3NonceEnvelope(body: any): {ok: true} | {ok: false; error: string} {
     if (!isPlainRecord(body) || typeof body.nonce !== "string") return {ok: false, error: LOCALSEND_INVALID_JSON_BODY};
@@ -9253,22 +9273,10 @@ export function validateLocalSendPrepareUploadEnvelope(body: any): LocalSendPrep
             return {ok: false, status: 400, error: "文件编号无效"};
         }
         const dto = sourceFiles[fid];
-        if (!isPlainRecord(dto)) return {ok: false, status: 400, error: `文件信息无效: ${fid}`};
-        const rawName = dto.fileName !== undefined ? dto.fileName : dto.file_name;
-        if (rawName !== undefined && typeof rawName !== "string") {
-            return {ok: false, status: 400, error: `文件名类型无效: ${fid}`};
-        }
-        if (typeof rawName === "string" && rawName.length > LOCALSEND_FILE_NAME_MAX_CHARS) {
+        // 0.6.765：FileDto 在 serde 反序列化阶段即要求 id/fileName/fileType 为必填字符串、size 为非负整数，可选字段类型不符同样返回 Invalid JSON body。
+        if (!validateLocalSendFileDtoEnvelope(dto).ok) return invalidJson;
+        if (dto.fileName.length > LOCALSEND_FILE_NAME_MAX_CHARS) {
             return {ok: false, status: 400, error: `文件名过长: ${fid}`};
-        }
-        if (dto.metadata !== undefined && !isPlainRecord(dto.metadata)) {
-            return {ok: false, status: 400, error: `文件元信息格式无效: ${fid}`};
-        }
-        if (typeof dto.size !== "number" || !Number.isFinite(dto.size) || !Number.isInteger(dto.size) || dto.size < 0) {
-            return {ok: false, status: 400, error: `文件大小无效: ${typeof rawName === "string" && rawName ? rawName : fid}`};
-        }
-        if (dto.fileType !== undefined && typeof dto.fileType !== "string") {
-            return {ok: false, status: 400, error: `文件类型无效: ${fid}`};
         }
         rawFiles[fid] = dto;
     }
@@ -12094,6 +12102,128 @@ export async function lanTempV2V3Envelope0764ForTest(): Promise<Record<string, b
             const nonceValid = await invoke("POST", "/api/localsend/v3/nonce", JSON.stringify({nonce: "A".repeat(43)}));
             map.handler_v3_nonce_accepts_valid_nonce = nonceValid.code === 200
                 && typeof nonceValid.data?.nonce === "string" && /^[A-Za-z0-9_-]{43}$/.test(nonceValid.data.nonce);
+        }
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
+/** 0.6.765：LocalSend v2 prepare-upload FileDto 入站 DTO 校验测试钩子（纯函数两端共用，桌面追加真实 handler 校验）。 */
+export async function lanTempFileDto0765ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    try {
+        const baseInfo = {alias: "A", version: "2.2", fingerprint: "FP", port: 53317, protocol: "http"};
+        const baseFile = {id: "f1", fileName: "a.txt", size: 1, fileType: "text/plain"};
+        map.file_dto_accepts_minimal_required = validateLocalSendFileDtoEnvelope(baseFile).ok === true;
+        map.file_dto_accepts_optional_nulls_unknown_fields = validateLocalSendFileDtoEnvelope({
+            ...baseFile, sha256: null, preview: null, metadata: null, extra: 1,
+        }).ok === true && validateLocalSendFileDtoEnvelope({
+            ...baseFile, sha256: "abc", preview: "", metadata: {modified: null, accessed: null, lastModified: 123},
+        }).ok === true && validateLocalSendFileDtoEnvelope({
+            ...baseFile, metadata: {modified: "2024-01-01T00:00:00Z", accessed: "bad", extraMeta: true},
+        }).ok === true;
+        map.file_dto_accepts_empty_strings_and_zero_size = validateLocalSendFileDtoEnvelope({
+            id: "", fileName: "", size: 0, fileType: "",
+        }).ok === true;
+        const badFiles: any[] = [null, undefined, [], ["x"], "x", 1, true];
+        map.file_dto_rejects_non_object = badFiles.every(dto => {
+            const r = validateLocalSendFileDtoEnvelope(dto);
+            return r.ok === false && r.error === "Invalid JSON body";
+        });
+        const requiredMutators: Array<(d: Record<string, any>) => void> = [
+            d => { delete d.id; }, d => { d.id = 1; },
+            d => { delete d.fileName; }, d => { d.fileName = null; },
+            d => { delete d.fileType; }, d => { d.fileType = {}; },
+            d => { delete d.size; },
+        ];
+        map.file_dto_rejects_missing_or_wrong_required = requiredMutators.every(mutate => {
+            const dto: Record<string, any> = {...baseFile};
+            mutate(dto);
+            const r = validateLocalSendFileDtoEnvelope(dto);
+            return r.ok === false && r.error === "Invalid JSON body";
+        });
+        const legacyName = {...baseFile};
+        delete (legacyName as any).fileName;
+        (legacyName as any).file_name = "a.txt";
+        map.file_dto_rejects_snake_case_file_name_only = validateLocalSendFileDtoEnvelope(legacyName).ok === false;
+        map.file_dto_rejects_invalid_size = [-1, 1.5, "1", null, true, NaN, Infinity].every(size => {
+            const r = validateLocalSendFileDtoEnvelope({...baseFile, size});
+            return r.ok === false && r.error === "Invalid JSON body";
+        });
+        map.file_dto_rejects_wrong_sha256_or_preview_types = [1, true, {}, []].every(sha256 => {
+            const r = validateLocalSendFileDtoEnvelope({...baseFile, sha256});
+            return r.ok === false && r.error === "Invalid JSON body";
+        }) && [1, true, {}, []].every(preview => {
+            const r = validateLocalSendFileDtoEnvelope({...baseFile, preview});
+            return r.ok === false && r.error === "Invalid JSON body";
+        });
+        map.file_dto_rejects_wrong_metadata_and_timestamp_types = ["x", [], 1, true].every(metadata => {
+            const r = validateLocalSendFileDtoEnvelope({...baseFile, metadata});
+            return r.ok === false && r.error === "Invalid JSON body";
+        }) && [1, true, {}, []].every(v => {
+            const r1 = validateLocalSendFileDtoEnvelope({...baseFile, metadata: {modified: v}});
+            const r2 = validateLocalSendFileDtoEnvelope({...baseFile, metadata: {accessed: v}});
+            return r1.ok === false && r2.ok === false && r1.error === "Invalid JSON body" && r2.error === "Invalid JSON body";
+        });
+
+        const accepted = validateLocalSendPrepareUploadEnvelope({
+            info: baseInfo,
+            files: {f1: baseFile, f2: {...baseFile, id: "f2", fileName: "b.bin", size: 0, fileType: "application/octet-stream", sha256: null, preview: null, metadata: null}},
+        });
+        map.prepare_upload_accepts_valid_file_dtos = accepted.ok === true && accepted.fileIds.length === 2
+            && accepted.fileIds[0] === "f1" && accepted.fileIds[1] === "f2";
+        const invalidDtos: any[] = [
+            {fileName: "a.txt", size: 1, fileType: "text/plain"},
+            {id: "f1", size: 1, fileType: "text/plain"},
+            {id: "f1", file_name: "a.txt", size: 1, fileType: "text/plain"},
+            {id: "f1", fileName: "a.txt", size: 1},
+            {id: "f1", fileName: "a.txt", size: -1, fileType: "text/plain"},
+            {id: "f1", fileName: "a.txt", size: 1, fileType: "text/plain", sha256: 1},
+            {id: "f1", fileName: "a.txt", size: 1, fileType: "text/plain", preview: {}},
+            {id: "f1", fileName: "a.txt", size: 1, fileType: "text/plain", metadata: []},
+            {id: "f1", fileName: "a.txt", size: 1, fileType: "text/plain", metadata: {modified: 123}},
+        ];
+        map.prepare_upload_rejects_invalid_file_dto_types = invalidDtos.every(dto => {
+            const r = validateLocalSendPrepareUploadEnvelope({info: baseInfo, files: {f1: dto}});
+            return r.ok === false && r.status === 400 && r.error === "Invalid JSON body";
+        });
+        const unsafeId = validateLocalSendPrepareUploadEnvelope({info: baseInfo, files: {"bad\u0085id": baseFile}});
+        map.prepare_upload_keeps_custom_file_id_check = unsafeId.ok === false && unsafeId.status === 400
+            && unsafeId.error === "文件编号无效";
+
+        const nativeReq = getNativeRequire();
+        const EventEmitter = nativeReq ? nativeReq("events")?.EventEmitter : null;
+        if (EventEmitter && typeof Buffer !== "undefined") {
+            const makeReq = (method: string, raw: string): any => {
+                const req: any = new EventEmitter();
+                req.method = method;
+                req.headers = {"content-type": "application/json", "content-length": String(Buffer.byteLength(raw, "utf8"))};
+                req.socket = {remoteAddress: "127.0.0.1"};
+                req.resume = () => {};
+                queueMicrotask(() => {
+                    req.emit("data", Buffer.from(raw, "utf8"));
+                    req.emit("end");
+                });
+                return req;
+            };
+            const invoke = async (pathname: string, raw: string): Promise<{code: number; data: any}> => {
+                let got: {code: number; data: any} = {code: 0, data: null};
+                const rawJson = (_res: any, code: number, data: any): void => { got = {code, data}; };
+                const plugin: any = {config: {lanTempLocalSendCompat: true, lanTempWebShareEnabled: false, lanTempReceiveEnabled: true}};
+                await handleLocalSendRequest(plugin, makeReq("POST", raw), {}, pathname, new URLSearchParams(), {json: rawJson});
+                return got;
+            };
+            const missingType = await invoke("/api/localsend/v2/prepare-upload", JSON.stringify({
+                info: baseInfo, files: {f1: {id: "f1", fileName: "a.txt", size: 1}},
+            }));
+            map.handler_v2_prepare_upload_rejects_missing_file_type = missingType.code === 400
+                && missingType.data?.error === "Invalid JSON body" && missingType.data?.message === "Invalid JSON body";
+            const wrongMeta = await invoke("/api/localsend/v2/prepare-upload", JSON.stringify({
+                info: baseInfo, files: {f1: {...baseFile, metadata: {modified: 123}}},
+            }));
+            map.handler_v2_prepare_upload_rejects_wrong_metadata_timestamp = wrongMeta.code === 400
+                && wrongMeta.data?.error === "Invalid JSON body" && wrongMeta.data?.message === "Invalid JSON body";
         }
     } catch (e) {
         map.hook_exception = false;
@@ -16428,8 +16558,9 @@ export function lanTempUnicodeControl0664ForTest(): any {
     }
     try {
         const validInfo = {alias: "编码自检端", version: "2.2", fingerprint: "selftest-unicode-fp", protocol: "http", port: 53317};
-        const bad = validateLocalSendPrepareUploadEnvelope({files: {"bad\u0085id": {fileName: "a.txt", size: 1}}, info: validInfo});
-        const good = validateLocalSendPrepareUploadEnvelope({files: {"id-1": {fileName: "a.txt", size: 1}}, info: validInfo});
+        const validFileDto = {id: "id-1", fileName: "a.txt", size: 1, fileType: "text/plain"};
+        const bad = validateLocalSendPrepareUploadEnvelope({files: {"bad\u0085id": validFileDto}, info: validInfo});
+        const good = validateLocalSendPrepareUploadEnvelope({files: {"id-1": validFileDto}, info: validInfo});
         add("prepare_upload_file_id_rejects_c1",
             bad.ok === false && bad.status === 400 && bad.error === "文件编号无效" && good.ok === true && good.fileIds[0] === "id-1",
             {bad, goodOk: good.ok});

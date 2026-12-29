@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.765",
+        title: "v2 文件 DTO 校验",
+        body: [
+            "- 参考 LocalSend model/transfer.rs FileDto/FileMetadata 与 http/server/v2.rs prepare_upload、collect_to_json.rs（复核参考仓库无新增可迁移提交）：PrepareUploadRequestDtoV2.files 的每个值均按 FileDto 反序列化，必填 id/fileName/fileType 为字符串、size 为 u64 非负整数；sha256 与 preview 为可选字符串（允许 null）；metadata 为可选对象（允许 null），其中 modified/accessed 为可选字符串（允许 null）；未知字段忽略；任一类型不符、缺字段或蛇形 fileName 都会在 serde 阶段返回 400 Invalid JSON body",
+            "- 修复：src/api/lan-sync-temp.ts 新增 validateLocalSendFileDtoEnvelope，prepare-upload 校验此前允许缺 fileName/id/file_type、接受 file_name 蛇形兼容字段、允许 metadata 为非对象或未校验 modified/accessed 类型、未校验 preview/sha256 类型，现将 FileDto 全部纳入严格 DTO 校验，类型不符统一返回 400 Invalid JSON body，同时保留文件编号控制字符/不安全键、文件名长度等插件自定义安全校验",
+            "- 兼容性：真实 v2 客户端发送的完整 FileDto 均通过；空 files 对象仍返回 No files provided；文件 sha256 字符串格式仍由后续现有 normalizeLanTempSha256 校验并保留原中文提示；metadata 未知扩展字段与旧版 lastModified 解析保持兼容",
+            "- 测试夹具与钩子：更新 0.6.664 文件编号控制字符检查的合法 FileDto 夹具；新增 lanTempFileDto0765ForTestHook（纯函数 12 项：file_dto_accepts_minimal_required、file_dto_accepts_optional_nulls_unknown_fields、file_dto_accepts_empty_strings_and_zero_size、file_dto_rejects_non_object、file_dto_rejects_missing_or_wrong_required、file_dto_rejects_snake_case_file_name_only、file_dto_rejects_invalid_size、file_dto_rejects_wrong_sha256_or_preview_types、file_dto_rejects_wrong_metadata_and_timestamp_types、prepare_upload_accepts_valid_file_dtos、prepare_upload_rejects_invalid_file_dto_types、prepare_upload_keeps_custom_file_id_check；桌面具备原生流与 Buffer 时追加 2 项真实 handler 校验：handler_v2_prepare_upload_rejects_missing_file_type、handler_v2_prepare_upload_rejects_wrong_metadata_timestamp，共桌面 14 项、移动端 12 项）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.764",
         title: "v2/v3 入站 DTO 校验",
         body: [
