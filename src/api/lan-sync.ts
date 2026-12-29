@@ -23435,6 +23435,10 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             throw pullFailure;
         }
     };
+    // 参考 Syncthing 拉取阶段先复用本机块/副本、再清理被删除旧路径的顺序：
+    // 「跟随删除」的物理删除推迟到所有并行拉取收尾之后，避免大文件重命名
+    // （旧路径先删、新路径 mtime 变化）时块复用索引仍指向旧路径却已无法读取。
+    const deferredLocalDeletes: Array<() => Promise<void>> = [];
 
     // 参考 Syncthing BlockPulling：关闭拉取文件块时，本机副本可跨同轮远端删除复用。
     // 远端重命名（新路径 mtime 变化）会让旧路径先被删除；提前把与本轮远端新增文件
@@ -23901,33 +23905,35 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                             skipRel(rel, `当前文件后端不支持删除本机文件`);
                             commit(rel, refresh(b, l));
                         } else {
-                            try {
-                                let localBuf: {dataBase64: string} | undefined;
-                                if (!preview && (contentHooks?.onLocalDelete || contentHooks?.onFileHistory)) {
-                                    try {
-                                        localBuf = await localFs.read(localRoot, rel);
-                                        if (contentHooks.onLocalDelete) {
-                                            await contentHooks.onLocalDelete(rel, localBuf.dataBase64, l.size);
+                            deferredLocalDeletes.push(async () => {
+                                try {
+                                    let localBuf: {dataBase64: string} | undefined;
+                                    if (contentHooks?.onLocalDelete || contentHooks?.onFileHistory) {
+                                        try {
+                                            localBuf = await localFs.read(localRoot, rel);
+                                            if (contentHooks.onLocalDelete) {
+                                                await contentHooks.onLocalDelete(rel, localBuf.dataBase64, l.size);
+                                            }
+                                        } catch (e) {
+                                            console.warn("[siyuan-file-editor] 记录待删本机版本失败:", rel, e);
                                         }
-                                    } catch (e) {
-                                        console.warn("[siyuan-file-editor] 记录待删本机版本失败:", rel, e);
                                     }
-                                }
-                                const movedByExternal = await archiveLocalBeforeChange(rel, "跟随删除前保留");
-                                if (!movedByExternal) await localFs.remove(localRoot, rel);
-                                if (!preview) await addLanTombstone(plugin, taskId, rel, Date.now(), "local-delete");
-                                report.deletedLocal.push(rel);
-                                if (localBuf && historyWanted(rel, l.size)) {
-                                    const beforeText = decodeHistoryText(base64ToBytes(localBuf.dataBase64));
-                                    if (beforeText !== undefined) {
-                                        await pushFileHistory({rel, op: "deleted", before: beforeText, sizeBefore: l.size});
+                                    const movedByExternal = await archiveLocalBeforeChange(rel, "跟随删除前保留");
+                                    if (!movedByExternal) await localFs.remove!(localRoot, rel);
+                                    await addLanTombstone(plugin, taskId, rel, Date.now(), "local-delete");
+                                    report.deletedLocal.push(rel);
+                                    if (localBuf && historyWanted(rel, l.size)) {
+                                        const beforeText = decodeHistoryText(base64ToBytes(localBuf.dataBase64));
+                                        if (beforeText !== undefined) {
+                                            await pushFileHistory({rel, op: "deleted", before: beforeText, sizeBefore: l.size});
+                                        }
                                     }
+                                    commit(rel, null);
+                                } catch (e) {
+                                    skipRel(rel, `删除本机失败: ${(e as Error)?.message || e}`);
+                                    commit(rel, refresh(b, l));
                                 }
-                                commit(rel, null);
-                            } catch (e) {
-                                skipRel(rel, `删除本机失败: ${(e as Error)?.message || e}`);
-                                commit(rel, refresh(b, l));
-                            }
+                            });
                         }
                     } else if ((choice === "keepLocal" || choice === "keepBoth") && pushable) {
                         if (l.size > capFor(rel)) {
@@ -24533,6 +24539,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     if (pushFailure) throw pushFailure;
     await Promise.all(pullQueue);
     if (pullFailure) throw pullFailure;
+    // 等待全部拉取/块复用结束后再执行「跟随删除」的物理删除，保证旧路径内容可供复用。
+    for (const runDeferredDelete of deferredLocalDeletes) await runDeferredDelete();
     finalizeRevertReport();
 
     if (!preview) {
@@ -31026,6 +31034,222 @@ export async function lanSyncBlockPullingRename0832ForTest(): Promise<any> {
         }
     } catch (e: any) {
         record("block_pulling_rename_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.833 自检：同轮「跟随删除」推迟到拉取结束，保证大文件重命名仍可复用旧文件块；
+ * 删除失败时保留本机文件与基线并可下一轮重试。
+ */
+export async function lanSyncDeferredLocalDelete0833ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    const byteEqual = (a: Uint8Array, b: Uint8Array): boolean => {
+        if (a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+        return true;
+    };
+    const makeBytes = (len: number, seed: number): Uint8Array => {
+        const out = new Uint8Array(len);
+        let x = (seed || 1) >>> 0;
+        for (let i = 0; i < len; i++) {
+            x ^= x << 13; x >>>= 0;
+            x ^= x >>> 17; x ^= x << 5; x >>>= 0;
+            out[i] = x & 0xff;
+        }
+        return out;
+    };
+    try {
+        const BS = 128 * 1024;
+        const blockCount = Math.ceil(HASH_MAX_BYTES / BS) + 2;
+        const fileSize = blockCount * BS;
+        const content = makeBytes(fileSize, 0x8331);
+        {
+            const tag = `lan-sync-delete-0833-large-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const oldMtime = 1700003000000;
+            const newMtime = 1700003005000;
+            const hashes = await computeLanBlockHashesFromBytes(content, BS);
+            const localStore = new Map<string, {bytes: Uint8Array; mtimeMs: number}>();
+            localStore.set("a-old.bin", {bytes: content.slice(), mtimeMs: oldMtime});
+            let part: Uint8Array | null = null;
+            let finalBytes: Uint8Array | null = null;
+            let reads = 0;
+            let ranges = 0;
+            let removeCalls = 0;
+            const localFs: SyncFs = {
+                async scan() {
+                    const out: Record<string, FileMeta> = {};
+                    for (const [rel, f] of localStore) out[rel] = {size: f.bytes.length, mtimeMs: f.mtimeMs};
+                    return out;
+                },
+                async read(_root: string, rel: string) {
+                    reads++;
+                    const f = localStore.get(rel);
+                    if (!f) throw new Error(`本地文件不存在:${rel}`);
+                    return {dataBase64: bytesToBase64(f.bytes), size: f.bytes.length, mtimeMs: f.mtimeMs};
+                },
+                async write() { throw new Error("大文件不应整文件写入"); },
+                async stat(_root: string, rel: string) {
+                    const f = localStore.get(rel);
+                    return f ? {size: f.bytes.length, mtimeMs: f.mtimeMs} : null;
+                },
+                async remove(_root: string, rel: string) {
+                    removeCalls++;
+                    if (!localStore.delete(rel)) throw new Error(`本地文件不存在:${rel}`);
+                    return true;
+                },
+                async readRangeBytes(_root: string, rel: string, offset: number, length: number) {
+                    ranges++;
+                    const f = localStore.get(rel);
+                    if (!f) throw new Error(`本地文件不存在:${rel}`);
+                    const bytes = f.bytes.slice(offset, offset + length);
+                    return {bytes, size: bytes.length, total: f.bytes.length};
+                },
+                async partSize() { return part ? part.length : 0; },
+                async appendPartBytes(_root: string, rel: string, bytes: Uint8Array, offset: number) {
+                    if (rel !== "z-new.bin") throw new Error(`意外分片写入:${rel}`);
+                    if (offset !== (part ? part.length : 0)) throw new Error(`断点偏移不符:${offset}`);
+                    const next = new Uint8Array((part ? part.length : 0) + bytes.length);
+                    if (part) next.set(part, 0);
+                    next.set(bytes, part ? part.length : 0);
+                    part = next;
+                    return next.length;
+                },
+                async appendPart(_root: string, _rel: string, dataBase64: string, offset: number) {
+                    return await localFs.appendPartBytes!("/", "z-new.bin", base64ToBytes(dataBase64), offset, fileSize, newMtime);
+                },
+                async dropPart() { part = null; },
+                async commitPart(_root: string, rel: string, _total: number, mtimeMs: number) {
+                    if (rel !== "z-new.bin") throw new Error(`意外提交:${rel}`);
+                    finalBytes = part;
+                    part = null;
+                    const st = {bytes: finalBytes || new Uint8Array(0), mtimeMs: mtimeMs || newMtime};
+                    localStore.set(rel, st);
+                    return {size: st.bytes.length, mtimeMs: st.mtimeMs};
+                },
+            } as unknown as SyncFs;
+            const remote = {
+                async list() { return {"z-new.bin": {size: fileSize, mtimeMs: newMtime}}; },
+                async read() { throw new Error("大文件不应整文件读取"); },
+                async write() { throw new Error("仅拉取不应写远端"); },
+                async remove() { throw new Error("仅拉取不应删远端"); },
+                async readBlocks(rel: string) {
+                    return rel === "z-new.bin" ? {size: fileSize, blockSize: BS, hashes: hashes.slice()} : null;
+                },
+                async readRange(_rel: string, offset: number, length: number) {
+                    const len = Math.max(0, Math.min(length, fileSize - offset));
+                    return {bytes: content.slice(offset, offset + len), size: len, total: fileSize, mtimeMs: newMtime, eof: offset + len >= fileSize};
+                },
+            } as unknown as RemoteFs;
+            const fakePlugin: any = {loadData: async () => null, saveData: async () => true, config: {lanSyncTasks: "[]"}};
+            await seedLanSyncBaselineForTest(fakePlugin, tag, {
+                "a-old.bin": {
+                    size: fileSize, localMtime: oldMtime, remoteSize: fileSize, remoteMtime: oldMtime,
+                },
+            });
+            const report = await runThreeWaySync(fakePlugin, {
+                taskId: tag,
+                localRoot: `/mem-delete-0833-${tag}`,
+                localFs,
+                remote,
+                remoteIdentity: `mem://delete-0833-${tag}`,
+                direction: "pull",
+                rules: {includeRules: "", excludeRules: ""},
+                blockPulling: false,
+                mirrorDeletes: true,
+            });
+            const br = report.blockReuse;
+            const fb = finalBytes || new Uint8Array(0);
+            const pass = report.pulled.includes("z-new.bin")
+                && report.deletedLocal.includes("a-old.bin")
+                && !localStore.has("a-old.bin")
+                && !!localStore.get("z-new.bin") && byteEqual(localStore.get("z-new.bin")!.bytes, content)
+                && byteEqual(fb, content) && removeCalls === 1 && reads === 0
+                && !!br && br.reusedBlocks === blockCount && br.fetchedBytes === 0
+                && br.reusedBytes === fileSize && br.fetchedBytes === 0;
+            record("large_rename_reuses_blocks_before_deferred_mirror_delete", pass,
+                JSON.stringify({pulled: report.pulled, deletedLocal: report.deletedLocal, skipped: report.skipped,
+                    blockReuse: br, reads, ranges, removeCalls, hasOld: localStore.has("a-old.bin"), hasNew: localStore.has("z-new.bin")}));
+        }
+        {
+            const tag = `lan-sync-delete-0833-fail-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const content = makeBytes(512, 0x8332);
+            const mtime = 1700003100000;
+            let failRemove = true;
+            const localStore = new Map<string, {bytes: Uint8Array; mtimeMs: number}>([["gone.txt", {bytes: content.slice(), mtimeMs: mtime}]]);
+            const reads: number[] = [];
+            const metaOf = async (f: {bytes: Uint8Array; mtimeMs: number}): Promise<FileMeta> => ({size: f.bytes.length, mtimeMs: f.mtimeMs, hash: await sha256Hex(f.bytes)});
+            const localFs: SyncFs = {
+                async scan() {
+                    const out: Record<string, FileMeta> = {};
+                    for (const [rel, f] of localStore) out[rel] = await metaOf(f);
+                    return out;
+                },
+                async read(_root: string, rel: string) {
+                    reads.push(1);
+                    const f = localStore.get(rel);
+                    if (!f) throw new Error(`本地文件不存在:${rel}`);
+                    return {dataBase64: bytesToBase64(f.bytes), size: f.bytes.length, mtimeMs: f.mtimeMs};
+                },
+                async write(_root: string, rel: string, dataBase64: string, mtimeMs: number) {
+                    const bytes = base64ToBytes(dataBase64);
+                    const mt = Number(mtimeMs) || Date.now();
+                    localStore.set(rel, {bytes, mtimeMs: mt});
+                    return {size: bytes.length, mtimeMs: mt};
+                },
+                async stat(_root: string, rel: string) {
+                    const f = localStore.get(rel);
+                    return f ? {size: f.bytes.length, mtimeMs: f.mtimeMs} : null;
+                },
+                async remove(_root: string, rel: string) {
+                    if (failRemove) throw new Error("模拟删除失败");
+                    localStore.delete(rel);
+                    return true;
+                },
+            } as unknown as SyncFs;
+            const remote = {
+                async list() { return {}; },
+                async read() { throw new Error("无远端文件"); },
+                async write() { throw new Error("仅拉取不应写远端"); },
+                async remove() { throw new Error("仅拉取不应删远端"); },
+            } as unknown as RemoteFs;
+            const fakePlugin: any = {loadData: async () => null, saveData: async () => true, config: {lanSyncTasks: "[]"}};
+            const base = {
+                size: content.length, localMtime: mtime, remoteSize: content.length, remoteMtime: mtime,
+                localHash: await sha256Hex(content), remoteHash: await sha256Hex(content),
+            };
+            await seedLanSyncBaselineForTest(fakePlugin, tag, {"gone.txt": base});
+            const first = await runThreeWaySync(fakePlugin, {
+                taskId: tag, localRoot: `/mem-delete-0833-fail-${tag}`, localFs, remote,
+                remoteIdentity: `mem://delete-0833-fail-${tag}`, direction: "pull",
+                rules: {includeRules: "", excludeRules: ""}, mirrorDeletes: true,
+            });
+            const skipDetail = (first.skippedDetail || []).find((x: any) => x.rel === "gone.txt");
+            const baselineAfterFail = await getLanSyncBaselineEntries(fakePlugin, tag);
+            const failPass = !first.deletedLocal.includes("gone.txt") && localStore.has("gone.txt")
+                && !!skipDetail && String(skipDetail.reason || "").includes("删除本机失败")
+                && !!baselineAfterFail["gone.txt"];
+            record("mirror_delete_failure_keeps_file_and_baseline", failPass,
+                JSON.stringify({deletedLocal: first.deletedLocal, skipped: first.skipped, hasFile: localStore.has("gone.txt"),
+                    baselineKeep: !!baselineAfterFail["gone.txt"]}));
+            failRemove = false;
+            const second = await runThreeWaySync(fakePlugin, {
+                taskId: tag, localRoot: `/mem-delete-0833-fail-${tag}`, localFs, remote,
+                remoteIdentity: `mem://delete-0833-fail-${tag}`, direction: "pull",
+                rules: {includeRules: "", excludeRules: ""}, mirrorDeletes: true,
+            });
+            const baselineAfterRetry = await getLanSyncBaselineEntries(fakePlugin, tag);
+            const retryPass = failPass && second.deletedLocal.includes("gone.txt") && !localStore.has("gone.txt")
+                && !baselineAfterRetry["gone.txt"];
+            record("mirror_delete_retry_after_failure_clears_file_and_baseline", retryPass,
+                JSON.stringify({deletedLocal: second.deletedLocal, skipped: second.skipped, hasFile: localStore.has("gone.txt"),
+                    baselineKeep: !!baselineAfterRetry["gone.txt"]}));
+        }
+    } catch (e: any) {
+        record("deferred_local_delete_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
 }

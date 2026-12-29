@@ -399,6 +399,7 @@ import {lanSyncStignoreUnicodeEscape0785ForTest} from "./api/lan-sync";
 import {lanSyncDualStack0830ForTest} from "./api/lan-sync";
 import {lanSyncBlockPulling0831ForTest} from "./api/lan-sync";
 import {lanSyncBlockPullingRename0832ForTest} from "./api/lan-sync";
+import {lanSyncDeferredLocalDelete0833ForTest} from "./api/lan-sync";
 import {lanSyncStignoreIncludeDelimiter0786ForTest} from "./api/lan-sync";
 import {lanSyncStignoreIncludePlatformSeparator0787ForTest} from "./api/lan-sync";
 import {lanSyncStignoreFollowSymlinkRoot0788ForTest} from "./api/lan-sync";
@@ -15574,6 +15575,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async lanSyncBlockPullingRename0832ForTestHook(): Promise<any> {
         /** 测试用：0.6.832 关闭块拉取时，同轮远端删除的本机副本可供远端重命名复用，不请求远端数据。 */
         const h = await lanSyncBlockPullingRename0832ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 3 && checks.every((c: any) => c.pass === true), checks};
+    }
+    async lanSyncDeferredLocalDelete0833ForTestHook(): Promise<any> {
+        /** 测试用：0.6.833 同轮镜像删除推迟到拉取结束，大文件重命名可复用旧块；删除失败保留文件与基线并可重试。 */
+        const h = await lanSyncDeferredLocalDelete0833ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 3 && checks.every((c: any) => c.pass === true), checks};
     }

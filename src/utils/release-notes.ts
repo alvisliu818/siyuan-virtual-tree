@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.833",
+        title: "同轮跟随删除推迟到拉取结束",
+        body: [
+            "参考 Syncthing 拉取阶段先复用本机块、再清理被删除旧路径的顺序：任务开启「跟随删除」时，同轮远端删除的本机文件物理删除推迟到所有并行推送/拉取收尾之后执行；因此大文件重命名（旧路径先删、新路径 mtime 变化）即使关闭块拉取，也能继续从旧路径复用全部本机块，不向对端请求数据，随后再删除旧路径",
+            "实现：src/api/lan-sync.ts 新增 deferredLocalDeletes 队列，将 mirrorDeletes 分支的 archive/remove/墓碑/历史/基线提交整体推迟到 pullQueue 与 pushQueue 全部完成之后按序执行；任一删除失败仍按原语义记录「删除本机失败」、保留文件与基线，下一轮可重试；src/index.ts 新增汇总钩子 lanSyncDeferredLocalDelete0833ForTestHook",
+            "测试与范围：新增 lanSyncDeferredLocalDelete0833ForTest（3 项：大文件重命名关闭块拉取仍全部复用旧块并最终删除旧路径、镜像删除失败保留文件与基线、失败重试后删除文件并清基线）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.832",
         title: "关闭块拉取时复用同轮删除的本机副本",
         body: [
