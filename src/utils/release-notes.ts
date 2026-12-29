@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.830",
+        title: "同步服务通配监听同时附加仅 IPv6 端口",
+        body: [
+            "参考 LocalSend 服务端 mod.rs 默认同时绑定 IPv4 0.0.0.0 与仅 IPv6 的 [::]（IPV6_V6ONLY）：局域网同步 HTTP 服务（含本地互传 HTTP/网页互传入口）在通配监听 0.0.0.0 时额外绑定同端口 IPv6 通配监听，IPv6 客户端可直连同步与互传；显式监听特定 IPv4/IPv6 地址时保持单监听边界",
+            "实现：src/api/lan-sync.ts 新增 shouldBindLanSyncIpv6Wildcard / bindLanSyncIpv6WildcardServer / isLanSyncIpv6WildcardListening，IPv4 主监听与 IPv6 附加监听共用请求处理器、升级处理器、超时/连接数与客户端错误防护；IPv6 绑定失败（系统禁用 IPv6、端口占用等）仅记录日志并继续 IPv4 服务；主动停服或主监听意外关闭时同步回收 IPv6 监听；src/index.ts 新增汇总钩子 lanSyncDualStack0830ForTestHook",
+            "测试与范围：新增 lanSyncDualStack0830ForTest（9 项：通配门控、IPv6 绑定与配置回调、同端口 IPv4/IPv6 各自处理请求、重复绑定失败保留首监听、IPV6_V6ONLY 与 IPv4 共存、异步监听错误/同步抛错/缺少 createServer 降级、导出与状态；移动端以跳过占位保持钩子结构）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.829",
         title: "设备发现 UDP 广播监听启用 SO_REUSEPORT 并保留降级",
         body: [

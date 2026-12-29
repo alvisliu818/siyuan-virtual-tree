@@ -63,7 +63,7 @@ import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, h
 import {readDaemonInfo} from "../utils/daemon-client";
 import {broadcastLanRevision, handleLanRevisionUpgrade, stopLanRevisionSockets} from "./lan-sync-revision";
 import {recordLanSyncEvent, recordLanVerbose, traceLanHttpResponse} from "./lan-sync-events";
-import {noteLanTransferRequest, recordLanTransfer, noteLanServerStarting, noteLanServerListening, noteLanServerStopped, noteLanServerFailed, noteLanServerError, noteLanDialAttempt} from "./lan-sync-stats";
+import {noteLanTransferRequest, recordLanTransfer, noteLanServerStarting, noteLanServerListening, noteLanServerStopped, noteLanServerFailed, noteLanServerError, noteLanDialAttempt, noteLanSystemError} from "./lan-sync-stats";
 import {addLanTombstone, clearLanTombstone, getLanTombstone} from "./lan-sync-tombstones";
 import {loadLanIgnoredDeleteStore, saveLanIgnoredDeleteStore, type LanIgnoredDeleteStore, type LanIgnoredRemoteDelete} from "./lan-sync-ignored-deletes";
 import {
@@ -7239,6 +7239,7 @@ function buildLanRuleAllow(includeRules: string, excludeRules: string, ignoreSyn
 // ===== 服务端 =====
 
 let server: any = null;
+let serverV6: any = null;
 let localSendHttpsServer: any = null;
 let localSendHttpsOwnerPlugin: PluginWithConfig | null = null;
 let localSendHttpsRestartTimer: any = null;
@@ -8483,6 +8484,56 @@ export function normalizeLanSyncListenHost(raw: unknown): string {
 export function isLoopbackListenHost(raw: unknown): boolean {
     const host = normalizeLanSyncListenHost(raw);
     return host === "::1" || host === "127.0.0.1" || host.startsWith("127.");
+}
+
+/**
+ * 0.6.830：参考 LocalSend 服务端默认同时绑定 IPv4 0.0.0.0 与仅 IPv6 的 [::]（IPV6_V6ONLY），
+ * 通配监听 0.0.0.0 时额外监听独立 IPv6 通配端口；显式监听某个 IPv4/IPv6 地址时保持单监听不打乱安全边界。
+ */
+export function shouldBindLanSyncIpv6Wildcard(rawHost: unknown): boolean {
+    return normalizeLanSyncListenHost(rawHost) === "0.0.0.0";
+}
+
+/** 0.6.830：绑定仅 IPv6 的通配监听；失败（系统禁用 IPv6、端口占用、平台不支持）不抛错，由调用方保留 IPv4 服务。 */
+export async function bindLanSyncIpv6WildcardServer(
+    httpMod: any,
+    onRequest: (req: any, res: any) => void,
+    port: number,
+    configure?: (srv: any) => void,
+): Promise<{ok: boolean; srv?: any; error?: string}> {
+    if (!httpMod?.createServer) return {ok: false, error: "当前环境不支持创建 IPv6 监听"};
+    let srv: any = null;
+    try {
+        srv = httpMod.createServer(onRequest);
+        if (typeof configure === "function") configure(srv);
+        await new Promise<void>((resolve, reject) => {
+            let settled = false;
+            const fail = (e: any): void => {
+                if (settled) return;
+                settled = true;
+                reject(e);
+            };
+            srv.once("error", fail);
+            try {
+                srv.listen({port, host: "::", ipv6Only: true}, () => {
+                    if (settled) return;
+                    settled = true;
+                    resolve();
+                });
+            } catch (e) {
+                fail(e);
+            }
+        });
+        return {ok: true, srv};
+    } catch (e: any) {
+        try { srv?.close?.(); } catch { /* 忽略 */ }
+        return {ok: false, srv: null, error: String(e?.message || e).slice(0, 240)};
+    }
+}
+
+/** 主同步 HTTP 服务的 IPv6 通配附加监听是否正在运行（供诊断与自检）。 */
+export function isLanSyncIpv6WildcardListening(): boolean {
+    return serverV6 !== null;
 }
 
 // 内核路径(/data/...)转系统绝对路径;已是绝对路径原样返回
@@ -13982,50 +14033,10 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
             } catch { /* 响应已发出 */ }
         });
     };
-    const srv = http.createServer(onRequest);
-    server = srv;
-    configureLanHttpServerTimeouts(srv);
-    attachLanSyncExpectContinueGuard(srv, onRequest);
-    attachLanHttpConnectionLimit(srv);
-    attachLanServerClientErrorGuard(srv, {label: "lan-sync-http"});
-    noteLanServerStarting(listenHost, port);
-    // 参考 Syncthing /rest/system/status 的 connectionServiceStatus.error：监听及运行期错误都保留给诊断面板
-    srv.on("error", (e: any) => {
-        noteLanServerError(`端口 ${port}: ${e?.message || e}`);
-    });
-    // 参考 LocalSend 89303dcf HttpServerListenerFailedEvent：监听意外关闭时清空运行状态并留给自动连接重启，
-    // 避免 server 对象仍非空导致 isLanSyncServerRunning 永远为真、不再重建监听。
-    // 主动 stopLanSyncServer 会先把 server 置空，这里只处理「当前服务自己关闭」。
-    srv.on("close", () => {
-        if (server !== srv) return;
-        if (silentServerClosesForTest.has(srv)) {
-            silentServerClosesForTest.delete(srv);
-            return;
-        }
-        server = null;
-        serverPort = 0;
-        serverListenHost = "";
-        // 0.6.756：监听意外关闭后同样销毁遗留 keep-alive/在途连接，确保服务状态与真实可达性一致。
-        closeLanHttpServerNow(srv);
-        stopAgentProgressBridge();
-        stopLanRevisionSockets();
-        stopLocalSendHttpsServer();
-        stopLanTempPeriodicCleanup();
-        resetLanTempState();
-        stopRootWatchers();
-        setLanDiscoveryAdvertise(0);
-        noteLanServerFailed(listenHost, port, "监听已意外关闭，等待自动重启");
-        recordLanSyncEvent({
-            source: "server",
-            kind: "server",
-            message: "局域网同步服务监听意外关闭，将自动重启",
-            detail: `端口 ${port}`,
-        });
-    });
-    // 两个 WebSocket 入口:
+    // 两个 WebSocket 入口（IPv4 主监听与 IPv6 通配附加监听共用同一处理器）:
     //   /api/lan-sync/agent  移动端注册共享根(双向文件操作隧道)
     //   /api/lan-sync/ws     同步客户端订阅根 revision(只推“有改动”通知)
-    srv.on("upgrade", (req: any, socket: any) => {
+    const handleUpgrade = (req: any, socket: any): void => {
         const pathname = String(req?.url || "").split("?")[0];
         if (pathname === "/api/lan-sync/ws") {
             handleLanRevisionUpgrade({
@@ -14059,7 +14070,51 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
             socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
             socket.destroy();
         } catch { /* 忽略 */ }
+    };
+    const srv = http.createServer(onRequest);
+    server = srv;
+    configureLanHttpServerTimeouts(srv);
+    attachLanSyncExpectContinueGuard(srv, onRequest);
+    attachLanHttpConnectionLimit(srv);
+    attachLanServerClientErrorGuard(srv, {label: "lan-sync-http"});
+    noteLanServerStarting(listenHost, port);
+    // 参考 Syncthing /rest/system/status 的 connectionServiceStatus.error：监听及运行期错误都保留给诊断面板
+    srv.on("error", (e: any) => {
+        noteLanServerError(`端口 ${port}: ${e?.message || e}`);
     });
+    // 参考 LocalSend 89303dcf HttpServerListenerFailedEvent：监听意外关闭时清空运行状态并留给自动连接重启，
+    // 避免 server 对象仍非空导致 isLanSyncServerRunning 永远为真、不再重建监听。
+    // 主动 stopLanSyncServer 会先把 server 置空，这里只处理「当前服务自己关闭」。
+    srv.on("close", () => {
+        if (server !== srv) return;
+        if (silentServerClosesForTest.has(srv)) {
+            silentServerClosesForTest.delete(srv);
+            return;
+        }
+        server = null;
+        serverPort = 0;
+        serverListenHost = "";
+        // 0.6.756：监听意外关闭后同样销毁遗留 keep-alive/在途连接，确保服务状态与真实可达性一致。
+        closeLanHttpServerNow(srv);
+        const v6 = serverV6;
+        serverV6 = null;
+        if (v6) closeLanHttpServerNow(v6);
+        stopAgentProgressBridge();
+        stopLanRevisionSockets();
+        stopLocalSendHttpsServer();
+        stopLanTempPeriodicCleanup();
+        resetLanTempState();
+        stopRootWatchers();
+        setLanDiscoveryAdvertise(0);
+        noteLanServerFailed(listenHost, port, "监听已意外关闭，等待自动重启");
+        recordLanSyncEvent({
+            source: "server",
+            kind: "server",
+            message: "局域网同步服务监听意外关闭，将自动重启",
+            detail: `端口 ${port}`,
+        });
+    });
+    srv.on("upgrade", handleUpgrade);
     await new Promise<void>((resolve, reject) => {
         srv.once("error", (e: any) => reject(new Error(`端口 ${port} 监听失败: ${e?.message || e}`)));
         srv.listen(port, listenHost, () => resolve());
@@ -14073,6 +14128,33 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
     });
     serverPort = port;
     serverListenHost = listenHost;
+    if (shouldBindLanSyncIpv6Wildcard(listenHost)) {
+        // 0.6.830：参考 LocalSend 服务端默认同时监听 IPv4 0.0.0.0 与仅 IPv6 的 [::]，通配监听时补上独立 IPv6 端口；
+        // 绑定失败（系统关闭 IPv6、端口占用等）不影响 IPv4 主监听。
+        const v6 = await bindLanSyncIpv6WildcardServer(http, onRequest, port, (srv6: any) => {
+            configureLanHttpServerTimeouts(srv6);
+            attachLanSyncExpectContinueGuard(srv6, onRequest);
+            attachLanHttpConnectionLimit(srv6);
+            attachLanServerClientErrorGuard(srv6, {label: "lan-sync-http-v6"});
+            srv6.on("upgrade", handleUpgrade);
+        });
+        if (v6.ok && v6.srv) {
+            const v6Srv = v6.srv;
+            serverV6 = v6Srv;
+            v6Srv.on("error", (e: any) => {
+                noteLanSystemError("IPv6 监听", `端口 ${port}: ${e?.message || e}`);
+                recordLanVerbose("server", `IPv6 通配附加监听错误: ${e?.message || e}`);
+            });
+            v6Srv.on("close", () => {
+                if (serverV6 !== v6Srv) return;
+                serverV6 = null;
+                if (server !== null) recordLanVerbose("server", "IPv6 通配附加监听已关闭，IPv4 主监听继续运行");
+            });
+            recordLanVerbose("server", `局域网同步服务 IPv6 通配附加监听已启动 [::]:${port}`);
+        } else {
+            recordLanVerbose("server", `IPv6 通配附加监听未启用（不影响 IPv4）: ${v6.error || "unknown"}`);
+        }
+    }
     noteLanServerListening(listenHost, port);
     // 重启服务端 = 新实例,旧版本号不能复用;对端看到 instance 变化会重新比对一轮
     serverInstanceId = "srv" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -14105,6 +14187,10 @@ export function stopLanSyncServer(): void {
         // 0.6.756：参考 LocalSend 停服硬关闭语义，回收主 HTTP 服务的空闲与在途连接，不让旧连接继续请求。
         closeLanHttpServerNow(server);
         server = null;
+    }
+    if (serverV6) {
+        closeLanHttpServerNow(serverV6);
+        serverV6 = null;
     }
     serverPort = 0;
     serverListenHost = "";
@@ -36063,5 +36149,125 @@ export async function lanOversizeClose0828ForTest(): Promise<any> {
         rec("unexpected_error", false, String(e?.stack || e));
     }
     return {ok: checks.length === 8 && checks.every(c => c.ok), checks};
+}
+
+/** 测试用：0.6.830 参考 LocalSend 服务端 IPv4+仅 IPv6 双监听，通配 0.0.0.0 时附加 [::] 独立 IPv6 端口（失败不影响 IPv4）。 */
+export async function lanSyncDualStack0830ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any): void => {
+        checks.push({name, ok: !!ok, ...(ok ? {} : {detail})});
+    };
+    rec("dualstack_gate_matches_wildcard_ipv4",
+        shouldBindLanSyncIpv6Wildcard("0.0.0.0") === true
+        && shouldBindLanSyncIpv6Wildcard("") === true
+        && shouldBindLanSyncIpv6Wildcard("any") === true
+        && shouldBindLanSyncIpv6Wildcard("*") === true
+        && shouldBindLanSyncIpv6Wildcard("127.0.0.1") === false
+        && shouldBindLanSyncIpv6Wildcard("::") === false
+        && shouldBindLanSyncIpv6Wildcard("::1") === false
+        && shouldBindLanSyncIpv6Wildcard("192.168.1.20") === false);
+    const req = getNativeRequire();
+    if (!isNativeFsAvailable() || isMobileFrontend() || !req) {
+        for (const name of ["bind_ipv6_wildcard_ok_and_configured", "same_port_serves_ipv4_and_ipv6_handlers",
+            "second_ipv6_bind_fails_keeps_first", "ipv6_listener_is_v6only_coexisting_with_ipv4",
+            "async_listen_error_returns_failure", "sync_listen_throw_returns_failure",
+            "missing_create_server_returns_failure", "helper_and_getter_exported"]) {
+            rec(name, true, {skipped: true, reason: "移动端无 Node http，双监听真实绑定用例在桌面端实测"});
+        }
+        return {ok: checks.length === 9 && checks.every(c => c.ok), skipped: true, checks, skippedReason: "移动端无 Node http，双监听真实绑定用例在桌面端实测"};
+    }
+    const http = req("http");
+    let v4Srv: any = null;
+    let v6Srv: any = null;
+    let secondSrv: any = null;
+    const getText = (opts: any): Promise<{status: number; body: string}> => new Promise((resolve, reject) => {
+        const r = http.get(opts, (resp: any) => {
+            let body = "";
+            resp.on("data", (c: any) => { body += String(c); });
+            resp.on("end", () => resolve({status: Number(resp.statusCode) || 0, body}));
+        });
+        r.on("error", reject);
+    });
+    try {
+        let configureCount = 0;
+        let configuredBeforeListen = false;
+        v4Srv = http.createServer((rq: any, rs: any) => { rs.statusCode = 200; rs.end("v4:" + String(rq.url || "")); });
+        await new Promise<void>((resolve, reject) => {
+            v4Srv.once("error", reject);
+            v4Srv.listen(0, "127.0.0.1", () => resolve());
+        });
+        const port = Number(v4Srv.address().port);
+        const bound = await bindLanSyncIpv6WildcardServer(http, (rq: any, rs: any) => {
+            rs.statusCode = 200;
+            rs.end("shared-v6:" + String(rq.url || ""));
+        }, port, (s: any) => {
+            configureCount++;
+            configuredBeforeListen = s && s.listening === false;
+        });
+        v6Srv = bound.srv || null;
+        rec("bind_ipv6_wildcard_ok_and_configured",
+            bound.ok === true && !!v6Srv && configureCount === 1 && configuredBeforeListen
+            && v6Srv.address?.().address === "::" && Number(v6Srv.address?.().port) === port,
+            {ok: bound.ok, error: bound.error, configureCount, configuredBeforeListen, addr: v6Srv?.address?.()});
+        if (bound.ok && v6Srv) {
+            const r4 = await getText({host: "127.0.0.1", port, path: "/probe4"});
+            const r6 = await getText({host: "::1", port, path: "/probe6"});
+            rec("same_port_serves_ipv4_and_ipv6_handlers",
+                r4.status === 200 && r4.body === "v4:/probe4"
+                && r6.status === 200 && r6.body === "shared-v6:/probe6",
+                {r4, r6});
+            const second = await bindLanSyncIpv6WildcardServer(http, (_rq: any, rs: any) => { rs.end("dup"); }, port);
+            secondSrv = second.srv || null;
+            const r4b = await getText({host: "127.0.0.1", port, path: "/after"});
+            const r6b = await getText({host: "::1", port, path: "/after"});
+            rec("second_ipv6_bind_fails_keeps_first",
+                second.ok === false && !second.srv && !!String(second.error || "")
+                && r4b.status === 200 && r4b.body === "v4:/after"
+                && r6b.status === 200 && r6b.body === "shared-v6:/after",
+                {second: {ok: second.ok, error: second.error}, r4b, r6b});
+            rec("ipv6_listener_is_v6only_coexisting_with_ipv4",
+                v6Srv.address?.().address === "::" && Number(v6Srv.address?.().port) === port
+                && v4Srv.address?.().address === "127.0.0.1" && Number(v4Srv.address?.().port) === port,
+                {v4: v4Srv.address?.(), v6: v6Srv.address?.()});
+        } else {
+            rec("same_port_serves_ipv4_and_ipv6_handlers", false, {error: bound.error});
+            rec("second_ipv6_bind_fails_keeps_first", false, {error: bound.error});
+            rec("ipv6_listener_is_v6only_coexisting_with_ipv4", false, {error: bound.error});
+        }
+        const asyncErr = await bindLanSyncIpv6WildcardServer({
+            createServer() {
+                const EventEmitter = req("events").EventEmitter;
+                const fake: any = new EventEmitter();
+                fake.listening = false;
+                fake.listen = () => { fake.listening = true; setImmediate(() => fake.emit("error", Object.assign(new Error("EADDRINUSE fake"), {code: "EADDRINUSE"}))); };
+                fake.close = () => { fake.closed = true; };
+                return fake;
+            },
+        }, () => undefined, 65000);
+        rec("async_listen_error_returns_failure",
+            asyncErr.ok === false && !asyncErr.srv && /EADDRINUSE/.test(String(asyncErr.error || "")), asyncErr);
+        const syncErr = await bindLanSyncIpv6WildcardServer({
+            createServer() {
+                return {listening: false, on() {}, once() {}, close() {}, listen() { throw new Error("listen boom"); }};
+            },
+        }, () => undefined, 65000);
+        rec("sync_listen_throw_returns_failure",
+            syncErr.ok === false && !syncErr.srv && /listen boom/.test(String(syncErr.error || "")), syncErr);
+        const missingErr = await bindLanSyncIpv6WildcardServer({}, () => undefined, 65000);
+        rec("missing_create_server_returns_failure",
+            missingErr.ok === false && !missingErr.srv && !!String(missingErr.error || ""), missingErr);
+        rec("helper_and_getter_exported",
+            typeof bindLanSyncIpv6WildcardServer === "function" && typeof isLanSyncIpv6WildcardListening === "function"
+            && isLanSyncIpv6WildcardListening() === (serverV6 !== null),
+            {getter: isLanSyncIpv6WildcardListening()});
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    } finally {
+        for (const srv of [secondSrv, v6Srv, v4Srv]) {
+            try { srv?.closeAllConnections?.(); } catch { /* 忽略 */ }
+            try { srv?.close?.(); } catch { /* 忽略 */ }
+        }
+    }
+    return {ok: checks.length === 9 && checks.every(c => c.ok), checks};
 }
 
