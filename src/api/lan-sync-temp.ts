@@ -14,7 +14,7 @@ import {isMobileFrontend} from "../utils/platform";
 import {isSharedStoragePath, sharedStorageParent} from "../utils/shared-storage-path";
 import {decodeBase64} from "../utils/base64";
 import {formatLanFileSize, withLanOutgoingHeaders} from "../utils/lan-links";
-import {isSharedStorageBridgeAvailable, sharedListDir, sharedMkdir, sharedReadRange, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
+import {isSharedStorageBridgeAvailable, sharedListDir, sharedListDirDetailed, sharedMkdir, sharedReadRange, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
 import {localHttp, localHttpProxyForTest, resetLocalHttpProxyModeForTest, sanitizeLocalHttpUrlForError} from "./search-service";
 import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, decodeLanScopedIpv6Host, getLocalSendIdentity, getLocalSendIdentityAsync, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel, getLanDeviceDiscoveryRecord, recordLanDiscoveryDebugLog, announceLanDiscoveryNow, getLanDiscoveryConfirmationCount, resetLanDiscoveryStoreForTest, clearLanPeers, listLanPeers, setLanDiscoveryFavoriteAliasUpdater, setLanDiscoveryLocalSendAnnouncementHandler, injectLanLocalSendAnnouncementForTest, sanitizeLanRemoteSingleLineText, sanitizeLanRemoteMultiLineText, normalizeLanRemoteAlias} from "./lan-sync-discovery";
 import {recordLanHttpLog, recordLanVerbose} from "./lan-sync-events";
@@ -8737,6 +8737,57 @@ function lanTempCleanupCanDescendDir(depth: number): boolean {
     return depth < LAN_TEMP_CLEANUP_MAX_DEPTH;
 }
 
+interface LanTempSharedCleanupEntry {
+    name: string;
+    isDir: boolean;
+    updated?: any;
+}
+
+/** 0.6.754：共享存储目录有界递归清理 helper（可注入适配器，供本地/移动端统一测试覆盖）。 */
+async function walkLanTempSharedCleanupTree(
+    rootDir: string,
+    out: LanTempStaleCleanupResult,
+    activeNames: Set<string>,
+    now: number,
+    maxAgeMs: number,
+    takeBudget: () => boolean,
+    io: {
+        listDetailed: (dir: string) => Promise<{entries: LanTempSharedCleanupEntry[]; truncated?: boolean}>;
+        remove: (pathLike: string) => Promise<void>;
+        join: (dir: string, name: string) => string;
+    },
+): Promise<void> {
+    const walk = async (currentDir: string, depth: number): Promise<void> => {
+        const listed = await io.listDetailed(currentDir);
+        // 0.6.754：共享目录桥接列表有截断上限（如 2000 项），被截断时标记 truncated，避免清理覆盖范围被误判为完整。
+        if (listed?.truncated === true) out.truncated = true;
+        for (const e of listed?.entries || []) {
+            if (!takeBudget()) return;
+            const full = io.join(currentDir, e.name);
+            const isDir = !!e.isDir;
+            if (isLanTempStaleArtifactName(e.name, isDir)) {
+                if (shouldSkipLanTempCleanupCandidate(e.name, isDir, activeNames, full)) continue;
+                out.scanned++;
+                const updatedMs = (Number(e.updated) || 0) * 1000;
+                if (updatedMs > 0 && now - updatedMs < maxAgeMs) continue;
+                try {
+                    await io.remove(full);
+                    out.removed++;
+                } catch (err) {
+                    out.errors.push(`${e.name}: ${(err as Error)?.message || err}`);
+                }
+                continue;
+            }
+            if (!isDir) continue;
+            if (!lanTempCleanupCanDescendDir(depth) || lanTempCleanupDirPruned(e.name)) continue;
+            try {
+                await walk(full, depth + 1);
+            } catch { /* 0.6.753：不可读子目录跳过，不中止其它目录清理 */ }
+        }
+    };
+    await walk(rootDir, 0);
+}
+
 /** 0.6.751：正在写入的临时产物（共享下载暂存、幂等重传暂存）按规范化绝对路径登记引用计数，过期清理必须跳过，避免长传输中途被误删。 */
 const activeLanTempArtifactPaths = new Map<string, number>();
 
@@ -8869,35 +8920,13 @@ export async function cleanupStaleLanTempArtifacts(
     }
     if (isSharedStoragePath(dir)) {
         if (!isSharedStorageBridgeAvailable()) return out;
-        // 0.6.753：重传暂存位于已保存文件同目录，保存到子目录时一并有界递归清理。
-        const walkShared = async (currentDir: string, depth: number): Promise<void> => {
-            const entries = await sharedListDir(currentDir);
-            for (const e of entries) {
-                if (!takeCleanupBudget()) return;
-                const full = tempJoinVPath(currentDir, e.name);
-                const isDir = !!e.isDir;
-                if (isLanTempStaleArtifactName(e.name, isDir)) {
-                    if (shouldSkipLanTempCleanupCandidate(e.name, isDir, activeNames, full)) continue;
-                    out.scanned++;
-                    const updatedMs = (Number(e.updated) || 0) * 1000;
-                    if (updatedMs > 0 && now - updatedMs < maxAgeMs) continue;
-                    try {
-                        await sharedRemove(full);
-                        out.removed++;
-                    } catch (err) {
-                        out.errors.push(`${e.name}: ${(err as Error)?.message || err}`);
-                    }
-                    continue;
-                }
-                if (!isDir) continue;
-                if (!lanTempCleanupCanDescendDir(depth) || lanTempCleanupDirPruned(e.name)) continue;
-                try {
-                    await walkShared(full, depth + 1);
-                } catch { /* 0.6.753：不可读子目录跳过，不中止其它目录清理 */ }
-            }
-        };
+        // 0.6.753/0.6.754：重传暂存位于已保存文件同目录，保存到子目录时一并有界递归清理，并保留共享目录列表截断标记。
         try {
-            await walkShared(dir, 0);
+            await walkLanTempSharedCleanupTree(dir, out, activeNames, now, maxAgeMs, takeCleanupBudget, {
+                listDetailed: (d) => sharedListDirDetailed(d),
+                remove: (p) => sharedRemove(p),
+                join: (parent, name) => tempJoinVPath(parent, name),
+            });
         } catch (err) {
             out.errors.push(String((err as Error)?.message || err));
         }
@@ -10930,6 +10959,129 @@ export async function lanTempNestedRetransmitCleanup0753ForTest(): Promise<Recor
         if (tmpDir) {
             try { req("fs").rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
         }
+    }
+    return map;
+}
+
+/** 0.6.754：共享目录递归清理（内存适配器）测试钩子，桌面与移动端均可运行。 */
+export async function lanTempSharedCleanupWalk0754ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    let releaseActive: (() => void) | null = null;
+    try {
+        const now = Date.now();
+        const oldSec = Math.floor(now / 1000) - 120;
+        const freshSec = Math.floor(now / 1000);
+        interface MemNode { name: string; isDir: boolean; updated: number; children?: Map<string, MemNode>; }
+        const makeTree = (rootPath: string, opts?: {truncatedDirs?: Set<string>; throwDirs?: Set<string>}) => {
+            const rootNode: MemNode = {name: "root", isDir: true, updated: freshSec, children: new Map()};
+            const split = (rel: string): string[] => String(rel || "").split("/").filter(Boolean);
+            const resolveRel = (rel: string): MemNode | null => {
+                let cur: MemNode | null = rootNode;
+                for (const part of split(rel)) {
+                    if (!cur?.children) return null;
+                    cur = cur.children.get(part) || null;
+                }
+                return cur;
+            };
+            const relFromPath = (pathLike: string): string => {
+                const p = String(pathLike || "").replace(/\/+$/, "");
+                const base = rootPath.replace(/\/+$/, "");
+                if (p === base) return "";
+                return p.startsWith(base + "/") ? p.slice(base.length + 1) : p;
+            };
+            const ensureDir = (rel: string): MemNode => {
+                let cur: MemNode = rootNode;
+                for (const part of split(rel)) {
+                    if (!cur.children) cur.children = new Map();
+                    let ch = cur.children.get(part);
+                    if (!ch) {
+                        ch = {name: part, isDir: true, updated: freshSec, children: new Map()};
+                        cur.children.set(part, ch);
+                    }
+                    cur = ch;
+                }
+                return cur;
+            };
+            const putFile = (rel: string, updated: number): void => {
+                const parts = split(rel);
+                const name = parts.pop()!;
+                const parent = ensureDir(parts.join("/"));
+                parent.children!.set(name, {name, isDir: false, updated});
+            };
+            const io = {
+                listDetailed: async (dir: string): Promise<{entries: LanTempSharedCleanupEntry[]; truncated?: boolean}> => {
+                    if (opts?.throwDirs?.has(dir)) throw new Error("bridge list failed");
+                    const node = resolveRel(relFromPath(dir));
+                    if (!node || !node.isDir) throw new Error("ENOENT");
+                    return {
+                        entries: [...(node.children?.values() || [])].map(n => ({name: n.name, isDir: n.isDir, updated: String(n.updated)})),
+                        truncated: opts?.truncatedDirs?.has(dir) === true,
+                    };
+                },
+                remove: async (pathLike: string): Promise<void> => {
+                    const parts = split(relFromPath(pathLike));
+                    const name = parts.pop()!;
+                    const parent = resolveRel(parts.join("/"));
+                    if (!parent?.children?.has(name)) throw new Error("ENOENT");
+                    parent.children.delete(name);
+                },
+                join: (dir: string, name: string): string => dir.replace(/\/+$/, "") + "/" + name,
+            };
+            const has = (rel: string): boolean => !!resolveRel(rel);
+            return {rootPath, putFile, ensureDir, io, has};
+        };
+        const runWalk = async (
+            tree: ReturnType<typeof makeTree>,
+            activeNames = new Set<string>(),
+        ): Promise<LanTempStaleCleanupResult> => {
+            const out: LanTempStaleCleanupResult = {removed: 0, scanned: 0, errors: [], truncated: false};
+            let budget = 5000;
+            const takeBudget = (): boolean => {
+                if (budget <= 0) {
+                    out.truncated = true;
+                    return false;
+                }
+                budget--;
+                return true;
+            };
+            await walkLanTempSharedCleanupTree(tree.rootPath, out, activeNames, now, 60000, takeBudget, tree.io);
+            return out;
+        };
+        const t = makeTree("shared://Recv");
+        t.putFile("sub/deep/.syfe-retransmit-old.part", oldSec);
+        t.putFile("sub/.syfe-retransmit-active.part", oldSec);
+        t.putFile("sub/.syfe-retransmit-fresh.part", freshSec);
+        t.putFile("sub/keep.txt", oldSec);
+        t.putFile(".git/.syfe-retransmit-git.part", oldSec);
+        t.putFile("node_modules/.syfe-retransmit-nm.part", oldSec);
+        t.putFile("d1/d2/d3/d4/d5/d6/d7/d8/d9/.syfe-retransmit-deep.part", oldSec);
+        t.putFile(".syfe-ldl-root.part", oldSec);
+        t.ensureDir(".syfe-temp-old").updated = oldSec;
+        releaseActive = registerActiveLanTempArtifact("shared://Recv/sub/.syfe-retransmit-active.part");
+        const first = await runWalk(t);
+        map.shared_nested_old_removed = first.removed === 3 && !t.has("sub/deep/.syfe-retransmit-old.part") && !t.has(".syfe-ldl-root.part") && !t.has(".syfe-temp-old");
+        map.shared_active_kept = t.has("sub/.syfe-retransmit-active.part");
+        map.shared_fresh_and_regular_kept = t.has("sub/.syfe-retransmit-fresh.part") && t.has("sub/keep.txt");
+        map.shared_pruned_dirs_kept = t.has(".git/.syfe-retransmit-git.part") && t.has("node_modules/.syfe-retransmit-nm.part");
+        map.shared_depth_limit_kept = t.has("d1/d2/d3/d4/d5/d6/d7/d8/d9/.syfe-retransmit-deep.part");
+        map.shared_counts_consistent = first.scanned === 4 && first.errors.length === 0 && first.truncated === false;
+        releaseActive();
+        releaseActive = null;
+        const second = await runWalk(t);
+        map.shared_active_released_then_removed = second.removed === 1 && second.scanned === 2 && !t.has("sub/.syfe-retransmit-active.part") && t.has("sub/.syfe-retransmit-fresh.part");
+        const t2 = makeTree("shared://Recv2", {truncatedDirs: new Set(["shared://Recv2"])});
+        t2.putFile(".syfe-ldl-old.part", oldSec);
+        const truncated = await runWalk(t2);
+        map.shared_truncated_flag_on_list_truncation = truncated.truncated === true && truncated.removed === 1 && !t2.has(".syfe-ldl-old.part");
+        const t3 = makeTree("shared://Recv3", {throwDirs: new Set(["shared://Recv3/bad"])});
+        t3.ensureDir("bad");
+        t3.putFile("good/.syfe-retransmit-x.part", oldSec);
+        const continued = await runWalk(t3);
+        map.shared_nested_list_error_continues = continued.removed === 1 && continued.errors.length === 0 && !t3.has("good/.syfe-retransmit-x.part") && t3.has("bad");
+    } catch (e) {
+        map.hook_exception = false;
+    } finally {
+        try { releaseActive?.(); } catch { /* 忽略 */ }
     }
     return map;
 }

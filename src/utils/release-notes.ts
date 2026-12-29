@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.754",
+        title: "共享目录清理递归与截断标记",
+        body: [
+            "- 参考 Syncthing 过期临时文件清理与分页/截断目录读取语义（复核参考仓库无新增可迁移提交）：0.6.753 已为安卓共享目录加入子目录递归清理，但直接使用 sharedListDir 丢弃了桥接目录列表的 truncated 标记；共享目录条目超过桥接上限时只清理已返回部分，调用方无法得知清理不完整",
+            "- 修复：src/api/lan-sync-temp.ts 抽取 walkLanTempSharedCleanupTree 共享目录有界递归清理 helper（可注入 listDetailed/remove/join 适配器），cleanupStaleLanTempArtifacts 共享分支改用 sharedListDirDetailed，列表 truncated=true 时置结果 truncated=true 并继续清理已返回条目；保留活动路径跳过、.git/.svn/.hg/node_modules 剪枝、深度 8/条目预算 5000、子目录列表错误不中止其它目录语义",
+            "- 测试钩子：新增 lanTempSharedCleanupWalk0754ForTestHook（桌面与移动端均 9 项：shared_nested_old_removed、shared_active_kept、shared_fresh_and_regular_kept、shared_pruned_dirs_kept、shared_depth_limit_kept、shared_counts_consistent、shared_active_released_then_removed、shared_truncated_flag_on_list_truncation、shared_nested_list_error_continues）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.753",
         title: "递归清理子目录重传暂存",
         body: [
