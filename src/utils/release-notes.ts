@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.836",
+        title: "同轮小文件内容复用",
+        body: [
+            "参考 Syncthing BlockReuse 与拉取块缓存的同轮复用语义：同一轮同步中多个远端小文件体积与 SHA-256 完全相同时，首个文件拉取写入后，其余文件直接读取本机刚写入的副本（读取后复核体积与 SHA-256），不再重复向对端请求整文件，也不重复消耗接收限速；不同内容或哈希不复用",
+            "实现：src/api/lan-sync.ts 在 runThreeWaySync 内新增 smallPulledCopyClaims 认领表，doPull 小文件路径先认领/等待同轮同内容副本；首个文件成功落盘后交出相对路径，等待者读取并复核实际 SHA-256，命中则本地落盘，首个失败/取消或副本字节不符时等待者删除旧认领并重新拉取；src/index.ts 新增汇总钩子 lanSyncSmallSameRound0836ForTestHook",
+            "测试与范围：新增 lanSyncSmallSameRound0836ForTest（4 项：同轮重复远端小文件只向对端读取一次、不同内容不复用、首个拉取失败后等待者重新拉取、同轮副本实际字节哈希不符时拒绝复用并回退远端）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.835",
         title: "小文件跨任务复用本机块副本",
         body: [

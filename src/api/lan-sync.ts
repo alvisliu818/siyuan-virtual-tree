@@ -21452,6 +21452,9 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 参考 Syncthing FolderConfiguration.BlockPulling：默认开启；关闭后禁止向对端请求文件块数据
     const blockPullingEnabled = normalizeLanBlockPulling(blockPulling);
     const blockPullingDisabledError = (): Error => new Error(LAN_BLOCK_PULLING_DISABLED_MESSAGE);
+    // 参考 Syncthing 拉取块缓存/BlockReuse 的同轮复用语义：一轮内多个远端文件内容相同（体积+SHA-256）时，
+    // 首个拉取写入的小文件副本可供后续文件直接本地读取，不再重复向对端请求整文件。
+    const smallPulledCopyClaims = new Map<string, {promise: Promise<string | null>; resolve: (rel: string | null) => void}>();
     const readRemoteWhole = async (rel: string, sig?: AbortSignal) => {
         if (!blockPullingEnabled) throw blockPullingDisabledError();
         return sig ? withRetry(() => remote.read(rel), sig) : remote.read(rel);
@@ -22769,31 +22772,77 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         // blockPulling 开关）；空文件、同体积同 SHA-256 的本机副本（含同轮待删除旧路径）
         // 直接本地落盘，不需要向对端请求整文件数据。关闭 blockPulling 时找不到匹配副本才失败。
         let localOnlyPull: {dataBase64: string; bytes: Uint8Array; sourceRel?: string} | null = null;
-        if (!streamable) {
-            if (sizeKnown(rmeta.size) && rmeta.size === 0) {
-                localOnlyPull = {dataBase64: "", bytes: new Uint8Array(0)};
-            } else {
-                const remoteHash = String(rmeta.hash || "").trim().toLowerCase();
-                if (sizeKnown(rmeta.size) && rmeta.size <= HASH_MAX_BYTES && LAN_BLOCK_HASH_RE.test(remoteHash)) {
-                    localOnlyPull = await findLanSmallFileLocalCopy({
-                        rel,
-                        size: rmeta.size,
-                        hash: remoteHash,
-                        local,
-                        localRoot,
-                        localFs,
-                        preloaded: preloadedDeletedLocalCopies,
-                    });
-                    if (!localOnlyPull && crossFolderBlockReuseEnabled) {
+        // 同轮已拉取的小文件副本：owner 在写入成功后把目标路径交给等待者，失败/取消时交回 null
+        // 让等待者重新认领并自行拉取；等待者读取后仍按体积与 SHA-256 复核实际字节。
+        let smallRoundKey = "";
+        let smallRoundHash = "";
+        let smallRoundOwnerClaim: {key: string; claim: {promise: Promise<string | null>; resolve: (rel: string | null) => void}} | null = null;
+        let smallRoundOwnerSettled = false;
+        const settleSmallRoundCopy = (pathRel: string | null): void => {
+            if (!smallRoundOwnerClaim || smallRoundOwnerSettled) return;
+            smallRoundOwnerSettled = true;
+            const current = smallPulledCopyClaims.get(smallRoundOwnerClaim.key);
+            smallRoundOwnerClaim.claim.resolve(current === smallRoundOwnerClaim.claim ? pathRel : null);
+        };
+        try {
+        if (!streamable && !preview) {
+            const remoteHash = String(rmeta.hash || "").trim().toLowerCase();
+            if (sizeKnown(rmeta.size) && rmeta.size > 0 && rmeta.size <= HASH_MAX_BYTES && LAN_BLOCK_HASH_RE.test(remoteHash)) {
+                smallRoundHash = remoteHash;
+                smallRoundKey = `${rmeta.size}|${remoteHash}`;
+                while (!localOnlyPull) {
+                    const existing = smallPulledCopyClaims.get(smallRoundKey);
+                    if (!existing) {
+                        let resolveClaim!: (rel: string | null) => void;
+                        const promise = new Promise<string | null>(resolve => { resolveClaim = resolve; });
+                        const claim = {promise, resolve: resolveClaim};
+                        smallPulledCopyClaims.set(smallRoundKey, claim);
+                        smallRoundOwnerClaim = {key: smallRoundKey, claim};
+                        break;
+                    }
+                    const ownerRel = await existing.promise;
+                    if (ownerRel) {
                         try {
-                            const lookup = await ensureLanBlockReuseLookup();
-                            localOnlyPull = await findLanSmallFileCrossFolderCopy({
-                                rel,
-                                size: rmeta.size,
-                                hash: remoteHash,
-                                lookup,
-                            });
-                        } catch { /* 跨任务块复用不可用时按未命中处理，后面回退远端拉取 */ }
+                            const rb = await localFs.read(localRoot, ownerRel);
+                            const rbytes = base64ToBytes(rb.dataBase64);
+                            const rh = rbytes.length === rmeta.size ? await sha256Hex(rbytes) : "";
+                            if (rh && rh.toLowerCase() === smallRoundHash) {
+                                localOnlyPull = {dataBase64: rb.dataBase64, bytes: rbytes, sourceRel: `${ownerRel} (同轮已拉取)`};
+                                break;
+                            }
+                        } catch { /* 同轮副本已不可读，按未命中重新拉取 */ }
+                    }
+                    if (smallPulledCopyClaims.get(smallRoundKey) === existing) smallPulledCopyClaims.delete(smallRoundKey);
+                }
+            }
+        }
+        if (!streamable) {
+            if (!localOnlyPull) {
+                if (sizeKnown(rmeta.size) && rmeta.size === 0) {
+                    localOnlyPull = {dataBase64: "", bytes: new Uint8Array(0)};
+                } else {
+                    const remoteHash = String(rmeta.hash || "").trim().toLowerCase();
+                    if (sizeKnown(rmeta.size) && rmeta.size <= HASH_MAX_BYTES && LAN_BLOCK_HASH_RE.test(remoteHash)) {
+                        localOnlyPull = await findLanSmallFileLocalCopy({
+                            rel,
+                            size: rmeta.size,
+                            hash: remoteHash,
+                            local,
+                            localRoot,
+                            localFs,
+                            preloaded: preloadedDeletedLocalCopies,
+                        });
+                        if (!localOnlyPull && crossFolderBlockReuseEnabled) {
+                            try {
+                                const lookup = await ensureLanBlockReuseLookup();
+                                localOnlyPull = await findLanSmallFileCrossFolderCopy({
+                                    rel,
+                                    size: rmeta.size,
+                                    hash: remoteHash,
+                                    lookup,
+                                });
+                            } catch { /* 跨任务块复用不可用时按未命中处理，后面回退远端拉取 */ }
+                        }
                     }
                 }
             }
@@ -23121,6 +23170,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (!st || (realSize > 0 && st.size !== realSize)) {
             throw new Error(`写入后校验失败(期望 ${realSize} 字节,实际 ${st ? st.size : "无"})`);
         }
+        settleSmallRoundCopy(rel);
         report.pulled.push(rel);
         if (!preview) await clearLanTombstone(plugin, taskId, rel);
         // 数据已在手,顺手算本地哈希(>8MB 不算,与 scan 口径一致)
@@ -23170,6 +23220,9 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             rel,
             data: {字节: realSize, 毫秒: Date.now() - pullT0, ...(localOnlyPull ? {本地满足: localOnlyPull.sourceRel || "空文件"} : {})},
         });
+        } finally {
+            settleSmallRoundCopy(null);
+        }
     };
 
     // ===== 冲突副本 =====
@@ -31688,6 +31741,195 @@ export async function lanSyncSmallCrossFolder0835ForTest(): Promise<any> {
         }
     } catch (e: any) {
         record("small_cross_folder_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.836 自检：同轮小文件内容复用（参考 Syncthing 拉取块缓存/BlockReuse 的同轮复用语义）。
+ * 覆盖：同轮重复远端小文件只向对端读取一次、不同内容不复用、首个拉取失败后等待者重新拉取、
+ * 同轮副本实际字节哈希不符时拒绝复用并回退远端读取。
+ */
+export async function lanSyncSmallSameRound0836ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    const byteEqual = (a: Uint8Array, b: Uint8Array): boolean => {
+        if (a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+        return true;
+    };
+    const makeBytes = (len: number, seed: number): Uint8Array => {
+        const out = new Uint8Array(len);
+        let x = (seed || 1) >>> 0;
+        for (let i = 0; i < len; i++) {
+            x ^= x << 13; x >>>= 0;
+            x ^= x >>> 17; x ^= x << 5; x >>>= 0;
+            out[i] = x & 0xff;
+        }
+        return out;
+    };
+    type Entry = {bytes: Uint8Array; mtimeMs: number};
+    const createHarness = (remoteInit: Record<string, Entry>, opts: {
+        delayMs?: number;
+        failRel?: string;
+        corruptWriteRel?: string;
+    } = {}) => {
+        const localStore = new Map<string, Entry>();
+        const remoteStore = new Map<string, Entry>();
+        for (const [k, v] of Object.entries(remoteInit)) remoteStore.set(k, {bytes: v.bytes.slice(), mtimeMs: v.mtimeMs});
+        let readCalls = 0;
+        const readByRel: Record<string, number> = {};
+        let corrupted = false;
+        const metaOf = async (f: Entry): Promise<FileMeta> => ({
+            size: f.bytes.length, mtimeMs: f.mtimeMs, hash: await sha256Hex(f.bytes),
+        });
+        const localFs: SyncFs = {
+            async scan() {
+                const out: Record<string, FileMeta> = {};
+                for (const [rel, f] of localStore) out[rel] = await metaOf(f);
+                return out;
+            },
+            async read(_root: string, rel: string) {
+                const f = localStore.get(rel);
+                if (!f) throw new Error(`本地文件不存在:${rel}`);
+                return {dataBase64: bytesToBase64(f.bytes), size: f.bytes.length, mtimeMs: f.mtimeMs};
+            },
+            async write(_root: string, rel: string, dataBase64: string, mtimeMs: number) {
+                let bytes = base64ToBytes(dataBase64);
+                if (opts.corruptWriteRel === rel && !corrupted) {
+                    corrupted = true;
+                    bytes = bytes.slice();
+                    if (bytes.length) bytes[0] = bytes[0] ^ 0xff;
+                }
+                const mt = Number(mtimeMs) || Date.now();
+                localStore.set(rel, {bytes, mtimeMs: mt});
+                return {size: bytes.length, mtimeMs: mt};
+            },
+            async stat(_root: string, rel: string) {
+                const f = localStore.get(rel);
+                return f ? {size: f.bytes.length, mtimeMs: f.mtimeMs} : null;
+            },
+            async remove(_root: string, rel: string) { return localStore.delete(rel); },
+        } as unknown as SyncFs;
+        const remote = {
+            async list() {
+                const out: Record<string, FileMeta> = {};
+                for (const [rel, f] of remoteStore) out[rel] = await metaOf(f);
+                return out;
+            },
+            async stat(rel: string) {
+                const f = remoteStore.get(rel);
+                return f ? await metaOf(f) : null;
+            },
+            async read(rel: string) {
+                readCalls++;
+                readByRel[rel] = (readByRel[rel] || 0) + 1;
+                if (opts.failRel === rel) throw new Error("模拟远端读取失败");
+                if (opts.delayMs) await new Promise(resolve => setTimeout(resolve, opts.delayMs));
+                const f = remoteStore.get(rel);
+                if (!f) throw new Error(`远端文件不存在:${rel}`);
+                return {dataBase64: bytesToBase64(f.bytes), size: f.bytes.length, mtimeMs: f.mtimeMs};
+            },
+            async readRange() { throw new Error("小文件不应分片读取"); },
+            async readBlocks() { return null; },
+            async write() { throw new Error("仅拉取不应写远端"); },
+            async remove() { throw new Error("仅拉取不应删远端"); },
+        } as unknown as RemoteFs;
+        const fakePlugin: any = {loadData: async () => null, saveData: async () => true, config: {lanSyncTasks: "[]"}};
+        const run = async (taskId: string): Promise<any> => {
+            readCalls = 0;
+            for (const k of Object.keys(readByRel)) delete readByRel[k];
+            try {
+                const report = await runThreeWaySync(fakePlugin, {
+                    taskId,
+                    localRoot: `/mem-small-round-${taskId}`,
+                    localFs,
+                    remote,
+                    remoteIdentity: `mem://small-round-0836-${taskId}`,
+                    direction: "pull",
+                    rules: {includeRules: "", excludeRules: ""},
+                    blockPulling: true,
+                    crossFolderBlockReuse: false,
+                });
+                return {report, readCalls, readByRel: {...readByRel}};
+            } finally {
+                try { await clearSyncBaseline(fakePlugin, taskId); } catch { /* 忽略清理失败 */ }
+            }
+        };
+        return {run, localStore};
+    };
+    try {
+        {
+            const tag = `lan-sync-small-round-0836-dup-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const content = makeBytes(1536, 0x8361);
+            const mtime = 1700004600000;
+            const h = createHarness({
+                "a.bin": {bytes: content, mtimeMs: mtime},
+                "b.bin": {bytes: content, mtimeMs: mtime + 5000},
+            }, {delayMs: 25});
+            const r = await h.run(tag);
+            const a = h.localStore.get("a.bin")?.bytes;
+            const b = h.localStore.get("b.bin")?.bytes;
+            record("same_round_duplicate_reuses_first_pulled_copy",
+                r.report.pulled.includes("a.bin") && r.report.pulled.includes("b.bin")
+                && !!a && byteEqual(a, content) && !!b && byteEqual(b, content)
+                && r.readCalls === 1 && (r.readByRel["a.bin"] || 0) + (r.readByRel["b.bin"] || 0) === 1,
+                JSON.stringify({pulled: r.report.pulled, readCalls: r.readCalls, readByRel: r.readByRel, skipped: r.report.skipped}));
+        }
+        {
+            const tag = `lan-sync-small-round-0836-diff-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const contentA = makeBytes(1024, 0x8362);
+            const contentB = makeBytes(1024, 0x8363);
+            const mtime = 1700004610000;
+            const h = createHarness({
+                "a.bin": {bytes: contentA, mtimeMs: mtime},
+                "b.bin": {bytes: contentB, mtimeMs: mtime + 5000},
+            });
+            const r = await h.run(tag);
+            const a = h.localStore.get("a.bin")?.bytes;
+            const b = h.localStore.get("b.bin")?.bytes;
+            record("same_round_different_content_not_reused",
+                r.report.pulled.includes("a.bin") && r.report.pulled.includes("b.bin")
+                && !!a && byteEqual(a, contentA) && !!b && byteEqual(b, contentB)
+                && r.readCalls === 2,
+                JSON.stringify({pulled: r.report.pulled, readCalls: r.readCalls, readByRel: r.readByRel}));
+        }
+        {
+            const tag = `lan-sync-small-round-0836-fail-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const content = makeBytes(768, 0x8364);
+            const mtime = 1700004620000;
+            const h = createHarness({
+                "a.bin": {bytes: content, mtimeMs: mtime},
+                "b.bin": {bytes: content, mtimeMs: mtime + 5000},
+            }, {failRel: "a.bin"});
+            const r = await h.run(tag);
+            const b = h.localStore.get("b.bin")?.bytes;
+            record("same_round_failed_first_allows_waiter_fetch",
+                !r.report.pulled.includes("a.bin") && r.report.pulled.includes("b.bin")
+                && !!b && byteEqual(b, content) && r.readCalls === 2
+                && r.readByRel["a.bin"] === 1 && r.readByRel["b.bin"] === 1
+                && r.report.skipped.some((x: string) => x.includes("a.bin") && x.includes("拉取失败")),
+                JSON.stringify({pulled: r.report.pulled, skipped: r.report.skipped, readCalls: r.readCalls, readByRel: r.readByRel}));
+        }
+        {
+            const tag = `lan-sync-small-round-0836-corrupt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const content = makeBytes(1280, 0x8365);
+            const mtime = 1700004630000;
+            const h = createHarness({
+                "a.bin": {bytes: content, mtimeMs: mtime},
+                "b.bin": {bytes: content, mtimeMs: mtime + 5000},
+            }, {delayMs: 25, corruptWriteRel: "a.bin"});
+            const r = await h.run(tag);
+            const b = h.localStore.get("b.bin")?.bytes;
+            record("same_round_copy_verifies_actual_hash_before_reuse",
+                r.report.pulled.includes("b.bin") && !!b && byteEqual(b, content)
+                && r.readCalls === 2 && r.readByRel["b.bin"] === 1,
+                JSON.stringify({pulled: r.report.pulled, skipped: r.report.skipped, readCalls: r.readCalls, readByRel: r.readByRel}));
+        }
+    } catch (e: any) {
+        record("small_same_round_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
 }
