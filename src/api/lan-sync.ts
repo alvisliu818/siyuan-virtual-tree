@@ -18108,10 +18108,18 @@ async function streamKernelFileToOpfs(entry: KernelRangeCacheEntry, full: string
         const body: any = resp.body;
         if (body && typeof body.getReader === "function") {
             const reader = body.getReader();
-            for (;;) {
-                const part = await reader.read();
-                if (part.done) break;
-                if (part.value && part.value.byteLength) await writer.write(part.value);
+            try {
+                for (;;) {
+                    const part = await reader.read();
+                    if (part.done) break;
+                    if (part.value && part.value.byteLength) await writer.write(part.value);
+                }
+            } catch (e) {
+                // 参考 LocalSend 2323dd94：读取/写入失败时取消源流，避免 OPFS 缓存流悬挂。
+                try { await reader.cancel(); } catch { /* 忽略取消异常 */ }
+                throw e;
+            } finally {
+                try { reader.releaseLock?.(); } catch { /* 忽略释放异常 */ }
             }
         } else {
             const ab = await resp.arrayBuffer();
@@ -35770,4 +35778,87 @@ export function lanLocalSendHttpsRestart0825ForTest(): any {
         setLocalSendHttpsEndpointSafe(savedEndpoint.port, savedEndpoint.error);
     }
     return {ok: checks.length === 11 && checks.every(c => c.ok), checks};
+}
+
+
+/** 测试用（0.6.827）：参考 LocalSend 2323dd94，内核文件流导入 OPFS 时完成/失败均释放 reader 并在失败时取消源流。 */
+export async function lanOpfsStreamCleanup0827ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const makeReader = (steps: any[]) => {
+        let i = 0;
+        const state = {reads: 0, cancels: 0, releases: 0};
+        return {
+            state,
+            reader: {
+                read: async () => {
+                    state.reads++;
+                    if (i >= steps.length) return {done: true, value: undefined};
+                    const s = steps[i++];
+                    if (s && s.error) throw s.error;
+                    return {done: false, value: s};
+                },
+                cancel: async () => { state.cancels++; },
+                releaseLock: () => { state.releases++; },
+            },
+        };
+    };
+    const makeEntry = (failWrite = false) => {
+        const state = {writes: [] as number[], closed: 0, aborted: 0, failWrite};
+        const entry: any = {
+            fileHandle: {
+                createWritable: async () => ({
+                    write: async (chunk: Uint8Array) => {
+                        if (state.failWrite) throw new Error("opfs write boom");
+                        state.writes.push(...Array.from(chunk));
+                    },
+                    close: async () => { state.closed++; },
+                    abort: async () => { state.aborted++; },
+                }),
+            },
+        };
+        return {entry, state};
+    };
+    const savedFetch = (globalThis as any).fetch;
+    try {
+        {
+            const {reader, state} = makeReader([new Uint8Array([1, 2]), new Uint8Array([3])]);
+            (globalThis as any).fetch = async () => ({ok: true, body: {getReader: () => reader}});
+            const {entry, state: ws} = makeEntry();
+            await streamKernelFileToOpfs(entry, "/data/test.md");
+            rec("opfs_stream_complete_releases_lock",
+                ws.writes.join(",") === "1,2,3" && ws.closed === 1 && ws.aborted === 0
+                && state.releases === 1 && state.cancels === 0,
+                {ws, state});
+        }
+        {
+            const {reader, state} = makeReader([new Uint8Array([4])]);
+            (globalThis as any).fetch = async () => ({ok: true, body: {getReader: () => reader}});
+            const {entry, state: ws} = makeEntry(true);
+            let failed = "";
+            try { await streamKernelFileToOpfs(entry, "/data/fail-write.md"); }
+            catch (e: any) { failed = String(e?.message || e); }
+            rec("opfs_stream_write_error_cancels_and_aborts",
+                failed.includes("opfs write boom") && ws.aborted === 1 && ws.closed === 0
+                && state.cancels === 1 && state.releases === 1,
+                {failed, ws, state});
+        }
+        {
+            const {reader, state} = makeReader([{error: new Error("opfs read boom")}]);
+            (globalThis as any).fetch = async () => ({ok: true, body: {getReader: () => reader}});
+            const {entry, state: ws} = makeEntry(false);
+            let failed = "";
+            try { await streamKernelFileToOpfs(entry, "/data/fail-read.md"); }
+            catch (e: any) { failed = String(e?.message || e); }
+            rec("opfs_stream_read_error_cancels_and_aborts",
+                failed.includes("opfs read boom") && ws.aborted === 1 && ws.closed === 0
+                && state.cancels === 1 && state.releases === 1,
+                {failed, ws, state});
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    } finally {
+        (globalThis as any).fetch = savedFetch;
+    }
+    return {ok: checks.length === 3 && checks.every(c => c.ok), checks};
 }

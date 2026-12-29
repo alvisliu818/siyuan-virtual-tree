@@ -194,11 +194,18 @@ async function readBodyWithIdleTimeout(resp: Response, idleMs: number, signal: A
         }
     } catch (e) {
         try {
-            void reader.cancel();
+            await reader.cancel();
         } catch {
             // ignore
         }
         throw e;
+    } finally {
+        // 参考 LocalSend 2323dd94：完成或失败后释放 reader 锁，避免流长期被占用。
+        try {
+            reader.releaseLock();
+        } catch {
+            // ignore
+        }
     }
     const out = new Uint8Array(total);
     let offset = 0;
@@ -564,10 +571,26 @@ async function fetchStreamRequest(
     };
     if (resp.body) {
         const reader = resp.body.getReader();
-        while (true) {
-            const {done, value} = await reader.read();
-            if (done) break;
-            if (value?.length) push(new Uint8Array(value));
+        try {
+            while (true) {
+                const {done, value} = await reader.read();
+                if (done) break;
+                if (value?.length) push(new Uint8Array(value));
+            }
+        } catch (e) {
+            try {
+                await reader.cancel();
+            } catch {
+                // ignore
+            }
+            throw e;
+        } finally {
+            // 参考 LocalSend 2323dd94：流式响应完成/取消后释放 reader 锁。
+            try {
+                reader.releaseLock();
+            } catch {
+                // ignore
+            }
         }
     } else {
         push(new Uint8Array(await resp.arrayBuffer()));
@@ -674,4 +697,77 @@ export async function httpRequest(url: string, opts: HttpRequestOptions = {}): P
         // 再发一次等于把同一份凭据又塞进 URL 一遍
     }
     return await proxyRequest(url, method, headers, body, opts);
+}
+
+/** 测试用（0.6.827）：参考 LocalSend 2323dd94，HTTP 响应流完成/取消/失败后释放 reader 锁并取消源流。 */
+export async function lanHttpStreamCleanup0827ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const makeReader = (steps: any[], opts: {cancelThrows?: boolean} = {}) => {
+        let i = 0;
+        const state = {reads: 0, cancels: 0, releases: 0};
+        const reader = {
+            read: async () => {
+                state.reads++;
+                if (i >= steps.length) return {done: true, value: undefined};
+                const s = steps[i++];
+                if (s && s.error) throw s.error;
+                return {done: false, value: s};
+            },
+            cancel: async () => { state.cancels++; if (opts.cancelThrows) throw new Error("cancel failed"); },
+            releaseLock: () => { state.releases++; },
+        };
+        return {reader, state};
+    };
+    const fakeResp = (reader: any): any => ({
+        status: 200,
+        ok: true,
+        headers: new Headers({"content-type": "text/plain"}),
+        body: {getReader: () => reader},
+    });
+    const savedFetch = (globalThis as any).fetch;
+    try {
+        {
+            const {reader, state} = makeReader([new Uint8Array([1, 2]), new Uint8Array([3])]);
+            const buf = await readBodyWithIdleTimeout(fakeResp(reader), 200, new AbortController().signal);
+            const bytes = Array.from(new Uint8Array(buf));
+            rec("read_body_complete_releases_lock",
+                JSON.stringify(bytes) === "[1,2,3]" && state.releases === 1 && state.cancels === 0,
+                {bytes, state});
+        }
+        {
+            const {reader, state} = makeReader([new Uint8Array([9]), {error: new Error("stream boom")}]);
+            let failed = "";
+            try { await readBodyWithIdleTimeout(fakeResp(reader), 200, new AbortController().signal); }
+            catch (e: any) { failed = String(e?.message || e); }
+            rec("read_body_error_cancels_and_releases",
+                failed.includes("stream boom") && state.cancels === 1 && state.releases === 1,
+                {failed, state});
+        }
+        {
+            const {reader, state} = makeReader([new Uint8Array([4, 5]), new Uint8Array([6])]);
+            (globalThis as any).fetch = async () => fakeResp(reader);
+            const chunks: number[][] = [];
+            const res = await fetchStreamRequest("http://unit.test/stream", "GET", {}, null, c => chunks.push(Array.from(c)));
+            rec("fetch_stream_complete_releases_lock",
+                Array.from(new Uint8Array(res.bytes)).join(",") === "4,5,6" && chunks.length === 2
+                && state.releases === 1 && state.cancels === 0,
+                {bytes: Array.from(new Uint8Array(res.bytes)), chunks, state});
+        }
+        {
+            const {reader, state} = makeReader([new Uint8Array([7]), {error: new Error("fetch stream boom")}], {cancelThrows: true});
+            (globalThis as any).fetch = async () => fakeResp(reader);
+            let failed = "";
+            try { await fetchStreamRequest("http://unit.test/stream", "GET", {}, null, undefined); }
+            catch (e: any) { failed = String(e?.message || e); }
+            rec("fetch_stream_error_cancels_and_releases",
+                failed.includes("fetch stream boom") && state.cancels === 1 && state.releases === 1,
+                {failed, state});
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    } finally {
+        (globalThis as any).fetch = savedFetch;
+    }
+    return {ok: checks.length === 4 && checks.every(c => c.ok), checks};
 }

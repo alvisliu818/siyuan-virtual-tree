@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.827",
+        title: "HTTP 与 OPFS 响应流完成后释放锁并取消失败源流",
+        body: [
+            "参考 LocalSend 2323dd94（fix: release completed and cancelled isolate streams）：读取响应流的完成、取消与失败路径都应释放 reader 锁，并在异常/取消时取消源流，避免文件流长期被占用或悬挂",
+            "实现：src/api/http.ts 的 readBodyWithIdleTimeout 与 fetchStreamRequest 在流读取完成或出错时统一 releaseLock，异常时先 await reader.cancel()；src/api/lan-sync.ts 的 streamKernelFileToOpfs 在读取/写入失败时取消内核文件响应源流并释放 reader 锁，随后由既有逻辑中止 OPFS writer，成功后正常关闭并释放锁",
+            "测试与范围：新增 lanHttpStreamCleanup0827ForTest、lanOpfsStreamCleanup0827ForTest 与汇总钩子 lanStreamCleanup0827ForTestHook（7 项：read_body_complete_releases_lock、read_body_error_cancels_and_releases、fetch_stream_complete_releases_lock、fetch_stream_error_cancels_and_releases、opfs_stream_complete_releases_lock、opfs_stream_write_error_cancels_and_aborts、opfs_stream_read_error_cancels_and_aborts）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.826",
         title: "设备身份持久化配置缺失时清除内存缓存并重新生成",
         body: [
