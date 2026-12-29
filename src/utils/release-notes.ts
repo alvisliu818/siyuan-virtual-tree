@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.788",
+        title: "忽略规则符号链接根内约束",
+        body: [
+            "- 参考 Syncthing lib/fs/basicfs.go 与 lib/fs/basicfs_root_unix.go（提交 738262989 的 os.Root OpenFile(OptFollow) 语义）：允许跟随 .stignore/#include 最终项符号链接，但链接真实目标必须仍位于同步根内（复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 均无新增可迁移代码提交）",
+            "- 修复：lanSyncGuardNativeFollowFinalPathAsync 在父级符号链接检查后增加 lanSyncAssertNativePathWithinRootAsync 真实路径边界复核，拒绝 .stignore 或 #include 通过根内最终符号链接读取根外文件，同时继续允许指向同步根内文件的符号链接",
+            "- 竞态补强：lanSyncOpenReadHandleAsync 在 allowSymlinkFinal 打开后再次复核真实目标位于同步根内，失败即关闭句柄，覆盖检查与打开之间最终项被替换为根外链接的竞态",
+            "- 行为保持：普通文件与不存在路径按原路径返回、默认读取仍不跟随并拒绝最终项符号链接、父级符号链接/相对路径越界/Windows junction 守卫、#escape Unicode 与 #include 解析等既有行为全部不变",
+            "- 测试钩子：新增 lanSyncStignoreFollowSymlinkRoot0788ForTestHook（两端共用 10 项：follow_final_internal_symlink_allowed、follow_final_external_symlink_rejected、follow_final_internal_nested_symlink_allowed、follow_final_external_nested_symlink_rejected、follow_final_parent_symlink_rejected、follow_final_regular_and_missing_paths_allowed、follow_final_parent_traversal_rejected、open_follow_final_external_symlink_rejected_after_open、open_follow_final_internal_symlink_allowed、inspect_internal_symlink_loads_external_rejected）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },    {
         version: "0.6.787",
         title: "忽略规则 #include 路径平台分隔符语义",
         body: [

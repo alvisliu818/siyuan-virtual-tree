@@ -7811,7 +7811,11 @@ export async function lanSyncGuardNativeFollowFinalPathAsync(root: string, rel: 
     const pair = nativeFsPair(f, pathMod);
     const parentHit = await lanSyncNativeSymlinkParentAsync(root, rel, pair.f, pair.pathMod);
     if (parentHit) throw symlinkTraversalError(rel, parentHit);
-    return pair.pathMod.join(pair.pathMod.resolve(root), rel);
+    const full = pair.pathMod.join(pair.pathMod.resolve(root), rel);
+    // 参考 Syncthing 738262989 的 os.Root OpenFile(OptFollow)：最终项符号链接可跟随，但真实目标必须仍位于同步根内，
+    // 避免 .stignore/#include 通过根内符号链接读取根外文件。
+    await lanSyncAssertNativePathWithinRootAsync(root, full, rel, pair.f, pair.pathMod);
+    return full;
 }
 
 async function nextNativeConflictCopyPathAsync(f: any, pathMod: any, absPath: string, now = Date.now()): Promise<string> {
@@ -8433,6 +8437,8 @@ async function lanSyncOpenReadHandleAsync(f: any, full: string, rel: string, opt
         try {
             const st = await fh.stat();
             if (!st.isFile()) throw lanSyncNotRegularFileError(rel);
+            // 打开后复查真实目标边界，覆盖打开前检查与打开之间最终项被换成根外链接的竞态。
+            if (opts?.root) await lanSyncAssertNativePathWithinRootAsync(opts.root, full, rel, f, opts.pathMod);
             return fh;
         } catch (e) {
             try { await fh.close(); } catch { /* 忽略 */ }
@@ -30267,6 +30273,183 @@ export async function lanSyncStignoreIncludePlatformSeparator0787ForTest(): Prom
             rec("inspect_forward_slash_nested_include_unchanged",
                 inspected.error === "" && inspected.patterns.length === 1 && inspected.patterns[0] === "nested_rule",
                 inspected);
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+/** 0.6.788：对齐 Syncthing 738262989 的 os.Root OpenFile(OptFollow) 语义：允许跟随 .stignore/#include 最终项符号链接，
+ *  但链接真实目标必须仍在同步根内；打开后再复核一次以覆盖检查与打开之间的替换竞态。 */
+export async function lanSyncStignoreFollowSymlinkRoot0788ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const normalize = (raw: string): string => {
+        const segs: string[] = [];
+        for (const seg of String(raw || "").split("/")) {
+            if (!seg || seg === ".") continue;
+            if (seg === "..") { if (segs.length) segs.pop(); continue; }
+            segs.push(seg);
+        }
+        return "/" + segs.join("/");
+    };
+    const pathMod: any = {
+        sep: "/",
+        resolve: (...parts: string[]) => {
+            let out = "";
+            for (const part of parts) {
+                if (!part) continue;
+                out = part.startsWith("/") ? part : out + "/" + part;
+            }
+            return normalize(out || "/");
+        },
+        join: (...parts: string[]) => normalize(parts.filter(Boolean).join("/")),
+        dirname: (p: string) => {
+            const n = normalize(p);
+            const idx = n.lastIndexOf("/");
+            return idx <= 0 ? "/" : n.slice(0, idx);
+        },
+        basename: (p: string) => {
+            const n = normalize(p);
+            return n.slice(n.lastIndexOf("/") + 1);
+        },
+    };
+    type VEntry = {kind: "file" | "dir" | "symlink"; target?: string; text?: string};
+    const makeTree = (): Map<string, VEntry> => new Map<string, VEntry>([
+        ["/root", {kind: "dir"}],
+        ["/root/real-ignores", {kind: "file", text: "secret.txt\n*.bak\n"}],
+        ["/root/plain.txt", {kind: "file", text: "plain\n"}],
+        ["/root/dir", {kind: "dir"}],
+        ["/outside", {kind: "dir"}],
+        ["/outside/secret.txt", {kind: "file", text: "outside-secret\n"}],
+    ]);
+    const enoent = (): any => { const e: any = new Error("ENOENT"); e.code = "ENOENT"; return e; };
+    const makeFs = (entries: Map<string, VEntry>, hooks?: {onOpen?: (p: string) => void; closed?: {count: number}}) => {
+        const realpath = (p: string): string => {
+            let cur = normalize(p);
+            for (let i = 0; i < 20; i++) {
+                const ent = entries.get(cur);
+                if (!ent) throw enoent();
+                if (ent.kind === "symlink") {
+                    const target = String(ent.target || "");
+                    cur = normalize(target.startsWith("/") ? target : pathMod.join(pathMod.dirname(cur), target));
+                    continue;
+                }
+                return cur;
+            }
+            const e: any = new Error("ELOOP"); e.code = "ELOOP"; throw e;
+        };
+        const statObj = (kind: string) => ({
+            isSymbolicLink: () => kind === "symlink",
+            isFile: () => kind === "file",
+            isDirectory: () => kind === "dir",
+        });
+        return {
+            constants: {O_NOFOLLOW: 0},
+            promises: {
+                realpath: async (p: string) => realpath(p),
+                lstat: async (p: string) => {
+                    const ent = entries.get(normalize(p));
+                    if (!ent) throw enoent();
+                    return statObj(ent.kind);
+                },
+                open: async (p: string) => {
+                    if (hooks?.onOpen) hooks.onOpen(normalize(p));
+                    const kind = entries.get(realpath(p))?.kind || "";
+                    return {
+                        stat: async () => statObj(kind),
+                        close: async () => { if (hooks?.closed) hooks.closed.count++; },
+                        getText: () => String(entries.get(realpath(p))?.text || ""),
+                    };
+                },
+            },
+        } as any;
+    };
+    const codeOf = async (fn: () => Promise<any>): Promise<string> => {
+        try { await fn(); return "OK"; } catch (e: any) { return String(e?.code || "ERR"); }
+    };
+    try {
+        const p = pathMod;
+        const treeBase = makeTree();
+        treeBase.set("/root/.stignore", {kind: "symlink", target: "/root/real-ignores"});
+        const fsBase = makeFs(treeBase);
+        const internalRoot = await codeOf(() => lanSyncGuardNativeFollowFinalPathAsync("/root", ".stignore", fsBase, p));
+        rec("follow_final_internal_symlink_allowed",
+            internalRoot === "OK" && (await lanSyncGuardNativeFollowFinalPathAsync("/root", ".stignore", fsBase, p)) === "/root/.stignore",
+            {internalRoot});
+
+        const treeExternal = makeTree();
+        treeExternal.set("/root/.stignore", {kind: "symlink", target: "/outside/secret.txt"});
+        const fsExternal = makeFs(treeExternal);
+        const externalRoot = await codeOf(() => lanSyncGuardNativeFollowFinalPathAsync("/root", ".stignore", fsExternal, p));
+        rec("follow_final_external_symlink_rejected", externalRoot === "LAN_SYMLINK_TRAVERSAL", {externalRoot});
+
+        const treeNestedInternal = makeTree();
+        treeNestedInternal.set("/root/dir/.stignore", {kind: "symlink", target: "/root/real-ignores"});
+        const fsNestedInternal = makeFs(treeNestedInternal);
+        const nestedInternal = await codeOf(() => lanSyncGuardNativeFollowFinalPathAsync("/root", "dir/.stignore", fsNestedInternal, p));
+        rec("follow_final_internal_nested_symlink_allowed", nestedInternal === "OK", {nestedInternal});
+
+        const treeNestedExternal = makeTree();
+        treeNestedExternal.set("/root/dir/.stignore", {kind: "symlink", target: "/outside/secret.txt"});
+        const fsNestedExternal = makeFs(treeNestedExternal);
+        const nestedExternal = await codeOf(() => lanSyncGuardNativeFollowFinalPathAsync("/root", "dir/.stignore", fsNestedExternal, p));
+        rec("follow_final_external_nested_symlink_rejected", nestedExternal === "LAN_SYMLINK_TRAVERSAL", {nestedExternal});
+
+        const treeParent = makeTree();
+        treeParent.set("/root/linkdir", {kind: "symlink", target: "/outside"});
+        treeParent.set("/outside/.stignore", {kind: "file", text: "x\n"});
+        const fsParent = makeFs(treeParent);
+        const parentLink = await codeOf(() => lanSyncGuardNativeFollowFinalPathAsync("/root", "linkdir/.stignore", fsParent, p));
+        rec("follow_final_parent_symlink_rejected", parentLink === "LAN_SYMLINK_TRAVERSAL", {parentLink});
+
+        const treeRegular = makeTree();
+        treeRegular.set("/root/.stignore", {kind: "file", text: "plain.txt\n"});
+        const fsRegular = makeFs(treeRegular);
+        const regularPath = await lanSyncGuardNativeFollowFinalPathAsync("/root", ".stignore", fsRegular, p);
+        const missingPath = await lanSyncGuardNativeFollowFinalPathAsync("/root", "missing.stignore", fsRegular, p);
+        rec("follow_final_regular_and_missing_paths_allowed",
+            regularPath === "/root/.stignore" && missingPath === "/root/missing.stignore", {regularPath, missingPath});
+
+        const traversal = await codeOf(() => lanSyncGuardNativeFollowFinalPathAsync("/root", "../outside/secret.txt", fsBase, p));
+        rec("follow_final_parent_traversal_rejected", traversal === "LAN_INVALID_REL_PATH", {traversal});
+
+        {
+            const closed = {count: 0};
+            const fsOpenExternal = makeFs(treeExternal, {closed});
+            const openExternal = await codeOf(() => lanSyncOpenReadHandleAsync(fsOpenExternal, "/root/.stignore", ".stignore", {
+                allowSymlinkFinal: true, root: "/root", pathMod: p,
+            }));
+            rec("open_follow_final_external_symlink_rejected_after_open",
+                openExternal === "LAN_SYMLINK_TRAVERSAL" && closed.count === 1, {openExternal, closed: closed.count});
+        }
+        {
+            const closed = {count: 0};
+            const fsOpenInternal = makeFs(treeBase, {closed});
+            const handle = await lanSyncOpenReadHandleAsync(fsOpenInternal, "/root/.stignore", ".stignore", {
+                allowSymlinkFinal: true, root: "/root", pathMod: p,
+            });
+            const keepOpen = !!handle && closed.count === 0;
+            try { await handle.close(); } catch { /* 忽略 */ }
+            rec("open_follow_final_internal_symlink_allowed", keepOpen && closed.count === 1, {keepOpen, closed: closed.count});
+        }
+        {
+            const makeSyncFs = (fsNative: any): SyncFs => ({
+                read: async (root: string, rel: string, opts?: {allowSymlinkFinal?: boolean}) => {
+                    if (opts?.allowSymlinkFinal !== true) throw new Error("expected allowSymlinkFinal");
+                    const full = await lanSyncGuardNativeFollowFinalPathAsync(root, rel, fsNative, p);
+                    const ent = (await fsNative.promises.open(full));
+                    const txt = String(ent.getText ? ent.getText() : "");
+                    await ent.close();
+                    return {dataBase64: bytesToBase64(new TextEncoder().encode(txt)), size: txt.length};
+                },
+            } as any);
+            const inner = await inspectLanStignore(makeSyncFs(fsBase), "/root");
+            const outer = await inspectLanStignore(makeSyncFs(fsExternal), "/root");
+            rec("inspect_internal_symlink_loads_external_rejected",
+                inner.exists && inner.error === "" && inner.patterns.includes("secret.txt")
+                && outer.exists === false && outer.patterns.length === 0 && outer.error.includes("读取根目录 .stignore 失败"),
+                {inner, outer});
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));
