@@ -401,6 +401,7 @@ import {lanSyncStignoreIncludePlatformSeparator0787ForTest} from "./api/lan-sync
 import {lanSyncStignoreFollowSymlinkRoot0788ForTest} from "./api/lan-sync";
 import {lanSyncStignoreScannerBounds0789ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreMatcherText0790ForTest} from "./api/lan-sync";
+import {lanSyncXattrPathMatch0791ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
 import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
@@ -15330,6 +15331,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const map = await lanTempLocalSendJsonDepth0784ForTest();
         const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
         return {ok: checks.length === 10 && checks.every(c => c.pass), checks};
+    }
+    async lanSyncXattrPathMatch0791ForTestHook(): Promise<any> {
+        /** 测试用：0.6.791 XattrFilter 使用的 Go path.Match 精确语义（Unicode 码点、字符类、转义与非法模式）。 */
+        const h = await lanSyncXattrPathMatch0791ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
     }
     async lanSyncIgnoreMatcherText0790ForTestHook(): Promise<any> {
         /** 测试用：0.6.790 忽略规则匹配器侧 Go TrimSpace/BOM 与前缀后空白语义。 */

@@ -1226,45 +1226,150 @@ export function resolveLanSyncXattrFilter(task?: Pick<LanSyncTask, "xattrFilter"
     return normalizeLanSyncXattrFilter(task?.xattrFilter);
 }
 
-/** 近似 Go path.Match：支持 *、?、[class]、\ 转义；模式非法时返回 false。 */
-function lanXattrGlobMatch(pattern: string, name: string): boolean {
-    if (!pattern) return false;
-    let re = "^";
-    for (let i = 0; i < pattern.length; i++) {
-        const c = pattern[i];
-        if (c === "*") re += "[^/]*";
-        else if (c === "?") re += "[^/]";
-        else if (c === "\\") {
-            if (i + 1 >= pattern.length) return false;
-            re += pattern[++i].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** 直接移植 Go 标准库 path.Match（matching Go 1.25 及此前语义），按 Unicode 码点而非 UTF-16 代码单元匹配：
+ *  - * 匹配任意非 / 字符序列（可空），? 匹配单个非 / 码点（含 emoji 等辅助平面字符）；
+ *  - 字符类 [class] 仅支持 ^ 取反（! 是普通字符）、a-z 范围、\ 转义，字符类可匹配 /（与上游 matchChunk 一致）；
+ *  - 语法错误（空类、未闭合类、范围边界为 -/]、反向范围按无匹配处理、尾随反斜杠等）返回 false，不抛异常。 */
+interface GoPathMatchResult {matched: boolean; badPattern: boolean}
+function goPathScanChunk(p: string[], start: number): {star: boolean; chunk: string[]; next: number} {
+    let i = start;
+    let star = false;
+    while (i < p.length && p[i] === "*") { star = true; i++; }
+    let inrange = false;
+    for (let j = i; j < p.length; j++) {
+        const c = p[j];
+        if (c === "\\") {
+            if (j + 1 < p.length) j++;
         } else if (c === "[") {
-            let j = i + 1;
-            let neg = false;
-            let cls = "";
-            if (pattern[j] === "^" || pattern[j] === "!") { neg = true; j++; }
-            let first = true;
-            while (j < pattern.length && (pattern[j] !== "]" || first)) {
-                const cc = pattern[j];
-                if (cc === "\\") {
-                    if (j + 1 >= pattern.length) return false;
-                    cls += "\\" + pattern[++j];
-                } else if (cc === "]" || cc === "[" || cc === "\\") {
-                    cls += "\\" + cc;
-                } else {
-                    cls += cc;
-                }
-                first = false;
-                j++;
-            }
-            if (j >= pattern.length) return false;
-            re += "[" + (neg ? "^/" : "") + cls + "]";
-            i = j;
-        } else {
-            re += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            inrange = true;
+        } else if (c === "]") {
+            inrange = false;
+        } else if (c === "*" && !inrange) {
+            return {star, chunk: p.slice(i, j), next: j};
         }
     }
-    re += "$";
-    try { return new RegExp(re).test(name); } catch { return false; }
+    return {star, chunk: p.slice(i), next: p.length};
+}
+function goPathGetEsc(chunk: string[], start: number): {r: number; next: number; err: boolean} {
+    if (start >= chunk.length || chunk[start] === "-" || chunk[start] === "]") return {r: 0, next: start, err: true};
+    let i = start;
+    if (chunk[i] === "\\") {
+        i++;
+        if (i >= chunk.length) return {r: 0, next: i, err: true};
+    }
+    const r = chunk[i].codePointAt(0) as number;
+    i++;
+    if (i >= chunk.length) return {r, next: i, err: true};
+    return {r, next: i, err: false};
+}
+function goPathMatchChunk(chunk: string[], s: string[], sStart: number): {rest: number; ok: boolean; err: boolean} {
+    let failed = false;
+    let ci = 0;
+    let si = sStart;
+    while (ci < chunk.length) {
+        failed = failed || si >= s.length;
+        const c = chunk[ci];
+        if (c === "[") {
+            let r = 0;
+            if (!failed) {
+                r = s[si].codePointAt(0) as number;
+                si++;
+            }
+            ci++;
+            let negated = false;
+            if (ci < chunk.length && chunk[ci] === "^") { negated = true; ci++; }
+            let match = false;
+            let nrange = 0;
+            for (;;) {
+                if (ci < chunk.length && chunk[ci] === "]" && nrange > 0) { ci++; break; }
+                const loRes = goPathGetEsc(chunk, ci);
+                if (loRes.err) return {rest: 0, ok: false, err: true};
+                let lo = loRes.r;
+                let hi = lo;
+                ci = loRes.next;
+                if (chunk[ci] === "-") {
+                    const hiRes = goPathGetEsc(chunk, ci + 1);
+                    if (hiRes.err) return {rest: 0, ok: false, err: true};
+                    hi = hiRes.r;
+                    ci = hiRes.next;
+                }
+                match = match || (lo <= r && r <= hi);
+                nrange++;
+            }
+            failed = failed || (match === negated);
+        } else if (c === "?") {
+            if (!failed) {
+                failed = s[si] === "/";
+                si++;
+            }
+            ci++;
+        } else if (c === "\\") {
+            ci++;
+            if (ci >= chunk.length) return {rest: 0, ok: false, err: true};
+            const lit = chunk[ci];
+            if (!failed) {
+                failed = lit !== s[si];
+                si++;
+            }
+            ci++;
+        } else {
+            if (!failed) {
+                failed = c !== s[si];
+                si++;
+            }
+            ci++;
+        }
+    }
+    if (failed) return {rest: 0, ok: false, err: false};
+    return {rest: si, ok: true, err: false};
+}
+function goPathMatch(pattern: string, name: string): GoPathMatchResult {
+    const p = Array.from(String(pattern || ""));
+    const s = Array.from(String(name || ""));
+    let pStart = 0;
+    let si = 0;
+    patternLoop:
+    while (pStart < p.length) {
+        const sc = goPathScanChunk(p, pStart);
+        const star = sc.star;
+        const chunk = sc.chunk;
+        pStart = sc.next;
+        if (star && chunk.length === 0) {
+            return {matched: !s.slice(si).includes("/"), badPattern: false};
+        }
+        let t = goPathMatchChunk(chunk, s, si);
+        if (t.ok && (t.rest === s.length || pStart < p.length)) {
+            si = t.rest;
+            continue;
+        }
+        if (t.err) return {matched: false, badPattern: true};
+        if (star) {
+            for (let i = si; i < s.length && s[i] !== "/"; i++) {
+                t = goPathMatchChunk(chunk, s, i + 1);
+                if (t.ok) {
+                    if (pStart === p.length && t.rest !== s.length) continue;
+                    si = t.rest;
+                    continue patternLoop;
+                }
+                if (t.err) return {matched: false, badPattern: true};
+            }
+        }
+        // 未匹配时仍需检查剩余模式语法，与 Go Match 在返回 false 前校验 remainder 一致。
+        let rem = pStart;
+        while (rem < p.length) {
+            const restChunk = goPathScanChunk(p, rem);
+            const validated = goPathMatchChunk(restChunk.chunk, s, s.length);
+            if (validated.err) return {matched: false, badPattern: true};
+            rem = restChunk.next;
+        }
+        return {matched: false, badPattern: false};
+    }
+    return {matched: si === s.length, badPattern: false};
+}
+
+/** 与 Syncthing XattrFilter.Permit 使用的 Go path.Match 精确对齐；模式非法返回 false。 */
+function lanXattrGlobMatch(pattern: string, name: string): boolean {
+    return goPathMatch(pattern, name).matched;
 }
 
 /** XattrFilter.Permit：entries 为空默认允许全部；否则按顺序首次匹配决定 permit/deny，未匹配默认拒绝。 */
@@ -30670,6 +30775,105 @@ export async function lanSyncIgnoreMatcherText0790ForTest(): Promise<any> {
             rec("plain_directives_still_skipped_in_summaries",
                 sums.length === 1 && sums[0].raw === "*.tmp" && m("x.tmp") === true && m("x.bin") === false,
                 {summaries: sums, tmp: m("x.tmp"), bin: m("x.bin")});
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+/** 0.6.791：对齐 Syncthing XattrFilter.Permit 所用的 Go path.Match 精确语义。 */
+export async function lanSyncXattrPathMatch0791ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const permit = (match: string, name: string) => lanSyncXattrFilterPermit(name, {entries: [{match, permit: true}]});
+    const badFallsThrough = (match: string, name: string) => lanSyncXattrFilterPermit(name, {entries: [
+        {match, permit: false},
+        {match: "*", permit: true},
+    ]});
+    try {
+        {
+            const p = (m: string, n: string) => permit(m, n);
+            rec("wildcards_star_question_and_slash",
+                p("b*", "bar") === true && p("b*", "foo") === false
+                && p("a*c", "abc") === true && p("a*c", "a/bc") === false
+                && p("*", "a/b") === false && p("a?c", "abc") === true
+                && p("a?c", "a/c") === false && p("a?c", "ac") === false,
+                {bar: p("b*", "bar"), foo: p("b*", "foo"), slash: p("a?c", "a/c")});
+        }
+        {
+            const p = (m: string, n: string) => permit(m, n);
+            rec("question_matches_single_unicode_rune",
+                p("a?c", "a\uD83D\uDE00c") === true
+                && p("caf\u00E9?", "caf\u00E9\uD83D\uDE00") === true
+                && p("a?c", "a\uD83D\uDE00\uD83D\uDE00c") === false,
+                {emoji: p("a?c", "a\uD83D\uDE00c"), two: p("a?c", "a\uD83D\uDE00\uD83D\uDE00c")});
+        }
+        {
+            const p = (m: string, n: string) => permit(m, n);
+            rec("bang_in_class_is_literal",
+                p("[!a]", "!") === true && p("[!a]", "a") === true && p("[!a]", "b") === false,
+                {bang: p("[!a]", "!"), a: p("[!a]", "a"), b: p("[!a]", "b")});
+        }
+        {
+            const p = (m: string, n: string) => permit(m, n);
+            rec("caret_class_negation_can_match_slash",
+                p("[^a]", "b") === true && p("[^a]", "a") === false
+                && p("[^a]", "/") === true && p("a[^x]b", "a/b") === true,
+                {b: p("[^a]", "b"), a: p("[^a]", "a"), slash: p("[^a]", "/")});
+        }
+        {
+            const p = (m: string, n: string) => permit(m, n);
+            rec("unicode_class_range_by_code_point",
+                p("[\uD83D\uDE00-\uD83D\uDE04]", "\uD83D\uDE01") === true
+                && p("[\uD83D\uDE00-\uD83D\uDE04]", "\uD83D\uDE05") === false
+                && p("[\uD83D\uDE00-\uD83D\uDE04]", "\uD83D\uDE00\uD83D\uDE01") === false
+                && p("[a-c]", "b") === true && p("[a-c]", "z") === false,
+                {inRange: p("[\uD83D\uDE00-\uD83D\uDE04]", "\uD83D\uDE01"), ascii: p("[a-c]", "b")});
+        }
+        {
+            const p = (m: string, n: string) => permit(m, n);
+            rec("class_escaped_dash_and_close_bracket",
+                p("[a\\-c]", "-") === true && p("[a\\-c]", "b") === false && p("[a\\-c]", "a") === true
+                && p("[\\]a]", "]") === true && p("[\\]a]", "a") === true && p("[\\]a]", "b") === false,
+                {dash: p("[a\\-c]", "-"), close: p("[\\]a]", "]")});
+        }
+        {
+            const p = (m: string, n: string) => permit(m, n);
+            rec("escaped_metacharacters_match_literally",
+                p("a\\*b\\?c\\[d\\]", "a*b?c[d]") === true
+                && p("a\\*b", "axb") === false
+                && p("a\\\\b", "a\\b") === true,
+                {literal: p("a\\*b\\?c\\[d\\]", "a*b?c[d]"), backslash: p("a\\\\b", "a\\b")});
+        }
+        {
+            const p = (m: string, n: string) => permit(m, n);
+            const bad = ["[-a]", "[a-]", "[]", "[^]", "[a"];
+            rec("invalid_class_patterns_ignored_and_do_not_match",
+                bad.every(pat => badFallsThrough(pat, "-") === true && p(pat, "-") === false),
+                {results: bad.map(pat => [pat, badFallsThrough(pat, "-"), p(pat, "-")])});
+        }
+        {
+            const p = (m: string, n: string) => permit(m, n);
+            rec("reverse_range_and_trailing_escape_ignored",
+                badFallsThrough("[z-a]", "b") === true
+                && p("[z-a]", "b") === false
+                && badFallsThrough("abc\\", "abc") === true
+                && p("abc\\", "abc") === false
+                && badFallsThrough("a[b", "ab") === true,
+                {reverse: badFallsThrough("[z-a]", "b"), trailing: badFallsThrough("abc\\", "abc")});
+        }
+        {
+            const p = (m: string, n: string) => permit(m, n);
+            const chained = (name: string) => lanSyncXattrFilterPermit(name, {entries: [
+                {match: "b*", permit: false},
+                {match: "*", permit: true},
+            ]});
+            rec("first_match_wins_and_common_filter_behaviour",
+                chained("bar") === false && chained("foo") === true && chained("a/b") === false
+                && p("user.*", "user.notes") === true && p("user.*", "security.selinux") === false
+                && lanSyncXattrFilterPermit("security.selinux", undefined) === true
+                && lanSyncXattrFilterPermit("security.selinux", {entries: []}) === true,
+                {bar: chained("bar"), foo: chained("foo"), emptyFilter: lanSyncXattrFilterPermit("x", {entries: []})});
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));

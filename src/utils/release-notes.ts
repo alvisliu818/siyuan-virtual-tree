@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.791",
+        title: "XattrFilter 通配匹配对齐 Go path.Match 精确语义",
+        body: [
+            "- 参考 Syncthing lib/config/folderconfiguration.go 的 XattrFilter.Permit 与 Go 标准库 path/match.go：匹配使用 path.Match，模式非法时忽略错误按未匹配处理；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 无新增可迁移代码提交",
+            "- 修复：src/api/lan-sync.ts 的 lanXattrGlobMatch 由自拼正则近似实现替换为完整移植 Go path.Match（goPathScanChunk / goPathMatchChunk / goPathGetEsc / goPathMatch），按 Unicode 码点而非 UTF-16 代码单元匹配，? 与字符类可正确匹配 emoji 等增补平面字符",
+            "- 语义对齐：字符类仅支持 ^ 取反（! 为普通字符），支持 a-z/Unicode 码点范围与反斜杠转义，字符类可匹配 /；* 与 ? 不跨 /；空类、未闭合类、- 位于范围边界、反向范围、尾随反斜杠等均按 Go 语义返回不匹配且不抛异常，Permit 继续忽略失败并尝试后续条目",
+            "- 测试钩子：新增 lanSyncXattrPathMatch0791ForTestHook（两端共用 10 项：wildcards_star_question_and_slash、question_matches_single_unicode_rune、bang_in_class_is_literal、caret_class_negation_can_match_slash、unicode_class_range_by_code_point、class_escaped_dash_and_close_bracket、escaped_metacharacters_match_literally、invalid_class_patterns_ignored_and_do_not_match、reverse_range_and_trailing_escape_ignored、first_match_wins_and_common_filter_behaviour）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、XattrFilter 过滤/限额、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.790",
         title: "忽略规则匹配器保留 BOM 与 Go 空白语义",
         body: [
