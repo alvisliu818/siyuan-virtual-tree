@@ -397,6 +397,7 @@ import {recordLanSyncRun} from "./api/lan-diagnostics";
 import {lanTempPeriodicCleanup0760ForTest} from "./api/lan-sync";
 import {lanSyncStignoreUnicodeEscape0785ForTest} from "./api/lan-sync";
 import {lanSyncDualStack0830ForTest} from "./api/lan-sync";
+import {lanSyncBlockPulling0831ForTest} from "./api/lan-sync";
 import {lanSyncStignoreIncludeDelimiter0786ForTest} from "./api/lan-sync";
 import {lanSyncStignoreIncludePlatformSeparator0787ForTest} from "./api/lan-sync";
 import {lanSyncStignoreFollowSymlinkRoot0788ForTest} from "./api/lan-sync";
@@ -15562,6 +15563,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const h = await lanSyncDualStack0830ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 9 && checks.every((c: any) => c.ok === true), skipped: h?.skipped === true, checks};
+    }
+    async lanSyncBlockPulling0831ForTestHook(): Promise<any> {
+        /** 测试用：0.6.831 参考 Syncthing BlockPulling：关闭后禁止请求对端文件块数据，空文件/本地副本/全零块可落盘，开启后恢复。 */
+        const h = await lanSyncBlockPulling0831ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.pass === true), checks};
     }
     async lanSyncIgnorePathPlatform0801ForTestHook(): Promise<any> {
         /** 测试用：0.6.801 Syncthing Matcher.Match 根路径 "." 不参与匹配，反斜杠按平台视作/不视作路径分隔符。 */

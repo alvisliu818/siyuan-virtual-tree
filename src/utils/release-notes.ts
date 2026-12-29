@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.831",
+        title: "任务级拉取文件块开关（BlockPulling）",
+        body: [
+            "参考 Syncthing 远端提交 522e01711（FolderConfiguration.BlockPulling / errBlockPullingDisabled）：任务新增 blockPulling 开关（默认开启），关闭后仍正常交换文件/分块索引、上传本机改动并执行删除，但不向对端请求任何文件块数据；空文件、本机已有相同内容副本（SHA-256 与体积校验通过）以及完整标准全零分块可直接本地落盘，需要下载对端数据的分块会以「已关闭拉取文件块（blockPulling=false）」失败并保留断点，重新开启后继续拉取",
+            "实现：src/api/lan-sync.ts 新增 normalizeLanBlockPulling / lanSyncBlockPullingLabel / isLanSyncEmptyBlockHash / LAN_BLOCK_PULLING_DISABLED_MESSAGE，runThreeWaySync 统一守卫整文件/分片/探针/历史/冲突副本/自动合并等所有对端数据读取并保留元数据与块索引请求；src/components/lan-sync-dialog.ts 新增任务级「拉取文件块（BlockPulling，默认开启）」复选框与列表标记；src/api/lan-sync-diagnostics.ts 输出诊断状态；src/index.ts 新增汇总钩子 lanSyncBlockPulling0831ForTestHook",
+            "测试与范围：新增 lanSyncBlockPulling0831ForTest（10 项：默认/关闭解析与全零标准块哈希、任务配置往返、空文件本地创建、本机副本复用、远端普通文件关闭时失败且零数据请求并重新开启恢复、本机推送不受影响、默认开启仍正常拉取、陈旧副本哈希拒绝、大文件本地块复用+全零块零请求、缺失块失败零请求与开启后续传）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.830",
         title: "同步服务通配监听同时附加仅 IPv6 端口",
         body: [
