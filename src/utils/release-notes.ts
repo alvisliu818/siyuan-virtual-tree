@@ -252,6 +252,18 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.794",
+        title: "忽略规则目录剪枝对齐 CanSkipDir",
+        body: [
+            "- 参考 Syncthing lib/ignore/ignore.go 的 Pattern.allowsSkippingIgnoredDirs 与 Matcher.Match，以及 ignore_test.go 的 TestIssue5009、TestSkipIgnoredDirs：非 ! 忽略规则允许跳过目录；! 例外规则只有根锚定且单层路径（含尾部 /** 或尾部 ** 例外）才允许跳过，未锚定或多级路径的 ! 规则会让 canSkipDir 从该规则起永久变为 false；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 无新增可迁移代码提交",
+            "- 实现：src/api/lan-sync.ts 为每条忽略规则计算 allowsSkipDir，新增 matchLanIgnoreRules 与 compileSyncthingIgnoreDetail 返回 {ignored, matched, canSkipDir}；compileSyncthingIgnore 与 inspectLanIgnorePath 复用同一实现并保持原返回结构",
+            "- 目录扫描：relPathAllowed、buildLanRuleAllow 与 walkFilesAsync 改为只有 ignored && canSkipDir 的被忽略目录才剪枝；被忽略但 CanSkipDir=false 的父目录继续遍历，其中的普通忽略文件仍被过滤，只有被 ! 规则重新包含的文件进入清单（如 !ign1/ex 写在 ign1 之前时的 ign1/ex）",
+            "- 文案：忽略规则编辑器 banner、任务高级设置提示与诊断机制说明补充目录剪枝/CanSkipDir 说明；.stignore 首条命中、合并优先级与既有扫描规则全部保留",
+            "- 测试钩子：新增 lanSyncIgnoreSkipDir0794ForTestHook（两端各 10 项：allows_skipping_matrix_matches_syncthing、can_skip_dir_true_without_excludes、can_skip_dir_false_with_unanchored_excludes、anchored_negations_keep_can_skip_dir_true、unanchored_negation_disables_skip_for_later_ignore、rel_path_allowed_traverses_unskippable_ignored_dir、rel_path_allowed_still_prunes_plain_ignored_dir、build_rule_allow_traverses_and_filters、walker_keeps_unskippable_ignored_dir_and_filters_files、walker_prunes_plain_ignored_dir）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、忽略规则加载/匹配、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.793",
         title: "忽略规则按顺序首条命中生效",
         body: [

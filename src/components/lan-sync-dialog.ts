@@ -546,7 +546,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                         <div class="syfe-gitrepo__sec syfe-lansync__advanced">
                             <div class="syfe-gitrepo__hint">
                                 <b>高级同步设置（参考 Syncthing / Syncthing Android）</b><br />
-                                黑名单选「glob（.stignore 风格）」时支持逐行 glob：<code>!规则</code> 取反重新包含、<code>/foo</code> 仅从根锚定、<code>cache/</code> 匹配整个目录、<code>**</code> 跨目录通配、<code>(?i)</code> 忽略大小写、<code>//</code> 注释；该模式下还会自动读取本端任务根目录的 <code>.stignore</code>（支持 <code>#include 文件</code> 递归引入、<code>#escape=字符</code> 替换转义符；.stignore 规则排在任务黑名单之前，规则按出现顺序首条命中生效，<code>!规则</code> 例外需写在对应忽略规则之前）。白名单与旧任务仍按原正则/路径前缀规则解析。<br />
+                                黑名单选「glob（.stignore 风格）」时支持逐行 glob：<code>!规则</code> 取反重新包含、<code>/foo</code> 仅从根锚定、<code>cache/</code> 匹配整个目录、<code>**</code> 跨目录通配、<code>(?i)</code> 忽略大小写、<code>//</code> 注释；该模式下还会自动读取本端任务根目录的 <code>.stignore</code>（支持 <code>#include 文件</code> 递归引入、<code>#escape=字符</code> 替换转义符；.stignore 规则排在任务黑名单之前，规则按出现顺序首条命中生效，<code>!规则</code> 例外需写在对应忽略规则之前；未锚定或多级 <code>!</code> 规则会让被忽略目录继续遍历而非直接剪枝，以发现被重新包含的文件）。白名单与旧任务仍按原正则/路径前缀规则解析。<br />
                                 版本归档保存在本端任务根目录的 <code>.lansync-versions/</code>（不会被同步到对端）；simple 按每个文件保留份数，staggered 按年龄区间稀疏保留，trashcan 只保留每个路径的最新一份旧版；external 在覆盖/删除前执行本机外部命令（仅桌面端本机目录，支持 <code>%FILE_PATH%</code> / <code>%FOLDER_PATH%</code> / <code>%RELATIVE_PATH%</code> 占位符，命令需自行把原文件移走或删除）。<br />
                                 文件夹标记：桌面端本机任务首次同步会在任务根创建 <code>.stfolder</code>（不会同步到对端）；之后该标记缺失（如磁盘未挂载、目录被清空）会停止同步并提示，避免把空目录当成「本端全删」；最小磁盘余量支持固定 MB 或百分比（如 <code>256</code> / <code>1%</code>）。<br />
                                 「暂停」与下方同步条件只约束自动/实时触发，手动点「立即同步」始终执行；未勾选/留空的条件不生效。

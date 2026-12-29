@@ -404,6 +404,7 @@ import {lanSyncIgnoreMatcherText0790ForTest} from "./api/lan-sync";
 import {lanSyncXattrPathMatch0791ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreCaseFold0792ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreFirstMatch0793ForTest} from "./api/lan-sync";
+import {lanSyncIgnoreSkipDir0794ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
 import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
@@ -15343,6 +15344,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async lanSyncIgnoreFirstMatch0793ForTestHook(): Promise<any> {
         /** 测试用：0.6.793 忽略规则按 Syncthing Matcher.Match 首条命中生效，.stignore 优先于任务黑名单。 */
         const h = await lanSyncIgnoreFirstMatch0793ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
+    }
+    async lanSyncIgnoreSkipDir0794ForTestHook(): Promise<any> {
+        /** 测试用：0.6.794 忽略规则目录剪枝对齐 Syncthing allowsSkippingIgnoredDirs / CanSkipDir。 */
+        const h = await lanSyncIgnoreSkipDir0794ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
     }

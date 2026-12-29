@@ -2176,9 +2176,13 @@ function isUnderDirRel(rel: string, dir: string): boolean {
 // 语义对齐 syncthing/lib/ignore：逐行解析，// 注释与空行忽略；支持前缀 !（取反）、
 // (?i)（忽略大小写）、(?d)（deletable 标记，本插件只影响忽略匹配）；/ 开头仅从根锚定；
 // 尾部 / 匹配整个目录子树；普通模式同时按「相对任意层」与「目录下全部内容」匹配。
+// 目录剪枝对齐 Pattern.allowsSkippingIgnoredDirs / ignoreresult.CanSkipDir：未锚定或多级 ! 规则会使 CanSkipDir=false，
+// 被忽略的父目录仍需继续遍历，避免漏掉被 ! 规则重新包含的文件。
 interface LanIgnoreRule {
     negated: boolean;
     caseFolded?: boolean;
+    /** 对齐 Syncthing Pattern.allowsSkippingIgnoredDirs：该规则命中被忽略目录时是否允许直接剪枝跳过。 */
+    allowsSkipDir: boolean;
     regexes: RegExp[];
     raw?: string;
     line?: number;
@@ -2338,6 +2342,21 @@ function goStringsToLower(value: unknown): string {
     return out;
 }
 
+/** 对齐 Syncthing Pattern.allowsSkippingIgnoredDirs：
+ *   - 忽略（非 !）规则总是允许跳过命中目录；
+ *   - ! 例外规则只有在「根锚定且单层路径（允许尾部双星目录形式或尾部双星）」时才允许跳过，
+ *     未锚定（如 !ign2、!ign1/ex、!任意层/x）或含多级路径（如 !/parent/test、!/**.mp3）的例外规则
+ *     会让 Matcher.Match 的 canSkipDir 从该规则起永久变为 false，扫描器不能剪掉被忽略的父目录。 */
+function lanIgnoreRuleAllowsSkippingIgnoredDirs(negated: boolean, pattern: string): boolean {
+    if (!negated) return true;
+    if (!pattern.startsWith("/")) return false;
+    const trimmedEnd = pattern.endsWith("/**") ? pattern.slice(0, -3) : pattern;
+    if (!trimmedEnd) return true;
+    if (trimmedEnd.slice(1).includes("/")) return false;
+    const withoutTrailingStars = trimmedEnd.endsWith("**") ? trimmedEnd.slice(0, -2) : trimmedEnd;
+    return !withoutTrailingStars.includes("**");
+}
+
 function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
     const rules: LanIgnoreRule[] = [];
     let lineNo = 0;
@@ -2379,12 +2398,16 @@ function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
         // 与 Go parseLine 一致：剥离前缀后若大小写折叠，先用 Go simple lower 把模式转小写，
         // 再编译为大小写敏感正则；匹配时再对路径做同样的 simple lower（不使用 JS 正则 i 标志）。
         if (caseInsensitive) line = goStringsToLower(line);
+        // 与 parseIgnoreFile 对齐：尾部 / 会先展开成 /** 再交给 parseLine，供 allowsSkippingIgnoredDirs 判断。
+        let skipDirPattern = line;
+        if (!skipDirPattern.endsWith("/**") && skipDirPattern.endsWith("/")) skipDirPattern += "**";
+        const allowsSkipDir = lanIgnoreRuleAllowsSkippingIgnoredDirs(negated, skipDirPattern);
         // 参考 Syncthing b8a255cc9：模式恰好为 "**/" 时只按目录模式匹配目录本身，
         // 不再按目录尾斜杠剥离后展开成无尾斜杠的 "**"（否则 !**/ 会把普通文件也误取消忽略）。
         if (line === "**/") {
             try {
                 const re = new RegExp(`^${globToRegExpSource("**/")}/?$`);
-                rules.push({negated, caseFolded: caseInsensitive, regexes: [re], raw: original, line: lineNo});
+                rules.push({negated, caseFolded: caseInsensitive, allowsSkipDir, regexes: [re], raw: original, line: lineNo});
             } catch { /* 非法模式忽略 */ }
             continue;
         }
@@ -2422,7 +2445,7 @@ function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
                 regexes.push(new RegExp(`^${globToRegExpSource(form)}/?$`));
             } catch { /* 非法模式忽略 */ }
         }
-        if (regexes.length) rules.push({negated, caseFolded: caseInsensitive, regexes, raw: original, line: lineNo});
+        if (regexes.length) rules.push({negated, caseFolded: caseInsensitive, allowsSkipDir, regexes, raw: original, line: lineNo});
     }
     return rules;
 }
@@ -2436,17 +2459,21 @@ export function listLanIgnoreRuleSummaries(raw: string): LanIgnoreRuleSummary[] 
     }));
 }
 
-/** 用与同步引擎完全一致的 glob 规则测试单个相对路径是否会被忽略，并返回首条命中的规则。 */
-export function inspectLanIgnorePath(raw: string, rel: string, isDir = false): LanIgnorePathMatch {
-    const rules = compileLanIgnoreRules(raw);
+interface LanIgnoreRuleMatchDetail extends LanIgnorePathMatch {
+    /** 对齐 Syncthing ignoreresult.R.CanSkipDir：仅当结果被忽略且扫描器可安全跳过该目录时为 true。 */
+    canSkipDir: boolean;
+}
+
+/** 按 Syncthing Matcher.Match 语义执行规则：首条命中立即返回，并维护 canSkipDir（遇到不允许跳目录的 ! 规则后永久关闭）。 */
+function matchLanIgnoreRules(rules: LanIgnoreRule[], rel: string, isDir = false): LanIgnoreRuleMatchDetail {
     let norm = String(rel || "").replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
-    if (!norm) return {ignored: false, matched: null};
+    if (!norm) return {ignored: false, matched: null, canSkipDir: false};
     norm = normalizeLanIgnoreUnicode(norm);
     const candidates = isDir ? [norm, `${norm}/`] : [norm];
     let lowerNorm: string | null = null;
-    let ignored = false;
-    let matched: LanIgnoreRuleSummary | null = null;
+    let canSkipDir = true;
     for (const rule of rules) {
+        if (canSkipDir && !rule.allowsSkipDir) canSkipDir = false;
         let ruleCandidates = candidates;
         if (rule.caseFolded) {
             if (lowerNorm === null) lowerNorm = goStringsToLower(norm);
@@ -2464,56 +2491,41 @@ export function inspectLanIgnorePath(raw: string, rel: string, isDir = false): L
         }
         if (hit) {
             // 与 Syncthing Matcher.Match 一致：按规则出现顺序匹配，首条命中即返回，后续规则不再覆盖。
-            ignored = !rule.negated;
-            matched = {line: rule.line || 0, raw: rule.raw || "", negated: rule.negated};
-            break;
+            const ignored = !rule.negated;
+            return {
+                ignored,
+                matched: {line: rule.line || 0, raw: rule.raw || "", negated: rule.negated},
+                canSkipDir: ignored && canSkipDir,
+            };
         }
     }
-    return {ignored, matched};
+    return {ignored: false, matched: null, canSkipDir: false};
 }
 
-const ignoreMatcherCache = new Map<string, (rel: string, isDir?: boolean) => boolean>();
+/** 用与同步引擎完全一致的 glob 规则测试单个相对路径是否会被忽略，并返回首条命中的规则。 */
+export function inspectLanIgnorePath(raw: string, rel: string, isDir = false): LanIgnorePathMatch {
+    const detail = matchLanIgnoreRules(compileLanIgnoreRules(raw), rel, isDir);
+    return {ignored: detail.ignored, matched: detail.matched};
+}
 
-/** 返回 (rel, isDir) => 是否被忽略；按规则顺序首条命中生效（! 例外规则需写在对应忽略规则之前）。 */
-export function compileSyncthingIgnore(raw: string): (rel: string, isDir?: boolean) => boolean {
+const ignoreMatcherCache = new Map<string, (rel: string, isDir?: boolean) => LanIgnoreRuleMatchDetail>();
+
+/** 返回详细匹配结果（含 Syncthing CanSkipDir 标记）；按规则顺序首条命中生效。 */
+export function compileSyncthingIgnoreDetail(raw: string): (rel: string, isDir?: boolean) => LanIgnoreRuleMatchDetail {
     const key = String(raw || "");
     const cached = ignoreMatcherCache.get(key);
     if (cached) return cached;
     const rules = compileLanIgnoreRules(key);
-    const matcher = (rel: string, isDir = false): boolean => {
-        let norm = String(rel || "").replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
-        if (!norm) return false;
-        norm = normalizeLanIgnoreUnicode(norm);
-        const candidates = isDir ? [norm, `${norm}/`] : [norm];
-        let lowerNorm: string | null = null;
-        let ignored = false;
-        for (const rule of rules) {
-            let ruleCandidates = candidates;
-            if (rule.caseFolded) {
-                if (lowerNorm === null) lowerNorm = goStringsToLower(norm);
-                ruleCandidates = isDir ? [lowerNorm, `${lowerNorm}/`] : [lowerNorm];
-            }
-            let hit = false;
-            for (const re of rule.regexes) {
-                for (const cand of ruleCandidates) {
-                    if (re.test(cand)) {
-                        hit = true;
-                        break;
-                    }
-                }
-                if (hit) break;
-            }
-            if (hit) {
-                // 与 Syncthing Matcher.Match 一致：首条命中即返回；! 规则命中表示重新包含。
-                ignored = !rule.negated;
-                break;
-            }
-        }
-        return ignored;
-    };
+    const matcher = (rel: string, isDir = false): LanIgnoreRuleMatchDetail => matchLanIgnoreRules(rules, rel, isDir);
     if (ignoreMatcherCache.size > 32) ignoreMatcherCache.clear();
     ignoreMatcherCache.set(key, matcher);
     return matcher;
+}
+
+/** 返回 (rel, isDir) => 是否被忽略；按规则顺序首条命中生效（! 例外规则需写在对应忽略规则之前）。 */
+export function compileSyncthingIgnore(raw: string): (rel: string, isDir?: boolean) => boolean {
+    const detailed = compileSyncthingIgnoreDetail(raw);
+    return (rel: string, isDir = false): boolean => detailed(rel, isDir).ignored;
 }
 
 // ===== 文件夹 .stignore 自动读取（参考 Syncthing lib/ignore） =====
@@ -5419,7 +5431,10 @@ export function relPathAllowed(task: {includeRules: string; excludeRules: string
     const isDir = norm.endsWith("/");
     const normKey = norm.replace(/^\/+|\/+$/g, "");
     if (task.ignoreSyntax === "glob") {
-        if (compileSyncthingIgnore(String(task.excludeRules || ""))(normKey, isDir)) return false;
+        const globMatch = compileSyncthingIgnoreDetail(String(task.excludeRules || ""))(normKey, isDir);
+        // 对齐 Syncthing walk.go：命中被忽略目录但 CanSkipDir=false（前面有未锚定或多级 ! 例外规则）时
+        // 不能剪枝，必须继续向下遍历，才能发现被 ! 规则重新包含的文件。
+        if (globMatch.ignored && !(isDir && !globMatch.canSkipDir)) return false;
     } else {
         const excludes = compileSyncPathPatterns(effectiveSyncExcludeRules(task.excludeRules));
         if (isSyncPathExcludedByPatterns(norm, excludes)) return false;
@@ -5436,7 +5451,7 @@ export function relPathAllowed(task: {includeRules: string; excludeRules: string
 // node_modules/.git 等黑名单目录、不 stat 白名单不匹配的文件(否则大云盘目录每次扫描都要 stat 十几万文件)。
 // 与 relPathAllowed 的规则语义一致;客户端拿到清单后仍会按完整任务规则再过滤一遍。
 function buildLanRuleAllow(includeRules: string, excludeRules: string, ignoreSyntax: "regex" | "glob" = "regex"): (rel: string) => boolean {
-    const globExcludes = ignoreSyntax === "glob" ? compileSyncthingIgnore(excludeRules) : null;
+    const globExcludes = ignoreSyntax === "glob" ? compileSyncthingIgnoreDetail(excludeRules) : null;
     const excludes = globExcludes ? [] : compileSyncPathPatterns(excludeRules);
     const includes = compileSyncPathPatterns(includeRules);
     const hasRegexInclude = includes.some(p => p.kind === "regex");
@@ -5460,7 +5475,10 @@ function buildLanRuleAllow(includeRules: string, excludeRules: string, ignoreSyn
         if (isLanSyncInternalRel(norm)) return false;
         const lower = isDir ? undefined : norm.toLowerCase();
         if (globExcludes) {
-            if (globExcludes(norm, isDir)) return false;
+            const globMatch = globExcludes(norm, isDir);
+            // 与 walkFilesAsync/relPathAllowed 一致：被忽略但不可安全跳过的目录保留遍历，
+            // 让扫描器进入目录寻找被 ! 规则重新包含的文件。
+            if (globMatch.ignored && !(isDir && !globMatch.canSkipDir)) return false;
         } else {
             if (matchPatterns(excludes, norm, lower)) return false;
             if (isDir) {
@@ -31146,6 +31164,140 @@ export async function lanSyncIgnoreFirstMatch0793ForTest(): Promise<any> {
                 && keep.ignored === false && keep.matched?.raw === "!keep.log"
                 && other.ignored === true && other.matched?.raw === "*.log" && other.matched?.line === 2,
                 {sums, keep, other});
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+/** 0.6.794：忽略规则目录剪枝对齐 Syncthing Pattern.allowsSkippingIgnoredDirs / ignoreresult.CanSkipDir，
+ *  被忽略目录在存在未锚定或多级 ! 例外规则时不可跳过，扫描器继续下钻以发现被重新包含的文件。 */
+export async function lanSyncIgnoreSkipDir0794ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const detail = (raw: string, rel: string, isDir = false) => compileSyncthingIgnoreDetail(raw)(rel, isDir);
+    try {
+        {
+            const cases: Array<[string, boolean]> = [
+                ["!/test", true], ["!/t[eih]t", true], ["!/t*t", true], ["!/t?t", true], ["!/**", true],
+                ["!/parent/test", false], ["!/parent/t[eih]t", false], ["!/parent/t*t", false], ["!/parent/t?t", false],
+                ["!/**.mp3", false], ["!/pa*nt/test", false], ["!/pa[sdf]nt/t[eih]t", false],
+                ["!/lowest/pa[sdf]nt/test", false], ["!/lo*st/parent/test", false],
+                ["/pa*nt/test", true], ["test", true], ["*", true],
+            ];
+            const allowsOf = (rule: string): boolean => {
+                const negated = rule.startsWith("!");
+                let body = negated ? rule.slice(1) : rule;
+                if (!body.endsWith("/**") && body.endsWith("/")) body += "**";
+                return lanIgnoreRuleAllowsSkippingIgnoredDirs(negated, body);
+            };
+            const results = cases.map(([pattern, expected]) => {
+                const got = allowsOf(pattern);
+                return {pattern, expected, got, ok: got === expected};
+            });
+            rec("allows_skipping_matrix_matches_syncthing", results.every(r => r.ok), results.filter(r => !r.ok));
+        }
+        {
+            const d = detail("ign1\ni*2", "ign2");
+            rec("can_skip_dir_true_without_excludes", d.ignored === true && d.canSkipDir === true, d);
+        }
+        {
+            const raw = "!iex2\n!ign1/ex\nign1\ni*2\n!ign2";
+            const ign2 = detail(raw, "ign2"), ign1 = detail(raw, "ign1", true);
+            const iex2 = detail(raw, "iex2"), ex = detail(raw, "ign1/ex");
+            rec("can_skip_dir_false_with_unanchored_excludes",
+                ign2.ignored === true && ign2.canSkipDir === false
+                && ign1.ignored === true && ign1.canSkipDir === false
+                && iex2.ignored === false && ex.ignored === false,
+                {ign2, ign1, iex2, ex});
+        }
+        {
+            const raw = "/foo/ign*\n!/f*\n!/bar\n*";
+            const d = detail(raw, "whatever");
+            rec("anchored_negations_keep_can_skip_dir_true", d.ignored === true && d.canSkipDir === true, d);
+        }
+        {
+            const raw = "!/foo/ign*\n*";
+            const d = detail(raw, "whatever");
+            rec("unanchored_negation_disables_skip_for_later_ignore", d.ignored === true && d.canSkipDir === false, d);
+        }
+        {
+            const task = {includeRules: "", excludeRules: "!ign1/ex\nign1", ignoreSyntax: "glob" as const};
+            const dirOk = relPathAllowed(task, "ign1/");
+            const exOk = relPathAllowed(task, "ign1/ex");
+            const otherBlocked = relPathAllowed(task, "ign1/other.txt");
+            rec("rel_path_allowed_traverses_unskippable_ignored_dir",
+                dirOk === true && exOk === true && otherBlocked === false,
+                {dirOk, exOk, otherBlocked});
+        }
+        {
+            const task = {includeRules: "", excludeRules: "cache/\n*.tmp", ignoreSyntax: "glob" as const};
+            const cacheDir = relPathAllowed(task, "cache/");
+            const cacheFile = relPathAllowed(task, "cache/a.txt");
+            const tmpFile = relPathAllowed(task, "top/a.tmp");
+            const normal = relPathAllowed(task, "top/a.txt");
+            rec("rel_path_allowed_still_prunes_plain_ignored_dir",
+                cacheDir === false && cacheFile === false && tmpFile === false && normal === true,
+                {cacheDir, cacheFile, tmpFile, normal});
+        }
+        {
+            const allow = buildLanRuleAllow("", "!ign1/ex\nign1\n*.tmp", "glob");
+            const plain = buildLanRuleAllow("", "cache/\n*.tmp", "glob");
+            const r = {
+                dir: allow("ign1/"), ex: allow("ign1/ex"), other: allow("ign1/other.txt"),
+                tmp: allow("other.tmp"), safe: allow("safe.txt"), cacheDir: plain("cache/"), plainSafe: plain("safe.txt"),
+            };
+            rec("build_rule_allow_traverses_and_filters",
+                r.dir === true && r.ex === true && r.other === false && r.tmp === false && r.safe === true
+                && r.cacheDir === false && r.plainSafe === true, r);
+        }
+        const mkEntry = (name: string, kind: "file" | "dir"): any => ({
+            name, isFile: () => kind === "file", isDirectory: () => kind === "dir", isSymbolicLink: () => false,
+        });
+        const runWalk = async (tree: Record<string, any[]>, allow: (rel: string) => boolean) => {
+            const readdirs: string[] = [];
+            const files = new Set<string>();
+            for (const [dir, entries] of Object.entries(tree)) {
+                for (const e of entries) if (e.isFile()) files.add(`${dir}/${e.name}`);
+            }
+            const fsp = {
+                async readdir(abs: string) {
+                    readdirs.push(abs);
+                    if (!tree[abs]) throw Object.assign(new Error("ENOENT"), {code: "ENOENT"});
+                    return tree[abs];
+                },
+                async stat(abs: string) {
+                    if (files.has(abs)) return {size: 1, mtimeMs: 1000, ctimeMs: 1000};
+                    throw Object.assign(new Error("ENOENT"), {code: "ENOENT"});
+                },
+            };
+            const out: Record<string, any> = {};
+            const pathMod = {join: (...parts: string[]) => parts.join("/")};
+            await walkFilesAsync(fsp, pathMod, "/root", "", out, allow);
+            return {keys: Object.keys(out).sort(), readdirs};
+        };
+        {
+            const tree: Record<string, any[]> = {
+                "/root": [mkEntry("ign1", "dir"), mkEntry("ign2", "dir"), mkEntry("root.tmp", "file")],
+                "/root/ign1": [mkEntry("ex", "file"), mkEntry("other.txt", "file")],
+                "/root/ign2": [mkEntry("secret.txt", "file")],
+            };
+            const allow = buildLanRuleAllow("", "!ign1/ex\nign1\ni*2\n*.tmp", "glob");
+            const res = await runWalk(tree, allow);
+            rec("walker_keeps_unskippable_ignored_dir_and_filters_files",
+                res.keys.length === 1 && res.keys[0] === "ign1/ex" && res.readdirs.includes("/root/ign1"),
+                res);
+        }
+        {
+            const tree: Record<string, any[]> = {
+                "/root": [mkEntry("cache", "dir"), mkEntry("safe.txt", "file"), mkEntry("skip.tmp", "file")],
+                "/root/cache": [mkEntry("a.txt", "file")],
+            };
+            const allow = buildLanRuleAllow("", "cache/\n*.tmp", "glob");
+            const res = await runWalk(tree, allow);
+            rec("walker_prunes_plain_ignored_dir",
+                res.keys.length === 1 && res.keys[0] === "safe.txt" && !res.readdirs.includes("/root/cache"),
+                res);
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));
