@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.770",
+        title: "v2 PIN 校验错误文案对齐",
+        body: [
+            "- 参考 LocalSend common/pin.rs check_pin 与 web.rs prepare-download / v2.rs prepare-upload（复核参考仓库无新增可迁移提交）：需要 PIN 时，缺失凭证返回 401 error PIN required，凭证错误（含 pin= 空串）返回 401 Invalid PIN，同一来源 IP 连续 3 次失败后返回 429 Too many requests",
+            "- 修复：src/api/lan-sync-temp.ts 新增 localSendV2PinWireError(pinErr, query, req)，仅在 LocalSend v2 协议响应中把内部中文 PIN 错误映射为上游英文协议文案；query.pin 存在（含空串）或 x-localsend-pin 非空视为已提供凭证，/api/localsend/v2/prepare-upload 与 /api/localsend/v2/prepare-download 均改用该映射并保留 pinRequired 标记",
+            "- 兼容性：网页互传页面、面板与私有临时协议继续使用原中文 PIN 原因；PIN 校验顺序（prepare-upload 先于请求体、prepare-download 先于会话建立）、3 次失败限流与来源 IP 隔离、PIN 会话 Cookie 与一次性登录令牌均保持不变",
+            "- 测试钩子：新增 lanTempPinWire0770ForTestHook（纯函数 6 项 + 路由级 6 项，桌面与移动端共用：pin_missing_maps_to_required、pin_wrong_maps_to_invalid、pin_empty_query_counts_as_provided、pin_header_counts_as_provided、pin_limited_maps_to_too_many、pin_success_returns_null、upload_missing_pin_returns_required、upload_wrong_pin_returns_invalid、download_missing_pin_returns_required、download_wrong_pin_returns_invalid、download_limited_after_three_failures_returns_too_many、upload_limited_after_failures_returns_too_many，两端各 12 项）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.769",
         title: "v2 发送端取消 prepare-upload 错误文案对齐",
         body: [

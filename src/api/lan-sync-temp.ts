@@ -10209,6 +10209,20 @@ function localSendEmpty(res: any, code: number): void {
 }
 
 /** 0.6.769：LocalSend v2 prepare-upload 等待期间失败时的协议错误文案（参考 v2.rs cancel 返回 403 Cancelled by sender）。 */
+/** 0.6.770：LocalSend v2 端点 PIN 校验协议错误文案（参考 common/pin.rs check_pin：PIN required / Invalid PIN / Too many requests）。
+ *  仅在 LocalSend v2 线上响应中映射，网页互传/面板内部仍保留中文原因；query.pin 存在（含空串）即视为已提供凭证。 */
+export function localSendV2PinWireError(pinErr: any, query: URLSearchParams, req: any): {status: number; error: string; pinRequired: true} | null {
+    if (!pinErr) return null;
+    if (Number(pinErr.status) === 429) return {status: 429, error: "Too many requests", pinRequired: true};
+    if (Number(pinErr.status) === 401) {
+        const headerRaw = req?.headers?.["x-localsend-pin"];
+        const headerValue = String(Array.isArray(headerRaw) ? (headerRaw[0] || "") : (headerRaw ?? ""));
+        const credentialProvided = query?.get?.("pin") !== null || headerValue !== "";
+        return {status: 401, error: credentialProvided ? "Invalid PIN" : "PIN required", pinRequired: true};
+    }
+    return {status: Number(pinErr.status) || 403, error: String(pinErr.error || "PIN error"), pinRequired: true};
+}
+
 export function localSendPrepareFailureError(status: string, error: string, cancelledBySender?: boolean): string {
     if (status === "rejected") return "Rejected";
     if (status === "cancelled" && cancelledBySender === true) return "Cancelled by sender";
@@ -10483,7 +10497,8 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
     const pin = normalizeLanTempPin(query.get("pin") || req?.headers?.["x-localsend-pin"] || "");
     const pinErr = authorizeLanTempWebSharePin(plugin, req, res, pin, remoteAddr);
     if (pinErr) {
-        sendLocalSendDownloadError(res, json, pinErr.status, {error: pinErr.error, pinRequired: pinErr.pinRequired === true});
+        const wire = localSendV2PinWireError(pinErr, query, req)!;
+        sendLocalSendDownloadError(res, json, wire.status, {error: wire.error, pinRequired: wire.pinRequired});
         return;
     }
     // 同一来源 IP 仅保留一条有效下载会话/待确认请求：旧请求按取消处理
@@ -12138,6 +12153,60 @@ export function parseLocalSendV2UploadParams(query: {get(name: string): string |
         return {ok: false, status: 400, error: "Invalid parameters"};
     }
     return {ok: true, sessionId, fileId, token};
+}
+
+/** 0.6.770：LocalSend v2 prepare-upload/prepare-download PIN 协议错误文案测试钩子（纯函数 + 路由级，两端共用）。 */
+export async function lanTempPinWire0770ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    const rt = sharedDownloadRuntime();
+    const prevShare = rt.share;
+    try {
+        const miss = {status: 401, error: "需要网页互传 PIN", pinRequired: true};
+        const wrong = {status: 401, error: "网页互传 PIN 错误", pinRequired: true};
+        const limited = {status: 429, error: "网页互传 PIN尝试次数过多，请稍后再试", pinRequired: true};
+        map.pin_missing_maps_to_required = localSendV2PinWireError(miss, new URLSearchParams(""), {headers: {}})?.error === "PIN required";
+        map.pin_wrong_maps_to_invalid = localSendV2PinWireError(wrong, new URLSearchParams("pin=0000"), {headers: {}})?.error === "Invalid PIN";
+        map.pin_empty_query_counts_as_provided = localSendV2PinWireError(wrong, new URLSearchParams("pin="), {headers: {}})?.error === "Invalid PIN";
+        map.pin_header_counts_as_provided = localSendV2PinWireError(wrong, new URLSearchParams(""), {headers: {"x-localsend-pin": "0000"}})?.error === "Invalid PIN";
+        map.pin_limited_maps_to_too_many = localSendV2PinWireError(limited, new URLSearchParams(""), {headers: {}})?.error === "Too many requests"
+            && localSendV2PinWireError(limited, new URLSearchParams(""), {headers: {}})?.status === 429;
+        map.pin_success_returns_null = localSendV2PinWireError(null, new URLSearchParams(""), {headers: {}}) === null;
+
+        const invoke = async (path: string, search: string): Promise<{status: number; data: any}> => {
+            let got: {status: number; data: any} = {status: 0, data: null};
+            const req: any = {method: "POST", headers: {}, socket: {remoteAddress: "192.168.77.10"}};
+            const plugin: any = {config: {lanTempLocalSendCompat: true, lanTempWebShareEnabled: false, lanTempReceiveEnabled: true, lanTempReceivePin: "2468", lanTempWebShareDownloadAutoAccept: true}};
+            const json = (_res: any, status: number, data: any): void => { got = {status, data}; };
+            await handleLocalSendRequest(plugin, req, {} as any, path, new URLSearchParams(search), {json} as any);
+            return got;
+        };
+        resetLanTempPinFailures();
+        const upMissing = await invoke("/api/localsend/v2/prepare-upload", "");
+        map.upload_missing_pin_returns_required = upMissing.status === 401 && upMissing.data?.error === "PIN required" && upMissing.data?.pinRequired === true;
+        resetLanTempPinFailures();
+        const upWrong = await invoke("/api/localsend/v2/prepare-upload", "pin=0000");
+        map.upload_wrong_pin_returns_invalid = upWrong.status === 401 && upWrong.data?.error === "Invalid PIN";
+
+        rt.share = {startedAt: Date.now(), totalBytes: 0, pinRequired: true, files: [], allowedRoots: []} as any;
+        resetLanTempPinFailures();
+        const dlMissing = await invoke("/api/localsend/v2/prepare-download", "");
+        map.download_missing_pin_returns_required = dlMissing.status === 401 && dlMissing.data?.error === "PIN required" && dlMissing.data?.pinRequired === true;
+        resetLanTempPinFailures();
+        const dlWrong = await invoke("/api/localsend/v2/prepare-download", "pin=0000");
+        map.download_wrong_pin_returns_invalid = dlWrong.status === 401 && dlWrong.data?.error === "Invalid PIN";
+
+        for (let i = 0; i < 3; i++) await invoke("/api/localsend/v2/prepare-download", "pin=0000");
+        const dlLimited = await invoke("/api/localsend/v2/prepare-download", "pin=2468");
+        map.download_limited_after_three_failures_returns_too_many = dlLimited.status === 429 && dlLimited.data?.error === "Too many requests";
+        const upLimited = await invoke("/api/localsend/v2/prepare-upload", "");
+        map.upload_limited_after_failures_returns_too_many = upLimited.status === 429 && upLimited.data?.error === "Too many requests";
+    } catch (e) {
+        map.hook_exception = false;
+    } finally {
+        rt.share = prevShare;
+        resetLanTempPinFailures();
+    }
+    return map;
 }
 
 /** 0.6.769：LocalSend v2 prepare-upload 被发送端取消时协议错误文案测试钩子（纯函数 + 路由级，两端共用）。 */
@@ -15610,7 +15679,8 @@ export async function handleLocalSendRequest(
         const pin = normalizeLanTempPin(query.get("pin") || req.headers["x-localsend-pin"] || "");
         const pinErr = authorizeLanTempWebSharePin(plugin, req, res, pin, remoteAddr);
         if (pinErr) {
-            json(res, pinErr.status, {error: pinErr.error, pinRequired: pinErr.pinRequired === true});
+            const wire = localSendV2PinWireError(pinErr, query, req)!;
+            json(res, wire.status, {error: wire.error, pinRequired: wire.pinRequired});
             return;
         }
         let body: any;
