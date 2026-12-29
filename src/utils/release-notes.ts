@@ -255,6 +255,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.813",
+        title: "路径 Unicode 折叠精确对齐 Go 表（µ→μ 与较新码点保持原样）",
+        body: [
+            "参考 Syncthing lib/fs/folding.go UnicodeLowercaseNormalized / toLowerUnicode 与 folding_test.go：U+00B5 微符号不在 Latin-1 直接小写分支中，会经 To(UpperCase)→To(LowerCase) 折叠为希腊小写 μ（U+03BC），与 Μ/μ 归为同一路径键；Go 当前 unicode 表未收录的 55 个较新码点（U+1C89、U+A7CB/A7CC/A7CE/A7D2/A7D4/A7DA/A7DC、U+10D50–U+10D65、U+16EA0–U+16EB8）在 Syncthing 路径折叠中保持原码点不变；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc 无新增可迁移代码提交",
+            "审计：用本机 Go 1.26.4 的 fs.UnicodeLowercaseNormalized 对全部 Unicode 标量码点差分，修复前有 56 处差异（U+00B5 折叠结果不同 + 55 个码点被当前 V8 过度小写）；另对 20,001 条含组合字符、NFD/NFC、希腊/土耳其/连字/辅助平面的随机字符串差分",
+            "实现：src/api/lan-sync.ts 的 lanSyncFoldPath 在 Latin-1 分支把 U+00B5 映射为 \\u03bc，并在非 ASCII 分支对 goLowerKeptUnchangedInJs(cp) 的 55 个码点保持原样（复用忽略规则已有的 Go 表差异清单）；NFC/NFD 规范化、İ / I\\u0307 → i、ß 不展开、大小写冲突检测键与内部路径检查语义保持",
+            "行为：µ.txt、Μ.txt、μ.txt 折叠为同一键 μ.txt（仍与 ASCII m 区分）；U+1C89/U+A7CB 等 55 个较新码点不再被 V8 新表改写为小写，从而不与未映射的小写码点混同；既有 İI / I\\u0307I → ii、A\\u0308 → ä、Reichwaldstraße、ὈΔΥΣΣΕΎΣ、开尔文符号 \\u212A → k 保持",
+            "测试钩子与范围：新增 lanSyncFoldUnicode0813ForTestHook（两端各 10 项：micro_sign_folds_to_greek_mu、micro_sign_matches_capital_mu_path、micro_sign_remains_distinct_from_ascii_m、new_latin_cyrillic_uppercase_kept_unchanged、new_latin_cyrillic_lowercase_stays_distinct、garay_new_case_pairs_kept_unchanged、garay_lowercase_stays_distinct、bhaiksuki_new_case_pairs_kept_unchanged、bhaiksuki_lowercase_stays_distinct、existing_unicode_fold_cases_and_nfc_preserved）；修复后全码点与随机字符串对 Go oracle 均 0 差异；全部改动并入现有 src/，未新增模块目录或独立插件，局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.812",
         title: "忽略规则 #include 前导斜杠路径与循环/重复包含语义对齐",
         body: [

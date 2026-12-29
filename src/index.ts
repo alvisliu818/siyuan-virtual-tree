@@ -419,7 +419,7 @@ import {lanSyncIgnoreAutoCaseFold0805ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreParseErrorAtomic0806ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreNativeUnicode0807ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreGlobstar0808ForTest} from "./api/lan-sync";
-import {lanSyncIgnoreGlobstar0809ForTest, lanSyncIgnoreEmptyBrace0810ForTest, lanSyncIgnoreExactGlob0811ForTest, lanSyncStignoreIncludeCycleAbsolute0812ForTest} from "./api/lan-sync";
+import {lanSyncIgnoreGlobstar0809ForTest, lanSyncIgnoreEmptyBrace0810ForTest, lanSyncIgnoreExactGlob0811ForTest, lanSyncStignoreIncludeCycleAbsolute0812ForTest, lanSyncFoldUnicode0813ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
 import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
@@ -15437,6 +15437,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async lanSyncStignoreIncludeCycleAbsolute0812ForTestHook(): Promise<any> {
         /** 测试用：0.6.812 Syncthing .stignore #include 前导斜杠相对解析与循环/重复包含去重语义。 */
         const h = await lanSyncStignoreIncludeCycleAbsolute0812ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
+    }
+    async lanSyncFoldUnicode0813ForTestHook(): Promise<any> {
+        /** 测试用：0.6.813 Syncthing 路径 Unicode 折叠（µ→μ 与 Go 较旧 unicode 表的 55 个码点保持原样）。 */
+        const h = await lanSyncFoldUnicode0813ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
     }

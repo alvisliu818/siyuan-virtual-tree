@@ -2073,15 +2073,22 @@ export function lanSyncFoldPath(text: string): string {
             out += cp >= 65 && cp <= 90 ? String.fromCharCode(cp + 32) : ch;
             continue;
         }
-        // Latin-1 除 µ 用默认小写，避免某些字符（如 ß）被错误展开
+        // Latin-1 除 µ 用默认小写，避免某些字符（如 ß）被错误展开；
+        // Go toLowerUnicode 对 µ 走 To(UpperCase)→To(LowerCase)，即希腊小写 μ（U+03BC）。
         if (cp <= 0xff) {
-            out += cp === 0xb5 ? ch : ch.toLowerCase();
+            out += cp === 0xb5 ? "\u03bc" : ch.toLowerCase();
             continue;
         }
         const lower = ch.toLowerCase();
         const lowerChars = Array.from(lower);
         if (cp === 0x0130) {
             out += "i";
+            continue;
+        }
+        // 当前 V8 比 Syncthing 使用的 Go unicode 表更新：这批较新码点在 JS 中会变小写，
+        // 而 Go UnicodeLowercaseNormalized 保持原码点；显式保持原样以与 Syncthing 路径折叠一致。
+        if (goLowerKeptUnchangedInJs(cp)) {
+            out += ch;
             continue;
         }
         if (lowerChars.length !== 1) {
@@ -35173,3 +35180,93 @@ export async function lanSyncStignoreIncludeCycleAbsolute0812ForTest(): Promise<
     return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
 }
 
+
+/** 测试用：0.6.813 Syncthing 路径 Unicode 折叠（lib/fs.folding.go UnicodeLowercaseNormalized / toLowerUnicode）：
+ *  U+00B5 微符号走大写→小写映射为希腊小写 μ；当前 V8 比 Go unicode 表更新的 55 个码点在 Go 中保持原样。 */
+export function lanSyncFoldUnicode0813ForTest(): any {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const fold = (s: string): string => lanSyncFoldPath(s);
+    try {
+        {
+            const r = {b5: fold("\u00b5"), greek: fold("\u03bc")};
+            rec("micro_sign_folds_to_greek_mu", r.b5 === "\u03bc" && r.greek === "\u03bc", r);
+        }
+        {
+            const r = {
+                micro: fold("\u00b5.txt"),
+                capitalMu: fold("\u039c.txt"),
+                lowercaseMu: fold("\u03bc.txt"),
+            };
+            rec("micro_sign_matches_capital_mu_path",
+                r.micro === "\u03bc.txt" && r.capitalMu === "\u03bc.txt" && r.lowercaseMu === "\u03bc.txt", r);
+        }
+        {
+            const r = {micro: fold("\u00b5"), asciiM: fold("m")};
+            rec("micro_sign_remains_distinct_from_ascii_m", r.micro !== r.asciiM && r.asciiM === "m", r);
+        }
+        {
+            const cps = [0x1C89, 0xA7CB, 0xA7CC, 0xA7CE, 0xA7D2, 0xA7D4, 0xA7DA, 0xA7DC];
+            const r = cps.map(cp => {
+                const ch = String.fromCodePoint(cp);
+                return {cp: cp.toString(16), got: fold(ch), expected: ch};
+            });
+            rec("new_latin_cyrillic_uppercase_kept_unchanged", r.every(x => x.got === x.expected), r);
+        }
+        {
+            const pairs: Array<[number, number]> = [[0x1C89, 0x1C8A], [0xA7CB, 0x0264], [0xA7DC, 0x019B]];
+            const r = pairs.map(([a, b]) => {
+                const ca = String.fromCodePoint(a), cb = String.fromCodePoint(b);
+                return {a: a.toString(16), b: b.toString(16), fa: fold(ca), fb: fold(cb)};
+            });
+            rec("new_latin_cyrillic_lowercase_stays_distinct",
+                r.every(x => x.fa === String.fromCodePoint(parseInt(x.a, 16)) && x.fb === String.fromCodePoint(parseInt(x.b, 16)) && x.fa !== x.fb), r);
+        }
+        {
+            const cps = [0x10D50, 0x10D5B, 0x10D65];
+            const r = cps.map(cp => {
+                const ch = String.fromCodePoint(cp);
+                return {cp: cp.toString(16), got: fold(ch), expected: ch};
+            });
+            rec("garay_new_case_pairs_kept_unchanged", r.every(x => x.got === x.expected), r);
+        }
+        {
+            const up = String.fromCodePoint(0x10D50), lo = String.fromCodePoint(0x10D70);
+            const r = {up: fold(up), lo: fold(lo)};
+            rec("garay_lowercase_stays_distinct", r.up === up && r.lo === lo && r.up !== r.lo, r);
+        }
+        {
+            const cps = [0x16EA0, 0x16EAC, 0x16EB8];
+            const r = cps.map(cp => {
+                const ch = String.fromCodePoint(cp);
+                return {cp: cp.toString(16), got: fold(ch), expected: ch};
+            });
+            rec("bhaiksuki_new_case_pairs_kept_unchanged", r.every(x => x.got === x.expected), r);
+        }
+        {
+            const up = String.fromCodePoint(0x16EA0), lo = String.fromCodePoint(0x16EBB);
+            const r = {up: fold(up), lo: fold(lo)};
+            rec("bhaiksuki_lowercase_stays_distinct", r.up === up && r.lo === lo && r.up !== r.lo, r);
+        }
+        {
+            const r = {
+                dotted: fold("\u0130I"),
+                dottedNfd: fold("I\u0307I"),
+                sharpS: fold("Reichwaldstraße"),
+                greek: fold("ὈΔΥΣΣΕΎΣ"),
+                kelvin: fold("\u212A"),
+                nfdA: fold("A\u0308"),
+                nfcA: fold("\u00e4"),
+                mixed: fold("\u00b5\u1C89Ab"),
+            };
+            rec("existing_unicode_fold_cases_and_nfc_preserved",
+                r.dotted === "ii" && r.dottedNfd === "ii" && r.sharpS === "reichwaldstraße"
+                && r.greek === "ὀδυσσεύσ" && r.kelvin === "k"
+                && r.nfdA === "\u00e4" && r.nfcA === "\u00e4"
+                && r.mixed === "\u03bc\u1C89ab", r);
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
