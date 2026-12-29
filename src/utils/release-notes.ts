@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.745",
+        title: "移动端代理上传分片磁盘预检",
+        body: [
+            "- 参考 Syncthing / Syncthing Android / LocalSend 接收前磁盘余量保护与取消优先语义（复核参考仓库无新增可迁移提交）：0.6.743 已为桌面私有临时协议分片上传与 LocalSend v2 整文件上传补齐写入前磁盘余量预检，但移动端代理临时上传 tempUpload 写入分片前仍未检查接收目录磁盘余量，可能写满设备存储",
+            "- 修复：src/api/lan-sync-temp.ts 抽出 tempAgentUploadDiskCheckFailure(action, message)，移动端代理 tempUpload 在分片写入与限速前调用 lanTempCheckIncomingDiskSpace；复用 tempUploadDiskCheckAction 保证取消/过期优先，失效会话清理暂存并返回 409 Transfer cancelled（不改写终态），仅活动会话空间不足才异步标记 failed 并返回 507（共享存储不支持检查时内部跳过）",
+            "- 测试钩子：新增 lanTempAgentUploadDiskGuard0745ForTestHook（桌面与移动端均 5 项：cancelled_returns_409、low_returns_507_with_message、low_falls_back_to_chinese_message、ok_returns_null、combination_table）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.744",
         title: "过期清理覆盖幂等重传暂存",
         body: [

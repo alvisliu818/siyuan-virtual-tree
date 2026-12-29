@@ -925,6 +925,44 @@ export function lanTempDiskCheckAction0743ForTest(): Record<string, boolean> {
     return map;
 }
 
+/**
+ * 0.6.745：移动端代理临时上传（tempUpload）与桌面私有协议对齐——写入分片前执行接收目录磁盘余量预检，
+ * 取消/过期优先返回 409，仅活动会话空间不足才标记失败并返回 507。
+ */
+function tempAgentUploadDiskCheckFailure(
+    action: "cancelled" | "low" | "ok",
+    message?: string,
+): {status: number; error: string; terminal: boolean} | null {
+    if (action === "cancelled") return {status: 409, error: "Transfer cancelled", terminal: false};
+    if (action === "low") {
+        const msg = String(message || "").trim() || "接收目录磁盘空间不足";
+        return {status: 507, error: msg, terminal: true};
+    }
+    return null;
+}
+
+/** 0.6.745：移动端代理分片上传磁盘预检失败响应测试钩子。 */
+export function lanTempAgentUploadDiskGuard0745ForTest(): Record<string, boolean> {
+    const map: Record<string, boolean> = {};
+    try {
+        const cancelled = tempAgentUploadDiskCheckFailure("cancelled", "low");
+        const low = tempAgentUploadDiskCheckFailure("low", "剩余空间不足");
+        const lowDefault = tempAgentUploadDiskCheckFailure("low", "");
+        map.cancelled_returns_409 = cancelled?.status === 409 && cancelled?.error === "Transfer cancelled" && cancelled?.terminal === false;
+        map.low_returns_507_with_message = low?.status === 507 && low?.error === "剩余空间不足" && low?.terminal === true;
+        map.low_falls_back_to_chinese_message = lowDefault?.status === 507 && lowDefault?.error === "接收目录磁盘空间不足" && lowDefault?.terminal === true;
+        map.ok_returns_null = tempAgentUploadDiskCheckFailure("ok", "ignored") === null;
+        map.combination_table = [
+            tempAgentUploadDiskCheckFailure("cancelled")?.terminal,
+            tempAgentUploadDiskCheckFailure("low")?.terminal,
+            tempAgentUploadDiskCheckFailure("ok") === null ? "null" : "unexpected",
+        ].join(",") === "false,true,null";
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
 /** 参考 LocalSend fe1bc539：校验和计算按已处理字节显示进度（含当前文件与总字节百分比）。 */
 export function formatLanTempChecksumProgress(index: number, total: number, rel: string, doneBytes: number, totalBytes: number): string {
     const safeTotal = Math.max(0, Number(totalBytes) || 0);
@@ -14119,6 +14157,15 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                 return {__status: 409, error: "分片偏移不一致", expectedOffset: currentSize, receivedBytes: state.receivedBytes};
             }
             if (chunk.length > 0) {
+                // 0.6.745：与桌面私有协议一致，移动端代理分片写入前先校验接收目录磁盘余量（共享存储不支持检查时内部跳过）。
+                const diskCheck = await lanTempCheckIncomingDiskSpace(plugin, state);
+                const diskAction = tempUploadDiskCheckAction(isTempUploadSessionDead(state), diskCheck.ok);
+                const diskFailure = tempAgentUploadDiskCheckFailure(diskAction, diskCheck.message);
+                if (diskFailure) {
+                    if (diskFailure.terminal) await failTempStateAsync(state, diskFailure.error, plugin);
+                    else await removeDirQuietPathAsync(state.stagingDir);
+                    return {...tempAgentError(diskFailure.status, diskFailure.error), status: state.status};
+                }
                 await throttleTempBytes(plugin, "recv", chunk.length, undefined, state.senderAddress);
                 // 0.6.727：限速/共享暂存重建 await 后写入前复查会话存活，取消后不再重建目录或写入分片。
                 if (isTempUploadSessionDead(state)) {
