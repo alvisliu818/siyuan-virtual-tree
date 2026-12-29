@@ -652,6 +652,7 @@ import {
     lanTempServerShutdown0756ForTest,
     lanTempSharedTreeRemoval0757ForTest,
     lanTempBodyAbort0758ForTest,
+    lanTempUploadClose0759ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15171,6 +15172,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.759 同步回退上传流提前关闭收口。 */
+    async lanTempUploadClose0759ForTestHook(): Promise<any> {
+        const map = await lanTempUploadClose0759ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
 
     /** 测试用：0.6.758 有界 JSON 请求体中断收口。 */

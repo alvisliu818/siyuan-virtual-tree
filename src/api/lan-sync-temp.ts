@@ -11525,6 +11525,133 @@ export async function lanTempBodyAbort0758ForTest(): Promise<Record<string, bool
     return map;
 }
 
+/** 0.6.759：同步回退上传流在提前 close 时收口与断点续传测试钩子（桌面使用真实临时文件与 EventEmitter 模拟请求流，移动端返回跳过项）。 */
+export async function lanTempUploadClose0759ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    try {
+        const nreq = getNativeRequire();
+        const fs = nreq ? nreq("fs") : null;
+        const pathMod = nreq ? nreq("path") : null;
+        const os = nreq ? nreq("os") : null;
+        const EventEmitter = nreq ? nreq("events")?.EventEmitter : null;
+        const crypto = nreq ? nreq("crypto") : null;
+        if (!fs || !pathMod || !os || !EventEmitter || !crypto || typeof Buffer === "undefined") {
+            map.no_native_stream_on_mobile = true;
+            return map;
+        }
+        const tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-up0759-"));
+        try {
+            const sha256 = (buf: Buffer): string => crypto.createHash("sha256").update(buf).digest("hex");
+            const makeReq = () => {
+                const r: any = new EventEmitter();
+                r.resume = () => { r.resumed = true; };
+                r.destroy = () => { r.destroyed = true; r.emit("close"); };
+                return r;
+            };
+            const race = async (p: Promise<any>): Promise<any> => {
+                let timer: any = null;
+                try {
+                    return await Promise.race([
+                        p.then((value: any) => ({resolved: true, value}), (error: any) => ({resolved: false, error})),
+                        new Promise(resolve => { timer = setTimeout(() => resolve({timeout: true}), 600); }),
+                    ]);
+                } finally {
+                    if (timer) clearTimeout(timer);
+                }
+            };
+            const fakeFull = {
+                mkdirSync: fs.mkdirSync.bind(fs), rmSync: fs.rmSync.bind(fs), openSync: fs.openSync.bind(fs),
+                writeSync: fs.writeSync.bind(fs), closeSync: fs.closeSync.bind(fs),
+            };
+            const fakeChunk = {
+                mkdirSync: fs.mkdirSync.bind(fs), existsSync: fs.existsSync.bind(fs), statSync: fs.statSync.bind(fs),
+                truncateSync: fs.truncateSync.bind(fs), openSync: fs.openSync.bind(fs), writeSync: fs.writeSync.bind(fs),
+                closeSync: fs.closeSync.bind(fs), readSync: fs.readSync.bind(fs),
+            };
+
+            const p1 = pathMod.join(tmpDir, "close-full.bin");
+            const r1 = makeReq();
+            const pr1 = streamLocalSendUploadSync(r1, p1, fakeFull, 10, false);
+            r1.emit("data", Buffer.from("hello"));
+            r1.emit("close");
+            const o1 = await race(pr1);
+            let closed1 = false;
+            try {
+                fs.renameSync(p1, p1 + ".moved");
+                fs.renameSync(p1 + ".moved", p1);
+                closed1 = true;
+            } catch { /* 句柄未关闭时 Windows 重命名失败 */ }
+            map.fallback_full_close_before_end_rejects_and_closes_fd = o1.resolved === false
+                && String(o1.error?.message || "").includes("上传连接已关闭")
+                && closed1 && fs.readFileSync(p1, "utf8") === "hello";
+
+            const p2 = pathMod.join(tmpDir, "close-chunk.bin");
+            const r2 = makeReq();
+            const pr2 = streamLocalSendUploadChunkSync(r2, p2, fakeChunk, 0, 4, true);
+            r2.emit("data", Buffer.from("AB"));
+            r2.emit("close");
+            const o2 = await race(pr2);
+            const afterCloseContent = fs.readFileSync(p2, "utf8");
+            const r3 = makeReq();
+            const pr3 = streamLocalSendUploadChunkSync(r3, p2, fakeChunk, 2, 4, true);
+            r3.emit("data", Buffer.from("CD"));
+            r3.emit("end");
+            const o3 = await race(pr3);
+            map.fallback_chunk_close_reports_received_and_resumes = o2.resolved === false
+                && o2.error?.received === 2
+                && afterCloseContent === "AB"
+                && o3.resolved === true && o3.value?.complete === true && o3.value?.received === 4
+                && o3.value?.sha256 === sha256(Buffer.from("ABCD"))
+                && fs.readFileSync(p2, "utf8") === "ABCD";
+
+            const p4 = pathMod.join(tmpDir, "aborted-full.bin");
+            const r4 = makeReq();
+            const pr4 = streamLocalSendUploadSync(r4, p4, fakeFull, 10, false);
+            r4.emit("data", Buffer.from("x"));
+            r4.emit("aborted");
+            const o4 = await race(pr4);
+            map.fallback_full_aborted_message_preserved = o4.resolved === false
+                && String(o4.error?.message || "").includes("上传连接已中断");
+
+            const p5 = pathMod.join(tmpDir, "error-chunk.bin");
+            const r5 = makeReq();
+            const pr5 = streamLocalSendUploadChunkSync(r5, p5, fakeChunk, 0, 4, false);
+            r5.emit("data", Buffer.from("x"));
+            r5.emit("error", new Error("boom-0759"));
+            const o5 = await race(pr5);
+            map.fallback_chunk_error_event_rejected_with_offset = o5.resolved === false
+                && String(o5.error?.message || "").includes("boom-0759") && o5.error?.received === 1;
+
+            const p6 = pathMod.join(tmpDir, "normal-full.bin");
+            const r6 = makeReq();
+            const pr6 = streamLocalSendUploadSync(r6, p6, fakeFull, 2, false);
+            r6.emit("data", Buffer.from("ok"));
+            r6.emit("end");
+            const o6 = await race(pr6);
+            r6.emit("close");
+            r6.emit("aborted");
+            await new Promise<void>(resolve => setTimeout(resolve, 0));
+            map.fallback_full_late_close_after_end_ignored = o6.resolved === true
+                && o6.value?.received === 2 && fs.readFileSync(p6, "utf8") === "ok";
+
+            const p7 = pathMod.join(tmpDir, "oversize-full.bin");
+            const r7 = makeReq();
+            const pr7 = streamLocalSendUploadSync(r7, p7, fakeFull, 3, false);
+            r7.emit("data", Buffer.from("12345"));
+            const o7 = await race(pr7);
+            map.fallback_full_oversize_not_overridden_by_close = o7.resolved === false
+                && String(o7.error?.message || "").includes("上传内容超过声明大小")
+                && !String(o7.error?.message || "").includes("上传连接已关闭")
+                && r7.destroyed === true;
+        } finally {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
 /** GET /api/localsend/v2/download?sessionId=&fileId=：校验会话 IP 后流式返回文件（受全局限速约束）。 */
 async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, query: URLSearchParams, remoteAddr: string, json: LanTempRequestIo["json"]): Promise<void> {
     const rt = sharedDownloadRuntime();
@@ -12198,6 +12325,10 @@ function streamLocalSendUploadSync(
         });
         req.on("error", (e: Error) => finish(() => reject(e)));
         req.on("aborted", () => finish(() => reject(new Error("上传连接已中断"))));
+        // 0.6.759：客户端在正文未结束前直接关闭连接（仅 close 而无 aborted/error）时也要收口，避免 Promise 悬挂且文件句柄泄漏。
+        req.on("close", () => {
+            if (!settled) finish(() => reject(new Error("上传连接已关闭")));
+        });
     });
 }
 
@@ -12287,6 +12418,10 @@ function streamLocalSendUploadChunkSync(
         });
         req.on("error", (e: Error) => rejectWith(e));
         req.on("aborted", () => rejectWith(new Error("上传连接已中断")));
+        // 0.6.759：同整文件上传，提前 close 且未收到 aborted/error 时按已写偏移保留断点并立即拒绝。
+        req.on("close", () => {
+            if (!settled) rejectWith(new Error("上传连接已关闭"));
+        });
     });
 }
 

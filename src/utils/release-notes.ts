@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.759",
+        title: "上传流关闭收口",
+        body: [
+            "- 参考 LocalSend 上传保存对正文提前断开返回失败与断点续传偏移语义（复核参考仓库无新增可迁移提交）：0.6.758 已为有界 JSON 正文读取补齐 aborted/close 收口，但同步回退的整文件/分片上传流只监听 data/end/error/aborted，客户端在正文未完成时仅触发 close 而未触发 aborted/error 时 Promise 会悬挂且文件句柄不释放",
+            "- 修复：src/api/lan-sync-temp.ts 的 streamLocalSendUploadSync 与 streamLocalSendUploadChunkSync 新增 close 监听，未 settled 即按上传连接已关闭拒绝；整文件关闭句柄并保留错误类型，分片上传保留已写偏移 received 以便浏览器按偏移续传，正常 end 后迟到的 close/aborted 由 settled 保护不覆盖原结果，超限自销毁触发的 close 不覆盖超限错误",
+            "- 测试钩子：新增 lanTempUploadClose0759ForTestHook（桌面 6 项：fallback_full_close_before_end_rejects_and_closes_fd、fallback_chunk_close_reports_received_and_resumes、fallback_full_aborted_message_preserved、fallback_chunk_error_event_rejected_with_offset、fallback_full_late_close_after_end_ignored、fallback_full_oversize_not_overridden_by_close；移动端无 Node 文件系统返回 no_native_stream_on_mobile 跳过项）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.758",
         title: "请求体中断收口",
         body: [
