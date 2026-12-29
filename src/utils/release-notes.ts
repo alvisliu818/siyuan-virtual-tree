@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.758",
+        title: "请求体中断收口",
+        body: [
+            "- 参考 LocalSend collect_limited 对中断正文返回失败与 Syncthing 入站请求边界校验语义（复核参考仓库无新增可迁移提交）：插件私有临时协议与 LocalSend 的 JSON 请求体读取只监听 data/end/error，客户端在正文未接收完成前断开（aborted/close）时，若运行时未补发 error，处理函数会永久等待不会到达的 end",
+            "- 修复：src/api/lan-sync-temp.ts 抽取 readBoundedJsonBody 统一私有临时协议与 LocalSend 的有界 JSON 读取，保留声明长度与流式超限 413、非法 JSON 400，并新增 aborted/close 监听，未完成即立即以 400 拒绝；已正常结束或已判超限后到达的迟到事件由 settled 保护不覆盖原结果",
+            "- 测试钩子：新增 lanTempBodyAbort0758ForTestHook（桌面 7 项：temp_aborted_rejects_400、temp_close_before_end_rejects_400、localsend_aborted_rejects_400、localsend_close_before_end_rejects_400、valid_json_resolves_and_late_close_ignored、declared_oversize_413_not_overridden、invalid_json_rejects_400；移动端无 Node 流返回 no_native_stream_on_mobile 跳过项）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.757",
         title: "共享临时目录递归兜底",
         body: [

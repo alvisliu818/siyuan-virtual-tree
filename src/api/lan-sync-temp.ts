@@ -9124,57 +9124,12 @@ export function openLanTempReceiveFolder(pathToShow?: string, asDirectory = fals
     return openLanTempReceiveFolderResult(pathToShow, asDirectory).then(() => undefined);
 }
 
-/** 读取插件私有临时请求 JSON（参考 LocalSend d73532df：超限返回 413，且不销毁连接以便回包）。 */
-function readTempBody(req: any): Promise<any> {
-    return new Promise((resolve, reject) => {
-        let settled = false;
-        const fail = (status: number, message: string): void => {
-            if (settled) return;
-            settled = true;
-            const err: any = new Error(message);
-            err.status = status;
-            reject(err);
-        };
-        const declared = Number(req?.headers?.["content-length"]);
-        if (Number.isFinite(declared) && declared > TEMP_BODY_LIMIT) {
-            fail(413, `请求体过大（上限 ${Math.floor(TEMP_BODY_LIMIT / 1024)} KiB）`);
-            try { req.resume?.(); } catch { /* 忽略 */ }
-            return;
-        }
-        const chunks: Buffer[] = [];
-        let size = 0;
-        req.on("data", (c: Buffer) => {
-            if (settled) return;
-            size += c.length;
-            if (size > TEMP_BODY_LIMIT) {
-                chunks.length = 0;
-                fail(413, `请求体过大（上限 ${Math.floor(TEMP_BODY_LIMIT / 1024)} KiB）`);
-                try {
-                    req.removeAllListeners("data");
-                    req.resume?.();
-                } catch { /* 忽略 */ }
-                return;
-            }
-            chunks.push(c);
-        });
-        req.on("end", () => {
-            if (settled) return;
-            settled = true;
-            try {
-                const raw = Buffer.concat(chunks).toString("utf8") || "{}";
-                resolve(JSON.parse(raw));
-            } catch (e) {
-                const err: any = new Error(`请求体不是有效 JSON: ${(e as Error)?.message || e}`);
-                err.status = 400;
-                reject(err);
-            }
-        });
-        req.on("error", (e: Error) => fail(400, `读取请求体失败: ${e?.message || e}`));
-    });
-}
-
-/** LocalSend 请求体读取（参考 LocalSend d73532df：限制 JSON 体积，超限返回 413，不销毁连接以便回包）。 */
-function readLocalSendJsonBody(req: any, limit: number, label: string): Promise<any> {
+/**
+ * 0.6.758：有界 JSON 请求体读取（参考 LocalSend collect_limited 对中断正文的失败收口）：
+ * 除超限 413/非法 JSON 400 外，请求在接收完成前被客户端中断（aborted/close）也必须立即拒绝，
+ * 避免处理函数永久等待一个永远不会到达 end 的 Promise。
+ */
+function readBoundedJsonBody(req: any, limit: number, label: string): Promise<any> {
     return new Promise((resolve, reject) => {
         let settled = false;
         const fail = (status: number, message: string): void => {
@@ -9218,8 +9173,22 @@ function readLocalSendJsonBody(req: any, limit: number, label: string): Promise<
                 reject(err);
             }
         });
+        req.on("aborted", () => fail(400, `${label}请求体读取已中断`));
+        req.on("close", () => {
+            if (!settled) fail(400, `${label}请求体连接已关闭`);
+        });
         req.on("error", (e: Error) => fail(400, `读取请求体失败: ${e?.message || e}`));
     });
+}
+
+/** 读取插件私有临时请求 JSON（参考 LocalSend d73532df：超限返回 413，且不销毁连接以便回包）。 */
+function readTempBody(req: any): Promise<any> {
+    return readBoundedJsonBody(req, TEMP_BODY_LIMIT, "");
+}
+
+/** LocalSend 请求体读取（参考 LocalSend d73532df：限制 JSON 体积，超限返回 413，不销毁连接以便回包）。 */
+function readLocalSendJsonBody(req: any, limit: number, label: string): Promise<any> {
+    return readBoundedJsonBody(req, limit, label);
 }
 
 // 参考 Syncthing 7eee65afc（对公开协议入站消息做合理边界校验）与 LocalSend v2 FileDto/info：
@@ -11460,6 +11429,96 @@ export async function lanTempSharedTreeRemoval0757ForTest(): Promise<Record<stri
         map.file_artifact_removed_without_listing = r6.removed === 1 && r6.errors.length === 0
             && !fileTree.has(".syfe-ldl-direct.part") && fileTree.internalListCalls() === 0
             && fileTree.removeLog.length === 1;
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
+/** 0.6.758：有界 JSON 请求体中断收口测试钩子（桌面使用 Node EventEmitter/Buffer 验证真实流事件，移动端返回跳过项）。 */
+export async function lanTempBodyAbort0758ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    try {
+        const req = getNativeRequire();
+        const EventEmitter = req ? req("events")?.EventEmitter : null;
+        if (!EventEmitter || typeof Buffer === "undefined") {
+            map.no_native_stream_on_mobile = true;
+            return map;
+        }
+        const makeReq = (headers: Record<string, any> = {}) => {
+            const r: any = new EventEmitter();
+            r.headers = headers;
+            r.resume = () => { r.resumed = true; };
+            return r;
+        };
+        const race = async (p: Promise<any>): Promise<any> => {
+            let timer: any = null;
+            try {
+                return await Promise.race([
+                    p.then((value: any) => ({resolved: true, value}), (error: any) => ({resolved: false, error})),
+                    new Promise(resolve => { timer = setTimeout(() => resolve({timeout: true}), 400); }),
+                ]);
+            } finally {
+                if (timer) clearTimeout(timer);
+            }
+        };
+
+        const r1 = makeReq();
+        const p1 = readTempBody(r1);
+        r1.emit("data", Buffer.from("{\"a\":"));
+        r1.emit("aborted");
+        const o1 = await race(p1);
+        map.temp_aborted_rejects_400 = o1.resolved === false && o1.error?.status === 400
+            && String(o1.error?.message || "").includes("请求体读取已中断");
+
+        const r2 = makeReq();
+        const p2 = readTempBody(r2);
+        r2.emit("data", Buffer.from("{"));
+        r2.emit("close");
+        const o2 = await race(p2);
+        map.temp_close_before_end_rejects_400 = o2.resolved === false && o2.error?.status === 400
+            && String(o2.error?.message || "").includes("请求体连接已关闭");
+
+        const r3 = makeReq();
+        const p3 = readLocalSendJsonBody(r3, 1024, "随机数交换");
+        r3.emit("data", Buffer.from("{\"nonce\":\""));
+        r3.emit("aborted");
+        const o3 = await race(p3);
+        map.localsend_aborted_rejects_400 = o3.resolved === false && o3.error?.status === 400
+            && String(o3.error?.message || "").includes("随机数交换请求体读取已中断");
+
+        const r4 = makeReq();
+        const p4 = readLocalSendJsonBody(r4, 1024, "上传清单");
+        r4.emit("close");
+        const o4 = await race(p4);
+        map.localsend_close_before_end_rejects_400 = o4.resolved === false && o4.error?.status === 400
+            && String(o4.error?.message || "").includes("上传清单请求体连接已关闭");
+
+        const r5 = makeReq();
+        const p5 = readBoundedJsonBody(r5, 1024, "");
+        r5.emit("data", Buffer.from("{\"ok\":1}"));
+        r5.emit("end");
+        const v5 = await p5;
+        r5.emit("close");
+        r5.emit("aborted");
+        map.valid_json_resolves_and_late_close_ignored = v5?.ok === 1;
+
+        const r6 = makeReq({"content-length": "2048"});
+        const p6 = readLocalSendJsonBody(r6, 1024, "上传清单");
+        const o6 = await race(p6);
+        r6.emit("close");
+        r6.emit("aborted");
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        map.declared_oversize_413_not_overridden = o6.resolved === false && o6.error?.status === 413
+            && r6.resumed === true;
+
+        const r7 = makeReq();
+        const p7 = readTempBody(r7);
+        r7.emit("data", Buffer.from("{bad"));
+        r7.emit("end");
+        const o7 = await race(p7);
+        map.invalid_json_rejects_400 = o7.resolved === false && o7.error?.status === 400
+            && String(o7.error?.message || "").includes("请求体不是有效 JSON");
     } catch (e) {
         map.hook_exception = false;
     }
