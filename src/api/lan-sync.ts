@@ -2226,59 +2226,94 @@ function globToRegExpSource(pattern: string): string {
             } else if (ch === "?") {
                 re += "[^/]";
             } else if (ch === "[") {
-                // 字符类：对齐 Syncthing 使用的 gobwas/glob 语义。
-                // 仅紧邻 [ 的 ! 表示否定；^ 是普通字符（不是正则否定），且仅在
-                // 整个主体是“单码点 - 单码点”时按范围处理，其余按字面字符列表，
-                // 反斜杠转义在字符类内解码为字面字符。
-                let j = i + 1;
+                // 字符类：严格对齐 Syncthing 使用的 gobwas/glob 词法/语法。
+                // 仅紧邻 [ 的 ! 表示否定；^ 是普通字符；首码点后紧跟未转义 - 时按范围解析，
+                // 且范围必须立即以 ] 收尾、lo <= hi，否则抛错（由上层决定报错或跳过）；其余按字面字符列表，
+                // 反斜杠转义按 fetchText 解码为字面码点（trailing backslash / 未闭合 ] 同样视为语法错误）。
+                const readRuneAt = (pos: number): {rune: string; next: number; start: number} | null => {
+                    if (pos >= pat.length) return null;
+                    const cp = pat.codePointAt(pos);
+                    if (cp === undefined) return null;
+                    const rune = String.fromCodePoint(cp);
+                    return {rune, next: pos + rune.length, start: pos};
+                };
+                const escapeClassRune = (rune: string): string => rune.replace(/[\\\]\[^-]/g, "\\$&");
+                let p = i + 1;
                 let neg = false;
-                if (pat[j] === "!") {
-                    neg = true;
-                    j++;
-                }
-                let scan = j;
+                let seenNot = false;
+                let wantHi = false;
+                let wantClose = false;
+                let lo: string | null = null;
+                let hi: string | null = null;
+                let chars = "";
                 let closed = false;
-                while (scan < pat.length) {
-                    if (pat[scan] === "\\") {
-                        scan += 2;
-                        continue;
-                    }
-                    if (pat[scan] === "]") {
+                while (true) {
+                    const cur = readRuneAt(p);
+                    if (!cur) throw new Error("unexpected end of input");
+                    p = cur.next;
+                    if (wantClose) {
+                        if (cur.rune !== "]") throw new Error("expected close range character");
                         closed = true;
                         break;
                     }
-                    scan++;
-                }
-                if (!closed) {
-                    re += "\\[";
-                    continue;
-                }
-                const rawBody = pat.slice(j, scan);
-                const runes: string[] = [];
-                for (let k = 0; k < rawBody.length;) {
-                    let rune: string;
-                    if (rawBody[k] === "\\" && k + 1 < rawBody.length) {
-                        const cp = rawBody.codePointAt(k + 1);
-                        rune = cp === undefined ? "" : String.fromCodePoint(cp);
-                        k += 1 + rune.length;
-                    } else {
-                        const cp = rawBody.codePointAt(k);
-                        rune = cp === undefined ? "" : String.fromCodePoint(cp);
-                        k += rune.length || 1;
+                    if (wantHi) {
+                        hi = cur.rune;
+                        wantHi = false;
+                        wantClose = true;
+                        continue;
                     }
-                    if (rune) runes.push(rune);
+                    if (!seenNot && cur.rune === "!") {
+                        seenNot = true;
+                        neg = true;
+                        continue;
+                    }
+                    const nxt = readRuneAt(p);
+                    if (nxt && nxt.rune === "-") {
+                        lo = cur.rune;
+                        p = nxt.next;
+                        wantHi = true;
+                        continue;
+                    }
+                    // 普通字符列表：从当前码点开始按 gobwas fetchText 读取到未转义的 ]，解码反斜杠转义。
+                    p = cur.start;
+                    let data = "";
+                    let escaped = false;
+                    while (true) {
+                        const c = readRuneAt(p);
+                        if (!c) break;
+                        if (!escaped) {
+                            if (c.rune === "\\") {
+                                escaped = true;
+                                p = c.next;
+                                continue;
+                            }
+                            if (c.rune === "]") {
+                                p = c.start;
+                                break;
+                            }
+                        }
+                        escaped = false;
+                        data += c.rune;
+                        p = c.next;
+                    }
+                    chars = data;
+                    wantClose = true;
                 }
-                const escapeClassRune = (rune: string): string => rune.replace(/[\\\]\[^-]/g, "\\$&");
-                const plainCodePoints = !rawBody.includes("\\") ? Array.from(rawBody) : [];
-                const isRange = plainCodePoints.length === 3 && plainCodePoints[1] === "-";
+                if (!closed) throw new Error("unexpected end of input");
+                const isRange = lo !== null && hi !== null;
+                const isChars = chars !== "";
+                if (isChars === isRange) throw new Error("could not parse range");
                 let bodySource: string;
                 if (isRange) {
-                    bodySource = `${escapeClassRune(plainCodePoints[0])}-${escapeClassRune(plainCodePoints[2])}`;
+                    const loCp = (lo as string).codePointAt(0) || 0;
+                    const hiCp = (hi as string).codePointAt(0) || 0;
+                    if (hiCp < loCp) throw new Error(`hi character '${hi}' should be greater than lo '${lo}'`);
+                    bodySource = `${escapeClassRune(lo as string)}-${escapeClassRune(hi as string)}`;
                 } else {
-                    bodySource = runes.map(escapeClassRune).join("") || "\\s\\S";
+                    bodySource = Array.from(chars).map(escapeClassRune).join("");
                 }
                 re += `[${neg ? "^" : ""}${bodySource}]`;
-                i = scan;
+                i = p - 1;
             } else if (ch === "\\") {
                 if (i + 1 < pat.length) {
                     re += escapeRegex(pat[i + 1]);
@@ -2339,6 +2374,56 @@ function globToRegExpSource(pattern: string): string {
         return re;
     };
     return convert(pattern);
+}
+
+/** 校验单条 .stignore 规则行（已做 #include/#escape 展开后的纯规则文本）。
+ *  对齐 Syncthing parseLine：反复剥离 ! / (?i) / (?d) 后为空视为 "missing pattern"；
+ *  再按 parseIgnoreFile / parseLine 实际编译的几种形态用 gobwas 兼容 glob 词法与正则编译校验，
+ *  使 inspectLanStignore 能把非法规则写入 error（compileLanIgnoreRules 仍对非法规则保持宽松跳过）。 */
+function validateLanStignoreRuleLine(line: string): void {
+    let pattern = normalizeLanIgnoreUnicode(String(line || ""));
+    let seenNeg = false;
+    let seenCase = false;
+    let seenDeletable = false;
+    let caseInsensitive = false;
+    for (;;) {
+        if (!seenNeg && pattern.startsWith("!")) {
+            seenNeg = true;
+            pattern = pattern.slice(1);
+        } else if (!seenCase && pattern.startsWith("(?i)")) {
+            seenCase = true;
+            caseInsensitive = true;
+            pattern = pattern.slice(4);
+        } else if (!seenDeletable && pattern.startsWith("(?d)")) {
+            seenDeletable = true;
+            pattern = pattern.slice(4);
+        } else {
+            break;
+        }
+    }
+    if (!pattern) throw new Error("missing pattern");
+    if (caseInsensitive) pattern = goStringsToLower(pattern);
+    // parseIgnoreFile：尾部 / 先展开为 /**（已有 /** 不变）再交给 parseLine。
+    if (!pattern.endsWith("/**") && pattern.endsWith("/")) pattern += "**";
+    const compileOne = (pat: string): void => {
+        if (!pat) throw new Error("missing pattern");
+        // 与编译匹配器同一条转换路径，确保校验与实际匹配语义一致。
+        const source = globToRegExpSource(pat);
+        // eslint-disable-next-line no-new
+        new RegExp(`^${source}$`, "u");
+    };
+    if (pattern.startsWith("/")) {
+        compileOne(pattern.slice(1));
+        return;
+    }
+    if (pattern.startsWith("**/")) {
+        compileOne(pattern);
+        const rest = pattern.slice(3);
+        if (rest !== "") compileOne(rest);
+        return;
+    }
+    compileOne(pattern);
+    compileOne("**/" + pattern);
 }
 
 /** 与 Syncthing .stignore 使用的 Go `strings.ToLower` 对齐：按码点做简单小写映射（不做上下文相关的完整折叠）。
@@ -2690,7 +2775,8 @@ async function loadStignoreInto(
     let escapeChar = stignoreDefaultEscapeChar();
     let escapeSeen = false;
     let patternLineCount = 0;
-    for (const rawLine of scannedLines) {
+    for (let lineIndex = 0; lineIndex < scannedLines.length; lineIndex++) {
+        const rawLine = scannedLines[lineIndex];
         const trimmed = trimStignoreGoSpace(rawLine);
         if (trimmed.startsWith("#escape")) {
             if (escapeSeen) throw new Error(`ignore 文件「${rel}」出现多个 #escape= 指令`);
@@ -2719,6 +2805,11 @@ async function loadStignoreInto(
             if (!normalized) throw new Error(`ignore 文件「${rel}」的 #include 路径越出任务目录: ${includeRel}`);
             await loadStignoreInto(fs, root, normalized, out, state, false);
             continue;
+        }
+        try {
+            validateLanStignoreRuleLine(line);
+        } catch (e) {
+            throw new Error(`ignore 文件「${rel}」第 ${lineIndex + 1} 行规则无效: ${(e as Error)?.message || e}`);
         }
         patternLineCount++;
         out.push(line);
@@ -31649,6 +31740,109 @@ export async function lanSyncIgnoreClassCaret0797ForTest(): Promise<any> {
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+/** 测试用（0.6.798）：.stignore 非法规则按 Syncthing parseLine / gobwas 语法写入 inspect error，
+ *  合法规则照常展开，匹配器对非法规则仍宽松跳过。 */
+export async function lanSyncIgnoreSyntaxErrors0798ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const makeFs = (content: string): any => ({
+        async read(_root: string, rel: string) {
+            if (rel !== '.stignore') { const e: any = new Error('missing ' + rel); e.code = 'ENOENT'; throw e; }
+            const bytes = new TextEncoder().encode(content);
+            return {dataBase64: bytesToBase64(bytes), size: bytes.length};
+        },
+        async scan() { return {}; },
+        async write() {},
+        async stat() { return null; },
+    });
+    const inspectText = (content: string) => inspectLanStignore(makeFs(content), '/task');
+    const detail = (raw: string, rel: string, isDir = false) => compileSyncthingIgnoreDetail(raw)(rel, isDir);
+    try {
+        {
+            const ins = await inspectText('!\n');
+            rec('empty_bang_pattern_reports_missing',
+                ins.exists && ins.patterns.length === 0 && ins.error.includes('第 1 行') && ins.error.includes('missing pattern'), ins);
+        }
+        {
+            const a = await inspectText('(?i)\n');
+            const b = await inspectText('(?d)\n');
+            const c = await inspectText('!(?i)(?d)\n');
+            rec('empty_prefix_combinations_report_missing',
+                [a, b, c].every(v => v.patterns.length === 0 && v.error.includes('missing pattern')), {a, b, c});
+        }
+        {
+            const a = await inspectText('[\n');
+            const b = await inspectText('/[\n');
+            const c = await inspectText('**/[\n');
+            rec('unclosed_class_reports_unexpected_end',
+                [a, b, c].every(v => v.patterns.length === 0 && v.error.includes('unexpected end of input')),
+                {a: a.error, b: b.error, c: c.error});
+        }
+        {
+            const a = await inspectText('[]\n');
+            const b = await inspectText('[!]\n');
+            rec('empty_class_reports_could_not_parse_range',
+                [a, b].every(v => v.patterns.length === 0 && v.error.includes('could not parse range')),
+                {a: a.error, b: b.error});
+        }
+        {
+            const ins = await inspectText('[z-a]\n');
+            rec('descending_range_reports_greater_lo',
+                ins.patterns.length === 0 && ins.error.includes("hi character 'a' should be greater than lo 'z'"), ins.error);
+        }
+        {
+            const a = await inspectText('[a-z0-9]\n');
+            const b = await inspectText('[a-]\n');
+            rec('range_tail_must_close_immediately',
+                a.patterns.length === 0 && a.error.includes('expected close range character')
+                && b.patterns.length === 0 && b.error.includes('unexpected end of input'),
+                {a: a.error, b: b.error});
+        }
+        {
+            const bs = String.fromCharCode(92);
+            const content = '#escape=' + bs + '\n[!a]\n[^a-z].txt\n[a' + bs + '-c]\n[😀-😇]\n[' + bs + '-a]\n';
+            const ins = await inspectText(content);
+            rec('valid_gobwas_classes_still_loaded',
+                ins.error === '' && ins.patterns.length === 5 && ins.patterns[0] === '[!a]' && ins.patterns[2] === '[a' + bs + '-c]' && ins.patterns[4] === '[' + bs + '-a]',
+                {error: ins.error, patterns: ins.patterns});
+        }
+        {
+            const ins = await inspectText('ok.txt\n!\nlater.txt\n');
+            rec('invalid_line_reports_line_number_and_preserves_prior',
+                ins.error.includes('第 2 行') && ins.error.includes('missing pattern')
+                && ins.patterns.length === 1 && ins.patterns[0] === 'ok.txt', ins);
+        }
+        {
+            let threw = '';
+            let m: any = null;
+            try { m = compileSyncthingIgnore('!\n[a-z0-9].txt\nkeep.log\n'); } catch (e: any) { threw = String(e?.message || e); }
+            const r = m ? {
+                keep: m('keep.log'),
+                bracket: m('[a-z0-9].txt'),
+                normal: m('normal.txt'),
+            } : null;
+            const ins = inspectLanIgnorePath('[a-z0-9].txt\n', '[a-z0-9].txt');
+            rec('compile_skips_invalid_but_valid_rules_match',
+                threw === '' && r?.keep === true && r?.bracket === false && r?.normal === false && ins.ignored === false,
+                {threw, r, ins});
+        }
+        {
+            const raw = 'ok2.txt\n[z-a]\n[]\n';
+            const throwId = await inspectText(raw);
+            const m = compileSyncthingIgnore(throwId.patterns.join('\n'));
+            const tail = compileSyncthingIgnore('(?d)keep.dat\n(?i)[A-Z].bin\n');
+            const tail2 = compileSyncthingIgnore('[a-z]x\n[a-b][c-d]\n');
+            rec('valid_ranges_and_prefixes_unaffected_after_validation',
+                m('ok2.txt') === true && tail('keep.dat') === true && tail('q.bin') === true && tail('Q.bin') === true
+                && tail('qq.bin') === false && tail2('ax') === true && tail2('ac') === true && tail2('a1') === false,
+                {ok2: m('ok2.txt'), keep: tail('keep.dat'), binQ: tail('q.bin'), binUpper: tail('Q.bin'), binQQ: tail('qq.bin'), ax: tail2('ax'), ac: tail2('ac'), a1: tail2('a1')});
+        }
+    } catch (e: any) {
+        rec('unexpected_error', false, String(e?.stack || e));
     }
     return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
 }

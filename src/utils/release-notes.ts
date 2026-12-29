@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.798",
+        title: "忽略规则非法模式校验对齐 parseLine 与 gobwas",
+        body: [
+            "- 参考 Syncthing lib/ignore/ignore.go parseLine 与 ignore_test.go TestEmptyPatterns，以及 github.com/gobwas/glob syntax/lexer、syntax/ast/parser：! / (?i) / (?d) 剥离后为空报 missing pattern，字符类按 gobwas 词法/语法报错；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 无新增可迁移代码提交",
+            "- 实现：src/api/lan-sync.ts 的 globToRegExpSource 字符类改为完整 gobwas 语法解析：首码点后紧跟未转义 - 时按范围解析且必须立即由 ] 收尾、hi >= lo，空字符类、未闭合字符类、下降范围、多段范围（如 [a-z0-9]）抛出对应错误；普通字符列表按 fetchText 解码转义；新增 validateLanStignoreRuleLine 在 loadStignoreInto 读取 .stignore/#include 时按 parseLine 语义校验（前缀剥离、大小写折叠、根锚定、**/ 前缀与尾部 / 展开）",
+            "- 行为：inspectLanStignore 将非法规则写入 error 并保留出错前已解析规则及原始行号（第 N 行规则无效），loadLanStignoreRules 仍只记录告警不阻断同步；compileLanIgnoreRules / compileSyncthingIgnore 对非法规则继续宽松跳过，合法规则匹配不变；[^a-z]、[a\\-c]、[!a]、[😀-😇]、[\\-a] 等合法字符类照常加载",
+            "- 测试钩子：新增 lanSyncIgnoreSyntaxErrors0798ForTestHook（两端各 10 项：`empty_bang_pattern_reports_missing`、`empty_prefix_combinations_report_missing`、`unclosed_class_reports_unexpected_end`、`empty_class_reports_could_not_parse_range`、`descending_range_reports_greater_lo`、`range_tail_must_close_immediately`、`valid_gobwas_classes_still_loaded`、`invalid_line_reports_line_number_and_preserves_prior`、`compile_skips_invalid_but_valid_rules_match`、`valid_ranges_and_prefixes_unaffected_after_validation`）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有忽略规则加载/扫描/匹配、Unicode 码点通配、首条命中、CanSkipDir、XattrFilter、局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.797",
         title: "忽略规则字符类对齐 gobwas/glob 语义",
         body: [
