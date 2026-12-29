@@ -10209,6 +10209,12 @@ function localSendEmpty(res: any, code: number): void {
 }
 
 /** 0.6.769：LocalSend v2 prepare-upload 等待期间失败时的协议错误文案（参考 v2.rs cancel 返回 403 Cancelled by sender）。 */
+/** 0.6.772：LocalSend v2 upload 的 SaveResult::Failed 映射为 500 Status code: 500；网页互传分片扩展继续保留 400/自定义状态与详细原因。 */
+export function localSendUploadFailureWire(chunkMode: boolean, detail: string, status = 400): {status: number; error: string} {
+    if (!chunkMode) return {status: 500, error: "Status code: 500"};
+    return {status, error: detail || "上传失败"};
+}
+
 /** 0.6.771：LocalSend v2 查询参数取值（参考 common/query.rs form_urlencoded::parse().collect::<HashMap>()：重复键后者覆盖前者，取最后一个值）。
  *  兼容仅提供 get 的测试桩；URLSearchParams 走 getAll 取末项。 */
 export function localSendQueryLast(query: any, name: string): string | null {
@@ -12171,6 +12177,27 @@ export function parseLocalSendV2UploadParams(query: {get(name: string): string |
 }
 
 /** 0.6.771：LocalSend v2 重复查询参数取末值测试钩子（纯函数 + 路由级，两端共用）。 */
+/** 0.6.772：LocalSend v2 upload 失败状态映射自检。 */
+export function lanTempUploadFailureWire0772ForTest(): Record<string, boolean> {
+    const map: Record<string, boolean> = {};
+    const chunk = localSendUploadFailureWire(true, "文件大小与清单不一致");
+    map.chunk_mode_preserves_detail_400 = chunk.status === 400 && chunk.error === "文件大小与清单不一致";
+    const chunkEmpty = localSendUploadFailureWire(true, "");
+    map.chunk_mode_empty_detail_falls_back = chunkEmpty.status === 400 && chunkEmpty.error === "上传失败";
+    const chunkCustom = localSendUploadFailureWire(true, "磁盘写入失败", 507);
+    map.chunk_mode_preserves_custom_status = chunkCustom.status === 507 && chunkCustom.error === "磁盘写入失败";
+    const whole = localSendUploadFailureWire(false, "文件大小与清单不一致");
+    map.whole_file_maps_failed_to_500 = whole.status === 500;
+    map.whole_file_uses_upstream_status_message = whole.error === "Status code: 500";
+    map.whole_file_ignores_detail = !whole.error.includes("清单") && !whole.error.includes("磁盘");
+    const wholeEmpty = localSendUploadFailureWire(false, "");
+    map.whole_file_empty_detail_still_500 = wholeEmpty.status === 500 && wholeEmpty.error === "Status code: 500";
+    const a = localSendUploadFailureWire(true, "x");
+    const b = localSendUploadFailureWire(true, "x");
+    map.returns_fresh_objects = a !== b;
+    return map;
+}
+
 export async function lanTempQueryLast0771ForTest(): Promise<Record<string, boolean>> {
     const map: Record<string, boolean> = {};
     const rt = sharedDownloadRuntime();
@@ -16168,7 +16195,8 @@ export async function handleLocalSendRequest(
                         state.updatedAt = Date.now();
                         emitTempChanged(plugin, state.id, "progress", state);
                     }
-                    respondIfOpen(400, {error: (e as Error)?.message || "上传失败", received: partialReceived});
+                    const wire = localSendUploadFailureWire(chunkMode, (e as Error)?.message || "上传失败");
+                    respondIfOpen(wire.status, chunkMode ? {error: wire.error, received: partialReceived} : {error: wire.error});
                     return;
                 }
                 await removeLanTempPartAsync(fs, partAbs);
@@ -16176,8 +16204,10 @@ export async function handleLocalSendRequest(
                     respondIfOpen(409, {error: "Transfer cancelled"});
                     return;
                 }
+                const detail = (e as Error)?.message || "上传失败";
                 if (!alreadyDone) failTempState(state, `上传失败: ${(e as Error)?.message || "连接中断"}`, plugin);
-                respondIfOpen(400, {error: (e as Error)?.message || "上传失败"});
+                const wire = localSendUploadFailureWire(chunkMode, detail);
+                respondIfOpen(wire.status, {error: wire.error});
                 return;
             }
             if (await discardCancelledUpload()) {
@@ -16197,7 +16227,8 @@ export async function handleLocalSendRequest(
             if (streamed.received !== entry.size) {
                 await removeLanTempPartAsync(fs, partAbs);
                 if (!alreadyDone) failTempState(state, `文件大小与清单不一致: ${entry.rel}`, plugin);
-                respondIfOpen(400, {error: "文件大小与清单不一致"});
+                const wire = localSendUploadFailureWire(chunkMode, "文件大小与清单不一致");
+                respondIfOpen(wire.status, {error: wire.error});
                 return;
             }
             let verified = false;
@@ -16319,9 +16350,11 @@ export async function handleLocalSendRequest(
             }
             if (!alreadyDone) {
                 failTempState(state, `保存文件失败: ${(e as Error)?.message || e}`, plugin);
-                respondIfOpen(500, {error: state.error});
+                const wire = localSendUploadFailureWire(chunkMode, state.error, 500);
+                respondIfOpen(wire.status, {error: wire.error});
             } else {
-                respondIfOpen(500, {error: (e as Error)?.message || "重复上传保存失败"});
+                const wire = localSendUploadFailureWire(chunkMode, (e as Error)?.message || "重复上传保存失败", 500);
+                respondIfOpen(wire.status, {error: wire.error});
             }
         } finally {
             unregisterUpload();

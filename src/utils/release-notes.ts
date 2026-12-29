@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.772",
+        title: "v2 上传失败状态码与错误文案对齐",
+        body: [
+            "- 参考 LocalSend http/server/v2.rs upload 与 common/save.rs（复核参考仓库无新增可迁移提交）：SaveResult::Failed（请求体读取失败、写入失败、声明长度与实际收到的字节数不一致）统一映射为 500 Status code: 500；仅校验和不匹配返回 422 Checksum mismatch，成功返回 200 空响应",
+            "- 修复：src/api/lan-sync-temp.ts 新增 localSendUploadFailureWire(chunkMode, detail, status = 400)：整文件上传（chunkMode=false，官方 LocalSend v2 客户端路径）失败统一返回 500，error 固定为 Status code: 500 并由既有 message 别名同步；网页互传分片扩展（携带 offset 的 chunkMode 路径）继续保留原有 400/自定义状态与中文详细原因",
+            "- 覆盖分支：上传流读取/写入异常、最终长度与清单不一致、落盘保存失败及已完成文件幂等重传保存失败均改用该映射；409 Transfer cancelled 取消、422 Checksum mismatch 校验重试、507 磁盘空间不足预检、409 Offset mismatch 与分片续传 202 语义保持不变",
+            "- 测试钩子：新增 lanTempUploadFailureWire0772ForTestHook（纯函数 8 项，桌面与移动端共用：chunk_mode_preserves_detail_400、chunk_mode_empty_detail_falls_back、chunk_mode_preserves_custom_status、whole_file_maps_failed_to_500、whole_file_uses_upstream_status_message、whole_file_ignores_detail、whole_file_empty_detail_still_500、returns_fresh_objects，两端各 8 项）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.771",
         title: "v2 重复查询参数取末值语义对齐",
         body: [

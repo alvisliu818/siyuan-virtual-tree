@@ -662,6 +662,7 @@ import {
     lanTempCancelPresence0768ForTest,
     lanTempCancelWire0769ForTest,
     lanTempPinWire0770ForTest,
+    lanTempUploadFailureWire0772ForTest,
     lanTempQueryLast0771ForTest,
     lanTempV2V3Envelope0764ForTest,
     lanTempV3RegisterWire0763ForTest,
@@ -15243,6 +15244,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     /** 测试用：0.6.771 LocalSend v2 重复查询参数取末值。 */
+    /** 测试用：0.6.772 LocalSend v2 upload 失败状态码映射。 */
+    async lanTempUploadFailureWire0772ForTestHook(): Promise<any> {
+        const map = lanTempUploadFailureWire0772ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
+    }
+
     async lanTempQueryLast0771ForTestHook(): Promise<any> {
         const map = await lanTempQueryLast0771ForTest();
         const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
