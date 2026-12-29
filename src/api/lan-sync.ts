@@ -22,6 +22,7 @@
 import type {Plugin} from "siyuan";
 import {getNativeRequire, isNodeModulesAvailable} from "../utils/native-require";
 import {openProxyTunnel, normalizeProxyUrl, normalizeProxyBypass, parseProxyUrl, shouldBypassProxy} from "./http-proxy";
+import {markLanHttpForceClose, consumeLanHttpForceClose, clearLanHttpBuffers} from "./http";
 import {decodeBase64} from "../utils/base64";
 import {isNativeFsAvailable} from "./native-fs";
 import {toSystemPath, getWorkspacePath} from "../utils/system-path";
@@ -8674,10 +8675,16 @@ export function lanCorsHeaders(): Record<string, string> {
 export const LAN_SYNC_JSON_CONTENT_TYPE = "application/json";
 
 function json(res: any, code: number, data: any): void {
+    const forceClose = consumeLanHttpForceClose(res);
     const headers: Record<string, string> = {
         "Content-Type": LAN_SYNC_JSON_CONTENT_TYPE,
         ...lanCorsHeaders(),
     };
+    if (forceClose) {
+        // 0.6.828：超限/边界请求错误快速回包后关闭连接，避免继续排空对端无限流式请求体。
+        headers["Connection"] = "close";
+        try { res.shouldKeepAlive = false; } catch { /* 忽略 */ }
+    }
     const acceptGzip = (res as any).__lansyncAcceptGzip === true;
     const secret = (res as any).__lansyncEncSecret;
     if (secret) {
@@ -8767,7 +8774,7 @@ export function lanSyncBodyErrorStatus(e: any, fallback: number): number {
     return fallback;
 }
 
-/** 读取同步服务端入站请求体（参考 LocalSend/Rust 入站边界：声明长度预检、分块累计限流、超限回 413 且不销毁连接、连接中断及时收口）。 */
+/** 读取同步服务端入站请求体（参考 LocalSend/Rust 入站边界：声明长度预检、分块累计限流、超限回 413 并在响应后关闭连接、及时清空缓存分块、连接中断及时收口）。 */
 function readBody(req: any, maxBytes = MAX_BODY_BYTES): Promise<Buffer> {
     return new Promise((resolve, reject) => {
         let settled = false;
@@ -8785,13 +8792,15 @@ function readBody(req: any, maxBytes = MAX_BODY_BYTES): Promise<Buffer> {
         const fail = (status: number, code: string, message: string): void => {
             if (settled) return;
             settled = true;
-            chunks.length = 0;
+            // 0.6.828：超限时让 413 响应带 Connection: close，既保留正常回包又避免服务端无限排空后续正文。
+            if (status === 413) markLanHttpForceClose(req);
+            clearLanHttpBuffers(chunks);
             cleanup();
             const err: any = new Error(message);
             err.status = status;
             err.code = code;
             reject(err);
-            // 不再 req.destroy()：保留连接把 413/400 正常回给对端；剩下来的请求体丢弃，避免污染同连接后续请求。
+            // 不提前 req.destroy()，保留连接把 413/400 正常回给对端；超限连接由响应头（Connection: close）在 flush 后关闭。
             try { req.resume?.(); } catch { /* 忽略 */ }
         };
         const onData = (c: any): void => {
@@ -8799,6 +8808,7 @@ function readBody(req: any, maxBytes = MAX_BODY_BYTES): Promise<Buffer> {
             const chunk: Buffer = Buffer.isBuffer(c) ? c : Buffer.from(c);
             size += chunk.length;
             if (size > maxBytes) {
+                try { if (typeof chunk.fill === "function") chunk.fill(0); } catch { /* 忽略 */ }
                 fail(413, "LAN_SYNC_BODY_TOO_LARGE", `请求体过大（上限 ${lanSyncBodyLimitLabel(maxBytes)}）`);
                 return;
             }
@@ -8808,7 +8818,9 @@ function readBody(req: any, maxBytes = MAX_BODY_BYTES): Promise<Buffer> {
             if (settled) return;
             settled = true;
             cleanup();
-            resolve(Buffer.concat(chunks));
+            const out = Buffer.concat(chunks);
+            clearLanHttpBuffers(chunks);
+            resolve(out);
         };
         const onAborted = (): void => fail(400, "LAN_SYNC_BODY_ABORTED", "请求体读取中断");
         const onError = (e: any): void => {
@@ -35862,3 +35874,194 @@ export async function lanOpfsStreamCleanup0827ForTest(): Promise<any> {
     }
     return {ok: checks.length === 3 && checks.every(c => c.ok), checks};
 }
+
+/** 测试用（0.6.828）：参考 LocalSend d73532df / Syncthing 5febc056a，超限入站请求 413 后带 Connection: close 并在 flush 后关闭，同时清空缓存分块。 */
+export async function lanOversizeClose0828ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const makeReq = (headers: Record<string, string> = {}) => {
+        const listeners: Record<string, Function[]> = {};
+        const req: any = {
+            headers,
+            socket: {},
+            complete: false,
+            resumeCalls: 0,
+            on(ev: string, fn: Function) { (listeners[ev] ||= []).push(fn); },
+            once(ev: string, fn: Function) { (listeners[ev] ||= []).push(fn); },
+            removeListener(ev: string, fn: Function) {
+                const arr = listeners[ev] || [];
+                const i = arr.indexOf(fn);
+                if (i >= 0) arr.splice(i, 1);
+            },
+            removeAllListeners(ev?: string) { if (ev) listeners[ev] = []; else { for (const k of Object.keys(listeners)) listeners[k] = []; } },
+            resume() { this.resumeCalls++; },
+            emit(ev: string, ...args: any[]) { for (const fn of [...(listeners[ev] || [])]) fn(...args); },
+        };
+        return req;
+    };
+    const makeRes = (req: any) => {
+        const state: {code: number; headers: Record<string, any>; ended: boolean} = {code: 0, headers: {}, ended: false};
+        const res: any = {
+            req,
+            socket: req?.socket,
+            writeHead(code: number, headers: Record<string, any>) { state.code = code; state.headers = {...headers}; },
+            end() { state.ended = true; },
+        };
+        return {res, state};
+    };
+    try {
+        {
+            const req: any = {socket: {}};
+            markLanHttpForceClose(req);
+            const first = consumeLanHttpForceClose({req, socket: req.socket});
+            const second = consumeLanHttpForceClose({req, socket: req.socket});
+            rec("marker_one_shot_consumed", first === true && second === false, {first, second});
+        }
+        {
+            const req: any = {socket: {}};
+            markLanHttpForceClose(req);
+            const a = makeRes(req);
+            json(a.res, 413, {error: "big"});
+            const b = makeRes(req);
+            json(b.res, 413, {error: "big"});
+            rec("json_force_close_header_once",
+                a.state.code === 413
+                && a.state.headers.Connection === "close"
+                && a.res.shouldKeepAlive === false
+                && b.state.headers.Connection === undefined
+                && b.res.shouldKeepAlive === undefined,
+                {first: a.state.headers.Connection, firstKeepAlive: a.res.shouldKeepAlive, second: b.state.headers.Connection});
+        }
+        {
+            const req: any = {socket: {}};
+            const r = makeRes(req);
+            json(r.res, 200, {ok: true});
+            rec("normal_json_no_force_close",
+                r.state.code === 200 && r.state.ended === true
+                && r.state.headers.Connection === undefined
+                && r.res.shouldKeepAlive === undefined,
+                {headers: r.state.headers, keepAlive: r.res.shouldKeepAlive});
+        }
+        {
+            const req = makeReq({"content-length": "1000"});
+            const err = await readLanSyncBodyForTest(req, 16).catch((e: any) => e);
+            rec("sync_declared_oversize_marks_close",
+                err?.status === 413 && req.resumeCalls === 1 && consumeLanHttpForceClose({req}),
+                {status: err?.status, resumeCalls: req.resumeCalls});
+        }
+        {
+            if (typeof Buffer === "undefined") {
+                rec("sync_chunked_overflow_zeroes_and_marks", true, {skipped: true});
+            } else {
+                const req = makeReq();
+                const pending = readLanSyncBodyForTest(req, 16);
+                const c1 = Buffer.alloc(10, 0x61);
+                const c2 = Buffer.alloc(10, 0x62);
+                req.emit("data", c1);
+                req.emit("data", c2);
+                const err = await pending.catch((e: any) => e);
+                rec("sync_chunked_overflow_zeroes_and_marks",
+                    err?.status === 413
+                    && c1.every((b: number) => b === 0)
+                    && c2.every((b: number) => b === 0)
+                    && req.resumeCalls === 1
+                    && consumeLanHttpForceClose({req}),
+                    {status: err?.status, c1Zero: c1.every((b: number) => b === 0), c2Zero: c2.every((b: number) => b === 0), resumeCalls: req.resumeCalls});
+            }
+        }
+
+        const nativeReq = getNativeRequire();
+        const httpMod = nativeReq ? nativeReq("http") : null;
+        const netMod = nativeReq ? nativeReq("net") : null;
+        if (typeof Buffer === "undefined" || !httpMod?.createServer || !netMod?.connect) {
+            rec("sync_real_declared_413_connection_close", true, {skipped: true});
+            rec("sync_real_chunked_413_connection_close", true, {skipped: true});
+            rec("sync_real_normal_keepalive_ok", true, {skipped: true});
+        } else {
+            let srv: any = null;
+            let agent: any = null;
+            try {
+                srv = httpMod.createServer((rq: any, rs: any) => {
+                    readBody(rq, 16).then(() => json(rs, 200, {ok: true})).catch((e: any) => {
+                        json(rs, lanSyncBodyErrorStatus(e, 500), {error: String(e?.message || e), code: String(e?.code || "")});
+                    });
+                });
+                let connCount = 0;
+                srv.on("connection", () => { connCount++; });
+                await new Promise<void>((resolve, reject) => {
+                    srv.once("error", reject);
+                    srv.listen(0, "127.0.0.1", () => resolve());
+                });
+                const port = Number(srv.address().port) || 0;
+                const rawRequest = (raw: string, timeoutMs = 1500): Promise<string> => new Promise((resolve, reject) => {
+                    const sock = netMod.connect(port, "127.0.0.1");
+                    let data = "";
+                    let finished = false;
+                    const timer = setTimeout(() => finish(new Error("timeout")), timeoutMs);
+                    const finish = (err?: any): void => {
+                        if (finished) return;
+                        finished = true;
+                        clearTimeout(timer);
+                        try { sock.destroy(); } catch { /* 忽略 */ }
+                        if (err) reject(err); else resolve(data);
+                    };
+                    sock.on("connect", () => { try { sock.write(raw); } catch (e) { finish(e); } });
+                    sock.on("data", (c: any) => { data += c.toString("latin1"); });
+                    sock.on("end", () => finish());
+                    sock.on("close", () => finish());
+                    sock.on("error", (e: any) => finish(e));
+                });
+                const is413Close = (raw: string): boolean => {
+                    const idx = raw.indexOf("\r\n\r\n");
+                    const head = (idx >= 0 ? raw.slice(0, idx) : raw).toLowerCase();
+                    const body = idx >= 0 ? raw.slice(idx + 4) : "";
+                    return head.includes("http/1.1 413")
+                        && head.includes("connection: close")
+                        && body.includes("LAN_SYNC_BODY_TOO_LARGE");
+                };
+                const declaredRaw = await rawRequest(
+                    "POST /x HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n"
+                ).catch((e: any) => `ERR:${e?.message || e}`);
+                rec("sync_real_declared_413_connection_close", is413Close(declaredRaw), {head: declaredRaw.slice(0, 180)});
+                const chunkBytes = "0123456789abcdef0123456789abcdef";
+                const chunkedRaw = await rawRequest(
+                    "POST /x HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n20\r\n" + chunkBytes + "\r\n"
+                ).catch((e: any) => `ERR:${e?.message || e}`);
+                rec("sync_real_chunked_413_connection_close", is413Close(chunkedRaw), {head: chunkedRaw.slice(0, 180)});
+
+                const beforeNormal = connCount;
+                agent = new httpMod.Agent({keepAlive: true, maxSockets: 1});
+                const postNormal = (): Promise<{status: number; connection: string; body: string}> => new Promise((resolve, reject) => {
+                    const r = httpMod.request({
+                        host: "127.0.0.1", port, path: "/normal", method: "POST", agent,
+                        headers: {"Content-Type": "application/json", "Content-Length": "7"},
+                    }, (resp: any) => {
+                        let body = "";
+                        resp.on("data", (c: any) => { body += String(c); });
+                        resp.on("end", () => resolve({status: Number(resp.statusCode) || 0, connection: String(resp.headers?.connection || "").toLowerCase(), body}));
+                    });
+                    r.on("error", reject);
+                    r.end('{"a":1}');
+                });
+                const n1 = await postNormal();
+                const n2 = await postNormal();
+                rec("sync_real_normal_keepalive_ok",
+                    n1.status === 200 && n2.status === 200
+                    && n1.connection !== "close" && n2.connection !== "close"
+                    && n1.body.includes('"ok":true') && n2.body.includes('"ok":true')
+                    && connCount - beforeNormal === 1,
+                    {n1, n2, newConnections: connCount - beforeNormal});
+            } catch (e: any) {
+                rec("real_server_exception", false, String(e?.stack || e));
+            } finally {
+                try { agent?.destroy?.(); } catch { /* 忽略 */ }
+                try { srv?.closeAllConnections?.(); } catch { /* 忽略 */ }
+                try { await new Promise<void>(resolve => srv?.close?.(() => resolve()) ?? resolve()); } catch { /* 忽略 */ }
+            }
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 8 && checks.every(c => c.ok), checks};
+}
+

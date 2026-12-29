@@ -31,6 +31,50 @@ function headerRecord(src: any): Record<string, string> {
     return out;
 }
 
+// 0.6.828：参考 LocalSend d73532df / Syncthing 5febc056a 的入站边界语义，
+// 超限请求不提前销毁连接以保证 413 正常回包，但响应必须带 Connection: close 并在 flush 后关闭，
+// 避免服务端继续排空对端无限流式上传、长期占用连接名额；同时清空已缓存请求分块，释放敏感数据。
+const LAN_HTTP_FORCE_CLOSE_KEY = "__lansyncForceCloseAfterResponse";
+
+export function markLanHttpForceClose(req: any): void {
+    try {
+        if (req) (req as any)[LAN_HTTP_FORCE_CLOSE_KEY] = true;
+    } catch { /* 忽略 */ }
+    try {
+        const sock = req?.socket;
+        if (sock) (sock as any)[LAN_HTTP_FORCE_CLOSE_KEY] = true;
+    } catch { /* 忽略 */ }
+}
+
+/** 读取并清除一次性的连接关闭标记（兼容 res.req / res.socket / req.socket 三种承载位置）。 */
+export function consumeLanHttpForceClose(res: any): boolean {
+    try {
+        const req = res?.req;
+        let found = false;
+        const candidates = [res, req, res?.socket, req?.socket];
+        for (const obj of candidates) {
+            if (obj && (obj as any)[LAN_HTTP_FORCE_CLOSE_KEY] === true) {
+                found = true;
+                (obj as any)[LAN_HTTP_FORCE_CLOSE_KEY] = false;
+            }
+        }
+        return found;
+    } catch {
+        return false;
+    }
+}
+
+/** 清空已缓存的请求体分块并清零内容，避免异常/超限请求把数据继续留在内存中。 */
+export function clearLanHttpBuffers(chunks: any[]): void {
+    if (!Array.isArray(chunks)) return;
+    for (const chunk of chunks) {
+        try {
+            if (chunk && typeof chunk.fill === "function") chunk.fill(0);
+        } catch { /* 忽略 */ }
+    }
+    chunks.length = 0;
+}
+
 export interface HttpRequestOptions {
     method?: string;
     headers?: Record<string, string>;

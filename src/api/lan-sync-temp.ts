@@ -16,6 +16,7 @@ import {decodeBase64} from "../utils/base64";
 import {formatLanFileSize, withLanOutgoingHeaders} from "../utils/lan-links";
 import {isSharedStorageBridgeAvailable, sharedListDir, sharedListDirDetailed, sharedMkdir, sharedReadRange, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
 import {localHttp, localHttpProxyForTest, resetLocalHttpProxyModeForTest, sanitizeLocalHttpUrlForError} from "./search-service";
+import {markLanHttpForceClose, consumeLanHttpForceClose, clearLanHttpBuffers} from "./http";
 import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, decodeLanScopedIpv6Host, getLocalSendIdentity, getLocalSendIdentityAsync, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel, getLanDeviceDiscoveryRecord, recordLanDiscoveryDebugLog, announceLanDiscoveryNow, getLanDiscoveryConfirmationCount, resetLanDiscoveryStoreForTest, clearLanPeers, listLanPeers, setLanDiscoveryFavoriteAliasUpdater, setLanDiscoveryLocalSendAnnouncementHandler, injectLanLocalSendAnnouncementForTest, sanitizeLanRemoteSingleLineText, sanitizeLanRemoteMultiLineText, normalizeLanRemoteAlias} from "./lan-sync-discovery";
 import {recordLanHttpLog, recordLanVerbose} from "./lan-sync-events";
 import {getScreenAwakeMode, holdScreenAwake, screenAwakeHoldCount} from "../utils/screen-awake";
@@ -9605,13 +9606,17 @@ function parseBoundedJsonBodyText(text: string, rejectEmptyBody: boolean, duplic
  * 0.6.758：有界 JSON 请求体读取（参考 LocalSend collect_limited 对中断正文的失败收口）：
  * 除超限 413/非法 JSON 400 外，请求在接收完成前被客户端中断（aborted/close）也必须立即拒绝，
  * 避免处理函数永久等待一个永远不会到达 end 的 Promise。
+ * 0.6.828：参考 LocalSend d73532df / Syncthing 5febc056a，超限 413 标记响应后关闭连接并清空已缓存分块。
  */
 function readBoundedJsonBody(req: any, limit: number, label: string, rejectEmptyBody = false, duplicateSchema?: LocalSendJsonDuplicateSchema): Promise<any> {
     return new Promise((resolve, reject) => {
         let settled = false;
+        const chunks: Buffer[] = [];
         const fail = (status: number, message: string): void => {
             if (settled) return;
             settled = true;
+            if (status === 413) markLanHttpForceClose(req);
+            clearLanHttpBuffers(chunks);
             const err: any = new Error(message);
             err.status = status;
             reject(err);
@@ -9622,13 +9627,12 @@ function readBoundedJsonBody(req: any, limit: number, label: string, rejectEmpty
             try { req.resume?.(); } catch { /* 忽略 */ }
             return;
         }
-        const chunks: Buffer[] = [];
         let size = 0;
         req.on("data", (c: Buffer) => {
             if (settled) return;
             size += c.length;
             if (size > limit) {
-                chunks.length = 0;
+                try { if (typeof c?.fill === "function") c.fill(0); } catch { /* 忽略 */ }
                 fail(413, `${label}请求体过大（上限 ${Math.floor(limit / 1024)} KiB）`);
                 try {
                     req.removeAllListeners("data");
@@ -9643,6 +9647,7 @@ function readBoundedJsonBody(req: any, limit: number, label: string, rejectEmpty
             settled = true;
             try {
                 const bytes = Buffer.concat(chunks);
+                clearLanHttpBuffers(chunks);
                 if (rejectEmptyBody && !localSendJsonBytesValidUtf8(bytes)) {
                     const err: any = new Error("请求体不是有效的 UTF-8 文本");
                     err.status = 400;
@@ -9651,6 +9656,7 @@ function readBoundedJsonBody(req: any, limit: number, label: string, rejectEmpty
                 const raw = bytes.toString("utf8");
                 resolve(parseBoundedJsonBodyText(raw, rejectEmptyBody, duplicateSchema));
             } catch (e: any) {
+                clearLanHttpBuffers(chunks);
                 if (e && typeof e === "object" && !e.status) e.status = 400;
                 reject(e);
             }
@@ -9663,12 +9669,12 @@ function readBoundedJsonBody(req: any, limit: number, label: string, rejectEmpty
     });
 }
 
-/** 读取插件私有临时请求 JSON（参考 LocalSend d73532df：超限返回 413，且不销毁连接以便回包）。 */
+/** 读取插件私有临时请求 JSON（参考 LocalSend d73532df：超限返回 413，超限连接在响应后关闭）。 */
 function readTempBody(req: any): Promise<any> {
     return readBoundedJsonBody(req, TEMP_BODY_LIMIT, "");
 }
 
-/** LocalSend 请求体读取（参考 LocalSend d73532df：限制 JSON 体积，超限返回 413，不销毁连接以便回包）。 */
+/** LocalSend 请求体读取（参考 LocalSend d73532df：限制 JSON 体积，超限返回 413，超限连接在响应后关闭）。 */
 function readLocalSendJsonBody(req: any, limit: number, label: string, duplicateSchema?: LocalSendJsonDuplicateSchema): Promise<any> {
     return readBoundedJsonBody(req, limit, label, true, duplicateSchema);
 }
@@ -29421,3 +29427,80 @@ export async function lanTempProtocolPayloadAsync0717ForTest(plugin?: any): Prom
     }
     return {ok: checks.every(c => c.ok), skipped: false, platform: getNativeRequire() ? "desktop" : "mobile", checks};
 }
+
+/** 测试用（0.6.828）：参考 LocalSend d73532df / Syncthing 5febc056a，超限 JSON 请求体 413 时标记连接关闭并清空缓存分块。 */
+export async function lanTempOversizeClose0828ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const makeReq = (headers: Record<string, string> = {}) => {
+        const listeners: Record<string, Function[]> = {};
+        const req: any = {
+            headers,
+            socket: {},
+            complete: false,
+            resumeCalls: 0,
+            on(ev: string, fn: Function) { (listeners[ev] ||= []).push(fn); },
+            once(ev: string, fn: Function) { (listeners[ev] ||= []).push(fn); },
+            removeListener(ev: string, fn: Function) {
+                const arr = listeners[ev] || [];
+                const i = arr.indexOf(fn);
+                if (i >= 0) arr.splice(i, 1);
+            },
+            removeAllListeners(ev?: string) { if (ev) listeners[ev] = []; else { for (const k of Object.keys(listeners)) listeners[k] = []; } },
+            resume() { this.resumeCalls++; },
+            emit(ev: string, ...args: any[]) { for (const fn of [...(listeners[ev] || [])]) fn(...args); },
+        };
+        return req;
+    };
+    try {
+        {
+            const req = makeReq({"content-length": "1000"});
+            const err = await readBoundedJsonBody(req, 16, "测试").catch((e: any) => e);
+            rec("temp_declared_oversize_marks_close",
+                err?.status === 413 && req.resumeCalls === 1 && consumeLanHttpForceClose({req}),
+                {status: err?.status, resumeCalls: req.resumeCalls});
+        }
+        {
+            if (typeof Buffer === "undefined") {
+                rec("temp_chunked_overflow_zeroes_and_marks", true, {skipped: true});
+            } else {
+                const req = makeReq();
+                const pending = readBoundedJsonBody(req, 16, "测试");
+                const c1 = Buffer.alloc(10, 0x61);
+                const c2 = Buffer.alloc(10, 0x62);
+                req.emit("data", c1);
+                req.emit("data", c2);
+                const err = await pending.catch((e: any) => e);
+                rec("temp_chunked_overflow_zeroes_and_marks",
+                    err?.status === 413
+                    && c1.every((b: number) => b === 0)
+                    && c2.every((b: number) => b === 0)
+                    && req.resumeCalls === 1
+                    && consumeLanHttpForceClose({req}),
+                    {status: err?.status, c1Zero: c1.every((b: number) => b === 0), c2Zero: c2.every((b: number) => b === 0), resumeCalls: req.resumeCalls});
+            }
+        }
+        {
+            if (typeof Buffer === "undefined") {
+                rec("temp_invalid_json_no_force_close", true, {skipped: true});
+            } else {
+                const req = makeReq();
+                const pending = readBoundedJsonBody(req, 32, "测试");
+                const c = Buffer.from("{bad", "utf8");
+                req.emit("data", c);
+                req.emit("end");
+                const err = await pending.catch((e: any) => e);
+                rec("temp_invalid_json_no_force_close",
+                    err?.status === 400
+                    && c.every((b: number) => b === 0)
+                    && req.resumeCalls === 0
+                    && !consumeLanHttpForceClose({req}),
+                    {status: err?.status, cleared: c.every((b: number) => b === 0), resumeCalls: req.resumeCalls});
+            }
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 3 && checks.every(c => c.ok), checks};
+}
+

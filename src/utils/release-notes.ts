@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.828",
+        title: "超限入站请求响应后关闭连接并清空缓存分块",
+        body: [
+            "参考 LocalSend d73532df（限制 JSON 请求体）与 Syncthing 5febc056a / 604b5e166（限制入站消息并清理请求缓冲区）：超限请求保留 413 回包，但响应必须携带 Connection: close 在 flush 后关闭连接，避免服务端无限排空对端流式上传，同时清零已缓存的请求分块",
+            "实现：src/api/http.ts 新增一次性连接关闭标记与缓存清零工具，src/api/lan-sync.ts 的 json 响应在标记存在时统一加 Connection: close 并关闭 keep-alive，readBody 在 413 时标记请求、清零分块，成功读取也在 Buffer.concat 后清零原分块；src/api/lan-sync-temp.ts 的 readBoundedJsonBody 对 LocalSend/私有临时 JSON 请求体超限同样标记关闭连接并清零分块，普通请求与 400 非法 JSON 保持既有 keep-alive 语义",
+            "测试与范围：新增 lanOversizeClose0828ForTest、lanTempOversizeClose0828ForTest 与汇总钩子 lanOversizeClose0828ForTestHook（11 项：关标记一次性消费、413 响应头 Connection: close、普通响应不关闭连接、同步声明/分块超限清零并标记、真实 HTTP 声明/分块 413 关闭且连接断开、真实正常请求 keep-alive 复用、临时声明/分块超限清零并标记、非法 JSON 400 不标记）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.827",
         title: "HTTP 与 OPFS 响应流完成后释放锁并取消失败源流",
         body: [
