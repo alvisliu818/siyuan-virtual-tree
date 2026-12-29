@@ -3135,26 +3135,48 @@ interface LanTempDownloadSession {
     acceptedAt: number;
 }
 
+interface LanTempActiveDownloadEntry {
+    share: LanTempDownloadShareInternal;
+    abort: () => void;
+}
+
 interface LanTempDownloadRuntime {
     share: LanTempDownloadShareInternal | null;
     sessions: Map<string, LanTempDownloadSession>;
     requests: Map<string, LanTempWebDownloadRequestInternal>;
     seq: number;
     autoAccept?: boolean;
+    /** 0.6.749：正在流式发送的共享下载（停止/替换共享时中止在途传输并释放响应/句柄，参考 LocalSend 停止共享即重启服务断开连接）。 */
+    activeDownloads?: Set<LanTempActiveDownloadEntry>;
 }
 
 function sharedDownloadRuntime(): LanTempDownloadRuntime {
     try {
         const w = globalThis as any;
         if (!w.__syfeLanTempDownloadShare || typeof w.__syfeLanTempDownloadShare !== "object") {
-            w.__syfeLanTempDownloadShare = {share: null, sessions: new Map(), requests: new Map(), seq: 0, autoAccept: false};
+            w.__syfeLanTempDownloadShare = {share: null, sessions: new Map(), requests: new Map(), seq: 0, autoAccept: false, activeDownloads: new Set()};
         }
         if (!(w.__syfeLanTempDownloadShare.sessions instanceof Map)) w.__syfeLanTempDownloadShare.sessions = new Map();
         if (!(w.__syfeLanTempDownloadShare.requests instanceof Map)) w.__syfeLanTempDownloadShare.requests = new Map();
+        if (!(w.__syfeLanTempDownloadShare.activeDownloads instanceof Set)) w.__syfeLanTempDownloadShare.activeDownloads = new Set();
         return w.__syfeLanTempDownloadShare as LanTempDownloadRuntime;
     } catch {
-        return {share: null, sessions: new Map(), requests: new Map(), seq: 0, autoAccept: false};
+        return {share: null, sessions: new Map(), requests: new Map(), seq: 0, autoAccept: false, activeDownloads: new Set()};
     }
+}
+
+/** 0.6.749：中止指定共享（未指定则为全部）的活动下载流；逐项容错并先移出集合，避免单个异常影响其余在途传输收口。 */
+function abortActiveDownloadsForShare(rt: LanTempDownloadRuntime, share?: LanTempDownloadShareInternal): number {
+    const set = rt?.activeDownloads;
+    if (!set || typeof set[Symbol.iterator] !== "function") return 0;
+    let count = 0;
+    for (const entry of [...set]) {
+        if (share && entry?.share !== share) continue;
+        set.delete(entry);
+        count++;
+        try { entry?.abort?.(); } catch { /* 忽略 */ }
+    }
+    return count;
 }
 
 function settleWebDownloadRequest(rt: LanTempDownloadRuntime, id: string, accepted: boolean, remove = false): boolean {
@@ -3180,6 +3202,49 @@ function clearWebDownloadRequests(rt: LanTempDownloadRuntime): void {
     for (const id of [...rt.requests.keys()]) settleWebDownloadRequest(rt, id, false, true);
     rt.requests.clear();
     rt.sessions.clear();
+    // 0.6.749：共享停止/替换/重置时一并中止仍在发送文件的下载流（参考 LocalSend 停止共享即断开旧服务连接）。
+    abortActiveDownloadsForShare(rt);
+}
+
+/** 0.6.749：停止共享下载中止在途传输测试钩子。 */
+export function lanTempActiveDownloadAbort0749ForTest(): Record<string, boolean> {
+    const map: Record<string, boolean> = {};
+    try {
+        const shareA: any = {files: []};
+        const shareB: any = {files: []};
+        const rt: any = {share: shareA, sessions: new Map([["s1", {}]]), requests: new Map([["s1", {}]]), seq: 0, activeDownloads: new Set()};
+        let abortsA = 0;
+        let abortsB = 0;
+        const entryA = {share: shareA, abort: () => { abortsA++; }};
+        const entryB = {share: shareB, abort: () => { abortsB++; }};
+        rt.activeDownloads.add(entryA);
+        rt.activeDownloads.add(entryB);
+        const onlyA = abortActiveDownloadsForShare(rt, shareA);
+        map.matching_share_returns_count = onlyA === 1;
+        map.matching_share_aborted = abortsA === 1 && !rt.activeDownloads.has(entryA);
+        map.nonmatching_share_kept = abortsB === 0 && rt.activeDownloads.has(entryB);
+        clearWebDownloadRequests(rt);
+        map.clear_aborts_remaining = abortsB === 1 && rt.activeDownloads.size === 0 && rt.sessions.size === 0 && rt.requests.size === 0;
+        const rt2: any = {share: null, sessions: new Map(), requests: new Map(), seq: 0, activeDownloads: new Set()};
+        let throwingCalled = 0;
+        let afterThrowCalled = 0;
+        const bad = {share: shareA, abort: () => { throwingCalled++; throw new Error("boom"); }};
+        const good = {share: shareA, abort: () => { afterThrowCalled++; }};
+        rt2.activeDownloads.add(bad);
+        rt2.activeDownloads.add(good);
+        const aborted = abortActiveDownloadsForShare(rt2, shareA);
+        map.throwing_abort_isolated = throwingCalled === 1 && afterThrowCalled === 1 && aborted === 2 && rt2.activeDownloads.size === 0;
+        let missingSetSafe = true;
+        try {
+            const legacy: any = {share: null, sessions: new Map(), requests: new Map(), seq: 0};
+            missingSetSafe = abortActiveDownloadsForShare(legacy) === 0;
+            clearWebDownloadRequests(legacy);
+        } catch { missingSetSafe = false; }
+        map.legacy_runtime_without_set_safe = missingSetSafe;
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
 }
 
 function downloadShareSnapshot(rt: LanTempDownloadRuntime): LanTempDownloadShareSnapshot | null {
@@ -10652,11 +10717,27 @@ async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, quer
     let closed = false;
     let sentBytes = 0;
     let chain = Promise.resolve();
+    let activeEntry: LanTempActiveDownloadEntry | null = null;
+    const unregisterActive = (): void => {
+        if (!activeEntry) return;
+        try { rt.activeDownloads?.delete(activeEntry); } catch { /* 忽略 */ }
+        activeEntry = null;
+    };
     const closeAll = (): void => {
         if (closed) return;
         closed = true;
+        unregisterActive();
         try { stream.destroy(); } catch { /* 忽略 */ }
     };
+    // 0.6.749：登记活动下载流；停止/替换共享下载时由运行时统一中止并销毁响应，释放读取流与文件句柄。
+    activeEntry = {
+        share,
+        abort: () => {
+            closeAll();
+            try { res.destroy(); } catch { /* 忽略 */ }
+        },
+    };
+    try { rt.activeDownloads?.add(activeEntry); } catch { /* 忽略 */ }
     res.on?.("close", () => {
         if (!res.writableEnded) closeAll();
     });
@@ -10693,6 +10774,7 @@ async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, quer
         void chain.then(() => {
             if (closed) return;
             closed = true;
+            unregisterActive();
             // 0.6.739：源文件在下载期间被截短时不静默结束响应（会与 Content-Length 不符），销毁连接让客户端感知截断。
             if (!localSendDownloadStreamComplete(declaredSize, sentBytes)) {
                 try { res.destroy(); } catch { /* 忽略 */ }

@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.749",
+        title: "停止共享下载中止在途传输",
+        body: [
+            "- 参考 LocalSend web.rs/cli web_link.rs 共享结束语义（复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交）：停止共享时释放响应方并重启服务断开旧连接；当前 stopLanTempDownloadShare/startLanTempDownloadShare/resetLanTempDownloadShareForTest 仅调用 clearWebDownloadRequests 清理请求与会话，不中止仍在流式发送的 handleLocalSendDownloadFile，停止或替换共享后旧文件仍继续发送",
+            "- 修复：src/api/lan-sync-temp.ts 在共享下载运行时新增 activeDownloads 集合（共享运行时初始化与旧状态兜底均补齐 Set），新增 abortActiveDownloadsForShare(rt, share?) 按共享筛选中止活动下载并逐项容错，clearWebDownloadRequests 末尾统一中止全部活动下载；handleLocalSendDownloadFile 登记流式发送条目，abort 时 closeAll() 销毁读取流/释放句柄并 res.destroy() 中断响应，流结束正常收口时注销条目",
+            "- 测试钩子：新增 lanTempActiveDownloadAbort0749ForTestHook（桌面与移动端均 6 项：matching_share_returns_count、matching_share_aborted、nonmatching_share_kept、clear_aborts_remaining、throwing_abort_isolated、legacy_runtime_without_set_safe）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.748",
         title: "共享下载响应写入空闲超时",
         body: [

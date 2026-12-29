@@ -642,6 +642,7 @@ import {
     lanTempDownloadErrorAlive0746ForTest,
     lanTempDownloadBodyIdle0747ForTest,
     lanTempDownloadDrainIdle0748ForTest,
+    lanTempActiveDownloadAbort0749ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15161,6 +15162,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.749 停止共享下载中止在途传输。 */
+    async lanTempActiveDownloadAbort0749ForTestHook(): Promise<any> {
+        const map = lanTempActiveDownloadAbort0749ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
 
     /** 测试用：0.6.748 共享下载响应写入空闲超时。 */
