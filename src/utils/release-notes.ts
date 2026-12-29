@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.834",
+        title: "开启块拉取时复用本机小文件副本",
+        body: [
+            "参考 Syncthing BlockReuse：开启块拉取时，小文件（整文件拉取路径）同样优先复用本机相同内容副本；只要本机存在体积与 SHA-256 均匹配的文件（包括同轮等待跟随删除的旧路径），就直接本地读取落盘，不向对端请求整文件数据，也不消耗接收限速。远端小文件重命名（新路径 mtime 变化、旧路径待删）不再重新下载整文件",
+            "实现：src/api/lan-sync.ts 将小文件本机副本搜索从仅关闭块拉取扩展到所有模式；开启块拉取时找不到匹配副本会正常回退 readRemoteWhole 拉取远端整文件，若元数据声称同哈希但本机实际字节陈旧则校验失败并回退远端；同轮删除预载条件放宽到非预览，配合 0.6.833 的延迟删除确保旧文件在拉取阶段可读；src/index.ts 新增汇总钩子 lanSyncSmallBlockReuse0834ForTestHook",
+            "测试与范围：新增 lanSyncSmallBlockReuse0834ForTest（3 项：开启块拉取时远端重命名复用本机副本且零远端读取并删除旧路径、同内容本机副本复用零远端读取、元数据同哈希但实际陈旧时回退远端整文件读取）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.833",
         title: "同轮跟随删除推迟到拉取结束",
         body: [
