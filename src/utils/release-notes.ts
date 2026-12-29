@@ -255,6 +255,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.818",
+        title: "组播发现容忍缺失 SO_REUSEPORT",
+        body: [
+            "参考 LocalSend 7360699a（fix(multicast): tolerate missing SO_REUSEPORT on old kernels (#3784)，packages/core/src/multicast/socket.rs）：IPv4/IPv6 组播套接字绑定先设置 SO_REUSEADDR，在 Unix（除 Solaris/illumos）再尽力设置 SO_REUSEPORT；Linux 3.9 之前内核没有 SO_REUSEPORT，SO_REUSEADDR 已能共享 UDP 端口，设置失败只记调试日志并继续，不能因此禁用组播发现。复核三个参考仓库本地/远端无其他新增可迁移代码提交",
+            "审计与实现：src/api/lan-sync-discovery.ts 的 LocalSend IPv4/IPv6 组播监听原先直接 dgram.createSocket({type, reuseAddr:true})，未尝试 SO_REUSEPORT；若直接附加 reusePort:true，在 Windows/旧内核会因 ENOTSUP 等错误绑定失败。新增 lanMulticastBindErrorAllowsReusePortFallback 分类不支持复用端口的错误（ENOTSUP/EOPNOTSUPP/ENOPROTOOPT/EINVAL/EACCES/EPERM 或明确不支持文案），新增 bindLanMulticastSocketWithReusePort 在非 Windows 的 Node 桌面端先尝试 reusePort:true，创建抛错、绑定异步报错或绑定同步抛错时关闭旧套接字并仅降级一次为 reuseAddr:true；EADDRINUSE 等其它错误照常上报，不重复降级",
+            "行为保持：绑定成功后保持原有组播 TTL=1、回环、逐网卡 addMembership、无网卡兜底加入与公告突发；降级后 message 监听与回调切换到新套接字（onSocket 更新全局监听引用），并在详细日志记录 SO_REUSEPORT 不可用及降级原因；Windows 按 LocalSend cfg 语义不尝试 reusePort，移动端无 Node dgram 路径保持不变",
+            "边界：仅预绑定阶段的不支持错误触发一次降级；降级后再次失败、首轮 EADDRINUSE、绑定成功后的 ECONNRESET 等运行期错误均原样交给现有错误处理；tryReusePort 关闭时完全不传 reusePort 选项；不修改私有协议组播、IPv4 广播套接字或公告格式",
+            "测试与范围：新增 lanMulticastReusePort0818ForTestHook（两端各 10 项：fallback_error_codes_detected、reuseport_bind_success_uses_option、create_throw_enotsup_falls_back、bind_error_enotsup_falls_back、bind_error_codes_fall_back、bind_throw_enotsup_falls_back、try_reuseport_false_skips_option、nonfallback_bind_error_reported_no_retry、fallback_bind_error_reported_after_retry、post_bind_error_not_retried）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.817",
         title: "零字节待处理项完成度对齐 95%",
         body: [

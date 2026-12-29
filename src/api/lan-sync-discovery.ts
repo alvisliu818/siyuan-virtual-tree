@@ -4413,59 +4413,336 @@ export function buildLanDiscoveryPacketForTest(plugin?: any, configOverride?: Re
     }
 }
 
+/** 0.6.818：参考 LocalSend 7360699a（packages/core/src/multicast/socket.rs）：Linux 3.9 之前内核没有 SO_REUSEPORT，
+ *  SO_REUSEADDR 已能共享 UDP 端口，尝试设置 SO_REUSEPORT 失败不应导致组播发现无法启动。
+ *  识别"不支持/无法设置复用端口"错误（仅这些错误触发降级，端口真实占用等错误原样上报）。 */
+export function lanMulticastBindErrorAllowsReusePortFallback(err: any): boolean {
+    const code = String(err?.code || "").trim().toUpperCase();
+    if (code === "ENOTSUP" || code === "EOPNOTSUPP" || code === "ENOPROTOOPT" || code === "EINVAL" || code === "EACCES" || code === "EPERM") return true;
+    const msg = String(err?.message || err || "").toLowerCase();
+    return /reuse_?port|protocol not available|operation not supported|not supported/.test(msg);
+}
+
+function describeLanMulticastBindError(err: any): string {
+    const code = String(err?.code || "").trim();
+    const msg = String(err?.message || err || "").trim();
+    const text = code && msg && !msg.includes(code) ? `${code}: ${msg}` : (msg || code || "unknown");
+    return text.slice(0, 240);
+}
+
+export interface LanMulticastBindMeta {
+    reusePortAttempted: boolean;
+    reusePortUsed: boolean;
+    fallbackError: string;
+}
+
+/** 0.6.818：创建并绑定组播 UDP 套接字；tryReusePort 时优先带 reusePort:true，
+ *  若运行环境/内核不支持则静默改回仅 reuseAddr:true（SO_REUSEADDR），其它绑定错误仍交给 onError。
+ *  不依赖 Node 类型，移动端与自检可用假 dgram 运行。 */
+export function bindLanMulticastSocketWithReusePort(
+    dgram: any,
+    options: {type: "udp4" | "udp6"; ipv6Only?: boolean; tryReusePort?: boolean},
+    port: number,
+    callbacks: {
+        onSocket?: (sock: any) => void;
+        onMessage?: (msg: any, rinfo: any) => void;
+        onBound: (sock: any, meta: LanMulticastBindMeta) => void;
+        onError: (sock: any, err: any) => void;
+    },
+): void {
+    const baseOptions: any = {type: options.type, reuseAddr: true};
+    if (options.ipv6Only) baseOptions.ipv6Only = true;
+    const attemptReusePort = options.tryReusePort === true;
+    let current: any = null;
+    let settled = false;
+    let fallbackError = "";
+    const report = (sock: any, err: any): void => {
+        try { callbacks.onError(sock, err); } catch { /* 回调自身异常不影响套接字生命周期 */ }
+    };
+    const attempt = (useReusePort: boolean): void => {
+        let sock: any;
+        try {
+            sock = dgram.createSocket(useReusePort ? {...baseOptions, reusePort: true} : {...baseOptions});
+        } catch (e) {
+            if (useReusePort) {
+                fallbackError = describeLanMulticastBindError(e);
+                attempt(false);
+                return;
+            }
+            report(null, e);
+            return;
+        }
+        current = sock;
+        try { callbacks.onSocket?.(sock); } catch { /* 忽略 */ }
+        if (callbacks.onMessage) {
+            try { sock.on("message", (msg: any, rinfo: any) => callbacks.onMessage!(msg, rinfo)); } catch { /* 忽略 */ }
+        }
+        try {
+            sock.on("error", (err: any) => {
+                if (sock !== current) return;
+                if (!settled && useReusePort && lanMulticastBindErrorAllowsReusePortFallback(err)) {
+                    fallbackError = describeLanMulticastBindError(err);
+                    current = null;
+                    try { sock.close(); } catch { /* 忽略 */ }
+                    attempt(false);
+                    return;
+                }
+                report(sock, err);
+            });
+        } catch (e) {
+            if (useReusePort) {
+                fallbackError = describeLanMulticastBindError(e);
+                current = null;
+                try { sock.close(); } catch { /* 忽略 */ }
+                attempt(false);
+                return;
+            }
+            report(sock, e);
+            return;
+        }
+        const onBindError = (e: any): void => {
+            if (sock !== current) return;
+            if (!settled && useReusePort) {
+                fallbackError = describeLanMulticastBindError(e);
+                current = null;
+                try { sock.close(); } catch { /* 忽略 */ }
+                attempt(false);
+                return;
+            }
+            report(sock, e);
+        };
+        try {
+            sock.bind(port, () => {
+                if (sock !== current) return;
+                settled = true;
+                try {
+                    callbacks.onBound(sock, {
+                        reusePortAttempted: attemptReusePort,
+                        reusePortUsed: useReusePort,
+                        fallbackError,
+                    });
+                } catch (e) {
+                    report(sock, e);
+                }
+            });
+        } catch (e) {
+            // 某些平台把绑定错误同步抛出；与异步错误同样处理
+            if (!settled && useReusePort) {
+                onBindError(e);
+                return;
+            }
+            report(sock, e);
+            return;
+        }
+        // bind 同步失败且已降级重试时，旧套接字的错误回调已不再属于 current（onBindError 内已处理）
+    };
+    attempt(attemptReusePort);
+}
+
+/** 测试用：0.6.818 LocalSend 7360699a 组播 SO_REUSEPORT 缺失容忍（支持降级、错误分类与不重复重试）。 */
+export function lanMulticastReusePort0818ForTest(): any {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const errOf = (code: string): any => { const e: any = new Error(code + " failure"); e.code = code; return e; };
+    class FakeSocket {
+        options: any;
+        listeners: Record<string, Array<(...args: any[]) => void>> = {};
+        closed = false;
+        bound = false;
+        boundPort = -1;
+        bindError: any = null;
+        bindThrow: any = null;
+        constructor(options: any) { this.options = options; }
+        on(event: string, fn: (...args: any[]) => void): this {
+            (this.listeners[event] = this.listeners[event] || []).push(fn);
+            return this;
+        }
+        emit(event: string, ...args: any[]): void {
+            for (const fn of [...(this.listeners[event] || [])]) fn(...args);
+        }
+        bind(port: number, cb: () => void): void {
+            this.boundPort = port;
+            if (this.bindThrow) throw this.bindThrow;
+            if (this.bindError) { this.emit("error", this.bindError); return; }
+            this.bound = true;
+            cb();
+        }
+        close(): void { this.closed = true; }
+    }
+    const run = (policy: (n: number, opts: any) => {throwErr?: any; bindError?: any; bindThrow?: any} = () => ({}), tryReusePort = true) => {
+        const calls: any[] = [];
+        const created: FakeSocket[] = [];
+        const onSockets: any[] = [];
+        const messages: any[] = [];
+        const bounds: Array<{sock: any; meta: LanMulticastBindMeta}> = [];
+        const errors: Array<{sock: any; err: any}> = [];
+        const dgram = {
+            createSocket(opts: any) {
+                calls.push({...opts});
+                const p = policy(calls.length, opts) || {};
+                if (p.throwErr) throw p.throwErr;
+                const sock = new FakeSocket(opts);
+                if (p.bindError) sock.bindError = p.bindError;
+                if (p.bindThrow) sock.bindThrow = p.bindThrow;
+                created.push(sock);
+                return sock;
+            },
+        };
+        bindLanMulticastSocketWithReusePort(dgram, {type: "udp4", tryReusePort}, 53317, {
+            onSocket: (sock) => { onSockets.push(sock); },
+            onMessage: (msg, rinfo) => { messages.push({msg, rinfo}); },
+            onBound: (sock, meta) => { bounds.push({sock, meta}); },
+            onError: (sock, err) => { errors.push({sock, err}); },
+        });
+        return {calls, created, onSockets, messages, bounds, errors};
+    };
+    try {
+        {
+            const unsupported = ["ENOTSUP", "EOPNOTSUPP", "ENOPROTOOPT", "EINVAL", "EACCES", "EPERM"].every(code => lanMulticastBindErrorAllowsReusePortFallback(errOf(code)));
+            const msgOnly = lanMulticastBindErrorAllowsReusePortFallback(new Error("SO_REUSEPORT unavailable"));
+            const other = !lanMulticastBindErrorAllowsReusePortFallback(errOf("EADDRINUSE")) && !lanMulticastBindErrorAllowsReusePortFallback(errOf("ECONNRESET"));
+            rec("fallback_error_codes_detected", unsupported && msgOnly && other, {unsupported, msgOnly, other});
+        }
+        {
+            const h = run();
+            const m = h.bounds[0]?.meta || {};
+            rec("reuseport_bind_success_uses_option", h.calls.length === 1 && h.calls[0].reusePort === true && h.calls[0].reuseAddr === true
+                && h.bounds.length === 1 && h.bounds[0].sock === h.created[0] && m.reusePortAttempted === true && m.reusePortUsed === true && m.fallbackError === ""
+                && h.created[0].bound && h.created[0].boundPort === 53317 && h.errors.length === 0, h.calls.map(x => x.reusePort));
+        }
+        {
+            const h = run((n, opts) => opts.reusePort ? {throwErr: errOf("ENOTSUP")} : {});
+            const m = h.bounds[0]?.meta || {};
+            rec("create_throw_enotsup_falls_back", h.calls.length === 2 && h.calls[0].reusePort === true && !h.calls[1].reusePort
+                && h.bounds.length === 1 && h.bounds[0].sock === h.created[0] && m.reusePortAttempted === true && m.reusePortUsed === false
+                && m.fallbackError.includes("ENOTSUP") && h.errors.length === 0, m);
+        }
+        {
+            const h = run((n, opts) => opts.reusePort ? {bindError: errOf("ENOTSUP")} : {});
+            const m = h.bounds[0]?.meta || {};
+            const msg = {text: "hello"};
+            h.created[1].emit("message", msg, {address: "192.168.1.9"});
+            rec("bind_error_enotsup_falls_back", h.calls.length === 2 && !h.calls[1].reusePort && h.created[0].closed && !h.created[1].closed
+                && h.onSockets.length === 2 && h.onSockets[0] === h.created[0] && h.onSockets[1] === h.created[1]
+                && h.bounds.length === 1 && h.bounds[0].sock === h.created[1] && m.reusePortUsed === false && m.fallbackError.includes("ENOTSUP")
+                && h.errors.length === 0 && h.messages.length === 1 && h.messages[0].msg === msg && h.messages[0].rinfo.address === "192.168.1.9",
+                {meta: m, messages: h.messages.length});
+        }
+        {
+            const results = ["ENOPROTOOPT", "EINVAL", "EACCES"].map(code => {
+                const h = run((n, opts) => opts.reusePort ? {bindError: errOf(code)} : {});
+                return h.calls.length === 2 && h.created[0].closed && h.bounds.length === 1 && h.bounds[0].meta.reusePortUsed === false && h.errors.length === 0;
+            });
+            rec("bind_error_codes_fall_back", results.every(Boolean), results);
+        }
+        {
+            const h = run((n, opts) => opts.reusePort ? {bindThrow: errOf("ENOTSUP")} : {});
+            const m = h.bounds[0]?.meta || {};
+            rec("bind_throw_enotsup_falls_back", h.calls.length === 2 && h.created[0].closed && h.bounds.length === 1
+                && h.bounds[0].sock === h.created[1] && m.reusePortUsed === false && m.fallbackError.includes("ENOTSUP") && h.errors.length === 0, m);
+        }
+        {
+            const h = run(() => ({}), false);
+            const m = h.bounds[0]?.meta || {};
+            rec("try_reuseport_false_skips_option", h.calls.length === 1 && !("reusePort" in h.calls[0]) && h.calls[0].reuseAddr === true
+                && m.reusePortAttempted === false && m.reusePortUsed === false && m.fallbackError === "", h.calls[0]);
+        }
+        {
+            const h = run((n, opts) => opts.reusePort ? {bindError: errOf("EADDRINUSE")} : {});
+            rec("nonfallback_bind_error_reported_no_retry", h.calls.length === 1 && h.bounds.length === 0 && h.errors.length === 1
+                && h.errors[0].err?.code === "EADDRINUSE" && h.errors[0].sock === h.created[0] && !h.created[0].closed, h.errors.map(x => x.err?.code));
+        }
+        {
+            const h = run((n, opts) => n === 1 && opts.reusePort ? {bindError: errOf("ENOTSUP")} : {bindError: errOf("EADDRINUSE")});
+            rec("fallback_bind_error_reported_after_retry", h.calls.length === 2 && h.created[0].closed && h.bounds.length === 0 && h.errors.length === 1
+                && h.errors[0].err?.code === "EADDRINUSE" && h.errors[0].sock === h.created[1], h.errors.map(x => x.err?.code));
+        }
+        {
+            const h = run();
+            h.created[0].emit("error", errOf("ECONNRESET"));
+            rec("post_bind_error_not_retried", h.calls.length === 1 && h.bounds.length === 1 && h.errors.length === 1
+                && h.errors[0].err?.code === "ECONNRESET" && h.errors[0].sock === h.created[0], h.errors.map(x => x.err?.code));
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+function shouldTryLanMulticastReusePort(): boolean {
+    try {
+        return typeof process !== "undefined" && !!process.versions && !!process.versions.node && process.platform !== "win32";
+    } catch {
+        return false;
+    }
+}
+
 function startLocalSendV6Listener(dgram: any): void {
     if (localSendSocket6) return;
+    localSendV6Ready = false;
+    localSendV6Error = "";
+    localSendV6Joined = 0;
     try {
-        const sock6 = dgram.createSocket({type: "udp6", reuseAddr: true, ipv6Only: true});
-        localSendSocket6 = sock6;
-        localSendV6Ready = false;
-        localSendV6Error = "";
-        localSendV6Joined = 0;
-        sock6.on("error", (err: Error) => {
-            localSendV6Error = String(err?.message || err).slice(0, 200);
-            recordLanVerbose("discovery", `LocalSend IPv6 组播发现监听错误: ${localSendV6Error}`);
-        });
-        sock6.on("message", (msg: Uint8Array, rinfo: {address?: string}) => onLocalSendMessage(msg, rinfo));
-        sock6.bind(LOCALSEND_MULTICAST_PORT, () => {
-            if (localSendSocket6 !== sock6) return;
-            try { sock6.setMulticastTTL(1); } catch { /* 忽略 */ }
-            try { sock6.setMulticastLoopback(true); } catch { /* 忽略 */ }
-            let joined = 0;
-            let lastJoinError = "";
-            const entries = ipv6InterfaceEntries();
-            for (const entry of entries) {
-                // Windows 对部分网卡只接受带 scope 的地址、部分只接受裸地址，两种都尝试一次（参考实测）
-                const candidates = entry.joinArg && entry.joinArg !== entry.address
-                    ? [entry.joinArg, entry.address]
-                    : [entry.address];
-                let ok = false;
-                for (const candidate of candidates) {
+        bindLanMulticastSocketWithReusePort(dgram, {
+            type: "udp6",
+            ipv6Only: true,
+            tryReusePort: shouldTryLanMulticastReusePort(),
+        }, LOCALSEND_MULTICAST_PORT, {
+            onSocket(sock6) {
+                localSendSocket6 = sock6;
+            },
+            onMessage(msg, rinfo) {
+                onLocalSendMessage(msg, rinfo);
+            },
+            onError(_sock6, err) {
+                localSendV6Error = String(err?.message || err).slice(0, 200);
+                recordLanVerbose("discovery", `LocalSend IPv6 组播发现监听错误: ${localSendV6Error}`);
+            },
+            onBound(sock6, meta) {
+                if (localSendSocket6 !== sock6) return;
+                if (meta.reusePortAttempted && !meta.reusePortUsed) {
+                    recordLanVerbose("discovery", `LocalSend IPv6 组播 SO_REUSEPORT 不可用，继续仅用 SO_REUSEADDR: ${meta.fallbackError}`);
+                }
+                try { sock6.setMulticastTTL(1); } catch { /* 忽略 */ }
+                try { sock6.setMulticastLoopback(true); } catch { /* 忽略 */ }
+                let joined = 0;
+                let lastJoinError = "";
+                const entries = ipv6InterfaceEntries();
+                for (const entry of entries) {
+                    // Windows 对部分网卡只接受带 scope 的地址、部分只接受裸地址，两种都尝试一次（参考实测）
+                    const candidates = entry.joinArg && entry.joinArg !== entry.address
+                        ? [entry.joinArg, entry.address]
+                        : [entry.address];
+                    let ok = false;
+                    for (const candidate of candidates) {
+                        try {
+                            sock6.addMembership(LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, candidate);
+                            ok = true;
+                            break;
+                        } catch (e) {
+                            lastJoinError = String((e as Error)?.message || e).slice(0, 200);
+                        }
+                    }
+                    if (ok) joined++;
+                }
+                if (!joined && !interfaceFilterActive()) {
                     try {
-                        sock6.addMembership(LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, candidate);
-                        ok = true;
-                        break;
+                        sock6.addMembership(LOCALSEND_MULTICAST_GROUP_V6_DEFAULT);
+                        joined = 1;
                     } catch (e) {
                         lastJoinError = String((e as Error)?.message || e).slice(0, 200);
                     }
                 }
-                if (ok) joined++;
-            }
-            if (!joined && !interfaceFilterActive()) {
-                try {
-                    sock6.addMembership(LOCALSEND_MULTICAST_GROUP_V6_DEFAULT);
-                    joined = 1;
-                } catch (e) {
-                    lastJoinError = String((e as Error)?.message || e).slice(0, 200);
-                }
-            }
-            if (!joined && lastJoinError) localSendV6Error = lastJoinError;
-            localSendV6Joined = joined;
-            localSendV6Ready = true;
-            recordLanVerbose("discovery", `LocalSend IPv6 组播发现已监听 [${LOCALSEND_MULTICAST_GROUP_V6_DEFAULT}]:${LOCALSEND_MULTICAST_PORT}`, {
-                joined,
-                interfaces: entries.map(entry => entry.name),
-            });
-            void sendLocalSendAnnouncementOnce();
+                if (!joined && lastJoinError) localSendV6Error = lastJoinError;
+                localSendV6Joined = joined;
+                localSendV6Ready = true;
+                recordLanVerbose("discovery", `LocalSend IPv6 组播发现已监听 [${LOCALSEND_MULTICAST_GROUP_V6_DEFAULT}]:${LOCALSEND_MULTICAST_PORT}`, {
+                    joined,
+                    interfaces: entries.map(entry => entry.name),
+                    reusePort: meta.reusePortUsed,
+                });
+                void sendLocalSendAnnouncementOnce();
+            },
         });
     } catch (e) {
         localSendV6Error = String((e as Error)?.message || e).slice(0, 200);
@@ -4482,46 +4759,60 @@ function startLocalSendListener(dgram: any): void {
     if (localSendSocket) return;
     const group = localSendMulticastGroup();
     localSendBoundGroup = group;
+    localSendReady = false;
+    localSendError = "";
+    localSendJoined = 0;
     try {
-        const sock = dgram.createSocket({type: "udp4", reuseAddr: true});
-        localSendSocket = sock;
-        localSendReady = false;
-        localSendError = "";
-        localSendJoined = 0;
-        sock.on("error", (err: Error) => {
-            localSendError = String(err?.message || err).slice(0, 200);
-            recordLanVerbose("discovery", `LocalSend 组播发现监听错误: ${localSendError}`);
-        });
-        sock.on("message", (msg: Uint8Array, rinfo: {address?: string}) => onLocalSendMessage(msg, rinfo));
-        sock.bind(LOCALSEND_MULTICAST_PORT, () => {
-            if (localSendSocket !== sock) return;
-            try { sock.setMulticastTTL(1); } catch { /* 忽略 */ }
-            try { sock.setMulticastLoopback(true); } catch { /* 忽略 */ }
-            let joined = 0;
-            for (const entry of ipv4Entries()) {
-                try {
-                    sock.addMembership(group, entry.address);
-                    joined++;
-                } catch {
-                    // 单网卡加入失败不影响其它网卡
+        bindLanMulticastSocketWithReusePort(dgram, {
+            type: "udp4",
+            tryReusePort: shouldTryLanMulticastReusePort(),
+        }, LOCALSEND_MULTICAST_PORT, {
+            onSocket(sock) {
+                localSendSocket = sock;
+            },
+            onMessage(msg, rinfo) {
+                onLocalSendMessage(msg, rinfo);
+            },
+            onError(_sock, err) {
+                localSendError = String(err?.message || err).slice(0, 200);
+                recordLanVerbose("discovery", `LocalSend 组播发现监听错误: ${localSendError}`);
+            },
+            onBound(sock, meta) {
+                if (localSendSocket !== sock) return;
+                if (meta.reusePortAttempted && !meta.reusePortUsed) {
+                    recordLanVerbose("discovery", `LocalSend 组播 SO_REUSEPORT 不可用，继续仅用 SO_REUSEADDR: ${meta.fallbackError}`);
                 }
-            }
-            if (!joined && !interfaceFilterActive()) {
-                try {
-                    sock.addMembership(group);
-                    joined = 1;
-                } catch (e) {
-                    localSendError = String((e as Error)?.message || e).slice(0, 200);
+                try { sock.setMulticastTTL(1); } catch { /* 忽略 */ }
+                try { sock.setMulticastLoopback(true); } catch { /* 忽略 */ }
+                let joined = 0;
+                for (const entry of ipv4Entries()) {
+                    try {
+                        sock.addMembership(group, entry.address);
+                        joined++;
+                    } catch {
+                        // 单网卡加入失败不影响其它网卡
+                    }
                 }
-            }
-            localSendJoined = joined;
-            localSendReady = true;
-            recordLanDiscoveryDebugLog(`第三方互传组播发现已监听 ${group}:${LOCALSEND_MULTICAST_PORT}（加入 ${joined} 个网卡）`);
-            recordLanVerbose("discovery", `LocalSend 组播发现已监听 ${group}:${LOCALSEND_MULTICAST_PORT}`, {joined});
-            scheduleLocalSendAnnouncementBurst();
+                if (!joined && !interfaceFilterActive()) {
+                    try {
+                        sock.addMembership(group);
+                        joined = 1;
+                    } catch (e) {
+                        localSendError = String((e as Error)?.message || e).slice(0, 200);
+                    }
+                }
+                localSendJoined = joined;
+                localSendReady = true;
+                recordLanDiscoveryDebugLog(`第三方互传组播发现已监听 ${group}:${LOCALSEND_MULTICAST_PORT}（加入 ${joined} 个网卡）`);
+                recordLanVerbose("discovery", `LocalSend 组播发现已监听 ${group}:${LOCALSEND_MULTICAST_PORT}`, {joined, reusePort: meta.reusePortUsed});
+                scheduleLocalSendAnnouncementBurst();
+            },
         });
     } catch (e) {
         localSendError = String((e as Error)?.message || e).slice(0, 200);
+        if (localSendSocket) {
+            try { localSendSocket.close(); } catch { /* 忽略 */ }
+        }
         localSendSocket = null;
         recordLanDiscoveryDebugLog(`第三方互传组播发现启动失败：${localSendError}`);
         recordLanVerbose("discovery", `LocalSend 组播发现启动失败: ${localSendError}`);
