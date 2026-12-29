@@ -9166,11 +9166,27 @@ export function openLanTempReceiveFolder(pathToShow?: string, asDirectory = fals
 }
 
 /**
+ * 0.6.778：解析有界 JSON 请求体文本。参考 LocalSend common/collect_to_json（serde_json::from_slice）：
+ * LocalSend 路径的空请求体不再回退为 {}，而是与非法 JSON 一样返回 400 Invalid JSON body；
+ * 插件私有临时协议保持既有空体回退 {} 语义。
+ */
+function parseBoundedJsonBodyText(text: string, rejectEmptyBody: boolean): any {
+    if (!text && !rejectEmptyBody) return {};
+    try {
+        return JSON.parse(text);
+    } catch (e) {
+        const err: any = new Error(`请求体不是有效 JSON: ${(e as Error)?.message || e}`);
+        err.status = 400;
+        throw err;
+    }
+}
+
+/**
  * 0.6.758：有界 JSON 请求体读取（参考 LocalSend collect_limited 对中断正文的失败收口）：
  * 除超限 413/非法 JSON 400 外，请求在接收完成前被客户端中断（aborted/close）也必须立即拒绝，
  * 避免处理函数永久等待一个永远不会到达 end 的 Promise。
  */
-function readBoundedJsonBody(req: any, limit: number, label: string): Promise<any> {
+function readBoundedJsonBody(req: any, limit: number, label: string, rejectEmptyBody = false): Promise<any> {
     return new Promise((resolve, reject) => {
         let settled = false;
         const fail = (status: number, message: string): void => {
@@ -9206,12 +9222,11 @@ function readBoundedJsonBody(req: any, limit: number, label: string): Promise<an
             if (settled) return;
             settled = true;
             try {
-                const raw = Buffer.concat(chunks).toString("utf8") || "{}";
-                resolve(JSON.parse(raw));
-            } catch (e) {
-                const err: any = new Error(`请求体不是有效 JSON: ${(e as Error)?.message || e}`);
-                err.status = 400;
-                reject(err);
+                const raw = Buffer.concat(chunks).toString("utf8");
+                resolve(parseBoundedJsonBodyText(raw, rejectEmptyBody));
+            } catch (e: any) {
+                if (e && typeof e === "object" && !e.status) e.status = 400;
+                reject(e);
             }
         });
         req.on("aborted", () => fail(400, `${label}请求体读取已中断`));
@@ -9229,7 +9244,7 @@ function readTempBody(req: any): Promise<any> {
 
 /** LocalSend 请求体读取（参考 LocalSend d73532df：限制 JSON 体积，超限返回 413，不销毁连接以便回包）。 */
 function readLocalSendJsonBody(req: any, limit: number, label: string): Promise<any> {
-    return readBoundedJsonBody(req, limit, label);
+    return readBoundedJsonBody(req, limit, label, true);
 }
 
 // 参考 Syncthing 7eee65afc（对公开协议入站消息做合理边界校验）与 LocalSend v2 FileDto/info：
@@ -9243,6 +9258,7 @@ function isPlainRecord(v: any): v is Record<string, any> {
 }
 
 const LOCALSEND_INVALID_JSON_BODY = "Invalid JSON body";
+const LOCALSEND_BODY_TOO_LARGE_ERROR = "Status code: 413 Payload Too Large";
 
 /**
  * 0.6.764：对应 LocalSend v2 dto_v2.rs `RegisterDtoV2` / discovery.rs `protocol_type_v2`。
@@ -10143,6 +10159,8 @@ function localSendJsonBodyReadFailure(e: any): {status: number; error: string} {
     const status = Number(e?.status) || 400;
     // 上游 collect_to_json 把 JSON 解析失败与 DTO 反序列化失败统一映射为 400 Invalid JSON body。
     if (status === 400) return {status, error: LOCALSEND_INVALID_JSON_BODY};
+    // 上游超限返回 AppError::Status(413)，error.rs 生成 Status code: 413 Payload Too Large。
+    if (status === 413) return {status, error: LOCALSEND_BODY_TOO_LARGE_ERROR};
     return {status, error: (e as Error)?.message || String(e)};
 }
 
@@ -12592,6 +12610,128 @@ export async function lanTempPinExact0777ForTest(): Promise<Record<string, boole
             rt.activeDownloads.clear();
             for (const entry of prevActive) rt.activeDownloads.add(entry);
         }
+    }
+    return map;
+}
+
+/** 0.6.778：验证 LocalSend 空请求体返回 400 Invalid JSON body、超限 413 文案对齐 Status code: 413 Payload Too Large，且私有临时协议空体回退 {} 不变。 */
+export async function lanTempLocalSendJsonBody0778ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    const parseTry = (text: string, rejectEmpty: boolean): {ok: boolean; value?: any; error?: any} => {
+        try {
+            return {ok: true, value: parseBoundedJsonBodyText(text, rejectEmpty)};
+        } catch (e) {
+            return {ok: false, error: e};
+        }
+    };
+    const makeReq = (headers: Record<string, any> = {}): any => {
+        const listeners: Record<string, Array<(arg?: any) => void>> = {};
+        return {
+            method: "POST",
+            headers,
+            socket: {remoteAddress: "192.168.78.20"},
+            resumed: false,
+            resume() { this.resumed = true; },
+            on(event: string, cb: (arg?: any) => void) {
+                (listeners[event] || (listeners[event] = [])).push(cb);
+                return this;
+            },
+            removeAllListeners(event?: string) {
+                if (event) delete listeners[event];
+                else for (const k of Object.keys(listeners)) delete listeners[k];
+                return this;
+            },
+            emit(event: string, arg?: any) {
+                for (const cb of (listeners[event] || []).slice()) cb(arg);
+            },
+        };
+    };
+    try {
+        const emptyLs = parseTry("", true);
+        map.localsend_empty_text_rejected_400 = emptyLs.ok === false && emptyLs.error?.status === 400;
+
+        const emptyTemp = parseTry("", false);
+        map.temp_empty_text_keeps_empty_object = emptyTemp.ok === true && isPlainRecord(emptyTemp.value)
+            && Object.keys(emptyTemp.value).length === 0;
+
+        const wsLs = parseTry(" \r\n\t", true);
+        const wsTemp = parseTry(" \r\n\t", false);
+        map.whitespace_text_rejected_both_modes = wsLs.ok === false && wsLs.error?.status === 400
+            && wsTemp.ok === false && wsTemp.error?.status === 400;
+
+        const objLs = parseTry("{}", true);
+        const objTemp = parseTry("{}", false);
+        map.literal_empty_object_accepted_both_modes = objLs.ok === true && isPlainRecord(objLs.value)
+            && objTemp.ok === true && isPlainRecord(objTemp.value);
+
+        const failEmpty = localSendJsonBodyReadFailure(emptyLs.error);
+        const badParse = parseTry("{bad", true);
+        const failBad = localSendJsonBodyReadFailure(badParse.error);
+        map.localsend_400_maps_invalid_json_body = failEmpty.status === 400 && failEmpty.error === "Invalid JSON body"
+            && failBad.status === 400 && failBad.error === "Invalid JSON body";
+
+        let tempOver: any = null;
+        try {
+            await readTempBody(makeReq({"content-length": String(TEMP_BODY_LIMIT + 1)}));
+        } catch (e) { tempOver = e; }
+        map.private_temp_over_limit_keeps_chinese_error = tempOver?.status === 413
+            && String(tempOver?.message || "").includes("请求体过大");
+
+        const declReq = makeReq({"content-length": "2048"});
+        let declErr: any = null;
+        try {
+            await readLocalSendJsonBody(declReq, 1024, "上传清单");
+        } catch (e) { declErr = e; }
+        const declWire = localSendJsonBodyReadFailure(declErr);
+        map.declared_over_limit_413_maps_status_code = declErr?.status === 413 && declReq.resumed === true
+            && declWire.status === 413 && declWire.error === LOCALSEND_BODY_TOO_LARGE_ERROR;
+
+        const plugin: any = {config: {lanTempLocalSendCompat: true, lanTempReceiveEnabled: true, lanTempWebShareEnabled: false}};
+        const invokeCapture = async (path: string, req: any, emitAfter?: () => void): Promise<{status: number; data: any}> => {
+            let got: {status: number; data: any} = {status: 0, data: null};
+            const json = (_res: any, status: number, data: any): void => { got = {status, data}; };
+            const pending = handleLocalSendRequest(plugin, req, {} as any, path, new URLSearchParams(""), {json} as any);
+            if (emitAfter) emitAfter();
+            await pending;
+            return got;
+        };
+
+        const overReq = makeReq({"content-length": String(LOCALSEND_SMALL_JSON_BODY_LIMIT + 1)});
+        const overWire = await invokeCapture("/api/localsend/v2/register", overReq);
+        map.handler_over_limit_413_wire_canonical = overWire.status === 413
+            && overWire.data?.error === LOCALSEND_BODY_TOO_LARGE_ERROR
+            && overWire.data?.message === LOCALSEND_BODY_TOO_LARGE_ERROR;
+
+        if (typeof Buffer !== "undefined") {
+            const emptyReq = makeReq();
+            const emptyWire = await invokeCapture("/api/localsend/v2/prepare-upload", emptyReq, () => emptyReq.emit("end"));
+            map.handler_empty_body_invalid_json = emptyWire.status === 400
+                && emptyWire.data?.error === "Invalid JSON body"
+                && emptyWire.data?.message === "Invalid JSON body";
+            const emptyFilesPayload = JSON.stringify({
+                info: {alias: "test-sender", version: "2.1", fingerprint: "TEST-FP", port: 53317, protocol: "http"},
+                files: {},
+            });
+            const emptyFilesReq = makeReq();
+            const emptyFilesWire = await invokeCapture("/api/localsend/v2/prepare-upload", emptyFilesReq, () => {
+                emptyFilesReq.emit("data", Buffer.from(emptyFilesPayload));
+                emptyFilesReq.emit("end");
+            });
+            map.handler_valid_empty_files_keeps_no_files = emptyFilesWire.status === 400
+                && emptyFilesWire.data?.error === "No files provided"
+                && emptyFilesWire.data?.message === "No files provided";
+        } else {
+            const fallbackEmpty = withLocalSendErrorMessage(failEmpty.status, {error: failEmpty.error});
+            map.handler_empty_body_invalid_json = fallbackEmpty?.message === "Invalid JSON body";
+            const emptyObj = validateLocalSendPrepareUploadEnvelope({
+                info: {alias: "test-sender", version: "2.1", fingerprint: "TEST-FP", port: 53317, protocol: "http"},
+                files: {},
+            });
+            map.handler_valid_empty_files_keeps_no_files = emptyObj.ok === false && emptyObj.status === 400
+                && emptyObj.error === "No files provided";
+        }
+    } catch (e: any) {
+        map.hook_exception = false;
     }
     return map;
 }

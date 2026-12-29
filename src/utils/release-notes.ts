@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.778",
+        title: "临时收发 JSON 空体与 413 响应语义",
+        body: [
+            "- 参考 LocalSend common/collect_to_json 与 common/error.rs（复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 均无新增可迁移提交）：入站 JSON 请求体空内容经 serde_json 解析失败统一返回 400 Invalid JSON body；超限返回 AppError::Status(413)，错误响应 message 为 Status code: 413 Payload Too Large",
+            "- 修复：抽出 parseBoundedJsonBodyText，LocalSend v2 register/prepare-upload 与 v3 nonce/register 的 0 长度空请求体不再回退为 {}，统一在 JSON 解析阶段返回 400 Invalid JSON body（不再进入 DTO 校验；携带合法 info 且 files 为空的清单仍返回 No files provided）；超限 413 读取错误映射为 Status code: 413 Payload Too Large，私有临时协议保留空体回退 {} 与中文请求体过大提示",
+            "- 测试钩子：新增 lanTempLocalSendJsonBody0778ForTestHook（两端共用 10 项：localsend_empty_text_rejected_400、temp_empty_text_keeps_empty_object、whitespace_text_rejected_both_modes、literal_empty_object_accepted_both_modes、localsend_400_maps_invalid_json_body、private_temp_over_limit_keeps_chinese_error、declared_over_limit_413_maps_status_code、handler_over_limit_413_wire_canonical、handler_empty_body_invalid_json、handler_valid_empty_files_keeps_no_files）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，并清理发送页设备身份按钮悬停提示中的第三方品牌字样，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.777",
         title: "v2 PIN 原始值精确校验",
         body: [

@@ -1507,7 +1507,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             <div class="syfe-lantemp__row" id="syfe-lantemp-verify-row" hidden>
                 <span class="syfe-lantemp__muted">已选设备提供 HTTPS 证书指纹，可在发送前核对双方联合指纹</span>
                 <span class="fn__flex-1"></span>
-                <button class="b3-button b3-button--outline" id="syfe-lantemp-verify-target" type="button" title="与对端比对联合证书指纹（参考 LocalSend 发送页验证按钮）">验证设备身份</button>
+                <button class="b3-button b3-button--outline" id="syfe-lantemp-verify-target" type="button" title="与对端比对联合证书指纹（参考发送页验证按钮）">验证设备身份</button>
             </div>
             <div class="syfe-lantemp__row">
                 <input class="b3-text-field fn__flex-1" id="syfe-lantemp-code" placeholder="填对端地址/连接码，或互传识别码（如 #123 探测同网段 .123）" />
