@@ -397,6 +397,7 @@ import {recordLanSyncRun} from "./api/lan-diagnostics";
 import {lanTempPeriodicCleanup0760ForTest} from "./api/lan-sync";
 import {lanSyncStignoreUnicodeEscape0785ForTest} from "./api/lan-sync";
 import {lanSyncStignoreIncludeDelimiter0786ForTest} from "./api/lan-sync";
+import {lanSyncStignoreIncludePlatformSeparator0787ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
 import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
@@ -15326,6 +15327,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const map = await lanTempLocalSendJsonDepth0784ForTest();
         const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
         return {ok: checks.length === 10 && checks.every(c => c.pass), checks};
+    }
+    async lanSyncStignoreIncludePlatformSeparator0787ForTestHook(): Promise<any> {
+        /** 测试用：0.6.787 `.stignore` `#include` 路径平台分隔符语义。 */
+        const h = await lanSyncStignoreIncludePlatformSeparator0787ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
     }
     async lanSyncStignoreIncludeDelimiter0786ForTestHook(): Promise<any> {
         /** 测试用：0.6.786 `.stignore` `#include` 首个 ASCII 空格分隔语义。 */

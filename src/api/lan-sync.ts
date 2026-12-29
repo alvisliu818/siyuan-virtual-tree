@@ -2400,7 +2400,10 @@ function parseStignoreIncludeDirective(line: string): string | null {
 }
 
 function normalizeStignoreIncludePath(baseFileRel: string, includeRel: string): string | null {
-    const raw = String(includeRel || "").replace(/\\/g, "/").trim();
+    const rawText = String(includeRel || "").trim();
+    // 与 Syncthing filepath.Join 的平台分隔符语义对齐：只有在 Windows 上反斜杠才是路径分隔符；
+    // Linux/macOS/Android 上 #include 路径里的反斜杠属于文件名本身，不能改写成目录分隔符。
+    const raw = isStignoreWindowsHost() ? rawText.replace(/\\/g, "/") : rawText;
     if (!raw || raw.startsWith("/") || /^[a-zA-Z]:/.test(raw)) return null;
     const baseDir = baseFileRel.includes("/") ? baseFileRel.slice(0, baseFileRel.lastIndexOf("/")) : "";
     const parts = (baseDir ? baseDir.split("/") : []).concat(raw.split("/"));
@@ -30172,6 +30175,98 @@ export async function lanSyncStignoreIncludeDelimiter0786ForTest(): Promise<any>
             }), "/task");
             rec("inspect_prefix_without_space_uses_second_field",
                 inspected.error === "" && inspected.patterns.length === 1 && inspected.patterns[0] === "gamma", inspected);
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+/** 0.6.787：对齐 Syncthing `.stignore` `#include` 路径的平台分隔符语义（filepath.Join / filepath.ToSlash）。
+ *  Windows 上反斜杠按路径分隔符处理；Linux/macOS/Android 上反斜杠属于文件名本身，不应被改写为目录分隔符。
+ *  同时确认绝对路径/盘符/越出任务目录的既有守卫保持不变。 */
+export async function lanSyncStignoreIncludePlatformSeparator0787ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const win = isStignoreWindowsHost();
+    const toBase64 = (text: string): string => {
+        const bytes = new TextEncoder().encode(text);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin);
+    };
+    const makeFs = (files: Record<string, string>): SyncFs => ({
+        read: async (_root: string, rel: string) => {
+            if (!(rel in files)) {
+                const err: any = new Error("missing " + rel);
+                err.code = "ENOENT";
+                throw err;
+            }
+            const raw = files[rel];
+            return {dataBase64: toBase64(raw), size: raw.length};
+        },
+    } as any);
+    try {
+        const expectedRoot = win ? "sub/extra" : "sub\\extra";
+        rec("normalize_platform_matches_expected",
+            normalizeStignoreIncludePath("", "sub\\extra") === expectedRoot,
+            {win, got: normalizeStignoreIncludePath("", "sub\\extra")});
+        const expectedNested = win ? "dir/sub/extra" : "dir/sub\\extra";
+        rec("normalize_nested_platform_matches_expected",
+            normalizeStignoreIncludePath("dir/.stignore", "sub\\extra") === expectedNested,
+            {win, got: normalizeStignoreIncludePath("dir/.stignore", "sub\\extra")});
+        rec("normalize_forward_slash_unchanged",
+            normalizeStignoreIncludePath("", "sub/extra") === "sub/extra"
+            && normalizeStignoreIncludePath("dir/.stignore", "sub/extra") === "dir/sub/extra",
+            normalizeStignoreIncludePath("dir/.stignore", "sub/extra"));
+        const expectedParent = win ? "sub/extra" : "dir/..\\sub\\extra";
+        rec("normalize_parent_segment_platform_matches_expected",
+            normalizeStignoreIncludePath("dir/.stignore", "..\\sub\\extra") === expectedParent,
+            {win, got: normalizeStignoreIncludePath("dir/.stignore", "..\\sub\\extra"), expectedParent});
+        rec("normalize_parent_escape_guard_preserved",
+            normalizeStignoreIncludePath("", "../x") === null
+            && normalizeStignoreIncludePath("dir/.stignore", "../../x") === null);
+        rec("normalize_absolute_and_drive_guard_preserved",
+            normalizeStignoreIncludePath("", "/abs") === null
+            && normalizeStignoreIncludePath("", "C:\\x") === null
+            && normalizeStignoreIncludePath("", "C:/x") === null);
+        {
+            const inspected = await inspectLanStignore(makeFs({
+                ".stignore": "#include sub\\extra\n",
+                "sub/extra": "from_slash\n",
+                "sub\\extra": "from_backslash\n",
+            }), "/task");
+            const expectedPattern = win ? "from_slash" : "from_backslash";
+            rec("inspect_reads_platform_expected_include",
+                inspected.error === "" && inspected.patterns.length === 1 && inspected.patterns[0] === expectedPattern,
+                {win, inspected});
+        }
+        {
+            const wrongOnly: Record<string, string> = {".stignore": "#include sub\\extra\n"};
+            wrongOnly[win ? "sub\\extra" : "sub/extra"] = "wrong_separator\n";
+            const inspected = await inspectLanStignore(makeFs(wrongOnly), "/task");
+            rec("inspect_missing_platform_include_errors_without_cross_separator",
+                inspected.error.includes("读取 #include 文件") && inspected.patterns.length === 0,
+                {win, inspected});
+        }
+        {
+            const inspected = await inspectLanStignore(makeFs({
+                ".stignore": "#escape=|\n#include sub\\extra\n",
+                "sub/extra": "custom_slash\n",
+                "sub\\extra": "custom_backslash\n",
+            }), "/task");
+            const expectedPattern = win ? "custom_slash" : "custom_backslash";
+            rec("inspect_custom_escape_reads_platform_expected",
+                inspected.error === "" && inspected.patterns.length === 1 && inspected.patterns[0] === expectedPattern,
+                {win, inspected});
+        }
+        {
+            const inspected = await inspectLanStignore(makeFs({
+                ".stignore": "#include nested/extra\n",
+                "nested/extra": "nested_rule\n",
+            }), "/task");
+            rec("inspect_forward_slash_nested_include_unchanged",
+                inspected.error === "" && inspected.patterns.length === 1 && inspected.patterns[0] === "nested_rule",
+                inspected);
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));

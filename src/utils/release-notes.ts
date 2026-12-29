@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.787",
+        title: "忽略规则 #include 路径平台分隔符语义",
+        body: [
+            "- 参考 Syncthing lib/ignore/ignore.go 的 parseIgnoreFile 与 loadParseIncludeFile：仅在 Windows 上通过 filepath.ToSlash 将反斜杠转换为路径分隔符，之后以 filepath.Join 解析 #include 路径；Linux/macOS/Android 上反斜杠属于文件名本身（复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 均无新增可迁移提交）",
+            "- 修复：normalizeStignoreIncludePath 只在 Windows 主机把 #include 路径中的反斜杠规范化为目录分隔符，POSIX 主机保留字面反斜杠；修复旧实现无条件替换反斜杠导致 POSIX 侧把 #include sub\\extra 错读为 sub/extra、找不到仅以字面反斜杠命名的包含文件",
+            "- 行为保持：正斜杠嵌套包含、Windows 默认与自定义 #escape 转义后的路径、#escape Unicode 码点与 #include 分隔符语义、重复/循环引用报错、绝对路径/盘符/越出任务目录守卫及既有忽略匹配全部不变",
+            "- 测试钩子：新增 lanSyncStignoreIncludePlatformSeparator0787ForTestHook（两端共用 10 项：normalize_platform_matches_expected、normalize_nested_platform_matches_expected、normalize_forward_slash_unchanged、normalize_parent_segment_platform_matches_expected、normalize_parent_escape_guard_preserved、normalize_absolute_and_drive_guard_preserved、inspect_reads_platform_expected_include、inspect_missing_platform_include_errors_without_cross_separator、inspect_custom_escape_reads_platform_expected、inspect_forward_slash_nested_include_unchanged）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },    {
         version: "0.6.786",
         title: "忽略规则 #include 分隔符语义",
         body: [
