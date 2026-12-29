@@ -255,6 +255,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.810",
+        title: "忽略规则 calmh/glob 空花括号与空匹配器精确语义对齐",
+        body: [
+            "- 参考 Syncthing 使用的 calmh/glob（空花括号 `{}` / `{,}` / 混合空备选 `{a,}` 与 minimizeTreeAnyOf 公共前后缀约简产生 Nothing；Row.matchAll 遇到零长 matcher 会吞掉剩余串、BTree.offsetLimit 把 rune 长度当字节偏移、Row.Index 需末尾定长后缀、Super/Any 与动态 AnyOf 组合存在最小长度约束）；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc 无新增可迁移代码提交",
+            "- 实现：在 src/api/lan-sync.ts 内部按 Go 源码逐函数移植 calmh/glob 的词法/语法/编译器与全部 matcher（Text/Any/Super/Single/List/Range/Nothing/AnyOf/EveryOf/Row/BTree/Min/Max/Contains/Prefix/Suffix/PrefixSuffix/PrefixAny/SuffixAny）；仅当编译结果包含 Nothing（含约简产生的空 AnyOf）时启用精确回退，普通模式仍走现有正则快路径；LanIgnoreRule 增加 fallbackTests 并在匹配阶段与 regexes 一起按规则顺序测试",
+            "- 行为与兼容：`a{}` 仅匹配 basename 精确 `a`、不命中目录内容；`a**{}`、`**{}`、`a**{}b` 永不匹配；`a{}**` 仅匹配精确 `a` 及其目录子树（不命中 `aa`）；`{}**a` 要求非空前缀后接 `a`，`a{}**b` 精确匹配 `ab` 后缀，`a**{}**b` 要求 `a` 与 `b` 间有非空段；`a**{a,}`、`a**{,a}` 要求 `a` 后至少一个字符；`{}**` 匹配任意非空路径；普通通配、`?`、字符类、花括号、转义、`(?d)`、`(?i)`、`!` 取反、`#include`/`#escape`、平台 Unicode/大小写与解析错误语义全部保持",
+            "- 测试钩子：新增 lanSyncIgnoreEmptyBrace0810ForTestHook（两端各 10 项：empty_brace_trailing_row_matches_exact_basename、empty_brace_after_globstar_never_matches、empty_brace_before_globstar_is_exact_row、leading_empty_brace_globstar_requires_nonempty_prefix、empty_brace_between_globstar_and_suffix_never_matches、empty_brace_row_exact_before_globstar_and_suffix、mixed_empty_alternative_after_globstar_requires_one_char、middle_empty_brace_between_globstars、empty_brace_after_globstar_with_trailing_globstar、empty_brace_combined_with_globstar_minimal_length）；另以本机 Go 1.26.4 + Syncthing ignore oracle 对 64 组空花括号模式×33 条规范化路径与 420 组随机模式×90 条路径差分核对无剩余语义差异",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.809",
         title: "忽略规则 calmh/glob 单备选花括号与 Row 粘合编译语义对齐",
         body: [

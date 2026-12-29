@@ -2204,6 +2204,8 @@ interface LanIgnoreRule {
     /** 对齐 Syncthing Pattern.allowsSkippingIgnoredDirs：该规则命中被忽略目录时是否允许直接剪枝跳过。 */
     allowsSkipDir: boolean;
     regexes: RegExp[];
+    /** calmh/glob 含空匹配器（Nothing）时的精确 matcher 回退；仅在 regexes 无法表达时使用。 */
+    fallbackTests?: Array<(candidate: string) => boolean>;
     raw?: string;
     line?: number;
 }
@@ -2765,6 +2767,1166 @@ function lanIgnoreRuleAllowsSkippingIgnoredDirs(negated: boolean, pattern: strin
     return !withoutTrailingStars.includes("**");
 }
 
+// ---- calmh/glob 精确回退引擎（仅用于编译树中含空匹配器 Nothing 的模式）----
+// Syncthing 的 ignore 使用 calmh/glob v0.0.0-20220615080505-1d823af5017b。空花括号 {}、{a,} 以及
+// minimizeTreeAnyOf 公共前后缀约简都可能产生 Nothing / 含 Nothing 的 AnyOf；其 Row/BTree/AnyOf 的
+// Match/Index/Len 行为与普通正则语言不一致（例如 Row.matchAll 中 Nothing 吞掉剩余串、BTree 的
+// offsetLimit 把 rune 长度直接当字节偏移、Row.Index 只命中末尾定长后缀等）。这里按 Go 源码逐函数移植
+// 词法/语法/编译器和 matcher 语义，仅在检测到编译结果含 Nothing 时启用，普通模式仍走正则快路径。
+
+// Self-contained port of calmh/glob compilation + matching semantics.
+// Used only as a fallback for patterns whose compiled matcher tree contains
+// empty matchers (Nothing / empty AnyOf), where calmh/glob has quirky behaviors.
+
+const CM_NOTHING = 0;
+const CM_PATTERN = 1;
+const CM_LIST = 2;
+const CM_RANGE = 3;
+const CM_TEXT = 4;
+const CM_ANY = 5;
+const CM_SUPER = 6;
+const CM_SINGLE = 7;
+const CM_ANYOF = 8;
+
+const CM_SEP = [47];
+const CM_CH_SLASH = 47;
+
+function cmUtf8(s: string): string {
+    let out = "";
+    for (const ch of s) {
+        const cp = ch.codePointAt(0) || 0;
+        if (cp <= 0x7f) out += String.fromCharCode(cp);
+        else if (cp <= 0x7ff) out += String.fromCharCode(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+        else if (cp <= 0xffff) out += String.fromCharCode(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+        else out += String.fromCharCode(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    }
+    return out;
+}
+
+function cmFromCp(cp: number): string {
+    if (cp === 0) return "";
+    try { return String.fromCodePoint(cp); } catch { return ""; }
+}
+
+function cmDecode(b: string, pos: number): {cp: number; w: number} {
+    const n = b.length;
+    if (pos >= n) return {cp: 0xfffd, w: 0};
+    const b0 = b.charCodeAt(pos);
+    if (b0 < 0x80) return {cp: b0, w: 1};
+    if ((b0 & 0xe0) === 0xc0) {
+        if (pos + 1 < n && (b.charCodeAt(pos + 1) & 0xc0) === 0x80) {
+            const cp = ((b0 & 0x1f) << 6) | (b.charCodeAt(pos + 1) & 0x3f);
+            if (cp >= 0x80) return {cp, w: 2};
+        }
+        return {cp: 0xfffd, w: 1};
+    }
+    if ((b0 & 0xf0) === 0xe0) {
+        if (pos + 2 < n && (b.charCodeAt(pos + 1) & 0xc0) === 0x80 && (b.charCodeAt(pos + 2) & 0xc0) === 0x80) {
+            const cp = ((b0 & 0x0f) << 12) | ((b.charCodeAt(pos + 1) & 0x3f) << 6) | (b.charCodeAt(pos + 2) & 0x3f);
+            if (cp >= 0x800 && !(cp >= 0xd800 && cp <= 0xdfff)) return {cp, w: 3};
+        }
+        return {cp: 0xfffd, w: 1};
+    }
+    if ((b0 & 0xf8) === 0xf0) {
+        if (pos + 3 < n && (b.charCodeAt(pos + 1) & 0xc0) === 0x80 && (b.charCodeAt(pos + 2) & 0xc0) === 0x80 && (b.charCodeAt(pos + 3) & 0xc0) === 0x80) {
+            const cp = ((b0 & 0x07) << 18) | ((b.charCodeAt(pos + 1) & 0x3f) << 12) | ((b.charCodeAt(pos + 2) & 0x3f) << 6) | (b.charCodeAt(pos + 3) & 0x3f);
+            if (cp >= 0x10000 && cp <= 0x10ffff) return {cp, w: 4};
+        }
+        return {cp: 0xfffd, w: 1};
+    }
+    return {cp: 0xfffd, w: 1};
+}
+
+function cmRuneLenCp(cp: number): number {
+    if (cp <= 0x7f) return 1;
+    if (cp <= 0x7ff) return 2;
+    if (cp <= 0xffff) return 3;
+    return 4;
+}
+
+function cmRuneStarts(b: string): number[] {
+    const out: number[] = [];
+    let p = 0;
+    while (p < b.length) {
+        out.push(p);
+        const r = cmDecode(b, p);
+        if (r.w <= 0) break;
+        p += r.w;
+    }
+    return out;
+}
+
+function cmRuneCount(b: string): number {
+    let c = 0;
+    let p = 0;
+    while (p < b.length) {
+        const r = cmDecode(b, p);
+        if (r.w <= 0) break;
+        p += r.w;
+        c++;
+    }
+    return c;
+}
+
+function cmCpBytes(cp: number): string {
+    const s = cmFromCp(cp);
+    return cmUtf8(s);
+}
+
+function cmIndexAnyRunes(s: string, seps: number[]): number {
+    for (const cp of seps) {
+        const needle = cmCpBytes(cp);
+        if (needle.length === 0) continue;
+        const i = s.indexOf(needle);
+        if (i !== -1) return i;
+    }
+    return -1;
+}
+
+function cmLastIndexAnyRunes(s: string, seps: number[]): number {
+    for (const cp of seps) {
+        if (cp >= 0 && cp < 0x80) {
+            const i = s.lastIndexOf(String.fromCharCode(cp));
+            if (i !== -1) return i;
+        } else {
+            const needle = cmCpBytes(cp);
+            if (!needle) continue;
+            const i = s.lastIndexOf(needle);
+            if (i !== -1) return i;
+        }
+    }
+    return -1;
+}
+
+function cmContainsRune(arr: number[], cp: number): boolean {
+    for (const c of arr) if (c === cp) return true;
+    return false;
+}
+
+// ---------- lexer ----------
+interface CmToken { type: number; raw: string; }
+
+class CmLexer {
+    data: string;
+    pos = 0;
+    err: string | null = null;
+    tokens: CmToken[] = [];
+    termsLevel = 0;
+    hasRune = false;
+    lastCp = 0;
+    lastRuneSize = 0;
+
+    constructor(source: string) { this.data = source; }
+
+    private inTerms(): boolean { return this.termsLevel > 0; }
+    private termsEnter(): void { this.termsLevel++; }
+    private termsLeave(): void { this.termsLevel--; }
+
+    private peekAt(pos: number): {cp: number; size: number} {
+        if (pos >= this.data.length) return {cp: 0, size: 0};
+        const cp = this.data.codePointAt(pos);
+        if (cp === undefined) return {cp: 0, size: 0};
+        return {cp, size: cmFromCp(cp).length};
+    }
+
+    private read(): number {
+        if (this.hasRune) {
+            this.hasRune = false;
+            this.pos += this.lastRuneSize;
+            return this.lastCp;
+        }
+        const r = this.peekAt(this.pos);
+        this.pos += r.size;
+        this.lastCp = r.cp;
+        this.lastRuneSize = r.size;
+        return r.cp;
+    }
+
+    private unread(): void {
+        if (this.hasRune) {
+            this.err = "could not unread rune";
+            return;
+        }
+        this.pos -= this.lastRuneSize;
+        this.hasRune = true;
+    }
+
+    next(): CmToken {
+        if (this.err) return {type: -1, raw: this.err};
+        if (this.tokens.length) return this.tokens.shift() as CmToken;
+        this.fetchItem();
+        return this.next();
+    }
+
+    private fetchItem(): void {
+        const r = this.read();
+        if (r === 0) {
+            this.tokens.push({type: 0, raw: ""});
+        } else if (r === 123) {
+            this.termsEnter();
+            this.tokens.push({type: 14, raw: "{"});
+        } else if (r === 44 && this.inTerms()) {
+            this.tokens.push({type: 8, raw: ","});
+        } else if (r === 125 && this.inTerms()) {
+            this.tokens.push({type: 15, raw: "}"});
+            this.termsLeave();
+        } else if (r === 91) {
+            this.tokens.push({type: 9, raw: "["});
+            this.fetchRange();
+        } else if (r === 63) {
+            this.tokens.push({type: 6, raw: "?"});
+        } else if (r === 42) {
+            if (this.read() === 42) {
+                this.tokens.push({type: 5, raw: "**"});
+            } else {
+                this.unread();
+                this.tokens.push({type: 4, raw: "*"});
+            }
+        } else {
+            this.unread();
+            const breakers = this.inTerms() ? [63, 42, 91, 123, 125, 44] : [63, 42, 91, 123];
+            this.fetchText(breakers);
+        }
+    }
+
+    private fetchRange(): void {
+        let wantHi = false;
+        let wantClose = false;
+        let seenNot = false;
+        for (;;) {
+            const r = this.read();
+            if (r === 0) {
+                this.err = "unexpected end of input";
+                return;
+            }
+            if (wantClose) {
+                if (r !== 93) this.err = "expected close range character";
+                else this.tokens.push({type: 10, raw: "]"});
+                return;
+            }
+            if (wantHi) {
+                this.tokens.push({type: 12, raw: cmFromCp(r)});
+                wantClose = true;
+                continue;
+            }
+            if (!seenNot && r === 33) {
+                this.tokens.push({type: 7, raw: "!"});
+                seenNot = true;
+                continue;
+            }
+            const nxt = this.peekAt(this.pos);
+            if (nxt.cp === 45 && nxt.size > 0) {
+                this.pos += nxt.size;
+                this.tokens.push({type: 11, raw: cmFromCp(r)});
+                this.tokens.push({type: 13, raw: "-"});
+                wantHi = true;
+                continue;
+            }
+            this.unread();
+            this.fetchText([93]);
+            wantClose = true;
+        }
+    }
+
+    private fetchText(breakers: number[]): void {
+        let data = "";
+        let escaped = false;
+        for (;;) {
+            const r = this.read();
+            if (r === 0) break;
+            if (!escaped) {
+                if (r === 92) {
+                    escaped = true;
+                    continue;
+                }
+                if (breakers.indexOf(r) !== -1) {
+                    this.unread();
+                    break;
+                }
+            }
+            escaped = false;
+            data += cmFromCp(r);
+        }
+        if (data.length > 0) this.tokens.push({type: 2, raw: data});
+    }
+}
+
+// ---------- ast / parser ----------
+interface CmNode {
+    kind: number;
+    value: any;
+    children: CmNode[];
+    parent: CmNode | null;
+}
+
+function cmNewNode(kind: number, value: any, children: CmNode[] = []): CmNode {
+    const n: CmNode = {kind, value, children: [], parent: null};
+    for (const c of children) cmInsert(n, c);
+    return n;
+}
+
+function cmInsert(parent: CmNode, child: CmNode): void {
+    parent.children.push(child);
+    child.parent = parent;
+}
+
+function cmParseFixed(pattern: string): CmNode {
+    const lex = new CmLexer(pattern);
+    const root = cmNewNode(CM_PATTERN, null);
+    let tree = root;
+    const parseRange = (): void => {
+        let not = false;
+        let lo: number | null = null;
+        let hi: number | null = null;
+        let chars = "";
+        for (;;) {
+            const t = lex.next();
+            if (t.type === 0) throw new Error("unexpected end");
+            if (t.type === 1) throw new Error(t.raw);
+            if (t.type === 7) not = true;
+            else if (t.type === 11) {
+                const arr = Array.from(t.raw);
+                if (arr.length > 1) throw new Error("unexpected length of lo character");
+                lo = t.raw.codePointAt(0) || 0;
+            } else if (t.type === 13) {
+                // between
+            } else if (t.type === 12) {
+                const arr = Array.from(t.raw);
+                if (arr.length > 1) throw new Error("unexpected length of lo character");
+                hi = t.raw.codePointAt(0) || 0;
+                if (hi < (lo || 0)) throw new Error("hi character '" + cmFromCp(hi) + "' should be greater than lo '" + cmFromCp(lo || 0) + "'");
+            } else if (t.type === 2) {
+                chars = t.raw;
+            } else if (t.type === 10) {
+                const isRange = lo !== null && lo !== 0 && hi !== null && hi !== 0;
+                const isChars = chars !== "";
+                if (isChars === isRange) throw new Error("could not parse range");
+                if (isRange) {
+                    cmInsert(tree, cmNewNode(CM_RANGE, {not, lo: lo as number, hi: hi as number}));
+                } else {
+                    const cps = Array.from(chars).map(ch => ch.codePointAt(0) || 0);
+                    cmInsert(tree, cmNewNode(CM_LIST, {not, chars: cps}));
+                }
+                return;
+            }
+        }
+    };
+    for (;;) {
+        const token = lex.next();
+        switch (token.type) {
+            case 0:
+                return root;
+            case 1:
+                throw new Error(token.raw);
+            case 2:
+                cmInsert(tree, cmNewNode(CM_TEXT, {text: token.raw}));
+                break;
+            case 4:
+                cmInsert(tree, cmNewNode(CM_ANY, null));
+                break;
+            case 5:
+                cmInsert(tree, cmNewNode(CM_SUPER, null));
+                break;
+            case 6:
+                cmInsert(tree, cmNewNode(CM_SINGLE, null));
+                break;
+            case 9:
+                parseRange();
+                break;
+            case 14: {
+                const a = cmNewNode(CM_ANYOF, null);
+                cmInsert(tree, a);
+                const p = cmNewNode(CM_PATTERN, null);
+                cmInsert(a, p);
+                tree = p;
+                break;
+            }
+            case 8: {
+                const p = cmNewNode(CM_PATTERN, null);
+                if (!tree.parent) throw new Error("unexpected separator");
+                cmInsert(tree.parent, p);
+                tree = p;
+                break;
+            }
+            case 15: {
+                if (!tree.parent || !tree.parent.parent) throw new Error("unexpected close");
+                tree = tree.parent.parent;
+                break;
+            }
+            default:
+                throw new Error("unexpected token: " + token.type);
+        }
+    }
+}
+
+function cmNodeEqual(a: CmNode, b: CmNode): boolean {
+    if (a.kind !== b.kind) return false;
+    if (a.kind === CM_TEXT) {
+        if (a.value.text !== b.value.text) return false;
+    } else if (a.kind === CM_LIST) {
+        if (a.value.not !== b.value.not) return false;
+        const ac = a.value.chars as number[];
+        const bc = b.value.chars as number[];
+        if (ac.length !== bc.length) return false;
+        for (let i = 0; i < ac.length; i++) if (ac[i] !== bc[i]) return false;
+    } else if (a.kind === CM_RANGE) {
+        if (a.value.not !== b.value.not || a.value.lo !== b.value.lo || a.value.hi !== b.value.hi) return false;
+    }
+    if (a.children.length !== b.children.length) return false;
+    for (let i = 0; i < a.children.length; i++) if (!cmNodeEqual(a.children[i], b.children[i])) return false;
+    return true;
+}
+
+function cmLeastChildren(nodes: CmNode[]): number {
+    let min = -1;
+    let idx = -1;
+    for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        if (idx === -1 || n.children.length < min) {
+            min = n.children.length;
+            idx = i;
+        }
+    }
+    return idx;
+}
+
+function cmCommonChildren(nodes: CmNode[]): {left: CmNode[]; right: CmNode[]} {
+    if (nodes.length <= 1) return {left: [], right: []};
+    const idx = cmLeastChildren(nodes);
+    if (idx === -1) return {left: [], right: []};
+    const tree = nodes[idx];
+    const treeLength = tree.children.length;
+    const commonRight: Array<CmNode | null> = new Array(treeLength).fill(null);
+    let lastRight = treeLength;
+    let breakLeft = false;
+    let breakRight = false;
+    let commonTotal = 0;
+    const commonLeft: CmNode[] = [];
+    for (let i = 0, j = treeLength - 1; commonTotal < treeLength && j >= 0 && !(breakLeft && breakRight); i++, j--) {
+        const treeLeft = tree.children[i];
+        const treeRight = tree.children[j];
+        for (let k = 0; k < nodes.length && !(breakLeft && breakRight); k++) {
+            if (k === idx) continue;
+            const restLeft = nodes[k].children[i];
+            const restRight = nodes[k].children[j + nodes[k].children.length - treeLength];
+            breakLeft = breakLeft || !cmNodeEqual(treeLeft, restLeft);
+            breakRight = breakRight || (!breakLeft && j <= i);
+            breakRight = breakRight || !cmNodeEqual(treeRight, restRight);
+        }
+        if (!breakLeft) {
+            commonTotal++;
+            commonLeft.push(treeLeft);
+        }
+        if (!breakRight) {
+            commonTotal++;
+            lastRight = j;
+            commonRight[j] = treeRight;
+        }
+    }
+    return {left: commonLeft, right: commonRight.slice(lastRight) as CmNode[]};
+}
+
+function cmMinimizeTreeAnyOf(tree: CmNode): CmNode | null {
+    for (const n of tree.children) if (n.kind !== CM_PATTERN) return null;
+    const common = cmCommonChildren(tree.children);
+    const commonLeft = common.left;
+    const commonRight = common.right;
+    if (commonLeft.length === 0 && commonRight.length === 0) return null;
+    const result: CmNode[] = [];
+    if (commonLeft.length > 0) result.push(cmNewNode(CM_PATTERN, null, commonLeft));
+    const anyOf: CmNode[] = [];
+    for (const child of tree.children) {
+        const reuse = child.children.slice(commonLeft.length, child.children.length - commonRight.length);
+        const node = reuse.length === 0 ? cmNewNode(CM_NOTHING, null) : cmNewNode(CM_PATTERN, null, reuse);
+        let exists = false;
+        for (const u of anyOf) if (cmNodeEqual(u, node)) { exists = true; break; }
+        if (!exists) anyOf.push(node);
+    }
+    if (anyOf.length === 1 && anyOf[0].kind !== CM_NOTHING) {
+        result.push(anyOf[0]);
+    } else if (anyOf.length > 1) {
+        result.push(cmNewNode(CM_ANYOF, null, anyOf));
+    }
+    if (commonRight.length > 0) result.push(cmNewNode(CM_PATTERN, null, commonRight));
+    return cmNewNode(CM_PATTERN, null, result);
+}
+
+// ---------- matchers ----------
+type CmMatcher = any;
+
+function cmNewText(bstr: string): CmMatcher {
+    return {kind: "text", str: bstr, rlen: cmRuneCount(bstr), blen: bstr.length};
+}
+function cmNewNothing(): CmMatcher { return {kind: "nothing"}; }
+function cmNewSuper(): CmMatcher { return {kind: "super"}; }
+function cmNewAny(seps: number[]): CmMatcher { return {kind: "any", seps: seps.slice()}; }
+function cmNewSingle(seps: number[]): CmMatcher { return {kind: "single", seps: seps.slice()}; }
+function cmNewList(chars: number[], not: boolean): CmMatcher { return {kind: "list", chars: chars.slice(), not}; }
+function cmNewRange(lo: number, hi: number, not: boolean): CmMatcher { return {kind: "range", lo, hi, not}; }
+function cmNewAnyOf(matchers: CmMatcher[]): CmMatcher { return {kind: "anyof", matchers: matchers.slice()}; }
+function cmNewEveryOf(matchers: CmMatcher[]): CmMatcher { return {kind: "everyof", matchers: matchers.slice()}; }
+function cmNewMin(limit: number): CmMatcher { return {kind: "min", limit}; }
+function cmNewMax(limit: number): CmMatcher { return {kind: "max", limit}; }
+function cmNewContains(needle: string, not: boolean): CmMatcher { return {kind: "contains", needle, not}; }
+function cmNewPrefix(p: string): CmMatcher { return {kind: "prefix", prefix: p}; }
+function cmNewSuffix(s: string): CmMatcher { return {kind: "suffix", suffix: s}; }
+function cmNewPrefixSuffix(p: string, s: string): CmMatcher { return {kind: "prefixsuffix", prefix: p, suffix: s}; }
+function cmNewPrefixAny(p: string, seps: number[]): CmMatcher { return {kind: "prefixany", prefix: p, seps: seps.slice()}; }
+function cmNewSuffixAny(s: string, seps: number[]): CmMatcher { return {kind: "suffixany", suffix: s, seps: seps.slice()}; }
+function cmNewRow(rlen: number, matchers: CmMatcher[]): CmMatcher {
+    return {kind: "row", matchers: matchers.slice(), rlen, segs: [rlen]};
+}
+function cmNewBTree(value: CmMatcher, left: CmMatcher | null, right: CmMatcher | null): CmMatcher {
+    let lenOk = true;
+    const vlen = cmLen(value);
+    if (vlen === -1) lenOk = false;
+    let llen = 0;
+    if (left) {
+        llen = cmLen(left);
+        if (llen === -1) lenOk = false;
+    }
+    let rlen = 0;
+    if (right) {
+        rlen = cmLen(right);
+        if (rlen === -1) lenOk = false;
+    }
+    const lengthRunes = lenOk ? llen + vlen + rlen : -1;
+    return {kind: "btree", value, left, right, vlen, llen, rlen, lengthRunes};
+}
+
+function cmLen(m: CmMatcher): number {
+    switch (m.kind) {
+        case "text": return m.rlen;
+        case "nothing": return 0;
+        case "single":
+        case "list":
+        case "range": return 1;
+        case "any":
+        case "super":
+        case "prefix":
+        case "suffix":
+        case "contains":
+        case "prefixany":
+        case "suffixany":
+        case "prefixsuffix":
+        case "min":
+        case "max": return -1;
+        case "anyof": {
+            let l = -1;
+            for (const cm of m.matchers) {
+                const ml = cmLen(cm);
+                if (l === -1) { l = ml; continue; }
+                if (ml === -1) return -1;
+                if (l !== ml) return -1;
+            }
+            return l;
+        }
+        case "everyof": {
+            // Mirrors calmh/glob's buggy EveryOf.Len: non-empty always -1.
+            if (m.matchers.length === 0) return 0;
+            return -1;
+        }
+        case "row": return m.rlen;
+        case "btree": return m.lengthRunes;
+        default: return -1;
+    }
+}
+
+function cmMatch(m: CmMatcher, s: string): boolean {
+    switch (m.kind) {
+        case "text": return m.str === s;
+        case "nothing": return s.length === 0;
+        case "super": return true;
+        case "any": return cmIndexAnyRunes(s, m.seps) === -1;
+        case "single": {
+            const r = cmDecode(s, 0);
+            if (s.length > r.w) return false;
+            return !cmContainsRune(m.seps, r.cp);
+        }
+        case "list": {
+            const r = cmDecode(s, 0);
+            if (s.length > r.w) return false;
+            const inList = cmContainsRune(m.chars, r.cp);
+            return inList === !m.not;
+        }
+        case "range": {
+            const r = cmDecode(s, 0);
+            if (s.length > r.w) return false;
+            const inRange = r.cp >= m.lo && r.cp <= m.hi;
+            return inRange === !m.not;
+        }
+        case "anyof": {
+            for (const cm of m.matchers) if (cmMatch(cm, s)) return true;
+            return false;
+        }
+        case "everyof": {
+            for (const cm of m.matchers) if (!cmMatch(cm, s)) return false;
+            return true;
+        }
+        case "contains": return (s.indexOf(m.needle) !== -1) !== m.not;
+        case "prefix": return s.startsWith(m.prefix);
+        case "suffix": return s.endsWith(m.suffix);
+        case "prefixsuffix": return s.startsWith(m.prefix) && s.endsWith(m.suffix);
+        case "prefixany": {
+            if (!s.startsWith(m.prefix)) return false;
+            return cmIndexAnyRunes(s.slice(m.prefix.length), m.seps) === -1;
+        }
+        case "suffixany": {
+            if (!s.endsWith(m.suffix)) return false;
+            const body = s.slice(0, s.length - m.suffix.length);
+            return cmIndexAnyRunes(body, m.seps) === -1;
+        }
+        case "min": {
+            let l = 0;
+            let p = 0;
+            while (p < s.length) {
+                const r = cmDecode(s, p);
+                if (r.w <= 0) break;
+                l++;
+                if (l >= m.limit) return true;
+                p += r.w;
+            }
+            return false;
+        }
+        case "max": {
+            let l = 0;
+            let p = 0;
+            while (p < s.length) {
+                const r = cmDecode(s, p);
+                if (r.w <= 0) break;
+                l++;
+                if (l > m.limit) return false;
+                p += r.w;
+            }
+            return true;
+        }
+        case "row": {
+            if (!cmRowLenOk(m, s)) return false;
+            return cmRowMatchAll(m, s);
+        }
+        case "btree": return cmBTreeMatch(m, s);
+        default: return false;
+    }
+}
+
+function cmRowLenOk(m: CmMatcher, s: string): boolean {
+    let i = 0;
+    let p = 0;
+    while (p < s.length) {
+        const r = cmDecode(s, p);
+        if (r.w <= 0) break;
+        i++;
+        if (i > m.rlen) return false;
+        p += r.w;
+    }
+    return m.rlen === i;
+}
+
+function cmRowMatchAll(m: CmMatcher, s: string): boolean {
+    let idx = 0;
+    for (const sm of m.matchers) {
+        const length = cmLen(sm);
+        let runeCount = 0;
+        let byteIdx = 0;
+        let p = idx;
+        while (p < s.length) {
+            const rr = cmDecode(s, p);
+            if (rr.w <= 0) break;
+            runeCount++;
+            byteIdx += cmRuneLenCp(rr.cp);
+            p += rr.w;
+            if (runeCount === length) break;
+        }
+        if (runeCount < length) return false;
+        if (!cmMatch(sm, s.slice(idx, idx + byteIdx))) return false;
+        idx += byteIdx;
+    }
+    return true;
+}
+
+function cmBTreeMatch(m: CmMatcher, s: string): boolean {
+    const inputLen = s.length;
+    if (m.lengthRunes !== -1 && m.lengthRunes > inputLen) return false;
+    let offset = 0;
+    let limit = inputLen;
+    if (m.left && m.llen >= 0) offset = m.llen;
+    if (m.right && m.rlen >= 0) limit = inputLen - m.rlen;
+    while (offset < limit) {
+        const res = cmIndex(m.value, s.slice(offset, limit));
+        if (!res || res.index === -1) return false;
+        const index = res.index;
+        const segments = res.segs;
+        const l = s.slice(0, offset + index);
+        let left: boolean;
+        if (m.left) left = cmMatch(m.left, l);
+        else left = l === "";
+        if (left) {
+            for (let i = segments.length - 1; i >= 0; i--) {
+                const length = segments[i];
+                const end = offset + index + length;
+                const r = inputLen <= end ? "" : s.slice(end);
+                let right: boolean;
+                if (m.right) right = cmMatch(m.right, r);
+                else right = r === "";
+                if (right) return true;
+            }
+        }
+        const rest = s.slice(offset + index);
+        const step = rest.length ? cmDecode(rest, 0).w : 0;
+        offset += index + step;
+    }
+    return false;
+}
+
+function cmAppendMerge(target: number[], sub: number[]): number[] {
+    const out: number[] = [];
+    let x = 0;
+    let y = 0;
+    while (x < target.length || y < sub.length) {
+        if (x >= target.length) {
+            for (; y < sub.length; y++) out.push(sub[y]);
+            break;
+        }
+        if (y >= sub.length) {
+            for (; x < target.length; x++) out.push(target[x]);
+            break;
+        }
+        const xv = target[x];
+        const yv = sub[y];
+        if (xv === yv) { out.push(xv); x++; y++; }
+        else if (xv < yv) { out.push(xv); x++; }
+        else { out.push(yv); y++; }
+    }
+    return out;
+}
+
+function cmIndex(m: CmMatcher, s: string): {index: number; segs: number[]} | null {
+    switch (m.kind) {
+        case "text": {
+            const i = s.indexOf(m.str);
+            if (i === -1) return null;
+            return {index: i, segs: [m.str.length]};
+        }
+        case "nothing": return {index: 0, segs: [0]};
+        case "super": {
+            const segs = cmRuneStarts(s);
+            segs.push(s.length);
+            return {index: 0, segs};
+        }
+        case "any": {
+            const found = cmIndexAnyRunes(s, m.seps);
+            let sub = s;
+            if (found === 0) return {index: 0, segs: [0]};
+            if (found > 0) sub = s.slice(0, found);
+            const segs = cmRuneStarts(sub);
+            segs.push(sub.length);
+            return {index: 0, segs};
+        }
+        case "single": {
+            for (const pos of cmRuneStarts(s)) {
+                const r = cmDecode(s, pos);
+                if (!cmContainsRune(m.seps, r.cp)) return {index: pos, segs: [cmRuneLenCp(r.cp)]};
+            }
+            return null;
+        }
+        case "list": {
+            for (const pos of cmRuneStarts(s)) {
+                const r = cmDecode(s, pos);
+                if (m.not === !cmContainsRune(m.chars, r.cp)) return {index: pos, segs: [cmRuneLenCp(r.cp)]};
+            }
+            return null;
+        }
+        case "range": {
+            for (const pos of cmRuneStarts(s)) {
+                const r = cmDecode(s, pos);
+                if (m.not !== (r.cp >= m.lo && r.cp <= m.hi)) return {index: pos, segs: [cmRuneLenCp(r.cp)]};
+            }
+            return null;
+        }
+        case "anyof": {
+            let index = -1;
+            let segments: number[] = [];
+            for (const cm of m.matchers) {
+                const res = cmIndex(cm, s);
+                if (!res || res.index === -1) continue;
+                if (index === -1 || res.index < index) {
+                    index = res.index;
+                    segments = res.segs.slice();
+                    continue;
+                }
+                if (res.index > index) continue;
+                segments = cmAppendMerge(segments, res.segs);
+            }
+            if (index === -1) return null;
+            return {index, segs: segments};
+        }
+        case "everyof": {
+            let index = 0;
+            let offset = 0;
+            let current: number[] = [];
+            let sub = s;
+            for (let i = 0; i < m.matchers.length; i++) {
+                const res = cmIndex(m.matchers[i], sub);
+                if (!res || res.index === -1) return null;
+                const idx = res.index;
+                const seg = res.segs;
+                if (i === 0) {
+                    current = seg.slice();
+                } else {
+                    let next: number[] = [];
+                    const delta = index - (idx + offset);
+                    for (const ex of current) {
+                        for (const n of seg) {
+                            if (ex + delta === n) next.push(n);
+                        }
+                    }
+                    if (next.length === 0) return null;
+                    current = next;
+                }
+                index = idx + offset;
+                sub = s.slice(index);
+                offset += idx;
+            }
+            return {index, segs: current};
+        }
+        case "min": {
+            const c = s.length - m.limit + 1;
+            if (c <= 0) return null;
+            const segs: number[] = [];
+            let count = 0;
+            for (const pos of cmRuneStarts(s)) {
+                const r = cmDecode(s, pos);
+                count++;
+                if (count >= m.limit) segs.push(pos + cmRuneLenCp(r.cp));
+            }
+            if (segs.length === 0) return null;
+            return {index: 0, segs};
+        }
+        case "max": {
+            const segs: number[] = [0];
+            let count = 0;
+            for (const pos of cmRuneStarts(s)) {
+                const r = cmDecode(s, pos);
+                count++;
+                if (count > m.limit) break;
+                segs.push(pos + cmRuneLenCp(r.cp));
+            }
+            return {index: 0, segs};
+        }
+        case "contains": {
+            let offset = 0;
+            const idx = s.indexOf(m.needle);
+            if (!m.not) {
+                if (idx === -1) return null;
+                offset = idx + m.needle.length;
+                if (s.length <= offset) return {index: 0, segs: [offset]};
+                s = s.slice(offset);
+            } else if (idx !== -1) {
+                s = s.slice(0, idx);
+            }
+            const segs = cmRuneStarts(s).map(i => offset + i);
+            segs.push(offset + s.length);
+            return {index: 0, segs};
+        }
+        case "prefix": {
+            const idx = s.indexOf(m.prefix);
+            if (idx === -1) return null;
+            const sub = s.slice(idx + m.prefix.length);
+            const segs: number[] = [m.prefix.length];
+            for (const pos of cmRuneStarts(sub)) {
+                const r = cmDecode(sub, pos);
+                segs.push(m.prefix.length + pos + cmRuneLenCp(r.cp));
+            }
+            return {index: idx, segs};
+        }
+        case "suffix": {
+            const idx = s.indexOf(m.suffix);
+            if (idx === -1) return null;
+            return {index: 0, segs: [idx + m.suffix.length]};
+        }
+        case "prefixsuffix": {
+            const prefixIdx = s.indexOf(m.prefix);
+            if (prefixIdx === -1) return null;
+            const suffixLen = m.suffix.length;
+            if (suffixLen <= 0) return {index: prefixIdx, segs: [s.length - prefixIdx]};
+            if (s.length - prefixIdx <= 0) return null;
+            const segs: number[] = [];
+            let sub = s.slice(prefixIdx);
+            for (;;) {
+                const suffixIdx = sub.lastIndexOf(m.suffix);
+                if (suffixIdx === -1) break;
+                segs.push(suffixIdx + suffixLen);
+                sub = sub.slice(0, suffixIdx);
+            }
+            if (segs.length === 0) return null;
+            segs.reverse();
+            return {index: prefixIdx, segs};
+        }
+        case "prefixany": {
+            const idx = s.indexOf(m.prefix);
+            if (idx === -1) return null;
+            const n = m.prefix.length;
+            let sub = s.slice(idx + n);
+            const sepIdx = cmIndexAnyRunes(sub, m.seps);
+            if (sepIdx > -1) sub = sub.slice(0, sepIdx);
+            const segs: number[] = [n];
+            for (const pos of cmRuneStarts(sub)) {
+                const r = cmDecode(sub, pos);
+                segs.push(n + pos + cmRuneLenCp(r.cp));
+            }
+            return {index: idx, segs};
+        }
+        case "suffixany": {
+            const idx = s.indexOf(m.suffix);
+            if (idx === -1) return null;
+            const i = cmLastIndexAnyRunes(s.slice(0, idx), m.seps) + 1;
+            return {index: i, segs: [idx + m.suffix.length - i]};
+        }
+        case "row": {
+            for (const i of cmRuneStarts(s)) {
+                if (s.length - i < m.rlen) break;
+                if (cmRowMatchAll(m, s.slice(i))) return {index: i, segs: m.segs.slice()};
+            }
+            return null;
+        }
+        case "btree":
+            return null;
+        default:
+            return null;
+    }
+}
+
+// ---------- compiler ----------
+function cmOptimizeMatcher(matcher: CmMatcher): CmMatcher {
+    if (!matcher) return matcher;
+    switch (matcher.kind) {
+        case "any":
+            if (matcher.seps.length === 0) return cmNewSuper();
+            return matcher;
+        case "anyof":
+            if (matcher.matchers.length === 1) return matcher.matchers[0];
+            return matcher;
+        case "list":
+            if (!matcher.not && matcher.chars.length === 1) return cmNewText(cmCpBytes(matcher.chars[0]));
+            return matcher;
+        case "btree": {
+            matcher.left = cmOptimizeMatcher(matcher.left);
+            matcher.right = cmOptimizeMatcher(matcher.right);
+            if (matcher.value.kind !== "text") return matcher;
+            const r = matcher.value;
+            const leftNil = matcher.left === null;
+            const rightNil = matcher.right === null;
+            if (leftNil && rightNil) return cmNewText(r.str);
+            const leftSuper = matcher.left && matcher.left.kind === "super";
+            const leftPrefix = matcher.left && matcher.left.kind === "prefix";
+            const leftAny = matcher.left && matcher.left.kind === "any";
+            const rightSuper = matcher.right && matcher.right.kind === "super";
+            const rightSuffix = matcher.right && matcher.right.kind === "suffix";
+            const rightAny = matcher.right && matcher.right.kind === "any";
+            if (leftSuper && rightSuper) return cmNewContains(r.str, false);
+            if (leftSuper && rightNil) return cmNewSuffix(r.str);
+            if (rightSuper && leftNil) return cmNewPrefix(r.str);
+            if (leftNil && rightSuffix) return cmNewPrefixSuffix(r.str, matcher.right.suffix);
+            if (rightNil && leftPrefix) return cmNewPrefixSuffix(matcher.left.prefix, r.str);
+            if (rightNil && leftAny) return cmNewSuffixAny(r.str, matcher.left.seps);
+            if (leftNil && rightAny) return cmNewPrefixAny(r.str, matcher.right.seps);
+            return matcher;
+        }
+        default:
+            return matcher;
+    }
+}
+
+function cmGlueMatchersAsRow(matchers: CmMatcher[]): CmMatcher | null {
+    if (matchers.length <= 1) return null;
+    let l = 0;
+    const c: CmMatcher[] = [];
+    for (const m of matchers) {
+        const ml = cmLen(m);
+        if (ml === -1) return null;
+        c.push(m);
+        l += ml;
+    }
+    return cmNewRow(l, c);
+}
+
+function cmGlueMatchersAsEvery(matchers: CmMatcher[]): CmMatcher | null {
+    if (matchers.length <= 1) return null;
+    let hasAny = false;
+    let hasSuper = false;
+    let hasSingle = false;
+    let min = 0;
+    let separator: number[] = [];
+    for (let i = 0; i < matchers.length; i++) {
+        const m = matchers[i];
+        let sep: number[];
+        if (m.kind === "super") {
+            sep = [];
+            hasSuper = true;
+        } else if (m.kind === "any") {
+            sep = m.seps;
+            hasAny = true;
+        } else if (m.kind === "single") {
+            sep = m.seps;
+            hasSingle = true;
+            min++;
+        } else if (m.kind === "list") {
+            if (!m.not) return null;
+            sep = m.chars;
+            hasSingle = true;
+            min++;
+        } else {
+            return null;
+        }
+        if (i === 0) separator = sep;
+        if (sep.length === separator.length) {
+            let eq = true;
+            for (let k = 0; k < sep.length; k++) if (sep[k] !== separator[k]) { eq = false; break; }
+            if (eq) continue;
+        }
+        return null;
+    }
+    if (hasSuper && !hasAny && !hasSingle) return cmNewSuper();
+    if (hasAny && !hasSuper && !hasSingle) return cmNewAny(separator);
+    if ((hasAny || hasSuper) && min > 0 && separator.length === 0) return cmNewMin(min);
+    const every: CmMatcher[] = [];
+    if (min > 0) {
+        every.push(cmNewMin(min));
+        if (!hasAny && !hasSuper) every.push(cmNewMax(min));
+    }
+    if (separator.length > 0) {
+        let sepStr = "";
+        for (const cp of separator) sepStr += cmFromCp(cp);
+        every.push(cmNewContains(cmUtf8(sepStr), true));
+    }
+    return cmNewEveryOf(every);
+}
+
+function cmGlueMatchers(matchers: CmMatcher[]): CmMatcher | null {
+    const every = cmGlueMatchersAsEvery(matchers);
+    if (every) return every;
+    return cmGlueMatchersAsRow(matchers);
+}
+
+function cmMinimizeMatchers(matchers: CmMatcher[]): CmMatcher[] {
+    let done: CmMatcher | null = null;
+    let left = 0;
+    let right = 0;
+    let count = 0;
+    for (let l = 0; l < matchers.length; l++) {
+        for (let r = matchers.length; r > l; r--) {
+            const glued = cmGlueMatchers(matchers.slice(l, r));
+            if (glued) {
+                let swap: boolean;
+                if (done === null) {
+                    swap = true;
+                } else {
+                    const cl = cmLen(done);
+                    const gl = cmLen(glued);
+                    swap = cl > -1 && gl > -1 && gl > cl;
+                    swap = swap || count < r - l;
+                }
+                if (swap) {
+                    done = glued;
+                    left = l;
+                    right = r;
+                    count = r - l;
+                }
+            }
+        }
+    }
+    if (done === null) return matchers;
+    const next = matchers.slice(0, left).concat([done]);
+    if (right < matchers.length) next.push(...matchers.slice(right));
+    if (next.length === matchers.length) return next;
+    return cmMinimizeMatchers(next);
+}
+
+function cmCompileMatchers(matchers: CmMatcher[]): CmMatcher {
+    if (matchers.length === 0) throw new Error("compile error: need at least one matcher");
+    if (matchers.length === 1) return matchers[0];
+    const glued = cmGlueMatchers(matchers);
+    if (glued) return glued;
+    let idx = -1;
+    let maxLen = -1;
+    let val: CmMatcher | null = null;
+    for (let i = 0; i < matchers.length; i++) {
+        const m = matchers[i];
+        const l = cmLen(m);
+        if (l !== -1 && l >= maxLen) {
+            maxLen = l;
+            idx = i;
+            val = m;
+        }
+    }
+    if (!val) {
+        const r = cmCompileMatchers(matchers.slice(1));
+        return cmNewBTree(matchers[0], null, r);
+    }
+    const left = matchers.slice(0, idx);
+    const right = matchers.slice(idx + 1);
+    const l = left.length ? cmCompileMatchers(left) : null;
+    const r = right.length ? cmCompileMatchers(right) : null;
+    return cmNewBTree(val, l, r);
+}
+
+function cmCompileNode(node: CmNode, sep: number[]): CmMatcher {
+    switch (node.kind) {
+        case CM_ANYOF: {
+            const minNode = cmMinimizeTreeAnyOf(node);
+            if (minNode) return cmCompileNode(minNode, sep);
+            const matchers = node.children.map(ch => cmOptimizeMatcher(cmCompileNode(ch, sep)));
+            return cmNewAnyOf(matchers);
+        }
+        case CM_PATTERN: {
+            if (node.children.length === 0) return cmNewNothing();
+            const matchers = node.children.map(ch => cmOptimizeMatcher(cmCompileNode(ch, sep)));
+            return cmOptimizeMatcher(cmCompileMatchers(cmMinimizeMatchers(matchers)));
+        }
+        case CM_ANY: return cmOptimizeMatcher(cmNewAny(sep));
+        case CM_SUPER: return cmOptimizeMatcher(cmNewSuper());
+        case CM_SINGLE: return cmOptimizeMatcher(cmNewSingle(sep));
+        case CM_NOTHING: return cmOptimizeMatcher(cmNewNothing());
+        case CM_LIST: return cmOptimizeMatcher(cmNewList(node.value.chars, node.value.not));
+        case CM_RANGE: return cmOptimizeMatcher(cmNewRange(node.value.lo, node.value.hi, node.value.not));
+        case CM_TEXT: return cmOptimizeMatcher(cmNewText(cmUtf8(node.value.text)));
+        default: throw new Error("could not compile tree: unknown node type");
+    }
+}
+
+interface CmCompiled {
+    matcher: CmMatcher;
+    test(s: string): boolean;
+}
+
+function cmCompile(pattern: string, sep: number[] = CM_SEP): CmCompiled {
+    const root = cmParseFixed(pattern);
+    const matcher = cmCompileNode(root, sep);
+    return {
+        matcher,
+        test(s: string): boolean {
+            return cmMatch(matcher, cmUtf8(s));
+        },
+    };
+}
+
+function cmMatcherHasNothing(m: CmMatcher): boolean {
+    if (!m) return false;
+    switch (m.kind) {
+        case "nothing": return true;
+        case "row":
+        case "anyof":
+        case "everyof":
+            return m.matchers.some((x: CmMatcher) => cmMatcherHasNothing(x));
+        case "btree":
+            return cmMatcherHasNothing(m.value) || cmMatcherHasNothing(m.left) || cmMatcherHasNothing(m.right);
+        default:
+            return false;
+    }
+}
+
+// unused legacy parser kept out of exports
+
 function compileLanIgnoreRules(raw: string, platform?: string): LanIgnoreRule[] {
     const rules: LanIgnoreRule[] = [];
     const platformFoldsCase = lanIgnorePlatformFoldsCaseByDefault(platform);
@@ -2844,14 +4006,26 @@ function compileLanIgnoreRules(raw: string, platform?: string): LanIgnoreRule[] 
             if (!anchored) forms.add(`**/${line}/**`);
         }
         const regexes: RegExp[] = [];
+        const fallbackTests: Array<(candidate: string) => boolean> = [];
         for (const form of forms) {
+            try {
+                const compiled = cmCompile(form);
+                if (cmMatcherHasNothing(compiled.matcher)) {
+                    // 对齐 Syncthing 的 calmh/glob matcher 语义；候选路径已包含目录尾斜杠候选，这里必须按精确 glob Match 语义测试。
+                    fallbackTests.push(compiled.test);
+                    continue;
+                }
+            } catch { /* 回退编译失败时仍走正则路径，由正则路径校验语法 */ }
             try {
                 // 目录路径传入时末尾带 "/"；让 "**/x" 同时覆盖 "x/" 与目录本身。
                 // 使用 "u" 标志对齐 Syncthing gobwas/glob 的 Unicode 码点语义：? 与字符类按码点匹配 emoji 等增补平面字符。
                 regexes.push(new RegExp(`^${globToRegExpSource(form)}/?$`, "u"));
             } catch { /* 非法模式忽略 */ }
         }
-        if (regexes.length) rules.push({negated, caseFolded, deletable: !negated && deletable, allowsSkipDir, regexes, raw: original, line: lineNo});
+        if (regexes.length || fallbackTests.length) {
+            rules.push({negated, caseFolded, deletable: !negated && deletable, allowsSkipDir, regexes,
+                fallbackTests: fallbackTests.length ? fallbackTests : undefined, raw: original, line: lineNo});
+        }
     }
     return rules;
 }
@@ -2897,14 +4071,23 @@ function matchLanIgnoreRules(rules: LanIgnoreRule[], rel: string, isDir = false,
             ruleCandidates = isDir ? [lowerNorm, `${lowerNorm}/`] : [lowerNorm];
         }
         let hit = false;
+        for (const test of rule.fallbackTests || []) {
+            for (const cand of ruleCandidates) {
+                if (test(cand)) {
+                    hit = true;
+                    break;
+                }
+            }
+            if (hit) break;
+        }
         for (const re of rule.regexes) {
+            if (hit) break;
             for (const cand of ruleCandidates) {
                 if (re.test(cand)) {
                     hit = true;
                     break;
                 }
             }
-            if (hit) break;
         }
         if (hit) {
             // 与 Syncthing Matcher.Match 一致：按规则出现顺序匹配，首条命中即返回，后续规则不再覆盖。
@@ -33678,6 +34861,116 @@ export async function lanSyncIgnoreGlobstar0809ForTest(): Promise<any> {
                 hit.ignored === true && hit.matched?.raw === "a**{a}"
                 && hit.matched?.line === 1 && hit.deletable === false && hit.canSkipDir === true
                 && miss.ignored === false && miss.matched === null, {hit, miss});
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+/** 测试用：0.6.810 Syncthing calmh/glob 空花括号（空 AnyOf → Nothing）以及公共前后缀约简产生 Nothing 时的
+ *  Row/BTree/AnyOf 编译与匹配语义；通过现有 compileSyncthingIgnoreDetail 完整忽略规则链路验证。 */
+export async function lanSyncIgnoreEmptyBrace0810ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const detail = (raw: string, rel: string, isDir = false) => compileSyncthingIgnoreDetail(raw, "linux")(rel, isDir);
+    try {
+        {
+            const r = {
+                exact: detail("a{}", "a").ignored,
+                nested: detail("a{}", "x/a").ignored,
+                deep: detail("a{}", "a/b/a").ignored,
+                child: detail("a{}", "a/b").ignored,
+                prefix: detail("a{}", "aa").ignored,
+            };
+            rec("empty_brace_trailing_row_matches_exact_basename",
+                r.exact === true && r.nested === true && r.deep === true && r.child === false && r.prefix === false, r);
+        }
+        {
+            const r = {
+                a: detail("a**{}", "a").ignored,
+                aa: detail("a**{}", "aa").ignored,
+                child: detail("a**{}", "a/b").ignored,
+                nested: detail("a**{}", "a/b/a").ignored,
+            };
+            rec("empty_brace_after_globstar_never_matches",
+                r.a === false && r.aa === false && r.child === false && r.nested === false, r);
+        }
+        {
+            const r = {
+                a: detail("a{}**", "a").ignored,
+                child: detail("a{}**", "a/b").ignored,
+                aa: detail("a{}**", "aa").ignored,
+            };
+            rec("empty_brace_before_globstar_is_exact_row",
+                r.a === true && r.child === true && r.aa === false, r);
+        }
+        {
+            const r = {
+                aa: detail("{}**a", "aa").ignored,
+                ba: detail("{}**a", "ba").ignored,
+                a: detail("{}**a", "a").ignored,
+                child: detail("{}**a", "a/b").ignored,
+            };
+            rec("leading_empty_brace_globstar_requires_nonempty_prefix",
+                r.aa === true && r.ba === true && r.a === false && r.child === false, r);
+        }
+        {
+            const r = {
+                ab: detail("a**{}b", "ab").ignored,
+                aab: detail("a**{}b", "aab").ignored,
+                axb: detail("a**{}b", "axb").ignored,
+            };
+            rec("empty_brace_between_globstar_and_suffix_never_matches",
+                r.ab === false && r.aab === false && r.axb === false, r);
+        }
+        {
+            const r = {
+                ab: detail("a{}**b", "ab").ignored,
+                aab: detail("a{}**b", "aab").ignored,
+                underAb: detail("a{}**b", "ab/a").ignored,
+                slashAb: detail("a{}**b", "a/b").ignored,
+            };
+            rec("empty_brace_row_exact_before_globstar_and_suffix",
+                r.ab === true && r.aab === false && r.underAb === true && r.slashAb === false, r);
+        }
+        {
+            const r = {
+                aa: detail("a**{a,}", "aa").ignored,
+                a: detail("a**{a,}", "a").ignored,
+                nestedA: detail("a**{a,}", "x/a").ignored,
+            };
+            rec("mixed_empty_alternative_after_globstar_requires_one_char",
+                r.aa === true && r.a === false && r.nestedA === false, r);
+        }
+        {
+            const r = {
+                ab: detail("a**{}**b", "ab").ignored,
+                aab: detail("a**{}**b", "aab").ignored,
+                slashAb: detail("a**{}**b", "a/b").ignored,
+                axxb: detail("a**{}**b", "axxb").ignored,
+            };
+            rec("middle_empty_brace_between_globstars",
+                r.ab === false && r.aab === true && r.slashAb === true && r.axxb === true, r);
+        }
+        {
+            const r = {
+                aa: detail("a**{}**", "aa").ignored,
+                a: detail("a**{}**", "a").ignored,
+                nested: detail("a**{}**", "x/a").ignored,
+            };
+            rec("empty_brace_after_globstar_with_trailing_globstar",
+                r.aa === true && r.a === false && r.nested === false, r);
+        }
+        {
+            const r = {
+                allA: detail("{}**", "a").ignored,
+                allDeep: detail("{}**", "a/b").ignored,
+                starEmpty: detail("**{}", "a").ignored,
+                starEmptyChild: detail("**{}", "a/b").ignored,
+            };
+            rec("empty_brace_combined_with_globstar_minimal_length",
+                r.allA === true && r.allDeep === true && r.starEmpty === false && r.starEmptyChild === false, r);
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));
