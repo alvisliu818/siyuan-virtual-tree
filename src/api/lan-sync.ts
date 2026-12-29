@@ -21455,6 +21455,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 参考 Syncthing 拉取块缓存/BlockReuse 的同轮复用语义：一轮内多个远端文件内容相同（体积+SHA-256）时，
     // 首个拉取写入的小文件副本可供后续文件直接本地读取，不再重复向对端请求整文件。
     const smallPulledCopyClaims = new Map<string, {promise: Promise<string | null>; resolve: (rel: string | null) => void}>();
+    // 同轮大文件整文件块方案认领：同体积、同 blockSize 且全部分块哈希一致时，等待首个拉取提交后复用其已落盘块。
+    const largePulledPlanClaims = new Map<string, {promise: Promise<string | null>; resolve: (rel: string | null) => void}>();
     const readRemoteWhole = async (rel: string, sig?: AbortSignal) => {
         if (!blockPullingEnabled) throw blockPullingDisabledError();
         return sig ? withRetry(() => remote.read(rel), sig) : remote.read(rel);
@@ -22784,6 +22786,16 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             const current = smallPulledCopyClaims.get(smallRoundOwnerClaim.key);
             smallRoundOwnerClaim.claim.resolve(current === smallRoundOwnerClaim.claim ? pathRel : null);
         };
+        // 同轮大文件块方案复用：owner 提交成功后把目标路径交给等待者，等待者逐块读取并复核哈希；
+        // owner 失败/取消时等待者重新认领并拉取，避免并发拉取同内容大文件重复请求相同分块。
+        let largeRoundOwnerClaim: {key: string; claim: {promise: Promise<string | null>; resolve: (rel: string | null) => void}} | null = null;
+        let largeRoundOwnerSettled = false;
+        const settleLargeRoundCopy = (pathRel: string | null): void => {
+            if (!largeRoundOwnerClaim || largeRoundOwnerSettled) return;
+            largeRoundOwnerSettled = true;
+            const current = largePulledPlanClaims.get(largeRoundOwnerClaim.key);
+            largeRoundOwnerClaim.claim.resolve(current === largeRoundOwnerClaim.claim ? pathRel : null);
+        };
         try {
         if (!streamable && !preview) {
             const remoteHash = String(rmeta.hash || "").trim().toLowerCase();
@@ -22881,6 +22893,29 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 const plan = blockPlan;
                 const bs = plan.blockSize;
                 const hashes = plan.hashes;
+                if (!preview) {
+                    const planDigest = await sha256Hex(new TextEncoder().encode(`${bs}\n${hashes.join("\n")}`)) || hashes.join(",");
+                    const planKey = `${rmeta.size}|${bs}|${planDigest}`;
+                    while (true) {
+                        const existing = largePulledPlanClaims.get(planKey);
+                        if (!existing) {
+                            let resolveClaim!: (rel: string | null) => void;
+                            const promise = new Promise<string | null>(resolve => { resolveClaim = resolve; });
+                            const claim = {promise, resolve: resolveClaim};
+                            largePulledPlanClaims.set(planKey, claim);
+                            largeRoundOwnerClaim = {key: planKey, claim};
+                            break;
+                        }
+                        const ownerRel = await existing.promise;
+                        if (ownerRel) {
+                            try {
+                                const ownerStat = await localFs.stat(localRoot, ownerRel);
+                                if (ownerStat && ownerStat.size === rmeta.size) break;
+                            } catch { /* 同轮已提交文件不可用时重新认领拉取 */ }
+                        }
+                        if (largePulledPlanClaims.get(planKey) === existing) largePulledPlanClaims.delete(planKey);
+                    }
+                }
                 const lookup = await ensureLanBlockReuseLookup();
                 const reuseStats = report.blockReuse || (report.blockReuse = {
                     files: 0,
@@ -23118,6 +23153,28 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 } catch (e) {
                     console.warn("[siyuan-virtual-tree] 写入拉取文件块索引失败:", e);
                 }
+                try {
+                    const planLookup = await ensureLanBlockReuseLookup();
+                    const planBs = remoteBlockPlan.blockSize;
+                    remoteBlockPlan.hashes.forEach((rawHash, i) => {
+                        const hash = normalizeLanBlockHash(rawHash);
+                        const blockOffset = i * planBs;
+                        const blockSize = Math.min(planBs, rmeta.size - blockOffset);
+                        if (!hash || blockSize <= 0 || isLanSyncEmptyBlockHash(blockSize, hash)) return;
+                        const list = planLookup.get(hash) || [];
+                        list.push({
+                            kind: "current",
+                            taskId,
+                            root: localRoot,
+                            rel,
+                            offset: blockOffset,
+                            size: blockSize,
+                            fs: localFs,
+                        });
+                        planLookup.set(hash, list);
+                    });
+                } catch { /* 同轮块来源登记失败不影响已提交文件，后续仍可回退远端 */ }
+                settleLargeRoundCopy(rel);
             }
             report.pulled.push(rel);
             commit(rel, {
@@ -23222,6 +23279,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         });
         } finally {
             settleSmallRoundCopy(null);
+            settleLargeRoundCopy(null);
         }
     };
 
@@ -31741,6 +31799,241 @@ export async function lanSyncSmallCrossFolder0835ForTest(): Promise<any> {
         }
     } catch (e: any) {
         record("small_cross_folder_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.837 自检：同轮大文件块方案复用（参考 Syncthing BlockReuse 拉取块缓存语义）。
+ * 覆盖：同轮并发相同块方案大文件只拉取一次、不同块方案复用共同块只拉变化块、
+ * 首个大文件写分片失败后等待者接管重拉、已提交副本首块字节被篡改时逐块哈希拒绝并只重拉坏块。
+ */
+export async function lanSyncLargeSameRound0837ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    const byteEqual = (a: Uint8Array, b: Uint8Array): boolean => {
+        if (a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+        return true;
+    };
+    const makeBytes = (len: number, seed: number): Uint8Array => {
+        const out = new Uint8Array(len);
+        let x = (seed || 1) >>> 0;
+        for (let i = 0; i < len; i++) {
+            x ^= x << 13; x >>>= 0;
+            x ^= x >>> 17; x ^= x << 5; x >>>= 0;
+            out[i] = x & 0xff;
+        }
+        return out;
+    };
+    const BS = 128 * 1024;
+    const fileSize = HASH_MAX_BYTES + 5000;
+    const blockCount = Math.ceil(fileSize / BS);
+    type Entry = {bytes: Uint8Array; mtimeMs: number};
+    try {
+        const contentA = makeBytes(fileSize, 0x8371);
+        const contentB = contentA.slice();
+        contentB[BS + 37] = contentB[BS + 37] ^ 0xff;
+        const hashesA = await computeLanBlockHashesFromBytes(contentA, BS);
+        const hashesB = await computeLanBlockHashesFromBytes(contentB, BS);
+        const createHarness = (remoteInit: Record<string, Entry>, planMap: Record<string, string[]>, opts: {
+            failAppendRel?: string;
+            corruptCommitRel?: string;
+        } = {}) => {
+            const localStore = new Map<string, Entry>();
+            const remoteStore = new Map<string, Entry>();
+            for (const [k, v] of Object.entries(remoteInit)) remoteStore.set(k, {bytes: v.bytes.slice(), mtimeMs: v.mtimeMs});
+            const partStore = new Map<string, {bytes: Uint8Array; mtimeMs: number}>();
+            let rangeCalls = 0;
+            const rangeCallsByRel: Record<string, number> = {};
+            const rangeBytesByRel: Record<string, number> = {};
+            let corruptUsed = false;
+            const localFs: SyncFs = {
+                async scan() {
+                    const out: Record<string, FileMeta> = {};
+                    for (const [rel, f] of localStore) out[rel] = {size: f.bytes.length, mtimeMs: f.mtimeMs};
+                    return out;
+                },
+                async read(_root: string, rel: string) {
+                    const f = localStore.get(rel);
+                    if (!f) throw new Error(`本地文件不存在:${rel}`);
+                    return {dataBase64: bytesToBase64(f.bytes), size: f.bytes.length, mtimeMs: f.mtimeMs};
+                },
+                async write() { throw new Error("大文件不应整文件写入"); },
+                async stat(_root: string, rel: string) {
+                    const f = localStore.get(rel);
+                    return f ? {size: f.bytes.length, mtimeMs: f.mtimeMs} : null;
+                },
+                async remove(_root: string, rel: string) { return localStore.delete(rel); },
+                async readRangeBytes(_root: string, rel: string, offset: number, length: number) {
+                    const f = localStore.get(rel);
+                    if (!f) throw new Error(`本地文件不存在:${rel}`);
+                    const bytes = f.bytes.slice(offset, offset + length);
+                    return {bytes, size: bytes.length, total: f.bytes.length};
+                },
+                async partSize(_root: string, rel: string) { return partStore.get(rel)?.bytes.length || 0; },
+                async appendPartBytes(_root: string, rel: string, bytes: Uint8Array, offset: number, total: number, mtimeMs: number) {
+                    if (opts.failAppendRel === rel) throw new Error("模拟分片写入失败");
+                    const cur = partStore.get(rel)?.bytes || new Uint8Array(0);
+                    if (offset !== cur.length) throw new Error(`断点偏移不符:${offset}`);
+                    if (offset + bytes.length > total) throw new Error("分片写入超出文件长度");
+                    const next = new Uint8Array(offset + bytes.length);
+                    next.set(cur, 0);
+                    next.set(bytes, offset);
+                    partStore.set(rel, {bytes: next, mtimeMs: Number(mtimeMs) || Date.now()});
+                    return next.length;
+                },
+                async appendPart(_root: string, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number) {
+                    return await (localFs as any).appendPartBytes(_root, rel, base64ToBytes(dataBase64), offset, total, mtimeMs);
+                },
+                async dropPart(_root: string, rel: string) { partStore.delete(rel); },
+                async commitPart(_root: string, rel: string, total: number, mtimeMs: number) {
+                    const p = partStore.get(rel);
+                    if (!p || p.bytes.length !== total) throw new Error("提交分片不完整");
+                    let bytes = p.bytes.slice();
+                    if (opts.corruptCommitRel === rel && !corruptUsed) {
+                        corruptUsed = true;
+                        bytes[0] = bytes[0] ^ 0xff;
+                    }
+                    const st = {bytes, mtimeMs: Number(mtimeMs) || p.mtimeMs || Date.now()};
+                    localStore.set(rel, st);
+                    partStore.delete(rel);
+                    return {size: st.bytes.length, mtimeMs: st.mtimeMs};
+                },
+            } as unknown as SyncFs;
+            const remote = {
+                async list() {
+                    const out: Record<string, FileMeta> = {};
+                    for (const [rel, f] of remoteStore) out[rel] = {size: f.bytes.length, mtimeMs: f.mtimeMs};
+                    return out;
+                },
+                async stat(rel: string) {
+                    const f = remoteStore.get(rel);
+                    return f ? {size: f.bytes.length, mtimeMs: f.mtimeMs} : null;
+                },
+                async read() { throw new Error("大文件不应整文件读取"); },
+                async write() { throw new Error("仅拉取不应写远端"); },
+                async remove() { throw new Error("仅拉取不应删远端"); },
+                async readBlocks(rel: string) {
+                    const f = remoteStore.get(rel);
+                    const hashes = planMap[rel];
+                    return f && hashes ? {size: f.bytes.length, blockSize: BS, hashes: hashes.slice()} : null;
+                },
+                async readRange(rel: string, offset: number, length: number) {
+                    rangeCalls++;
+                    rangeCallsByRel[rel] = (rangeCallsByRel[rel] || 0) + 1;
+                    const f = remoteStore.get(rel);
+                    if (!f) throw new Error(`远端文件不存在:${rel}`);
+                    const len = Math.max(0, Math.min(length, f.bytes.length - offset));
+                    const bytes = f.bytes.slice(offset, offset + len);
+                    rangeBytesByRel[rel] = (rangeBytesByRel[rel] || 0) + len;
+                    return {bytes, size: len, total: f.bytes.length, mtimeMs: f.mtimeMs, eof: offset + len >= f.bytes.length};
+                },
+            } as unknown as RemoteFs;
+            const fakePlugin: any = {loadData: async () => null, saveData: async () => true, config: {lanSyncTasks: "[]"}};
+            const run = async (taskId: string, extra: Record<string, any> = {}): Promise<any> => {
+                rangeCalls = 0;
+                for (const k of Object.keys(rangeCallsByRel)) delete rangeCallsByRel[k];
+                for (const k of Object.keys(rangeBytesByRel)) delete rangeBytesByRel[k];
+                try {
+                    const report = await runThreeWaySync(fakePlugin, {
+                        taskId,
+                        localRoot: `/mem-large-round-${taskId}`,
+                        localFs,
+                        remote,
+                        remoteIdentity: `mem://large-round-0837-${taskId}`,
+                        direction: "pull",
+                        rules: {includeRules: "", excludeRules: ""},
+                        blockIndexing: true,
+                        blockPulling: true,
+                        crossFolderBlockReuse: false,
+                        ...extra,
+                    });
+                    return {report, rangeCalls, rangeCallsByRel: {...rangeCallsByRel}, rangeBytesByRel: {...rangeBytesByRel}};
+                } finally {
+                    try { await clearSyncBaseline(fakePlugin, taskId); } catch { /* 忽略清理失败 */ }
+                }
+            };
+            return {run, localStore};
+        };
+        {
+            const tag = `lan-sync-large-round-0837-dup-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const mtime = 1700004700000;
+            const h = createHarness({
+                "a.bin": {bytes: contentA, mtimeMs: mtime},
+                "b.bin": {bytes: contentA, mtimeMs: mtime + 5000},
+            }, {"a.bin": hashesA, "b.bin": hashesA});
+            const r = await h.run(tag, {copiers: 2});
+            const a = h.localStore.get("a.bin")?.bytes;
+            const b = h.localStore.get("b.bin")?.bytes;
+            const br = r.report.blockReuse;
+            record("same_round_large_identical_plan_reads_remote_once",
+                r.report.pulled.includes("a.bin") && r.report.pulled.includes("b.bin")
+                && !!a && byteEqual(a, contentA) && !!b && byteEqual(b, contentA)
+                && (r.rangeBytesByRel["b.bin"] || 0) === 0 && (r.rangeCallsByRel["b.bin"] || 0) === 0
+                && !!br && br.reusedBlocks === blockCount && br.sameFolderBlocks === blockCount
+                && br.fetchedBytes === fileSize,
+                JSON.stringify({pulled: r.report.pulled, rangeCallsByRel: r.rangeCallsByRel,
+                    rangeBytesByRel: r.rangeBytesByRel, blockReuse: br, blockCount}));
+        }
+        {
+            const tag = `lan-sync-large-round-0837-shared-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const mtime = 1700004710000;
+            const h = createHarness({
+                "a.bin": {bytes: contentA, mtimeMs: mtime},
+                "b.bin": {bytes: contentB, mtimeMs: mtime + 5000},
+            }, {"a.bin": hashesA, "b.bin": hashesB});
+            const r = await h.run(tag, {copiers: 1});
+            const a = h.localStore.get("a.bin")?.bytes;
+            const b = h.localStore.get("b.bin")?.bytes;
+            const br = r.report.blockReuse;
+            record("same_round_large_shared_blocks_reuses_only_changed_block",
+                r.report.pulled.includes("a.bin") && r.report.pulled.includes("b.bin")
+                && !!a && byteEqual(a, contentA) && !!b && byteEqual(b, contentB)
+                && r.rangeBytesByRel["b.bin"] === BS && r.rangeCallsByRel["b.bin"] === 1
+                && !!br && br.reusedBlocks === blockCount - 1 && br.sameFolderBlocks === blockCount - 1
+                && br.fetchedBytes === fileSize + BS,
+                JSON.stringify({pulled: r.report.pulled, rangeCallsByRel: r.rangeCallsByRel,
+                    rangeBytesByRel: r.rangeBytesByRel, blockReuse: br, blockCount}));
+        }
+        {
+            const tag = `lan-sync-large-round-0837-fail-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const mtime = 1700004720000;
+            const h = createHarness({
+                "a.bin": {bytes: contentA, mtimeMs: mtime},
+                "b.bin": {bytes: contentA, mtimeMs: mtime + 5000},
+            }, {"a.bin": hashesA, "b.bin": hashesA}, {failAppendRel: "a.bin"});
+            const r = await h.run(tag, {copiers: 2});
+            const b = h.localStore.get("b.bin")?.bytes;
+            record("same_round_large_failed_first_allows_waiter_fetch",
+                !r.report.pulled.includes("a.bin") && r.report.pulled.includes("b.bin")
+                && !h.localStore.has("a.bin") && !!b && byteEqual(b, contentA)
+                && r.rangeBytesByRel["b.bin"] === fileSize && (r.rangeCallsByRel["b.bin"] || 0) > 0
+                && r.report.skipped.some((x: string) => x.includes("a.bin") && x.includes("拉取失败")),
+                JSON.stringify({pulled: r.report.pulled, skipped: r.report.skipped,
+                    rangeCallsByRel: r.rangeCallsByRel, rangeBytesByRel: r.rangeBytesByRel}));
+        }
+        {
+            const tag = `lan-sync-large-round-0837-corrupt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const mtime = 1700004730000;
+            const h = createHarness({
+                "a.bin": {bytes: contentA, mtimeMs: mtime},
+                "b.bin": {bytes: contentA, mtimeMs: mtime + 5000},
+            }, {"a.bin": hashesA, "b.bin": hashesA}, {corruptCommitRel: "a.bin"});
+            const r = await h.run(tag, {copiers: 2});
+            const b = h.localStore.get("b.bin")?.bytes;
+            const br = r.report.blockReuse;
+            record("same_round_large_corrupt_block_rejected_and_refetched",
+                r.report.pulled.includes("b.bin") && !!b && byteEqual(b, contentA)
+                && r.rangeBytesByRel["b.bin"] === BS && r.rangeCallsByRel["b.bin"] === 1
+                && !!br && br.reusedBlocks === blockCount - 1 && br.sameFolderBlocks === blockCount - 1,
+                JSON.stringify({pulled: r.report.pulled, skipped: r.report.skipped,
+                    rangeCallsByRel: r.rangeCallsByRel, rangeBytesByRel: r.rangeBytesByRel, blockReuse: br, blockCount}));
+        }
+    } catch (e: any) {
+        record("large_same_round_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
 }

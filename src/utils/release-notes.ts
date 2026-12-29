@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.837",
+        title: "同轮大文件块方案复用",
+        body: [
+            "参考 Syncthing BlockReuse 拉取块缓存语义：同一轮同步中多个大文件具有相同 blockSize 与全部分块哈希方案时，首个文件认领拉取并在提交成功后把各分块登记到本轮块复用索引，其余文件逐块读取该副本并复核实际 SHA-256，命中则零远端分片请求、不重复占接收限速；块方案不同的大文件也可复用本轮已提交文件中的相同分块，只向对端拉取变化块",
+            "实现：src/api/lan-sync.ts 的 runThreeWaySync 新增 largePulledPlanClaims 整文件块方案认领表与 settleLargeRoundCopy；streamable 块拉取路径在取得远端块方案后认领/等待同方案 owner；提交成功后把非全零块登记进缓存 lookup，等待者逐块读取并校验哈希；owner 失败或取消时等待者重新认领拉取，副本分块哈希不符时只回退拉取该块；src/index.ts 新增汇总钩子 lanSyncLargeSameRound0837ForTestHook",
+            "测试与范围：新增 lanSyncLargeSameRound0837ForTest（4 项：同轮并发相同块方案大文件只向对端拉取一次、不同块方案复用共同块只拉变化块、首个大文件写分片失败后等待者接管重拉、已提交副本坏块哈希拒绝并只重拉坏块）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.836",
         title: "同轮小文件内容复用",
         body: [

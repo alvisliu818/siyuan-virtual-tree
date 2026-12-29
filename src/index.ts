@@ -403,6 +403,7 @@ import {lanSyncDeferredLocalDelete0833ForTest} from "./api/lan-sync";
 import {lanSyncSmallBlockReuse0834ForTest} from "./api/lan-sync";
 import {lanSyncSmallCrossFolder0835ForTest} from "./api/lan-sync";
 import {lanSyncSmallSameRound0836ForTest} from "./api/lan-sync";
+import {lanSyncLargeSameRound0837ForTest} from "./api/lan-sync";
 import {lanSyncStignoreIncludeDelimiter0786ForTest} from "./api/lan-sync";
 import {lanSyncStignoreIncludePlatformSeparator0787ForTest} from "./api/lan-sync";
 import {lanSyncStignoreFollowSymlinkRoot0788ForTest} from "./api/lan-sync";
@@ -15602,6 +15603,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async lanSyncSmallSameRound0836ForTestHook(): Promise<any> {
         /** 测试用：0.6.836 同轮小文件内容复用（同轮重复副本零重复远端读取、不同内容不复用、首个失败后等待者重拉、哈希校验拒绝陈旧副本）。 */
         const h = await lanSyncSmallSameRound0836ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 4 && checks.every((c: any) => c.pass === true), checks};
+    }
+    async lanSyncLargeSameRound0837ForTestHook(): Promise<any> {
+        /** 测试用：0.6.837 同轮大文件块方案复用（相同块方案并发只拉一次、共享块只拉变化块、首个失败等待者接管、坏块哈希拒绝只重拉坏块）。 */
+        const h = await lanSyncLargeSameRound0837ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 4 && checks.every((c: any) => c.pass === true), checks};
     }
