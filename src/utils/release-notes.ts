@@ -255,6 +255,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.814",
+        title: "扩展属性过滤器非空条目默认拒绝语义对齐",
+        body: [
+            "参考 Syncthing lib/config/folderconfiguration.go 的 XattrFilter.Permit 与 config_test.go TestXattrFilter：len(Entries)==0 才默认放行；只要配置了任意条目（哪怕 match 为空串、含控制字符、超过 255 或 path.Match 语法非法）就进入默认拒绝，循环里 path.Match 的匹配错误被忽略、继续尝试后续条目；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc 无新增可迁移代码提交",
+            "审计：normalizeLanSyncXattrFilter 此前会丢弃空 match、含 NUL/控制字符、超过 255 字符的条目，若过滤器仅含这类条目会被清成空列表并放行全部扩展属性（如 entries:[{match:\"\",permit:true}] 旧行为返回 true，而 Syncthing 为默认拒绝 false）；用 50,000 组随机 XattrFilter 条目×属性名对 Go oracle（path.Match + len==0 默认放行）差分覆盖空串、非法字符类、反向区间、尾随转义、NUL、300 字符长模式、emoji 与斜杠",
+            "实现：src/api/lan-sync.ts 的 normalizeLanSyncXattrFilter 对所有对象形态且 match 为字符串、permit 为布尔值的条目原样保留（不再按空串/长度/控制字符过滤）；lanSyncXattrFilterPermit 继续只在真正空条目时放行，非空时按首条匹配决定并忽略非法 glob 错误继续向后匹配；默认单条/总大小限制不变",
+            "行为：常规 user.*/security.* 白名单、黑名单优先与默认拒绝保持不变；仅含空 match 或非法 glob 的过滤器现在保持默认拒绝，不再误放行全部属性；仅含超长/控制字符条目时保留条目并参与首条匹配；非对象或缺字段的畸形配置仍宽松跳过，缺失/空数组配置仍放行全部",
+            "测试钩子与范围：新增 lanSyncXattrFilterEntries0814ForTestHook（两端各 10 项：empty_match_entry_still_counts_for_default_deny、empty_match_deny_entry_still_counts、invalid_glob_counts_and_falls_through、nul_match_entry_preserved_and_denies、overlong_match_entry_preserved_not_truncated、overlong_deny_entry_still_matches_before_wildcard、normal_first_match_wins_preserved、normal_allowlist_default_deny_preserved、truly_empty_or_missing_entries_allow_all、malformed_entries_skipped_but_valid_false_entry_counts）；修复后 50,000 组差分 0 差异且规范化条目数与原条目数一致；全部改动并入现有 src/，未新增模块目录或独立插件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.813",
         title: "路径 Unicode 折叠精确对齐 Go 表（µ→μ 与较新码点保持原样）",
         body: [

@@ -1208,9 +1208,12 @@ export function normalizeLanSyncXattrFilter(raw: unknown): {entries: LanSyncXatt
     if (Array.isArray(o.entries)) {
         for (const item of o.entries) {
             if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-            const match = typeof item.match === "string" ? item.match : "";
-            if (!match || match.length > 255 || match.includes("\0") || typeof item.permit !== "boolean") continue;
-            entries.push({match, permit: item.permit});
+            // 对齐 Syncthing XattrFilter.Permit：只要配置了任何合法条目（哪怕 match 为空串、
+            // 含控制字符、超过 255 或 path.Match 语法非法），len(entries)>0 就启用默认拒绝；
+            // 非法/空 match 仅无法命中（path.Match 返回 false 或错误被忽略），不能把它们过滤掉，
+            // 否则整份过滤器会被误变成空列表并放行全部属性。
+            if (typeof item.match !== "string" || typeof item.permit !== "boolean") continue;
+            entries.push({match: item.match, permit: item.permit});
         }
     }
     const limit = (v: unknown, fallback: number): number =>
@@ -35270,3 +35273,94 @@ export function lanSyncFoldUnicode0813ForTest(): any {
     }
     return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
 }
+
+/** 测试用：0.6.814 Syncthing XattrFilter.Permit 非空条目计数语义：
+ *  空串/控制字符/超长/语法非法的 match 条目仍计入 len(entries)>0（保持默认拒绝），仅本身不能命中。 */
+export function lanSyncXattrFilterEntries0814ForTest(): any {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const permit = (name: string, filter: any): boolean => lanSyncXattrFilterPermit(name, filter);
+    try {
+        {
+            const f = {entries: [{match: "", permit: true}]};
+            const n = normalizeLanSyncXattrFilter(f);
+            const r = {len: n.entries.length, first: n.entries[0], permitted: permit("user.a", f)};
+            rec("empty_match_entry_still_counts_for_default_deny",
+                r.len === 1 && r.first?.match === "" && r.first?.permit === true && r.permitted === false, r);
+        }
+        {
+            const f = {entries: [{match: "", permit: false}]};
+            const r = {permitted: permit("user.a", f), len: normalizeLanSyncXattrFilter(f).entries.length};
+            rec("empty_match_deny_entry_still_counts", r.permitted === false && r.len === 1, r);
+        }
+        {
+            const f = {entries: [{match: "[", permit: true}, {match: "*", permit: true}]};
+            const n = normalizeLanSyncXattrFilter(f);
+            const r = {
+                len: n.entries.length,
+                permitted: permit("user.a", f),
+                later: permit("[x", f),
+                onlyInvalid: permit("user.a", {entries: [{match: "[", permit: true}]}),
+            };
+            rec("invalid_glob_counts_and_falls_through",
+                r.len === 2 && r.permitted === true && r.later === true && r.onlyInvalid === false, r);
+        }
+        {
+            const f = {entries: [{match: "\u0000", permit: true}]};
+            const n = normalizeLanSyncXattrFilter(f);
+            const r = {len: n.entries.length, match: n.entries[0]?.match, permitted: permit("user.a", f)};
+            rec("nul_match_entry_preserved_and_denies", r.len === 1 && r.match === "\u0000" && r.permitted === false, r);
+        }
+        {
+            const longMatch = "a".repeat(300);
+            const f = {entries: [{match: longMatch, permit: true}]};
+            const n = normalizeLanSyncXattrFilter(f);
+            const r = {len: n.entries.length, lenMatch: n.entries[0]?.match.length, permitted: permit(longMatch, f), other: permit("user.a", f)};
+            rec("overlong_match_entry_preserved_not_truncated",
+                r.len === 1 && r.lenMatch === 300 && r.permitted === true && r.other === false, r);
+        }
+        {
+            const f = {entries: [{match: "a".repeat(300), permit: false}, {match: "*", permit: true}]};
+            const r = {longDenied: permit("a".repeat(300), f), allowed: permit("user.a", f)};
+            rec("overlong_deny_entry_still_matches_before_wildcard", r.longDenied === false && r.allowed === true, r);
+        }
+        {
+            const f = {entries: [{match: "b*", permit: false}, {match: "*", permit: true}]};
+            const r = {bar: permit("bar", f), foo: permit("foo", f), slash: permit("a/b", f)};
+            rec("normal_first_match_wins_preserved",
+                r.bar === false && r.foo === true && r.slash === false, r);
+        }
+        {
+            const f = {entries: [{match: "user.*", permit: true}]};
+            const r = {notes: permit("user.notes", f), security: permit("security.selinux", f)};
+            rec("normal_allowlist_default_deny_preserved", r.notes === true && r.security === false, r);
+        }
+        {
+            const r = {
+                undef: permit("security.selinux", undefined),
+                nullF: permit("security.selinux", null),
+                empty: permit("security.selinux", {entries: []}),
+                missing: permit("security.selinux", {}),
+            };
+            rec("truly_empty_or_missing_entries_allow_all",
+                r.undef === true && r.nullF === true && r.empty === true && r.missing === true, r);
+        }
+        {
+            const n = normalizeLanSyncXattrFilter({entries: [{match: "x", permit: false}, null, {match: 1, permit: true}, {match: "y"}]});
+            const r = {
+                len: n.entries.length,
+                first: n.entries[0],
+                malformedStillNotCount: permit("anything", {entries: [null, {match: 1, permit: true}, {match: "y"}]}),
+                defaults: [n.maxSingleEntrySize, n.maxTotalSize],
+            };
+            rec("malformed_entries_skipped_but_valid_false_entry_counts",
+                r.len === 1 && r.first?.match === "x" && r.first?.permit === false
+                && r.malformedStillNotCount === true
+                && r.defaults[0] === 1024 && r.defaults[1] === 4096, r);
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
