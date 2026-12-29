@@ -2570,6 +2570,45 @@ export function authorizeLanTempWebSharePin(plugin: any, req: any, res: any, pro
     return null;
 }
 
+/**
+ * 0.6.777：LocalSend v2 prepare-upload/prepare-download PIN 校验对齐 common/pin.rs check_pin：
+ * pin 查询值按原始字符串与配置 PIN 精确比较，不 trim、不按 32 字符截断；空串视作已提供错误凭证并计入失败次数；
+ * 未提供 pin 返回 PIN required 且不累计；错误累计 3 次后返回 429 Too many requests；校验成功清空失败计数。
+ * 保留插件兼容：query 未提供时回退 x-localsend-pin 请求头（同样原样比较），已有网页互传会话 Cookie 且未携带 pin 时复用。
+ */
+export function authorizeLocalSendV2Pin(plugin: any, req: any, query: URLSearchParams, res: any, remoteAddr: string): {status: number; error: string; pinRequired?: boolean} | null {
+    const required = lanTempWebSharePin(plugin);
+    if (!required) return null;
+    const existing = validateLanTempWebSession(plugin, req);
+    const rawQueryPin = localSendQueryLast(query, "pin");
+    const headerRaw = req?.headers?.["x-localsend-pin"];
+    const headerValue = String(Array.isArray(headerRaw) ? (headerRaw[0] || "") : (headerRaw ?? ""));
+    let provided: string | null = null;
+    if (rawQueryPin !== null) provided = String(rawQueryPin);
+    else if (headerValue !== "") provided = headerValue;
+    if (provided === null && existing.ok) return null;
+    const ip = String(remoteAddr || "").replace(/^::ffff:/, "") || "unknown";
+    const failureKey = `web:${ip}`;
+    const now = Date.now();
+    const entry = tempPinFailures.get(failureKey);
+    if (entry && now - entry.firstAt > TEMP_PIN_FAILURE_WINDOW_MS) tempPinFailures.delete(failureKey);
+    const cur = tempPinFailures.get(failureKey);
+    if (cur && cur.count >= TEMP_PIN_MAX_ATTEMPTS) {
+        return {status: 429, error: "网页互传 PIN尝试次数过多，请稍后再试", pinRequired: true};
+    }
+    if (provided === null) return {status: 401, error: "需要网页互传 PIN", pinRequired: true};
+    if (provided === required) {
+        tempPinFailures.delete(failureKey);
+        if (!existing.ok && lanTempWebShareEnabled(plugin)) {
+            issueLanTempWebSessionCookie(plugin, req, res, createLanTempWebSession(plugin));
+        }
+        return null;
+    }
+    const next = cur ? {count: cur.count + 1, firstAt: cur.firstAt} : {count: 1, firstAt: now};
+    tempPinFailures.set(failureKey, next);
+    return {status: 401, error: "网页互传 PIN 错误", pinRequired: true};
+}
+
 /** 清除全部网页互传浏览器会话与一次性登录令牌（设置页按钮 / 测试钩子）。 */
 export function clearLanTempWebSessions(): void {
     tempWebSessions.clear();
@@ -10527,8 +10566,8 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
             return;
         }
     }
-    const pin = normalizeLanTempPin(localSendQueryLast(query, "pin") || req?.headers?.["x-localsend-pin"] || "");
-    const pinErr = authorizeLanTempWebSharePin(plugin, req, res, pin, remoteAddr);
+    // 0.6.777：v2 prepare-download 按 check_pin 精确比较原始 pin，不再 trim/截断 query 或 header 凭证。
+    const pinErr = authorizeLocalSendV2Pin(plugin, req, query, res, remoteAddr);
     if (pinErr) {
         const wire = localSendV2PinWireError(pinErr, query, req)!;
         sendLocalSendDownloadError(res, json, wire.status, {error: wire.error, pinRequired: wire.pinRequired});
@@ -12425,6 +12464,119 @@ export async function lanTempPrepareDownloadReuse0776ForTest(): Promise<Record<s
         map.auto_accept_no_pin_creates_session = auto.code === 200
             && typeof sid8 === "string" && rt.sessions.get(sid8)?.ip === ip
             && rt.requests.get(sid8)?.status === "accepted";
+    } catch (e: any) {
+        map.hook_exception = false;
+    } finally {
+        resetLanTempPinFailures();
+        rt.share = prevShare;
+        rt.sessions.clear();
+        rt.requests.clear();
+        for (const [k, v] of prevSessions) rt.sessions.set(k, v);
+        for (const [k, v] of prevRequests) rt.requests.set(k, v);
+        rt.seq = prevSeq;
+        rt.autoAccept = prevAutoAccept;
+        if (rt.activeDownloads) {
+            rt.activeDownloads.clear();
+            for (const entry of prevActive) rt.activeDownloads.add(entry);
+        }
+    }
+    return map;
+}
+
+/** 0.6.777：验证 LocalSend v2 prepare-upload/prepare-download 按 check_pin 原始 PIN 精确匹配，空串计入失败次数且不 trim/截断。 */
+export async function lanTempPinExact0777ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    const rt = sharedDownloadRuntime();
+    const prevShare = rt.share;
+    const prevSessions = Array.from(rt.sessions.entries());
+    const prevRequests = Array.from(rt.requests.entries());
+    const prevSeq = rt.seq;
+    const prevAutoAccept = rt.autoAccept;
+    const prevActive = rt.activeDownloads ? Array.from(rt.activeDownloads) : [];
+    const mkShare = (): any => ({startedAt: Date.now(), totalBytes: 0, pinRequired: false, files: [], allowedRoots: []});
+    const reset = (): void => {
+        rt.share = mkShare();
+        rt.sessions.clear();
+        rt.requests.clear();
+        rt.seq = 0;
+        rt.autoAccept = true;
+        resetLanTempPinFailures();
+    };
+    const invoke = async (plugin: any, path: string, search: string, headers: any = {}): Promise<{status: number; data: any}> => {
+        let got: {status: number; data: any} = {status: 0, data: null};
+        const req: any = {method: "POST", headers, socket: {remoteAddress: "192.168.78.10"}};
+        const json = (_res: any, status: number, data: any): void => { got = {status, data}; };
+        await handleLocalSendRequest(plugin, req, {} as any, path, new URLSearchParams(search), {json} as any);
+        return got;
+    };
+    const plugin: any = {config: {lanTempLocalSendCompat: true, lanTempWebShareEnabled: false, lanTempReceiveEnabled: true, lanTempReceivePin: "2468", lanTempWebShareDownloadAutoAccept: true}};
+    const dlPath = "/api/localsend/v2/prepare-download";
+    const upPath = "/api/localsend/v2/prepare-upload";
+    try {
+        reset();
+        const lead = await invoke(plugin, dlPath, "pin=%202468");
+        map.padded_leading_pin_rejected = lead.status === 401 && lead.data?.error === "Invalid PIN";
+
+        reset();
+        const trail = await invoke(plugin, upPath, "pin=2468%20");
+        map.padded_trailing_pin_rejected = trail.status === 401 && trail.data?.error === "Invalid PIN";
+
+        reset();
+        const exact = await invoke(plugin, dlPath, "pin=2468");
+        map.exact_pin_accepted = exact.status === 200 && typeof exact.data?.sessionId === "string" && rt.sessions.get(exact.data.sessionId)?.ip === "192.168.78.10";
+
+        reset();
+        const empty = await invoke(plugin, upPath, "pin=");
+        map.empty_pin_query_rejected_invalid = empty.status === 401 && empty.data?.error === "Invalid PIN";
+
+        reset();
+        const e1 = await invoke(plugin, upPath, "pin=");
+        const e2 = await invoke(plugin, upPath, "pin=");
+        const e3 = await invoke(plugin, upPath, "pin=");
+        const e4 = await invoke(plugin, dlPath, "pin=2468");
+        map.empty_pin_counts_toward_limit = [e1, e2, e3].every(r => r.status === 401 && r.data?.error === "Invalid PIN")
+            && e4.status === 429 && e4.data?.error === "Too many requests";
+
+        reset();
+        const m1 = await invoke(plugin, dlPath, "");
+        const m2 = await invoke(plugin, dlPath, "");
+        const m3 = await invoke(plugin, dlPath, "");
+        const m4 = await invoke(plugin, dlPath, "pin=2468");
+        map.missing_pin_does_not_increment_limit = [m1, m2, m3].every(r => r.status === 401 && r.data?.error === "PIN required")
+            && m4.status === 200 && typeof m4.data?.sessionId === "string";
+
+        reset();
+        await invoke(plugin, upPath, "pin=0000");
+        await invoke(plugin, upPath, "pin=0000");
+        const p3 = await invoke(plugin, upPath, "pin=%202468");
+        const p4 = await invoke(plugin, dlPath, "pin=2468");
+        map.padded_pin_counts_toward_limit = p3.status === 401 && p3.data?.error === "Invalid PIN"
+            && p4.status === 429 && p4.data?.error === "Too many requests";
+
+        reset();
+        const pin32 = "A".repeat(32);
+        const pin33 = "A".repeat(33);
+        const longPlugin: any = {config: {lanTempLocalSendCompat: true, lanTempWebShareEnabled: false, lanTempReceiveEnabled: true, lanTempReceivePin: pin32, lanTempWebShareDownloadAutoAccept: true}};
+        const over = await invoke(longPlugin, upPath, "pin=" + pin33);
+        const exact32 = await invoke(longPlugin, dlPath, "pin=" + pin32);
+        map.overlong_pin_not_sliced = over.status === 401 && over.data?.error === "Invalid PIN"
+            && exact32.status === 200 && typeof exact32.data?.sessionId === "string";
+
+        reset();
+        await invoke(plugin, upPath, "pin=0000");
+        await invoke(plugin, upPath, "pin=0000");
+        const okReset1 = await invoke(plugin, dlPath, "pin=2468");
+        const afterResetWrong = await invoke(plugin, upPath, "pin=0000");
+        const okReset2 = await invoke(plugin, dlPath, "pin=2468");
+        map.exact_pin_resets_failure_counter = okReset1.status === 200 && afterResetWrong.status === 401 && afterResetWrong.data?.error === "Invalid PIN"
+            && okReset2.status === 200;
+
+        reset();
+        const hPad = await invoke(plugin, upPath, "", {"x-localsend-pin": " 2468"});
+        reset();
+        const hExact = await invoke(plugin, dlPath, "", {"x-localsend-pin": "2468"});
+        map.header_pin_compared_verbatim = hPad.status === 401 && hPad.data?.error === "Invalid PIN"
+            && hExact.status === 200 && typeof hExact.data?.sessionId === "string";
     } catch (e: any) {
         map.hook_exception = false;
     } finally {
@@ -16076,8 +16228,8 @@ export async function handleLocalSendRequest(
     }
 
     if (method === "POST" && pathname === "/api/localsend/v2/prepare-upload") {
-        const pin = normalizeLanTempPin(localSendQueryLast(query, "pin") || req.headers["x-localsend-pin"] || "");
-        const pinErr = authorizeLanTempWebSharePin(plugin, req, res, pin, remoteAddr);
+        // 0.6.777：v2 prepare-upload 按 check_pin 精确比较原始 pin，不再 trim/截断 query 或 header 凭证。
+        const pinErr = authorizeLocalSendV2Pin(plugin, req, query, res, remoteAddr);
         if (pinErr) {
             const wire = localSendV2PinWireError(pinErr, query, req)!;
             json(res, wire.status, {error: wire.error, pinRequired: wire.pinRequired});

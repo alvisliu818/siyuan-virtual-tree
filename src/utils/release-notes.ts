@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.777",
+        title: "v2 PIN 原始值精确校验",
+        body: [
+            "- 参考 LocalSend http/server/common/pin.rs check_pin（复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 均无新增可迁移提交）：pin 查询值按原始字符串与所需 PIN 精确比较并由 check_pin 归属失败计数；空串属于已提供错误凭证且计入失败次数，缺失 pin 返回 PIN required 且不累计，错误累计 3 次后返回 429 Too many requests，成功清空失败计数",
+            "- 修复：新增 authorizeLocalSendV2Pin，统一用于 v2 prepare-download 与 prepare-upload，替换先 normalizeLanTempPin 再校验的流程；带首尾空白的 PIN 不再通过、空 pin= 不再绕过失败计数、超长 PIN 不再按 32 字符截断匹配；保留 x-localsend-pin 请求头在 query 缺省时的回退（同样原样比较）与已有网页互传会话 Cookie 在未携带 pin 时复用",
+            "- 测试钩子：新增 lanTempPinExact0777ForTestHook（两端共用 10 项：padded_leading_pin_rejected、padded_trailing_pin_rejected、exact_pin_accepted、empty_pin_query_rejected_invalid、empty_pin_counts_toward_limit、missing_pin_does_not_increment_limit、padded_pin_counts_toward_limit、overlong_pin_not_sliced、exact_pin_resets_failure_counter、header_pin_compared_verbatim）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.776",
         title: "prepare_download 仅复用已接受会话",
         body: [

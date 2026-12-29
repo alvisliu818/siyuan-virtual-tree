@@ -665,6 +665,7 @@ import {
     lanTempCancelPriority0774ForTest,
     lanTempSessionIdExact0775ForTest,
     lanTempPrepareDownloadReuse0776ForTest,
+    lanTempPinExact0777ForTest,
     lanTempEmptyChecksum0773ForTest,
     lanTempUploadFailureWire0772ForTest,
     lanTempQueryLast0771ForTest,
@@ -15268,6 +15269,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const map = await lanTempPrepareDownloadReuse0776ForTest();
         const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
         return {ok: checks.length === 8 && checks.every(c => c.pass), checks};
+    }
+    /** 测试用：0.6.777 LocalSend v2 PIN 原始值精确校验。 */
+    async lanTempPinExact0777ForTestHook(): Promise<any> {
+        const map = await lanTempPinExact0777ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length === 10 && checks.every(c => c.pass), checks};
     }
     async lanTempEmptyChecksum0773ForTestHook(): Promise<any> {
         const map = lanTempEmptyChecksum0773ForTest();
