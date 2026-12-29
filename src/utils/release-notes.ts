@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.797",
+        title: "忽略规则字符类对齐 gobwas/glob 语义",
+        body: [
+            "- 参考 Syncthing lib/ignore/ignore.go 使用的 github.com/gobwas/glob（本地 calmh/glob 0.0.0-20220615080505-1d823af5017b）syntax/lexer 与 syntax/ast/parser：字符类仅紧邻 [ 的 ! 表示否定，^ 是普通字符，整个主体为 单码点-单码点 时才按范围处理，类内反斜杠转义解码为字面字符；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 无新增可迁移代码提交",
+            "- 修复：src/api/lan-sync.ts 的 globToRegExpSource 字符类分支此前把 [^a] 当作正则否定（误忽略 b.txt）、把 [!0-9] 以外的 ^ 类当取反，并把类内转义反斜杠保留成额外成员（[\\!a] 误匹配反斜杠文件名）；现按 gobwas/glob 词法解析：仅首字符 ! 取反，^ 开头不再取反，单码点-单码点才编译为范围，其余按字面字符列表并解码 \\!、\\^、\\] 与 \\- 反斜杠转义",
+            "- 行为：[^a].txt 只匹配 ^.txt 与 a.txt，不匹配 b.txt；[^a-z].txt 按字面列表匹配 ^、a、-、z 而不匹配 b/m；[!a].txt、[!0-9].txt 取反保持；[a-z]、[0-9]、[😀-😇] 等单范围与 Unicode 码点匹配保持；大小写折叠 (?i)[^A] 仍按 ^ 字面量匹配；首条命中、CanSkipDir、尾部 / 目录子树与 inspect 原始文本保持",
+            "- 测试钩子：新增 lanSyncIgnoreClassCaret0797ForTestHook（两端各 10 项：caret_not_negated_class_matches_caret_and_listed、caret_before_range_treated_as_literal_list、caret_multi_member_literal_list、casefold_caret_stays_literal_after_lowering、exclamation_prefix_still_negates_class、escaped_exclamation_is_literal_in_class、escaped_caret_is_literal_without_backslash_member、escaped_close_bracket_is_literal_member、escaped_hyphen_is_literal_not_range、inspect_and_anchored_paths_preserve_raw）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有忽略规则加载/扫描/匹配、Unicode 码点通配、首条命中、CanSkipDir、XattrFilter、局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.796",
         title: "忽略规则尾斜杠只匹配目录子树",
         body: [

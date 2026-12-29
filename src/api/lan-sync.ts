@@ -2226,27 +2226,59 @@ function globToRegExpSource(pattern: string): string {
             } else if (ch === "?") {
                 re += "[^/]";
             } else if (ch === "[") {
-                // 字符类：支持范围 [0-9]、否定 [!0-9]/[^0-9]，跳过转义字符后再找闭合 ]
+                // 字符类：对齐 Syncthing 使用的 gobwas/glob 语义。
+                // 仅紧邻 [ 的 ! 表示否定；^ 是普通字符（不是正则否定），且仅在
+                // 整个主体是“单码点 - 单码点”时按范围处理，其余按字面字符列表，
+                // 反斜杠转义在字符类内解码为字面字符。
                 let j = i + 1;
-                if (pat[j] === "!" || pat[j] === "^") j++;
-                if (pat[j] === "]") j++;
-                while (j < pat.length && pat[j] !== "]") {
-                    if (pat[j] === "\\") j++;
+                let neg = false;
+                if (pat[j] === "!") {
+                    neg = true;
                     j++;
                 }
-                if (j >= pat.length) {
+                let scan = j;
+                let closed = false;
+                while (scan < pat.length) {
+                    if (pat[scan] === "\\") {
+                        scan += 2;
+                        continue;
+                    }
+                    if (pat[scan] === "]") {
+                        closed = true;
+                        break;
+                    }
+                    scan++;
+                }
+                if (!closed) {
                     re += "\\[";
                     continue;
                 }
-                let body = pat.slice(i + 1, j);
-                let neg = false;
-                if (body.startsWith("!") || body.startsWith("^")) {
-                    neg = true;
-                    body = body.slice(1);
+                const rawBody = pat.slice(j, scan);
+                const runes: string[] = [];
+                for (let k = 0; k < rawBody.length;) {
+                    let rune: string;
+                    if (rawBody[k] === "\\" && k + 1 < rawBody.length) {
+                        const cp = rawBody.codePointAt(k + 1);
+                        rune = cp === undefined ? "" : String.fromCodePoint(cp);
+                        k += 1 + rune.length;
+                    } else {
+                        const cp = rawBody.codePointAt(k);
+                        rune = cp === undefined ? "" : String.fromCodePoint(cp);
+                        k += rune.length || 1;
+                    }
+                    if (rune) runes.push(rune);
                 }
-                body = body.replace(/\\/g, "\\\\").replace(/\]/g, "\\]");
-                re += `[${neg ? "^" : ""}${body || "\\s\\S"}]`;
-                i = j;
+                const escapeClassRune = (rune: string): string => rune.replace(/[\\\]\[^-]/g, "\\$&");
+                const plainCodePoints = !rawBody.includes("\\") ? Array.from(rawBody) : [];
+                const isRange = plainCodePoints.length === 3 && plainCodePoints[1] === "-";
+                let bodySource: string;
+                if (isRange) {
+                    bodySource = `${escapeClassRune(plainCodePoints[0])}-${escapeClassRune(plainCodePoints[2])}`;
+                } else {
+                    bodySource = runes.map(escapeClassRune).join("") || "\\s\\S";
+                }
+                re += `[${neg ? "^" : ""}${bodySource}]`;
+                i = scan;
             } else if (ch === "\\") {
                 if (i + 1 < pat.length) {
                     re += escapeRegex(pat[i + 1]);
@@ -31497,6 +31529,123 @@ export async function lanSyncIgnoreTrailingSlash0796ForTest(): Promise<any> {
             };
             rec("trailing_slash_matches_go_test_issue3639_matrix",
                 r.bar === true && r.foo === false && r.dir === true && r.ext === false, r);
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+/** 0.6.797：忽略规则字符类对齐 gobwas/glob：^ 不是否定、仅 ! 前缀否定，反斜杠在类内解码为字面字符。 */
+export async function lanSyncIgnoreClassCaret0797ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const detail = (raw: string, rel: string, isDir = false) => compileSyncthingIgnoreDetail(raw)(rel, isDir);
+    const ins = (raw: string, rel: string, isDir = false) => inspectLanIgnorePath(raw, rel, isDir);
+    try {
+        {
+            const r = {
+                caret: detail("[^a].txt", "^.txt").ignored,
+                listedA: detail("[^a].txt", "a.txt").ignored,
+                otherB: detail("[^a].txt", "b.txt").ignored,
+                otherM: detail("[^a].txt", "m.txt").ignored,
+            };
+            rec("caret_not_negated_class_matches_caret_and_listed",
+                r.caret === true && r.listedA === true && r.otherB === false && r.otherM === false, r);
+        }
+        {
+            const r = {
+                caret: detail("[^a-z].txt", "^.txt").ignored,
+                a: detail("[^a-z].txt", "a.txt").ignored,
+                z: detail("[^a-z].txt", "z.txt").ignored,
+                dash: detail("[^a-z].txt", "-.txt").ignored,
+                b: detail("[^a-z].txt", "b.txt").ignored,
+                m: detail("[^a-z].txt", "m.txt").ignored,
+            };
+            rec("caret_before_range_treated_as_literal_list",
+                r.caret === true && r.a === true && r.z === true && r.dash === true && r.b === false && r.m === false, r);
+        }
+        {
+            const r = {
+                caret: detail("[^ab]", "^").ignored,
+                a: detail("[^ab]", "a").ignored,
+                b: detail("[^ab]", "b").ignored,
+                c: detail("[^ab]", "c").ignored,
+            };
+            rec("caret_multi_member_literal_list", r.caret === true && r.a === true && r.b === true && r.c === false, r);
+        }
+        {
+            const r = {
+                caret: detail("(?i)[^A].txt", "^.txt").ignored,
+                lower: detail("(?i)[^A].txt", "a.txt").ignored,
+                upper: detail("(?i)[^A].txt", "A.txt").ignored,
+                other: detail("(?i)[^A].txt", "b.txt").ignored,
+            };
+            rec("casefold_caret_stays_literal_after_lowering",
+                r.caret === true && r.lower === true && r.upper === true && r.other === false, r);
+        }
+        {
+            const r = {
+                other: detail("[!a].txt", "b.txt").ignored,
+                listed: detail("[!a].txt", "a.txt").ignored,
+                caret: detail("[!a].txt", "^.txt").ignored,
+                digit: detail("[!0-9].txt", "5.txt").ignored,
+                letter: detail("[!0-9].txt", "x.txt").ignored,
+            };
+            rec("exclamation_prefix_still_negates_class",
+                r.other === true && r.listed === false && r.caret === true && r.digit === false && r.letter === true, r);
+        }
+        {
+            const r = {
+                bang: detail("[\\!a].txt", "!.txt").ignored,
+                a: detail("[\\!a].txt", "a.txt").ignored,
+                b: detail("[\\!a].txt", "b.txt").ignored,
+                backslash: detail("[\\!a].txt", "\\" + ".txt").ignored,
+            };
+            rec("escaped_exclamation_is_literal_in_class",
+                r.bang === true && r.a === true && r.b === false && r.backslash === false, r);
+        }
+        {
+            const r = {
+                caret: detail("[\\^a].txt", "^.txt").ignored,
+                a: detail("[\\^a].txt", "a.txt").ignored,
+                b: detail("[\\^a].txt", "b.txt").ignored,
+                backslash: detail("[\\^a].txt", "\\" + ".txt").ignored,
+            };
+            rec("escaped_caret_is_literal_without_backslash_member",
+                r.caret === true && r.a === true && r.b === false && r.backslash === false, r);
+        }
+        {
+            const r = {
+                bracket: detail("[\\]a].txt", "].txt").ignored,
+                a: detail("[\\]a].txt", "a.txt").ignored,
+                b: detail("[\\]a].txt", "b.txt").ignored,
+                backslash: detail("[\\]a].txt", "\\" + ".txt").ignored,
+            };
+            rec("escaped_close_bracket_is_literal_member",
+                r.bracket === true && r.a === true && r.b === false && r.backslash === false, r);
+        }
+        {
+            const r = {
+                a: detail("[a\\-c].txt", "a.txt").ignored,
+                dash: detail("[a\\-c].txt", "-.txt").ignored,
+                c: detail("[a\\-c].txt", "c.txt").ignored,
+                b: detail("[a\\-c].txt", "b.txt").ignored,
+            };
+            rec("escaped_hyphen_is_literal_not_range",
+                r.a === true && r.dash === true && r.c === true && r.b === false, r);
+        }
+        {
+            const raw = "[^a].txt";
+            const yes = ins(raw, "a.txt");
+            const no = ins(raw, "b.txt");
+            const anchoredNo = detail("/[^a].txt", "b.txt").ignored;
+            const child = detail("[^a].txt/", "a.txt/x").ignored;
+            const childNo = detail("[^a].txt/", "b.txt/x").ignored;
+            rec("inspect_and_anchored_paths_preserve_raw",
+                yes.ignored === true && yes.matched?.raw === raw && no.ignored === false && no.matched === null
+                && anchoredNo === false && child === true && childNo === false,
+                {yes, no, anchoredNo, child, childNo});
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));
