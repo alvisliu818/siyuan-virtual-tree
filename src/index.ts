@@ -721,6 +721,7 @@ import {
     lanTempTlsErrorDetail0822ForTest,
     lanTempOversizeClose0828ForTest,
     lanTempFilenameRules0842ForTest,
+    lanTempNoClobberCommit0843ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15646,6 +15647,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const h = await lanTempFilenameRules0842ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 4 && checks.every((c: any) => c.pass === true), checks};
+    }
+    async lanTempNoClobberCommit0843ForTestHook(): Promise<any> {
+        /** 测试用：0.6.843 参考 LocalSend create_unique/create_new，无覆盖接收落盘原子占位防并发同名互相覆盖。 */
+        const h = await lanTempNoClobberCommit0843ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 5 && checks.every((c: any) => c.pass === true), checks};
     }
     async lanSyncIgnorePathPlatform0801ForTestHook(): Promise<any> {
         /** 测试用：0.6.801 Syncthing Matcher.Match 根路径 "." 不参与匹配，反斜杠按平台视作/不视作路径分隔符。 */

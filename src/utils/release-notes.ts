@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.843",
+        title: "无覆盖接收落盘原子占位",
+        body: [
+            "参考 LocalSend create_unique/create_new 语义，修复并发同名接收在非覆盖模式下的落盘竞态：目标选择与 finalize 之间存在异步间隔，多个上传可能选中同一尚未存在的目标，POSIX 上 rename 会静默覆盖先到文件。现在先以 link(part, dest) 原子创建硬链接占位，遇到 EEXIST 按 withCount 规则递增为 name (1).ext、name (2).ext 并重试，成功后移除暂存分片；不支持硬链接的文件系统退回 copyFile(COPYFILE_EXCL) 或检查后 rename；覆盖模式沿用原 rename/删除重试语义",
+            "实现：src/api/lan-sync-temp.ts 新增 commitTempFileIntoPlaceAsync，临时接收分片落盘、第三方互传上传落盘与共享下载落盘三处统一改为调用该助手；落盘后会话 savedFiles/历史/保存目录记录使用最终防冲突路径；src/index.ts 新增汇总钩子 lanTempNoClobberCommit0843ForTestHook",
+            "测试与范围：新增 lanTempNoClobberCommit0843ForTest（5 项：已有目标改名为 (1) 不覆盖、连续冲突递增 (2)、并发同一目标两路内容均保留且路径不同、覆盖模式仍替换原路径、无硬链接 copyFile(COPYFILE_EXCL) 与纯同步回退）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.842",
         title: "按目标平台清理文件名",
         body: [

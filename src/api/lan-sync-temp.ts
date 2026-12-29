@@ -4932,6 +4932,75 @@ function moveIntoPlaceAbs(partAbs: string, destAbs: string, overwrite: boolean, 
     }
 }
 
+/**
+ * 0.6.843：无覆盖接收落盘原子占位（参考 LocalSend 0b4639ad 的 create_unique / create_new 语义）。
+ * pickDestination 在并发上传之间不是原子操作：两个同名文件可能都选中同一目标，随后非覆盖 rename 在 POSIX 上会直接覆盖先到文件。
+ * 这里先用 link(part, dest) 原子创建硬链接占位（EEXIST 时按 ` (N)` 递增候选名重试，与 withCount 一致），再移除分片；
+ * 文件系统不支持硬链接时退回 copyFile(COPYFILE_EXCL) 或检查后 rename。覆盖模式仍沿用原 rename/删除重试实现。
+ */
+async function commitTempFileIntoPlaceAsync(
+    fs: any,
+    partAbs: string,
+    dest: {abs: string; rel: string; overwrite: boolean},
+    pathMod: any,
+): Promise<{abs: string; rel: string; overwrite: boolean}> {
+    if (dest.overwrite) {
+        await moveIntoPlaceAsync(fs, partAbs, dest.abs, true);
+        return dest;
+    }
+    const promises = fs?.promises;
+    const copyExcl = Number(fs?.constants?.COPYFILE_EXCL) || 1;
+    const slash = dest.rel.lastIndexOf("/");
+    const dirRel = slash >= 0 ? dest.rel.slice(0, slash + 1) : "";
+    const baseName = slash >= 0 ? dest.rel.slice(slash + 1) : dest.rel;
+    let candidateAbs = dest.abs;
+    let candidateRel = dest.rel;
+    for (let n = 0; n < 100000; n++) {
+        if (n > 0) {
+            candidateRel = `${dirRel}${lanTempNameWithCount(baseName, n)}`;
+            candidateAbs = pathMod.join(pathMod.dirname(dest.abs), `${lanTempNameWithCount(baseName, n)}`);
+        }
+        let placed = false;
+        let collision = false;
+        if (promises && typeof promises.link === "function") {
+            try {
+                await promises.link(partAbs, candidateAbs);
+                placed = true;
+            } catch (e: any) {
+                if (e?.code === "EEXIST") collision = true;
+                else if (!["EPERM", "ENOSYS", "EOPNOTSUPP", "ENOTSUP", "EXDEV", "EINVAL", "ERR_INVALID_ARG_TYPE"].includes(String(e?.code || ""))) throw e;
+            }
+            if (placed) {
+                // 目标已原子出现；分片只是同 inode 的另一条链接，移除失败留给暂存目录清理兜底。
+                try { await removeLanTempPartAsync(fs, partAbs); } catch { /* 忽略 */ }
+            }
+        }
+        if (!placed && !collision && promises && typeof promises.copyFile === "function") {
+            try {
+                await promises.copyFile(partAbs, candidateAbs, copyExcl);
+                placed = true;
+                try { await removeLanTempPartAsync(fs, partAbs); } catch { /* 忽略 */ }
+            } catch (e: any) {
+                if (e?.code === "EEXIST") collision = true;
+                else if (!["EPERM", "ENOSYS", "EOPNOTSUPP", "ENOTSUP", "EXDEV", "EINVAL", "ERR_INVALID_ARG_TYPE", "EISDIR"].includes(String(e?.code || ""))) throw e;
+            }
+        }
+        if (!placed && !collision) {
+            if (await lanTempLstatExistsAsync(fs, candidateAbs)) collision = true;
+            else {
+                await moveIntoPlaceAsync(fs, partAbs, candidateAbs, false);
+                placed = true;
+            }
+        }
+        if (placed) {
+            dest.abs = candidateAbs;
+            dest.rel = candidateRel;
+            return dest;
+        }
+    }
+    throw new Error("同名文件过多，无法保存");
+}
+
 // ===== LocalSend 文件时间戳元数据（参考 LocalSend b13bbeb3 fix: timestamp handling on Android / ff2995c9 nanosec metadata） =====
 // 发送端 metadata 同时携带 modified / accessed（RFC3339，保留至纳秒的原始精度）；
 // 接收端严格按 RFC3339 解析，非法或缺时区的时间戳忽略，文件写完后再按纳秒级时间回写（失败不影响落盘）。
@@ -10329,7 +10398,7 @@ export async function handleLanTempRequest(
                     json(res, 409, {error: "Transfer cancelled", status: state.status});
                     return;
                 }
-                await moveIntoPlaceAsync(fs, partAbs, dest.abs, dest.overwrite);
+                await commitTempFileIntoPlaceAsync(fs, partAbs, dest, pathMod);
                 await applyTempMtimeAsync(fs, dest.abs, entry.mtimeMs, entry.atimeMs, entry.mtimeNs, entry.atimeNs);
                 // 0.6.725：落盘改名/时间回写期间会话被取消或裁剪时，不再追加 savedFiles/doneFiles，也不覆盖终态。
                 if (isTempUploadSessionDead(state)) {
@@ -18005,7 +18074,7 @@ export async function handleLocalSendRequest(
                 respondIfOpen(409, {error: "Transfer cancelled"});
                 return;
             }
-            await moveIntoPlaceAsync(fs, partAbs, dest.abs, dest.overwrite);
+            await commitTempFileIntoPlaceAsync(fs, partAbs, dest, pathMod);
             await applyTempMtimeAsync(fs, dest.abs, entry.mtimeMs, entry.atimeMs, entry.mtimeNs, entry.atimeNs);
             // 0.6.725：改名与时间回写也是 await；落盘后若会话在改名期间被取消/过期/裁剪，不得再把已取消会话写成进度/完成。
             if (await discardCancelledUpload()) {
@@ -23674,7 +23743,7 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
                 if (!tempDownloadFinalizeCanProceed(settled, signal)) return;
                 await lanTempAssertNativePathWithinRootAsync(receiveDir, partAbs, "下载临时文件", fs, pathMod);
                 if (!tempDownloadFinalizeCanProceed(settled, signal)) return;
-                await moveIntoPlaceAsync(fs, partAbs, dest.abs, dest.overwrite);
+                await commitTempFileIntoPlaceAsync(fs, partAbs, dest, pathMod);
                 if (!tempDownloadFinalizeCanProceed(settled, signal)) return;
                 await applyTempMtimeAsync(fs, dest.abs, opts.mtimeMs, opts.atimeMs, opts.mtimeNs, opts.atimeNs);
                 if (!tempDownloadFinalizeCanProceed(settled, signal)) return;
@@ -29684,4 +29753,151 @@ export function lanTempFilenameRules0842ForTest(): any {
         rec("receive_path_drops_dot_segments_and_single_name_validation_follows_rules", false, String(e?.stack || e));
     }
     return {ok: checks.length === 4 && checks.every(c => c.pass === true), checks};
+}
+
+/** 0.6.843 自检：无覆盖接收落盘原子占位，并发同名不覆盖先到文件，覆盖模式与无硬链接/同步回退保持原语义。 */
+export async function lanTempNoClobberCommit0843ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const req = getNativeRequire();
+    const memo = new Map<string, any>();
+    const normalize = (p: any): string => String(p).replace(/\\/g, "/").replace(/\/+/g, "/");
+    const virtualErr = (code: string): any => Object.assign(new Error(code), {code});
+    const vGet = (p: any): any => { const k = normalize(p); if (!memo.has(k)) throw virtualErr("ENOENT"); return memo.get(k); };
+    const virtualPromises: any = {
+        link: async (a: any, b: any) => {
+            const dst = normalize(b);
+            if (memo.has(dst)) throw virtualErr("EEXIST");
+            memo.set(dst, vGet(a));
+        },
+        copyFile: async (a: any, b: any, flags: any) => {
+            const dst = normalize(b);
+            if ((Number(flags) & 1) && memo.has(dst)) throw virtualErr("EEXIST");
+            memo.set(dst, vGet(a));
+        },
+        rm: async (p: any) => { memo.delete(normalize(p)); },
+        lstat: async (p: any) => { vGet(p); return {isFile: () => true, isDirectory: () => false, mode: 0o600}; },
+        stat: async (p: any) => { vGet(p); return {mode: 0o600}; },
+        chmod: async () => { /* 虚拟文件系统无需权限位 */ },
+        rename: async (a: any, b: any) => { const v = vGet(a); memo.set(normalize(b), v); memo.delete(normalize(a)); },
+    };
+    const virtualFs: any = {
+        constants: {COPYFILE_EXCL: 1},
+        promises: virtualPromises,
+        mkdtempSync: (prefix: any) => `${prefix}virtual`,
+        writeFileSync: (p: any, c: any) => { memo.set(normalize(p), String(c)); },
+        readFileSync: (p: any, enc?: any) => {
+            const v = vGet(p);
+            return enc === "utf8" ? String(v) : v;
+        },
+        existsSync: (p: any) => memo.has(normalize(p)),
+        lstatSync: (p: any) => { vGet(p); return {isFile: () => true, isDirectory: () => false, mode: 0o600}; },
+        renameSync: (a: any, b: any) => { const v = vGet(a); memo.set(normalize(b), v); memo.delete(normalize(a)); },
+        rmSync: (p: any) => { memo.delete(normalize(p)); },
+    };
+    const virtualPath: any = {
+        join: (...parts: any[]) => normalize(parts.filter((x: any) => x !== undefined && x !== null && String(x) !== "").map(String).join("/")),
+        dirname: (p: any) => { const s = normalize(p).replace(/\/+$/, ""); const i = s.lastIndexOf("/"); return i > 0 ? s.slice(0, i) : (i === 0 ? "/" : "."); },
+    };
+    const fs: any = req ? req("fs") : virtualFs;
+    const pathMod: any = req ? req("path") : virtualPath;
+    const os: any = req ? req("os") : {tmpdir: () => "/virtual-tmp"};
+    let tmp = "";
+    try {
+        tmp = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-noclobber-0843-"));
+        const original = pathMod.join(tmp, "report.txt");
+        fs.writeFileSync(original, "OLD");
+        const part1 = pathMod.join(tmp, "part-1.tmp");
+        fs.writeFileSync(part1, "NEW-1");
+        const dest1 = {abs: original, rel: "report.txt", overwrite: false};
+        await commitTempFileIntoPlaceAsync(fs, part1, dest1, pathMod);
+        const moved1 = pathMod.join(tmp, "report (1).txt");
+        rec("link_exclusive_renames_collision_without_overwrite",
+            dest1.rel === "report (1).txt" && dest1.abs === moved1
+            && fs.readFileSync(original, "utf8") === "OLD"
+            && fs.readFileSync(moved1, "utf8") === "NEW-1"
+            && !fs.existsSync(part1),
+            {rel: dest1.rel, original: fs.readFileSync(original, "utf8"), moved: fs.readFileSync(moved1, "utf8"), partGone: !fs.existsSync(part1)});
+
+        const part2 = pathMod.join(tmp, "part-2.tmp");
+        fs.writeFileSync(part2, "NEW-2");
+        const dest2 = {abs: original, rel: "report.txt", overwrite: false};
+        await commitTempFileIntoPlaceAsync(fs, part2, dest2, pathMod);
+        const moved2 = pathMod.join(tmp, "report (2).txt");
+        rec("successive_collisions_increment_count",
+            dest2.rel === "report (2).txt" && dest2.abs === moved2
+            && fs.readFileSync(original, "utf8") === "OLD"
+            && fs.readFileSync(moved1, "utf8") === "NEW-1"
+            && fs.readFileSync(moved2, "utf8") === "NEW-2" && !fs.existsSync(part2),
+            {rel: dest2.rel, contents: [original, moved1, moved2].map(p => fs.readFileSync(p, "utf8")), partGone: !fs.existsSync(part2)});
+
+        const raceBase = pathMod.join(tmp, "race.txt");
+        const raceA = pathMod.join(tmp, "race-a.tmp");
+        const raceB = pathMod.join(tmp, "race-b.tmp");
+        fs.writeFileSync(raceA, "AAA");
+        fs.writeFileSync(raceB, "BBB");
+        const raceDestA = {abs: raceBase, rel: "race.txt", overwrite: false};
+        const raceDestB = {abs: raceBase, rel: "race.txt", overwrite: false};
+        await Promise.all([
+            commitTempFileIntoPlaceAsync(fs, raceA, raceDestA, pathMod),
+            commitTempFileIntoPlaceAsync(fs, raceB, raceDestB, pathMod),
+        ]);
+        const raceNames = [raceDestA.rel, raceDestB.rel];
+        const raceContents = [raceDestA.abs, raceDestB.abs].map(p => fs.readFileSync(p, "utf8")).sort();
+        rec("concurrent_same_destination_never_loses_content",
+            new Set(raceNames).size === 2 && raceNames.includes("race.txt") && raceNames.includes("race (1).txt")
+            && raceContents.length === 2 && raceContents[0] === "AAA" && raceContents[1] === "BBB"
+            && !fs.existsSync(raceA) && !fs.existsSync(raceB),
+            {raceNames, raceContents});
+
+        const over = pathMod.join(tmp, "overwrite.txt");
+        fs.writeFileSync(over, "OLD");
+        const overPart = pathMod.join(tmp, "overwrite.tmp");
+        fs.writeFileSync(overPart, "REPLACED");
+        const overDest = {abs: over, rel: "overwrite.txt", overwrite: true};
+        await commitTempFileIntoPlaceAsync(fs, overPart, overDest, pathMod);
+        rec("overwrite_true_replaces_same_path",
+            overDest.rel === "overwrite.txt" && overDest.abs === over
+            && fs.readFileSync(over, "utf8") === "REPLACED" && !fs.existsSync(overPart),
+            {rel: overDest.rel, content: fs.readFileSync(over, "utf8"), partGone: !fs.existsSync(overPart)});
+
+        const noLinkBase = pathMod.join(tmp, "nolink.txt");
+        fs.writeFileSync(noLinkBase, "OLD");
+        const noLinkPart = pathMod.join(tmp, "nolink.tmp");
+        fs.writeFileSync(noLinkPart, "COPY");
+        const noLinkFs = {
+            constants: fs.constants,
+            lstatSync: fs.lstatSync.bind(fs), renameSync: fs.renameSync.bind(fs), rmSync: fs.rmSync.bind(fs),
+            promises: {
+                copyFile: (...args: any[]) => (fs.promises.copyFile as any)(...args),
+                rm: (...args: any[]) => (fs.promises.rm as any)(...args),
+                lstat: (...args: any[]) => (fs.promises.lstat as any)(...args),
+            },
+        };
+        const noLinkDest = {abs: noLinkBase, rel: "nolink.txt", overwrite: false};
+        await commitTempFileIntoPlaceAsync(noLinkFs, noLinkPart, noLinkDest, pathMod);
+        const syncBase = pathMod.join(tmp, "sync.txt");
+        fs.writeFileSync(syncBase, "OLD");
+        const syncPart = pathMod.join(tmp, "sync.tmp");
+        fs.writeFileSync(syncPart, "SYNC");
+        const syncFs = {
+            lstatSync: fs.lstatSync.bind(fs), renameSync: fs.renameSync.bind(fs), rmSync: fs.rmSync.bind(fs),
+        };
+        const syncDest = {abs: syncBase, rel: "sync.txt", overwrite: false};
+        await commitTempFileIntoPlaceAsync(syncFs, syncPart, syncDest, pathMod);
+        rec("fallback_copy_excl_and_sync_when_link_missing",
+            noLinkDest.rel === "nolink (1).txt" && fs.readFileSync(noLinkBase, "utf8") === "OLD"
+            && fs.readFileSync(noLinkDest.abs, "utf8") === "COPY" && !fs.existsSync(noLinkPart)
+            && syncDest.rel === "sync (1).txt" && fs.readFileSync(syncBase, "utf8") === "OLD"
+            && fs.readFileSync(syncDest.abs, "utf8") === "SYNC" && !fs.existsSync(syncPart),
+            {noLinkRel: noLinkDest.rel, noLinkBase: fs.readFileSync(noLinkBase, "utf8"), noLinkCopy: fs.readFileSync(noLinkDest.abs, "utf8"),
+                syncRel: syncDest.rel, syncBase: fs.readFileSync(syncBase, "utf8"), syncCopy: fs.readFileSync(syncDest.abs, "utf8")});
+    } catch (e: any) {
+        rec("no_clobber_commit_unexpected_error", false, String(e?.stack || e));
+    } finally {
+        try { if (tmp) fs.rmSync(tmp, {recursive: true, force: true}); } catch { /* 忽略 */ }
+    }
+    return {ok: checks.length === 5 && checks.every(c => c.pass === true), checks};
 }
