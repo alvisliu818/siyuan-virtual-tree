@@ -2100,11 +2100,12 @@ export function lanSyncFoldPath(text: string): string {
 }
 
 /**
- * 忽略规则与待匹配路径统一到当前系统的原生 Unicode 规范化形式（参考 Syncthing 605fd6d72）：
- * macOS 文件系统使用 NFD，Windows/Linux/Android 使用 NFC。`.stignore` 里手写的规则通常是 NFC，
- * 而 macOS/Linux 上扫描出的文件名可能是另一种分解形式；两边都按原生形式归一后再编译/匹配，
- * 避免出现「文件名肉眼看一样但规则不生效」的假阴性（保留原始规则文本用于展示，不改写文件本身）。
- */
+ * 忽略规则与待匹配路径统一到当前系统的原生 Unicode 规范化形式（参考 Syncthing 605fd6d72 与
+ * nativeUnicodeNorm：build.IsDarwin || build.IsIOS 使用 NFD，其它平台使用 NFC）。
+ * `.stignore` 里手写的规则通常是 NFC，而 macOS/iOS 上扫描出的文件名可能是 NFD 分解形式；
+ * 两边都按原生形式归一后再编译/匹配，避免出现「文件名肉眼看一样但规则不生效」的假阴性
+ * （保留原始规则文本用于展示，不改写文件本身）。 */
+
 export function normalizeLanIgnoreUnicode(value: unknown, platform?: string): string {
     const s = String(value ?? "");
     if (!s) return s;
@@ -2113,7 +2114,7 @@ export function normalizeLanIgnoreUnicode(value: unknown, platform?: string): st
         try { p = String((globalThis as any)?.process?.platform || "").toLowerCase(); } catch { p = ""; }
     }
     try {
-        return p === "darwin" ? s.normalize("NFD") : s.normalize("NFC");
+        return (p === "darwin" || p === "ios") ? s.normalize("NFD") : s.normalize("NFC");
     } catch {
         return s;
     }
@@ -2378,7 +2379,7 @@ function globToRegExpSource(pattern: string): string {
  *  再按 parseIgnoreFile / parseLine 实际编译的几种形态用 gobwas 兼容 glob 词法与正则编译校验，
  *  使 inspectLanStignore 能把非法规则写入 error（compileLanIgnoreRules 仍对非法规则保持宽松跳过）。 */
 function validateLanStignoreRuleLine(line: string, platform?: string): void {
-    let pattern = normalizeLanIgnoreUnicode(String(line || ""));
+    let pattern = normalizeLanIgnoreUnicode(String(line || ""), platform);
     let seenNeg = false;
     let seenCase = false;
     let seenDeletable = false;
@@ -2482,7 +2483,7 @@ function compileLanIgnoreRules(raw: string, platform?: string): LanIgnoreRule[] 
         // 旧实现用 JavaScript trim 会删掉 BOM，使已经由 inspectLanStignore 保留的 BOM 在真正匹配阶段再次丢失。
         const original = trimStignoreGoSpace(rawLine);
         // 规则文本保留 original 供展示；实际编译前按系统原生 Unicode 形式归一（605fd6d72）。
-        let line = normalizeLanIgnoreUnicode(original);
+        let line = normalizeLanIgnoreUnicode(original, platform);
         if (!line || line.startsWith("//")) continue;
         if (line.startsWith("#escape=") || line.startsWith("#include")) continue;
         let negated = false;
@@ -25514,7 +25515,7 @@ export async function lanSyncIgnoreUnicode0589ForTest(plugin: PluginWithConfig):
     const MTIME = 1700000000000;
     try {
         const hostPlatform = String((globalThis as any)?.process?.platform || "").toLowerCase();
-        const expectedDefault = hostPlatform === "darwin" ? COMPOSED.normalize("NFD") : COMPOSED.normalize("NFC");
+        const expectedDefault = (hostPlatform === "darwin" || hostPlatform === "ios") ? COMPOSED.normalize("NFD") : COMPOSED.normalize("NFC");
         record("native_normalization_platform_forms",
             normalizeLanIgnoreUnicode("e\u0301", "darwin") === "e\u0301"
             && normalizeLanIgnoreUnicode("\u00e9", "darwin") === "e\u0301"
@@ -32940,6 +32941,131 @@ export async function lanSyncIgnoreParseErrorAtomic0806ForTest(): Promise<any> {
             const bad = await loadLanStignoreRules(badFs, "/task");
             rec("load_rules_returns_empty_on_error_and_full_rules_on_success",
                 good === "ok.txt\n*.bak" && bad === "", {good, bad});
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+/** 测试用（0.6.807）：对齐 Syncthing nativeUnicodeNorm（build.IsDarwin || build.IsIOS → NFD，其它 → NFC）
+ *  与 platform 参数在规则归一/校验/编译/匹配全链路透传：
+ *  - normalizeLanIgnoreUnicode 把 ios 也视为 NFD 平台（此前仅 darwin）；
+ *  - validateLanStignoreRuleLine 与 compileLanIgnoreRules 归一规则时显式透传 platform，
+ *    避免显式平台与宿主平台不一致时规则按宿主形式编译、路径按目标平台形式匹配造成 Unicode 分解形式假阴性。 */
+export async function lanSyncIgnoreNativeUnicode0807ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const COMPOSED = "caf\u00e9.txt";
+    const DECOMPOSED = "cafe\u0301.txt";
+    const detail = (raw: string, rel: string, isDir = false, platform?: string) =>
+        compileSyncthingIgnoreDetail(raw, platform)(rel, isDir);
+    const inspectP = (raw: string, rel: string, isDir: boolean, platform: string) =>
+        inspectLanIgnorePath(raw, rel, isDir, platform);
+    try {
+        {
+            const r = {
+                ios: normalizeLanIgnoreUnicode(COMPOSED, "ios"),
+                darwin: normalizeLanIgnoreUnicode(COMPOSED, "darwin"),
+                iosIdem: normalizeLanIgnoreUnicode(DECOMPOSED, "ios"),
+                iosUpper: normalizeLanIgnoreUnicode("CAF\u00c9.TXT", "ios"),
+            };
+            rec("ios_and_darwin_normalize_to_nfd",
+                r.ios === DECOMPOSED && r.darwin === DECOMPOSED && r.iosIdem === DECOMPOSED
+                && r.iosUpper === "CAFE\u0301.TXT", r);
+        }
+        {
+            const r = {
+                win: normalizeLanIgnoreUnicode(DECOMPOSED, "win32"),
+                linux: normalizeLanIgnoreUnicode(DECOMPOSED, "linux"),
+                android: normalizeLanIgnoreUnicode(DECOMPOSED, "android"),
+            };
+            rec("windows_linux_android_normalize_to_nfc",
+                r.win === COMPOSED && r.linux === COMPOSED && r.android === COMPOSED, r);
+        }
+        {
+            const m = compileSyncthingIgnoreDetail(COMPOSED, "ios");
+            const a = m(COMPOSED);
+            const b = m(DECOMPOSED);
+            rec("ios_rule_matches_both_decompositions",
+                a.ignored === true && b.ignored === true
+                && a.matched?.raw === COMPOSED && b.matched?.raw === COMPOSED
+                && a.matched?.line === 1 && b.matched?.line === 1, {a, b});
+        }
+        {
+            const a = detail(COMPOSED, DECOMPOSED, false, "darwin");
+            const b = inspectP(COMPOSED, DECOMPOSED, false, "darwin");
+            const c = detail(DECOMPOSED, COMPOSED, false, "darwin");
+            rec("explicit_darwin_overrides_host_nfc_for_rules",
+                a.ignored === true && a.matched?.raw === COMPOSED
+                && b.ignored === true && b.matched?.raw === COMPOSED
+                && c.ignored === true && c.matched?.raw === DECOMPOSED, {a, b, c});
+        }
+        {
+            const a = detail(DECOMPOSED, COMPOSED, false, "ios");
+            const b = detail(COMPOSED, DECOMPOSED, false, "ios");
+            rec("ios_decomposed_rule_matches_composed_path",
+                a.ignored === true && a.matched?.raw === DECOMPOSED
+                && b.ignored === true && b.matched?.raw === COMPOSED, {a, b});
+        }
+        {
+            const rules = compileLanIgnoreRules("CAF\u00c9.TXT", "ios");
+            const m = compileSyncthingIgnoreDetail("CAF\u00c9.TXT", "ios");
+            const a = m("cafe\u0301.txt");
+            rec("ios_casefold_applies_after_nfd_normalization",
+                rules.length === 1 && rules[0].caseFolded === true && rules[0].raw === "CAF\u00c9.TXT"
+                && a.ignored === true && a.matched?.raw === "CAF\u00c9.TXT",
+                {rules: rules.map(r => ({raw: r.raw, caseFolded: r.caseFolded})), a});
+        }
+        {
+            const m = compileSyncthingIgnoreDetail("!" + COMPOSED + "\n*.txt", "ios");
+            const keep = m(DECOMPOSED);
+            const dirRule = "/" + COMPOSED.replace(".txt", "") + "/";
+            const dirM = compileSyncthingIgnoreDetail(dirRule, "ios");
+            const nested = dirM("cafe\u0301/inner.dat");
+            rec("ios_negation_and_directory_rule_use_nfd",
+                keep.ignored === false && keep.matched?.negated === true && keep.matched?.raw === "!" + COMPOSED
+                && nested.ignored === true && nested.matched?.raw === dirRule, {keep, nested});
+        }
+        {
+            let iosValid = true, darwinValid = true, invalidThrew = false, foldedRangeThrew = false;
+            try {
+                validateLanStignoreRuleLine(COMPOSED, "ios");
+                validateLanStignoreRuleLine("[\u00e9-\u00ea]", "ios");
+            } catch {
+                iosValid = false;
+            }
+            try { validateLanStignoreRuleLine(DECOMPOSED, "darwin"); } catch { darwinValid = false; }
+            try { validateLanStignoreRuleLine("[z-a]", "ios"); } catch { invalidThrew = true; }
+            try { validateLanStignoreRuleLine("[Z-a]", "ios"); } catch { foldedRangeThrew = true; }
+            rec("validation_accepts_platform_parameter_and_foldcase",
+                iosValid && darwinValid && invalidThrew && foldedRangeThrew,
+                {iosValid, darwinValid, invalidThrew, foldedRangeThrew});
+        }
+        {
+            const summaries = listLanIgnoreRuleSummaries(COMPOSED + "\n!" + DECOMPOSED, "ios");
+            const mIos = compileSyncthingIgnoreDetail("Foo", "ios");
+            const mLinux = compileSyncthingIgnoreDetail("Foo", "linux");
+            const iosFirst = mIos("foo").ignored;
+            const linuxAfter = mLinux("foo").ignored;
+            const iosAgain = mIos("foo").ignored;
+            rec("summary_preserves_raw_and_cache_isolated_across_platforms",
+                summaries.length === 2 && summaries[0].raw === COMPOSED && summaries[1].raw === "!" + DECOMPOSED
+                && summaries[0].line === 1 && summaries[1].line === 2
+                && iosFirst === true && linuxAfter === false && iosAgain === true,
+                {summaries, iosFirst, linuxAfter, iosAgain});
+        }
+        {
+            const hostP = stignoreHostPlatform();
+            const hostComposed = normalizeLanIgnoreUnicode(COMPOSED);
+            const iosNorm = normalizeLanIgnoreUnicode(COMPOSED, "ios");
+            const hostNormExpected = (hostP === "darwin" || hostP === "ios") ? DECOMPOSED : COMPOSED;
+            const hostMatch = detail(COMPOSED, DECOMPOSED).ignored;
+            const explicitDefault = detail(COMPOSED, DECOMPOSED, false, hostP).ignored;
+            rec("host_default_and_explicit_platform_normalization",
+                iosNorm === DECOMPOSED && hostComposed === hostNormExpected
+                && hostMatch === true && explicitDefault === true,
+                {hostComposed, iosNorm, hostNormExpected, hostMatch, explicitDefault, hostP});
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));

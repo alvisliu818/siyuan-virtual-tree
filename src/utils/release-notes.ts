@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.807",
+        title: "忽略规则原生 Unicode 归一 iOS NFD 与平台透传语义对齐",
+        body: [
+            "- 参考 Syncthing lib/ignore/ignore.go 的 nativeUnicodeNorm（build.IsDarwin || build.IsIOS 返回 norm.NFD，其它平台返回 norm.NFC）与 parseLine（剥离 !/(?i)/(?d) 前缀和大小写折叠前先对整行调用 nativeUnicodeNorm）；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 无新增可迁移代码提交",
+            "- 实现：src/api/lan-sync.ts 的 normalizeLanIgnoreUnicode 将 ios 与 darwin 一并视为 NFD 平台（修复此前仅 darwin 分支为 NFD、iOS 误用 NFC 的缺口）；validateLanStignoreRuleLine 与 compileLanIgnoreRules 调用 normalizeLanIgnoreUnicode 时显式透传可选 platform 参数（此前规则归一总按宿主平台，显式 darwin/ios 在非 NFD 宿主上会按 NFC 编译规则而路径按 NFD 匹配）；匹配路径归一继续使用 platform，raw 仍保留输入原始规则文本；同步调整 0.6.589 钩子 expectedDefault 在 ios 宿主按 NFD 断言",
+            "- 行为与兼容：Windows/Linux/Android 保持 NFC，macOS 与 iOS 统一 NFD；显式 platform 为 darwin/ios 时 NFC 的 café 与 NFD 的 cafe+组合重音相互匹配，iOS 下大写 CAFÉ.TXT 先 NFD 再 Go simple lower 仍匹配分解小写路径，! 取反与尾部斜杠目录规则同样按目标平台归一，校验按目标平台折叠大小写（[Z-a] 在 ios 报下降范围、[é-ê] 经 NFD 后仍合法）；既有普通匹配、首条命中、(?d)、CanSkipDir、临时/内部路径、解析错误原子清空与平台大小写折叠全部保持",
+            "- 测试钩子：新增 lanSyncIgnoreNativeUnicode0807ForTestHook（两端各 10 项：ios_and_darwin_normalize_to_nfd、windows_linux_android_normalize_to_nfc、ios_rule_matches_both_decompositions、explicit_darwin_overrides_host_nfc_for_rules、ios_decomposed_rule_matches_composed_path、ios_casefold_applies_after_nfd_normalization、ios_negation_and_directory_rule_use_nfd、validation_accepts_platform_parameter_and_foldcase、summary_preserves_raw_and_cache_isolated_across_platforms、host_default_and_explicit_platform_normalization）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.806",
         title: "忽略规则解析错误原子清空全部规则语义对齐",
         body: [
