@@ -519,6 +519,8 @@ import {
     lanTempLocalSendDownloadFile,
     lanTempLocalSendPrepareDownload,
     lanTempLocalSend0574ForTest,
+    lanTempLocalSendBlob0816E2EForTest,
+    lanTempMobileUpload0816ForTest,
     lanTempChunkedUpload0660ForTest,
     lanTempWebPwa0661ForTest,
     lanTempWebI18n0662ForTest,
@@ -14963,6 +14965,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.574 移动端第三方互传 HTTP 发送与探测（经内核代理 ping/prepare-upload/upload，HTTPS 明确限制）。 */
     async lanTempLocalSend0574ForTestHook(input?: {baseUrl?: string; httpsBaseUrl?: string; text?: string}): Promise<any> {
         return await lanTempLocalSend0574ForTest(input);
+    }
+
+    /** 测试用：0.6.816 移动端第三方互传大文件分片 Blob 上传（长度/进度/中止/错误与分支边界 10 项）。 */
+    async lanTempMobileUpload0816ForTestHook(): Promise<any> {
+        const h = await lanTempMobileUpload0816ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
+    }
+
+    /** 测试用：0.6.816 65MiB 生产上传路径端到端（桌面 Node 直连、Android shared:// 分片 Blob + 内核代理）。 */
+    async lanTempLocalSendBlob0816E2EForTestHook(input?: {baseUrl?: string; path?: string; size?: number}): Promise<any> {
+        return await lanTempLocalSendBlob0816E2EForTest(input || {});
     }
 
     /** 测试用：0.6.573 网页互传上传进度百分比与取消上传（中止请求并通知接收方清理会话）。 */

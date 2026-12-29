@@ -357,12 +357,14 @@ function createLocalHttpAbort(timeoutMs: number, external?: AbortSignal): LocalH
     };
 }
 
+type LocalHttpRequestBody = string | Uint8Array | Blob | null;
+
 // 浏览器端:经思源内核代理请求(新版透传方法与请求体,旧版 JSON 包裹)
 async function proxyRequest(
     url: string,
     method: string,
     headers: Record<string, string>,
-    body: string | Uint8Array | null,
+    body: LocalHttpRequestBody,
     timeoutMs = 15000,
     opts?: LocalHttpOptions,
 ): Promise<RawResp> {
@@ -440,7 +442,7 @@ export async function localHttpProxyForTest(
     url: string,
     method: string,
     headers: Record<string, string>,
-    body: string | Uint8Array | null,
+    body: LocalHttpRequestBody,
     timeoutMs = 15000,
     opts?: LocalHttpOptions,
 ): Promise<RawResp> {
@@ -456,12 +458,15 @@ async function localHttp(
     url: string,
     method: string,
     headers: Record<string, string>,
-    body: string | Uint8Array | null,
+    body: LocalHttpRequestBody,
     timeoutMs = 15000,
     opts?: LocalHttpOptions,
 ): Promise<RawResp> {
     if (isNodeModulesAvailable()) {
-        return await nodeRequest(url, method, headers, body, timeoutMs, opts);
+        const nodeBody = typeof Blob !== "undefined" && body instanceof Blob
+            ? new Uint8Array(await body.arrayBuffer())
+            : body as string | Uint8Array | null;
+        return await nodeRequest(url, method, headers, nodeBody, timeoutMs, opts);
     }
     return await proxyRequest(url, method, headers, body, timeoutMs, opts);
 }

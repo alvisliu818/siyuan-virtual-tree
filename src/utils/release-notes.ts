@@ -255,6 +255,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.816",
+        title: "移动端第三方互传大文件分片 Blob 上传（解除 64MB 限制）",
+        body: [
+            "参考 LocalSend 上传流式处理并实测思源内核 /api/network/proxy：移动端 localSendUploadEntry 对 shared:// 源文件仍通过 localSendReadEntryBytes 整文件读入 Uint8Array，受 LOCALSEND_MOBILE_SINGLE_FILE_MAX_BYTES=64MiB 限制；验证发现 Android WebView 经内核 HTTP/1.1 代理发送 ReadableStream 请求体会直接 TypeError: Failed to fetch，而 Blob 请求体可正常透传，因此改用 4MB 分片读取共享存储、逐片组装 Blob 后经内核代理上传；复核 Syncthing 本地 3875bc416 与远端 738262989、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc 无新增可迁移未覆盖提交",
+            "实现：src/api/search-service.ts 的 LocalHttpRequestBody 支持 Blob（浏览器/移动端代理直接交由 fetch 透传，桌面 Node 仍走直连；旧版内核代理仍明确拒绝二进制上传）；localSendRawRequest 的 body 扩展 Blob；新增 lanTempCreateRangeBlob（4MB 分片顺序读取、每块精确长度校验、逐片独立 Blob 避免整文件同时驻留 JS ArrayBuffer、增量 onBytes、取消/中止检查，空文件不读取）；移动端 shared:// HTTP 源在 localSendUploadEntry 中改走该 Blob 上传，不再整读进内存，也不受 64MiB 限制；HTTPS 第三方互传、内存虚拟文件与其他非共享源保持原有路径与限制",
+            "超时与进度：移动端大文件 Blob 上传超时改为 120s + 每 MiB 1s，避免大文件被固定 120s 截断，仍受上传取消/中止信号控制；分片读取进度按增量累计到上传字节统计与速率/进度显示；共享文件中途被截短或读取失败时按源文件读取错误中止上传，不发送错误长度数据",
+            "测试：新增 lanTempMobileUpload0816ForTestHook 两端各 10 项（shared_blob_reads_sequential_chunks_exact_size、shared_blob_reports_delta_progress、shared_blob_short_read_reports_error、shared_blob_aborted_before_start_errors、shared_blob_aborted_midway_stops_reads、shared_blob_read_error_stops_further_reads、shared_blob_empty_file_skips_reads、mobile_large_shared_http_is_blob_eligible、mobile_blob_excludes_memory_native_tls_disk、mobile_blob_timeout_scales_with_size）",
+            "端到端与交付：新增 lanTempLocalSendBlob0816E2EForTestHook 真实调用生产 localSendUploadEntry 上传 65MiB 到 mock LocalSend /upload——桌面端走 Node 流式直连，Android 模拟器走 shared://Download/syfe-0816-big.bin 4MB 分片读取 + Blob 经内核代理上传，接收端校验精确字节数与 SHA-256；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.815",
         title: "路径与忽略规则 Unicode 规范化对齐 Go 表",
         body: [

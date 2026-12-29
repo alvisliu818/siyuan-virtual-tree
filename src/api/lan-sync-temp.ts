@@ -18505,7 +18505,7 @@ function localSendAbortError(): Error {
     return err;
 }
 
-/** 移动端经内核代理上传单个第三方互传文件的内存上限（整文件需一次交由 fetch 发送）。 */
+/** 移动端经内核代理上传非共享/内存源时的整文件内存上限（共享源已走 4MB 分片 Blob 上传，不受此限）。 */
 const LOCALSEND_MOBILE_SINGLE_FILE_MAX_BYTES = 64 * 1024 * 1024;
 const LOCALSEND_MOBILE_HTTPS_UNSUPPORTED = "移动端暂不支持 HTTPS 第三方互传（自签证书固定需桌面端）；请关闭对端 HTTPS 或改用思源桌面端";
 
@@ -19717,13 +19717,13 @@ function collectBoundedNodeResponse(res: any, maxBytes: number): Promise<Buffer>
     });
 }
 
-/** 无流式请求体的 LocalSend v2 HTTP(S) 请求（支持 AbortSignal；不经过 private 临时令牌）。 */
+/** LocalSend v2 HTTP(S) 请求（支持 Blob 请求体与 AbortSignal；不经过 private 临时令牌）。 */
 export async function localSendRawRequest(
     baseUrl: string,
     pathQuery: string,
     method: "GET" | "POST",
     headers: Record<string, string>,
-    body: string | Uint8Array | null,
+    body: string | Uint8Array | Blob | null,
     timeoutMs: number,
     signal?: AbortSignal,
     expectedFingerprint?: string,
@@ -19790,7 +19790,10 @@ export async function localSendRawRequest(
         });
         return {status: resp.status, bytes};
     }
-    const payload = body == null ? null : (typeof body === "string" ? Buffer.from(body, "utf8") : Buffer.from(body));
+    const nativeBody = typeof Blob !== "undefined" && body instanceof Blob
+        ? new Uint8Array(await body.arrayBuffer())
+        : body as string | Uint8Array | null;
+    const payload = nativeBody == null ? null : (typeof nativeBody === "string" ? Buffer.from(nativeBody, "utf8") : Buffer.from(nativeBody));
     const reqHeaders: Record<string, string | number> = {...withLanOutgoingHeaders(headers, {close: true})};
     if (payload) reqHeaders["Content-Length"] = payload.length;
     else if (method === "POST") reqHeaders["Content-Length"] = 0;
@@ -20201,6 +20204,57 @@ async function localSendReadEntryBytes(
     return out;
 }
 
+/** 移动端 shared:// 源文件在 HTTP（非 HTTPS）下走分片读取 + Blob 上传；不受 64MB 整文件内存上限限制。 */
+function lanTempLocalSendMobileSharedBlobEligible(
+    entry: Pick<TempSendScanEntry, "absPath" | "bytes">,
+    flags: {tls: boolean; nativeHttp: boolean},
+): boolean {
+    return !flags.nativeHttp && !entry.bytes && !flags.tls && isSharedStoragePath(entry.absPath);
+}
+
+/** 移动端大文件上传超时：基础 120s + 每 1MB 1s，避免大文件被旧的固定 120s 截断，同时仍受取消信号控制。 */
+function lanTempLocalSendMobileBlobTimeoutMs(size: number): number {
+    const mb = Math.floor(Math.max(0, Number(size) || 0) / (1024 * 1024));
+    return 120000 + mb * 1000;
+}
+
+/**
+ * 0.6.816：按 4MB 分片读取源文件并组装为 Blob（各分片独立成 Blob，避免整文件同时驻留 JS ArrayBuffer；
+ * Chromium BlobStorage 可按配额将大 Blob 落盘）。逐块校验长度、增量回报字节、支持取消/中止。
+ */
+async function lanTempCreateRangeBlob(opts: {
+    size: number;
+    chunkBytes?: number;
+    readRange: (offset: number, length: number) => Promise<{bytes?: Uint8Array}>;
+    onBytes?: (n: number) => void;
+    signal?: AbortSignal;
+    shortReadMessage?: (expected: number, actual: number) => string;
+}): Promise<Blob> {
+    const size = Math.max(0, Math.floor(Number(opts.size) || 0));
+    const chunkBytes = Math.max(1, Math.floor(Number(opts.chunkBytes) || LAN_TEMP_CHUNK_BYTES));
+    const parts: Blob[] = [];
+    let offset = 0;
+    while (offset < size) {
+        checkAbort(opts.signal);
+        const length = Math.min(chunkBytes, size - offset);
+        const part = await opts.readRange(offset, length);
+        checkAbort(opts.signal);
+        const bytes = part?.bytes;
+        if (!bytes || bytes.length !== length) {
+            const msg = opts.shortReadMessage
+                ? opts.shortReadMessage(length, bytes?.length || 0)
+                : "读取共享文件夹内容不足（期望 " + length + " 字节，实际 " + (bytes?.length || 0) + " 字节）";
+            throw new Error(msg);
+        }
+        parts.push(new Blob([bytes as unknown as BlobPart]));
+        offset += bytes.length;
+        try { opts.onBytes?.(bytes.length); } catch { /* 忽略进度回调异常 */ }
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+    }
+    checkAbort(opts.signal);
+    return new Blob(parts, {type: "application/octet-stream"});
+}
+
 /** 上传单个 LocalSend v2 文件：桌面磁盘文件继续流式直连；移动端 shared:// 与内存虚拟文件经内核代理二进制上传。 */
 async function localSendUploadEntry(
     baseUrl: string,
@@ -20213,6 +20267,31 @@ async function localSendUploadEntry(
     if (hasLocalSendNativeHttp() && !entry.bytes && !isSharedStoragePath(entry.absPath)) {
         const resp = await localSendUploadFile(baseUrl, pathQuery, entry.absPath, entry.size, opts);
         return {status: resp.status, bytes: resp.bytes};
+    }
+    if (lanTempLocalSendMobileSharedBlobEligible(entry, {tls: ep.tls, nativeHttp: hasLocalSendNativeHttp()})) {
+        // 0.6.816：移动端大文件按 4MB 分片读取 shared:// 并组装 Blob，经内核代理上传；不再整文件读入单个 Uint8Array，也不受 64MB 上限限制。
+        const sendPlugin = (globalThis as any)?.syfePlugin;
+        await throttleTempBytes(sendPlugin, "send", entry.size, opts.signal, baseUrl);
+        checkAbort(opts.signal);
+        try { opts.onBytes?.(0); } catch { /* 忽略 */ }
+        const body = await lanTempCreateRangeBlob({
+            size: entry.size,
+            chunkBytes: LAN_TEMP_CHUNK_BYTES,
+            signal: opts.signal,
+            readRange: async (offset, length) => {
+                try {
+                    return await sharedReadRange(entry.absPath, offset, length);
+                } catch (e) {
+                    throw tempReadableFileError(entry.rel, e);
+                }
+            },
+            onBytes: (n) => { try { opts.onBytes?.(n); } catch { /* 忽略 */ } },
+            shortReadMessage: (expected, actual) => "读取共享文件夹内容不足（期望 " + expected + " 字节，实际 " + actual + " 字节）",
+        });
+        const timeoutMs = Math.max(Number(opts.timeoutMs) || 0, lanTempLocalSendMobileBlobTimeoutMs(entry.size));
+        return await localSendRawRequest(baseUrl, pathQuery, "POST", {
+            "Content-Type": "application/octet-stream",
+        }, body, timeoutMs, opts.signal, opts.expectedFingerprint, {maxResponseBytes: LAN_LOCALSEND_UPLOAD_MAX_RESPONSE_BYTES});
     }
     if (ep.tls) throw new Error(LOCALSEND_MOBILE_HTTPS_UNSUPPORTED);
     const sendPlugin = (globalThis as any)?.syfePlugin;
@@ -24854,6 +24933,150 @@ export async function lanTempDiskSpace0572ForTest(): Promise<any> {
     }
     return {ok: checks.every(c => c.ok), skipped: false, platform: "desktop", checks};
 }
+/** 0.6.816 自检：移动端第三方互传 shared:// 大文件分片 Blob 上传的长度/进度/中止/错误与分支边界。 */
+export async function lanTempMobileUpload0816ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const add = (name: string, ok: boolean, detail?: any): void => {
+        checks.push({name, ok: !!ok, ...(detail !== undefined ? {detail} : {})});
+    };
+    const expectReject = async (fn: () => Promise<unknown>, pred: (e: any) => boolean): Promise<boolean> => {
+        try { await fn(); return false; } catch (e) { return pred(e); }
+    };
+    const makeData = (n: number, seed = 1): Uint8Array => {
+        const out = new Uint8Array(n);
+        for (let i = 0; i < n; i++) out[i] = (i * 7 + seed) & 255;
+        return out;
+    };
+    try {
+        const data = makeData(10, 3);
+        const calls: Array<[number, number]> = [];
+        const deltas: number[] = [];
+        const blob = await lanTempCreateRangeBlob({
+            size: data.length,
+            chunkBytes: 4,
+            readRange: async (offset, length) => { calls.push([offset, length]); return {bytes: data.subarray(offset, offset + length)}; },
+            onBytes: (n) => deltas.push(n),
+        });
+        const blobBytes = new Uint8Array(await blob.arrayBuffer());
+        add("shared_blob_reads_sequential_chunks_exact_size",
+            blob.size === data.length && blob.type === "application/octet-stream"
+            && blobBytes.length === data.length && blobBytes.every((v, i) => v === data[i])
+            && calls.length === 3 && calls[0][0] === 0 && calls[1][0] === 4 && calls[2][0] === 8
+            && calls.map(c => c[1]).join(",") === "4,4,2",
+            {size: blob.size, calls});
+
+        add("shared_blob_reports_delta_progress",
+            deltas.join(",") === "4,4,2" && deltas.reduce((a, b) => a + b, 0) === data.length, {deltas});
+
+        const shortErr = await (async () => {
+            try {
+                await lanTempCreateRangeBlob({
+                    size: 8,
+                    chunkBytes: 4,
+                    readRange: async (_offset, length) => ({bytes: new Uint8Array(Math.max(0, length - 1))}),
+                    shortReadMessage: (expected, actual) => "短读 " + actual + "/" + expected,
+                });
+                return null;
+            } catch (e) { return e; }
+        })();
+        add("shared_blob_short_read_reports_error",
+            !!shortErr && String((shortErr as Error)?.message || "").includes("短读 3/4"), String((shortErr as Error)?.message || ""));
+
+        const ctrlPre = new AbortController();
+        ctrlPre.abort();
+        let preReads = 0;
+        const preAbortOk = await expectReject(() => lanTempCreateRangeBlob({
+            size: 4,
+            chunkBytes: 4,
+            signal: ctrlPre.signal,
+            readRange: async () => { preReads++; return {bytes: data.subarray(0, 4)}; },
+        }), (e) => e?.name === "AbortError");
+        add("shared_blob_aborted_before_start_errors", preAbortOk && preReads === 0, {preReads});
+
+        const ctrlMid = new AbortController();
+        let midReads = 0;
+        const midAbortOk = await expectReject(() => lanTempCreateRangeBlob({
+            size: 12,
+            chunkBytes: 4,
+            signal: ctrlMid.signal,
+            readRange: async (offset) => {
+                midReads++;
+                if (offset === 4) ctrlMid.abort();
+                return {bytes: data.subarray(offset, offset + 4)};
+            },
+        }), (e) => e?.name === "AbortError");
+        add("shared_blob_aborted_midway_stops_reads", midAbortOk && midReads === 2, {midReads});
+
+        let errReads = 0;
+        const readErr = new Error("读取共享文件失败模拟");
+        const wrapped = await expectReject(() => lanTempCreateRangeBlob({
+            size: 12,
+            chunkBytes: 4,
+            readRange: async (offset) => {
+                errReads++;
+                if (offset === 4) throw readErr;
+                return {bytes: data.subarray(offset, offset + 4)};
+            },
+        }), (e) => e === readErr);
+        add("shared_blob_read_error_stops_further_reads", wrapped && errReads === 2, {errReads});
+
+        const emptyBlob = await lanTempCreateRangeBlob({size: 0, chunkBytes: 4, readRange: async () => { throw new Error("empty should not read"); }});
+        add("shared_blob_empty_file_skips_reads", emptyBlob.size === 0 && emptyBlob.type === "application/octet-stream");
+
+        add("mobile_large_shared_http_is_blob_eligible",
+            lanTempLocalSendMobileSharedBlobEligible({absPath: "shared://Download/big.bin"}, {tls: false, nativeHttp: false}) === true
+            && 68 * 1024 * 1024 > LOCALSEND_MOBILE_SINGLE_FILE_MAX_BYTES);
+
+        const entryBase = {absPath: "shared://Download/big.bin"};
+        add("mobile_blob_excludes_memory_native_tls_disk",
+            lanTempLocalSendMobileSharedBlobEligible({...entryBase, bytes: new Uint8Array(1)}, {tls: false, nativeHttp: false}) === false
+            && lanTempLocalSendMobileSharedBlobEligible(entryBase, {tls: false, nativeHttp: true}) === false
+            && lanTempLocalSendMobileSharedBlobEligible(entryBase, {tls: true, nativeHttp: false}) === false
+            && lanTempLocalSendMobileSharedBlobEligible({absPath: "/tmp/a.bin"}, {tls: false, nativeHttp: false}) === false);
+
+        const smallTimeout = lanTempLocalSendMobileBlobTimeoutMs(1024);
+        const bigTimeout = lanTempLocalSendMobileBlobTimeoutMs(65 * 1024 * 1024);
+        add("mobile_blob_timeout_scales_with_size", smallTimeout === 120000 && bigTimeout >= 185000, {smallTimeout, bigTimeout});
+    } catch (e) {
+        add("hook_exception", false, String((e as any)?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+/** 0.6.816 端到端：真实生产 localSendUploadEntry 上传 65MiB 文件到 mock LocalSend /upload（桌面走 Node 直连，Android 走 shared:// 分片 Blob + 内核代理上传）。 */
+export async function lanTempLocalSendBlob0816E2EForTest(input: {baseUrl?: string; path?: string; size?: number}): Promise<any> {
+    const baseUrl = String(input?.baseUrl || "").trim();
+    const absPath = String(input?.path || "").trim();
+    const size = Math.max(1, Math.floor(Number(input?.size) || 0));
+    if (!baseUrl || !absPath) return {ok: false, error: "missing baseUrl/path"};
+    const entry: TempSendScanEntry = {
+        rel: "syfe-0816-big.bin",
+        absPath,
+        size,
+        mtimeMs: 1700000000000,
+    };
+    let progressBytes = 0;
+    try {
+        const resp = await localSendUploadEntry(baseUrl, "/api/localsend/v2/upload?sessionId=0816&fileId=0&token=tok0", entry, {
+            timeoutMs: Math.max(180000, lanTempLocalSendMobileBlobTimeoutMs(size)),
+            onBytes: (n) => { progressBytes += Math.max(0, Number(n) || 0); },
+        });
+        let text = "";
+        try { text = new TextDecoder().decode(resp.bytes); } catch { /* 忽略 */ }
+        return {
+            ok: resp.status === 200,
+            status: resp.status,
+            body: text,
+            size,
+            progressBytes,
+            shared: isSharedStoragePath(absPath),
+            nativeHttp: hasLocalSendNativeHttp(),
+        };
+    } catch (e) {
+        return {ok: false, error: String((e as any)?.stack || e), progressBytes, shared: isSharedStoragePath(absPath), nativeHttp: hasLocalSendNativeHttp()};
+    }
+}
+
 /** 0.6.573 自检：网页互传上传逐文件进度计算、取消上传按钮与服务端取消通知（纯逻辑 + 内嵌脚本语法）。 */
 /** 0.6.574 移动端第三方互传 HTTP 发送与探测测试：
  *  纯逻辑检查 + 可选 baseUrl 端到端探测/文本发送（桌面经 Node 直连，安卓经内核代理）。 */
