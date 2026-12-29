@@ -10231,7 +10231,7 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
             // 重复发起同一 sessionId：复用原待确认请求，不重复挂起
             const ok = await waitWebDownloadDecision(rt, existingReq, res, share);
             if (!ok) {
-                if (rt.share === share && localSendDownloadResponseAlive(res)) json(res, 403, {error: "File transfer rejected."});
+                if (rt.share === share) sendLocalSendDownloadError(res, json, 403, {error: "File transfer rejected."});
                 return;
             }
             await sendPreparedDownloadPayload(res, json, () => localSendDownloadListPayloadAsync(plugin, share, existingSid, tls));
@@ -10281,13 +10281,13 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
         const ok = await waitWebDownloadDecision(rt, record, res, share);
         if (rt.share !== share) return;
         if (!ok || record.status !== "accepted" || !rt.sessions.has(sessionId)) {
-            if (localSendDownloadResponseAlive(res)) json(res, 403, {error: "File transfer rejected."});
+            sendLocalSendDownloadError(res, json, 403, {error: "File transfer rejected."});
             return;
         }
         recordLanVerbose("server", `共享下载会话已建立：${share.files.length} 个文件`, {from: remoteAddr, sessionId});
     }
     if (rt.share !== share || !rt.sessions.has(sessionId)) {
-        if (localSendDownloadResponseAlive(res)) json(res, 403, {error: "Web download not initialized."});
+        sendLocalSendDownloadError(res, json, 403, {error: "Web download not initialized."});
         return;
     }
     // 0.6.735/0.6.742：等待确认/自动接受后与异步构造 payload 前后均检查响应仍可写，断开则回收孤立会话后直接返回。
@@ -10369,8 +10369,73 @@ function sendLocalSendDownloadError(
     payload: any,
 ): boolean {
     if (!localSendDownloadResponseAlive(res)) return false;
-    json(res, status, payload);
+    // 0.6.752：检查通过后连接仍可能在写头/写体瞬间断开并令 json 抛出；统一捕获并返回 false，避免中断请求处理或产生未处理异常。
+    try {
+        json(res, status, payload);
+    } catch {
+        return false;
+    }
     return true;
+}
+
+/** 0.6.752：共享下载错误响应写出异常保护测试钩子。 */
+export function lanTempDownloadErrorThrow0752ForTest(): Record<string, boolean> {
+    const map: Record<string, boolean> = {};
+    try {
+        let thrownSafe = true;
+        let result = true;
+        try {
+            result = sendLocalSendDownloadError(
+                {destroyed: false, writableEnded: false},
+                () => { throw new Error("socket closed during error json"); },
+                403,
+                {error: "File transfer rejected."},
+            );
+        } catch { thrownSafe = false; }
+        map.json_throw_returns_false = thrownSafe && result === false;
+        let statusSeen = 0;
+        sendLocalSendDownloadError(
+            {destroyed: false, writableEnded: false},
+            (_res, status) => { statusSeen = status; throw new Error("boom"); },
+            507,
+            {error: "low disk"},
+        );
+        map.json_throw_status_preserved = statusSeen === 507;
+        let deadCalls = 0;
+        const deadResult = sendLocalSendDownloadError(
+            {destroyed: true, writableEnded: false},
+            () => { deadCalls++; throw new Error("must not be called"); },
+            500,
+            {error: "x"},
+        );
+        map.dead_response_skips_json = deadResult === false && deadCalls === 0;
+        let endedCalls = 0;
+        const endedResult = sendLocalSendDownloadError(
+            {destroyed: false, writableEnded: true},
+            () => { endedCalls++; throw new Error("must not be called"); },
+            403,
+            {error: "x"},
+        );
+        map.ended_response_skips_json = endedResult === false && endedCalls === 0;
+        let nullCalls = 0;
+        let nullSafe = true;
+        try {
+            const r = sendLocalSendDownloadError(null, () => { nullCalls++; }, 403, {error: "x"});
+            nullSafe = r === false;
+        } catch { nullSafe = false; }
+        map.null_response_skips_json = nullSafe && nullCalls === 0;
+        const seen: Array<{status: number; payload: any}> = [];
+        const ok = sendLocalSendDownloadError(
+            {destroyed: false, writableEnded: false},
+            (_res, status, payload) => { seen.push({status, payload}); },
+            404,
+            {error: "File not found"},
+        );
+        map.success_path_unchanged = ok === true && seen.length === 1 && seen[0].status === 404 && seen[0].payload?.error === "File not found";
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
 }
 
 /** 0.6.746：共享下载错误响应断连保护测试钩子。 */

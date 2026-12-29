@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.752",
+        title: "共享下载错误响应写出异常保护",
+        body: [
+            "- 参考 LocalSend web.rs 下载错误响应与 Syncthing 连接收口语义（复核参考仓库无新增可迁移提交）：0.6.750 已捕获 prepare-download 正常清单 sendJson 异常，但 sendLocalSendDownloadError 与 prepare-download 三处 403 拒绝分支仍直接调用 json 写出；连接在可写检查后瞬间断开时 json 可能抛出，异常中断请求处理且拒绝响应未统一收口",
+            "- 修复：src/api/lan-sync-temp.ts 的 sendLocalSendDownloadError 统一捕获 json 写出异常并返回 false（已销毁/已结束/空响应仍先跳过且不调用 json），prepare-download 等待拒绝、确认失败与共享/会话失效三处 403 分支全部改用 sendLocalSendDownloadError；共享下载全部错误响应均经可写检查与异常捕获",
+            "- 测试钩子：新增 lanTempDownloadErrorThrow0752ForTestHook（桌面与移动端均 6 项：json_throw_returns_false、json_throw_status_preserved、dead_response_skips_json、ended_response_skips_json、null_response_skips_json、success_path_unchanged）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.751",
         title: "过期临时清理跳过活动下载与重传暂存",
         body: [
