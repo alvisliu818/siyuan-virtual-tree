@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.775",
+        title: "v2 sessionId 原样匹配对齐",
+        body: [
+            "- 参考 LocalSend http/server/v2.rs cancel 与 web.rs prepare_download/download（复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 均无新增可迁移提交）：上游 query.get(\"sessionId\") 返回原始字符串并直接作为会话键，不做 trim",
+            "- 修复三处过度 trim：resolveLocalSendDownloadSession、handleLocalSendPrepareDownload 复用已接受会话、handleLocalSendCancelNotification 取消通知均按原始 sessionId 原样匹配；带首尾空白的 sessionId 不再命中已有下载会话、不再复用已接受下载会话、不再取消任何入站或出站会话；无 sessionId 的待确认取消与精确 sessionId 取消/下载行为保持不变",
+            "- 测试钩子：新增 lanTempSessionIdExact0775ForTestHook（两端共用 9 项：cancel_padded_active_not_matched、cancel_padded_pending_not_matched、cancel_exact_active_matches、cancel_empty_provided_keeps_pending、cancel_missing_sid_still_cancels_pending、download_session_padded_id_not_resolved、download_session_padded_trailing_not_resolved、download_session_exact_id_resolved、download_session_other_ip_not_resolved）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.774",
         title: "v2 取消通知入站优先对齐",
         body: [

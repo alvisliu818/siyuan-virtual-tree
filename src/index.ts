@@ -663,6 +663,7 @@ import {
     lanTempCancelWire0769ForTest,
     lanTempPinWire0770ForTest,
     lanTempCancelPriority0774ForTest,
+    lanTempSessionIdExact0775ForTest,
     lanTempEmptyChecksum0773ForTest,
     lanTempUploadFailureWire0772ForTest,
     lanTempQueryLast0771ForTest,
@@ -15251,6 +15252,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.774 LocalSend v2 cancel 入站优先语义。 */
     async lanTempCancelPriority0774ForTestHook(): Promise<any> {
         const map = lanTempCancelPriority0774ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length === 9 && checks.every(c => c.pass), checks};
+    }
+    /** 测试用：0.6.775 LocalSend v2 sessionId 原样匹配语义。 */
+    async lanTempSessionIdExact0775ForTestHook(): Promise<any> {
+        const map = lanTempSessionIdExact0775ForTest();
         const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
         return {ok: checks.length === 9 && checks.every(c => c.pass), checks};
     }

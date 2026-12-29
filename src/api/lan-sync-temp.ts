@@ -10318,7 +10318,8 @@ function resolveLocalSendDownloadSession(
     now = Date.now(),
 ): LanTempDownloadSession | undefined {
     pruneLocalSendDownloadSessions(rt, now);
-    const sid = String(sessionId || "").trim();
+    // 0.6.775：对齐 LocalSend web.rs query.get("sessionId") 原样匹配，不做 trim；带首尾空白的 ID 不应命中会话。
+    const sid = sessionId === null || sessionId === undefined ? "" : String(sessionId);
     const session = sid ? rt.sessions.get(sid) : undefined;
     return session && session.ip === remoteAddr ? session : undefined;
 }
@@ -10514,7 +10515,9 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
     }
     pruneLocalSendDownloadSessions(rt);
     const tls = req?.socket?.__syfeTlsVerified === true;
-    const existingSid = String(localSendQueryLast(query, "sessionId") || "").trim();
+    // 0.6.775：prepare-download 复用已接受会话时按原始 sessionId 精确匹配，带空白不命中而走 PIN/新建流程。
+    const rawExistingSid = localSendQueryLast(query, "sessionId");
+    const existingSid = rawExistingSid === null ? "" : String(rawExistingSid);
     if (existingSid) {
         const existing = rt.sessions.get(existingSid);
         if (existing && existing.ip === remoteAddr) {
@@ -12269,6 +12272,79 @@ export function lanTempCancelPriority0774ForTest(): Record<string, boolean> {
     return map;
 }
 
+/** 0.6.775：验证 LocalSend v2 sessionId 原样匹配——取消通知、共享下载与 prepare-download 不复用带空白 ID。 */
+export function lanTempSessionIdExact0775ForTest(): Record<string, boolean> {
+    const map: Record<string, boolean> = {};
+    const fake: any = {config: {}};
+    const prevIncoming = Array.from(incomingTransfers.entries());
+    const prevOutgoing = Array.from(outboundLocalSendSessions.entries());
+    const makeIncoming = (id: string, status: string, senderAddress: string): any => {
+        const now = Date.now();
+        return {
+            id, senderId: "sender-0775", senderName: "测试设备", senderAddress,
+            files: [], totalBytes: 0, receivedBytes: 0, createdAt: now, updatedAt: now,
+            status, autoAccepted: false, autoAcceptedFromFavorite: false,
+            savedDir: "", savedFiles: [], error: "", stagingDir: "",
+            fileWritten: [], doneFiles: [], hashes: [], fileVerified: [], verifyChecksums: false,
+            v2Mode: true,
+        };
+    };
+    const makeOut = (sessionId: string, host: string): any => ({
+        sessionId, host, remoteCancelled: false, aborted: false,
+        abort() { this.aborted = true; },
+    });
+    const reset = (states: any[], outbound: Array<[string, any]> = []): void => {
+        incomingTransfers.clear();
+        outboundLocalSendSessions.clear();
+        for (const st of states) incomingTransfers.set(st.id, st);
+        for (const [k, v] of outbound) outboundLocalSendSessions.set(k, v);
+    };
+    try {
+        reset([makeIncoming("sid-active", "accepted", "192.168.70.10")], [["sid-active", makeOut("sid-active", "192.168.70.10")]]);
+        const paddedActive = handleLocalSendCancelNotification(fake, " sid-active ", "192.168.70.10", true);
+        map.cancel_padded_active_not_matched = paddedActive === false
+            && incomingTransfers.get("sid-active")?.status === "accepted"
+            && (outboundLocalSendSessions.get("sid-active") as any)?.remoteCancelled === false
+            && (outboundLocalSendSessions.get("sid-active") as any)?.aborted === false;
+
+        reset([makeIncoming("sid-pending", "pending", "192.168.70.20")]);
+        const paddedPending = handleLocalSendCancelNotification(fake, "\tsid-pending\n", "192.168.70.20", true);
+        map.cancel_padded_pending_not_matched = paddedPending === false
+            && incomingTransfers.get("sid-pending")?.status === "pending";
+
+        reset([makeIncoming("sid-exact", "accepted", "192.168.70.30")]);
+        const exact = handleLocalSendCancelNotification(fake, "sid-exact", "192.168.70.30", true);
+        map.cancel_exact_active_matches = exact === true
+            && incomingTransfers.get("sid-exact")?.status === "cancelled";
+
+        reset([makeIncoming("sid-empty", "pending", "192.168.70.40")]);
+        const emptyProvided = handleLocalSendCancelNotification(fake, "", "192.168.70.40", true);
+        map.cancel_empty_provided_keeps_pending = emptyProvided === false
+            && incomingTransfers.get("sid-empty")?.status === "pending";
+
+        reset([makeIncoming("sid-missing", "pending", "192.168.70.50")]);
+        const missing = handleLocalSendCancelNotification(fake, "", "192.168.70.50", false);
+        map.cancel_missing_sid_still_cancels_pending = missing === true
+            && incomingTransfers.get("sid-missing")?.status === "cancelled";
+
+        const rt: any = {share: {files: []}, sessions: new Map<string, any>(), requests: new Map(), seq: 0};
+        rt.sessions.set("lsdl-exact", {ip: "192.168.70.60"});
+        map.download_session_padded_id_not_resolved = resolveLocalSendDownloadSession(rt, " lsdl-exact ", "192.168.70.60") === undefined
+            && rt.sessions.has("lsdl-exact");
+        map.download_session_padded_trailing_not_resolved = resolveLocalSendDownloadSession(rt, "lsdl-exact\n", "192.168.70.60") === undefined;
+        map.download_session_exact_id_resolved = resolveLocalSendDownloadSession(rt, "lsdl-exact", "192.168.70.60")?.ip === "192.168.70.60";
+        map.download_session_other_ip_not_resolved = resolveLocalSendDownloadSession(rt, "lsdl-exact", "192.168.70.61") === undefined;
+    } catch (e: any) {
+        map.hook_exception = false;
+    } finally {
+        incomingTransfers.clear();
+        outboundLocalSendSessions.clear();
+        for (const [k, v] of prevIncoming) incomingTransfers.set(k, v);
+        for (const [k, v] of prevOutgoing) outboundLocalSendSessions.set(k, v);
+    }
+    return map;
+}
+
 /** 0.6.773：LocalSend v2 FileDto.sha256 缺省/空串存在性语义与比较自检。 */
 export function lanTempEmptyChecksum0773ForTest(): Record<string, boolean> {
     const map: Record<string, boolean> = {};
@@ -13147,7 +13223,8 @@ async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, quer
  *  3) 命中本机正在向该设备发送的 LocalSend 会话 → 中止上传并标记为对端取消（参考 LocalSend CancelReceived）。 */
 export function handleLocalSendCancelNotification(plugin: any, sessionId: string, remoteAddr: string, sessionIdProvided?: boolean): boolean {
     pruneTempIncoming();
-    const sid = String(sessionId || "").trim();
+    // 0.6.775：对齐 LocalSend v2.rs cancel query.get("sessionId") 原样匹配；首尾空白不命中任何入站/出站会话。
+    const sid = sessionId === null || sessionId === undefined ? "" : String(sessionId);
     const sidProvided = sessionIdProvided === undefined ? sid.length > 0 : sessionIdProvided === true;
     const remote = normalizeLocalSendPeerHost(remoteAddr);
     let matched = false;
