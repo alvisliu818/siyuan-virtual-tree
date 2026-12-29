@@ -2175,7 +2175,8 @@ function isUnderDirRel(rel: string, dir: string): boolean {
 // ===== Syncthing .stignore 风格忽略规则（glob） =====
 // 语义对齐 syncthing/lib/ignore：逐行解析，// 注释与空行忽略；支持前缀 !（取反）、
 // (?i)（忽略大小写）、(?d)（deletable 标记，本插件只影响忽略匹配）；/ 开头仅从根锚定；
-// 尾部 / 匹配整个目录子树；普通模式同时按「相对任意层」与「目录下全部内容」匹配。
+// 尾部 / 匹配整个目录子树；普通模式同时按「相对任意层」与「目录下全部内容」匹配；
+// ?、字符类与范围按 Unicode 码点匹配（正则 u 标志，对齐 gobwas/glob 的 rune 语义）。
 // 目录剪枝对齐 Pattern.allowsSkippingIgnoredDirs / ignoreresult.CanSkipDir：未锚定或多级 ! 规则会使 CanSkipDir=false，
 // 被忽略的父目录仍需继续遍历，避免漏掉被 ! 规则重新包含的文件。
 interface LanIgnoreRule {
@@ -2406,7 +2407,7 @@ function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
         // 不再按目录尾斜杠剥离后展开成无尾斜杠的 "**"（否则 !**/ 会把普通文件也误取消忽略）。
         if (line === "**/") {
             try {
-                const re = new RegExp(`^${globToRegExpSource("**/")}/?$`);
+                const re = new RegExp(`^${globToRegExpSource("**/")}/?$`, "u");
                 rules.push({negated, caseFolded: caseInsensitive, allowsSkipDir, regexes: [re], raw: original, line: lineNo});
             } catch { /* 非法模式忽略 */ }
             continue;
@@ -2441,8 +2442,9 @@ function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
         const regexes: RegExp[] = [];
         for (const form of forms) {
             try {
-                // 目录路径传入时末尾带 "/"；让 "**/x" 同时覆盖 "x/" 与目录本身
-                regexes.push(new RegExp(`^${globToRegExpSource(form)}/?$`));
+                // 目录路径传入时末尾带 "/"；让 "**/x" 同时覆盖 "x/" 与目录本身。
+                // 使用 "u" 标志对齐 Syncthing gobwas/glob 的 Unicode 码点语义：? 与字符类按码点匹配 emoji 等增补平面字符。
+                regexes.push(new RegExp(`^${globToRegExpSource(form)}/?$`, "u"));
             } catch { /* 非法模式忽略 */ }
         }
         if (regexes.length) rules.push({negated, caseFolded: caseInsensitive, allowsSkipDir, regexes, raw: original, line: lineNo});
@@ -31298,6 +31300,101 @@ export async function lanSyncIgnoreSkipDir0794ForTest(): Promise<any> {
             rec("walker_prunes_plain_ignored_dir",
                 res.keys.length === 1 && res.keys[0] === "safe.txt" && !res.readdirs.includes("/root/cache"),
                 res);
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+/** 0.6.795：忽略规则 glob 的 ? / 字符类 / 范围按 Unicode 码点匹配，对齐 Syncthing 使用的 gobwas/glob rune 语义。 */
+export async function lanSyncIgnoreRuneMatch0795ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const detail = (raw: string, rel: string, isDir = false) => compileSyncthingIgnoreDetail(raw)(rel, isDir);
+    try {
+        {
+            const r = {
+                top: detail("?春", "😀春").ignored,
+                dir: detail("/?春/", "😀春", true).ignored,
+                longer: detail("?春", "😀春.txt").ignored,
+            };
+            rec("question_mark_matches_single_astral_rune",
+                r.top === true && r.dir === true && r.longer === false, r);
+        }
+        {
+            const r = {
+                single: detail("?", "😀😁").ignored,
+                inName: detail("?春", "😀😁春").ignored,
+                empty: detail("?春", "春").ignored,
+            };
+            rec("question_mark_rejects_two_astral_runes",
+                r.single === false && r.inName === false && r.empty === false, r);
+        }
+        {
+            const r = {
+                one: detail("/?", "😀").ignored,
+                two: detail("/?", "😀😁").ignored,
+                cjk: detail("/?", "春").ignored,
+            };
+            rec("anchored_question_mark_matches_astral", r.one === true && r.two === false && r.cjk === true, r);
+        }
+        {
+            const r = {
+                good: detail("a?😀", "a😁😀").ignored,
+                bad: detail("a?😀", "a😁😇😀").ignored,
+            };
+            rec("mixed_wildcards_with_astral_literals", r.good === true && r.bad === false, r);
+        }
+        {
+            const r = {
+                listed: detail("[😀😁]", "😀").ignored,
+                notDouble: detail("[😀😁]", "😀😁").ignored,
+                unlisted: detail("[😀😁]", "😇").ignored,
+            };
+            rec("astral_char_class_matches_single_rune", r.listed === true && r.notDouble === false && r.unlisted === false, r);
+        }
+        {
+            const r = {
+                other: detail("[!😀]", "😁").ignored,
+                excluded: detail("[!😀]", "😀").ignored,
+            };
+            rec("astral_negated_char_class", r.other === true && r.excluded === false, r);
+        }
+        {
+            const r = {
+                inside: detail("[😀-😇]", "😁").ignored,
+                boundary: detail("[😀-😇]", "😈").ignored,
+                low: detail("[😀-😇]", "😀").ignored,
+            };
+            rec("astral_class_range_matches_code_point", r.inside === true && r.boundary === false && r.low === true, r);
+        }
+        {
+            const r = {
+                one: detail("[0-9]?春", "4😀春").ignored,
+                two: detail("[0-9]?春", "4😀😁春").ignored,
+                noDigit: detail("[0-9]?春", "a😀春").ignored,
+            };
+            rec("bmp_class_followed_by_question_rune", r.one === true && r.two === false && r.noDigit === false, r);
+        }
+        {
+            const r = {
+                foldClass: detail("(?i)[a-z]?春", "A😀春").ignored,
+                foldQuestion: detail("(?i)?春", "😀春").ignored,
+                foldWrong: detail("(?i)[a-z]?春", "1😀春").ignored,
+            };
+            rec("casefold_with_question_mark_and_char_class",
+                r.foldClass === true && r.foldQuestion === true && r.foldWrong === false, r);
+        }
+        {
+            const r = {
+                intlQ: detail("200?春", "2002春").ignored,
+                intlClass: detail("300[0-9]春", "3003春").ignored,
+                dir: detail("?", "😀", true).ignored,
+                ignoreException: detail("!😀\n?", "😀").ignored,
+            };
+            rec("ascii_cjk_and_dir_wildcards_unchanged",
+                r.intlQ === true && r.intlClass === true && r.dir === true && r.ignoreException === false, r);
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));

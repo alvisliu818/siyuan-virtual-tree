@@ -1,7 +1,7 @@
 // 根目录 `.stignore` 忽略规则编辑器（参考 Syncthing `/rest/db/ignores` 与 Syncthing Android
 // `FolderIgnoreList`：按任务读取 `{ignore, expanded, error}`，保存写入本端根目录 `.stignore`）。
 //
-// 编辑器支持 // 注释、! 取反、/ 根锚定、目录/、**、{a,b}、[0-9]、(?i)、(?d)、#include、#escape=，
+// 编辑器支持 // 注释、! 取反、/ 根锚定、目录/、**、{a,b}、[0-9]、(?i)、(?d)（(?i)/?/字符类按 Unicode 码点匹配）、#include、#escape=，
 // 提供相对路径命中测试与展开规则预览；保存后写入本机 `.stignore`（不会同步到对端），
 // 仅当任务忽略规则语法为 glob（.stignore 风格）时生效。
 import {Dialog, showMessage} from "siyuan";

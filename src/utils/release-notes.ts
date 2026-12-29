@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.795",
+        title: "忽略规则 glob 单字符通配按 Unicode 码点匹配",
+        body: [
+            "- 参考 Syncthing lib/ignore/ignore.go 使用的 gobwas/glob 匹配器（rune 语义）：?、字符类 [abc] 与范围 [a-z] 都按 Unicode 码点匹配，一个 emoji 等增补平面字符视为一个 rune；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 无新增可迁移代码提交",
+            "- 修复：src/api/lan-sync.ts 的编译忽略规则正则统一增加 JavaScript u 标志，? 对应 [^/]、字符类、取反字符类与范围均由 UTF-16 码元匹配改为 Unicode 码点匹配；此前 emoji 被拆成高低代理对，单个 ? 或 [😀😁] 无法匹配、[!😀] 误匹配半个代理对",
+            "- 行为：?春 匹配 😀春 但不匹配 😀😁春；/? 只匹配单个 emoji；a?😀、[😀😁]、[!😀]、[😀-😇]、[0-9]?春、(?i)[a-z]?春 均按码点生效；ASCII/CJK 的 TestIntlWildcards、首条命中、CanSkipDir、.stignore 合并优先级与 XattrFilter 语义全部保持",
+            "- 测试钩子：新增 lanSyncIgnoreRuneMatch0795ForTestHook（两端各 10 项：question_mark_matches_single_astral_rune、question_mark_rejects_two_astral_runes、anchored_question_mark_matches_astral、mixed_wildcards_with_astral_literals、astral_char_class_matches_single_rune、astral_negated_char_class、astral_class_range_matches_code_point、bmp_class_followed_by_question_rune、casefold_with_question_mark_and_char_class、ascii_cjk_and_dir_wildcards_unchanged）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有忽略规则加载/扫描/匹配、局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.794",
         title: "忽略规则目录剪枝对齐 CanSkipDir",
         body: [
