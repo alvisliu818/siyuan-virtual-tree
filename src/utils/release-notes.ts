@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.781",
+        title: "临时收发 JSON UTF-8 与代理项转义语义",
+        body: [
+            "- 参考 LocalSend common/collect_to_json.rs 与 serde_json 1.0.151 的 from_slice 解析语义（复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 均无新增可迁移提交）：请求体必须是合法 UTF-8 字节序列，且 UTF-8 字符串中的 Unicode 代理项转义必须成对出现；非法 UTF-8、孤立代理项转义均在反序列化阶段统一映射 400 Invalid JSON body",
+            "- 修复：新增 localSendJsonBytesValidUtf8 严格校验请求体 UTF-8 字节（拒绝非法续字节、过长编码、代理项码点字节、超范围码点与截断序列），新增 localSendJsonHasInvalidSurrogateEscape 扫描字符串原始转义（拒绝孤立低代理项、孤立高代理项、高代理项后未紧跟低代理项转义与反序代理项）；LocalSend v2/v3 JSON 请求体校验失败映射 400 Invalid JSON body；合法的成对代理项与转义反斜杠文本、私有临时协议原有兼容行为保持不变",
+            "- 测试钩子：新增 lanTempLocalSendJsonUtf8Surrogate0781ForTestHook（两端共用 10 项：utf8_valid_ascii_and_multibyte_accepted、utf8_invalid_continuation_rejected、utf8_overlong_encoding_rejected、utf8_surrogate_codepoint_bytes_rejected、utf8_out_of_range_rejected、utf8_truncated_sequence_rejected、surrogate_escape_lone_low_rejected、surrogate_escape_lone_high_and_unpaired_rejected、surrogate_escape_valid_pair_and_escaped_backslash_allowed、wire_invalid_utf8_and_surrogate_map_400_and_private_temp_keeps_lenient）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.780",
         title: "临时收发 JSON 整数语法语义",
         body: [

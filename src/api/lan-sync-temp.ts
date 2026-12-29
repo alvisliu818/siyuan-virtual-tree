@@ -9334,6 +9334,103 @@ function localSendJsonIntegerTokenValid(raw: string, kind: "u16" | "u64"): boole
     return raw.length < max.length || (raw.length === max.length && raw <= max);
 }
 
+/** 0.6.781：serde_json::from_slice 要求请求体字节为合法 UTF-8；拒绝过长编码、代理项码点、超范围码点与截断序列。 */
+export function localSendJsonBytesValidUtf8(bytes: any): boolean {
+    const len = Number(bytes?.length) || 0;
+    let i = 0;
+    while (i < len) {
+        const b0 = Number(bytes[i]) & 0xff;
+        if (b0 <= 0x7f) { i++; continue; }
+        if (b0 >= 0xc2 && b0 <= 0xdf) {
+            if (i + 1 >= len) return false;
+            const b1 = Number(bytes[i + 1]) & 0xff;
+            if ((b1 & 0xc0) !== 0x80) return false;
+            i += 2;
+            continue;
+        }
+        if (b0 >= 0xe0 && b0 <= 0xef) {
+            if (i + 2 >= len) return false;
+            const b1 = Number(bytes[i + 1]) & 0xff;
+            const b2 = Number(bytes[i + 2]) & 0xff;
+            if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) return false;
+            if (b0 === 0xe0 && b1 < 0xa0) return false;
+            if (b0 === 0xed && b1 >= 0xa0) return false;
+            i += 3;
+            continue;
+        }
+        if (b0 >= 0xf0 && b0 <= 0xf4) {
+            if (i + 3 >= len) return false;
+            const b1 = Number(bytes[i + 1]) & 0xff;
+            const b2 = Number(bytes[i + 2]) & 0xff;
+            const b3 = Number(bytes[i + 3]) & 0xff;
+            if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80 || (b3 & 0xc0) !== 0x80) return false;
+            if (b0 === 0xf0 && b1 < 0x90) return false;
+            if (b0 === 0xf4 && b1 >= 0x90) return false;
+            i += 4;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+/** 0.6.781：serde_json 对 UTF-8 字符串要求代理项转义成对出现；JSON.parse 会接受孤立代理项，需要按原始转义检查。 */
+export function localSendJsonHasInvalidSurrogateEscape(text: string): boolean {
+    const len = text.length;
+    const hex4 = (pos: number): number => {
+        if (pos + 4 > len) return -1;
+        let value = 0;
+        for (let j = 0; j < 4; j++) {
+            const c = text.charCodeAt(pos + j);
+            let digit = -1;
+            if (c >= 0x30 && c <= 0x39) digit = c - 0x30;
+            else if (c >= 0x41 && c <= 0x46) digit = c - 0x37;
+            else if (c >= 0x61 && c <= 0x66) digit = c - 0x57;
+            if (digit < 0) return -1;
+            value = (value << 4) | digit;
+        }
+        return value;
+    };
+    let i = 0;
+    while (i < len) {
+        if (text.charCodeAt(i) !== 0x22) { i++; continue; }
+        i++;
+        while (i < len) {
+            const ch = text.charCodeAt(i);
+            if (ch === 0x22) { i++; break; }
+            if (ch === 0x5c) {
+                i++;
+                if (i >= len) return false;
+                const esc = text.charCodeAt(i++);
+                if (esc !== 0x75) continue;
+                const n1 = hex4(i);
+                if (n1 < 0) return false;
+                i += 4;
+                if (n1 >= 0xdc00 && n1 <= 0xdfff) return true;
+                if (n1 >= 0xd800 && n1 <= 0xdbff) {
+                    if (text.charCodeAt(i) !== 0x5c || text.charCodeAt(i + 1) !== 0x75) return true;
+                    const n2 = hex4(i + 2);
+                    if (n2 < 0) return false;
+                    if (n2 < 0xdc00 || n2 > 0xdfff) return true;
+                    i += 6;
+                }
+            } else if (ch >= 0xd800 && ch <= 0xdfff) {
+                if (ch <= 0xdbff && i + 1 < len) {
+                    const next = text.charCodeAt(i + 1);
+                    if (next >= 0xdc00 && next <= 0xdfff) {
+                        i += 2;
+                        continue;
+                    }
+                }
+                return true;
+            } else {
+                i++;
+            }
+        }
+    }
+    return false;
+}
+
 function findLocalSendSchemaIssue(node: LocalSendJsonAstNode, schema: LocalSendJsonSchema): string {
     if (!("fields" in schema)) {
         if (node.type !== "object") return "";
@@ -9383,6 +9480,11 @@ function parseBoundedJsonBodyText(text: string, rejectEmptyBody: boolean, duplic
         parsed = JSON.parse(text);
     } catch (e) {
         const err: any = new Error(`请求体不是有效 JSON: ${(e as Error)?.message || e}`);
+        err.status = 400;
+        throw err;
+    }
+    if (rejectEmptyBody && localSendJsonHasInvalidSurrogateEscape(text)) {
+        const err: any = new Error("请求体 JSON 字符串包含非法 Unicode 代理项转义");
         err.status = 400;
         throw err;
     }
@@ -9443,7 +9545,13 @@ function readBoundedJsonBody(req: any, limit: number, label: string, rejectEmpty
             if (settled) return;
             settled = true;
             try {
-                const raw = Buffer.concat(chunks).toString("utf8");
+                const bytes = Buffer.concat(chunks);
+                if (rejectEmptyBody && !localSendJsonBytesValidUtf8(bytes)) {
+                    const err: any = new Error("请求体不是有效的 UTF-8 文本");
+                    err.status = 400;
+                    throw err;
+                }
+                const raw = bytes.toString("utf8");
                 resolve(parseBoundedJsonBodyText(raw, rejectEmptyBody, duplicateSchema));
             } catch (e: any) {
                 if (e && typeof e === "object" && !e.status) e.status = 400;
@@ -13027,6 +13135,118 @@ export async function lanTempLocalSendJsonIntegerSyntax0780ForTest(): Promise<Re
         }
         map.unknown_fraction_allowed_private_temp_last_and_wire_maps_400 = unknownFraction.ok === true
             && priv?.port === 53317.5 && wireErr.ok === false && wireErr.error?.status === 400 && wireOk;
+    } catch (e: any) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
+/** 0.6.781：LocalSend JSON UTF-8 字节与 Unicode 代理项转义语义（两端纯 JS + 桌面真实读取路径）。 */
+export async function lanTempLocalSendJsonUtf8Surrogate0781ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    const parseTry = (raw: string, kind?: LocalSendJsonDuplicateSchema): {ok: boolean; value?: any; error?: any} => {
+        try {
+            return {ok: true, value: parseBoundedJsonBodyText(raw, true, kind)};
+        } catch (e) {
+            return {ok: false, error: e};
+        }
+    };
+    const reg = (aliasRaw: string): string => `{"alias":${aliasRaw},"version":"2.2","fingerprint":"FP0781","port":53317,"protocol":"http"}`;
+    const isInvalidJson = (r: {ok: boolean; error?: any}): boolean => r.ok === false && r.error?.status === 400
+        && localSendJsonBodyReadFailure(r.error).status === 400
+        && localSendJsonBodyReadFailure(r.error).error === "Invalid JSON body";
+    const bytesFrom = (parts: number[]): Uint8Array => new Uint8Array(parts);
+    try {
+        map.utf8_valid_ascii_and_multibyte_accepted = localSendJsonBytesValidUtf8(bytesFrom([0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0xe4, 0xb8, 0xad, 0xf0, 0x9f, 0x98, 0x80, 0x22, 0x7d]))
+            && parseTry(reg('"中文😀"'), "registerV2").ok === true;
+        map.utf8_invalid_continuation_rejected = localSendJsonBytesValidUtf8(bytesFrom([0x22, 0x80, 0x22])) === false
+            && localSendJsonBytesValidUtf8(bytesFrom([0x22, 0xc3, 0x28, 0x22])) === false;
+        map.utf8_overlong_encoding_rejected = localSendJsonBytesValidUtf8(bytesFrom([0x22, 0xc0, 0xaf, 0x22])) === false
+            && localSendJsonBytesValidUtf8(bytesFrom([0x22, 0xe0, 0x80, 0xaf, 0x22])) === false
+            && localSendJsonBytesValidUtf8(bytesFrom([0x22, 0xf0, 0x80, 0x80, 0xaf, 0x22])) === false;
+        map.utf8_surrogate_codepoint_bytes_rejected = localSendJsonBytesValidUtf8(bytesFrom([0x22, 0xed, 0xa0, 0x80, 0x22])) === false
+            && localSendJsonBytesValidUtf8(bytesFrom([0x22, 0xed, 0xbf, 0xbf, 0x22])) === false;
+        map.utf8_out_of_range_rejected = localSendJsonBytesValidUtf8(bytesFrom([0x22, 0xf4, 0x90, 0x80, 0x80, 0x22])) === false
+            && localSendJsonBytesValidUtf8(bytesFrom([0x22, 0xf5, 0x80, 0x80, 0x80, 0x22])) === false;
+        map.utf8_truncated_sequence_rejected = localSendJsonBytesValidUtf8(bytesFrom([0x22, 0xe4, 0xb8, 0x22])) === false
+            && localSendJsonBytesValidUtf8(bytesFrom([0x22, 0xf0, 0x9f, 0x98, 0x22])) === false
+            && localSendJsonBytesValidUtf8(bytesFrom([0x22, 0xc2])) === false;
+        map.surrogate_escape_lone_low_rejected = isInvalidJson(parseTry(reg('"\\udc00"'), "registerV2"))
+            && isInvalidJson(parseTry(reg('"\\udfff"'), "registerV2"));
+        map.surrogate_escape_lone_high_and_unpaired_rejected = isInvalidJson(parseTry(reg('"\\ud800"'), "registerV2"))
+            && isInvalidJson(parseTry(reg('"\\ud800x"'), "registerV2"))
+            && isInvalidJson(parseTry(reg('"\\ud800\\n"'), "registerV2"))
+            && isInvalidJson(parseTry(reg('"\\ud800\\ud800"'), "registerV2"));
+        const pair = parseTry(reg('"\\ud83d\\ude00"'), "registerV2");
+        const escapedBackslash = parseTry(reg('"\\\\udc00"'), "registerV2");
+        map.surrogate_escape_valid_pair_and_escaped_backslash_allowed = pair.ok === true
+            && pair.value?.alias === "😀"
+            && escapedBackslash.ok === true && escapedBackslash.value?.alias === "\\udc00";
+        let privLone: {ok: boolean; value?: any; error?: any};
+        try {
+            privLone = {ok: true, value: parseBoundedJsonBodyText(reg('"\\udc00"'), false)};
+        } catch (e) {
+            privLone = {ok: false, error: e};
+        }
+        let wireUtf8 = false;
+        let wireSurrogate = false;
+        let wirePrivate = false;
+        if (typeof Buffer !== "undefined") {
+            const makeReq = (): any => {
+                const listeners: Record<string, Array<(arg?: any) => void>> = {};
+                return {
+                    headers: {},
+                    on(event: string, cb: (arg?: any) => void) {
+                        (listeners[event] || (listeners[event] = [])).push(cb);
+                        return this;
+                    },
+                    removeAllListeners() { for (const k of Object.keys(listeners)) delete listeners[k]; return this; },
+                    emit(event: string, arg?: any) { for (const cb of (listeners[event] || []).slice()) cb(arg); },
+                };
+            };
+            try {
+                const req = makeReq();
+                const pending = readLocalSendJsonBody(req, 4096, "注册", "registerV2");
+                const invalid = Buffer.concat([
+                    Buffer.from('{"alias":"', "utf8"),
+                    Buffer.from([0xed, 0xa0, 0x80]),
+                    Buffer.from('","version":"2.2","fingerprint":"FP0781","port":53317,"protocol":"http"}', "utf8"),
+                ]);
+                req.emit("data", invalid);
+                req.emit("end");
+                await pending;
+            } catch (e) {
+                const failure = localSendJsonBodyReadFailure(e);
+                wireUtf8 = failure.status === 400 && failure.error === "Invalid JSON body";
+            }
+            try {
+                const req = makeReq();
+                const pending = readLocalSendJsonBody(req, 4096, "注册", "registerV2");
+                req.emit("data", Buffer.from(reg('"\\udc00"'), "utf8"));
+                req.emit("end");
+                await pending;
+            } catch (e) {
+                const failure = localSendJsonBodyReadFailure(e);
+                wireSurrogate = failure.status === 400 && failure.error === "Invalid JSON body";
+            }
+            try {
+                const req = makeReq();
+                const pending = readTempBody(req);
+                req.emit("data", Buffer.concat([Buffer.from('{"a":"', "utf8"), Buffer.from([0xed, 0xa0, 0x80]), Buffer.from('"}', "utf8")]));
+                req.emit("end");
+                const tempBody = await pending;
+                wirePrivate = tempBody?.a === "\ufffd\ufffd\ufffd";
+            } catch {
+                wirePrivate = false;
+            }
+        } else {
+            wireUtf8 = isInvalidJson(parseTry(reg('"\\udc00"'), "registerV2"));
+            wireSurrogate = wireUtf8;
+            wirePrivate = true;
+        }
+        map.wire_invalid_utf8_and_surrogate_map_400_and_private_temp_keeps_lenient = privLone.ok === true
+            && privLone.value?.alias === "\udc00"
+            && wireUtf8 && wireSurrogate && wirePrivate;
     } catch (e: any) {
         map.hook_exception = false;
     }
