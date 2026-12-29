@@ -2226,12 +2226,45 @@ export interface LanIgnorePathMatch {
     deletable: boolean;
 }
 
+function stignoreGlobDecodeSimpleBraceLiteral(pattern: string, open: number): {text: string; next: number} | null {
+    // 单个纯字面量备选的花括号在 AnyOf 只有一项时会被 compileTreeChildren.optimizeMatcher 还原成 Text
+    // （{a} 等价于字面量 a）；多备选、内含通配/字符类/嵌套花括号或未闭合的不属于该简单形态。
+    let p = open + 1;
+    let literal = "";
+    while (p < pattern.length && pattern[p] !== "}") {
+        const ch = pattern[p];
+        if (ch === "\\") {
+            if (p + 1 < pattern.length) {
+                const cp = pattern.codePointAt(p + 1);
+                const rune = cp === undefined ? pattern[p + 1] : String.fromCodePoint(cp);
+                literal += rune;
+                p += 1 + rune.length;
+            } else {
+                p++;
+            }
+            continue;
+        }
+        if (ch === "{" || ch === "," || ch === "[" || ch === "]" || ch === "?" || ch === "*") return null;
+        literal += ch;
+        p++;
+    }
+    if (p >= pattern.length || !literal) return null;
+    return {text: literal, next: p + 1};
+}
+
 function stignoreGlobSimplePrefixSuffix(pattern: string): {prefix: string; suffix: string} | null {
-    // 仅识别「字面文本 + ** + 字面文本」且两端都非空的简单模式；任何其它元字符都会让编译器保留
-    // BTree/AnyOf 等结构，其语言与普通正则翻译一致（Super=.*，Any=[^/]*，Single=[^/]）。
+    // 仅识别「单个字面/单备选花括号 token + 单个偶数星 Super + 单个字面/单备选花括号 token」的简单模式；
+    // compiler.optimizeMatcher 只会把单 Text 节点优化成 PrefixSuffix，词法器相邻文本/两个花括号仍是多个
+    // matcher token，不会合并，必须留给通用 BTree/Row 正则路径。
+    const sides: string[][] = [[]];
     let text = "";
-    const parts: string[] = [];
     let supers = 0;
+    const flushText = (): void => {
+        if (text) {
+            sides[sides.length - 1].push(text);
+            text = "";
+        }
+    };
     for (let i = 0; i < pattern.length; ) {
         const ch = pattern[i];
         if (ch === "\\") {
@@ -2252,19 +2285,224 @@ function stignoreGlobSimplePrefixSuffix(pattern: string): {prefix: string; suffi
             if (stars < 2 || stars % 2 === 1) return null;
             // 连续两两配对的 ** 会被 compiler.minimizeMatchers 通过 glueMatchersAsEvery 合并成单个 Super，
             // 因此 a****b 与 a**b 同样落入 PrefixSuffix(prefix, suffix) 的前后缀独立匹配优化。
-            parts.push(text);
-            text = "";
+            flushText();
+            if (supers >= 1) return null;
             supers++;
+            sides.push([]);
             i = j;
             continue;
         }
-        if (ch === "?" || ch === "[" || ch === "{") return null;
+        if (ch === "?") return null;
+        if (ch === "[") return null;
+        if (ch === "{") {
+            flushText();
+            const brace = stignoreGlobDecodeSimpleBraceLiteral(pattern, i);
+            if (!brace) return null;
+            sides[sides.length - 1].push(brace.text);
+            i = brace.next;
+            continue;
+        }
         text += ch;
         i++;
     }
-    parts.push(text);
-    if (supers !== 1 || parts.length !== 2 || !parts[0] || !parts[1]) return null;
-    return {prefix: parts[0], suffix: parts[1]};
+    flushText();
+    if (supers !== 1 || sides.length !== 2 || sides[0].length !== 1 || sides[1].length !== 1) return null;
+    const prefix = sides[0][0];
+    const suffix = sides[1][0];
+    if (!prefix || !suffix) return null;
+    return {prefix, suffix};
+}
+
+/** 解析从 open 位置的 "{" 开始的 AnyOf，返回顶层各备选文本与结束后位置；未闭合按 gobwas 解析器在 EOF 收束。 */
+function stignoreGlobSplitAnyOf(pattern: string, open: number): {alts: string[]; next: number} {
+    const alts: string[] = [];
+    let depth = 1;
+    let start = open + 1;
+    let i = open + 1;
+    while (i < pattern.length) {
+        const ch = pattern[i];
+        if (ch === "\\") {
+            i++;
+            if (i < pattern.length) {
+                const cp = pattern.codePointAt(i);
+                const rune = cp === undefined ? pattern[i] : String.fromCodePoint(cp);
+                i += rune.length;
+            }
+            continue;
+        }
+        if (ch === "[") {
+            let j = i + 1;
+            while (j < pattern.length) {
+                if (pattern[j] === "\\") {
+                    j++;
+                    if (j < pattern.length) {
+                        const cp = pattern.codePointAt(j);
+                        const rune = cp === undefined ? pattern[j] : String.fromCodePoint(cp);
+                        j += rune.length;
+                    }
+                    continue;
+                }
+                if (pattern[j] === "]") { j++; break; }
+                j++;
+            }
+            i = j;
+            continue;
+        }
+        if (ch === "{") {
+            depth++;
+        } else if (ch === "}") {
+            depth--;
+            if (depth === 0) {
+                alts.push(pattern.slice(start, i));
+                return {alts, next: i + 1};
+            }
+        } else if (ch === "," && depth === 1) {
+            alts.push(pattern.slice(start, i));
+            start = i + 1;
+        }
+        i++;
+    }
+    alts.push(pattern.slice(start));
+    return {alts, next: pattern.length};
+}
+
+/** 返回 glob 表达式固定消耗的码点数；包含动态长度结构（* 或长度不齐的 AnyOf）时返回 null。 */
+function stignoreGlobStaticRuneLength(expr: string): number | null {
+    let total = 0;
+    let i = 0;
+    while (i < expr.length) {
+        const ch = expr[i];
+        if (ch === "\\") {
+            i++;
+            if (i < expr.length) {
+                const cp = expr.codePointAt(i);
+                const rune = cp === undefined ? expr[i] : String.fromCodePoint(cp);
+                total++;
+                i += rune.length;
+            }
+            continue;
+        }
+        if (ch === "*") return null;
+        if (ch === "?") {
+            total++;
+            i++;
+            continue;
+        }
+        if (ch === "[") {
+            let j = i + 1;
+            let closed = false;
+            while (j < expr.length) {
+                if (expr[j] === "\\") {
+                    j++;
+                    if (j < expr.length) {
+                        const cp = expr.codePointAt(j);
+                        const rune = cp === undefined ? expr[j] : String.fromCodePoint(cp);
+                        j += rune.length;
+                    }
+                    continue;
+                }
+                if (expr[j] === "]") { j++; closed = true; break; }
+                j++;
+            }
+            if (!closed) return null;
+            total++;
+            i = j;
+            continue;
+        }
+        if (ch === "{") {
+            const parsed = stignoreGlobSplitAnyOf(expr, i);
+            let common: number | null = null;
+            for (const alt of parsed.alts) {
+                const len = stignoreGlobStaticRuneLength(alt);
+                if (len === null) return null;
+                if (common === null) common = len;
+                else if (common !== len) return null;
+            }
+            total += common ?? 0;
+            i = parsed.next;
+            continue;
+        }
+        total++;
+        i++;
+    }
+    return total;
+}
+
+/** 在 glob 单个 ? 之后统计连续的定长 matcher token 数，直到遇到动态长度 token（* / 动态 AnyOf / 非法类）或结尾。
+ *  compileTreeChildren 会先把单备选 AnyOf 优化成内部 matcher；minimizeMatchers 中连续定长 matcher 会 glue 成 Row，
+ *  若数量 >=3（? 加至少两个后续定长 token），Row 的粘合优先级会压过 Any+?，使前置 Super+Any 中的 Any 不再附加最小 1 字符约束。 */
+function stignoreGlobStaticMatcherTokensAfter(pattern: string, pos: number): number {
+    let count = 0;
+    let i = pos;
+    while (i < pattern.length) {
+        const ch = pattern[i];
+        if (ch === "*") break;
+        if (ch === "?") {
+            count++;
+            i++;
+            continue;
+        }
+        if (ch === "[") {
+            let j = i + 1;
+            let closed = false;
+            while (j < pattern.length) {
+                if (pattern[j] === "\\") {
+                    j++;
+                    if (j < pattern.length) {
+                        const cp = pattern.codePointAt(j);
+                        const rune = cp === undefined ? pattern[j] : String.fromCodePoint(cp);
+                        j += rune.length;
+                    }
+                    continue;
+                }
+                if (pattern[j] === "]") { j++; closed = true; break; }
+                j++;
+            }
+            if (!closed) break;
+            count++;
+            i = j;
+            continue;
+        }
+        if (ch === "{") {
+            const parsed = stignoreGlobSplitAnyOf(pattern, i);
+            let common: number | null = null;
+            let ok = true;
+            for (const alt of parsed.alts) {
+                const len = stignoreGlobStaticRuneLength(alt);
+                if (len === null || (common !== null && common !== len)) { ok = false; break; }
+                common = len;
+            }
+            if (!ok) break;
+            count++;
+            i = parsed.next;
+            continue;
+        }
+        // 普通字面文本（含反斜杠转义）在词法器中合并为一个 Text token，直到下一个元字符。
+        count++;
+        while (i < pattern.length && pattern[i] !== "*" && pattern[i] !== "?" && pattern[i] !== "[" && pattern[i] !== "{") {
+            if (pattern[i] === "\\") {
+                i++;
+                if (i < pattern.length) {
+                    const cp = pattern.codePointAt(i);
+                    const rune = cp === undefined ? pattern[i] : String.fromCodePoint(cp);
+                    i += rune.length;
+                }
+            } else {
+                i++;
+            }
+        }
+    }
+    return count;
+}
+
+/** 判断奇数个（>=3）* 后紧跟的 ? 是否会被后续定长 matcher 的 Row 粘合抢走：
+ *  连续 k 个 ? 会先与前置 Any 通过 glueMatchersAsEvery 粘合成一个 Min(k)+Contains('/')（token 数 k+1），
+ *  只有后续「非 ? 定长 token」数量 m >= 2 时，包含这些 ? 的 Row 总 token 数 k+m 才会大于 k+1，
+ *  在 minimizeMatchers 中优先于 Any 的 glue 被选中，从而留下 BTree(Super, nil, Any) 的独立最小长度约束。 */
+function stignoreGlobRowStealsSingleAfterOddStars(pattern: string, posAfterQuestion: number): boolean {
+    let p = posAfterQuestion;
+    while (p < pattern.length && pattern[p] === "?") p++;
+    return stignoreGlobStaticMatcherTokensAfter(pattern, p) >= 2;
 }
 
 function globToRegExpSource(pattern: string): string {
@@ -2305,9 +2543,13 @@ function globToRegExpSource(pattern: string): string {
             } else {
                 // 连续奇数个（>=3）* 为 Super 加末尾一个 Any；二者分隔符集合不同无法 glue，
                 // compileMatchers 会生成 BTree(Super, nil, Any)，Match 循环要求 Super 至少消费到一次
-                // （空串不会进入循环），等价于至少一个任意字符。若紧跟 ?，该 Single 已要求至少一个
-                // 非分隔符字符，Any 的空匹配不会再放宽整体最小长度，按普通 Super 输出即可。
-                emit(pattern[i + stars] === "?" ? "[\\s\\S]*" : "[\\s\\S]+");
+                // （空串不会进入循环），等价于至少一个任意字符。若紧跟 ?，通常该 Single 会与 Any
+                // glue 成 Min(1)+Contains('/')，Any 的空匹配不再增加整体最小长度；但当 ? 后还有至少两个
+                // 连续定长 matcher token 时（如 ?[ab]/、?{a}/、?a[bc]），minimizeMatchers 会把 Single 粘进
+                // 更长的 Row，Any 独立留在 BTree(Super, nil, Any) 中，仍要求 Row 之前至少出现一个字符。
+                const nextCh = pattern[i + stars];
+                const rowStealsSingle = nextCh === "?" && stignoreGlobRowStealsSingleAfterOddStars(pattern, i + stars + 1);
+                emit(nextCh === "?" && !rowStealsSingle ? "[\\s\\S]*" : "[\\s\\S]+");
             }
             i += stars - 1;
         } else if (ch === "?") {
@@ -33258,6 +33500,184 @@ export async function lanSyncIgnoreGlobstar0808ForTest(): Promise<any> {
                 r.top.ignored === true && r.nested.ignored === true && r.deep.ignored === true
                 && r.glued.ignored === false && r.prefixChild.ignored === true
                 && r.prefixSelf.ignored === false && r.prefixOther.ignored === false, r);
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+// 测试用（0.6.809）：继续对齐 calmh/glob 编译器 optimizeMatcher / minimizeMatchers 组合语义。
+// - 单备选纯字面量花括号在 compileTreeChildren 后优化成 Text，且只有独占整侧一个 token 时才会参与 PrefixSuffix；
+//   a**{a}、{a}**a、{a}**{a}、a****{a} 允许前后缀重叠（命中单个 a），但 a{a}**a、a**{a}{a} 仍是多个 Text token，不合并；
+// - 奇数个（>=3）* 后紧跟 ? 时，若连续 k 个 ? 之后还有 >=2 个定长 matcher token（字符类/范围、等长 AnyOf、文本等），
+//   minimizeMatchers 会让包含 ? 的 Row 总 token 数 k+m 压过 Any+? 的 glue（k+1），前置 Super+Any 中的 Any 独立保留，
+//   BTree(Super, nil, Any) 要求 Row 之前至少出现一个任意字符；? 后只有单个定长 token 或连续 ? 无后续定长 token 时不触发。
+export async function lanSyncIgnoreGlobstar0809ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const detail = (raw: string, rel: string, isDir = false) => compileSyncthingIgnoreDetail(raw, "linux")(rel, isDir);
+    try {
+        {
+            const r = {
+                overlap: detail("a**{a}", "a"),
+                aa: detail("a**{a}", "aa"),
+                deep: detail("a**{a}", "a/x/a"),
+                notEnd: detail("a**{a}", "a/x/b"),
+                leftBrace: detail("{a}**a", "a"),
+                bothBrace: detail("{a}**{a}", "a"),
+                multiSuper: detail("a****{a}", "a"),
+            };
+            rec("single_alt_brace_prefix_suffix_overlap",
+                r.overlap.ignored === true && r.overlap.matched?.raw === "a**{a}"
+                && r.aa.ignored === true && r.deep.ignored === true && r.notEnd.ignored === false
+                && r.leftBrace.ignored === true && r.bothBrace.ignored === true
+                && r.multiSuper.ignored === true, r);
+        }
+        {
+            const r = {
+                textBraceAdjacent: detail("a{a}**a", "aa"),
+                textBraceHit: detail("a{a}**a", "aaa"),
+                braceBraceAdjacent: detail("a**{a}{a}", "aa"),
+                braceBraceHit: detail("a**{a}{a}", "aaa"),
+                braceThenText: detail("a**{a}a", "aa"),
+                braceThenTextHit: detail("a**{a}a", "aaa"),
+                braceOtherEnd: detail("{a}**a{a}", "aa"),
+                braceSuffixB: detail("a**{a}b", "ab"),
+            };
+            rec("single_alt_brace_not_merged_with_adjacent_token",
+                r.textBraceAdjacent.ignored === false && r.textBraceHit.ignored === true
+                && r.braceBraceAdjacent.ignored === false && r.braceBraceHit.ignored === true
+                && r.braceThenText.ignored === false && r.braceThenTextHit.ignored === true
+                && r.braceOtherEnd.ignored === false && r.braceSuffixB.ignored === false, r);
+        }
+        {
+            const r = {
+                aa: detail("***?[ab]/**", "aa/a"),
+                ba: detail("***?[ab]/**", "ba/a"),
+                xaa: detail("***?[ab]/**", "xaa/a"),
+                xba: detail("***?[ab]/**", "xba/a"),
+                rangeNoPrefix: detail("***?[a-z]/**", "aa/a"),
+                rangePrefix: detail("***?[a-z]/**", "xaa/a"),
+                negNoPrefix: detail("***?[!x]/**", "aa/a"),
+                negPrefix: detail("***?[!x]/**", "xaa/a"),
+            };
+            rec("odd_star_question_class_row_steals_any",
+                r.aa.ignored === false && r.ba.ignored === false
+                && r.xaa.ignored === true && r.xba.ignored === true
+                && r.rangeNoPrefix.ignored === false && r.rangePrefix.ignored === true
+                && r.negNoPrefix.ignored === false && r.negPrefix.ignored === true, r);
+        }
+        {
+            const r = {
+                braceNoPrefix: detail("***?{a}/**", "aa/a"),
+                bracePrefix: detail("***?{a}/**", "xaa/a"),
+                multiAltNoPrefix: detail("***?{a,b}/**", "aa/a"),
+                multiAltPrefix: detail("***?{a,b}/**", "xaa/a"),
+                selfPlain: detail("***?{a}", "aa"),
+                selfNested: detail("***?{a}", "aa/a"),
+                selfOther: detail("***?{a}", "ba"),
+            };
+            rec("odd_star_question_brace_row_steals_any",
+                r.braceNoPrefix.ignored === false && r.bracePrefix.ignored === true
+                && r.multiAltNoPrefix.ignored === false && r.multiAltPrefix.ignored === true
+                && r.selfPlain.ignored === true && r.selfNested.ignored === false
+                && r.selfOther.ignored === true, r);
+        }
+        {
+            const r = {
+                literalNoPrefix: detail("***?a/**", "aa/a"),
+                literalPrefix: detail("***?a/**", "ba/a"),
+                literalDirect: detail("***?a", "aa"),
+                twoSingles: detail("***??/**", "aa/a"),
+                twoSinglesBa: detail("***??/**", "ba/a"),
+                twoSinglesThenText: detail("***??a/**", "aa/a"),
+                singlesThenClassNo: detail("***??[ab]/**", "aa/a"),
+                singlesThenClassNo2: detail("***??[ab]/**", "xaa/a"),
+            };
+            rec("odd_star_question_every_glue_tie",
+                r.literalNoPrefix.ignored === true && r.literalPrefix.ignored === true
+                && r.literalDirect.ignored === true && r.twoSingles.ignored === true
+                && r.twoSinglesBa.ignored === true && r.twoSinglesThenText.ignored === false
+                && r.singlesThenClassNo.ignored === false && r.singlesThenClassNo2.ignored === false, r);
+        }
+        {
+            const r = {
+                midNoPrefix: detail("***?[ab]/x/**", "aa/x/a"),
+                midPrefix: detail("***?[ab]/x/**", "xaa/x/a"),
+                braceMidNoPrefix: detail("***?{a}/x/**", "aa/x/a"),
+                braceMidPrefix: detail("***?{a}/x/**", "xaa/x/a"),
+                textClassNoPrefix: detail("***?a[bc]/**", "xab/c"),
+                textClassNoPrefix2: detail("***?a[bc]/**", "xba/c"),
+                prefixedNoGap: detail("x/***?[ab]/**", "x/aa/a"),
+                prefixedGap: detail("x/***?[ab]/**", "x/aaa/a"),
+            };
+            rec("odd_star_question_nested_segment_row",
+                r.midNoPrefix.ignored === false && r.midPrefix.ignored === true
+                && r.braceMidNoPrefix.ignored === false && r.braceMidPrefix.ignored === true
+                && r.textClassNoPrefix.ignored === false && r.textClassNoPrefix2.ignored === false
+                && r.prefixedNoGap.ignored === false && r.prefixedGap.ignored === true, r);
+        }
+        {
+            const r = {
+                aNoPrefix: detail("a***?a/**", "aa/a"),
+                aGap: detail("a***?a/**", "aaa/a"),
+                aSelfNo: detail("a***?a/**", "aa/a"),
+                braceSelfNo: detail("a***?{a}/**", "aaa/a"),
+                braceSelfGap: detail("a***?{a}/**", "aaaa/a"),
+                fiveStarsNo: detail("*****?[ab]/**", "aa/a"),
+                fiveStarsGap: detail("*****?[ab]/**", "xaa/a"),
+                fourStarsNo: detail("****?[ab]/**", "aa/a"),
+            };
+            rec("odd_star_question_with_literal_prefix",
+                r.aNoPrefix.ignored === false && r.aGap.ignored === true
+                && r.aSelfNo.ignored === false && r.braceSelfNo.ignored === false
+                && r.braceSelfGap.ignored === true && r.fiveStarsNo.ignored === false
+                && r.fiveStarsGap.ignored === true && r.fourStarsNo.ignored === true, r);
+        }
+        {
+            const r = {
+                nestedBraceStrea: detail("{a}**a{a}", "aa"),
+                multiAltPrefix: detail("a**{a,b}", "a"),
+                multiAltPrefixB: detail("a**{a,b}", "b"),
+                multiAltSuffix: detail("{a,b}**a", "a"),
+                escapedBrace: detail("a**\\{a\\}", "a{a}"),
+                escapedStar: detail("a**\\*a", "a*a"),
+                escapedStarNo: detail("a**\\*a", "aa"),
+                braceEscapedL: detail("{a\\,b}**{a\\,b}", "a,b"),
+                braceAdjacentWithSuper: detail("a{a}****{a}", "aa"),
+            };
+            rec("single_alt_brace_escaped_and_other_forms",
+                r.nestedBraceStrea.ignored === false && r.multiAltPrefix.ignored === false
+                && r.multiAltPrefixB.ignored === false && r.multiAltSuffix.ignored === false
+                && r.escapedBrace.ignored === true && r.escapedStar.ignored === true
+                && r.escapedStarNo.ignored === false
+                && r.braceEscapedL.ignored === true && r.braceAdjacentWithSuper.ignored === false, r);
+        }
+        {
+            const r = {
+                normalA: detail("a**b", "ab"),
+                normalSlash: detail("a**b", "a/x/b"),
+                directOverlap: detail("a**a", "a"),
+                classNoStar: detail("a**[ab]", "aa"),
+                classNoStarB: detail("a**[ab]", "ab"),
+                starClass: detail("a***[ab]", "aab"),
+                starClassNo: detail("a***[ab]", "ab"),
+                qClass: detail("***?[ab]", "aa"),
+            };
+            rec("regression_normal_globstar_patterns",
+                r.normalA.ignored === true && r.normalSlash.ignored === true
+                && r.directOverlap.ignored === true && r.classNoStar.ignored === true
+                && r.classNoStarB.ignored === true && r.starClass.ignored === true
+                && r.starClassNo.ignored === false && r.qClass.ignored === true, r);
+        }
+        {
+            const hit = detail("a**{a}", "a");
+            const miss = detail("a**{a}", "b");
+            rec("single_alt_brace_rule_metadata",
+                hit.ignored === true && hit.matched?.raw === "a**{a}"
+                && hit.matched?.line === 1 && hit.deletable === false && hit.canSkipDir === true
+                && miss.ignored === false && miss.matched === null, {hit, miss});
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));

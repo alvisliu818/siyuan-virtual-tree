@@ -173,9 +173,12 @@ function escapeHtml(text: string): string {
 
 function renderInlineMarkdown(raw: string): string {
     let text = escapeHtml(raw);
-    text = text.replace(/`([^`]+)`/g, "<code>$1</code>");
+    // 先提取行内代码，避免代码片段里的 `**`（例如忽略规则通配符）被当成加粗标记吞掉。
+    const codeSpans: string[] = [];
+    text = text.replace(/`([^`]+)`/g, (_match, content) => `\u0001${codeSpans.push(content) - 1}\u0002`);
     text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    text = text.replace(/\u0001(\d+)\u0002/g, (_match, index) => `<code>${codeSpans[Number(index)] ?? ""}</code>`);
     return text;
 }
 
@@ -252,6 +255,18 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.809",
+        title: "忽略规则 calmh/glob 单备选花括号与 Row 粘合编译语义对齐",
+        body: [
+            "- 参考 Syncthing 使用的 calmh/glob（lexer 星号两两配对为 Super、奇数尾部 `*` 为 Any；compileTreeChildren 将单备选 AnyOf 还原为 Text；optimizeMatcher 仅在整侧为单个 Text matcher 时生成 PrefixSuffix 重叠检查；minimizeMatchers 中连续定长 matcher 的 Row 粘合 token 数超过 `Any+?` 时抢走 Single，留下 BTree(Super, nil, Any) 非空约束）；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc 无新增可迁移代码提交",
+            "- 实现：src/api/lan-sync.ts 的 stignoreGlobSimplePrefixSuffix 改为按两侧 matcher token 计数，仅接受独占整侧的单个纯字面/单备选纯字面花括号 token（`a**{a}`、`{a}**a`、`{a}**{a}`、`a****{a}` 走 PrefixSuffix 重叠），不再把相邻文本或两个花括号合并；新增 stignoreGlobDecodeSimpleBraceLiteral、stignoreGlobSplitAnyOf、stignoreGlobStaticRuneLength、stignoreGlobStaticMatcherTokensAfter、stignoreGlobRowStealsSingleAfterOddStars；globToRegExpSource 对奇数个（>=3）`*` 后接 `?` 时，仅当连续 k 个 `?` 之后还有 m>=2 个定长 token 才按 Row 抢粘输出 `[\\s\\S]+`，否则保持 `[\\s\\S]*`",
+            "- 行为与兼容：`a**{a}` 命中 `a`/`aa`/`a/x/a`、不命中 `a/x/b`，`{a}**a`、`{a}**{a}`、`a****{a}` 命中 `a`；`a{a}**a`、`a**{a}a`、`a**{a}{a}` 不命中 `aa` 而命中 `aaa`；`***?[ab]/**`、`***?[a-z]/**`、`***?[!x]/**`、`***?{a}/**`、`***?{a,b}/**`、`***?a[bc]/**` 不误命中 `aa/a` 但命中 `xaa/a`；`***?a/**` 仍命中 `aa/a`，`***??/**` 连续 `?` 与 Any 粘合 token 数打平时仍命中 `aa/a`，`****?[ab]/**` 保持命中、`*****?[ab]/**` 走独立最小长度；普通通配、`?`、字符类、花括号、转义、`(?d)`、`(?i)`、`!` 取反、`#include`/`#escape`、平台 Unicode/大小写与解析错误语义全部保持",
+            "- 测试钩子：新增 lanSyncIgnoreGlobstar0809ForTestHook（两端各 10 项：single_alt_brace_prefix_suffix_overlap、single_alt_brace_not_merged_with_adjacent_token、odd_star_question_class_row_steals_any、odd_star_question_brace_row_steals_any、odd_star_question_every_glue_tie、odd_star_question_nested_segment_row、odd_star_question_with_literal_prefix、single_alt_brace_escaped_and_other_forms、regression_normal_globstar_patterns、single_alt_brace_rule_metadata）；另以本机 Go 1.26.4 + Syncthing ignore oracle 对 4301/6036/450 组扩展模式与路径差分核对无剩余语义差异",
+            "- 修复：更新说明内联 Markdown 渲染先提取行内代码再处理加粗，代码片段中的 `a**{a}` 等通配符不再被误当作加粗标记吞掉星号",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.808",
         title: "忽略规则 calmh/glob 通配编译语义对齐（Super 中间段与 PrefixSuffix 重叠）",
         body: [
@@ -259,6 +274,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
             "- 实现：src/api/lan-sync.ts 新增 `stignoreGlobSimplePrefixSuffix` 识别「字面文本 + 连续偶数个 `*`（合并为单个 Super）+ 字面文本」并输出允许前后缀重叠的正则；`globToRegExpSource` 删除原先把中间 `**/` 吞成 `(?:.*/)?` 的分支（任意 `**` 不再吞后随 `/`，修复 `a/**/b/**` 误命中 `a/b/c`、`**/a/**/b` 误命中 `x/a/b` 等过度忽略），按连续 `*` 数量输出：`[^/]*`（单个 `*`）、`[\\s\\S]*`（偶数个 `*` 合并 Super）、`[\\s\\S]+`（奇数个 `>=3` 为 Super+Any 至少一字符，后接 `?` 时由 Single 保证最小长度）",
             "- 行为与兼容：`a/**/b` 继续命中 `a/b`、`a/x/b`、`a/x/y/b`（PrefixSuffix 重叠）但不命中 `a/b/c`、`a/xb`、`x/a/b`；`a/**/b/**` 只命中真实中间段后的子路径；`**/a/**/b` 原始规则只命中 `x/a/x/b`，现有 parseIgnoreFile 开头 `**/` 补充规则语义保留；`a****b` 等同 `a**b` 命中 `ab` 并支持同字符前缀后缀重叠 `a****a` 命中 `a`；`a***b` 不命中 `ab`、`***b` 不命中 `a`/`b`；普通 `*`、`?`、字符类、花括号、转义、`(?d)`、`(?i)`、`!` 取反、`#include`/`#escape`、解析错误原子清空与平台 Unicode/大小写语义全部保持",
             "- 测试钩子：新增 `lanSyncIgnoreGlobstar0808ForTestHook`（两端各 10 项：mid_globstar_prefix_suffix_overlap、trailing_globstar_requires_real_segment、leading_globstar_not_zero_folder_for_mid、mid_globstar_prefix_suffix_long_suffix、mid_globstar_followed_by_single_star、double_super_glues_to_single_prefix_suffix、super_plus_any_requires_one_char、super_any_and_single_min_length、super_any_before_literal_slash、leading_suffix_and_trailing_prefix_standard）；另以本机 Go 1.26.4 + Syncthing ignore oracle 对 2798 个通配模式×345 条路径做差分核对无剩余语义差异",
+            "- 修复：更新说明内联 Markdown 渲染先提取行内代码再处理加粗，代码片段中的 `a**{a}` 等通配符不再被误当作加粗标记吞掉星号",
             "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
         ].join("\n"),
     },
@@ -270,6 +286,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
             "- 实现：src/api/lan-sync.ts 的 normalizeLanIgnoreUnicode 将 ios 与 darwin 一并视为 NFD 平台（修复此前仅 darwin 分支为 NFD、iOS 误用 NFC 的缺口）；validateLanStignoreRuleLine 与 compileLanIgnoreRules 调用 normalizeLanIgnoreUnicode 时显式透传可选 platform 参数（此前规则归一总按宿主平台，显式 darwin/ios 在非 NFD 宿主上会按 NFC 编译规则而路径按 NFD 匹配）；匹配路径归一继续使用 platform，raw 仍保留输入原始规则文本；同步调整 0.6.589 钩子 expectedDefault 在 ios 宿主按 NFD 断言",
             "- 行为与兼容：Windows/Linux/Android 保持 NFC，macOS 与 iOS 统一 NFD；显式 platform 为 darwin/ios 时 NFC 的 café 与 NFD 的 cafe+组合重音相互匹配，iOS 下大写 CAFÉ.TXT 先 NFD 再 Go simple lower 仍匹配分解小写路径，! 取反与尾部斜杠目录规则同样按目标平台归一，校验按目标平台折叠大小写（[Z-a] 在 ios 报下降范围、[é-ê] 经 NFD 后仍合法）；既有普通匹配、首条命中、(?d)、CanSkipDir、临时/内部路径、解析错误原子清空与平台大小写折叠全部保持",
             "- 测试钩子：新增 lanSyncIgnoreNativeUnicode0807ForTestHook（两端各 10 项：ios_and_darwin_normalize_to_nfd、windows_linux_android_normalize_to_nfc、ios_rule_matches_both_decompositions、explicit_darwin_overrides_host_nfc_for_rules、ios_decomposed_rule_matches_composed_path、ios_casefold_applies_after_nfd_normalization、ios_negation_and_directory_rule_use_nfd、validation_accepts_platform_parameter_and_foldcase、summary_preserves_raw_and_cache_isolated_across_platforms、host_default_and_explicit_platform_normalization）",
+            "- 修复：更新说明内联 Markdown 渲染先提取行内代码再处理加粗，代码片段中的 `a**{a}` 等通配符不再被误当作加粗标记吞掉星号",
             "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
         ].join("\n"),
     },
@@ -281,6 +298,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
             "- 实现：src/api/lan-sync.ts 的 inspectLanStignore 在 loadStignoreInto 捕获任意解析/读取/include/#escape 错误时返回 patterns: []（原子丢弃已收集规则），raw 仍保留根目录 .stignore 原文；loadLanStignoreRules 告警改为「解析 .stignore 失败，整份忽略规则本次不生效」并返回空规则串，同步任务本轮不再应用该任务的 .stignore 规则；根文件不存在仍返回 exists=false/空规则无错误，修复非法规则后重新读取可恢复全部规则",
             "- 行为与兼容：模式语法错误、空 !/(?i)/(?d) 前缀、#escape 格式/顺序错误、缺失/越界/重复/循环 #include、被包含文件内错误都会丢弃外层与此前已展开的全部规则，不再保留坏 include 之前的半份规则；#include 引入的模式之后仍允许 #escape（对齐上游 len(patterns)-includedPatterns 计数）；同步调整 0.6.798 钩子 invalid_line_reports_line_number_and_discards_patterns 与 0.6.522 钩子坏 include 断言（expanded 为空）；普通合法 .stignore、#include 展开、glob 匹配、首条命中、临时/内部路径自动忽略全部保持",
             "- 测试钩子：新增 lanSyncIgnoreParseErrorAtomic0806ForTestHook（两端各 10 项：syntax_error_discards_all_patterns_and_keeps_raw、bad_first_line_discards_following_valid_rules、missing_pattern_error_discards_prior_patterns、missing_include_discards_prior_patterns、nested_include_error_discards_outer_and_earlier_include、duplicate_include_error_discards_collected_patterns、escape_after_pattern_discards_prior_patterns、escape_after_included_patterns_still_allowed、reload_invalid_clears_previous_then_recovers、load_rules_returns_empty_on_error_and_full_rules_on_success）",
+            "- 修复：更新说明内联 Markdown 渲染先提取行内代码再处理加粗，代码片段中的 `a**{a}` 等通配符不再被误当作加粗标记吞掉星号",
             "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
         ].join("\n"),
     },
@@ -292,6 +310,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
             "- 实现：src/api/lan-sync.ts 新增 stignoreHostPlatform 与 lanIgnorePlatformFoldsCaseByDefault（win32/darwin/ios 默认折叠），isStignoreWindowsHost 复用平台解析；compileLanIgnoreRules 在显式 (?i) 或平台默认折叠时对模式执行 goStringsToLower 并把 caseFolded 写入每条 LanIgnoreRule；validateLanStignoreRuleLine 同步按平台默认折叠校验（Windows 上 [Z-a] 先折叠为 [z-a] 再按下降范围报错）；matchLanIgnoreRules 复用规则 caseFolded 对路径 simple lower 后匹配；listLanIgnoreRuleSummaries 保留原始规则文本",
             "- 行为与兼容：Windows 桌面与 macOS/iOS 未写 (?i) 的 *.TXT、Foo、/Root/File、!KEEP.log、(?d)Cache 等均默认大小写不敏感，首条命中、deletable、CanSkipDir 语义保持；Linux/Android 保持大小写敏感，仅显式 (?i) 折叠；显式 (?i) 只影响本条规则不泄漏到其它规则；compileSyncthingIgnoreDetail/compileSyncthingIgnore/inspectLanIgnorePath/listLanIgnoreRuleSummaries 增加可选 platform 参数，匹配器缓存键包含平台，避免同一规则文本跨平台串用；既有忽略规则加载/扫描/匹配、XattrFilter、临时与内部路径自动忽略全部保持",
             "- 测试钩子：新增 lanSyncIgnoreAutoCaseFold0805ForTestHook（两端各 10 项：windows_default_case_insensitive、posix_default_case_sensitive、darwin_and_ios_default_case_insensitive、explicit_casefold_and_platform_cache_isolated、negated_rule_uses_platform_casefold、deletable_and_skipdir_with_default_casefold、unicode_simple_lower_automatic、anchored_and_nested_windows_default_casefold、validation_uses_platform_default_casefold、host_platform_default_and_raw_summary）；同步调整 lanSyncIgnoreCaseFold0792ForTest 的 casefold_does_not_leak_to_next_line 按宿主平台默认折叠断言（Windows 折叠 / Android 敏感）",
+            "- 修复：更新说明内联 Markdown 渲染先提取行内代码再处理加粗，代码片段中的 `a**{a}` 等通配符不再被误当作加粗标记吞掉星号",
             "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
         ].join("\n"),
     },

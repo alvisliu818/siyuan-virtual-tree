@@ -419,6 +419,7 @@ import {lanSyncIgnoreAutoCaseFold0805ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreParseErrorAtomic0806ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreNativeUnicode0807ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreGlobstar0808ForTest} from "./api/lan-sync";
+import {lanSyncIgnoreGlobstar0809ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
 import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
@@ -15412,6 +15413,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async lanSyncIgnoreGlobstar0808ForTestHook(): Promise<any> {
         /** 测试用：0.6.808 Syncthing calmh/glob 通配编译语义（Super 中间段、PrefixSuffix 重叠、多 Super 合并、Super+Any 最小长度）。 */
         const h = await lanSyncIgnoreGlobstar0808ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
+    }
+    async lanSyncIgnoreGlobstar0809ForTestHook(): Promise<any> {
+        /** 测试用：0.6.809 Syncthing calmh/glob 单备选花括号 PrefixSuffix 与奇数星 + ? 被 Row 粘合抢走的编译语义。 */
+        const h = await lanSyncIgnoreGlobstar0809ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
     }
