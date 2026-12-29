@@ -77,6 +77,8 @@ const LOCALSEND_DOWNLOAD_SESSION_TTL_MS = 4 * 60 * 60 * 1000;
 export const LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES = 16 * 1024;
 // 参考 LocalSend message_preview.dart createMessageLabel：发送清单文本消息单行标签只解码前 256 字节。
 export const LAN_TEMP_MESSAGE_LABEL_MAX_BYTES = 256;
+/** 0.6.844：参考 LocalSend 1f36be75 限制大文本预览避免界面冻结；发送清单悬停 title 也只保留前 512 字节并折叠空白。 */
+export const LAN_TEMP_MESSAGE_TOOLTIP_MAX_BYTES = 512;
 // 网页互传浏览器端分片大小：大文件按 8 MiB 分片上传，网络抖动时可从服务端已确认偏移续传。
 export const LAN_TEMP_WEB_UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024;
 // 参考 LocalSend pin.rs：同一 IP 连续 3 次 PIN 错误后暂时拒绝（429），成功一次即清零；
@@ -1603,6 +1605,13 @@ export function buildLanTempMessageLabel(text: unknown, maxBytes = LAN_TEMP_MESS
     let label = new TextDecoder("utf-8", {fatal: false}).decode(bytes.subarray(0, limit));
     if (label.endsWith("\ufffd")) label = label.slice(0, -1);
     return `${label}…`;
+}
+
+/** 0.6.844：发送清单文本消息的悬停提示，折叠换行/连续空白后按 UTF-8 截取前 512 字节，避免 200k 文本整段落入 DOM title 导致悬停卡顿。 */
+export function buildLanTempMessageTooltip(text: unknown): string {
+    const collapsed = String(text ?? "").replace(/\s+/g, " ").trim();
+    if (!collapsed) return "";
+    return buildLanTempMessageLabel(collapsed, LAN_TEMP_MESSAGE_TOOLTIP_MAX_BYTES).trim();
 }
 
 /** LocalSend FileDtoMapper.decode / cli message_of：既接受 MIME（text/*），也兼容旧版枚举值 fileType="text"。 */
@@ -29898,6 +29907,41 @@ export async function lanTempNoClobberCommit0843ForTest(): Promise<any> {
         rec("no_clobber_commit_unexpected_error", false, String(e?.stack || e));
     } finally {
         try { if (tmp) fs.rmSync(tmp, {recursive: true, force: true}); } catch { /* 忽略 */ }
+    }
+    return {ok: checks.length === 5 && checks.every(c => c.pass === true), checks};
+}
+
+/** 测试用：0.6.844 超长文本消息悬停提示限长（参考 LocalSend 1f36be75 大文本预览限长，避免 DOM title 塞入整段 200k 文本）。 */
+export function lanTempMessageTooltip0844ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: string}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const rec = (name: string, pass: boolean, detail: any = ""): void => {
+        checks.push({name, pass: !!pass, detail: typeof detail === "string" ? detail.slice(0, 300) : JSON.stringify(detail).slice(0, 300)});
+    };
+    const byteLen = (s: string): number => new TextEncoder().encode(s).length;
+    try {
+        const short = "hello 世界";
+        rec("short_text_unchanged", buildLanTempMessageTooltip(short) === short && buildLanTempMessageTooltip("") === "" && buildLanTempMessageTooltip(null) === "",
+            buildLanTempMessageTooltip(short));
+
+        const multi = buildLanTempMessageTooltip("  第一行\n\n第二行\t列  ");
+        rec("whitespace_collapsed_single_line", multi === "第一行 第二行 列" && !/[\r\n\t]/.test(multi), multi);
+
+        const huge = "a".repeat(200000);
+        const hugeTip = buildLanTempMessageTooltip(huge);
+        rec("long_ascii_200k_bounded", byteLen(hugeTip) <= LAN_TEMP_MESSAGE_TOOLTIP_MAX_BYTES + 3 && hugeTip.endsWith("…") && hugeTip.length < huge.length,
+            {bytes: byteLen(hugeTip), tail: hugeTip.slice(-8)});
+
+        const hugeCjk = "中".repeat(100000);
+        const cjkTip = buildLanTempMessageTooltip(hugeCjk);
+        rec("long_cjk_300k_bounded_without_replacement", byteLen(cjkTip) <= LAN_TEMP_MESSAGE_TOOLTIP_MAX_BYTES + 3 && cjkTip.endsWith("…") && !cjkTip.includes("\ufffd"),
+            {bytes: byteLen(cjkTip), replacement: cjkTip.includes("\ufffd")});
+
+        const emojiTip = buildLanTempMessageTooltip("👋".repeat(300));
+        const emojiCore = emojiTip.endsWith("…") ? emojiTip.slice(0, -1) : emojiTip;
+        rec("emoji_utf8_boundary_not_split", emojiTip.endsWith("…") && !emojiTip.includes("\ufffd") && byteLen(emojiCore) === LAN_TEMP_MESSAGE_TOOLTIP_MAX_BYTES && byteLen(emojiCore) % 4 === 0,
+            {bytes: byteLen(emojiTip), coreBytes: byteLen(emojiCore)});
+    } catch (e: any) {
+        rec("tooltip_0844_unexpected_error", false, String(e?.stack || e));
     }
     return {ok: checks.length === 5 && checks.every(c => c.pass === true), checks};
 }

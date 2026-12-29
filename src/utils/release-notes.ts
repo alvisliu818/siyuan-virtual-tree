@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.844",
+        title: "发送清单长文本悬停提示限长",
+        body: [
+            "参考 LocalSend 1f36be75 限制大文本预览避免界面冻结；审计发现发送清单文本消息虽然可见标签已截断到 256 字节，但行内 title 悬停提示仍写入完整原文，最多可把 200000 字符整段放进 DOM 属性，超长文本悬停时容易卡顿并占用大量内存",
+            "实现：src/api/lan-sync-temp.ts 新增 buildLanTempMessageTooltip 与 LAN_TEMP_MESSAGE_TOOLTIP_MAX_BYTES=512，先折叠换行与连续空白，再按 UTF-8 边界截取前 512 字节并加省略号；src/components/lan-sync-temp-dialog.ts 发送清单文本项的 title 改用该助手；src/index.ts 新增汇总钩子 lanTempMessageTooltip0844ForTestHook",
+            "测试与范围：新增 lanTempMessageTooltip0844ForTest（5 项：短文本原样、换行制表符折叠、200k ASCII 限长、300k 中文 UTF-8 边界无替换符、Emoji 4 字节边界不拆分）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.843",
         title: "无覆盖接收落盘原子占位",
         body: [

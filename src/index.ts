@@ -722,6 +722,7 @@ import {
     lanTempOversizeClose0828ForTest,
     lanTempFilenameRules0842ForTest,
     lanTempNoClobberCommit0843ForTest,
+    lanTempMessageTooltip0844ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15651,6 +15652,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async lanTempNoClobberCommit0843ForTestHook(): Promise<any> {
         /** 测试用：0.6.843 参考 LocalSend create_unique/create_new，无覆盖接收落盘原子占位防并发同名互相覆盖。 */
         const h = await lanTempNoClobberCommit0843ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 5 && checks.every((c: any) => c.pass === true), checks};
+    }
+    async lanTempMessageTooltip0844ForTestHook(): Promise<any> {
+        /** 测试用：0.6.844 参考 LocalSend 1f36be75 大文本预览限长，发送清单 200k 文本悬停 title 仅保留前 512 字节并折叠空白。 */
+        const h = await lanTempMessageTooltip0844ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 5 && checks.every((c: any) => c.pass === true), checks};
     }
