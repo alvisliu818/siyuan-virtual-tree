@@ -12196,6 +12196,79 @@ export function parseLocalSendV2UploadParams(query: {get(name: string): string |
 
 /** 0.6.771：LocalSend v2 重复查询参数取末值测试钩子（纯函数 + 路由级，两端共用）。 */
 /** 0.6.772：LocalSend v2 upload 失败状态映射自检。 */
+/** 0.6.774：验证 LocalSend v2 cancel 的入站优先语义——命中本机入站会话时不再向同 ID 出站会话发 CancelReceived。 */
+export function lanTempCancelPriority0774ForTest(): Record<string, boolean> {
+    const map: Record<string, boolean> = {};
+    const fake: any = {config: {}};
+    const outOf = (id: string): any => outboundLocalSendSessions.get(id) as any;
+    const prevIncoming = Array.from(incomingTransfers.entries());
+    const prevOutgoing = Array.from(outboundLocalSendSessions.entries());
+    const makeIncoming = (id: string, status: string, senderAddress: string): any => {
+        const now = Date.now();
+        return {
+            id, senderId: "sender-0774", senderName: "测试设备", senderAddress,
+            files: [], totalBytes: 0, receivedBytes: 0, createdAt: now, updatedAt: now,
+            status, autoAccepted: false, autoAcceptedFromFavorite: false,
+            savedDir: "", savedFiles: [], error: "", stagingDir: "",
+            fileWritten: [], doneFiles: [], hashes: [], fileVerified: [], verifyChecksums: false,
+            v2Mode: true,
+        };
+    };
+    const makeOut = (sessionId: string, host: string): any => ({
+        sessionId, host, remoteCancelled: false, aborted: false,
+        abort() { this.aborted = true; },
+    });
+    const reset = (states: any[], outbound: Array<[string, any]> = []): void => {
+        incomingTransfers.clear();
+        outboundLocalSendSessions.clear();
+        for (const st of states) incomingTransfers.set(st.id, st);
+        for (const [k, v] of outbound) outboundLocalSendSessions.set(k, v);
+    };
+    try {
+        reset([makeIncoming("shared-active", "accepted", "192.168.60.10")], [["shared-active", makeOut("shared-active", "192.168.60.10")]]);
+        const activeMatched = handleLocalSendCancelNotification(fake, "shared-active", "192.168.60.10");
+        map.active_incoming_cancel_wins = activeMatched === true && incomingTransfers.get("shared-active")?.status === "cancelled";
+        map.active_incoming_keeps_outbound = outOf("shared-active")?.remoteCancelled === false && outOf("shared-active")?.aborted === false;
+
+        reset([makeIncoming("shared-pending", "pending", "192.168.60.20")], [["shared-pending", makeOut("shared-pending", "192.168.60.20")]]);
+        const pendingMatched = handleLocalSendCancelNotification(fake, "shared-pending", "192.168.60.20");
+        map.pending_incoming_cancel_wins = pendingMatched === true && incomingTransfers.get("shared-pending")?.status === "cancelled";
+        map.pending_incoming_keeps_outbound = outOf("shared-pending")?.remoteCancelled === false && outOf("shared-pending")?.aborted === false;
+
+        reset([], [["outbound-only", makeOut("outbound-only", "192.168.60.30")]]);
+        const outMatched = handleLocalSendCancelNotification(fake, "outbound-only", "192.168.60.30");
+        map.unknown_sid_outbound_cancelled = outMatched === true && outOf("outbound-only")?.remoteCancelled === true && outOf("outbound-only")?.aborted === true;
+
+        const outWrongIp = makeOut("outbound-other-ip", "192.168.60.40");
+        reset([], [["outbound-other-ip", outWrongIp]]);
+        const wrongIp = handleLocalSendCancelNotification(fake, "outbound-other-ip", "192.168.60.41");
+        map.unknown_sid_other_ip_outbound_kept = wrongIp === false && outWrongIp.remoteCancelled === false && outWrongIp.aborted === false;
+
+        const outKeep = makeOut("out-keep", "192.168.60.50");
+        reset([makeIncoming("pending-no-sid", "pending", "192.168.60.50")], [["out-keep", outKeep]]);
+        const noSid = handleLocalSendCancelNotification(fake, "", "192.168.60.50", false);
+        map.sessionless_cancel_keeps_outbound = noSid === true && incomingTransfers.get("pending-no-sid")?.status === "cancelled" && outKeep.remoteCancelled === false && outKeep.aborted === false;
+
+        const outAndIn = makeOut("ip-mismatch", "192.168.60.60");
+        reset([makeIncoming("ip-mismatch", "accepted", "192.168.60.60")], [["ip-mismatch", outAndIn]]);
+        const mismatch = handleLocalSendCancelNotification(fake, "ip-mismatch", "192.168.60.61");
+        map.mismatched_ip_matches_neither = mismatch === false && incomingTransfers.get("ip-mismatch")?.status === "accepted" && outAndIn.remoteCancelled === false && outAndIn.aborted === false;
+
+        const outOtherSid = makeOut("out-other", "192.168.60.70");
+        reset([makeIncoming("in-target", "receiving", "192.168.60.70")], [["out-other", outOtherSid]]);
+        const otherSid = handleLocalSendCancelNotification(fake, "in-target", "192.168.60.70");
+        map.matched_incoming_leaves_other_outbound = otherSid === true && incomingTransfers.get("in-target")?.status === "cancelled" && outOtherSid.remoteCancelled === false && outOtherSid.aborted === false;
+    } catch (e: any) {
+        map.hook_exception = false;
+    } finally {
+        incomingTransfers.clear();
+        outboundLocalSendSessions.clear();
+        for (const [k, v] of prevIncoming) incomingTransfers.set(k, v);
+        for (const [k, v] of prevOutgoing) outboundLocalSendSessions.set(k, v);
+    }
+    return map;
+}
+
 /** 0.6.773：LocalSend v2 FileDto.sha256 缺省/空串存在性语义与比较自检。 */
 export function lanTempEmptyChecksum0773ForTest(): Record<string, boolean> {
     const map: Record<string, boolean> = {};
@@ -13112,7 +13185,9 @@ export function handleLocalSendCancelNotification(plugin: any, sessionId: string
             matched = true;
         }
     }
-    if (sid) {
+    // 0.6.774：对齐 LocalSend v2.rs cancel 的 else 分支——取消命中本机入站会话（待确认或活动）时，
+    // 已由服务端会话处置，不得再把同一 sessionId 误当作对端取消通知去中止出站发送会话。
+    if (!matched && sid) {
         for (const out of outboundLocalSendSessions.values()) {
             if (out.sessionId !== sid || !isLocalSendPeerAddress(out.host, remote)) continue;
             out.remoteCancelled = true;

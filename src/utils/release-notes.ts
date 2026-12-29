@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.774",
+        title: "v2 取消通知入站优先对齐",
+        body: [
+            "- 参考 LocalSend http/server/v2.rs cancel（复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 均无新增可迁移提交）：cancel 命中本机待确认（仅同来源 IP 且 sessionId 缺省或等于该待确认会话）或活动入站会话时直接结束并返回 200；只有没有命中本机入站会话时，才把 sessionId 当作对端发来的取消，发出 CancelReceived 由应用校验 IP 后中止对应出站发送会话",
+            "- 修复：handleLocalSendCancelNotification 在匹配并取消本机入站会话（pending/accepted/receiving 等非终态）后记录 matched，后续出站会话回查增加 !matched 条件，不再把同一 sessionId 误传给同远端 IP 的出站发送会话；无 sessionId 的待确认取消、未知 sessionId 取消出站、来源 IP 校验与空 sessionId 语义均保持不变",
+            "- 测试钩子：新增 lanTempCancelPriority0774ForTestHook（两端共用 9 项：active_incoming_cancel_wins、active_incoming_keeps_outbound、pending_incoming_cancel_wins、pending_incoming_keeps_outbound、unknown_sid_outbound_cancelled、unknown_sid_other_ip_outbound_kept、sessionless_cancel_keeps_outbound、mismatched_ip_matches_neither、matched_incoming_leaves_other_outbound）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.773",
         title: "v2 显式空 sha256 校验语义对齐",
         body: [
