@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.779",
+        title: "临时收发 JSON 重复字段语义",
+        body: [
+            "- 参考 LocalSend http/dto_v2.rs、http/dto.rs、model/transfer.rs 与 common/collect_to_json.rs（复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 均无新增可迁移提交）：serde_json 派生结构体对已知字段重复出现返回 duplicate_field 错误，统一映射 400 Invalid JSON body；未知字段重复被忽略，HashMap files 中重复文件 ID 由后者覆盖",
+            "- 修复：新增 localSendJsonDuplicateStructField 轻量 AST 扫描，LocalSend v2 register、v2 prepare-upload（含嵌套 info、FileDto 与 metadata 结构体）、v3 nonce/register 拒绝重复已知字段并映射 400 Invalid JSON body；转义键名（如 \\u0061lias）按解码后的字段名参与重复判定；私有临时协议保持 JSON.parse 后者覆盖语义",
+            "- 测试钩子：新增 lanTempLocalSendJsonDuplicateFields0779ForTestHook（两端共用 10 项：register_v2_duplicate_known_field_rejected、register_v2_escaped_key_counts_duplicate、register_v2_duplicate_unknown_field_allowed、nonce_v3_duplicate_field_rejected、register_v3_duplicate_field_rejected、prepare_upload_duplicate_root_info_rejected、prepare_upload_nested_info_duplicate_field_rejected、prepare_upload_file_dto_and_metadata_duplicate_rejected、prepare_upload_map_duplicate_file_id_allowed、duplicate_read_maps_invalid_json_and_private_temp_last_wins）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.778",
         title: "临时收发 JSON 空体与 413 响应语义",
         body: [

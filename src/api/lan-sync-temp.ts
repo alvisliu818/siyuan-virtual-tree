@@ -9166,19 +9166,183 @@ export function openLanTempReceiveFolder(pathToShow?: string, asDirectory = fals
 }
 
 /**
+ * 0.6.779：LocalSend 入站 JSON 重复字段语义对齐（参考 serde_json::from_slice 反序列化 DTO）：
+ * serde 派生结构体对已知字段重复出现返回 duplicate_field 错误，collect_to_json 统一映射为
+ * 400 Invalid JSON body；未知字段重复被忽略，files 这类 HashMap 重复文件 ID 由后者覆盖，
+ * 私有临时协议不走该检查。这里用轻量 AST 扫描只校验结构体已知字段，不改动实际 JSON.parse 值。
+ */
+type LocalSendJsonStructSchema = {
+    fields: Set<string>;
+    children?: Record<string, LocalSendJsonSchema>;
+};
+type LocalSendJsonSchema = LocalSendJsonStructSchema | {mapOf: LocalSendJsonStructSchema};
+type LocalSendJsonAstNode =
+    | {type: "object"; entries: Array<{key: string; value: LocalSendJsonAstNode}>}
+    | {type: "array"; items: LocalSendJsonAstNode[]}
+    | {type: "primitive"};
+type LocalSendJsonDuplicateSchema = "registerV2" | "prepareUpload" | "nonceV3" | "registerV3";
+
+const LOCALSEND_V2_REGISTER_STRUCT_SCHEMA: LocalSendJsonStructSchema = {
+    fields: new Set(["alias", "version", "deviceModel", "deviceType", "fingerprint", "port", "protocol", "download"]),
+};
+const LOCALSEND_V3_REGISTER_STRUCT_SCHEMA: LocalSendJsonStructSchema = {
+    fields: new Set(["alias", "version", "deviceModel", "deviceType", "token", "port", "protocol", "hasWebInterface"]),
+};
+const LOCALSEND_FILE_METADATA_STRUCT_SCHEMA: LocalSendJsonStructSchema = {
+    fields: new Set(["modified", "accessed"]),
+};
+const LOCALSEND_FILE_DTO_STRUCT_SCHEMA: LocalSendJsonStructSchema = {
+    fields: new Set(["id", "fileName", "size", "fileType", "sha256", "preview", "metadata"]),
+    children: {metadata: LOCALSEND_FILE_METADATA_STRUCT_SCHEMA},
+};
+const LOCALSEND_V2_PREPARE_UPLOAD_STRUCT_SCHEMA: LocalSendJsonStructSchema = {
+    fields: new Set(["info", "files"]),
+    children: {
+        info: LOCALSEND_V2_REGISTER_STRUCT_SCHEMA,
+        files: {mapOf: LOCALSEND_FILE_DTO_STRUCT_SCHEMA},
+    },
+};
+const LOCALSEND_V3_NONCE_STRUCT_SCHEMA: LocalSendJsonStructSchema = {
+    fields: new Set(["nonce"]),
+};
+
+function localSendJsonSchemaForDuplicateCheck(kind: LocalSendJsonDuplicateSchema): LocalSendJsonStructSchema {
+    if (kind === "registerV2") return LOCALSEND_V2_REGISTER_STRUCT_SCHEMA;
+    if (kind === "prepareUpload") return LOCALSEND_V2_PREPARE_UPLOAD_STRUCT_SCHEMA;
+    if (kind === "nonceV3") return LOCALSEND_V3_NONCE_STRUCT_SCHEMA;
+    return LOCALSEND_V3_REGISTER_STRUCT_SCHEMA;
+}
+
+function scanLocalSendJsonAst(text: string): LocalSendJsonAstNode | null {
+    let i = 0;
+    const isWs = (c: string): boolean => c === " " || c === "\t" || c === "\r" || c === "\n";
+    const skipWs = (): void => { while (i < text.length && isWs(text[i])) i++; };
+    const parseString = (): string => {
+        const start = i;
+        i++;
+        while (i < text.length) {
+            const ch = text[i++];
+            if (ch === "\\") { if (i < text.length) i++; continue; }
+            if (ch === '"') break;
+        }
+        return JSON.parse(text.slice(start, i)) as string;
+    };
+    const parseValue = (): LocalSendJsonAstNode => {
+        skipWs();
+        const ch = text[i];
+        if (ch === "{") {
+            i++;
+            const entries: Array<{key: string; value: LocalSendJsonAstNode}> = [];
+            skipWs();
+            if (text[i] === "}") { i++; return {type: "object", entries}; }
+            for (;;) {
+                skipWs();
+                const key = parseString();
+                skipWs();
+                if (text[i] !== ":") throw new Error("expected colon");
+                i++;
+                const value = parseValue();
+                entries.push({key, value});
+                skipWs();
+                const sep = text[i++];
+                if (sep === ",") continue;
+                if (sep === "}") break;
+                throw new Error("expected object end");
+            }
+            return {type: "object", entries};
+        }
+        if (ch === "[") {
+            i++;
+            const items: LocalSendJsonAstNode[] = [];
+            skipWs();
+            if (text[i] === "]") { i++; return {type: "array", items}; }
+            for (;;) {
+                items.push(parseValue());
+                skipWs();
+                const sep = text[i++];
+                if (sep === ",") continue;
+                if (sep === "]") break;
+                throw new Error("expected array end");
+            }
+            return {type: "array", items};
+        }
+        if (ch === '"') {
+            parseString();
+            return {type: "primitive"};
+        }
+        while (i < text.length) {
+            const c = text[i];
+            if (isWs(c) || c === "," || c === "}" || c === "]") break;
+            i++;
+        }
+        return {type: "primitive"};
+    };
+    try {
+        const node = parseValue();
+        skipWs();
+        return i >= text.length ? node : null;
+    } catch {
+        return null;
+    }
+}
+
+function findLocalSendSchemaDuplicate(node: LocalSendJsonAstNode, schema: LocalSendJsonSchema): string {
+    if (!("fields" in schema)) {
+        if (node.type !== "object") return "";
+        for (const entry of node.entries) {
+            const dup = findLocalSendSchemaDuplicate(entry.value, schema.mapOf);
+            if (dup) return dup;
+        }
+        return "";
+    }
+    if (node.type !== "object") return "";
+    const seen = new Set<string>();
+    for (const entry of node.entries) {
+        if (schema.fields.has(entry.key)) {
+            if (seen.has(entry.key)) return entry.key;
+            seen.add(entry.key);
+        }
+        const child = schema.children?.[entry.key];
+        if (child) {
+            const dup = findLocalSendSchemaDuplicate(entry.value, child);
+            if (dup) return dup;
+        }
+    }
+    return "";
+}
+
+/** 返回重复出现的已知结构体字段名；无重复、非对象或扫描失败返回空串。 */
+export function localSendJsonDuplicateStructField(text: string, kind: LocalSendJsonDuplicateSchema): string {
+    const ast = scanLocalSendJsonAst(text);
+    if (!ast) return "";
+    return findLocalSendSchemaDuplicate(ast, localSendJsonSchemaForDuplicateCheck(kind));
+}
+
+/**
  * 0.6.778：解析有界 JSON 请求体文本。参考 LocalSend common/collect_to_json（serde_json::from_slice）：
  * LocalSend 路径的空请求体不再回退为 {}，而是与非法 JSON 一样返回 400 Invalid JSON body；
  * 插件私有临时协议保持既有空体回退 {} 语义。
+ * 0.6.779：传入 duplicateSchema 时先按对应 DTO 结构体拒绝重复已知字段（400）。
  */
-function parseBoundedJsonBodyText(text: string, rejectEmptyBody: boolean): any {
+function parseBoundedJsonBodyText(text: string, rejectEmptyBody: boolean, duplicateSchema?: LocalSendJsonDuplicateSchema): any {
     if (!text && !rejectEmptyBody) return {};
+    let parsed: any;
     try {
-        return JSON.parse(text);
+        parsed = JSON.parse(text);
     } catch (e) {
         const err: any = new Error(`请求体不是有效 JSON: ${(e as Error)?.message || e}`);
         err.status = 400;
         throw err;
     }
+    if (duplicateSchema) {
+        const dup = localSendJsonDuplicateStructField(text, duplicateSchema);
+        if (dup) {
+            const err: any = new Error(`请求体 JSON 对象包含重复字段: ${dup}`);
+            err.status = 400;
+            throw err;
+        }
+    }
+    return parsed;
 }
 
 /**
@@ -9186,7 +9350,7 @@ function parseBoundedJsonBodyText(text: string, rejectEmptyBody: boolean): any {
  * 除超限 413/非法 JSON 400 外，请求在接收完成前被客户端中断（aborted/close）也必须立即拒绝，
  * 避免处理函数永久等待一个永远不会到达 end 的 Promise。
  */
-function readBoundedJsonBody(req: any, limit: number, label: string, rejectEmptyBody = false): Promise<any> {
+function readBoundedJsonBody(req: any, limit: number, label: string, rejectEmptyBody = false, duplicateSchema?: LocalSendJsonDuplicateSchema): Promise<any> {
     return new Promise((resolve, reject) => {
         let settled = false;
         const fail = (status: number, message: string): void => {
@@ -9223,7 +9387,7 @@ function readBoundedJsonBody(req: any, limit: number, label: string, rejectEmpty
             settled = true;
             try {
                 const raw = Buffer.concat(chunks).toString("utf8");
-                resolve(parseBoundedJsonBodyText(raw, rejectEmptyBody));
+                resolve(parseBoundedJsonBodyText(raw, rejectEmptyBody, duplicateSchema));
             } catch (e: any) {
                 if (e && typeof e === "object" && !e.status) e.status = 400;
                 reject(e);
@@ -9243,8 +9407,8 @@ function readTempBody(req: any): Promise<any> {
 }
 
 /** LocalSend 请求体读取（参考 LocalSend d73532df：限制 JSON 体积，超限返回 413，不销毁连接以便回包）。 */
-function readLocalSendJsonBody(req: any, limit: number, label: string): Promise<any> {
-    return readBoundedJsonBody(req, limit, label, true);
+function readLocalSendJsonBody(req: any, limit: number, label: string, duplicateSchema?: LocalSendJsonDuplicateSchema): Promise<any> {
+    return readBoundedJsonBody(req, limit, label, true, duplicateSchema);
 }
 
 // 参考 Syncthing 7eee65afc（对公开协议入站消息做合理边界校验）与 LocalSend v2 FileDto/info：
@@ -10172,7 +10336,7 @@ async function handleLocalSendV3NonceExchange(
 ): Promise<void> {
     let body: any;
     try {
-        body = await readLocalSendJsonBody(req, LOCALSEND_SMALL_JSON_BODY_LIMIT, "随机数交换");
+        body = await readLocalSendJsonBody(req, LOCALSEND_SMALL_JSON_BODY_LIMIT, "随机数交换", "nonceV3");
     } catch (e) {
         const failure = localSendJsonBodyReadFailure(e);
         json(res, failure.status, {error: failure.error});
@@ -10212,7 +10376,7 @@ async function handleLocalSendV3Register(
 ): Promise<void> {
     let body: any;
     try {
-        body = await readLocalSendJsonBody(req, LOCALSEND_SMALL_JSON_BODY_LIMIT, "注册");
+        body = await readLocalSendJsonBody(req, LOCALSEND_SMALL_JSON_BODY_LIMIT, "注册", "registerV3");
     } catch (e) {
         const failure = localSendJsonBodyReadFailure(e);
         json(res, failure.status, {error: failure.error});
@@ -12730,6 +12894,104 @@ export async function lanTempLocalSendJsonBody0778ForTest(): Promise<Record<stri
             map.handler_valid_empty_files_keeps_no_files = emptyObj.ok === false && emptyObj.status === 400
                 && emptyObj.error === "No files provided";
         }
+    } catch (e: any) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
+
+/** 0.6.779：LocalSend 入站 JSON 重复字段结构校验（两端纯 JS + 桌面真实读取路径）。 */
+export async function lanTempLocalSendJsonDuplicateFields0779ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    const parseTry = (raw: string, kind?: LocalSendJsonDuplicateSchema): {ok: boolean; value?: any; error?: any} => {
+        try {
+            return {ok: true, value: parseBoundedJsonBodyText(raw, true, kind)};
+        } catch (e) {
+            return {ok: false, error: e};
+        }
+    };
+    const regV2 = {alias: "A", version: "2.2", fingerprint: "FP0779", port: 53317, protocol: "http"};
+    const regV2Json = JSON.stringify(regV2);
+    const fileJson = JSON.stringify({id: "f1", fileName: "a.txt", size: 1, fileType: "text/plain"});
+    try {
+        const dupAliasRaw = `{"alias":"A","version":"2.2","fingerprint":"FP0779","port":53317,"protocol":"http","alias":"B"}`;
+        const dupAlias = parseTry(dupAliasRaw, "registerV2");
+        map.register_v2_duplicate_known_field_rejected = dupAlias.ok === false
+            && dupAlias.error?.status === 400
+            && localSendJsonBodyReadFailure(dupAlias.error).error === "Invalid JSON body";
+
+        const escapedRaw = `{"alias":"A","version":"2.2","fingerprint":"FP0779","port":53317,"protocol":"http","\\u0061lias":"B"}`;
+        const escaped = parseTry(escapedRaw, "registerV2");
+        map.register_v2_escaped_key_counts_duplicate = escaped.ok === false && escaped.error?.status === 400
+            && localSendJsonDuplicateStructField(escapedRaw, "registerV2") === "alias";
+
+        const unknownRaw = `{"alias":"A","version":"2.2","fingerprint":"FP0779","port":53317,"protocol":"http","note":"x","note":"y"}`;
+        const unknown = parseTry(unknownRaw, "registerV2");
+        map.register_v2_duplicate_unknown_field_allowed = unknown.ok === true && unknown.value?.alias === "A";
+
+        const nonceA = "A".repeat(43);
+        const nonceB = "B".repeat(43);
+        const nonceDupRaw = `{"nonce":"${nonceA}","nonce":"${nonceB}"}`;
+        const nonceDup = parseTry(nonceDupRaw, "nonceV3");
+        map.nonce_v3_duplicate_field_rejected = nonceDup.ok === false && nonceDup.error?.status === 400;
+
+        const regV3DupRaw = `{"alias":"A","version":"3.0","token":"T1","port":53317,"protocol":"HTTP","hasWebInterface":false,"token":"T2"}`;
+        const regV3Dup = parseTry(regV3DupRaw, "registerV3");
+        map.register_v3_duplicate_field_rejected = regV3Dup.ok === false && regV3Dup.error?.status === 400
+            && localSendJsonDuplicateStructField(regV3DupRaw, "registerV3") === "token";
+
+        const dupRootRaw = `{"info":${regV2Json},"files":{"f1":${fileJson}},"info":${regV2Json}}`;
+        const dupRoot = parseTry(dupRootRaw, "prepareUpload");
+        map.prepare_upload_duplicate_root_info_rejected = dupRoot.ok === false && dupRoot.error?.status === 400;
+
+        const nestedInfoRaw = `{"alias":"A","version":"2.2","fingerprint":"FP0779","port":53317,"protocol":"http","port":1}`;
+        const nestedInfo = parseTry(`{"info":${nestedInfoRaw},"files":{"f1":${fileJson}}}`, "prepareUpload");
+        map.prepare_upload_nested_info_duplicate_field_rejected = nestedInfo.ok === false && nestedInfo.error?.status === 400;
+
+        const dupFileRaw = `{"id":"f1","fileName":"a.txt","fileName":"b.txt","size":1,"fileType":"text/plain"}`;
+        const dupMetaRaw = `{"id":"f1","fileName":"a.txt","size":1,"fileType":"text/plain","metadata":{"modified":"2020-01-01T00:00:00Z","modified":"2021-01-01T00:00:00Z"}}`;
+        const dupFile = parseTry(`{"info":${regV2Json},"files":{"f1":${dupFileRaw}}}`, "prepareUpload");
+        const dupMeta = parseTry(`{"info":${regV2Json},"files":{"f1":${dupMetaRaw}}}`, "prepareUpload");
+        map.prepare_upload_file_dto_and_metadata_duplicate_rejected = dupFile.ok === false && dupFile.error?.status === 400
+            && dupMeta.ok === false && dupMeta.error?.status === 400;
+
+        const file2Json = JSON.stringify({id: "f1", fileName: "b.txt", size: 2, fileType: "text/plain"});
+        const dupMapRaw = `{"info":${regV2Json},"files":{"f1":${fileJson},"f1":${file2Json}}}`;
+        const dupMap = parseTry(dupMapRaw, "prepareUpload");
+        map.prepare_upload_map_duplicate_file_id_allowed = dupMap.ok === true
+            && Object.keys(dupMap.value?.files || {}).length === 1
+            && dupMap.value?.files?.f1?.fileName === "b.txt";
+
+        const privRaw = `{"alias":"A","alias":"B"}`;
+        const priv = parseBoundedJsonBodyText(privRaw, false);
+        const wireErr = parseTry(privRaw, "registerV2");
+        let wireOk = false;
+        if (typeof Buffer !== "undefined") {
+            const listeners: Record<string, Array<(arg?: any) => void>> = {};
+            const req: any = {
+                headers: {},
+                on(event: string, cb: (arg?: any) => void) {
+                    (listeners[event] || (listeners[event] = [])).push(cb);
+                    return this;
+                },
+                removeAllListeners() { for (const k of Object.keys(listeners)) delete listeners[k]; return this; },
+                emit(event: string, arg?: any) { for (const cb of (listeners[event] || []).slice()) cb(arg); },
+            };
+            try {
+                const pending = readLocalSendJsonBody(req, 4096, "注册", "registerV2");
+                req.emit("data", Buffer.from(privRaw, "utf8"));
+                req.emit("end");
+                await pending;
+            } catch (e) {
+                const failure = localSendJsonBodyReadFailure(e);
+                wireOk = failure.status === 400 && failure.error === "Invalid JSON body";
+            }
+        } else {
+            wireOk = wireErr.ok === false && localSendJsonBodyReadFailure(wireErr.error).error === "Invalid JSON body";
+        }
+        map.duplicate_read_maps_invalid_json_and_private_temp_last_wins = priv?.alias === "B"
+            && wireErr.ok === false && wireErr.error?.status === 400 && wireOk;
     } catch (e: any) {
         map.hook_exception = false;
     }
@@ -16307,7 +16569,7 @@ export async function handleLocalSendRequest(
     if (method === "POST" && pathname === "/api/localsend/v2/register") {
         let body: any;
         try {
-            body = await readLocalSendJsonBody(req, LOCALSEND_SMALL_JSON_BODY_LIMIT, "注册");
+            body = await readLocalSendJsonBody(req, LOCALSEND_SMALL_JSON_BODY_LIMIT, "注册", "registerV2");
         } catch (e) {
             const failure = localSendJsonBodyReadFailure(e);
             json(res, failure.status, {error: failure.error});
@@ -16377,7 +16639,7 @@ export async function handleLocalSendRequest(
         }
         let body: any;
         try {
-            body = await readLocalSendJsonBody(req, LOCALSEND_PREPARE_UPLOAD_BODY_LIMIT, "上传清单");
+            body = await readLocalSendJsonBody(req, LOCALSEND_PREPARE_UPLOAD_BODY_LIMIT, "上传清单", "prepareUpload");
         } catch (e) {
             const failure = localSendJsonBodyReadFailure(e);
             json(res, failure.status, {error: failure.error});
