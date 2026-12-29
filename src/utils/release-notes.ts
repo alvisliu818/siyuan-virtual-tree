@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.786",
+        title: "忽略规则 #include 分隔符语义",
+        body: [
+            "- 参考 Syncthing lib/ignore/ignore.go 的 parseIgnoreFile：#include 行使用 strings.SplitN(line, \" \", 2) 取第二段并 TrimSpace 后作为包含路径（复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 均无新增可迁移提交）",
+            "- 修复：新增 parseStignoreIncludeDirective 按整行首个 ASCII 空格切分并裁剪后段，仅用空格分隔且路径非空才有效；修复旧实现直接 slice #include 前缀再 trim 将 #include\\tfoo.txt 的 tab 分隔误当合法包含，以及非空格前缀后的首个空格路径误当带空格文件名",
+            "- 行为保持：多空格/尾随空白路径、tab 位于首个 ASCII 空格前时取后段路径、#escape Unicode 码点语义、#include 独立转义符与重复/循环引用报错、部分规则保留及既有忽略匹配全部不变",
+            "- 测试钩子：新增 lanSyncStignoreIncludeDelimiter0786ForTestHook（两端共用 10 项：include_single_space_accepted、include_repeated_spaces_trimmed、include_trailing_spaces_trimmed、include_missing_or_empty_path_rejected、include_tab_only_separator_rejected、include_tab_before_space_uses_after_space_path、include_prefix_without_delimiter_space_uses_first_space_cut、inspect_include_single_space_loads_rules、inspect_tab_separator_rejected_even_if_path_exists、inspect_prefix_without_space_uses_second_field）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.785",
         title: "忽略规则 #escape Unicode 码点语义",
         body: [

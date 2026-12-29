@@ -2389,6 +2389,16 @@ function parseStignoreEscapeDirective(trimmedLine: string): string | null {
     return Array.from(esc).length === 1 ? esc : null;
 }
 
+/** 与 Syncthing parseIgnoreFile 的 `strings.SplitN(line, " ", 2)` 对齐：
+ *  在整行首个 ASCII 空格处切成两段，前段仅用于确认存在（前缀已为 #include），后段 TrimSpace 作为包含路径。
+ *  因此无 ASCII 空格（如仅有 tab）或后段为空均报「no file?」；tab 在首个 ASCII 空格前不影响后段路径。 */
+function parseStignoreIncludeDirective(line: string): string | null {
+    const spaceIndex = line.indexOf(" ");
+    if (spaceIndex < 0) return null;
+    const path = line.slice(spaceIndex + 1).trim();
+    return path ? path : null;
+}
+
 function normalizeStignoreIncludePath(baseFileRel: string, includeRel: string): string | null {
     const raw = String(includeRel || "").replace(/\\/g, "/").trim();
     if (!raw || raw.startsWith("/") || /^[a-zA-Z]:/.test(raw)) return null;
@@ -2455,8 +2465,8 @@ async function loadStignoreInto(
             line = line.split(escapeChar).join("\\").split("\\\\").join("\\" + escapeChar);
         }
         if (line.startsWith("#include")) {
-            const includeRel = line.slice("#include".length).trim();
-            if (!includeRel) throw new Error(`ignore 文件「${rel}」的 #include 缺少文件名`);
+            const includeRel = parseStignoreIncludeDirective(line);
+            if (includeRel === null) throw new Error(`ignore 文件「${rel}」的 #include 缺少文件名`);
             const normalized = normalizeStignoreIncludePath(rel, includeRel);
             if (!normalized) throw new Error(`ignore 文件「${rel}」的 #include 路径越出任务目录: ${includeRel}`);
             await loadStignoreInto(fs, root, normalized, out, state, false);
@@ -30099,6 +30109,69 @@ export async function lanSyncStignoreUnicodeEscape0785ForTest(): Promise<any> {
             const duplicateRejected = duplicate.error.includes("多个 #escape") && duplicate.patterns.length === 0;
             rec("inspect_include_has_independent_unicode_escape_and_multiple_rejected",
                 includedOk && duplicateRejected, {included, duplicate});
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+/** 0.6.786：对齐 Syncthing `.stignore` `#include` 行的解析语义（`strings.SplitN(line, " ", 2)` + `TrimSpace(fields[1])`）。
+ *  旧实现直接 slice 前缀再 trim，把 tab 分隔误当合法包含、把非空格前缀后的首个空格路径误当带空格文件名；
+ *  新实现按整行首个 ASCII 空格切分并裁剪后段，无 ASCII 空格、后段为空均视为缺少文件名。 */
+export async function lanSyncStignoreIncludeDelimiter0786ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const toBase64 = (text: string): string => {
+        const bytes = new TextEncoder().encode(text);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin);
+    };
+    const makeFs = (files: Record<string, string>): SyncFs => ({
+        read: async (_root: string, rel: string) => {
+            if (!(rel in files)) {
+                const err: any = new Error(`missing ${rel}`);
+                err.code = "ENOENT";
+                throw err;
+            }
+            const raw = files[rel];
+            return {dataBase64: toBase64(raw), size: raw.length};
+        },
+    } as any);
+    try {
+        rec("include_single_space_accepted", parseStignoreIncludeDirective("#include foo.txt") === "foo.txt");
+        rec("include_repeated_spaces_trimmed", parseStignoreIncludeDirective("#include    foo.txt") === "foo.txt");
+        rec("include_trailing_spaces_trimmed", parseStignoreIncludeDirective("#include foo.txt   ") === "foo.txt");
+        rec("include_missing_or_empty_path_rejected",
+            parseStignoreIncludeDirective("#include") === null && parseStignoreIncludeDirective("#include    ") === null);
+        rec("include_tab_only_separator_rejected", parseStignoreIncludeDirective("#include\tfoo.txt") === null);
+        rec("include_tab_before_space_uses_after_space_path", parseStignoreIncludeDirective("#include\t foo.txt") === "foo.txt");
+        rec("include_prefix_without_delimiter_space_uses_first_space_cut",
+            parseStignoreIncludeDirective("#includefoo bar.txt") === "bar.txt");
+        {
+            const inspected = await inspectLanStignore(makeFs({
+                ".stignore": "#include foo.txt\n",
+                "foo.txt": "alpha\nbeta\n",
+            }), "/task");
+            rec("inspect_include_single_space_loads_rules",
+                inspected.error === "" && inspected.patterns.length === 2
+                && inspected.patterns[0] === "alpha" && inspected.patterns[1] === "beta", inspected);
+        }
+        {
+            const inspected = await inspectLanStignore(makeFs({
+                ".stignore": "#include\tfoo.txt\n",
+                "foo.txt": "alpha\n",
+            }), "/task");
+            rec("inspect_tab_separator_rejected_even_if_path_exists",
+                inspected.error.includes("缺少文件名") && inspected.patterns.length === 0, inspected);
+        }
+        {
+            const inspected = await inspectLanStignore(makeFs({
+                ".stignore": "#includefoo bar.txt\n",
+                "bar.txt": "gamma\n",
+            }), "/task");
+            rec("inspect_prefix_without_space_uses_second_field",
+                inspected.error === "" && inspected.patterns.length === 1 && inspected.patterns[0] === "gamma", inspected);
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));
