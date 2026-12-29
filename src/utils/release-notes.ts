@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.769",
+        title: "v2 发送端取消 prepare-upload 错误文案对齐",
+        body: [
+            "- 参考 LocalSend http/server/v2.rs prepare-upload/cancel（复核参考仓库无新增可迁移提交）：发送端在用户确认前调用 /v2/cancel 取消待确认会话时，挂起的 prepare-upload 响应为 403 且 error 文案必须为 Cancelled by sender；用户拒绝为 403 Rejected",
+            "- 修复：src/api/lan-sync-temp.ts 新增 localSendPrepareFailureError(status, error, cancelledBySender)：rejected 固定返回 Rejected，cancelled 且来自发送端取消返回 Cancelled by sender，其余（本机取消、过期等）保留原错误原因；handleLocalSendCancelNotification 将待确认/活动会话被发送端取消时标记 v2CancelledBySender = true，prepare-upload 等待循环使用该 helper 输出错误文案，避免此前返回中文“发送方已取消”与上游协议不一致",
+            "- 兼容性：sessionId presence 取消语义、活动/出站会话取消、超时 Timed out、本机取消原因、失败 500 及文本/自动接收/并发槽等既有行为全部保留",
+            "- 测试钩子：新增 lanTempCancelWire0769ForTestHook（纯函数 4 项 + 路由级 4 项，桌面与移动端共用：prepare_failure_rejected_message、prepare_failure_cancelled_by_sender_message、prepare_failure_local_cancel_keeps_reason、prepare_failure_expired_keeps_reason、cancel_absent_sid_marks_sender_cancelled、cancel_matching_sid_marks_sender_cancelled、cancel_empty_sid_does_not_mark、local_cancel_state_without_flag_not_rewritten，两端各 8 项）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.768",
         title: "v2 空 sessionId 取消语义对齐",
         body: [

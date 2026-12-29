@@ -213,6 +213,8 @@ interface LanTempIncomingState extends LanTempTransferView {
     v2UploadAttempts?: number[];
     /** LocalSend v2 已完成文件的原保存目标：同一会话同一文件重复上传（响应丢失等）时按原路径覆盖，不再生成 (1) 副本（参考 LocalSend c493a4fa） */
     v2SavedTargets?: Array<{path: string; rel: string} | undefined>;
+    /** 0.6.769：待确认 prepare-upload 被发送端 /v2/cancel 取消，返回上游文案 Cancelled by sender（区别于本机取消）。 */
+    v2CancelledBySender?: boolean;
     /** 0.6.721/0.6.722：同一文件下标同时只允许一个活跃上传（参考 LocalSend FileStatusV2::InProgress 拒绝重复并发上传）；LocalSend v2 与插件私有临时协议共用，分片续传串行释放后继续 */
     v2ActiveUploads?: boolean[];
     /** 插件私有临时协议每个文件已开始上传次数（最多 3 次；校验失败 422 后重置暂存分片等待重发，参考 MAX_UPLOAD_ATTEMPTS） */
@@ -10206,6 +10208,13 @@ function localSendEmpty(res: any, code: number): void {
     } catch { /* 连接可能已关闭 */ }
 }
 
+/** 0.6.769：LocalSend v2 prepare-upload 等待期间失败时的协议错误文案（参考 v2.rs cancel 返回 403 Cancelled by sender）。 */
+export function localSendPrepareFailureError(status: string, error: string, cancelledBySender?: boolean): string {
+    if (status === "rejected") return "Rejected";
+    if (status === "cancelled" && cancelledBySender === true) return "Cancelled by sender";
+    return error || status;
+}
+
 function normalizeLocalSendPeerHost(raw: string): string {
     return String(raw || "").trim().replace(/^\[|\]$/g, "").replace(/^::ffff:/i, "").toLowerCase();
 }
@@ -12131,6 +12140,72 @@ export function parseLocalSendV2UploadParams(query: {get(name: string): string |
     return {ok: true, sessionId, fileId, token};
 }
 
+/** 0.6.769：LocalSend v2 prepare-upload 被发送端取消时协议错误文案测试钩子（纯函数 + 路由级，两端共用）。 */
+export async function lanTempCancelWire0769ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    const prevIncoming = Array.from(incomingTransfers.entries());
+    const prevOutgoing = Array.from(outboundLocalSendSessions.entries());
+    const makeState = (id: string, senderAddress: string, status: string, error = ""): any => {
+        const now = Date.now();
+        return {
+            id, senderId: "sender-0769", senderName: "测试设备", senderAddress,
+            files: [], totalBytes: 0, receivedBytes: 0, createdAt: now, updatedAt: now,
+            status, autoAccepted: false, autoAcceptedFromFavorite: false,
+            savedDir: "", savedFiles: [], error, stagingDir: "",
+            fileWritten: [], doneFiles: [], hashes: [], fileVerified: [], verifyChecksums: false,
+            v2Mode: true,
+        };
+    };
+    const invoke = async (search: string, remoteAddr: string): Promise<void> => {
+        const res: any = {status: 0, ended: false, writeHead(code: number) { this.status = code; }, end() { this.ended = true; }};
+        const req: any = {method: "POST", headers: {}, socket: {remoteAddress: remoteAddr}};
+        const plugin: any = {config: {lanTempLocalSendCompat: true, lanTempWebShareEnabled: false}};
+        await handleLocalSendRequest(plugin, req, res, "/api/localsend/v2/cancel", new URLSearchParams(search), {json() { /* 不应调用 */ }});
+    };
+    try {
+        map.prepare_failure_rejected_message = localSendPrepareFailureError("rejected", "用户拒绝", false) === "Rejected"
+            && localSendPrepareFailureError("rejected", "", true) === "Rejected";
+        map.prepare_failure_cancelled_by_sender_message = localSendPrepareFailureError("cancelled", "发送方已取消", true) === "Cancelled by sender";
+        map.prepare_failure_local_cancel_keeps_reason = localSendPrepareFailureError("cancelled", "用户已取消", false) === "用户已取消"
+            && localSendPrepareFailureError("cancelled", "", false) === "cancelled";
+        map.prepare_failure_expired_keeps_reason = localSendPrepareFailureError("expired", "已过期", false) === "已过期"
+            && localSendPrepareFailureError("expired", "", false) === "expired";
+
+        const ip = "192.168.70.10";
+        const absent = makeState("w1", ip, "pending");
+        incomingTransfers.clear();
+        outboundLocalSendSessions.clear();
+        incomingTransfers.set("w1", absent);
+        await invoke("", ip);
+        map.cancel_absent_sid_marks_sender_cancelled = absent.status === "cancelled" && absent.v2CancelledBySender === true
+            && localSendPrepareFailureError(absent.status, absent.error, absent.v2CancelledBySender === true) === "Cancelled by sender";
+
+        const match = makeState("w2", ip, "pending");
+        incomingTransfers.clear();
+        incomingTransfers.set("w2", match);
+        await invoke("sessionId=w2", ip);
+        map.cancel_matching_sid_marks_sender_cancelled = match.status === "cancelled" && match.v2CancelledBySender === true
+            && localSendPrepareFailureError(match.status, match.error, match.v2CancelledBySender === true) === "Cancelled by sender";
+
+        const empty = makeState("w3", ip, "pending");
+        incomingTransfers.clear();
+        incomingTransfers.set("w3", empty);
+        await invoke("sessionId=", ip);
+        map.cancel_empty_sid_does_not_mark = empty.status === "pending" && empty.v2CancelledBySender === undefined;
+
+        const local = makeState("w4", ip, "cancelled", "用户已取消");
+        map.local_cancel_state_without_flag_not_rewritten = localSendPrepareFailureError(local.status, local.error, local.v2CancelledBySender === true) === "用户已取消";
+    } catch (e) {
+        map.hook_exception = false;
+    } finally {
+        incomingTransfers.clear();
+        outboundLocalSendSessions.clear();
+        for (const [k, v] of prevIncoming) incomingTransfers.set(k, v);
+        for (const [k, v] of prevOutgoing) outboundLocalSendSessions.set(k, v);
+    }
+    return map;
+}
+
 /** 0.6.768：LocalSend v2 cancel 查询参数 presence 与待确认/活动/出站会话匹配语义测试钩子（路由级，两端共用）。 */
 export async function lanTempCancelPresence0768ForTest(): Promise<Record<string, boolean>> {
     const map: Record<string, boolean> = {};
@@ -12794,6 +12869,7 @@ export function handleLocalSendCancelNotification(plugin: any, sessionId: string
             || isLocalSendPeerAddress(String(state?.senderAddress || ""), remoteAddr);
         if (state && !isTerminalTempStatus(state.status) && senderOk) {
             state.status = "cancelled";
+            state.v2CancelledBySender = true;
             state.error = "发送方已取消";
             state.updatedAt = Date.now();
             abortTempIncomingUploads(state.id);
@@ -12809,6 +12885,7 @@ export function handleLocalSendCancelNotification(plugin: any, sessionId: string
             if (!state.v2Mode || state.status !== "pending") continue;
             if (!isLocalSendPeerAddress(state.senderAddress, remoteAddr)) continue;
             state.status = "cancelled";
+            state.v2CancelledBySender = true;
             state.error = "发送方已取消";
             state.updatedAt = Date.now();
             abortTempIncomingUploads(state.id);
@@ -15736,7 +15813,7 @@ export async function handleLocalSendRequest(
                 continue;
             }
             if (cur.status === "rejected" || cur.status === "cancelled" || cur.status === "expired") {
-                json(res, 403, {error: cur.status === "rejected" ? "Rejected" : (cur.error || cur.status)});
+                json(res, 403, {error: localSendPrepareFailureError(cur.status, cur.error, cur.v2CancelledBySender === true)});
                 return;
             }
             if (cur.status === "failed") {

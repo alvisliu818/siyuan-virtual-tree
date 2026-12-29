@@ -660,6 +660,7 @@ import {
     lanTempUploadQuery0766ForTest,
     lanTempDownloadQuery0767ForTest,
     lanTempCancelPresence0768ForTest,
+    lanTempCancelWire0769ForTest,
     lanTempV2V3Envelope0764ForTest,
     lanTempV3RegisterWire0763ForTest,
     handleLanTempRequest,
@@ -15221,6 +15222,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.768 LocalSend v2 cancel 查询参数 presence 与会话匹配语义。 */
     async lanTempCancelPresence0768ForTestHook(): Promise<any> {
         const map = await lanTempCancelPresence0768ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
+    }
+
+    /** 测试用：0.6.769 LocalSend v2 prepare-upload 发送端取消错误文案。 */
+    async lanTempCancelWire0769ForTestHook(): Promise<any> {
+        const map = await lanTempCancelWire0769ForTest();
         const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
         return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
