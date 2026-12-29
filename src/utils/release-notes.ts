@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.823",
+        title: "设备统计忽略本机自身连接",
+        body: [
+            "参考 Syncthing 9cdff0487（fix(connections): do not report connection metrics for self）：连接/设备统计不应该为本机自身登记指标，避免本机回环请求或本机设备 ID 写入形成「自己连接自己」的虚假设备记录与请求计数",
+            "实现：src/api/lan-sync-peer-stats.ts 的 recordLanDeviceSeen 在写入存储前先按 lanLocalDeviceId() 过滤本机设备 ID（去首尾空白并大小写不敏感），命中本机直接返回 false 且不创建名称回退记录、不递增请求计数、不写 localStorage；其他设备、仅名称旧记录与空身份既有行为保持不变",
+            "测试与范围：新增 lanSelfStatsSkip0823ForTest 与 lanSelfStatsSkip0823ForTestHook（10 项：self_device_id_rejected、self_not_persisted、self_name_fallback_not_created、other_device_accepted、other_listed、other_request_count、self_id_case_insensitive_rejected、uppercase_self_not_persisted、name_only_still_accepted、empty_identity_rejected），钩子保存并还原既有持久化统计；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.822",
         title: "互传 TLS 校验错误保留具体原因与指纹",
         body: [

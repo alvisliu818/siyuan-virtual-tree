@@ -7,6 +7,8 @@
 // 数据保存在 localStorage，使用内存缓存 + 短延迟合并写入，避免每个 HTTP 请求都同步落盘；
 // 诊断报告与支持包（stats.json）读取同一份数据。读写的只是统计元数据，不包含令牌或文件内容。
 
+import {lanLocalDeviceId} from "./lan-sync-discovery";
+
 const STORAGE_KEY = "syfe-lan-sync-peer-stats";
 export const LAN_PEER_STATS_EVENT = "syfe-lan-sync-peer-stats";
 export const LAN_PEER_STATS_MAX_DEVICES = 100;
@@ -318,6 +320,11 @@ export function recordLanDeviceSeen(input: LanDeviceSeenInput, at = Date.now()):
     const deviceId = String(input?.deviceId || "").trim();
     const deviceName = String(input?.deviceName || "").trim();
     const address = String(input?.address || "").trim();
+    // 0.6.823：参考 Syncthing 9cdff0487：不为本机自身登记设备连接统计（大小写不敏感，避免本机回环请求制造自身记录）。
+    if (deviceId) {
+        const localId = String(lanLocalDeviceId() || "").trim().toLowerCase();
+        if (localId && deviceId.toLowerCase() === localId) return false;
+    }
     if (!deviceId && !deviceName) return false;
     const key = deviceId ? `dev:${deviceId}` : `name:${deviceName}`;
     const now = normalizeTime(at, Date.now());
@@ -745,6 +752,40 @@ export function resetLanPersistentStatsForTest(): void {
     dirty = false;
     try { storage()?.removeItem(STORAGE_KEY); } catch { /* 忽略 */ }
     dispatchStatsChanged();
+}
+
+/** 测试用：0.6.823 参考 Syncthing 9cdff0487 设备统计不为本机自身登记连接记录。 */
+export function lanSelfStatsSkip0823ForTest(): any {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const prev = getLanPeerStatsStoreForTest();
+    try {
+        resetLanPersistentStatsForTest();
+        const selfId = lanLocalDeviceId();
+        const selfRecorded = recordLanDeviceSeen({deviceId: selfId, deviceName: "本机", address: "127.0.0.1"}, 1000000);
+        rec("self_device_id_rejected", selfRecorded === false, {selfId, selfRecorded});
+        let snap = getLanDeviceStatsSnapshot(1000000);
+        rec("self_not_persisted", !snap.some(d => String(d.deviceId || "").toLowerCase() === selfId.toLowerCase()), snap);
+        rec("self_name_fallback_not_created", !snap.some(d => d.deviceName === "本机"), snap);
+        const otherRecorded = recordLanDeviceSeen({deviceId: "dev-other-0823", deviceName: "手机", address: "192.168.1.9"}, 1000000);
+        rec("other_device_accepted", otherRecorded === true);
+        snap = getLanDeviceStatsSnapshot(1000000);
+        rec("other_listed", snap.length === 1 && snap[0].deviceId === "dev-other-0823", snap);
+        rec("other_request_count", snap.length === 1 && snap[0].requestCount === 1, snap);
+        const upperRecorded = recordLanDeviceSeen({deviceId: selfId.toUpperCase(), deviceName: "本机大写"}, 1001000);
+        rec("self_id_case_insensitive_rejected", upperRecorded === false);
+        snap = getLanDeviceStatsSnapshot(1001000);
+        rec("uppercase_self_not_persisted", snap.length === 1 && snap[0].deviceId === "dev-other-0823", snap);
+        const nameOnly = recordLanDeviceSeen({deviceName: "仅名称设备"}, 1002000);
+        rec("name_only_still_accepted", nameOnly === true);
+        const emptyRejected = recordLanDeviceSeen({}, 1003000) === false;
+        rec("empty_identity_rejected", emptyRejected);
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    } finally {
+        try { restoreLanPersistentStatsForTest(prev); } catch { /* 忽略 */ }
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
 }
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
