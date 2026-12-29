@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.826",
+        title: "设备身份持久化配置缺失时清除内存缓存并重新生成",
+        body: [
+            "参考 Syncthing Android 8d70d046（fix(syncthingservice): clear device id cache if sharedpreferences.dat is missing）：当持久化配置中的设备身份证书/私钥缺失（配置被清空、被替换为空配置等）时，需要清除内存中的设备身份缓存，避免继续沿用旧证书导致运行期与重启后的设备指纹/设备 ID 不一致",
+            "实现：src/api/lan-sync-discovery.ts 的 resolveExistingLocalSendIdentity 在插件配置对象存在、既未持久化自定义证书也未持久化自动证书/私钥时，清空内存身份缓存并作废在途异步生成；随后按既有流程重新生成 RSA-2048 自签证书并写回配置持久化；无配置上下文时保持缓存不误清，配置中仍有自定义证书字段时按原有校验/回退流程处理",
+            "测试与范围：新增 lanSyncIdentityStorage0826ForTest 与 lanSyncIdentityStorage0826ForTestHook（6 项：empty_config_clears_stale_cache、missing_storage_context_keeps_cache、persisted_custom_not_treated_as_missing、desktop_async_regenerates_and_persists、desktop_sync_regenerates_and_persists、desktop_persisted_identity_restored_after_cache_clear；移动端跳过密钥生成项）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.825",
         title: "第三方互传 HTTPS 旁路监听异常关闭后自动重启",
         body: [

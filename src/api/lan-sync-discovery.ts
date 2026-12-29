@@ -801,6 +801,15 @@ export async function ensureLocalSendIdentityApplied(
 function resolveExistingLocalSendIdentity(pl: any): LocalSendIdentity | null {
     const cfg = pl?.config;
     if (cfg && typeof cfg === "object") {
+        // 参考 Syncthing Android 8d70d046：配置文件缺失/被清空时清除内存中的设备身份缓存，
+        // 避免继续沿用旧证书身份，导致运行期与重启后的设备指纹不一致。
+        const hasPersistedCustom = !!(String(cfg[LS_CUSTOM_CERT_KEY] || "").trim() && String(cfg[LS_CUSTOM_KEY_KEY] || "").trim());
+        const hasPersistedAuto = !!(String(cfg[LS_TLS_CERT_KEY] || "").trim() && String(cfg[LS_TLS_KEY_KEY] || "").trim());
+        if (!hasPersistedCustom && !hasPersistedAuto && lsIdentityCache) {
+            lsIdentityCache = null;
+            lsIdentityPending = null;
+            lsIdentityEpoch++;
+        }
         const customCert = String(cfg[LS_CUSTOM_CERT_KEY] || "").trim();
         const customKey = String(cfg[LS_CUSTOM_KEY_KEY] || "").trim();
         if (customCert && customKey) {
@@ -5854,4 +5863,89 @@ export function lanDiscoveryLocalSendRestart0824ForTest(): any {
 
 function cancelledCount(list: Array<{cancelled: boolean}>): number {
     return list.filter(x => x.cancelled).length;
+}
+
+
+/** 测试用（0.6.826）：参考 Syncthing Android 8d70d046，持久化配置中的设备身份缺失时清除内存身份缓存并重新生成持久化。 */
+export async function lanSyncIdentityStorage0826ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const desktop = !!getNativeRequire()?.("crypto");
+    const savedCache = lsIdentityCache;
+    const savedCustom = lsIdentityCustom;
+    const savedCustomError = lsIdentityCustomError;
+    const savedPending = lsIdentityPending;
+    const savedRollback = lsLastApplyRollback;
+    const stale = {certPem: "STALE-CERT", keyPem: "STALE-KEY", fingerprint: "A".repeat(64), custom: false};
+    try {
+        lsIdentityCache = {...stale};
+        lsIdentityPending = null;
+        lsIdentityCustom = false;
+        lsIdentityCustomError = "";
+        const p1: any = {config: {}};
+        const r1 = resolveExistingLocalSendIdentity(p1);
+        rec("empty_config_clears_stale_cache", r1 === null && lsIdentityCache === null,
+            {returned: r1?.fingerprint || null, cache: lsIdentityCache?.fingerprint || null});
+
+        lsIdentityCache = {...stale};
+        const p2: any = {config: null};
+        const r2 = resolveExistingLocalSendIdentity(p2);
+        rec("missing_storage_context_keeps_cache",
+            r2 === lsIdentityCache && !!lsIdentityCache && lsIdentityCache.fingerprint === stale.fingerprint,
+            {returned: r2?.fingerprint || null, cache: lsIdentityCache?.fingerprint || null});
+
+        lsIdentityCache = {...stale};
+        const p3: any = {config: {[LS_CUSTOM_CERT_KEY]: "FAKE-CERT", [LS_CUSTOM_KEY_KEY]: "FAKE-KEY"}};
+        try { resolveExistingLocalSendIdentity(p3); } catch { /* 校验失败不影响缓存断言 */ }
+        rec("persisted_custom_not_treated_as_missing",
+            lsIdentityCache?.fingerprint === stale.fingerprint,
+            {cache: lsIdentityCache?.fingerprint || null});
+
+        if (desktop) {
+            lsIdentityCache = {...stale};
+            lsIdentityPending = null;
+            const p4: any = {config: {}};
+            const a = await getLocalSendIdentityAsync(p4);
+            rec("desktop_async_regenerates_and_persists",
+                !!a && a.fingerprint !== stale.fingerprint && a.fingerprint.length === 64
+                && p4.config[LS_TLS_CERT_KEY] === a.certPem && p4.config[LS_TLS_KEY_KEY] === a.keyPem
+                && p4.config[LS_TLS_FP_KEY] === a.fingerprint,
+                {fp: a?.fingerprint?.slice(0, 16), persisted: !!p4.config[LS_TLS_FP_KEY]});
+
+            lsIdentityCache = {...stale};
+            lsIdentityPending = null;
+            const p5: any = {config: {}};
+            const b = getLocalSendIdentity(p5);
+            rec("desktop_sync_regenerates_and_persists",
+                !!b && b.fingerprint !== stale.fingerprint && b.fingerprint !== a?.fingerprint
+                && p5.config[LS_TLS_CERT_KEY] === b.certPem && p5.config[LS_TLS_KEY_KEY] === b.keyPem
+                && p5.config[LS_TLS_FP_KEY] === b.fingerprint,
+                {fp: b?.fingerprint?.slice(0, 16), persisted: !!p5.config[LS_TLS_FP_KEY]});
+
+            lsIdentityCache = null;
+            const p6: any = {config: {[LS_TLS_CERT_KEY]: b?.certPem, [LS_TLS_KEY_KEY]: b?.keyPem, [LS_TLS_FP_KEY]: b?.fingerprint}};
+            const c = resolveExistingLocalSendIdentity(p6);
+            rec("desktop_persisted_identity_restored_after_cache_clear",
+                !!c && c.fingerprint === b?.fingerprint && c.custom !== true && (lsIdentityCache as any)?.fingerprint === b?.fingerprint,
+                {fp: c?.fingerprint?.slice(0, 16)});
+        } else {
+            lsIdentityCache = {...stale};
+            lsIdentityPending = null;
+            const p4: any = {config: {}};
+            const a = await getLocalSendIdentityAsync(p4);
+            rec("desktop_async_regenerates_and_persists", a === null && Object.keys(p4.config).length === 0, {desktop: false});
+            rec("desktop_sync_regenerates_and_persists", true, {desktop: false, skipped: true});
+            rec("desktop_persisted_identity_restored_after_cache_clear", true, {desktop: false, skipped: true});
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    } finally {
+        lsIdentityEpoch++;
+        lsIdentityPending = savedPending;
+        lsIdentityCache = savedCache;
+        lsIdentityCustom = savedCustom;
+        lsIdentityCustomError = savedCustomError;
+        lsLastApplyRollback = savedRollback;
+    }
+    return {ok: checks.length === 6 && checks.every(c => c.ok), checks};
 }
