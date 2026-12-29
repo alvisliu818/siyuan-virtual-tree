@@ -2190,7 +2190,7 @@ function isUnderDirRel(rel: string, dir: string): boolean {
 
 // ===== Syncthing .stignore 风格忽略规则（glob） =====
 // 语义对齐 syncthing/lib/ignore：逐行解析，// 注释与空行忽略；支持前缀 !（取反）、
-// (?i)（忽略大小写）、(?d)（deletable 标记，本插件只影响忽略匹配）；/ 开头仅从根锚定；
+// (?i)（忽略大小写）、(?d)（deletable 标记，首条命中且被忽略时结果带 deletable）；/ 开头仅从根锚定；
 // 尾部 / 匹配整个目录子树；普通模式同时按「相对任意层」与「目录下全部内容」匹配；
 // ?、字符类与范围按 Unicode 码点匹配（正则 u 标志，对齐 gobwas/glob 的 rune 语义）。
 // 目录剪枝对齐 Pattern.allowsSkippingIgnoredDirs / ignoreresult.CanSkipDir：未锚定或多级 ! 规则会使 CanSkipDir=false，
@@ -2198,6 +2198,8 @@ function isUnderDirRel(rel: string, dir: string): boolean {
 interface LanIgnoreRule {
     negated: boolean;
     caseFolded?: boolean;
+    /** 对齐 Syncthing Pattern.result.WithDeletable：非取反且带 (?d) 前缀的规则命中时允许随父目录删除。 */
+    deletable: boolean;
     /** 对齐 Syncthing Pattern.allowsSkippingIgnoredDirs：该规则命中被忽略目录时是否允许直接剪枝跳过。 */
     allowsSkipDir: boolean;
     regexes: RegExp[];
@@ -2219,6 +2221,8 @@ export interface LanIgnoreRuleSummary {
 export interface LanIgnorePathMatch {
     ignored: boolean;
     matched: LanIgnoreRuleSummary | null;
+    /** 对齐 Syncthing ignoreresult.R.IsDeletable：仅当结果被忽略且首条命中规则带 (?d) 时为 true。 */
+    deletable: boolean;
 }
 
 function globToRegExpSource(pattern: string): string {
@@ -2485,6 +2489,7 @@ function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
         let seenNeg = false;
         let seenCase = false;
         let seenDeletable = false;
+        let deletable = false;
         // 与 Syncthing parseLine 一致：! / (?i) / (?d) 可任意顺序、但每种前缀只解析一次；
         // 重复前缀留在模式里当普通字符，不再反复剥离。
         for (;;) {
@@ -2498,6 +2503,7 @@ function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
                 line = line.slice(4);
             } else if (!seenDeletable && line.startsWith("(?d)")) {
                 seenDeletable = true;
+                deletable = true;
                 line = line.slice(4);
             } else {
                 break;
@@ -2550,7 +2556,7 @@ function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
                 regexes.push(new RegExp(`^${globToRegExpSource(form)}/?$`, "u"));
             } catch { /* 非法模式忽略 */ }
         }
-        if (regexes.length) rules.push({negated, caseFolded: caseInsensitive, allowsSkipDir, regexes, raw: original, line: lineNo});
+        if (regexes.length) rules.push({negated, caseFolded: caseInsensitive, deletable: !negated && deletable, allowsSkipDir, regexes, raw: original, line: lineNo});
     }
     return rules;
 }
@@ -2576,15 +2582,15 @@ function matchLanIgnoreRules(rules: LanIgnoreRule[], rel: string, isDir = false,
     let rawRel = String(rel || "");
     if (isStignoreWindowsHost(platform)) rawRel = rawRel.replace(/\\/g, "/");
     let norm = rawRel.replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
-    if (!norm) return {ignored: false, matched: null, canSkipDir: false};
+    if (!norm) return {ignored: false, matched: null, deletable: false, canSkipDir: false};
     // 与 Syncthing Matcher.Match 一致：根路径 "." 不参与任何规则匹配，始终 NotIgnored。
-    if (norm === ".") return {ignored: false, matched: null, canSkipDir: false};
+    if (norm === ".") return {ignored: false, matched: null, deletable: false, canSkipDir: false};
     norm = normalizeLanIgnoreUnicode(norm, platform);
-    // 对齐 Syncthing Matcher.Match 的首个分支：临时/内部文件不参与规则匹配，始终 IgnoreAndSkip。
-    if (isLanSyncSyncthingTemporaryRel(norm, platform)) return {ignored: true, matched: null, canSkipDir: true};
+    // 对齐 Syncthing Matcher.Match 的首个分支：临时/内部文件不参与规则匹配，始终 IgnoreAndSkip（不带 deletable）。
+    if (isLanSyncSyncthingTemporaryRel(norm, platform)) return {ignored: true, matched: null, deletable: false, canSkipDir: true};
     // 对齐 Syncthing Matcher.Match 的 fs.IsInternal 分支：根目录 .stignore/.stfolder/.stversions（及插件内部目录）
-    // 及其后代始终 IgnoreAndSkip，不受规则顺序与 ! 例外影响。
-    if (isLanSyncInternalRel(norm, platform)) return {ignored: true, matched: null, canSkipDir: true};
+    // 及其后代始终 IgnoreAndSkip，不受规则顺序与 ! 例外影响，也不带 deletable。
+    if (isLanSyncInternalRel(norm, platform)) return {ignored: true, matched: null, deletable: false, canSkipDir: true};
     const candidates = isDir ? [norm, `${norm}/`] : [norm];
     let lowerNorm: string | null = null;
     let canSkipDir = true;
@@ -2611,17 +2617,18 @@ function matchLanIgnoreRules(rules: LanIgnoreRule[], rel: string, isDir = false,
             return {
                 ignored,
                 matched: {line: rule.line || 0, raw: rule.raw || "", negated: rule.negated},
+                deletable: ignored && rule.deletable === true,
                 canSkipDir: ignored && canSkipDir,
             };
         }
     }
-    return {ignored: false, matched: null, canSkipDir: false};
+    return {ignored: false, matched: null, deletable: false, canSkipDir: false};
 }
 
 /** 用与同步引擎完全一致的 glob 规则测试单个相对路径是否会被忽略，并返回首条命中的规则。 */
 export function inspectLanIgnorePath(raw: string, rel: string, isDir = false): LanIgnorePathMatch {
     const detail = matchLanIgnoreRules(compileLanIgnoreRules(raw), rel, isDir);
-    return {ignored: detail.ignored, matched: detail.matched};
+    return {ignored: detail.ignored, matched: detail.matched, deletable: detail.deletable};
 }
 
 const ignoreMatcherCache = new Map<string, (rel: string, isDir?: boolean) => LanIgnoreRuleMatchDetail>();
@@ -29858,10 +29865,10 @@ export async function lanSyncWriteAsync0687ForTest(): Promise<any> {
             && noFollowLinkCode === "LAN_SYMLINK_TRAVERSAL" && fakeOpenCalled === false,
             {size1, content1, size2, content2, noFollowLinkCode, fakeOpenCalled});
 
-        // 4) 事件循环让出：注入 15ms 延迟的 open，写入期间 2ms 定时器仍多次触发。
+        // 4) 事件循环让出：注入 80ms 延迟的 open，写入期间 2ms 定时器仍多次触发。
         const slowFs: any = Object.create(fs);
         Object.defineProperty(slowFs, "promises", {
-            value: {...fs.promises, open: async (...args: any[]) => { await delay(15); return (fs.promises.open as any)(...args); }},
+            value: {...fs.promises, open: async (...args: any[]) => { await delay(80); return (fs.promises.open as any)(...args); }},
         });
         const slowAbs = pathMod.join(tmpDir, "slow.bin");
         let ticks = 0;
@@ -32513,6 +32520,143 @@ export async function lanSyncIgnoreTrailingSlash0803ForTest(): Promise<any> {
                 && r.dotRoot.ignored === true && r.dotRoot.canSkipDir === true
                 && r.rootDotGuard.ignored === false && r.rootDotGuard.matched === null
                 && validated === true, {...r, validated});
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+/** 0.6.804 自检：Syncthing Pattern.result.WithDeletable / ignoreresult.R.IsDeletable 语义。 */
+export async function lanSyncIgnoreDeletable0804ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const detail = (raw: string, rel: string, isDir = false) => compileSyncthingIgnoreDetail(raw)(rel, isDir);
+    try {
+        {
+            const r = {
+                hit: detail("(?d)cache/**", "cache/a.txt"),
+                nested: detail("(?d)cache/**", "deep/cache/a.txt"),
+                other: detail("(?d)cache/**", "other.txt"),
+            };
+            rec("deletable_ignored_rule_marks_result",
+                r.hit.ignored === true && r.hit.matched?.raw === "(?d)cache/**"
+                && r.hit.deletable === true && r.hit.canSkipDir === true
+                && r.nested.ignored === true && r.nested.deletable === true
+                && r.other.ignored === false && r.other.deletable === false, r);
+        }
+        {
+            const r = {
+                child: detail("(?d)cache", "cache/a.txt"),
+                dir: detail("(?d)cache", "cache", true),
+                other: detail("(?d)cache", "other.txt"),
+            };
+            rec("deletable_plain_pattern_covers_name_and_subtree",
+                r.child.ignored === true && r.child.deletable === true
+                && r.dir.ignored === true && r.dir.deletable === true
+                && r.other.ignored === false && r.other.deletable === false, r);
+        }
+        {
+            const r = {
+                dThenI: detail("(?d)(?i)LOGS", "logs/a.log"),
+                iThenD: detail("(?i)(?d)LOGS", "logs/a.log"),
+                upperDir: detail("(?i)(?d)LOGS", "Logs", true),
+                other: detail("(?d)(?i)LOGS", "mail/a.log"),
+            };
+            rec("deletable_and_case_prefix_any_order",
+                r.dThenI.ignored === true && r.dThenI.deletable === true
+                && r.iThenD.ignored === true && r.iThenD.deletable === true
+                && r.upperDir.ignored === true && r.upperDir.deletable === true
+                && r.other.ignored === false && r.other.deletable === false, r);
+        }
+        {
+            const r = {
+                negOnly: detail("!(?d)keep", "keep"),
+                negFirst: detail("!(?d)keep\n(?d)*", "keep"),
+                other: detail("!(?d)keep\n(?d)*", "other"),
+                plainNeg: detail("!keep", "keep"),
+            };
+            rec("negated_deletable_rule_is_not_deletable",
+                r.negOnly.ignored === false && r.negOnly.matched?.raw === "!(?d)keep" && r.negOnly.deletable === false
+                && r.negFirst.ignored === false && r.negFirst.deletable === false
+                && r.other.ignored === true && r.other.deletable === true && r.other.canSkipDir === false
+                && r.plainNeg.ignored === false && r.plainNeg.deletable === false, r);
+        }
+        {
+            const r = {
+                delFirst: detail("(?d)only.bin\n!only.bin", "only.bin"),
+                negFirst: detail("!only.bin\n(?d)only.bin", "only.bin"),
+            };
+            rec("first_match_determines_deletable_flag",
+                r.delFirst.ignored === true && r.delFirst.matched?.raw === "(?d)only.bin"
+                && r.delFirst.deletable === true && r.delFirst.canSkipDir === true
+                && r.negFirst.ignored === false && r.negFirst.matched?.raw === "!only.bin"
+                && r.negFirst.deletable === false && r.negFirst.canSkipDir === false, r);
+        }
+        {
+            const r = {
+                rootFile: detail("(?d)/rootfile", "rootfile"),
+                nestedFile: detail("(?d)/rootfile", "sub/rootfile"),
+                rootDir: detail("(?d)/rootfile", "rootfile", true),
+            };
+            rec("anchored_deletable_rule_only_root_entry",
+                r.rootFile.ignored === true && r.rootFile.deletable === true && r.rootFile.canSkipDir === true
+                && r.nestedFile.ignored === false && r.nestedFile.deletable === false
+                && r.rootDir.ignored === true && r.rootDir.deletable === true, r);
+        }
+        {
+            const r = {
+                withoutFlag: detail("cache/**", "cache/a.txt"),
+                negWithoutFlag: detail("!keep\n*", "other"),
+                starWithoutFlag: detail("*", "other"),
+            };
+            rec("ignored_without_deletable_prefix_is_not_deletable",
+                r.withoutFlag.ignored === true && r.withoutFlag.deletable === false
+                && r.negWithoutFlag.ignored === true && r.negWithoutFlag.deletable === false
+                && r.starWithoutFlag.ignored === true && r.starWithoutFlag.deletable === false, r);
+        }
+        {
+            const r = {
+                repeatedPrefixAsLiteral: detail("(?d)(?d)foo", "(?d)foo"),
+                repeatedPlain: detail("(?d)(?d)foo", "foo"),
+            };
+            let validateMissing = false;
+            try { validateLanStignoreRuleLine("(?d)"); } catch { validateMissing = true; }
+            const fromList = compileSyncthingIgnoreDetail("(?d)\nfoo")("foo");
+            rec("duplicate_deletable_prefix_and_missing_pattern",
+                r.repeatedPrefixAsLiteral.ignored === true && r.repeatedPrefixAsLiteral.deletable === true
+                && r.repeatedPlain.ignored === false
+                && validateMissing === true
+                && fromList.ignored === true && fromList.deletable === false, {...r, validateMissing, fromList});
+        }
+        {
+            const r = {
+                stignore: detail("(?d)**", ".stignore"),
+                temp: detail("(?d)**", "foo/~syncthing~a.tmp"),
+                folderChild: detail("(?d)**", ".stfolder/marker"),
+                siyuan: detail("(?d)**", "sub/.siyuan/cache.db"),
+            };
+            rec("internal_and_temporary_paths_never_deletable",
+                r.stignore.ignored === true && r.stignore.matched === null
+                && r.stignore.deletable === false && r.stignore.canSkipDir === true
+                && r.temp.ignored === true && r.temp.matched === null
+                && r.temp.deletable === false && r.temp.canSkipDir === true
+                && r.folderChild.ignored === true && r.folderChild.matched === null
+                && r.folderChild.deletable === false
+                && r.siyuan.ignored === true && r.siyuan.matched === null && r.siyuan.deletable === false, r);
+        }
+        {
+            const r = {
+                ignored: detail("(?d)*", "file.txt"),
+                negated: detail("!(?d)*", "file.txt"),
+                dot: detail("(?d)*", "."),
+                empty: detail("(?d)*", ""),
+            };
+            rec("deletable_matches_ignored_flags_only",
+                r.ignored.ignored === true && r.ignored.deletable === true
+                && r.negated.ignored === false && r.negated.deletable === false
+                && r.dot.ignored === false && r.dot.deletable === false
+                && r.empty.ignored === false && r.empty.deletable === false, r);
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));

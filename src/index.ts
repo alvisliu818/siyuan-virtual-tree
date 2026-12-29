@@ -414,6 +414,7 @@ import {lanSyncBraceAlternatives0800ForTest} from "./api/lan-sync";
 import {lanSyncIgnorePathPlatform0801ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreInternalTemp0802ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreTrailingSlash0803ForTest} from "./api/lan-sync";
+import {lanSyncIgnoreDeletable0804ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
 import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
@@ -15377,6 +15378,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async lanSyncIgnoreTrailingSlash0803ForTestHook(): Promise<any> {
         /** 测试用：0.6.803 Syncthing parseIgnoreFile 尾部斜杠展开（根斜杠、根否定斜杠、双星尾斜杠、否定双星尾斜杠）与 gobwas/glob 开头双星斜杠前缀语义。 */
         const h = await lanSyncIgnoreTrailingSlash0803ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
+    }
+    async lanSyncIgnoreDeletable0804ForTestHook(): Promise<any> {
+        /** 测试用：0.6.804 Syncthing Pattern.result.WithDeletable / ignoreresult.R.IsDeletable 语义（(?d) 按首条命中置位，取反/临时/内部不置位）。 */
+        const h = await lanSyncIgnoreDeletable0804ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
     }

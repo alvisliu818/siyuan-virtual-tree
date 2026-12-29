@@ -51,6 +51,8 @@ export interface LanIgnoreTestResult {
     supported: boolean;
     ignored: boolean;
     matched: LanIgnoreRuleSummary | null;
+    /** 对齐 Syncthing ignoreresult.R.IsDeletable：命中的首条忽略规则带 (?d) 且结果为被忽略时为 true。 */
+    deletable?: boolean;
     /** 测试时实际参与匹配的组合规则文本（展开后的 .stignore + 任务黑名单，按首条命中生效） */
     raw: string;
     reason: string;
@@ -193,6 +195,7 @@ export function testLanFolderIgnorePath(
         supported: true,
         ignored: match.ignored,
         matched: match.matched,
+        deletable: match.deletable === true,
         raw,
         reason: "",
     };
@@ -214,7 +217,7 @@ export function formatLanIgnoreTestResult(result: LanIgnoreTestResult): string {
     if (!result.supported) return result.reason || "当前任务不支持 .stignore 测试";
     if (!result.raw && result.matched === null) return result.reason || "没有可参与匹配的忽略规则";
     if (!result.matched) return `不会被忽略（${result.raw ? "未命中任何忽略规则" : "没有忽略规则"}）`;
-    if (result.ignored) return `已忽略 · 命中规则：${result.matched.raw}`;
+    if (result.ignored) return `已忽略 · 命中规则：${result.matched.raw}${result.deletable ? "（标记可随目录删除）" : ""}`;
     return `不会被忽略 · 被规则 ${result.matched.raw} 取反重新包含`;
 }
 

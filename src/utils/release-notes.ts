@@ -252,6 +252,18 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.804",
+        title: "可删除忽略标记 (?d) 匹配语义对齐",
+        body: [
+            "- 参考 Syncthing lib/ignore/ignore.go parseLine（(?d) 前缀 Pattern.result.WithDeletable，与 ! / (?i) 可任意顺序且每种只解析一次）、Matcher.Match（首条命中返回 result，临时/内部返回 IgnoreAndSkip 不带 deletable）及 ignoreresult.R.IsDeletable（仅 Ignored 且 deletable bit 为 true）；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 无新增可迁移代码提交",
+            "- 实现：src/api/lan-sync.ts 的 LanIgnoreRule 与 LanIgnorePathMatch 新增 deletable；compileLanIgnoreRules 解析 (?d) 前缀并记录 deletable（仅非取反规则置位）；matchLanIgnoreRules 在首条命中且忽略时返回 deletable=true，取反、未命中、临时/内部路径与根路径均返回 false；inspectLanIgnorePath 透出 deletable；src/api/lan-sync-ignores.ts 的路径测试结果与提示文案显示可随目录删除标记",
+            "- 行为与兼容：(?d)foo、(?d)//(?i) 任意顺序前缀命中返回 ignored=true、deletable=true 且可剪枝；!(?d)keep 不忽略且 deletable=false；(?d) 规则排在被 ! 规则取反之前时首条命中仍返回 deletable=true；根锚定 (?d)/rootfile 只命中根路径；重复 (?d) 前缀仅解析一次，第二个按字面模式；临时路径与内部路径即使匹配 (?d)** 也保持 deletable=false；不含 (?d) 的忽略规则 deletable=false；既有首条命中、CanSkipDir、内部/临时路径分支全部保持",
+            "- 测试钩子：新增 lanSyncIgnoreDeletable0804ForTestHook（两端各 10 项：deletable_ignored_rule_marks_result、deletable_plain_pattern_covers_name_and_subtree、deletable_and_case_prefix_any_order、negated_deletable_rule_is_not_deletable、first_match_determines_deletable_flag、anchored_deletable_rule_only_root_entry、ignored_without_deletable_prefix_is_not_deletable、duplicate_deletable_prefix_and_missing_pattern、internal_and_temporary_paths_never_deletable、deletable_matches_ignored_flags_only）",
+            "- 测试稳定性：将 0.6.687 写路径异步让出测试的模拟 open 延迟由 15ms 提高到 80ms，将 0.6.689 共享下载可读性/打开异步让出测试的模拟 realpath/stat/open 延迟由 12/12/30ms 提高到 80ms，保持 ticks >= 3 断言不变，避免 Windows 计时器粒度导致抖动",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有忽略规则加载/扫描/匹配、XattrFilter、临时文件自动忽略、局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.803",
         title: "尾部斜杠与开头双星斜杠忽略规则对齐",
         body: [

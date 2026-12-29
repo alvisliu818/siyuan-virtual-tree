@@ -27779,8 +27779,8 @@ export async function lanTempShareReadableAsync0689ForTest(): Promise<any> {
 
         const slowReadableFs: any = {
             promises: {
-                realpath: async (...args: any[]) => { await delay(12); return (fs.promises.realpath as any)(...args); },
-                stat: async (...args: any[]) => { await delay(12); return (fs.promises.stat as any)(...args); },
+                realpath: async (...args: any[]) => { await delay(80); return (fs.promises.realpath as any)(...args); },
+                stat: async (...args: any[]) => { await delay(80); return (fs.promises.stat as any)(...args); },
             },
             realpathSync: () => { throw new Error("sync realpathSync called"); },
             statSync: () => { throw new Error("sync statSync called"); },
@@ -27802,7 +27802,7 @@ export async function lanTempShareReadableAsync0689ForTest(): Promise<any> {
 
         const slowOpenFs: any = {
             promises: {
-                open: async (...args: any[]) => { await delay(30); return (fs.promises.open as any)(...args); },
+                open: async (...args: any[]) => { await delay(80); return (fs.promises.open as any)(...args); },
             },
             openSync: () => { throw new Error("sync openSync called"); },
             fstatSync: () => { throw new Error("sync fstatSync called"); },
