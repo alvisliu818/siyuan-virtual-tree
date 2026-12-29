@@ -4,7 +4,7 @@
 //
 // 与同步引擎共用 `lan-sync.ts` 中同一套 `loadStignoreInto` / `compileLanIgnoreRules` 语义：
 // 任务忽略语法为 glob（.stignore 风格）时根目录 `.stignore` + 任务黑名单共同生效（.stignore 规则按首条命中
-// 优先匹配，其 `!规则` 可覆盖任务黑名单；? / 字符类 / 范围按 Unicode 码点匹配（正则 u 标志，对齐 gobwas/glob rune 语义）；尾部 / 仅匹配目录子树（不匹配同名普通文件）；字符类仅紧邻 [ 的 ! 为否定、^ 为字面字符，单码点-单码点才按范围，类内反斜杠转义解码为字面字符（对齐 gobwas/glob）；非法规则（前缀剥离后为空、空/未闭合字符类、下降范围、范围后未立即闭合等）在读取 .stignore 时写入 error 并保留出错前已解析规则与出错行号，匹配器仍宽松跳过；目录扫描遵循 Syncthing CanSkipDir：未锚定或多级 ! 规则时被忽略目录仍继续遍历）；
+// 优先匹配，其 `!规则` 可覆盖任务黑名单；? / 字符类 / 范围按 Unicode 码点匹配（正则 u 标志，对齐 gobwas/glob rune 语义）；尾部 / 仅匹配目录子树（不匹配同名普通文件）；字符类仅紧邻 [ 的 ! 为否定、^ 为字面字符，单码点-单码点才按范围，类内反斜杠转义解码为字面字符（对齐 gobwas/glob）；非法规则（前缀剥离后为空、空/未闭合字符类、下降范围、范围后未立即闭合等）在读取 .stignore 时写入 error 并保留出错前已解析规则与出错行号，匹配器仍宽松跳过；目录扫描遵循 Syncthing CanSkipDir：未锚定或多级 ! 规则时被忽略目录仍继续遍历；对齐 Syncthing Matcher.Match 的 IsTemporary 规则，任意层级下 basename 以 ~syncthing~ 或 .syncthing. 开头（大小写敏感）的临时文件/目录始终自动忽略并允许剪枝，! 例外无法重新包含）；
 // 正则/路径前缀模式不读取 `.stignore`，界面会明确提示未生效。
 import {
     bytesToBase64,

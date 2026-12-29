@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.799",
+        title: "对齐 Syncthing 临时文件自动忽略",
+        body: [
+            "- 参考 Syncthing lib/fs/tempname.go IsTemporary、lib/fs/filesystem.go IsInternal 与 lib/ignore/ignore.go Matcher.Match：basename 以 ~syncthing~ 或 .syncthing. 开头的临时文件始终被忽略且允许剪枝，不受忽略规则与 ! 例外覆盖；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 无新增可迁移代码提交",
+            "- 实现：src/api/lan-sync.ts 新增 isLanSyncSyncthingTemporaryRel（标准化斜杠后取 basename，按大小写敏感前后缀判断 ~syncthing~ 与 .syncthing.），并纳入 isLanSyncInternalRel，使本机扫描、服务端 /list、手机共享根扫描与实时监听过滤均跳过临时文件与临时目录",
+            "- 行为：matchLanIgnoreRules 在规则匹配前先判定临时路径并返回 ignored=true、matched=null、canSkipDir=true，对齐 Matcher.Match 的 IgnoreAndSkip；即使规则文件写 !~syncthing~keep.tmp 或 !.syncthing.keep.tmp 也无法重新包含，inspectLanIgnorePath 同样报告自动忽略且无规则命中；x~syncthing~a.tmp、x.syncthing.tmp、syncthing.tmp、.syncthingx.tmp 等相似名以及大写前缀不受影响",
+            "- 测试钩子：新增 lanSyncSyncthingTemp0799ForTestHook（两端各 10 项：windows_temp_prefix_root_ignored、unix_temp_prefix_root_ignored、temp_prefix_ignored_in_nested_dirs、temp_directories_ignored_with_skip、user_ignore_rules_do_not_override_temp、non_temp_similar_names_not_auto_ignored、temp_prefix_case_sensitive、internal_and_temp_helpers_consistent、inspect_path_reports_auto_ignored_without_rule、temp_auto_ignore_coexists_with_first_match_rules）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有忽略规则加载/扫描/匹配、Unicode 码点通配、首条命中、CanSkipDir、XattrFilter、局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.798",
         title: "忽略规则非法模式校验对齐 parseLine 与 gobwas",
         body: [

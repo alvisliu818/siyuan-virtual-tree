@@ -2119,12 +2119,23 @@ export function normalizeLanIgnoreUnicode(value: unknown, platform?: string): st
     }
 }
 
-// 内核内部目录(回收站/快照等)与 Syncthing 内部路径,任何后端都不同步。
-// 对齐 lib/fs/filesystem.go IsInternal：根目录的 .stfolder、.stignore、.stversions 只在本机存在。
+// 对齐 Syncthing lib/fs/tempname.go IsTemporary：任意目录层级下 basename 以 Windows 临时前缀
+// "~syncthing~" 或 Unix 临时前缀 ".syncthing." 开头即视为 Syncthing 临时文件（大小写敏感，Two prefixes 在两端都识别）。
+export function isLanSyncSyncthingTemporaryRel(rel: string): boolean {
+    const norm = String(rel || "").replace(/\\/g, "/").replace(/\/+$/g, "");
+    if (!norm) return false;
+    const base = norm.slice(norm.lastIndexOf("/") + 1);
+    return base.startsWith("~syncthing~") || base.startsWith(".syncthing.");
+}
+
+// 内核内部目录(回收站/快照等)与 Syncthing 内部路径/临时文件,任何后端都不同步。
+// 对齐 lib/fs/filesystem.go IsInternal：根目录的 .stfolder、.stignore、.stversions 只在本机存在；
+// 对齐 lib/ignore/ignore.go Matcher.Match：Syncthing 临时文件（IsTemporary）始终被忽略并允许剪枝。
 // 先做 Unicode 折叠，避免 .stVERSIons / .ſtVERSIonſ 之类大小写与编码变体绕过内部路径检查。
 // 子目录里的 .stignore 不属于内部路径（与 Syncthing 一致，仍按普通文件同步）。
 export function isLanSyncInternalRel(rel: string): boolean {
     const norm = String(rel || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (isLanSyncSyncthingTemporaryRel(norm)) return true;
     const folded = lanSyncFoldPath(norm);
     if (!folded) return false;
     if (folded === ".stignore") return true;
@@ -2588,6 +2599,8 @@ function matchLanIgnoreRules(rules: LanIgnoreRule[], rel: string, isDir = false)
     let norm = String(rel || "").replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
     if (!norm) return {ignored: false, matched: null, canSkipDir: false};
     norm = normalizeLanIgnoreUnicode(norm);
+    // 对齐 Syncthing Matcher.Match 的首个分支：临时/内部文件不参与规则匹配，始终 IgnoreAndSkip。
+    if (isLanSyncSyncthingTemporaryRel(norm)) return {ignored: true, matched: null, canSkipDir: true};
     const candidates = isDir ? [norm, `${norm}/`] : [norm];
     let lowerNorm: string | null = null;
     let canSkipDir = true;
@@ -31843,6 +31856,104 @@ export async function lanSyncIgnoreSyntaxErrors0798ForTest(): Promise<any> {
         }
     } catch (e: any) {
         rec('unexpected_error', false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+/** 测试用（0.6.799）：对齐 Syncthing Matcher.Match 的 fs.IsTemporary 自动忽略：
+ *  basename 以 "~syncthing~" 或 ".syncthing." 开头时始终忽略且允许剪枝，不受 ! 规则覆盖，同前缀相似名不受影响。 */
+export async function lanSyncSyncthingTemp0799ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const detail = (raw: string, rel: string, isDir = false) => compileSyncthingIgnoreDetail(raw)(rel, isDir);
+    const ins = (raw: string, rel: string, isDir = false) => inspectLanIgnorePath(raw, rel, isDir);
+    try {
+        {
+            const r = detail("", "~syncthing~doc.tmp");
+            rec("windows_temp_prefix_root_ignored",
+                r.ignored === true && r.matched === null && r.canSkipDir === true, r);
+        }
+        {
+            const r = detail("", ".syncthing.doc.tmp");
+            rec("unix_temp_prefix_root_ignored",
+                r.ignored === true && r.matched === null && r.canSkipDir === true, r);
+        }
+        {
+            const r = {
+                win: detail("", "dir/sub/~syncthing~a.tmp"),
+                unix: detail("", "dir/sub/.syncthing.b.part"),
+                backslash: detail("", "dir\\~syncthing~c.tmp"),
+            };
+            rec("temp_prefix_ignored_in_nested_dirs",
+                r.win.ignored === true && r.unix.ignored === true && r.backslash.ignored === true
+                && r.win.matched === null && r.unix.matched === null && r.backslash.matched === null, r);
+        }
+        {
+            const a = detail("", "dir/~syncthing~folder", true);
+            const b = detail("", ".syncthing.dir", true);
+            rec("temp_directories_ignored_with_skip",
+                a.ignored === true && a.canSkipDir === true && b.ignored === true && b.canSkipDir === true, {a, b});
+        }
+        {
+            const m = compileSyncthingIgnore("!~syncthing~keep.tmp\n!.syncthing.keep.tmp\n");
+            const raw = detail("!~syncthing~keep.tmp\n!.syncthing.keep.tmp\n", "~syncthing~keep.tmp");
+            rec("user_ignore_rules_do_not_override_temp",
+                m("~syncthing~keep.tmp") === true && m(".syncthing.keep.tmp") === true
+                && raw.matched === null && raw.canSkipDir === true, raw);
+        }
+        {
+            const names = ["a~syncthing~.tmp", "x.syncthing.tmp", "syncthing.tmp", ".syncthingx.tmp", "dir/ok.txt"];
+            const got = names.map(n => detail("", n).ignored);
+            rec("non_temp_similar_names_not_auto_ignored",
+                got.every(v => v === false), {names, got});
+        }
+        {
+            const names = ["~SYNCTHING~a.tmp", ".SYNCTHING.a.tmp", "~Syncthing~a", ".Syncthing.a"];
+            const got = names.map(n => ({d: detail("", n).ignored, h: isLanSyncSyncthingTemporaryRel(n), i: isLanSyncInternalRel(n)}));
+            rec("temp_prefix_case_sensitive",
+                got.every(v => v.d === false && v.h === false && v.i === false), got);
+        }
+        {
+            const win = "dir/~syncthing~a.tmp";
+            const unix = "dir/sub/.syncthing.a.tmp";
+            const junk = "dir/sub/x~syncthing~a.tmp";
+            const r = {
+                winInternal: isLanSyncInternalRel(win),
+                unixInternal: isLanSyncInternalRel(unix),
+                junkInternal: isLanSyncInternalRel(junk),
+                okInternal: isLanSyncInternalRel("dir/sub/ok.txt"),
+                emptyInternal: isLanSyncInternalRel(""),
+                hWin: isLanSyncSyncthingTemporaryRel(win),
+                hUnix: isLanSyncSyncthingTemporaryRel(unix),
+                hJunk: isLanSyncSyncthingTemporaryRel(junk),
+                hEmpty: isLanSyncSyncthingTemporaryRel(""),
+            };
+            rec("internal_and_temp_helpers_consistent",
+                r.winInternal === true && r.unixInternal === true && r.junkInternal === false && r.okInternal === false
+                && r.emptyInternal === false && r.hWin === true && r.hUnix === true && r.hJunk === false && r.hEmpty === false, r);
+        }
+        {
+            const a = ins("", "~syncthing~foo.tmp");
+            const b = ins("*.tmp", ".syncthing.foo.tmp");
+            const c = ins("~syncthing~foo.tmp", "dir/~syncthing~foo.tmp");
+            rec("inspect_path_reports_auto_ignored_without_rule",
+                a.ignored === true && a.matched === null && b.ignored === true && b.matched === null
+                && c.ignored === true && c.matched === null, {a, b, c});
+        }
+        {
+            const raw = "!dir/keep.txt\n*.txt\ndir/*\n";
+            const r = {
+                keep: detail(raw, "dir/keep.txt"),
+                temp: detail(raw, "dir/~syncthing~keep.txt"),
+                other: detail(raw, "dir/other.txt"),
+            };
+            rec("temp_auto_ignore_coexists_with_first_match_rules",
+                r.keep.ignored === false && r.keep.matched?.raw === "!dir/keep.txt"
+                && r.temp.ignored === true && r.temp.matched === null
+                && r.other.ignored === true && r.other.matched?.raw === "*.txt", r);
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
     }
     return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
 }
