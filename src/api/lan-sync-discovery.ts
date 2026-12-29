@@ -3517,6 +3517,9 @@ export function resetLanDiscoveryStoreForTest(): void {
 let socket: any = null;
 let socket6: any = null;
 let ipv4Error = "";
+let ipv4ReusePortAttempted = false;
+let ipv4ReusePortUsed = false;
+let ipv4ReusePortFallbackError = "";
 let multicastReady = false;
 let multicastJoined = 0;
 let multicastError = "";
@@ -4742,6 +4745,169 @@ export function lanMulticastReusePort0818ForTest(): any {
     return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
 }
 
+/** 0.6.829：参考 Syncthing 39229e22（beacon：UDP 广播监听套接字启用 SO_REUSEPORT）：主设备发现 IPv4 UDP 套接字与 LocalSend 组播共用复用端口降级逻辑。 */
+export function bindLanDiscoveryIpv4Socket(
+    dgram: any,
+    port: number,
+    callbacks: {
+        onSocket?: (sock: any) => void;
+        onMessage?: (msg: any, rinfo: any) => void;
+        onBound: (sock: any, meta: LanMulticastBindMeta) => void;
+        onError: (sock: any, err: any) => void;
+    },
+    tryReusePort: boolean = shouldTryLanMulticastReusePort(),
+): void {
+    bindLanMulticastSocketWithReusePort(dgram, {type: "udp4", tryReusePort}, port, callbacks);
+}
+
+/** 测试用：0.6.829 Syncthing 39229e22 主设备发现 UDP 广播监听套接字启用 SO_REUSEPORT（不支持时降级 SO_REUSEADDR）。 */
+export function lanDiscoveryReusePort0829ForTest(): any {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const errOf = (code: string): any => { const e: any = new Error(code + " failure"); e.code = code; return e; };
+    class FakeSocket {
+        options: any;
+        listeners: Record<string, Array<(...args: any[]) => void>> = {};
+        closed = false;
+        bound = false;
+        boundPort = -1;
+        bindError: any = null;
+        bindThrow: any = null;
+        constructor(options: any) { this.options = options; }
+        on(event: string, fn: (...args: any[]) => void): this {
+            (this.listeners[event] = this.listeners[event] || []).push(fn);
+            return this;
+        }
+        emit(event: string, ...args: any[]): void {
+            for (const fn of [...(this.listeners[event] || [])]) fn(...args);
+        }
+        bind(port: number, cb: () => void): void {
+            this.boundPort = port;
+            if (this.bindThrow) throw this.bindThrow;
+            if (this.bindError) { this.emit("error", this.bindError); return; }
+            this.bound = true;
+            cb();
+        }
+        close(): void { this.closed = true; }
+    }
+    const run = (policy: (n: number, opts: any) => {throwErr?: any; bindError?: any; bindThrow?: any} = () => ({}), tryReusePort: boolean = true, useDefaultGate = false) => {
+        const calls: any[] = [];
+        const created: FakeSocket[] = [];
+        const onSockets: any[] = [];
+        const messages: Array<{msg: any; rinfo: any}> = [];
+        const bounds: Array<{sock: any; meta: LanMulticastBindMeta}> = [];
+        const errors: Array<{sock: any; err: any}> = [];
+        const dgram = {
+            createSocket(opts: any) {
+                calls.push({...opts});
+                const p = policy(calls.length, opts) || {};
+                if (p.throwErr) throw p.throwErr;
+                const sock = new FakeSocket(opts);
+                if (p.bindError) sock.bindError = p.bindError;
+                if (p.bindThrow) sock.bindThrow = p.bindThrow;
+                created.push(sock);
+                return sock;
+            },
+        };
+        const callbacks = {
+            onSocket: (sock: any) => { onSockets.push(sock); },
+            onMessage: (msg: any, rinfo: any) => { messages.push({msg, rinfo}); },
+            onBound: (sock: any, meta: LanMulticastBindMeta) => { bounds.push({sock, meta}); },
+            onError: (sock: any, err: any) => { errors.push({sock, err}); },
+        };
+        if (useDefaultGate) bindLanDiscoveryIpv4Socket(dgram, 21027, callbacks);
+        else bindLanDiscoveryIpv4Socket(dgram, 21027, callbacks, tryReusePort);
+        return {calls, created, onSockets, messages, bounds, errors};
+    };
+    try {
+        {
+            const h = run(undefined, undefined, true);
+            const gate = shouldTryLanMulticastReusePort();
+            const hasReusePort = h.calls.length === 1 && h.calls[0].reusePort === true;
+            const pass = gate ? hasReusePort : (h.calls.length === 1 && !("reusePort" in h.calls[0]));
+            rec("default_uses_platform_gate", pass, {gate, calls: h.calls});
+        }
+        {
+            const h = run();
+            const m = h.bounds[0]?.meta || {};
+            const msg = {text: "discovery"};
+            h.created[0]?.emit("message", msg, {address: "192.168.1.20"});
+            rec("main_success_requests_reuseport",
+                h.calls.length === 1 && h.calls[0].reusePort === true && h.calls[0].reuseAddr === true
+                && h.bounds.length === 1 && h.bounds[0].sock === h.created[0] && m.reusePortAttempted === true && m.reusePortUsed === true && m.fallbackError === ""
+                && h.errors.length === 0 && h.created[0]?.bound && h.created[0]?.boundPort === 21027, h.calls);
+            rec("main_success_forwards_messages",
+                h.onSockets.length === 1 && h.onSockets[0] === h.created[0] && h.messages.length === 1
+                && h.messages[0].msg === msg && h.messages[0].rinfo.address === "192.168.1.20", h.messages);
+        }
+        {
+            const h = run((n, opts) => opts.reusePort ? {bindError: errOf("ENOTSUP")} : {});
+            const m = h.bounds[0]?.meta || {};
+            rec("main_bind_error_falls_back",
+                h.calls.length === 2 && h.calls[0].reusePort === true && !h.calls[1].reusePort && h.calls[1].reuseAddr === true
+                && h.created.length === 2 && h.created[0].closed && !h.created[1].closed
+                && h.onSockets.length === 2 && h.onSockets[0] === h.created[0] && h.onSockets[1] === h.created[1]
+                && h.bounds.length === 1 && h.bounds[0].sock === h.created[1]
+                && m.reusePortAttempted === true && m.reusePortUsed === false && m.fallbackError.includes("ENOTSUP") && h.errors.length === 0,
+                {meta: m, closed: h.created.map(s => s.closed)});
+        }
+        {
+            const h = run((n, opts) => opts.reusePort ? {bindError: errOf("ENOTSUP")} : {});
+            const msg = {text: "after-fallback"};
+            h.created[1]?.emit("message", msg, {address: "192.168.1.21"});
+            rec("main_fallback_socket_receives_messages",
+                h.onSockets.length === 2 && h.messages.length === 1 && h.messages[0].msg === msg
+                && h.messages[0].rinfo.address === "192.168.1.21", h.messages);
+        }
+        {
+            const h = run((n, opts) => opts.reusePort ? {throwErr: errOf("ENOTSUP")} : {});
+            const m = h.bounds[0]?.meta || {};
+            rec("main_create_throw_falls_back",
+                h.calls.length === 2 && h.calls[0].reusePort === true && !h.calls[1].reusePort
+                && h.created.length === 1 && h.onSockets.length === 1 && h.onSockets[0] === h.created[0]
+                && h.bounds.length === 1 && h.bounds[0].sock === h.created[0]
+                && m.reusePortAttempted === true && m.reusePortUsed === false && m.fallbackError.includes("ENOTSUP") && h.errors.length === 0,
+                {calls: h.calls, meta: m});
+        }
+        {
+            const h = run((n, opts) => opts.reusePort ? {bindThrow: errOf("ENOTSUP")} : {});
+            const m = h.bounds[0]?.meta || {};
+            rec("main_bind_throw_falls_back",
+                h.calls.length === 2 && h.created.length === 2 && h.created[0].closed && h.bounds.length === 1
+                && h.bounds[0].sock === h.created[1] && m.reusePortUsed === false && m.fallbackError.includes("ENOTSUP") && h.errors.length === 0, m);
+        }
+        {
+            const h = run(() => ({}), false);
+            const m = h.bounds[0]?.meta || {};
+            rec("main_reuseport_disabled_skips_option",
+                h.calls.length === 1 && !("reusePort" in h.calls[0]) && h.calls[0].reuseAddr === true
+                && m.reusePortAttempted === false && m.reusePortUsed === false && m.fallbackError === "", h.calls[0]);
+        }
+        {
+            const h = run((n, opts) => opts.reusePort ? {bindError: errOf("EADDRINUSE")} : {});
+            rec("main_nonfallback_error_reported",
+                h.calls.length === 1 && h.bounds.length === 0 && h.errors.length === 1
+                && h.errors[0].err?.code === "EADDRINUSE" && h.errors[0].sock === h.created[0] && !h.created[0].closed, h.errors.map(x => x.err?.code));
+        }
+        {
+            const h = run((n, opts) => n === 1 && opts.reusePort ? {bindError: errOf("ENOTSUP")} : {bindError: errOf("EADDRINUSE")});
+            rec("main_fallback_error_reported",
+                h.calls.length === 2 && h.created[0].closed && h.bounds.length === 0 && h.errors.length === 1
+                && h.errors[0].err?.code === "EADDRINUSE" && h.errors[0].sock === h.created[1], h.errors.map(x => x.err?.code));
+        }
+        {
+            const h = run();
+            h.created[0]?.emit("error", errOf("ECONNRESET"));
+            rec("main_post_bind_error_not_retried",
+                h.calls.length === 1 && h.bounds.length === 1 && h.errors.length === 1
+                && h.errors[0].err?.code === "ECONNRESET" && h.errors[0].sock === h.created[0], h.errors.map(x => x.err?.code));
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 11 && checks.every(c => c.ok), checks};
+}
+
 /** 测试用：0.6.819 LocalSend 89aacaac IPv4-mapped 与等价 IPv6 主机规范化（纯逻辑跨端）。 */
 export function lanDiscoveryHostCanonical0819ForTest(): any {
     const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
@@ -5212,42 +5378,54 @@ export function startLanDiscovery(plugin: any): boolean {
     boundInterfaceKey = interfaceKey;
     try {
         const dgram = req("dgram");
-        const sock = dgram.createSocket({type: "udp4", reuseAddr: true});
         ipv4Error = "";
-        sock.on("error", (err: Error) => {
-            ipv4Error = String(err?.message || err).replace(/\s+/g, " ").slice(0, 240);
-            noteLanSystemError("设备发现", `IPv4 广播：${ipv4Error}`);
-            if (!started) {
+        ipv4ReusePortAttempted = false;
+        ipv4ReusePortUsed = false;
+        ipv4ReusePortFallbackError = "";
+        bindLanDiscoveryIpv4Socket(dgram, settings.port, {
+            onSocket: (sock: any) => {
+                socket = sock;
+            },
+            onMessage: (msg: any, rinfo: any) => onMessage(msg, rinfo),
+            onBound: (sock: any, meta: LanMulticastBindMeta) => {
                 starting = false;
-                try {
-                    sock.close();
-                } catch {
-                    // 忽略
+                started = true;
+                ipv4Error = "";
+                ipv4ReusePortAttempted = meta.reusePortAttempted;
+                ipv4ReusePortUsed = meta.reusePortUsed;
+                ipv4ReusePortFallbackError = meta.fallbackError || "";
+                socket = sock;
+                if (meta.reusePortAttempted && !meta.reusePortUsed) {
+                    recordLanVerbose("discovery", `局域网发现 UDP SO_REUSEPORT 不可用，继续仅用 SO_REUSEADDR: ${meta.fallbackError || "unsupported"}`);
                 }
-                if (socket === sock) socket = null;
-            }
-            console.warn("[siyuan-file-editor] 局域网发现 UDP 错误:", err?.message || err);
-        });
-        sock.on("message", (msg: Uint8Array, rinfo: {address?: string}) => onMessage(msg, rinfo));
-        sock.bind(settings.port, () => {
-            starting = false;
-            started = true;
-            ipv4Error = "";
-            recordLanDiscoveryDebugLog(`发现服务已启动（UDP ${settings.port}，广播间隔 ${settings.intervalSec} 秒）`);
-            try {
-                sock.setBroadcast(true);
-            } catch {
-                // 个别网卡不支持广播,仍保留监听
-            }
-            socket = sock;
-            broadcastTimer = setInterval(() => {
-                prune();
+                recordLanDiscoveryDebugLog(`发现服务已启动（UDP ${settings.port}，广播间隔 ${settings.intervalSec} 秒${meta.reusePortUsed ? "，已启用 SO_REUSEPORT" : ""}）`);
+                try {
+                    sock.setBroadcast(true);
+                } catch {
+                    // 个别网卡不支持广播,仍保留监听
+                }
+                broadcastTimer = setInterval(() => {
+                    prune();
+                    broadcast();
+                }, boundIntervalMs);
                 broadcast();
-            }, boundIntervalMs);
-            broadcast();
+            },
+            onError: (sock: any, err: Error) => {
+                ipv4Error = String(err?.message || err).replace(/\s+/g, " ").slice(0, 240);
+                noteLanSystemError("设备发现", `IPv4 广播：${ipv4Error}`);
+                if (!started) {
+                    starting = false;
+                    try {
+                        sock?.close();
+                    } catch {
+                        // 忽略
+                    }
+                    if (socket === sock) socket = null;
+                }
+                console.warn("[siyuan-file-editor] 局域网发现 UDP 错误:", err?.message || err);
+            },
         });
-        // 保存 socket 以便 stop 时即使 bind 尚未完成也能关闭
-        socket = sock;
+        if (!starting && !started) return false;
         startLanMulticastSocket(dgram, settings);
         startLocalSendListener(dgram);
         return true;
@@ -5285,6 +5463,9 @@ export function getLanDiscoveryDebug(): Record<string, any> {
         active: started,
         starting,
         ipv4Error,
+        ipv4ReusePortAttempted,
+        ipv4ReusePortUsed,
+        ipv4ReusePortFallbackError,
         boundPort,
         advertisePort,
         boundIntervalMs,
@@ -5428,6 +5609,9 @@ export function stopLanDiscovery(): void {
     multicastJoined = 0;
     multicastError = "";
     ipv4Error = "";
+    ipv4ReusePortAttempted = false;
+    ipv4ReusePortUsed = false;
+    ipv4ReusePortFallbackError = "";
     multicastGroup = "";
     multicastPort = 0;
     advertisePort = 0;

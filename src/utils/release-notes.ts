@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.829",
+        title: "设备发现 UDP 广播监听启用 SO_REUSEPORT 并保留降级",
+        body: [
+            "参考 Syncthing 39229e22（beacon：UDP 广播监听套接字设置 SO_REUSEPORT，修复 #10955）：主设备发现 IPv4 UDP 广播监听套接字优先启用端口复用，让多个监听进程可共享同一发现端口；平台或内核不支持 SO_REUSEPORT 时沿用既有 7360699a 降级策略仅保留 SO_REUSEADDR，端口真实占用等错误仍原样上报",
+            "实现：src/api/lan-sync-discovery.ts 新增 bindLanDiscoveryIpv4Socket，startLanDiscovery 的 IPv4 UDP 监听改经该封装复用统一绑定/降级逻辑，降级时关闭旧套接字并保持消息、绑定与错误回调指向最终套接字；发现调试快照新增 ipv4ReusePortAttempted / ipv4ReusePortUsed / ipv4ReusePortFallbackError 并在停止时重置；src/index.ts 新增汇总钩子 lanDiscoveryReusePort0829ForTestHook",
+            "测试与范围：新增 lanDiscoveryReusePort0829ForTest（11 项：平台默认门控、成功请求 reusePort 与消息转发、绑定错误/同步抛错/绑定同步抛错降级、降级后新套接字接收消息、禁用时不带 reusePort、非降级错误与二次错误上报、绑定后错误不重试）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.828",
         title: "超限入站请求响应后关闭连接并清空缓存分块",
         body: [
