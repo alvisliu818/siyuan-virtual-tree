@@ -2244,8 +2244,10 @@ function globToRegExpSource(pattern: string): string {
             if (pattern[i + 1] === "*") {
                 i++;
                 if (pattern[i + 1] === "/") {
-                    // "**/" 允许匹配零层或多层目录
-                    emit("(?:.*/)?");
+                    // 对齐 gobwas/glob：位于模式开头的 "**/" 必须匹配至少一个目录分隔符
+                    // （"**/" 自身不匹配 "b"，由 parseLine 额外生成无前缀的 "b" 形式覆盖顶层）；
+                    // 出现在模式中部的 "**/" 允许零层或多层目录（"a/**/b" 匹配 "a/b"）。
+                    emit(i === 1 ? ".*/" : "(?:.*/)?");
                     i++;
                 } else {
                     emit(".*");
@@ -2507,40 +2509,33 @@ function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
         // 与 Go parseLine 一致：剥离前缀后若大小写折叠，先用 Go simple lower 把模式转小写，
         // 再编译为大小写敏感正则；匹配时再对路径做同样的 simple lower（不使用 JS 正则 i 标志）。
         if (caseInsensitive) line = goStringsToLower(line);
-        // 与 parseIgnoreFile 对齐：尾部 / 会先展开成 /** 再交给 parseLine，供 allowsSkippingIgnoredDirs 判断。
-        let skipDirPattern = line;
-        if (!skipDirPattern.endsWith("/**") && skipDirPattern.endsWith("/")) skipDirPattern += "**";
-        const allowsSkipDir = lanIgnoreRuleAllowsSkippingIgnoredDirs(negated, skipDirPattern);
-        // 参考 Syncthing b8a255cc9：模式恰好为 "**/" 时只按目录模式匹配目录本身，
-        // 不再按目录尾斜杠剥离后展开成无尾斜杠的 "**"（否则 !**/ 会把普通文件也误取消忽略）。
-        if (line === "**/") {
-            try {
-                const re = new RegExp(`^${globToRegExpSource("**/")}/?$`, "u");
-                rules.push({negated, caseFolded: caseInsensitive, allowsSkipDir, regexes: [re], raw: original, line: lineNo});
-            } catch { /* 非法模式忽略 */ }
-            continue;
-        }
+        // 与 parseIgnoreFile 对齐：尾部 /（尚无 /** 结尾时）先展开成 /**，再交给 parseLine。
+        // 因此 "/" 会成为 "/**"（根锚定后匹配全部路径），"**/" 会成为 "**/**"（匹配任意含目录层级的路径），
+        // 不能像旧实现那样把根斜杠剥离成空串后丢弃。
+        if (!line.endsWith("/**") && line.endsWith("/")) line += "**";
+        const allowsSkipDir = lanIgnoreRuleAllowsSkippingIgnoredDirs(negated, line);
         const anchored = line.startsWith("/");
         if (anchored) line = line.slice(1);
-        const dirPattern = line.endsWith("/");
-        if (dirPattern) line = line.slice(0, -1);
         if (!line) continue;
-        // 根锚定模式统一去掉开头 "/" 后按完整相对路径匹配
+        // 根锚定模式统一去掉开头 "/" 后按完整相对路径匹配。
+        // 复刻 Syncthing parseLine：
+        //   - 根锚定只编译去掉 "/" 的单一模式；
+        //   - 未锚定且以 "**/" 开头时，先编译自身，再额外编译去掉 "**/" 的剩余模式
+        //     （剩余为空时只保留自身，如 "**/**" 只产生 "**/**" 与 "**"）；
+        //   - 其余未锚定模式编译自身与 "**/" 前缀两份；
+        // parseIgnoreFile 除 "/**" 结尾外还会追加 "/**" 子树规则，对应下面的第二组 forms。
         const forms = new Set<string>();
-        if (dirPattern) {
-            // 与 Syncthing parseIgnoreFile 一致：尾部 / 先展开为 /**，parseLine 只生成子树模式，
-            // 不再额外加入裸目录名（否则 "foo/" 会误匹配同名文件 foo，违背 TestIssue3639）。
-            // 目录剪枝所需的目录候选 "foo/" 由 matchLanIgnoreRules 的 isDir 尾斜杠候选匹配 foo/** 的
-            // 空内容形式（"foo/"）完成，这样只影响 isDir=true 的目录，不影响同名普通文件。
-            forms.add(`${line}/**`);
-            if (!anchored) {
-                forms.add(`**/${line}/**`);
+        if (!anchored && line.startsWith("**/")) {
+            forms.add(line);
+            const rest = line.slice(3);
+            if (rest) forms.add(rest);
+            if (!line.endsWith("/**")) {
+                forms.add(`${line}/**`);
+                if (rest) forms.add(`${rest}/**`);
             }
         } else if (line.endsWith("/**")) {
             forms.add(line);
-            if (!anchored) {
-                forms.add(`**/${line}`);
-            }
+            if (!anchored) forms.add(`**/${line}`);
         } else {
             forms.add(line);
             if (!anchored) forms.add(`**/${line}`);
@@ -32360,6 +32355,164 @@ export async function lanSyncIgnoreInternalTemp0802ForTest(): Promise<any> {
                 r.marker2.ignored === false && r.nestedMarker.ignored === false
                 && r.nestedVersions.ignored === false && r.nestedIgnore.ignored === false
                 && r.tempSimilar.ignored === false && r.normal.ignored === false, r);
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+/** 测试用（0.6.803）：对齐 Syncthing parseIgnoreFile 尾部斜杠展开与 gobwas/glob 开头双星斜杠前缀语义：
+ *  根斜杠忽略全部、根否定斜杠取消忽略全部、双星加尾斜杠与否定双星加尾斜杠经双星双斜杠展开匹配含目录层级的全部路径；
+ *  开头双星加斜杠要求至少一层目录（由 parseLine 额外生成去前缀形式覆盖顶层）；中部的双星加斜杠仍允许零层。 */
+export async function lanSyncIgnoreTrailingSlash0803ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const detail = (raw: string, rel: string, isDir = false) => compileSyncthingIgnoreDetail(raw)(rel, isDir);
+    try {
+        {
+            const r = {
+                file: detail("/", "a.txt"),
+                dir: detail("/", "dir", true),
+                nested: detail("/", "x/dir/y"),
+            };
+            rec("root_slash_ignores_all_paths_and_skips",
+                r.file.ignored === true && r.file.matched?.raw === "/" && r.file.canSkipDir === true
+                && r.dir.ignored === true && r.dir.canSkipDir === true
+                && r.nested.ignored === true && r.nested.canSkipDir === true, r);
+        }
+        {
+            const r = {
+                file: detail("!/", "a.txt"),
+                dir: detail("!/", "dir", true),
+                nested: detail("!/", "x/dir/y"),
+            };
+            rec("root_negated_slash_unignores_all_paths",
+                r.file.ignored === false && r.file.matched?.raw === "!/" && r.file.canSkipDir === false
+                && r.dir.ignored === false && r.dir.canSkipDir === false
+                && r.nested.ignored === false && r.nested.canSkipDir === false, r);
+        }
+        {
+            const r = {
+                file: detail("**/", "a.txt"),
+                nested: detail("**/", "dir/x"),
+                dir: detail("**/", "dir", true),
+                negFile: detail("!**/", "a.txt"),
+                negNested: detail("!**/", "dir/x", true),
+            };
+            rec("double_globstar_trailing_expands_to_match_all",
+                r.file.ignored === true && r.file.canSkipDir === true
+                && r.nested.ignored === true && r.dir.ignored === true
+                && r.negFile.ignored === false && r.negFile.matched?.raw === "!**/"
+                && r.negFile.canSkipDir === false
+                && r.negNested.ignored === false && r.negNested.canSkipDir === false, r);
+        }
+        {
+            const r = {
+                rootFile: detail("/**/", "a.txt"),
+                rootDir: detail("/**/", "dir"),
+                nested: detail("/**/", "dir/x"),
+                deep: detail("/**/", "x/dir/y"),
+                negNested: detail("!/**/", "dir/x"),
+            };
+            rec("root_double_globstar_slash_only_matches_nested",
+                r.rootFile.ignored === false && r.rootDir.ignored === false
+                && r.nested.ignored === true && r.nested.canSkipDir === true
+                && r.deep.ignored === true && r.negNested.ignored === false, r);
+        }
+        {
+            const r = {
+                topFile: detail("**/foo", "foo"),
+                topChild: detail("**/foo", "foo/x"),
+                nestedFile: detail("**/foo", "a/foo"),
+                nestedChild: detail("**/foo", "a/foo/x"),
+                deepFile: detail("**/foo", "a/b/foo"),
+                other: detail("**/foo", "bar"),
+            };
+            rec("unanchored_globstar_prefix_expands_plain_forms",
+                r.topFile.ignored === true && r.topChild.ignored === true
+                && r.nestedFile.ignored === true && r.nestedChild.ignored === true
+                && r.deepFile.ignored === true && r.other.ignored === false, r);
+        }
+        {
+            const r = {
+                topFile: detail("/**/foo", "foo"),
+                topChild: detail("/**/foo", "foo/x"),
+                nestedFile: detail("/**/foo", "a/foo"),
+                nestedChild: detail("/**/foo", "a/foo/x"),
+                deepFile: detail("/**/foo", "a/b/foo"),
+            };
+            rec("anchored_globstar_prefix_requires_nested",
+                r.topFile.ignored === false && r.topChild.ignored === false
+                && r.nestedFile.ignored === true && r.nestedChild.ignored === true
+                && r.deepFile.ignored === true, r);
+        }
+        {
+            const r = {
+                aTxt: detail("dir/", "a.txt"),
+                child: detail("dir/", "dir/x"),
+                sameFile: detail("dir/", "dir"),
+                sameDir: detail("dir/", "dir", true),
+                nested: detail("dir/", "nested/dir/x"),
+                wildFile: detail("a*/", "a.txt"),
+                wildDir: detail("a*/", "a1"),
+                wildChild: detail("a*/", "a1/x"),
+                wildOther: detail("a*/", "dir/x"),
+            };
+            rec("trailing_slash_table_matches_syncthing",
+                r.aTxt.ignored === false && r.child.ignored === true && r.child.canSkipDir === true
+                && r.sameFile.ignored === false && r.sameDir.ignored === true
+                && r.nested.ignored === true && r.nested.canSkipDir === true
+                && r.wildFile.ignored === false && r.wildDir.ignored === false
+                && r.wildChild.ignored === true && r.wildOther.ignored === false, r);
+        }
+        {
+            const r = {
+                topFile: detail("**/foo/", "foo"),
+                topChild: detail("**/foo/", "foo/x"),
+                nestedFile: detail("**/foo/", "a/foo"),
+                nestedChild: detail("**/foo/", "a/foo/x"),
+                nestedDir: detail("**/foo/", "a/foo", true),
+                nestedSubdir: detail("**/foo/", "a/foo/b/x"),
+            };
+            rec("globstar_prefix_trailing_slash_matches_subtree_only",
+                r.topFile.ignored === false && r.topChild.ignored === true
+                && r.nestedFile.ignored === false && r.nestedChild.ignored === true
+                && r.nestedDir.ignored === true && r.nestedSubdir.ignored === true, r);
+        }
+        {
+            const r = {
+                starFirst: detail("*\n!/", "a.txt"),
+                negFirst: detail("!/\n*", "a.txt"),
+                negGlobstarAfterStar: detail("*\n!**/", "dir/x"),
+            };
+            rec("first_match_order_with_root_rules",
+                r.starFirst.ignored === true && r.starFirst.matched?.raw === "*" && r.starFirst.canSkipDir === true
+                && r.negFirst.ignored === false && r.negFirst.matched?.raw === "!/" && r.negFirst.canSkipDir === false
+                && r.negGlobstarAfterStar.ignored === true && r.negGlobstarAfterStar.matched?.raw === "*"
+                && r.negGlobstarAfterStar.canSkipDir === true, r);
+        }
+        {
+            const r = {
+                midZero: detail("a/**/b", "a/b"),
+                midOne: detail("a/**/b", "a/x/b"),
+                midDeep: detail("a/**/b", "a/x/y/b"),
+                midOther: detail("a/**/b", "x/b"),
+                dotRoot: detail(".\n/", "a.txt"),
+                rootDotGuard: detail("/", ".", true),
+            };
+            let validated = true;
+            try {
+                for (const rule of ["/", "!/", "**/", "!**/", "/**/", "a/**/b"]) validateLanStignoreRuleLine(rule);
+            } catch {
+                validated = false;
+            }
+            rec("mid_globstar_optional_and_edge_rules_validate",
+                r.midZero.ignored === true && r.midOne.ignored === true
+                && r.midDeep.ignored === true && r.midOther.ignored === false
+                && r.dotRoot.ignored === true && r.dotRoot.canSkipDir === true
+                && r.rootDotGuard.ignored === false && r.rootDotGuard.matched === null
+                && validated === true, {...r, validated});
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));

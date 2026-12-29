@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.803",
+        title: "尾部斜杠与开头双星斜杠忽略规则对齐",
+        body: [
+            "- 参考 Syncthing lib/ignore/ignore.go parseIgnoreFile（尾部斜杠展开）与 parseLine（根锚定、双星斜杠前缀模式生成）、Matcher.Match 及 gobwas/glob 词法语义；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 无新增可迁移代码提交",
+            "- 实现：src/api/lan-sync.ts 的 compileLanIgnoreRules 先按 parseIgnoreFile 把尾部斜杠展开为 /**，再判定根锚定并保留根斜杠与根否定斜杠规则；移除仅按目录匹配双星尾斜杠的特判，复刻 parseLine 对未锚定双星斜杠前缀的自身、去前缀剩余与 /** 子树 forms；globToRegExpSource 仅在模式开头让双星斜杠要求实际目录分隔符，中部双星斜杠仍允许零层目录",
+            "- 行为与兼容：根斜杠规则忽略全部路径并允许剪枝，根否定斜杠取消忽略全部路径；双星尾斜杠与否定双星尾斜杠经双星双斜杠展开匹配全部路径；根锚定双星斜杠尾斜杠仅匹配含目录层级的路径；根锚定双星斜杠前缀只命中嵌套层级，未锚定双星斜杠前缀额外生成去前缀形式覆盖顶层；普通尾部斜杠规则、根锚定尾部斜杠、首条命中、CanSkipDir、内部路径与临时文件分支全部保持",
+            "- 测试钩子：新增 lanSyncIgnoreTrailingSlash0803ForTestHook（两端各 10 项：root_slash_ignores_all_paths_and_skips、root_negated_slash_unignores_all_paths、double_globstar_trailing_expands_to_match_all、root_double_globstar_slash_only_matches_nested、unanchored_globstar_prefix_expands_plain_forms、anchored_globstar_prefix_requires_nested、trailing_slash_table_matches_syncthing、globstar_prefix_trailing_slash_matches_subtree_only、first_match_order_with_root_rules、mid_globstar_optional_and_edge_rules_validate）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有忽略规则加载/扫描/匹配、XattrFilter、临时文件自动忽略、局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.802",
         title: "内部路径与临时文件分支对齐",
         body: [
