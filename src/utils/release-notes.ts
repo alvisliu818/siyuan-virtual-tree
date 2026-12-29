@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.750",
+        title: "共享下载会话过期清理与发送异常收口",
+        body: [
+            "- 参考 LocalSend web.rs download 校验会话有效性与 Syncthing 连接/读写收口语义（复核参考仓库无新增可迁移提交）：已接受共享下载会话按 4 小时 TTL 清理此前只在 prepare-download 触发，download 路径直接读取 rt.sessions 而不清理，过期 sessionId 在无新 prepare-download 时仍可继续下载；prepare-download 在响应检查通过后若 json 写响应抛出（对端在检查与写头之间断开），异常向上抛出且新建会话未回收",
+            "- 修复：src/api/lan-sync-temp.ts 新增 LOCALSEND_DOWNLOAD_SESSION_TTL_MS（4 小时），pruneLocalSendDownloadSessions 支持传入 now，新增 resolveLocalSendDownloadSession 在 download 路径先按同一 TTL 清理再校验来源 IP，handleLocalSendDownloadFile 改用该入口；sendPreparedDownloadPayload 捕获 sendJson 异常并调用 onAbort 回收新建会话、返回 false（payload 构造异常仍向上抛出）",
+            "- 测试钩子：新增 lanTempDownloadSessionCleanup0750ForTestHook（桌面与移动端均 8 项：expired_session_rejected_on_download、fresh_session_resolves_same_ip、wrong_ip_rejected_and_session_kept、empty_session_id_safe、send_json_throw_returns_false、send_json_throw_calls_on_abort、send_json_throw_without_abort_safe、success_path_unchanged）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.749",
         title: "停止共享下载中止在途传输",
         body: [

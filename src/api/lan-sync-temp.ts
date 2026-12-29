@@ -70,6 +70,8 @@ const TEMP_PENDING_TTL_MS = 10 * 60 * 1000;
 const TEMP_STATUS_WAIT_MS = 3 * 60 * 1000;
 const TEMP_TERMINAL_HISTORY_MS = 2 * 60 * 60 * 1000;
 const TEMP_WEB_DOWNLOAD_PENDING_TTL_MS = 5 * 60 * 1000;
+/** 0.6.750：已接受共享下载会话有效期（4 小时），download 路径同样触发过期清理。 */
+const LOCALSEND_DOWNLOAD_SESSION_TTL_MS = 4 * 60 * 60 * 1000;
 // 参考 LocalSend message_preview.dart / cli sending.rs：单条文本消息内联预览上限 16 KiB。
 export const LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES = 16 * 1024;
 // 参考 LocalSend message_preview.dart createMessageLabel：发送清单文本消息单行标签只解码前 256 字节。
@@ -9915,9 +9917,8 @@ function isLocalSendPeerAddress(host: string, remoteAddr: string): boolean {
     return !hIsIp;
 }
 
-function pruneLocalSendDownloadSessions(rt: LanTempDownloadRuntime): void {
-    const now = Date.now();
-    const cutoff = now - 4 * 60 * 60 * 1000;
+function pruneLocalSendDownloadSessions(rt: LanTempDownloadRuntime, now = Date.now()): void {
+    const cutoff = now - LOCALSEND_DOWNLOAD_SESSION_TTL_MS;
     for (const [rid, req] of [...rt.requests]) {
         if (!req) { rt.requests.delete(rid); continue; }
         if (req.status === "pending" && req.createdAt < now - TEMP_WEB_DOWNLOAD_PENDING_TTL_MS) {
@@ -9941,6 +9942,19 @@ function pruneLocalSendDownloadSessions(rt: LanTempDownloadRuntime): void {
         const req = rt.requests.get(rid);
         if (req?.status === "accepted" && !rt.sessions.has(rid)) rt.requests.delete(rid);
     }
+}
+
+/** 0.6.750：download 路径按同一 TTL 清理过期会话后再解析（此前仅在 prepare-download 清理，过期 sessionId 仍可直接下载）。 */
+function resolveLocalSendDownloadSession(
+    rt: LanTempDownloadRuntime,
+    sessionId: string,
+    remoteAddr: string,
+    now = Date.now(),
+): LanTempDownloadSession | undefined {
+    pruneLocalSendDownloadSessions(rt, now);
+    const sid = String(sessionId || "").trim();
+    const session = sid ? rt.sessions.get(sid) : undefined;
+    return session && session.ip === remoteAddr ? session : undefined;
 }
 
 function buildLocalSendDownloadListPayload(
@@ -10329,8 +10343,70 @@ async function sendPreparedDownloadPayload(
     if (!localSendDownloadResponseAlive(res)) return abort();
     const payload = await buildPayload();
     if (!localSendDownloadResponseAlive(res)) return abort();
-    sendJson(res, 200, payload);
+    // 0.6.750：响应在检查后被对端断开时 json 写头/写体可能抛错；回收新建会话并返回 false，避免孤立会话与未处理异常。
+    try {
+        sendJson(res, 200, payload);
+    } catch {
+        return abort();
+    }
     return true;
+}
+
+/** 0.6.750：共享下载会话过期清理与响应发送异常收口测试钩子。 */
+export async function lanTempDownloadSessionCleanup0750ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    try {
+        const now = 2_000_000_000_000;
+        const expiredAt = now - LOCALSEND_DOWNLOAD_SESSION_TTL_MS - 1;
+        const freshAt = now - 1000;
+        const share: any = {files: []};
+        const rt: any = {
+            share,
+            sessions: new Map([["old", {ip: "10.0.0.2", acceptedAt: expiredAt}], ["fresh", {ip: "10.0.0.2", acceptedAt: freshAt}]]),
+            requests: new Map(),
+            seq: 0,
+        };
+        const expired = resolveLocalSendDownloadSession(rt, "old", "10.0.0.2", now);
+        map.expired_session_rejected_on_download = expired === undefined && !rt.sessions.has("old");
+        const fresh = resolveLocalSendDownloadSession(rt, "fresh", "10.0.0.2", now);
+        map.fresh_session_resolves_same_ip = fresh?.ip === "10.0.0.2" && fresh?.acceptedAt === freshAt;
+        const wrongIp = resolveLocalSendDownloadSession(rt, "fresh", "10.0.0.9", now);
+        map.wrong_ip_rejected_and_session_kept = wrongIp === undefined && rt.sessions.has("fresh");
+        let emptySafe = true;
+        try { emptySafe = resolveLocalSendDownloadSession(rt, "", "10.0.0.2", now) === undefined && rt.sessions.has("fresh"); } catch { emptySafe = false; }
+        map.empty_session_id_safe = emptySafe;
+        let aborted = 0;
+        const throwRes = {destroyed: false, writableEnded: false};
+        const throwResult = await sendPreparedDownloadPayload(
+            throwRes,
+            () => { throw new Error("socket closed during json"); },
+            async () => ({files: {}}),
+            () => { aborted++; },
+        );
+        map.send_json_throw_returns_false = throwResult === false;
+        map.send_json_throw_calls_on_abort = aborted === 1;
+        let noAbortSafe = true;
+        try {
+            const r = await sendPreparedDownloadPayload(
+                {destroyed: false, writableEnded: false},
+                () => { throw new Error("boom"); },
+                async () => ({}),
+            );
+            noAbortSafe = r === false;
+        } catch { noAbortSafe = false; }
+        map.send_json_throw_without_abort_safe = noAbortSafe;
+        let success = 0;
+        const ok = await sendPreparedDownloadPayload(
+            {destroyed: false, writableEnded: false},
+            (_res, code) => { if (code === 200) success++; },
+            async () => ({files: {}}),
+            () => { aborted++; },
+        );
+        map.success_path_unchanged = ok === true && success === 1 && aborted === 1;
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
 }
 
 /** 0.6.742：共享下载复用分支响应断连防护测试钩子。 */
@@ -10615,8 +10691,8 @@ async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, quer
     }
     const sessionId = String(query.get("sessionId") || "").trim();
     const fileId = String(query.get("fileId") || "").trim();
-    const session = sessionId ? rt.sessions.get(sessionId) : undefined;
-    if (!session || session.ip !== remoteAddr) {
+    const session = resolveLocalSendDownloadSession(rt, sessionId, remoteAddr);
+    if (!session) {
         sendLocalSendDownloadError(res, json, 403, {error: "Invalid or expired download session"});
         return;
     }
