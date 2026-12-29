@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.757",
+        title: "共享临时目录递归兜底",
+        body: [
+            "- 参考 LocalSend 临时会话产物清理与 Syncthing 目录递归删除语义（复核参考仓库无新增可迁移提交）：移动端共享目录桥接 removeSharedEntry 对非空目录可能只允许删除空目录或直接报错，过期清理遇到残留文件的 .syfe-temp-* 暂存目录时单次删除失败会永久残留",
+            "- 修复：src/api/lan-sync-temp.ts 在共享目录清理中新增 removeLanTempSharedArtifactTree，目录优先保持单次删除快路径，失败后逐项列出并叶到根递归删除文件与子目录再重试删除目录；递归限制深度 16 层、条目 5000 项，列表截断/超限/重试失败写入 errors 并在下一轮重试，不误删普通文件",
+            "- 测试钩子：新增 lanTempSharedTreeRemoval0757ForTestHook（桌面与移动端均 7 项：recursive_fallback_removes_nested_tree、recursive_fallback_leaf_to_root_order、empty_dir_removed_without_extra_listing、truncated_list_reports_error_and_keeps_dir、retry_failure_reports_both_reasons、depth_limit_reports_error、file_artifact_removed_without_listing）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.756",
         title: "停服连接即时回收",
         body: [
