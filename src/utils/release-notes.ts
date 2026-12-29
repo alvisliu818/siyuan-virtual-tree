@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.746",
+        title: "共享下载错误响应断连保护",
+        body: [
+            "- 参考 Syncthing 连接取消与 LocalSend 下载响应收口语义（复核参考仓库无新增可迁移提交）：0.6.734/0.6.742 已为共享下载写响应头与 prepare-download 复用分支补齐断连检查，但 handleLocalSendDownloadFile 在异步可读性校验与异步打开文件失败/非普通文件分支仍直接 json(res, ...)，prepare-download 初始未初始化与 PIN 拒绝分支同样未检查响应可写，客户端在 await 期间断开后会向已销毁/已结束响应补写错误包",
+            "- 修复：src/api/lan-sync-temp.ts 新增 sendLocalSendDownloadError(res, json, status, payload)，统一在发送 403/404/500/507 错误响应前复用 localSendDownloadResponseAlive；共享下载文件校验失败、打开失败、非普通文件及 prepare-download 未初始化/PIN 拒绝分支全部改用该入口，断开时跳过无效响应写入",
+            "- 测试钩子：新增 lanTempDownloadErrorAlive0746ForTestHook（桌面与移动端均 5 项：alive_sends_payload、destroyed_skips_send、ended_skips_send、null_skips_send、status_code_preserved）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.745",
         title: "移动端代理上传分片磁盘预检",
         body: [

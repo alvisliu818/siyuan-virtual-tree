@@ -10058,7 +10058,7 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
     const rt = sharedDownloadRuntime();
     const share = rt.share;
     if (!share) {
-        json(res, 403, {error: "Web download not initialized."});
+        sendLocalSendDownloadError(res, json, 403, {error: "Web download not initialized."});
         return;
     }
     pruneLocalSendDownloadSessions(rt);
@@ -10085,7 +10085,7 @@ async function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, q
     const pin = normalizeLanTempPin(query.get("pin") || req?.headers?.["x-localsend-pin"] || "");
     const pinErr = authorizeLanTempWebSharePin(plugin, req, res, pin, remoteAddr);
     if (pinErr) {
-        json(res, pinErr.status, {error: pinErr.error, pinRequired: pinErr.pinRequired === true});
+        sendLocalSendDownloadError(res, json, pinErr.status, {error: pinErr.error, pinRequired: pinErr.pinRequired === true});
         return;
     }
     // 同一来源 IP 仅保留一条有效下载会话/待确认请求：旧请求按取消处理
@@ -10200,6 +10200,45 @@ async function lanTempCloseSharedDownloadOpenAsync(fs: any, opened: LanTempShare
 /** 0.6.734：共享下载响应连接是否仍可写（异步校验/打开文件/写响应头期间客户端可能已断开）。 */
 function localSendDownloadResponseAlive(res: any): boolean {
     return !!res && res.destroyed !== true && res.writableEnded !== true;
+}
+
+/**
+ * 0.6.746：共享下载错误响应统一先检查连接可写——异步校验/打开文件/写响应头期间客户端断开后，
+ * 不再向已销毁/已结束响应补写 403/404/500，避免无效写入与异常；返回是否实际发送。
+ */
+function sendLocalSendDownloadError(
+    res: any,
+    json: (res: any, code: number, data: any) => void,
+    status: number,
+    payload: any,
+): boolean {
+    if (!localSendDownloadResponseAlive(res)) return false;
+    json(res, status, payload);
+    return true;
+}
+
+/** 0.6.746：共享下载错误响应断连保护测试钩子。 */
+export function lanTempDownloadErrorAlive0746ForTest(): Record<string, boolean> {
+    const map: Record<string, boolean> = {};
+    try {
+        const calls: Array<{status: number; payload: any}> = [];
+        const json = (_res: any, status: number, payload: any) => { calls.push({status, payload}); };
+        const alive = {destroyed: false, writableEnded: false};
+        map.alive_sends_payload = sendLocalSendDownloadError(alive, json, 404, {error: "File not found"}) === true
+            && calls.length === 1 && calls[0].status === 404 && calls[0].payload?.error === "File not found";
+        const before = calls.length;
+        map.destroyed_skips_send = sendLocalSendDownloadError({destroyed: true, writableEnded: false}, json, 500, {error: "x"}) === false
+            && calls.length === before;
+        map.ended_skips_send = sendLocalSendDownloadError({destroyed: false, writableEnded: true}, json, 403, {error: "x"}) === false
+            && calls.length === before;
+        map.null_skips_send = sendLocalSendDownloadError(null, json, 500, {error: "x"}) === false
+            && calls.length === before;
+        map.status_code_preserved = sendLocalSendDownloadError(alive, json, 507, {error: "low"}) === true
+            && calls.length === before + 1 && calls[calls.length - 1].status === 507;
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
 }
 
 /**
@@ -10415,19 +10454,19 @@ async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, quer
     const rt = sharedDownloadRuntime();
     const share = rt.share;
     if (!share) {
-        json(res, 403, {error: "Web download not initialized."});
+        sendLocalSendDownloadError(res, json, 403, {error: "Web download not initialized."});
         return;
     }
     const sessionId = String(query.get("sessionId") || "").trim();
     const fileId = String(query.get("fileId") || "").trim();
     const session = sessionId ? rt.sessions.get(sessionId) : undefined;
     if (!session || session.ip !== remoteAddr) {
-        json(res, 403, {error: "Invalid or expired download session"});
+        sendLocalSendDownloadError(res, json, 403, {error: "Invalid or expired download session"});
         return;
     }
     const file = fileId ? share.files.find(item => item.id === fileId) : undefined;
     if (!file) {
-        json(res, 404, {error: "File not found"});
+        sendLocalSendDownloadError(res, json, 404, {error: "File not found"});
         return;
     }
     let fs: any;
@@ -10437,16 +10476,16 @@ async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, quer
         fs = pair.fs;
         pathMod = pair.path;
     } catch (e) {
-        json(res, 500, {error: (e as Error)?.message || String(e)});
+        sendLocalSendDownloadError(res, json, 500, {error: (e as Error)?.message || String(e)});
         return;
     }
     // 参考 Syncthing 738262989 os.Root：共享开始后文件若被替换成指向共享根外的符号链接，拒绝继续读取。
     try {
         await lanTempAssertShareFileReadableAsync(share.allowedRoots, file.absPath, file.fileName, fs, pathMod);
     } catch (e: any) {
-        if (e?.code === "ENOENT") json(res, 404, {error: "File not found"});
-        else if (e?.code === "LAN_TEMP_SYMLINK_TRAVERSAL") json(res, 403, {error: "共享文件路径已越出共享根或为符号链接"});
-        else json(res, 500, {error: "读取共享文件失败"});
+        if (e?.code === "ENOENT") sendLocalSendDownloadError(res, json, 404, {error: "File not found"});
+        else if (e?.code === "LAN_TEMP_SYMLINK_TRAVERSAL") sendLocalSendDownloadError(res, json, 403, {error: "共享文件路径已越出共享根或为符号链接"});
+        else sendLocalSendDownloadError(res, json, 500, {error: "读取共享文件失败"});
         return;
     }
     if (!localSendDownloadResponseAlive(res)) return;
@@ -10454,8 +10493,8 @@ async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, quer
     try {
         opened = await lanTempOpenSharedDownloadFileAsync(fs, file.absPath);
     } catch (e: any) {
-        if (e?.code === "ENOENT") json(res, 404, {error: "File not found"});
-        else json(res, 500, {error: "读取共享文件失败"});
+        if (e?.code === "ENOENT") sendLocalSendDownloadError(res, json, 404, {error: "File not found"});
+        else sendLocalSendDownloadError(res, json, 500, {error: "读取共享文件失败"});
         return;
     }
     // 0.6.734：异步打开文件期间客户端断开时不保留文件句柄，也不继续写响应头/创建读取流。
@@ -10466,7 +10505,7 @@ async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, quer
     const stat = opened.stat;
     if (!stat?.isFile?.()) {
         await lanTempCloseSharedDownloadOpenAsync(fs, opened);
-        json(res, 404, {error: "File not found"});
+        sendLocalSendDownloadError(res, json, 404, {error: "File not found"});
         return;
     }
     try {

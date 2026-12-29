@@ -639,6 +639,7 @@ import {
     lanTempDiskCheckAction0743ForTest,
     lanTempStaleArtifactName0744ForTest,
     lanTempAgentUploadDiskGuard0745ForTest,
+    lanTempDownloadErrorAlive0746ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15158,6 +15159,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.746 共享下载错误响应断连保护。 */
+    async lanTempDownloadErrorAlive0746ForTestHook(): Promise<any> {
+        const map = lanTempDownloadErrorAlive0746ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
 
     /** 测试用：0.6.745 移动端代理分片上传磁盘预检失败响应。 */
