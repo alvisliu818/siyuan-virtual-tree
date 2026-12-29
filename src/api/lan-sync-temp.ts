@@ -9942,33 +9942,56 @@ function localSendV3CachePut(
 
 type LocalSendV3DecodedNonce = {ok: true; nonce: string; bytes: number} | {ok: false; error: string};
 
-// 纯 Uint8Array / Web Crypto 兼容：移动端 WebView 没有 Node Buffer/crypto 时也能进行 v3 nonce 交换。
+// 参考 LocalSend util/base64.rs：协议字段统一使用 URL_SAFE_NO_PAD（字符集含 -、_，不带 = 填充），
+// 0.6.761 起 v3 nonce 编解码与上游严格一致，避免真实 LocalSend 客户端发出的 43 位无填充 nonce 被判定格式非法。
+// 纯 Uint8Array 实现：移动端 WebView 没有 Node Buffer/crypto 时也能进行 v3 nonce 交换。
 function localSendBytesToBase64(bytes: Uint8Array): string {
-    const B = (globalThis as any).Buffer;
-    if (B && typeof B.from === "function") return B.from(bytes).toString("base64");
-    let binary = "";
-    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-    return btoa(binary);
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let out = "";
+    for (let i = 0; i < bytes.length; i += 3) {
+        const b0 = bytes[i] & 255;
+        const has1 = i + 1 < bytes.length;
+        const has2 = i + 2 < bytes.length;
+        const b1 = has1 ? bytes[i + 1] & 255 : 0;
+        const b2 = has2 ? bytes[i + 2] & 255 : 0;
+        out += alphabet[b0 >> 2];
+        out += alphabet[((b0 & 3) << 4) | (b1 >> 4)];
+        if (has1) out += alphabet[((b1 & 15) << 2) | (b2 >> 6)];
+        if (has2) out += alphabet[b2 & 63];
+    }
+    return out;
 }
 
 function localSendBase64ToBytes(text: string): Uint8Array | null {
-    try {
-        const B = (globalThis as any).Buffer;
-        if (B && typeof B.from === "function") return new Uint8Array(B.from(text, "base64"));
-        const binary = atob(text);
-        const out = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
-        return out;
-    } catch {
-        return null;
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    if (!text || !/^[A-Za-z0-9_-]+$/.test(text) || text.length % 4 === 1) return null;
+    const out: number[] = [];
+    for (let i = 0; i < text.length; i += 4) {
+        const c0 = alphabet.indexOf(text[i]);
+        const c1 = alphabet.indexOf(text[i + 1]);
+        const has2 = i + 2 < text.length;
+        const has3 = i + 3 < text.length;
+        const c2 = has2 ? alphabet.indexOf(text[i + 2]) : 0;
+        const c3 = has3 ? alphabet.indexOf(text[i + 3]) : 0;
+        if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) return null;
+        out.push(((c0 << 2) | (c1 >> 4)) & 255);
+        if (has2) {
+            // 与 base64 crate 默认严格模式一致：无填充残组的多余尾位必须为 0。
+            if (!has3 && (c2 & 3) !== 0) return null;
+            out.push((((c1 & 15) << 4) | (c2 >> 2)) & 255);
+        } else if ((c1 & 15) !== 0) {
+            return null;
+        }
+        if (has3) out.push((((c2 & 3) << 6) | c3) & 255);
     }
+    return new Uint8Array(out);
 }
 
-/** 参考 LocalSend v3 nonce.rs：严格 base64 解码后长度必须为 16~128 字节。 */
+/** 参考 LocalSend v3 nonce.rs：严格 URL_SAFE_NO_PAD 解码（不接受 +、/、= 或空白）后长度必须为 16~128 字节。 */
 function decodeLocalSendV3Nonce(raw: unknown): LocalSendV3DecodedNonce {
     if (typeof raw !== "string") return {ok: false, error: "Invalid nonce format"};
-    const text = raw.trim();
-    if (!text || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(text)) {
+    const text = raw;
+    if (!text || !/^[A-Za-z0-9_-]+$/.test(text)) {
         return {ok: false, error: "Invalid nonce format"};
     }
     const bytes = localSendBase64ToBytes(text);
@@ -11646,6 +11669,86 @@ export async function lanTempUploadClose0759ForTest(): Promise<Record<string, bo
         } finally {
             try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
         }
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
+/** 0.6.761：LocalSend v3 nonce 编解码对齐上游 URL_SAFE_NO_PAD 测试钩子（桌面与移动端共用纯 Uint8Array 实现）。 */
+export async function lanTempV3NonceUrlSafe0761ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    try {
+        const bytesOf = (len: number, seed = 0): Uint8Array => {
+            const out = new Uint8Array(len);
+            for (let i = 0; i < len; i++) out[i] = (i * 37 + seed) & 255;
+            return out;
+        };
+        const sameBytes = (a: Uint8Array | null, b: Uint8Array): boolean => {
+            if (!a || a.length !== b.length) return false;
+            for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+            return true;
+        };
+
+        map.encode_rfc4648_url_safe_no_pad = localSendBytesToBase64(new Uint8Array([0xfb, 0xff, 0xfe])) === "-__-";
+        const zeroEnc = localSendBytesToBase64(new Uint8Array(32));
+        map.encode_32_bytes_url_safe_43_chars = zeroEnc === "A".repeat(43)
+            && !/[+/=]/.test(zeroEnc);
+        const lens = [16, 17, 18, 128];
+        const expectedLens = [22, 23, 24, 171];
+        map.encode_lengths_without_padding = lens.every((len, i) => {
+            const enc = localSendBytesToBase64(bytesOf(len, i + 1));
+            return enc.length === expectedLens[i] && !/[+/=]/.test(enc);
+        });
+        const dashDec = localSendBase64ToBytes("-__-");
+        map.decode_url_safe_roundtrip = !!dashDec && dashDec.length === 3
+            && dashDec[0] === 0xfb && dashDec[1] === 0xff && dashDec[2] === 0xfe
+            && localSendBytesToBase64(dashDec) === "-__-";
+        const b16 = bytesOf(16, 3);
+        const b128 = bytesOf(128, 7);
+        map.decode_accepts_16_and_128_bytes = sameBytes(localSendBase64ToBytes(localSendBytesToBase64(b16)), b16)
+            && sameBytes(localSendBase64ToBytes(localSendBytesToBase64(b128)), b128);
+        const fb32 = new Uint8Array(32);
+        fb32.fill(0xfb);
+        const fb32Enc = localSendBytesToBase64(fb32);
+        const oFb = decodeLocalSendV3Nonce(fb32Enc);
+        map.decode_accepts_32_bytes_dash_underscore_nonce = /[-_]/.test(fb32Enc)
+            && fb32Enc.length === 43 && oFb.ok === true && oFb.bytes === 32 && oFb.nonce === fb32Enc;
+        const oStdPadded = decodeLocalSendV3Nonce("A".repeat(43) + "=");
+        map.decode_rejects_padded_standard_base64 = oStdPadded.ok === false && oStdPadded.error === "Invalid nonce format";
+        const oPlus = decodeLocalSendV3Nonce("-__+");
+        const oSlash = decodeLocalSendV3Nonce("-__/");
+        map.decode_rejects_plus_or_slash = oPlus.ok === false && oSlash.ok === false
+            && oPlus.error === "Invalid nonce format" && oSlash.error === "Invalid nonce format";
+        const validEnc = localSendBytesToBase64(bytesOf(32, 5));
+        const oLeadingSpace = decodeLocalSendV3Nonce(" " + validEnc);
+        const oTrailingNewline = decodeLocalSendV3Nonce(validEnc + "\n");
+        map.decode_rejects_whitespace = oLeadingSpace.ok === false && oTrailingNewline.ok === false
+            && oLeadingSpace.error === "Invalid nonce format" && oTrailingNewline.error === "Invalid nonce format";
+        const oMod1 = decodeLocalSendV3Nonce("A".repeat(17));
+        map.decode_rejects_bad_length_mod4_1 = oMod1.ok === false && oMod1.error === "Invalid nonce format";
+        const oTrail2 = decodeLocalSendV3Nonce("AB");
+        const oTrail3 = decodeLocalSendV3Nonce("AAB");
+        map.decode_rejects_noncanonical_trailing_bits = oTrail2.ok === false && oTrail3.ok === false
+            && oTrail2.error === "Invalid nonce format" && oTrail3.error === "Invalid nonce format";
+        const oShort = decodeLocalSendV3Nonce(localSendBytesToBase64(bytesOf(15, 2)));
+        const oLong = decodeLocalSendV3Nonce(localSendBytesToBase64(bytesOf(129, 4)));
+        map.decode_rejects_out_of_range_lengths = oShort.ok === false && oShort.error === "Invalid nonce"
+            && oLong.ok === false && oLong.error === "Invalid nonce";
+        const seen = new Set<string>();
+        let genOk = true;
+        for (let i = 0; i < 8; i++) {
+            const gen = generateLocalSendV3Nonce();
+            const bytes = localSendBase64ToBytes(gen.nonce);
+            const back = decodeLocalSendV3Nonce(gen.nonce);
+            if (gen.bytes !== 32 || !/^[A-Za-z0-9_-]{43}$/.test(gen.nonce) || !bytes || bytes.length !== 32
+                || back.ok !== true || back.bytes !== 32) {
+                genOk = false;
+                break;
+            }
+            seen.add(gen.nonce);
+        }
+        map.generated_nonce_url_safe_32_bytes_unique = genOk && seen.size === 8;
     } catch (e) {
         map.hook_exception = false;
     }

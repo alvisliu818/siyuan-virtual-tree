@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.761",
+        title: "随机数编码对齐",
+        body: [
+            "- 参考 LocalSend util/base64.rs 的 URL_SAFE_NO_PAD 与 crypto/nonce.rs 长度校验（复核参考仓库无新增可迁移提交）：上游 v3 nonce 统一使用 URL 安全 base64url 字母表（A-Z a-z 0-9 - _）且不带 = 填充，32 字节随机数编码为 43 位字符串；插件此前按标准 base64 生成 44 位带 = 的值，解码也只接受 + / 与 = 填充，真实 LocalSend v3 客户端发来的 43 位无填充 nonce 会被拒绝为 Invalid nonce format，插件向真实客户端发出的 nonce 同样无法被解码",
+            "- 修复：src/api/lan-sync-temp.ts 改用纯 Uint8Array 实现 URL_SAFE_NO_PAD 编解码（移动端无 Node Buffer 也可用），生成 32 字节 nonce 为 43 位无填充 URL 安全字符串；校验严格拒绝 + / =、首尾空白、长度模 4 余 1 与非规范尾随位，保留 16~128 字节边界与 Invalid nonce format / Invalid nonce 错误区分，服务端 /api/localsend/v3/nonce 与客户端 v3 nonce 交换共用同一实现",
+            "- 测试钩子：新增 lanTempV3NonceUrlSafe0761ForTestHook（桌面与移动端均为 13 项：encode_rfc4648_url_safe_no_pad、encode_32_bytes_url_safe_43_chars、encode_lengths_without_padding、decode_url_safe_roundtrip、decode_accepts_16_and_128_bytes、decode_accepts_32_bytes_dash_underscore_nonce、decode_rejects_padded_standard_base64、decode_rejects_plus_or_slash、decode_rejects_whitespace、decode_rejects_bad_length_mod4_1、decode_rejects_noncanonical_trailing_bits、decode_rejects_out_of_range_lengths、generated_nonce_url_safe_32_bytes_unique）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.760",
         title: "定时清理临时产物",
         body: [

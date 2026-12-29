@@ -654,6 +654,7 @@ import {
     lanTempSharedTreeRemoval0757ForTest,
     lanTempBodyAbort0758ForTest,
     lanTempUploadClose0759ForTest,
+    lanTempV3NonceUrlSafe0761ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15173,6 +15174,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.761 LocalSend v3 nonce URL_SAFE_NO_PAD 编解码。 */
+    async lanTempV3NonceUrlSafe0761ForTestHook(): Promise<any> {
+        const map = await lanTempV3NonceUrlSafe0761ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
 
     /** 测试用：0.6.760 运行期周期清理过期临时产物。 */
