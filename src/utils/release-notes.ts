@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.839",
+        title: "断点前缀分块哈希校验",
+        body: [
+            "参考 Syncthing puller.reuseBlocks 扫描旧临时文件语义：断点续传前不再只凭 .lansync-part 长度信任已写前缀，而是按当前块方案逐块复核已有内容；只有校验通过的块边界之前的前缀才保留，从最后一个已校验边界继续拉取剩余块",
+            "实现：src/api/lan-sync.ts 的 SyncFs 新增可选 readPart（原生后端复用 readRange 根边界/符号链接校验读取断点，共享文件夹后端经 sharedReadRange 读取）；doPull 在块方案启用且断点非空时按 4MB 对齐窗口读取并逐块 verifyLanBlockHash：有效前缀直接复用、坏块回退到最后校验通过块边界、未满一块的尾部截断到块边界、读取失败从零重拉（后续 append 自动截断旧尾部），并写入 pull:part-verify-rollback 诊断日志；src/index.ts 新增汇总钩子 lanSyncBlockResume0839ForTestHook",
+            "测试与范围：新增 lanSyncBlockResume0839ForTest（4 项：有效断点前缀校验后只拉剩余块、坏块回退到最后校验边界并重拉、未满块尾部截断到块边界后续传、断点读取失败从零重拉全部校验落地）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.838",
         title: "块拉取远端分块哈希校验",
         body: [

@@ -16467,6 +16467,8 @@ interface SyncFs {
     readRangeBytes?(root: string, rel: string, offset: number, length: number): Promise<{bytes: Uint8Array; size: number; total: number; zero?: boolean}>;
     /** 已下载的断点字节数(没有断点或断点与本次 total/mtime 不匹配返回 0) */
     partSize?(root: string, rel: string, total: number, mtimeMs: number): Promise<number>;
+    /** 读取当前断点文件片段（参考 Syncthing reuseBlocks 扫描旧临时文件：续传前按块方案校验已落盘前缀） */
+    readPart?(root: string, rel: string, offset: number, length: number, total: number, mtimeMs: number): Promise<{dataBase64?: string; bytes?: Uint8Array; size: number}>;
     /** 追加分片到断点文件;返回追加后的字节数 */
     appendPart?(root: string, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number, opts?: SyncWriteOptions): Promise<number>;
     /** 追加原始字节分片(二进制直连用,省掉 base64 解码) */
@@ -17128,6 +17130,12 @@ const nativeSyncFs: SyncFs = {
         } catch {
             return 0;
         }
+    },
+    async readPart(root: string, rel: string, offset: number, length: number, total: number, mtimeMs: number): Promise<{dataBase64: string; size: number}> {
+        // 与 partPathFor 同名规则；复用 readRange 的根边界/符号链接校验读取断点前缀
+        const partRel = `${rel}.lansync-part-${Math.round(total)}-${Math.round(mtimeMs || 0)}`;
+        const r = await nativeSyncFs.readRange!(root, partRel, offset, length);
+        return {dataBase64: r.dataBase64, size: r.size};
     },
     async appendPart(root: string, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number, opts?: SyncWriteOptions): Promise<number> {
         const nreq = reqNode();
@@ -18900,6 +18908,11 @@ const sharedSyncFs: SyncFs = {
         } catch {
             return 0;
         }
+    },
+    async readPart(root: string, rel: string, offset: number, length: number, total: number, mtimeMs: number): Promise<{bytes: Uint8Array; size: number}> {
+        const partVPath = joinPath(root, sharedPartRelPath(rel, total, mtimeMs));
+        const {bytes} = await sharedReadRange(partVPath, offset, length);
+        return {bytes, size: bytes.length};
     },
     async appendPartBytes(root: string, rel: string, bytes: Uint8Array, offset: number, total: number, mtimeMs: number): Promise<number> {
         const partVPath = joinPath(root, sharedPartRelPath(rel, total, mtimeMs));
@@ -22882,6 +22895,53 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 }
             }
             let blockPlan = remoteBlockPlan;
+            // 参考 Syncthing reuseBlocks / 临时文件扫描：不能只凭断点长度信任已写前缀。
+            // 续传前按当前块方案逐块复核 .lansync-part 已有内容，遇到坏块/读失败/未满一块的尾部时
+            // 回退到最后一个校验通过的块边界（后续 append 会截断旧尾部），保留有效前缀只重拉缺失块。
+            if (!preview && blockPlan && offset > 0 && localFs.readPart) {
+                const bs = blockPlan.blockSize;
+                const hashes = blockPlan.hashes;
+                const partLimit = Math.min(offset, rmeta.size);
+                let fullEnd = Math.floor(partLimit / bs) * bs;
+                // 断点恰好覆盖整个文件（含末尾不足一块的尾块）时尾块也算完整块，需一并校验
+                if (partLimit === rmeta.size && rmeta.size % bs !== 0) fullEnd = rmeta.size;
+                const winSize = Math.max(bs, Math.floor(CHUNK_BYTES / bs) * bs);
+                let verifiedEnd = 0;
+                let rollbackReason = "";
+                for (let pos = 0; pos < fullEnd && !rollbackReason;) {
+                    const wantEnd = Math.min(fullEnd, pos + winSize);
+                    let buf: Uint8Array | null = null;
+                    try {
+                        const got = await localFs.readPart(localRoot, rel, pos, wantEnd - pos, rmeta.size, rmeta.mtimeMs);
+                        if (got.bytes) buf = got.bytes;
+                        else if (got.dataBase64) buf = base64ToBytes(got.dataBase64);
+                    } catch {
+                        rollbackReason = "read-failed";
+                    }
+                    if (!rollbackReason && (!buf || buf.length < wantEnd - pos)) rollbackReason = "short-read";
+                    if (rollbackReason) break;
+                    for (let at = pos; at < wantEnd; at += bs) {
+                        const bi = Math.floor(at / bs);
+                        const blockLen = Math.min(bs, rmeta.size - at);
+                        if (at + blockLen > wantEnd) break;
+                        const verified = await verifyLanBlockHash(hashes[bi], buf!.subarray(at - pos, at - pos + blockLen));
+                        if (!verified.ok) {
+                            rollbackReason = verified.reason || "mismatch";
+                            break;
+                        }
+                        verifiedEnd = at + blockLen;
+                    }
+                    pos = wantEnd;
+                }
+                if (verifiedEnd < offset) {
+                    const oldOffset = offset;
+                    offset = verifiedEnd;
+                    detailLog(taskId, "warn", "pull:part-verify-rollback", `断点前缀校验未通过，回退到已校验块边界 ${verifiedEnd}${rollbackReason ? `（${rollbackReason}）` : "（未满一块的尾部）"}`, {
+                        rel,
+                        data: {原断点: oldOffset, 回退到: verifiedEnd, ...(rollbackReason ? {原因: rollbackReason} : {})},
+                    });
+                }
+            }
             if (blockPlan && offset > 0 && offset % blockPlan.blockSize !== 0) {
                 // 断点已写到块中间，无法按块对齐复用；保持旧续传逻辑继续拉取
                 blockPlan = null;
@@ -32054,6 +32114,235 @@ export async function lanSyncBlockVerify0838ForTest(): Promise<any> {
         }
     } catch (e: any) {
         record("block_verify_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.839 自检：断点前缀分块哈希校验（参考 Syncthing reuseBlocks / 临时文件扫描语义）。
+ * 覆盖：有效断点前缀校验后跳过已下载块只拉剩余、坏块回退到最后已校验块边界并重拉、
+ * 未满一块的尾部截断到块边界后续传、断点读取失败安全从零重拉。
+ */
+export async function lanSyncBlockResume0839ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    const byteEqual = (a: Uint8Array, b: Uint8Array): boolean => {
+        if (a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+        return true;
+    };
+    const makeBytes = (len: number, seed: number): Uint8Array => {
+        const out = new Uint8Array(len);
+        let x = (seed || 1) >>> 0;
+        for (let i = 0; i < len; i++) {
+            x ^= x << 13; x >>>= 0;
+            x ^= x >>> 17; x ^= x << 5; x >>>= 0;
+            out[i] = x & 0xff;
+        }
+        return out;
+    };
+    const BS = 128 * 1024;
+    const fileSize = HASH_MAX_BYTES + 5000;
+    type Entry = {bytes: Uint8Array; mtimeMs: number};
+    try {
+        const content = makeBytes(fileSize, 0x8391);
+        const hashes = await computeLanBlockHashesFromBytes(content, BS);
+        const createHarness = (remoteInit: Record<string, Entry>, planMap: Record<string, string[]>, opts: {
+            failReadPart?: boolean;
+        } = {}) => {
+            const localStore = new Map<string, Entry>();
+            const remoteStore = new Map<string, Entry>();
+            for (const [k, v] of Object.entries(remoteInit)) remoteStore.set(k, {bytes: v.bytes.slice(), mtimeMs: v.mtimeMs});
+            const partStore = new Map<string, {bytes: Uint8Array; mtimeMs: number}>();
+            const rangeCallsByRel: Record<string, number> = {};
+            const rangeBytesByRel: Record<string, number> = {};
+            const rangeOffsetsByRel: Record<string, number[]> = {};
+            let readPartCalls = 0;
+            const localFs: SyncFs = {
+                async scan() {
+                    const out: Record<string, FileMeta> = {};
+                    for (const [rel, f] of localStore) out[rel] = {size: f.bytes.length, mtimeMs: f.mtimeMs};
+                    return out;
+                },
+                async read(_root: string, rel: string) {
+                    const f = localStore.get(rel);
+                    if (!f) throw new Error(`本地文件不存在:${rel}`);
+                    return {dataBase64: bytesToBase64(f.bytes), size: f.bytes.length, mtimeMs: f.mtimeMs};
+                },
+                async write() { throw new Error("大文件不应整文件写入"); },
+                async stat(_root: string, rel: string) {
+                    const f = localStore.get(rel);
+                    return f ? {size: f.bytes.length, mtimeMs: f.mtimeMs} : null;
+                },
+                async remove(_root: string, rel: string) { return localStore.delete(rel); },
+                async readRangeBytes(_root: string, rel: string, offset: number, length: number) {
+                    const f = localStore.get(rel);
+                    if (!f) throw new Error(`本地文件不存在:${rel}`);
+                    const bytes = f.bytes.slice(offset, offset + length);
+                    return {bytes, size: bytes.length, total: f.bytes.length};
+                },
+                async partSize(_root: string, rel: string) { return partStore.get(rel)?.bytes.length || 0; },
+                async readPart(_root: string, rel: string, offset: number, length: number) {
+                    readPartCalls++;
+                    if (opts.failReadPart) throw new Error("模拟断点读取失败");
+                    const p = partStore.get(rel);
+                    if (!p) throw new Error(`断点不存在:${rel}`);
+                    const bytes = p.bytes.slice(offset, offset + length);
+                    return {bytes, size: bytes.length};
+                },
+                async appendPartBytes(_root: string, rel: string, bytes: Uint8Array, offset: number, total: number, mtimeMs: number) {
+                    const cur = partStore.get(rel)?.bytes || new Uint8Array(0);
+                    // 对齐原生/共享后端语义：从较前偏移写入会截断旧尾部（校验失败/尾部未满块回退后续传）
+                    if (offset > cur.length) throw new Error(`断点偏移不符:期望 <= ${cur.length} 实际 ${offset}`);
+                    if (offset + bytes.length > total) throw new Error("分片写入超出文件长度");
+                    const next = new Uint8Array(offset + bytes.length);
+                    if (offset > 0) next.set(cur.subarray(0, offset), 0);
+                    next.set(bytes, offset);
+                    partStore.set(rel, {bytes: next, mtimeMs: Number(mtimeMs) || Date.now()});
+                    return next.length;
+                },
+                async appendPart(_root: string, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number) {
+                    return await (localFs as any).appendPartBytes(_root, rel, base64ToBytes(dataBase64), offset, total, mtimeMs);
+                },
+                async dropPart(_root: string, rel: string) { partStore.delete(rel); },
+                async commitPart(_root: string, rel: string, total: number, mtimeMs: number) {
+                    const p = partStore.get(rel);
+                    if (!p || p.bytes.length !== total) throw new Error("提交分片不完整");
+                    const st = {bytes: p.bytes.slice(), mtimeMs: Number(mtimeMs) || p.mtimeMs || Date.now()};
+                    localStore.set(rel, st);
+                    partStore.delete(rel);
+                    return {size: st.bytes.length, mtimeMs: st.mtimeMs};
+                },
+            } as unknown as SyncFs;
+            const remote = {
+                async list() {
+                    const out: Record<string, FileMeta> = {};
+                    for (const [rel, f] of remoteStore) out[rel] = {size: f.bytes.length, mtimeMs: f.mtimeMs};
+                    return out;
+                },
+                async stat(rel: string) {
+                    const f = remoteStore.get(rel);
+                    return f ? {size: f.bytes.length, mtimeMs: f.mtimeMs} : null;
+                },
+                async read() { throw new Error("大文件不应整文件读取"); },
+                async write() { throw new Error("仅拉取不应写远端"); },
+                async remove() { throw new Error("仅拉取不应删远端"); },
+                async readBlocks(rel: string) {
+                    const f = remoteStore.get(rel);
+                    const hs = planMap[rel];
+                    return f && hs ? {size: f.bytes.length, blockSize: BS, hashes: hs.slice()} : null;
+                },
+                async readRange(rel: string, offset: number, length: number) {
+                    rangeCallsByRel[rel] = (rangeCallsByRel[rel] || 0) + 1;
+                    (rangeOffsetsByRel[rel] = rangeOffsetsByRel[rel] || []).push(offset);
+                    const f = remoteStore.get(rel);
+                    if (!f) throw new Error(`远端文件不存在:${rel}`);
+                    const len = Math.max(0, Math.min(length, f.bytes.length - offset));
+                    const bytes = f.bytes.slice(offset, offset + len);
+                    rangeBytesByRel[rel] = (rangeBytesByRel[rel] || 0) + len;
+                    return {bytes, size: len, total: f.bytes.length, mtimeMs: f.mtimeMs, eof: offset + len >= f.bytes.length};
+                },
+            } as unknown as RemoteFs;
+            const fakePlugin: any = {loadData: async () => null, saveData: async () => true, config: {lanSyncTasks: "[]"}};
+            const seedPart = (rel: string, bytes: Uint8Array): void => {
+                partStore.set(rel, {bytes: bytes.slice(), mtimeMs: 1});
+            };
+            const run = async (taskId: string): Promise<any> => {
+                readPartCalls = 0;
+                for (const k of Object.keys(rangeCallsByRel)) delete rangeCallsByRel[k];
+                for (const k of Object.keys(rangeBytesByRel)) delete rangeBytesByRel[k];
+                for (const k of Object.keys(rangeOffsetsByRel)) delete rangeOffsetsByRel[k];
+                try {
+                    const report = await runThreeWaySync(fakePlugin, {
+                        taskId,
+                        localRoot: `/mem-block-resume-${taskId}`,
+                        localFs,
+                        remote,
+                        remoteIdentity: `mem://block-resume-0839-${taskId}`,
+                        direction: "pull",
+                        rules: {includeRules: "", excludeRules: ""},
+                        blockIndexing: true,
+                        blockPulling: true,
+                        crossFolderBlockReuse: false,
+                    });
+                    return {
+                        report, readPartCalls,
+                        rangeCallsByRel: {...rangeCallsByRel},
+                        rangeBytesByRel: {...rangeBytesByRel},
+                        rangeOffsetsByRel: Object.fromEntries(Object.entries(rangeOffsetsByRel).map(([k, v]) => [k, v.slice()])),
+                    };
+                } finally {
+                    try { await clearSyncBaseline(fakePlugin, taskId); } catch { /* 忽略清理失败 */ }
+                }
+            };
+            return {run, localStore, remoteStore, seedPart, partLen: (rel: string) => partStore.get(rel)?.bytes.length || 0};
+        };
+        {
+            const tag = `lan-sync-resume-0839-keep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const mtime = 1700004900000;
+            const h = createHarness({"keep.bin": {bytes: content, mtimeMs: mtime}}, {"keep.bin": hashes});
+            h.seedPart("keep.bin", content.slice(0, BS * 2));
+            const r = await h.run(tag);
+            const saved = h.localStore.get("keep.bin")?.bytes;
+            const firstOffset = (r.rangeOffsetsByRel["keep.bin"] || [])[0];
+            record("resume_verifies_and_reuses_valid_part_prefix",
+                r.report.pulled.includes("keep.bin") && !!saved && byteEqual(saved, content)
+                && firstOffset === BS * 2 && r.rangeBytesByRel["keep.bin"] === fileSize - BS * 2
+                && r.readPartCalls > 0 && h.partLen("keep.bin") === 0 && (r.report.skipped || []).length === 0,
+                JSON.stringify({pulled: r.report.pulled, firstOffset, rangeBytesByRel: r.rangeBytesByRel,
+                    readPartCalls: r.readPartCalls, partLen: h.partLen("keep.bin")}));
+        }
+        {
+            const tag = `lan-sync-resume-0839-corrupt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const mtime = 1700004910000;
+            const h = createHarness({"corrupt.bin": {bytes: content, mtimeMs: mtime}}, {"corrupt.bin": hashes});
+            const badPrefix = content.slice(0, BS * 3);
+            badPrefix[BS + 55] = badPrefix[BS + 55] ^ 0xff;
+            h.seedPart("corrupt.bin", badPrefix);
+            const r = await h.run(tag);
+            const saved = h.localStore.get("corrupt.bin")?.bytes;
+            const firstOffset = (r.rangeOffsetsByRel["corrupt.bin"] || [])[0];
+            record("corrupt_part_block_rolled_back_to_last_verified_boundary",
+                r.report.pulled.includes("corrupt.bin") && !!saved && byteEqual(saved, content)
+                && firstOffset === BS && r.rangeBytesByRel["corrupt.bin"] === fileSize - BS
+                && h.partLen("corrupt.bin") === 0 && (r.report.skipped || []).length === 0,
+                JSON.stringify({pulled: r.report.pulled, firstOffset, rangeBytesByRel: r.rangeBytesByRel,
+                    readPartCalls: r.readPartCalls, partLen: h.partLen("corrupt.bin")}));
+        }
+        {
+            const tag = `lan-sync-resume-0839-tail-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const mtime = 1700004920000;
+            const h = createHarness({"tail.bin": {bytes: content, mtimeMs: mtime}}, {"tail.bin": hashes});
+            h.seedPart("tail.bin", content.slice(0, BS * 2 + 500));
+            const r = await h.run(tag);
+            const saved = h.localStore.get("tail.bin")?.bytes;
+            const firstOffset = (r.rangeOffsetsByRel["tail.bin"] || [])[0];
+            record("partial_part_tail_trimmed_to_block_boundary",
+                r.report.pulled.includes("tail.bin") && !!saved && byteEqual(saved, content)
+                && firstOffset === BS * 2 && r.rangeBytesByRel["tail.bin"] === fileSize - BS * 2
+                && h.partLen("tail.bin") === 0 && (r.report.skipped || []).length === 0,
+                JSON.stringify({pulled: r.report.pulled, firstOffset, rangeBytesByRel: r.rangeBytesByRel,
+                    readPartCalls: r.readPartCalls, partLen: h.partLen("tail.bin")}));
+        }
+        {
+            const tag = `lan-sync-resume-0839-readfail-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const mtime = 1700004930000;
+            const h = createHarness({"fail.bin": {bytes: content, mtimeMs: mtime}}, {"fail.bin": hashes}, {failReadPart: true});
+            h.seedPart("fail.bin", content.slice(0, BS * 3));
+            const r = await h.run(tag);
+            const saved = h.localStore.get("fail.bin")?.bytes;
+            const firstOffset = (r.rangeOffsetsByRel["fail.bin"] || [])[0];
+            record("part_read_failure_restarts_from_zero",
+                r.report.pulled.includes("fail.bin") && !!saved && byteEqual(saved, content)
+                && firstOffset === 0 && r.rangeBytesByRel["fail.bin"] === fileSize
+                && r.readPartCalls > 0 && h.partLen("fail.bin") === 0 && (r.report.skipped || []).length === 0,
+                JSON.stringify({pulled: r.report.pulled, firstOffset, rangeBytesByRel: r.rangeBytesByRel,
+                    readPartCalls: r.readPartCalls, partLen: h.partLen("fail.bin")}));
+        }
+    } catch (e: any) {
+        record("block_resume_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
 }

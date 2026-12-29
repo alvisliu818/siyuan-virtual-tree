@@ -405,6 +405,7 @@ import {lanSyncSmallCrossFolder0835ForTest} from "./api/lan-sync";
 import {lanSyncSmallSameRound0836ForTest} from "./api/lan-sync";
 import {lanSyncLargeSameRound0837ForTest} from "./api/lan-sync";
 import {lanSyncBlockVerify0838ForTest} from "./api/lan-sync";
+import {lanSyncBlockResume0839ForTest} from "./api/lan-sync";
 import {lanSyncStignoreIncludeDelimiter0786ForTest} from "./api/lan-sync";
 import {lanSyncStignoreIncludePlatformSeparator0787ForTest} from "./api/lan-sync";
 import {lanSyncStignoreFollowSymlinkRoot0788ForTest} from "./api/lan-sync";
@@ -15616,6 +15617,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async lanSyncBlockVerify0838ForTestHook(): Promise<any> {
         /** 测试用：0.6.838 块拉取远端分块哈希校验（中间坏块拒写保留前缀、修复后续传、末尾半块坏哈希拒绝、短读跨分片拼接校验）。 */
         const h = await lanSyncBlockVerify0838ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 4 && checks.every((c: any) => c.pass === true), checks};
+    }
+    async lanSyncBlockResume0839ForTestHook(): Promise<any> {
+        /** 测试用：0.6.839 断点前缀分块哈希校验（有效前缀只拉剩余、坏块回退最后校验块边界、未满块尾部截断、读取失败从零重拉）。 */
+        const h = await lanSyncBlockResume0839ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 4 && checks.every((c: any) => c.pass === true), checks};
     }
