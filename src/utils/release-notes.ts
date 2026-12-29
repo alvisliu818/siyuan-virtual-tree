@@ -255,6 +255,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.812",
+        title: "忽略规则 #include 前导斜杠路径与循环/重复包含语义对齐",
+        body: [
+            "- 参考 Syncthing parseIgnoreFile / loadParseIncludeFile：filepath.Join(baseDir, includeRel) 会把前导斜杠 \`/sub/extra\` 清洗为当前目录下相对路径，而非直接判越界；循环守卫由 linesSeen 先按原始行去重（根 .stignore 不预先记入 cd.Remember，重复 #include 行静默跳过），只有不同写法的重复包含才报 multiple include；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc 无新增可迁移代码提交",
+            "- 实现：src/api/lan-sync.ts 的 normalizeStignoreIncludePath 允许前导斜杠并拼到当前 .stignore 所在目录下（保留盘符与 .. 越界安全守卫）；loadStignoreInto 不再把根 .stignore 记入 state.files，只对 #include 文件做重复记录守卫，相同原始行仍由 state.lines 去重",
+            "- 行为：根 \`#include /sub/extra\` 读取 sub/extra、嵌套 dir/extra 内 \`#include /x\` 读取 dir/x；\`#include sub\` 与 sub 内 \`#include .stignore\` 形成的循环按 linesSeen 静默结束并保留之前的 root_rule/sub_rule；不同写法 \`#include ./sub\` 仍按 multiple include 原子失败并清空全部规则；重复相同 #include 行只读一次；C:\\ 盘符与 ../ 越界守卫保持",
+            "- 测试钩子：新增 lanSyncStignoreIncludeCycleAbsolute0812ForTestHook（两端各 10 项：normalize_leading_slash_root_join、normalize_leading_slash_nested_and_multiple、normalize_drive_guard_still_preserved、normalize_parent_escape_guard_still_preserved、inspect_leading_slash_include_root、inspect_leading_slash_include_nested、inspect_simple_include_cycle_dedupes_same_lines、inspect_include_cycle_keeps_patterns_before_cycle、inspect_reinclude_different_raw_path_errors_atomically、inspect_duplicate_include_same_raw_line_skips）；同步更新 0787 守卫断言不再要求前导斜杠被拒绝；以 Go ignore oracle（真实临时目录 .stignore Load）核对 include/escape 行为",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.811",
         title: "忽略规则全形态启用 calmh/glob 精确匹配（对齐 BTree 多字节路径偏移）",
         body: [

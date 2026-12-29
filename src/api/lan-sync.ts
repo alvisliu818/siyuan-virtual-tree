@@ -4230,7 +4230,9 @@ function normalizeStignoreIncludePath(baseFileRel: string, includeRel: string): 
     // 与 Syncthing filepath.Join 的平台分隔符语义对齐：只有在 Windows 上反斜杠才是路径分隔符；
     // Linux/macOS/Android 上 #include 路径里的反斜杠属于文件名本身，不能改写成目录分隔符。
     const raw = isStignoreWindowsHost() ? rawText.replace(/\\/g, "/") : rawText;
-    if (!raw || raw.startsWith("/") || /^[a-zA-Z]:/.test(raw)) return null;
+    // 与 Go filepath.Join(baseDir, includeRel) 对齐：/foo 会被 Clean 成 baseDir/foo 而不是跳出根目录；
+    // 盘符与 .. 越出任务根目录仍保留安全守卫。
+    if (!raw || /^[a-zA-Z]:/.test(raw)) return null;
     const baseDir = baseFileRel.includes("/") ? baseFileRel.slice(0, baseFileRel.lastIndexOf("/")) : "";
     const parts = (baseDir ? baseDir.split("/") : []).concat(raw.split("/"));
     const out: string[] = [];
@@ -4254,10 +4256,15 @@ async function loadStignoreInto(
     state: StignoreLoadState,
     optional: boolean,
 ): Promise<boolean> {
-    if (state.files.has(rel)) {
-        throw new Error(`#include 重复或循环引用: ${rel}`);
+    if (!optional) {
+        // 对齐 Syncthing loadParseIncludeFile：只记录被 #include 的文件（cd.Remember 在读取成功后），
+        // 根 .stignore 不预先记入；循环包含若出现完全相同的 #include 行会先被 state.lines 去重，
+        // 与 Go 的 linesSeen 一样静默结束而不是报错；不同写法的重复包含仍报 multiple include。
+        if (state.files.has(rel)) {
+            throw new Error(`#include 重复或循环引用: ${rel}`);
+        }
+        state.files.add(rel);
     }
-    state.files.add(rel);
     let rawBytes: Uint8Array;
     try {
         const raw = await fs.read(root, rel, {allowSymlinkFinal: true});
@@ -32074,8 +32081,7 @@ export async function lanSyncStignoreIncludePlatformSeparator0787ForTest(): Prom
             normalizeStignoreIncludePath("", "../x") === null
             && normalizeStignoreIncludePath("dir/.stignore", "../../x") === null);
         rec("normalize_absolute_and_drive_guard_preserved",
-            normalizeStignoreIncludePath("", "/abs") === null
-            && normalizeStignoreIncludePath("", "C:\\x") === null
+            normalizeStignoreIncludePath("", "C:\\x") === null
             && normalizeStignoreIncludePath("", "C:/x") === null);
         {
             const inspected = await inspectLanStignore(makeFs({
@@ -35054,6 +35060,112 @@ export async function lanSyncIgnoreExactGlob0811ForTest(): Promise<any> {
             };
             rec("deletable_question_keeps_flag_and_exact_leaf",
                 r.ignored === false && r.deletable === false && r.ascii === true && r.asciiDeletable === true, r);
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+/** 测试用：0.6.812 Syncthing .stignore #include 语义（filepath.Join 前导斜杠相对根目录解析、
+ *  linesSeen 去重使相同写法的循环包含静默结束、不同写法重复包含仍原子失败）。 */
+export async function lanSyncStignoreIncludeCycleAbsolute0812ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const makeFs = (files: Record<string, string>): SyncFs => ({
+        read: async (_root: string, rel: string) => {
+            if (!(rel in files)) {
+                const err: any = new Error("missing " + rel);
+                err.code = "ENOENT";
+                throw err;
+            }
+            const bytes = new TextEncoder().encode(files[rel]);
+            let bin = "";
+            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+            return {dataBase64: btoa(bin), size: bytes.length};
+        },
+    } as any);
+    try {
+        {
+            const r = {
+                root: normalizeStignoreIncludePath("", "/sub/extra"),
+                nested: normalizeStignoreIncludePath("dir/.stignore", "/sub/extra"),
+            };
+            rec("normalize_leading_slash_root_join", r.root === "sub/extra" && r.nested === "dir/sub/extra", r);
+        }
+        {
+            const r = {
+                multiple: normalizeStignoreIncludePath("dir/.stignore", "///sub/extra"),
+                slashOnly: normalizeStignoreIncludePath("", "/"),
+            };
+            rec("normalize_leading_slash_nested_and_multiple", r.multiple === "dir/sub/extra" && r.slashOnly === null, r);
+        }
+        {
+            const r = {
+                backslash: normalizeStignoreIncludePath("", "C:\\x"),
+                slash: normalizeStignoreIncludePath("", "C:/x"),
+            };
+            rec("normalize_drive_guard_still_preserved", r.backslash === null && r.slash === null, r);
+        }
+        {
+            const r = {
+                rootEscape: normalizeStignoreIncludePath("", "../x"),
+                nestedEscape: normalizeStignoreIncludePath("dir/.stignore", "../../x"),
+                nestedInside: normalizeStignoreIncludePath("dir/.stignore", "../x"),
+            };
+            rec("normalize_parent_escape_guard_still_preserved",
+                r.rootEscape === null && r.nestedEscape === null && r.nestedInside === "x", r);
+        }
+        {
+            const inspected = await inspectLanStignore(makeFs({
+                ".stignore": "#include /sub/extra\n",
+                "sub/extra": "foo\n",
+            }), "/task");
+            rec("inspect_leading_slash_include_root",
+                inspected.error === "" && inspected.patterns.length === 1 && inspected.patterns[0] === "foo", inspected);
+        }
+        {
+            const inspected = await inspectLanStignore(makeFs({
+                ".stignore": "#include dir/extra\n",
+                "dir/extra": "#include /x\n",
+                "dir/x": "bar\n",
+            }), "/task");
+            rec("inspect_leading_slash_include_nested",
+                inspected.error === "" && inspected.patterns.length === 1 && inspected.patterns[0] === "bar", inspected);
+        }
+        {
+            const inspected = await inspectLanStignore(makeFs({
+                ".stignore": "foo\n#include sub\n",
+                "sub": "#include .stignore\n",
+            }), "/task");
+            rec("inspect_simple_include_cycle_dedupes_same_lines",
+                inspected.error === "" && inspected.patterns.length === 1 && inspected.patterns[0] === "foo", inspected);
+        }
+        {
+            const inspected = await inspectLanStignore(makeFs({
+                ".stignore": "root_rule\n#include sub\n",
+                "sub": "sub_rule\n#include .stignore\n",
+            }), "/task");
+            rec("inspect_include_cycle_keeps_patterns_before_cycle",
+                inspected.error === "" && inspected.patterns.length === 2
+                && inspected.patterns[0] === "root_rule" && inspected.patterns[1] === "sub_rule", inspected);
+        }
+        {
+            const inspected = await inspectLanStignore(makeFs({
+                ".stignore": "foo\n#include sub\n",
+                "sub": "#include ./sub\n",
+            }), "/task");
+            rec("inspect_reinclude_different_raw_path_errors_atomically",
+                inspected.error !== "" && inspected.patterns.length === 0, inspected);
+        }
+        {
+            const inspected = await inspectLanStignore(makeFs({
+                ".stignore": "foo\n#include sub\n#include sub\n",
+                "sub": "bar\n",
+            }), "/task");
+            rec("inspect_duplicate_include_same_raw_line_skips",
+                inspected.error === "" && inspected.patterns.length === 2
+                && inspected.patterns[0] === "foo" && inspected.patterns[1] === "bar", inspected);
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));
