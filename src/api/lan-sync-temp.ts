@@ -9181,7 +9181,9 @@ type LocalSendJsonAstNode =
     | {type: "object"; entries: Array<{key: string; value: LocalSendJsonAstNode}>}
     | {type: "array"; items: LocalSendJsonAstNode[]}
     | {type: "number"; raw: string}
-    | {type: "primitive"};
+    | {type: "string"}
+    | {type: "boolean"}
+    | {type: "null"};
 type LocalSendJsonDuplicateSchema = "registerV2" | "prepareUpload" | "nonceV3" | "registerV3";
 
 const LOCALSEND_V2_REGISTER_STRUCT_SCHEMA: LocalSendJsonStructSchema = {
@@ -9273,7 +9275,7 @@ function scanLocalSendJsonAst(text: string): LocalSendJsonAstNode | null {
         }
         if (ch === '"') {
             parseString();
-            return {type: "primitive"};
+            return {type: "string"};
         }
         const start = i;
         while (i < text.length) {
@@ -9282,7 +9284,8 @@ function scanLocalSendJsonAst(text: string): LocalSendJsonAstNode | null {
             i++;
         }
         const raw = text.slice(start, i);
-        if (raw === "true" || raw === "false" || raw === "null") return {type: "primitive"};
+        if (raw === "true" || raw === "false") return {type: "boolean"};
+        if (raw === "null") return {type: "null"};
         return {type: "number", raw};
     };
     try {
@@ -9431,12 +9434,44 @@ export function localSendJsonHasInvalidSurrogateEscape(text: string): boolean {
     return false;
 }
 
+/** 0.6.782：serde 反序列化 HashMap<String, FileDto> 时先完整反序列化每个值再插入，重复 fileId 的早期值同样必须符合 FileDto；AST 阶段校验每个映射值结构。 */
+function localSendAstFileDtoShapeIssue(node: LocalSendJsonAstNode): string {
+    if (node.type !== "object") return "shape:files";
+    const seen = new Set<string>();
+    for (const entry of node.entries) {
+        if (entry.key === "id" || entry.key === "fileName" || entry.key === "fileType") {
+            seen.add(entry.key);
+            if (entry.value.type !== "string") return "shape:" + entry.key;
+        } else if (entry.key === "size") {
+            seen.add(entry.key);
+            if (entry.value.type !== "number") return "shape:size";
+        } else if (entry.key === "sha256" || entry.key === "preview") {
+            if (entry.value.type !== "string" && entry.value.type !== "null") return "shape:" + entry.key;
+        } else if (entry.key === "metadata") {
+            if (entry.value.type === "null") continue;
+            if (entry.value.type !== "object") return "shape:metadata";
+            for (const meta of entry.value.entries) {
+                if ((meta.key === "modified" || meta.key === "accessed")
+                    && meta.value.type !== "string" && meta.value.type !== "null") {
+                    return "shape:metadata." + meta.key;
+                }
+            }
+        }
+    }
+    for (const key of ["id", "fileName", "fileType", "size"]) {
+        if (!seen.has(key)) return "shape:" + key;
+    }
+    return "";
+}
+
 function findLocalSendSchemaIssue(node: LocalSendJsonAstNode, schema: LocalSendJsonSchema): string {
     if (!("fields" in schema)) {
         if (node.type !== "object") return "";
         for (const entry of node.entries) {
             const issue = findLocalSendSchemaIssue(entry.value, schema.mapOf);
             if (issue) return issue;
+            const shapeIssue = localSendAstFileDtoShapeIssue(entry.value);
+            if (shapeIssue) return shapeIssue;
         }
         return "";
     }
@@ -9472,6 +9507,7 @@ function localSendJsonSchemaIssue(text: string, kind: LocalSendJsonDuplicateSche
  * 插件私有临时协议保持既有空体回退 {} 语义。
  * 0.6.779：传入 duplicateSchema 时先按对应 DTO 结构体拒绝重复已知字段（400）。
  * 0.6.780：同一份 AST 同时校验 u16/u64 字段的 JSON 整数字面量语法（拒绝 1.0 / 1e2 / 超范围，400）。
+ * 0.6.782：files 映射重复 fileId 的每个值都按 FileDto 结构校验（早期值缺必填/类型不符也返回 400）。
  */
 function parseBoundedJsonBodyText(text: string, rejectEmptyBody: boolean, duplicateSchema?: LocalSendJsonDuplicateSchema): any {
     if (!text && !rejectEmptyBody) return {};
@@ -9496,7 +9532,9 @@ function parseBoundedJsonBodyText(text: string, rejectEmptyBody: boolean, duplic
             const field = sep >= 0 ? issue.slice(sep + 1) : "";
             const err: any = new Error(issueKind === "duplicate"
                 ? `请求体 JSON 对象包含重复字段: ${field}`
-                : `请求体 JSON 整数数值字段不合法: ${field}`);
+                : (issueKind === "shape"
+                    ? `请求体 JSON 字段类型或必填项不合法: ${field}`
+                    : `请求体 JSON 整数数值字段不合法: ${field}`));
             err.status = 400;
             throw err;
         }
@@ -13247,6 +13285,98 @@ export async function lanTempLocalSendJsonUtf8Surrogate0781ForTest(): Promise<Re
         map.wire_invalid_utf8_and_surrogate_map_400_and_private_temp_keeps_lenient = privLone.ok === true
             && privLone.value?.alias === "\udc00"
             && wireUtf8 && wireSurrogate && wirePrivate;
+    } catch (e: any) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
+/** 0.6.782：LocalSend prepare-upload 的 files 映射重复 fileId 值完整反序列化语义（两端纯 JS + 桌面真实读取路径）。 */
+export async function lanTempLocalSendJsonDuplicateMap0782ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    const parseTry = (raw: string, kind?: LocalSendJsonDuplicateSchema): {ok: boolean; value?: any; error?: any} => {
+        try {
+            return {ok: true, value: parseBoundedJsonBodyText(raw, true, kind)};
+        } catch (e) {
+            return {ok: false, error: e};
+        }
+    };
+    const isInvalid = (r: {ok: boolean; error?: any}): boolean => r.ok === false && r.error?.status === 400
+        && localSendJsonBodyReadFailure(r.error).status === 400
+        && localSendJsonBodyReadFailure(r.error).error === "Invalid JSON body";
+    const regV2 = JSON.stringify({alias: "A", version: "2.2", fingerprint: "FP0782", port: 53317, protocol: "http"});
+    const validFirst = `{"id":"f1","fileName":"a.txt","size":1,"fileType":"text/plain"}`;
+    const validLast = `{"id":"f1","fileName":"b.txt","size":2,"fileType":"text/plain"}`;
+    const prepOf = (firstRaw: string, lastRaw: string): string => `{"info":${regV2},"files":{"f1":${firstRaw},"f1":${lastRaw}}}`;
+    try {
+        const missingFirst = prepOf(`{"id":"f1","fileName":"bad.txt","size":1}`, validLast);
+        map.duplicate_map_missing_required_first_with_valid_last_rejected = isInvalid(parseTry(missingFirst, "prepareUpload"))
+            && parseTry(missingFirst, "prepareUpload").error?.message?.includes("fileType");
+        const nonObjFirst = prepOf("null", validLast);
+        const arrFirst = prepOf("[]", validLast);
+        map.duplicate_map_non_object_first_with_valid_last_rejected = isInvalid(parseTry(nonObjFirst, "prepareUpload"))
+            && isInvalid(parseTry(arrFirst, "prepareUpload"));
+        const wrongOptFirst = prepOf(`{"id":"f1","fileName":"bad.txt","size":1,"fileType":"text/plain","sha256":123}`, validLast);
+        const wrongPreviewFirst = prepOf(`{"id":"f1","fileName":"bad.txt","size":1,"fileType":"text/plain","preview":[]}`, validLast);
+        map.duplicate_map_wrong_optional_type_first_with_valid_last_rejected = isInvalid(parseTry(wrongOptFirst, "prepareUpload"))
+            && isInvalid(parseTry(wrongPreviewFirst, "prepareUpload"));
+        const metaArrFirst = prepOf(`{"id":"f1","fileName":"bad.txt","size":1,"fileType":"text/plain","metadata":[]}`, validLast);
+        const metaBadFirst = prepOf(`{"id":"f1","fileName":"bad.txt","size":1,"fileType":"text/plain","metadata":{"modified":123}}`, validLast);
+        map.duplicate_map_bad_metadata_shape_first_with_valid_last_rejected = isInvalid(parseTry(metaArrFirst, "prepareUpload"))
+            && isInvalid(parseTry(metaBadFirst, "prepareUpload"));
+        const sizeStrFirst = prepOf(`{"id":"f1","fileName":"bad.txt","size":"1","fileType":"text/plain"}`, validLast);
+        const sizeNullFirst = prepOf(`{"id":"f1","fileName":"bad.txt","size":null,"fileType":"text/plain"}`, validLast);
+        map.duplicate_map_wrong_size_type_first_with_valid_last_rejected = isInvalid(parseTry(sizeStrFirst, "prepareUpload"))
+            && isInvalid(parseTry(sizeNullFirst, "prepareUpload"));
+        const sizeFloatFirst = prepOf(`{"id":"f1","fileName":"bad.txt","size":1.5,"fileType":"text/plain"}`, validLast);
+        const sizeExpFirst = prepOf(`{"id":"f1","fileName":"bad.txt","size":1e2,"fileType":"text/plain"}`, validLast);
+        map.duplicate_map_bad_size_token_first_with_valid_last_rejected = isInvalid(parseTry(sizeFloatFirst, "prepareUpload"))
+            && isInvalid(parseTry(sizeExpFirst, "prepareUpload"))
+            && parseTry(sizeFloatFirst, "prepareUpload").error?.message?.includes("size") && parseTry(sizeFloatFirst, "prepareUpload").error?.message?.includes("整数");
+        const missingLast = prepOf(validFirst, `{"id":"f1","fileName":"b.txt","size":2}`);
+        const badPreviewLast = prepOf(validFirst, `{"id":"f1","fileName":"b.txt","size":2,"fileType":"text/plain","preview":7}`);
+        map.duplicate_map_valid_first_with_invalid_last_rejected = isInvalid(parseTry(missingLast, "prepareUpload"))
+            && isInvalid(parseTry(badPreviewLast, "prepareUpload"));
+        const bothValid = parseTry(prepOf(validFirst, validLast), "prepareUpload");
+        const nullablesFirst = `{"id":"f1","fileName":"a.txt","size":1,"fileType":"text/plain","sha256":null,"preview":null,"metadata":null}`;
+        const nullablesLast = `{"id":"f1","fileName":"b.txt","size":2,"fileType":"text/plain","metadata":{"modified":null,"accessed":"2020-01-01T00:00:00Z"}}`;
+        const nullables = parseTry(prepOf(nullablesFirst, nullablesLast), "prepareUpload");
+        map.duplicate_map_both_valid_last_wins_and_nullables_allowed = bothValid.ok === true
+            && Object.keys(bothValid.value?.files || {}).length === 1
+            && bothValid.value?.files?.f1?.fileName === "b.txt" && bothValid.value?.files?.f1?.size === 2
+            && nullables.ok === true && nullables.value?.files?.f1?.fileName === "b.txt";
+        const unknownFileFirst = `{"id":"f1","fileName":"a.txt","size":1,"fileType":"text/plain","extra":{"x":1,"x":2}}`;
+        const unknownFile = parseTry(prepOf(unknownFileFirst, validLast), "prepareUpload");
+        const unknownRoot = parseTry(`{"info":${regV2},"files":{"f1":${validLast}},"extra":{"a":1,"a":2},"extra":"x"}`, "prepareUpload");
+        map.duplicate_map_unknown_fields_ignored = unknownFile.ok === true && unknownRoot.ok === true;
+        const dupBad = prepOf(`{"id":"f1","fileName":"bad.txt","size":1}`, validLast);
+        const priv = parseBoundedJsonBodyText(dupBad, false);
+        let wireOk = false;
+        if (typeof Buffer !== "undefined") {
+            const listeners: Record<string, Array<(arg?: any) => void>> = {};
+            const req: any = {
+                headers: {},
+                on(event: string, cb: (arg?: any) => void) {
+                    (listeners[event] || (listeners[event] = [])).push(cb);
+                    return this;
+                },
+                removeAllListeners() { for (const k of Object.keys(listeners)) delete listeners[k]; return this; },
+                emit(event: string, arg?: any) { for (const cb of (listeners[event] || []).slice()) cb(arg); },
+            };
+            try {
+                const pending = readLocalSendJsonBody(req, 4096, "上传清单", "prepareUpload");
+                req.emit("data", Buffer.from(dupBad, "utf8"));
+                req.emit("end");
+                await pending;
+            } catch (e) {
+                const failure = localSendJsonBodyReadFailure(e);
+                wireOk = failure.status === 400 && failure.error === "Invalid JSON body";
+            }
+        } else {
+            wireOk = isInvalid(parseTry(dupBad, "prepareUpload"));
+        }
+        map.wire_duplicate_map_invalid_first_maps_400_and_private_temp_keeps_last = priv?.files?.f1?.fileName === "b.txt"
+            && priv?.files?.f1?.size === 2 && wireOk;
     } catch (e: any) {
         map.hook_exception = false;
     }

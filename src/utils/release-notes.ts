@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.782",
+        title: "临时收发重复 files 映射值校验语义",
+        body: [
+            "- 参考 LocalSend http/dto_v2.rs 的 PrepareUploadRequestDtoV2.files: HashMap<String, FileDto> 与 serde HashMap 反序列化语义（复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 均无新增可迁移提交）：serde_json 会先完整反序列化每个映射值再插入，重复 fileId 的早期值即使被后续同名值覆盖，仍须通过 FileDto 类型与必填校验，失败统一映射 400 Invalid JSON body",
+            "- 修复：在 AST 阶段新增 localSendAstFileDtoShapeIssue，对 files 映射中的每个值校验 FileDto 结构：id/fileName/fileType 必填字符串、size 必填数值且整数字面量合法、sha256/preview 为字符串或 null、metadata 为对象或 null 且 modified/accessed 为字符串或 null；重复 fileId 的早期无效值不再被 JSON.parse 后者覆盖漏检，合法重复映射仍由后者覆盖，未知字段与私有临时协议原有兼容行为保持不变",
+            "- 测试钩子：新增 lanTempLocalSendJsonDuplicateMap0782ForTestHook（两端共用 10 项：duplicate_map_missing_required_first_with_valid_last_rejected、duplicate_map_non_object_first_with_valid_last_rejected、duplicate_map_wrong_optional_type_first_with_valid_last_rejected、duplicate_map_bad_metadata_shape_first_with_valid_last_rejected、duplicate_map_wrong_size_type_first_with_valid_last_rejected、duplicate_map_bad_size_token_first_with_valid_last_rejected、duplicate_map_valid_first_with_invalid_last_rejected、duplicate_map_both_valid_last_wins_and_nullables_allowed、duplicate_map_unknown_fields_ignored、wire_duplicate_map_invalid_first_maps_400_and_private_temp_keeps_last）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.781",
         title: "临时收发 JSON UTF-8 与代理项转义语义",
         body: [
