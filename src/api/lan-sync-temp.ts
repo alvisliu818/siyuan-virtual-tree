@@ -9319,6 +9319,31 @@ function localSendJsonHasOutOfRangeNumber(text: string): boolean {
     return !!ast && localSendJsonAstHasOutOfRangeNumber(ast);
 }
 
+/** 0.6.784：serde_json 默认递归深度上限 128，顶层结构计 1 层，第 128 层容器触发 RecursionLimitExceeded 并映射 400 Invalid JSON body。 */
+function localSendJsonExceedsDepthLimit(text: string): boolean {
+    const maxDepth = 127;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = 0; i < text.length; i++) {
+        const ch = text.charCodeAt(i);
+        if (inString) {
+            if (escaped) { escaped = false; continue; }
+            if (ch === 0x5c) { escaped = true; continue; }
+            if (ch === 0x22) inString = false;
+            continue;
+        }
+        if (ch === 0x22) { inString = true; continue; }
+        if (ch === 0x7b || ch === 0x5b) {
+            depth++;
+            if (depth > maxDepth) return true;
+        } else if (ch === 0x7d || ch === 0x5d) {
+            depth--;
+        }
+    }
+    return false;
+}
+
 function findLocalSendSchemaDuplicate(node: LocalSendJsonAstNode, schema: LocalSendJsonSchema): string {
     if (!("fields" in schema)) {
         if (node.type !== "object") return "";
@@ -9531,6 +9556,7 @@ function localSendJsonSchemaIssue(text: string, kind: LocalSendJsonDuplicateSche
  * 0.6.780：同一份 AST 同时校验 u16/u64 字段的 JSON 整数字面量语法（拒绝 1.0 / 1e2 / 超范围，400）。
  * 0.6.782：files 映射重复 fileId 的每个值都按 FileDto 结构校验（早期值缺必填/类型不符也返回 400）。
  * 0.6.783：所有数值（含未知字段与嵌套数组/对象）按 serde_json f64 范围校验，溢出为正负无穷返回 400，零有效数字巨大正指数与巨大负指数保持接受。
+ * 0.6.784：按 serde_json 默认嵌套深度上限 127 层校验所有对象/数组容器（含未知字段），第 128 层返回 400。
  */
 function parseBoundedJsonBodyText(text: string, rejectEmptyBody: boolean, duplicateSchema?: LocalSendJsonDuplicateSchema): any {
     if (!text && !rejectEmptyBody) return {};
@@ -9548,6 +9574,11 @@ function parseBoundedJsonBodyText(text: string, rejectEmptyBody: boolean, duplic
         throw err;
     }
     if (duplicateSchema) {
+        if (localSendJsonExceedsDepthLimit(text)) {
+            const err: any = new Error("请求体 JSON 嵌套层级超出上限");
+            err.status = 400;
+            throw err;
+        }
         if (localSendJsonHasOutOfRangeNumber(text)) {
             const err: any = new Error("请求体 JSON 数值超出可表示范围");
             err.status = 400;
@@ -13313,6 +13344,86 @@ export async function lanTempLocalSendJsonUtf8Surrogate0781ForTest(): Promise<Re
         map.wire_invalid_utf8_and_surrogate_map_400_and_private_temp_keeps_lenient = privLone.ok === true
             && privLone.value?.alias === "\udc00"
             && wireUtf8 && wireSurrogate && wirePrivate;
+    } catch (e: any) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
+/** 0.6.784：LocalSend 入站 JSON 嵌套深度上限语义（两端纯 JS + 桌面真实读取路径）。 */
+export async function lanTempLocalSendJsonDepth0784ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    const parseTry = (raw: string, kind?: LocalSendJsonDuplicateSchema): {ok: boolean; value?: any; error?: any} => {
+        try {
+            return {ok: true, value: parseBoundedJsonBodyText(raw, true, kind)};
+        } catch (e) {
+            return {ok: false, error: e};
+        }
+    };
+    const isInvalid = (r: {ok: boolean; error?: any}): boolean => r.ok === false && r.error?.status === 400
+        && localSendJsonBodyReadFailure(r.error).status === 400
+        && localSendJsonBodyReadFailure(r.error).error === "Invalid JSON body";
+    const arrays = (n: number): string => "[".repeat(n) + "0" + "]".repeat(n);
+    const mixed = (n: number): string => {
+        let s = "0";
+        for (let i = 0; i < n; i++) s = i % 2 === 0 ? `[${s}]` : `{"a":${s}}`;
+        return s;
+    };
+    const regV2 = JSON.stringify({alias: "A", version: "2.2", fingerprint: "FP0784", port: 53317, protocol: "http"});
+    const validFile = `{"id":"f1","fileName":"a.txt","size":1,"fileType":"text/plain"}`;
+    const prep = (extra: string): string => `{"info":${regV2},"files":{"f1":${validFile}}${extra ? "," + extra : ""}}`;
+    try {
+        map.unknown_field_arrays_depth_127_allowed = parseTry(prep(`"extra":${arrays(126)}`), "prepareUpload").ok === true;
+        const deep128 = prep(`"extra":${arrays(127)}`);
+        map.unknown_field_arrays_depth_128_rejected = isInvalid(parseTry(deep128, "prepareUpload"))
+            && parseTry(deep128, "prepareUpload").error?.message?.includes("嵌套层级");
+        map.unknown_field_mixed_containers_depth_boundary = parseTry(prep(`"extra":${mixed(126)}`), "prepareUpload").ok === true
+            && isInvalid(parseTry(prep(`"extra":${mixed(127)}`), "prepareUpload"));
+        const fileDeepAllowed = `{"info":${regV2},"files":{"f1":{"id":"f1","fileName":"a.txt","size":1,"fileType":"text/plain","extra":${arrays(124)}}}}`;
+        const fileDeepRejected = `{"info":${regV2},"files":{"f1":{"id":"f1","fileName":"a.txt","size":1,"fileType":"text/plain","extra":${arrays(125)}}}}`;
+        map.file_unknown_field_depth_boundary = parseTry(fileDeepAllowed, "prepareUpload").ok === true
+            && isInvalid(parseTry(fileDeepRejected, "prepareUpload"));
+        const firstFileDeep = `{"id":"f1","fileName":"a.txt","size":1,"fileType":"text/plain","extra":${arrays(125)}}`;
+        const dupDeep = `{"info":${regV2},"files":{"f1":${firstFileDeep},"f1":${validFile}}}`;
+        map.duplicate_files_early_value_depth_overflow_rejected = isInvalid(parseTry(dupDeep, "prepareUpload"));
+        const regExtra = (n: number): string => `{"alias":"A","version":"2.2","fingerprint":"FP0784","port":53317,"protocol":"http","extra":${arrays(n)}}`;
+        map.register_v2_depth_boundary = parseTry(regExtra(126), "registerV2").ok === true
+            && isInvalid(parseTry(regExtra(127), "registerV2"));
+        const regV3 = (n: number): string => `{"alias":"A","version":"3.0","fingerprint":"FP0784","port":53317,"protocol":"http","deviceType":"desktop","extra":${arrays(n)}}`;
+        map.register_v3_depth_overflow_rejected = isInvalid(parseTry(regV3(127), "registerV3"));
+        const nonce = (n: number): string => `{"nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","extra":${arrays(n)}}`;
+        map.nonce_v3_depth_boundary = parseTry(nonce(126), "nonceV3").ok === true
+            && isInvalid(parseTry(nonce(127), "nonceV3"));
+        const brackets = "{\[{\{".repeat(80) + "\\\"{{";
+        const stringDeep = prep(`"extra":${JSON.stringify(brackets)}`);
+        map.brackets_inside_strings_not_counted = parseTry(stringDeep, "prepareUpload").ok === true;
+        const priv = parseBoundedJsonBodyText(deep128, false);
+        let wireOk = false;
+        if (typeof Buffer !== "undefined") {
+            const listeners: Record<string, Array<(arg?: any) => void>> = {};
+            const req: any = {
+                headers: {},
+                on(event: string, cb: (arg?: any) => void) {
+                    (listeners[event] || (listeners[event] = [])).push(cb);
+                    return this;
+                },
+                removeAllListeners() { for (const k of Object.keys(listeners)) delete listeners[k]; return this; },
+                emit(event: string, arg?: any) { for (const cb of (listeners[event] || []).slice()) cb(arg); },
+            };
+            try {
+                const pending = readLocalSendJsonBody(req, 4096, "上传清单", "prepareUpload");
+                req.emit("data", Buffer.from(deep128, "utf8"));
+                req.emit("end");
+                await pending;
+            } catch (e) {
+                const failure = localSendJsonBodyReadFailure(e);
+                wireOk = failure.status === 400 && failure.error === "Invalid JSON body";
+            }
+        } else {
+            wireOk = isInvalid(parseTry(deep128, "prepareUpload"));
+        }
+        map.wire_depth_overflow_maps_400_and_private_temp_keeps_json_parse_leniency = priv?.files?.f1?.fileName === "a.txt"
+            && Array.isArray(priv?.extra) && wireOk;
     } catch (e: any) {
         map.hook_exception = false;
     }

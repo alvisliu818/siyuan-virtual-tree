@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.784",
+        title: "临时收发 JSON 嵌套深度上限语义",
+        body: [
+            "- 参考 LocalSend http/server/common/collect_to_json.rs 的 serde_json::from_slice 递归深度语义（复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 均无新增可迁移提交）：serde_json 默认 remaining_depth 为 128，顶层结构体计 1 层，所有结构体/映射/数组逐层递减，第 128 层容器触发 RecursionLimitExceeded 并映射 400 Invalid JSON body",
+            "- 修复：在 AST 阶段新增 localSendJsonExceedsDepthLimit，对已通过 JSON.parse 的原始文本按字符串/转义状态迭代统计所有对象与数组容器深度（忽略字符串内的括号），最大允许 127 层；第 128 层返回 400 Invalid JSON body，覆盖未知字段、files 文件 DTO 未知字段、重复 fileId 早期值、register v2/v3 与 nonce v3",
+            "- 边界保持：127 层边界与字符串内括号保持接受；私有临时协议 /api/lan-sync/temp/ 保持原有 JSON.parse 宽松解析，不启用嵌套深度拒绝",
+            "- 测试钩子：新增 lanTempLocalSendJsonDepth0784ForTestHook（两端共用 10 项：unknown_field_arrays_depth_127_allowed、unknown_field_arrays_depth_128_rejected、unknown_field_mixed_containers_depth_boundary、file_unknown_field_depth_boundary、duplicate_files_early_value_depth_overflow_rejected、register_v2_depth_boundary、register_v3_depth_overflow_rejected、nonce_v3_depth_boundary、brackets_inside_strings_not_counted、wire_depth_overflow_maps_400_and_private_temp_keeps_json_parse_leniency）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.783",
         title: "临时收发 JSON 数值范围语义",
         body: [

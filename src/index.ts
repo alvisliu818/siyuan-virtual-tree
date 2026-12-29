@@ -672,6 +672,7 @@ import {
     lanTempLocalSendJsonUtf8Surrogate0781ForTest,
     lanTempLocalSendJsonDuplicateMap0782ForTest,
     lanTempLocalSendJsonNumberRange0783ForTest,
+    lanTempLocalSendJsonDepth0784ForTest,
     lanTempEmptyChecksum0773ForTest,
     lanTempUploadFailureWire0772ForTest,
     lanTempQueryLast0771ForTest,
@@ -15315,6 +15316,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.783 LocalSend 入站 JSON 数值范围语义。 */
     async lanTempLocalSendJsonNumberRange0783ForTestHook(): Promise<any> {
         const map = await lanTempLocalSendJsonNumberRange0783ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length === 10 && checks.every(c => c.pass), checks};
+    }
+    /** 测试用：0.6.784 LocalSend 入站 JSON 嵌套深度上限语义。 */
+    async lanTempLocalSendJsonDepth0784ForTestHook(): Promise<any> {
+        const map = await lanTempLocalSendJsonDepth0784ForTest();
         const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
         return {ok: checks.length === 10 && checks.every(c => c.pass), checks};
     }
