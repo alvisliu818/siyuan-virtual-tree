@@ -419,7 +419,7 @@ import {lanSyncIgnoreAutoCaseFold0805ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreParseErrorAtomic0806ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreNativeUnicode0807ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreGlobstar0808ForTest} from "./api/lan-sync";
-import {lanSyncIgnoreGlobstar0809ForTest, lanSyncIgnoreEmptyBrace0810ForTest} from "./api/lan-sync";
+import {lanSyncIgnoreGlobstar0809ForTest, lanSyncIgnoreEmptyBrace0810ForTest, lanSyncIgnoreExactGlob0811ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
 import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
@@ -15425,6 +15425,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async lanSyncIgnoreEmptyBrace0810ForTestHook(): Promise<any> {
         /** 测试用：0.6.810 Syncthing calmh/glob 空花括号（Nothing）及约简产生 Nothing 的 Row/BTree/AnyOf 语义。 */
         const h = await lanSyncIgnoreEmptyBrace0810ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
+    }
+    async lanSyncIgnoreExactGlob0811ForTestHook(): Promise<any> {
+        /** 测试用：0.6.811 Syncthing calmh/glob 全形态精确 matcher（BTree 非 ASCII 路径偏移语义）。 */
+        const h = await lanSyncIgnoreExactGlob0811ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
     }

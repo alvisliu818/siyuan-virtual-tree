@@ -2204,7 +2204,7 @@ interface LanIgnoreRule {
     /** 对齐 Syncthing Pattern.allowsSkippingIgnoredDirs：该规则命中被忽略目录时是否允许直接剪枝跳过。 */
     allowsSkipDir: boolean;
     regexes: RegExp[];
-    /** calmh/glob 含空匹配器（Nothing）时的精确 matcher 回退；仅在 regexes 无法表达时使用。 */
+    /** calmh/glob 精确 matcher 测试；所有可合法编译的形态均优先使用，regexes 仅在 cmCompile 异常时兜底。 */
     fallbackTests?: Array<(candidate: string) => boolean>;
     raw?: string;
     line?: number;
@@ -2767,12 +2767,13 @@ function lanIgnoreRuleAllowsSkippingIgnoredDirs(negated: boolean, pattern: strin
     return !withoutTrailingStars.includes("**");
 }
 
-// ---- calmh/glob 精确回退引擎（仅用于编译树中含空匹配器 Nothing 的模式）----
-// Syncthing 的 ignore 使用 calmh/glob v0.0.0-20220615080505-1d823af5017b。空花括号 {}、{a,} 以及
-// minimizeTreeAnyOf 公共前后缀约简都可能产生 Nothing / 含 Nothing 的 AnyOf；其 Row/BTree/AnyOf 的
-// Match/Index/Len 行为与普通正则语言不一致（例如 Row.matchAll 中 Nothing 吞掉剩余串、BTree 的
-// offsetLimit 把 rune 长度直接当字节偏移、Row.Index 只命中末尾定长后缀等）。这里按 Go 源码逐函数移植
-// 词法/语法/编译器和 matcher 语义，仅在检测到编译结果含 Nothing 时启用，普通模式仍走正则快路径。
+// ---- calmh/glob 精确匹配引擎（所有可合法编译的忽略规则形态统一使用）----
+
+// Syncthing 的 ignore 使用 calmh/glob v0.0.0-20220615080505-1d823af5017b。除空花括号 {}、{a,} 与
+// minimizeTreeAnyOf 约简产生 Nothing / 含 Nothing AnyOf 的 Row/BTree/AnyOf 特例外，BTree.offsetLimit
+// 还会把 rune 长度直接当字节偏移，使任意含 Super(**) 的匹配树在非 ASCII 路径上与普通正则语义不同
+// （例如 ? 或字符类跟在 ** 后匹配嵌套中文/emoji 路径）。这里按 Go 源码逐函数移植词法/语法/编译器和
+// 全部 matcher，对所有 cmCompile 成功的形态直接使用精确 matcher；正则仅在 cmCompile 异常时兜底。
 
 // Self-contained port of calmh/glob compilation + matching semantics.
 // Used only as a fallback for patterns whose compiled matcher tree contains
@@ -4009,13 +4010,13 @@ function compileLanIgnoreRules(raw: string, platform?: string): LanIgnoreRule[] 
         const fallbackTests: Array<(candidate: string) => boolean> = [];
         for (const form of forms) {
             try {
+                // 所有可编译形态统一使用 calmh/glob 精确 matcher：除 Nothing 特例外，BTree.offsetLimit 还会把
+                // rune 长度当字节偏移，导致 ** 后的 ?/字符类在含中文或 emoji 的嵌套路径上与 Go 语义不一致。
+                // 候选路径已包含目录尾斜杠候选，这里必须按精确 glob Match 语义测试。
                 const compiled = cmCompile(form);
-                if (cmMatcherHasNothing(compiled.matcher)) {
-                    // 对齐 Syncthing 的 calmh/glob matcher 语义；候选路径已包含目录尾斜杠候选，这里必须按精确 glob Match 语义测试。
-                    fallbackTests.push(compiled.test);
-                    continue;
-                }
-            } catch { /* 回退编译失败时仍走正则路径，由正则路径校验语法 */ }
+                fallbackTests.push(compiled.test);
+                continue;
+            } catch { /* cmCompile 无法编译时仍走正则兜底，由正则路径校验语法 */ }
             try {
                 // 目录路径传入时末尾带 "/"；让 "**/x" 同时覆盖 "x/" 与目录本身。
                 // 使用 "u" 标志对齐 Syncthing gobwas/glob 的 Unicode 码点语义：? 与字符类按码点匹配 emoji 等增补平面字符。
@@ -34977,3 +34978,86 @@ export async function lanSyncIgnoreEmptyBrace0810ForTest(): Promise<any> {
     }
     return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
 }
+
+/** 测试用：0.6.811 Syncthing calmh/glob 所有形态统一使用精确 matcher 的语义（重点为 BTree.offsetLimit
+ *  把 rune 长度当字节偏移导致 ** 后的 ?/字符类在含非 ASCII 字符的嵌套路径上的行为）；通过现有
+ *  compileSyncthingIgnoreDetail 完整忽略规则链路验证。 */
+export async function lanSyncIgnoreExactGlob0811ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const detail = (raw: string, rel: string, isDir = false) => compileSyncthingIgnoreDetail(raw, "linux")(rel, isDir);
+    try {
+        {
+            const r = {
+                latin: detail("?", "a b/é").ignored,
+                emoji: detail("?", "a b/😀").ignored,
+            };
+            rec("question_after_super_rejects_multibyte_leaf", r.latin === false && r.emoji === false, r);
+        }
+        {
+            const r = {ascii: detail("?", "x/a").ignored};
+            rec("question_after_super_keeps_ascii_leaf", r.ascii === true, r);
+        }
+        {
+            const r = {
+                latin: detail("?", "é").ignored,
+                emoji: detail("?", "😀").ignored,
+            };
+            rec("question_top_level_matches_multibyte", r.latin === true && r.emoji === true, r);
+        }
+        {
+            const r = {
+                latin: detail("[!a]", "a/é").ignored,
+                emoji: detail("[!a]", "a/😀").ignored,
+            };
+            rec("class_after_super_rejects_multibyte_leaf", r.latin === false && r.emoji === false, r);
+        }
+        {
+            const r = {ascii: detail("[!a]", "x/b").ignored};
+            rec("class_after_super_keeps_ascii_leaf", r.ascii === true, r);
+        }
+        {
+            const r = {
+                latin: detail("[!a]", "é").ignored,
+                emoji: detail("[!a]", "😀").ignored,
+            };
+            rec("class_top_level_matches_multibyte", r.latin === true && r.emoji === true, r);
+        }
+        {
+            const r = {
+                nested: detail("**/*.txt", "测试/文件.txt").ignored,
+                asciiNested: detail("**/*.txt", "dir/a.txt").ignored,
+                top: detail("**/*.txt", "文件.txt").ignored,
+            };
+            rec("globstar_prefix_suffix_matches_multibyte_path", r.nested === true && r.asciiNested === true && r.top === true, r);
+        }
+        {
+            const r = {
+                latin: detail("a/**/b", "a/é/b").ignored,
+                emoji: detail("a/**/b", "a/😀/b").ignored,
+            };
+            rec("globstar_middle_segment_matches_multibyte_dir", r.latin === true && r.emoji === true, r);
+        }
+        {
+            const r = {
+                multibyte: detail("*.bin\n?", "dir/é").ignored,
+                ascii: detail("*.bin\n?", "dir/a").ignored,
+            };
+            rec("multiline_rules_first_match_with_multibyte_path", r.multibyte === false && r.ascii === true, r);
+        }
+        {
+            const d1 = detail("(?d)?", "a b/é");
+            const d2 = detail("(?d)?", "x/a");
+            const r = {
+                ignored: d1.ignored, deletable: d1.deletable,
+                ascii: d2.ignored, asciiDeletable: d2.deletable,
+            };
+            rec("deletable_question_keeps_flag_and_exact_leaf",
+                r.ignored === false && r.deletable === false && r.ascii === true && r.asciiDeletable === true, r);
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+

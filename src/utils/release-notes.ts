@@ -255,6 +255,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.811",
+        title: "忽略规则全形态启用 calmh/glob 精确匹配（对齐 BTree 多字节路径偏移）",
+        body: [
+            "- 参考 Syncthing 使用的 calmh/glob（除空花括号 Nothing 特例外，BTree.offsetLimit 还会把 rune 长度直接当字节偏移，使含 Super(**) 的匹配树在中文/emoji 等非 ASCII 嵌套路径上对 `?`、字符类等产生与普通正则不同的结果）；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc 无新增可迁移代码提交",
+            "- 实现：src/api/lan-sync.ts 的 compileLanIgnoreRules 对所有 cmCompile 成功的规则形态统一写入 LanIgnoreRule.fallbackTests 并优先执行，正则仅在 cmCompile 异常时兜底；matchLanIgnoreRules 保持规则顺序首条命中、deletable 与 canSkipDir 语义",
+            "- 行为与兼容：`?` / `[!a]` 在嵌套 `a b/é`、`a b/😀` 等路径上不再误命中（与 Go 行为一致），顶层单字符 `é`/`😀` 仍命中；`**/*.txt` 匹配 `测试/文件.txt`、`a/**/b` 匹配 `a/é/b`、多行规则首条命中与 `(?d)` 可删除标记保持；普通 ASCII、花括号、转义、`(?i)`、`#include`/`#escape` 与解析错误语义全部保持",
+            "- 测试钩子：新增 lanSyncIgnoreExactGlob0811ForTestHook（两端各 10 项：question_after_super_rejects_multibyte_leaf、question_after_super_keeps_ascii_leaf、question_top_level_matches_multibyte、class_after_super_rejects_multibyte_leaf、class_after_super_keeps_ascii_leaf、class_top_level_matches_multibyte、globstar_prefix_suffix_matches_multibyte_path、globstar_middle_segment_matches_multibyte_dir、multiline_rules_first_match_with_multibyte_path、deletable_question_keeps_flag_and_exact_leaf）；另用本机 Go 1.26.4 + Syncthing ignore oracle 对 2106 组多行/前缀/转义/Unicode 模式×106 条 ASCII/中文/emoji 路径（224165 次匹配）差分核对 0 差异（修复前 70 组模式 376 处差异）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.810",
         title: "忽略规则 calmh/glob 空花括号与空匹配器精确语义对齐",
         body: [
