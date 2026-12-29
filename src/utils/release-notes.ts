@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.822",
+        title: "互传 TLS 校验错误保留具体原因与指纹",
+        body: [
+            "参考 LocalSend 275b399e（fix: surface certificate verification and fingerprint errors instead of generic handshake failures）：互传 TLS 客户端校验对方证书失败时，不能只返回笼统的握手/不匹配错误，应保留证书无效的具体原因（过期、自签名无效、DER 解析失败等）以及指纹不匹配时的期望与实际指纹，方便用户定位对端设备或自定义证书问题",
+            "实现：src/api/lan-sync-temp.ts 新增导出 formatLocalSendTlsInvalidCertMessage(reason) 统一生成「对方证书无效：具体原因」（空原因回退「未知原因」，去除首尾空白并限制 200 字符）与 formatLocalSendTlsFingerprintMismatchMessage(expected, actual) 统一生成「对方证书指纹不匹配（期望 X，实际 Y）」（两侧指纹去除非十六进制字符并转大写，缺失/非法显示「未知」）；openLocalSendTlsSocket 的 secureConnect 校验分支改用两者，保留原有「对方未提供 TLS 证书」与 verifyLocalSendSelfSignedCert 校验语义",
+            "测试与范围：新增 lanTempTlsErrorDetail0822ForTest 与 lanTempTlsErrorDetail0822ForTestHook（10 项：mismatch_contains_expected、mismatch_contains_actual、mismatch_reason_phrase、mismatch_normalizes_separators_and_case、mismatch_missing_expected_unknown、mismatch_missing_actual_unknown、mismatch_both_missing_unknown、invalid_keeps_reason、invalid_blank_fallback、invalid_trims_reason）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.821",
         title: "JSON 响应去除 charset",
         body: [

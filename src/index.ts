@@ -706,6 +706,7 @@ import {
     lanTempV2V3Envelope0764ForTest,
     lanTempV3RegisterWire0763ForTest,
     lanTempJsonContentType0821ForTest,
+    lanTempTlsErrorDetail0822ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15502,6 +15503,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const h = await lanTempJsonContentType0821ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks.slice() : [];
         checks.push({name: "sync_json_content_type_bare", ok: LAN_SYNC_JSON_CONTENT_TYPE === "application/json" && !/charset/i.test(LAN_SYNC_JSON_CONTENT_TYPE), detail: LAN_SYNC_JSON_CONTENT_TYPE});
+        return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
+    }
+    async lanTempTlsErrorDetail0822ForTestHook(): Promise<any> {
+        /** 测试用：0.6.822 LocalSend 275b399e 互传 TLS 证书校验错误保留具体原因与期望/实际指纹。 */
+        const h = await lanTempTlsErrorDetail0822ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
     }
     async lanSyncIgnorePathPlatform0801ForTestHook(): Promise<any> {

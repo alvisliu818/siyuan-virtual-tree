@@ -16989,6 +16989,46 @@ export function lanTempJsonContentType0821ForTest(): any {
     return {ok: checks.length === 9 && checks.every(c => c.ok), checks};
 }
 
+/** 0.6.822：证书无效错误保留底层具体原因（参考 LocalSend 275b399e：TLS 拒绝原因不能被吞成通用握手失败）。 */
+export function formatLocalSendTlsInvalidCertMessage(reasonRaw: unknown): string {
+    const reason = String(reasonRaw ?? "").trim().slice(0, 200) || "未知原因";
+    return `对方证书无效：${reason}`;
+}
+
+/** 0.6.822：证书指纹不匹配错误带上期望与实际的规范化 SHA-256 指纹（参考 LocalSend 275b399e 校验器错误原因透传）。 */
+export function formatLocalSendTlsFingerprintMismatchMessage(expectedRaw: unknown, actualRaw: unknown): string {
+    const norm = (v: unknown): string => String(v ?? "").replace(/[^0-9a-f]/gi, "").toUpperCase() || "未知";
+    return `对方证书指纹不匹配（期望 ${norm(expectedRaw)}，实际 ${norm(actualRaw)}）`;
+}
+
+/** 测试用：0.6.822 互传 TLS 证书校验错误保留具体原因与期望/实际指纹。 */
+export function lanTempTlsErrorDetail0822ForTest(): any {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    try {
+        const msg = formatLocalSendTlsFingerprintMismatchMessage("AA:BB:CC".replace(/:/g, ""), "dd:ee:ff");
+        rec("mismatch_contains_expected", msg.includes("期望 AABBCC"), msg);
+        rec("mismatch_contains_actual", msg.includes("实际 DDEEFF"), msg);
+        rec("mismatch_reason_phrase", msg.includes("指纹不匹配"), msg);
+        rec("mismatch_normalizes_separators_and_case", !msg.includes("dd:ee:ff") && msg.includes("DDEEFF"), msg);
+        const noExpected = formatLocalSendTlsFingerprintMismatchMessage("", "ff");
+        rec("mismatch_missing_expected_unknown", noExpected.includes("期望 未知") && noExpected.includes("实际 FF"), noExpected);
+        const noActual = formatLocalSendTlsFingerprintMismatchMessage("aa", null);
+        rec("mismatch_missing_actual_unknown", noActual.includes("期望 AA") && noActual.includes("实际 未知"), noActual);
+        const bothNone = formatLocalSendTlsFingerprintMismatchMessage(undefined, "");
+        rec("mismatch_both_missing_unknown", bothNone.includes("期望 未知") && bothNone.includes("实际 未知"), bothNone);
+        const invalid = formatLocalSendTlsInvalidCertMessage("证书不在有效期内");
+        rec("invalid_keeps_reason", invalid === "对方证书无效：证书不在有效期内", invalid);
+        const blank = formatLocalSendTlsInvalidCertMessage("   ");
+        rec("invalid_blank_fallback", blank === "对方证书无效：未知原因", blank);
+        const trimmed = formatLocalSendTlsInvalidCertMessage("  证书自签名无效  ");
+        rec("invalid_trims_reason", trimmed === "对方证书无效：证书自签名无效", trimmed);
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
 function writeLocalSendWebJson(res: any, status: number, payload: Record<string, any>, extraHeaders: Record<string, string> = {}): void {
     const body = JSON.stringify(withLocalSendErrorMessage(status, payload));
     try {
@@ -19676,10 +19716,10 @@ async function openLocalSendTlsSocket(
                 const peer = socket.getPeerCertificate?.(true);
                 if (!peer?.raw) throw new Error("对方未提供 TLS 证书");
                 const checked = verifyLocalSendSelfSignedCert(peer.raw);
-                if (!checked.ok || !checked.fingerprint) throw new Error(`对方证书无效：${checked.error || "未知原因"}`);
+                if (!checked.ok || !checked.fingerprint) throw new Error(formatLocalSendTlsInvalidCertMessage(checked.error));
                 const verifiedFingerprint = checked.fingerprint;
                 const expected = String(expectedFingerprint || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
-                if (expected && expected !== verifiedFingerprint) throw new Error("对方证书指纹不匹配");
+                if (expected && expected !== verifiedFingerprint) throw new Error(formatLocalSendTlsFingerprintMismatchMessage(expected, verifiedFingerprint));
                 finish(() => resolve({socket: socket, fingerprint: verifiedFingerprint}));
                 // 交由 HTTP 客户端接管后保持一个空错误监听，避免延时错误触发未捕获异常
                 socket.on("error", () => undefined);
