@@ -2203,7 +2203,9 @@ function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
     let lineNo = 0;
     for (const rawLine of String(raw || "").split(/\r?\n/)) {
         lineNo++;
-        const original = rawLine.trim();
+        // 与 parseIgnoreFile 的 strings.TrimSpace 对齐：只裁剪 Go unicode.White_Space，不裁剪 UTF-8 BOM。
+        // 旧实现用 JavaScript trim 会删掉 BOM，使已经由 inspectLanStignore 保留的 BOM 在真正匹配阶段再次丢失。
+        const original = trimStignoreGoSpace(rawLine);
         // 规则文本保留 original 供展示；实际编译前按系统原生 Unicode 形式归一（605fd6d72）。
         let line = normalizeLanIgnoreUnicode(original);
         if (!line || line.startsWith("//")) continue;
@@ -2231,7 +2233,8 @@ function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
                 break;
             }
         }
-        line = line.trim();
+        // 与 Syncthing parseLine 对齐：前缀剥离后不再 TrimSpace，保留 `! foo` 中模式前导空白；
+        // 文件读取阶段已在整行两端裁剪过 Go 空白，这里再次裁剪会误删 BOM 或前缀后的有效空格。
         if (!line) continue;
         // 参考 Syncthing b8a255cc9：模式恰好为 "**/" 时只按目录模式匹配目录本身，
         // 不再按目录尾斜杠剥离后展开成无尾斜杠的 "**"（否则 !**/ 会把普通文件也误取消忽略）。
@@ -30590,4 +30593,86 @@ export async function lanSyncStignoreScannerBounds0789ForTest(): Promise<any> {
         rec("unexpected_error", false, String(e?.stack || e));
     }
     return {ok: checks.length === 11 && checks.every(c => c.ok), checks};
+}
+/** 0.6.790：对齐 Syncthing parseIgnoreFile/parseLine 的文本预处理在匹配器侧的行为：
+ *  Go strings.TrimSpace 只裁剪 unicode.White_Space、不裁剪 UTF-8 BOM；前缀剥离后不再裁剪，保留 `! foo` 的前导空格。 */
+export async function lanSyncIgnoreMatcherText0790ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    try {
+        {
+            const m = compileSyncthingIgnore("\uFEFFsecret.txt");
+            rec("bom_literal_pattern_matches_only_with_marker",
+                m("secret.txt") === false && m("\uFEFFsecret.txt") === true,
+                {plain: m("secret.txt"), marked: m("\uFEFFsecret.txt")});
+        }
+        {
+            const m = compileSyncthingIgnore("\uFEFF!secret.txt");
+            rec("bom_negation_prefix_not_recognized",
+                m("secret.txt") === false && m("!secret.txt") === false && m("\uFEFF!secret.txt") === true,
+                {plain: m("secret.txt"), bang: m("!secret.txt"), marked: m("\uFEFF!secret.txt")});
+        }
+        {
+            const m = compileSyncthingIgnore("\uFEFF(?i)secret.txt");
+            rec("bom_case_fold_prefix_not_recognized",
+                m("SECRET.TXT") === false && m("\uFEFF(?i)secret.txt") === true,
+                {upper: m("SECRET.TXT"), literal: m("\uFEFF(?i)secret.txt")});
+        }
+        {
+            const raw = "\uFEFF//comment";
+            const m = compileSyncthingIgnore(raw);
+            const sums = listLanIgnoreRuleSummaries(raw);
+            rec("bom_comment_kept_as_literal_pattern",
+                m("//comment") === false && sums.length === 1 && sums[0].raw === raw,
+                {plain: m("//comment"), summaries: sums});
+        }
+        {
+            const raw = "\uFEFF#include extra";
+            const m = compileSyncthingIgnore(raw);
+            const sums = listLanIgnoreRuleSummaries(raw);
+            rec("bom_include_directive_becomes_literal_rule",
+                m("extra") === false && m(raw) === true && sums.length === 1 && sums[0].raw === raw,
+                {extra: m("extra"), marked: m(raw), summaries: sums});
+        }
+        {
+            const m = compileSyncthingIgnore("a.tmp\n! a.tmp");
+            rec("negation_space_after_prefix_preserved",
+                m("a.tmp") === true && m(" a.tmp") === false,
+                {ignoredPlain: m("a.tmp"), ignoredSpaced: m(" a.tmp")});
+        }
+        {
+            const m = compileSyncthingIgnore("\u00A0secret-nbsp.txt\u00A0\n\u3000wide.txt\u3000");
+            rec("go_space_nbsp_and_ideographic_trimmed",
+                m("secret-nbsp.txt") === true && m("wide.txt") === true,
+                {nbsp: m("secret-nbsp.txt"), wide: m("wide.txt")});
+        }
+        {
+            const raw = "\uFEFF  secret-space.txt  ";
+            const m = compileSyncthingIgnore(raw);
+            const sums = listLanIgnoreRuleSummaries(raw);
+            rec("bom_leading_space_kept_trailing_trimmed",
+                m("secret-space.txt") === false && m("  secret-space.txt") === false && m("\uFEFF  secret-space.txt") === true
+                && sums.length === 1 && sums[0].raw === "\uFEFF  secret-space.txt",
+                {plain: m("secret-space.txt"), spaced: m("  secret-space.txt"), marked: m("\uFEFF  secret-space.txt"), summaries: sums});
+        }
+        {
+            const m = compileSyncthingIgnore("*.log\n!keep.log\n(?i)README.MD");
+            const ins = inspectLanIgnorePath("*.log\n!keep.log\n(?i)README.MD", "readme.md");
+            rec("plain_negation_and_case_fold_still_work",
+                m("x.log") === true && m("keep.log") === false && m("readme.md") === true
+                && ins.ignored === true && ins.matched?.raw === "(?i)README.MD",
+                {log: m("x.log"), keep: m("keep.log"), readme: m("readme.md"), ins});
+        }
+        {
+            const raw = "// comment\n#escape=\\\n#include extra\n*.tmp";
+            const sums = listLanIgnoreRuleSummaries(raw);
+            const m = compileSyncthingIgnore(raw);
+            rec("plain_directives_still_skipped_in_summaries",
+                sums.length === 1 && sums[0].raw === "*.tmp" && m("x.tmp") === true && m("x.bin") === false,
+                {summaries: sums, tmp: m("x.tmp"), bin: m("x.bin")});
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
 }

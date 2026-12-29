@@ -400,6 +400,7 @@ import {lanSyncStignoreIncludeDelimiter0786ForTest} from "./api/lan-sync";
 import {lanSyncStignoreIncludePlatformSeparator0787ForTest} from "./api/lan-sync";
 import {lanSyncStignoreFollowSymlinkRoot0788ForTest} from "./api/lan-sync";
 import {lanSyncStignoreScannerBounds0789ForTest} from "./api/lan-sync";
+import {lanSyncIgnoreMatcherText0790ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
 import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
@@ -15329,6 +15330,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const map = await lanTempLocalSendJsonDepth0784ForTest();
         const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
         return {ok: checks.length === 10 && checks.every(c => c.pass), checks};
+    }
+    async lanSyncIgnoreMatcherText0790ForTestHook(): Promise<any> {
+        /** 测试用：0.6.790 忽略规则匹配器侧 Go TrimSpace/BOM 与前缀后空白语义。 */
+        const h = await lanSyncIgnoreMatcherText0790ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
     }
     async lanSyncStignoreScannerBounds0789ForTestHook(): Promise<any> {
         /** 测试用：0.6.789 `.stignore` Scanner 64 KiB 行上限、EOF 边界、UTF-8 BOM 与 Go TrimSpace 语义。 */

@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.790",
+        title: "忽略规则匹配器保留 BOM 与 Go 空白语义",
+        body: [
+            "- 参考 Syncthing lib/ignore/ignore.go 的 parseIgnoreFile 与 parseLine：整行只调用 Go strings.TrimSpace（只裁剪 unicode.White_Space，不裁剪 UTF-8 BOM），! / (?i) / (?d) 前缀剥离后不再裁剪模式；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 无新增可迁移代码提交",
+            "- 修复：compileLanIgnoreRules 整行预处理由 JavaScript trim 改为 trimStignoreGoSpace，并移除前缀剥离后的 line.trim()；修复 0.6.789 在 inspectLanStignore 保留的 BOM 进入真实匹配器后再次被删除、导致 BOM 开头的首条规则/! 取反/(?i)/(?d)/注释/#include 被误当作普通指令或前缀的问题，同时保留 `! a.tmp` 前缀后的前导空格（上游模式为含前导空格的 ` a.tmp`）",
+            "- 行为保持：NBSP（U+00A0）、全角空格（U+3000）等 Go 空白仍按 TrimSpace 裁剪；普通 ! 取反、(?i) 大小写折叠、(?d)、注释、#escape/#include 摘要跳过、glob/字符类/备选与忽略匹配等既有语义不变",
+            "- 测试钩子：新增 lanSyncIgnoreMatcherText0790ForTestHook（两端共用 10 项：bom_literal_pattern_matches_only_with_marker、bom_negation_prefix_not_recognized、bom_case_fold_prefix_not_recognized、bom_comment_kept_as_literal_pattern、bom_include_directive_becomes_literal_rule、negation_space_after_prefix_preserved、go_space_nbsp_and_ideographic_trimmed、bom_leading_space_kept_trailing_trimmed、plain_negation_and_case_fold_still_work、plain_directives_still_skipped_in_summaries）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.789",
         title: "忽略规则逐行扫描边界与 BOM 语义",
         body: [
