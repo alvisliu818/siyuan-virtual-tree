@@ -255,6 +255,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.815",
+        title: "路径与忽略规则 Unicode 规范化对齐 Go 表",
+        body: [
+            "参考 Syncthing lib/fs/folding.go 的 normalize/NFC 路径与 golang.org/x/text/unicode/norm（Go 1.26.4 本地模块表）：当前 V8 的 Unicode 表较新，直接 String.prototype.normalize 与 Syncthing 在三类字符上不一致——20 个较新预组合字符（U+105C9/105E4、U+11383/11385/1138E/11391、U+113C5/113C7/113C8、U+16121–16128、U+16D68–16D6A）Go 保持原子不分解且不会由组件合成，JS 会分解/合成；57 个较新组合标记在 Go 中为未知 ccc=0 起始符而 JS 按新组合类重排；这些预组合字符的 6 个基字符（U+105D2/105DA、U+11382/11384/1138B/11390）在 Go 中没有合成关系；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc 无新增可迁移代码提交",
+            "审计：逐个比对全部 1,112,064 个 Unicode 标量码点，单码点 NFC/NFD 有 20 处差异；用全部 2,543 个 JS 组合标记探测得到 57 个 ccc/重排差异；对 62,000 条多字符组合与 30,000 条含差异字符/基字符/PUA 的随机字符串对 Go norm.NFC/NFD oracle 差分，修复前在 105D2+0307 合成 105C9、105C9 被 NFD 分解、105D2+0316+0307 顺序错误、a+1AE3+0301 重排、113C2+113C2 合成 113C5 等场景均与 Go 不同",
+            "实现：src/api/lan-sync.ts 新增 lanSyncGoUnicodeNormalize(text, form)：用私有区占位序列（ESC U+E000 输入转义加倍，占位码 U+E001+i）保护全部 20 个预组合字符、57 个组合标记与 6 个基字符后调用 JS normalize，NFC 下把 JS 由普通组件新合成的预组合字符拆回规范分解序列，再还原占位符；占位序列对用户输入的 U+E000/U+E001 等私有区字符完全可逆不冲突",
+            "接入：lanSyncFoldPath 的两次 NFC、normalizeLanIgnoreUnicode 的平台原生 NFC/NFD、扫描自动规范化 autoNormalize 的条目名归一全部改用该 Go 兼容封装；原有 µ→μ 与 55 个较新大小写码点保持原样逻辑不变，常规字符/组合字符/Hangul/旧预组合字符行为不变，仅修正与 Go 表不一致的上述字符",
+            "测试钩子与验证：新增 lanSyncGoUnicode0815ForTestHook（两端各 10 项：new_precomposed_char_stays_atomic、new_component_pair_not_composed、dotted_new_base_stays_decomposed_in_canonical_order、divergent_mark_treated_as_go_starter、multiple_new_precomposed_chars_stay_atomic、legacy_and_hangul_normalization_preserved、literal_pua_escape_and_placeholder_preserved、escaped_protected_chars_mix_roundtrip、path_fold_uses_go_normalization_tables、ignore_unicode_native_forms_use_go_tables）；实际源码提取实现对全部 1,112,064 单码点 NFC/NFD、62,000 多字符、30,000 随机字符串对 Go oracle 均 0 差异，lanSyncFoldPath 25,001 条随机字符串对 Go fs.UnicodeLowercaseNormalized 0 差异；全部改动并入现有 src/，未新增模块目录或独立插件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.814",
         title: "扩展属性过滤器非空条目默认拒绝语义对齐",
         body: [

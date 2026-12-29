@@ -2048,6 +2048,103 @@ function ensureDiskSpace(dir: string, needBytes: number, where: string, marginBy
 }
 
 /**
+ * 与 Syncthing 使用的 Go golang.org/x/text/unicode/norm 表保持一致的 Unicode 规范化。
+ * 当前 V8 的 Unicode 表更新，直接使用 String.prototype.normalize 会与 Syncthing 产生三类差异：
+ * 1. 20 个较新预组合字符在 Go 中保持原子不分解，JS 会分解（反向 JS 也会由组件合成）；
+ * 2. 57 个较新组合标记在 Go 中是未知字符（ccc=0 起始符），JS 会按新组合类重排；
+ * 3. 这些预组合字符的 6 个基字符在 Go 中不存在任何合成关系，需防止 JS 把 "基字符+组合符" 合成新字符。
+ * 这里用私有区占位符（ESC 转义，输入中的同码点转义加倍）保护上述码点，调用 JS normalize 后再还原；
+ * 对 JS 由普通组件合成出的预组合字符按 Go 语义拆回规范分解序列。其余码点行为与 Go 完全一致。
+ */
+const LAN_SYNC_GO_NORM_DIVERGENT_COMPOSED = [
+    0x105c9, 0x105e4, 0x11383, 0x11385, 0x1138e, 0x11391, 0x113c5, 0x113c7,
+    0x113c8, 0x16121, 0x16122, 0x16123, 0x16124, 0x16125, 0x16126, 0x16127,
+    0x16128, 0x16d68, 0x16d69, 0x16d6a,
+];
+const LAN_SYNC_GO_NORM_DIVERGENT_MARKS = [
+    0x897, 0x1acf, 0x1ad0, 0x1ad1, 0x1ad2, 0x1ad3, 0x1ad4, 0x1ad5, 0x1ad6,
+    0x1ad7, 0x1ad8, 0x1ad9, 0x1ada, 0x1adb, 0x1adc, 0x1add, 0x1ae0, 0x1ae1,
+    0x1ae2, 0x1ae3, 0x1ae4, 0x1ae5, 0x1ae6, 0x1ae7, 0x1ae8, 0x1ae9, 0x1aea,
+    0x1aeb, 0x10d69, 0x10d6a, 0x10d6b, 0x10d6c, 0x10d6d, 0x10efa, 0x10efb,
+    0x113c5, 0x113c7, 0x113c8, 0x113ce, 0x113cf, 0x113d0, 0x16121, 0x16122,
+    0x16123, 0x16124, 0x16125, 0x16126, 0x16127, 0x16128, 0x1612f, 0x1e5ee,
+    0x1e5ef, 0x1e6e3, 0x1e6e6, 0x1e6ee, 0x1e6ef, 0x1e6f5,
+];
+const LAN_SYNC_GO_NORM_DIVERGENT_BASES = [0x105d2, 0x105da, 0x11382, 0x11384, 0x1138b, 0x11390];
+const LAN_SYNC_GO_NORM_PROTECTED_CHARS = Array.from(new Set([
+    ...LAN_SYNC_GO_NORM_DIVERGENT_COMPOSED,
+    ...LAN_SYNC_GO_NORM_DIVERGENT_MARKS,
+    ...LAN_SYNC_GO_NORM_DIVERGENT_BASES,
+])).map(cp => String.fromCodePoint(cp));
+const LAN_SYNC_GO_NORM_PROTECTED_INDEX = new Map<number, number>(
+    LAN_SYNC_GO_NORM_PROTECTED_CHARS.map((ch, i) => [ch.codePointAt(0) || 0, i]),
+);
+const LAN_SYNC_GO_NORM_COMPOSED_SET = new Set<number>(LAN_SYNC_GO_NORM_DIVERGENT_COMPOSED);
+const LAN_SYNC_GO_NORM_ESCAPE = "\uE000";
+const LAN_SYNC_GO_NORM_PLACEHOLDER_BASE = 0xE001;
+
+function encodeLanSyncGoNorm(text: string): string {
+    let out = "";
+    for (const ch of text) {
+        const cp = ch.codePointAt(0) || 0;
+        if (cp === 0xE000) {
+            out += LAN_SYNC_GO_NORM_ESCAPE + LAN_SYNC_GO_NORM_ESCAPE;
+            continue;
+        }
+        const idx = LAN_SYNC_GO_NORM_PROTECTED_INDEX.get(cp);
+        if (idx !== undefined) {
+            out += LAN_SYNC_GO_NORM_ESCAPE + String.fromCharCode(LAN_SYNC_GO_NORM_PLACEHOLDER_BASE + idx);
+            continue;
+        }
+        out += ch;
+    }
+    return out;
+}
+
+function decodeLanSyncGoNorm(text: string): string {
+    const chars = Array.from(text);
+    let out = "";
+    for (let i = 0; i < chars.length; i++) {
+        const ch = chars[i];
+        if (ch !== LAN_SYNC_GO_NORM_ESCAPE) {
+            out += ch;
+            continue;
+        }
+        const next = chars[i + 1];
+        if (next === LAN_SYNC_GO_NORM_ESCAPE) {
+            out += LAN_SYNC_GO_NORM_ESCAPE;
+            i++;
+            continue;
+        }
+        const idx = next ? (next.codePointAt(0) || 0) - LAN_SYNC_GO_NORM_PLACEHOLDER_BASE : -1;
+        if (next && idx >= 0 && idx < LAN_SYNC_GO_NORM_PROTECTED_CHARS.length) {
+            out += LAN_SYNC_GO_NORM_PROTECTED_CHARS[idx];
+            i++;
+            continue;
+        }
+        out += ch;
+    }
+    return out;
+}
+
+export function lanSyncGoUnicodeNormalize(text: string, form: "NFC" | "NFD" = "NFC"): string {
+    const raw = String(text ?? "");
+    if (!raw) return "";
+    let normalized = encodeLanSyncGoNorm(raw).normalize(form);
+    if (form === "NFC") {
+        // 输入中的新预组合字符已被占位保护，这里只会遇到 JS 由组件新合成的字符：
+        // 按 Go 表它们不存在合成关系，应保持规范分解后的组件序列。
+        let fixed = "";
+        for (const ch of normalized) {
+            const cp = ch.codePointAt(0) || 0;
+            fixed += LAN_SYNC_GO_NORM_COMPOSED_SET.has(cp) ? ch.normalize("NFD") : ch;
+        }
+        normalized = fixed;
+    }
+    return decodeLanSyncGoNorm(normalized);
+}
+
+/**
  * 同步路径 Unicode 折叠（参考 Syncthing lib/fs.folding_test.go 的 toLowerUnicode，
  * 以及 `fix(fs): fold NFC and NFD forms of dotted capital I identically`）：
  * 先 NFC 合并组合字符，再逐码点按「大写后小写」折叠，使 `İ` / `I\u0307` / `i` 等
@@ -2068,7 +2165,7 @@ export function lanSyncFoldPath(text: string): string {
         if (code >= 65 && code <= 90) hasUpper = true;
     }
     if (ascii) return hasUpper ? raw.replace(/[A-Z]/g, ch => String.fromCharCode(ch.charCodeAt(0) + 32)) : raw;
-    const nfc = raw.normalize("NFC");
+    const nfc = lanSyncGoUnicodeNormalize(raw, "NFC");
     let out = "";
     for (const ch of nfc) {
         const cp = ch.codePointAt(0) || 0;
@@ -2106,7 +2203,7 @@ export function lanSyncFoldPath(text: string): string {
         const folded = Array.from(upperChars[0].toLowerCase());
         out += folded.length === 1 ? folded[0] : lower;
     }
-    return out.normalize("NFC");
+    return lanSyncGoUnicodeNormalize(out, "NFC");
 }
 
 /**
@@ -2124,7 +2221,7 @@ export function normalizeLanIgnoreUnicode(value: unknown, platform?: string): st
         try { p = String((globalThis as any)?.process?.platform || "").toLowerCase(); } catch { p = ""; }
     }
     try {
-        return (p === "darwin" || p === "ios") ? s.normalize("NFD") : s.normalize("NFC");
+        return lanSyncGoUnicodeNormalize(s, (p === "darwin" || p === "ios") ? "NFD" : "NFC");
     } catch {
         return s;
     }
@@ -9096,7 +9193,7 @@ async function walkFilesAsync(
         let normalizedName = entryName;
         if (autoNormalize && !isSymlink && entryName) {
             const platform = String((globalThis as any).process?.platform || "");
-            const normalized = platform === "darwin" ? entryName.normalize("NFD") : entryName.normalize("NFC");
+            const normalized = platform === "darwin" ? lanSyncGoUnicodeNormalize(entryName, "NFD") : lanSyncGoUnicodeNormalize(entryName, "NFC");
             if (normalized) normalizedName = normalized;
         }
         const candidateRel = rel ? rel + "/" + normalizedName : normalizedName;
@@ -35357,6 +35454,87 @@ export function lanSyncXattrFilterEntries0814ForTest(): any {
                 r.len === 1 && r.first?.match === "x" && r.first?.permit === false
                 && r.malformedStillNotCount === true
                 && r.defaults[0] === 1024 && r.defaults[1] === 4096, r);
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+/** 测试用：0.6.815 Go x/text Unicode NFC/NFD 规范化表差异对齐
+ *  （20 个较新预组合字符、57 个较新组合标记、6 个新预组合基字符与 PUA 占位转义）。 */
+export function lanSyncGoUnicode0815ForTest(): any {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const nfc = (s: string): string => lanSyncGoUnicodeNormalize(s, "NFC");
+    const nfd = (s: string): string => lanSyncGoUnicodeNormalize(s, "NFD");
+    try {
+        {
+            const c = String.fromCodePoint(0x105c9);
+            const r = {nfc: nfc(c), nfd: nfd(c)};
+            rec("new_precomposed_char_stays_atomic", r.nfc === c && r.nfd === c, r);
+        }
+        {
+            const a = String.fromCodePoint(0x113c2, 0x113c2);
+            const b = String.fromCodePoint(0x113c2, 0x113c9);
+            const r = {a: nfc(a), b: nfc(b)};
+            rec("new_component_pair_not_composed", r.a === a && r.b === b, r);
+        }
+        {
+            const base = String.fromCodePoint(0x105d2);
+            const ordered = base + "\u0316\u0307";
+            const direct = base + "\u0307";
+            const r = {ordered: nfc(ordered), direct: nfc(direct)};
+            rec("dotted_new_base_stays_decomposed_in_canonical_order",
+                r.ordered === ordered && r.direct === direct, r);
+        }
+        {
+            const m = String.fromCodePoint(0x1ae3);
+            const s1 = "a" + m + "\u0301";
+            const s2 = "a\u0301" + m;
+            const r = {nfc1: nfc(s1), nfd1: nfd(s1), nfc2: nfc(s2)};
+            rec("divergent_mark_treated_as_go_starter",
+                r.nfc1 === s1 && r.nfd1 === s1 && r.nfc2 === "\u00e1" + m, r);
+        }
+        {
+            const s = String.fromCodePoint(0x113c5, 0x16121, 0x16d68);
+            const r = {nfc: nfc(s), nfd: nfd(s)};
+            rec("multiple_new_precomposed_chars_stay_atomic", r.nfc === s && r.nfd === s, r);
+        }
+        {
+            const r = {nfd: nfd("\u00e9"), nfc: nfc("e\u0301"), hangul: nfc("\u1100\u1161")};
+            rec("legacy_and_hangul_normalization_preserved",
+                r.nfd === "e\u0301" && r.nfc === "\u00e9" && r.hangul === "\uac00", r);
+        }
+        {
+            const s = "\uE000\uE001\uE000\uE002a";
+            const r = {nfc: nfc(s), nfd: nfd(s)};
+            rec("literal_pua_escape_and_placeholder_preserved", r.nfc === s && r.nfd === s, r);
+        }
+        {
+            const d = String.fromCodePoint(0x105c9);
+            const s = "\uE000" + d + "\u0307\uE000";
+            const r = {nfc: nfc(s), nfd: nfd(s)};
+            rec("escaped_protected_chars_mix_roundtrip", r.nfc === s && r.nfd === s, r);
+        }
+        {
+            const base = String.fromCodePoint(0x105d2);
+            const pair = String.fromCodePoint(0x113c2, 0x113c2);
+            const r = {fold: lanSyncFoldPath(base + "\u0307.TXT"), pair: lanSyncFoldPath(pair + "Ä")};
+            rec("path_fold_uses_go_normalization_tables",
+                r.fold === base + "\u0307.txt" && r.pair === pair + "ä", r);
+        }
+        {
+            const d = String.fromCodePoint(0x105c9);
+            const base = String.fromCodePoint(0x105d2);
+            const pair = String.fromCodePoint(0x113c2, 0x113c2);
+            const r = {
+                darwin: normalizeLanIgnoreUnicode(d, "darwin"),
+                win: normalizeLanIgnoreUnicode(base + "\u0307", "win32"),
+                linux: normalizeLanIgnoreUnicode(pair, "linux"),
+            };
+            rec("ignore_unicode_native_forms_use_go_tables",
+                r.darwin === d && r.win === base + "\u0307" && r.linux === pair, r);
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));
