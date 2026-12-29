@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.808",
+        title: "忽略规则 calmh/glob 通配编译语义对齐（Super 中间段与 PrefixSuffix 重叠）",
+        body: [
+            "- 参考 Syncthing 使用的 calmh/glob（lexer 任意位置连续 `**` 为 Super，后跟 `/` 是普通 Text；compiler.optimizeMatcher 将 Text+Super+Text 优化为 PrefixSuffix 独立前后缀匹配且允许重叠；glueMatchersAsEvery 合并连续 Super；Super+Any 无法 glue 时 BTree(Super, nil, Any) 要求至少一个任意字符）；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc 无新增可迁移代码提交",
+            "- 实现：src/api/lan-sync.ts 新增 `stignoreGlobSimplePrefixSuffix` 识别「字面文本 + 连续偶数个 `*`（合并为单个 Super）+ 字面文本」并输出允许前后缀重叠的正则；`globToRegExpSource` 删除原先把中间 `**/` 吞成 `(?:.*/)?` 的分支（任意 `**` 不再吞后随 `/`，修复 `a/**/b/**` 误命中 `a/b/c`、`**/a/**/b` 误命中 `x/a/b` 等过度忽略），按连续 `*` 数量输出：`[^/]*`（单个 `*`）、`[\\s\\S]*`（偶数个 `*` 合并 Super）、`[\\s\\S]+`（奇数个 `>=3` 为 Super+Any 至少一字符，后接 `?` 时由 Single 保证最小长度）",
+            "- 行为与兼容：`a/**/b` 继续命中 `a/b`、`a/x/b`、`a/x/y/b`（PrefixSuffix 重叠）但不命中 `a/b/c`、`a/xb`、`x/a/b`；`a/**/b/**` 只命中真实中间段后的子路径；`**/a/**/b` 原始规则只命中 `x/a/x/b`，现有 parseIgnoreFile 开头 `**/` 补充规则语义保留；`a****b` 等同 `a**b` 命中 `ab` 并支持同字符前缀后缀重叠 `a****a` 命中 `a`；`a***b` 不命中 `ab`、`***b` 不命中 `a`/`b`；普通 `*`、`?`、字符类、花括号、转义、`(?d)`、`(?i)`、`!` 取反、`#include`/`#escape`、解析错误原子清空与平台 Unicode/大小写语义全部保持",
+            "- 测试钩子：新增 `lanSyncIgnoreGlobstar0808ForTestHook`（两端各 10 项：mid_globstar_prefix_suffix_overlap、trailing_globstar_requires_real_segment、leading_globstar_not_zero_folder_for_mid、mid_globstar_prefix_suffix_long_suffix、mid_globstar_followed_by_single_star、double_super_glues_to_single_prefix_suffix、super_plus_any_requires_one_char、super_any_and_single_min_length、super_any_before_literal_slash、leading_suffix_and_trailing_prefix_standard）；另以本机 Go 1.26.4 + Syncthing ignore oracle 对 2798 个通配模式×345 条路径做差分核对无剩余语义差异",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.807",
         title: "忽略规则原生 Unicode 归一 iOS NFD 与平台透传语义对齐",
         body: [

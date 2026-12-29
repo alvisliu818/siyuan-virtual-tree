@@ -2226,8 +2226,56 @@ export interface LanIgnorePathMatch {
     deletable: boolean;
 }
 
+function stignoreGlobSimplePrefixSuffix(pattern: string): {prefix: string; suffix: string} | null {
+    // 仅识别「字面文本 + ** + 字面文本」且两端都非空的简单模式；任何其它元字符都会让编译器保留
+    // BTree/AnyOf 等结构，其语言与普通正则翻译一致（Super=.*，Any=[^/]*，Single=[^/]）。
+    let text = "";
+    const parts: string[] = [];
+    let supers = 0;
+    for (let i = 0; i < pattern.length; ) {
+        const ch = pattern[i];
+        if (ch === "\\") {
+            if (i + 1 < pattern.length) {
+                const cp = pattern.codePointAt(i + 1);
+                const rune = cp === undefined ? pattern[i + 1] : String.fromCodePoint(cp);
+                text += rune;
+                i += 1 + rune.length;
+            } else {
+                i++;
+            }
+            continue;
+        }
+        if (ch === "*") {
+            let j = i;
+            while (pattern[j] === "*") j++;
+            const stars = j - i;
+            if (stars < 2 || stars % 2 === 1) return null;
+            // 连续两两配对的 ** 会被 compiler.minimizeMatchers 通过 glueMatchersAsEvery 合并成单个 Super，
+            // 因此 a****b 与 a**b 同样落入 PrefixSuffix(prefix, suffix) 的前后缀独立匹配优化。
+            parts.push(text);
+            text = "";
+            supers++;
+            i = j;
+            continue;
+        }
+        if (ch === "?" || ch === "[" || ch === "{") return null;
+        text += ch;
+        i++;
+    }
+    parts.push(text);
+    if (supers !== 1 || parts.length !== 2 || !parts[0] || !parts[1]) return null;
+    return {prefix: parts[0], suffix: parts[1]};
+}
+
 function globToRegExpSource(pattern: string): string {
     const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // 对齐 calmh/glob compiler.optimizeMatcher：当模式 AST 只剩「静态 Text + Super(**) + 静态 Text」时，
+    // 编译结果为 match.PrefixSuffix(prefix, suffix)，只分别检查 HasPrefix/HasSuffix，允许前后缀重叠。
+    // 例如 a/**/b 匹配 a/b（前缀 a/ 与后缀 /b 在斜杠处重叠），而普通正则 a/.*/b 会要求额外的斜杠而漏掉。
+    const prefixSuffix = stignoreGlobSimplePrefixSuffix(pattern);
+    if (prefixSuffix) {
+        return "(?=" + escapeRegex(prefixSuffix.prefix) + ")(?=[\\s\\S]*" + escapeRegex(prefixSuffix.suffix) + "$)[\\s\\S]*";
+    }
     // 对齐 gobwas/glob 的 lexer + ast parser：
     // - { 开启 AnyOf（内含一个空 Pattern 子节点），位于 AnyOf 内部的 , 切分同级备选，} 结束当前 AnyOf 并回到外层；
     // - 未闭合的 { 在 EOF 时按已收集的备选结束；单个备选仍是分组而非字面花括号（{a} 匹配 a）；
@@ -2246,20 +2294,22 @@ function globToRegExpSource(pattern: string): string {
     for (let i = 0; i < pattern.length; i++) {
         const ch = pattern[i];
         if (ch === "*") {
-            if (pattern[i + 1] === "*") {
-                i++;
-                if (pattern[i + 1] === "/") {
-                    // 对齐 gobwas/glob：位于模式开头的 "**/" 必须匹配至少一个目录分隔符
-                    // （"**/" 自身不匹配 "b"，由 parseLine 额外生成无前缀的 "b" 形式覆盖顶层）；
-                    // 出现在模式中部的 "**/" 允许零层或多层目录（"a/**/b" 匹配 "a/b"）。
-                    emit(i === 1 ? ".*/" : "(?:.*/)?");
-                    i++;
-                } else {
-                    emit(".*");
-                }
-            } else {
+            let stars = 1;
+            while (pattern[i + stars] === "*") stars++;
+            if (stars === 1) {
                 emit("[^/]*");
+            } else if (stars % 2 === 0) {
+                // 对齐 calmh/glob lexer + compiler.minimizeMatchers：连续偶数个 * 全部配对成 Super，
+                // 并被 glueMatchersAsEvery 合并为单个 Super，匹配任意字符（含目录分隔符）。
+                emit("[\\s\\S]*");
+            } else {
+                // 连续奇数个（>=3）* 为 Super 加末尾一个 Any；二者分隔符集合不同无法 glue，
+                // compileMatchers 会生成 BTree(Super, nil, Any)，Match 循环要求 Super 至少消费到一次
+                // （空串不会进入循环），等价于至少一个任意字符。若紧跟 ?，该 Single 已要求至少一个
+                // 非分隔符字符，Any 的空匹配不会再放宽整体最小长度，按普通 Super 输出即可。
+                emit(pattern[i + stars] === "?" ? "[\\s\\S]*" : "[\\s\\S]+");
             }
+            i += stars - 1;
         } else if (ch === "?") {
             emit("[^/]");
         } else if (ch === "[") {
@@ -33066,6 +33116,148 @@ export async function lanSyncIgnoreNativeUnicode0807ForTest(): Promise<any> {
                 iosNorm === DECOMPOSED && hostComposed === hostNormExpected
                 && hostMatch === true && explicitDefault === true,
                 {hostComposed, iosNorm, hostNormExpected, hostMatch, explicitDefault, hostP});
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+// 测试用（0.6.808）：对齐 Syncthing 使用的 calmh/glob 通配编译语义。
+// - lexer 任意连续 "**" 成对为 Super，紧跟 "/" 是普通 Text，不会被中间双星斜杠吞成可选的零层目录；
+// - compiler.optimizeMatcher 把「Text + Super + Text」优化为 PrefixSuffix，前后缀独立 HasPrefix/HasSuffix
+//   检查且允许重叠，因此 a/**/b 命中 a/b、a/**/b/** 不误命中 a/b/c、**/a/**/b 的原始规则不误命中 x/a/b；
+// - 连续偶数个 * 的多个 Super 被 glueMatchersAsEvery 合并为单个 Super，a****b 同 a**b 走 PrefixSuffix；
+// - 连续奇数个（>=3）* 为 Super + Any，无法 glue 时 BTree(Super, nil, Any) 要求 Super 循环至少执行一次，
+//   等价于至少一个任意字符（a***b 不命中 ab），但后接 ? 时由 Single 保证非分隔符字符，不再额外增加最小长度。
+export async function lanSyncIgnoreGlobstar0808ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const detail = (raw: string, rel: string, isDir = false) => compileSyncthingIgnoreDetail(raw, "linux")(rel, isDir);
+    try {
+        {
+            const r = {
+                zero: detail("a/**/b", "a/b"),
+                one: detail("a/**/b", "a/x/b"),
+                deep: detail("a/**/b", "a/x/y/b"),
+                child: detail("a/**/b", "a/b/c"),
+                gluedText: detail("a/**/b", "a/xb"),
+                otherRoot: detail("a/**/b", "x/a/b"),
+            };
+            rec("mid_globstar_prefix_suffix_overlap",
+                r.zero.ignored === true && r.zero.matched?.raw === "a/**/b"
+                && r.one.ignored === true && r.deep.ignored === true
+                && r.child.ignored === false && r.gluedText.ignored === false
+                && r.otherRoot.ignored === false, r);
+        }
+        {
+            const r = {
+                one: detail("a/**/b/**", "a/x/b/c"),
+                deep: detail("a/**/b/**", "a/x/y/b/c"),
+                sibling: detail("a/**/b/**", "a/x/b/x"),
+                zeroChild: detail("a/**/b/**", "a/b/c"),
+                zeroSibling: detail("a/**/b/**", "a/b/x"),
+            };
+            rec("trailing_globstar_requires_real_segment",
+                r.one.ignored === true && r.deep.ignored === true && r.sibling.ignored === true
+                && r.zeroChild.ignored === false && r.zeroSibling.ignored === false, r);
+        }
+        {
+            const r = {
+                midHit: detail("**/a/**/b", "x/a/x/b"),
+                midNoZero: detail("**/a/**/b", "x/a/b"),
+                currentDir: detail("**/a/**/b", "a/b"),
+                trailing: detail("**/a/**/b", "x/a/b/c"),
+            };
+            rec("leading_globstar_not_zero_folder_for_mid",
+                r.midHit.ignored === true && r.midNoZero.ignored === false
+                && r.currentDir.ignored === true && r.trailing.ignored === false, r);
+        }
+        {
+            const r = {
+                overlap: detail("a/**/b/c", "a/b/c"),
+                nested: detail("a/**/b/c", "a/x/b/c"),
+                glued: detail("a/**/b/c", "a/xb/c"),
+            };
+            rec("mid_globstar_prefix_suffix_long_suffix",
+                r.overlap.ignored === true && r.nested.ignored === true
+                && r.glued.ignored === false, r);
+        }
+        {
+            const r = {
+                one: detail("a/**/b/*", "a/x/b/c"),
+                deep: detail("a/**/b/*", "a/x/y/b/z"),
+                zero: detail("a/**/b/*", "a/b/c"),
+            };
+            rec("mid_globstar_followed_by_single_star",
+                r.one.ignored === true && r.deep.ignored === true && r.zero.ignored === false, r);
+        }
+        {
+            const r = {
+                ab: detail("a****b", "ab"),
+                axb: detail("a****b", "axb"),
+                slash: detail("a****b", "a/b"),
+                deep: detail("a****b", "a/x/yb"),
+                overlapSelf: detail("a****a", "a"),
+            };
+            rec("double_super_glues_to_single_prefix_suffix",
+                r.ab.ignored === true && r.ab.matched?.raw === "a****b"
+                && r.axb.ignored === true && r.slash.ignored === true && r.deep.ignored === true
+                && r.overlapSelf.ignored === true, r);
+        }
+        {
+            const r = {
+                ab: detail("a***b", "ab"),
+                axb: detail("a***b", "axb"),
+                slash: detail("a***b", "a/b"),
+                deep: detail("a***b", "a/x/yb"),
+                bareA: detail("***b", "a"),
+                bareB: detail("***b", "b"),
+                oneChar: detail("***b", "ab"),
+            };
+            rec("super_plus_any_requires_one_char",
+                r.ab.ignored === false && r.axb.ignored === true
+                && r.slash.ignored === true && r.deep.ignored === true
+                && r.bareA.ignored === false && r.bareB.ignored === false && r.oneChar.ignored === true, r);
+        }
+        {
+            const r = {
+                ab: detail("a***?b", "ab"),
+                axb: detail("a***?b", "axb"),
+                slash: detail("a***?b", "a/b"),
+                xb: detail("a***?b", "a/xb"),
+                revAb: detail("a?***b", "ab"),
+                revAxb: detail("a?***b", "axb"),
+                revAxxb: detail("a?***b", "axxb"),
+            };
+            rec("super_any_and_single_min_length",
+                r.ab.ignored === false && r.axb.ignored === true && r.slash.ignored === false
+                && r.xb.ignored === true && r.revAb.ignored === false && r.revAxb.ignored === false
+                && r.revAxxb.ignored === true, r);
+        }
+        {
+            const r = {
+                hit: detail("a***/b", "a/x/b"),
+                deep: detail("a***/b", "a/x/y/b"),
+                zero: detail("a***/b", "a/b"),
+            };
+            rec("super_any_before_literal_slash",
+                r.hit.ignored === true && r.deep.ignored === true && r.zero.ignored === false, r);
+        }
+        {
+            const r = {
+                top: detail("**/b", "b"),
+                nested: detail("**/b", "x/b"),
+                deep: detail("**/b", "a/x/b"),
+                glued: detail("**/b", "ab"),
+                prefixChild: detail("a/**", "a/x/y"),
+                prefixSelf: detail("a/**", "a"),
+                prefixOther: detail("a/**", "ba/x"),
+            };
+            rec("leading_suffix_and_trailing_prefix_standard",
+                r.top.ignored === true && r.nested.ignored === true && r.deep.ignored === true
+                && r.glued.ignored === false && r.prefixChild.ignored === true
+                && r.prefixSelf.ignored === false && r.prefixOther.ignored === false, r);
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));

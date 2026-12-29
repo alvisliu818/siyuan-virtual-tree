@@ -418,6 +418,7 @@ import {lanSyncIgnoreDeletable0804ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreAutoCaseFold0805ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreParseErrorAtomic0806ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreNativeUnicode0807ForTest} from "./api/lan-sync";
+import {lanSyncIgnoreGlobstar0808ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
 import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
@@ -15405,6 +15406,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async lanSyncIgnoreNativeUnicode0807ForTestHook(): Promise<any> {
         /** 测试用：0.6.807 Syncthing nativeUnicodeNorm（Darwin/iOS 为 NFD）与 platform 参数全链路透传。 */
         const h = await lanSyncIgnoreNativeUnicode0807ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
+    }
+    async lanSyncIgnoreGlobstar0808ForTestHook(): Promise<any> {
+        /** 测试用：0.6.808 Syncthing calmh/glob 通配编译语义（Super 中间段、PrefixSuffix 重叠、多 Super 合并、Super+Any 最小长度）。 */
+        const h = await lanSyncIgnoreGlobstar0808ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
     }
