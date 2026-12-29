@@ -12109,6 +12109,88 @@ export async function lanTempV2V3Envelope0764ForTest(): Promise<Record<string, b
     return map;
 }
 
+/**
+ * 0.6.766：对应 LocalSend v2 server/v2.rs upload 查询参数解析（parse_query 语义）：
+ * sessionId/fileId/token 仅当参数名缺失（query.get 返回 None）时返回 400 Missing parameters；
+ * 参数存在但值为空串仍进入令牌校验流程，由 handler 返回 403 Invalid token or IP address。
+ * 保留插件对超长参数的 400 Invalid parameters 防护。
+ */
+export function parseLocalSendV2UploadParams(query: {get(name: string): string | null}): {ok: true; sessionId: string; fileId: string; token: string} | {ok: false; status: number; error: string} {
+    const sessionRaw = query.get("sessionId");
+    const fileRaw = query.get("fileId");
+    const tokenRaw = query.get("token");
+    if (sessionRaw === null || fileRaw === null || tokenRaw === null) {
+        return {ok: false, status: 400, error: "Missing parameters"};
+    }
+    const sessionId = String(sessionRaw);
+    const fileId = String(fileRaw);
+    const token = String(tokenRaw);
+    if (sessionId.length > 128 || fileId.length > LOCALSEND_FILE_ID_MAX_CHARS || token.length > 256) {
+        return {ok: false, status: 400, error: "Invalid parameters"};
+    }
+    return {ok: true, sessionId, fileId, token};
+}
+
+/** 0.6.766：LocalSend v2 upload 缺失/空参数与令牌错误语义测试钩子（纯函数两端共用，桌面追加真实 handler 校验）。 */
+export async function lanTempUploadQuery0766ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    try {
+        const q = (pairs: Record<string, string>): {get(name: string): string | null} => ({
+            get(name: string) { return Object.prototype.hasOwnProperty.call(pairs, name) ? pairs[name] : null; },
+        });
+        const missing = (r: any, status: number, error: string): boolean => r.ok === false && r.status === status && r.error === error;
+        map.upload_query_missing_session_returns_missing = missing(parseLocalSendV2UploadParams(q({fileId: "f", token: "t"})), 400, "Missing parameters");
+        map.upload_query_missing_file_or_token_returns_missing = missing(parseLocalSendV2UploadParams(q({sessionId: "s", token: "t"})), 400, "Missing parameters")
+            && missing(parseLocalSendV2UploadParams(q({sessionId: "s", fileId: "f"})), 400, "Missing parameters");
+        map.upload_query_absent_all_returns_missing = missing(parseLocalSendV2UploadParams(q({})), 400, "Missing parameters");
+        const empty = parseLocalSendV2UploadParams(q({sessionId: "", fileId: "", token: ""}));
+        map.upload_query_empty_values_pass_presence = empty.ok === true && empty.sessionId === "" && empty.fileId === "" && empty.token === "";
+        const decoded = new URLSearchParams("sessionId=s1&fileId=f%20x&token=a%2Bb+c");
+        const parsedDecoded = parseLocalSendV2UploadParams(decoded);
+        map.upload_query_decodes_url_search_params = parsedDecoded.ok === true && parsedDecoded.sessionId === "s1"
+            && parsedDecoded.fileId === "f x" && parsedDecoded.token === "a+b c";
+        map.upload_query_overlong_values_returns_invalid_parameters =
+            missing(parseLocalSendV2UploadParams(q({sessionId: "s".repeat(129), fileId: "f", token: "t"})), 400, "Invalid parameters")
+            && missing(parseLocalSendV2UploadParams(q({sessionId: "s", fileId: "f".repeat(129), token: "t"})), 400, "Invalid parameters")
+            && missing(parseLocalSendV2UploadParams(q({sessionId: "s", fileId: "f", token: "t".repeat(257)})), 400, "Invalid parameters");
+        const boundary = parseLocalSendV2UploadParams(q({sessionId: "s".repeat(128), fileId: "f".repeat(128), token: "t".repeat(256)}));
+        map.upload_query_accepts_boundary_lengths = boundary.ok === true && boundary.sessionId.length === 128
+            && boundary.fileId.length === 128 && boundary.token.length === 256;
+
+        const nativeReq = getNativeRequire();
+        const EventEmitter = nativeReq ? nativeReq("events")?.EventEmitter : null;
+        if (EventEmitter) {
+            const invoke = async (search: string): Promise<{code: number; data: any}> => {
+                let got: {code: number; data: any} = {code: 0, data: null};
+                const rawJson = (_res: any, code: number, data: any): void => { got = {code, data}; };
+                const req: any = new EventEmitter();
+                req.method = "POST";
+                req.headers = {};
+                req.socket = {remoteAddress: "127.0.0.1"};
+                req.resume = () => {};
+                const plugin: any = {config: {lanTempLocalSendCompat: true, lanTempWebShareEnabled: false, lanTempReceiveEnabled: true}};
+                await handleLocalSendRequest(plugin, req, {}, "/api/localsend/v2/upload", new URLSearchParams(search), {json: rawJson});
+                return got;
+            };
+            const noParams = await invoke("");
+            map.handler_v2_upload_missing_params = noParams.code === 400
+                && noParams.data?.error === "Missing parameters" && noParams.data?.message === "Missing parameters";
+            const emptyParams = await invoke("sessionId=&fileId=&token=");
+            map.handler_v2_upload_empty_params_invalid_token = emptyParams.code === 403
+                && emptyParams.data?.error === "Invalid token or IP address" && emptyParams.data?.message === "Invalid token or IP address";
+            const unknown = await invoke("sessionId=unknown&fileId=f1&token=t1");
+            map.handler_v2_upload_unknown_session_invalid_token = unknown.code === 403
+                && unknown.data?.error === "Invalid token or IP address" && unknown.data?.message === "Invalid token or IP address";
+            const tooLong = await invoke("sessionId=" + "s".repeat(129) + "&fileId=f1&token=t1");
+            map.handler_v2_upload_overlong_params_invalid_parameters = tooLong.code === 400
+                && tooLong.data?.error === "Invalid parameters" && tooLong.data?.message === "Invalid parameters";
+        }
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
 /** 0.6.765：LocalSend v2 prepare-upload FileDto 入站 DTO 校验测试钩子（纯函数两端共用，桌面追加真实 handler 校验）。 */
 export async function lanTempFileDto0765ForTest(): Promise<Record<string, boolean>> {
     const map: Record<string, boolean> = {};
@@ -15488,19 +15570,15 @@ export async function handleLocalSendRequest(
     }
 
     if (method === "POST" && pathname === "/api/localsend/v2/upload") {
-        const sessionId = String(query.get("sessionId") || "");
-        const fileId = String(query.get("fileId") || "");
-        const token = String(query.get("token") || "");
-        if (!sessionId || !fileId || !token) {
-            json(res, 400, {error: "Missing parameters"});
+        const uploadParams = parseLocalSendV2UploadParams(query);
+        if (!uploadParams.ok) {
+            json(res, uploadParams.status, {error: uploadParams.error});
             return;
         }
-        if (sessionId.length > 128 || fileId.length > LOCALSEND_FILE_ID_MAX_CHARS || token.length > 256) {
-            json(res, 400, {error: "Invalid parameters"});
-            return;
-        }
+        const {sessionId, fileId, token} = uploadParams;
         const state = incomingTransfers.get(sessionId);
-        const invalidToken = (): void => { json(res, 403, {error: "Invalid token"}); };
+        // 0.6.766：对齐 LocalSend v2.rs invalid_token_error 文案（含来源 IP 不匹配场景）。
+        const invalidToken = (): void => { json(res, 403, {error: "Invalid token or IP address"}); };
         if (!state || !state.v2Mode) {
             invalidToken();
             return;

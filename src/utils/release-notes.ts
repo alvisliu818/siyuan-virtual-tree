@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.766",
+        title: "v2 上传参数与令牌错误对齐",
+        body: [
+            "- 参考 LocalSend http/server/v2.rs upload/parse_query（复核参考仓库无新增可迁移提交）：upload 从查询串读取 sessionId/fileId/token，任一参数名缺失返回 400 Missing parameters；参数名存在但值为空串时仍进入会话与令牌校验，会话不存在/来源 IP 不符/会话 ID 不符/文件 ID 不符/令牌不符/文件状态非待上传统一返回 403 Invalid token or IP address",
+            "- 修复：src/api/lan-sync-temp.ts 新增 parseLocalSendV2UploadParams，v2 upload 此前用 falsy 判断把 sessionId=&fileId=&token= 等空值参数误判为 400 Missing parameters，且所有 403 令牌/来源 IP 错误文案为 Invalid token，与上游不一致；现改为仅参数名缺失返回 400 Missing parameters，空值进入令牌流程返回 403 Invalid token or IP address，并保留插件自定义超长参数 400 Invalid parameters 防护",
+            "- 兼容性：正常 v2 客户端使用 encodeURIComponent 参数与来源 IP 校验逻辑保持原样；无参数请求仍 400 Missing parameters 且 error/message 别名一致；已完成文件幂等重传与分片上传扩展保持不变",
+            "- 测试钩子：新增 lanTempUploadQuery0766ForTestHook（纯函数 7 项：upload_query_missing_session_returns_missing、upload_query_missing_file_or_token_returns_missing、upload_query_absent_all_returns_missing、upload_query_empty_values_pass_presence、upload_query_decodes_url_search_params、upload_query_overlong_values_returns_invalid_parameters、upload_query_accepts_boundary_lengths；桌面具备原生流时追加 4 项真实 handler 校验：handler_v2_upload_missing_params、handler_v2_upload_empty_params_invalid_token、handler_v2_upload_unknown_session_invalid_token、handler_v2_upload_overlong_params_invalid_parameters，共桌面 11 项、移动端 7 项）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.765",
         title: "v2 文件 DTO 校验",
         body: [
