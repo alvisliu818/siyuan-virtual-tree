@@ -8721,6 +8721,20 @@ export interface LanTempStaleCleanupResult {
     removed: number;
     scanned: number;
     errors: string[];
+    /** 0.6.753：接收目录条目数超过扫描预算时为 true，未扫描部分留待下次清理。 */
+    truncated?: boolean;
+}
+
+/** 0.6.753：子目录重传暂存递归清理边界——限制深度与总条目数，并跳过版本库/依赖目录，避免接收目录位于大型项目目录时扫描过量。 */
+const LAN_TEMP_CLEANUP_MAX_DEPTH = 8;
+const LAN_TEMP_CLEANUP_MAX_ENTRIES = 5000;
+
+function lanTempCleanupDirPruned(name: string): boolean {
+    return name === ".git" || name === ".svn" || name === ".hg" || name === "node_modules";
+}
+
+function lanTempCleanupCanDescendDir(depth: number): boolean {
+    return depth < LAN_TEMP_CLEANUP_MAX_DEPTH;
 }
 
 /** 0.6.751：正在写入的临时产物（共享下载暂存、幂等重传暂存）按规范化绝对路径登记引用计数，过期清理必须跳过，避免长传输中途被误删。 */
@@ -8831,13 +8845,22 @@ export async function cleanupStaleLanTempArtifacts(
     plugin: any,
     opts?: {maxAgeMs?: number; receiveDir?: string},
 ): Promise<LanTempStaleCleanupResult> {
-    const out: LanTempStaleCleanupResult = {removed: 0, scanned: 0, errors: []};
+    const out: LanTempStaleCleanupResult = {removed: 0, scanned: 0, errors: [], truncated: false};
     const configuredAge = Number(opts?.maxAgeMs);
     const maxAgeMs = Number.isFinite(configuredAge) && configuredAge >= 0 ? configuredAge : LAN_TEMP_STALE_ARTIFACT_MS;
     const configuredDir = opts?.receiveDir || await resolveLanTempReceiveDirAsync(plugin);
     const dir = String(configuredDir || "").trim();
     if (!dir) return out;
     const now = Date.now();
+    let entryBudget = LAN_TEMP_CLEANUP_MAX_ENTRIES;
+    const takeCleanupBudget = (): boolean => {
+        if (entryBudget <= 0) {
+            out.truncated = true;
+            return false;
+        }
+        entryBudget--;
+        return true;
+    };
     const activeNames = new Set<string>();
     for (const state of incomingTransfers.values()) {
         if (isTerminalTempStatus(state.status) || !state.stagingDir) continue;
@@ -8846,21 +8869,35 @@ export async function cleanupStaleLanTempArtifacts(
     }
     if (isSharedStoragePath(dir)) {
         if (!isSharedStorageBridgeAvailable()) return out;
-        try {
-            const entries = await sharedListDir(dir);
+        // 0.6.753：重传暂存位于已保存文件同目录，保存到子目录时一并有界递归清理。
+        const walkShared = async (currentDir: string, depth: number): Promise<void> => {
+            const entries = await sharedListDir(currentDir);
             for (const e of entries) {
-                const full = tempJoinVPath(dir, e.name);
-                if (shouldSkipLanTempCleanupCandidate(e.name, !!e.isDir, activeNames, full)) continue;
-                out.scanned++;
-                const updatedMs = (Number(e.updated) || 0) * 1000;
-                if (updatedMs > 0 && now - updatedMs < maxAgeMs) continue;
-                try {
-                    await sharedRemove(tempJoinVPath(dir, e.name));
-                    out.removed++;
-                } catch (err) {
-                    out.errors.push(`${e.name}: ${(err as Error)?.message || err}`);
+                if (!takeCleanupBudget()) return;
+                const full = tempJoinVPath(currentDir, e.name);
+                const isDir = !!e.isDir;
+                if (isLanTempStaleArtifactName(e.name, isDir)) {
+                    if (shouldSkipLanTempCleanupCandidate(e.name, isDir, activeNames, full)) continue;
+                    out.scanned++;
+                    const updatedMs = (Number(e.updated) || 0) * 1000;
+                    if (updatedMs > 0 && now - updatedMs < maxAgeMs) continue;
+                    try {
+                        await sharedRemove(full);
+                        out.removed++;
+                    } catch (err) {
+                        out.errors.push(`${e.name}: ${(err as Error)?.message || err}`);
+                    }
+                    continue;
                 }
+                if (!isDir) continue;
+                if (!lanTempCleanupCanDescendDir(depth) || lanTempCleanupDirPruned(e.name)) continue;
+                try {
+                    await walkShared(full, depth + 1);
+                } catch { /* 0.6.753：不可读子目录跳过，不中止其它目录清理 */ }
             }
+        };
+        try {
+            await walkShared(dir, 0);
         } catch (err) {
             out.errors.push(String((err as Error)?.message || err));
         }
@@ -8876,26 +8913,41 @@ export async function cleanupStaleLanTempArtifacts(
         } catch {
             return out;
         }
-        for (const ent of await lanTempReaddirAsync(fs, dir)) {
-            const name = String(ent?.name || "");
-            const isDir = !!ent?.isDirectory?.();
-            const full = pathMod.join(dir, name);
-            if (shouldSkipLanTempCleanupCandidate(name, isDir, activeNames, full)) continue;
-            out.scanned++;
-            let mtimeMs = 0;
-            try {
-                mtimeMs = Number((await lanTempStatAsync(fs, full))?.mtimeMs) || 0;
-            } catch {
-                continue;
+        // 0.6.753：顶层保留 .syfe-temp-* 暂存目录与 .syfe-ldl-*.part 清理；普通子目录有界下探清理嵌套 .syfe-retransmit-*.part。
+        const walkLocal = async (currentDir: string, depth: number): Promise<void> => {
+            for (const ent of await lanTempReaddirAsync(fs, currentDir)) {
+                if (!takeCleanupBudget()) return;
+                const name = String(ent?.name || "");
+                const isDir = !!ent?.isDirectory?.();
+                const full = pathMod.join(currentDir, name);
+                if (isLanTempStaleArtifactName(name, isDir)) {
+                    if (shouldSkipLanTempCleanupCandidate(name, isDir, activeNames, full)) continue;
+                    out.scanned++;
+                    let mtimeMs = 0;
+                    try {
+                        mtimeMs = Number((await lanTempStatAsync(fs, full))?.mtimeMs) || 0;
+                    } catch {
+                        continue;
+                    }
+                    if (mtimeMs > 0 && now - mtimeMs < maxAgeMs) continue;
+                    try {
+                        await lanTempRemoveRecursiveAsync(fs, full);
+                        out.removed++;
+                    } catch (err) {
+                        out.errors.push(`${name}: ${(err as Error)?.message || err}`);
+                    }
+                    continue;
+                }
+                if (!isDir) continue;
+                if (!lanTempCleanupCanDescendDir(depth) || lanTempCleanupDirPruned(name)) continue;
+                try {
+                    const st = await lanTempLstatAsync(fs, full);
+                    if (!st || st.isSymbolicLink?.() === true || st.isDirectory?.() !== true) continue;
+                    await walkLocal(full, depth + 1);
+                } catch { /* 0.6.753：不可读子目录或符号链接跳过 */ }
             }
-            if (mtimeMs > 0 && now - mtimeMs < maxAgeMs) continue;
-            try {
-                await lanTempRemoveRecursiveAsync(fs, full);
-                out.removed++;
-            } catch (err) {
-                out.errors.push(`${name}: ${(err as Error)?.message || err}`);
-            }
-        }
+        };
+        await walkLocal(dir, 0);
     } catch (err) {
         out.errors.push(String((err as Error)?.message || err));
     }
@@ -10813,6 +10865,71 @@ export async function lanTempDownloadDrainIdle0748ForTest(): Promise<Record<stri
         map.drain_wins_and_cleans = (await p6) === "drain" && r6.listenerCount("close") === 0;
     } catch (e) {
         map.hook_exception = false;
+    }
+    return map;
+}
+
+/** 0.6.753：子目录重传暂存递归清理测试钩子（本地临时目录实测 + 边界规则）。 */
+export async function lanTempNestedRetransmitCleanup0753ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    map.constants_and_prune_rules = LAN_TEMP_CLEANUP_MAX_DEPTH === 8
+        && LAN_TEMP_CLEANUP_MAX_ENTRIES === 5000
+        && lanTempCleanupDirPruned(".git") && lanTempCleanupDirPruned("node_modules")
+        && !lanTempCleanupDirPruned("sub")
+        && lanTempCleanupCanDescendDir(7) === true && lanTempCleanupCanDescendDir(8) === false;
+    const req = getNativeRequire();
+    if (!req) {
+        map.no_native_fs_on_mobile = true;
+        return map;
+    }
+    let tmpDir = "";
+    let releaseActive: (() => void) | null = null;
+    try {
+        const fs = req("fs");
+        const os = req("os");
+        const pathMod = req("path");
+        tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-nested0753-"));
+        const root = pathMod.join(tmpDir, "recv");
+        fs.mkdirSync(root, {recursive: true});
+        const oldSec = (Date.now() - 120000) / 1000;
+        const put = (rel: string, old: boolean): string => {
+            const p = pathMod.join(root, rel);
+            fs.mkdirSync(pathMod.dirname(p), {recursive: true});
+            fs.writeFileSync(p, rel);
+            if (old) fs.utimesSync(p, oldSec, oldSec);
+            return p;
+        };
+        const oldNested = put("sub/deep/inner/.syfe-retransmit-old.part", true);
+        const activeNested = put("sub/.syfe-retransmit-active.part", true);
+        const freshNested = put("sub/.syfe-retransmit-fresh.part", false);
+        const keepTxt = put("sub/keep.txt", true);
+        const gitPart = put(".git/.syfe-retransmit-git.part", true);
+        const nmPart = put("node_modules/.syfe-retransmit-nm.part", true);
+        const deepPart = put("d1/d2/d3/d4/d5/d6/d7/d8/d9/.syfe-retransmit-deep.part", true);
+        const rootLdl = put(".syfe-ldl-root.part", true);
+        const rootTempDir = pathMod.join(root, ".syfe-temp-old");
+        fs.mkdirSync(rootTempDir, {recursive: true});
+        fs.writeFileSync(pathMod.join(rootTempDir, "x.bin"), "old");
+        fs.utimesSync(rootTempDir, oldSec, oldSec);
+        releaseActive = registerActiveLanTempArtifact(activeNested);
+        const first = await cleanupStaleLanTempArtifacts({config: {}}, {receiveDir: root, maxAgeMs: 60000});
+        map.nested_old_removed = first.removed === 3 && !fs.existsSync(oldNested) && !fs.existsSync(rootLdl) && !fs.existsSync(rootTempDir);
+        map.active_nested_kept = fs.existsSync(activeNested);
+        map.fresh_nested_kept = fs.existsSync(freshNested) && fs.existsSync(keepTxt);
+        map.pruned_dirs_kept = fs.existsSync(gitPart) && fs.existsSync(nmPart);
+        map.depth_limit_kept = fs.existsSync(deepPart);
+        map.counts_consistent = first.scanned === 4 && first.errors.length === 0 && first.truncated === false;
+        releaseActive();
+        releaseActive = null;
+        const second = await cleanupStaleLanTempArtifacts({config: {}}, {receiveDir: root, maxAgeMs: 60000});
+        map.active_released_then_removed = second.removed === 1 && second.scanned === 2 && !fs.existsSync(activeNested) && fs.existsSync(freshNested);
+    } catch (e) {
+        map.hook_exception = false;
+    } finally {
+        try { releaseActive?.(); } catch { /* 忽略 */ }
+        if (tmpDir) {
+            try { req("fs").rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
     }
     return map;
 }

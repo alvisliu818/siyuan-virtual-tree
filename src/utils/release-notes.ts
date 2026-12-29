@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.753",
+        title: "递归清理子目录重传暂存",
+        body: [
+            "- 参考 Syncthing 过期临时文件清理与 LocalSend 重传临时产物可回收语义（复核参考仓库无新增可迁移提交）：0.6.744/0.6.751 已把 .syfe-retransmit-*.part 纳入过期清理并跳过活动路径，但 cleanupStaleLanTempArtifacts 只扫描接收目录顶层；已完成文件幂等重传的暂存位于已保存文件同目录，当接收文件保存到 sub/ 等子目录时，中断重传遗留的隐藏 .syfe-retransmit-*.part 位于子目录内，永远不会被清理",
+            "- 修复：src/api/lan-sync-temp.ts 的 cleanupStaleLanTempArtifacts 对本地目录与安卓共享目录均改为有界递归扫描：子目录内候选 .syfe-retransmit-*.part（以及任意层插件临时产物）按同样 24 小时阈值清理，活动路径与活动会话暂存仍跳过；递归深度上限 LAN_TEMP_CLEANUP_MAX_DEPTH=8、条目预算 LAN_TEMP_CLEANUP_MAX_ENTRIES=5000，超预算置 truncated=true，剪枝 .git/.svn/.hg/node_modules，本地跳过符号链接，不可读子目录不中止其它目录清理",
+            "- 测试钩子：新增 lanTempNestedRetransmitCleanup0753ForTestHook（桌面 8 项：constants_and_prune_rules、nested_old_removed、active_nested_kept、fresh_nested_kept、pruned_dirs_kept、depth_limit_kept、counts_consistent、active_released_then_removed；移动端 2 项：constants_and_prune_rules、no_native_fs_on_mobile）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.752",
         title: "共享下载错误响应写出异常保护",
         body: [
