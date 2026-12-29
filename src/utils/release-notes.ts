@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.802",
+        title: "内部路径与临时文件分支对齐",
+        body: [
+            "- 参考 Syncthing lib/ignore/ignore.go Matcher.Match（fs.IsTemporary / fs.IsInternal 前置返回 IgnoreAndSkip）、lib/fs/tempname.go IsTemporary（filepath.Base）与 lib/fs/filesystem.go IsInternal（internals 列表与 IsParent）；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 无新增可迁移代码提交",
+            "- 实现：src/api/lan-sync.ts 的 matchLanIgnoreRules 在临时文件分支后新增内部路径自动忽略分支，根目录 .stignore/.stfolder/.stversions 及其后代与插件内部目录 .siyuan/.lansync-versions 始终 IgnoreAndSkip 且不受规则顺序或 ! 例外覆盖；isLanSyncSyncthingTemporaryRel 与 isLanSyncInternalRel 支持可选 platform 并按平台识别反斜杠，仅 Windows 把反斜杠视作目录分隔符；根 .stignore 的后代路径同样归入内部路径，子目录同名文件仍按普通路径处理",
+            "- 行为与兼容：Windows 上 dir\\~syncthing~a.tmp 与 .stfolder\\marker 仍自动忽略；POSIX（macOS/Linux/Android）上反斜杠是普通文件名字符，dir\\~syncthing~a.tmp 与 .stfolder\\marker 不再误判为临时或内部路径；根路径 . 与空路径保持不忽略，内部路径不可被 ! 规则重新包含",
+            "- 测试钩子：新增 lanSyncIgnoreInternalTemp0802ForTestHook（两端各 10 项：syncthing_internal_root_paths_ignored、syncthing_internal_descendants_ignored、internal_check_case_insensitive、internal_paths_respect_platform_separator、temporary_paths_respect_platform_separator、dot_and_empty_paths_not_treated_as_internal、internal_auto_ignore_cannot_be_negated、plugin_internal_dirs_ignored_by_matcher、internal_and_temp_helpers_platform_aware、non_internal_similar_names_not_ignored）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有忽略规则加载/扫描/匹配、XattrFilter、临时文件自动忽略、局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.801",
         title: "忽略规则路径分隔符与根路径对齐",
         body: [

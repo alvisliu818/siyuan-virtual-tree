@@ -2121,8 +2121,12 @@ export function normalizeLanIgnoreUnicode(value: unknown, platform?: string): st
 
 // 对齐 Syncthing lib/fs/tempname.go IsTemporary：任意目录层级下 basename 以 Windows 临时前缀
 // "~syncthing~" 或 Unix 临时前缀 ".syncthing." 开头即视为 Syncthing 临时文件（大小写敏感，Two prefixes 在两端都识别）。
-export function isLanSyncSyncthingTemporaryRel(rel: string): boolean {
-    const norm = String(rel || "").replace(/\\/g, "/").replace(/\/+$/g, "");
+export function isLanSyncSyncthingTemporaryRel(rel: string, platform?: string): boolean {
+    // 对齐 Syncthing fs.IsTemporary：先按平台 filepath.Base 取 basename（Windows 同时识别 \ 与 /，
+    // POSIX 只识别 /），再判断前缀；POSIX 上反斜杠是普通文件名字符，不能当作目录分隔符。
+    let norm = String(rel || "");
+    if (isStignoreWindowsHost(platform)) norm = norm.replace(/\\/g, "/");
+    norm = norm.replace(/\/+$/g, "");
     if (!norm) return false;
     const base = norm.slice(norm.lastIndexOf("/") + 1);
     return base.startsWith("~syncthing~") || base.startsWith(".syncthing.");
@@ -2133,20 +2137,21 @@ export function isLanSyncSyncthingTemporaryRel(rel: string): boolean {
 // 对齐 lib/ignore/ignore.go Matcher.Match：Syncthing 临时文件（IsTemporary）始终被忽略并允许剪枝。
 // 先做 Unicode 折叠，避免 .stVERSIons / .ſtVERSIonſ 之类大小写与编码变体绕过内部路径检查。
 // 子目录里的 .stignore 不属于内部路径（与 Syncthing 一致，仍按普通文件同步）。
-export function isLanSyncInternalRel(rel: string): boolean {
-    const norm = String(rel || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-    if (isLanSyncSyncthingTemporaryRel(norm)) return true;
+export function isLanSyncInternalRel(rel: string, platform?: string): boolean {
+    // 对齐 Syncthing fs.IsInternal 的平台路径语义：仅 Windows 把反斜杠视为路径分隔符。
+    let norm = String(rel || "");
+    if (isStignoreWindowsHost(platform)) norm = norm.replace(/\\/g, "/");
+    norm = norm.replace(/^\/+|\/+$/g, "");
+    if (isLanSyncSyncthingTemporaryRel(norm, platform)) return true;
     const folded = lanSyncFoldPath(norm);
     if (!folded) return false;
-    if (folded === ".stignore") return true;
     const parts = folded.split("/");
     if (parts.includes(".siyuan")) return true;
     // 版本归档目录只在任务本机保留，绝不能被扫描/同步到对端
     if (parts[0] === ".lansync-versions") return true;
-    // Syncthing 默认版本目录同样只在本机保留
-    if (parts[0] === ".stversions") return true;
-    // Syncthing 文件夹标记目录只在任务本机存在，不能被同步到对端
-    return parts[0] === ".stfolder";
+    // 对齐 Syncthing fs.IsInternal：根目录 .stignore/.stfolder/.stversions 及其后代只在本机存在，
+    // 不能被扫描/同步到对端；子目录同名文件（如 dir/.stignore）不是内部路径。
+    return parts[0] === ".stignore" || parts[0] === ".stfolder" || parts[0] === ".stversions";
 }
 
 /** 解析任务的自定义文件夹标记名（参考 Syncthing MarkerName；限制为根目录下的单级名称）。 */
@@ -2581,7 +2586,10 @@ function matchLanIgnoreRules(rules: LanIgnoreRule[], rel: string, isDir = false,
     if (norm === ".") return {ignored: false, matched: null, canSkipDir: false};
     norm = normalizeLanIgnoreUnicode(norm, platform);
     // 对齐 Syncthing Matcher.Match 的首个分支：临时/内部文件不参与规则匹配，始终 IgnoreAndSkip。
-    if (isLanSyncSyncthingTemporaryRel(norm)) return {ignored: true, matched: null, canSkipDir: true};
+    if (isLanSyncSyncthingTemporaryRel(norm, platform)) return {ignored: true, matched: null, canSkipDir: true};
+    // 对齐 Syncthing Matcher.Match 的 fs.IsInternal 分支：根目录 .stignore/.stfolder/.stversions（及插件内部目录）
+    // 及其后代始终 IgnoreAndSkip，不受规则顺序与 ! 例外影响。
+    if (isLanSyncInternalRel(norm, platform)) return {ignored: true, matched: null, canSkipDir: true};
     const candidates = isDir ? [norm, `${norm}/`] : [norm];
     let lowerNorm: string | null = null;
     let canSkipDir = true;
@@ -31866,9 +31874,10 @@ export async function lanSyncSyncthingTemp0799ForTest(): Promise<any> {
                 unix: detail("", "dir/sub/.syncthing.b.part"),
                 backslash: detail("", "dir\\~syncthing~c.tmp"),
             };
+            const winHost = isStignoreWindowsHost();
             rec("temp_prefix_ignored_in_nested_dirs",
-                r.win.ignored === true && r.unix.ignored === true && r.backslash.ignored === true
-                && r.win.matched === null && r.unix.matched === null && r.backslash.matched === null, r);
+                r.win.ignored === true && r.unix.ignored === true && r.backslash.ignored === winHost
+                && r.win.matched === null && r.unix.matched === null && r.backslash.matched === null, {winHost, r});
         }
         {
             const a = detail("", "dir/~syncthing~folder", true);
@@ -32215,6 +32224,142 @@ export async function lanSyncIgnorePathPlatform0801ForTest(): Promise<any> {
                 && r.dotDir.ignored === false && r.dotDir.matched === null
                 && r.keep.ignored === false && r.keep.matched?.negated === true
                 && r.other.ignored === true, r);
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+/** 测试用（0.6.802）：对齐 Syncthing Matcher.Match 的 fs.IsInternal 与 fs.IsTemporary 分支：
+ *  内部路径（.stignore/.stfolder/.stversions 及插件内部目录）始终 IgnoreAndSkip；
+ *  临时文件前缀判断与内部路径识别按平台区分反斜杠是否为目录分隔符。 */
+export async function lanSyncIgnoreInternalTemp0802ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const detail = (raw: string, rel: string, isDir = false) => compileSyncthingIgnoreDetail(raw)(rel, isDir);
+    const matchP = (raw: string, rel: string, isDir: boolean, platform: string) =>
+        matchLanIgnoreRules(compileLanIgnoreRules(raw), rel, isDir, platform);
+    try {
+        {
+            const r = {
+                ignoreFile: detail("", ".stignore"),
+                marker: detail("", ".stfolder"),
+                versions: detail("", ".stversions"),
+            };
+            rec("syncthing_internal_root_paths_ignored",
+                r.ignoreFile.ignored === true && r.ignoreFile.matched === null && r.ignoreFile.canSkipDir === true
+                && r.marker.ignored === true && r.marker.matched === null && r.marker.canSkipDir === true
+                && r.versions.ignored === true && r.versions.matched === null && r.versions.canSkipDir === true, r);
+        }
+        {
+            const r = {
+                markerChild: detail("", ".stfolder/syncthing-folder-marker"),
+                versionsChild: detail("", ".stversions/docs/a.txt"),
+                ignoreChild: detail("", ".stignore/child"),
+            };
+            rec("syncthing_internal_descendants_ignored",
+                r.markerChild.ignored === true && r.markerChild.matched === null && r.markerChild.canSkipDir === true
+                && r.versionsChild.ignored === true && r.versionsChild.matched === null && r.versionsChild.canSkipDir === true
+                && r.ignoreChild.ignored === true && r.ignoreChild.matched === null, r);
+        }
+        {
+            const r = {
+                marker: detail("", ".STFOLDER/syncthing-folder-marker"),
+                versions: detail("", ".StVersions/docs/a.txt"),
+                ignore: detail("", ".STIGNORE"),
+            };
+            rec("internal_check_case_insensitive",
+                r.marker.ignored === true && r.marker.matched === null
+                && r.versions.ignored === true && r.versions.matched === null
+                && r.ignore.ignored === true && r.ignore.matched === null, r);
+        }
+        {
+            const r = {
+                winBackslash: matchP("", ".stfolder\\marker", false, "win32"),
+                posixBackslash: matchP("", ".stfolder\\marker", false, "linux"),
+                winSlash: matchP("", ".stfolder/marker", false, "win32"),
+                posixSlash: matchP("", ".stfolder/marker", false, "linux"),
+            };
+            rec("internal_paths_respect_platform_separator",
+                r.winBackslash.ignored === true && r.winBackslash.matched === null
+                && r.posixBackslash.ignored === false
+                && r.winSlash.ignored === true && r.posixSlash.ignored === true, r);
+        }
+        {
+            const r = {
+                winBackslash: matchP("", "dir\\~syncthing~a.tmp", false, "win32"),
+                posixBackslash: matchP("", "dir\\~syncthing~a.tmp", false, "linux"),
+                winUnixPrefix: matchP("", "dir\\.syncthing.a.tmp", false, "win32"),
+                posixUnixPrefix: matchP("", "dir\\.syncthing.a.tmp", false, "linux"),
+                posixSlash: matchP("", "dir/.syncthing.a.tmp", false, "linux"),
+            };
+            rec("temporary_paths_respect_platform_separator",
+                r.winBackslash.ignored === true && r.posixBackslash.ignored === false
+                && r.winUnixPrefix.ignored === true && r.posixUnixPrefix.ignored === false
+                && r.posixSlash.ignored === true, r);
+        }
+        {
+            const r = {
+                dot: detail("", "."),
+                windowsRuleDot: matchP("*", ".", false, "win32"),
+                empty: detail("", ""),
+                tempSkip: detail("", "dir/~syncthing~a.tmp", true),
+            };
+            rec("dot_and_empty_paths_not_treated_as_internal",
+                r.dot.ignored === false && r.dot.matched === null
+                && r.windowsRuleDot.ignored === false && r.windowsRuleDot.matched === null
+                && r.empty.ignored === false
+                && r.tempSkip.ignored === true && r.tempSkip.canSkipDir === true, r);
+        }
+        {
+            const raw = "!/.stfolder/**\n!.stversions/**\n!.stignore\n.stfolder/**\n.stversions/**\n";
+            const r = {
+                marker: detail(raw, ".stfolder/marker"),
+                versions: detail(raw, ".stversions/a.txt"),
+                ignore: detail(raw, ".stignore"),
+            };
+            rec("internal_auto_ignore_cannot_be_negated",
+                r.marker.ignored === true && r.marker.matched === null && r.marker.canSkipDir === true
+                && r.versions.ignored === true && r.versions.matched === null && r.versions.canSkipDir === true
+                && r.ignore.ignored === true && r.ignore.matched === null, r);
+        }
+        {
+            const r = {
+                siyuan: detail("", ".siyuan/temp/a.json"),
+                versionsDir: detail("", ".lansync-versions/a.txt"),
+                nestedSiyuan: detail("", "sub/.siyuan/cache.db"),
+            };
+            rec("plugin_internal_dirs_ignored_by_matcher",
+                r.siyuan.ignored === true && r.siyuan.matched === null && r.siyuan.canSkipDir === true
+                && r.versionsDir.ignored === true && r.versionsDir.matched === null
+                && r.nestedSiyuan.ignored === true && r.nestedSiyuan.matched === null, r);
+        }
+        {
+            const r = {
+                tempWin: isLanSyncSyncthingTemporaryRel("dir\\~syncthing~a.tmp", "win32"),
+                tempPosix: isLanSyncSyncthingTemporaryRel("dir\\~syncthing~a.tmp", "linux"),
+                internalWin: isLanSyncInternalRel(".stversions\\a.txt", "win32"),
+                internalPosix: isLanSyncInternalRel(".stversions\\a.txt", "linux"),
+                internalPosixSlash: isLanSyncInternalRel(".stversions/a.txt", "linux"),
+            };
+            rec("internal_and_temp_helpers_platform_aware",
+                r.tempWin === true && r.tempPosix === false
+                && r.internalWin === true && r.internalPosix === false && r.internalPosixSlash === true, r);
+        }
+        {
+            const r = {
+                marker2: detail("", ".stfolder2/marker"),
+                nestedMarker: detail("", "dir/.stfolder/marker"),
+                nestedVersions: detail("", "dir/.stversions/a.txt"),
+                nestedIgnore: detail("", "dir/.stignore"),
+                tempSimilar: detail("", "dir/x.syncthing.tmp"),
+                normal: detail("", "dir/ok.txt"),
+            };
+            rec("non_internal_similar_names_not_ignored",
+                r.marker2.ignored === false && r.nestedMarker.ignored === false
+                && r.nestedVersions.ignored === false && r.nestedIgnore.ignored === false
+                && r.tempSimilar.ignored === false && r.normal.ignored === false, r);
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));
