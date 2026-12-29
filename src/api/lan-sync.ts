@@ -2380,6 +2380,15 @@ function isStignoreWindowsHost(): boolean {
     }
 }
 
+/** 与 Syncthing parseIgnoreFile + utf8.RuneCountInString 对齐：`#escape=` 后允许任意单个 Unicode 码点（含 emoji）。
+ *  按码点计数而非 UTF-16 代码单元，两个码点（含 ZWJ 序列/变体选择符）与空值均视为无效指令。 */
+function parseStignoreEscapeDirective(trimmedLine: string): string | null {
+    const body = String(trimmedLine || "").slice("#escape".length).trim();
+    if (!body.startsWith("=")) return null;
+    const esc = body.slice(1).trim();
+    return Array.from(esc).length === 1 ? esc : null;
+}
+
 function normalizeStignoreIncludePath(baseFileRel: string, includeRel: string): string | null {
     const raw = String(includeRel || "").replace(/\\/g, "/").trim();
     if (!raw || raw.startsWith("/") || /^[a-zA-Z]:/.test(raw)) return null;
@@ -2429,9 +2438,9 @@ async function loadStignoreInto(
             if (escapeSeen) throw new Error(`ignore 文件「${rel}」出现多个 #escape= 指令`);
             // 对齐 Syncthing parseIgnoreFile：本文件已有普通模式后不能再改转义符
             if (patternLineCount > 0) throw new Error(`ignore 文件「${rel}」的 #escape= 指令必须写在规则之前`);
-            const m = /^#escape\s*=\s*(\S)$/.exec(trimmed);
-            if (!m) throw new Error(`ignore 文件「${rel}」的 #escape= 指令格式无效: ${trimmed}`);
-            escapeChar = m[1];
+            const parsedEscape = parseStignoreEscapeDirective(trimmed);
+            if (parsedEscape === null) throw new Error(`ignore 文件「${rel}」的 #escape= 指令格式无效: ${trimmed}`);
+            escapeChar = parsedEscape;
             escapeSeen = true;
             continue;
         }
@@ -30025,4 +30034,74 @@ export async function lanTempPeriodicCleanup0760ForTest(): Promise<Record<string
         }
     }
     return map;
+}
+/** 0.6.785：对齐 Syncthing `.stignore` `#escape=` 的 Unicode 标量语义（utf8.RuneCountInString == 1）。
+ *  旧实现用非 u 正则的 `\S` 按 UTF-16 代码单元匹配，拒绝 emoji/增补平面转义符；现按码点计数，
+ *  并覆盖空白裁剪、组合码点拒绝、转义符替换/双写还原、glob 语义以及 #include 独立转义符与重复指令报错。 */
+export async function lanSyncStignoreUnicodeEscape0785ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const toBase64 = (text: string): string => {
+        const bytes = new TextEncoder().encode(text);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin);
+    };
+    const makeFs = (files: Record<string, string>): SyncFs => ({
+        read: async (_root: string, rel: string) => {
+            if (!(rel in files)) {
+                const err: any = new Error(`missing ${rel}`);
+                err.code = "ENOENT";
+                throw err;
+            }
+            const raw = files[rel];
+            return {dataBase64: toBase64(raw), size: raw.length};
+        },
+    } as any);
+    try {
+        rec("parse_emoji_escape_accepted", parseStignoreEscapeDirective("#escape=😀") === "😀",
+            parseStignoreEscapeDirective("#escape=😀"));
+        rec("parse_bmp_unicode_escape_accepted", parseStignoreEscapeDirective("#escape=é") === "é");
+        rec("parse_padded_unicode_escape_accepted", parseStignoreEscapeDirective("#escape = 😀") === "😀");
+        rec("parse_two_codepoint_escape_rejected", parseStignoreEscapeDirective("#escape=ab") === null);
+        rec("parse_zwj_sequence_escape_rejected", parseStignoreEscapeDirective("#escape=👨‍👩‍👧") === null);
+        rec("parse_emoji_variation_selector_rejected", parseStignoreEscapeDirective("#escape=❤️") === null);
+        rec("parse_empty_escape_rejected", parseStignoreEscapeDirective("#escape=") === null && parseStignoreEscapeDirective("#escape = ") === null);
+        {
+            const inspected = await inspectLanStignore(makeFs({
+                ".stignore": "#escape=😀\n😀!secret\nfoo😀😀bar\n",
+            }), "/task");
+            rec("inspect_emoji_escape_rewrites_and_restores_literal_escape",
+                inspected.error === "" && inspected.patterns.length === 2
+                && inspected.patterns[0] === "\\!secret" && inspected.patterns[1] === "foo\\😀bar",
+                inspected);
+        }
+        {
+            const inspected = await inspectLanStignore(makeFs({
+                ".stignore": "#escape=😀\n😀!secret\n",
+            }), "/task");
+            const line = inspected.patterns[0] || "";
+            const literalIgnored = inspectLanIgnorePath(line, "!secret").ignored === true;
+            const otherKept = inspectLanIgnorePath(line, "other.txt").ignored === false;
+            const unescapedNegation = inspectLanIgnorePath("!secret", "!secret").ignored === false;
+            rec("inspect_emoji_escape_pattern_match_semantics", literalIgnored && otherKept && unescapedNegation,
+                {line, literalIgnored, otherKept, unescapedNegation});
+        }
+        {
+            const included = await inspectLanStignore(makeFs({
+                ".stignore": "#include sub/.stignore\n",
+                "sub/.stignore": "#escape=★\n★!x\n",
+            }), "/task");
+            const includedOk = included.error === "" && included.patterns.length === 1 && included.patterns[0] === "\\!x";
+            const duplicate = await inspectLanStignore(makeFs({
+                ".stignore": "#escape=😀\n#escape=★\n!x\n",
+            }), "/task");
+            const duplicateRejected = duplicate.error.includes("多个 #escape") && duplicate.patterns.length === 0;
+            rec("inspect_include_has_independent_unicode_escape_and_multiple_rejected",
+                includedOk && duplicateRejected, {included, duplicate});
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
 }

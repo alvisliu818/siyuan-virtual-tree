@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.785",
+        title: "忽略规则 #escape Unicode 码点语义",
+        body: [
+            "- 参考 Syncthing lib/ignore/ignore.go 的 parseIgnoreFile 与 utf8.RuneCountInString(esc) == 1 语义（复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 均无新增可迁移提交）：#escape= 后按空白裁剪并接受任意单个 Unicode 码点作为转义符",
+            "- 修复：新增 parseStignoreEscapeDirective 按码点计数解析 #escape=，支持 #escape=😀 等增补平面单字符与 #escape = X 空白；拒绝空值、两个字符、ZWJ 组合序列与带变体选择符的两码点字符；修复旧非 u 正则按 UTF-16 代码单元匹配导致 emoji 转义符被误判格式无效",
+            "- 行为保持：转义符替换与双写还原、#include 递归文件各自独立的转义符、重复或位于模式之后的 #escape 报错以及 Windows 默认 | 转义符等原有行为不变",
+            "- 测试钩子：新增 lanSyncStignoreUnicodeEscape0785ForTestHook（两端共用 10 项：parse_emoji_escape_accepted、parse_bmp_unicode_escape_accepted、parse_padded_unicode_escape_accepted、parse_two_codepoint_escape_rejected、parse_zwj_sequence_escape_rejected、parse_emoji_variation_selector_rejected、parse_empty_escape_rejected、inspect_emoji_escape_rewrites_and_restores_literal_escape、inspect_emoji_escape_pattern_match_semantics、inspect_include_has_independent_unicode_escape_and_multiple_rejected）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.784",
         title: "临时收发 JSON 嵌套深度上限语义",
         body: [
