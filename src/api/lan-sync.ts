@@ -22712,6 +22712,14 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                         if (sourceRel === rel || !sourceMeta || sourceMeta.size !== rmeta.size) continue;
                         if (String(sourceMeta.hash || "").trim().toLowerCase() !== remoteHash) continue;
                         try {
+                            const cachedCopy = preloadedDeletedLocalCopies.get(sourceRel);
+                            if (cachedCopy) {
+                                if (cachedCopy.bytes.length !== rmeta.size) continue;
+                                const cachedHash = await sha256Hex(cachedCopy.bytes);
+                                if (!cachedHash || cachedHash.toLowerCase() !== remoteHash) continue;
+                                localOnlyPull = {dataBase64: cachedCopy.dataBase64, bytes: cachedCopy.bytes, sourceRel};
+                                break;
+                            }
                             const sourceBuf = await localFs.read(localRoot, sourceRel);
                             const bytes = base64ToBytes(sourceBuf.dataBase64);
                             if (bytes.length !== rmeta.size) continue;
@@ -23427,6 +23435,39 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             throw pullFailure;
         }
     };
+
+    // 参考 Syncthing BlockPulling：关闭拉取文件块时，本机副本可跨同轮远端删除复用。
+    // 远端重命名（新路径 mtime 变化）会让旧路径先被删除；提前把与本轮远端新增文件
+    // 体积+SHA-256 匹配的旧文件内容读入内存，避免旧路径删除后新路径无副本可拉。
+    const preloadedDeletedLocalCopies = new Map<string, {dataBase64: string; bytes: Uint8Array}>();
+    if (!blockPullingEnabled && !preview) {
+        const neededLocalCopyKeys = new Set<string>();
+        for (const [rel, r] of Object.entries(remoteMap)) {
+            if (local[rel] || !r) continue;
+            const rsize = Number(r.size);
+            const rhash = String(r.hash || "").trim().toLowerCase();
+            if (!sizeKnown(r.size) || !Number.isFinite(rsize) || rsize < 0 || rsize > HASH_MAX_BYTES || !rhash.startsWith("sha256:")) continue;
+            neededLocalCopyKeys.add(`${rsize}|${rhash}`);
+        }
+        if (neededLocalCopyKeys.size > 0) {
+            for (const rel of rels) {
+                const l = local[rel];
+                if (!l || remoteMap[rel]) continue;
+                const lsize = Number(l.size);
+                const lhash = String(l.hash || "").trim().toLowerCase();
+                if (!sizeKnown(l.size) || !Number.isFinite(lsize) || lsize < 0 || lsize > HASH_MAX_BYTES || !lhash.startsWith("sha256:")) continue;
+                if (!neededLocalCopyKeys.has(`${lsize}|${lhash}`)) continue;
+                try {
+                    const lb = await localFs.read(localRoot, rel);
+                    const bytes = base64ToBytes(lb.dataBase64);
+                    if (bytes.length !== lsize) continue;
+                    const actualHash = await sha256Hex(bytes);
+                    if (!actualHash || actualHash.toLowerCase() !== lhash) continue;
+                    preloadedDeletedLocalCopies.set(rel, {dataBase64: lb.dataBase64, bytes});
+                } catch { /* 本机副本不可读时忽略，等待正常拉取或后续重试 */ }
+            }
+        }
+    }
 
     for (let index = 0; index < rels.length; index++) {
         const rel = rels[index];
@@ -30799,6 +30840,192 @@ export async function lanSyncBlockPulling0831ForTest(): Promise<any> {
         }
     } catch (e: any) {
         record("block_pulling_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.832 自检：关闭拉取文件块时，同轮远端删除的本机副本仍可复用（参考 Syncthing BlockPulling 重命名场景）。
+ * 覆盖：旧路径先删、新路径 mtime 变化的同内容文件仍本地复用且零远端读取；阻断的远端文件重新开启后续传；
+ * 同体积不同哈希的旧副本不得被误复用。
+ */
+export async function lanSyncBlockPullingRename0832ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    const byteEqual = (a: Uint8Array, b: Uint8Array): boolean => {
+        if (a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+        return true;
+    };
+    const makeBytes = (len: number, seed: number): Uint8Array => {
+        const out = new Uint8Array(len);
+        let x = (seed || 1) >>> 0;
+        for (let i = 0; i < len; i++) {
+            x ^= x << 13; x >>>= 0;
+            x ^= x >>> 17; x ^= x << 5; x >>>= 0;
+            out[i] = x & 0xff;
+        }
+        return out;
+    };
+    type Entry = {bytes: Uint8Array; mtimeMs: number};
+    const createHarness = (localInit: Record<string, Entry>, remoteInit: Record<string, Entry>) => {
+        const localStore = new Map<string, Entry>();
+        for (const [k, v] of Object.entries(localInit)) localStore.set(k, {bytes: v.bytes.slice(), mtimeMs: v.mtimeMs});
+        const remoteStore = new Map<string, Entry>();
+        for (const [k, v] of Object.entries(remoteInit)) remoteStore.set(k, {bytes: v.bytes.slice(), mtimeMs: v.mtimeMs});
+        const writes: Array<{rel: string; bytes: Uint8Array}> = [];
+        let readCalls = 0;
+        let rangeCalls = 0;
+        const metaOf = async (f: Entry): Promise<FileMeta> => ({size: f.bytes.length, mtimeMs: f.mtimeMs, hash: await sha256Hex(f.bytes)});
+        const localFs: SyncFs = {
+            async scan() {
+                const out: Record<string, FileMeta> = {};
+                for (const [rel, f] of localStore) out[rel] = await metaOf(f);
+                return out;
+            },
+            async read(_root: string, rel: string) {
+                const f = localStore.get(rel);
+                if (!f) throw new Error(`本地文件不存在:${rel}`);
+                return {dataBase64: bytesToBase64(f.bytes), size: f.bytes.length, mtimeMs: f.mtimeMs};
+            },
+            async write(_root: string, rel: string, dataBase64: string, mtimeMs: number) {
+                const bytes = base64ToBytes(dataBase64);
+                const mtime = Number(mtimeMs) || Date.now();
+                localStore.set(rel, {bytes, mtimeMs: mtime});
+                writes.push({rel, bytes});
+                return {size: bytes.length, mtimeMs: mtime};
+            },
+            async stat(_root: string, rel: string) {
+                const f = localStore.get(rel);
+                return f ? {size: f.bytes.length, mtimeMs: f.mtimeMs} : null;
+            },
+            async remove(_root: string, rel: string) { return localStore.delete(rel); },
+            async readRangeBytes(_root: string, rel: string, offset: number, length: number) {
+                const f = localStore.get(rel);
+                if (!f) throw new Error(`本地文件不存在:${rel}`);
+                const bytes = f.bytes.slice(offset, offset + length);
+                return {bytes, size: bytes.length, total: f.bytes.length};
+            },
+        } as unknown as SyncFs;
+        const remote = {
+            async list() {
+                const out: Record<string, FileMeta> = {};
+                for (const [rel, f] of remoteStore) out[rel] = await metaOf(f);
+                return out;
+            },
+            async stat(_rel: string) {
+                const f = remoteStore.get(_rel);
+                return f ? await metaOf(f) : null;
+            },
+            async read(rel: string) {
+                readCalls++;
+                const f = remoteStore.get(rel);
+                if (!f) throw new Error(`远端文件不存在:${rel}`);
+                return {dataBase64: bytesToBase64(f.bytes), size: f.bytes.length, mtimeMs: f.mtimeMs};
+            },
+            async readRange() {
+                rangeCalls++;
+                throw new Error("关闭块拉取时不应分片读取");
+            },
+            async readBlocks() { return null; },
+            async write(rel: string, dataBase64: string, mtimeMs: number) {
+                const bytes = base64ToBytes(dataBase64);
+                const mtime = Number(mtimeMs) || Date.now();
+                remoteStore.set(rel, {bytes, mtimeMs: mtime});
+                return {size: bytes.length, mtimeMs: mtime};
+            },
+            async remove(rel: string) { return remoteStore.delete(rel); },
+        } as unknown as RemoteFs;
+        const fakePlugin: any = {loadData: async () => null, saveData: async () => true, config: {lanSyncTasks: "[]"}};
+        const run = async (taskId: string, extra: Record<string, any>): Promise<any> => {
+            readCalls = 0; rangeCalls = 0; writes.length = 0;
+            const report = await runThreeWaySync(fakePlugin, {
+                taskId,
+                localRoot: `/mem-bp-rename-${taskId}`,
+                localFs,
+                remote,
+                remoteIdentity: `mem://bp-rename-0832-${taskId}`,
+                direction: "pull",
+                rules: {includeRules: "", excludeRules: ""},
+                ...extra,
+            });
+            return {report, writes: writes.slice(), readCalls, rangeCalls};
+        };
+        return {run, localStore, remoteStore, fakePlugin};
+    };
+    try {
+        {
+            const tag = `lan-sync-bp-0832-rename-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const oldContent = makeBytes(4096, 0x8321);
+            const blockedContent = makeBytes(2048, 0x8322);
+            const oldMtime = 1700002000000;
+            const renamedMtime = 1700002005000;
+            const blockedMtime = 1700002006000;
+            const h = createHarness(
+                {"a-old.md": {bytes: oldContent, mtimeMs: oldMtime}},
+                {"z-new.md": {bytes: oldContent, mtimeMs: renamedMtime}, "remote.txt": {bytes: blockedContent, mtimeMs: blockedMtime}},
+            );
+            await seedLanSyncBaselineForTest(h.fakePlugin, tag, {
+                "a-old.md": {
+                    size: oldContent.length, localMtime: oldMtime, remoteSize: oldContent.length, remoteMtime: oldMtime,
+                    localHash: await sha256Hex(oldContent), remoteHash: await sha256Hex(oldContent),
+                },
+            });
+            const first = await h.run(tag, {blockPulling: false, mirrorDeletes: true});
+            const skipDetail = (first.report.skippedDetail || []).find((x: any) => x.rel === "remote.txt");
+            const renamedBytes = h.localStore.get("z-new.md")?.bytes;
+            const firstOk = first.report.pulled.includes("z-new.md")
+                && first.report.deletedLocal.includes("a-old.md")
+                && !h.localStore.has("a-old.md") && !h.localStore.has("remote.txt")
+                && !!renamedBytes && byteEqual(renamedBytes, oldContent)
+                && first.readCalls === 0 && first.rangeCalls === 0
+                && !!skipDetail && String(skipDetail.reason || "").includes("blockPulling=false")
+                && first.writes.some((w: any) => w.rel === "z-new.md");
+            record("deleted_local_copy_reused_for_renamed_remote_with_new_mtime", firstOk,
+                JSON.stringify({pulled: first.report.pulled, deletedLocal: first.report.deletedLocal, skipped: first.report.skipped,
+                    reads: first.readCalls, ranges: first.rangeCalls}));
+
+            const second = await h.run(tag, {blockPulling: true, mirrorDeletes: true});
+            const renamedAfter = h.localStore.get("z-new.md")?.bytes;
+            const remoteAfter = h.localStore.get("remote.txt")?.bytes;
+            const secondOk = firstOk && second.report.pulled.includes("remote.txt")
+                && !second.report.pulled.includes("z-new.md")
+                && !!renamedAfter && byteEqual(renamedAfter, oldContent)
+                && !!remoteAfter && byteEqual(remoteAfter, blockedContent)
+                && second.readCalls === 1 && second.rangeCalls === 0
+                && second.writes.length === 1 && second.writes[0]?.rel === "remote.txt";
+            record("re_enabling_block_pulling_fetches_only_blocked_file", secondOk,
+                JSON.stringify({pulled: second.report.pulled, writes: second.writes.map((w: any) => w.rel),
+                    reads: second.readCalls, ranges: second.rangeCalls}));
+        }
+        {
+            const tag = `lan-sync-bp-0832-hash-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const oldContent = makeBytes(4096, 0x8323);
+            const newContent = makeBytes(4096, 0x8324);
+            const oldMtime = 1700002100000;
+            const newMtime = 1700002105000;
+            const h = createHarness(
+                {"a-old.bin": {bytes: oldContent, mtimeMs: oldMtime}},
+                {"z-new.bin": {bytes: newContent, mtimeMs: newMtime}},
+            );
+            await seedLanSyncBaselineForTest(h.fakePlugin, tag, {
+                "a-old.bin": {
+                    size: oldContent.length, localMtime: oldMtime, remoteSize: oldContent.length, remoteMtime: oldMtime,
+                    localHash: await sha256Hex(oldContent), remoteHash: await sha256Hex(oldContent),
+                },
+            });
+            const r = await h.run(tag, {blockPulling: false, mirrorDeletes: true});
+            const skipDetail = (r.report.skippedDetail || []).find((x: any) => x.rel === "z-new.bin");
+            record("deleted_local_copy_with_different_hash_not_reused",
+                !r.report.pulled.includes("z-new.bin") && !h.localStore.has("z-new.bin") && !h.localStore.has("a-old.bin")
+                && r.readCalls === 0 && r.rangeCalls === 0 && r.writes.length === 0
+                && !!skipDetail && String(skipDetail.reason || "").includes("blockPulling=false"),
+                JSON.stringify({pulled: r.report.pulled, skipped: r.report.skipped, reads: r.readCalls, ranges: r.rangeCalls}));
+        }
+    } catch (e: any) {
+        record("block_pulling_rename_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
 }

@@ -398,6 +398,7 @@ import {lanTempPeriodicCleanup0760ForTest} from "./api/lan-sync";
 import {lanSyncStignoreUnicodeEscape0785ForTest} from "./api/lan-sync";
 import {lanSyncDualStack0830ForTest} from "./api/lan-sync";
 import {lanSyncBlockPulling0831ForTest} from "./api/lan-sync";
+import {lanSyncBlockPullingRename0832ForTest} from "./api/lan-sync";
 import {lanSyncStignoreIncludeDelimiter0786ForTest} from "./api/lan-sync";
 import {lanSyncStignoreIncludePlatformSeparator0787ForTest} from "./api/lan-sync";
 import {lanSyncStignoreFollowSymlinkRoot0788ForTest} from "./api/lan-sync";
@@ -15569,6 +15570,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const h = await lanSyncBlockPulling0831ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.pass === true), checks};
+    }
+    async lanSyncBlockPullingRename0832ForTestHook(): Promise<any> {
+        /** 测试用：0.6.832 关闭块拉取时，同轮远端删除的本机副本可供远端重命名复用，不请求远端数据。 */
+        const h = await lanSyncBlockPullingRename0832ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 3 && checks.every((c: any) => c.pass === true), checks};
     }
     async lanSyncIgnorePathPlatform0801ForTestHook(): Promise<any> {
         /** 测试用：0.6.801 Syncthing Matcher.Match 根路径 "." 不参与匹配，反斜杠按平台视作/不视作路径分隔符。 */

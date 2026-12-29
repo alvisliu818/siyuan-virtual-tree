@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.832",
+        title: "关闭块拉取时复用同轮删除的本机副本",
+        body: [
+            "参考 Syncthing BlockPulling 重命名场景（TestBlockPullingDisabled）：关闭拉取文件块时，若远端在同一轮把旧文件重命名/替换为同内容但 mtime 变化的新路径，旧路径先被删除后新路径仍可复用其本机内容，不向对端请求数据；需要远端数据的文件仍以 blockPulling=false 失败并保留，重新开启后仅补拉被阻断文件",
+            "实现：src/api/lan-sync.ts 在 runThreeWaySync 主循环前按「体积+SHA-256」预载本轮将被远端删除且与本轮远端新增文件匹配的本机副本，小文件本地副本查找优先使用预载内容并再次校验哈希；不匹配的旧副本（同体积不同内容）不会被误复用；src/index.ts 新增汇总钩子 lanSyncBlockPullingRename0832ForTestHook",
+            "测试与范围：新增 lanSyncBlockPullingRename0832ForTest（3 项：旧路径先删且新路径 mtime 变化仍本地复用零远端读取、重新开启仅补拉被阻断文件、同体积不同哈希旧副本拒绝复用）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.831",
         title: "任务级拉取文件块开关（BlockPulling）",
         body: [
