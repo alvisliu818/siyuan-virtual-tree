@@ -9483,7 +9483,7 @@ export async function handleLanTempRequest(
             doneFiles: files.map(() => false),
             hashes: [],
             fileVerified: files.map(() => false),
-            verifyChecksums: lanTempVerifyChecksumsEnabled(plugin) && files.some(f => !!f.sha256),
+            verifyChecksums: lanTempVerifyChecksumsEnabled(plugin) && files.some(f => localSendFileHasChecksum(f)),
             uploadAttempts: files.map(() => 0),
         };
         incomingTransfers.set(id, state);
@@ -9652,7 +9652,7 @@ export async function handleLanTempRequest(
                     return;
                 }
                 await appendTempFileChunkAsync(fs, partAbs, chunk, entry.rel);
-                if (state.verifyChecksums === true && entry.sha256) {
+                if (state.verifyChecksums === true && localSendFileHasChecksum(entry)) {
                     if (!state.hashes) state.hashes = [];
                     if (!state.hashes[index]) state.hashes[index] = createTempSha256();
                     await updateTempHashSlicedAsync(state.hashes[index]!, chunk);
@@ -9672,11 +9672,11 @@ export async function handleLanTempRequest(
             let fileDone = state.doneFiles[index] === true;
             if (newSize === entry.size) {
                 let verified = false;
-                if (state.verifyChecksums === true && entry.sha256) {
+                if (state.verifyChecksums === true && localSendFileHasChecksum(entry)) {
                     const actual = entry.size === 0
                         ? TEMP_SHA256_EMPTY
                         : String(state.hashes?.[index]?.hex() || TEMP_SHA256_EMPTY);
-                    if (actual !== entry.sha256.toLowerCase()) {
+                    if (!localSendChecksumMatches(actual, entry.sha256 || "")) {
                         await removeLanTempPartAsync(fs, partAbs);
                         // 0.6.726：删除校验失败暂存分片期间若会话被取消/裁剪，不再改写重试计数、进度或发布 receiving/failed。
                         if (isTempUploadSessionDead(state)) {
@@ -10209,6 +10209,24 @@ function localSendEmpty(res: any, code: number): void {
 }
 
 /** 0.6.769：LocalSend v2 prepare-upload 等待期间失败时的协议错误文案（参考 v2.rs cancel 返回 403 Cancelled by sender）。 */
+/** 0.6.773：LocalSend v2 FileDto.sha256 的存在性语义（Option<String>）：缺省/null 不校验；显式空串视为已提供期望值，校验时必然不匹配并返回 422。 */
+export function localSendFileChecksumExpectation(rawSha: unknown): {ok: true; hasExpected: boolean; expected?: string} | {ok: false} {
+    if (rawSha === undefined || rawSha === null) return {ok: true, hasExpected: false};
+    const sha = normalizeLanTempSha256(rawSha);
+    if (sha === null) return {ok: false};
+    return {ok: true, hasExpected: true, expected: sha};
+}
+
+/** 0.6.773：上传条目是否携带期望校验和（空字符串也是已提供）。 */
+export function localSendFileHasChecksum(entry: any): boolean {
+    return typeof entry?.sha256 === "string";
+}
+
+/** 0.6.773：按上游 crypto::hash 实际值 eq_ignore_ascii_case(expected) 比较（空期望值恒不匹配）。 */
+export function localSendChecksumMatches(actual: string, expected: string): boolean {
+    return String(actual || "").toLowerCase() === String(expected).toLowerCase();
+}
+
 /** 0.6.772：LocalSend v2 upload 的 SaveResult::Failed 映射为 500 Status code: 500；网页互传分片扩展继续保留 400/自定义状态与详细原因。 */
 export function localSendUploadFailureWire(chunkMode: boolean, detail: string, status = 400): {status: number; error: string} {
     if (!chunkMode) return {status: 500, error: "Status code: 500"};
@@ -12178,6 +12196,30 @@ export function parseLocalSendV2UploadParams(query: {get(name: string): string |
 
 /** 0.6.771：LocalSend v2 重复查询参数取末值测试钩子（纯函数 + 路由级，两端共用）。 */
 /** 0.6.772：LocalSend v2 upload 失败状态映射自检。 */
+/** 0.6.773：LocalSend v2 FileDto.sha256 缺省/空串存在性语义与比较自检。 */
+export function lanTempEmptyChecksum0773ForTest(): Record<string, boolean> {
+    const map: Record<string, boolean> = {};
+    const absent = localSendFileChecksumExpectation(undefined);
+    map.expectation_absent_returns_no_expected = absent.ok === true && absent.hasExpected === false && absent.expected === undefined;
+    const nul = localSendFileChecksumExpectation(null);
+    map.expectation_null_returns_no_expected = nul.ok === true && nul.hasExpected === false && nul.expected === undefined;
+    const empty = localSendFileChecksumExpectation("");
+    map.expectation_empty_returns_empty_expected = empty.ok === true && empty.hasExpected === true && empty.expected === "";
+    const spaces = localSendFileChecksumExpectation("   ");
+    map.expectation_whitespace_returns_empty_expected = spaces.ok === true && spaces.hasExpected === true && spaces.expected === "";
+    const hex = "A".repeat(64);
+    const valid = localSendFileChecksumExpectation(hex);
+    map.expectation_valid_lowercases = valid.ok === true && valid.hasExpected === true && valid.expected === "a".repeat(64);
+    const invalid = localSendFileChecksumExpectation("xyz");
+    map.expectation_invalid_returns_error = invalid.ok === false;
+    map.has_checksum_empty_string_true = localSendFileHasChecksum({sha256: ""}) === true;
+    map.has_checksum_absent_false = localSendFileHasChecksum({}) === false;
+    map.checksum_matches_case_insensitive = localSendChecksumMatches("abcdef", "ABCDEF") === true;
+    map.checksum_mismatch_false = localSendChecksumMatches("abcdef", "abcdee") === false;
+    map.checksum_empty_expected_never_matches = localSendChecksumMatches("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "") === false;
+    return map;
+}
+
 export function lanTempUploadFailureWire0772ForTest(): Record<string, boolean> {
     const map: Record<string, boolean> = {};
     const chunk = localSendUploadFailureWire(true, "文件大小与清单不一致");
@@ -15821,8 +15863,8 @@ export async function handleLocalSendRequest(
                 json(res, 413, {error: `文件「${rel}」超过单文件上限 ${Math.round(LAN_TEMP_MAX_FILE_BYTES / 1024 / 1024 / 1024)}GB`});
                 return;
             }
-            const sha = normalizeLanTempSha256(dto?.sha256);
-            if (sha === null) {
+            const shaInfo = localSendFileChecksumExpectation(dto?.sha256);
+            if (!shaInfo.ok) {
                 json(res, 400, {error: `文件校验和格式无效: ${rel}`});
                 return;
             }
@@ -15839,7 +15881,7 @@ export async function handleLocalSendRequest(
                 ...(ts.modifiedNs ? {mtimeNs: ts.modifiedNs} : {}),
                 ...(ts.accessedMs ? {atimeMs: ts.accessedMs} : {}),
                 ...(ts.accessedNs ? {atimeNs: ts.accessedNs} : {}),
-                ...(sha ? {sha256: sha} : {}),
+                ...(shaInfo.hasExpected ? {sha256: shaInfo.expected ?? ""} : {}),
             });
         }
         // 参考 LocalSend FileDto.preview / message_preview.dart / cli message_of / 1f36be75：
@@ -15940,7 +15982,7 @@ export async function handleLocalSendRequest(
             doneFiles: files.map(() => false),
             hashes: [],
             fileVerified: files.map(() => false),
-            verifyChecksums: lanTempVerifyChecksumsEnabled(plugin) && files.some(f => !!f.sha256),
+            verifyChecksums: lanTempVerifyChecksumsEnabled(plugin) && files.some(f => localSendFileHasChecksum(f)),
             v2FileIds: fileIds,
             v2Tokens: Object.create(null) as Record<string, string>,
             v2Mode: true,
@@ -16167,7 +16209,7 @@ export async function handleLocalSendRequest(
                 respondIfOpen(409, {error: "Transfer cancelled"});
                 return;
             }
-            const verifyHash = state.verifyChecksums === true && !!entry.sha256;
+            const verifyHash = state.verifyChecksums === true && localSendFileHasChecksum(entry);
             let streamed: {received: number; sha256?: string; complete?: boolean};
             try {
                 streamed = chunkMode
@@ -16232,9 +16274,9 @@ export async function handleLocalSendRequest(
                 return;
             }
             let verified = false;
-            if (verifyHash && entry.sha256) {
+            if (verifyHash) {
                 const actual = entry.size === 0 ? TEMP_SHA256_EMPTY : String(streamed.sha256 || TEMP_SHA256_EMPTY);
-                if (actual !== entry.sha256.toLowerCase()) {
+                if (!localSendChecksumMatches(actual, entry.sha256 || "")) {
                     await removeLanTempPartAsync(fs, partAbs);
                     if (await discardCancelledUpload()) {
                         respondIfOpen(409, {error: "Transfer cancelled"});
@@ -16567,7 +16609,7 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
             doneFiles: files.map(() => false),
             hashes: [],
             fileVerified: files.map(() => false),
-            verifyChecksums: lanTempVerifyChecksumsEnabled(plugin) && files.some(f => !!f.sha256),
+            verifyChecksums: lanTempVerifyChecksumsEnabled(plugin) && files.some(f => localSendFileHasChecksum(f)),
             uploadAttempts: files.map(() => 0),
         };
         incomingTransfers.set(id, state);
@@ -16675,7 +16717,7 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                     return {...tempAgentError(409, "Transfer cancelled"), status: state.status};
                 }
                 await sharedWriteRange(partVPath, offset, chunk, 0);
-                if (state.verifyChecksums === true && entry.sha256) {
+                if (state.verifyChecksums === true && localSendFileHasChecksum(entry)) {
                     if (!state.hashes) state.hashes = [];
                     if (!state.hashes[index]) state.hashes[index] = createTempSha256();
                     await updateTempHashSlicedAsync(state.hashes[index]!, chunk);
@@ -16694,11 +16736,11 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
             let fileDone = state.doneFiles[index] === true;
             if (newSize === entry.size) {
                 let verified = false;
-                if (state.verifyChecksums === true && entry.sha256) {
+                if (state.verifyChecksums === true && localSendFileHasChecksum(entry)) {
                     const actual = entry.size === 0
                         ? TEMP_SHA256_EMPTY
                         : String(state.hashes?.[index]?.hex() || TEMP_SHA256_EMPTY);
-                    if (actual !== entry.sha256.toLowerCase()) {
+                    if (!localSendChecksumMatches(actual, entry.sha256 || "")) {
                         try { await sharedRemove(partVPath); } catch { /* 忽略 */ }
                         // 0.6.726：共享暂存分片删除 await 期间被取消/裁剪时，不得改写重试计数或发布 receiving/failed。
                         if (isTempUploadSessionDead(state)) {

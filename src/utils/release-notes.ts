@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.773",
+        title: "v2 显式空 sha256 校验语义对齐",
+        body: [
+            "- 参考 LocalSend model/transfer.rs FileDto.sha256（Option<String>）、http/server/v2.rs upload 与 common/save.rs（复核参考仓库无新增可迁移提交）：sha256 仅缺省或 null 表示不校验；显式空串属于 Some(\"\")，启用校验和时仍计算实际 SHA-256 并与期望值做不区分大小写比较，结果必然不匹配并进入 422 Checksum mismatch 重试流程，不会跳过校验",
+            "- 修复：src/api/lan-sync-temp.ts 新增 localSendFileChecksumExpectation（区分缺省/null 与显式空串/空白串，非法格式仍保留原 400 校验和格式无效防护）、localSendFileHasChecksum（以 typeof string 判断是否存在期望校验和）与 localSendChecksumMatches（大小写不敏感比较）；prepare-upload 对空串保存空 sha256 期望标记，state.verifyChecksums、verifyHash 与比较逻辑改用上述 helper",
+            "- 覆盖路径：桌面 LocalSend v2 upload 整文件/分片上传与移动端代理 tempUpload 均按期望存在性校验；空串或纯空白 sha256 在首次上传即按 Checksum mismatch 返回 422 并保留 3 次重试上限；缺省/null 依旧不启用校验；正常 64 位十六进制大写输入继续归一为小写",
+            "- 测试钩子：新增 lanTempEmptyChecksum0773ForTestHook（纯函数 11 项，桌面与移动端共用：expectation_absent_returns_no_expected、expectation_null_returns_no_expected、expectation_empty_returns_empty_expected、expectation_whitespace_returns_empty_expected、expectation_valid_lowercases、expectation_invalid_returns_error、has_checksum_empty_string_true、has_checksum_absent_false、checksum_matches_case_insensitive、checksum_mismatch_false、checksum_empty_expected_never_matches，两端各 11 项）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.772",
         title: "v2 上传失败状态码与错误文案对齐",
         body: [
