@@ -56,7 +56,7 @@ import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile, removeFile} from "./file";
 import {localHttp} from "./search-service";
-import {cleanupStaleLanTempArtifacts, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState} from "./lan-sync-temp";
+import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState} from "./lan-sync-temp";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, handleAgentUpgrade, sendAgentProgress, waitAgentWritable, type AgentEntry} from "./lan-sync-agent";
 import {readDaemonInfo} from "../utils/daemon-client";
@@ -11605,7 +11605,8 @@ export async function startLanSyncServer(plugin: PluginWithConfig): Promise<void
 /** 关闭 LocalSend HTTPS/mTLS 旁路服务（与主 HTTP 服务同生命周期）。 */
 function stopLocalSendHttpsServer(): void {
     if (localSendHttpsServer) {
-        try { localSendHttpsServer.close(); } catch { /* 忽略 */ }
+        // 0.6.756：停服时强制回收空闲与在途连接，避免关闭 HTTPS 旁路后旧连接继续访问临时收发接口。
+        closeLanHttpServerNow(localSendHttpsServer);
         localSendHttpsServer = null;
     }
     localSendHttpsPort = 0;
@@ -11858,6 +11859,8 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
         server = null;
         serverPort = 0;
         serverListenHost = "";
+        // 0.6.756：监听意外关闭后同样销毁遗留 keep-alive/在途连接，确保服务状态与真实可达性一致。
+        closeLanHttpServerNow(srv);
         stopAgentProgressBridge();
         stopLanRevisionSockets();
         stopLocalSendHttpsServer();
@@ -11952,9 +11955,8 @@ export function stopLanSyncServer(): void {
     resetLanTempState();
     if (server) {
         recordLanSyncEvent({source: "server", kind: "server", message: "局域网同步服务已停止"});
-        try {
-            server.close();
-        } catch { /* 忽略 */ }
+        // 0.6.756：参考 LocalSend 停服硬关闭语义，回收主 HTTP 服务的空闲与在途连接，不让旧连接继续请求。
+        closeLanHttpServerNow(server);
         server = null;
     }
     serverPort = 0;

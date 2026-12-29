@@ -8999,6 +8999,20 @@ async function cleanupStaleLanTempArtifactsSerial(
     return out;
 }
 
+/**
+ * 0.6.756：参考 LocalSend server/mod.rs 停服语义（Hard-drop connections that are still being served,
+ * so that no client keeps talking to the stopped server）：停止监听后同步关闭空闲连接并强制销毁
+ * 仍存活连接，包含 keep-alive 与正在传输的请求，避免停服/关闭 HTTPS 旁路后旧连接继续调用接口。
+ */
+export function closeLanHttpServerNow(srv: any): void {
+    if (!srv) return;
+    if (srv.listening !== false) {
+        try { srv.close?.(); } catch { /* 忽略 */ }
+    }
+    try { srv.closeIdleConnections?.(); } catch { /* 忽略 */ }
+    try { srv.closeAllConnections?.(); } catch { /* 忽略 */ }
+}
+
 export function resetLanTempState(): void {
     for (const id of Array.from(activeTempUploads.keys())) abortTempIncomingUploads(id);
     releaseAllIncomingPendingTimers();
@@ -11158,6 +11172,103 @@ export async function lanTempCleanupSerial0755ForTest(): Promise<Record<string, 
             map.concurrent_cleanup_preserves_fresh = fs.existsSync(freshPart);
         } finally {
             try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
+/** 0.6.756：停服即时关闭连接测试钩子（关闭顺序/容错全平台可测，真实 HTTP 连接销毁在桌面实测）。 */
+export async function lanTempServerShutdown0756ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    try {
+        let noopOK = false;
+        try {
+            noopOK = typeof closeLanHttpServerNow === "function" && closeLanHttpServerNow(null) === undefined;
+        } catch { noopOK = false; }
+        map.shutdown_helper_noop_safe = noopOK;
+        const order: string[] = [];
+        const fakeSrv = {
+            close() { order.push("close"); },
+            closeIdleConnections() { order.push("idle"); },
+            closeAllConnections() { order.push("all"); },
+        };
+        closeLanHttpServerNow(fakeSrv);
+        map.shutdown_order_close_idle_all = order.join(",") === "close,idle,all";
+        const faultLog: string[] = [];
+        let faultThrew = false;
+        try {
+            closeLanHttpServerNow({
+                close() { faultLog.push("close"); throw new Error("close failed"); },
+                closeIdleConnections() { faultLog.push("idle"); },
+                closeAllConnections() { faultLog.push("all"); throw new Error("all failed"); },
+            });
+            closeLanHttpServerNow({close() { faultLog.push("legacy-close"); }});
+        } catch { faultThrew = true; }
+        map.shutdown_tolerates_errors_and_missing = !faultThrew
+            && faultLog.join(",") === "close,idle,all,legacy-close";
+        const req = getNativeRequire();
+        const http = req ? req("http") : null;
+        if (!http?.createServer) {
+            map.no_native_http_on_mobile = true;
+            return map;
+        }
+        const waitUntil = async (fn: () => boolean, timeoutMs = 1500): Promise<boolean> => {
+            const start = Date.now();
+            while (Date.now() - start < timeoutMs) {
+                try { if (fn()) return true; } catch { /* 继续等待 */ }
+                await new Promise<void>(resolve => setTimeout(resolve, 10));
+            }
+            try { return fn(); } catch { return false; }
+        };
+        let srv: any = null;
+        let agent: any = null;
+        try {
+            const sockets = new Set<any>();
+            let holdRes: any = null;
+            srv = http.createServer((rq: any, rs: any) => {
+                if (String(rq.url || "") === "/hold") {
+                    holdRes = rs;
+                    return;
+                }
+                rs.statusCode = 200;
+                rs.end("ok");
+            });
+            srv.on("connection", (sock: any) => { sockets.add(sock); });
+            await new Promise<void>((resolve, reject) => {
+                srv.once("error", reject);
+                srv.listen(0, "127.0.0.1", () => resolve());
+            });
+            const port = Number(srv.address().port) || 0;
+            agent = new http.Agent({keepAlive: true, maxSockets: 4});
+            await new Promise<void>((resolve, reject) => {
+                const r = http.request({host: "127.0.0.1", port, path: "/ok", method: "GET", agent}, (resp: any) => {
+                    resp.resume();
+                    resp.on("end", () => resolve());
+                });
+                r.on("error", reject);
+                r.end();
+            });
+            const beforeSockets = sockets.size;
+            const freeBefore = Object.values(agent.freeSockets || {}).reduce((n: number, list: any) => n + (Array.isArray(list) ? list.length : 0), 0);
+            let activeClosed = false;
+            const activeReq = http.request({host: "127.0.0.1", port, path: "/hold", method: "GET", agent: false});
+            activeReq.on("error", () => { activeClosed = true; });
+            activeReq.on("close", () => { activeClosed = true; });
+            activeReq.end();
+            const holdReady = await waitUntil(() => !!holdRes && beforeSockets >= 1, 1500);
+            closeLanHttpServerNow(srv);
+            const listenerStopped = await waitUntil(() => srv.listening === false, 1500);
+            const allDestroyed = await waitUntil(() => sockets.size >= 1 && [...sockets].every(s => s.destroyed === true), 1500);
+            const activeAborted = await waitUntil(() => activeClosed || holdRes?.destroyed === true, 1500);
+            map.listener_stopped_and_keepalive_destroyed = holdReady && freeBefore >= 1 && listenerStopped && allDestroyed;
+            map.active_request_aborted = holdReady && activeAborted;
+            try { activeReq.destroy(); } catch { /* 忽略 */ }
+        } finally {
+            try { agent?.destroy?.(); } catch { /* 忽略 */ }
+            try { srv?.closeAllConnections?.(); } catch { /* 忽略 */ }
+            try { srv?.close?.(); } catch { /* 忽略 */ }
         }
     } catch (e) {
         map.hook_exception = false;

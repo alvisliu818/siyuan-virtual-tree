@@ -649,6 +649,7 @@ import {
     lanTempNestedRetransmitCleanup0753ForTest,
     lanTempSharedCleanupWalk0754ForTest,
     lanTempCleanupSerial0755ForTest,
+    lanTempServerShutdown0756ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15168,6 +15169,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.756 停服即时关闭连接。 */
+    async lanTempServerShutdown0756ForTestHook(): Promise<any> {
+        const map = await lanTempServerShutdown0756ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
 
     /** 测试用：0.6.755 过期临时清理串行队列。 */

@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.756",
+        title: "停服连接即时回收",
+        body: [
+            "- 参考 LocalSend server/mod.rs 停服语义（Hard-drop connections that are still being served, so that no client keeps talking to the stopped server；复核参考仓库无新增可迁移提交）：当前停止局域网同步服务或关闭 LocalSend HTTPS 旁路时只调用 server.close()，空闲 keep-alive 与正在传输的连接仍可继续发送请求，界面显示服务已停止/HTTPS 已关闭后旧连接仍能访问临时收发与同步接口",
+            "- 修复：src/api/lan-sync-temp.ts 新增 closeLanHttpServerNow，先停止监听再关闭空闲连接并强制销毁所有存活连接（各步骤容错且兼容缺少新方法的旧 Node）；src/api/lan-sync.ts 的 stopLocalSendHttpsServer、stopLanSyncServer 以及主监听意外关闭分支统一改用该逻辑回收遗留连接",
+            "- 测试钩子：新增 lanTempServerShutdown0756ForTestHook（桌面 5 项：shutdown_helper_noop_safe、shutdown_order_close_idle_all、shutdown_tolerates_errors_and_missing、listener_stopped_and_keepalive_destroyed、active_request_aborted；移动端 4 项：前 3 项纯逻辑检查 + no_native_http_on_mobile）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.755",
         title: "过期临时清理串行队列",
         body: [
