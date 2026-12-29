@@ -441,7 +441,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         "",
         `## 忽略规则（.stignore，${folderIgnores.length} 个任务）`,
         "",
-        "- 机制:逐任务读取本端根目录 .stignore（不读取对端），解析 #include/#escape 得到展开规则后再与任务黑名单按运行时相同顺序匹配（任务黑名单在前、.stignore 在后，可用 ! 规则取反覆盖）；仅任务忽略规则语法为 glob（.stignore 风格）时生效；保存空内容会删除该文件；参考 Syncthing /rest/db/ignores 与 Syncthing Android RestApi.getFolderIgnoreList/postFolderIgnoreList",
+        "- 机制:逐任务读取本端根目录 .stignore（不读取对端），解析 #include/#escape 得到展开规则后与任务黑名单按运行时相同顺序匹配（.stignore 在前、任务黑名单在后，按顺序首条命中生效，! 例外规则需写在对应忽略规则之前）；仅任务忽略规则语法为 glob（.stignore 风格）时生效；保存空内容会删除该文件；参考 Syncthing /rest/db/ignores 与 Syncthing Android RestApi.getFolderIgnoreList/postFolderIgnoreList",
         ...formatLanFolderIgnoresReportLines(folderIgnores),
         "",
         `## 文件夹状态（/rest/db/status，${folderStatusSnapshots.length} 个任务）`,

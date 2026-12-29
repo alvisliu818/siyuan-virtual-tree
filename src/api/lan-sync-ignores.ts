@@ -3,8 +3,8 @@
 // 空规则删除文件）。
 //
 // 与同步引擎共用 `lan-sync.ts` 中同一套 `loadStignoreInto` / `compileLanIgnoreRules` 语义：
-// 任务忽略语法为 glob（.stignore 风格）时任务黑名单 + 根目录 `.stignore` 共同生效（.stignore 追加在后，
-// 可用 `!规则` 覆盖任务黑名单）；正则/路径前缀模式不读取 `.stignore`，界面会明确提示未生效。
+// 任务忽略语法为 glob（.stignore 风格）时根目录 `.stignore` + 任务黑名单共同生效（.stignore 规则按首条命中
+// 优先匹配，其 `!规则` 可覆盖任务黑名单）；正则/路径前缀模式不读取 `.stignore`，界面会明确提示未生效。
 import {
     bytesToBase64,
     inspectLanIgnorePath,
@@ -50,7 +50,7 @@ export interface LanIgnoreTestResult {
     supported: boolean;
     ignored: boolean;
     matched: LanIgnoreRuleSummary | null;
-    /** 测试时实际参与匹配的组合规则文本（任务黑名单 + 展开后的 .stignore） */
+    /** 测试时实际参与匹配的组合规则文本（展开后的 .stignore + 任务黑名单，按首条命中生效） */
     raw: string;
     reason: string;
 }
@@ -163,7 +163,7 @@ export async function saveLanFolderIgnores(
     return getLanFolderIgnores(task);
 }
 
-/** 用与同步引擎相同的规则（任务黑名单 + 展开后的 .stignore）测试单个相对路径。 */
+/** 用与同步引擎相同的规则（展开后的 .stignore 在前、任务黑名单在后，首条命中生效）测试单个相对路径。 */
 export function testLanFolderIgnorePath(
     task: Pick<LanSyncTask, "excludeRules" | "ignoreSyntax">,
     rel: string,
@@ -185,7 +185,8 @@ export function testLanFolderIgnorePath(
     }
     const taskRaw = String(task.excludeRules || "");
     const stRaw = Array.isArray(stignorePatterns) ? stignorePatterns.join("\n") : String(stignorePatterns || "");
-    const raw = [taskRaw, stRaw].filter(Boolean).join("\n");
+    // 与运行时 mergeLanStignoreRules 一致：.stignore 规则排在任务黑名单之前；不裁剪首尾空白/BOM。
+    const raw = [stRaw, taskRaw].filter(Boolean).join("\n");
     const match: LanIgnorePathMatch = inspectLanIgnorePath(raw, cleanRel, isDir);
     return {
         supported: true,

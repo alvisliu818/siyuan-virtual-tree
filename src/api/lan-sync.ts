@@ -2194,7 +2194,7 @@ export interface LanIgnoreRuleSummary {
     negated: boolean;
 }
 
-/** 路径匹配忽略规则的结果：ignored 为最终结果，matched 为最后一条命中的规则（可能被其后的 ! 规则覆盖） */
+/** 路径匹配忽略规则的结果：ignored 为最终结果，matched 为按规则顺序首条命中的规则（Syncthing Matcher.Match 语义） */
 export interface LanIgnorePathMatch {
     ignored: boolean;
     matched: LanIgnoreRuleSummary | null;
@@ -2436,7 +2436,7 @@ export function listLanIgnoreRuleSummaries(raw: string): LanIgnoreRuleSummary[] 
     }));
 }
 
-/** 用与同步引擎完全一致的 glob 规则测试单个相对路径是否会被忽略，并返回最后命中的规则。 */
+/** 用与同步引擎完全一致的 glob 规则测试单个相对路径是否会被忽略，并返回首条命中的规则。 */
 export function inspectLanIgnorePath(raw: string, rel: string, isDir = false): LanIgnorePathMatch {
     const rules = compileLanIgnoreRules(raw);
     let norm = String(rel || "").replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
@@ -2463,8 +2463,10 @@ export function inspectLanIgnorePath(raw: string, rel: string, isDir = false): L
             if (hit) break;
         }
         if (hit) {
+            // 与 Syncthing Matcher.Match 一致：按规则出现顺序匹配，首条命中即返回，后续规则不再覆盖。
             ignored = !rule.negated;
             matched = {line: rule.line || 0, raw: rule.raw || "", negated: rule.negated};
+            break;
         }
     }
     return {ignored, matched};
@@ -2472,7 +2474,7 @@ export function inspectLanIgnorePath(raw: string, rel: string, isDir = false): L
 
 const ignoreMatcherCache = new Map<string, (rel: string, isDir?: boolean) => boolean>();
 
-/** 返回 (rel, isDir) => 是否被忽略；按规则顺序后者覆盖前者（! 取反可重新包含）。 */
+/** 返回 (rel, isDir) => 是否被忽略；按规则顺序首条命中生效（! 例外规则需写在对应忽略规则之前）。 */
 export function compileSyncthingIgnore(raw: string): (rel: string, isDir?: boolean) => boolean {
     const key = String(raw || "");
     const cached = ignoreMatcherCache.get(key);
@@ -2501,7 +2503,11 @@ export function compileSyncthingIgnore(raw: string): (rel: string, isDir?: boole
                 }
                 if (hit) break;
             }
-            if (hit) ignored = !rule.negated;
+            if (hit) {
+                // 与 Syncthing Matcher.Match 一致：首条命中即返回；! 规则命中表示重新包含。
+                ignored = !rule.negated;
+                break;
+            }
         }
         return ignored;
     };
@@ -2713,15 +2719,13 @@ export async function loadLanStignoreRules(fs: SyncFs, root: string): Promise<st
     return inspected.patterns.join("\n");
 }
 
-/** 任务黑名单为 glob 模式时，自动叠加本端任务根目录的 `.stignore` 规则（追加在后，可覆盖前面的规则）。 */
-async function withFolderStignore<T extends {ignoreSyntax?: "regex" | "glob"; excludeRules: string}>(rules: T, fs: SyncFs, root: string): Promise<T> {
-    if (rules.ignoreSyntax !== "glob") return rules;
-    const extra = await loadLanStignoreRules(fs, root);
-    if (!extra.trim()) return rules;
-    return {
-        ...rules,
-        excludeRules: [String(rules.excludeRules || ""), "// 来自本端目录 .stignore", extra].filter(Boolean).join("\n"),
-    };
+/** 将根目录 .stignore 展开规则放在任务黑名单之前合并：配合首条命中语义保持 .stignore 优先，
+ *  其 ! 规则可覆盖任务黑名单；不裁剪 extra 首尾空白/BOM，保持规则文本本来语义。 */
+function mergeLanStignoreRules(taskExcludeRules: string, stignoreRules: string): string {
+    const taskRules = String(taskExcludeRules || "");
+    const extra = String(stignoreRules || "");
+    if (!extra) return taskRules;
+    return [extra, "// 任务黑名单（.stignore 未命中时生效）", taskRules].filter(Boolean).join("\n");
 }
 
 // OneDrive 移动端下载未完成但断点仍在:本轮不能把它记成“已同步”,
@@ -10524,7 +10528,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             : "";
         const ownExclude = rootTask
             ? (rootTask.ignoreSyntax === "glob"
-                ? [String(rootTask.excludeRules || ""), serverStignoreRules].filter(Boolean).join("\n")
+                ? mergeLanStignoreRules(String(rootTask.excludeRules || ""), serverStignoreRules)
                 : effectiveSyncExcludeRules(rootTask.excludeRules))
             : "";
         const ownAllow = rootTask
@@ -13584,7 +13588,7 @@ function lanListRulesQuery(task: LanSyncTask, stignoreRules = ""): string {
         const rules = encodeURIComponent(JSON.stringify({
             include: String((task as any).includeRules || ""),
             exclude: ignoreSyntax === "glob"
-                ? [String(task.excludeRules || ""), String(stignoreRules || "").trim()].filter(Boolean).join("\n")
+                ? mergeLanStignoreRules(String(task.excludeRules || ""), String(stignoreRules || ""))
                 : effectiveSyncExcludeRules((task as any).excludeRules),
             ignoreSyntax,
         }));
@@ -15691,7 +15695,7 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             // 本机共享根自己的 .stignore 也要在 agent list 生效（对端只能看到本机实际参与同步的文件）
             const stignoreRules = task.ignoreSyntax === "glob" ? await loadLanStignoreRules(localFs, root) : "";
             const scanRules = stignoreRules
-                ? {...task, excludeRules: [String(task.excludeRules || ""), stignoreRules].filter(Boolean).join("\n")}
+                ? {...task, excludeRules: mergeLanStignoreRules(String(task.excludeRules || ""), stignoreRules)}
                 : task;
             const listScanCollector = createLanListScanErrorCollector();
             const files = await localFs.scan(root, r => relPathAllowed(scanRules, r), hints, undefined, {
@@ -19481,9 +19485,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     const scanErrors: Array<{rel: string; reason: string}> = [];
     try {
     onProgress?.("扫描本地与远端...");
-    const effectiveRules = await withFolderStignore(rules, localFs, localRoot);
-    if (effectiveRules !== rules) {
-        const extraRules = effectiveRules.excludeRules.slice(String(rules.excludeRules || "").length).split(/\r?\n/).filter(l => l.trim() && !l.startsWith("//"));
+    const localStignoreRules = rules.ignoreSyntax === "glob" ? await loadLanStignoreRules(localFs, localRoot) : "";
+    const effectiveExcludeRules = mergeLanStignoreRules(String(rules.excludeRules || ""), localStignoreRules);
+    const effectiveRules = effectiveExcludeRules === rules.excludeRules ? rules : {...rules, excludeRules: effectiveExcludeRules};
+    if (localStignoreRules) {
+        const extraRules = localStignoreRules.split(/\r?\n/).filter(l => trimStignoreGoSpace(l) && !trimStignoreGoSpace(l).startsWith("//"));
         detailLog(taskId, "info", "stignore", `已读取本端目录 .stignore 规则 ${extraRules.length} 条`, {data: {附加规则: extraRules.slice(0, 20)}});
     }
     const allowPath = (rel: string): boolean => {
@@ -25380,7 +25386,8 @@ export async function lanSyncIgnoreUnicode0589ForTest(plugin: PluginWithConfig):
             && dirMatcher("sub/other.txt", false) === false,
             `dir=${dirMatcher("cafe\u0301", true)},child=${dirMatcher("sub/cafe\u0301/x.txt")},other=${dirMatcher("sub/other.txt")}`);
 
-        const negationRules = `${COMPOSED}\n!important/${DECOMPOSED}`;
+        // 0.6.793 起首条命中生效：例外 ! 规则必须写在忽略规则之前，才能让嵌套路径重新包含
+        const negationRules = `!important/${DECOMPOSED}\n${COMPOSED}`;
         const negationMatcher = compileSyncthingIgnore(negationRules);
         const negationInspect = inspectLanIgnorePath(negationRules, `important/${COMPOSED}`);
         record("negation_unicode_normalized",
@@ -30811,8 +30818,9 @@ export async function lanSyncIgnoreMatcherText0790ForTest(): Promise<any> {
                 {plain: m("secret-space.txt"), spaced: m("  secret-space.txt"), marked: m("\uFEFF  secret-space.txt"), summaries: sums});
         }
         {
-            const m = compileSyncthingIgnore("*.log\n!keep.log\n(?i)README.MD");
-            const ins = inspectLanIgnorePath("*.log\n!keep.log\n(?i)README.MD", "readme.md");
+            // 0.6.793 起按 Syncthing 首条命中：! 例外写在 *.log 之前
+            const m = compileSyncthingIgnore("!keep.log\n*.log\n(?i)README.MD");
+            const ins = inspectLanIgnorePath("!keep.log\n*.log\n(?i)README.MD", "readme.md");
             rec("plain_negation_and_case_fold_still_work",
                 m("x.log") === true && m("keep.log") === false && m("readme.md") === true
                 && ins.ignored === true && ins.matched?.raw === "(?i)README.MD",
@@ -30986,13 +30994,15 @@ export async function lanSyncIgnoreCaseFold0792ForTest(): Promise<any> {
                 {b: m("(?i)[A-C].txt", "b.TXT"), d: m("(?i)[A-C].txt", "d.txt")});
         }
         {
+            // 0.6.793 对齐 Syncthing Matcher.Match 首条命中：!(?i)KEEP.LOG 在前时同时保护 KEEP.LOG 与 keep.log
             const raw = "!(?i)KEEP.LOG\n*.log";
-            const keepIns = ins(raw, "KEEP.LOG"), lowerIns = ins(raw, "keep.log");
-            rec("casefold_negation_and_last_match_order",
-                m(raw, "KEEP.LOG") === false && m(raw, "keep.log") === true
+            const keepIns = ins(raw, "KEEP.LOG"), lowerIns = ins(raw, "keep.log"), otherIns = ins(raw, "other.log");
+            rec("casefold_negation_first_match_order",
+                m(raw, "KEEP.LOG") === false && m(raw, "keep.log") === false && m(raw, "other.log") === true
                 && keepIns.ignored === false && keepIns.matched?.raw === "!(?i)KEEP.LOG" && keepIns.matched?.negated === true
-                && lowerIns.ignored === true && lowerIns.matched?.raw === "*.log" && lowerIns.matched?.negated === false,
-                {upper: keepIns, lower: lowerIns});
+                && lowerIns.ignored === false && lowerIns.matched?.raw === "!(?i)KEEP.LOG" && lowerIns.matched?.negated === true
+                && otherIns.ignored === true && otherIns.matched?.raw === "*.log" && otherIns.matched?.negated === false,
+                {upper: keepIns, lower: lowerIns, other: otherIns});
         }
         {
             const raw = "(?i)alpha.txt\nBETA.txt";
@@ -31018,6 +31028,124 @@ export async function lanSyncIgnoreCaseFold0792ForTest(): Promise<any> {
                 && yes.ignored === true && yes.matched?.raw === raw
                 && no.ignored === false && no.matched === null,
                 {sums, yes, no});
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+/** 0.6.793：.stignore / glob 忽略规则按 Syncthing Matcher.Match 首条命中语义匹配（后续规则不再覆盖），
+ *  且根目录 .stignore 优先于任务黑名单；覆盖 ! 前后顺序、目录与大小写折叠、BOM 合并和 /list 规则查询。 */
+export async function lanSyncIgnoreFirstMatch0793ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const m = (raw: string, rel: string, isDir = false) => compileSyncthingIgnore(raw)(rel, isDir);
+    const ins = (raw: string, rel: string, isDir = false) => inspectLanIgnorePath(raw, rel, isDir);
+    try {
+        {
+            const raw = "*.log\n!keep.log";
+            const keep = ins(raw, "keep.log");
+            rec("ignore_before_negation_first_match",
+                m(raw, "keep.log") === true && m(raw, "other.log") === true
+                && keep.ignored === true && keep.matched?.raw === "*.log" && keep.matched?.negated === false,
+                {keep});
+        }
+        {
+            const raw = "!keep.log\n*.log";
+            const keep = ins(raw, "keep.log"), other = ins(raw, "other.log");
+            rec("negation_before_ignore_first_match",
+                m(raw, "keep.log") === false && m(raw, "other.log") === true
+                && keep.ignored === false && keep.matched?.raw === "!keep.log" && keep.matched?.negated === true
+                && other.ignored === true && other.matched?.raw === "*.log" && other.matched?.negated === false,
+                {keep, other});
+        }
+        {
+            const raw = "docs/\n!*.log\n*.log";
+            const docIns = ins(raw, "docs/a.log"), rootIns = ins(raw, "x/a.log"), txtIns = ins(raw, "x/a.txt");
+            rec("first_match_with_unmatched_leading_rules",
+                m(raw, "docs/a.log") === true && m(raw, "x/a.log") === false && m(raw, "x/a.txt") === false
+                && docIns.matched?.raw === "docs/" && docIns.ignored === true
+                && rootIns.matched?.raw === "!*.log" && rootIns.ignored === false
+                && txtIns.matched === null && txtIns.ignored === false,
+                {docIns, rootIns, txtIns});
+        }
+        {
+            const unignoreAfter = ins("cache/\n!cache/keep.txt", "cache/keep.txt");
+            const unignoreBefore = ins("!cache/keep.txt\ncache/", "cache/keep.txt");
+            const otherAfter = ins("!cache/keep.txt\ncache/", "cache/other.txt");
+            rec("directory_rules_and_negation_order",
+                m("cache/\n!cache/keep.txt", "cache/keep.txt") === true
+                && unignoreAfter.ignored === true && unignoreAfter.matched?.raw === "cache/"
+                && m("!cache/keep.txt\ncache/", "cache/keep.txt") === false
+                && unignoreBefore.ignored === false && unignoreBefore.matched?.raw === "!cache/keep.txt"
+                && otherAfter.ignored === true && otherAfter.matched?.raw === "cache/",
+                {unignoreAfter, unignoreBefore, otherAfter});
+        }
+        {
+            const raw = "(?i)KEEP.LOG\n!keep.log";
+            const rawNeg = "!(?i)KEEP.LOG\n*.log";
+            rec("casefold_first_match_order",
+                m(raw, "keep.log") === true && ins(raw, "keep.log").matched?.raw === "(?i)KEEP.LOG"
+                && m(rawNeg, "keep.log") === false && m(rawNeg, "Keep.Log") === false
+                && m(rawNeg, "other.log") === true && ins(rawNeg, "other.log").matched?.raw === "*.log",
+                {first: ins(raw, "keep.log"), negFirst: ins(rawNeg, "keep.log")});
+        }
+        {
+            const pairs: Array<[string, string, boolean]> = [
+                ["*.log\n!keep.log", "keep.log", false],
+                ["!keep.log\n*.log", "keep.log", false],
+                ["cache/\n!cache/keep.txt", "cache/keep.txt", false],
+                ["!cache/keep.txt\ncache/", "cache/keep.txt", false],
+                ["!x\nx", "x", false],
+                ["foo\n!foo\nbar", "bar", false],
+            ];
+            const details = pairs.map(([raw, rel, isDir]) => {
+                const a = m(raw, rel, isDir);
+                const b = ins(raw, rel, isDir);
+                const matchedOk = a ? !!(b.matched && b.matched.negated === false) : (b.matched === null || b.matched.negated === true);
+                return {raw, rel, a, b, ok: a === b.ignored && matchedOk};
+            });
+            rec("inspect_and_matcher_agree_on_first_match", details.every(d => d.ok), details);
+        }
+        {
+            const mergedUnignore = mergeLanStignoreRules("*.tmp", "!keep.tmp");
+            const mergedIgnoreWins = mergeLanStignoreRules("!keep.bak", "*.bak");
+            const a = compileSyncthingIgnore(mergedUnignore);
+            const b = compileSyncthingIgnore(mergedIgnoreWins);
+            rec("stignore_precedence_over_task_rules",
+                mergedUnignore.startsWith("!keep.tmp\n") && a("keep.tmp") === false && a("other.tmp") === true
+                && mergedIgnoreWins.startsWith("*.bak\n") && b("keep.bak") === true && b("other.bak") === true,
+                {mergedUnignore, keep: a("keep.tmp"), other: a("other.tmp"), bakKeep: b("keep.bak")});
+        }
+        {
+            const mergedBom = mergeLanStignoreRules("*.tmp", "\uFEFF!secret.tmp");
+            const bomMatcher = compileSyncthingIgnore(mergedBom);
+            const direct = lanListRulesQuery({excludeRules: "*.tmp", ignoreSyntax: "glob"} as any, "\uFEFF!secret.tmp");
+            const parsed = JSON.parse(decodeURIComponent(direct.replace(/^&rules=/, "")));
+            rec("stignore_merge_preserves_bom",
+                mergedBom.startsWith("\uFEFF!secret.tmp\n")
+                && bomMatcher("secret.tmp") === true && bomMatcher("\uFEFF!secret.tmp") === true
+                && parsed.exclude.startsWith("\uFEFF!secret.tmp\n"),
+                {mergedBom: mergedBom.slice(0, 40), plain: bomMatcher("secret.tmp"), marked: bomMatcher("\uFEFF!secret.tmp"), excludeHead: String(parsed.exclude).slice(0, 30)});
+        }
+        {
+            const query = lanListRulesQuery({excludeRules: "*.tmp", ignoreSyntax: "glob"} as any, "!keep.tmp");
+            const parsed = JSON.parse(decodeURIComponent(query.replace(/^&rules=/, "")));
+            const qm = compileSyncthingIgnore(parsed.exclude);
+            rec("lan_list_query_puts_stignore_first",
+                query.includes("&rules=") && String(parsed.exclude).startsWith("!keep.tmp\n")
+                && qm("keep.tmp") === false && qm("other.tmp") === true,
+                {queryHead: query.slice(0, 60), exclude: parsed.exclude});
+        }
+        {
+            const raw = "!keep.log\n*.log\n!other.log";
+            const sums = listLanIgnoreRuleSummaries(raw);
+            const keep = ins(raw, "keep.log"), other = ins(raw, "other.log");
+            rec("summaries_and_inspect_reflect_first_hit",
+                sums.length === 3 && sums[0].line === 1 && sums[1].line === 2 && sums[2].line === 3
+                && keep.ignored === false && keep.matched?.raw === "!keep.log"
+                && other.ignored === true && other.matched?.raw === "*.log" && other.matched?.line === 2,
+                {sums, keep, other});
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));

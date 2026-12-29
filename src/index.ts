@@ -403,6 +403,7 @@ import {lanSyncStignoreScannerBounds0789ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreMatcherText0790ForTest} from "./api/lan-sync";
 import {lanSyncXattrPathMatch0791ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreCaseFold0792ForTest} from "./api/lan-sync";
+import {lanSyncIgnoreFirstMatch0793ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
 import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
@@ -14499,7 +14500,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             {name: "negateDirOnlyFile", raw: "*.log\n!**/", path: "dir/a.log", isDir: false, expectIgnored: true},
             {name: "negateDirOnlyDir", raw: "*.log\n!**/", path: "dir", isDir: true, expectIgnored: false},
             {name: "bareGlobstarIgnoreFile", raw: "!**/\n*", path: "dir/a.log", isDir: false, expectIgnored: true},
-            {name: "negatedKeepFile", raw: "cache/\n!cache/keep.txt", path: "cache/keep.txt", isDir: false, expectIgnored: false},
+            {name: "negatedKeepFile", raw: "!cache/keep.txt\ncache/", path: "cache/keep.txt", isDir: false, expectIgnored: false},
         ];
         const ignoreResults = ignoreCases.map(item => {
             const r = inspectLanIgnorePath(item.raw, item.path, item.isDir);
@@ -15336,6 +15337,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async lanSyncIgnoreCaseFold0792ForTestHook(): Promise<any> {
         /** 测试用：0.6.792 .stignore `(?i)` 大小写折叠对齐 Go strings.ToLower 简单小写语义。 */
         const h = await lanSyncIgnoreCaseFold0792ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
+    }
+    async lanSyncIgnoreFirstMatch0793ForTestHook(): Promise<any> {
+        /** 测试用：0.6.793 忽略规则按 Syncthing Matcher.Match 首条命中生效，.stignore 优先于任务黑名单。 */
+        const h = await lanSyncIgnoreFirstMatch0793ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
     }
@@ -19696,7 +19703,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 && !info0.error && info0.stignoreEffective && info0.taskRulesCount === 1
                 && info0.ruleSyntax === "glob";
             fs.writeFileSync(path.join(root, "sub", "extra.rules"), "*.bak\n", "utf8");
-            const savedFile = await saveLanFolderIgnores(task, "// 注释\ncache/\n*.tmp\n!keep.tmp\n#include sub/extra.rules");
+            const savedFile = await saveLanFolderIgnores(task, "// 注释\n!keep.tmp\ncache/\n*.tmp\n#include sub/extra.rules");
             const stignorePath = path.join(root, ".stignore");
             const stText = fs.existsSync(stignorePath) ? String(fs.readFileSync(stignorePath, "utf8")) : "";
             const saveOk = stText.endsWith("\n") && stText.includes("#include sub/extra.rules\n")
@@ -19737,7 +19744,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 && throws(() => normalizeLanFolderIgnoreLines(new Array(LAN_IGNORES_MAX_LINES + 1).fill("*.x")))
                 && normalizeLanFolderIgnoreLines("cache/\r\n\r\n").length === 1;
             // 恢复好规则，再验证诊断/支持包
-            await saveLanFolderIgnores(task, "// 注释\ncache/\n*.tmp\n!keep.tmp\n#include sub/extra.rules", {silent: true});
+            await saveLanFolderIgnores(task, "// 注释\n!keep.tmp\ncache/\n*.tmp\n#include sub/extra.rules", {silent: true});
             try { await saveLanSyncTasks(this as any, [task]); } catch { cfg.lanSyncTasks = JSON.stringify([task]); }
             const diag = await buildLanSyncDiagnosticsReport(this as any);
             const diagOk = diag.includes("## 忽略规则（.stignore，1 个任务）")
@@ -19755,7 +19762,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 && diag.includes("忽略规则测试");
             const cleared = await saveLanFolderIgnores(task, "", {silent: true});
             const clearOk = !fs.existsSync(stignorePath) && !cleared.exists && cleared.raw === "";
-            const inspectDirect = inspectLanIgnorePath("cache/\n!cache/keep.txt", "cache/keep.txt");
+            const inspectDirect = inspectLanIgnorePath("!cache/keep.txt\ncache/", "cache/keep.txt");
             const inspectOk = !inspectDirect.ignored && inspectDirect.matched?.raw === "!cache/keep.txt";
             res = {emptyOk, saveOk, pathTestOk, regexOk, badIncludeOk, normalizeOk, diagOk, bundleOk, clearOk, inspectOk};
         } finally {
@@ -19768,7 +19775,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             const uiRoot = path.join(ws, "temp", "syfe-ignores-ui-0522");
             rmrf(uiRoot);
             fs.mkdirSync(uiRoot, {recursive: true});
-            fs.writeFileSync(path.join(uiRoot, ".stignore"), "cache/\n*.tmp\n!keep.tmp\n", "utf8");
+            fs.writeFileSync(path.join(uiRoot, ".stignore"), "!keep.tmp\ncache/\n*.tmp\n", "utf8");
             const rawTasks = cfg.lanSyncTasks;
             const existing = parseLanSyncTasks(rawTasks);
             if (!existing.some(t => t.id === "task-ui-ignore-0522")) {

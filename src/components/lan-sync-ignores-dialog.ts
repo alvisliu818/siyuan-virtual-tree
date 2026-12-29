@@ -48,7 +48,7 @@ export function openLanFolderIgnoresDialog(plugin: LanIgnoresDialogPlugin, initi
                 <svg><use xlink:href="#iconFilter"></use></svg>
                 <div>
                     <b>忽略规则（根目录 .stignore）</b>
-                    <p>每行一条规则，支持 <code>// 注释</code>、<code>!</code> 取反、<code>/</code> 仅从根锚定、<code>目录/</code>、<code>**</code>、<code>{a,b}</code>、<code>[0-9]</code>、<code>(?i)</code>、<code>(?d)</code>、<code>#include 文件</code> 与 <code>#escape=字符</code>。保存后写入本端任务根目录的 <code>.stignore</code>（仅本机生效，不会同步到对端），实时同步会检测 .stignore 变化并触发重扫；仅当任务忽略规则语法为 glob（.stignore 风格）时生效。参考 Syncthing /rest/db/ignores 与 Syncthing Android FolderIgnoreList。</p>
+                    <p>每行一条规则，支持 <code>// 注释</code>、<code>!</code> 取反、<code>/</code> 仅从根锚定、<code>目录/</code>、<code>**</code>、<code>{a,b}</code>、<code>[0-9]</code>、<code>(?i)</code>、<code>(?d)</code>、<code>#include 文件</code> 与 <code>#escape=字符</code>。与 Syncthing 一致按规则出现顺序匹配，<b>首条命中即生效</b>，<code>!规则</code> 例外需写在对应忽略规则之前。保存后写入本端任务根目录的 <code>.stignore</code>（仅本机生效，不会同步到对端），实时同步会检测 .stignore 变化并触发重扫；仅当任务忽略规则语法为 glob（.stignore 风格）时生效。参考 Syncthing /rest/db/ignores 与 Syncthing Android FolderIgnoreList。</p>
                 </div>
             </div>
             <div class="syfe-lanignores__bar">
@@ -56,7 +56,7 @@ export function openLanFolderIgnoresDialog(plugin: LanIgnoresDialogPlugin, initi
                 <span class="syfe-lanignores__meta" id="syfe-lanignores-meta" data-ignore-meta></span>
             </div>
             <div class="syfe-lanignores__warn fn__none" id="syfe-lanignores-warn" data-ignore-warn></div>
-            <textarea class="b3-text-field syfe-lanignores__editor" id="syfe-lanignores-editor" data-ignore-editor rows="13" spellcheck="false" placeholder="// 每行一条忽略规则，例如：&#10;// cache/&#10;// *.tmp&#10;// !keep.tmp"></textarea>
+            <textarea class="b3-text-field syfe-lanignores__editor" id="syfe-lanignores-editor" data-ignore-editor rows="13" spellcheck="false" placeholder="// 每行一条忽略规则（首条命中生效，例外规则在前），例如：&#10;// !keep.tmp&#10;// cache/&#10;// *.tmp"></textarea>
             <div class="syfe-lanignores__err fn__none" id="syfe-lanignores-err" data-ignore-error></div>
             <div class="syfe-lanignores__test">
                 <input class="b3-text-field" id="syfe-lanignores-test-path" data-ignore-test-path placeholder="测试相对路径，例如 Tine/pages/foo.md" />
