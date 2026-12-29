@@ -656,6 +656,7 @@ import {
     lanTempUploadClose0759ForTest,
     lanTempV3NonceUrlSafe0761ForTest,
     lanTempErrorShape0762ForTest,
+    lanTempV3RegisterWire0763ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15175,6 +15176,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.763 LocalSend v3 注册报文枚举大小写与入站 DTO 校验。 */
+    async lanTempV3RegisterWire0763ForTestHook(): Promise<any> {
+        const map = await lanTempV3RegisterWire0763ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
 
     /** 测试用：0.6.762 LocalSend 错误响应 message 字段兼容。 */

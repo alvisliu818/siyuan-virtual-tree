@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.763",
+        title: "v3 注册枚举对齐",
+        body: [
+            "- 参考 LocalSend dto.rs RegisterDto/RegisterResponseDto、model/discovery.rs、http/server/v3.rs、http/client/v3.rs 与 collect_to_json.rs（复核参考仓库无新增可迁移提交）：v3 注册报文直接复用 SCREAMING_SNAKE_CASE 枚举，protocol 线上值必须为大写 HTTP/HTTPS，deviceType 必须为大写 MOBILE/DESKTOP/WEB/HEADLESS/SERVER；插件此前客户端发小写 protocol/deviceType，真实服务端 serde 反序列化直接返回 400 Invalid JSON body，服务端响应也回小写 deviceType，真实客户端解析响应失败",
+            "- 修复：src/api/lan-sync-temp.ts 新增 localSendV3ProtocolValue、localSendV3DeviceTypeValue、normalizeLocalSendV3DeviceType 与 buildLocalSendV3RegisterRequestPayload、buildLocalSendV3RegisterResponsePayload，v3 注册客户端 lanTempLocalSendV3Register 与服务端 handleLocalSendV3Register 共用同一套大写线上值映射，客户端解析响应后再归一为内部小写设备类型；未知设备类型请求/响应均省略可选字段",
+            "- 入站校验：新增 validateLocalSendV3RegisterEnvelope 对齐 serde RegisterDto，严格校验 alias/version/token 为字符串、port 为 0~65535 整数、protocol 仅接受 HTTP/HTTPS、deviceModel 为字符串或 null、deviceType 为五个大写枚举之一或 null、hasWebInterface 为布尔值，忽略未知字段；缺字段、大小写不符或 JSON 解析失败与上游 collect_to_json 一致返回 400 Invalid JSON body（v3 nonce 的 400 JSON 解析失败也统一为 Invalid JSON body）",
+            "- 测试钩子：新增 lanTempV3RegisterWire0763ForTestHook（纯函数校验桌面与移动端共用 20 项：protocol_http_maps_to_HTTP、protocol_https_maps_to_HTTPS、protocol_mixed_and_default_inputs、device_type_all_five_map_uppercase、device_type_unknown_maps_empty、request_payload_maps_uppercase_wire_enums、request_payload_https_omits_unknown_optionals、response_payload_maps_uppercase_device_type、response_payload_omits_disabled_flags、client_device_type_normalizes_uppercase_to_lowercase、validate_accepts_canonical_v3_register、validate_accepts_https_nulls_optionals_and_unknown_fields、validate_accepts_empty_text_fields_and_all_device_types、validate_accepts_boundary_ports、validate_rejects_non_object_bodies、validate_rejects_missing_or_wrong_required_fields、validate_rejects_lowercase_or_unknown_protocol、validate_rejects_port_out_of_range_or_non_integer、validate_rejects_invalid_device_type、validate_rejects_wrong_optional_types；桌面具备原生流与 Buffer 时追加直接调用 handleLocalSendV3Register 的 4 项：handler_accepts_valid_v3_register_with_uppercase_response、handler_rejects_empty_object_with_400_invalid_json_body、handler_rejects_lowercase_protocol_with_400_invalid_json_body、handler_rejects_malformed_json_with_400_invalid_json_body，共桌面 24 项、移动端 20 项）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.762",
         title: "错误响应兼容",
         body: [

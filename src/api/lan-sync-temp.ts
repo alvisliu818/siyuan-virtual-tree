@@ -10026,6 +10026,75 @@ function generateLocalSendV3Nonce(): {nonce: string; bytes: number} {
     return {nonce: localSendBytesToBase64(raw), bytes: raw.length};
 }
 
+// 参考 LocalSend v3 dto.rs RegisterDto 与 model/discovery.rs：
+// v3 注册报文里 DeviceType / ProtocolType 直接复用 SCREAMING_SNAKE_CASE 枚举（"MOBILE"/"DESKTOP"/...、"HTTP"/"HTTPS"），
+// 与 v2 的小写线上值不同；0.6.763 起收发双向按 v3 枚举大写输出，并对入站 RegisterDto 做与 serde 一致的必填/类型校验。
+const LOCALSEND_V3_DEVICE_TYPES = ["MOBILE", "DESKTOP", "WEB", "HEADLESS", "SERVER"];
+
+export function localSendV3ProtocolValue(raw: unknown): "HTTP" | "HTTPS" {
+    return String(raw ?? "").trim().toLowerCase() === "https" ? "HTTPS" : "HTTP";
+}
+
+export function localSendV3DeviceTypeValue(raw: unknown): string {
+    const value = String(raw ?? "").trim().toUpperCase();
+    return LOCALSEND_V3_DEVICE_TYPES.includes(value) ? value : "";
+}
+
+/** v3 响应里的设备类型是 SCREAMING_SNAKE_CASE；插件内部统一用小写，兼容旧值与原样透传未知值。 */
+export function normalizeLocalSendV3DeviceType(raw: unknown): string {
+    const value = String(raw ?? "").trim();
+    const lower = value.toLowerCase();
+    return LOCALSEND_V3_DEVICE_TYPES.includes(value) ? lower : value;
+}
+
+function buildLocalSendV3RegisterRequestPayload(own: Record<string, any>): Record<string, any> {
+    const payload: Record<string, any> = {
+        alias: own.alias,
+        version: own.version,
+        token: String(own.fingerprint || ""),
+        port: Number(own.port) || LOCALSEND_DEFAULT_PORT,
+        protocol: localSendV3ProtocolValue(own.protocol),
+    };
+    if (own.deviceModel) payload.deviceModel = own.deviceModel;
+    const deviceType = localSendV3DeviceTypeValue(own.deviceType);
+    if (deviceType) payload.deviceType = deviceType;
+    if (own.download === true) payload.hasWebInterface = true;
+    return payload;
+}
+
+function buildLocalSendV3RegisterResponsePayload(info: Record<string, any>): Record<string, any> {
+    const payload: Record<string, any> = {
+        alias: info.alias,
+        version: info.version,
+        token: String(info.fingerprint || ""),
+    };
+    if (info.deviceModel) payload.deviceModel = info.deviceModel;
+    const deviceType = localSendV3DeviceTypeValue(info.deviceType);
+    if (deviceType) payload.deviceType = deviceType;
+    if (info.download === true) payload.hasWebInterface = true;
+    return payload;
+}
+
+/** 对应 LocalSend v3 server/v3.rs `collect_to_json::<RegisterDto>`：类型不符、缺必填或枚举非大写均返回 400 Invalid JSON body。 */
+export function validateLocalSendV3RegisterEnvelope(body: any): {ok: true} | {ok: false; error: string} {
+    const invalid = {ok: false as const, error: "Invalid JSON body"};
+    if (!isPlainRecord(body)) return invalid;
+    if (typeof body.alias !== "string" || typeof body.version !== "string" || typeof body.token !== "string") return invalid;
+    if (typeof body.port !== "number" || !Number.isInteger(body.port) || body.port < 0 || body.port > 65535) return invalid;
+    if (body.protocol !== "HTTP" && body.protocol !== "HTTPS") return invalid;
+    if (body.deviceModel !== undefined && body.deviceModel !== null && typeof body.deviceModel !== "string") return invalid;
+    if (body.deviceType !== undefined && body.deviceType !== null && !LOCALSEND_V3_DEVICE_TYPES.includes(body.deviceType)) return invalid;
+    if (body.hasWebInterface !== undefined && typeof body.hasWebInterface !== "boolean") return invalid;
+    return {ok: true};
+}
+
+function localSendV3BodyReadFailure(e: any): {status: number; error: string} {
+    const status = Number(e?.status) || 400;
+    // 上游 collect_to_json 把 JSON 解析失败与 DTO 反序列化失败统一映射为 400 Invalid JSON body。
+    if (status === 400) return {status, error: "Invalid JSON body"};
+    return {status, error: (e as Error)?.message || String(e)};
+}
+
 async function handleLocalSendV3NonceExchange(
     req: any,
     res: any,
@@ -10036,7 +10105,8 @@ async function handleLocalSendV3NonceExchange(
     try {
         body = await readLocalSendJsonBody(req, LOCALSEND_SMALL_JSON_BODY_LIMIT, "随机数交换");
     } catch (e) {
-        json(res, Number((e as any)?.status) || 400, {error: (e as Error)?.message || String(e)});
+        const failure = localSendV3BodyReadFailure(e);
+        json(res, failure.status, {error: failure.error});
         return;
     }
     const decoded = decodeLocalSendV3Nonce(body?.nonce);
@@ -10066,23 +10136,22 @@ async function handleLocalSendV3Register(
     res: any,
     json: LanTempRequestIo["json"],
 ): Promise<void> {
+    let body: any;
     try {
-        await readLocalSendJsonBody(req, LOCALSEND_SMALL_JSON_BODY_LIMIT, "注册");
+        body = await readLocalSendJsonBody(req, LOCALSEND_SMALL_JSON_BODY_LIMIT, "注册");
     } catch (e) {
-        json(res, Number((e as any)?.status) || 400, {error: (e as Error)?.message || String(e)});
+        const failure = localSendV3BodyReadFailure(e);
+        json(res, failure.status, {error: failure.error});
+        return;
+    }
+    const checked = validateLocalSendV3RegisterEnvelope(body);
+    if (!checked.ok) {
+        json(res, 400, {error: checked.error});
         return;
     }
     const tlsState = localSendRequestTlsState(req);
     const info = await localSendDeviceInfoAsync(plugin, tlsState.tls);
-    const payload: Record<string, unknown> = {
-        alias: info.alias,
-        version: info.version,
-        token: String(info.fingerprint || ""),
-    };
-    if (info.deviceModel) payload.deviceModel = info.deviceModel;
-    if (info.deviceType) payload.deviceType = info.deviceType;
-    if (info.download === true) payload.hasWebInterface = true;
-    json(res, 200, payload);
+    json(res, 200, buildLocalSendV3RegisterResponsePayload(info));
 }
 
 /** 测试/诊断用：v3 nonce 交换缓存快照（不泄露 nonce 原文）。 */
@@ -11716,6 +11785,170 @@ export async function lanTempErrorShape0762ForTest(): Promise<Record<string, boo
         map.handler_405_v3_error_includes_message = c405?.code === 405
             && c405.data?.error === "Method not allowed"
             && c405.data.message === "Method not allowed";
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
+/** 0.6.763：LocalSend v3 注册报文枚举大小写与入站 RegisterDto 校验测试钩子（纯函数两端共用；有原生流时追加真实 handler 校验）。 */
+export async function lanTempV3RegisterWire0763ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    try {
+        map.protocol_http_maps_to_HTTP = localSendV3ProtocolValue("http") === "HTTP";
+        map.protocol_https_maps_to_HTTPS = localSendV3ProtocolValue("https") === "HTTPS";
+        map.protocol_mixed_and_default_inputs = localSendV3ProtocolValue("HTTPS") === "HTTPS"
+            && localSendV3ProtocolValue("Https") === "HTTPS"
+            && localSendV3ProtocolValue(" http ") === "HTTP"
+            && localSendV3ProtocolValue("") === "HTTP"
+            && localSendV3ProtocolValue(undefined) === "HTTP";
+        map.device_type_all_five_map_uppercase = ["mobile", "desktop", "web", "headless", "server"].every(v =>
+            localSendV3DeviceTypeValue(v) === v.toUpperCase());
+        map.device_type_unknown_maps_empty = localSendV3DeviceTypeValue("") === ""
+            && localSendV3DeviceTypeValue(null) === ""
+            && localSendV3DeviceTypeValue(undefined) === ""
+            && localSendV3DeviceTypeValue("tablet") === ""
+            && localSendV3DeviceTypeValue("TABLET") === "";
+
+        const reqPayload = buildLocalSendV3RegisterRequestPayload({
+            alias: "测试端", version: "2.2", fingerprint: "FP123", port: 53317,
+            protocol: "http", deviceModel: "TestModel", deviceType: "desktop", download: true,
+        });
+        map.request_payload_maps_uppercase_wire_enums = reqPayload.protocol === "HTTP"
+            && reqPayload.deviceType === "DESKTOP"
+            && reqPayload.token === "FP123"
+            && reqPayload.port === 53317
+            && reqPayload.deviceModel === "TestModel"
+            && reqPayload.hasWebInterface === true;
+        const reqHttps = buildLocalSendV3RegisterRequestPayload({
+            alias: "A", version: "2.2", fingerprint: "FP", port: 53317,
+            protocol: "https", deviceModel: "", deviceType: "custom",
+        });
+        map.request_payload_https_omits_unknown_optionals = reqHttps.protocol === "HTTPS"
+            && !("deviceType" in reqHttps)
+            && !("deviceModel" in reqHttps)
+            && !("hasWebInterface" in reqHttps);
+
+        const respPayload = buildLocalSendV3RegisterResponsePayload({
+            alias: "A", version: "2.2", fingerprint: "FP", deviceModel: "M", deviceType: "mobile", download: true,
+        });
+        map.response_payload_maps_uppercase_device_type = respPayload.alias === "A"
+            && respPayload.version === "2.2"
+            && respPayload.token === "FP"
+            && respPayload.deviceModel === "M"
+            && respPayload.deviceType === "MOBILE"
+            && respPayload.hasWebInterface === true
+            && !("protocol" in respPayload);
+        const respDisabled = buildLocalSendV3RegisterResponsePayload({
+            alias: "A", version: "2.2", fingerprint: "FP", deviceModel: "", deviceType: "unknown",
+        });
+        map.response_payload_omits_disabled_flags = !("deviceType" in respDisabled)
+            && !("deviceModel" in respDisabled)
+            && !("hasWebInterface" in respDisabled);
+        map.client_device_type_normalizes_uppercase_to_lowercase = normalizeLocalSendV3DeviceType("DESKTOP") === "desktop"
+            && normalizeLocalSendV3DeviceType("MOBILE") === "mobile"
+            && normalizeLocalSendV3DeviceType("desktop") === "desktop"
+            && normalizeLocalSendV3DeviceType("") === ""
+            && normalizeLocalSendV3DeviceType(undefined) === ""
+            && normalizeLocalSendV3DeviceType("TABLET") === "TABLET";
+
+        const base = {alias: "A", version: "2.2", token: "FP", port: 53317, protocol: "HTTP"};
+        map.validate_accepts_canonical_v3_register = validateLocalSendV3RegisterEnvelope({
+            ...base, deviceModel: "M", deviceType: "DESKTOP", hasWebInterface: false,
+        }).ok === true;
+        map.validate_accepts_https_nulls_optionals_and_unknown_fields = validateLocalSendV3RegisterEnvelope({
+            ...base, protocol: "HTTPS", deviceModel: null, deviceType: null, hasWebInterface: true, extraKey: {nested: 1},
+        }).ok === true;
+        map.validate_accepts_empty_text_fields_and_all_device_types = validateLocalSendV3RegisterEnvelope({
+            alias: "", version: "", token: "", port: 0, protocol: "HTTP",
+        }).ok === true
+            && LOCALSEND_V3_DEVICE_TYPES.every(deviceType => validateLocalSendV3RegisterEnvelope({...base, deviceType}).ok === true);
+        map.validate_accepts_boundary_ports = validateLocalSendV3RegisterEnvelope({...base, port: 0}).ok === true
+            && validateLocalSendV3RegisterEnvelope({...base, port: 65535}).ok === true;
+
+        const badBodies: any[] = [null, undefined, [], ["x"], "x", 1, true];
+        map.validate_rejects_non_object_bodies = badBodies.every(body => {
+            const r = validateLocalSendV3RegisterEnvelope(body);
+            return r.ok === false && r.error === "Invalid JSON body";
+        });
+        const mutators: Array<(b: Record<string, any>) => void> = [
+            b => { delete b.alias; },
+            b => { b.alias = 1; },
+            b => { delete b.version; },
+            b => { b.version = null; },
+            b => { b.token = false; },
+            b => { delete b.port; },
+            b => { delete b.protocol; },
+        ];
+        map.validate_rejects_missing_or_wrong_required_fields = mutators.every(mutate => {
+            const b: Record<string, any> = {...base};
+            mutate(b);
+            const r = validateLocalSendV3RegisterEnvelope(b);
+            return r.ok === false && r.error === "Invalid JSON body";
+        });
+        map.validate_rejects_lowercase_or_unknown_protocol = ["http", "https", "Https", "HTTP2", "", null, 1].every(protocol => {
+            const r = validateLocalSendV3RegisterEnvelope({...base, protocol});
+            return r.ok === false && r.error === "Invalid JSON body";
+        });
+        map.validate_rejects_port_out_of_range_or_non_integer = [-1, 65536, 1.5, "53317", null, true, NaN, Infinity].every(port => {
+            const r = validateLocalSendV3RegisterEnvelope({...base, port});
+            return r.ok === false && r.error === "Invalid JSON body";
+        });
+        map.validate_rejects_invalid_device_type = ["desktop", "Mobile", "TABLET", "", 0, true, {}].every(deviceType => {
+            const r = validateLocalSendV3RegisterEnvelope({...base, deviceType});
+            return r.ok === false && r.error === "Invalid JSON body";
+        });
+        map.validate_rejects_wrong_optional_types = [1, {}, true].every(deviceModel => {
+            const r = validateLocalSendV3RegisterEnvelope({...base, deviceModel});
+            return r.ok === false && r.error === "Invalid JSON body";
+        }) && ["true", 1, 0, null].every(hasWebInterface => {
+            const r = validateLocalSendV3RegisterEnvelope({...base, hasWebInterface});
+            return r.ok === false && r.error === "Invalid JSON body";
+        });
+
+        const nativeReq = getNativeRequire();
+        const EventEmitter = nativeReq ? nativeReq("events")?.EventEmitter : null;
+        if (EventEmitter && typeof Buffer !== "undefined") {
+            const makeReq = (raw: string): any => {
+                const req: any = new EventEmitter();
+                req.headers = {"content-length": String(Buffer.byteLength(raw, "utf8"))};
+                req.socket = {remoteAddress: "127.0.0.1"};
+                req.resume = () => {};
+                queueMicrotask(() => {
+                    req.emit("data", Buffer.from(raw, "utf8"));
+                    req.emit("end");
+                });
+                return req;
+            };
+            const invoke = async (raw: string): Promise<{code: number; data: any}> => {
+                let got: {code: number; data: any} = {code: 0, data: null};
+                const json = (_res: any, code: number, data: any): void => { got = {code, data}; };
+                const plugin: any = {config: {}};
+                await handleLocalSendV3Register(plugin, makeReq(raw), {}, json as any);
+                return got;
+            };
+            const validRaw = JSON.stringify({
+                alias: "测试端", version: "2.2", deviceModel: "Test", deviceType: "DESKTOP",
+                token: "PEER_FP", port: 53317, protocol: "HTTP", hasWebInterface: false,
+            });
+            const okResp = await invoke(validRaw);
+            map.handler_accepts_valid_v3_register_with_uppercase_response = okResp.code === 200
+                && okResp.data?.version === "2.2"
+                && typeof okResp.data?.alias === "string" && okResp.data.alias.length > 0
+                && typeof okResp.data?.token === "string" && okResp.data.token.length > 0
+                && okResp.data.token !== "PEER_FP"
+                && okResp.data?.deviceType === "DESKTOP"
+                && !("hasWebInterface" in (okResp.data || {}));
+            const emptyResp = await invoke("{}");
+            map.handler_rejects_empty_object_with_400_invalid_json_body = emptyResp.code === 400
+                && emptyResp.data?.error === "Invalid JSON body";
+            const lowerResp = await invoke(validRaw.replace("\"protocol\":\"HTTP\"", "\"protocol\":\"http\""));
+            map.handler_rejects_lowercase_protocol_with_400_invalid_json_body = lowerResp.code === 400
+                && lowerResp.data?.error === "Invalid JSON body";
+            const malformedResp = await invoke("{");
+            map.handler_rejects_malformed_json_with_400_invalid_json_body = malformedResp.code === 400
+                && malformedResp.data?.error === "Invalid JSON body";
+        }
     } catch (e) {
         map.hook_exception = false;
     }
@@ -17906,16 +18139,7 @@ export async function lanTempLocalSendV3Register(baseUrl: string, timeoutMs = 60
     const ep = localSendEndpointInfo(base);
     const expected = normalizeLanLocalSendFingerprint(expectedFingerprint) || undefined;
     const own = await localSendOwnRegisterPayloadAsync();
-    const payload: Record<string, any> = {
-        alias: own.alias,
-        version: own.version,
-        token: String(own.fingerprint || ""),
-        port: Number(own.port) || LOCALSEND_DEFAULT_PORT,
-        protocol: own.protocol === "https" ? "https" : "http",
-    };
-    if (own.deviceModel) payload.deviceModel = own.deviceModel;
-    if (own.deviceType) payload.deviceType = own.deviceType;
-    if (own.download === true) payload.hasWebInterface = true;
+    const payload = buildLocalSendV3RegisterRequestPayload(own);
     let resp: {status: number; bytes: Uint8Array; fingerprint?: string};
     try {
         resp = await localSendRawRequest(base, "/api/localsend/v3/register", "POST", {
@@ -17948,7 +18172,7 @@ export async function lanTempLocalSendV3Register(baseUrl: string, timeoutMs = 60
         fingerprint,
         version: String(data.version || ""),
         deviceModel: String(data.deviceModel || ""),
-        deviceType: String(data.deviceType || ""),
+        deviceType: normalizeLocalSendV3DeviceType(data.deviceType),
         download: data.hasWebInterface === true || data.download === true,
         tls: ep.tls,
         baseUrl: base,
