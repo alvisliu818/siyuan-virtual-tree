@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.819",
+        title: "发现主机规范化 IPv4-mapped 与 IPv6",
+        body: [
+            "参考 LocalSend 89aacaac（fix(server): group IPv4-mapped peers by IPv4 address in signaling rooms）：在按地址分组前先用 IpAddr::to_canonical() 把 IPv4-mapped IPv6 规整为 IPv4，否则 ::ffff:127.0.0.1 与 127.0.0.1 会被当成两个不同地址，破坏同地址归并与分房间逻辑；复核三个参考仓库本地/远端无其他新增可迁移代码提交",
+            "审计与实现：src/api/lan-sync-discovery.ts 的 normalizeDiscoveryHost 原先只按字符串剥离 ^::ffff: 前缀，点分 ::ffff:192.168.1.5 可工作，但压缩/十六进制映射形式 ::ffff:c0a8:105 会被切成 c0a8:105、::ffff:7f00:1 会被切成 7f00:1 而不再是 IPv4；等价的展开 IPv6 与压缩 IPv6 也会产生不同通道键，导致同地址去重与地址优先级失真。新增并导出 canonicalizeLanDiscoveryHost：去方括号、复用 parseLanIp 解析，IPv4 统一为点分十进制，任意形式的 IPv4-mapped IPv6 统一还原为 IPv4，其它 IPv6 统一为小写压缩规范形式并保留 %zone，主机名保持原样；normalizeDiscoveryHost 改为直接委托该函数",
+            "联动：src/api/lan-sync.ts 的 normalizeLanHttpPeerIp 改为复用 canonicalizeLanDiscoveryHost 后再去 zone，HTTP 连接限额的按 IP 计数也能把 ::ffff:c0a8:105 与 192.168.1.5 归为同一对端；发现通道键、基础 URL 解析、地址优先级、本地回环判断与连接限额对等价地址得到一致结果，同时保持 ::1 与 127.0.0.1 为不同回环地址、链路本地 IPv6 的 %zone 不丢失",
+            "测试与范围：新增 lanDiscoveryHostCanonical0819ForTestHook（两端各 12 项：mapped_dotted_to_ipv4、mapped_hex_to_ipv4、mapped_hex_loopback_to_ipv4、mapped_uppercase_to_ipv4、ipv6_compressed_lowercase、ipv6_brackets_stripped、ipv6_zone_preserved、hostname_preserved、base_url_hex_mapped_host、mapped_channel_keys_dedupe、loopback_distinct_from_mapped、ipv6_equivalent_keys）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.818",
         title: "组播发现容忍缺失 SO_REUSEPORT",
         body: [

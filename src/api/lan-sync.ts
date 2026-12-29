@@ -50,7 +50,7 @@ import {deviceLocalRoot, type PlatformScopedRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, removeLocalState, saveLocalStateJson, saveLocalStateText} from "../utils/local-state";
 import {lanSyncDataFolderPath} from "../utils/external-storage";
 import {deleteToTrash} from "../utils/trash";
-import {setLanDiscoveryAdvertise, isLanOrLocalHost, isLanIpLiteral, normalizeLanAllowedNetworkRules, lanAllowedNetworkRulesAllowIp, normalizeLanAllowedRemoteNets, isLanIpInNets, lanDeviceDisplayName, lanLocalDeviceId, getLocalSendIdentityAsync, verifyLocalSendSelfSignedCert, setLocalSendHttpsEndpoint, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, ensureLocalSendIdentityApplied, sanitizeLanRemoteSingleLineText, normalizeLanRemoteAlias, decodeLanScopedIpv6Host} from "./lan-sync-discovery";
+import {setLanDiscoveryAdvertise, isLanOrLocalHost, isLanIpLiteral, normalizeLanAllowedNetworkRules, lanAllowedNetworkRulesAllowIp, normalizeLanAllowedRemoteNets, isLanIpInNets, lanDeviceDisplayName, lanLocalDeviceId, getLocalSendIdentityAsync, verifyLocalSendSelfSignedCert, setLocalSendHttpsEndpoint, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, ensureLocalSendIdentityApplied, sanitizeLanRemoteSingleLineText, normalizeLanRemoteAlias, decodeLanScopedIpv6Host, canonicalizeLanDiscoveryHost} from "./lan-sync-discovery";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest} from "./lan-sync-pending";
 import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
@@ -7337,9 +7337,8 @@ export interface LanHttpConnectionLimitStats {
     rejectedPerIp: number;
 }
 function normalizeLanHttpPeerIp(raw: unknown): string {
-    let ip = String(raw || "").trim();
+    let ip = canonicalizeLanDiscoveryHost(String(raw || "").trim());
     if (!ip) return "unknown";
-    if (ip.toLowerCase().startsWith("::ffff:")) ip = ip.slice(7);
     const zone = ip.indexOf("%");
     if (zone > 0) ip = ip.slice(0, zone);
     return ip.toLowerCase() || "unknown";

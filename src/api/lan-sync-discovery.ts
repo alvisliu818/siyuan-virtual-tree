@@ -2855,11 +2855,38 @@ function normalizeDiscoveryChannelProtocol(raw: unknown): LanDiscoveryChannelPro
     return String(raw || "").trim().toLowerCase() === "https" ? "https" : "http";
 }
 
-function normalizeDiscoveryHost(raw: unknown): string {
-    let host = String(raw || "").trim();
+/**
+ * 规范化发现通道主机名（参考 LocalSend 89aacaac 的 IpAddr::to_canonical 与 IPv4-mapped 归并）：
+ * IPv4 用点分十进制；IPv4-mapped IPv6（点分或十六进制形式）规整为 IPv4，避免 ::ffff:c0a8:105 被误切成 7f00:1 之类的非法主机；
+ * 其它 IPv6 规整为小写压缩形式并保留 %zone；主机名保持原样。
+ */
+export function canonicalizeLanDiscoveryHost(raw: unknown): string {
+    let host = String(raw ?? "").trim();
+    if (!host) return "";
     if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
-    host = host.replace(/^::ffff:/i, "");
+    const pct = host.indexOf("%");
+    const zone = pct >= 0 ? host.slice(pct) : "";
+    const core = pct >= 0 ? host.slice(0, pct) : host;
+    const parsed = parseLanIp(core);
+    if (parsed) {
+        if (parsed.family === 4) return formatIpv4Value(parsed.value);
+        const words = parsed.words;
+        if (words.slice(0, 5).every(w => w === 0) && words[5] === 0xffff) {
+            return formatIpv4Value(((words[6] << 16) | words[7]) >>> 0);
+        }
+        return `${formatIpv6Words(words)}${zone}`;
+    }
+    // 容错兜底：点分形式 ::ffff:192.168.1.5 即使解析器拒绝也按旧行为剥离前缀。
+    if (/^::ffff:/i.test(host)) {
+        const tail = host.slice(7);
+        const v4 = parseIpv4Value(tail);
+        if (v4 !== null) return formatIpv4Value(v4);
+    }
     return host;
+}
+
+function normalizeDiscoveryHost(raw: unknown): string {
+    return canonicalizeLanDiscoveryHost(raw);
 }
 
 function discoveryHostKey(host: string): string {
@@ -4667,6 +4694,37 @@ export function lanMulticastReusePort0818ForTest(): any {
         rec("unexpected_error", false, String(e?.stack || e));
     }
     return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+/** 测试用：0.6.819 LocalSend 89aacaac IPv4-mapped 与等价 IPv6 主机规范化（纯逻辑跨端）。 */
+export function lanDiscoveryHostCanonical0819ForTest(): any {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const eq = (name: string, got: string, want: string) => rec(name, got === want, {got, want});
+    try {
+        eq("mapped_dotted_to_ipv4", canonicalizeLanDiscoveryHost("::ffff:192.168.1.5"), "192.168.1.5");
+        eq("mapped_hex_to_ipv4", canonicalizeLanDiscoveryHost("::ffff:c0a8:105"), "192.168.1.5");
+        eq("mapped_hex_loopback_to_ipv4", canonicalizeLanDiscoveryHost("::ffff:7f00:1"), "127.0.0.1");
+        eq("mapped_uppercase_to_ipv4", canonicalizeLanDiscoveryHost("::FFFF:C0A8:0105"), "192.168.1.5");
+        eq("ipv6_compressed_lowercase", canonicalizeLanDiscoveryHost("2001:0DB8:0000:0000:0000:0000:0000:0001"), "2001:db8::1");
+        eq("ipv6_brackets_stripped", canonicalizeLanDiscoveryHost("[2001:db8::1]"), "2001:db8::1");
+        eq("ipv6_zone_preserved", canonicalizeLanDiscoveryHost("FE80:0:0:0:0:0:0:1%3"), "fe80::1%3");
+        eq("hostname_preserved", canonicalizeLanDiscoveryHost("My-Host.local"), "My-Host.local");
+        const parsed = parseDiscoveryBaseUrl("https://[::ffff:c0a8:105]:53317");
+        rec("base_url_hex_mapped_host", parsed?.protocol === "https" && parsed?.host === "192.168.1.5" && parsed?.port === 53317, parsed);
+        const kDotted = discoveryChannelKey({protocol: "https", host: canonicalizeLanDiscoveryHost("::ffff:192.168.1.5"), port: 53317});
+        const kHex = discoveryChannelKey({protocol: "https", host: canonicalizeLanDiscoveryHost("::ffff:c0a8:105"), port: 53317});
+        rec("mapped_channel_keys_dedupe", kDotted === kHex && kDotted === "https://192.168.1.5:53317", {kDotted, kHex});
+        const loopKey = discoveryHostKey("::1") as string;
+        const mappedLoopKey = discoveryHostKey("::ffff:7f00:1") as string;
+        rec("loopback_distinct_from_mapped", loopKey === "::1" && mappedLoopKey === "127.0.0.1" && String(loopKey) !== String(mappedLoopKey), {loopKey, mappedLoopKey});
+        const expandedKey = discoveryHostKey("2001:0DB8:0:0::1");
+        const compressedKey = discoveryHostKey("2001:db8::1");
+        rec("ipv6_equivalent_keys", expandedKey === compressedKey && expandedKey === "2001:db8::1", {expandedKey, compressedKey});
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 12 && checks.every(c => c.ok), checks};
 }
 
 function shouldTryLanMulticastReusePort(): boolean {
