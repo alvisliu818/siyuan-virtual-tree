@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.821",
+        title: "JSON 响应去除 charset",
+        body: [
+            "参考 Syncthing 50fe0053e（chore(api): remove charset declaration from JSON content-type (fixes #10500) (#10508)）：JSON 按 RFC 8259 固定使用 UTF-8 编码，响应 Content-Type 应为 application/json，不应再附带 charset=utf-8；复核三个参考仓库本地/远端无其他新增可迁移代码提交",
+            "实现：src/api/lan-sync.ts 新增导出 LAN_SYNC_JSON_CONTENT_TYPE = \"application/json\" 并用于服务端 json() 响应头；src/api/lan-sync-temp.ts 新增 LAN_TEMP_WEB_JSON_CONTENT_TYPE = \"application/json\"，抽出 buildLocalSendWebJsonHeaders(bodyLength, extraHeaders) 统一构造 Web 互传 JSON 响应头（保留 Content-Length、Cache-Control: no-store、X-Content-Type-Options: nosniff、额外响应头与安全头合并），writeLocalSendWebJson 改用该构造；Service Worker 离线 503 JSON 响应模板同步改为 Content-Type: application/json，HTML 离线响应仍保留 text/html; charset=utf-8",
+            "测试与范围：新增 lanTempJsonContentType0821ForTest 与 lanJsonContentType0821ForTestHook（两端各 10 项：temp_json_constant_bare、temp_json_headers_bare、temp_json_headers_length、temp_json_headers_cache_and_nosniff、temp_json_headers_extra_merged、temp_json_headers_security_headers、service_worker_json_bare、service_worker_no_json_charset、service_worker_offline_html_keeps_utf8、sync_json_content_type_bare）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.820",
         title: "发现公告仅使用绑定监听地址",
         body: [

@@ -15404,7 +15404,7 @@ function networkFirstJson(request) {
     return response;
   }).catch(function () {
     return caches.match(request).then(function (hit) {
-      return hit || new Response("{}", {status: 503, headers: {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store"}});
+      return hit || new Response("{}", {status: 503, headers: {"Content-Type": "application/json", "Cache-Control": "no-store"}});
     });
   });
 }
@@ -16953,17 +16953,46 @@ export function withLocalSendErrorMessage(status: number, payload: any): any {
     return {...payload, message: err};
 }
 
+/** 0.6.821：Web 互传 JSON 响应内容类型不带 charset（参考 Syncthing 50fe0053e）。 */
+const LAN_TEMP_WEB_JSON_CONTENT_TYPE = "application/json";
+
+function buildLocalSendWebJsonHeaders(bodyLength: number, extraHeaders: Record<string, string> = {}): Record<string, string> {
+    return {
+        "Content-Type": LAN_TEMP_WEB_JSON_CONTENT_TYPE,
+        "Content-Length": String(bodyLength),
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        ...extraHeaders,
+        ...LOCALSEND_WEB_SECURITY_HEADERS,
+    };
+}
+
+/** 测试用：0.6.821 Syncthing 50fe0053e JSON Content-Type 去除 charset（同步/互传/Service Worker 一致）。 */
+export function lanTempJsonContentType0821ForTest(): any {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    try {
+        rec("temp_json_constant_bare", LAN_TEMP_WEB_JSON_CONTENT_TYPE === "application/json" && !/charset/i.test(LAN_TEMP_WEB_JSON_CONTENT_TYPE), LAN_TEMP_WEB_JSON_CONTENT_TYPE);
+        const h = buildLocalSendWebJsonHeaders(2, {"X-Extra": "1"});
+        rec("temp_json_headers_bare", h["Content-Type"] === "application/json" && !/charset/i.test(String(h["Content-Type"] || "")), h);
+        rec("temp_json_headers_length", h["Content-Length"] === "2", h);
+        rec("temp_json_headers_cache_and_nosniff", h["Cache-Control"] === "no-store" && h["X-Content-Type-Options"] === "nosniff", h);
+        rec("temp_json_headers_extra_merged", h["X-Extra"] === "1", h);
+        rec("temp_json_headers_security_headers", h["X-Frame-Options"] === "DENY" && h["Cross-Origin-Resource-Policy"] === "same-origin" && String(h["Permissions-Policy"] || "").includes("camera=()"), h);
+        const sw = buildLocalSendWebServiceWorker();
+        rec("service_worker_json_bare", sw.includes('headers: {"Content-Type": "application/json", "Cache-Control": "no-store"}'), {found: sw.includes('"Content-Type": "application/json"')});
+        rec("service_worker_no_json_charset", !/application\/json\s*;\s*charset/i.test(sw), {hasJsonCharset: /application\/json\s*;\s*charset/i.test(sw)});
+        rec("service_worker_offline_html_keeps_utf8", sw.includes("text/html; charset=utf-8"), {hasHtmlUtf8: sw.includes("text/html; charset=utf-8")});
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 9 && checks.every(c => c.ok), checks};
+}
+
 function writeLocalSendWebJson(res: any, status: number, payload: Record<string, any>, extraHeaders: Record<string, string> = {}): void {
     const body = JSON.stringify(withLocalSendErrorMessage(status, payload));
     try {
-        res.writeHead(status, {
-            "Content-Type": "application/json; charset=utf-8",
-            "Content-Length": String(Buffer.byteLength(body)),
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-            ...extraHeaders,
-            ...LOCALSEND_WEB_SECURITY_HEADERS,
-        });
+        res.writeHead(status, buildLocalSendWebJsonHeaders(Buffer.byteLength(body), extraHeaders));
         res.end(body);
     } catch { /* 连接可能已关闭 */ }
 }

@@ -8662,9 +8662,12 @@ export function lanCorsHeaders(): Record<string, string> {
     };
 }
 
+/** 0.6.821：JSON 响应内容类型不带 charset（参考 Syncthing 50fe0053e：JSON 按 RFC 8259 固定 UTF-8，无需 charset 参数）。 */
+export const LAN_SYNC_JSON_CONTENT_TYPE = "application/json";
+
 function json(res: any, code: number, data: any): void {
     const headers: Record<string, string> = {
-        "Content-Type": "application/json; charset=utf-8",
+        "Content-Type": LAN_SYNC_JSON_CONTENT_TYPE,
         ...lanCorsHeaders(),
     };
     const acceptGzip = (res as any).__lansyncAcceptGzip === true;
