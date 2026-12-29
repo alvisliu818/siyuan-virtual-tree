@@ -13068,6 +13068,60 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         }
         return;
     }
+    if (pathname === "/api/lan-sync/metadata" && req.method === "POST") {
+        try {
+            if (!(await acquireLanIncomingRequestBudget(plugin, res, Number(req.headers["content-length"]) || CHUNK_BYTES, incomingLinkPair))) return;
+            const body = await readJsonBody(req, res);
+            const metaPerm = parseLanOptionalPermissions(body.permissions, false);
+            if (!metaPerm.ok) {
+                json(res, 400, {error: "权限位参数无效"});
+                return;
+            }
+            const metaOwn = parseLanOptionalOwnership(body.ownership, false);
+            if (!metaOwn.ok) {
+                json(res, 400, {error: "属主参数无效"});
+                return;
+            }
+            const metaXattrs = parseLanOptionalXattrs(body.xattrs, false);
+            if (!metaXattrs.ok) {
+                json(res, 400, {error: "扩展属性参数无效"});
+                return;
+            }
+            const abs = await findRoot(String(body.rootId || ""));
+            const rel = String(body.path || "");
+            if (!abs || !rel || rel.includes("..")) {
+                json(res, 400, {error: "参数无效"});
+                return;
+            }
+            const metaTask = parseLanSyncTasks((plugin as any)?.config?.lanSyncTasks).find(t => t.id === String(body.rootId || ""));
+            const ignorePermissions = metaTask?.ignorePermissions === true;
+            const applyOwnership = metaTask?.syncOwnership === true ? metaOwn.value : undefined;
+            const applyXattrs = metaTask?.syncXattrs === true ? metaXattrs.value : undefined;
+            const copyOwnership = metaTask?.copyOwnershipFromParent === true && metaTask?.syncOwnership !== true;
+            const xattrFilter = resolveLanSyncXattrFilter(metaTask);
+            const applied = await nativeSyncFs.applyMetadata!(abs, rel, {
+                mtimeMs: Number(body.mtimeMs) || 0,
+                ...(metaPerm.value !== undefined && !ignorePermissions ? {permissions: metaPerm.value} : {}),
+                ...(applyOwnership !== undefined ? {ownership: applyOwnership} : {}),
+                ...(copyOwnership ? {copyOwnershipFromParent: true} : {}),
+                ...(applyXattrs !== undefined ? {xattrs: applyXattrs, xattrFilter} : {}),
+            });
+            const outPermissions = normalizeLanSyncPermissions(applied.permissions);
+            const outOwnership = normalizeLanSyncOwnership(applied.ownership);
+            const outXattrs = normalizeLanSyncXattrList(applied.xattrs);
+            json(res, 200, {
+                ok: true,
+                size: applied.size,
+                mtimeMs: applied.mtimeMs,
+                ...(outPermissions !== undefined ? {permissions: outPermissions} : {}),
+                ...(outOwnership !== undefined ? {ownership: outOwnership} : {}),
+                ...(outXattrs !== undefined ? {xattrs: outXattrs} : {}),
+            });
+        } catch (e) {
+            json(res, lanSyncBodyErrorStatus(e, 500), {error: String((e as Error)?.message || e)});
+        }
+        return;
+    }
     if (pathname === "/api/lan-sync/write" && req.method === "POST") {
         try {
             if (!(await acquireLanIncomingRequestBudget(plugin, res, Number(req.headers["content-length"]) || CHUNK_BYTES, incomingLinkPair))) return;
@@ -15896,6 +15950,33 @@ async function lanDelete(task: LanSyncTask, rel: string): Promise<void> {
         return;
     }
     await remoteJson(task, "/api/lan-sync/delete", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel}));
+}
+
+async function lanApplyMetadata(task: LanSyncTask, rel: string, mtimeMs: number, permissions?: number, ownership?: LanSyncOwnership, xattrs?: LanSyncXattr[]): Promise<{size?: number; mtimeMs?: number; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]} | null> {
+    // 设备隧道暂未定义元数据更新 op，旧对端也没有该路由：统一返回 null 让引擎回退完整推送
+    if (localAgentFor(task)) return null;
+    try {
+        const body = await remoteJson(task, "/api/lan-sync/metadata", "POST", JSON.stringify({
+            rootId: task.remoteRootId,
+            path: rel,
+            mtimeMs: Math.round(Number(mtimeMs) || 0),
+            ...(permissions !== undefined ? {permissions} : {}),
+            ...(ownership !== undefined ? {ownership} : {}),
+            ...(xattrs !== undefined ? {xattrs} : {}),
+        }), 120000);
+        const outPermissions = normalizeLanSyncPermissions(body?.permissions);
+        const outOwnership = normalizeLanSyncOwnership(body?.ownership);
+        const outXattrs = normalizeLanSyncXattrList(body?.xattrs);
+        return {
+            size: Number(body?.size) || 0,
+            mtimeMs: Number(body?.mtimeMs) || 0,
+            ...(outPermissions !== undefined ? {permissions: outPermissions} : {}),
+            ...(outOwnership !== undefined ? {ownership: outOwnership} : {}),
+            ...(outXattrs !== undefined ? {xattrs: outXattrs} : {}),
+        };
+    } catch {
+        return null;
+    }
 }
 
 async function lanRename(task: LanSyncTask, fromRel: string, toRel: string): Promise<{size?: number; mtimeMs?: number}> {
@@ -19659,6 +19740,8 @@ export interface RemoteFs {
     remove(rel: string): Promise<string | void>;
     /** 重命名远端文件(重命名捷径;旧对端无此能力时不设置,引擎回退删旧+重传) */
     rename?(fromRel: string, toRel: string): Promise<{size?: number; mtimeMs?: number}>;
+    /** 内容一致仅本端元数据变化时就地更新远端元数据，不重传内容（参考 Syncthing 元数据索引；返回 null 表示对端不支持，回退完整推送） */
+    applyMetadata?(rel: string, mtimeMs: number, permissions?: number, ownership?: LanSyncOwnership, xattrs?: LanSyncXattr[]): Promise<{size?: number; mtimeMs?: number; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]} | null>;
     // ===== 分片/断点续传(后端不支持时引擎回退整文件) =====
     readRange?(rel: string, offset: number, length: number): Promise<{dataBase64?: string; bytes?: Uint8Array; zero?: boolean; size: number; total: number; mtimeMs: number; eof: boolean}>;
     /** 单文件体积(可选)。设备隧道用它补上内核 readDir 缺失的 size */
@@ -24650,6 +24733,47 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 }
                 continue;
             }
+            // 推送侧元数据快捷路径（与 pull:metadata-shortcut 对称）：两侧内容一致、仅本机权限/属主/xattr/mtime
+            // 变化时先证明内容一致，再请求对端就地更新元数据；对端不支持/失败则回退正常完整推送。
+            if (!preview && remote.applyMetadata && await sameContentForMetadataShortcut(rel, l, r)) {
+                let applied: {size?: number; mtimeMs?: number; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]} | null = null;
+                try {
+                    applied = await remote.applyMetadata(
+                        rel,
+                        l.mtimeMs,
+                        syncPermissions && l.permissions !== undefined ? l.permissions : undefined,
+                        scanLocalOwnership && l.ownership !== undefined ? l.ownership : undefined,
+                        scanLocalXattrs && l.xattrs !== undefined ? l.xattrs : undefined,
+                    );
+                } catch {
+                    applied = null;
+                }
+                if (applied) {
+                    const metaReason = "仅本机元数据变化,快捷更新远端元数据(不传内容)";
+                    plan(rel, "push", l, r, metaReason);
+                    const appliedSize = Number(applied.size);
+                    const r2: FileMeta = {
+                        ...r,
+                        size: Number.isFinite(appliedSize) && appliedSize >= 0 ? appliedSize : r.size,
+                        mtimeMs: Number(applied.mtimeMs) > 0 ? Number(applied.mtimeMs) : (l.mtimeMs || r.mtimeMs),
+                        ...(applied.permissions !== undefined ? {permissions: applied.permissions} : {}),
+                        ...(applied.ownership !== undefined ? {ownership: applied.ownership} : {}),
+                        ...(applied.xattrs !== undefined ? {xattrs: applied.xattrs} : {}),
+                    };
+                    report.pushed.push(rel);
+                    commit(rel, refresh({
+                        size: l.size,
+                        localMtime: l.mtimeMs,
+                        remoteSize: sizeKnown(r2.size) ? r2.size : l.size,
+                        remoteMtime: r2.mtimeMs,
+                    }, l, r2));
+                    detailLog(taskId, "info", "push:metadata-shortcut", `元数据快捷同步 ${rel}（内容一致，未传输文件内容）`, {
+                        rel,
+                        data: {大小: l.size, 权限: l.permissions, 属主: l.ownership ? "已更新" : "未变", 扩展属性: l.xattrs ? l.xattrs.length : 0},
+                    });
+                    continue;
+                }
+            }
             if (l.size > capFor(rel)) {
                 skipRel(rel, `超过上限 ${(capFor(rel) / 1024 / 1024).toFixed(0)}MB`);
                 plan(rel, "skip", l, r, "超过单文件上限");
@@ -25542,6 +25666,7 @@ function lanRemoteFs(task: LanSyncTask, chunked = false, stignoreRules = ""): Re
         write: async (rel, dataBase64, mtimeMs, permissions, ownership, xattrs) => await withRetry(() => lanWrite(task, rel, dataBase64, mtimeMs, permissions, ownership, xattrs)),
         remove: (rel) => withRetry(() => lanDelete(task, rel)),
         rename: (fromRel, toRel) => withRetry(() => lanRename(task, fromRel, toRel)),
+        applyMetadata: (rel, mtimeMs, permissions, ownership, xattrs) => lanApplyMetadata(task, rel, mtimeMs, permissions, ownership, xattrs),
         // 设备隧道:问对端要单文件真实体积(内核 readDir 不带 size)
         stat: async (rel) => {
             const agent = localAgentFor(task);
@@ -32224,6 +32349,274 @@ export async function lanSyncBlockVerify0838ForTest(): Promise<any> {
         }
     } catch (e: any) {
         record("block_verify_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.841 自检：本机仅元数据变化时的推送快捷同步（与 pull 元数据快捷路径对称，对端支持就地元数据更新时不传文件内容）。
+ * 覆盖：权限变化不传内容、扩展属性变化不传内容、大文件按块方案一致、对端不支持时回退完整推送。
+ */
+export async function lanSyncMetadataPush0841ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    const makeBytes = (len: number, seed: number): Uint8Array => {
+        const out = new Uint8Array(len);
+        let x = (seed || 1) >>> 0;
+        for (let i = 0; i < len; i++) {
+            x ^= x << 13; x >>>= 0;
+            x ^= x >>> 17; x ^= x << 5; x >>>= 0;
+            out[i] = x & 0xff;
+        }
+        return out;
+    };
+    type Entry = {bytes: Uint8Array; mtimeMs: number; hash?: string; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]};
+    const cloneEntry = (e: Entry): Entry => ({
+        bytes: e.bytes.slice(),
+        mtimeMs: e.mtimeMs,
+        ...(e.hash !== undefined ? {hash: e.hash} : {}),
+        ...(e.permissions !== undefined ? {permissions: e.permissions} : {}),
+        ...(e.ownership !== undefined ? {ownership: {...e.ownership}} : {}),
+        ...(e.xattrs !== undefined ? {xattrs: e.xattrs.map(x => ({...x}))} : {}),
+    });
+    const metaOf = (e: Entry, opts?: {scanOwnership?: boolean; scanXattrs?: boolean; includeAll?: boolean}): FileMeta => ({
+        size: e.bytes.length,
+        mtimeMs: e.mtimeMs,
+        permissions: e.permissions,
+        ...(e.hash ? {hash: e.hash} : {}),
+        ...((opts?.scanOwnership || opts?.includeAll) && e.ownership ? {ownership: {...e.ownership}} : {}),
+        ...((opts?.scanXattrs || opts?.includeAll) && e.xattrs ? {xattrs: e.xattrs.map(x => ({...x}))} : {}),
+    });
+    const createHarness = (initialLocal: Record<string, Entry>, initialRemote: Record<string, Entry>, opts: {
+        syncXattrs?: boolean;
+        blockIndexing?: boolean;
+        applyMode?: "ok" | "unsupported";
+    } = {}) => {
+        const localStore = new Map<string, Entry>();
+        const remoteStore = new Map<string, Entry>();
+        for (const [k, v] of Object.entries(initialLocal)) localStore.set(k, cloneEntry(v));
+        for (const [k, v] of Object.entries(initialRemote)) remoteStore.set(k, cloneEntry(v));
+        let applyCalls = 0;
+        let localReadCalls = 0;
+        let writeCalls = 0;
+        let remoteReadCalls = 0;
+        let remoteRangeCalls = 0;
+        const blockHashCache = new Map<Uint8Array, string[]>();
+        const BS = 128 * 1024;
+        const localFs: SyncFs = {
+            async scan(_root: string, _allow?: any, _hints?: any, _onScan?: any, scanOpts?: any) {
+                const out: Record<string, FileMeta> = {};
+                for (const [rel, e] of localStore) out[rel] = metaOf(e, scanOpts);
+                return out;
+            },
+            async read(_root: string, rel: string) {
+                localReadCalls++;
+                const e = localStore.get(rel);
+                if (!e) throw new Error(`本地文件不存在:${rel}`);
+                return {dataBase64: bytesToBase64(e.bytes), size: e.bytes.length, mtimeMs: e.mtimeMs};
+            },
+            async readRangeBytes(_root: string, rel: string, offset: number, length: number) {
+                const e = localStore.get(rel);
+                if (!e) throw new Error(`本地文件不存在:${rel}`);
+                const bytes = e.bytes.slice(offset, offset + length);
+                return {bytes, size: bytes.length, total: e.bytes.length};
+            },
+            async write() { throw new Error("本机元数据变化不应写本端文件"); },
+            async stat(_root: string, rel: string, scanOpts?: any) {
+                const e = localStore.get(rel);
+                return e ? metaOf(e, scanOpts) : null;
+            },
+            async remove(_root: string, rel: string) { return localStore.delete(rel); },
+        } as unknown as SyncFs;
+        const remote: RemoteFs = {
+            async list() {
+                const out: Record<string, FileMeta> = {};
+                for (const [rel, e] of remoteStore) out[rel] = metaOf(e, {includeAll: true});
+                return out;
+            },
+            async stat(rel: string) {
+                const e = remoteStore.get(rel);
+                return e ? metaOf(e, {includeAll: true}) : null;
+            },
+            async read() { remoteReadCalls++; throw new Error("元数据快捷推送不应读取远端内容"); },
+            async readRange() { remoteRangeCalls++; throw new Error("元数据快捷推送不应请求远端分片"); },
+            async readBlocks(rel: string) {
+                const e = remoteStore.get(rel);
+                if (!e) return null;
+                let hs = blockHashCache.get(e.bytes);
+                if (!hs) {
+                    hs = await computeLanBlockHashesFromBytes(e.bytes, BS);
+                    blockHashCache.set(e.bytes, hs);
+                }
+                return {size: e.bytes.length, blockSize: BS, hashes: hs.slice()};
+            },
+            async write(rel: string, dataBase64: string, mtimeMs: number, permissions?: number, ownership?: LanSyncOwnership, xattrs?: LanSyncXattr[]) {
+                writeCalls++;
+                const bytes = base64ToBytes(dataBase64);
+                const e: Entry = {
+                    bytes, mtimeMs: Number(mtimeMs) || Date.now(),
+                    ...(permissions !== undefined ? {permissions} : {}),
+                    ...(ownership !== undefined ? {ownership: {...ownership}} : {}),
+                    ...(xattrs !== undefined ? {xattrs: xattrs.map(x => ({...x}))} : {}),
+                };
+                remoteStore.set(rel, e);
+                return {
+                    size: bytes.length, mtimeMs: e.mtimeMs,
+                    ...(e.permissions !== undefined ? {permissions: e.permissions} : {}),
+                    ...(e.ownership !== undefined ? {ownership: e.ownership} : {}),
+                    ...(e.xattrs !== undefined ? {xattrs: e.xattrs} : {}),
+                };
+            },
+            async remove() { throw new Error("仅推送不应删远端"); },
+            async applyMetadata(rel: string, mtimeMs: number, permissions?: number, ownership?: LanSyncOwnership, xattrs?: LanSyncXattr[]) {
+                applyCalls++;
+                if ((opts.applyMode || "ok") === "unsupported") return null;
+                const e = remoteStore.get(rel);
+                if (!e) throw new Error(`远端文件不存在:${rel}`);
+                if (permissions !== undefined) e.permissions = Number(permissions);
+                if (ownership !== undefined) e.ownership = {...ownership};
+                if (xattrs !== undefined) e.xattrs = xattrs.map(x => ({...x}));
+                if (Number.isFinite(Number(mtimeMs)) && Number(mtimeMs) > 0) e.mtimeMs = Number(mtimeMs);
+                return {
+                    size: e.bytes.length, mtimeMs: e.mtimeMs,
+                    ...(e.permissions !== undefined ? {permissions: e.permissions} : {}),
+                    ...(e.ownership !== undefined ? {ownership: e.ownership} : {}),
+                    ...(e.xattrs !== undefined ? {xattrs: e.xattrs} : {}),
+                };
+            },
+        } as unknown as RemoteFs;
+        const fakePlugin: any = {loadData: async () => null, saveData: async () => true, config: {lanSyncTasks: "[]"}};
+        const run = async (taskId: string): Promise<any> => {
+            const report = await runThreeWaySync(fakePlugin, {
+                taskId,
+                localRoot: `/mem-metadata-push-${taskId}`,
+                localFs,
+                remote,
+                remoteIdentity: `mem://metadata-push-0841-${taskId}`,
+                direction: "push",
+                rules: {includeRules: "", excludeRules: ""},
+                blockIndexing: opts.blockIndexing !== false,
+                blockPulling: true,
+                crossFolderBlockReuse: false,
+                syncXattrs: opts.syncXattrs === true,
+                sendXattrs: opts.syncXattrs === true,
+            });
+            return {report};
+        };
+        return {
+            run, localStore, remoteStore,
+            stats: () => ({applyCalls, localReadCalls, writeCalls, remoteReadCalls, remoteRangeCalls}),
+        };
+    };
+    try {
+        const H1 = "sha256:" + "2".repeat(64);
+        const T0 = 1700005100000;
+        // 1) 仅本机权限变化：内容哈希一致 -> 对端就地更新，不读/写文件内容
+        {
+            const tag = `lan-sync-push-0841-perm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const bytes = new TextEncoder().encode("metadata-push-permission");
+            const l: Entry = {bytes, mtimeMs: T0, hash: H1, permissions: 0o600};
+            const r: Entry = {bytes, mtimeMs: T0, hash: H1, permissions: 0o644};
+            const h = createHarness({"perm.md": l}, {"perm.md": r});
+            const fakePlugin: any = {loadData: async () => null, saveData: async () => true, config: {lanSyncTasks: "[]"}};
+            try {
+                await seedLanSyncBaselineForTest(fakePlugin, tag, {"perm.md": {
+                    size: bytes.length, localMtime: T0, remoteSize: bytes.length, remoteMtime: T0,
+                    localHash: H1, remoteHash: H1, localPermissions: 0o644, remotePermissions: 0o644,
+                }});
+                const r1 = await h.run(tag);
+                const st = h.stats();
+                const remoteEntry = h.remoteStore.get("perm.md")!;
+                const reason = (r1.report.plan || []).find((p: any) => p.path === "perm.md")?.reason || "";
+                record("metadata_only_permission_push_without_content_transfer",
+                    r1.report.pushed.includes("perm.md") && remoteEntry.permissions === 0o600
+                    && st.applyCalls === 1 && st.writeCalls === 0 && st.localReadCalls === 0 && st.remoteReadCalls === 0 && st.remoteRangeCalls === 0
+                    && String(reason).includes("元数据"),
+                    JSON.stringify({pushed: r1.report.pushed, skipped: r1.report.skipped, remotePermissions: remoteEntry.permissions, stats: st, reason}));
+            } finally {
+                try { await clearSyncBaseline(fakePlugin, tag); } catch { /* 忽略 */ }
+            }
+        }
+        // 2) 仅本机扩展属性变化：内容哈希一致 -> 对端就地更新 xattrs，不传文件内容
+        {
+            const tag = `lan-sync-push-0841-xattr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const bytes = new TextEncoder().encode("metadata-push-xattr");
+            const oldX: LanSyncXattr[] = [{name: "user.tag", value: "YQ=="}];
+            const newX: LanSyncXattr[] = [{name: "user.tag", value: "Yg=="}];
+            const l: Entry = {bytes, mtimeMs: T0, hash: H1, permissions: 0o644, xattrs: newX};
+            const r: Entry = {bytes, mtimeMs: T0, hash: H1, permissions: 0o644, xattrs: oldX};
+            const h = createHarness({"xattr.md": l}, {"xattr.md": r}, {syncXattrs: true});
+            const fakePlugin: any = {loadData: async () => null, saveData: async () => true, config: {lanSyncTasks: "[]"}};
+            try {
+                await seedLanSyncBaselineForTest(fakePlugin, tag, {"xattr.md": {
+                    size: bytes.length, localMtime: T0, remoteSize: bytes.length, remoteMtime: T0,
+                    localHash: H1, remoteHash: H1, localPermissions: 0o644, remotePermissions: 0o644,
+                    localXattrs: oldX, remoteXattrs: oldX,
+                }});
+                const r1 = await h.run(tag);
+                const st = h.stats();
+                const gotX = (h.remoteStore.get("xattr.md")!.xattrs || []).find(x => x.name === "user.tag")?.value;
+                record("metadata_only_xattr_push_without_content_transfer",
+                    r1.report.pushed.includes("xattr.md") && gotX === "Yg=="
+                    && st.applyCalls === 1 && st.writeCalls === 0 && st.localReadCalls === 0 && st.remoteReadCalls === 0 && st.remoteRangeCalls === 0,
+                    JSON.stringify({pushed: r1.report.pushed, skipped: r1.report.skipped, gotX, stats: st}));
+            } finally {
+                try { await clearSyncBaseline(fakePlugin, tag); } catch { /* 忽略 */ }
+            }
+        }
+        // 3) 大文件无整文件哈希：本端块索引与远端块方案一致 -> 仅推送元数据
+        {
+            const tag = `lan-sync-push-0841-large-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const fileSize = HASH_MAX_BYTES + 1024;
+            const bytes = makeBytes(fileSize, 0x8411);
+            const l: Entry = {bytes, mtimeMs: T0, permissions: 0o600};
+            const r: Entry = {bytes: bytes.slice(), mtimeMs: T0, permissions: 0o644};
+            const h = createHarness({"large.bin": l}, {"large.bin": r}, {blockIndexing: true});
+            const fakePlugin: any = {loadData: async () => null, saveData: async () => true, config: {lanSyncTasks: "[]"}};
+            try {
+                await seedLanSyncBaselineForTest(fakePlugin, tag, {"large.bin": {
+                    size: fileSize, localMtime: T0, remoteSize: fileSize, remoteMtime: T0,
+                    localPermissions: 0o644, remotePermissions: 0o644,
+                }});
+                const r1 = await h.run(tag);
+                const st = h.stats();
+                record("large_file_metadata_only_push_uses_block_plan_equality",
+                    r1.report.pushed.includes("large.bin") && h.remoteStore.get("large.bin")!.permissions === 0o600
+                    && st.applyCalls === 1 && st.writeCalls === 0 && st.localReadCalls === 0 && st.remoteReadCalls === 0 && st.remoteRangeCalls === 0,
+                    JSON.stringify({pushed: r1.report.pushed, skipped: r1.report.skipped, remotePermissions: h.remoteStore.get("large.bin")!.permissions, stats: st, fileSize}));
+            } finally {
+                try { await clearSyncBaseline(fakePlugin, tag); } catch { /* 忽略 */ }
+            }
+        }
+        // 4) 对端不支持元数据快捷更新（返回 null）时回退完整推送
+        {
+            const tag = `lan-sync-push-0841-fallback-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const bytes = new TextEncoder().encode("metadata-push-fallback-content");
+            const l: Entry = {bytes, mtimeMs: T0, hash: H1, permissions: 0o600};
+            const r: Entry = {bytes, mtimeMs: T0, hash: H1, permissions: 0o644};
+            const h = createHarness({"fallback.md": l}, {"fallback.md": r}, {applyMode: "unsupported"});
+            const fakePlugin: any = {loadData: async () => null, saveData: async () => true, config: {lanSyncTasks: "[]"}};
+            try {
+                await seedLanSyncBaselineForTest(fakePlugin, tag, {"fallback.md": {
+                    size: bytes.length, localMtime: T0, remoteSize: bytes.length, remoteMtime: T0,
+                    localHash: H1, remoteHash: H1, localPermissions: 0o644, remotePermissions: 0o644,
+                }});
+                const r1 = await h.run(tag);
+                const st = h.stats();
+                const reason = (r1.report.plan || []).find((p: any) => p.path === "fallback.md")?.reason || "";
+                record("metadata_push_falls_back_to_full_write_when_remote_lacks_shortcut",
+                    r1.report.pushed.includes("fallback.md") && h.remoteStore.get("fallback.md")!.permissions === 0o600
+                    && st.applyCalls === 1 && st.writeCalls === 1 && st.localReadCalls === 1
+                    && String(reason).includes("本机已修改"),
+                    JSON.stringify({pushed: r1.report.pushed, skipped: r1.report.skipped, reason, stats: st}));
+            } finally {
+                try { await clearSyncBaseline(fakePlugin, tag); } catch { /* 忽略 */ }
+            }
+        }
+    } catch (e: any) {
+        record("metadata_push_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
 }

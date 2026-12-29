@@ -407,6 +407,7 @@ import {lanSyncLargeSameRound0837ForTest} from "./api/lan-sync";
 import {lanSyncBlockVerify0838ForTest} from "./api/lan-sync";
 import {lanSyncBlockResume0839ForTest} from "./api/lan-sync";
 import {lanSyncMetadataShortcut0840ForTest} from "./api/lan-sync";
+import {lanSyncMetadataPush0841ForTest} from "./api/lan-sync";
 import {lanSyncStignoreIncludeDelimiter0786ForTest} from "./api/lan-sync";
 import {lanSyncStignoreIncludePlatformSeparator0787ForTest} from "./api/lan-sync";
 import {lanSyncStignoreFollowSymlinkRoot0788ForTest} from "./api/lan-sync";
@@ -15630,6 +15631,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async lanSyncMetadataShortcut0840ForTestHook(): Promise<any> {
         /** 测试用：0.6.840 仅远端元数据变化的快捷同步（权限/xattr/大文件块方案一致时就地更新且不传内容、失败不推进基线可重试）。 */
         const h = await lanSyncMetadataShortcut0840ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 4 && checks.every((c: any) => c.pass === true), checks};
+    }
+    async lanSyncMetadataPush0841ForTestHook(): Promise<any> {
+        /** 测试用：0.6.841 本机仅元数据变化的推送快捷同步（权限/xattr/大文件块方案一致时就地更新对端且不传内容、对端不支持回退完整推送）。 */
+        const h = await lanSyncMetadataPush0841ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 4 && checks.every((c: any) => c.pass === true), checks};
     }

@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.841",
+        title: "元数据推送快捷同步",
+        body: [
+            "参考 Syncthing 仅元数据变化不重传文件内容的索引语义，补齐推送侧对称快捷路径：两侧内容一致、仅本机权限/属主/扩展属性/mtime 变化时不再把整个文件重新上传到对端，而是请求对端在原文件上就地更新元数据",
+            "实现：src/api/lan-sync.ts 的 RemoteFs 新增可选 applyMetadata，服务端新增 POST /api/lan-sync/metadata（复用 nativeSyncFs.applyMetadata 与任务级忽略权限/属主/扩展属性策略，严格校验根与路径）；推送分支先用整文件 SHA-256 一致或大文件本端块索引与远端块方案逐块哈希一致证明内容一致，再走 push:metadata-shortcut；对端旧版本、设备隧道或不支持/失败时自动回退正常完整推送；src/index.ts 新增汇总钩子 lanSyncMetadataPush0841ForTestHook",
+            "测试与范围：新增 lanSyncMetadataPush0841ForTest（4 项：仅权限变化不传内容就地更新对端、仅扩展属性变化不传内容就地更新对端、大文件无整文件哈希时按块方案一致走快捷推送、对端不支持时回退完整推送）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.840",
         title: "元数据变化快捷同步",
         body: [
