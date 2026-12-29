@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.800",
+        title: "对齐 gobwas/glob 花括号备选解析",
+        body: [
+            "- 参考 Syncthing lib/ignore 使用的 github.com/gobwas/glob（本地 calmh/glob 0.0.0-20220615080505-1d823af5017b）syntax/lexer、syntax/ast/parser 与 compiler：{a} 单个备选仍是 AnyOf 分组而非字面花括号，未闭合 {a,b 在 EOF 时按已收集备选结束，支持嵌套 {a,{b,c}}、转义分隔符与字符类备选，顶层 , 与 } 为字面文本，模式末尾孤立反斜杠在 fetchText EOF 前丢弃；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 无新增可迁移代码提交",
+            "- 实现：src/api/lan-sync.ts 的 globToRegExpSource 重写为与 gobwas lexer/parser 一致的分帧解析：{ 开启 AnyOf 备选帧，帧内未转义 , 切分同级备选、} 结束当前 AnyOf 并回到外层并在 EOF 自动收束未闭合帧；单个备选也编译为分组，空备选匹配空串，转义码点与反斜杠转义按码点读取；保留 *、**、?、字符类与 Unicode 码点语义",
+            "- 行为与兼容：{a} 匹配 a 不匹配字面 {a}，{a,b 匹配 a/b，{a,{b,c}} 与 {{a,b},c} 匹配 a/b/c，{a\\,b,c} 匹配 a,b/c，{a\\{b,c} 匹配 a{b/c，{a,b\\}} 匹配 a/b}，顶层 a,b 与 a}b 按字面匹配，{a,b}} 匹配 a}/b}；{a,}/{,a}/{,} 可匹配空串，孤立的 a{ 与 { 按空备选处理；末尾孤立反斜杠（a\\、{a,b}\\）被丢弃而不匹配字面反斜杠；非法字符类报错、首条命中、CanSkipDir 与临时文件自动忽略保持",
+            "- 测试钩子：新增 lanSyncBraceAlternatives0800ForTestHook（两端各 10 项：single_alternative_group_not_literal、unclosed_brace_multiple_alternatives、unclosed_and_empty_group_match_as_empty_alt、nested_braces_expand_all_paths、escaped_delimiters_inside_alternatives、escaped_brace_group_and_top_level_punctuation_literal、trailing_close_brace_after_group_is_literal、classes_and_wildcards_inside_alternatives、empty_alternatives_allow_empty_match、trailing_escape_dropped_like_gobwas_lexer）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有忽略规则加载/扫描/匹配、Unicode 码点通配、首条命中、CanSkipDir、XattrFilter、临时文件自动忽略、局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.799",
         title: "对齐 Syncthing 临时文件自动忽略",
         body: [

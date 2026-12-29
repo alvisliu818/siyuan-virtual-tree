@@ -2218,173 +2218,148 @@ export interface LanIgnorePathMatch {
 
 function globToRegExpSource(pattern: string): string {
     const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const convert = (pat: string): string => {
-        let re = "";
-        for (let i = 0; i < pat.length; i++) {
-            const ch = pat[i];
-            if (ch === "*") {
-                if (pat[i + 1] === "*") {
-                    re += ".*";
-                    i++;
+    // 对齐 gobwas/glob 的 lexer + ast parser：
+    // - { 开启 AnyOf（内含一个空 Pattern 子节点），位于 AnyOf 内部的 , 切分同级备选，} 结束当前 AnyOf 并回到外层；
+    // - 未闭合的 { 在 EOF 时按已收集的备选结束；单个备选仍是分组而非字面花括号（{a} 匹配 a）；
+    // - {} 为单个空备选，匹配空串；顶层的 } 与 , 是普通文本；
+    // - 反斜杠转义下一个码点，位于模式末尾的孤立反斜杠按 gobwas fetchText 在 EOF 前丢弃，不匹配字面反斜杠。
+    const frames: Array<{alts: string[]; cur: string[]}> = [];
+    const root: string[] = [];
+    const cur = (): string[] => frames.length ? frames[frames.length - 1].cur : root;
+    const emit = (frag: string): void => { cur().push(frag); };
+    const closeFrame = (): void => {
+        const f = frames.pop();
+        if (!f) return;
+        f.alts.push(f.cur.join(""));
+        cur().push("(?:" + f.alts.join("|") + ")");
+    };
+    for (let i = 0; i < pattern.length; i++) {
+        const ch = pattern[i];
+        if (ch === "*") {
+            if (pattern[i + 1] === "*") {
+                i++;
+                if (pattern[i + 1] === "/") {
                     // "**/" 允许匹配零层或多层目录
-                    if (pat[i + 1] === "/") {
-                        re = re.replace(/\.\*$/, "(?:.*/)?");
-                        i++;
-                    }
-                } else {
-                    re += "[^/]*";
-                }
-            } else if (ch === "?") {
-                re += "[^/]";
-            } else if (ch === "[") {
-                // 字符类：严格对齐 Syncthing 使用的 gobwas/glob 词法/语法。
-                // 仅紧邻 [ 的 ! 表示否定；^ 是普通字符；首码点后紧跟未转义 - 时按范围解析，
-                // 且范围必须立即以 ] 收尾、lo <= hi，否则抛错（由上层决定报错或跳过）；其余按字面字符列表，
-                // 反斜杠转义按 fetchText 解码为字面码点（trailing backslash / 未闭合 ] 同样视为语法错误）。
-                const readRuneAt = (pos: number): {rune: string; next: number; start: number} | null => {
-                    if (pos >= pat.length) return null;
-                    const cp = pat.codePointAt(pos);
-                    if (cp === undefined) return null;
-                    const rune = String.fromCodePoint(cp);
-                    return {rune, next: pos + rune.length, start: pos};
-                };
-                const escapeClassRune = (rune: string): string => rune.replace(/[\\\]\[^-]/g, "\\$&");
-                let p = i + 1;
-                let neg = false;
-                let seenNot = false;
-                let wantHi = false;
-                let wantClose = false;
-                let lo: string | null = null;
-                let hi: string | null = null;
-                let chars = "";
-                let closed = false;
-                while (true) {
-                    const cur = readRuneAt(p);
-                    if (!cur) throw new Error("unexpected end of input");
-                    p = cur.next;
-                    if (wantClose) {
-                        if (cur.rune !== "]") throw new Error("expected close range character");
-                        closed = true;
-                        break;
-                    }
-                    if (wantHi) {
-                        hi = cur.rune;
-                        wantHi = false;
-                        wantClose = true;
-                        continue;
-                    }
-                    if (!seenNot && cur.rune === "!") {
-                        seenNot = true;
-                        neg = true;
-                        continue;
-                    }
-                    const nxt = readRuneAt(p);
-                    if (nxt && nxt.rune === "-") {
-                        lo = cur.rune;
-                        p = nxt.next;
-                        wantHi = true;
-                        continue;
-                    }
-                    // 普通字符列表：从当前码点开始按 gobwas fetchText 读取到未转义的 ]，解码反斜杠转义。
-                    p = cur.start;
-                    let data = "";
-                    let escaped = false;
-                    while (true) {
-                        const c = readRuneAt(p);
-                        if (!c) break;
-                        if (!escaped) {
-                            if (c.rune === "\\") {
-                                escaped = true;
-                                p = c.next;
-                                continue;
-                            }
-                            if (c.rune === "]") {
-                                p = c.start;
-                                break;
-                            }
-                        }
-                        escaped = false;
-                        data += c.rune;
-                        p = c.next;
-                    }
-                    chars = data;
-                    wantClose = true;
-                }
-                if (!closed) throw new Error("unexpected end of input");
-                const isRange = lo !== null && hi !== null;
-                const isChars = chars !== "";
-                if (isChars === isRange) throw new Error("could not parse range");
-                let bodySource: string;
-                if (isRange) {
-                    const loCp = (lo as string).codePointAt(0) || 0;
-                    const hiCp = (hi as string).codePointAt(0) || 0;
-                    if (hiCp < loCp) throw new Error(`hi character '${hi}' should be greater than lo '${lo}'`);
-                    bodySource = `${escapeClassRune(lo as string)}-${escapeClassRune(hi as string)}`;
-                } else {
-                    bodySource = Array.from(chars).map(escapeClassRune).join("");
-                }
-                re += `[${neg ? "^" : ""}${bodySource}]`;
-                i = p - 1;
-            } else if (ch === "\\") {
-                if (i + 1 < pat.length) {
-                    re += escapeRegex(pat[i + 1]);
+                    emit("(?:.*/)?");
                     i++;
                 } else {
-                    re += "\\\\";
-                }
-            } else if (ch === "{") {
-                // gobwas/glob 备选语法：{a,b,c}，支持嵌套、字符类与转义；没有逗号时当作普通字符
-                let depth = 1;
-                let j = i + 1;
-                let inClass = false;
-                for (; j < pat.length; j++) {
-                    const c = pat[j];
-                    if (c === "\\") { j++; continue; }
-                    if (c === "[") { inClass = true; continue; }
-                    if (c === "]" && inClass) { inClass = false; continue; }
-                    if (inClass) continue;
-                    if (c === "{") depth++;
-                    else if (c === "}") {
-                        depth--;
-                        if (depth === 0) break;
-                    }
-                }
-                if (j >= pat.length) {
-                    re += "\\{";
-                    continue;
-                }
-                const inner = pat.slice(i + 1, j);
-                const alts: string[] = [];
-                let last = 0;
-                depth = 0;
-                inClass = false;
-                for (let k = 0; k < inner.length; k++) {
-                    const c = inner[k];
-                    if (c === "\\") { k++; continue; }
-                    if (c === "[") { inClass = true; continue; }
-                    if (c === "]" && inClass) { inClass = false; continue; }
-                    if (inClass) continue;
-                    if (c === "{") depth++;
-                    else if (c === "}") depth--;
-                    else if (c === "," && depth === 0) {
-                        alts.push(inner.slice(last, k));
-                        last = k + 1;
-                    }
-                }
-                alts.push(inner.slice(last));
-                if (alts.length > 1) {
-                    re += `(?:${alts.map(part => convert(part)).join("|")})`;
-                    i = j;
-                } else {
-                    re += "\\{";
+                    emit(".*");
                 }
             } else {
-                re += escapeRegex(ch);
+                emit("[^/]*");
             }
+        } else if (ch === "?") {
+            emit("[^/]");
+        } else if (ch === "[") {
+            // 字符类：严格对齐 Syncthing 使用的 gobwas/glob 词法/语法。
+            // 仅紧邻 [ 的 ! 表示否定；^ 是普通字符；首码点后紧跟未转义 - 时按范围解析，
+            // 且范围必须立即以 ] 收尾、lo <= hi，否则抛错（由上层决定报错或跳过）；其余按字面字符列表，
+            // 反斜杠转义按 fetchText 解码为字面码点（trailing backslash / 未闭合 ] 同样视为语法错误）。
+            const readRuneAt = (pos: number): {rune: string; next: number; start: number} | null => {
+                if (pos >= pattern.length) return null;
+                const cp = pattern.codePointAt(pos);
+                if (cp === undefined) return null;
+                const rune = String.fromCodePoint(cp);
+                return {rune, next: pos + rune.length, start: pos};
+            };
+            const escapeClassRune = (rune: string): string => rune.replace(/[\\\]\[^-]/g, "\\$&");
+            let p = i + 1;
+            let neg = false;
+            let seenNot = false;
+            let wantHi = false;
+            let wantClose = false;
+            let lo: string | null = null;
+            let hi: string | null = null;
+            let chars = "";
+            let closed = false;
+            while (true) {
+                const curRune = readRuneAt(p);
+                if (!curRune) throw new Error("unexpected end of input");
+                p = curRune.next;
+                if (wantClose) {
+                    if (curRune.rune !== "]") throw new Error("expected close range character");
+                    closed = true;
+                    break;
+                }
+                if (wantHi) {
+                    hi = curRune.rune;
+                    wantHi = false;
+                    wantClose = true;
+                    continue;
+                }
+                if (!seenNot && curRune.rune === "!") {
+                    seenNot = true;
+                    neg = true;
+                    continue;
+                }
+                const nxt = readRuneAt(p);
+                if (nxt && nxt.rune === "-") {
+                    lo = curRune.rune;
+                    p = nxt.next;
+                    wantHi = true;
+                    continue;
+                }
+                // 普通字符列表：从当前码点开始按 gobwas fetchText 读取到未转义的 ]，解码反斜杠转义。
+                p = curRune.start;
+                let data = "";
+                let escaped = false;
+                while (true) {
+                    const c = readRuneAt(p);
+                    if (!c) break;
+                    if (!escaped) {
+                        if (c.rune === "\\") {
+                            escaped = true;
+                            p = c.next;
+                            continue;
+                        }
+                        if (c.rune === "]") {
+                            p = c.start;
+                            break;
+                        }
+                    }
+                    escaped = false;
+                    data += c.rune;
+                    p = c.next;
+                }
+                chars = data;
+                wantClose = true;
+            }
+            if (!closed) throw new Error("unexpected end of input");
+            const isRange = lo !== null && hi !== null;
+            const isChars = chars !== "";
+            if (isChars === isRange) throw new Error("could not parse range");
+            let bodySource: string;
+            if (isRange) {
+                const loCp = (lo as string).codePointAt(0) || 0;
+                const hiCp = (hi as string).codePointAt(0) || 0;
+                if (hiCp < loCp) throw new Error("hi character '" + hi + "' should be greater than lo '" + lo + "'");
+                bodySource = escapeClassRune(lo as string) + "-" + escapeClassRune(hi as string);
+            } else {
+                bodySource = Array.from(chars).map(escapeClassRune).join("");
+            }
+            emit("[" + (neg ? "^" : "") + bodySource + "]");
+            i = p - 1;
+        } else if (ch === "\\") {
+            if (i + 1 < pattern.length) {
+                const cp = pattern.codePointAt(i + 1);
+                const rune = cp === undefined ? pattern[i + 1] : String.fromCodePoint(cp);
+                emit(escapeRegex(rune));
+                i += rune.length;
+            }
+        } else if (ch === "{") {
+            frames.push({alts: [], cur: []});
+        } else if (ch === "}" && frames.length > 0) {
+            closeFrame();
+        } else if (ch === "," && frames.length > 0) {
+            const f = frames[frames.length - 1];
+            f.alts.push(f.cur.join(""));
+            f.cur = [];
+        } else {
+            emit(escapeRegex(ch));
         }
-        return re;
-    };
-    return convert(pattern);
+    }
+    while (frames.length > 0) closeFrame();
+    return root.join("");
 }
 
 /** 校验单条 .stignore 规则行（已做 #include/#escape 展开后的纯规则文本）。
@@ -31951,6 +31926,164 @@ export async function lanSyncSyncthingTemp0799ForTest(): Promise<any> {
                 r.keep.ignored === false && r.keep.matched?.raw === "!dir/keep.txt"
                 && r.temp.ignored === true && r.temp.matched === null
                 && r.other.ignored === true && r.other.matched?.raw === "*.txt", r);
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+/** 测试用（0.6.800）：对齐 gobwas/glob 花括号备选解析：
+ *  {a} 为分组而非字面量、未闭合 { 按已收集备选结束、嵌套/转义/字符类备选、顶层 } 与 , 为字面量、
+ *  末尾孤立反斜杠按 fetchText 在 EOF 前丢弃；合法单备选与嵌套均通过 .stignore 校验。 */
+export async function lanSyncBraceAlternatives0800ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const detail = (raw: string, rel: string, isDir = false) => compileSyncthingIgnoreDetail(raw)(rel, isDir);
+    const reMatch = (pat: string, s: string): boolean => new RegExp("^" + globToRegExpSource(pat) + "$", "u").test(s);
+    try {
+        {
+            const r = {
+                single: detail("{a}", "a").ignored,
+                singleLiteral: detail("{a}", "{a}").ignored,
+                file: detail("{report}.txt", "report.txt").ignored,
+                fileLiteral: detail("{report}.txt", "{report}.txt").ignored,
+                mid: detail("a{b}c", "abc").ignored,
+                midLiteral: detail("a{b}c", "a{b}c").ignored,
+            };
+            rec("single_alternative_group_not_literal",
+                r.single === true && r.singleLiteral === false && r.file === true && r.fileLiteral === false
+                && r.mid === true && r.midLiteral === false, r);
+        }
+        {
+            const p = "{a,b";
+            const r = {
+                a: detail(p, "a").ignored,
+                b: detail(p, "b").ignored,
+                literal: detail(p, "{a,b").ignored,
+                concat: detail(p, "ab").ignored,
+            };
+            rec("unclosed_brace_multiple_alternatives",
+                r.a === true && r.b === true && r.literal === false && r.concat === false, r);
+        }
+        {
+            const r = {
+                trailing: detail("a{", "a").ignored,
+                trailingLiteral: detail("a{", "a{").ignored,
+                onlyOpen: reMatch("{", ""),
+                onlyOpenLiteral: reMatch("{", "{"),
+                emptyGroup: reMatch("{}", ""),
+                emptyGroupLiteral: reMatch("{}", "{}"),
+                suffix: reMatch("a{}", "a"),
+                suffixLiteral: reMatch("a{}", "a{}"),
+            };
+            rec("unclosed_and_empty_group_match_as_empty_alt",
+                r.trailing === true && r.trailingLiteral === false && r.onlyOpen === true && r.onlyOpenLiteral === false
+                && r.emptyGroup === true && r.emptyGroupLiteral === false && r.suffix === true && r.suffixLiteral === false, r);
+        }
+        {
+            const d = (raw: string, names: string[]) => names.map(n => detail(raw, n).ignored);
+            const r = {
+                nestedRight: d("{a,{b,c}}", ["a", "b", "c", "bc", "ab"]),
+                nestedLeft: d("{{a,b},c}", ["a", "b", "c", "ab", "{a"]),
+                nestedDeep: d("{a,{b,{c,d}}}", ["a", "b", "c", "d", "cd"]),
+            };
+            rec("nested_braces_expand_all_paths",
+                r.nestedRight.join(",") === "true,true,true,false,false"
+                && r.nestedLeft.join(",") === "true,true,true,false,false"
+                && r.nestedDeep.join(",") === "true,true,true,true,false", r);
+        }
+        {
+            const r = {
+                commaEscaped: detail("{a\\,b,c}", "a,b").ignored,
+                commaAlt: detail("{a\\,b,c}", "c").ignored,
+                commaPlain: detail("{a\\,b,c}", "a").ignored,
+                commaLiteral: detail("{a\\,b,c}", "a\\,b").ignored,
+                openEscaped: detail("{a\\{b,c}", "a{b").ignored,
+                openAlt: detail("{a\\{b,c}", "c").ignored,
+                closeEscaped: detail("{a,b\\}}", "b}").ignored,
+                closeFirst: detail("{a,b\\}}", "a").ignored,
+                closePlain: detail("{a,b\\}}", "b").ignored,
+            };
+            rec("escaped_delimiters_inside_alternatives",
+                r.commaEscaped === true && r.commaAlt === true && r.commaPlain === false && r.commaLiteral === false
+                && r.openEscaped === true && r.openAlt === true
+                && r.closeEscaped === true && r.closeFirst === true && r.closePlain === false, r);
+        }
+        {
+            const r = {
+                escapedGroup: detail("\\{a,b\\}", "{a,b}").ignored,
+                escapedA: detail("\\{a,b\\}", "a").ignored,
+                escapedB: detail("\\{a,b\\}", "b").ignored,
+                topComma: detail("a,b", "a,b").ignored,
+                topCommaA: detail("a,b", "a").ignored,
+                topClose: detail("a}b", "a}b").ignored,
+            };
+            rec("escaped_brace_group_and_top_level_punctuation_literal",
+                r.escapedGroup === true && r.escapedA === false && r.escapedB === false
+                && r.topComma === true && r.topCommaA === false && r.topClose === true, r);
+        }
+        {
+            const r = {
+                aBrace: detail("{a,b}}", "a}").ignored,
+                bBrace: detail("{a,b}}", "b}").ignored,
+                aPlain: detail("{a,b}}", "a").ignored,
+                whole: detail("{a,b}}", "{a,b}}").ignored,
+                wrapped: detail("x{a,b}}y", "xa}y").ignored,
+                wrappedB: detail("x{a,b}}y", "xb}y").ignored,
+                wrappedPlain: detail("x{a,b}}y", "xby").ignored,
+            };
+            rec("trailing_close_brace_after_group_is_literal",
+                r.aBrace === true && r.bBrace === true && r.aPlain === false && r.whole === false
+                && r.wrapped === true && r.wrappedB === true && r.wrappedPlain === false, r);
+        }
+        {
+            const r = {
+                clsA: detail("{a,[bc]}", "a").ignored,
+                clsB: detail("{a,[bc]}", "b").ignored,
+                clsC: detail("{a,[bc]}", "c").ignored,
+                clsLiteral: detail("{a,[bc]}", "[bc]").ignored,
+                clsD: detail("{a,[bc]}", "d").ignored,
+                starX: detail("{*a,b}", "xa").ignored,
+                starA: detail("{*a,b}", "a").ignored,
+                starB: detail("{*a,b}", "b").ignored,
+                starXb: detail("{*a,b}", "xb").ignored,
+                dirA: detail("dir/{a,b}", "dir/a").ignored,
+                dirB: detail("dir/{a,b}", "dir/b").ignored,
+                dirLiteral: detail("dir/{a,b}", "dir/{a,b}").ignored,
+            };
+            rec("classes_and_wildcards_inside_alternatives",
+                r.clsA === true && r.clsB === true && r.clsC === true && r.clsLiteral === false && r.clsD === false
+                && r.starX === true && r.starA === true && r.starB === true && r.starXb === false
+                && r.dirA === true && r.dirB === true && r.dirLiteral === false, r);
+        }
+        {
+            const r = {
+                a: reMatch("{a,}", "a"),
+                empty1: reMatch("{a,}", ""),
+                emptyAltA: reMatch("{,a}", "a"),
+                emptyAltEmpty: reMatch("{,a}", ""),
+                onlyCommaEmpty: reMatch("{,}", ""),
+                onlyCommaLiteral: reMatch("{,}", "{,}"),
+                noEmpty: reMatch("{a,b}", ""),
+            };
+            rec("empty_alternatives_allow_empty_match",
+                r.a === true && r.empty1 === true && r.emptyAltA === true && r.emptyAltEmpty === true
+                && r.onlyCommaEmpty === true && r.onlyCommaLiteral === false && r.noEmpty === false, r);
+        }
+        {
+            const r = {
+                a: reMatch("a\\", "a"),
+                aSlash: reMatch("a\\", "a\\"),
+                altA: reMatch("{a,b}\\", "a"),
+                altB: reMatch("{a,b}\\", "b"),
+                altBSlash: reMatch("{a,b}\\", "b\\"),
+                escapedStar: reMatch("a\\*", "a*"),
+                escapedStarOther: reMatch("a\\*", "ab"),
+            };
+            rec("trailing_escape_dropped_like_gobwas_lexer",
+                r.a === true && r.aSlash === false && r.altA === true && r.altB === true
+                && r.altBSlash === false && r.escapedStar === true && r.escapedStarOther === false, r);
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));
