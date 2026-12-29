@@ -402,6 +402,7 @@ import {lanSyncStignoreFollowSymlinkRoot0788ForTest} from "./api/lan-sync";
 import {lanSyncStignoreScannerBounds0789ForTest} from "./api/lan-sync";
 import {lanSyncIgnoreMatcherText0790ForTest} from "./api/lan-sync";
 import {lanSyncXattrPathMatch0791ForTest} from "./api/lan-sync";
+import {lanSyncIgnoreCaseFold0792ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
 import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncRevertAction0628ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
@@ -15331,6 +15332,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const map = await lanTempLocalSendJsonDepth0784ForTest();
         const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
         return {ok: checks.length === 10 && checks.every(c => c.pass), checks};
+    }
+    async lanSyncIgnoreCaseFold0792ForTestHook(): Promise<any> {
+        /** 测试用：0.6.792 .stignore `(?i)` 大小写折叠对齐 Go strings.ToLower 简单小写语义。 */
+        const h = await lanSyncIgnoreCaseFold0792ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 10 && checks.every((c: any) => c.ok === true), checks};
     }
     async lanSyncXattrPathMatch0791ForTestHook(): Promise<any> {
         /** 测试用：0.6.791 XattrFilter 使用的 Go path.Match 精确语义（Unicode 码点、字符类、转义与非法模式）。 */

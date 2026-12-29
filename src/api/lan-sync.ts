@@ -2178,6 +2178,7 @@ function isUnderDirRel(rel: string, dir: string): boolean {
 // 尾部 / 匹配整个目录子树；普通模式同时按「相对任意层」与「目录下全部内容」匹配。
 interface LanIgnoreRule {
     negated: boolean;
+    caseFolded?: boolean;
     regexes: RegExp[];
     raw?: string;
     line?: number;
@@ -2303,6 +2304,40 @@ function globToRegExpSource(pattern: string): string {
     return convert(pattern);
 }
 
+/** 与 Syncthing .stignore 使用的 Go `strings.ToLower` 对齐：按码点做简单小写映射（不做上下文相关的完整折叠）。
+ *  JavaScript 逐字符 `toLowerCase()` 与 Go 1.25 unicode 表有两类差异：
+ *   - U+0130（İ）: JS 展开为 "i\u0307"，Go unicode.ToLower 映射为单码点 "i"；
+ *   - 55 个较新码点（U+1C89、U+A7CB/A7CC/A7CE/A7D2/A7D4/A7DA/A7DC、U+10D50–U+10D65、U+16EA0–U+16EB8）:
+ *     当前 V8 会改成另一个小写码点，而 Go 表保持原码点不变；这里显式保持原样以和 Go 一致。 */
+function goLowerKeptUnchangedInJs(cp: number): boolean {
+    return cp === 0x1C89 || cp === 0xA7CB || cp === 0xA7CC || cp === 0xA7CE
+        || cp === 0xA7D2 || cp === 0xA7D4 || cp === 0xA7DA || cp === 0xA7DC
+        || (cp >= 0x10D50 && cp <= 0x10D65)
+        || (cp >= 0x16EA0 && cp <= 0x16EB8);
+}
+function goStringsToLower(value: unknown): string {
+    const raw = String(value ?? "");
+    if (!raw) return raw;
+    let ascii = true;
+    let hasUpper = false;
+    for (let i = 0; i < raw.length; i++) {
+        const code = raw.charCodeAt(i);
+        if (code > 0x7f) { ascii = false; break; }
+        if (code >= 65 && code <= 90) hasUpper = true;
+    }
+    if (ascii) return hasUpper ? raw.replace(/[A-Z]/g, ch => String.fromCharCode(ch.charCodeAt(0) + 32)) : raw;
+    let out = "";
+    for (const ch of raw) {
+        const cp = ch.codePointAt(0) || 0;
+        if (cp >= 65 && cp <= 90) out += String.fromCharCode(cp + 32);
+        else if (cp <= 0x7f) out += ch;
+        else if (cp === 0x0130) out += "i";
+        else if (goLowerKeptUnchangedInJs(cp)) out += ch;
+        else out += ch.toLowerCase();
+    }
+    return out;
+}
+
 function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
     const rules: LanIgnoreRule[] = [];
     let lineNo = 0;
@@ -2341,12 +2376,15 @@ function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
         // 与 Syncthing parseLine 对齐：前缀剥离后不再 TrimSpace，保留 `! foo` 中模式前导空白；
         // 文件读取阶段已在整行两端裁剪过 Go 空白，这里再次裁剪会误删 BOM 或前缀后的有效空格。
         if (!line) continue;
+        // 与 Go parseLine 一致：剥离前缀后若大小写折叠，先用 Go simple lower 把模式转小写，
+        // 再编译为大小写敏感正则；匹配时再对路径做同样的 simple lower（不使用 JS 正则 i 标志）。
+        if (caseInsensitive) line = goStringsToLower(line);
         // 参考 Syncthing b8a255cc9：模式恰好为 "**/" 时只按目录模式匹配目录本身，
         // 不再按目录尾斜杠剥离后展开成无尾斜杠的 "**"（否则 !**/ 会把普通文件也误取消忽略）。
         if (line === "**/") {
             try {
-                const re = new RegExp(`^${globToRegExpSource("**/")}/?$`, caseInsensitive ? "i" : "");
-                rules.push({negated, regexes: [re], raw: original, line: lineNo});
+                const re = new RegExp(`^${globToRegExpSource("**/")}/?$`);
+                rules.push({negated, caseFolded: caseInsensitive, regexes: [re], raw: original, line: lineNo});
             } catch { /* 非法模式忽略 */ }
             continue;
         }
@@ -2381,10 +2419,10 @@ function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
         for (const form of forms) {
             try {
                 // 目录路径传入时末尾带 "/"；让 "**/x" 同时覆盖 "x/" 与目录本身
-                regexes.push(new RegExp(`^${globToRegExpSource(form)}/?$`, caseInsensitive ? "i" : ""));
+                regexes.push(new RegExp(`^${globToRegExpSource(form)}/?$`));
             } catch { /* 非法模式忽略 */ }
         }
-        if (regexes.length) rules.push({negated, regexes, raw: original, line: lineNo});
+        if (regexes.length) rules.push({negated, caseFolded: caseInsensitive, regexes, raw: original, line: lineNo});
     }
     return rules;
 }
@@ -2405,12 +2443,18 @@ export function inspectLanIgnorePath(raw: string, rel: string, isDir = false): L
     if (!norm) return {ignored: false, matched: null};
     norm = normalizeLanIgnoreUnicode(norm);
     const candidates = isDir ? [norm, `${norm}/`] : [norm];
+    let lowerNorm: string | null = null;
     let ignored = false;
     let matched: LanIgnoreRuleSummary | null = null;
     for (const rule of rules) {
+        let ruleCandidates = candidates;
+        if (rule.caseFolded) {
+            if (lowerNorm === null) lowerNorm = goStringsToLower(norm);
+            ruleCandidates = isDir ? [lowerNorm, `${lowerNorm}/`] : [lowerNorm];
+        }
         let hit = false;
         for (const re of rule.regexes) {
-            for (const cand of candidates) {
+            for (const cand of ruleCandidates) {
                 if (re.test(cand)) {
                     hit = true;
                     break;
@@ -2439,11 +2483,17 @@ export function compileSyncthingIgnore(raw: string): (rel: string, isDir?: boole
         if (!norm) return false;
         norm = normalizeLanIgnoreUnicode(norm);
         const candidates = isDir ? [norm, `${norm}/`] : [norm];
+        let lowerNorm: string | null = null;
         let ignored = false;
         for (const rule of rules) {
+            let ruleCandidates = candidates;
+            if (rule.caseFolded) {
+                if (lowerNorm === null) lowerNorm = goStringsToLower(norm);
+                ruleCandidates = isDir ? [lowerNorm, `${lowerNorm}/`] : [lowerNorm];
+            }
             let hit = false;
             for (const re of rule.regexes) {
-                for (const cand of candidates) {
+                for (const cand of ruleCandidates) {
                     if (re.test(cand)) {
                         hit = true;
                         break;
@@ -30874,6 +30924,100 @@ export async function lanSyncXattrPathMatch0791ForTest(): Promise<any> {
                 && lanSyncXattrFilterPermit("security.selinux", undefined) === true
                 && lanSyncXattrFilterPermit("security.selinux", {entries: []}) === true,
                 {bar: chained("bar"), foo: chained("foo"), emptyFilter: lanSyncXattrFilterPermit("x", {entries: []})});
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+/** 0.6.792：.stignore `(?i)` 大小写折叠对齐 Syncthing parseLine / Matcher.Match 的 Go `strings.ToLower` 语义。 */
+export async function lanSyncIgnoreCaseFold0792ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const m = (raw: string, rel: string, isDir = false) => compileSyncthingIgnore(raw)(rel, isDir);
+    const ins = (raw: string, rel: string, isDir = false) => inspectLanIgnorePath(raw, rel, isDir);
+    const cp = (...xs: number[]) => String.fromCodePoint(...xs);
+    try {
+        {
+            const upper = "\u03A3", lower = "\u03C3", finalSigma = "\u03C2";
+            const omUpper = "\u039F\u03A3", omLower = "\u03BF\u03C3", omFinal = "\u03BF\u03C2";
+            rec("greek_final_sigma_not_folded_for_casefold",
+                m("(?i)" + upper, lower) === true && m("(?i)" + upper, upper) === true
+                && m("(?i)" + upper, finalSigma) === false
+                && m("(?i)" + omUpper, omLower) === true && m("(?i)" + omUpper, omUpper) === true
+                && m("(?i)" + omUpper, omFinal) === false,
+                {lower: m("(?i)" + upper, lower), final: m("(?i)" + upper, finalSigma), omFinal: m("(?i)" + omUpper, omFinal)});
+        }
+        {
+            const dotted = "\u0130";
+            rec("dotted_capital_i_uses_go_simple_lower",
+                m("(?i)" + dotted, "i") === true && m("(?i)" + dotted, dotted) === true
+                && m("(?i)" + dotted, "i\u0307") === false,
+                {plainI: m("(?i)" + dotted, "i"), markedI: m("(?i)" + dotted, dotted), decomposedLower: m("(?i)" + dotted, "i\u0307")});
+        }
+        {
+            const cap = "\uA7DC", other = "\u019B";
+            rec("js_extra_lower_mapping_a7dc_kept_unchanged",
+                m("(?i)" + cap, cap) === true && m("(?i)" + cap, other) === false,
+                {same: m("(?i)" + cap, cap), other: m("(?i)" + cap, other)});
+        }
+        {
+            const upper = cp(0x10D50), jsLowered = cp(0x10D70), next = cp(0x10D71);
+            rec("js_extra_lower_mapping_10d50_kept_unchanged",
+                m("(?i)" + upper, jsLowered) === false && m("(?i)" + upper, upper) === true
+                && m("(?i)" + upper, next) === false,
+                {jsLowered: m("(?i)" + upper, jsLowered), upper: m("(?i)" + upper, upper), next: m("(?i)" + upper, next)});
+        }
+        {
+            rec("ascii_casefold_and_anchored_paths",
+                m("(?i)README.MD", "readme.md") === true
+                && m("(?i)README.MD", "ReadMe.Md") === true
+                && m("(?i)README.MD", "docs/readme.md") === true
+                && m("(?i)README.MD", "readme.txt") === false
+                && m("(?i)/ROOT/A.TXT", "root/a.txt") === true
+                && m("(?i)/ROOT/A.TXT", "sub/root/a.txt") === false,
+                {nested: m("(?i)README.MD", "docs/readme.md"), anchoredDeep: m("(?i)/ROOT/A.TXT", "sub/root/a.txt")});
+        }
+        {
+            rec("casefold_class_range_and_extension",
+                m("(?i)[A-C].txt", "b.TXT") === true
+                && m("(?i)[A-C].txt", "B.txt") === true
+                && m("(?i)[A-C].txt", "d.txt") === false,
+                {b: m("(?i)[A-C].txt", "b.TXT"), d: m("(?i)[A-C].txt", "d.txt")});
+        }
+        {
+            const raw = "!(?i)KEEP.LOG\n*.log";
+            const keepIns = ins(raw, "KEEP.LOG"), lowerIns = ins(raw, "keep.log");
+            rec("casefold_negation_and_last_match_order",
+                m(raw, "KEEP.LOG") === false && m(raw, "keep.log") === true
+                && keepIns.ignored === false && keepIns.matched?.raw === "!(?i)KEEP.LOG" && keepIns.matched?.negated === true
+                && lowerIns.ignored === true && lowerIns.matched?.raw === "*.log" && lowerIns.matched?.negated === false,
+                {upper: keepIns, lower: lowerIns});
+        }
+        {
+            const raw = "(?i)alpha.txt\nBETA.txt";
+            rec("casefold_does_not_leak_to_next_line",
+                m(raw, "ALPHA.TXT") === true && m(raw, "beta.txt") === false && m(raw, "BETA.txt") === true
+                && ins(raw, "beta.txt").ignored === false,
+                {alpha: m(raw, "ALPHA.TXT"), betaLower: m(raw, "beta.txt"), betaUpper: m(raw, "BETA.txt")});
+        }
+        {
+            const accented = "(?i)CAF\u00C9.txt", cyr = "(?i)\u041F\u0420\u0418\u0412\u0415\u0422";
+            rec("non_ascii_lowercase_cyrillic_and_accented",
+                m(accented, "caf\u00E9.txt") === true && m(accented, "CAF\u00C9.TXT") === true
+                && m(accented, "cafe.txt") === false
+                && m(cyr, "\u043F\u0440\u0438\u0432\u0435\u0442") === true && m(cyr, "privet") === false,
+                {accent: m(accented, "caf\u00E9.txt"), cyr: m(cyr, "\u043F\u0440\u0438\u0432\u0435\u0442")});
+        }
+        {
+            const raw = "(?i)\u039F\u03A3";
+            const sums = listLanIgnoreRuleSummaries(raw);
+            const yes = ins(raw, "\u03BF\u03C3"), no = ins(raw, "\u03BF\u03C2");
+            rec("inspect_and_summaries_preserve_original_text",
+                sums.length === 1 && sums[0].raw === raw && sums[0].negated === false
+                && yes.ignored === true && yes.matched?.raw === raw
+                && no.ignored === false && no.matched === null,
+                {sums, yes, no});
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));

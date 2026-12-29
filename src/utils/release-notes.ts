@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.792",
+        title: ".stignore 大小写折叠对齐 Go 简单小写语义",
+        body: [
+            "- 参考 Syncthing lib/ignore/ignore.go 的 parseLine 与 Matcher.Match：带有 (?i) 的规则先对模式调用 strings.ToLower，匹配时再对文件路径调用 strings.ToLower，随后按大小写敏感 glob 匹配；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 无新增可迁移代码提交",
+            "- 修复：src/api/lan-sync.ts 的忽略规则不再使用 JavaScript 正则 i 标志。规则记录 caseFolded，模式剥离前缀后与待匹配路径均经新增 goStringsToLower 处理；按 Unicode 码点做简单小写映射，与 Go 1.25 unicode 表逐码点比对并处理差异：U+0130（İ）映射为单码点 i 而非 i + U+0307，55 个 V8 会改写但 Go 表保持不变的码点（U+1C89、U+A7CB/A7CC/A7CE/A7D2/A7D4/A7DA/A7DC、U+10D50–U+10D65、U+16EA0–U+16EB8）保持原样",
+            "- 消除差异：希腊 final sigma ς 不再被 JS i 标志与 σ/Σ 折叠等价；(?i)İ 可匹配 i 但不匹配 i + 组合点；(?i)Ƛ 不再误匹配 ƛ；(?i)𐵐 可正确匹配其 Go 小写形式 𐵰。ASCII、重音拉丁字母与西里尔字母正常折叠，锚定、字符类范围、取反与最后命中覆盖、inspect/摘要保留原始规则文本均保持不变",
+            "- 测试钩子：新增 lanSyncIgnoreCaseFold0792ForTestHook（两端共用 10 项：greek_final_sigma_not_folded_for_casefold、dotted_capital_i_uses_go_simple_lower、js_extra_lower_mapping_a7dc_kept_unchanged、js_extra_lower_mapping_10d50_kept_unchanged、ascii_casefold_and_anchored_paths、casefold_class_range_and_extension、casefold_negation_and_last_match_order、casefold_does_not_leak_to_next_line、non_ascii_lowercase_cyrillic_and_accented、inspect_and_summaries_preserve_original_text）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、忽略规则加载/匹配、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.791",
         title: "XattrFilter 通配匹配对齐 Go path.Match 精确语义",
         body: [
