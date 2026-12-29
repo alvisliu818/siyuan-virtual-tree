@@ -401,6 +401,7 @@ import {lanSyncBlockPulling0831ForTest} from "./api/lan-sync";
 import {lanSyncBlockPullingRename0832ForTest} from "./api/lan-sync";
 import {lanSyncDeferredLocalDelete0833ForTest} from "./api/lan-sync";
 import {lanSyncSmallBlockReuse0834ForTest} from "./api/lan-sync";
+import {lanSyncSmallCrossFolder0835ForTest} from "./api/lan-sync";
 import {lanSyncStignoreIncludeDelimiter0786ForTest} from "./api/lan-sync";
 import {lanSyncStignoreIncludePlatformSeparator0787ForTest} from "./api/lan-sync";
 import {lanSyncStignoreFollowSymlinkRoot0788ForTest} from "./api/lan-sync";
@@ -15590,6 +15591,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const h = await lanSyncSmallBlockReuse0834ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 3 && checks.every((c: any) => c.pass === true), checks};
+    }
+    async lanSyncSmallCrossFolder0835ForTestHook(): Promise<any> {
+        /** 测试用：0.6.835 小文件跨任务块复用（其它任务同内容副本零远端读取、陈旧副本拒绝、关闭开关回退远端）。 */
+        const h = await lanSyncSmallCrossFolder0835ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 4 && checks.every((c: any) => c.pass === true), checks};
     }
     async lanSyncIgnorePathPlatform0801ForTestHook(): Promise<any> {
         /** 测试用：0.6.801 Syncthing Matcher.Match 根路径 "." 不参与匹配，反斜杠按平台视作/不视作路径分隔符。 */

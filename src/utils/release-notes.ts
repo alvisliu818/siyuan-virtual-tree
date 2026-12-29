@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.835",
+        title: "小文件跨任务复用本机块副本",
+        body: [
+            "参考 Syncthing CrossFolderBlockReuse：开启块索引与跨任务块复用的任务之间，小文件拉取同样可以复用其它任务中体积与 SHA-256 匹配的单块文件副本（无需重新向对端请求整文件数据，也不消耗接收限速）；本任务内已有同内容副本仍优先复用，仅在本任务无匹配副本时才查询其它任务块索引",
+            "实现：src/api/lan-sync.ts 拆出 findLanSmallFileLocalCopy / findLanSmallFileCrossFolderCopy；小文件拉取在 crossFolderBlockReuseEnabled 且本任务未命中时通过 ensureLanBlockReuseLookup 查询其它任务块索引，整文件读取并复核实际 SHA-256，陈旧副本拒绝后回退远端读取；遵守当前任务 crossFolderBlockReuse 与其它任务 blockIndexing / crossFolderBlockReuse 开关；src/index.ts 新增汇总钩子 lanSyncSmallCrossFolder0835ForTestHook",
+            "测试与范围：新增 lanSyncSmallCrossFolder0835ForTest（4 项：跨任务索引副本匹配复用、实际字节陈旧拒绝、桌面原生临时目录集成零远端读取、关闭当前/其它任务跨任务复用或其它任务块索引后回退远端；移动端跳过原生临时目录集成项并保留纯匹配/校验项）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.834",
         title: "开启块拉取时复用本机小文件副本",
         body: [

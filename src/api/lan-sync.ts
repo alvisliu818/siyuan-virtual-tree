@@ -7065,6 +7065,70 @@ async function readLanBlockReuseBytes(source: LanBlockReuseSource, expectedHash:
     }
 }
 
+/**
+ * 0.6.835 小文件本机副本匹配：同任务内按体积 + SHA-256 查找（含同轮待删除旧路径预载），
+ * 实际字节再算 SHA-256 复核，避免元数据陈旧造成误复用。
+ */
+export async function findLanSmallFileLocalCopy(args: {
+    rel: string;
+    size: number;
+    hash: string;
+    local: Record<string, FileMeta>;
+    localRoot: string;
+    localFs: SyncFs;
+    preloaded?: Map<string, {dataBase64: string; bytes: Uint8Array}>;
+}): Promise<{dataBase64: string; bytes: Uint8Array; sourceRel?: string} | null> {
+    const remoteHash = String(args.hash || "").trim().toLowerCase();
+    if (!LAN_BLOCK_HASH_RE.test(remoteHash)) return null;
+    for (const [sourceRel, sourceMeta] of Object.entries(args.local || {})) {
+        if (sourceRel === args.rel || !sourceMeta || sourceMeta.size !== args.size) continue;
+        if (String(sourceMeta.hash || "").trim().toLowerCase() !== remoteHash) continue;
+        try {
+            const cachedCopy = args.preloaded?.get(sourceRel);
+            if (cachedCopy) {
+                if (cachedCopy.bytes.length !== args.size) continue;
+                const cachedHash = await sha256Hex(cachedCopy.bytes);
+                if (!cachedHash || cachedHash.toLowerCase() !== remoteHash) continue;
+                return {dataBase64: cachedCopy.dataBase64, bytes: cachedCopy.bytes, sourceRel};
+            }
+            const sourceBuf = await args.localFs.read(args.localRoot, sourceRel);
+            const bytes = base64ToBytes(sourceBuf.dataBase64);
+            if (bytes.length !== args.size) continue;
+            const actualHash = await sha256Hex(bytes);
+            if (!actualHash || actualHash.toLowerCase() !== remoteHash) continue;
+            return {dataBase64: sourceBuf.dataBase64, bytes, sourceRel};
+        } catch { /* 本机副本不可读时继续寻找其他副本 */ }
+    }
+    return null;
+}
+
+/**
+ * 0.6.835 跨任务小文件块复用（参考 Syncthing CrossFolderBlockReuse）：
+ * 从块复用索引匹配其它任务中同体积、同 SHA-256 的单块文件，整文件读取并复核哈希。
+ */
+export async function findLanSmallFileCrossFolderCopy(args: {
+    rel: string;
+    size: number;
+    hash: string;
+    lookup: Map<string, LanBlockReuseSource[]> | null | undefined;
+}): Promise<{dataBase64: string; bytes: Uint8Array; sourceRel?: string} | null> {
+    const remoteHash = String(args.hash || "").trim().toLowerCase();
+    if (!LAN_BLOCK_HASH_RE.test(remoteHash) || !args.lookup) return null;
+    for (const source of args.lookup.get(remoteHash) || []) {
+        if (source.kind !== "cross-folder") continue;
+        if (source.offset !== 0 || source.size !== args.size) continue;
+        try {
+            const sourceBuf = await source.fs.read(source.root, source.rel);
+            const bytes = base64ToBytes(sourceBuf.dataBase64);
+            if (bytes.length !== args.size) continue;
+            const actualHash = await sha256Hex(bytes);
+            if (!actualHash || actualHash.toLowerCase() !== remoteHash) continue;
+            return {dataBase64: sourceBuf.dataBase64, bytes, sourceRel: `跨任务 ${source.taskId}/${source.rel}`};
+        } catch { /* 其它任务副本不可读时继续寻找 */ }
+    }
+    return null;
+}
+
 function lanRemoteHostOf(rawUrl: string): string {
     const text = String(rawUrl || "").trim();
     if (!text) return "";
@@ -22710,27 +22774,26 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 localOnlyPull = {dataBase64: "", bytes: new Uint8Array(0)};
             } else {
                 const remoteHash = String(rmeta.hash || "").trim().toLowerCase();
-                if (sizeKnown(rmeta.size) && rmeta.size <= HASH_MAX_BYTES && remoteHash.startsWith("sha256:")) {
-                    for (const [sourceRel, sourceMeta] of Object.entries(local)) {
-                        if (sourceRel === rel || !sourceMeta || sourceMeta.size !== rmeta.size) continue;
-                        if (String(sourceMeta.hash || "").trim().toLowerCase() !== remoteHash) continue;
+                if (sizeKnown(rmeta.size) && rmeta.size <= HASH_MAX_BYTES && LAN_BLOCK_HASH_RE.test(remoteHash)) {
+                    localOnlyPull = await findLanSmallFileLocalCopy({
+                        rel,
+                        size: rmeta.size,
+                        hash: remoteHash,
+                        local,
+                        localRoot,
+                        localFs,
+                        preloaded: preloadedDeletedLocalCopies,
+                    });
+                    if (!localOnlyPull && crossFolderBlockReuseEnabled) {
                         try {
-                            const cachedCopy = preloadedDeletedLocalCopies.get(sourceRel);
-                            if (cachedCopy) {
-                                if (cachedCopy.bytes.length !== rmeta.size) continue;
-                                const cachedHash = await sha256Hex(cachedCopy.bytes);
-                                if (!cachedHash || cachedHash.toLowerCase() !== remoteHash) continue;
-                                localOnlyPull = {dataBase64: cachedCopy.dataBase64, bytes: cachedCopy.bytes, sourceRel};
-                                break;
-                            }
-                            const sourceBuf = await localFs.read(localRoot, sourceRel);
-                            const bytes = base64ToBytes(sourceBuf.dataBase64);
-                            if (bytes.length !== rmeta.size) continue;
-                            const actualHash = await sha256Hex(bytes);
-                            if (!actualHash || actualHash.toLowerCase() !== remoteHash) continue;
-                            localOnlyPull = {dataBase64: sourceBuf.dataBase64, bytes, sourceRel};
-                            break;
-                        } catch { /* 本机副本不可读时继续寻找其他副本 */ }
+                            const lookup = await ensureLanBlockReuseLookup();
+                            localOnlyPull = await findLanSmallFileCrossFolderCopy({
+                                rel,
+                                size: rmeta.size,
+                                hash: remoteHash,
+                                lookup,
+                            });
+                        } catch { /* 跨任务块复用不可用时按未命中处理，后面回退远端拉取 */ }
                     }
                 }
             }
@@ -31429,6 +31492,202 @@ export async function lanSyncSmallBlockReuse0834ForTest(): Promise<any> {
         }
     } catch (e: any) {
         record("small_block_reuse_test_exception", false, String(e?.stack || e));
+    }
+    return {checks, ok: checks.every(c => c.pass)};
+}
+
+/**
+ * 0.6.835 自检：小文件跨任务块复用（参考 Syncthing CrossFolderBlockReuse）。
+ * 覆盖：其它任务块索引中的同内容小文件可直接复用且零远端读取、实际字节陈旧时拒绝、
+ * 关闭当前/其它任务跨任务复用开关后回退远端读取（桌面原生临时目录集成，移动端跳过）。
+ */
+export async function lanSyncSmallCrossFolder0835ForTest(): Promise<any> {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const record = (name: string, pass: boolean, detail?: string): void => {
+        checks.push({name, pass: !!pass, ...(detail ? {detail} : {})});
+    };
+    const byteEqual = (a: Uint8Array, b: Uint8Array): boolean => {
+        if (a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+        return true;
+    };
+    const makeBytes = (len: number, seed: number): Uint8Array => {
+        const out = new Uint8Array(len);
+        let x = (seed || 1) >>> 0;
+        for (let i = 0; i < len; i++) {
+            x ^= x << 13; x >>>= 0;
+            x ^= x >>> 17; x ^= x << 5; x >>>= 0;
+            out[i] = x & 0xff;
+        }
+        return out;
+    };
+    const makeMemoryFs = (files: Map<string, Uint8Array>) => {
+        const fs = {
+            async read(_root: string, rel: string) {
+                const bytes = files.get(rel);
+                if (!bytes) throw new Error(`副本不存在:${rel}`);
+                return {dataBase64: bytesToBase64(bytes), size: bytes.length, mtimeMs: 1700004300000};
+            },
+        } as unknown as SyncFs;
+        return fs;
+    };
+    try {
+        {
+            const content = makeBytes(3072, 0x8351);
+            const hash = (await sha256Hex(content))!;
+            const otherFs = makeMemoryFs(new Map([["source.bin", content]]));
+            const lookup = buildLanBlockReuseLookup({
+                taskId: "current-task",
+                localRoot: "/mem-current",
+                localFs: makeMemoryFs(new Map()),
+                local: {},
+                currentIndex: {},
+                otherFolders: [{
+                    taskId: "other-task",
+                    root: "/mem-other",
+                    fs: otherFs,
+                    entries: {"source.bin": {size: content.length, mtimeMs: 1700004300000, blockSize: resolveLanBlockSize(content.length), hashes: [hash]}},
+                }],
+            });
+            const found = await findLanSmallFileCrossFolderCopy({rel: "copy.bin", size: content.length, hash, lookup});
+            record("small_reuses_cross_folder_index_copy",
+                !!found && byteEqual(found.bytes, content) && !!found.sourceRel
+                && found.sourceRel.includes("other-task") && found.sourceRel.includes("source.bin"),
+                JSON.stringify({found: !!found, sourceRel: found?.sourceRel}));
+        }
+        {
+            const remoteBytes = makeBytes(1024, 0x8352);
+            const staleBytes = makeBytes(1024, 0x8353);
+            const hash = (await sha256Hex(remoteBytes))!;
+            const otherFs = makeMemoryFs(new Map([["stale.bin", staleBytes]]));
+            const lookup = buildLanBlockReuseLookup({
+                taskId: "current-task",
+                localRoot: "/mem-current",
+                localFs: makeMemoryFs(new Map()),
+                local: {},
+                currentIndex: {},
+                otherFolders: [{
+                    taskId: "other-task",
+                    root: "/mem-other",
+                    fs: otherFs,
+                    entries: {"stale.bin": {size: staleBytes.length, mtimeMs: 1700004300000, blockSize: resolveLanBlockSize(staleBytes.length), hashes: [hash]}},
+                }],
+            });
+            const found = await findLanSmallFileCrossFolderCopy({rel: "copy.bin", size: remoteBytes.length, hash, lookup});
+            record("cross_folder_stale_copy_rejected", found === null,
+                JSON.stringify({found: !!found, sourceRel: found?.sourceRel}));
+        }
+        let nreq: any = null;
+        try { nreq = reqNode(); } catch { nreq = null; }
+        if (!nreq || isMobileFrontend()) {
+            record("small_cross_folder_reuse_integration", true, "移动端跳过原生临时目录集成；跨任务副本匹配与校验已覆盖");
+            record("small_cross_folder_respects_disable_flags", true, "移动端跳过原生临时目录集成；开关语义由任务配置/复用查找覆盖");
+        } else {
+            const f = nreq("fs");
+            const pathMod = nreq("path");
+            const os = nreq("os");
+            const tempRoot = pathMod.join(os.tmpdir(), `syfe-small-cross-0835-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+            const content = makeBytes(2560, 0x8354);
+            const hash = (await sha256Hex(content))!;
+            const otherTaskIdBase = `lan-sync-small-0835-other-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const runCase = async (suffix: string, opts: {
+                currentCross: boolean;
+                otherCross: boolean;
+                otherBlockIndexing?: boolean;
+            }): Promise<{reads: number; ranges: number; pulled: string[]; finalOk: boolean}> => {
+                const tag = `lan-sync-small-0835-cur-${suffix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                const otherId = `${otherTaskIdBase}-${suffix}`;
+                try { f.mkdirSync(tempRoot, {recursive: true}); } catch { /* 目录可能已存在 */ }
+                f.writeFileSync(pathMod.join(tempRoot, `source-${suffix}.bin`), content);
+                const remote = {
+                    async list() { return {"copy.bin": {size: content.length, mtimeMs: 1700004400000, hash}}; },
+                    async read() {
+                        reads++;
+                        return {dataBase64: bytesToBase64(content), size: content.length, mtimeMs: 1700004400000};
+                    },
+                    async readRange() {
+                        ranges++;
+                        const bytes = content;
+                        return {bytes, dataBase64: bytesToBase64(bytes), size: bytes.length, total: content.length, mtimeMs: 1700004400000, eof: true};
+                    },
+                    async write() { throw new Error("仅拉取不应写远端"); },
+                    async remove() { throw new Error("仅拉取不应删远端"); },
+                } as unknown as RemoteFs;
+                let reads = 0;
+                let ranges = 0;
+                const localStore = new Map<string, {bytes: Uint8Array; mtimeMs: number}>();
+                const localFs = {
+                    async scan() {
+                        const out: Record<string, FileMeta> = {};
+                        for (const [rel, it] of localStore) out[rel] = {size: it.bytes.length, mtimeMs: it.mtimeMs, hash: await sha256Hex(it.bytes)};
+                        return out;
+                    },
+                    async read(_root: string, rel: string) {
+                        const it = localStore.get(rel);
+                        if (!it) throw new Error(`本地文件不存在:${rel}`);
+                        return {dataBase64: bytesToBase64(it.bytes), size: it.bytes.length, mtimeMs: it.mtimeMs};
+                    },
+                    async write(_root: string, rel: string, dataBase64: string, mtimeMs: number) {
+                        const bytes = base64ToBytes(dataBase64);
+                        localStore.set(rel, {bytes, mtimeMs: Number(mtimeMs) || Date.now()});
+                        return {size: bytes.length, mtimeMs: Number(mtimeMs) || Date.now()};
+                    },
+                    async stat(_root: string, rel: string) {
+                        const it = localStore.get(rel);
+                        return it ? {size: it.bytes.length, mtimeMs: it.mtimeMs} : null;
+                    },
+                    async remove(_root: string, rel: string) { return localStore.delete(rel); },
+                } as unknown as SyncFs;
+                const fakePlugin: any = {
+                    loadData: async () => null,
+                    saveData: async () => true,
+                    config: {
+                        lanSyncTasks: JSON.stringify([
+                            {id: tag, name: "current", localRoot: `/mem-small-cross-${tag}`, blockIndexing: true, crossFolderBlockReuse: opts.currentCross},
+                            {id: otherId, name: "other", localRoot: tempRoot, blockIndexing: opts.otherBlockIndexing !== false, crossFolderBlockReuse: opts.otherCross},
+                        ]),
+                    },
+                };
+                await seedLanBlockIndexForTest(fakePlugin, otherId, {
+                    [`source-${suffix}.bin`]: {size: content.length, mtimeMs: 1700004400000, blockSize: resolveLanBlockSize(content.length), hashes: [hash]},
+                });
+                try {
+                    const report = await runThreeWaySync(fakePlugin, {
+                        taskId: tag,
+                        localRoot: `/mem-small-cross-${tag}`,
+                        localFs,
+                        remote,
+                        remoteIdentity: `mem://small-cross-0835-${tag}`,
+                        direction: "pull",
+                        rules: {includeRules: "", excludeRules: ""},
+                        blockPulling: true,
+                        crossFolderBlockReuse: opts.currentCross,
+                    });
+                    const dst = localStore.get("copy.bin")?.bytes;
+                    return {reads, ranges, pulled: report.pulled, finalOk: !!dst && byteEqual(dst, content)};
+                } finally {
+                    try { await clearSyncBaseline(fakePlugin, tag); } catch { /* 忽略清理失败 */ }
+                }
+            };
+            try {
+                const r = await runCase("reuse", {currentCross: true, otherCross: true});
+                record("small_cross_folder_reuse_integration",
+                    r.finalOk && r.pulled.includes("copy.bin") && r.reads === 0 && r.ranges === 0,
+                    JSON.stringify(r));
+                const offCurrent = await runCase("off-current", {currentCross: false, otherCross: true});
+                const offOther = await runCase("off-other", {currentCross: true, otherCross: false});
+                const offIndex = await runCase("off-index", {currentCross: true, otherCross: true, otherBlockIndexing: false});
+                record("small_cross_folder_respects_disable_flags",
+                    offCurrent.finalOk && offCurrent.reads === 1 && offCurrent.ranges === 0
+                    && offOther.finalOk && offOther.reads === 1 && offOther.ranges === 0
+                    && offIndex.finalOk && offIndex.reads === 1 && offIndex.ranges === 0,
+                    JSON.stringify({offCurrent, offOther, offIndex}));
+            } finally {
+                try { f.rmSync(tempRoot, {recursive: true, force: true}); } catch { /* 忽略清理失败 */ }
+            }
+        }
+    } catch (e: any) {
+        record("small_cross_folder_test_exception", false, String(e?.stack || e));
     }
     return {checks, ok: checks.every(c => c.pass)};
 }
