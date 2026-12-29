@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.751",
+        title: "过期临时清理跳过活动下载与重传暂存",
+        body: [
+            "- 参考 Syncthing 过期临时文件清理与 LocalSend 在途临时文件隔离语义（复核参考仓库无新增可迁移提交）：0.6.744 已把 .syfe-ldl-*.part 与 .syfe-retransmit-*.part 纳入过期清理候选，但 cleanupStaleLanTempArtifacts 只跳过进行中会话的 .syfe-temp-* 暂存目录，不识别正在流式写入的下载暂存与重传暂存；慢速/大文件传输超过 24 小时后若触发启动/面板/手动清理，可能删除在途 .part 导致写入失败或落盘内容丢失",
+            "- 修复：src/api/lan-sync-temp.ts 新增按规范化绝对路径（统一分隔符、折叠重复斜杠、忽略大小写）引用计数的活动临时产物登记 registerActiveLanTempArtifact/isActiveLanTempArtifactPath，抽出 shouldSkipLanTempCleanupCandidate 统一判定（非候选、活跃暂存目录、活动路径均跳过），桌面本地与安卓共享目录两条清理路径共用；客户端共享下载打开暂存后登记、失败清理 finally 与成功改名落盘后释放；幂等重传 .syfe-retransmit 暂存登记并在上传 finally 释放",
+            "- 测试钩子：新增 lanTempActiveArtifactCleanup0751ForTestHook（桌面与移动端均 8 项：active_path_skipped_and_normalized、released_path_not_skipped、different_directory_not_skipped、active_staging_dir_skipped、inactive_staging_dir_not_skipped、refcount_release_order、double_release_idempotent、normal_file_always_skipped）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.750",
         title: "共享下载会话过期清理与发送异常收口",
         body: [

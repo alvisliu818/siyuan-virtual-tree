@@ -8723,6 +8723,38 @@ export interface LanTempStaleCleanupResult {
     errors: string[];
 }
 
+/** 0.6.751：正在写入的临时产物（共享下载暂存、幂等重传暂存）按规范化绝对路径登记引用计数，过期清理必须跳过，避免长传输中途被误删。 */
+const activeLanTempArtifactPaths = new Map<string, number>();
+
+function normalizeLanTempArtifactPathKey(pathLike: string): string {
+    return String(pathLike || "").replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/$/, "").toLowerCase();
+}
+
+function registerActiveLanTempArtifact(pathLike: string): () => void {
+    const key = normalizeLanTempArtifactPathKey(pathLike);
+    if (!key) return () => { /* noop */ };
+    activeLanTempArtifactPaths.set(key, (activeLanTempArtifactPaths.get(key) || 0) + 1);
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        const left = (activeLanTempArtifactPaths.get(key) || 1) - 1;
+        if (left > 0) activeLanTempArtifactPaths.set(key, left);
+        else activeLanTempArtifactPaths.delete(key);
+    };
+}
+
+function isActiveLanTempArtifactPath(pathLike: string): boolean {
+    return activeLanTempArtifactPaths.has(normalizeLanTempArtifactPathKey(pathLike));
+}
+
+/** 0.6.751：清理候选判定——非临时产物、活跃会话暂存目录、正在写入的活动临时文件均跳过。 */
+function shouldSkipLanTempCleanupCandidate(name: string, isDir: boolean, activeNames: Set<string>, fullPath: string): boolean {
+    if (!isLanTempStaleArtifactName(name, isDir)) return true;
+    if (activeNames.has(name)) return true;
+    return isActiveLanTempArtifactPath(fullPath);
+}
+
 /**
  * 0.6.744：接收目录过期临时产物判定——除 .syfe-temp-* 暂存目录与共享下载 .syfe-ldl-*.part 外，
  * 本地已保存文件幂等重传使用的 .syfe-retransmit-*.part 同目录隐藏暂存也应纳入，避免中断重传后永久残留。
@@ -8731,6 +8763,45 @@ function isLanTempStaleArtifactName(name: string, isDir: boolean): boolean {
     if (!name) return false;
     if (name.startsWith(".syfe-temp-")) return isDir;
     return !isDir && /^\.syfe-(?:ldl|retransmit)-.*\.part$/.test(name);
+}
+
+/** 0.6.751：过期临时清理跳过活动下载/重传暂存测试钩子。 */
+export function lanTempActiveArtifactCleanup0751ForTest(): Record<string, boolean> {
+    const map: Record<string, boolean> = {};
+    try {
+        const ldlPath = "C:\\Recv\\.syfe-ldl-abc.part";
+        const releaseLdl = registerActiveLanTempArtifact(ldlPath);
+        map.active_path_skipped_and_normalized = shouldSkipLanTempCleanupCandidate(".syfe-ldl-abc.part", false, new Set(), ldlPath) === true
+            && isActiveLanTempArtifactPath("c:/recv/.syfe-ldl-abc.part") === true;
+        releaseLdl();
+        map.released_path_not_skipped = shouldSkipLanTempCleanupCandidate(".syfe-ldl-abc.part", false, new Set(), ldlPath) === false;
+        const retransmitPath = "C:\\Recv\\sub\\.syfe-retransmit-s1-0.part";
+        const releaseRetransmit = registerActiveLanTempArtifact(retransmitPath);
+        map.different_directory_not_skipped = shouldSkipLanTempCleanupCandidate(".syfe-retransmit-s1-0.part", false, new Set(), "C:\\Recv\\.syfe-retransmit-s1-0.part") === false
+            && shouldSkipLanTempCleanupCandidate(".syfe-retransmit-s1-0.part", false, new Set(), retransmitPath) === true;
+        releaseRetransmit();
+        map.active_staging_dir_skipped = shouldSkipLanTempCleanupCandidate(".syfe-temp-abc", true, new Set([".syfe-temp-abc"]), "C:\\Recv\\.syfe-temp-abc") === true;
+        map.inactive_staging_dir_not_skipped = shouldSkipLanTempCleanupCandidate(".syfe-temp-abc", true, new Set(), "C:\\Recv\\.syfe-temp-abc") === false;
+        const releaseFirst = registerActiveLanTempArtifact(ldlPath);
+        const releaseSecond = registerActiveLanTempArtifact(ldlPath);
+        releaseFirst();
+        const stillActive = isActiveLanTempArtifactPath(ldlPath) === true;
+        releaseSecond();
+        map.refcount_release_order = stillActive && isActiveLanTempArtifactPath(ldlPath) === false;
+        let doubleSafe = true;
+        try {
+            const release = registerActiveLanTempArtifact(ldlPath);
+            release();
+            release();
+            release();
+            doubleSafe = isActiveLanTempArtifactPath(ldlPath) === false;
+        } catch { doubleSafe = false; }
+        map.double_release_idempotent = doubleSafe;
+        map.normal_file_always_skipped = shouldSkipLanTempCleanupCandidate("report.txt", false, new Set(), "C:\\Recv\\report.txt") === true;
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
 }
 
 /** 0.6.744：接收目录过期临时产物判定测试钩子。 */
@@ -8773,13 +8844,13 @@ export async function cleanupStaleLanTempArtifacts(
         const base = state.stagingDir.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
         if (base) activeNames.add(base);
     }
-    const isCandidate = isLanTempStaleArtifactName;
     if (isSharedStoragePath(dir)) {
         if (!isSharedStorageBridgeAvailable()) return out;
         try {
             const entries = await sharedListDir(dir);
             for (const e of entries) {
-                if (!isCandidate(e.name, !!e.isDir) || activeNames.has(e.name)) continue;
+                const full = tempJoinVPath(dir, e.name);
+                if (shouldSkipLanTempCleanupCandidate(e.name, !!e.isDir, activeNames, full)) continue;
                 out.scanned++;
                 const updatedMs = (Number(e.updated) || 0) * 1000;
                 if (updatedMs > 0 && now - updatedMs < maxAgeMs) continue;
@@ -8808,9 +8879,9 @@ export async function cleanupStaleLanTempArtifacts(
         for (const ent of await lanTempReaddirAsync(fs, dir)) {
             const name = String(ent?.name || "");
             const isDir = !!ent?.isDirectory?.();
-            if (!isCandidate(name, isDir) || activeNames.has(name)) continue;
-            out.scanned++;
             const full = pathMod.join(dir, name);
+            if (shouldSkipLanTempCleanupCandidate(name, isDir, activeNames, full)) continue;
+            out.scanned++;
             let mtimeMs = 0;
             try {
                 mtimeMs = Number((await lanTempStatAsync(fs, full))?.mtimeMs) || 0;
@@ -13909,11 +13980,16 @@ export async function handleLocalSendRequest(
         if (!alreadyDone) state.v2UploadAttempts[index] = uploadAttempt;
         const maxUploadAttempts = 3;
         let partAbs = "";
+        let releaseActivePart: () => void = () => { /* noop */ };
         // 0.6.741：已完成文件幂等重传使用目标同目录的稳定隐藏暂存文件，不再重建/占用共享暂存目录。
         const reused = alreadyDone ? state.v2SavedTargets?.[index] : undefined;
-        partAbs = alreadyDone && reused
-            ? localSendRetransmitPartPath(pathMod, reused.path, state.id, index)
-            : pathMod.join(state.stagingDir, `${index}.part`);
+        if (alreadyDone && reused) {
+            partAbs = localSendRetransmitPartPath(pathMod, reused.path, state.id, index);
+            // 0.6.751：重传写入期间登记暂存文件，过期清理按路径跳过。
+            releaseActivePart = registerActiveLanTempArtifact(partAbs);
+        } else {
+            partAbs = pathMod.join(state.stagingDir, `${index}.part`);
+        }
         const unregisterUpload = registerTempIncomingUpload(state.id, req);
         // 参考 LocalSend 0b4639ad：取消/关闭会话时中断中的上传不得继续落盘，也不得把已取消会话改写成失败。
         // 已完成文件的幂等重传本身处于 completed 状态，不属于取消；只有会话被移除、取消或转为其他终态才丢弃本次暂存。
@@ -14153,6 +14229,7 @@ export async function handleLocalSendRequest(
             }
         } finally {
             unregisterUpload();
+            releaseActivePart();
         }
         } finally {
             releaseTempIncomingUploadSlot(state, index);
@@ -19619,9 +19696,15 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
             throw localSendAbortError();
         }
     }
+    // 0.6.751：下载流写入期间登记暂存 .part，清理任务按路径跳过；成功改名或失败清理后释放。
+    const releaseActivePart = registerActiveLanTempArtifact(partAbs);
     const cleanupPart = async (): Promise<void> => {
-        try { await closeLanTempPartWriterAsync(fs, writer); } catch { /* 忽略 */ }
-        await removeLanTempPartAsync(fs, partAbs);
+        try {
+            try { await closeLanTempPartWriterAsync(fs, writer); } catch { /* 忽略 */ }
+            await removeLanTempPartAsync(fs, partAbs);
+        } finally {
+            releaseActivePart();
+        }
     };
     const params = new URLSearchParams();
     params.set("sessionId", sessionId);
@@ -19718,6 +19801,7 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
                     sha256: saved.sha256,
                     verified: saved.verified === true,
                 });
+                releaseActivePart();
                 settled = true;
                 cleanup();
                 destroySockets();

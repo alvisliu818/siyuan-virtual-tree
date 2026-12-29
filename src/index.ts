@@ -644,6 +644,7 @@ import {
     lanTempDownloadDrainIdle0748ForTest,
     lanTempActiveDownloadAbort0749ForTest,
     lanTempDownloadSessionCleanup0750ForTest,
+    lanTempActiveArtifactCleanup0751ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15163,6 +15164,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             checks,
             ok: checks.length > 0 && checks.every(c => c.ok),
         };
+    }
+
+    /** 测试用：0.6.751 过期临时清理跳过活动下载/重传暂存。 */
+    async lanTempActiveArtifactCleanup0751ForTestHook(): Promise<any> {
+        const map = lanTempActiveArtifactCleanup0751ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length > 0 && checks.every(c => c.pass), checks};
     }
 
     /** 测试用：0.6.750 共享下载会话过期清理与响应发送异常收口。 */
