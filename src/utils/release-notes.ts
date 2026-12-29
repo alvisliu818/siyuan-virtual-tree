@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.783",
+        title: "临时收发 JSON 数值范围语义",
+        body: [
+            "- 参考 LocalSend http/server/common/collect_to_json.rs 的 serde_json::from_slice 数值解析语义（复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 均无新增可迁移提交）：serde_json 对请求体中的每个数值（包括未知字段、嵌套对象/数组中的数值）都按 f64 范围检查，溢出为正负无穷时返回 NumberOutOfRange，最终映射 400 Invalid JSON body",
+            "- 修复：在 AST 阶段新增 localSendJsonAstHasOutOfRangeNumber 与 localSendJsonHasOutOfRangeNumber，对所有数值 token 使用 Number.isFinite(Number(raw)) 按 serde_json f64 范围校验；1e309、1e400、-1e400、400 位长整数溢出与嵌套/未知字段溢出均返回 400 Invalid JSON body；零有效数字巨大正指数（0e999999999、-0.0e999999999）与巨大负指数（1e-999999999）保持接受，有限边界 1.7976931348623157e308 接受而 1.7976931348623159e308 拒绝",
+            "- 边界保持：数值字面量语法和未知字段/重复字段原有语义不变；私有临时协议 /api/lan-sync/temp/ 保持 JSON.parse 的宽松解析，不启用数值范围拒绝",
+            "- 测试钩子：新增 lanTempLocalSendJsonNumberRange0783ForTestHook（两端共用 10 项：finite_numbers_and_zero_significand_huge_exponent_allowed、unknown_field_positive_overflow_rejected、unknown_field_negative_overflow_rejected、file_unknown_field_overflow_rejected、duplicate_files_early_value_overflow_rejected、nonzero_huge_negative_exponent_allowed、long_integer_overflow_rejected、boundary_finite_values_allowed、overflow_nested_and_register_v3_rejected、wire_overflow_maps_400_and_private_temp_keeps_json_parse_leniency）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.782",
         title: "临时收发重复 files 映射值校验语义",
         body: [

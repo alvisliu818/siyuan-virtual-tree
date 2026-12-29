@@ -671,6 +671,7 @@ import {
     lanTempLocalSendJsonIntegerSyntax0780ForTest,
     lanTempLocalSendJsonUtf8Surrogate0781ForTest,
     lanTempLocalSendJsonDuplicateMap0782ForTest,
+    lanTempLocalSendJsonNumberRange0783ForTest,
     lanTempEmptyChecksum0773ForTest,
     lanTempUploadFailureWire0772ForTest,
     lanTempQueryLast0771ForTest,
@@ -15308,6 +15309,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.782 LocalSend prepare-upload 重复 files 映射值完整反序列化语义。 */
     async lanTempLocalSendJsonDuplicateMap0782ForTestHook(): Promise<any> {
         const map = await lanTempLocalSendJsonDuplicateMap0782ForTest();
+        const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
+        return {ok: checks.length === 10 && checks.every(c => c.pass), checks};
+    }
+    /** 测试用：0.6.783 LocalSend 入站 JSON 数值范围语义。 */
+    async lanTempLocalSendJsonNumberRange0783ForTestHook(): Promise<any> {
+        const map = await lanTempLocalSendJsonNumberRange0783ForTest();
         const checks = Object.entries(map).map(([name, pass]) => ({name, pass: pass === true}));
         return {ok: checks.length === 10 && checks.every(c => c.pass), checks};
     }
