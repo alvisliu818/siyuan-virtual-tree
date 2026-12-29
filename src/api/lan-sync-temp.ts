@@ -52,6 +52,9 @@ const LOCALSEND_PINNED_CONNECT_TIMEOUT_MS = 5000;
 // 参考 LocalSend HTTP 客户端超时设置与 Syncthing 短生命周期 HTTP 请求：上传阶段同样需要有界等待，
 // 对端接受连接后不响应或停止读取时不能永久挂起；这是 socket 空闲超时，正常持续传输的大文件不会触发。
 export const LOCALSEND_UPLOAD_IDLE_TIMEOUT_MS = 120000;
+// 0.6.747：与上传空闲超时对称，共享下载客户端收到响应头后若响应正文停止到达（对端卡死/连接半开），
+// 不能永久等待 data/end；每收到数据块暂停计时、写盘并恢复读取后重新计时，正常持续传输的大文件不会触发。
+export const LOCALSEND_DOWNLOAD_IDLE_TIMEOUT_MS = 120000;
 // 参考 LocalSend e05d12a9：取消时若 prepare-upload 响应即将到达，短暂等待拿到 sessionId 并通知对端取消，避免对端留下孤立会话。
 const LOCALSEND_CANCEL_RESPONSE_GRACE_MS = 500;
 // 参考 LocalSend deab2010：网页互传自定义 HTML 模板（目录下 upload.html / download.html / error-403.html），单页最大 2 MiB。
@@ -19175,6 +19178,8 @@ export interface LanTempLocalSendDownloadOptions {
     signal?: AbortSignal;
     destDir?: string;
     timeoutMs?: number;
+    /** 0.6.747：响应正文空闲超时（毫秒），缺省 LOCALSEND_DOWNLOAD_IDLE_TIMEOUT_MS */
+    bodyIdleTimeoutMs?: number;
     onProgress?: (bytesDone: number) => void;
 }
 
@@ -19225,6 +19230,82 @@ export function lanTempDownloadFinalizeCancel0733ForTest(): Record<string, boole
         map.aborted_and_settled_stops = tempDownloadFinalizeCanProceed(true, ctrl?.signal) === false;
         map.no_signal_active_proceeds = tempDownloadFinalizeCanProceed(false, undefined) === true;
         map.no_signal_settled_stops = tempDownloadFinalizeCanProceed(true, undefined) === false;
+    } catch (e) {
+        map.hook_exception = false;
+    }
+    return map;
+}
+
+interface TempDownloadBodyIdleGuard {
+    /** 开始/重新开始空闲计时（收到响应头或一块数据处理完恢复读取后调用）。 */
+    arm(): void;
+    /** 暂停计时但不销毁守卫（收到数据块后处理/写盘期间调用，避免把本地处理/限速耗时算作网络空闲）。 */
+    pause(): void;
+    /** 永久停止（响应结束、失败、取消或成功收尾时调用），之后 arm 不再生效。 */
+    stop(): void;
+}
+
+/** 0.6.747：共享下载客户端响应正文空闲计时器（可单次触发，arm 重置、pause 暂停、stop 永久停用）。 */
+function createTempDownloadBodyIdleGuard(timeoutMs: number, onIdle: () => void): TempDownloadBodyIdleGuard {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let stopped = false;
+    const clear = (): void => {
+        if (!timer) return;
+        try { clearTimeout(timer); } catch { /* 忽略 */ }
+        timer = null;
+    };
+    const delay = Math.max(1, Math.floor(Number(timeoutMs) || 0));
+    return {
+        arm(): void {
+            if (stopped) return;
+            clear();
+            timer = setTimeout(() => {
+                timer = null;
+                if (!stopped) onIdle();
+            }, delay);
+        },
+        pause(): void {
+            clear();
+        },
+        stop(): void {
+            stopped = true;
+            clear();
+        },
+    };
+}
+
+/** 0.6.747：共享下载客户端响应正文空闲超时守卫测试钩子。 */
+export async function lanTempDownloadBodyIdle0747ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    const sleep = (ms: number): Promise<void> => new Promise<void>(resolve => setTimeout(resolve, ms));
+    try {
+        map.timeout_default_120s = LOCALSEND_DOWNLOAD_IDLE_TIMEOUT_MS === 120000;
+        let fired = 0;
+        const g1 = createTempDownloadBodyIdleGuard(30, () => { fired++; });
+        g1.arm();
+        await sleep(140);
+        map.idle_fires_after_timeout = fired === 1;
+        let pauseFired = 0;
+        const g2 = createTempDownloadBodyIdleGuard(30, () => { pauseFired++; });
+        g2.arm();
+        g2.pause();
+        await sleep(140);
+        map.pause_prevents_idle = pauseFired === 0;
+        g2.arm();
+        await sleep(140);
+        map.arm_after_pause_fires = pauseFired === 1;
+        let stopFired = 0;
+        const g3 = createTempDownloadBodyIdleGuard(30, () => { stopFired++; });
+        g3.arm();
+        g3.stop();
+        g3.arm();
+        await sleep(140);
+        map.stop_prevents_idle_and_rearm = stopFired === 0;
+        let onceFired = 0;
+        const g4 = createTempDownloadBodyIdleGuard(20, () => { onceFired++; });
+        g4.arm();
+        await sleep(180);
+        map.one_shot_without_rearm = onceFired === 1;
     } catch (e) {
         map.hook_exception = false;
     }
@@ -19297,6 +19378,8 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
     params.set("sessionId", sessionId);
     params.set("fileId", fileId);
     const pathQuery = "/api/localsend/v2/download?" + params.toString();
+    const bodyIdleTimeoutMs = Math.max(50, Math.floor(Number(opts.bodyIdleTimeoutMs) || LOCALSEND_DOWNLOAD_IDLE_TIMEOUT_MS));
+    const bodyIdleLabel = bodyIdleTimeoutMs >= 1000 ? `${Math.round(bodyIdleTimeoutMs / 1000)} 秒` : `${bodyIdleTimeoutMs} 毫秒`;
     return await new Promise((resolve, reject) => {
         let settled = false;
         let req: any = null;
@@ -19304,6 +19387,7 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
         let queue = Promise.resolve();
         let receivedBytes = 0;
         let headerTimer: ReturnType<typeof setTimeout> | null = null;
+        let bodyIdle: TempDownloadBodyIdleGuard | null = null;
         const destroySockets = (): void => {
             try { req?.destroy(); } catch { /* 忽略 */ }
             try { tlsSocket?.destroy(); } catch { /* 忽略 */ }
@@ -19313,6 +19397,7 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
                 clearTimeout(headerTimer);
                 headerTimer = null;
             }
+            try { bodyIdle?.stop(); } catch { /* 忽略 */ }
             signal?.removeEventListener("abort", onAbort);
         };
         const fail = (err: any): void => {
@@ -19330,6 +19415,10 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
             });
         };
         const onAbort = (): void => fail(localSendAbortError());
+        // 0.6.747：响应头到达后启用正文空闲计时；超时按失败收口（销毁连接、等队列落定后清理 .part）。
+        bodyIdle = createTempDownloadBodyIdleGuard(bodyIdleTimeoutMs, () => {
+            fail(Object.assign(new Error(`下载响应超时（${bodyIdleLabel}无响应）`), {name: "TimeoutError"}));
+        });
         const finalize = async (): Promise<void> => {
             if (settled) return;
             try {
@@ -19408,17 +19497,24 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
                 if (status !== 200) {
                     const chunks: Buffer[] = [];
                     let n = 0;
+                    bodyIdle?.arm();
                     res.on("data", (c: Buffer) => {
+                        bodyIdle?.arm();
                         if (n >= 64 * 1024) return;
                         chunks.push(c);
                         n += c.length;
                     });
-                    res.on("end", () => fail(localSendHttpError("download", status, Buffer.concat(chunks))));
+                    res.on("end", () => {
+                        bodyIdle?.stop();
+                        fail(localSendHttpError("download", status, Buffer.concat(chunks)));
+                    });
                     res.on("error", (e: Error) => fail(e));
                     return;
                 }
+                bodyIdle?.arm();
                 res.on("data", (chunk: Buffer) => {
                     if (settled) return;
+                    bodyIdle?.pause();
                     res.pause();
                     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
                     const writeTask = queue.then(async () => {
@@ -19432,13 +19528,18 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
                         await writeLanTempPartWriterAsync(fs, writer, buf, receivedBytes - buf.length);
                         if (hasher) await updateTempHashSlicedAsync(hasher, buf, signal);
                         try { opts.onProgress?.(receivedBytes); } catch { /* 忽略进度回调异常 */ }
-                        if (!settled) res.resume();
+                        if (!settled) {
+                            res.resume();
+                            bodyIdle?.arm();
+                        }
                     });
                     queue = writeTask;
                     // 0.6.740：不让 fail 的等待链依赖自身回调，队列失败时单独触发 fail（fail 会等该 writeTask 落定后再清理）。
                     void writeTask.catch((e: any) => { fail(e); });
                 });
                 res.on("end", () => {
+                    // 0.6.747：响应正常结束立即停用正文空闲计时，避免慢速落盘收尾被误判为网络超时。
+                    bodyIdle?.stop();
                     void queue.then(async () => { if (!settled) await finalize(); }).catch((e: any) => fail(e));
                 });
                 res.on("error", (e: Error) => fail(e));

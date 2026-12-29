@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.747",
+        title: "共享下载客户端正文空闲超时",
+        body: [
+            "- 参考 Syncthing 连接/读写超时与 LocalSend HTTP 客户端超时、上传空闲超时（复核参考仓库无新增可迁移提交）：上传已设 LOCALSEND_UPLOAD_IDLE_TIMEOUT_MS 空闲超时，但客户端 lanTempLocalSendDownloadFile 仅在等待响应头时设 headerTimer，收到 200 响应头后清除且未再计时；对端发出响应头后卡死或连接半开时，下载会永久停在等待正文 data/end，占用暂存文件与句柄，直到用户手动取消",
+            "- 修复：src/api/lan-sync-temp.ts 新增 LOCALSEND_DOWNLOAD_IDLE_TIMEOUT_MS（120 秒）与 createTempDownloadBodyIdleGuard（arm/pause/stop），在响应头到达后启用正文空闲计时；收到数据块暂停计时，写盘/限流处理完恢复读取后重新计时；响应结束、失败、取消或成功时停止；空闲超时以 TimeoutError 失败收口，销毁连接并等待写入队列落定后清理 .part，非 200 错误响应正文读取同样受空闲超时约束",
+            "- 测试钩子：新增 lanTempDownloadBodyIdle0747ForTestHook（桌面与移动端均 6 项：timeout_default_120s、idle_fires_after_timeout、pause_prevents_idle、arm_after_pause_fires、stop_prevents_idle_and_rearm、one_shot_without_rearm）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.746",
         title: "共享下载错误响应断连保护",
         body: [
