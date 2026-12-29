@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.768",
+        title: "v2 空 sessionId 取消语义对齐",
+        body: [
+            "- 参考 LocalSend http/server/v2.rs cancel（复核参考仓库无新增可迁移提交）：仅当查询串完全没有 sessionId 参数（None）时按来源 IP 取消待确认会话；带 sessionId 参数则必须与待确认会话或活动会话的 session_id 完全匹配才生效，空字符串同样作为已提供值处理，不会按 IP 误取消待确认会话",
+            "- 修复：src/api/lan-sync-temp.ts handleLocalSendCancelNotification 新增 sessionIdProvided 参数，路由 /api/localsend/v2/cancel 以 query.get(\"sessionId\") !== null 传入 presence；此前 String(query.get(\"sessionId\") || \"\") 把 sessionId= 空串与无参数混为一谈，同 IP 请求携带空 sessionId 会误取消尚未确认的接收会话",
+            "- 兼容性：旧调用方不传第 4 参数时沿用原语义（空 sessionId 视为未提供）；无参数取消待确认会话、精确 sessionId 取消待确认/活动/出站会话、未知/过期/空白 sessionId 不误取消、来源 IP 校验与 200 空响应均保持原有行为",
+            "- 测试钩子：新增 lanTempCancelPresence0768ForTestHook（路由级 11 项，桌面与移动端共用：cancel_route_absent_sid_cancels_pending、cancel_route_empty_sid_keeps_pending、cancel_route_whitespace_sid_keeps_pending、cancel_route_unknown_sid_keeps_pending、cancel_route_matching_sid_cancels_pending、cancel_route_empty_sid_keeps_active、cancel_route_matching_sid_cancels_active、cancel_route_empty_sid_keeps_outbound、cancel_route_matching_sid_aborts_outbound、cancel_route_absent_sid_other_ip_keeps_pending、cancel_route_absent_sid_missing_remote_keeps_pending，共桌面 11 项、移动端 11 项）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.767",
         title: "v2 共享下载错误语义对齐",
         body: [

@@ -12131,6 +12131,107 @@ export function parseLocalSendV2UploadParams(query: {get(name: string): string |
     return {ok: true, sessionId, fileId, token};
 }
 
+/** 0.6.768：LocalSend v2 cancel 查询参数 presence 与待确认/活动/出站会话匹配语义测试钩子（路由级，两端共用）。 */
+export async function lanTempCancelPresence0768ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    const prevIncoming = Array.from(incomingTransfers.entries());
+    const prevOutgoing = Array.from(outboundLocalSendSessions.entries());
+    const makeState = (id: string, senderAddress: string, status: string): any => {
+        const now = Date.now();
+        return {
+            id, senderId: "sender-0768", senderName: "测试设备", senderAddress,
+            files: [], totalBytes: 0, receivedBytes: 0, createdAt: now, updatedAt: now,
+            status, autoAccepted: false, autoAcceptedFromFavorite: false,
+            savedDir: "", savedFiles: [], error: "", stagingDir: "",
+            fileWritten: [], doneFiles: [], hashes: [], fileVerified: [], verifyChecksums: false,
+            v2Mode: true,
+        };
+    };
+    const makeOutbound = (id: string, host: string): any => ({
+        sessionId: id, host, remoteCancelled: false, aborted: false, abort() { this.aborted = true; },
+    });
+    const reset = (states: any[], outbound: Array<[string, any]> = []): void => {
+        incomingTransfers.clear();
+        outboundLocalSendSessions.clear();
+        for (const st of states) incomingTransfers.set(st.id, st);
+        for (const [k, v] of outbound) outboundLocalSendSessions.set(k, v);
+    };
+    const invoke = async (search: string, remoteAddr: string): Promise<{status: number; ended: boolean}> => {
+        const res: any = {status: 0, ended: false, writeHead(code: number) { this.status = code; }, end() { this.ended = true; }};
+        const req: any = {method: "POST", headers: {}, socket: remoteAddr ? {remoteAddress: remoteAddr} : {}};
+        const plugin: any = {config: {lanTempLocalSendCompat: true, lanTempWebShareEnabled: false}};
+        await handleLocalSendRequest(plugin, req, res, "/api/localsend/v2/cancel", new URLSearchParams(search), {json() { /* 不应调用 */ }});
+        return {status: res.status, ended: res.ended};
+    };
+    try {
+        const ip = "192.168.60.10";
+        const pending = makeState("p1", ip, "pending");
+        reset([pending]);
+        const absent = await invoke("", ip);
+        map.cancel_route_absent_sid_cancels_pending = absent.status === 200 && absent.ended === true
+            && incomingTransfers.get("p1")?.status === "cancelled";
+
+        const emptyPending = makeState("p2", ip, "pending");
+        reset([emptyPending]);
+        const empty = await invoke("sessionId=", ip);
+        map.cancel_route_empty_sid_keeps_pending = empty.status === 200 && empty.ended === true
+            && incomingTransfers.get("p2")?.status === "pending";
+
+        const wsPending = makeState("p3", ip, "pending");
+        reset([wsPending]);
+        await invoke("sessionId=%20", ip);
+        map.cancel_route_whitespace_sid_keeps_pending = incomingTransfers.get("p3")?.status === "pending";
+
+        const unknownPending = makeState("p4", ip, "pending");
+        reset([unknownPending]);
+        await invoke("sessionId=stale", ip);
+        map.cancel_route_unknown_sid_keeps_pending = incomingTransfers.get("p4")?.status === "pending";
+
+        const matchPending = makeState("p5", ip, "pending");
+        reset([matchPending]);
+        await invoke("sessionId=p5", ip);
+        map.cancel_route_matching_sid_cancels_pending = incomingTransfers.get("p5")?.status === "cancelled";
+
+        const activeEmpty = makeState("a1", ip, "receiving");
+        reset([activeEmpty]);
+        await invoke("sessionId=", ip);
+        map.cancel_route_empty_sid_keeps_active = incomingTransfers.get("a1")?.status === "receiving";
+
+        const activeMatch = makeState("a2", ip, "receiving");
+        reset([activeMatch]);
+        await invoke("sessionId=a2", ip);
+        map.cancel_route_matching_sid_cancels_active = incomingTransfers.get("a2")?.status === "cancelled";
+
+        const outEmpty = makeOutbound("o1", "192.168.60.20");
+        reset([], [["o1", outEmpty]]);
+        await invoke("sessionId=", "192.168.60.20");
+        map.cancel_route_empty_sid_keeps_outbound = outEmpty.aborted === false && outEmpty.remoteCancelled === false;
+
+        const outMatch = makeOutbound("o1", "192.168.60.20");
+        reset([], [["o1", outMatch]]);
+        await invoke("sessionId=o1", "192.168.60.20");
+        map.cancel_route_matching_sid_aborts_outbound = outMatch.aborted === true && outMatch.remoteCancelled === true;
+
+        const otherIp = makeState("p6", "192.168.60.30", "pending");
+        reset([otherIp]);
+        await invoke("", "192.168.60.31");
+        map.cancel_route_absent_sid_other_ip_keeps_pending = incomingTransfers.get("p6")?.status === "pending";
+
+        const noRemote = makeState("p7", "192.168.60.40", "pending");
+        reset([noRemote]);
+        await invoke("", "");
+        map.cancel_route_absent_sid_missing_remote_keeps_pending = incomingTransfers.get("p7")?.status === "pending";
+    } catch (e) {
+        map.hook_exception = false;
+    } finally {
+        incomingTransfers.clear();
+        outboundLocalSendSessions.clear();
+        for (const [k, v] of prevIncoming) incomingTransfers.set(k, v);
+        for (const [k, v] of prevOutgoing) outboundLocalSendSessions.set(k, v);
+    }
+    return map;
+}
+
 /**
  * 0.6.767：对应 LocalSend v2 web.rs prepare_download/download 查询参数校验顺序：
  * sessionId 参数名缺失返回 400 Missing sessionId.；存在但会话无效返回 403 Invalid sessionId.；
@@ -12678,12 +12779,16 @@ async function handleLocalSendDownloadFile(plugin: any, req: any, res: any, quer
  *  1) 命中本机正在接收的会话 → 终止并清理；
  *  2) 无 sessionId（发送端取消等待确认的 prepare-upload）→ 终止同来源 IP 的待确认会话；
  *  3) 命中本机正在向该设备发送的 LocalSend 会话 → 中止上传并标记为对端取消（参考 LocalSend CancelReceived）。 */
-export function handleLocalSendCancelNotification(plugin: any, sessionId: string, remoteAddr: string): boolean {
+export function handleLocalSendCancelNotification(plugin: any, sessionId: string, remoteAddr: string, sessionIdProvided?: boolean): boolean {
     pruneTempIncoming();
     const sid = String(sessionId || "").trim();
+    const sidProvided = sessionIdProvided === undefined ? sid.length > 0 : sessionIdProvided === true;
     const remote = normalizeLocalSendPeerHost(remoteAddr);
     let matched = false;
-    if (sid) {
+    // 0.6.768：对齐 LocalSend v2.rs cancel：仅 sessionId 参数名缺失（None）才按来源 IP 取消待确认会话；
+    // sessionId 参数名存在但为空串/空白/未知值时不得匹配待确认会话，也不匹配任何活动/出站会话。
+    if (sidProvided) {
+        if (sid) {
         const state = incomingTransfers.get(sid);
         const senderOk = !remote || !String(state?.senderAddress || "").trim()
             || isLocalSendPeerAddress(String(state?.senderAddress || ""), remoteAddr);
@@ -12695,6 +12800,7 @@ export function handleLocalSendCancelNotification(plugin: any, sessionId: string
             scheduleRemoveDirQuiet(state.stagingDir);
             emitTempChanged(plugin, state.id, "cancelled", state);
             matched = true;
+        }
         }
     } else if (remote) {
         // 0.6.719：仅当请求确实未带 sessionId（发送端取消等待确认的 prepare-upload）才按来源 IP 清理待确认会话；
@@ -15303,7 +15409,13 @@ export async function handleLocalSendRequest(
     // 取消通知与会话状态/接收开关无关：官方 LocalSend 客户端取消正在接收的会话时，
     // 会按发送端 info.port 回 POST /v2/cancel 到本机服务端；只发送不接收时也必须能中止上传。
     if (method === "POST" && pathname === "/api/localsend/v2/cancel") {
-        handleLocalSendCancelNotification(plugin, String(query.get("sessionId") || ""), remoteAddr);
+        const rawCancelSessionId = query.get("sessionId");
+        handleLocalSendCancelNotification(
+            plugin,
+            rawCancelSessionId === null ? "" : String(rawCancelSessionId),
+            remoteAddr,
+            rawCancelSessionId !== null,
+        );
         localSendEmpty(res, 200);
         return;
     }
