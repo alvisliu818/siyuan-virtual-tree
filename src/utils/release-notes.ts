@@ -252,6 +252,17 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.806",
+        title: "忽略规则解析错误原子清空全部规则语义对齐",
+        body: [
+            "- 参考 Syncthing lib/ignore/ignore.go 的 parseIgnoreFile/Matcher.parseLocked（任意模式、#include、#escape 解析错误均 return lines, nil, err，Matcher.parseLocked 写入 m.lines 后以 nil patterns 更新 curHash/m.patterns，Patterns() 为空且 Match 因 len(patterns)==0 返回 NotIgnored；Lines() 仍保留已扫描的裁剪行）；只读 Go overlay 探针实测合法规则后出现 [z-a]、空 !、缺失 #include 时均返回错误、patterns=[]、match_good=false，重新加载合法文件后 patterns 恢复；复核 Syncthing 本地 3875bc416、Syncthing Android 本地 581a252f、LocalSend 本地 c9c3e3fc0 无新增可迁移代码提交",
+            "- 实现：src/api/lan-sync.ts 的 inspectLanStignore 在 loadStignoreInto 捕获任意解析/读取/include/#escape 错误时返回 patterns: []（原子丢弃已收集规则），raw 仍保留根目录 .stignore 原文；loadLanStignoreRules 告警改为「解析 .stignore 失败，整份忽略规则本次不生效」并返回空规则串，同步任务本轮不再应用该任务的 .stignore 规则；根文件不存在仍返回 exists=false/空规则无错误，修复非法规则后重新读取可恢复全部规则",
+            "- 行为与兼容：模式语法错误、空 !/(?i)/(?d) 前缀、#escape 格式/顺序错误、缺失/越界/重复/循环 #include、被包含文件内错误都会丢弃外层与此前已展开的全部规则，不再保留坏 include 之前的半份规则；#include 引入的模式之后仍允许 #escape（对齐上游 len(patterns)-includedPatterns 计数）；同步调整 0.6.798 钩子 invalid_line_reports_line_number_and_discards_patterns 与 0.6.522 钩子坏 include 断言（expanded 为空）；普通合法 .stignore、#include 展开、glob 匹配、首条命中、临时/内部路径自动忽略全部保持",
+            "- 测试钩子：新增 lanSyncIgnoreParseErrorAtomic0806ForTestHook（两端各 10 项：syntax_error_discards_all_patterns_and_keeps_raw、bad_first_line_discards_following_valid_rules、missing_pattern_error_discards_prior_patterns、missing_include_discards_prior_patterns、nested_include_error_discards_outer_and_earlier_include、duplicate_include_error_discards_collected_patterns、escape_after_pattern_discards_prior_patterns、escape_after_included_patterns_still_allowed、reload_invalid_clears_previous_then_recovers、load_rules_returns_empty_on_error_and_full_rules_on_success）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；局域网同步、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.805",
         title: "忽略规则平台默认大小写折叠语义对齐",
         body: [

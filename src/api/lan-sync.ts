@@ -2838,8 +2838,9 @@ async function loadStignoreInto(
 }
 
 /** 读取并解析根目录 `.stignore`（参考 Syncthing `/rest/db/ignores` 的 `ignore`/`expanded`/`error` 结构）。
- *  raw 为文件原文，patterns 为展开 #include/#escape 后的有效规则行；读文件错误与 #include 解析错误都放在 error 中，
- *  同时保留此前已经解析出的规则（与 Syncthing LoadIgnores 部分结果语义一致）。 */
+ *  raw 为文件原文，patterns 为展开 #include/#escape 后的有效规则行；读文件错误与 #include 解析错误都放在 error 中。
+ *  与 Syncthing parseIgnoreFile/Matcher.parseLocked 一致：任意解析错误都会原子丢弃已收集的全部展开规则
+ *  （patterns 返回空数组，匹配器不再应用任何规则），raw 仍保留根文件原文便于界面展示与排查。 */
 export async function inspectLanStignore(
     fs: SyncFs,
     root: string,
@@ -2862,16 +2863,17 @@ export async function inspectLanStignore(
     } catch (e) {
         error = String((e as Error)?.message || e);
     }
-    return {exists: true, raw, patterns: out, error};
+    return {exists: true, raw, patterns: error ? [] : out, error};
 }
 
-/** 读取任务根目录 `.stignore` 并展开 #include；不存在或解析失败返回空串（失败只记日志，不阻断同步）。 */
+/** 读取任务根目录 `.stignore` 并展开 #include；不存在或解析失败返回空串（失败只记日志，不阻断同步）。
+ *  解析失败时整份规则不生效（inspectLanStignore 已按上游原子语义清空 patterns），避免半份规则造成误同步。 */
 export async function loadLanStignoreRules(fs: SyncFs, root: string): Promise<string> {
     const inspected = await inspectLanStignore(fs, root);
     if (inspected.error) {
-        // 与 Syncthing parseIgnoreFile 一致：后面的 #include 失败不应丢掉前面已经解析出的规则；
-        // 记录告警并继续使用已收集的部分，避免一个坏 include 让整个 .stignore 静默失效。
-        console.warn("[siyuan-virtual-tree] 读取 .stignore 部分规则失败，已保留此前解析出的规则:", inspected.error);
+        // 与 Syncthing parseIgnoreFile/Matcher.parseLocked 一致：任一规则/#include/#escape 解析失败时
+        // 整份 .stignore 的 patterns 归零，本次不应用任何忽略规则；只记录告警，不阻断同步。
+        console.warn("[siyuan-virtual-tree] 解析 .stignore 失败，整份忽略规则本次不生效:", inspected.error);
     }
     return inspected.patterns.join("\n");
 }
@@ -31769,7 +31771,7 @@ export async function lanSyncIgnoreClassCaret0797ForTest(): Promise<any> {
 }
 
 /** 测试用（0.6.798）：.stignore 非法规则按 Syncthing parseLine / gobwas 语法写入 inspect error，
- *  合法规则照常展开，匹配器对非法规则仍宽松跳过。 */
+ *  解析错误按 0.6.806 原子语义清空已展开规则；compileLanIgnoreRules 直接调用仍对非法规则宽松跳过。 */
 export async function lanSyncIgnoreSyntaxErrors0798ForTest(): Promise<any> {
     const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
     const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
@@ -31836,9 +31838,10 @@ export async function lanSyncIgnoreSyntaxErrors0798ForTest(): Promise<any> {
         }
         {
             const ins = await inspectText('ok.txt\n!\nlater.txt\n');
-            rec('invalid_line_reports_line_number_and_preserves_prior',
+            rec('invalid_line_reports_line_number_and_discards_patterns',
                 ins.error.includes('第 2 行') && ins.error.includes('missing pattern')
-                && ins.patterns.length === 1 && ins.patterns[0] === 'ok.txt', ins);
+                && ins.patterns.length === 0 && ins.raw === 'ok.txt\n!\nlater.txt\n'
+                && compileSyncthingIgnore(ins.patterns.join('\n'))('ok.txt') === false, ins);
         }
         {
             let threw = '';
@@ -31857,11 +31860,12 @@ export async function lanSyncIgnoreSyntaxErrors0798ForTest(): Promise<any> {
         {
             const raw = 'ok2.txt\n[z-a]\n[]\n';
             const throwId = await inspectText(raw);
-            const m = compileSyncthingIgnore(throwId.patterns.join('\n'));
+            const m = compileSyncthingIgnore('ok2.txt');
             const tail = compileSyncthingIgnore('(?d)keep.dat\n(?i)[A-Z].bin\n');
             const tail2 = compileSyncthingIgnore('[a-z]x\n[a-b][c-d]\n');
             rec('valid_ranges_and_prefixes_unaffected_after_validation',
-                m('ok2.txt') === true && tail('keep.dat') === true && tail('q.bin') === true && tail('Q.bin') === true
+                throwId.patterns.length === 0 && throwId.error.includes('第 2 行')
+                && m('ok2.txt') === true && tail('keep.dat') === true && tail('q.bin') === true && tail('Q.bin') === true
                 && tail('qq.bin') === false && tail2('ax') === true && tail2('ac') === true && tail2('a1') === false,
                 {ok2: m('ok2.txt'), keep: tail('keep.dat'), binQ: tail('q.bin'), binUpper: tail('Q.bin'), binQQ: tail('qq.bin'), ax: tail2('ax'), ac: tail2('ac'), a1: tail2('a1')});
         }
@@ -32819,6 +32823,123 @@ export async function lanSyncIgnoreAutoCaseFold0805ForTest(): Promise<any> {
             rec("host_platform_default_and_raw_summary",
                 hostExact === true && hostLower === hostFolds && ins.ignored === hostFolds
                 && explicit === true && wins.length === 1 && wins[0].raw === "ReadMe.MD", r);
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 10 && checks.every(c => c.ok), checks};
+}
+
+/** 测试用（0.6.806）：对齐 Syncthing parseIgnoreFile / Matcher.parseLocked 的解析错误原子语义：
+ *  任意模式/#include/#escape 解析错误都会原子丢弃已收集的全部 patterns，匹配器不再应用任何规则；
+ *  raw 仍保留根文件原文便于界面展示与排查。 */
+export async function lanSyncIgnoreParseErrorAtomic0806ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const makeFs = (files: Record<string, string>): any => ({
+        async read(_root: string, rel: string) {
+            if (!Object.prototype.hasOwnProperty.call(files, rel)) {
+                const e: any = new Error("missing " + rel);
+                e.code = "ENOENT";
+                throw e;
+            }
+            const bytes = new TextEncoder().encode(files[rel]);
+            return {dataBase64: bytesToBase64(bytes), size: bytes.length};
+        },
+        async scan() { return {}; },
+        async write() {},
+        async stat() { return null; },
+    });
+    const inspectFiles = (files: Record<string, string>) => inspectLanStignore(makeFs(files), "/task");
+    const inspectText = (content: string) => inspectFiles({".stignore": content});
+    try {
+        {
+            const raw = "ok.txt\n[z-a]\nlater.txt\n";
+            const ins = await inspectText(raw);
+            const m = compileSyncthingIgnore(ins.patterns.join("\n"));
+            rec("syntax_error_discards_all_patterns_and_keeps_raw",
+                ins.exists && ins.error.includes("第 2 行") && ins.error.includes("规则无效")
+                && ins.patterns.length === 0 && ins.raw === raw
+                && m("ok.txt") === false && m("later.txt") === false, ins);
+        }
+        {
+            const ins = await inspectText("[z-a]\nok.txt\n");
+            const m = compileSyncthingIgnore(ins.patterns.join("\n"));
+            rec("bad_first_line_discards_following_valid_rules",
+                ins.error.includes("第 1 行") && ins.patterns.length === 0
+                && ins.raw === "[z-a]\nok.txt\n" && m("ok.txt") === false, ins);
+        }
+        {
+            const ins = await inspectText("ok.txt\n!\nlater.txt\n");
+            const m = compileSyncthingIgnore(ins.patterns.join("\n"));
+            rec("missing_pattern_error_discards_prior_patterns",
+                ins.error.includes("第 2 行") && ins.error.includes("missing pattern")
+                && ins.patterns.length === 0 && m("ok.txt") === false && m("later.txt") === false, ins);
+        }
+        {
+            const raw = "ok.txt\n#include missing.stignore\nlater.txt\n";
+            const ins = await inspectText(raw);
+            const m = compileSyncthingIgnore(ins.patterns.join("\n"));
+            rec("missing_include_discards_prior_patterns",
+                ins.exists && ins.error.includes("missing.stignore") && ins.patterns.length === 0
+                && ins.raw === raw && m("ok.txt") === false && m("later.txt") === false, ins);
+        }
+        {
+            const raw = "outer.txt\n#include a.ignore\n#include b.ignore\n";
+            const ins = await inspectFiles({".stignore": raw, "a.ignore": "from-a.txt\n", "b.ignore": "[z-a]\n"});
+            const m = compileSyncthingIgnore(ins.patterns.join("\n"));
+            rec("nested_include_error_discards_outer_and_earlier_include",
+                ins.error.includes("b.ignore") && ins.error.includes("第 1 行")
+                && ins.patterns.length === 0 && ins.raw === raw
+                && m("outer.txt") === false && m("from-a.txt") === false, ins);
+        }
+        {
+            const raw = "ok.txt\n#include sub/a.ignore\n";
+            const ins = await inspectFiles({".stignore": raw, "sub/a.ignore": "from-a.txt\n#include a.ignore\n"});
+            const m = compileSyncthingIgnore(ins.patterns.join("\n"));
+            rec("duplicate_include_error_discards_collected_patterns",
+                ins.error.includes("重复或循环") && ins.patterns.length === 0
+                && ins.raw === raw && m("ok.txt") === false && m("from-a.txt") === false, ins);
+        }
+        {
+            const raw = "ok.txt\n#escape=~\n*.tmp\n";
+            const ins = await inspectText(raw);
+            const m = compileSyncthingIgnore(ins.patterns.join("\n"));
+            rec("escape_after_pattern_discards_prior_patterns",
+                ins.error.includes("#escape=") && ins.patterns.length === 0
+                && ins.raw === raw && m("ok.txt") === false && m("a.tmp") === false, ins);
+        }
+        {
+            const ins = await inspectFiles({
+                ".stignore": "#include a.ignore\n#escape=~\n~!lit\n",
+                "a.ignore": "from-a.txt\n",
+            });
+            const expected = "\\!lit";
+            rec("escape_after_included_patterns_still_allowed",
+                ins.error === "" && ins.patterns.length === 2
+                && ins.patterns[0] === "from-a.txt" && ins.patterns[1] === expected, ins);
+        }
+        {
+            const files: Record<string, string> = {".stignore": "ok.txt\n"};
+            const fs = makeFs(files);
+            const first = await inspectLanStignore(fs, "/task");
+            files[".stignore"] = "ok.txt\n[z-a]\n";
+            const second = await inspectLanStignore(fs, "/task");
+            files[".stignore"] = "ok.txt\n";
+            const third = await inspectLanStignore(fs, "/task");
+            rec("reload_invalid_clears_previous_then_recovers",
+                first.patterns.length === 1 && first.patterns[0] === "ok.txt" && first.error === ""
+                && second.patterns.length === 0 && second.error.includes("第 2 行") && second.error.includes("规则无效")
+                && third.patterns.length === 1 && third.patterns[0] === "ok.txt" && third.error === "",
+                {first, second, third});
+        }
+        {
+            const goodFs = makeFs({".stignore": "ok.txt\n#include extra.ignore\n", "extra.ignore": "*.bak\n"});
+            const badFs = makeFs({".stignore": "ok.txt\n[z-a]\n"});
+            const good = await loadLanStignoreRules(goodFs, "/task");
+            const bad = await loadLanStignoreRules(badFs, "/task");
+            rec("load_rules_returns_empty_on_error_and_full_rules_on_success",
+                good === "ok.txt\n*.bak" && bad === "", {good, bad});
         }
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));
