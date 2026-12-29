@@ -3932,16 +3932,76 @@ function readNodeFs(): {fs: any; path: any} {
     return {fs: req("fs"), path: req("path")};
 }
 
-// 参考 LocalSend util/filename.rs：Windows/FAT 通用非法字符、尾部 . / 空格折叠为 "_"、
-// Windows 保留设备名前缀加 "_"、按 UTF-8 字节 255 截断、空名/相对名回退 "untitled"。
-// 控制字符按 Unicode Cc 处理（C0 U+0000–001F、DEL U+007F、C1 U+0080–009F），与 Rust char::is_control() 一致。
+// 参考 LocalSend util/filename.rs：按目标文件系统选择命名规则（Rules）：
+// Windows=非法字符+保留设备名+尾部 . / 空格折叠；Hfs=/ 与 :；Fat=Windows 字符集但不处理保留名/尾部；
+// Posix=仅 / 与控制字符；Universal=跨平台并集（Windows 面板）。控制字符按 Unicode Cc 处理
+// （C0 U+0000–001F、DEL U+007F、C1 U+0080–009F），与 Rust char::is_control() 一致。
 const LAN_TEMP_MAX_NAME_BYTES = 255;
-const LAN_TEMP_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
+export type LanTempFilenameRules = "windows" | "hfs" | "fat" | "posix" | "universal";
+// LocalSend RESERVED_WINDOWS_NAMES 精确列表：com/lpt 仅 1–9，com0/lpt0 属于合法普通名。
+const LAN_TEMP_RESERVED_DEVICE_NAMES = [
+    "con", "prn", "aux", "nul",
+    "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+    "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+const LAN_TEMP_RESERVED_DEVICE_SET = new Set(LAN_TEMP_RESERVED_DEVICE_NAMES);
 const LAN_TEMP_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 /** 是否包含 Unicode Cc 控制字符（含 C1 U+0080–009F，参考 LocalSend filename.rs is_control）。 */
 export function hasLanTempControlChar(raw: unknown): boolean {
     return LAN_TEMP_CONTROL_CHAR_RE.test(String(raw ?? ""));
+}
+
+/** 0.6.842：按平台/运行环境选择目标文件系统命名规则（参考 LocalSend filename.rs Rules::current）。 */
+export function lanTempFilenameRulesForEnv(env?: {mobile?: boolean; userAgent?: string; platform?: string}): LanTempFilenameRules {
+    const mobile = env?.mobile === true;
+    if (mobile) {
+        const ua = String(env?.userAgent || "");
+        return /iPhone|iPad|iPod/i.test(ua) ? "hfs" : "fat";
+    }
+    const platform = String(env?.platform || "").toLowerCase();
+    if (platform === "win32") return "windows";
+    if (platform === "darwin") return "hfs";
+    if (platform) return "posix";
+    return "universal";
+}
+
+/** 当前接收/改名目标使用的文件名规则：Android 共享存储按 Fat，iOS/macOS 按 Hfs，Windows 按 Windows，其余桌面按 Posix，浏览器未知环境按 Universal。 */
+export function currentLanTempFilenameRules(): LanTempFilenameRules {
+    let mobile = false;
+    let ua = "";
+    try { mobile = isMobileFrontend(); } catch { mobile = false; }
+    try { ua = typeof navigator !== "undefined" ? String(navigator.userAgent || "") : ""; } catch { /* 忽略 */ }
+    let platform = "";
+    if (!mobile) {
+        try {
+            if (typeof process !== "undefined" && (process as any)?.platform) platform = String((process as any).platform);
+        } catch { /* 忽略 */ }
+    }
+    return lanTempFilenameRulesForEnv({mobile, userAgent: ua, platform});
+}
+
+function isLanTempWindowsLikeRules(rules: LanTempFilenameRules): boolean {
+    return rules === "windows" || rules === "universal";
+}
+
+function isLanTempIllegalCharForRules(ch: string, rules: LanTempFilenameRules): boolean {
+    if (LAN_TEMP_CONTROL_CHAR_RE.test(ch)) return true;
+    if (rules === "windows" || rules === "fat" || rules === "universal") return /[<>:"/\\|?*]/.test(ch);
+    if (rules === "hfs") return ch === "/" || ch === ":";
+    if (rules === "posix") return ch === "/";
+    return false;
+}
+
+function replaceLanTempIllegalCharsForRules(value: string, rules: LanTempFilenameRules): string {
+    let out = "";
+    for (const ch of value) out += isLanTempIllegalCharForRules(ch, rules) ? "_" : ch;
+    return out;
+}
+
+function collapseLanTempTrailingRunForRules(value: string): string {
+    const trimmed = value.replace(/[. ]+$/g, "");
+    return trimmed.length === value.length ? value : trimmed + "_";
 }
 
 function truncateTempUtf8Bytes(value: string, maxBytes: number): string {
@@ -3958,35 +4018,46 @@ function truncateTempUtf8Bytes(value: string, maxBytes: number): string {
 }
 
 /** 单段文件名清理（保留多级目录结构；路径穿越由 cleanTempRel 先行拒绝）。 */
-export function sanitizeLanTempRelSegment(raw: string): string {
-    let name = String(raw ?? "").normalize("NFC")
-        .replace(/[<>:"|?*\u0000-\u001f\u007f-\u009f]/g, "_")
-        .trim();
-    if (!name) return "untitled";
-    name = name.replace(/[. ]+$/g, "_");
-    const stem = name.split(".")[0] || name;
-    if (LAN_TEMP_RESERVED_DEVICE_RE.test(stem)) name = "_" + name;
+export function sanitizeLanTempRelSegment(raw: string, rules: LanTempFilenameRules = currentLanTempFilenameRules()): string {
+    let name = replaceLanTempIllegalCharsForRules(String(raw ?? "").normalize("NFC"), rules);
+    if (isLanTempWindowsLikeRules(rules)) name = collapseLanTempTrailingRunForRules(name);
+    if (isLanTempWindowsLikeRules(rules)) {
+        const stem = name.split(".")[0] || name;
+        // 参考 LocalSend filename.rs：保留名只把主名替换为 "_"，保留扩展名（con → _，NUL.txt → _.txt）。
+        if (LAN_TEMP_RESERVED_DEVICE_SET.has(stem.toLowerCase())) name = "_" + name.slice(stem.length);
+    }
     name = truncateTempUtf8Bytes(name, LAN_TEMP_MAX_NAME_BYTES);
-    // 截断可能恰好切在 . 或空格之后，再折叠一次
-    name = name.replace(/[. ]+$/g, "_");
-    name = truncateTempUtf8Bytes(name, LAN_TEMP_MAX_NAME_BYTES);
-    if (!name || name === "." || name === "..") return "untitled";
+    if (isLanTempWindowsLikeRules(rules)) {
+        // 截断可能恰好切在 . 或空格之后，再折叠一次
+        name = collapseLanTempTrailingRunForRules(name);
+        name = truncateTempUtf8Bytes(name, LAN_TEMP_MAX_NAME_BYTES);
+    }
+    if (!name || name === "." || name === "..") {
+        name = "untitled";
+        name = truncateTempUtf8Bytes(name, LAN_TEMP_MAX_NAME_BYTES);
+    }
     return name;
 }
 
-export function sanitizeLanTempRelPath(input: string): string {
-    const raw = String(input || "").trim();
-    if (!raw || raw.length > 1024) throw new Error("文件名无效");
+export function sanitizeLanTempRelPath(input: string, rules: LanTempFilenameRules = currentLanTempFilenameRules()): string {
+    const raw = String(input ?? "");
+    if (raw.length > 1024) throw new Error("文件名无效");
     // 参考 LocalSend adc7e51a：绝对路径、盘符与 UNC 名直接拒绝，不再静默去掉前导分隔符。
     if (/^[\\/]/.test(raw) || /^[A-Za-z]:/.test(raw)) throw new Error(`路径非法: ${raw}`);
-    let rel = raw.replace(/\\/g, "/");
-    while (rel.startsWith("./")) rel = rel.slice(2);
-    if (!rel || rel.length > 1024) throw new Error("文件名无效");
+    const rel = raw.replace(/\\/g, "/");
     const parts = rel.split("/");
+    const out: string[] = [];
     for (const p of parts) {
-        if (!p || p === "." || p === "..") throw new Error(`路径非法: ${rel}`);
+        // 参考 LocalSend file_saver.dart sanitizeRelativeName：
+        // '.' 与空段表示当前目录直接丢弃；'..' 与绝对/盘符名直接拒绝；空文件名最终回退 untitled。
+        if (!p || p === ".") continue;
+        if (p === "..") throw new Error(`路径非法: ${rel}`);
+        out.push(sanitizeLanTempRelSegment(p, rules));
     }
-    return parts.map(sanitizeLanTempRelSegment).join("/");
+    if (!out.length) out.push(sanitizeLanTempRelSegment("", rules));
+    const joined = out.join("/");
+    if (!joined || joined.length > 1024) throw new Error("文件名无效");
+    return joined;
 }
 
 /** 参考 LocalSend 58955fd5：协议与界面使用的远端文件名先归一为 NFC，再按字符数限制长度，避免分解字符在 Windows 上显示为拆开的字母。 */
@@ -4089,10 +4160,10 @@ export function lanTempReceiveShortcut0606ForTest(): any {
     }
     try {
         const dotPrefix = sanitizeLanTempRelPath("./sub/a.txt");
-        const sanitized = sanitizeLanTempRelPath("dir/CON.txt");
+        const sanitized = sanitizeLanTempRelPath("dir/CON.txt", "windows");
         const badChars = sanitizeLanTempRelPath("dir/bad\u0001name?.txt");
         rec("relative_path_sanitizes_nested_components",
-            dotPrefix === "sub/a.txt" && sanitized === "dir/_CON.txt" && badChars === "dir/bad_name_.txt",
+            dotPrefix === "sub/a.txt" && sanitized === "dir/_.txt" && badChars === "dir/bad_name_.txt",
             {dotPrefix, sanitized, badChars});
     } catch (e: any) {
         rec("relative_path_sanitizes_nested_components", false, String(e?.stack || e));
@@ -8051,13 +8122,14 @@ export function updateLanTempPendingSelection(
 
 /**
  * 校验待接收单文件的保存文件名（参考 LocalSend FileNameInputDialog + filename.is_valid）：
- * 仅允许修改文件名本身，不允许路径分隔符；按跨平台安全规则拒绝空名、. / ..、
- * 非法字符、尾随空格/句点与 Windows 保留设备名；输入未带扩展名时沿用原文件扩展名。
+ * 仅允许修改文件名本身，不允许路径分隔符；按当前目标文件系统规则（0.6.842）拒绝空名、. / ..、
+ * 非法字符、Windows 风格目标的尾随空格/句点与保留设备名；输入未带扩展名时沿用原文件扩展名。
  */
 export function validateLanTempSingleFileName(
     originalRel: string,
     rawInput: string,
     currentRel?: string,
+    rules: LanTempFilenameRules = currentLanTempFilenameRules(),
 ): {ok: boolean; error?: string; rel?: string; name?: string; extended?: boolean} {
     const original = String(originalRel || currentRel || "").replace(/\\/g, "/");
     const current = String(currentRel || original).replace(/\\/g, "/");
@@ -8067,17 +8139,21 @@ export function validateLanTempSingleFileName(
     let name = String(rawInput ?? "").normalize("NFC").trim();
     if (!name) return {ok: false, error: "文件名不能为空"};
     if (name === "." || name === "..") return {ok: false, error: "文件名不能为 . 或 .."};
-    if (/[\\/]/.test(name)) return {ok: false, error: "文件名不能包含路径分隔符 / 或 \\"};
-    if (/[<>:"|?*]/.test(name) || hasLanTempControlChar(name)) return {ok: false, error: "文件名不能包含 \\ / : * ? \" < > | 或控制字符"};
-    if (/[ .]$/.test(name)) return {ok: false, error: "文件名不能以空格或句点结尾"};
+    if ([...name].some(ch => isLanTempIllegalCharForRules(ch, rules))) {
+        if (/[\\/]/.test(name)) return {ok: false, error: "文件名不能包含路径分隔符 / 或 \\"};
+        return {ok: false, error: "文件名包含当前文件系统不允许的字符或控制字符"};
+    }
+    if (isLanTempWindowsLikeRules(rules)) {
+        if (/[ .]$/.test(name)) return {ok: false, error: "文件名不能以空格或句点结尾"};
+        const stem = name.split(".")[0] || name;
+        if (LAN_TEMP_RESERVED_DEVICE_SET.has(stem.toLowerCase())) return {ok: false, error: `文件名不能使用系统保留名 ${stem}`};
+    }
     let extended = false;
     const originalDot = originalBase.lastIndexOf(".");
     if (!name.includes(".") && originalDot > 0) {
         name += originalBase.slice(originalDot);
         extended = true;
     }
-    const stem = name.split(".")[0] || name;
-    if (LAN_TEMP_RESERVED_DEVICE_RE.test(stem)) return {ok: false, error: `文件名不能使用系统保留名 ${stem}`};
     if (tempUtf8ByteLength(name) > LAN_TEMP_MAX_NAME_BYTES) return {ok: false, error: `文件名过长（最多 ${LAN_TEMP_MAX_NAME_BYTES} 字节）`};
     const rel = `${dir}${name}`;
     if (rel.length > 1024) return {ok: false, error: "文件名过长"};
@@ -29504,3 +29580,108 @@ export async function lanTempOversizeClose0828ForTest(): Promise<any> {
     return {ok: checks.length === 3 && checks.every(c => c.ok), checks};
 }
 
+
+/** 测试用（0.6.842）：参考 LocalSend filename.rs Rules + file_saver.dart sanitizeRelativeName，
+ *  接收/改名文件名按目标文件系统规则清理（Windows/HFS/FAT/POSIX/Universal），保留平台合法字符，
+ *  丢弃 '.'/空路径段，空名回退 untitled，'..'/绝对路径/盘符仍拒绝。 */
+export function lanTempFilenameRules0842ForTest(): any {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const rec = (name: string, pass: boolean, detail?: any) => checks.push({name, pass: !!pass, detail});
+    const throws = (fn: () => any): boolean => { try { fn(); return false; } catch { return true; } };
+    try {
+        const expectedPlatform = lanTempFilenameRulesForEnv({mobile: false, platform: "win32"});
+        const expectedMobile = lanTempFilenameRulesForEnv({mobile: true, userAgent: "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36"});
+        const expectedIos = lanTempFilenameRulesForEnv({mobile: true, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"});
+        const expectedMac = lanTempFilenameRulesForEnv({mobile: false, userAgent: "", platform: "darwin"});
+        const expectedLinux = lanTempFilenameRulesForEnv({mobile: false, userAgent: "", platform: "linux"});
+        const expectedWeb = lanTempFilenameRulesForEnv({mobile: false, userAgent: "", platform: ""});
+        const current = currentLanTempFilenameRules();
+        const mobileNow = isMobileFrontend();
+        const ua = typeof navigator !== "undefined" ? String(navigator.userAgent || "") : "";
+        const plat = typeof process !== "undefined" && (process as any)?.platform ? String((process as any).platform) : "";
+        const expectedCurrent = mobileNow
+            ? (/iPhone|iPad|iPod/i.test(ua) ? "hfs" : "fat")
+            : (plat === "win32" ? "windows" : plat === "darwin" ? "hfs" : plat ? "posix" : "universal");
+        rec("current_rules_follow_target_platform",
+            expectedPlatform === "windows" && expectedMobile === "fat" && expectedIos === "hfs"
+            && expectedMac === "hfs" && expectedLinux === "posix" && expectedWeb === "universal"
+            && current === expectedCurrent,
+            {expectedPlatform, expectedMobile, expectedIos, expectedMac, expectedLinux, expectedWeb, current, expectedCurrent});
+    } catch (e: any) {
+        rec("current_rules_follow_target_platform", false, String(e?.stack || e));
+    }
+    try {
+        const win = sanitizeLanTempRelSegment('a<b>c:d"e/f\\g|h?i*j', "windows");
+        const hfs = sanitizeLanTempRelSegment("a/b:c?*.txt", "hfs");
+        const posix1 = sanitizeLanTempRelSegment("a/b:c?*.txt", "posix");
+        const posixCtl = sanitizeLanTempRelSegment("a\u0000b\u007fc\u0085d.txt", "posix");
+        const fat = sanitizeLanTempRelSegment("a:b", "fat");
+        const univ = sanitizeLanTempRelSegment("a/b:c", "universal");
+        const winCon = sanitizeLanTempRelSegment("con", "windows");
+        const fatCon = sanitizeLanTempRelSegment("con", "fat");
+        const winNul = sanitizeLanTempRelSegment("NUL.txt", "windows");
+        const winCom9 = sanitizeLanTempRelSegment("com9.tar.gz", "windows");
+        const winCom0 = sanitizeLanTempRelSegment("com0.txt", "windows");
+        const winCon2 = sanitizeLanTempRelSegment("console.txt", "windows");
+        rec("sanitize_segment_respects_each_filesystem_rules",
+            win === "a_b_c_d_e_f_g_h_i_j"
+            && hfs === "a_b_c?*.txt"
+            && posix1 === "a_b:c?*.txt"
+            && posixCtl === "a_b_c_d.txt"
+            && fat === "a_b"
+            && univ === "a_b_c"
+            && winCon === "_" && fatCon === "con" && winNul === "_.txt" && winCom9 === "_.tar.gz"
+            && winCom0 === "com0.txt" && winCon2 === "console.txt",
+            {win, hfs, posix1, posixCtl, fat, univ, winCon, fatCon, winNul, winCom9, winCom0, winCon2});
+    } catch (e: any) {
+        rec("sanitize_segment_respects_each_filesystem_rules", false, String(e?.stack || e));
+    }
+    try {
+        const winTrail = sanitizeLanTempRelSegment("report...  ", "windows");
+        const posixTrail = sanitizeLanTempRelSegment("report...  ", "posix");
+        const fatTrail = sanitizeLanTempRelSegment("report.", "fat");
+        const longDot = "a".repeat(254) + "." + "b".repeat(10);
+        const winTrunc = sanitizeLanTempRelSegment(longDot, "windows");
+        const posixTrunc = sanitizeLanTempRelSegment(longDot, "posix");
+        const nfd = sanitizeLanTempRelSegment("re\u0301sume\u0301.txt", "posix");
+        const longCjk = sanitizeLanTempRelSegment("\u00e4".repeat(200), "posix");
+        rec("windows_trailing_reserved_and_truncation_boundaries",
+            winTrail === "report_" && posixTrail === "report...  " && fatTrail === "report."
+            && winTrunc === "a".repeat(254) + "_"
+            && posixTrunc === "a".repeat(254) + "."
+            && nfd === "r\u00e9sum\u00e9.txt"
+            && tempUtf8ByteLength(longCjk) === 254 && longCjk === "\u00e4".repeat(127),
+            {winTrail, posixTrail, fatTrail, winLen: winTrunc.length, posixTruncTail: posixTrunc.slice(-2), nfd, longCjkBytes: tempUtf8ByteLength(longCjk)});
+    } catch (e: any) {
+        rec("windows_trailing_reserved_and_truncation_boundaries", false, String(e?.stack || e));
+    }
+    try {
+        const dot = sanitizeLanTempRelPath("./a/./b/file.txt", "posix");
+        const doubleSlash = sanitizeLanTempRelPath("a//b/file.txt", "posix");
+        const empty = sanitizeLanTempRelPath("", "posix");
+        const dotOnly = sanitizeLanTempRelPath("./", "posix");
+        const winPath = sanitizeLanTempRelPath("dir/con", "windows");
+        const fatPath = sanitizeLanTempRelPath("dir/con", "fat");
+        const bad = ["../escaped.txt", "sub/../sub2/file.txt", "/etc/passwd", "C:\\Windows\\evil.exe", "\\\\server\\share\\a.txt", "c:relative.txt"];
+        const allRejected = bad.every(p => throws(() => sanitizeLanTempRelPath(p, "posix")));
+        const vWinColon = validateLanTempSingleFileName("old.txt", "a:b.txt", undefined, "windows").ok === false;
+        const vWinCon = validateLanTempSingleFileName("old.txt", "con.txt", undefined, "windows").ok === false;
+        const vWinTrail = validateLanTempSingleFileName("old.txt", "trail.", undefined, "windows").ok === false;
+        const vPosixColon = validateLanTempSingleFileName("old.txt", "a:b.txt", undefined, "posix").ok === true;
+        const vPosixCon = validateLanTempSingleFileName("old.txt", "con.txt", undefined, "posix").ok === true;
+        const vPosixTrail = validateLanTempSingleFileName("old.txt", "trail.", undefined, "posix").ok === true;
+        const vPosixSlash = validateLanTempSingleFileName("old.txt", "a/b.txt", undefined, "posix").ok === false;
+        const vFatCon = validateLanTempSingleFileName("old.txt", "CON.txt", undefined, "fat").ok === true;
+        const vFatColon = validateLanTempSingleFileName("old.txt", "a:b.txt", undefined, "fat").ok === false;
+        rec("receive_path_drops_dot_segments_and_single_name_validation_follows_rules",
+            dot === "a/b/file.txt" && doubleSlash === "a/b/file.txt" && empty === "untitled" && dotOnly === "untitled"
+            && winPath === "dir/_" && fatPath === "dir/con" && allRejected
+            && vWinColon && vWinCon && vWinTrail
+            && vPosixColon && vPosixCon && vPosixTrail && vPosixSlash
+            && vFatCon && vFatColon,
+            {dot, doubleSlash, empty, dotOnly, winPath, fatPath, allRejected, vWinColon, vWinCon, vWinTrail, vPosixColon, vPosixCon, vPosixTrail, vPosixSlash, vFatCon, vFatColon});
+    } catch (e: any) {
+        rec("receive_path_drops_dot_segments_and_single_name_validation_follows_rules", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 4 && checks.every(c => c.pass === true), checks};
+}

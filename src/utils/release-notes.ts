@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.842",
+        title: "按目标平台清理文件名",
+        body: [
+            "参考 LocalSend filename.rs 的 Rules 与 file_saver.dart sanitizeRelativeName，补齐接收/改名文件名按目标文件系统规则清理：Windows 按 NTFS 规则（非法字符、保留设备名、尾部 . 与空格折叠）、Android 共享存储按 FAT 规则（Windows 非法字符但不改写保留名与尾部）、macOS/iOS 按 HFS 规则（/ 与 :）、其余桌面按 POSIX 规则（仅 / 与控制字符带）、未知浏览器环境按 Universal 跨平台并集；同时保留 . 与空路径段直接丢弃、空名回退 untitled、.. 与绝对/盘符/UNC 路径仍拒绝",
+            "实现：src/api/lan-sync-temp.ts 新增 LanTempFilenameRules、lanTempFilenameRulesForEnv/currentLanTempFilenameRules、按规则替换非法字符与 Windows 风格尾部折叠/保留名校验（com/lpt 仅 1–9，修正 com0/lpt0 被误判为保留名），sanitizeLanTempRelSegment/sanitizeLanTempRelPath 支持规则参数，cleanTempRel 与接收落盘默认使用当前平台规则；validateLanTempSingleFileName 同步按当前规则校验；src/index.ts 新增汇总钩子 lanTempFilenameRules0842ForTestHook",
+            "测试与范围：新增 lanTempFilenameRules0842ForTest（4 项：平台规则选择、各文件系统非法字符与保留名边界、Windows 尾部折叠与 UTF-8 截断边界、路径点段丢弃/空名回退/跨平台改名校验）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.841",
         title: "元数据推送快捷同步",
         body: [

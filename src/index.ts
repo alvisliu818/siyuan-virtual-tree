@@ -720,6 +720,7 @@ import {
     lanTempJsonContentType0821ForTest,
     lanTempTlsErrorDetail0822ForTest,
     lanTempOversizeClose0828ForTest,
+    lanTempFilenameRules0842ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -15637,6 +15638,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async lanSyncMetadataPush0841ForTestHook(): Promise<any> {
         /** 测试用：0.6.841 本机仅元数据变化的推送快捷同步（权限/xattr/大文件块方案一致时就地更新对端且不传内容、对端不支持回退完整推送）。 */
         const h = await lanSyncMetadataPush0841ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 4 && checks.every((c: any) => c.pass === true), checks};
+    }
+    async lanTempFilenameRules0842ForTestHook(): Promise<any> {
+        /** 测试用：0.6.842 参考 LocalSend filename.rs Rules + file_saver.dart sanitizeRelativeName，按目标文件系统清理接收/改名文件名。 */
+        const h = await lanTempFilenameRules0842ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 4 && checks.every((c: any) => c.pass === true), checks};
     }
