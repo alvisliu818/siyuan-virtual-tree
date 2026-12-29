@@ -8892,7 +8892,23 @@ export function lanTempStaleArtifactName0744ForTest(): Record<string, boolean> {
  * - `.syfe-retransmit-*.part` 已完成文件幂等重传的同目录隐藏临时文件（仅文件）。
  * 默认只清理超过 24 小时（参考 Syncthing KeepTemporariesH）的条目，支持本地目录与移动端共享目录。
  */
-export async function cleanupStaleLanTempArtifacts(
+/** 0.6.755：过期临时清理串行队列——启动、开机恢复与面板/窗口打开可能几乎同时触发清理，串行执行避免并发重复扫描与重复删除（参考 Syncthing 顺序清理），单次失败不影响后续任务。 */
+let lanTempCleanupQueueTail: Promise<void> = Promise.resolve();
+
+function enqueueLanTempCleanupTask<T>(task: () => Promise<T>): Promise<T> {
+    const run = lanTempCleanupQueueTail.then(() => task(), () => task());
+    lanTempCleanupQueueTail = run.then(() => undefined, () => undefined);
+    return run;
+}
+
+export function cleanupStaleLanTempArtifacts(
+    plugin: any,
+    opts?: {maxAgeMs?: number; receiveDir?: string},
+): Promise<LanTempStaleCleanupResult> {
+    return enqueueLanTempCleanupTask(() => cleanupStaleLanTempArtifactsSerial(plugin, opts));
+}
+
+async function cleanupStaleLanTempArtifactsSerial(
     plugin: any,
     opts?: {maxAgeMs?: number; receiveDir?: string},
 ): Promise<LanTempStaleCleanupResult> {
@@ -11082,6 +11098,69 @@ export async function lanTempSharedCleanupWalk0754ForTest(): Promise<Record<stri
         map.hook_exception = false;
     } finally {
         try { releaseActive?.(); } catch { /* 忽略 */ }
+    }
+    return map;
+}
+
+/** 0.6.755：过期临时清理串行队列测试钩子（队列语义全平台可测，本地并发清理在桌面实测）。 */
+export async function lanTempCleanupSerial0755ForTest(): Promise<Record<string, boolean>> {
+    const map: Record<string, boolean> = {};
+    try {
+        const log: string[] = [];
+        const makeTask = (name: string, ms: number, value: any) => async (): Promise<any> => {
+            log.push(`start:${name}`);
+            await new Promise(resolve => setTimeout(resolve, ms));
+            log.push(`end:${name}`);
+            return value;
+        };
+        const pa = enqueueLanTempCleanupTask(makeTask("a", 30, "A"));
+        const pb = enqueueLanTempCleanupTask(makeTask("b", 5, "B"));
+        const [ra, rb] = await Promise.all([pa, pb]);
+        map.enqueue_runs_tasks_in_order_without_overlap = log.join(",") === "start:a,end:a,start:b,end:b";
+        map.enqueue_returns_task_results = ra === "A" && rb === "B";
+        let firstRejected = false;
+        const pf = enqueueLanTempCleanupTask(async () => {
+            await new Promise(resolve => setTimeout(resolve, 5));
+            throw new Error("queue-task-failed");
+        });
+        const po = enqueueLanTempCleanupTask(async () => "after-failure");
+        try { await pf; } catch { firstRejected = true; }
+        const afterFailure = await po;
+        map.enqueue_continues_after_failure = firstRejected && afterFailure === "after-failure";
+        let ownerReason = "";
+        const pr = enqueueLanTempCleanupTask(async (): Promise<number> => { throw new Error("owner-only"); });
+        const pn = enqueueLanTempCleanupTask(async () => 42);
+        try { await pr; } catch (e: any) { ownerReason = String(e?.message || ""); }
+        map.enqueue_rejection_only_to_owner = ownerReason === "owner-only" && (await pn) === 42;
+        const req = getNativeRequire();
+        if (!req) {
+            map.no_native_fs_on_mobile = true;
+            return map;
+        }
+        const fs = req("fs");
+        const os = req("os");
+        const pathMod = req("path");
+        const tmpDir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-serial0755-"));
+        try {
+            const root = pathMod.join(tmpDir, "recv");
+            fs.mkdirSync(root, {recursive: true});
+            const oldPart = pathMod.join(root, ".syfe-ldl-old.part");
+            const freshPart = pathMod.join(root, ".syfe-ldl-fresh.part");
+            fs.writeFileSync(oldPart, "old");
+            fs.writeFileSync(freshPart, "fresh");
+            const oldSec = (Date.now() - 120000) / 1000;
+            fs.utimesSync(oldPart, oldSec, oldSec);
+            const run = () => cleanupStaleLanTempArtifacts({config: {}}, {receiveDir: root, maxAgeMs: 60000});
+            const [r1, r2, r3] = await Promise.all([run(), run(), run()]);
+            map.concurrent_cleanup_removes_once = r1.removed === 1 && r2.removed === 0 && r3.removed === 0 && !fs.existsSync(oldPart);
+            map.concurrent_cleanup_scans_serial = r1.scanned === 2 && r2.scanned === 1 && r3.scanned === 1
+                && r1.errors.length === 0 && r2.errors.length === 0 && r3.errors.length === 0;
+            map.concurrent_cleanup_preserves_fresh = fs.existsSync(freshPart);
+        } finally {
+            try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+    } catch (e) {
+        map.hook_exception = false;
     }
     return map;
 }

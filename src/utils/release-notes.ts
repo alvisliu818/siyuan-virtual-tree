@@ -252,6 +252,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.755",
+        title: "过期临时清理串行队列",
+        body: [
+            "- 参考 Syncthing 顺序清理循环与 LocalSend 清理互斥/收口语义（复核参考仓库无新增可迁移提交）：cleanupStaleLanTempArtifacts 会被服务启动、开机恢复与临时收发面板/窗口打开几乎同时触发，当前没有串行化；并发调用会同时扫描同一目录、重复计数 removed，安卓共享目录先删后另一路再删还会产生 ENOENT 错误",
+            "- 修复：src/api/lan-sync-temp.ts 新增 enqueueLanTempCleanupTask 串行队列（尾部链保证前序成功或失败后才执行下一任务），cleanupStaleLanTempArtifacts 改为入队调用 cleanupStaleLanTempArtifactsSerial；单次清理拒绝只返回给该调用方且不阻塞后续清理，返回值/参数语义保持不变",
+            "- 测试钩子：新增 lanTempCleanupSerial0755ForTestHook（桌面 7 项：enqueue_runs_tasks_in_order_without_overlap、enqueue_returns_task_results、enqueue_continues_after_failure、enqueue_rejection_only_to_owner、concurrent_cleanup_removes_once、concurrent_cleanup_scans_serial、concurrent_cleanup_preserves_fresh；移动端 5 项：前 4 项队列检查 + no_native_fs_on_mobile）",
+            "- 范围：全部改动并入现有 src/，未新增模块目录或独立插件；既有局域网同步、文件夹加密镜像、临时收发与共享下载全部保留，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.754",
         title: "共享目录清理递归与截断标记",
         body: [
