@@ -43,6 +43,7 @@ import {
     formatConflictListCounts,
     formatConflictMergeChoiceStats,
     formatConflictResolutionProgress,
+    isConflictMergeTextPath,
     mergeConflictModel,
 } from "../utils/sync-conflict-merge";
 import {isSharedStoragePath, normalizeSharedStorageVPath, sharedStorageParent} from "../utils/shared-storage-path";
@@ -11976,6 +11977,85 @@ export function lanSyncConflictBom0860ForTest(): {ok: boolean; checks: Array<{na
             && manualNoBom === "a\nB" && !hasBom(manualNoBom)
             && manualBom === "\uFEFFa\nB" && hasBom(manualBom),
             {truncatedBom: truncated.bom, manualNoBom: JSON.stringify(manualNoBom), manualBom: JSON.stringify(manualBom)});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.861 自检：冲突合并识别无扩展名与常见文本/配置文件。 */
+export function lanSyncConflictTextPath0861ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        add("keeps_existing_text_extensions",
+            isConflictMergeTextPath("notes/a.md") === true
+            && isConflictMergeTextPath("config/YAML.YML") === true
+            && isConflictMergeTextPath("src/index.TSX") === true,
+            {a: isConflictMergeTextPath("notes/a.md"), y: isConflictMergeTextPath("config/YAML.YML")});
+
+        add("recognizes_dotfiles_and_env_variants",
+            isConflictMergeTextPath(".env") === true
+            && isConflictMergeTextPath("app/.env.local") === true
+            && isConflictMergeTextPath(".gitignore") === true
+            && isConflictMergeTextPath("repo/.gitattributes") === true
+            && isConflictMergeTextPath(".prettierrc") === true
+            && isConflictMergeTextPath(".dockerignore") === true,
+            {envLocal: isConflictMergeTextPath("app/.env.local"), gitignore: isConflictMergeTextPath(".gitignore")});
+
+        add("recognizes_extensionless_build_and_doc_files",
+            isConflictMergeTextPath("Makefile") === true
+            && isConflictMergeTextPath("docker/Dockerfile") === true
+            && isConflictMergeTextPath("Jenkinsfile") === true
+            && isConflictMergeTextPath("docs/LICENSE") === true
+            && isConflictMergeTextPath("README") === true
+            && isConflictMergeTextPath("CHANGELOG") === true,
+            {makefile: isConflictMergeTextPath("Makefile"), license: isConflictMergeTextPath("docs/LICENSE")});
+
+        add("keeps_query_and_backslash_paths_working",
+            isConflictMergeTextPath("docs/guide.md?rev=1") === true
+            && isConflictMergeTextPath("docs\\README") === true
+            && isConflictMergeTextPath("Makefile#top") === true,
+            {query: isConflictMergeTextPath("docs/guide.md?rev=1"), backslash: isConflictMergeTextPath("docs\\README")});
+
+        add("recognizes_more_code_extensions",
+            isConflictMergeTextPath("App.vue") === true
+            && isConflictMergeTextPath("widget.svelte") === true
+            && isConflictMergeTextPath("Main.kt") === true
+            && isConflictMergeTextPath("main.swift") === true
+            && isConflictMergeTextPath("main.dart") === true
+            && isConflictMergeTextPath("main.go") === true
+            && isConflictMergeTextPath("script.rb") === true
+            && isConflictMergeTextPath("index.php") === true,
+            {vue: isConflictMergeTextPath("App.vue"), kt: isConflictMergeTextPath("Main.kt")});
+
+        add("recognizes_more_config_and_patch_extensions",
+            isConflictMergeTextPath("gradle.properties") === true
+            && isConflictMergeTextPath("server.cfg") === true
+            && isConflictMergeTextPath("build.gradle") === true
+            && isConflictMergeTextPath("CMakeLists.cmake") === true
+            && isConflictMergeTextPath("schema.proto") === true
+            && isConflictMergeTextPath("fix.patch") === true
+            && isConflictMergeTextPath("change.diff") === true
+            && isConflictMergeTextPath("subs.srt") === true,
+            {props: isConflictMergeTextPath("gradle.properties"), patch: isConflictMergeTextPath("fix.patch")});
+
+        add("rejects_binary_extensions",
+            isConflictMergeTextPath("photo.png") === false
+            && isConflictMergeTextPath("archive.zip") === false
+            && isConflictMergeTextPath("doc.pdf") === false
+            && isConflictMergeTextPath("data.sqlite") === false
+            && isConflictMergeTextPath("app.exe") === false,
+            {png: isConflictMergeTextPath("photo.png"), pdf: isConflictMergeTextPath("doc.pdf")});
+
+        add("rejects_unknown_and_empty_names",
+            isConflictMergeTextPath("blob.unknownext") === false
+            && isConflictMergeTextPath("") === false
+            && isConflictMergeTextPath("dir/") === false
+            && isConflictMergeTextPath(".unknown-dotfile") === false,
+            {unknown: isConflictMergeTextPath("blob.unknownext"), empty: isConflictMergeTextPath("")});
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }

@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.861",
+        title: "局域网同步冲突合并识别无扩展名与常见文本文件",
+        body: [
+            "自审问题：冲突合并文本判定只按扩展名白名单匹配，Makefile、Dockerfile、LICENSE、README、.env、.gitignore 等无扩展名或点文件，以及 .vue/.svelte/.kt/.swift/.dart/.rb/.php 等常见源码与 .properties/.cfg/.gradle/.proto/.patch 等配置文本都会被误判为「非文本」，只能整文件覆盖或保留本地，无法逐块合并",
+            "实现：isConflictMergeTextPath 改用「扩展名 + 无扩展名常见文件名 + 常见点文件」三类匹配并统一按路径基名判断（保留查询串/锚点剥离与反斜杠兼容）；扩展名白名单补充 vue/svelte/kt/kts/swift/dart/scala/rb/php/lua/pl/r/ex/exs/erl/hs/zig/nim/bash/zsh/fish/cmd/cfg/properties/env/gradle/cmake/proto/graphql/gql/diff/patch/rst/adoc/tex/srt/vtt 等；无扩展名文件名覆盖 Makefile/GNUmakefile/Dockerfile/Containerfile/Jenkinsfile/Vagrantfile/Procfile/Gemfile/Rakefile/Brewfile/Justfile/Taskfile/Caddyfile/nginx.conf/CODEOWNERS/LICENSE/LICENCE/README/CHANGELOG/CONTRIBUTING/AUTHORS/NOTICE/COPYING/TODO/VERSION；点文件覆盖 .env/.env.*/.gitignore/.gitattributes/.gitmodules/.editorconfig/.npmrc/.yarnrc/.nvmrc/.prettierrc*/.eslintrc*/.babelrc/.dockerignore/.htaccess",
+            "测试与范围：新增 lanSyncConflictTextPath0861ForTest 与 lanSyncConflictTextPath0861ForTestHook（8 项：保留原有扩展名、识别点文件与 .env 变体、识别无扩展名构建与文档文件、保留查询串/锚点与反斜杠路径兼容、识别补充源码扩展名、识别补充配置与补丁扩展名、拒绝二进制扩展名、拒绝未知扩展名与空名称），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.860",
         title: "局域网同步冲突文本合并保留 UTF-8 BOM",
         body: [

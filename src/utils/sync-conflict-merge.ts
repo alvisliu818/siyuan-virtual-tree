@@ -31,7 +31,9 @@ export interface ConflictCopyPair {
     raw: string;
 }
 
-const MERGE_TEXT_EXT_RE = /\.(md|markdown|txt|json|jsonc|json5|csv|tsv|yaml|yml|xml|html|htm|css|scss|less|js|mjs|cjs|jsx|ts|tsx|py|java|go|rs|c|h|cpp|hpp|cs|sh|bat|ps1|sql|toml|ini|conf|log)$/i;
+const MERGE_TEXT_EXT_RE = /\.(md|markdown|txt|json|jsonc|json5|csv|tsv|yaml|yml|xml|html|htm|css|scss|sass|less|js|mjs|cjs|jsx|ts|tsx|vue|svelte|py|java|kt|kts|go|rs|c|h|cpp|hpp|cc|hh|cs|swift|dart|scala|rb|php|lua|pl|r|ex|exs|erl|hs|zig|nim|sh|bash|zsh|fish|bat|cmd|ps1|sql|toml|ini|cfg|conf|properties|env|gradle|cmake|proto|graphql|gql|diff|patch|log|rst|adoc|tex|srt|vtt)$/i;
+const MERGE_TEXT_BASENAME_RE = /^(makefile|gnumakefile|dockerfile|containerfile|jenkinsfile|vagrantfile|procfile|gemfile|rakefile|brewfile|justfile|taskfile|brewfile|caddyfile|nginx\.conf|codeowners|license|licence|readme|changelog|contributing|authors|notice|copying|todo|version)$/i;
+const MERGE_TEXT_DOTFILE_RE = /^\.(?:env(?:\.[^/\\]+)?|gitignore|gitattributes|gitmodules|editorconfig|npmrc|yarnrc|nvmrc|prettierrc(?:\.[^/\\]+)?|eslintrc(?:\.[^/\\]+)?|babelrc|dockerignore|htaccess)$/i;
 
 function normalizeText(text: string): string {
     return String(text ?? "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
@@ -62,8 +64,13 @@ export function parseConflictCopyEntry(entry: string): ConflictCopyPair | null {
 
 /** 只对文本文件提供逐块合并；二进制冲突保留原文件，由用户手动处理。 */
 export function isConflictMergeTextPath(path: string): boolean {
-    const clean = String(path ?? "").split(/[?#]/)[0];
-    return MERGE_TEXT_EXT_RE.test(clean);
+    const clean = String(path ?? "").split(/[?#]/)[0].replace(/\\/g, "/").replace(/\/+$/, "");
+    if (!clean) return false;
+    const base = clean.slice(clean.lastIndexOf("/") + 1);
+    if (!base) return false;
+    return MERGE_TEXT_EXT_RE.test(base)
+        || MERGE_TEXT_BASENAME_RE.test(base)
+        || MERGE_TEXT_DOTFILE_RE.test(base);
 }
 
 /** 冲突处理动作：逐块合并文本、保留原文件并删除副本、用副本覆盖原文件。 */
