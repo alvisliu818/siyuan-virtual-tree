@@ -4679,6 +4679,9 @@ const MAX_FILE_BYTES = Number.MAX_SAFE_INTEGER;
 // 只有用户点「强制同步」时才放行到这个硬上限)。
 const AGENT_TUNNEL_MEMORY_MAX_BYTES = 128 * 1024 * 1024;
 const AGENT_TUNNEL_MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;
+// 0.6.850：agent 隧道「仅更新元数据」快捷推送需在原内容不变的前提下重写同一份字节以回写 mtime；
+// 移动端内核/共享存储桥没有独立 utimes 接口，限制重写体积避免大文件整读进内存，超过则回退完整推送。
+const AGENT_METADATA_APPLY_MAX_BYTES = 32 * 1024 * 1024;
 // 体积未知哨兵:思源内核 readDir 只给 Name/IsDir/IsSymlink/Updated,**不给 size**
 // (3.8/3.9 都是这样)。移动端走内核后端扫描时,拿不到真实体积就用 -1 明确表示「未知」。
 // 不能退回 0:0 会被当成「真实 0 字节」写进基线,下一轮本端 4MB 文件 vs 基线 0 字节
@@ -12470,7 +12473,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         try {
             const result = await forwardToAgent(agent, {op, rootId, ...args});
             // 隧道写入/删除/重命名也推进版本号,桌面端实时轮询才能看到手机侧的新改动
-            if (op === "write" || op === "delete" || op === "rename") touchRootRevision(rootId, true, clientOrigin);
+            if (op === "write" || op === "delete" || op === "rename" || op === "metadata") touchRootRevision(rootId, true, clientOrigin);
             json(res, 200, result);
         } catch (e) {
             json(res, 502, {error: `设备隧道失败: ${(e as Error)?.message || e}`});
@@ -13221,14 +13224,27 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 json(res, 400, {error: "扩展属性参数无效"});
                 return;
             }
-            const abs = await findRoot(String(body.rootId || ""));
+            const metaRootId = String(body.rootId || "");
             const rel = String(body.path || "");
-            if (!abs || !rel || rel.includes("..")) {
+            if (!metaRootId || !rel || rel.includes("..")) {
                 json(res, 400, {error: "参数无效"});
                 return;
             }
-            const metaTask = parseLanSyncTasks((plugin as any)?.config?.lanSyncTasks).find(t => t.id === String(body.rootId || ""));
+            const metaTask = parseLanSyncTasks((plugin as any)?.config?.lanSyncTasks).find(t => t.id === metaRootId);
             const ignorePermissions = metaTask?.ignorePermissions === true;
+            // 0.6.850：agent 设备隧道根支持仅更新元数据，直接转发给手机端执行器（不再跳过隧道）。
+            if (await tryAgentRoute("metadata", metaRootId, {
+                rel,
+                mtimeMs: Number(body.mtimeMs) || 0,
+                ...(metaPerm.value !== undefined && !ignorePermissions ? {permissions: metaPerm.value} : {}),
+                ...(metaOwn.value !== undefined && metaTask?.syncOwnership === true ? {ownership: metaOwn.value} : {}),
+                ...(metaXattrs.value !== undefined && metaTask?.syncXattrs === true ? {xattrs: metaXattrs.value} : {}),
+            })) return;
+            const abs = await findRoot(metaRootId);
+            if (!abs) {
+                json(res, 400, {error: "参数无效"});
+                return;
+            }
             const applyOwnership = metaTask?.syncOwnership === true ? metaOwn.value : undefined;
             const applyXattrs = metaTask?.syncXattrs === true ? metaXattrs.value : undefined;
             const copyOwnership = metaTask?.copyOwnershipFromParent === true && metaTask?.syncOwnership !== true;
@@ -16087,17 +16103,25 @@ async function lanDelete(task: LanSyncTask, rel: string): Promise<void> {
 }
 
 async function lanApplyMetadata(task: LanSyncTask, rel: string, mtimeMs: number, permissions?: number, ownership?: LanSyncOwnership, xattrs?: LanSyncXattr[]): Promise<{size?: number; mtimeMs?: number; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]} | null> {
-    // 设备隧道暂未定义元数据更新 op，旧对端也没有该路由：统一返回 null 让引擎回退完整推送
-    if (localAgentFor(task)) return null;
+    // 0.6.850：设备隧道已支持 metadata op（手机端对端支持后直接走隧道）；旧对端没有该 op/路由时
+    // forwardToAgent / remoteJson 抛错，由 catch 返回 null 让引擎回退完整推送。
     try {
-        const body = await remoteJson(task, "/api/lan-sync/metadata", "POST", JSON.stringify({
-            rootId: task.remoteRootId,
-            path: rel,
-            mtimeMs: Math.round(Number(mtimeMs) || 0),
-            ...(permissions !== undefined ? {permissions} : {}),
-            ...(ownership !== undefined ? {ownership} : {}),
-            ...(xattrs !== undefined ? {xattrs} : {}),
-        }), 120000);
+        const roundedMtimeMs = Math.round(Number(mtimeMs) || 0);
+        const permField = permissions !== undefined ? {permissions} : {};
+        const ownField = ownership !== undefined ? {ownership} : {};
+        const xattrsField = xattrs !== undefined ? {xattrs} : {};
+        const agent = localAgentFor(task);
+        const body = agent
+            ? await forwardToAgent(agent, {op: "metadata", rootId: task.remoteRootId, rel, mtimeMs: roundedMtimeMs, ...permField, ...ownField, ...xattrsField})
+            : await remoteJson(task, "/api/lan-sync/metadata", "POST", JSON.stringify({
+                rootId: task.remoteRootId,
+                path: rel,
+                mtimeMs: roundedMtimeMs,
+                ...permField,
+                ...ownField,
+                ...xattrsField,
+            }), 120000);
+        if (agent) touchRootRevision(task.remoteRootId, true, localClientInstanceId);
         const outPermissions = normalizeLanSyncPermissions(body?.permissions);
         const outOwnership = normalizeLanSyncOwnership(body?.ownership);
         const outXattrs = normalizeLanSyncXattrList(body?.xattrs);
@@ -17914,6 +17938,27 @@ function pruneAgentPartials(): void {
     }
 }
 
+/**
+ * 0.6.850：设备隧道仅更新元数据 op 的参数校验。mtime 允许缺省/0（不修改时间）或非负毫秒；
+ * 权限位/属主/扩展属性沿用与 HTTP /api/lan-sync/metadata 相同的严格解析，坏参数返回协议错误。
+ */
+export function parseLanSyncAgentMetadataArgs(args: any): {mtimeMs: number; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]} {
+    const mtimeMs = parseLanSyncWriteMtime(args?.mtimeMs);
+    if (mtimeMs === null) throw lanSyncProtocolError("修改时间参数无效");
+    const perm = parseLanOptionalPermissions(args?.permissions, false);
+    if (!perm.ok) throw lanSyncProtocolError("权限位参数无效");
+    const own = parseLanOptionalOwnership(args?.ownership, false);
+    if (!own.ok) throw lanSyncProtocolError("属主参数无效");
+    const xattrs = parseLanOptionalXattrs(args?.xattrs, false);
+    if (!xattrs.ok) throw lanSyncProtocolError("扩展属性参数无效");
+    return {
+        mtimeMs,
+        ...(perm.value !== undefined ? {permissions: perm.value} : {}),
+        ...(own.value !== undefined ? {ownership: own.value} : {}),
+        ...(xattrs.value !== undefined ? {xattrs: xattrs.value} : {}),
+    };
+}
+
 // agent 设备隧道执行器:把隧道请求落到本机内核 API。rootId 形如 "agent:<deviceId>:<taskId>",
 // 去前缀后按本机任务解析(本机任务通过 agent 注册为共享根)。结果形状与 server 各端点一致,
 // 对发起同步的客户端透明。
@@ -18027,6 +18072,34 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
     }
     rel = String(args?.rel || "");
     if (!rel || rel.includes("..")) throw lanSyncProtocolError("参数无效");
+    // 0.6.850：仅更新元数据（内容相同，只改 mtime / 支持平台上的权限/属主/扩展属性），
+    // 设备隧道对端无需重新传输整份文件内容；移动端内核/共享存储桥通过同字节重写应用 mtime。
+    if (op === "metadata") {
+        const meta = parseLanSyncAgentMetadataArgs(args);
+        if (!localFs.applyMetadata) throw new Error("当前设备不支持仅更新元数据");
+        const metaIgnorePermissions = task.ignorePermissions === true;
+        const metaApplyOwnership = task.syncOwnership === true ? meta.ownership : undefined;
+        const metaApplyXattrs = task.syncXattrs === true ? meta.xattrs : undefined;
+        const metaCopyOwner = task.copyOwnershipFromParent === true && task.syncOwnership !== true;
+        const applied = await localFs.applyMetadata(root, rel, {
+            mtimeMs: meta.mtimeMs,
+            ...(meta.permissions !== undefined && !metaIgnorePermissions ? {permissions: meta.permissions} : {}),
+            ...(metaApplyOwnership !== undefined ? {ownership: metaApplyOwnership} : {}),
+            ...(metaCopyOwner ? {copyOwnershipFromParent: true} : {}),
+            ...(metaApplyXattrs !== undefined ? {xattrs: metaApplyXattrs, xattrFilter: resolveLanSyncXattrFilter(task)} : {}),
+        });
+        const outPermissions = metaIgnorePermissions ? undefined : normalizeLanSyncPermissions(applied.permissions);
+        const outOwnership = task.syncOwnership === true ? normalizeLanSyncOwnership(applied.ownership) : undefined;
+        const outXattrs = task.syncXattrs === true ? normalizeLanSyncXattrList(applied.xattrs) : undefined;
+        return {
+            ok: true,
+            size: applied.size,
+            mtimeMs: applied.mtimeMs,
+            ...(outPermissions !== undefined ? {permissions: outPermissions} : {}),
+            ...(outOwnership !== undefined ? {ownership: outOwnership} : {}),
+            ...(outXattrs !== undefined ? {xattrs: outXattrs} : {}),
+        };
+    }
     // stat:拉取前问一次真实体积(内核 readDir 不带 size,只有这里能拿到准确值)
     if (op === "stat") {
         try {
@@ -18302,8 +18375,8 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
                     const name = slash >= 0 ? rel.slice(slash + 1) : rel;
                     const entries = (await readDir(parent)) as DirEntry[];
                     const hit = (entries || []).find(e => e.name === name && !e.isDir);
-                    const updated = Number((hit as any)?.updated);
-                    if (Number.isFinite(updated) && updated > 0) mtimeOut = updated * 1000;
+                    const meta = parseKernelDirEntryMeta(hit);
+                    if (meta.mtimeMs > 0) mtimeOut = meta.mtimeMs;
                 } catch { /* 读不到目录就沿用已知 mtime */ }
                 return {ok: true, size: st.size, mtimeMs: mtimeOut};
             }
@@ -18520,6 +18593,23 @@ async function cleanupStaleKernelRangeFiles(dir: any): Promise<void> {
     } catch { /* OPFS keys 不支持时跳过清理 */ }
 }
 
+// 0.6.850：内核后端在桌面端会经 readDir() 走原生 fs（updated 为 ISO 时间字符串），
+// 移动端内核 API 返回秒级时间戳；统一解析成毫秒，避免 mtime 被 Number(ISO) 误判成 0。
+function parseKernelDirEntryMeta(entry: any): {size: number; mtimeMs: number; mtimeSec: number} {
+    const sizeRaw = Number(entry?.size);
+    const size = Number.isFinite(sizeRaw) && sizeRaw >= 0 ? Math.floor(sizeRaw) : 0;
+    const updatedRaw = entry?.updated;
+    let mtimeMs = 0;
+    if (typeof updatedRaw === "string" && /\D/.test(updatedRaw.trim())) {
+        const parsed = Date.parse(updatedRaw);
+        if (Number.isFinite(parsed) && parsed > 0) mtimeMs = Math.floor(parsed);
+    } else {
+        const n = Number(updatedRaw);
+        if (Number.isFinite(n) && n > 0) mtimeMs = n > 1e11 ? Math.floor(n) : Math.floor(n * 1000);
+    }
+    return {size, mtimeMs, mtimeSec: Math.floor(mtimeMs / 1000)};
+}
+
 async function kernelReadDirMeta(root: string, rel: string): Promise<{full: string; total: number; mtimeMs: number; mtimeSec: number}> {
     const full = joinPath(root, rel);
     const parent = rel.includes("/") ? joinPath(root, rel.slice(0, rel.lastIndexOf("/"))) : root;
@@ -18530,10 +18620,9 @@ async function kernelReadDirMeta(root: string, rel: string): Promise<{full: stri
         const entries = (await readDir(parent)) as DirEntry[];
         const hit = (entries || []).find(e => e.name === name && !e.isDir);
         if (hit) {
-            const sz = Number((hit as any).size);
-            if (Number.isFinite(sz) && sz > 0) total = sz;
-            const upd = Number((hit as any).updated);
-            if (Number.isFinite(upd) && upd > 0) mtimeSec = upd;
+            const meta = parseKernelDirEntryMeta(hit);
+            if (meta.size > 0) total = meta.size;
+            if (meta.mtimeSec > 0) mtimeSec = meta.mtimeSec;
         }
     } catch { /* 目录缓存不可用时流式读取后再取实际大小 */ }
     return {full, total, mtimeMs: mtimeSec * 1000, mtimeSec};
@@ -18756,11 +18845,11 @@ const kernelSyncFs: SyncFs = {
                     continue;
                 }
                 count++;
-                const updated = Number((e as any).updated);
+                const scanEntryMeta = parseKernelDirEntryMeta(e);
                 let meta: FileMeta = {
                     // 内核 readDir 不带 size → 显式记成「未知」,绝不拿 0 冒充真实体积
                     size: sizeKnown(Number(e.size)) ? Number(e.size) : SIZE_UNKNOWN,
-                    mtimeMs: Number.isFinite(updated) && updated > 0 ? updated * 1000 : 0,
+                    mtimeMs: scanEntryMeta.mtimeMs,
                 };
                 // 移动端 putFile 后 readDir 可能短暂返回 0 字节(目录缓存未刷新)。
                 // 但内核 readDir 本身不带 size,若对每个文件都回读一次,
@@ -18857,6 +18946,19 @@ const kernelSyncFs: SyncFs = {
         const timeout = Math.max(900000, 300000 + sizeMB * 1500);
         await kernelPutFileCompat(root, rel, blob, mtimeMs, Math.min(timeout, 2 * 60 * 60_000));
     },
+    // 0.6.850：设备隧道 metadata op 的内核后端实现。移动端内核 API 没有独立 utimes/权限/xattr 接口，
+    // 这里在体积上限内按原字节重写同一文件以应用 mtime（权限/属主/xattr 忽略）；超过上限直接抛错，
+    // 由对端/同步引擎回退完整写入。
+    async applyMetadata(root: string, rel: string, opts: SyncMetadataOptions): Promise<FileMeta> {
+        const bytes = new Uint8Array(await readBinaryFile(joinPath(root, rel)));
+        if (bytes.length > AGENT_METADATA_APPLY_MAX_BYTES) {
+            throw new Error(`文件超过 ${Math.round(AGENT_METADATA_APPLY_MAX_BYTES / 1048576)}MB，跳过仅更新元数据`);
+        }
+        const mtimeMs = Number(opts.mtimeMs) || 0;
+        await kernelPutFileCompat(root, rel, new Blob([bytes as any]), mtimeMs, bytes.length > 16 * 1024 * 1024 ? 900000 : 60000);
+        const st = await kernelSyncFs.stat(root, rel);
+        return st || {size: bytes.length, mtimeMs};
+    },
     async stat(root: string, rel: string): Promise<FileMeta | null> {
         try {
             const parent = rel.includes("/") ? joinPath(root, rel.slice(0, rel.lastIndexOf("/"))) : root;
@@ -18870,19 +18972,19 @@ const kernelSyncFs: SyncFs = {
                 try {
                     const buf = new Uint8Array(await readBinaryFile(full));
                     if (!hit || buf.length > 0) {
-                        const updated = Number((hit as any)?.updated);
+                        const hitMeta = parseKernelDirEntryMeta(hit);
                         return {
                             size: buf.length,
-                            mtimeMs: Number.isFinite(updated) && updated > 0 ? updated * 1000 : Math.floor(Date.now() / 1000) * 1000,
+                            mtimeMs: hitMeta.mtimeMs > 0 ? hitMeta.mtimeMs : Math.floor(Date.now() / 1000) * 1000,
                         };
                     }
                 } catch { /* 真 0 字节或读失败,继续按 readDir 结果 */ }
             }
             if (!hit) return null;
-            const updated = Number((hit as any).updated);
+            const hitMeta = parseKernelDirEntryMeta(hit);
             return {
                 size: Number(hit.size) || 0,
-                mtimeMs: Number.isFinite(updated) && updated > 0 ? updated * 1000 : 0,
+                mtimeMs: hitMeta.mtimeMs,
             };
         } catch {
             return null;
@@ -19097,6 +19199,21 @@ const sharedSyncFs: SyncFs = {
     async writeBlob(root: string, rel: string, blob: Blob, mtimeMs: number): Promise<void> {
         const buf = new Uint8Array(await blob.arrayBuffer());
         await sharedWriteBinaryFile(joinPath(root, rel), buf, mtimeMs);
+    },
+    // 0.6.850：设备隧道 metadata op 的共享存储后端实现：体积上限内原字节重写同一文件应用 mtime。
+    async applyMetadata(root: string, rel: string, opts: SyncMetadataOptions): Promise<FileMeta> {
+        const full = joinPath(root, rel);
+        const before = await sharedStat(full);
+        if (!before || !before.exists || before.isDir) throw new Error(`文件不存在: ${rel}`);
+        if (before.size > AGENT_METADATA_APPLY_MAX_BYTES) {
+            throw new Error(`文件超过 ${Math.round(AGENT_METADATA_APPLY_MAX_BYTES / 1048576)}MB，跳过仅更新元数据`);
+        }
+        const bytes = new Uint8Array(await sharedReadBinaryFile(full));
+        const mtimeMs = Number(opts.mtimeMs) || 0;
+        await sharedWriteBinaryFile(full, bytes, mtimeMs);
+        const after = await sharedStat(full);
+        if (!after || !after.exists || after.isDir) throw new Error(`写入后读取状态失败: ${rel}`);
+        return {size: after.size, mtimeMs: after.mtimeMs > 0 ? after.mtimeMs : (mtimeMs || Date.now())};
     },
     async stat(root: string, rel: string): Promise<FileMeta | null> {
         try {
@@ -39607,5 +39724,138 @@ export async function lanSyncDualStack0830ForTest(): Promise<any> {
         }
     }
     return {ok: checks.length === 9 && checks.every(c => c.ok), checks};
+}
+
+/**
+ * 调试/测试：0.6.850 agent 设备隧道 metadata op（仅更新元数据快捷推送）。
+ * 覆盖参数校验（mtime/权限/属主/xattrs）与真实内核后端 executeAgentOp("metadata")：
+ * 初始写入后只改 mtime，内容与体积保持不变、时间戳生效、路径穿越/坏时间参数被拒绝、配置与测试文件清理干净。
+ */
+export async function lanSyncAgentMetadata0850ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: string}> = [];
+    const rec = (name: string, ok: boolean, detail: any = ""): void => {
+        checks.push({name, ok: !!ok, ...(detail !== "" ? {detail: (typeof detail === "string" ? detail : JSON.stringify(detail)).slice(0, 240)} : {})});
+    };
+    const errorOf = async (fn: () => any): Promise<string> => {
+        try { await fn(); return ""; } catch (e: any) { return String(e?.message || e); }
+    };
+    try {
+        const parsed = parseLanSyncAgentMetadataArgs({
+            mtimeMs: "1700000123000",
+            permissions: 420,
+            ownership: {uid: 1000, gid: 1000},
+            xattrs: [{name: "user.test", value: "aGk="}],
+        });
+        rec("parse_accepts_valid",
+            parsed.mtimeMs === 1700000123000 && parsed.permissions === 420
+            && parsed.ownership?.uid === 1000 && parsed.ownership?.gid === 1000
+            && parsed.xattrs?.length === 1 && parsed.xattrs[0].name === "user.test",
+            parsed);
+        const defaults = parseLanSyncAgentMetadataArgs({});
+        rec("parse_defaults_mtime_zero",
+            defaults.mtimeMs === 0 && defaults.permissions === undefined
+            && defaults.ownership === undefined && defaults.xattrs === undefined, defaults);
+        const badTimeMsgs = [
+            await errorOf(() => parseLanSyncAgentMetadataArgs({mtimeMs: -1})),
+            await errorOf(() => parseLanSyncAgentMetadataArgs({mtimeMs: "abc"})),
+            await errorOf(() => parseLanSyncAgentMetadataArgs({mtimeMs: Number.NaN})),
+        ];
+        rec("parse_rejects_bad_mtime", badTimeMsgs.every(m => /修改时间参数无效/.test(m)), badTimeMsgs);
+        const badPerm = await errorOf(() => parseLanSyncAgentMetadataArgs({mtimeMs: 1, permissions: 99999}));
+        const badOwn = await errorOf(() => parseLanSyncAgentMetadataArgs({mtimeMs: 1, ownership: {uid: -1}}));
+        const badXattr = await errorOf(() => parseLanSyncAgentMetadataArgs({mtimeMs: 1, xattrs: [{name: "user.bad", value: "!!!"}]}));
+        rec("parse_rejects_bad_fields",
+            /权限位参数无效/.test(badPerm) && /属主参数无效/.test(badOwn) && /扩展属性参数无效/.test(badXattr),
+            {badPerm, badOwn, badXattr});
+    } catch (e: any) {
+        rec("pure_harness_exception", false, String(e?.stack || e));
+    }
+
+    let integrationSkipped = true;
+    const plugin: any = typeof window !== "undefined" ? (window as any).syfePlugin : null;
+    if (plugin?.config) {
+        integrationSkipped = false;
+        const testId = "syfe-test-0850-agent-metadata";
+        const rootId = "agent:test:" + testId;
+        const rel = "metadata-test.txt";
+        const content = "agent-metadata-payload-0850";
+        const payload = new TextEncoder().encode(content);
+        const b64 = bytesToBase64(payload);
+        const size = payload.length;
+        const seedMtimeMs = 1700000000000;
+        const targetMtimeMs = 1700000123000;
+        const rawTasksBackup = String(plugin.config.lanSyncTasks || "");
+        const root = `/data/storage/syfe-0850-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        const deleteKernelTestPath = async (p: string): Promise<void> => {
+            try {
+                const w = window as any;
+                const token = w?.siyuan?.config?.api?.token || w?.siyuan?.config?.system?.conf?.api?.token;
+                await fetch("/api/file/removeFile", {
+                    method: "POST",
+                    headers: {...(token ? {Authorization: `Token ${token}`} : {}), "Content-Type": "application/json"},
+                    body: JSON.stringify({path: p}),
+                });
+            } catch { /* 清理失败在最后一项断言中体现 */ }
+        };
+        let configRestored = false;
+        let cleanupOk = false;
+        try {
+            const parsed = parseLanSyncTasks(rawTasksBackup).filter(t => t.id !== testId);
+            plugin.config.lanSyncTasks = serializeLanSyncTasks([...parsed, {
+                id: testId,
+                name: "0.6.850 设备隧道元数据自检",
+                localRoot: root,
+                localRootDesktop: root,
+                remoteUrl: "",
+                remoteRootId: "",
+                remoteToken: "",
+                direction: "both",
+                includeRules: "",
+                excludeRules: "",
+            } as LanSyncTask]);
+            const seeded = await executeAgentOp("write", rootId, {rel, dataBase64: b64, mtimeMs: seedMtimeMs});
+            const seedRead = await kernelSyncFs.read(root, rel);
+            rec("integration_write_seed",
+                seeded?.ok === true && Number(seeded?.size) === size
+                && new TextDecoder().decode(base64ToBytes(seedRead.dataBase64)) === content,
+                {seeded, size: seedRead.size});
+
+            const metaRes = await executeAgentOp("metadata", rootId, {rel, mtimeMs: targetMtimeMs});
+            const statRes = await kernelSyncFs.stat(root, rel);
+            rec("integration_metadata_mtime",
+                metaRes?.ok === true && Number(metaRes?.size) === size
+                && Math.abs(Number(metaRes?.mtimeMs) - targetMtimeMs) <= 2000
+                && !!statRes && Number(statRes.size) === size
+                && Math.abs(Number(statRes.mtimeMs) - targetMtimeMs) <= 2000,
+                {metaRes, statRes, targetMtimeMs});
+
+            const after = await kernelSyncFs.read(root, rel);
+            const afterText = new TextDecoder().decode(base64ToBytes(after.dataBase64));
+            rec("integration_content_preserved",
+                afterText === content && Number(after.size) === size,
+                {text: afterText, size: after.size});
+
+            const traversalErr = await errorOf(() => executeAgentOp("metadata", rootId, {rel: "../escape.txt", mtimeMs: targetMtimeMs}));
+            rec("integration_rejects_traversal", /参数无效/.test(traversalErr), traversalErr);
+        } catch (e: any) {
+            rec("integration_harness_exception", false, String(e?.message || e));
+        } finally {
+            try { await executeAgentOp("writeAbort", rootId, {rel}); } catch { /* 忽略 */ }
+            try { plugin.config.lanSyncTasks = rawTasksBackup; } catch { /* 忽略 */ }
+            configRestored = String(plugin.config.lanSyncTasks || "") === rawTasksBackup;
+            await deleteKernelTestPath(joinPath(root, rel));
+            await deleteKernelTestPath(root);
+            await new Promise(resolve => setTimeout(resolve, 120));
+            try {
+                await readDir(root);
+                cleanupOk = false;
+            } catch {
+                cleanupOk = true;
+            }
+        }
+        rec("integration_restores_config_and_cleanup",
+            configRestored && cleanupOk, `restored=${configRestored},removed=${cleanupOk}`);
+    }
+    return {skipped: false, integrationSkipped, checks, ok: checks.every(c => c.ok)};
 }
 

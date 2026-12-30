@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.850",
+        title: "设备隧道支持仅更新元数据快捷推送",
+        body: [
+            "参考 Syncthing 的元数据快捷更新思路：此前设备隧道（agent 共享根）不支持元数据更新 op，lanApplyMetadata 遇到本机服务端 agent 任务直接返回 null，/api/lan-sync/metadata 也没有 tryAgentRoute 分支，导致仅修改权限/属主/扩展属性/时间戳时只能回退完整推送整份文件",
+            "实现：新增 parseLanSyncAgentMetadataArgs 严格校验 mtime/权限位/属主/扩展属性参数；executeAgentOp 新增 metadata op，kernelSyncFs 与 sharedSyncFs 在 32MB 体积上限内按原字节重写同一文件应用 mtime（移动端不支持 POSIX 权限/属主/xattr，超过上限回退完整推送）；HTTP /api/lan-sync/metadata 在本机与 agent 根统一转发并推进根版本号，lanApplyMetadata 对 agent 任务走 forwardToAgent 并保留旧对端异常时回退完整推送",
+            "测试与范围：新增 lanSyncAgentMetadata0850ForTest 与 lanSyncAgentMetadata0850ForTestHook（9 项：参数校验、内核后端仅改 mtime 且内容体积不变、路径穿越拒绝、配置与测试文件清理），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.849",
         title: "局域网界面文案去除第三方品牌",
         body: [
