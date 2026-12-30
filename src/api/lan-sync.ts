@@ -13609,6 +13609,50 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.901 自检：主动发送扫描让出事件循环、顺序保持与定时取消及时生效。 */
+export async function lanSyncSendScanYield0901ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const caught = async (p: Promise<any>): Promise<any> => { try { await p; return null; } catch (e) { return e; } };
+    try {
+        const smallEntries: DirEntry[] = Array.from({length: 10}, (_, i) => ({name: `s${i}.txt`, isDir: false, size: 1, mtimeMs: 1}) as any);
+        const smallFiles: Array<{rel: string; path: string; size: number; mtimeMs: number}> = [];
+        const smallDirs: string[] = [];
+        await walkLanSendFiles("/small", "", smallFiles, undefined, undefined, async () => smallEntries, smallDirs);
+        add("small_dir_collects_all", smallFiles.length === 10 && smallFiles[0].rel === "s0.txt" && smallFiles[9].rel === "s9.txt" && smallDirs.length === 0, smallFiles.length);
+        const bigEntries: DirEntry[] = Array.from({length: 300}, (_, i) => ({name: `f${String(i).padStart(3, "0")}.txt`, isDir: false, size: 2, mtimeMs: 2}) as any);
+        const bigFiles: Array<{rel: string; path: string; size: number; mtimeMs: number}> = [];
+        let seenAtEnd = 0;
+        const timing = {fired: false};
+        const timer = setTimeout(() => { timing.fired = true; }, 0);
+        await walkLanSendFiles("/big", "", bigFiles, n => { if (n === 300) seenAtEnd++; }, undefined, async () => bigEntries, [], undefined, undefined);
+        clearTimeout(timer);
+        add("large_dir_collects_all", bigFiles.length === 300, bigFiles.length);
+        add("large_dir_order_preserved", bigFiles[0]?.rel === "f000.txt" && bigFiles[299]?.rel === "f299.txt");
+        add("event_loop_yields_during_large_scan", timing.fired === true && seenAtEnd === 1, {timerFiredAtEnd: timing.fired, seenAtEnd});
+        add("yield_constant_sane", LAN_SEND_SCAN_YIELD_EVERY >= 8 && LAN_SEND_SCAN_YIELD_EVERY <= 1024, LAN_SEND_SCAN_YIELD_EVERY);
+        const abortFiles: Array<{rel: string; path: string; size: number; mtimeMs: number}> = [];
+        const ctrl = new AbortController();
+        const abortTimer = setTimeout(() => ctrl.abort(), 0);
+        const abortErr = await caught(walkLanSendFiles("/big", "", abortFiles, undefined, undefined, async () => bigEntries, [], ctrl.signal, undefined));
+        clearTimeout(abortTimer);
+        add("abort_from_timer_stops_large_scan", isLanSendCancelledError(abortErr), {msg: String(abortErr?.message || "")});
+        add("abort_partial_scan_before_completion", abortFiles.length > 0 && abortFiles.length < 300, abortFiles.length);
+        let dirsRead = 0;
+        await walkLanSendFiles("/nested", "", [], undefined, undefined, async (d: string) => {
+            dirsRead++;
+            if (d === "/nested") return [{name: "sub", isDir: true} as any];
+            return [{name: "x.txt", isDir: false, size: 1, mtimeMs: 1} as any];
+        }, []);
+        add("nested_dirs_recurse_normally", dirsRead === 2);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.900 自检：主动发送读文件前后取消复查与异常优先级。 */
 export async function lanSyncSendReadCancel0900ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -19191,6 +19235,9 @@ export function lanSendFileMtimeMs(entry: any, fallbackNow = Date.now()): number
     return Number.isFinite(fallbackNow) && fallbackNow > 0 ? Math.floor(fallbackNow) : 0;
 }
 
+/** 0.6.901：主动发送目录扫描每隔多个条目让出一次事件循环，避免超大单目录扫描期间界面冻结、取消按钮无响应（与临时传送扫描一致）。 */
+export const LAN_SEND_SCAN_YIELD_EVERY = 64;
+
 /** 0.6.885：递归收集待发送文件与文件夹。单个子目录读取失败只记录错误并继续其他目录，不中断整次发送；读取失败的目录不会进入 outDirs。 */
 export async function walkLanSendFiles(
     dir: string,
@@ -19203,6 +19250,7 @@ export async function walkLanSendFiles(
     signal?: AbortSignal,
     onSymlink?: (rel: string, isDir: boolean) => void,
 ): Promise<void> {
+    let sinceYield = 0;
     const walk = async (curDir: string, curRelPrefix: string): Promise<boolean> => {
         throwIfLanSendAborted(signal);
         let entries: DirEntry[];
@@ -19214,6 +19262,12 @@ export async function walkLanSendFiles(
         }
         for (const e of entries || []) {
             throwIfLanSendAborted(signal);
+            sinceYield += 1;
+            if (sinceYield >= LAN_SEND_SCAN_YIELD_EVERY) {
+                sinceYield = 0;
+                await new Promise<void>(resolve => setTimeout(resolve, 0));
+                throwIfLanSendAborted(signal);
+            }
             if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
             const childPath = joinPath(curDir, e.name);
             const childRel = cleanSendRel(curRelPrefix ? `${curRelPrefix}/${e.name}` : e.name);

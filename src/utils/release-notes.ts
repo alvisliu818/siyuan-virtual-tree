@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.901",
+        title: "主动发送目录扫描定期让出事件循环",
+        body: [
+            "自审问题：临时传送扫描已按条目定期让出事件循环，但主动发送 walkLanSendFiles 在单个大目录内同步循环所有条目，扫描超大平铺目录时界面卡顿、取消按钮要等整目录扫完才响应",
+            "实现：新增 LAN_SEND_SCAN_YIELD_EVERY = 64；walkLanSendFiles 每处理 64 个条目让出一次事件循环（setTimeout 0），让出后再次检查取消信号",
+            "测试与范围：新增 lanSyncSendScanYield0901ForTest 与 lanSyncSendScanYield0901ForTestHook（8 项：小目录完整收集与无多余目录、大目录完整收集、顺序保持、扫描期间定时器能触发、让出常量范围、定时取消中止扫描、取消时只收集部分文件、嵌套目录正常递归），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.900",
         title: "主动发送读取文件前后复查取消信号",
         body: [
