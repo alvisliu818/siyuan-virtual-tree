@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.907",
+        title: "共享下载扫描同步上报跳过的符号链接",
+        body: [
+            "自审问题：0.6.903/0.6.905 的符号链接跳过清单只接入临时发送链路，共享下载扫描调用磁盘扫描时未传入清单，选中仅含符号链接的文件夹仍误报空文件夹暂不支持，混合目录开始共享后也不了解有内容被跳过",
+            "实现：startLanTempDownloadShare 扫描时传入 skippedSymlinks 收集清单；新增导出 lanTempShareSkippedField 统一构造可选快照字段，过滤空值并复制数组，内部共享状态与 LanTempDownloadShareSnapshot 均携带非空 skippedSymlinks；仅含符号链接时由 0.6.905 的明确错误提示接管",
+            "界面：开始共享下载成功提示追加已跳过 N 个符号链接，共享状态栏在存在跳过项时显示已跳过数量",
+            "测试与范围：新增 lanSyncShareSymlinkField0907ForTest 与对应 Hook（8 项：未定义/空数组不生字段、单条保留、数组复制隔离、非法项过滤、混合顺序保持、非数组安全、与完成文案后缀兼容），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.906",
         title: "测试连接未返回前修改地址时丢弃旧响应",
         body: [

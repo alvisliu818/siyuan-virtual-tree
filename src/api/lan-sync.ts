@@ -79,7 +79,7 @@ import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile, removeFile, mkdir as createKernelDir} from "./file";
 import {localHttp} from "./search-service";
-import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState, sanitizeLanTempRelPath, withLocalSendErrorMessage, lanTempEntryIsSymlink, lanTempSymlinkSkipLabel, lanTempCollectSymlinkSkip, lanTempSendSymlinkSkipSuffix, lanTempScanEmptyMessage} from "./lan-sync-temp";
+import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState, sanitizeLanTempRelPath, withLocalSendErrorMessage, lanTempEntryIsSymlink, lanTempSymlinkSkipLabel, lanTempCollectSymlinkSkip, lanTempSendSymlinkSkipSuffix, lanTempScanEmptyMessage, lanTempShareSkippedField} from "./lan-sync-temp";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, handleAgentUpgrade, sendAgentProgress, waitAgentWritable, type AgentEntry} from "./lan-sync-agent";
 import {readDaemonInfo} from "../utils/daemon-client";
@@ -13603,6 +13603,35 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
 
         const unknownOk = await resolveLanSendFreeCandidate("a.txt", new Set(), async () => null, () => "b.txt", true);
         add("unknown_with_ok_list_keeps_old_behavior", unknownOk === "a.txt");
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.907 自检：共享下载扫描跳过的符号链接清单字段构造。 */
+export async function lanSyncShareSymlinkField0907ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const emptyUndefined = lanTempShareSkippedField(undefined);
+        add("undefined_empty_object", Object.keys(emptyUndefined).length === 0, emptyUndefined);
+        const emptyArr = lanTempShareSkippedField([]);
+        add("empty_array_empty_object", Object.keys(emptyArr).length === 0 && !("skippedSymlinks" in emptyArr), emptyArr);
+        const one = lanTempShareSkippedField(["a: 符号链接已跳过"]);
+        add("single_entry_preserved", Array.isArray(one.skippedSymlinks) && one.skippedSymlinks.length === 1 && one.skippedSymlinks[0] === "a: 符号链接已跳过", one);
+        const src = ["a: 符号链接已跳过", "d: 符号链接已跳过（文件夹）"];
+        const copied = lanTempShareSkippedField(src);
+        src.push("late");
+        add("array_copied", copied.skippedSymlinks?.length === 2 && copied.skippedSymlinks[1] === "d: 符号链接已跳过（文件夹）", copied);
+        add("invalid_entries_filtered", lanTempShareSkippedField(["", "  ", null, 3, undefined]).skippedSymlinks === undefined, lanTempShareSkippedField(["", "  ", null, 3]));
+        const mixed = lanTempShareSkippedField(["", "x: 符号链接已跳过", null, "y: 符号链接已跳过"]);
+        add("mixed_order_kept", mixed.skippedSymlinks?.length === 2 && mixed.skippedSymlinks[0] === "x: 符号链接已跳过" && mixed.skippedSymlinks[1] === "y: 符号链接已跳过", mixed);
+        add("non_array_safe", Object.keys(lanTempShareSkippedField("oops")).length === 0 && Object.keys(lanTempShareSkippedField(null)).length === 0);
+        const snapshotSuffix = lanTempSendSymlinkSkipSuffix(lanTempShareSkippedField(["a: 符号链接已跳过"]));
+        add("suffix_compatible", snapshotSuffix === "，已跳过 1 个符号链接", snapshotSuffix);
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }

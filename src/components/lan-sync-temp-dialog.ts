@@ -2179,7 +2179,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         shareInfoEl.textContent = scanning
             ? `${shareScanMessage || "正在扫描共享文件…"}（点击「取消扫描」停止）`
             : snap
-                ? `共享中：${snap.fileCount} 个文件 · ${fmtSize(snap.totalBytes)}${snap.pinRequired ? " · 需要 PIN" : ""}${pendingDl > 0 ? ` · ${pendingDl} 个下载请求等待确认` : ""}${snap.autoAcceptDownloads ? " · 下载自动接受" : ""}（关闭窗口即停止）`
+                ? `共享中：${snap.fileCount} 个文件 · ${fmtSize(snap.totalBytes)}${snap.pinRequired ? " · 需要 PIN" : ""}${Array.isArray(snap.skippedSymlinks) && snap.skippedSymlinks.length ? ` · 已跳过 ${snap.skippedSymlinks.length} 个符号链接` : ""}${pendingDl > 0 ? ` · ${pendingDl} 个下载请求等待确认` : ""}${snap.autoAcceptDownloads ? " · 下载自动接受" : ""}（关闭窗口即停止）`
                 : "未共享下载";
         syncWebShareControls();
         renderWebDownloadRequests(true);
@@ -3459,7 +3459,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             });
             refreshLanDiscovery();
             if (!closed) renderShareControls();
-            showMessage(`已开始共享下载：${snap.fileCount} 个文件（${fmtSize(snap.totalBytes)}）${snap.pinRequired ? `，对端拉取需填写${lanTempWebShareHasIndependentPin(plugin) ? "网页互传独立 PIN" : "接收 PIN"}` : ""}`, 4000, "info");
+            showMessage(`已开始共享下载：${snap.fileCount} 个文件（${fmtSize(snap.totalBytes)}）${lanTempSendSymlinkSkipSuffix(snap)}${snap.pinRequired ? `，对端拉取需填写${lanTempWebShareHasIndependentPin(plugin) ? "网页互传独立 PIN" : "接收 PIN"}` : ""}`, 4000, "info");
         } catch (e) {
             if ((e as any)?.name === "AbortError") {
                 showMessage("已取消共享下载扫描", 3000, "info");

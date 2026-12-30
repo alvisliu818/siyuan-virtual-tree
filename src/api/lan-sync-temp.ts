@@ -3189,6 +3189,8 @@ export interface LanTempDownloadShareSnapshot {
     pendingDownloads?: number;
     acceptedDownloads?: number;
     autoAcceptDownloads?: boolean;
+    /** 0.6.907：共享下载扫描时跳过的符号链接清单（仅本地磁盘路径扫描产生） */
+    skippedSymlinks?: string[];
 }
 
 interface LanTempWebDownloadRequestInternal extends LanTempWebDownloadRequestView {
@@ -3202,6 +3204,8 @@ interface LanTempDownloadShareInternal {
     files: Array<LanTempDownloadFileView & {absPath: string; mtimeMs: number; atimeMs?: number; mtimeNs?: string; atimeNs?: string}>;
     /** 开始共享时每个选中桌面路径的真实根；读取分块前复核，移动端共享存储为空（参考 Syncthing os.Root 根约束） */
     allowedRoots: string[];
+    /** 0.6.907：共享下载扫描跳过的符号链接说明 */
+    skippedSymlinks?: string[];
 }
 
 interface LanTempDownloadSession {
@@ -3338,6 +3342,7 @@ function downloadShareSnapshot(rt: LanTempDownloadRuntime): LanTempDownloadShare
         pendingDownloads,
         acceptedDownloads,
         autoAcceptDownloads: rt.autoAccept === true,
+        ...(Array.isArray(share.skippedSymlinks) && share.skippedSymlinks.length ? {skippedSymlinks: share.skippedSymlinks.slice()} : {}),
     };
 }
 
@@ -3529,7 +3534,8 @@ export async function startLanTempDownloadShare(plugin: any, paths: string[], op
     const allowedRoots = await lanTempBuildShareAllowedRootsAsync(cleanPaths);
     // 0.6.738：解析真实共享根 await 后立即复查取消，避免已取消任务继续扫描/复核文件。
     checkAbort(opts?.signal);
-    const scanned = await scanTempSendPaths(cleanPaths, opts?.onProgress, opts?.signal);
+    const skippedSymlinks: string[] = [];
+    const scanned = await scanTempSendPaths(cleanPaths, opts?.onProgress, opts?.signal, skippedSymlinks);
     checkAbort(opts?.signal);
     const files: Array<LanTempDownloadFileView & {absPath: string; mtimeMs: number; atimeMs?: number; mtimeNs?: string; atimeNs?: string}> = scanned.map((item, i) => ({
         id: `d${i}`,
@@ -3568,6 +3574,7 @@ export async function startLanTempDownloadShare(plugin: any, paths: string[], op
         pinRequired: lanTempWebSharePinRequired(plugin),
         files,
         allowedRoots,
+        ...lanTempShareSkippedField(skippedSymlinks),
     };
     recordLanVerbose("server", `开始共享下载：${files.length} 个文件`, {totalBytes, pinRequired: rt.share.pinRequired, autoAcceptDownloads: rt.autoAccept});
     return downloadShareSnapshot(rt)!;
@@ -24186,6 +24193,12 @@ export function lanTempCollectSymlinkSkip(list: string[] | undefined, rel: strin
     if (!Array.isArray(list)) return false;
     list.push(lanTempSymlinkSkipLabel(rel, isDir));
     return true;
+}
+
+/** 0.6.907：把共享下载扫描收集到的符号链接跳过清单转为可选快照字段；无有效条目时不产生该字段并复制数组避免外部修改。 */
+export function lanTempShareSkippedField(skippedSymlinks: unknown): {skippedSymlinks?: string[]} {
+    const list = Array.isArray(skippedSymlinks) ? skippedSymlinks.filter((x: any) => typeof x === "string" && x.trim()) : [];
+    return list.length ? {skippedSymlinks: list.slice()} : {};
 }
 
 /** 0.6.905：扫描结果为空但确实跳过了符号链接时给出明确原因，而不是误报为空文件夹暂不支持。 */
