@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.878",
+        title: "局域网同步协议路径穿越校验按段判断",
+        body: [
+            "自审问题：局域网同步服务端多个接口（blocks、stat、read-bin、read、write-bin、metadata、write、upload-status、delete）、设备隧道执行器以及加密目录索引归一化都直接用 rel.includes(\\\"..\\\") 判断路径穿越，任何文件名含连续两个点的合法文件（如 report..md、notes..、a/version..1/file..txt）会被 400/协议错误拒绝或被加密索引丢弃，导致同步失败或文件不可见；同时单独的 . 路径段未被拦截",
+            "实现：新增并导出 lanSyncRelHasTraversal(rel)，先把反斜杠规范为 / 再按段判断是否等于 . 或 ..；上述 12 处校验全部改为调用该函数，真实路径越界仍由既有 lanSyncGuardNative* 根路径守卫负责，合法连续点号文件名与点开头名称恢复正常通行",
+            "测试与范围：新增 lanSyncRelTraversal0878ForTest 与 lanSyncRelTraversal0878ForTestHook（8 项：拒绝单独与嵌套 ..、拒绝 . 路径段、拒绝反斜杠穿越、允许合法双点/三点文件名、允许点开头名称与隐藏目录、允许普通与含空格路径、空路径与字面 %2e%2e 不视为穿越、URL 形式与相对形式判断一致），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.877",
         title: "局域网主动发送路径穿越检查按段判断",
         body: [

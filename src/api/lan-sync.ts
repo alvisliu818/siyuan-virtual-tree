@@ -2055,6 +2055,12 @@ function isValidSyncRelPath(rel: string): boolean {
     return !s.split(/[\\/]/).some(part => !part || part === "..");
 }
 
+/** 同步相对路径是否含 . 或 .. 路径段（按段判断，兼容 report..md、notes.. 等合法连续点号文件名；正反斜杠都按分隔符处理）。 */
+export function lanSyncRelHasTraversal(rel: string): boolean {
+    const s = String(rel || "").replace(/\\/g, "/");
+    return s.split("/").some(seg => seg === "." || seg === "..");
+}
+
 const WINDOWS_INVALID_FILENAME_CHARS = /[\x00-\x1f<>:"|?*]/;
 const WINDOWS_RESERVED_NAME_PART = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
 
@@ -12846,6 +12852,62 @@ export function lanSendRelTraversal0877ForTest(): {ok: boolean; checks: Array<{n
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.878 自检：同步协议接口与加密索引的路径穿越校验统一按段判断，避免拒绝合法连续点号文件名。 */
+export function lanSyncRelTraversal0878ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        add("rejects_exact_and_nested_dotdot",
+            lanSyncRelHasTraversal("..") === true
+            && lanSyncRelHasTraversal("../secret") === true
+            && lanSyncRelHasTraversal("a/../b") === true
+            && lanSyncRelHasTraversal("a/..") === true);
+
+        add("rejects_dot_segments",
+            lanSyncRelHasTraversal(".") === true
+            && lanSyncRelHasTraversal("./a") === true
+            && lanSyncRelHasTraversal("a/./b") === true);
+
+        add("rejects_backslash_traversal",
+            lanSyncRelHasTraversal("a\\..\\b") === true
+            && lanSyncRelHasTraversal("..\\x") === true
+            && lanSyncRelHasTraversal("a\\.\\b") === true);
+
+        add("allows_legitimate_double_dot_filenames",
+            lanSyncRelHasTraversal("report..md") === false
+            && lanSyncRelHasTraversal("notes..") === false
+            && lanSyncRelHasTraversal("a/version..1/file..txt") === false
+            && lanSyncRelHasTraversal("a/.../b") === false);
+
+        add("allows_dot_prefixed_names",
+            lanSyncRelHasTraversal(".env") === false
+            && lanSyncRelHasTraversal("..config") === false
+            && lanSyncRelHasTraversal(".hidden/file.txt") === false
+            && lanSyncRelHasTraversal("dir/..hidden") === false);
+
+        add("allows_ordinary_and_spaced_paths",
+            lanSyncRelHasTraversal("docs/my report.md") === false
+            && lanSyncRelHasTraversal("docs/a.md") === false
+            && lanSyncRelHasTraversal("a/.. /b") === false);
+
+        add("empty_and_literal_encoded_paths_are_not_traversal",
+            lanSyncRelHasTraversal("") === false
+            && lanSyncRelHasTraversal("a/%2e%2e/b") === false
+            && lanSyncRelHasTraversal("a/b..c/d") === false);
+
+        add("traversal_detection_is_consistent_for_url_and_relative_forms",
+            lanSyncRelHasTraversal("/a/../b") === true
+            && lanSyncRelHasTraversal("a/./b/") === true
+            && lanSyncRelHasTraversal("a/b/") === false
+            && lanSyncRelHasTraversal("/a/b..c") === false);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
@@ -14324,7 +14386,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         const blocksRel = query.get("path") || "";
         if (await tryAgentRoute("blocks", blocksRootId, {rel: blocksRel})) return;
         const blocksAbs = await findRoot(blocksRootId);
-        if (!blocksAbs || !blocksRel || blocksRel.includes("..")) {
+        if (!blocksAbs || !blocksRel || lanSyncRelHasTraversal(blocksRel)) {
             json(res, 400, {error: "参数无效"});
             return;
         }
@@ -14382,7 +14444,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         if (await tryAgentRoute("stat", query.get("rootId") || "", {rel: query.get("path") || ""})) return;
         const abs = await findRoot(query.get("rootId") || "");
         const rel = query.get("path") || "";
-        if (!abs || !rel || rel.includes("..")) {
+        if (!abs || !rel || lanSyncRelHasTraversal(rel)) {
             json(res, 400, {error: "参数无效"});
             return;
         }
@@ -14426,7 +14488,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         }
         const abs = await findRoot(query.get("rootId") || "");
         const rel = query.get("path") || "";
-        if (!abs || !rel || rel.includes("..")) {
+        if (!abs || !rel || lanSyncRelHasTraversal(rel)) {
             json(res, 400, {error: "参数无效"});
             return;
         }
@@ -14519,7 +14581,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 json(res, 400, {error: "对端插件版本过旧,不支持设备隧道分片读取,请升级对端插件"});
                 return;
             }
-            if (!rel || rel.includes("..")) {
+            if (!rel || lanSyncRelHasTraversal(rel)) {
                 json(res, 400, {error: "参数无效"});
                 return;
             }
@@ -14558,7 +14620,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         }
         if (await tryAgentRoute("read", rootId, {rel})) return;
         const abs = await findRoot(rootId);
-        if (!abs || !rel || rel.includes("..")) {
+        if (!abs || !rel || lanSyncRelHasTraversal(rel)) {
             json(res, 400, {error: "参数无效"});
             return;
         }
@@ -14703,7 +14765,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const abs = await findRoot(rootId);
             const rel = query.get("path") || "";
             const total = Number(query.get("total")) || 0;
-            if (!abs || !rel || rel.includes("..") || !Number.isFinite(total) || total <= 0 || total > MAX_FILE_BYTES) {
+            if (!abs || !rel || lanSyncRelHasTraversal(rel) || !Number.isFinite(total) || total <= 0 || total > MAX_FILE_BYTES) {
                 json(res, 400, {error: "参数无效"});
                 return;
             }
@@ -14833,7 +14895,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             }
             const metaRootId = String(body.rootId || "");
             const rel = String(body.path || "");
-            if (!metaRootId || !rel || rel.includes("..")) {
+            if (!metaRootId || !rel || lanSyncRelHasTraversal(rel)) {
                 json(res, 400, {error: "参数无效"});
                 return;
             }
@@ -14916,7 +14978,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             })) return;
             const abs = await findRoot(String(body.rootId || ""));
             const rel = String(body.path || "");
-            if (!abs || !rel || rel.includes("..")) {
+            if (!abs || !rel || lanSyncRelHasTraversal(rel)) {
                 json(res, 400, {error: "参数无效"});
                 return;
             }
@@ -15077,7 +15139,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     if (pathname === "/api/lan-sync/upload-status" && req.method === "GET") {
         const abs = await findRoot(query.get("rootId") || "");
         const rel = query.get("path") || "";
-        if (!abs || !rel || rel.includes("..")) {
+        if (!abs || !rel || lanSyncRelHasTraversal(rel)) {
             json(res, 400, {error: "参数无效"});
             return;
         }
@@ -15115,7 +15177,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             if (await tryAgentRoute("delete", String(body.rootId || ""), {rel: String(body.path || "")})) return;
             const abs = await findRoot(String(body.rootId || ""));
             const rel = String(body.path || "");
-            if (!abs || !rel || rel.includes("..")) {
+            if (!abs || !rel || lanSyncRelHasTraversal(rel)) {
                 json(res, 400, {error: "参数无效"});
                 return;
             }
@@ -19754,7 +19816,7 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
         return readAgentScanState();
     }
     rel = String(args?.rel || "");
-    if (!rel || rel.includes("..")) throw lanSyncProtocolError("参数无效");
+    if (!rel || lanSyncRelHasTraversal(rel)) throw lanSyncProtocolError("参数无效");
     // 0.6.850：仅更新元数据（内容相同，只改 mtime / 支持平台上的权限/属主/扩展属性），
     // 设备隧道对端无需重新传输整份文件内容；移动端内核/共享存储桥通过同字节重写应用 mtime。
     if (op === "metadata") {
@@ -27300,7 +27362,7 @@ function normalizeLanFolderEncIndex(raw: any): LanFolderEncIndex {
     const files: Record<string, LanFolderEncIndexEntry> = {};
     const src = raw && typeof raw === "object" && raw.files && typeof raw.files === "object" ? raw.files : {};
     for (const [rel, rawEntry] of Object.entries(src)) {
-        if (!rel || rel.includes("..") || rel.startsWith("/") || rel.includes("\\")) continue;
+        if (!rel || lanSyncRelHasTraversal(rel) || rel.startsWith("/") || rel.includes("\\")) continue;
         const e = rawEntry as any;
         if (!e || typeof e !== "object") continue;
         const size = Math.max(0, Math.floor(Number(e.size) || 0));
