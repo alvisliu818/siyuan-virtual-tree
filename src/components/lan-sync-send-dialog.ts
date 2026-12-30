@@ -36,6 +36,45 @@ export interface LanSendDialogOptions {
     isDir?: boolean;
 }
 
+/** 0.6.953：发送弹窗存活且已挂载时允许异步 UI 写回。 */
+export function lanSendUiApplies(alive: boolean, connected: boolean): boolean {
+    return alive === true && connected === true;
+}
+
+/** 0.6.953：发送进度仅在弹窗存活时更新 DOM。 */
+export function lanSendProgressApplies(alive: boolean): boolean {
+    return alive === true;
+}
+
+/** 0.6.953：发送结果提示仅在弹窗存活时执行，成功/取消为 info，失败为 error。 */
+export function lanSendResultFeedbackAction(alive: boolean, outcome: "ok" | "cancelled" | "error"): {show: boolean; level: "info" | "error" | null} {
+    if (alive !== true) return {show: false, level: null};
+    return {show: true, level: outcome === "error" ? "error" : "info"};
+}
+
+/** 0.6.953：测试连接结果仅在弹窗存活且请求仍适用时写入共享根并提示。 */
+export function lanSendPingApplyAction(alive: boolean, stillApplies: boolean): boolean {
+    return alive === true && stillApplies === true;
+}
+
+/** 测试用：0.6.953 发送文件弹窗生命周期与异步结果门控（8 项）。 */
+export function lanSendDialogLifecycle0953ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const ok = lanSendResultFeedbackAction(true, "ok");
+    const cancel = lanSendResultFeedbackAction(true, "cancelled");
+    const err = lanSendResultFeedbackAction(true, "error");
+    const checks = [
+        {name: "发送弹窗存活且挂载时允许写回", pass: lanSendUiApplies(true, true) === true},
+        {name: "发送弹窗关闭或脱离文档后写回跳过", pass: lanSendUiApplies(false, true) === false && lanSendUiApplies(true, false) === false},
+        {name: "发送进度在弹窗存活时允许更新", pass: lanSendProgressApplies(true) === true},
+        {name: "发送进度在弹窗关闭后跳过", pass: lanSendProgressApplies(false) === false},
+        {name: "发送成功存活提示 info 且关闭后静默", pass: ok.show === true && ok.level === "info" && lanSendResultFeedbackAction(false, "ok").show === false && lanSendResultFeedbackAction(false, "ok").level === null},
+        {name: "发送取消存活提示 info 且关闭后静默", pass: cancel.show === true && cancel.level === "info" && lanSendResultFeedbackAction(false, "cancelled").show === false && lanSendResultFeedbackAction(false, "cancelled").level === null},
+        {name: "发送失败存活提示 error 且关闭后静默", pass: err.show === true && err.level === "error" && lanSendResultFeedbackAction(false, "error").show === false && lanSendResultFeedbackAction(false, "error").level === null},
+        {name: "测试连接仅在存活且请求适用时写回并提示", pass: lanSendPingApplyAction(true, true) === true && lanSendPingApplyAction(true, false) === false && lanSendPingApplyAction(false, true) === false && lanSendPingApplyAction(false, false) === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendDialogOptions = {}): Dialog {
     const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
     const taskOptions = tasks.map(t =>
@@ -119,12 +158,21 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
     const busyEditableControls = [targetSel, urlEl, tokenEl, rootEl, encryptEl, pathEl, remoteDirEl, pingBtn, importBtn, pickFileBtn, pickDirBtn];
     let busy = false;
     let sendAbort: AbortController | null = null;
+    let closed = false;
+    const alive = (): boolean => !closed && !!dialog.element?.isConnected;
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
+        originalDestroy();
+    };
     // 0.6.906/0.6.908：测试连接请求序号与在途状态；地址/令牌变化后旧请求作废并立即恢复按钮，可马上重新测试新目标。
     const pingState = createLanSendPingState();
     destroyTeardown = (): void => {
         lanSendDialogTeardown(sendAbort, pingState);
     };
     const unlockPingButton = (): void => {
+        if (!lanSendUiApplies(alive(), !!dialog.element?.isConnected)) return;
         pingBtn.textContent = "测试连接";
         pingBtn.disabled = busy;
     };
@@ -159,7 +207,7 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
 
     const pick = async (properties: Array<"openFile" | "openDirectory">): Promise<void> => {
         const p = await showOpenDialog({properties, title: properties[0] === "openDirectory" ? "选择要发送的文件夹" : "选择要发送的文件"});
-        if (p) pathEl.value = p;
+        if (p && lanSendUiApplies(alive(), !!dialog.element?.isConnected)) pathEl.value = p;
     };
     pickFileBtn.addEventListener("click", () => void pick(["openFile"]));
     pickDirBtn.addEventListener("click", () => void pick(["openDirectory"]));
@@ -185,12 +233,13 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
                 id: "__send_probe__", name: "发送探针", localRoot: "", remoteUrl: reqUrl.replace(/\/+$/, ""),
                 remoteRootId: "", remoteToken: reqToken, direction: "push", includeRules: "", excludeRules: "",
             }, 8000, pingCtrl.signal);
-            if (!lanSendPingStillApplies({seq: mySeq, url: reqUrl, token: reqToken}, {seq: pingState.reqSeq, url: urlEl.value, token: tokenEl.value})) return;
+            const stillApplies = lanSendPingStillApplies({seq: mySeq, url: reqUrl, token: reqToken}, {seq: pingState.reqSeq, url: urlEl.value, token: tokenEl.value});
+            if (!lanSendPingApplyAction(alive(), stillApplies)) return;
             rootEl.innerHTML = (ping.roots || []).map(r =>
                 `<option value="${esc(r.id)}">${esc(r.name || r.id)} (${esc(r.id)})</option>`).join("") || `<option value="">对端没有共享根</option>`;
             showMessage(`已连接:${ping.device || "对端"} · ${(ping.roots || []).length} 个共享根`, 3000, "info");
         } catch (e) {
-            if (mySeq !== pingState.reqSeq) return;
+            if (!alive() || !lanSendPingApplyAction(alive(), mySeq === pingState.reqSeq)) return;
             resetLanSendRootSelect(rootEl, "failed");
             showMessage(`连接失败:${(e as Error)?.message || e}`, 5000, "error");
         } finally {
@@ -271,10 +320,12 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
         resultEl.innerHTML = "";
         try {
             const result = await lanSendLocalPath(target as any, localPath, remoteDirEl.value.trim(), p => {
+                if (!lanSendProgressApplies(alive())) return;
                 const pct = p.bytesTotal > 0 ? Math.min(100, Math.round(p.bytesDone / p.bytesTotal * 100)) : 0;
                 progressEl.innerHTML = `<div class="syfe-lansend__bar"><i style="width:${pct}%"></i></div>
                     <div class="syfe-lansend__msg">${esc(p.message)}${p.bytesTotal ? ` · ${pct}%` : ""}</div>`;
             }, ctrl.signal);
+            if (!lanSendUiApplies(alive(), !!dialog.element?.isConnected)) return;
             const sent = result.sent.slice(0, 30);
             const folderList = Array.isArray(result.folders) ? result.folders : [];
             const folderCount = folderList.length;
@@ -283,20 +334,26 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
             resultEl.innerHTML = `<div class="syfe-lansend__ok">${summary}</div>
                 <div class="syfe-lansend__sent">${sent.map(p => `<div title="${esc(p)}">${esc(p)}</div>`).join("")}${result.sent.length > sent.length ? `<div>… 共 ${result.sent.length} 个</div>` : ""}${shownFolders.map(p => `<div title="${esc(p)}">${esc(p)}/</div>`).join("")}${folderCount > shownFolders.length ? `<div>… 共 ${folderCount} 个文件夹</div>` : ""}</div>
                 ${result.skipped.length ? `<div class="syfe-lansend__skipped">${result.skipped.slice(0, 10).map(s => `<div>${esc(s)}</div>`).join("")}${result.skipped.length > 10 ? `<div>… 共 ${result.skipped.length} 个</div>` : ""}</div>` : ""}`;
-            showMessage(`发送完成：${summary.replace(/^已发送 /, "")}`, 4000, "info");
+            const feedback = lanSendResultFeedbackAction(alive(), "ok");
+            if (feedback.show) showMessage(`发送完成：${summary.replace(/^已发送 /, "")}`, 4000, feedback.level || "info");
         } catch (e) {
+            if (!lanSendUiApplies(alive(), !!dialog.element?.isConnected)) return;
             const msg = String((e as Error)?.message || e);
             if (isLanSendCancelledError(e)) {
                 resultEl.innerHTML = `<div class="syfe-lansend__err">${esc(msg)}（已发送完成的文件与新建文件夹会保留在对端）</div>`;
-                showMessage(msg, 3000, "info");
+                const feedback = lanSendResultFeedbackAction(alive(), "cancelled");
+                if (feedback.show) showMessage(msg, 3000, feedback.level || "info");
             } else {
                 resultEl.innerHTML = `<div class="syfe-lansend__err">发送失败:${esc(msg)}</div>`;
-                showMessage(`发送失败:${msg}`, 6000, "error");
+                const feedback = lanSendResultFeedbackAction(alive(), "error");
+                if (feedback.show) showMessage(`发送失败:${msg}`, 6000, feedback.level || "error");
             }
         } finally {
             if (sendAbort === ctrl) sendAbort = null;
             busy = false;
-            applyLanSendBusyState(false, {editable: busyEditableControls, runBtn, cancelBtn});
+            if (lanSendUiApplies(alive(), !!dialog.element?.isConnected)) {
+                applyLanSendBusyState(false, {editable: busyEditableControls, runBtn, cancelBtn});
+            }
         }
     });
     return attachDialogHost(plugin, dialog, "lanSend", "发送文件 / 文件夹到局域网设备");

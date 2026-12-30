@@ -470,7 +470,7 @@ import {lanPendingDismissUi0629ForTest, openLanSyncPendingDialog} from "./compon
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {createLanTransferDockConfig, lanTransferReceiveDirUi0706ForTest, lanTransferScanCancel0705ForTest, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
 import {buildLanFavoritePrefillFromPeer, createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanDeviceDiscoveryDialogWithFavorites, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
-import {openLanSendDialog} from "./components/lan-sync-send-dialog";
+import {lanSendDialogLifecycle0953ForTest, openLanSendDialog} from "./components/lan-sync-send-dialog";
 import {formatLanTempHistoryInfoRows, installLanTempAutoOpenPromptListener, disposeLanTempAutoOpenPromptListener, lanCannotOpenLifecycle0943ForTest, lanTempCopyLifecycle0944ForTest, lanTempDestDialogFallback0707ForTest, lanTempDestDialogLifecycle0942ForTest, lanTempDialogLifecycle0945ForTest, lanTempIdentityLifecycle0938ForTest, lanTempMainDialogLifecycle0946ForTest, lanTempOpenFileLifecycle0935ForTest, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempIdentityDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempIdentityDialogSnapshot, readLanTempNoticeDialogSnapshot, replaceHtmlPreservingScroll, resolveLanDropFilePaths, setLanTempPickerOverrideForTest} from "./components/lan-sync-temp-dialog";
 import {buildLanNetworkInterfacesPreviewForTest, buildLanTroubleshootReport, buildLanTroubleshootReportAsync, lanDebugDialogLifecycle0941ForTest, lanNicDialogLifecycle0940ForTest, lanTroubleshootLifecycle0939ForTest, openLanNetworkInterfacesDialog, openLanTroubleshootDialog, readLanNetworkInterfacesDialogSnapshot, readLanTroubleshootDialogSnapshot, openLanTransferDebugDialog, readLanTransferDebugDialogSnapshot} from "./components/lan-network-troubleshoot-dialog";
 import {
@@ -16155,6 +16155,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.952 二维码/放大/设备 ID/身份验证弹窗生命周期与复制反馈门控。 */
     async lanPairDialogLifecycle0952ForTestHook(): Promise<any> {
         const h = lanPairDialogLifecycle0952ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.953 发送文件弹窗生命周期与异步结果门控。 */
+    async lanSendDialogLifecycle0953ForTestHook(): Promise<any> {
+        const h = lanSendDialogLifecycle0953ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

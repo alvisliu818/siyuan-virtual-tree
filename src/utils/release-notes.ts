@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.953",
+        title: "发送文件弹窗生命周期与异步结果门控",
+        body: [
+            "自审问题：发送文件弹窗缺少销毁标记，用户通过 ESC、右上角或标签页关闭时虽会中止发送，但在途进度回调、发送成功/取消/失败结果写回、finally 按钮状态恢复仍会操作已销毁 DOM 并弹提示；测试连接与文件选择异步返回也缺少存活门控",
+            "实现：新增 lanSendUiApplies、lanSendProgressApplies、lanSendResultFeedbackAction、lanSendPingApplyAction；弹窗包装 dialog.destroy 标记关闭且重复销毁幂等，发送进度、成功/取消/失败结果与按钮恢复按存活且已挂载门控，测试连接仅存活且请求仍适用时写入共享根并提示，文件选择结果仅存活时回填路径",
+            "行为：弹窗存活时发送进度、取消发送、结果列表与提示、测试连接与文件/文件夹选择保持不变；关闭后后台发送仍按既有 teardown 中止，迟到回调不写 DOM、不弹提示；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanSendDialogLifecycle0953ForTest 与对应 Hook（8 项：存活且挂载允许写回、关闭或脱离文档跳过写回、进度存活更新/关闭跳过、成功/取消提示 info 及关闭静默、失败提示 error 及关闭静默、测试连接仅存活且适用时写回），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.952",
         title: "二维码与设备验证弹窗生命周期门控",
         body: [
