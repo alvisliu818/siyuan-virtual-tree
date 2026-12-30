@@ -12087,6 +12087,62 @@ export function lanSyncConflictBinaryContent0862ForTest(): {ok: boolean; checks:
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.863 自检：冲突文本合并识别并保留 CR-only（经典 Mac）换行符风格。 */
+export function lanSyncConflictCrEol0863ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const choicesRemote = (m: any) => m.hunks.map((h: any) => h.type === "change" ? "remote" : "local");
+    const choicesLocal = (m: any) => m.hunks.map(() => "local");
+    try {
+        const mCr = buildConflictMergeModel("a\rb\r", "a\nB\n");
+        add("detects_local_cr_eol", mCr.eol === "\r" && mCr.hunks.every((h: any) => [...h.left, ...h.right].every((l: any) => !String(l).includes("\r"))),
+            {eol: mCr.eol});
+
+        add("local_cr_preferred_over_remote_lf", mCr.eol === "\r" && mergeConflictModel(mCr, choicesLocal(mCr)) === "a\rb\r",
+            {merged: JSON.stringify(mergeConflictModel(mCr, choicesLocal(mCr)))});
+
+        const mCrRemote = buildConflictMergeModel("a\nb\n", "a\rB\r");
+        add("local_lf_preferred_over_remote_cr", mCrRemote.eol === "\n" && mergeConflictModel(mCrRemote, choicesRemote(mCrRemote)) === "a\nB\n",
+            {eol: mCrRemote.eol, merged: JSON.stringify(mergeConflictModel(mCrRemote, choicesRemote(mCrRemote)))});
+
+        const mFallbackCr = buildConflictMergeModel("abc", "a\rB\r");
+        add("local_no_newline_falls_back_to_remote_cr",
+            mFallbackCr.eol === "\r" && mergeConflictModel(mFallbackCr, choicesLocal(mFallbackCr)) === "abc",
+            {eol: mFallbackCr.eol, local: JSON.stringify(mergeConflictModel(mFallbackCr, choicesLocal(mFallbackCr)))});
+
+        const mMixed = buildConflictMergeModel("a\r\nb\rc\r\n", "a\nb\nC\n");
+        const mergedMixed = mergeConflictModel(mMixed, choicesLocal(mMixed));
+        add("crlf_still_takes_priority_in_mixed_input",
+            mMixed.eol === "\r\n" && mergedMixed === "a\r\nb\r\nc\r\n" && !/(^|[^\r])\n/.test(mergedMixed),
+            {eol: mMixed.eol, merged: JSON.stringify(mergedMixed)});
+
+        const mergedRemoteCr = mergeConflictModel(mCr, choicesRemote(mCr));
+        add("merge_preserves_cr_when_remote_chosen",
+            mergedRemoteCr === "a\rB\r" && !mergedRemoteCr.includes("\n"),
+            {merged: JSON.stringify(mergedRemoteCr)});
+
+        const mCrNoTrailing = buildConflictMergeModel("x\ry", "x\rY");
+        add("merge_preserves_cr_without_trailing_newline",
+            mCrNoTrailing.eol === "\r" && mergeConflictModel(mCrNoTrailing, choicesRemote(mCrNoTrailing)) === "x\rY",
+            {merged: JSON.stringify(mergeConflictModel(mCrNoTrailing, choicesRemote(mCrNoTrailing)))});
+
+        const truncated = buildConflictMergeModel("a\rb\r", "a\nB\n", 1);
+        const manualNoEol = mergeConflictModel({
+            hunks: [{type: "change", left: ["a"], right: ["A"]}],
+            truncated: false, changeCount: 1, localTotalLines: 1, remoteTotalLines: 1,
+        } as any, ["remote"]);
+        add("truncated_keeps_cr_and_manual_model_defaults_lf",
+            truncated.truncated === true && truncated.eol === "\r"
+            && manualNoEol === "A" && !manualNoEol.includes("\r"),
+            {truncatedEol: truncated.eol, manual: JSON.stringify(manualNoEol)});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();

@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.863",
+        title: "局域网同步冲突文本合并保留 CR 换行符风格",
+        body: [
+            "自审问题：冲突合并的换行符风格只区分 CRLF 与 LF，经典 Mac 使用 CR-only 的文本在读写时被归一化为 LF 且模型 eol 记为 LF，保存后会把整文件行尾静默改成 LF",
+            "实现：ConflictMergeEol 扩展为 \\r\\n / \\n / \\r；detectConflictMergeEol 按 CRLF 优先、其次单独 CR、最后 LF 的顺序识别（本地原文件优先，本地无换行时参考冲突副本）；归一化仍把 CRLF/CR/LF 统一成 LF 参与比较，mergeConflictModel 按模型 eol 恢复 CR-only 拼回结果并保留末尾换行/无末尾换行状态，截断模型保留 eol，旧/手工模型默认 LF",
+            "测试与范围：新增 lanSyncConflictCrEol0863ForTest 与 lanSyncConflictCrEol0863ForTestHook（8 项：识别本地 CR-only 且行文本无 CR、本地 CR 优先于远端 LF、本地 LF 优先于远端 CR、本地无换行时回退远端 CR、混合输入中 CRLF 仍优先且输出无裸 LF、选择副本/本地保留 CR、无末尾换行的 CR 保持、截断模型保留 CR 且手工模型默认 LF），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.862",
         title: "局域网同步冲突合并按内容识别含 NUL 字节的伪文本",
         body: [

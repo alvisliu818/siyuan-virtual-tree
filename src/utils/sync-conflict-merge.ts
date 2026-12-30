@@ -11,7 +11,7 @@ export interface ConflictMergeHunk {
     right: string[];
 }
 
-export type ConflictMergeEol = "\r\n" | "\n";
+export type ConflictMergeEol = "\r\n" | "\n" | "\r";
 
 export interface ConflictMergeModel {
     hunks: ConflictMergeHunk[];
@@ -46,7 +46,8 @@ function hasUtf8BomText(text: string): boolean {
 function detectConflictMergeEol(text: string): ConflictMergeEol | "" {
     const s = String(text ?? "");
     if (/\r\n/.test(s)) return "\r\n";
-    if (/[\r\n]/.test(s)) return "\n";
+    if (/\r/.test(s)) return "\r";
+    if (/\n/.test(s)) return "\n";
     return "";
 }
 
@@ -319,7 +320,7 @@ export function mergeConflictModel(
             out.push(...hunk.right);
         }
     }
-    const eol = model.eol === "\r\n" ? "\r\n" : "\n";
+    const eol = model.eol === "\r\n" ? "\r\n" : model.eol === "\r" ? "\r" : "\n";
     const merged = out.join(eol);
     return model.bom === true ? `\uFEFF${merged.replace(/^\uFEFF/, "")}` : merged;
 }
