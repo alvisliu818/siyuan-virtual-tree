@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.886",
+        title: "局域网主动发送仅显式创建空目录并修正文件全失败仍报成功",
+        body: [
+            "自审问题：0.6.885 发送文件夹时会对全部目录（包括含文件的父目录）显式调用 mkdir，向没有 /api/lan-sync/mkdir 的旧对端发送普通文件夹会为每个目录写入 skipped 噪音；同时文件全部发送失败但空目录已创建时，因最终判定只要 folders 非空就返回成功，会误报「已发送 0 个文件、新建 N 个文件夹」",
+            "实现：新增 collectLanSendEmptyDirs 从目录列表里筛出真正不含文件的空目录子树（含文件的父目录交给写文件自动创建）；lanSendLocalPath 有源文件时仅对这些空目录调用 planLanSendDirTargets(..., includeRoot=false)，空源文件夹仍创建顶层目录及其空子目录；新增 lanSendResultVerdict 统一判定：有源文件时 sent 为 0 一律抛错（即使空目录创建成功），仅空文件夹发送且至少创建/确认一个目录才算成功",
+            "测试与范围：新增 lanSyncSendEmptyDirFilter0886ForTest 与 lanSyncSendEmptyDirFilter0886ForTestHook（8 项：过滤只留无文件目录、全空目录树保留、嵌套文件祖先排除、不创建顶层根时保留空子目录、文件全失败即使建目录也报错、部分成功仍成功、空文件夹发送成功、无文件无目录失败默认原因），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.885",
         title: "局域网主动发送支持空文件夹与空子目录",
         body: [
