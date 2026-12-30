@@ -100,6 +100,41 @@ function histSizeText(size?: number): string {
     return formatLanFileSize(size);
 }
 
+/** 0.6.949：同步记录/差异快照弹窗异步 UI 写回仅在弹窗存活时执行。 */
+export function lanHistoryAsyncUiApplies(alive: boolean): boolean {
+    return alive === true;
+}
+
+/** 0.6.949：同步记录加载仅允许存活弹窗的最新一次加载写回。 */
+export function lanHistoryLoadApplies(alive: boolean, seq: number, latestSeq: number): boolean {
+    return alive === true && seq === latestSeq;
+}
+
+/** 0.6.949：同步记录/差异快照弹窗复制结果仅在存活时显示对应提示。 */
+export function lanHistoryCopyAction(alive: boolean, ok: boolean): {showOk: boolean; showError: boolean} {
+    const live = alive === true;
+    return {showOk: live && ok === true, showError: live && ok !== true};
+}
+
+/** 测试用：0.6.949 同步记录与差异快照弹窗生命周期及加载竞态门控（8 项）。 */
+export function lanHistoryDialogLifecycle0949ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const okAlive = lanHistoryCopyAction(true, true);
+    const failAlive = lanHistoryCopyAction(true, false);
+    const okClosed = lanHistoryCopyAction(false, true);
+    const failClosed = lanHistoryCopyAction(false, false);
+    const checks = [
+        {name: "同步记录弹窗存活且为最新加载时允许写回", pass: lanHistoryLoadApplies(true, 2, 2) === true},
+        {name: "同步记录弹窗关闭后加载结果不写回", pass: lanHistoryLoadApplies(false, 2, 2) === false},
+        {name: "同步记录旧加载晚到时不覆盖最新结果", pass: lanHistoryLoadApplies(true, 1, 2) === false},
+        {name: "同步记录弹窗存活时复制成功提示成功", pass: okAlive.showOk === true && okAlive.showError === false},
+        {name: "同步记录弹窗存活时复制失败提示错误", pass: failAlive.showOk === false && failAlive.showError === true},
+        {name: "同步记录弹窗关闭后复制成功提示静默", pass: okClosed.showOk === false && okClosed.showError === false},
+        {name: "同步记录弹窗关闭后复制失败提示静默", pass: failClosed.showOk === false && failClosed.showError === false},
+        {name: "同步记录与差异快照弹窗关闭后异步 UI 写回跳过", pass: lanHistoryAsyncUiApplies(true) === true && lanHistoryAsyncUiApplies(false) === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 function openLanHistoryFileDialog(run: LanSyncRunRecord, file: LanHistoryFileEntry): void {
     let tab: "diff" | "before" | "after" = "diff";
     const baseName = file.rel.split("/").pop() || file.rel;
@@ -133,8 +168,17 @@ function openLanHistoryFileDialog(run: LanSyncRunRecord, file: LanHistoryFileEnt
     const bodyEl = q("#syfe-lanfile-body");
     const statsEl = q("#syfe-lanfile-stats");
     const tabEls = Array.from(dialog.element.querySelectorAll(".syfe-lanfile__tab")) as HTMLElement[];
+    let closed = false;
+    const alive = (): boolean => !closed && dialog.element.isConnected;
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
+        originalDestroy();
+    };
 
     const render = (): void => {
+        if (!lanHistoryAsyncUiApplies(alive())) return;
         for (const el of tabEls) el.classList.toggle("is-active", el.dataset.tab === tab);
         if (tab === "diff") {
             if (file.before === undefined && file.after === undefined) {
@@ -190,16 +234,20 @@ function openLanHistoryFileDialog(run: LanSyncRunRecord, file: LanHistoryFileEnt
             leftLabel: "修改前",
             rightLabel: "修改后",
         }).then(() => {
+            if (!lanHistoryAsyncUiApplies(alive())) return;
             showMessage("已在 VS Code 中打开对比", 2500, "info");
         }).catch((e) => {
+            if (!lanHistoryAsyncUiApplies(alive())) return;
             showMessage(`打开 VS Code 对比失败：${(e as Error)?.message || e}`, 4000, "error");
         }).finally(() => {
-            vscodeBtn.disabled = !canOpenExternalDiff();
+            if (lanHistoryAsyncUiApplies(alive())) vscodeBtn.disabled = !canOpenExternalDiff();
         });
     });
     q("#syfe-lanfile-copy").addEventListener("click", () => {
         void copyText(file.rel).then(ok => {
-            showMessage(ok ? "路径已复制" : "复制失败", 2200, ok ? "info" : "error");
+            const action = lanHistoryCopyAction(alive(), ok);
+            if (action.showOk) showMessage("路径已复制", 2200, "info");
+            else if (action.showError) showMessage("复制失败", 2200, "error");
         });
     });
     q("#syfe-lanfile-close").addEventListener("click", () => dialog.destroy());
@@ -244,8 +292,19 @@ export function openLanSyncHistoryDialog(plugin: any, task: LanSyncTask): Dialog
     const bodyEl = q("#syfe-lanhist-body");
     const emptyEl = q("#syfe-lanhist-empty");
     const statusEl = q("#syfe-lanhist-status");
+    let closed = false;
+    let loadSeq = 0;
+    const alive = (): boolean => !closed && dialog.element.isConnected;
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
+        loadSeq++;
+        originalDestroy();
+    };
 
     const render = (): void => {
+        if (!lanHistoryAsyncUiApplies(alive())) return;
         const total = runs.length;
         const errors = runs.filter(r => r.phase === "error").length;
         const cancelled = runs.filter(r => r.phase === "cancelled" || r.phase === "paused").length;
@@ -286,12 +345,17 @@ export function openLanSyncHistoryDialog(plugin: any, task: LanSyncTask): Dialog
     };
 
     const load = async (): Promise<void> => {
+        if (!lanHistoryAsyncUiApplies(alive())) return;
+        const seq = ++loadSeq;
         statusEl.textContent = "读取中…";
         try {
-            runs = await listLanSyncRuns(plugin, task.id);
+            const nextRuns = await listLanSyncRuns(plugin, task.id);
+            if (!lanHistoryLoadApplies(alive(), seq, loadSeq)) return;
+            runs = nextRuns;
             render();
             statusEl.textContent = `已加载 ${runs.length} 条`;
         } catch (e) {
+            if (!lanHistoryLoadApplies(alive(), seq, loadSeq)) return;
             runs = [];
             render();
             statusEl.textContent = `读取失败:${(e as Error)?.message || e}`;
@@ -301,11 +365,14 @@ export function openLanSyncHistoryDialog(plugin: any, task: LanSyncTask): Dialog
     const loadRunFiles = async (runId: string, detail: HTMLElement): Promise<void> => {
         const box = detail.querySelector(".syfe-lanhist__files") as HTMLElement | null;
         if (!box || box.dataset.loaded === "1") return;
+        const boxAlive = (): boolean => lanHistoryAsyncUiApplies(alive()) && box.isConnected;
+        if (!boxAlive()) return;
         box.dataset.loaded = "1";
         box.hidden = false;
         box.innerHTML = `<div class="syfe-lanhist__files-empty">读取文件快照…</div>`;
         try {
             const doc = await loadLanHistoryDocLocal(runId);
+            if (!boxAlive()) return;
             if (!doc || !doc.files.length) {
                 box.innerHTML = `<div class="syfe-lanhist__files-empty">本轮没有记录可查看的文本快照（仅保存每轮最多 24 个 ≤128KB 的文本改动）。</div>`;
                 return;
@@ -328,6 +395,7 @@ export function openLanSyncHistoryDialog(plugin: any, task: LanSyncTask): Dialog
                 if (file) openLanHistoryFileDialog(run, file);
             };
         } catch (e) {
+            if (!boxAlive()) return;
             box.innerHTML = `<div class="syfe-lanhist__files-empty">读取快照失败：${esc(String((e as Error)?.message || e))}</div>`;
         }
     };
@@ -351,7 +419,9 @@ export function openLanSyncHistoryDialog(plugin: any, task: LanSyncTask): Dialog
             return;
         }
         void copyText(buildLanSyncHistoryReport(runs, task)).then(ok => {
-            showMessage(ok ? "同步记录已复制" : "复制失败,请手动选择文本", 3000, ok ? "info" : "error");
+            const action = lanHistoryCopyAction(alive(), ok);
+            if (action.showOk) showMessage("同步记录已复制", 3000, "info");
+            else if (action.showError) showMessage("复制失败,请手动选择文本", 3000, "error");
         });
     });
 
@@ -360,9 +430,12 @@ export function openLanSyncHistoryDialog(plugin: any, task: LanSyncTask): Dialog
             void (async () => {
                 try {
                     await clearLanSyncRuns(plugin, task.id);
+                    if (!lanHistoryAsyncUiApplies(alive())) return;
                     await load();
+                    if (!lanHistoryAsyncUiApplies(alive())) return;
                     showMessage("同步记录已清空", 2500, "info");
                 } catch (e) {
+                    if (!lanHistoryAsyncUiApplies(alive())) return;
                     showMessage(`清空失败:${(e as Error)?.message || e}`, 4000, "error");
                 }
             })();

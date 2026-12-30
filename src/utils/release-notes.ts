@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.949",
+        title: "同步记录与差异快照弹窗生命周期门控",
+        body: [
+            "自审问题：同步记录弹窗的异步读取缺少关闭与加载序号门控，连续刷新/清空时旧请求晚到可能覆盖新记录；文件差异快照弹窗与同步记录弹窗在关闭后，复制路径/记录、VS Code 对比、文件快照加载、清空记录后的提示和按钮状态仍会写回已移除界面",
+            "实现：新增 lanHistoryAsyncUiApplies、lanHistoryLoadApplies 与 lanHistoryCopyAction；同步记录弹窗与文件差异快照弹窗均包装 dialog.destroy 标记关闭并释放异步写回，同步记录加载按存活与最新序号门控，文件快照加载在 await 后校验弹窗与快照容器均存活，复制/VS Code/清空异步提示与控件恢复仅在存活时执行",
+            "行为：关闭弹窗后迟到的记录加载、文件快照加载、复制提示、VS Code 对比提示与清空提示均静默；旧同步记录加载不会覆盖最新刷新结果；弹窗存活时原有同步记录查看、文件快照展开、差异对比、复制与清空流程保持不变；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanHistoryDialogLifecycle0949ForTest 与对应 Hook（8 项：存活且最新加载允许写回、关闭后加载不写回、旧加载晚到不覆盖最新结果、存活复制成功提示、存活复制失败提示、关闭后复制成功静默、关闭后复制失败静默、关闭后异步 UI 写回跳过），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.948",
         title: "设备发现弹窗生命周期与异步写回门控",
         body: [
