@@ -13401,6 +13401,32 @@ export async function lanSyncStatErrorClassification0887ForTest(): Promise<{ok: 
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.888 自检：空目录延后创建条件与最终判定联动。 */
+export async function lanSyncSendEmptyDirDefer0888ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        add("empty_source_folder_always_creates_dirs", shouldCreateLanSendEmptyDirs(0, 0) === true);
+        add("files_present_all_failed_skips_empty_dirs", shouldCreateLanSendEmptyDirs(3, 0) === false);
+        add("files_present_partial_success_creates_empty_dirs", shouldCreateLanSendEmptyDirs(3, 1) === true);
+        add("single_file_success_creates_empty_dirs", shouldCreateLanSendEmptyDirs(1, 1) === true);
+        add("invalid_counts_normalized_safely",
+            shouldCreateLanSendEmptyDirs(NaN, NaN) === true && shouldCreateLanSendEmptyDirs(-2, -1) === true);
+        add("all_files_failed_verdict_still_error_without_dirs", (() => {
+            const v = lanSendResultVerdict(2, 0, 0, ["a.txt: EACCES"]);
+            return v.ok === false && String(v.error || "").includes("EACCES");
+        })());
+        add("all_files_failed_never_rescued_by_existing_folders", lanSendResultVerdict(2, 0, 2, ["a.txt: EIO"]).ok === false);
+        add("empty_folder_and_partial_file_success_verdicts_ok",
+            lanSendResultVerdict(0, 0, 1, []).ok === true && lanSendResultVerdict(2, 1, 0, []).ok === true);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
@@ -18715,6 +18741,13 @@ export function collectLanSendEmptyDirs(dirs: string[], fileRels: string[]): str
     return out;
 }
 
+/** 0.6.888：是否创建空目录。源文件夹没有文件（纯空文件夹）时始终创建；含文件时须等至少一个文件发送成功后再创建，避免文件全失败还留下空目录。 */
+export function shouldCreateLanSendEmptyDirs(fileCount: number, sentCount: number): boolean {
+    const files = Math.max(0, Number(fileCount) || 0);
+    const sent = Math.max(0, Number(sentCount) || 0);
+    return files === 0 || sent > 0;
+}
+
 /** 0.6.886：主动发送最终结果判定。有源文件却一个都没发送成功必须报错（即使空目录已创建）；仅空文件夹发送时有目录创建成功才算成功。 */
 export function lanSendResultVerdict(fileCount: number, sentCount: number, folderCount: number, skipped: string[]): {ok: boolean; error?: string} {
     const files = Math.max(0, Number(fileCount) || 0);
@@ -18813,31 +18846,6 @@ export async function lanSendLocalPath(
     const folders: string[] = [];
     const skipped: string[] = [...scanErrors];
 
-    if (kind === "dir") {
-        // 0.6.886：只显式新建真正不含文件的空目录子树（含空源文件夹的顶层目录）；
-        // 含文件的父目录由写入文件自动创建，避免向没有 mkdir 的旧对端发送普通文件夹时产生一堆跳过记录。
-        const sourceHasFiles = files.length > 0;
-        const emptyDirs = sourceHasFiles ? collectLanSendEmptyDirs(dirs, files.map(f => f.rel)) : dirs;
-        const plan = planLanSendDirTargets(prefix, emptyDirs, targetWindows, !sourceHasFiles);
-        for (const err of plan.errors) skipped.push(`${err.rel}: ${err.reason}`);
-        for (let di = 0; di < plan.targets.length; di++) {
-            const dirRel = plan.targets[di];
-            onProgress?.({
-                message: `新建文件夹 ${di + 1}/${plan.targets.length}: ${dirRel}`,
-                current: 0,
-                total: 0,
-                bytesDone: 0,
-                bytesTotal: totalBytes,
-            });
-            try {
-                await lanMkdir(task, dirRel);
-                folders.push(dirRel);
-            } catch (e) {
-                skipped.push(`${dirRel}: 新建文件夹失败(${(e as Error)?.message || e})`);
-            }
-        }
-    }
-
     for (let i = 0; i < files.length; i++) {
         const f = files[i];
         let targetRel = cleanSendRel(prefix ? `${prefix}/${f.rel}` : f.rel);
@@ -18926,6 +18934,33 @@ export async function lanSendLocalPath(
             skipped.push(`${f.rel}: ${(e as Error)?.message || e}`);
         }
     }
+
+    // 0.6.888：空目录延后到文件发送阶段之后创建；含文件的文件夹若全部文件失败则不创建空目录，避免留下空壳。
+    if (kind === "dir" && shouldCreateLanSendEmptyDirs(files.length, sent.length)) {
+        // 0.6.886：只显式新建真正不含文件的空目录子树（含空源文件夹的顶层目录）；
+        // 含文件的父目录由写入文件自动创建，避免向没有 mkdir 的旧对端发送普通文件夹时产生一堆跳过记录。
+        const sourceHasFiles = files.length > 0;
+        const emptyDirs = sourceHasFiles ? collectLanSendEmptyDirs(dirs, files.map(f => f.rel)) : dirs;
+        const plan = planLanSendDirTargets(prefix, emptyDirs, targetWindows, !sourceHasFiles);
+        for (const err of plan.errors) skipped.push(`${err.rel}: ${err.reason}`);
+        for (let di = 0; di < plan.targets.length; di++) {
+            const dirRel = plan.targets[di];
+            onProgress?.({
+                message: `新建文件夹 ${di + 1}/${plan.targets.length}: ${dirRel}`,
+                current: 0,
+                total: 0,
+                bytesDone,
+                bytesTotal: totalBytes,
+            });
+            try {
+                await lanMkdir(task, dirRel);
+                folders.push(dirRel);
+            } catch (e) {
+                skipped.push(`${dirRel}: 新建文件夹失败(${(e as Error)?.message || e})`);
+            }
+        }
+    }
+
     const verdict = lanSendResultVerdict(files.length, sent.length, folders.length, skipped);
     if (!verdict.ok) throw new Error(verdict.error || "发送失败");
     return {sent, skipped, totalBytes: bytesDone, folders};

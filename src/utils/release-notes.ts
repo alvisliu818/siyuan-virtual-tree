@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.888",
+        title: "局域网主动发送空目录延后到文件发送成功后创建",
+        body: [
+            "自审问题：0.6.885/0.6.886 在发送含文件且含空子目录的文件夹时，先批量新建空目录再发送文件；若文件因权限/空间/网络全部发送失败，对端已留下新建的空目录（0.6.886 虽然正确报错，但残留空目录未避免）",
+            "实现：新增 shouldCreateLanSendEmptyDirs 判定空目录创建时机——纯空源文件夹始终创建顶层与空子目录；含源文件时仅在至少一个文件发送成功后创建空目录；lanSendLocalPath 把目录创建段移到文件发送循环之后，文件全失败时不创建任何空目录，进度条字节数也带上已发送进度",
+            "测试与范围：新增 lanSyncSendEmptyDirDefer0888ForTest 与 lanSyncSendEmptyDirDefer0888ForTestHook（8 项：空源文件夹始终建目录、有文件全失败跳过空目录、部分成功创建空目录、单文件成功创建空目录、非法计数安全归一、文件全失败无目录仍报错、文件全失败不会被已有目录掩盖、空文件夹与部分成功判定保持正确），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.887",
         title: "局域网 stat 仅对明确不存在返回 exists:false 避免探测异常绕过不覆盖",
         body: [
