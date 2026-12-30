@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.875",
+        title: "局域网主动发送文件夹重名避让修正",
+        body: [
+            "自审问题：主动发送文件夹时若目标路径已有同名目录，原逻辑在循环里对已经加过「发送副本」的候选名再次调用 uniqueRemotePath，第二次撞名会生成「dir (发送副本 t) (发送副本 t)」这类嵌套后缀而非序号递增；且只检查以「前缀/」开头的文件，目标位置恰好是同名普通文件占位时不会避让，发送会落到冲突路径",
+            "实现：新增 pickLanSendFolderPrefix(prefix, existing, label, stamp) 统一处理文件夹前缀避让：只要对端已有同名文件或该目录下有文件即改为「原名 (发送副本 时间)」并在重复时递增为「原名 (发送副本 时间-2)」；保留父目录、点目录全名与多扩展名拆分规则，并规范化反斜杠；lanSendLocalPath 改为调用该函数",
+            "测试与范围：新增 lanSyncSendFolderPrefix0875ForTest 与 lanSyncSendFolderPrefix0875ForTestHook（8 项：无冲突保持原前缀、已有子文件生成单层后缀、同名普通文件占位避让、二次撞名使用序号而非嵌套、相似前缀不误判、嵌套远端目录保留父目录、隐藏点目录保留完整名称、多扩展名与反斜杠规范化），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.874",
         title: "局域网同步冲突合并缺失原文件恢复动作独立统计",
         body: [

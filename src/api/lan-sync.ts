@@ -12721,6 +12721,45 @@ export function lanSyncConflictRestoreProgress0874ForTest(): {ok: boolean; check
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.875 自检：主动发送文件夹重名避让不再嵌套追加「发送副本」，并覆盖同名文件占位与隐藏点目录。 */
+export function lanSyncSendFolderPrefix0875ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const S = "20260101-1000";
+    try {
+        add("no_conflict_keeps_prefix",
+            pickLanSendFolderPrefix("dir", new Set(["dir2/a.txt", "other/b.txt"]), "发送副本", S) === "dir");
+
+        add("existing_child_file_gets_single_suffix",
+            pickLanSendFolderPrefix("dir", new Set(["dir/a.txt"]), "发送副本", S) === "dir (发送副本 20260101-1000)");
+
+        add("existing_exact_file_name_conflicts",
+            pickLanSendFolderPrefix("dir", new Set(["dir"]), "发送副本", S) === "dir (发送副本 20260101-1000)");
+
+        add("second_collision_uses_sequence_not_nested_suffix",
+            pickLanSendFolderPrefix("dir", new Set(["dir/a.txt", "dir (发送副本 20260101-1000)/b.txt"]), "发送副本", S)
+            === "dir (发送副本 20260101-1000-2)");
+
+        add("unrelated_prefix_is_not_conflict",
+            pickLanSendFolderPrefix("dir", new Set(["dir-other/a.txt", "dir2/b.txt", "dirty"]), "发送副本", S) === "dir");
+
+        add("nested_remote_dir_preserves_parent",
+            pickLanSendFolderPrefix("dest/dir", new Set(["dest/dir/a.txt"]), "发送副本", S) === "dest/dir (发送副本 20260101-1000)");
+
+        add("hidden_dot_folder_keeps_full_name",
+            pickLanSendFolderPrefix(".config", new Set([".config/settings.json"]), "发送副本", S) === ".config (发送副本 20260101-1000)");
+
+        add("multi_dot_folder_suffix_before_last_extension_and_normalizes_slash",
+            pickLanSendFolderPrefix("dest\\release.v1", new Set(["dest/release.v1/app.bin"]), "发送副本", S) === "dest/release (发送副本 20260101-1000).v1"
+            && pickLanSendFolderPrefix("", new Set(), "发送副本", S) === "");
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
@@ -17762,6 +17801,31 @@ function cleanSendRel(rel: string): string {
     return String(rel || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
 }
 
+function sendCopyStamp(): string {
+    return new Date().toLocaleString("zh-CN", {hour12: false}).replace(/[/:]/g, "-");
+}
+
+/** 为主动发送的文件夹挑选不与对端已有文件/目录冲突的前缀；重名时生成带序号「发送副本」目录，避免嵌套追加后缀。 */
+export function pickLanSendFolderPrefix(prefix: string, existing: Iterable<string>, label = "发送副本", stamp = sendCopyStamp()): string {
+    const basePrefix = cleanSendRel(prefix);
+    if (!basePrefix) return basePrefix;
+    const rels = Array.from(existing || [], r => cleanSendRel(String(r || "")));
+    const taken = (cand: string): boolean => rels.some(r => r === cand || r.startsWith(`${cand}/`));
+    if (!taken(basePrefix)) return basePrefix;
+    const slash = basePrefix.lastIndexOf("/");
+    const dir = slash >= 0 ? basePrefix.slice(0, slash) : "";
+    const name = slash >= 0 ? basePrefix.slice(slash + 1) : basePrefix;
+    const dot = name.lastIndexOf(".");
+    const stem = dot > 0 ? name.slice(0, dot) : name;
+    const ext = dot > 0 ? name.slice(dot) : "";
+    for (let n = 1; n < 10000; n++) {
+        const suffix = `${label || "发送副本"} ${stamp}${n > 1 ? `-${n}` : ""}`;
+        const candidate = cleanSendRel(`${dir ? dir + "/" : ""}${stem} (${suffix})${ext}`);
+        if (!taken(candidate)) return candidate;
+    }
+    throw new Error("同名文件夹过多,无法生成副本名");
+}
+
 function uniqueRemotePath(rel: string, existing: Set<string>, label: string): string {
     if (!existing.has(rel)) return rel;
     const dir = dirname(rel);
@@ -17769,7 +17833,7 @@ function uniqueRemotePath(rel: string, existing: Set<string>, label: string): st
     const dot = name.lastIndexOf(".");
     const stem = dot > 0 ? name.slice(0, dot) : name;
     const ext = dot > 0 ? name.slice(dot) : "";
-    const stamp = new Date().toLocaleString("zh-CN", {hour12: false}).replace(/[/:]/g, "-");
+    const stamp = sendCopyStamp();
     for (let n = 1; n < 10000; n++) {
         const suffix = ` (${label || "发送副本"} ${stamp}${n > 1 ? `-${n}` : ""})`;
         const candidate = cleanSendRel(`${dir ? dir + "/" : ""}${stem}${suffix}${ext}`);
@@ -17848,15 +17912,8 @@ export async function lanSendLocalPath(
         existing = new Set(Object.keys((await lanList(task)).files));
     } catch { /* 列目录失败不阻断发送,退化为直接覆盖 */ }
 
-    // 文件夹名与对端已有目录冲突时,整体换成「发送副本」目录,避免混在一起
-    if (kind === "dir" && [...existing].some(rel => rel.startsWith(`${prefix}/`))) {
-        let candidate = prefix;
-        for (let i = 0; i < 1000; i++) {
-            candidate = uniqueRemotePath(candidate, new Set([candidate]), "发送副本");
-            if (![...existing].some(rel => rel.startsWith(`${candidate}/`))) break;
-        }
-        prefix = candidate;
-    }
+    // 文件夹名与对端已有目录冲突（或同名文件占位）时,整体换成「发送副本」目录,避免混在一起
+    if (kind === "dir") prefix = pickLanSendFolderPrefix(prefix, existing);
 
     const totalBytes = files.reduce((n, f) => n + Math.max(0, f.size), 0);
     let bytesDone = 0;
