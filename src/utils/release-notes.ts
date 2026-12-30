@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.954",
+        title: "共享根弹窗生命周期与异步 UI 门控",
+        body: [
+            "自审问题：局域网共享根管理弹窗未包装销毁标记，选择目录、删除确认、复制共享根 ID 提示、保存校验与保存请求等异步返回后仍可能继续渲染已销毁 DOM、弹提示或操作失效界面",
+            "实现：新增 lanRootsUiApplies、lanRootsFeedbackAction、lanRootsSaveSuccessAction；弹窗包装 dialog.destroy 标记关闭且重复销毁幂等，render 与目录选择/添加/删除确认按存活且已挂载门控，复制结果与校验/保存失败提示按存活门控，保存完成仅存活时关闭弹窗并提示成功，外部已关闭时静默",
+            "行为：弹窗存活时共享根增删、名称/路径编辑、目录选择、复制 ID、保存与校验流程保持不变；关闭后迟到的目录选择、确认回调、剪贴板结果与保存完成提示不再写 UI；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanRootsDialogLifecycle0954ForTest 与对应 Hook（8 项：存活且挂载允许写回、关闭或脱离跳过写回、复制成功/失败存活提示 info/error、关闭后静默、保存校验/失败仅存活提示、保存完成仅存活时关闭并提示成功），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.953",
         title: "发送文件弹窗生命周期与异步结果门控",
         body: [

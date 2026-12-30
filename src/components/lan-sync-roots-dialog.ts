@@ -32,6 +32,36 @@ function rowHTML(root: LanSharedRoot): string {
     </div>`;
 }
 
+/** 0.6.954：共享根弹窗存活且已挂载时允许异步 UI 写回。 */
+export function lanRootsUiApplies(alive: boolean, connected: boolean): boolean {
+    return alive === true && connected === true;
+}
+
+/** 0.6.954：共享根弹窗复制/校验/保存失败提示仅在存活时弹出。 */
+export function lanRootsFeedbackAction(alive: boolean, level: "info" | "error"): {show: boolean} {
+    return {show: alive === true && (level === "info" || level === "error")};
+}
+
+/** 0.6.954：保存完成仅在弹窗存活时关闭并提示成功；外部已关闭则静默。 */
+export function lanRootsSaveSuccessAction(alive: boolean, connected: boolean): {closeAndToast: boolean} {
+    return {closeAndToast: alive === true && connected === true};
+}
+
+/** 测试用：0.6.954 共享根弹窗生命周期与异步 UI 门控（8 项）。 */
+export function lanRootsDialogLifecycle0954ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks = [
+        {name: "共享根弹窗存活且挂载时允许异步 UI 写回", pass: lanRootsUiApplies(true, true) === true},
+        {name: "共享根弹窗关闭或脱离文档后异步 UI 写回跳过", pass: lanRootsUiApplies(false, true) === false && lanRootsUiApplies(true, false) === false && lanRootsUiApplies(false, false) === false},
+        {name: "复制共享根 ID 存活成功提示 info", pass: lanRootsFeedbackAction(true, "info").show === true},
+        {name: "复制共享根 ID 关闭后成功提示静默", pass: lanRootsFeedbackAction(false, "info").show === false},
+        {name: "复制共享根 ID 存活失败提示 error", pass: lanRootsFeedbackAction(true, "error").show === true},
+        {name: "复制共享根 ID 关闭后失败提示静默", pass: lanRootsFeedbackAction(false, "error").show === false},
+        {name: "保存校验失败与保存失败仅存活时提示", pass: lanRootsFeedbackAction(true, "error").show === true && lanRootsFeedbackAction(false, "error").show === false},
+        {name: "保存完成仅存活时关闭并提示成功", pass: lanRootsSaveSuccessAction(true, true).closeAndToast === true && lanRootsSaveSuccessAction(false, true).closeAndToast === false && lanRootsSaveSuccessAction(true, false).closeAndToast === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function openLanSyncRootsDialog(plugin: any): Dialog {
     let roots: LanSharedRoot[] = listLanSharedRoots(plugin);
     const tasks = parseLanSyncTasks(plugin?.config?.lanSyncTasks);
@@ -66,8 +96,17 @@ export function openLanSyncRootsDialog(plugin: any): Dialog {
     const listEl = q("#syfe-lanroots-list");
     const countEl = q("#syfe-lanroots-count");
     const saveBtn = q("#syfe-lanroots-save") as HTMLButtonElement;
+    let closed = false;
+    const alive = (): boolean => !closed && !!dialog.element?.isConnected;
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
+        originalDestroy();
+    };
 
     const render = (): void => {
+        if (!lanRootsUiApplies(alive(), !!dialog.element?.isConnected)) return;
         listEl.innerHTML = roots.length ? roots.map(rowHTML).join("") : `<div class="syfe-lanroots__empty">还没有独立共享根。任务根不受影响。</div>`;
         countEl.textContent = `${roots.length} 个独立共享根`;
         saveBtn.disabled = false;
@@ -91,18 +130,21 @@ export function openLanSyncRootsDialog(plugin: any): Dialog {
         const id = row.dataset.rootId || "";
         if (target.closest("[data-root-pick]")) {
             const p = await showOpenDialog({properties: ["openDirectory"], title: "选择要共享的目录"});
-            if (p) {
-                syncFromInputs();
-                const root = roots.find(r => r.id === id);
-                if (root) root.path = p;
-                render();
-            }
+            if (!p || !lanRootsUiApplies(alive(), !!dialog.element?.isConnected)) return;
+            syncFromInputs();
+            const root = roots.find(r => r.id === id);
+            if (root) root.path = p;
+            render();
             return;
         }
         if (target.closest("[data-root-copy]")) {
             void navigator.clipboard.writeText(id)
-                .then(() => showMessage(`已复制共享根 ID：${id}`, 2500, "info"))
-                .catch(err => showMessage(`复制失败：${(err as Error)?.message || err}`, 3000, "error"));
+                .then(() => {
+                    if (lanRootsFeedbackAction(alive(), "info").show) showMessage(`已复制共享根 ID：${id}`, 2500, "info");
+                })
+                .catch(err => {
+                    if (lanRootsFeedbackAction(alive(), "error").show) showMessage(`复制失败：${(err as Error)?.message || err}`, 3000, "error");
+                });
             return;
         }
         if (target.closest("[data-root-del]")) {
@@ -112,7 +154,7 @@ export function openLanSyncRootsDialog(plugin: any): Dialog {
             const ok = await new Promise<boolean>(resolve => {
                 confirm("删除共享根", `确定删除「${root.name}」？已连接的对端将无法再访问这个目录。`, () => resolve(true), () => resolve(false));
             });
-            if (!ok) return;
+            if (!ok || !lanRootsUiApplies(alive(), !!dialog.element?.isConnected)) return;
             roots = roots.filter(r => r.id !== id);
             render();
         }
@@ -121,7 +163,7 @@ export function openLanSyncRootsDialog(plugin: any): Dialog {
     q("#syfe-lanroots-add").addEventListener("click", async () => {
         syncFromInputs();
         const path = await showOpenDialog({properties: ["openDirectory"], title: "选择要共享的目录"});
-        if (!path) return;
+        if (!path || !lanRootsUiApplies(alive(), !!dialog.element?.isConnected)) return;
         const taskIds = new Set(tasks.map(t => t.id));
         let id = newLanSharedRootId();
         while (taskIds.has(id)) id = newLanSharedRootId();
@@ -137,13 +179,13 @@ export function openLanSyncRootsDialog(plugin: any): Dialog {
             for (const root of roots) {
                 const path = String(root.path || "").trim();
                 if (!path) {
-                    showMessage(`共享根「${root.name}」还没有填写目录`, 3500, "error");
+                    if (lanRootsFeedbackAction(alive(), "error").show) showMessage(`共享根「${root.name}」还没有填写目录`, 3500, "error");
                     return;
                 }
                 try {
                     await readDir(path);
                 } catch (e) {
-                    showMessage(`目录不可读：${path}（${(e as Error)?.message || e}）`, 4500, "error");
+                    if (lanRootsFeedbackAction(alive(), "error").show) showMessage(`目录不可读：${path}（${(e as Error)?.message || e}）`, 4500, "error");
                     return;
                 }
                 valid.push({
@@ -152,15 +194,17 @@ export function openLanSyncRootsDialog(plugin: any): Dialog {
                     path,
                 });
             }
-            saveBtn.disabled = true;
+            if (lanRootsUiApplies(alive(), !!dialog.element?.isConnected)) saveBtn.disabled = true;
             try {
                 await saveLanSharedRoots(plugin, valid);
                 refreshLanSyncRootWatchers(plugin);
-                dialog.destroy();
-                showMessage(`已保存 ${valid.length} 个独立共享根`, 2500, "info");
+                if (lanRootsSaveSuccessAction(alive(), !!dialog.element?.isConnected).closeAndToast) {
+                    dialog.destroy();
+                    showMessage(`已保存 ${valid.length} 个独立共享根`, 2500, "info");
+                }
             } catch (e) {
-                saveBtn.disabled = false;
-                showMessage(`保存失败：${(e as Error)?.message || e}`, 4000, "error");
+                if (lanRootsUiApplies(alive(), !!dialog.element?.isConnected)) saveBtn.disabled = false;
+                if (lanRootsFeedbackAction(alive(), "error").show) showMessage(`保存失败：${(e as Error)?.message || e}`, 4000, "error");
             }
         })();
     });
