@@ -13623,6 +13623,90 @@ export function lanSendAdjustTotalForActualSize(totalBytes: number, bytesDone: n
     return Math.max(done + actual, replaced);
 }
 
+/** 0.6.924 自检：同步请求重试退避等待可被外部取消信号立即打断，且取消信号会透传给重试函数。 */
+export async function lanSyncRetryAbort0924ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        let resolveErr: any = null;
+        try { await sleepMs(5); } catch (e) { resolveErr = e; }
+        add("sleep_resolves_without_signal", resolveErr === null, String(resolveErr?.message || ""));
+
+        const cPre = new AbortController();
+        cPre.abort();
+        let preErr: any = null;
+        try { await sleepMs(1000, cPre.signal); } catch (e) { preErr = e; }
+        add("sleep_pre_aborted_rejects_abort", preErr?.name === "AbortError" && /取消/.test(String(preErr?.message || "")), {name: preErr?.name, message: preErr?.message});
+
+        const cMid = new AbortController();
+        const tMid = Date.now();
+        let midErr: any = null;
+        const midP = sleepMs(1000, cMid.signal).catch(e => { midErr = e; });
+        cMid.abort();
+        await midP;
+        const midElapsed = Date.now() - tMid;
+        add("sleep_abort_mid_rejects_quickly", midErr?.name === "AbortError" && midElapsed < 300, {midErr: midErr?.name, midElapsed});
+
+        const cFn = new AbortController();
+        let seenSignal: AbortSignal | undefined;
+        const fnResult = await withRetry(async (sig?: AbortSignal) => { seenSignal = sig; return "ok"; }, cFn.signal);
+        add("with_retry_passes_signal_to_fn", fnResult === "ok" && seenSignal === cFn.signal, {fnResult, same: seenSignal === cFn.signal});
+
+        const cPre2 = new AbortController();
+        cPre2.abort();
+        let calls2 = 0;
+        let preRetryErr: any = null;
+        try { await withRetry(async () => { calls2++; return "late"; }, cPre2.signal); } catch (e) { preRetryErr = e; }
+        add("with_retry_pre_aborted_does_not_call_fn", preRetryErr?.name === "AbortError" && calls2 === 0, {name: preRetryErr?.name, calls2});
+
+        const cBackoff = new AbortController();
+        let calls3 = 0;
+        const tBackoff = Date.now();
+        let backoffErr: any = null;
+        try {
+            await withRetry(async () => {
+                calls3++;
+                const err: any = new Error("service busy");
+                err.status = 503;
+                cBackoff.abort();
+                throw err;
+            }, cBackoff.signal);
+        } catch (e) { backoffErr = e; }
+        const backoffElapsed = Date.now() - tBackoff;
+        add("with_retry_abort_during_backoff_is_immediate", backoffErr?.name === "AbortError" && calls3 === 1 && backoffElapsed < 300,
+            {name: backoffErr?.name, calls3, backoffElapsed});
+
+        let calls4 = 0;
+        let abortFnErr: any = null;
+        try {
+            await withRetry(async () => {
+                calls4++;
+                const err = new Error("已取消");
+                err.name = "AbortError";
+                throw err;
+            });
+        } catch (e) { abortFnErr = e; }
+        add("with_retry_abort_error_from_fn_not_retried", abortFnErr?.name === "AbortError" && calls4 === 1, {name: abortFnErr?.name, calls4});
+
+        let calls5 = 0;
+        const retried = await withRetry(async () => {
+            calls5++;
+            if (calls5 === 1) {
+                const err: any = new Error("temporary unavailable");
+                err.status = 503;
+                throw err;
+            }
+            return "recovered";
+        });
+        add("with_retry_transient_then_success", retried === "recovered" && calls5 === 2, {retried, calls5});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.923 自检：发送对话框测试连接请求绑定取消控制器，切换目标/导入/开始发送时中止在途请求，且不误伤新请求。 */
 export async function lanSyncSendPingAbort0923ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -19297,8 +19381,33 @@ const RETRY_DELAYS = [400, 1200, 3000];
 // 此时后台守护进程发起的请求会立刻 ECONNREFUSED;给本机回环更长的重试窗口,
 // 避免一次正常的插件刷新就把正在跑的长同步任务记成失败。
 const LOOPBACK_RETRY_DELAYS = [400, 1200, 2500, 4000, 6000, 8000, 10000];
-function sleepMs(ms: number): Promise<void> {
-    return new Promise(resolve => setTimeout(resolve, ms));
+function lanRetryAbortError(): Error {
+    const err = new Error("已取消");
+    err.name = "AbortError";
+    return err;
+}
+function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.reject(lanRetryAbortError());
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const onAbort = (): void => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            try { signal?.removeEventListener("abort", onAbort); } catch { /* 忽略 */ }
+            reject(lanRetryAbortError());
+        };
+        const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            try { signal?.removeEventListener("abort", onAbort); } catch { /* 忽略 */ }
+            resolve();
+        }, ms);
+        if (signal) {
+            if (signal.aborted) onAbort();
+            else signal.addEventListener("abort", onAbort, {once: true});
+        }
+    });
 }
 function retryDelaysFor(e: unknown): number[] {
     const msg = String((e as any)?.message || e || "");
@@ -19307,22 +19416,18 @@ function retryDelaysFor(e: unknown): number[] {
     }
     return RETRY_DELAYS;
 }
-async function withRetry<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+async function withRetry<T>(fn: (signal?: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
     for (let attempt = 0; ; attempt++) {
-        if (signal?.aborted) {
-            const err = new Error("已取消");
-            err.name = "AbortError";
-            throw err;
-        }
+        if (signal?.aborted) throw lanRetryAbortError();
         try {
-            return await fn();
+            return await fn(signal);
         } catch (e) {
             if ((e as any)?.name === "AbortError") throw e;
             if (!isTransientSyncError(e)) throw e;
             const delays = retryDelaysFor(e);
             if (attempt >= delays.length) throw e;
             console.warn(`[siyuan-file-editor] 局域网请求失败,${delays[attempt]}ms 后重试:`, (e as Error)?.message || e);
-            await sleepMs(delays[attempt]);
+            await sleepMs(delays[attempt], signal);
         }
     }
 }
@@ -30681,9 +30786,9 @@ async function runLanSyncTaskCore(
         await ensureLanFolderMarker(plugin, task, localRoot, localFs, preview);
         onProgress?.("连接对端...");
         let ping: LanPingResult;
-        const pingOnce = (): Promise<LanPingResult> => lanPing(task, 6000);
+        const pingOnce = (signal?: AbortSignal): Promise<LanPingResult> => lanPing(task, 6000, signal);
         try {
-            ping = await pingOnce();
+            ping = await pingOnce(options?.signal);
         } catch (pingErr) {
             // 换热点/换 Wi-Fi/DHCP 换 IP 后旧地址会一直连不上:按当前网段扫同一令牌的服务,
             // 找到后写回任务地址并重试一轮。预演只在本轮内存里换地址,不落盘/不记录事件。
@@ -30737,7 +30842,7 @@ async function runLanSyncTaskCore(
                             `换网自动切换地址:${oldUrl} → ${switched.url}(${switched.device})`,
                             {data: {旧地址: oldUrl, 新地址: switched.url, 设备: switched.device}});
                     }
-                    ping = await withRetry(() => lanPing(task, 8000), options?.signal);
+                    ping = await withRetry((signal) => lanPing(task, 8000, signal), options?.signal);
                 }
             }
         }
