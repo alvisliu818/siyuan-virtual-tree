@@ -333,7 +333,7 @@ export interface LanTempConnection {
     download?: boolean;
 }
 
-export type LanTempOutgoingJobFileStatus = "pending" | "sending" | "done" | "skipped" | "failed";
+export type LanTempOutgoingJobFileStatus = "pending" | "sending" | "done" | "skipped" | "failed" | "cancelled";
 
 /** 后台发送任务中的逐文件状态（参考 LocalSend ProgressPage 逐文件发送结果与单文件重试）。 */
 export interface LanTempOutgoingJobFile {
@@ -1104,12 +1104,25 @@ export function getLanTempOutgoingJob(id: string): LanTempOutgoingJob | undefine
 }
 
 /** 取消一个后台发送任务（参考 LocalSend closeSession / cancel session）：立即标记取消并中止底层请求。 */
+/** 0.6.915：取消后台发送任务时把仍在待发送/发送中的逐文件状态标为已取消，避免逐文件列表一直停留在待发送或发送中。 */
+export function markLanTempOutgoingJobFilesCancelled(files: Array<{status?: string; error?: string}> | null | undefined): number {
+    let count = 0;
+    for (const f of Array.isArray(files) ? files : []) {
+        if (!f || (f.status !== "pending" && f.status !== "sending")) continue;
+        f.status = "cancelled";
+        delete f.error;
+        count++;
+    }
+    return count;
+}
+
 export function cancelLanTempOutgoingJob(id: string): boolean {
     const job = outgoingJobRuntime().jobs.get(String(id || ""));
     if (!job || job.view.status !== "running") return false;
     job.controller.abort();
     job.view.status = "cancelled";
     job.view.error = "已取消发送";
+    markLanTempOutgoingJobFilesCancelled(job.view.files || []);
     job.view.retryable = false;
     job.view.retryableFailedFiles = 0;
     job.view.endedAt = Date.now();
@@ -1511,6 +1524,7 @@ export function startLanTempOutgoingJob(plugin: any, input: LanTempOutgoingJobIn
                 }
                 internal.view.retryableFailedFiles = (internal.view.files || []).filter(f => f.status === "failed").length;
             } else {
+                markLanTempOutgoingJobFilesCancelled(internal.view.files || []);
                 internal.view.retryableFailedFiles = 0;
             }
             internal.view.progress = {...internal.view.progress, message: internal.view.error};

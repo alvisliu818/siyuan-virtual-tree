@@ -4233,6 +4233,11 @@
     background: color-mix(in srgb, var(--b3-theme-on-surface-light) 12%, transparent);
     color: var(--b3-theme-on-surface-light);
 }
+.syfe-lantemp__jobfile--cancelled .syfe-lantemp__jobfilestate {
+    background: color-mix(in srgb, var(--b3-theme-on-surface-light) 12%, transparent);
+    color: var(--b3-theme-on-surface-light);
+    font-style: italic;
+}
 .syfe-lantemp__jobfile--failed .syfe-lantemp__jobfilestate {
     background: color-mix(in srgb, var(--b3-theme-error, #d63b3b) 14%, transparent);
     color: var(--b3-theme-error, #d63b3b);

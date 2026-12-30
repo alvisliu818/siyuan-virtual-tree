@@ -79,7 +79,7 @@ import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile, removeFile, mkdir as createKernelDir} from "./file";
 import {localHttp} from "./search-service";
-import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState, sanitizeLanTempRelPath, withLocalSendErrorMessage, lanTempEntryIsSymlink, lanTempSymlinkSkipLabel, lanTempCollectSymlinkSkip, lanTempSendSymlinkSkipSuffix, lanTempScanEmptyMessage, lanTempShareSkippedField, lanTempAcceptedTotalBytes, lanTempOfferAcceptedTotalBytes} from "./lan-sync-temp";
+import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState, sanitizeLanTempRelPath, withLocalSendErrorMessage, lanTempEntryIsSymlink, lanTempSymlinkSkipLabel, lanTempCollectSymlinkSkip, lanTempSendSymlinkSkipSuffix, lanTempScanEmptyMessage, lanTempShareSkippedField, lanTempAcceptedTotalBytes, lanTempOfferAcceptedTotalBytes, markLanTempOutgoingJobFilesCancelled} from "./lan-sync-temp";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, handleAgentUpgrade, sendAgentProgress, waitAgentWritable, type AgentEntry} from "./lan-sync-agent";
 import {readDaemonInfo} from "../utils/daemon-client";
@@ -13603,6 +13603,35 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
 
         const unknownOk = await resolveLanSendFreeCandidate("a.txt", new Set(), async () => null, () => "b.txt", true);
         add("unknown_with_ok_list_keeps_old_behavior", unknownOk === "a.txt");
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.915 自检：取消后台发送任务时逐文件状态标记。 */
+export async function lanSyncTempCancelFiles0915ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const a = [{status: "pending"}];
+        add("pending_becomes_cancelled", markLanTempOutgoingJobFilesCancelled(a) === 1 && a[0].status === "cancelled", a);
+        const b = [{status: "sending"}];
+        add("sending_becomes_cancelled", markLanTempOutgoingJobFilesCancelled(b) === 1 && b[0].status === "cancelled", b);
+        const c = [{status: "done"}];
+        add("done_untouched", markLanTempOutgoingJobFilesCancelled(c) === 0 && c[0].status === "done", c);
+        const d = [{status: "skipped"}];
+        add("skipped_untouched", markLanTempOutgoingJobFilesCancelled(d) === 0 && d[0].status === "skipped", d);
+        const e = [{status: "failed", error: "boom"}];
+        add("failed_untouched_keeps_error", markLanTempOutgoingJobFilesCancelled(e) === 0 && e[0].status === "failed" && e[0].error === "boom", e);
+        const f = [{status: "cancelled"}];
+        add("already_cancelled_untouched", markLanTempOutgoingJobFilesCancelled(f) === 0 && f[0].status === "cancelled", f);
+        add("null_and_non_array_safe", markLanTempOutgoingJobFilesCancelled(null) === 0 && markLanTempOutgoingJobFilesCancelled(undefined) === 0 && markLanTempOutgoingJobFilesCancelled({status: "pending"} as any) === 0);
+        const g: Array<{status?: string; error?: string}> = [{status: "done"}, {status: "pending", error: "old"}, null as any, {status: "sending", error: "old2"}];
+        const n = markLanTempOutgoingJobFilesCancelled(g);
+        add("mixed_count_and_clears_error", n === 2 && g[0].status === "done" && g[1].status === "cancelled" && !("error" in g[1]) && g[3].status === "cancelled" && !("error" in g[3]), {n, g});
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }

@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.915",
+        title: "取消后台临时发送任务时逐文件状态同步标记为已取消",
+        body: [
+            "自审问题：后台临时发送任务被取消时只更新了任务整体状态，逐文件列表中仍处于待发送或发送中的条目保持原状态，界面继续显示待发送或发送中进度，用户无法从逐文件结果确认哪些文件已取消",
+            "实现：扩展任务逐文件状态增加 cancelled，新增导出 markLanTempOutgoingJobFilesCancelled 把 pending 与 sending 条目标记为 cancelled 并清理残留错误，取消入口与中止分支同步调用，已完成、已跳过、失败及已取消条目保持不变",
+            "行为：取消发送后逐文件列表立即显示已取消，已发送部分字节时展示已发送体积与总大小，文件汇总继续只统计完成、跳过与失败数量，不发生误判失败或重复重试",
+            "测试与范围：新增 lanSyncTempCancelFiles0915ForTest 与对应 Hook（8 项：待发送转已取消、发送中转已取消、已完成不变、已跳过不变、失败保留错误、已取消不变、空值与非数组安全、混合列表计数与清理错误），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.914",
         title: "设备间临时传送发送进度与结果排除对端跳过文件",
         body: [

@@ -1886,17 +1886,21 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                     ? "跳过"
                     : status === "failed"
                         ? "失败"
-                        : status === "sending"
-                            ? "发送中"
-                            : "待发送";
+                        : status === "cancelled"
+                            ? "已取消"
+                            : status === "sending"
+                                ? "发送中"
+                                : "待发送";
             const filesHtml = jobFiles.length ? `<div class="syfe-lantemp__jobfiles">${jobFiles.slice(0, 50).map((f, idx) => {
                 const detail = f.status === "failed" && f.error
                     ? f.error
-                    : f.status === "sending" && f.size > 0
-                        ? `${Math.min(100, Math.round(((Number(f.bytesDone) || 0) / f.size) * 100))}% · ${fmtSize(f.bytesDone || 0)} / ${fmtSize(f.size)}`
-                        : f.size > 0
-                            ? fmtSize(f.size)
-                            : "";
+                    : f.status === "cancelled" && f.size > 0 && (Number(f.bytesDone) || 0) > 0
+                        ? `已发送 ${fmtSize(f.bytesDone || 0)} / ${fmtSize(f.size)}`
+                        : f.status === "sending" && f.size > 0
+                            ? `${Math.min(100, Math.round(((Number(f.bytesDone) || 0) / f.size) * 100))}% · ${fmtSize(f.bytesDone || 0)} / ${fmtSize(f.size)}`
+                            : f.size > 0
+                                ? fmtSize(f.size)
+                                : "";
                 return `<div class="syfe-lantemp__jobfile syfe-lantemp__jobfile--${esc(f.status)}" data-job-file-index="${idx}" data-job-file-status="${esc(f.status)}" title="${esc(f.rel)}${f.error ? ` · ${esc(f.error)}` : ""}">
                     <span class="syfe-lantemp__jobfilestate">${esc(statusLabelOf(f.status))}</span>
                     <span class="syfe-lantemp__jobfilename">${esc(f.rel)}</span>
