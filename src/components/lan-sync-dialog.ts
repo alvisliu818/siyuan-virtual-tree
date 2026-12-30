@@ -463,7 +463,7 @@ export async function lanSyncConflictCopiesMerge0852ForTest(): Promise<{ok: bool
     };
     try {
         const counted = lanSyncCountConflictCopyEntries(local);
-        const countedArray = lanSyncCountConflictCopyEntries(["x.md", "x.sync-conflict-1.md", "d（冲突副本 2026）/a.md", "d（冲突副本 2026）/b.md"]);
+        const countedArray = lanSyncCountConflictCopyEntries(["x.md", "x.sync-conflict-20260101-120000-ABCDEF.md", "d（冲突副本 2026）/a.md", "d（冲突副本 2026）/b.md"]);
         add("count_conflict_copy_entries", counted === 4 && countedArray === 2 && lanSyncCountConflictCopyEntries({}) === 0, {counted, countedArray});
 
         const stats = computeLanSyncSummaryStats(local, {}, ["notes/a.md"], 0);

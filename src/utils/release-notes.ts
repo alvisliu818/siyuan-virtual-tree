@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.872",
+        title: "局域网同步冲突副本计数改用严格命名解析",
+        body: [
+            "自审问题：文件夹摘要与同步报告里的冲突副本计数原先只按路径片段是否包含「（冲突副本 」或 .sync-conflict- 文本判断，普通文件如 draft.sync-conflict-notes.md、Makefile.sync-conflict-latest 会被永久计入冲突副本；空时间中文名（a（冲突副本 ）.md）也被统计，而发现逻辑并不会列出它们，导致摘要计数与「处理冲突副本」列表不一致且无法清掉",
+            "实现：lanSyncCountConflictCopyEntries 改为调用 parseLanSyncConflictCopySegment 严格解析每个路径片段，只统计符合中文时间命名或 .sync-conflict-YYYYMMDD-HHMMSS-设备 命名的文件/目录副本，目录副本下的多个文件仍只计一项，行为与 lanSyncFindConflictCopyPairs 保持一致",
+            "测试与范围：新增 lanSyncConflictCopyCount0872ForTest 与 lanSyncConflictCopyCount0872ForTestHook（8 项：中文文件与目录副本计数、目录副本嵌套文件去重、点文件前缀与夹心式命名计数、普通文件名含 .sync-conflict- 不计、畸形时间戳过滤、空时间中文名过滤、混合输入与发现结果一致、空/无效输入返回 0），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.871",
         title: "局域网同步冲突副本识别兼容隐藏点文件命名",
         body: [

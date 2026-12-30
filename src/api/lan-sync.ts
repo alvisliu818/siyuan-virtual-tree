@@ -11273,8 +11273,7 @@ export function lanSyncCountConflictCopyEntries(local: Iterable<string> | Record
     if (typeof local === "string") rels = [local];
     else if (typeof (local as any)[Symbol.iterator] === "function") rels = Array.from(local as Iterable<string>);
     else rels = Object.keys(local as Record<string, unknown>);
-    const isConflictSegment = (segment: string): boolean =>
-        segment.includes("（冲突副本 ") || segment.includes(".sync-conflict-");
+    const isConflictSegment = (segment: string): boolean => parseLanSyncConflictCopySegment(segment) !== null;
     const seenConflictDirs = new Set<string>();
     let count = 0;
     for (const raw of rels) {
@@ -12538,6 +12537,53 @@ export function lanSyncConflictSyncthingDotfile0871ForTest(): {ok: boolean; chec
             e3?.originalRel === "notes/a.md" && e3?.copyRel === "notes/a（冲突副本 2026-12-30）.md"
             && p4.length === 2 && p4.every(p => p.originalRel === "notes/a.md"),
             {e3, p4});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.872 自检：冲突副本计数改用严格命名解析，避免普通文件名包含 .sync-conflict- 或空时间中文名被误统计。 */
+export function lanSyncConflictCopyCount0872ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const cnFile = "notes/a（冲突副本 2026-12-30 1200）.md";
+        const cnDir = "docs（冲突副本 2026-12-30 1200）";
+        add("counts_valid_chinese_file_and_directory",
+            lanSyncCountConflictCopyEntries([cnFile, cnDir + "/sub.md"]) === 2,
+            {count: lanSyncCountConflictCopyEntries([cnFile, cnDir + "/sub.md"])});
+
+        add("dedupes_nested_files_in_conflict_directory",
+            lanSyncCountConflictCopyEntries([cnDir + "/x.md", cnDir + "/y.md", cnDir + "/deep/z.md"]) === 1);
+
+        const st1 = ".sync-conflict-20260101-120000-ABC.gitignore";
+        const st2 = ".env.sync-conflict-20260101-120000-ABC.local";
+        add("counts_syncthing_dotfile_and_hidden_multidot",
+            lanSyncCountConflictCopyEntries([st1, st2]) === 2);
+
+        add("ignores_plain_name_containing_sync_conflict_token",
+            lanSyncCountConflictCopyEntries(["notes/my.sync-conflict-notes.md", "docs/not.sync-conflict-file.txt", "Makefile.sync-conflict-latest"]) === 0);
+
+        add("ignores_malformed_syncthing_timestamp",
+            lanSyncCountConflictCopyEntries(["a.sync-conflict-2026-01-01-ABC.md", "a.sync-conflict-20260101-120000.md", "a.sync-conflict-20260101-120000-ABC"]) === 1,
+            {count: lanSyncCountConflictCopyEntries(["a.sync-conflict-2026-01-01-ABC.md", "a.sync-conflict-20260101-120000.md", "a.sync-conflict-20260101-120000-ABC"])});
+
+        add("ignores_empty_timestamp_chinese_name",
+            lanSyncCountConflictCopyEntries(["a（冲突副本 ）.md", "docs（冲突副本 ）/x.md"]) === 0);
+
+        const mixed = [cnFile, cnDir + "/sub.md", st1, st2, "notes/a.md", "notes/normal.sync-conflict-notes.md"];
+        add("count_matches_find_pairs_on_mixed_input",
+            lanSyncCountConflictCopyEntries(mixed) === lanSyncFindConflictCopyPairs(mixed).length
+            && lanSyncCountConflictCopyEntries(mixed) === 4,
+            {count: lanSyncCountConflictCopyEntries(mixed), pairs: lanSyncFindConflictCopyPairs(mixed).length});
+
+        add("empty_and_invalid_inputs_return_zero",
+            lanSyncCountConflictCopyEntries(null) === 0
+            && lanSyncCountConflictCopyEntries([]) === 0
+            && lanSyncCountConflictCopyEntries({"notes/a.md": {size: 1}}) === 0);
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }
