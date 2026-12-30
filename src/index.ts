@@ -477,7 +477,7 @@ import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {createLanTransferDockConfig, lanTransferReceiveDirUi0706ForTest, lanTransferScanCancel0705ForTest, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
 import {buildLanFavoritePrefillFromPeer, createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanDeviceDiscoveryDialogWithFavorites, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
 import {lanSendDialogLifecycle0953ForTest, openLanSendDialog} from "./components/lan-sync-send-dialog";
-import {formatLanTempHistoryInfoRows, installLanTempAutoOpenPromptListener, disposeLanTempAutoOpenPromptListener, lanCannotOpenLifecycle0943ForTest, lanTempCopyLifecycle0944ForTest, lanTempDestDialogFallback0707ForTest, lanTempDestDialogLifecycle0942ForTest, lanTempDialogLifecycle0945ForTest, lanTempIdentityLifecycle0938ForTest, lanTempMainDialogLifecycle0946ForTest, lanTempOpenFileLifecycle0935ForTest, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempIdentityDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempIdentityDialogSnapshot, readLanTempNoticeDialogSnapshot, replaceHtmlPreservingScroll, resolveLanDropFilePaths, setLanTempPickerOverrideForTest} from "./components/lan-sync-temp-dialog";
+import {formatLanTempHistoryInfoRows, installLanTempAutoOpenPromptListener, disposeLanTempAutoOpenPromptListener, lanCannotOpenLifecycle0943ForTest, lanTempCopyLifecycle0944ForTest, lanTempDestDialogFallback0707ForTest, lanTempDestDialogLifecycle0942ForTest, lanTempDialogLifecycle0945ForTest, lanTempIdentityLifecycle0938ForTest, lanTempMainDialogLifecycle0946ForTest, lanTempQuickRenameLifecycle0964ForTest, lanTempOpenFileLifecycle0935ForTest, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempIdentityDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempIdentityDialogSnapshot, readLanTempNoticeDialogSnapshot, replaceHtmlPreservingScroll, resolveLanDropFilePaths, setLanTempPickerOverrideForTest} from "./components/lan-sync-temp-dialog";
 import {buildLanNetworkInterfacesPreviewForTest, buildLanTroubleshootReport, buildLanTroubleshootReportAsync, lanDebugDialogLifecycle0941ForTest, lanNicDialogLifecycle0940ForTest, lanTroubleshootLifecycle0939ForTest, openLanNetworkInterfacesDialog, openLanTroubleshootDialog, readLanNetworkInterfacesDialogSnapshot, readLanTroubleshootDialogSnapshot, openLanTransferDebugDialog, readLanTransferDebugDialogSnapshot} from "./components/lan-network-troubleshoot-dialog";
 import {
     acceptLanTempTransferAsync,
@@ -16227,6 +16227,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.963 连接方式弹窗生命周期与保存/复制异步提示门控。 */
     async lanLinksDialogLifecycle0963ForTestHook(): Promise<any> {
         const h = lanLinksDialogLifecycle0963ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.964 快捷重命名弹窗生命周期与父弹窗完成回调门控。 */
+    async lanTempQuickRenameLifecycle0964ForTestHook(): Promise<any> {
+        const h = lanTempQuickRenameLifecycle0964ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

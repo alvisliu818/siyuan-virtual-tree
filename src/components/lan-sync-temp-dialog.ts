@@ -1725,6 +1725,51 @@ export function readLanTempFileNameDialogSnapshot(): {
     };
 }
 
+/** 0.6.964：快捷重命名弹窗存活且已挂载时允许界面写回与响应操作。 */
+export function lanTempQuickRenameUiApplies(alive: boolean): boolean {
+    return alive === true;
+}
+
+/** 0.6.964：快捷重命名结果仅在弹窗存活时显示错误、关闭并回调父界面。 */
+export function lanTempQuickRenameApplyAction(alive: boolean, ok: boolean): {showError: boolean; close: boolean; notifyParent: boolean} {
+    const live = alive === true;
+    return {showError: live && ok !== true, close: live && ok === true, notifyParent: live && ok === true};
+}
+
+/** 0.6.964：快捷重命名弹窗销毁清理与底层销毁仅在首次调用时执行。 */
+export function lanTempQuickRenameDestroyAction(closed: boolean): {cleanup: boolean; destroy: boolean} {
+    const run = closed !== true;
+    return {cleanup: run, destroy: run};
+}
+
+/** 0.6.964：主临时传送弹窗关闭后，快捷重命名完成不再重绘父列表或弹提示。 */
+export function lanTempQuickRenameParentDoneAction(mainClosed: boolean, message: string): {renderParent: boolean; message: string | null} {
+    const live = mainClosed !== true;
+    return {renderParent: live, message: live && message ? message : null};
+}
+
+/** 测试用：0.6.964 快捷重命名弹窗生命周期与父弹窗完成回调门控（8 项）。 */
+export function lanTempQuickRenameLifecycle0964ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const okAlive = lanTempQuickRenameApplyAction(true, true);
+    const failAlive = lanTempQuickRenameApplyAction(true, false);
+    const okClosed = lanTempQuickRenameApplyAction(false, true);
+    const firstDestroy = lanTempQuickRenameDestroyAction(false);
+    const secondDestroy = lanTempQuickRenameDestroyAction(true);
+    const parentAlive = lanTempQuickRenameParentDoneAction(false, "已按计数器重命名 2 个文件");
+    const parentClosed = lanTempQuickRenameParentDoneAction(true, "已按计数器重命名 2 个文件");
+    const checks = [
+        {name: "快捷重命名弹窗存活挂载时允许界面写回", pass: lanTempQuickRenameUiApplies(true) === true && lanTempQuickRenameUiApplies(false) === false},
+        {name: "快捷重命名弹窗关闭后更新与错误提示跳过", pass: lanTempQuickRenameUiApplies(false) === false && lanTempQuickRenameApplyAction(false, false).showError === false},
+        {name: "快捷重命名成功存活关闭并通知父界面", pass: okAlive.showError === false && okAlive.close === true && okAlive.notifyParent === true},
+        {name: "快捷重命名失败存活只报错不关闭不通知", pass: failAlive.showError === true && failAlive.close === false && failAlive.notifyParent === false},
+        {name: "快捷重命名关闭后应用不关闭不通知", pass: okClosed.showError === false && okClosed.close === false && okClosed.notifyParent === false},
+        {name: "快捷重命名销毁清理幂等且仅首次销毁", pass: firstDestroy.cleanup === true && firstDestroy.destroy === true && secondDestroy.cleanup === false && secondDestroy.destroy === false},
+        {name: "主弹窗存活快捷重命名完成重绘并提示", pass: parentAlive.renderParent === true && parentAlive.message === "已按计数器重命名 2 个文件"},
+        {name: "主弹窗关闭快捷重命名完成不重绘不提示", pass: parentClosed.renderParent === false && parentClosed.message === null},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 待接收文件快捷重命名对话框（参考 LocalSend QuickActionsDialog：计数器 / 随机 UUID）。 */
 function openLanTempQuickRenameDialog(
     plugin: Plugin & {config: any},
@@ -1762,6 +1807,15 @@ function openLanTempQuickRenameDialog(
         </div>`,
     });
     const q = <T extends HTMLElement = HTMLElement>(sel: string): T => modal.element.querySelector(sel) as T;
+    let closed = false;
+    const alive = (): boolean => !closed && !!modal.element?.isConnected;
+    const originalDestroy = modal.destroy.bind(modal);
+    modal.destroy = () => {
+        const action = lanTempQuickRenameDestroyAction(closed);
+        if (!action.cleanup) return;
+        closed = true;
+        if (action.destroy) originalDestroy();
+    };
     const prefixInput = q<HTMLInputElement>("[data-lan-quick-prefix]");
     const padInput = q<HTMLInputElement>("[data-lan-quick-pad]");
     const sortInput = q<HTMLInputElement>("[data-lan-quick-sort]");
@@ -1773,6 +1827,7 @@ function openLanTempQuickRenameDialog(
         return checked?.value === "random" ? "random" : "counter";
     };
     const updateView = (): void => {
+        if (!lanTempQuickRenameUiApplies(alive())) return;
         const mode = currentMode();
         modal.element.querySelectorAll<HTMLElement>("[data-lan-quick-panel]").forEach(el => {
             el.hidden = el.dataset.lanQuickPanel !== mode;
@@ -1790,6 +1845,7 @@ function openLanTempQuickRenameDialog(
         try { modal.destroy(); } catch { /* 忽略 */ }
     };
     const applyQuickRename = (): void => {
+        if (!lanTempQuickRenameUiApplies(alive())) return;
         const mode = currentMode();
         const res = applyLanTempPendingQuickRename(plugin as any, transfer.id, {
             mode,
@@ -1797,17 +1853,19 @@ function openLanTempQuickRenameDialog(
             padZero: padInput.checked,
             sortBeforehand: sortInput.checked,
         });
+        const action = lanTempQuickRenameApplyAction(alive(), res.ok);
         if (!res.ok) {
-            errEl.textContent = res.error || "重命名失败";
+            if (action.showError) errEl.textContent = res.error || "重命名失败";
             return;
         }
-        close();
-        onDone(mode === "random" ? `已随机重命名 ${keptCount} 个文件` : `已按计数器重命名 ${keptCount} 个文件`);
+        if (action.close) close();
+        if (action.notifyParent) onDone(mode === "random" ? `已随机重命名 ${keptCount} 个文件` : `已按计数器重命名 ${keptCount} 个文件`);
     };
     q("#syfe-lanquick-cancel").addEventListener("click", close);
     q("#syfe-lanquick-apply").addEventListener("click", applyQuickRename);
     // 参考 LocalSend 39584ae2：在文本输入框中按 Enter 直接确认本次修改（IME 组合输入期间不触发）。
     modal.element.addEventListener("keydown", (e) => {
+        if (!lanTempQuickRenameUiApplies(alive())) return;
         if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
         const target = e.target as HTMLInputElement | null;
         if (!target || target.tagName !== "INPUT") return;
@@ -4791,8 +4849,10 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 return;
             }
             openLanTempQuickRenameDialog(plugin, view, (msg) => {
+                const action = lanTempQuickRenameParentDoneAction(closed, msg);
+                if (!action.renderParent) return;
                 renderTransfers(true);
-                if (msg) showMessage(msg, 2400, "info");
+                if (action.message) showMessage(action.message, 2400, "info");
             });
             return;
         }
