@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.951",
+        title: "忽略删除弹窗生命周期与异步写回门控",
+        body: [
+            "自审问题：已忽略的对端删除弹窗缺少销毁包装，搜索防抖定时器未在关闭时统一取消；刷新、移除标记、强制同步等异步操作在弹窗关闭后仍会更新状态、重绘或弹出提示，连续刷新时旧结果也可能覆盖新列表",
+            "实现：新增 lanIgnoredAsyncUiApplies、lanIgnoredLoadApplies、lanIgnoredForceSummaryAction 与 lanIgnoredRemoveUiAction；弹窗包装 dialog.destroy 标记关闭、递增加载序号并清理搜索定时器，刷新仅允许存活弹窗最新一次写回，移除标记与强制同步在后台继续完成数据操作，关闭后仅跳过状态写回、重绘与结果提示",
+            "行为：关闭弹窗后迟到的刷新、移除标记结果、强制同步进度与摘要提示均静默；旧刷新晚到不覆盖新列表；弹窗存活时原有筛选、分组展开、移除标记与强制同步流程保持不变；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanIgnoredDialogLifecycle0951ForTest 与对应 Hook（8 项：存活且最新刷新写回、关闭后刷新不写回、旧刷新不覆盖、关闭后异步 UI 写回跳过、强制同步成功提示 info、强制同步失败提示 error、关闭后摘要静默、移除标记写回仅存活执行），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.950",
         title: "实时事件弹窗生命周期与异步写回门控",
         body: [

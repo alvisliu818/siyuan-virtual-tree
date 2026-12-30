@@ -68,6 +68,46 @@ function taskPushBlocker(task: LanSyncTask | undefined): string {
     return "";
 }
 
+/** 0.6.951：已忽略的对端删除弹窗异步 UI 写回仅在存活时执行。 */
+export function lanIgnoredAsyncUiApplies(alive: boolean): boolean {
+    return alive === true;
+}
+
+/** 0.6.951：已忽略的对端删除列表刷新仅允许存活弹窗的最新一次刷新写回。 */
+export function lanIgnoredLoadApplies(alive: boolean, seq: number, latestSeq: number): boolean {
+    return alive === true && seq === latestSeq;
+}
+
+/** 0.6.951：强制同步摘要仅在存活弹窗按结果提示 info 或 error。 */
+export function lanIgnoredForceSummaryAction(alive: boolean, hasFailures: boolean): {showInfo: boolean; showError: boolean} {
+    const live = alive === true;
+    return {showInfo: live && hasFailures !== true, showError: live && hasFailures === true};
+}
+
+/** 0.6.951：移除标记完成后的界面写回仅在存活时执行。 */
+export function lanIgnoredRemoveUiAction(alive: boolean): {applyUi: boolean} {
+    return {applyUi: alive === true};
+}
+
+/** 测试用：0.6.951 已忽略的对端删除弹窗生命周期与异步写回门控（8 项）。 */
+export function lanIgnoredDialogLifecycle0951ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const okAlive = lanIgnoredForceSummaryAction(true, false);
+    const failAlive = lanIgnoredForceSummaryAction(true, true);
+    const okClosed = lanIgnoredForceSummaryAction(false, false);
+    const failClosed = lanIgnoredForceSummaryAction(false, true);
+    const checks = [
+        {name: "忽略删除弹窗存活且为最新刷新时允许写回", pass: lanIgnoredLoadApplies(true, 2, 2) === true},
+        {name: "忽略删除弹窗关闭后刷新结果不写回", pass: lanIgnoredLoadApplies(false, 2, 2) === false},
+        {name: "忽略删除旧刷新晚到时不覆盖最新结果", pass: lanIgnoredLoadApplies(true, 1, 2) === false},
+        {name: "忽略删除弹窗关闭后异步 UI 写回跳过", pass: lanIgnoredAsyncUiApplies(true) === true && lanIgnoredAsyncUiApplies(false) === false},
+        {name: "强制同步全部成功且弹窗存活时提示 info", pass: okAlive.showInfo === true && okAlive.showError === false},
+        {name: "强制同步存在失败且弹窗存活时提示 error", pass: failAlive.showInfo === false && failAlive.showError === true},
+        {name: "强制同步摘要关闭后成功失败均静默", pass: okClosed.showInfo === false && okClosed.showError === false && failClosed.showInfo === false && failClosed.showError === false},
+        {name: "移除标记完成写回仅在弹窗存活时执行", pass: lanIgnoredRemoveUiAction(true).applyUi === true && lanIgnoredRemoveUiAction(false).applyUi === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, initialTaskId?: string): Dialog {
     let entries: LanIgnoredRemoteDelete[] = [];
     let tasks: LanSyncTask[] = [];
@@ -83,6 +123,9 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
     let entryIndex = new Map<string, LanIgnoredRemoteDelete>();
     let lastGroupsByKey = new Map<string, IgnoredGroup>();
     let lastVisible: LanIgnoredRemoteDelete[] = [];
+    let closed = false;
+    let loadSeq = 0;
+    let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
     const content = `
         <div class="syfe-ignored">
@@ -134,6 +177,16 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
     const selCountEl = root.querySelector("#syfe-ignored-selcount") as HTMLElement;
     const removeSelectedBtn = root.querySelector("#syfe-ignored-remove-selected") as HTMLButtonElement;
     const forceSelectedBtn = root.querySelector("#syfe-ignored-force-selected") as HTMLButtonElement;
+    const alive = (): boolean => !closed && dialog.element.isConnected;
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
+        loadSeq++;
+        clearTimeout(searchTimer);
+        searchTimer = undefined;
+        originalDestroy();
+    };
 
     const taskById = (id: string): LanSyncTask | undefined => tasks.find(t => t.id === id);
     const taskNameOf = (id: string): string => taskById(id)?.name || id;
@@ -215,6 +268,7 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
     };
 
     const renderList = (): void => {
+        if (!lanIgnoredAsyncUiApplies(alive())) return;
         const vis = visibleEntries();
         lastVisible = vis;
         const groups = visibleGroups(vis);
@@ -319,8 +373,12 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
     };
 
     const refresh = async (keepStatus = false): Promise<void> => {
+        if (!lanIgnoredAsyncUiApplies(alive())) return;
+        const seq = ++loadSeq;
         tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
-        entries = await listLanIgnoredDeletes(plugin);
+        const nextEntries = await listLanIgnoredDeletes(plugin);
+        if (!lanIgnoredLoadApplies(alive(), seq, loadSeq)) return;
+        entries = nextEntries;
         entryIndex = new Map(entries.map(e => [entryKey(e), e]));
         const valid = new Set(entryIndex.keys());
         for (const k of Array.from(selected)) if (!valid.has(k)) selected.delete(k);
@@ -357,16 +415,20 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
                     removed += await removeLanIgnoredDelete(plugin, e.taskId, e.path);
                 }
             }
+            if (!lanIgnoredRemoveUiAction(alive()).applyUi) return;
             status = `已移除 ${removed} 个标记。若任务仍开启「忽略对端删除」，下次同步看到对端删除时会再次标记。`;
             statusError = false;
             await refresh(true);
+            if (!lanIgnoredRemoveUiAction(alive()).applyUi) return;
+            renderList();
         } catch (e) {
+            if (!lanIgnoredRemoveUiAction(alive()).applyUi) return;
             status = `移除标记失败：${(e as Error)?.message || e}`;
             statusError = true;
             renderList();
         } finally {
             busy = false;
-            renderList();
+            if (lanIgnoredAsyncUiApplies(alive())) renderList();
         }
     };
 
@@ -393,6 +455,7 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
             runnable.push({task, list});
         }
         if (!runnable.length) {
+            if (!lanIgnoredAsyncUiApplies(alive())) return;
             status = problems.join("；") || "没有可同步的任务";
             statusError = true;
             renderList();
@@ -413,6 +476,7 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
                 renderList();
                 try {
                     const report = await runLanSync(plugin as any, task, false, msg => {
+                        if (!lanIgnoredAsyncUiApplies(alive())) return;
                         status = `「${task.name || task.id}」：${msg}`;
                         statusEl.textContent = status;
                     }, {
@@ -438,6 +502,7 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
             // 以刷新后的真实标记列表为准：引擎可能清除了标记但未推送（如本端文件已缺失），
             // 不能直接用 report.pushed 反推剩余标记数。
             await refresh(true);
+            if (!lanIgnoredAsyncUiApplies(alive())) return;
             const remaining = attempted.filter(e => entries.some(x => x.taskId === e.taskId && x.path === e.path)).length;
             const parts = [`已强制同步 ${pushed} 个文件到对端`];
             if (remaining) parts.push(`仍有 ${remaining} 个文件保留标记`);
@@ -448,15 +513,18 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
             }
             status = parts.join("；") + "。";
             renderList();
-            showMessage(status, failures.length ? 5000 : 3000, failures.length ? "error" : "info");
+            const summaryAction = lanIgnoredForceSummaryAction(alive(), failures.length > 0);
+            if (summaryAction.showError) showMessage(status, 5000, "error");
+            else if (summaryAction.showInfo) showMessage(status, 3000, "info");
         } catch (e) {
+            if (!lanIgnoredAsyncUiApplies(alive())) return;
             status = `强制同步失败：${(e as Error)?.message || e}`;
             statusError = true;
             renderList();
             showMessage(status, 4500, "error");
         } finally {
             busy = false;
-            renderList();
+            if (lanIgnoredAsyncUiApplies(alive())) renderList();
         }
     };
 
@@ -485,10 +553,11 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
         status = "";
         renderList();
     });
-    let searchTimer: ReturnType<typeof setTimeout> | undefined;
     searchInput.addEventListener("input", () => {
         clearTimeout(searchTimer);
         searchTimer = setTimeout(() => {
+            searchTimer = undefined;
+            if (!lanIgnoredAsyncUiApplies(alive())) return;
             search = searchInput.value;
             renderList();
         }, 120);
@@ -555,7 +624,10 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
     });
 
     // 防止误触「移除全部」没有入口；close 时清掉搜索防抖
-    dialog.element.addEventListener("close", () => clearTimeout(searchTimer));
+    dialog.element.addEventListener("close", () => {
+        clearTimeout(searchTimer);
+        searchTimer = undefined;
+    });
     void refresh();
     return attachDialogHost(plugin, dialog, "lanIgnoredDeletes", "已忽略的对端删除");
 }
