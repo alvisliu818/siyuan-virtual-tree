@@ -66,6 +66,7 @@ import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileI
 import {openLanPairingDialog, parseLanScannedQrPayload, pickAndDecodeLanQrImage} from "./lan-sync-pairing-dialog";
 import {openSyncScopeTreeDialog} from "./sync-scope-tree-dialog";
 import {lanEncryptionSupported} from "../api/lan-sync-crypto";
+import {normalizeLanCollabPollMs} from "../api/lan-sync-collab";
 import {formatLanFileSize, lanUntrustedLinkConflictForTask, normalizeLanCompression, normalizeLanGroupName, untrustedLanLinkForTask} from "../utils/lan-links";
 import {scanLanSyncServer} from "../utils/lan-auto-switch";
 import {isSharedStorageBridgeAvailable} from "../api/shared-storage";
@@ -442,6 +443,11 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                     <input id="syfe-ls-collab" type="checkbox" />
                                     启用 CRDT 实时协作（打开的文本笔记与对端边写边合并）
                                 </label>
+                            </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>协作轮询</span>
+                                <input class="b3-text-field" id="syfe-ls-collab-poll" type="number" min="200" max="10000" step="1" placeholder="空 = 默认 800 毫秒（范围 200~10000）" title="实时协作会话向对端增量拉取操作的轮询间隔（毫秒）；空/0 使用默认 800 毫秒，范围 200~10000，超出会钳制到边界，小数四舍五入" />
+                                <span class="syfe-lansync__hint">增量拉取间隔，默认 800ms，范围 200~10000</span>
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>未下载文件</span>
@@ -1035,6 +1041,10 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-fswatch").checked = t ? t.fsWatcherEnabled !== false : true;
         syncAutoFieldState();
         inputOf("#syfe-ls-collab").checked = t?.collab === true;
+        {
+            const poll = normalizeLanCollabPollMs(t?.collabPollMs);
+            inputOf("#syfe-ls-collab-poll").value = poll === undefined ? "" : String(poll);
+        }
         inputOf("#syfe-ls-skip-cloud-placeholders").checked = t?.skipCloudPlaceholders === true;
         inputOf("#syfe-ls-ignore-permissions").checked = t?.ignorePermissions === true;
         inputOf("#syfe-ls-copy-ownership").checked = t?.copyOwnershipFromParent === true && t?.syncOwnership !== true;
@@ -1234,6 +1244,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             liveSync: inputOf("#syfe-ls-live").checked,
             fsWatcherEnabled: inputOf("#syfe-ls-fswatch").checked,
             collab: inputOf("#syfe-ls-collab").checked || undefined,
+            collabPollMs: normalizeLanCollabPollMs(inputOf("#syfe-ls-collab-poll").value),
             skipCloudPlaceholders: inputOf("#syfe-ls-skip-cloud-placeholders").checked || undefined,
             ignorePermissions: inputOf("#syfe-ls-ignore-permissions").checked || undefined,
             copyOwnershipFromParent: (!inputOf("#syfe-ls-sync-ownership").checked && inputOf("#syfe-ls-copy-ownership").checked) || undefined,

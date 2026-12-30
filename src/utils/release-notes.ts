@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.848",
+        title: "实时协作轮询间隔任务设置",
+        body: [
+            "自审任务配置缺口：同步引擎支持任务级实时协作轮询间隔 collabPollMs（默认 800 毫秒，范围 200~10000 毫秒），但任务对话框此前没有该输入项，用户只能手工改配置，轮询间隔配置长期不可见",
+            "实现：src/api/lan-sync-collab.ts 新增 normalizeLanCollabPollMs（空/缺省/0/非数字返回 undefined 走默认 800ms，其它数值四舍五入并钳制到 200~10000ms）与常量 LAN_COLLAB_POLL_DEFAULT_MS / MIN_MS / MAX_MS，会话 pollMs() 统一改走该规范化函数；src/components/lan-sync-dialog.ts 在实时协作下方新增「协作轮询」数字输入（min 200 / max 10000 / step 1，占位提示空=默认 800 毫秒），任务读取时显示已保存值、保存时写入规范化后的 collabPollMs 或清空回退默认；src/index.ts 新增 lanCollabPollMs0848ForTestHook",
+            "测试与范围：新增 lanCollabPollMs0848ForTest（4 项：空/0/非法回退默认、数字与数字字符串接受、200~10000 边界钳制、小数毫秒四舍五入）及任务对话框 DOM 自检（输入框类型/范围/占位提示/可写值）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.847",
         title: "任务对话框扩展属性过滤规则编辑",
         body: [

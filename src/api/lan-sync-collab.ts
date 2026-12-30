@@ -45,9 +45,51 @@ export interface LanCollabHooks {
 }
 
 const COLLAB_STATE_FILE = "lan-collab-client.json";
-const DEFAULT_POLL_MS = 800;
+export const LAN_COLLAB_POLL_DEFAULT_MS = 800;
+export const LAN_COLLAB_POLL_MIN_MS = 200;
+export const LAN_COLLAB_POLL_MAX_MS = 10000;
 const LOCAL_PERSIST_DELAY_MS = 420;
 const PUSH_DELAY_MS = 80;
+
+/**
+ * 规范化任务级实时协作轮询间隔（毫秒）：
+ * 空/缺省/0/非数字返回 undefined（使用默认 800ms）；其它数值四舍五入并限制在 200~10000ms。
+ */
+export function normalizeLanCollabPollMs(raw: unknown): number | undefined {
+    if (raw === undefined || raw === null) return undefined;
+    const text = typeof raw === "string" ? raw.trim() : raw;
+    if (text === "") return undefined;
+    const n = Number(text);
+    if (!Number.isFinite(n) || n === 0) return undefined;
+    return Math.max(LAN_COLLAB_POLL_MIN_MS, Math.min(LAN_COLLAB_POLL_MAX_MS, Math.round(n)));
+}
+
+/** 测试用：0.6.848 任务对话框实时协作轮询间隔配置规范化（默认/范围/取整/非法回退）。 */
+export function lanCollabPollMs0848ForTest(): {ok: boolean; checks: Array<{name: string; ok: boolean; detail?: any}>} {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    try {
+        {
+            const vals = [undefined, null, "", "   ", 0, "0", "abc", Number.NaN].map(v => normalizeLanCollabPollMs(v));
+            rec("empty_zero_invalid_fallback_undefined", vals.every(v => v === undefined), vals);
+        }
+        {
+            const nums = [normalizeLanCollabPollMs("1500"), normalizeLanCollabPollMs(2500), normalizeLanCollabPollMs(800), normalizeLanCollabPollMs(" 500 ")];
+            rec("accepts_number_and_numeric_string", nums[0] === 1500 && nums[1] === 2500 && nums[2] === 800 && nums[3] === 500, nums);
+        }
+        {
+            const bounds = [normalizeLanCollabPollMs(1), normalizeLanCollabPollMs("199.4"), normalizeLanCollabPollMs(10000), normalizeLanCollabPollMs(10001), normalizeLanCollabPollMs(99999), normalizeLanCollabPollMs(-5)];
+            rec("clamps_to_200_10000_range", bounds[0] === 200 && bounds[1] === 200 && bounds[2] === 10000 && bounds[3] === 10000 && bounds[4] === 10000 && bounds[5] === 200, bounds);
+        }
+        {
+            const rounded = [normalizeLanCollabPollMs(800.6), normalizeLanCollabPollMs("1200.4"), normalizeLanCollabPollMs(199.6), normalizeLanCollabPollMs(9999.6)];
+            rec("rounds_fraction_ms", rounded[0] === 801 && rounded[1] === 1200 && rounded[2] === 200 && rounded[3] === 10000, rounded);
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 4 && checks.every(c => c.ok), checks};
+}
 
 interface CollabClientState {
     version: number;
@@ -225,8 +267,7 @@ export class LanCollabSession {
     }
 
     private pollMs(): number {
-        const raw = Number(this.task.collabPollMs) || DEFAULT_POLL_MS;
-        return Math.max(200, Math.min(10000, Math.round(raw)));
+        return normalizeLanCollabPollMs(this.task.collabPollMs) ?? LAN_COLLAB_POLL_DEFAULT_MS;
     }
 
     private statusMessage(): string {
