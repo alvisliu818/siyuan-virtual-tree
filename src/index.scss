@@ -36813,7 +36813,11 @@ body.syfe-statusbar-max #status {
 /* 同步冲突合并对话框（参考 EasySync 冲突合并模型） */
 .syfe-cfm { display: grid; grid-template-columns: 200px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; gap: 12px; height: 100%; min-height: 0; }
 .syfe-cfm__side { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--b3-border-color); padding-right: 10px; }
+.syfe-cfm__filters { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; flex: none; }
+.syfe-cfm__filters select, .syfe-cfm__filters input { width: 100%; box-sizing: border-box; font-size: 12px; }
+.syfe-cfm__counts { font-size: 11px; opacity: .7; line-height: 1.45; }
 .syfe-cfm__list { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+.syfe-cfm__list-empty { font-size: 12px; opacity: .65; padding: 16px 8px; text-align: center; line-height: 1.5; }
 .syfe-cfm__item { padding: 8px 10px; border-radius: 6px; cursor: pointer; border: 1px solid transparent; }
 .syfe-cfm__item:hover { background: var(--b3-list-hover); }
 .syfe-cfm__item.is-active { background: var(--b3-list-hover); border-color: var(--b3-theme-primary); }
@@ -36844,7 +36848,7 @@ body.syfe-statusbar-max #status {
 .syfe-cfm__actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; }
 @media (max-width: 680px) {
     .syfe-cfm { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr) auto; }
-    .syfe-cfm__side { border-right: 0; border-bottom: 1px solid var(--b3-border-color); padding: 0 0 8px; max-height: 150px; }
+    .syfe-cfm__side { border-right: 0; border-bottom: 1px solid var(--b3-border-color); padding: 0 0 8px; max-height: 190px; }
     .syfe-cfm__change { grid-template-columns: 1fr; }
 }
 

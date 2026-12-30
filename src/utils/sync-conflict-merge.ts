@@ -117,6 +117,64 @@ export function conflictCopyStatusText(snapshotCount: number, progress?: Conflic
     return `${remain} 个（快照 ${snap} 个，本次扫描发现 ${progress.totalPairs} 个，已处理 ${progress.resolvedPairs} 个）`;
 }
 
+/** 冲突合并左侧列表的条目类型。 */
+export type ConflictListItemKind = "text" | "binary" | "directory";
+
+/** 冲突合并左侧列表筛选维度。 */
+export type ConflictListFilter = "all" | "unresolved" | "text" | "binary" | "directory" | "resolved";
+
+export interface ConflictListItemMeta {
+    kind: ConflictListItemKind;
+    resolved?: boolean;
+    originalRel?: string;
+    copyRel?: string;
+}
+
+export interface ConflictListCounts {
+    all: number;
+    unresolved: number;
+    text: number;
+    binary: number;
+    directory: number;
+    resolved: number;
+}
+
+export function conflictMergeListCounts(items?: ConflictListItemMeta[] | null): ConflictListCounts {
+    const counts: ConflictListCounts = {all: 0, unresolved: 0, text: 0, binary: 0, directory: 0, resolved: 0};
+    for (const item of Array.isArray(items) ? items : []) {
+        if (!item) continue;
+        counts.all += 1;
+        if (item.resolved === true) counts.resolved += 1;
+        else counts.unresolved += 1;
+        if (item.kind === "text") counts.text += 1;
+        else if (item.kind === "binary") counts.binary += 1;
+        else if (item.kind === "directory") counts.directory += 1;
+    }
+    return counts;
+}
+
+export function formatConflictListCounts(counts?: ConflictListCounts | null): string {
+    const c = counts || {all: 0, unresolved: 0, text: 0, binary: 0, directory: 0, resolved: 0};
+    return `共 ${c.all} 个 · 待处理 ${c.unresolved} 个 · 已处理 ${c.resolved} 个`;
+}
+
+export function conflictListMatchesFilter(
+    item: ConflictListItemMeta | null | undefined,
+    filter: ConflictListFilter | string = "all",
+    keyword = "",
+): boolean {
+    if (!item) return false;
+    const resolved = item.resolved === true;
+    const f = String(filter || "all");
+    if (f === "unresolved" && resolved) return false;
+    if (f === "resolved" && !resolved) return false;
+    if ((f === "text" || f === "binary" || f === "directory") && item.kind !== f) return false;
+    const tokens = String(keyword || "").toLowerCase().split(/\s+/).filter(Boolean);
+    if (!tokens.length) return true;
+    const haystack = `${item.originalRel || ""}\n${item.copyRel || ""}`.toLowerCase();
+    return tokens.every(token => haystack.includes(token));
+}
+
 /** 把两段文本拆成「相同上下文 / 可选择的变更块」；行数超过上限时保守返回 truncated。 */
 export function buildConflictMergeModel(
     localText: string,

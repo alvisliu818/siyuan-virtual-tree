@@ -33,7 +33,10 @@ import {isKernelPath, joinPath, basename, dirname} from "../utils/path";
 import {
     advanceConflictResolutionProgress,
     conflictCopyStatusText,
+    conflictListMatchesFilter,
+    conflictMergeListCounts,
     createConflictResolutionProgress,
+    formatConflictListCounts,
     formatConflictResolutionProgress,
 } from "../utils/sync-conflict-merge";
 import {isSharedStoragePath, normalizeSharedStorageVPath, sharedStorageParent} from "../utils/shared-storage-path";
@@ -11609,6 +11612,76 @@ export function lanSyncConflictProgress0855ForTest(): {ok: boolean; checks: Arra
             && formatConflictResolutionProgress(empty).includes("剩余 0/0 个")
             && conflictCopyStatusText(2, empty).includes("本次扫描发现 0 个"),
             {empty, emptyNext});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.856 自检：冲突合并列表分类计数、筛选与关键词搜索。 */
+export function lanSyncConflictList0856ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const items = [
+            {kind: "text", resolved: false, originalRel: "notes/a.md", copyRel: "notes/a（冲突副本 1）.md"},
+            {kind: "text", resolved: true, originalRel: "notes/B.MD", copyRel: "notes/B（冲突副本 1）.MD"},
+            {kind: "binary", resolved: false, originalRel: "img/pic.png", copyRel: "img/pic（冲突副本 1）.png"},
+            {kind: "directory", resolved: false, originalRel: "docs/dir", copyRel: "docs/dir（冲突副本 1）"},
+        ] as any[];
+        const counts = conflictMergeListCounts(items);
+        add("counts_mixed_items",
+            counts.all === 4 && counts.unresolved === 3 && counts.resolved === 1
+            && counts.text === 2 && counts.binary === 1 && counts.directory === 1, counts);
+
+        const allMatch = items.filter(x => conflictListMatchesFilter(x, "all")).length;
+        const unresolvedMatch = items.filter(x => conflictListMatchesFilter(x, "unresolved")).length;
+        const resolvedMatch = items.filter(x => conflictListMatchesFilter(x, "resolved")).length;
+        add("filter_all_unresolved_resolved",
+            allMatch === 4 && unresolvedMatch === 3 && resolvedMatch === 1
+            && items.filter(x => conflictListMatchesFilter(x, "resolved")).every(x => x.resolved === true)
+            && items.filter(x => conflictListMatchesFilter(x, "unresolved")).every(x => x.resolved !== true),
+            {allMatch, unresolvedMatch, resolvedMatch});
+
+        add("filter_by_kind",
+            items.filter(x => conflictListMatchesFilter(x, "text")).length === 2
+            && items.filter(x => conflictListMatchesFilter(x, "text")).every(x => x.kind === "text")
+            && items.filter(x => conflictListMatchesFilter(x, "binary")).length === 1
+            && items.filter(x => conflictListMatchesFilter(x, "binary"))[0].originalRel === "img/pic.png"
+            && items.filter(x => conflictListMatchesFilter(x, "directory")).length === 1
+            && items.filter(x => conflictListMatchesFilter(x, "directory"))[0].kind === "directory");
+
+        add("keyword_matches_original_or_copy_case_insensitive",
+            items.filter(x => conflictListMatchesFilter(x, "all", "NOTES")).length === 2
+            && items.filter(x => conflictListMatchesFilter(x, "all", "pic.png")).length === 1
+            && items.filter(x => conflictListMatchesFilter(x, "all", "冲突副本 1）.png")).length === 1);
+
+        add("keyword_multi_tokens_are_and",
+            items.filter(x => conflictListMatchesFilter(x, "all", "notes a.md")).length === 1
+            && items.filter(x => conflictListMatchesFilter(x, "all", "notes a.md"))[0].originalRel === "notes/a.md"
+            && items.filter(x => conflictListMatchesFilter(x, "all", "notes missing")).length === 0);
+
+        add("filter_and_keyword_combined",
+            items.filter(x => conflictListMatchesFilter(x, "text", "b.md")).length === 1
+            && items.filter(x => conflictListMatchesFilter(x, "text", "b.md"))[0].resolved === true
+            && items.filter(x => conflictListMatchesFilter(x, "unresolved", "notes")).length === 1);
+
+        add("empty_keyword_blank_query_and_invalid",
+            items.every(x => conflictListMatchesFilter(x, "all", "   "))
+            && items.every(x => conflictListMatchesFilter(x, "all", ""))
+            && conflictListMatchesFilter(null as any, "all", "") === false
+            && items.every(x => conflictListMatchesFilter(x, "unknown-filter", "")));
+
+        const fmt = formatConflictListCounts(counts);
+        const emptyFmt = formatConflictListCounts(null as any);
+        const nullCounts = conflictMergeListCounts(null as any);
+        add("format_counts_and_empty",
+            fmt === "共 4 个 · 待处理 3 个 · 已处理 1 个"
+            && emptyFmt === "共 0 个 · 待处理 0 个 · 已处理 0 个"
+            && nullCounts.all === 0 && nullCounts.unresolved === 0 && nullCounts.resolved === 0,
+            {fmt, emptyFmt, nullCounts});
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }

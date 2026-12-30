@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.856",
+        title: "局域网同步冲突合并筛选与分类计数",
+        body: [
+            "自审问题：0.6.854/0.6.855 的冲突合并对话框左侧列表始终按原始顺序列出全部冲突副本，历史副本较多时文本、非文本、目录副本与已处理项混在一起，既看不到各类数量，也无法按状态或文件名快速定位待处理项",
+            "实现：sync-conflict-merge 新增 ConflictListItemKind/ConflictListFilter/ConflictListCounts 类型与 conflictMergeListCounts、formatConflictListCounts、conflictListMatchesFilter（支持全部/待处理/可合并文本/非文本/目录副本/已处理六种筛选，以及按原文件/副本路径大小写不敏感、多关键词 AND 搜索）；冲突合并对话框为每个条目记录 text/binary/directory 类型，左侧新增筛选下拉（选项实时附带各类计数）、路径搜索框与「共 N 个 · 待处理 N 个 · 已处理 N 个 / 当前显示 N 个」计数行，筛选或搜索隐藏当前选中项时自动切到首个可见项，处理完成后优先跳到当前筛选下下一个待处理项；列表状态文案「已合并」统一为「已处理」，补齐筛选/搜索/空列表样式与移动端侧栏高度",
+            "测试与范围：新增 lanSyncConflictList0856ForTest 与 lanSyncConflictList0856ForTestHook（8 项：混合条目分类计数、全部/待处理/已处理筛选、按类型筛选、关键词大小写不敏感匹配原文件或副本路径、多关键词 AND、筛选与关键词组合、空关键词与非法输入兜底、计数格式化与空列表），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.855",
         title: "局域网同步冲突处理进度与文件夹状态联动",
         body: [

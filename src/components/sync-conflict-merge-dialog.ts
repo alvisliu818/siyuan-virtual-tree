@@ -7,11 +7,16 @@ import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {isKernelPath, joinPath, sepFor} from "../utils/path";
 import {
     buildConflictMergeModel,
+    conflictListMatchesFilter,
+    conflictMergeListCounts,
     defaultConflictMergeChoices,
+    formatConflictListCounts,
     isConflictMergeTextPath,
     mergeConflictModel,
     parseConflictCopyEntry,
     type ConflictCopyPair,
+    type ConflictListFilter,
+    type ConflictListItemKind,
     type ConflictMergeChoice,
     type ConflictMergeModel,
     type ConflictResolutionAction,
@@ -38,6 +43,7 @@ interface ConflictPairState {
     remoteText?: string;
     model?: ConflictMergeModel;
     choices?: ConflictMergeChoice[];
+    kind: ConflictListItemKind;
     isDirectory?: boolean;
     binaryBusy?: boolean;
 }
@@ -88,12 +94,14 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
         const originalPath = io ? pair.originalRel : joinRel(root, pair.originalRel);
         const copyPath = io ? pair.copyRel : joinRel(root, pair.copyRel);
         const isDirectory = Array.isArray(opts.directoryEntries) && opts.directoryEntries.includes(pair.raw);
+        const textCapable = !isDirectory && isConflictMergeTextPath(pair.originalRel) && isConflictMergeTextPath(pair.copyRel);
         states.push({
             pair,
             originalPath,
             copyPath,
             isDirectory,
-            status: !isDirectory && isConflictMergeTextPath(pair.originalRel) && isConflictMergeTextPath(pair.copyRel) ? "pending" : "unsupported",
+            kind: isDirectory ? "directory" : textCapable ? "text" : "binary",
+            status: textCapable ? "pending" : "unsupported",
         });
     }
     if (states.length === 0) {
@@ -103,6 +111,8 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
 
     let selected = states.findIndex(s => s.status !== "resolved");
     let loadingToken = 0;
+    let listFilter: ConflictListFilter = "all";
+    let listQuery = "";
     const dialog = new Dialog({
         title: "同步冲突合并",
         width: "880px",
@@ -110,6 +120,18 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
         content: `
             <div class="b3-dialog__content syfe-cfm">
                 <div class="syfe-cfm__side">
+                    <div class="syfe-cfm__filters">
+                        <select class="b3-select" id="syfe-cfm-filter" title="按类型或处理状态筛选冲突副本">
+                            <option value="all">全部</option>
+                            <option value="unresolved">待处理</option>
+                            <option value="text">可合并文本</option>
+                            <option value="binary">非文本</option>
+                            <option value="directory">目录副本</option>
+                            <option value="resolved">已处理</option>
+                        </select>
+                        <input class="b3-text-field" id="syfe-cfm-search" type="text" placeholder="搜索文件名或路径…" title="按原文件或冲突副本路径搜索，多个关键词用空格分隔" />
+                        <div class="syfe-cfm__counts" id="syfe-cfm-counts"></div>
+                    </div>
                     <div class="syfe-cfm__list" id="syfe-cfm-list"></div>
                     <div class="syfe-cfm__hint">逐块选择本地版本或冲突副本内容，保存后写回原文件并删除该冲突副本。</div>
                 </div>
@@ -139,6 +161,17 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
     const previewEl = q("#syfe-cfm-preview");
     const statsEl = q("#syfe-cfm-stats");
     const saveBtn = q("#syfe-cfm-save") as HTMLButtonElement;
+    const filterEl = q("#syfe-cfm-filter") as HTMLSelectElement;
+    const searchEl = q("#syfe-cfm-search") as HTMLInputElement;
+    const countsEl = q("#syfe-cfm-counts");
+
+    const itemMetaOf = (s: ConflictPairState) => ({
+        kind: s.kind,
+        resolved: s.status === "resolved",
+        originalRel: s.pair.originalRel,
+        copyRel: s.pair.copyRel,
+    });
+    const matchesListFilter = (s: ConflictPairState): boolean => conflictListMatchesFilter(itemMetaOf(s), listFilter, listQuery);
 
     const statusLabel = (s: ConflictPairState): string => {
         switch (s.status) {
@@ -146,19 +179,36 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
             case "loading": return "读取中…";
             case "ready": return s.model?.truncated ? "文本过大" : `${s.model?.changeCount ?? 0} 处差异`;
             case "unsupported": return s.isDirectory ? "目录副本" : "非文本";
-            case "resolved": return "已合并";
+            case "resolved": return "已处理";
             case "error": return "读取失败";
             default: return "";
         }
     };
 
     const renderList = (): void => {
-        listEl.innerHTML = states.map((s, i) => `
+        const counts = conflictMergeListCounts(states.map(itemMetaOf));
+        const optionLabels: Record<string, string> = {
+            all: `全部（${counts.all}）`,
+            unresolved: `待处理（${counts.unresolved}）`,
+            text: `可合并文本（${counts.text}）`,
+            binary: `非文本（${counts.binary}）`,
+            directory: `目录副本（${counts.directory}）`,
+            resolved: `已处理（${counts.resolved}）`,
+        };
+        Array.from(filterEl.options).forEach(opt => {
+            const label = optionLabels[opt.value];
+            if (label) opt.textContent = label;
+        });
+        countsEl.textContent = formatConflictListCounts(counts) + (listFilter !== "all" || listQuery.trim() ? ` · 当前显示 ${states.filter(matchesListFilter).length} 个` : "");
+        const visible = states.map((s, i) => ({s, i})).filter(({s}) => matchesListFilter(s));
+        listEl.innerHTML = visible.length
+            ? visible.map(({s, i}) => `
             <div class="syfe-cfm__item${i === selected ? " is-active" : ""}${s.status === "resolved" ? " is-done" : ""}" data-idx="${i}">
                 <div class="syfe-cfm__item-name">${esc(fileLabel(s.pair.originalRel))}</div>
                 <div class="syfe-cfm__item-path">${esc(s.pair.originalRel)}</div>
                 <div class="syfe-cfm__item-status">${esc(statusLabel(s))}</div>
-            </div>`).join("");
+            </div>`).join("")
+            : `<div class="syfe-cfm__list-empty">${states.some(s => s.status !== "resolved") && (listFilter === "all" || listQuery.trim()) ? "没有匹配当前筛选的冲突副本" : "当前筛选下没有冲突副本"}</div>`;
     };
 
     const renderEmpty = (text: string): void => {
@@ -322,9 +372,10 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
                 showMessage(action === "take-copy"
                     ? `已用冲突副本覆盖原文件并清理副本：${s.pair.originalRel}`
                     : `已保留原文件并删除冲突副本：${s.pair.originalRel}`, 3000, "info");
-                const next = states.findIndex((x, i) => i > selected && x.status !== "resolved");
-                const fallback = states.findIndex(x => x.status !== "resolved");
-                const target = next >= 0 ? next : fallback;
+                const next = states.findIndex((x, i) => i > selected && x.status !== "resolved" && matchesListFilter(x));
+                const fallback = states.findIndex(x => x.status !== "resolved" && matchesListFilter(x));
+                let target = next >= 0 ? next : fallback;
+                if (target < 0) target = states.findIndex(x => x.status !== "resolved");
                 renderList();
                 if (target >= 0) {
                     void select(target);
@@ -354,6 +405,23 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
         });
     };
 
+    const ensureVisibleSelection = (): void => {
+        const cur = states[selected];
+        if (cur && matchesListFilter(cur)) return;
+        const first = states.findIndex(matchesListFilter);
+        if (first >= 0) void select(first);
+        else renderDetail();
+    };
+    filterEl.addEventListener("change", () => {
+        listFilter = (String(filterEl.value || "all") as ConflictListFilter);
+        renderList();
+        ensureVisibleSelection();
+    });
+    searchEl.addEventListener("input", () => {
+        listQuery = String(searchEl.value || "");
+        renderList();
+        ensureVisibleSelection();
+    });
     listEl.addEventListener("click", (e) => {
         const item = (e.target as HTMLElement).closest("[data-idx]") as HTMLElement | null;
         if (!item) return;
@@ -409,9 +477,10 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
                 s.status = "resolved";
                 opts.onResolved?.(s.pair.raw, s.originalPath, s.copyPath, "merged");
                 showMessage(`已合并：${s.pair.originalRel}`, 3000, "info");
-                const next = states.findIndex((x, i) => i > selected && x.status !== "resolved");
-                const fallback = states.findIndex(x => x.status !== "resolved");
-                const target = next >= 0 ? next : fallback;
+                const next = states.findIndex((x, i) => i > selected && x.status !== "resolved" && matchesListFilter(x));
+                const fallback = states.findIndex(x => x.status !== "resolved" && matchesListFilter(x));
+                let target = next >= 0 ? next : fallback;
+                if (target < 0) target = states.findIndex(x => x.status !== "resolved");
                 renderList();
                 if (target >= 0) {
                     void select(target);
