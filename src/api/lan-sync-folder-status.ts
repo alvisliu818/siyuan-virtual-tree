@@ -60,6 +60,8 @@ export interface LanFolderStatusSnapshot {
     needBytes: number;
     inSyncFiles: number;
     inSyncBytes: number;
+    /** 本机扫描发现的历史冲突副本数量（中文与 .sync-conflict- 命名；目录副本按 1 项计） */
+    conflictCopies: number;
     invalidFiles: number;
     invalidBytes: number;
     ignorePatterns: boolean;
@@ -181,6 +183,7 @@ function sanitizeSnapshot(raw: any): LanFolderStatusSnapshot | null {
         needBytes: num(raw.needBytes),
         inSyncFiles: num(raw.inSyncFiles),
         inSyncBytes: num(raw.inSyncBytes),
+        conflictCopies: num(raw.conflictCopies),
         invalidFiles: num(raw.invalidFiles),
         invalidBytes: num(raw.invalidBytes),
         ignorePatterns: raw.ignorePatterns === true,
@@ -277,6 +280,7 @@ export function buildLanFolderStatusSnapshot(
             remoteBytes: num(stats.remoteBytes),
             inSyncFiles: num(stats.inSyncFiles),
             inSyncBytes: num(stats.inSyncBytes),
+            conflictCopies: num(stats.conflictCopies),
             needBytes: num(stats.needBytes),
             needRaw: num(stats.needFiles),
             invalidFiles: num(stats.invalidFiles),
@@ -301,6 +305,7 @@ export function buildLanFolderStatusSnapshot(
                 remoteBytes: num(previous.remoteBytes),
                 inSyncFiles: num(previous.inSyncFiles),
                 inSyncBytes: num(previous.inSyncBytes),
+                conflictCopies: num(previous.conflictCopies),
                 needBytes: num(previous.needBytes),
                 needRaw: num(previous.needTotalItems),
                 invalidFiles: num(previous.invalidFiles),
@@ -316,7 +321,7 @@ export function buildLanFolderStatusSnapshot(
             }
             : {
                 localFiles: 0, localBytes: 0, remoteFiles: 0, remoteBytes: 0,
-                inSyncFiles: 0, inSyncBytes: 0, needBytes: 0, needRaw: 0,
+                inSyncFiles: 0, inSyncBytes: 0, conflictCopies: 0, needBytes: 0, needRaw: 0,
                 invalidFiles: 0, invalidBytes: 0, ignoreRuleCount: 0,
                 receiveOnlyChangedFiles: 0, receiveOnlyChangedDeletes: 0, receiveOnlyChangedBytes: 0,
                 completion: 100, remoteCompletion: undefined, remoteNeedFiles: 0, remoteNeedBytes: 0,
@@ -368,6 +373,7 @@ export function buildLanFolderStatusSnapshot(
         needBytes: base.needBytes,
         inSyncFiles: base.inSyncFiles,
         inSyncBytes: base.inSyncBytes,
+        conflictCopies: base.conflictCopies,
         invalidFiles: base.invalidFiles,
         invalidBytes: base.invalidBytes,
         ignorePatterns: base.ignoreRuleCount > 0,
@@ -522,6 +528,7 @@ export function formatLanFolderStatusBrief(snap: LanFolderStatusSnapshot): strin
         parts.push(`本机状态与全局不同（本机 ${snap.localFiles} 个/${formatLanFolderStatusBytes(snap.localBytes)}，全局 ${snap.globalFiles} 个/${formatLanFolderStatusBytes(snap.globalBytes)}）`);
     }
     if (snap.invalidFiles > 0) parts.push(`无效文件 ${snap.invalidFiles} 个`);
+    if (snap.conflictCopies > 0) parts.push(`冲突副本 ${snap.conflictCopies} 个`);
     if (snap.receiveOnlyTotalItems > 0) parts.push(`仅拉取未回传 ${snap.receiveOnlyTotalItems} 项`);
     if (snap.pullErrors > 0) parts.push(`失败项 ${snap.pullErrors} 个`);
     if (snap.watchError) parts.push(`监听/健康: ${snap.watchError}`);
@@ -537,12 +544,13 @@ export interface LanFolderStatusSummary {
     withFailed: number;
     withWatchError: number;
     withLocalDiffers: number;
+    withConflictCopies: number;
     lastRecordedAt: number;
 }
 
 export function summarizeLanFolderStatus(snapshots: LanFolderStatusSnapshot[]): LanFolderStatusSummary {
     const out: LanFolderStatusSummary = {
-        total: 0, idle: 0, error: 0, paused: 0, withNeed: 0, withFailed: 0, withWatchError: 0, withLocalDiffers: 0, lastRecordedAt: 0,
+        total: 0, idle: 0, error: 0, paused: 0, withNeed: 0, withFailed: 0, withWatchError: 0, withLocalDiffers: 0, withConflictCopies: 0, lastRecordedAt: 0,
     };
     for (const snap of snapshots || []) {
         if (!snap) continue;
@@ -554,6 +562,7 @@ export function summarizeLanFolderStatus(snapshots: LanFolderStatusSnapshot[]): 
         if (snap.pullErrors > 0) out.withFailed++;
         if (snap.watchError) out.withWatchError++;
         if (lanFolderStatusLocalDiffers(snap)) out.withLocalDiffers++;
+        if ((Number(snap.conflictCopies) || 0) > 0) out.withConflictCopies++;
         if (snap.recordedAt > out.lastRecordedAt) out.lastRecordedAt = snap.recordedAt;
     }
     return out;
@@ -564,6 +573,7 @@ export function formatLanFolderStatusSummaryDetail(summary: LanFolderStatusSumma
     return `${summary.total} 个任务 · 空闲 ${summary.idle} · 暂停 ${summary.paused} · 错误 ${summary.error}`
         + ` · 有待处理 ${summary.withNeed} · 有失败项 ${summary.withFailed} · 监听/健康异常 ${summary.withWatchError}`
         + ` · 本机与全局不同 ${summary.withLocalDiffers || 0}`
+        + ((Number(summary.withConflictCopies) || 0) > 0 ? ` · 有冲突副本 ${summary.withConflictCopies}` : "")
         + ` · 最近记录 ${formatLanFolderStatusTime(summary.lastRecordedAt)}`;
 }
 
@@ -582,7 +592,7 @@ export function formatLanFolderStatusReportLines(snapshots: LanFolderStatusSnaps
             if (snap.remoteCompletion !== undefined) {
                 lines.push(`    - 对端完成度 ${snap.remoteCompletion}% · 对端还需 ${snap.remoteNeedFiles || 0} 个/${formatLanFolderStatusBytes(snap.remoteNeedBytes || 0)}`);
             }
-            lines.push(`    - 忽略规则 ${snap.ignoreRuleCount} 条（ignorePatterns=${snap.ignorePatterns}） · 无效文件 ${snap.invalidFiles} 个/${formatLanFolderStatusBytes(snap.invalidBytes)} · 仅拉取未回传 ${snap.receiveOnlyChangedFiles} 个/删除 ${snap.receiveOnlyChangedDeletes} 项/${formatLanFolderStatusBytes(snap.receiveOnlyChangedBytes)}`);
+            lines.push(`    - 忽略规则 ${snap.ignoreRuleCount} 条（ignorePatterns=${snap.ignorePatterns}） · 无效文件 ${snap.invalidFiles} 个/${formatLanFolderStatusBytes(snap.invalidBytes)} · 冲突副本 ${snap.conflictCopies} 个 · 仅拉取未回传 ${snap.receiveOnlyChangedFiles} 个/删除 ${snap.receiveOnlyChangedDeletes} 项/${formatLanFolderStatusBytes(snap.receiveOnlyChangedBytes)}`);
         }
         lines.push(`    - 失败项 pullErrors=${snap.pullErrors} · errors=${snap.errors} · 健康 ${snap.healthState || "未检查"}${snap.healthOk ? "（正常）" : ""}${snap.watchError ? ` · 监听/健康异常: ${snap.watchError}` : ""}${snap.error ? ` · 最近错误: ${snap.error}` : ""}${snap.message ? ` · 消息: ${snap.message}` : ""}`);
     }

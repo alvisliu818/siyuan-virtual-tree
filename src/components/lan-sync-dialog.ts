@@ -12,6 +12,13 @@ import {
     lanPing,
     clearSyncBaseline,
     formatLanSyncReport,
+    createLanSyncConflictMergeIo,
+    createLanSyncConflictMergeIoWithFs,
+    lanSyncCountConflictCopyEntries,
+    computeLanSyncSummaryStats,
+    emptyLanSyncReport,
+    bytesToBase64,
+    base64ToBytes,
     lanUpdatePluginFromPeer,
     loadLanSyncVersions,
     deleteLanSyncVersion,
@@ -65,6 +72,8 @@ import {getLanDiscoverySettings, lanDiscoverySupported, listLanPeers, parseLanCo
 import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileInteractive, fillSyncProfileSelect, loadSyncProfiles, persistSyncProfiles} from "./sync-scope-profile";
 import {openLanPairingDialog, parseLanScannedQrPayload, pickAndDecodeLanQrImage} from "./lan-sync-pairing-dialog";
 import {openSyncScopeTreeDialog} from "./sync-scope-tree-dialog";
+import {openSyncConflictMergeDialog} from "./sync-conflict-merge-dialog";
+import {parseConflictCopyEntry} from "../utils/sync-conflict-merge";
 import {lanEncryptionSupported} from "../api/lan-sync-crypto";
 import {normalizeLanCollabPollMs} from "../api/lan-sync-collab";
 import {formatLanFileSize, lanUntrustedLinkConflictForTask, normalizeLanCompression, normalizeLanGroupName, untrustedLanLinkForTask} from "../utils/lan-links";
@@ -77,6 +86,16 @@ import {
     encryptLanSyncConfigBackup,
     serializeLanSyncConfigBackup,
 } from "../api/lan-sync-diagnostics";
+import {
+    buildLanFolderStatusSnapshot,
+    formatLanFolderStatusBrief,
+    formatLanFolderStatusReportLines,
+    formatLanFolderStatusSummaryDetail,
+    summarizeLanFolderStatus,
+    recordLanFolderStatus,
+    getLanFolderStatusSnapshot,
+    clearLanFolderStatusSnapshots,
+} from "../api/lan-sync-folder-status";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -360,6 +379,211 @@ export function lanBackupPasswordVisibility0618ForTest(): {ok: boolean; checks: 
         && c.btn.getAttribute("aria-pressed") === "false",
         {text: c.btn.textContent, title: c.btn.title});
     return {ok: checks.every(c2 => c2.pass), checks};
+}
+
+/** 从同步报告的「原路径 → 冲突副本路径」列表中去重并过滤不可解析条目。 */
+export function collectLanSyncConflictMergeEntries(report: Pick<LanSyncReport, "conflictCopies"> | null | undefined): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of report?.conflictCopies || []) {
+        const entry = String(raw ?? "").trim();
+        if (!entry || seen.has(entry)) continue;
+        if (!parseConflictCopyEntry(entry)) continue;
+        seen.add(entry);
+        out.push(entry);
+    }
+    return out;
+}
+
+export type LanSyncConflictMergeReason = "no-conflicts" | "no-task" | "syncing" | "running" | "ready";
+
+export interface LanSyncConflictMergeActionState {
+    visible: boolean;
+    disabled: boolean;
+    reason: LanSyncConflictMergeReason;
+    count: number;
+    title: string;
+}
+
+/** 局域网同步报告区「解决冲突…」按钮状态：只有本轮存在冲突副本时出现；同步中或无任务时保留入口但禁用。 */
+export function resolveLanSyncConflictMergeAction(input: {
+    entries?: string[] | null;
+    hasTask?: boolean;
+    running?: boolean;
+    syncing?: boolean;
+}): LanSyncConflictMergeActionState {
+    const cleaned = Array.isArray(input?.entries)
+        ? Array.from(new Set(input.entries.map(v => String(v ?? "").trim()).filter(Boolean)))
+        : [];
+    const count = cleaned.length;
+    if (count <= 0) {
+        return {
+            visible: false, disabled: true, reason: "no-conflicts", count: 0,
+            title: "本轮同步没有可合并的冲突副本",
+        };
+    }
+    if (!input?.hasTask) {
+        return {
+            visible: true, disabled: true, reason: "no-task", count,
+            title: `请先选择或保存同步任务，再解决冲突副本（${count} 项）`,
+        };
+    }
+    if (input?.running) {
+        return {
+            visible: true, disabled: true, reason: "running", count,
+            title: `任务正在同步，完成后再解决冲突副本（${count} 项）`,
+        };
+    }
+    if (input?.syncing) {
+        return {
+            visible: true, disabled: true, reason: "syncing", count,
+            title: `当前正在执行其他任务操作，完成后再解决冲突副本（${count} 项）`,
+        };
+    }
+    return {
+        visible: true, disabled: false, reason: "ready", count,
+        title: `逐块比较本地与冲突副本并合并到原文件，保存后删除已处理的冲突副本（${count} 项）`,
+    };
+}
+
+/** 0.6.852 自检：历史冲突副本发现统计、文件夹状态展示与局域网冲突合并入口/IO 适配。 */
+export async function lanSyncConflictCopiesMerge0852ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const local = {
+        "notes/a.md": {size: 1},
+        "notes/a（冲突副本 2026-01-01 1200）.md": {size: 2},
+        "notes/b.sync-conflict-20260101-120000-ABCDEF.md": {size: 3},
+        "dir/sub/c（冲突副本 2026-01-01 1200 2）.md": {size: 4},
+        "docs（冲突副本 2026-01-01 1200）/one.md": {size: 5},
+        "docs（冲突副本 2026-01-01 1200）/sub/two.md": {size: 6},
+        "notes/plain（冲突副本）.md": {size: 7},
+    };
+    try {
+        const counted = lanSyncCountConflictCopyEntries(local);
+        const countedArray = lanSyncCountConflictCopyEntries(["x.md", "x.sync-conflict-1.md", "d（冲突副本 2026）/a.md", "d（冲突副本 2026）/b.md"]);
+        add("count_conflict_copy_entries", counted === 4 && countedArray === 2 && lanSyncCountConflictCopyEntries({}) === 0, {counted, countedArray});
+
+        const stats = computeLanSyncSummaryStats(local, {}, ["notes/a.md"], 0);
+        const statsReport = emptyLanSyncReport();
+        statsReport.stats = stats;
+        const statsText = formatLanSyncReport(statsReport);
+        add("summary_stats_and_report_include_conflict_copies", stats.conflictCopies === 4 && stats.localFiles === 7 && statsText.includes("冲突副本 4 个"), {conflictCopies: stats.conflictCopies, hasLine: statsText.includes("冲突副本 4 个")});
+
+        const replay = emptyLanSyncReport();
+        const entryA = "notes/a.md → notes/a（冲突副本 2026-01-01 1200）.md";
+        const entryB = "notes/b.md -> notes/b.sync-conflict-20260101-120000-ABCDEF.md";
+        replay.conflictCopies = [entryA, entryA, "bad entry", entryB, "  "];
+        const collected = collectLanSyncConflictMergeEntries(replay);
+        add("collect_conflict_merge_entries_dedupes_and_filters", collected.length === 2 && collected[0] === entryA && collected[1] === entryB, collected);
+
+        const hidden = resolveLanSyncConflictMergeAction({entries: [], hasTask: true});
+        const noTask = resolveLanSyncConflictMergeAction({entries: collected, hasTask: false});
+        const runningAction = resolveLanSyncConflictMergeAction({entries: collected, hasTask: true, running: true});
+        const syncingAction = resolveLanSyncConflictMergeAction({entries: collected, hasTask: true, syncing: true});
+        const ready = resolveLanSyncConflictMergeAction({entries: [...collected, entryA, " "], hasTask: true});
+        add("conflict_merge_action_states",
+            !hidden.visible && hidden.disabled && hidden.reason === "no-conflicts"
+            && noTask.visible && noTask.disabled && noTask.reason === "no-task"
+            && runningAction.visible && runningAction.disabled && runningAction.reason === "running"
+            && syncingAction.visible && syncingAction.disabled && syncingAction.reason === "syncing"
+            && ready.visible && !ready.disabled && ready.reason === "ready" && ready.count === 2 && ready.title.includes("2 项"),
+            {hidden: hidden.reason, noTask: noTask.reason, running: runningAction.reason, syncing: syncingAction.reason, ready});
+
+        const T0 = 1_800_000_000_000;
+        const task = {id: "t-0852-folder", name: "冲突副本统计", direction: "both" as const, remoteUrl: "http://127.0.0.1:39199", paused: false, localRoot: "E:\\Notes"};
+        const snap = buildLanFolderStatusSnapshot({task, stats, plan: [], preview: false, phase: "done", trigger: "manual", now: T0});
+        const brief = formatLanFolderStatusBrief(snap);
+        const lines = formatLanFolderStatusReportLines([snap]).join("\n");
+        const summary = summarizeLanFolderStatus([snap]);
+        const detail = formatLanFolderStatusSummaryDetail(summary);
+        let persistedOk = false;
+        try {
+            clearLanFolderStatusSnapshots(task.id);
+            recordLanFolderStatus({task, stats, plan: [], preview: true, phase: "done", trigger: "manual", now: T0});
+            persistedOk = getLanFolderStatusSnapshot(task.id)?.conflictCopies === 4;
+        } finally {
+            clearLanFolderStatusSnapshots(task.id);
+        }
+        add("folder_status_reports_conflict_copies",
+            snap.conflictCopies === 4 && brief.includes("冲突副本 4 个") && lines.includes("冲突副本 4 个")
+            && summary.withConflictCopies === 1 && detail.includes("有冲突副本 1") && persistedOk,
+            {conflictCopies: snap.conflictCopies, brief, persistedOk});
+
+        const enc = new TextEncoder();
+        const dec = new TextDecoder();
+        const makeFakeFs = (initial: Record<string, string>, options?: {writeBytes?: boolean; remove?: boolean}) => {
+            const files = new Map<string, string>(Object.entries(initial));
+            const calls: string[] = [];
+            const fake: any = {
+                async read(root: string, rel: string) {
+                    calls.push(`read:${root}:${rel}`);
+                    if (!files.has(rel)) throw new Error(`ENOENT:${rel}`);
+                    const bytes = enc.encode(files.get(rel)!);
+                    return {dataBase64: bytesToBase64(bytes), size: bytes.length};
+                },
+                async write(root: string, rel: string, dataBase64: string) {
+                    calls.push(`write:${root}:${rel}`);
+                    files.set(rel, dec.decode(base64ToBytes(dataBase64)));
+                },
+            };
+            if (options?.writeBytes !== false) {
+                fake.writeBytes = async (root: string, rel: string, data: Uint8Array) => {
+                    calls.push(`writeBytes:${root}:${rel}`);
+                    files.set(rel, dec.decode(data));
+                };
+            }
+            if (options?.remove !== false) {
+                fake.remove = async (root: string, rel: string) => {
+                    calls.push(`remove:${root}:${rel}`);
+                    files.delete(rel);
+                };
+            }
+            return {fake, files, calls};
+        };
+
+        const copyRel = "orig（冲突副本 2026-01-01 1200）.md";
+        const f1 = makeFakeFs({"orig.md": "L1\nL2\n", [copyRel]: "L1\nR2\n"});
+        const io1 = createLanSyncConflictMergeIoWithFs(f1.fake, "root");
+        const localText = await io1.read("orig.md");
+        const copyText = await io1.read(copyRel);
+        await io1.write("orig.md", `${localText}R2\n`);
+        const mergedText = await io1.read("orig.md");
+        await io1.remove(copyRel);
+        add("io_bytes_roundtrip_read_write_remove",
+            localText === "L1\nL2\n" && copyText === "L1\nR2\n" && mergedText === "L1\nL2\nR2\n"
+            && !f1.files.has(copyRel) && f1.files.get("orig.md") === "L1\nL2\nR2\n"
+            && f1.calls.some(c => c.startsWith("writeBytes:root:orig.md"))
+            && f1.calls.some(c => c.startsWith("remove:root:")),
+            {localText, copyText, mergedText, calls: f1.calls});
+
+        const f2 = makeFakeFs({"a.md": "OLD"}, {writeBytes: false});
+        const io2 = createLanSyncConflictMergeIoWithFs(f2.fake, "root");
+        await io2.write("a.md", "MERGED");
+        add("io_falls_back_to_base64_write",
+            f2.files.get("a.md") === "MERGED"
+            && f2.calls.some(c => c === "write:root:a.md")
+            && !f2.calls.some(c => c.startsWith("writeBytes:")),
+            f2.calls);
+
+        const f3 = makeFakeFs({"a.md": "OLD"}, {writeBytes: false, remove: false});
+        let noRemoveErr = "";
+        try {
+            await createLanSyncConflictMergeIoWithFs(f3.fake, "root").remove("a.md");
+        } catch (e) {
+            noRemoveErr = String((e as Error)?.message || e);
+        }
+        const emptyBuilt = createLanSyncConflictMergeIo({localRoot: ""} as any);
+        add("io_missing_remove_and_missing_root_errors",
+            /不支持删除冲突副本/.test(noRemoveErr) && f3.files.has("a.md")
+            && emptyBuilt.io === null && /未找到本端同步目录/.test(String(emptyBuilt.error || "")),
+            {noRemoveErr, emptyError: emptyBuilt.error});
+    } catch (e: any) {
+        add("pure_harness_exception", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
 }
 
 export function openLanSyncDialog(plugin: any): Dialog {
@@ -762,6 +986,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             <button class="b3-button b3-button--text" id="syfe-ls-ping">测试连接</button>
                             <button class="b3-button b3-button--text" id="syfe-ls-baseline">重置基线</button>
                             <button class="b3-button b3-button--text" id="syfe-ls-preview">预览差异</button>
+                            <button class="b3-button b3-button--text" id="syfe-ls-resolve-conflicts" style="display:none" title="逐块比较本地与冲突副本并合并到原文件，保存后删除已处理的冲突副本">解决冲突…</button>
                             <button class="b3-button b3-button--text" id="syfe-ls-revert" style="display:none" title="参考 Receive Only 的「Revert local changes」：丢弃本机修改/新增/删除，把本机恢复为远端版本；不会生成冲突副本，被移除的本机新增文件会进插件回收站（开启版本保留时先归档）">还原本地更改…</button>
                             <button class="b3-button b3-button--text" id="syfe-ls-override" style="display:none" title="参考 Send Only 的「Override Changes」：以本机目录为准覆盖对端——对端多出的文件会被删除（对端进插件回收站），本机文件全部上传；仅在确认本机是唯一正确版本时使用">覆盖对端更改…</button>
                             <button class="b3-button b3-button--outline" id="syfe-ls-run">立即同步</button>
@@ -791,6 +1016,10 @@ export function openLanSyncDialog(plugin: any): Dialog {
     const overrideBtn = q("#syfe-ls-override") as HTMLButtonElement;
     const pauseBtn = q("#syfe-ls-pause") as HTMLButtonElement;
     const cancelBtn = q("#syfe-ls-cancel") as HTMLButtonElement;
+    const conflictMergeBtn = q("#syfe-ls-resolve-conflicts") as HTMLButtonElement;
+    let conflictMergeEntries: string[] = [];
+    let conflictMergeTask: LanSyncTask | null = null;
+    let conflictMergeReport: LanSyncReport | null = null;
     (q("#syfe-ls-force-mode") as HTMLSelectElement).value = getLanSyncForceMode(plugin);
 
     const pickScopeTree = (mode: "include" | "exclude"): void => {
@@ -996,6 +1225,20 @@ export function openLanSyncDialog(plugin: any): Dialog {
             overrideBtn.style.display = sendOnly ? "" : "none";
             overrideBtn.disabled = running || syncing || !currentId;
         }
+        if (conflictMergeBtn) {
+            const sameTask = !!conflictMergeTask && conflictMergeTask.id === currentId;
+            const action = resolveLanSyncConflictMergeAction({
+                entries: sameTask ? conflictMergeEntries : [],
+                hasTask: sameTask,
+                running,
+                syncing,
+            });
+            conflictMergeBtn.style.display = action.visible ? "" : "none";
+            conflictMergeBtn.disabled = action.disabled;
+            conflictMergeBtn.title = action.title;
+            conflictMergeBtn.dataset.mergeReason = action.reason;
+            conflictMergeBtn.setAttribute("aria-disabled", action.disabled ? "true" : "false");
+        }
         pauseBtn.style.display = running ? "" : "none";
         pauseBtn.disabled = !running;
         cancelBtn.style.display = running || paused ? "" : "none";
@@ -1145,8 +1388,15 @@ export function openLanSyncDialog(plugin: any): Dialog {
             ? `<option value="${esc(t.remoteRootId)}">${esc(t.remoteRootId)}</option>` : "";
     };
 
-    const setReport = (report: LanSyncReport | null, text?: string): void => {
+    const setReport = (report: LanSyncReport | null, text?: string, task?: LanSyncTask): void => {
         reportEl.textContent = text ?? (report ? formatLanSyncReport(report) : "");
+        const entries = report && task ? collectLanSyncConflictMergeEntries(report) : [];
+        conflictMergeEntries = entries;
+        conflictMergeTask = entries.length && task ? {...task} : null;
+        conflictMergeReport = report && entries.length
+            ? {...report, conflictCopies: [...(report.conflictCopies || [])]}
+            : null;
+        refreshRunButtons();
     };
 
     const renderPeers = (): void => {
@@ -1763,7 +2013,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         statusEl.textContent = "比对中...";
         const report = await previewLanSync(plugin, t, msg => (statusEl.textContent = msg));
         statusEl.textContent = report.cancelled ? "差异预览已取消" : "差异预览(未做任何修改)";
-        setReport(report);
+        setReport(report, undefined, t);
     }));
 
     const runSyncOnce = async (t: LanSyncTask, allowBulkDeletes: boolean, keepStatus = false, extraOptions?: {receiveOnlyRevert?: boolean; overrideRemote?: boolean}): Promise<ReturnType<typeof runLanSync>> => {
@@ -1782,7 +2032,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             const st = getLanSyncState(t.id);
             statusEl.textContent = st?.phase === "paused" ? "同步已暂停,可继续" : "同步已取消(已完成部分保留)";
         }
-        setReport(report);
+        setReport(report, undefined, t);
         refreshRunButtons();
         return report;
     };
@@ -1810,6 +2060,56 @@ export function openLanSyncDialog(plugin: any): Dialog {
             );
         }
     }));
+
+    q("#syfe-ls-resolve-conflicts").addEventListener("click", () => {
+        if (syncing) return;
+        const task = conflictMergeTask;
+        const entries = conflictMergeEntries.slice();
+        if (!task || !entries.length) return;
+        const built = createLanSyncConflictMergeIo(task);
+        if (!built.io) {
+            showMessage(`无法打开冲突合并：${built.error || "未找到本端同步目录"}`, 4500, "error");
+            return;
+        }
+        const remaining = new Set(entries);
+        let reportConflictCount = Math.max(entries.length, Number(conflictMergeReport?.stats?.conflictCopies) || 0);
+        const applyRemainingToReport = (): void => {
+            conflictMergeEntries = conflictMergeEntries.filter(e => remaining.has(e));
+            if (conflictMergeReport) {
+                const nextStats = conflictMergeReport.stats
+                    ? {...conflictMergeReport.stats, conflictCopies: Math.min(Number(conflictMergeReport.stats.conflictCopies) || 0, reportConflictCount)}
+                    : conflictMergeReport.stats;
+                conflictMergeReport = {
+                    ...conflictMergeReport,
+                    conflictCopies: conflictMergeEntries.slice(),
+                    ...(nextStats ? {stats: nextStats} : {}),
+                };
+                reportEl.textContent = formatLanSyncReport(conflictMergeReport);
+            }
+            if (conflictMergeEntries.length === 0) {
+                conflictMergeTask = null;
+                conflictMergeReport = null;
+            }
+            refreshRunButtons();
+        };
+        openSyncConflictMergeDialog({
+            localRoot: deviceLocalRoot(task),
+            entries,
+            io: built.io,
+            onResolved: (entry) => {
+                if (remaining.delete(entry)) reportConflictCount = Math.max(0, reportConflictCount - 1);
+                applyRemainingToReport();
+                statusEl.textContent = `已合并冲突副本：${task.name || task.id}（剩余 ${conflictMergeEntries.length} 项）`;
+            },
+            onAllResolved: () => {
+                const left = conflictMergeEntries.length;
+                reportConflictCount = Math.max(0, reportConflictCount - left);
+                remaining.clear();
+                applyRemainingToReport();
+                statusEl.textContent = `冲突副本已全部合并：${task.name || task.id}`;
+            },
+        });
+    });
 
     q("#syfe-ls-revert").addEventListener("click", withTask(async (t) => {
         if (t.direction !== "pull") {

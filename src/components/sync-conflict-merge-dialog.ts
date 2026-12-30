@@ -2,6 +2,7 @@
 // 读取冲突报告中的「原路径 → 冲突副本」，逐块选择本地/副本内容，写回原文件并清理已处理的副本。
 import {Dialog, showMessage} from "siyuan";
 import {readTextFile, removeFile, writeFile} from "../api/file";
+import type {LanSyncConflictMergeIo} from "../api/lan-sync";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {isKernelPath, joinPath, sepFor} from "../utils/path";
 import {
@@ -18,6 +19,8 @@ import {
 export interface SyncConflictMergeDialogOptions {
     localRoot: string;
     entries: string[];
+    /** 可选：由同步引擎按相对路径提供读写/删除（局域网同步在移动端内核/共享目录也可用） */
+    io?: LanSyncConflictMergeIo;
     onResolved?: (entry: string, originalPath: string, copyPath: string) => void;
     onAllResolved?: () => void;
 }
@@ -63,8 +66,9 @@ function fileLabel(rel: string): string {
 }
 
 export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions): Dialog | null {
-    const root = resolveRoot(opts.localRoot);
-    if (!root) {
+    const io = opts.io;
+    const root = io ? "" : resolveRoot(opts.localRoot);
+    if (!io && !root) {
         showMessage("未找到本端同步目录，无法解决冲突", 3500, "error");
         return null;
     }
@@ -76,8 +80,8 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
         const key = `${pair.originalRel}\u0000${pair.copyRel}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        const originalPath = joinRel(root, pair.originalRel);
-        const copyPath = joinRel(root, pair.copyRel);
+        const originalPath = io ? pair.originalRel : joinRel(root, pair.originalRel);
+        const copyPath = io ? pair.copyRel : joinRel(root, pair.copyRel);
         states.push({
             pair,
             originalPath,
@@ -223,10 +227,15 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
             renderDetail();
             const token = ++loadingToken;
             try {
-                const [localText, remoteText] = await Promise.all([
-                    readTextFile(s.originalPath),
-                    readTextFile(s.copyPath),
-                ]);
+                const [localText, remoteText] = io
+                    ? await Promise.all([
+                        io.read(s.pair.originalRel),
+                        io.read(s.pair.copyRel),
+                    ])
+                    : await Promise.all([
+                        readTextFile(s.originalPath),
+                        readTextFile(s.copyPath),
+                    ]);
                 if (token !== loadingToken) return;
                 s.localText = localText;
                 s.remoteText = remoteText;
@@ -288,9 +297,11 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
         saveBtn.disabled = true;
         void (async () => {
             try {
-                await writeFile(s.originalPath, merged);
+                if (io) await io.write(s.pair.originalRel, merged);
+                else await writeFile(s.originalPath, merged);
                 try {
-                    await removeFile(s.copyPath);
+                    if (io) await io.remove(s.pair.copyRel);
+                    else await removeFile(s.copyPath);
                 } catch (e) {
                     showMessage(`原文件已保存，但删除冲突副本失败：${(e as Error)?.message || e}`, 5000, "error");
                 }

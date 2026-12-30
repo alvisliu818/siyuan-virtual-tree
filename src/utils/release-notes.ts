@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.852",
+        title: "局域网同步冲突副本统计与逐块合并入口",
+        body: [
+            "参考 Syncthing Android 0dc36a34 的文件夹状态冲突副本发现/缓存思路与既有冲突副本命名规则：此前局域网同步只在单轮报告/历史中显示新生成的冲突副本，文件夹状态快照没有历史冲突副本计数，且局域网同步面板没有入口把「原路径 → 冲突副本路径」逐块合并；用户只能手动打开两个文件处理",
+            "实现：新增 lanSyncCountConflictCopyEntries 统计本机扫描中的中文「（冲突副本 …）」与 .sync-conflict- 副本（目录副本按 1 项计），并入 LanSyncSummaryStats.conflictCopies、formatLanSyncReport、文件夹状态快照（brief/详情卡片/报告行/汇总 withConflictCopies 与诊断 capStats）；新增「解决冲突…」入口（collectLanSyncConflictMergeEntries 去重过滤 + resolveLanSyncConflictMergeAction 控制可见/禁用状态），复用 openSyncConflictMergeDialog 并新增 io 相对路径读写适配，按任务通过 pickSyncFs 覆盖桌面原生、Android 内核与共享存储后端（writeBytes 优先、无 writeBytes 回退 base64，缺 remove 给出明确错误），合并成功后从报告列表/统计与按钮状态同步剔除",
+            "测试与范围：新增 lanSyncConflictCopiesMerge0852ForTest 与 lanSyncConflictCopiesMerge0852ForTestHook（8 项：副本计数（含目录副本合并计数）、摘要与报告统计、冲突条目去重过滤、按钮状态、文件夹状态持久化与展示、IO 字节读写删除、无 writeBytes 回退、缺 remove/缺本端目录报错），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.851",
         title: "安卓非ext文件系统自动启用mtime容差",
         body: [

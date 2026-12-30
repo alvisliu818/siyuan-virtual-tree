@@ -5248,6 +5248,8 @@ export interface LanSyncSummaryStats {
     /** 扫描范围内无需动作、两侧已同步的文件数 */
     inSyncFiles: number;
     inSyncBytes: number;
+    /** 本机扫描发现的历史冲突副本数量（中文「（冲突副本 …）」与 .sync-conflict- 命名；目录副本按 1 项计） */
+    conflictCopies: number;
     /** 生效的黑名单（忽略规则）条数（参考 FolderSummary.IgnorePatterns） */
     ignoreRules: number;
     /** 无效文件名（Windows 不兼容/换名被跳过）：不计入需处理/已同步，单独统计（参考 Syncthing FolderSummary.InvalidFiles / ed38528d7） */
@@ -5413,6 +5415,7 @@ export function computeLanSyncSummaryStats(
         needBytes,
         inSyncFiles,
         inSyncBytes,
+        conflictCopies: lanSyncCountConflictCopyEntries(local),
         ignoreRules: Math.max(0, Math.floor(Number(ignoreRules) || 0)),
         invalidFiles,
         invalidBytes,
@@ -11237,6 +11240,42 @@ export function lanSyncIsConflictCopyForOrigin(origRel: string, candidate: strin
     const ext = dot > 0 ? base.slice(dot) : "";
     if (candidate.startsWith(`${dir}${stem}（冲突副本 `) && candidate.endsWith(`）${ext}`)) return true;
     return candidate.startsWith(`${dir}${stem}.sync-conflict-`) && candidate.endsWith(ext);
+}
+
+/** 仅按路径判断是否为冲突副本命名（中文「（冲突副本 …）」或 .sync-conflict-）；
+ *  目录副本下的多个文件归为同一项，供文件夹摘要统计历史遗留副本数量。 */
+export function lanSyncCountConflictCopyEntries(local: Iterable<string> | Record<string, unknown> | null | undefined): number {
+    if (!local) return 0;
+    let rels: string[];
+    if (typeof local === "string") rels = [local];
+    else if (typeof (local as any)[Symbol.iterator] === "function") rels = Array.from(local as Iterable<string>);
+    else rels = Object.keys(local as Record<string, unknown>);
+    const isConflictSegment = (segment: string): boolean =>
+        segment.includes("（冲突副本 ") || segment.includes(".sync-conflict-");
+    const seenConflictDirs = new Set<string>();
+    let count = 0;
+    for (const raw of rels) {
+        const rel = String(raw || "").replace(/\\/g, "/").replace(/^\/+/, "");
+        if (!rel) continue;
+        const segs = rel.split("/").filter(Boolean);
+        if (!segs.length) continue;
+        let countedDir = false;
+        let prefix = "";
+        for (let i = 0; i < segs.length - 1; i++) {
+            prefix = prefix ? `${prefix}/${segs[i]}` : segs[i];
+            if (isConflictSegment(segs[i])) {
+                if (!seenConflictDirs.has(prefix)) {
+                    seenConflictDirs.add(prefix);
+                    count++;
+                }
+                countedDir = true;
+                break;
+            }
+        }
+        if (countedDir) continue;
+        if (isConflictSegment(segs[segs.length - 1])) count++;
+    }
+    return count;
 }
 
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
@@ -19409,6 +19448,54 @@ export function pickSyncFs(task: PlatformScopedRoot): {fs: SyncFs; root: string}
     throw new Error("移动端同步目录必须是工作空间内的内核路径(以 / 开头,如 /data/xxx 或 /external)或共享文件夹路径(如 shared://Download/SiYuan)");
 }
 
+/** 冲突合并对话框读写回调（让局域网同步在桌面原生、移动端内核/共享存储路径上都走同一套同步文件后端）。 */
+export interface LanSyncConflictMergeIo {
+    read(rel: string): Promise<string>;
+    write(rel: string, content: string): Promise<void>;
+    remove(rel: string): Promise<void>;
+}
+
+export interface LanSyncConflictMergeFs {
+    read(root: string, rel: string, opts?: {allowSymlinkFinal?: boolean}): Promise<{dataBase64: string; size: number}>;
+    write(root: string, rel: string, dataBase64: string, mtimeMs: number): Promise<void>;
+    writeBytes?(root: string, rel: string, data: Uint8Array, mtimeMs: number): Promise<void>;
+    remove?(root: string, rel: string): Promise<void>;
+}
+
+/** 按相对路径提供 UTF-8 文本读写/删除，供局域网同步冲突合并复用现有文件后端（纯函数式装配，便于测试）。 */
+export function createLanSyncConflictMergeIoWithFs(fs: LanSyncConflictMergeFs, root: string): LanSyncConflictMergeIo {
+    const enc = new TextEncoder();
+    const dec = new TextDecoder("utf-8", {ignoreBOM: true});
+    return {
+        async read(rel: string): Promise<string> {
+            const res = await fs.read(root, rel);
+            return dec.decode(base64ToBytes(String(res?.dataBase64 || "")));
+        },
+        async write(rel: string, content: string): Promise<void> {
+            const bytes = enc.encode(String(content ?? ""));
+            const mtimeMs = Date.now();
+            if (typeof fs.writeBytes === "function") await fs.writeBytes(root, rel, bytes, mtimeMs);
+            else await fs.write(root, rel, bytesToBase64(bytes), mtimeMs);
+        },
+        async remove(rel: string): Promise<void> {
+            if (typeof fs.remove !== "function") throw new Error("当前同步目录后端不支持删除冲突副本");
+            await fs.remove(root, rel);
+        },
+    };
+}
+
+/** 为局域网任务装配冲突合并 IO；失败时返回可展示错误（例如移动端目录不在工作空间内）。 */
+export function createLanSyncConflictMergeIo(task: PlatformScopedRoot): {io: LanSyncConflictMergeIo | null; error?: string} {
+    try {
+        const rawRoot = String(deviceLocalRoot(task) || "").trim();
+        if (!rawRoot) return {io: null, error: "未找到本端同步目录，无法解决冲突"};
+        const {fs, root} = pickSyncFs(task);
+        return {io: createLanSyncConflictMergeIoWithFs(fs, root)};
+    } catch (e: any) {
+        return {io: null, error: String(e?.message || e || "未找到本端同步目录，无法解决冲突")};
+    }
+}
+
 // ===== 基线快照(跨窗口共享,存插件存储) =====
 //
 // 逐文件 checkpoint:每处理完一个条目就更新内存基线并节流落盘(800ms),
@@ -26639,7 +26726,7 @@ export function formatLanSyncReport(report: LanSyncReport): string {
         const remotePart = hasRemote
             ? ` · 对端完成度 ${remoteCompletion}%${remoteNeedFiles > 0 || remoteNeedBytes > 0 ? `（对端还需 ${remoteNeedFiles} 个/${fmt(remoteNeedBytes)}）` : ""}`
             : "";
-        lines.push(`同步统计: 完成度 ${completion}%${remotePart} · 本机 ${s.localFiles} 个/${fmt(s.localBytes)} · 对端 ${s.remoteFiles} 个/${fmt(s.remoteBytes)} · 需处理 ${s.needFiles} 个/${fmt(s.needBytes)} · 已同步 ${s.inSyncFiles} 个/${fmt(s.inSyncBytes)}${(Number(s.receiveOnlyChangedFiles) || 0) > 0 ? ` · 仅拉取本机变更 ${Number(s.receiveOnlyChangedFiles)} 个/${fmt(Number(s.receiveOnlyChangedBytes) || 0)}${(Number(s.receiveOnlyChangedDeletes) || 0) > 0 ? `（含本机删除 ${Number(s.receiveOnlyChangedDeletes)} 个）` : ""}` : ""}`);
+        lines.push(`同步统计: 完成度 ${completion}%${remotePart} · 本机 ${s.localFiles} 个/${fmt(s.localBytes)} · 对端 ${s.remoteFiles} 个/${fmt(s.remoteBytes)} · 需处理 ${s.needFiles} 个/${fmt(s.needBytes)} · 已同步 ${s.inSyncFiles} 个/${fmt(s.inSyncBytes)}${(Number(s.receiveOnlyChangedFiles) || 0) > 0 ? ` · 仅拉取本机变更 ${Number(s.receiveOnlyChangedFiles)} 个/${fmt(Number(s.receiveOnlyChangedBytes) || 0)}${(Number(s.receiveOnlyChangedDeletes) || 0) > 0 ? `（含本机删除 ${Number(s.receiveOnlyChangedDeletes)} 个）` : ""}` : ""}${(Number(s.conflictCopies) || 0) > 0 ? ` · 冲突副本 ${Number(s.conflictCopies)} 个` : ""}`);
     }
     const push = (label: string, list: string[]) => {
         if (list.length === 0) return;

@@ -127,6 +127,7 @@ function capStats(raw: unknown): LanSyncSummaryStats | undefined {
         needBytes,
         inSyncFiles: num(s.inSyncFiles),
         inSyncBytes,
+        conflictCopies: num(s.conflictCopies),
         ignoreRules: num(s.ignoreRules),
         invalidFiles: num(s.invalidFiles),
         invalidBytes: num(s.invalidBytes),
