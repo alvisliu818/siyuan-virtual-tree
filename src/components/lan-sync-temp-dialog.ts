@@ -967,6 +967,34 @@ export function lanTempOpenFileResultApplies(activeModal: unknown, modal: unknow
     return !!modal && activeModal === modal;
 }
 
+/** 0.6.977 主临时传送弹窗接收请求动作计划：关闭或同一请求处理中时忽略，仅存活且允许时提示错误与重绘列表。 */
+export function lanTempReceiveActionPlan(closed: boolean, busy: boolean, failed: boolean): {allowed: boolean; showError: boolean; renderList: boolean} {
+    const allowed = closed !== true && busy !== true;
+    return {allowed, showError: allowed && failed === true, renderList: allowed};
+}
+
+/** 测试用：0.6.977 接收请求动作防重与失败提示门控（8 项）。 */
+export function lanTempReceiveAction0977ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const okPlan = lanTempReceiveActionPlan(false, false, false);
+    const failAlive = lanTempReceiveActionPlan(false, false, true);
+    const failBusy = lanTempReceiveActionPlan(false, true, true);
+    const okBusy = lanTempReceiveActionPlan(false, true, false);
+    const failClosed = lanTempReceiveActionPlan(true, false, true);
+    const okClosed = lanTempReceiveActionPlan(true, false, false);
+    const failedClosedBusy = lanTempReceiveActionPlan(true, true, true);
+    const checks = [
+        {name: "存活空闲非失败动作允许且仅重绘列表", pass: okPlan.allowed === true && okPlan.showError === false && okPlan.renderList === true},
+        {name: "存活空闲失败动作允许并提示错误与重绘", pass: failAlive.allowed === true && failAlive.showError === true && failAlive.renderList === true},
+        {name: "同一请求处理中拒绝重复并静默", pass: failBusy.allowed === false && failBusy.showError === false && failBusy.renderList === false},
+        {name: "处理中即使成功结果也被忽略", pass: okBusy.allowed === false && okBusy.showError === false && okBusy.renderList === false},
+        {name: "关闭后失败动作不提示不重绘", pass: failClosed.allowed === false && failClosed.showError === false && failClosed.renderList === false},
+        {name: "关闭后成功动作也不重绘", pass: okClosed.allowed === false && okClosed.showError === false && okClosed.renderList === false},
+        {name: "关闭且处理中失败彻底静默", pass: failedClosedBusy.allowed === false && failedClosedBusy.showError === false && failedClosedBusy.renderList === false},
+        {name: "所有被忽略动作均不提示不重绘", pass: [failBusy, okBusy, failClosed, okClosed, failedClosedBusy].every(p => p.allowed === false && p.showError === false && p.renderList === false)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.976 主临时传送弹窗开关设置保存门控：已关闭或该开关保存进行中时拒绝重复保存并恢复控件。 */
 export function lanTempMainToggleSaveDecision(closed: boolean, busy: boolean): {allowed: boolean; resetControl: boolean} {
     const allowed = closed !== true && busy !== true;
@@ -5351,9 +5379,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 return;
             }
             const wasPending = view?.status === "pending";
-            await copyLanTempText(text, wasPending ? "已复制文本消息并记入接收历史" : "已复制文本消息", "文本消息", () => !closed);
-            if (wasPending) await acceptLanTempTransferAsync(plugin as any, id);
-            if (closed) return;
+            await runReceiveAction(id, wasPending ? "复制文本消息并记入接收历史" : "复制文本消息", async () => {
+                await copyLanTempText(text, wasPending ? "已复制文本消息并记入接收历史" : "已复制文本消息", "文本消息", () => !closed);
+                if (wasPending) await acceptLanTempTransferAsync(plugin as any, id);
+            });
+            if (!lanTempMainAsyncUiApplies(closed)) return;
             renderTransfers(true);
             renderHistory(true);
             return;
@@ -5366,9 +5396,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const wasPending = view?.status === "pending";
             // 外部协议需用户在确认弹窗点「确认打开」后才接收待确认请求并打开；取消时不接收、不记入历史。
             openLanTempMessageLinkUrl(text, async (info) => {
-                if (wasPending) await acceptLanTempTransferAsync(plugin as any, id);
-                openExternalUrl(info.url);
-                if (!lanTempMainAsyncUiApplies(closed)) return;
+                const done = await runReceiveAction(id, wasPending ? "确认打开外部链接并记入接收历史" : "打开外部链接", async () => {
+                    if (wasPending) await acceptLanTempTransferAsync(plugin as any, id);
+                    openExternalUrl(info.url);
+                });
+                if (!done || !lanTempMainAsyncUiApplies(closed)) return;
                 const doneText = info.isWeb
                     ? (wasPending ? "已打开链接并记入接收历史" : "已在浏览器打开链接")
                     : (wasPending ? "已确认并打开外部链接，同时记入接收历史" : "已确认并交由系统打开外部链接");
@@ -5391,12 +5423,16 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         const acceptEl = target.closest("[data-temp-accept]") as HTMLElement | null;
         if (acceptEl) {
-            const view = await acceptLanTempTransferAsync(plugin as any, String(acceptEl.dataset.tempAccept || ""));
+            const id = String(acceptEl.dataset.tempAccept || "");
+            await runReceiveAction(id, "接受请求", async () => {
+                const view = await acceptLanTempTransferAsync(plugin as any, id);
+                if (!lanTempMainAsyncUiApplies(closed)) return;
+                if (view?.status === "failed") showMessage(view.error || "创建接收目录失败", 5000, "error");
+                else if (view?.status === "completed" && view.files.length > 0 && view.files.every(f => f.skipped === true)) {
+                    showMessage("已接受请求，但跳过了全部文件", 3000, "info");
+                }
+            });
             if (!lanTempMainAsyncUiApplies(closed)) return;
-            if (view?.status === "failed") showMessage(view.error || "创建接收目录失败", 5000, "error");
-            else if (view?.status === "completed" && view.files.length > 0 && view.files.every(f => f.skipped === true)) {
-                showMessage("已接受请求，但跳过了全部文件", 3000, "info");
-            }
             renderTransfers(true);
             return;
         }
@@ -5431,13 +5467,38 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         if (openEl) {
             const view = snapshots.find(t => t.id === String(openEl.dataset.tempOpen || ""));
             if (view) {
-                const openResult = await openLanTempReceiveFolderResult(view.savedDir);
-                if (lanTempMainOpenErrorAction(closed, openResult.ok).showError) showMessage(`无法打开接收目录：${openResult.error}`, 3500, "error");
+                if (!lanTempMainOpenActionGate(closed, mainOpenActionBusy)) return;
+                mainOpenActionBusy = true;
+                try {
+                    const openResult = await openLanTempReceiveFolderResult(view.savedDir);
+                    if (lanTempMainOpenErrorAction(closed, openResult.ok).showError) showMessage(`无法打开接收目录：${openResult.error}`, 3500, "error");
+                } catch (err) {
+                    const failure = lanTempMainOpenActionFailure(closed);
+                    if (failure.showError) showMessage(`无法打开接收目录：${(err as Error)?.message || err}`, 3500, "error");
+                } finally {
+                    if (lanTempMainOpenActionFailure(closed).resetBusy) mainOpenActionBusy = false;
+                }
             }
             return;
         }
     });
 
+    const receivingActionKeys = new Set<string>();
+    const runReceiveAction = async (id: string, label: string, action: () => Promise<void>): Promise<boolean> => {
+        if (!lanTempReceiveActionPlan(closed, receivingActionKeys.has(id), false).allowed) return false;
+        receivingActionKeys.add(id);
+        try {
+            await action();
+            return true;
+        } catch (e) {
+            const failure = lanTempReceiveActionPlan(closed, false, true);
+            if (failure.showError) showMessage(`${label}失败：${(e as Error)?.message || e}`, 4500, "error");
+            if (failure.renderList) renderTransfers(true);
+            return false;
+        } finally {
+            receivingActionKeys.delete(id);
+        }
+    };
     const ensureSendTarget = (): TempTarget | null => {
         if (!selectedTarget) {
             showMessage("请先选择附近设备，或填写连接码连接对端", 3000, "error");
