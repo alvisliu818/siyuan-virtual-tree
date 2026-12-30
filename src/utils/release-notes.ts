@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.893",
+        title: "局域网主动发送只读请求取消时立即响应",
+        body: [
+            "自审问题：0.6.890 的发送取消只在扫描、文件与冲突探测循环检查点生效；lanSendLocalPath 的 /list、/ping、/stat 探测本身不可中断，网络缓慢或对端无响应时点「取消发送」仍要等到请求超时（/stat 最长 15 秒、/list 更长）",
+            "实现：新增 raceLanSendAbort(promise, signal) 把只读请求与取消信号赛跑：未传信号原样返回；预中止立即抛 LAN_SEND_CANCELLED；等待中中止立即拒绝并清理监听；底层 Promise 之后完成或失败都被安全消费，不产生未处理拒绝",
+            "接入：lanSendRemotePathExists 增加可选 signal 并赛跑 /stat 或 agent stat 请求，取消错误向上抛出不再被吞成未知；lanSendLocalPath 对 lanList 和 lanPing 赛跑取消信号并在 catch 中重抛取消错误；文件夹前缀与单文件目标探测均透传 signal",
+            "测试与范围：新增 lanSyncSendReadCancel0893ForTest 与 lanSyncSendReadCancel0893ForTestHook（8 项：未传信号传值、未中止信号传值、未中止信号透传拒绝、预中止立即拒绝、等待中中止先于底层完成拒绝、中止后底层完成被忽略、中止后底层拒绝被消费、完成后中止保持结果），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.892",
         title: "局域网主动发送冲突探测循环支持取消",
         body: [

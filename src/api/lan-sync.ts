@@ -13609,6 +13609,59 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.893 自检：只读请求与取消信号赛跑（raceLanSendAbort）。 */
+export async function lanSyncSendReadCancel0893ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const caughtAsync = async (p: Promise<any>): Promise<any> => { try { await p; return null; } catch (e) { return e; } };
+    try {
+        add("undefined_signal_passes_value", await raceLanSendAbort(Promise.resolve("ok")) === "ok");
+        const live = new AbortController();
+        add("live_signal_passes_value", await raceLanSendAbort(Promise.resolve(42), live.signal) === 42);
+        const rejErr = await caughtAsync(raceLanSendAbort(Promise.reject(new Error("EIO")), live.signal));
+        add("live_signal_propagates_rejection", rejErr instanceof Error && rejErr.message === "EIO");
+
+        const pre = new AbortController();
+        pre.abort();
+        const preErr = await caughtAsync(raceLanSendAbort(Promise.resolve("late"), pre.signal));
+        add("pre_aborted_rejects_immediately", isLanSendCancelledError(preErr), {msg: String(preErr?.message || "")});
+
+        let resolveSource!: (v: string) => void;
+        const source = new Promise<string>(res => { resolveSource = res; });
+        let sourceResolved = false;
+        const pending = new AbortController();
+        const race = raceLanSendAbort(source, pending.signal).then(v => { sourceResolved = true; return v; }, e => { throw e; });
+        pending.abort();
+        const pendingErr = await caughtAsync(race);
+        add("pending_abort_rejects_before_source_settles", isLanSendCancelledError(pendingErr) && sourceResolved === false);
+        resolveSource("later");
+        await Promise.resolve();
+        await new Promise(r => setTimeout(r, 0));
+        add("late_source_resolution_ignored_after_abort", sourceResolved === false);
+        add("late_source_rejection_consumed_after_abort", await (async () => {
+            let res!: (v: any) => void;
+            let rej!: (e: any) => void;
+            const p = new Promise<string>((a, b) => { res = a; rej = b; });
+            const c = new AbortController();
+            const out = raceLanSendAbort(p, c.signal).catch(e => e);
+            c.abort();
+            rej(new Error("late-reject"));
+            await new Promise(r => setTimeout(r, 0));
+            return isLanSendCancelledError(await out);
+        })());
+
+        const after = new AbortController();
+        const resolvedFirst = await raceLanSendAbort(Promise.resolve("done"), after.signal);
+        after.abort();
+        add("abort_after_resolution_keeps_value", resolvedFirst === "done");
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
@@ -18696,6 +18749,35 @@ export function throwIfLanSendAborted(signal?: AbortSignal): void {
     if (signal?.aborted) throw lanSendCancelledError();
 }
 
+/** 0.6.893：把不可中断的只读网络请求与取消信号赛跑，取消时立即返回取消错误；底层 Promise 继续完成/失败都被安全消费，不产生未处理拒绝。 */
+export function raceLanSendAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!signal) return promise;
+    if (signal.aborted) return Promise.reject(lanSendCancelledError());
+    return new Promise<T>((resolve, reject) => {
+        let settled = false;
+        const onAbort = (): void => {
+            if (settled) return;
+            settled = true;
+            reject(lanSendCancelledError());
+        };
+        signal.addEventListener("abort", onAbort, {once: true});
+        promise.then(
+            value => {
+                signal.removeEventListener("abort", onAbort);
+                if (settled) return;
+                settled = true;
+                resolve(value);
+            },
+            err => {
+                signal.removeEventListener("abort", onAbort);
+                if (settled) return;
+                settled = true;
+                reject(err);
+            },
+        );
+    });
+}
+
 function sendTaskOf(target: LanSendTarget): LanSyncTask {
     return {
         id: "__lan_send__",
@@ -18900,14 +18982,16 @@ export function parseLanSendPathExistsResponse(raw: any): boolean | null {
     return null;
 }
 
-async function lanSendRemotePathExists(task: LanSyncTask, rel: string): Promise<boolean | null> {
+async function lanSendRemotePathExists(task: LanSyncTask, rel: string, signal?: AbortSignal): Promise<boolean | null> {
     try {
         const agent = localAgentFor(task);
-        const data = agent
-            ? await forwardToAgent(agent, {op: "stat", rootId: task.remoteRootId, rel})
-            : await remoteJson(task, `/api/lan-sync/stat?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}`, "GET", undefined, 15000);
+        const req = agent
+            ? forwardToAgent(agent, {op: "stat", rootId: task.remoteRootId, rel})
+            : remoteJson(task, `/api/lan-sync/stat?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}`, "GET", undefined, 15000);
+        const data = await raceLanSendAbort(req, signal);
         return parseLanSendPathExistsResponse(data);
-    } catch {
+    } catch (e) {
+        if (isLanSendCancelledError(e)) throw e;
         return null;
     }
 }
@@ -19029,15 +19113,21 @@ export async function lanSendLocalPath(
     let existing = new Set<string>();
     let listOk = false;
     try {
-        existing = new Set(Object.keys((await lanList(task)).files));
+        existing = new Set(Object.keys((await raceLanSendAbort(lanList(task), signal)).files));
         listOk = true;
-    } catch { /* 清单失败时由下面的路径存在性探测兜底,无法确认则拒绝覆盖 */ }
+    } catch (e) {
+        if (isLanSendCancelledError(e)) throw e;
+        /* 清单失败时由下面的路径存在性探测兜底,无法确认则拒绝覆盖 */
+    }
     // 目标根落盘在 Windows 时按大小写不敏感比较重名，并按 Windows 文件名规则清理非法字符，避免只差大小写的文件/文件夹静默覆盖或被系统拒绝
     let caseInsensitive = false;
     try {
-        const ping = await lanPing(task, 5000);
+        const ping = await raceLanSendAbort(lanPing(task, 5000), signal);
         caseInsensitive = Array.isArray(ping?.roots) && ping.roots.some(r => r.id === task.remoteRootId && r.windows === true);
-    } catch { /* ping 失败时保持大小写敏感判断，不增加发送失败面 */ }
+    } catch (e) {
+        if (isLanSendCancelledError(e)) throw e;
+        /* ping 失败时保持大小写敏感判断，不增加发送失败面 */
+    }
     const targetWindows = caseInsensitive;
     if (targetWindows && prefix) {
         try {
@@ -19054,7 +19144,7 @@ export async function lanSendLocalPath(
         prefix = await resolveLanSendFreeCandidate(
             initial,
             existing,
-            rel => lanSendRemotePathExists(task, rel),
+            rel => lanSendRemotePathExists(task, rel, signal),
             () => pickLanSendFolderPrefix(folderBase, existing, "发送副本", sendCopyStamp(), caseInsensitive),
             listOk,
             signal,
@@ -19094,7 +19184,7 @@ export async function lanSendLocalPath(
             targetRel = await resolveLanSendFreeCandidate(
                 targetRel,
                 existing,
-                rel => lanSendRemotePathExists(task, rel),
+                rel => lanSendRemotePathExists(task, rel, signal),
                 () => pickLanSendFilePath(baseTargetRel, existing, "发送副本", sendCopyStamp(), caseInsensitive),
                 listOk,
                 signal,
