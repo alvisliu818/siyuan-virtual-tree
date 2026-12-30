@@ -13609,6 +13609,40 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.918：按实际读取到的文件大小修正发送进度总字节，避免扫描后文件大小变化导致进度不满或超过 100%。 */
+export function lanSendAdjustTotalForActualSize(totalBytes: number, bytesDone: number, scannedSize: number, actualSize: number): number {
+    const total = Math.max(0, Number(totalBytes) || 0);
+    const done = Math.max(0, Number(bytesDone) || 0);
+    const oldSize = Number(scannedSize);
+    const actualRaw = Number(actualSize);
+    if (!Number.isFinite(actualRaw) || actualRaw < 0 || actualRaw > SEND_MAX_FILE_BYTES) return total;
+    const actual = actualRaw;
+    const counted = Number.isFinite(oldSize) && oldSize >= 0 && oldSize <= SEND_MAX_FILE_BYTES;
+    const replaced = counted ? Math.max(0, total - oldSize) + actual : total + actual;
+    return Math.max(done + actual, replaced);
+}
+
+/** 0.6.918 自检：发送读取到实际文件大小与扫描大小不一致时修正进度总字节。 */
+export async function lanSyncSendActualTotal0918ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        add("same_size_unchanged", lanSendAdjustTotalForActualSize(100, 0, 40, 40) === 100);
+        add("grew_replaces_scanned_size", lanSendAdjustTotalForActualSize(100, 0, 40, 60) === 120, lanSendAdjustTotalForActualSize(100, 0, 40, 60));
+        add("shrank_replaces_scanned_size", lanSendAdjustTotalForActualSize(100, 0, 40, 20) === 80, lanSendAdjustTotalForActualSize(100, 0, 40, 20));
+        add("grow_with_completed_bytes", lanSendAdjustTotalForActualSize(120, 80, 40, 60) === 140, lanSendAdjustTotalForActualSize(120, 80, 40, 60));
+        add("shrink_with_completed_bytes_floor", lanSendAdjustTotalForActualSize(90, 80, 40, 5) === 85, lanSendAdjustTotalForActualSize(90, 80, 40, 5));
+        add("uncounted_scanned_size_adds_actual", lanSendAdjustTotalForActualSize(100, 0, NaN, 20) === 120, lanSendAdjustTotalForActualSize(100, 0, NaN, 20));
+        add("actual_over_limit_keeps_total", lanSendAdjustTotalForActualSize(100, 0, 40, SEND_MAX_FILE_BYTES + 1) === 100);
+        add("invalid_actual_size_keeps_total", lanSendAdjustTotalForActualSize(100, 0, 40, NaN) === 100 && lanSendAdjustTotalForActualSize(100, 0, 40, -5) === 100 && lanSendAdjustTotalForActualSize(100, 0, 40, Infinity) === 100);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.917 自检：主动发送写入请求接入外部取消信号后，立即以取消错误结束而非等待超时。 */
 export async function lanSyncSendAbortSignal0917ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -20163,6 +20197,21 @@ export async function lanSendLocalPath(
                 continue;
             }
             const total = buf.length;
+            if (total !== f.size) {
+                const nextTotalBytes = lanSendAdjustTotalForActualSize(totalBytes, bytesDone, f.size, total);
+                const changed = nextTotalBytes !== totalBytes;
+                totalBytes = nextTotalBytes;
+                f.size = total;
+                if (changed) {
+                    onProgress?.({
+                        message: `发送 ${i + 1}/${files.length}: ${f.rel}`,
+                        current: i + 1,
+                        total: files.length,
+                        bytesDone,
+                        bytesTotal: totalBytes,
+                    });
+                }
+            }
             const mtimeMs = Number(f.mtimeMs) > 0 ? Number(f.mtimeMs) : Date.now();
             if (target.remoteRootId.startsWith("agent:") || total <= SEND_CHUNK_BYTES) {
                 // 0.6.899：小文件整文件写入此前没有重试，网络抖动一次即失败；现与分片上传一致重试三次并支持取消
