@@ -13623,6 +13623,68 @@ export function lanSendAdjustTotalForActualSize(totalBytes: number, bytesDone: n
     return Math.max(done + actual, replaced);
 }
 
+/** 0.6.923 自检：发送对话框测试连接请求绑定取消控制器，切换目标/导入/开始发送时中止在途请求，且不误伤新请求。 */
+export async function lanSyncSendPingAbort0923ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const st = createLanSendPingState();
+        const seq1 = lanSendPingStart(st) as number;
+        const c1 = new AbortController();
+        let aborted1 = 0;
+        c1.signal.addEventListener("abort", () => { aborted1++; });
+        add("start_and_bind_attaches_controller", seq1 === 1 && lanSendPingBindAbort(st, seq1, c1) === true && st.abortController === c1, st);
+
+        const cDup = new AbortController();
+        const cStale = new AbortController();
+        add("bind_rejects_duplicate_and_stale", lanSendPingBindAbort(st, seq1, cDup) === false
+            && lanSendPingBindAbort(st, seq1 + 1, cStale) === false
+            && st.abortController === c1 && !cDup.signal.aborted && !cStale.signal.aborted, st);
+
+        const wasActive = lanSendPingInvalidate(st);
+        add("invalidate_aborts_active_ping", wasActive === true && c1.signal.aborted === true && aborted1 === 1
+            && st.abortController === null && st.activeSeq === 0 && st.reqSeq === 2, {aborted1, st});
+
+        const seq2 = lanSendPingStart(st) as number;
+        const c2 = new AbortController();
+        const bind2 = lanSendPingBindAbort(st, seq2, c2);
+        add("restart_after_abort_uses_new_seq", seq2 === 3 && bind2 === true && st.abortController === c2, st);
+
+        const finished = lanSendPingFinish(st, seq2);
+        add("finish_does_not_abort_but_clears", finished === true && c2.signal.aborted === false
+            && st.abortController === null && st.activeSeq === 0, st);
+
+        const seq3 = lanSendPingStart(st) as number;
+        const c3 = new AbortController();
+        lanSendPingBindAbort(st, seq3, c3);
+        const staleFinish = lanSendPingFinish(st, seq2);
+        add("stale_finish_keeps_active_controller", staleFinish === false && st.activeSeq === seq3
+            && st.abortController === c3 && c3.signal.aborted === false, st);
+        lanSendPingInvalidate(st);
+
+        add("null_and_idle_safe", lanSendPingBindAbort(null as any, 1, c3) === false
+            && lanSendPingBindAbort(st, 0, c3) === false
+            && lanSendPingInvalidate(createLanSendPingState()) === false);
+
+        const pre = new AbortController();
+        pre.abort();
+        let err: any = null;
+        try {
+            await lanPing({
+                id: "__ping_abort_0923__", name: "", localRoot: "", remoteUrl: "http://192.0.2.1:39199",
+                remoteRootId: "", remoteToken: "x", direction: "push", includeRules: "", excludeRules: "",
+            } as any, 5000, pre.signal);
+        } catch (e) { err = e; }
+        add("pre_aborted_ping_returns_abort_error", err?.name === "AbortError" && /取消/.test(String(err?.message || "")),
+            {name: err?.name, message: err?.message});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.922 自检：外部取消监听用于 Node/作用域 IPv6/显式代理/内核代理回退请求的绑定、触发与解绑语义。 */
 export async function lanSyncRequestAbort0922ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -19265,8 +19327,8 @@ async function withRetry<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise
     }
 }
 
-export async function lanPing(task: LanSyncTask, timeoutMs = 8000): Promise<LanPingResult> {
-    return await remoteJson(taskWithResolvedAddress(task), "/api/lan-sync/ping", "GET", undefined, timeoutMs) as LanPingResult;
+export async function lanPing(task: LanSyncTask, timeoutMs = 8000, signal?: AbortSignal): Promise<LanPingResult> {
+    return await remoteJson(taskWithResolvedAddress(task), "/api/lan-sync/ping", "GET", undefined, timeoutMs, {signal}) as LanPingResult;
 }
 
 export interface LanRemoteRevision {
@@ -20065,10 +20127,12 @@ export function resetLanSendRootSelect(el: HTMLSelectElement | null | undefined,
 export interface LanSendPingState {
     reqSeq: number;
     activeSeq: number;
+    /** 0.6.923：当前在途测试连接请求的取消控制器；作废目标或开始发送时立即中止底层请求。 */
+    abortController: AbortController | null;
 }
 
 export function createLanSendPingState(): LanSendPingState {
-    return {reqSeq: 0, activeSeq: 0};
+    return {reqSeq: 0, activeSeq: 0, abortController: null};
 }
 
 /** 0.6.908：开始一次测试连接；已有当前请求在途时返回 null，避免重复发起。 */
@@ -20079,9 +20143,21 @@ export function lanSendPingStart(state: LanSendPingState): number | null {
     return state.reqSeq;
 }
 
+/** 0.6.923：为当前在途测试连接绑定取消控制器；序号已过期时拒绝绑定，避免旧请求牵动新请求。 */
+export function lanSendPingBindAbort(state: LanSendPingState, seq: number, controller: AbortController | null | undefined): boolean {
+    if (!state || !controller || seq === 0 || state.activeSeq !== seq || state.abortController) return false;
+    state.abortController = controller;
+    return true;
+}
+
 /** 0.6.908：目标地址/令牌变化或导入连接串时作废在途测试连接；返回是否原本有在途请求（需要立即恢复测试连接按钮）。 */
 export function lanSendPingInvalidate(state: LanSendPingState): boolean {
     if (!state) return false;
+    const controller = state.abortController || null;
+    state.abortController = null;
+    if (controller && !controller.signal.aborted) {
+        try { controller.abort(); } catch { /* 忽略 */ }
+    }
     state.reqSeq += 1;
     const wasActive = state.activeSeq !== 0;
     state.activeSeq = 0;
@@ -20091,6 +20167,7 @@ export function lanSendPingInvalidate(state: LanSendPingState): boolean {
 /** 0.6.908：测试连接结束；仅当结束的正是当前在途请求时恢复按钮，过期请求结束不影响已失效或新发起的请求状态。 */
 export function lanSendPingFinish(state: LanSendPingState, seq: number): boolean {
     if (!state || seq === 0 || state.activeSeq !== seq) return false;
+    state.abortController = null;
     state.activeSeq = 0;
     return true;
 }
@@ -20409,7 +20486,7 @@ export async function lanSendLocalPath(
     // 目标根落盘在 Windows 时按大小写不敏感比较重名，并按 Windows 文件名规则清理非法字符，避免只差大小写的文件/文件夹静默覆盖或被系统拒绝
     let caseInsensitive = false;
     try {
-        const ping = await raceLanSendAbort(lanPing(task, 5000), signal);
+        const ping = await raceLanSendAbort(lanPing(task, 5000, signal), signal);
         caseInsensitive = Array.isArray(ping?.roots) && ping.roots.some(r => r.id === task.remoteRootId && r.windows === true);
     } catch (e) {
         if (isLanSendCancelledError(e)) throw e;

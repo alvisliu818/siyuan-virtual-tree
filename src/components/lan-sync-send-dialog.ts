@@ -4,7 +4,7 @@
 // 整个文件夹一次性推到对端共享根。对端沿用 /api/lan-sync/write,无需新接口。
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
-import {LanSyncTask, isLanSendCancelledError, lanPing, lanSendLocalPath, parseLanSyncTasks, resetLanSendRootSelect, lanSendPingStillApplies, createLanSendPingState, lanSendPingStart, lanSendPingInvalidate, lanSendPingFinish, formatLanSendResultSummary, applyLanSendBusyState} from "../api/lan-sync";
+import {LanSyncTask, isLanSendCancelledError, lanPing, lanSendLocalPath, parseLanSyncTasks, resetLanSendRootSelect, lanSendPingStillApplies, createLanSendPingState, lanSendPingStart, lanSendPingBindAbort, lanSendPingInvalidate, lanSendPingFinish, formatLanSendResultSummary, applyLanSendBusyState} from "../api/lan-sync";
 import {showOpenDialog} from "../utils/open-dialog";
 import {attachDialogHost} from "../tabs/dialog-host-tab";
 
@@ -121,7 +121,10 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
         pingBtn.disabled = busy;
     };
     const invalidatePingTarget = (): void => {
-        if (lanSendPingInvalidate(pingState)) unlockPingButton();
+        if (lanSendPingInvalidate(pingState)) {
+            unlockPingButton();
+            resetLanSendRootSelect(rootEl, "changed");
+        }
     };
 
     const currentTask = (): LanSyncTask | undefined => {
@@ -136,7 +139,10 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
             : "手动填写对端地址、令牌和共享根；可先测试连接获取共享根。";
         if (task) encryptEl.checked = task.encrypt === true;
     };
-    targetSel.addEventListener("change", syncTargetUi);
+    targetSel.addEventListener("change", () => {
+        invalidatePingTarget();
+        syncTargetUi();
+    });
     // 0.6.904：手动地址/令牌变化后旧共享根立即失效，避免沿用上一台设备的 rootId。
     urlEl.addEventListener("input", () => { invalidatePingTarget(); resetLanSendRootSelect(rootEl, "changed"); });
     tokenEl.addEventListener("input", () => { invalidatePingTarget(); resetLanSendRootSelect(rootEl, "changed"); });
@@ -159,6 +165,8 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
         const btn = pingBtn;
         const mySeq = lanSendPingStart(pingState);
         if (mySeq === null) return;
+        const pingCtrl = new AbortController();
+        lanSendPingBindAbort(pingState, mySeq, pingCtrl);
         btn.disabled = true;
         btn.textContent = "连接中…";
         const reqUrl = rawUrl;
@@ -168,7 +176,7 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
             const ping = await lanPing({
                 id: "__send_probe__", name: "发送探针", localRoot: "", remoteUrl: reqUrl.replace(/\/+$/, ""),
                 remoteRootId: "", remoteToken: reqToken, direction: "push", includeRules: "", excludeRules: "",
-            });
+            }, 8000, pingCtrl.signal);
             if (!lanSendPingStillApplies({seq: mySeq, url: reqUrl, token: reqToken}, {seq: pingState.reqSeq, url: urlEl.value, token: tokenEl.value})) return;
             rootEl.innerHTML = (ping.roots || []).map(r =>
                 `<option value="${esc(r.id)}">${esc(r.name || r.id)} (${esc(r.id)})</option>`).join("") || `<option value="">对端没有共享根</option>`;
@@ -205,6 +213,7 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
             showMessage("正在发送，可点「取消发送」中止", 2500, "info");
             return;
         }
+        invalidatePingTarget();
         dialog.destroy();
     });
 
