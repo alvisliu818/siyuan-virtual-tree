@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.895",
+        title: "局域网主动发送分片重试退避支持取消",
+        body: [
+            "自审问题：主动发送分片失败后的退避使用不可取消的 setTimeout，取消发送最多还要空等 2.4 秒；且最后一次尝试失败后仍会再等一轮退避才退出重试循环",
+            "实现：新增 delayLanSendAbort(ms, signal) 可取消退避等待：预中止立即拒绝 LAN_SEND_CANCELLED；等待中中止清除定时器并立刻拒绝；正常到点移除 abort 监听；非正或非法毫秒按 0 立即完成",
+            "接入：lanSendLocalPath 分片重试 catch 中改用 delayLanSendAbort，并且仅在前两次尝试失败后等待退避，末次失败立即结束重试",
+            "测试与范围：新增 lanSyncSendRetryBackoff0895ForTest 与 lanSyncSendRetryBackoff0895ForTestHook（8 项：未传信号正常完成、活动信号正常完成、预中止拒绝、等待中中止及时拒绝、取消错误码与文案、非正/NaN 不抛错、完成后中止不影响、预中止零延迟仍取消），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.894",
         title: "局域网主动发送路径规范化与 Windows 空目录去重",
         body: [

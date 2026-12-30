@@ -13609,7 +13609,52 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
     return {ok: checks.every(c => c.pass), checks};
 }
 
-/** 0.6.893 自检：只读请求与取消信号赛跑（raceLanSendAbort）。 */
+/** 0.6.895 自检：分片重试退避可取消、预中止立即拒绝、正常完成与非正毫秒处理。 */
+export async function lanSyncSendRetryBackoff0895ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const caught = async (p: Promise<any>): Promise<any> => { try { await p; return null; } catch (e) { return e; } };
+    try {
+        const t0 = Date.now();
+        await delayLanSendAbort(5);
+        add("undefined_signal_resolves", Date.now() - t0 >= 3, {elapsed: Date.now() - t0});
+        const live = new AbortController();
+        await delayLanSendAbort(5, live.signal);
+        add("live_signal_resolves", true);
+        const pre = new AbortController();
+        pre.abort();
+        const preT0 = Date.now();
+        const preErr = await caught(delayLanSendAbort(10000, pre.signal));
+        add("pre_aborted_rejects_cancelled", isLanSendCancelledError(preErr) && Date.now() - preT0 < 1000, {elapsed: Date.now() - preT0});
+        const mid = new AbortController();
+        const midT0 = Date.now();
+        const p = delayLanSendAbort(10000, mid.signal);
+        setTimeout(() => mid.abort(), 15);
+        const midErr = await caught(p);
+        const midElapsed = Date.now() - midT0;
+        add("abort_during_wait_rejects_promptly", isLanSendCancelledError(midErr) && midElapsed < 1500, {elapsed: midElapsed, msg: String(midErr?.message || "")});
+        add("cancel_error_has_code", String(midErr?.code || "") === LAN_SEND_CANCELLED_CODE && midErr?.message === "已取消发送");
+        await delayLanSendAbort(0);
+        await delayLanSendAbort(-50);
+        await delayLanSendAbort(NaN);
+        add("non_positive_and_nan_delay_no_throw", true);
+        const after = new AbortController();
+        await delayLanSendAbort(2, after.signal);
+        after.abort();
+        add("abort_after_resolve_keeps_resolved", true);
+        const zeroPre = new AbortController();
+        zeroPre.abort();
+        const zeroErr = await caught(delayLanSendAbort(0, zeroPre.signal));
+        add("pre_aborted_zero_delay_still_cancelled", isLanSendCancelledError(zeroErr));
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 自审/调试：0.6.893 只读请求取消赛跑（raceLanSendAbort）。 */
 export async function lanSyncSendReadCancel0893ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
     const add = (name: string, pass: boolean, detail?: any): void => {
@@ -18774,6 +18819,30 @@ export function throwIfLanSendAborted(signal?: AbortSignal): void {
     if (signal?.aborted) throw lanSendCancelledError();
 }
 
+/** 0.6.895：可取消的发送重试退避等待；中止时清除定时器并立即抛取消错误，非正/非法毫秒按 0 处理。 */
+export function delayLanSendAbort(ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.reject(lanSendCancelledError());
+    const raw = Number(ms);
+    const wait = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+    if (wait <= 0) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const onAbort = (): void => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            reject(lanSendCancelledError());
+        };
+        const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+        }, wait);
+        signal?.addEventListener("abort", onAbort, {once: true});
+    });
+}
+
 /** 0.6.893：把不可中断的只读网络请求与取消信号赛跑，取消时立即返回取消错误；底层 Promise 继续完成/失败都被安全消费，不产生未处理拒绝。 */
 export function raceLanSendAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
     if (!signal) return promise;
@@ -19253,7 +19322,8 @@ export async function lanSendLocalPath(
                         } catch (e) {
                             if (isLanSendCancelledError(e)) throw e;
                             lastErr = e;
-                            await new Promise(r => setTimeout(r, 800 * (attempt + 1)));
+                            // 0.6.895：最后一次尝试失败后不再空等退避；退避等待本身响应取消，中止时立刻结束
+                            if (attempt < 2) await delayLanSendAbort(800 * (attempt + 1), signal);
                         }
                     }
                     if (!res) throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || "分片发送失败"));
