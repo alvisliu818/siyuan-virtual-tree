@@ -13609,6 +13609,47 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.899 自检：主动发送操作三次重试、退避序列、取消优先与中止停止。 */
+export async function lanSyncSendRetryOp0899ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const caught = async (p: Promise<any>): Promise<any> => { try { await p; return null; } catch (e) { return e; } };
+    try {
+        let calls = 0;
+        const v1 = await retryLanSendOp(async () => { calls++; return "ok"; });
+        add("first_attempt_success", v1 === "ok" && calls === 1, {calls});
+        calls = 0; const d2: number[] = [];
+        const v2 = await retryLanSendOp(async () => { calls++; if (calls < 2) throw new Error("E1"); return 22; }, undefined, async ms => { d2.push(ms); });
+        add("second_attempt_success", v2 === 22 && calls === 2 && JSON.stringify(d2) === "[800]", {calls, d2});
+        calls = 0; const d3: number[] = [];
+        const v3 = await retryLanSendOp(async () => { calls++; if (calls < 3) throw new Error("E2"); return 33; }, undefined, async ms => { d3.push(ms); });
+        add("third_attempt_success", v3 === 33 && calls === 3 && JSON.stringify(d3) === "[800,1600]", {calls, d3});
+        calls = 0; const d4: number[] = [];
+        const e4 = await caught(retryLanSendOp(async () => { calls++; throw new Error("E"+calls); }, undefined, async ms => { d4.push(ms); }));
+        add("all_failed_returns_last_error", e4 instanceof Error && e4.message === "E3" && calls === 3 && JSON.stringify(d4) === "[800,1600]", {calls, d4, msg: String(e4?.message)});
+        calls = 0;
+        const pre = new AbortController(); pre.abort();
+        const e5 = await caught(retryLanSendOp(async () => { calls++; return 1; }, pre.signal, async () => {}));
+        add("pre_aborted_no_call_cancelled", isLanSendCancelledError(e5) && calls === 0, {calls});
+        calls = 0;
+        const e6 = await caught(retryLanSendOp(async () => { calls++; throw lanSendCancelledError(); }, undefined, async () => {}));
+        add("op_cancel_stops_without_retry", isLanSendCancelledError(e6) && calls === 1, {calls});
+        calls = 0; const d7: number[] = [];
+        const mid = new AbortController();
+        const e7 = await caught(retryLanSendOp(async () => { calls++; throw new Error("net"); }, mid.signal, async ms => { d7.push(ms); mid.abort(); throw lanSendCancelledError(); }));
+        add("abort_during_backoff_stops", isLanSendCancelledError(e7) && calls === 1 && d7.length === 1, {calls, d7});
+        calls = 0;
+        const late = new AbortController();
+        const e8 = await caught(retryLanSendOp(async () => { calls++; late.abort(); return "done"; }, late.signal, async () => {}));
+        add("abort_during_successful_op_reports_cancelled", isLanSendCancelledError(e8) && calls === 1, {calls});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.898 自检：文件夹扫描跳过符号链接时回调报告（文件/目录/嵌套/大写标记），普通文件与目录照常收集。 */
 export async function lanSyncSendSymlinkReport0898ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -18927,6 +18968,25 @@ export function delayLanSendAbort(ms: number, signal?: AbortSignal): Promise<voi
     });
 }
 
+/** 0.6.899：主动发送操作重试三次；前两次失败按 800ms/1600ms 退避（支持取消），最后一次失败立即抛出原错误；操作返回或失败时若信号已中止按取消处理。 */
+export async function retryLanSendOp<T>(op: () => Promise<T>, signal?: AbortSignal, delay: (ms: number, signal?: AbortSignal) => Promise<void> = delayLanSendAbort): Promise<T> {
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        throwIfLanSendAborted(signal);
+        try {
+            const value = await op();
+            throwIfLanSendAborted(signal);
+            return value;
+        } catch (e) {
+            if (isLanSendCancelledError(e)) throw e;
+            if (signal?.aborted) throw lanSendCancelledError();
+            lastErr = e;
+            if (attempt < 2) await delay(800 * (attempt + 1), signal);
+        }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || "发送操作失败"));
+}
+
 /** 0.6.893：把不可中断的只读网络请求与取消信号赛跑，取消时立即返回取消错误；底层 Promise 继续完成/失败都被安全消费，不产生未处理拒绝。 */
 export function raceLanSendAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
     if (!signal) return promise;
@@ -19403,7 +19463,8 @@ export async function lanSendLocalPath(
             const total = buf.length;
             const mtimeMs = Number(f.mtimeMs) > 0 ? Number(f.mtimeMs) : Date.now();
             if (target.remoteRootId.startsWith("agent:") || total <= SEND_CHUNK_BYTES) {
-                await lanWrite(task, targetRel, bytesToBase64(buf), mtimeMs);
+                // 0.6.899：小文件整文件写入此前没有重试，网络抖动一次即失败；现与分片上传一致重试三次并支持取消
+                await retryLanSendOp(() => lanWrite(task, targetRel, bytesToBase64(buf), mtimeMs), signal);
             } else {
                 let offset = 0;
                 let guard = 0;
@@ -19471,9 +19532,10 @@ export async function lanSendLocalPath(
                 bytesTotal: totalBytes,
             });
             try {
-                await lanMkdir(task, dirRel);
+                await retryLanSendOp(() => lanMkdir(task, dirRel), signal);
                 folders.push(dirRel);
             } catch (e) {
+                if (isLanSendCancelledError(e)) throw e;
                 skipped.push(`${dirRel}: 新建文件夹失败(${(e as Error)?.message || e})`);
             }
         }

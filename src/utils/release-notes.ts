@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.899",
+        title: "主动发送小文件写入与空目录创建支持重试",
+        body: [
+            "自审问题：大文件分片上传每片有三次重试，但小文件（<=4MB）整文件写入与空目录 mkdir 没有重试，网络抖动一次就直接失败或计入跳过",
+            "实现：新增 retryLanSendOp(op, signal, delay) 统一重试三次，前两次失败按 800ms/1600ms 退避并响应取消；操作显式取消立即中止，操作成功或失败时若信号已中止按取消处理，三次都失败抛出最后一次原错误",
+            "接入：lanSendLocalPath 小文件及 agent 整文件写入改用重试；空目录 mkdir 也走重试并在取消时向上抛出取消错误，不再记为跳过",
+            "测试与范围：新增 lanSyncSendRetryOp0899ForTest 与 lanSyncSendRetryOp0899ForTestHook（8 项：首次成功、第二次成功、第三次成功、全失败返回最后错误、预中止不调用、操作取消不重试、退避中取消停止、成功操作期间中止按取消），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.898",
         title: "主动发送文件夹跳过符号链接时计入跳过清单",
         body: [
