@@ -5054,6 +5054,41 @@ export function readLanTempIdentityDialogSnapshot(): LanTempIdentityDialogSnapsh
 
 let activeTempIdentityDialog: Dialog | null = null;
 
+/** 0.6.938：异步身份/私钥结果仅在请求仍为最新且弹窗仍存活时写回界面。 */
+export function lanTempIdentityAsyncApplies(seq: number, latestSeq: number, alive: boolean): boolean {
+    return Number.isInteger(seq) && Number.isInteger(latestSeq) && seq === latestSeq && alive === true;
+}
+
+/** 0.6.938：弹窗销毁时统一清理二次确认定时器、作废迟到异步结果并释放活动弹窗引用。 */
+export function lanTempIdentityDestroyPlan(activeDialog: unknown, modal: unknown, hasArmTimer: boolean): {clearTimer: boolean; invalidateAsync: boolean; clearActive: boolean} {
+    return {
+        clearTimer: hasArmTimer === true,
+        invalidateAsync: true,
+        clearActive: !!modal && activeDialog === modal,
+    };
+}
+
+/** 测试用：0.6.938 证书身份弹窗销毁清理与异步结果门控（8 项）。 */
+export function lanTempIdentityLifecycle0938ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const modal = {};
+    const other = {};
+    const p1 = lanTempIdentityDestroyPlan(modal, modal, true);
+    const p2 = lanTempIdentityDestroyPlan(modal, modal, false);
+    const p3 = lanTempIdentityDestroyPlan(other, modal, true);
+    const p4 = lanTempIdentityDestroyPlan(null, modal, false);
+    const checks = [
+        {name: "当前请求且弹窗存活应写回", pass: lanTempIdentityAsyncApplies(3, 3, true)},
+        {name: "过期请求不得写回", pass: !lanTempIdentityAsyncApplies(2, 3, true)},
+        {name: "弹窗销毁后不得写回", pass: !lanTempIdentityAsyncApplies(3, 3, false)},
+        {name: "非法序号不得写回", pass: !lanTempIdentityAsyncApplies(NaN, NaN, true) && !lanTempIdentityAsyncApplies(1.5, 1.5, true)},
+        {name: "销毁计划清理定时器并作废异步与活动引用", pass: p1.clearTimer && p1.invalidateAsync && p1.clearActive},
+        {name: "无定时器时不作废清理标志但作废异步", pass: p2.clearTimer === false && p2.invalidateAsync && p2.clearActive},
+        {name: "已切换新弹窗时不清理活动引用", pass: p3.clearTimer && p3.invalidateAsync && p3.clearActive === false},
+        {name: "无活动弹窗时不清理引用", pass: p4.clearTimer === false && p4.invalidateAsync && p4.clearActive === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /**
  * 局域网互传证书身份管理与安全信息弹窗（参考 LocalSend SecurityDebugPage / VerifyPage
  * 与 Syncthing Android 证书变更重启校验）：
@@ -5068,6 +5103,7 @@ export function openLanTempIdentityDialog(plugin: any): Dialog | null {
         try { activeTempIdentityDialog.destroy(); } catch { /* 忽略 */ }
     }
     activeTempIdentityDialog = null;
+    let destroyCleanup: (() => void) | null = null;
     const dialog = openPluginDialog(plugin, {
         title: "局域网互传证书身份",
         width: "720px",
@@ -5132,6 +5168,8 @@ export function openLanTempIdentityDialog(plugin: any): Dialog | null {
             activeTempIdentityDialog = modal;
             const root = modal.element.querySelector("[data-lan-temp-identity-dialog]") as HTMLElement | null;
             if (!root) return;
+            let mountAlive = true;
+            const isAlive = (): boolean => mountAlive && root.isConnected;
             const q = <T extends HTMLElement>(sel: string): T | null => root.querySelector(sel) as T | null;
             const sourceEl = q<HTMLElement>("#syfe-ls-identity-source");
             const httpsEl = q<HTMLElement>("#syfe-ls-identity-https-status");
@@ -5171,18 +5209,21 @@ export function openLanTempIdentityDialog(plugin: any): Dialog | null {
                 clearArmTimer();
                 applyArmed = false;
                 resetArmed = false;
+                if (!isAlive()) return;
                 applyBtn.textContent = "应用自定义身份";
                 resetBtn.textContent = "恢复自动生成身份";
                 root.dataset.armed = "";
             };
             const setBusy = (next: boolean): void => {
                 busy = next;
+                if (!isAlive()) return;
                 root.dataset.busy = next ? "1" : "0";
                 validateBtn.disabled = next;
                 applyBtn.disabled = next;
                 resetBtn.disabled = next;
             };
             const showResultHtml = (kind: string, html: string): void => {
+                if (!isAlive()) return;
                 resultEl.dataset.kind = kind;
                 resultEl.innerHTML = html;
             };
@@ -5215,7 +5256,7 @@ export function openLanTempIdentityDialog(plugin: any): Dialog | null {
                 const seq = ++privateToggleSeq;
                 if (visible) {
                     const identity = await getLocalSendIdentityAsync(plugin);
-                    if (seq !== privateToggleSeq) return;
+                    if (!lanTempIdentityAsyncApplies(seq, privateToggleSeq, isAlive())) return;
                     const key = String(identity?.keyPem || "");
                     if (!key) {
                         showMessage("无法读取当前私钥", 2500, "error");
@@ -5236,10 +5277,11 @@ export function openLanTempIdentityDialog(plugin: any): Dialog | null {
             };
             let identityRenderSeq = 0;
             const renderIdentity = async (): Promise<void> => {
+                if (!isAlive()) return;
                 const seq = ++identityRenderSeq;
                 root.dataset.identityLoading = "1";
                 const details = await getLocalSendIdentityDetailsAsync(plugin);
-                if (seq !== identityRenderSeq || !root.isConnected) return;
+                if (!lanTempIdentityAsyncApplies(seq, identityRenderSeq, isAlive())) return;
                 root.dataset.identityLoading = "0";
                 if (!details) {
                     root.dataset.identityAvailable = "0";
@@ -5387,8 +5429,10 @@ export function openLanTempIdentityDialog(plugin: any): Dialog | null {
                             void renderIdentity();
                             return;
                         }
-                        certInput.value = "";
-                        keyInput.value = "";
+                        if (isAlive()) {
+                            certInput.value = "";
+                            keyInput.value = "";
+                        }
                         setBusy(false);
                         void renderIdentity();
                         const checks = checked.checks || [];
@@ -5425,8 +5469,10 @@ export function openLanTempIdentityDialog(plugin: any): Dialog | null {
                         }
                         const restarted = await restartLocalSendHttpsServer(plugin, {expectedFingerprint: reset.fingerprint || "", identityKind: "auto"});
                         refreshLanDiscovery();
-                        certInput.value = "";
-                        keyInput.value = "";
+                        if (isAlive()) {
+                            certInput.value = "";
+                            keyInput.value = "";
+                        }
                         setBusy(false);
                         void renderIdentity();
                         if (restarted.error || restarted.rolledBack) {
@@ -5446,10 +5492,34 @@ export function openLanTempIdentityDialog(plugin: any): Dialog | null {
                 })();
             });
 
+            destroyCleanup = () => {
+                const plan = lanTempIdentityDestroyPlan(activeTempIdentityDialog, modal, armTimer !== undefined);
+                mountAlive = false;
+                applyArmed = false;
+                resetArmed = false;
+                if (plan.clearTimer) clearArmTimer();
+                if (plan.invalidateAsync) {
+                    privateToggleSeq += 1;
+                    identityRenderSeq += 1;
+                }
+                if (plan.clearActive) activeTempIdentityDialog = null;
+                privateVisible = false;
+                privatePem.value = "";
+                privateWrap.hidden = true;
+                toggleKeyBtn.textContent = "显示私钥";
+                copyKeyBtn.disabled = true;
+            };
             root.dataset.busy = "0";
             root.dataset.armed = "";
             void renderIdentity();
         },
     });
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        const cleanup = destroyCleanup;
+        destroyCleanup = null;
+        try { cleanup?.(); } catch { /* 忽略 */ }
+        originalDestroy();
+    };
     return dialog;
 }

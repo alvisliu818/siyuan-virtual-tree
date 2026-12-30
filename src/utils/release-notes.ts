@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.938",
+        title: "证书身份弹窗销毁时清理二次确认定时器并忽略迟到异步结果",
+        body: [
+            "自审问题：局域网互传证书身份弹窗的 5 秒二次确认定时器只由再次点击或 disarm 清理，通过标题栏 X、ESC 或宿主销毁弹窗后定时器仍会触发并写已销毁按钮与状态；迟到的私钥读取/身份详情刷新仍会写已销毁弹窗或弹出读取失败提示，应用/恢复身份异步任务在弹窗关闭后也继续更新已移除的界面",
+            "实现：新增 lanTempIdentityAsyncApplies 异步结果门控与 lanTempIdentityDestroyPlan 销毁计划，包装弹窗 destroy 在销毁时按计划清理二次确认定时器、递增私钥切换与身份渲染序号使旧请求失效、释放活动弹窗引用并清空已显示的私钥；disarm、setBusy、结果渲染、身份刷新与私钥显示写回均先检查弹窗存活，应用/恢复身份的后台 HTTPS 重启与发现刷新保持继续完成",
+            "行为：关闭证书身份弹窗立即清除二次确认倒计时并丢弃迟到的私钥/身份结果，不再弹出已关闭弹窗的错误提示或清空输入框；已显示的私钥随弹窗销毁清除；证书应用/恢复、回滚、指纹校验与正常界面刷新保持不变；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTempIdentityLifecycle0938ForTest 与对应 Hook（8 项：当前请求且存活写回、过期请求拒绝、销毁后拒绝、非法序号拒绝、销毁计划清理定时器并作废异步与活动引用、无定时器计划、已切换新弹窗保留活动引用、无活动弹窗计划），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.937",
         title: "同步对话框关闭时中止同网段自动搜索",
         body: [
