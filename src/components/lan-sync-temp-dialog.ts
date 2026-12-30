@@ -932,6 +932,40 @@ export function lanTempOpenFileResultApplies(activeModal: unknown, modal: unknow
     return !!modal && activeModal === modal;
 }
 
+/** 0.6.971 自动打开提示销毁动作：首次销毁才执行底层销毁，仅当前提示弹窗才释放全局状态与倒计时。 */
+export function lanTempOpenFileDestroyAction(closed: boolean, activeModal: unknown, modal: unknown, hasTimer: boolean, remaining: number): {destroy: boolean; release: boolean; clearTimer: boolean; remaining: number} {
+    const keep = Math.max(0, Number(remaining) || 0);
+    if (closed === true) return {destroy: false, release: false, clearTimer: false, remaining: keep};
+    const plan = lanTempOpenFileClosePlan(activeModal, modal, hasTimer, keep);
+    return {destroy: true, release: plan.release, clearTimer: plan.clearTimer, remaining: plan.remaining};
+}
+
+/** 0.6.971 自动打开提示按钮异步动作门控：同一时刻只允许一个动作，且弹窗仍为当前提示。 */
+export function lanTempOpenFileActionGate(busy: boolean, activeModal: unknown, modal: unknown): boolean {
+    return busy !== true && lanTempOpenFileResultApplies(activeModal, modal);
+}
+
+/** 测试用：0.6.971 打开文件提示销毁幂等与按钮异步动作门控（8 项）。 */
+export function lanTempOpenFileLifecycle0971ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const modal: any = {tag: "modal"};
+    const other: any = {tag: "other"};
+    const first = lanTempOpenFileDestroyAction(false, modal, modal, true, 5);
+    const again = lanTempOpenFileDestroyAction(true, null, modal, true, 4);
+    const stale = lanTempOpenFileDestroyAction(false, other, modal, true, 3);
+    const noTimer = lanTempOpenFileDestroyAction(false, modal, modal, false, 2);
+    const checks = [
+        {name: "首次销毁当前提示允许执行底层销毁", pass: first.destroy === true},
+        {name: "首次销毁当前提示释放状态并清理倒计时", pass: first.release === true && first.clearTimer === true && first.remaining === 0},
+        {name: "重复销毁被拒绝且不改剩余时间", pass: again.destroy === false && again.release === false && again.remaining === 4},
+        {name: "被替换提示销毁时不释放新提示状态", pass: stale.destroy === true && stale.release === false && stale.clearTimer === false && stale.remaining === 3},
+        {name: "当前提示无倒计时销毁仍释放状态", pass: noTimer.destroy === true && noTimer.release === true && noTimer.clearTimer === false && noTimer.remaining === 0},
+        {name: "按钮空闲且弹窗为当前提示时允许动作", pass: lanTempOpenFileActionGate(false, modal, modal) === true},
+        {name: "按钮动作进行中拒绝重复触发", pass: lanTempOpenFileActionGate(true, modal, modal) === false},
+        {name: "弹窗已替换或关闭后拒绝按钮动作", pass: lanTempOpenFileActionGate(false, other, modal) === false && lanTempOpenFileActionGate(false, null, modal) === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.935 自检：打开文件提示销毁/替换时清理倒计时与活动状态，并忽略迟到的打开/定位结果。 */
 export function lanTempOpenFileLifecycle0935ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -1035,6 +1069,16 @@ export function openLanTempOpenFileDialog(data: LanTempAutoOpenPromptData, opts:
     };
     destroyCleanup = stopOpenFilePrompt;
     activeOpenFileDialog = modal;
+    let openFileClosed = false;
+    let actionBusy = false;
+    const originalDestroy = modal.destroy.bind(modal);
+    modal.destroy = () => {
+        const action = lanTempOpenFileDestroyAction(openFileClosed, activeOpenFileDialog, modal, activeOpenFileTimer !== undefined, activeOpenFileRemaining);
+        if (!action.destroy) return;
+        openFileClosed = true;
+        stopOpenFilePrompt();
+        originalDestroy();
+    };
     const refreshHistory = (): void => {
         try { opts.onHistoryChanged?.(); } catch { /* 忽略 */ }
         try {
@@ -1062,11 +1106,21 @@ export function openLanTempOpenFileDialog(data: LanTempAutoOpenPromptData, opts:
     }, 1000);
     modal.element.querySelector("#syfe-lanopen-close")?.addEventListener("click", close);
     modal.element.querySelector("#syfe-lanopen-open")?.addEventListener("click", async () => {
+        if (!lanTempOpenFileActionGate(actionBusy, activeOpenFileDialog, modal)) return;
         if (mobile) {
             showMessage(`移动端保存路径：${targetPath}`, 3500, "info");
             return;
         }
-        const result = await openLanTempReceiveFolderResult(targetPath, true);
+        actionBusy = true;
+        let result: Awaited<ReturnType<typeof openLanTempReceiveFolderResult>>;
+        try {
+            result = await openLanTempReceiveFolderResult(targetPath, true);
+        } catch (e) {
+            if (!lanTempOpenFileResultApplies(activeOpenFileDialog, modal)) return;
+            actionBusy = false;
+            showMessage(`打开文件失败：${(e as Error)?.message || e}`, 3500, "error");
+            return;
+        }
         if (!lanTempOpenFileResultApplies(activeOpenFileDialog, modal)) return;
         if (result.ok) {
             close();
@@ -1082,10 +1136,21 @@ export function openLanTempOpenFileDialog(data: LanTempAutoOpenPromptData, opts:
         });
     });
     modal.element.querySelector("#syfe-lanopen-folder")?.addEventListener("click", async () => {
+        if (!lanTempOpenFileActionGate(actionBusy, activeOpenFileDialog, modal)) return;
         if (mobile) return;
-        const result = await openLanTempReceiveFolderResult(targetPath, false);
+        actionBusy = true;
+        let result: Awaited<ReturnType<typeof openLanTempReceiveFolderResult>>;
+        try {
+            result = await openLanTempReceiveFolderResult(targetPath, false);
+        } catch (e) {
+            if (!lanTempOpenFileResultApplies(activeOpenFileDialog, modal)) return;
+            actionBusy = false;
+            showMessage(`无法打开所在文件夹：${(e as Error)?.message || e}`, 3500, "error");
+            return;
+        }
         if (!lanTempOpenFileResultApplies(activeOpenFileDialog, modal)) return;
         if (!result.ok) {
+            actionBusy = false;
             showMessage(`无法打开所在文件夹：${result.error}`, 3500, "error");
             return;
         }

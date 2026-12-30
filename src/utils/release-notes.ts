@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.971",
+        title: "打开文件提示销毁幂等与按钮异步动作门控",
+        body: [
+            "自审问题：临时收发自动打开提示弹窗没有显式销毁幂等包装，重复销毁会重复执行底层销毁；打开文件/所在文件夹按钮在异步结果返回前可被重复点击，且异步打开异常没有界面兜底",
+            "实现：新增 lanTempOpenFileDestroyAction 与 lanTempOpenFileActionGate；打开文件提示弹窗增加首次销毁门控，仅当前提示释放全局状态并清理倒计时，被替换提示销毁不影响新提示；打开文件与所在文件夹按钮增加动作进行中与当前弹窗门控，并在结果返回后按当前弹窗归属写回提示，异常时恢复按钮可用并提示",
+            "行为：临时收发自动打开提示的倒计时、关闭、打开文件、打开所在文件夹、无法打开提示与历史刷新行为保持不变；关闭或替换后迟到的打开/定位结果静默忽略，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTempOpenFileLifecycle0971ForTest 与对应 Hook（8 项：首次销毁允许底层销毁、当前提示销毁释放状态并清计时、重复销毁拒绝且保留时间、被替换提示销毁不释放新状态、无倒计时销毁仍释放、空闲当前提示允许动作、动作进行中拒绝重复、替换或关闭后拒绝动作），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.970",
         title: "同步主弹窗异步入口提示与后续弹窗门控",
         body: [
