@@ -13609,6 +13609,28 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.911 自检：主动发送总进度字节排除会被预先跳过的超限文件。 */
+export async function lanSyncSendTotalBytes0911ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const limit = SEND_MAX_FILE_BYTES;
+        add("sums_normal_files", lanSendProgressTotalBytes([{size: 100}, {size: 250}]) === 350);
+        add("excludes_over_limit", lanSendProgressTotalBytes([{size: 100}, {size: limit + 1}]) === 100, lanSendProgressTotalBytes([{size: 100}, {size: limit + 1}]));
+        add("includes_exact_limit", lanSendProgressTotalBytes([{size: limit}]) === limit);
+        add("zero_size_ignored_value_unchanged", lanSendProgressTotalBytes([{size: 0}, {size: 5}]) === 5);
+        add("negative_size_ignored", lanSendProgressTotalBytes([{size: -5}, {size: 7}]) === 7);
+        add("nan_and_missing_ignored", lanSendProgressTotalBytes([{size: NaN}, {}, {size: 3}]) === 3);
+        add("null_and_non_array_zero", lanSendProgressTotalBytes(null) === 0 && lanSendProgressTotalBytes(undefined) === 0 && lanSendProgressTotalBytes({size: 5} as any) === 0);
+        add("mixed_only_eligible_sum", lanSendProgressTotalBytes([{size: 10}, {size: limit + 50}, {size: -1}, {size: 20}, null as any, {size: limit}]) === 10 + 20 + limit);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.910 自检：大文件分片发送时的进度字节数计算（累加已完成文件、截断越界、完成态取满、进度不回退）。 */
 export async function lanSyncChunkProgress0910ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -19361,6 +19383,17 @@ export function lanSendCommitSentFile(existing: Set<string>, sent: string[], tar
     sent.push(targetRel);
 }
 
+/** 0.6.911：主动发送的总进度字节只统计可发送文件（单文件大小未超过上限），避免被预先跳过的超限文件拉低进度百分比。 */
+export function lanSendProgressTotalBytes(files: Array<{size?: number}> | null | undefined): number {
+    let total = 0;
+    for (const f of Array.isArray(files) ? files : []) {
+        const size = Number(f?.size);
+        if (!Number.isFinite(size) || size < 0 || size > SEND_MAX_FILE_BYTES) continue;
+        total += size;
+    }
+    return total;
+}
+
 /** 0.6.910：大文件分片发送时的进度字节数；按已完成文件字节加当前文件进度计算，限制在文件总字节内且不回退。 */
 export function lanSendChunkProgressBytes(baseDone: number, total: number, previous: number, offset: number, done: boolean): number {
     const base = Math.max(0, Number(baseDone) || 0);
@@ -19877,7 +19910,7 @@ export async function lanSendLocalPath(
     }
 
     throwIfLanSendAborted(signal);
-    const totalBytes = files.reduce((n, f) => n + Math.max(0, f.size), 0);
+    const totalBytes = lanSendProgressTotalBytes(files);
     let bytesDone = 0;
     const sent: string[] = [];
     const folders: string[] = [];
