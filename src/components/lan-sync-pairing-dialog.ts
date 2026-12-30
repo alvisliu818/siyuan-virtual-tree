@@ -137,6 +137,36 @@ export function lanPairPendingPollLifecycle0936ForTest(): {ok: boolean; checks: 
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.952：二维码/放大/设备 ID/身份验证弹窗存活且已挂载时允许异步 UI 写回。 */
+export function lanPairPendingUiApplies(alive: boolean, connected: boolean): boolean {
+    return alive === true && connected === true;
+}
+
+/** 0.6.952：二维码类弹窗复制结果仅在存活时提示；成功 info，失败 error。 */
+export function lanPairCopyFeedbackAction(alive: boolean, success: boolean): {show: boolean; level: "info" | "error" | null} {
+    if (alive !== true) return {show: false, level: null};
+    return {show: true, level: success === true ? "info" : "error"};
+}
+
+/** 测试用：0.6.952 二维码/放大/设备 ID/身份验证弹窗生命周期与复制反馈门控（8 项）。 */
+export function lanPairDialogLifecycle0952ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const okInfo = lanPairCopyFeedbackAction(true, true);
+    const okErr = lanPairCopyFeedbackAction(true, false);
+    const closedInfo = lanPairCopyFeedbackAction(false, true);
+    const closedErr = lanPairCopyFeedbackAction(false, false);
+    const checks = [
+        {name: "二维码弹窗存活且已连接时允许待确认刷新", pass: lanPairPendingUiApplies(true, true) === true},
+        {name: "二维码弹窗关闭或脱离文档后待确认刷新跳过", pass: lanPairPendingUiApplies(false, true) === false && lanPairPendingUiApplies(true, false) === false && lanPairPendingUiApplies(false, false) === false},
+        {name: "二维码弹窗存活时复制成功提示 info", pass: okInfo.show === true && okInfo.level === "info"},
+        {name: "二维码弹窗关闭后复制成功提示静默", pass: closedInfo.show === false && closedInfo.level === null},
+        {name: "二维码弹窗存活时复制失败提示 error", pass: okErr.show === true && okErr.level === "error"},
+        {name: "二维码弹窗关闭后复制失败提示静默", pass: closedErr.show === false && closedErr.level === null},
+        {name: "设备ID与身份验证弹窗存活时复制结果允许提示", pass: lanPairCopyFeedbackAction(true, true).show === true && lanPairCopyFeedbackAction(true, false).show === true},
+        {name: "设备ID与身份验证弹窗关闭后复制结果静默", pass: lanPairCopyFeedbackAction(false, true).show === false && lanPairCopyFeedbackAction(false, false).show === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 function openQrDialog(rawText: string, title: string, options: LanQrDialogOptions, plugin?: any, extra?: LanQrDialogExtraOptions): Dialog | null {
     const text = String(rawText || "").trim();
     if (!text) {
@@ -166,14 +196,29 @@ function openQrDialog(rawText: string, title: string, options: LanQrDialogOption
         </div>`,
     });
     const q = (sel: string) => dialog.element.querySelector(sel) as HTMLElement;
+    let closed = false;
+    const alive = (): boolean => !closed && !!dialog.element?.isConnected;
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
+        pendingPoll?.stop();
+        originalDestroy();
+    };
     q("#syfe-lanpair-copy").addEventListener("click", () => {
         void navigator.clipboard.writeText(text)
-            .then(() => showMessage(options.copiedMessage, 2500, "info"))
-            .catch(e => showMessage(`复制失败: ${(e as Error)?.message || e}`, 3000, "error"));
+            .then(() => {
+                const action = lanPairCopyFeedbackAction(alive(), true);
+                if (action.show) showMessage(options.copiedMessage, 2500, action.level || "info");
+            })
+            .catch(e => {
+                const action = lanPairCopyFeedbackAction(alive(), false);
+                if (action.show) showMessage(`复制失败: ${(e as Error)?.message || e}`, 3000, action.level || "error");
+            });
     });
     const pendingEl = q("[data-lan-qr-pending]");
     const refreshPending = (): void => {
-        if (!dialog.element?.isConnected || !pendingEl) {
+        if (!lanPairPendingUiApplies(alive(), !!dialog.element?.isConnected) || !pendingEl) {
             pendingPoll?.stop();
             return;
         }
@@ -273,9 +318,18 @@ export function openLanTextZoomDialog(rawText: string, title = "放大显示", p
         </div>`,
     });
     const q = (sel: string) => dialog.element.querySelector(sel) as HTMLElement;
+    let closed = false;
+    const alive = (): boolean => !closed && !!dialog.element?.isConnected;
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
+        pendingPoll?.stop();
+        originalDestroy();
+    };
     const pendingEl = q("[data-lan-zoom-pending]");
     const refreshPending = (): void => {
-        if (!dialog.element?.isConnected || !pendingEl) {
+        if (!lanPairPendingUiApplies(alive(), !!dialog.element?.isConnected) || !pendingEl) {
             pendingPoll?.stop();
             return;
         }
@@ -296,8 +350,14 @@ export function openLanTextZoomDialog(rawText: string, title = "放大显示", p
     if (watchPending) pendingPoll.start();
     q("#syfe-lanzoom-copy").addEventListener("click", () => {
         void navigator.clipboard.writeText(text)
-            .then(() => showMessage("地址已复制", 2200, "info"))
-            .catch(e => showMessage(`复制失败: ${(e as Error)?.message || e}`, 3000, "error"));
+            .then(() => {
+                const action = lanPairCopyFeedbackAction(alive(), true);
+                if (action.show) showMessage("地址已复制", 2200, action.level || "info");
+            })
+            .catch(e => {
+                const action = lanPairCopyFeedbackAction(alive(), false);
+                if (action.show) showMessage(`复制失败: ${(e as Error)?.message || e}`, 3000, action.level || "error");
+            });
     });
     q("#syfe-lanzoom-close").addEventListener("click", () => {
         pendingPoll?.stop();
@@ -353,6 +413,14 @@ export function openLanDeviceIdDialog(rawDeviceId: string, deviceName: string, i
         },
     });
     dlgRef = dlg;
+    let dlgClosed = false;
+    const dlgAlive = (): boolean => !dlgClosed && !!dlg.element?.isConnected;
+    const originalDlgDestroy = dlg.destroy.bind(dlg);
+    dlg.destroy = () => {
+        if (dlgClosed) return;
+        dlgClosed = true;
+        originalDlgDestroy();
+    };
     const copyBtn = dlg.element.querySelector("[data-lan-deviceid-copy]");
     const closeBtn = dlg.element.querySelector("[data-lan-deviceid-close]");
     copyBtn?.addEventListener("click", () => {
@@ -366,9 +434,11 @@ export function openLanDeviceIdDialog(rawDeviceId: string, deviceName: string, i
                     ta?.select();
                     document.execCommand("copy");
                 }
-                showMessage("已复制设备 ID", 2000);
+                const action = lanPairCopyFeedbackAction(dlgAlive(), true);
+                if (action.show) showMessage("已复制设备 ID", 2000);
             } catch (e) {
-                showMessage(`复制失败：${(e as Error)?.message || e}`, 3000, "error");
+                const action = lanPairCopyFeedbackAction(dlgAlive(), false);
+                if (action.show) showMessage(`复制失败：${(e as Error)?.message || e}`, 3000, "error");
             }
         })();
     });
@@ -708,7 +778,16 @@ export async function openLanFingerprintVerifyDialog(peerFingerprintRaw: string,
         </div>`,
     });
     const host = dialog.element.querySelector(".syfe-lanverify") as HTMLElement;
+    let closed = false;
+    const alive = (): boolean => !closed && !!dialog.element?.isConnected;
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
+        originalDestroy();
+    };
     const render = (): void => {
+        if (!lanPairPendingUiApplies(alive(), !!dialog.element?.isConnected)) return;
         const iconsHtml = data.icons.map(icon => `<span class="syfe-lanverify__icon" data-verify-icon="${escAttr(icon.name)}" title="${escAttr(icon.name)}" aria-label="${escAttr(icon.name)}">${String.fromCodePoint(icon.cp)}</span>`).join("");
         const body = mode === "icons"
             ? `<div class="syfe-lanverify__grid" data-verify-grid="1">${iconsHtml}</div>`
@@ -753,8 +832,14 @@ export async function openLanFingerprintVerifyDialog(peerFingerprintRaw: string,
         }
         if (target.closest("[data-verify-copy]")) {
             void navigator.clipboard.writeText(data.combined)
-                .then(() => showMessage("已复制文本指纹", 2200, "info"))
-                .catch(e => showMessage(`复制失败: ${(e as Error)?.message || e}`, 3000, "error"));
+                .then(() => {
+                    const action = lanPairCopyFeedbackAction(alive(), true);
+                    if (action.show) showMessage("已复制文本指纹", 2200, action.level || "info");
+                })
+                .catch(e => {
+                    const action = lanPairCopyFeedbackAction(alive(), false);
+                    if (action.show) showMessage(`复制失败: ${(e as Error)?.message || e}`, 3000, action.level || "error");
+                });
             return;
         }
         if (target.closest("[data-verify-close]")) dialog.destroy();

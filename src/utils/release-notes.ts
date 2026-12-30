@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.952",
+        title: "二维码与设备验证弹窗生命周期门控",
+        body: [
+            "自审问题：二维码/配对弹窗、网页地址放大弹窗、设备 ID 弹窗与独立设备身份验证弹窗均未包装销毁标记；复制连接串、地址、设备 ID、文本指纹的异步结果在弹窗关闭后仍会弹出提示，放大/二维码待确认轮询也没有显式关闭终止条件",
+            "实现：新增 lanPairPendingUiApplies 与 lanPairCopyFeedbackAction；四类弹窗包装 dialog.destroy 标记关闭并重复销毁幂等，二维码/放大弹窗关闭时立即停止待确认轮询，待确认刷新与渲染按存活且已挂载门控，复制成功/失败仅在弹窗存活时分别提示 info/error，关闭后静默",
+            "行为：弹窗存活时二维码、PIN、待确认下载请求提示、复制反馈、设备 ID 与联合指纹展示/复制流程保持不变；关闭后迟到的剪贴板结果、轮询 tick 不再写 DOM 或弹提示；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanPairDialogLifecycle0952ForTest 与对应 Hook（8 项：存活且已连接允许刷新、关闭或脱离文档跳过刷新、复制成功/失败存活提示 info/error、关闭后成功/失败静默、设备ID与身份验证弹窗存活允许提示、关闭后静默），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.951",
         title: "忽略删除弹窗生命周期与异步写回门控",
         body: [
