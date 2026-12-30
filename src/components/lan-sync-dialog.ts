@@ -1073,6 +1073,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
     let conflictMergeEntries: string[] = [];
     let conflictMergeTask: LanSyncTask | null = null;
     let conflictMergeReport: LanSyncReport | null = null;
+    let mainClosed = false;
     (q("#syfe-ls-force-mode") as HTMLSelectElement).value = getLanSyncForceMode(plugin);
 
     const pickScopeTree = (mode: "include" | "exclude"): void => {
@@ -1250,6 +1251,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
     });
 
     const refreshRunButtons = (): void => {
+        if (!lanSyncMainUiApplies(mainClosed)) return;
         const st = currentId ? getLanSyncState(currentId) : undefined;
         const running = !!currentId && (st?.phase === "running" || isLanTaskRunning(currentId));
         const paused = st?.phase === "paused";
@@ -1301,6 +1303,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
     const cur = (): LanSyncTask | undefined => tasks.find(t => t.id === currentId);
 
     const renderTasks = (): void => {
+        if (!lanSyncMainUiApplies(mainClosed)) return;
         if (tasks.length === 0) {
             tasksEl.innerHTML = `<div class="syfe-lansync__empty">还没有任务</div>`;
             return;
@@ -1443,6 +1446,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
     };
 
     const setReport = (report: LanSyncReport | null, text?: string, task?: LanSyncTask): void => {
+        if (!lanSyncMainUiApplies(mainClosed)) return;
         reportEl.textContent = text ?? (report ? formatLanSyncReport(report) : "");
         const entries = report && task ? collectLanSyncConflictMergeEntries(report) : [];
         conflictMergeEntries = entries;
@@ -1454,6 +1458,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
     };
 
     const renderPeers = (): void => {
+        if (!lanSyncMainUiApplies(mainClosed)) return;
         if (!lanDiscoverySupported()) {
             peersEl.innerHTML = `<div class="syfe-lansync__peer-empty">移动端不支持设备发现;请直接填写桌面端的 IP:端口</div>`;
             return;
@@ -1720,7 +1725,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         startLanSyncLiveSync(plugin);
         renderTasks();
         refreshRunButtons();
-        if (!silent) showMessage("任务已保存", 2000, "info");
+        if (lanSyncMainSaveToastAction(mainClosed, silent)) showMessage("任务已保存", 2000, "info");
     };
 
     const withTask = (fn: (t: LanSyncTask) => Promise<void>): (() => void) => {
@@ -1735,8 +1740,11 @@ export function openLanSyncDialog(plugin: any): Dialog {
                     if (!t) return;
                     await fn(t);
                 } catch (e) {
-                    statusEl.textContent = "";
-                    setReport(null, `失败: ${(e as Error)?.message || e}`);
+                    const after = lanSyncMainAfterAction(mainClosed, false);
+                    if (after.applyUi) {
+                        statusEl.textContent = "";
+                        if (after.failureReport) setReport(null, `失败: ${(e as Error)?.message || e}`);
+                    }
                 } finally {
                     syncing = false;
                     refreshRunButtons();
@@ -2105,25 +2113,29 @@ export function openLanSyncDialog(plugin: any): Dialog {
     });
 
     q("#syfe-ls-preview").addEventListener("click", withTask(async (t) => {
-        statusEl.textContent = "比对中...";
-        const report = await previewLanSync(plugin, t, msg => (statusEl.textContent = msg));
-        statusEl.textContent = report.cancelled ? "差异预览已取消" : "差异预览(未做任何修改)";
+        if (lanSyncMainUiApplies(mainClosed)) statusEl.textContent = "比对中...";
+        const report = await previewLanSync(plugin, t, msg => {
+            if (lanSyncMainUiApplies(mainClosed)) statusEl.textContent = msg;
+        });
+        if (lanSyncMainUiApplies(mainClosed)) statusEl.textContent = report.cancelled ? "差异预览已取消" : "差异预览(未做任何修改)";
         setReport(report, undefined, t);
     }));
 
     const runSyncOnce = async (t: LanSyncTask, allowBulkDeletes: boolean, keepStatus = false, extraOptions?: {receiveOnlyRevert?: boolean; overrideRemote?: boolean}): Promise<ReturnType<typeof runLanSync>> => {
         const modeLabel = extraOptions?.receiveOnlyRevert ? "还原本地更改" : extraOptions?.overrideRemote ? "覆盖对端更改" : "";
-        statusEl.textContent = allowBulkDeletes ? "已确认批量删除，同步中..." : modeLabel ? `${modeLabel}…` : "同步中...";
+        if (lanSyncMainUiApplies(mainClosed)) statusEl.textContent = allowBulkDeletes ? "已确认批量删除，同步中..." : modeLabel ? `${modeLabel}…` : "同步中...";
         const report = await runLanSync(plugin, t, false, msg => {
-            if (!keepStatus) statusEl.textContent = msg;
+            if (!keepStatus && lanSyncMainUiApplies(mainClosed)) statusEl.textContent = msg;
         }, {trigger: "manual", allowBulkDeletes, receiveOnlyRevert: extraOptions?.receiveOnlyRevert === true, overrideRemote: extraOptions?.overrideRemote === true});
         if (!report.cancelled) {
             t.lastSyncTs = Date.now();
             await saveLanSyncTasks(plugin, tasks);
-            if (report.heldDeletions?.length) statusEl.textContent = `批量删除保护：已暂停 ${report.heldDeletions.length} 项删除，等待确认`;
-            else if (modeLabel) statusEl.textContent = `${modeLabel}完成 ${new Date().toLocaleTimeString()}`;
-            else statusEl.textContent = `同步完成 ${new Date().toLocaleTimeString()}`;
-        } else {
+            if (lanSyncMainUiApplies(mainClosed)) {
+                if (report.heldDeletions?.length) statusEl.textContent = `批量删除保护：已暂停 ${report.heldDeletions.length} 项删除，等待确认`;
+                else if (modeLabel) statusEl.textContent = `${modeLabel}完成 ${new Date().toLocaleTimeString()}`;
+                else statusEl.textContent = `同步完成 ${new Date().toLocaleTimeString()}`;
+            }
+        } else if (lanSyncMainUiApplies(mainClosed)) {
             const st = getLanSyncState(t.id);
             statusEl.textContent = st?.phase === "paused" ? "同步已暂停,可继续" : "同步已取消(已完成部分保留)";
         }
@@ -2270,17 +2282,21 @@ export function openLanSyncDialog(plugin: any): Dialog {
         }
     };
     window.addEventListener("storage", storageHandler);
-    dialog.destroy = ((origDestroy: () => void) => {
-        return () => {
+    const originalMainDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        const action = lanSyncMainDestroyAction(mainClosed);
+        if (!action.cleanup) return;
+        mainClosed = true;
+        if (action.cleanup) {
             window.removeEventListener(LAN_SYNC_STATE_EVENT, stateHandler);
             window.removeEventListener("storage", storageHandler);
             stopPeerTimer();
             // 0.6.930：关闭对话框即作废在途测试连接，防止旧响应在销毁后继续写回或自动保存共享根。
             invalidateTaskPing();
             cancelAutoSwitch();
-            origDestroy();
-        };
-    })(dialog.destroy.bind(dialog));
+        }
+        if (action.destroy) originalMainDestroy();
+    };
 
     renderTasks();
     fillEditor();
@@ -2295,6 +2311,49 @@ export function openLanSyncDialog(plugin: any): Dialog {
 }
 
 /** 历史版本管理（参考 Syncthing Restore Versions）：按文件分组、按名称/归档日期筛选、逐文件选择版本与批量恢复/删除/清空。 */
+/** 0.6.969：局域网同步主弹窗未关闭时允许异步 UI 写回。 */
+export function lanSyncMainUiApplies(closed: boolean): boolean {
+    return closed !== true;
+}
+
+/** 0.6.969：保存完成提示仅在主弹窗存活且非静默保存时显示。 */
+export function lanSyncMainSaveToastAction(closed: boolean, silent: boolean): boolean {
+    return closed !== true && silent !== true;
+}
+
+/** 0.6.969：任务操作异步结束仅在主弹窗存活时写回状态与失败报告。 */
+export function lanSyncMainAfterAction(closed: boolean, ok: boolean): {applyUi: boolean; failureReport: boolean} {
+    const live = closed !== true;
+    return {applyUi: live, failureReport: live && ok !== true};
+}
+
+/** 0.6.969：主弹窗销毁清理与底层销毁仅在首次调用时执行。 */
+export function lanSyncMainDestroyAction(closed: boolean): {cleanup: boolean; destroy: boolean} {
+    const run = closed !== true;
+    return {cleanup: run, destroy: run};
+}
+
+/** 测试用：0.6.969 局域网同步主弹窗销毁幂等与异步 UI 写回门控（8 项）。 */
+export function lanSyncMainDialogLifecycle0969ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const okAlive = lanSyncMainAfterAction(false, true);
+    const failAlive = lanSyncMainAfterAction(false, false);
+    const okClosed = lanSyncMainAfterAction(true, true);
+    const failClosed = lanSyncMainAfterAction(true, false);
+    const firstDestroy = lanSyncMainDestroyAction(false);
+    const secondDestroy = lanSyncMainDestroyAction(true);
+    const checks = [
+        {name: "主弹窗未关闭时允许异步 UI 写回", pass: lanSyncMainUiApplies(false) === true && lanSyncMainUiApplies(true) === false},
+        {name: "主弹窗关闭后跳过异步 UI 写回", pass: lanSyncMainUiApplies(true) === false},
+        {name: "保存完成且非静默时显示提示", pass: lanSyncMainSaveToastAction(false, false) === true},
+        {name: "静默保存或主弹窗关闭后不显示保存提示", pass: lanSyncMainSaveToastAction(false, true) === false && lanSyncMainSaveToastAction(true, false) === false},
+        {name: "任务操作成功且存活时写回界面", pass: okAlive.applyUi === true && okAlive.failureReport === false},
+        {name: "任务操作失败且存活时写回失败报告", pass: failAlive.applyUi === true && failAlive.failureReport === true},
+        {name: "任务操作关闭后成功或失败均不写回", pass: okClosed.applyUi === false && okClosed.failureReport === false && failClosed.applyUi === false && failClosed.failureReport === false},
+        {name: "主弹窗销毁清理幂等且仅首次销毁", pass: firstDestroy.cleanup === true && firstDestroy.destroy === true && secondDestroy.cleanup === false && secondDestroy.destroy === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.965：历史版本弹窗存活且已挂载时允许异步 UI 写回。 */
 export function lanVersionsUiApplies(alive: boolean): boolean {
     return alive === true;

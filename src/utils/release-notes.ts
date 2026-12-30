@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.969",
+        title: "同步主弹窗销毁幂等与异步 UI 写回门控",
+        body: [
+            "自审问题：局域网同步主弹窗销毁包装没有幂等标记，重复销毁会重复移除监听与执行底层销毁；保存完成提示、任务操作失败报告、差异预览与同步进度/收尾状态在弹窗关闭后仍会写回界面或弹提示",
+            "实现：新增 lanSyncMainUiApplies、lanSyncMainSaveToastAction、lanSyncMainAfterAction 与 lanSyncMainDestroyAction；主弹窗增加已关闭标记与销毁幂等，任务列表渲染、按钮刷新、对端列表、报告区、保存完成提示、任务操作异常报告、差异预览回调与同步进度/收尾状态均按未关闭门控，后台保存与同步数据操作继续完成",
+            "行为：同步主弹窗任务切换、保存、差异预览、立即同步、批量删除确认、还原本地更改、覆盖对端更改、冲突合并、重启/暂停/取消、设备发现与关闭清理行为保持不变；关闭后迟到的异步回调仅静默跳过界面写回；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanSyncMainDialogLifecycle0969ForTest 与对应 Hook（8 项：存活允许异步写回、关闭跳过异步写回、非静默保存显示提示、静默或关闭后不显示保存提示、任务成功存活写回、任务失败存活写错误报告、关闭后成功失败均不写回、销毁清理幂等仅首次销毁），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.968",
         title: "临时收发相关弹窗销毁幂等",
         body: [
