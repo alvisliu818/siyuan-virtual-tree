@@ -34,11 +34,13 @@ import {
     advanceConflictResolutionProgress,
     conflictCopyStatusText,
     conflictListMatchesFilter,
+    conflictMergeChoiceStats,
     conflictMergeListCounts,
     createConflictResolutionProgress,
     findConflictNeighborIndex,
     findVisibleConflictIndices,
     formatConflictListCounts,
+    formatConflictMergeChoiceStats,
     formatConflictResolutionProgress,
 } from "../utils/sync-conflict-merge";
 import {isSharedStoragePath, normalizeSharedStorageVPath, sharedStorageParent} from "../utils/shared-storage-path";
@@ -11769,6 +11771,74 @@ export function lanSyncConflictNav0857ForTest(): {ok: boolean; checks: Array<{na
             single === 3 && singlePrev === 3 && eq(empty, []) && emptyNext === -1
             && nullNext === -1 && eq(nullVisible, []),
             {single, singlePrev, empty, emptyNext, nullNext, nullVisible});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.858 自检：冲突合并块选择统计与摘要格式化。 */
+export function lanSyncConflictChoiceStats0858ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const model = {
+            hunks: [
+                {type: "same", left: ["a"], right: ["a"]},
+                {type: "change", left: ["b"], right: ["B"]},
+                {type: "same", left: ["c"], right: ["c"]},
+                {type: "change", left: ["d"], right: ["D", "extra"]},
+            ],
+            truncated: false,
+            changeCount: 2,
+            localTotalLines: 4,
+            remoteTotalLines: 5,
+        } as any;
+        const sDefault = conflictMergeChoiceStats(model, ["local", "local", "local", "local"]);
+        add("stats_all_local_default",
+            sDefault.changes === 2 && sDefault.localSelected === 2 && sDefault.remoteSelected === 0, sDefault);
+
+        const sMixed = conflictMergeChoiceStats(model, ["local", "remote", "local", "local"]);
+        add("stats_mixed_selection",
+            sMixed.changes === 2 && sMixed.localSelected === 1 && sMixed.remoteSelected === 1, sMixed);
+
+        const sMissing = conflictMergeChoiceStats(model, ["local", "REMOTE", "bad"] as any);
+        const sUndefined = conflictMergeChoiceStats(model, undefined);
+        const sNull = conflictMergeChoiceStats(model, null);
+        add("stats_missing_or_invalid_choices_are_local",
+            sMissing.localSelected === 2 && sMissing.remoteSelected === 0
+            && sUndefined.localSelected === 2 && sUndefined.remoteSelected === 0
+            && sNull.localSelected === 2 && sNull.remoteSelected === 0,
+            {sMissing, sUndefined, sNull});
+
+        const sSameOnly = conflictMergeChoiceStats({
+            hunks: [{type: "same", left: ["a"], right: ["a"]}, {type: "same", left: ["b"], right: ["b"]}],
+            changeCount: 0,
+        } as any, ["remote", "remote"]);
+        add("stats_same_hunks_not_counted",
+            sSameOnly.changes === 0 && sSameOnly.localSelected === 0 && sSameOnly.remoteSelected === 0, sSameOnly);
+
+        const fmtDefault = formatConflictMergeChoiceStats(model, ["local", "local", "local", "local"]);
+        add("format_stats_all_local",
+            fmtDefault === "共 2 处差异（已选本地 2 处 · 已选副本 0 处） · 本地 4 行 · 副本 5 行", fmtDefault);
+
+        const fmtMixed = formatConflictMergeChoiceStats(model, ["local", "remote", "local", "local"]);
+        add("format_stats_mixed",
+            fmtMixed === "共 2 处差异（已选本地 1 处 · 已选副本 1 处） · 本地 4 行 · 副本 5 行", fmtMixed);
+
+        const nullStats = conflictMergeChoiceStats(null as any, null as any);
+        const nullFmt = formatConflictMergeChoiceStats(null as any, null as any);
+        add("stats_and_format_null_safe",
+            nullStats.changes === 0 && nullStats.localSelected === 0 && nullStats.remoteSelected === 0
+            && nullFmt === "共 0 处差异（已选本地 0 处 · 已选副本 0 处） · 本地 0 行 · 副本 0 行",
+            {nullStats, nullFmt});
+
+        const sSameChoiceIgnored = conflictMergeChoiceStats(model, ["remote", "local", "remote", "local"]);
+        add("stats_same_hunk_choices_ignored",
+            sSameChoiceIgnored.changes === 2 && sSameChoiceIgnored.localSelected === 2 && sSameChoiceIgnored.remoteSelected === 0,
+            sSameChoiceIgnored);
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }

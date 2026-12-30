@@ -12,6 +12,7 @@ import {
     defaultConflictMergeChoices,
     findConflictNeighborIndex,
     formatConflictListCounts,
+    formatConflictMergeChoiceStats,
     isConflictMergeTextPath,
     mergeConflictModel,
     parseConflictCopyEntry,
@@ -281,10 +282,11 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
         headEl.innerHTML = `
             <div class="syfe-cfm__title">${esc(s.pair.originalRel)}</div>
             <div class="syfe-cfm__sub">冲突副本：${esc(s.pair.copyRel)}</div>`;
-        statsEl.textContent = `共 ${model.changeCount} 处差异 · 本地 ${model.localTotalLines} 行 · 副本 ${model.remoteTotalLines} 行`;
+        statsEl.textContent = formatConflictMergeChoiceStats(model, choices);
         saveBtn.disabled = false;
 
         const parts: string[] = [];
+        let changeOrdinal = 0;
         model.hunks.forEach((hunk, idx) => {
             if (hunk.type === "same") {
                 const lines = hunk.left;
@@ -293,11 +295,13 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
                 return;
             }
             const chosen = choices[idx] === "remote" ? "remote" : "local";
+            changeOrdinal++;
             const side = (choice: ConflictMergeChoice, label: string, lines: string[]) => `
                 <div class="syfe-cfm__side-pick${chosen === choice ? " is-selected" : ""}" data-hunk="${idx}" data-choice="${choice}" role="button" tabindex="0">
                     <div class="syfe-cfm__pick-label">${label}</div>
                     <div class="syfe-cfm__pick-lines">${(lines.length ? lines : [""]).map(line => `<div class="syfe-cfm__line">${esc(line)}</div>`).join("")}</div>
                 </div>`;
+            parts.push(`<div class="syfe-cfm__change-head" data-change-ordinal="${changeOrdinal}"><span>第 ${changeOrdinal}/${model.changeCount} 处差异</span><span>当前选择：${chosen === "remote" ? "冲突副本" : "本地版本"}</span></div>`);
             parts.push(`<div class="syfe-cfm__change">${side("local", "本地版本", hunk.left)}${side("remote", "冲突副本", hunk.right)}</div>`);
         });
         hunksEl.innerHTML = parts.join("");

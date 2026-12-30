@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.858",
+        title: "局域网同步冲突合并选择统计与差异块标记",
+        body: [
+            "自审问题：0.6.854-0.6.857 的冲突合并对话框只在顶部显示「共 N 处差异 · 本地 X 行 · 副本 Y 行」，不显示当前有多少差异块选了本地、多少选了副本；差异块本身也没有序号与当前选择标记，差异块较多时确认合并结果前难以核对每块的选择",
+            "实现：sync-conflict-merge 新增 ConflictMergeChoiceStats、conflictMergeChoiceStats 与 formatConflictMergeChoiceStats（仅将精确的 remote 选择计为选副本，缺省、非法值与非 change 块选择均忽略并按本地处理）；冲突合并对话框顶部统计改为「共 N 处差异（已选本地 L 处 · 已选副本 R 处） · 本地 X 行 · 副本 Y 行」，每次点击选择块或「全部选本地/全部选副本」后即时更新；每个差异块上方新增「第 i/N 处差异 · 当前选择：本地版本/冲突副本」标记行与对应样式",
+            "测试与范围：新增 lanSyncConflictChoiceStats0858ForTest 与 lanSyncConflictChoiceStats0858ForTestHook（8 项：默认全本地统计、混合选择统计、缺省/非法/空选择按本地处理、仅 same 块不计数、全本地摘要格式化、混合选择摘要格式化、空模型空选择兜底、same 块上的 remote 选择忽略），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.857",
         title: "局域网同步冲突合并列表导航与快捷键",
         body: [

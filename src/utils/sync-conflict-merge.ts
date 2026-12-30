@@ -285,6 +285,39 @@ export function mergeConflictModel(
     return out.join("\n");
 }
 
+/** 冲突块当前选择统计：仅 "remote" 视为选副本，其余（含缺省/非法值）按本地处理。 */
+export interface ConflictMergeChoiceStats {
+    changes: number;
+    localSelected: number;
+    remoteSelected: number;
+}
+
+export function conflictMergeChoiceStats(
+    model?: Pick<ConflictMergeModel, "hunks" | "changeCount"> | null,
+    choices?: readonly ConflictMergeChoice[] | null,
+): ConflictMergeChoiceStats {
+    if (!model || !Array.isArray(model.hunks)) return {changes: 0, localSelected: 0, remoteSelected: 0};
+    let changes = 0;
+    let remoteSelected = 0;
+    const list = Array.isArray(choices) ? choices : [];
+    for (let i = 0; i < model.hunks.length; i++) {
+        if (model.hunks[i]?.type !== "change") continue;
+        changes += 1;
+        if (list[i] === "remote") remoteSelected += 1;
+    }
+    return {changes, localSelected: changes - remoteSelected, remoteSelected};
+}
+
+export function formatConflictMergeChoiceStats(
+    model?: Pick<ConflictMergeModel, "hunks" | "changeCount" | "localTotalLines" | "remoteTotalLines"> | null,
+    choices?: readonly ConflictMergeChoice[] | null,
+): string {
+    const st = conflictMergeChoiceStats(model, choices);
+    const localLines = Math.max(0, Number(model?.localTotalLines) || 0);
+    const remoteLines = Math.max(0, Number(model?.remoteTotalLines) || 0);
+    return `共 ${st.changes} 处差异（已选本地 ${st.localSelected} 处 · 已选副本 ${st.remoteSelected} 处） · 本地 ${localLines} 行 · 副本 ${remoteLines} 行`;
+}
+
 /** 预览/测试用的合并摘要。 */
 export function conflictMergeStats(model: ConflictMergeModel): {changes: number; localOnly: number; remoteOnly: number} {
     let localOnly = 0;

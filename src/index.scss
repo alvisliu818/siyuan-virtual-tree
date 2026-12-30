@@ -36837,6 +36837,7 @@ body.syfe-statusbar-max #status {
 .syfe-cfm__same { padding: 3px 8px; opacity: .65; white-space: pre-wrap; }
 .syfe-cfm__more { font-style: italic; opacity: .65; padding: 2px 0; }
 .syfe-cfm__change { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 6px 0; }
+.syfe-cfm__change-head { display: flex; justify-content: space-between; gap: 8px; font-family: inherit; font-size: 11px; opacity: .72; margin-top: 10px; padding: 2px 2px 0; }
 .syfe-cfm__side-pick { border: 1px solid var(--b3-border-color); border-radius: 6px; padding: 6px 8px; cursor: pointer; white-space: pre-wrap; overflow-wrap: anywhere; }
 .syfe-cfm__side-pick:hover { border-color: var(--b3-theme-primary); }
 .syfe-cfm__side-pick.is-selected { border-color: var(--b3-theme-primary); box-shadow: 0 0 0 1px var(--b3-theme-primary) inset; background: color-mix(in srgb, var(--b3-theme-primary) 9%, transparent); }
