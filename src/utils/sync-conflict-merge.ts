@@ -43,12 +43,34 @@ function hasUtf8BomText(text: string): boolean {
     return String(text ?? "").charCodeAt(0) === 0xFEFF;
 }
 
-function detectConflictMergeEol(text: string): ConflictMergeEol | "" {
+function countConflictMergeEols(text: string): {crlf: number; cr: number; lf: number} {
     const s = String(text ?? "");
-    if (/\r\n/.test(s)) return "\r\n";
-    if (/\r/.test(s)) return "\r";
-    if (/\n/.test(s)) return "\n";
-    return "";
+    let crlf = 0;
+    let cr = 0;
+    let lf = 0;
+    for (let i = 0; i < s.length; i++) {
+        const code = s.charCodeAt(i);
+        if (code === 13) {
+            if (s.charCodeAt(i + 1) === 10) {
+                crlf++;
+                i++;
+            } else {
+                cr++;
+            }
+        } else if (code === 10) {
+            lf++;
+        }
+    }
+    return {crlf, cr, lf};
+}
+
+function detectConflictMergeEol(text: string): ConflictMergeEol | "" {
+    const {crlf, cr, lf} = countConflictMergeEols(text);
+    const max = Math.max(crlf, cr, lf);
+    if (max === 0) return "";
+    if (crlf === max) return "\r\n";
+    if (lf === max) return "\n";
+    return "\r";
 }
 
 function cleanConflictRel(raw: string): string {

@@ -12401,6 +12401,60 @@ export function lanSyncConflictMissingOriginal0868ForTest(): {ok: boolean; check
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.869 自检：冲突合并按多数行尾判断换行风格，避免 LF 文件中偶发孤立 CR 导致整文件被改写为 CR。 */
+export function lanSyncConflictEolMajority0869ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const choicesLocal = (m: any) => m.hunks.map(() => "local");
+    try {
+        const mLfStrayCr = buildConflictMergeModel("a\nb\nc\rd\ne\n", "a\nb\nc\nd\nE\n");
+        const mergedLf = mergeConflictModel(mLfStrayCr, choicesLocal(mLfStrayCr));
+        add("lf_with_single_lone_cr_keeps_lf",
+            mLfStrayCr.eol === "\n" && mergedLf === "a\nb\nc\nd\ne\n" && !mergedLf.includes("\r"),
+            {eol: mLfStrayCr.eol, merged: JSON.stringify(mergedLf)});
+
+        const mCrStrayLf = buildConflictMergeModel("a\rb\rC\rd\ne", "a\rb\rC\rD\re");
+        const mergedCr = mergeConflictModel(mCrStrayLf, choicesLocal(mCrStrayLf));
+        add("cr_with_single_lf_keeps_cr",
+            mCrStrayLf.eol === "\r" && mergedCr === "a\rb\rC\rd\re" && !mergedCr.includes("\n"),
+            {eol: mCrStrayLf.eol, merged: JSON.stringify(mergedCr)});
+
+        const mCrlf = buildConflictMergeModel("a\r\nb\r\nc\rd\ne\r\n", "a\r\nb\r\nc\rD\rE\r\n");
+        const mergedCrlf = mergeConflictModel(mCrlf, choicesLocal(mCrlf));
+        add("crlf_dominant_with_stray_cr_and_lf",
+            mCrlf.eol === "\r\n" && mergedCrlf === "a\r\nb\r\nc\r\nd\r\ne\r\n" && !/(^|[^\r])\n/.test(mergedCrlf),
+            {eol: mCrlf.eol, merged: JSON.stringify(mergedCrlf)});
+
+        const mTieLocal = buildConflictMergeModel("a\rb\n", "a\nB\n");
+        add("tie_cr_and_lf_prefers_lf",
+            mTieLocal.eol === "\n" && mergeConflictModel(mTieLocal, choicesLocal(mTieLocal)) === "a\nb\n",
+            {eol: mTieLocal.eol, merged: JSON.stringify(mergeConflictModel(mTieLocal, choicesLocal(mTieLocal)))});
+
+        const mTieRemote = buildConflictMergeModel("abc", "a\rb\n");
+        add("tie_in_remote_fallback_prefers_lf", mTieRemote.eol === "\n", {eol: mTieRemote.eol});
+
+        const mCrOnly = buildConflictMergeModel("a\rb\r", "a\nB\n");
+        add("cr_only_still_detected",
+            mCrOnly.eol === "\r" && mergeConflictModel(mCrOnly, choicesLocal(mCrOnly)) === "a\rb\r",
+            {eol: mCrOnly.eol});
+
+        const mTieCrlf = buildConflictMergeModel("a\r\nb\r\nc\nd\n", "a\r\nb\r\nC\nD\n");
+        add("tie_crlf_and_lf_prefers_crlf", mTieCrlf.eol === "\r\n", {eol: mTieCrlf.eol});
+
+        const mBom = buildConflictMergeModel("\uFEFFa\r\nb\r\n", "a\r\nB\r\n");
+        const mergedBom = mergeConflictModel(mBom, choicesLocal(mBom));
+        const mEmpty = buildConflictMergeModel("", "");
+        add("bom_and_empty_fallback_unchanged",
+            mBom.eol === "\r\n" && mBom.bom === true && mergedBom === "\uFEFFa\r\nb\r\n" && mEmpty.eol === "\n",
+            {eol: mBom.eol, bom: mBom.bom, merged: JSON.stringify(mergedBom)});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();

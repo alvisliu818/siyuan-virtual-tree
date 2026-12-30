@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.869",
+        title: "局域网同步冲突合并按多数行尾判断换行风格",
+        body: [
+            "自审问题：detectConflictMergeEol 以固定优先级 CRLF > 孤立 CR > LF 判断换行符，LF 文件中只要出现一个孤立 CR（例如 Markdown 硬换行、字符串字面量），合并保存时就会把整份文件的换行符误判成 CR-only 并全部改写",
+            "实现：新增 countConflictMergeEols 统计 CRLF、孤立 CR 与 LF 数量，detectConflictMergeEol 按多数行尾判断（并列优先级 CRLF > LF > CR），保留本地优先、无换行回退副本与空输入默认 LF 的既有行为；CR-only 与混合 CRLF 场景仍按原结果恢复",
+            "测试与范围：新增 lanSyncConflictEolMajority0869ForTest 与 lanSyncConflictEolMajority0869ForTestHook（8 项：LF 含单个孤立 CR 保持 LF、CR 含单个 LF 保持 CR、CRLF 为主含孤立 CR/LF、CR 与 LF 平票选 LF、副本回退平票选 LF、纯 CR 仍识别、CRLF 与 LF 平票选 CRLF、BOM 与空文件默认行为不变），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.868",
         title: "局域网同步冲突合并原文件缺失时提供副本恢复",
         body: [
