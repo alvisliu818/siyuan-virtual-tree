@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.908",
+        title: "修改测试连接目标后立即恢复按钮可重新测试",
+        body: [
+            "自审问题：0.6.906 把过期测试连接响应忽略了，但测试连接按钮仍被在途计数锁住；旧地址不可达、超时较久时，用户改好新地址后必须等旧请求结束才能重新测试，无法立即验证新目标",
+            "实现：新增导出 createLanSendPingState、lanSendPingStart、lanSendPingInvalidate、lanSendPingFinish 管理测试连接在途状态；已有当前请求在途时阻止重复发起，目标地址/令牌变化或导入连接串时作废请求并立即恢复按钮，过期请求结束不影响已失效状态或新发起的请求",
+            "界面：发送对话框改用该状态机；地址/令牌输入或导入连接串后，若原本正在测试连接则立刻把按钮恢复为可点击的测试连接，用户可马上向新目标发起测试",
+            "测试与范围：新增 lanSyncSendPingUnlock0908ForTest 与对应 Hook（8 项：首次发起序号、在途阻止重复、作废报告活动状态、空闲作废仍递增序号、作废后可重新发起、过期结束忽略、当前结束解锁、零序号与空状态安全），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.907",
         title: "共享下载扫描同步上报跳过的符号链接",
         body: [

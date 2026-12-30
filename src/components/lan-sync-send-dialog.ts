@@ -4,7 +4,7 @@
 // 整个文件夹一次性推到对端共享根。对端沿用 /api/lan-sync/write,无需新接口。
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
-import {LanSyncTask, isLanSendCancelledError, lanPing, lanSendLocalPath, parseLanSyncTasks, resetLanSendRootSelect, lanSendPingStillApplies} from "../api/lan-sync";
+import {LanSyncTask, isLanSendCancelledError, lanPing, lanSendLocalPath, parseLanSyncTasks, resetLanSendRootSelect, lanSendPingStillApplies, createLanSendPingState, lanSendPingStart, lanSendPingInvalidate, lanSendPingFinish} from "../api/lan-sync";
 import {showOpenDialog} from "../utils/open-dialog";
 import {attachDialogHost} from "../tabs/dialog-host-tab";
 
@@ -109,9 +109,16 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
     const cancelBtn = q<HTMLButtonElement>("#syfe-lansend-cancel");
     let busy = false;
     let sendAbort: AbortController | null = null;
-    // 0.6.906：测试连接请求序号；地址/令牌变化或导入连接串后旧请求响应不再写回共享根。
-    let pingReqSeq = 0;
-    let pingInFlight = 0;
+    // 0.6.906/0.6.908：测试连接请求序号与在途状态；地址/令牌变化后旧请求作废并立即恢复按钮，可马上重新测试新目标。
+    const pingState = createLanSendPingState();
+    const unlockPingButton = (): void => {
+        const b = q<HTMLButtonElement>("#syfe-lansend-ping");
+        b.disabled = false;
+        b.textContent = "测试连接";
+    };
+    const invalidatePingTarget = (): void => {
+        if (lanSendPingInvalidate(pingState)) unlockPingButton();
+    };
 
     const currentTask = (): LanSyncTask | undefined => {
         const id = targetSel.value;
@@ -127,8 +134,8 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
     };
     targetSel.addEventListener("change", syncTargetUi);
     // 0.6.904：手动地址/令牌变化后旧共享根立即失效，避免沿用上一台设备的 rootId。
-    urlEl.addEventListener("input", () => { pingReqSeq += 1; resetLanSendRootSelect(rootEl, "changed"); });
-    tokenEl.addEventListener("input", () => { pingReqSeq += 1; resetLanSendRootSelect(rootEl, "changed"); });
+    urlEl.addEventListener("input", () => { invalidatePingTarget(); resetLanSendRootSelect(rootEl, "changed"); });
+    tokenEl.addEventListener("input", () => { invalidatePingTarget(); resetLanSendRootSelect(rootEl, "changed"); });
     if (opts.initialPath && tasks.length) targetSel.value = tasks[0].id;
     syncTargetUi();
 
@@ -146,11 +153,10 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
             return;
         }
         const btn = q<HTMLButtonElement>("#syfe-lansend-ping");
+        const mySeq = lanSendPingStart(pingState);
+        if (mySeq === null) return;
         btn.disabled = true;
         btn.textContent = "连接中…";
-        pingReqSeq += 1;
-        const mySeq = pingReqSeq;
-        pingInFlight += 1;
         const reqUrl = rawUrl;
         const reqToken = tokenEl.value.trim();
         resetLanSendRootSelect(rootEl, "testing");
@@ -159,20 +165,16 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
                 id: "__send_probe__", name: "发送探针", localRoot: "", remoteUrl: reqUrl.replace(/\/+$/, ""),
                 remoteRootId: "", remoteToken: reqToken, direction: "push", includeRules: "", excludeRules: "",
             });
-            if (!lanSendPingStillApplies({seq: mySeq, url: reqUrl, token: reqToken}, {seq: pingReqSeq, url: urlEl.value, token: tokenEl.value})) return;
+            if (!lanSendPingStillApplies({seq: mySeq, url: reqUrl, token: reqToken}, {seq: pingState.reqSeq, url: urlEl.value, token: tokenEl.value})) return;
             rootEl.innerHTML = (ping.roots || []).map(r =>
                 `<option value="${esc(r.id)}">${esc(r.name || r.id)} (${esc(r.id)})</option>`).join("") || `<option value="">对端没有共享根</option>`;
             showMessage(`已连接:${ping.device || "对端"} · ${(ping.roots || []).length} 个共享根`, 3000, "info");
         } catch (e) {
-            if (mySeq !== pingReqSeq) return;
+            if (mySeq !== pingState.reqSeq) return;
             resetLanSendRootSelect(rootEl, "failed");
             showMessage(`连接失败:${(e as Error)?.message || e}`, 5000, "error");
         } finally {
-            pingInFlight = Math.max(0, pingInFlight - 1);
-            if (pingInFlight === 0) {
-                btn.disabled = false;
-                btn.textContent = "测试连接";
-            }
+            if (lanSendPingFinish(pingState, mySeq)) unlockPingButton();
         }
     });
 
@@ -186,7 +188,7 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
         }
         targetSel.value = "";
         syncTargetUi();
-        pingReqSeq += 1;
+        invalidatePingTarget();
         urlEl.value = parsed.url;
         tokenEl.value = parsed.token;
         if (parsed.rootId) rootEl.innerHTML = `<option value="${esc(parsed.rootId)}">${esc(parsed.rootId)}</option>`;

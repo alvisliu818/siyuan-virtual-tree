@@ -13609,6 +13609,32 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.908 自检：测试连接在途状态机（改目标后作废旧请求、立即恢复按钮、可重新发起新请求）。 */
+export async function lanSyncSendPingUnlock0908ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const st = createLanSendPingState();
+        const first = lanSendPingStart(st);
+        add("start_assigns_seq_one", first === 1 && st.reqSeq === 1 && st.activeSeq === 1, st);
+        add("second_start_while_active_blocked", lanSendPingStart(st) === null && st.reqSeq === 1 && st.activeSeq === 1, st);
+        const wasActive = lanSendPingInvalidate(st);
+        add("invalidate_reports_active", wasActive === true && st.activeSeq === 0 && st.reqSeq === 2, st);
+        const again = lanSendPingInvalidate(st);
+        add("invalidate_when_idle_still_bumps_seq", again === false && st.activeSeq === 0 && st.reqSeq === 3, st);
+        const restored = lanSendPingStart(st);
+        add("restart_after_invalidate", restored === 4 && st.activeSeq === 4, {restored, st});
+        add("stale_finish_ignored", lanSendPingFinish(st, first as number) === false && st.activeSeq === 4, st);
+        add("active_finish_unlocks", lanSendPingFinish(st, restored as number) === true && st.activeSeq === 0, st);
+        add("zero_finish_and_null_safe", lanSendPingFinish(st, 0) === false && lanSendPingFinish(null as any, 4) === false && lanSendPingInvalidate(null as any) === false, st);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.907 自检：共享下载扫描跳过的符号链接清单字段构造。 */
 export async function lanSyncShareSymlinkField0907ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -19418,6 +19444,39 @@ export function resetLanSendRootSelect(el: HTMLSelectElement | null | undefined,
         try { el.value = ""; } catch { /* 非真实 SELECT 时忽略 */ }
     }
     return text;
+}
+
+export interface LanSendPingState {
+    reqSeq: number;
+    activeSeq: number;
+}
+
+export function createLanSendPingState(): LanSendPingState {
+    return {reqSeq: 0, activeSeq: 0};
+}
+
+/** 0.6.908：开始一次测试连接；已有当前请求在途时返回 null，避免重复发起。 */
+export function lanSendPingStart(state: LanSendPingState): number | null {
+    if (!state || state.activeSeq !== 0) return null;
+    state.reqSeq += 1;
+    state.activeSeq = state.reqSeq;
+    return state.reqSeq;
+}
+
+/** 0.6.908：目标地址/令牌变化或导入连接串时作废在途测试连接；返回是否原本有在途请求（需要立即恢复测试连接按钮）。 */
+export function lanSendPingInvalidate(state: LanSendPingState): boolean {
+    if (!state) return false;
+    state.reqSeq += 1;
+    const wasActive = state.activeSeq !== 0;
+    state.activeSeq = 0;
+    return wasActive;
+}
+
+/** 0.6.908：测试连接结束；仅当结束的正是当前在途请求时恢复按钮，过期请求结束不影响已失效或新发起的请求状态。 */
+export function lanSendPingFinish(state: LanSendPingState, seq: number): boolean {
+    if (!state || seq === 0 || state.activeSeq !== seq) return false;
+    state.activeSeq = 0;
+    return true;
 }
 
 /** 0.6.906：测试连接响应到达时判断它是否仍对应当前地址/令牌与最新一次测试请求，丢弃用户已修改目标后才返回的旧响应。 */
