@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.936",
+        title: "二维码与放大地址弹窗销毁时立即停止待确认下载轮询",
+        body: [
+            "自审问题：网页互传二维码弹窗与放大地址弹窗在开启待确认下载请求轮询后，只有关闭按钮会清除定时器；点击标题栏 X、ESC 或由宿主标签页直接销毁时 pendingTimer 仍然保留，只能等下一秒回调发现弹窗 DOM 已断开才停止，两处弹窗还各自重复维护同一套定时器逻辑",
+            "实现：新增导出 createLanPairPendingPoll 统一管理待确认下载轮询的启动、停止与活动状态，重复 start 保持幂等，停止后到达的旧 tick 不再刷新；二维码弹窗与放大地址弹窗均注册 Dialog destroyCallback 在销毁时立即停止轮询，关闭按钮复用同一停止器",
+            "行为：标题栏 X、ESC、关闭按钮或宿主销毁时立即 clearInterval 并清理定时器状态，不再等待下一次轮询发现断连；显隐待确认下载数量的提示与刷新时机保持不变；未开启 watchPendingDownloads 时不创建定时器；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanPairPendingPollLifecycle0936ForTest 与对应 Hook（8 项：初始未启动、启动立即刷新、按 1000ms 创建定时器、重复启动幂等、活动 tick 触发刷新、停止清理定时器并复位、停止后旧 tick 忽略、停止后可重新创建新定时器），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.935",
         title: "打开文件提示关闭后停止倒计时并忽略迟到结果",
         body: [

@@ -753,7 +753,7 @@ import {clearLanTombstones, listLanTombstones, LAN_TOMBSTONE_DEFAULT_RETENTION_D
 import {lanEncryptionSupported, lanSyncCryptoAsync0710ForTest} from "./api/lan-sync-crypto";
 import {openOdSyncDialog} from "./components/od-sync-dialog";
 import {openOdRecoveryDialog} from "./components/od-recovery-dialog";
-import {buildLanQrPayloadWithPin, decodeLanQrFromImageData, decodeLanQrImageDataUrl, openLanDeviceIdDialog, openLanPairingDialog, openLanQrCodeDialog, openLanTextZoomDialog, parseLanScannedQrPayload, readLanDeviceIdDialogSnapshot, readLanQrDialogSnapshot, readLanZoomDialogSnapshot} from "./components/lan-sync-pairing-dialog";
+import {buildLanQrPayloadWithPin, decodeLanQrFromImageData, decodeLanQrImageDataUrl, lanPairPendingPollLifecycle0936ForTest, openLanDeviceIdDialog, openLanPairingDialog, openLanQrCodeDialog, openLanTextZoomDialog, parseLanScannedQrPayload, readLanDeviceIdDialogSnapshot, readLanQrDialogSnapshot, readLanZoomDialogSnapshot} from "./components/lan-sync-pairing-dialog";
 import {buildLanDiscoveryFavoritePrefill, formatLanDeviceDiscoveryLogs, readLanDeviceDiscoveryDialogSnapshot} from "./components/lan-device-discovery-dialog";
 import {buildLanFingerprintVerification, lanVerifyIdentity0609ForTest} from "./api/lan-sync-verify";
 import {initOdMobileStatus, disposeOdMobileStatus} from "./components/od-mobile-status";
@@ -16053,6 +16053,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.935 打开文件提示销毁/替换时清理倒计时与活动状态，并忽略迟到打开/定位结果。 */
     async lanTempOpenFileLifecycle0935ForTestHook(): Promise<any> {
         const h = lanTempOpenFileLifecycle0935ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.936 二维码/放大地址弹窗销毁时立即停止待确认下载轮询，旧 tick 不再刷新。 */
+    async lanPairPendingPollLifecycle0936ForTestHook(): Promise<any> {
+        const h = lanPairPendingPollLifecycle0936ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

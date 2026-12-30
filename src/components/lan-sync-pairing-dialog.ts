@@ -57,6 +57,86 @@ export interface LanQrDialogExtraOptions {
     watchPendingDownloads?: boolean;
 }
 
+export interface LanPairPendingPoll {
+    start: () => void;
+    stop: () => void;
+    isActive: () => boolean;
+}
+
+/** 0.6.936：待确认下载请求轮询器；弹窗销毁时立即停止，停止后到达的旧 tick 不再刷新已销毁 DOM。 */
+export function createLanPairPendingPoll(
+    refresh: () => void,
+    intervalMs = 1000,
+    setTimer: (fn: () => void, ms: number) => number = (fn, ms) => window.setInterval(fn, ms),
+    clearTimer: (id: number) => void = id => window.clearInterval(id),
+): LanPairPendingPoll {
+    let timer = 0;
+    const tick = (): void => {
+        if (!timer) return;
+        refresh();
+    };
+    return {
+        start(): void {
+            if (timer) return;
+            timer = setTimer(tick, Math.max(100, Number(intervalMs) || 1000));
+            refresh();
+        },
+        stop(): void {
+            if (!timer) return;
+            const id = timer;
+            timer = 0;
+            clearTimer(id);
+        },
+        isActive(): boolean {
+            return timer !== 0;
+        },
+    };
+}
+
+/** 0.6.936 自检：二维码/放大地址弹窗的待确认下载轮询器支持幂等启停，停止后旧 tick 不再刷新。 */
+export function lanPairPendingPollLifecycle0936ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        let nextId = 0;
+        const timers = new Map<number, {fn: () => void; ms: number}>();
+        const cleared: number[] = [];
+        const setTimer = (fn: () => void, ms: number): number => {
+            const id = ++nextId;
+            timers.set(id, {fn, ms});
+            return id;
+        };
+        const clearTimer = (id: number): void => {
+            if (timers.delete(id)) cleared.push(id);
+        };
+        let refreshed = 0;
+        const poll = createLanPairPendingPoll(() => { refreshed += 1; }, 1000, setTimer, clearTimer);
+        add("initially_inactive", poll.isActive() === false && timers.size === 0 && refreshed === 0);
+        poll.start();
+        add("start_refreshes_immediately", refreshed === 1 && timers.size === 1 && poll.isActive() === true, {refreshed, size: timers.size});
+        const firstId = [...timers.keys()][0];
+        const first = firstId !== undefined ? timers.get(firstId) : undefined;
+        add("start_registers_expected_interval", first?.ms === 1000 && typeof first?.fn === "function", {ms: first?.ms});
+        poll.start();
+        add("start_is_idempotent", refreshed === 1 && timers.size === 1 && [...timers.keys()][0] === firstId, {refreshed, size: timers.size});
+        first?.fn();
+        add("active_tick_refreshes", refreshed === 2, {refreshed});
+        poll.stop();
+        add("stop_clears_timer_and_resets", poll.isActive() === false && timers.size === 0 && cleared.includes(firstId), {cleared, size: timers.size});
+        first?.fn();
+        add("stale_tick_after_stop_is_ignored", refreshed === 2, {refreshed});
+        poll.start();
+        const secondId = [...timers.keys()][0];
+        add("restart_creates_new_timer_after_stop", poll.isActive() === true && timers.size === 1 && secondId !== firstId && refreshed === 3, {refreshed, secondId});
+        poll.stop();
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 function openQrDialog(rawText: string, title: string, options: LanQrDialogOptions, plugin?: any, extra?: LanQrDialogExtraOptions): Dialog | null {
     const text = String(rawText || "").trim();
     if (!text) {
@@ -67,10 +147,12 @@ function openQrDialog(rawText: string, title: string, options: LanQrDialogOption
     const watchPending = extra?.watchPendingDownloads === true;
     const qrData = buildLanQrPayloadWithPin(text, pin);
     const pl = plugin || (window as any)?.syfePlugin;
+    let pendingPoll: LanPairPendingPoll | null = null;
     const dialog = new Dialog({
         title,
         width: "420px",
         height: pin || watchPending ? "620px" : "560px",
+        destroyCallback: () => { pendingPoll?.stop(); },
         content: `<div class="b3-dialog__content syfe-lanpair${options.className ? ` ${options.className}` : ""}" data-lan-qr-dialog="1" data-lan-qr-payload="${escAttr(qrData)}" data-lan-qr-pin-present="${pin ? "1" : "0"}" data-lan-qr-watch-pending="${watchPending ? "1" : "0"}">
             <div class="syfe-lanpair__qr">${svgFor(qrData)}</div>
             <div class="syfe-lanpair__hint">${escAttr(options.hint)}</div>
@@ -90,16 +172,9 @@ function openQrDialog(rawText: string, title: string, options: LanQrDialogOption
             .catch(e => showMessage(`复制失败: ${(e as Error)?.message || e}`, 3000, "error"));
     });
     const pendingEl = q("[data-lan-qr-pending]");
-    let pendingTimer = 0;
-    const stopPendingTimer = (): void => {
-        if (pendingTimer) {
-            clearInterval(pendingTimer);
-            pendingTimer = 0;
-        }
-    };
     const refreshPending = (): void => {
         if (!dialog.element?.isConnected || !pendingEl) {
-            stopPendingTimer();
+            pendingPoll?.stop();
             return;
         }
         const snap = getLanTempDownloadShareSnapshot(pl);
@@ -115,12 +190,10 @@ function openQrDialog(rawText: string, title: string, options: LanQrDialogOption
             pendingEl.classList.remove("is-warn");
         }
     };
-    if (watchPending) {
-        refreshPending();
-        pendingTimer = window.setInterval(refreshPending, 1000);
-    }
+    pendingPoll = createLanPairPendingPoll(refreshPending, 1000);
+    if (watchPending) pendingPoll.start();
     q("#syfe-lanpair-close").addEventListener("click", () => {
-        stopPendingTimer();
+        pendingPoll?.stop();
         dialog.destroy();
     });
     if (options.persistKey) {
@@ -183,10 +256,12 @@ export function openLanTextZoomDialog(rawText: string, title = "放大显示", p
     const pin = String(extra?.pin ?? "").trim();
     const watchPending = extra?.watchPendingDownloads === true;
     const pl = plugin || (window as any)?.syfePlugin;
+    let pendingPoll: LanPairPendingPoll | null = null;
     const dialog = new Dialog({
         title,
         width: "760px",
         height: pin || watchPending ? "500px" : "400px",
+        destroyCallback: () => { pendingPoll?.stop(); },
         content: `<div class="b3-dialog__content syfe-lanzoom" data-lan-zoom-dialog="1" data-lan-zoom-text="${escAttr(text)}" data-lan-zoom-pin-present="${pin ? "1" : "0"}" data-lan-zoom-watch-pending="${watchPending ? "1" : "0"}">
             <div class="syfe-lanzoom__url" data-lan-zoom-url="1">${escAttr(text)}</div>
             ${pin ? `<div class="syfe-lanzoom__pin" data-lan-zoom-pin="1"><span class="syfe-lanzoom__pinkey" aria-hidden="true">⚿</span><span>${escAttr(pin)}</span></div>` : ""}
@@ -199,16 +274,9 @@ export function openLanTextZoomDialog(rawText: string, title = "放大显示", p
     });
     const q = (sel: string) => dialog.element.querySelector(sel) as HTMLElement;
     const pendingEl = q("[data-lan-zoom-pending]");
-    let pendingTimer = 0;
-    const stopPendingTimer = (): void => {
-        if (pendingTimer) {
-            clearInterval(pendingTimer);
-            pendingTimer = 0;
-        }
-    };
     const refreshPending = (): void => {
         if (!dialog.element?.isConnected || !pendingEl) {
-            stopPendingTimer();
+            pendingPoll?.stop();
             return;
         }
         const snap = getLanTempDownloadShareSnapshot(pl);
@@ -224,17 +292,15 @@ export function openLanTextZoomDialog(rawText: string, title = "放大显示", p
             pendingEl.classList.remove("is-warn");
         }
     };
-    if (watchPending) {
-        refreshPending();
-        pendingTimer = window.setInterval(refreshPending, 1000);
-    }
+    pendingPoll = createLanPairPendingPoll(refreshPending, 1000);
+    if (watchPending) pendingPoll.start();
     q("#syfe-lanzoom-copy").addEventListener("click", () => {
         void navigator.clipboard.writeText(text)
             .then(() => showMessage("地址已复制", 2200, "info"))
             .catch(e => showMessage(`复制失败: ${(e as Error)?.message || e}`, 3000, "error"));
     });
     q("#syfe-lanzoom-close").addEventListener("click", () => {
-        stopPendingTimer();
+        pendingPoll?.stop();
         dialog.destroy();
     });
     return dialog;
