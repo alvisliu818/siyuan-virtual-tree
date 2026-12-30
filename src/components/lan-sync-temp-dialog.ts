@@ -967,6 +967,37 @@ export function lanTempOpenFileResultApplies(activeModal: unknown, modal: unknow
     return !!modal && activeModal === modal;
 }
 
+/** 0.6.982 共享下载收尾计划：关闭后不查询目录不提示不刷新；存活取消只刷新；失败只提示失败不查目录；成功缺目录时才查询目录并提示成功。 */
+export function lanTempDownloadFinishPlan(closed: boolean, aborted: boolean, failed: boolean, hasDir: boolean): {resolveDir: boolean; showFailure: boolean; showSuccess: boolean; renderUi: boolean} {
+    if (closed === true) return {resolveDir: false, showFailure: false, showSuccess: false, renderUi: false};
+    if (aborted === true) return {resolveDir: false, showFailure: false, showSuccess: false, renderUi: true};
+    if (failed === true) return {resolveDir: false, showFailure: true, showSuccess: false, renderUi: true};
+    return {resolveDir: hasDir !== true, showFailure: false, showSuccess: true, renderUi: true};
+}
+
+/** 测试用：0.6.982 共享下载收尾异步结果门控与目录查询计划（8 项）。 */
+export function lanTempDownloadFinish0982ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const okDir = lanTempDownloadFinishPlan(false, false, false, true);
+    const okNoDir = lanTempDownloadFinishPlan(false, false, false, false);
+    const failDir = lanTempDownloadFinishPlan(false, false, true, true);
+    const failNoDir = lanTempDownloadFinishPlan(false, false, true, false);
+    const aborted = lanTempDownloadFinishPlan(false, true, false, false);
+    const closedOk = lanTempDownloadFinishPlan(true, false, false, false);
+    const closedFail = lanTempDownloadFinishPlan(true, false, true, true);
+    const closedAbort = lanTempDownloadFinishPlan(true, true, false, false);
+    const checks = [
+        {name: "存活成功已有目录不查询目录并提示成功刷新", pass: okDir.resolveDir === false && okDir.showSuccess === true && okDir.showFailure === false && okDir.renderUi === true},
+        {name: "存活成功缺少目录需查询目录并提示成功刷新", pass: okNoDir.resolveDir === true && okNoDir.showSuccess === true && okNoDir.showFailure === false && okNoDir.renderUi === true},
+        {name: "存活失败已有目录不查询目录只提示失败", pass: failDir.resolveDir === false && failDir.showFailure === true && failDir.showSuccess === false && failDir.renderUi === true},
+        {name: "存活失败缺少目录也不查询目录", pass: failNoDir.resolveDir === false && failNoDir.showFailure === true && failNoDir.showSuccess === false},
+        {name: "存活已取消不提示不查询但刷新界面", pass: aborted.resolveDir === false && aborted.showFailure === false && aborted.showSuccess === false && aborted.renderUi === true},
+        {name: "关闭后成功不查询目录不提示不刷新", pass: closedOk.resolveDir === false && closedOk.showSuccess === false && closedOk.showFailure === false && closedOk.renderUi === false},
+        {name: "关闭后失败不提示不刷新且不查询目录", pass: closedFail.resolveDir === false && closedFail.showFailure === false && closedFail.renderUi === false},
+        {name: "关闭后取消静默不刷新", pass: closedAbort.resolveDir === false && closedAbort.showSuccess === false && closedAbort.showFailure === false && closedAbort.renderUi === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.981 主临时传送弹窗二维码识图动作计划：关闭或识图中拒绝；仅存活时填入字段与提示；仅存活允许时重置忙碌。 */
 export function lanTempQrScanActionPlan(closed: boolean, busy: boolean, outcome: "pending" | "empty" | "invalid" | "needsBase" | "fill" | "error"): {allowed: boolean; apply: boolean; showMessage: boolean; resetBusy: boolean} {
     const allowed = closed !== true && busy !== true;
@@ -4341,27 +4372,42 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 }
             }
         } finally {
+            // 0.6.982：下载阶段结束，忙碌清理延后到收尾读取接收目录之后，避免并发第二次下载覆盖收尾状态。
+        }
+        try {
+            let finishDir = savedDir || receiveDirDisplay;
+            const finish = lanTempDownloadFinishPlan(closed, handle.signal.aborted, errors.length > 0, !!finishDir);
+            if (finish.resolveDir) {
+                try {
+                    finishDir = await resolveLanTempReceiveDirAsync(plugin);
+                } catch (e) {
+                    if (lanTempMainAsyncUiApplies(closed)) {
+                        dlInfo = `已下载 ${done} 个文件（保存位置读取失败）`;
+                        showMessage(`已下载 ${done} 个文件，但读取保存位置失败：${(e as Error)?.message || e}`, 5000, "error");
+                        renderHistory(true);
+                        renderDownloadSection(true);
+                    }
+                    return;
+                }
+            }
+            if (!lanTempMainAsyncUiApplies(closed)) return;
+            if (finish.showFailure) {
+                dlInfo = `下载完成 ${done}/${items.length} 个文件${errors.length ? `，失败 ${errors.length} 个` : ""}`;
+                showMessage(`共享下载失败：${errors[0]}`, 6000, "error");
+            } else if (finish.showSuccess) {
+                dlInfo = `已下载 ${done} 个文件到 ${finishDir || "接收目录"}`;
+                showMessage(dlInfo, 3500, "info");
+            }
+            if (finish.renderUi) {
+                renderHistory(true);
+                renderDownloadSection(true);
+            }
+        } finally {
             if (dlSlot.finish(handle)) {
                 dlOp = "";
                 dlBusy = false;
             }
         }
-        if (handle.signal.aborted || closed) {
-            if (!closed) {
-                renderHistory(true);
-                renderDownloadSection(true);
-            }
-            return;
-        }
-        if (errors.length) {
-            dlInfo = `下载完成 ${done}/${items.length} 个文件${errors.length ? `，失败 ${errors.length} 个` : ""}`;
-            showMessage(`共享下载失败：${errors[0]}`, 6000, "error");
-        } else {
-            dlInfo = `已下载 ${done} 个文件到 ${savedDir || receiveDirDisplay || await resolveLanTempReceiveDirAsync(plugin)}`;
-            showMessage(dlInfo, 3500, "info");
-        }
-        renderHistory(true);
-        renderDownloadSection(true);
     };
 
     dlPrepareBtn.addEventListener("click", async () => {
