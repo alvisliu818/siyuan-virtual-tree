@@ -210,6 +210,44 @@ export interface LanDeviceDiscoveryFavoriteActions {
     onFavoriteChanged?: () => void;
 }
 
+/** 0.6.948：设备发现记录弹窗异步 UI 写回仅在弹窗存活时执行。 */
+export function lanDiscoveryAsyncUiApplies(alive: boolean): boolean {
+    return alive === true;
+}
+
+/** 0.6.948：设备发现记录弹窗复制结果仅在存活时显示对应提示。 */
+export function lanDiscoveryCopyAction(alive: boolean, ok: boolean): {showOk: boolean; showError: boolean} {
+    const live = alive === true;
+    return {showOk: live && ok === true, showError: live && ok !== true};
+}
+
+/** 0.6.948：设备发现记录弹窗身份验证结果仅在存活且生成联合指纹时写回。 */
+export function lanDiscoveryVerifyRenderAction(alive: boolean, hasData: boolean): {applyVerification: boolean} {
+    return {applyVerification: alive === true && hasData === true};
+}
+
+/** 测试用：0.6.948 设备发现记录弹窗生命周期与异步写回门控（8 项）。 */
+export function lanDiscoveryDialogLifecycle0948ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const okAlive = lanDiscoveryCopyAction(true, true);
+    const failAlive = lanDiscoveryCopyAction(true, false);
+    const okClosed = lanDiscoveryCopyAction(false, true);
+    const failClosed = lanDiscoveryCopyAction(false, false);
+    const verifyAlive = lanDiscoveryVerifyRenderAction(true, true);
+    const verifyClosed = lanDiscoveryVerifyRenderAction(false, true);
+    const verifyNoData = lanDiscoveryVerifyRenderAction(true, false);
+    const checks = [
+        {name: "设备发现弹窗存活时复制成功提示成功", pass: okAlive.showOk === true && okAlive.showError === false},
+        {name: "设备发现弹窗存活时复制失败提示错误", pass: failAlive.showOk === false && failAlive.showError === true},
+        {name: "设备发现弹窗关闭后复制成功提示静默", pass: okClosed.showOk === false && okClosed.showError === false},
+        {name: "设备发现弹窗关闭后复制失败提示静默", pass: failClosed.showOk === false && failClosed.showError === false},
+        {name: "身份验证生成联合指纹且弹窗存活时写回视图", pass: verifyAlive.applyVerification === true},
+        {name: "身份验证完成后弹窗已关闭时不写回视图", pass: verifyClosed.applyVerification === false},
+        {name: "身份验证未能生成联合指纹时不写回视图", pass: verifyNoData.applyVerification === false},
+        {name: "设备发现弹窗关闭后异步 UI 写回跳过", pass: lanDiscoveryAsyncUiApplies(true) === true && lanDiscoveryAsyncUiApplies(false) === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function openLanDeviceDiscoveryDialog(deviceId?: string, plugin?: any, favoriteActions?: LanDeviceDiscoveryFavoriteActions): Dialog {
     let currentDeviceId = String(deviceId || "").trim();
     let verifyDeviceId = "";
@@ -239,8 +277,17 @@ export function openLanDeviceDiscoveryDialog(deviceId?: string, plugin?: any, fa
     const refreshBtn = root.querySelector("#syfe-landisc-refresh") as HTMLButtonElement;
     const clearBtn = root.querySelector("#syfe-landisc-clear") as HTMLButtonElement;
     const closeBtn = root.querySelector("#syfe-landisc-close") as HTMLButtonElement;
+    let closed = false;
+    const alive = (): boolean => !closed && dialog.element.isConnected;
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
+        originalDestroy();
+    };
 
     const render = (): void => {
+        if (!lanDiscoveryAsyncUiApplies(alive())) return;
         const scrollTop = bodyEl.scrollTop || 0;
         if (verifyDeviceId && verifyData) {
             const record = getLanDeviceDiscoveryRecord(verifyDeviceId);
@@ -277,14 +324,15 @@ export function openLanDeviceDiscoveryDialog(deviceId?: string, plugin?: any, fa
             return;
         }
         const identity = await getLocalSendIdentityAsync(pl);
+        if (!lanDiscoveryAsyncUiApplies(alive())) return;
         const myFp = identity?.fingerprint || "";
         if (!myFp) {
             showMessage("本机缺少 HTTPS 证书身份，无法验证设备身份", 3000, "error");
             return;
         }
         const data = buildLanFingerprintVerification(myFp, record.fingerprint);
-        if (!data) {
-            showMessage("无法生成联合指纹，请检查双方证书指纹", 3000, "error");
+        if (!lanDiscoveryVerifyRenderAction(alive(), !!data).applyVerification) {
+            if (lanDiscoveryAsyncUiApplies(alive())) showMessage("无法生成联合指纹，请检查双方证书指纹", 3000, "error");
             return;
         }
         verifyDeviceId = record.deviceId;
@@ -308,8 +356,9 @@ export function openLanDeviceDiscoveryDialog(deviceId?: string, plugin?: any, fa
                 cancelText: "保留",
             }, () => {
                 removeLanTempFavorite(record.deviceId);
-                showMessage(`已取消收藏「${favLabel}」`, 2000, "info");
                 favoriteActions?.onFavoriteChanged?.();
+                if (!lanDiscoveryAsyncUiApplies(alive())) return;
+                showMessage(`已取消收藏「${favLabel}」`, 2000, "info");
                 render();
             });
             return;
@@ -345,8 +394,14 @@ export function openLanDeviceDiscoveryDialog(deviceId?: string, plugin?: any, fa
             return;
         }
         void navigator.clipboard.writeText(text)
-            .then(() => showMessage(`已复制 ${record?.logs.length || 0} 条观察日志`, 2000, "info"))
-            .catch(e => showMessage(`复制失败: ${(e as Error)?.message || e}`, 3000, "error"));
+            .then(() => {
+                const action = lanDiscoveryCopyAction(alive(), true);
+                if (action.showOk) showMessage(`已复制 ${record?.logs.length || 0} 条观察日志`, 2000, "info");
+            })
+            .catch(e => {
+                const action = lanDiscoveryCopyAction(alive(), false);
+                if (action.showError) showMessage(`复制失败: ${(e as Error)?.message || e}`, 3000, "error");
+            });
     };
 
     bodyEl.addEventListener("click", (ev) => {
@@ -403,8 +458,14 @@ export function openLanDeviceDiscoveryDialog(deviceId?: string, plugin?: any, fa
         if (copyCombined && verifyData) {
             const text = verifyData.combined;
             void navigator.clipboard.writeText(text)
-                .then(() => showMessage("已复制 128 位文本指纹", 2000, "info"))
-                .catch(e => showMessage(`复制失败: ${(e as Error)?.message || e}`, 3000, "error"));
+                .then(() => {
+                    const action = lanDiscoveryCopyAction(alive(), true);
+                    if (action.showOk) showMessage("已复制 128 位文本指纹", 2000, "info");
+                })
+                .catch(e => {
+                    const action = lanDiscoveryCopyAction(alive(), false);
+                    if (action.showError) showMessage(`复制失败: ${(e as Error)?.message || e}`, 3000, "error");
+                });
         }
     });
 

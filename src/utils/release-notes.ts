@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.948",
+        title: "设备发现弹窗生命周期与异步写回门控",
+        body: [
+            "自审问题：设备发现记录弹窗通过 X、ESC 或宿主销毁时未标记关闭，身份验证异步结果、复制观察日志与 128 位联合指纹的剪贴板回调、取消收藏确认回调在弹窗关闭后仍会弹出提示或写入已移除界面",
+            "实现：新增 lanDiscoveryAsyncUiApplies、lanDiscoveryCopyAction 与 lanDiscoveryVerifyRenderAction；设备发现记录弹窗包装 dialog.destroy 标记关闭，render 先判断弹窗存活，身份验证 await 后仅在存活且生成联合指纹时写回验证视图，复制日志/指纹提示与取消收藏确认后的提示/重绘仅在存活时执行",
+            "行为：弹窗关闭后迟到的身份验证、复制提示、取消收藏提示与重绘均静默；取消收藏本身与收藏变更回调仍正常执行；弹窗存活时原有设备通道状态、日志复制、收藏与联合身份验证流程保持不变；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanDiscoveryDialogLifecycle0948ForTest 与对应 Hook（8 项：存活复制成功提示、存活复制失败提示、关闭后复制成功静默、关闭后复制失败静默、存活且生成指纹写回视图、关闭后身份验证不写回、无联合指纹不写回、关闭后异步 UI 写回跳过），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.947",
         title: "同步诊断弹窗生命周期与加载竞态门控",
         body: [

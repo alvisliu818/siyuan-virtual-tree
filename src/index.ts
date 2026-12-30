@@ -754,7 +754,7 @@ import {lanEncryptionSupported, lanSyncCryptoAsync0710ForTest} from "./api/lan-s
 import {openOdSyncDialog} from "./components/od-sync-dialog";
 import {openOdRecoveryDialog} from "./components/od-recovery-dialog";
 import {buildLanQrPayloadWithPin, decodeLanQrFromImageData, decodeLanQrImageDataUrl, lanPairPendingPollLifecycle0936ForTest, openLanDeviceIdDialog, openLanPairingDialog, openLanQrCodeDialog, openLanTextZoomDialog, parseLanScannedQrPayload, readLanDeviceIdDialogSnapshot, readLanQrDialogSnapshot, readLanZoomDialogSnapshot} from "./components/lan-sync-pairing-dialog";
-import {buildLanDiscoveryFavoritePrefill, formatLanDeviceDiscoveryLogs, readLanDeviceDiscoveryDialogSnapshot} from "./components/lan-device-discovery-dialog";
+import {buildLanDiscoveryFavoritePrefill, formatLanDeviceDiscoveryLogs, lanDiscoveryDialogLifecycle0948ForTest, readLanDeviceDiscoveryDialogSnapshot} from "./components/lan-device-discovery-dialog";
 import {buildLanFingerprintVerification, lanVerifyIdentity0609ForTest} from "./api/lan-sync-verify";
 import {initOdMobileStatus, disposeOdMobileStatus} from "./components/od-mobile-status";
 import {initLanSyncStatus, disposeLanSyncStatus, lanSyncStatusLocalDiff0602ForTest} from "./components/lan-sync-status";
@@ -16125,6 +16125,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.947 局域网同步诊断弹窗生命周期与加载竞态门控。 */
     async lanDiagDialogLifecycle0947ForTestHook(): Promise<any> {
         const h = lanDiagDialogLifecycle0947ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.948 设备发现记录弹窗生命周期与异步写回门控。 */
+    async lanDiscoveryDialogLifecycle0948ForTestHook(): Promise<any> {
+        const h = lanDiscoveryDialogLifecycle0948ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
