@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.974",
+        title: "主临时传送弹窗设置保存防重与失败回滚",
+        body: [
+            "自审问题：临时收发主弹窗的保存接收目录、保存接收 PIN、保存网页互传独立 PIN 三个按钮缺少并发保存防重、配置保存失败回滚与异常提示，保存抛错时没有界面兜底且内存配置可能已改写",
+            "实现：新增 lanTempMainSettingSaveGate 与 lanTempMainSettingSaveResult；三个保存按钮增加进行中门控，保存期间拒绝重复触发，保存失败时回滚对应内存配置并仅在主弹窗存活时提示错误，保存成功仅在存活时刷新对应控件并提示，关闭后迟到结果静默忽略",
+            "行为：主临时传送弹窗接收目录、接收 PIN、网页互传独立 PIN 的保存内容、保存后广播与同步代理刷新、接收/网页互传控件刷新行为保持不变，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTempMainSettingSave0974ForTest 与对应 Hook（8 项：存活空闲允许保存、保存中拒绝重复、关闭拒绝保存、成功恢复并提示且不回滚、失败恢复提示并回滚、关闭失败静默仍回滚、关闭成功静默不回滚、关闭且保存中仍拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.973",
         title: "主临时传送弹窗打开类按钮防重与异常兜底",
         body: [

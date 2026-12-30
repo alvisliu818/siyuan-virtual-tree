@@ -967,6 +967,36 @@ export function lanTempOpenFileResultApplies(activeModal: unknown, modal: unknow
     return !!modal && activeModal === modal;
 }
 
+/** 0.6.974 主临时传送弹窗设置保存门控：弹窗未关闭且当前无保存动作时才允许触发。 */
+export function lanTempMainSettingSaveGate(closed: boolean, busy: boolean): boolean {
+    return lanTempMainAsyncUiApplies(closed) && busy !== true;
+}
+
+/** 0.6.974 主临时传送弹窗设置保存收尾：失败时回滚内存配置，仅未关闭时恢复按钮并提示结果。 */
+export function lanTempMainSettingSaveResult(closed: boolean, ok: boolean): {resetBusy: boolean; showSuccess: boolean; showError: boolean; rollback: boolean} {
+    const live = lanTempMainAsyncUiApplies(closed);
+    return {resetBusy: live, showSuccess: live && ok === true, showError: live && ok !== true, rollback: ok !== true};
+}
+
+/** 测试用：0.6.974 主临时传送弹窗设置保存防重与失败回滚（8 项）。 */
+export function lanTempMainSettingSave0974ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const okAlive = lanTempMainSettingSaveResult(false, true);
+    const failAlive = lanTempMainSettingSaveResult(false, false);
+    const okClosed = lanTempMainSettingSaveResult(true, true);
+    const failClosed = lanTempMainSettingSaveResult(true, false);
+    const checks = [
+        {name: "主弹窗存活且空闲时允许设置保存", pass: lanTempMainSettingSaveGate(false, false) === true},
+        {name: "设置保存进行中拒绝重复触发", pass: lanTempMainSettingSaveGate(false, true) === false},
+        {name: "主弹窗关闭后拒绝设置保存", pass: lanTempMainSettingSaveGate(true, false) === false},
+        {name: "存活保存成功恢复按钮并提示成功且不回滚", pass: okAlive.resetBusy === true && okAlive.showSuccess === true && okAlive.showError === false && okAlive.rollback === false},
+        {name: "存活保存失败恢复按钮并提示错误且回滚", pass: failAlive.resetBusy === true && failAlive.showError === true && failAlive.showSuccess === false && failAlive.rollback === true},
+        {name: "关闭后保存失败不提示但仍回滚配置", pass: failClosed.resetBusy === false && failClosed.showError === false && failClosed.rollback === true},
+        {name: "关闭后保存成功静默且不回滚", pass: okClosed.resetBusy === false && okClosed.showSuccess === false && okClosed.showError === false && okClosed.rollback === false},
+        {name: "关闭且保存中仍拒绝触发", pass: lanTempMainSettingSaveGate(true, true) === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.973 主临时传送弹窗打开类按钮门控：弹窗未关闭且当前无打开动作时才允许触发。 */
 export function lanTempMainOpenActionGate(closed: boolean, busy: boolean): boolean {
     return lanTempMainAsyncUiApplies(closed) && busy !== true;
@@ -2110,6 +2140,9 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     let receiveDirDisplay = "";
     let receiveDirSeq = 0;
     let mainOpenActionBusy = false;
+    let recvPinSaving = false;
+    let webSharePinSaving = false;
+    let receiveDirSaving = false;
     let webSharePagesSnapshot: LanTempWebSharePagesSnapshot | null = null;
     let webSharePagesLoadedAt = 0;
     let webSharePagesRequestSeq = 0;
@@ -4835,29 +4868,54 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         showMessage("已取消自动关闭窗口", 2000, "info");
     });
     q<HTMLButtonElement>("#syfe-lantemp-save-pin").addEventListener("click", async () => {
+        if (!lanTempMainSettingSaveGate(closed, recvPinSaving)) return;
+        recvPinSaving = true;
+        const prevPin = plugin.config.lanTempReceivePin;
         const pin = normalizeLanTempPin(recvPinInput.value);
         plugin.config.lanTempReceivePin = pin;
-        await saveConfig(plugin as any, plugin.config);
-        refreshLanDiscovery();
-        refreshLanSyncAgentRegistration(plugin as any);
-        if (!lanTempMainAsyncUiApplies(closed)) return;
-        syncReceiveControls();
-        showMessage(pin ? "接收 PIN 已保存：附近设备发送到本机时需要填写该 PIN（同一 IP 连续 3 次错误会被暂时限制）" : "已关闭接收 PIN：发送到本机不再需要 PIN", pin ? 4000 : 2600, "info");
+        try {
+            await saveConfig(plugin as any, plugin.config);
+            refreshLanDiscovery();
+            refreshLanSyncAgentRegistration(plugin as any);
+            const result = lanTempMainSettingSaveResult(closed, true);
+            if (!lanTempMainAsyncUiApplies(closed)) return;
+            syncReceiveControls();
+            if (result.showSuccess) showMessage(pin ? "接收 PIN 已保存：附近设备发送到本机时需要填写该 PIN（同一 IP 连续 3 次错误会被暂时限制）" : "已关闭接收 PIN：发送到本机不再需要 PIN", pin ? 4000 : 2600, "info");
+        } catch (e) {
+            const result = lanTempMainSettingSaveResult(closed, false);
+            if (result.rollback) plugin.config.lanTempReceivePin = prevPin;
+            if (result.showError) showMessage(`保存接收 PIN 失败：${(e as Error)?.message || e}`, 4000, "error");
+        } finally {
+            if (lanTempMainSettingSaveResult(closed, true).resetBusy) recvPinSaving = false;
+        }
     });
     webSharePinSaveBtn.addEventListener("click", async () => {
+        if (!lanTempMainSettingSaveGate(closed, webSharePinSaving)) return;
+        webSharePinSaving = true;
+        const prevPin = plugin.config.lanTempWebSharePin;
         const pin = normalizeLanTempPin(webSharePinInput.value);
         plugin.config.lanTempWebSharePin = pin;
-        await saveConfig(plugin as any, plugin.config);
-        refreshLanDiscovery();
-        if (!lanTempMainAsyncUiApplies(closed)) return;
-        syncWebShareControls();
-        const enabled = plugin.config?.lanTempWebShareEnabled === true;
-        if (!pin) {
-            showMessage("已清空网页互传独立 PIN：网页互传与第三方 v2 上传/下载沿用接收 PIN", 3200, "info");
-        } else if (!enabled) {
-            showMessage("网页互传独立 PIN 已保存；当前网页互传未开启，开启后立即生效", 3600, "info");
-        } else {
-            showMessage("网页互传独立 PIN 已保存：浏览器与第三方 v2 上传/下载需填写该 PIN（同一 IP 连续 3 次错误会被暂时限制）；附近设备临时接收仍使用接收 PIN", 4500, "info");
+        try {
+            await saveConfig(plugin as any, plugin.config);
+            refreshLanDiscovery();
+            const result = lanTempMainSettingSaveResult(closed, true);
+            if (!lanTempMainAsyncUiApplies(closed)) return;
+            syncWebShareControls();
+            const enabled = plugin.config?.lanTempWebShareEnabled === true;
+            if (!result.showSuccess) return;
+            if (!pin) {
+                showMessage("已清空网页互传独立 PIN：网页互传与第三方 v2 上传/下载沿用接收 PIN", 3200, "info");
+            } else if (!enabled) {
+                showMessage("网页互传独立 PIN 已保存；当前网页互传未开启，开启后立即生效", 3600, "info");
+            } else {
+                showMessage("网页互传独立 PIN 已保存：浏览器与第三方 v2 上传/下载需填写该 PIN（同一 IP 连续 3 次错误会被暂时限制）；附近设备临时接收仍使用接收 PIN", 4500, "info");
+            }
+        } catch (e) {
+            const result = lanTempMainSettingSaveResult(closed, false);
+            if (result.rollback) plugin.config.lanTempWebSharePin = prevPin;
+            if (result.showError) showMessage(`保存网页互传独立 PIN 失败：${(e as Error)?.message || e}`, 4000, "error");
+        } finally {
+            if (lanTempMainSettingSaveResult(closed, true).resetBusy) webSharePinSaving = false;
         }
     });
     q<HTMLButtonElement>("#syfe-lantemp-open-history-dir").addEventListener("click", async () => {
@@ -5000,13 +5058,26 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
     });
     q<HTMLButtonElement>("#syfe-lantemp-savedir").addEventListener("click", async () => {
-        plugin.config.lanTempReceiveDir = dirInput.value.trim();
-        await saveConfig(plugin as any, plugin.config);
-        if (!lanTempMainAsyncUiApplies(closed)) return;
-        const savedDir = await refreshReceiveDirDisplay();
-        if (!lanTempMainAsyncUiApplies(closed)) return;
-        syncReceiveControls();
-        showMessage(`接收目录已保存：${savedDir}`, 3500, "info");
+        if (!lanTempMainSettingSaveGate(closed, receiveDirSaving)) return;
+        receiveDirSaving = true;
+        const prevDir = plugin.config.lanTempReceiveDir;
+        const nextDir = dirInput.value.trim();
+        plugin.config.lanTempReceiveDir = nextDir;
+        try {
+            await saveConfig(plugin as any, plugin.config);
+            const result = lanTempMainSettingSaveResult(closed, true);
+            if (!lanTempMainAsyncUiApplies(closed)) return;
+            const savedDir = await refreshReceiveDirDisplay();
+            if (!lanTempMainAsyncUiApplies(closed)) return;
+            syncReceiveControls();
+            if (result.showSuccess) showMessage(`接收目录已保存：${savedDir}`, 3500, "info");
+        } catch (e) {
+            const result = lanTempMainSettingSaveResult(closed, false);
+            if (result.rollback) plugin.config.lanTempReceiveDir = prevDir;
+            if (result.showError) showMessage(`保存接收目录失败：${(e as Error)?.message || e}`, 4000, "error");
+        } finally {
+            if (lanTempMainSettingSaveResult(closed, true).resetBusy) receiveDirSaving = false;
+        }
     });
     q<HTMLButtonElement>("#syfe-lantemp-copycode").addEventListener("click", async () => {
         const code = lanTempConnectionString(plugin);
