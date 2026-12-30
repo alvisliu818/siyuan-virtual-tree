@@ -80,7 +80,7 @@ import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile, removeFile, mkdir as createKernelDir} from "./file";
 import {localHttp} from "./search-service";
-import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState, sanitizeLanTempRelPath, withLocalSendErrorMessage, lanTempEntryIsSymlink, lanTempSymlinkSkipLabel, lanTempCollectSymlinkSkip, lanTempSendSymlinkSkipSuffix, lanTempScanEmptyMessage, lanTempShareSkippedField, lanTempAcceptedTotalBytes, lanTempOfferAcceptedTotalBytes, markLanTempOutgoingJobFilesCancelled, formatLanTempOutgoingFileSummary} from "./lan-sync-temp";
+import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState, sanitizeLanTempRelPath, withLocalSendErrorMessage, lanTempEntryIsSymlink, lanTempSymlinkSkipLabel, lanTempCollectSymlinkSkip, lanTempSendSymlinkSkipSuffix, lanTempScanEmptyMessage, lanTempShareSkippedField, lanTempAcceptedTotalBytes, lanTempOfferAcceptedTotalBytes, markLanTempOutgoingJobFilesCancelled, formatLanTempOutgoingFileSummary, reconcileLanTempOutgoingJobFilesOnDone} from "./lan-sync-temp";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, handleAgentUpgrade, sendAgentProgress, waitAgentWritable, type AgentEntry} from "./lan-sync-agent";
 import {readDaemonInfo} from "../utils/daemon-client";
@@ -13621,6 +13621,68 @@ export function lanSendAdjustTotalForActualSize(totalBytes: number, bytesDone: n
     const counted = Number.isFinite(oldSize) && oldSize >= 0 && oldSize <= SEND_MAX_FILE_BYTES;
     const replaced = counted ? Math.max(0, total - oldSize) + actual : total + actual;
     return Math.max(done + actual, replaced);
+}
+
+/** 0.6.921 自检：后台发送任务成功收尾按结果数组核对逐文件状态，跳过项不再被兜底成完成。 */
+export async function lanSyncTempDoneReconcile0921ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const a: any[] = [{rel: "a.txt", size: 10, status: "pending", bytesDone: 4, error: "old"}];
+        const ra = reconcileLanTempOutgoingJobFilesOnDone(a, [], ["a.txt"]);
+        add("pending_skipped_marked_skipped", a[0].status === "skipped" && a[0].bytesDone === 0 && !("error" in a[0]) && ra.skipped === 1 && ra.done === 0 && ra.fallback === 0, {a, ra});
+
+        const b: any[] = [{rel: "b.txt", size: 12, status: "sending", bytesDone: 8, error: "old"}];
+        const rb = reconcileLanTempOutgoingJobFilesOnDone(b, [], ["b.txt"]);
+        add("sending_skipped_marked_skipped", b[0].status === "skipped" && b[0].bytesDone === 0 && !("error" in b[0]) && rb.skipped === 1 && rb.fallback === 0, {b, rb});
+
+        const c: any[] = [{rel: "c.txt", size: 20, status: "pending", bytesDone: 3}];
+        const rc = reconcileLanTempOutgoingJobFilesOnDone(c, ["c.txt"], []);
+        add("pending_sent_marked_done", c[0].status === "done" && c[0].bytesDone === 20 && rc.done === 1 && rc.skipped === 0, {c, rc});
+
+        const d: any[] = [
+            {rel: "x.txt", size: 1, status: "done", bytesDone: 1},
+            {rel: "y.txt", size: 2, status: "skipped", bytesDone: 0},
+            {rel: "z.txt", size: 3, status: "failed", bytesDone: 0, error: "boom"},
+        ];
+        const rd = reconcileLanTempOutgoingJobFilesOnDone(d, ["y.txt"], ["x.txt", "z.txt"]);
+        add("authoritative_lists_override_wrong_statuses", d[0].status === "skipped" && d[1].status === "done" && d[2].status === "skipped" && rd.done === 1 && rd.skipped === 2 && rd.fallback === 0, {d, rd});
+
+        const e: any[] = [{rel: "legacy.txt", size: 7, status: "sending", bytesDone: 1, error: "old"}];
+        const re = reconcileLanTempOutgoingJobFilesOnDone(e, null, null);
+        add("unmatched_pending_falls_back_done", e[0].status === "done" && e[0].bytesDone === 7 && !("error" in e[0]) && re.done === 1 && re.fallback === 1, {e, re});
+
+        const f: any[] = [
+            {rel: "dir\\a.txt", size: 5, status: "pending", bytesDone: 0},
+            {rel: "b.txt", size: 6, status: "sending", bytesDone: 1},
+        ];
+        const rf = reconcileLanTempOutgoingJobFilesOnDone(f, ["./dir/a.txt"], ["/b.txt"]);
+        add("path_separators_and_prefix_normalized", f[0].status === "done" && f[1].status === "skipped" && rf.done === 1 && rf.skipped === 1, {f, rf});
+
+        const g: any[] = [
+            {rel: "keep.txt", size: 3, status: "done", bytesDone: 3},
+            {rel: "skip.txt", size: 4, status: "skipped", bytesDone: 0},
+            {rel: "bad.txt", size: 5, status: "failed", bytesDone: 0, error: "boom"},
+        ];
+        const rg = reconcileLanTempOutgoingJobFilesOnDone(g, [], []);
+        add("existing_terminal_statuses_preserved", g[0].status === "done" && g[1].status === "skipped" && g[2].status === "failed" && g[2].error === "boom" && rg.done === 1 && rg.skipped === 1 && rg.fallback === 0, {g, rg});
+
+        let safe = true;
+        try {
+            const rn = reconcileLanTempOutgoingJobFilesOnDone(null, null, null);
+            const ru = reconcileLanTempOutgoingJobFilesOnDone(undefined, undefined, undefined);
+            const rm = reconcileLanTempOutgoingJobFilesOnDone([null as any], null, null);
+            safe = rn.done === 0 && rn.skipped === 0 && rn.fallback === 0 && ru.done === 0 && rm.done === 0;
+        } catch {
+            safe = false;
+        }
+        add("null_and_non_array_safe", safe);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
 }
 
 /** 0.6.920 自检：主动发送进行中锁定所有可编辑控件并切换按钮，结束后恢复且重置取消按钮状态。 */

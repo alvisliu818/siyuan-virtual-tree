@@ -1138,6 +1138,63 @@ export function markLanTempOutgoingJobFilesCancelled(files: Array<{status?: stri
     return count;
 }
 
+/** 0.6.921：后台发送任务成功收尾时按发送结果数组兜底核对逐文件状态，跳过项标为已跳过、发送项标为完成，仅对无法匹配的遗留待发送/发送中项沿用完成兜底。 */
+export function reconcileLanTempOutgoingJobFilesOnDone(
+    files: Array<{rel?: string; size?: number; status?: string; bytesDone?: number; error?: string}> | null | undefined,
+    sentFiles?: string[] | null,
+    skippedFiles?: string[] | null,
+): {done: number; skipped: number; fallback: number} {
+    const norm = (v: any): string => {
+        let s = String(v ?? "").replace(/\\/g, "/").replace(/\/+/g, "/");
+        while (s.startsWith("./")) s = s.slice(2);
+        while (s.startsWith("/")) s = s.slice(1);
+        return s;
+    };
+    const sent = new Set<string>();
+    const skipped = new Set<string>();
+    for (const v of Array.isArray(sentFiles) ? sentFiles : []) {
+        const k = norm(v);
+        if (k) sent.add(k);
+    }
+    for (const v of Array.isArray(skippedFiles) ? skippedFiles : []) {
+        const k = norm(v);
+        if (k) skipped.add(k);
+    }
+    let done = 0;
+    let skippedCount = 0;
+    let fallback = 0;
+    for (const f of Array.isArray(files) ? files : []) {
+        if (!f) continue;
+        const rel = norm(f.rel);
+        const size = Math.max(0, Number(f.size) || 0);
+        if (rel && skipped.has(rel)) {
+            f.status = "skipped";
+            f.bytesDone = 0;
+            delete f.error;
+            skippedCount++;
+            continue;
+        }
+        if (rel && sent.has(rel)) {
+            f.status = "done";
+            f.bytesDone = size;
+            delete f.error;
+            done++;
+            continue;
+        }
+        if (f.status === "pending" || f.status === "sending") {
+            f.status = "done";
+            f.bytesDone = size;
+            delete f.error;
+            fallback++;
+            done++;
+            continue;
+        }
+        if (f.status === "done") done++;
+        else if (f.status === "skipped") skippedCount++;
+    }
+    return {done, skipped: skippedCount, fallback};
+}
+
 export function cancelLanTempOutgoingJob(id: string): boolean {
     const job = outgoingJobRuntime().jobs.get(String(id || ""));
     if (!job || job.view.status !== "running") return false;
@@ -1507,13 +1564,7 @@ export function startLanTempOutgoingJob(plugin: any, input: LanTempOutgoingJobIn
             internal.view.status = "done";
             internal.view.retryable = false;
             internal.view.retryableFailedFiles = 0;
-            for (const f of internal.view.files || []) {
-                if (f.status === "pending" || f.status === "sending") {
-                    f.status = "done";
-                    f.bytesDone = f.size;
-                    delete f.error;
-                }
-            }
+            reconcileLanTempOutgoingJobFilesOnDone(internal.view.files || [], res?.sentFiles, res?.skippedFiles);
             internal.view.endedAt = Date.now();
             internal.view.sentFiles = Array.isArray(res?.sentFiles) ? res.sentFiles.length : 0;
             internal.view.skippedFiles = Array.isArray(res?.skippedFiles) ? res.skippedFiles.length : 0;
