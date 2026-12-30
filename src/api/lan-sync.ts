@@ -1230,6 +1230,140 @@ export function resolveLanSyncXattrFilter(task?: Pick<LanSyncTask, "xattrFilter"
     return normalizeLanSyncXattrFilter(task?.xattrFilter);
 }
 
+/**
+ * 0.6.847 扩展属性过滤规则编辑器助手（参考 Syncthing 文件夹设置的 XattrFilter 编辑交互）：
+ * 新增规则时若已有空白规则则不重复追加；若末尾是通配规则 `*`，新规则插在它之前，保证末尾通配仍兜底。
+ */
+export function addLanSyncXattrFilterRule(entries: readonly LanSyncXattrFilterEntry[] | null | undefined): LanSyncXattrFilterEntry[] {
+    const out: LanSyncXattrFilterEntry[] = Array.isArray(entries)
+        ? entries.filter(e => e && typeof e === "object").map(e => ({match: typeof e.match === "string" ? e.match : "", permit: e.permit === true}))
+        : [];
+    if (out.some(e => e.match === "")) return out;
+    const next: LanSyncXattrFilterEntry = {match: "", permit: false};
+    if (out.length > 0 && out[out.length - 1].match === "*") out.splice(out.length - 1, 0, next);
+    else out.push(next);
+    return out;
+}
+
+/**
+ * 把扩展属性过滤编辑器里的行与上限整理成任务配置：
+ * - 丢弃空匹配行（与 Syncthing 编辑弹窗保存前过滤空规则一致），保留其余规则顺序与允许/拒绝标志；
+ * - 上限支持数字或数字字符串，空/非法/越界回退默认 1024 / 4096 字节（与 normalizeLanSyncXattrFilter 对齐）。
+ */
+export function buildLanSyncXattrFilterFromUi(raw: unknown): {entries: LanSyncXattrFilterEntry[]; maxSingleEntrySize: number; maxTotalSize: number} {
+    const o: any = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    const entries: LanSyncXattrFilterEntry[] = [];
+    if (Array.isArray(o.entries)) {
+        for (const item of o.entries) {
+            if (!item || typeof item !== "object") continue;
+            const match = typeof item.match === "string" ? item.match.trim() : "";
+            if (!match) continue;
+            entries.push({match, permit: item.permit === true});
+        }
+    }
+    const parseLimit = (v: unknown, fallback: number): number => {
+        let n: number;
+        if (typeof v === "string") {
+            const s = v.trim();
+            if (!s) return fallback;
+            n = Number(s);
+        } else if (typeof v === "number") {
+            n = v;
+        } else {
+            return fallback;
+        }
+        return Number.isInteger(n) && n >= 0 && n <= 64 * 1024 * 1024 ? n : fallback;
+    };
+    return {
+        entries,
+        maxSingleEntrySize: parseLimit(o.maxSingleEntrySize, LAN_SYNC_XATTR_DEFAULT_SINGLE_MAX),
+        maxTotalSize: parseLimit(o.maxTotalSize, LAN_SYNC_XATTR_DEFAULT_TOTAL_MAX),
+    };
+}
+
+/** 编辑器底部说明：与 Syncthing 过滤器一致，无规则默认允许全部；有规则时未命中默认拒绝（末尾通配规则例外）。 */
+export function describeLanSyncXattrFilterUi(rawEntries: unknown): {defaultText: string; hint: string} {
+    const entries: LanSyncXattrFilterEntry[] = [];
+    if (Array.isArray(rawEntries)) {
+        for (const item of rawEntries) {
+            if (!item || typeof item !== "object") continue;
+            if (typeof (item as any).match !== "string") continue;
+            entries.push({match: (item as any).match, permit: (item as any).permit === true});
+        }
+    }
+    if (entries.length === 0) return {defaultText: "默认：允许全部扩展属性", hint: ""};
+    const last = entries[entries.length - 1];
+    const defaultDeny = last.match !== "*";
+    const defaultText = defaultDeny ? "默认：拒绝未命中规则的属性" : "";
+    const allDeny = entries.every(e => e.permit === false);
+    const hint = allDeny && defaultDeny
+        ? "提示：当前只有拒绝规则且未命中默认拒绝，若想只排除部分属性，请在末尾添加一条允许 * 的规则"
+        : "";
+    return {defaultText, hint};
+}
+
+/** 测试用：0.6.847 任务对话框扩展属性过滤规则编辑器纯逻辑（整理规则/保留顺序/空行过滤/上限回退/默认提示）。 */
+export function lanSyncXattrFilterUi0847ForTest(): {ok: boolean; checks: Array<{name: string; ok: boolean; detail?: any}>} {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    try {
+        {
+            const built = buildLanSyncXattrFilterFromUi({
+                entries: [
+                    {match: " user.* ", permit: true},
+                    {match: "", permit: false},
+                    {match: "   ", permit: true},
+                    {match: "security.*", permit: 0},
+                    {match: "user.secret", permit: true},
+                ],
+                maxSingleEntrySize: "2048",
+                maxTotalSize: "0",
+            });
+            rec("drops_empty_rows_and_parses_limits", built.entries.length === 3
+                && built.entries[0].match === "user.*" && built.entries[0].permit === true
+                && built.entries[1].match === "security.*" && built.entries[1].permit === false
+                && built.entries[2].match === "user.secret" && built.entries[2].permit === true
+                && built.maxSingleEntrySize === 2048 && built.maxTotalSize === 0, built);
+        }
+        {
+            const a = buildLanSyncXattrFilterFromUi({entries: [], maxSingleEntrySize: "", maxTotalSize: "abc"});
+            const b = buildLanSyncXattrFilterFromUi({entries: [], maxSingleEntrySize: "-1", maxTotalSize: "1.5"});
+            const c = buildLanSyncXattrFilterFromUi({entries: [], maxSingleEntrySize: "999999999", maxTotalSize: null});
+            rec("invalid_or_blank_limits_fallback_defaults",
+                a.maxSingleEntrySize === 1024 && a.maxTotalSize === 4096
+                && b.maxSingleEntrySize === 1024 && b.maxTotalSize === 4096
+                && c.maxSingleEntrySize === 1024 && c.maxTotalSize === 4096, {a, b, c});
+        }
+        {
+            const first = addLanSyncXattrFilterRule([]);
+            const duplicate = addLanSyncXattrFilterRule(first);
+            const beforeWildcard = addLanSyncXattrFilterRule([{match: "user.*", permit: true}, {match: "*", permit: false}]);
+            const appended = addLanSyncXattrFilterRule([{match: "user.*", permit: true}]);
+            rec("add_rule_dedupes_blank_and_inserts_before_wildcard",
+                first.length === 1 && first[0].match === "" && first[0].permit === false
+                && duplicate.length === 1 && duplicate[0].match === ""
+                && beforeWildcard.length === 3 && beforeWildcard[0].match === "user.*"
+                && beforeWildcard[1].match === "" && beforeWildcard[2].match === "*"
+                && appended.length === 2 && appended[1].match === "", {first, duplicate, beforeWildcard, appended});
+        }
+        {
+            const empty = describeLanSyncXattrFilterUi([]);
+            const allowList = describeLanSyncXattrFilterUi([{match: "user.*", permit: true}]);
+            const denyOnly = describeLanSyncXattrFilterUi([{match: "security.*", permit: false}]);
+            const wildcard = describeLanSyncXattrFilterUi([{match: "user.*", permit: true}, {match: "*", permit: true}]);
+            rec("default_and_deny_only_hints",
+                empty.defaultText.includes("允许全部") && empty.hint === ""
+                && allowList.defaultText.includes("拒绝") && allowList.hint === ""
+                && denyOnly.defaultText.includes("拒绝") && denyOnly.hint.includes("允许 *")
+                && wildcard.defaultText === "" && wildcard.hint === "",
+                {empty, allowList, denyOnly, wildcard});
+        }
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.length === 4 && checks.every(c => c.ok), checks};
+}
+
 /** 直接移植 Go 标准库 path.Match（matching Go 1.25 及此前语义），按 Unicode 码点而非 UTF-16 代码单元匹配：
  *  - * 匹配任意非 / 字符序列（可空），? 匹配单个非 / 码点（含 emoji 等辅助平面字符）；
  *  - 字符类 [class] 仅支持 ^ 取反（! 是普通字符）、a-z 范围、\ 转义，字符类可匹配 /（与上游 matchChunk 一致）；

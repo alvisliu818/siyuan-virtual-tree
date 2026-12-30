@@ -30,6 +30,11 @@ import {
     normalizeLanSyncHashers,
     normalizeLanSyncCopiers,
     parseLanSyncVersionMaxSizeMb,
+    normalizeLanSyncXattrFilter,
+    addLanSyncXattrFilterRule,
+    buildLanSyncXattrFilterFromUi,
+    describeLanSyncXattrFilterUi,
+    type LanSyncXattrFilterEntry,
     type LanSyncVersionEntry,
     type LanSyncVersionGroup,
     type LanSyncVersionSelections,
@@ -481,6 +486,27 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                     发送本机扩展属性给对端（仅 Linux/macOS 桌面端生效）
                                 </label>
                             </div>
+                            <div class="syfe-gitrepo__field" id="syfe-ls-xattr-filter-field" style="display:none;flex-wrap:wrap;align-items:flex-start;gap:8px">
+                                <span>扩展属性过滤</span>
+                                <div style="flex:1;min-width:260px;display:flex;flex-direction:column;gap:8px">
+                                    <div class="syfe-lansync__hint" title="规则按顺序逐条匹配，首条命中生效（勾选=允许该属性，不勾选=拒绝）。未配置任何规则时默认允许全部扩展属性；配置规则后，未命中任何规则的属性默认拒绝。匹配模式使用 Go path.Match 风格通配符：* 匹配任意非 / 字符序列，? 匹配单个字符，[abc] / [a-z] 字符类；空匹配的规则保存时会丢弃。单条/总计上限按属性名与值的字节数合计过滤，0 表示不保留任何扩展属性">规则按顺序首条命中生效；未配置规则默认允许全部，配置后未命中默认拒绝；空规则不保存</div>
+                                    <div id="syfe-ls-xattr-filter-rows" style="display:flex;flex-direction:column;gap:6px"></div>
+                                    <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px">
+                                        <button class="b3-button b3-button--outline" id="syfe-ls-xattr-filter-add" type="button" title="新增一条扩展属性过滤规则（勾选=允许，不勾选=拒绝）">＋ 添加规则</button>
+                                        <span class="syfe-lansync__hint" id="syfe-ls-xattr-filter-meta"></span>
+                                    </div>
+                                    <div style="display:flex;align-items:center;flex-wrap:wrap;gap:12px">
+                                        <label style="display:inline-flex;align-items:center;gap:6px" title="单条扩展属性名称与值的字节上限，默认 1024 字节；0 表示不保留任何扩展属性">
+                                            <span>单条上限(字节)</span>
+                                            <input class="b3-text-field" id="syfe-ls-xattr-max-single" type="number" min="0" max="67108864" step="1" style="width:110px" />
+                                        </label>
+                                        <label style="display:inline-flex;align-items:center;gap:6px" title="所有扩展属性名称与值的累计字节上限，默认 4096 字节；0 表示不保留任何扩展属性">
+                                            <span>总计上限(字节)</span>
+                                            <input class="b3-text-field" id="syfe-ls-xattr-max-total" type="number" min="0" max="67108864" step="1" style="width:110px" />
+                                        </label>
+                                    </div>
+                                </div>
+                            </div>
                             <div class="syfe-gitrepo__field">
                                 <span>忽略路径</span>
                                 <label class="syfe-lansync__check" title="只对本任务放行；不修改设置里的全局忽略路径">
@@ -549,6 +575,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 黑名单选「glob（.stignore 风格）」时支持逐行 glob：<code>!规则</code> 取反重新包含、<code>/foo</code> 仅从根锚定、<code>cache/</code> 匹配整个目录、<code>**</code> 跨目录通配、<code>(?i)</code> 忽略大小写、<code>//</code> 注释；该模式下还会自动读取本端任务根目录的 <code>.stignore</code>（支持 <code>#include 文件</code> 递归引入、<code>#escape=字符</code> 替换转义符；.stignore 规则排在任务黑名单之前，规则按出现顺序首条命中生效，<code>!规则</code> 例外需写在对应忽略规则之前；未锚定或多级 <code>!</code> 规则会让被忽略目录继续遍历而非直接剪枝，以发现被重新包含的文件）。白名单与旧任务仍按原正则/路径前缀规则解析。<br />
                                 版本归档保存在本端任务根目录的 <code>.lansync-versions/</code>（不会被同步到对端）；simple 按每个文件保留份数，staggered 按年龄区间稀疏保留，trashcan 只保留每个路径的最新一份旧版；external 在覆盖/删除前执行本机外部命令（仅桌面端本机目录，支持 <code>%FILE_PATH%</code> / <code>%FOLDER_PATH%</code> / <code>%RELATIVE_PATH%</code> 占位符，命令需自行把原文件移走或删除）。<br />
                                 文件夹标记：桌面端本机任务首次同步会在任务根创建 <code>.stfolder</code>（不会同步到对端）；之后该标记缺失（如磁盘未挂载、目录被清空）会停止同步并提示，避免把空目录当成「本端全删」；最小磁盘余量支持固定 MB 或百分比（如 <code>256</code> / <code>1%</code>）。<br />
+                                扩展属性过滤：勾选同步或发送扩展属性后出现规则列表，可按顺序配置允许/拒绝的属性名模式（首条命中生效，空规则不保存）；无规则默认允许全部，有规则时未命中默认拒绝，末尾为 <code>*</code> 时可自行兜底；单条/总计上限按属性名与值字节数计算，留空或非法值回退默认 1024 / 4096 字节。<br />
                                 「暂停」与下方同步条件只约束自动/实时触发，手动点「立即同步」始终执行；未勾选/留空的条件不生效。
                             </div>
                             <div class="syfe-gitrepo__field">
@@ -836,6 +863,79 @@ export function openLanSyncDialog(plugin: any): Dialog {
         if (copyLabel) copyLabel.style.opacity = syncOwnershipInput.checked ? "0.55" : "";
     };
     syncOwnershipInput.addEventListener("change", syncOwnershipFieldState);
+    // 0.6.847 扩展属性过滤规则编辑：勾选同步或发送扩展属性时展开，支持增删规则、允许/拒绝开关、匹配模式与单条/总计上限
+    const syncXattrsInput = inputOf("#syfe-ls-sync-xattrs") as HTMLInputElement;
+    const sendXattrsInput = inputOf("#syfe-ls-send-xattrs") as HTMLInputElement;
+    const xattrFilterField = q("#syfe-ls-xattr-filter-field") as HTMLElement;
+    const xattrRowsEl = q("#syfe-ls-xattr-filter-rows") as HTMLElement;
+    const xattrMetaEl = q("#syfe-ls-xattr-filter-meta") as HTMLElement;
+    const xattrMaxSingleInput = inputOf("#syfe-ls-xattr-max-single") as HTMLInputElement;
+    const xattrMaxTotalInput = inputOf("#syfe-ls-xattr-max-total") as HTMLInputElement;
+    let xattrFilterEntries: LanSyncXattrFilterEntry[] = [];
+    const renderXattrFilterMeta = (): void => {
+        const desc = describeLanSyncXattrFilterUi(xattrFilterEntries);
+        xattrMetaEl.textContent = [desc.defaultText, desc.hint].filter(Boolean).join("；");
+    };
+    const renderXattrFilterRows = (): void => {
+        if (!xattrFilterEntries.length) {
+            xattrRowsEl.innerHTML = `<div class="syfe-lansync__hint" style="opacity:.75">暂无规则</div>`;
+            return;
+        }
+        xattrRowsEl.innerHTML = xattrFilterEntries.map((e, i) => `
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <label style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap" title="勾选=允许匹配的扩展属性，不勾选=拒绝">
+                    <input type="checkbox" class="syfe-lansync__xattr-permit" data-index="${i}"${e.permit ? " checked" : ""} /> 允许
+                </label>
+                <input class="b3-text-field syfe-lansync__xattr-match" data-index="${i}" value="${esc(e.match)}" placeholder="属性名模式，如 user.* 或 security.*" style="flex:1;min-width:140px" autocomplete="off" spellcheck="false" />
+                <button class="b3-button b3-button--text syfe-lansync__xattr-remove" type="button" data-index="${i}" title="删除这条规则">删除</button>
+            </div>`).join("");
+    };
+    const syncXattrsFieldState = (): void => {
+        const visible = syncXattrsInput.checked || sendXattrsInput.checked;
+        xattrFilterField.style.display = visible ? "" : "none";
+        if (visible) {
+            renderXattrFilterRows();
+            renderXattrFilterMeta();
+        }
+    };
+    syncXattrsInput.addEventListener("change", syncXattrsFieldState);
+    sendXattrsInput.addEventListener("change", syncXattrsFieldState);
+    xattrRowsEl.addEventListener("input", (ev) => {
+        const el = ev.target as HTMLInputElement | null;
+        if (!el || !el.classList?.contains("syfe-lansync__xattr-match")) return;
+        const i = Number(el.dataset.index);
+        if (Number.isInteger(i) && xattrFilterEntries[i]) {
+            xattrFilterEntries[i].match = el.value;
+            renderXattrFilterMeta();
+        }
+    });
+    xattrRowsEl.addEventListener("change", (ev) => {
+        const el = ev.target as HTMLInputElement | null;
+        if (!el || !el.classList?.contains("syfe-lansync__xattr-permit")) return;
+        const i = Number(el.dataset.index);
+        if (Number.isInteger(i) && xattrFilterEntries[i]) {
+            xattrFilterEntries[i].permit = el.checked;
+            renderXattrFilterMeta();
+        }
+    });
+    xattrRowsEl.addEventListener("click", (ev) => {
+        const btn = (ev.target as HTMLElement | null)?.closest?.("button.syfe-lansync__xattr-remove") as HTMLElement | null;
+        if (!btn) return;
+        const i = Number(btn.dataset.index);
+        if (!Number.isInteger(i) || !xattrFilterEntries[i]) return;
+        xattrFilterEntries.splice(i, 1);
+        renderXattrFilterRows();
+        renderXattrFilterMeta();
+    });
+    q("#syfe-ls-xattr-filter-add").addEventListener("click", () => {
+        xattrFilterEntries = addLanSyncXattrFilterRule(xattrFilterEntries);
+        renderXattrFilterRows();
+        renderXattrFilterMeta();
+        const blankIndex = xattrFilterEntries.findIndex(e => e.match === "");
+        if (blankIndex >= 0) {
+            (xattrRowsEl.querySelector(`input.syfe-lansync__xattr-match[data-index="${blankIndex}"]`) as HTMLInputElement | null)?.focus();
+        }
+    });
     // 接收端加密目录与受信任端加密密码互斥：接收端只存密文，不需要也不能填写密码
     const receiveEncryptedInput = inputOf("#syfe-ls-receive-encrypted") as HTMLInputElement;
     const folderEncPasswordInput = inputOf("#syfe-ls-folder-encryption-password") as HTMLInputElement;
@@ -943,6 +1043,13 @@ export function openLanSyncDialog(plugin: any): Dialog {
         syncOwnershipFieldState();
         inputOf("#syfe-ls-sync-xattrs").checked = t?.syncXattrs === true;
         inputOf("#syfe-ls-send-xattrs").checked = t?.sendXattrs === true;
+        {
+            const xf = normalizeLanSyncXattrFilter(t?.xattrFilter);
+            xattrFilterEntries = xf.entries.map(e => ({match: e.match, permit: e.permit}));
+            xattrMaxSingleInput.value = String(xf.maxSingleEntrySize);
+            xattrMaxTotalInput.value = String(xf.maxTotalSize);
+            syncXattrsFieldState();
+        }
         inputOf("#syfe-ls-encrypt").checked = t?.encrypt === true;
         inputOf("#syfe-ls-mirror-deletes").checked = t?.mirrorDeletes === true;
         inputOf("#syfe-ls-ignore-remote-deletes").checked = t?.ignoreRemoteDeletes === true;
@@ -1101,6 +1208,14 @@ export function openLanSyncDialog(plugin: any): Dialog {
         const compression = normalizeLanCompression((q("#syfe-ls-compression") as HTMLSelectElement).value);
         const versionType = (q("#syfe-ls-version-type") as HTMLSelectElement).value || "none";
         const powerSource = (q("#syfe-ls-power-source") as HTMLSelectElement).value || "any";
+        const xattrsUiVisible = inputOf("#syfe-ls-sync-xattrs").checked || inputOf("#syfe-ls-send-xattrs").checked;
+        const xattrFilter = xattrsUiVisible
+            ? buildLanSyncXattrFilterFromUi({
+                entries: xattrFilterEntries,
+                maxSingleEntrySize: xattrMaxSingleInput.value,
+                maxTotalSize: xattrMaxTotalInput.value,
+            })
+            : existing?.xattrFilter;
         const base: LanSyncTask = mergeLanSyncTaskEdits(existing, {
             id: existing?.id || newTaskId(),
             name: inputOf("#syfe-ls-name").value.trim() || "同步任务",
@@ -1126,6 +1241,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             sendOwnership: inputOf("#syfe-ls-send-ownership").checked || undefined,
             syncXattrs: inputOf("#syfe-ls-sync-xattrs").checked || undefined,
             sendXattrs: inputOf("#syfe-ls-send-xattrs").checked || undefined,
+            xattrFilter,
             encrypt: inputOf("#syfe-ls-encrypt").checked || undefined,
             mirrorDeletes: inputOf("#syfe-ls-mirror-deletes").checked || undefined,
             ignoreRemoteDeletes: inputOf("#syfe-ls-ignore-remote-deletes").checked || undefined,

@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.847",
+        title: "任务对话框扩展属性过滤规则编辑",
+        body: [
+            "参考 Syncthing 文件夹编辑弹窗的扩展属性过滤器（XattrFilter）与 Syncthing Android 配置模型 5eefac14：同步引擎已支持扩展属性过滤规则、单条/总计大小上限，但任务对话框此前只有「同步扩展属性 / 发送扩展属性」开关，无法配置过滤规则与上限，任务保存后也只能显示默认全允许",
+            "实现：src/components/lan-sync-dialog.ts 在扩展属性开关下方新增按条件展开的过滤规则编辑区（规则允许/拒绝勾选、属性名模式输入、删除、添加规则、单条/总计上限输入与动态默认/提示）；规则按顺序展示、空匹配规则保存时丢弃、末尾为 * 时新规则插入其前、无规则默认允许全部、有规则时未命中默认拒绝、全部为拒绝规则时提示可在末尾添加允许 *；未勾选同步/发送扩展属性时保留已有隐藏配置；src/api/lan-sync.ts 新增 addLanSyncXattrFilterRule / buildLanSyncXattrFilterFromUi / describeLanSyncXattrFilterUi 以及 lanSyncXattrFilterUi0847ForTest；src/index.ts 新增 lanSyncXattrFilterUi0847ForTestHook",
+            "测试与范围：新增 lanSyncXattrFilterUi0847ForTest（4 项：空行过滤与上限解析、非法/空上限回退默认 1024/4096、添加规则去重与末尾通配前插入、默认拒绝说明与全拒绝提示）及任务对话框 DOM 交互测试（勾选展开、增删规则、通配前插入、允许勾选、上限输入与动态提示）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.846",
         title: "设备发现在线表与公告签名有界清理",
         body: [
