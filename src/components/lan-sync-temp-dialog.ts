@@ -967,6 +967,32 @@ export function lanTempOpenFileResultApplies(activeModal: unknown, modal: unknow
     return !!modal && activeModal === modal;
 }
 
+/** 0.6.978 主临时传送弹窗剪贴板粘贴结果计划：关闭后不写发送清单不提示不恢复按钮，存活时文本/图片写清单并提示，通知与错误仅提示。 */
+export function lanTempPasteUiPlan(closed: boolean, outcome: "text" | "image" | "notice" | "error"): {applySelection: boolean; showMessage: boolean; resetButton: boolean} {
+    const live = closed !== true;
+    return {applySelection: live && (outcome === "text" || outcome === "image"), showMessage: live, resetButton: live};
+}
+
+/** 测试用：0.6.978 主临时传送弹窗剪贴板粘贴异步结果门控（8 项）。 */
+export function lanTempPasteUi0978ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const textAlive = lanTempPasteUiPlan(false, "text");
+    const imageAlive = lanTempPasteUiPlan(false, "image");
+    const noticeAlive = lanTempPasteUiPlan(false, "notice");
+    const errorAlive = lanTempPasteUiPlan(false, "error");
+    const closedPlans = [lanTempPasteUiPlan(true, "text"), lanTempPasteUiPlan(true, "image"), lanTempPasteUiPlan(true, "notice"), lanTempPasteUiPlan(true, "error")];
+    const checks = [
+        {name: "存活粘贴文本写入清单并提示且恢复按钮", pass: textAlive.applySelection === true && textAlive.showMessage === true && textAlive.resetButton === true},
+        {name: "存活粘贴图片写入清单并提示且恢复按钮", pass: imageAlive.applySelection === true && imageAlive.showMessage === true && imageAlive.resetButton === true},
+        {name: "存活无内容提示不写清单且恢复按钮", pass: noticeAlive.applySelection === false && noticeAlive.showMessage === true && noticeAlive.resetButton === true},
+        {name: "存活读取异常仅提示错误且恢复按钮", pass: errorAlive.applySelection === false && errorAlive.showMessage === true && errorAlive.resetButton === true},
+        {name: "关闭后粘贴文本不写清单不提示不恢复", pass: closedPlans[0].applySelection === false && closedPlans[0].showMessage === false && closedPlans[0].resetButton === false},
+        {name: "关闭后粘贴图片不写清单不提示不恢复", pass: closedPlans[1].applySelection === false && closedPlans[1].showMessage === false && closedPlans[1].resetButton === false},
+        {name: "关闭后无内容提示与错误均静默", pass: closedPlans[2].showMessage === false && closedPlans[3].showMessage === false},
+        {name: "关闭后所有结果均不改清单不提示不碰按钮", pass: closedPlans.every(p => p.applySelection === false && p.showMessage === false && p.resetButton === false)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.977 主临时传送弹窗接收请求动作计划：关闭或同一请求处理中时忽略，仅存活且允许时提示错误与重绘列表。 */
 export function lanTempReceiveActionPlan(closed: boolean, busy: boolean, failed: boolean): {allowed: boolean; showError: boolean; renderList: boolean} {
     const allowed = closed !== true && busy !== true;
@@ -4495,23 +4521,27 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     };
 
     pasteClipboardBtn.addEventListener("click", async () => {
-        if (busy) return;
+        if (closed || busy || pasteClipboardBtn.disabled) return;
         pasteClipboardBtn.disabled = true;
         try {
             const payload = await readClipboardPayload();
             const text = String(payload.text || "").trim();
             if (text) {
                 if (text.length > 200000) {
-                    showMessage("剪贴板文本过长（超过 20 万字符），请精简后再加入发送清单", 3500, "error");
+                    if (lanTempPasteUiPlan(closed, "notice").showMessage) showMessage("剪贴板文本过长（超过 20 万字符），请精简后再加入发送清单", 3500, "error");
                     return;
                 }
+                const plan = lanTempPasteUiPlan(closed, "text");
+                if (!plan.applySelection) return;
                 pendingTexts.push({id: `t${++textSeq}`, text});
                 editingTextId = "";
                 renderTextQueue();
-                showMessage(`已从剪贴板加入文本到发送清单（共 ${pendingTexts.length} 条），可继续添加文件后一起发送`, 2800, "info");
+                if (plan.showMessage) showMessage(`已从剪贴板加入文本到发送清单（共 ${pendingTexts.length} 条），可继续添加文件后一起发送`, 2800, "info");
                 return;
             }
             if (payload.image && payload.image.bytes.length) {
+                const plan = lanTempPasteUiPlan(closed, "image");
+                if (!plan.applySelection) return;
                 const base = buildLanTempClipboardFileName(new Date(), payload.image.mime);
                 let name = base;
                 let seq = 2;
@@ -4528,9 +4558,10 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 };
                 pendingClipboardFiles.push(item);
                 renderPaths();
-                showMessage(`已从剪贴板加入图片 ${item.name}（${fmtSize(item.bytes.length)}），可继续添加文件后一起发送`, 2800, "info");
+                if (plan.showMessage) showMessage(`已从剪贴板加入图片 ${item.name}（${fmtSize(item.bytes.length)}），可继续添加文件后一起发送`, 2800, "info");
                 return;
             }
+            if (!lanTempPasteUiPlan(closed, "notice").showMessage) return;
             if (payload.permissionError) {
                 showMessage("无法读取剪贴板：请允许剪贴板访问权限后重试", 3500, "error");
             } else if (!payload.supported) {
@@ -4538,8 +4569,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             } else {
                 showMessage("剪贴板没有可发送的文本或图片", 2800, "info");
             }
+        } catch (e) {
+            const plan = lanTempPasteUiPlan(closed, "error");
+            if (plan.showMessage) showMessage(`读取剪贴板失败：${(e as Error)?.message || e}`, 3500, "error");
         } finally {
-            pasteClipboardBtn.disabled = false;
+            if (lanTempPasteUiPlan(closed, "notice").resetButton) pasteClipboardBtn.disabled = false;
         }
     });
 
@@ -5771,10 +5805,16 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         e.preventDefault();
         e.stopPropagation();
         if (action === "accept") {
-            const view = await acceptLanTempTransferAsync(plugin as any, pending.id);
-            if (!lanTempMainAsyncUiApplies(closed)) return;
-            if (view?.status === "failed") showMessage(view.error || "创建接收目录失败", 5000, "error");
-        } else rejectLanTempTransfer(plugin as any, pending.id);
+            const pendingId = pending.id;
+            await runReceiveAction(pendingId, "接受请求", async () => {
+                const view = await acceptLanTempTransferAsync(plugin as any, pendingId);
+                if (!lanTempMainAsyncUiApplies(closed)) return;
+                if (view?.status === "failed") showMessage(view.error || "创建接收目录失败", 5000, "error");
+            });
+        } else {
+            rejectLanTempTransfer(plugin as any, pending.id);
+        }
+        if (!lanTempMainAsyncUiApplies(closed)) return;
         renderTransfers(true);
     });
 
