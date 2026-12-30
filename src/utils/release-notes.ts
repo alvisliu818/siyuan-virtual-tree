@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.867",
+        title: "局域网同步冲突合并补充锁文件、模板与构建文件文本识别",
+        body: [
+            "自审问题：冲突合并文本白名单仍漏掉常见工程文本——yarn.lock/Cargo.lock/Gemfile.lock 等锁文件、hbs/ejs/pug/twig/jinja/mustache/cshtml 等模板文件、Dockerfile.dev/Containerfile.prod/Makefile.am 等带后缀构建文件，以及 .eslintignore/.prettierignore/.browserslistrc/.stylelintrc.json 等忽略与 rc 配置，会被误判为非文本只能整文件覆盖",
+            "实现：isConflictMergeTextPath 的扩展名白名单补充 mdx/lock/hbs/handlebars/ejs/pug/jade/haml/slim/twig/liquid/mustache/erb/jinja/jinja2/j2/njk/cshtml/razor/tpl/tmpl；无扩展名文件名规则允许带后缀（如 Dockerfile.dev、Makefile.am，同时保留 nginx.conf 精确匹配并去除重复 brewfile）；点文件规则补充 .eslintignore/.prettierignore/.npmignore/.yarnignore/.browserslistrc/.stylelintrc*/.gitkeep",
+            "测试与范围：新增 lanSyncConflictTextPathExtra0867ForTest 与 lanSyncConflictTextPathExtra0867ForTestHook（8 项：锁文件、常见模板、更多模板扩展名、带后缀构建文件、更多忽略与 rc 点文件、既有文本路径保持、仍拒绝二进制扩展名、仍拒绝空名称与未知名称），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.866",
         title: "局域网同步冲突副本记录解析兼容路径内含箭头",
         body: [

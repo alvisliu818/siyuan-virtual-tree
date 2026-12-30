@@ -31,9 +31,9 @@ export interface ConflictCopyPair {
     raw: string;
 }
 
-const MERGE_TEXT_EXT_RE = /\.(md|markdown|txt|json|jsonc|json5|csv|tsv|yaml|yml|xml|html|htm|css|scss|sass|less|js|mjs|cjs|jsx|ts|tsx|vue|svelte|py|java|kt|kts|go|rs|c|h|cpp|hpp|cc|hh|cs|swift|dart|scala|rb|php|lua|pl|r|ex|exs|erl|hs|zig|nim|sh|bash|zsh|fish|bat|cmd|ps1|sql|toml|ini|cfg|conf|properties|env|gradle|cmake|proto|graphql|gql|diff|patch|log|rst|adoc|tex|srt|vtt)$/i;
-const MERGE_TEXT_BASENAME_RE = /^(makefile|gnumakefile|dockerfile|containerfile|jenkinsfile|vagrantfile|procfile|gemfile|rakefile|brewfile|justfile|taskfile|brewfile|caddyfile|nginx\.conf|codeowners|license|licence|readme|changelog|contributing|authors|notice|copying|todo|version)$/i;
-const MERGE_TEXT_DOTFILE_RE = /^\.(?:env(?:\.[^/\\]+)?|gitignore|gitattributes|gitmodules|editorconfig|npmrc|yarnrc|nvmrc|prettierrc(?:\.[^/\\]+)?|eslintrc(?:\.[^/\\]+)?|babelrc|dockerignore|htaccess)$/i;
+const MERGE_TEXT_EXT_RE = /\.(md|markdown|mdx|txt|json|jsonc|json5|csv|tsv|yaml|yml|xml|html|htm|css|scss|sass|less|js|mjs|cjs|jsx|ts|tsx|vue|svelte|py|java|kt|kts|go|rs|c|h|cpp|hpp|cc|hh|cs|swift|dart|scala|rb|php|lua|pl|r|ex|exs|erl|hs|zig|nim|sh|bash|zsh|fish|bat|cmd|ps1|sql|toml|ini|cfg|conf|properties|env|lock|gradle|cmake|proto|graphql|gql|diff|patch|log|rst|adoc|tex|srt|vtt|hbs|handlebars|ejs|pug|jade|haml|slim|twig|liquid|mustache|erb|jinja|jinja2|j2|njk|cshtml|razor|tpl|tmpl)$/i;
+const MERGE_TEXT_BASENAME_RE = /^(?:makefile|gnumakefile|dockerfile|containerfile|jenkinsfile|vagrantfile|procfile|gemfile|rakefile|brewfile|justfile|taskfile|caddyfile|codeowners|license|licence|readme|changelog|contributing|authors|notice|copying|todo|version)(?:\.[^/\\]+)?$|^nginx\.conf$/i;
+const MERGE_TEXT_DOTFILE_RE = /^\.(?:env(?:\.[^/\\]+)?|gitignore|gitattributes|gitmodules|gitkeep|editorconfig|npmrc|yarnrc|nvmrc|npmignore|yarnignore|eslintignore|prettierignore|browserslistrc|prettierrc(?:\.[^/\\]+)?|eslintrc(?:\.[^/\\]+)?|stylelintrc(?:\.[^/\\]+)?|babelrc|dockerignore|htaccess)$/i;
 
 function normalizeText(text: string): string {
     return String(text ?? "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");

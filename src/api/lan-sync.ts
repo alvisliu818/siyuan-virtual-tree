@@ -12289,6 +12289,81 @@ export function lanSyncConflictEntryArrow0866ForTest(): {ok: boolean; checks: Ar
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.867 自检：冲突合并识别锁文件、模板文件、带后缀 Dockerfile/Makefile 与更多忽略配置。 */
+export function lanSyncConflictTextPathExtra0867ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        add("recognizes_lock_files",
+            isConflictMergeTextPath("yarn.lock") === true
+            && isConflictMergeTextPath("nested/Cargo.lock") === true
+            && isConflictMergeTextPath("Gemfile.lock") === true
+            && isConflictMergeTextPath("poetry.lock") === true);
+
+        add("recognizes_common_templates",
+            isConflictMergeTextPath("page.mdx") === true
+            && isConflictMergeTextPath("card.hbs") === true
+            && isConflictMergeTextPath("mail.ejs") === true
+            && isConflictMergeTextPath("view.pug") === true
+            && isConflictMergeTextPath("page.twig") === true
+            && isConflictMergeTextPath("msg.erb") === true
+            && isConflictMergeTextPath("it.jinja") === true
+            && isConflictMergeTextPath("t.j2") === true);
+
+        add("recognizes_more_template_extensions",
+            isConflictMergeTextPath("a.mustache") === true
+            && isConflictMergeTextPath("b.njk") === true
+            && isConflictMergeTextPath("c.cshtml") === true
+            && isConflictMergeTextPath("d.razor") === true
+            && isConflictMergeTextPath("e.tpl") === true
+            && isConflictMergeTextPath("f.tmpl") === true
+            && isConflictMergeTextPath("g.liquid") === true
+            && isConflictMergeTextPath("h.handlebars") === true);
+
+        add("recognizes_suffixed_build_files",
+            isConflictMergeTextPath("Dockerfile.dev") === true
+            && isConflictMergeTextPath("docker/Containerfile.prod") === true
+            && isConflictMergeTextPath("Makefile.am") === true
+            && isConflictMergeTextPath("GNUmakefile.inc") === true
+            && isConflictMergeTextPath("Jenkinsfile.prod") === true,
+            {dockerfileDev: isConflictMergeTextPath("Dockerfile.dev"), makefileAm: isConflictMergeTextPath("Makefile.am")});
+
+        add("recognizes_more_ignore_and_rc_dotfiles",
+            isConflictMergeTextPath(".eslintignore") === true
+            && isConflictMergeTextPath(".prettierignore") === true
+            && isConflictMergeTextPath(".npmignore") === true
+            && isConflictMergeTextPath(".yarnignore") === true
+            && isConflictMergeTextPath(".browserslistrc") === true
+            && isConflictMergeTextPath(".stylelintrc.json") === true
+            && isConflictMergeTextPath(".gitkeep") === true);
+
+        add("keeps_existing_text_paths_true",
+            isConflictMergeTextPath(".env.local") === true
+            && isConflictMergeTextPath("Makefile") === true
+            && isConflictMergeTextPath("docs/README.md") === true
+            && isConflictMergeTextPath("App.vue") === true
+            && isConflictMergeTextPath("nginx.conf") === true);
+
+        add("still_rejects_binary_extensions",
+            isConflictMergeTextPath("photo.png") === false
+            && isConflictMergeTextPath("archive.zip") === false
+            && isConflictMergeTextPath("doc.pdf") === false
+            && isConflictMergeTextPath("blob.xyz") === false
+            && isConflictMergeTextPath("x.lock.bin") === false);
+
+        add("still_rejects_empty_and_unknown_names",
+            isConflictMergeTextPath("") === false
+            && isConflictMergeTextPath("dir/") === false
+            && isConflictMergeTextPath(".unknownrc") === false
+            && isConflictMergeTextPath("unknownname") === false);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
