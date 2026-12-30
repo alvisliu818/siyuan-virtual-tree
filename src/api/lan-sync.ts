@@ -13609,6 +13609,62 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.909 自检：分片写入响应返回时若已取消必须按取消处理且不得计入已发送；写入统一重试保留成功/失败重试行为。 */
+export async function lanSyncSendCommitCancel0909ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const fastDelay = async (ms: number, signal?: AbortSignal): Promise<void> => {
+            if (signal?.aborted) throw lanSendCancelledError();
+        };
+        add("retry_success_returns_value", await retryLanSendOp(async () => 42, undefined, fastDelay) === 42);
+        let attempts1 = 0;
+        const ctrl1 = new AbortController();
+        let reject1: any = null;
+        try {
+            await retryLanSendOp(async () => { attempts1++; ctrl1.abort(); return {done: true}; }, ctrl1.signal, fastDelay);
+        } catch (e) { reject1 = e; }
+        add("retry_abort_during_last_response_cancelled", isLanSendCancelledError(reject1) === true && attempts1 === 1, {attempts: attempts1, msg: String(reject1?.message || reject1)});
+        let attempts2 = 0;
+        const val2 = await retryLanSendOp(async () => { attempts2++; if (attempts2 === 1) throw new Error("boom"); return "ok"; }, undefined, fastDelay);
+        add("retry_once_then_success", val2 === "ok" && attempts2 === 2, {attempts: attempts2, val2});
+        let attempts3 = 0;
+        const ctrl3 = new AbortController();
+        let reject3: any = null;
+        try {
+            await retryLanSendOp(async () => { attempts3++; throw new Error("boom"); }, ctrl3.signal, async (_ms, _sig) => { ctrl3.abort(); throw lanSendCancelledError(); });
+        } catch (e) { reject3 = e; }
+        add("cancel_during_backoff", isLanSendCancelledError(reject3) === true && attempts3 === 1, {attempts: attempts3, msg: String(reject3?.message || reject3)});
+        const existing = new Set<string>(["old.txt"]);
+        const sent: string[] = [];
+        lanSendCommitSentFile(existing, sent, "dir/new.txt");
+        add("commit_normal_adds_both", existing.has("dir/new.txt") && sent.length === 1 && sent[0] === "dir/new.txt", {existing: Array.from(existing), sent});
+        const beforeExisting = Array.from(existing);
+        const beforeSent = sent.slice();
+        const ctrl5 = new AbortController();
+        ctrl5.abort();
+        let reject5: any = null;
+        try { lanSendCommitSentFile(existing, sent, "late.txt", ctrl5.signal); } catch (e) { reject5 = e; }
+        add("commit_aborted_throws_and_leaves_unchanged", isLanSendCancelledError(reject5) === true && !existing.has("late.txt") && sent.length === beforeSent.length && JSON.stringify(Array.from(existing)) === JSON.stringify(beforeExisting), {msg: String(reject5?.message || reject5), existing: Array.from(existing), sent});
+        const existing7 = new Set<string>();
+        const sent7: string[] = [];
+        lanSendCommitSentFile(existing7, sent7, "plain.txt");
+        add("commit_without_signal_ok", existing7.has("plain.txt") && sent7.length === 1 && sent7[0] === "plain.txt");
+        let chunkAttempts = 0;
+        const ctrl8 = new AbortController();
+        let reject8: any = null;
+        try {
+            await retryLanSendOp(async () => { chunkAttempts++; const res = {done: true}; ctrl8.abort(); return res; }, ctrl8.signal, fastDelay);
+        } catch (e) { reject8 = e; }
+        add("chunk_like_done_response_aborted_not_success", isLanSendCancelledError(reject8) === true && chunkAttempts === 1, {attempts: chunkAttempts, msg: String(reject8?.message || reject8)});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.908 自检：测试连接在途状态机（改目标后作废旧请求、立即恢复按钮、可重新发起新请求）。 */
 export async function lanSyncSendPingUnlock0908ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -19277,6 +19333,13 @@ export async function retryLanSendOp<T>(op: () => Promise<T>, signal?: AbortSign
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || "发送操作失败"));
 }
 
+/** 0.6.909：分片/整文件写入完成后确认未取消再记入已发送；避免取消恰好在最后一块响应期间发生时被当成发送成功。 */
+export function lanSendCommitSentFile(existing: Set<string>, sent: string[], targetRel: string, signal?: AbortSignal): void {
+    throwIfLanSendAborted(signal);
+    existing.add(targetRel);
+    sent.push(targetRel);
+}
+
 /** 0.6.893：把不可中断的只读网络请求与取消信号赛跑，取消时立即返回取消错误；底层 Promise 继续完成/失败都被安全消费，不产生未处理拒绝。 */
 export function raceLanSendAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
     if (!signal) return promise;
@@ -19846,21 +19909,8 @@ export async function lanSendLocalPath(
                     throwIfLanSendAborted(signal);
                     const end = Math.min(total, offset + SEND_CHUNK_BYTES);
                     const chunk = bytesToBase64(buf.subarray(offset, end));
-                    let res: Awaited<ReturnType<typeof lanWriteRange>> | null = null;
-                    let lastErr: unknown = null;
-                    for (let attempt = 0; attempt < 3; attempt++) {
-                        throwIfLanSendAborted(signal);
-                        try {
-                            res = await lanWriteRange(task, targetRel, chunk, offset, total, mtimeMs);
-                            break;
-                        } catch (e) {
-                            if (isLanSendCancelledError(e)) throw e;
-                            lastErr = e;
-                            // 0.6.895：最后一次尝试失败后不再空等退避；退避等待本身响应取消，中止时立刻结束
-                            if (attempt < 2) await delayLanSendAbort(800 * (attempt + 1), signal);
-                        }
-                    }
-                    if (!res) throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || "分片发送失败"));
+                    // 0.6.909：分片写入复用统一重试（最后一次失败不空等、等待响应取消），响应返回时若已取消按取消处理
+                    const res = await retryLanSendOp(() => lanWriteRange(task, targetRel, chunk, offset, total, mtimeMs), signal);
                     if (res.done) break;
                     if (res.resync && res.offset !== offset) {
                         offset = Math.max(0, Math.min(total, res.offset));
@@ -19870,8 +19920,7 @@ export async function lanSendLocalPath(
                     offset = Math.min(total, res.offset);
                 }
             }
-            existing.add(targetRel);
-            sent.push(targetRel);
+            lanSendCommitSentFile(existing, sent, targetRel, signal);
             bytesDone += total;
             onProgress?.({
                 message: `已发送 ${i + 1}/${files.length}: ${f.rel}`,
