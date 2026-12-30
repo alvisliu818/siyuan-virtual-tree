@@ -36,6 +36,8 @@ import {
     conflictListMatchesFilter,
     conflictMergeListCounts,
     createConflictResolutionProgress,
+    findConflictNeighborIndex,
+    findVisibleConflictIndices,
     formatConflictListCounts,
     formatConflictResolutionProgress,
 } from "../utils/sync-conflict-merge";
@@ -11682,6 +11684,91 @@ export function lanSyncConflictList0856ForTest(): {ok: boolean; checks: Array<{n
             && emptyFmt === "共 0 个 · 待处理 0 个 · 已处理 0 个"
             && nullCounts.all === 0 && nullCounts.unresolved === 0 && nullCounts.resolved === 0,
             {fmt, emptyFmt, nullCounts});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.857 自检：冲突合并列表可见项导航（循环上/下一个、筛选联动与单/空列表）。 */
+export function lanSyncConflictNav0857ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const items = [
+            {kind: "text", resolved: false, originalRel: "notes/a.md", copyRel: "notes/a（冲突副本 1）.md"},
+            {kind: "text", resolved: true, originalRel: "notes/b.md", copyRel: "notes/b（冲突副本 1）.md"},
+            {kind: "binary", resolved: false, originalRel: "img/pic.png", copyRel: "img/pic（冲突副本 1）.png"},
+            {kind: "directory", resolved: false, originalRel: "docs/dir", copyRel: "docs/dir（冲突副本 1）"},
+            {kind: "text", resolved: false, originalRel: "notes/c.txt", copyRel: "notes/c（冲突副本 1）.txt"},
+        ] as any[];
+        const eq = (a: number[], b: number[]): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+        const all = findVisibleConflictIndices(items, "all");
+        add("visible_all_items_in_order", eq(all, [0, 1, 2, 3, 4]), all);
+
+        const unres = findVisibleConflictIndices(items, "unresolved");
+        const resolved = findVisibleConflictIndices(items, "resolved");
+        add("visible_filter_unresolved_and_resolved",
+            eq(unres, [0, 2, 3, 4]) && eq(resolved, [1]), {unres, resolved});
+
+        const textAll = findVisibleConflictIndices(items, "text");
+        const textKeyword = findVisibleConflictIndices(items, "text", "b.md");
+        add("visible_filter_kind_and_keyword",
+            eq(textAll, [0, 1, 4]) && eq(textKeyword, [1])
+            && eq(findVisibleConflictIndices(items, "binary"), [2])
+            && eq(findVisibleConflictIndices(items, "directory"), [3]),
+            {textAll, textKeyword});
+
+        const nextSeq = [
+            findConflictNeighborIndex(items, 0, 1, "all"),
+            findConflictNeighborIndex(items, 0, 1, "all"),
+            findConflictNeighborIndex(items, 1, 1, "all"),
+        ];
+        const prevSeq = [
+            findConflictNeighborIndex(items, 2, -1, "all"),
+            findConflictNeighborIndex(items, 1, -1, "all"),
+        ];
+        add("neighbor_basic_next_and_prev",
+            eq(nextSeq, [1, 1, 2]) && eq(prevSeq, [1, 0]), {nextSeq, prevSeq});
+
+        const wrapNext = findConflictNeighborIndex(items, 4, 1, "all");
+        const wrapPrev = findConflictNeighborIndex(items, 0, -1, "all");
+        add("neighbor_wraps_around",
+            wrapNext === 0 && wrapPrev === 4, {wrapNext, wrapPrev});
+
+        const unresNext = [
+            findConflictNeighborIndex(items, 0, 1, "unresolved"),
+            findConflictNeighborIndex(items, 2, 1, "unresolved"),
+            findConflictNeighborIndex(items, 4, 1, "unresolved"),
+        ];
+        const unresPrev = [
+            findConflictNeighborIndex(items, 0, -1, "unresolved"),
+            findConflictNeighborIndex(items, 4, -1, "unresolved"),
+        ];
+        add("neighbor_skips_filtered_out_items",
+            eq(unresNext, [2, 3, 0]) && eq(unresPrev, [4, 3]), {unresNext, unresPrev});
+
+        const hiddenNext = findConflictNeighborIndex(items, 2, 1, "text");
+        const hiddenPrev = findConflictNeighborIndex(items, 2, -1, "text");
+        const hiddenUnresNext = findConflictNeighborIndex(items, 1, 1, "unresolved");
+        const hiddenUnresPrev = findConflictNeighborIndex(items, 1, -1, "unresolved");
+        add("neighbor_from_hidden_starts_at_first_or_last",
+            hiddenNext === 0 && hiddenPrev === 4 && hiddenUnresNext === 0 && hiddenUnresPrev === 4,
+            {hiddenNext, hiddenPrev, hiddenUnresNext, hiddenUnresPrev});
+
+        const single = findConflictNeighborIndex(items, 3, 1, "directory");
+        const singlePrev = findConflictNeighborIndex(items, -1, -1, "directory");
+        const empty = findVisibleConflictIndices(items, "text", "no-such-file");
+        const emptyNext = findConflictNeighborIndex(items, 0, 1, "text", "no-such-file");
+        const nullNext = findConflictNeighborIndex(null as any, 0, 1);
+        const nullVisible = findVisibleConflictIndices(null as any);
+        add("neighbor_single_empty_and_null",
+            single === 3 && singlePrev === 3 && eq(empty, []) && emptyNext === -1
+            && nullNext === -1 && eq(nullVisible, []),
+            {single, singlePrev, empty, emptyNext, nullNext, nullVisible});
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }

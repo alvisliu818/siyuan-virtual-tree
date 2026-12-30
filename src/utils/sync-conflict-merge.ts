@@ -175,6 +175,35 @@ export function conflictListMatchesFilter(
     return tokens.every(token => haystack.includes(token));
 }
 
+export function findVisibleConflictIndices(
+    items?: ConflictListItemMeta[] | null,
+    filter: ConflictListFilter | string = "all",
+    keyword = "",
+): number[] {
+    const out: number[] = [];
+    const list = Array.isArray(items) ? items : [];
+    for (let i = 0; i < list.length; i++) {
+        if (conflictListMatchesFilter(list[i], filter, keyword)) out.push(i);
+    }
+    return out;
+}
+
+/** 在筛选后的可见项之间循环定位上/下一个（direction < 0 为上一个）；无可见项返回 -1。 */
+export function findConflictNeighborIndex(
+    items?: ConflictListItemMeta[] | null,
+    from = -1,
+    direction: 1 | -1 | number = 1,
+    filter: ConflictListFilter | string = "all",
+    keyword = "",
+): number {
+    const visible = findVisibleConflictIndices(items, filter, keyword);
+    if (!visible.length) return -1;
+    const pos = visible.indexOf(from);
+    const step = Number(direction) < 0 ? -1 : 1;
+    if (pos < 0) return step < 0 ? visible[visible.length - 1] : visible[0];
+    return visible[(pos + step + visible.length) % visible.length];
+}
+
 /** 把两段文本拆成「相同上下文 / 可选择的变更块」；行数超过上限时保守返回 truncated。 */
 export function buildConflictMergeModel(
     localText: string,

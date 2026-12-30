@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.857",
+        title: "局域网同步冲突合并列表导航与快捷键",
+        body: [
+            "自审问题：0.6.856 的冲突合并对话框新增筛选与搜索后，左侧列表仍只能逐项点击切换，没有上一个/下一个按钮或键盘导航，冲突副本较多时逐条查看与切换效率低；合并保存也没有 Ctrl/Cmd+S 快捷键",
+            "实现：sync-conflict-merge 新增 findVisibleConflictIndices 与 findConflictNeighborIndex（按当前筛选与关键词计算可见项索引，在上/下一个之间循环跳转，当前项被筛选隐藏时下一个落到首个可见项、上一个落到末个可见项，单可见项保持自身、无可见项返回 -1）；冲突合并对话框工具栏新增「上一个」「下一个」按钮（可见项少于 2 个时禁用）及标题提示快捷键，支持 Alt+↑/Alt+↓ 在可见项间循环切换、Ctrl/Cmd+S 在非输入控件聚焦且保存按钮可用时触发保存合并结果",
+            "测试与范围：新增 lanSyncConflictNav0857ForTest 与 lanSyncConflictNav0857ForTestHook（8 项：全部可见项顺序、待处理/已处理筛选、类型与关键词筛选、基本前后跳转、首尾循环、跳过被筛选隐藏项、从隐藏当前项落到首/末可见项、单可见项/空列表/空值兜底），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.856",
         title: "局域网同步冲突合并筛选与分类计数",
         body: [

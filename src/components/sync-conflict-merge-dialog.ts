@@ -10,6 +10,7 @@ import {
     conflictListMatchesFilter,
     conflictMergeListCounts,
     defaultConflictMergeChoices,
+    findConflictNeighborIndex,
     formatConflictListCounts,
     isConflictMergeTextPath,
     mergeConflictModel,
@@ -138,6 +139,8 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
                 <div class="syfe-cfm__main">
                     <div class="syfe-cfm__head" id="syfe-cfm-head"></div>
                     <div class="syfe-cfm__toolbar">
+                        <button class="b3-button b3-button--text" id="syfe-cfm-prev" title="上一个可见冲突副本（Alt+↑）">上一个</button>
+                        <button class="b3-button b3-button--text" id="syfe-cfm-next" title="下一个可见冲突副本（Alt+↓）">下一个</button>
                         <button class="b3-button b3-button--text" id="syfe-cfm-all-local">全部选本地</button>
                         <button class="b3-button b3-button--text" id="syfe-cfm-all-remote">全部选副本</button>
                         <span class="syfe-cfm__stats" id="syfe-cfm-stats"></span>
@@ -164,6 +167,8 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
     const filterEl = q("#syfe-cfm-filter") as HTMLSelectElement;
     const searchEl = q("#syfe-cfm-search") as HTMLInputElement;
     const countsEl = q("#syfe-cfm-counts");
+    const prevBtn = q("#syfe-cfm-prev") as HTMLButtonElement;
+    const nextBtn = q("#syfe-cfm-next") as HTMLButtonElement;
 
     const itemMetaOf = (s: ConflictPairState) => ({
         kind: s.kind,
@@ -201,6 +206,8 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
         });
         countsEl.textContent = formatConflictListCounts(counts) + (listFilter !== "all" || listQuery.trim() ? ` · 当前显示 ${states.filter(matchesListFilter).length} 个` : "");
         const visible = states.map((s, i) => ({s, i})).filter(({s}) => matchesListFilter(s));
+        prevBtn.disabled = visible.length < 2;
+        nextBtn.disabled = visible.length < 2;
         listEl.innerHTML = visible.length
             ? visible.map(({s, i}) => `
             <div class="syfe-cfm__item${i === selected ? " is-active" : ""}${s.status === "resolved" ? " is-done" : ""}" data-idx="${i}">
@@ -405,6 +412,29 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
         });
     };
 
+    const navigate = (direction: 1 | -1): void => {
+        if (states.length < 2) return;
+        const metas = states.map(itemMetaOf);
+        const target = findConflictNeighborIndex(metas, selected, direction, listFilter, listQuery);
+        if (target >= 0 && target !== selected) void select(target);
+    };
+    prevBtn.addEventListener("click", () => navigate(-1));
+    nextBtn.addEventListener("click", () => navigate(1));
+    dialog.element.addEventListener("keydown", (e) => {
+        if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+            e.preventDefault();
+            navigate(e.key === "ArrowUp" ? -1 : 1);
+            return;
+        }
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && String(e.key || "").toLowerCase() === "s") {
+            const target = e.target as HTMLElement | null;
+            const tag = String(target?.tagName || "").toLowerCase();
+            const editing = tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable === true;
+            if (editing) return;
+            e.preventDefault();
+            if (!saveBtn.disabled) saveBtn.click();
+        }
+    });
     const ensureVisibleSelection = (): void => {
         const cur = states[selected];
         if (cur && matchesListFilter(cur)) return;
