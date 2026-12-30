@@ -12800,6 +12800,52 @@ export function lanSyncSendFilePath0876ForTest(): {ok: boolean; checks: Array<{n
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.877 自检：主动发送路径穿越检查按段判断，拒绝 . / .. 路径段但不误伤含连续点号的合法文件名。 */
+export function lanSendRelTraversal0877ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        add("rejects_exact_dotdot_and_dot",
+            lanSendRelHasTraversal("..") === true && lanSendRelHasTraversal(".") === true);
+
+        add("rejects_nested_dotdot_segments",
+            lanSendRelHasTraversal("a/../b") === true && lanSendRelHasTraversal("../secret") === true && lanSendRelHasTraversal("a/..") === true);
+
+        add("rejects_backslash_dotdot_segments",
+            lanSendRelHasTraversal("a\\..\\b") === true && lanSendRelHasTraversal("..\\x") === true);
+
+        add("rejects_dot_segments",
+            lanSendRelHasTraversal("a/./b") === true && lanSendRelHasTraversal("./a") === true);
+
+        add("allows_legitimate_double_dot_filenames",
+            lanSendRelHasTraversal("report..md") === false
+            && lanSendRelHasTraversal("notes..") === false
+            && lanSendRelHasTraversal("a/version..1/file..txt") === false
+            && lanSendRelHasTraversal("a/.../b") === false);
+
+        add("allows_dot_prefixed_names",
+            lanSendRelHasTraversal(".env") === false
+            && lanSendRelHasTraversal("..config") === false
+            && lanSendRelHasTraversal(".hidden/file.txt") === false
+            && lanSendRelHasTraversal("dir/..hidden") === false);
+
+        add("allows_ordinary_nested_and_spaced_paths",
+            lanSendRelHasTraversal("docs/my report.md") === false
+            && lanSendRelHasTraversal("docs/a.md") === false
+            && lanSendRelHasTraversal("a/.. /b") === false);
+
+        add("empty_and_literal_percent_paths_are_not_traversal",
+            lanSendRelHasTraversal("") === false
+            && lanSendRelHasTraversal("/") === false
+            && lanSendRelHasTraversal("a/%2e%2e/b") === false);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
@@ -17841,6 +17887,13 @@ function cleanSendRel(rel: string): string {
     return String(rel || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
 }
 
+/** 主动发送相对路径是否含 . 或 .. 路径段（按段判断，不误伤 report..md、notes.. 等合法文件名）。 */
+export function lanSendRelHasTraversal(rel: string): boolean {
+    const clean = cleanSendRel(rel);
+    if (!clean) return false;
+    return clean.split("/").some(seg => seg === "." || seg === "..");
+}
+
 function sendCopyStamp(): string {
     return new Date().toLocaleString("zh-CN", {hour12: false}).replace(/[/:]/g, "-");
 }
@@ -17935,7 +17988,7 @@ export async function lanSendLocalPath(
     const kind = await localPathKind(src);
     const base = basename(src);
     let prefix = cleanSendRel(remoteDir);
-    if (prefix.includes("..")) throw new Error("远端目录不能包含 ..");
+    if (lanSendRelHasTraversal(prefix)) throw new Error("远端目录不能包含 . 或 .. 路径段");
     if (kind === "dir") prefix = cleanSendRel(prefix ? `${prefix}/${base}` : base);
 
     onProgress?.({message: "正在扫描本地文件…", current: 0, total: 0, bytesDone: 0, bytesTotal: 0});
@@ -17967,7 +18020,7 @@ export async function lanSendLocalPath(
     for (let i = 0; i < files.length; i++) {
         const f = files[i];
         let targetRel = cleanSendRel(prefix ? `${prefix}/${f.rel}` : f.rel);
-        if (targetRel.includes("..")) {
+        if (!targetRel || lanSendRelHasTraversal(targetRel)) {
             skipped.push(`${f.rel}: 路径非法`);
             continue;
         }

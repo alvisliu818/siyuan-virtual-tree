@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.877",
+        title: "局域网主动发送路径穿越检查按段判断",
+        body: [
+            "自审问题：主动发送 lanSendLocalPath 用 prefix.includes(\"..\") 和 targetRel.includes(\"..\") 判断路径穿越，任何文件名/目录名里出现连续两个点都会被当成非法——如 report..md、notes..、version..1/file..txt 会被跳过或直接报「远端目录不能包含 ..」；同时 . 路径段没有被拦截",
+            "实现：新增并导出 lanSendRelHasTraversal(rel)，先规范反斜杠并去除首尾斜杠，再按 / 分段仅拒绝等于 . 或 .. 的路径段；lanSendLocalPath 的远端目录校验与目标路径校验改为调用该函数，保留合法连续点号文件名并拒绝 . / .. 穿越段",
+            "测试与范围：新增 lanSendRelTraversal0877ForTest 与 lanSendRelTraversal0877ForTestHook（8 项：拒绝单独 . 与 ..、嵌套 .. 段、反斜杠 .. 段、. 段、允许 report..md/notes../a/.../b 等合法双点/三点文件名、允许点开头名称与隐藏目录、允许普通嵌套路径与空格、空路径与字面 %2e%2e 不视为穿越），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.876",
         title: "局域网主动发送单文件重名避让兼容目录占位",
         body: [
