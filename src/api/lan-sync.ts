@@ -47,6 +47,7 @@ import {
     isConflictMergeTextPath,
     isConflictMergeUtf8Compatible,
     mergeConflictModel,
+    parseConflictCopyEntry,
     withConflictUtf8Bom,
 } from "../utils/sync-conflict-merge";
 import {isSharedStoragePath, normalizeSharedStorageVPath, sharedStorageParent} from "../utils/shared-storage-path";
@@ -5837,8 +5838,8 @@ export async function recordLanSyncFailedItems(
         for (const rel of list) addSucceeded(rel);
     }
     for (const copy of report.conflictCopies || []) {
-        const idx = copy.indexOf(" → ");
-        if (idx > 0) addSucceeded(copy.slice(0, idx));
+        const pair = parseConflictCopyEntry(copy);
+        if (pair) addSucceeded(pair.originalRel);
     }
     const failures = new Map<string, LanSyncFailedReportItem>();
     for (const item of getLanFailedItemsFromReport(report)) failures.set(item.rel, item);
@@ -12230,6 +12231,58 @@ export function lanSyncConflictUtf8Gate0865ForTest(): {ok: boolean; checks: Arra
             isConflictMergeUtf8Compatible(new Uint8Array([0xD6, 0xD0]).buffer) === false
             && isConflictMergeUtf8Compatible(new Uint8Array([0xF0, 0x9F, 0x94, 0xA7]).buffer) === true
             && isConflictMergeUtf8Compatible(new Uint8Array([0xEF, 0xBB, 0xBF, 0xE4, 0xB8, 0xAD]).buffer) === true);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.866 自检：冲突副本记录解析兼容原路径/副本名内含箭头。 */
+export function lanSyncConflictEntryArrow0866ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const p1 = parseConflictCopyEntry("notes/a.md → notes/a（冲突副本 2026-12-30 12-00-00）.md");
+        add("parses_normal_chinese_arrow",
+            p1?.originalRel === "notes/a.md" && p1?.copyRel === "notes/a（冲突副本 2026-12-30 12-00-00）.md",
+            p1);
+
+        const p2 = parseConflictCopyEntry("a.txt -> b.txt");
+        add("parses_ascii_arrow", p2?.originalRel === "a.txt" && p2?.copyRel === "b.txt", p2);
+
+        const p3 = parseConflictCopyEntry("docs/a → b.md → docs/a → b（冲突副本 2026-12-30）.md");
+        add("original_name_with_chinese_arrow",
+            p3?.originalRel === "docs/a → b.md" && p3?.copyRel === "docs/a → b（冲突副本 2026-12-30）.md",
+            p3);
+
+        const p4 = parseConflictCopyEntry("docs/a → b.md → docs/a → b.sync-conflict-20261230-120000-ABC.md");
+        add("copy_name_with_syncthing_arrow",
+            p4?.originalRel === "docs/a → b.md" && p4?.copyRel === "docs/a → b.sync-conflict-20261230-120000-ABC.md",
+            p4);
+
+        const p5 = parseConflictCopyEntry("src → old → src → old（冲突副本 2026-12-30）");
+        add("directory_conflict_with_arrow",
+            p5?.originalRel === "src → old" && p5?.copyRel === "src → old（冲突副本 2026-12-30）",
+            p5);
+
+        const p6 = parseConflictCopyEntry('"docs\\a → b.md" -> "docs\\a → b（冲突副本 t）.md"');
+        add("normalizes_backslash_and_quotes",
+            p6?.originalRel === "docs/a → b.md" && p6?.copyRel === "docs/a → b（冲突副本 t）.md",
+            p6);
+
+        const p7 = parseConflictCopyEntry("a → b → c");
+        add("falls_back_to_first_separator_when_no_conflict_pair",
+            p7?.originalRel === "a" && p7?.copyRel === "b → c",
+            p7);
+
+        add("empty_or_invalid_returns_null",
+            parseConflictCopyEntry("") === null
+            && parseConflictCopyEntry("abc") === null
+            && parseConflictCopyEntry(" → b") === null
+            && parseConflictCopyEntry("a → ") === null
+            && parseConflictCopyEntry("a -> ") === null);
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }

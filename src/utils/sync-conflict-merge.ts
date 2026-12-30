@@ -51,16 +51,45 @@ function detectConflictMergeEol(text: string): ConflictMergeEol | "" {
     return "";
 }
 
-/** 冲突报告里的一条记录通常是 `原路径 → 冲突副本路径`（兼容 `->`）。 */
+function cleanConflictRel(raw: string): string {
+    return String(raw ?? "").trim().replace(/^["'`]|["'`]$/g, "").replace(/\\/g, "/");
+}
+
+function looksLikeConflictCopyBasename(origRel: string, copyRel: string): boolean {
+    const oi = origRel.lastIndexOf("/");
+    const ci = copyRel.lastIndexOf("/");
+    const oDir = oi >= 0 ? origRel.slice(0, oi + 1) : "";
+    const cDir = ci >= 0 ? copyRel.slice(0, ci + 1) : "";
+    if (oDir !== cDir) return false;
+    const oBase = oi >= 0 ? origRel.slice(oi + 1) : origRel;
+    const cBase = ci >= 0 ? copyRel.slice(ci + 1) : copyRel;
+    const dot = oBase.lastIndexOf(".");
+    const stem = dot > 0 ? oBase.slice(0, dot) : oBase;
+    const ext = dot > 0 ? oBase.slice(dot) : "";
+    return (cBase.startsWith(`${stem}（冲突副本 `) && cBase.endsWith(`）${ext}`))
+        || (cBase.startsWith(`${stem}.sync-conflict-`) && cBase.endsWith(ext));
+}
+
+/** 冲突报告里的一条记录通常是 `原路径 → 冲突副本路径`（兼容 `->`）。
+ *  若原路径或副本文件名本身含箭头，优先选择左右两侧满足冲突副本命名关系的分隔点。 */
 export function parseConflictCopyEntry(entry: string): ConflictCopyPair | null {
     const raw = String(entry ?? "").trim();
     if (!raw) return null;
-    const m = /^(.*?)\s*(?:→|->)\s*(.+)$/.exec(raw);
-    if (!m) return null;
-    const originalRel = m[1].trim().replace(/^["'`]|["'`]$/g, "").replace(/\\/g, "/");
-    const copyRel = m[2].trim().replace(/^["'`]|["'`]$/g, "").replace(/\\/g, "/");
-    if (!originalRel || !copyRel) return null;
-    return {originalRel, copyRel, raw};
+    const sepRe = /(?:→|->)/g;
+    let best: {originalRel: string; copyRel: string; score: number} | null = null;
+    let m: RegExpExecArray | null;
+    while ((m = sepRe.exec(raw)) !== null) {
+        const originalRel = cleanConflictRel(raw.slice(0, m.index));
+        const copyRel = cleanConflictRel(raw.slice(sepRe.lastIndex));
+        if (!originalRel || !copyRel) continue;
+        const oi = originalRel.lastIndexOf("/");
+        const ci = copyRel.lastIndexOf("/");
+        const sameDir = (oi >= 0 ? originalRel.slice(0, oi + 1) : "") === (ci >= 0 ? copyRel.slice(0, ci + 1) : "");
+        const score = (looksLikeConflictCopyBasename(originalRel, copyRel) ? 100 : 0) + (sameDir ? 20 : 0);
+        if (!best || score > best.score) best = {originalRel, copyRel, score};
+    }
+    if (!best) return null;
+    return {originalRel: best.originalRel, copyRel: best.copyRel, raw};
 }
 
 /** 只对文本文件提供逐块合并；二进制冲突保留原文件，由用户手动处理。 */

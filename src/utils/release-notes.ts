@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.866",
+        title: "局域网同步冲突副本记录解析兼容路径内含箭头",
+        body: [
+            "自审问题：parseConflictCopyEntry 用正则取第一个箭头分隔原路径与副本路径，带「→」或「->」的原文件名会让记录被切错，导致冲突合并对话框匹配不到原文件/副本，失败项清理也取错原路径（report.conflictCopies 按 copy.indexOf(\" → \") 截取）",
+            "实现：parseConflictCopyEntry 枚举记录中的全部箭头候选分隔点，对每个候选规范化引号与反斜杠后评分：左右路径满足冲突副本命名关系（中文「（冲突副本 …）」或 .sync-conflict- 前缀且同目录）加 100，同目录加 20，取最高分候选，平分时保留最靠前分隔点（保持普通 a → b → c 的旧行为）；新增 cleanConflictRel 与 looksLikeConflictCopyBasename 辅助函数；lan-sync.ts 失败项清理改用 parseConflictCopyEntry 提取原路径，不再依赖第一个 \" → \" 位置",
+            "测试与范围：新增 lanSyncConflictEntryArrow0866ForTest 与 lanSyncConflictEntryArrow0866ForTestHook（8 项：普通中文箭头、ASCII 箭头、原文件名含中文箭头、副本名含 Syncthing 箭头、目录冲突名含箭头、反斜杠与引号规范化、无冲突命名关系时回退首个分隔点、空值/缺少一侧返回 null），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.865",
         title: "局域网同步冲突合并拒绝非 UTF-8 文本避免转码损坏",
         body: [
