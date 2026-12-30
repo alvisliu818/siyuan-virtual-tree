@@ -23115,20 +23115,28 @@ function normalizeLocalSendFingerprint(raw: unknown): string {
     return normalizeLanLocalSendFingerprint(raw);
 }
 
+/** 0.6.934 收藏设备指纹校验错误归类：取消优先于指纹不匹配与网络错误，避免取消被误报为校验失败。 */
+export function lanTempSavedFingerprintVerifyError(error: any, signal?: AbortSignal): Error {
+    if (signal?.aborted || error?.name === "AbortError") return localSendAbortError();
+    if (error?.fingerprintMismatch === true) return new Error(LAN_LOCALSEND_SAVED_FINGERPRINT_MISMATCH_MESSAGE);
+    return new Error(`无法校验收藏设备指纹：${(error as Error)?.message || String(error ?? "未知错误")}`);
+}
+
 /** 参考 LocalSend 179ac170：向收藏设备发送时校验保存的指纹；HTTPS 由 mTLS 证书固定保证，HTTP 在发送前用 /v2/info 或 register 核对。
  *  HTTPS 握手失败时由 mTLS 固定直接拒绝；HTTP 必须比较响应声明的指纹。 */
-async function verifyLocalSendHttpSavedFingerprint(baseUrl: string, expectedFp: string, timeoutMs = 8000): Promise<void> {
+async function verifyLocalSendHttpSavedFingerprint(baseUrl: string, expectedFp: string, timeoutMs = 8000, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) throw localSendAbortError();
     const expected = normalizeLanLocalSendFingerprint(expectedFp);
     if (!expected) return;
     const ep = localSendEndpointInfo(baseUrl);
     if (ep.tls) return;
     let ping: any;
     try {
-        ping = await lanTempLocalSendProbe(baseUrl, timeoutMs, undefined, expected);
+        ping = await lanTempLocalSendProbe(baseUrl, timeoutMs, signal, expected);
     } catch (e) {
-        if ((e as any)?.fingerprintMismatch === true) throw new Error(LAN_LOCALSEND_SAVED_FINGERPRINT_MISMATCH_MESSAGE);
-        throw new Error(`无法校验收藏设备指纹：${(e as Error)?.message || e}`);
+        throw lanTempSavedFingerprintVerifyError(e, signal);
     }
+    if (signal?.aborted) throw localSendAbortError();
     const actual = normalizeLocalSendFingerprint(ping?.fingerprint);
     if (!actual || actual !== expected) {
         throw new Error(LAN_LOCALSEND_SAVED_FINGERPRINT_MISMATCH_MESSAGE);
@@ -23151,7 +23159,9 @@ async function lanTempLocalSendSendPaths(
     // 移动端没有 Node http/TLS，仅支持经思源内核代理访问 HTTP 对端；HTTPS 需要桌面端证书固定。
     if (!hasLocalSendNativeHttp() && ep.tls) throw new Error(LOCALSEND_MOBILE_HTTPS_UNSUPPORTED);
     const expectedFp = normalizeLocalSendFingerprint(conn.fingerprint);
-    await verifyLocalSendHttpSavedFingerprint(base, expectedFp);
+    checkAbort(opts.signal);
+    await verifyLocalSendHttpSavedFingerprint(base, expectedFp, 8000, opts.signal);
+    checkAbort(opts.signal);
     const cleanPaths = (Array.isArray(paths) ? paths : []).map(p => String(p || "").trim()).filter(Boolean);
     const virtualFiles = Array.isArray(opts.virtualFiles) ? opts.virtualFiles : [];
     const extraVirtualFiles = Array.isArray(opts.extraVirtualFiles) ? opts.extraVirtualFiles : [];
@@ -23526,7 +23536,9 @@ export async function lanTempLocalSendPrepareDownload(baseUrl: string, opts: Lan
     if (!base) throw new Error("无法识别第三方互传地址");
     const ep = localSendEndpointInfo(base);
     const expectedFp = normalizeLocalSendFingerprint(opts.fingerprint);
-    await verifyLocalSendHttpSavedFingerprint(base, expectedFp);
+    if (opts.signal?.aborted) throw localSendAbortError();
+    await verifyLocalSendHttpSavedFingerprint(base, expectedFp, 8000, opts.signal);
+    if (opts.signal?.aborted) throw localSendAbortError();
     const params = new URLSearchParams();
     const sid = String(opts.sessionId || "").trim();
     if (sid) params.set("sessionId", sid);
@@ -24233,6 +24245,57 @@ export function lanSyncFavoriteProbeLifecycle0933ForTest(): {ok: boolean; checks
         add("destroy_aborts_active_probe_and_rejects_late_outcome",
             aborted === true && active.signal.aborted === true && lateFinish === false && lateOutcome === "ignore",
             {aborted, signalAborted: active.signal.aborted, lateFinish, lateOutcome});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.934 自检：收藏设备 HTTP 指纹校验透传取消信号，避免发送/下载取消后仍等待探测超时。 */
+export async function lanSyncSavedFingerprintAbort0934ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        add("signal_aborted_maps_abort_error",
+            lanTempSavedFingerprintVerifyError(new Error("network"), {aborted: true} as any)?.name === "AbortError");
+        add("abort_error_name_maps_abort_error",
+            lanTempSavedFingerprintVerifyError({name: "AbortError", message: "已取消"}, undefined)?.name === "AbortError");
+        const mismatch = lanTempSavedFingerprintVerifyError({fingerprintMismatch: true}, undefined);
+        add("fingerprint_mismatch_maps_saved_message",
+            mismatch?.message === LAN_LOCALSEND_SAVED_FINGERPRINT_MISMATCH_MESSAGE, mismatch?.message);
+        const generic = lanTempSavedFingerprintVerifyError(new Error("连接超时"), undefined);
+        add("generic_error_wraps_verify_prefix",
+            generic?.message === "无法校验收藏设备指纹：连接超时", generic?.message);
+        add("abort_signal_priority_over_fingerprint_mismatch",
+            lanTempSavedFingerprintVerifyError({fingerprintMismatch: true}, {aborted: true} as any)?.name === "AbortError");
+        add("abort_error_name_priority_over_fingerprint_mismatch",
+            lanTempSavedFingerprintVerifyError({name: "AbortError", fingerprintMismatch: true}, undefined)?.name === "AbortError");
+        const pre = new AbortController();
+        pre.abort();
+        const t0 = Date.now();
+        let verifyErr: any = null;
+        try {
+            await verifyLocalSendHttpSavedFingerprint("http://192.0.2.1:53317", "AA:BB", 8000, pre.signal);
+        } catch (e) { verifyErr = e; }
+        const verifyMs = Date.now() - t0;
+        add("pre_aborted_verify_with_fingerprint_rejects_abort_fast",
+            verifyErr?.name === "AbortError" && /取消/.test(String(verifyErr?.message || "")) && verifyMs < 1500,
+            {name: verifyErr?.name, message: verifyErr?.message, ms: verifyMs});
+        const t1 = Date.now();
+        let prepErr: any = null;
+        try {
+            await lanTempLocalSendPrepareDownload("http://192.0.2.1:53317", {
+                fingerprint: "AA:BB",
+                signal: pre.signal,
+                timeoutMs: 1000,
+            });
+        } catch (e) { prepErr = e; }
+        const prepMs = Date.now() - t1;
+        add("pre_aborted_prepare_download_with_fingerprint_rejects_abort_fast",
+            prepErr?.name === "AbortError" && /取消/.test(String(prepErr?.message || "")) && prepMs < 1500,
+            {name: prepErr?.name, message: prepErr?.message, ms: prepMs});
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }

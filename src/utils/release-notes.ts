@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.934",
+        title: "收藏设备 HTTP 指纹校验随发送下载取消",
+        body: [
+            "自审问题：向已保存 HTTP 指纹的第三方互传设备发送或获取共享文件列表时，verifyLocalSendHttpSavedFingerprint 固定执行最长 8 秒的探测且未传入调用方 AbortSignal；用户取消发送或切换下载目标/关闭对话框后仍要等待指纹探测结束，取消还会被包装成普通校验错误而不是 AbortError",
+            "实现：verifyLocalSendHttpSavedFingerprint 新增 signal 参数并透传给 lanTempLocalSendProbe，进入探测前、探测后均检查取消；新增导出 lanTempSavedFingerprintVerifyError 统一归类错误，取消信号或 AbortError 优先返回取消错误，再处理指纹不匹配与普通校验失败；发送路径与共享下载列表请求均传入各自取消信号并在校验前后检查取消",
+            "行为：取消进行中的第三方互传发送或共享下载列表请求会立即中止指纹探测并得到取消错误，不再等待 8 秒超时；已保存指纹不匹配仍返回原提示；普通网络校验失败仍保持原提示前缀；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanSyncSavedFingerprintAbort0934ForTest 与对应 Hook（8 项：取消信号映射取消错误、AbortError 映射取消错误、指纹不匹配保留原提示、普通错误保留校验前缀、取消信号优先于指纹不匹配、AbortError 优先于指纹不匹配、预取消指纹校验快速返回取消错误、预取消共享下载列表携带指纹快速返回取消错误），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.933",
         title: "收藏设备探测随对话框关闭取消",
         body: [

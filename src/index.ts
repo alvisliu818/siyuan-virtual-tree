@@ -579,6 +579,7 @@ import {
     lanSyncShareFeatureDisable0931ForTest,
     lanSyncDockScanLifecycle0932ForTest,
     lanSyncFavoriteProbeLifecycle0933ForTest,
+    lanSyncSavedFingerprintAbort0934ForTest,
     lanSyncDownloadCancel0928ForTest,
     lanSyncShareSelectionAbort0927ForTest,
     lanSyncTempConnectAbort0926ForTest,
@@ -16040,6 +16041,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.933 收藏设备探测随对话框关闭/取消中止并忽略迟到结果。 */
     async lanSyncFavoriteProbeLifecycle0933ForTestHook(): Promise<any> {
         const h = await lanSyncFavoriteProbeLifecycle0933ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.934 收藏设备 HTTP 指纹校验透传取消信号并立即中止。 */
+    async lanSyncSavedFingerprintAbort0934ForTestHook(): Promise<any> {
+        const h = await lanSyncSavedFingerprintAbort0934ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
