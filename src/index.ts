@@ -440,6 +440,7 @@ import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downl
 import {lanRootsDialogLifecycle0954ForTest, openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
 import {lanIgnoresDialogLifecycle0955ForTest} from "./components/lan-sync-ignores-dialog";
 import {lanNeedDialogLifecycle0956ForTest} from "./components/lan-sync-need-dialog";
+import {lanRecentDialogLifecycle0957ForTest} from "./components/lan-sync-recent-changes-dialog";
 import {lanHistoryDialogLifecycle0949ForTest, openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
 import {openLanUnsyncedDialog} from "./components/lan-sync-unsynced-dialog";
 import {lanIgnoredDialogLifecycle0951ForTest, openLanIgnoredDeletesDialog} from "./components/lan-sync-ignored-deletes-dialog";
@@ -16181,6 +16182,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.956 待处理项弹窗生命周期与加载写回门控。 */
     async lanNeedDialogLifecycle0956ForTestHook(): Promise<any> {
         const h = lanNeedDialogLifecycle0956ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.957 最近变更弹窗生命周期与事件/清空/打开异步门控。 */
+    async lanRecentDialogLifecycle0957ForTestHook(): Promise<any> {
+        const h = lanRecentDialogLifecycle0957ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.957",
+        title: "最近变更弹窗生命周期与事件清空门控",
+        body: [
+            "自审问题：最近变更弹窗虽解绑窗口事件并清理渲染定时器，但销毁包装不幂等；渲染、事件调度与旧定时回调缺少存活且已挂载门控，清空确认回调与打开本端文件的异步失败提示在弹窗关闭后仍会写界面或弹提示",
+            "实现：新增 lanRecentUiApplies、lanRecentClearAfterAction、lanRecentOpenFailureApplies；弹窗包装 dialog.destroy 标记关闭、重复销毁幂等并清空定时器，任务选项与列表渲染、事件调度与定时回调按存活且已挂载门控，清空确认始终清空数据但关闭后不写界面不提示，打开本端文件的异步失败提示与刷新提示按存活门控",
+            "行为：弹窗存活时任务筛选、搜索、相对/精确时间切换与持久化、刷新、清空确认、点击打开本端文件及跨窗口变更实时刷新保持不变；关闭后迟到回调不再写 DOM 或弹提示；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanRecentDialogLifecycle0957ForTest 与对应 Hook（8 项：存活挂载允许渲染、关闭跳过渲染、脱离跳过渲染、关闭且脱离跳过事件调度、刷新存活允许提示、打开失败仅存活提示、清空确认存活写回并提示、清空确认关闭或脱离不写回不提示），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.956",
         title: "待处理项弹窗生命周期与加载写回门控",
         body: [

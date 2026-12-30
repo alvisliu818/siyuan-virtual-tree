@@ -30,16 +30,50 @@ function taskLabelOf(change: LanRecentChange): string {
     return change.taskName || change.taskId || "任务";
 }
 
-async function openRecentChangeLocal(plugin: any, change: LanRecentChange): Promise<void> {
+/** 0.6.957：最近变更弹窗存活且已挂载时允许渲染或事件调度。 */
+export function lanRecentUiApplies(alive: boolean, connected: boolean): boolean {
+    return alive === true && connected === true;
+}
+
+/** 0.6.957：清空确认后的界面写回与提示仅在弹窗存活时执行；数据清空动作始终保留。 */
+export function lanRecentClearAfterAction(alive: boolean, connected: boolean): {applyUi: boolean; toast: boolean} {
+    const live = lanRecentUiApplies(alive, connected);
+    return {applyUi: live, toast: live};
+}
+
+/** 0.6.957：打开本端文件的异步失败提示仅在弹窗存活且已挂载时弹出。 */
+export function lanRecentOpenFailureApplies(alive: boolean, connected: boolean): boolean {
+    return lanRecentUiApplies(alive, connected);
+}
+
+/** 测试用：0.6.957 最近变更弹窗生命周期与事件/清空/打开异步门控（8 项）。 */
+export function lanRecentDialogLifecycle0957ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const clearAlive = lanRecentClearAfterAction(true, true);
+    const clearClosed = lanRecentClearAfterAction(false, true);
+    const clearDetached = lanRecentClearAfterAction(true, false);
+    const checks = [
+        {name: "最近变更弹窗存活且挂载时允许渲染", pass: lanRecentUiApplies(true, true) === true},
+        {name: "最近变更弹窗关闭后渲染跳过", pass: lanRecentUiApplies(false, true) === false},
+        {name: "最近变更弹窗脱离文档后渲染跳过", pass: lanRecentUiApplies(true, false) === false},
+        {name: "最近变更弹窗关闭且脱离后事件调度跳过", pass: lanRecentUiApplies(false, false) === false},
+        {name: "最近变更刷新按钮存活且挂载时允许提示", pass: lanRecentUiApplies(true, true) === true},
+        {name: "打开本端文件失败仅在存活且挂载时提示错误", pass: lanRecentOpenFailureApplies(true, true) === true && lanRecentOpenFailureApplies(false, true) === false && lanRecentOpenFailureApplies(true, false) === false},
+        {name: "清空确认存活且挂载时写回界面并提示", pass: clearAlive.applyUi === true && clearAlive.toast === true},
+        {name: "清空确认关闭或脱离后不写回界面不提示", pass: clearClosed.applyUi === false && clearClosed.toast === false && clearDetached.applyUi === false && clearDetached.toast === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+async function openRecentChangeLocal(plugin: any, change: LanRecentChange, isAlive: () => boolean = () => true): Promise<void> {
     if (!canOpenLanRecentChange(change)) return;
     const task = parseLanSyncTasks(plugin?.config?.lanSyncTasks).find(t => t.id === change.taskId);
     if (!task) {
-        showMessage("任务配置已不存在，无法打开本端文件", 3500, "error");
+        if (isAlive()) showMessage("任务配置已不存在，无法打开本端文件", 3500, "error");
         return;
     }
     const root = deviceLocalRoot(task);
     if (!root) {
-        showMessage("任务本端目录为空，无法打开文件", 3500, "error");
+        if (isAlive()) showMessage("任务本端目录为空，无法打开文件", 3500, "error");
         return;
     }
     const rel = change.path.replace(/^[\\/]+/, "");
@@ -47,7 +81,7 @@ async function openRecentChangeLocal(plugin: any, change: LanRecentChange): Prom
     try {
         await openWithExternalApp(abs);
     } catch (e) {
-        showMessage(`打开失败：${(e as Error)?.message || e}`, 4000, "error");
+        if (isAlive()) showMessage(`打开失败：${(e as Error)?.message || e}`, 4000, "error");
     }
 }
 
@@ -106,8 +140,11 @@ export function openLanSyncRecentChangesDialog(plugin?: any): Dialog {
     const taskSelect = q("#syfe-lanrecent-task") as HTMLSelectElement;
     const searchInput = q("#syfe-lanrecent-search") as HTMLInputElement;
     const exactBtn = q("#syfe-lanrecent-exact") as HTMLButtonElement;
+    let closed = false;
+    const alive = (): boolean => !closed && !!dialog.element?.isConnected;
 
     const renderTaskOptions = (): void => {
+        if (!lanRecentUiApplies(alive(), !!dialog.element?.isConnected)) return;
         const seen = new Map<string, string>();
         for (const change of all) {
             if (!seen.has(change.taskId)) seen.set(change.taskId, taskLabelOf(change));
@@ -119,6 +156,7 @@ export function openLanSyncRecentChangesDialog(plugin?: any): Dialog {
     };
 
     const render = (): void => {
+        if (!lanRecentUiApplies(alive(), !!dialog.element?.isConnected)) return;
         const visible = filterLanRecentChanges(all, {taskId: taskFilter, query});
         const deleted = all.filter(item => item.action === "deleted").length;
         const tasks = new Set(all.map(item => item.taskId)).size;
@@ -158,9 +196,10 @@ export function openLanSyncRecentChangesDialog(plugin?: any): Dialog {
     };
 
     const scheduleRender = (): void => {
-        if (renderTimer) return;
+        if (!lanRecentUiApplies(alive(), !!dialog.element?.isConnected) || renderTimer) return;
         renderTimer = setTimeout(() => {
             renderTimer = null;
+            if (!lanRecentUiApplies(alive(), !!dialog.element?.isConnected)) return;
             all = listLanRecentChanges();
             renderTaskOptions();
             render();
@@ -201,9 +240,10 @@ export function openLanSyncRecentChangesDialog(plugin?: any): Dialog {
         const id = Number(tr.dataset.recentId);
         const change = all.find(item => item.id === id);
         if (!change || !canOpenLanRecentChange(change)) return;
-        void openRecentChangeLocal(activePlugin, change);
+        void openRecentChangeLocal(activePlugin, change, () => lanRecentUiApplies(alive(), !!dialog.element?.isConnected));
     });
     q("#syfe-lanrecent-refresh").addEventListener("click", () => {
+        if (!lanRecentUiApplies(alive(), !!dialog.element?.isConnected)) return;
         all = listLanRecentChanges();
         renderTaskOptions();
         render();
@@ -212,19 +252,24 @@ export function openLanSyncRecentChangesDialog(plugin?: any): Dialog {
     q("#syfe-lanrecent-clear").addEventListener("click", () => {
         confirm("清空最近变更", "清空最近变更记录？（只清空列表，不会删除任何文件）", () => {
             clearLanRecentChanges();
+            const action = lanRecentClearAfterAction(alive(), !!dialog.element?.isConnected);
+            if (!action.applyUi) return;
             all = [];
             renderTaskOptions();
             render();
-            showMessage("最近变更已清空", 2500, "info");
+            if (action.toast) showMessage("最近变更已清空", 2500, "info");
         }, () => {});
     });
     q("#syfe-lanrecent-close").addEventListener("click", () => dialog.destroy());
 
     const destroy = dialog.destroy.bind(dialog);
     dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
         window.removeEventListener(LAN_RECENT_CHANGES_EVENT, scheduleRender);
         window.removeEventListener("storage", onStorage);
         if (renderTimer) clearTimeout(renderTimer);
+        renderTimer = null;
         destroy();
     };
 
