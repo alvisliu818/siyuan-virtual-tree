@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.947",
+        title: "同步诊断弹窗生命周期与加载竞态门控",
+        body: [
+            "自审问题：局域网同步诊断弹窗的异步报告加载未判断弹窗关闭与加载序号，连续刷新或清除系统错误时旧请求晚到会覆盖新报告；导出支持包、复制运行指标与复制全部报告在弹窗关闭后仍会弹提示并改写按钮状态",
+            "实现：新增 lanDiagAsyncUiApplies、lanDiagLoadApplies 与 lanDiagToastAction；诊断弹窗包装 dialog.destroy 标记关闭并递增加载序号，报告加载在 await 后仅在弹窗存活且仍为最新序号时写回，关闭或过期结果静默；导出/复制成功失败提示与按钮恢复仅在弹窗存活时执行",
+            "行为：关闭弹窗后迟到的诊断加载、支持包导出结果、运行指标/报告复制结果均不再提示或改写界面；连续刷新时旧加载结果不会覆盖最新报告；弹窗存活时原有诊断报告生成、导出、复制与日志/清除错误流程保持不变；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanDiagDialogLifecycle0947ForTest 与对应 Hook（8 项：存活且最新加载允许写回、关闭后加载不写回、旧加载晚到不覆盖最新结果、存活成功提示、存活失败提示、关闭后成功提示静默、关闭后失败提示静默、按钮状态写回仅存活执行），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.946",
         title: "主临时传送弹窗异步 UI 写回门控",
         body: [

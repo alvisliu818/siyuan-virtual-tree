@@ -465,7 +465,7 @@ import {
 import {lanDetailLogAsync0700ForTest} from "./utils/lan-detail-log";
 import {lanTransferScanAsync0701ForTest, lanTransferWatchProgress0704ForTest} from "./api/lan-transfer-watch";
 import {openLanSyncEventsDialog} from "./components/lan-sync-events-dialog";
-import {openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-dialog";
+import {lanDiagDialogLifecycle0947ForTest, openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-dialog";
 import {lanPendingDismissUi0629ForTest, openLanSyncPendingDialog} from "./components/lan-sync-pending-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {createLanTransferDockConfig, lanTransferReceiveDirUi0706ForTest, lanTransferScanCancel0705ForTest, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
@@ -16119,6 +16119,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.946 主临时传送弹窗异步 UI 写回门控。 */
     async lanTempMainDialogLifecycle0946ForTestHook(): Promise<any> {
         const h = lanTempMainDialogLifecycle0946ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.947 局域网同步诊断弹窗生命周期与加载竞态门控。 */
+    async lanDiagDialogLifecycle0947ForTestHook(): Promise<any> {
+        const h = lanDiagDialogLifecycle0947ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

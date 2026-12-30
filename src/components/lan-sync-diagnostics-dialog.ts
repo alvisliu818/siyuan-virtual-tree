@@ -28,6 +28,41 @@ async function copyText(text: string): Promise<boolean> {
     }
 }
 
+/** 0.6.947：诊断弹窗异步 UI 写回仅在弹窗存活时执行。 */
+export function lanDiagAsyncUiApplies(alive: boolean): boolean {
+    return alive === true;
+}
+
+/** 0.6.947：诊断报告加载仅允许存活弹窗的最新一次加载写回。 */
+export function lanDiagLoadApplies(alive: boolean, seq: number, latestSeq: number): boolean {
+    return alive === true && seq === latestSeq;
+}
+
+/** 0.6.947：诊断弹窗复制/导出结果提示仅在存活时显示对应提示。 */
+export function lanDiagToastAction(alive: boolean, ok: boolean): {showOk: boolean; showError: boolean} {
+    const live = alive === true;
+    return {showOk: live && ok === true, showError: live && ok !== true};
+}
+
+/** 测试用：0.6.947 局域网同步诊断弹窗生命周期与加载竞态门控（8 项）。 */
+export function lanDiagDialogLifecycle0947ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const okAlive = lanDiagToastAction(true, true);
+    const failAlive = lanDiagToastAction(true, false);
+    const okClosed = lanDiagToastAction(false, true);
+    const failClosed = lanDiagToastAction(false, false);
+    const checks = [
+        {name: "诊断弹窗存活且为最新加载时允许写回报告", pass: lanDiagLoadApplies(true, 2, 2) === true},
+        {name: "诊断弹窗关闭后加载结果不写回", pass: lanDiagLoadApplies(false, 2, 2) === false},
+        {name: "旧加载晚到时不覆盖最新加载结果", pass: lanDiagLoadApplies(true, 1, 2) === false},
+        {name: "诊断弹窗存活时成功提示显示成功不显示失败", pass: okAlive.showOk === true && okAlive.showError === false},
+        {name: "诊断弹窗存活时失败提示显示失败不显示成功", pass: failAlive.showOk === false && failAlive.showError === true},
+        {name: "诊断弹窗关闭后成功提示静默", pass: okClosed.showOk === false && okClosed.showError === false},
+        {name: "诊断弹窗关闭后失败提示静默", pass: failClosed.showOk === false && failClosed.showError === false},
+        {name: "诊断弹窗按钮状态写回仅在存活时执行", pass: lanDiagAsyncUiApplies(true) === true && lanDiagAsyncUiApplies(false) === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function openLanSyncDiagnosticsDialog(plugin: any): Dialog {
     let report = "";
     const dialog = new Dialog({
@@ -51,8 +86,20 @@ export function openLanSyncDiagnosticsDialog(plugin: any): Dialog {
     });
 
     const q = (sel: string): HTMLElement => dialog.element.querySelector(sel) as HTMLElement;
+    let closed = false;
+    let loadSeq = 0;
+    const alive = (): boolean => !closed && dialog.element.isConnected;
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
+        loadSeq++;
+        originalDestroy();
+    };
 
     const load = async (): Promise<void> => {
+        if (!lanDiagAsyncUiApplies(alive())) return;
+        const seq = ++loadSeq;
         const status = q("#syfe-landiag-status");
         const reportEl = q("#syfe-landiag-report");
         const clearBtn = q("#syfe-landiag-clear-errors") as HTMLButtonElement;
@@ -61,10 +108,13 @@ export function openLanSyncDiagnosticsDialog(plugin: any): Dialog {
         clearBtn.disabled = errorCount <= 0;
         status.textContent = "正在生成诊断报告…";
         try {
-            report = await buildLanSyncDiagnosticsReport(plugin);
+            const nextReport = await buildLanSyncDiagnosticsReport(plugin);
+            if (!lanDiagLoadApplies(alive(), seq, loadSeq)) return;
+            report = nextReport;
             reportEl.textContent = report;
             status.textContent = `已生成 · ${report.split("\n").length} 行 · 系统错误 ${errorCount} 条 · 不含令牌明文`;
         } catch (e) {
+            if (!lanDiagLoadApplies(alive(), seq, loadSeq)) return;
             report = "";
             reportEl.textContent = `生成失败:${(e as Error)?.message || e}`;
             status.textContent = "生成失败";
@@ -84,11 +134,13 @@ export function openLanSyncDiagnosticsDialog(plugin: any): Dialog {
         const btn = q("#syfe-landiag-bundle") as HTMLButtonElement;
         btn.disabled = true;
         void downloadLanSyncSupportBundle(plugin).then(name => {
+            if (!lanDiagAsyncUiApplies(alive())) return;
             showMessage(`诊断支持包已导出：${name}`, 4000, "info");
         }).catch(e => {
+            if (!lanDiagAsyncUiApplies(alive())) return;
             showMessage(`导出支持包失败：${(e as Error)?.message || e}`, 4000, "error");
         }).finally(() => {
-            btn.disabled = false;
+            if (lanDiagAsyncUiApplies(alive())) btn.disabled = false;
         });
     });
     q("#syfe-landiag-metrics").addEventListener("click", () => {
@@ -96,11 +148,13 @@ export function openLanSyncDiagnosticsDialog(plugin: any): Dialog {
         btn.disabled = true;
         void buildLanSyncPrometheusMetrics(plugin).then(async text => {
             const ok = await copyText(text);
+            if (!lanDiagAsyncUiApplies(alive())) return;
             showMessage(ok ? `运行指标已复制（Prometheus 文本格式，${text.split("\n").length} 行）` : "复制失败，请重试", 3000, ok ? "info" : "error");
         }).catch(e => {
+            if (!lanDiagAsyncUiApplies(alive())) return;
             showMessage(`生成运行指标失败：${(e as Error)?.message || e}`, 4000, "error");
         }).finally(() => {
-            btn.disabled = false;
+            if (lanDiagAsyncUiApplies(alive())) btn.disabled = false;
         });
     });
     q("#syfe-landiag-copy").addEventListener("click", () => {
@@ -109,7 +163,9 @@ export function openLanSyncDiagnosticsDialog(plugin: any): Dialog {
             return;
         }
         void copyText(report).then(ok => {
-            showMessage(ok ? "诊断报告已复制" : "复制失败,请手动选择文本", 3000, ok ? "info" : "error");
+            const action = lanDiagToastAction(alive(), ok);
+            if (action.showOk) showMessage("诊断报告已复制", 3000, "info");
+            else if (action.showError) showMessage("复制失败,请手动选择文本", 3000, "error");
         });
     });
     q("#syfe-landiag-close").addEventListener("click", () => dialog.destroy());
