@@ -13609,6 +13609,27 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.910 自检：大文件分片发送时的进度字节数计算（累加已完成文件、截断越界、完成态取满、进度不回退）。 */
+export async function lanSyncChunkProgress0910ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        add("offset_adds_to_base", lanSendChunkProgressBytes(100, 1000, 100, 250, false) === 350, lanSendChunkProgressBytes(100, 1000, 100, 250, false));
+        add("done_takes_full_total", lanSendChunkProgressBytes(100, 1000, 100, 800, true) === 1100, lanSendChunkProgressBytes(100, 1000, 100, 800, true));
+        add("offset_over_total_clamped", lanSendChunkProgressBytes(100, 1000, 100, 5000, false) === 1100, lanSendChunkProgressBytes(100, 1000, 100, 5000, false));
+        add("negative_offset_stays_base", lanSendChunkProgressBytes(100, 1000, 100, -50, false) === 100, lanSendChunkProgressBytes(100, 1000, 100, -50, false));
+        add("resync_lower_offset_no_regress", lanSendChunkProgressBytes(100, 1000, 600, 200, false) === 600, lanSendChunkProgressBytes(100, 1000, 600, 200, false));
+        add("negative_base_normalized", lanSendChunkProgressBytes(-10, 100, -10, 30, false) === 30, lanSendChunkProgressBytes(-10, 100, -10, 30, false));
+        add("zero_total_keeps_base", lanSendChunkProgressBytes(42, 0, 42, 10, false) === 42, lanSendChunkProgressBytes(42, 0, 42, 10, false));
+        add("previous_over_cap_clamped_and_nan_safe", lanSendChunkProgressBytes(10, 20, 999, 5, false) === 30 && lanSendChunkProgressBytes(10, 20, NaN, 5, false) === 15, [lanSendChunkProgressBytes(10, 20, 999, 5, false), lanSendChunkProgressBytes(10, 20, NaN, 5, false)]);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.909 自检：分片写入响应返回时若已取消必须按取消处理且不得计入已发送；写入统一重试保留成功/失败重试行为。 */
 export async function lanSyncSendCommitCancel0909ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -19340,6 +19361,17 @@ export function lanSendCommitSentFile(existing: Set<string>, sent: string[], tar
     sent.push(targetRel);
 }
 
+/** 0.6.910：大文件分片发送时的进度字节数；按已完成文件字节加当前文件进度计算，限制在文件总字节内且不回退。 */
+export function lanSendChunkProgressBytes(baseDone: number, total: number, previous: number, offset: number, done: boolean): number {
+    const base = Math.max(0, Number(baseDone) || 0);
+    const size = Math.max(0, Number(total) || 0);
+    const cap = base + size;
+    const prevNum = Number(previous);
+    const prev = Number.isFinite(prevNum) ? Math.max(base, Math.min(cap, prevNum)) : base;
+    const extra = done ? size : Math.max(0, Math.min(size, Number(offset) || 0));
+    return Math.max(prev, Math.min(cap, base + extra));
+}
+
 /** 0.6.893：把不可中断的只读网络请求与取消信号赛跑，取消时立即返回取消错误；底层 Promise 继续完成/失败都被安全消费，不产生未处理拒绝。 */
 export function raceLanSendAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
     if (!signal) return promise;
@@ -19905,12 +19937,24 @@ export async function lanSendLocalPath(
             } else {
                 let offset = 0;
                 let guard = 0;
+                let fileProgressBytes = bytesDone;
                 while (offset < total && guard++ < 100000) {
                     throwIfLanSendAborted(signal);
                     const end = Math.min(total, offset + SEND_CHUNK_BYTES);
                     const chunk = bytesToBase64(buf.subarray(offset, end));
                     // 0.6.909：分片写入复用统一重试（最后一次失败不空等、等待响应取消），响应返回时若已取消按取消处理
                     const res = await retryLanSendOp(() => lanWriteRange(task, targetRel, chunk, offset, total, mtimeMs), signal);
+                    const reported = lanSendChunkProgressBytes(bytesDone, total, fileProgressBytes, res.done ? total : res.offset, res.done);
+                    if (reported > fileProgressBytes) {
+                        fileProgressBytes = reported;
+                        onProgress?.({
+                            message: `发送 ${i + 1}/${files.length}: ${f.rel}`,
+                            current: i + 1,
+                            total: files.length,
+                            bytesDone: fileProgressBytes,
+                            bytesTotal: totalBytes,
+                        });
+                    }
                     if (res.done) break;
                     if (res.resync && res.offset !== offset) {
                         offset = Math.max(0, Math.min(total, res.offset));

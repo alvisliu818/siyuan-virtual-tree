@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.910",
+        title: "大文件主动发送实时刷新分片进度",
+        body: [
+            "自审问题：主动发送大文件时按分片写入，但进度只在整文件开始和完成后各上报一次；几 MB 的分片逐块上传期间进度条百分比长时间停住，用户无法判断是否仍在传输，体验与临时传送的实时进度不一致",
+            "实现：新增导出 lanSendChunkProgressBytes（已完成文件字节加当前文件分片进度，限制在文件总字节内并保证进度不回退，兼容 done 提前返回、resync 回退偏移、越界和异常数值）；分片循环每收到一块响应就刷新一次 progress 的 bytesDone/bytesTotal 与百分比",
+            "行为：发送对话框进度条随分片推进平滑刷新；取消或失败时上报名义进度不回退，整文件完成后仍按原逻辑计入已发送字节；取消发生在最后一块响应期间仍由 0.6.909 的提交前确认按取消处理",
+            "测试与范围：新增 lanSyncChunkProgress0910ForTest 与对应 Hook（8 项：基础累加、done 取满、偏移越界截断、负偏移保持、resync 回退不回退、负基数归零、零总字节保持、上溢截断与 NaN 安全），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.909",
         title: "分片写入期间取消不再误计为发送成功",
         body: [
