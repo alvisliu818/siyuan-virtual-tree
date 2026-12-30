@@ -967,6 +967,47 @@ export function lanTempOpenFileResultApplies(activeModal: unknown, modal: unknow
     return !!modal && activeModal === modal;
 }
 
+/** 0.6.976 主临时传送弹窗开关设置保存门控：已关闭或该开关保存进行中时拒绝重复保存并恢复控件。 */
+export function lanTempMainToggleSaveDecision(closed: boolean, busy: boolean): {allowed: boolean; resetControl: boolean} {
+    const allowed = closed !== true && busy !== true;
+    return {allowed, resetControl: !allowed};
+}
+
+/** 0.6.976 主临时传送弹窗开关设置保存结果应用：失败时回滚多个配置键，并仅在存活时要求刷新界面与提示错误。 */
+export function lanTempMainToggleSaveApply(target: Record<string, any>, previous: Record<string, any>, keys: string[], ok: boolean, closed: boolean): {rolledBack: boolean; refreshUi: boolean; showError: boolean} {
+    if (ok === true) return {rolledBack: false, refreshUi: false, showError: false};
+    for (const key of keys) {
+        if (Object.prototype.hasOwnProperty.call(previous, key)) target[key] = previous[key];
+    }
+    const live = closed !== true;
+    return {rolledBack: true, refreshUi: live, showError: live};
+}
+
+/** 测试用：0.6.976 临时收发开关设置保存门控与失败回滚（8 项）。 */
+export function lanTempMainToggleSave0976ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const idle = lanTempMainToggleSaveDecision(false, false);
+    const busy = lanTempMainToggleSaveDecision(false, true);
+    const closed = lanTempMainToggleSaveDecision(true, false);
+    const liveTarget = {lanTempAutoAccept: true, lanTempAutoAcceptFavoritesOnly: false, other: "keep"};
+    const livePrev = {lanTempAutoAccept: false, lanTempAutoAcceptFavoritesOnly: true};
+    const liveOk = lanTempMainToggleSaveApply(liveTarget, livePrev, ["lanTempAutoAccept", "lanTempAutoAcceptFavoritesOnly"], true, false);
+    const failTarget = {lanTempAutoAccept: true, lanTempAutoAcceptFavoritesOnly: false, other: "keep"};
+    const failAction = lanTempMainToggleSaveApply(failTarget, livePrev, ["lanTempAutoAccept", "lanTempAutoAcceptFavoritesOnly"], false, false);
+    const closedTarget = {lanTempAutoAccept: true, lanTempAutoAcceptFavoritesOnly: false};
+    const closedAction = lanTempMainToggleSaveApply(closedTarget, livePrev, ["lanTempAutoAccept", "lanTempAutoAcceptFavoritesOnly"], false, true);
+    const checks = [
+        {name: "存活空闲允许开关保存", pass: idle.allowed === true && idle.resetControl === false},
+        {name: "同一开关保存进行中拒绝重复并恢复控件", pass: busy.allowed === false && busy.resetControl === true},
+        {name: "弹窗关闭后拒绝开关保存", pass: closed.allowed === false && closed.resetControl === true},
+        {name: "保存成功不改回目标值且不触发回滚提示", pass: liveOk.rolledBack === false && liveOk.refreshUi === false && liveOk.showError === false && liveTarget.lanTempAutoAccept === true && liveTarget.lanTempAutoAcceptFavoritesOnly === false},
+        {name: "保存失败回滚关联多个配置键", pass: failAction.rolledBack === true && failTarget.lanTempAutoAccept === false && failTarget.lanTempAutoAcceptFavoritesOnly === true},
+        {name: "保存失败回滚不误改无关配置键", pass: failTarget.other === "keep"},
+        {name: "存活时保存失败要求刷新界面并提示错误", pass: failAction.refreshUi === true && failAction.showError === true},
+        {name: "关闭后保存失败仍回滚但界面静默", pass: closedAction.rolledBack === true && closedAction.refreshUi === false && closedAction.showError === false && closedTarget.lanTempAutoAccept === false && closedTarget.lanTempAutoAcceptFavoritesOnly === true},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.975 主临时传送弹窗发送完成UI动作：关闭后静默，仅存活时按成功/取消/失败写回界面与提示。 */
 export function lanTempSendCompletionUiAction(closed: boolean, outcome: "ok" | "aborted" | "error"): {applyUi: boolean; showSuccess: boolean; showFailure: boolean; focusPin: boolean; renderProgress: boolean} {
     const live = closed !== true;
@@ -4594,6 +4635,48 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         showMessage("已清空全部已选路径与剪贴板图片", 1800, "info");
     });
 
+    const savingMainToggleKeys = new Set<string>();
+    const saveMainToggleSetting = async (
+        control: HTMLInputElement,
+        key: string,
+        keys: string[],
+        label: string,
+        mutate: () => void,
+        onSaved: (alive: boolean) => void,
+    ): Promise<void> => {
+        const gate = lanTempMainToggleSaveDecision(closed, savingMainToggleKeys.has(key));
+        if (!gate.allowed) {
+            if (!closed && gate.resetControl) {
+                control.checked = plugin.config?.[key] === true;
+                syncReceiveControls();
+                syncWebShareControls();
+                renderShareControls();
+            }
+            return;
+        }
+        savingMainToggleKeys.add(key);
+        const prev: Record<string, any> = {};
+        for (const k of keys) prev[k] = plugin.config?.[k];
+        try {
+            try {
+                mutate();
+                await saveConfig(plugin as any, plugin.config);
+            } catch (e) {
+                const action = lanTempMainToggleSaveApply(plugin.config as any, prev, keys, false, closed);
+                if (action.refreshUi) {
+                    control.checked = plugin.config?.[key] === true;
+                    syncReceiveControls();
+                    syncWebShareControls();
+                    renderShareControls();
+                    if (action.showError) showMessage(`${label}失败：${(e as Error)?.message || e}`, 4500, "error");
+                }
+                return;
+            }
+            onSaved(lanTempMainAsyncUiApplies(closed));
+        } finally {
+            savingMainToggleKeys.delete(key);
+        }
+    };
     recvEnabled.addEventListener("change", async () => {
         const want = recvEnabled.checked;
         let shareDisableMsg = "";
@@ -4655,95 +4738,126 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     });
     autoAccept.addEventListener("change", async () => {
         const want = autoAccept.checked;
-        if (want) {
-            plugin.config.lanTempAutoAccept = true;
-            plugin.config.lanTempAutoAcceptFavoritesOnly = false;
-        } else {
-            plugin.config.lanTempAutoAccept = false;
-        }
-        await saveConfig(plugin as any, plugin.config);
-        if (!lanTempMainAsyncUiApplies(closed)) return;
-        syncReceiveControls();
-        showMessage(want ? "已开启自动接收：所有设备发来的临时文件都会自动保存" : "已关闭自动接收，新请求需手动确认", 2800, "info");
-        if (want) openLanTempNoticeDialog("quickSave", {pinSet: !!lanTempReceivePin(plugin)});
+        await saveMainToggleSetting(autoAccept, "lanTempAutoAccept", ["lanTempAutoAccept", "lanTempAutoAcceptFavoritesOnly"], "保存自动接收设置", () => {
+            if (want) {
+                plugin.config.lanTempAutoAccept = true;
+                plugin.config.lanTempAutoAcceptFavoritesOnly = false;
+            } else {
+                plugin.config.lanTempAutoAccept = false;
+            }
+        }, alive => {
+            if (!alive) return;
+            syncReceiveControls();
+            showMessage(want ? "已开启自动接收：所有设备发来的临时文件都会自动保存" : "已关闭自动接收，新请求需手动确认", 2800, "info");
+            if (want) openLanTempNoticeDialog("quickSave", {pinSet: !!lanTempReceivePin(plugin)});
+        });
     });
     autoAcceptFavorites.addEventListener("change", async () => {
         const want = autoAcceptFavorites.checked;
-        if (want) {
-            plugin.config.lanTempAutoAccept = false;
-            plugin.config.lanTempAutoAcceptFavoritesOnly = true;
-        } else {
-            plugin.config.lanTempAutoAcceptFavoritesOnly = false;
-        }
-        await saveConfig(plugin as any, plugin.config);
-        if (!lanTempMainAsyncUiApplies(closed)) return;
-        syncReceiveControls();
-        showMessage(want ? "已开启仅自动接收收藏设备：其他设备仍需手动确认" : "已关闭仅自动接收收藏设备", 3000, "info");
-        if (want) openLanTempNoticeDialog("quickSaveFavorites");
+        await saveMainToggleSetting(autoAcceptFavorites, "lanTempAutoAcceptFavoritesOnly", ["lanTempAutoAccept", "lanTempAutoAcceptFavoritesOnly"], "保存仅自动接收收藏设备设置", () => {
+            if (want) {
+                plugin.config.lanTempAutoAccept = false;
+                plugin.config.lanTempAutoAcceptFavoritesOnly = true;
+            } else {
+                plugin.config.lanTempAutoAcceptFavoritesOnly = false;
+            }
+        }, alive => {
+            if (!alive) return;
+            syncReceiveControls();
+            showMessage(want ? "已开启仅自动接收收藏设备：其他设备仍需手动确认" : "已关闭仅自动接收收藏设备", 3000, "info");
+            if (want) openLanTempNoticeDialog("quickSaveFavorites");
+        });
     });
     overwrite.addEventListener("change", async () => {
-        plugin.config.lanTempOverwrite = overwrite.checked;
-        await saveConfig(plugin as any, plugin.config);
-        if (lanTempMainAsyncUiApplies(closed)) showMessage(overwrite.checked ? "已开启同名覆盖：收到同名文件会直接覆盖已有文件" : "已关闭同名覆盖：同名文件自动改名为副本", 3000, "info");
+        const want = overwrite.checked;
+        await saveMainToggleSetting(overwrite, "lanTempOverwrite", ["lanTempOverwrite"], "保存同名覆盖设置", () => {
+            plugin.config.lanTempOverwrite = want;
+        }, alive => {
+            if (!alive) return;
+            showMessage(want ? "已开启同名覆盖：收到同名文件会直接覆盖已有文件" : "已关闭同名覆盖：同名文件自动改名为副本", 3000, "info");
+        });
     });
     verifyChecksums.addEventListener("change", async () => {
-        plugin.config.lanTempVerifyChecksums = verifyChecksums.checked;
-        await saveConfig(plugin as any, plugin.config);
-        if (lanTempMainAsyncUiApplies(closed)) showMessage(verifyChecksums.checked ? "已开启接收时 SHA-256 校验：发送端提供校验和时逐文件校验" : "已关闭接收时 SHA-256 校验", 2800, "info");
+        const want = verifyChecksums.checked;
+        await saveMainToggleSetting(verifyChecksums, "lanTempVerifyChecksums", ["lanTempVerifyChecksums"], "保存接收时校验设置", () => {
+            plugin.config.lanTempVerifyChecksums = want;
+        }, alive => {
+            if (!alive) return;
+            showMessage(want ? "已开启接收时 SHA-256 校验：发送端提供校验和时逐文件校验" : "已关闭接收时 SHA-256 校验", 2800, "info");
+        });
     });
     createChecksums.addEventListener("change", async () => {
-        plugin.config.lanTempCreateChecksums = createChecksums.checked;
-        await saveConfig(plugin as any, plugin.config);
-        if (lanTempMainAsyncUiApplies(closed)) showMessage(createChecksums.checked ? "已开启发送时生成 SHA-256 校验和（发送前会先读取文件计算）" : "已关闭发送时生成 SHA-256 校验和", 3000, "info");
+        const want = createChecksums.checked;
+        await saveMainToggleSetting(createChecksums, "lanTempCreateChecksums", ["lanTempCreateChecksums"], "保存发送时校验设置", () => {
+            plugin.config.lanTempCreateChecksums = want;
+        }, alive => {
+            if (!alive) return;
+            showMessage(want ? "已开启发送时生成 SHA-256 校验和（发送前会先读取文件计算）" : "已关闭发送时生成 SHA-256 校验和", 3000, "info");
+        });
     });
     saveHistory.addEventListener("change", async () => {
-        plugin.config.lanTempSaveHistory = saveHistory.checked;
-        await saveConfig(plugin as any, plugin.config);
-        if (lanTempMainAsyncUiApplies(closed)) showMessage(saveHistory.checked ? "已开启保存接收历史" : "已关闭保存接收历史（已有历史仍保留，可手动清空）", 2800, "info");
+        const want = saveHistory.checked;
+        await saveMainToggleSetting(saveHistory, "lanTempSaveHistory", ["lanTempSaveHistory"], "保存接收历史设置", () => {
+            plugin.config.lanTempSaveHistory = want;
+        }, alive => {
+            if (!alive) return;
+            showMessage(want ? "已开启保存接收历史" : "已关闭保存接收历史（已有历史仍保留，可手动清空）", 2800, "info");
+        });
     });
     localSendCompat.addEventListener("change", async () => {
-        plugin.config.lanTempLocalSendCompat = localSendCompat.checked;
+        const want = localSendCompat.checked;
         let shareDisableMsg = "";
-        if (!localSendCompat.checked) {
-            // 0.6.931：关闭第三方互传兼容时，进行中的共享下载扫描也要立即取消，避免关闭后仍发布共享。
-            const disablePlan = lanTempShareFeatureDisable(!!shareScanAbort, isLanTempDownloadShareActive(), "compat");
-            if (disablePlan.cancelScan && shareScanAbort) {
-                shareScanPathChanged = true;
-                shareScanMessage = "正在取消扫描…";
-                try { shareScanAbort.abort(); } catch { /* 忽略 */ }
+        await saveMainToggleSetting(localSendCompat, "lanTempLocalSendCompat", ["lanTempLocalSendCompat"], "保存第三方互传兼容设置", () => {
+            plugin.config.lanTempLocalSendCompat = want;
+            shareDisableMsg = "";
+            if (!want) {
+                // 0.6.931：关闭第三方互传兼容时，进行中的共享下载扫描也要立即取消，避免关闭后仍发布共享。
+                const disablePlan = lanTempShareFeatureDisable(!!shareScanAbort, isLanTempDownloadShareActive(), "compat");
+                if (disablePlan.cancelScan && shareScanAbort) {
+                    shareScanPathChanged = true;
+                    shareScanMessage = "正在取消扫描…";
+                    try { shareScanAbort.abort(); } catch { /* 忽略 */ }
+                }
+                if (disablePlan.stopShare) stopLanTempDownloadShare();
+                shareDisableMsg = disablePlan.message;
+                if (disablePlan.cancelScan || disablePlan.stopShare) renderShareControls();
             }
-            if (disablePlan.stopShare) stopLanTempDownloadShare();
-            shareDisableMsg = disablePlan.message;
-            if (disablePlan.cancelScan || disablePlan.stopShare) renderShareControls();
-        }
-        await saveConfig(plugin as any, plugin.config);
-        refreshLanDiscovery();
-        if (lanTempMainAsyncUiApplies(closed)) showMessage(localSendCompat.checked ? "已开启第三方局域网互传客户端兼容（v2 HTTP/HTTPS 协议）：可组播发现并互相收发" : (shareDisableMsg || "已关闭第三方局域网互传客户端兼容（v2 HTTP/HTTPS 协议）"), 3200, "info");
+        }, alive => {
+            refreshLanDiscovery();
+            if (!alive) return;
+            showMessage(want ? "已开启第三方局域网互传客户端兼容（v2 HTTP/HTTPS 协议）：可组播发现并互相收发" : (shareDisableMsg || "已关闭第三方局域网互传客户端兼容（v2 HTTP/HTTPS 协议）"), 3200, "info");
+        });
     });
     webShare.addEventListener("change", async () => {
         const want = webShare.checked;
-        plugin.config.lanTempWebShareEnabled = want;
-        await saveConfig(plugin as any, plugin.config);
-        if (!lanTempMainAsyncUiApplies(closed)) return;
-        syncReceiveControls();
-        showMessage(want ? "已开启网页互传：浏览器访问对话框中的网页地址即可上传/下载（沿用接收 PIN 与自动接收设置）" : "已关闭网页互传：网页与 /i18n.json 返回 403", 3200, "info");
+        await saveMainToggleSetting(webShare, "lanTempWebShareEnabled", ["lanTempWebShareEnabled"], "保存网页互传设置", () => {
+            plugin.config.lanTempWebShareEnabled = want;
+        }, alive => {
+            if (!alive) return;
+            syncReceiveControls();
+            showMessage(want ? "已开启网页互传：浏览器访问对话框中的网页地址即可上传/下载（沿用接收 PIN 与自动接收设置）" : "已关闭网页互传：网页与 /i18n.json 返回 403", 3200, "info");
+        });
     });
     webShareAutoAccept.addEventListener("change", async () => {
         const want = webShareAutoAccept.checked;
-        plugin.config.lanTempWebShareAutoAccept = want;
-        await saveConfig(plugin as any, plugin.config);
-        if (!lanTempMainAsyncUiApplies(closed)) return;
-        syncWebShareControls();
-        showMessage(want ? "已开启网页互传上传自动接收：浏览器上传通过 PIN 校验后直接接收" : "已关闭网页互传上传自动接收：浏览器上传将在待确认列表等待人工确认", 3200, "info");
+        await saveMainToggleSetting(webShareAutoAccept, "lanTempWebShareAutoAccept", ["lanTempWebShareAutoAccept"], "保存网页互传上传自动接收设置", () => {
+            plugin.config.lanTempWebShareAutoAccept = want;
+        }, alive => {
+            if (!alive) return;
+            syncWebShareControls();
+            showMessage(want ? "已开启网页互传上传自动接收：浏览器上传通过 PIN 校验后直接接收" : "已关闭网页互传上传自动接收：浏览器上传将在待确认列表等待人工确认", 3200, "info");
+        });
     });
     webShareDownloadAutoAccept.addEventListener("change", async () => {
         const want = webShareDownloadAutoAccept.checked;
-        plugin.config.lanTempWebShareDownloadAutoAccept = want;
-        await saveConfig(plugin as any, plugin.config);
-        if (!lanTempMainAsyncUiApplies(closed)) return;
-        syncWebShareControls();
-        renderShareControls();
-        showMessage(want ? "已开启共享下载自动接受：浏览器/客户端请求通过 PIN 校验后直接建立下载会话" : "已关闭共享下载自动接受：下载请求需在「共享下载请求」列表手动接受或拒绝", 3200, "info");
+        await saveMainToggleSetting(webShareDownloadAutoAccept, "lanTempWebShareDownloadAutoAccept", ["lanTempWebShareDownloadAutoAccept"], "保存共享下载自动接受设置", () => {
+            plugin.config.lanTempWebShareDownloadAutoAccept = want;
+        }, alive => {
+            if (!alive) return;
+            syncWebShareControls();
+            renderShareControls();
+            showMessage(want ? "已开启共享下载自动接受：浏览器/客户端请求通过 PIN 校验后直接建立下载会话" : "已关闭共享下载自动接受：下载请求需在「共享下载请求」列表手动接受或拒绝", 3200, "info");
+        });
     });
     webReqEl.addEventListener("click", async (e) => {
         const target = e.target as HTMLElement;
@@ -4887,10 +5001,14 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         openLanTextZoomDialog(zoomText, "网页地址放大显示", plugin, {pin, watchPendingDownloads: activeDownloadShare});
     });
     autoFinish.addEventListener("change", async () => {
-        plugin.config.lanTempAutoFinish = autoFinish.checked;
-        if (!autoFinish.checked) cancelAutoFinish();
-        await saveConfig(plugin as any, plugin.config);
-        if (lanTempMainAsyncUiApplies(closed)) showMessage(autoFinish.checked ? "已开启传送完成后自动关闭窗口（3 秒倒计时）" : "已关闭传送完成后自动关闭窗口", 2500, "info");
+        const want = autoFinish.checked;
+        await saveMainToggleSetting(autoFinish, "lanTempAutoFinish", ["lanTempAutoFinish"], "保存自动关闭窗口设置", () => {
+            plugin.config.lanTempAutoFinish = want;
+            if (!want) cancelAutoFinish();
+        }, alive => {
+            if (!alive) return;
+            showMessage(want ? "已开启传送完成后自动关闭窗口（3 秒倒计时）" : "已关闭传送完成后自动关闭窗口", 2500, "info");
+        });
     });
     autoFinishCancelBtn.addEventListener("click", () => {
         cancelAutoFinish();
