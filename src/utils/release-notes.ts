@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.927",
+        title: "临时收发共享下载扫描随文件清单变更取消",
+        body: [
+            "自审问题：临时收发发送页开始共享下载扫描后，如果用户在扫描完成前移除、增加或清空文件清单，旧扫描不会取消，扫描完成后仍会按旧清单启动共享，导致已移除的文件仍可被局域网设备下载；已有共享生效时清单变化虽会停止共享，但扫描中的状态没有统一处理",
+            "实现：新增 lanTempShareSelectionChange(scanActive, shareActive) 统一给出取消扫描/停止共享动作与提示文案；临时收发对话框在文件清单变化时对进行中的共享扫描立即 abort 并标记变更原因，扫描期间清单变化不再弹出重复的取消提示，已有共享仍按原逻辑停止并刷新局域网发现",
+            "行为：共享下载扫描期间添加文件、移除文件或清空清单会立即取消旧扫描，不发布旧快照；已生效的共享在清单变化时继续停止；空闲时清单变化无动作无提示；正常取消扫描与扫描成功保持不变；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanSyncShareSelectionAbort0927ForTest 与对应 Hook（8 项：仅扫描取消扫描、仅共享停止共享、两者并存同时处理、空闲无动作、非法输入无动作、仅扫描提示、仅共享提示、并存提示同时提及两项且顺序正确），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.926",
         title: "临时收发连接测试随输入修改与关闭中止",
         body: [

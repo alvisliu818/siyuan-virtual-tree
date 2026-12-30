@@ -96,6 +96,7 @@ import {
     isLanTempSendProgressKeyFrame,
     createLanTempScanSlot,
     lanTempConnectStillApplies,
+    lanTempShareSelectionChange,
     startLanLocalSendStagedScan,
     setLanTempPendingDestinationAsync,
     startLanTempDownloadShare,
@@ -1761,6 +1762,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const shareStopBtn = q<HTMLButtonElement>("#syfe-lantemp-share-stop");
     const shareInfoEl = q<HTMLElement>("#syfe-lantemp-share-info");
     let shareScanAbort: AbortController | null = null;
+    let shareScanPathChanged = false;
     let shareScanMessage = "";
     const sendModeSelect = q<HTMLSelectElement>("#syfe-lantemp-send-mode");
     const sendModeHelpBtn = q<HTMLButtonElement>("#syfe-lantemp-send-mode-help");
@@ -2210,11 +2212,20 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     };
 
     const stopShareIfPathChanged = (): void => {
-        if (!isLanTempDownloadShareActive()) return;
-        stopLanTempDownloadShare();
-        refreshLanDiscovery();
+        // 0.6.927：不仅是已生效的共享，进行中的共享扫描也绑定当前文件清单；清单变化时立即取消旧扫描，避免移除文件后仍按旧快照发布共享。
+        const effect = lanTempShareSelectionChange(!!shareScanAbort, isLanTempDownloadShareActive());
+        if (!effect.cancelScan && !effect.stopShare) return;
+        if (effect.cancelScan && shareScanAbort) {
+            shareScanPathChanged = true;
+            shareScanMessage = "正在取消扫描…";
+            try { shareScanAbort.abort(); } catch { /* 忽略 */ }
+        }
+        if (effect.stopShare) {
+            stopLanTempDownloadShare();
+            refreshLanDiscovery();
+        }
         renderShareControls();
-        showMessage("文件列表已变更，已停止共享下载", 2500, "info");
+        if (effect.message) showMessage(effect.message, 2500, "info");
     };
 
     const dlKeyForTarget = (): string => {
@@ -3492,6 +3503,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         const scanAbort = new AbortController();
         shareScanAbort = scanAbort;
+        shareScanPathChanged = false;
         shareScanMessage = "正在扫描共享文件…";
         renderShareControls();
         try {
@@ -3510,13 +3522,14 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             showMessage(`已开始共享下载：${snap.fileCount} 个文件（${fmtSize(snap.totalBytes)}）${lanTempSendSymlinkSkipSuffix(snap)}${snap.pinRequired ? `，对端拉取需填写${lanTempWebShareHasIndependentPin(plugin) ? "网页互传独立 PIN" : "接收 PIN"}` : ""}`, 4000, "info");
         } catch (e) {
             if ((e as any)?.name === "AbortError") {
-                showMessage("已取消共享下载扫描", 3000, "info");
+                if (!closed && !shareScanPathChanged) showMessage("已取消共享下载扫描", 3000, "info");
             } else {
-                showMessage(`开始共享下载失败：${(e as Error)?.message || e}`, 5000, "error");
+                if (!closed) showMessage(`开始共享下载失败：${(e as Error)?.message || e}`, 5000, "error");
             }
         } finally {
             if (shareScanAbort === scanAbort) {
                 shareScanAbort = null;
+                shareScanPathChanged = false;
                 shareScanMessage = "";
             }
             if (!closed) renderShareControls();

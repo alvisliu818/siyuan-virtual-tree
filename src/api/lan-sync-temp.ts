@@ -24007,6 +24007,58 @@ export function lanTempConnectStillApplies(
     return !!reqCode && reqCode === norm(now.code) && norm(req.token) === norm(now.token);
 }
 
+export interface LanTempShareSelectionChange {
+    cancelScan: boolean;
+    stopShare: boolean;
+    message: string;
+}
+
+/**
+ * 0.6.927 临时收发发送清单变化时对共享下载的处理计划：
+ * 扫描进行中则取消扫描（避免把已移除/修改的旧清单发布为共享）；已有共享生效则停止共享；
+ * 两者都不存在时保持空闲，不弹提示。
+ */
+export function lanTempShareSelectionChange(scanActive: boolean, shareActive: boolean): LanTempShareSelectionChange {
+    const cancelScan = scanActive === true;
+    const stopShare = shareActive === true;
+    const message = cancelScan && stopShare
+        ? "文件列表已变更，已取消共享下载扫描，并已停止共享下载"
+        : cancelScan
+            ? "文件列表已变更，已取消共享下载扫描"
+            : stopShare
+                ? "文件列表已变更，已停止共享下载"
+                : "";
+    return {cancelScan, stopShare, message};
+}
+
+/** 0.6.927 自检：共享下载进行中文件列表变化时取消扫描/停止共享的处理计划。 */
+export function lanSyncShareSelectionAbort0927ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const scanOnly = lanTempShareSelectionChange(true, false);
+        const shareOnly = lanTempShareSelectionChange(false, true);
+        const both = lanTempShareSelectionChange(true, true);
+        const idle = lanTempShareSelectionChange(false, false);
+        const invalid = lanTempShareSelectionChange("true" as any, 1 as any);
+        add("scan_only_cancels_scan", scanOnly.cancelScan === true && scanOnly.stopShare === false, scanOnly);
+        add("share_only_stops_share", shareOnly.cancelScan === false && shareOnly.stopShare === true, shareOnly);
+        add("both_cancels_and_stops", both.cancelScan === true && both.stopShare === true, both);
+        add("idle_noop", idle.cancelScan === false && idle.stopShare === false && idle.message === "", idle);
+        add("invalid_inputs_noop", invalid.cancelScan === false && invalid.stopShare === false && invalid.message === "", invalid);
+        add("scan_only_message", scanOnly.message === "文件列表已变更，已取消共享下载扫描", scanOnly.message);
+        add("share_only_message", shareOnly.message === "文件列表已变更，已停止共享下载", shareOnly.message);
+        add("both_message_mentions_both",
+            both.message.includes("已取消共享下载扫描") && both.message.includes("已停止共享下载")
+            && both.message.indexOf("已取消共享下载扫描") < both.message.indexOf("已停止共享下载"), both.message);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.926 自检：临时收发测试连接的请求归属判定与取消信号透传。 */
 export async function lanSyncTempConnectAbort0926ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
