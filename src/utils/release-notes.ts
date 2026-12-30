@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.956",
+        title: "待处理项弹窗生命周期与加载写回门控",
+        body: [
+            "自审问题：待处理项弹窗未包装销毁标记，关闭仅依赖 close 事件递增序号；读取清单异常写回、finally 恢复加载状态与按钮、任务选项与列表渲染缺少统一的存活且已挂载门控",
+            "实现：新增 lanNeedUiApplies 与 lanNeedLoadApplies；弹窗包装 dialog.destroy 标记关闭、递增加载序号且重复销毁幂等，渲染、任务选项与错误写回按存活且已挂载门控，加载结果与成功/异常/收尾仅允许存活弹窗的最新序号写回，关闭后不再恢复按钮或重绘",
+            "行为：弹窗存活时任务切换、待处理项/对端还需/仅拉取本机变更三个标签、路径筛选、刷新与自动加载流程保持不变；关闭后迟到加载不再写 DOM 或覆盖状态；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanNeedDialogLifecycle0956ForTest 与对应 Hook（8 项：存活且挂载允许渲染、关闭/脱离/两者渲染跳过、加载存活且最新序号写回、关闭后结果不写回、旧序号不覆盖、加载收尾仅存活且最新时恢复渲染），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.955",
         title: "忽略规则弹窗生命周期与加载保存门控",
         body: [

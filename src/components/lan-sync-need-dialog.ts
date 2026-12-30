@@ -51,6 +51,31 @@ function changeClass(change: string): string {
     return "is-conflict";
 }
 
+/** 0.6.956：待处理项弹窗存活且已挂载时允许渲染或错误写回。 */
+export function lanNeedUiApplies(alive: boolean, connected: boolean): boolean {
+    return alive === true && connected === true;
+}
+
+/** 0.6.956：待处理项加载仅允许存活弹窗的最新一次请求写回。 */
+export function lanNeedLoadApplies(alive: boolean, seq: number, latestSeq: number): boolean {
+    return alive === true && seq === latestSeq;
+}
+
+/** 测试用：0.6.956 待处理项弹窗生命周期与加载写回门控（8 项）。 */
+export function lanNeedDialogLifecycle0956ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks = [
+        {name: "待处理项弹窗存活且挂载时允许渲染", pass: lanNeedUiApplies(true, true) === true},
+        {name: "待处理项弹窗关闭后渲染跳过", pass: lanNeedUiApplies(false, true) === false},
+        {name: "待处理项弹窗脱离文档后渲染跳过", pass: lanNeedUiApplies(true, false) === false},
+        {name: "待处理项弹窗关闭且脱离时渲染跳过", pass: lanNeedUiApplies(false, false) === false},
+        {name: "待处理项加载存活且最新序号时允许写回", pass: lanNeedLoadApplies(true, 3, 3) === true},
+        {name: "待处理项加载关闭后结果不写回", pass: lanNeedLoadApplies(false, 3, 3) === false},
+        {name: "待处理项加载旧序号晚到不覆盖最新结果", pass: lanNeedLoadApplies(true, 2, 3) === false},
+        {name: "待处理项加载收尾仅在存活且最新时恢复渲染", pass: lanNeedUiApplies(true, true) === true && lanNeedLoadApplies(true, 3, 3) === true && lanNeedLoadApplies(false, 3, 3) === false && lanNeedLoadApplies(true, 2, 3) === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function openLanNeedDialog(plugin: LanNeedDialogPlugin, initialTaskId?: string): Dialog {
     let tasks: LanSyncTask[] = parseLanSyncTasks(plugin.config?.lanSyncTasks);
     let currentTaskId = initialTaskId && tasks.some(t => t.id === initialTaskId) ? initialTaskId : (tasks[0]?.id || "");
@@ -109,8 +134,18 @@ export function openLanNeedDialog(plugin: LanNeedDialogPlugin, initialTaskId?: s
     const bodyEl = root.querySelector("#syfe-lanneed-body") as HTMLElement;
     const searchInput = root.querySelector("#syfe-lanneed-search") as HTMLInputElement;
     const tabButtons = Array.from(root.querySelectorAll("[data-need-tab]")) as HTMLButtonElement[];
+    let closed = false;
+    const alive = (): boolean => !closed && !!dialog.element?.isConnected;
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
+        loadSeq++;
+        originalDestroy();
+    };
 
     const renderTaskOptions = (): void => {
+        if (!lanNeedUiApplies(alive(), !!dialog.element?.isConnected)) return;
         tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
         if (!tasks.length) {
             currentTaskId = "";
@@ -130,6 +165,7 @@ export function openLanNeedDialog(plugin: LanNeedDialogPlugin, initialTaskId?: s
     };
 
     const render = (): void => {
+        if (!lanNeedUiApplies(alive(), !!dialog.element?.isConnected)) return;
         const task = tasks.find(t => t.id === currentTaskId);
         if (!task) {
             metaEl.textContent = "暂无同步任务";
@@ -242,6 +278,7 @@ export function openLanNeedDialog(plugin: LanNeedDialogPlugin, initialTaskId?: s
     };
 
     const load = async (): Promise<void> => {
+        if (!lanNeedUiApplies(alive(), !!dialog.element?.isConnected)) return;
         const seq = ++loadSeq;
         loading = true;
         render();
@@ -249,15 +286,16 @@ export function openLanNeedDialog(plugin: LanNeedDialogPlugin, initialTaskId?: s
             tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
             if (!tasks.some(t => t.id === currentTaskId)) currentTaskId = tasks[0]?.id || "";
             const loaded = currentTaskId ? await getLanSyncNeedSnapshot(plugin as any, currentTaskId) : undefined;
-            if (seq !== loadSeq) return;
+            if (!lanNeedLoadApplies(alive(), seq, loadSeq)) return;
             snapshot = loaded;
         } catch (e) {
-            if (seq !== loadSeq) return;
+            if (!lanNeedLoadApplies(alive(), seq, loadSeq)) return;
             snapshot = undefined;
+            if (!lanNeedUiApplies(alive(), !!dialog.element?.isConnected)) return;
             errEl.classList.remove("fn__none");
             errEl.textContent = `读取待处理清单失败：${(e as Error)?.message || e}`;
         } finally {
-            if (seq === loadSeq) {
+            if (lanNeedLoadApplies(alive(), seq, loadSeq)) {
                 loading = false;
                 renderTaskOptions();
                 render();
@@ -288,7 +326,6 @@ export function openLanNeedDialog(plugin: LanNeedDialogPlugin, initialTaskId?: s
     dialog.element.addEventListener("close", () => {
         loadSeq++;
     });
-
     renderTaskOptions();
     render();
     void load();
