@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.871",
+        title: "局域网同步冲突副本识别兼容隐藏点文件命名",
+        body: [
+            "自审问题：对隐藏点文件（如 .gitignore、.env.local 等最后一个点号位于开头的文件），参考同步工具会生成 .sync-conflict-时间-设备.ext 或 .env.sync-conflict-时间-设备.local 这类前缀/夹心命名；原有冲突副本发现要求 .sync-conflict- 前存在非空文件名，导致 .gitignore 的副本完全发现不了，.env.local 副本虽能发现但冲突合并文本判断只看副本扩展名 .local 而误判为非文本只能整文件覆盖",
+            "实现：parseLanSyncConflictCopySegment 与 lanSyncIsConflictCopyForOrigin 兼容点文件前缀式 .sync-conflict- 命名；sync-conflict-merge.ts 的 looksLikeConflictCopyBasename 识别点文件前缀式副本，isConflictMergeTextPath 对 .sync-conflict- 夹心/前缀副本先还原原文件名再按文本白名单判断（.gitignore、.env.local 等均可逐块合并，.png/.bin 等仍拒绝）",
+            "测试与范围：新增 lanSyncConflictSyncthingDotfile0871ForTest 与 lanSyncConflictSyncthingDotfile0871ForTestHook（8 项：发现 .gitignore 前缀式副本、发现 .env.local 夹心式副本、发现中文 .env.local 副本、文本路径还原点文件、普通文本与二进制副本区分、箭头记录解析点文件副本、判断候选是否为指定点文件副本、既有发现行为保持），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.870",
         title: "局域网同步冲突合并冲突副本缺失时可标记已处理",
         body: [

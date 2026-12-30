@@ -11261,6 +11261,7 @@ export function lanSyncIsConflictCopyForOrigin(origRel: string, candidate: strin
     const stem = dot > 0 ? base.slice(0, dot) : base;
     const ext = dot > 0 ? base.slice(dot) : "";
     if (candidate.startsWith(`${dir}${stem}（冲突副本 `) && candidate.endsWith(`）${ext}`)) return true;
+    if (dot === 0 && candidate.startsWith(`${dir}.sync-conflict-`) && candidate.endsWith(base)) return true;
     return candidate.startsWith(`${dir}${stem}.sync-conflict-`) && candidate.endsWith(ext);
 }
 
@@ -11316,9 +11317,9 @@ function parseLanSyncConflictCopySegment(segment: string): {originalName: string
         const original = `${cn[1]}${cn[3]}`;
         if (original && original !== s) return {originalName: original, naming: "chinese"};
     }
-    const st = /^(.*)\.sync-conflict-\d{8}-\d{6}-[A-Za-z0-9-]+(\.[^.]*)?$/.exec(s);
-    if (st && st[1]) {
-        const original = `${st[1]}${st[2] || ""}`;
+    const st = /^(.*)\.sync-conflict-\d{8}-\d{6}-([A-Za-z0-9-]+)(\.[^.]*)?$/.exec(s);
+    if (st) {
+        const original = `${st[1] || ""}${st[3] || ""}`;
         if (original && original !== s) return {originalName: original, naming: "syncthing"};
     }
     return null;
@@ -12481,6 +12482,62 @@ export function lanSyncConflictReadOutcome0870ForTest(): {ok: boolean; checks: A
         add("chinese_and_code_only_missing_errors_classified",
             classifyConflictPairReadFailure({ok: false, error: "文件不存在"}, ok) === "missing-original"
             && classifyConflictPairReadFailure(ok, {ok: false, error: {code: "ENOENT", message: "读取失败"}}) === "missing-copy");
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.871 自检：冲突副本识别兼容 Syncthing 对隐藏点文件/多点隐藏文件的命名形式。 */
+export function lanSyncConflictSyncthingDotfile0871ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const p1 = lanSyncFindConflictCopyPairs([".sync-conflict-20260101-120000-ABC.gitignore"]);
+        add("discovers_syncthing_dotfile_conflict",
+            p1.length === 1 && p1[0].originalRel === ".gitignore" && p1[0].copyRel === ".sync-conflict-20260101-120000-ABC.gitignore" && p1[0].kind === "file" && p1[0].naming === "syncthing",
+            {p1});
+
+        const p2 = lanSyncFindConflictCopyPairs([".env.sync-conflict-20260101-120000-ABC.local"]);
+        add("discovers_syncthing_hidden_multidot_conflict",
+            p2.length === 1 && p2[0].originalRel === ".env.local" && p2[0].naming === "syncthing",
+            {p2});
+
+        const p3 = lanSyncFindConflictCopyPairs([".env（冲突副本 2026-12-30 12-00）.local"]);
+        add("discovers_chinese_hidden_multidot_conflict",
+            p3.length === 1 && p3[0].originalRel === ".env.local" && p3[0].naming === "chinese",
+            {p3});
+
+        add("text_path_reconstructs_syncthing_dotfiles",
+            isConflictMergeTextPath(".sync-conflict-20260101-120000-ABC.gitignore") === true
+            && isConflictMergeTextPath(".env.sync-conflict-20260101-120000-ABC.local") === true);
+
+        add("text_path_keeps_normal_syncthing_text_and_rejects_binary",
+            isConflictMergeTextPath("docs/page.sync-conflict-20260101-120000-ABC.md") === true
+            && isConflictMergeTextPath("photo.sync-conflict-20260101-120000-ABC.png") === false
+            && isConflictMergeTextPath("blob.sync-conflict-20260101-120000-ABC.bin") === false);
+
+        const e1 = parseConflictCopyEntry(".gitignore → .sync-conflict-20260101-120000-ABC.gitignore");
+        const e2 = parseConflictCopyEntry(".env.local → .env.sync-conflict-20260101-120000-ABC.local");
+        add("parse_entry_dotfile_conflict_copy",
+            e1?.originalRel === ".gitignore" && e1?.copyRel === ".sync-conflict-20260101-120000-ABC.gitignore"
+            && e2?.originalRel === ".env.local" && e2?.copyRel === ".env.sync-conflict-20260101-120000-ABC.local",
+            {e1, e2});
+
+        add("is_conflict_copy_for_origin_dotfiles",
+            lanSyncIsConflictCopyForOrigin(".gitignore", ".sync-conflict-20260101-120000-ABC.gitignore") === true
+            && lanSyncIsConflictCopyForOrigin(".env.local", ".env.sync-conflict-20260101-120000-ABC.local") === true
+            && lanSyncIsConflictCopyForOrigin("notes.md", "other.sync-conflict-20260101-120000-ABC.md") === false
+            && lanSyncIsConflictCopyForOrigin(".gitignore", "other.sync-conflict-20260101-120000-ABC.gitignore") === false);
+
+        const e3 = parseConflictCopyEntry("notes/a.md → notes/a（冲突副本 2026-12-30）.md");
+        const p4 = lanSyncFindConflictCopyPairs(["notes/a（冲突副本 2026-12-30）.md", "notes/a.sync-conflict-20260101-120000-ABC.md"]);
+        add("keeps_existing_discovery_behavior",
+            e3?.originalRel === "notes/a.md" && e3?.copyRel === "notes/a（冲突副本 2026-12-30）.md"
+            && p4.length === 2 && p4.every(p => p.originalRel === "notes/a.md"),
+            {e3, p4});
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }

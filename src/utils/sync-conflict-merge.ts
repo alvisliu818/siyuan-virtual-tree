@@ -89,7 +89,8 @@ function looksLikeConflictCopyBasename(origRel: string, copyRel: string): boolea
     const stem = dot > 0 ? oBase.slice(0, dot) : oBase;
     const ext = dot > 0 ? oBase.slice(dot) : "";
     return (cBase.startsWith(`${stem}（冲突副本 `) && cBase.endsWith(`）${ext}`))
-        || (cBase.startsWith(`${stem}.sync-conflict-`) && cBase.endsWith(ext));
+        || (cBase.startsWith(`${stem}.sync-conflict-`) && cBase.endsWith(ext))
+        || (dot === 0 && cBase.startsWith(".sync-conflict-") && cBase.endsWith(oBase));
 }
 
 /** 冲突报告里的一条记录通常是 `原路径 → 冲突副本路径`（兼容 `->`）。
@@ -114,15 +115,25 @@ export function parseConflictCopyEntry(entry: string): ConflictCopyPair | null {
     return {originalRel: best.originalRel, copyRel: best.copyRel, raw};
 }
 
+function isConflictMergeTextBase(base: string): boolean {
+    return MERGE_TEXT_EXT_RE.test(base)
+        || MERGE_TEXT_BASENAME_RE.test(base)
+        || MERGE_TEXT_DOTFILE_RE.test(base);
+}
+
 /** 只对文本文件提供逐块合并；二进制冲突保留原文件，由用户手动处理。 */
 export function isConflictMergeTextPath(path: string): boolean {
     const clean = String(path ?? "").split(/[?#]/)[0].replace(/\\/g, "/").replace(/\/+$/, "");
     if (!clean) return false;
     const base = clean.slice(clean.lastIndexOf("/") + 1);
     if (!base) return false;
-    return MERGE_TEXT_EXT_RE.test(base)
-        || MERGE_TEXT_BASENAME_RE.test(base)
-        || MERGE_TEXT_DOTFILE_RE.test(base);
+    if (isConflictMergeTextBase(base)) return true;
+    // Syncthing 对无点号/隐藏点文件（如 .gitignore、.env.local）会生成 .sync-conflict-... 作为前缀或夹在中间，
+    // 还原原文件名后再按文本白名单判断，避免副本被误判成非文本。
+    const m = /^(.*)\.sync-conflict-\d{8}-\d{6}-[A-Za-z0-9-]+(\.[^.]*)?$/.exec(base);
+    if (!m) return false;
+    const original = `${m[1] || ""}${m[2] || ""}`;
+    return !!original && original !== base && isConflictMergeTextBase(original);
 }
 
 /** 内容是否含 NUL 字节（\u0000）；即便扩展名在白名单里，也应按二进制冲突处理以免逐块合并破坏字节。 */
