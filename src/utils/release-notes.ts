@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.945",
+        title: "临时接收弹窗销毁清理与异步错误门控",
+        body: [
+            "自审问题：待接收改名弹窗、风险提示弹窗与二次确认弹窗通过标题栏 X、ESC 或宿主销毁时只走显式关闭按钮清理逻辑，活动弹窗引用与类型会残留；改名弹窗 60ms 延迟聚焦定时器在销毁后仍会执行；接收历史详情弹窗关闭后，打开文件或打开所在文件夹的迟到异步失败仍会弹无法打开提示或错误提示",
+            "实现：新增 lanTempFilenameDestroyPlan、lanTempFilenameFocusApplies、lanTempSimpleDialogDestroyPlan、lanHistoryOpenFileResultAction 与 lanHistoryOpenFolderResultAction；改名弹窗包装 modal.destroy 在销毁时释放活动引用并取消聚焦定时器，延迟聚焦先判断弹窗存活；风险提示与二次确认弹窗包装 modal.destroy 按当前实例释放活动引用与类型；历史详情打开文件/文件夹在 await 后仅在弹窗存活且失败时展示对应提示",
+            "行为：经 X、ESC 或宿主直接销毁后不残留活动引用，旧弹窗销毁不会误清新弹窗引用，重新打开弹窗不复用已销毁实例；关闭后迟到的打开文件/文件夹失败提示静默，弹窗存活时原有提示与无法打开文件处理流程保持不变；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTempDialogLifecycle0945ForTest 与对应 Hook（8 项：改名弹窗销毁释放引用并取消定时器、新实例接管不清引用仍取消自身定时器、无活动引用且无定时器不误清理、改名聚焦仅存活执行、提示与确认弹窗销毁清理引用和类型、新实例接管不清新引用与类型、历史详情打开文件失败仅存活提示、打开文件夹失败仅存活提示），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.944",
         title: "临时接收文本复制关闭后静默并清理历史详情弹窗引用",
         body: [

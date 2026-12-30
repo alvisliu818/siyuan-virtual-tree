@@ -403,6 +403,65 @@ export function formatLanTempHistoryInfoRows(entry: LanTempHistoryEntry): Array<
 
 let activeHistoryInfoDialog: Dialog | null = null;
 
+/** 0.6.945：历史详情弹窗打开文件失败时仅在弹窗存活时展示无法打开提示。 */
+export function lanHistoryOpenFileResultAction(alive: boolean, ok: boolean): {showCannotOpenDialog: boolean} {
+    return {showCannotOpenDialog: alive === true && ok !== true};
+}
+
+/** 0.6.945：历史详情弹窗打开所在文件夹失败时仅在弹窗存活时提示错误。 */
+export function lanHistoryOpenFolderResultAction(alive: boolean, ok: boolean): {showError: boolean} {
+    return {showError: alive === true && ok !== true};
+}
+
+/** 0.6.945：提示/确认弹窗销毁时仅在仍为活动实例时释放引用与类型。 */
+export function lanTempSimpleDialogDestroyPlan(activeDialog: unknown, activeKind: string, modal: unknown, kind: string): {clearActive: boolean; clearKind: boolean} {
+    const clearActive = !!modal && activeDialog === modal;
+    return {clearActive, clearKind: clearActive && activeKind === kind};
+}
+
+/** 0.6.945：待接收改名弹窗销毁时释放活动引用并取消延迟聚焦定时器。 */
+export function lanTempFilenameDestroyPlan(activeDialog: unknown, modal: unknown, hasFocusTimer: boolean): {clearActive: boolean; clearTimer: boolean} {
+    return {
+        clearActive: !!modal && activeDialog === modal,
+        clearTimer: hasFocusTimer === true,
+    };
+}
+
+/** 0.6.945：延迟聚焦仅在改名弹窗仍存活时执行。 */
+export function lanTempFilenameFocusApplies(alive: boolean): boolean {
+    return alive === true;
+}
+
+/** 测试用：0.6.945 临时接收弹窗销毁清理、改名聚焦定时器与历史详情异步错误门控（8 项）。 */
+export function lanTempDialogLifecycle0945ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const modal = {};
+    const other = {};
+    const fnActive = lanTempFilenameDestroyPlan(modal, modal, true);
+    const fnOther = lanTempFilenameDestroyPlan(other, modal, true);
+    const fnNull = lanTempFilenameDestroyPlan(null, modal, false);
+    const noticeActive = lanTempSimpleDialogDestroyPlan(modal, "quickSave", modal, "quickSave");
+    const confirmActive = lanTempSimpleDialogDestroyPlan(modal, "historyClear", modal, "historyClear");
+    const noticeOther = lanTempSimpleDialogDestroyPlan(other, "sendMode", modal, "quickSave");
+    const confirmOther = lanTempSimpleDialogDestroyPlan(other, "cancelSend", modal, "historyClear");
+    const fileAliveFail = lanHistoryOpenFileResultAction(true, false);
+    const fileClosedFail = lanHistoryOpenFileResultAction(false, false);
+    const folderAliveFail = lanHistoryOpenFolderResultAction(true, false);
+    const folderClosedFail = lanHistoryOpenFolderResultAction(false, false);
+    const fileAliveOk = lanHistoryOpenFileResultAction(true, true);
+    const folderAliveOk = lanHistoryOpenFolderResultAction(true, true);
+    const checks = [
+        {name: "改名弹窗销毁计划释放活动引用并取消聚焦定时器", pass: fnActive.clearActive === true && fnActive.clearTimer === true},
+        {name: "改名弹窗已被新实例接管时不清引用但仍取消自身定时器", pass: fnOther.clearActive === false && fnOther.clearTimer === true},
+        {name: "无活动改名弹窗且无定时器时不误清理", pass: fnNull.clearActive === false && fnNull.clearTimer === false},
+        {name: "改名弹窗延迟聚焦仅在存活时执行", pass: lanTempFilenameFocusApplies(true) === true && lanTempFilenameFocusApplies(false) === false},
+        {name: "提示与确认弹窗销毁时清理活动引用和类型", pass: noticeActive.clearActive === true && noticeActive.clearKind === true && confirmActive.clearActive === true && confirmActive.clearKind === true},
+        {name: "提示与确认弹窗已被新实例接管时不清新引用与类型", pass: noticeOther.clearActive === false && noticeOther.clearKind === false && confirmOther.clearActive === false && confirmOther.clearKind === false},
+        {name: "历史详情打开文件失败仅存活时展示无法打开提示", pass: fileAliveFail.showCannotOpenDialog === true && fileClosedFail.showCannotOpenDialog === false && fileAliveOk.showCannotOpenDialog === false},
+        {name: "历史详情打开文件夹失败仅存活时提示错误", pass: folderAliveFail.showError === true && folderClosedFail.showError === false && folderAliveOk.showError === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.944：历史详情弹窗销毁时释放活动弹窗引用。 */
 export function lanHistoryInfoDestroyPlan(activeDialog: unknown, modal: unknown): {clearActive: boolean} {
     return {clearActive: !!modal && activeDialog === modal};
@@ -520,7 +579,7 @@ export function openLanTempHistoryInfoDialog(entry: LanTempHistoryEntry, opts: L
             return;
         }
         const result = await openLanTempReceiveFolderResult(filePath, true);
-        if (!result.ok) {
+        if (lanHistoryOpenFileResultAction(isAlive(), result.ok).showCannotOpenDialog) {
             openLanTempCannotOpenFileDialog(filePath, result.error, {
                 missing: result.missing,
                 entry,
@@ -533,7 +592,7 @@ export function openLanTempHistoryInfoDialog(entry: LanTempHistoryEntry, opts: L
     modal.element.querySelector("#syfe-lanhistinfo-openfolder")?.addEventListener("click", async () => {
         if (!filePath || mobile) return;
         const result = await openLanTempReceiveFolderResult(filePath);
-        if (!result.ok) showMessage(`无法打开所在文件夹：${result.error}`, 3500, "error");
+        if (lanHistoryOpenFolderResultAction(isAlive(), result.ok).showError) showMessage(`无法打开所在文件夹：${result.error}`, 3500, "error");
     });
     let cleanedUp = false;
     const cleanup = (): void => {
@@ -1040,11 +1099,20 @@ export function openLanTempNoticeDialog(kind: LanTempNoticeKind, opts?: {pinSet?
     });
     activeTempNoticeDialog = modal;
     activeTempNoticeKind = kind;
+    let cleanedUp = false;
+    const cleanup = (): void => {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        const plan = lanTempSimpleDialogDestroyPlan(activeTempNoticeDialog, activeTempNoticeKind, modal, kind);
+        if (plan.clearActive) activeTempNoticeDialog = null;
+        if (plan.clearKind) activeTempNoticeKind = "";
+    };
+    const originalDestroy = modal.destroy.bind(modal);
+    modal.destroy = () => {
+        cleanup();
+        originalDestroy();
+    };
     modal.element.querySelector("#syfe-lanqsave-close")?.addEventListener("click", () => {
-        if (activeTempNoticeDialog === modal) {
-            activeTempNoticeDialog = null;
-            activeTempNoticeKind = "";
-        }
         try { modal.destroy(); } catch { /* 忽略 */ }
     });
     return modal;
@@ -1100,11 +1168,20 @@ export function openLanTempConfirmDialog(
     });
     activeTempConfirmDialog = modal;
     activeTempConfirmKind = kind;
+    let cleanedUp = false;
+    const cleanup = (): void => {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        const plan = lanTempSimpleDialogDestroyPlan(activeTempConfirmDialog, activeTempConfirmKind, modal, kind);
+        if (plan.clearActive) activeTempConfirmDialog = null;
+        if (plan.clearKind) activeTempConfirmKind = "";
+    };
+    const originalDestroy = modal.destroy.bind(modal);
+    modal.destroy = () => {
+        cleanup();
+        originalDestroy();
+    };
     const close = (): void => {
-        if (activeTempConfirmDialog === modal) {
-            activeTempConfirmDialog = null;
-            activeTempConfirmKind = "";
-        }
         try { modal.destroy(); } catch { /* 忽略 */ }
     };
     modal.element.querySelector("#syfe-lantempconfirm-cancel")?.addEventListener("click", close);
@@ -1532,8 +1609,10 @@ export function openLanTempFileNameDialog(
     const q = <T extends HTMLElement = HTMLElement>(sel: string): T => modal.element.querySelector(sel) as T;
     const input = q<HTMLInputElement>("[data-lan-filename-input]");
     const errEl = q<HTMLElement>("[data-lan-filename-err]");
+    let closed = false;
+    let focusTimer: number | null = null;
+    const isAlive = (): boolean => !closed && activeTempFileNameDialog === modal && modal.element.isConnected;
     const close = (): void => {
-        if (activeTempFileNameDialog === modal) activeTempFileNameDialog = null;
         try { modal.destroy(); } catch { /* 忽略 */ }
     };
     const showErr = (msg: string): void => {
@@ -1561,12 +1640,28 @@ export function openLanTempFileNameDialog(
             apply();
         }
     });
-    window.setTimeout(() => {
+    focusTimer = window.setTimeout(() => {
+        if (!lanTempFilenameFocusApplies(isAlive())) return;
         try {
             input.focus();
             input.select();
         } catch { /* 忽略 */ }
     }, 60);
+    let cleanedUp = false;
+    const cleanup = (): void => {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        const plan = lanTempFilenameDestroyPlan(activeTempFileNameDialog, modal, focusTimer !== null);
+        closed = true;
+        if (plan.clearActive) activeTempFileNameDialog = null;
+        if (plan.clearTimer && focusTimer !== null) window.clearTimeout(focusTimer);
+        focusTimer = null;
+    };
+    const originalDestroy = modal.destroy.bind(modal);
+    modal.destroy = () => {
+        cleanup();
+        originalDestroy();
+    };
     return modal;
 }
 
