@@ -967,6 +967,38 @@ export function lanTempOpenFileResultApplies(activeModal: unknown, modal: unknow
     return !!modal && activeModal === modal;
 }
 
+/** 0.6.980 主临时传送弹窗发送模式保存计划：成功后采用新模式并在切到单设备时清后台任务，失败回滚原模式；仅存活时刷新界面与提示，仅允许时重置忙碌。 */
+export function lanTempSendModeSavePlan(prev: "single" | "multiple", next: "single" | "multiple", saved: boolean, closed: boolean): {mode: "single" | "multiple"; clearJobs: boolean; refreshUi: boolean; showSwitched: boolean; showError: boolean; resetBusy: boolean} {
+    const live = closed !== true;
+    if (saved === true) {
+        return {mode: next, clearJobs: next === "single", refreshUi: live, showSwitched: live, showError: false, resetBusy: live};
+    }
+    return {mode: prev, clearJobs: false, refreshUi: live, showSwitched: false, showError: live, resetBusy: live};
+}
+
+/** 测试用：0.6.980 主临时传送弹窗发送模式切换保存失败回滚与防重（8 项）。 */
+export function lanTempSendModeSave0980ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const okMulti = lanTempSendModeSavePlan("single", "multiple", true, false);
+    const okSingle = lanTempSendModeSavePlan("multiple", "single", true, false);
+    const failMulti = lanTempSendModeSavePlan("single", "multiple", false, false);
+    const failSingle = lanTempSendModeSavePlan("multiple", "single", false, false);
+    const closedOk = lanTempSendModeSavePlan("single", "multiple", true, true);
+    const closedFail = lanTempSendModeSavePlan("single", "multiple", false, true);
+    const closedOkSingle = lanTempSendModeSavePlan("multiple", "single", true, true);
+    const closedFailSingle = lanTempSendModeSavePlan("multiple", "single", false, true);
+    const checks = [
+        {name: "存活保存成功切多设备采用新模式刷新并提示且不清任务", pass: okMulti.mode === "multiple" && okMulti.clearJobs === false && okMulti.refreshUi === true && okMulti.showSwitched === true && okMulti.showError === false && okMulti.resetBusy === true},
+        {name: "存活保存成功切单设备清除后台任务并刷新提示", pass: okSingle.mode === "single" && okSingle.clearJobs === true && okSingle.refreshUi === true && okSingle.showSwitched === true && okSingle.showError === false},
+        {name: "存活保存失败回滚原模式不清任务不提示成功", pass: failMulti.mode === "single" && failMulti.clearJobs === false && failMulti.showSwitched === false && failMulti.refreshUi === true},
+        {name: "存活保存失败提示错误并重置忙碌", pass: failMulti.showError === true && failMulti.resetBusy === true && failSingle.showError === true && failSingle.resetBusy === true},
+        {name: "切单设备保存失败回滚多设备且不清后台任务", pass: failSingle.mode === "multiple" && failSingle.clearJobs === false && failSingle.showSwitched === false},
+        {name: "关闭后保存成功采用新模式但不刷新不提示不重置", pass: closedOk.mode === "multiple" && closedOk.refreshUi === false && closedOk.showSwitched === false && closedOk.resetBusy === false},
+        {name: "关闭后保存失败仍回滚原模式且静默", pass: closedFail.mode === "single" && closedFail.showError === false && closedFail.refreshUi === false && closedFail.resetBusy === false},
+        {name: "关闭后切单设备保存结果不刷新不提示且任务按结果处理", pass: closedOkSingle.clearJobs === true && closedOkSingle.refreshUi === false && closedOkSingle.showSwitched === false && closedFailSingle.mode === "multiple" && closedFailSingle.clearJobs === false && closedFailSingle.showError === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.979 主临时传送弹窗路径选择结果计划：关闭或选择进行中忽略；存活且非失败时应用选中的路径；失败仅存活提示；仅存活允许时重置忙碌。 */
 export function lanTempPickPathsPlan(closed: boolean, busy: boolean, count: number, failed: boolean): {allow: boolean; applyPaths: boolean; showError: boolean; resetBusy: boolean} {
     const allow = closed !== true && busy !== true;
@@ -5909,24 +5941,41 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     sendModeHelpBtn.addEventListener("click", () => {
         openLanTempNoticeDialog("sendMode");
     });
+    let sendModeSaving = false;
     sendModeSelect.addEventListener("change", async () => {
+        const prevMode = sendMode;
         const next = normalizeLanTempSendMode(sendModeSelect.value);
-        if (next === sendMode) return;
-        if (next === "single") {
-            const cleared = clearLanTempOutgoingJobs();
-            if (cleared > 0) showMessage(`已切换为单设备发送，已取消并清除 ${cleared} 个后台发送任务`, 3000, "info");
+        if (next === prevMode) return;
+        if (!lanTempMainSettingSaveGate(closed, sendModeSaving)) {
+            if (!closed) sendModeSelect.value = prevMode;
+            return;
         }
+        sendModeSaving = true;
         sendMode = next;
-        plugin.config.lanTempSendMode = sendMode;
+        plugin.config.lanTempSendMode = next;
+        let saved = false;
+        let saveErr: any = null;
         try {
             await saveConfig(plugin as any, plugin.config);
+            saved = true;
         } catch (e) {
-            if (lanTempMainAsyncUiApplies(closed)) showMessage(`保存发送模式失败：${(e as Error)?.message || e}`, 4000, "error");
+            saveErr = e;
         }
-        if (!lanTempMainAsyncUiApplies(closed)) return;
-        lastJobsHtml = "";
-        syncSendModeControls();
-        showMessage(sendMode === "multiple" ? "已切换为多设备发送（1:n 后台并行）" : "已切换为单设备发送（1:1 前台）", 2500, "info");
+        const plan = lanTempSendModeSavePlan(prevMode, next, saved, closed);
+        sendMode = plan.mode;
+        plugin.config.lanTempSendMode = plan.mode;
+        if (plan.clearJobs) {
+            const cleared = clearLanTempOutgoingJobs();
+            if (cleared > 0 && plan.showSwitched) showMessage(`已切换为单设备发送，已取消并清除 ${cleared} 个后台发送任务`, 3000, "info");
+        }
+        if (plan.refreshUi) {
+            lastJobsHtml = "";
+            sendModeSelect.value = plan.mode;
+            syncSendModeControls();
+        }
+        if (plan.showError) showMessage(`保存发送模式失败：${(saveErr as Error)?.message || saveErr}`, 4000, "error");
+        if (plan.showSwitched) showMessage(plan.mode === "multiple" ? "已切换为多设备发送（1:n 后台并行）" : "已切换为单设备发送（1:1 前台）", 2500, "info");
+        if (plan.resetBusy) sendModeSaving = false;
     });
     jobsClearBtn.addEventListener("click", () => {
         const n = clearFinishedLanTempOutgoingJobs();
