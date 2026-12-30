@@ -13609,6 +13609,45 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.898 自检：文件夹扫描跳过符号链接时回调报告（文件/目录/嵌套/大写标记），普通文件与目录照常收集。 */
+export async function lanSyncSendSymlinkReport0898ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const tree: Record<string, any[]> = {
+            "/root": [
+                {name: "real.txt", isDir: false, size: 3, mtimeMs: 1},
+                {name: "realDir", isDir: true},
+                {name: "linkFile", isDir: false, isSymlink: true},
+                {name: "linkDir", isDir: true, IsSymlink: true},
+            ],
+            "/root/realDir": [
+                {name: "nested.txt", isDir: false, size: 2, mtimeMs: 2},
+                {name: "nestedLink", isDir: false, isSymlink: true},
+            ],
+            "/root/linkDir": [{name: "secret.txt", isDir: false, size: 9, mtimeMs: 9}],
+        };
+        const files: Array<{rel: string; path: string; size: number; mtimeMs: number}> = [];
+        const dirs: string[] = [];
+        const links: Array<{rel: string; isDir: boolean}> = [];
+        const readDirs: string[] = [];
+        await walkLanSendFiles("/root", "", files, undefined, undefined, async (d: string) => { readDirs.push(d); return (tree[d] || []) as DirEntry[]; }, dirs, undefined, (rel, isDir) => { links.push({rel, isDir}); });
+        add("normal_files_collected", JSON.stringify(files.map(f => f.rel).sort()) === JSON.stringify(["real.txt", "realDir/nested.txt"]), files.map(f => f.rel));
+        add("normal_dirs_collected", JSON.stringify(dirs) === JSON.stringify(["realDir"]), dirs);
+        add("root_file_symlink_reported", links.some(l => l.rel === "linkFile" && l.isDir === false));
+        add("root_dir_symlink_reported", links.some(l => l.rel === "linkDir" && l.isDir === true));
+        add("nested_symlink_reported", links.some(l => l.rel === "realDir/nestedLink" && l.isDir === false));
+        add("symlink_dir_not_traversed", !readDirs.includes("/root/linkDir") && !files.some(f => f.rel.includes("secret")), readDirs);
+        add("total_symlink_reports_three", links.length === 3, links);
+        add("uppercase_mark_not_collected", !files.some(f => f.rel.includes("linkDir")) && !dirs.some(d => d.includes("linkDir")));
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.897 自检：临时传送发送扫描入口与子项符号链接判定（字段与 Dirent 方法）。 */
 export async function lanSyncTempSendSymlink0897ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -19051,6 +19090,7 @@ export async function walkLanSendFiles(
     reader: (dir: string) => Promise<DirEntry[]> = readDir,
     outDirs?: string[],
     signal?: AbortSignal,
+    onSymlink?: (rel: string, isDir: boolean) => void,
 ): Promise<void> {
     const walk = async (curDir: string, curRelPrefix: string): Promise<boolean> => {
         throwIfLanSendAborted(signal);
@@ -19063,11 +19103,15 @@ export async function walkLanSendFiles(
         }
         for (const e of entries || []) {
             throwIfLanSendAborted(signal);
-            // 0.6.889：不跟随符号链接/目录联接，避免把目录外的文件发出去或因循环链接无限递归
-            if (lanSendEntryIsSymlink(e)) continue;
             if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
             const childPath = joinPath(curDir, e.name);
             const childRel = cleanSendRel(curRelPrefix ? `${curRelPrefix}/${e.name}` : e.name);
+            // 0.6.889：不跟随符号链接/目录联接，避免把目录外的文件发出去或因循环链接无限递归
+            // 0.6.898：跳过时回调告知调用方，把符号链接计入跳过清单，不再静默消失
+            if (lanSendEntryIsSymlink(e)) {
+                try { onSymlink?.(childRel, !!e.isDir); } catch { /* 回调异常不影响扫描 */ }
+                continue;
+            }
             if (e.isDir) {
                 const ok = await walk(childPath, childRel);
                 if (ok) outDirs?.push(childRel);
@@ -19242,6 +19286,7 @@ export async function lanSendLocalPath(
     const files: Array<{rel: string; path: string; size: number; mtimeMs: number}> = [];
     const dirs: string[] = [];
     const scanErrors: string[] = [];
+    const symlinkSkips: string[] = [];
     if (kind === "file") {
         const parent = dirname(src);
         const hit = (await readDir(parent)).find(e => e.name === base);
@@ -19251,7 +19296,9 @@ export async function lanSendLocalPath(
             onProgress?.({message: `正在扫描本地文件… ${n} 个`, current: 0, total: 0, bytesDone: 0, bytesTotal: 0});
         }, (rel, reason) => {
             scanErrors.push(`${rel === "." ? "根目录" : rel}: 目录无法读取(${reason})`);
-        }, undefined, dirs, signal);
+        }, undefined, dirs, signal, (rel, isDir) => {
+            symlinkSkips.push(`${rel}: 符号链接已跳过${isDir ? "（文件夹）" : ""}`);
+        });
     }
     throwIfLanSendAborted(signal);
     if (!files.length && (kind !== "dir" || (scanErrors.length && !dirs.length))) {
@@ -19305,7 +19352,7 @@ export async function lanSendLocalPath(
     let bytesDone = 0;
     const sent: string[] = [];
     const folders: string[] = [];
-    const skipped: string[] = [...scanErrors];
+    const skipped: string[] = [...scanErrors, ...symlinkSkips];
 
     for (let i = 0; i < files.length; i++) {
         throwIfLanSendAborted(signal);

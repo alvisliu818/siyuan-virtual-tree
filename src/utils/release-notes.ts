@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.898",
+        title: "主动发送文件夹跳过符号链接时计入跳过清单",
+        body: [
+            "自审问题：主动发送文件夹时符号链接被静默跳过，发送结果与对话框中看不到跳过数量；只含符号链接的文件夹还会被当作纯空文件夹创建空目录并提示成功",
+            "实现：walkLanSendFiles 新增可选 onSymlink(rel, isDir) 回调，跳过符号链接时报告给调用方且回调异常不影响扫描；lanSendLocalPath 收集符号链接跳过项（区分文件夹）并合入 skipped 清单，发送结果与对话框会显示跳过数量与明细",
+            "界面与文档：发送对话框路径提示明确「文件夹内符号链接会跳过并计入跳过清单，直接选择的符号链接不支持发送」",
+            "测试与范围：新增 lanSyncSendSymlinkReport0898ForTest 与 lanSyncSendSymlinkReport0898ForTestHook（8 项：普通文件收集、普通目录收集、根文件链接报告、根目录链接报告、嵌套链接报告、链接目录不递归、共报告三项、大写标记不收集），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.897",
         title: "临时传送发送扫描拒绝符号链接入口与子项",
         body: [

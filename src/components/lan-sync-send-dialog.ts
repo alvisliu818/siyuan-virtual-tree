@@ -75,7 +75,7 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
             <button class="b3-button b3-button--outline" id="syfe-lansend-pick-file">选择文件…</button>
             <button class="b3-button b3-button--outline" id="syfe-lansend-pick-dir">选择文件夹…</button>
         </div>
-        <div class="syfe-lansend__hint">文件夹会保留目录结构与空文件夹；符号链接会跳过。单文件上限 200MB。</div>
+        <div class="syfe-lansend__hint">文件夹会保留目录结构与空文件夹；文件夹内符号链接会跳过并计入跳过清单，直接选择的符号链接不支持发送。单文件上限 200MB。</div>
     </div>
     <div class="syfe-lansend__sec">
         <div class="syfe-lansend__label">对端子目录（留空 = 共享根）</div>
