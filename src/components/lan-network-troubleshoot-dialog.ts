@@ -148,6 +148,49 @@ export function lanNicDialogLifecycle0940ForTest(): {ok: boolean; checks: Array<
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.941：传输调试弹窗异步渲染结果仅在令牌最新且弹窗存活时写回。 */
+export function lanDebugAsyncApplies(token: number, latestToken: number, alive: boolean): boolean {
+    return Number.isInteger(token) && Number.isInteger(latestToken) && token === latestToken && alive === true;
+}
+
+/** 0.6.941：传输调试弹窗销毁时作废安全页异步渲染并释放活动弹窗引用。 */
+export function lanDebugDialogDestroyPlan(activeDialog: unknown, modal: unknown): {invalidateAsync: boolean; clearActive: boolean} {
+    return {
+        invalidateAsync: true,
+        clearActive: !!modal && activeDialog === modal,
+    };
+}
+
+/** 0.6.941：复制结果仅在弹窗存活时提示成功或错误，关闭后静默忽略。 */
+export function lanDebugCopyResultAction(alive: boolean, ok: boolean): {showSuccess: boolean; showErr: boolean} {
+    const live = alive === true;
+    return {showSuccess: live && ok === true, showErr: live && ok !== true};
+}
+
+/** 测试用：0.6.941 传输调试弹窗销毁清理、异步令牌与复制结果门控（8 项）。 */
+export function lanDebugDialogLifecycle0941ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const modal = {};
+    const other = {};
+    const pActive = lanDebugDialogDestroyPlan(modal, modal);
+    const pOther = lanDebugDialogDestroyPlan(other, modal);
+    const pNull = lanDebugDialogDestroyPlan(null, modal);
+    const okAlive = lanDebugCopyResultAction(true, true);
+    const okClosed = lanDebugCopyResultAction(false, true);
+    const failAlive = lanDebugCopyResultAction(true, false);
+    const failClosed = lanDebugCopyResultAction(false, false);
+    const checks = [
+        {name: "当前令牌且弹窗存活应写回", pass: lanDebugAsyncApplies(4, 4, true) === true},
+        {name: "过期令牌不得写回", pass: lanDebugAsyncApplies(3, 4, true) === false},
+        {name: "弹窗销毁后不得写回", pass: lanDebugAsyncApplies(4, 4, false) === false},
+        {name: "非法令牌不得写回", pass: lanDebugAsyncApplies(NaN, NaN, true) === false && lanDebugAsyncApplies(1.5, 1.5, true) === false},
+        {name: "当前弹窗销毁计划释放活动引用并作废异步", pass: pActive.invalidateAsync === true && pActive.clearActive === true},
+        {name: "新弹窗已接管时不清活动引用但仍作废异步", pass: pOther.invalidateAsync === true && pOther.clearActive === false},
+        {name: "无活动引用时不清理", pass: pNull.invalidateAsync === true && pNull.clearActive === false},
+        {name: "复制结果存活时提示成功或错误且关闭后静默", pass: okAlive.showSuccess && !okAlive.showErr && okClosed.showSuccess === false && okClosed.showErr === false && failAlive.showErr && !failAlive.showSuccess && failClosed.showSuccess === false && failClosed.showErr === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /* ===================== 本机网络接口（LocalSend NetworkInterfacesPage） ===================== */
 
 function nicFilterModeOf(whitelist: string[], blacklist: string[]): "none" | "whitelist" | "blacklist" {
@@ -1065,6 +1108,9 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
     });
     activeTransferDebugDialog = modal;
     modal.element.classList.add("syfe-landebug-dialog");
+    let mountAlive = true;
+    let securityRenderToken = 0;
+    const isAlive = (): boolean => mountAlive && modal.element.isConnected;
     const q = <T extends HTMLElement = HTMLElement>(sel: string): T => modal.element.querySelector(sel) as T;
     const root = q<HTMLElement>("[data-lan-debug-dialog]");
     const httpPanel = q<HTMLElement>('[data-lan-debug-panel="http"]');
@@ -1089,15 +1135,21 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
     const dbgCopyBtn = q<HTMLButtonElement>("[data-landbg-copy]");
     const dbgClearBtn = q<HTMLButtonElement>("[data-landbg-clear]");
     const dbgCopyCacheBtn = q<HTMLButtonElement>("[data-landbg-copy-cache]");
-    const showErr = (msg: string): void => { errEl.textContent = msg; errEl.hidden = !msg; };
+    const showErr = (msg: string): void => {
+        if (!isAlive()) return;
+        errEl.textContent = msg;
+        errEl.hidden = !msg;
+    };
 
     const copyText = async (text: string, okMsg: string): Promise<void> => {
         showErr("");
         try {
             await navigator.clipboard.writeText(text);
-            showMessage(okMsg, 2000, "info");
+            const action = lanDebugCopyResultAction(isAlive(), true);
+            if (action.showSuccess) showMessage(okMsg, 2000, "info");
         } catch (e) {
-            showErr(`复制失败：${(e as Error)?.message || e}`);
+            const action = lanDebugCopyResultAction(isAlive(), false);
+            if (action.showErr) showErr(`复制失败：${(e as Error)?.message || e}`);
         }
     };
 
@@ -1117,15 +1169,15 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
             : `<div class="syfe-lanhttp__empty" data-lanhttp-empty="1">${total === 0 ? "暂无 HTTP 请求日志。触发一次局域网收发、互传探测或网页互传请求后会显示在这里。" : "没有符合当前筛选条件的 HTTP 日志。"}</div>`;
     };
 
-    let securityRenderToken = 0;
     let lastSecurityDetails: ReturnType<typeof getLocalSendIdentityDetails> = null;
     const renderSecurity = async (): Promise<void> => {
+        if (!isAlive()) return;
         const token = ++securityRenderToken;
         const pendingValidation = pendingCustomCert && pendingCustomKey
             ? validateCustomLocalSendIdentity(pendingCustomCert.bytes, pendingCustomKey.bytes)
             : null;
         const details = await getLocalSendIdentityDetailsAsync(plugin);
-        if (token !== securityRenderToken || !secBody.isConnected) return;
+        if (!lanDebugAsyncApplies(token, securityRenderToken, isAlive())) return;
         lastSecurityDetails = details;
         secBody.innerHTML = lanDebugSecurityBodyHtml(plugin, resetArmed, {
             certName: pendingCustomCert?.name || "",
@@ -1160,9 +1212,10 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
                 if (!file) return;
                 showErr("");
                 void readFileBytes(file).then(bytes => {
+                    if (!isAlive()) return;
                     if (kind === "key") pendingCustomKey = {name: file.name || "私钥", bytes};
                     else pendingCustomCert = {name: file.name || "证书", bytes};
-                    if (modal.element?.isConnected) void renderSecurity();
+                    void renderSecurity();
                 }).catch((e: any) => {
                     showErr(`读取${kind === "key" ? "私钥" : "证书"}文件失败：${String(e?.message || e)}`);
                 });
@@ -1178,7 +1231,8 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
                 const res = await applyCustomLocalSendIdentity(plugin, pendingCustomCert.bytes, pendingCustomKey.bytes);
                 if (!res.ok) {
                     applyingCustomCert = false;
-                    if (modal.element?.isConnected) void renderSecurity();
+                    if (!isAlive()) return;
+                    void renderSecurity();
                     showErr(`应用自定义证书失败：${res.error || "未知错误"}`);
                     showMessage("应用自定义证书失败", 3200, "error");
                     return;
@@ -1187,14 +1241,15 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
                 applyingCustomCert = false;
                 if (side.rolledBack) {
                     // 新证书未被实际生效（加载失败/服务端回退/旁路启动失败），已恢复上一份证书身份；保留已选文件便于重新尝试。
-                    if (modal.element?.isConnected) void renderSecurity();
+                    if (!isAlive()) return;
+                    void renderSecurity();
                     showErr(side.error || "自定义证书未能生效，已恢复原证书身份");
                     showMessage("自定义证书未生效，已恢复原证书身份", 3800, "error");
                     return;
                 }
                 pendingCustomCert = null;
                 pendingCustomKey = null;
-                if (!modal.element?.isConnected) return;
+                if (!isAlive()) return;
                 void renderSecurity();
                 if (side.error) {
                     showErr(`自定义证书已应用，但 HTTPS 旁路重启失败：${side.error}`);
@@ -1222,13 +1277,14 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
                 resetBtn.disabled = true;
                 const res = await resetLocalSendIdentity(plugin);
                 if (!res.ok) {
+                    if (!isAlive()) return;
                     void renderSecurity();
                     showErr(`重置证书身份失败：${res.error || "未知错误"}`);
                     showMessage("重置证书身份失败", 3200, "error");
                     return;
                 }
                 const side = await restartLocalSendHttpsServer(plugin as any);
-                if (!modal.element?.isConnected) return;
+                if (!isAlive()) return;
                 void renderSecurity();
                 if (side.error) {
                     showErr(`证书身份已重置，但 HTTPS 旁路重启失败：${side.error}`);
@@ -1364,6 +1420,20 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
         if (activeTransferDebugDialog === modal) activeTransferDebugDialog = null;
         try { modal.destroy(); } catch { /* 忽略 */ }
     });
+    let cleanedUp = false;
+    const cleanup = (): void => {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        const plan = lanDebugDialogDestroyPlan(activeTransferDebugDialog, modal);
+        mountAlive = false;
+        if (plan.invalidateAsync) securityRenderToken += 1;
+        if (plan.clearActive) activeTransferDebugDialog = null;
+    };
+    const originalDestroy = modal.destroy.bind(modal);
+    modal.destroy = () => {
+        cleanup();
+        originalDestroy();
+    };
     if (activeTab === "security") void renderSecurity();
     else if (activeTab === "discovery") renderDiscovery();
     else renderHttp();

@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.941",
+        title: "传输调试弹窗销毁时清理引用并忽略关闭后异步结果",
+        body: [
+            "自审问题：传输调试弹窗通过标题栏 X、ESC 或宿主直接销毁时未清空活动弹窗引用，下次打开仍会对已销毁实例再次 destroy；复制日志/缓存 await 剪贴板后关闭仍会弹成功提示或把失败写入已销毁错误区；安全页导入文件读取及自定义证书应用、回滚、恢复身份等异步返回在关闭后仍弹错误或成功提示，安全页异步渲染也未在销毁时作废在途令牌",
+            "实现：新增 lanDebugAsyncApplies、lanDebugDialogDestroyPlan 与 lanDebugCopyResultAction；包装 modal.destroy 在销毁时释放活动弹窗引用并递增安全页渲染令牌；showErr 增加弹窗存活守卫；renderSecurity、文件读取与复制提示均按存活状态门控；自定义证书应用/恢复的失败、回滚与成功提示在弹窗关闭后静默忽略，但证书应用、恢复与 HTTPS 旁路重启后台流程继续完成",
+            "行为：关闭传输调试弹窗后迟到的复制提示、文件读取结果、安全页渲染和证书应用/重置提示不再写已销毁界面或弹出；已保存的证书操作仍正常完成；重新打开调试弹窗不复用已销毁实例引用；HTTP 日志、发现日志缓存与证书身份面板正常行为保持不变；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanDebugDialogLifecycle0941ForTest 与对应 Hook（8 项：当前令牌存活写回、过期令牌拒绝、销毁后拒绝、非法令牌拒绝、当前弹窗销毁清理引用并作废异步、新弹窗接管保留引用、无活动引用计划、复制结果存活提示且关闭后静默），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.940",
         title: "本机网络接口弹窗销毁时清理引用并防止重复保存",
         body: [
