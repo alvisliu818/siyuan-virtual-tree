@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.929",
+        title: "发送对话框销毁时中止发送并作废测试连接",
+        body: [
+            "自审问题：发送文件/文件夹到局域网设备对话框只用自定义「关闭」按钮拦截发送中的关闭，并在该按钮里作废测试连接；用户点击对话框右上角关闭图标或通过标签页关闭等其他路径销毁对话框时不会中止正在进行的发送与在途测试连接，后台可能继续发送或旧探测完成后继续弹提示",
+            "实现：新增导出 lanSendDialogTeardown(sendAbort, pingState) 统一执行取消正在进行的发送与作废测试连接的幂等清理；发送对话框创建时注册 destroyCallback，覆盖右上角关闭、标签页关闭等任意销毁路径；自定义关闭按钮在发送中仍保留原提示与阻止关闭行为",
+            "行为：对话框销毁时处于发送中立即触发取消信号让发送流程尽快结束并清理下层请求，测试连接在途时立即中止并恢复不向已销毁对话框写回；空闲销毁无额外动作；重复销毁清理保持幂等；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanSyncDialogDestroyAbort0929ForTest 与对应 Hook（8 项：中止活动发送并报告、已中止发送不重复报告、空发送参数安全、活动测试连接作废并中止控制器、空闲测试连接不报告、发送与测试连接同时活动时一并清理、重复清理幂等、发送 abort 抛出异常仍作废测试连接），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.928",
         title: "临时收发共享下载请求随目标切换与关闭中止",
         body: [

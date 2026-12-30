@@ -4,7 +4,7 @@
 // 整个文件夹一次性推到对端共享根。对端沿用 /api/lan-sync/write,无需新接口。
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
-import {LanSyncTask, isLanSendCancelledError, lanPing, lanSendLocalPath, parseLanSyncTasks, resetLanSendRootSelect, lanSendPingStillApplies, createLanSendPingState, lanSendPingStart, lanSendPingBindAbort, lanSendPingInvalidate, lanSendPingFinish, formatLanSendResultSummary, applyLanSendBusyState} from "../api/lan-sync";
+import {LanSyncTask, isLanSendCancelledError, lanPing, lanSendLocalPath, parseLanSyncTasks, resetLanSendRootSelect, lanSendPingStillApplies, createLanSendPingState, lanSendPingStart, lanSendPingBindAbort, lanSendPingInvalidate, lanSendPingFinish, lanSendDialogTeardown, formatLanSendResultSummary, applyLanSendBusyState} from "../api/lan-sync";
 import {showOpenDialog} from "../utils/open-dialog";
 import {attachDialogHost} from "../tabs/dialog-host-tab";
 
@@ -42,9 +42,14 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
         `<option value="${esc(t.id)}">${esc(t.name || t.id)} · ${esc(t.remoteUrl)} / ${esc(t.remoteRootId)}</option>`,
     ).join("");
 
+    // 0.6.929：销毁回调覆盖右上角关闭、标签页关闭等非自定义关闭按钮路径。
+    let destroyTeardown: (() => void) | null = null;
     const dialog = new Dialog({
         title: "发送文件 / 文件夹到局域网设备",
         width: "600px",
+        destroyCallback: () => {
+            try { destroyTeardown?.(); } catch { /* 忽略 */ }
+        },
         content: `
 <div class="b3-dialog__content syfe-lansend">
     <div class="syfe-lansend__sec">
@@ -116,6 +121,9 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
     let sendAbort: AbortController | null = null;
     // 0.6.906/0.6.908：测试连接请求序号与在途状态；地址/令牌变化后旧请求作废并立即恢复按钮，可马上重新测试新目标。
     const pingState = createLanSendPingState();
+    destroyTeardown = (): void => {
+        lanSendDialogTeardown(sendAbort, pingState);
+    };
     const unlockPingButton = (): void => {
         pingBtn.textContent = "测试连接";
         pingBtn.disabled = busy;

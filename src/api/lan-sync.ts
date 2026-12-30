@@ -20336,6 +20336,100 @@ export function lanTaskEditPingStillApplies(
     return lanSendPingStillApplies(req, now);
 }
 
+export interface LanSendDialogTeardownResult {
+    abortedSend: boolean;
+    invalidatedPing: boolean;
+}
+
+/**
+ * 0.6.929 发送对话框销毁（右上角关闭、标签页关闭等任意路径）时的统一清理：
+ * 中止正在进行的发送并作废在途测试连接，避免关闭后后台继续发送或旧探测回写。
+ */
+export function lanSendDialogTeardown(
+    sendAbort: AbortController | null | undefined,
+    pingState: LanSendPingState | null | undefined,
+): LanSendDialogTeardownResult {
+    let abortedSend = false;
+    if (sendAbort && !sendAbort.signal.aborted) {
+        try {
+            sendAbort.abort();
+            abortedSend = true;
+        } catch { /* 忽略 */ }
+    }
+    let invalidatedPing = false;
+    if (pingState) {
+        try {
+            invalidatedPing = lanSendPingInvalidate(pingState);
+        } catch { /* 忽略 */ }
+    }
+    return {abortedSend, invalidatedPing};
+}
+
+/** 0.6.929 自检：发送对话框销毁时中止发送与作废测试连接的清理行为。 */
+export function lanSyncDialogDestroyAbort0929ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const c1 = new AbortController();
+        const r1 = lanSendDialogTeardown(c1, null);
+        add("aborts_active_send_and_reports_true", r1.abortedSend === true && c1.signal.aborted === true && r1.invalidatedPing === false, r1);
+
+        const c2 = new AbortController();
+        c2.abort();
+        const r2 = lanSendDialogTeardown(c2, null);
+        add("already_aborted_send_not_reported", r2.abortedSend === false && c2.signal.aborted === true, r2);
+
+        const r3 = lanSendDialogTeardown(null, null);
+        add("null_send_safe", r3.abortedSend === false && r3.invalidatedPing === false, r3);
+
+        const ps4 = createLanSendPingState();
+        const seq4 = lanSendPingStart(ps4);
+        const pc4 = new AbortController();
+        lanSendPingBindAbort(ps4, seq4 as number, pc4);
+        const r4 = lanSendDialogTeardown(null, ps4);
+        add("active_ping_invalidated_and_controller_aborted",
+            r4.invalidatedPing === true && ps4.activeSeq === 0 && ps4.abortController === null && pc4.signal.aborted === true, r4);
+
+        const ps5 = createLanSendPingState();
+        const r5 = lanSendDialogTeardown(null, ps5);
+        add("idle_ping_not_reported", r5.invalidatedPing === false && ps5.activeSeq === 0, r5);
+
+        const c6 = new AbortController();
+        const ps6 = createLanSendPingState();
+        const seq6 = lanSendPingStart(ps6);
+        const pc6 = new AbortController();
+        lanSendPingBindAbort(ps6, seq6 as number, pc6);
+        const r6 = lanSendDialogTeardown(c6, ps6);
+        add("both_active_aborts_send_and_ping",
+            r6.abortedSend === true && r6.invalidatedPing === true && c6.signal.aborted === true && pc6.signal.aborted === true, r6);
+
+        const c7 = new AbortController();
+        const ps7 = createLanSendPingState();
+        const seq7 = lanSendPingStart(ps7);
+        const pc7 = new AbortController();
+        lanSendPingBindAbort(ps7, seq7 as number, pc7);
+        const r7a = lanSendDialogTeardown(c7, ps7);
+        const r7b = lanSendDialogTeardown(c7, ps7);
+        add("repeated_teardown_idempotent",
+            r7a.abortedSend === true && r7a.invalidatedPing === true
+            && r7b.abortedSend === false && r7b.invalidatedPing === false, {r7a, r7b});
+
+        const ps8 = createLanSendPingState();
+        const seq8 = lanSendPingStart(ps8);
+        const pc8 = new AbortController();
+        lanSendPingBindAbort(ps8, seq8 as number, pc8);
+        const badCtrl: any = {signal: {aborted: false}, abort() { throw new Error("abort throw"); }};
+        const r8 = lanSendDialogTeardown(badCtrl, ps8);
+        add("send_abort_throw_still_invalidates_ping",
+            r8.abortedSend === false && r8.invalidatedPing === true && pc8.signal.aborted === true && ps8.activeSeq === 0, r8);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export interface LanSendBusyControl {
     disabled: boolean;
 }
