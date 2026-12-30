@@ -13623,6 +13623,54 @@ export function lanSendAdjustTotalForActualSize(totalBytes: number, bytesDone: n
     return Math.max(done + actual, replaced);
 }
 
+/** 0.6.920 自检：主动发送进行中锁定所有可编辑控件并切换按钮，结束后恢复且重置取消按钮状态。 */
+export async function lanSyncSendBusyLock0920ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const editable: Array<{disabled: boolean} | null> = [{disabled: false}, {disabled: false}, {disabled: false}, null];
+        const runBtn = {disabled: false, textContent: "开始发送"};
+        const cancelBtn = {hidden: true, disabled: true, textContent: "取消发送"};
+        const ui = {editable, runBtn, cancelBtn};
+        applyLanSendBusyState(true, ui);
+        const real = editable.filter(Boolean) as Array<{disabled: boolean}>;
+        add("busy_locks_all_editable", real.length === 3 && real.every(e => e.disabled === true), editable);
+        add("busy_skips_null_editable", editable[3] === null && real.length === 3);
+        add("busy_run_button_shows_sending", runBtn.disabled === true && runBtn.textContent === "发送中…", runBtn);
+        add("busy_cancel_button_visible_enabled", cancelBtn.hidden === false && cancelBtn.disabled === false && cancelBtn.textContent === "取消发送", cancelBtn);
+
+        const editable2: Array<{disabled: boolean} | null> = [{disabled: false}, {disabled: false}];
+        const run2 = {disabled: false, textContent: "开始发送"};
+        const cancel2 = {hidden: true, disabled: true, textContent: "取消发送"};
+        const ui2 = {editable: editable2, runBtn: run2, cancelBtn: cancel2};
+        applyLanSendBusyState(true, ui2);
+        applyLanSendBusyState(true, ui2);
+        add("repeated_busy_apply_idempotent", editable2.every(e => e!.disabled === true) && run2.disabled === true && run2.textContent === "发送中…" && cancel2.hidden === false && cancel2.disabled === false, {editable2, run2, cancel2});
+
+        applyLanSendBusyState(false, ui2);
+        add("idle_restores_editable_and_run", editable2.every(e => e!.disabled === false) && run2.disabled === false && run2.textContent === "开始发送", {editable2, run2});
+        cancel2.disabled = true;
+        cancel2.textContent = "正在取消…";
+        applyLanSendBusyState(false, ui2);
+        add("idle_resets_cancel_after_cancelling", cancel2.hidden === true && cancel2.disabled === true && cancel2.textContent === "取消发送", cancel2);
+
+        let safe = true;
+        try {
+            applyLanSendBusyState(true, null);
+            applyLanSendBusyState(false, undefined);
+            applyLanSendBusyState(true, {} as any);
+        } catch {
+            safe = false;
+        }
+        add("null_and_partial_elements_safe", safe);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.919 自检：主动发送结果摘要包含实际发送体积、文件夹与跳过数量。 */
 export async function lanSyncSendResultSummary0919ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -19861,6 +19909,34 @@ export function lanSendPingStillApplies(
     const normUrl = (v: any): string => String(v ?? "").trim().replace(/\/+$/, "");
     const normToken = (v: any): string => String(v ?? "").trim();
     return req.seq === now.seq && normUrl(req.url) === normUrl(now.url) && normToken(req.token) === normToken(now.token);
+}
+
+export interface LanSendBusyControl {
+    disabled: boolean;
+}
+
+export interface LanSendBusyStateElements {
+    editable: Array<LanSendBusyControl | null | undefined>;
+    runBtn: {disabled: boolean; textContent: string} | null | undefined;
+    cancelBtn: {hidden: boolean; disabled: boolean; textContent: string} | null | undefined;
+}
+
+/** 0.6.920：发送进行中锁定目标、路径与手动连接控件，防止发送途中修改目标、路径或共享根；结束时统一恢复按钮与表单状态。 */
+export function applyLanSendBusyState(busy: boolean, els: LanSendBusyStateElements | null | undefined): void {
+    if (!els) return;
+    const locked = !!busy;
+    if (Array.isArray(els.editable)) {
+        for (const el of els.editable) if (el) el.disabled = locked;
+    }
+    if (els.runBtn) {
+        els.runBtn.disabled = locked;
+        els.runBtn.textContent = locked ? "发送中…" : "开始发送";
+    }
+    if (els.cancelBtn) {
+        els.cancelBtn.hidden = !locked;
+        els.cancelBtn.disabled = !locked;
+        els.cancelBtn.textContent = "取消发送";
+    }
 }
 
 /** 0.6.902：用入口已解析的目录项直接构造待发送单文件记录，避免再次列父目录造成符号链接/元数据竞态，并规范大小与时间。 */

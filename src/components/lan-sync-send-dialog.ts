@@ -4,7 +4,7 @@
 // 整个文件夹一次性推到对端共享根。对端沿用 /api/lan-sync/write,无需新接口。
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
-import {LanSyncTask, isLanSendCancelledError, lanPing, lanSendLocalPath, parseLanSyncTasks, resetLanSendRootSelect, lanSendPingStillApplies, createLanSendPingState, lanSendPingStart, lanSendPingInvalidate, lanSendPingFinish, formatLanSendResultSummary} from "../api/lan-sync";
+import {LanSyncTask, isLanSendCancelledError, lanPing, lanSendLocalPath, parseLanSyncTasks, resetLanSendRootSelect, lanSendPingStillApplies, createLanSendPingState, lanSendPingStart, lanSendPingInvalidate, lanSendPingFinish, formatLanSendResultSummary, applyLanSendBusyState} from "../api/lan-sync";
 import {showOpenDialog} from "../utils/open-dialog";
 import {attachDialogHost} from "../tabs/dialog-host-tab";
 
@@ -107,14 +107,18 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
     const resultEl = q<HTMLElement>("#syfe-lansend-result");
     const runBtn = q<HTMLButtonElement>("#syfe-lansend-run");
     const cancelBtn = q<HTMLButtonElement>("#syfe-lansend-cancel");
+    const pingBtn = q<HTMLButtonElement>("#syfe-lansend-ping");
+    const importBtn = q<HTMLButtonElement>("#syfe-lansend-import");
+    const pickFileBtn = q<HTMLButtonElement>("#syfe-lansend-pick-file");
+    const pickDirBtn = q<HTMLButtonElement>("#syfe-lansend-pick-dir");
+    const busyEditableControls = [targetSel, urlEl, tokenEl, rootEl, encryptEl, pathEl, remoteDirEl, pingBtn, importBtn, pickFileBtn, pickDirBtn];
     let busy = false;
     let sendAbort: AbortController | null = null;
     // 0.6.906/0.6.908：测试连接请求序号与在途状态；地址/令牌变化后旧请求作废并立即恢复按钮，可马上重新测试新目标。
     const pingState = createLanSendPingState();
     const unlockPingButton = (): void => {
-        const b = q<HTMLButtonElement>("#syfe-lansend-ping");
-        b.disabled = false;
-        b.textContent = "测试连接";
+        pingBtn.textContent = "测试连接";
+        pingBtn.disabled = busy;
     };
     const invalidatePingTarget = (): void => {
         if (lanSendPingInvalidate(pingState)) unlockPingButton();
@@ -143,16 +147,16 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
         const p = await showOpenDialog({properties, title: properties[0] === "openDirectory" ? "选择要发送的文件夹" : "选择要发送的文件"});
         if (p) pathEl.value = p;
     };
-    q<HTMLButtonElement>("#syfe-lansend-pick-file").addEventListener("click", () => void pick(["openFile"]));
-    q<HTMLButtonElement>("#syfe-lansend-pick-dir").addEventListener("click", () => void pick(["openDirectory"]));
+    pickFileBtn.addEventListener("click", () => void pick(["openFile"]));
+    pickDirBtn.addEventListener("click", () => void pick(["openDirectory"]));
 
-    q<HTMLButtonElement>("#syfe-lansend-ping").addEventListener("click", async () => {
+    pingBtn.addEventListener("click", async () => {
         const rawUrl = urlEl.value.trim();
         if (!rawUrl) {
             showMessage("先填写对端地址", 2500, "error");
             return;
         }
-        const btn = q<HTMLButtonElement>("#syfe-lansend-ping");
+        const btn = pingBtn;
         const mySeq = lanSendPingStart(pingState);
         if (mySeq === null) return;
         btn.disabled = true;
@@ -178,7 +182,7 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
         }
     });
 
-    q<HTMLButtonElement>("#syfe-lansend-import").addEventListener("click", () => {
+    importBtn.addEventListener("click", () => {
         const text = window.prompt("粘贴连接串（syfe-lan://… 或含 token/root 参数的地址）");
         if (!text) return;
         const parsed = parseConnectionString(text);
@@ -242,13 +246,10 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
             };
         }
         busy = true;
+        invalidatePingTarget();
         const ctrl = new AbortController();
         sendAbort = ctrl;
-        runBtn.disabled = true;
-        runBtn.textContent = "发送中…";
-        cancelBtn.hidden = false;
-        cancelBtn.disabled = false;
-        cancelBtn.textContent = "取消发送";
+        applyLanSendBusyState(true, {editable: busyEditableControls, runBtn, cancelBtn});
         progressEl.innerHTML = `<div class="syfe-lansend__bar"><i style="width:0%"></i></div><div class="syfe-lansend__msg">准备中…</div>`;
         resultEl.innerHTML = "";
         try {
@@ -278,11 +279,7 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
         } finally {
             if (sendAbort === ctrl) sendAbort = null;
             busy = false;
-            cancelBtn.hidden = true;
-            cancelBtn.disabled = true;
-            cancelBtn.textContent = "取消发送";
-            runBtn.disabled = false;
-            runBtn.textContent = "开始发送";
+            applyLanSendBusyState(false, {editable: busyEditableControls, runBtn, cancelBtn});
         }
     });
     return attachDialogHost(plugin, dialog, "lanSend", "发送文件 / 文件夹到局域网设备");
