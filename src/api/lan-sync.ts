@@ -13609,6 +13609,42 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.917 自检：主动发送写入请求接入外部取消信号后，立即以取消错误结束而非等待超时。 */
+export async function lanSyncSendAbortSignal0917ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const badUrl = "http://[";
+        const pre = await lanFetchDirectForTest(badUrl, "POST", {}, null, 5000, AbortSignal.abort());
+        add("pre_aborted_signal_returns_abort_error", pre.ok === false && pre.name === "AbortError", pre);
+        add("abort_message_mentions_cancel_and_not_final", /取消/.test(String(pre.message || "")) && pre.final === false, pre);
+        const ctrl = new AbortController();
+        ctrl.abort();
+        const c1 = await lanFetchDirectForTest(badUrl, "POST", {}, null, 5000, ctrl.signal);
+        add("controller_aborted_before_call_returns_abort_error", c1.ok === false && c1.name === "AbortError", c1);
+        const c2 = new AbortController();
+        c2.abort(new Error("stop"));
+        const r2 = await lanFetchDirectForTest(badUrl, "POST", {}, null, 5000, c2.signal);
+        add("aborted_custom_reason_still_abort_error", r2.ok === false && r2.name === "AbortError", r2);
+        const c3 = new AbortController();
+        c3.abort("stop");
+        const r3 = await lanFetchDirectForTest(badUrl, "POST", {}, null, 5000, c3.signal);
+        add("aborted_string_reason_still_abort_error", r3.ok === false && r3.name === "AbortError", r3);
+        const live = new AbortController();
+        const r4 = await lanFetchDirectForTest(badUrl, "GET", {}, null, 5000, live.signal);
+        add("non_aborted_signal_reaches_fetch_error", r4.ok === false && r4.name !== "AbortError", r4);
+        const r5 = await lanFetchDirectForTest(badUrl, "GET", {}, null, 5000);
+        add("undefined_signal_reaches_fetch_error", r5.ok === false && r5.name !== "AbortError", r5);
+        const r6 = await lanFetchDirectForTest(badUrl, "GET", {}, null, 5000, new AbortController().signal);
+        add("fresh_controller_not_affected_by_previous_abort", r6.ok === false && r6.name !== "AbortError", r6);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.916 自检：后台发送任务逐文件汇总文案包含已取消数量。 */
 export async function lanSyncTempFileSummary0916ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -17865,20 +17901,35 @@ function lanSyncRedirectError(status = 0): Error & {lanHttpFinal: boolean; statu
 function isLanSyncFinalDirectError(e: unknown): boolean {
     return (e as any)?.name === "RedirectError" || (e as any)?.lanHttpFinal === true;
 }
+function lanRequestAbortedError(method: string, url: string): Error {
+    const err: any = new Error(`请求已取消：${method} ${url}`);
+    err.name = "AbortError";
+    return err;
+}
+
 async function lanFetchDirect(
     url: string,
     method: string,
     headers: Record<string, string>,
     body: LanHttpBody,
     timeoutMs: number,
+    signal?: AbortSignal,
 ): Promise<LanHttpResponse> {
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     let timedOut = false;
+    const onExternalAbort = (): void => {
+        try { ctrl?.abort(); } catch { /* 忽略 */ }
+    };
+    if (signal) {
+        if (signal.aborted) onExternalAbort();
+        else signal.addEventListener("abort", onExternalAbort, {once: true});
+    }
     const timer = ctrl ? setTimeout(() => {
         timedOut = true;
         ctrl.abort();
     }, Math.max(1000, timeoutMs)) : null;
     try {
+        if (signal?.aborted) throw lanRequestAbortedError(method, url);
         const resp = await fetch(url, {
             method,
             headers,
@@ -17896,6 +17947,8 @@ async function lanFetchDirect(
         resp.headers.forEach((value, key) => { outHeaders[String(key).toLowerCase()] = String(value); });
         return {status: resp.status, bytes, headers: outHeaders, direct: true};
     } catch (e) {
+        // 0.6.917：外部取消信号优先于超时与网络错误，主动发送可立即停止等待在途写入响应。
+        if (signal?.aborted) throw lanRequestAbortedError(method, url);
         // 浏览器 AbortController.abort() 抛出的原生消息是 "signal is aborted without reason"，
         // 直接冒泡到同步失败提示会让用户无法判断是超时还是文件/网络错误。
         if (timedOut) {
@@ -17911,6 +17964,7 @@ async function lanFetchDirect(
         throw e;
     } finally {
         if (timer) clearTimeout(timer);
+        if (signal) signal.removeEventListener("abort", onExternalAbort);
     }
 }
 
@@ -17920,9 +17974,10 @@ export async function lanFetchDirectForTest(
     headers: Record<string, string>,
     body: LanHttpBody,
     timeoutMs: number,
+    signal?: AbortSignal,
 ): Promise<{ok: boolean; status?: number; name?: string; message?: string; final?: boolean}> {
     try {
-        const r = await lanFetchDirect(url, method, headers, body, timeoutMs);
+        const r = await lanFetchDirect(url, method, headers, body, timeoutMs, signal);
         return {ok: true, status: r.status};
     } catch (e) {
         return {
@@ -18407,7 +18462,9 @@ async function lanHttpRequest(
     headers: Record<string, string>,
     body: LanHttpBody,
     timeoutMs = 300000,
+    signal?: AbortSignal,
 ): Promise<LanHttpResponse> {
+    if (signal?.aborted) throw lanRequestAbortedError(method, url);
     const startedAt = Date.now();
     const requestBytes = lanBodyByteLength(body);
     // 所有局域网出站请求统一带产品 User-Agent（参考 Syncthing 出站请求统一标识）；
@@ -18475,7 +18532,7 @@ async function lanHttpRequest(
     }
     if (lanCanUseDirect(url)) {
         try {
-            const resp = await lanFetchDirect(url, method, outHeaders, body, timeoutMs);
+            const resp = await lanFetchDirect(url, method, outHeaders, body, timeoutMs, signal);
             lanRememberDirect(url, true);
             recordLanTransfer("up", requestBytes);
             recordLanTransfer("down", lanResponseByteLength(resp));
@@ -18488,6 +18545,7 @@ async function lanHttpRequest(
             recordLanVerbose("http", `直连响应 ${resp.status}`, {ms: Date.now() - startedAt, bytes: (resp as any).bytes?.byteLength ?? (resp as any).bytes?.length ?? 0});
             return resp;
         } catch (e) {
+            if (signal?.aborted) throw lanRequestAbortedError(method, url);
             if (isLanSyncFinalDirectError(e)) {
                 // 对端重定向已明确拒绝：不能再回退内核代理（代理可能跟随重定向，绕过限制）
                 noteLanTransferRequest(false);
@@ -18778,7 +18836,7 @@ export function describeLanTaskCompression(task: LanSyncTask): string {
 // 客户端请求:桌面端 Node http 直连;移动端/浏览器端优先 WebView 直连,
 // 服务端 CORS 不可用时回退思源内核代理(/api/network/proxy 或旧版 /api/fetch/proxy)。
 // 大文件同步耗时,超时放宽到 300s;移动端 agent 扫描大目录也走这条链路
-async function remoteJson(task: LanSyncTask, pathQuery: string, method: "GET" | "POST", body?: string, timeoutMs = 300000, opts?: {data?: boolean}): Promise<any> {
+async function remoteJson(task: LanSyncTask, pathQuery: string, method: "GET" | "POST", body?: string, timeoutMs = 300000, opts?: {data?: boolean; signal?: AbortSignal}): Promise<any> {
     const headers = remoteHeaders(task);
     const secret = task.remoteToken || (window as any).syfePlugin?.config?.lanSyncToken || "";
     const secure = task.encrypt === true && lanEncryptionSupported();
@@ -18798,7 +18856,7 @@ async function remoteJson(task: LanSyncTask, pathQuery: string, method: "GET" | 
             lanCompressionStats.requestWireBytes += gz.wireBytes;
         }
     }
-    const resp = await lanHttpRequest(remoteUrl(task, pathQuery), method, headers, sendBody ?? null, timeoutMs);
+    const resp = await lanHttpRequest(remoteUrl(task, pathQuery), method, headers, sendBody ?? null, timeoutMs, opts?.signal);
     let text = new TextDecoder("utf-8").decode(new Uint8Array(resp.bytes));
     if (String(resp.headers?.[LAN_SYNC_GZIP_HEADER] || "").trim() === "1" && text) {
         try {
@@ -19209,8 +19267,8 @@ async function lanWriteRangeBytes(task: LanSyncTask, rel: string, bytes: Uint8Ar
     };
 }
 
-async function lanWriteRange(task: LanSyncTask, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number, permissions?: number, ownership?: LanSyncOwnership, xattrs?: LanSyncXattr[]): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]}> {
-    const body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs, offset, total, ...(permissions !== undefined ? {permissions} : {}), ...(ownership !== undefined ? {ownership} : {}), ...(xattrs !== undefined ? {xattrs} : {})}), 300000, {data: true});
+async function lanWriteRange(task: LanSyncTask, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number, permissions?: number, ownership?: LanSyncOwnership, xattrs?: LanSyncXattr[], signal?: AbortSignal): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]}> {
+    const body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs, offset, total, ...(permissions !== undefined ? {permissions} : {}), ...(ownership !== undefined ? {ownership} : {}), ...(xattrs !== undefined ? {xattrs} : {})}), 300000, {data: true, signal});
     return {
         offset: Number(body?.offset) || 0,
         size: Number(body?.size) || 0,
@@ -19223,7 +19281,7 @@ async function lanWriteRange(task: LanSyncTask, rel: string, dataBase64: string,
     };
 }
 
-async function lanWrite(task: LanSyncTask, rel: string, dataBase64: string, mtimeMs: number, permissions?: number, ownership?: LanSyncOwnership, xattrs?: LanSyncXattr[]): Promise<{size: number; mtimeMs: number; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]}> {
+async function lanWrite(task: LanSyncTask, rel: string, dataBase64: string, mtimeMs: number, permissions?: number, ownership?: LanSyncOwnership, xattrs?: LanSyncXattr[], signal?: AbortSignal): Promise<{size: number; mtimeMs: number; permissions?: number; ownership?: LanSyncOwnership; xattrs?: LanSyncXattr[]}> {
     let body: any;
     try {
         const agent = localAgentFor(task);
@@ -19234,7 +19292,7 @@ async function lanWrite(task: LanSyncTask, rel: string, dataBase64: string, mtim
             body = await forwardToAgent(agent, {op: "write", rootId: task.remoteRootId, rel, dataBase64, mtimeMs, ...permField, ...ownField, ...xattrsField});
             touchRootRevision(task.remoteRootId, true, localClientInstanceId);
         } else {
-            body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs, ...permField, ...ownField, ...xattrsField}), 300000, {data: true});
+            body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs, ...permField, ...ownField, ...xattrsField}), 300000, {data: true, signal});
         }
     } catch (e) {
         throw new Error(`写入对端「${rel}」失败: ${(e as Error)?.message || e}`);
@@ -20108,7 +20166,7 @@ export async function lanSendLocalPath(
             const mtimeMs = Number(f.mtimeMs) > 0 ? Number(f.mtimeMs) : Date.now();
             if (target.remoteRootId.startsWith("agent:") || total <= SEND_CHUNK_BYTES) {
                 // 0.6.899：小文件整文件写入此前没有重试，网络抖动一次即失败；现与分片上传一致重试三次并支持取消
-                await retryLanSendOp(() => lanWrite(task, targetRel, bytesToBase64(buf), mtimeMs), signal);
+                await retryLanSendOp(() => lanWrite(task, targetRel, bytesToBase64(buf), mtimeMs, undefined, undefined, undefined, signal), signal);
             } else {
                 let offset = 0;
                 let guard = 0;
@@ -20118,7 +20176,7 @@ export async function lanSendLocalPath(
                     const end = Math.min(total, offset + SEND_CHUNK_BYTES);
                     const chunk = bytesToBase64(buf.subarray(offset, end));
                     // 0.6.909：分片写入复用统一重试（最后一次失败不空等、等待响应取消），响应返回时若已取消按取消处理
-                    const res = await retryLanSendOp(() => lanWriteRange(task, targetRel, chunk, offset, total, mtimeMs), signal);
+                    const res = await retryLanSendOp(() => lanWriteRange(task, targetRel, chunk, offset, total, mtimeMs, undefined, undefined, undefined, signal), signal);
                     const reported = lanSendChunkProgressBytes(bytesDone, total, fileProgressBytes, res.done ? total : res.offset, res.done);
                     if (reported > fileProgressBytes) {
                         fileProgressBytes = reported;
