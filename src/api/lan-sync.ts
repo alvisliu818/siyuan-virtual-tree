@@ -79,7 +79,7 @@ import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile, removeFile, mkdir as createKernelDir} from "./file";
 import {localHttp} from "./search-service";
-import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState, sanitizeLanTempRelPath, withLocalSendErrorMessage, lanTempEntryIsSymlink, lanTempSymlinkSkipLabel, lanTempCollectSymlinkSkip, lanTempSendSymlinkSkipSuffix, lanTempScanEmptyMessage, lanTempShareSkippedField, lanTempAcceptedTotalBytes, lanTempOfferAcceptedTotalBytes, markLanTempOutgoingJobFilesCancelled} from "./lan-sync-temp";
+import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState, sanitizeLanTempRelPath, withLocalSendErrorMessage, lanTempEntryIsSymlink, lanTempSymlinkSkipLabel, lanTempCollectSymlinkSkip, lanTempSendSymlinkSkipSuffix, lanTempScanEmptyMessage, lanTempShareSkippedField, lanTempAcceptedTotalBytes, lanTempOfferAcceptedTotalBytes, markLanTempOutgoingJobFilesCancelled, formatLanTempOutgoingFileSummary} from "./lan-sync-temp";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, handleAgentUpgrade, sendAgentProgress, waitAgentWritable, type AgentEntry} from "./lan-sync-agent";
 import {readDaemonInfo} from "../utils/daemon-client";
@@ -13603,6 +13603,33 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
 
         const unknownOk = await resolveLanSendFreeCandidate("a.txt", new Set(), async () => null, () => "b.txt", true);
         add("unknown_with_ok_list_keeps_old_behavior", unknownOk === "a.txt");
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.916 自检：后台发送任务逐文件汇总文案包含已取消数量。 */
+export async function lanSyncTempFileSummary0916ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        add("empty_list_is_blank", formatLanTempOutgoingFileSummary([]) === "");
+        add("null_and_undefined_are_blank", formatLanTempOutgoingFileSummary(null) === "" && formatLanTempOutgoingFileSummary(undefined) === "");
+        const done = formatLanTempOutgoingFileSummary([{status: "done"}, {status: "done"}]);
+        add("all_done_summary", done === "文件 2/2 完成", done);
+        const cancelled = formatLanTempOutgoingFileSummary([{status: "cancelled"}, {status: "cancelled"}, {status: "cancelled"}]);
+        add("cancelled_count_in_summary", cancelled === "文件 0/3 完成 · 已取消 3", cancelled);
+        const mixed = formatLanTempOutgoingFileSummary([{status: "done"}, {status: "skipped"}, {status: "failed"}, {status: "cancelled"}, {status: "pending"}]);
+        add("mixed_order_and_counts", mixed === "文件 1/5 完成 · 跳过 1 · 失败 1 · 已取消 1", mixed);
+        const noCancel = formatLanTempOutgoingFileSummary([{status: "done"}]);
+        add("no_cancelled_suffix_when_none", noCancel === "文件 1/1 完成", noCancel);
+        const unknown = formatLanTempOutgoingFileSummary([{status: "weird"}, {status: "sending"}]);
+        add("unknown_status_only_counts_total", unknown === "文件 0/2 完成", unknown);
+        const withNull = formatLanTempOutgoingFileSummary([{status: "done"}, null as any]);
+        add("null_entry_safe", withNull === "文件 1/2 完成", withNull);
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }

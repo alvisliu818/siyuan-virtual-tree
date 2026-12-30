@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.916",
+        title: "后台发送任务逐文件汇总显示已取消数量",
+        body: [
+            "自审问题：0.6.915 取消后台发送任务后，逐文件条目已经标记为已取消，但文件汇总仍只展示完成、跳过与失败数量，取消后的任务只显示文件 x/y 完成，看不出其余文件已经取消，界面上缺少明确的已取消计数",
+            "实现：新增导出 formatLanTempOutgoingFileSummary 统一生成逐文件汇总文案，统计完成、跳过、失败与已取消数量并按固定顺序拼接；任务卡片改用该函数并补充 data-job-files-cancelled 属性，保留原有完成、跳过与失败展示",
+            "行为：取消后台任务后汇总显示文件 x/y 完成并追加已取消数量，没有取消项时文案保持原样，待发送、发送中与未知状态只计入总数不误报为其他结果",
+            "测试与范围：新增 lanSyncTempFileSummary0916ForTest 与对应 Hook（8 项：空列表为空、空值安全、全部完成为文件 2/2 完成、已取消数量显示、混合状态顺序与计数、无取消不追加、未知状态只计总数、空条目安全），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.915",
         title: "取消后台临时发送任务时逐文件状态同步标记为已取消",
         body: [

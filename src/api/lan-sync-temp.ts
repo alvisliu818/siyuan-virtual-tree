@@ -1104,6 +1104,28 @@ export function getLanTempOutgoingJob(id: string): LanTempOutgoingJob | undefine
 }
 
 /** 取消一个后台发送任务（参考 LocalSend closeSession / cancel session）：立即标记取消并中止底层请求。 */
+/** 0.6.916：统一生成后台发送任务逐文件汇总文案，并在取消任务时显示已取消数量。 */
+export function formatLanTempOutgoingFileSummary(files: Array<{status?: string}> | null | undefined): string {
+    const list = Array.isArray(files) ? files : [];
+    if (!list.length) return "";
+    let done = 0;
+    let skipped = 0;
+    let failed = 0;
+    let cancelled = 0;
+    for (const f of list) {
+        const st = f?.status;
+        if (st === "done") done++;
+        else if (st === "skipped") skipped++;
+        else if (st === "failed") failed++;
+        else if (st === "cancelled") cancelled++;
+    }
+    let out = `文件 ${done}/${list.length} 完成`;
+    if (skipped) out += ` · 跳过 ${skipped}`;
+    if (failed) out += ` · 失败 ${failed}`;
+    if (cancelled) out += ` · 已取消 ${cancelled}`;
+    return out;
+}
+
 /** 0.6.915：取消后台发送任务时把仍在待发送/发送中的逐文件状态标为已取消，避免逐文件列表一直停留在待发送或发送中。 */
 export function markLanTempOutgoingJobFilesCancelled(files: Array<{status?: string; error?: string}> | null | undefined): number {
     let count = 0;

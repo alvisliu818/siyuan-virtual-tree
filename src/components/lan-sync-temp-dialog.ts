@@ -65,6 +65,7 @@ import {
     listLanTempOutgoingJobs,
     listLanTempRecentDevices,
     normalizeLanTempSendMode,
+    formatLanTempOutgoingFileSummary,
     parseLanTempHashtagCode,
     retryLanTempOutgoingJob,
     retryLanTempOutgoingFailedFiles,
@@ -1879,6 +1880,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const doneCount = jobFiles.filter(f => f.status === "done").length;
             const skippedCount = jobFiles.filter(f => f.status === "skipped").length;
             const failedCount = jobFiles.filter(f => f.status === "failed").length;
+            const cancelledCount = jobFiles.filter(f => f.status === "cancelled").length;
             const failedRetryCount = Math.max(0, Number(job.retryableFailedFiles) || 0);
             const statusLabelOf = (status: string): string => status === "done"
                 ? "完成"
@@ -1908,7 +1910,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 </div>`;
             }).join("")}${jobFiles.length > 50 ? `<div class="syfe-lantemp__jobfilesmore">另有 ${jobFiles.length - 50} 个文件未展开</div>` : ""}</div>` : "";
             const fileSummary = jobFiles.length
-                ? `<div class="syfe-lantemp__jobfilesum" data-job-files-total="${jobFiles.length}" data-job-files-done="${doneCount}" data-job-files-skipped="${skippedCount}" data-job-files-failed="${failedCount}">文件 ${doneCount}/${jobFiles.length} 完成${skippedCount ? ` · 跳过 ${skippedCount}` : ""}${failedCount ? ` · 失败 ${failedCount}` : ""}</div>`
+                ? `<div class="syfe-lantemp__jobfilesum" data-job-files-total="${jobFiles.length}" data-job-files-done="${doneCount}" data-job-files-skipped="${skippedCount}" data-job-files-failed="${failedCount}" data-job-files-cancelled="${cancelledCount}">${esc(formatLanTempOutgoingFileSummary(jobFiles))}</div>`
                 : "";
             return `<div class="syfe-lantemp__job syfe-lantemp__job--${job.status}" data-job-id="${esc(job.id)}" data-job-status="${job.status}">
                 <div class="syfe-lantemp__jobhead">
