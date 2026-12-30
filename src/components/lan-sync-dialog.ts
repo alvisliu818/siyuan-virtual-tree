@@ -608,6 +608,9 @@ export function openLanSyncDialog(plugin: any): Dialog {
         title: "局域网同步",
         width: "720px",
         height: "560px",
+        destroyCallback: () => {
+            try { invalidateTaskPing(); } catch { /* 忽略 */ }
+        },
         content: `
             <div class="b3-dialog__content syfe-lansync">
                 <div class="syfe-lansync__layout">
@@ -2224,6 +2227,8 @@ export function openLanSyncDialog(plugin: any): Dialog {
             window.removeEventListener(LAN_SYNC_STATE_EVENT, stateHandler);
             window.removeEventListener("storage", storageHandler);
             stopPeerTimer();
+            // 0.6.930：关闭对话框即作废在途测试连接，防止旧响应在销毁后继续写回或自动保存共享根。
+            invalidateTaskPing();
             origDestroy();
         };
     })(dialog.destroy.bind(dialog));

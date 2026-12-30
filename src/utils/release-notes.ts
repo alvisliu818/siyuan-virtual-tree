@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.930",
+        title: "同步对话框销毁时作废任务测试连接",
+        body: [
+            "自审问题：局域网同步对话框的任务「测试连接」在任务切换、修改连接信息等操作时会作废并中止旧请求，但对话框销毁（右上角关闭、标签页关闭等）时未作废 taskPingState；关闭时若测试连接仍等待响应，响应返回后仍可能写入状态、替换共享根选项，甚至在只有一个匹配共享根时自动保存任务",
+            "实现：局域网同步对话框销毁回调与 destroy 包装中均调用 invalidateTaskPing，立即中止在途测试连接并递增请求序号；测试连接响应仍通过既有 lanTaskEditPingStillApplies 按请求序号、任务 ID、地址、令牌判定归属，关闭后旧响应因序号不匹配被丢弃",
+            "行为：关闭同步对话框时正在测试连接会立即中止底层请求，旧响应不再写回已销毁界面也不再自动保存共享根；空闲关闭与重复销毁幂等安全；关闭后再次打开新发起的测试连接不受影响；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanSyncTaskEditDestroy0930ForTest 与对应 Hook（8 项：启动并绑定活动请求、销毁前响应归属成立、销毁作废活动请求、销毁中止控制器、销毁后旧响应被拒绝、销毁清空活动序号与控制器、重复销毁返回 false、销毁后新请求独立且旧请求仍被拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.929",
         title: "发送对话框销毁时中止发送并作废测试连接",
         body: [

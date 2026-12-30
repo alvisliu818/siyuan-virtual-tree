@@ -20430,6 +20430,43 @@ export function lanSyncDialogDestroyAbort0929ForTest(): {ok: boolean; checks: Ar
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.930 自检：局域网同步对话框销毁时作废任务「测试连接」，防止关闭后旧响应回写并自动保存共享根。 */
+export function lanSyncTaskEditDestroy0930ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const ps = createLanSendPingState();
+        const seq = lanSendPingStart(ps);
+        const ctrl = new AbortController();
+        const bound = lanSendPingBindAbort(ps, seq as number, ctrl);
+        const req = {seq: seq as number, taskId: "task-1", url: "http://192.168.1.5:39099", token: "tok"};
+        const nowReq = () => ({seq: ps.reqSeq, taskId: "task-1", url: req.url, token: req.token});
+        add("start_and_bind_active",
+            typeof seq === "number" && seq > 0 && bound === true && ps.activeSeq === seq, {seq, bound, activeSeq: ps.activeSeq});
+        add("before_destroy_response_matches", lanTaskEditPingStillApplies(req, nowReq()) === true);
+        const invalidated = lanSendPingInvalidate(ps);
+        add("destroy_invalidates_active_ping", invalidated === true);
+        add("destroy_aborts_ping_controller", ctrl.signal.aborted === true);
+        add("old_response_rejected_after_destroy", lanTaskEditPingStillApplies(req, nowReq()) === false);
+        add("destroy_clears_active_and_controller", ps.activeSeq === 0 && ps.abortController === null, {activeSeq: ps.activeSeq});
+        add("repeated_destroy_returns_false", lanSendPingInvalidate(ps) === false);
+
+        const seq2 = lanSendPingStart(ps);
+        const ctrl2 = new AbortController();
+        const bound2 = lanSendPingBindAbort(ps, seq2 as number, ctrl2);
+        const req2 = {seq: seq2 as number, taskId: "task-1", url: req.url, token: req.token};
+        add("new_ping_after_destroy_independent",
+            typeof seq2 === "number" && seq2 > (req.seq as number) && bound2 === true
+            && lanTaskEditPingStillApplies(req, nowReq()) === false
+            && lanTaskEditPingStillApplies(req2, nowReq()) === true && ctrl.signal.aborted === true && ctrl2.signal.aborted === false);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export interface LanSendBusyControl {
     disabled: boolean;
 }
