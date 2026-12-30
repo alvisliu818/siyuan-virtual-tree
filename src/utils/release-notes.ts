@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.972",
+        title: "临时收发辅助弹窗异步按钮防重与异常兜底",
+        body: [
+            "自审问题：临时收发历史详情弹窗的打开文件/打开所在文件夹按钮，以及无法打开文件提示弹窗的打开所在文件夹按钮，缺少异步动作进行中防重与异常兜底，重复点击会并发发起系统打开，打开调用抛错时没有界面提示",
+            "实现：新增 lanTempDialogAsyncGate 与 lanTempDialogAsyncFailure；三处打开按钮增加弹窗存活与动作进行中门控，异步调用期间拒绝重复触发，异常时仅在弹窗存活时恢复按钮并提示，结果返回后按弹窗存活状态恢复可重试，关闭后迟到的异常与结果静默忽略",
+            "行为：临时收发历史详情与无法打开文件提示原有的打开文件、打开所在文件夹、无法打开提示、历史移除与刷新行为保持不变，移动端保存路径提示与无路径提示保持不变，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTempDialogAsyncAction0972ForTest 与对应 Hook（8 项：空闲存活允许动作、进行中拒绝重复、关闭拒绝动作、进行中且关闭拒绝、存活异常恢复按钮、存活异常显示错误、关闭异常静默、恢复后可再次触发且关闭后仍拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.971",
         title: "打开文件提示销毁幂等与按钮异步动作门控",
         body: [

@@ -639,6 +639,7 @@ export function openLanTempHistoryInfoDialog(entry: LanTempHistoryEntry, opts: L
     });
     activeHistoryInfoDialog = modal;
     let mountAlive = true;
+    let actionBusy = false;
     const isAlive = (): boolean => mountAlive && activeHistoryInfoDialog === modal && modal.element.isConnected;
     const close = (): void => {
         if (activeHistoryInfoDialog === modal) activeHistoryInfoDialog = null;
@@ -652,6 +653,7 @@ export function openLanTempHistoryInfoDialog(entry: LanTempHistoryEntry, opts: L
         if (linkInfo) openLanTempMessageLinkUrl(messageText, info => openExternalUrl(info.url));
     });
     modal.element.querySelector("#syfe-lanhistinfo-openfile")?.addEventListener("click", async () => {
+        if (!lanTempDialogAsyncGate(actionBusy, isAlive())) return;
         if (mobile) {
             showMessage(`移动端保存路径：${filePath}`, 3500, "info");
             return;
@@ -660,7 +662,17 @@ export function openLanTempHistoryInfoDialog(entry: LanTempHistoryEntry, opts: L
             showMessage("该历史条目没有保存路径", 2500, "info");
             return;
         }
-        const result = await openLanTempReceiveFolderResult(filePath, true);
+        actionBusy = true;
+        let result: Awaited<ReturnType<typeof openLanTempReceiveFolderResult>>;
+        try {
+            result = await openLanTempReceiveFolderResult(filePath, true);
+        } catch (e) {
+            const failure = lanTempDialogAsyncFailure(isAlive());
+            if (failure.resetBusy) actionBusy = false;
+            if (failure.showError) showMessage(`无法打开文件：${(e as Error)?.message || e}`, 3500, "error");
+            return;
+        }
+        if (isAlive()) actionBusy = false;
         if (lanHistoryOpenFileResultAction(isAlive(), result.ok).showCannotOpenDialog) {
             openLanTempCannotOpenFileDialog(filePath, result.error, {
                 missing: result.missing,
@@ -672,8 +684,19 @@ export function openLanTempHistoryInfoDialog(entry: LanTempHistoryEntry, opts: L
         }
     });
     modal.element.querySelector("#syfe-lanhistinfo-openfolder")?.addEventListener("click", async () => {
+        if (!lanTempDialogAsyncGate(actionBusy, isAlive())) return;
         if (!filePath || mobile) return;
-        const result = await openLanTempReceiveFolderResult(filePath);
+        actionBusy = true;
+        let result: Awaited<ReturnType<typeof openLanTempReceiveFolderResult>>;
+        try {
+            result = await openLanTempReceiveFolderResult(filePath);
+        } catch (e) {
+            const failure = lanTempDialogAsyncFailure(isAlive());
+            if (failure.resetBusy) actionBusy = false;
+            if (failure.showError) showMessage(`无法打开所在文件夹：${(e as Error)?.message || e}`, 3500, "error");
+            return;
+        }
+        if (isAlive()) actionBusy = false;
         if (lanHistoryOpenFolderResultAction(isAlive(), result.ok).showError) showMessage(`无法打开所在文件夹：${result.error}`, 3500, "error");
     });
     let cleanedUp = false;
@@ -833,6 +856,7 @@ export function openLanTempCannotOpenFileDialog(filePath: string, reason: string
     });
     activeCannotOpenFileDialog = modal;
     let mountAlive = true;
+    let actionBusy = false;
     const isAlive = (): boolean => mountAlive && activeCannotOpenFileDialog === modal && modal.element.isConnected;
     const close = (): void => {
         if (activeCannotOpenFileDialog === modal) activeCannotOpenFileDialog = null;
@@ -850,12 +874,23 @@ export function openLanTempCannotOpenFileDialog(filePath: string, reason: string
         }
     });
     modal.element.querySelector("#syfe-lancannotopen-folder")?.addEventListener("click", async () => {
+        if (!lanTempDialogAsyncGate(actionBusy, isAlive())) return;
         const parent = lanTempParentPath(target);
         if (!parent || parent === target) {
-            showMessage("无法确定所在文件夹", 2500, "error");
+            if (lanTempDialogAsyncGate(actionBusy, isAlive())) showMessage("无法确定所在文件夹", 2500, "error");
             return;
         }
-        const result = await openLanTempReceiveFolderResult(parent, true);
+        actionBusy = true;
+        let result: Awaited<ReturnType<typeof openLanTempReceiveFolderResult>>;
+        try {
+            result = await openLanTempReceiveFolderResult(parent, true);
+        } catch (e) {
+            const failure = lanTempDialogAsyncFailure(isAlive());
+            if (failure.resetBusy) actionBusy = false;
+            if (failure.showError) showMessage(`无法打开所在文件夹：${(e as Error)?.message || e}`, 3500, "error");
+            return;
+        }
+        if (isAlive()) actionBusy = false;
         const action = lanCannotOpenFolderAction(isAlive(), !!result.ok);
         if (!action.showMessage) return;
         if (!result.ok) {
@@ -930,6 +965,34 @@ export function lanTempOpenFileClosePlan(activeModal: unknown, modal: unknown, h
 /** 0.6.935 自动打开提示异步打开结果归属：弹窗已关闭或被新提示替换后忽略迟到结果。 */
 export function lanTempOpenFileResultApplies(activeModal: unknown, modal: unknown): boolean {
     return !!modal && activeModal === modal;
+}
+
+/** 0.6.972 临时收发辅助弹窗异步按钮门控：弹窗存活且当前无动作时才允许触发。 */
+export function lanTempDialogAsyncGate(busy: boolean, alive: boolean): boolean {
+    return busy !== true && alive === true;
+}
+
+/** 0.6.972 临时收发辅助弹窗异步异常处理：仅存活时恢复按钮并显示错误提示。 */
+export function lanTempDialogAsyncFailure(alive: boolean): {resetBusy: boolean; showError: boolean} {
+    const live = alive === true;
+    return {resetBusy: live, showError: live};
+}
+
+/** 测试用：0.6.972 临时收发辅助弹窗异步按钮防重与异常兜底（8 项）。 */
+export function lanTempDialogAsyncAction0972ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const failAlive = lanTempDialogAsyncFailure(true);
+    const failClosed = lanTempDialogAsyncFailure(false);
+    const checks = [
+        {name: "空闲且存活时允许辅助弹窗异步动作", pass: lanTempDialogAsyncGate(false, true) === true},
+        {name: "动作进行中拒绝辅助弹窗重复触发", pass: lanTempDialogAsyncGate(true, true) === false},
+        {name: "弹窗关闭后拒绝辅助弹窗异步动作", pass: lanTempDialogAsyncGate(false, false) === false},
+        {name: "动作进行中且已关闭仍拒绝触发", pass: lanTempDialogAsyncGate(true, false) === false},
+        {name: "存活时异常可恢复按钮可用", pass: failAlive.resetBusy === true},
+        {name: "存活时异常显示错误提示", pass: failAlive.showError === true},
+        {name: "关闭后异常不恢复按钮也不提示", pass: failClosed.resetBusy === false && failClosed.showError === false},
+        {name: "异常恢复后可再次触发且关闭后仍拒绝", pass: lanTempDialogAsyncGate(false, true) === true && lanTempDialogAsyncGate(false, false) === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
 }
 
 /** 0.6.971 自动打开提示销毁动作：首次销毁才执行底层销毁，仅当前提示弹窗才释放全局状态与倒计时。 */
