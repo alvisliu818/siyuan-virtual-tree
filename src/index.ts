@@ -472,7 +472,7 @@ import {createLanTransferDockConfig, lanTransferReceiveDirUi0706ForTest, lanTran
 import {buildLanFavoritePrefillFromPeer, createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanDeviceDiscoveryDialogWithFavorites, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
 import {openLanSendDialog} from "./components/lan-sync-send-dialog";
 import {formatLanTempHistoryInfoRows, installLanTempAutoOpenPromptListener, disposeLanTempAutoOpenPromptListener, lanTempDestDialogFallback0707ForTest, lanTempIdentityLifecycle0938ForTest, lanTempOpenFileLifecycle0935ForTest, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempIdentityDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempIdentityDialogSnapshot, readLanTempNoticeDialogSnapshot, replaceHtmlPreservingScroll, resolveLanDropFilePaths, setLanTempPickerOverrideForTest} from "./components/lan-sync-temp-dialog";
-import {buildLanNetworkInterfacesPreviewForTest, buildLanTroubleshootReport, buildLanTroubleshootReportAsync, openLanNetworkInterfacesDialog, openLanTroubleshootDialog, readLanNetworkInterfacesDialogSnapshot, readLanTroubleshootDialogSnapshot, openLanTransferDebugDialog, readLanTransferDebugDialogSnapshot} from "./components/lan-network-troubleshoot-dialog";
+import {buildLanNetworkInterfacesPreviewForTest, buildLanTroubleshootReport, buildLanTroubleshootReportAsync, lanTroubleshootLifecycle0939ForTest, openLanNetworkInterfacesDialog, openLanTroubleshootDialog, readLanNetworkInterfacesDialogSnapshot, readLanTroubleshootDialogSnapshot, openLanTransferDebugDialog, readLanTransferDebugDialogSnapshot} from "./components/lan-network-troubleshoot-dialog";
 import {
     acceptLanTempTransferAsync,
     acceptLanTempWebDownloadRequest,
@@ -16071,6 +16071,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.938 证书身份弹窗销毁时清理二次确认定时器并忽略迟到私钥/身份结果。 */
     async lanTempIdentityLifecycle0938ForTestHook(): Promise<any> {
         const h = lanTempIdentityLifecycle0938ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.939 连接排障弹窗异步刷新竞态与销毁清理。 */
+    async lanTroubleshootLifecycle0939ForTestHook(): Promise<any> {
+        const h = lanTroubleshootLifecycle0939ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

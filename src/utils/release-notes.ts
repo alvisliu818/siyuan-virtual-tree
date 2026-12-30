@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.939",
+        title: "连接排障弹窗销毁时清理活动引用并忽略过期异步报告",
+        body: [
+            "自审问题：连接排障弹窗的异步报告刷新没有请求序号，连续点击「重新检查」、初始异步目录解析或网络接口保存回调触发刷新时，较早发起但较晚返回的报告会覆盖最新报告；通过标题栏 X、ESC 或宿主直接销毁弹窗时活动弹窗引用未清理，在途报告与复制/防火墙按钮异步回调关闭后仍会写已销毁界面或弹提示",
+            "实现：新增 lanTroubleshootReportApplies 结果门控与 lanTroubleshootDestroyPlan 销毁计划；每次刷新递增 refreshSeq，报告仅在序号最新且弹窗仍存活时写回，包装 modal.destroy 销毁时作废在途刷新并释放活动弹窗引用；showErr、剪贴板复制提示、防火墙放行与打开防火墙设置的异步写回均先检查弹窗存活，后台系统操作本身继续完成",
+            "行为：快速连续刷新排障信息只展示最后一次请求的结果，关闭弹窗后迟到的报告与复制/防火墙提示不再写回或弹出；重新打开排障弹窗不会复用已销毁实例引用；排障检查项、防火墙命令、网卡规则与重新检查流程保持不变；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTroubleshootLifecycle0939ForTest 与对应 Hook（8 项：当前请求存活写回、过期请求拒绝、销毁后拒绝、非法序号拒绝、销毁计划释放活动引用并作废异步、新弹窗接管时保留活动引用、无活动引用计划、缺失弹窗对象与连续刷新仅最新写回），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.938",
         title: "证书身份弹窗销毁时清理二次确认定时器并忽略迟到异步结果",
         body: [

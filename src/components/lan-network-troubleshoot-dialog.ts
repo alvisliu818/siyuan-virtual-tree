@@ -65,6 +65,40 @@ function readFileBytes(file: File): Promise<Uint8Array> {
 let activeNicDialog: Dialog | null = null;
 let activeTroubleshootDialog: Dialog | null = null;
 
+/** 0.6.939：连接排障异步报告仅在请求仍为最新且弹窗仍存活时写回，避免旧结果覆盖新结果。 */
+export function lanTroubleshootReportApplies(seq: number, latestSeq: number, alive: boolean): boolean {
+    return Number.isInteger(seq) && Number.isInteger(latestSeq) && seq === latestSeq && alive === true;
+}
+
+/** 0.6.939：连接排障弹窗销毁时作废在途刷新并释放活动弹窗引用。 */
+export function lanTroubleshootDestroyPlan(activeDialog: unknown, modal: unknown): {invalidateAsync: boolean; clearActive: boolean} {
+    return {
+        invalidateAsync: true,
+        clearActive: !!modal && activeDialog === modal,
+    };
+}
+
+/** 测试用：0.6.939 连接排障弹窗异步刷新竞态与销毁清理（8 项）。 */
+export function lanTroubleshootLifecycle0939ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const modal = {};
+    const other = {};
+    const pActive = lanTroubleshootDestroyPlan(modal, modal);
+    const pOther = lanTroubleshootDestroyPlan(other, modal);
+    const pNullDialog = lanTroubleshootDestroyPlan(null, modal);
+    const pNullModal = lanTroubleshootDestroyPlan(modal, null);
+    const checks = [
+        {name: "当前请求且弹窗存活应写回", pass: lanTroubleshootReportApplies(3, 3, true)},
+        {name: "过期请求不得写回", pass: !lanTroubleshootReportApplies(2, 3, true)},
+        {name: "弹窗销毁后不得写回", pass: !lanTroubleshootReportApplies(3, 3, false)},
+        {name: "非法序号不得写回", pass: !lanTroubleshootReportApplies(NaN, NaN, true) && !lanTroubleshootReportApplies(1.5, 1.5, true)},
+        {name: "销毁计划释放当前活动引用并作废异步", pass: pActive.invalidateAsync === true && pActive.clearActive === true},
+        {name: "新弹窗已接管时不清活动引用但仍作废异步", pass: pOther.invalidateAsync === true && pOther.clearActive === false},
+        {name: "无活动引用时不清理", pass: pNullDialog.invalidateAsync === true && pNullDialog.clearActive === false},
+        {name: "缺失弹窗对象时不清理且连续刷新仅最新写回", pass: pNullModal.invalidateAsync === true && pNullModal.clearActive === false && !lanTroubleshootReportApplies(1, 2, true) && lanTroubleshootReportApplies(2, 2, true)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /* ===================== 本机网络接口（LocalSend NetworkInterfacesPage） ===================== */
 
 function nicFilterModeOf(whitelist: string[], blacklist: string[]): "none" | "whitelist" | "blacklist" {
@@ -573,6 +607,9 @@ export function openLanTroubleshootDialog(plugin: Plugin & {config: any}): Dialo
     });
     activeTroubleshootDialog = modal;
     modal.element.classList.add("syfe-lantrouble-dialog");
+    let mountAlive = true;
+    let refreshSeq = 0;
+    const isAlive = (): boolean => mountAlive && modal.element.isConnected;
     const q = <T extends HTMLElement = HTMLElement>(sel: string): T => modal.element.querySelector(sel) as T;
     const root = q<HTMLElement>("[data-lan-ts-dialog]");
     const checksEl = q<HTMLElement>("[data-lan-ts-checks]");
@@ -584,26 +621,27 @@ export function openLanTroubleshootDialog(plugin: Plugin & {config: any}): Dialo
         try { modal.destroy(); } catch { /* 忽略 */ }
     };
     const showErr = (msg: string): void => {
+        if (!isAlive()) return;
         errEl.textContent = msg;
         errEl.hidden = !msg;
     };
-    const applyReport = (next: LanTroubleshootReport): void => {
-        if (activeTroubleshootDialog !== modal) return;
+    const applyReport = (next: LanTroubleshootReport, seq: number): void => {
+        if (!lanTroubleshootReportApplies(seq, refreshSeq, isAlive())) return;
         report = next;
         root.dataset.lanTsPlatform = report.platform;
         checksEl.innerHTML = troubleshootChecksHtml(report);
         if (cmdEl) cmdEl.textContent = report.commands.join("\n");
     };
     const refresh = (): void => {
+        if (!isAlive()) return;
+        const seq = ++refreshSeq;
         if (hasAsyncInfo) {
-            void buildLanTroubleshootReportAsync(plugin).then(applyReport).catch(() => { /* 保留旧报告 */ });
+            void buildLanTroubleshootReportAsync(plugin).then(next => applyReport(next, seq)).catch(() => { /* 保留旧报告 */ });
             return;
         }
-        applyReport(buildLanTroubleshootReport(plugin));
+        applyReport(buildLanTroubleshootReport(plugin), seq);
     };
-    if (hasAsyncInfo) {
-        void buildLanTroubleshootReportAsync(plugin).then(applyReport).catch(() => { /* 保留占位报告 */ });
-    }
+    if (hasAsyncInfo) refresh();
 
     q("[data-lan-ts-refresh]").addEventListener("click", () => {
         showErr("");
@@ -621,7 +659,7 @@ export function openLanTroubleshootDialog(plugin: Plugin & {config: any}): Dialo
             const text = report.commands.join("\n");
             try {
                 await navigator.clipboard.writeText(text);
-                showMessage("防火墙命令已复制", 2400, "info");
+                if (isAlive()) showMessage("防火墙命令已复制", 2400, "info");
             } catch {
                 showErr(`复制失败，请手动选择命令；首条：${report.commands[0] || ""}`);
             }
@@ -633,7 +671,7 @@ export function openLanTroubleshootDialog(plugin: Plugin & {config: any}): Dialo
             showErr("");
             try {
                 await runWindowsFirewallCommands(report.commands);
-                showMessage("防火墙放行命令已执行（如已授权）", 3200, "info");
+                if (isAlive()) showMessage("防火墙放行命令已执行（如已授权）", 3200, "info");
             } catch (e) {
                 showErr(`执行防火墙命令失败：${(e as Error)?.message || e}`);
             }
@@ -650,6 +688,20 @@ export function openLanTroubleshootDialog(plugin: Plugin & {config: any}): Dialo
             }
         });
     }
+    let cleanedUp = false;
+    const cleanup = (): void => {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        const plan = lanTroubleshootDestroyPlan(activeTroubleshootDialog, modal);
+        mountAlive = false;
+        if (plan.invalidateAsync) refreshSeq += 1;
+        if (plan.clearActive) activeTroubleshootDialog = null;
+    };
+    const originalDestroy = modal.destroy.bind(modal);
+    modal.destroy = () => {
+        cleanup();
+        originalDestroy();
+    };
     return modal;
 }
 
