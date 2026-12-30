@@ -95,6 +95,7 @@ import {
     createLanTempProgressSampler,
     isLanTempSendProgressKeyFrame,
     createLanTempScanSlot,
+    lanTempConnectStillApplies,
     startLanLocalSendStagedScan,
     setLanTempPendingDestinationAsync,
     startLanTempDownloadShare,
@@ -1748,6 +1749,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const dirInfoEl = q<HTMLElement>("#syfe-lantemp-dirinfo");
     const historyEl = q<HTMLElement>("#syfe-lantemp-history");
     const connectBtn = q<HTMLButtonElement>("#syfe-lantemp-connect");
+    // 0.6.926：连接测试请求槽位；输入修改、切换页签、选择设备或关闭窗口时立即中止在途探测。
+    const connectSlot = createLanTempScanSlot();
     const dlSecEl = q<HTMLElement>("#syfe-lantemp-dl");
     const dlPrepareBtn = q<HTMLButtonElement>("#syfe-lantemp-dl-prepare");
     const dlAllBtn = q<HTMLButtonElement>("#syfe-lantemp-dl-all");
@@ -1966,8 +1969,23 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
     };
 
+    const cancelTempConnect = (): boolean => {
+        const active = connectSlot.abort();
+        if (active) {
+            connectBtn.disabled = false;
+            connectBtn.textContent = "连接";
+        }
+        return active;
+    };
+    const onConnectInputChanged = (): void => { cancelTempConnect(); };
+    codeInput.addEventListener("input", onConnectInputChanged);
+    tokenInput.addEventListener("input", onConnectInputChanged);
+
     const setTab = (tab: "send" | "receive"): void => {
-        if (tab !== "send") cancelActiveScan();
+        if (tab !== "send") {
+            cancelActiveScan();
+            cancelTempConnect();
+        }
         activeTab = tab;
         root.querySelectorAll<HTMLElement>("[data-temp-tab]").forEach(el => {
             el.classList.toggle("syfe-lantemp__tab--active", el.dataset.tempTab === tab);
@@ -2969,6 +2987,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             shareScanAbort = null;
         }
         cancelActiveScan();
+        cancelTempConnect();
         if (controller) {
             try { controller.abort(); } catch { /* 忽略 */ }
             controller = null;
@@ -3044,6 +3063,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             showMessage(hit.protocol === "localsend" ? "该局域网互传设备暂不可发送" : "该设备未开启临时接收", 2500, "info");
             return;
         }
+        cancelTempConnect();
         selectedTarget = {
             name: hit.name,
             baseUrl: hit.baseUrl,
@@ -3130,6 +3150,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     };
 
     const connectLocalSendBase = async (baseUrl: string, prev?: {pinRequired?: boolean; fingerprint?: string}): Promise<void> => {
+        const handle = connectSlot.begin();
+        const reqSnapshot = {code: codeInput.value, token: tokenInput.value};
         connectBtn.disabled = true;
         connectBtn.textContent = "连接中…";
         try {
@@ -3139,13 +3161,17 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 tls: /^https:/i.test(baseUrl),
                 fallbackFingerprint: prev?.fingerprint,
             });
-            const lsPing = await lanTempLocalSendProbe(baseUrl, 6000, undefined, expectedFingerprint);
+            const lsPing = await lanTempLocalSendProbe(baseUrl, 6000, handle.signal, expectedFingerprint);
+            if (handle.signal.aborted || closed || !lanTempConnectStillApplies(reqSnapshot, {code: codeInput.value, token: tokenInput.value})) return;
             applyLocalSendTarget(lsPing, baseUrl, prev);
         } catch (e) {
+            if (handle.signal.aborted || closed || (e as any)?.name === "AbortError") return;
             showMessage(`连接失败：${(e as Error)?.message || e}（若对方是 SiYuan 临时接收，请填写连接码或临时令牌；第三方互传 HTTPS 会自动校验对方证书）`, 6000, "error");
         } finally {
-            connectBtn.disabled = false;
-            connectBtn.textContent = "连接";
+            if (connectSlot.finish(handle) && !closed) {
+                connectBtn.disabled = false;
+                connectBtn.textContent = "连接";
+            }
         }
     };
 
@@ -3155,6 +3181,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             showMessage("未检测到可探测的 IPv4 网卡，请检查网络接口白名单/黑名单", 3500, "error");
             return;
         }
+        const handle = connectSlot.begin();
+        const reqSnapshot = {code: codeInput.value, token: tokenInput.value};
         connectBtn.disabled = true;
         connectBtn.textContent = "探测中…";
         try {
@@ -3162,16 +3190,23 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             for (const host of hosts) {
                 attempts.push(`http://${host}:${LOCALSEND_DEFAULT_PORT}`, `https://${host}:${LOCALSEND_DEFAULT_PORT}`);
             }
-            const settled = await Promise.allSettled(attempts.map(async url => ({url, res: await lanTempLocalSendProbe(url, 1500)})));
+            const settled = await Promise.allSettled(attempts.map(async url => ({url, res: await lanTempLocalSendProbe(url, 1500, handle.signal)})));
+            if (handle.signal.aborted || closed || !lanTempConnectStillApplies(reqSnapshot, {code: codeInput.value, token: tokenInput.value})) return;
             const hit = settled.find((r): r is PromiseFulfilledResult<{url: string; res: any}> => r.status === "fulfilled");
             if (!hit) {
                 showMessage(`在本地网段未找到末位为 ${code} 的第三方互传设备（默认端口 ${LOCALSEND_DEFAULT_PORT}）；请确认对端已开启互传并处于同一 Wi-Fi/热点`, 5000, "error");
                 return;
             }
             applyLocalSendTarget(hit.value.res, hit.value.url);
+        } catch (e) {
+            if (!handle.signal.aborted && !closed && (e as any)?.name !== "AbortError") {
+                showMessage(`连接失败：${(e as Error)?.message || e}`, 5000, "error");
+            }
         } finally {
-            connectBtn.disabled = false;
-            connectBtn.textContent = "连接";
+            if (connectSlot.finish(handle) && !closed) {
+                connectBtn.disabled = false;
+                connectBtn.textContent = "连接";
+            }
         }
     };
 
@@ -3219,10 +3254,13 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             await connectLocalSendBase(lsAddr.baseUrl);
             return;
         }
+        const handle = connectSlot.begin();
+        const reqSnapshot = {code: codeInput.value, token: tokenInput.value};
         connectBtn.disabled = true;
         connectBtn.textContent = "连接中…";
         try {
-            const ping = await lanTempPing(parsed);
+            const ping = await lanTempPing(parsed, 6000, handle.signal);
+            if (handle.signal.aborted || closed || !lanTempConnectStillApplies(reqSnapshot, {code: codeInput.value, token: tokenInput.value})) return;
             manualTarget = {
                 name: String(ping?.name || parsed.baseUrl.replace(/^https?:\/\//, "")),
                 baseUrl: parsed.baseUrl,
@@ -3240,14 +3278,18 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             }
             void autoPickForTarget(manualTarget.name);
         } catch (e) {
+            if (handle.signal.aborted || closed || (e as any)?.name === "AbortError") return;
             showMessage(`连接失败：${(e as Error)?.message || e}`, 5000, "error");
         } finally {
-            connectBtn.disabled = false;
-            connectBtn.textContent = "连接";
+            if (connectSlot.finish(handle) && !closed) {
+                connectBtn.disabled = false;
+                connectBtn.textContent = "连接";
+            }
         }
     });
 
     q<HTMLButtonElement>("#syfe-lantemp-scan-qr").addEventListener("click", () => {
+        cancelTempConnect();
         void (async () => {
             try {
                 const text = await pickAndDecodeLanQrImage();

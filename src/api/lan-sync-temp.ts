@@ -23996,14 +23996,66 @@ export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTem
     });
 }
 
-export async function lanTempPing(conn: LanTempConnection, timeoutMs = 6000): Promise<any> {
+/** 0.6.926：临时收发连接测试请求快照判定——连接码/地址与令牌均未修改时才允许旧响应覆盖当前目标。 */
+export function lanTempConnectStillApplies(
+    req: {code: string; token: string} | null | undefined,
+    now: {code: string; token: string} | null | undefined,
+): boolean {
+    if (!req || !now) return false;
+    const norm = (v: any): string => String(v ?? "").trim();
+    const reqCode = norm(req.code);
+    return !!reqCode && reqCode === norm(now.code) && norm(req.token) === norm(now.token);
+}
+
+/** 0.6.926 自检：临时收发测试连接的请求归属判定与取消信号透传。 */
+export async function lanSyncTempConnectAbort0926ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const req = {code: "syfe-temp://192.168.1.5:39099?token=tok-a", token: "tok-a"};
+        add("same_target_matches", lanTempConnectStillApplies(req, {...req}) === true);
+        add("code_changed_rejected", lanTempConnectStillApplies(req, {...req, code: "syfe-temp://192.168.1.6:39099?token=tok-a"}) === false);
+        add("token_changed_rejected", lanTempConnectStillApplies(req, {...req, token: "tok-b"}) === false);
+        add("trim_normalization_matches",
+            lanTempConnectStillApplies({code: "  192.168.1.5:39099  ", token: " tok-a "}, {code: "192.168.1.5:39099", token: "tok-a"}) === true);
+        add("empty_or_whitespace_rejected",
+            lanTempConnectStillApplies({code: "   ", token: ""}, {code: "   ", token: ""}) === false);
+        add("null_rejected", lanTempConnectStillApplies(null, {...req}) === false && lanTempConnectStillApplies(req, null) === false);
+
+        const pre = new AbortController();
+        pre.abort();
+        let errToken: any = null;
+        try {
+            await lanTempPing({baseUrl: "http://192.0.2.1:39099", token: "tok-a"} as any, 5000, pre.signal);
+        } catch (e) { errToken = e; }
+        add("pre_aborted_token_ping_returns_abort_error",
+            errToken?.name === "AbortError" && /取消/.test(String(errToken?.message || "")),
+            {name: errToken?.name, message: errToken?.message});
+
+        let errLs: any = null;
+        try {
+            await lanTempPing({baseUrl: "http://192.0.2.1:53317", protocol: "localsend"} as any, 5000, pre.signal);
+        } catch (e) { errLs = e; }
+        add("pre_aborted_localsend_ping_returns_abort_error",
+            errLs?.name === "AbortError" && /取消/.test(String(errLs?.message || "")),
+            {name: errLs?.name, message: errLs?.message});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+export async function lanTempPing(conn: LanTempConnection, timeoutMs = 6000, signal?: AbortSignal): Promise<any> {
+    if (signal?.aborted) throw tempAbortError();
     if (conn.protocol === "localsend") {
-        return await lanTempLocalSendProbe(conn.baseUrl, timeoutMs, undefined, conn.fingerprint);
+        return await lanTempLocalSendProbe(conn.baseUrl, timeoutMs, signal, conn.fingerprint);
     }
     if (!String(conn.token || "").trim()) {
-        return await lanTempLocalSendPing(conn.baseUrl, timeoutMs, undefined, conn.fingerprint);
+        return await lanTempLocalSendPing(conn.baseUrl, timeoutMs, signal, conn.fingerprint);
     }
-    return await tempRequest(conn, "/api/lan-sync/temp/ping", "GET", undefined, timeoutMs);
+    return await tempRequest(conn, "/api/lan-sync/temp/ping", "GET", undefined, timeoutMs, signal);
 }
 
 function tempAbortError(): Error {

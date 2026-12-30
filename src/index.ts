@@ -576,6 +576,7 @@ import {
     lanTempSendPaths,
     lanTempSendText,
     lanTempSha256HexForTest,
+    lanSyncTempConnectAbort0926ForTest,
     lanTempPing,
     lanTempShouldAutoAccept,
     lanTempVerifyChecksumsEnabled,
@@ -16019,6 +16020,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.919 主动发送结果摘要包含体积、文件夹与跳过数量。 */
     /** 测试用：0.6.920 主动发送进行中锁定目标、路径与手动连接控件并统一恢复按钮。 */
     /** 测试用：0.6.921 后台发送任务成功收尾按结果数组核对逐文件状态。 */
+    /** 测试用：0.6.926 临时收发连接测试按输入快照校验并随输入修改/切页/关闭中止。 */
+    async lanSyncTempConnectAbort0926ForTestHook(): Promise<any> {
+        const h = await lanSyncTempConnectAbort0926ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
     /** 测试用：0.6.925 同步任务编辑对话框测试连接绑定任务并随切换/修改目标中止。 */
     async lanSyncTaskEditPing0925ForTestHook(): Promise<any> {
         const h = await lanSyncTaskEditPing0925ForTest();
