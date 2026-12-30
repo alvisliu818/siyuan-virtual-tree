@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.933",
+        title: "收藏设备探测随对话框关闭取消",
+        body: [
+            "自审问题：添加收藏设备的手动探测只用 isDialogAlive 忽略迟到结果，没有传入 AbortSignal，也没有在对话框销毁时取消探测；关闭弹窗、按 ESC 或替换弹窗后 ping 仍持续到超时（临时接收 5 秒，第三方互传每种协议 4.2 秒、最多尝试两轮），并且探测期间取消按钮被禁用，只能等待或点标题栏关闭",
+            "实现：新增导出 lanTempProbeOutcome 统一判定收藏探测收尾，对话框销毁、探测取消或已被替代时忽略结果；收藏对话框接入 createLanTempScanSlot 管理探测句柄，临时接收与第三方互传探测均传入 probeHandle.signal；Dialog destroyCallback 与关闭/失活路径统一标记 closed、清理活动弹窗并立即 abort，探测期间取消按钮保持可用来主动中止",
+            "行为：关闭、ESC、取消或替换收藏对话框会立即中止进行中的探测，不再向已销毁界面写回错误或误添加收藏；正常探测成功添加与失败提示文案保持不变；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanSyncFavoriteProbeLifecycle0933ForTest 与对应 Hook（8 项：存活当前成功应用、存活当前失败提示、关闭抑制成功/失败、取消抑制成功/失败、过期探测抑制、销毁中止活动探测并拒绝迟到收尾），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.932",
         title: "设备面板 HTTP 扫描随面板销毁取消",
         body: [

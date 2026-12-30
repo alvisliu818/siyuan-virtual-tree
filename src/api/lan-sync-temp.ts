@@ -24195,6 +24195,50 @@ export function lanSyncDockScanLifecycle0932ForTest(): {ok: boolean; checks: Arr
     return {ok: checks.every(c => c.pass), checks};
 }
 
+export type LanTempProbeOutcome = "success" | "error" | "ignore";
+
+/**
+ * 0.6.933 收藏设备探测收尾判定：对话框已关闭、探测已取消或已被替代时忽略结果，
+ * 仅在对话框仍存活且属于当前探测时应用收藏或显示失败提示。
+ */
+export function lanTempProbeOutcome(input?: {alive?: boolean; aborted?: boolean; current?: boolean; failed?: boolean} | null): LanTempProbeOutcome {
+    if (!input || typeof input !== "object") return "ignore";
+    if (input.alive === false || input.aborted === true || input.current === false) return "ignore";
+    return input.failed === true ? "error" : "success";
+}
+
+/** 0.6.933 自检：收藏设备探测随对话框关闭/取消中止并忽略迟到结果。 */
+export function lanSyncFavoriteProbeLifecycle0933ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const slot = createLanTempScanSlot();
+        const h = slot.begin();
+        const successAlive = lanTempProbeOutcome({alive: true, aborted: h.signal.aborted, current: slot.finish(h), failed: false});
+        add("alive_current_success_applies", successAlive === "success", successAlive);
+        const h2 = slot.begin();
+        const failureAlive = lanTempProbeOutcome({alive: true, aborted: h2.signal.aborted, current: slot.finish(h2), failed: true});
+        add("alive_current_failure_reports", failureAlive === "error", failureAlive);
+        add("closed_dialog_suppresses_success", lanTempProbeOutcome({alive: false, aborted: false, current: true, failed: false}) === "ignore");
+        add("closed_dialog_suppresses_failure", lanTempProbeOutcome({alive: false, aborted: false, current: true, failed: true}) === "ignore");
+        add("aborted_probe_suppresses_success", lanTempProbeOutcome({alive: true, aborted: true, current: true, failed: false}) === "ignore");
+        add("aborted_probe_suppresses_failure", lanTempProbeOutcome({alive: true, aborted: true, current: true, failed: true}) === "ignore");
+        add("stale_probe_suppressed", lanTempProbeOutcome({alive: true, aborted: false, current: false, failed: false}) === "ignore");
+        const active = slot.begin();
+        const aborted = slot.abort();
+        const lateFinish = slot.finish(active);
+        const lateOutcome = lanTempProbeOutcome({alive: true, aborted: active.signal.aborted, current: lateFinish, failed: false});
+        add("destroy_aborts_active_probe_and_rejects_late_outcome",
+            aborted === true && active.signal.aborted === true && lateFinish === false && lateOutcome === "ignore",
+            {aborted, signalAborted: active.signal.aborted, lateFinish, lateOutcome});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.927 自检：共享下载进行中文件列表变化时取消扫描/停止共享的处理计划。 */
 export function lanSyncShareSelectionAbort0927ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
