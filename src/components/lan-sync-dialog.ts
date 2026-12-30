@@ -2295,6 +2295,48 @@ export function openLanSyncDialog(plugin: any): Dialog {
 }
 
 /** 历史版本管理（参考 Syncthing Restore Versions）：按文件分组、按名称/归档日期筛选、逐文件选择版本与批量恢复/删除/清空。 */
+/** 0.6.965：历史版本弹窗存活且已挂载时允许异步 UI 写回。 */
+export function lanVersionsUiApplies(alive: boolean): boolean {
+    return alive === true;
+}
+
+/** 0.6.965：历史版本加载仅允许存活弹窗的最新请求写回。 */
+export function lanVersionsLoadApplies(alive: boolean, seq: number, latestSeq: number): boolean {
+    return alive === true && seq === latestSeq;
+}
+
+/** 0.6.965：历史版本状态提示仅在存活弹窗写回文本与错误样式。 */
+export function lanVersionsStatusAction(alive: boolean, text: string, isError: boolean): {applyUi: boolean; text: string | null; isError: boolean} {
+    if (alive !== true) return {applyUi: false, text: null, isError: false};
+    return {applyUi: true, text, isError: isError === true};
+}
+
+/** 0.6.965：历史版本弹窗销毁清理与底层销毁仅在首次调用时执行。 */
+export function lanVersionsDestroyAction(closed: boolean): {cleanup: boolean; destroy: boolean} {
+    const run = closed !== true;
+    return {cleanup: run, destroy: run};
+}
+
+/** 测试用：0.6.965 历史版本弹窗生命周期、加载竞态与异步状态写回门控（8 项）。 */
+export function lanVersionsDialogLifecycle0965ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const statusOk = lanVersionsStatusAction(true, "已恢复 2 个文件的历史版本", false);
+    const statusErr = lanVersionsStatusAction(true, "批量恢复失败: denied", true);
+    const statusClosed = lanVersionsStatusAction(false, "读取历史版本失败: denied", true);
+    const firstDestroy = lanVersionsDestroyAction(false);
+    const secondDestroy = lanVersionsDestroyAction(true);
+    const checks = [
+        {name: "历史版本弹窗存活挂载时允许写回", pass: lanVersionsUiApplies(true) === true && lanVersionsUiApplies(false) === false},
+        {name: "历史版本弹窗关闭后渲染与状态写回跳过", pass: lanVersionsUiApplies(false) === false && lanVersionsStatusAction(false, "x", false).applyUi === false},
+        {name: "历史版本旧加载晚到时不覆盖最新结果", pass: lanVersionsLoadApplies(true, 1, 2) === false && lanVersionsLoadApplies(true, 2, 2) === true},
+        {name: "历史版本弹窗关闭后加载结果不写回", pass: lanVersionsLoadApplies(false, 2, 2) === false},
+        {name: "历史版本状态提示存活保留文本与正常样式", pass: statusOk.applyUi === true && statusOk.text === "已恢复 2 个文件的历史版本" && statusOk.isError === false},
+        {name: "历史版本状态提示存活保留错误文本与错误样式", pass: statusErr.applyUi === true && statusErr.text === "批量恢复失败: denied" && statusErr.isError === true},
+        {name: "历史版本状态提示关闭后静默", pass: statusClosed.applyUi === false && statusClosed.text === null && statusClosed.isError === false},
+        {name: "历史版本销毁清理幂等且仅首次销毁", pass: firstDestroy.cleanup === true && firstDestroy.destroy === true && secondDestroy.cleanup === false && secondDestroy.destroy === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function openLanSyncVersionsDialog(plugin: any, task: LanSyncTask): Dialog {
     const dialog = new Dialog({
         title: `历史版本 - ${task.name || task.id}`,
@@ -2353,6 +2395,17 @@ export function openLanSyncVersionsDialog(plugin: any, task: LanSyncTask): Dialo
     let selections: LanSyncVersionSelections = {};
     let errors: Array<{rel: string; error: string}> = [];
     let busy = false;
+    let closed = false;
+    let loadSeq = 0;
+    const alive = (): boolean => !closed && !!dialog.element?.isConnected;
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        const action = lanVersionsDestroyAction(closed);
+        if (!action.cleanup) return;
+        closed = true;
+        loadSeq++;
+        if (action.destroy) originalDestroy();
+    };
     const fmtTime = (ms: number): string => new Date(ms || Date.now()).toLocaleString("zh-CN", {hour12: false});
     const fmtSize = (n: number): string => formatLanFileSize(n);
     const pad2 = (n: number): string => String(n).padStart(2, "0");
@@ -2388,8 +2441,10 @@ export function openLanSyncVersionsDialog(plugin: any, task: LanSyncTask): Dialo
         }
     };
     const setStatus = (text: string, err = false): void => {
-        statusEl.textContent = text;
-        statusEl.classList.toggle("syfe-lv__status--err", err);
+        const action = lanVersionsStatusAction(alive(), text, err);
+        if (!action.applyUi || action.text === null) return;
+        statusEl.textContent = action.text;
+        statusEl.classList.toggle("syfe-lv__status--err", action.isError);
     };
     const currentFilter = () => {
         const startRaw = startInput.value.trim();
@@ -2406,6 +2461,7 @@ export function openLanSyncVersionsDialog(plugin: any, task: LanSyncTask): Dialo
         return {groups, invalidDate, invalidOrder};
     };
     const render = (): void => {
+        if (!lanVersionsUiApplies(alive())) return;
         const totalBytes = allEntries.reduce((sum, e) => sum + (Number(e.size) || 0), 0);
         const dirLabel = (() => {
             try { return resolveLanVersionDir(task) || ".lansync-versions"; } catch { return ".lansync-versions"; }
@@ -2475,17 +2531,23 @@ export function openLanSyncVersionsDialog(plugin: any, task: LanSyncTask): Dialo
         }).join("");
     };
     const reload = async (): Promise<void> => {
+        if (!lanVersionsUiApplies(alive())) return;
+        const seq = ++loadSeq;
         try {
-            allEntries = await loadLanSyncVersions(plugin, task.id);
+            const nextEntries = await loadLanSyncVersions(plugin, task.id);
+            if (!lanVersionsLoadApplies(alive(), seq, loadSeq)) return;
+            allEntries = nextEntries;
             allGroups = groupLanSyncVersions(allEntries);
             selections = pruneLanSyncVersionSelections(currentFilter().groups, selections);
             render();
         } catch (e) {
+            if (!lanVersionsLoadApplies(alive(), seq, loadSeq)) return;
             setStatus(`读取历史版本失败: ${(e as Error)?.message || e}`, true);
             render();
         }
     };
     const applyFilters = (): void => {
+        if (!lanVersionsUiApplies(alive())) return;
         selections = pruneLanSyncVersionSelections(currentFilter().groups, selections);
         errors = [];
         render();

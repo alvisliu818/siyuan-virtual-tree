@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.965",
+        title: "历史版本弹窗生命周期、加载竞态与异步状态写回门控",
+        body: [
+            "自审问题：历史版本弹窗未包装销毁且无存活门控，加载历史版本、批量恢复、删除与清空包含异步等待，关闭后迟到的回调仍会重绘列表或写状态栏，加载也无请求序号保护",
+            "实现：新增 lanVersionsUiApplies、lanVersionsLoadApplies、lanVersionsStatusAction 与 lanVersionsDestroyAction；弹窗销毁幂等并递增加载序号，render/applyFilters/状态栏按存活挂载门控，reload 成功与异常按存活及最新请求序号写回，恢复/删除/清空后台仍完成数据操作，关闭后仅跳过界面写回",
+            "行为：弹窗存活时筛选、日期范围、批量选择、恢复所选、删除单版本、清空全部及刷新交互保持不变；关闭后迟到的加载结果与状态提示均静默；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanVersionsDialogLifecycle0965ForTest 与对应 Hook（8 项：存活挂载允许写回、关闭后渲染与状态写回跳过、旧加载不覆盖最新结果、关闭后加载结果不写回、状态提示存活保留正常样式、状态提示存活保留错误样式、状态提示关闭后静默、销毁清理幂等仅首次销毁），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.964",
         title: "临时收发快捷重命名弹窗生命周期与父弹窗完成回调门控",
         body: [
