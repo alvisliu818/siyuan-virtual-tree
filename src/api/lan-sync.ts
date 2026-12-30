@@ -13609,6 +13609,42 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.900 自检：主动发送读文件前后取消复查与异常优先级。 */
+export async function lanSyncSendReadCancel0900ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const caught = async (p: Promise<any>): Promise<any> => { try { await p; return null; } catch (e) { return e; } };
+    try {
+        let calls = 0;
+        const pre = new AbortController(); pre.abort();
+        const e1 = await caught(readLanSendFileBytes("a.bin", pre.signal, async () => { calls++; return new Uint8Array([1]); }));
+        add("pre_aborted_skips_reader", isLanSendCancelledError(e1) && calls === 0, {calls});
+        const bytes = await readLanSendFileBytes("a.bin", new AbortController().signal, async () => new Uint8Array([1, 2, 3]));
+        add("live_signal_returns_bytes", bytes instanceof Uint8Array && bytes.length === 3 && bytes[1] === 2, Array.from(bytes));
+        const mid = new AbortController();
+        const e3 = await caught(readLanSendFileBytes("a.bin", mid.signal, async () => { mid.abort(); return new Uint8Array([9, 9]); }));
+        add("abort_during_read_rejects_cancel", isLanSendCancelledError(e3), {msg: String(e3?.message || "")});
+        const e4 = await caught(readLanSendFileBytes("a.bin", undefined, async () => { throw new Error("EACCES"); }));
+        add("reader_error_propagates", e4 instanceof Error && e4.message === "EACCES");
+        const failAbort = new AbortController();
+        const e5 = await caught(readLanSendFileBytes("a.bin", failAbort.signal, async () => { failAbort.abort(); throw new Error("EIO"); }));
+        add("abort_with_reader_error_reports_cancel", isLanSendCancelledError(e5), {msg: String(e5?.message || "")});
+        const noSignal = await readLanSendFileBytes("a.bin", undefined, async () => new Uint8Array([7]));
+        add("undefined_signal_reads", noSignal.length === 1 && noSignal[0] === 7);
+        const content: number[] = [4, 5, 6, 7];
+        const copied = await readLanSendFileBytes("a.bin", new AbortController().signal, async () => new Uint8Array(content));
+        add("bytes_content_preserved", JSON.stringify(Array.from(copied)) === "[4,5,6,7]");
+        let once = 0;
+        await readLanSendFileBytes("a.bin", undefined, async () => { once++; return new Uint8Array([0]); });
+        add("reader_called_once", once === 1, {once});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.899 自检：主动发送操作三次重试、退避序列、取消优先与中止停止。 */
 export async function lanSyncSendRetryOp0899ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -18968,6 +19004,21 @@ export function delayLanSendAbort(ms: number, signal?: AbortSignal): Promise<voi
     });
 }
 
+/** 0.6.900：主动发送读取本地文件前后都复查取消信号；读取期间被取消或读取失败时信号已中止都按取消处理，避免取消后仍继续上传该文件。 */
+export async function readLanSendFileBytes(localPath: string, signal?: AbortSignal, reader: (p: string) => Promise<ArrayBuffer | Uint8Array> = readBinaryFile): Promise<Uint8Array> {
+    throwIfLanSendAborted(signal);
+    let buf: Uint8Array;
+    try {
+        buf = new Uint8Array(await reader(localPath));
+    } catch (e) {
+        if (isLanSendCancelledError(e)) throw e;
+        if (signal?.aborted) throw lanSendCancelledError();
+        throw e;
+    }
+    throwIfLanSendAborted(signal);
+    return buf;
+}
+
 /** 0.6.899：主动发送操作重试三次；前两次失败按 800ms/1600ms 退避（支持取消），最后一次失败立即抛出原错误；操作返回或失败时若信号已中止按取消处理。 */
 export async function retryLanSendOp<T>(op: () => Promise<T>, signal?: AbortSignal, delay: (ms: number, signal?: AbortSignal) => Promise<void> = delayLanSendAbort): Promise<T> {
     let lastErr: unknown = null;
@@ -19455,7 +19506,7 @@ export async function lanSendLocalPath(
         });
         try {
             throwIfLanSendAborted(signal);
-            const buf = new Uint8Array(await readBinaryFile(f.path));
+            const buf = await readLanSendFileBytes(f.path, signal);
             if (buf.length > SEND_MAX_FILE_BYTES) {
                 skipped.push(`${f.rel}: 超过 ${Math.round(SEND_MAX_FILE_BYTES / 1024 / 1024)}MB 单文件上限`);
                 continue;

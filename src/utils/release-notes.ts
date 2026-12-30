@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.900",
+        title: "主动发送读取文件前后复查取消信号",
+        body: [
+            "自审问题：lanSendLocalPath 读取每个文件前有取消检查，但 readBinaryFile 返回后到开始上传之间没有复查；读取大文件期间点取消仍会继续把该文件上传完",
+            "实现：新增 readLanSendFileBytes(localPath, signal, reader) 读取前检查取消、读取后再次检查取消；读取抛错时若信号已中止按取消处理，读取原本的取消错误保持原样，其余读取错误原样抛出",
+            "接入：lanSendLocalPath 文件发送改用 readLanSendFileBytes，取消期间读完的文件不会进入写入阶段",
+            "测试与范围：新增 lanSyncSendReadCancel0900ForTest 与 lanSyncSendReadCancel0900ForTestHook（8 项：预中止不读文件、活动信号返回字节、读取中中止拒绝、读取错误透传、中止叠加读取错误按取消、无信号读取、字节内容保留、读取仅一次），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.899",
         title: "主动发送小文件写入与空目录创建支持重试",
         body: [
