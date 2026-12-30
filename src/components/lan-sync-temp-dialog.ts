@@ -967,6 +967,40 @@ export function lanTempOpenFileResultApplies(activeModal: unknown, modal: unknow
     return !!modal && activeModal === modal;
 }
 
+/** 0.6.981 主临时传送弹窗二维码识图动作计划：关闭或识图中拒绝；仅存活时填入字段与提示；仅存活允许时重置忙碌。 */
+export function lanTempQrScanActionPlan(closed: boolean, busy: boolean, outcome: "pending" | "empty" | "invalid" | "needsBase" | "fill" | "error"): {allowed: boolean; apply: boolean; showMessage: boolean; resetBusy: boolean} {
+    const allowed = closed !== true && busy !== true;
+    return {
+        allowed,
+        apply: allowed && outcome === "fill",
+        showMessage: allowed && (outcome === "invalid" || outcome === "needsBase" || outcome === "fill" || outcome === "error"),
+        resetBusy: allowed,
+    };
+}
+
+/** 测试用：0.6.981 主临时传送弹窗二维码识图防重、存活与异常门控（8 项）。 */
+export function lanTempQrScan0981ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const pending = lanTempQrScanActionPlan(false, false, "pending");
+    const fill = lanTempQrScanActionPlan(false, false, "fill");
+    const invalid = lanTempQrScanActionPlan(false, false, "invalid");
+    const needsBase = lanTempQrScanActionPlan(false, false, "needsBase");
+    const err = lanTempQrScanActionPlan(false, false, "error");
+    const empty = lanTempQrScanActionPlan(false, false, "empty");
+    const busy = lanTempQrScanActionPlan(false, true, "fill");
+    const closedPlans = [lanTempQrScanActionPlan(true, false, "fill"), lanTempQrScanActionPlan(true, false, "invalid"), lanTempQrScanActionPlan(true, false, "needsBase"), lanTempQrScanActionPlan(true, false, "error"), lanTempQrScanActionPlan(true, false, "empty")];
+    const checks = [
+        {name: "存活空闲开始识图允许并可重置忙碌", pass: pending.allowed === true && pending.apply === false && pending.showMessage === false && pending.resetBusy === true},
+        {name: "存活识图成功填入字段并提示且重置忙碌", pass: fill.allowed === true && fill.apply === true && fill.showMessage === true && fill.resetBusy === true},
+        {name: "存活无效二维码仅提示不填入且重置忙碌", pass: invalid.allowed === true && invalid.apply === false && invalid.showMessage === true && invalid.resetBusy === true},
+        {name: "存活设备ID未发现仅提示不填入且重置忙碌", pass: needsBase.allowed === true && needsBase.apply === false && needsBase.showMessage === true && needsBase.resetBusy === true},
+        {name: "存活识图异常仅提示错误且重置忙碌", pass: err.allowed === true && err.apply === false && err.showMessage === true && err.resetBusy === true},
+        {name: "存活识图无内容静默且重置忙碌", pass: empty.allowed === true && empty.apply === false && empty.showMessage === false && empty.resetBusy === true},
+        {name: "识图进行中拒绝重复且不碰忙碌状态", pass: busy.allowed === false && busy.apply === false && busy.showMessage === false && busy.resetBusy === false},
+        {name: "关闭后所有识图结果均不填入不提示不重置", pass: closedPlans.every(p => p.allowed === false && p.apply === false && p.showMessage === false && p.resetBusy === false)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.980 主临时传送弹窗发送模式保存计划：成功后采用新模式并在切到单设备时清后台任务，失败回滚原模式；仅存活时刷新界面与提示，仅允许时重置忙碌。 */
 export function lanTempSendModeSavePlan(prev: "single" | "multiple", next: "single" | "multiple", saved: boolean, closed: boolean): {mode: "single" | "multiple"; clearJobs: boolean; refreshUi: boolean; showSwitched: boolean; showError: boolean; resetBusy: boolean} {
     const live = closed !== true;
@@ -4207,23 +4241,29 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
     });
 
+    let qrScanBusy = false;
     q<HTMLButtonElement>("#syfe-lantemp-scan-qr").addEventListener("click", () => {
+        if (!lanTempQrScanActionPlan(closed, qrScanBusy, "pending").allowed) return;
+        qrScanBusy = true;
         cancelTempConnect();
         void (async () => {
             try {
                 const text = await pickAndDecodeLanQrImage();
+                if (!lanTempQrScanActionPlan(closed, false, "empty").allowed) return;
                 if (!text) return;
                 const parsed = parseLanScannedQrPayload(text, plugin);
                 if (!parsed) {
-                    showMessage("图片中未识别到有效二维码，或内容不是连接码/地址/设备 ID", 4000, "error");
+                    if (lanTempQrScanActionPlan(closed, false, "invalid").showMessage) showMessage("图片中未识别到有效二维码，或内容不是连接码/地址/设备 ID", 4000, "error");
                     return;
                 }
                 if (parsed.kind === "device" && !parsed.baseUrl) {
-                    showMessage(parsed.resolvedFrom === "self"
+                    if (lanTempQrScanActionPlan(closed, false, "needsBase").showMessage) showMessage(parsed.resolvedFrom === "self"
                         ? "这是本机设备 ID 二维码；发送时请扫描对端设备 ID 二维码或对端连接码"
                         : "识别到设备 ID，但当前局域网未发现该设备；请确认对方在线且已开启临时接收", 4500, "error");
                     return;
                 }
+                const fill = lanTempQrScanActionPlan(closed, false, "fill");
+                if (!fill.apply) return;
                 if (parsed.kind === "connection") {
                     codeInput.value = parsed.raw;
                 } else if (parsed.kind === "http" || parsed.kind === "device") {
@@ -4232,14 +4272,16 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 if (parsed.token) tokenInput.value = parsed.token;
                 if (parsed.pin && parsed.pin !== "*") pinInput.value = parsed.pin;
                 if (parsed.peerName) {
-                    showMessage(`已识别二维码：${parsed.peerName}，请点击连接`, 3000, "info");
+                    if (fill.showMessage) showMessage(`已识别二维码：${parsed.peerName}，请点击连接`, 3000, "info");
                 } else if (parsed.pin === "*") {
-                    showMessage("已识别二维码；对端需要接收 PIN，请填写 PIN 后点击连接", 3500, "info");
+                    if (fill.showMessage) showMessage("已识别二维码；对端需要接收 PIN，请填写 PIN 后点击连接", 3500, "info");
                 } else {
-                    showMessage("已识别二维码并填入，请点击连接", 2500, "info");
+                    if (fill.showMessage) showMessage("已识别二维码并填入，请点击连接", 2500, "info");
                 }
             } catch (e) {
-                showMessage(`识图失败：${(e as Error)?.message || e}`, 3500, "error");
+                if (lanTempQrScanActionPlan(closed, false, "error").showMessage) showMessage(`识图失败：${(e as Error)?.message || e}`, 3500, "error");
+            } finally {
+                if (lanTempQrScanActionPlan(closed, false, "pending").resetBusy) qrScanBusy = false;
             }
         })();
     });
