@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.876",
+        title: "局域网主动发送单文件重名避让兼容目录占位",
+        body: [
+            "自审问题：主动发送使用 uniqueRemotePath 避让重名时只检查对端文件列表里是否存在完全同名文件；若对端同名位置其实是一个目录（如已有 docs/readme.txt 而单发一个名为 docs 的文件），文件列表里没有 docs 这个键，会直接以 docs 写入并撞上目录占位；候选副本名同样可能被已有目录占用而不继续递增序号",
+            "实现：将 uniqueRemotePath 改为导出函数 pickLanSendFilePath(rel, existing, label, stamp)，判断目标是否被占用时同时检查完全同名文件与以「候选/」开头的目录内文件；重名时保持原有「原名 (发送副本 时间[序号]).原扩展名」命名，隐藏点文件、多扩展名与空标签回退规则不变；lanSendLocalPath 改为调用该函数",
+            "测试与范围：新增 lanSyncSendFilePath0876ForTest 与 lanSyncSendFilePath0876ForTestHook（8 项：无冲突保持路径、同名文件生成单层后缀、同名目录占位避让、候选后缀目录占位递增序号、相似前缀不误判、.env.local 多扩展名拆分、.gitignore 保留完整名、嵌套路径/多扩展名/空标签与空路径回退），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.875",
         title: "局域网主动发送文件夹重名避让修正",
         body: [

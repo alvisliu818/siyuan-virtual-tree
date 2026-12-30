@@ -12760,6 +12760,46 @@ export function lanSyncSendFolderPrefix0875ForTest(): {ok: boolean; checks: Arra
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.876 自检：主动发送单文件重名避让兼容对端同名目录占位，并保持多扩展名/隐藏文件命名规则。 */
+export function lanSyncSendFilePath0876ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const S = "20260101-1000";
+    try {
+        add("no_conflict_keeps_path",
+            pickLanSendFilePath("notes/a.md", new Set(["notes/b.md", "other/a.md"]), "发送副本", S) === "notes/a.md");
+
+        add("existing_file_gets_single_suffix",
+            pickLanSendFilePath("notes/a.md", new Set(["notes/a.md"]), "发送副本", S) === "notes/a (发送副本 20260101-1000).md");
+
+        add("existing_directory_with_same_name_conflicts",
+            pickLanSendFilePath("docs", new Set(["docs/readme.txt"]), "发送副本", S) === "docs (发送副本 20260101-1000)");
+
+        add("suffix_path_occupied_by_directory_uses_sequence",
+            pickLanSendFilePath("docs", new Set(["docs/a.txt", "docs (发送副本 20260101-1000)/b.txt"]), "发送副本", S)
+            === "docs (发送副本 20260101-1000-2)");
+
+        add("similar_prefix_is_not_conflict",
+            pickLanSendFilePath("notes", new Set(["notes2/a.txt", "notes-old/b.txt", "note"]), "发送副本", S) === "notes");
+
+        add("hidden_env_file_suffix_before_last_extension",
+            pickLanSendFilePath(".env.local", new Set([".env.local"]), "发送副本", S) === ".env (发送副本 20260101-1000).local");
+
+        add("single_dot_hidden_file_keeps_full_name",
+            pickLanSendFilePath(".gitignore", new Set([".gitignore"]), "发送副本", S) === ".gitignore (发送副本 20260101-1000)");
+
+        add("nested_path_multi_extension_and_labels",
+            pickLanSendFilePath("dest/app.tar.gz", new Set(["dest/app.tar.gz"]), "发送副本", S) === "dest/app.tar (发送副本 20260101-1000).gz"
+            && pickLanSendFilePath("dest/a.txt", new Set(["dest/a.txt"]), "", S) === "dest/a (发送副本 20260101-1000).txt"
+            && pickLanSendFilePath("", new Set(["x"]), "发送副本", S) === "");
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
@@ -17826,18 +17866,22 @@ export function pickLanSendFolderPrefix(prefix: string, existing: Iterable<strin
     throw new Error("同名文件夹过多,无法生成副本名");
 }
 
-function uniqueRemotePath(rel: string, existing: Set<string>, label: string): string {
-    if (!existing.has(rel)) return rel;
-    const dir = dirname(rel);
-    const name = basename(rel);
+/** 为主动发送的单文件挑选不与对端已有文件或同名目录占位冲突的目标路径；重名生成带序号的「发送副本」名。 */
+export function pickLanSendFilePath(rel: string, existing: Iterable<string>, label = "发送副本", stamp = sendCopyStamp()): string {
+    const cleanRel = cleanSendRel(rel);
+    if (!cleanRel) return cleanRel;
+    const rels = Array.from(existing || [], r => cleanSendRel(String(r || "")));
+    const taken = (cand: string): boolean => rels.some(r => r === cand || r.startsWith(`${cand}/`));
+    if (!taken(cleanRel)) return cleanRel;
+    const dir = dirname(cleanRel);
+    const name = basename(cleanRel);
     const dot = name.lastIndexOf(".");
     const stem = dot > 0 ? name.slice(0, dot) : name;
     const ext = dot > 0 ? name.slice(dot) : "";
-    const stamp = sendCopyStamp();
     for (let n = 1; n < 10000; n++) {
         const suffix = ` (${label || "发送副本"} ${stamp}${n > 1 ? `-${n}` : ""})`;
         const candidate = cleanSendRel(`${dir ? dir + "/" : ""}${stem}${suffix}${ext}`);
-        if (!existing.has(candidate)) return candidate;
+        if (!taken(candidate)) return candidate;
     }
     throw new Error("同名文件过多,无法生成副本名");
 }
@@ -17931,7 +17975,7 @@ export async function lanSendLocalPath(
             skipped.push(`${f.rel}: 超过 ${Math.round(SEND_MAX_FILE_BYTES / 1024 / 1024)}MB 单文件上限`);
             continue;
         }
-        targetRel = uniqueRemotePath(targetRel, existing, "发送副本");
+        targetRel = pickLanSendFilePath(targetRel, existing, "发送副本");
         onProgress?.({
             message: `发送 ${i + 1}/${files.length}: ${f.rel}`,
             current: i + 1,
