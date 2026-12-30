@@ -13662,6 +13662,31 @@ export async function lanSyncSendReadCancel0893ForTest(): Promise<{ok: boolean; 
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.894 自检：主动发送相对路径折叠内部重复斜杠、保留路径穿越检测，Windows 空目录目标按大小写不敏感去重。 */
+export async function lanSyncSendPathNorm0894ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        add("clean_collapses_internal_slashes", cleanSendRel("a//b///c") === "a/b/c", cleanSendRel("a//b///c"));
+        add("clean_collapses_backslashes_and_edges", cleanSendRel("\\\\a\\\\b\\/") === "a/b", cleanSendRel("\\\\a\\\\b\\/"));
+        add("clean_keeps_dotdot_for_traversal_check", cleanSendRel("a//../b") === "a/../b" && lanSendRelHasTraversal("a//../b") === true);
+        add("clean_keeps_dotdot_filename", cleanSendRel("dir//report..md") === "dir/report..md" && lanSendRelHasTraversal("dir//report..md") === false);
+        const winPrefix = sanitizeLanSendTargetRel("P//Q", true);
+        add("sanitize_windows_collapses_slashes", winPrefix === "P/Q", winPrefix);
+        const w = planLanSendDirTargets("P//Root", ["A", "a", "A//sub"], true, true);
+        add("windows_plan_dedupes_case_insensitive", w.errors.length === 0 && JSON.stringify(w.targets) === JSON.stringify(["P/Root", "P/Root/A", "P/Root/A/sub"]), w);
+        const nw = planLanSendDirTargets("P", ["A", "a"], false, true);
+        add("non_windows_plan_keeps_case_variants", JSON.stringify(nw.targets) === JSON.stringify(["P", "P/A", "P/a"]), nw);
+        const dup = planLanSendDirTargets("P", ["x//y", "x/y"], false, false);
+        add("plan_dedupes_slash_normalized_dirs", JSON.stringify(dup.targets) === JSON.stringify(["P/x/y"]), dup);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
@@ -18794,7 +18819,8 @@ function sendTaskOf(target: LanSendTarget): LanSyncTask {
 }
 
 function cleanSendRel(rel: string): string {
-    return String(rel || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    // 0.6.894：同时折叠内部重复斜杠，避免远端目录输入 a//b 时文件写到 a//b/f、空目录计划却规范成 a/b 的两套路径
+    return String(rel || "").replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
 }
 
 /** 主动发送相对路径是否含 . 或 .. 路径段（按段判断，不误伤 report..md、notes.. 等合法文件名）。 */
@@ -18958,8 +18984,10 @@ export function planLanSendDirTargets(prefix: string, dirs: string[], targetWind
                 continue;
             }
         }
-        if (!rel || seen.has(rel)) continue;
-        seen.add(rel);
+        // 0.6.894：Windows 目标下清理后的目录名按大小写不敏感去重，避免 A/a 或清理后同名目录重复 mkdir
+        const seenKey = targetWindows ? rel.toLowerCase() : rel;
+        if (!rel || seen.has(seenKey)) continue;
+        seen.add(seenKey);
         targets.push(rel);
     }
     return {targets, errors};

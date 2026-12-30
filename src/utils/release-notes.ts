@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.894",
+        title: "局域网主动发送路径规范化与 Windows 空目录去重",
+        body: [
+            "自审问题：cleanSendRel 仅去掉首尾斜杠、不折叠内部重复斜杠；远端目录填 a//b 时文件按 a//b/f 写入，而 planLanSendDirTargets 会规范成 a/b，两套路径可能不一致；Windows 目标下清理后的 A/a 或清理后同名目录仍会重复 mkdir",
+            "实现：cleanSendRel 统一把连续斜杠折叠为单个斜杠后再去首尾，保留 . 与 .. 路径段供 lanSendRelHasTraversal 继续拦截；planLanSendDirTargets 使用 targetWindows 时按小写键去重，非 Windows 保持大小写敏感",
+            "测试与范围：新增 lanSyncSendPathNorm0894ForTest 与 lanSyncSendPathNorm0894ForTestHook（8 项：内部斜杠折叠、反斜杠与首尾折叠、保留 .. 穿越检测、保留文件名内连续点、Windows 目标清理折叠斜杠、Windows 目录大小写去重、非 Windows 保留大小写变体、规范化后去重），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.893",
         title: "局域网主动发送只读请求取消时立即响应",
         body: [
