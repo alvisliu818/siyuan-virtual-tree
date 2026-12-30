@@ -3,9 +3,9 @@
 //
 // 文件级协议不产生目录/符号链接与块级版本序列，因此只展示本插件真实记录的字段，
 // 并在窗口内明确说明数据来源与不适用字段。
-import {Dialog} from "siyuan";
+import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
-import {parseLanSyncTasks, type LanSyncTask} from "../api/lan-sync";
+import {createLanSyncConflictMergeIo, discoverLanSyncConflictCopies, parseLanSyncTasks, type LanSyncTask} from "../api/lan-sync";
 import {
     formatLanFolderStatusBytes,
     formatLanFolderStatusTime,
@@ -16,6 +16,9 @@ import {
     type LanFolderStatusSnapshot,
 } from "../api/lan-sync-folder-status";
 import {getLanFolderHealth, lanFolderHealthLabel, refreshLanFolderHealth} from "../api/lan-sync-health";
+import {isConflictMergeTextPath} from "../utils/sync-conflict-merge";
+import {deviceLocalRoot} from "../utils/sync-root";
+import {openSyncConflictMergeDialog} from "./sync-conflict-merge-dialog";
 import {attachDialogHost} from "../tabs/dialog-host-tab";
 
 interface LanFolderStatusDialogPlugin extends Plugin {
@@ -52,6 +55,8 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
     let tasks: LanSyncTask[] = parseLanSyncTasks(plugin.config?.lanSyncTasks);
     let currentTaskId = initialTaskId && tasks.some(t => t.id === initialTaskId) ? initialTaskId : (tasks[0]?.id || "");
     let checking = false;
+    let scanningConflicts = false;
+    let closed = false;
     let loadSeq = 0;
 
     const content = `
@@ -74,6 +79,9 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
             <div class="syfe-lanfolderstatus__foot">
                 <span class="syfe-lanfolderstatus__foot-hint">数据来自本机 localStorage 中最近一次预览/同步快照，不含令牌；“刷新”会重新检查文件夹健康并读取最新快照。</span>
                 <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--outline" id="syfe-lanfolderstatus-conflicts" data-folder-status-conflicts title="扫描本机同步目录中的历史冲突副本，并在冲突合并窗口逐块处理文本副本">
+                    <svg><use xlink:href="#iconFiles"></use></svg>处理冲突副本…
+                </button>
                 <button class="b3-button b3-button--outline" id="syfe-lanfolderstatus-refresh" data-folder-status-refresh>
                     <svg><use xlink:href="#iconRefresh"></use></svg>刷新
                 </button>
@@ -92,6 +100,7 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
     const errEl = root.querySelector("#syfe-lanfolderstatus-err") as HTMLElement;
     const bodyEl = root.querySelector("#syfe-lanfolderstatus-body") as HTMLElement;
     const refreshBtn = root.querySelector("#syfe-lanfolderstatus-refresh") as HTMLButtonElement;
+    const conflictsBtn = root.querySelector("#syfe-lanfolderstatus-conflicts") as HTMLButtonElement;
 
     const taskOf = (id: string): LanSyncTask | undefined => tasks.find(t => t.id === id);
 
@@ -132,9 +141,14 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
             errEl.classList.add("fn__none");
             bodyEl.innerHTML = `<div class="syfe-lanfolderstatus__empty">暂无同步任务</div>`;
             refreshBtn.disabled = true;
+            conflictsBtn.disabled = true;
             return;
         }
         refreshBtn.disabled = checking;
+        conflictsBtn.disabled = scanningConflicts;
+        conflictsBtn.title = scanningConflicts
+            ? "正在扫描本机同步目录中的历史冲突副本…"
+            : "扫描本机同步目录中的历史冲突副本，并在冲突合并窗口逐块处理文本副本";
         const snap = getLanFolderStatusSnapshot(task.id);
         if (!snap) {
             metaEl.textContent = "尚无状态快照";
@@ -275,7 +289,56 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
     refreshBtn.addEventListener("click", () => {
         void refresh(true);
     });
+    conflictsBtn.addEventListener("click", async () => {
+        if (scanningConflicts) return;
+        const task = taskOf(currentTaskId);
+        if (!task) {
+            showMessage("请先选择同步任务", 2500, "info");
+            return;
+        }
+        const taskId = task.id;
+        scanningConflicts = true;
+        render();
+        try {
+            const found = await discoverLanSyncConflictCopies(task);
+            if (closed) return;
+            if (found.error) {
+                showMessage(`扫描冲突副本失败：${found.error}`, 3500, "error");
+                return;
+            }
+            if (!found.pairs.length) {
+                showMessage(`任务「${task.name || task.id}」的本机同步目录中未发现历史冲突副本`, 3000, "info");
+                return;
+            }
+            const ioRes = createLanSyncConflictMergeIo(task);
+            if (!ioRes.io) {
+                showMessage(ioRes.error || "未找到本端同步目录，无法处理冲突副本", 3500, "error");
+                return;
+            }
+            const textCount = found.pairs.filter(p => p.kind === "file" && isConflictMergeTextPath(p.originalRel) && isConflictMergeTextPath(p.copyRel)).length;
+            const dirCount = found.pairs.filter(p => p.kind === "directory").length;
+            const otherCount = found.pairs.length - textCount - dirCount;
+            const summary = `已扫描 ${found.scannedFiles} 个文件，发现 ${found.pairs.length} 个历史冲突副本：可逐块合并文本 ${textCount} 个` +
+                (dirCount > 0 ? `、目录副本 ${dirCount} 个（需手动处理副本目录）` : "") +
+                (otherCount > 0 ? `、非文本文件 ${otherCount} 个（需手动处理副本）` : "");
+            showMessage(summary, 4500, "info");
+            openSyncConflictMergeDialog({
+                localRoot: deviceLocalRoot(task),
+                entries: found.entries,
+                io: ioRes.io,
+                onResolved: (entry) => {
+                    console.log("[siyuan-file-editor] 已合并历史冲突副本:", taskId, entry);
+                },
+            });
+        } catch (e: any) {
+            if (!closed) showMessage(`扫描冲突副本失败：${String(e?.message || e)}`, 3500, "error");
+        } finally {
+            scanningConflicts = false;
+            if (!closed) render();
+        }
+    });
     dialog.element.addEventListener("close", () => {
+        closed = true;
         loadSeq++;
     });
 

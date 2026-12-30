@@ -11278,6 +11278,195 @@ export function lanSyncCountConflictCopyEntries(local: Iterable<string> | Record
     return count;
 }
 
+/** 历史冲突副本解析结果：原路径 → 副本路径（目录副本按目录本身计一项）。 */
+export interface LanSyncConflictCopyPair {
+    originalRel: string;
+    copyRel: string;
+    kind: "file" | "directory";
+    naming: "chinese" | "syncthing";
+}
+
+function parseLanSyncConflictCopySegment(segment: string): {originalName: string; naming: "chinese" | "syncthing"} | null {
+    const s = String(segment || "");
+    if (!s) return null;
+    const cn = /^(.*)（冲突副本 ([^（）]+)）([^（）]*)$/.exec(s);
+    if (cn && cn[1] && cn[2].trim()) {
+        const original = `${cn[1]}${cn[3]}`;
+        if (original && original !== s) return {originalName: original, naming: "chinese"};
+    }
+    const st = /^(.*)\.sync-conflict-\d{8}-\d{6}-[A-Za-z0-9-]+(\.[^.]*)?$/.exec(s);
+    if (st && st[1]) {
+        const original = `${st[1]}${st[2] || ""}`;
+        if (original && original !== s) return {originalName: original, naming: "syncthing"};
+    }
+    return null;
+}
+
+/**
+ * 从本机扫描到的相对路径中找出历史冲突副本并还原原路径（参考 Syncthing Android 冲突副本发现与既有中文命名）：
+ * - 中文 `name（冲突副本 时间[ 序号]）.ext` / 目录 `dir（冲突副本 时间）`；
+ * - `.sync-conflict-YYYYMMDD-HHMMSS-设备.ext`；
+ * 同一目录副本下的多个文件只产出一项目录副本；目录副本内部再嵌套的副本不再单独列出；
+ * 内部路径与版本归档目录不参与；结果按副本路径排序并按副本路径去重。
+ */
+export function lanSyncFindConflictCopyPairs(
+    local: Iterable<string> | Record<string, unknown> | null | undefined,
+    opts?: {task?: {versionDir?: string; markerName?: string} | null; platform?: string},
+): LanSyncConflictCopyPair[] {
+    if (!local) return [];
+    let rels: string[];
+    if (typeof local === "string") rels = [local];
+    else if (typeof (local as any)[Symbol.iterator] === "function") rels = Array.from(local as Iterable<string>);
+    else rels = Object.keys(local as Record<string, unknown>);
+    const byCopy = new Map<string, LanSyncConflictCopyPair>();
+    for (const raw of rels) {
+        let rel = String(raw || "").replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/g, "");
+        if (!rel) continue;
+        if (isLanSyncInternalRel(rel, opts?.platform)) continue;
+        if (isLanVersionDirPath(rel, opts?.task)) continue;
+        const segs = rel.split("/").filter(Boolean);
+        for (let i = 0; i < segs.length; i++) {
+            const parsed = parseLanSyncConflictCopySegment(segs[i]);
+            if (!parsed) continue;
+            const prefix = segs.slice(0, i);
+            const copyRel = [...prefix, segs[i]].join("/");
+            const originalRel = [...prefix, parsed.originalName].join("/");
+            const kind: LanSyncConflictCopyPair["kind"] = i < segs.length - 1 ? "directory" : "file";
+            if (!byCopy.has(copyRel)) byCopy.set(copyRel, {originalRel, copyRel, kind, naming: parsed.naming});
+            break;
+        }
+    }
+    return Array.from(byCopy.values()).sort((a, b) => (a.copyRel < b.copyRel ? -1 : a.copyRel > b.copyRel ? 1 : 0));
+}
+
+/** 历史冲突副本对格式化为冲突合并对话框使用的「原路径 → 副本路径」条目。 */
+export function lanSyncFormatConflictCopyEntries(pairs: readonly LanSyncConflictCopyPair[] | null | undefined): string[] {
+    return (Array.isArray(pairs) ? pairs : []).map(p => `${p.originalRel} → ${p.copyRel}`);
+}
+
+/** 使用指定同步文件后端扫描本机同步目录并发现历史冲突副本（纯装配，便于用假后端测试）。 */
+export async function discoverLanSyncConflictCopiesWithFs(
+    fs: Pick<SyncFs, "scan">,
+    root: string,
+    task?: {versionDir?: string; markerName?: string} | null,
+): Promise<{pairs: LanSyncConflictCopyPair[]; entries: string[]; scannedFiles: number}> {
+    const files = await fs.scan(root);
+    const paths = files && typeof files === "object" ? Object.keys(files) : [];
+    const platform = syncHostIsWindows() ? "win32" : String((globalThis as any).process?.platform || "linux");
+    const pairs = lanSyncFindConflictCopyPairs(paths, {task, platform});
+    return {pairs, entries: lanSyncFormatConflictCopyEntries(pairs), scannedFiles: paths.length};
+}
+
+/** 扫描任务本机同步目录中的历史冲突副本；失败时返回可展示错误，不抛出。 */
+export async function discoverLanSyncConflictCopies(
+    task: PlatformScopedRoot & {versionDir?: string; markerName?: string},
+): Promise<{pairs: LanSyncConflictCopyPair[]; entries: string[]; scannedFiles: number; error?: string}> {
+    try {
+        const rawRoot = String(deviceLocalRoot(task) || "").trim();
+        if (!rawRoot) return {pairs: [], entries: [], scannedFiles: 0, error: "未找到本端同步目录，无法扫描冲突副本"};
+        const {fs, root} = pickSyncFs(task);
+        return await discoverLanSyncConflictCopiesWithFs(fs, root, task);
+    } catch (e: any) {
+        return {pairs: [], entries: [], scannedFiles: 0, error: String(e?.message || e || "扫描冲突副本失败")};
+    }
+}
+
+/** 0.6.853 自检：本机扫描中的历史冲突副本（文件/目录）还原与扫描装配。 */
+export async function lanSyncConflictCopyDiscovery0853ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const paths = [
+            "notes/plain.md",
+            "notes/a.md",
+            "notes/a（冲突副本 2026-12-30 1200）.md",
+            "notes/a（冲突副本 2026-12-30 1201 2）.md",
+            "docs（冲突副本 2026-12-30 1200）/one.md",
+            "docs（冲突副本 2026-12-30 1200）/sub/two.md",
+            "docs（冲突副本 2026-12-30 1200）/inner（冲突副本 2026-12-30 1202）.md",
+            "bundle.tar.sync-conflict-20261230-120000-ABCDEF.gz",
+            "Makefile.sync-conflict-20261230-120000-ABCDEF",
+            "notes/noise.sync-conflict-20261230-120000-ABCDEF", // 无扩展名原文件名
+            ".lansync-versions/notes/a（冲突副本 2026-12-30 1200）.md",
+            ".stversions/notes/a.md",
+        ];
+        const pairs = lanSyncFindConflictCopyPairs(paths);
+        const byCopy = new Map(pairs.map(p => [p.copyRel, p]));
+        const fileA = byCopy.get("notes/a（冲突副本 2026-12-30 1200）.md");
+        const fileA2 = byCopy.get("notes/a（冲突副本 2026-12-30 1201 2）.md");
+        const dirDocs = byCopy.get("docs（冲突副本 2026-12-30 1200）");
+        add("find_chinese_file_and_directory_conflicts",
+            pairs.length === 6 && !!fileA && fileA.originalRel === "notes/a.md" && fileA.kind === "file" && fileA.naming === "chinese"
+            && !!fileA2 && fileA2.originalRel === "notes/a.md"
+            && !!dirDocs && dirDocs.originalRel === "docs" && dirDocs.kind === "directory" && dirDocs.naming === "chinese"
+            && !pairs.some(p => p.originalRel === "notes/plain.md"),
+            {pairs});
+
+        const tar = byCopy.get("bundle.tar.sync-conflict-20261230-120000-ABCDEF.gz");
+        const mk = byCopy.get("Makefile.sync-conflict-20261230-120000-ABCDEF");
+        const noise = byCopy.get("notes/noise.sync-conflict-20261230-120000-ABCDEF");
+        add("find_syncthing_conflict_names",
+            !!tar && tar.originalRel === "bundle.tar.gz" && tar.kind === "file" && tar.naming === "syncthing"
+            && !!mk && mk.originalRel === "Makefile" && mk.kind === "file"
+            && !!noise && noise.originalRel === "notes/noise" && noise.kind === "file",
+            {tar, mk, noise});
+
+        add("skip_internal_and_version_dirs",
+            !pairs.some(p => p.copyRel.includes(".lansync-versions") || p.copyRel.includes(".stversions"))
+            && !pairs.some(p => p.kind === "file" && p.copyRel.startsWith("docs（冲突副本")),
+            pairs.map(p => p.copyRel));
+
+        const custom = lanSyncFindConflictCopyPairs([
+            "notes/a（冲突副本 2026-01-01 1000）.md",
+            "history/versions/notes/a（冲突副本 2026-01-01 1000）.md",
+            "history/versions/notes/b.sync-conflict-20260101-100000-ABCDEF.md",
+        ], {task: {versionDir: "history/versions"}});
+        add("skip_custom_version_dir",
+            custom.length === 1 && custom[0].originalRel === "notes/a.md",
+            custom);
+
+        const duped = lanSyncFindConflictCopyPairs([
+            "z（冲突副本 2026-01-01 1000）/x.md",
+            "z（冲突副本 2026-01-01 1000）/y.md",
+            "a（冲突副本 2026-01-01 1000）.md",
+            "a（冲突副本 2026-01-01 1000）.md",
+        ]);
+        add("dedupe_and_sort_pairs",
+            duped.length === 2 && duped[0].copyRel === "a（冲突副本 2026-01-01 1000）.md" && duped[1].copyRel === "z（冲突副本 2026-01-01 1000）",
+            duped);
+
+        const entries = lanSyncFormatConflictCopyEntries(pairs);
+        add("format_entries",
+            entries.length === pairs.length && entries.includes("notes/a.md → notes/a（冲突副本 2026-12-30 1200）.md")
+            && entries.includes("docs → docs（冲突副本 2026-12-30 1200）")
+            && entries.includes("bundle.tar.gz → bundle.tar.sync-conflict-20261230-120000-ABCDEF.gz"),
+            entries);
+
+        let scannedRoot = "";
+        const fakeFs = {async scan(root: string) { scannedRoot = root; return Object.fromEntries(paths.map(p => [p, {size: 1, mtimeMs: 1}])); }};
+        const found = await discoverLanSyncConflictCopiesWithFs(fakeFs as any, "/fake-root", null);
+        add("discover_with_fs_returns_pairs_and_entries",
+            scannedRoot === "/fake-root" && found.scannedFiles === paths.length && found.pairs.length === 6
+            && found.entries.length === 6 && found.entries.includes("docs → docs（冲突副本 2026-12-30 1200）"),
+            {scannedRoot, scannedFiles: found.scannedFiles, pairs: found.pairs.length, entries: found.entries});
+
+        let scanError = "";
+        try {
+            await discoverLanSyncConflictCopiesWithFs({async scan() { throw new Error("扫描失败-0853"); }} as any, "/fake-root", null);
+        } catch (e: any) {
+            scanError = String(e?.message || e);
+        }
+        add("discover_with_fs_propagates_scan_error",
+            scanError === "扫描失败-0853",
+            {scanError});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();

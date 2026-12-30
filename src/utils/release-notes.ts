@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.853",
+        title: "局域网同步历史冲突副本扫描与处理入口",
+        body: [
+            "参考 Syncthing Android 冲突副本发现与既有「原路径 → 冲突副本路径」合并流程：0.6.852 只在单轮同步报告/文件夹状态快照中显示历史冲突副本数量，文件夹状态窗口没有直接扫描本机同步目录并打开冲突合并的入口；用户若重启或换轮次后仍遗留副本，只能手动定位文件",
+            "实现：新增 lanSyncFindConflictCopyPairs 从本机扫描路径还原中文「（冲突副本 …）」与 .sync-conflict-YYYYMMDD-HHMMSS-设备 命名的文件/目录冲突副本（同目录副本下多个文件合并为一项目录副本、嵌套副本不重复、内部目录与默认/自定义版本归档目录跳过、按副本路径排序去重）；新增 lanSyncFormatConflictCopyEntries 与 discoverLanSyncConflictCopiesWithFs / discoverLanSyncConflictCopies（经 pickSyncFs 适配桌面原生、Android 内核与共享存储后端，扫描失败返回可展示错误）；文件夹状态窗口新增「处理冲突副本…」按钮，扫描当前任务本机目录并复用 openSyncConflictMergeDialog 与相对路径 io，提示可合并文本/目录/非文本数量，扫描期间按钮禁用、窗口关闭后不再弹窗",
+            "测试与范围：新增 lanSyncConflictCopyDiscovery0853ForTest 与 lanSyncConflictCopyDiscovery0853ForTestHook（8 项：中文文件/目录副本、.sync-conflict 多扩展名与无扩展名、内部/版本目录跳过、自定义 versionDir 跳过、目录副本去重排序、条目格式化、假后端扫描装配、扫描错误传播），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.852",
         title: "局域网同步冲突副本统计与逐块合并入口",
         body: [
