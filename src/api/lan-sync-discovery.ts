@@ -36,6 +36,79 @@ const RECENT_PEERS_KEY = "syfe-lan-recent-peers-v1";
 const RECENT_PEER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const RECENT_PEER_MAX = 50;
 const RECENT_PEER_NAME_MAX = 80;
+// 0.6.846：无认证的局域网组播/探测输入必须有界（参考 Syncthing 合理上限与内存清理思路）。
+// 单包额外限制共享根与转发代理条目数，避免一个伪造 UDP 包把单个 peer 对象撑大。
+export const LAN_DISCOVERY_ONLINE_PEER_MAX = 512;
+export const LAN_DISCOVERY_ROOTS_PER_PEER_MAX = 256;
+export const LAN_DISCOVERY_AGENTS_PER_PACKET_MAX = 64;
+export const LAN_LOCALSEND_ANNOUNCEMENT_SIGNATURE_MAX = 512;
+const LAN_DISCOVERY_PEER_ID_MAX_LEN = 256;
+const LAN_DISCOVERY_PEER_NAME_MAX_LEN = 256;
+const LAN_DISCOVERY_ROOT_ID_MAX_LEN = 256;
+const LAN_DISCOVERY_ROOT_NAME_MAX_LEN = 256;
+const LAN_DISCOVERY_TEMP_TOKEN_MAX_LEN = 512;
+const LAN_DISCOVERY_SENDER_ID_MAX_LEN = 256;
+const LAN_DISCOVERY_AGENT_ID_MAX_LEN = 128;
+const LAN_DISCOVERY_AGENT_NAME_MAX_LEN = 80;
+
+/** 0.6.846：发现在线表有界写入；新增键超过上限时按 lastSeen 最旧（同毫秒按最早插入）淘汰。 */
+export function setLanDiscoveryPeerBounded<T>(
+    map: Map<string, T>,
+    key: string,
+    peer: T,
+    maxEntries: number = LAN_DISCOVERY_ONLINE_PEER_MAX,
+): void {
+    if (!key) return;
+    const limit = Math.max(1, Math.floor(Number(maxEntries) || LAN_DISCOVERY_ONLINE_PEER_MAX));
+    if (!map.has(key) && map.size >= limit) {
+        let oldestKey: string | undefined;
+        let oldestSeen = Number.POSITIVE_INFINITY;
+        for (const [candidateKey, candidate] of map) {
+            const seen = Number((candidate as any)?.lastSeen) || 0;
+            if (seen < oldestSeen) {
+                oldestSeen = seen;
+                oldestKey = candidateKey;
+            }
+        }
+        if (oldestKey === undefined) {
+            const first = map.keys().next();
+            if (!first.done) oldestKey = first.value;
+        }
+        if (oldestKey !== undefined) map.delete(oldestKey);
+    }
+    map.set(key, peer);
+}
+
+/** 0.6.846：第三方互传公告去重签名表按 LRU 有界；重复签名只刷新最近使用位置，不重复打日志。 */
+export function setLanDiscoveryAnnouncementSignatureBounded(
+    signatures: Map<string, string>,
+    key: string,
+    signature: string,
+    maxEntries: number = LAN_LOCALSEND_ANNOUNCEMENT_SIGNATURE_MAX,
+): void {
+    if (!key || !signature) return;
+    const limit = Math.max(1, Math.floor(Number(maxEntries) || LAN_LOCALSEND_ANNOUNCEMENT_SIGNATURE_MAX));
+    const previous = signatures.get(key);
+    if (previous === signature) {
+        signatures.delete(key);
+        signatures.set(key, signature);
+        return;
+    }
+    if (previous !== undefined) signatures.delete(key);
+    while (signatures.size >= limit) {
+        const first = signatures.keys().next();
+        if (first.done) break;
+        signatures.delete(first.value);
+    }
+    signatures.set(key, signature);
+}
+
+/** 0.6.846：只取 UDP 发现包数组字段的前 max 项（共享根、转发代理），限制单个伪造包的内存占用。 */
+export function boundLanDiscoveryPacketList<T>(list: unknown, maxEntries: number): T[] {
+    const limit = Math.max(0, Math.floor(Number(maxEntries) || 0));
+    if (!Array.isArray(list) || limit <= 0) return [];
+    return list.slice(0, limit) as T[];
+}
 
 /**
  * 清理远端设备名/发送方别名等单行展示文本（参考 LocalSend 564389bd cli/src/sanitize.rs single_line）：
@@ -4344,8 +4417,9 @@ function handleLocalSendAnnouncement(peer: LanPeer, allowProbe = true): boolean 
     // 已验证 HTTPS 指纹的设备忽略未认证 HTTP 公告，保持原 HTTPS 发现记录不被降级
     if (!recordLocalSendAnnouncementObservation(peer)) return false;
     const sig = `${peer.address}|${peer.port}|${peer.tls ? "https" : "http"}|${peer.name}|${peer.deviceModel || ""}|${peer.version || ""}`;
-    if (localSendAnnouncementLogSignatures.get(peer.deviceId) !== sig) {
-        localSendAnnouncementLogSignatures.set(peer.deviceId, sig);
+    const signatureChanged = localSendAnnouncementLogSignatures.get(peer.deviceId) !== sig;
+    setLanDiscoveryAnnouncementSignatureBounded(localSendAnnouncementLogSignatures, peer.deviceId, sig);
+    if (signatureChanged) {
         recordLanDiscoveryDebugLog(`[组播] 收到第三方互传设备公告 ${peer.name} ${peer.address}:${peer.port}`);
         recordLanVerbose("discovery", `收到 LocalSend 设备公告 ${peer.name} ${peer.address}:${peer.port}`, {
             version: peer.version || "",
@@ -4443,7 +4517,7 @@ export function observeLocalSendRegisterPeer(probe: {
         // 已验证 HTTPS 设备忽略未认证 HTTP 探测结果，不清除原记录、不降级到 HTTP
         return prev || null;
     }
-    localSendPeers.set(peerId, peer);
+    setLanDiscoveryPeerBounded(localSendPeers, peerId, peer);
     if (!prev || prev.address !== peer.address || prev.port !== peer.port || prev.name !== peer.name || prev.lastSeen + 5000 < peer.lastSeen) {
         if (!prev || prev.address !== peer.address || prev.port !== peer.port || prev.name !== peer.name) {
             recordLanDiscoveryDebugLog(`[探测] 发现第三方互传设备 ${peer.name} ${peer.address}:${peer.port}`);
@@ -5211,31 +5285,31 @@ function stopLocalSendListener(): void {
 function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
     try {
         const data = JSON.parse(new TextDecoder().decode(msg)) as DiscoveryPacket;
-        if (data?.magic !== MAGIC || !data.id || data.id === deviceId()) return;
-        const roots = Array.isArray(data.roots)
-            ? data.roots
-                .filter(root => root && String(root.id || "").trim())
-                .map(root => ({
-                    id: String(root.id),
-                    name: String(root.name || root.id),
-                    chunked: root.chunked !== false,
-                }))
-            : [];
+        const incomingId = String(data?.id || "").trim().slice(0, LAN_DISCOVERY_PEER_ID_MAX_LEN);
+        if (data?.magic !== MAGIC || !incomingId || incomingId === deviceId()) return;
+        // 0.6.846：共享根与转发代理最多取单包前 N 项，防伪造大包放大内存。
+        const roots = boundLanDiscoveryPacketList<any>(data.roots, LAN_DISCOVERY_ROOTS_PER_PEER_MAX)
+            .filter(root => root && String(root.id || "").trim())
+            .map(root => ({
+                id: String(root.id).slice(0, LAN_DISCOVERY_ROOT_ID_MAX_LEN),
+                name: String(root.name || root.id).slice(0, LAN_DISCOVERY_ROOT_NAME_MAX_LEN),
+                chunked: root.chunked !== false,
+            }));
         const tempEnabled = data.temp?.enabled === true && !!String(data.temp?.token || "");
         const peerAddress = resolveLanDiscoveryPeerAddress(String(rinfo?.address || ""), data.addrs);
         if (!peerAddress) return;
         const peer: LanPeer = {
-            deviceId: String(data.id),
-            name: String(data.name || "SiYuan"),
+            deviceId: incomingId,
+            name: String(data.name || "SiYuan").slice(0, LAN_DISCOVERY_PEER_NAME_MAX_LEN),
             // IPv4 广播用来源地址；IPv6 组播来源是链路本地地址，解析为可访问的 IPv4/全局 IPv6
             address: peerAddress,
             port: Math.max(0, Number(data.port) || 0),
             roots,
             lastSeen: Date.now(),
             tempEnabled,
-            tempToken: tempEnabled ? String(data.temp?.token || "") : "",
+            tempToken: tempEnabled ? String(data.temp?.token || "").slice(0, LAN_DISCOVERY_TEMP_TOKEN_MAX_LEN) : "",
             tempPinRequired: tempEnabled && data.temp?.pinRequired === true,
-            tempSenderId: tempEnabled ? String(data.temp?.senderId || data.id || "") : "",
+            tempSenderId: tempEnabled ? String(data.temp?.senderId || incomingId).slice(0, LAN_DISCOVERY_SENDER_ID_MAX_LEN) : "",
         };
         recordLanDeviceMulticast({
             deviceId: peer.deviceId,
@@ -5245,7 +5319,7 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
             port: peer.port,
         });
         const prevPeer = peers.get(peer.deviceId);
-        peers.set(peer.deviceId, peer);
+        setLanDiscoveryPeerBounded(peers, peer.deviceId, peer);
         rememberRecentPeer(peer);
         if (!prevPeer || prevPeer.address !== peer.address || prevPeer.port !== peer.port || prevPeer.name !== peer.name) {
             recordLanDiscoveryDebugLog(`[组播] 发现设备 ${peer.name} ${peer.address}:${peer.port}`);
@@ -5257,16 +5331,16 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
         });
         // 电脑端把已登记临时接收的移动端 agent 一起广播出来:发送端看到的是手机名,
         // 地址/端口指向电脑端服务端(由服务端按临时令牌转发给手机 agent)。
-        const agentList = Array.isArray(data.agents) ? data.agents : [];
+        const agentList = boundLanDiscoveryPacketList<any>(data.agents, LAN_DISCOVERY_AGENTS_PER_PACKET_MAX);
         for (const agent of agentList) {
-            const agentId = String(agent?.deviceId || "").trim();
-            const agentToken = String(agent?.tempToken || "").trim();
+            const agentId = String(agent?.deviceId || "").trim().slice(0, LAN_DISCOVERY_AGENT_ID_MAX_LEN);
+            const agentToken = String(agent?.tempToken || "").trim().slice(0, LAN_DISCOVERY_TEMP_TOKEN_MAX_LEN);
             if (!agentId || !agentToken) continue;
-            const key = `${data.id}:${agentId}`;
+            const key = `${incomingId}:${agentId}`;
             const alive = peers.get(key);
-            peers.set(key, {
+            setLanDiscoveryPeerBounded(peers, key, {
                 deviceId: key,
-                name: String(agent?.name || "移动端"),
+                name: String(agent?.name || "移动端").slice(0, LAN_DISCOVERY_AGENT_NAME_MAX_LEN),
                 address: peerAddress,
                 port: Math.max(0, Number(data.port) || 0),
                 roots: alive?.roots || [],
@@ -5274,7 +5348,7 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
                 tempEnabled: true,
                 tempToken: agentToken,
                 tempPinRequired: agent?.pinRequired === true,
-                tempSenderId: String(agent?.senderId || ""),
+                tempSenderId: String(agent?.senderId || "").trim().slice(0, LAN_DISCOVERY_SENDER_ID_MAX_LEN),
                 viaAgent: true,
             });
         }
@@ -6130,6 +6204,104 @@ export async function lanSyncIdentityStorage0826ForTest(): Promise<any> {
         lsIdentityCustom = savedCustom;
         lsIdentityCustomError = savedCustomError;
         lsLastApplyRollback = savedRollback;
+    }
+    return {ok: checks.length === 6 && checks.every(c => c.ok), checks};
+}
+
+/**
+ * 0.6.846 自检：设备发现在线表、公告签名表与单包共享根/转发代理条目有界清理
+ * （参考 Syncthing 合理上限与内存清理思路，避免未认证局域网组播输入无限占用内存）。
+ */
+export function lanDiscoveryBounds0846ForTest(): any {
+    const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
+    const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
+    const savedPeers = new Map(peers);
+    let savedRecent: string | null = null;
+    try { savedRecent = globalThis.localStorage?.getItem(RECENT_PEERS_KEY) ?? null; } catch { /* 忽略 */ }
+    try {
+        // 1) 在线 peer 表：超过 512 时按最旧 lastSeen 淘汰最早插入项
+        const table = new Map<string, {lastSeen: number}>();
+        for (let i = 0; i < LAN_DISCOVERY_ONLINE_PEER_MAX + 8; i++) {
+            setLanDiscoveryPeerBounded(table, `p${i}`, {lastSeen: 1_000 + i});
+        }
+        rec("peer_table_enforces_max_evict_oldest",
+            table.size === LAN_DISCOVERY_ONLINE_PEER_MAX && !table.has("p0") && !table.has("p7") && table.has("p8") && table.has(`p${LAN_DISCOVERY_ONLINE_PEER_MAX + 7}`),
+            {size: table.size, has0: table.has("p0"), has8: table.has("p8")});
+
+        // 2) 已存在 key 刷新 lastSeen 不增容、不误逐出其他在线设备
+        setLanDiscoveryPeerBounded(table, "p8", {lastSeen: 999_999});
+        rec("peer_table_refresh_does_not_evict",
+            table.size === LAN_DISCOVERY_ONLINE_PEER_MAX && table.has("p8") && table.has("p9") && table.get("p8")?.lastSeen === 999_999,
+            {size: table.size, has8: table.has("p8"), has9: table.has("p9")});
+
+        // 3) 公告签名表按 LRU 有界；重复签名刷新最近使用位置，不重复占容量
+        const sigs = new Map<string, string>();
+        for (let i = 0; i < LAN_LOCALSEND_ANNOUNCEMENT_SIGNATURE_MAX + 8; i++) {
+            setLanDiscoveryAnnouncementSignatureBounded(sigs, `s${i}`, `v${i}`);
+        }
+        const firstFillOk = sigs.size === LAN_LOCALSEND_ANNOUNCEMENT_SIGNATURE_MAX && !sigs.has("s0") && !sigs.has("s7") && sigs.has("s8");
+        setLanDiscoveryAnnouncementSignatureBounded(sigs, "s8", "v8");
+        setLanDiscoveryAnnouncementSignatureBounded(sigs, "s8", "v8-changed");
+        setLanDiscoveryAnnouncementSignatureBounded(sigs, "snew", "vnew");
+        rec("signature_table_lru_bounded",
+            firstFillOk && sigs.size === LAN_LOCALSEND_ANNOUNCEMENT_SIGNATURE_MAX && sigs.get("s8") === "v8-changed"
+            && sigs.has("snew") && !sigs.has("s9") && sigs.has("s10"),
+            {firstFillOk, size: sigs.size, has8: sigs.has("s8"), has9: sigs.has("s9"), hasNew: sigs.has("snew")});
+
+        // 4) 单包共享根与转发代理列表只保留前 N 项；非数组安全返回空
+        const roots = boundLanDiscoveryPacketList<{id: string}>(Array.from({length: LAN_DISCOVERY_ROOTS_PER_PEER_MAX + 50}, (_, i) => ({id: `r${i}`})), LAN_DISCOVERY_ROOTS_PER_PEER_MAX);
+        const agents = boundLanDiscoveryPacketList<{deviceId: string}>(Array.from({length: LAN_DISCOVERY_AGENTS_PER_PACKET_MAX + 50}, (_, i) => ({deviceId: `a${i}`})), LAN_DISCOVERY_AGENTS_PER_PACKET_MAX);
+        rec("packet_lists_bounded",
+            roots.length === LAN_DISCOVERY_ROOTS_PER_PEER_MAX && roots[0]?.id === "r0" && roots[roots.length - 1]?.id === `r${LAN_DISCOVERY_ROOTS_PER_PEER_MAX - 1}`
+            && agents.length === LAN_DISCOVERY_AGENTS_PER_PACKET_MAX && agents[agents.length - 1]?.deviceId === `a${LAN_DISCOVERY_AGENTS_PER_PACKET_MAX - 1}`
+            && boundLanDiscoveryPacketList<any>(null, 10).length === 0,
+            {roots: roots.length, agents: agents.length});
+
+        // 5) 真实 UDP 发现入口：伪造 peer 洪水只保留 512 项，且单包共享根/代理与长名称被截断
+        peers.clear();
+        for (let i = 0; i < LAN_DISCOVERY_ONLINE_PEER_MAX + 8; i++) {
+            const packet = JSON.stringify({magic: MAGIC, id: `flood-${i}`, name: "Flood", port: 19500, roots: [], agents: []});
+            onMessage(new TextEncoder().encode(packet), {address: "192.168.77.9"});
+        }
+        const floodSize = peers.size;
+        const bigRoots = Array.from({length: LAN_DISCOVERY_ROOTS_PER_PEER_MAX + 100}, (_, i) => ({id: `r${i}`, name: i === 0 ? "R".repeat(1000) : `Root ${i}`, chunked: true}));
+        const bigAgents = Array.from({length: LAN_DISCOVERY_AGENTS_PER_PACKET_MAX + 30}, (_, i) => ({deviceId: `a${i}`, name: `Agent ${i}`, tempToken: `tok-${i}`, senderId: `s${i}`}));
+        onMessage(new TextEncoder().encode(JSON.stringify({
+            magic: MAGIC, id: "root-agent-overflow", name: "N".repeat(2000), port: 19500, roots: bigRoots, agents: bigAgents,
+        })), {address: "192.168.77.9"});
+        const mainPeer = peers.get("root-agent-overflow");
+        const agentCount = Array.from(peers.keys()).filter(key => key.startsWith("root-agent-overflow:")).length;
+        rec("udp_discovery_peer_and_packet_bounded",
+            floodSize === LAN_DISCOVERY_ONLINE_PEER_MAX && peers.size === LAN_DISCOVERY_ONLINE_PEER_MAX
+            && mainPeer?.roots?.length === LAN_DISCOVERY_ROOTS_PER_PEER_MAX && agentCount === LAN_DISCOVERY_AGENTS_PER_PACKET_MAX
+            && mainPeer?.name?.length === LAN_DISCOVERY_PEER_NAME_MAX_LEN
+            && mainPeer?.roots?.[0]?.name?.length === LAN_DISCOVERY_ROOT_NAME_MAX_LEN,
+            {floodSize, size: peers.size, roots: mainPeer?.roots?.length, agentCount, nameLen: mainPeer?.name?.length});
+
+        // 6) 真实 LocalSend 公告入口：随机指纹公告洪水下签名表仍不超过上限
+        resetLanDiscoveryStoreForTest();
+        for (let i = 0; i < LAN_LOCALSEND_ANNOUNCEMENT_SIGNATURE_MAX + 8; i++) {
+            injectLanLocalSendAnnouncementForTest(JSON.stringify({
+                alias: `Flood ${i}`, version: "2.1", fingerprint: `flood-${i}`, port: 53317, protocol: "http", deviceModel: "test",
+            }), "192.168.77.9", {probe: false});
+        }
+        const sigSize = localSendAnnouncementLogSignatures.size;
+        rec("localsend_announcement_signatures_bounded",
+            sigSize === LAN_LOCALSEND_ANNOUNCEMENT_SIGNATURE_MAX
+            && !localSendAnnouncementLogSignatures.has("localsend:flood-0")
+            && localSendAnnouncementLogSignatures.has(`localsend:flood-${LAN_LOCALSEND_ANNOUNCEMENT_SIGNATURE_MAX + 7}`),
+            {sigSize, hasFirst: localSendAnnouncementLogSignatures.has("localsend:flood-0")});
+    } catch (e: any) {
+        rec("unexpected_error", false, String(e?.stack || e));
+    } finally {
+        peers.clear();
+        for (const [key, value] of savedPeers) peers.set(key, value);
+        resetLanDiscoveryStoreForTest();
+        resetLanDiscoveryDebugLogsForTest();
+        try {
+            if (savedRecent === null) globalThis.localStorage?.removeItem(RECENT_PEERS_KEY);
+            else globalThis.localStorage?.setItem(RECENT_PEERS_KEY, savedRecent);
+        } catch { /* 忽略 */ }
     }
     return {ok: checks.length === 6 && checks.every(c => c.ok), checks};
 }

@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.846",
+        title: "设备发现在线表与公告签名有界清理",
+        body: [
+            "参考 Syncthing 7eee65afc 为入站状态设置合理上限并清理内存的思路；自审发现设备发现的在线 peer 表、第三方互传公告去重签名表均缺少容量上限，伪造的局域网组播公告可让签名表持续增长，单个发现包的共享根与转发代理条目也未限制数量",
+            "实现：src/api/lan-sync-discovery.ts 新增 setLanDiscoveryPeerBounded（在线 peer 表含 SiYuan 设备、转发代理与第三方互传设备最多 512 项，新增键满时淘汰 lastSeen 最旧项，已存在键刷新不增容）、setLanDiscoveryAnnouncementSignatureBounded（公告签名表最多 512 项，按 LRU 刷新与淘汰）、boundLanDiscoveryPacketList（单包共享根最多 256 项、转发代理最多 64 项），并对 peer ID/名称、共享根 ID/名称、临时令牌、sender ID、代理 ID/名称做长度上限；正常设备发现与收发流程不变；src/index.ts 新增 lanDiscoveryBounds0846ForTestHook",
+            "测试与范围：新增 lanDiscoveryBounds0846ForTest（6 项：在线表满额淘汰最旧、刷新已有键不增容、签名表 LRU 有界、单包列表限量、真实 UDP 发现入口洪泛与超大包限长、真实 LocalSend 公告洪泛签名表有界）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.845",
         title: "临时接收 PIN 失败计数表有界清理",
         body: [
