@@ -46,6 +46,7 @@ import {
     isConflictMergeBinaryContent,
     isConflictMergeTextPath,
     mergeConflictModel,
+    withConflictUtf8Bom,
 } from "../utils/sync-conflict-merge";
 import {isSharedStoragePath, normalizeSharedStorageVPath, sharedStorageParent} from "../utils/shared-storage-path";
 import {
@@ -12137,6 +12138,50 @@ export function lanSyncConflictCrEol0863ForTest(): {ok: boolean; checks: Array<{
             truncated.truncated === true && truncated.eol === "\r"
             && manualNoEol === "A" && !manualNoEol.includes("\r"),
             {truncatedEol: truncated.eol, manual: JSON.stringify(manualNoEol)});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.864 自检：冲突合并读取文件时根据原始字节补回被解码剥离的 UTF-8 BOM。 */
+export function lanSyncConflictReadBom0864ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const hasBom = (s: string): boolean => s.charCodeAt(0) === 0xFEFF;
+    const bomBytes = new Uint8Array([0xEF, 0xBB, 0xBF]);
+    try {
+        const r1 = withConflictUtf8Bom(bomBytes, "a\n");
+        add("prepends_bom_from_bytes", r1 === "\uFEFFa\n" && hasBom(r1), {result: JSON.stringify(r1)});
+
+        const r2 = withConflictUtf8Bom(bomBytes, "\uFEFFa\n");
+        add("does_not_duplicate_existing_bom", r2 === "\uFEFFa\n" && r2.length === 3, {result: JSON.stringify(r2), len: r2.length});
+
+        add("no_bom_bytes_unchanged",
+            withConflictUtf8Bom(new Uint8Array([0x61, 0x0A]), "a\n") === "a\n"
+            && withConflictUtf8Bom(new Uint8Array([0xE4, 0xB8, 0xAD]), "中") === "中");
+
+        add("null_empty_bytes_unchanged",
+            withConflictUtf8Bom(null, "abc") === "abc"
+            && withConflictUtf8Bom(undefined, "abc") === "abc"
+            && withConflictUtf8Bom(new Uint8Array([]), "abc") === "abc");
+
+        add("short_bom_prefix_ignored",
+            withConflictUtf8Bom(new Uint8Array([0xEF, 0xBB]), "abc") === "abc"
+            && withConflictUtf8Bom(new Uint8Array([0xEF]), "abc") === "abc");
+
+        const ab = new Uint8Array([0xEF, 0xBB, 0xBF, 0xE4, 0xB8, 0xAD]).buffer;
+        const r6 = withConflictUtf8Bom(ab, "中文");
+        add("arraybuffer_bom_supported", r6 === "\uFEFF中文" && hasBom(r6), {result: JSON.stringify(r6)});
+
+        const r7 = withConflictUtf8Bom(bomBytes, "");
+        add("bom_only_bytes_with_empty_text_keeps_bom", r7 === "\uFEFF", {result: JSON.stringify(r7)});
+
+        add("non_utf8_bom_bytes_ignored",
+            withConflictUtf8Bom(new Uint8Array([0xFF, 0xFE, 0x61, 0x00]), "abc") === "abc"
+            && withConflictUtf8Bom(new Uint8Array([0xEF, 0xBB, 0x00]), "abc") === "abc");
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }

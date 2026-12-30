@@ -79,6 +79,19 @@ export function isConflictMergeBinaryContent(text: string): boolean {
     return String(text ?? "").indexOf("\u0000") >= 0;
 }
 
+/** 文件读取解码可能剥离 UTF-8 BOM；原始字节带 EF BB BF 且文本前端无 BOM 时补回，已有则不重复添加。 */
+export function withConflictUtf8Bom(bytes: Uint8Array | ArrayBuffer | null | undefined, text: string): string {
+    const s = String(text ?? "");
+    if (s.charCodeAt(0) === 0xFEFF) return s;
+    let arr: Uint8Array | null = null;
+    if (bytes instanceof Uint8Array) arr = bytes;
+    else if (bytes instanceof ArrayBuffer) arr = new Uint8Array(bytes);
+    if (arr && arr.length >= 3 && arr[0] === 0xEF && arr[1] === 0xBB && arr[2] === 0xBF) {
+        return `\uFEFF${s}`;
+    }
+    return s;
+}
+
 /** 冲突处理动作：逐块合并文本、保留原文件并删除副本、用副本覆盖原文件。 */
 export type ConflictResolutionAction = "merged" | "keep-local" | "take-copy";
 

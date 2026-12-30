@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.864",
+        title: "局域网同步冲突合并读取时补回被剥离的 UTF-8 BOM",
+        body: [
+            "自审问题：0.6.860 的 BOM 保留依赖读到的文本字符串带行首 \\uFEFF，但桌面端 readTextFile/nativeReadTextFile 走 decodeAuto 严格 UTF-8 解码时会按默认行为剥离 BOM，导致桌面端文件冲突合并模型 bom 恒为 false，保存后仍会丢失原文件 UTF-8 BOM",
+            "实现：utils/sync-conflict-merge.ts 新增 withConflictUtf8Bom(bytes, text)，原始字节以 EF BB BF 开头且文本前端尚无 BOM 时补回单个 BOM，已有 BOM 不重复添加，null/空/短前缀/非 UTF-8 BOM 字节不改变文本；冲突合并对话框新增 readSideWithBom，在读取文本同时读取原始字节（桌面走 readBinaryFile，同步引擎走可选 io.readBytes 且失败降级为 null），把补回 BOM 后的文本交给 buildConflictMergeModel，使桌面端/移动端冲突合并与 0.6.860 模型 BOM 恢复链路一致",
+            "测试与范围：新增 lanSyncConflictReadBom0864ForTest 与 lanSyncConflictReadBom0864ForTestHook（8 项：字节带 BOM 时补回、已有 BOM 不重复、无 BOM 保持不变、null/空字节不改变、BOM 前缀不足 3 字节忽略、ArrayBuffer 形式支持、仅 BOM 字节与空文本保留 BOM、UTF-16 BOM 与其他非 UTF-8 BOM 忽略），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.863",
         title: "局域网同步冲突文本合并保留 CR 换行符风格",
         body: [

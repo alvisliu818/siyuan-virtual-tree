@@ -16,6 +16,7 @@ import {
     isConflictMergeBinaryContent,
     isConflictMergeTextPath,
     mergeConflictModel,
+    withConflictUtf8Bom,
     parseConflictCopyEntry,
     type ConflictCopyPair,
     type ConflictListFilter,
@@ -311,6 +312,15 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
         previewEl.textContent = mergeConflictModel(model, choices);
     };
 
+    const readSideWithBom = async (rel: string, path: string): Promise<string> => {
+        const readText = io ? io.read(rel) : readTextFile(path);
+        const readBytes = io
+            ? (typeof io.readBytes === "function" ? io.readBytes(rel).catch(() => null) : Promise.resolve(null))
+            : readBinaryFile(path).then(buf => new Uint8Array(buf)).catch(() => null);
+        const [text, bytes] = await Promise.all([readText, readBytes]);
+        return withConflictUtf8Bom(bytes, text);
+    };
+
     const select = async (idx: number): Promise<void> => {
         if (idx < 0 || idx >= states.length) return;
         selected = idx;
@@ -321,15 +331,10 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
             renderDetail();
             const token = ++loadingToken;
             try {
-                const [localText, remoteText] = io
-                    ? await Promise.all([
-                        io.read(s.pair.originalRel),
-                        io.read(s.pair.copyRel),
-                    ])
-                    : await Promise.all([
-                        readTextFile(s.originalPath),
-                        readTextFile(s.copyPath),
-                    ]);
+                const [localText, remoteText] = await Promise.all([
+                    readSideWithBom(s.pair.originalRel, s.originalPath),
+                    readSideWithBom(s.pair.copyRel, s.copyPath),
+                ]);
                 if (token !== loadingToken) return;
                 if (isConflictMergeBinaryContent(localText) || isConflictMergeBinaryContent(remoteText)) {
                     s.kind = "binary";
