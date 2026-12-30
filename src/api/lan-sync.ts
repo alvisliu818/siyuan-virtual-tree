@@ -13623,6 +13623,44 @@ export function lanSendAdjustTotalForActualSize(totalBytes: number, bytesDone: n
     return Math.max(done + actual, replaced);
 }
 
+/** 0.6.925 自检：同步任务编辑对话框测试连接按任务 ID+请求序号+地址+令牌判定有效性，切换任务/修改目标后旧响应丢弃。 */
+export async function lanSyncTaskEditPing0925ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const baseReq = {seq: 5, taskId: "task-a", url: "http://192.168.1.20:39099", token: "tok-a"};
+        add("same_task_same_target_matches", lanTaskEditPingStillApplies(baseReq, {...baseReq}) === true);
+        add("different_task_rejected", lanTaskEditPingStillApplies(baseReq, {...baseReq, taskId: "task-b"}) === false);
+        add("url_and_token_normalized_match",
+            lanTaskEditPingStillApplies({...baseReq, url: "http://192.168.1.20:39099/", token: " tok-a "}, {...baseReq}) === true);
+        add("url_changed_rejected", lanTaskEditPingStillApplies(baseReq, {...baseReq, url: "http://192.168.1.21:39099"}) === false);
+        add("token_changed_rejected", lanTaskEditPingStillApplies(baseReq, {...baseReq, token: "tok-b"}) === false);
+        add("seq_mismatch_rejected", lanTaskEditPingStillApplies(baseReq, {...baseReq, seq: 6}) === false);
+        add("null_or_empty_task_id_rejected",
+            lanTaskEditPingStillApplies(null, {...baseReq}) === false
+            && lanTaskEditPingStillApplies({...baseReq, taskId: ""}, {...baseReq, taskId: ""}) === false);
+
+        const state = createLanSendPingState();
+        const seq = lanSendPingStart(state) as number;
+        const ctrl = new AbortController();
+        let aborted = 0;
+        ctrl.signal.addEventListener("abort", () => { aborted++; });
+        lanSendPingBindAbort(state, seq, ctrl);
+        lanSendPingInvalidate(state);
+        const stale = lanTaskEditPingStillApplies(
+            {seq, taskId: "task-a", url: baseReq.url, token: baseReq.token},
+            {seq: state.reqSeq, taskId: "task-a", url: baseReq.url, token: baseReq.token},
+        );
+        add("invalidate_aborts_task_ping_and_rejects_old_response",
+            state.activeSeq === 0 && ctrl.signal.aborted === true && aborted === 1 && stale === false, {aborted, reqSeq: state.reqSeq});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.924 自检：同步请求重试退避等待可被外部取消信号立即打断，且取消信号会透传给重试函数。 */
 export async function lanSyncRetryAbort0924ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -20286,6 +20324,16 @@ export function lanSendPingStillApplies(
     const normUrl = (v: any): string => String(v ?? "").trim().replace(/\/+$/, "");
     const normToken = (v: any): string => String(v ?? "").trim();
     return req.seq === now.seq && normUrl(req.url) === normUrl(now.url) && normToken(req.token) === normToken(now.token);
+}
+
+/** 0.6.925：同步任务编辑对话框测试连接响应判定——除请求序号、地址、令牌外，还必须仍是同一任务，避免切任务后把旧结果写入新任务。 */
+export function lanTaskEditPingStillApplies(
+    req: {seq: number; taskId: string; url: string; token: string} | null | undefined,
+    now: {seq: number; taskId: string; url: string; token: string} | null | undefined,
+): boolean {
+    if (!req || !now || !String(req.taskId ?? "") || !String(now.taskId ?? "")) return false;
+    if (String(req.taskId) !== String(now.taskId)) return false;
+    return lanSendPingStillApplies(req, now);
 }
 
 export interface LanSendBusyControl {

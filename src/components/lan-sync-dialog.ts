@@ -10,6 +10,12 @@ import {
     saveLanSyncTasks,
     mergeLanSyncTaskEdits,
     lanPing,
+    createLanSendPingState,
+    lanSendPingStart,
+    lanSendPingBindAbort,
+    lanSendPingInvalidate,
+    lanSendPingFinish,
+    lanTaskEditPingStillApplies,
     clearSyncBaseline,
     formatLanSyncReport,
     createLanSyncConflictMergeIo,
@@ -594,6 +600,9 @@ export function openLanSyncDialog(plugin: any): Dialog {
     let syncProfiles = loadSyncProfiles(plugin);
     let legacyProfilesDirty = attachLegacyTaskProfiles(syncProfiles.profiles, tasks);
     let syncing = false;
+    // 0.6.925：任务编辑「测试连接」的在途状态与取消控制器；切换任务或修改连接目标时作废旧请求并中止底层请求。
+    const taskPingState = createLanSendPingState();
+    const invalidateTaskPing = (): boolean => lanSendPingInvalidate(taskPingState);
 
     const dialog = new Dialog({
         title: "局域网同步",
@@ -1260,6 +1269,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
     };
 
     const fillEditor = (): void => {
+        invalidateTaskPing();
         const t = cur();
         inputOf("#syfe-ls-name").value = t?.name || "";
         inputOf("#syfe-ls-group").value = t?.group || "";
@@ -1432,6 +1442,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             showMessage("连接串格式不对:应形如 syfe-lan://192.168.1.20:39099?token=...", 4000, "error");
             return;
         }
+        if (invalidateTaskPing()) statusEl.textContent = "连接信息已修改，请重新测试连接";
         inputOf("#syfe-ls-url").value = parsed.url;
         if (parsed.token) inputOf("#syfe-ls-token").value = parsed.token;
         if (parsed.rootId) {
@@ -1703,6 +1714,11 @@ export function openLanSyncDialog(plugin: any): Dialog {
     });
 
     q("#syfe-ls-conn-apply").addEventListener("click", applyConnectionString);
+    const onTaskConnectionEdited = (): void => {
+        if (invalidateTaskPing()) statusEl.textContent = "连接信息已修改，请重新测试连接";
+    };
+    q("#syfe-ls-url").addEventListener("input", onTaskConnectionEdited);
+    q("#syfe-ls-token").addEventListener("input", onTaskConnectionEdited);
     q("#syfe-ls-ignored-deletes").addEventListener("click", () => {
         void (async () => {
             if (syncing) return;
@@ -1845,6 +1861,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                     showMessage("当前网段没有找到同一令牌的同步服务，请确认对端已开启同步服务端、两端在同一网络", 4500, "error");
                     return;
                 }
+                invalidateTaskPing();
                 urlInput.value = res.url;
                 if (res.roots.length) {
                     const keep = oldRoot && res.roots.some(r => r.id === oldRoot) ? oldRoot : res.roots[0].id;
@@ -1868,6 +1885,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         if (!btn) return;
         const peer = listLanPeers().find(item => item.deviceId === btn.dataset.peerUse);
         if (!peer || peer.port <= 0) return;
+        invalidateTaskPing();
         inputOf("#syfe-ls-url").value = `http://${formatLanHostForUrl(peer.address)}:${peer.port}`;
         if (peer.roots.length) {
             remoteRootSel.innerHTML = peer.roots
@@ -1957,43 +1975,69 @@ export function openLanSyncDialog(plugin: any): Dialog {
     q("#syfe-ls-save").addEventListener("click", () => void saveCurrent());
 
     q("#syfe-ls-ping").addEventListener("click", withTask(async (t) => {
+        const mySeq = lanSendPingStart(taskPingState);
+        if (mySeq === null) return;
+        const pingCtrl = new AbortController();
+        lanSendPingBindAbort(taskPingState, mySeq, pingCtrl);
+        const req = {seq: mySeq, taskId: t.id, url: t.remoteUrl || "", token: t.remoteToken || ""};
+        const currentReq = () => ({
+            seq: taskPingState.reqSeq,
+            taskId: currentId,
+            url: inputOf("#syfe-ls-url").value,
+            token: inputOf("#syfe-ls-token").value,
+        });
         statusEl.textContent = "连接中...";
-        const ping = await lanPing(t);
-        const wantedAgent = t.remoteRootId.startsWith("agent:");
-        const agentRoots = ping.roots.filter(r => r.id.startsWith("agent:"));
-        // 任务指向设备隧道时只列设备根。否则手机掉线时会把桌面自己的
-        // lan-xxx 根选进来，下一次同步就变成“桌面同步桌面”。
-        const candidates = wantedAgent ? agentRoots : ping.roots;
-        const exact = candidates.find(r => r.id === t.remoteRootId);
-        if (candidates.length > 0) {
-            remoteRootSel.innerHTML = candidates
-                .map(r => `<option value="${esc(r.id)}">${esc(r.name || r.id)}(${esc(r.id)})</option>`)
-                .join("");
-            if (!exact) {
-                remoteRootSel.insertAdjacentHTML("afterbegin", `<option value="" disabled selected>请选择共享根</option>`);
-                remoteRootSel.value = "";
+        try {
+            let ping: Awaited<ReturnType<typeof lanPing>>;
+            try {
+                ping = await lanPing(t, 8000, pingCtrl.signal);
+            } catch (e) {
+                // 任务切换/连接信息修改会作废序号并中止请求，旧请求失败不再覆盖当前任务状态。
+                if (!lanTaskEditPingStillApplies(req, currentReq())) return;
+                throw e;
             }
-        } else {
-            // 保留原值,避免“测试连接失败”后随手点保存把 remoteRootId 清空
-            const fallback = t.remoteRootId || "";
-            remoteRootSel.innerHTML = fallback
-                ? `<option value="${esc(fallback)}">${esc(fallback)} — ${wantedAgent ? "手机端未连接" : "对端没有此任务"}</option>`
-                : `<option value="">(${wantedAgent ? "手机端未连接" : "对端还没有任务"})</option>`;
-        }
-        if (exact) {
-            remoteRootSel.value = exact.id;
-            await saveCurrent();
-            statusEl.textContent = `连接成功,已确认共享根 ${exact.id}`;
-        } else if (candidates.length === 1) {
-            remoteRootSel.value = candidates[0].id;
-            await saveCurrent();
-            statusEl.textContent = `连接成功,已切换到共享根 ${candidates[0].id}`;
-        } else if (candidates.length > 1) {
-            statusEl.textContent = `发现 ${candidates.length} 个共享根,请选择后保存`;
-        } else {
-            statusEl.textContent = wantedAgent
-                ? "连接成功,但手机端隧道未连接或任务未注册;请在手机上打开思源并确认设备接入在线"
-                : "连接成功,但对端还没有共享任务";
+            if (!lanTaskEditPingStillApplies(req, currentReq())) {
+                if (currentId === t.id) statusEl.textContent = "连接信息已修改，请重新测试连接";
+                return;
+            }
+            const wantedAgent = t.remoteRootId.startsWith("agent:");
+            const agentRoots = ping.roots.filter(r => r.id.startsWith("agent:"));
+            // 任务指向设备隧道时只列设备根。否则手机掉线时会把桌面自己的
+            // lan-xxx 根选进来，下一次同步就变成“桌面同步桌面”。
+            const candidates = wantedAgent ? agentRoots : ping.roots;
+            const exact = candidates.find(r => r.id === t.remoteRootId);
+            if (candidates.length > 0) {
+                remoteRootSel.innerHTML = candidates
+                    .map(r => `<option value="${esc(r.id)}">${esc(r.name || r.id)}(${esc(r.id)})</option>`)
+                    .join("");
+                if (!exact) {
+                    remoteRootSel.insertAdjacentHTML("afterbegin", `<option value="" disabled selected>请选择共享根</option>`);
+                    remoteRootSel.value = "";
+                }
+            } else {
+                // 保留原值,避免“测试连接失败”后随手点保存把 remoteRootId 清空
+                const fallback = t.remoteRootId || "";
+                remoteRootSel.innerHTML = fallback
+                    ? `<option value="${esc(fallback)}">${esc(fallback)} — ${wantedAgent ? "手机端未连接" : "对端没有此任务"}</option>`
+                    : `<option value="">(${wantedAgent ? "手机端未连接" : "对端还没有任务"})</option>`;
+            }
+            if (exact) {
+                remoteRootSel.value = exact.id;
+                await saveCurrent();
+                statusEl.textContent = `连接成功,已确认共享根 ${exact.id}`;
+            } else if (candidates.length === 1) {
+                remoteRootSel.value = candidates[0].id;
+                await saveCurrent();
+                statusEl.textContent = `连接成功,已切换到共享根 ${candidates[0].id}`;
+            } else if (candidates.length > 1) {
+                statusEl.textContent = `发现 ${candidates.length} 个共享根,请选择后保存`;
+            } else {
+                statusEl.textContent = wantedAgent
+                    ? "连接成功,但手机端隧道未连接或任务未注册;请在手机上打开思源并确认设备接入在线"
+                    : "连接成功,但对端还没有共享任务";
+            }
+        } finally {
+            lanSendPingFinish(taskPingState, mySeq);
         }
     }));
 
