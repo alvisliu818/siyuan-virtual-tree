@@ -471,7 +471,7 @@ import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {createLanTransferDockConfig, lanTransferReceiveDirUi0706ForTest, lanTransferScanCancel0705ForTest, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
 import {buildLanFavoritePrefillFromPeer, createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanDeviceDiscoveryDialogWithFavorites, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
 import {openLanSendDialog} from "./components/lan-sync-send-dialog";
-import {formatLanTempHistoryInfoRows, installLanTempAutoOpenPromptListener, disposeLanTempAutoOpenPromptListener, lanTempDestDialogFallback0707ForTest, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempIdentityDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempIdentityDialogSnapshot, readLanTempNoticeDialogSnapshot, replaceHtmlPreservingScroll, resolveLanDropFilePaths, setLanTempPickerOverrideForTest} from "./components/lan-sync-temp-dialog";
+import {formatLanTempHistoryInfoRows, installLanTempAutoOpenPromptListener, disposeLanTempAutoOpenPromptListener, lanTempDestDialogFallback0707ForTest, lanTempOpenFileLifecycle0935ForTest, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempIdentityDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempIdentityDialogSnapshot, readLanTempNoticeDialogSnapshot, replaceHtmlPreservingScroll, resolveLanDropFilePaths, setLanTempPickerOverrideForTest} from "./components/lan-sync-temp-dialog";
 import {buildLanNetworkInterfacesPreviewForTest, buildLanTroubleshootReport, buildLanTroubleshootReportAsync, openLanNetworkInterfacesDialog, openLanTroubleshootDialog, readLanNetworkInterfacesDialogSnapshot, readLanTroubleshootDialogSnapshot, openLanTransferDebugDialog, readLanTransferDebugDialogSnapshot} from "./components/lan-network-troubleshoot-dialog";
 import {
     acceptLanTempTransferAsync,
@@ -16047,6 +16047,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.934 收藏设备 HTTP 指纹校验透传取消信号并立即中止。 */
     async lanSyncSavedFingerprintAbort0934ForTestHook(): Promise<any> {
         const h = await lanSyncSavedFingerprintAbort0934ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.935 打开文件提示销毁/替换时清理倒计时与活动状态，并忽略迟到打开/定位结果。 */
+    async lanTempOpenFileLifecycle0935ForTestHook(): Promise<any> {
+        const h = lanTempOpenFileLifecycle0935ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

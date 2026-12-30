@@ -651,6 +651,49 @@ export interface LanTempOpenFileDialogOptions {
     countdownSec?: number;
 }
 
+/** 0.6.935 自动打开提示关闭计划：仅当销毁/关闭的是当前提示弹窗时才释放全局活动状态与倒计时。 */
+export function lanTempOpenFileClosePlan(activeModal: unknown, modal: unknown, hasTimer: boolean, remaining: number): {release: boolean; clearTimer: boolean; remaining: number} {
+    const release = !!modal && activeModal === modal;
+    return {
+        release,
+        clearTimer: release && hasTimer === true,
+        remaining: release ? 0 : Math.max(0, Number(remaining) || 0),
+    };
+}
+
+/** 0.6.935 自动打开提示异步打开结果归属：弹窗已关闭或被新提示替换后忽略迟到结果。 */
+export function lanTempOpenFileResultApplies(activeModal: unknown, modal: unknown): boolean {
+    return !!modal && activeModal === modal;
+}
+
+/** 0.6.935 自检：打开文件提示销毁/替换时清理倒计时与活动状态，并忽略迟到的打开/定位结果。 */
+export function lanTempOpenFileLifecycle0935ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const modal: any = {tag: "modal"};
+        const other: any = {tag: "other"};
+        const activeTimer = lanTempOpenFileClosePlan(modal, modal, true, 5);
+        add("active_with_timer_releases_and_clears", activeTimer.release === true && activeTimer.clearTimer === true && activeTimer.remaining === 0, activeTimer);
+        const activeNoTimer = lanTempOpenFileClosePlan(modal, modal, false, 3);
+        add("active_without_timer_still_releases", activeNoTimer.release === true && activeNoTimer.clearTimer === false && activeNoTimer.remaining === 0, activeNoTimer);
+        const stale = lanTempOpenFileClosePlan(other, modal, true, 4);
+        add("stale_dialog_does_not_touch_active_state", stale.release === false && stale.clearTimer === false && stale.remaining === 4, stale);
+        const none = lanTempOpenFileClosePlan(null, modal, true, 4);
+        add("missing_active_does_not_release", none.release === false && none.clearTimer === false && none.remaining === 4, none);
+        const noModal = lanTempOpenFileClosePlan(modal, null, true, 2);
+        add("missing_modal_does_not_release", noModal.release === false && noModal.clearTimer === false && noModal.remaining === 2, noModal);
+        add("late_open_result_ignored_after_close", lanTempOpenFileResultApplies(null, modal) === false);
+        add("late_folder_result_ignored_after_replacement", lanTempOpenFileResultApplies(other, modal) === false);
+        add("current_dialog_accepts_async_result", lanTempOpenFileResultApplies(modal, modal) === true);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 let activeOpenFileDialog: Dialog | null = null;
 let activeOpenFileTimer: number | undefined;
 let activeOpenFileRemaining = 0;
@@ -684,10 +727,12 @@ export function openLanTempOpenFileDialog(data: LanTempAutoOpenPromptData, opts:
     const total = Math.max(1, Math.floor(Number(opts.countdownSec) || 5));
     activeOpenFileTotal = total;
     activeOpenFileRemaining = total;
+    let destroyCleanup: (() => void) | null = null;
     const modal = new Dialog({
         title: "打开文件",
         width: "560px",
         height: "360px",
+        destroyCallback: () => { try { destroyCleanup?.(); } catch { /* 忽略 */ } },
         content: `<div class="b3-dialog__content syfe-lanopen" data-lan-open-file-dialog="1" data-open-file-id="${esc(String(data.transferId || ""))}" data-open-file-path="${esc(targetPath)}" data-open-file-name="${esc(fileName)}" data-open-file-size="${fileSize}" data-open-file-total="${total}" data-open-file-remaining="${total}" data-open-file-mobile="${mobile ? "1" : "0"}">
             <div class="syfe-lanopen__hint">是否打开刚接收的文件？</div>
             <div class="syfe-lanopen__list">
@@ -712,6 +757,17 @@ export function openLanTempOpenFileDialog(data: LanTempAutoOpenPromptData, opts:
             </div>
         </div>`,
     });
+    const stopOpenFilePrompt = (): void => {
+        const plan = lanTempOpenFileClosePlan(activeOpenFileDialog, modal, activeOpenFileTimer !== undefined, activeOpenFileRemaining);
+        if (!plan.release) return;
+        activeOpenFileDialog = null;
+        activeOpenFileRemaining = plan.remaining;
+        if (plan.clearTimer && activeOpenFileTimer !== undefined) {
+            window.clearInterval(activeOpenFileTimer);
+            activeOpenFileTimer = undefined;
+        }
+    };
+    destroyCleanup = stopOpenFilePrompt;
     activeOpenFileDialog = modal;
     const refreshHistory = (): void => {
         try { opts.onHistoryChanged?.(); } catch { /* 忽略 */ }
@@ -720,7 +776,7 @@ export function openLanTempOpenFileDialog(data: LanTempAutoOpenPromptData, opts:
         } catch { /* 忽略 */ }
     };
     const close = (): void => {
-        if (activeOpenFileDialog !== modal) return;
+        if (!lanTempOpenFileResultApplies(activeOpenFileDialog, modal)) return;
         closeActiveOpenFileDialog();
     };
     const paintCountdown = (): void => {
@@ -745,6 +801,7 @@ export function openLanTempOpenFileDialog(data: LanTempAutoOpenPromptData, opts:
             return;
         }
         const result = await openLanTempReceiveFolderResult(targetPath, true);
+        if (!lanTempOpenFileResultApplies(activeOpenFileDialog, modal)) return;
         if (result.ok) {
             close();
             showMessage(`已打开文件：${fileName}`, 2400, "info");
@@ -761,6 +818,7 @@ export function openLanTempOpenFileDialog(data: LanTempAutoOpenPromptData, opts:
     modal.element.querySelector("#syfe-lanopen-folder")?.addEventListener("click", async () => {
         if (mobile) return;
         const result = await openLanTempReceiveFolderResult(targetPath, false);
+        if (!lanTempOpenFileResultApplies(activeOpenFileDialog, modal)) return;
         if (!result.ok) {
             showMessage(`无法打开所在文件夹：${result.error}`, 3500, "error");
             return;

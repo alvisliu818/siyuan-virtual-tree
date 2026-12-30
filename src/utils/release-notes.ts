@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.935",
+        title: "打开文件提示关闭后停止倒计时并忽略迟到结果",
+        body: [
+            "自审问题：接收完成后的打开文件提示只给关闭按钮清理倒计时，点击标题栏 X 或 ESC 直接销毁弹窗时 activeOpenFileDialog 与 activeOpenFileTimer 仍保留，倒计时继续操作已销毁的界面直到归零；打开文件/所在文件夹的异步操作在弹窗关闭后返回时仍会关闭旧状态或弹出无法打开提示框",
+            "实现：新增导出 lanTempOpenFileClosePlan 与 lanTempOpenFileResultApplies 统一判定提示归属；打开文件提示注册 Dialog destroyCallback，销毁时仅当仍为当前提示才清空活动弹窗状态并停止倒计时；打开文件与打开所在文件夹异步操作返回后先核对提示仍为当前弹窗，关闭或被新提示替换则忽略迟到结果",
+            "行为：点击标题栏 X、ESC、关闭按钮或被新提示替换时立即停止倒计时并清理全局活动状态，不再对已销毁界面刷新；关闭提示后迟到的打开失败不会弹出无法打开文件对话框，替换后的旧提示结果不会影响新提示；正常打开成功/失败提示保持不变；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTempOpenFileLifecycle0935ForTest 与对应 Hook（8 项：活动含倒计时释放并清理、活动无倒计时仍释放、过期弹窗不触碰活动状态、缺少活动弹窗不释放、缺少弹窗不释放、关闭后迟到打开结果忽略、替换后迟到文件夹结果忽略、当前弹窗接受异步结果），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.934",
         title: "收藏设备 HTTP 指纹校验随发送下载取消",
         body: [
