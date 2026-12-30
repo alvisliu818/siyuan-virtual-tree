@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.879",
+        title: "局域网主动发送重名避让支持目标端大小写不敏感",
+        body: [
+            "自审问题：主动发送的重名避让 pickLanSendFilePath / pickLanSendFolderPrefix 始终按大小写敏感比较已有路径，而 Windows 对端文件系统大小写不敏感；向 Windows 发送 report.md 或 photos 文件夹时，若对端已有 Report.md / Photos/a.jpg，大小写差异会被判为不重名，直接覆盖同名文件或把文件混入既有目录，违背「同名默认保留发送副本、不静默覆盖」的设计",
+            "实现：两个选择函数新增可选 caseInsensitive 参数（默认 false 保持旧行为与现有调用兼容），开启后把已有路径与候选路径统一小写比较（含同名文件与目录前缀占位、副本序号递增）；lanSendLocalPath 发送前通过既有 /api/lan-sync/ping 返回的 roots[].windows 判断目标根是否落盘在 Windows，仅对 Windows 目标开启大小写不敏感避让，Linux/Android 大小写敏感根保持原有精确匹配；ping 失败不阻断发送，退回大小写敏感判断",
+            "测试与范围：新增 lanSyncSendCaseFold0879ForTest 与 lanSyncSendCaseFold0879ForTestHook（8 项：默认保持大小写敏感、文件大小写变体重名检测、同名仍生成副本、文件夹前缀大小写变体检测、文件占位检测、副本序号递增跳过大小写变体、保留父目录与多扩展名/点开头名称、不误伤相似前缀不同名），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.878",
         title: "局域网同步协议路径穿越校验按段判断",
         body: [

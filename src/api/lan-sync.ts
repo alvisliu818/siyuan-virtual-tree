@@ -1610,7 +1610,8 @@ function lanXattrBase64ToHex(b64: string): string {
     return out;
 }
 
-/** 解析 macOS `xattr -l -x path` 输出（`name: 0a 0b` 或空值）。 */
+/** 解析 macOS `xattr -l -x path` 输出（
+ame: 0a 0b` 或空值）。 */
 export function parseLanMacXattrList(stdout: string): LanSyncXattr[] | null {
     const out: LanSyncXattr[] = [];
     const seen = new Set<string>();
@@ -11332,7 +11333,8 @@ function parseLanSyncConflictCopySegment(segment: string): {originalName: string
 
 /**
  * 从本机扫描到的相对路径中找出历史冲突副本并还原原路径（参考 Syncthing Android 冲突副本发现与既有中文命名）：
- * - 中文 `name（冲突副本 时间[ 序号]）.ext` / 目录 `dir（冲突副本 时间）`；
+ * - 中文 
+ame（冲突副本 时间[ 序号]）.ext` / 目录 `dir（冲突副本 时间）`；
  * - `.sync-conflict-YYYYMMDD-HHMMSS-设备.ext`；
  * 同一目录副本下的多个文件只产出一项目录副本；目录副本内部再嵌套的副本不再单独列出；
  * 内部路径与版本归档目录不参与；结果按副本路径排序并按副本路径去重。
@@ -12902,6 +12904,52 @@ export function lanSyncRelTraversal0878ForTest(): {ok: boolean; checks: Array<{n
             && lanSyncRelHasTraversal("a/./b/") === true
             && lanSyncRelHasTraversal("a/b/") === false
             && lanSyncRelHasTraversal("/a/b..c") === false);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.879 自检：主动发送重名避让支持目标端（Windows）大小写不敏感比较。 */
+export function lanSyncSendCaseFold0879ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const S = "20260101-1000";
+    const F = "发送副本";
+    try {
+        add("default_remains_case_sensitive",
+            pickLanSendFilePath("notes/report.md", new Set(["notes/Report.md"]), F, S) === "notes/report.md"
+            && pickLanSendFolderPrefix("photos", new Set(["Photos/a.jpg"]), F, S) === "photos");
+
+        add("file_detects_case_insensitive_conflict",
+            pickLanSendFilePath("notes/report.md", new Set(["Notes/REPORT.MD"]), F, S, true) === "notes/report (发送副本 20260101-1000).md");
+
+        add("file_same_name_still_gets_copy_when_case_insensitive",
+            pickLanSendFilePath("notes/Report.md", new Set(["notes/Report.md"]), F, S, true) === "notes/Report (发送副本 20260101-1000).md");
+
+        add("folder_detects_case_insensitive_folder_prefix",
+            pickLanSendFolderPrefix("photos", new Set(["Photos/a.jpg"]), F, S, true) === "photos (发送副本 20260101-1000)");
+
+        add("folder_detects_case_insensitive_file_placeholder",
+            pickLanSendFolderPrefix("dest/Photos", new Set(["DEST/photos"]), F, S, true) === "dest/Photos (发送副本 20260101-1000)");
+
+        add("candidate_numbering_skips_case_variant_copies",
+            pickLanSendFilePath("notes/report.md", new Set(["notes/report.md", "NOTES/REPORT (发送副本 20260101-1000).MD"]), F, S, true)
+                === "notes/report (发送副本 20260101-1000-2).md"
+            && pickLanSendFolderPrefix("photos", new Set(["photos/a.jpg", "PHOTOS (发送副本 20260101-1000)/b.jpg"]), F, S, true)
+                === "photos (发送副本 20260101-1000-2)");
+
+        add("case_insensitive_preserves_parent_and_multi_extension",
+            pickLanSendFilePath("dest\\Release.V2.tar.gz", new Set(["DEST/release.v2.TAR.GZ"]), F, S, true)
+                === "dest/Release.V2.tar (发送副本 20260101-1000).gz"
+            && pickLanSendFilePath(".ENV.Local", new Set([".env.local"]), F, S, true)
+                === ".ENV (发送副本 20260101-1000).Local");
+
+        add("case_insensitive_does_not_false_positive_on_distinct_names",
+            pickLanSendFilePath("notes/report.md", new Set(["notes/report.md.bak", "notes/report.md2"]), F, S, true) === "notes/report.md"
+            && pickLanSendFolderPrefix("photo", new Set(["photos/a.jpg", "photo2/b.jpg"]), F, S, true) === "photo");
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }
@@ -17961,11 +18009,12 @@ function sendCopyStamp(): string {
 }
 
 /** 为主动发送的文件夹挑选不与对端已有文件/目录冲突的前缀；重名时生成带序号「发送副本」目录，避免嵌套追加后缀。 */
-export function pickLanSendFolderPrefix(prefix: string, existing: Iterable<string>, label = "发送副本", stamp = sendCopyStamp()): string {
+export function pickLanSendFolderPrefix(prefix: string, existing: Iterable<string>, label = "发送副本", stamp = sendCopyStamp(), caseInsensitive = false): string {
     const basePrefix = cleanSendRel(prefix);
     if (!basePrefix) return basePrefix;
-    const rels = Array.from(existing || [], r => cleanSendRel(String(r || "")));
-    const taken = (cand: string): boolean => rels.some(r => r === cand || r.startsWith(`${cand}/`));
+    const fold = (v: string): string => caseInsensitive ? v.toLowerCase() : v;
+    const rels = Array.from(existing || [], r => fold(cleanSendRel(String(r || ""))));
+    const taken = (cand: string): boolean => { const key = fold(cand); return rels.some(r => r === key || r.startsWith(`${key}/`)); };
     if (!taken(basePrefix)) return basePrefix;
     const slash = basePrefix.lastIndexOf("/");
     const dir = slash >= 0 ? basePrefix.slice(0, slash) : "";
@@ -17982,11 +18031,12 @@ export function pickLanSendFolderPrefix(prefix: string, existing: Iterable<strin
 }
 
 /** 为主动发送的单文件挑选不与对端已有文件或同名目录占位冲突的目标路径；重名生成带序号的「发送副本」名。 */
-export function pickLanSendFilePath(rel: string, existing: Iterable<string>, label = "发送副本", stamp = sendCopyStamp()): string {
+export function pickLanSendFilePath(rel: string, existing: Iterable<string>, label = "发送副本", stamp = sendCopyStamp(), caseInsensitive = false): string {
     const cleanRel = cleanSendRel(rel);
     if (!cleanRel) return cleanRel;
-    const rels = Array.from(existing || [], r => cleanSendRel(String(r || "")));
-    const taken = (cand: string): boolean => rels.some(r => r === cand || r.startsWith(`${cand}/`));
+    const fold = (v: string): string => caseInsensitive ? v.toLowerCase() : v;
+    const rels = Array.from(existing || [], r => fold(cleanSendRel(String(r || ""))));
+    const taken = (cand: string): boolean => { const key = fold(cand); return rels.some(r => r === key || r.startsWith(`${key}/`)); };
     if (!taken(cleanRel)) return cleanRel;
     const dir = dirname(cleanRel);
     const name = basename(cleanRel);
@@ -18070,9 +18120,15 @@ export async function lanSendLocalPath(
     try {
         existing = new Set(Object.keys((await lanList(task)).files));
     } catch { /* 列目录失败不阻断发送,退化为直接覆盖 */ }
+    // 目标根落盘在 Windows 时按大小写不敏感比较重名，避免只差大小写的文件/文件夹静默覆盖对端已有内容
+    let caseInsensitive = false;
+    try {
+        const ping = await lanPing(task, 5000);
+        caseInsensitive = Array.isArray(ping?.roots) && ping.roots.some(r => r.id === task.remoteRootId && r.windows === true);
+    } catch { /* ping 失败时保持大小写敏感判断，不增加发送失败面 */ }
 
     // 文件夹名与对端已有目录冲突（或同名文件占位）时,整体换成「发送副本」目录,避免混在一起
-    if (kind === "dir") prefix = pickLanSendFolderPrefix(prefix, existing);
+    if (kind === "dir") prefix = pickLanSendFolderPrefix(prefix, existing, "发送副本", sendCopyStamp(), caseInsensitive);
 
     const totalBytes = files.reduce((n, f) => n + Math.max(0, f.size), 0);
     let bytesDone = 0;
@@ -18090,7 +18146,7 @@ export async function lanSendLocalPath(
             skipped.push(`${f.rel}: 超过 ${Math.round(SEND_MAX_FILE_BYTES / 1024 / 1024)}MB 单文件上限`);
             continue;
         }
-        targetRel = pickLanSendFilePath(targetRel, existing, "发送副本");
+        targetRel = pickLanSendFilePath(targetRel, existing, "发送副本", sendCopyStamp(), caseInsensitive);
         onProgress?.({
             message: `发送 ${i + 1}/${files.length}: ${f.rel}`,
             current: i + 1,
