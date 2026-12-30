@@ -4,7 +4,7 @@
 // 整个文件夹一次性推到对端共享根。对端沿用 /api/lan-sync/write,无需新接口。
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
-import {LanSyncTask, isLanSendCancelledError, lanPing, lanSendLocalPath, parseLanSyncTasks, resetLanSendRootSelect, lanSendPingStillApplies, createLanSendPingState, lanSendPingStart, lanSendPingInvalidate, lanSendPingFinish} from "../api/lan-sync";
+import {LanSyncTask, isLanSendCancelledError, lanPing, lanSendLocalPath, parseLanSyncTasks, resetLanSendRootSelect, lanSendPingStillApplies, createLanSendPingState, lanSendPingStart, lanSendPingInvalidate, lanSendPingFinish, formatLanSendResultSummary} from "../api/lan-sync";
 import {showOpenDialog} from "../utils/open-dialog";
 import {attachDialogHost} from "../tabs/dialog-host-tab";
 
@@ -261,13 +261,11 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
             const folderList = Array.isArray(result.folders) ? result.folders : [];
             const folderCount = folderList.length;
             const shownFolders = folderList.slice(0, 30);
-            const summary = folderCount
-                ? `已发送 ${result.sent.length} 个文件、新建 ${folderCount} 个文件夹`
-                : `已发送 ${result.sent.length} 个文件`;
-            resultEl.innerHTML = `<div class="syfe-lansend__ok">${summary}${result.skipped.length ? `，跳过 ${result.skipped.length} 个` : ""}</div>
+            const summary = formatLanSendResultSummary(result.sent.length, folderCount, result.skipped.length, result.totalBytes);
+            resultEl.innerHTML = `<div class="syfe-lansend__ok">${summary}</div>
                 <div class="syfe-lansend__sent">${sent.map(p => `<div title="${esc(p)}">${esc(p)}</div>`).join("")}${result.sent.length > sent.length ? `<div>… 共 ${result.sent.length} 个</div>` : ""}${shownFolders.map(p => `<div title="${esc(p)}">${esc(p)}/</div>`).join("")}${folderCount > shownFolders.length ? `<div>… 共 ${folderCount} 个文件夹</div>` : ""}</div>
                 ${result.skipped.length ? `<div class="syfe-lansend__skipped">${result.skipped.slice(0, 10).map(s => `<div>${esc(s)}</div>`).join("")}${result.skipped.length > 10 ? `<div>… 共 ${result.skipped.length} 个</div>` : ""}</div>` : ""}`;
-            showMessage(folderCount ? `发送完成:${result.sent.length} 个文件、${folderCount} 个文件夹` : `发送完成:${result.sent.length} 个文件`, 4000, "info");
+            showMessage(`发送完成：${summary.replace(/^已发送 /, "")}`, 4000, "info");
         } catch (e) {
             const msg = String((e as Error)?.message || e);
             if (isLanSendCancelledError(e)) {

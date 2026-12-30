@@ -68,6 +68,7 @@ import {
 import {parseLanSharedRoots, serializeLanSharedRoots, type LanSharedRoot} from "../utils/lan-shared-roots";
 import {isMobileFrontend} from "../utils/platform";
 import {detailLog} from "../utils/lan-detail-log";
+import {formatLanFileSize} from "../utils/lan-links";
 import {lanSkipCategoryLabel, lanSkipCategorySummary, lanSkipCategory} from "../utils/lan-skip-reason";
 import {deviceLocalRoot, type PlatformScopedRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, removeLocalState, saveLocalStateJson, saveLocalStateText} from "../utils/local-state";
@@ -13622,6 +13623,31 @@ export function lanSendAdjustTotalForActualSize(totalBytes: number, bytesDone: n
     return Math.max(done + actual, replaced);
 }
 
+/** 0.6.919 自检：主动发送结果摘要包含实际发送体积、文件夹与跳过数量。 */
+export async function lanSyncSendResultSummary0919ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const a = formatLanSendResultSummary(2, 0, 0, 1000);
+        add("files_with_size", a === "已发送 2 个文件（1.0 KB）", a);
+        const b = formatLanSendResultSummary(1, 2, 0, 500);
+        add("folders_included", b === "已发送 1 个文件（500 B）、新建 2 个文件夹", b);
+        const c = formatLanSendResultSummary(1, 0, 3, 500);
+        add("skipped_suffix_included", c === "已发送 1 个文件（500 B），跳过 3 个", c);
+        const d = formatLanSendResultSummary(1, 2, 3, 500);
+        add("folders_and_skipped_together", d === "已发送 1 个文件（500 B）、新建 2 个文件夹，跳过 3 个", d);
+        add("zero_bytes_format", formatLanSendResultSummary(1, 0, 0, 0) === "已发送 1 个文件（0 B）");
+        add("invalid_values_safe", formatLanSendResultSummary(-2, NaN, -1, NaN) === "已发送 0 个文件（0 B）");
+        add("decimal_kb_format", formatLanSendResultSummary(1, 0, 0, 1500) === "已发送 1 个文件（1.5 KB）");
+        add("fraction_count_floored", formatLanSendResultSummary(1.9, 0, 2.8, 2500000) === "已发送 1 个文件（2.5 MB），跳过 2 个");
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.918 自检：发送读取到实际文件大小与扫描大小不一致时修正进度总字节。 */
 export async function lanSyncSendActualTotal0918ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -20026,6 +20052,19 @@ export function shouldCreateLanSendEmptyDirs(fileCount: number, sentCount: numbe
 }
 
 /** 0.6.886：主动发送最终结果判定。有源文件却一个都没发送成功必须报错（即使空目录已创建）；仅空文件夹发送时有目录创建成功才算成功。 */
+/** 0.6.919：统一生成主动发送结果摘要，展示实际发送体积、新建文件夹与跳过数量。 */
+export function formatLanSendResultSummary(sentCount: number, folderCount: number, skippedCount: number, totalBytes: number): string {
+    const sent = Math.max(0, Math.floor(Number(sentCount) || 0));
+    const folders = Math.max(0, Math.floor(Number(folderCount) || 0));
+    const skipped = Math.max(0, Math.floor(Number(skippedCount) || 0));
+    const size = formatLanFileSize(Math.max(0, Number(totalBytes) || 0));
+    let out = folders
+        ? `已发送 ${sent} 个文件（${size}）、新建 ${folders} 个文件夹`
+        : `已发送 ${sent} 个文件（${size}）`;
+    if (skipped) out += `，跳过 ${skipped} 个`;
+    return out;
+}
+
 export function lanSendResultVerdict(fileCount: number, sentCount: number, folderCount: number, skipped: string[]): {ok: boolean; error?: string} {
     const files = Math.max(0, Number(fileCount) || 0);
     const sent = Math.max(0, Number(sentCount) || 0);
