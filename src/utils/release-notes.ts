@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.905",
+        title: "临时传送仅含符号链接时给出明确跳过原因",
+        body: [
+            "自审问题：临时传送扫描选中的文件夹只含符号链接时，扫描结果为空会统一抛出空文件夹暂不支持，用户看不出内容是因为符号链接被跳过，和 0.6.903 的跳过清单提示不一致",
+            "实现：新增导出 lanTempScanEmptyMessage(fileCount, skippedSymlinkCount)，扫描文件数为 0 且确实跳过了符号链接时返回没有可发送的文件（已跳过 N 个符号链接），否则返回空串保持原有空文件夹错误；scanTempSendPaths 在返回前先检查该条件，本地临时传送、第三方互传 v2 与共享下载扫描共用这一明确错误",
+            "测试与范围：新增 lanSyncTempSymlinkOnlyError0905ForTest 与对应 Hook（8 项：有文件不报、单个/多个符号链接计数、无跳过保持通用、负数/未定义/NaN 忽略、小数跳过向下取整、小数文件数按 0），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.904",
         title: "发送对话框连接失败或改动目标时清空旧共享根",
         body: [

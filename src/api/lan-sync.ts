@@ -79,7 +79,7 @@ import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile, removeFile, mkdir as createKernelDir} from "./file";
 import {localHttp} from "./search-service";
-import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState, sanitizeLanTempRelPath, withLocalSendErrorMessage, lanTempEntryIsSymlink, lanTempSymlinkSkipLabel, lanTempCollectSymlinkSkip, lanTempSendSymlinkSkipSuffix} from "./lan-sync-temp";
+import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState, sanitizeLanTempRelPath, withLocalSendErrorMessage, lanTempEntryIsSymlink, lanTempSymlinkSkipLabel, lanTempCollectSymlinkSkip, lanTempSendSymlinkSkipSuffix, lanTempScanEmptyMessage} from "./lan-sync-temp";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, handleAgentUpgrade, sendAgentProgress, waitAgentWritable, type AgentEntry} from "./lan-sync-agent";
 import {readDaemonInfo} from "../utils/daemon-client";
@@ -13603,6 +13603,27 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
 
         const unknownOk = await resolveLanSendFreeCandidate("a.txt", new Set(), async () => null, () => "b.txt", true);
         add("unknown_with_ok_list_keeps_old_behavior", unknownOk === "a.txt");
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.905 自检：临时传送扫描只跳过符号链接导致无可发送文件时的明确错误文案。 */
+export async function lanSyncTempSymlinkOnlyError0905ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        add("normal_file_no_error", lanTempScanEmptyMessage(1, 2) === "", lanTempScanEmptyMessage(1, 2));
+        add("single_symlink_only", lanTempScanEmptyMessage(0, 1) === "没有可发送的文件（已跳过 1 个符号链接）", lanTempScanEmptyMessage(0, 1));
+        add("three_symlinks_only", lanTempScanEmptyMessage(0, 3) === "没有可发送的文件（已跳过 3 个符号链接）", lanTempScanEmptyMessage(0, 3));
+        add("empty_without_skips_generic", lanTempScanEmptyMessage(0, 0) === "", lanTempScanEmptyMessage(0, 0));
+        add("negative_skips_ignored", lanTempScanEmptyMessage(0, -2) === "", lanTempScanEmptyMessage(0, -2));
+        add("undefined_nan_ignored", lanTempScanEmptyMessage(0, undefined as any) === "" && lanTempScanEmptyMessage(0, NaN) === "", {u: lanTempScanEmptyMessage(0, undefined as any), n: lanTempScanEmptyMessage(0, NaN)});
+        add("fractional_skips_floored", lanTempScanEmptyMessage(0, 2.9) === "没有可发送的文件（已跳过 2 个符号链接）", lanTempScanEmptyMessage(0, 2.9));
+        add("fractional_files_below_one", lanTempScanEmptyMessage(0.9, 1) === "没有可发送的文件（已跳过 1 个符号链接）", lanTempScanEmptyMessage(0.9, 1));
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }

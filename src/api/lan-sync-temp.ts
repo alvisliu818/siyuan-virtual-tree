@@ -24188,6 +24188,14 @@ export function lanTempCollectSymlinkSkip(list: string[] | undefined, rel: strin
     return true;
 }
 
+/** 0.6.905：扫描结果为空但确实跳过了符号链接时给出明确原因，而不是误报为空文件夹暂不支持。 */
+export function lanTempScanEmptyMessage(fileCount: number, skippedSymlinkCount: number): string {
+    const files = Math.max(0, Math.floor(Number(fileCount) || 0));
+    const skips = Math.max(0, Math.floor(Number(skippedSymlinkCount) || 0));
+    if (files === 0 && skips > 0) return `没有可发送的文件（已跳过 ${skips} 个符号链接）`;
+    return "";
+}
+
 /** 0.6.903：发送完成文案后缀，提示本次扫描跳过的符号链接数量。 */
 export function lanTempSendSymlinkSkipSuffix(res: any): string {
     const list = Array.isArray(res?.skippedSymlinks) ? res.skippedSymlinks.filter((x: any) => typeof x === "string" && x) : [];
@@ -24272,6 +24280,8 @@ async function scanTempSendPaths(paths: string[], onProgress?: (p: LanTempSendPr
         await tempScanTick(ctx);
     }
     checkAbort(signal);
+    const onlySkippedMsg = lanTempScanEmptyMessage(ctx.out.length, Array.isArray(skippedSymlinks) ? skippedSymlinks.length : 0);
+    if (onlySkippedMsg) throw new Error(onlySkippedMsg);
     return validateTempSendScan(ctx.out);
 }
 
