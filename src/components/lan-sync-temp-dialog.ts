@@ -967,6 +967,35 @@ export function lanTempOpenFileResultApplies(activeModal: unknown, modal: unknow
     return !!modal && activeModal === modal;
 }
 
+/** 0.6.979 主临时传送弹窗路径选择结果计划：关闭或选择进行中忽略；存活且非失败时应用选中的路径；失败仅存活提示；仅存活允许时重置忙碌。 */
+export function lanTempPickPathsPlan(closed: boolean, busy: boolean, count: number, failed: boolean): {allow: boolean; applyPaths: boolean; showError: boolean; resetBusy: boolean} {
+    const allow = closed !== true && busy !== true;
+    return {allow, applyPaths: allow && failed !== true && count > 0, showError: allow && failed === true, resetBusy: allow};
+}
+
+/** 测试用：0.6.979 主临时传送弹窗路径选择防重、存活与异常门控（8 项）。 */
+export function lanTempPickPaths0979ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const idle = lanTempPickPathsPlan(false, false, 0, false);
+    const picked = lanTempPickPathsPlan(false, false, 2, false);
+    const failed = lanTempPickPathsPlan(false, false, 0, true);
+    const busy = lanTempPickPathsPlan(false, true, 2, false);
+    const closedIdle = lanTempPickPathsPlan(true, false, 0, false);
+    const closedPicked = lanTempPickPathsPlan(true, false, 3, false);
+    const closedFailed = lanTempPickPathsPlan(true, false, 0, true);
+    const busyFailed = lanTempPickPathsPlan(false, true, 0, true);
+    const checks = [
+        {name: "存活空闲无选择允许并可重置忙碌", pass: idle.allow === true && idle.resetBusy === true && idle.applyPaths === false && idle.showError === false},
+        {name: "存活选择到路径时应用路径不提示错误且重置忙碌", pass: picked.allow === true && picked.applyPaths === true && picked.showError === false && picked.resetBusy === true},
+        {name: "存活选择异常仅提示错误不应用路径且重置忙碌", pass: failed.allow === true && failed.applyPaths === false && failed.showError === true && failed.resetBusy === true},
+        {name: "选择进行中拒绝重复且不碰忙碌状态", pass: busy.allow === false && busy.applyPaths === false && busy.showError === false && busy.resetBusy === false},
+        {name: "关闭后空闲选择不应用不提示不重置", pass: closedIdle.allow === false && closedIdle.applyPaths === false && closedIdle.showError === false && closedIdle.resetBusy === false},
+        {name: "关闭后迟到路径结果不写发送清单", pass: closedPicked.allow === false && closedPicked.applyPaths === false && closedPicked.resetBusy === false},
+        {name: "关闭后选择异常静默", pass: closedFailed.allow === false && closedFailed.showError === false && closedFailed.resetBusy === false},
+        {name: "进行中即使失败也彻底忽略", pass: busyFailed.allow === false && busyFailed.applyPaths === false && busyFailed.showError === false && busyFailed.resetBusy === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.978 主临时传送弹窗剪贴板粘贴结果计划：关闭后不写发送清单不提示不恢复按钮，存活时文本/图片写清单并提示，通知与错误仅提示。 */
 export function lanTempPasteUiPlan(closed: boolean, outcome: "text" | "image" | "notice" | "error"): {applySelection: boolean; showMessage: boolean; resetButton: boolean} {
     const live = closed !== true;
@@ -4443,13 +4472,26 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             pathInput.value = "";
         }
     });
-    q<HTMLButtonElement>("#syfe-lantemp-pickfile").addEventListener("click", async () => {
-        const paths = await pickNativePaths("file");
-        if (paths.length) addPaths(paths);
+    let pathPickBusy = false;
+    const pickPathsFromUi = async (kind: "file" | "dir"): Promise<void> => {
+        if (!lanTempPickPathsPlan(closed, pathPickBusy, 0, false).allow) return;
+        pathPickBusy = true;
+        try {
+            const paths = await pickNativePaths(kind);
+            const plan = lanTempPickPathsPlan(closed, false, paths.length, false);
+            if (plan.applyPaths) addPaths(paths);
+        } catch (e) {
+            const plan = lanTempPickPathsPlan(closed, false, 0, true);
+            if (plan.showError) showMessage(`选择${kind === "dir" ? "文件夹" : "文件"}失败：${(e as Error)?.message || e}`, 3500, "error");
+        } finally {
+            if (lanTempPickPathsPlan(closed, false, 0, false).resetBusy) pathPickBusy = false;
+        }
+    };
+    q<HTMLButtonElement>("#syfe-lantemp-pickfile").addEventListener("click", () => {
+        void pickPathsFromUi("file");
     });
-    q<HTMLButtonElement>("#syfe-lantemp-pickdir").addEventListener("click", async () => {
-        const paths = await pickNativePaths("dir");
-        if (paths.length) addPaths(paths);
+    q<HTMLButtonElement>("#syfe-lantemp-pickdir").addEventListener("click", () => {
+        void pickPathsFromUi("dir");
     });
 
     // 参考 LocalSend file_picker.dart _pickClipboard：优先读取剪贴板文本加入文本清单；文本为空时读取图片作为发送附件。
