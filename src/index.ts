@@ -436,7 +436,7 @@ import {lanSyncIgnoreGlobstar0809ForTest, lanSyncIgnoreEmptyBrace0810ForTest, la
 import {lanSyncXattrFilterUi0847ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
-import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncRevertAction0628ForTest, lanSyncConflictCopiesMerge0852ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
+import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncAutoSwitchAbort0937ForTest, lanSyncRevertAction0628ForTest, lanSyncConflictCopiesMerge0852ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
 import {openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
 import {openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
 import {openLanUnsyncedDialog} from "./components/lan-sync-unsynced-dialog";
@@ -16059,6 +16059,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.936 二维码/放大地址弹窗销毁时立即停止待确认下载轮询，旧 tick 不再刷新。 */
     async lanPairPendingPollLifecycle0936ForTestHook(): Promise<any> {
         const h = lanPairPendingPollLifecycle0936ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.937 同步对话框关闭时中止同网段自动搜索，旧结果不再写回。 */
+    async lanSyncAutoSwitchAbort0937ForTestHook(): Promise<any> {
+        const h = await lanSyncAutoSwitchAbort0937ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

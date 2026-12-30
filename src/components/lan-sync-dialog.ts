@@ -83,7 +83,7 @@ import {parseConflictCopyEntry} from "../utils/sync-conflict-merge";
 import {lanEncryptionSupported} from "../api/lan-sync-crypto";
 import {normalizeLanCollabPollMs} from "../api/lan-sync-collab";
 import {formatLanFileSize, lanUntrustedLinkConflictForTask, normalizeLanCompression, normalizeLanGroupName, untrustedLanLinkForTask} from "../utils/lan-links";
-import {scanLanSyncServer} from "../utils/lan-auto-switch";
+import {lanScanAbort0937ChecksForTest, scanLanSyncServer} from "../utils/lan-auto-switch";
 import {isSharedStorageBridgeAvailable} from "../api/shared-storage";
 import {openSharedStorageDialog} from "./shared-storage-dialog";
 import {
@@ -592,6 +592,39 @@ export async function lanSyncConflictCopiesMerge0852ForTest(): Promise<{ok: bool
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.937：自动搜索同网段地址的结果只在请求仍为当前且弹窗仍连接时应用。 */
+export function lanSyncAutoSwitchShouldApply(
+    controller: AbortController | null | undefined,
+    active: AbortController | null | undefined,
+    connected: boolean,
+): boolean {
+    return !!controller && !controller.signal.aborted && active === controller && connected === true;
+}
+
+/** 0.6.937 自检：同网段扫描取消与对话请求归属判定。 */
+export async function lanSyncAutoSwitchAbort0937ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks = await lanScanAbort0937ChecksForTest();
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const current = new AbortController();
+        const stale = new AbortController();
+        add("dialog_auto_switch_accepts_current_connected_request",
+            lanSyncAutoSwitchShouldApply(current, current, true) === true);
+        const aborted = new AbortController();
+        aborted.abort();
+        const rejected = lanSyncAutoSwitchShouldApply(aborted, aborted, true) === false
+            && lanSyncAutoSwitchShouldApply(current, stale, true) === false
+            && lanSyncAutoSwitchShouldApply(current, current, false) === false
+            && lanSyncAutoSwitchShouldApply(null, current, true) === false;
+        add("dialog_auto_switch_rejects_aborted_stale_disconnected_or_missing", rejected);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function openLanSyncDialog(plugin: any): Dialog {
     // 移动端也可作为客户端:本端目录须为 /data/... 内核路径(文件走内核 API 读写),
     // 对端地址填桌面端服务端(http://桌面机IP:39099)。服务端本身仅桌面端可开。
@@ -603,6 +636,13 @@ export function openLanSyncDialog(plugin: any): Dialog {
     // 0.6.925：任务编辑「测试连接」的在途状态与取消控制器；切换任务或修改连接目标时作废旧请求并中止底层请求。
     const taskPingState = createLanSendPingState();
     const invalidateTaskPing = (): boolean => lanSendPingInvalidate(taskPingState);
+    // 0.6.937：自动搜索同网段地址的在途扫描控制器；关闭对话框时立即中止。
+    let autoSwitchAbort: AbortController | null = null;
+    const cancelAutoSwitch = (): void => {
+        const prev = autoSwitchAbort;
+        autoSwitchAbort = null;
+        try { prev?.abort(); } catch { /* 忽略 */ }
+    };
 
     const dialog = new Dialog({
         title: "局域网同步",
@@ -610,6 +650,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         height: "560px",
         destroyCallback: () => {
             try { invalidateTaskPing(); } catch { /* 忽略 */ }
+            cancelAutoSwitch();
         },
         content: `
             <div class="b3-dialog__content syfe-lansync">
@@ -1849,6 +1890,9 @@ export function openLanSyncDialog(plugin: any): Dialog {
         }
         const btn = q("#syfe-ls-autoswitch") as HTMLButtonElement;
         if (btn.disabled) return;
+        cancelAutoSwitch();
+        const controller = new AbortController();
+        autoSwitchAbort = controller;
         btn.disabled = true;
         scanStateEl.textContent = "正在搜索同网段同步服务…";
         void (async () => {
@@ -1858,7 +1902,9 @@ export function openLanSyncDialog(plugin: any): Dialog {
                     urls: [oldUrl],
                     token,
                     expectedRootId: oldRoot || undefined,
+                    signal: controller.signal,
                 });
+                if (!lanSyncAutoSwitchShouldApply(controller, autoSwitchAbort, dialog.element?.isConnected === true)) return;
                 if (!res) {
                     scanStateEl.textContent = "未找到同一令牌的同步服务";
                     showMessage("当前网段没有找到同一令牌的同步服务，请确认对端已开启同步服务端、两端在同一网络", 4500, "error");
@@ -1876,10 +1922,12 @@ export function openLanSyncDialog(plugin: any): Dialog {
                 scanStateEl.textContent = `已切换到 ${res.ip}:${res.port}（${res.device}）`;
                 showMessage(`已找到同步服务 ${res.device}，地址已填入，点「保存任务」生效`, 3200, "info");
             } catch (e) {
+                if (!lanSyncAutoSwitchShouldApply(controller, autoSwitchAbort, dialog.element?.isConnected === true)) return;
                 scanStateEl.textContent = "搜索失败";
                 showMessage(`搜索失败：${(e as Error)?.message || e}`, 4000, "error");
             } finally {
-                btn.disabled = false;
+                if (autoSwitchAbort === controller) autoSwitchAbort = null;
+                if (!controller.signal.aborted) btn.disabled = false;
             }
         })();
     });
@@ -2229,6 +2277,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             stopPeerTimer();
             // 0.6.930：关闭对话框即作废在途测试连接，防止旧响应在销毁后继续写回或自动保存共享根。
             invalidateTaskPing();
+            cancelAutoSwitch();
             origDestroy();
         };
     })(dialog.destroy.bind(dialog));

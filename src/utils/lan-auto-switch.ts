@@ -51,6 +51,12 @@ export interface LanScanOptions {
     nativeVerifyTimeoutMs?: number;
     /** 原生热点扫描:并发数 */
     nativeConcurrency?: number;
+    /** 0.6.937：调用方取消信号（对话框关闭时立即中止在途网段扫描） */
+    signal?: AbortSignal;
+}
+
+function isLanScanAborted(signal?: AbortSignal): boolean {
+    return !!signal?.aborted;
 }
 
 /**
@@ -188,21 +194,27 @@ export async function discoverNativeLocalSubnets(
         concurrency?: number;
         addresses?: string[];
         fallbackAddresses?: string[];
+        signal?: AbortSignal;
     } = {},
 ): Promise<string[]> {
     const timeoutMs = options.timeoutMs ?? 500;
     const concurrency = Math.max(1, options.concurrency ?? 128);
     const prefixes = new Set<string>();
+    const signal = options.signal;
+    if (isLanScanAborted(signal)) return [];
     const runWave = async (addresses: string[], waveTimeoutMs = timeoutMs): Promise<void> => {
         for (let index = 0; index < addresses.length; index += concurrency) {
+            if (isLanScanAborted(signal)) return;
             const batch = addresses.slice(index, index + concurrency);
             const results = await Promise.all(batch.map(async (address) => {
                 const prefix = subnetOf(address);
+                if (isLanScanAborted(signal)) return {prefix, result: null};
                 const result = await get(`http://${address}:${port}/`, waveTimeoutMs);
                 return {prefix, result};
             }));
+            if (isLanScanAborted(signal)) return;
             for (const {prefix, result} of results) {
-                if (!prefix) continue;
+                if (!prefix || !result) continue;
                 if (typeof result.status === "number") {
                     prefixes.add(prefix);
                     continue;
@@ -223,9 +235,11 @@ export async function discoverNativeLocalSubnets(
         FALLBACK_SUBNETS.map(prefix => `${prefix}.1`),
         Math.min(timeoutMs, 350),
     );
+    if (isLanScanAborted(signal)) return [...prefixes];
     if (prefixes.size === 0) {
         await runWave(options.addresses ?? buildSubnetProbeAddresses());
     }
+    if (isLanScanAborted(signal)) return [...prefixes];
     if (prefixes.size === 0) {
         await runWave(
             options.fallbackAddresses ??
@@ -240,21 +254,24 @@ export async function scanNativeSubnetForServers(
     get: NativeHttpGet,
     prefix: string,
     port: number,
-    options: {timeoutMs?: number; concurrency?: number} = {},
+    options: {timeoutMs?: number; concurrency?: number; signal?: AbortSignal} = {},
 ): Promise<Array<{ip: string; status: number}>> {
     const timeoutMs = options.timeoutMs ?? 500;
     const concurrency = Math.max(1, options.concurrency ?? 128);
+    const signal = options.signal;
     const addresses: string[] = [];
     for (let last = 1; last <= 254; last++) addresses.push(`${prefix}.${last}`);
     const alive: Array<{ip: string; status: number}> = [];
     for (let index = 0; index < addresses.length; index += concurrency) {
+        if (isLanScanAborted(signal)) break;
         const batch = addresses.slice(index, index + concurrency);
         const results = await Promise.all(batch.map(async (ip) => ({
             ip,
-            result: await get(`http://${ip}:${port}/`, timeoutMs),
+            result: isLanScanAborted(signal) ? null : await get(`http://${ip}:${port}/`, timeoutMs),
         })));
+        if (isLanScanAborted(signal)) break;
         for (const {ip, result} of results) {
-            if (typeof result.status === "number") alive.push({ip, status: result.status});
+            if (result && typeof result.status === "number") alive.push({ip, status: result.status});
         }
     }
     const rank = (status: number): number => status === 426 || status === 200 ? 0 : 1;
@@ -486,7 +503,9 @@ async function probeLanSyncServer(
     port: number,
     token: string,
     timeoutMs: number,
+    signal?: AbortSignal,
 ): Promise<LanAutoSwitchResult | null> {
+    if (isLanScanAborted(signal)) return null;
     try {
         const resp = await localHttp(
             `http://${host}:${port}/api/lan-sync/ping`,
@@ -494,8 +513,9 @@ async function probeLanSyncServer(
             withLanOutgoingHeaders({"x-lansync-token": token}, {close: isNodeModulesAvailable()}),
             null,
             timeoutMs,
+            signal ? {signal} : undefined,
         );
-        if (resp.status !== 200) return null;
+        if (isLanScanAborted(signal) || resp.status !== 200) return null;
         const text = new TextDecoder("utf-8").decode(new Uint8Array(resp.bytes as ArrayBuffer));
         const data = JSON.parse(text);
         const device = String(data?.device || "").trim();
@@ -527,20 +547,29 @@ async function probeLanSyncServerDirect(
     port: number,
     token: string,
     timeoutMs: number,
+    signal?: AbortSignal,
 ): Promise<LanAutoSwitchResult | null> {
-    if (typeof fetch !== "function") return null;
+    if (typeof fetch !== "function" || isLanScanAborted(signal)) return null;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let controller: AbortController | null = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const onExternalAbort = (): void => {
+        try { controller?.abort(); } catch { /* 忽略 */ }
+    };
+    if (controller) timer = setTimeout(() => controller?.abort(), Math.max(300, timeoutMs));
+    if (signal) {
+        if (signal.aborted) onExternalAbort();
+        else signal.addEventListener("abort", onExternalAbort, {once: true});
+    }
     try {
-        const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-        if (controller) timer = setTimeout(() => controller.abort(), Math.max(300, timeoutMs));
         const resp = await fetch(`http://${host}:${port}/api/lan-sync/ping`, {
             method: "GET",
             headers: {"x-lansync-token": token},
             cache: "no-store",
             ...(controller ? {signal: controller.signal} : {}),
         });
-        if (resp.status !== 200) return null;
+        if (isLanScanAborted(signal) || resp.status !== 200) return null;
         const data: any = await resp.json();
+        if (isLanScanAborted(signal)) return null;
         const device = String(data?.device || "").trim();
         const roots = Array.isArray(data?.roots) ? data.roots : null;
         if (!device || !roots) return null;
@@ -559,6 +588,7 @@ async function probeLanSyncServerDirect(
         return null;
     } finally {
         if (timer) clearTimeout(timer);
+        if (signal) signal.removeEventListener("abort", onExternalAbort);
     }
 }
 
@@ -623,7 +653,8 @@ async function scanLanSyncServerDirect(
     localIps: string[],
 ): Promise<LanAutoSwitchResult | null> {
     const token = String(opts?.token || "").trim();
-    if (!token) return null;
+    const signal = opts?.signal;
+    if (!token || isLanScanAborted(signal)) return null;
     let candidates = buildMobileDirectCandidates(peers, localIps);
     const max = Math.max(1, Number(opts.maxCandidates) || 4500);
     if (candidates.length > max) candidates = candidates.slice(0, max);
@@ -633,17 +664,21 @@ async function scanLanSyncServerDirect(
     return await new Promise<LanAutoSwitchResult | null>((resolve) => {
         let settled = false;
         let cursor = 0;
+        const onAbort = (): void => finish(null);
         const finish = (res: LanAutoSwitchResult | null): void => {
             if (settled) return;
             settled = true;
+            if (signal) signal.removeEventListener("abort", onAbort);
             resolve(res);
         };
+        if (signal) signal.addEventListener("abort", onAbort, {once: true});
         const worker = async (): Promise<void> => {
-            while (!settled) {
+            while (!settled && !isLanScanAborted(signal)) {
                 const idx = cursor++;
                 if (idx >= candidates.length) return;
                 const c = candidates[idx];
-                const res = await probeLanSyncServerDirect(c.host, c.port, token, timeoutMs);
+                const res = await probeLanSyncServerDirect(c.host, c.port, token, timeoutMs, signal);
+                if (settled || isLanScanAborted(signal)) return;
                 if (res && matchesExpectedRoot(res, opts.expectedRootId)) {
                     finish(res);
                     return;
@@ -718,7 +753,8 @@ export async function nativeScanLanSyncServer(
     get: NativeHttpGet,
 ): Promise<LanAutoSwitchResult | null> {
     const token = String(opts?.token || "").trim();
-    if (!token) return null;
+    const signal = opts?.signal;
+    if (!token || isLanScanAborted(signal)) return null;
     const peers: ParsedPeer[] = [];
     const seenPeer = new Set<string>();
     for (const raw of opts.urls || []) {
@@ -737,7 +773,9 @@ export async function nativeScanLanSyncServer(
     const subnets = await discoverNativeLocalSubnets(get, ports[0], {
         timeoutMs: Math.max(50, Number(opts.nativeSubnetTimeoutMs) || 500),
         concurrency,
+        signal,
     });
+    if (isLanScanAborted(signal)) return null;
     const verifyTimeoutMs = Math.max(100, Number(opts.nativeVerifyTimeoutMs) || 5000);
     const quickVerifyMs = Math.min(verifyTimeoutMs, 1500);
     const tryPingCandidates = async (
@@ -745,7 +783,9 @@ export async function nativeScanLanSyncServer(
         timeoutMs: number,
     ): Promise<LanAutoSwitchResult | null> => {
         for (const candidate of list) {
+            if (isLanScanAborted(signal)) return null;
             const res = await probeLanSyncServerNative(get, candidate.host, candidate.port, token, timeoutMs);
+            if (isLanScanAborted(signal)) return null;
             if (res && matchesExpectedRoot(res, opts.expectedRootId)) return res;
         }
         return null;
@@ -758,29 +798,36 @@ export async function nativeScanLanSyncServer(
 
     const scannedPrefixes = new Set<string>();
     const scanPrefix = async (prefix: string): Promise<LanAutoSwitchResult | null> => {
-        if (!prefix || scannedPrefixes.has(prefix)) return null;
+        if (!prefix || scannedPrefixes.has(prefix) || isLanScanAborted(signal)) return null;
         scannedPrefixes.add(prefix);
         for (const port of ports) {
+            if (isLanScanAborted(signal)) return null;
             const alive = await scanNativeSubnetForServers(get, prefix, port, {
                 timeoutMs: Math.max(50, Number(opts.nativeHostTimeoutMs) || 500),
                 concurrency,
+                signal,
             });
+            if (isLanScanAborted(signal)) return null;
             // 扫描结果已按 426/200 优先排过序,先验 HTTP 像同步服务的,再验其余存活主机;
             // 子网内设备很多时最多尝前 32 个,避免极端网络里逐个 1.5 秒拖很久。
             for (const host of alive.slice(0, 32)) {
+                if (isLanScanAborted(signal)) return null;
                 const res = await probeLanSyncServerNative(get, host.ip, port, token, quickVerifyMs);
+                if (isLanScanAborted(signal)) return null;
                 if (res && matchesExpectedRoot(res, opts.expectedRootId)) return res;
             }
         }
         return null;
     };
     for (const prefix of subnets) {
+        if (isLanScanAborted(signal)) return null;
         const hit = await scanPrefix(prefix);
         if (hit) return hit;
     }
     // 手机热点 AP 模式下原生探针可能被蜂窝默认网络干扰(误命中蜂窝网段或拿不到本机源地址),
     // 已发现网段没找到时再扫常见热点/家用网段兜底,并把已知旧 IP 用正常超时再试一次。
     for (const prefix of FALLBACK_SUBNETS) {
+        if (isLanScanAborted(signal)) return null;
         const hit = await scanPrefix(prefix);
         if (hit) return hit;
     }
@@ -793,7 +840,8 @@ export async function nativeScanLanSyncServer(
  */
 export async function scanLanSyncServer(opts: LanScanOptions): Promise<LanAutoSwitchResult | null> {
     const token = String(opts?.token || "").trim();
-    if (!token) return null;
+    const signal = opts?.signal;
+    if (!token || isLanScanAborted(signal)) return null;
     const peers: ParsedPeer[] = [];
     const seenPeer = new Set<string>();
     for (const raw of opts.urls || []) {
@@ -810,9 +858,12 @@ export async function scanLanSyncServer(opts: LanScanOptions): Promise<LanAutoSw
     const nativeGet = opts.nativeGet || (!isNodeModulesAvailable() ? createNativeHttpGet() : null);
     if (nativeGet) {
         const nativeRes = await nativeScanLanSyncServer(opts, nativeGet);
+        if (isLanScanAborted(signal)) return null;
         if (nativeRes) return nativeRes;
     }
+    if (isLanScanAborted(signal)) return null;
     const localIps = await localIpv4ForScan(opts.localIps);
+    if (isLanScanAborted(signal)) return null;
     // 移动端(无 CapacitorHttp 桥):用内核 serverAddrs 拿到真实热点/局域网网段,
     // 再由 WebView 直连探测同网段主机;避免走内核代理被每源连接数限制和旧网段拖慢。
     if (!isNodeModulesAvailable()) {
@@ -827,11 +878,12 @@ export async function scanLanSyncServer(opts: LanScanOptions): Promise<LanAutoSw
     let cursor = 0;
     let found: LanAutoSwitchResult | null = null;
     const worker = async (): Promise<void> => {
-        while (!found) {
+        while (!found && !isLanScanAborted(signal)) {
             const idx = cursor++;
             if (idx >= candidates.length) return;
             const c = candidates[idx];
-            const res = await probeLanSyncServer(c.host, c.port, token, timeoutMs);
+            const res = await probeLanSyncServer(c.host, c.port, token, timeoutMs, signal);
+            if (isLanScanAborted(signal)) return;
             if (res && matchesExpectedRoot(res, opts.expectedRootId)) {
                 found = res;
                 return;
@@ -839,7 +891,7 @@ export async function scanLanSyncServer(opts: LanScanOptions): Promise<LanAutoSw
         }
     };
     await Promise.all(Array.from({length: Math.min(concurrency, candidates.length)}, () => worker()));
-    return found;
+    return isLanScanAborted(signal) ? null : found;
 }
 
 /**
@@ -927,4 +979,87 @@ export async function autoSwitchLanSyncAgent(
 
 export function resetLanAutoSwitchThrottle(): void {
     scanThrottle.clear();
+}
+
+/** 0.6.937 自检：同网段扫描支持外部取消信号，预取消与中途取消都停止后续探测。 */
+export async function lanScanAbort0937ChecksForTest(): Promise<Array<{name: string; pass: boolean; detail?: any}>> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const c1 = new AbortController();
+        c1.abort();
+        let calls1 = 0;
+        const res1 = await scanLanSyncServer({
+            urls: ["http://192.168.1.10:39199"],
+            token: "t",
+            localIps: ["192.168.1.5"],
+            nativeGet: async () => { calls1 += 1; return {status: 200, ms: 1}; },
+            signal: c1.signal,
+        });
+        add("preaborted_scan_returns_null_without_native_get", res1 === null && calls1 === 0, {calls1});
+
+        const c2 = new AbortController();
+        c2.abort();
+        let calls2 = 0;
+        const res2 = await nativeScanLanSyncServer({
+            urls: ["http://192.168.1.10:39199"],
+            token: "t",
+            signal: c2.signal,
+        }, async () => { calls2 += 1; return {status: 200, ms: 1}; });
+        add("preaborted_native_scan_returns_null_without_probe", res2 === null && calls2 === 0, {calls2});
+
+        const c3 = new AbortController();
+        c3.abort();
+        let calls3 = 0;
+        const res3 = await discoverNativeLocalSubnets(async () => { calls3 += 1; return {status: 200, ms: 1}; }, 39199, {
+            concurrency: 1,
+            addresses: ["192.168.1.1", "192.168.1.2"],
+            signal: c3.signal,
+        });
+        add("preaborted_subnet_discovery_returns_empty_without_probe", Array.isArray(res3) && res3.length === 0 && calls3 === 0, {calls3, res3});
+
+        const c4 = new AbortController();
+        let calls4 = 0;
+        await discoverNativeLocalSubnets(async () => {
+            calls4 += 1;
+            if (calls4 === 1) c4.abort();
+            return {status: 200, ms: 1};
+        }, 39199, {
+            concurrency: 1,
+            addresses: ["192.168.1.1", "192.168.1.2"],
+            signal: c4.signal,
+        });
+        add("abort_during_discovery_stops_following_probes", calls4 === 1 && c4.signal.aborted === true, {calls4});
+
+        const c5 = new AbortController();
+        let calls5 = 0;
+        await scanNativeSubnetForServers(async () => {
+            calls5 += 1;
+            if (calls5 === 1) c5.abort();
+            return {status: 426, ms: 1};
+        }, "192.168.1", 39199, {concurrency: 1, signal: c5.signal});
+        add("abort_during_subnet_scan_stops_following_batches", calls5 === 1 && c5.signal.aborted === true, {calls5});
+
+        const c6 = new AbortController();
+        let calls6 = 0;
+        const res6 = await nativeScanLanSyncServer({
+            urls: ["http://192.168.1.10:39199"],
+            token: "t",
+            signal: c6.signal,
+            nativeConcurrency: 1,
+            nativeSubnetTimeoutMs: 50,
+            nativeHostTimeoutMs: 50,
+            nativeVerifyTimeoutMs: 100,
+        }, async () => {
+            calls6 += 1;
+            if (calls6 === 1) c6.abort();
+            return {status: 200, ms: 1};
+        });
+        add("abort_during_native_scan_stops_scan", res6 === null && calls6 === 1 && c6.signal.aborted === true, {calls6});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return checks;
 }
