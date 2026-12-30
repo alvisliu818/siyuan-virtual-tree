@@ -967,6 +967,34 @@ export function lanTempOpenFileResultApplies(activeModal: unknown, modal: unknow
     return !!modal && activeModal === modal;
 }
 
+/** 0.6.973 主临时传送弹窗打开类按钮门控：弹窗未关闭且当前无打开动作时才允许触发。 */
+export function lanTempMainOpenActionGate(closed: boolean, busy: boolean): boolean {
+    return lanTempMainAsyncUiApplies(closed) && busy !== true;
+}
+
+/** 0.6.973 主临时传送弹窗打开动作收尾：仅未关闭时恢复按钮可用并提示异常。 */
+export function lanTempMainOpenActionFailure(closed: boolean): {resetBusy: boolean; showError: boolean} {
+    const live = lanTempMainAsyncUiApplies(closed);
+    return {resetBusy: live, showError: live};
+}
+
+/** 测试用：0.6.973 主临时传送弹窗打开类按钮防重与异常兜底（8 项）。 */
+export function lanTempMainOpenAction0973ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const failAlive = lanTempMainOpenActionFailure(false);
+    const failClosed = lanTempMainOpenActionFailure(true);
+    const checks = [
+        {name: "主弹窗存活且空闲时允许打开动作", pass: lanTempMainOpenActionGate(false, false) === true},
+        {name: "主弹窗打开动作进行中拒绝重复触发", pass: lanTempMainOpenActionGate(false, true) === false},
+        {name: "主弹窗关闭后拒绝打开动作", pass: lanTempMainOpenActionGate(true, false) === false},
+        {name: "主弹窗关闭且动作进行中仍拒绝触发", pass: lanTempMainOpenActionGate(true, true) === false},
+        {name: "主弹窗存活时异常恢复按钮可用", pass: failAlive.resetBusy === true},
+        {name: "主弹窗存活时异常显示错误提示", pass: failAlive.showError === true},
+        {name: "主弹窗关闭后异常不恢复按钮也不提示", pass: failClosed.resetBusy === false && failClosed.showError === false},
+        {name: "异常恢复后可再次触发且关闭后仍拒绝", pass: lanTempMainOpenActionGate(false, false) === true && lanTempMainOpenActionGate(true, false) === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.972 临时收发辅助弹窗异步按钮门控：弹窗存活且当前无动作时才允许触发。 */
 export function lanTempDialogAsyncGate(busy: boolean, alive: boolean): boolean {
     return busy !== true && alive === true;
@@ -2081,6 +2109,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     let activeTab: "send" | "receive" = opts.tab === "receive" ? "receive" : "send";
     let receiveDirDisplay = "";
     let receiveDirSeq = 0;
+    let mainOpenActionBusy = false;
     let webSharePagesSnapshot: LanTempWebSharePagesSnapshot | null = null;
     let webSharePagesLoadedAt = 0;
     let webSharePagesRequestSeq = 0;
@@ -4740,16 +4769,25 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         openExternalUrl(createLanTempWebShareLoginUrl(plugin, url) || url);
     });
     webPagesDirBtn.addEventListener("click", async () => {
-        const dir = await ensureLanTempWebSharePagesDirAsync(plugin);
-        if (!lanTempMainAsyncUiApplies(closed)) return;
-        if (!dir) {
-            showMessage(isMobileFrontend() ? "自定义网页模板仅桌面端生效" : "无法定位工作空间下的局域网同步数据目录", 3200, "error");
-            return;
+        if (!lanTempMainOpenActionGate(closed, mainOpenActionBusy)) return;
+        mainOpenActionBusy = true;
+        try {
+            const dir = await ensureLanTempWebSharePagesDirAsync(plugin);
+            if (!lanTempMainAsyncUiApplies(closed)) return;
+            if (!dir) {
+                showMessage(isMobileFrontend() ? "自定义网页模板仅桌面端生效" : "无法定位工作空间下的局域网同步数据目录", 3200, "error");
+                return;
+            }
+            const openResult = await openLanTempReceiveFolderResult(dir, true);
+            if (!lanTempMainAsyncUiApplies(closed)) return;
+            if (!openResult.ok) showMessage(`无法打开自定义网页模板目录：${openResult.error}`, 3500, "error");
+            syncWebShareControls(true);
+        } catch (e) {
+            const failure = lanTempMainOpenActionFailure(closed);
+            if (failure.showError) showMessage(`无法打开自定义网页模板目录：${(e as Error)?.message || e}`, 3500, "error");
+        } finally {
+            if (lanTempMainOpenActionFailure(closed).resetBusy) mainOpenActionBusy = false;
         }
-        const openResult = await openLanTempReceiveFolderResult(dir, true);
-        if (!lanTempMainAsyncUiApplies(closed)) return;
-        if (!openResult.ok) showMessage(`无法打开自定义网页模板目录：${openResult.error}`, 3500, "error");
-        syncWebShareControls(true);
     });
     webQrBtn.addEventListener("click", () => {
         const url = lanTempWebShareUrl(plugin);
@@ -4823,14 +4861,23 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
     });
     q<HTMLButtonElement>("#syfe-lantemp-open-history-dir").addEventListener("click", async () => {
-        const dir = await refreshReceiveDirDisplay();
-        if (!lanTempMainAsyncUiApplies(closed)) return;
-        if (isMobileFrontend()) {
-            showMessage(`接收目录：${dir}`, 3500, "info");
-            return;
+        if (!lanTempMainOpenActionGate(closed, mainOpenActionBusy)) return;
+        mainOpenActionBusy = true;
+        try {
+            const dir = await refreshReceiveDirDisplay();
+            if (!lanTempMainAsyncUiApplies(closed)) return;
+            if (isMobileFrontend()) {
+                showMessage(`接收目录：${dir}`, 3500, "info");
+                return;
+            }
+            const result = await openLanTempReceiveFolderResult(dir, true);
+            if (lanTempMainOpenErrorAction(closed, result.ok).showError) showMessage(`无法打开接收目录：${result.error}`, 3500, "error");
+        } catch (e) {
+            const failure = lanTempMainOpenActionFailure(closed);
+            if (failure.showError) showMessage(`无法打开接收目录：${(e as Error)?.message || e}`, 3500, "error");
+        } finally {
+            if (lanTempMainOpenActionFailure(closed).resetBusy) mainOpenActionBusy = false;
         }
-        const result = await openLanTempReceiveFolderResult(dir, true);
-        if (lanTempMainOpenErrorAction(closed, result.ok).showError) showMessage(`无法打开接收目录：${result.error}`, 3500, "error");
     });
     q<HTMLButtonElement>("#syfe-lantemp-clear-history").addEventListener("click", () => {
         const count = listLanTempHistory(0, plugin).length;
@@ -4884,6 +4931,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         if (openFileEl) {
             e.preventDefault();
+            if (!lanTempMainOpenActionGate(closed, mainOpenActionBusy)) return;
             if (isMobileFrontend()) {
                 showMessage(`移动端保存路径：${entry.path || entry.savedDir}`, 3500, "info");
                 return;
@@ -4892,26 +4940,43 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 showMessage("该历史条目没有保存路径", 2500, "info");
                 return;
             }
-            const result = await openLanTempReceiveFolderResult(entry.path, true);
-            if (!lanTempMainAsyncUiApplies(closed)) return;
-            if (!result.ok) {
-                openLanTempCannotOpenFileDialog(entry.path, result.error, {
-                    missing: result.missing,
-                    entry,
-                    plugin,
-                    onHistoryChanged: () => renderHistory(true),
-                });
+            mainOpenActionBusy = true;
+            try {
+                const result = await openLanTempReceiveFolderResult(entry.path, true);
+                if (!lanTempMainAsyncUiApplies(closed)) return;
+                if (!result.ok) {
+                    openLanTempCannotOpenFileDialog(entry.path, result.error, {
+                        missing: result.missing,
+                        entry,
+                        plugin,
+                        onHistoryChanged: () => renderHistory(true),
+                    });
+                }
+            } catch (err) {
+                const failure = lanTempMainOpenActionFailure(closed);
+                if (failure.showError) showMessage(`无法打开文件：${(err as Error)?.message || err}`, 3500, "error");
+            } finally {
+                if (lanTempMainOpenActionFailure(closed).resetBusy) mainOpenActionBusy = false;
             }
             return;
         }
         if (openEl) {
             e.preventDefault();
+            if (!lanTempMainOpenActionGate(closed, mainOpenActionBusy)) return;
             if (isMobileFrontend()) {
                 showMessage(`移动端保存路径：${entry.path || entry.savedDir}`, 3500, "info");
                 return;
             }
-            const result = await openLanTempReceiveFolderResult(entry.path || entry.savedDir);
-            if (lanTempMainOpenErrorAction(closed, result.ok).showError) showMessage(`无法打开接收目录：${result.error}`, 3500, "error");
+            mainOpenActionBusy = true;
+            try {
+                const result = await openLanTempReceiveFolderResult(entry.path || entry.savedDir);
+                if (lanTempMainOpenErrorAction(closed, result.ok).showError) showMessage(`无法打开接收目录：${result.error}`, 3500, "error");
+            } catch (err) {
+                const failure = lanTempMainOpenActionFailure(closed);
+                if (failure.showError) showMessage(`无法打开接收目录：${(err as Error)?.message || err}`, 3500, "error");
+            } finally {
+                if (lanTempMainOpenActionFailure(closed).resetBusy) mainOpenActionBusy = false;
+            }
             return;
         }
         if (copyEl) {

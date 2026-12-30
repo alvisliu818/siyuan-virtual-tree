@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.973",
+        title: "主临时传送弹窗打开类按钮防重与异常兜底",
+        body: [
+            "自审问题：临时收发主弹窗的网页模板目录、接收目录与历史记录打开按钮缺少异步动作进行中防重与异常兜底，连续点击会并发发起系统打开，打开调用抛错时没有界面提示",
+            "实现：新增 lanTempMainOpenActionGate 与 lanTempMainOpenActionFailure；网页模板目录、打开接收目录、历史记录打开文件/打开目录按钮共享打开动作门控，动作进行中与主弹窗关闭后拒绝触发，异常时仅在主弹窗存活时恢复按钮并提示，结果返回后在存活时恢复可重试",
+            "行为：主临时传送弹窗原有的网页模板目录、接收目录、历史记录打开与错误提示行为保持不变，移动端保存路径提示保持不变，关闭后迟到的异常与结果静默忽略，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTempMainOpenAction0973ForTest 与对应 Hook（8 项：存活空闲允许打开、进行中拒绝重复、关闭拒绝打开、关闭且进行中拒绝、存活异常恢复按钮、存活异常显示错误、关闭异常静默、恢复后可再次触发且关闭后仍拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.972",
         title: "临时收发辅助弹窗异步按钮防重与异常兜底",
         body: [
