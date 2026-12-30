@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.943",
+        title: "无法打开文件提示弹窗销毁时清理引用并忽略关闭后异步提示",
+        body: [
+            "自审问题：无法打开文件提示弹窗通过标题栏 X、ESC 或宿主直接销毁时未清空活动弹窗引用，下次打开仍会对已销毁实例再次 destroy；复制路径 await 剪贴板后关闭仍会弹「已复制文件路径」或路径兜底提示，打开所在文件夹 await 返回后即使弹窗已关闭仍会再次关闭并弹出成功或失败提示",
+            "实现：新增 lanCannotOpenDestroyPlan、lanCannotOpenCopyAction 与 lanCannotOpenFolderAction；包装 modal.destroy 在销毁时释放活动弹窗引用；showErr 同类异步提示按存活状态门控，复制结果仅在存活时提示已复制或显示路径兜底，打开所在文件夹仅在存活时成功关闭弹窗并提示、失败提示错误，关闭后静默忽略但系统打开操作本身继续完成",
+            "行为：关闭无法打开文件提示弹窗后迟到的复制或打开文件夹结果不再写已销毁界面或弹提示；正常点击复制路径、打开所在文件夹、从历史移除与显示路径详情保持原行为；重新打开不复用已销毁实例引用；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanCannotOpenLifecycle0943ForTest 与对应 Hook（8 项：当前弹窗销毁清理引用、新弹窗接管保留引用、无活动引用计划、复制成功存活提示、复制失败存活兜底、复制关闭后静默、打开文件夹存活成功关窗提示且失败仅报错、打开文件夹关闭后静默），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.942",
         title: "更改接收目录弹窗销毁时清理引用并忽略关闭后异步结果",
         body: [

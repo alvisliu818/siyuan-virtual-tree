@@ -528,6 +528,51 @@ export interface LanTempCannotOpenFileDialogOptions {
 
 let activeCannotOpenFileDialog: Dialog | null = null;
 
+/** 0.6.943：无法打开文件提示弹窗销毁时释放活动弹窗引用。 */
+export function lanCannotOpenDestroyPlan(activeDialog: unknown, modal: unknown): {clearActive: boolean} {
+    return {clearActive: !!modal && activeDialog === modal};
+}
+
+/** 0.6.943：复制路径结果仅在弹窗存活时提示已复制或显示路径兜底。 */
+export function lanCannotOpenCopyAction(alive: boolean, ok: boolean): {showCopied: boolean; showFallback: boolean} {
+    const live = alive === true;
+    return {showCopied: live && ok === true, showFallback: live && ok !== true};
+}
+
+/** 0.6.943：打开所在文件夹结果仅在弹窗存活时关闭弹窗并提示，关闭后静默。 */
+export function lanCannotOpenFolderAction(alive: boolean, ok: boolean): {close: boolean; showMessage: boolean} {
+    const live = alive === true;
+    return {close: live && ok === true, showMessage: live};
+}
+
+/** 测试用：0.6.943 无法打开文件提示弹窗销毁清理与复制/打开文件夹异步结果门控（8 项）。 */
+export function lanCannotOpenLifecycle0943ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const modal = {};
+    const other = {};
+    const pActive = lanCannotOpenDestroyPlan(modal, modal);
+    const pOther = lanCannotOpenDestroyPlan(other, modal);
+    const pNull = lanCannotOpenDestroyPlan(null, modal);
+    const copyOkAlive = lanCannotOpenCopyAction(true, true);
+    const copyFailAlive = lanCannotOpenCopyAction(true, false);
+    const copyOkClosed = lanCannotOpenCopyAction(false, true);
+    const copyFailClosed = lanCannotOpenCopyAction(false, false);
+    const folderOkAlive = lanCannotOpenFolderAction(true, true);
+    const folderFailAlive = lanCannotOpenFolderAction(true, false);
+    const folderOkClosed = lanCannotOpenFolderAction(false, true);
+    const folderFailClosed = lanCannotOpenFolderAction(false, false);
+    const checks = [
+        {name: "当前弹窗销毁计划释放活动引用", pass: pActive.clearActive === true},
+        {name: "新弹窗已接管时不清活动引用", pass: pOther.clearActive === false},
+        {name: "无活动引用时不清理", pass: pNull.clearActive === false},
+        {name: "复制成功存活提示已复制", pass: copyOkAlive.showCopied === true && copyOkAlive.showFallback === false},
+        {name: "复制失败存活显示路径兜底", pass: copyFailAlive.showCopied === false && copyFailAlive.showFallback === true},
+        {name: "复制关闭后不提示成功或兜底", pass: copyOkClosed.showCopied === false && copyOkClosed.showFallback === false && copyFailClosed.showCopied === false && copyFailClosed.showFallback === false},
+        {name: "打开文件夹存活成功关闭提示且失败仅提示错误", pass: folderOkAlive.close === true && folderOkAlive.showMessage === true && folderFailAlive.close === false && folderFailAlive.showMessage === true},
+        {name: "打开文件夹关闭后不关闭不提示", pass: folderOkClosed.close === false && folderOkClosed.showMessage === false && folderFailClosed.close === false && folderFailClosed.showMessage === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 function closeActiveCannotOpenFileDialog(): void {
     const prev = activeCannotOpenFileDialog;
     activeCannotOpenFileDialog = null;
@@ -589,6 +634,8 @@ export function openLanTempCannotOpenFileDialog(filePath: string, reason: string
         </div>`,
     });
     activeCannotOpenFileDialog = modal;
+    let mountAlive = true;
+    const isAlive = (): boolean => mountAlive && activeCannotOpenFileDialog === modal && modal.element.isConnected;
     const close = (): void => {
         if (activeCannotOpenFileDialog === modal) activeCannotOpenFileDialog = null;
         try { modal.destroy(); } catch { /* 忽略 */ }
@@ -597,9 +644,11 @@ export function openLanTempCannotOpenFileDialog(filePath: string, reason: string
     modal.element.querySelector("#syfe-lancannotopen-copy")?.addEventListener("click", async () => {
         try {
             await navigator.clipboard.writeText(target);
-            showMessage("已复制文件路径", 2000, "info");
+            const action = lanCannotOpenCopyAction(isAlive(), true);
+            if (action.showCopied) showMessage("已复制文件路径", 2000, "info");
         } catch {
-            showMessage(`路径：${target}`, 4500, "info");
+            const action = lanCannotOpenCopyAction(isAlive(), false);
+            if (action.showFallback) showMessage(`路径：${target}`, 4500, "info");
         }
     });
     modal.element.querySelector("#syfe-lancannotopen-folder")?.addEventListener("click", async () => {
@@ -609,11 +658,13 @@ export function openLanTempCannotOpenFileDialog(filePath: string, reason: string
             return;
         }
         const result = await openLanTempReceiveFolderResult(parent, true);
+        const action = lanCannotOpenFolderAction(isAlive(), !!result.ok);
+        if (!action.showMessage) return;
         if (!result.ok) {
             showMessage(`无法打开所在文件夹：${result.error}`, 3500, "error");
             return;
         }
-        close();
+        if (action.close) close();
         showMessage(`已打开所在文件夹：${parent}`, 2800, "info");
     });
     modal.element.querySelector("#syfe-lancannotopen-remove")?.addEventListener("click", () => {
@@ -628,6 +679,19 @@ export function openLanTempCannotOpenFileDialog(filePath: string, reason: string
             showMessage(`移除失败：${(e as Error)?.message || e}`, 3500, "error");
         }
     });
+    let cleanedUp = false;
+    const cleanup = (): void => {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        const plan = lanCannotOpenDestroyPlan(activeCannotOpenFileDialog, modal);
+        mountAlive = false;
+        if (plan.clearActive) activeCannotOpenFileDialog = null;
+    };
+    const originalDestroy = modal.destroy.bind(modal);
+    modal.destroy = () => {
+        cleanup();
+        originalDestroy();
+    };
     return modal;
 }
 
