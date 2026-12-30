@@ -230,7 +230,7 @@ export function openLanSyncPendingDialog(plugin?: any): Dialog {
                 <span class="syfe-lanhist__status" id="syfe-lanpending-footer-hint">${esc(LAN_PENDING_FOOTER_HINT)}</span>
                 <span class="fn__flex-1"></span>
                 <button class="b3-button b3-button--text" id="syfe-lanpending-refresh">刷新</button>
-                <button class="b3-button b3-button--outline" id="syfe-lanpending-restore-all" title="清空已忽略设备与已忽略共享目录，后续访问会重新进入待确认列表（参考 Syncthing Android「Undo ignoring devices and folders」）" disabled>全部取消忽略</button>
+                <button class="b3-button b3-button--outline" id="syfe-lanpending-restore-all" title="清空已忽略设备与已忽略共享目录，后续访问会重新进入待确认列表（参考安卓端「Undo ignoring devices and folders」）" disabled>全部取消忽略</button>
                 <button class="b3-button b3-button--text" id="syfe-lanpending-clear">清空待确认</button>
                 <button class="b3-button b3-button--cancel" id="syfe-lanpending-close">关闭</button>
             </div>
@@ -256,7 +256,7 @@ export function openLanSyncPendingDialog(plugin?: any): Dialog {
         summaryEl.innerHTML = `<span>待确认设备 ${snap.pendingDevices} 台</span>
             <span>待确认共享目录 ${snap.pendingFolders} 个</span>
             <span>已忽略 ${ignoredTotal} 项</span>
-            <span class="syfe-lanhist__status">参考 Syncthing /rest/cluster/pending/devices 与 /rest/cluster/pending/folders</span>`;
+            <span class="syfe-lanhist__status">参考 /rest/cluster/pending/devices 与 /rest/cluster/pending/folders</span>`;
         devicesCount.textContent = `${snap.pendingDevices} 台`;
         foldersCount.textContent = `${snap.pendingFolders} 个`;
         ignoredDevicesCount.textContent = `${snap.ignoredDevices} 台`;
@@ -264,7 +264,7 @@ export function openLanSyncPendingDialog(plugin?: any): Dialog {
         ignoredSummary.textContent = `已忽略（${ignoredTotal} 项）`;
         restoreAllBtn.disabled = ignoredTotal <= 0;
         restoreAllBtn.title = ignoredTotal > 0
-            ? `取消忽略全部 ${snap.ignoredDevices} 台设备与 ${snap.ignoredFolders} 个共享目录（参考 Syncthing Android「Undo ignoring devices and folders」）`
+            ? `取消忽略全部 ${snap.ignoredDevices} 台设备与 ${snap.ignoredFolders} 个共享目录（参考安卓端「Undo ignoring devices and folders」）`
             : "当前没有已忽略的设备或共享目录";
         devicesBody.innerHTML = snap.devices.length
             ? snap.devices.map(pendingDeviceRow).join("")

@@ -86,7 +86,7 @@ function newTaskId(): string {
     return "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 }
 
-export const LAN_SYNC_REVERT_BASE_TITLE = "参考 Syncthing Receive Only 的「Revert local changes」：丢弃本机修改/新增/删除，把本机恢复为远端版本；不会生成冲突副本，被移除的本机新增文件会进插件回收站（开启版本保留时先归档）";
+export const LAN_SYNC_REVERT_BASE_TITLE = "参考 Receive Only 的「Revert local changes」：丢弃本机修改/新增/删除，把本机恢复为远端版本；不会生成冲突副本，被移除的本机新增文件会进插件回收站（开启版本保留时先归档）";
 
 export interface LanSyncRevertActionState {
     visible: boolean;
@@ -385,7 +385,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             <button class="b3-button b3-button--text" id="syfe-ls-del">删除任务</button>
                         </div>
                         <div class="syfe-lansync__side-actions" style="padding-top:4px">
-                            <select class="b3-select" id="syfe-ls-force-mode" title="全局强制启动/停止自动与实时同步（对应 Syncthing Android 强制开关；手动「立即同步」不受影响）" style="width:100%">
+                            <select class="b3-select" id="syfe-ls-force-mode" title="全局强制启动/停止自动与实时同步（对应安卓端强制开关；手动「立即同步」不受影响）" style="width:100%">
                                 <option value="">自动同步：按任务条件</option>
                                 <option value="force-start">强制启动（忽略运行条件）</option>
                                 <option value="force-stop">强制停止自动同步</option>
@@ -395,7 +395,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                     <div class="syfe-lansync__main">
                         <div class="syfe-gitrepo__sec">
                             <div class="syfe-gitrepo__field"><span>名称</span><input class="b3-text-field" id="syfe-ls-name" /></div>
-                            <div class="syfe-gitrepo__field"><span>分组</span><input class="b3-text-field" id="syfe-ls-group" placeholder="可选：任务分组标签（参考 Syncthing FolderConfiguration.Group）" /></div>
+                            <div class="syfe-gitrepo__field"><span>分组</span><input class="b3-text-field" id="syfe-ls-group" placeholder="可选：任务分组标签（参考 FolderConfiguration.Group）" /></div>
                             <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field" id="syfe-ls-root" placeholder="移动端:/data/笔记、/external 或 shared://Download/SiYuan;桌面端:/data/笔记 或 E:\\Notes" style="flex:1" /><button class="b3-button b3-button--outline" id="syfe-ls-root-shared" style="display:none" title="选择 Android 共享文件夹(下载目录等)作为本端目录">共享文件夹…</button></div>
                             <div class="syfe-gitrepo__field"><span></span><span class="syfe-lansync__hint" id="syfe-ls-root-scope"></span></div>
                             <div class="syfe-gitrepo__field"><span>对端地址</span><input class="b3-text-field" id="syfe-ls-url" placeholder="http://192.168.1.20:39099" /></div>
@@ -432,7 +432,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                     <input id="syfe-ls-live" type="checkbox" checked />
                                     本机或对端变化后自动同步（默认开启；桌面端开启后自动轮询自动关闭；移动端为对端实时推送）
                                 </label>
-                                <label class="syfe-lansync__check" title="参考 Syncthing FSWatcherEnabled：关闭后不再用 fs.watch 监听本机目录变化，仍接收对端实时通知；本机改动由自动同步间隔或定时重扫发现（移动端无本机监听）">
+                                <label class="syfe-lansync__check" title="参考 FSWatcherEnabled：关闭后不再用 fs.watch 监听本机目录变化，仍接收对端实时通知；本机改动由自动同步间隔或定时重扫发现（移动端无本机监听）">
                                     <input id="syfe-ls-fswatch" type="checkbox" checked />
                                     监听本机目录变化（关闭后仍接收对端实时通知，本机改动靠自动同步或定时重扫）
                                 </label>
@@ -458,36 +458,36 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>权限位</span>
-                                <label class="syfe-lansync__check" title="参考 Syncthing IgnorePerms：开启后扫描、比对和推送时不携带 POSIX 权限位，拉取/接收写入时不应用对端权限位，本机保持现有权限，权限位变化也不再触发同步；仅桌面原生 Linux/macOS 参与权限同步，Windows、移动端与不支持 chmod 的环境自动忽略">
+                                <label class="syfe-lansync__check" title="参考 IgnorePerms：开启后扫描、比对和推送时不携带 POSIX 权限位，拉取/接收写入时不应用对端权限位，本机保持现有权限，权限位变化也不再触发同步；仅桌面原生 Linux/macOS 参与权限同步，Windows、移动端与不支持 chmod 的环境自动忽略">
                                     <input id="syfe-ls-ignore-permissions" type="checkbox" />
                                     忽略权限位（不比较、不同步、不应用远端权限）
                                 </label>
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>属主继承</span>
-                                <label class="syfe-lansync__check" title="参考 Syncthing CopyOwnershipFromParent：开启后，拉取写入时新建的各级父目录与落盘文件会尽量沿用其父目录的 POSIX 用户/组属主（chown）。仅 Linux/macOS 桌面端本机目录生效；Windows、移动端或权限不足时自动忽略，不影响内容同步">
+                                <label class="syfe-lansync__check" title="参考 CopyOwnershipFromParent：开启后，拉取写入时新建的各级父目录与落盘文件会尽量沿用其父目录的 POSIX 用户/组属主（chown）。仅 Linux/macOS 桌面端本机目录生效；Windows、移动端或权限不足时自动忽略，不影响内容同步">
                                     <input id="syfe-ls-copy-ownership" type="checkbox" />
                                     新建目录与文件沿用父目录属主（仅 Linux/macOS 桌面端生效）
                                 </label>
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>跨设备属主</span>
-                                <label class="syfe-lansync__check" title="参考 Syncthing SyncOwnership：开启后，扫描本机文件时携带 POSIX 属主/属组元数据，写入/拉取时按名称优先、数值回退尝试 chown；与「属主继承」同时开启时本项优先且互斥。仅 Linux/macOS 桌面端本机目录生效；Windows、移动端或权限不足时自动忽略，不影响内容同步">
+                                <label class="syfe-lansync__check" title="参考 SyncOwnership：开启后，扫描本机文件时携带 POSIX 属主/属组元数据，写入/拉取时按名称优先、数值回退尝试 chown；与「属主继承」同时开启时本项优先且互斥。仅 Linux/macOS 桌面端本机目录生效；Windows、移动端或权限不足时自动忽略，不影响内容同步">
                                     <input id="syfe-ls-sync-ownership" type="checkbox" />
                                     同步属主/属组（拉取时应用对端属主，优先于属主继承；仅 Linux/macOS 桌面端生效）
                                 </label>
-                                <label class="syfe-lansync__check" title="参考 Syncthing SendOwnership：开启后，扫描本机文件时发送 POSIX 属主/属组元数据给对端（对端需开启同步属主才会应用）。仅 Linux/macOS 桌面端本机目录生效">
+                                <label class="syfe-lansync__check" title="参考 SendOwnership：开启后，扫描本机文件时发送 POSIX 属主/属组元数据给对端（对端需开启同步属主才会应用）。仅 Linux/macOS 桌面端本机目录生效">
                                     <input id="syfe-ls-send-ownership" type="checkbox" />
                                     发送本机属主/属组给对端（仅 Linux/macOS 桌面端生效）
                                 </label>
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>扩展属性</span>
-                                <label class="syfe-lansync__check" title="参考 Syncthing SyncXattrs：开启后，扫描并发送本机 POSIX 扩展属性（xattr），拉取/接收文件时按远端属性集合增删改（空集合清空受允许属性，未允许的既有属性保持不变）。仅桌面原生 Linux/macOS 生效，Windows 与移动端自动忽略">
+                                <label class="syfe-lansync__check" title="参考 SyncXattrs：开启后，扫描并发送本机 POSIX 扩展属性（xattr），拉取/接收文件时按远端属性集合增删改（空集合清空受允许属性，未允许的既有属性保持不变）。仅桌面原生 Linux/macOS 生效，Windows 与移动端自动忽略">
                                     <input id="syfe-ls-sync-xattrs" type="checkbox" />
                                     同步扩展属性（xattr，仅 Linux/macOS 桌面端生效）
                                 </label>
-                                <label class="syfe-lansync__check" title="参考 Syncthing SendXattrs：开启后，扫描本机文件时发送 POSIX 扩展属性给对端（对端需开启同步扩展属性才会应用）。仅 Linux/macOS 桌面端本机目录生效">
+                                <label class="syfe-lansync__check" title="参考 SendXattrs：开启后，扫描本机文件时发送 POSIX 扩展属性给对端（对端需开启同步扩展属性才会应用）。仅 Linux/macOS 桌面端本机目录生效">
                                     <input id="syfe-ls-send-xattrs" type="checkbox" />
                                     发送本机扩展属性给对端（仅 Linux/macOS 桌面端生效）
                                 </label>
@@ -577,7 +577,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                         </div>
                         <div class="syfe-gitrepo__sec syfe-lansync__advanced">
                             <div class="syfe-gitrepo__hint">
-                                <b>高级同步设置（参考 Syncthing / Syncthing Android）</b><br />
+                                <b>高级同步设置（参考 / 安卓端）</b><br />
                                 黑名单选「glob（.stignore 风格）」时支持逐行 glob：<code>!规则</code> 取反重新包含、<code>/foo</code> 仅从根锚定、<code>cache/</code> 匹配整个目录、<code>**</code> 跨目录通配、<code>(?i)</code> 忽略大小写、<code>//</code> 注释；该模式下还会自动读取本端任务根目录的 <code>.stignore</code>（支持 <code>#include 文件</code> 递归引入、<code>#escape=字符</code> 替换转义符；.stignore 规则排在任务黑名单之前，规则按出现顺序首条命中生效，<code>!规则</code> 例外需写在对应忽略规则之前；未锚定或多级 <code>!</code> 规则会让被忽略目录继续遍历而非直接剪枝，以发现被重新包含的文件）。白名单与旧任务仍按原正则/路径前缀规则解析。<br />
                                 版本归档保存在本端任务根目录的 <code>.lansync-versions/</code>（不会被同步到对端）；simple 按每个文件保留份数，staggered 按年龄区间稀疏保留，trashcan 只保留每个路径的最新一份旧版；external 在覆盖/删除前执行本机外部命令（仅桌面端本机目录，支持 <code>%FILE_PATH%</code> / <code>%FOLDER_PATH%</code> / <code>%RELATIVE_PATH%</code> 占位符，命令需自行把原文件移走或删除）。<br />
                                 文件夹标记：桌面端本机任务首次同步会在任务根创建 <code>.stfolder</code>（不会同步到对端）；之后该标记缺失（如磁盘未挂载、目录被清空）会停止同步并提示，避免把空目录当成「本端全删」；最小磁盘余量支持固定 MB 或百分比（如 <code>256</code> / <code>1%</code>）。<br />
@@ -606,7 +606,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>块拉取顺序</span>
-                                <select class="b3-select" id="syfe-ls-block-pull-order" title="参考 Syncthing FolderConfiguration.BlockPullOrder：控制大文件分片拉取时向对端请求各分片的顺序；inOrder 按偏移顺序（默认，保持既有行为）；standard 按本机与对端设备 ID 排序决定本机分块优先，其余分块整体随机；random 分片请求随机顺序。均按 4 个分片一窗重排，收齐后仍按偏移顺序写入断点文件">
+                                <select class="b3-select" id="syfe-ls-block-pull-order" title="参考 FolderConfiguration.BlockPullOrder：控制大文件分片拉取时向对端请求各分片的顺序；inOrder 按偏移顺序（默认，保持既有行为）；standard 按本机与对端设备 ID 排序决定本机分块优先，其余分块整体随机；random 分片请求随机顺序。均按 4 个分片一窗重排，收齐后仍按偏移顺序写入断点文件">
                                     <option value="inOrder">按偏移顺序（inOrder，默认）</option>
                                     <option value="standard">标准（standard，本机分块优先）</option>
                                     <option value="random">随机（random）</option>
@@ -615,12 +615,12 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>分片并行连接</span>
-                                <input class="b3-text-field" id="syfe-ls-num-connections" type="number" min="1" max="8" step="1" placeholder="1 = 单路顺序（默认，可填 1~8）" title="参考 Syncthing DeviceConfiguration.NumConnections：大文件分片拉取时同一窗口内并发请求分片的连接数；空/0/1 为单路顺序（默认，保持既有行为），2~8 按块拉取顺序并发请求，收齐整窗后仍按偏移升序写入断点文件；并发越高内存窗口越大（每路约 4MB），仍受拉取待写入预算约束" />
+                                <input class="b3-text-field" id="syfe-ls-num-connections" type="number" min="1" max="8" step="1" placeholder="1 = 单路顺序（默认，可填 1~8）" title="参考 DeviceConfiguration.NumConnections：大文件分片拉取时同一窗口内并发请求分片的连接数；空/0/1 为单路顺序（默认，保持既有行为），2~8 按块拉取顺序并发请求，收齐整窗后仍按偏移升序写入断点文件；并发越高内存窗口越大（每路约 4MB），仍受拉取待写入预算约束" />
                                 <span class="syfe-lansync__hint">并行请求分片、顺序落盘；默认 1 保持旧行为，可填 1~8</span>
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>传输压缩</span>
-                                <select class="b3-select" id="syfe-ls-compression" title="参考 Syncthing DeviceConfiguration.Compression：发送给对端时启用 gzip 压缩，metadata 仅压缩清单/状态等元数据，always 同时压缩文件内容与对端响应；未设置跟随连接方式（设备级）设置，默认关闭以兼容旧版对端；两端都需为支持压缩的版本">
+                                <select class="b3-select" id="syfe-ls-compression" title="参考 DeviceConfiguration.Compression：发送给对端时启用 gzip 压缩，metadata 仅压缩清单/状态等元数据，always 同时压缩文件内容与对端响应；未设置跟随连接方式（设备级）设置，默认关闭以兼容旧版对端；两端都需为支持压缩的版本">
                                     <option value="">跟随连接方式（默认关闭）</option>
                                     <option value="never">关闭（never）</option>
                                     <option value="metadata">仅元数据（metadata）</option>
@@ -645,35 +645,35 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>版本环境</span>
-                                <textarea class="b3-text-field" id="syfe-ls-version-env" rows="2" placeholder="external 命令附加环境变量，每行 KEY=VALUE（可选；空行与 # 注释忽略）" style="flex:1" title="参考 Syncthing Android PREF_ENVIRONMENT_VARIABLES：传给 external 版本命令的额外环境变量，每行 KEY=VALUE"></textarea>
+                                <textarea class="b3-text-field" id="syfe-ls-version-env" rows="2" placeholder="external 命令附加环境变量，每行 KEY=VALUE（可选；空行与 # 注释忽略）" style="flex:1" title="参考安卓端 PREF_ENVIRONMENT_VARIABLES：传给 external 版本命令的额外环境变量，每行 KEY=VALUE"></textarea>
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>文件复制方式</span>
-                                <select class="b3-select" id="syfe-ls-copy-range" title="参考 Syncthing CopyRangeMethod：影响历史版本归档/恢复时的本机文件复制">
+                                <select class="b3-select" id="syfe-ls-copy-range" title="参考 CopyRangeMethod：影响历史版本归档/恢复时的本机文件复制">
                                     <option value="standard">标准复制（默认）</option>
                                     <option value="all">写时复制克隆优先（reflink，失败自动回退标准复制）</option>
                                 </select>
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>版本目录</span>
-                                <input class="b3-text-field" id="syfe-ls-version-dir" placeholder="相对任务根，默认 .lansync-versions（如 history/versions）" style="flex:1" title="参考 Syncthing FSPath：历史版本归档目录，只能填任务根内的相对路径（不支持绝对路径或 ..）；该目录始终不参与扫描与同步，自定义 MarkerName 目录/.siyuan 不可用作版本目录" />
+                                <input class="b3-text-field" id="syfe-ls-version-dir" placeholder="相对任务根，默认 .lansync-versions（如 history/versions）" style="flex:1" title="参考 FSPath：历史版本归档目录，只能填任务根内的相对路径（不支持绝对路径或 ..）；该目录始终不参与扫描与同步，自定义 MarkerName 目录/.siyuan 不可用作版本目录" />
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span>版本参数</span>
                                 <input class="b3-text-field" id="syfe-ls-version-keep" type="number" min="1" step="1" placeholder="simple 保留份数（默认 5）" style="flex:1;min-width:130px" />
                                 <input class="b3-text-field" id="syfe-ls-version-cleanout" type="number" min="0" step="1" placeholder="清理天数（0=不限）" style="flex:1;min-width:130px" />
                                 <input class="b3-text-field" id="syfe-ls-version-maxage" type="number" min="1" step="1" placeholder="staggered 最长天数（默认 365）" style="flex:1;min-width:150px" />
-                                <input class="b3-text-field" id="syfe-ls-version-maxsize" type="number" min="0" step="any" placeholder="版本总大小上限 MiB（0=不限，可填小数）" style="flex:1;min-width:160px" title="对齐 Syncthing 版本总大小上限（MiB，1 MiB = 1024×1024 字节；支持最多 6 位小数，如 0.5/1.25，保存时按字节四舍五入，非法输入保留原值）：超出后按归档时间从旧到新删除（同时间按相对路径稳定排序），清理后同时递归移除版本目录内的空目录" />
+                                <input class="b3-text-field" id="syfe-ls-version-maxsize" type="number" min="0" step="any" placeholder="版本总大小上限 MiB（0=不限，可填小数）" style="flex:1;min-width:160px" title="对齐 版本总大小上限（MiB，1 MiB = 1024×1024 字节；支持最多 6 位小数，如 0.5/1.25，保存时按字节四舍五入，非法输入保留原值）：超出后按归档时间从旧到新删除（同时间按相对路径稳定排序），清理后同时递归移除版本目录内的空目录" />
                                 <input class="b3-text-field" id="syfe-ls-version-cleanup" type="number" min="0" step="1" placeholder="版本清理间隔分钟（空/0=每次同步后清理）" style="flex:1;min-width:190px" />
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span>高级参数</span>
                                 <input class="b3-text-field" id="syfe-ls-max-conflicts" type="number" min="0" step="1" placeholder="冲突副本上限（默认 10；0=不限）" style="flex:1;min-width:160px" />
                                 <input class="b3-text-field" id="syfe-ls-max-concurrent" type="number" min="0" max="256" step="1" placeholder="最大并发写入（推送默认 6；拉取未设 Copiers 时生效；1~256）" style="flex:1;min-width:170px" />
-                                <input class="b3-text-field" id="syfe-ls-copiers" type="number" min="0" max="256" step="1" aria-label="拉取文件并发" placeholder="拉取文件并发 Copiers（空/0=自动 2 路；可填 1~256，2×CPU 封顶）" style="flex:1;min-width:290px" title="参考 Syncthing FolderConfiguration.Copiers / defaultCopiers：拉取文件级并发协程数；空或 0 为自动（默认 2 路），正数按指定值取整，实际并发不超过 2×CPU 核数；设置后覆盖拉取侧的「最大并发写入」，推送并发仍由「最大并发写入」控制" />
-                                <input class="b3-text-field" id="syfe-ls-max-pending" type="number" min="0" max="1048576" step="1024" placeholder="拉取待写入上限 KiB（默认 32768；最小 16384）" style="flex:1;min-width:230px" title="参考 Syncthing PullerMaxPendingKiB：所有拉取写入共用该字节预算（KiB），空/0 用默认 32768，最小 16384；超过预算的新文件排队等待" />
-                                <input class="b3-text-field" id="syfe-ls-max-send" type="number" min="0" step="1" placeholder="发送限速 KB/s（空=跟随全局；0=不限）" style="flex:1;min-width:190px" title="参考 Syncthing MaxSendKbps：留空跟随设置页「全局发送限速」；填 0 表示本任务不限速；正数覆盖全局" />
-                                <input class="b3-text-field" id="syfe-ls-max-recv" type="number" min="0" step="1" placeholder="接收限速 KB/s（空=跟随全局；0=不限）" style="flex:1;min-width:190px" title="参考 Syncthing MaxRecvKbps：留空跟随设置页「全局接收限速」；填 0 表示本任务不限速；正数覆盖全局" />
+                                <input class="b3-text-field" id="syfe-ls-copiers" type="number" min="0" max="256" step="1" aria-label="拉取文件并发" placeholder="拉取文件并发 Copiers（空/0=自动 2 路；可填 1~256，2×CPU 封顶）" style="flex:1;min-width:290px" title="参考 FolderConfiguration.Copiers / defaultCopiers：拉取文件级并发协程数；空或 0 为自动（默认 2 路），正数按指定值取整，实际并发不超过 2×CPU 核数；设置后覆盖拉取侧的「最大并发写入」，推送并发仍由「最大并发写入」控制" />
+                                <input class="b3-text-field" id="syfe-ls-max-pending" type="number" min="0" max="1048576" step="1024" placeholder="拉取待写入上限 KiB（默认 32768；最小 16384）" style="flex:1;min-width:230px" title="参考 PullerMaxPendingKiB：所有拉取写入共用该字节预算（KiB），空/0 用默认 32768，最小 16384；超过预算的新文件排队等待" />
+                                <input class="b3-text-field" id="syfe-ls-max-send" type="number" min="0" step="1" placeholder="发送限速 KB/s（空=跟随全局；0=不限）" style="flex:1;min-width:190px" title="参考 MaxSendKbps：留空跟随设置页「全局发送限速」；填 0 表示本任务不限速；正数覆盖全局" />
+                                <input class="b3-text-field" id="syfe-ls-max-recv" type="number" min="0" step="1" placeholder="接收限速 KB/s（空=跟随全局；0=不限）" style="flex:1;min-width:190px" title="参考 MaxRecvKbps：留空跟随设置页「全局接收限速」；填 0 表示本任务不限速；正数覆盖全局" />
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span></span>
@@ -682,34 +682,34 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <input class="b3-text-field" id="syfe-ls-watcher-delay" type="number" min="0" step="0.5" placeholder="实时防抖秒（默认 3.5）" style="flex:1;min-width:140px" />
                                 <input class="b3-text-field" id="syfe-ls-watcher-timeout" type="number" min="0" step="1" placeholder="实时最长等待秒（空=自动）" style="flex:1;min-width:150px" />
                                 <input class="b3-text-field" id="syfe-ls-marker-name" type="text" placeholder="文件夹标记名（默认 .stfolder）" style="flex:1;min-width:170px" />
-                                <input class="b3-text-field" id="syfe-ls-scan-progress-interval" type="number" min="0" max="3600" step="0.1" placeholder="扫描进度间隔秒（空/0=默认 0.3 秒）" style="flex:1;min-width:200px" title="参考 Syncthing ScanProgressIntervalS：扫描阶段界面进度刷新最小间隔秒数；空或 0 沿用默认 0.3 秒，正数越大刷新越少" />
-                                <input class="b3-text-field" id="syfe-ls-hashers" type="number" min="0" max="64" step="1" aria-label="扫描哈希并发" placeholder="扫描哈希并发（空/0=自动按 CPU；可填 1~64）" style="flex:1;min-width:230px" title="参考 Syncthing FolderConfiguration.Hashers / model.numHashers：扫描阶段并行计算文件 SHA-256 的哈希协程数；空或 0 为自动（Windows/Android 取 CPU 核数 1/4，其余平台取 1/2，至少 1），正数按指定值取整（上限 64），实际协程数不超过待哈希文件数" />
+                                <input class="b3-text-field" id="syfe-ls-scan-progress-interval" type="number" min="0" max="3600" step="0.1" placeholder="扫描进度间隔秒（空/0=默认 0.3 秒）" style="flex:1;min-width:200px" title="参考 ScanProgressIntervalS：扫描阶段界面进度刷新最小间隔秒数；空或 0 沿用默认 0.3 秒，正数越大刷新越少" />
+                                <input class="b3-text-field" id="syfe-ls-hashers" type="number" min="0" max="64" step="1" aria-label="扫描哈希并发" placeholder="扫描哈希并发（空/0=自动按 CPU；可填 1~64）" style="flex:1;min-width:230px" title="参考 FolderConfiguration.Hashers / model.numHashers：扫描阶段并行计算文件 SHA-256 的哈希协程数；空或 0 为自动（Windows/Android 取 CPU 核数 1/4，其余平台取 1/2，至少 1），正数按指定值取整（上限 64），实际协程数不超过待哈希文件数" />
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span></span>
-                                <input class="b3-text-field" id="syfe-ls-pull-delay" type="number" min="0" max="60" step="0.5" placeholder="对端变更聚合延迟秒（默认 1；0=立即）" style="flex:1;min-width:220px" title="参考 Syncthing PullerDelayS：收到对端版本变化后等待该秒数再拉取，窗口内多次变化合并成一轮；运行/抑制窗口内到达的对端变化不丢弃，结束后补跑" />
-                                <input class="b3-text-field" id="syfe-ls-pull-pause" type="number" min="0" step="1" placeholder="失败重试退避秒（默认 1；连续失败指数翻倍，上限 60×）" style="flex:1;min-width:230px" title="参考 Syncthing PullerPauseS：连续失败后按基数 × 2^(次数-1) 退避，最长 60 倍" />
-                                <input class="b3-text-field" id="syfe-ls-keep-temp" type="number" min="0" step="1" placeholder="临时文件保留小时（默认 24；0=扫描时立即清理）" style="flex:1;min-width:210px" title="参考 Syncthing KeepTemporariesH：扫描时清理超过保留时长的 .lansync-part-* / .lansync-upload-* 断点临时文件" />
-                                <input class="b3-text-field" id="syfe-ls-rescan-interval" type="number" min="0" step="1" placeholder="定时全量重扫间隔秒（空/0=关闭；默认关闭）" style="flex:1;min-width:230px" title="参考 Syncthing RescanIntervalS：按间隔触发一次完整扫描与同步，下一次间隔在 75%~125% 间随机抖动；即使开启实时同步或关闭周期自动同步也独立生效，尊重暂停/运行条件/失败退避" />
+                                <input class="b3-text-field" id="syfe-ls-pull-delay" type="number" min="0" max="60" step="0.5" placeholder="对端变更聚合延迟秒（默认 1；0=立即）" style="flex:1;min-width:220px" title="参考 PullerDelayS：收到对端版本变化后等待该秒数再拉取，窗口内多次变化合并成一轮；运行/抑制窗口内到达的对端变化不丢弃，结束后补跑" />
+                                <input class="b3-text-field" id="syfe-ls-pull-pause" type="number" min="0" step="1" placeholder="失败重试退避秒（默认 1；连续失败指数翻倍，上限 60×）" style="flex:1;min-width:230px" title="参考 PullerPauseS：连续失败后按基数 × 2^(次数-1) 退避，最长 60 倍" />
+                                <input class="b3-text-field" id="syfe-ls-keep-temp" type="number" min="0" step="1" placeholder="临时文件保留小时（默认 24；0=扫描时立即清理）" style="flex:1;min-width:210px" title="参考 KeepTemporariesH：扫描时清理超过保留时长的 .lansync-part-* / .lansync-upload-* 断点临时文件" />
+                                <input class="b3-text-field" id="syfe-ls-rescan-interval" type="number" min="0" step="1" placeholder="定时全量重扫间隔秒（空/0=关闭；默认关闭）" style="flex:1;min-width:230px" title="参考 RescanIntervalS：按间隔触发一次完整扫描与同步，下一次间隔在 75%~125% 间随机抖动；即使开启实时同步或关闭周期自动同步也独立生效，尊重暂停/运行条件/失败退避" />
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>允许远端网段</span>
-                                <input class="b3-text-field" id="syfe-ls-allowed-nets" placeholder="允许访问的远端 IP/CIDR，逗号或换行分隔（留空不限；如 192.168.1.0/24, 10.0.0.5）" style="flex:1" title="参考 Syncthing AllowedNetworks：同步/预演前解析对端主机地址，不在白名单网段内则拒绝连接；留空不限制" />
+                                <input class="b3-text-field" id="syfe-ls-allowed-nets" placeholder="允许访问的远端 IP/CIDR，逗号或换行分隔（留空不限；如 192.168.1.0/24, 10.0.0.5）" style="flex:1" title="参考 AllowedNetworks：同步/预演前解析对端主机地址，不在白名单网段内则拒绝连接；留空不限制" />
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span>文件夹行为</span>
-                                <label class="syfe-lansync__check" title="对应 Syncthing IgnoreDelete；勾选后忽略对端发来的删除：本端保留文件与基线，不跟随删除、不写忽略标记；本端修改后会重新推送，本端删除仍正常同步到对端"><input id="syfe-ls-ignore-deletes" type="checkbox" />忽略对端删除（本端保留，不跟随删除）</label>
-                                <label class="syfe-lansync__check" title="参考 Syncthing 7c07610ab：双向任务中对端已删除且本机又修改同一文件时，默认推送本机修改重建对端；勾选后改为删除获胜，本机原路径删除，修改版本另存为冲突副本（可恢复）。与「忽略对端删除」同时勾选时忽略删除优先"><input id="syfe-ls-delete-conflict-wins" type="checkbox" />对端删除在冲突中获胜（本机修改另存副本）</label>
-                                <label class="syfe-lansync__check" title="对应 Syncthing DisableFsync；默认写盘后 fsync，关闭可提速但崩溃时可能丢最近写入"><input id="syfe-ls-disable-fsync" type="checkbox" />关闭写盘 fsync（更快，掉电可能损坏）</label>
-                                <label class="syfe-lansync__check" title="对应 Syncthing DisableSparseFiles；默认拉取全零分片时不传输字节并优先扩展文件长度留空（支持稀疏文件系统时），勾选后强制写入零字节"><input id="syfe-ls-disable-sparse-files" type="checkbox" />禁用稀疏文件（全零分片强制写零）</label>
-                                <label class="syfe-lansync__check" title="对应 Syncthing CaseSensitiveFS；默认在 Windows/macOS 检测仅大小写不同的同名路径并阻断覆盖，勾选后关闭检测"><input id="syfe-ls-case-sensitive" type="checkbox" />假定文件系统大小写敏感（关闭大小写冲突检测）</label>
-                                <label class="syfe-lansync__check" title="对应 Syncthing JunctionsAsDirs；默认跳过符号链接/junction，勾选后把 Windows 目录联接按普通目录扫描（真实路径防循环）"><input id="syfe-ls-junctions" type="checkbox" />将 Windows junction（目录联接）当作目录扫描</label>
-                                <label class="syfe-lansync__check" title="对应 Syncthing AutoNormalize；默认开启。扫描时自动把非 NFC（Linux/Windows）/非 NFD（macOS）文件名改成规范形式，规范化后同名已存在则跳过该非规范条目"><input id="syfe-ls-auto-normalize" type="checkbox" />自动规范化文件名（Unicode NFC/NFD，默认开启）</label>
-                                <label class="syfe-lansync__check" title="对应 Syncthing BlockIndexing；默认开启：扫描后维护本任务文件 SHA-256 分块索引，拉取大文件时优先复用本任务已有块，并作为跨文件夹块复用的前提；关闭后丢弃/不建立索引"><input id="syfe-ls-block-indexing" type="checkbox" />块索引（BlockIndexing，默认开启）</label>
-                                <label class="syfe-lansync__check" title="对应 Syncthing CrossFolderBlockReuse；默认开启：需本任务与其他任务都开启 BlockIndexing 且其他任务开启本开关，拉取大文件时可复用其他任务块索引中的块"><input id="syfe-ls-cross-folder-block-reuse" type="checkbox" />跨文件夹块复用（CrossFolderBlockReuse，默认开启）</label>
+                                <label class="syfe-lansync__check" title="对应 IgnoreDelete；勾选后忽略对端发来的删除：本端保留文件与基线，不跟随删除、不写忽略标记；本端修改后会重新推送，本端删除仍正常同步到对端"><input id="syfe-ls-ignore-deletes" type="checkbox" />忽略对端删除（本端保留，不跟随删除）</label>
+                                <label class="syfe-lansync__check" title="参考 7c07610ab：双向任务中对端已删除且本机又修改同一文件时，默认推送本机修改重建对端；勾选后改为删除获胜，本机原路径删除，修改版本另存为冲突副本（可恢复）。与「忽略对端删除」同时勾选时忽略删除优先"><input id="syfe-ls-delete-conflict-wins" type="checkbox" />对端删除在冲突中获胜（本机修改另存副本）</label>
+                                <label class="syfe-lansync__check" title="对应 DisableFsync；默认写盘后 fsync，关闭可提速但崩溃时可能丢最近写入"><input id="syfe-ls-disable-fsync" type="checkbox" />关闭写盘 fsync（更快，掉电可能损坏）</label>
+                                <label class="syfe-lansync__check" title="对应 DisableSparseFiles；默认拉取全零分片时不传输字节并优先扩展文件长度留空（支持稀疏文件系统时），勾选后强制写入零字节"><input id="syfe-ls-disable-sparse-files" type="checkbox" />禁用稀疏文件（全零分片强制写零）</label>
+                                <label class="syfe-lansync__check" title="对应 CaseSensitiveFS；默认在 Windows/macOS 检测仅大小写不同的同名路径并阻断覆盖，勾选后关闭检测"><input id="syfe-ls-case-sensitive" type="checkbox" />假定文件系统大小写敏感（关闭大小写冲突检测）</label>
+                                <label class="syfe-lansync__check" title="对应 JunctionsAsDirs；默认跳过符号链接/junction，勾选后把 Windows 目录联接按普通目录扫描（真实路径防循环）"><input id="syfe-ls-junctions" type="checkbox" />将 Windows junction（目录联接）当作目录扫描</label>
+                                <label class="syfe-lansync__check" title="对应 AutoNormalize；默认开启。扫描时自动把非 NFC（Linux/Windows）/非 NFD（macOS）文件名改成规范形式，规范化后同名已存在则跳过该非规范条目"><input id="syfe-ls-auto-normalize" type="checkbox" />自动规范化文件名（Unicode NFC/NFD，默认开启）</label>
+                                <label class="syfe-lansync__check" title="对应 BlockIndexing；默认开启：扫描后维护本任务文件 SHA-256 分块索引，拉取大文件时优先复用本任务已有块，并作为跨文件夹块复用的前提；关闭后丢弃/不建立索引"><input id="syfe-ls-block-indexing" type="checkbox" />块索引（BlockIndexing，默认开启）</label>
+                                <label class="syfe-lansync__check" title="对应 CrossFolderBlockReuse；默认开启：需本任务与其他任务都开启 BlockIndexing 且其他任务开启本开关，拉取大文件时可复用其他任务块索引中的块"><input id="syfe-ls-cross-folder-block-reuse" type="checkbox" />跨文件夹块复用（CrossFolderBlockReuse，默认开启）</label>
                                 <label class="syfe-lansync__check" title="默认开启：允许从对端拉取文件块；关闭后仍交换索引、上传本机文件并执行删除，但不向对端请求文件数据；空文件、本机已有相同内容副本与全零分块可本地落盘，其余需要远端数据的分块会失败并等待重新开启"><input id="syfe-ls-block-pulling" type="checkbox" />拉取文件块（BlockPulling，默认开启）</label>
-                                <label class="syfe-lansync__check" title="对应 Syncthing FolderTypeReceiveEncrypted；勾选后该目录只作为对端加密镜像保存 .lanenc 密文与加密索引，本机不读取内容也不主动同步（请在对端受信任任务填写相同密码并用「仅推送」）"><input id="syfe-ls-receive-encrypted" type="checkbox" />接收端加密目录（仅存密文，本机不主动同步）</label>
-                                <input class="b3-text-field" id="syfe-ls-folder-encryption-password" type="password" autocomplete="new-password" placeholder="加密密码（受信任端填写；仅推送，对端只存密文，留空=不加密）" style="flex:1;min-width:260px" title="对应 Syncthing EncryptionPassword：受信任端在推送前把文件按 4MiB 分块用 AES-256-GCM 加密，对端只看得到 .lanenc 密文与不可逆文件 id；本任务仅支持「仅推送」方向" />
+                                <label class="syfe-lansync__check" title="对应 FolderTypeReceiveEncrypted；勾选后该目录只作为对端加密镜像保存 .lanenc 密文与加密索引，本机不读取内容也不主动同步（请在对端受信任任务填写相同密码并用「仅推送」）"><input id="syfe-ls-receive-encrypted" type="checkbox" />接收端加密目录（仅存密文，本机不主动同步）</label>
+                                <input class="b3-text-field" id="syfe-ls-folder-encryption-password" type="password" autocomplete="new-password" placeholder="加密密码（受信任端填写；仅推送，对端只存密文，留空=不加密）" style="flex:1;min-width:260px" title="对应 EncryptionPassword：受信任端在推送前把文件按 4MiB 分块用 AES-256-GCM 加密，对端只看得到 .lanenc 密文与不可逆文件 id；本任务仅支持「仅推送」方向" />
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>暂停</span>
@@ -737,13 +737,13 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span>高级条件</span>
-                                <label class="syfe-lansync__check" title="对应 Syncthing Android 的「尊重省电模式」；系统省电或浏览器数据节省开启时跳过自动/实时同步"><input id="syfe-ls-respect-battery-saving" type="checkbox" />省电模式时不自动同步</label>
-                                <label class="syfe-lansync__check" title="对应 Syncthing Android 的「尊重总同步开关」；系统/宿主报告总同步关闭时跳过自动/实时同步"><input id="syfe-ls-respect-master-sync" type="checkbox" />系统总同步关闭时不自动同步</label>
-                                <label class="syfe-lansync__check" title="对应 Syncthing Android 的飞行模式放行；离线时仍尝试同步（充电/电量等其它条件继续生效）"><input id="syfe-ls-allow-flight" type="checkbox" />离线/飞行模式下仍尝试同步</label>
+                                <label class="syfe-lansync__check" title="对应安卓端的「尊重省电模式」；系统省电或浏览器数据节省开启时跳过自动/实时同步"><input id="syfe-ls-respect-battery-saving" type="checkbox" />省电模式时不自动同步</label>
+                                <label class="syfe-lansync__check" title="对应安卓端的「尊重总同步开关」；系统/宿主报告总同步关闭时跳过自动/实时同步"><input id="syfe-ls-respect-master-sync" type="checkbox" />系统总同步关闭时不自动同步</label>
+                                <label class="syfe-lansync__check" title="对应安卓端的飞行模式放行；离线时仍尝试同步（充电/电量等其它条件继续生效）"><input id="syfe-ls-allow-flight" type="checkbox" />离线/飞行模式下仍尝试同步</label>
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span>定时窗口</span>
-                                <label class="syfe-lansync__check" title="对应 Syncthing Android 的定时运行：等待睡眠间隔后开放一段运行时长，窗口结束再进入睡眠"><input id="syfe-ls-time-schedule" type="checkbox" />启用定时运行窗口</label>
+                                <label class="syfe-lansync__check" title="对应安卓端的定时运行：等待睡眠间隔后开放一段运行时长，窗口结束再进入睡眠"><input id="syfe-ls-time-schedule" type="checkbox" />启用定时运行窗口</label>
                                 <input class="b3-text-field" id="syfe-ls-sync-duration" type="number" min="1" step="1" placeholder="每次运行分钟（默认 5）" style="flex:1;min-width:150px" />
                                 <input class="b3-text-field" id="syfe-ls-sleep-interval" type="number" min="1" step="1" placeholder="睡眠间隔分钟（默认 60）" style="flex:1;min-width:160px" />
                             </div>
@@ -753,7 +753,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span>SSID 白名单</span>
-                                <label class="syfe-lansync__check" title="参考 Syncthing Android PREF_USE_WIFI_SSID_WHITELIST：关闭后即使填写白名单也不校验；白名单为空时始终不限制"><input id="syfe-ls-use-wifi-whitelist" type="checkbox" checked />启用白名单</label>
+                                <label class="syfe-lansync__check" title="参考安卓端 PREF_USE_WIFI_SSID_WHITELIST：关闭后即使填写白名单也不校验；白名单为空时始终不限制"><input id="syfe-ls-use-wifi-whitelist" type="checkbox" checked />启用白名单</label>
                                 <input class="b3-text-field" id="syfe-ls-wifi-whitelist" placeholder="多个 Wi‑Fi 名称用逗号或换行分隔；空 = 不限制（移动端无法读取 SSID 时会跳过自动同步）" style="flex:1;min-width:220px" />
                             </div>
                         </div>
@@ -762,8 +762,8 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             <button class="b3-button b3-button--text" id="syfe-ls-ping">测试连接</button>
                             <button class="b3-button b3-button--text" id="syfe-ls-baseline">重置基线</button>
                             <button class="b3-button b3-button--text" id="syfe-ls-preview">预览差异</button>
-                            <button class="b3-button b3-button--text" id="syfe-ls-revert" style="display:none" title="参考 Syncthing Receive Only 的「Revert local changes」：丢弃本机修改/新增/删除，把本机恢复为远端版本；不会生成冲突副本，被移除的本机新增文件会进插件回收站（开启版本保留时先归档）">还原本地更改…</button>
-                            <button class="b3-button b3-button--text" id="syfe-ls-override" style="display:none" title="参考 Syncthing Send Only 的「Override Changes」：以本机目录为准覆盖对端——对端多出的文件会被删除（对端进插件回收站），本机文件全部上传；仅在确认本机是唯一正确版本时使用">覆盖对端更改…</button>
+                            <button class="b3-button b3-button--text" id="syfe-ls-revert" style="display:none" title="参考 Receive Only 的「Revert local changes」：丢弃本机修改/新增/删除，把本机恢复为远端版本；不会生成冲突副本，被移除的本机新增文件会进插件回收站（开启版本保留时先归档）">还原本地更改…</button>
+                            <button class="b3-button b3-button--text" id="syfe-ls-override" style="display:none" title="参考 Send Only 的「Override Changes」：以本机目录为准覆盖对端——对端多出的文件会被删除（对端进插件回收站），本机文件全部上传；仅在确认本机是唯一正确版本时使用">覆盖对端更改…</button>
                             <button class="b3-button b3-button--outline" id="syfe-ls-run">立即同步</button>
                             <button class="b3-button b3-button--outline" id="syfe-ls-update-plugin" title="从当前对端服务端下载本插件 .syplugin.zip，并在本机思源内核覆盖安装（手机端一键更新用）">一键更新插件</button>
                             <button class="b3-button b3-button--text" id="syfe-ls-pause" style="display:none">暂停</button>
@@ -950,7 +950,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         const passLabel = folderEncPasswordInput;
         passLabel.title = receiveEncryptedInput.checked
             ? "当前任务为接收端加密目录：仅保存密文，密码请填在受信任端任务里"
-            : "对应 Syncthing EncryptionPassword：受信任端在推送前把文件按 4MiB 分块用 AES-256-GCM 加密，对端只看得到 .lanenc 密文与不可逆文件 id；本任务仅支持「仅推送」方向";
+            : "对应 EncryptionPassword：受信任端在推送前把文件按 4MiB 分块用 AES-256-GCM 加密，对端只看得到 .lanenc 密文与不可逆文件 id；本任务仅支持「仅推送」方向";
     };
     receiveEncryptedInput.addEventListener("change", () => {
         if (receiveEncryptedInput.checked) folderEncPasswordInput.value = "";
@@ -1818,7 +1818,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         }
         confirm(
             "还原本地更改",
-            "参考 Syncthing Receive Only 的「Revert local changes」：\n\n将丢弃本机对「仅拉取」目录的修改、本机新增文件与本机删除，把本机恢复为远端版本。\n不会生成冲突副本；本机新增文件会进插件回收站（若开启版本保留会先归档旧版本）。\n\n确定还原本地更改吗？",
+            "参考 Receive Only 的「Revert local changes」：\n\n将丢弃本机对「仅拉取」目录的修改、本机新增文件与本机删除，把本机恢复为远端版本。\n不会生成冲突副本；本机新增文件会进插件回收站（若开启版本保留会先归档旧版本）。\n\n确定还原本地更改吗？",
             () => {
                 void (async () => {
                     try {
@@ -1838,7 +1838,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         }
         confirm(
             "覆盖对端更改",
-            "参考 Syncthing Send Only 的「Override Changes」：\n\n将以本机目录为准覆盖对端：本机文件全部上传覆盖对端版本，对端多出的文件会被删除（对端进插件回收站），对端删除过的本机文件会重新上传。\n\n此操作会改动对端文件，仅在确认本机是唯一正确版本时使用。确定覆盖对端更改吗？",
+            "参考 Send Only 的「Override Changes」：\n\n将以本机目录为准覆盖对端：本机文件全部上传覆盖对端版本，对端多出的文件会被删除（对端进插件回收站），对端删除过的本机文件会重新上传。\n\n此操作会改动对端文件，仅在确认本机是唯一正确版本时使用。确定覆盖对端更改吗？",
             () => {
                 void (async () => {
                     try {
@@ -2368,7 +2368,7 @@ export function openLanSyncImportDialog(plugin: any): Dialog {
         fromDirBtn.title = `从 ${configuredDir} 读取最新一份配置备份`;
     } else {
         fromDirBtn.disabled = true;
-        fromDirBtn.title = "在设置页填写「配置备份目录」后可一键读取该目录最新配置备份（参考 Syncthing Android PREF_BACKUP_REL_PATH_TO_ZIP）";
+        fromDirBtn.title = "在设置页填写「配置备份目录」后可一键读取该目录最新配置备份（参考安卓端 PREF_BACKUP_REL_PATH_TO_ZIP）";
     }
 
     q("#syfe-ls-import-pick").addEventListener("click", () => fileInput.click());

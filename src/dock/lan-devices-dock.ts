@@ -943,8 +943,8 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         <span class="syfe-landevices__age">${esc(fmtRecentAge(peer.ageMs))}</span>
                     </div>
                     <div class="syfe-landevices__peeraddr">${esc(peer.baseUrl || `${peer.address}:${peer.port}`)}</div>
-                    ${peer.statsText ? `<div class="syfe-landevices__stats" data-device-stats-detail="${esc(peer.deviceId)}" title="持久化的对端访问统计（参考 Syncthing /rest/stats/device）：最近访问、连接时长与请求次数">${esc(peer.statsText)}</div>` : ""}
-                    ${peer.completionText ? `<div class="syfe-landevices__stats syfe-landevices__completion" data-device-completion-detail="${esc(peer.deviceId)}" title="对端完成度（参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion）：对端还需要从本端拉取或删除的文件数与字节数">${esc(peer.completionText)}</div>` : ""}
+                    ${peer.statsText ? `<div class="syfe-landevices__stats" data-device-stats-detail="${esc(peer.deviceId)}" title="持久化的对端访问统计（参考 /rest/stats/device）：最近访问、连接时长与请求次数">${esc(peer.statsText)}</div>` : ""}
+                    ${peer.completionText ? `<div class="syfe-landevices__stats syfe-landevices__completion" data-device-completion-detail="${esc(peer.deviceId)}" title="对端完成度（参考 /rest/db/completion?device= 与 安卓端 RemoteCompletion）：对端还需要从本端拉取或删除的文件数与字节数">${esc(peer.completionText)}</div>` : ""}
                     <div class="syfe-landevices__actions">
                         <button class="b3-button b3-button--text syfe-landevices__btn" data-action="toggle-fav" data-recent="1" data-peer-id="${esc(peer.deviceId)}">${peer.favorite ? "取消收藏" : "收藏"}</button>
                         <button class="b3-button b3-button--text syfe-landevices__btn" data-action="device-id-qr" data-peer-id="${esc(peer.deviceId)}" title="查看该设备的设备 ID 二维码，便于另一台设备扫码识别">设备 ID</button>
@@ -991,8 +991,8 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                             <span class="syfe-landevices__age">${esc(ageText)}</span>
                         </div>
                         <div class="syfe-landevices__peeraddr">${esc(addrText)}</div>
-                        ${fav.statsText ? `<div class="syfe-landevices__stats" data-device-stats-detail="${esc(fav.deviceId)}" title="持久化的对端访问统计（参考 Syncthing /rest/stats/device）">${esc(fav.statsText)}</div>` : ""}
-                        ${fav.completionText ? `<div class="syfe-landevices__stats syfe-landevices__completion" data-device-completion-detail="${esc(fav.deviceId)}" title="对端完成度（参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion）：对端还需要从本端拉取或删除的文件数与字节数">${esc(fav.completionText)}</div>` : ""}
+                        ${fav.statsText ? `<div class="syfe-landevices__stats" data-device-stats-detail="${esc(fav.deviceId)}" title="持久化的对端访问统计（参考 /rest/stats/device）">${esc(fav.statsText)}</div>` : ""}
+                        ${fav.completionText ? `<div class="syfe-landevices__stats syfe-landevices__completion" data-device-completion-detail="${esc(fav.deviceId)}" title="对端完成度（参考 /rest/db/completion?device= 与 安卓端 RemoteCompletion）：对端还需要从本端拉取或删除的文件数与字节数">${esc(fav.completionText)}</div>` : ""}
                         ${fav.discoveryText ? `<div class="syfe-landevices__stats syfe-landevices__discovery" data-device-discovery-detail="${esc(fav.deviceId)}" title="设备发现记录（局域网互传设备发现记录）：各通道探测结果与最近观察日志">${esc(fav.discoveryText)}</div>` : ""}
                         <div class="syfe-landevices__actions">${actions}</div>
                     </div>`;
@@ -1082,8 +1082,8 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         <div class="syfe-landevices__peeraddr">${esc(peer.baseUrl || `${peer.address}:${peer.port}`)} <span class="syfe-landevices__muted">· ${esc(meta)}</span></div>
                         <div class="syfe-landevices__badges">${recvBadge}${rootBadge}${dlBadge}${favBadge}</div>
                         ${rootsLine}
-                        ${peer.statsText ? `<div class="syfe-landevices__stats" data-device-stats-detail="${esc(peer.deviceId)}" title="持久化的对端访问统计（参考 Syncthing /rest/stats/device）：最近访问、连接时长与请求次数">${esc(peer.statsText)}</div>` : ""}
-                        ${peer.completionText ? `<div class="syfe-landevices__stats syfe-landevices__completion" data-device-completion-detail="${esc(peer.deviceId)}" title="对端完成度（参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion）：对端还需要从本端拉取或删除的文件数与字节数">${esc(peer.completionText)}</div>` : ""}
+                        ${peer.statsText ? `<div class="syfe-landevices__stats" data-device-stats-detail="${esc(peer.deviceId)}" title="持久化的对端访问统计（参考 /rest/stats/device）：最近访问、连接时长与请求次数">${esc(peer.statsText)}</div>` : ""}
+                        ${peer.completionText ? `<div class="syfe-landevices__stats syfe-landevices__completion" data-device-completion-detail="${esc(peer.deviceId)}" title="对端完成度（参考 /rest/db/completion?device= 与 安卓端 RemoteCompletion）：对端还需要从本端拉取或删除的文件数与字节数">${esc(peer.completionText)}</div>` : ""}
                         ${peer.discoveryText ? `<div class="syfe-landevices__stats syfe-landevices__discovery" data-device-discovery-detail="${esc(peer.deviceId)}" title="设备发现记录（局域网互传设备发现记录）：各通道探测结果与最近观察日志">${esc(peer.discoveryText)}</div>` : ""}
                         <div class="syfe-landevices__actions">${actions}</div>
                     </div>`;

@@ -155,7 +155,7 @@ export function openLanSyncEventsDialog(plugin?: any, initialMode: LanLogViewMod
         exportBtn.style.display = mode === "system" ? "" : "none";
         filterInput.placeholder = mode === "system" ? "过滤设施 / 级别 / 消息…" : "过滤任务 / 类型 / 内容…";
         hintEl.textContent = mode === "system"
-            ? `系统日志只保存在内存中，最多 ${LAN_SYSTEM_LOG_MAX} 条；重启思源后清空。参考 Syncthing /rest/system/log 与 Android LogActivity。`
+            ? `系统日志只保存在内存中，最多 ${LAN_SYSTEM_LOG_MAX} 条；重启思源后清空。参考 /rest/system/log 与 Android LogActivity。`
             : "事件只保存在内存中，最多 500 条；重启思源后清空。";
         copyBtn.textContent = mode === "system" ? "复制日志" : "复制事件";
         emptyEl.textContent = mode === "system"

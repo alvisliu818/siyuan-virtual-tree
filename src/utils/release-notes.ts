@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.849",
+        title: "局域网界面文案去除第三方品牌",
+        body: [
+            "自审界面文案合规缺口：局域网同步设置页、任务/连接方式/文件夹状态/文件索引/待处理/失败项/忽略规则/事件日志/待确认/最近变更/临时收发等对话框与侧栏提示中，仍有大量 title、placeholder、aria-label 和说明文字直接引用第三方同步或互传品牌名称，不符合界面文案不得出现第三方品牌的要求",
+            "实现：对现有 src/components、src/dock、src/index.ts 设置页与 lan-sync-diagnostics/discovery/file-index/folder-status/runtime/temp/links 等显示与诊断文案统一改为「参考安卓端」「参考字段」「互传协议」等通用表述；保留协议端点路径、证书 CN 与内部字段名不变，避免影响对端兼容；同步冲突副本提示去掉品牌前缀",
+            "测试与范围：新增 src/utils/lan-ui-copy-brand.ts 与 lanUiCopyBrandGuard0849ForTestHook（4 项：识别品牌词、忽略协议端点与内部标识、去重、清理样本）及桌面/Android 对话框与设置页 DOM 文案扫描（可见文本、title、placeholder、aria-label 无第三方品牌）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.848",
         title: "实时协作轮询间隔任务设置",
         body: [

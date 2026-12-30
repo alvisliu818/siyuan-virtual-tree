@@ -1590,7 +1590,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             <label class="syfe-lantemp__check"><input type="checkbox" id="syfe-lantemp-recv-enabled" /> 允许附近设备临时发送文件到本机</label>
             <label class="syfe-lantemp__check" title="开启后自动接收所有设备发来的临时文件；与「仅自动接收收藏设备」互斥，开启时会自动关闭后者"><input type="checkbox" id="syfe-lantemp-auto-accept" /> 自动接收（跳过每次确认，直接保存到接收目录）</label>
             <label class="syfe-lantemp__check" title="开启后仅收藏设备发来的临时文件自动接收，其他设备仍需确认；与上方「自动接收」互斥，开启时会自动关闭后者；收藏在侧栏「局域网设备」面板操作"><input type="checkbox" id="syfe-lantemp-auto-accept-favorites" /> 仅自动接收收藏设备（其他设备仍需手动确认）</label>
-            <label class="syfe-lantemp__check" title="参考 Syncthing Android「允许覆盖已有文件」：开启后收到同名文件直接覆盖接收目录中的已有文件；关闭时自动改名为 (1) 副本；目标同名是文件夹时始终自动改名"><input type="checkbox" id="syfe-lantemp-overwrite" /> 同名文件覆盖已有文件（关闭时自动改名保存副本）</label>
+            <label class="syfe-lantemp__check" title="参考安卓端「允许覆盖已有文件」：开启后收到同名文件直接覆盖接收目录中的已有文件；关闭时自动改名为 (1) 副本；目标同名是文件夹时始终自动改名"><input type="checkbox" id="syfe-lantemp-overwrite" /> 同名文件覆盖已有文件（关闭时自动改名保存副本）</label>
             <label class="syfe-lantemp__check" title="发送端带 SHA-256 时接收端边收边校验，不一致则判定失败并清理损坏文件"><input type="checkbox" id="syfe-lantemp-verify-checksums" /> 接收时校验 SHA-256（发送端提供校验和时）</label>
             <label class="syfe-lantemp__check" title="发送前读取本地文件计算 SHA-256 并随清单发送，会稍增加发送前准备时间"><input type="checkbox" id="syfe-lantemp-create-checksums" /> 发送时生成 SHA-256 校验和</label>
             <label class="syfe-lantemp__check" title="记录已接收文件的来源、大小、时间与保存路径，仅保存在本机，不保存文件内容"><input type="checkbox" id="syfe-lantemp-save-history" /> 保存接收历史</label>
@@ -2845,7 +2845,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                     : "");
             let actions = "";
             const verifySenderAction = canVerifyDeviceIdentity() && isLanCertificateFingerprint(t.senderFingerprint)
-                ? `<button class="b3-button b3-button--outline" data-temp-verify-sender="${esc(t.id)}" title="与发送方比对联合证书指纹（仅 HTTPS 已验证的发送方证书可用；参考 LocalSend 接收页验证按钮）">验证发送方</button>`
+                ? `<button class="b3-button b3-button--outline" data-temp-verify-sender="${esc(t.id)}" title="与发送方比对联合证书指纹（仅 HTTPS 已验证的发送方证书可用；参考互传协议 接收页验证按钮）">验证发送方</button>`
                 : "";
             if (isMessage) {
                 const copyAction = `<button class="b3-button b3-button--text" data-temp-msg-copy="${esc(t.id)}">复制文本</button>`;

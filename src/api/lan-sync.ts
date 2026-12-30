@@ -24414,7 +24414,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                             isConflictCopyRel(rel) ? "对端已删除但本机已修改：已是冲突副本，删除获胜" : "对端已删除但本机已修改：删除获胜，本机版本已另存冲突副本");
                         detailLog(taskId, "info", "delete-conflict-wins",
                             "对端已删除但本机已修改，按 deleteConflictWins 采用删除获胜并保留本机冲突副本",
-                            {rel, data: {选择: deleteConflictChoice || "", 参考: "Syncthing 7c07610ab"}});
+                            {rel, data: {选择: deleteConflictChoice || "", 参考: "7c07610ab"}});
                         commit(rel, null);
                     } catch (e) {
                         if (isTransientSyncError(e)) throw e;
@@ -24450,7 +24450,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                         report.ignoredDeletes ||= [];
                         report.ignoredDeletes.push(rel);
                         detailLog(taskId, "info", "ignored-delete-skip",
-                            "对端已删除，任务开启忽略删除：本端保留文件并保留基线（参考 Syncthing IgnoreDelete）",
+                            "对端已删除，任务开启忽略删除：本端保留文件并保留基线（参考 IgnoreDelete）",
                             {rel, data: {本地: l.size, 参考: "IgnoreDelete"}});
                         commit(rel, refresh(b, l));
                         continue;

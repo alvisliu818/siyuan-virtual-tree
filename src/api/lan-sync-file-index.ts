@@ -623,7 +623,7 @@ export function buildLanSyncFileDetail(bundle: LanSyncFileIndexBundle, rawPath: 
 /** 单文件详情可复制文本（不含令牌等凭据）。 */
 export function formatLanSyncFileDetailReport(d: LanSyncFileDetail): string[] {
     const lines: string[] = [
-        "文件详情（参考 Syncthing /rest/db/file）",
+        "文件详情（参考 /rest/db/file）",
         `- 任务:${d.taskName || d.taskId}`,
         `- 路径:${d.path}`,
         `- 可用性:${d.availabilityLabel}`,

@@ -66,7 +66,7 @@ export function openLanNeedDialog(plugin: LanNeedDialogPlugin, initialTaskId?: s
                 <svg><use xlink:href="#iconInfo"></use></svg>
                 <div>
                     <b>待处理项与仅拉取清单（参考 /rest/db/need、/rest/db/remoteneed、/rest/db/localchanged）</b>
-                    <p>每轮「计划同步」或同步结束后保存各任务最新清单：待处理项列出本端按最终计划需要上传/下载/删除对端/对端已删除/冲突/跳过的路径，对端还需与摘要统计的 remoteNeedFiles 同源，仅拉取本机变更列出仅拉取保护下未回传的修改/新增/删除。本插件为文件级协议，不区分 Syncthing 的 progress/queued/rest 运行队列，也不含块级字段。</p>
+                    <p>每轮「计划同步」或同步结束后保存各任务最新清单：待处理项列出本端按最终计划需要上传/下载/删除对端/对端已删除/冲突/跳过的路径，对端还需与摘要统计的 remoteNeedFiles 同源，仅拉取本机变更列出仅拉取保护下未回传的修改/新增/删除。本插件为文件级协议，不区分 的 progress/queued/rest 运行队列，也不含块级字段。</p>
                 </div>
             </div>
             <div class="syfe-lanneed__bar">

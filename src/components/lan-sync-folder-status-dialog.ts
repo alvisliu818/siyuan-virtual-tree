@@ -60,7 +60,7 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
                 <svg><use xlink:href="#iconInfo"></use></svg>
                 <div>
                     <b>文件夹状态（参考 /rest/db/status）</b>
-                    <p>每轮「计划同步」或同步结束后记录最新状态：状态、状态变化时间、本机/对端/全局/已同步/需处理文件数与字节、待删除项、完成度、忽略规则数、无效文件名、仅拉取未回传、失败项与文件夹健康/监听异常。出错且无本轮统计时沿用上一次扫描统计。本插件为文件级同步，不记录目录/符号链接与块级版本序列（参考 Syncthing /rest/db/status 与 Syncthing Android FolderStatus / RestApi.getFolderStatus）。</p>
+                    <p>每轮「计划同步」或同步结束后记录最新状态：状态、状态变化时间、本机/对端/全局/已同步/需处理文件数与字节、待删除项、完成度、忽略规则数、无效文件名、仅拉取未回传、失败项与文件夹健康/监听异常。出错且无本轮统计时沿用上一次扫描统计。本插件为文件级同步，不记录目录/符号链接与块级版本序列（参考 /rest/db/status 与 安卓端 FolderStatus / RestApi.getFolderStatus）。</p>
                 </div>
             </div>
             <div class="syfe-lanfolderstatus__bar">
@@ -221,7 +221,7 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
             cards.unshift(`<div class="syfe-lanfolderstatus__nostats" data-folder-status-nostats="1">尚无扫描统计（任务在扫描前结束或出错），以下仅显示运行状态。</div>`);
         }
         if (localDiffers) {
-            cards.unshift(`<div class="syfe-lanfolderstatus__nostats" data-folder-status-local-differs="1">本机文件夹状态与全局状态不同：本机 ${v.localFiles} 个 / ${formatLanFolderStatusBytes(v.localBytes)}，全局 ${v.globalFiles} 个 / ${formatLanFolderStatusBytes(v.globalBytes)}。可执行「开始同步」或查看待处理项；参考 Syncthing Android 本地文件夹状态差异提示。</div>`);
+            cards.unshift(`<div class="syfe-lanfolderstatus__nostats" data-folder-status-local-differs="1">本机文件夹状态与全局状态不同：本机 ${v.localFiles} 个 / ${formatLanFolderStatusBytes(v.localBytes)}，全局 ${v.globalFiles} 个 / ${formatLanFolderStatusBytes(v.globalBytes)}。可执行「开始同步」或查看待处理项；参考安卓端本地文件夹状态差异提示。</div>`);
         }
         bodyEl.innerHTML = cards.join("");
         bodyEl.dataset.folderStatusSnapshot = JSON.stringify({

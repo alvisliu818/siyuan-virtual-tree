@@ -230,7 +230,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                         </div>
                         <label class="syfe-lantransfer__check"><input type="checkbox" id="syfe-lantransfer-recv-enabled" /> 允许附近设备发送文件到本机</label>
                         <label class="syfe-lantransfer__check" title="开启后自动接收所有设备发来的临时文件；与「仅自动接收收藏设备」互斥，开启时会自动关闭后者"><input type="checkbox" id="syfe-lantransfer-auto-accept" /> 自动接收（无需逐个确认）</label>
-                        <label class="syfe-lantransfer__check" title="参考 Syncthing Android「允许覆盖已有文件」：开启后收到同名文件直接覆盖接收目录中的已有文件；关闭时自动改名为 (1) 副本；目标同名是文件夹时始终自动改名"><input type="checkbox" id="syfe-lantransfer-overwrite" /> 同名文件覆盖已有文件</label>
+                        <label class="syfe-lantransfer__check" title="参考安卓端「允许覆盖已有文件」：开启后收到同名文件直接覆盖接收目录中的已有文件；关闭时自动改名为 (1) 副本；目标同名是文件夹时始终自动改名"><input type="checkbox" id="syfe-lantransfer-overwrite" /> 同名文件覆盖已有文件</label>
                         <div class="syfe-lantransfer__addrow">
                             <input type="text" class="b3-text-field syfe-lantransfer__input" id="syfe-lantransfer-dir" placeholder="留空默认下载目录 / shared://Download" />
                             <button class="b3-button b3-button--outline syfe-lantransfer__btn" data-action="save-dir">保存目录</button>

@@ -6080,7 +6080,7 @@ export async function lanTempDuplicateUpload0623ForTest(): Promise<any> {
             skipped: true,
             platform: "mobile",
             checks,
-            skippedReason: "移动端无 Node http 模块，LocalSend v2 接收幂等重传自检在桌面端实测",
+            skippedReason: "移动端无 Node http 模块，互传协议 v2 接收幂等重传自检在桌面端实测",
         };
     }
     const http = req("http");
@@ -21472,7 +21472,7 @@ export async function scanLanLocalSendSubnets(options: LanLocalSendScanOptions &
         canceled: options.signal?.aborted === true,
     };
     lastLocalSendSubnetScan = state;
-    recordLanVerbose("discovery", `LocalSend /24 子网探测完成：网卡 ${state.interfaces.length} 个，主机 ${state.scannedHosts} 个，发现 ${state.found} 台`, {
+    recordLanVerbose("discovery", `互传协议 /24 子网探测完成：网卡 ${state.interfaces.length} 个，主机 ${state.scannedHosts} 个，发现 ${state.found} 台`, {
         interfaces: state.interfaces.join(","),
         skipped: state.skippedInterfaces.join(","),
         durationMs: state.durationMs,

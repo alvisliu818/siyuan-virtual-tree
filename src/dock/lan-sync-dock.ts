@@ -588,7 +588,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     <span class="block__icon ariaLabel" data-action="resume-all" aria-label="全部继续（恢复所有已暂停的同步任务）" data-position="north">
                         <svg><use xlink:href="#iconPlay"></use></svg>
                     </span>
-                    <span class="block__icon ariaLabel" data-action="rescan-all" aria-label="全部重扫（重新扫描所有任务的本地与对端并生成计划，参考 Syncthing Android Rescan All）" data-position="north">
+                    <span class="block__icon ariaLabel" data-action="rescan-all" aria-label="全部重扫（重新扫描所有任务的本地与对端并生成计划，参考安卓端 Rescan All）" data-position="north">
                         <svg><use xlink:href="#iconSearch"></use></svg>
                     </span>
                     <span class="block__icon ariaLabel" data-action="refresh" aria-label="刷新" data-position="north">
@@ -762,7 +762,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 const allDialTitle = formatLanDialStatusDetail(dialStatuses, showExactTimes);
                 const systemErrors = getLanSystemErrors();
                 const systemErrorTitle = systemErrors.length
-                    ? `本次运行会话记录的系统错误（参考 Syncthing /rest/system/error，点击打开诊断报告并清除）：${formatLanSystemErrorDetail(systemErrors, showExactTimes)}`
+                    ? `本次运行会话记录的系统错误（参考 /rest/system/error，点击打开诊断报告并清除）：${formatLanSystemErrorDetail(systemErrors, showExactTimes)}`
                     : "";
 
                 const linkStore = parseLanLinks(plugin.config?.lanLinks);
@@ -792,7 +792,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 // 选择回调/关闭后下一轮重绘再更新摘要。
                 if (!isCompactSelectMenuOpen(summaryEl)) {
                     summaryEl.innerHTML = `<span class="syfe-odsync__summarytext" title="${esc(summaryText)}">${tasks.length} 个任务
-                       ${totalCompletion.overall >= 0 ? `<span class="syfe-odsync__completion" data-total-completion="${totalCompletion.overall}" title="${esc(`总体同步进度（参考 Syncthing Android getTotalSyncCompletion）：${totalCompletionDetail}`)}">· 总体完成度 ${totalCompletion.overall}%</span>` : ""}
+                       ${totalCompletion.overall >= 0 ? `<span class="syfe-odsync__completion" data-total-completion="${totalCompletion.overall}" title="${esc(`总体同步进度（参考安卓端 getTotalSyncCompletion）：${totalCompletionDetail}`)}">· 总体完成度 ${totalCompletion.overall}%</span>` : ""}
                        ${auto ? `<span>· 自动 ${auto}</span>` : ""}
                        ${live ? `<span>· 实时 ${live}</span>` : ""}
                        ${forceLabel ? `<span>· 全局${forceLabel}</span>` : ""}
@@ -839,9 +839,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     if (autoText) badges.push(`<span class="syfe-odsync__badge" title="${esc(autoText)}">自动 ${getLanAutoMinutes(plugin, t)}′</span>`);
                     if (t.liveSync) badges.push(`<span class="syfe-odsync__badge" title="${esc(liveStateText(liveInfo))}">实时</span>`);
                     if (t.liveSync && liveIssue) badges.push(`<span class="syfe-odsync__badge syfe-odsync__badge--error" data-watch-error="${esc(t.id)}" title="${esc(liveIssue.title)}">监听异常</span>`);
-                    if (t.group) badges.push(`<span class="syfe-odsync__badge" title="任务分组（参考 Syncthing FolderConfiguration.Group）">分组 ${esc(t.group)}</span>`);
+                    if (t.group) badges.push(`<span class="syfe-odsync__badge" title="任务分组（参考 FolderConfiguration.Group）">分组 ${esc(t.group)}</span>`);
                     badges.push(`<span class="syfe-odsync__badge">${esc(directionLabel(t.direction))}</span>`);
-                    if (failedCount) badges.push(`<span class="syfe-odsync__badge syfe-odsync__badge--error" data-failed-items="${esc(t.id)}" title="有同步失败的文件，点击查看失败项并重试（参考 Syncthing Failed Items）">失败项 ${failedCount}</span>`);
+                    if (failedCount) badges.push(`<span class="syfe-odsync__badge syfe-odsync__badge--error" data-failed-items="${esc(t.id)}" title="有同步失败的文件，点击查看失败项并重试（参考 Failed Items）">失败项 ${failedCount}</span>`);
                     if (healthIssue) badges.push(`<span class="syfe-odsync__badge syfe-odsync__badge--error" data-folder-health="${esc(t.id)}" title="${esc(healthIssue)}">文件夹异常</span>`);
                     const on = self._selected === t.id;
                     const peerAddr = peerAddressInfo(t);
@@ -1018,19 +1018,19 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             <div class="syfe-odsync__kv"><span>本机地址</span><b title="${esc(`手机/平板连这个地址；本机监听 0.0.0.0:${lanServerPort(t, plugin) || "?"}`)}">${esc(lanServerUrl(t, plugin) || "(本机服务未启动)")}</b></div>
                             <div class="syfe-odsync__kv"><span>共享根</span><b title="${esc(t.remoteRootId)}">${esc(t.remoteRootId)}</b></div>
                             <div class="syfe-odsync__kv"><span>方向</span><b>${esc(directionLabel(t.direction))}</b></div>
-                            ${t.group ? `<div class="syfe-odsync__kv"><span>分组</span><b title="参考 Syncthing FolderConfiguration.Group">${esc(t.group)}</b></div>` : ""}
-                            ${statsText ? `<div class="syfe-odsync__kv"><span>同步统计</span><b title="参考 Syncthing FolderSummary：扫描范围内本机/对端/需处理/已同步的文件数与总大小">${esc(statsText)}</b></div>` : ""}
-                            <div class="syfe-odsync__kv"><span>文件统计</span><b data-folder-stats-detail="${esc(t.id)}" title="持久化的任务（文件夹）统计（参考 Syncthing /rest/stats/folder）：最近扫描、最近同步、最近处理的文件（含删除标记）与失败次数">${esc(folderStatsText)}</b></div>
-                            <div class="syfe-odsync__kv"><span>文件夹状态</span><b data-folder-status-brief="${esc(t.id)}" title="最近一次预览/同步记录的文件夹状态快照（参考 Syncthing /rest/db/status 与 Syncthing Android FolderStatus）：本机/全局/需处理/已同步文件数、删除项、完成度、忽略规则、仅拉取未回传、失败项与监听异常">${esc(folderStatusText)}</b></div>
-                            <div class="syfe-odsync__kv"><span>待处理清单</span><b data-need-brief="${esc(t.id)}" title="最近一次预览/同步保存的待处理项、对端还需与仅拉取本机变更清单（参考 Syncthing /rest/db/need、/rest/db/remoteneed、/rest/db/localchanged 与 Web GUI Needed / Out of Sync Items / Local Changed Files）">${esc(needText)}</b></div>
-                            <div class="syfe-odsync__kv"><span>会话流量</span><b data-net-stats-detail="1" title="本次插件运行会话内的局域网同步 HTTP 请求/响应流量（参考 Syncthing Android 状态页的上传/下载速率与累计流量；不含临时收发）">${esc(netDetail)}</b></div>
-                            <div class="syfe-odsync__kv"><span>运行状态</span><b data-runtime-detail="1" title="当前插件会话运行时长、进程内存占用与本机发现通道活跃数（参考 Syncthing /rest/system/status 与 Android StatusFragment 的 uptime / RAM / announce server）">${esc(runtimeDetail)}</b></div>
-                            <div class="syfe-odsync__kv"><span>服务监听</span><b data-server-status-detail="1" title="本机局域网同步服务端监听地址、已监听时长与最近错误（参考 Syncthing /rest/system/status 的 connectionServiceStatus）">${esc(serverStatusDetail)}</b></div>
-                            ${latestDialText ? `<div class="syfe-odsync__kv"><span>最近连接</span><b data-last-dial-detail="1" title="${esc(`最近连接尝试（参考 Syncthing /rest/system/status 的 lastDialStatus）：${allDialTitle}`)}">${esc(latestDialText)}</b></div>` : ""}
+                            ${t.group ? `<div class="syfe-odsync__kv"><span>分组</span><b title="参考 FolderConfiguration.Group">${esc(t.group)}</b></div>` : ""}
+                            ${statsText ? `<div class="syfe-odsync__kv"><span>同步统计</span><b title="参考 FolderSummary：扫描范围内本机/对端/需处理/已同步的文件数与总大小">${esc(statsText)}</b></div>` : ""}
+                            <div class="syfe-odsync__kv"><span>文件统计</span><b data-folder-stats-detail="${esc(t.id)}" title="持久化的任务（文件夹）统计（参考 /rest/stats/folder）：最近扫描、最近同步、最近处理的文件（含删除标记）与失败次数">${esc(folderStatsText)}</b></div>
+                            <div class="syfe-odsync__kv"><span>文件夹状态</span><b data-folder-status-brief="${esc(t.id)}" title="最近一次预览/同步记录的文件夹状态快照（参考 /rest/db/status 与 安卓端 FolderStatus）：本机/全局/需处理/已同步文件数、删除项、完成度、忽略规则、仅拉取未回传、失败项与监听异常">${esc(folderStatusText)}</b></div>
+                            <div class="syfe-odsync__kv"><span>待处理清单</span><b data-need-brief="${esc(t.id)}" title="最近一次预览/同步保存的待处理项、对端还需与仅拉取本机变更清单（参考 /rest/db/need、/rest/db/remoteneed、/rest/db/localchanged 与 Web GUI Needed / Out of Sync Items / Local Changed Files）">${esc(needText)}</b></div>
+                            <div class="syfe-odsync__kv"><span>会话流量</span><b data-net-stats-detail="1" title="本次插件运行会话内的局域网同步 HTTP 请求/响应流量（参考安卓端状态页的上传/下载速率与累计流量；不含临时收发）">${esc(netDetail)}</b></div>
+                            <div class="syfe-odsync__kv"><span>运行状态</span><b data-runtime-detail="1" title="当前插件会话运行时长、进程内存占用与本机发现通道活跃数（参考 /rest/system/status 与 Android StatusFragment 的 uptime / RAM / announce server）">${esc(runtimeDetail)}</b></div>
+                            <div class="syfe-odsync__kv"><span>服务监听</span><b data-server-status-detail="1" title="本机局域网同步服务端监听地址、已监听时长与最近错误（参考 /rest/system/status 的 connectionServiceStatus）">${esc(serverStatusDetail)}</b></div>
+                            ${latestDialText ? `<div class="syfe-odsync__kv"><span>最近连接</span><b data-last-dial-detail="1" title="${esc(`最近连接尝试（参考 /rest/system/status 的 lastDialStatus）：${allDialTitle}`)}">${esc(latestDialText)}</b></div>` : ""}
                             <div class="syfe-odsync__kv"><span>上次</span><b>${esc(relativeTime(t.lastSyncTs, showExactTimes))}</b></div>
                             ${t.liveSync ? `<div class="syfe-odsync__kv"><span>实时通道</span><b data-watch-state="${esc(t.id)}" title="${esc([liveInfo?.remoteWsError || liveInfo?.remoteError || "", liveIssue?.title || ""].filter(Boolean).join("\n"))}">${esc(liveStateText(liveInfo))}${liveInfo?.remoteWsLastEventAt ? ` · 最近通知 ${esc(relativeTime(liveInfo.remoteWsLastEventAt, showExactTimes))}` : ""}</b></div>` : ""}
                             ${conditionSkip ? `<div class="syfe-odsync__kv"><span>条件跳过</span><b title="${esc(conditionSkip)}">${esc(conditionSkip)}</b></div>` : ""}
-                            <div class="syfe-odsync__kv"><span>运行判定</span><b data-run-decision="${esc(t.id)}" title="${esc(`自动/实时同步当前判定（参考 Syncthing Android RunConditionMonitor.getRunDecisionExplanation）：${runDecision}${conditionAllow ? `；命中条件：${conditionAllow}` : ""}`)}">${esc(runDecision)}</b></div>
+                            <div class="syfe-odsync__kv"><span>运行判定</span><b data-run-decision="${esc(t.id)}" title="${esc(`自动/实时同步当前判定（参考安卓端 RunConditionMonitor.getRunDecisionExplanation）：${runDecision}${conditionAllow ? `；命中条件：${conditionAllow}` : ""}`)}">${esc(runDecision)}</b></div>
                             ${t.liveSync && (liveInfo?.lastEventAt || liveInfo?.remoteWsLastEventAt) ? `<div class="syfe-odsync__kv"><span>最近触发</span><b title="${esc(liveInfo?.lastEventPath || "")}">${esc(relativeTime(Math.max(liveInfo?.lastEventAt || 0, liveInfo?.remoteWsLastEventAt || 0), showExactTimes))}${liveInfo?.lastEventPath ? ` · ${esc(liveInfo.lastEventPath)}` : " · 对端通知"}</b></div>` : ""}
                             ${self._plans?.[t.id] ? renderPlan(t, self._plans[t.id]) : `
                             <div class="syfe-odsync__actions">
@@ -1043,10 +1043,10 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                 <button class="b3-button b3-button--text" data-history="${esc(t.id)}">同步记录…</button>
                                 <button class="b3-button b3-button--text" data-detail-log="${esc(t.id)}">详细日志…</button>
                                 <button class="b3-button b3-button--text" data-failed-items="${esc(t.id)}" title="查看该任务失败的文件、原因与次数，可只重试这些路径">失败项${failedCount ? ` (${failedCount})` : ""}…</button>
-                                <button class="b3-button b3-button--text" data-folder-status="${esc(t.id)}" title="查看该任务最新的文件夹状态快照（参考 Syncthing /rest/db/status 与 Syncthing Android FolderStatus）">文件夹状态…</button>
-                                <button class="b3-button b3-button--text" data-need-items="${esc(t.id)}" title="查看该任务待处理项、对端还需与仅拉取本机变更清单（参考 Syncthing /rest/db/need、/rest/db/remoteneed、/rest/db/localchanged）">待处理项…</button>
-                                <button class="b3-button b3-button--text" data-file-index="${esc(t.id)}" title="浏览该任务的文件索引与单文件详情（参考 Syncthing /rest/db/browse、/rest/db/file）：基线、待处理、失败项、历史版本与最近变更">文件索引…</button>
-                                <button class="b3-button b3-button--text" data-ignore-rules="${esc(t.id)}" title="编辑本端根目录 .stignore 忽略规则并测试路径是否会被忽略（参考 Syncthing /rest/db/ignores）">忽略规则…</button>
+                                <button class="b3-button b3-button--text" data-folder-status="${esc(t.id)}" title="查看该任务最新的文件夹状态快照（参考 /rest/db/status 与 安卓端 FolderStatus）">文件夹状态…</button>
+                                <button class="b3-button b3-button--text" data-need-items="${esc(t.id)}" title="查看该任务待处理项、对端还需与仅拉取本机变更清单（参考 /rest/db/need、/rest/db/remoteneed、/rest/db/localchanged）">待处理项…</button>
+                                <button class="b3-button b3-button--text" data-file-index="${esc(t.id)}" title="浏览该任务的文件索引与单文件详情（参考 /rest/db/browse、/rest/db/file）：基线、待处理、失败项、历史版本与最近变更">文件索引…</button>
+                                <button class="b3-button b3-button--text" data-ignore-rules="${esc(t.id)}" title="编辑本端根目录 .stignore 忽略规则并测试路径是否会被忽略（参考 /rest/db/ignores）">忽略规则…</button>
                                 <button class="b3-button b3-button--text" data-ignored-deletes="${esc(t.id)}">已忽略删除…</button>
                                 <button class="b3-button b3-button--text" data-edit="${esc(t.id)}">编辑任务…</button>
                             </div>

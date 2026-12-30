@@ -85,7 +85,7 @@ export function openLanFileIndexDialog(plugin: LanFileIndexDialogPlugin, initial
             <div class="syfe-lanidx__banner">
                 <svg><use xlink:href="#iconInfo"></use></svg>
                 <div>
-                    <b>文件索引与单文件详情（参考 Syncthing /rest/db/browse、/rest/db/file）</b>
+                    <b>文件索引与单文件详情（参考 /rest/db/browse、/rest/db/file）</b>
                     <p>左侧从上次同步基线、最新待处理清单、失败项、历史版本与最近变更汇总出只读文件索引，可逐级浏览目录或按路径筛选；右侧显示单文件的本机实时状态、上次同步基线、待处理动作、失败项、历史版本与最近变更。不重新扫描磁盘或网络；本插件为文件级协议，不记录目录/符号链接与块级索引、块哈希与版本向量。</p>
                 </div>
             </div>

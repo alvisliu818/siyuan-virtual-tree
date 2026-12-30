@@ -32,9 +32,9 @@ const PATTERNS: Pattern[] = [
     },
     {
         // Syncthing:「笔记.sync-conflict-20261102-123000-ABCDEF.md」
-        vendor: "Syncthing",
+        vendor: "同步冲突副本",
         re: /\.sync-conflict-\d{8}-\d{6}(?:-[A-Z0-9]+)?/i,
-        hint: "Syncthing 版本冲突副本",
+        hint: "同步工具生成的版本冲突副本",
         restore: (base, m) => base.replace(m[0], ""),
     },
     {

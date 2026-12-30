@@ -374,6 +374,7 @@ import {buildLanSyncFileIndex, loadLanSyncFileIndex, buildLanSyncFileDetail, lis
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
 import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget, noteLanSystemError, getLanSystemErrors, getLanSystemErrorCount, clearLanSystemErrors, restoreLanSystemErrorsForTest, resetLanSystemErrorsForTest, formatLanSystemErrorLine, formatLanSystemErrorDetail} from "./api/lan-sync-stats";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow, lanCollabPollMs0848ForTest} from "./api/lan-sync-collab";
+import {lanUiCopyBrandGuard0849ForTest} from "./utils/lan-ui-copy-brand";
 import {restartLocalSendHttpsServer, probeLanSyncServerListener, simulateLanSyncServerListenerDeathForTest, lanSyncWalkTransientMissingForTest, readLanSyncBodyForTest, attachLanSyncExpectContinueGuardForTest, lanSyncBodyErrorStatus, lanSyncRequestBodyLimitsForTest, lanSyncPathSafety0571ForTest, lanSyncIgnoreDelete0575ForTest, lanSyncBlockHash0582ForTest, lanSyncScanAbort0583ForTest, lanSyncFsGuards0584ForTest, lanSyncZeroSize0585ForTest, lanSyncHardening0586ForTest, lanSyncWriteProtocol0587ForTest, lanSyncShortcutVerify0588ForTest, lanSyncIgnoreUnicode0589ForTest, lanSyncScanErrorGuard0590ForTest, lanSyncRootConfinement0591ForTest, lanSyncRemoteScanErrorGuard0592ForTest, lanSyncRootWatchAggregator0593ForTest, lanSyncExternalVersionCommand0594ForTest, lanSyncServerAcceptResilience0601ForTest, lanSyncRemoteListStrict0602ForTest, lanSyncRootFoldRel0603ForTest, lanSyncPausedDialFilter0603ForTest, lanSyncDuration0604ForTest, pruneLanSyncVersionEmptyDirs, lanSyncVersionDirCleanup0612ForTest, lanSyncVersionMaxSize0616ForTest, lanSyncImportReset0617ForTest, lanSyncImportResetAsync0702ForTest, lanSyncReceiveOnlyReconcile0631ForTest, lanSyncPermissions0632ForTest, lanSyncOwnership0633ForTest, lanSyncCrossOwnership0634ForTest, lanSyncCrossXattrs0635ForTest, lanSyncSparseZero0636ForTest, lanSyncIgnorePerms0637ForTest, lanSyncBlockPullOrder0638ForTest, lanSyncNumConnections0639ForTest, lanSyncHashers0640ForTest, lanSyncCopiers0641ForTest, lanSyncBlockIndex0642ForTest, lanSyncFolderEncrypt0643ForTest, lanSyncUntrustedLink0644ForTest, lanSyncAllowedNetworks0645ForTest, getLanLinkAllowedNetworkRejectStatsForTest, resetLanLinkAllowedNetworkRejectStatsForTest, lanSyncAutoAcceptFolders0646ForTest, getLanAutoAcceptStatsForTest, resetLanAutoAcceptStatsForTest, lanSyncIntroducer0647ForTest, lanSyncIntroducerUntrusted0648ForTest, lanSyncOwnership0649ForTest, lanSyncTaskEdit0650ForTest, lanSyncDeleteConflictWins0651ForTest, lanSyncConflictPrevHash0655ForTest, lanSyncHttpTimeouts0675ForTest, lanSyncWriteAsync0687ForTest, lanSyncPathGuardAsync0688ForTest, lanSyncDirectoryAsync0689ForTest, lanSyncWatchAsync0690ForTest, lanSyncPluginPackageAsync0691ForTest, lanSyncMetadataAsync0695ForTest, lanSyncScanHashAsync0711ForTest, lanSyncSha1Async0713ForTest, nextLanLocalSendHttpsRestartDelayMs, lanLocalSendHttpsRestart0825ForTest, lanOpfsStreamCleanup0827ForTest, lanOversizeClose0828ForTest, LAN_SYNC_JSON_CONTENT_TYPE} from "./api/lan-sync";
 import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalDeviceId, lanLocalIPv4, generateLanDeviceAlias, lanLocalSystemName, parseLanSystemNameFromUserAgent, getLanDiscoveryDebug, announceLanDiscoveryNow, buildLanDiscoveryCacheSnapshot, clearLanDiscoveryDebugLogs, getLanDiscoveryDebugLogCount, listLanDiscoveryDebugLogs, recordLanDiscoveryDebugLog, resetLanDiscoveryDebugLogsForTest, formatLanDiscoveryDebugLogLine, formatLanDiscoveryDebugLogsForCopy, formatLanDiscoveryDebugLogTime, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryTimeoutSec, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, isLanInterfaceFilterAllowed, lanDeviceType, lanDeviceModel, getLanDiscoverySettings, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_DEFAULT, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, LOCALSEND_ANNOUNCE_DELAYS_MS, injectLanLocalSendAnnouncementForTest, buildLocalSendAnnouncementForTest, buildLanDiscoveryPacketForTest, generateLocalSendIdentity, verifyLocalSendSelfSignedCert, getLocalSendIdentity, getLocalSendIdentityAsync, lanSyncIdentityAsync0714ForTest, resetLocalSendIdentityCacheForTest, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, LS_HTTPS_DEFAULT_PORT, listLanDiscoveryRecords, resetLanDiscoveryStoreForTest, getLanDeviceDiscoveryRecord, getLanDeviceBestChannel, getLanDeviceReachability, computeLanDiscoveryReachability, getLanDeviceChannel, clearLanDeviceDiscoveryLogs, recordLanDeviceMulticast, recordLanDeviceReached, recordLanDeviceInbound, recordLanDeviceOutbound, resolveLanPreferredBaseUrl, listLanNetworkInterfaces, buildLanNetworkInterfacePreview, getLocalSendIdentityDetails, getLocalSendIdentityDetailsAsync, lanSyncIdentityDetailsAsync0716ForTest, localSendAnnouncementAsync0717ForTest, resetLocalSendIdentity, applyCustomLocalSendIdentity, validateCustomLocalSendIdentity, lanTempCustomCert0597ForTest, lanDiscoveryInterfaceGuard0598ForTest, lanTempCustomCertKeyType0599ForTest, lanSyncRemoteText0605ForTest, lanScopedHost0663ForTest, lanMulticastReusePort0818ForTest, lanDiscoveryHostCanonical0819ForTest, lanDiscoveryBindAdvertise0820ForTest, lanDiscoveryLocalSendRestart0824ForTest, lanDiscoveryReusePort0829ForTest, lanSyncIdentityStorage0826ForTest, lanDiscoveryBounds0846ForTest} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, describeLanWatcherIssue, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, probeLanWifiSsidAsync, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions, formatLanRunDecision, getLanRunConditionAllow, getLanRunConditionSkip, isLanRunMinBatteryDisabledByPowerSource, lanTempMinBattery0615ForTest, lanSyncWatchAsync0696ForTest, lanSyncWifiAsync0709ForTest} from "./api/lan-sync-runtime";
@@ -1959,7 +1960,7 @@ async function cleanupSyncConflictsFromCommand(pluginName?: string): Promise<voi
         const targets = await defaultSyncConflictTargets(pluginName);
         const scan = await scanSyncConflictTargets(targets);
         if (!scan.totalConflicts) {
-            showMessage("未发现 Syncthing 同步冲突副本（.sync-conflict-*）", 3500, "info");
+            showMessage("未发现同步冲突副本（.sync-conflict-*）", 3500, "info");
             return;
         }
         const preview = scan.groups.slice(0, 5).map(g => `${g.canonicalPath}（${g.removable.length} 个副本）`).join("；");
@@ -2685,7 +2686,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         minInput.disabled = chargerOnly;
         minInput.title = chargerOnly
             ? "当前全局电源条件为「仅充电时自动同步」，正在充电时不受最低电量限制；切换为「不限」或「仅电池供电」后可设置"
-            : "参考 Syncthing Android 095976dd：0=关闭；仅在电池供电且电量低于设定值时阻止自动/实时同步，充电时不限制";
+            : "参考安卓端 095976dd：0=关闭；仅在电池供电且电量低于设定值时阻止自动/实时同步，充电时不限制";
     }
 
     private lanDiscoveryEnabledInput?: HTMLInputElement;
@@ -15687,6 +15688,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 4 && checks.every((c: any) => c.ok === true), checks};
     }
+    async lanUiCopyBrandGuard0849ForTestHook(): Promise<any> {
+        /** 测试用：0.6.849 局域网文案第三方品牌扫描（识别品牌词/忽略协议端点与内部标识/去重/清理样本）。 */
+        const h = lanUiCopyBrandGuard0849ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 4 && checks.every((c: any) => c.ok === true), checks};
+    }
     async lanSyncIgnorePathPlatform0801ForTestHook(): Promise<any> {
         /** 测试用：0.6.801 Syncthing Matcher.Match 根路径 "." 不参与匹配，反斜杠按平台视作/不视作路径分隔符。 */
         const h = await lanSyncIgnorePathPlatform0801ForTest();
@@ -19170,7 +19177,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
         const diag = await buildLanSyncDiagnosticsReport(this as any);
         const diagOk = diag.includes("发现通道:") && diag.includes("运行状态:运行时长 ")
-            && diag.includes("参考 Syncthing /rest/system/status") && diag.includes("announce server");
+            && diag.includes("参考 /rest/system/status") && diag.includes("announce server");
         let bundleOk = false;
         try {
             const bundle = await buildLanSyncSupportBundle(this as any);
@@ -19439,8 +19446,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 && !diag.includes("abc123") && !diag.includes("pw999")
                 && diag.includes("## 系统路径与版本")
                 && diag.includes("插件数据目录:") && diag.includes("版本与平台:")
-                && diag.includes("Syncthing /rest/system/log")
-                && diag.includes("Syncthing /rest/system/paths");
+                && diag.includes("/rest/system/log")
+                && diag.includes("/rest/system/paths");
 
             let bundleOk = false;
             const bundle = await buildLanSyncSupportBundle(this as any);
@@ -19550,7 +19557,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             const diagOk = diag.includes("待确认访问:待确认设备 1 台（已忽略 0 台） · 待确认共享目录 1 个（已忽略 0 个）")
                 && diag.includes("## 待确认访问(1 台设备 / 1 个共享目录)")
                 && diag.includes("Pixel 9") && diag.includes("root-missing-0519")
-                && diag.includes("Syncthing /rest/cluster/pending/devices");
+                && diag.includes("/rest/cluster/pending/devices");
 
             const bundle = await buildLanSyncSupportBundle(this as any);
             const pendingJson = JSON.parse(bundle.files["pending-access.json"] || "{}");
@@ -19735,7 +19742,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             const diagOk = diag.includes("设备与文件夹统计:设备 1 台（活跃 0 台）")
                 && diag.includes("## 设备与文件夹统计(1 台设备 / 1 个任务)")
                 && diag.includes("Pixel 9") && diag.includes("请求 3 次") && diag.includes("Tine/old.md（已删除）")
-                && diag.includes("最近错误 HTTP 502: boom") && diag.includes("Syncthing /rest/stats/device")
+                && diag.includes("最近错误 HTTP 502: boom") && diag.includes("/rest/stats/device")
                 && diag.includes("/rest/stats/folder");
             const bundle = await buildLanSyncSupportBundle(this as any);
             const statsJson = JSON.parse(bundle.files["stats.json"] || "{}");
@@ -20758,7 +20765,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 && da.baseline?.localHash === "lh-a" && da.baseline?.remoteHash === "rh-a"
                 && da.onDisk.checked === true && da.onDisk.exists === true && da.onDisk.size === 5
                 && da.versions.length === 1 && da.recent.length === 1 && da.recent[0].sourceLabel === "本机"
-                && da.report.some(l => l.includes("文件详情（参考 Syncthing /rest/db/file）"))
+                && da.report.some(l => l.includes("文件详情（参考 /rest/db/file）"))
                 && da.report.some(l => l.includes("本机文件(实时):存在") && l.includes("5 B"))
                 && da.report.some(l => l.includes("哈希 lh-a"))
                 && db.availability === "remote-only" && db.onDisk.checked === true && db.onDisk.exists === false
@@ -24225,7 +24232,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncListenHostInput.type = "text";
         this.lanSyncListenHostInput.style.width = "150px";
         this.lanSyncListenHostInput.placeholder = "0.0.0.0（全部网卡）";
-        addRow("lanSync", "监听地址", "参考 Syncthing ListenAddresses：同步服务端绑定的网卡地址（默认 0.0.0.0 全部网卡）；可填 127.0.0.1 仅本机访问，或指定某块网卡 IP。绑定 127.0.0.1 时不对外广播设备发现；修改后保存设置即重启服务端", this.lanSyncListenHostInput);
+        addRow("lanSync", "监听地址", "参考 ListenAddresses：同步服务端绑定的网卡地址（默认 0.0.0.0 全部网卡）；可填 127.0.0.1 仅本机访问，或指定某块网卡 IP。绑定 127.0.0.1 时不对外广播设备发现；修改后保存设置即重启服务端", this.lanSyncListenHostInput);
         this.lanSyncListenHostInput.addEventListener("input", () => this.renderLanSyncInfo());
 
         const deviceNameInput = document.createElement("input");
@@ -24296,7 +24303,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncOverwriteRemoteDevNamesInput.id = "syfe-ls-settings-overwrite-remote-names";
         this.lanSyncOverwriteRemoteDevNamesInput.type = "checkbox";
         this.lanSyncOverwriteRemoteDevNamesInput.className = "b3-switch";
-        addRow("lanSync", "覆盖远端设备名称", "参考 Syncthing OverwriteRemoteDeviceNamesOnConnect：默认关闭（仅当连接方式里远端设备名为空时补全）；开启后设备隧道连接时用对端上报的设备名称覆盖已保存的名称，手动命名的链接显示名不变", this.lanSyncOverwriteRemoteDevNamesInput);
+        addRow("lanSync", "覆盖远端设备名称", "参考 OverwriteRemoteDeviceNamesOnConnect：默认关闭（仅当连接方式里远端设备名为空时补全）；开启后设备隧道连接时用对端上报的设备名称覆盖已保存的名称，手动命名的链接显示名不变", this.lanSyncOverwriteRemoteDevNamesInput);
 
         this.lanTempReceiveDirInput = document.createElement("input");
         this.lanTempReceiveDirInput.id = "lanTempReceiveDirInput";
@@ -24308,7 +24315,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanTempOverwriteInput = document.createElement("input");
         this.lanTempOverwriteInput.type = "checkbox";
         this.lanTempOverwriteInput.className = "b3-switch";
-        addRow("lanSync", "临时接收同名覆盖", "参考 Syncthing Android「允许覆盖已有文件」：开启后收到与接收目录已存在的同名文件时直接覆盖原文件；关闭（默认）时自动改名为「文件名 (1)」等副本。目标同名的是文件夹时始终自动改名，不覆盖文件夹", this.lanTempOverwriteInput);
+        addRow("lanSync", "临时接收同名覆盖", "参考安卓端「允许覆盖已有文件」：开启后收到与接收目录已存在的同名文件时直接覆盖原文件；关闭（默认）时自动改名为「文件名 (1)」等副本。目标同名的是文件夹时始终自动改名，不覆盖文件夹", this.lanTempOverwriteInput);
 
         this.lanTempAutoAcceptFavoritesOnlyInput = document.createElement("input");
         this.lanTempAutoAcceptFavoritesOnlyInput.id = "syfe-ls-settings-temp-fav-autoreceive";
@@ -24474,7 +24481,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                     showMessage("已生成 6 位随机网页互传 PIN，点击「保存」后生效", 2600, "info");
                 });
                 webPinWrap.append(this.lanTempWebSharePinInput, webEyeBtn, webGenBtn);
-                addRow("lanSync", "网页互传独立 PIN", "参考 LocalSend WebShareDownload.pin / setWebPin：仅在「网页互传」开启且此处填写了非空 PIN 时生效，浏览器网页互传与第三方 v2 上传/下载（prepare-upload / prepare-download）都使用该独立 PIN（标准协议同一端口无法安全区分网页与第三方，统一校验避免省略请求头绕过）；留空沿用「临时接收 PIN」；附近设备临时接收、连接码与发现公告仍使用临时接收 PIN，互不影响；同一 IP 在该作用域内连续 3 次错误后暂时限制 429，5 分钟后自动解锁；允许特殊字符，最长 32 个字符，网页二维码会自动内嵌当前生效的网页 PIN", webPinWrap);
+                addRow("lanSync", "网页互传独立 PIN", "参考互传协议 WebShareDownload.pin / setWebPin：仅在「网页互传」开启且此处填写了非空 PIN 时生效，浏览器网页互传与第三方 v2 上传/下载（prepare-upload / prepare-download）都使用该独立 PIN（标准协议同一端口无法安全区分网页与第三方，统一校验避免省略请求头绕过）；留空沿用「临时接收 PIN」；附近设备临时接收、连接码与发现公告仍使用临时接收 PIN，互不影响；同一 IP 在该作用域内连续 3 次错误后暂时限制 429，5 分钟后自动解锁；允许特殊字符，最长 32 个字符，网页二维码会自动内嵌当前生效的网页 PIN", webPinWrap);
             }
 
             this.lanTempWebSessionCookiePathInput = document.createElement("input");
@@ -24484,7 +24491,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.lanTempWebSessionCookiePathInput.maxLength = 512;
             this.lanTempWebSessionCookiePathInput.placeholder = "默认 /";
             this.lanTempWebSessionCookiePathInput.style.width = "220px";
-            addRow("lanSync", "网页互传会话 Cookie 路径", "参考 Syncthing SessionCookiePath（987e63117）：浏览器网页互传输入正确 PIN 后签发 HttpOnly 会话 Cookie（SameSite=Lax，HTTPS 自动带 Secure），同一浏览器刷新页面或继续上传/下载无需重复输入 PIN；默认 /，填写时自动补前导斜杠；留空、含空白/分号/问号/井号或非法字符回退 /；若反向代理仅转发接口可设为 /api/localsend；仅网页互传开启且需要 PIN 时生效，不影响附近临时接收与第三方客户端", this.lanTempWebSessionCookiePathInput);
+            addRow("lanSync", "网页互传会话 Cookie 路径", "参考 SessionCookiePath（987e63117）：浏览器网页互传输入正确 PIN 后签发 HttpOnly 会话 Cookie（SameSite=Lax，HTTPS 自动带 Secure），同一浏览器刷新页面或继续上传/下载无需重复输入 PIN；默认 /，填写时自动补前导斜杠；留空、含空白/分号/问号/井号或非法字符回退 /；若反向代理仅转发接口可设为 /api/localsend；仅网页互传开启且需要 PIN 时生效，不影响附近临时接收与第三方客户端", this.lanTempWebSessionCookiePathInput);
 
             this.lanTempWebSessionDurationSecInput = document.createElement("input");
             this.lanTempWebSessionDurationSecInput.id = "syfe-ls-settings-temp-websession-duration";
@@ -24495,7 +24502,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.lanTempWebSessionDurationSecInput.step = "1";
             this.lanTempWebSessionDurationSecInput.placeholder = String(LAN_TEMP_WEB_SESSION_DEFAULT_DURATION_SEC);
             this.lanTempWebSessionDurationSecInput.style.width = "150px";
-            addRow("lanSync", "网页互传会话有效期（秒）", "参考 Syncthing SessionCookieDuration（987e63117）：默认 604800 秒（7 天）；0/留空/非法值保存时回退默认；负数表示永不过期（Cookie Max-Age=2147483647）；每次有效请求滑过期；同时最多保留 25 个活跃会话，超出时淘汰最早会话；修改网页互传 PIN/临时接收 PIN、关闭网页互传或导出恢复配置都会使旧会话失效", this.lanTempWebSessionDurationSecInput);
+            addRow("lanSync", "网页互传会话有效期（秒）", "参考 SessionCookieDuration（987e63117）：默认 604800 秒（7 天）；0/留空/非法值保存时回退默认；负数表示永不过期（Cookie Max-Age=2147483647）；每次有效请求滑过期；同时最多保留 25 个活跃会话，超出时淘汰最早会话；修改网页互传 PIN/临时接收 PIN、关闭网页互传或导出恢复配置都会使旧会话失效", this.lanTempWebSessionDurationSecInput);
 
             const webSessionClearBtn = document.createElement("button");
             webSessionClearBtn.type = "button";
@@ -24507,7 +24514,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 clearLanTempWebSessions();
                 showMessage("已清除全部网页互传会话与一次性登录令牌，已登录浏览器下次操作需重新输入 PIN", 2600, "info");
             });
-            addRow("lanSync", "清除网页互传会话", "立即清除内存中全部网页互传登录会话与一次性登录令牌（参考 Syncthing 会话退出）：已有浏览器 Cookie 与未使用的免 PIN 登录链接随即失效，需重新输入 PIN；不影响接收历史、共享文件与局域网同步任务", webSessionClearBtn);
+            addRow("lanSync", "清除网页互传会话", "立即清除内存中全部网页互传登录会话与一次性登录令牌（参考会话退出）：已有浏览器 Cookie 与未使用的免 PIN 登录链接随即失效，需重新输入 PIN；不影响接收历史、共享文件与局域网同步任务", webSessionClearBtn);
         }
 
         this.lanTempRequireTls13Input = document.createElement("input");
@@ -24578,7 +24585,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             opt.textContent = label;
             this.lanSyncForceModeInput.appendChild(opt);
         }
-        addRow("lanSync", "强制启动/停止", "全局强制开关（对应 Syncthing Android 强制启动/停止）：强制启动忽略任务运行条件立即触发一轮自动/实时同步；强制停止跳过所有自动/实时同步。手动「立即同步」始终不受影响", this.lanSyncForceModeInput);
+        addRow("lanSync", "强制启动/停止", "全局强制开关（对应安卓端强制启动/停止）：强制启动忽略任务运行条件立即触发一轮自动/实时同步；强制停止跳过所有自动/实时同步。手动「立即同步」始终不受影响", this.lanSyncForceModeInput);
 
         this.lanSyncMaxFolderConcurrencyInput = document.createElement("input");
         this.lanSyncMaxFolderConcurrencyInput.id = "syfe-ls-settings-concurrency";
@@ -24588,7 +24595,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncMaxFolderConcurrencyInput.className = "b3-text-field";
         this.lanSyncMaxFolderConcurrencyInput.style.width = "120px";
         this.lanSyncMaxFolderConcurrencyInput.placeholder = "空/0 = CPU 核心数";
-        addRow("lanSync", "并发同步上限", "参考 Syncthing MaxFolderConcurrency：同一时间最多并行运行多少个局域网同步任务/扫描（跨自动、实时与手动任务）；空或 0 = 按 CPU 核心数，-1 = 不限，正数 = 上限（1~64）。超出的任务显示「等待并发同步槽位」，上一轮完成后自动接续", this.lanSyncMaxFolderConcurrencyInput);
+        addRow("lanSync", "并发同步上限", "参考 MaxFolderConcurrency：同一时间最多并行运行多少个局域网同步任务/扫描（跨自动、实时与手动任务）；空或 0 = 按 CPU 核心数，-1 = 不限，正数 = 上限（1~64）。超出的任务显示「等待并发同步槽位」，上一轮完成后自动接续", this.lanSyncMaxFolderConcurrencyInput);
 
         this.lanSyncTombstoneRetentionDaysInput = document.createElement("input");
         this.lanSyncTombstoneRetentionDaysInput.id = "syfe-ls-settings-tombstone-retention-days";
@@ -24598,7 +24605,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncTombstoneRetentionDaysInput.className = "b3-text-field";
         this.lanSyncTombstoneRetentionDaysInput.style.width = "140px";
         this.lanSyncTombstoneRetentionDaysInput.placeholder = "默认 455 天（0=永久）";
-        addRow("lanSync", "删除墓碑保留期（天）", "参考 Syncthing DBDeleteRetentionInterval（7a76685d7）：默认 455 天（10920 小时 ≈ 15 个月，此前固定 30 天）；0 = 永久保留；正数最短按 1 天（24 小时）生效，支持小数天（如 1.5）；控制删除墓碑在保留期内阻止旧内容被重新推回/拉回，与文件历史版本保留期互不影响；修改后下一轮扫描/同步生效", this.lanSyncTombstoneRetentionDaysInput);
+        addRow("lanSync", "删除墓碑保留期（天）", "参考 DBDeleteRetentionInterval（7a76685d7）：默认 455 天（10920 小时 ≈ 15 个月，此前固定 30 天）；0 = 永久保留；正数最短按 1 天（24 小时）生效，支持小数天（如 1.5）；控制删除墓碑在保留期内阻止旧内容被重新推回/拉回，与文件历史版本保留期互不影响；修改后下一轮扫描/同步生效", this.lanSyncTombstoneRetentionDaysInput);
 
         this.lanSyncProgressIntervalSecInput = document.createElement("input");
         this.lanSyncProgressIntervalSecInput.id = "syfe-ls-settings-progress-interval";
@@ -24609,13 +24616,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncProgressIntervalSecInput.className = "b3-text-field";
         this.lanSyncProgressIntervalSecInput.style.width = "120px";
         this.lanSyncProgressIntervalSecInput.placeholder = "默认 1 秒";
-        addRow("lanSync", "进度刷新间隔", "参考 Syncthing ProgressUpdateIntervalS：同步进度状态写入与广播的最小间隔秒数（默认 1 秒）；大文件/大量小文件时可减少界面刷新频率，0 = 不节流（每个进度都刷新），开始/完成/错误状态始终立即显示", this.lanSyncProgressIntervalSecInput);
+        addRow("lanSync", "进度刷新间隔", "参考 ProgressUpdateIntervalS：同步进度状态写入与广播的最小间隔秒数（默认 1 秒）；大文件/大量小文件时可减少界面刷新频率，0 = 不节流（每个进度都刷新），开始/完成/错误状态始终立即显示", this.lanSyncProgressIntervalSecInput);
 
         this.lanDiscoveryEnabledInput = document.createElement("input");
         this.lanDiscoveryEnabledInput.id = "syfe-ls-settings-discovery-enabled";
         this.lanDiscoveryEnabledInput.type = "checkbox";
         this.lanDiscoveryEnabledInput.className = "b3-switch";
-        addRow("lanSync", "启用局域网设备发现", "参考 Syncthing 本地发现开关（LocalAnnEnabled / Android 本地发现）：默认开启，通过 UDP 广播本机同步服务并监听同网段设备，供「扫描设备」「局域网设备」面板与自动连接使用；关闭后不监听也不广播，仍可在任务里手动填写地址/连接串同步", this.lanDiscoveryEnabledInput);
+        addRow("lanSync", "启用局域网设备发现", "参考本地发现开关（LocalAnnEnabled / 安卓本地发现）：默认开启，通过 UDP 广播本机同步服务并监听同网段设备，供「扫描设备」「局域网设备」面板与自动连接使用；关闭后不监听也不广播，仍可在任务里手动填写地址/连接串同步", this.lanDiscoveryEnabledInput);
 
         this.lanDiscoveryPortInput = document.createElement("input");
         this.lanDiscoveryPortInput.id = "syfe-ls-settings-discovery-port";
@@ -24626,7 +24633,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanDiscoveryPortInput.className = "b3-text-field";
         this.lanDiscoveryPortInput.style.width = "120px";
         this.lanDiscoveryPortInput.placeholder = "默认 39098";
-        addRow("lanSync", "设备发现 UDP 端口", "参考 Syncthing LocalAnnPort：局域网设备发现使用的 UDP 广播/监听端口（默认 39098，范围 1024~65535）。同一网段互相发现的设备需使用相同端口；修改后立即重新绑定并广播，无需重启思源", this.lanDiscoveryPortInput);
+        addRow("lanSync", "设备发现 UDP 端口", "参考 LocalAnnPort：局域网设备发现使用的 UDP 广播/监听端口（默认 39098，范围 1024~65535）。同一网段互相发现的设备需使用相同端口；修改后立即重新绑定并广播，无需重启思源", this.lanDiscoveryPortInput);
 
         this.lanDiscoveryIntervalSecInput = document.createElement("input");
         this.lanDiscoveryIntervalSecInput.id = "syfe-ls-settings-discovery-interval";
@@ -24637,7 +24644,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanDiscoveryIntervalSecInput.className = "b3-text-field";
         this.lanDiscoveryIntervalSecInput.style.width = "120px";
         this.lanDiscoveryIntervalSecInput.placeholder = "默认 5 秒";
-        addRow("lanSync", "设备发现广播间隔", "参考 Syncthing 本地发现广播间隔：每隔多少秒广播一次本机同步服务信息（默认 5 秒，范围 1~300 秒）；间隔越短发现越快，网络开销略增", this.lanDiscoveryIntervalSecInput);
+        addRow("lanSync", "设备发现广播间隔", "参考本地发现广播间隔：每隔多少秒广播一次本机同步服务信息（默认 5 秒，范围 1~300 秒）；间隔越短发现越快，网络开销略增", this.lanDiscoveryIntervalSecInput);
 
         this.lanDiscoveryTimeoutSecInput = document.createElement("input");
         this.lanDiscoveryTimeoutSecInput.id = "syfe-ls-settings-discovery-timeout";
@@ -24654,7 +24661,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanDiscoveryMulticastInput.id = "syfe-ls-settings-discovery-multicast";
         this.lanDiscoveryMulticastInput.type = "checkbox";
         this.lanDiscoveryMulticastInput.className = "b3-switch";
-        addRow("lanSync", "启用 IPv6 组播设备发现", "参考 Syncthing LocalAnnMCAddr / lib/beacon/multicast.go：默认开启，在支持 IPv6 的网卡上发送 TTL=1 的 IPv6 组播公告并加入组播组，与 IPv4 UDP 广播同时工作；广播被网络屏蔽或跨网段时仍能发现同链路设备；关闭后仅保留 IPv4 广播", this.lanDiscoveryMulticastInput);
+        addRow("lanSync", "启用 IPv6 组播设备发现", "参考 LocalAnnMCAddr / lib/beacon/multicast.go：默认开启，在支持 IPv6 的网卡上发送 TTL=1 的 IPv6 组播公告并加入组播组，与 IPv4 UDP 广播同时工作；广播被网络屏蔽或跨网段时仍能发现同链路设备；关闭后仅保留 IPv4 广播", this.lanDiscoveryMulticastInput);
 
         this.lanDiscoveryMulticastAddrInput = document.createElement("input");
         this.lanDiscoveryMulticastAddrInput.id = "syfe-ls-settings-discovery-multicast-addr";
@@ -24662,13 +24669,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanDiscoveryMulticastAddrInput.className = "b3-text-field";
         this.lanDiscoveryMulticastAddrInput.style.width = "200px";
         this.lanDiscoveryMulticastAddrInput.placeholder = "默认 [ff12::8384]:发现端口";
-        addRow("lanSync", "IPv6 组播地址", "参考 Syncthing LocalAnnMCAddr：格式为 IPv6 组播组或 [组播组]:端口，例如 ff12::8384 或 [ff12::8384]:39098；留空跟随设备发现 UDP 端口，组播组必须在 ff00::/8 范围内，自定义端口范围 1024~65535", this.lanDiscoveryMulticastAddrInput);
+        addRow("lanSync", "IPv6 组播地址", "参考 LocalAnnMCAddr：格式为 IPv6 组播组或 [组播组]:端口，例如 ff12::8384 或 [ff12::8384]:39098；留空跟随设备发现 UDP 端口，组播组必须在 ff00::/8 范围内，自定义端口范围 1024~65535", this.lanDiscoveryMulticastAddrInput);
 
         this.lanDiscoveryAnnounceAddressesInput = document.createElement("input");
         this.lanDiscoveryAnnounceAddressesInput.id = "syfe-ls-settings-discovery-announce-addresses";
         this.lanDiscoveryAnnounceAddressesInput.type = "checkbox";
         this.lanDiscoveryAnnounceAddressesInput.className = "b3-switch";
-        addRow("lanSync", "发现公告携带本机地址", "参考 Syncthing Options.AnnounceLANAddresses（b19b5c95d）：默认开启，局域网发现公告的 addrs 字段附带本机参与发现的网卡地址；关闭后公告不再携带 addrs 列表，其他设备仍可按 UDP 数据包来源地址发现本机，但不会从公告获知本机其他网卡地址；不影响手动填写的地址/连接串、服务监听地址与网页互传地址；保存设置后立即重启发现服务", this.lanDiscoveryAnnounceAddressesInput);
+        addRow("lanSync", "发现公告携带本机地址", "参考 Options.AnnounceLANAddresses（b19b5c95d）：默认开启，局域网发现公告的 addrs 字段附带本机参与发现的网卡地址；关闭后公告不再携带 addrs 列表，其他设备仍可按 UDP 数据包来源地址发现本机，但不会从公告获知本机其他网卡地址；不影响手动填写的地址/连接串、服务监听地址与网页互传地址；保存设置后立即重启发现服务", this.lanDiscoveryAnnounceAddressesInput);
 
         this.lanDiscoveryInterfaceWhitelistInput = document.createElement("textarea");
         this.lanDiscoveryInterfaceWhitelistInput.id = "syfe-ls-settings-discovery-interface-whitelist";
@@ -24714,7 +24721,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncMaxSendKbpsInput.className = "b3-text-field";
         this.lanSyncMaxSendKbpsInput.style.width = "120px";
         this.lanSyncMaxSendKbpsInput.placeholder = "0 = 不限";
-        addRow("lanSync", "全局发送限速", "参考 Syncthing Android 全局 outgoingRateLimit / Syncthing MaxSendKbps：单位 KB/s（默认 0 = 不限）。任务里「发送限速」留空时跟随这里；任务填 0 表示该任务不限速，填正数则覆盖全局", this.lanSyncMaxSendKbpsInput);
+        addRow("lanSync", "全局发送限速", "参考安卓端全局 outgoingRateLimit / MaxSendKbps：单位 KB/s（默认 0 = 不限）。任务里「发送限速」留空时跟随这里；任务填 0 表示该任务不限速，填正数则覆盖全局", this.lanSyncMaxSendKbpsInput);
 
         this.lanSyncMaxRecvKbpsInput = document.createElement("input");
         this.lanSyncMaxRecvKbpsInput.id = "syfe-ls-settings-max-recv";
@@ -24725,13 +24732,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncMaxRecvKbpsInput.className = "b3-text-field";
         this.lanSyncMaxRecvKbpsInput.style.width = "120px";
         this.lanSyncMaxRecvKbpsInput.placeholder = "0 = 不限";
-        addRow("lanSync", "全局接收限速", "参考 Syncthing Android 全局 incomingRateLimit / Syncthing MaxRecvKbps：单位 KB/s（默认 0 = 不限）。任务里「接收限速」留空时跟随这里；任务填 0 表示该任务不限速，填正数则覆盖全局", this.lanSyncMaxRecvKbpsInput);
+        addRow("lanSync", "全局接收限速", "参考安卓端全局 incomingRateLimit / MaxRecvKbps：单位 KB/s（默认 0 = 不限）。任务里「接收限速」留空时跟随这里；任务填 0 表示该任务不限速，填正数则覆盖全局", this.lanSyncMaxRecvKbpsInput);
 
         this.lanSyncLimitBandwidthInLanInput = document.createElement("input");
         this.lanSyncLimitBandwidthInLanInput.id = "syfe-ls-settings-limit-in-lan";
         this.lanSyncLimitBandwidthInLanInput.type = "checkbox";
         this.lanSyncLimitBandwidthInLanInput.className = "b3-switch";
-        addRow("lanSync", "局域网内同样限速", "参考 Syncthing LimitBandwidthInLan：默认开启，保持现有行为（局域网连接也应用发送/接收限速与临时传送限速）；关闭后对端为本机/私有网段/链路本地地址、本机网卡同网段地址、下方额外网段（含局域网设备隧道）时跳过限速，其他地址仍受限速约束", this.lanSyncLimitBandwidthInLanInput);
+        addRow("lanSync", "局域网内同样限速", "参考 LimitBandwidthInLan：默认开启，保持现有行为（局域网连接也应用发送/接收限速与临时传送限速）；关闭后对端为本机/私有网段/链路本地地址、本机网卡同网段地址、下方额外网段（含局域网设备隧道）时跳过限速，其他地址仍受限速约束", this.lanSyncLimitBandwidthInLanInput);
 
         this.lanSyncAlwaysLocalNetsInput = document.createElement("input");
         this.lanSyncAlwaysLocalNetsInput.id = "syfe-ls-settings-always-local-nets";
@@ -24739,7 +24746,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncAlwaysLocalNetsInput.className = "b3-text-field";
         this.lanSyncAlwaysLocalNetsInput.style.width = "360px";
         this.lanSyncAlwaysLocalNetsInput.placeholder = "可选：IP 或 CIDR，逗号分隔，如 203.0.113.0/24, 10.20.0.0/16";
-        addRow("lanSync", "始终视为局域网的网段", "参考 Syncthing AlwaysLocalNets：额外把指定 IP/CIDR（支持 IPv4、IPv6，逗号或换行分隔）视为局域网地址；关闭「局域网内同样限速」时这些地址也跳过限速；本机各网卡所在同网段地址已自动识别，无需重复填写", this.lanSyncAlwaysLocalNetsInput);
+        addRow("lanSync", "始终视为局域网的网段", "参考 AlwaysLocalNets：额外把指定 IP/CIDR（支持 IPv4、IPv6，逗号或换行分隔）视为局域网地址；关闭「局域网内同样限速」时这些地址也跳过限速；本机各网卡所在同网段地址已自动识别，无需重复填写", this.lanSyncAlwaysLocalNetsInput);
 
         this.lanSyncReconnectIntervalSecInput = document.createElement("input");
         this.lanSyncReconnectIntervalSecInput.id = "syfe-ls-settings-reconnect-interval";
@@ -24750,7 +24757,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncReconnectIntervalSecInput.className = "b3-text-field";
         this.lanSyncReconnectIntervalSecInput.style.width = "120px";
         this.lanSyncReconnectIntervalSecInput.placeholder = "默认 5 秒";
-        addRow("lanSync", "断线重连间隔", "参考 Syncthing ReconnectIntervalS：设备隧道/连接断开后等待多少秒再尝试重连（范围 5~3600 秒，默认保留现有 5 秒）。网络不稳定时可调大减少频繁重连", this.lanSyncReconnectIntervalSecInput);
+        addRow("lanSync", "断线重连间隔", "参考 ReconnectIntervalS：设备隧道/连接断开后等待多少秒再尝试重连（范围 5~3600 秒，默认保留现有 5 秒）。网络不稳定时可调大减少频繁重连", this.lanSyncReconnectIntervalSecInput);
 
         this.lanSyncMaxConcurrentIncomingMbInput = document.createElement("input");
         this.lanSyncMaxConcurrentIncomingMbInput.id = "syfe-ls-settings-max-ci-request";
@@ -24761,7 +24768,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncMaxConcurrentIncomingMbInput.className = "b3-text-field";
         this.lanSyncMaxConcurrentIncomingMbInput.style.width = "120px";
         this.lanSyncMaxConcurrentIncomingMbInput.placeholder = "0 = 默认 256MB";
-        addRow("lanSync", "最大并发入站请求", "参考 Syncthing MaxConcurrentIncomingRequestKiB：限制服务端同时处理的入站读写请求数据总量（单位 MB；0/留空 = 默认 256MB，-1 = 不限；正数最低按 32MB 生效）。超过上限的请求会排队等待，避免多端并发大文件占满内存", this.lanSyncMaxConcurrentIncomingMbInput);
+        addRow("lanSync", "最大并发入站请求", "参考 MaxConcurrentIncomingRequestKiB：限制服务端同时处理的入站读写请求数据总量（单位 MB；0/留空 = 默认 256MB，-1 = 不限；正数最低按 32MB 生效）。超过上限的请求会排队等待，避免多端并发大文件占满内存", this.lanSyncMaxConcurrentIncomingMbInput);
 
         this.lanSyncMaxConnectionsInput = document.createElement("input");
         this.lanSyncMaxConnectionsInput.id = "syfe-ls-settings-max-connections";
@@ -24772,7 +24779,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncMaxConnectionsInput.className = "b3-text-field";
         this.lanSyncMaxConnectionsInput.style.width = "120px";
         this.lanSyncMaxConnectionsInput.placeholder = "默认 64（0=不限）";
-        addRow("lanSync", "同步服务最大连接数", "参考 Syncthing Options.ConnectionLimitMax 思路与第三方互传客户端 HTTP 连接限额：限制同步服务（HTTP 与 HTTPS/mTLS 旁路共用）同时接受的入站连接总数（范围 1~1024，默认 64；0 = 不限；空/非法回退默认）。超过上限的新连接直接断开，减少异常客户端占满连接；修改保存后立即生效，无需重启服务", this.lanSyncMaxConnectionsInput);
+        addRow("lanSync", "同步服务最大连接数", "参考 Options.ConnectionLimitMax 思路与第三方互传客户端 HTTP 连接限额：限制同步服务（HTTP 与 HTTPS/mTLS 旁路共用）同时接受的入站连接总数（范围 1~1024，默认 64；0 = 不限；空/非法回退默认）。超过上限的新连接直接断开，减少异常客户端占满连接；修改保存后立即生效，无需重启服务", this.lanSyncMaxConnectionsInput);
 
         this.lanSyncMaxConnectionsPerIpInput = document.createElement("input");
         this.lanSyncMaxConnectionsPerIpInput.id = "syfe-ls-settings-max-connections-per-ip";
@@ -24783,7 +24790,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncMaxConnectionsPerIpInput.className = "b3-text-field";
         this.lanSyncMaxConnectionsPerIpInput.style.width = "120px";
         this.lanSyncMaxConnectionsPerIpInput.placeholder = "默认 8（0=不限）";
-        addRow("lanSync", "同步服务单 IP 最大连接数", "参考 Syncthing Options.ConnectionLimitEnough 思路与第三方互传客户端 HTTP 连接限额：限制同一对端 IP 同时占用的入站连接数（范围 1~1024，默认 8；0 = 不限；空/非法回退默认）。回环地址（127.0.0.1 / ::1）只计入总连接数，不受单 IP 上限限制；修改保存后立即生效", this.lanSyncMaxConnectionsPerIpInput);
+        addRow("lanSync", "同步服务单 IP 最大连接数", "参考 Options.ConnectionLimitEnough 思路与第三方互传客户端 HTTP 连接限额：限制同一对端 IP 同时占用的入站连接数（范围 1~1024，默认 8；0 = 不限；空/非法回退默认）。回环地址（127.0.0.1 / ::1）只计入总连接数，不受单 IP 上限限制；修改保存后立即生效", this.lanSyncMaxConnectionsPerIpInput);
 
         this.lanSyncHttpProxyUrlInput = document.createElement("input");
         this.lanSyncHttpProxyUrlInput.id = "syfe-ls-settings-http-proxy-url";
@@ -24791,7 +24798,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncHttpProxyUrlInput.className = "b3-text-field";
         this.lanSyncHttpProxyUrlInput.style.width = "280px";
         this.lanSyncHttpProxyUrlInput.placeholder = "http://127.0.0.1:7890（留空=直连）";
-        addRow("lanSync", "同步出站 HTTP/HTTPS 代理", "参考 Syncthing Dialer HTTP/HTTPS CONNECT 代理：配置后局域网同步的主动出站请求（清单、读取、写入、删除、健康检查等）经该代理建立 CONNECT 隧道；仅思源桌面端生效，移动端配置后请求会明确提示仅支持桌面端且不回退直连；留空 = 直连。支持 http:// / https:// 代理与 URL 内嵌 Basic 账号密码（诊断中脱敏展示）；只影响同步协议出站，不改变本机入站监听、局域网发现与临时收发", this.lanSyncHttpProxyUrlInput);
+        addRow("lanSync", "同步出站 HTTP/HTTPS 代理", "参考 Dialer HTTP/HTTPS CONNECT 代理：配置后局域网同步的主动出站请求（清单、读取、写入、删除、健康检查等）经该代理建立 CONNECT 隧道；仅思源桌面端生效，移动端配置后请求会明确提示仅支持桌面端且不回退直连；留空 = 直连。支持 http:// / https:// 代理与 URL 内嵌 Basic 账号密码（诊断中脱敏展示）；只影响同步协议出站，不改变本机入站监听、局域网发现与临时收发", this.lanSyncHttpProxyUrlInput);
 
         this.lanSyncHttpProxyBypassInput = document.createElement("input");
         this.lanSyncHttpProxyBypassInput.id = "syfe-ls-settings-http-proxy-bypass";
@@ -24807,13 +24814,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncMinHomeDiskFreeInput.className = "b3-text-field";
         this.lanSyncMinHomeDiskFreeInput.style.width = "160px";
         this.lanSyncMinHomeDiskFreeInput.placeholder = "MB 或 %，留空关闭";
-        addRow("lanSync", "工作空间最小磁盘余量", "参考 Syncthing MinHomeDiskFree：同步启动前及服务端接收对端写入前校验工作空间所在磁盘剩余空间，低于该值则拒绝执行并报错（支持 MB 或百分比，如 256 或 1%；留空/0 = 关闭，默认关闭）。与任务级「最小磁盘余量」相互独立", this.lanSyncMinHomeDiskFreeInput);
+        addRow("lanSync", "工作空间最小磁盘余量", "参考 MinHomeDiskFree：同步启动前及服务端接收对端写入前校验工作空间所在磁盘剩余空间，低于该值则拒绝执行并报错（支持 MB 或百分比，如 256 或 1%；留空/0 = 关闭，默认关闭）。与任务级「最小磁盘余量」相互独立", this.lanSyncMinHomeDiskFreeInput);
 
         this.lanSyncAuditEnabledInput = document.createElement("input");
         this.lanSyncAuditEnabledInput.id = "syfe-ls-settings-audit-enabled";
         this.lanSyncAuditEnabledInput.type = "checkbox";
         this.lanSyncAuditEnabledInput.className = "b3-switch";
-        addRow("lanSync", "同步事件审计日志", "参考 Syncthing Options.AuditEnabled：默认关闭。开启后把局域网同步事件流（连接/断开、同步触发、失败、定时重扫、清理等）逐行追加为 JSONL；超过 16MB 自动轮转为 .1 备份；仅桌面端可写文件，浏览器/移动端自动忽略。审计写入失败不会影响同步", this.lanSyncAuditEnabledInput);
+        addRow("lanSync", "同步事件审计日志", "参考 Options.AuditEnabled：默认关闭。开启后把局域网同步事件流（连接/断开、同步触发、失败、定时重扫、清理等）逐行追加为 JSONL；超过 16MB 自动轮转为 .1 备份；仅桌面端可写文件，浏览器/移动端自动忽略。审计写入失败不会影响同步", this.lanSyncAuditEnabledInput);
 
         this.lanSyncAuditFileInput = document.createElement("input");
         this.lanSyncAuditFileInput.id = "syfe-ls-settings-audit-file";
@@ -24821,13 +24828,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncAuditFileInput.className = "b3-text-field";
         this.lanSyncAuditFileInput.style.width = "360px";
         this.lanSyncAuditFileInput.placeholder = "留空 = <局域网同步数据目录>/lan-sync-audit.jsonl";
-        addRow("lanSync", "事件审计日志文件", "参考 Syncthing Options.AuditFile：留空使用局域网同步数据目录下的 lan-sync-audit.jsonl（默认 <外部存储根>/lan-sync/lan-sync-audit.jsonl）；相对路径基于工作空间解析，也可填绝对路径；修改后保存设置生效", this.lanSyncAuditFileInput);
+        addRow("lanSync", "事件审计日志文件", "参考 Options.AuditFile：留空使用局域网同步数据目录下的 lan-sync-audit.jsonl（默认 <外部存储根>/lan-sync/lan-sync-audit.jsonl）；相对路径基于工作空间解析，也可填绝对路径；修改后保存设置生效", this.lanSyncAuditFileInput);
 
         this.lanSyncVerboseLogInput = document.createElement("input");
         this.lanSyncVerboseLogInput.id = "syfe-ls-settings-verbose-log";
         this.lanSyncVerboseLogInput.type = "checkbox";
         this.lanSyncVerboseLogInput.className = "b3-switch";
-        addRow("lanSync", "详细调试日志", "参考 Syncthing Android PREF_VERBOSE_LOG：默认关闭。开启后在内存环形缓冲记录设备发现广播/收包、HTTP 请求状态、写时复制回退、远端网段校验、外部版本命令等底层细节（不写令牌），随诊断报告与支持包输出，便于排查同步失败；关闭即清空缓冲，不落盘", this.lanSyncVerboseLogInput);
+        addRow("lanSync", "详细调试日志", "参考安卓端 PREF_VERBOSE_LOG：默认关闭。开启后在内存环形缓冲记录设备发现广播/收包、HTTP 请求状态、写时复制回退、远端网段校验、外部版本命令等底层细节（不写令牌），随诊断报告与支持包输出，便于排查同步失败；关闭即清空缓冲，不落盘", this.lanSyncVerboseLogInput);
 
         this.lanSyncDebugFacilitiesInput = document.createElement("input");
         this.lanSyncDebugFacilitiesInput.id = "syfe-ls-settings-debug-facilities";
@@ -24835,19 +24842,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncDebugFacilitiesInput.className = "b3-text-field";
         this.lanSyncDebugFacilitiesInput.style.width = "360px";
         this.lanSyncDebugFacilitiesInput.placeholder = "留空 = 全部；可选 http, connections, discovery, fs, versioner, dialer, copy";
-        addRow("lanSync", "调试设施筛选", "参考 Syncthing Android PREF_DEBUG_FACILITIES_ENABLED / STTRACE：详细调试日志开启后，只记录这里列出的设施类别（逗号或空格分隔）；可选 http（HTTP 请求）、connections（服务端入站）、discovery（设备发现）、fs（文件系统）、versioner（版本归档）、dialer（远端网段校验）、copy（写时复制）；留空 = 全部记录", this.lanSyncDebugFacilitiesInput);
+        addRow("lanSync", "调试设施筛选", "参考安卓端 PREF_DEBUG_FACILITIES_ENABLED / STTRACE：详细调试日志开启后，只记录这里列出的设施类别（逗号或空格分隔）；可选 http（HTTP 请求）、connections（服务端入站）、discovery（设备发现）、fs（文件系统）、versioner（版本归档）、dialer（远端网段校验）、copy（写时复制）；留空 = 全部记录", this.lanSyncDebugFacilitiesInput);
 
         this.lanSyncLowPriorityInput = document.createElement("input");
         this.lanSyncLowPriorityInput.id = "syfe-ls-settings-low-priority";
         this.lanSyncLowPriorityInput.type = "checkbox";
         this.lanSyncLowPriorityInput.className = "b3-switch";
-        addRow("lanSync", "后台同步低优先级", "参考 Syncthing SetLowPriority：默认关闭。开启后后台同步服务进程降为最低进程优先级，同步大目录时把 CPU 让给编辑器，界面更流畅；保存设置立即生效，同步请求也会携带该设置", this.lanSyncLowPriorityInput);
+        addRow("lanSync", "后台同步低优先级", "参考 SetLowPriority：默认关闭。开启后后台同步服务进程降为最低进程优先级，同步大目录时把 CPU 让给编辑器，界面更流畅；保存设置立即生效，同步请求也会携带该设置", this.lanSyncLowPriorityInput);
 
         this.lanSyncShowExactTimesInput = document.createElement("input");
         this.lanSyncShowExactTimesInput.id = "syfe-ls-settings-exact-times";
         this.lanSyncShowExactTimesInput.type = "checkbox";
         this.lanSyncShowExactTimesInput.className = "b3-switch";
-        addRow("lanSync", "同步时间显示精确时间", "参考 Syncthing Android PREF_SHOW_EXACT_TIMES：默认关闭。开启后侧栏「局域网同步」的最近同步、最近通知、最近触发等时间显示为完整日期时间（YYYY-MM-DD HH:mm:ss），关闭时显示「几分钟前」这类相对时间", this.lanSyncShowExactTimesInput);
+        addRow("lanSync", "同步时间显示精确时间", "参考安卓端 PREF_SHOW_EXACT_TIMES：默认关闭。开启后侧栏「局域网同步」的最近同步、最近通知、最近触发等时间显示为完整日期时间（YYYY-MM-DD HH:mm:ss），关闭时显示「几分钟前」这类相对时间", this.lanSyncShowExactTimesInput);
 
         const makeRunCheck = (input: HTMLInputElement, text: string): HTMLLabelElement => {
             const label = document.createElement("label");
@@ -24863,7 +24870,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncRunConditionsEnabledInput.id = "syfe-ls-settings-run-enabled";
         this.lanSyncRunConditionsEnabledInput.type = "checkbox";
         this.lanSyncRunConditionsEnabledInput.className = "b3-switch";
-        addRow("lanSync", "全局运行条件", "参考 Syncthing Android SettingsRunConditionsScreen：默认关闭。开启后先于任务自身条件对全部任务的自动/实时同步生效（跳过原因带「全局运行条件：」前缀）；手动「立即同步」和全局强制启动/停止不受限制。下方网络、电源与定时窗口条件仅在开启后生效", this.lanSyncRunConditionsEnabledInput);
+        addRow("lanSync", "全局运行条件", "参考安卓端 SettingsRunConditionsScreen：默认关闭。开启后先于任务自身条件对全部任务的自动/实时同步生效（跳过原因带「全局运行条件：」前缀）；手动「立即同步」和全局强制启动/停止不受限制。下方网络、电源与定时窗口条件仅在开启后生效", this.lanSyncRunConditionsEnabledInput);
 
         const runNetWrap = document.createElement("div");
         runNetWrap.style.cssText = runWrapStyle;
@@ -24890,7 +24897,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncRunWifiWhitelistInput.placeholder = "Wi‑Fi SSID 白名单（逗号分隔，空=不限）";
         this.lanSyncRunWifiWhitelistInput.addEventListener("input", () => this.syncLanKnownWifiChecks());
         runNetWrap.appendChild(this.lanSyncRunWifiWhitelistInput);
-        addRow("lanSync", "全局网络条件", "参考 Syncthing Android PREF_RUN_ON_WIFI / RUN_ON_METERED_WIFI / USE_WIFI_SSID_WHITELIST / RUN_ON_MOBILE_DATA / RUN_ON_ROAMING：对全部任务自动/实时同步统一生效的网络限制；默认不限制，按需勾选。「启用 SSID 白名单」关闭后即使白名单有内容也不校验", runNetWrap);
+        addRow("lanSync", "全局网络条件", "参考安卓端 PREF_RUN_ON_WIFI / RUN_ON_METERED_WIFI / USE_WIFI_SSID_WHITELIST / RUN_ON_MOBILE_DATA / RUN_ON_ROAMING：对全部任务自动/实时同步统一生效的网络限制；默认不限制，按需勾选。「启用 SSID 白名单」关闭后即使白名单有内容也不校验", runNetWrap);
 
         const knownWifiWrap = document.createElement("div");
         knownWifiWrap.style.cssText = "display:flex;flex-direction:column;gap:6px;max-width:580px;";
@@ -24923,7 +24930,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 : current.filter(item => item !== ssid);
             if (this.lanSyncRunWifiWhitelistInput) this.lanSyncRunWifiWhitelistInput.value = next.join(", ");
         });
-        addRow("lanSync", "已知 Wi‑Fi 白名单", "参考 Syncthing Android PREF_KNOWN_WIFI_SSIDS / WifiSsidPreference：自动记录本机读到过的 Wi‑Fi SSID，勾选即加入上方白名单；当前连接的 Wi‑Fi 会自动记录并标注「当前」，「记录当前 Wi‑Fi」可立即重新探测一次", knownWifiWrap);
+        addRow("lanSync", "已知 Wi‑Fi 白名单", "参考安卓端 PREF_KNOWN_WIFI_SSIDS / WifiSsidPreference：自动记录本机读到过的 Wi‑Fi SSID，勾选即加入上方白名单；当前连接的 Wi‑Fi 会自动记录并标注「当前」，「记录当前 Wi‑Fi」可立即重新探测一次", knownWifiWrap);
 
         const runPowerWrap = document.createElement("div");
         runPowerWrap.style.cssText = runWrapStyle;
@@ -24958,7 +24965,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncRunAllowFlightModeInput = document.createElement("input");
         this.lanSyncRunAllowFlightModeInput.id = "syfe-ls-settings-run-flight";
         runPowerWrap.appendChild(makeRunCheck(this.lanSyncRunAllowFlightModeInput, "飞行模式仍尝试"));
-        addRow("lanSync", "全局电源条件", "参考 Syncthing Android PREF_POWER_SOURCE / MINIMUM_BATTERY_LEVEL / RESPECT_BATTERY_SAVING / RESPECT_MASTER_SYNC / RUN_IN_FLIGHT_MODE：对全部任务自动/实时同步统一生效的电源与系统限制；最低电量仅在电池供电时生效（0=关闭，充电时不限制），全局电源选「仅充电时自动同步」时该项禁用", runPowerWrap);
+        addRow("lanSync", "全局电源条件", "参考安卓端 PREF_POWER_SOURCE / MINIMUM_BATTERY_LEVEL / RESPECT_BATTERY_SAVING / RESPECT_MASTER_SYNC / RUN_IN_FLIGHT_MODE：对全部任务自动/实时同步统一生效的电源与系统限制；最低电量仅在电池供电时生效（0=关闭，充电时不限制），全局电源选「仅充电时自动同步」时该项禁用", runPowerWrap);
 
         const runScheduleWrap = document.createElement("div");
         runScheduleWrap.style.cssText = runWrapStyle;
@@ -24988,7 +24995,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         runScheduleWrap.appendChild(document.createTextNode("分钟，休眠"));
         runScheduleWrap.appendChild(this.lanSyncRunSleepIntervalMinInput);
         runScheduleWrap.appendChild(document.createTextNode("分钟"));
-        addRow("lanSync", "全局定时运行窗口", "参考 Syncthing Android PREF_RUN_ON_TIME_SCHEDULE / SYNC_DURATION_MINUTES / SLEEP_INTERVAL_MINUTES：开启后全部任务的自动/实时同步只在运行窗口内触发；每轮开放指定运行分钟数，然后休眠指定分钟数再进入下一轮（两值范围 1~1440，默认 5 / 60 分钟）", runScheduleWrap);
+        addRow("lanSync", "全局定时运行窗口", "参考安卓端 PREF_RUN_ON_TIME_SCHEDULE / SYNC_DURATION_MINUTES / SLEEP_INTERVAL_MINUTES：开启后全部任务的自动/实时同步只在运行窗口内触发；每轮开放指定运行分钟数，然后休眠指定分钟数再进入下一轮（两值范围 1~1440，默认 5 / 60 分钟）", runScheduleWrap);
 
         this.lanSyncMobileMaxInput = document.createElement("select");
         this.lanSyncMobileMaxInput.className = "b3-select";
@@ -25014,8 +25021,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncBackupDirInput.className = "b3-text-field";
         this.lanSyncBackupDirInput.style.width = "360px";
         this.lanSyncBackupDirInput.placeholder = "留空 = 浏览器下载；如 backups/lan-sync 或绝对路径";
-        this.lanSyncBackupDirInput.title = "参考 Syncthing Android PREF_BACKUP_REL_PATH_TO_ZIP：设置后「导出配置」「导出诊断支持包」直接保存到该目录（自动创建），导入弹窗可一键读取该目录最新配置备份；相对路径基于工作空间解析，也可填绝对路径；不写入导出备份";
-        addRow("lanSync", "配置备份目录", "参考 Syncthing Android PREF_BACKUP_REL_PATH_TO_ZIP：留空保持浏览器下载；填写后导出配置与诊断支持包直接保存到该目录（不存在自动创建），导入配置弹窗可一键读取该目录最新一份配置备份；相对路径基于工作空间解析，也可填绝对路径；仅桌面端可写文件，保存设置生效", this.lanSyncBackupDirInput);
+        this.lanSyncBackupDirInput.title = "参考安卓端 PREF_BACKUP_REL_PATH_TO_ZIP：设置后「导出配置」「导出诊断支持包」直接保存到该目录（自动创建），导入弹窗可一键读取该目录最新配置备份；相对路径基于工作空间解析，也可填绝对路径；不写入导出备份";
+        addRow("lanSync", "配置备份目录", "参考安卓端 PREF_BACKUP_REL_PATH_TO_ZIP：留空保持浏览器下载；填写后导出配置与诊断支持包直接保存到该目录（不存在自动创建），导入配置弹窗可一键读取该目录最新一份配置备份；相对路径基于工作空间解析，也可填绝对路径；仅桌面端可写文件，保存设置生效", this.lanSyncBackupDirInput);
 
         const lanBackupWrap = document.createElement("div");
         lanBackupWrap.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center";
@@ -25026,7 +25033,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncBackupPasswordInput.className = "b3-text-field";
         this.lanSyncBackupPasswordInput.style.width = "160px";
         this.lanSyncBackupPasswordInput.placeholder = "备份密码（可选）";
-        this.lanSyncBackupPasswordInput.title = "参考 Syncthing Android PREF_BACKUP_PASSWORD：非空时导出 AES-GCM 加密备份，导入加密备份需输入相同密码；密码只保存在本机插件配置，不会写入导出的备份文件；点击右侧「显示/隐藏」可切换密码明文/密文显示（参考 Syncthing Android 9995624e）";
+        this.lanSyncBackupPasswordInput.title = "参考安卓端 PREF_BACKUP_PASSWORD：非空时导出 AES-GCM 加密备份，导入加密备份需输入相同密码；密码只保存在本机插件配置，不会写入导出的备份文件；点击右侧「显示/隐藏」可切换密码明文/密文显示（参考安卓端 9995624e）";
         const lanBackupPasswordToggle = document.createElement("button");
         lanBackupPasswordToggle.id = "syfe-ls-settings-backup-password-eye";
         lanBackupPasswordToggle.type = "button";
@@ -25037,7 +25044,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         lanExportBtn.type = "button";
         lanExportBtn.className = "b3-button b3-button--outline";
         lanExportBtn.textContent = "导出配置";
-        lanExportBtn.title = "导出局域网同步任务、共享根、令牌、连接方式与全局开关为 JSON 备份（参考 Syncthing Android 配置备份）；填写右侧备份密码时自动用 AES-GCM 加密";
+        lanExportBtn.title = "导出局域网同步任务、共享根、令牌、连接方式与全局开关为 JSON 备份（参考安卓端配置备份）；填写右侧备份密码时自动用 AES-GCM 加密";
         lanExportBtn.addEventListener("click", () => {
             const pass = this.lanSyncBackupPasswordInput?.value || "";
             lanExportBtn.disabled = true;
@@ -25066,7 +25073,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         lanBundleBtn.type = "button";
         lanBundleBtn.className = "b3-button b3-button--text";
         lanBundleBtn.textContent = "导出诊断支持包";
-        lanBundleBtn.title = "打包脱敏配置、诊断报告与运行态 zip（不含令牌明文；参考 Syncthing Android Support Bundle）";
+        lanBundleBtn.title = "打包脱敏配置、诊断报告与运行态 zip（不含令牌明文；参考安卓端 Support Bundle）";
         lanBundleBtn.addEventListener("click", () => {
             const btn = lanBundleBtn;
             btn.disabled = true;
@@ -25079,7 +25086,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             });
         });
         lanBackupWrap.append(this.lanSyncBackupPasswordInput, lanBackupPasswordToggle, lanExportBtn, lanImportBtn, lanBundleBtn);
-        addRow("lanSync", "配置备份与诊断", "导出/导入局域网同步配置（任务、共享根、令牌、连接方式与全局开关，导入时校验 schema 并只覆盖局域网字段）；可将备份密码填在「备份密码」输入框后用 AES-GCM 加密导出（参考 Syncthing Android PREF_BACKUP_PASSWORD），右侧「显示/隐藏」可切换密码可见性（参考 Syncthing Android 9995624e），导入加密备份时在弹窗中输入同一密码；导出诊断支持包 zip（README + 诊断报告 + 脱敏配置 + 机器可读运行态，用于迁移或反馈排障）", lanBackupWrap);
+        addRow("lanSync", "配置备份与诊断", "导出/导入局域网同步配置（任务、共享根、令牌、连接方式与全局开关，导入时校验 schema 并只覆盖局域网字段）；可将备份密码填在「备份密码」输入框后用 AES-GCM 加密导出（参考安卓端 PREF_BACKUP_PASSWORD），右侧「显示/隐藏」可切换密码可见性（参考安卓端 9995624e），导入加密备份时在弹窗中输入同一密码；导出诊断支持包 zip（README + 诊断报告 + 脱敏配置 + 机器可读运行态，用于迁移或反馈排障）", lanBackupWrap);
 
         const lanMaintenanceWrap = document.createElement("div");
         lanMaintenanceWrap.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center";
@@ -25088,7 +25095,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         lanClearVersionsBtn.type = "button";
         lanClearVersionsBtn.className = "b3-button b3-button--outline";
         lanClearVersionsBtn.textContent = "清空全部历史版本";
-        lanClearVersionsBtn.title = "删除所有局域网同步任务保留的历史版本文件（参考 Syncthing Android ClearStVersionPreference）；不会影响当前同步文件";
+        lanClearVersionsBtn.title = "删除所有局域网同步任务保留的历史版本文件（参考安卓端 ClearStVersionPreference）；不会影响当前同步文件";
         lanClearVersionsBtn.addEventListener("click", () => {
             confirm("清空全部历史版本", "删除所有局域网同步任务保留的历史版本？此操作不可恢复，但不会影响当前同步文件。", () => {
                 const btn = lanClearVersionsBtn;
@@ -25108,7 +25115,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         lanResetBaselinesBtn.type = "button";
         lanResetBaselinesBtn.className = "b3-button b3-button--outline";
         lanResetBaselinesBtn.textContent = "重置全部同步基线";
-        lanResetBaselinesBtn.title = "清空全部局域网同步任务的同步基线与范围记录（参考 Syncthing Android 重置数据库）；不会删除任何文件，下次同步重新比对并建立新基线";
+        lanResetBaselinesBtn.title = "清空全部局域网同步任务的同步基线与范围记录（参考安卓端重置数据库）；不会删除任何文件，下次同步重新比对并建立新基线";
         lanResetBaselinesBtn.addEventListener("click", () => {
             confirm("重置全部同步基线", "清空所有局域网同步任务的基线？不会删除任何文件，下次同步会重新比对并建立新基线。", () => {
                 const btn = lanResetBaselinesBtn;
@@ -25123,7 +25130,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             });
         });
         lanMaintenanceWrap.append(lanClearVersionsBtn, lanResetBaselinesBtn);
-        addRow("lanSync", "维护操作", "清空全部历史版本（参考 Syncthing Android ClearStVersionPreference）；重置全部同步基线（参考 Syncthing Android 重置数据库，不删除任何文件，仅下次同步重新比对建立基线）", lanMaintenanceWrap);
+        addRow("lanSync", "维护操作", "清空全部历史版本（参考安卓端 ClearStVersionPreference）；重置全部同步基线（参考安卓端重置数据库，不删除任何文件，仅下次同步重新比对建立基线）", lanMaintenanceWrap);
 
         // 设备隧道 agent:本机(移动端也可)主动连到对端 server,本机任务成为被同步的共享根
         this.lanSyncAgentEnabledInput = document.createElement("input");

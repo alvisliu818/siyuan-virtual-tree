@@ -997,7 +997,7 @@ async function runLanScheduledRescan(plugin: PluginWithConfig, taskId: string): 
             taskId,
             taskName: task.name || task.id,
             message: "定时全量重扫触发",
-            detail: `间隔 ${st.intervalSec} 秒（Syncthing RescanIntervalS，实际间隔按 75%~125% 随机抖动）`,
+            detail: `间隔 ${st.intervalSec} 秒（RescanIntervalS，实际间隔按 75%~125% 随机抖动）`,
         });
         const attempted = await lanAutoTick(plugin, {onlyTaskId: taskId, rescanTaskId: taskId});
         if (attempted.includes(taskId)) st.lastAt = Date.now();
@@ -1613,7 +1613,7 @@ export function normalizeLanGlobalRunConditions(config: any): LanGlobalRunCondit
 
 export function formatLanGlobalRunConditions(config: any): string {
     const g = normalizeLanGlobalRunConditions(config);
-    if (!g.enabled) return "未启用（参考 Syncthing Android SettingsRunConditionsScreen）";
+    if (!g.enabled) return "未启用（参考安卓端 SettingsRunConditionsScreen）";
     const parts: string[] = [];
     const net = [
         g.wifiOnly ? "仅 Wi‑Fi/有线" : "任意网络",
@@ -1632,7 +1632,7 @@ export function formatLanGlobalRunConditions(config: any): string {
     parts.push(`电源:${power.join("·")}`);
     if (g.allowFlightMode) parts.push("飞行模式仍尝试");
     if (g.timeSchedule) parts.push(`定时窗口 运行 ${g.syncDurationMin} 分钟 / 休眠 ${g.sleepIntervalMin} 分钟`);
-    return `${parts.join("；")}（参考 Syncthing Android SettingsRunConditionsScreen）`;
+    return `${parts.join("；")}（参考安卓端 SettingsRunConditionsScreen）`;
 }
 
 export async function evaluateLanGlobalRunConditions(config: any): Promise<LanRunConditionResult> {
@@ -1880,7 +1880,7 @@ export async function evaluateLanRunConditions(task: LanSyncTask, opts?: {forceM
     const plugin = opts?.plugin;
     if (plugin) {
         const pausedLink = pausedLanLinkForTask(plugin.config, task);
-        if (pausedLink) return {ok: false, reason: `设备「${pausedLink.name || pausedLink.id}」已暂停（参考 Syncthing DeviceConfiguration.Paused）`};
+        if (pausedLink) return {ok: false, reason: `设备「${pausedLink.name || pausedLink.id}」已暂停（参考 DeviceConfiguration.Paused）`};
         const untrustedConflict = lanUntrustedLinkConflictForTask(plugin.config, task);
         if (untrustedConflict) return {ok: false, reason: untrustedConflict};
         const globalCond = await evaluateLanGlobalRunConditions(plugin.config);
@@ -2448,7 +2448,7 @@ export function describeLanWatcherIssue(
         ? (retryInSec > 0 ? `${retryInSec} 秒后重试` : "即将重试")
         : "等待重试";
     const label = `本机监听异常 · ${retryText}${retries > 0 ? `（第 ${retries} 次）` : ""}`;
-    const title = `本机文件监听异常：${detail}；${retryText}${retries > 0 ? `（已重试 ${retries} 次）` : ""}（参考 Syncthing FolderSummary.WatchError）`;
+    const title = `本机文件监听异常：${detail}；${retryText}${retries > 0 ? `（已重试 ${retries} 次）` : ""}（参考 FolderSummary.WatchError）`;
     return {label, detail, title, retryInSec};
 }
 

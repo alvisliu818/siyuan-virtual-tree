@@ -66,11 +66,11 @@ export function openLanSyncRecentChangesDialog(plugin?: any): Dialog {
         content: `<div class="syfe-lanhist syfe-lanrecent">
             <div class="syfe-lanhist__summary" id="syfe-lanrecent-summary">正在读取…</div>
             <div class="syfe-lanevents__tools syfe-lanrecent__tools">
-                <select class="b3-select" id="syfe-lanrecent-task" title="按任务筛选（参考 Syncthing Android 最近变更）">
+                <select class="b3-select" id="syfe-lanrecent-task" title="按任务筛选（参考安卓端最近变更）">
                     <option value="">全部任务</option>
                 </select>
                 <input class="b3-text-field" id="syfe-lanrecent-search" placeholder="搜索文件名 / 路径 / 任务 / 来源…" style="flex:1;min-width:160px" />
-                <button class="b3-button b3-button--outline" id="syfe-lanrecent-exact" title="切换相对时间 / 精确时间（参考 Syncthing Android PREF_SHOW_EXACT_TIMES）">精确时间</button>
+                <button class="b3-button b3-button--outline" id="syfe-lanrecent-exact" title="切换相对时间 / 精确时间（参考安卓端 PREF_SHOW_EXACT_TIMES）">精确时间</button>
                 <span class="syfe-lanhist__status" id="syfe-lanrecent-status"></span>
             </div>
             <div class="syfe-lanhist__scroll">
@@ -134,7 +134,7 @@ export function openLanSyncRecentChangesDialog(plugin?: any): Dialog {
         exactBtn.setAttribute("aria-pressed", exactTimes ? "true" : "false");
         exactBtn.title = exactTimes
             ? "当前显示精确时间，点击切回相对时间"
-            : "当前显示相对时间，点击切换精确时间（参考 Syncthing Android PREF_SHOW_EXACT_TIMES）";
+            : "当前显示相对时间，点击切换精确时间（参考安卓端 PREF_SHOW_EXACT_TIMES）";
         emptyEl.style.display = visible.length ? "none" : "";
         emptyEl.textContent = all.length
             ? "没有符合当前任务/搜索条件的最近变更。"

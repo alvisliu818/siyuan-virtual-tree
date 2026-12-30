@@ -577,7 +577,7 @@ export function formatLanFolderStatusReportLines(snapshots: LanFolderStatusSnaps
             lines.push(`    - 本机 ${snap.localFiles} 个/${formatLanFolderStatusBytes(snap.localBytes)} · 对端清单 ${snap.remoteFiles} 个/${formatLanFolderStatusBytes(snap.remoteBytes)}`);
             lines.push(`    - 全局 ${snap.globalFiles} 个/${formatLanFolderStatusBytes(snap.globalBytes)} · 已同步 ${snap.inSyncFiles} 个/${formatLanFolderStatusBytes(snap.inSyncBytes)} · 需处理 ${snap.needTotalItems} 项/${formatLanFolderStatusBytes(snap.needBytes)}（文件 ${snap.needFiles} · 删除 ${snap.needDeletes}） · 完成度 ${snap.completion}%`);
             if (lanFolderStatusLocalDiffers(snap)) {
-                lines.push(`    - 本机状态与全局不同：本机 ${snap.localFiles} 个/${formatLanFolderStatusBytes(snap.localBytes)}，全局 ${snap.globalFiles} 个/${formatLanFolderStatusBytes(snap.globalBytes)}（参考 Syncthing Android 本地文件夹状态差异提示）`);
+                lines.push(`    - 本机状态与全局不同：本机 ${snap.localFiles} 个/${formatLanFolderStatusBytes(snap.localBytes)}，全局 ${snap.globalFiles} 个/${formatLanFolderStatusBytes(snap.globalBytes)}（参考安卓端本地文件夹状态差异提示）`);
             }
             if (snap.remoteCompletion !== undefined) {
                 lines.push(`    - 对端完成度 ${snap.remoteCompletion}% · 对端还需 ${snap.remoteNeedFiles || 0} 个/${formatLanFolderStatusBytes(snap.remoteNeedBytes || 0)}`);

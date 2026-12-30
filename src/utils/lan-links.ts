@@ -1257,7 +1257,7 @@ export function lanUntrustedLinkConflictForTask(config: any, task: LanUntrustedT
     if (!link || lanTaskAllowedForUntrustedLink(task)) return "";
     const linkName = link.name || link.id;
     const taskName = task.name || task.id || "(未命名任务)";
-    return `连接方式「${linkName}」已标记为不受信任设备（参考 Syncthing DeviceConfiguration.Untrusted）：任务「${taskName}」必须勾选「接收端加密目录」，或填写加密密码并选择「仅推送」`;
+    return `连接方式「${linkName}」已标记为不受信任设备（参考 DeviceConfiguration.Untrusted）：任务「${taskName}」必须勾选「接收端加密目录」，或填写加密密码并选择「仅推送」`;
 }
 
 /**

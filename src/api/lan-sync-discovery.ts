@@ -4421,7 +4421,7 @@ function handleLocalSendAnnouncement(peer: LanPeer, allowProbe = true): boolean 
     setLanDiscoveryAnnouncementSignatureBounded(localSendAnnouncementLogSignatures, peer.deviceId, sig);
     if (signatureChanged) {
         recordLanDiscoveryDebugLog(`[组播] 收到第三方互传设备公告 ${peer.name} ${peer.address}:${peer.port}`);
-        recordLanVerbose("discovery", `收到 LocalSend 设备公告 ${peer.name} ${peer.address}:${peer.port}`, {
+        recordLanVerbose("discovery", `收到 互传协议设备公告 ${peer.name} ${peer.address}:${peer.port}`, {
             version: peer.version || "",
             model: peer.deviceModel || "",
         });
@@ -4522,7 +4522,7 @@ export function observeLocalSendRegisterPeer(probe: {
         if (!prev || prev.address !== peer.address || prev.port !== peer.port || prev.name !== peer.name) {
             recordLanDiscoveryDebugLog(`[探测] 发现第三方互传设备 ${peer.name} ${peer.address}:${peer.port}`);
         }
-        recordLanVerbose("discovery", `HTTP 探测发现 LocalSend 设备 ${peer.name} ${peer.address}:${peer.port}`, {
+        recordLanVerbose("discovery", `HTTP 探测发现 互传协议设备 ${peer.name} ${peer.address}:${peer.port}`, {
             version: peer.version || "",
             model: peer.deviceModel || "",
             tls: tls ? "https" : "http",
@@ -5118,7 +5118,7 @@ function startLocalSendV6Listener(dgram: any): void {
             },
             onError(_sock6, err) {
                 localSendV6Error = String(err?.message || err).slice(0, 200);
-                recordLanVerbose("discovery", `LocalSend IPv6 组播发现监听错误: ${localSendV6Error}`);
+                recordLanVerbose("discovery", `互传协议 IPv6 组播发现监听错误: ${localSendV6Error}`);
             },
             onClose(sock6) {
                 handleLocalSendListenerClosed(sock6, true);
@@ -5127,7 +5127,7 @@ function startLocalSendV6Listener(dgram: any): void {
                 if (localSendSocket6 !== sock6) return;
                 localSendRestartDelayMs = 0;
                 if (meta.reusePortAttempted && !meta.reusePortUsed) {
-                    recordLanVerbose("discovery", `LocalSend IPv6 组播 SO_REUSEPORT 不可用，继续仅用 SO_REUSEADDR: ${meta.fallbackError}`);
+                    recordLanVerbose("discovery", `互传协议 IPv6 组播 SO_REUSEPORT 不可用，继续仅用 SO_REUSEADDR: ${meta.fallbackError}`);
                 }
                 try { sock6.setMulticastTTL(1); } catch { /* 忽略 */ }
                 try { sock6.setMulticastLoopback(true); } catch { /* 忽略 */ }
@@ -5162,7 +5162,7 @@ function startLocalSendV6Listener(dgram: any): void {
                 if (!joined && lastJoinError) localSendV6Error = lastJoinError;
                 localSendV6Joined = joined;
                 localSendV6Ready = true;
-                recordLanVerbose("discovery", `LocalSend IPv6 组播发现已监听 [${LOCALSEND_MULTICAST_GROUP_V6_DEFAULT}]:${LOCALSEND_MULTICAST_PORT}`, {
+                recordLanVerbose("discovery", `互传协议 IPv6 组播发现已监听 [${LOCALSEND_MULTICAST_GROUP_V6_DEFAULT}]:${LOCALSEND_MULTICAST_PORT}`, {
                     joined,
                     interfaces: entries.map(entry => entry.name),
                     reusePort: meta.reusePortUsed,
@@ -5177,7 +5177,7 @@ function startLocalSendV6Listener(dgram: any): void {
         if (dead) {
             try { dead.close(); } catch { /* 忽略 */ }
         }
-        recordLanVerbose("discovery", `LocalSend IPv6 组播发现启动失败: ${localSendV6Error}`);
+        recordLanVerbose("discovery", `互传协议 IPv6 组播发现启动失败: ${localSendV6Error}`);
     }
 }
 
@@ -5206,7 +5206,7 @@ function startLocalSendListener(dgram: any): void {
             },
             onError(_sock, err) {
                 localSendError = String(err?.message || err).slice(0, 200);
-                recordLanVerbose("discovery", `LocalSend 组播发现监听错误: ${localSendError}`);
+                recordLanVerbose("discovery", `互传协议组播发现监听错误: ${localSendError}`);
             },
             onClose(sock) {
                 handleLocalSendListenerClosed(sock, false);
@@ -5215,7 +5215,7 @@ function startLocalSendListener(dgram: any): void {
                 if (localSendSocket !== sock) return;
                 localSendRestartDelayMs = 0;
                 if (meta.reusePortAttempted && !meta.reusePortUsed) {
-                    recordLanVerbose("discovery", `LocalSend 组播 SO_REUSEPORT 不可用，继续仅用 SO_REUSEADDR: ${meta.fallbackError}`);
+                    recordLanVerbose("discovery", `互传协议组播 SO_REUSEPORT 不可用，继续仅用 SO_REUSEADDR: ${meta.fallbackError}`);
                 }
                 try { sock.setMulticastTTL(1); } catch { /* 忽略 */ }
                 try { sock.setMulticastLoopback(true); } catch { /* 忽略 */ }
@@ -5239,7 +5239,7 @@ function startLocalSendListener(dgram: any): void {
                 localSendJoined = joined;
                 localSendReady = true;
                 recordLanDiscoveryDebugLog(`第三方互传组播发现已监听 ${group}:${LOCALSEND_MULTICAST_PORT}（加入 ${joined} 个网卡）`);
-                recordLanVerbose("discovery", `LocalSend 组播发现已监听 ${group}:${LOCALSEND_MULTICAST_PORT}`, {joined, reusePort: meta.reusePortUsed});
+                recordLanVerbose("discovery", `互传协议组播发现已监听 ${group}:${LOCALSEND_MULTICAST_PORT}`, {joined, reusePort: meta.reusePortUsed});
                 scheduleLocalSendAnnouncementBurst();
             },
         });
@@ -5251,7 +5251,7 @@ function startLocalSendListener(dgram: any): void {
             try { dead.close(); } catch { /* 忽略 */ }
         }
         recordLanDiscoveryDebugLog(`第三方互传组播发现启动失败：${localSendError}`);
-        recordLanVerbose("discovery", `LocalSend 组播发现启动失败: ${localSendError}`);
+        recordLanVerbose("discovery", `互传协议组播发现启动失败: ${localSendError}`);
     }
     startLocalSendV6Listener(dgram);
 }

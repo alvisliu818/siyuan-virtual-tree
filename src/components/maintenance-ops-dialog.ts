@@ -550,7 +550,7 @@ export function openMaintenanceOpsDialog(plugin: any, initialTab: MaintenanceOps
                         ${r.sync.length ? r.sync.map((s) => `<tr><td>${esc(s.name)}</td><td><span class="syfe-mops__pill syfe-mops__pill--${s.state === "warn" ? "missing" : s.state === "ok" ? "ok" : "off"}">${esc(syncStateLabel(s.state))}</span></td><td>${esc(formatTime(s.lastSync))}</td><td>${esc(s.detail)}</td></tr>`).join("") : `<tr><td colspan="4">还没有局域网 / OneDrive 同步任务</td></tr>`}
                     </tbody></table>
                 ` : ""}
-                <div class="syfe-mops__section">Syncthing / 第三方同步冲突副本（.sync-conflict-*）</div>
+                <div class="syfe-mops__section">同步冲突副本（.sync-conflict-*）</div>
                 <div class="syfe-mops__hint">递归扫描工作空间 /data 与插件数据目录（默认跳过 assets/history 等），也可填写额外目录（每行或逗号分隔）。清理时按修改时间保留最新版本并写回规范文件，删除其余冲突副本。</div>
                 <div class="syfe-mops__actions">
                     <input class="b3-text-field fn__flex-1" data-role="conflicts-extra" value="${esc(conflictExtraDirs)}" placeholder="额外扫描目录，例如 /data/notebook-id 或 E:/sync/vault" />

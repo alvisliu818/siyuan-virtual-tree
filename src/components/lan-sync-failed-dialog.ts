@@ -72,7 +72,7 @@ export function openLanFailedItemsDialog(plugin: LanFailedDialogPlugin, initialT
                 <svg><use xlink:href="#iconBug"></use></svg>
                 <div>
                     <b>失败项</b>
-                    <p>同步失败的文件会保留在这里（参考 Syncthing Failed Items）：推送、拉取、删除、收尾校验或扫描出错时记录原因与次数，
+                    <p>同步失败的文件会保留在这里（参考 Failed Items）：推送、拉取、删除、收尾校验或扫描出错时记录原因与次数，
                     之后同步成功会自动消失。可以只重试所选路径，或手动移除已经不需要处理的记录。</p>
                 </div>
             </div>
