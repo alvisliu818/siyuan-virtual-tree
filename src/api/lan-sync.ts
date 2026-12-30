@@ -79,7 +79,7 @@ import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile, removeFile, mkdir as createKernelDir} from "./file";
 import {localHttp} from "./search-service";
-import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState, sanitizeLanTempRelPath, withLocalSendErrorMessage} from "./lan-sync-temp";
+import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState, sanitizeLanTempRelPath, withLocalSendErrorMessage, lanTempEntryIsSymlink} from "./lan-sync-temp";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, handleAgentUpgrade, sendAgentProgress, waitAgentWritable, type AgentEntry} from "./lan-sync-agent";
 import {readDaemonInfo} from "../utils/daemon-client";
@@ -13603,6 +13603,27 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
 
         const unknownOk = await resolveLanSendFreeCandidate("a.txt", new Set(), async () => null, () => "b.txt", true);
         add("unknown_with_ok_list_keeps_old_behavior", unknownOk === "a.txt");
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.897 自检：临时传送发送扫描入口与子项符号链接判定（字段与 Dirent 方法）。 */
+export async function lanSyncTempSendSymlink0897ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        add("is_symlink_property_true", lanTempEntryIsSymlink({isSymlink: true}) === true);
+        add("upper_is_symlink_property_true", lanTempEntryIsSymlink({IsSymlink: true}) === true);
+        add("is_symbolic_link_property_true", lanTempEntryIsSymlink({isSymbolicLink: true}) === true);
+        add("dirent_method_true", lanTempEntryIsSymlink({isSymbolicLink: () => true}) === true);
+        add("dirent_method_false", lanTempEntryIsSymlink({isSymbolicLink: () => false, isDirectory: () => true}) === false);
+        add("regular_dirent_not_symlink", lanTempEntryIsSymlink({name: "a.txt", isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false}) === false);
+        add("string_flag_not_truthy", lanTempEntryIsSymlink({isSymlink: "true"}) === false && lanTempEntryIsSymlink({isSymbolicLink: "true"}) === false);
+        add("null_undefined_missing_safe", lanTempEntryIsSymlink(null) === false && lanTempEntryIsSymlink(undefined) === false && lanTempEntryIsSymlink({name: "x"}) === false);
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }

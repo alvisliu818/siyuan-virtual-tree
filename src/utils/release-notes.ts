@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.897",
+        title: "临时传送发送扫描拒绝符号链接入口与子项",
+        body: [
+            "自审问题：临时传送桌面端发送扫描用 stat 跟随根路径，用户直接选中的符号链接/目录联接会按目标识别并发送链接目标或目录外内容；子项虽然因 Dirent 的 isFile/isDirectory 均为 false 被跳过，但缺少显式判定",
+            "实现：lan-sync-temp 新增 lanTempEntryIsSymlink，兼容 isSymlink/IsSymlink 布尔字段、isSymbolicLink 布尔字段与 Dirent 的 isSymbolicLink() 方法；scanTempSendPaths 在 stat 后用 lstat 识别根路径符号链接并抛出「符号链接不支持发送」；walkTempSendDir 循环显式跳过符号链接子项",
+            "测试与范围：新增 lanSyncTempSendSymlink0897ForTest 与 lanSyncTempSendSymlink0897ForTestHook（8 项：小写字段、大写字段、isSymbolicLink 字段、Dirent 方法 true、Dirent 方法 false、普通目录项、字符串不误判、空值与缺失字段安全），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.896",
         title: "局域网主动发送入口拒绝符号链接",
         body: [

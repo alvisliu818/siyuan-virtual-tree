@@ -24161,6 +24161,16 @@ async function hashTempSendEntry(local: TempSendScanEntry, onBytes?: (n: number)
     return await hashLocalFileAsync(fs, local.absPath, local.size, onBytes, local.rel, signal);
 }
 
+/** 0.6.897：判断目录项/lstat 是否为符号链接；兼容 isSymlink/IsSymlink 布尔字段与 Dirent 的 isSymbolicLink() 方法。 */
+export function lanTempEntryIsSymlink(entry: any): boolean {
+    if (!entry) return false;
+    if (entry.isSymlink === true || entry.IsSymlink === true) return true;
+    if (typeof entry.isSymbolicLink === "function") {
+        try { return entry.isSymbolicLink() === true; } catch { return false; }
+    }
+    return entry.isSymbolicLink === true;
+}
+
 async function walkTempSendDir(
     fs: any,
     pathMod: any,
@@ -24179,6 +24189,7 @@ async function walkTempSendDir(
     }
     for (const e of entries) {
         checkAbort(ctx.signal);
+        if (lanTempEntryIsSymlink(e)) continue;
         if (e.name.includes(".syfe-temp-") || e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
         const abs = pathMod.join(dir, e.name);
         const rel = relPrefix ? `${relPrefix}/${e.name}` : e.name;
@@ -24215,6 +24226,10 @@ async function scanTempSendPaths(paths: string[], onProgress?: (p: LanTempSendPr
             throw new Error(`本地路径不存在: ${src}`);
         }
         checkAbort(signal);
+        // 0.6.897：用户直接选中的路径若本身是符号链接/目录联接，入口拒绝，避免发送链接目标或目录外内容
+        let srcLstat: any = null;
+        try { srcLstat = await lanTempLstatAsync(fs, src); } catch { /* stat 已成功时 lstat 失败留给后续文件类型判断 */ }
+        if (lanTempEntryIsSymlink(srcLstat) || lanTempEntryIsSymlink(info.st)) throw new Error(`符号链接不支持发送: ${src}`);
         if (info.st.isDirectory()) {
             const base = pathMod.basename(src);
             await walkTempSendDir(fs, pathMod, src, base, ctx, 0);
