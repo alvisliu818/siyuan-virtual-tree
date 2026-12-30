@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.959",
+        title: "失败项弹窗生命周期与异步写回门控",
+        body: [
+            "自审问题：失败项弹窗缺少销毁包装与加载序号，刷新结果可能被旧请求覆盖；移除记录、重试所选及运行进度在关闭后仍会写状态、重绘并弹提示，搜索防抖定时器回调也未做存活检查",
+            "实现：新增 lanFailedAsyncUiApplies、lanFailedLoadApplies、lanFailedRetryFeedbackAction 与 lanFailedRemoveUiAction；弹窗包装 dialog.destroy 标记关闭、递增序号并清理搜索定时器，renderList 与刷新按存活及最新序号门控，移除记录与重试在后台继续完成数据操作，关闭后仅跳过状态写回、重绘、按钮恢复与结果提示",
+            "行为：弹窗存活时筛选、搜索、单选/全选、移除记录、重试所选及进度显示保持不变；关闭后迟到的刷新、移除结果、重试进度与结果提示均静默；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanFailedDialogLifecycle0959ForTest 与对应 Hook（8 项：存活且最新刷新写回、关闭后刷新不写回、旧刷新不覆盖、关闭后异步 UI 写回跳过、重试无问题提示 info、重试有问题提示 error、关闭后成功失败均静默、移除完成写回仅存活执行），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.958",
         title: "文件夹状态弹窗生命周期与冲突回调门控",
         body: [

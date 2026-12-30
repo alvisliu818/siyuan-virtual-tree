@@ -54,6 +54,46 @@ function entryKey(item: LanSyncFailedItem): string {
 
 const MAX_RENDER = 300;
 
+/** 0.6.959：失败项弹窗存活时允许异步 UI 写回。 */
+export function lanFailedAsyncUiApplies(alive: boolean): boolean {
+    return alive === true;
+}
+
+/** 0.6.959：失败项列表刷新仅允许存活弹窗的最新一次刷新写回。 */
+export function lanFailedLoadApplies(alive: boolean, seq: number, latestSeq: number): boolean {
+    return alive === true && seq === latestSeq;
+}
+
+/** 0.6.959：重试结果提示仅在存活弹窗按是否存在问题提示 info 或 error。 */
+export function lanFailedRetryFeedbackAction(alive: boolean, hasIssues: boolean): {show: boolean; level: "info" | "error" | null} {
+    if (alive !== true) return {show: false, level: null};
+    return {show: true, level: hasIssues === true ? "error" : "info"};
+}
+
+/** 0.6.959：移除失败记录完成后的界面写回仅在存活时执行。 */
+export function lanFailedRemoveUiAction(alive: boolean): {applyUi: boolean} {
+    return {applyUi: alive === true};
+}
+
+/** 测试用：0.6.959 失败项弹窗生命周期与异步写回门控（8 项）。 */
+export function lanFailedDialogLifecycle0959ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const okAlive = lanFailedRetryFeedbackAction(true, false);
+    const errAlive = lanFailedRetryFeedbackAction(true, true);
+    const okClosed = lanFailedRetryFeedbackAction(false, false);
+    const errClosed = lanFailedRetryFeedbackAction(false, true);
+    const checks = [
+        {name: "失败项弹窗存活且为最新刷新时允许写回", pass: lanFailedLoadApplies(true, 2, 2) === true},
+        {name: "失败项弹窗关闭后刷新结果不写回", pass: lanFailedLoadApplies(false, 2, 2) === false},
+        {name: "失败项旧刷新晚到时不覆盖最新结果", pass: lanFailedLoadApplies(true, 1, 2) === false},
+        {name: "失败项弹窗关闭后异步 UI 写回跳过", pass: lanFailedAsyncUiApplies(true) === true && lanFailedAsyncUiApplies(false) === false},
+        {name: "重试完成弹窗存活且无问题时提示 info", pass: okAlive.show === true && okAlive.level === "info"},
+        {name: "重试完成弹窗存活且存在问题时提示 error", pass: errAlive.show === true && errAlive.level === "error"},
+        {name: "重试提示关闭后成功失败均静默", pass: okClosed.show === false && okClosed.level === null && errClosed.show === false && errClosed.level === null},
+        {name: "移除记录完成写回仅在弹窗存活时执行", pass: lanFailedRemoveUiAction(true).applyUi === true && lanFailedRemoveUiAction(false).applyUi === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function openLanFailedItemsDialog(plugin: LanFailedDialogPlugin, initialTaskId?: string, onChanged?: () => void): Dialog {
     let entries: LanSyncFailedItem[] = [];
     let tasks: LanSyncTask[] = [];
@@ -65,6 +105,9 @@ export function openLanFailedItemsDialog(plugin: LanFailedDialogPlugin, initialT
     const selected = new Set<string>();
     let entryIndex = new Map<string, LanSyncFailedItem>();
     let lastVisible: LanSyncFailedItem[] = [];
+    let closed = false;
+    let loadSeq = 0;
+    let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
     const content = `
         <div class="syfe-ignored syfe-failed">
@@ -118,6 +161,16 @@ export function openLanFailedItemsDialog(plugin: LanFailedDialogPlugin, initialT
     const clearListBtn = root.querySelector("#syfe-failed-clear-list") as HTMLButtonElement;
     const removeSelectedBtn = root.querySelector("#syfe-failed-remove-selected") as HTMLButtonElement;
     const retrySelectedBtn = root.querySelector("#syfe-failed-retry-selected") as HTMLButtonElement;
+    const alive = (): boolean => !closed && !!dialog.element?.isConnected;
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
+        loadSeq++;
+        clearTimeout(searchTimer);
+        searchTimer = undefined;
+        originalDestroy();
+    };
 
     const taskById = (id: string): LanSyncTask | undefined => tasks.find(t => t.id === id);
     const taskNameOf = (id: string): string => taskById(id)?.name || id;
@@ -166,6 +219,7 @@ export function openLanFailedItemsDialog(plugin: LanFailedDialogPlugin, initialT
     };
 
     const renderList = (): void => {
+        if (!lanFailedAsyncUiApplies(alive())) return;
         const vis = visibleEntries();
         lastVisible = vis;
         summaryEl.textContent = entries.length
@@ -218,8 +272,12 @@ export function openLanFailedItemsDialog(plugin: LanFailedDialogPlugin, initialT
     };
 
     const refresh = async (keepStatus = false): Promise<void> => {
+        if (!lanFailedAsyncUiApplies(alive())) return;
+        const seq = ++loadSeq;
         tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
-        entries = await listLanFailedItems(plugin as any);
+        const nextEntries = await listLanFailedItems(plugin as any);
+        if (!lanFailedLoadApplies(alive(), seq, loadSeq)) return;
+        entries = nextEntries;
         entryIndex = new Map(entries.map(item => [entryKey(item), item]));
         const valid = new Set(entryIndex.keys());
         for (const k of Array.from(selected)) if (!valid.has(k)) selected.delete(k);
@@ -249,17 +307,19 @@ export function openLanFailedItemsDialog(plugin: LanFailedDialogPlugin, initialT
             for (const [taskId, paths] of byTask) {
                 removed += await clearLanFailedItems(plugin as any, taskId, paths);
             }
+            onChanged?.();
+            if (!lanFailedRemoveUiAction(alive()).applyUi) return;
             status = `已移除 ${removed} 条失败记录（不删除任何文件）。`;
             statusError = false;
-            onChanged?.();
             await refresh(true);
         } catch (e) {
+            if (!lanFailedRemoveUiAction(alive()).applyUi) return;
             status = `移除失败记录失败：${(e as Error)?.message || e}`;
             statusError = true;
             renderList();
         } finally {
             busy = false;
-            renderList();
+            if (lanFailedAsyncUiApplies(alive())) renderList();
         }
     };
 
@@ -285,6 +345,7 @@ export function openLanFailedItemsDialog(plugin: LanFailedDialogPlugin, initialT
             runnable.push({task, list});
         }
         if (!runnable.length) {
+            if (!lanFailedAsyncUiApplies(alive())) return;
             status = problems.join("；") || "没有可重试的任务";
             statusError = true;
             renderList();
@@ -302,10 +363,13 @@ export function openLanFailedItemsDialog(plugin: LanFailedDialogPlugin, initialT
         try {
             for (const {task, list} of runnable) {
                 const paths = list.map(item => item.path);
-                status = `正在重试「${task.name || task.id}」${paths.length} 个路径…`;
-                renderList();
+                if (lanFailedAsyncUiApplies(alive())) {
+                    status = `正在重试「${task.name || task.id}」${paths.length} 个路径…`;
+                    renderList();
+                }
                 try {
                     const report = await runLanSync(plugin as any, task, false, msg => {
+                        if (!lanFailedAsyncUiApplies(alive())) return;
                         status = `「${task.name || task.id}」：${msg}`;
                         statusEl.textContent = status;
                     }, {
@@ -340,16 +404,21 @@ export function openLanFailedItemsDialog(plugin: LanFailedDialogPlugin, initialT
             }
             if (remaining) statusError = true;
             status = parts.join("；") + "。";
-            renderList();
-            showMessage(status, statusError ? 5000 : 3000, statusError ? "error" : "info");
+            if (lanFailedAsyncUiApplies(alive())) {
+                renderList();
+                const feedback = lanFailedRetryFeedbackAction(alive(), statusError);
+                if (feedback.show) showMessage(status, statusError ? 5000 : 3000, feedback.level || "info");
+            }
         } catch (e) {
-            status = `重试失败：${(e as Error)?.message || e}`;
-            statusError = true;
-            renderList();
-            showMessage(status, 4500, "error");
+            if (lanFailedAsyncUiApplies(alive())) {
+                status = `重试失败：${(e as Error)?.message || e}`;
+                statusError = true;
+                renderList();
+                showMessage(status, 4500, "error");
+            }
         } finally {
             busy = false;
-            renderList();
+            if (lanFailedAsyncUiApplies(alive())) renderList();
         }
     };
 
@@ -369,10 +438,11 @@ export function openLanFailedItemsDialog(plugin: LanFailedDialogPlugin, initialT
         statusError = false;
         renderList();
     });
-    let searchTimer: ReturnType<typeof setTimeout> | undefined;
     searchInput.addEventListener("input", () => {
         clearTimeout(searchTimer);
         searchTimer = setTimeout(() => {
+            searchTimer = undefined;
+            if (!lanFailedAsyncUiApplies(alive())) return;
             search = searchInput.value;
             renderList();
         }, 120);
@@ -418,7 +488,10 @@ export function openLanFailedItemsDialog(plugin: LanFailedDialogPlugin, initialT
         }
     });
 
-    dialog.element.addEventListener("close", () => clearTimeout(searchTimer));
+    dialog.element.addEventListener("close", () => {
+        clearTimeout(searchTimer);
+        searchTimer = undefined;
+    });
     void refresh();
     return attachDialogHost(plugin, dialog, "lanFailedItems", "失败项");
 }
