@@ -1776,7 +1776,8 @@ export function openLanSyncDialog(plugin: any): Dialog {
             if (syncing) return;
             // 先把编辑器内容落盘，再带着当前任务 id 打开标记管理面板
             await saveCurrent(true);
-            openLanIgnoredDeletesDialog(plugin as any, currentId || undefined);
+            const follow = lanSyncMainAsyncFollowupAction(mainClosed, true);
+            if (follow.openDialog) openLanIgnoredDeletesDialog(plugin as any, currentId || undefined);
         })();
     });
     q("#syfe-ls-conn-qr").addEventListener("click", () => {
@@ -1791,6 +1792,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         void (async () => {
             try {
                 const text = await pickAndDecodeLanQrImage();
+                if (!lanSyncMainUiApplies(mainClosed)) return;
                 if (!text) return;
                 const parsed = parseLanScannedQrPayload(text, plugin as any);
                 if (!parsed) {
@@ -1813,6 +1815,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                 if (parsed.peerName) statusEl.textContent = `已从二维码填入地址（${parsed.peerName}）`;
                 showMessage("已识别二维码并填入连接信息", 2500, "info");
             } catch (e) {
+                if (!lanSyncMainUiApplies(mainClosed)) return;
                 showMessage(`识图失败：${(e as Error)?.message || e}`, 3500, "error");
             }
         })();
@@ -1835,17 +1838,23 @@ export function openLanSyncDialog(plugin: any): Dialog {
                 const t = cur();
                 if (!t) throw new Error("请先保存一个局域网任务");
                 const res = await lanUpdatePluginFromPeer(plugin, t.id);
-                const from = res.previousVersion ? `${res.previousVersion} → ` : "";
-                statusEl.textContent = `插件更新完成：${from}${res.version || "新版本"}（思源将自动重载插件）`;
-                setReport(null, `已从对端更新插件：${from}${res.version || "新版本"}`);
-                showMessage(`插件已更新：${from}${res.version || "新版本"}`, 5000, "info");
+                const follow = lanSyncMainAsyncFollowupAction(mainClosed, true);
+                if (follow.applyUi) {
+                    const from = res.previousVersion ? `${res.previousVersion} → ` : "";
+                    statusEl.textContent = `插件更新完成：${from}${res.version || "新版本"}（思源将自动重载插件）`;
+                    setReport(null, `已从对端更新插件：${from}${res.version || "新版本"}`);
+                    if (follow.showToast) showMessage(`插件已更新：${from}${res.version || "新版本"}`, 5000, "info");
+                }
             } catch (e) {
-                statusEl.textContent = "";
                 const msg = (e as Error)?.message || String(e);
-                setReport(null, `更新插件失败: ${msg}`);
-                showMessage(`更新插件失败：${msg}`, 5000, "error");
+                const follow = lanSyncMainAsyncFollowupAction(mainClosed, false);
+                if (follow.applyUi) {
+                    statusEl.textContent = "";
+                    setReport(null, `更新插件失败: ${msg}`);
+                    if (follow.errorToast) showMessage(`更新插件失败：${msg}`, 5000, "error");
+                }
             } finally {
-                btn.disabled = false;
+                if (lanSyncMainUiApplies(mainClosed)) btn.disabled = false;
             }
         })();
     });
@@ -1863,7 +1872,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         }
         const discoveryCfg = getLanDiscoverySettings(plugin);
         if (!discoveryCfg.enabled) {
-            showMessage("局域网设备发现已关闭，请在设置 → 局域网同步中开启", 3200, "info");
+            if (lanSyncMainUiApplies(mainClosed)) showMessage("局域网设备发现已关闭，请在设置 → 局域网同步中开启", 3200, "info");
             return;
         }
         startLanDiscovery(plugin);
@@ -1872,6 +1881,10 @@ export function openLanSyncDialog(plugin: any): Dialog {
         scanStateEl.textContent = `扫描中…(${discoveryCfg.port})`;
         renderPeers();
         peerTimer = setInterval(() => {
+            if (!lanSyncMainUiApplies(mainClosed)) {
+                stopPeerTimer();
+                return;
+            }
             left -= 1;
             renderPeers();
             if (left <= 0) {
@@ -1960,6 +1973,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
     q("#syfe-ls-force-mode").addEventListener("change", (e: Event) => {
         const select = e.target as HTMLSelectElement;
         void setLanSyncForceMode(plugin as any, select.value).then(mode => {
+            if (!lanSyncMainUiApplies(mainClosed)) return;
             select.value = mode;
             showMessage(mode === "force-start" ? "已全局强制启动自动同步（忽略运行条件；手动同步不受影响）"
                 : mode === "force-stop" ? "已全局强制停止自动同步（手动「立即同步」仍可运行）"
@@ -2002,6 +2016,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         if (select.value !== "__new__") return;
         void (async () => {
             const result = await createSyncProfileInteractive(plugin, syncProfiles.profiles, syncProfiles.defaultId);
+            if (!lanSyncMainUiApplies(mainClosed)) return;
             syncProfiles = {profiles: result.profiles, defaultId: result.defaultId};
             fillSyncProfileSelect(select, syncProfiles.profiles, result.created?.id || syncProfiles.defaultId);
         })();
@@ -2009,6 +2024,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
     q("#syfe-ls-scope-new").addEventListener("click", () => {
         void (async () => {
             const result = await createSyncProfileInteractive(plugin, syncProfiles.profiles, syncProfiles.defaultId);
+            if (!lanSyncMainUiApplies(mainClosed)) return;
             syncProfiles = {profiles: result.profiles, defaultId: result.defaultId};
             const select = q("#syfe-ls-scope-profile") as HTMLSelectElement;
             fillSyncProfileSelect(select, syncProfiles.profiles, result.created?.id || syncProfiles.defaultId);
@@ -2020,6 +2036,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             const profile = syncProfiles.profiles.find(item => item.id === select.value);
             if (!profile) return;
             syncProfiles = await editSyncProfileInteractive(plugin, syncProfiles.profiles, syncProfiles.defaultId, profile);
+            if (!lanSyncMainUiApplies(mainClosed)) return;
             fillSyncProfileSelect(select, syncProfiles.profiles, profile.id);
         })();
     });
@@ -2028,7 +2045,8 @@ export function openLanSyncDialog(plugin: any): Dialog {
         void (async () => {
             await saveCurrent(true);
             const t = cur();
-            if (t) openLanSyncVersionsDialog(plugin, t);
+            const follow = lanSyncMainAsyncFollowupAction(mainClosed, true);
+            if (t && follow.openDialog) openLanSyncVersionsDialog(plugin, t);
         })();
     });
     q("#syfe-ls-save").addEventListener("click", () => void saveCurrent());
@@ -2056,9 +2074,10 @@ export function openLanSyncDialog(plugin: any): Dialog {
                 throw e;
             }
             if (!lanTaskEditPingStillApplies(req, currentReq())) {
-                if (currentId === t.id) statusEl.textContent = "连接信息已修改，请重新测试连接";
+                if (currentId === t.id && lanSyncMainUiApplies(mainClosed)) statusEl.textContent = "连接信息已修改，请重新测试连接";
                 return;
             }
+            if (!lanSyncMainUiApplies(mainClosed)) return;
             const wantedAgent = t.remoteRootId.startsWith("agent:");
             const agentRoots = ping.roots.filter(r => r.id.startsWith("agent:"));
             // 任务指向设备隧道时只列设备根。否则手机掉线时会把桌面自己的
@@ -2083,11 +2102,11 @@ export function openLanSyncDialog(plugin: any): Dialog {
             if (exact) {
                 remoteRootSel.value = exact.id;
                 await saveCurrent();
-                statusEl.textContent = `连接成功,已确认共享根 ${exact.id}`;
+                if (lanSyncMainUiApplies(mainClosed)) statusEl.textContent = `连接成功,已确认共享根 ${exact.id}`;
             } else if (candidates.length === 1) {
                 remoteRootSel.value = candidates[0].id;
                 await saveCurrent();
-                statusEl.textContent = `连接成功,已切换到共享根 ${candidates[0].id}`;
+                if (lanSyncMainUiApplies(mainClosed)) statusEl.textContent = `连接成功,已切换到共享根 ${candidates[0].id}`;
             } else if (candidates.length > 1) {
                 statusEl.textContent = `发现 ${candidates.length} 个共享根,请选择后保存`;
             } else {
@@ -2106,8 +2125,9 @@ export function openLanSyncDialog(plugin: any): Dialog {
         confirm("重置同步基线", `清空任务「${t.name || t.id}」的基线?下次同步会重新比对并建立新基线,不会删除任何文件。`, () => {
             void (async () => {
                 await clearSyncBaseline(plugin, t.id);
-                statusEl.textContent = "基线已清空;下次预览/同步会重新建立基线";
-                showMessage("同步基线已重置", 2500, "info");
+                const follow = lanSyncMainAsyncFollowupAction(mainClosed, true);
+                if (follow.applyUi) statusEl.textContent = "基线已清空;下次预览/同步会重新建立基线";
+                if (follow.showToast) showMessage("同步基线已重置", 2500, "info");
             })();
         });
     });
@@ -2350,6 +2370,32 @@ export function lanSyncMainDialogLifecycle0969ForTest(): {ok: boolean; checks: A
         {name: "任务操作失败且存活时写回失败报告", pass: failAlive.applyUi === true && failAlive.failureReport === true},
         {name: "任务操作关闭后成功或失败均不写回", pass: okClosed.applyUi === false && okClosed.failureReport === false && failClosed.applyUi === false && failClosed.failureReport === false},
         {name: "主弹窗销毁清理幂等且仅首次销毁", pass: firstDestroy.cleanup === true && firstDestroy.destroy === true && secondDestroy.cleanup === false && secondDestroy.destroy === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.970：同步主弹窗异步后续动作（提示、错误、打开后续弹窗）仅在未关闭时执行。 */
+export function lanSyncMainAsyncFollowupAction(closed: boolean, ok: boolean): {applyUi: boolean; showToast: boolean; errorToast: boolean; openDialog: boolean} {
+    const live = closed !== true;
+    const success = live && ok === true;
+    return {applyUi: live, showToast: success, errorToast: live && ok !== true, openDialog: success};
+}
+
+/** 测试用：0.6.970 同步主弹窗异步入口提示与后续弹窗门控（8 项）。 */
+export function lanSyncMainAsyncFollowup0970ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const okAlive = lanSyncMainAsyncFollowupAction(false, true);
+    const failAlive = lanSyncMainAsyncFollowupAction(false, false);
+    const okClosed = lanSyncMainAsyncFollowupAction(true, true);
+    const failClosed = lanSyncMainAsyncFollowupAction(true, false);
+    const checks = [
+        {name: "主弹窗未关闭时允许异步后续写回", pass: okAlive.applyUi === true && failAlive.applyUi === true},
+        {name: "主弹窗关闭后禁止异步后续写回", pass: okClosed.applyUi === false && failClosed.applyUi === false},
+        {name: "存活且成功时显示成功提示", pass: okAlive.showToast === true && okAlive.errorToast === false},
+        {name: "存活且成功时允许打开后续弹窗", pass: okAlive.openDialog === true},
+        {name: "存活且失败时显示错误提示", pass: failAlive.errorToast === true && failAlive.showToast === false},
+        {name: "存活且失败时不打开后续弹窗", pass: failAlive.openDialog === false},
+        {name: "关闭后成功不显示提示也不打开后续弹窗", pass: okClosed.showToast === false && okClosed.errorToast === false && okClosed.openDialog === false},
+        {name: "关闭后失败不显示错误提示且不写回", pass: failClosed.showToast === false && failClosed.errorToast === false && failClosed.openDialog === false && lanSyncMainUiApplies(true) === false},
     ];
     return {ok: checks.every(c => c.pass), checks};
 }
