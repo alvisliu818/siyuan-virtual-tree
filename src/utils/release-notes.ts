@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.931",
+        title: "关闭临时接收或互传兼容时取消共享下载扫描",
+        body: [
+            "自审问题：关闭「允许附近设备临时发送文件到本机」或「第三方局域网互传客户端兼容」时只停止已经生效的共享下载，不取消正在进行的共享下载扫描；扫描若在关闭后完成仍会建立共享并发布下载，造成关闭功能后仍暴露共享文件",
+            "实现：新增导出 lanTempShareFeatureDisable(scanActive, shareActive, feature) 统一计算关闭临时接收/关闭第三方互传兼容时对扫描与共享的处理计划及提示文案；临时收发对话框在关闭临时接收和关闭互传兼容的设置变更分支中对进行中的共享扫描立即 abort 并标记变更原因，已生效共享继续停止并刷新局域网发现",
+            "行为：关闭功能时扫描进行中立即取消旧扫描且不发布共享、最终提示明确说明已取消扫描；已生效共享照常停止；空闲关闭无额外动作；成功路径保持原提示文案；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanSyncShareFeatureDisable0931ForTest 与对应 Hook（8 项：关闭临时接收仅扫描计划、仅共享计划、两者并存计划、关闭互传兼容仅扫描计划、仅共享计划、两者并存计划、空闲无动作、非法输入无动作），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.930",
         title: "同步对话框销毁时作废任务测试连接",
         body: [

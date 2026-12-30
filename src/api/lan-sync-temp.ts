@@ -24090,6 +24090,68 @@ export async function lanSyncDownloadCancel0928ForTest(): Promise<{ok: boolean; 
     return {ok: checks.every(c => c.pass), checks};
 }
 
+export interface LanTempShareFeatureDisable {
+    cancelScan: boolean;
+    stopShare: boolean;
+    message: string;
+}
+
+/**
+ * 0.6.931 关闭临时接收或第三方互传兼容时，对共享下载扫描与已生效共享给出统一处理计划：
+ * 扫描进行中也必须立即取消，避免关闭功能后旧扫描仍完成并发布共享。
+ */
+export function lanTempShareFeatureDisable(
+    scanActive: boolean,
+    shareActive: boolean,
+    feature: "receive" | "compat",
+): LanTempShareFeatureDisable {
+    const cancelScan = scanActive === true;
+    const stopShare = shareActive === true;
+    if (!cancelScan && !stopShare) return {cancelScan: false, stopShare: false, message: ""};
+    const prefix = feature === "compat" ? "已关闭第三方互传兼容" : "已关闭临时接收";
+    const scanMsg = cancelScan ? "已取消共享下载扫描" : "";
+    const shareMsg = stopShare ? "已停止共享下载" : "";
+    const tail = scanMsg && shareMsg ? "，已取消共享下载扫描并停止共享下载" : `，${scanMsg || shareMsg}`;
+    return {cancelScan, stopShare, message: prefix + tail};
+}
+
+/** 0.6.931 自检：关闭临时接收/第三方互传兼容时取消共享下载扫描与停止共享的处理计划。 */
+export function lanSyncShareFeatureDisable0931ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const rScan = lanTempShareFeatureDisable(true, false, "receive");
+        const rShare = lanTempShareFeatureDisable(false, true, "receive");
+        const rBoth = lanTempShareFeatureDisable(true, true, "receive");
+        const cScan = lanTempShareFeatureDisable(true, false, "compat");
+        const cShare = lanTempShareFeatureDisable(false, true, "compat");
+        const cBoth = lanTempShareFeatureDisable(true, true, "compat");
+        const idle = lanTempShareFeatureDisable(false, false, "receive");
+        const invalid = lanTempShareFeatureDisable("true" as any, 1 as any, "receive");
+        add("receive_scan_only_plan",
+            rScan.cancelScan === true && rScan.stopShare === false && rScan.message === "已关闭临时接收，已取消共享下载扫描", rScan);
+        add("receive_share_only_plan",
+            rShare.cancelScan === false && rShare.stopShare === true && rShare.message === "已关闭临时接收，已停止共享下载", rShare);
+        add("receive_both_plan",
+            rBoth.cancelScan === true && rBoth.stopShare === true && rBoth.message === "已关闭临时接收，已取消共享下载扫描并停止共享下载", rBoth);
+        add("compat_scan_only_plan",
+            cScan.cancelScan === true && cScan.stopShare === false && cScan.message === "已关闭第三方互传兼容，已取消共享下载扫描", cScan);
+        add("compat_share_only_plan",
+            cShare.cancelScan === false && cShare.stopShare === true && cShare.message === "已关闭第三方互传兼容，已停止共享下载", cShare);
+        add("compat_both_plan",
+            cBoth.cancelScan === true && cBoth.stopShare === true && cBoth.message === "已关闭第三方互传兼容，已取消共享下载扫描并停止共享下载", cBoth);
+        add("idle_noop_plan",
+            idle.cancelScan === false && idle.stopShare === false && idle.message === "", idle);
+        add("invalid_inputs_noop_plan",
+            invalid.cancelScan === false && invalid.stopShare === false && invalid.message === "", invalid);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.927 自检：共享下载进行中文件列表变化时取消扫描/停止共享的处理计划。 */
 export function lanSyncShareSelectionAbort0927ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];

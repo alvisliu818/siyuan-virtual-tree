@@ -97,6 +97,7 @@ import {
     createLanTempScanSlot,
     lanTempConnectStillApplies,
     lanTempDownloadStillApplies,
+    lanTempShareFeatureDisable,
     lanTempShareSelectionChange,
     startLanLocalSendStagedScan,
     setLanTempPendingDestinationAsync,
@@ -3865,6 +3866,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
 
     recvEnabled.addEventListener("change", async () => {
         const want = recvEnabled.checked;
+        let shareDisableMsg = "";
         recvEnabled.disabled = true;
         try {
             if (want) {
@@ -3879,7 +3881,16 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             } else {
                 plugin.config.lanTempReceiveEnabled = false;
                 cancelActiveLanTempTransfers(plugin as any, "接收方已关闭临时接收");
-                if (isLanTempDownloadShareActive()) stopLanTempDownloadShare();
+                // 0.6.931：关闭临时接收时，共享下载扫描同样立即取消，避免关闭后旧扫描完成仍发布共享。
+                const disablePlan = lanTempShareFeatureDisable(!!shareScanAbort, isLanTempDownloadShareActive(), "receive");
+                if (disablePlan.cancelScan && shareScanAbort) {
+                    shareScanPathChanged = true;
+                    shareScanMessage = "正在取消扫描…";
+                    try { shareScanAbort.abort(); } catch { /* 忽略 */ }
+                }
+                if (disablePlan.stopShare) stopLanTempDownloadShare();
+                shareDisableMsg = disablePlan.message;
+                if (disablePlan.cancelScan) renderShareControls();
             }
             await saveConfig(plugin as any, plugin.config);
             refreshLanDiscovery();
@@ -3896,7 +3907,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 }
                 showMessage(isMobileFrontend() ? "已开启临时接收（通过已连接的电脑端转发）" : "已开启临时接收，正在局域网广播本机", 2500, "info");
             } else {
-                showMessage("已关闭临时接收", 2000, "info");
+                showMessage(shareDisableMsg || "已关闭临时接收", 2000, "info");
             }
         } catch (e) {
             plugin.config.lanTempReceiveEnabled = !want;
@@ -3956,13 +3967,22 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     });
     localSendCompat.addEventListener("change", async () => {
         plugin.config.lanTempLocalSendCompat = localSendCompat.checked;
-        if (!localSendCompat.checked && isLanTempDownloadShareActive()) {
-            stopLanTempDownloadShare();
-            renderShareControls();
+        let shareDisableMsg = "";
+        if (!localSendCompat.checked) {
+            // 0.6.931：关闭第三方互传兼容时，进行中的共享下载扫描也要立即取消，避免关闭后仍发布共享。
+            const disablePlan = lanTempShareFeatureDisable(!!shareScanAbort, isLanTempDownloadShareActive(), "compat");
+            if (disablePlan.cancelScan && shareScanAbort) {
+                shareScanPathChanged = true;
+                shareScanMessage = "正在取消扫描…";
+                try { shareScanAbort.abort(); } catch { /* 忽略 */ }
+            }
+            if (disablePlan.stopShare) stopLanTempDownloadShare();
+            shareDisableMsg = disablePlan.message;
+            if (disablePlan.cancelScan || disablePlan.stopShare) renderShareControls();
         }
         await saveConfig(plugin as any, plugin.config);
         refreshLanDiscovery();
-        showMessage(localSendCompat.checked ? "已开启第三方局域网互传客户端兼容（v2 HTTP/HTTPS 协议）：可组播发现并互相收发" : "已关闭第三方局域网互传客户端兼容（v2 HTTP/HTTPS 协议）", 3200, "info");
+        showMessage(localSendCompat.checked ? "已开启第三方局域网互传客户端兼容（v2 HTTP/HTTPS 协议）：可组播发现并互相收发" : (shareDisableMsg || "已关闭第三方局域网互传客户端兼容（v2 HTTP/HTTPS 协议）"), 3200, "info");
     });
     webShare.addEventListener("change", async () => {
         const want = webShare.checked;
