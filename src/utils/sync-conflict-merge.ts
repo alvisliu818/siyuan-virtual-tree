@@ -21,6 +21,8 @@ export interface ConflictMergeModel {
     remoteTotalLines: number;
     /** 原文件换行符风格；合并保存时按此恢复，缺省按 LF 处理。 */
     eol?: ConflictMergeEol;
+    /** 原文件是否带 UTF-8 BOM（\uFEFF）；合并保存时按此恢复，缺省不加 BOM。 */
+    bom?: boolean;
 }
 
 export interface ConflictCopyPair {
@@ -32,7 +34,11 @@ export interface ConflictCopyPair {
 const MERGE_TEXT_EXT_RE = /\.(md|markdown|txt|json|jsonc|json5|csv|tsv|yaml|yml|xml|html|htm|css|scss|less|js|mjs|cjs|jsx|ts|tsx|py|java|go|rs|c|h|cpp|hpp|cs|sh|bat|ps1|sql|toml|ini|conf|log)$/i;
 
 function normalizeText(text: string): string {
-    return String(text ?? "").replace(/\r\n?/g, "\n");
+    return String(text ?? "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+}
+
+function hasUtf8BomText(text: string): boolean {
+    return String(text ?? "").charCodeAt(0) === 0xFEFF;
 }
 
 function detectConflictMergeEol(text: string): ConflictMergeEol | "" {
@@ -221,9 +227,12 @@ export function buildConflictMergeModel(
     remoteText: string,
     maxTotalLines = 4000,
 ): ConflictMergeModel {
-    const local = normalizeText(localText);
-    const remote = normalizeText(remoteText);
-    const eol = detectConflictMergeEol(localText) || detectConflictMergeEol(remoteText) || "\n";
+    const localRaw = String(localText ?? "");
+    const remoteRaw = String(remoteText ?? "");
+    const local = normalizeText(localRaw);
+    const remote = normalizeText(remoteRaw);
+    const eol = detectConflictMergeEol(localRaw) || detectConflictMergeEol(remoteRaw) || "\n";
+    const bom = hasUtf8BomText(localRaw) || (localRaw.length === 0 && hasUtf8BomText(remoteRaw));
     const localLines = local.split("\n");
     const remoteLines = remote.split("\n");
     if (localLines.length + remoteLines.length > maxTotalLines) {
@@ -234,6 +243,7 @@ export function buildConflictMergeModel(
             localTotalLines: localLines.length,
             remoteTotalLines: remoteLines.length,
             eol,
+            bom,
         };
     }
     const ops = diffLines(localLines, remoteLines);
@@ -274,6 +284,7 @@ export function buildConflictMergeModel(
         localTotalLines: localLines.length,
         remoteTotalLines: remoteLines.length,
         eol,
+        bom,
     };
 }
 
@@ -297,7 +308,8 @@ export function mergeConflictModel(
         }
     }
     const eol = model.eol === "\r\n" ? "\r\n" : "\n";
-    return out.join(eol);
+    const merged = out.join(eol);
+    return model.bom === true ? `\uFEFF${merged.replace(/^\uFEFF/, "")}` : merged;
 }
 
 /** 冲突块当前选择统计：仅 "remote" 视为选副本，其余（含缺省/非法值）按本地处理。 */

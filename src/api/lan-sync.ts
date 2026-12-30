@@ -11914,6 +11914,74 @@ export function lanSyncConflictEol0859ForTest(): {ok: boolean; checks: Array<{na
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.860 自检：冲突文本合并识别并保留原文件 UTF-8 BOM。 */
+export function lanSyncConflictBom0860ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const choicesRemote = (m: any) => m.hunks.map((h: any) => h.type === "change" ? "remote" : "local");
+    const choicesLocal = (m: any) => m.hunks.map(() => "local");
+    const hasBom = (s: string): boolean => s.charCodeAt(0) === 0xFEFF;
+    try {
+        const mBom = buildConflictMergeModel("\uFEFFa\r\nb\r\n", "a\r\nB\r\n");
+        add("build_model_strips_bom_and_records_flag",
+            mBom.bom === true && mBom.eol === "\r\n"
+            && mBom.hunks.every((h: any) => [...h.left, ...h.right].every((line: any) => !String(line).includes("\uFEFF"))),
+            {bom: mBom.bom, eol: mBom.eol});
+
+        const mPlain = buildConflictMergeModel("a\nb\n", "a\nB\n");
+        add("build_model_defaults_bom_false",
+            mPlain.bom === false && mPlain.eol === "\n", {bom: mPlain.bom});
+
+        const mRemoteBom = buildConflictMergeModel("a\nb\n", "\uFEFFa\nB\n");
+        const mergedRemoteBom = mergeConflictModel(mRemoteBom, choicesRemote(mRemoteBom));
+        add("build_model_prefers_local_bom_state",
+            mRemoteBom.bom === false && mergedRemoteBom === "a\nB\n" && !hasBom(mergedRemoteBom),
+            {bom: mRemoteBom.bom, merged: JSON.stringify(mergedRemoteBom)});
+
+        const mEmptyLocal = buildConflictMergeModel("", "\uFEFFabc");
+        const mergedEmptyLocal = mergeConflictModel(mEmptyLocal, choicesRemote(mEmptyLocal));
+        add("build_model_bom_falls_back_to_remote_when_local_empty",
+            mEmptyLocal.bom === true && mergedEmptyLocal === "\uFEFFabc",
+            {bom: mEmptyLocal.bom, merged: JSON.stringify(mergedEmptyLocal)});
+
+        const mergedRemote = mergeConflictModel(mBom, choicesRemote(mBom));
+        add("merge_restores_bom_when_remote_chosen",
+            mergedRemote === "\uFEFFa\r\nB\r\n" && hasBom(mergedRemote)
+            && !/(^|[^\r])\n/.test(mergedRemote.slice(1)),
+            {merged: JSON.stringify(mergedRemote)});
+
+        const mergedLocal = mergeConflictModel(mBom, choicesLocal(mBom));
+        add("merge_restores_bom_when_local_chosen",
+            mergedLocal === "\uFEFFa\r\nb\r\n" && hasBom(mergedLocal),
+            {merged: JSON.stringify(mergedLocal)});
+
+        const mergedPlain = mergeConflictModel(mPlain, choicesRemote(mPlain));
+        add("merge_no_bom_does_not_add_bom",
+            mergedPlain === "a\nB\n" && !hasBom(mergedPlain),
+            {merged: JSON.stringify(mergedPlain)});
+
+        const truncated = buildConflictMergeModel("\uFEFFa\r\nb\r\n", "a\r\nB\r\n", 1);
+        const manualNoBom = mergeConflictModel({
+            hunks: [{type: "same", left: ["a"], right: ["a"]}, {type: "change", left: ["b"], right: ["B"]}],
+            truncated: false, changeCount: 1, localTotalLines: 2, remoteTotalLines: 2,
+        } as any, ["local", "remote"]);
+        const manualBom = mergeConflictModel({
+            hunks: [{type: "same", left: ["a"], right: ["a"]}, {type: "change", left: ["b"], right: ["B"]}],
+            truncated: false, changeCount: 1, localTotalLines: 2, remoteTotalLines: 2, bom: true,
+        } as any, ["local", "remote"]);
+        add("truncated_keeps_bom_and_manual_model_defaults_no_bom",
+            truncated.truncated === true && truncated.bom === true && truncated.eol === "\r\n"
+            && manualNoBom === "a\nB" && !hasBom(manualNoBom)
+            && manualBom === "\uFEFFa\nB" && hasBom(manualBom),
+            {truncatedBom: truncated.bom, manualNoBom: JSON.stringify(manualNoBom), manualBom: JSON.stringify(manualBom)});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();

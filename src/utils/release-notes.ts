@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.860",
+        title: "局域网同步冲突文本合并保留 UTF-8 BOM",
+        body: [
+            "自审问题：冲突文本合并按行归一化时会把行首的 UTF-8 BOM（\\uFEFF）当作普通字符处理，选择冲突副本覆盖首处差异时 BOM 会被静默丢弃，而本地带 BOM、副本不带 BOM 的冲突也可能产生看似相同却字节不一致的结果",
+            "实现：ConflictMergeModel 新增 bom（boolean）；buildConflictMergeModel 在归一化时剥离行首 BOM，并按本地原文件优先记录 BOM 状态（本地为空文本时回退参考冲突副本），截断模型同样保留 bom；mergeConflictModel 按模型 bom 在合并结果最前端恢复单个 BOM，缺省或旧/手工模型不添加 BOM，避免重复写入",
+            "测试与范围：新增 lanSyncConflictBom0860ForTest 与 lanSyncConflictBom0860ForTestHook（8 项：模型剥离 BOM 并记录标记、默认不启用 BOM、本地无 BOM 时不被副本 BOM 影响、本地空文本回退副本 BOM、选择副本仍保留 BOM、选择本地保留 BOM 与 CRLF、无 BOM 模型选择副本不添加 BOM、截断模型保留 BOM 且手工模型默认不加 BOM），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.859",
         title: "局域网同步冲突文本合并保留换行符风格",
         body: [
