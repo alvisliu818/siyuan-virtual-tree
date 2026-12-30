@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.904",
+        title: "发送对话框连接失败或改动目标时清空旧共享根",
+        body: [
+            "自审问题：发送对话框测试连接失败、清空共享根或粘贴不含共享根的连接串后，共享根下拉框仍保留上一次连接成功设备的旧 rootId；用户改填另一台设备地址直接点开始发送时可能沿用旧共享根甚至发到错误位置",
+            "实现：新增导出 lanSendRootPlaceholderText 与 resetLanSendRootSelect，把共享根下拉框重置为仅含空值占位项的状态；地址或令牌输入变化时提示需重新测试连接，测试连接开始时显示正在测试，失败时显示连接失败，导入不含共享根的连接串时提示先测试连接，成功时仍由对端返回的共享根列表重建选项",
+            "界面：共享根下拉占位文案覆盖五种状态，旧 rootId 被清空后开始发送会按原有校验提示先选择共享根；取消发送提示改为已发送完成的文件与新建文件夹会保留在对端",
+            "测试与范围：新增 lanSyncSendRootReset0904ForTest 与对应 Hook（8 项：初始/失败/改动/导入无根/测试中占位、未知类型回退、纯函数文案、空元素安全），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.903",
         title: "临时传送发送扫描跳过符号链接时上报清单",
         body: [

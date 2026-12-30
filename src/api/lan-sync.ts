@@ -13609,6 +13609,44 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.904 自检：发送对话框共享根下拉框在失败/改地址/导入无根连接串时清空旧设备 rootId。 */
+export async function lanSyncSendRootReset0904ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const doc = (globalThis as any).document;
+        if (!doc || typeof doc.createElement !== "function") throw new Error("document unavailable");
+        const makeStale = (): HTMLSelectElement => {
+            const sel = doc.createElement("select");
+            sel.innerHTML = `<option value="old-root">旧设备共享根</option><option value="x">x</option>`;
+            sel.value = "old-root";
+            return sel;
+        };
+        const expectKind = (name: string, kind: any, expected: string, value: string): void => {
+            const sel = makeStale();
+            const text = resetLanSendRootSelect(sel, kind);
+            add(name, text === expected && sel.options.length === 1 && sel.options[0].value === value && sel.value === "" && (sel.options[0].textContent || "") === expected,
+                {text, count: sel.options.length, value: sel.options[0]?.value, selected: sel.value, shown: sel.options[0]?.textContent});
+        };
+        expectKind("idle_placeholder", "idle", "先测试连接获取共享根", "");
+        expectKind("failed_reset", "failed", "连接失败，请重新测试连接", "");
+        expectKind("changed_reset", "changed", "地址或令牌已修改，请重新测试连接", "");
+        expectKind("imported_no_root_reset", "imported_no_root", "连接串未包含共享根，请先测试连接", "");
+        expectKind("testing_reset", "testing", "正在测试连接，请稍候…", "");
+        expectKind("unknown_falls_back_idle", "weird-kind", "先测试连接获取共享根", "");
+        const textOnly = lanSendRootPlaceholderText("failed");
+        add("placeholder_text_pure", textOnly === "连接失败，请重新测试连接", textOnly);
+        let nullSafe = false;
+        try { nullSafe = resetLanSendRootSelect(null, "changed") === "地址或令牌已修改，请重新测试连接"; } catch { nullSafe = false; }
+        add("null_select_safe", nullSafe, nullSafe);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.903 自检：临时传送发送扫描跳过符号链接的说明文案、收集清单与完成文案后缀。 */
 export async function lanSyncTempSendSymlinkReport0903ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -19285,6 +19323,29 @@ async function localPathInfo(localPath: string): Promise<{kind: "file" | "dir"; 
     // 0.6.896：用户直接选中的文件/文件夹若是符号链接，也在入口拒绝，避免把链接目标或目录外内容发出去
     if (lanSendEntryIsSymlink(hit)) throw new Error(`符号链接不支持主动发送: ${clean}`);
     return {kind: hit.isDir ? "dir" : "file", name: hit.name, entry: hit, path: joinPath(parent, hit.name)};
+}
+
+export type LanSendRootResetKind = "idle" | "failed" | "changed" | "imported_no_root" | "testing";
+
+/** 0.6.904：发送对话框共享根下拉框占位文案；地址/令牌变化、连接失败、连接串缺少共享根时明确提示需重新测试连接，避免沿用上一台设备的旧共享根。 */
+export function lanSendRootPlaceholderText(kind: LanSendRootResetKind): string {
+    switch (kind) {
+        case "failed": return "连接失败，请重新测试连接";
+        case "changed": return "地址或令牌已修改，请重新测试连接";
+        case "imported_no_root": return "连接串未包含共享根，请先测试连接";
+        case "testing": return "正在测试连接，请稍候…";
+        default: return "先测试连接获取共享根";
+    }
+}
+
+/** 0.6.904：清空共享根选项并只保留空值占位项，确保旧设备的 rootId 不会被继续选中用于发送。 */
+export function resetLanSendRootSelect(el: HTMLSelectElement | null | undefined, kind: LanSendRootResetKind): string {
+    const text = lanSendRootPlaceholderText(kind);
+    if (el) {
+        el.innerHTML = `<option value="">${text}</option>`;
+        try { el.value = ""; } catch { /* 非真实 SELECT 时忽略 */ }
+    }
+    return text;
 }
 
 /** 0.6.902：用入口已解析的目录项直接构造待发送单文件记录，避免再次列父目录造成符号链接/元数据竞态，并规范大小与时间。 */

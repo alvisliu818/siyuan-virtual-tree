@@ -4,7 +4,7 @@
 // 整个文件夹一次性推到对端共享根。对端沿用 /api/lan-sync/write,无需新接口。
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
-import {LanSyncTask, isLanSendCancelledError, lanPing, lanSendLocalPath, parseLanSyncTasks} from "../api/lan-sync";
+import {LanSyncTask, isLanSendCancelledError, lanPing, lanSendLocalPath, parseLanSyncTasks, resetLanSendRootSelect} from "../api/lan-sync";
 import {showOpenDialog} from "../utils/open-dialog";
 import {attachDialogHost} from "../tabs/dialog-host-tab";
 
@@ -123,6 +123,9 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
         if (task) encryptEl.checked = task.encrypt === true;
     };
     targetSel.addEventListener("change", syncTargetUi);
+    // 0.6.904：手动地址/令牌变化后旧共享根立即失效，避免沿用上一台设备的 rootId。
+    urlEl.addEventListener("input", () => resetLanSendRootSelect(rootEl, "changed"));
+    tokenEl.addEventListener("input", () => resetLanSendRootSelect(rootEl, "changed"));
     if (opts.initialPath && tasks.length) targetSel.value = tasks[0].id;
     syncTargetUi();
 
@@ -142,6 +145,7 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
         const btn = q<HTMLButtonElement>("#syfe-lansend-ping");
         btn.disabled = true;
         btn.textContent = "连接中…";
+        resetLanSendRootSelect(rootEl, "testing");
         try {
             const ping = await lanPing({
                 id: "__send_probe__", name: "发送探针", localRoot: "", remoteUrl: rawUrl.replace(/\/+$/, ""),
@@ -151,6 +155,7 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
                 `<option value="${esc(r.id)}">${esc(r.name || r.id)} (${esc(r.id)})</option>`).join("") || `<option value="">对端没有共享根</option>`;
             showMessage(`已连接:${ping.device || "对端"} · ${(ping.roots || []).length} 个共享根`, 3000, "info");
         } catch (e) {
+            resetLanSendRootSelect(rootEl, "failed");
             showMessage(`连接失败:${(e as Error)?.message || e}`, 5000, "error");
         } finally {
             btn.disabled = false;
@@ -171,6 +176,7 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
         urlEl.value = parsed.url;
         tokenEl.value = parsed.token;
         if (parsed.rootId) rootEl.innerHTML = `<option value="${esc(parsed.rootId)}">${esc(parsed.rootId)}</option>`;
+        else resetLanSendRootSelect(rootEl, "imported_no_root");
         showMessage("已填入连接信息，可点「测试连接」确认", 2500, "info");
     });
 
@@ -249,7 +255,7 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
         } catch (e) {
             const msg = String((e as Error)?.message || e);
             if (isLanSendCancelledError(e)) {
-                resultEl.innerHTML = `<div class="syfe-lansend__err">${esc(msg)}（已发送完成的文件会保留在对端）</div>`;
+                resultEl.innerHTML = `<div class="syfe-lansend__err">${esc(msg)}（已发送完成的文件与新建文件夹会保留在对端）</div>`;
                 showMessage(msg, 3000, "info");
             } else {
                 resultEl.innerHTML = `<div class="syfe-lansend__err">发送失败:${esc(msg)}</div>`;
