@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.891",
+        title: "局域网 mkdir 接口接入入站请求预算并校验 Content-Length",
+        body: [
+            "自审问题：0.6.885 新增的 POST /api/lan-sync/mkdir 没有接入 acquireLanIncomingRequestBudget，大量空目录创建请求可绕过同步入站流量/并发预算；直接使用原始 Content-Length 也会受非法值、负数、小数或极大值影响",
+            "实现：新增 resolveLanRequestBudgetBytes(raw, fallback=1024)：缺失/空串/0/负数/NaN/Infinity 回退 fallback，小数向上取整，极大 Content-Length 封顶 16MB；导出的默认值与上限为 LAN_MKDIR_BUDGET_FALLBACK_BYTES、LAN_REQUEST_BUDGET_MAX_BYTES；/api/lan-sync/mkdir 在 readJsonBody 前调用 acquireLanIncomingRequestBudget(plugin, res, resolveLanRequestBudgetBytes(req.headers['content-length']), incomingLinkPair)",
+            "测试与范围：新增 lanSyncMkdirBudget0891ForTest 与 lanSyncMkdirBudget0891ForTestHook（8 项：缺失头默认、空串与 0 默认、负数默认、非法与 Infinity 默认、数字字符串解析、小数向上取整、自定义回退值、超大值封顶 16MB），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.890",
         title: "局域网主动发送支持取消并修正发送对话框提示",
         body: [

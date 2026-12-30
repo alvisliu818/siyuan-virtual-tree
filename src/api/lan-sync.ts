@@ -13533,6 +13533,25 @@ export async function lanSyncSendCancel0890ForTest(): Promise<{ok: boolean; chec
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.891 自检：/mkdir 入站预算字节解析与封顶。 */
+export async function lanSyncMkdirBudget0891ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    add("missing_header_uses_default", resolveLanRequestBudgetBytes(undefined) === 1024);
+    add("empty_and_zero_headers_use_default",
+        resolveLanRequestBudgetBytes("") === 1024 && resolveLanRequestBudgetBytes("0") === 1024);
+    add("negative_header_uses_default", resolveLanRequestBudgetBytes("-512") === 1024);
+    add("invalid_or_infinite_header_uses_default",
+        resolveLanRequestBudgetBytes("abc") === 1024 && resolveLanRequestBudgetBytes(Infinity) === 1024);
+    add("numeric_string_header_parsed", resolveLanRequestBudgetBytes("2048") === 2048);
+    add("decimal_header_rounded_up", resolveLanRequestBudgetBytes("12.1") === 13);
+    add("custom_fallback_used_for_invalid", resolveLanRequestBudgetBytes("oops", 4096) === 4096);
+    add("huge_header_capped", resolveLanRequestBudgetBytes("999999999") === 16 * 1024 * 1024);
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
@@ -14384,6 +14403,18 @@ function lanIncomingBudgetDrain(): void {
  * 单条请求重量会被钳到各限制上限，避免大请求永远等不到足够预算而死锁。
  * 参考 Syncthing：全局 globalRequestLimiter + 设备级 deviceRequestLimiter（DeviceConfiguration.MaxRequestKiB）。
  */
+/** 0.6.891：计算 /mkdir 入站请求预占预算字节。缺失/非法/非正数回退 fallback（默认 1024），小数向上取整，极大的 Content-Length 封顶 16MB，避免异常头绕过或无限占额。 */
+export const LAN_MKDIR_BUDGET_FALLBACK_BYTES = 1024;
+export const LAN_REQUEST_BUDGET_MAX_BYTES = 16 * 1024 * 1024;
+export function resolveLanRequestBudgetBytes(raw: any, fallback = LAN_MKDIR_BUDGET_FALLBACK_BYTES): number {
+    const fbRaw = Number(fallback);
+    const fb = Number.isFinite(fbRaw) && fbRaw > 0 ? Math.floor(fbRaw) : LAN_MKDIR_BUDGET_FALLBACK_BYTES;
+    if (raw === undefined || raw === null || raw === "") return fb;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return fb;
+    return Math.min(Math.ceil(n), LAN_REQUEST_BUDGET_MAX_BYTES);
+}
+
 async function acquireLanIncomingRequestBudget(plugin: any, res: any, expectedBytes: number, devicePairId = ""): Promise<boolean> {
     const cap = resolveLanSyncMaxConcurrentIncomingBytes(plugin?.config?.lanSyncMaxConcurrentIncomingMb);
     lanIncomingBudgetCapacity = cap;
@@ -15574,6 +15605,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     }
     if (pathname === "/api/lan-sync/mkdir" && req.method === "POST") {
         try {
+            if (!(await acquireLanIncomingRequestBudget(plugin, res, resolveLanRequestBudgetBytes(req.headers["content-length"]), incomingLinkPair))) return;
             const body = await readJsonBody(req, res);
             if (await tryAgentRoute("mkdir", String(body.rootId || ""), {rel: String(body.path || "")})) return;
             const abs = await findRoot(String(body.rootId || ""));
