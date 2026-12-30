@@ -13623,6 +13623,85 @@ export function lanSendAdjustTotalForActualSize(totalBytes: number, bytesDone: n
     return Math.max(done + actual, replaced);
 }
 
+/** 0.6.922 自检：外部取消监听用于 Node/作用域 IPv6/显式代理/内核代理回退请求的绑定、触发与解绑语义。 */
+export async function lanSyncRequestAbort0922ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const c1 = new AbortController();
+        let n1 = 0;
+        const d1 = attachLanRequestAbort(c1.signal, () => { n1++; });
+        c1.abort();
+        c1.abort();
+        add("fires_once_on_abort", n1 === 1, {n1});
+
+        const c2 = new AbortController();
+        c2.abort();
+        let n2 = 0;
+        const d2 = attachLanRequestAbort(c2.signal, () => { n2++; });
+        add("pre_aborted_fires_synchronously", n2 === 1, {n2});
+        d2();
+
+        const c3 = new AbortController();
+        let n3 = 0;
+        const d3 = attachLanRequestAbort(c3.signal, () => { n3++; });
+        d3();
+        c3.abort();
+        add("cleanup_prevents_callback", n3 === 0, {n3});
+
+        let threw = false;
+        try {
+            d1();
+            d1();
+            d3();
+        } catch {
+            threw = true;
+        }
+        add("cleanup_idempotent_safe", !threw);
+
+        const c4 = new AbortController();
+        let a4 = 0;
+        let b4 = 0;
+        const da4 = attachLanRequestAbort(c4.signal, () => { a4++; });
+        const db4 = attachLanRequestAbort(c4.signal, () => { b4++; });
+        c4.abort();
+        add("multiple_listeners_all_fire", a4 === 1 && b4 === 1, {a4, b4});
+        da4();
+        db4();
+
+        const c5 = new AbortController();
+        let a5 = 0;
+        let b5 = 0;
+        const da5 = attachLanRequestAbort(c5.signal, () => { a5++; });
+        const db5 = attachLanRequestAbort(c5.signal, () => { b5++; });
+        da5();
+        c5.abort();
+        add("one_listener_cleanup_keeps_other", a5 === 0 && b5 === 1, {a5, b5});
+        db5();
+
+        let safe = true;
+        try {
+            const dn = attachLanRequestAbort(null, () => {});
+            const du = attachLanRequestAbort(undefined, () => {});
+            dn();
+            du();
+        } catch {
+            safe = false;
+        }
+        add("null_and_undefined_safe", safe);
+
+        const c6 = new AbortController();
+        c6.abort();
+        const r = await lanHttpRequestForTest("http://192.0.2.1:39199/api/lan-sync/ping", "GET", {}, null, 5000, c6.signal);
+        add("pre_aborted_http_request_returns_abort_error", r.ok === false && r.name === "AbortError" && /取消/.test(String(r.message || "")), r);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.921 自检：后台发送任务成功收尾按结果数组核对逐文件状态，跳过项不再被兜底成完成。 */
 export async function lanSyncTempDoneReconcile0921ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -18077,6 +18156,31 @@ function lanRequestAbortedError(method: string, url: string): Error {
     return err;
 }
 
+/** 0.6.922：为 Node 直连、作用域 IPv6、显式代理与内核代理回退请求接入外部取消信号，返回解绑函数；已取消时同步触发一次。 */
+export function attachLanRequestAbort(signal: AbortSignal | null | undefined, onAbort: () => void): () => void {
+    if (!signal || typeof onAbort !== "function") return () => {};
+    if (signal.aborted) {
+        try { onAbort(); } catch { /* 忽略 */ }
+        return () => {};
+    }
+    let active = true;
+    const listener = (): void => {
+        if (!active) return;
+        active = false;
+        try { onAbort(); } catch { /* 忽略 */ }
+    };
+    try {
+        signal.addEventListener("abort", listener, {once: true});
+    } catch {
+        return () => {};
+    }
+    return () => {
+        if (!active) return;
+        active = false;
+        try { signal.removeEventListener("abort", listener); } catch { /* 忽略 */ }
+    };
+}
+
 async function lanFetchDirect(
     url: string,
     method: string,
@@ -18231,9 +18335,10 @@ export async function lanHttpRequestForTest(
     headers: Record<string, string>,
     body: LanHttpBody,
     timeoutMs = 5000,
+    signal?: AbortSignal,
 ): Promise<{ok: boolean; status?: number; direct?: boolean; via?: string; name?: string; message?: string; final?: boolean}> {
     try {
-        const r = await lanHttpRequest(url, method, headers, body, timeoutMs);
+        const r = await lanHttpRequest(url, method, headers, body, timeoutMs, signal);
         return {ok: true, status: r.status, direct: r.direct, via: r.viaProxy === true ? "proxy" : "direct"};
     } catch (e) {
         return {
@@ -18418,6 +18523,7 @@ async function lanScopedHostNodeRequest(
     headers: Record<string, string>,
     body: LanHttpBody,
     timeoutMs: number,
+    signal?: AbortSignal,
 ): Promise<LanHttpResponse> {
     const target = lanScopedHttpTarget(url);
     if (!target) throw new Error("无法识别目标地址");
@@ -18438,6 +18544,7 @@ async function lanScopedHostNodeRequest(
         let settled = false;
         let timer: ReturnType<typeof setTimeout> | null = null;
         let req: any = null;
+        let detachAbort: (() => void) | null = null;
         const finish = (fn: () => void): void => {
             if (settled) return;
             settled = true;
@@ -18445,12 +18552,21 @@ async function lanScopedHostNodeRequest(
                 clearTimeout(timer);
                 timer = null;
             }
+            if (detachAbort) {
+                try { detachAbort(); } catch { /* 忽略 */ }
+                detachAbort = null;
+            }
             fn();
         };
         const fail = (err: unknown): void => {
             finish(() => reject(err instanceof Error ? err : new Error(String(err))));
             try { req?.destroy(); } catch { /* 忽略 */ }
         };
+        if (signal?.aborted) {
+            fail(lanRequestAbortedError(method, url));
+            return;
+        }
+        detachAbort = attachLanRequestAbort(signal, () => fail(lanRequestAbortedError(method, url)));
         try {
             req = reqMod.request({
                 host: target.dialHost,
@@ -18516,9 +18632,11 @@ async function lanProxyNodeRequest(
     headers: Record<string, string>,
     body: LanHttpBody,
     timeoutMs: number,
+    signal?: AbortSignal,
 ): Promise<LanHttpResponse> {
     const req = getNativeRequire();
     if (!req) throw new Error(LAN_SYNC_HTTP_PROXY_DESKTOP_ONLY);
+    if (signal?.aborted) throw lanRequestAbortedError(method, url);
     let target: URL;
     try {
         target = new URL(url);
@@ -18539,8 +18657,10 @@ async function lanProxyNodeRequest(
     try {
         tunnel = await openProxyTunnel(url, lanOutboundProxyState.proxyUrl, lanOutboundProxyState.proxyBypass, {
             timeoutMs: Math.min(60000, Math.max(1000, timeoutMs)),
+            ...(signal ? {signal} : {}),
         });
     } catch (e) {
+        if (signal?.aborted) throw lanRequestAbortedError(method, url);
         throw new Error(`连接 HTTP 代理失败: ${(e as Error)?.message || String(e)}`);
     }
     if (!tunnel?.socket) throw new Error("HTTP 代理 URL 无效，无法建立 CONNECT 隧道");
@@ -18548,10 +18668,15 @@ async function lanProxyNodeRequest(
         let settled = false;
         let timer: ReturnType<typeof setTimeout> | null = null;
         let r: any = null;
+        let detachAbort: (() => void) | null = null;
         const cleanup = (): void => {
             if (timer) {
                 clearTimeout(timer);
                 timer = null;
+            }
+            if (detachAbort) {
+                try { detachAbort(); } catch { /* 忽略 */ }
+                detachAbort = null;
             }
         };
         const fail = (err: unknown): void => {
@@ -18568,6 +18693,11 @@ async function lanProxyNodeRequest(
             cleanup();
             fn();
         };
+        if (signal?.aborted) {
+            fail(lanRequestAbortedError(method, url));
+            return;
+        }
+        detachAbort = attachLanRequestAbort(signal, () => fail(lanRequestAbortedError(method, url)));
         try {
             const httpMod = req("http");
             const agent = new httpMod.Agent({keepAlive: false});
@@ -18652,7 +18782,7 @@ async function lanHttpRequest(
             throw new Error(LAN_SYNC_HTTP_PROXY_DESKTOP_ONLY);
         }
         try {
-            const resp = await lanProxyNodeRequest(url, method, outHeaders, body, timeoutMs);
+            const resp = await lanProxyNodeRequest(url, method, outHeaders, body, timeoutMs, signal);
             recordLanTransfer("up", requestBytes);
             recordLanTransfer("down", lanResponseByteLength(resp));
             if (isLanSyncRedirectStatus(resp.status)) throw lanSyncRedirectError(resp.status);
@@ -18664,6 +18794,7 @@ async function lanHttpRequest(
             recordLanVerbose("http", `HTTP 代理响应 ${resp.status}`, {ms: Date.now() - startedAt, bytes: (resp.bytes as ArrayBuffer).byteLength});
             return resp;
         } catch (e) {
+            if (signal?.aborted) throw lanRequestAbortedError(method, url);
             noteLanTransferRequest(false);
             const timeout = (e as any)?.name === "TimeoutError" || /timeout|timed out|超时/i.test(String((e as any)?.message || e || ""));
             noteLanDialAttempt({
@@ -18678,7 +18809,7 @@ async function lanHttpRequest(
     }
     if (lanScopedHttpTarget(url)) {
         try {
-            const resp = await lanScopedHostNodeRequest(url, method, outHeaders, body, timeoutMs);
+            const resp = await lanScopedHostNodeRequest(url, method, outHeaders, body, timeoutMs, signal);
             recordLanTransfer("up", requestBytes);
             recordLanTransfer("down", lanResponseByteLength(resp));
             if (isLanSyncRedirectStatus(resp.status)) throw lanSyncRedirectError(resp.status);
@@ -18690,6 +18821,7 @@ async function lanHttpRequest(
             recordLanVerbose("http", `作用域 IPv6 直连响应 ${resp.status}`, {ms: Date.now() - startedAt, bytes: (resp.bytes as ArrayBuffer).byteLength});
             return resp;
         } catch (e) {
+            if (signal?.aborted) throw lanRequestAbortedError(method, url);
             noteLanTransferRequest(false);
             const timeout = (e as any)?.name === "TimeoutError" || /timeout|timed out|超时/i.test(String((e as any)?.message || e || ""));
             noteLanDialAttempt({
@@ -18750,8 +18882,9 @@ async function lanHttpRequest(
     }
     const resp = await (async () => {
         try {
-            return await localHttp(url, method, outHeaders, body ?? null, timeoutMs);
+            return await localHttp(url, method, outHeaders, body ?? null, timeoutMs, signal ? {signal} : undefined);
         } catch (e) {
+            if (signal?.aborted) throw lanRequestAbortedError(method, url);
             noteLanTransferRequest(false);
             const msg = String((e as any)?.message || e || "");
             // 内核代理端点本身不可用(404)保持原样,避免误报成对端不可达
