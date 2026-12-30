@@ -99,6 +99,55 @@ export function lanTroubleshootLifecycle0939ForTest(): {ok: boolean; checks: Arr
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.940：本机网络接口弹窗销毁时作废异步保存写回并释放活动弹窗引用。 */
+export function lanNicDialogDestroyPlan(activeDialog: unknown, modal: unknown): {invalidateAsync: boolean; clearActive: boolean} {
+    return {
+        invalidateAsync: true,
+        clearActive: !!modal && activeDialog === modal,
+    };
+}
+
+/** 0.6.940：网络接口保存入口防重入，仅空闲且弹窗存活时允许发起保存。 */
+export function lanNicSaveAllowsStart(saving: boolean, alive: boolean): boolean {
+    return saving === false && alive === true;
+}
+
+/** 0.6.940：按保存结果与弹窗存活状态决定关闭弹窗、通知父面板、提示成功或展示错误。 */
+export function lanNicSaveResultAction(alive: boolean, ok: boolean): {close: boolean; notifySaved: boolean; showSuccess: boolean; showErr: boolean} {
+    const succeeded = ok === true;
+    const live = alive === true;
+    return {
+        close: live && succeeded,
+        notifySaved: succeeded,
+        showSuccess: live && succeeded,
+        showErr: live && !succeeded,
+    };
+}
+
+/** 测试用：0.6.940 本机网络接口弹窗销毁清理、保存防重入与关闭后异步结果处理（8 项）。 */
+export function lanNicDialogLifecycle0940ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const modal = {};
+    const other = {};
+    const pActive = lanNicDialogDestroyPlan(modal, modal);
+    const pOther = lanNicDialogDestroyPlan(other, modal);
+    const pNull = lanNicDialogDestroyPlan(null, modal);
+    const okAlive = lanNicSaveResultAction(true, true);
+    const okClosed = lanNicSaveResultAction(false, true);
+    const failAlive = lanNicSaveResultAction(true, false);
+    const failClosed = lanNicSaveResultAction(false, false);
+    const checks = [
+        {name: "当前弹窗销毁计划清理活动引用并作废异步", pass: pActive.invalidateAsync === true && pActive.clearActive === true},
+        {name: "新弹窗已接管时不清活动引用但仍作废异步", pass: pOther.invalidateAsync === true && pOther.clearActive === false},
+        {name: "无活动引用时不清理", pass: pNull.invalidateAsync === true && pNull.clearActive === false},
+        {name: "空闲且存活允许开始保存", pass: lanNicSaveAllowsStart(false, true) === true && lanNicSaveAllowsStart(true, true) === false},
+        {name: "保存中或弹窗已销毁拒绝重复保存", pass: lanNicSaveAllowsStart(true, true) === false && lanNicSaveAllowsStart(false, false) === false},
+        {name: "存活时保存成功关闭弹窗并通知提示", pass: okAlive.close && okAlive.notifySaved && okAlive.showSuccess && !okAlive.showErr},
+        {name: "关闭后保存成功仍通知父面板但不关窗不提示", pass: !okClosed.close && okClosed.notifySaved && !okClosed.showSuccess && !okClosed.showErr},
+        {name: "存活失败展示错误且关闭后失败不写界面", pass: failAlive.showErr && !failAlive.close && !failAlive.notifySaved && !failClosed.showErr && !failClosed.close && !failClosed.notifySaved},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /* ===================== 本机网络接口（LocalSend NetworkInterfacesPage） ===================== */
 
 function nicFilterModeOf(whitelist: string[], blacklist: string[]): "none" | "whitelist" | "blacklist" {
@@ -175,6 +224,8 @@ export function openLanNetworkInterfacesDialog(
     });
     activeNicDialog = modal;
     modal.element.classList.add("syfe-lannic-dialog");
+    let mountAlive = true;
+    const isAlive = (): boolean => mountAlive && modal.element.isConnected;
     const q = <T extends HTMLElement = HTMLElement>(sel: string): T => modal.element.querySelector(sel) as T;
     const root = q<HTMLElement>("[data-lan-nic-dialog]");
     const rulesEl = q<HTMLElement>("[data-lannic-rules]");
@@ -183,6 +234,8 @@ export function openLanNetworkInterfacesDialog(
     const errEl = q<HTMLElement>("[data-lannic-err]");
     const whitelistChk = q<HTMLInputElement>("#syfe-lannic-use-whitelist");
     const blacklistChk = q<HTMLInputElement>("#syfe-lannic-use-blacklist");
+    const saveBtn = q<HTMLButtonElement>("#syfe-lannic-save");
+    let saving = false;
 
     const close = (): void => {
         if (activeNicDialog === modal) activeNicDialog = null;
@@ -190,6 +243,7 @@ export function openLanNetworkInterfacesDialog(
     };
     const showErr = (msg: string): void => {
         error = msg;
+        if (!isAlive()) return;
         errEl.textContent = msg;
         errEl.hidden = !msg;
     };
@@ -293,6 +347,7 @@ export function openLanNetworkInterfacesDialog(
     });
     q("#syfe-lannic-cancel").addEventListener("click", close);
     q("#syfe-lannic-save").addEventListener("click", async () => {
+        if (!lanNicSaveAllowsStart(saving, isAlive())) return;
         showErr("");
         if (mode !== "none") {
             const cleaned: string[] = [];
@@ -323,20 +378,42 @@ export function openLanNetworkInterfacesDialog(
             showErr("当前插件版本不支持保存网卡规则");
             return;
         }
+        saving = true;
+        saveBtn.disabled = true;
         try {
             const res = await save.call(plugin, whitelistOut, blacklistOut);
-            if (!res?.ok) {
-                showErr(res?.error || "保存失败");
+            const action = lanNicSaveResultAction(isAlive(), !!res?.ok);
+            if (!action.notifySaved) {
+                if (action.showErr) showErr(res?.error || "保存失败");
                 return;
             }
-            close();
+            if (action.close) close();
             opts?.onSaved?.({whitelist: res.whitelist || "", blacklist: res.blacklist || ""});
-            const modeText = res.whitelist ? "白名单" : res.blacklist ? "黑名单" : "未过滤";
-            showMessage(`网络接口规则已保存（${modeText}）`, 2800, "info");
+            if (action.showSuccess) {
+                const modeText = res.whitelist ? "白名单" : res.blacklist ? "黑名单" : "未过滤";
+                showMessage(`网络接口规则已保存（${modeText}）`, 2800, "info");
+            }
         } catch (e) {
-            showErr(`保存失败：${(e as Error)?.message || e}`);
+            const action = lanNicSaveResultAction(isAlive(), false);
+            if (action.showErr) showErr(`保存失败：${(e as Error)?.message || e}`);
+        } finally {
+            saving = false;
+            if (isAlive()) saveBtn.disabled = false;
         }
     });
+    let cleanedUp = false;
+    const cleanup = (): void => {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        const plan = lanNicDialogDestroyPlan(activeNicDialog, modal);
+        mountAlive = false;
+        if (plan.clearActive) activeNicDialog = null;
+    };
+    const originalDestroy = modal.destroy.bind(modal);
+    modal.destroy = () => {
+        cleanup();
+        originalDestroy();
+    };
 
     updateModeUi();
     return modal;

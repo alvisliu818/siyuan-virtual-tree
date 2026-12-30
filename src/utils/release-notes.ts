@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.940",
+        title: "本机网络接口弹窗销毁时清理引用并防止重复保存",
+        body: [
+            "自审问题：本机网络接口弹窗通过标题栏 X、ESC 或宿主直接销毁时未清空活动弹窗引用，下次打开仍会对已销毁实例再次 destroy；保存按钮未禁用也无重入保护，快速双击会并发多次保存并重复关闭、通知父面板与弹出成功提示；弹窗关闭后迟到的保存成功/失败结果仍会写已销毁错误区或弹提示",
+            "实现：新增 lanNicDialogDestroyPlan、lanNicSaveAllowsStart 与 lanNicSaveResultAction；发起保存时置保存中并禁用保存按钮，防止重复点击；包装 modal.destroy 在销毁时释放活动弹窗引用；showErr 增加存活守卫；保存结果按弹窗存活与成功状态决定关闭弹窗、通知父面板刷新、弹成功提示或展示错误，关闭后成功仍通知父面板但不关窗不提示，finally 仅在存活时恢复按钮状态",
+            "行为：网络接口规则保存期间按钮禁用且重复点击被忽略，保存成功后正常关闭、通知并提示一次；通过 X/ESC/宿主关闭后迟到结果不再写已销毁界面或弹提示，已保存成功仍会触发父排障面板刷新；弹窗重新打开不复用旧实例引用；网卡预览、规则校验与保存内容保持不变；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanNicDialogLifecycle0940ForTest 与对应 Hook（8 项：当前弹窗销毁清理、新弹窗接管保留引用、无活动引用计划、空闲存活允许保存、保存中或已销毁拒绝重复保存、存活成功关窗通知提示、关闭后成功通知父面板不提示、存活失败报错且关闭后失败不写界面），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.939",
         title: "连接排障弹窗销毁时清理活动引用并忽略过期异步报告",
         body: [
