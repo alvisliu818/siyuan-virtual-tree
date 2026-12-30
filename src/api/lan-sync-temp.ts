@@ -24211,6 +24211,21 @@ export function lanTempScanEmptyMessage(fileCount: number, skippedSymlinkCount: 
     return "";
 }
 
+/** 0.6.914：设备间临时传送发送时只统计对端未跳过的文件字节；条目缺大小时回退本地扫描大小并过滤异常值。 */
+export function lanTempOfferAcceptedTotalBytes(entries: Array<{skipped?: boolean; size?: number}> | null | undefined, scan: Array<{size?: number}> | null | undefined): number {
+    const list = Array.isArray(entries) ? entries : [];
+    const scans = Array.isArray(scan) ? scan : [];
+    let total = 0;
+    for (let i = 0; i < list.length; i++) {
+        const entry = list[i];
+        if (!entry || entry.skipped === true) continue;
+        const n = Number(entry.size) || Number(scans[i]?.size) || 0;
+        if (!Number.isFinite(n) || n < 0) continue;
+        total += n;
+    }
+    return total;
+}
+
 /** 0.6.913：第三方互传发送时只统计对端实际接受的文件字节，跳过项不计入进度总字节与最终已发送大小。 */
 export function lanTempAcceptedTotalBytes(files: Array<{size?: number}> | null | undefined, accepted: boolean[] | null | undefined): number {
     const list = Array.isArray(files) ? files : [];
@@ -24954,6 +24969,7 @@ async function lanTempSendPathsInner(
     const skippedFiles: string[] = [];
     const sentPaths: string[] = [];
     const totalFiles = files.length;
+    let acceptedBytes = totalBytes;
     let cancelReason = "发送失败或已取消";
     let skipCancelOnError = false;
     try {
@@ -25001,6 +25017,7 @@ async function lanTempSendPathsInner(
             if (outerSignal?.aborted || String((e as any)?.name || "") === "AbortError") throw tempAbortError();
             /* 状态拉取失败时沿用 offer 清单 */
         }
+        acceptedBytes = lanTempOfferAcceptedTotalBytes(files, scan);
         for (let i = 0; i < totalFiles; i++) {
             checkAbort(outerSignal);
             const entry = files[i];
@@ -25016,7 +25033,7 @@ async function lanTempSendPathsInner(
                     current: i + 1,
                     total: totalFiles,
                     bytesDone,
-                    bytesTotal: totalBytes,
+                    bytesTotal: acceptedBytes,
                     transferId: id,
                 });
                 continue;
@@ -25034,7 +25051,7 @@ async function lanTempSendPathsInner(
                     current: i + 1,
                     total: totalFiles,
                     bytesDone,
-                    bytesTotal: totalBytes,
+                    bytesTotal: acceptedBytes,
                     transferId: id,
                 });
                 let uploadRes: any = null;
@@ -25059,7 +25076,7 @@ async function lanTempSendPathsInner(
                                     current: i + 1,
                                     total: totalFiles,
                                     bytesDone,
-                                    bytesTotal: totalBytes,
+                                    bytesTotal: acceptedBytes,
                                     transferId: id,
                                 });
                             }
@@ -25090,7 +25107,7 @@ async function lanTempSendPathsInner(
                     current: i + 1,
                     total: totalFiles,
                     bytesDone: bytesDone + offset,
-                    bytesTotal: totalBytes,
+                    bytesTotal: acceptedBytes,
                     transferId: id,
                 });
                 let chunkBase64: string;
@@ -25143,7 +25160,7 @@ async function lanTempSendPathsInner(
                                     current: i + 1,
                                     total: totalFiles,
                                     bytesDone: bytesDone + offset,
-                                    bytesTotal: totalBytes,
+                                    bytesTotal: acceptedBytes,
                                     transferId: id,
                                 });
                             }
@@ -25195,11 +25212,11 @@ async function lanTempSendPathsInner(
         message: `已发送 ${sentFiles.length}/${totalFiles} 个文件${skippedFiles.length ? `（对方跳过 ${skippedFiles.length} 个）` : ""}`,
         current: totalFiles,
         total: totalFiles,
-        bytesDone: totalBytes,
-        bytesTotal: totalBytes,
+        bytesDone: acceptedBytes,
+        bytesTotal: acceptedBytes,
         transferId: id,
     });
-    return {transferId: id, sentFiles, sentPaths, skippedFiles, ...(skippedSymlinks.length ? {skippedSymlinks} : {}), totalBytes: bytesDone};
+    return {transferId: id, sentFiles, sentPaths, skippedFiles, ...(skippedSymlinks.length ? {skippedSymlinks} : {}), totalBytes: acceptedBytes};
 }
 
 /** 0.6.572 自检：临时接收/共享下载磁盘余量保护（纯逻辑 + 真实 statfs；移动端仅跑纯逻辑并跳过文件系统用例）。 */

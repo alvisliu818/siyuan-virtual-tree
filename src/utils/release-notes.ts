@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.914",
+        title: "设备间临时传送发送进度与结果排除对端跳过文件",
+        body: [
+            "自审问题：0.6.913 只修正了第三方互传发送链路；设备间临时传送自有协议在对端确认阶段跳过部分文件时，上传、空文件、校验重试与完成进度仍使用包含跳过文件的总字节，进度百分比凑不满 100%，最终进度还出现一次性跳变，而且完成事件上报的总字节与返回的实际发送体积不一致",
+            "实现：新增导出 lanTempOfferAcceptedTotalBytes，按对端最终文件条目排除 skipped 项统计接受字节，条目缺大小时回退本地扫描大小并过滤负数与异常值；发送端在合并最终状态后计算 acceptedBytes，上传各阶段与最终完成事件统一使用 acceptedBytes，返回的 totalBytes 与实际送达字节一致，跳过清单与提示文案保持原样",
+            "行为：对端跳过部分文件时，发送进度按剩余接受文件平滑计算并到达 100%，完成提示显示真实发送体积且继续标注对方跳过数量；全部文件被跳过时仍报错并通知对端取消会话",
+            "测试与范围：新增 lanSyncTempOfferBytes0914ForTest 与对应 Hook（8 项：排除跳过项、全部跳过为零、缺条目大小回退扫描大小、负大小忽略、NaN 回退、缺本地项安全、null/undefined 安全、混合异常与零字节安全），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.913",
         title: "第三方互传发送进度与结果排除对端跳过文件",
         body: [
