@@ -79,13 +79,29 @@ export function isConflictMergeBinaryContent(text: string): boolean {
     return String(text ?? "").indexOf("\u0000") >= 0;
 }
 
+function toConflictBytes(bytes: Uint8Array | ArrayBuffer | null | undefined): Uint8Array | null {
+    if (bytes instanceof Uint8Array) return bytes;
+    if (bytes instanceof ArrayBuffer) return new Uint8Array(bytes);
+    return null;
+}
+
+/** 原始字节是否为合法 UTF-8（无字节信息视为兼容，避免缺 io.readBytes 时阻断合并）。 */
+export function isConflictMergeUtf8Compatible(bytes: Uint8Array | ArrayBuffer | null | undefined): boolean {
+    const arr = toConflictBytes(bytes);
+    if (!arr || arr.length === 0) return true;
+    try {
+        new TextDecoder("utf-8", {fatal: true}).decode(arr);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 /** 文件读取解码可能剥离 UTF-8 BOM；原始字节带 EF BB BF 且文本前端无 BOM 时补回，已有则不重复添加。 */
 export function withConflictUtf8Bom(bytes: Uint8Array | ArrayBuffer | null | undefined, text: string): string {
     const s = String(text ?? "");
     if (s.charCodeAt(0) === 0xFEFF) return s;
-    let arr: Uint8Array | null = null;
-    if (bytes instanceof Uint8Array) arr = bytes;
-    else if (bytes instanceof ArrayBuffer) arr = new Uint8Array(bytes);
+    const arr = toConflictBytes(bytes);
     if (arr && arr.length >= 3 && arr[0] === 0xEF && arr[1] === 0xBB && arr[2] === 0xBF) {
         return `\uFEFF${s}`;
     }

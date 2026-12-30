@@ -15,6 +15,7 @@ import {
     formatConflictMergeChoiceStats,
     isConflictMergeBinaryContent,
     isConflictMergeTextPath,
+    isConflictMergeUtf8Compatible,
     mergeConflictModel,
     withConflictUtf8Bom,
     parseConflictCopyEntry,
@@ -266,7 +267,9 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
                 ? "该冲突为目录副本，不支持逐块合并或用副本覆盖；请在文件管理器中比对后手动处理副本目录。"
                 : s.error === "binary-content"
                     ? "该冲突文件内容包含二进制数据（NUL 字节），不支持逐块合并；可保留原文件并删除副本，或用副本覆盖原文件。"
-                    : "该冲突为非文本文件，不支持逐块合并；可保留原文件并删除副本，或用副本覆盖原文件。");
+                    : s.error === "non-utf8-content"
+                        ? "该冲突文件不是 UTF-8 编码（可能为 GBK 等），逐块合并保存会改写文件编码，已停用；可保留原文件并删除副本，或用副本覆盖原文件。"
+                        : "该冲突为非文本文件，不支持逐块合并；可保留原文件并删除副本，或用副本覆盖原文件。");
             return;
         }
         if (s.status === "error") {
@@ -312,13 +315,16 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
         previewEl.textContent = mergeConflictModel(model, choices);
     };
 
-    const readSideWithBom = async (rel: string, path: string): Promise<string> => {
+    const readSideWithBom = async (rel: string, path: string): Promise<{text: string; utf8Compatible: boolean}> => {
         const readText = io ? io.read(rel) : readTextFile(path);
         const readBytes = io
             ? (typeof io.readBytes === "function" ? io.readBytes(rel).catch(() => null) : Promise.resolve(null))
             : readBinaryFile(path).then(buf => new Uint8Array(buf)).catch(() => null);
         const [text, bytes] = await Promise.all([readText, readBytes]);
-        return withConflictUtf8Bom(bytes, text);
+        return {
+            text: withConflictUtf8Bom(bytes, text),
+            utf8Compatible: isConflictMergeUtf8Compatible(bytes),
+        };
     };
 
     const select = async (idx: number): Promise<void> => {
@@ -331,11 +337,13 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
             renderDetail();
             const token = ++loadingToken;
             try {
-                const [localText, remoteText] = await Promise.all([
+                const [localSide, remoteSide] = await Promise.all([
                     readSideWithBom(s.pair.originalRel, s.originalPath),
                     readSideWithBom(s.pair.copyRel, s.copyPath),
                 ]);
                 if (token !== loadingToken) return;
+                const localText = localSide.text;
+                const remoteText = remoteSide.text;
                 if (isConflictMergeBinaryContent(localText) || isConflictMergeBinaryContent(remoteText)) {
                     s.kind = "binary";
                     s.status = "unsupported";
@@ -344,6 +352,14 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
                     s.model = undefined;
                     s.choices = undefined;
                     s.error = "binary-content";
+                } else if (!localSide.utf8Compatible || !remoteSide.utf8Compatible) {
+                    s.kind = "binary";
+                    s.status = "unsupported";
+                    s.localText = undefined;
+                    s.remoteText = undefined;
+                    s.model = undefined;
+                    s.choices = undefined;
+                    s.error = "non-utf8-content";
                 } else {
                     s.localText = localText;
                     s.remoteText = remoteText;

@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.865",
+        title: "局域网同步冲突合并拒绝非 UTF-8 文本避免转码损坏",
+        body: [
+            "自审问题：桌面端 readTextFile 走 decodeAuto 会把非 UTF-8 文本（如 GBK）暂按 GBK 解码后交给冲突合并模型，保存时 writeFile 固定按 UTF-8 写入，导致原文件编码被静默转成 UTF-8；移动端同步引擎的 UTF-8 解码则会把非法字节替换为 U+FFFD 后写回，造成内容损坏",
+            "实现：utils/sync-conflict-merge.ts 新增 isConflictMergeUtf8Compatible(bytes)，用 TextDecoder(\"utf-8\", {fatal:true}) 按原始字节严格校验，无字节信息/空字节视为兼容；冲突合并对话框 readSideWithBom 同时返回文本与原始字节 UTF-8 兼容性，本地或副本任一侧非 UTF-8 时改判为非文本（kind=binary、status=unsupported）并清空文本/模型，详情提示「不是 UTF-8 编码，逐块合并保存会改写文件编码，已停用」，复用「保留原文件并删除副本 / 用副本覆盖原文件」二进制动作，不提供逐块合并保存",
+            "测试与范围：新增 lanSyncConflictUtf8Gate0865ForTest 与 lanSyncConflictUtf8Gate0865ForTestHook（8 项：null/空字节兼容、ASCII 与 UTF-8 中文及 Emoji 兼容、UTF-8 BOM 兼容、GBK 中文不兼容、截断 UTF-8 不兼容、非法字节/过长编码不兼容、四字节 Emoji UTF-8 兼容、ArrayBuffer 输入支持），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.864",
         title: "局域网同步冲突合并读取时补回被剥离的 UTF-8 BOM",
         body: [

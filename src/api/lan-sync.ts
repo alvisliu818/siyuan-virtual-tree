@@ -45,6 +45,7 @@ import {
     formatConflictResolutionProgress,
     isConflictMergeBinaryContent,
     isConflictMergeTextPath,
+    isConflictMergeUtf8Compatible,
     mergeConflictModel,
     withConflictUtf8Bom,
 } from "../utils/sync-conflict-merge";
@@ -12182,6 +12183,53 @@ export function lanSyncConflictReadBom0864ForTest(): {ok: boolean; checks: Array
         add("non_utf8_bom_bytes_ignored",
             withConflictUtf8Bom(new Uint8Array([0xFF, 0xFE, 0x61, 0x00]), "abc") === "abc"
             && withConflictUtf8Bom(new Uint8Array([0xEF, 0xBB, 0x00]), "abc") === "abc");
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.865 自检：冲突合并按原始字节校验 UTF-8 兼容性，非 UTF-8 文本不进入逐块合并以免转码损坏。 */
+export function lanSyncConflictUtf8Gate0865ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const enc = new TextEncoder();
+    try {
+        add("null_and_empty_bytes_are_compatible",
+            isConflictMergeUtf8Compatible(null) === true
+            && isConflictMergeUtf8Compatible(undefined) === true
+            && isConflictMergeUtf8Compatible(new Uint8Array([])) === true);
+
+        add("ascii_and_utf8_text_are_compatible",
+            isConflictMergeUtf8Compatible(enc.encode("hello\n")) === true
+            && isConflictMergeUtf8Compatible(enc.encode("中文冲突副本")) === true
+            && isConflictMergeUtf8Compatible(enc.encode("emoji 🔧")) === true);
+
+        add("utf8_bom_text_is_compatible",
+            isConflictMergeUtf8Compatible(new Uint8Array([0xEF, 0xBB, 0xBF, 0xE4, 0xB8, 0xAD])) === true);
+
+        add("gbk_chinese_bytes_are_incompatible",
+            isConflictMergeUtf8Compatible(new Uint8Array([0xD6, 0xD0, 0xCE, 0xC4])) === false,
+            {gbk: isConflictMergeUtf8Compatible(new Uint8Array([0xD6, 0xD0, 0xCE, 0xC4]))});
+
+        add("truncated_utf8_sequence_is_incompatible",
+            isConflictMergeUtf8Compatible(new Uint8Array([0xE4, 0xB8])) === false
+            && isConflictMergeUtf8Compatible(new Uint8Array([0xF0, 0x9F])) === false);
+
+        add("invalid_utf8_bytes_are_incompatible",
+            isConflictMergeUtf8Compatible(new Uint8Array([0xFF])) === false
+            && isConflictMergeUtf8Compatible(new Uint8Array([0x80])) === false
+            && isConflictMergeUtf8Compatible(new Uint8Array([0x61, 0xC0, 0xAF])) === false);
+
+        add("four_byte_emoji_utf8_is_compatible",
+            isConflictMergeUtf8Compatible(new Uint8Array([0xF0, 0x9F, 0x94, 0xA7])) === true);
+
+        add("arraybuffer_input_is_supported",
+            isConflictMergeUtf8Compatible(new Uint8Array([0xD6, 0xD0]).buffer) === false
+            && isConflictMergeUtf8Compatible(new Uint8Array([0xF0, 0x9F, 0x94, 0xA7]).buffer) === true
+            && isConflictMergeUtf8Compatible(new Uint8Array([0xEF, 0xBB, 0xBF, 0xE4, 0xB8, 0xAD]).buffer) === true);
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }
