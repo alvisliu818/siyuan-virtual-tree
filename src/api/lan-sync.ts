@@ -13609,6 +13609,37 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.902 自检：单文件发送记录直接复用入口目录项、符号链接拒绝、大小与时间规范化。 */
+export async function lanSyncSendEntryRecord0902ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const caught = async (fn: () => any): Promise<any> => { try { return await fn(); } catch (e) { return e; } };
+    try {
+        const rec = lanSendSingleFileRecord({name: "A.TXT", isDir: false, size: 12, updated: 1234}, "A.TXT", "/x/A.TXT");
+        add("normal_record_fields", rec.rel === "A.TXT" && rec.path === "/x/A.TXT" && rec.size === 12 && rec.mtimeMs === 1234000, rec);
+        const frac = lanSendSingleFileRecord({name: "b.bin", isDir: false, size: 3.9, updated: "2024-01-02T03:04:05.000Z"}, "b.bin", "/x/b.bin");
+        add("fractional_size_floored", frac.size === 3 && frac.mtimeMs === Date.parse("2024-01-02T03:04:05.000Z"), {size: frac.size, mtimeMs: frac.mtimeMs});
+        const bad = lanSendSingleFileRecord({name: "c.bin", isDir: false, size: -5, updated: 100}, "c.bin", "/x/c.bin");
+        const nan = lanSendSingleFileRecord({name: "d.bin", isDir: false, size: "oops", updated: 100}, "d.bin", "/x/d.bin");
+        add("invalid_size_zeroed", bad.size === 0 && nan.size === 0, {bad: bad.size, nan: nan.size});
+        const e4 = await caught(() => lanSendSingleFileRecord(null, "", "/missing"));
+        add("missing_entry_throws", e4 instanceof Error && e4.message.includes("本地路径不存在"), String(e4?.message || ""));
+        const e5 = await caught(() => lanSendSingleFileRecord({name: "link", isDir: false, isSymlink: true}, "link", "/x/link"));
+        add("lower_symlink_rejected", e5 instanceof Error && e5.message.includes("符号链接不支持主动发送"), String(e5?.message || ""));
+        const e6 = await caught(() => lanSendSingleFileRecord({name: "link2", isDir: false, IsSymlink: true}, "link2", "/x/link2"));
+        add("upper_symlink_rejected", e6 instanceof Error && e6.message.includes("符号链接不支持主动发送"), String(e6?.message || ""));
+        const noMtime = lanSendSingleFileRecord({name: "e.bin", isDir: false, size: 1, updated: 0}, "e.bin", "/x/e.bin");
+        add("missing_mtime_falls_back_positive", noMtime.mtimeMs > 0, noMtime.mtimeMs);
+        const iso = lanSendSingleFileRecord({name: "f.bin", isDir: false, size: 1, updated: 1234000000000}, "f.bin", "/x/f.bin");
+        add("valid_mtime_preserved", iso.mtimeMs === 1234000000000, iso.mtimeMs);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.901 自检：主动发送扫描让出事件循环、顺序保持与定时取消及时生效。 */
 export async function lanSyncSendScanYield0901ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -19208,7 +19239,7 @@ export function lanSendEntryIsSymlink(entry: any): boolean {
     return !!entry && ((entry as any).isSymlink === true || (entry as any).IsSymlink === true);
 }
 
-async function localPathInfo(localPath: string): Promise<{kind: "file" | "dir"; name: string}> {
+async function localPathInfo(localPath: string): Promise<{kind: "file" | "dir"; name: string; entry: DirEntry; path: string}> {
     const clean = String(localPath || "").replace(/[\\/]+$/, "");
     if (!clean) throw new Error("请填写要发送的本地文件或文件夹路径");
     const parent = dirname(clean);
@@ -19225,7 +19256,16 @@ async function localPathInfo(localPath: string): Promise<{kind: "file" | "dir"; 
     if (!hit) throw new Error(`本地路径不存在: ${clean}`);
     // 0.6.896：用户直接选中的文件/文件夹若是符号链接，也在入口拒绝，避免把链接目标或目录外内容发出去
     if (lanSendEntryIsSymlink(hit)) throw new Error(`符号链接不支持主动发送: ${clean}`);
-    return {kind: hit.isDir ? "dir" : "file", name: hit.name};
+    return {kind: hit.isDir ? "dir" : "file", name: hit.name, entry: hit, path: joinPath(parent, hit.name)};
+}
+
+/** 0.6.902：用入口已解析的目录项直接构造待发送单文件记录，避免再次列父目录造成符号链接/元数据竞态，并规范大小与时间。 */
+export function lanSendSingleFileRecord(entry: any, rel: string, filePath: string): {rel: string; path: string; size: number; mtimeMs: number} {
+    if (!entry) throw new Error(`本地路径不存在: ${filePath}`);
+    if (lanSendEntryIsSymlink(entry)) throw new Error(`符号链接不支持主动发送: ${filePath}`);
+    const raw = Number(entry.size);
+    const size = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+    return {rel: String(rel || ""), path: String(filePath || ""), size, mtimeMs: lanSendFileMtimeMs(entry)};
 }
 
 /** 0.6.882：主动发送单个本地文件的修改时间。readDir 的 updated 可能是 ISO 字符串、秒级或毫秒级时间戳；解析不到时回退 fallbackNow。 */
@@ -19442,7 +19482,7 @@ export async function lanSendLocalPath(
     throwIfLanSendAborted(signal);
     const task = sendTaskOf(target);
     const src = String(localPath || "").replace(/[\\/]+$/, "");
-    const {kind, name: base} = await localPathInfo(src);
+    const {kind, name: base, entry, path: resolvedPath} = await localPathInfo(src);
     let prefix = cleanSendRel(remoteDir);
     if (lanSendRelHasTraversal(prefix)) throw new Error("远端目录不能包含 . 或 .. 路径段");
     if (kind === "dir") prefix = cleanSendRel(prefix ? `${prefix}/${base}` : base);
@@ -19453,11 +19493,9 @@ export async function lanSendLocalPath(
     const scanErrors: string[] = [];
     const symlinkSkips: string[] = [];
     if (kind === "file") {
-        const parent = dirname(src);
-        const hit = (await readDir(parent)).find(e => e.name === base);
-        files.push({rel: base, path: src, size: Number(hit?.size) || 0, mtimeMs: lanSendFileMtimeMs(hit)});
+        files.push(lanSendSingleFileRecord(entry, base, resolvedPath));
     } else {
-        await walkLanSendFiles(src, "", files, n => {
+        await walkLanSendFiles(resolvedPath, "", files, n => {
             onProgress?.({message: `正在扫描本地文件… ${n} 个`, current: 0, total: 0, bytesDone: 0, bytesTotal: 0});
         }, (rel, reason) => {
             scanErrors.push(`${rel === "." ? "根目录" : rel}: 目录无法读取(${reason})`);

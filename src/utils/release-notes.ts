@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.902",
+        title: "主动发送单文件复用入口目录项并消除二次读取竞态",
+        body: [
+            "自审问题：单文件发送在 localPathInfo 校验符号链接后又重新 readDir 父目录查找同名条目取元数据；文件在两次读取间被替换成符号链接会绕过校验，被删除时还会以 0 字节记录继续尝试上传，并多一次目录请求",
+            "实现：localPathInfo 返回入口已解析的目录项与实际大小写路径；新增 lanSendSingleFileRecord(entry, rel, filePath) 直接复用该目录项构造发送记录，再次拒绝符号链接与缺失条目，大小规范化向下取整且非正/非法按 0，mtime 回退逻辑保持不变",
+            "接入：lanSendLocalPath 单文件分支不再二次 readDir，文件夹分支也使用解析后的实际路径扫描",
+            "测试与范围：新增 lanSyncSendEntryRecord0902ForTest 与 lanSyncSendEntryRecord0902ForTestHook（8 项：正常字段、浮点大小取整、非法大小归零、缺失条目报错、小写标记符号链接拒绝、大写标记拒绝、缺失 mtime 回退正值、合法 mtime 保留），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.901",
         title: "主动发送目录扫描定期让出事件循环",
         body: [
