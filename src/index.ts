@@ -471,7 +471,7 @@ import {lanDetailLogAsync0700ForTest} from "./utils/lan-detail-log";
 import {lanTransferScanAsync0701ForTest, lanTransferWatchProgress0704ForTest} from "./api/lan-transfer-watch";
 import {lanEventsDialogLifecycle0950ForTest, openLanSyncEventsDialog} from "./components/lan-sync-events-dialog";
 import {lanDiagDialogLifecycle0947ForTest, openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-dialog";
-import {lanPendingDismissUi0629ForTest, openLanSyncPendingDialog} from "./components/lan-sync-pending-dialog";
+import {lanPendingDismissUi0629ForTest, lanPendingDialogLifecycle0960ForTest, openLanSyncPendingDialog} from "./components/lan-sync-pending-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {createLanTransferDockConfig, lanTransferReceiveDirUi0706ForTest, lanTransferScanCancel0705ForTest, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
 import {buildLanFavoritePrefillFromPeer, createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanDeviceDiscoveryDialogWithFavorites, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
@@ -16202,6 +16202,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.959 失败项弹窗生命周期与异步写回门控。 */
     async lanFailedDialogLifecycle0959ForTestHook(): Promise<any> {
         const h = lanFailedDialogLifecycle0959ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.960 待确认访问弹窗销毁幂等与确认回调门控。 */
+    async lanPendingDialogLifecycle0960ForTestHook(): Promise<any> {
+        const h = lanPendingDialogLifecycle0960ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

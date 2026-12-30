@@ -155,9 +155,48 @@ function ignoredFolderRow(folder: LanIgnoredFolder): string {
     </tr>`;
 }
 
+/** 0.6.960：待确认访问弹窗存活且已挂载时允许渲染与事件重绘。 */
+export function lanPendingUiApplies(alive: boolean): boolean {
+    return alive === true;
+}
+
+/** 0.6.960：确认清空/全部取消忽略后，存活弹窗才写界面并提示，数据操作不受关闭影响。 */
+export function lanPendingConfirmUiAction(alive: boolean, message: string): {applyUi: boolean; message: string | null} {
+    const applyUi = alive === true;
+    return {applyUi, message: applyUi ? message : null};
+}
+
+/** 0.6.960：待确认弹窗销毁清理与底层销毁仅在首次调用时执行。 */
+export function lanPendingDestroyAction(closed: boolean): {cleanup: boolean; destroy: boolean} {
+    const run = closed !== true;
+    return {cleanup: run, destroy: run};
+}
+
+/** 测试用：0.6.960 待确认访问弹窗生命周期与确认回调门控（8 项）。 */
+export function lanPendingDialogLifecycle0960ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const okFeedback = lanPendingConfirmUiAction(true, "已清空待确认");
+    const closedFeedback = lanPendingConfirmUiAction(false, "已清空待确认");
+    const restoreOk = lanPendingConfirmUiAction(true, "已全部取消忽略");
+    const restoreClosed = lanPendingConfirmUiAction(false, "已全部取消忽略");
+    const firstDestroy = lanPendingDestroyAction(false);
+    const secondDestroy = lanPendingDestroyAction(true);
+    const checks = [
+        {name: "待确认弹窗存活且挂载时允许渲染", pass: lanPendingUiApplies(true) === true},
+        {name: "待确认弹窗关闭或卸载后渲染跳过", pass: lanPendingUiApplies(false) === false},
+        {name: "待确认销毁清理只执行一次", pass: firstDestroy.cleanup === true && firstDestroy.destroy === true && secondDestroy.cleanup === false},
+        {name: "待确认重复销毁不再调用底层销毁", pass: secondDestroy.destroy === false && lanPendingDestroyAction(true).destroy === false},
+        {name: "清空确认存活时保留界面写回与提示", pass: okFeedback.applyUi === true && okFeedback.message === "已清空待确认"},
+        {name: "清空确认关闭后跳过界面写回与提示", pass: closedFeedback.applyUi === false && closedFeedback.message === null},
+        {name: "全部取消忽略关闭后跳过界面写回与提示", pass: restoreClosed.applyUi === false && restoreClosed.message === null},
+        {name: "全部取消忽略存活时保留界面写回与提示", pass: restoreOk.applyUi === true && restoreOk.message === "已全部取消忽略"},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function openLanSyncPendingDialog(plugin?: any): Dialog {
     const activePlugin = plugin || (window as any)?.syfePlugin;
     let renderTimer: ReturnType<typeof setTimeout> | null = null;
+    let closed = false;
 
     const dialog = new Dialog({
         title: "局域网同步 · 待确认访问",
@@ -249,8 +288,10 @@ export function openLanSyncPendingDialog(plugin?: any): Dialog {
     const ignoredFoldersCount = q("#syfe-lanpending-ignored-folders-count");
     const ignoredSummary = q("#syfe-lanpending-ignored-summary");
     const restoreAllBtn = q("#syfe-lanpending-restore-all") as HTMLButtonElement;
+    const alive = (): boolean => !closed && !!dialog.element?.isConnected;
 
     const render = (): void => {
+        if (!lanPendingUiApplies(alive())) return;
         const snap = summarizeLanPendingAccess();
         const ignoredTotal = snap.ignoredDevices + snap.ignoredFolders;
         summaryEl.innerHTML = `<span>待确认设备 ${snap.pendingDevices} 台</span>
@@ -281,9 +322,11 @@ export function openLanSyncPendingDialog(plugin?: any): Dialog {
     };
 
     const scheduleRender = (): void => {
+        if (!lanPendingUiApplies(alive())) return;
         if (renderTimer) return;
         renderTimer = setTimeout(() => {
             renderTimer = null;
+            if (!lanPendingUiApplies(alive())) return;
             render();
         }, 80);
     };
@@ -294,6 +337,7 @@ export function openLanSyncPendingDialog(plugin?: any): Dialog {
     };
 
     const onClick = (e: MouseEvent): void => {
+        if (!lanPendingUiApplies(alive())) return;
         const btn = (e.target as HTMLElement | null)?.closest?.("[data-pending-action]") as HTMLElement | null;
         if (!btn) return;
         e.preventDefault();
@@ -340,8 +384,9 @@ export function openLanSyncPendingDialog(plugin?: any): Dialog {
         }
         confirm("清空待确认", "清空所有待确认设备与待确认共享目录？（不会修改已忽略列表；对端再次访问时会重新进入待确认列表）", () => {
             const removed = clearLanPendingRequests();
-            render();
-            showMessage(`已清空待确认：设备 ${removed.devices} 台、共享目录 ${removed.folders} 个`, 2400, "info");
+            const feedback = lanPendingConfirmUiAction(alive(), `已清空待确认：设备 ${removed.devices} 台、共享目录 ${removed.folders} 个`);
+            if (feedback.applyUi) render();
+            if (feedback.message) showMessage(feedback.message, 2400, "info");
         }, () => {});
     });
     restoreAllBtn.addEventListener("click", () => {
@@ -353,19 +398,26 @@ export function openLanSyncPendingDialog(plugin?: any): Dialog {
         }
         confirm("全部取消忽略", `取消忽略全部 ${snap.ignoredDevices} 台设备与 ${snap.ignoredFolders} 个共享目录？之后这些设备与目录的访问会重新进入待确认列表。`, () => {
             const restored = restoreAllLanIgnoredPending();
-            render();
-            showMessage(`已全部取消忽略：设备 ${restored.devices} 台、共享目录 ${restored.folders} 个`, 2600, "info");
+            const feedback = lanPendingConfirmUiAction(alive(), `已全部取消忽略：设备 ${restored.devices} 台、共享目录 ${restored.folders} 个`);
+            if (feedback.applyUi) render();
+            if (feedback.message) showMessage(feedback.message, 2600, "info");
         }, () => {});
     });
     q("#syfe-lanpending-close").addEventListener("click", () => dialog.destroy());
 
-    const destroy = dialog.destroy.bind(dialog);
+    const originalDestroy = dialog.destroy.bind(dialog);
     dialog.destroy = () => {
+        const action = lanPendingDestroyAction(closed);
+        if (!action.cleanup) return;
+        closed = true;
         window.removeEventListener(LAN_PENDING_ACCESS_EVENT, scheduleRender);
         window.removeEventListener("storage", onStorage);
         dialog.element.removeEventListener("click", onClick);
-        if (renderTimer) clearTimeout(renderTimer);
-        destroy();
+        if (renderTimer) {
+            clearTimeout(renderTimer);
+            renderTimer = null;
+        }
+        if (action.destroy) originalDestroy();
     };
 
     render();

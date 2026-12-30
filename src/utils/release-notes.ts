@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.960",
+        title: "待确认访问弹窗销毁幂等与确认回调门控",
+        body: [
+            "自审问题：待确认访问弹窗销毁包装不幂等、未清空渲染定时器，防抖回调与事件重绘缺少存活及挂载门控；清空待确认与全部取消忽略的确认回调在弹窗关闭后仍会重绘并弹提示",
+            "实现：新增 lanPendingUiApplies、lanPendingConfirmUiAction 与 lanPendingDestroyAction；销毁包装改为幂等并停止渲染定时器，渲染、防抖调度、事件重绘与点击处理按存活且挂载门控，确认回调始终完成清空或取消忽略数据操作，关闭后只跳过界面写回与提示",
+            "行为：弹窗存活时刷新、忽略、移除、取消忽略、清空待确认与全部取消忽略交互保持不变；关闭后迟到的定时器与确认回调不再写界面或弹提示；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanPendingDialogLifecycle0960ForTest 与对应 Hook（8 项：存活挂载允许渲染、关闭或卸载跳过渲染、销毁清理仅一次、重复销毁不再底层销毁、清空存活保留界面与提示、清空关闭跳过界面与提示、全部取消忽略关闭跳过界面与提示、全部取消忽略存活保留界面与提示），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.959",
         title: "失败项弹窗生命周期与异步写回门控",
         body: [
