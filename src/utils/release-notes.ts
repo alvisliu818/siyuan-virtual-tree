@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.896",
+        title: "局域网主动发送入口拒绝符号链接",
+        body: [
+            "自审问题：0.6.889 只在文件夹递归扫描时跳过子项符号链接；用户直接选中的路径若本身是符号链接或目录联接，localPathInfo 仍按链接目标识别为文件/目录并发送目录外内容",
+            "实现：新增 lanSendEntryIsSymlink(entry) 严格判断 isSymlink/IsSymlink 布尔 true；localPathInfo 定位到本地条目后若为符号链接立即拒绝并提示「符号链接不支持主动发送」；walkLanSendFiles 复用同一判定保持行为一致",
+            "测试与范围：新增 lanSyncSendSymlinkRoot0896ForTest 与 lanSyncSendSymlinkRoot0896ForTestHook（8 项：小写标记、大写标记、普通条目、字符串不误判、空值安全、文件与目录链接、普通条目保留、false 标记），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.895",
         title: "局域网主动发送分片重试退避支持取消",
         body: [

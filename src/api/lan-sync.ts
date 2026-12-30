@@ -13609,6 +13609,30 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.896 自检：主动发送入口符号链接判定严格布尔并拒绝直接选中链接。 */
+export async function lanSyncSendSymlinkRoot0896ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        add("lowercase_is_symlink_true", lanSendEntryIsSymlink({name: "a", isSymlink: true}) === true);
+        add("uppercase_is_symlink_true", lanSendEntryIsSymlink({name: "a", IsSymlink: true}) === true);
+        add("regular_entry_false", lanSendEntryIsSymlink({name: "a.txt", isDir: false, size: 1}) === false);
+        add("string_flag_not_truthy", lanSendEntryIsSymlink({name: "a", isSymlink: "true" as any}) === false);
+        add("null_and_undefined_safe", lanSendEntryIsSymlink(null) === false && lanSendEntryIsSymlink(undefined) === false);
+        const fileLink = {name: "link.txt", isDir: false, isSymlink: true};
+        const dirLink = {name: "linkdir", isDir: true, IsSymlink: true};
+        add("file_and_dir_links_detected", lanSendEntryIsSymlink(fileLink) && lanSendEntryIsSymlink(dirLink));
+        const regular = {name: "ok.txt", isDir: false};
+        add("regular_entry_preserved", lanSendEntryIsSymlink(regular) === false && regular.name === "ok.txt");
+        add("entry_with_is_symlink_false_ok", lanSendEntryIsSymlink({name: "b", isDir: true, isSymlink: false}) === false);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.895 自检：分片重试退避可取消、预中止立即拒绝、正常完成与非正毫秒处理。 */
 export async function lanSyncSendRetryBackoff0895ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -18964,6 +18988,11 @@ export function pickLanSendLocalEntry<T extends {name: string; isDir: boolean}>(
     return list.find(e => e && String(e.name || "").toLowerCase() === folded);
 }
 
+/** 0.6.896：主动发送入口识别符号链接（桌面原生列目录标记 isSymlink；兼容大写字段）。严格布尔 true 才算，避免字符串误判。 */
+export function lanSendEntryIsSymlink(entry: any): boolean {
+    return !!entry && ((entry as any).isSymlink === true || (entry as any).IsSymlink === true);
+}
+
 async function localPathInfo(localPath: string): Promise<{kind: "file" | "dir"; name: string}> {
     const clean = String(localPath || "").replace(/[\\/]+$/, "");
     if (!clean) throw new Error("请填写要发送的本地文件或文件夹路径");
@@ -18979,6 +19008,8 @@ async function localPathInfo(localPath: string): Promise<{kind: "file" | "dir"; 
     const platform = String((globalThis as any)?.process?.platform || "").toLowerCase();
     const hit = pickLanSendLocalEntry(entries, name, platform === "win32" || platform === "darwin");
     if (!hit) throw new Error(`本地路径不存在: ${clean}`);
+    // 0.6.896：用户直接选中的文件/文件夹若是符号链接，也在入口拒绝，避免把链接目标或目录外内容发出去
+    if (lanSendEntryIsSymlink(hit)) throw new Error(`符号链接不支持主动发送: ${clean}`);
     return {kind: hit.isDir ? "dir" : "file", name: hit.name};
 }
 
@@ -19012,7 +19043,7 @@ export async function walkLanSendFiles(
         for (const e of entries || []) {
             throwIfLanSendAborted(signal);
             // 0.6.889：不跟随符号链接/目录联接，避免把目录外的文件发出去或因循环链接无限递归
-            if ((e as any).isSymlink === true || (e as any).IsSymlink === true) continue;
+            if (lanSendEntryIsSymlink(e)) continue;
             if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
             const childPath = joinPath(curDir, e.name);
             const childRel = cleanSendRel(curRelPrefix ? `${curRelPrefix}/${e.name}` : e.name);
