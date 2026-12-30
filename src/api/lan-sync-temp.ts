@@ -24152,6 +24152,49 @@ export function lanSyncShareFeatureDisable0931ForTest(): {ok: boolean; checks: A
     return {ok: checks.every(c => c.pass), checks};
 }
 
+export type LanDockScanOutcome = "success" | "error" | "ignore";
+
+/**
+ * 0.6.932 局域网设备面板 HTTP 扫描收尾判定：面板销毁、扫描取消或已被新扫描替代时忽略结果，
+ * 仅在仍属于当前未销毁扫描时显示成功/失败提示并刷新面板。
+ */
+export function lanDockScanOutcome(input?: {disposed?: boolean; aborted?: boolean; current?: boolean; failed?: boolean} | null): LanDockScanOutcome {
+    if (!input || typeof input !== "object") return "ignore";
+    if (input.disposed === true || input.aborted === true || input.current === false) return "ignore";
+    return input.failed === true ? "error" : "success";
+}
+
+/** 0.6.932 自检：设备面板 HTTP 扫描在销毁/取消/被替代后不再回写结果或提示。 */
+export function lanSyncDockScanLifecycle0932ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const slot = createLanTempScanSlot();
+        const h1 = slot.begin();
+        const successCurrent = lanDockScanOutcome({disposed: false, aborted: h1.signal.aborted, current: slot.finish(h1), failed: false});
+        add("current_success_applies", successCurrent === "success", successCurrent);
+        const h2 = slot.begin();
+        const errorCurrent = lanDockScanOutcome({disposed: false, aborted: h2.signal.aborted, current: slot.finish(h2), failed: true});
+        add("current_error_reports", errorCurrent === "error", errorCurrent);
+        add("disposed_suppresses_success", lanDockScanOutcome({disposed: true, aborted: false, current: true, failed: false}) === "ignore");
+        add("disposed_suppresses_error", lanDockScanOutcome({disposed: true, aborted: false, current: true, failed: true}) === "ignore");
+        add("aborted_suppresses_success", lanDockScanOutcome({disposed: false, aborted: true, current: true, failed: false}) === "ignore");
+        add("aborted_suppresses_error", lanDockScanOutcome({disposed: false, aborted: true, current: true, failed: true}) === "ignore");
+        add("stale_scan_suppressed", lanDockScanOutcome({disposed: false, aborted: false, current: false, failed: false}) === "ignore");
+        const oldHandle = slot.begin();
+        const newHandle = slot.begin();
+        const oldAborted = oldHandle.signal.aborted === true;
+        const oldFinish = slot.finish(oldHandle) === false;
+        const newFinish = slot.finish(newHandle) === true;
+        add("replacement_aborts_old_and_rejects_stale_finish", oldAborted && oldFinish && newFinish, {oldAborted, oldFinish, newFinish});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.927 自检：共享下载进行中文件列表变化时取消扫描/停止共享的处理计划。 */
 export function lanSyncShareSelectionAbort0927ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];

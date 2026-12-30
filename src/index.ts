@@ -577,6 +577,7 @@ import {
     lanTempSendText,
     lanTempSha256HexForTest,
     lanSyncShareFeatureDisable0931ForTest,
+    lanSyncDockScanLifecycle0932ForTest,
     lanSyncDownloadCancel0928ForTest,
     lanSyncShareSelectionAbort0927ForTest,
     lanSyncTempConnectAbort0926ForTest,
@@ -16026,6 +16027,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.931 关闭临时接收/第三方互传兼容时取消共享下载扫描并停止共享。 */
     async lanSyncShareFeatureDisable0931ForTestHook(): Promise<any> {
         const h = await lanSyncShareFeatureDisable0931ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.932 设备面板 HTTP 扫描在销毁、取消或被替代后抑制结果回写与提示。 */
+    async lanSyncDockScanLifecycle0932ForTestHook(): Promise<any> {
+        const h = await lanSyncDockScanLifecycle0932ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

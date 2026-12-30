@@ -21,9 +21,11 @@ import {
 } from "../api/lan-sync-discovery";
 import {
     addLanTempFavorite,
+    createLanTempScanSlot,
     editLanTempFavorite,
     formatLanTempSystemDateTime,
     isLanTempFavorite,
+    lanDockScanOutcome,
     lanTempConnectionString,
     lanTempPing,
     listLanTempFavorites,
@@ -35,6 +37,7 @@ import {
     type LanTempConnection,
     type LanTempFavoriteInput,
     type LanTempFavoritePrefill,
+    type LanTempScanHandle,
 } from "../api/lan-sync-temp";
 import {openLanTempConfirmDialog, openLanTempDialog} from "../components/lan-sync-temp-dialog";
 import {openLanDeviceDiscoveryDialog} from "../components/lan-device-discovery-dialog";
@@ -77,6 +80,7 @@ interface LanDevicesDockInstance {
     _timer?: number;
     _scanTimers?: number[];
     _toolbar?: PanelToolbarHandle;
+    _dispose?: () => void;
 }
 
 export interface LanDevicesLocalView {
@@ -887,6 +891,8 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
             let disposed = false;
             let scanningUntil = 0;
             let httpScanInFlight = false;
+            const httpScanSlot = createLanTempScanSlot();
+            let httpScanHandle: LanTempScanHandle | null = null;
             let lastLocalHtml = "";
             let lastDevicesHtml = "";
             let lastSummaryHtml = "";
@@ -1169,11 +1175,19 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                     return;
                 }
                 httpScanInFlight = true;
+                const handle = httpScanSlot.begin();
+                httpScanHandle = handle;
                 render();
                 showMessage("正在通过公告与收藏设备快速发现局域网互传设备（无确认时回退 /24 子网扫描）…", 2500, "info");
                 try {
-                    const res = await startLanLocalSendStagedScan({plugin: plugin as any});
-                    if (disposed) return;
+                    const res = await startLanLocalSendStagedScan({plugin: plugin as any, signal: handle.signal});
+                    const outcome = lanDockScanOutcome({
+                        disposed,
+                        aborted: handle.signal.aborted,
+                        current: httpScanSlot.finish(handle),
+                        failed: false,
+                    });
+                    if (outcome !== "success") return;
                     if (res.found > 0) {
                         if (res.escalated) showMessage(`扫描完成：发现 ${res.found} 台局域网互传设备`, 3500, "info");
                         else showMessage(`快速发现完成：已确认 ${res.found} 台局域网互传设备（已跳过 /24 子网扫描）`, 3500, "info");
@@ -1185,10 +1199,19 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         showMessage("未检测到可扫描的 IPv4 网卡，请检查网络接口白名单/黑名单", 3500, "info");
                     }
                 } catch (e) {
-                    if (!disposed) showMessage(`扫描失败：${(e as Error)?.message || e}`, 4000, "error");
+                    const outcome = lanDockScanOutcome({
+                        disposed,
+                        aborted: handle.signal.aborted,
+                        current: httpScanSlot.finish(handle),
+                        failed: true,
+                    });
+                    if (outcome === "error") showMessage(`扫描失败：${(e as Error)?.message || e}`, 4000, "error");
                 } finally {
-                    httpScanInFlight = false;
-                    if (!disposed) render();
+                    if (httpScanHandle === handle) {
+                        httpScanHandle = null;
+                        httpScanInFlight = false;
+                        if (!disposed) render();
+                    }
                 }
             };
 
@@ -1465,11 +1488,20 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 if (disposed || !this.element?.isConnected) return;
                 render();
             }, 1500);
+            this._dispose = () => {
+                disposed = true;
+                httpScanSlot.abort();
+                httpScanHandle = null;
+            };
         },
         resize() {
             // 无需特殊处理
         },
         destroy(this: LanDevicesDockInstance) {
+            if (this._dispose) {
+                try { this._dispose(); } catch { /* 忽略 */ }
+                this._dispose = undefined;
+            }
             if (this._toolbar) {
                 this._toolbar.destroy();
                 this._toolbar = undefined;

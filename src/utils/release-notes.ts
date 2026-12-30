@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.932",
+        title: "设备面板 HTTP 扫描随面板销毁取消",
+        body: [
+            "自审问题：侧栏「局域网设备」的「扫描互传设备」在面板销毁时未真正把 disposed 置位，也没有取消正在进行的分级 HTTP/子网扫描；关闭面板后旧扫描继续占用网络，完成后仍会提示并刷新已销毁面板，重开面板再次扫描时旧扫描也可能与新扫描并发",
+            "实现：设备面板改用 createLanTempScanSlot/LanTempScanHandle 管理扫描句柄，把 AbortSignal 传给 startLanLocalSendStagedScan；destroy 通过 _dispose 置 disposed=true 并立即 abort 当前扫描；新增导出 lanDockScanOutcome 统一判定收尾，面板销毁、信号已取消或已被新扫描替代时忽略结果，仅当前未销毁扫描才提示成功/失败并刷新，finally 仅在句柄仍为当前扫描时清理状态",
+            "行为：关闭侧栏面板会立即中止正在进行的 HTTP 公告/收藏探测与 /24 子网扫描，不再出现关闭后的完成/失败提示或渲染；重新打开面板后可干净发起新扫描；正常成功/失败提示文案保持不变；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanSyncDockScanLifecycle0932ForTest 与对应 Hook（8 项：当前成功生效、当前失败报错、销毁抑制成功/失败、取消抑制成功/失败、过期扫描抑制、新扫描替代旧扫描并拒绝旧收尾），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.931",
         title: "关闭临时接收或互传兼容时取消共享下载扫描",
         body: [
