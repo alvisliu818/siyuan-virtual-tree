@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.903",
+        title: "临时传送发送扫描跳过符号链接时上报清单",
+        body: [
+            "自审问题：临时传送桌面端扫描文件夹遇到符号链接时静默跳过，混合目录发送完成后用户不知道有内容被忽略；只含符号链接的目录还会被当成没有可发送文件报错而缺少原因",
+            "实现：walkTempSendDir 在跳过符号链接时把相对路径与文件/文件夹类型计入 skippedSymlinks 清单，文案与主动发送跳过清单一致；scanTempSendPaths 新增可选跳过清单参数，本地临时传送与第三方互传 v2 两条发送链路均收集并在 LanTempSendResult.skippedSymlinks 中返回非空清单",
+            "界面：临时传送发送完成文案追加「，已跳过 N 个符号链接」；新增导出 lanTempSymlinkSkipLabel、lanTempCollectSymlinkSkip、lanTempSendSymlinkSkipSuffix 供扫描与界面复用，未传清单的共享下载扫描保持原行为",
+            "测试与范围：新增 lanSyncTempSendSymlinkReport0903ForTest 与对应 Hook（8 项：文件/文件夹文案、收集追加、缺清单安全忽略、顺序保持、空后缀、有效计数），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.902",
         title: "主动发送单文件复用入口目录项并消除二次读取竞态",
         body: [

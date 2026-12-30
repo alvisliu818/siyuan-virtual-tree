@@ -100,6 +100,7 @@ import {
     stopLanTempDownloadShare,
     summarizeLanTempPickItems,
     updateLanTempPendingSelection,
+    lanTempSendSymlinkSkipSuffix,
     type LanTempConnection,
     type LanTempAutoOpenPromptData,
     type LanTempDownloadFileView,
@@ -4426,8 +4427,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 const skipped = res.skippedFiles?.length || 0;
                 const via = sendTarget.protocol === "localsend" ? ` · 第三方互传 v2${sendTarget.tls ? "（HTTPS）" : ""}` : "";
                 sendResult = res.inlineMessage === true
-                    ? `文本消息发送完成（${fmtSize(res.totalBytes)}，已内联送达，接收端不保存为文件）${via}`
-                    : `文本消息发送完成（${fmtSize(res.totalBytes)}，接收端保存为 ${res.tempFileName}${skipped ? `，对方跳过 ${skipped} 个文件` : ""}）${via}${plugin.config?.lanTempCreateChecksums === true ? "，已发送 SHA-256 校验和" : ""}`;
+                    ? `文本消息发送完成（${fmtSize(res.totalBytes)}，已内联送达，接收端不保存为文件）${lanTempSendSymlinkSkipSuffix(res)}${via}`
+                    : `文本消息发送完成（${fmtSize(res.totalBytes)}，接收端保存为 ${res.tempFileName}${skipped ? `，对方跳过 ${skipped} 个文件` : ""}）${lanTempSendSymlinkSkipSuffix(res)}${via}${plugin.config?.lanTempCreateChecksums === true ? "，已发送 SHA-256 校验和" : ""}`;
             } else if (pendingTexts.length || pendingClipboardFiles.length) {
                 // 参考 LocalSend SelectedFilesPage：文本消息与剪贴板图片作为清单条目和普通文件一起发送；仅单条文本时保留 v2 内联 preview。
                 const virtualFiles = pendingTexts.length ? buildLanTempMessageVirtualFiles(pendingTexts.map(t => t.text)) : [];
@@ -4445,19 +4446,19 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 const via = sendTarget.protocol === "localsend" ? ` · 第三方互传 v2${sendTarget.tls ? "（HTTPS）" : ""}` : "";
                 if (!pickedPaths.length && !pendingClipboardFiles.length && virtualFiles.length === 1) {
                     sendResult = res.inlineMessage === true
-                        ? `文本消息发送完成（${fmtSize(res.totalBytes)}，已内联送达，接收端不保存为文件）${via}`
-                        : `文本消息发送完成（${fmtSize(res.totalBytes)}，接收端保存为 ${virtualFiles[0].rel}${skipped ? `，对方跳过 ${skipped} 个文件` : ""}）${via}${plugin.config?.lanTempCreateChecksums === true ? "，已发送 SHA-256 校验和" : ""}`;
+                        ? `文本消息发送完成（${fmtSize(res.totalBytes)}，已内联送达，接收端不保存为文件）${lanTempSendSymlinkSkipSuffix(res)}${via}`
+                        : `文本消息发送完成（${fmtSize(res.totalBytes)}，接收端保存为 ${virtualFiles[0].rel}${skipped ? `，对方跳过 ${skipped} 个文件` : ""}）${lanTempSendSymlinkSkipSuffix(res)}${via}${plugin.config?.lanTempCreateChecksums === true ? "，已发送 SHA-256 校验和" : ""}`;
                 } else {
                     const extraParts: string[] = [];
                     if (virtualFiles.length) extraParts.push(`${virtualFiles.length} 条文本消息`);
                     if (pendingClipboardFiles.length) extraParts.push(`${pendingClipboardFiles.length} 张剪贴板图片`);
-                    sendResult = `发送完成：${res.sentFiles.length} 个文件（${fmtSize(res.totalBytes)}${extraParts.length ? `，含 ${extraParts.join("、")}` : ""}）${skipped ? `，对方跳过 ${skipped} 个文件` : ""}${via}${plugin.config?.lanTempCreateChecksums === true ? "，已发送 SHA-256 校验和" : ""}`;
+                    sendResult = `发送完成：${res.sentFiles.length} 个文件（${fmtSize(res.totalBytes)}${extraParts.length ? `，含 ${extraParts.join("、")}` : ""}）${skipped ? `，对方跳过 ${skipped} 个文件` : ""}${lanTempSendSymlinkSkipSuffix(res)}${via}${plugin.config?.lanTempCreateChecksums === true ? "，已发送 SHA-256 校验和" : ""}`;
                 }
             } else {
                 const res = await lanTempSendPaths(sendTarget, pickedPaths, opts);
                 const skipped = res.skippedFiles?.length || 0;
                 const via = sendTarget.protocol === "localsend" ? ` · 第三方互传 v2${sendTarget.tls ? "（HTTPS）" : ""}` : "";
-                sendResult = `发送完成：${res.sentFiles.length} 个文件（${fmtSize(res.totalBytes)}）${skipped ? `，对方跳过 ${skipped} 个文件` : ""}${via}${plugin.config?.lanTempCreateChecksums === true ? "，已随文件发送 SHA-256 校验和" : ""}`;
+                sendResult = `发送完成：${res.sentFiles.length} 个文件（${fmtSize(res.totalBytes)}）${skipped ? `，对方跳过 ${skipped} 个文件` : ""}${lanTempSendSymlinkSkipSuffix(res)}${via}${plugin.config?.lanTempCreateChecksums === true ? "，已随文件发送 SHA-256 校验和" : ""}`;
             }
             showMessage(sendResult, 3500, "info");
         } catch (e) {

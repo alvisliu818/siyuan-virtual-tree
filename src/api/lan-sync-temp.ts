@@ -382,6 +382,8 @@ export interface LanTempSendResult {
     sentPaths?: string[];
     /** 接收方在确认前跳过的文件（参考 LocalSend 接收选项） */
     skippedFiles?: string[];
+    /** 0.6.903：发送端扫描文件夹时跳过的符号链接及原因（仅本地磁盘暂存源） */
+    skippedSymlinks?: string[];
     totalBytes: number;
     /** 文本消息以 v2 preview 内联送达（对端返回 204、未上传文件） */
     inlineMessage?: boolean;
@@ -23068,6 +23070,7 @@ async function lanTempLocalSendSendPaths(
         return {rel, absPath: rel, size: v.bytes?.length || 0, mtimeMs: Number(v.mtimeMs) || Date.now(), bytes: v.bytes};
     });
     const extraScan = virtualScan(extraVirtualFiles);
+    const skippedSymlinks: string[] = [];
     let scan: TempSendScanEntry[];
     if (presetEntries.length) {
         scan = validateTempSendScan(normalizeTempPresetEntries(presetEntries));
@@ -23077,7 +23080,7 @@ async function lanTempLocalSendSendPaths(
         const shared = cleanPaths.length ? await scanTempSharedSendPaths(cleanPaths, report, opts.signal) : [];
         scan = validateTempSendScan([...shared, ...extraScan]);
     } else {
-        const disk = cleanPaths.length ? await scanTempSendPaths(cleanPaths, report, opts.signal) : [];
+        const disk = cleanPaths.length ? await scanTempSendPaths(cleanPaths, report, opts.signal, skippedSymlinks) : [];
         scan = validateTempSendScan([...disk, ...extraScan]);
     }
     reportLanTempScanEntries(opts, scan);
@@ -23386,7 +23389,7 @@ async function lanTempLocalSendSendPaths(
             bytesTotal: totalBytes,
             transferId: sessionId,
         });
-        return {transferId: sessionId, sentFiles, sentPaths, skippedFiles, totalBytes};
+        return {transferId: sessionId, sentFiles, sentPaths, skippedFiles, ...(skippedSymlinks.length ? {skippedSymlinks} : {}), totalBytes};
     } catch (e) {
         if (sessionId) {
             try {
@@ -24009,6 +24012,8 @@ interface TempSendScanContext {
     sinceYield: number;
     /** 上次上报扫描进度时的文件数（按文件数节流，避免大目录逐条刷新 UI） */
     lastProgressCount: number;
+    /** 0.6.903：扫描文件夹时跳过的符号链接说明清单（可选） */
+    skippedSymlinks?: string[];
 }
 
 function tempScanReportProgress(ctx: TempSendScanContext, force = false): void {
@@ -24171,6 +24176,24 @@ export function lanTempEntryIsSymlink(entry: any): boolean {
     return entry.isSymbolicLink === true;
 }
 
+/** 0.6.903：临时传送发送扫描跳过符号链接时的说明文案（与主动发送跳过清单口径一致）。 */
+export function lanTempSymlinkSkipLabel(rel: string, isDir: boolean): string {
+    return `${String(rel || "")}: 符号链接已跳过${isDir ? "（文件夹）" : ""}`;
+}
+
+/** 0.6.903：把跳过的符号链接计入收集清单；未传入清单（如共享下载扫描）时返回 false 安全忽略。 */
+export function lanTempCollectSymlinkSkip(list: string[] | undefined, rel: string, isDir: boolean): boolean {
+    if (!Array.isArray(list)) return false;
+    list.push(lanTempSymlinkSkipLabel(rel, isDir));
+    return true;
+}
+
+/** 0.6.903：发送完成文案后缀，提示本次扫描跳过的符号链接数量。 */
+export function lanTempSendSymlinkSkipSuffix(res: any): string {
+    const list = Array.isArray(res?.skippedSymlinks) ? res.skippedSymlinks.filter((x: any) => typeof x === "string" && x) : [];
+    return list.length ? `，已跳过 ${list.length} 个符号链接` : "";
+}
+
 async function walkTempSendDir(
     fs: any,
     pathMod: any,
@@ -24189,10 +24212,13 @@ async function walkTempSendDir(
     }
     for (const e of entries) {
         checkAbort(ctx.signal);
-        if (lanTempEntryIsSymlink(e)) continue;
-        if (e.name.includes(".syfe-temp-") || e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
         const abs = pathMod.join(dir, e.name);
         const rel = relPrefix ? `${relPrefix}/${e.name}` : e.name;
+        if (lanTempEntryIsSymlink(e)) {
+            lanTempCollectSymlinkSkip(ctx.skippedSymlinks, rel, typeof e.isDirectory === "function" ? e.isDirectory() === true : e.isDir === true);
+            continue;
+        }
+        if (e.name.includes(".syfe-temp-") || e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
         if (e.isDirectory()) {
             await walkTempSendDir(fs, pathMod, abs, rel, ctx, depth + 1);
         } else if (e.isFile()) {
@@ -24211,10 +24237,10 @@ async function walkTempSendDir(
     }
 }
 
-async function scanTempSendPaths(paths: string[], onProgress?: (p: LanTempSendProgress) => void, signal?: AbortSignal): Promise<TempSendScanEntry[]> {
+async function scanTempSendPaths(paths: string[], onProgress?: (p: LanTempSendProgress) => void, signal?: AbortSignal, skippedSymlinks?: string[]): Promise<TempSendScanEntry[]> {
     checkAbort(signal);
     const {fs, path: pathMod} = readNodeFs();
-    const ctx: TempSendScanContext = {out: [], signal, onProgress, sinceYield: 0, lastProgressCount: 0};
+    const ctx: TempSendScanContext = {out: [], signal, onProgress, sinceYield: 0, lastProgressCount: 0, skippedSymlinks};
     for (const raw of paths) {
         checkAbort(signal);
         const src = String(raw || "").trim().replace(/[\\/]+$/, "");
@@ -24774,6 +24800,7 @@ async function lanTempSendPathsInner(
             bytes: v.bytes,
         };
     });
+    const skippedSymlinks: string[] = [];
     let scan: TempSendScanEntry[];
     if (presetEntries.length) {
         scan = validateTempSendScan(normalizeTempPresetEntries(presetEntries));
@@ -24792,7 +24819,7 @@ async function lanTempSendPathsInner(
         const shared = cleanPaths.length ? await scanTempSharedSendPaths(cleanPaths, report, opts.signal) : [];
         scan = validateTempSendScan([...shared, ...extraScan]);
     } else {
-        const disk = cleanPaths.length ? await scanTempSendPaths(cleanPaths, report, opts.signal) : [];
+        const disk = cleanPaths.length ? await scanTempSendPaths(cleanPaths, report, opts.signal, skippedSymlinks) : [];
         scan = validateTempSendScan([...disk, ...extraScan]);
     }
     reportLanTempScanEntries(opts, scan);
@@ -25133,7 +25160,7 @@ async function lanTempSendPathsInner(
         bytesTotal: totalBytes,
         transferId: id,
     });
-    return {transferId: id, sentFiles, sentPaths, skippedFiles, totalBytes: bytesDone};
+    return {transferId: id, sentFiles, sentPaths, skippedFiles, ...(skippedSymlinks.length ? {skippedSymlinks} : {}), totalBytes: bytesDone};
 }
 
 /** 0.6.572 自检：临时接收/共享下载磁盘余量保护（纯逻辑 + 真实 statfs；移动端仅跑纯逻辑并跳过文件系统用例）。 */

@@ -79,7 +79,7 @@ import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile, removeFile, mkdir as createKernelDir} from "./file";
 import {localHttp} from "./search-service";
-import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState, sanitizeLanTempRelPath, withLocalSendErrorMessage, lanTempEntryIsSymlink} from "./lan-sync-temp";
+import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState, sanitizeLanTempRelPath, withLocalSendErrorMessage, lanTempEntryIsSymlink, lanTempSymlinkSkipLabel, lanTempCollectSymlinkSkip, lanTempSendSymlinkSkipSuffix} from "./lan-sync-temp";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, handleAgentUpgrade, sendAgentProgress, waitAgentWritable, type AgentEntry} from "./lan-sync-agent";
 import {readDaemonInfo} from "../utils/daemon-client";
@@ -13603,6 +13603,34 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
 
         const unknownOk = await resolveLanSendFreeCandidate("a.txt", new Set(), async () => null, () => "b.txt", true);
         add("unknown_with_ok_list_keeps_old_behavior", unknownOk === "a.txt");
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.903 自检：临时传送发送扫描跳过符号链接的说明文案、收集清单与完成文案后缀。 */
+export async function lanSyncTempSendSymlinkReport0903ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        add("file_label", lanTempSymlinkSkipLabel("dir/link.txt", false) === "dir/link.txt: 符号链接已跳过", lanTempSymlinkSkipLabel("dir/link.txt", false));
+        add("dir_label", lanTempSymlinkSkipLabel("dir/sub", true) === "dir/sub: 符号链接已跳过（文件夹）", lanTempSymlinkSkipLabel("dir/sub", true));
+        const list: string[] = [];
+        const pushedFile = lanTempCollectSymlinkSkip(list, "a.txt", false);
+        add("collect_file", pushedFile === true && list.length === 1 && list[0] === "a.txt: 符号链接已跳过", list.slice());
+        const pushedDir = lanTempCollectSymlinkSkip(list, "sub", true);
+        add("collect_dir_appends", pushedDir === true && list.length === 2 && list[1] === "sub: 符号链接已跳过（文件夹）", list.slice());
+        let noListOk = false;
+        try { noListOk = lanTempCollectSymlinkSkip(undefined, "x", false) === false; } catch { noListOk = false; }
+        add("missing_list_ignored", noListOk, noListOk);
+        const order: string[] = [];
+        for (const [rel, dir] of [["z.txt", false], ["a/b", true], ["m.txt", false]] as Array<[string, boolean]>) lanTempCollectSymlinkSkip(order, rel, dir);
+        add("order_preserved", order.join("|") === "z.txt: 符号链接已跳过|a/b: 符号链接已跳过（文件夹）|m.txt: 符号链接已跳过", order);
+        add("suffix_empty_cases", lanTempSendSymlinkSkipSuffix(undefined) === "" && lanTempSendSymlinkSkipSuffix({skippedSymlinks: []}) === "" && lanTempSendSymlinkSkipSuffix({skippedSymlinks: ["", null, 3]}) === "", lanTempSendSymlinkSkipSuffix({skippedSymlinks: [""]}));
+        add("suffix_counts_valid", lanTempSendSymlinkSkipSuffix({skippedSymlinks: ["a: 符号链接已跳过", "b: 符号链接已跳过（文件夹）"]}) === "，已跳过 2 个符号链接", lanTempSendSymlinkSkipSuffix({skippedSymlinks: ["a: 符号链接已跳过", "b: 符号链接已跳过（文件夹）"]}));
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }
