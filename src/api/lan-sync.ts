@@ -13056,6 +13056,48 @@ export function lanSyncSendWindowsName0881ForTest(): {ok: boolean; checks: Array
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.882 自检：主动发送保留源文件修改时间（readDir updated 各格式解析与回退）。 */
+export function lanSyncSendMtime0882ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        add("iso_string_updated_parsed_to_ms",
+            lanSendFileMtimeMs({updated: "2026-12-30T10:20:30.000Z"}, 111) === Date.parse("2026-12-30T10:20:30.000Z"));
+
+        add("second_timestamp_string_converted_to_ms",
+            lanSendFileMtimeMs({updated: "1700000000"}, 111) === 1700000000000);
+
+        add("millisecond_numeric_string_kept",
+            lanSendFileMtimeMs({updated: "1700000000123"}, 111) === 1700000000123);
+
+        add("numeric_seconds_and_ms_values",
+            lanSendFileMtimeMs({updated: 1700000000}, 111) === 1700000000000
+            && lanSendFileMtimeMs({updated: 1700000000123}, 111) === 1700000000123);
+
+        add("zero_and_invalid_updated_fall_back",
+            lanSendFileMtimeMs({updated: "0"}, 123456) === 123456
+            && lanSendFileMtimeMs({updated: ""}, 123456) === 123456
+            && lanSendFileMtimeMs({updated: "not-a-date"}, 123456) === 123456
+            && lanSendFileMtimeMs({}, 123456) === 123456);
+
+        add("missing_entry_falls_back_to_now_parameter",
+            lanSendFileMtimeMs(undefined, 987654321) === 987654321
+            && lanSendFileMtimeMs(null, 987654321) === 987654321);
+
+        add("valid_mtime_is_not_replaced_by_fallback",
+            lanSendFileMtimeMs({updated: "1700000000"}, 999999999999) === 1700000000000);
+
+        add("zero_fallback_returns_zero_without_crash",
+            lanSendFileMtimeMs({updated: "bad"}, 0) === 0
+            && lanSendFileMtimeMs({updated: "bad"}, NaN) === 0);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
@@ -18187,10 +18229,17 @@ async function localPathInfo(localPath: string): Promise<{kind: "file" | "dir"; 
     return {kind: hit.isDir ? "dir" : "file", name: hit.name};
 }
 
+/** 0.6.882：主动发送单个本地文件的修改时间。readDir 的 updated 可能是 ISO 字符串、秒级或毫秒级时间戳；解析不到时回退 fallbackNow。 */
+export function lanSendFileMtimeMs(entry: any, fallbackNow = Date.now()): number {
+    const parsed = parseKernelDirEntryMeta(entry).mtimeMs;
+    if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed);
+    return Number.isFinite(fallbackNow) && fallbackNow > 0 ? Math.floor(fallbackNow) : 0;
+}
+
 async function walkSendFiles(
     dir: string,
     relPrefix: string,
-    out: Array<{rel: string; path: string; size: number}>,
+    out: Array<{rel: string; path: string; size: number; mtimeMs: number}>,
     onScan?: (count: number) => void,
 ): Promise<void> {
     const entries = await readDir(dir);
@@ -18201,7 +18250,7 @@ async function walkSendFiles(
         if (e.isDir) {
             await walkSendFiles(childPath, childRel, out, onScan);
         } else {
-            out.push({rel: childRel, path: childPath, size: Number(e.size) || 0});
+            out.push({rel: childRel, path: childPath, size: Number(e.size) || 0, mtimeMs: lanSendFileMtimeMs(e)});
             onScan?.(out.length);
         }
     }
@@ -18222,11 +18271,11 @@ export async function lanSendLocalPath(
     if (kind === "dir") prefix = cleanSendRel(prefix ? `${prefix}/${base}` : base);
 
     onProgress?.({message: "正在扫描本地文件…", current: 0, total: 0, bytesDone: 0, bytesTotal: 0});
-    const files: Array<{rel: string; path: string; size: number}> = [];
+    const files: Array<{rel: string; path: string; size: number; mtimeMs: number}> = [];
     if (kind === "file") {
         const parent = dirname(src);
-        const size = (await readDir(parent)).find(e => e.name === base)?.size || 0;
-        files.push({rel: base, path: src, size: Number(size) || 0});
+        const hit = (await readDir(parent)).find(e => e.name === base);
+        files.push({rel: base, path: src, size: Number(hit?.size) || 0, mtimeMs: lanSendFileMtimeMs(hit)});
     } else {
         await walkSendFiles(src, "", files, n => {
             onProgress?.({message: `正在扫描本地文件… ${n} 个`, current: 0, total: 0, bytesDone: 0, bytesTotal: 0});
@@ -18295,7 +18344,7 @@ export async function lanSendLocalPath(
                 continue;
             }
             const total = buf.length;
-            const mtimeMs = Date.now();
+            const mtimeMs = Number(f.mtimeMs) > 0 ? Number(f.mtimeMs) : Date.now();
             if (target.remoteRootId.startsWith("agent:") || total <= SEND_CHUNK_BYTES) {
                 await lanWrite(task, targetRel, bytesToBase64(buf), mtimeMs);
             } else {

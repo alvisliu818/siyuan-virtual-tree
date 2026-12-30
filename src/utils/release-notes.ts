@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.882",
+        title: "局域网主动发送保留源文件修改时间",
+        body: [
+            "自审问题：主动发送 lanSendLocalPath 对所有文件都传 mtimeMs = Date.now()，即使 /api/lan-sync/write 与分片上传/设备隧道均支持并会在落盘后 utimes 写回修改时间，接收端文件时间也全变成发送时刻；与参考 LocalSend 保留 lastModified、Syncthing 保留文件 mtime 的行为不一致，备份/归档类传输会丢失源时间",
+            "实现：新增并导出 lanSendFileMtimeMs(entry, fallbackNow)，复用 parseKernelDirEntryMeta 解析 readDir 的 updated（兼容桌面原生 ISO 字符串、移动端内核秒级时间戳与毫秒级值），解析不到才回退当前时间；walkSendFiles 与单文件发送都携带源文件 mtimeMs，lanSendLocalPath 写入/分片上传/设备隧道统一传该时间，由服务端在落盘后写回（远端写入逻辑本已支持 mtimeMs）",
+            "测试与范围：新增 lanSyncSendMtime0882ForTest 与 lanSyncSendMtime0882ForTestHook（8 项：ISO 字符串、秒级字符串、毫秒字符串、数字秒/毫秒、0 与非法值回退、空条目回退当前参数、有合法 mtime 不被回退覆盖、零/NaN 回退不崩溃），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.881",
         title: "局域网主动发送到 Windows 目标时清理非法文件名",
         body: [
