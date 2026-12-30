@@ -471,7 +471,7 @@ import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {createLanTransferDockConfig, lanTransferReceiveDirUi0706ForTest, lanTransferScanCancel0705ForTest, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
 import {buildLanFavoritePrefillFromPeer, createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanDeviceDiscoveryDialogWithFavorites, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
 import {openLanSendDialog} from "./components/lan-sync-send-dialog";
-import {formatLanTempHistoryInfoRows, installLanTempAutoOpenPromptListener, disposeLanTempAutoOpenPromptListener, lanCannotOpenLifecycle0943ForTest, lanTempDestDialogFallback0707ForTest, lanTempDestDialogLifecycle0942ForTest, lanTempIdentityLifecycle0938ForTest, lanTempOpenFileLifecycle0935ForTest, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempIdentityDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempIdentityDialogSnapshot, readLanTempNoticeDialogSnapshot, replaceHtmlPreservingScroll, resolveLanDropFilePaths, setLanTempPickerOverrideForTest} from "./components/lan-sync-temp-dialog";
+import {formatLanTempHistoryInfoRows, installLanTempAutoOpenPromptListener, disposeLanTempAutoOpenPromptListener, lanCannotOpenLifecycle0943ForTest, lanTempCopyLifecycle0944ForTest, lanTempDestDialogFallback0707ForTest, lanTempDestDialogLifecycle0942ForTest, lanTempIdentityLifecycle0938ForTest, lanTempOpenFileLifecycle0935ForTest, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempIdentityDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempIdentityDialogSnapshot, readLanTempNoticeDialogSnapshot, replaceHtmlPreservingScroll, resolveLanDropFilePaths, setLanTempPickerOverrideForTest} from "./components/lan-sync-temp-dialog";
 import {buildLanNetworkInterfacesPreviewForTest, buildLanTroubleshootReport, buildLanTroubleshootReportAsync, lanDebugDialogLifecycle0941ForTest, lanNicDialogLifecycle0940ForTest, lanTroubleshootLifecycle0939ForTest, openLanNetworkInterfacesDialog, openLanTroubleshootDialog, readLanNetworkInterfacesDialogSnapshot, readLanTroubleshootDialogSnapshot, openLanTransferDebugDialog, readLanTransferDebugDialogSnapshot} from "./components/lan-network-troubleshoot-dialog";
 import {
     acceptLanTempTransferAsync,
@@ -16101,6 +16101,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.943 无法打开文件提示弹窗销毁清理与复制/打开文件夹异步结果门控。 */
     async lanCannotOpenLifecycle0943ForTestHook(): Promise<any> {
         const h = lanCannotOpenLifecycle0943ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.944 临时接收文本复制关闭后静默与历史详情弹窗销毁清理。 */
+    async lanTempCopyLifecycle0944ForTestHook(): Promise<any> {
+        const h = lanTempCopyLifecycle0944ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

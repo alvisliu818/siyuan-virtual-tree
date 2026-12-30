@@ -403,13 +403,51 @@ export function formatLanTempHistoryInfoRows(entry: LanTempHistoryEntry): Array<
 
 let activeHistoryInfoDialog: Dialog | null = null;
 
-async function copyLanTempText(text: string, okMsg: string, fallbackLabel: string): Promise<boolean> {
+/** 0.6.944：历史详情弹窗销毁时释放活动弹窗引用。 */
+export function lanHistoryInfoDestroyPlan(activeDialog: unknown, modal: unknown): {clearActive: boolean} {
+    return {clearActive: !!modal && activeDialog === modal};
+}
+
+/** 0.6.944：文本复制结果仅在触发弹窗仍存活时提示成功或兜底文本，关闭后静默。 */
+export function lanTempCopyResultAction(alive: boolean, ok: boolean): {showOk: boolean; showFallback: boolean} {
+    const live = alive === true;
+    return {showOk: live && ok === true, showFallback: live && ok !== true};
+}
+
+/** 测试用：0.6.944 临时接收文本复制关闭后静默与历史详情弹窗销毁清理（8 项）。 */
+export function lanTempCopyLifecycle0944ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const modal = {};
+    const other = {};
+    const pActive = lanHistoryInfoDestroyPlan(modal, modal);
+    const pOther = lanHistoryInfoDestroyPlan(other, modal);
+    const pNull = lanHistoryInfoDestroyPlan(null, modal);
+    const okAlive = lanTempCopyResultAction(true, true);
+    const failAlive = lanTempCopyResultAction(true, false);
+    const okClosed = lanTempCopyResultAction(false, true);
+    const failClosed = lanTempCopyResultAction(false, false);
+    const checks = [
+        {name: "当前历史详情弹窗销毁计划释放活动引用", pass: pActive.clearActive === true},
+        {name: "新历史详情弹窗接管时不清活动引用", pass: pOther.clearActive === false},
+        {name: "无活动历史详情弹窗时不清理", pass: pNull.clearActive === false},
+        {name: "复制成功且存活提示成功不显示兜底", pass: okAlive.showOk === true && okAlive.showFallback === false},
+        {name: "复制失败且存活显示兜底不提示成功", pass: failAlive.showOk === false && failAlive.showFallback === true},
+        {name: "复制成功但弹窗关闭后静默", pass: okClosed.showOk === false && okClosed.showFallback === false},
+        {name: "复制失败但弹窗关闭后静默", pass: failClosed.showOk === false && failClosed.showFallback === false},
+        {name: "关闭后成功与失败均不提示任何消息", pass: !(okClosed.showOk || okClosed.showFallback || failClosed.showOk || failClosed.showFallback)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+async function copyLanTempText(text: string, okMsg: string, fallbackLabel: string, isAlive?: () => boolean): Promise<boolean> {
+    const live = (): boolean => typeof isAlive !== "function" || isAlive() === true;
     try {
         await navigator.clipboard.writeText(text);
-        showMessage(okMsg, 2000, "info");
+        const action = lanTempCopyResultAction(live(), true);
+        if (action.showOk) showMessage(okMsg, 2000, "info");
         return true;
     } catch {
-        showMessage(`${fallbackLabel}：${text}`, 4500, "info");
+        const action = lanTempCopyResultAction(live(), false);
+        if (action.showFallback) showMessage(`${fallbackLabel}：${text}`, 4500, "info");
         return false;
     }
 }
@@ -459,13 +497,15 @@ export function openLanTempHistoryInfoDialog(entry: LanTempHistoryEntry, opts: L
         </div>`,
     });
     activeHistoryInfoDialog = modal;
+    let mountAlive = true;
+    const isAlive = (): boolean => mountAlive && activeHistoryInfoDialog === modal && modal.element.isConnected;
     const close = (): void => {
         if (activeHistoryInfoDialog === modal) activeHistoryInfoDialog = null;
         try { modal.destroy(); } catch { /* 忽略 */ }
     };
     modal.element.querySelector("#syfe-lanhistinfo-close")?.addEventListener("click", close);
     modal.element.querySelector("#syfe-lanhistinfo-copy")?.addEventListener("click", () => {
-        void copyLanTempText(isMessage ? messageText : filePath, isMessage ? "已复制文本消息" : "已复制文件路径", isMessage ? "文本消息" : "路径");
+        void copyLanTempText(isMessage ? messageText : filePath, isMessage ? "已复制文本消息" : "已复制文件路径", isMessage ? "文本消息" : "路径", isAlive);
     });
     modal.element.querySelector("#syfe-lanhistinfo-openlink")?.addEventListener("click", () => {
         if (linkInfo) openLanTempMessageLinkUrl(messageText, info => openExternalUrl(info.url));
@@ -495,6 +535,19 @@ export function openLanTempHistoryInfoDialog(entry: LanTempHistoryEntry, opts: L
         const result = await openLanTempReceiveFolderResult(filePath);
         if (!result.ok) showMessage(`无法打开所在文件夹：${result.error}`, 3500, "error");
     });
+    let cleanedUp = false;
+    const cleanup = (): void => {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        const plan = lanHistoryInfoDestroyPlan(activeHistoryInfoDialog, modal);
+        mountAlive = false;
+        if (plan.clearActive) activeHistoryInfoDialog = null;
+    };
+    const originalDestroy = modal.destroy.bind(modal);
+    modal.destroy = () => {
+        cleanup();
+        originalDestroy();
+    };
     return modal;
 }
 
@@ -4602,8 +4655,9 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 return;
             }
             const wasPending = view?.status === "pending";
-            await copyLanTempText(text, wasPending ? "已复制文本消息并记入接收历史" : "已复制文本消息", "文本消息");
+            await copyLanTempText(text, wasPending ? "已复制文本消息并记入接收历史" : "已复制文本消息", "文本消息", () => !closed);
             if (wasPending) await acceptLanTempTransferAsync(plugin as any, id);
+            if (closed) return;
             renderTransfers(true);
             renderHistory(true);
             return;
@@ -5511,20 +5565,20 @@ export function openLanTempIdentityDialog(plugin: any): Dialog | null {
             copyFpBtn.addEventListener("click", () => {
                 const fp = String(root.dataset.identityFingerprint || "");
                 if (!fp) return;
-                void copyLanTempText(fp, "已复制证书指纹", "证书指纹");
+                void copyLanTempText(fp, "已复制证书指纹", "证书指纹", isAlive);
             });
             copyCertBtn.addEventListener("click", () => {
                 if (!certPem.value) return;
-                void copyLanTempText(certPem.value, "已复制证书 PEM", "证书 PEM");
+                void copyLanTempText(certPem.value, "已复制证书 PEM", "证书 PEM", isAlive);
             });
             copyPubBtn.addEventListener("click", () => {
                 if (!publicPem.value) return;
-                void copyLanTempText(publicPem.value, "已复制公钥 PEM", "公钥 PEM");
+                void copyLanTempText(publicPem.value, "已复制公钥 PEM", "公钥 PEM", isAlive);
             });
             toggleKeyBtn.addEventListener("click", () => { void setPrivateVisible(!privateVisible); });
             copyKeyBtn.addEventListener("click", () => {
                 if (!privateVisible || !privatePem.value) return;
-                void copyLanTempText(privatePem.value, "已复制私钥 PEM", "私钥 PEM");
+                void copyLanTempText(privatePem.value, "已复制私钥 PEM", "私钥 PEM", isAlive);
             });
 
             validateBtn.addEventListener("click", () => {
