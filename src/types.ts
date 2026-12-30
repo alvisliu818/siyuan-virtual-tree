@@ -9,6 +9,8 @@ export interface DirEntry {
     name: string;
     size: number;
     isDir: boolean;
+    /** 0.6.889：是否符号链接/目录联接；扫描与主动发送跳过，避免跟随链接越出目录或形成循环。 */
+    isSymlink?: boolean;
     updated: string;
     /** 内容哈希(仅网盘列目录且服务端提供时;同步引擎判内容变化用) */
     hash?: string;

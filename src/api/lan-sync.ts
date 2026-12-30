@@ -13427,6 +13427,56 @@ export async function lanSyncSendEmptyDirDefer0888ForTest(): Promise<{ok: boolea
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.889 自检：主动发送扫描跳过符号链接/目录联接，避免越出目录或循环递归。 */
+export async function lanSyncSendSymlinkSkip0889ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const visited: string[] = [];
+        const tree: Record<string, any[]> = {
+            "/root": [
+                {name: "a.txt", isDir: false, size: 5, updated: "1700000000"},
+                {name: "sub", isDir: true, size: 0, updated: "1700000000"},
+                {name: "empty", isDir: true, size: 0, updated: "1700000000"},
+                {name: "linkdir", isDir: true, size: 0, updated: "1700000000", isSymlink: true},
+                {name: "aliasdir", isDir: true, size: 0, updated: "1700000000", IsSymlink: true},
+                {name: "linkfile", isDir: false, size: 99, updated: "1700000000", isSymlink: true},
+            ],
+            "/root/sub": [
+                {name: "b.md", isDir: false, size: 7, updated: "1700000000"},
+                {name: "innerlink", isDir: true, size: 0, updated: "1700000000", isSymlink: true},
+            ],
+            "/root/sub/inner": [{name: "evil.txt", isDir: false, size: 1, updated: "1700000000"}],
+            "/root/empty": [],
+        };
+        const reader = async (p: string): Promise<DirEntry[]> => {
+            const k = String(p || "").replace(/\\/g, "/").replace(/\/+$/, "");
+            visited.push(k);
+            if (k.includes("linkdir") || k.includes("aliasdir") || k.includes("innerlink")) throw new Error("不应进入符号链接目录");
+            return (tree[k] || []) as any;
+        };
+        const out: Array<{rel: string; path: string; size: number; mtimeMs: number}> = [];
+        const dirs: string[] = [];
+        const errs: Array<{rel: string; reason: string}> = [];
+        await walkLanSendFiles("/root", "", out, undefined, (rel, reason) => errs.push({rel, reason}), reader, dirs);
+        const rels = out.map(f => f.rel).sort().join(",");
+        add("symlink_dir_not_read", !visited.some(v => v.includes("linkdir")));
+        add("kernel_is_symlink_dir_not_read", !visited.some(v => v.includes("aliasdir")));
+        add("nested_symlink_dir_not_read", !visited.some(v => v.includes("innerlink")) && !visited.some(v => v.includes("/inner")));
+        add("only_regular_files_collected", rels === "a.txt,sub/b.md", {rels});
+        add("symlink_file_not_collected", !out.some(f => f.rel === "linkfile"));
+        add("regular_dirs_collected_without_symlink_dirs",
+            dirs.includes("empty") && dirs.includes("sub") && !dirs.includes("linkdir") && !dirs.includes("aliasdir"), {dirs});
+        add("no_scan_errors_for_skipped_links", errs.length === 0, {errs});
+        add("normal_file_sizes_preserved", out.find(f => f.rel === "a.txt")?.size === 5 && out.find(f => f.rel === "sub/b.md")?.size === 7);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
@@ -18622,6 +18672,8 @@ export async function walkLanSendFiles(
             return false;
         }
         for (const e of entries || []) {
+            // 0.6.889：不跟随符号链接/目录联接，避免把目录外的文件发出去或因循环链接无限递归
+            if ((e as any).isSymlink === true || (e as any).IsSymlink === true) continue;
             if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
             const childPath = joinPath(curDir, e.name);
             const childRel = cleanSendRel(curRelPrefix ? `${curRelPrefix}/${e.name}` : e.name);

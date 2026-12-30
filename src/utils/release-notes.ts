@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.889",
+        title: "局域网主动发送与同步扫描跳过符号链接",
+        body: [
+            "自审问题：主动发送扫描 walkLanSendFiles 只认 isDir，不跳过符号链接；nativeReadDir 用 stat 跟随链接且未标记 isSymlink，桌面端用户把带循环链接或指向目录外的符号链接文件夹作为发送源时，会无限递归或把目录外文件一起发出；同步扫描里已有的 isSymlink 跳过逻辑在桌面原生列目录下也拿不到标记",
+            "实现：DirEntry 新增可选 isSymlink 字段；nativeReadDir 改用 readdir({withFileTypes:true}) 识别符号链接/目录联接并在条目上标记 isSymlink（仍用 stat 保留原 isDir/size/mtime 语义，stat 失败退化仍保留标记）；walkLanSendFiles 同时识别 isSymlink 与 IsSymlink 并跳过，文件与目录链接都不收集、不进入链接目录",
+            "测试与范围：新增 lanSyncSendSymlinkSkip0889ForTest 与 lanSyncSendSymlinkSkip0889ForTestHook（8 项：小写 isSymlink 目录不读取、内核 IsSymlink 目录不读取、嵌套链接目录不读取、仅收集普通文件、链接文件不收集、普通目录照常收集、跳过链接不产生扫描错误、普通文件大小保持），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.888",
         title: "局域网主动发送空目录延后到文件发送成功后创建",
         body: [

@@ -75,10 +75,13 @@ function wrapError(op: string, path: string, e: any): Error {
 export async function nativeReadDir(path: string): Promise<DirEntry[]> {
     const f = getFs();
     try {
-        const names: string[] = await f.promises.readdir(path);
+        const raw: any[] = await f.promises.readdir(path, {withFileTypes: true});
         // 逐个 stat 拿 isDir/size/mtime;单个失败不影响其他条目
         const entries: DirEntry[] = [];
-        await Promise.all(names.map(async (name) => {
+        await Promise.all(raw.map(async (d: any) => {
+            const name = typeof d === "string" ? d : String(d?.name ?? "");
+            if (!name) return;
+            const isSymlink = !!(d && typeof d === "object" && typeof d.isSymbolicLink === "function" && d.isSymbolicLink());
             const full = joinPath(path, name);
             try {
                 const st = await f.promises.stat(full);
@@ -86,11 +89,12 @@ export async function nativeReadDir(path: string): Promise<DirEntry[]> {
                     name,
                     size: st.isDirectory() ? 0 : Number(st.size || 0),
                     isDir: st.isDirectory(),
+                    ...(isSymlink ? {isSymlink: true} : {}),
                     updated: st.mtime ? new Date(st.mtime).toISOString() : "",
                 });
             } catch {
                 // stat 失败(如权限/快捷方式损坏)也列出来,按文件处理
-                entries.push({name, size: 0, isDir: false, updated: ""});
+                entries.push({name, size: 0, isDir: false, ...(isSymlink ? {isSymlink: true} : {}), updated: ""});
             }
         }));
         return entries;
