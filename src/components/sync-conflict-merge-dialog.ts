@@ -425,7 +425,8 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
     const runBinaryAction = (s: ConflictPairState, action: "keep-local" | "take-copy"): void => {
         if (!s || s.isDirectory || s.binaryBusy) return;
         if (s.status === "resolved") return;
-        if (action === "keep-local" && s.error === "missing-original") return;
+        const missingOriginal = s.error === "missing-original";
+        if (action === "keep-local" && missingOriginal) return;
         s.binaryBusy = true;
         renderList();
         renderDetail();
@@ -448,8 +449,8 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
                 else await removeFile(s.copyPath);
                 s.binaryBusy = false;
                 s.status = "resolved";
-                const missingOriginal = s.error === "missing-original";
-                opts.onResolved?.(s.pair.raw, s.originalPath, s.copyPath, action);
+                const resolutionAction: ConflictResolutionAction = action === "take-copy" && missingOriginal ? "restore-copy" : action;
+                opts.onResolved?.(s.pair.raw, s.originalPath, s.copyPath, resolutionAction);
                 showMessage(action === "take-copy"
                     ? (missingOriginal ? `已用冲突副本恢复原文件并清理副本：${s.pair.originalRel}` : `已用冲突副本覆盖原文件并清理副本：${s.pair.originalRel}`)
                     : `已保留原文件并删除冲突副本：${s.pair.originalRel}`, 3000, "info");
@@ -471,7 +472,8 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
                 const reason = (e as Error)?.message || String(e);
                 showMessage(replaced
                     ? `原文件已替换，但删除冲突副本失败：${reason}`
-                    : action === "keep-local" ? `删除冲突副本失败：${reason}` : `用冲突副本覆盖原文件失败：${reason}`, 5000, "error");
+                    : action === "keep-local" ? `删除冲突副本失败：${reason}`
+                        : missingOriginal ? `用冲突副本恢复原文件失败：${reason}` : `用冲突副本覆盖原文件失败：${reason}`, 5000, "error");
             }
         })();
     };

@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.874",
+        title: "局域网同步冲突合并缺失原文件恢复动作独立统计",
+        body: [
+            "自审问题：冲突合并对话框在「原文件缺失」状态下执行「用副本恢复原文件」时仍复用 take-copy 动作与「副本覆盖原文件」进度文案，失败提示也会误写为覆盖失败，文件夹状态窗口的进度明细无法区分覆盖已有原文件与恢复缺失原文件",
+            "实现：ConflictResolutionAction 增加 restore-copy，ConflictResolutionProgress 增加 restored 计数并在 create/advance/format 中处理（旧进度对象缺少 restored 时按 0 兼容，仅 restored>0 时在文案追加「恢复原文件 N 个」）；对话框在 missing-original 下确认执行恢复时以 restore-copy 回调 onResolved，失败提示按是否缺失原文件分别显示「用冲突副本恢复原文件失败」或「用冲突副本覆盖原文件失败」",
+            "测试与范围：新增 lanSyncConflictRestoreProgress0874ForTest 与 lanSyncConflictRestoreProgress0874ForTestHook（8 项：初始 restored 为 0、restore-copy 只增加 restored、旧状态不可变、连续恢复累加、达到文件副本上限停止、仅恢复次数大于 0 才展示恢复文案、take-copy 不影响 restored、旧进度缺少 restored 字段按 0 兼容），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.873",
         title: "局域网同步冲突合并文本白名单补充常见纯文本类型",
         body: [

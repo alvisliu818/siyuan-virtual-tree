@@ -193,8 +193,8 @@ export function withConflictUtf8Bom(bytes: Uint8Array | ArrayBuffer | null | und
     return s;
 }
 
-/** 冲突处理动作：逐块合并文本、保留原文件并删除副本、用副本覆盖原文件。 */
-export type ConflictResolutionAction = "merged" | "keep-local" | "take-copy";
+/** 冲突处理动作：逐块合并文本、保留原文件并删除副本、用副本覆盖原文件、用副本恢复缺失的原文件。 */
+export type ConflictResolutionAction = "merged" | "keep-local" | "take-copy" | "restore-copy";
 
 /** 一次「处理冲突副本」会话的进度：目录副本不可自动处理，始终计为剩余。 */
 export interface ConflictResolutionProgress {
@@ -207,6 +207,8 @@ export interface ConflictResolutionProgress {
     merged: number;
     keptLocal: number;
     tookCopy: number;
+    /** 原文件缺失时用冲突副本写回原路径的次数（与覆盖已有原文件分开统计）。 */
+    restored: number;
 }
 
 export function createConflictResolutionProgress(pairs?: Array<{kind?: string}> | null): ConflictResolutionProgress {
@@ -224,6 +226,7 @@ export function createConflictResolutionProgress(pairs?: Array<{kind?: string}> 
         merged: 0,
         keptLocal: 0,
         tookCopy: 0,
+        restored: 0,
     };
 }
 
@@ -237,6 +240,7 @@ export function advanceConflictResolutionProgress(
     next.remainingPairs = Math.max(0, next.totalPairs - next.resolvedPairs);
     if (action === "keep-local") next.keptLocal += 1;
     else if (action === "take-copy") next.tookCopy += 1;
+    else if (action === "restore-copy") next.restored = (next.restored || 0) + 1;
     else next.merged += 1;
     return next;
 }
@@ -245,7 +249,8 @@ export function formatConflictResolutionProgress(progress: ConflictResolutionPro
     if (!progress) return "";
     const parts = [`冲突副本剩余 ${progress.remainingPairs}/${progress.totalPairs} 个`];
     if (progress.resolvedPairs > 0) {
-        parts.push(`本次已处理 ${progress.resolvedPairs} 个：合并文本 ${progress.merged} 个、保留原文件 ${progress.keptLocal} 个、副本覆盖原文件 ${progress.tookCopy} 个`);
+        const restored = Math.max(0, Number(progress.restored) || 0);
+        parts.push(`本次已处理 ${progress.resolvedPairs} 个：合并文本 ${progress.merged} 个、保留原文件 ${progress.keptLocal} 个、副本覆盖原文件 ${progress.tookCopy} 个${restored > 0 ? `、恢复原文件 ${restored} 个` : ""}`);
     }
     if (progress.remainingDirectories > 0) {
         parts.push(`目录副本 ${progress.remainingDirectories} 个需手动处理`);

@@ -12665,6 +12665,62 @@ export function lanSyncConflictTextPath0873ForTest(): {ok: boolean; checks: Arra
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.874 自检：冲突合并缺失原文件恢复动作与覆盖动作分开统计，进度文案准确区分。 */
+export function lanSyncConflictRestoreProgress0874ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const pairs = [
+            {kind: "file", originalRel: "a.md", copyRel: "a（冲突副本 1）.md"},
+            {kind: "file", originalRel: "b.bin", copyRel: "b（冲突副本 1）.bin"},
+            {kind: "directory", originalRel: "dir", copyRel: "dir（冲突副本 1）"},
+        ];
+        const p0 = createConflictResolutionProgress(pairs);
+        add("new_progress_has_zero_restored",
+            p0.restored === 0 && p0.totalPairs === 3 && p0.filePairs === 2 && p0.directoryPairs === 1, p0);
+
+        const p1 = advanceConflictResolutionProgress(p0, "restore-copy");
+        add("restore_copy_increments_restored_only",
+            p1.restored === 1 && p1.resolvedPairs === 1 && p1.remainingPairs === 2
+            && p1.merged === 0 && p1.keptLocal === 0 && p1.tookCopy === 0, p1);
+
+        add("restore_copy_does_not_mutate_previous_state",
+            p0.restored === 0 && p0.resolvedPairs === 0 && p1.restored === 1);
+
+        const p2 = advanceConflictResolutionProgress(p1, "restore-copy");
+        add("second_restore_increments_again",
+            p2.restored === 2 && p2.resolvedPairs === 2 && p2.remainingPairs === 1 && p2.remainingDirectories === 1, p2);
+
+        const p3 = advanceConflictResolutionProgress(p2, "restore-copy");
+        add("restore_stops_at_file_pairs_limit",
+            p3.restored === 2 && p3.resolvedPairs === 2 && p3.remainingPairs === 1, p3);
+
+        const fmtRestored = formatConflictResolutionProgress(p1);
+        add("format_restored_only_shown_when_positive",
+            fmtRestored.includes("剩余 2/3 个") && fmtRestored.includes("恢复原文件 1 个")
+            && fmtRestored.includes("副本覆盖原文件 0 个")
+            && !formatConflictResolutionProgress(advanceConflictResolutionProgress(p0, "take-copy")).includes("恢复原文件"),
+            {fmtRestored, fmtCover: formatConflictResolutionProgress(advanceConflictResolutionProgress(p0, "take-copy"))});
+
+        const pTake = advanceConflictResolutionProgress(p0, "take-copy");
+        add("take_copy_does_not_change_restored",
+            pTake.tookCopy === 1 && pTake.restored === 0 && pTake.resolvedPairs === 1, pTake);
+
+        const pLegacy = advanceConflictResolutionProgress(
+            {totalPairs: 1, filePairs: 1, directoryPairs: 0, resolvedPairs: 0, remainingPairs: 1, remainingDirectories: 0, merged: 0, keptLocal: 0, tookCopy: 0} as any,
+            "restore-copy",
+        );
+        add("missing_restored_field_defaults_zero",
+            pLegacy.restored === 1 && pLegacy.resolvedPairs === 1
+            && formatConflictResolutionProgress(pLegacy).includes("恢复原文件 1 个"), pLegacy);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
