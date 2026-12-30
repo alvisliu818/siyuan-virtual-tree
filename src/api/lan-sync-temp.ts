@@ -23232,8 +23232,10 @@ async function lanTempLocalSendSendPaths(
         }
         // 响应在取消宽限期内到达：拿到 sessionId 后按已取消处理，由 catch 通知对端取消该会话。
         if (outerSignal?.aborted) throw localSendAbortError();
-        const acceptedIds = fileIds.filter(fid => typeof tokens[fid] === "string" && !!tokens[fid]);
+        const acceptedFlags = fileIds.map(fid => typeof tokens[fid] === "string" && !!tokens[fid]);
+        const acceptedIds = fileIds.filter((_, idx) => acceptedFlags[idx]);
         if (!acceptedIds.length) throw new Error("对方跳过了全部文件，未发送任何内容");
+        const acceptedBytes = lanTempAcceptedTotalBytes(scan, acceptedFlags);
         outboundLocalSendSessions.set(sessionId, {
             sessionId,
             host: normalizeLocalSendPeerHost(new URL(base).hostname),
@@ -23249,7 +23251,7 @@ async function lanTempLocalSendSendPaths(
             current: 0,
             total: scan.length,
             bytesDone: 0,
-            bytesTotal: totalBytes,
+            bytesTotal: acceptedBytes,
             transferId: sessionId,
         });
         const skippedFiles: string[] = [];
@@ -23267,7 +23269,7 @@ async function lanTempLocalSendSendPaths(
                     current: i + 1,
                     total: scan.length,
                     bytesDone: 0,
-                    bytesTotal: totalBytes,
+                    bytesTotal: acceptedBytes,
                     transferId: sessionId,
                 });
                 continue;
@@ -23294,8 +23296,8 @@ async function lanTempLocalSendSendPaths(
                 message,
                 current: Math.min(scan.length, index + 1),
                 total: scan.length,
-                bytesDone: Math.min(totalBytes, completedBytes + active),
-                bytesTotal: totalBytes,
+                bytesDone: Math.min(acceptedBytes, completedBytes + active),
+                bytesTotal: acceptedBytes,
                 transferId: sessionId,
             });
         };
@@ -23392,11 +23394,11 @@ async function lanTempLocalSendSendPaths(
             message: `已发送 ${sentFiles.length}/${scan.length} 个文件${skippedFiles.length ? `（对方跳过 ${skippedFiles.length} 个）` : ""}`,
             current: scan.length,
             total: scan.length,
-            bytesDone: totalBytes,
-            bytesTotal: totalBytes,
+            bytesDone: acceptedBytes,
+            bytesTotal: acceptedBytes,
             transferId: sessionId,
         });
-        return {transferId: sessionId, sentFiles, sentPaths, skippedFiles, ...(skippedSymlinks.length ? {skippedSymlinks} : {}), totalBytes};
+        return {transferId: sessionId, sentFiles, sentPaths, skippedFiles, ...(skippedSymlinks.length ? {skippedSymlinks} : {}), totalBytes: acceptedBytes};
     } catch (e) {
         if (sessionId) {
             try {
@@ -24207,6 +24209,20 @@ export function lanTempScanEmptyMessage(fileCount: number, skippedSymlinkCount: 
     const skips = Math.max(0, Math.floor(Number(skippedSymlinkCount) || 0));
     if (files === 0 && skips > 0) return `没有可发送的文件（已跳过 ${skips} 个符号链接）`;
     return "";
+}
+
+/** 0.6.913：第三方互传发送时只统计对端实际接受的文件字节，跳过项不计入进度总字节与最终已发送大小。 */
+export function lanTempAcceptedTotalBytes(files: Array<{size?: number}> | null | undefined, accepted: boolean[] | null | undefined): number {
+    const list = Array.isArray(files) ? files : [];
+    const flags = Array.isArray(accepted) ? accepted : [];
+    let total = 0;
+    for (let i = 0; i < list.length; i++) {
+        if (flags[i] !== true) continue;
+        const size = Number(list[i]?.size);
+        if (!Number.isFinite(size) || size < 0) continue;
+        total += size;
+    }
+    return total;
 }
 
 /** 0.6.903：发送完成文案后缀，提示本次扫描跳过的符号链接数量。 */

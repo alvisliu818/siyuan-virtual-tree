@@ -79,7 +79,7 @@ import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile, removeFile, mkdir as createKernelDir} from "./file";
 import {localHttp} from "./search-service";
-import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState, sanitizeLanTempRelPath, withLocalSendErrorMessage, lanTempEntryIsSymlink, lanTempSymlinkSkipLabel, lanTempCollectSymlinkSkip, lanTempSendSymlinkSkipSuffix, lanTempScanEmptyMessage, lanTempShareSkippedField} from "./lan-sync-temp";
+import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState, sanitizeLanTempRelPath, withLocalSendErrorMessage, lanTempEntryIsSymlink, lanTempSymlinkSkipLabel, lanTempCollectSymlinkSkip, lanTempSendSymlinkSkipSuffix, lanTempScanEmptyMessage, lanTempShareSkippedField, lanTempAcceptedTotalBytes} from "./lan-sync-temp";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, handleAgentUpgrade, sendAgentProgress, waitAgentWritable, type AgentEntry} from "./lan-sync-agent";
 import {readDaemonInfo} from "../utils/daemon-client";
@@ -13603,6 +13603,27 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
 
         const unknownOk = await resolveLanSendFreeCandidate("a.txt", new Set(), async () => null, () => "b.txt", true);
         add("unknown_with_ok_list_keeps_old_behavior", unknownOk === "a.txt");
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.913 自检：第三方互传发送只统计对端接受的文件的字节数。 */
+export async function lanSyncTempAcceptedBytes0913ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        add("only_accepted_files", lanTempAcceptedTotalBytes([{size: 100}, {size: 200}, {size: 300}], [true, false, true]) === 400);
+        add("all_skipped_zero", lanTempAcceptedTotalBytes([{size: 100}, {size: 200}], [false, false]) === 0);
+        add("negative_accepted_ignored", lanTempAcceptedTotalBytes([{size: -5}, {size: 8}], [true, true]) === 8);
+        add("nan_and_missing_size_ignored", lanTempAcceptedTotalBytes([{size: NaN}, {}, {size: 7}], [true, true, true]) === 7);
+        add("missing_flag_not_accepted", lanTempAcceptedTotalBytes([{size: 10}, {size: 20}], [true]) === 10);
+        add("extra_flags_ignored", lanTempAcceptedTotalBytes([{size: 10}], [true, true, true]) === 10);
+        add("null_and_undefined_safe", lanTempAcceptedTotalBytes(null, [true]) === 0 && lanTempAcceptedTotalBytes(undefined, undefined) === 0 && lanTempAcceptedTotalBytes([{size: 5}], null) === 0);
+        add("all_accepted_sum", lanTempAcceptedTotalBytes([{size: 10}, {size: 20}], [true, true]) === 30);
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }

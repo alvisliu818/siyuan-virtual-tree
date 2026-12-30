@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.913",
+        title: "第三方互传发送进度与结果排除对端跳过文件",
+        body: [
+            "自审问题：兼容第三方互传协议发送多个文件时，对端在 prepare-upload 阶段跳过的文件仍计入上传进度总字节与最终返回的 totalBytes；上传期间进度百分比凑不满 100%，完成提示还把对端跳过的文件大小算进「已发送」体积，与实际送达不符",
+            "实现：新增导出 lanTempAcceptedTotalBytes，只累加对端返回上传令牌的接受文件字节并过滤负数、NaN、缺失大小；发送端在解析令牌后计算 acceptedBytes，上传进度、跳过项进度、完成进度与返回的 totalBytes 统一改用 acceptedBytes，对端跳过数量仍保留在跳过清单与文案中",
+            "行为：部分文件被对端跳过时，上传进度只按实际接受文件计算并正常到达 100%，完成提示显示真实发送体积并继续标注对方跳过数量；全部被跳过时仍按原逻辑报错并通知取消会话",
+            "测试与范围：新增 lanSyncTempAcceptedBytes0913ForTest 与对应 Hook（8 项：仅计接受项、全部跳过为零、负大小忽略、NaN 与缺失忽略、缺少标志不计、多余标志忽略、null/undefined 安全、全部接受求和），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.912",
         title: "读取失败跳过的文件从发送总进度扣除",
         body: [
