@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.881",
+        title: "局域网主动发送到 Windows 目标时清理非法文件名",
+        body: [
+            "自审问题：主动发送只在临时接收链路上按目标平台清理文件名，直接向 Windows 根发送 Android/Linux 的 report?.md、2024:记录.txt、CON.txt、尾随点空格或含控制字符文件时，/api/lan-sync/write 会因 Windows 文件系统非法名称直接报错失败或落盘名称与源不一致，且可能清理后与已有文件重名而覆盖",
+            "实现：新增并导出 sanitizeLanSendTargetRel(rel, targetWindows)，复用临时接收已有的 LocalSend 兼容规则 sanitizeLanTempRelPath(\"windows\")（逐段替换 <>:\"/\\|?* 与控制字符、保留设备名 CON/NUL/COM1 等加下划线、折叠尾随点与空格、NFC 归一、超长 UTF-8 截断）；lanSendLocalPath 在 ping 确认目标根为 Windows 后先清理 remoteDir/文件夹前缀再参与重名避让，文件目标路径清理后再调用 pickLanSendFilePath，清理后撞名（含大小写变体）自动生成发送副本；非 Windows 目标保持原路径不改写",
+            "测试与范围：新增 lanSyncSendWindowsName0881ForTest 与 lanSyncSendWindowsName0881ForTestHook（8 项：非 Windows 保留冒号问号、Windows 逐段替换非法字符、保留设备名加前缀下划线、尾随点空格折叠、控制字符与 Unicode NFC、正常嵌套路径不变、路径穿越仍拒绝、清理后文件/文件夹撞名生成发送副本），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.880",
         title: "局域网主动发送本地源路径按实际大小写定位",
         body: [

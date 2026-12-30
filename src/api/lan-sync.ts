@@ -79,7 +79,7 @@ import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile, removeFile} from "./file";
 import {localHttp} from "./search-service";
-import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState, withLocalSendErrorMessage} from "./lan-sync-temp";
+import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState, sanitizeLanTempRelPath, withLocalSendErrorMessage} from "./lan-sync-temp";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, handleAgentUpgrade, sendAgentProgress, waitAgentWritable, type AgentEntry} from "./lan-sync-agent";
 import {readDaemonInfo} from "../utils/daemon-client";
@@ -13007,6 +13007,55 @@ export function lanSyncSendLocalEntry0880ForTest(): {ok: boolean; checks: Array<
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.881 自检：主动发送到 Windows 目标时按 LocalSend 兼容规则清理非法文件名，并按清理后的名称做重名避让。 */
+export function lanSyncSendWindowsName0881ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const S = "20260101-1000";
+    const F = "发送副本";
+    try {
+        add("non_windows_keeps_colon_and_question_names",
+            sanitizeLanSendTargetRel("dir/a:b?.txt", false) === "dir/a:b?.txt"
+            && sanitizeLanSendTargetRel("dir\\a:b?.txt", false) === "dir/a:b?.txt");
+
+        add("windows_replaces_invalid_chars_per_segment",
+            sanitizeLanSendTargetRel("photos?/a:b*.txt", true) === "photos_/a_b_.txt"
+            && sanitizeLanSendTargetRel('q"uote/<tag>|x.md', true) === "q_uote/_tag_|x.md".replace("|", "_"));
+
+        add("windows_reserved_device_names_get_underscore_prefix",
+            sanitizeLanSendTargetRel("CON.txt", true) === "_.txt"
+            && sanitizeLanSendTargetRel("dir/NUL.md", true) === "dir/_.md"
+            && sanitizeLanSendTargetRel("com1", true) === "_");
+
+        add("windows_trailing_dots_and_spaces_collapsed",
+            sanitizeLanSendTargetRel("report. ", true) === "report_"
+            && sanitizeLanSendTargetRel("dir/name... ", true) === "dir/name_");
+
+        add("windows_controls_and_unicode_nfc",
+            sanitizeLanSendTargetRel("a\u0085b?.md", true) === "a_b_.md"
+            && sanitizeLanSendTargetRel("Cafe\u0301.md", true) === "Caf\u00e9.md");
+
+        add("windows_regular_nested_path_unchanged",
+            sanitizeLanSendTargetRel("docs/我的报告 2026.md", true) === "docs/我的报告 2026.md"
+            && sanitizeLanSendTargetRel("docs\\sub\\a..b.txt", true) === "docs/sub/a..b.txt");
+
+        add("windows_traversal_still_rejected",
+            (() => { try { sanitizeLanSendTargetRel("a/../b", true); return false; } catch { return true; } })()
+            && (() => { try { sanitizeLanSendTargetRel("../x", true); return false; } catch { return true; } })());
+
+        add("windows_sanitized_name_collision_gets_copy",
+            pickLanSendFilePath(sanitizeLanSendTargetRel("report?.md", true), new Set(["REPORT_.MD"]), F, S, true)
+                === "report_ (发送副本 20260101-1000).md"
+            && pickLanSendFolderPrefix(sanitizeLanSendTargetRel("photos?/new", true), new Set(["PHOTOS_/new/a.jpg"]), F, S, true)
+                === "photos_/new (发送副本 20260101-1000)");
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
@@ -18055,6 +18104,14 @@ export function lanSendRelHasTraversal(rel: string): boolean {
     return clean.split("/").some(seg => seg === "." || seg === "..");
 }
 
+/** 0.6.881：主动发送目标路径清理。目标为 Windows 时按 LocalSend/临时接收同款规则逐段清理非法字符、保留设备名与尾随点空格；其他平台仅规范分隔符。 */
+export function sanitizeLanSendTargetRel(rel: string, targetWindows = false): string {
+    const clean = cleanSendRel(rel);
+    if (!clean) return clean;
+    if (!targetWindows) return clean;
+    return sanitizeLanTempRelPath(clean, "windows");
+}
+
 function sendCopyStamp(): string {
     return new Date().toLocaleString("zh-CN", {hour12: false}).replace(/[/:]/g, "-");
 }
@@ -18181,12 +18238,20 @@ export async function lanSendLocalPath(
     try {
         existing = new Set(Object.keys((await lanList(task)).files));
     } catch { /* 列目录失败不阻断发送,退化为直接覆盖 */ }
-    // 目标根落盘在 Windows 时按大小写不敏感比较重名，避免只差大小写的文件/文件夹静默覆盖对端已有内容
+    // 目标根落盘在 Windows 时按大小写不敏感比较重名，并按 Windows 文件名规则清理非法字符，避免只差大小写的文件/文件夹静默覆盖或被系统拒绝
     let caseInsensitive = false;
     try {
         const ping = await lanPing(task, 5000);
         caseInsensitive = Array.isArray(ping?.roots) && ping.roots.some(r => r.id === task.remoteRootId && r.windows === true);
     } catch { /* ping 失败时保持大小写敏感判断，不增加发送失败面 */ }
+    const targetWindows = caseInsensitive;
+    if (targetWindows && prefix) {
+        try {
+            prefix = sanitizeLanSendTargetRel(prefix, true);
+        } catch (e: any) {
+            throw new Error(`远端目录无法转换为 Windows 合法文件名: ${(e as Error)?.message || e}`);
+        }
+    }
 
     // 文件夹名与对端已有目录冲突（或同名文件占位）时,整体换成「发送副本」目录,避免混在一起
     if (kind === "dir") prefix = pickLanSendFolderPrefix(prefix, existing, "发送副本", sendCopyStamp(), caseInsensitive);
@@ -18202,6 +18267,14 @@ export async function lanSendLocalPath(
         if (!targetRel || lanSendRelHasTraversal(targetRel)) {
             skipped.push(`${f.rel}: 路径非法`);
             continue;
+        }
+        if (targetWindows) {
+            try {
+                targetRel = sanitizeLanSendTargetRel(targetRel, true);
+            } catch (e: any) {
+                skipped.push(`${f.rel}: 目标路径无法转换为 Windows 合法文件名(${(e as Error)?.message || e})`);
+                continue;
+            }
         }
         if (f.size > SEND_MAX_FILE_BYTES) {
             skipped.push(`${f.rel}: 超过 ${Math.round(SEND_MAX_FILE_BYTES / 1024 / 1024)}MB 单文件上限`);
