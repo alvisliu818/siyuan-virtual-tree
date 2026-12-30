@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.873",
+        title: "局域网同步冲突合并文本白名单补充常见纯文本类型",
+        body: [
+            "自审问题：冲突合并文本白名单遗漏了若干常见纯文本类型——Jupyter Notebook（.ipynb 实为 JSON 文本）、JSON Lines（.jsonl/.ndjson）、Terraform/HCL/Nix、Astro/Prisma、Makefile 片段与 configure 模板、.NET/Xcode 工程与属性文件、go.mod/go.sum/Cabal/NuGet 清单，以及 .envrc/.gitconfig/.flake8/.pylintrc/.coveragerc 等工具点文件；这些文件发生冲突时被误判为非文本只能整文件覆盖，无法逐块合并",
+            "实现：sync-conflict-merge.ts 扩展 MERGE_TEXT_EXT_RE、MERGE_TEXT_BASENAME_RE 与 MERGE_TEXT_DOTFILE_RE；原有按扩展名直接判断和 Syncthing 副本还原原文件名判断自动覆盖新增类型（含隐藏点文件的 .sync-conflict- 前缀副本）；二进制与未知扩展名仍拒绝逐块合并",
+            "测试与范围：新增 lanSyncConflictTextPath0873ForTest 与 lanSyncConflictTextPath0873ForTestHook（8 项：Notebook/JSONL/GeoJSON、基础设施与组件文件、Make/configure 片段、工程与苹果工程文件、包清单与 go.mod、工具点文件、新增类型的 Syncthing 副本、二进制/未知路径仍拒绝），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.872",
         title: "局域网同步冲突副本计数改用严格命名解析",
         body: [

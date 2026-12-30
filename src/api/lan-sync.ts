@@ -12590,6 +12590,81 @@ export function lanSyncConflictCopyCount0872ForTest(): {ok: boolean; checks: Arr
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.873 自检：冲突合并文本白名单补充 Notebook/JSONL、基础设施与构建工程文本、常见点文件配置。 */
+export function lanSyncConflictTextPath0873ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        add("notebook_and_json_lines_are_text",
+            isConflictMergeTextPath("notes/analysis.ipynb") === true
+            && isConflictMergeTextPath("logs/events.jsonl") === true
+            && isConflictMergeTextPath("logs/events.ndjson") === true
+            && isConflictMergeTextPath("maps/city.geojson") === true
+            && isConflictMergeTextPath("maps/city.topojson") === true);
+
+        add("infra_and_component_files_are_text",
+            isConflictMergeTextPath("infra/main.tf") === true
+            && isConflictMergeTextPath("infra/prod.tfvars") === true
+            && isConflictMergeTextPath("infra/vars.hcl") === true
+            && isConflictMergeTextPath("flake.nix") === true
+            && isConflictMergeTextPath("src/Page.astro") === true
+            && isConflictMergeTextPath("prisma/schema.prisma") === true);
+
+        add("make_and_configure_fragments_are_text",
+            isConflictMergeTextPath("rules.mk") === true
+            && isConflictMergeTextPath("rules.mak") === true
+            && isConflictMergeTextPath("configure.ac") === true
+            && isConflictMergeTextPath("config.status.in") === true
+            && isConflictMergeTextPath("Makefile.am") === true);
+
+        add("project_and_apple_files_are_text",
+            isConflictMergeTextPath("App.csproj") === true
+            && isConflictMergeTextPath("Solution.sln") === true
+            && isConflictMergeTextPath("Directory.Build.props") === true
+            && isConflictMergeTextPath("Directory.Build.targets") === true
+            && isConflictMergeTextPath("App.xcodeproj/project.pbxproj") === true
+            && isConflictMergeTextPath("Config.xcconfig") === true
+            && isConflictMergeTextPath("Info.plist") === true);
+
+        add("package_manifests_and_go_modules_are_text",
+            isConflictMergeTextPath("go.mod") === true
+            && isConflictMergeTextPath("go.sum") === true
+            && isConflictMergeTextPath("app.cabal") === true
+            && isConflictMergeTextPath("pkg.nuspec") === true
+            && isConflictMergeTextPath("site.webmanifest") === true);
+
+        add("common_tool_dotfiles_are_text",
+            isConflictMergeTextPath(".gitconfig") === true
+            && isConflictMergeTextPath(".envrc") === true
+            && isConflictMergeTextPath(".flake8") === true
+            && isConflictMergeTextPath(".pylintrc") === true
+            && isConflictMergeTextPath(".coveragerc") === true
+            && isConflictMergeTextPath(".watchmanconfig") === true
+            && isConflictMergeTextPath(".git-blame-ignore-revs") === true
+            && isConflictMergeTextPath(".mailmap") === true);
+
+        add("syncthing_copies_of_new_text_types_are_text",
+            isConflictMergeTextPath("notes/analysis.sync-conflict-20260101-120000-ABC.ipynb") === true
+            && isConflictMergeTextPath("infra/main.sync-conflict-20260101-120000-ABC.tf") === true
+            && isConflictMergeTextPath(".sync-conflict-20260101-120000-ABC.envrc") === true
+            && isConflictMergeTextPath(".envrc.sync-conflict-20260101-120000-ABC") === true);
+
+        add("binary_and_unknown_paths_still_rejected",
+            isConflictMergeTextPath("photo.png") === false
+            && isConflictMergeTextPath("archive.zip") === false
+            && isConflictMergeTextPath("data.sqlite") === false
+            && isConflictMergeTextPath(".unknownrc") === false
+            && isConflictMergeTextPath("blob.unknownext") === false
+            && isConflictMergeTextPath("x.lock.bin") === false
+            && isConflictMergeTextPath("dir/") === false);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
