@@ -1,7 +1,7 @@
 // 同步冲突合并对话框（参考 easy-sync conflict-merge-modal 按功能并入）。
 // 读取冲突报告中的「原路径 → 冲突副本」，逐块选择本地/副本内容，写回原文件并清理已处理的副本。
-import {Dialog, showMessage} from "siyuan";
-import {readTextFile, removeFile, writeFile} from "../api/file";
+import {Dialog, showMessage, confirm} from "siyuan";
+import {readBinaryFile, readTextFile, removeFile, writeBinaryFile, writeFile} from "../api/file";
 import type {LanSyncConflictMergeIo} from "../api/lan-sync";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {isKernelPath, joinPath, sepFor} from "../utils/path";
@@ -21,6 +21,8 @@ export interface SyncConflictMergeDialogOptions {
     entries: string[];
     /** 可选：由同步引擎按相对路径提供读写/删除（局域网同步在移动端内核/共享目录也可用） */
     io?: LanSyncConflictMergeIo;
+    /** 可选：标记为目录副本的冲突条目（格式同 entries，目录副本不提供逐块/二进制覆盖，仅提示手动处理） */
+    directoryEntries?: string[];
     onResolved?: (entry: string, originalPath: string, copyPath: string) => void;
     onAllResolved?: () => void;
 }
@@ -35,6 +37,8 @@ interface ConflictPairState {
     remoteText?: string;
     model?: ConflictMergeModel;
     choices?: ConflictMergeChoice[];
+    isDirectory?: boolean;
+    binaryBusy?: boolean;
 }
 
 function esc(s: string): string {
@@ -82,11 +86,13 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
         seen.add(key);
         const originalPath = io ? pair.originalRel : joinRel(root, pair.originalRel);
         const copyPath = io ? pair.copyRel : joinRel(root, pair.copyRel);
+        const isDirectory = Array.isArray(opts.directoryEntries) && opts.directoryEntries.includes(pair.raw);
         states.push({
             pair,
             originalPath,
             copyPath,
-            status: isConflictMergeTextPath(pair.originalRel) && isConflictMergeTextPath(pair.copyRel) ? "pending" : "unsupported",
+            isDirectory,
+            status: !isDirectory && isConflictMergeTextPath(pair.originalRel) && isConflictMergeTextPath(pair.copyRel) ? "pending" : "unsupported",
         });
     }
     if (states.length === 0) {
@@ -138,7 +144,7 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
             case "pending": return "待处理";
             case "loading": return "读取中…";
             case "ready": return s.model?.truncated ? "文本过大" : `${s.model?.changeCount ?? 0} 处差异`;
-            case "unsupported": return "非文本";
+            case "unsupported": return s.isDirectory ? "目录副本" : "非文本";
             case "resolved": return "已合并";
             case "error": return "读取失败";
             default: return "";
@@ -162,6 +168,27 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
         saveBtn.disabled = true;
     };
 
+    const renderUnsupported = (s: ConflictPairState, text: string): void => {
+        headEl.innerHTML = `
+            <div class="syfe-cfm__title">${esc(s.pair.originalRel)}</div>
+            <div class="syfe-cfm__sub">冲突副本：${esc(s.pair.copyRel)}</div>`;
+        statsEl.textContent = "";
+        previewEl.textContent = "";
+        saveBtn.disabled = true;
+        const canBinary = !s.isDirectory && (io ? typeof io.readBytes === "function" && typeof io.writeBytes === "function" : true);
+        if (!canBinary) {
+            hunksEl.innerHTML = `<div class="syfe-cfm__empty">${esc(text)}</div>`;
+            return;
+        }
+        const busy = s.binaryBusy === true;
+        hunksEl.innerHTML = `
+            <div class="syfe-cfm__empty">${esc(text)}</div>
+            <div class="syfe-cfm__binary-actions" style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:12px">
+                <button class="b3-button b3-button--outline" data-cfm-action="keep-local" ${busy ? "disabled" : ""}>保留原文件并删除副本</button>
+                <button class="b3-button b3-button--outline" data-cfm-action="take-copy" ${busy ? "disabled" : ""}>用副本覆盖原文件</button>
+            </div>`;
+    };
+
     const renderDetail = (): void => {
         const s = states[selected];
         if (!s) {
@@ -174,7 +201,9 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
             return;
         }
         if (s.status === "unsupported") {
-            renderEmpty("该冲突为非文本文件，不支持逐块合并；可保留原文件并在同步后手动处理副本。");
+            renderUnsupported(s, s.isDirectory
+                ? "该冲突为目录副本，不支持逐块合并或用副本覆盖；请在文件管理器中比对后手动处理副本目录。"
+                : "该冲突为非文本文件，不支持逐块合并；可保留原文件并删除副本，或用副本覆盖原文件。");
             return;
         }
         if (s.status === "error") {
@@ -188,7 +217,7 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
         const model = s.model;
         const choices = s.choices || [];
         if (!model || model.truncated) {
-            renderEmpty("文件行数超过合并上限（4000 行），请直接用版本历史/差异工具手动处理。");
+            renderUnsupported(s, "文件行数超过合并上限（4000 行），无法逐块合并；可保留原文件并删除副本，或用副本覆盖原文件。");
             return;
         }
         headEl.innerHTML = `
@@ -263,12 +292,81 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
         renderDetail();
     };
 
+    const runBinaryAction = (s: ConflictPairState, action: "keep-local" | "take-copy"): void => {
+        if (!s || s.isDirectory || s.binaryBusy) return;
+        if (s.status === "resolved") return;
+        s.binaryBusy = true;
+        renderList();
+        renderDetail();
+        let replaced = false;
+        void (async () => {
+            try {
+                if (action === "take-copy") {
+                    if (io?.readBytes && io?.writeBytes) {
+                        const bytes = await io.readBytes(s.pair.copyRel);
+                        await io.writeBytes(s.pair.originalRel, bytes);
+                    } else if (!io) {
+                        const data = await readBinaryFile(s.copyPath);
+                        await writeBinaryFile(s.originalPath, new Uint8Array(data));
+                    } else {
+                        throw new Error("当前同步目录后端不支持二进制文件读写");
+                    }
+                    replaced = true;
+                }
+                if (io) await io.remove(s.pair.copyRel);
+                else await removeFile(s.copyPath);
+                s.binaryBusy = false;
+                s.status = "resolved";
+                opts.onResolved?.(s.pair.raw, s.originalPath, s.copyPath);
+                showMessage(action === "take-copy"
+                    ? `已用冲突副本覆盖原文件并清理副本：${s.pair.originalRel}`
+                    : `已保留原文件并删除冲突副本：${s.pair.originalRel}`, 3000, "info");
+                const next = states.findIndex((x, i) => i > selected && x.status !== "resolved");
+                const fallback = states.findIndex(x => x.status !== "resolved");
+                const target = next >= 0 ? next : fallback;
+                renderList();
+                if (target >= 0) {
+                    void select(target);
+                } else {
+                    renderDetail();
+                    opts.onAllResolved?.();
+                }
+            } catch (e) {
+                s.binaryBusy = false;
+                renderList();
+                renderDetail();
+                const reason = (e as Error)?.message || String(e);
+                showMessage(replaced
+                    ? `原文件已替换，但删除冲突副本失败：${reason}`
+                    : action === "keep-local" ? `删除冲突副本失败：${reason}` : `用冲突副本覆盖原文件失败：${reason}`, 5000, "error");
+            }
+        })();
+    };
+
+    const askBinaryAction = (s: ConflictPairState, action: "keep-local" | "take-copy"): void => {
+        const title = action === "take-copy" ? "用副本覆盖原文件" : "保留原文件并删除副本";
+        const message = action === "take-copy"
+            ? `将用冲突副本「${s.pair.copyRel}」覆盖原文件「${s.pair.originalRel}」，然后删除该副本，是否继续？`
+            : `将保留原文件「${s.pair.originalRel}」并删除冲突副本「${s.pair.copyRel}」，是否继续？`;
+        confirm(title, message, () => {
+            runBinaryAction(s, action);
+        });
+    };
+
     listEl.addEventListener("click", (e) => {
         const item = (e.target as HTMLElement).closest("[data-idx]") as HTMLElement | null;
         if (!item) return;
         void select(Number(item.dataset.idx));
     });
     hunksEl.addEventListener("click", (e) => {
+        const actionEl = (e.target as HTMLElement).closest("[data-cfm-action]") as HTMLElement | null;
+        if (actionEl) {
+            e.preventDefault();
+            const s = states[selected];
+            if (!s || s.isDirectory || s.binaryBusy || s.status === "resolved") return;
+            askBinaryAction(s, actionEl.dataset.cfmAction === "take-copy" ? "take-copy" : "keep-local");
+            return;
+        }
         const pick = (e.target as HTMLElement).closest("[data-hunk]") as HTMLElement | null;
         if (!pick) return;
         const s = states[selected];

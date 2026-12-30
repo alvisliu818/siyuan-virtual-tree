@@ -319,12 +319,13 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
             const dirCount = found.pairs.filter(p => p.kind === "directory").length;
             const otherCount = found.pairs.length - textCount - dirCount;
             const summary = `已扫描 ${found.scannedFiles} 个文件，发现 ${found.pairs.length} 个历史冲突副本：可逐块合并文本 ${textCount} 个` +
-                (dirCount > 0 ? `、目录副本 ${dirCount} 个（需手动处理副本目录）` : "") +
-                (otherCount > 0 ? `、非文本文件 ${otherCount} 个（需手动处理副本）` : "");
+                (otherCount > 0 ? `、非文本文件 ${otherCount} 个（可用副本覆盖或保留原文件并删除副本）` : "") +
+                (dirCount > 0 ? `、目录副本 ${dirCount} 个（需手动处理副本目录）` : "");
             showMessage(summary, 4500, "info");
             openSyncConflictMergeDialog({
                 localRoot: deviceLocalRoot(task),
                 entries: found.entries,
+                directoryEntries: found.pairs.filter(p => p.kind === "directory").map(p => `${p.originalRel} → ${p.copyRel}`),
                 io: ioRes.io,
                 onResolved: (entry) => {
                     console.log("[siyuan-file-editor] 已合并历史冲突副本:", taskId, entry);

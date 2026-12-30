@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.854",
+        title: "局域网同步非文本冲突副本处理与二进制合并IO",
+        body: [
+            "自审问题：0.6.852/0.6.853 的冲突副本逐块合并只支持文本文件，非文本文件、超过 4000 行的文本与目录副本在对话框中仅提示「不支持」且没有处理动作，用户仍需手动定位副本；冲突合并 IO 也只有文本字符串读写，无法把二进制副本写回原文件",
+            "实现：LanSyncConflictMergeIo 新增可选 readBytes/writeBytes，createLanSyncConflictMergeIoWithFs 统一以字节实现 read/write，writeBytes 优先走后端 writeBytes 并回退到 base64 write，readBytes 从 read 结果按 base64 解码；冲突合并对话框新增 directoryEntries 选项与 isDirectory/binaryBusy 状态，目录副本仅显示手动处理说明不提供目录递归删除，非文本文件与超长文本提供「保留原文件并删除副本」「用副本覆盖原文件」两个经二次确认的动作（覆盖时按字节写入原文件后删除副本，缺字节能力时只提示），删除失败或覆盖后删副本失败均保持未解决并显示明确错误；文件夹状态窗口扫描后传入 directoryEntries 并更新提示文案",
+            "测试与范围：新增 lanSyncConflictBinaryIo0854ForTest 与 lanSyncConflictBinaryIo0854ForTestHook（3 项：字节读写/删除往返、无 writeBytes 时 base64 回退读写、文本经字节助手往返与缺失文件 ENOENT 传播），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.853",
         title: "局域网同步历史冲突副本扫描与处理入口",
         body: [

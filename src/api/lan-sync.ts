@@ -11467,6 +11467,82 @@ export async function lanSyncConflictCopyDiscovery0853ForTest(): Promise<{ok: bo
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.854 自检：冲突合并 IO 的二进制字节读写（非文本冲突副本覆盖/回退/文本兼容）。 */
+export async function lanSyncConflictBinaryIo0854ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const makeFake = (opts?: {writeBytes?: boolean}) => {
+            const files = new Map<string, Uint8Array>();
+            const calls: string[] = [];
+            const fake: LanSyncConflictMergeFs = {
+                async read(_root, rel) {
+                    calls.push(`read:${rel}`);
+                    const bytes = files.get(rel);
+                    if (!bytes) throw new Error(`ENOENT:${rel}`);
+                    return {dataBase64: bytesToBase64(bytes), size: bytes.length};
+                },
+                async write(_root, rel, dataBase64) {
+                    calls.push(`write:${rel}`);
+                    files.set(rel, base64ToBytes(dataBase64));
+                },
+                async remove(_root, rel) {
+                    calls.push(`remove:${rel}`);
+                    files.delete(rel);
+                },
+            };
+            if (opts?.writeBytes !== false) {
+                fake.writeBytes = async (_root, rel, data: Uint8Array) => {
+                    calls.push(`writeBytes:${rel}`);
+                    files.set(rel, new Uint8Array(data));
+                };
+            }
+            return {fake, files, calls};
+        };
+
+        const f1 = makeFake();
+        const io1 = createLanSyncConflictMergeIoWithFs(f1.fake, "root");
+        const binary = new Uint8Array([0, 1, 2, 127, 128, 255, 65, 66]);
+        await io1.writeBytes!("a.bin（冲突副本 2026-01-01 1200）.bin", binary);
+        const gotBinary = await io1.readBytes!("a.bin（冲突副本 2026-01-01 1200）.bin");
+        await io1.remove("a.bin（冲突副本 2026-01-01 1200）.bin");
+        add("binary_io_roundtrip_read_write_remove",
+            !!gotBinary && gotBinary.length === binary.length && gotBinary.every((b, i) => b === binary[i])
+            && f1.calls.some(c => c.startsWith("writeBytes:")) && f1.calls.some(c => c.startsWith("remove:"))
+            && f1.files.size === 0,
+            {calls: f1.calls, len: gotBinary?.length});
+
+        const f2 = makeFake({writeBytes: false});
+        const io2 = createLanSyncConflictMergeIoWithFs(f2.fake, "root");
+        await io2.writeBytes!("a.bin", new Uint8Array([9, 8, 7]));
+        const got2 = await io2.readBytes!("a.bin");
+        add("binary_io_falls_back_to_base64_write",
+            !!got2 && got2.length === 3 && got2[0] === 9 && got2[1] === 8 && got2[2] === 7
+            && f2.calls.some(c => c === "write:a.bin") && !f2.calls.some(c => c.startsWith("writeBytes:")),
+            {calls: f2.calls});
+
+        const f3 = makeFake();
+        const io3 = createLanSyncConflictMergeIoWithFs(f3.fake, "root");
+        await io3.write("note.md", "第一行\nSecond\r\n");
+        const roundText = await io3.read("note.md");
+        let missingErr = "";
+        try {
+            await io3.readBytes!("missing.bin");
+        } catch (e: any) {
+            missingErr = String(e?.message || e);
+        }
+        add("text_io_uses_bytes_helpers_and_propagates_missing",
+            roundText === "第一行\nSecond\r\n" && f3.calls.some(c => c === "writeBytes:note.md")
+            && missingErr === "ENOENT:missing.bin",
+            {roundText, missingErr});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
@@ -19642,6 +19718,10 @@ export interface LanSyncConflictMergeIo {
     read(rel: string): Promise<string>;
     write(rel: string, content: string): Promise<void>;
     remove(rel: string): Promise<void>;
+    /** 二进制冲突副本读取（用于非文本文件用副本覆盖原文件；未提供时对话框仅保留手动处理提示）。 */
+    readBytes?(rel: string): Promise<Uint8Array>;
+    /** 二进制冲突副本写回（用于非文本文件用副本覆盖原文件；未提供时对话框仅保留手动处理提示）。 */
+    writeBytes?(rel: string, bytes: Uint8Array): Promise<void>;
 }
 
 export interface LanSyncConflictMergeFs {
@@ -19655,22 +19735,29 @@ export interface LanSyncConflictMergeFs {
 export function createLanSyncConflictMergeIoWithFs(fs: LanSyncConflictMergeFs, root: string): LanSyncConflictMergeIo {
     const enc = new TextEncoder();
     const dec = new TextDecoder("utf-8", {ignoreBOM: true});
-    return {
-        async read(rel: string): Promise<string> {
+    const io: LanSyncConflictMergeIo = {
+        async readBytes(rel: string): Promise<Uint8Array> {
             const res = await fs.read(root, rel);
-            return dec.decode(base64ToBytes(String(res?.dataBase64 || "")));
+            return base64ToBytes(String(res?.dataBase64 || ""));
         },
-        async write(rel: string, content: string): Promise<void> {
-            const bytes = enc.encode(String(content ?? ""));
+        async writeBytes(rel: string, data: Uint8Array): Promise<void> {
+            const bytes = data instanceof Uint8Array ? data : new Uint8Array(data as any);
             const mtimeMs = Date.now();
             if (typeof fs.writeBytes === "function") await fs.writeBytes(root, rel, bytes, mtimeMs);
             else await fs.write(root, rel, bytesToBase64(bytes), mtimeMs);
+        },
+        async read(rel: string): Promise<string> {
+            return dec.decode(await io.readBytes!(rel));
+        },
+        async write(rel: string, content: string): Promise<void> {
+            await io.writeBytes!(rel, enc.encode(String(content ?? "")));
         },
         async remove(rel: string): Promise<void> {
             if (typeof fs.remove !== "function") throw new Error("当前同步目录后端不支持删除冲突副本");
             await fs.remove(root, rel);
         },
     };
+    return io;
 }
 
 /** 为局域网任务装配冲突合并 IO；失败时返回可展示错误（例如移动端目录不在工作空间内）。 */
