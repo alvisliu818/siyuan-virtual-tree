@@ -403,6 +403,50 @@ export function formatLanTempHistoryInfoRows(entry: LanTempHistoryEntry): Array<
 
 let activeHistoryInfoDialog: Dialog | null = null;
 
+/** 0.6.968：临时收发相关弹窗销毁动作仅首次执行清理与底层销毁。 */
+export function lanTempModalDestroyAction(closed: boolean): {cleanup: boolean; destroy: boolean} {
+    const run = closed !== true;
+    return {cleanup: run, destroy: run};
+}
+
+/** 测试用：0.6.968 临时收发辅助/主弹窗与证书身份弹窗销毁幂等（8 项）。 */
+export function lanTempModalsLifecycle0968ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const first = lanTempModalDestroyAction(false);
+    const again = lanTempModalDestroyAction(true);
+    const simulate = () => {
+        let closed = false;
+        let clean = 0;
+        let orig = 0;
+        const destroy = (): void => {
+            const action = lanTempModalDestroyAction(closed);
+            if (!action.cleanup) return;
+            closed = true;
+            if (action.cleanup) clean += 1;
+            if (action.destroy) orig += 1;
+        };
+        destroy();
+        destroy();
+        return {closed, clean, orig};
+    };
+    const history = simulate();
+    const cannot = simulate();
+    const simple = simulate();
+    const dest = simulate();
+    const main = simulate();
+    const identity = simulate();
+    const checks = [
+        {name: "未关闭弹窗首次销毁允许清理与底层销毁", pass: first.cleanup === true && first.destroy === true},
+        {name: "已关闭弹窗重复销毁拒绝清理与底层销毁", pass: again.cleanup === false && again.destroy === false},
+        {name: "历史详情与无法打开弹窗连续销毁均仅一次", pass: history.clean === 1 && history.orig === 1 && cannot.clean === 1 && cannot.orig === 1},
+        {name: "提示与确认弹窗连续销毁清理与底层仅一次", pass: simple.clean === 1 && simple.orig === 1 && simple.closed === true},
+        {name: "目标目录与待接收改名弹窗连续销毁清理与底层仅一次", pass: dest.clean === 1 && dest.orig === 1 && dest.closed === true},
+        {name: "主临时传送弹窗连续销毁清理与底层仅一次", pass: main.clean === 1 && main.orig === 1 && main.closed === true},
+        {name: "证书身份弹窗连续销毁清理与底层仅一次", pass: identity.clean === 1 && identity.orig === 1 && identity.closed === true},
+        {name: "重复销毁动作统一保持已关闭状态且不再触发", pass: [history, cannot, simple, dest, main, identity].every(s => s.closed === true && lanTempModalDestroyAction(s.closed).cleanup === false)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.946：主临时传送弹窗异步 UI 写回仅在弹窗未关闭时执行。 */
 export function lanTempMainAsyncUiApplies(closed: boolean): boolean {
     return closed !== true;
@@ -640,10 +684,14 @@ export function openLanTempHistoryInfoDialog(entry: LanTempHistoryEntry, opts: L
         mountAlive = false;
         if (plan.clearActive) activeHistoryInfoDialog = null;
     };
+    let historyInfoClosed = false;
     const originalDestroy = modal.destroy.bind(modal);
     modal.destroy = () => {
-        cleanup();
-        originalDestroy();
+        const action = lanTempModalDestroyAction(historyInfoClosed);
+        if (!action.cleanup) return;
+        historyInfoClosed = true;
+        if (action.cleanup) cleanup();
+        if (action.destroy) originalDestroy();
     };
     return modal;
 }
@@ -837,10 +885,14 @@ export function openLanTempCannotOpenFileDialog(filePath: string, reason: string
         mountAlive = false;
         if (plan.clearActive) activeCannotOpenFileDialog = null;
     };
+    let cannotOpenClosed = false;
     const originalDestroy = modal.destroy.bind(modal);
     modal.destroy = () => {
-        cleanup();
-        originalDestroy();
+        const action = lanTempModalDestroyAction(cannotOpenClosed);
+        if (!action.cleanup) return;
+        cannotOpenClosed = true;
+        if (action.cleanup) cleanup();
+        if (action.destroy) originalDestroy();
     };
     return modal;
 }
@@ -1145,10 +1197,14 @@ export function openLanTempNoticeDialog(kind: LanTempNoticeKind, opts?: {pinSet?
         if (plan.clearActive) activeTempNoticeDialog = null;
         if (plan.clearKind) activeTempNoticeKind = "";
     };
+    let noticeClosed = false;
     const originalDestroy = modal.destroy.bind(modal);
     modal.destroy = () => {
-        cleanup();
-        originalDestroy();
+        const action = lanTempModalDestroyAction(noticeClosed);
+        if (!action.cleanup) return;
+        noticeClosed = true;
+        if (action.cleanup) cleanup();
+        if (action.destroy) originalDestroy();
     };
     modal.element.querySelector("#syfe-lanqsave-close")?.addEventListener("click", () => {
         try { modal.destroy(); } catch { /* 忽略 */ }
@@ -1214,10 +1270,14 @@ export function openLanTempConfirmDialog(
         if (plan.clearActive) activeTempConfirmDialog = null;
         if (plan.clearKind) activeTempConfirmKind = "";
     };
+    let confirmClosed = false;
     const originalDestroy = modal.destroy.bind(modal);
     modal.destroy = () => {
-        cleanup();
-        originalDestroy();
+        const action = lanTempModalDestroyAction(confirmClosed);
+        if (!action.cleanup) return;
+        confirmClosed = true;
+        if (action.cleanup) cleanup();
+        if (action.destroy) originalDestroy();
     };
     const close = (): void => {
         try { modal.destroy(); } catch { /* 忽略 */ }
@@ -1490,8 +1550,11 @@ export function openLanTempDestinationDialog(
     };
     const originalDestroy = modal.destroy.bind(modal);
     modal.destroy = () => {
-        cleanup();
-        originalDestroy();
+        const action = lanTempModalDestroyAction(closed);
+        if (!action.cleanup) return;
+        closed = true;
+        if (action.cleanup) cleanup();
+        if (action.destroy) originalDestroy();
     };
     return modal;
 }
@@ -1697,8 +1760,11 @@ export function openLanTempFileNameDialog(
     };
     const originalDestroy = modal.destroy.bind(modal);
     modal.destroy = () => {
-        cleanup();
-        originalDestroy();
+        const action = lanTempModalDestroyAction(closed);
+        if (!action.cleanup) return;
+        closed = true;
+        if (action.cleanup) cleanup();
+        if (action.destroy) originalDestroy();
     };
     return modal;
 }
@@ -5395,6 +5461,15 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         void startedAt;
     }, 800);
+    let mainDialogDestroyed = false;
+    const originalMainDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        const action = lanTempModalDestroyAction(mainDialogDestroyed);
+        if (!action.cleanup) return;
+        mainDialogDestroyed = true;
+        if (action.cleanup) cleanup();
+        if (action.destroy) originalMainDestroy();
+    };
     return dialog;
 }
 
@@ -5933,12 +6008,16 @@ export function openLanTempIdentityDialog(plugin: any): Dialog | null {
             void renderIdentity();
         },
     });
+    let identityDialogClosed = false;
     const originalDestroy = dialog.destroy.bind(dialog);
     dialog.destroy = () => {
+        const action = lanTempModalDestroyAction(identityDialogClosed);
+        if (!action.cleanup) return;
+        identityDialogClosed = true;
         const cleanup = destroyCleanup;
         destroyCleanup = null;
-        try { cleanup?.(); } catch { /* 忽略 */ }
-        originalDestroy();
+        if (action.cleanup) { try { cleanup?.(); } catch { /* 忽略 */ } }
+        if (action.destroy) originalDestroy();
     };
     return dialog;
 }

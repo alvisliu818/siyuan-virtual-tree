@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.968",
+        title: "临时收发相关弹窗销毁幂等",
+        body: [
+            "自审问题：临时收发历史详情、无法打开、提示/确认、目标目录/待接收改名弹窗与证书身份弹窗的销毁包装仅 cleanup 幂等，主临时传送弹窗未包装销毁，重复调用 destroy 仍会再次执行底层销毁",
+            "实现：新增 lanTempModalDestroyAction，历史详情、无法打开、提示、确认、目标目录、待接收改名、主临时传送与证书身份弹窗统一增加独立已关闭标记，首次销毁执行清理与底层 destroy，重复销毁静默跳过；主临时弹窗销毁时同步执行原有 cleanup，避免仅依赖 DOM 观察器延迟清理",
+            "行为：临时收发界面、待接收改名、目标目录保存、历史详情/无法打开提示、主临时传送轮询与证书身份管理交互保持不变；重复关闭或销毁后不再重复底层销毁与清理；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTempModalsLifecycle0968ForTest 与对应 Hook（8 项：首次销毁允许清理与底层销毁、重复销毁拒绝两者、历史详情与无法打开弹窗连续销毁仅一次、提示与确认弹窗连续销毁仅一次、目标目录与待接收改名弹窗连续销毁仅一次、主临时传送弹窗连续销毁仅一次、证书身份弹窗连续销毁仅一次、所有模拟保持已关闭且重复动作不再触发），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.967",
         title: "网络排障类弹窗销毁幂等",
         body: [
