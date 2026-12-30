@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.946",
+        title: "主临时传送弹窗异步 UI 写回门控",
+        body: [
+            "自审问题：主临时传送弹窗的网页地址/连接码/历史条目复制、历史与接收目录打开、保存接收目录、接受请求、切换设置与发送模式等处理在 await 完成后未判断 closed，弹窗已经关闭或销毁后仍会弹出提示、打开提示弹窗或操作已移除的界面",
+            "实现：新增 lanTempMainAsyncUiApplies、lanTempMainCopyAction 与 lanTempMainOpenErrorAction，在主弹窗各异步分支 await 后按 closed 门控 UI 写回；配置保存、接受请求、外部链接打开、后台服务启动等业务动作继续完成，仅跳过关闭后的提示、重绘、控件同步与后续提示弹窗",
+            "行为：关闭主弹窗后迟到的复制成功/兜底、目录/文件打开错误、保存目录/连接码提示、设置切换与自动接收提示弹窗、接受请求后的错误提示与重绘、发送模式提示均不再出现；弹窗存活时原有提示文案、设置读写与接收流程保持不变；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTempMainDialogLifecycle0946ForTest 与对应 Hook（8 项：未关闭允许异步 UI 写回、关闭后跳过异步 UI 写回、复制成功存活提示、复制失败存活兜底、复制成功关闭后静默、复制失败关闭后静默、打开失败仅存活提示错误、打开成功不提示错误），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.945",
         title: "临时接收弹窗销毁清理与异步错误门控",
         body: [

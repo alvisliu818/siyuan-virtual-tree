@@ -403,6 +403,44 @@ export function formatLanTempHistoryInfoRows(entry: LanTempHistoryEntry): Array<
 
 let activeHistoryInfoDialog: Dialog | null = null;
 
+/** 0.6.946：主临时传送弹窗异步 UI 写回仅在弹窗未关闭时执行。 */
+export function lanTempMainAsyncUiApplies(closed: boolean): boolean {
+    return closed !== true;
+}
+
+/** 0.6.946：主临时传送弹窗复制结果仅在存活时提示成功或兜底。 */
+export function lanTempMainCopyAction(closed: boolean, ok: boolean): {showOk: boolean; showFallback: boolean} {
+    const live = closed !== true;
+    return {showOk: live && ok === true, showFallback: live && ok !== true};
+}
+
+/** 0.6.946：主临时传送弹窗打开目录/文件失败仅在存活时提示错误。 */
+export function lanTempMainOpenErrorAction(closed: boolean, ok: boolean): {showError: boolean} {
+    return {showError: closed !== true && ok !== true};
+}
+
+/** 测试用：0.6.946 主临时传送弹窗异步 UI 写回门控（8 项）。 */
+export function lanTempMainDialogLifecycle0946ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const okAlive = lanTempMainCopyAction(false, true);
+    const failAlive = lanTempMainCopyAction(false, false);
+    const okClosed = lanTempMainCopyAction(true, true);
+    const failClosed = lanTempMainCopyAction(true, false);
+    const openFailAlive = lanTempMainOpenErrorAction(false, false);
+    const openOkAlive = lanTempMainOpenErrorAction(false, true);
+    const openFailClosed = lanTempMainOpenErrorAction(true, false);
+    const checks = [
+        {name: "主弹窗未关闭时允许异步 UI 写回", pass: lanTempMainAsyncUiApplies(false) === true},
+        {name: "主弹窗关闭后跳过异步 UI 写回", pass: lanTempMainAsyncUiApplies(true) === false},
+        {name: "复制成功且存活提示成功不显示兜底", pass: okAlive.showOk === true && okAlive.showFallback === false},
+        {name: "复制失败且存活显示兜底不提示成功", pass: failAlive.showOk === false && failAlive.showFallback === true},
+        {name: "复制成功但主弹窗关闭后静默", pass: okClosed.showOk === false && okClosed.showFallback === false},
+        {name: "复制失败但主弹窗关闭后静默", pass: failClosed.showOk === false && failClosed.showFallback === false},
+        {name: "打开失败仅主弹窗存活时提示错误", pass: openFailAlive.showError === true && openFailClosed.showError === false},
+        {name: "打开成功时不提示错误", pass: openOkAlive.showError === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.945：历史详情弹窗打开文件失败时仅在弹窗存活时展示无法打开提示。 */
 export function lanHistoryOpenFileResultAction(alive: boolean, ok: boolean): {showCannotOpenDialog: boolean} {
     return {showCannotOpenDialog: alive === true && ok !== true};
@@ -4183,6 +4221,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const p = Number.isInteger(idx) ? pickedPaths[idx] : "";
             if (p && !isMobileFrontend()) {
                 const result = await openLanTempReceiveFolderResult(p, true);
+                if (!lanTempMainAsyncUiApplies(closed)) return;
                 if (!result.ok) {
                     openLanTempCannotOpenFileDialog(p, result.error, {
                         missing: result.missing,
@@ -4249,22 +4288,26 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             }
             if (want) {
                 const token = String(plugin.config?.lanTempToken || "");
-                if (token) {
-                    const copyBtn = q<HTMLButtonElement>("#syfe-lantemp-copycode");
-                    if (copyBtn) copyBtn.disabled = false;
+                if (lanTempMainAsyncUiApplies(closed)) {
+                    if (token) {
+                        const copyBtn = q<HTMLButtonElement>("#syfe-lantemp-copycode");
+                        if (copyBtn) copyBtn.disabled = false;
+                    }
+                    showMessage(isMobileFrontend() ? "已开启临时接收（通过已连接的电脑端转发）" : "已开启临时接收，正在局域网广播本机", 2500, "info");
                 }
-                showMessage(isMobileFrontend() ? "已开启临时接收（通过已连接的电脑端转发）" : "已开启临时接收，正在局域网广播本机", 2500, "info");
-            } else {
+            } else if (lanTempMainAsyncUiApplies(closed)) {
                 showMessage(shareDisableMsg || "已关闭临时接收", 2000, "info");
             }
         } catch (e) {
             plugin.config.lanTempReceiveEnabled = !want;
-            showMessage(`切换临时接收失败：${(e as Error)?.message || e}`, 5000, "error");
+            if (lanTempMainAsyncUiApplies(closed)) showMessage(`切换临时接收失败：${(e as Error)?.message || e}`, 5000, "error");
         } finally {
-            recvEnabled.disabled = false;
-            recvEnabled.checked = plugin.config.lanTempReceiveEnabled === true;
-            syncReceiveControls();
-            renderShareControls();
+            if (lanTempMainAsyncUiApplies(closed)) {
+                recvEnabled.disabled = false;
+                recvEnabled.checked = plugin.config.lanTempReceiveEnabled === true;
+                syncReceiveControls();
+                renderShareControls();
+            }
         }
     });
     autoAccept.addEventListener("change", async () => {
@@ -4276,6 +4319,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             plugin.config.lanTempAutoAccept = false;
         }
         await saveConfig(plugin as any, plugin.config);
+        if (!lanTempMainAsyncUiApplies(closed)) return;
         syncReceiveControls();
         showMessage(want ? "已开启自动接收：所有设备发来的临时文件都会自动保存" : "已关闭自动接收，新请求需手动确认", 2800, "info");
         if (want) openLanTempNoticeDialog("quickSave", {pinSet: !!lanTempReceivePin(plugin)});
@@ -4289,6 +4333,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             plugin.config.lanTempAutoAcceptFavoritesOnly = false;
         }
         await saveConfig(plugin as any, plugin.config);
+        if (!lanTempMainAsyncUiApplies(closed)) return;
         syncReceiveControls();
         showMessage(want ? "已开启仅自动接收收藏设备：其他设备仍需手动确认" : "已关闭仅自动接收收藏设备", 3000, "info");
         if (want) openLanTempNoticeDialog("quickSaveFavorites");
@@ -4296,22 +4341,22 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     overwrite.addEventListener("change", async () => {
         plugin.config.lanTempOverwrite = overwrite.checked;
         await saveConfig(plugin as any, plugin.config);
-        showMessage(overwrite.checked ? "已开启同名覆盖：收到同名文件会直接覆盖已有文件" : "已关闭同名覆盖：同名文件自动改名为副本", 3000, "info");
+        if (lanTempMainAsyncUiApplies(closed)) showMessage(overwrite.checked ? "已开启同名覆盖：收到同名文件会直接覆盖已有文件" : "已关闭同名覆盖：同名文件自动改名为副本", 3000, "info");
     });
     verifyChecksums.addEventListener("change", async () => {
         plugin.config.lanTempVerifyChecksums = verifyChecksums.checked;
         await saveConfig(plugin as any, plugin.config);
-        showMessage(verifyChecksums.checked ? "已开启接收时 SHA-256 校验：发送端提供校验和时逐文件校验" : "已关闭接收时 SHA-256 校验", 2800, "info");
+        if (lanTempMainAsyncUiApplies(closed)) showMessage(verifyChecksums.checked ? "已开启接收时 SHA-256 校验：发送端提供校验和时逐文件校验" : "已关闭接收时 SHA-256 校验", 2800, "info");
     });
     createChecksums.addEventListener("change", async () => {
         plugin.config.lanTempCreateChecksums = createChecksums.checked;
         await saveConfig(plugin as any, plugin.config);
-        showMessage(createChecksums.checked ? "已开启发送时生成 SHA-256 校验和（发送前会先读取文件计算）" : "已关闭发送时生成 SHA-256 校验和", 3000, "info");
+        if (lanTempMainAsyncUiApplies(closed)) showMessage(createChecksums.checked ? "已开启发送时生成 SHA-256 校验和（发送前会先读取文件计算）" : "已关闭发送时生成 SHA-256 校验和", 3000, "info");
     });
     saveHistory.addEventListener("change", async () => {
         plugin.config.lanTempSaveHistory = saveHistory.checked;
         await saveConfig(plugin as any, plugin.config);
-        showMessage(saveHistory.checked ? "已开启保存接收历史" : "已关闭保存接收历史（已有历史仍保留，可手动清空）", 2800, "info");
+        if (lanTempMainAsyncUiApplies(closed)) showMessage(saveHistory.checked ? "已开启保存接收历史" : "已关闭保存接收历史（已有历史仍保留，可手动清空）", 2800, "info");
     });
     localSendCompat.addEventListener("change", async () => {
         plugin.config.lanTempLocalSendCompat = localSendCompat.checked;
@@ -4330,12 +4375,13 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         await saveConfig(plugin as any, plugin.config);
         refreshLanDiscovery();
-        showMessage(localSendCompat.checked ? "已开启第三方局域网互传客户端兼容（v2 HTTP/HTTPS 协议）：可组播发现并互相收发" : (shareDisableMsg || "已关闭第三方局域网互传客户端兼容（v2 HTTP/HTTPS 协议）"), 3200, "info");
+        if (lanTempMainAsyncUiApplies(closed)) showMessage(localSendCompat.checked ? "已开启第三方局域网互传客户端兼容（v2 HTTP/HTTPS 协议）：可组播发现并互相收发" : (shareDisableMsg || "已关闭第三方局域网互传客户端兼容（v2 HTTP/HTTPS 协议）"), 3200, "info");
     });
     webShare.addEventListener("change", async () => {
         const want = webShare.checked;
         plugin.config.lanTempWebShareEnabled = want;
         await saveConfig(plugin as any, plugin.config);
+        if (!lanTempMainAsyncUiApplies(closed)) return;
         syncReceiveControls();
         showMessage(want ? "已开启网页互传：浏览器访问对话框中的网页地址即可上传/下载（沿用接收 PIN 与自动接收设置）" : "已关闭网页互传：网页与 /i18n.json 返回 403", 3200, "info");
     });
@@ -4343,6 +4389,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         const want = webShareAutoAccept.checked;
         plugin.config.lanTempWebShareAutoAccept = want;
         await saveConfig(plugin as any, plugin.config);
+        if (!lanTempMainAsyncUiApplies(closed)) return;
         syncWebShareControls();
         showMessage(want ? "已开启网页互传上传自动接收：浏览器上传通过 PIN 校验后直接接收" : "已关闭网页互传上传自动接收：浏览器上传将在待确认列表等待人工确认", 3200, "info");
     });
@@ -4350,6 +4397,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         const want = webShareDownloadAutoAccept.checked;
         plugin.config.lanTempWebShareDownloadAutoAccept = want;
         await saveConfig(plugin as any, plugin.config);
+        if (!lanTempMainAsyncUiApplies(closed)) return;
         syncWebShareControls();
         renderShareControls();
         showMessage(want ? "已开启共享下载自动接受：浏览器/客户端请求通过 PIN 校验后直接建立下载会话" : "已关闭共享下载自动接受：下载请求需在「共享下载请求」列表手动接受或拒绝", 3200, "info");
@@ -4388,9 +4436,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         if (copyBtn) {
             try {
                 await navigator.clipboard.writeText(url);
-                showMessage(`已复制网页互传地址：${url}`, 2400, "info");
+                const action = lanTempMainCopyAction(closed, true);
+                if (action.showOk) showMessage(`已复制网页互传地址：${url}`, 2400, "info");
             } catch {
-                showMessage("复制失败，请手动选择网页地址复制", 2500, "error");
+                const action = lanTempMainCopyAction(closed, false);
+                if (action.showFallback) showMessage("复制失败，请手动选择网页地址复制", 2500, "error");
             }
             return;
         }
@@ -4420,9 +4470,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         try {
             await navigator.clipboard.writeText(url);
-            showMessage("已复制网页互传地址", 2000, "info");
+            const action = lanTempMainCopyAction(closed, true);
+            if (action.showOk) showMessage("已复制网页互传地址", 2000, "info");
         } catch (e) {
-            showMessage("复制失败，请手动选择网页地址复制", 2500, "error");
+            const action = lanTempMainCopyAction(closed, false);
+            if (action.showFallback) showMessage("复制失败，请手动选择网页地址复制", 2500, "error");
         }
     });
     webOpenBtn.addEventListener("click", () => {
@@ -4437,11 +4489,13 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     });
     webPagesDirBtn.addEventListener("click", async () => {
         const dir = await ensureLanTempWebSharePagesDirAsync(plugin);
+        if (!lanTempMainAsyncUiApplies(closed)) return;
         if (!dir) {
             showMessage(isMobileFrontend() ? "自定义网页模板仅桌面端生效" : "无法定位工作空间下的局域网同步数据目录", 3200, "error");
             return;
         }
         const openResult = await openLanTempReceiveFolderResult(dir, true);
+        if (!lanTempMainAsyncUiApplies(closed)) return;
         if (!openResult.ok) showMessage(`无法打开自定义网页模板目录：${openResult.error}`, 3500, "error");
         syncWebShareControls(true);
     });
@@ -4484,7 +4538,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         plugin.config.lanTempAutoFinish = autoFinish.checked;
         if (!autoFinish.checked) cancelAutoFinish();
         await saveConfig(plugin as any, plugin.config);
-        showMessage(autoFinish.checked ? "已开启传送完成后自动关闭窗口（3 秒倒计时）" : "已关闭传送完成后自动关闭窗口", 2500, "info");
+        if (lanTempMainAsyncUiApplies(closed)) showMessage(autoFinish.checked ? "已开启传送完成后自动关闭窗口（3 秒倒计时）" : "已关闭传送完成后自动关闭窗口", 2500, "info");
     });
     autoFinishCancelBtn.addEventListener("click", () => {
         cancelAutoFinish();
@@ -4496,6 +4550,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         await saveConfig(plugin as any, plugin.config);
         refreshLanDiscovery();
         refreshLanSyncAgentRegistration(plugin as any);
+        if (!lanTempMainAsyncUiApplies(closed)) return;
         syncReceiveControls();
         showMessage(pin ? "接收 PIN 已保存：附近设备发送到本机时需要填写该 PIN（同一 IP 连续 3 次错误会被暂时限制）" : "已关闭接收 PIN：发送到本机不再需要 PIN", pin ? 4000 : 2600, "info");
     });
@@ -4504,6 +4559,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         plugin.config.lanTempWebSharePin = pin;
         await saveConfig(plugin as any, plugin.config);
         refreshLanDiscovery();
+        if (!lanTempMainAsyncUiApplies(closed)) return;
         syncWebShareControls();
         const enabled = plugin.config?.lanTempWebShareEnabled === true;
         if (!pin) {
@@ -4516,12 +4572,13 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     });
     q<HTMLButtonElement>("#syfe-lantemp-open-history-dir").addEventListener("click", async () => {
         const dir = await refreshReceiveDirDisplay();
+        if (!lanTempMainAsyncUiApplies(closed)) return;
         if (isMobileFrontend()) {
             showMessage(`接收目录：${dir}`, 3500, "info");
             return;
         }
         const result = await openLanTempReceiveFolderResult(dir, true);
-        if (!result.ok) showMessage(`无法打开接收目录：${result.error}`, 3500, "error");
+        if (lanTempMainOpenErrorAction(closed, result.ok).showError) showMessage(`无法打开接收目录：${result.error}`, 3500, "error");
     });
     q<HTMLButtonElement>("#syfe-lantemp-clear-history").addEventListener("click", () => {
         const count = listLanTempHistory(0, plugin).length;
@@ -4584,6 +4641,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 return;
             }
             const result = await openLanTempReceiveFolderResult(entry.path, true);
+            if (!lanTempMainAsyncUiApplies(closed)) return;
             if (!result.ok) {
                 openLanTempCannotOpenFileDialog(entry.path, result.error, {
                     missing: result.missing,
@@ -4601,7 +4659,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 return;
             }
             const result = await openLanTempReceiveFolderResult(entry.path || entry.savedDir);
-            if (!result.ok) showMessage(`无法打开接收目录：${result.error}`, 3500, "error");
+            if (lanTempMainOpenErrorAction(closed, result.ok).showError) showMessage(`无法打开接收目录：${result.error}`, 3500, "error");
             return;
         }
         if (copyEl) {
@@ -4609,9 +4667,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const copyText = entry.isMessage ? entry.fileName : (entry.path || entry.savedDir || "");
             try {
                 await navigator.clipboard.writeText(copyText);
-                showMessage(entry.isMessage ? "已复制文本消息" : "已复制文件路径", 2000, "info");
+                const action = lanTempMainCopyAction(closed, true);
+                if (action.showOk) showMessage(entry.isMessage ? "已复制文本消息" : "已复制文件路径", 2000, "info");
             } catch {
-                showMessage(entry.isMessage ? `文本消息：${copyText}` : `路径：${copyText}`, 4000, "info");
+                const action = lanTempMainCopyAction(closed, false);
+                if (action.showFallback) showMessage(entry.isMessage ? `文本消息：${copyText}` : `路径：${copyText}`, 4000, "info");
             }
             return;
         }
@@ -4625,7 +4685,9 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     q<HTMLButtonElement>("#syfe-lantemp-savedir").addEventListener("click", async () => {
         plugin.config.lanTempReceiveDir = dirInput.value.trim();
         await saveConfig(plugin as any, plugin.config);
+        if (!lanTempMainAsyncUiApplies(closed)) return;
         const savedDir = await refreshReceiveDirDisplay();
+        if (!lanTempMainAsyncUiApplies(closed)) return;
         syncReceiveControls();
         showMessage(`接收目录已保存：${savedDir}`, 3500, "info");
     });
@@ -4637,9 +4699,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         try {
             await navigator.clipboard.writeText(code);
-            showMessage("临时传送连接码已复制", 2500, "info");
+            const action = lanTempMainCopyAction(closed, true);
+            if (action.showOk) showMessage("临时传送连接码已复制", 2500, "info");
         } catch {
-            showMessage(`连接码：${code}`, 5000, "info");
+            const action = lanTempMainCopyAction(closed, false);
+            if (action.showFallback) showMessage(`连接码：${code}`, 5000, "info");
         }
     });
     q<HTMLButtonElement>("#syfe-lantemp-clear").addEventListener("click", () => {
@@ -4767,6 +4831,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             openLanTempMessageLinkUrl(text, async (info) => {
                 if (wasPending) await acceptLanTempTransferAsync(plugin as any, id);
                 openExternalUrl(info.url);
+                if (!lanTempMainAsyncUiApplies(closed)) return;
                 const doneText = info.isWeb
                     ? (wasPending ? "已打开链接并记入接收历史" : "已在浏览器打开链接")
                     : (wasPending ? "已确认并打开外部链接，同时记入接收历史" : "已确认并交由系统打开外部链接");
@@ -4790,6 +4855,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         const acceptEl = target.closest("[data-temp-accept]") as HTMLElement | null;
         if (acceptEl) {
             const view = await acceptLanTempTransferAsync(plugin as any, String(acceptEl.dataset.tempAccept || ""));
+            if (!lanTempMainAsyncUiApplies(closed)) return;
             if (view?.status === "failed") showMessage(view.error || "创建接收目录失败", 5000, "error");
             else if (view?.status === "completed" && view.files.length > 0 && view.files.every(f => f.skipped === true)) {
                 showMessage("已接受请求，但跳过了全部文件", 3000, "info");
@@ -4829,7 +4895,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const view = snapshots.find(t => t.id === String(openEl.dataset.tempOpen || ""));
             if (view) {
                 const openResult = await openLanTempReceiveFolderResult(view.savedDir);
-                if (!openResult.ok) showMessage(`无法打开接收目录：${openResult.error}`, 3500, "error");
+                if (lanTempMainOpenErrorAction(closed, openResult.ok).showError) showMessage(`无法打开接收目录：${openResult.error}`, 3500, "error");
             }
             return;
         }
@@ -5102,6 +5168,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         e.stopPropagation();
         if (action === "accept") {
             const view = await acceptLanTempTransferAsync(plugin as any, pending.id);
+            if (!lanTempMainAsyncUiApplies(closed)) return;
             if (view?.status === "failed") showMessage(view.error || "创建接收目录失败", 5000, "error");
         } else rejectLanTempTransfer(plugin as any, pending.id);
         renderTransfers(true);
@@ -5168,8 +5235,9 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         try {
             await saveConfig(plugin as any, plugin.config);
         } catch (e) {
-            showMessage(`保存发送模式失败：${(e as Error)?.message || e}`, 4000, "error");
+            if (lanTempMainAsyncUiApplies(closed)) showMessage(`保存发送模式失败：${(e as Error)?.message || e}`, 4000, "error");
         }
+        if (!lanTempMainAsyncUiApplies(closed)) return;
         lastJobsHtml = "";
         syncSendModeControls();
         showMessage(sendMode === "multiple" ? "已切换为多设备发送（1:n 后台并行）" : "已切换为单设备发送（1:1 前台）", 2500, "info");
