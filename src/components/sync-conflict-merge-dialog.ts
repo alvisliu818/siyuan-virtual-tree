@@ -16,6 +16,7 @@ import {
     isConflictMergeBinaryContent,
     isConflictMergeTextPath,
     isConflictMergeUtf8Compatible,
+    isConflictMissingFileError,
     mergeConflictModel,
     withConflictUtf8Bom,
     parseConflictCopyEntry,
@@ -187,7 +188,7 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
             case "pending": return "待处理";
             case "loading": return "读取中…";
             case "ready": return s.model?.truncated ? "文本过大" : `${s.model?.changeCount ?? 0} 处差异`;
-            case "unsupported": return s.isDirectory ? "目录副本" : "非文本";
+            case "unsupported": return s.error === "missing-original" ? "原文件缺失" : s.isDirectory ? "目录副本" : "非文本";
             case "resolved": return "已处理";
             case "error": return "读取失败";
             default: return "";
@@ -243,11 +244,12 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
             return;
         }
         const busy = s.binaryBusy === true;
+        const missingOriginal = s.error === "missing-original";
         hunksEl.innerHTML = `
             <div class="syfe-cfm__empty">${esc(text)}</div>
             <div class="syfe-cfm__binary-actions" style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:12px">
-                <button class="b3-button b3-button--outline" data-cfm-action="keep-local" ${busy ? "disabled" : ""}>保留原文件并删除副本</button>
-                <button class="b3-button b3-button--outline" data-cfm-action="take-copy" ${busy ? "disabled" : ""}>用副本覆盖原文件</button>
+                ${missingOriginal ? `<button class="b3-button b3-button--outline" data-cfm-action="keep-local" disabled title="原文件不存在，保留原文件会丢失唯一的冲突副本，请用副本恢复原文件">保留原文件并删除副本</button>` : `<button class="b3-button b3-button--outline" data-cfm-action="keep-local" ${busy ? "disabled" : ""}>保留原文件并删除副本</button>`}
+                <button class="b3-button b3-button--outline" data-cfm-action="take-copy" ${busy ? "disabled" : ""}>${missingOriginal ? "用副本恢复原文件" : "用副本覆盖原文件"}</button>
             </div>`;
     };
 
@@ -265,7 +267,9 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
         if (s.status === "unsupported") {
             renderUnsupported(s, s.isDirectory
                 ? "该冲突为目录副本，不支持逐块合并或用副本覆盖；请在文件管理器中比对后手动处理副本目录。"
-                : s.error === "binary-content"
+                : s.error === "missing-original"
+                    ? "原文件不存在或已被移动/删除，无法逐块合并；可用冲突副本恢复原文件（写回原路径并清理副本）。"
+                    : s.error === "binary-content"
                     ? "该冲突文件内容包含二进制数据（NUL 字节），不支持逐块合并；可保留原文件并删除副本，或用副本覆盖原文件。"
                     : s.error === "non-utf8-content"
                         ? "该冲突文件不是 UTF-8 编码（可能为 GBK 等），逐块合并保存会改写文件编码，已停用；可保留原文件并删除副本，或用副本覆盖原文件。"
@@ -337,35 +341,51 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
             renderDetail();
             const token = ++loadingToken;
             try {
-                const [localSide, remoteSide] = await Promise.all([
+                const [localRes, remoteRes] = await Promise.allSettled([
                     readSideWithBom(s.pair.originalRel, s.originalPath),
                     readSideWithBom(s.pair.copyRel, s.copyPath),
                 ]);
                 if (token !== loadingToken) return;
-                const localText = localSide.text;
-                const remoteText = remoteSide.text;
-                if (isConflictMergeBinaryContent(localText) || isConflictMergeBinaryContent(remoteText)) {
+                const localFailed = localRes.status === "rejected";
+                const remoteFailed = remoteRes.status === "rejected";
+                if (localRes.status === "rejected" && remoteRes.status === "fulfilled" && isConflictMissingFileError(localRes.reason)) {
                     s.kind = "binary";
                     s.status = "unsupported";
                     s.localText = undefined;
                     s.remoteText = undefined;
                     s.model = undefined;
                     s.choices = undefined;
-                    s.error = "binary-content";
-                } else if (!localSide.utf8Compatible || !remoteSide.utf8Compatible) {
-                    s.kind = "binary";
-                    s.status = "unsupported";
-                    s.localText = undefined;
-                    s.remoteText = undefined;
-                    s.model = undefined;
-                    s.choices = undefined;
-                    s.error = "non-utf8-content";
+                    s.error = "missing-original";
+                } else if (localFailed || remoteFailed) {
+                    throw (localFailed ? (localRes as PromiseRejectedResult).reason : (remoteRes as PromiseRejectedResult).reason);
                 } else {
-                    s.localText = localText;
-                    s.remoteText = remoteText;
-                    s.model = buildConflictMergeModel(localText, remoteText);
-                    s.choices = defaultConflictMergeChoices(s.model);
-                    s.status = "ready";
+                    const localSide = (localRes as PromiseFulfilledResult<{text: string; utf8Compatible: boolean}>).value;
+                    const remoteSide = (remoteRes as PromiseFulfilledResult<{text: string; utf8Compatible: boolean}>).value;
+                    const localText = localSide.text;
+                    const remoteText = remoteSide.text;
+                    if (isConflictMergeBinaryContent(localText) || isConflictMergeBinaryContent(remoteText)) {
+                        s.kind = "binary";
+                        s.status = "unsupported";
+                        s.localText = undefined;
+                        s.remoteText = undefined;
+                        s.model = undefined;
+                        s.choices = undefined;
+                        s.error = "binary-content";
+                    } else if (!localSide.utf8Compatible || !remoteSide.utf8Compatible) {
+                        s.kind = "binary";
+                        s.status = "unsupported";
+                        s.localText = undefined;
+                        s.remoteText = undefined;
+                        s.model = undefined;
+                        s.choices = undefined;
+                        s.error = "non-utf8-content";
+                    } else {
+                        s.localText = localText;
+                        s.remoteText = remoteText;
+                        s.model = buildConflictMergeModel(localText, remoteText);
+                        s.choices = defaultConflictMergeChoices(s.model);
+                        s.status = "ready";
+                    }
                 }
             } catch (e) {
                 if (token !== loadingToken) return;
@@ -391,6 +411,7 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
     const runBinaryAction = (s: ConflictPairState, action: "keep-local" | "take-copy"): void => {
         if (!s || s.isDirectory || s.binaryBusy) return;
         if (s.status === "resolved") return;
+        if (action === "keep-local" && s.error === "missing-original") return;
         s.binaryBusy = true;
         renderList();
         renderDetail();
@@ -413,9 +434,10 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
                 else await removeFile(s.copyPath);
                 s.binaryBusy = false;
                 s.status = "resolved";
+                const missingOriginal = s.error === "missing-original";
                 opts.onResolved?.(s.pair.raw, s.originalPath, s.copyPath, action);
                 showMessage(action === "take-copy"
-                    ? `已用冲突副本覆盖原文件并清理副本：${s.pair.originalRel}`
+                    ? (missingOriginal ? `已用冲突副本恢复原文件并清理副本：${s.pair.originalRel}` : `已用冲突副本覆盖原文件并清理副本：${s.pair.originalRel}`)
                     : `已保留原文件并删除冲突副本：${s.pair.originalRel}`, 3000, "info");
                 const next = states.findIndex((x, i) => i > selected && x.status !== "resolved" && matchesListFilter(x));
                 const fallback = states.findIndex(x => x.status !== "resolved" && matchesListFilter(x));
@@ -441,9 +463,12 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
     };
 
     const askBinaryAction = (s: ConflictPairState, action: "keep-local" | "take-copy"): void => {
-        const title = action === "take-copy" ? "用副本覆盖原文件" : "保留原文件并删除副本";
+        const missingOriginal = s.error === "missing-original";
+        const title = action === "take-copy" ? (missingOriginal ? "用副本恢复原文件" : "用副本覆盖原文件") : "保留原文件并删除副本";
         const message = action === "take-copy"
-            ? `将用冲突副本「${s.pair.copyRel}」覆盖原文件「${s.pair.originalRel}」，然后删除该副本，是否继续？`
+            ? (missingOriginal
+                ? `原文件「${s.pair.originalRel}」不存在或已被移动/删除，将用冲突副本「${s.pair.copyRel}」写回原路径并删除副本，是否继续？`
+                : `将用冲突副本「${s.pair.copyRel}」覆盖原文件「${s.pair.originalRel}」，然后删除该副本，是否继续？`)
             : `将保留原文件「${s.pair.originalRel}」并删除冲突副本「${s.pair.copyRel}」，是否继续？`;
         confirm(title, message, () => {
             runBinaryAction(s, action);
@@ -501,7 +526,9 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
             e.preventDefault();
             const s = states[selected];
             if (!s || s.isDirectory || s.binaryBusy || s.status === "resolved") return;
-            askBinaryAction(s, actionEl.dataset.cfmAction === "take-copy" ? "take-copy" : "keep-local");
+            const action = actionEl.dataset.cfmAction === "take-copy" ? "take-copy" : "keep-local";
+            if (action === "keep-local" && s.error === "missing-original") return;
+            askBinaryAction(s, action);
             return;
         }
         const pick = (e.target as HTMLElement).closest("[data-hunk]") as HTMLElement | null;

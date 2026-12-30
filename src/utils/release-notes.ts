@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.868",
+        title: "局域网同步冲突合并原文件缺失时提供副本恢复",
+        body: [
+            "自审问题：冲突副本对应的原文件被移动或删除后，冲突合并对话框只显示「读取失败」且不提供操作；用户无法把仅剩的冲突副本恢复到原路径，容易手动复制时遗漏或误删唯一副本",
+            "实现：sync-conflict-merge.ts 新增 isConflictMissingFileError 识别 ENOENT / no such file / 文件不存在等缺失错误；对话框读取两侧改用 Promise.allSettled 区分哪一侧失败，仅当原文件缺失且副本可读时将状态标为 missing-original（列表状态「原文件缺失」），详情显示缺失说明并提供「用副本恢复原文件」（写回原路径后删除副本，确认与成功提示改用恢复文案）；该状态下「保留原文件并删除副本」按钮保留但禁用并提示会丢失唯一副本，一般读取失败仍保持原有错误展示",
+            "测试与范围：新增 lanSyncConflictMissingOriginal0868ForTest 与 lanSyncConflictMissingOriginal0868ForTestHook（8 项：ENOENT 错误对象、仅 code=ENOENT、no such file 文本、中文缺失提示、拒绝权限错误、拒绝目录与其他文件系统错误、拒绝普通 Not Found/失败文案、拒绝空值与非字符串），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.867",
         title: "局域网同步冲突合并补充锁文件、模板与构建文件文本识别",
         body: [

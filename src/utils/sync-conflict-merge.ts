@@ -126,6 +126,16 @@ export function isConflictMergeUtf8Compatible(bytes: Uint8Array | ArrayBuffer | 
     }
 }
 
+/** 判断文件读取异常是否为「原文件不存在」，用于区分缺失原文件与一般读取失败。 */
+export function isConflictMissingFileError(err: unknown): boolean {
+    if (!err) return false;
+    const obj = typeof err === "object" ? err as {code?: unknown; errno?: unknown; message?: unknown} : null;
+    const code = obj ? String(obj.code ?? obj.errno ?? "") : "";
+    if (/^ENOENT$/i.test(code)) return true;
+    const msg = typeof err === "string" ? err : String(obj?.message ?? err ?? "");
+    return /\bENOENT\b|no such file|does not exist|文件不存在|找不到(?:该)?文件|未找到(?:该)?文件/i.test(msg);
+}
+
 /** 文件读取解码可能剥离 UTF-8 BOM；原始字节带 EF BB BF 且文本前端无 BOM 时补回，已有则不重复添加。 */
 export function withConflictUtf8Bom(bytes: Uint8Array | ArrayBuffer | null | undefined, text: string): string {
     const s = String(text ?? "");

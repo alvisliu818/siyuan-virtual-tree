@@ -46,6 +46,7 @@ import {
     isConflictMergeBinaryContent,
     isConflictMergeTextPath,
     isConflictMergeUtf8Compatible,
+    isConflictMissingFileError,
     mergeConflictModel,
     parseConflictCopyEntry,
     withConflictUtf8Bom,
@@ -12358,6 +12359,42 @@ export function lanSyncConflictTextPathExtra0867ForTest(): {ok: boolean; checks:
             && isConflictMergeTextPath("dir/") === false
             && isConflictMergeTextPath(".unknownrc") === false
             && isConflictMergeTextPath("unknownname") === false);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.868 自检：冲突合并识别原文件缺失错误，用于区分一般读取失败并提供副本恢复。 */
+export function lanSyncConflictMissingOriginal0868ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const enoentObj = Object.assign(new Error("ENOENT: no such file or directory, open 'root/a.md'"), {code: "ENOENT"});
+        add("detects_enoent_error_object", isConflictMissingFileError(enoentObj) === true);
+        add("detects_enoent_code_without_english_message", isConflictMissingFileError({code: "ENOENT", message: "读取失败"}) === true);
+        add("detects_no_such_file_text", isConflictMissingFileError("open /data/a.md: no such file or directory") === true);
+        add("detects_chinese_missing_file_messages",
+            isConflictMissingFileError("文件不存在: /data/a.md") === true
+            && isConflictMissingFileError("找不到该文件") === true
+            && isConflictMissingFileError("未找到文件") === true);
+        add("rejects_permission_errors",
+            isConflictMissingFileError(Object.assign(new Error("EACCES: permission denied"), {code: "EACCES"})) === false
+            && isConflictMissingFileError("permission denied") === false);
+        add("rejects_directory_and_other_fs_errors",
+            isConflictMissingFileError(Object.assign(new Error("EISDIR: illegal operation on a directory"), {code: "EISDIR"})) === false
+            && isConflictMissingFileError("打开目录失败") === false);
+        add("rejects_generic_not_found_and_failures",
+            isConflictMissingFileError("HTTP 404 Not Found") === false
+            && isConflictMissingFileError("读取失败：网络超时") === false
+            && isConflictMissingFileError("connection not found") === false);
+        add("rejects_empty_and_non_string_values",
+            isConflictMissingFileError(null) === false
+            && isConflictMissingFileError(undefined) === false
+            && isConflictMissingFileError("") === false
+            && isConflictMissingFileError(42) === false);
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }
