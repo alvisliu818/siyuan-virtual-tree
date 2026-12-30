@@ -96,6 +96,7 @@ import {
     isLanTempSendProgressKeyFrame,
     createLanTempScanSlot,
     lanTempConnectStillApplies,
+    lanTempDownloadStillApplies,
     lanTempShareSelectionChange,
     startLanLocalSendStagedScan,
     setLanTempPendingDestinationAsync,
@@ -1958,6 +1959,9 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     let dlBusy = false;
     let dlInfo = "";
     let dlPrepared: {key: string; sessionId: string; files: LanTempDownloadFileView[]} | null = null;
+    // 0.6.928：共享下载获取列表与下载共用请求槽位；切换设备、修改 PIN（仅取消列表请求）或关闭窗口时立即中止旧请求。
+    const dlSlot = createLanTempScanSlot();
+    let dlOp: "" | "prepare" | "download" = "";
     /** 接收进度速率样本（每请求缓存上一轮字节与时间；参考 LocalSend ProgressPage measureSpeed）。 */
     const tempRateCache = new Map<string, {t: number; bytes: number; speedBps: number}>();
     let sendStartedAt = 0;
@@ -2274,6 +2278,20 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         dlAllBtn.textContent = dlBusy ? "处理中…" : "全部下载";
         dlInfoEl.textContent = infoText;
         dlFilesEl.innerHTML = rows;
+    };
+
+    const cancelDownloadOp = (notice = "", scope: "all" | "prepare" = "all"): boolean => {
+        if (scope === "prepare" && dlOp !== "prepare") return false;
+        if (!dlSlot.abort()) return false;
+        dlOp = "";
+        dlBusy = false;
+        dlInfo = "";
+        dlPrepared = null;
+        if (!closed) {
+            renderDownloadSection(true);
+            if (notice) showMessage(notice, 2500, "info");
+        }
+        return true;
     };
 
     const syncReceiveControls = (): void => {
@@ -2999,6 +3017,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         cancelActiveScan();
         cancelTempConnect();
+        cancelDownloadOp("", "all");
         if (controller) {
             try { controller.abort(); } catch { /* 忽略 */ }
             controller = null;
@@ -3075,6 +3094,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             return;
         }
         cancelTempConnect();
+        cancelDownloadOp("已切换设备，已取消共享下载");
         selectedTarget = {
             name: hit.name,
             baseUrl: hit.baseUrl,
@@ -3132,6 +3152,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     });
 
     const applyLocalSendTarget = (lsPing: any, baseUrl: string, prev?: {pinRequired?: boolean; fingerprint?: string}): void => {
+        cancelDownloadOp("已切换设备，已取消共享下载");
         const base = String(lsPing?.baseUrl || baseUrl);
         const fp = String(lsPing?.fingerprint || prev?.fingerprint || "");
         manualTarget = {
@@ -3272,6 +3293,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         try {
             const ping = await lanTempPing(parsed, 6000, handle.signal);
             if (handle.signal.aborted || closed || !lanTempConnectStillApplies(reqSnapshot, {code: codeInput.value, token: tokenInput.value})) return;
+            cancelDownloadOp("已切换设备，已取消共享下载");
             manualTarget = {
                 name: String(ping?.name || parsed.baseUrl.replace(/^https?:\/\//, "")),
                 baseUrl: parsed.baseUrl,
@@ -3346,18 +3368,22 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         const items = files.filter(f => prepared.files.some(x => x.id === f.id));
         if (!items.length) return;
+        const handle = dlSlot.begin();
+        dlOp = "download";
         dlBusy = true;
         let done = 0;
         let savedDir = "";
         const errors: string[] = [];
         try {
             for (let i = 0; i < items.length; i++) {
+                if (handle.signal.aborted || closed) break;
                 const f = items[i];
                 dlInfo = `正在下载 ${i + 1}/${items.length}：${f.fileName}…`;
                 renderDownloadSection(true);
                 try {
                     // 参考 LocalSend 02e478ec / 22d6f2b7：共享下载高频分片进度最多 50 次/秒刷新，完成字节帧直通。
                     const dlProgressSampler = createLanTempProgressSampler<number>((n) => {
+                        if (handle.signal.aborted || closed) return;
                         dlInfo = `正在下载 ${i + 1}/${items.length}：${f.fileName}（${fmtSize(n)} / ${fmtSize(f.size)}）`;
                         if (dlInfoEl.textContent !== dlInfo) dlInfoEl.textContent = dlInfo;
                     }, {immediate: (n) => {
@@ -3376,16 +3402,28 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                         atimeNs: f.atimeNs,
                         fingerprint: target.fingerprint,
                         timeoutMs: 20000,
+                        signal: handle.signal,
                         onProgress: (n) => { dlProgressSampler.push(n); },
                     });
                     done++;
                     savedDir = res.savedDir;
                 } catch (e) {
+                    if ((e as any)?.name === "AbortError" || handle.signal.aborted || closed) break;
                     errors.push(`${f.fileName}：${(e as Error)?.message || e}`);
                 }
             }
         } finally {
-            dlBusy = false;
+            if (dlSlot.finish(handle)) {
+                dlOp = "";
+                dlBusy = false;
+            }
+        }
+        if (handle.signal.aborted || closed) {
+            if (!closed) {
+                renderHistory(true);
+                renderDownloadSection(true);
+            }
+            return;
         }
         if (errors.length) {
             dlInfo = `下载完成 ${done}/${items.length} 个文件${errors.length ? `，失败 ${errors.length} 个` : ""}`;
@@ -3406,6 +3444,9 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         const target = selectedTarget;
         const key = dlKeyForTarget();
+        const reqSnapshot = {baseUrl: target.baseUrl, pin: normalizeLanTempPin(pinInput.value), fingerprint: target.fingerprint || ""};
+        const handle = dlSlot.begin();
+        dlOp = "prepare";
         dlBusy = true;
         dlInfo = "正在向对方请求共享文件列表…";
         renderDownloadSection(true);
@@ -3414,19 +3455,28 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 pin: normalizeLanTempPin(pinInput.value) || undefined,
                 fingerprint: target.fingerprint,
                 timeoutMs: 15000,
+                signal: handle.signal,
             });
-            if (selectedTarget !== target) return;
+            const nowSnapshot = {baseUrl: selectedTarget?.baseUrl || "", pin: normalizeLanTempPin(pinInput.value), fingerprint: selectedTarget?.fingerprint || ""};
+            if (handle.signal.aborted || closed || selectedTarget !== target || !lanTempDownloadStillApplies(reqSnapshot, nowSnapshot)) {
+                dlInfo = "";
+                return;
+            }
             dlPrepared = {key, sessionId: res.sessionId, files: res.files};
             dlInfo = "";
         } catch (e) {
+            if (handle.signal.aborted || closed || (e as any)?.name === "AbortError") return;
             if (selectedTarget === target) {
                 dlPrepared = null;
                 dlInfo = `获取共享文件失败：${(e as Error)?.message || e}`;
+                showMessage(`获取共享文件失败：${(e as Error)?.message || e}`, 5000, "error");
             }
-            showMessage(`获取共享文件失败：${(e as Error)?.message || e}`, 5000, "error");
         } finally {
-            dlBusy = false;
-            renderDownloadSection(true);
+            if (dlSlot.finish(handle)) {
+                dlOp = "";
+                dlBusy = false;
+                if (!closed) renderDownloadSection(true);
+            }
         }
     });
     dlAllBtn.addEventListener("click", () => {
@@ -3442,6 +3492,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     });
     pinInput.addEventListener("input", () => {
         hidePinError();
+        cancelDownloadOp("", "prepare");
         if (dlPrepared) {
             dlPrepared = null;
             dlInfo = "";

@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.928",
+        title: "临时收发共享下载请求随目标切换与关闭中止",
+        body: [
+            "自审问题：临时收发发送页的第三方互传共享下载中，「查看共享文件」请求不支持取消也不校验目标/PIN 快照，切换设备或修改 PIN 后旧响应仍可能写回，且按钮被旧请求占用到超时；「下载」与「全部下载」没有传入取消信号，切换目标、修改 PIN 或关闭窗口时无法立即停止，旧流程还可能在新操作开始后把忙碌状态或提示重置",
+            "实现：lanTempLocalSendPrepareDownload 已有的取消信号与列表请求快照校验接入对话框；新增导出 lanTempDownloadStillApplies 按目标地址、PIN、证书指纹判断请求归属；共享下载获取列表与下载共用扫描请求槽位，切换设备、修改 PIN（仅取消列表请求）与关闭窗口时立即中止旧请求，过期收尾不重置新状态",
+            "行为：获取共享文件列表期间切换设备/修改 PIN/关闭窗口立即结束等待并恢复按钮，不再显示过期错误或覆盖当前目标；共享文件下载接入取消信号，取消后停止后续文件并通知下层销毁连接与清理暂存，已下载完成的文件保留并刷新历史；PIN 修改不影响正在进行的文件下载；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanSyncDownloadCancel0928ForTest 与对应 Hook（8 项：同目标匹配、地址变化拒绝、末尾斜杠规范化匹配、PIN 变化拒绝、PIN 空白规范化匹配、指纹变化拒绝、空内容或空快照拒绝、预先取消获取列表返回取消错误），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.927",
         title: "临时收发共享下载扫描随文件清单变更取消",
         body: [

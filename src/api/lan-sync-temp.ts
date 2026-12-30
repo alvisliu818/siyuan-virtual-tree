@@ -24031,6 +24031,65 @@ export function lanTempShareSelectionChange(scanActive: boolean, shareActive: bo
     return {cancelScan, stopShare, message};
 }
 
+export interface LanTempDownloadRequestSnapshot {
+    baseUrl: string;
+    pin: string;
+    fingerprint?: string;
+}
+
+/**
+ * 0.6.928 共享下载“获取文件列表”请求归属判定：目标地址、PIN 或证书指纹任一变化后，
+ * 旧响应不得覆盖当前设备的共享文件列表。
+ */
+export function lanTempDownloadStillApplies(
+    req: LanTempDownloadRequestSnapshot | null | undefined,
+    now: LanTempDownloadRequestSnapshot | null | undefined,
+): boolean {
+    if (!req || !now) return false;
+    const normUrl = (v: any): string => String(v ?? "").trim().replace(/\/+$/, "");
+    const normPin = (v: any): string => normalizeLanTempPin(v);
+    const normFp = (v: any): string => String(v ?? "").trim().toLowerCase();
+    const reqUrl = normUrl(req.baseUrl);
+    return !!reqUrl && reqUrl === normUrl(now.baseUrl)
+        && normPin(req.pin) === normPin(now.pin)
+        && normFp(req.fingerprint) === normFp(now.fingerprint);
+}
+
+/** 0.6.928 自检：共享下载列表请求归属判定与预取消信号透传。 */
+export async function lanSyncDownloadCancel0928ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const req: LanTempDownloadRequestSnapshot = {baseUrl: "http://192.168.1.5:53317", pin: "1234", fingerprint: "AA:BB"};
+        add("same_target_matches", lanTempDownloadStillApplies(req, {...req}) === true);
+        add("base_url_changed_rejected", lanTempDownloadStillApplies(req, {...req, baseUrl: "http://192.168.1.6:53317"}) === false);
+        add("trailing_slash_matches",
+            lanTempDownloadStillApplies(req, {...req, baseUrl: "http://192.168.1.5:53317/"}) === true);
+        add("pin_changed_rejected", lanTempDownloadStillApplies(req, {...req, pin: "5678"}) === false);
+        add("pin_trim_matches", lanTempDownloadStillApplies({...req, pin: " 1234 "}, req) === true);
+        add("fingerprint_changed_rejected", lanTempDownloadStillApplies(req, {...req, fingerprint: "CC:DD"}) === false);
+        add("empty_or_null_rejected",
+            lanTempDownloadStillApplies(null, {...req}) === false
+            && lanTempDownloadStillApplies(req, null) === false
+            && lanTempDownloadStillApplies({...req, baseUrl: "   "}, req) === false);
+
+        const pre = new AbortController();
+        pre.abort();
+        let err: any = null;
+        try {
+            await lanTempLocalSendPrepareDownload("http://192.0.2.1:53317", {signal: pre.signal, timeoutMs: 1000});
+        } catch (e) { err = e; }
+        add("pre_aborted_prepare_returns_abort_error",
+            err?.name === "AbortError" && /取消/.test(String(err?.message || "")),
+            {name: err?.name, message: err?.message});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.927 自检：共享下载进行中文件列表变化时取消扫描/停止共享的处理计划。 */
 export function lanSyncShareSelectionAbort0927ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
