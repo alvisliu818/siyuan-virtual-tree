@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.942",
+        title: "更改接收目录弹窗销毁时清理引用并忽略关闭后异步结果",
+        body: [
+            "自审问题：更改接收目录弹窗通过标题栏 X、ESC 或宿主直接销毁时未执行 close 清理，活动弹窗引用、初始默认目录异步解析、当前目录选择器回调与 60ms 聚焦定时器仍持有旧弹窗；保存/恢复默认期间关闭弹窗后，迟到的成功或失败结果仍会写已销毁界面、重复关闭并弹出提示",
+            "实现：新增 lanTempDestAsyncApplies、lanTempDestDialogDestroyPlan 与 lanTempDestSaveResultAction；包装 modal.destroy 在销毁时标记关闭、递增默认目录异步票据、释放活动弹窗引用并清理聚焦定时器；默认目录解析、选择文件夹与 showErr 均按弹窗存活状态门控；保存结果按存活与成功状态决定关窗、通知父面板刷新、提示成功或展示错误，关闭后成功仍通知父面板刷新但不关窗不提示",
+            "行为：关闭更改接收目录弹窗后迟到的默认目录解析、目录选择结果、聚焦回调与保存结果不再写已销毁界面或弹提示；已提交的目录更改成功时即使弹窗已关闭仍刷新待确认列表；正常保存/恢复默认目录仍关闭弹窗、通知并提示一次；弹窗重新打开不复用已销毁实例引用；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTempDestDialogLifecycle0942ForTest 与对应 Hook（8 项：当前票据存活写回、过期票据拒绝、销毁后拒绝、非法票据拒绝、当前弹窗销毁清理引用并作废异步、新弹窗接管保留引用、无活动引用计划、保存结果存活关窗通知提示且关闭后仅通知父面板），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.941",
         title: "传输调试弹窗销毁时清理引用并忽略关闭后异步结果",
         body: [

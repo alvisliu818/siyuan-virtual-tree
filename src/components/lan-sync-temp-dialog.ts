@@ -1057,6 +1057,55 @@ function openLanTempMessageLinkUrl(raw: string, onOpen: (info: LanTempMessageLin
 let activeTempDestDialog: Dialog | null = null;
 let activeTempFileNameDialog: Dialog | null = null;
 
+/** 0.6.942：更改接收目录弹窗异步解析仅在票据最新且弹窗存活时写回。 */
+export function lanTempDestAsyncApplies(ticket: number, latestTicket: number, alive: boolean): boolean {
+    return Number.isInteger(ticket) && Number.isInteger(latestTicket) && ticket === latestTicket && alive === true;
+}
+
+/** 0.6.942：更改接收目录弹窗销毁时作废在途异步并释放活动弹窗引用。 */
+export function lanTempDestDialogDestroyPlan(activeDialog: unknown, modal: unknown): {invalidateAsync: boolean; clearActive: boolean} {
+    return {
+        invalidateAsync: true,
+        clearActive: !!modal && activeDialog === modal,
+    };
+}
+
+/** 0.6.942：按保存结果与弹窗存活状态决定关闭弹窗、通知父面板、提示成功或展示错误。 */
+export function lanTempDestSaveResultAction(alive: boolean, ok: boolean): {close: boolean; notifySaved: boolean; showSuccess: boolean; showErr: boolean} {
+    const succeeded = ok === true;
+    const live = alive === true;
+    return {
+        close: live && succeeded,
+        notifySaved: succeeded,
+        showSuccess: live && succeeded,
+        showErr: live && !succeeded,
+    };
+}
+
+/** 测试用：0.6.942 更改接收目录弹窗销毁清理、默认目录异步票据与保存结果门控（8 项）。 */
+export function lanTempDestDialogLifecycle0942ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const modal = {};
+    const other = {};
+    const pActive = lanTempDestDialogDestroyPlan(modal, modal);
+    const pOther = lanTempDestDialogDestroyPlan(other, modal);
+    const pNull = lanTempDestDialogDestroyPlan(null, modal);
+    const okAlive = lanTempDestSaveResultAction(true, true);
+    const okClosed = lanTempDestSaveResultAction(false, true);
+    const failAlive = lanTempDestSaveResultAction(true, false);
+    const failClosed = lanTempDestSaveResultAction(false, false);
+    const checks = [
+        {name: "当前票据且弹窗存活应写回", pass: lanTempDestAsyncApplies(2, 2, true) === true},
+        {name: "过期票据不得写回", pass: lanTempDestAsyncApplies(1, 2, true) === false},
+        {name: "弹窗销毁后不得写回", pass: lanTempDestAsyncApplies(2, 2, false) === false},
+        {name: "非法票据不得写回", pass: lanTempDestAsyncApplies(NaN, NaN, true) === false && lanTempDestAsyncApplies(1.5, 1.5, true) === false},
+        {name: "当前弹窗销毁计划释放活动引用并作废异步", pass: pActive.invalidateAsync === true && pActive.clearActive === true},
+        {name: "新弹窗已接管时不清活动引用但仍作废异步", pass: pOther.invalidateAsync === true && pOther.clearActive === false},
+        {name: "无活动引用时不清理", pass: pNull.invalidateAsync === true && pNull.clearActive === false},
+        {name: "保存结果存活时关窗通知提示且关闭后仅通知父面板", pass: okAlive.close && okAlive.notifySaved && okAlive.showSuccess && !okAlive.showErr && !okClosed.close && okClosed.notifySaved && !okClosed.showSuccess && !okClosed.showErr && failAlive.showErr && !failAlive.close && !failAlive.notifySaved && !failClosed.showErr && !failClosed.close && !failClosed.notifySaved},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /**
  * 单次接收目标目录更改弹窗（参考 LocalSend ReceiveOptionsPage destination 编辑）。
  * 只更改当前待确认请求的保存目录，不修改全局设置；留空恢复默认目录。
@@ -1100,29 +1149,32 @@ export function openLanTempDestinationDialog(
         </div>`,
     });
     activeTempDestDialog = modal;
+    let destAsyncToken = 0;
+    let closed = false;
+    const isAlive = (): boolean => !closed && activeTempDestDialog === modal && modal.element.isConnected;
     const q = <T extends HTMLElement = HTMLElement>(sel: string): T => modal.element.querySelector(sel) as T;
     const input = q<HTMLInputElement>("[data-lan-tempdest-input]");
     const errEl = q<HTMLElement>("[data-dest-err]");
     const currentEl = q<HTMLElement>("[data-dest-current]");
-    let closed = false;
     const close = (): void => {
-        closed = true;
         if (activeTempDestDialog === modal) activeTempDestDialog = null;
         try { modal.destroy(); } catch { /* 忽略 */ }
     };
     if (!initialDir) {
+        const ticket = ++destAsyncToken;
         void resolveLanTempReceiveDirAsync(plugin as any).then(actual => {
-            if (closed || activeTempDestDialog !== modal) return;
+            if (!lanTempDestAsyncApplies(ticket, destAsyncToken, isAlive())) return;
             const dir = String(actual || "").trim() || "默认接收目录";
             currentEl.textContent = dir;
             if (!input.value.trim()) input.placeholder = `留空 = ${dir}`;
         }).catch(() => {
-            if (closed || activeTempDestDialog !== modal) return;
+            if (!lanTempDestAsyncApplies(ticket, destAsyncToken, isAlive())) return;
             currentEl.textContent = "默认接收目录";
             if (!input.value.trim()) input.placeholder = "留空 = 默认接收目录";
         });
     }
     const showErr = (msg: string): void => {
+        if (!isAlive()) return;
         errEl.textContent = msg;
         errEl.hidden = !msg;
     };
@@ -1136,21 +1188,30 @@ export function openLanTempDestinationDialog(
         resetBtn.disabled = true;
         try {
             const res = await setLanTempPendingDestinationAsync(plugin as any, transfer.id, raw);
-            if (!res.ok) {
-                showErr(res.error || "保存失败");
+            const action = lanTempDestSaveResultAction(isAlive(), !!res.ok);
+            if (!action.notifySaved) {
+                if (action.showErr) showErr(res.error || "保存失败");
                 return;
             }
-            showErr("");
-            close();
+            if (action.close) {
+                showErr("");
+                close();
+            }
             if (res.view) onSaved?.(res.view);
-            showMessage(res.view?.destDir
-                ? `本次接收目录已改为：${res.view.savedDir}`
-                : `本次接收已恢复默认目录：${res.view?.savedDir || ""}`, 3200, "info");
+            if (action.showSuccess) {
+                showMessage(res.view?.destDir
+                    ? `本次接收目录已改为：${res.view.savedDir}`
+                    : `本次接收已恢复默认目录：${res.view?.savedDir || ""}`, 3200, "info");
+            }
         } catch (e) {
-            showErr(`保存失败：${(e as Error)?.message || e}`);
+            const action = lanTempDestSaveResultAction(isAlive(), false);
+            if (action.showErr) showErr(`保存失败：${(e as Error)?.message || e}`);
         } finally {
             applying = false;
-            try { saveBtn.disabled = false; resetBtn.disabled = false; } catch { /* 弹窗已关闭 */ }
+            if (isAlive()) {
+                saveBtn.disabled = false;
+                resetBtn.disabled = false;
+            }
         }
     };
     input.addEventListener("input", () => showErr(""));
@@ -1165,6 +1226,7 @@ export function openLanTempDestinationDialog(
         pickBtn.addEventListener("click", async () => {
             try {
                 const picked = await pickNativePaths("dir");
+                if (!isAlive()) return;
                 if (picked[0]) {
                     input.value = picked[0];
                     showErr("");
@@ -1180,9 +1242,25 @@ export function openLanTempDestinationDialog(
             void apply(input.value.trim());
         }
     });
-    window.setTimeout(() => {
+    const focusTimer = window.setTimeout(() => {
+        if (!isAlive()) return;
         try { input.focus(); } catch { /* 忽略 */ }
     }, 60);
+    let cleanedUp = false;
+    const cleanup = (): void => {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        const plan = lanTempDestDialogDestroyPlan(activeTempDestDialog, modal);
+        closed = true;
+        if (plan.invalidateAsync) destAsyncToken += 1;
+        if (plan.clearActive) activeTempDestDialog = null;
+        window.clearTimeout(focusTimer);
+    };
+    const originalDestroy = modal.destroy.bind(modal);
+    modal.destroy = () => {
+        cleanup();
+        originalDestroy();
+    };
     return modal;
 }
 
