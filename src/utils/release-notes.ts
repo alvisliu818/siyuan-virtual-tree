@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.862",
+        title: "局域网同步冲突合并按内容识别含 NUL 字节的伪文本",
+        body: [
+            "自审问题：冲突合并文本判定只看扩展名/文件名，若 .log、.txt 等白名单文件实际含 NUL 字节（二进制数据），对话框仍会按文本逐行比较并允许保存，写回 UTF-8 文本会静默破坏原文件字节",
+            "实现：utils/sync-conflict-merge.ts 新增 isConflictMergeBinaryContent（检测 \\u0000）；sync-conflict-merge-dialog.ts 读取本地与副本文本后，只要任一侧含 NUL 字节即把该条目改判为非文本（kind=binary、status=unsupported），清空已读文本与合并模型，详情显示「包含二进制数据（NUL 字节）」提示，并复用现有「保留原文件并删除副本 / 用副本覆盖原文件」二进制动作，不提供逐块合并保存",
+            "测试与范围：新增 lanSyncConflictBinaryContent0862ForTest 与 lanSyncConflictBinaryContent0862ForTestHook（8 项：普通文本非二进制、NUL 在中间/开头/结尾均判二进制、空文本与空值非二进制、带 BOM 与多行制表符文本非二进制、中文与 Emoji 文本非二进制、其他控制字符与替换字符不误触发而含 NUL 的 .log 判二进制），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.861",
         title: "局域网同步冲突合并识别无扩展名与常见文本文件",
         body: [

@@ -43,6 +43,7 @@ import {
     formatConflictListCounts,
     formatConflictMergeChoiceStats,
     formatConflictResolutionProgress,
+    isConflictMergeBinaryContent,
     isConflictMergeTextPath,
     mergeConflictModel,
 } from "../utils/sync-conflict-merge";
@@ -12056,6 +12057,30 @@ export function lanSyncConflictTextPath0861ForTest(): {ok: boolean; checks: Arra
             && isConflictMergeTextPath("dir/") === false
             && isConflictMergeTextPath(".unknown-dotfile") === false,
             {unknown: isConflictMergeTextPath("blob.unknownext"), empty: isConflictMergeTextPath("")});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.862 自检：冲突合并按内容识别含 NUL 字节的伪文本文件。 */
+export function lanSyncConflictBinaryContent0862ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        add("plain_text_is_not_binary", isConflictMergeBinaryContent("hello world\n") === false);
+        add("nul_in_middle_is_binary", isConflictMergeBinaryContent("abc\u0000def") === true);
+        add("nul_at_start_is_binary", isConflictMergeBinaryContent("\u0000abc") === true);
+        add("nul_at_end_is_binary", isConflictMergeBinaryContent("abc\n\u0000") === true);
+        add("empty_text_is_not_binary", isConflictMergeBinaryContent("") === false && isConflictMergeBinaryContent(null as any) === false);
+        add("bom_and_multiline_text_is_not_binary", isConflictMergeBinaryContent("\uFEFFa\r\nb\tc\r\n") === false);
+        add("unicode_text_is_not_binary", isConflictMergeBinaryContent("中文 🔧 冲突副本\n") === false);
+        add("other_control_and_replacement_chars_do_not_trigger_nul_rule",
+            isConflictMergeBinaryContent("a\uFFFD\u0001b\u0008c") === false
+            && isConflictMergeBinaryContent("extension.log with NUL \u0000") === true,
+            {other: isConflictMergeBinaryContent("a\uFFFD\u0001b\u0008c"), nulLog: isConflictMergeBinaryContent("extension.log with NUL \u0000")});
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }

@@ -13,6 +13,7 @@ import {
     findConflictNeighborIndex,
     formatConflictListCounts,
     formatConflictMergeChoiceStats,
+    isConflictMergeBinaryContent,
     isConflictMergeTextPath,
     mergeConflictModel,
     parseConflictCopyEntry,
@@ -262,7 +263,9 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
         if (s.status === "unsupported") {
             renderUnsupported(s, s.isDirectory
                 ? "该冲突为目录副本，不支持逐块合并或用副本覆盖；请在文件管理器中比对后手动处理副本目录。"
-                : "该冲突为非文本文件，不支持逐块合并；可保留原文件并删除副本，或用副本覆盖原文件。");
+                : s.error === "binary-content"
+                    ? "该冲突文件内容包含二进制数据（NUL 字节），不支持逐块合并；可保留原文件并删除副本，或用副本覆盖原文件。"
+                    : "该冲突为非文本文件，不支持逐块合并；可保留原文件并删除副本，或用副本覆盖原文件。");
             return;
         }
         if (s.status === "error") {
@@ -328,11 +331,21 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
                         readTextFile(s.copyPath),
                     ]);
                 if (token !== loadingToken) return;
-                s.localText = localText;
-                s.remoteText = remoteText;
-                s.model = buildConflictMergeModel(localText, remoteText);
-                s.choices = defaultConflictMergeChoices(s.model);
-                s.status = "ready";
+                if (isConflictMergeBinaryContent(localText) || isConflictMergeBinaryContent(remoteText)) {
+                    s.kind = "binary";
+                    s.status = "unsupported";
+                    s.localText = undefined;
+                    s.remoteText = undefined;
+                    s.model = undefined;
+                    s.choices = undefined;
+                    s.error = "binary-content";
+                } else {
+                    s.localText = localText;
+                    s.remoteText = remoteText;
+                    s.model = buildConflictMergeModel(localText, remoteText);
+                    s.choices = defaultConflictMergeChoices(s.model);
+                    s.status = "ready";
+                }
             } catch (e) {
                 if (token !== loadingToken) return;
                 s.error = (e as Error)?.message || String(e);

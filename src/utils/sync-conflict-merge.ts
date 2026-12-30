@@ -73,6 +73,11 @@ export function isConflictMergeTextPath(path: string): boolean {
         || MERGE_TEXT_DOTFILE_RE.test(base);
 }
 
+/** 内容是否含 NUL 字节（\u0000）；即便扩展名在白名单里，也应按二进制冲突处理以免逐块合并破坏字节。 */
+export function isConflictMergeBinaryContent(text: string): boolean {
+    return String(text ?? "").indexOf("\u0000") >= 0;
+}
+
 /** 冲突处理动作：逐块合并文本、保留原文件并删除副本、用副本覆盖原文件。 */
 export type ConflictResolutionAction = "merged" | "keep-local" | "take-copy";
 
