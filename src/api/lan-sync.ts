@@ -12956,6 +12956,57 @@ export function lanSyncSendCaseFold0879ForTest(): {ok: boolean; checks: Array<{n
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.880 自检：主动发送本地源路径在 Windows/macOS 大小写不敏感文件系统上按实际目录项定位并保留真实大小写。 */
+export function lanSyncSendLocalEntry0880ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const entries = [
+        {name: "report.md", isDir: false},
+        {name: "Photos", isDir: true},
+        {name: "Docs", isDir: true},
+        {name: "docs", isDir: true},
+    ];
+    try {
+        add("exact_match_returns_entry",
+            pickLanSendLocalEntry(entries, "report.md")?.name === "report.md");
+
+        add("windows_case_variant_resolves_real_name",
+            pickLanSendLocalEntry(entries, "Report.MD", true)?.name === "report.md"
+            && pickLanSendLocalEntry(entries, "photos", true)?.name === "Photos");
+
+        add("exact_match_preferred_over_other_case_variant",
+            pickLanSendLocalEntry(entries, "docs", true)?.isDir === true
+            && pickLanSendLocalEntry(entries, "Docs", true)?.name === "Docs"
+            && pickLanSendLocalEntry(entries, "docs", true)?.name === "docs");
+
+        add("case_insensitive_disabled_rejects_wrong_case",
+            pickLanSendLocalEntry(entries, "Report.MD", false) === undefined
+            && pickLanSendLocalEntry(entries, "photos") === undefined);
+
+        add("missing_name_returns_undefined",
+            pickLanSendLocalEntry(entries, "report", true) === undefined
+            && pickLanSendLocalEntry(entries, "report.md.bak", true) === undefined
+            && pickLanSendLocalEntry([], "anything", true) === undefined);
+
+        add("directory_flag_preserved",
+            pickLanSendLocalEntry(entries, "photos", true)?.isDir === true
+            && pickLanSendLocalEntry(entries, "REPORT.MD", true)?.isDir === false);
+
+        add("unicode_case_variants_resolve",
+            pickLanSendLocalEntry([{name: "Résumé.MD", isDir: false}], "résumé.md", true)?.name === "Résumé.MD");
+
+        add("names_must_match_whole_segment_not_substring",
+            pickLanSendLocalEntry(entries, "report", true) === undefined
+            && pickLanSendLocalEntry(entries, "photo", true) === undefined
+            && pickLanSendLocalEntry(entries, "report.md", false)?.name === "report.md");
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
@@ -18051,7 +18102,17 @@ export function pickLanSendFilePath(rel: string, existing: Iterable<string>, lab
     throw new Error("同名文件过多,无法生成副本名");
 }
 
-async function localPathKind(localPath: string): Promise<"file" | "dir"> {
+/** 在本地目录项中按名称定位主动发送的源路径；Windows/macOS 默认大小写不敏感，精确命中优先并回传磁盘真实大小写名称。 */
+export function pickLanSendLocalEntry<T extends {name: string; isDir: boolean}>(entries: Array<T>, name: string, caseInsensitive = false): T | undefined {
+    const list = Array.isArray(entries) ? entries : [];
+    const exact = list.find(e => e && e.name === name);
+    if (exact) return exact;
+    if (!caseInsensitive) return undefined;
+    const folded = String(name || "").toLowerCase();
+    return list.find(e => e && String(e.name || "").toLowerCase() === folded);
+}
+
+async function localPathInfo(localPath: string): Promise<{kind: "file" | "dir"; name: string}> {
     const clean = String(localPath || "").replace(/[\\/]+$/, "");
     if (!clean) throw new Error("请填写要发送的本地文件或文件夹路径");
     const parent = dirname(clean);
@@ -18063,9 +18124,10 @@ async function localPathKind(localPath: string): Promise<"file" | "dir"> {
     } catch (e) {
         throw new Error(`读取本地目录失败: ${(e as Error)?.message || e}`);
     }
-    const hit = entries.find(e => e.name === name);
+    const platform = String((globalThis as any)?.process?.platform || "").toLowerCase();
+    const hit = pickLanSendLocalEntry(entries, name, platform === "win32" || platform === "darwin");
     if (!hit) throw new Error(`本地路径不存在: ${clean}`);
-    return hit.isDir ? "dir" : "file";
+    return {kind: hit.isDir ? "dir" : "file", name: hit.name};
 }
 
 async function walkSendFiles(
@@ -18097,8 +18159,7 @@ export async function lanSendLocalPath(
 ): Promise<LanSendResult> {
     const task = sendTaskOf(target);
     const src = String(localPath || "").replace(/[\\/]+$/, "");
-    const kind = await localPathKind(src);
-    const base = basename(src);
+    const {kind, name: base} = await localPathInfo(src);
     let prefix = cleanSendRel(remoteDir);
     if (lanSendRelHasTraversal(prefix)) throw new Error("远端目录不能包含 . 或 .. 路径段");
     if (kind === "dir") prefix = cleanSendRel(prefix ? `${prefix}/${base}` : base);

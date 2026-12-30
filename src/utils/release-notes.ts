@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.880",
+        title: "局域网主动发送本地源路径按实际大小写定位",
+        body: [
+            "自审问题：主动发送定位本地源路径的 localPathKind 直接按用户输入的名称与 readDir 目录项做大小写敏感相等比较，而 Windows/macOS 默认大小写不敏感；用户输入 c:\\dir\\Report.MD（磁盘实际 report.md）或 photos（实际 Photos）会被误报「本地路径不存在」；即使找到，发送时仍使用输入的大小写而不是磁盘真实名称，发往 Android/Linux 等大小写敏感对端时会生成与本地不一致的文件名",
+            "实现：新增并导出 pickLanSendLocalEntry(entries, name, caseInsensitive)，先精确匹配，未命中且允许大小写不敏感时再按小写全名匹配，返回原目录项（保留磁盘真实名称与 isDir）；localPathKind 重构为 localPathInfo，在 Windows/macOS 使用该函数返回实际名称与类型；lanSendLocalPath 的发送根名称改用实际目录项名称，后续文件夹前缀与文件目标路径都基于真实大小写生成",
+            "测试与范围：新增 lanSyncSendLocalEntry0880ForTest 与 lanSyncSendLocalEntry0880ForTestHook（8 项：精确命中、Windows 大小写变体回传真实名、精确命中优先于另一大小写共存项、关闭折叠拒绝错误大小写、缺失与前缀/后缀不误匹配、保留目录标记、Unicode 大小写变体、完整文件名段匹配），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.879",
         title: "局域网主动发送重名避让支持目标端大小写不敏感",
         body: [
