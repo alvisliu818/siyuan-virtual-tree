@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.961",
+        title: "文件索引弹窗生命周期与加载复制异步门控",
+        body: [
+            "自审问题：文件索引弹窗未包装销毁、关闭后迟到的加载结果仍写入界面；复制详情的异步成功/失败回调也会在关闭后更新状态栏，销毁未做幂等清理",
+            "实现：新增 lanFileIndexAsyncUiApplies、lanFileIndexLoadApplies、lanFileIndexCopyFeedbackAction 与 lanFileIndexDestroyAction；弹窗包装 dialog.destroy 标记关闭并递增加载序号，销毁清理幂等，渲染与状态栏按存活且挂载门控，加载成功/异常按存活及最新请求序号写回，复制回调关闭后静默",
+            "行为：弹窗存活时任务切换、刷新、目录浏览、搜索、文件详情与复制详情交互保持不变；关闭后迟到的加载结果、错误提示与复制反馈不再写界面；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanFileIndexDialogLifecycle0961ForTest 与对应 Hook（8 项：存活挂载允许异步写回、关闭后加载结果不写回、旧加载不覆盖最新请求、销毁清理仅一次、重复销毁不再底层销毁、存活复制成功提示、存活复制失败提示、关闭后复制回调静默），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.960",
         title: "待确认访问弹窗销毁幂等与确认回调门控",
         body: [

@@ -69,8 +69,51 @@ function entryBadges(flags: string[], issueCount: number): string {
     return shown.slice(0, 4).map(f => `<span class="syfe-lanidx__pill ${flagClass(f)}">${esc(flagLabel(f))}</span>`).join("");
 }
 
+/** 0.6.961：文件索引弹窗存活且已挂载时允许异步 UI 写回。 */
+export function lanFileIndexAsyncUiApplies(alive: boolean): boolean {
+    return alive === true;
+}
+
+/** 0.6.961：文件索引加载仅允许存活弹窗的最新请求写回。 */
+export function lanFileIndexLoadApplies(alive: boolean, seq: number, latestSeq: number): boolean {
+    return alive === true && seq === latestSeq;
+}
+
+/** 0.6.961：复制详情反馈仅在弹窗存活时更新状态栏。 */
+export function lanFileIndexCopyFeedbackAction(alive: boolean, ok: boolean): {apply: boolean; text: string | null} {
+    if (alive !== true) return {apply: false, text: null};
+    return {apply: true, text: ok === true ? "已复制文件详情" : "复制失败，请手动选择文本复制"};
+}
+
+/** 0.6.961：文件索引弹窗销毁清理与底层销毁仅在首次调用时执行。 */
+export function lanFileIndexDestroyAction(closed: boolean): {cleanup: boolean; destroy: boolean} {
+    const run = closed !== true;
+    return {cleanup: run, destroy: run};
+}
+
+/** 测试用：0.6.961 文件索引弹窗生命周期与加载/复制异步门控（8 项）。 */
+export function lanFileIndexDialogLifecycle0961ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const copyOk = lanFileIndexCopyFeedbackAction(true, true);
+    const copyErr = lanFileIndexCopyFeedbackAction(true, false);
+    const copyClosed = lanFileIndexCopyFeedbackAction(false, true);
+    const firstDestroy = lanFileIndexDestroyAction(false);
+    const secondDestroy = lanFileIndexDestroyAction(true);
+    const checks = [
+        {name: "文件索引弹窗存活挂载时允许异步写回", pass: lanFileIndexAsyncUiApplies(true) === true && lanFileIndexAsyncUiApplies(false) === false},
+        {name: "文件索引弹窗关闭后加载结果不写回", pass: lanFileIndexLoadApplies(false, 2, 2) === false},
+        {name: "文件索引旧加载晚到时不覆盖最新请求", pass: lanFileIndexLoadApplies(true, 1, 2) === false && lanFileIndexLoadApplies(true, 2, 2) === true},
+        {name: "文件索引销毁清理仅执行一次", pass: firstDestroy.cleanup === true && firstDestroy.destroy === true && secondDestroy.cleanup === false},
+        {name: "文件索引重复销毁不再底层销毁", pass: secondDestroy.destroy === false},
+        {name: "文件索引存活复制成功提示已复制", pass: copyOk.apply === true && copyOk.text === "已复制文件详情"},
+        {name: "文件索引存活复制失败提示手动复制", pass: copyErr.apply === true && copyErr.text === "复制失败，请手动选择文本复制"},
+        {name: "文件索引关闭后复制回调不更新状态", pass: copyClosed.apply === false && copyClosed.text === null},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function openLanFileIndexDialog(plugin: LanFileIndexDialogPlugin, initialTaskId?: string): Dialog {
     let tasks: LanSyncTask[] = parseLanSyncTasks(plugin.config?.lanSyncTasks);
+    let closed = false;
     let currentTaskId = initialTaskId && tasks.some(t => t.id === initialTaskId) ? initialTaskId : (tasks[0]?.id || "");
     let bundle: LanSyncFileIndexBundle | null = null;
     let prefix = "";
@@ -132,8 +175,18 @@ export function openLanFileIndexDialog(plugin: LanFileIndexDialogPlugin, initial
     const statusEl = root.querySelector("#syfe-lanidx-status") as HTMLElement;
 
     const currentTask = (): LanSyncTask | undefined => tasks.find(t => t.id === currentTaskId);
+    const alive = (): boolean => !closed && !!dialog.element?.isConnected;
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        const action = lanFileIndexDestroyAction(closed);
+        if (!action.cleanup) return;
+        closed = true;
+        loadSeq++;
+        if (action.destroy) originalDestroy();
+    };
 
     const renderTaskOptions = (): void => {
+        if (!lanFileIndexAsyncUiApplies(alive())) return;
         tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
         if (!tasks.length) {
             currentTaskId = "";
@@ -147,11 +200,13 @@ export function openLanFileIndexDialog(plugin: LanFileIndexDialogPlugin, initial
     };
 
     const setStatus = (text: string): void => {
+        if (!lanFileIndexAsyncUiApplies(alive())) return;
         statusText = text;
         statusEl.textContent = text;
     };
 
     const renderMeta = (): void => {
+        if (!lanFileIndexAsyncUiApplies(alive())) return;
         const task = currentTask();
         if (!task) {
             metaEl.textContent = "暂无同步任务";
@@ -172,6 +227,7 @@ export function openLanFileIndexDialog(plugin: LanFileIndexDialogPlugin, initial
     };
 
     const renderCrumb = (): void => {
+        if (!lanFileIndexAsyncUiApplies(alive())) return;
         if (query.trim()) {
             crumbEl.innerHTML = `<span class="syfe-lanidx__crumb-title">搜索结果</span><button class="syfe-lanidx__crumb-btn" data-idx-crumb-go="" type="button" title="清除搜索并返回根目录">返回目录</button>`;
             return;
@@ -218,6 +274,7 @@ export function openLanFileIndexDialog(plugin: LanFileIndexDialogPlugin, initial
     };
 
     const renderList = (): void => {
+        if (!lanFileIndexAsyncUiApplies(alive())) return;
         if (!currentTask()) {
             listEl.innerHTML = `<div class="syfe-lanidx__empty">暂无同步任务，请先在局域网同步面板创建任务</div>`;
             return;
@@ -263,6 +320,7 @@ export function openLanFileIndexDialog(plugin: LanFileIndexDialogPlugin, initial
         </div>`;
 
     const renderDetail = (): void => {
+        if (!lanFileIndexAsyncUiApplies(alive())) return;
         if (!selectedPath) {
             detailEl.innerHTML = `
                 <div class="syfe-lanidx__empty syfe-lanidx__empty--detail">
@@ -356,6 +414,7 @@ export function openLanFileIndexDialog(plugin: LanFileIndexDialogPlugin, initial
     };
 
     const renderAll = (): void => {
+        if (!lanFileIndexAsyncUiApplies(alive())) return;
         renderMeta();
         renderCrumb();
         renderList();
@@ -363,6 +422,7 @@ export function openLanFileIndexDialog(plugin: LanFileIndexDialogPlugin, initial
     };
 
     const load = async (): Promise<void> => {
+        if (!lanFileIndexAsyncUiApplies(alive())) return;
         renderTaskOptions();
         const seq = ++loadSeq;
         const task = currentTask();
@@ -384,12 +444,12 @@ export function openLanFileIndexDialog(plugin: LanFileIndexDialogPlugin, initial
         try {
             const localRoot = deviceLocalRoot(task as any);
             const loaded = await loadLanSyncFileIndex(plugin, {id: task.id, name: task.name || task.id, localRoot});
-            if (seq !== loadSeq) return;
+            if (!lanFileIndexLoadApplies(alive(), seq, loadSeq)) return;
             bundle = loaded;
             loading = false;
             renderAll();
         } catch (e: any) {
-            if (seq !== loadSeq) return;
+            if (!lanFileIndexLoadApplies(alive(), seq, loadSeq)) return;
             loading = false;
             bundle = null;
             errEl.textContent = `读取文件索引失败: ${e?.message || e}`;
@@ -450,7 +510,10 @@ export function openLanFileIndexDialog(plugin: LanFileIndexDialogPlugin, initial
         const d = buildLanSyncFileDetail(bundle, selectedPath);
         if (!d) return;
         const text = d.report.join("\n");
-        const done = (ok: boolean): void => setStatus(ok ? "已复制文件详情" : "复制失败，请手动选择文本复制");
+        const done = (ok: boolean): void => {
+            const feedback = lanFileIndexCopyFeedbackAction(alive(), ok);
+            if (feedback.apply && feedback.text !== null) setStatus(feedback.text);
+        };
         const fallbackCopy = (): boolean => {
             try {
                 const ta = document.createElement("textarea");
