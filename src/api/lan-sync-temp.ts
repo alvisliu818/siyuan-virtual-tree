@@ -118,6 +118,8 @@ function tempUtf8ByteLength(value: string): number {
     return bytes;
 }
 const TEMP_PIN_FAILURE_WINDOW_MS = 5 * 60 * 1000;
+/** 0.6.845：来自 LAN 内不同源地址的错误 PIN 尝试也必须占用有界内存，失败计数表最多保留 4096 个键。 */
+const TEMP_PIN_FAILURE_MAX_ENTRIES = 4096;
 const TEMP_HISTORY_KEY = "syfe.lanTemp.history.v1";
 const TEMP_HISTORY_MAX = 500;
 const TEMP_FAVORITES_KEY = "syfe.lanTemp.favorites.v1";
@@ -2381,12 +2383,30 @@ export function verifyLanTempPin(plugin: any, providedRaw: unknown, remoteAddr: 
         tempPinFailures.delete(failureKey);
         return null;
     }
-    const next = cur ? {count: cur.count + 1, firstAt: cur.firstAt} : {count: 1, firstAt: now};
-    tempPinFailures.set(failureKey, next);
+    recordLanTempPinFailure(failureKey, now);
     return {status: 401, error: webScope ? "网页互传 PIN 错误" : "接收 PIN 错误", pinRequired: true};
 }
 
 const tempPinFailures = new Map<string, {count: number; firstAt: number}>();
+
+/** 清理过期失败计数；容量已满时按 Map 插入顺序淘汰最早键，保证错误 PIN 请求不会让内存无界增长。 */
+function pruneLanTempPinFailures(now: number): void {
+    for (const [key, entry] of Array.from(tempPinFailures.entries())) {
+        if (now - entry.firstAt > TEMP_PIN_FAILURE_WINDOW_MS) tempPinFailures.delete(key);
+    }
+    while (tempPinFailures.size >= TEMP_PIN_FAILURE_MAX_ENTRIES) {
+        const oldest = tempPinFailures.keys().next().value;
+        if (oldest === undefined) break;
+        tempPinFailures.delete(oldest);
+    }
+}
+
+function recordLanTempPinFailure(failureKey: string, now: number): void {
+    const cur = tempPinFailures.get(failureKey);
+    if (!cur && tempPinFailures.size >= TEMP_PIN_FAILURE_MAX_ENTRIES) pruneLanTempPinFailures(now);
+    const base = tempPinFailures.get(failureKey);
+    tempPinFailures.set(failureKey, base ? {count: base.count + 1, firstAt: base.firstAt} : {count: 1, firstAt: now});
+}
 
 /** 测试/清理用：清空 PIN 失败计数。 */
 export function resetLanTempPinFailures(): void {
@@ -2614,8 +2634,7 @@ export function authorizeLocalSendV2Pin(plugin: any, req: any, query: URLSearchP
         }
         return null;
     }
-    const next = cur ? {count: cur.count + 1, firstAt: cur.firstAt} : {count: 1, firstAt: now};
-    tempPinFailures.set(failureKey, next);
+    recordLanTempPinFailure(failureKey, now);
     return {status: 401, error: "网页互传 PIN 错误", pinRequired: true};
 }
 
@@ -29907,6 +29926,63 @@ export async function lanTempNoClobberCommit0843ForTest(): Promise<any> {
         rec("no_clobber_commit_unexpected_error", false, String(e?.stack || e));
     } finally {
         try { if (tmp) fs.rmSync(tmp, {recursive: true, force: true}); } catch { /* 忽略 */ }
+    }
+    return {ok: checks.length === 5 && checks.every(c => c.pass === true), checks};
+}
+
+/** 测试用：0.6.845 临时接收/网页互传 PIN 失败计数表容量与过期清理（参考 Syncthing 合理资源上限硬化，避免 LAN 内大量不同源地址错误尝试导致内存无界增长）。 */
+export function lanTempPinFailureLimit0845ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: string}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: string}> = [];
+    const rec = (name: string, pass: boolean, detail: any = ""): void => {
+        checks.push({name, pass: !!pass, detail: typeof detail === "string" ? detail.slice(0, 300) : JSON.stringify(detail).slice(0, 300)});
+    };
+    const base = 1700000000000;
+    try {
+        resetLanTempPinFailures();
+        for (let i = 0; i < TEMP_PIN_FAILURE_MAX_ENTRIES + 300; i++) recordLanTempPinFailure(`receive:10.0.${Math.floor(i / 250)}.${i % 250}`, base + i);
+        const keysAfter = Array.from(tempPinFailures.keys());
+        rec("capacity_bounded_at_max_entries",
+            tempPinFailures.size === TEMP_PIN_FAILURE_MAX_ENTRIES
+            && keysAfter.length === TEMP_PIN_FAILURE_MAX_ENTRIES
+            && !keysAfter.includes("receive:10.0.0.0")
+            && keysAfter.includes(`receive:10.0.${Math.floor((TEMP_PIN_FAILURE_MAX_ENTRIES + 299) / 250)}.${(TEMP_PIN_FAILURE_MAX_ENTRIES + 299) % 250}`),
+            {size: tempPinFailures.size, first: keysAfter[0], last: keysAfter[keysAfter.length - 1]});
+
+        resetLanTempPinFailures();
+        recordLanTempPinFailure("web:192.168.1.9", base);
+        recordLanTempPinFailure("web:192.168.1.9", base + 1234);
+        const same = tempPinFailures.get("web:192.168.1.9");
+        rec("same_key_increments_without_resetting_window", tempPinFailures.size === 1 && same?.count === 2 && same?.firstAt === base, same);
+
+        resetLanTempPinFailures();
+        for (let i = 0; i < TEMP_PIN_FAILURE_MAX_ENTRIES; i++) recordLanTempPinFailure(`receive:old-${i}`, base);
+        recordLanTempPinFailure("receive:fresh", base + TEMP_PIN_FAILURE_WINDOW_MS + 1);
+        rec("expired_entries_pruned_before_eviction", tempPinFailures.size === 1 && tempPinFailures.has("receive:fresh") && !tempPinFailures.has("receive:old-0"),
+            {size: tempPinFailures.size, keys: Array.from(tempPinFailures.keys()).slice(0, 3)});
+
+        resetLanTempPinFailures();
+        for (let i = 0; i < TEMP_PIN_FAILURE_MAX_ENTRIES; i++) recordLanTempPinFailure(`web:active-${i}`, base);
+        recordLanTempPinFailure("web:newest", base + 1);
+        rec("full_active_table_evicts_oldest_key", tempPinFailures.size === TEMP_PIN_FAILURE_MAX_ENTRIES && !tempPinFailures.has("web:active-0") && tempPinFailures.has("web:active-1") && tempPinFailures.has("web:newest"),
+            {size: tempPinFailures.size, hasOldest: tempPinFailures.has("web:active-0"), hasNewest: tempPinFailures.has("web:newest")});
+
+        resetLanTempPinFailures();
+        const plugin = {config: {lanTempReceivePin: "1234"}};
+        const r1 = verifyLanTempPin(plugin, "0000", "10.9.9.9", "receive");
+        const successClears = verifyLanTempPin(plugin, "1234", "10.9.9.9", "receive");
+        const sizeAfterSuccess = tempPinFailures.size;
+        const r2 = verifyLanTempPin(plugin, "0000", "10.9.9.9", "receive");
+        const r3 = verifyLanTempPin(plugin, "0000", "10.9.9.9", "receive");
+        const r4 = verifyLanTempPin(plugin, "0000", "10.9.9.9", "receive");
+        const locked = verifyLanTempPin(plugin, "1234", "10.9.9.9", "receive");
+        const stillLockedWrong = verifyLanTempPin(plugin, "0000", "10.9.9.9", "receive");
+        rec("verify_pin_lock_and_success_reset_with_bounded_helper",
+            r1?.status === 401 && successClears === null && sizeAfterSuccess === 0 && r2?.status === 401 && r3?.status === 401 && r4?.status === 401 && locked?.status === 429 && stillLockedWrong?.status === 429 && tempPinFailures.size === 1,
+            {r1: r1?.status, successClears, sizeAfterSuccess, r2: r2?.status, r3: r3?.status, r4: r4?.status, locked: locked?.status, stillLockedWrong: stillLockedWrong?.status, size: tempPinFailures.size});
+    } catch (e: any) {
+        rec("pin_limit_0845_unexpected_error", false, String(e?.stack || e));
+    } finally {
+        resetLanTempPinFailures();
     }
     return {ok: checks.length === 5 && checks.every(c => c.pass === true), checks};
 }

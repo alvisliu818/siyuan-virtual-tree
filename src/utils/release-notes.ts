@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.845",
+        title: "临时接收 PIN 失败计数表有界清理",
+        body: [
+            "参考 Syncthing 7eee65afc 为入站协议状态设置合理上限的思路；自审发现临时接收与网页互传 PIN 失败计数表此前只会在同一键再次访问时清理过期项，缺少全局过期清理与容量上限，LAN 内大量不同源地址的错误 PIN 尝试可能让 Map 持续占用内存",
+            "实现：src/api/lan-sync-temp.ts 将失败写入统一收敛到 recordLanTempPinFailure，表内达到 4096 个键时先清理超过 5 分钟窗口的过期项，仍满则按插入顺序淘汰最早键；同一键失败仍累计次数并保留首次失败时间，校验成功清空该键，3 次失败锁定后返回 429 的既有语义不变；src/index.ts 新增汇总钩子 lanTempPinFailureLimit0845ForTestHook",
+            "测试与范围：新增 lanTempPinFailureLimit0845ForTest（5 项：超过上限仍保持 4096、同键递增不重置窗口、容量满优先清过期项、全活跃时淘汰最早键、verifyLanTempPin 锁定与成功重置集成）；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy 文件，界面文案不出现第三方品牌",
+        ].join("\n"),
+    },
+    {
         version: "0.6.844",
         title: "发送清单长文本悬停提示限长",
         body: [
