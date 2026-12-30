@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.967",
+        title: "网络排障类弹窗销毁幂等",
+        body: [
+            "自审问题：网络接口弹窗、连接排障弹窗与局域网收发调试弹窗的销毁包装只让 cleanup 幂等，重复调用 destroy 时仍会再次执行底层销毁，存在重复销毁与重复回调风险",
+            "实现：新增 lanNetModalDestroyAction，三个弹窗销毁包装增加独立已关闭标记，首次销毁执行 cleanup 与底层 destroy，重复销毁直接静默跳过；原活动弹窗释放、异步作废与界面存活门控保持不变",
+            "行为：网络接口规则保存、连接排障报告刷新、收发调试 HTTP 日志/证书身份/设备发现交互保持不变；外部重复关闭、关闭后再次调用 destroy 或切换弹窗时不再重复底层销毁；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanNetworkModalsLifecycle0967ForTest 与对应 Hook（8 项：首次销毁允许清理与底层销毁、已关闭销毁动作拒绝两者、网络接口弹窗连续销毁清理与底层各一次、连接排障弹窗连续销毁清理与底层各一次、收发调试弹窗连续销毁清理与底层各一次），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.966",
         title: "配置导入弹窗生命周期与异步 UI 写回门控",
         body: [

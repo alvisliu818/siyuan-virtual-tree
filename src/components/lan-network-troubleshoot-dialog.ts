@@ -191,6 +191,47 @@ export function lanDebugDialogLifecycle0941ForTest(): {ok: boolean; checks: Arra
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.967：网络排障类弹窗（网络接口/连接排障/收发调试）销毁动作仅首次执行清理与底层销毁。 */
+export function lanNetModalDestroyAction(closed: boolean): {cleanup: boolean; destroy: boolean} {
+    const run = closed !== true;
+    return {cleanup: run, destroy: run};
+}
+
+/** 测试用：0.6.967 网络排障类三个弹窗连续销毁需保持清理与底层销毁仅执行一次（8 项）。 */
+export function lanNetworkModalsLifecycle0967ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const first = lanNetModalDestroyAction(false);
+    const again = lanNetModalDestroyAction(true);
+    const simulate = () => {
+        let closed = false;
+        let clean = 0;
+        let orig = 0;
+        const destroy = (): void => {
+            const action = lanNetModalDestroyAction(closed);
+            if (!action.cleanup) return;
+            closed = true;
+            if (action.cleanup) clean += 1;
+            if (action.destroy) { orig += 1; }
+        };
+        destroy();
+        destroy();
+        return {closed, clean, orig};
+    };
+    const nic = simulate();
+    const troubleshoot = simulate();
+    const debug = simulate();
+    const checks = [
+        {name: "未关闭弹窗首次销毁允许清理与底层销毁", pass: first.cleanup === true && first.destroy === true},
+        {name: "已关闭弹窗重复销毁拒绝清理与底层销毁", pass: again.cleanup === false && again.destroy === false},
+        {name: "网络接口弹窗连续销毁清理仅一次", pass: nic.clean === 1},
+        {name: "网络接口弹窗连续销毁底层仅一次", pass: nic.orig === 1 && nic.closed === true},
+        {name: "连接排障弹窗连续销毁清理仅一次", pass: troubleshoot.clean === 1},
+        {name: "连接排障弹窗连续销毁底层仅一次", pass: troubleshoot.orig === 1 && troubleshoot.closed === true},
+        {name: "传输调试弹窗连续销毁清理仅一次", pass: debug.clean === 1},
+        {name: "传输调试弹窗连续销毁底层仅一次", pass: debug.orig === 1 && debug.closed === true},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /* ===================== 本机网络接口（LocalSend NetworkInterfacesPage） ===================== */
 
 function nicFilterModeOf(whitelist: string[], blacklist: string[]): "none" | "whitelist" | "blacklist" {
@@ -452,10 +493,14 @@ export function openLanNetworkInterfacesDialog(
         mountAlive = false;
         if (plan.clearActive) activeNicDialog = null;
     };
+    let modalClosed = false;
     const originalDestroy = modal.destroy.bind(modal);
     modal.destroy = () => {
-        cleanup();
-        originalDestroy();
+        const action = lanNetModalDestroyAction(modalClosed);
+        if (!action.cleanup) return;
+        modalClosed = true;
+        if (action.cleanup) cleanup();
+        if (action.destroy) originalDestroy();
     };
 
     updateModeUi();
@@ -817,10 +862,14 @@ export function openLanTroubleshootDialog(plugin: Plugin & {config: any}): Dialo
         if (plan.invalidateAsync) refreshSeq += 1;
         if (plan.clearActive) activeTroubleshootDialog = null;
     };
+    let modalClosed = false;
     const originalDestroy = modal.destroy.bind(modal);
     modal.destroy = () => {
-        cleanup();
-        originalDestroy();
+        const action = lanNetModalDestroyAction(modalClosed);
+        if (!action.cleanup) return;
+        modalClosed = true;
+        if (action.cleanup) cleanup();
+        if (action.destroy) originalDestroy();
     };
     return modal;
 }
@@ -1429,10 +1478,14 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
         if (plan.invalidateAsync) securityRenderToken += 1;
         if (plan.clearActive) activeTransferDebugDialog = null;
     };
+    let modalClosed = false;
     const originalDestroy = modal.destroy.bind(modal);
     modal.destroy = () => {
-        cleanup();
-        originalDestroy();
+        const action = lanNetModalDestroyAction(modalClosed);
+        if (!action.cleanup) return;
+        modalClosed = true;
+        if (action.cleanup) cleanup();
+        if (action.destroy) originalDestroy();
     };
     if (activeTab === "security") void renderSecurity();
     else if (activeTab === "discovery") renderDiscovery();
