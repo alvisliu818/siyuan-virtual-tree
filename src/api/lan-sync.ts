@@ -13477,6 +13477,62 @@ export async function lanSyncSendSymlinkSkip0889ForTest(): Promise<{ok: boolean;
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.890 自检：主动发送取消信号（AbortSignal）检查点与扫描中止。 */
+export async function lanSyncSendCancel0890ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const caught = (fn: () => void): any => { try { fn(); return null; } catch (e) { return e; } };
+    const caughtAsync = async (p: Promise<any>): Promise<any> => { try { await p; return null; } catch (e) { return e; } };
+    try {
+        const live = new AbortController();
+        add("undefined_signal_no_throw", caught(() => throwIfLanSendAborted(undefined)) === null);
+        add("live_signal_no_throw", caught(() => throwIfLanSendAborted(live.signal)) === null);
+        const dead = new AbortController();
+        dead.abort();
+        const err = caught(() => throwIfLanSendAborted(dead.signal));
+        add("aborted_signal_throws_cancelled_code", err?.code === LAN_SEND_CANCELLED_CODE);
+        add("cancelled_error_message", String(err?.message || "") === "已取消发送");
+        add("is_cancelled_error_true", isLanSendCancelledError(err) === true);
+        add("is_cancelled_error_false_for_generic", isLanSendCancelledError(new Error("EIO")) === false);
+
+        const pre = new AbortController();
+        pre.abort();
+        let preReads = 0;
+        const preOut: Array<{rel: string; path: string; size: number; mtimeMs: number}> = [];
+        const preErr = await caughtAsync(walkLanSendFiles("/root", "", preOut, undefined, undefined, async () => {
+            preReads++;
+            return [{name: "a.txt", isDir: false, size: 1, updated: "1700000000"}] as any;
+        }, undefined, pre.signal));
+        add("walk_pre_aborted_rejects_without_reading", isLanSendCancelledError(preErr) && preReads === 0 && preOut.length === 0, {preReads});
+
+        const mid = new AbortController();
+        let midSubReads = 0;
+        const midOut: Array<{rel: string; path: string; size: number; mtimeMs: number}> = [];
+        const midTree: Record<string, any[]> = {
+            "/root": [
+                {name: "a.txt", isDir: false, size: 1, updated: "1700000000"},
+                {name: "b.txt", isDir: false, size: 2, updated: "1700000000"},
+                {name: "sub", isDir: true, size: 0, updated: "1700000000"},
+            ],
+            "/root/sub": [{name: "c.txt", isDir: false, size: 3, updated: "1700000000"}],
+        };
+        const midErr = await caughtAsync(walkLanSendFiles("/root", "", midOut, () => {
+            if (!mid.signal.aborted) mid.abort();
+        }, undefined, async (p: string) => {
+            const k = String(p || "").replace(/\\/g, "/");
+            if (k.endsWith("/sub")) midSubReads++;
+            return (midTree[k] || []) as any;
+        }, undefined, mid.signal));
+        add("walk_abort_mid_scan_stops_remaining_entries",
+            isLanSendCancelledError(midErr) && midOut.length === 1 && midSubReads === 0, {count: midOut.length, midSubReads});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
@@ -18537,6 +18593,20 @@ export interface LanSendResult {
 const SEND_CHUNK_BYTES = 4 * 1024 * 1024;
 const SEND_MAX_FILE_BYTES = 200 * 1024 * 1024;
 
+/** 0.6.890：主动发送取消标识与检查点。AbortSignal 在扫描、每个文件与分片发送前检查。 */
+export const LAN_SEND_CANCELLED_CODE = "LAN_SEND_CANCELLED";
+export function lanSendCancelledError(): Error {
+    const e = new Error("已取消发送");
+    (e as any).code = LAN_SEND_CANCELLED_CODE;
+    return e;
+}
+export function isLanSendCancelledError(err: any): boolean {
+    return String(err?.code || "") === LAN_SEND_CANCELLED_CODE;
+}
+export function throwIfLanSendAborted(signal?: AbortSignal): void {
+    if (signal?.aborted) throw lanSendCancelledError();
+}
+
 function sendTaskOf(target: LanSendTarget): LanSyncTask {
     return {
         id: "__lan_send__",
@@ -18662,8 +18732,10 @@ export async function walkLanSendFiles(
     onError?: (rel: string, reason: string) => void,
     reader: (dir: string) => Promise<DirEntry[]> = readDir,
     outDirs?: string[],
+    signal?: AbortSignal,
 ): Promise<void> {
     const walk = async (curDir: string, curRelPrefix: string): Promise<boolean> => {
+        throwIfLanSendAborted(signal);
         let entries: DirEntry[];
         try {
             entries = await reader(curDir);
@@ -18672,6 +18744,7 @@ export async function walkLanSendFiles(
             return false;
         }
         for (const e of entries || []) {
+            throwIfLanSendAborted(signal);
             // 0.6.889：不跟随符号链接/目录联接，避免把目录外的文件发出去或因循环链接无限递归
             if ((e as any).isSymlink === true || (e as any).IsSymlink === true) continue;
             if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
@@ -18830,7 +18903,9 @@ export async function lanSendLocalPath(
     localPath: string,
     remoteDir = "",
     onProgress?: (p: LanSendProgress) => void,
+    signal?: AbortSignal,
 ): Promise<LanSendResult> {
+    throwIfLanSendAborted(signal);
     const task = sendTaskOf(target);
     const src = String(localPath || "").replace(/[\\/]+$/, "");
     const {kind, name: base} = await localPathInfo(src);
@@ -18851,8 +18926,9 @@ export async function lanSendLocalPath(
             onProgress?.({message: `正在扫描本地文件… ${n} 个`, current: 0, total: 0, bytesDone: 0, bytesTotal: 0});
         }, (rel, reason) => {
             scanErrors.push(`${rel === "." ? "根目录" : rel}: 目录无法读取(${reason})`);
-        }, undefined, dirs);
+        }, undefined, dirs, signal);
     }
+    throwIfLanSendAborted(signal);
     if (!files.length && (kind !== "dir" || (scanErrors.length && !dirs.length))) {
         if (scanErrors.length) throw new Error(`没有可发送的文件: ${scanErrors[0]}`);
         throw new Error("没有可发送的文件(空文件夹暂不支持)");
@@ -18892,6 +18968,7 @@ export async function lanSendLocalPath(
         );
     }
 
+    throwIfLanSendAborted(signal);
     const totalBytes = files.reduce((n, f) => n + Math.max(0, f.size), 0);
     let bytesDone = 0;
     const sent: string[] = [];
@@ -18899,6 +18976,7 @@ export async function lanSendLocalPath(
     const skipped: string[] = [...scanErrors];
 
     for (let i = 0; i < files.length; i++) {
+        throwIfLanSendAborted(signal);
         const f = files[i];
         let targetRel = cleanSendRel(prefix ? `${prefix}/${f.rel}` : f.rel);
         if (!targetRel || lanSendRelHasTraversal(targetRel)) {
@@ -18936,6 +19014,7 @@ export async function lanSendLocalPath(
             bytesTotal: totalBytes,
         });
         try {
+            throwIfLanSendAborted(signal);
             const buf = new Uint8Array(await readBinaryFile(f.path));
             if (buf.length > SEND_MAX_FILE_BYTES) {
                 skipped.push(`${f.rel}: 超过 ${Math.round(SEND_MAX_FILE_BYTES / 1024 / 1024)}MB 单文件上限`);
@@ -18949,15 +19028,18 @@ export async function lanSendLocalPath(
                 let offset = 0;
                 let guard = 0;
                 while (offset < total && guard++ < 100000) {
+                    throwIfLanSendAborted(signal);
                     const end = Math.min(total, offset + SEND_CHUNK_BYTES);
                     const chunk = bytesToBase64(buf.subarray(offset, end));
                     let res: Awaited<ReturnType<typeof lanWriteRange>> | null = null;
                     let lastErr: unknown = null;
                     for (let attempt = 0; attempt < 3; attempt++) {
+                        throwIfLanSendAborted(signal);
                         try {
                             res = await lanWriteRange(task, targetRel, chunk, offset, total, mtimeMs);
                             break;
                         } catch (e) {
+                            if (isLanSendCancelledError(e)) throw e;
                             lastErr = e;
                             await new Promise(r => setTimeout(r, 800 * (attempt + 1)));
                         }
@@ -18983,12 +19065,14 @@ export async function lanSendLocalPath(
                 bytesTotal: totalBytes,
             });
         } catch (e) {
+            if (isLanSendCancelledError(e)) throw e;
             skipped.push(`${f.rel}: ${(e as Error)?.message || e}`);
         }
     }
 
     // 0.6.888：空目录延后到文件发送阶段之后创建；含文件的文件夹若全部文件失败则不创建空目录，避免留下空壳。
     if (kind === "dir" && shouldCreateLanSendEmptyDirs(files.length, sent.length)) {
+        throwIfLanSendAborted(signal);
         // 0.6.886：只显式新建真正不含文件的空目录子树（含空源文件夹的顶层目录）；
         // 含文件的父目录由写入文件自动创建，避免向没有 mkdir 的旧对端发送普通文件夹时产生一堆跳过记录。
         const sourceHasFiles = files.length > 0;
@@ -18996,6 +19080,7 @@ export async function lanSendLocalPath(
         const plan = planLanSendDirTargets(prefix, emptyDirs, targetWindows, !sourceHasFiles);
         for (const err of plan.errors) skipped.push(`${err.rel}: ${err.reason}`);
         for (let di = 0; di < plan.targets.length; di++) {
+            throwIfLanSendAborted(signal);
             const dirRel = plan.targets[di];
             onProgress?.({
                 message: `新建文件夹 ${di + 1}/${plan.targets.length}: ${dirRel}`,
@@ -19013,6 +19098,7 @@ export async function lanSendLocalPath(
         }
     }
 
+    throwIfLanSendAborted(signal);
     const verdict = lanSendResultVerdict(files.length, sent.length, folders.length, skipped);
     if (!verdict.ok) throw new Error(verdict.error || "发送失败");
     return {sent, skipped, totalBytes: bytesDone, folders};

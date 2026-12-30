@@ -4,7 +4,7 @@
 // 整个文件夹一次性推到对端共享根。对端沿用 /api/lan-sync/write,无需新接口。
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
-import {LanSyncTask, lanPing, lanSendLocalPath, parseLanSyncTasks} from "../api/lan-sync";
+import {LanSyncTask, isLanSendCancelledError, lanPing, lanSendLocalPath, parseLanSyncTasks} from "../api/lan-sync";
 import {showOpenDialog} from "../utils/open-dialog";
 import {attachDialogHost} from "../tabs/dialog-host-tab";
 
@@ -75,7 +75,7 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
             <button class="b3-button b3-button--outline" id="syfe-lansend-pick-file">选择文件…</button>
             <button class="b3-button b3-button--outline" id="syfe-lansend-pick-dir">选择文件夹…</button>
         </div>
-        <div class="syfe-lansend__hint">文件夹会保留目录结构;空文件夹暂不创建。单文件上限 200MB。</div>
+        <div class="syfe-lansend__hint">文件夹会保留目录结构与空文件夹；符号链接会跳过。单文件上限 200MB。</div>
     </div>
     <div class="syfe-lansend__sec">
         <div class="syfe-lansend__label">对端子目录（留空 = 共享根）</div>
@@ -87,6 +87,7 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
 </div>
 <div class="b3-dialog__action">
     <button class="b3-button b3-button--cancel" id="syfe-lansend-close">关闭</button>
+    <button class="b3-button b3-button--text" id="syfe-lansend-cancel" hidden disabled>取消发送</button>
     <button class="b3-button b3-button--text" id="syfe-lansend-run">开始发送</button>
 </div>`,
     });
@@ -105,7 +106,9 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
     const progressEl = q<HTMLElement>("#syfe-lansend-progress");
     const resultEl = q<HTMLElement>("#syfe-lansend-result");
     const runBtn = q<HTMLButtonElement>("#syfe-lansend-run");
+    const cancelBtn = q<HTMLButtonElement>("#syfe-lansend-cancel");
     let busy = false;
+    let sendAbort: AbortController | null = null;
 
     const currentTask = (): LanSyncTask | undefined => {
         const id = targetSel.value;
@@ -173,10 +176,17 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
 
     q<HTMLButtonElement>("#syfe-lansend-close").addEventListener("click", () => {
         if (busy) {
-            showMessage("正在发送，请等当前文件完成", 2500, "info");
+            showMessage("正在发送，可点「取消发送」中止", 2500, "info");
             return;
         }
         dialog.destroy();
+    });
+
+    cancelBtn.addEventListener("click", () => {
+        if (!busy || !sendAbort || cancelBtn.disabled) return;
+        cancelBtn.disabled = true;
+        cancelBtn.textContent = "正在取消…";
+        sendAbort.abort();
     });
 
     runBtn.addEventListener("click", async () => {
@@ -210,8 +220,13 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
             };
         }
         busy = true;
+        const ctrl = new AbortController();
+        sendAbort = ctrl;
         runBtn.disabled = true;
         runBtn.textContent = "发送中…";
+        cancelBtn.hidden = false;
+        cancelBtn.disabled = false;
+        cancelBtn.textContent = "取消发送";
         progressEl.innerHTML = `<div class="syfe-lansend__bar"><i style="width:0%"></i></div><div class="syfe-lansend__msg">准备中…</div>`;
         resultEl.innerHTML = "";
         try {
@@ -219,7 +234,7 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
                 const pct = p.bytesTotal > 0 ? Math.min(100, Math.round(p.bytesDone / p.bytesTotal * 100)) : 0;
                 progressEl.innerHTML = `<div class="syfe-lansend__bar"><i style="width:${pct}%"></i></div>
                     <div class="syfe-lansend__msg">${esc(p.message)}${p.bytesTotal ? ` · ${pct}%` : ""}</div>`;
-            });
+            }, ctrl.signal);
             const sent = result.sent.slice(0, 30);
             const folderList = Array.isArray(result.folders) ? result.folders : [];
             const folderCount = folderList.length;
@@ -233,10 +248,19 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
             showMessage(folderCount ? `发送完成:${result.sent.length} 个文件、${folderCount} 个文件夹` : `发送完成:${result.sent.length} 个文件`, 4000, "info");
         } catch (e) {
             const msg = String((e as Error)?.message || e);
-            resultEl.innerHTML = `<div class="syfe-lansend__err">发送失败:${esc(msg)}</div>`;
-            showMessage(`发送失败:${msg}`, 6000, "error");
+            if (isLanSendCancelledError(e)) {
+                resultEl.innerHTML = `<div class="syfe-lansend__err">${esc(msg)}（已发送完成的文件会保留在对端）</div>`;
+                showMessage(msg, 3000, "info");
+            } else {
+                resultEl.innerHTML = `<div class="syfe-lansend__err">发送失败:${esc(msg)}</div>`;
+                showMessage(`发送失败:${msg}`, 6000, "error");
+            }
         } finally {
+            if (sendAbort === ctrl) sendAbort = null;
             busy = false;
+            cancelBtn.hidden = true;
+            cancelBtn.disabled = true;
+            cancelBtn.textContent = "取消发送";
             runBtn.disabled = false;
             runBtn.textContent = "开始发送";
         }

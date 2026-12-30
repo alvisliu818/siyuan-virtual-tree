@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.890",
+        title: "局域网主动发送支持取消并修正发送对话框提示",
+        body: [
+            "自审问题：主动发送大文件夹时无法中止，发送对话框「关闭」只提示等待当前文件完成；且提示文案仍写「空文件夹暂不创建」，与 0.6.885 已支持空文件夹/空子目录矛盾",
+            "实现：lanSendLocalPath 新增可选 AbortSignal 参数，新增 LAN_SEND_CANCELLED_CODE、lanSendCancelledError、isLanSendCancelledError、throwIfLanSendAborted；walkLanSendFiles 增加可选 signal 并在进入每个目录与条目时检查，发送流程在扫描后、文件循环、读文件前、分片循环与重试前、空目录创建前及最终判定前检查；取消错误在文件级 catch 中直接抛出不被吞成跳过；已发送文件保留在对端",
+            "界面：发送对话框新增「取消发送」按钮（发送中显示，点击后变为「正在取消…」并 abort），取消时结果为「已取消发送（已发送完成的文件会保留在对端）」；关闭按钮忙碌提示改为可点取消；路径提示改为「文件夹会保留目录结构与空文件夹；符号链接会跳过。单文件上限 200MB。」",
+            "测试与范围：新增 lanSyncSendCancel0890ForTest 与 lanSyncSendCancel0890ForTestHook（8 项：未传信号、未中止信号、已中止信号抛取消码、取消消息、取消错误判定、普通错误非取消、预中止扫描零读取拒绝、扫描中途中止停止剩余条目），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.889",
         title: "局域网主动发送与同步扫描跳过符号链接",
         body: [
