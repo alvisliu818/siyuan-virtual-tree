@@ -13609,6 +13609,27 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.912 自检：跳过文件后扣减发送进度总字节。 */
+export async function lanSyncSendSkipTotal0912ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        add("subtracts_skipped_size", lanSendExcludeSkippedBytes(1000, 100, 300) === 700);
+        add("never_below_done", lanSendExcludeSkippedBytes(1000, 850, 500) === 850);
+        add("done_higher_than_total_capped", lanSendExcludeSkippedBytes(100, 250, 30) === 100);
+        add("zero_and_negative_size_no_change", lanSendExcludeSkippedBytes(500, 100, 0) === 500 && lanSendExcludeSkippedBytes(500, 100, -20) === 500);
+        add("nan_size_no_change", lanSendExcludeSkippedBytes(500, 100, NaN) === 500);
+        add("negative_total_zero", lanSendExcludeSkippedBytes(-10, -5, 5) === 0);
+        add("exact_remaining_reaches_done", lanSendExcludeSkippedBytes(300, 200, 100) === 200);
+        add("large_skip_clamps_to_done", lanSendExcludeSkippedBytes(300, 120, 9999) === 120);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.911 自检：主动发送总进度字节排除会被预先跳过的超限文件。 */
 export async function lanSyncSendTotalBytes0911ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -19394,6 +19415,14 @@ export function lanSendProgressTotalBytes(files: Array<{size?: number}> | null |
     return total;
 }
 
+/** 0.6.912：文件中途被跳过时从发送进度总字节中扣除其计划大小，保证总字节不小于已完成字节且不出现负数。 */
+export function lanSendExcludeSkippedBytes(totalBytes: number, bytesDone: number, skippedSize: number): number {
+    const total = Math.max(0, Number(totalBytes) || 0);
+    const done = Math.max(0, Number(bytesDone) || 0);
+    const skip = Math.max(0, Number(skippedSize) || 0);
+    return Math.max(Math.min(total, done), total - Math.min(skip, total));
+}
+
 /** 0.6.910：大文件分片发送时的进度字节数；按已完成文件字节加当前文件进度计算，限制在文件总字节内且不回退。 */
 export function lanSendChunkProgressBytes(baseDone: number, total: number, previous: number, offset: number, done: boolean): number {
     const base = Math.max(0, Number(baseDone) || 0);
@@ -19910,7 +19939,7 @@ export async function lanSendLocalPath(
     }
 
     throwIfLanSendAborted(signal);
-    const totalBytes = lanSendProgressTotalBytes(files);
+    let totalBytes = lanSendProgressTotalBytes(files);
     let bytesDone = 0;
     const sent: string[] = [];
     const folders: string[] = [];
@@ -19919,16 +19948,31 @@ export async function lanSendLocalPath(
     for (let i = 0; i < files.length; i++) {
         throwIfLanSendAborted(signal);
         const f = files[i];
+        const dropSkipped = (reason: string): void => {
+            skipped.push(reason);
+            if (!(Number.isFinite(Number(f.size)) && f.size >= 0 && f.size <= SEND_MAX_FILE_BYTES)) return;
+            const nextTotal = lanSendExcludeSkippedBytes(totalBytes, bytesDone, f.size);
+            if (nextTotal < totalBytes) {
+                totalBytes = nextTotal;
+                onProgress?.({
+                    message: `跳过 ${f.rel}`,
+                    current: i + 1,
+                    total: files.length,
+                    bytesDone,
+                    bytesTotal: totalBytes,
+                });
+            }
+        };
         let targetRel = cleanSendRel(prefix ? `${prefix}/${f.rel}` : f.rel);
         if (!targetRel || lanSendRelHasTraversal(targetRel)) {
-            skipped.push(`${f.rel}: 路径非法`);
+            dropSkipped(`${f.rel}: 路径非法`);
             continue;
         }
         if (targetWindows) {
             try {
                 targetRel = sanitizeLanSendTargetRel(targetRel, true);
             } catch (e: any) {
-                skipped.push(`${f.rel}: 目标路径无法转换为 Windows 合法文件名(${(e as Error)?.message || e})`);
+                dropSkipped(`${f.rel}: 目标路径无法转换为 Windows 合法文件名(${(e as Error)?.message || e})`);
                 continue;
             }
         }
@@ -19959,7 +20003,7 @@ export async function lanSendLocalPath(
             throwIfLanSendAborted(signal);
             const buf = await readLanSendFileBytes(f.path, signal);
             if (buf.length > SEND_MAX_FILE_BYTES) {
-                skipped.push(`${f.rel}: 超过 ${Math.round(SEND_MAX_FILE_BYTES / 1024 / 1024)}MB 单文件上限`);
+                dropSkipped(`${f.rel}: 超过 ${Math.round(SEND_MAX_FILE_BYTES / 1024 / 1024)}MB 单文件上限`);
                 continue;
             }
             const total = buf.length;
@@ -20008,7 +20052,7 @@ export async function lanSendLocalPath(
             });
         } catch (e) {
             if (isLanSendCancelledError(e)) throw e;
-            skipped.push(`${f.rel}: ${(e as Error)?.message || e}`);
+            dropSkipped(`${f.rel}: ${(e as Error)?.message || e}`);
         }
     }
 
