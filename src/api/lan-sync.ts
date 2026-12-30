@@ -13552,6 +13552,63 @@ export async function lanSyncMkdirBudget0891ForTest(): Promise<{ok: boolean; che
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.892 自检：主动发送冲突探测循环 resolveLanSendFreeCandidate 支持取消信号，且保持原避让/未知判定语义。 */
+export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const caughtAsync = async (p: Promise<any>): Promise<any> => { try { await p; return null; } catch (e) { return e; } };
+    try {
+        const e1 = await caughtAsync(resolveLanSendFreeCandidate("a.txt", new Set(), async () => false, () => "b.txt"));
+        add("undefined_signal_probe_false_returns_initial", e1 === null);
+        const live = new AbortController();
+        const picked = await resolveLanSendFreeCandidate("a.txt", new Set(), async () => false, () => "b.txt", true, live.signal).catch(e => e);
+        add("live_signal_probe_false_returns_initial", picked === "a.txt");
+
+        const pre = new AbortController();
+        pre.abort();
+        let preProbes = 0;
+        const preErr = await caughtAsync(resolveLanSendFreeCandidate("a.txt", new Set(), async () => { preProbes++; return false; }, () => "b.txt", true, pre.signal));
+        add("pre_aborted_rejects_before_probe", isLanSendCancelledError(preErr) && preProbes === 0, {preProbes});
+
+        const mid = new AbortController();
+        let midProbes = 0;
+        let midRepicks = 0;
+        const midErr = await caughtAsync(resolveLanSendFreeCandidate("a.txt", new Set(), async () => {
+            midProbes++;
+            mid.abort();
+            return true;
+        }, () => { midRepicks++; return "b.txt"; }, true, mid.signal));
+        add("abort_during_probe_stops_before_repick", isLanSendCancelledError(midErr) && midProbes === 1 && midRepicks === 0, {midProbes, midRepicks});
+
+        const afterRepick = new AbortController();
+        let arProbes = 0;
+        const arErr = await caughtAsync(resolveLanSendFreeCandidate("a.txt", new Set(), async () => { arProbes++; return true; }, () => {
+            afterRepick.abort();
+            return "b.txt";
+        }, true, afterRepick.signal));
+        add("abort_during_repick_stops_before_next_probe", isLanSendCancelledError(arErr) && arProbes === 1, {arProbes});
+
+        const existing = new Set<string>();
+        let second = false;
+        const conflict = await resolveLanSendFreeCandidate("a.txt", existing, async () => {
+            if (!second) { second = true; return true; }
+            return false;
+        }, () => "a (副本).txt", true);
+        add("collision_retry_picks_second_candidate", conflict === "a (副本).txt" && existing.has("a.txt"), {conflict});
+
+        const unknownGuard = await caughtAsync(resolveLanSendFreeCandidate("a.txt", new Set(), async () => null, () => "b.txt", false));
+        add("unknown_with_failed_list_still_refuses", unknownGuard instanceof Error && String(unknownGuard.message).includes("无法确认"), {msg: String(unknownGuard?.message || "")});
+
+        const unknownOk = await resolveLanSendFreeCandidate("a.txt", new Set(), async () => null, () => "b.txt", true);
+        add("unknown_with_ok_list_keeps_old_behavior", unknownOk === "a.txt");
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
@@ -18862,10 +18919,13 @@ export async function resolveLanSendFreeCandidate(
     probe: (rel: string) => Promise<boolean | null>,
     repick: () => string,
     listOk = true,
+    signal?: AbortSignal,
 ): Promise<string> {
     let cand = initial;
     for (let guard = 0; guard < 1000; guard++) {
+        throwIfLanSendAborted(signal);
         const exists = await probe(cand);
+        throwIfLanSendAborted(signal);
         if (exists === false) return cand;
         if (exists === null) {
             if (listOk) return cand;
@@ -18997,6 +19057,7 @@ export async function lanSendLocalPath(
             rel => lanSendRemotePathExists(task, rel),
             () => pickLanSendFolderPrefix(folderBase, existing, "发送副本", sendCopyStamp(), caseInsensitive),
             listOk,
+            signal,
         );
     }
 
@@ -19036,6 +19097,7 @@ export async function lanSendLocalPath(
                 rel => lanSendRemotePathExists(task, rel),
                 () => pickLanSendFilePath(baseTargetRel, existing, "发送副本", sendCopyStamp(), caseInsensitive),
                 listOk,
+                signal,
             );
         }
         onProgress?.({

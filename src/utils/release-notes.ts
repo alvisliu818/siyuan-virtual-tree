@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.892",
+        title: "局域网主动发送冲突探测循环支持取消",
+        body: [
+            "自审问题：0.6.890 增加发送取消后，文件夹重名避让与单文件目标探测 resolveLanSendFreeCandidate 最多循环 1000 次网络 /stat 探测，期间不检查取消信号，点「取消发送」在持续撞名场景下可能长时间无响应",
+            "实现：resolveLanSendFreeCandidate 新增可选第 6 参数 signal；每轮探测前检查、探测返回后立即检查，重选候选后下一轮再检查，取消时抛 LAN_SEND_CANCELLED 错误且不再发起后续探测或重选；保留原有已存在加入 existing、无法确认且清单失败拒绝发送、清单成功沿用旧行为、最多 1000 次保护等语义",
+            "调用点：lanSendLocalPath 的文件夹顶层前缀避让与单文件目标避让均把 AbortSignal 传入 resolveLanSendFreeCandidate",
+            "测试与范围：新增 lanSyncSendProbeCancel0892ForTest 与 lanSyncSendProbeCancel0892ForTestHook（8 项：未传信号探测不存在直接返回、未中止信号返回、预中止不发起探测、探测中中止不再重选、重选阶段中止不再探测、撞名重试选第二候选并记录已存在、清单失败且未知时仍拒绝、清单成功且未知保持旧行为），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.891",
         title: "局域网 mkdir 接口接入入站请求预算并校验 Content-Length",
         body: [
