@@ -967,6 +967,35 @@ export function lanTempOpenFileResultApplies(activeModal: unknown, modal: unknow
     return !!modal && activeModal === modal;
 }
 
+/** 0.6.975 主临时传送弹窗发送完成UI动作：关闭后静默，仅存活时按成功/取消/失败写回界面与提示。 */
+export function lanTempSendCompletionUiAction(closed: boolean, outcome: "ok" | "aborted" | "error"): {applyUi: boolean; showSuccess: boolean; showFailure: boolean; focusPin: boolean; renderProgress: boolean} {
+    const live = closed !== true;
+    const ok = live && outcome === "ok";
+    const failed = live && outcome === "error";
+    return {applyUi: live, showSuccess: ok, showFailure: failed, focusPin: failed, renderProgress: live};
+}
+
+/** 测试用：0.6.975 临时发送完成提示与进度写回门控（8 项）。 */
+export function lanTempSendCompletion0975ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const okAlive = lanTempSendCompletionUiAction(false, "ok");
+    const abortAlive = lanTempSendCompletionUiAction(false, "aborted");
+    const errAlive = lanTempSendCompletionUiAction(false, "error");
+    const okClosed = lanTempSendCompletionUiAction(true, "ok");
+    const abortClosed = lanTempSendCompletionUiAction(true, "aborted");
+    const errClosed = lanTempSendCompletionUiAction(true, "error");
+    const checks = [
+        {name: "存活发送成功允许UI写回", pass: okAlive.applyUi === true && okAlive.renderProgress === true},
+        {name: "存活发送成功仅提示成功且不聚焦PIN", pass: okAlive.showSuccess === true && okAlive.showFailure === false && okAlive.focusPin === false},
+        {name: "存活发送取消允许写回进度但不提示成功失败", pass: abortAlive.applyUi === true && abortAlive.renderProgress === true && abortAlive.showSuccess === false && abortAlive.showFailure === false},
+        {name: "存活发送失败提示失败并聚焦PIN", pass: errAlive.showFailure === true && errAlive.focusPin === true && errAlive.showSuccess === false},
+        {name: "关闭后发送成功静默且不写进度", pass: okClosed.applyUi === false && okClosed.showSuccess === false && okClosed.renderProgress === false},
+        {name: "关闭后发送取消静默且不写进度", pass: abortClosed.applyUi === false && abortClosed.renderProgress === false},
+        {name: "关闭后发送失败不提示不聚焦PIN", pass: errClosed.showFailure === false && errClosed.focusPin === false && errClosed.renderProgress === false},
+        {name: "关闭后所有结果均不再写回界面", pass: [okClosed, abortClosed, errClosed].every(a => a.applyUi === false && a.showSuccess === false && a.showFailure === false && a.focusPin === false)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.974 主临时传送弹窗设置保存门控：弹窗未关闭且当前无保存动作时才允许触发。 */
 export function lanTempMainSettingSaveGate(closed: boolean, busy: boolean): boolean {
     return lanTempMainAsyncUiApplies(closed) && busy !== true;
@@ -5350,6 +5379,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             renderSendProgress(true);
             renderTransfers();
         }, {immediate: isLanTempSendProgressKeyFrame});
+        let sendAborted = false;
         try {
             const opts = {
                 message: msgInput.value,
@@ -5397,29 +5427,34 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 const via = sendTarget.protocol === "localsend" ? ` · 第三方互传 v2${sendTarget.tls ? "（HTTPS）" : ""}` : "";
                 sendResult = `发送完成：${res.sentFiles.length} 个文件（${fmtSize(res.totalBytes)}）${skipped ? `，对方跳过 ${skipped} 个文件` : ""}${lanTempSendSymlinkSkipSuffix(res)}${via}${plugin.config?.lanTempCreateChecksums === true ? "，已随文件发送 SHA-256 校验和" : ""}`;
             }
-            showMessage(sendResult, 3500, "info");
+            if (lanTempSendCompletionUiAction(closed, "ok").showSuccess) showMessage(sendResult, 3500, "info");
         } catch (e) {
             const err = e as any;
             if (err?.name === "AbortError") {
+                sendAborted = true;
                 sendError = "已取消发送";
             } else {
                 sendError = `发送失败：${err?.message || err}`;
                 const rawMsg = String(err?.message || err || "");
-                if (err?.status === 401 || err?.status === 429 || err?.data?.pinRequired === true || rawMsg.includes("PIN")) {
+                const failure = lanTempSendCompletionUiAction(closed, "error");
+                if (failure.showFailure && (err?.status === 401 || err?.status === 429 || err?.data?.pinRequired === true || rawMsg.includes("PIN"))) {
                     if (selectedTarget) selectedTarget.pinRequired = true;
                     showPinError(err?.status === 429
                         ? "PIN 错误次数过多，请稍后再试"
                         : "接收 PIN 错误或未通过验证，请检查后重试");
                     syncPinHint();
-                    pinInput.focus();
+                    if (failure.focusPin) pinInput.focus();
                 }
             }
         } finally {
             closeLanTempConfirmDialog("cancelSend");
             busy = false;
             controller = null;
-            renderSendProgress(true);
-            renderTransfers(true);
+            const finish = lanTempSendCompletionUiAction(closed, sendAborted ? "aborted" : sendError ? "error" : "ok");
+            if (finish.renderProgress) {
+                renderSendProgress(true);
+                renderTransfers(true);
+            }
         }
         if (!sendError && plugin.config?.lanTempAutoFinish === true && !closed) {
             // 参考 LocalSend ProgressPage autoFinish：发送成功后显示 3 秒倒计时，可取消自动关闭

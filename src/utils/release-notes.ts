@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.975",
+        title: "主临时传送弹窗发送完成提示与进度写回门控",
+        body: [
+            "自审问题：临时收发主弹窗发送过程中关闭弹窗后，发送完成仍会弹出成功提示，发送失败仍会弹出 PIN 错误并聚焦输入框，finally 分支仍会重绘已销毁的发送进度与传输列表",
+            "实现：新增 lanTempSendCompletionUiAction，按弹窗存活状态与发送结果（成功/取消/失败）决定是否写回界面、提示成功或失败、聚焦 PIN 输入框与重绘进度；发送成功提示、PIN 错误反馈与 finally 重绘统一经过该门控，数据状态清理与确认对话框取消保持无条件执行",
+            "行为：弹窗存活时发送成功、取消、失败及 PIN 错误提示与既有行为一致，关闭后所有迟到的成功提示、错误提示、PIN 聚焦与进度重绘静默忽略，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTempSendCompletion0975ForTest 与对应 Hook（8 项：存活成功写回并仅提示成功且不聚焦 PIN、存活取消仅写回不提示、存活失败提示并聚焦 PIN、关闭后成功/取消/失败均静默且不写进度、关闭后失败不聚焦 PIN、关闭后所有结果均不写回），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.974",
         title: "主临时传送弹窗设置保存防重与失败回滚",
         body: [
