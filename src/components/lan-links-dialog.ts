@@ -2,7 +2,7 @@
 //
 // 交互刻意做轻:列表点一下即切换(记住选择),名称支持双击改名,
 // 自动命名开着时名字随地址变化,手动改名后固定在手动值。
-import {Dialog, showMessage} from "siyuan";
+import {Dialog, showMessage as siyuanShowMessage} from "siyuan";
 import {
     LanLink,
     LanLinkRole,
@@ -112,6 +112,54 @@ function renderCondForm(link: LanLink): string {
     </div>`;
 }
 
+/** 0.6.963：连接方式弹窗存活且已挂载时允许异步界面写回。 */
+export function lanLinksUiApplies(alive: boolean): boolean {
+    return alive === true;
+}
+
+/** 0.6.963：连接方式弹窗保存等异步操作后的提示仅在存活时显示。 */
+export function lanLinksFeedbackAction(alive: boolean, message: string, level: "info" | "error" = "info"): {applyUi: boolean; message: string | null; level: "info" | "error" | null} {
+    if (alive !== true) return {applyUi: false, message: null, level: null};
+    return {applyUi: true, message, level};
+}
+
+/** 0.6.963：复制连接串结果提示仅在弹窗存活时显示。 */
+export function lanLinksCopyFeedbackAction(alive: boolean, ok: boolean, detail = ""): {applyUi: boolean; message: string | null; level: "info" | "error" | null} {
+    if (alive !== true) return {applyUi: false, message: null, level: null};
+    return ok === true
+        ? {applyUi: true, message: "连接串已复制,粘到对端「导入」即可同组", level: "info"}
+        : {applyUi: true, message: `复制失败: ${detail}`, level: "error"};
+}
+
+/** 0.6.963：连接方式弹窗销毁清理与底层销毁仅在首次调用时执行。 */
+export function lanLinksDestroyAction(closed: boolean): {cleanup: boolean; destroy: boolean} {
+    const run = closed !== true;
+    return {cleanup: run, destroy: run};
+}
+
+/** 测试用：0.6.963 连接方式弹窗生命周期与保存/复制异步提示门控（8 项）。 */
+export function lanLinksDialogLifecycle0963ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const feedbackOk = lanLinksFeedbackAction(true, "已保存", "info");
+    const feedbackClosed = lanLinksFeedbackAction(false, "已保存", "error");
+    const copyOk = lanLinksCopyFeedbackAction(true, true);
+    const copyErr = lanLinksCopyFeedbackAction(true, false, "denied");
+    const copyClosedOk = lanLinksCopyFeedbackAction(false, true);
+    const copyClosedErr = lanLinksCopyFeedbackAction(false, false, "denied");
+    const firstDestroy = lanLinksDestroyAction(false);
+    const secondDestroy = lanLinksDestroyAction(true);
+    const checks = [
+        {name: "连接方式弹窗存活挂载时允许界面写回", pass: lanLinksUiApplies(true) === true && lanLinksUiApplies(false) === false},
+        {name: "连接方式弹窗关闭后渲染跳过", pass: lanLinksUiApplies(false) === false},
+        {name: "连接方式保存后存活提示保留级别与文本", pass: feedbackOk.applyUi === true && feedbackOk.message === "已保存" && feedbackOk.level === "info"},
+        {name: "连接方式保存后关闭静默", pass: feedbackClosed.applyUi === false && feedbackClosed.message === null && feedbackClosed.level === null},
+        {name: "连接方式复制成功存活提示信息", pass: copyOk.applyUi === true && copyOk.level === "info" && copyOk.message === "连接串已复制,粘到对端「导入」即可同组"},
+        {name: "连接方式复制失败存活提示错误", pass: copyErr.applyUi === true && copyErr.level === "error" && copyErr.message === "复制失败: denied"},
+        {name: "连接方式复制关闭后成功失败均静默", pass: copyClosedOk.applyUi === false && copyClosedOk.message === null && copyClosedErr.applyUi === false && copyClosedErr.message === null},
+        {name: "连接方式销毁清理幂等且仅首次销毁", pass: firstDestroy.cleanup === true && firstDestroy.destroy === true && secondDestroy.cleanup === false && secondDestroy.destroy === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
     const store = () => parseLanLinks(plugin.config?.lanLinks);
     const configTasks = (): any[] => {
@@ -185,9 +233,23 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
     const listEl = root.querySelector(".syfe-lanlinks__list") as HTMLElement;
     let editingCondId = "";
     let editingRateId = "";
+    let closed = false;
+    const alive = (): boolean => !closed && !!dialog.element?.isConnected;
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        const action = lanLinksDestroyAction(closed);
+        if (!action.cleanup) return;
+        closed = true;
+        if (action.destroy) originalDestroy();
+    };
+    const showMessage = (message: string, timeout = 2500, level: "info" | "error" = "info"): void => {
+        const feedback = lanLinksFeedbackAction(alive(), message, level);
+        if (feedback.applyUi && feedback.message !== null) siyuanShowMessage(feedback.message, timeout, feedback.level || "info");
+    };
     const field = (name: string): HTMLInputElement => root.querySelector(`[data-field="${name}"]`) as HTMLInputElement;
 
     const render = (): void => {
+        if (!lanLinksUiApplies(alive())) return;
         const current = store();
         const groups = groupLinks(current);
         if (!groups.length) {
@@ -267,6 +329,7 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
     };
 
     root.addEventListener("click", async (e: MouseEvent) => {
+        if (!lanLinksUiApplies(alive())) return;
         const el = e.target as HTMLElement;
         const btn = el.closest("button") as HTMLButtonElement | null;
         const action = btn?.dataset.action;
@@ -618,9 +681,11 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
             const text = buildLinkTicket(link);
             try {
                 await navigator.clipboard.writeText(text);
-                showMessage("连接串已复制,粘到对端「导入」即可同组", 3000, "info");
+                const feedback = lanLinksCopyFeedbackAction(alive(), true);
+                if (feedback.applyUi && feedback.message !== null) siyuanShowMessage(feedback.message, 3000, feedback.level || "info");
             } catch (err) {
-                showMessage(`复制失败: ${(err as Error)?.message || err}`, 3000, "error");
+                const feedback = lanLinksCopyFeedbackAction(alive(), false, String((err as Error)?.message || err));
+                if (feedback.applyUi && feedback.message !== null) siyuanShowMessage(feedback.message, 3000, feedback.level || "error");
             }
             return;
         }
@@ -639,6 +704,7 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
 
     // 双击名称改名:改为手动命名,空值则回到自动命名
     root.addEventListener("dblclick", async (e: MouseEvent) => {
+        if (!lanLinksUiApplies(alive())) return;
         const el = (e.target as HTMLElement).closest("[data-rename]") as HTMLElement | null;
         if (!el) return;
         const current = store();

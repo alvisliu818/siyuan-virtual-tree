@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.963",
+        title: "连接方式弹窗生命周期与保存复制异步提示门控",
+        body: [
+            "自审问题：连接方式弹窗未包装销毁，点击/双击处理与复制连接串包含异步保存和剪贴板等待，关闭后迟到的回调仍会重绘或弹提示",
+            "实现：新增 lanLinksUiApplies、lanLinksFeedbackAction、lanLinksCopyFeedbackAction 与 lanLinksDestroyAction；弹窗销毁幂等，渲染、点击/双击入口与保存后提示按存活挂载门控，复制连接串成功/失败提示仅存活时显示，关闭后异步保存仍完成但界面静默",
+            "行为：弹窗存活时新增/导入/改名/分组/允许网络/忽略目录/自动接受/引入者/不受信任/暂停/限速/条件/删除/复制连接串/网页互传等交互保持不变；关闭后不再更新界面或弹提示；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanLinksDialogLifecycle0963ForTest 与对应 Hook（8 项：存活挂载允许界面写回、关闭后渲染跳过、保存后存活提示保留级别与文本、保存后关闭静默、复制成功存活提示信息、复制失败存活提示错误、复制关闭后成功失败均静默、销毁清理幂等且仅首次销毁），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.962",
         title: "未同步中心生命周期与批量同步完成后重扫修复",
         body: [
