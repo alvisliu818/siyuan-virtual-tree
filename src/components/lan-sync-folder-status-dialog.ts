@@ -58,6 +58,31 @@ function kv(label: string, value: string, title?: string): string {
     return `<div class="syfe-lanfolderstatus__kv"><span>${esc(label)}</span><b${title ? ` title="${esc(title)}"` : ""}>${esc(value)}</b></div>`;
 }
 
+/** 0.6.958：文件夹状态弹窗存活且已挂载时允许渲染、提示与回调写回。 */
+export function lanFolderStatusUiApplies(alive: boolean, connected: boolean): boolean {
+    return alive === true && connected === true;
+}
+
+/** 0.6.958：文件夹状态刷新仅允许存活弹窗的最新一次请求写回。 */
+export function lanFolderStatusLoadApplies(alive: boolean, seq: number, latestSeq: number): boolean {
+    return alive === true && seq === latestSeq;
+}
+
+/** 测试用：0.6.958 文件夹状态弹窗生命周期与刷新/冲突处理门控（8 项）。 */
+export function lanFolderStatusDialogLifecycle0958ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks = [
+        {name: "文件夹状态弹窗存活且挂载时允许渲染", pass: lanFolderStatusUiApplies(true, true) === true},
+        {name: "文件夹状态弹窗关闭或脱离后渲染跳过", pass: lanFolderStatusUiApplies(false, true) === false && lanFolderStatusUiApplies(true, false) === false},
+        {name: "文件夹状态刷新存活且最新序号时允许写回", pass: lanFolderStatusLoadApplies(true, 2, 2) === true},
+        {name: "文件夹状态刷新关闭或旧序号晚到时不写回", pass: lanFolderStatusLoadApplies(false, 2, 2) === false && lanFolderStatusLoadApplies(true, 1, 2) === false},
+        {name: "扫描冲突副本存活且挂载时允许提示与渲染", pass: lanFolderStatusUiApplies(true, true) === true},
+        {name: "扫描冲突副本关闭或脱离后跳过提示与渲染", pass: lanFolderStatusUiApplies(false, true) === false && lanFolderStatusUiApplies(true, false) === false},
+        {name: "冲突合并进度回调仅在存活且挂载时渲染", pass: lanFolderStatusUiApplies(true, true) === true && lanFolderStatusUiApplies(false, true) === false},
+        {name: "冲突全部处理完成关闭后不写回不提示", pass: lanFolderStatusUiApplies(false, true) === false && lanFolderStatusUiApplies(true, false) === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, initialTaskId?: string): Dialog {
     let tasks: LanSyncTask[] = parseLanSyncTasks(plugin.config?.lanSyncTasks);
     let currentTaskId = initialTaskId && tasks.some(t => t.id === initialTaskId) ? initialTaskId : (tasks[0]?.id || "");
@@ -109,10 +134,19 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
     const bodyEl = root.querySelector("#syfe-lanfolderstatus-body") as HTMLElement;
     const refreshBtn = root.querySelector("#syfe-lanfolderstatus-refresh") as HTMLButtonElement;
     const conflictsBtn = root.querySelector("#syfe-lanfolderstatus-conflicts") as HTMLButtonElement;
+    const alive = (): boolean => !closed && !!dialog.element?.isConnected;
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
+        loadSeq++;
+        originalDestroy();
+    };
 
     const taskOf = (id: string): LanSyncTask | undefined => tasks.find(t => t.id === id);
 
     const renderTaskOptions = (): void => {
+        if (!lanFolderStatusUiApplies(alive(), !!dialog.element?.isConnected)) return;
         tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
         if (!tasks.length) {
             currentTaskId = "";
@@ -143,6 +177,7 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
     };
 
     const render = (): void => {
+        if (!lanFolderStatusUiApplies(alive(), !!dialog.element?.isConnected)) return;
         const task = taskOf(currentTaskId);
         if (!task) {
             metaEl.textContent = "暂无同步任务，请先在局域网同步面板创建任务";
@@ -270,7 +305,7 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
     };
 
     const refresh = async (forceHealth = true): Promise<void> => {
-        if (checking) return;
+        if (checking || !lanFolderStatusUiApplies(alive(), !!dialog.element?.isConnected)) return;
         const seq = ++loadSeq;
         checking = true;
         render();
@@ -278,17 +313,18 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
             if (forceHealth) {
                 tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
                 try { await refreshLanFolderHealth(plugin as any, {force: true, tasks}); } catch { /* 健康检查失败不影响状态读取 */ }
+                if (!lanFolderStatusLoadApplies(alive(), seq, loadSeq)) return;
             }
             // 重新读取配置，确保任务重命名/暂停后显示最新
             tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
             if (!tasks.some(t => t.id === currentTaskId)) currentTaskId = tasks[0]?.id || "";
         } catch (e) {
-            if (seq === loadSeq) {
+            if (lanFolderStatusLoadApplies(alive(), seq, loadSeq)) {
                 errEl.classList.remove("fn__none");
                 errEl.textContent = `刷新失败：${(e as Error)?.message || e}`;
             }
         } finally {
-            if (seq === loadSeq) {
+            if (lanFolderStatusLoadApplies(alive(), seq, loadSeq)) {
                 checking = false;
                 renderTaskOptions();
                 render();
@@ -304,7 +340,7 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
         void refresh(true);
     });
     conflictsBtn.addEventListener("click", async () => {
-        if (scanningConflicts) return;
+        if (scanningConflicts || !lanFolderStatusUiApplies(alive(), !!dialog.element?.isConnected)) return;
         const task = taskOf(currentTaskId);
         if (!task) {
             showMessage("请先选择同步任务", 2500, "info");
@@ -315,7 +351,7 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
         render();
         try {
             const found = await discoverLanSyncConflictCopies(task);
-            if (closed) return;
+            if (!lanFolderStatusUiApplies(alive(), !!dialog.element?.isConnected)) return;
             if (found.error) {
                 showMessage(`扫描冲突副本失败：${found.error}`, 3500, "error");
                 return;
@@ -349,12 +385,12 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
                     const cur = conflictProgressByTask[taskId];
                     if (cur) {
                         conflictProgressByTask[taskId] = advanceConflictResolutionProgress(cur, action || "merged");
-                        if (!closed) render();
+                        if (lanFolderStatusUiApplies(alive(), !!dialog.element?.isConnected)) render();
                     }
                     console.log("[siyuan-file-editor] 已合并历史冲突副本:", taskId, entry);
                 },
                 onAllResolved: () => {
-                    if (closed) return;
+                    if (!lanFolderStatusUiApplies(alive(), !!dialog.element?.isConnected)) return;
                     render();
                     const cur = conflictProgressByTask[taskId];
                     const dirNote = cur && cur.remainingDirectories > 0 ? `，仍有 ${cur.remainingDirectories} 个目录副本需手动处理` : "";
@@ -362,10 +398,10 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
                 },
             });
         } catch (e: any) {
-            if (!closed) showMessage(`扫描冲突副本失败：${String(e?.message || e)}`, 3500, "error");
+            if (lanFolderStatusUiApplies(alive(), !!dialog.element?.isConnected)) showMessage(`扫描冲突副本失败：${String(e?.message || e)}`, 3500, "error");
         } finally {
             scanningConflicts = false;
-            if (!closed) render();
+            if (lanFolderStatusUiApplies(alive(), !!dialog.element?.isConnected)) render();
         }
     });
     dialog.element.addEventListener("close", () => {

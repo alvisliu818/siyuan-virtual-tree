@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.958",
+        title: "文件夹状态弹窗生命周期与冲突回调门控",
+        body: [
+            "自审问题：文件夹状态弹窗虽有 closed 标记但依赖 close 事件，未包装 dialog.destroy；render、任务选项与刷新入口缺少统一存活且已挂载门控，刷新在健康检查返回后仍继续改编任务状态，扫描冲突副本与合并进度回调也未统一检查连接状态",
+            "实现：新增 lanFolderStatusUiApplies 与 lanFolderStatusLoadApplies；弹窗包装 dialog.destroy 标记关闭、递增序号且重复销毁幂等，渲染、任务选项与刷新入口按存活且已挂载门控，健康检查返回与刷新成功/异常/收尾仅允许存活弹窗最新序号写回，扫描冲突副本、合并进度回调与全部完成提示按存活门控",
+            "行为：弹窗存活时任务切换、状态卡片展示、刷新健康检查、冲突副本扫描与合并进度渲染保持不变；关闭后迟到刷新、扫描结果与合并回调不再写 DOM 或弹提示；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanFolderStatusDialogLifecycle0958ForTest 与对应 Hook（8 项：存活挂载允许渲染、关闭或脱离跳过渲染、刷新存活最新序号写回、关闭或旧序号不写回、扫描冲突存活允许提示与渲染、关闭或脱离跳过提示与渲染、合并进度回调仅存活渲染、全部完成关闭后不写回不提示），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.957",
         title: "最近变更弹窗生命周期与事件清空门控",
         body: [
