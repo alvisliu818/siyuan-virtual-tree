@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.855",
+        title: "局域网同步冲突处理进度与文件夹状态联动",
+        body: [
+            "自审问题：0.6.853/0.6.854 的「处理冲突副本…」会话处理完副本后只在控制台记录，文件夹状态窗口仍显示上次同步快照的冲突副本数，用户无法判断本次扫描发现了多少、本次已处理多少、还剩多少；冲突合并对话框的文本保存若删除副本失败却仍标记为已合并并回调，导致无法重试删除，文本与非文本结果状态不一致",
+            "实现：sync-conflict-merge 新增 ConflictResolutionProgress、createConflictResolutionProgress、advanceConflictResolutionProgress、formatConflictResolutionProgress 与 conflictCopyStatusText（目录副本不可自动处理始终计入剩余，文件副本达到上限后不再累计动作）；冲突合并对话框 onResolved 增加 action（merged/keep-local/take-copy）参数，文本合并写入后删副本失败改为保持未解决并提示可重试，resolved 文案统一为「已处理并清理副本」；文件夹状态窗口按任务记录本次扫描与处理进度，本机文件卡片冲突副本行显示实时剩余、快照计数、扫描发现与已处理数量并用 tooltip 列出合并文本/保留原文件/覆盖原文件/目录副本明细，状态数据集新增 conflictCopies/conflictCopiesLive/conflictCopiesScanTotal/conflictResolvedThisSession/conflictResolutionProgress，全部可自动处理项完成时提示仍有目录副本需手动处理",
+            "测试与范围：新增 lanSyncConflictProgress0855ForTest 与 lanSyncConflictProgress0855ForTestHook（8 项：文件/目录副本计数、合并/保留/覆盖动作累计、文件副本上限保护、进度与状态行格式化、无进度/空输入与非法计数），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.854",
         title: "局域网同步非文本冲突副本处理与二进制合并IO",
         body: [

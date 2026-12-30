@@ -14,6 +14,7 @@ import {
     type ConflictCopyPair,
     type ConflictMergeChoice,
     type ConflictMergeModel,
+    type ConflictResolutionAction,
 } from "../utils/sync-conflict-merge";
 
 export interface SyncConflictMergeDialogOptions {
@@ -23,7 +24,7 @@ export interface SyncConflictMergeDialogOptions {
     io?: LanSyncConflictMergeIo;
     /** 可选：标记为目录副本的冲突条目（格式同 entries，目录副本不提供逐块/二进制覆盖，仅提示手动处理） */
     directoryEntries?: string[];
-    onResolved?: (entry: string, originalPath: string, copyPath: string) => void;
+    onResolved?: (entry: string, originalPath: string, copyPath: string, action?: ConflictResolutionAction) => void;
     onAllResolved?: () => void;
 }
 
@@ -211,7 +212,7 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
             return;
         }
         if (s.status === "resolved") {
-            renderEmpty("该冲突已合并并清理副本。");
+            renderEmpty("该冲突已处理并清理副本。");
             return;
         }
         const model = s.model;
@@ -317,7 +318,7 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
                 else await removeFile(s.copyPath);
                 s.binaryBusy = false;
                 s.status = "resolved";
-                opts.onResolved?.(s.pair.raw, s.originalPath, s.copyPath);
+                opts.onResolved?.(s.pair.raw, s.originalPath, s.copyPath, action);
                 showMessage(action === "take-copy"
                     ? `已用冲突副本覆盖原文件并清理副本：${s.pair.originalRel}`
                     : `已保留原文件并删除冲突副本：${s.pair.originalRel}`, 3000, "info");
@@ -401,10 +402,12 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
                     if (io) await io.remove(s.pair.copyRel);
                     else await removeFile(s.copyPath);
                 } catch (e) {
-                    showMessage(`原文件已保存，但删除冲突副本失败：${(e as Error)?.message || e}`, 5000, "error");
+                    saveBtn.disabled = false;
+                    showMessage(`合并结果已写入原文件，但删除冲突副本失败：${(e as Error)?.message || e}`, 5000, "error");
+                    return;
                 }
                 s.status = "resolved";
-                opts.onResolved?.(s.pair.raw, s.originalPath, s.copyPath);
+                opts.onResolved?.(s.pair.raw, s.originalPath, s.copyPath, "merged");
                 showMessage(`已合并：${s.pair.originalRel}`, 3000, "info");
                 const next = states.findIndex((x, i) => i > selected && x.status !== "resolved");
                 const fallback = states.findIndex(x => x.status !== "resolved");

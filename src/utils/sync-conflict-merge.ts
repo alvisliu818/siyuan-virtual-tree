@@ -49,6 +49,74 @@ export function isConflictMergeTextPath(path: string): boolean {
     return MERGE_TEXT_EXT_RE.test(clean);
 }
 
+/** 冲突处理动作：逐块合并文本、保留原文件并删除副本、用副本覆盖原文件。 */
+export type ConflictResolutionAction = "merged" | "keep-local" | "take-copy";
+
+/** 一次「处理冲突副本」会话的进度：目录副本不可自动处理，始终计为剩余。 */
+export interface ConflictResolutionProgress {
+    totalPairs: number;
+    filePairs: number;
+    directoryPairs: number;
+    resolvedPairs: number;
+    remainingPairs: number;
+    remainingDirectories: number;
+    merged: number;
+    keptLocal: number;
+    tookCopy: number;
+}
+
+export function createConflictResolutionProgress(pairs?: Array<{kind?: string}> | null): ConflictResolutionProgress {
+    const list = Array.isArray(pairs) ? pairs : [];
+    const totalPairs = list.length;
+    const directoryPairs = list.filter(p => p && p.kind === "directory").length;
+    const filePairs = Math.max(0, totalPairs - directoryPairs);
+    return {
+        totalPairs,
+        filePairs,
+        directoryPairs,
+        resolvedPairs: 0,
+        remainingPairs: totalPairs,
+        remainingDirectories: directoryPairs,
+        merged: 0,
+        keptLocal: 0,
+        tookCopy: 0,
+    };
+}
+
+export function advanceConflictResolutionProgress(
+    progress: ConflictResolutionProgress | null | undefined,
+    action: ConflictResolutionAction,
+): ConflictResolutionProgress {
+    if (!progress) return createConflictResolutionProgress([]);
+    if (progress.resolvedPairs >= progress.filePairs) return {...progress};
+    const next: ConflictResolutionProgress = {...progress, resolvedPairs: progress.resolvedPairs + 1};
+    next.remainingPairs = Math.max(0, next.totalPairs - next.resolvedPairs);
+    if (action === "keep-local") next.keptLocal += 1;
+    else if (action === "take-copy") next.tookCopy += 1;
+    else next.merged += 1;
+    return next;
+}
+
+export function formatConflictResolutionProgress(progress: ConflictResolutionProgress | null | undefined): string {
+    if (!progress) return "";
+    const parts = [`冲突副本剩余 ${progress.remainingPairs}/${progress.totalPairs} 个`];
+    if (progress.resolvedPairs > 0) {
+        parts.push(`本次已处理 ${progress.resolvedPairs} 个：合并文本 ${progress.merged} 个、保留原文件 ${progress.keptLocal} 个、副本覆盖原文件 ${progress.tookCopy} 个`);
+    }
+    if (progress.remainingDirectories > 0) {
+        parts.push(`目录副本 ${progress.remainingDirectories} 个需手动处理`);
+    }
+    return parts.join("；");
+}
+
+/** 文件夹状态「冲突副本」一行的显示文本：无会话进度时显示快照计数，有进度时显示实时剩余与快照/扫描对比。 */
+export function conflictCopyStatusText(snapshotCount: number, progress?: ConflictResolutionProgress | null): string {
+    const snap = Math.max(0, Math.floor(Number(snapshotCount) || 0));
+    if (!progress) return `${snap} 个`;
+    const remain = Math.max(0, progress.remainingPairs);
+    return `${remain} 个（快照 ${snap} 个，本次扫描发现 ${progress.totalPairs} 个，已处理 ${progress.resolvedPairs} 个）`;
+}
+
 /** 把两段文本拆成「相同上下文 / 可选择的变更块」；行数超过上限时保守返回 truncated。 */
 export function buildConflictMergeModel(
     localText: string,

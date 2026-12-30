@@ -30,6 +30,12 @@ import {isDesktopSyncIgnoredPath, DEFAULT_SYNC_IGNORE_PATH, effectiveSyncExclude
 import {resolveTaskSyncScope, syncScopeFilter} from "../utils/sync-scope";
 import {compileSyncPathPatterns, isSyncPathIncludedByWhitelist, isSyncPathExcludedByPatterns, isSyncFolderKeptByWhitelist, isSyncFolderExcludedByPatterns} from "../utils/sync-path-filter";
 import {isKernelPath, joinPath, basename, dirname} from "../utils/path";
+import {
+    advanceConflictResolutionProgress,
+    conflictCopyStatusText,
+    createConflictResolutionProgress,
+    formatConflictResolutionProgress,
+} from "../utils/sync-conflict-merge";
 import {isSharedStoragePath, normalizeSharedStorageVPath, sharedStorageParent} from "../utils/shared-storage-path";
 import {
     sharedListDir,
@@ -11537,6 +11543,72 @@ export async function lanSyncConflictBinaryIo0854ForTest(): Promise<{ok: boolean
             roundText === "第一行\nSecond\r\n" && f3.calls.some(c => c === "writeBytes:note.md")
             && missingErr === "ENOENT:missing.bin",
             {roundText, missingErr});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.855 自检：冲突副本处理进度（文件/目录副本计数、动作累计、状态行格式化）。 */
+export function lanSyncConflictProgress0855ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const pairs = [
+            {kind: "file", originalRel: "a.md", copyRel: "a（冲突副本 1）.md"},
+            {kind: "file", originalRel: "b.bin", copyRel: "b（冲突副本 1）.bin"},
+            {kind: "directory", originalRel: "dir", copyRel: "dir（冲突副本 1）"},
+        ];
+        const p0 = createConflictResolutionProgress(pairs);
+        add("create_progress_counts_files_and_directories",
+            p0.totalPairs === 3 && p0.filePairs === 2 && p0.directoryPairs === 1
+            && p0.resolvedPairs === 0 && p0.remainingPairs === 3 && p0.remainingDirectories === 1
+            && p0.merged === 0 && p0.keptLocal === 0 && p0.tookCopy === 0, p0);
+
+        const p1 = advanceConflictResolutionProgress(p0, "merged");
+        add("advance_merged_decrements_remaining",
+            p1.resolvedPairs === 1 && p1.remainingPairs === 2 && p1.merged === 1
+            && p1.keptLocal === 0 && p1.tookCopy === 0 && p0.resolvedPairs === 0, p1);
+
+        const p2 = advanceConflictResolutionProgress(p1, "keep-local");
+        const pT = advanceConflictResolutionProgress(p1, "take-copy");
+        add("advance_keep_local_and_take_copy",
+            p2.resolvedPairs === 2 && p2.remainingPairs === 1 && p2.merged === 1 && p2.keptLocal === 1 && p2.tookCopy === 0
+            && pT.resolvedPairs === 2 && pT.remainingPairs === 1 && pT.merged === 1 && pT.tookCopy === 1 && pT.keptLocal === 0,
+            {p2, pT});
+
+        const p3 = advanceConflictResolutionProgress(p2, "take-copy");
+        const p4 = advanceConflictResolutionProgress(pT, "keep-local");
+        add("advance_stops_at_file_pairs_limit",
+            p3.resolvedPairs === 2 && p3.tookCopy === 0 && p3.remainingPairs === 1
+            && p4.resolvedPairs === 2 && p4.keptLocal === 0 && p4.remainingDirectories === 1,
+            {p3, p4});
+
+        const fmt = formatConflictResolutionProgress(p2);
+        add("format_progress_lists_actions_and_dirs",
+            fmt.includes("剩余 1/3 个") && fmt.includes("本次已处理 2 个")
+            && fmt.includes("合并文本 1 个") && fmt.includes("保留原文件 1 个")
+            && fmt.includes("副本覆盖原文件 0 个") && fmt.includes("目录副本 1 个需手动处理"), fmt);
+
+        add("conflict_status_text_without_progress",
+            conflictCopyStatusText(5) === "5 个" && conflictCopyStatusText(-2) === "0 个"
+            && conflictCopyStatusText(Number.NaN) === "0 个",
+            {five: conflictCopyStatusText(5), neg: conflictCopyStatusText(-2), nan: conflictCopyStatusText(Number.NaN)});
+
+        const txt = conflictCopyStatusText(5, p2);
+        add("conflict_status_text_with_progress",
+            txt === "1 个（快照 5 个，本次扫描发现 3 个，已处理 2 个）", txt);
+
+        const empty = createConflictResolutionProgress(null as any);
+        const emptyNext = advanceConflictResolutionProgress(null as any, "merged");
+        add("progress_empty_or_invalid_input",
+            empty.totalPairs === 0 && empty.filePairs === 0 && empty.directoryPairs === 0
+            && empty.remainingPairs === 0 && empty.resolvedPairs === 0 && emptyNext.resolvedPairs === 0
+            && formatConflictResolutionProgress(empty).includes("剩余 0/0 个")
+            && conflictCopyStatusText(2, empty).includes("本次扫描发现 0 个"),
+            {empty, emptyNext});
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }

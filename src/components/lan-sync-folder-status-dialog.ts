@@ -16,7 +16,14 @@ import {
     type LanFolderStatusSnapshot,
 } from "../api/lan-sync-folder-status";
 import {getLanFolderHealth, lanFolderHealthLabel, refreshLanFolderHealth} from "../api/lan-sync-health";
-import {isConflictMergeTextPath} from "../utils/sync-conflict-merge";
+import {
+    advanceConflictResolutionProgress,
+    conflictCopyStatusText,
+    createConflictResolutionProgress,
+    formatConflictResolutionProgress,
+    isConflictMergeTextPath,
+    type ConflictResolutionProgress,
+} from "../utils/sync-conflict-merge";
 import {deviceLocalRoot} from "../utils/sync-root";
 import {openSyncConflictMergeDialog} from "./sync-conflict-merge-dialog";
 import {attachDialogHost} from "../tabs/dialog-host-tab";
@@ -58,6 +65,7 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
     let scanningConflicts = false;
     let closed = false;
     let loadSeq = 0;
+    const conflictProgressByTask: Record<string, ConflictResolutionProgress> = {};
 
     const content = `
         <div class="syfe-lanfolderstatus">
@@ -179,11 +187,12 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
             kv("其中删除", `${v.needDeletes} 项`),
             kv("已同步", `${v.inSyncFiles} 个 / ${formatLanFolderStatusBytes(v.inSyncBytes)}`),
         ].join("");
+        const conflictProgress = conflictProgressByTask[task.id] || null;
         const localDiffers = lanFolderStatusLocalDiffers(v);
         const localLines = [
             kv("文件数", `${v.localFiles} 个`),
             kv("总大小", formatLanFolderStatusBytes(v.localBytes)),
-            kv("冲突副本", `${v.conflictCopies || 0} 个`),
+            kv("冲突副本", conflictCopyStatusText(v.conflictCopies || 0, conflictProgress), conflictProgress ? formatConflictResolutionProgress(conflictProgress) : undefined),
             kv("与全局对比", localDiffers ? `不一致（全局 ${v.globalFiles} 个 / ${formatLanFolderStatusBytes(v.globalBytes)}）` : "一致"),
             kv("目录", directionLabel(v.direction)),
             kv("本端路径", v.localRoot || "—", v.localRoot),
@@ -252,6 +261,11 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
             ignoreRuleCount: v.ignoreRuleCount,
             pullErrors: v.pullErrors,
             watchError: v.watchError,
+            conflictCopies: v.conflictCopies || 0,
+            conflictCopiesLive: conflictProgress ? conflictProgress.remainingPairs : (v.conflictCopies || 0),
+            conflictCopiesScanTotal: conflictProgress ? conflictProgress.totalPairs : null,
+            conflictResolvedThisSession: conflictProgress ? conflictProgress.resolvedPairs : 0,
+            conflictResolutionProgress: conflictProgress,
         });
     };
 
@@ -307,6 +321,8 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
                 return;
             }
             if (!found.pairs.length) {
+                conflictProgressByTask[taskId] = createConflictResolutionProgress([]);
+                render();
                 showMessage(`任务「${task.name || task.id}」的本机同步目录中未发现历史冲突副本`, 3000, "info");
                 return;
             }
@@ -322,13 +338,27 @@ export function openLanFolderStatusDialog(plugin: LanFolderStatusDialogPlugin, i
                 (otherCount > 0 ? `、非文本文件 ${otherCount} 个（可用副本覆盖或保留原文件并删除副本）` : "") +
                 (dirCount > 0 ? `、目录副本 ${dirCount} 个（需手动处理副本目录）` : "");
             showMessage(summary, 4500, "info");
+            conflictProgressByTask[taskId] = createConflictResolutionProgress(found.pairs);
+            render();
             openSyncConflictMergeDialog({
                 localRoot: deviceLocalRoot(task),
                 entries: found.entries,
                 directoryEntries: found.pairs.filter(p => p.kind === "directory").map(p => `${p.originalRel} → ${p.copyRel}`),
                 io: ioRes.io,
-                onResolved: (entry) => {
+                onResolved: (entry, _originalPath, _copyPath, action) => {
+                    const cur = conflictProgressByTask[taskId];
+                    if (cur) {
+                        conflictProgressByTask[taskId] = advanceConflictResolutionProgress(cur, action || "merged");
+                        if (!closed) render();
+                    }
                     console.log("[siyuan-file-editor] 已合并历史冲突副本:", taskId, entry);
+                },
+                onAllResolved: () => {
+                    if (closed) return;
+                    render();
+                    const cur = conflictProgressByTask[taskId];
+                    const dirNote = cur && cur.remainingDirectories > 0 ? `，仍有 ${cur.remainingDirectories} 个目录副本需手动处理` : "";
+                    showMessage(`任务「${task.name || task.id}」可自动处理的历史冲突副本已全部处理完成${dirNote}`, 4500, "info");
                 },
             });
         } catch (e: any) {
