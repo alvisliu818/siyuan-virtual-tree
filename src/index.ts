@@ -464,7 +464,7 @@ import {
 } from "./utils/lan-links";
 import {lanDetailLogAsync0700ForTest} from "./utils/lan-detail-log";
 import {lanTransferScanAsync0701ForTest, lanTransferWatchProgress0704ForTest} from "./api/lan-transfer-watch";
-import {openLanSyncEventsDialog} from "./components/lan-sync-events-dialog";
+import {lanEventsDialogLifecycle0950ForTest, openLanSyncEventsDialog} from "./components/lan-sync-events-dialog";
 import {lanDiagDialogLifecycle0947ForTest, openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-dialog";
 import {lanPendingDismissUi0629ForTest, openLanSyncPendingDialog} from "./components/lan-sync-pending-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
@@ -16137,6 +16137,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.949 同步记录与差异快照弹窗生命周期及加载竞态门控。 */
     async lanHistoryDialogLifecycle0949ForTestHook(): Promise<any> {
         const h = lanHistoryDialogLifecycle0949ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.950 实时事件/系统日志弹窗生命周期与异步写回门控。 */
+    async lanEventsDialogLifecycle0950ForTestHook(): Promise<any> {
+        const h = lanEventsDialogLifecycle0950ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

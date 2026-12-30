@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.950",
+        title: "实时事件弹窗生命周期与异步写回门控",
+        body: [
+            "自审问题：局域网实时事件与系统日志弹窗虽在销毁时取消订阅与渲染定时器，但缺少显式关闭标记，复制日志的异步结果、清空确认回调与延迟渲染在关闭后仍可能弹出提示或写入已移除界面",
+            "实现：新增 lanEventsAsyncUiApplies、lanEventsCopyAction 与 lanEventsClearUiAction；弹窗包装 dialog.destroy 设置关闭标记并取消订阅/定时器，render 与延迟渲染先判断存活，复制日志/事件的成功失败提示与清空确认后的重绘、状态更新、提示仅在弹窗存活时执行",
+            "行为：弹窗关闭后迟到的复制提示、清空确认提示与延迟重绘均静默；清空系统日志/实时事件的数据清理仍正常执行；弹窗存活时原有事件订阅、筛选、模式切换、复制与导出 log.txt 流程保持不变；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanEventsDialogLifecycle0950ForTest 与对应 Hook（8 项：存活允许异步 UI 写回、关闭后跳过异步 UI 写回、存活复制成功提示、存活复制失败提示、关闭后复制成功静默、关闭后复制失败静默、清空确认存活写回、清空确认关闭后不写回），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.949",
         title: "同步记录与差异快照弹窗生命周期门控",
         body: [

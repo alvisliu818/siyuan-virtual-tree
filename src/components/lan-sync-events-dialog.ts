@@ -70,12 +70,48 @@ function downloadTextFile(name: string, text: string): void {
 
 export type LanLogViewMode = "events" | "system";
 
+/** 0.6.950：实时事件/系统日志弹窗异步 UI 写回仅在存活时执行。 */
+export function lanEventsAsyncUiApplies(alive: boolean): boolean {
+    return alive === true;
+}
+
+/** 0.6.950：实时事件/系统日志弹窗复制结果仅在存活时显示对应提示。 */
+export function lanEventsCopyAction(alive: boolean, ok: boolean): {showOk: boolean; showError: boolean} {
+    const live = alive === true;
+    return {showOk: live && ok === true, showError: live && ok !== true};
+}
+
+/** 0.6.950：清空确认完成后仅存活弹窗写回界面。 */
+export function lanEventsClearUiAction(alive: boolean): {applyUi: boolean} {
+    return {applyUi: alive === true};
+}
+
+/** 测试用：0.6.950 实时事件/系统日志弹窗生命周期与异步写回门控（8 项）。 */
+export function lanEventsDialogLifecycle0950ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const okAlive = lanEventsCopyAction(true, true);
+    const failAlive = lanEventsCopyAction(true, false);
+    const okClosed = lanEventsCopyAction(false, true);
+    const failClosed = lanEventsCopyAction(false, false);
+    const checks = [
+        {name: "实时事件弹窗存活时允许异步 UI 写回", pass: lanEventsAsyncUiApplies(true) === true},
+        {name: "实时事件弹窗关闭后跳过异步 UI 写回", pass: lanEventsAsyncUiApplies(false) === false},
+        {name: "实时事件弹窗存活时复制成功提示成功", pass: okAlive.showOk === true && okAlive.showError === false},
+        {name: "实时事件弹窗存活时复制失败提示错误", pass: failAlive.showOk === false && failAlive.showError === true},
+        {name: "实时事件弹窗关闭后复制成功提示静默", pass: okClosed.showOk === false && okClosed.showError === false},
+        {name: "实时事件弹窗关闭后复制失败提示静默", pass: failClosed.showOk === false && failClosed.showError === false},
+        {name: "清空确认在弹窗存活时写回界面", pass: lanEventsClearUiAction(true).applyUi === true},
+        {name: "清空确认在弹窗关闭后不写回界面", pass: lanEventsClearUiAction(false).applyUi === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function openLanSyncEventsDialog(plugin?: any, initialMode: LanLogViewMode = "events"): Dialog {
     let mode: LanLogViewMode = initialMode === "system" ? "system" : "events";
     let all: LanSyncEvent[] = [];
     let filter = "";
     let levelFilter: "" | LanSystemLogLevel = "";
     let renderTimer: ReturnType<typeof setTimeout> | null = null;
+    let closed = false;
 
     const dialog = new Dialog({
         title: "局域网实时事件与系统日志",
@@ -132,6 +168,7 @@ export function openLanSyncEventsDialog(plugin?: any, initialMode: LanLogViewMod
     const copyBtn = q("#syfe-lanevents-copy");
     const exportBtn = q("#syfe-lanevents-export");
     viewSelect.value = mode;
+    const alive = (): boolean => !closed && dialog.element.isConnected;
 
     const visibleEvents = (): LanSyncEvent[] => {
         const needle = filter.trim().toLowerCase();
@@ -164,6 +201,7 @@ export function openLanSyncEventsDialog(plugin?: any, initialMode: LanLogViewMod
     };
 
     const render = (): void => {
+        if (!lanEventsAsyncUiApplies(alive())) return;
         if (mode === "system") {
             const list = visibleLogs();
             const total = getLanSystemLogCount();
@@ -221,9 +259,11 @@ export function openLanSyncEventsDialog(plugin?: any, initialMode: LanLogViewMod
     };
 
     const scheduleRender = (): void => {
+        if (!lanEventsAsyncUiApplies(alive())) return;
         if (renderTimer) return;
         renderTimer = setTimeout(() => {
             renderTimer = null;
+            if (!lanEventsAsyncUiApplies(alive())) return;
             all = listLanSyncEvents(500);
             render();
         }, 200);
@@ -274,7 +314,9 @@ export function openLanSyncEventsDialog(plugin?: any, initialMode: LanLogViewMod
                 return;
             }
             void copyText(formatLanSystemLogTxt(list)).then(ok => {
-                showMessage(ok ? "系统日志已复制" : "复制失败，请手动选择文本", 3000, ok ? "info" : "error");
+                const action = lanEventsCopyAction(alive(), ok);
+                if (action.showOk) showMessage("系统日志已复制", 3000, "info");
+                else if (action.showError) showMessage("复制失败，请手动选择文本", 3000, "error");
             });
             return;
         }
@@ -284,7 +326,9 @@ export function openLanSyncEventsDialog(plugin?: any, initialMode: LanLogViewMod
             return;
         }
         void copyText(formatLanSyncEvents(list)).then(ok => {
-            showMessage(ok ? "事件已复制" : "复制失败，请手动选择文本", 3000, ok ? "info" : "error");
+            const action = lanEventsCopyAction(alive(), ok);
+            if (action.showOk) showMessage("事件已复制", 3000, "info");
+            else if (action.showError) showMessage("复制失败，请手动选择文本", 3000, "error");
         });
     });
 
@@ -303,6 +347,7 @@ export function openLanSyncEventsDialog(plugin?: any, initialMode: LanLogViewMod
         if (mode === "system") {
             confirm("清空系统日志", "清空当前内存中的全部局域网系统日志？", () => {
                 clearLanSystemLogs();
+                if (!lanEventsClearUiAction(alive()).applyUi) return;
                 render();
                 statusEl.textContent = "已加载 0 条系统日志";
                 showMessage("系统日志已清空", 2500, "info");
@@ -311,6 +356,7 @@ export function openLanSyncEventsDialog(plugin?: any, initialMode: LanLogViewMod
         }
         confirm("清空实时事件", "清空当前内存中的全部局域网同步事件？", () => {
             clearLanSyncEvents();
+            if (!lanEventsClearUiAction(alive()).applyUi) return;
             all = [];
             render();
             statusEl.textContent = "已加载 0 条";
@@ -322,8 +368,13 @@ export function openLanSyncEventsDialog(plugin?: any, initialMode: LanLogViewMod
 
     const destroy = dialog.destroy.bind(dialog);
     dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
         unsubscribe();
-        if (renderTimer) clearTimeout(renderTimer);
+        if (renderTimer) {
+            clearTimeout(renderTimer);
+            renderTimer = null;
+        }
         destroy();
     };
 
