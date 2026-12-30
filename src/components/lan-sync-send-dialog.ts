@@ -221,10 +221,16 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
                     <div class="syfe-lansend__msg">${esc(p.message)}${p.bytesTotal ? ` · ${pct}%` : ""}</div>`;
             });
             const sent = result.sent.slice(0, 30);
-            resultEl.innerHTML = `<div class="syfe-lansend__ok">已发送 ${result.sent.length} 个文件${result.skipped.length ? `，跳过 ${result.skipped.length} 个` : ""}</div>
-                <div class="syfe-lansend__sent">${sent.map(p => `<div title="${esc(p)}">${esc(p)}</div>`).join("")}${result.sent.length > sent.length ? `<div>… 共 ${result.sent.length} 个</div>` : ""}</div>
+            const folderList = Array.isArray(result.folders) ? result.folders : [];
+            const folderCount = folderList.length;
+            const shownFolders = folderList.slice(0, 30);
+            const summary = folderCount
+                ? `已发送 ${result.sent.length} 个文件、新建 ${folderCount} 个文件夹`
+                : `已发送 ${result.sent.length} 个文件`;
+            resultEl.innerHTML = `<div class="syfe-lansend__ok">${summary}${result.skipped.length ? `，跳过 ${result.skipped.length} 个` : ""}</div>
+                <div class="syfe-lansend__sent">${sent.map(p => `<div title="${esc(p)}">${esc(p)}</div>`).join("")}${result.sent.length > sent.length ? `<div>… 共 ${result.sent.length} 个</div>` : ""}${shownFolders.map(p => `<div title="${esc(p)}">${esc(p)}/</div>`).join("")}${folderCount > shownFolders.length ? `<div>… 共 ${folderCount} 个文件夹</div>` : ""}</div>
                 ${result.skipped.length ? `<div class="syfe-lansend__skipped">${result.skipped.slice(0, 10).map(s => `<div>${esc(s)}</div>`).join("")}${result.skipped.length > 10 ? `<div>… 共 ${result.skipped.length} 个</div>` : ""}</div>` : ""}`;
-            showMessage(`发送完成:${result.sent.length} 个文件`, 4000, "info");
+            showMessage(folderCount ? `发送完成:${result.sent.length} 个文件、${folderCount} 个文件夹` : `发送完成:${result.sent.length} 个文件`, 4000, "info");
         } catch (e) {
             const msg = String((e as Error)?.message || e);
             resultEl.innerHTML = `<div class="syfe-lansend__err">发送失败:${esc(msg)}</div>`;

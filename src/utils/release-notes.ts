@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.885",
+        title: "局域网主动发送支持空文件夹与空子目录",
+        body: [
+            "自审问题：主动发送扫描只收集文件，空文件夹或只包含空子目录的文件夹会直接报「没有可发送的文件(空文件夹暂不支持)」；非空文件夹里的空子目录也会丢失，而参考 Syncthing 的文件树同步保留目录结构、LocalSend 也支持空文件夹发送",
+            "实现：walkLanSendFiles 增加可选 outDirs 收集可读目录（读取失败的目录不进入目录清单），新增导出 planLanSendDirTargets 规划目标文件夹路径（清理重复斜杠与 .、跳过 ../ 穿越、按 Windows 目标清理非法文件夹名、去重并保持父目录在前）；服务端新增 /api/lan-sync/mkdir POST（复用原生路径父级防符号链接与根内校验、ensureParentDirsAsync、mkdir 幂等、已存在非目录报错），设备隧道新增 mkdir op（桌面原生/内核/共享存储后端分别落盘）；客户端 lanMkdir 统一走 HTTP 或隧道；lanSendLocalPath 在选定不重名的顶层文件夹前缀后先批量新建空目录（失败记入 skipped 不阻断其余目录），空文件夹发送不再报错，结果新增 folders 字段并在发送对话框展示新建文件夹数量与路径",
+            "测试与范围：新增 lanSyncSendEmptyDirs0885ForTest 与 lanSyncSendEmptyDirs0885ForTestHook（8 项：收集空/嵌套目录、排除不可读目录、根不可读不产生目录、空源文件夹建顶层目录、嵌套目录父先子后、拒绝目录穿越、清理斜杠去重且无前缀、Windows 非法目录名清理），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.884",
         title: "局域网主动发送探测对端路径存在性避免空目录撞名与清单失败覆盖",
         body: [

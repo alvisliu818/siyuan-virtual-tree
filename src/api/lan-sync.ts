@@ -77,7 +77,7 @@ import {setLanDiscoveryAdvertise, isLanOrLocalHost, isLanIpLiteral, normalizeLan
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest} from "./lan-sync-pending";
 import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
-import {readDir, readBinaryFile, removeFile} from "./file";
+import {readDir, readBinaryFile, removeFile, mkdir as createKernelDir} from "./file";
 import {localHttp} from "./search-service";
 import {cleanupStaleLanTempArtifacts, closeLanHttpServerNow, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempTlsMinVersion, lanTempWebShareEnabled, resetLanTempState, sanitizeLanTempRelPath, withLocalSendErrorMessage} from "./lan-sync-temp";
 import {DirEntry} from "../types";
@@ -13255,6 +13255,77 @@ export async function lanSyncSendPathExists0884ForTest(): Promise<{ok: boolean; 
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.885 自检：主动发送空文件夹/空子目录的目录收集、目标规划与 Windows 文件名清理。 */
+export async function lanSyncSendEmptyDirs0885ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const norm = (p: string): string => String(p || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    try {
+        const tree: Record<string, any[]> = {
+            "/root": [
+                {name: "a.txt", isDir: false, size: 5, updated: "1700000000"},
+                {name: "sub", isDir: true, size: 0, updated: "1700000000"},
+                {name: "empty", isDir: true, size: 0, updated: "1700000000"},
+                {name: "locked", isDir: true, size: 0, updated: "1700000000"},
+                {name: "deep", isDir: true, size: 0, updated: "1700000000"},
+            ],
+            "/root/sub": [{name: "b.md", isDir: false, size: 7, updated: "1700000000"}],
+            "/root/empty": [],
+            "/root/deep": [{name: "nested", isDir: true, size: 0, updated: "1700000000"}],
+            "/root/deep/nested": [],
+        };
+        const reader = async (p: string): Promise<DirEntry[]> => {
+            const k = norm(p);
+            if (k === "/root/locked") throw new Error("EACCES permission denied");
+            return (tree[k] || []) as any;
+        };
+        const out: Array<{rel: string; path: string; size: number; mtimeMs: number}> = [];
+        const dirs: string[] = [];
+        const errs: Array<{rel: string; reason: string}> = [];
+        await walkLanSendFiles("/root", "", out, undefined, (rel, reason) => errs.push({rel, reason}), reader, dirs);
+        add("walk_collects_empty_and_nested_directories",
+            ["empty", "sub", "deep", "deep/nested"].every(d => dirs.includes(d)) && out.length === 2);
+        add("walk_excludes_unreadable_directory_from_dirs",
+            !dirs.includes("locked") && errs.length === 1 && errs[0].rel === "locked");
+
+        const badDirs: string[] = [];
+        const badErrs: Array<{rel: string; reason: string}> = [];
+        await walkLanSendFiles("/root", "", [], undefined, (rel, reason) => badErrs.push({rel, reason}), async () => { throw new Error("EIO"); }, badDirs);
+        add("walk_unreadable_root_produces_no_dirs",
+            badDirs.length === 0 && badErrs.length === 1 && badErrs[0].rel === ".");
+
+        {
+            const plan = planLanSendDirTargets("base", [], false);
+            add("plan_empty_source_folder_creates_base_dir", plan.targets.join(",") === "base" && plan.errors.length === 0);
+        }
+        {
+            const plan = planLanSendDirTargets("base", ["empty", "sub", "sub/empty2"], false);
+            add("plan_nested_dirs_preserve_parent_order",
+                plan.targets.join(",") === "base,base/empty,base/sub,base/sub/empty2" && plan.errors.length === 0);
+        }
+        {
+            const plan = planLanSendDirTargets("base", ["../evil", "ok"], false);
+            add("plan_rejects_directory_traversal",
+                plan.targets.join(",") === "base,base/ok" && plan.errors.length === 1 && plan.errors[0].rel === "../evil");
+        }
+        {
+            const plan = planLanSendDirTargets("", ["d1/", "d2//n", "d1", "/d2/n"], false);
+            add("plan_cleans_slashes_and_dedupes_without_prefix",
+                plan.targets.join(",") === "d1,d2/n" && plan.errors.length === 0);
+        }
+        {
+            const plan = planLanSendDirTargets("base", ["bad:name", "good"], true);
+            add("plan_windows_sanitizes_illegal_directory_names",
+                plan.targets.length === 3 && plan.targets.every(t => !t.includes(":")) && plan.targets.some(t => t.startsWith("base/bad_name")));
+        }
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
@@ -15287,6 +15358,36 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             });
         } catch (e) {
             json(res, lanSyncBodyErrorStatus(e, 500), {error: String((e as Error)?.message || e)});
+        }
+        return;
+    }
+    if (pathname === "/api/lan-sync/mkdir" && req.method === "POST") {
+        try {
+            const body = await readJsonBody(req, res);
+            if (await tryAgentRoute("mkdir", String(body.rootId || ""), {rel: String(body.path || "")})) return;
+            const abs = await findRoot(String(body.rootId || ""));
+            const rel = String(body.path || "");
+            if (!abs || !rel || lanSyncRelHasTraversal(rel)) {
+                json(res, 400, {error: "参数无效"});
+                return;
+            }
+            const nreq = reqNode();
+            const f = nreq("fs");
+            const pathMod = nreq("path");
+            const full = pathMod.join(abs, rel);
+            await lanSyncGuardNativePathParentsAsync(abs, rel, f, pathMod);
+            await lanSyncAssertNativePathWithinRootAsync(abs, full, rel, f, pathMod);
+            await ensureParentDirsAsync(f, pathMod, full);
+            try {
+                await f.promises.mkdir(full, {recursive: true});
+            } catch (e: any) {
+                if (String(e?.code || "") !== "EEXIST") throw e;
+            }
+            const st = await f.promises.lstat(full);
+            if (st.isSymbolicLink() || !st.isDirectory()) throw new Error("目标已存在且不是文件夹");
+            json(res, 200, {ok: true, isDir: true});
+        } catch (e) {
+            json(res, 409, {error: String((e as Error)?.message || e)});
         }
         return;
     }
@@ -18274,6 +18375,8 @@ export interface LanSendResult {
     sent: string[];
     skipped: string[];
     totalBytes: number;
+    /** 0.6.885：对端新建的文件夹路径（含空文件夹与空子目录）。 */
+    folders: string[];
 }
 
 const SEND_CHUNK_BYTES = 4 * 1024 * 1024;
@@ -18395,7 +18498,7 @@ export function lanSendFileMtimeMs(entry: any, fallbackNow = Date.now()): number
     return Number.isFinite(fallbackNow) && fallbackNow > 0 ? Math.floor(fallbackNow) : 0;
 }
 
-/** 0.6.883：递归收集待发送文件。单个子目录读取失败只记录错误并继续其他目录，不中断整次发送。 */
+/** 0.6.885：递归收集待发送文件与文件夹。单个子目录读取失败只记录错误并继续其他目录，不中断整次发送；读取失败的目录不会进入 outDirs。 */
 export async function walkLanSendFiles(
     dir: string,
     relPrefix: string,
@@ -18403,25 +18506,62 @@ export async function walkLanSendFiles(
     onScan?: (count: number) => void,
     onError?: (rel: string, reason: string) => void,
     reader: (dir: string) => Promise<DirEntry[]> = readDir,
+    outDirs?: string[],
 ): Promise<void> {
-    let entries: DirEntry[];
-    try {
-        entries = await reader(dir);
-    } catch (e: any) {
-        onError?.(relPrefix || ".", String((e as Error)?.message || e || "目录无法读取"));
-        return;
-    }
-    for (const e of entries || []) {
-        if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
-        const childPath = joinPath(dir, e.name);
-        const childRel = cleanSendRel(relPrefix ? `${relPrefix}/${e.name}` : e.name);
-        if (e.isDir) {
-            await walkLanSendFiles(childPath, childRel, out, onScan, onError, reader);
-        } else {
-            out.push({rel: childRel, path: childPath, size: Number(e.size) || 0, mtimeMs: lanSendFileMtimeMs(e)});
-            onScan?.(out.length);
+    const walk = async (curDir: string, curRelPrefix: string): Promise<boolean> => {
+        let entries: DirEntry[];
+        try {
+            entries = await reader(curDir);
+        } catch (e: any) {
+            onError?.(curRelPrefix || ".", String((e as Error)?.message || e || "目录无法读取"));
+            return false;
         }
+        for (const e of entries || []) {
+            if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
+            const childPath = joinPath(curDir, e.name);
+            const childRel = cleanSendRel(curRelPrefix ? `${curRelPrefix}/${e.name}` : e.name);
+            if (e.isDir) {
+                const ok = await walk(childPath, childRel);
+                if (ok) outDirs?.push(childRel);
+            } else {
+                out.push({rel: childRel, path: childPath, size: Number(e.size) || 0, mtimeMs: lanSendFileMtimeMs(e)});
+                onScan?.(out.length);
+            }
+        }
+        return true;
+    };
+    await walk(dir, relPrefix);
+}
+
+/** 0.6.885：计算空文件夹/子目录在对端的目标路径；非法路径或 Windows 无法转换的目录记录错误并跳过。 */
+export function planLanSendDirTargets(prefix: string, dirs: string[], targetWindows = false): {targets: string[]; errors: Array<{rel: string; reason: string}>} {
+    const targets: string[] = [];
+    const errors: Array<{rel: string; reason: string}> = [];
+    const seen = new Set<string>();
+    const normSegs = (s: any): string => String(s || "").replace(/\\/g, "/").split("/").filter(seg => seg && seg !== ".").join("/");
+    const cleanPrefix = normSegs(prefix);
+    const roots = [""].concat(Array.isArray(dirs) ? dirs : []);
+    for (const raw of roots) {
+        const d = normSegs(raw);
+        let rel = cleanSendRel(cleanPrefix ? (d ? `${cleanPrefix}/${d}` : cleanPrefix) : d);
+        if (!rel) continue;
+        if (lanSendRelHasTraversal(rel)) {
+            errors.push({rel: d || ".", reason: "路径非法"});
+            continue;
+        }
+        if (targetWindows) {
+            try {
+                rel = sanitizeLanSendTargetRel(rel, true);
+            } catch (e: any) {
+                errors.push({rel: d || ".", reason: `目标路径无法转换为 Windows 合法文件夹名(${(e as Error)?.message || e})`});
+                continue;
+            }
+        }
+        if (!rel || seen.has(rel)) continue;
+        seen.add(rel);
+        targets.push(rel);
     }
+    return {targets, errors};
 }
 
 /** 0.6.884：解析对端 /api/lan-sync/stat 的存在性探测结果。true=已存在（文件或目录），false=确认不存在，null=旧对端/无法确认。 */
@@ -18470,6 +18610,16 @@ export async function resolveLanSendFreeCandidate(
     throw new Error("同名路径过多,无法生成发送副本名");
 }
 
+/** 0.6.885：在对端共享根新建一个相对路径文件夹（空文件夹发送用；已存在且为目录视为成功）。 */
+async function lanMkdir(task: LanSyncTask, rel: string): Promise<void> {
+    const agent = localAgentFor(task);
+    if (agent) {
+        await forwardToAgent(agent, {op: "mkdir", rootId: task.remoteRootId, rel});
+        return;
+    }
+    await remoteJson(task, "/api/lan-sync/mkdir", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel}), 60000, {data: true});
+}
+
 /** 主动把一个本地文件/文件夹发送到对端共享根;同名默认保留副本。 */
 export async function lanSendLocalPath(
     target: LanSendTarget,
@@ -18486,6 +18636,7 @@ export async function lanSendLocalPath(
 
     onProgress?.({message: "正在扫描本地文件…", current: 0, total: 0, bytesDone: 0, bytesTotal: 0});
     const files: Array<{rel: string; path: string; size: number; mtimeMs: number}> = [];
+    const dirs: string[] = [];
     const scanErrors: string[] = [];
     if (kind === "file") {
         const parent = dirname(src);
@@ -18496,9 +18647,9 @@ export async function lanSendLocalPath(
             onProgress?.({message: `正在扫描本地文件… ${n} 个`, current: 0, total: 0, bytesDone: 0, bytesTotal: 0});
         }, (rel, reason) => {
             scanErrors.push(`${rel === "." ? "根目录" : rel}: 目录无法读取(${reason})`);
-        });
+        }, undefined, dirs);
     }
-    if (!files.length) {
+    if (!files.length && (kind !== "dir" || (scanErrors.length && !dirs.length))) {
         if (scanErrors.length) throw new Error(`没有可发送的文件: ${scanErrors[0]}`);
         throw new Error("没有可发送的文件(空文件夹暂不支持)");
     }
@@ -18540,7 +18691,29 @@ export async function lanSendLocalPath(
     const totalBytes = files.reduce((n, f) => n + Math.max(0, f.size), 0);
     let bytesDone = 0;
     const sent: string[] = [];
+    const folders: string[] = [];
     const skipped: string[] = [...scanErrors];
+
+    if (kind === "dir") {
+        const plan = planLanSendDirTargets(prefix, dirs, targetWindows);
+        for (const err of plan.errors) skipped.push(`${err.rel}: ${err.reason}`);
+        for (let di = 0; di < plan.targets.length; di++) {
+            const dirRel = plan.targets[di];
+            onProgress?.({
+                message: `新建文件夹 ${di + 1}/${plan.targets.length}: ${dirRel}`,
+                current: 0,
+                total: 0,
+                bytesDone: 0,
+                bytesTotal: totalBytes,
+            });
+            try {
+                await lanMkdir(task, dirRel);
+                folders.push(dirRel);
+            } catch (e) {
+                skipped.push(`${dirRel}: 新建文件夹失败(${(e as Error)?.message || e})`);
+            }
+        }
+    }
 
     for (let i = 0; i < files.length; i++) {
         const f = files[i];
@@ -18630,8 +18803,8 @@ export async function lanSendLocalPath(
             skipped.push(`${f.rel}: ${(e as Error)?.message || e}`);
         }
     }
-    if (!sent.length) throw new Error(`发送失败: ${skipped[0] || "没有文件发送成功"}`);
-    return {sent, skipped, totalBytes: bytesDone};
+    if (!sent.length && !folders.length) throw new Error(`发送失败: ${skipped[0] || "没有文件发送成功"}`);
+    return {sent, skipped, totalBytes: bytesDone, folders};
 }
 
 // ===== 本地文件访问(双后端) =====
@@ -18923,6 +19096,8 @@ interface SyncFs {
     remove?(root: string, rel: string): Promise<void>;
     /** 重命名本机文件(参考 Syncthing rename shortcut；不覆盖已有目标) */
     rename?(root: string, fromRel: string, toRel: string): Promise<void>;
+    /** 新建空文件夹/子目录（主动发送空文件夹；已存在时幂等成功） */
+    mkdir?(root: string, rel: string): Promise<void>;
     /**
      * 直接用字节写文件(内核后端:直接建 Blob,省掉 base64 那一份额外内存)。
      * 手机接收大文件时全靠它:100MB 的文件走 base64 会多出 ~133MB 字符串,
@@ -20223,6 +20398,17 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             throw new Error(`rename ${fromRel} → ${toRel} → ${(e as Error)?.message || e}`);
         }
     }
+    if (op === "mkdir") {
+        const dirRel = String(args?.rel ?? "");
+        if (!isValidSyncRelPath(dirRel)) throw new Error("参数无效");
+        if (!localFs.mkdir) throw new Error("当前设备不支持新建文件夹");
+        try {
+            await localFs.mkdir(root, dirRel);
+            return {ok: true, isDir: true};
+        } catch (e) {
+            throw new Error(`mkdir ${dirRel} → ${(e as Error)?.message || e}`);
+        }
+    }
     let rel = "";
     if (op === "list") {
         try {
@@ -21232,6 +21418,11 @@ const kernelSyncFs: SyncFs = {
         }
         await deleteToTrash(full, isDir, {forcePluginTrash: true});
     },
+    async mkdir(root: string, rel: string): Promise<void> {
+        const full = joinPath(root, rel);
+        await createKernelDir(full);
+        ensuredKernelDirs.add(full.replace(/\/+$/, ""));
+    },
     async rename(root: string, fromRel: string, toRel: string): Promise<void> {
         if (fromRel === toRel) return;
         await kernelEnsureDirs(root, toRel);
@@ -21267,6 +21458,10 @@ function sharedPartRelPath(rel: string, total: number, mtimeMs: number): string 
 }
 
 const sharedSyncFs: SyncFs = {
+    async mkdir(root: string, rel: string): Promise<void> {
+        await sharedEnsureParentDirs(root, rel);
+        try { await sharedMkdir(joinPath(root, rel)); } catch { /* 已存在 */ }
+    },
     async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>, onScan?: (dir: string, files: number) => void, opts?: SyncScanOptions): Promise<Record<string, FileMeta>> {
         throwIfLanScanAborted(opts?.signal);
         try {
