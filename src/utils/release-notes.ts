@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.962",
+        title: "未同步中心生命周期与批量同步完成后重扫修复",
+        body: [
+            "自审问题：未同步中心弹窗未包装销毁，关闭后扫描进度、同步进度、扫描完成提示与批量结果仍会写界面；批量同步结束时在 busy=true 内调用 scan() 被自身拦截，完成后不会重新扫描刷新列表",
+            "实现：新增 lanUnsyncedUiApplies、lanUnsyncedProgressAction、lanUnsyncedScanCompletionAction、lanUnsyncedRunFeedbackAction、lanUnsyncedDestroyAction 与 lanUnsyncedPostRunRescanAction；弹窗销毁幂等，渲染/进度/同步回调/结果提示按存活挂载门控，扫描仍完整更新缓存；批量同步先释放 busy 并在弹窗存活时重新扫描",
+            "行为：弹窗存活时扫描、筛选、搜索、勾选、批量处理与同步选中交互保持不变；关闭后后台继续完成扫描缓存与同步数据操作但不写界面不提示；批量同步完成后列表会按最新状态重新扫描刷新；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanUnsyncedDialogLifecycle0962ForTest 与对应 Hook（8 项：存活挂载允许异步写回、关闭后扫描完成不写界面不提示、扫描完成始终更新缓存且存活提示正确、进度回调仅存活更新、存活同步失败提示错误、存活跳过与完成分别提示、关闭后同步结果静默、销毁幂等且完成后仅存活重扫），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.961",
         title: "文件索引弹窗生命周期与加载复制异步门控",
         body: [

@@ -57,6 +57,74 @@ interface CacheEntry {
     errors: string[];
 }
 
+/** 0.6.962：未同步中心弹窗存活且已挂载时允许异步 UI 写回。 */
+export function lanUnsyncedUiApplies(alive: boolean): boolean {
+    return alive === true;
+}
+
+/** 0.6.962：扫描进度仅存活弹窗更新状态栏。 */
+export function lanUnsyncedProgressAction(alive: boolean, text: string): {applyUi: boolean; text: string | null} {
+    const applyUi = alive === true;
+    return {applyUi, text: applyUi ? text : null};
+}
+
+/** 0.6.962：扫描完成始终更新缓存，但关闭后不写界面也不弹提示。 */
+export function lanUnsyncedScanCompletionAction(alive: boolean, count: number): {updateCache: boolean; applyUi: boolean; message: string | null} {
+    const applyUi = alive === true;
+    return {updateCache: true, applyUi, message: applyUi ? `扫描完成:${count} 项待处理` : null};
+}
+
+/** 0.6.962：批量同步结果提示按存活状态与失败/跳过/完成分类。 */
+export function lanUnsyncedRunFeedbackAction(
+    alive: boolean,
+    errorsDuringRun: string[],
+    strategy: string | undefined,
+    sentTotal: number,
+    pulledTotal: number,
+): {applyUi: boolean; message: string | null; level: "info" | "error" | null} {
+    if (alive !== true) return {applyUi: false, message: null, level: null};
+    if (errorsDuringRun.length) return {applyUi: true, message: `部分任务同步失败:${errorsDuringRun[0]}`, level: "error"};
+    if (strategy === "skip") return {applyUi: true, message: "已跳过所选文件，未改动任何内容", level: "info"};
+    return {applyUi: true, message: `同步完成:推送 ${sentTotal} · 拉取 ${pulledTotal}`, level: "info"};
+}
+
+/** 0.6.962：未同步中心销毁清理与底层销毁仅在首次调用时执行。 */
+export function lanUnsyncedDestroyAction(closed: boolean): {cleanup: boolean; destroy: boolean} {
+    const run = closed !== true;
+    return {cleanup: run, destroy: run};
+}
+
+/** 0.6.962：批量同步完成后仅在弹窗仍存活且执行完成时重新扫描。 */
+export function lanUnsyncedPostRunRescanAction(alive: boolean, completed: boolean): boolean {
+    return alive === true && completed === true;
+}
+
+/** 测试用：0.6.962 未同步中心生命周期、扫描/同步进度与完成后重扫门控（8 项）。 */
+export function lanUnsyncedDialogLifecycle0962ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const progressOk = lanUnsyncedProgressAction(true, "正在扫描");
+    const progressClosed = lanUnsyncedProgressAction(false, "正在扫描");
+    const scanOk = lanUnsyncedScanCompletionAction(true, 3);
+    const scanClosed = lanUnsyncedScanCompletionAction(false, 3);
+    const errFeedback = lanUnsyncedRunFeedbackAction(true, ["任务A 失败"], undefined, 0, 0);
+    const skipFeedback = lanUnsyncedRunFeedbackAction(true, [], "skip", 0, 0);
+    const doneFeedback = lanUnsyncedRunFeedbackAction(true, [], undefined, 2, 1);
+    const closedErr = lanUnsyncedRunFeedbackAction(false, ["任务A 失败"], undefined, 0, 0);
+    const closedDone = lanUnsyncedRunFeedbackAction(false, [], undefined, 2, 1);
+    const firstDestroy = lanUnsyncedDestroyAction(false);
+    const secondDestroy = lanUnsyncedDestroyAction(true);
+    const checks = [
+        {name: "未同步中心存活挂载时允许异步写回", pass: lanUnsyncedUiApplies(true) === true && lanUnsyncedUiApplies(false) === false},
+        {name: "未同步中心关闭后扫描完成不写界面不提示", pass: scanClosed.applyUi === false && scanClosed.message === null},
+        {name: "未同步中心扫描完成始终更新缓存且存活提示正确", pass: scanOk.updateCache === true && scanClosed.updateCache === true && scanOk.applyUi === true && scanOk.message === "扫描完成:3 项待处理"},
+        {name: "未同步中心进度回调仅存活时更新状态", pass: progressOk.applyUi === true && progressOk.text === "正在扫描" && progressClosed.applyUi === false && progressClosed.text === null},
+        {name: "未同步中心存活同步失败提示错误", pass: errFeedback.applyUi === true && errFeedback.level === "error" && errFeedback.message === "部分任务同步失败:任务A 失败"},
+        {name: "未同步中心存活跳过与完成分别提示", pass: skipFeedback.applyUi === true && skipFeedback.level === "info" && skipFeedback.message === "已跳过所选文件，未改动任何内容" && doneFeedback.applyUi === true && doneFeedback.message === "同步完成:推送 2 · 拉取 1"},
+        {name: "未同步中心关闭后同步结果静默", pass: closedErr.applyUi === false && closedErr.message === null && closedDone.applyUi === false && closedDone.message === null},
+        {name: "未同步中心销毁幂等且完成后仅存活重扫", pass: firstDestroy.cleanup === true && firstDestroy.destroy === true && secondDestroy.cleanup === false && secondDestroy.destroy === false && lanUnsyncedPostRunRescanAction(true, true) === true && lanUnsyncedPostRunRescanAction(false, true) === false && lanUnsyncedPostRunRescanAction(true, false) === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 const cacheByPlugin = new WeakMap<object, CacheEntry>();
 
 export function openLanUnsyncedDialog(
@@ -74,6 +142,7 @@ export function openLanUnsyncedDialog(
     let filter: "all" | "upload" | "download" | "conflict" | "delete" | "skip" = "all";
     let keyword = "";
     let busy = false;
+    let closed = false;
     const selected = new Set<string>();
     const keyOf = (it: UnsyncedItem): string => `${it.engine}\u0000${it.taskId}\u0000${it.path}`;
     const taskLabel = (it: UnsyncedItem): string => `${it.engine === "od" ? "OneDrive" : "局域网"} · ${it.taskName}`;
@@ -134,6 +203,18 @@ export function openLanUnsyncedDialog(
     const strategyEl = q<HTMLSelectElement>("#syfe-unsynced-strategy");
     const applyBtn = q<HTMLButtonElement>("#syfe-unsynced-apply");
     type BatchStrategy = "keepLocal" | "keepRemote" | "keepBoth" | "skip";
+    const alive = (): boolean => !closed && !!dialog.element?.isConnected;
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        const action = lanUnsyncedDestroyAction(closed);
+        if (!action.cleanup) return;
+        closed = true;
+        if (action.destroy) originalDestroy();
+    };
+    const showProgress = (text: string): void => {
+        const progress = lanUnsyncedProgressAction(alive(), text);
+        if (progress.applyUi && progress.text !== null) statusEl.innerHTML = `<span>${progress.text}</span>`;
+    };
 
     const matchFilter = (it: UnsyncedItem): boolean => {
         if (keyword && !`${it.taskName} ${it.path}`.toLowerCase().includes(keyword.toLowerCase())) return false;
@@ -148,6 +229,7 @@ export function openLanUnsyncedDialog(
     const visibleItems = (): UnsyncedItem[] => items.filter(matchFilter);
 
     const render = (): void => {
+        if (!lanUnsyncedUiApplies(alive())) return;
         const list = visibleItems();
         const counts = {
             total: items.length,
@@ -194,12 +276,13 @@ export function openLanUnsyncedDialog(
     };
 
     const scan = async (): Promise<void> => {
-        if (busy) return;
+        if (busy || !lanUnsyncedUiApplies(alive())) return;
         const total = lanTasks.length + odTasks.length;
         if (!total) {
             showMessage("还没有同步任务", 2500, "info");
             return;
         }
+        const progressAlive = (): boolean => lanUnsyncedUiApplies(alive());
         busy = true;
         items = [];
         errors = [];
@@ -209,14 +292,15 @@ export function openLanUnsyncedDialog(
         let index = 0;
         for (const t of lanTasks) {
             index++;
-            statusEl.innerHTML = `<span>正在扫描 ${index}/${total}: ${esc(t.name || t.id)}</span>`;
+            showProgress(`正在扫描 ${index}/${total}: ${esc(t.name || t.id)}`);
             if (isLanTaskRunning(t.id)) {
                 errors.push(`${t.name || t.id}: 任务正在运行，已跳过`);
                 continue;
             }
             try {
                 const report = await previewLanSync(plugin, t, msg => {
-                    statusEl.innerHTML = `<span>正在扫描 ${index}/${total}: ${esc(t.name || t.id)} · ${esc(msg)}</span>`;
+                    if (!progressAlive()) return;
+                    showProgress(`正在扫描 ${index}/${total}: ${esc(t.name || t.id)} · ${esc(msg)}`);
                 });
                 for (const p of report.plan) {
                     collected.push({
@@ -238,7 +322,7 @@ export function openLanUnsyncedDialog(
         // 预览一次要几分钟且容易把渲染进程卡死。直接读最近一次完整计划快照。
         for (const t of odTasks) {
             index++;
-            statusEl.innerHTML = `<span>读取 OneDrive 计划 ${index}/${total}: ${esc(t.name || t.id)}</span>`;
+            showProgress(`读取 OneDrive 计划 ${index}/${total}: ${esc(t.name || t.id)}`);
             if (isOdTaskRunning(t.id)) {
                 errors.push(`${t.name || t.id}: OneDrive 任务正在运行，已跳过`);
                 continue;
@@ -269,9 +353,10 @@ export function openLanUnsyncedDialog(
         items = collected;
         const entry = {at: Date.now(), items, errors};
         cacheByPlugin.set(plugin, entry);
+        const completion = lanUnsyncedScanCompletionAction(alive(), items.length);
         busy = false;
-        render();
-        showMessage(`扫描完成:${items.length} 项待处理`, 3500, "info");
+        if (completion.applyUi) render();
+        if (completion.message) showMessage(completion.message, 3500, "info");
     };
 
     const openTask = (taskId: string, engine: "lan" | "od"): void => {
@@ -295,6 +380,7 @@ export function openLanUnsyncedDialog(
         const errorsDuringRun: string[] = [];
         let sentTotal = 0;
         let pulledTotal = 0;
+        let completed = false;
         try {
             for (const group of groups.values()) {
                 const {engine, taskId, paths} = group;
@@ -308,10 +394,11 @@ export function openLanUnsyncedDialog(
                         if (!paths.has(it.path)) choices[it.path] = "skip";
                         else if (strategy) choices[it.path] = strategy;
                     }
-                    statusEl.innerHTML = `<span>正在同步局域网: ${esc(task.name || task.id)}</span>`;
+                    showProgress(`正在同步局域网: ${esc(task.name || task.id)}`);
                     try {
                         const report = await runLanSync(plugin, task, false, msg => {
-                            statusEl.innerHTML = `<span>正在同步局域网: ${esc(task.name || task.id)} · ${esc(msg)}</span>`;
+                            if (!lanUnsyncedUiApplies(alive())) return;
+                            showProgress(`正在同步局域网: ${esc(task.name || task.id)} · ${esc(msg)}`);
                         }, {choices, trigger: "unsynced"});
                         sentTotal += report.pushed.length;
                         pulledTotal += report.pulled.length;
@@ -328,12 +415,13 @@ export function openLanUnsyncedDialog(
                 }
                 const task = odTasks.find(t => t.id === taskId);
                 if (!task) continue;
-                statusEl.innerHTML = `<span>正在同步 OneDrive: ${esc(task.name || task.id)}</span>`;
+                showProgress(`正在同步 OneDrive: ${esc(task.name || task.id)}`);
                 try {
                     const odChoices: Record<string, SyncPlanChoice> = {};
                     if (strategy) for (const p of paths) odChoices[p] = strategy;
                     const report = await runOdSyncTask(plugin as any, task, false, msg => {
-                        statusEl.innerHTML = `<span>正在同步 OneDrive: ${esc(task.name || task.id)} · ${esc(msg)}</span>`;
+                        if (!lanUnsyncedUiApplies(alive())) return;
+                        showProgress(`正在同步 OneDrive: ${esc(task.name || task.id)} · ${esc(msg)}`);
                     }, {onlyPaths: Array.from(paths), ...(strategy ? {choices: odChoices} : {})});
                     sentTotal += report.pushed.length;
                     pulledTotal += report.pulled.length;
@@ -349,20 +437,18 @@ export function openLanUnsyncedDialog(
                     errorsDuringRun.push(`${task.name || task.id}: ${(e as Error)?.message || e}`);
                 }
             }
-            if (errorsDuringRun.length) {
-                errors = [...errors, ...errorsDuringRun];
-                showMessage(`部分任务同步失败:${errorsDuringRun[0]}`, 6000, "error");
-            } else if (strategy === "skip") {
-                showMessage("已跳过所选文件，未改动任何内容", 3500, "info");
-            } else {
-                showMessage(`同步完成:推送 ${sentTotal} · 拉取 ${pulledTotal}`, 4500, "info");
+            const feedback = lanUnsyncedRunFeedbackAction(alive(), errorsDuringRun, strategy, sentTotal, pulledTotal);
+            if (feedback.applyUi) {
+                if (errorsDuringRun.length) errors = [...errors, ...errorsDuringRun];
+                if (feedback.message) showMessage(feedback.message, feedback.level === "error" ? 6000 : strategy === "skip" ? 3500 : 4500, feedback.level || "info");
+                selected.clear();
             }
-            selected.clear();
-            await scan();
+            completed = true;
         } finally {
             busy = false;
-            render();
+            if (lanUnsyncedUiApplies(alive())) render();
         }
+        if (lanUnsyncedPostRunRescanAction(alive(), completed)) await scan();
     };
 
     filterEl.addEventListener("change", () => {

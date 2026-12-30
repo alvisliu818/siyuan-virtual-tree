@@ -444,7 +444,7 @@ import {lanRecentDialogLifecycle0957ForTest} from "./components/lan-sync-recent-
 import {lanFolderStatusDialogLifecycle0958ForTest} from "./components/lan-sync-folder-status-dialog";
 import {lanFailedDialogLifecycle0959ForTest} from "./components/lan-sync-failed-dialog";
 import {lanHistoryDialogLifecycle0949ForTest, openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
-import {openLanUnsyncedDialog} from "./components/lan-sync-unsynced-dialog";
+import {openLanUnsyncedDialog, lanUnsyncedDialogLifecycle0962ForTest} from "./components/lan-sync-unsynced-dialog";
 import {lanIgnoredDialogLifecycle0951ForTest, openLanIgnoredDeletesDialog} from "./components/lan-sync-ignored-deletes-dialog";
 import {openLanLinksDialog} from "./components/lan-links-dialog";
 import {
@@ -16215,6 +16215,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.961 文件索引弹窗生命周期与加载/复制异步门控。 */
     async lanFileIndexDialogLifecycle0961ForTestHook(): Promise<any> {
         const h = lanFileIndexDialogLifecycle0961ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.962 未同步中心生命周期、扫描/同步进度与完成后重扫门控。 */
+    async lanUnsyncedDialogLifecycle0962ForTestHook(): Promise<any> {
+        const h = lanUnsyncedDialogLifecycle0962ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
