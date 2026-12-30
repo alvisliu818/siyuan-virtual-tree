@@ -32,6 +32,7 @@ import {compileSyncPathPatterns, isSyncPathIncludedByWhitelist, isSyncPathExclud
 import {isKernelPath, joinPath, basename, dirname} from "../utils/path";
 import {
     advanceConflictResolutionProgress,
+    buildConflictMergeModel,
     conflictCopyStatusText,
     conflictListMatchesFilter,
     conflictMergeChoiceStats,
@@ -42,6 +43,7 @@ import {
     formatConflictListCounts,
     formatConflictMergeChoiceStats,
     formatConflictResolutionProgress,
+    mergeConflictModel,
 } from "../utils/sync-conflict-merge";
 import {isSharedStoragePath, normalizeSharedStorageVPath, sharedStorageParent} from "../utils/shared-storage-path";
 import {
@@ -11839,6 +11841,73 @@ export function lanSyncConflictChoiceStats0858ForTest(): {ok: boolean; checks: A
         add("stats_same_hunk_choices_ignored",
             sSameChoiceIgnored.changes === 2 && sSameChoiceIgnored.localSelected === 2 && sSameChoiceIgnored.remoteSelected === 0,
             sSameChoiceIgnored);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.859 自检：冲突文本合并识别并保留原文件换行符风格（CRLF/LF）。 */
+export function lanSyncConflictEol0859ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const choicesRemote = (m: any) => m.hunks.map((h: any) => h.type === "change" ? "remote" : "local");
+    const choicesLocal = (m: any) => m.hunks.map(() => "local");
+    try {
+        const mCrlf = buildConflictMergeModel("a\r\nb\r\n", "a\r\nB\r\n");
+        add("build_model_detects_local_crlf",
+            mCrlf.eol === "\r\n" && mCrlf.truncated === false && mCrlf.changeCount === 1
+            && mCrlf.hunks.every((h: any) => [...h.left, ...h.right].every((line: any) => !String(line).includes("\r"))),
+            {eol: mCrlf.eol, changeCount: mCrlf.changeCount});
+
+        const mMixed = buildConflictMergeModel("a\r\nb\r\n", "A\nB\n");
+        add("build_model_prefers_local_crlf_over_remote_lf",
+            mMixed.eol === "\r\n", {eol: mMixed.eol});
+
+        const mRemoteCrlf = buildConflictMergeModel("single", "single\r\nsecond");
+        add("build_model_falls_back_to_remote_crlf_when_local_has_no_newline",
+            mRemoteCrlf.eol === "\r\n", {eol: mRemoteCrlf.eol});
+
+        const mLf = buildConflictMergeModel("a\nb\n", "a\nB\n");
+        const mNoNewline = buildConflictMergeModel("x", "X");
+        add("build_model_defaults_to_lf",
+            mLf.eol === "\n" && mNoNewline.eol === "\n", {lf: mLf.eol, none: mNoNewline.eol});
+
+        const mergedRemote = mergeConflictModel(mCrlf, choicesRemote(mCrlf));
+        const mergedLocal = mergeConflictModel(mCrlf, choicesLocal(mCrlf));
+        add("merge_preserves_crlf_on_local_or_remote_choice",
+            mergedRemote === "a\r\nB\r\n" && mergedLocal === "a\r\nb\r\n"
+            && !/(^|[^\r])\n/.test(mergedRemote) && !/(^|[^\r])\n/.test(mergedLocal),
+            {mergedRemote: JSON.stringify(mergedRemote), mergedLocal: JSON.stringify(mergedLocal)});
+
+        const mergedMixedRemote = mergeConflictModel(mMixed, choicesRemote(mMixed));
+        const mergedMixedLocal = mergeConflictModel(mMixed, choicesLocal(mMixed));
+        add("merge_mixed_inputs_uses_local_crlf_without_bare_lf",
+            mergedMixedRemote === "A\r\nB\r\n" && mergedMixedLocal === "a\r\nb\r\n"
+            && !/(^|[^\r])\n/.test(mergedMixedRemote),
+            {mergedMixedRemote: JSON.stringify(mergedMixedRemote), mergedMixedLocal: JSON.stringify(mergedMixedLocal)});
+
+        const mergedLf = mergeConflictModel(mLf, choicesRemote(mLf));
+        const mergedNoNewline = mergeConflictModel(mNoNewline, choicesRemote(mNoNewline));
+        add("merge_preserves_lf_and_missing_trailing_newline",
+            mergedLf === "a\nB\n" && mergedNoNewline === "X" && !mergedNoNewline.includes("\r"),
+            {mergedLf: JSON.stringify(mergedLf), mergedNoNewline: JSON.stringify(mergedNoNewline)});
+
+        const truncated = buildConflictMergeModel("a\r\nb\r\n", "a\r\nB\r\n", 1);
+        const manualLf = mergeConflictModel({
+            hunks: [{type: "same", left: ["a"], right: ["a"]}, {type: "change", left: ["b"], right: ["B"]}],
+            truncated: false, changeCount: 1, localTotalLines: 2, remoteTotalLines: 2,
+        } as any, ["local", "remote"]);
+        const manualCrlf = mergeConflictModel({
+            hunks: [{type: "same", left: ["a"], right: ["a"]}, {type: "change", left: ["b"], right: ["B"]}],
+            truncated: false, changeCount: 1, localTotalLines: 2, remoteTotalLines: 2, eol: "\r\n",
+        } as any, ["local", "remote"]);
+        add("truncated_keeps_eol_and_manual_model_defaults_lf",
+            truncated.truncated === true && truncated.eol === "\r\n"
+            && manualLf === "a\nB" && manualCrlf === "a\r\nB",
+            {truncatedEol: truncated.eol, manualLf: JSON.stringify(manualLf), manualCrlf: JSON.stringify(manualCrlf)});
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }

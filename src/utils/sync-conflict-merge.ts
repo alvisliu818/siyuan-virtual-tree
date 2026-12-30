@@ -11,12 +11,16 @@ export interface ConflictMergeHunk {
     right: string[];
 }
 
+export type ConflictMergeEol = "\r\n" | "\n";
+
 export interface ConflictMergeModel {
     hunks: ConflictMergeHunk[];
     truncated: boolean;
     changeCount: number;
     localTotalLines: number;
     remoteTotalLines: number;
+    /** 原文件换行符风格；合并保存时按此恢复，缺省按 LF 处理。 */
+    eol?: ConflictMergeEol;
 }
 
 export interface ConflictCopyPair {
@@ -29,6 +33,13 @@ const MERGE_TEXT_EXT_RE = /\.(md|markdown|txt|json|jsonc|json5|csv|tsv|yaml|yml|
 
 function normalizeText(text: string): string {
     return String(text ?? "").replace(/\r\n?/g, "\n");
+}
+
+function detectConflictMergeEol(text: string): ConflictMergeEol | "" {
+    const s = String(text ?? "");
+    if (/\r\n/.test(s)) return "\r\n";
+    if (/[\r\n]/.test(s)) return "\n";
+    return "";
 }
 
 /** 冲突报告里的一条记录通常是 `原路径 → 冲突副本路径`（兼容 `->`）。 */
@@ -212,6 +223,7 @@ export function buildConflictMergeModel(
 ): ConflictMergeModel {
     const local = normalizeText(localText);
     const remote = normalizeText(remoteText);
+    const eol = detectConflictMergeEol(localText) || detectConflictMergeEol(remoteText) || "\n";
     const localLines = local.split("\n");
     const remoteLines = remote.split("\n");
     if (localLines.length + remoteLines.length > maxTotalLines) {
@@ -221,6 +233,7 @@ export function buildConflictMergeModel(
             changeCount: 0,
             localTotalLines: localLines.length,
             remoteTotalLines: remoteLines.length,
+            eol,
         };
     }
     const ops = diffLines(localLines, remoteLines);
@@ -260,6 +273,7 @@ export function buildConflictMergeModel(
         changeCount,
         localTotalLines: localLines.length,
         remoteTotalLines: remoteLines.length,
+        eol,
     };
 }
 
@@ -282,7 +296,8 @@ export function mergeConflictModel(
             out.push(...hunk.right);
         }
     }
-    return out.join("\n");
+    const eol = model.eol === "\r\n" ? "\r\n" : "\n";
+    return out.join(eol);
 }
 
 /** 冲突块当前选择统计：仅 "remote" 视为选副本，其余（含缺省/非法值）按本地处理。 */

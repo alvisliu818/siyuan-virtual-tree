@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.859",
+        title: "局域网同步冲突文本合并保留换行符风格",
+        body: [
+            "自审问题：冲突合并模型为逐行比较把 CRLF/LF 统一规范成 LF，mergeConflictModel 直接以 LF 拼回结果；在 Windows 上合并保存原本使用 CRLF 的文本冲突副本后，整个文件换行符会被静默改成 LF，造成无意义的整文件差异",
+            "实现：ConflictMergeModel 新增 eol（CRLF/LF），buildConflictMergeModel 通过 detectConflictMergeEol 识别原文件换行符风格（优先本地原文件，本地无换行时参考冲突副本，均无换行默认 LF），截断模型也保留 eol；mergeConflictModel 按模型 eol 拼回合并结果，未携带 eol 的旧/手工模型仍默认 LF；比较 Hunk 内行文本保持去 CR 的规范化内容，保存结果完整恢复原换行符并保留末尾换行/无末尾换行",
+            "测试与范围：新增 lanSyncConflictEol0859ForTest 与 lanSyncConflictEol0859ForTestHook（8 项：本地 CRLF 识别且行文本无 CR、本地 CRLF 优先于远端 LF、本地无换行时回退远端 CRLF、默认 LF、本地/副本选择均保留 CRLF、混合换行输入输出无裸 LF、LF 与无末尾换行保持、截断模型保留 eol 且手工模型默认 LF），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.858",
         title: "局域网同步冲突合并选择统计与差异块标记",
         body: [
