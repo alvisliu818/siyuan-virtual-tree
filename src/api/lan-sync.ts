@@ -13174,6 +13174,87 @@ export async function lanSyncSendWalkErrors0883ForTest(): Promise<{ok: boolean; 
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.884 自检：主动发送目标路径存在性探测与空目录/清单失败兜底避让。 */
+export async function lanSyncSendPathExists0884ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const S = "20260101-1000";
+    const F = "发送副本";
+    try {
+        add("parser_explicit_exists_true_wins_even_with_unknown_size",
+            parseLanSendPathExistsResponse({exists: true, size: -1}) === true
+            && parseLanSendPathExistsResponse({exists: true, isDir: true, size: 0}) === true);
+
+        add("parser_explicit_exists_false_wins_even_with_size",
+            parseLanSendPathExistsResponse({exists: false, size: 4096}) === false);
+
+        add("parser_legacy_server_nonnegative_size_means_exists",
+            parseLanSendPathExistsResponse({size: 0}) === true
+            && parseLanSendPathExistsResponse({size: 4096}) === true
+            && parseLanSendPathExistsResponse({size: "12"}) === true);
+
+        add("parser_legacy_unknown_or_malformed_is_null",
+            parseLanSendPathExistsResponse({size: -1}) === null
+            && parseLanSendPathExistsResponse({}) === null
+            && parseLanSendPathExistsResponse(null) === null
+            && parseLanSendPathExistsResponse({size: "bad"}) === null);
+
+        {
+            const existing = new Set<string>();
+            const calls: string[] = [];
+            const got = await resolveLanSendFreeCandidate("report.md", existing,
+                async rel => { calls.push(rel); return false; },
+                () => pickLanSendFilePath("report.md", existing, F, S),
+                false);
+            add("resolver_missing_path_keeps_initial_even_without_list",
+                got === "report.md" && calls.join(",") === "report.md" && existing.size === 0);
+        }
+
+        {
+            const existing = new Set<string>(["report.md"]);
+            const calls: string[] = [];
+            const got = await resolveLanSendFreeCandidate("report (发送副本 20260101-1000).md", existing,
+                async rel => { calls.push(rel); return rel.endsWith("1000).md"); },
+                () => pickLanSendFilePath("report.md", existing, F, S),
+                true);
+            add("resolver_existing_copy_name_repicks_sequence",
+                got === "report (发送副本 20260101-1000-2).md"
+                && existing.has("report (发送副本 20260101-1000).md")
+                && calls.length === 2);
+        }
+
+        {
+            const existing = new Set<string>();
+            const got = await resolveLanSendFreeCandidate("report.md", existing,
+                async rel => rel === "report.md",
+                () => pickLanSendFilePath("report.md", existing, F, S),
+                false);
+            add("resolver_empty_dir_collision_without_list_still_generates_copy",
+                got === "report (发送副本 20260101-1000).md" && existing.has("report.md"));
+        }
+
+        {
+            const existing = new Set<string>();
+            let returns = true;
+            const got = await resolveLanSendFreeCandidate("report.md", existing,
+                async () => null,
+                () => { returns = false; return "x"; },
+                true);
+            let threwWithoutList = false;
+            try {
+                await resolveLanSendFreeCandidate("report.md", new Set<string>(), async () => null, () => "x", false);
+            } catch { threwWithoutList = true; }
+            add("resolver_unknown_probe_trusts_list_but_refuses_without_list",
+                got === "report.md" && returns === true && threwWithoutList);
+        }
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
@@ -14730,6 +14811,8 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 ? await lanSyncXattrsFromPathAsync(full, resolveLanSyncXattrFilter(statTask))
                 : undefined;
             json(res, 200, {
+                exists: true,
+                isDir: st.isDirectory(),
                 size: st.size,
                 mtimeMs: Math.round(st.mtimeMs),
                 ...(permissions !== undefined ? {permissions} : {}),
@@ -14737,7 +14820,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 ...(statXattrs !== undefined ? {xattrs: statXattrs} : {}),
             });
         } catch {
-            json(res, 200, {size: -1, mtimeMs: 0});
+            json(res, 200, {exists: false, size: -1, mtimeMs: 0});
         }
         return;
     }
@@ -18341,6 +18424,52 @@ export async function walkLanSendFiles(
     }
 }
 
+/** 0.6.884：解析对端 /api/lan-sync/stat 的存在性探测结果。true=已存在（文件或目录），false=确认不存在，null=旧对端/无法确认。 */
+export function parseLanSendPathExistsResponse(raw: any): boolean | null {
+    if (!raw || typeof raw !== "object") return null;
+    if (raw.exists === true) return true;
+    if (raw.exists === false) return false;
+    const n = Number(raw.size);
+    if (Number.isFinite(n) && n >= 0) return true;
+    return null;
+}
+
+async function lanSendRemotePathExists(task: LanSyncTask, rel: string): Promise<boolean | null> {
+    try {
+        const agent = localAgentFor(task);
+        const data = agent
+            ? await forwardToAgent(agent, {op: "stat", rootId: task.remoteRootId, rel})
+            : await remoteJson(task, `/api/lan-sync/stat?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}`, "GET", undefined, 15000);
+        return parseLanSendPathExistsResponse(data);
+    } catch {
+        return null;
+    }
+}
+
+/** 0.6.884：确认候选目标路径实际不存在。探测到已存在（含空目录）时加入 existing 并重新挑选副本名；无法确认且清单也失败时拒绝发送以免静默覆盖。 */
+export async function resolveLanSendFreeCandidate(
+    initial: string,
+    existing: Set<string>,
+    probe: (rel: string) => Promise<boolean | null>,
+    repick: () => string,
+    listOk = true,
+): Promise<string> {
+    let cand = initial;
+    for (let guard = 0; guard < 1000; guard++) {
+        const exists = await probe(cand);
+        if (exists === false) return cand;
+        if (exists === null) {
+            if (listOk) return cand;
+            throw new Error(`无法确认对端路径「${cand}」是否已存在，为避免覆盖已取消发送`);
+        }
+        existing.add(cand);
+        const next = repick();
+        if (!next || next === cand) throw new Error(`无法为「${cand}」生成不重名的发送副本`);
+        cand = next;
+    }
+    throw new Error("同名路径过多,无法生成发送副本名");
+}
+
 /** 主动把一个本地文件/文件夹发送到对端共享根;同名默认保留副本。 */
 export async function lanSendLocalPath(
     target: LanSendTarget,
@@ -18375,9 +18504,11 @@ export async function lanSendLocalPath(
     }
 
     let existing = new Set<string>();
+    let listOk = false;
     try {
         existing = new Set(Object.keys((await lanList(task)).files));
-    } catch { /* 列目录失败不阻断发送,退化为直接覆盖 */ }
+        listOk = true;
+    } catch { /* 清单失败时由下面的路径存在性探测兜底,无法确认则拒绝覆盖 */ }
     // 目标根落盘在 Windows 时按大小写不敏感比较重名，并按 Windows 文件名规则清理非法字符，避免只差大小写的文件/文件夹静默覆盖或被系统拒绝
     let caseInsensitive = false;
     try {
@@ -18394,7 +18525,17 @@ export async function lanSendLocalPath(
     }
 
     // 文件夹名与对端已有目录冲突（或同名文件占位）时,整体换成「发送副本」目录,避免混在一起
-    if (kind === "dir") prefix = pickLanSendFolderPrefix(prefix, existing, "发送副本", sendCopyStamp(), caseInsensitive);
+    if (kind === "dir") {
+        const folderBase = prefix;
+        const initial = pickLanSendFolderPrefix(folderBase, existing, "发送副本", sendCopyStamp(), caseInsensitive);
+        prefix = await resolveLanSendFreeCandidate(
+            initial,
+            existing,
+            rel => lanSendRemotePathExists(task, rel),
+            () => pickLanSendFolderPrefix(folderBase, existing, "发送副本", sendCopyStamp(), caseInsensitive),
+            listOk,
+        );
+    }
 
     const totalBytes = files.reduce((n, f) => n + Math.max(0, f.size), 0);
     let bytesDone = 0;
@@ -18420,7 +18561,17 @@ export async function lanSendLocalPath(
             skipped.push(`${f.rel}: 超过 ${Math.round(SEND_MAX_FILE_BYTES / 1024 / 1024)}MB 单文件上限`);
             continue;
         }
-        targetRel = pickLanSendFilePath(targetRel, existing, "发送副本", sendCopyStamp(), caseInsensitive);
+        const baseTargetRel = targetRel;
+        targetRel = pickLanSendFilePath(baseTargetRel, existing, "发送副本", sendCopyStamp(), caseInsensitive);
+        if (kind === "file") {
+            targetRel = await resolveLanSendFreeCandidate(
+                targetRel,
+                existing,
+                rel => lanSendRemotePathExists(task, rel),
+                () => pickLanSendFilePath(baseTargetRel, existing, "发送副本", sendCopyStamp(), caseInsensitive),
+                listOk,
+            );
+        }
         onProgress?.({
             message: `发送 ${i + 1}/${files.length}: ${f.rel}`,
             current: i + 1,
@@ -20187,6 +20338,8 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
                 : undefined;
             const stXattrs = agentStatXattrs ? normalizeLanSyncXattrList((st as any)?.xattrs) : undefined;
             return {
+                exists: true,
+                isDir: false,
                 size: st && sizeKnown(st.size) ? st.size : SIZE_UNKNOWN,
                 mtimeMs: st?.mtimeMs || 0,
                 ...(stPermissions !== undefined ? {permissions: stPermissions} : {}),

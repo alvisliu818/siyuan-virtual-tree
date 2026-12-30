@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.884",
+        title: "局域网主动发送探测对端路径存在性避免空目录撞名与清单失败覆盖",
+        body: [
+            "自审问题：主动发送只根据 /list 返回的文件键做重名避让，一是不包含空目录，向对端已有同名空目录（或只有空子目录的文件夹）发送同名文件/文件夹时误判不重名，写入文件会因目标是目录失败或混入既有目录；二是 /list 请求失败时被 catch 忽略并「退化为直接覆盖」，对端已有同名文件会被静默覆盖，与界面「同名文件自动改名为发送副本，不会静默覆盖」承诺相反",
+            "实现：服务端 /api/lan-sync/stat 增加 exists/isDir 字段（存在返回 exists:true 与目录标记，缺失/不可访问返回 exists:false），设备隧道 stat 返回文件存在标记但目录探测未知保持 null；客户端新增 parseLanSendPathExistsResponse（兼容旧对端：非负 size 视为存在、-1 视为未知）与 resolveLanSendFreeCandidate，对已选文件夹前缀与单文件目标逐个探测，exists:true 时加入 existing 并用副本序号重新挑选，exists:false 直接通过，未知且清单成功沿用旧逻辑，清单失败且探测未知时拒绝发送以免静默覆盖；发送循环仍只对顶层前缀/单文件探测一次，不给每个文件增加请求",
+            "测试与范围：新增异步 lanSyncSendPathExists0884ForTest 与 lanSyncSendPathExists0884ForTestHook（8 项：显式 exists:true 优先、显式 exists:false 优先、旧对端非负 size 视为存在、旧对端 -1/空/坏值视为未知、无清单但探测不存在可直发、已占用副本名按序号续选、空目录撞名即使无清单也生成副本、未知探测清单成功沿用而清单失败拒绝发送），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.883",
         title: "局域网主动发送跳过无法读取的子目录继续发送",
         body: [
