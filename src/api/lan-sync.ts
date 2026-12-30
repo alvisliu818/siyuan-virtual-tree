@@ -13375,6 +13375,32 @@ export async function lanSyncSendEmptyDirFilter0886ForTest(): Promise<{ok: boole
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.887 自检：/stat 仅对明确不存在返回 exists:false，其余探测错误视为未知，避免绕过不覆盖保护。 */
+export async function lanSyncStatErrorClassification0887ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        add("classify_enoent_is_confirmed_missing", classifyLanStatMissingError({code: "ENOENT"}) === false);
+        add("classify_enotdir_is_confirmed_missing", classifyLanStatMissingError({code: "ENOTDIR"}) === false);
+        add("classify_eacces_is_unknown", classifyLanStatMissingError({code: "EACCES"}) === null);
+        add("classify_eperm_and_io_are_unknown",
+            classifyLanStatMissingError({code: "EPERM"}) === null && classifyLanStatMissingError({code: "EIO"}) === null);
+        add("classify_timeout_or_no_code_is_unknown",
+            classifyLanStatMissingError(new Error("timeout")) === null && classifyLanStatMissingError(undefined) === null);
+        add("confirmed_missing_payload_parses_false",
+            parseLanSendPathExistsResponse({exists: false, size: -1, mtimeMs: 0}) === false);
+        add("unknown_error_payload_without_exists_parses_null",
+            parseLanSendPathExistsResponse({size: -1, mtimeMs: 0}) === null);
+        add("legacy_size_semantics_still_supported",
+            parseLanSendPathExistsResponse({size: 123}) === true && parseLanSendPathExistsResponse({size: -1}) === null);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
@@ -14939,8 +14965,12 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 ...(ownership !== undefined ? {ownership} : {}),
                 ...(statXattrs !== undefined ? {xattrs: statXattrs} : {}),
             });
-        } catch {
-            json(res, 200, {exists: false, size: -1, mtimeMs: 0});
+        } catch (e: any) {
+            // 0.6.887：只有明确的「不存在」(ENOENT/ENOTDIR) 才能返回 exists:false；
+            // 权限不足、符号链接守卫、IO 错误等一律视为未知（不带 exists 字段），避免客户端误判路径为空而绕过不覆盖保护。
+            const missing = classifyLanStatMissingError(e);
+            if (missing === false) json(res, 200, {exists: false, size: -1, mtimeMs: 0});
+            else json(res, 200, {size: -1, mtimeMs: 0});
         }
         return;
     }
@@ -18611,6 +18641,13 @@ export function planLanSendDirTargets(prefix: string, dirs: string[], targetWind
         targets.push(rel);
     }
     return {targets, errors};
+}
+
+/** 0.6.887：区分 /stat 明确不存在与探测失败。只有 ENOENT/ENOTDIR 返回 false；其他错误返回 null（未知）。 */
+export function classifyLanStatMissingError(err: any): false | null {
+    const code = String(err?.code || "").toUpperCase();
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    return null;
 }
 
 /** 0.6.884：解析对端 /api/lan-sync/stat 的存在性探测结果。true=已存在（文件或目录），false=确认不存在，null=旧对端/无法确认。 */

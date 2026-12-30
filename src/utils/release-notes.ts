@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.887",
+        title: "局域网 stat 仅对明确不存在返回 exists:false 避免探测异常绕过不覆盖",
+        body: [
+            "自审问题：0.6.884 的 /api/lan-sync/stat 在 catch 中把所有异常都返回 exists:false，权限不足、符号链接守卫触发、IO 错误等探测失败也被客户端当作「确认目标不存在」；当 /list 同时失败时，原本应拒绝发送的不覆盖保护会被绕过，可能直接写入并覆盖对端已有同名文件",
+            "实现：新增 classifyLanStatMissingError，只把 ENOENT/ENOTDIR 归类为确认不存在（exists:false）；EACCES/EPERM/EIO、超时、无错误码等一律视为未知，响应仅返回 size:-1/mtimeMs:0 且不带 exists 字段；复用 0.6.884 客户端 parseLanSendPathExistsResponse，未知结果在清单失败时触发拒绝发送，清单成功时仍按旧逻辑跳过探测",
+            "测试与范围：新增 lanSyncStatErrorClassification0887ForTest 与 lanSyncStatErrorClassification0887ForTestHook（8 项：ENOENT、ENOTDIR 确认不存在；EACCES 未知；EPERM/EIO 未知；超时/无错误码未知；确认不存在载荷解析 false；未知错误载荷解析 null；旧对端非负 size 存在与 -1 未知），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.886",
         title: "局域网主动发送仅显式创建空目录并修正文件全失败仍报成功",
         body: [
