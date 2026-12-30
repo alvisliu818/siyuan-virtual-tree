@@ -47,6 +47,7 @@ import {
     isConflictMergeTextPath,
     isConflictMergeUtf8Compatible,
     isConflictMissingFileError,
+    classifyConflictPairReadFailure,
     mergeConflictModel,
     parseConflictCopyEntry,
     withConflictUtf8Bom,
@@ -12449,6 +12450,37 @@ export function lanSyncConflictEolMajority0869ForTest(): {ok: boolean; checks: A
         add("bom_and_empty_fallback_unchanged",
             mBom.eol === "\r\n" && mBom.bom === true && mergedBom === "\uFEFFa\r\nb\r\n" && mEmpty.eol === "\n",
             {eol: mBom.eol, bom: mBom.bom, merged: JSON.stringify(mergedBom)});
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.870 自检：冲突双方读取结果分类，区分双方可读、原文件缺失、冲突副本缺失与一般读取失败。 */
+export function lanSyncConflictReadOutcome0870ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const enoent = Object.assign(new Error("ENOENT: no such file or directory"), {code: "ENOENT"});
+        const ok = {ok: true};
+        add("both_ok", classifyConflictPairReadFailure(ok, ok) === "ok");
+        add("local_missing_enoent_is_missing_original",
+            classifyConflictPairReadFailure({ok: false, error: enoent}, ok) === "missing-original");
+        add("copy_missing_enoent_is_missing_copy",
+            classifyConflictPairReadFailure(ok, {ok: false, error: enoent}) === "missing-copy");
+        add("both_missing_is_error",
+            classifyConflictPairReadFailure({ok: false, error: enoent}, {ok: false, error: enoent}) === "error");
+        add("local_missing_but_copy_other_error_is_error",
+            classifyConflictPairReadFailure({ok: false, error: enoent}, {ok: false, error: new Error("permission denied")}) === "error");
+        add("local_ok_copy_permission_error_is_error",
+            classifyConflictPairReadFailure(ok, {ok: false, error: Object.assign(new Error("EACCES"), {code: "EACCES"})}) === "error");
+        add("local_permission_error_but_copy_missing_is_error",
+            classifyConflictPairReadFailure({ok: false, error: Object.assign(new Error("EACCES"), {code: "EACCES"})}, {ok: false, error: enoent}) === "error");
+        add("chinese_and_code_only_missing_errors_classified",
+            classifyConflictPairReadFailure({ok: false, error: "文件不存在"}, ok) === "missing-original"
+            && classifyConflictPairReadFailure(ok, {ok: false, error: {code: "ENOENT", message: "读取失败"}}) === "missing-copy");
     } catch (e: any) {
         add("unexpected_error", false, String(e?.stack || e));
     }

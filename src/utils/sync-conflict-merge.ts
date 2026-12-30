@@ -158,6 +158,19 @@ export function isConflictMissingFileError(err: unknown): boolean {
     return /\bENOENT\b|no such file|does not exist|文件不存在|找不到(?:该)?文件|未找到(?:该)?文件/i.test(msg);
 }
 
+/** 根据冲突双方读取结果分类：双方可读、原文件缺失、冲突副本缺失或一般读取失败。 */
+export type ConflictPairReadOutcome = "ok" | "missing-original" | "missing-copy" | "error";
+
+export function classifyConflictPairReadFailure(
+    local: {ok: boolean; error?: unknown},
+    copy: {ok: boolean; error?: unknown},
+): ConflictPairReadOutcome {
+    if (local.ok && copy.ok) return "ok";
+    if (!local.ok && copy.ok && isConflictMissingFileError(local.error)) return "missing-original";
+    if (local.ok && !copy.ok && isConflictMissingFileError(copy.error)) return "missing-copy";
+    return "error";
+}
+
 /** 文件读取解码可能剥离 UTF-8 BOM；原始字节带 EF BB BF 且文本前端无 BOM 时补回，已有则不重复添加。 */
 export function withConflictUtf8Bom(bytes: Uint8Array | ArrayBuffer | null | undefined, text: string): string {
     const s = String(text ?? "");

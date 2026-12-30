@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.870",
+        title: "局域网同步冲突合并冲突副本缺失时可标记已处理",
+        body: [
+            "自审问题：冲突报告里的冲突副本若已被删除或移动，原文件仍可读取时对话框只显示「读取失败」且没有操作入口，陈旧条目无法在本次会话中标记处理",
+            "实现：sync-conflict-merge.ts 新增 classifyConflictPairReadFailure 统一分类双方读取结果为 ok/missing-original/missing-copy/error，仅当另一侧可读且缺失错误明确时判定对应一侧缺失；对话框改用该分类，冲突副本缺失时列表显示「副本缺失」（missing-copy），详情说明副本已不存在且原文件未改动，提供经确认的「标记为已处理」（不做文件读写，按保留原文件计入进度并通知 onResolved/onAllResolved），不显示无法执行的覆盖动作",
+            "测试与范围：新增 lanSyncConflictReadOutcome0870ForTest 与 lanSyncConflictReadOutcome0870ForTestHook（8 项：双方可读、原文件 ENOENT 缺失、副本 ENOENT 缺失、双方均缺失、原文件缺失但副本其他错误、副本权限错误、原文件权限错误但副本缺失、中文与仅 code=ENOENT 缺失错误分类），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.869",
         title: "局域网同步冲突合并按多数行尾判断换行风格",
         body: [

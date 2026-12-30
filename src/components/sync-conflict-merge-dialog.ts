@@ -16,7 +16,7 @@ import {
     isConflictMergeBinaryContent,
     isConflictMergeTextPath,
     isConflictMergeUtf8Compatible,
-    isConflictMissingFileError,
+    classifyConflictPairReadFailure,
     mergeConflictModel,
     withConflictUtf8Bom,
     parseConflictCopyEntry,
@@ -188,7 +188,7 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
             case "pending": return "待处理";
             case "loading": return "读取中…";
             case "ready": return s.model?.truncated ? "文本过大" : `${s.model?.changeCount ?? 0} 处差异`;
-            case "unsupported": return s.error === "missing-original" ? "原文件缺失" : s.isDirectory ? "目录副本" : "非文本";
+            case "unsupported": return s.error === "missing-original" ? "原文件缺失" : s.error === "missing-copy" ? "副本缺失" : s.isDirectory ? "目录副本" : "非文本";
             case "resolved": return "已处理";
             case "error": return "读取失败";
             default: return "";
@@ -238,6 +238,14 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
         statsEl.textContent = "";
         previewEl.textContent = "";
         saveBtn.disabled = true;
+        if (s.error === "missing-copy") {
+            hunksEl.innerHTML = `
+                <div class="syfe-cfm__empty">${esc(text)}</div>
+                <div class="syfe-cfm__binary-actions" style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:12px">
+                    <button class="b3-button b3-button--outline" data-cfm-action="dismiss-missing">标记为已处理</button>
+                </div>`;
+            return;
+        }
         const canBinary = !s.isDirectory && (io ? typeof io.readBytes === "function" && typeof io.writeBytes === "function" : true);
         if (!canBinary) {
             hunksEl.innerHTML = `<div class="syfe-cfm__empty">${esc(text)}</div>`;
@@ -269,6 +277,8 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
                 ? "该冲突为目录副本，不支持逐块合并或用副本覆盖；请在文件管理器中比对后手动处理副本目录。"
                 : s.error === "missing-original"
                     ? "原文件不存在或已被移动/删除，无法逐块合并；可用冲突副本恢复原文件（写回原路径并清理副本）。"
+                    : s.error === "missing-copy"
+                    ? "冲突副本已不存在（可能已被删除或移动），原文件未改动；无需合并，可标记为已处理或关闭。"
                     : s.error === "binary-content"
                     ? "该冲突文件内容包含二进制数据（NUL 字节），不支持逐块合并；可保留原文件并删除副本，或用副本覆盖原文件。"
                     : s.error === "non-utf8-content"
@@ -348,14 +358,18 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
                 if (token !== loadingToken) return;
                 const localFailed = localRes.status === "rejected";
                 const remoteFailed = remoteRes.status === "rejected";
-                if (localRes.status === "rejected" && remoteRes.status === "fulfilled" && isConflictMissingFileError(localRes.reason)) {
+                const outcome = classifyConflictPairReadFailure(
+                    localFailed ? {ok: false, error: (localRes as PromiseRejectedResult).reason} : {ok: true},
+                    remoteFailed ? {ok: false, error: (remoteRes as PromiseRejectedResult).reason} : {ok: true},
+                );
+                if (outcome === "missing-original" || outcome === "missing-copy") {
                     s.kind = "binary";
                     s.status = "unsupported";
                     s.localText = undefined;
                     s.remoteText = undefined;
                     s.model = undefined;
                     s.choices = undefined;
-                    s.error = "missing-original";
+                    s.error = outcome;
                 } else if (localFailed || remoteFailed) {
                     throw (localFailed ? (localRes as PromiseRejectedResult).reason : (remoteRes as PromiseRejectedResult).reason);
                 } else {
@@ -462,6 +476,24 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
         })();
     };
 
+    const dismissMissingCopy = (s: ConflictPairState): void => {
+        if (!s || s.status === "resolved" || s.error !== "missing-copy") return;
+        s.status = "resolved";
+        opts.onResolved?.(s.pair.raw, s.originalPath, s.copyPath, "keep-local");
+        showMessage(`冲突副本已不存在，已保留原文件并标记为已处理：${s.pair.originalRel}`, 3000, "info");
+        const next = states.findIndex((x, i) => i > selected && x.status !== "resolved" && matchesListFilter(x));
+        const fallback = states.findIndex(x => x.status !== "resolved" && matchesListFilter(x));
+        let target = next >= 0 ? next : fallback;
+        if (target < 0) target = states.findIndex(x => x.status !== "resolved");
+        renderList();
+        if (target >= 0) {
+            void select(target);
+        } else {
+            renderDetail();
+            opts.onAllResolved?.();
+        }
+    };
+
     const askBinaryAction = (s: ConflictPairState, action: "keep-local" | "take-copy"): void => {
         const missingOriginal = s.error === "missing-original";
         const title = action === "take-copy" ? (missingOriginal ? "用副本恢复原文件" : "用副本覆盖原文件") : "保留原文件并删除副本";
@@ -526,7 +558,15 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
             e.preventDefault();
             const s = states[selected];
             if (!s || s.isDirectory || s.binaryBusy || s.status === "resolved") return;
-            const action = actionEl.dataset.cfmAction === "take-copy" ? "take-copy" : "keep-local";
+            const rawAction = actionEl.dataset.cfmAction;
+            if (rawAction === "dismiss-missing") {
+                if (s.error !== "missing-copy") return;
+                confirm("标记为已处理", `冲突副本「${s.pair.copyRel}」已不存在，将保留原文件「${s.pair.originalRel}」并把该条目标记为已处理，是否继续？`, () => {
+                    dismissMissingCopy(s);
+                });
+                return;
+            }
+            const action = rawAction === "take-copy" ? "take-copy" : "keep-local";
             if (action === "keep-local" && s.error === "missing-original") return;
             askBinaryAction(s, action);
             return;
