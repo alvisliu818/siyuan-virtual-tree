@@ -438,6 +438,7 @@ import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
 import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncAutoSwitchAbort0937ForTest, lanSyncRevertAction0628ForTest, lanSyncConflictCopiesMerge0852ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
 import {lanRootsDialogLifecycle0954ForTest, openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
+import {lanIgnoresDialogLifecycle0955ForTest} from "./components/lan-sync-ignores-dialog";
 import {lanHistoryDialogLifecycle0949ForTest, openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
 import {openLanUnsyncedDialog} from "./components/lan-sync-unsynced-dialog";
 import {lanIgnoredDialogLifecycle0951ForTest, openLanIgnoredDeletesDialog} from "./components/lan-sync-ignored-deletes-dialog";
@@ -16167,6 +16168,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.954 共享根弹窗生命周期与异步 UI 门控。 */
     async lanRootsDialogLifecycle0954ForTestHook(): Promise<any> {
         const h = lanRootsDialogLifecycle0954ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.955 忽略规则弹窗生命周期与加载/保存门控。 */
+    async lanIgnoresDialogLifecycle0955ForTestHook(): Promise<any> {
+        const h = lanIgnoresDialogLifecycle0955ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.955",
+        title: "忽略规则弹窗生命周期与加载保存门控",
+        body: [
+            "自审问题：忽略规则弹窗未包装销毁标记，关闭事件仅递增加载序号；保存 .stignore 的请求返回后仍可能写入编辑器、状态栏、按钮并弹提示，加载与保存缺少统一的存活门控",
+            "实现：新增 lanIgnoresUiApplies、lanIgnoresLoadApplies、lanIgnoresSaveFeedbackAction；弹窗包装 dialog.destroy 标记关闭、递增序号且重复销毁幂等，状态写入与 renderInfo 按存活且已挂载门控，加载仅允许存活弹窗的最新序号写回，保存成功/失败仅在存活时分别提示 info/error，关闭后静默",
+            "行为：弹窗存活时任务切换、忽略规则读取、路径测试、展开规则展示、保存与状态提示流程保持不变；关闭后迟到的加载/保存返回不再写 DOM 或弹提示；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanIgnoresDialogLifecycle0955ForTest 与对应 Hook（8 项：存活且挂载允许渲染、关闭或脱离跳过渲染、加载存活且最新序号写回、关闭或旧序号不覆盖、保存成功提示 info/关闭静默、保存失败提示 error/关闭静默），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.954",
         title: "共享根弹窗生命周期与异步 UI 门控",
         body: [

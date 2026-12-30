@@ -33,6 +33,39 @@ function nowTime(): string {
     return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
+/** 0.6.955：忽略规则弹窗存活且已挂载时允许异步 UI 写回。 */
+export function lanIgnoresUiApplies(alive: boolean, connected: boolean): boolean {
+    return alive === true && connected === true;
+}
+
+/** 0.6.955：忽略规则加载仅允许存活弹窗的最新一次请求写回。 */
+export function lanIgnoresLoadApplies(alive: boolean, seq: number, latestSeq: number): boolean {
+    return alive === true && seq === latestSeq;
+}
+
+/** 0.6.955：忽略规则保存结果提示仅在存活时执行；成功 info，失败 error。 */
+export function lanIgnoresSaveFeedbackAction(alive: boolean, success: boolean): {show: boolean; level: "info" | "error" | null} {
+    if (alive !== true) return {show: false, level: null};
+    return {show: true, level: success === true ? "info" : "error"};
+}
+
+/** 测试用：0.6.955 忽略规则弹窗生命周期与加载/保存门控（8 项）。 */
+export function lanIgnoresDialogLifecycle0955ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const ok = lanIgnoresSaveFeedbackAction(true, true);
+    const fail = lanIgnoresSaveFeedbackAction(true, false);
+    const checks = [
+        {name: "忽略规则弹窗存活且挂载时允许渲染写回", pass: lanIgnoresUiApplies(true, true) === true},
+        {name: "忽略规则弹窗关闭或脱离文档后渲染写回跳过", pass: lanIgnoresUiApplies(false, true) === false && lanIgnoresUiApplies(true, false) === false},
+        {name: "忽略规则加载存活且最新序号时允许写回", pass: lanIgnoresLoadApplies(true, 2, 2) === true},
+        {name: "忽略规则加载关闭或旧序号晚到时不写回", pass: lanIgnoresLoadApplies(false, 2, 2) === false && lanIgnoresLoadApplies(true, 1, 2) === false},
+        {name: "忽略规则保存成功存活提示 info", pass: ok.show === true && ok.level === "info"},
+        {name: "忽略规则保存成功关闭后静默", pass: lanIgnoresSaveFeedbackAction(false, true).show === false && lanIgnoresSaveFeedbackAction(false, true).level === null},
+        {name: "忽略规则保存失败存活提示 error", pass: fail.show === true && fail.level === "error"},
+        {name: "忽略规则保存失败关闭后静默", pass: lanIgnoresSaveFeedbackAction(false, false).show === false && lanIgnoresSaveFeedbackAction(false, false).level === null},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function openLanFolderIgnoresDialog(plugin: LanIgnoresDialogPlugin, initialTaskId?: string): Dialog {
     let tasks: LanSyncTask[] = parseLanSyncTasks(plugin.config?.lanSyncTasks);
     let currentTaskId = initialTaskId && tasks.some(t => t.id === initialTaskId) ? initialTaskId : (tasks[0]?.id || "");
@@ -105,10 +138,20 @@ export function openLanFolderIgnoresDialog(plugin: LanIgnoresDialogPlugin, initi
     const statusEl = root.querySelector("#syfe-lanignores-status") as HTMLElement;
     const reloadBtn = root.querySelector("#syfe-lanignores-reload") as HTMLButtonElement;
     const saveBtn = root.querySelector("#syfe-lanignores-save") as HTMLButtonElement;
+    let closed = false;
+    const alive = (): boolean => !closed && !!dialog.element?.isConnected;
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
+        loadSeq++;
+        originalDestroy();
+    };
 
     const taskOf = (id: string): LanSyncTask | undefined => tasks.find(t => t.id === id);
 
     const setStatus = (text: string, isError = false): void => {
+        if (!lanIgnoresUiApplies(alive(), !!dialog.element?.isConnected)) return;
         statusEl.textContent = text || "";
         statusEl.classList.toggle("is-err", isError);
     };
@@ -149,6 +192,7 @@ export function openLanFolderIgnoresDialog(plugin: LanIgnoresDialogPlugin, initi
     };
 
     const renderInfo = (): void => {
+        if (!lanIgnoresUiApplies(alive(), !!dialog.element?.isConnected)) return;
         const task = taskOf(currentTaskId);
         const hasTask = !!task;
         editor.disabled = !hasTask || loading || saving;
@@ -194,6 +238,7 @@ export function openLanFolderIgnoresDialog(plugin: LanIgnoresDialogPlugin, initi
     };
 
     const load = async (taskId: string, resetEditor: boolean): Promise<void> => {
+        if (!lanIgnoresUiApplies(alive(), !!dialog.element?.isConnected)) return;
         const seq = ++loadSeq;
         const task = taskOf(taskId);
         currentTaskId = taskId;
@@ -208,7 +253,7 @@ export function openLanFolderIgnoresDialog(plugin: LanIgnoresDialogPlugin, initi
         renderInfo();
         try {
             const res = await getLanFolderIgnores(task);
-            if (seq !== loadSeq) return;
+            if (!lanIgnoresLoadApplies(alive(), seq, loadSeq)) return;
             current = res;
             loading = false;
             if (resetEditor) {
@@ -217,7 +262,7 @@ export function openLanFolderIgnoresDialog(plugin: LanIgnoresDialogPlugin, initi
             }
             setStatus(res.error ? `读取完成，但存在提示：${res.error}` : `已读取（${nowTime()}）`, !!res.error);
         } catch (e) {
-            if (seq !== loadSeq) return;
+            if (!lanIgnoresLoadApplies(alive(), seq, loadSeq)) return;
             current = null;
             loading = false;
             if (resetEditor) {
@@ -230,7 +275,7 @@ export function openLanFolderIgnoresDialog(plugin: LanIgnoresDialogPlugin, initi
     };
 
     const save = async (): Promise<void> => {
-        if (saving) return;
+        if (saving || !lanIgnoresUiApplies(alive(), !!dialog.element?.isConnected)) return;
         const task = taskOf(currentTaskId);
         if (!task) return;
         saving = true;
@@ -238,15 +283,19 @@ export function openLanFolderIgnoresDialog(plugin: LanIgnoresDialogPlugin, initi
         setStatus("正在保存 .stignore…");
         try {
             const res = await saveLanFolderIgnores(task, editor.value);
+            if (!lanIgnoresUiApplies(alive(), !!dialog.element?.isConnected)) return;
             current = res;
             dirty = false;
             editor.value = res.raw;
             setStatus(res.error ? `已保存，但存在解析提示：${res.error}` : `已保存（${nowTime()}）`, !!res.error);
-            showMessage("已保存根目录 .stignore", 2500);
+            const feedback = lanIgnoresSaveFeedbackAction(alive(), true);
+            if (feedback.show) showMessage("已保存根目录 .stignore", 2500, feedback.level || "info");
         } catch (e) {
+            if (!lanIgnoresUiApplies(alive(), !!dialog.element?.isConnected)) return;
             const msg = (e as Error)?.message || String(e);
             setStatus(`保存失败：${msg}`, true);
-            showMessage(`保存 .stignore 失败：${msg}`, 4000, "error");
+            const feedback = lanIgnoresSaveFeedbackAction(alive(), false);
+            if (feedback.show) showMessage(`保存 .stignore 失败：${msg}`, 4000, feedback.level || "error");
         } finally {
             saving = false;
             renderInfo();
