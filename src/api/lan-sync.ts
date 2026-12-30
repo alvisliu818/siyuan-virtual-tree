@@ -13609,6 +13609,28 @@ export async function lanSyncSendProbeCancel0892ForTest(): Promise<{ok: boolean;
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.906 自检：测试连接旧响应是否仍适用于当前地址、令牌与最新请求序号。 */
+export async function lanSyncSendPingRace0906ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    try {
+        const base = {seq: 3, url: "http://192.168.1.2:39099", token: "abc"};
+        add("same_request_applies", lanSendPingStillApplies(base, {...base}) === true);
+        add("trailing_slash_normalized", lanSendPingStillApplies(base, {...base, url: "http://192.168.1.2:39099///"}) === true, lanSendPingStillApplies(base, {...base, url: "http://192.168.1.2:39099///"}));
+        add("token_whitespace_normalized", lanSendPingStillApplies(base, {...base, token: "  abc  "}) === true);
+        add("url_changed_rejected", lanSendPingStillApplies(base, {...base, url: "http://192.168.1.9:39099"}) === false);
+        add("token_changed_rejected", lanSendPingStillApplies(base, {...base, token: "xyz"}) === false);
+        add("stale_seq_rejected", lanSendPingStillApplies(base, {...base, seq: 4}) === false);
+        add("path_query_change_rejected", lanSendPingStillApplies(base, {...base, url: "http://192.168.1.2:39099/a?x=1"}) === false);
+        add("null_inputs_rejected", lanSendPingStillApplies(null, base) === false && lanSendPingStillApplies(base, undefined) === false && lanSendPingStillApplies(null, null) === false);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.905 自检：临时传送扫描只跳过符号链接导致无可发送文件时的明确错误文案。 */
 export async function lanSyncTempSymlinkOnlyError0905ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
     const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
@@ -19367,6 +19389,17 @@ export function resetLanSendRootSelect(el: HTMLSelectElement | null | undefined,
         try { el.value = ""; } catch { /* 非真实 SELECT 时忽略 */ }
     }
     return text;
+}
+
+/** 0.6.906：测试连接响应到达时判断它是否仍对应当前地址/令牌与最新一次测试请求，丢弃用户已修改目标后才返回的旧响应。 */
+export function lanSendPingStillApplies(
+    req: {seq: number; url: string; token: string} | null | undefined,
+    now: {seq: number; url: string; token: string} | null | undefined,
+): boolean {
+    if (!req || !now) return false;
+    const normUrl = (v: any): string => String(v ?? "").trim().replace(/\/+$/, "");
+    const normToken = (v: any): string => String(v ?? "").trim();
+    return req.seq === now.seq && normUrl(req.url) === normUrl(now.url) && normToken(req.token) === normToken(now.token);
 }
 
 /** 0.6.902：用入口已解析的目录项直接构造待发送单文件记录，避免再次列父目录造成符号链接/元数据竞态，并规范大小与时间。 */
