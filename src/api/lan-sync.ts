@@ -13098,6 +13098,82 @@ export function lanSyncSendMtime0882ForTest(): {ok: boolean; checks: Array<{name
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.883 自检：主动发送扫描文件夹时单个子目录无法读取只记录错误并继续，不中断整次发送。 */
+export async function lanSyncSendWalkErrors0883ForTest(): Promise<{ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>}> {
+    const checks: Array<{name: string; pass: boolean; detail?: any}> = [];
+    const add = (name: string, pass: boolean, detail?: any): void => {
+        checks.push({name, pass: !!pass, ...(detail === undefined ? {} : {detail})});
+    };
+    const norm = (p: string): string => String(p || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    try {
+        const tree: Record<string, any[]> = {
+            "/root": [
+                {name: "a.txt", isDir: false, size: 5, updated: "1700000000"},
+                {name: "sub", isDir: true, size: 0, updated: "1700000000"},
+                {name: "locked", isDir: true, size: 0, updated: "1700000000"},
+                {name: "empty", isDir: true, size: 0, updated: "1700000000"},
+                {name: ".lansync-part-atomic-1", isDir: false, size: 2, updated: "1700000000"},
+                {name: "x.lansync-upload-10-1", isDir: false, size: 2, updated: "1700000000"},
+            ],
+            "/root/sub": [
+                {name: "b.md", isDir: false, size: 7, updated: "2026-12-30T10:20:30.000Z"},
+            ],
+            "/root/empty": [],
+            "/root/locked": [],
+        };
+        const reader = async (p: string): Promise<DirEntry[]> => {
+            const k = norm(p);
+            if (k === "/root/locked") throw new Error("EACCES permission denied");
+            return (tree[k] || []) as any;
+        };
+
+        const out: Array<{rel: string; path: string; size: number; mtimeMs: number}> = [];
+        const errs: Array<{rel: string; reason: string}> = [];
+        const scans: number[] = [];
+        await walkLanSendFiles("/root", "", out, n => scans.push(n), (rel, reason) => errs.push({rel, reason}), reader);
+
+        add("nested_files_collected_with_relative_paths",
+            out.map(f => f.rel).join(",") === "a.txt,sub/b.md");
+
+        add("size_and_source_mtime_collected",
+            out[0]?.size === 5 && out[0]?.mtimeMs === 1700000000000
+            && out[1]?.size === 7 && out[1]?.mtimeMs === Date.parse("2026-12-30T10:20:30.000Z"));
+
+        add("internal_temp_files_skipped",
+            out.every(f => !f.rel.includes(".lansync-part-") && !f.rel.includes(".lansync-upload-")));
+
+        add("unreadable_child_directory_recorded_but_siblings_continue",
+            errs.length === 1 && errs[0].rel === "locked" && /EACCES/.test(errs[0].reason) && out.length === 2);
+
+        add("empty_directory_produces_no_error_or_file",
+            out.every(f => !f.rel.startsWith("empty")) && errs.every(e => e.rel !== "empty"));
+
+        add("on_scan_progress_counts_increment",
+            scans.length === 2 && scans[0] === 1 && scans[1] === 2);
+
+        const rootOut: Array<{rel: string; path: string; size: number; mtimeMs: number}> = [];
+        const rootErrs: Array<{rel: string; reason: string}> = [];
+        const badRootReader = async (_p: string): Promise<DirEntry[]> => { throw new Error("EIO"); };
+        let rootThrew = false;
+        try {
+            await walkLanSendFiles("/root", "", rootOut, undefined, (rel, reason) => rootErrs.push({rel, reason}), badRootReader);
+        } catch { rootThrew = true; }
+        add("unreadable_root_recorded_without_throwing",
+            !rootThrew && rootOut.length === 0 && rootErrs.length === 1 && rootErrs[0].rel === "." && /EIO/.test(rootErrs[0].reason));
+
+        const t0 = Date.now();
+        const unknownOut: Array<{rel: string; path: string; size: number; mtimeMs: number}> = [];
+        const unknownReader = async (): Promise<DirEntry[]> => ([{name: "unknown.txt", isDir: false, size: 1, updated: "bad"}] as any);
+        await walkLanSendFiles("/root", "", unknownOut, undefined, undefined, unknownReader);
+        const t1 = Date.now();
+        add("unknown_mtime_falls_back_to_current_time",
+            unknownOut.length === 1 && unknownOut[0].mtimeMs >= t0 && unknownOut[0].mtimeMs <= t1);
+    } catch (e: any) {
+        add("unexpected_error", false, String(e?.stack || e));
+    }
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 调试/测试：0.6.504 路径安全与文件/目录类型冲突另存、Syncthing .sync-conflict- 副本识别 */
 export async function lanSyncReferenceEnhancements0504ForTest(): Promise<string> {
     const nreq = reqNode();
@@ -18236,19 +18312,28 @@ export function lanSendFileMtimeMs(entry: any, fallbackNow = Date.now()): number
     return Number.isFinite(fallbackNow) && fallbackNow > 0 ? Math.floor(fallbackNow) : 0;
 }
 
-async function walkSendFiles(
+/** 0.6.883：递归收集待发送文件。单个子目录读取失败只记录错误并继续其他目录，不中断整次发送。 */
+export async function walkLanSendFiles(
     dir: string,
     relPrefix: string,
     out: Array<{rel: string; path: string; size: number; mtimeMs: number}>,
     onScan?: (count: number) => void,
+    onError?: (rel: string, reason: string) => void,
+    reader: (dir: string) => Promise<DirEntry[]> = readDir,
 ): Promise<void> {
-    const entries = await readDir(dir);
-    for (const e of entries) {
+    let entries: DirEntry[];
+    try {
+        entries = await reader(dir);
+    } catch (e: any) {
+        onError?.(relPrefix || ".", String((e as Error)?.message || e || "目录无法读取"));
+        return;
+    }
+    for (const e of entries || []) {
         if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
         const childPath = joinPath(dir, e.name);
         const childRel = cleanSendRel(relPrefix ? `${relPrefix}/${e.name}` : e.name);
         if (e.isDir) {
-            await walkSendFiles(childPath, childRel, out, onScan);
+            await walkLanSendFiles(childPath, childRel, out, onScan, onError, reader);
         } else {
             out.push({rel: childRel, path: childPath, size: Number(e.size) || 0, mtimeMs: lanSendFileMtimeMs(e)});
             onScan?.(out.length);
@@ -18272,16 +18357,22 @@ export async function lanSendLocalPath(
 
     onProgress?.({message: "正在扫描本地文件…", current: 0, total: 0, bytesDone: 0, bytesTotal: 0});
     const files: Array<{rel: string; path: string; size: number; mtimeMs: number}> = [];
+    const scanErrors: string[] = [];
     if (kind === "file") {
         const parent = dirname(src);
         const hit = (await readDir(parent)).find(e => e.name === base);
         files.push({rel: base, path: src, size: Number(hit?.size) || 0, mtimeMs: lanSendFileMtimeMs(hit)});
     } else {
-        await walkSendFiles(src, "", files, n => {
+        await walkLanSendFiles(src, "", files, n => {
             onProgress?.({message: `正在扫描本地文件… ${n} 个`, current: 0, total: 0, bytesDone: 0, bytesTotal: 0});
+        }, (rel, reason) => {
+            scanErrors.push(`${rel === "." ? "根目录" : rel}: 目录无法读取(${reason})`);
         });
     }
-    if (!files.length) throw new Error("没有可发送的文件(空文件夹暂不支持)");
+    if (!files.length) {
+        if (scanErrors.length) throw new Error(`没有可发送的文件: ${scanErrors[0]}`);
+        throw new Error("没有可发送的文件(空文件夹暂不支持)");
+    }
 
     let existing = new Set<string>();
     try {
@@ -18308,7 +18399,7 @@ export async function lanSendLocalPath(
     const totalBytes = files.reduce((n, f) => n + Math.max(0, f.size), 0);
     let bytesDone = 0;
     const sent: string[] = [];
-    const skipped: string[] = [];
+    const skipped: string[] = [...scanErrors];
 
     for (let i = 0; i < files.length; i++) {
         const f = files[i];

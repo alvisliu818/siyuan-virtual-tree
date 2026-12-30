@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.883",
+        title: "局域网主动发送跳过无法读取的子目录继续发送",
+        body: [
+            "自审问题：主动发送扫描文件夹时 walkSendFiles 对任一子目录 readDir 异常直接向上抛出，整个发送任务在扫描阶段就失败；例如文件夹里有权限不足的系统目录、云盘未下载目录或临时失效目录时，其余完全可读取的文件也无法发送，与同步扫描「记录单目录错误并继续其他目录」的行为不一致",
+            "实现：walkLanSendFiles 对每个目录的 reader 调用做 try/catch，失败时通过 onError(相对路径, 原因) 上报并返回，继续遍历兄弟目录与其余文件；保留既有内部临时文件过滤、相对路径与源 mtime 收集、扫描进度回调；lanSendLocalPath 收集目录读取错误，作为 skipped 项随结果返回（不改成功发送列表），全部文件都不可读时错误信息附带首个目录失败原因，空目录无错误时保持原文案",
+            "测试与范围：新增异步 lanSyncSendWalkErrors0883ForTest 与 lanSyncSendWalkErrors0883ForTestHook（8 项：嵌套文件相对路径收集、文件大小与源 mtime、内部临时文件过滤、不可读子目录记录错误且兄弟目录继续、空目录无错误无文件、扫描进度递增、不可读根目录记录错误且不抛异常、未知 mtime 回退当前时间），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.882",
         title: "局域网主动发送保留源文件修改时间",
         body: [
