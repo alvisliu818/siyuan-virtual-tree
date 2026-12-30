@@ -678,7 +678,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span></span>
                                 <input class="b3-text-field" id="syfe-ls-min-free" type="text" placeholder="最小磁盘余量 MB 或 %（如 256 或 1%；默认 256MB）" style="flex:1;min-width:190px" />
-                                <input class="b3-text-field" id="syfe-ls-mtime-window" type="number" min="0" step="0.5" placeholder="mtime 容差秒（默认 0）" style="flex:1;min-width:130px" />
+                                <input class="b3-text-field" id="syfe-ls-mtime-window" type="number" min="0" step="0.5" placeholder="mtime 容差秒（桌面默认 0；安卓共享存储自动 2）" title="mtime 容差（秒）：≥1 时按填写值；小于 1 或留空时桌面为 0，Android 共享/外部存储与无法判定的文件系统自动 2 秒（仅 /data 内部 ext 文件系统为 0）" style="flex:1;min-width:130px" />
                                 <input class="b3-text-field" id="syfe-ls-watcher-delay" type="number" min="0" step="0.5" placeholder="实时防抖秒（默认 3.5）" style="flex:1;min-width:140px" />
                                 <input class="b3-text-field" id="syfe-ls-watcher-timeout" type="number" min="0" step="1" placeholder="实时最长等待秒（空=自动）" style="flex:1;min-width:150px" />
                                 <input class="b3-text-field" id="syfe-ls-marker-name" type="text" placeholder="文件夹标记名（默认 .stfolder）" style="flex:1;min-width:170px" />

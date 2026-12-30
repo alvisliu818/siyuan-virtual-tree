@@ -255,6 +255,15 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.851",
+        title: "安卓非ext文件系统自动启用mtime容差",
+        body: [
+            "参考 Syncthing Android / FolderConfiguration.ModTimeWindow：Android 上未显式配置 mtime 容差时，仅 ext2/3/4 文件系统保持 0，共享存储、外部存储及无法判定的文件系统自动取 2 秒；此前插件仅按任务 modTimeWindowSec 显式值计算，Android 共享目录（shared://、/storage/emulated/0、/external 等）默认 0，容易因 FUSE/外部存储时间戳截断误判文件变更",
+            "实现：新增 isLanSyncAndroidHost（process.platform、移动端形态 + Android UA 兜底）与 resolveLanModTimeWindowMs（显式 ≥1 秒强制生效；否则桌面为 0，Android 仅 /data 内部 ext 路径为 0，其余及无法判定统一 2 秒）；抽出 lanSyncMtimeDiffers 供同步引擎复用；任务运行处改由 resolveLanModTimeWindowMs 生成 modTimeWindowMs；任务编辑框提示补充 Android 自动 2 秒说明",
+            "测试与范围：新增 lanSyncAndroidModTimeWindow0851ForTest 与 lanSyncAndroidModTimeWindow0851ForTestHook（8 项：桌面显式/自动、Android /data 零容差、共享/外部路径 2 秒、未知路径回退 2 秒、显式值覆盖、mtime 窗口边界、当前宿主平台判定、env 平台/UA 判定），并在独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.850",
         title: "设备隧道支持仅更新元数据快捷推送",
         body: [

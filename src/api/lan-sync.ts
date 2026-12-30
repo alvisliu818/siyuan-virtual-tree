@@ -16569,6 +16569,53 @@ export function resolveLanKeepTemporariesMs(task?: Pick<LanSyncTask, "keepTempor
     return Math.max(0, Math.min(24 * 365, h)) * 3600_000;
 }
 
+/**
+ * 是否 Android 宿主（参考 Syncthing build.IsAndroid）。Android WebView 端没有 Node process，
+ * 用移动端形态 + Android UA 兜底；env 参数用于纯函数自检。
+ */
+export function isLanSyncAndroidHost(env?: {android?: boolean; platform?: string; mobile?: boolean; userAgent?: string}): boolean {
+    if (env && (env.android !== undefined || env.platform !== undefined || env.mobile !== undefined || env.userAgent !== undefined)) {
+        if (env.android !== undefined) return env.android === true;
+        if (String(env.platform || "").toLowerCase() === "android") return true;
+        return env.mobile === true && /Android/i.test(String(env.userAgent || ""));
+    }
+    let procPlatform = "";
+    try { procPlatform = String((globalThis as any).process?.platform || "").toLowerCase(); } catch { procPlatform = ""; }
+    if (procPlatform === "android") return true;
+    try {
+        const ua = String((globalThis as any).navigator?.userAgent || "");
+        if (isMobileFrontend() && /Android/i.test(ua)) return true;
+    } catch { /* 忽略平台探测失败 */ }
+    return false;
+}
+
+/**
+ * 解析任务的 mtime 容差（毫秒，参考 Syncthing FolderConfiguration.ModTimeWindow）：
+ * 显式填写 ≥1 秒时强制按该值；否则桌面为 0，Android 非 ext2/3/4 文件系统（共享存储、外部存储、
+ * /storage、/sdcard、shared:// 等或无法判定时）自动取 2 秒，仅 /data 内部 ext 文件系统保持 0。
+ */
+export function resolveLanModTimeWindowMs(
+    task?: Pick<LanSyncTask, "modTimeWindowSec"> | null,
+    localRoot?: unknown,
+    env?: {android?: boolean; platform?: string; mobile?: boolean; userAgent?: string},
+): number {
+    const raw = Number(task?.modTimeWindowSec);
+    if (Number.isFinite(raw) && raw >= 1) return raw * 1000;
+    const android = env?.android !== undefined ? env.android === true : isLanSyncAndroidHost(env);
+    if (!android) return 0;
+    const root = String(localRoot || "").trim();
+    if (/^\/data(?:\/|$)/.test(root)) return 0;
+    return 2000;
+}
+
+/** mtime 差异判定：容差 0 要求完全相等；正容差按窗口内视为相同；NaN/Infinity 始终视为不同。 */
+export function lanSyncMtimeDiffers(a: number, b: number, windowMs = 0): boolean {
+    const window = Math.max(0, Number(windowMs) || 0);
+    if (window <= 0) return a !== b;
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return a !== b;
+    return Math.abs(a - b) > window;
+}
+
 /** 解析对端变更聚合延迟（参考 Syncthing PullerDelayS）：默认 1 秒；0 = 立即；上限 60 秒。 */
 export function resolveLanPullDelaySec(task?: Pick<LanSyncTask, "pullDelaySec"> | null): number {
     const raw: any = task?.pullDelaySec;
@@ -22267,11 +22314,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // size 任意一侧未知(SIZE_UNKNOWN,内核 readDir 不给体积)时,只比 mtime —— 未知不等于 0。
     const sizeDiffers = (a: number, b: number): boolean => sizeKnown(a) && sizeKnown(b) && a !== b;
     const mtWindow = Math.max(0, Number(modTimeWindowMs) || 0);
-    const mtimeDiffers = (a: number, b: number): boolean => {
-        if (mtWindow <= 0) return a !== b;
-        if (!Number.isFinite(a) || !Number.isFinite(b)) return a !== b;
-        return Math.abs(a - b) > mtWindow;
-    };
+    const mtimeDiffers = (a: number, b: number): boolean => lanSyncMtimeDiffers(a, b, mtWindow);
     const localChangedOf = (l: FileMeta, b: BaselineEntry): boolean =>
         (l.hash && b.localHash ? l.hash !== b.localHash : sizeDiffers(l.size, b.size) || mtimeDiffers(l.mtimeMs, b.localMtime))
         || lanSyncPermissionsChanged(l.permissions, b.localPermissions)
@@ -26553,7 +26596,7 @@ async function runLanSyncTaskCore(
                 )
                 : 0,
             minDiskFreeBytes: resolveLanMinDiskFreeBytes(task.minDiskFreeMb, localRoot),
-            modTimeWindowMs: Math.max(0, Number(task.modTimeWindowSec) || 0) * 1000,
+            modTimeWindowMs: resolveLanModTimeWindowMs(task, localRoot),
             disableFsync: task.disableFsync === true,
             disableSparseFiles: task.disableSparseFiles === true,
             ignorePermissions: task.ignorePermissions === true,
@@ -39857,5 +39900,67 @@ export async function lanSyncAgentMetadata0850ForTest(): Promise<any> {
             configRestored && cleanupOk, `restored=${configRestored},removed=${cleanupOk}`);
     }
     return {skipped: false, integrationSkipped, checks, ok: checks.every(c => c.ok)};
+}
+
+/** 0.6.851 自检：Android 非 ext 文件系统自动 mtime 2 秒容差（参考 Syncthing FolderConfiguration.ModTimeWindow）与边界。 */
+export async function lanSyncAndroidModTimeWindow0851ForTest(): Promise<any> {
+    const checks: Array<{name: string; ok: boolean; detail?: string}> = [];
+    const rec = (name: string, ok: boolean, detail: any = ""): void => {
+        checks.push({name, ok: !!ok, ...(detail !== "" ? {detail: (typeof detail === "string" ? detail : JSON.stringify(detail)).slice(0, 240)} : {})});
+    };
+    try {
+        rec("resolve_desktop_explicit_and_auto",
+            resolveLanModTimeWindowMs({}, "E:\\Notes", {platform: "win32"}) === 0
+            && resolveLanModTimeWindowMs({modTimeWindowSec: 0}, "/data/notes", {platform: "linux"}) === 0
+            && resolveLanModTimeWindowMs({modTimeWindowSec: 0.5}, "shared://Download/Notes", {platform: "linux"}) === 0
+            && resolveLanModTimeWindowMs({modTimeWindowSec: 5}, "/data/notes", {platform: "linux"}) === 5000,
+            {win: resolveLanModTimeWindowMs({}, "E:\\Notes", {platform: "win32"})});
+        rec("resolve_android_internal_data_zero",
+            resolveLanModTimeWindowMs({}, "/data", {android: true}) === 0
+            && resolveLanModTimeWindowMs({}, "/data/user/0/org.b3log.siyuan.debug/files", {android: true}) === 0
+            && resolveLanModTimeWindowMs({modTimeWindowSec: -1}, "/data/notes", {android: true}) === 0,
+            {data: resolveLanModTimeWindowMs({}, "/data/user/0/x/files", {android: true})});
+        rec("resolve_android_shared_external_2s",
+            resolveLanModTimeWindowMs({}, "shared://Download/SiYuan", {android: true}) === 2000
+            && resolveLanModTimeWindowMs({}, "/storage/emulated/0/Download/SiYuan", {android: true}) === 2000
+            && resolveLanModTimeWindowMs({}, "/sdcard/Download/SiYuan", {android: true}) === 2000
+            && resolveLanModTimeWindowMs({}, "/external/SiYuan", {android: true}) === 2000,
+            {shared: resolveLanModTimeWindowMs({}, "shared://Download/SiYuan", {android: true})});
+        rec("resolve_android_unknown_fallback_2s",
+            resolveLanModTimeWindowMs({}, "/mnt/media_rw/ABCD-1234/Notes", {android: true}) === 2000
+            && resolveLanModTimeWindowMs({}, "", {android: true}) === 2000
+            && resolveLanModTimeWindowMs({}, "C:\\Notes", {android: true}) === 2000,
+            {mnt: resolveLanModTimeWindowMs({}, "/mnt/media_rw/x", {android: true})});
+        rec("resolve_explicit_overrides_android",
+            resolveLanModTimeWindowMs({modTimeWindowSec: 4}, "shared://Download/SiYuan", {android: true}) === 4000
+            && resolveLanModTimeWindowMs({modTimeWindowSec: 1}, "/data/notes", {android: true}) === 1000
+            && resolveLanModTimeWindowMs({modTimeWindowSec: 0.25}, "shared://Download/SiYuan", {android: true}) === 2000,
+            {explicit: resolveLanModTimeWindowMs({modTimeWindowSec: 4}, "shared://Download/SiYuan", {android: true})});
+        rec("mtime_window_boundaries",
+            lanSyncMtimeDiffers(1000, 1000, 0) === false
+            && lanSyncMtimeDiffers(1000, 1001, 0) === true
+            && lanSyncMtimeDiffers(1000, 3000, 2000) === false
+            && lanSyncMtimeDiffers(1000, 3001, 2000) === true
+            && lanSyncMtimeDiffers(1000, 1001, -5) === true
+            && lanSyncMtimeDiffers(Number.NaN, 0, 2000) === true
+            && lanSyncMtimeDiffers(0, Number.POSITIVE_INFINITY, 2000) === true
+            && lanSyncMtimeDiffers(1000, 1000, Number.NaN) === false,
+            {edge: lanSyncMtimeDiffers(1000, 3000, 2000)});
+        const hostAndroid = isLanSyncAndroidHost();
+        const hostShared = resolveLanModTimeWindowMs({}, "shared://Download/SiYuan");
+        const hostData = resolveLanModTimeWindowMs({}, "/data/user/0/x/files");
+        rec("host_platform_detection",
+            hostAndroid ? (hostShared === 2000 && hostData === 0) : (hostShared === 0 && hostData === 0),
+            {hostAndroid, hostShared, hostData});
+        rec("env_platform_and_ua_detection",
+            isLanSyncAndroidHost({platform: "android"}) === true
+            && isLanSyncAndroidHost({platform: "win32"}) === false
+            && isLanSyncAndroidHost({mobile: true, userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 8)"}) === true
+            && isLanSyncAndroidHost({mobile: true, userAgent: "Mozilla/5.0 (Windows NT 10.0)"}) === false,
+            {});
+    } catch (e: any) {
+        rec("pure_harness_exception", false, String(e?.stack || e));
+    }
+    return {skipped: false, checks, ok: checks.every(c => c.ok)};
 }
 
