@@ -2785,6 +2785,56 @@ export async function downloadLanSyncSupportBundle(plugin: any): Promise<string>
     return bundle.fileName;
 }
 
+/** 0.6.966：配置导入弹窗存活且已挂载时允许异步 UI 写回。 */
+export function lanImportUiApplies(alive: boolean): boolean {
+    return alive === true;
+}
+
+/** 0.6.966：备份目录读取反馈仅存活弹窗写回文本域/标签/状态与错误提示。 */
+export function lanImportDirReadFeedbackAction(alive: boolean, ok: boolean): {applyUi: boolean; applyData: boolean; status: boolean; toast: boolean; toastType: "info" | "error" | ""} {
+    if (alive !== true) return {applyUi: false, applyData: false, status: false, toast: false, toastType: ""};
+    if (ok === true) return {applyUi: true, applyData: true, status: true, toast: false, toastType: ""};
+    return {applyUi: true, applyData: false, status: true, toast: true, toastType: "error"};
+}
+
+/** 0.6.966：导入应用完成动作；存活成功才关闭并提示，存活失败恢复按钮并提示，关闭后静默。 */
+export function lanImportApplyFinishAction(alive: boolean, ok: boolean): {applyUi: boolean; close: boolean; reenable: boolean; messageType: "info" | "error" | ""} {
+    if (alive !== true) return {applyUi: false, close: false, reenable: false, messageType: ""};
+    if (ok === true) return {applyUi: true, close: true, reenable: false, messageType: "info"};
+    return {applyUi: true, close: false, reenable: true, messageType: "error"};
+}
+
+/** 0.6.966：导入弹窗销毁清理与底层销毁仅在首次调用时执行。 */
+export function lanImportDestroyAction(closed: boolean): {cleanup: boolean; destroy: boolean} {
+    const run = closed !== true;
+    return {cleanup: run, destroy: run};
+}
+
+/** 测试用：0.6.966 配置导入弹窗生命周期与异步 UI 写回门控（8 项）。 */
+export function lanImportDialogLifecycle0966ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const dirOk = lanImportDirReadFeedbackAction(true, true);
+    const dirErr = lanImportDirReadFeedbackAction(true, false);
+    const dirClosed = lanImportDirReadFeedbackAction(false, true);
+    const dirClosedErr = lanImportDirReadFeedbackAction(false, false);
+    const applyOk = lanImportApplyFinishAction(true, true);
+    const applyErr = lanImportApplyFinishAction(true, false);
+    const applyClosed = lanImportApplyFinishAction(false, true);
+    const applyClosedErr = lanImportApplyFinishAction(false, false);
+    const firstDestroy = lanImportDestroyAction(false);
+    const secondDestroy = lanImportDestroyAction(true);
+    const checks = [
+        {name: "配置导入弹窗存活挂载时允许写回", pass: lanImportUiApplies(true) === true && lanImportUiApplies(false) === false},
+        {name: "备份目录读取成功仅存活写回数据与状态", pass: dirOk.applyUi === true && dirOk.applyData === true && dirOk.status === true && dirOk.toast === false},
+        {name: "备份目录读取失败仅存活写回状态并弹出错误提示", pass: dirErr.applyUi === true && dirErr.applyData === false && dirErr.status === true && dirErr.toast === true && dirErr.toastType === "error"},
+        {name: "备份目录读取关闭后静默", pass: dirClosed.applyUi === false && dirClosed.applyData === false && dirClosed.status === false && dirClosedErr.applyUi === false && dirClosedErr.toast === false},
+        {name: "导入成功仅存活关闭弹窗并提示", pass: applyOk.applyUi === true && applyOk.close === true && applyOk.reenable === false && applyOk.messageType === "info"},
+        {name: "导入失败仅存活恢复按钮并提示错误", pass: applyErr.applyUi === true && applyErr.close === false && applyErr.reenable === true && applyErr.messageType === "error"},
+        {name: "导入完成关闭后静默且不重复关闭", pass: applyClosed.applyUi === false && applyClosed.close === false && applyClosed.reenable === false && applyClosedErr.applyUi === false},
+        {name: "导入弹窗销毁清理幂等且仅首次销毁", pass: firstDestroy.cleanup === true && firstDestroy.destroy === true && secondDestroy.cleanup === false && secondDestroy.destroy === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 导入局域网同步配置备份：选择/粘贴 JSON -> 校验并只覆盖局域网同步字段 -> 立即应用并刷新设置页。 */
 export function openLanSyncImportDialog(plugin: any): Dialog {
     const dialog = new Dialog({
@@ -2823,6 +2873,15 @@ export function openLanSyncImportDialog(plugin: any): Dialog {
     const statusEl = q("#syfe-ls-import-status");
     const applyBtn = q("#syfe-ls-import-apply") as HTMLButtonElement;
     const fromDirBtn = q("#syfe-ls-import-from-dir") as HTMLButtonElement;
+    let closed = false;
+    const alive = (): boolean => !closed && !!dialog.element?.isConnected;
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        const action = lanImportDestroyAction(closed);
+        if (!action.cleanup) return;
+        closed = true;
+        if (action.destroy) originalDestroy();
+    };
     const configuredDir = lanConfiguredBackupDir(plugin);
     if (configuredDir) {
         fromDirBtn.title = `从 ${configuredDir} 读取最新一份配置备份`;
@@ -2847,16 +2906,22 @@ export function openLanSyncImportDialog(plugin: any): Dialog {
                 }
                 const raw = String(parsed.raw || "");
                 if (!raw) throw new Error("最新备份文件为空");
-                textarea.value = raw;
-                const sizeKb = Math.max(1, Math.round(Number(parsed.size || 0) / 1024));
-                fileLabel.textContent = `${parsed.fileName || "最新备份"}（${sizeKb} KB）`;
-                statusEl.textContent = `已读取备份目录最新备份：${parsed.fileName || ""}；点击「导入并应用」生效`;
+                const feedback = lanImportDirReadFeedbackAction(alive(), true);
+                if (!feedback.applyUi) return;
+                if (feedback.applyData) {
+                    textarea.value = raw;
+                    const sizeKb = Math.max(1, Math.round(Number(parsed.size || 0) / 1024));
+                    fileLabel.textContent = `${parsed.fileName || "最新备份"}（${sizeKb} KB）`;
+                }
+                if (feedback.status) statusEl.textContent = `已读取备份目录最新备份：${parsed.fileName || ""}；点击「导入并应用」生效`;
             } catch (e) {
                 const msg = String((e as Error)?.message || e);
-                statusEl.textContent = `读取备份目录失败：${msg}`;
-                showMessage(`读取备份目录失败：${msg}`, 4000, "error");
+                const feedback = lanImportDirReadFeedbackAction(alive(), false);
+                if (!feedback.applyUi) return;
+                if (feedback.status) statusEl.textContent = `读取备份目录失败：${msg}`;
+                if (feedback.toast) showMessage(`读取备份目录失败：${msg}`, 4000, feedback.toastType || "error");
             } finally {
-                fromDirBtn.disabled = false;
+                if (lanImportUiApplies(alive())) fromDirBtn.disabled = false;
             }
         })();
     });
@@ -2866,10 +2931,12 @@ export function openLanSyncImportDialog(plugin: any): Dialog {
         fileLabel.textContent = `${file.name}（${Math.max(1, Math.round(file.size / 1024))} KB）`;
         const reader = new FileReader();
         reader.onload = () => {
+            if (!lanImportUiApplies(alive())) return;
             textarea.value = String(reader.result || "");
             statusEl.textContent = "已读取备份文件，点击「导入并应用」生效";
         };
         reader.onerror = () => {
+            if (!lanImportUiApplies(alive())) return;
             statusEl.textContent = `读取文件失败：${reader.error?.message || "未知错误"}`;
         };
         reader.readAsText(file, "utf-8");
@@ -2890,16 +2957,20 @@ export function openLanSyncImportDialog(plugin: any): Dialog {
                     ? await plugin.lanSyncImportConfigBackup(text, password)
                     : JSON.stringify(await applyLanSyncConfigBackup(plugin, text, password));
                 const res = JSON.parse(String(raw || "{}"));
-                statusEl.textContent = "导入成功";
                 const resetCount = Number(res.resetBaselines || 0);
                 const resetNote = resetCount > 0 ? `，并重置 ${resetCount} 个目录/标记缺失任务的同步基线` : "";
-                showMessage(`已导入局域网同步配置：${res.fields || 0} 项字段、${res.tasks || 0} 个任务、${res.sharedRoots || 0} 个共享根${resetNote}`, 5000, "info");
-                dialog.destroy();
+                const finish = lanImportApplyFinishAction(alive(), true);
+                if (!finish.applyUi) return;
+                statusEl.textContent = "导入成功";
+                showMessage(`已导入局域网同步配置：${res.fields || 0} 项字段、${res.tasks || 0} 个任务、${res.sharedRoots || 0} 个共享根${resetNote}`, 5000, finish.messageType || "info");
+                if (finish.close) dialog.destroy();
             } catch (e) {
                 const msg = String((e as Error)?.message || e);
+                const finish = lanImportApplyFinishAction(alive(), false);
+                if (!finish.applyUi) return;
                 statusEl.textContent = `导入失败：${msg}`;
-                showMessage(`导入失败：${msg}`, 5000, "error");
-                applyBtn.disabled = false;
+                showMessage(`导入失败：${msg}`, 5000, finish.messageType || "error");
+                if (finish.reenable) applyBtn.disabled = false;
             }
         })();
     });

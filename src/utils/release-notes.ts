@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.966",
+        title: "配置导入弹窗生命周期与异步 UI 写回门控",
+        body: [
+            "自审问题：配置导入弹窗未包装销毁且无存活门控，读取备份目录最新备份、FileReader 读取文件与导入并应用均为异步回调，关闭后仍会写文本域/标签/状态、弹提示或重复关闭弹窗",
+            "实现：新增 lanImportUiApplies、lanImportDirReadFeedbackAction、lanImportApplyFinishAction 与 lanImportDestroyAction；弹窗销毁幂等，备份目录读取成功/失败按存活写回数据与提示，FileReader 回调按存活门控，导入成功仅存活关闭并提示，导入失败仅存活恢复按钮并提示，关闭后后台导入仍完成但界面静默",
+            "行为：弹窗存活时选择备份文件、读取备份目录最新、密码显隐、粘贴 JSON、取消与导入并应用交互保持不变；关闭后迟到的目录读取、文件读取与导入完成回调均静默；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanImportDialogLifecycle0966ForTest 与对应 Hook（8 项：存活挂载允许写回、目录读取成功写回、目录读取失败提示、目录读取关闭后静默、导入成功关闭并提示、导入失败恢复按钮并提示、导入完成关闭后静默、销毁清理幂等仅首次销毁），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.965",
         title: "历史版本弹窗生命周期、加载竞态与异步状态写回门控",
         body: [

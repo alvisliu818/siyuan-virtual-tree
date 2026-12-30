@@ -436,7 +436,7 @@ import {lanSyncIgnoreGlobstar0809ForTest, lanSyncIgnoreEmptyBrace0810ForTest, la
 import {lanSyncXattrFilterUi0847ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
-import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncAutoSwitchAbort0937ForTest, lanSyncRevertAction0628ForTest, lanSyncConflictCopiesMerge0852ForTest, lanVersionsDialogLifecycle0965ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
+import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncAutoSwitchAbort0937ForTest, lanSyncRevertAction0628ForTest, lanSyncConflictCopiesMerge0852ForTest, lanImportDialogLifecycle0966ForTest, lanVersionsDialogLifecycle0965ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
 import {lanRootsDialogLifecycle0954ForTest, openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
 import {lanIgnoresDialogLifecycle0955ForTest} from "./components/lan-sync-ignores-dialog";
 import {lanNeedDialogLifecycle0956ForTest} from "./components/lan-sync-need-dialog";
@@ -16239,6 +16239,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.965 历史版本弹窗生命周期、加载竞态与异步状态写回门控。 */
     async lanVersionsDialogLifecycle0965ForTestHook(): Promise<any> {
         const h = lanVersionsDialogLifecycle0965ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.966 配置导入弹窗生命周期与异步 UI 写回门控。 */
+    async lanImportDialogLifecycle0966ForTestHook(): Promise<any> {
+        const h = lanImportDialogLifecycle0966ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
