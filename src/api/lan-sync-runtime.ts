@@ -2765,10 +2765,12 @@ function startRemoteRevisionPoll(task: LanSyncTask, live: LiveWatch): void {
         scheduleRemotePull(task.id, live, task);
     };
 
+    const tickPlan = (phase: LanRemotePollTickPhase): LanRemotePollTickPlan =>
+        lanRemotePollTickLifecyclePlan(liveWatches.get(task.id) === live, live.remoteWsClosed === true, live.remoteWsState === "connected", phase);
     const tick = async (): Promise<void> => {
         const plugin = livePlugin;
-        if (!plugin || live.remoteWsClosed) return;
-        // WS 已连上就完全依赖推送;断开后由 15 秒兜底轮询接管。
+        if (!plugin) return;
+        if (!tickPlan("start").proceed) return;
         if (live.remoteWsState === "connected") return;
         if (Date.now() < (live.remoteNextAt || 0)) return;
         if (runningTasks.has(task.id)) return;
@@ -2780,8 +2782,10 @@ function startRemoteRevisionPoll(task: LanSyncTask, live: LiveWatch): void {
         }
         try {
             const rev = await lanRemoteRevision(task);
+            if (!tickPlan("revision-ok").applyRevision) return;
             acceptRevision(rev.serverId, rev.revision);
         } catch (e) {
+            if (!tickPlan("revision-error").reportError) return;
             live.remoteLastCheckAt = Date.now();
             const err = e as Error & {status?: number};
             if (err?.status === 404) {
@@ -2927,6 +2931,48 @@ function startRemoteRevisionPoll(task: LanSyncTask, live: LiveWatch): void {
     };
 
     connect();
+}
+
+/** 0.6.1055：实时对端版本轮询 tick 的生命周期计划。异步 HTTP /revision 请求返回前若监听已停止/重建，丢弃结果与错误不写旧基线、不记过期错误；请求期间 WebSocket 已连上接管推送时也丢弃旧轮询结果，避免旧版本号覆盖 WS 基线与误触发同步。 */
+export type LanRemotePollTickPhase = "start" | "revision-ok" | "revision-error";
+export interface LanRemotePollTickPlan {
+    proceed: boolean;
+    applyRevision: boolean;
+    reportError: boolean;
+}
+export function lanRemotePollTickLifecyclePlan(liveCurrent: boolean, closed: boolean, wsConnected: boolean, phase: LanRemotePollTickPhase): LanRemotePollTickPlan {
+    const off: LanRemotePollTickPlan = {proceed: false, applyRevision: false, reportError: false};
+    const known: LanRemotePollTickPhase[] = ["start", "revision-ok", "revision-error"];
+    if (!known.includes(phase)) return off;
+    if (liveCurrent !== true || closed === true || wsConnected === true) return off;
+    if (phase === "start") return {proceed: true, applyRevision: false, reportError: false};
+    if (phase === "revision-ok") return {proceed: true, applyRevision: true, reportError: false};
+    return {proceed: true, applyRevision: false, reportError: true};
+}
+
+/** 测试用：0.6.1055 实时对端版本轮询 tick 在监听停止/重建或 WS 接管后的结果与错误应用门控（8 项）。 */
+export function lanRemotePollTickLifecycle1055ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const startLive = lanRemotePollTickLifecyclePlan(true, false, false, "start");
+    const okLive = lanRemotePollTickLifecyclePlan(true, false, false, "revision-ok");
+    const errLive = lanRemotePollTickLifecyclePlan(true, false, false, "revision-error");
+    const startWs = lanRemotePollTickLifecyclePlan(true, false, true, "start");
+    const okWs = lanRemotePollTickLifecyclePlan(true, false, true, "revision-ok");
+    const errWs = lanRemotePollTickLifecyclePlan(true, false, true, "revision-error");
+    const okStopped = lanRemotePollTickLifecyclePlan(false, false, false, "revision-ok");
+    const errClosed = lanRemotePollTickLifecyclePlan(true, true, false, "revision-error");
+    const unknown = lanRemotePollTickLifecyclePlan(true, false, false, "unknown" as LanRemotePollTickPhase);
+    const off = (p: LanRemotePollTickPlan): boolean => p.proceed === false && p.applyRevision === false && p.reportError === false;
+    const checks = [
+        {name: "当前监听未连接 WS 时允许开始版本轮询", pass: startLive.proceed === true && startLive.applyRevision === false && startLive.reportError === false},
+        {name: "当前监听轮询成功允许应用对端 revision 基线", pass: okLive.proceed === true && okLive.applyRevision === true && okLive.reportError === false},
+        {name: "当前监听轮询失败允许记录错误并延后重试", pass: errLive.proceed === true && errLive.reportError === true && errLive.applyRevision === false},
+        {name: "请求期间 WS 已连接后不再开始新轮询", pass: off(startWs)},
+        {name: "请求期间 WS 已连接后丢弃旧轮询 revision 不回写基线", pass: off(okWs)},
+        {name: "请求期间 WS 已连接后丢弃旧轮询错误不误报故障", pass: off(errWs)},
+        {name: "监听已停止或重建后丢弃迟到的轮询成功结果不写旧基线", pass: off(okStopped)},
+        {name: "监听已关闭后丢弃迟到轮询错误且未知阶段一律拒绝", pass: off(errClosed) && off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
 }
 
 /** 0.6.1054：本机 fs.watch 错误回调与监听重连定时器的 watcher 生命周期计划。旧 watcher 在监听停止/重建后才抛 error 时仍关闭句柄释放资源，但不得在新 watcher 上写入监听错误或安排重连；旧重连定时器也不得重新挂监听。 */

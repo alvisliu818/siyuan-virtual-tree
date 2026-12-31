@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1055",
+        title: "对端版本轮询迟到结果生命周期门控",
+        body: [
+            "自审问题：实时同步的 15 秒对端 revision 兜底轮询 tick 异步请求 /revision 返回后，直接调用 acceptRevision 或写入失败状态、记录错误事件，未校验监听是否仍是当前 watcher、是否已关闭，也未校验请求期间 WebSocket 是否已连上接管推送；监听停止/重建或 WS 接管后，迟到的旧轮询结果可能把旧 revision 回写为基线并误触发同步，或把过期错误写入全局事件记录",
+            "实现：新增 lanRemotePollTickLifecyclePlan 与 lanRemotePollTickLifecycle1055ForTest；tick 在开始、请求成功返回、请求失败返回三处按 liveWatches.get(task.id) === live、!live.remoteWsClosed 且未处于 WS connected 状态门控，监听已停止/重建或 WS 已接管时静默丢弃轮询结果与错误，不调用 acceptRevision、不写基线、不记录故障事件",
+            "行为：监听存活且未连上 WS 时兜底轮询照常；轮询期间 WS 连上则丢弃旧 HTTP 结果由 WS 推送维护基线；监听停止或重建后迟到结果与错误静默；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanRemotePollTickLifecycle1055ForTest 与对应 Hook（8 项：当前监听允许开始轮询、轮询成功应用 revision 基线、轮询失败记录错误、WS 已连上不再开始轮询、WS 接管后丢弃旧 revision、WS 接管后丢弃旧错误、监听停止后丢弃成功结果、监听关闭后丢弃错误且未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1054",
         title: "本机监听错误回调旧 watcher 门控",
         body: [
