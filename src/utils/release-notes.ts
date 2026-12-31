@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1048",
+        title: "代理请求异步回复连接代次与套接字门控",
+        body: [
+            "自审问题：移动端或桌面端作为局域网隧道代理收到服务端 req 后异步执行本地读写，若执行期间隧道停止、重启、断开重连或被新套接字替换，旧请求完成或失败返回后仍会调用 noteAgentIncomingOp 写入本机同步活动状态、并向已关闭或旧代套接字发送 res；发送异常还会变成未处理的异步拒绝",
+            "实现：新增 lanAgentRequestReplyLifecyclePlan 与 lanAgentRequestReplyLifecycle1048ForTest；在代理 onmessage 的异步请求处理中捕获当前连接代次与套接字引用，开始前、成功返回后、失败返回后均按连接代次一致、套接字仍是当前套接字且处于 OPEN 状态门控；仅在存活时更新请求开始/成功/失败活动状态并发送响应，发送响应包裹 try/catch 静默丢弃关闭连接错误",
+            "行为：隧道保持当前连接时 req 执行、活动状态记录与响应发送行为保持不变；请求执行期间连接停止、重启、重连换新套接字或套接字关闭后，旧请求返回不再污染新连接本机活动状态、不再向旧连接发送响应、也不会因发送失败产生未处理拒绝；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanAgentRequestReplyLifecycle1048ForTest 与对应 Hook（8 项：开始前连接有效允许执行、成功返回存活时完成活动状态并发送响应、失败返回存活时记录失败并发送错误响应、旧代次返回静默、重连换套接字返回静默、套接字关闭返回静默、开始阶段连接变化拒绝且在途结果静默、未知阶段一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1047",
         title: "编辑器设置字体选择与恢复默认异步收尾门控",
         body: [

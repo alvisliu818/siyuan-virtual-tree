@@ -762,7 +762,7 @@ import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-l
 import {markDaemonUiCommandsLayoutReady, startDaemonUiCommandWatcher} from "./utils/daemon-ui-commands";
 import {checkAllDocLinkFiles, installDocLinkAttrHint} from "./components/doc-link-attr-hint";
 import {openDocLinkPanel} from "./components/doc-link-panel";
-import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanAgentAutoSwitchLifecycle1045ForTest, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig, refreshLanSyncAgentRegistration, normalizeLanSyncReconnectIntervalSec, decodeLanSyncWsHeader, WsServerConn as LanAgentWsServerConn, LAN_WS_MAX_INBOUND_FRAME_BYTES} from "./api/lan-sync-agent";
+import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanAgentAutoSwitchLifecycle1045ForTest, lanAgentRequestReplyLifecycle1048ForTest, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig, refreshLanSyncAgentRegistration, normalizeLanSyncReconnectIntervalSec, decodeLanSyncWsHeader, WsServerConn as LanAgentWsServerConn, LAN_WS_MAX_INBOUND_FRAME_BYTES} from "./api/lan-sync-agent";
 import {WsConn as LanRevisionWsConn, LAN_REVISION_WS_MAX_MESSAGE_BYTES} from "./api/lan-sync-revision";
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync, getOdSyncState} from "./api/onedrive-sync";
 import {flushOdVersions, listOdVersions, removeOdVersion} from "./api/od-versions";
@@ -16388,6 +16388,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1041 未同步中心扫描弹窗关闭后停止后续任务与界面门控。 */
     async lanUnsyncedScanHost1041ForTestHook(): Promise<any> {
         const h = lanUnsyncedScanHost1041ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1048 代理请求异步回复在连接停止/重启/重连后的代际与套接字门控。 */
+    async lanAgentRequestReplyLifecycle1048ForTestHook(): Promise<any> {
+        const h = lanAgentRequestReplyLifecycle1048ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

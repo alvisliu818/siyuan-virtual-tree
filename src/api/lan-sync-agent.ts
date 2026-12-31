@@ -923,6 +923,52 @@ export function lanAgentAutoSwitchLifecycle1045ForTest(): {ok: boolean; checks: 
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.1048：代理收到服务端请求后的异步回复生命周期计划。请求执行期间若连接已停止/重启/重连或套接字关闭，完成或失败返回后不再写本机活动状态、也不向旧套接字发送响应。 */
+export type LanAgentRequestReplyPhase = "start" | "response-ok" | "response-error";
+export interface LanAgentRequestReplyPlan {
+    proceed: boolean;
+    finalizeActivity: boolean;
+    send: boolean;
+}
+export function lanAgentRequestReplyLifecyclePlan(currentGen: boolean, sameSocket: boolean, open: boolean, phase: LanAgentRequestReplyPhase): LanAgentRequestReplyPlan {
+    const off: LanAgentRequestReplyPlan = {proceed: false, finalizeActivity: false, send: false};
+    const known: LanAgentRequestReplyPhase[] = ["start", "response-ok", "response-error"];
+    if (!known.includes(phase)) return off;
+    const live = currentGen === true && sameSocket === true && open === true;
+    if (!live) return off;
+    if (phase === "start") return {proceed: true, finalizeActivity: false, send: false};
+    return {proceed: true, finalizeActivity: true, send: true};
+}
+
+/** 测试用：0.6.1048 代理请求异步回复在停止/重启/重连后的代际与套接字门控（8 项）。 */
+export function lanAgentRequestReplyLifecycle1048ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const startLive = lanAgentRequestReplyLifecyclePlan(true, true, true, "start");
+    const okLive = lanAgentRequestReplyLifecyclePlan(true, true, true, "response-ok");
+    const errLive = lanAgentRequestReplyLifecyclePlan(true, true, true, "response-error");
+    const okOldGen = lanAgentRequestReplyLifecyclePlan(false, true, true, "response-ok");
+    const okOtherSocket = lanAgentRequestReplyLifecyclePlan(true, false, true, "response-ok");
+    const okClosed = lanAgentRequestReplyLifecyclePlan(true, true, false, "response-ok");
+    const errOldGen = lanAgentRequestReplyLifecyclePlan(false, true, true, "response-error");
+    const errOtherSocket = lanAgentRequestReplyLifecyclePlan(true, false, true, "response-error");
+    const errClosed = lanAgentRequestReplyLifecyclePlan(true, true, false, "response-error");
+    const startOldGen = lanAgentRequestReplyLifecyclePlan(false, true, true, "start");
+    const startOtherSocket = lanAgentRequestReplyLifecyclePlan(true, false, true, "start");
+    const startClosed = lanAgentRequestReplyLifecyclePlan(true, true, false, "start");
+    const unknownLive = lanAgentRequestReplyLifecyclePlan(true, true, true, "unknown" as LanAgentRequestReplyPhase);
+    const off = (p: LanAgentRequestReplyPlan): boolean => p.proceed === false && p.finalizeActivity === false && p.send === false;
+    const checks = [
+        {name: "代理请求执行前当前连接与套接字均有效时允许开始", pass: startLive.proceed === true && startLive.finalizeActivity === false && startLive.send === false},
+        {name: "代理请求成功返回且连接未变时允许完成活动状态并发送响应", pass: okLive.proceed === true && okLive.finalizeActivity === true && okLive.send === true},
+        {name: "代理请求失败返回且连接未变时允许记录失败活动状态并发送错误响应", pass: errLive.proceed === true && errLive.finalizeActivity === true && errLive.send === true},
+        {name: "代理停止重启或旧代次请求返回后不写活动状态不发送响应", pass: off(okOldGen) && off(errOldGen) && off(startOldGen)},
+        {name: "同一代次重连换新套接字后旧套接字请求返回不写活动状态不发送响应", pass: off(okOtherSocket) && off(errOtherSocket) && off(startOtherSocket)},
+        {name: "套接字已关闭时请求成功或失败返回均不写活动状态不发送响应", pass: off(okClosed) && off(errClosed) && off(startClosed)},
+        {name: "代理请求开始阶段连接变化时拒绝继续执行且在途结果一律静默", pass: off(startOldGen) && off(startOtherSocket) && off(startClosed) && off(okOldGen) && off(okClosed)},
+        {name: "代理请求回复未知阶段一律拒绝且不因存活条件通过而放行", pass: off(unknownLive)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 // 候选地址全部失败后,在后台按当前网段扫同一令牌的服务端;切网/DHCP 换 IP 时能自己找回来。
 function tryAgentAutoSwitch(plugin: PluginWithConfig, cfg: LanSyncAgentConfig): void {
     if (agentAutoSwitchBusy || !cfg.token || agentCandidates.length === 0) return;
@@ -1240,18 +1286,29 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
             const op = String(msg.op || "");
             const rootId = String(msg.rootId || "");
             void (async () => {
+                const replyPlan = (phase: LanAgentRequestReplyPhase): LanAgentRequestReplyPlan =>
+                    lanAgentRequestReplyLifecyclePlan(C.gen === gen, C.ws === sock, sock.readyState === 1, phase);
+                if (!replyPlan("start").proceed) return;
                 noteAgentIncomingOp(op, rootId, msg, false, false);
                 try {
                     const result = await runtime!.execOp(op, rootId, msg);
-                    noteAgentIncomingOp(op, rootId, msg, true, true);
-                    sock.send(JSON.stringify({type: "res", reqId, ok: true, result}));
+                    const done = replyPlan("response-ok");
+                    if (!done.proceed) return;
+                    if (done.finalizeActivity) noteAgentIncomingOp(op, rootId, msg, true, true);
+                    if (done.send) {
+                        try { sock.send(JSON.stringify({type: "res", reqId, ok: true, result})); } catch { /* 连接已关闭，静默丢弃 */ }
+                    }
                 } catch (e) {
-                    noteAgentIncomingOp(op, rootId, msg, true, false);
+                    const failed = replyPlan("response-error");
+                    if (!failed.proceed) return;
+                    if (failed.finalizeActivity) noteAgentIncomingOp(op, rootId, msg, true, false);
                     const err: any = e;
                     const fail: any = {type: "res", reqId, ok: false, error: String(err?.message || e)};
                     if (typeof err?.status === "number") fail.status = err.status;
                     if (typeof err?.code === "string" && err.code) fail.code = err.code;
-                    sock.send(JSON.stringify(fail));
+                    if (failed.send) {
+                        try { sock.send(JSON.stringify(fail)); } catch { /* 连接已关闭，静默丢弃 */ }
+                    }
                 }
             })();
         };
