@@ -967,6 +967,55 @@ export function lanTempOpenFileResultApplies(activeModal: unknown, modal: unknow
     return !!modal && activeModal === modal;
 }
 
+/** 0.6.983 共享下载启动计划：关闭或启动中拒绝；存活空闲时已有路径直接开始，否则先自动选文件；选完仅在存活且有路径时继续，存活无路径提示缺失，关闭后静默。 */
+export function lanTempShareStartPlan(closed: boolean, busy: boolean, hasPaths: boolean, afterPick: boolean): {allow: boolean; needPick: boolean; proceed: boolean; showMissing: boolean} {
+    if (afterPick === true) {
+        if (closed === true) return {allow: true, needPick: false, proceed: false, showMissing: false};
+        if (hasPaths !== true) return {allow: true, needPick: false, proceed: false, showMissing: true};
+        return {allow: true, needPick: false, proceed: true, showMissing: false};
+    }
+    if (closed === true || busy === true) return {allow: false, needPick: false, proceed: false, showMissing: false};
+    if (hasPaths !== true) return {allow: true, needPick: true, proceed: false, showMissing: false};
+    return {allow: true, needPick: false, proceed: true, showMissing: false};
+}
+
+/** 0.6.983 共享下载启动结果提示计划：关闭后成功、取消、失败全部静默；存活成功刷新并提示，取消仅在路径未变时提示，失败仅存活提示。 */
+export function lanTempShareStartUiPlan(closed: boolean, outcome: "ok" | "abort" | "error", pathChanged: boolean): {apply: boolean; showSuccess: boolean; showAbort: boolean; showError: boolean} {
+    if (closed === true) return {apply: false, showSuccess: false, showAbort: false, showError: false};
+    if (outcome === "ok") return {apply: true, showSuccess: true, showAbort: false, showError: false};
+    if (outcome === "abort") return {apply: true, showSuccess: false, showAbort: pathChanged !== true, showError: false};
+    return {apply: true, showSuccess: false, showAbort: false, showError: true};
+}
+
+/** 测试用：0.6.983 共享下载启动防重、选文件后存活门控与结果提示（8 项）。 */
+export function lanTempShareStart0983ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const direct = lanTempShareStartPlan(false, false, true, false);
+    const needPick = lanTempShareStartPlan(false, false, false, false);
+    const busy = lanTempShareStartPlan(false, true, true, false);
+    const closed = lanTempShareStartPlan(true, false, true, false);
+    const afterOk = lanTempShareStartPlan(false, false, true, true);
+    const afterEmpty = lanTempShareStartPlan(false, false, false, true);
+    const afterClosed = lanTempShareStartPlan(true, false, true, true);
+    const okUi = lanTempShareStartUiPlan(false, "ok", false);
+    const abortUi = lanTempShareStartUiPlan(false, "abort", false);
+    const abortChangedUi = lanTempShareStartUiPlan(false, "abort", true);
+    const errorUi = lanTempShareStartUiPlan(false, "error", false);
+    const closedOk = lanTempShareStartUiPlan(true, "ok", false);
+    const closedAbort = lanTempShareStartUiPlan(true, "abort", false);
+    const closedError = lanTempShareStartUiPlan(true, "error", false);
+    const checks = [
+        {name: "存活空闲已有路径允许直接开始不选文件", pass: direct.allow === true && direct.needPick === false && direct.proceed === true && direct.showMissing === false},
+        {name: "存活空闲无路径允许并需要先自动选文件", pass: needPick.allow === true && needPick.needPick === true && needPick.proceed === false && needPick.showMissing === false},
+        {name: "启动中拒绝重复点击且不选文件不提示", pass: busy.allow === false && busy.needPick === false && busy.proceed === false && busy.showMissing === false},
+        {name: "弹窗关闭后拒绝启动", pass: closed.allow === false && closed.needPick === false && closed.proceed === false},
+        {name: "存活选完已有路径继续开始", pass: afterOk.proceed === true && afterOk.showMissing === false},
+        {name: "存活选完仍无路径提示缺失且不继续", pass: afterEmpty.proceed === false && afterEmpty.showMissing === true},
+        {name: "关闭后选完不继续也不提示缺失", pass: afterClosed.proceed === false && afterClosed.showMissing === false},
+        {name: "结果提示存活按成功取消失败区分且关闭后全部静默", pass: okUi.apply === true && okUi.showSuccess === true && abortUi.showAbort === true && abortChangedUi.showAbort === false && errorUi.showError === true && closedOk.showSuccess === false && closedAbort.showAbort === false && closedError.showError === false && closedOk.apply === false && closedError.apply === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.982 共享下载收尾计划：关闭后不查询目录不提示不刷新；存活取消只刷新；失败只提示失败不查目录；成功缺目录时才查询目录并提示成功。 */
 export function lanTempDownloadFinishPlan(closed: boolean, aborted: boolean, failed: boolean, hasDir: boolean): {resolveDir: boolean; showFailure: boolean; showSuccess: boolean; renderUi: boolean} {
     if (closed === true) return {resolveDir: false, showFailure: false, showSuccess: false, renderUi: false};
@@ -4502,8 +4551,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         try { webSharePinInput.focus(); } catch { /* 忽略 */ }
         showMessage("已生成 6 位随机网页互传 PIN，点击「保存 PIN」后生效", 3000, "info");
     });
+    let shareStartBusy = false;
     const startShareDownload = async (source: "share" | "link" = "share"): Promise<void> => {
         if (shareScanAbort) return;
+        const gate = lanTempShareStartPlan(closed, shareStartBusy, pickedPaths.length > 0, false);
+        if (!gate.allow) return;
         if (isMobileFrontend()) {
             showMessage("共享下载需要思源桌面端", 3000, "error");
             return;
@@ -4518,45 +4570,64 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             setTab("receive");
             return;
         }
-        if (!pickedPaths.length) await autoPickFilesIfEmpty(true);
-        if (closed) return;
-        if (!pickedPaths.length) {
-            showMessage(source === "link"
-                ? "请先选择要链接分享的文件或文件夹（文本消息请使用「发送」）"
-                : "请先选择要共享下载的文件或文件夹", 3500, "error");
-            return;
-        }
-        const scanAbort = new AbortController();
-        shareScanAbort = scanAbort;
-        shareScanPathChanged = false;
-        shareScanMessage = "正在扫描共享文件…";
-        renderShareControls();
+        shareStartBusy = true;
+        let scanAbort: AbortController | null = null;
         try {
-            const snap = await startLanTempDownloadShare(plugin, pickedPaths, {
-                signal: scanAbort.signal,
-                onProgress: (p) => {
-                    if (closed || shareScanAbort !== scanAbort) return;
-                    shareScanMessage = String(p?.message || "正在扫描共享文件…");
-                    if (!scanAbort.signal.aborted) {
-                        shareInfoEl.textContent = `${shareScanMessage}（点击「取消扫描」停止）`;
+            if (gate.needPick) {
+                try {
+                    await autoPickFilesIfEmpty(true);
+                } catch (e) {
+                    const ui = lanTempShareStartUiPlan(closed, "error", false);
+                    if (ui.showError) showMessage(`选择共享文件失败：${(e as Error)?.message || e}`, 3500, "error");
+                    return;
+                }
+                const after = lanTempShareStartPlan(closed, false, pickedPaths.length > 0, true);
+                if (!after.proceed) {
+                    if (after.showMissing) {
+                        showMessage(source === "link"
+                            ? "请先选择要链接分享的文件或文件夹（文本消息请使用「发送」）"
+                            : "请先选择要共享下载的文件或文件夹", 3500, "error");
                     }
-                },
-            });
-            refreshLanDiscovery();
-            if (!closed) renderShareControls();
-            showMessage(`已开始共享下载：${snap.fileCount} 个文件（${fmtSize(snap.totalBytes)}）${lanTempSendSymlinkSkipSuffix(snap)}${snap.pinRequired ? `，对端拉取需填写${lanTempWebShareHasIndependentPin(plugin) ? "网页互传独立 PIN" : "接收 PIN"}` : ""}`, 4000, "info");
-        } catch (e) {
-            if ((e as any)?.name === "AbortError") {
-                if (!closed && !shareScanPathChanged) showMessage("已取消共享下载扫描", 3000, "info");
-            } else {
-                if (!closed) showMessage(`开始共享下载失败：${(e as Error)?.message || e}`, 5000, "error");
+                    return;
+                }
+            }
+            if (!lanTempMainAsyncUiApplies(closed)) return;
+            scanAbort = new AbortController();
+            const myAbort = scanAbort;
+            shareScanAbort = myAbort;
+            shareScanPathChanged = false;
+            shareScanMessage = "正在扫描共享文件…";
+            renderShareControls();
+            try {
+                const snap = await startLanTempDownloadShare(plugin, pickedPaths, {
+                    signal: myAbort.signal,
+                    onProgress: (p) => {
+                        if (closed || shareScanAbort !== myAbort) return;
+                        shareScanMessage = String(p?.message || "正在扫描共享文件…");
+                        if (!myAbort.signal.aborted) {
+                            shareInfoEl.textContent = `${shareScanMessage}（点击「取消扫描」停止）`;
+                        }
+                    },
+                });
+                const ui = lanTempShareStartUiPlan(closed, "ok", shareScanPathChanged);
+                if (ui.apply) refreshLanDiscovery();
+                if (ui.showSuccess) showMessage(`已开始共享下载：${snap.fileCount} 个文件（${fmtSize(snap.totalBytes)}）${lanTempSendSymlinkSkipSuffix(snap)}${snap.pinRequired ? `，对端拉取需填写${lanTempWebShareHasIndependentPin(plugin) ? "网页互传独立 PIN" : "接收 PIN"}` : ""}`, 4000, "info");
+            } catch (e) {
+                const aborted = (e as any)?.name === "AbortError";
+                const ui = lanTempShareStartUiPlan(closed, aborted ? "abort" : "error", shareScanPathChanged);
+                if (ui.showAbort) {
+                    showMessage("已取消共享下载扫描", 3000, "info");
+                } else if (ui.showError) {
+                    showMessage(`开始共享下载失败：${(e as Error)?.message || e}`, 5000, "error");
+                }
             }
         } finally {
-            if (shareScanAbort === scanAbort) {
+            if (scanAbort && shareScanAbort === scanAbort) {
                 shareScanAbort = null;
                 shareScanPathChanged = false;
                 shareScanMessage = "";
             }
+            shareStartBusy = false;
             if (!closed) renderShareControls();
         }
     };
