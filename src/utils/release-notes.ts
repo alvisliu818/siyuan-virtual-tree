@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1014",
+        title: "批量添加来源销毁后门控",
+        body: [
+            "自审问题：侧栏局域网收发多选文件或手动路径进入 addPaths 后逐条 await 检查路径并写入来源保存，面板在单条路径的 stat 或保存等待期间销毁后仍会继续添加剩余路径、写入来源状态并保存",
+            "实现：新增 lanTransferAddPathsLifecyclePlan 与 lanTransferAddPathsLifecycle1014ForTest；批量添加来源在每条路径添加前、路径检查完成后与单条添加完成后按面板销毁状态取计划，销毁后添加前立即停止、路径检查完成后不写入来源不保存并中断，单条完成后立即中断剩余循环且跳过扫描；addLanTransferSource 新增可选 isCancelled 回调在 stat 等待返回后、写入状态前检查取消",
+            "行为：存活时保持逐条添加、重复来源与父目录来源去重、失败记录、添加数量提示、扫描刷新与状态保存逻辑，既有选择路径取消/失败/销毁静默与手动路径添加计划保持，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTransferAddPathsLifecycle1014ForTest 与对应 Hook（8 项：面板存活添加前允许添加当前路径不保存、面板存活路径检查完成后允许写入来源并保存、面板存活单路径添加完成后继续后续路径但不重复添加、面板销毁后添加前立即停止且不添加不保存、面板销毁后路径检查完成不写入不保存并中断、面板销毁后单路径添加完成立即中断批量循环、面板销毁后各阶段均不允许写入保存及继续、批量添加来源未知阶段一律拒绝且不中断循环），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1013",
         title: "一键更新插件保存后门控",
         body: [

@@ -381,6 +381,46 @@ export function lanTransferAccept0993ForTest(): {ok: boolean; checks: Array<{nam
     return {ok: checks.every(c => c.pass), checks};
 }
 
+export type LanTransferAddPathsPhase = "before-add" | "after-stat" | "after-add";
+
+/** 0.6.1014：侧栏批量添加发送来源生命周期计划。面板销毁后添加前与路径检查完成后均不写入来源、不保存状态，添加后立即中断剩余路径循环。 */
+export function lanTransferAddPathsLifecyclePlan(disposed: boolean, phase: LanTransferAddPathsPhase): {proceed: boolean; addPath: boolean; saveState: boolean; breakLoop: boolean} {
+    const alive = disposed !== true;
+    if (!alive) {
+        if (phase === "before-add" || phase === "after-stat" || phase === "after-add") {
+            return {proceed: false, addPath: false, saveState: false, breakLoop: true};
+        }
+        return {proceed: false, addPath: false, saveState: false, breakLoop: false};
+    }
+    if (phase === "before-add") return {proceed: true, addPath: true, saveState: false, breakLoop: false};
+    if (phase === "after-stat") return {proceed: true, addPath: true, saveState: true, breakLoop: false};
+    if (phase === "after-add") return {proceed: true, addPath: false, saveState: false, breakLoop: false};
+    return {proceed: false, addPath: false, saveState: false, breakLoop: false};
+}
+
+/** 测试用：0.6.1014 侧栏批量添加来源在面板销毁后停止写入与保存并中断循环（8 项）。 */
+export function lanTransferAddPathsLifecycle1014ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const beforeAlive = lanTransferAddPathsLifecyclePlan(false, "before-add");
+    const statAlive = lanTransferAddPathsLifecyclePlan(false, "after-stat");
+    const afterAlive = lanTransferAddPathsLifecyclePlan(false, "after-add");
+    const beforeDisposed = lanTransferAddPathsLifecyclePlan(true, "before-add");
+    const statDisposed = lanTransferAddPathsLifecyclePlan(true, "after-stat");
+    const afterDisposed = lanTransferAddPathsLifecyclePlan(true, "after-add");
+    const unknownAlive = lanTransferAddPathsLifecyclePlan(false, "unknown" as LanTransferAddPathsPhase);
+    const unknownDisposed = lanTransferAddPathsLifecyclePlan(true, "unknown" as LanTransferAddPathsPhase);
+    const checks = [
+        {name: "面板存活添加前允许添加当前路径不保存", pass: beforeAlive.proceed === true && beforeAlive.addPath === true && beforeAlive.saveState === false && beforeAlive.breakLoop === false},
+        {name: "面板存活路径检查完成后允许写入来源并保存", pass: statAlive.proceed === true && statAlive.addPath === true && statAlive.saveState === true && statAlive.breakLoop === false},
+        {name: "面板存活单路径添加完成后继续后续路径但不重复添加", pass: afterAlive.proceed === true && afterAlive.addPath === false && afterAlive.saveState === false && afterAlive.breakLoop === false},
+        {name: "面板销毁后添加前立即停止且不添加不保存", pass: beforeDisposed.proceed === false && beforeDisposed.addPath === false && beforeDisposed.saveState === false && beforeDisposed.breakLoop === true},
+        {name: "面板销毁后路径检查完成不写入不保存并中断", pass: statDisposed.proceed === false && statDisposed.addPath === false && statDisposed.saveState === false && statDisposed.breakLoop === true},
+        {name: "面板销毁后单路径添加完成立即中断批量循环", pass: afterDisposed.proceed === false && afterDisposed.addPath === false && afterDisposed.saveState === false && afterDisposed.breakLoop === true},
+        {name: "面板销毁后各阶段均不允许写入保存及继续", pass: [beforeDisposed, statDisposed, afterDisposed].every(p => p.proceed === false && p.addPath === false && p.saveState === false && p.breakLoop === true)},
+        {name: "批量添加来源未知阶段一律拒绝且不中断循环", pass: [unknownAlive, unknownDisposed].every(p => p.proceed === false && p.addPath === false && p.saveState === false && p.breakLoop === false)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.992 侧栏选择路径添加结果计划：面板销毁后不允许添加且静默；选择取消不提示；选择失败只提示错误；添加阶段失败提示警告；选择成功且有路径才允许继续添加。 */
 export function lanTransferPickPathsPlan(disposed: boolean, phase: "pick" | "add", failed: boolean, pickedCount: number): {applyUi: boolean; allowAdd: boolean; showError: boolean; showWarning: boolean; resetBusy: boolean} {
     if (disposed === true) return {applyUi: false, allowAdd: false, showError: false, showWarning: false, resetBusy: false};
@@ -1039,19 +1079,23 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                 let lastErr = "";
                 try {
                     for (const raw of paths) {
+                        if (!lanTransferAddPathsLifecyclePlan(disposed, "before-add").proceed) break;
                         if (!String(raw || "").trim()) continue;
                         try {
                             const before = state.sources.length;
-                            await addLanTransferSource(plugin, state, raw);
+                            await addLanTransferSource(plugin, state, raw, {isCancelled: () => !lanTransferAddPathsLifecyclePlan(disposed, "after-stat").proceed});
                             if (state.sources.length > before) added++;
                         } catch (e) {
                             lastErr = (e as Error)?.message || String(e);
                         }
+                        if (!lanTransferAddPathsLifecyclePlan(disposed, "after-add").proceed) break;
                     }
-                    try {
-                        await scanAndRender(true);
-                    } catch (e) {
-                        lastErr = lastErr || (e as Error)?.message || String(e);
+                    if (lanTransferAddPathsLifecyclePlan(disposed, "after-add").proceed) {
+                        try {
+                            await scanAndRender(true);
+                        } catch (e) {
+                            lastErr = lastErr || (e as Error)?.message || String(e);
+                        }
                     }
                 } catch (e) {
                     lastErr = lastErr || (e as Error)?.message || String(e);

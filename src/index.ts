@@ -476,7 +476,7 @@ import {lanDiagDialogLifecycle0947ForTest, openLanSyncDiagnosticsDialog} from ".
 import {lanFileIndexDialogLifecycle0961ForTest} from "./components/lan-sync-file-index-dialog";
 import {lanPendingDismissUi0629ForTest, lanPendingDialogLifecycle0960ForTest, lanPendingConfirmExecution1003ForTest, openLanSyncPendingDialog} from "./components/lan-sync-pending-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
-import {createLanTransferDockConfig, lanTransferReceiveDirUi0706ForTest, lanTransferScanCancel0705ForTest, lanTransferSettingSave0988ForTest, lanTransferAddResult0989ForTest, lanTransferDirSave0990ForTest, lanTransferRemoveSource0991ForTest, lanTransferPickPaths0992ForTest, lanTransferAccept0993ForTest, lanTransferOpenFolder0994ForTest, lanTransferSend0995ForTest, lanTransferCopyCode0996ForTest, lanTransferAddPath0997ForTest, lanTransferDestDialog0998ForTest, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
+import {createLanTransferDockConfig, lanTransferReceiveDirUi0706ForTest, lanTransferScanCancel0705ForTest, lanTransferSettingSave0988ForTest, lanTransferAddResult0989ForTest, lanTransferDirSave0990ForTest, lanTransferRemoveSource0991ForTest, lanTransferPickPaths0992ForTest, lanTransferAddPathsLifecycle1014ForTest, lanTransferAccept0993ForTest, lanTransferOpenFolder0994ForTest, lanTransferSend0995ForTest, lanTransferCopyCode0996ForTest, lanTransferAddPath0997ForTest, lanTransferDestDialog0998ForTest, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
 import {buildLanFavoritePrefillFromPeer, createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanDeviceDiscoveryDialogWithFavorites, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
 import {lanSendDialogLifecycle0953ForTest, openLanSendDialog} from "./components/lan-sync-send-dialog";
 import {formatLanTempHistoryInfoRows, installLanTempAutoOpenPromptListener, disposeLanTempAutoOpenPromptListener, lanCannotOpenLifecycle0943ForTest, lanTempCopyLifecycle0944ForTest, lanTempDestDialogFallback0707ForTest, lanTempDestDialogLifecycle0942ForTest, lanTempDialogLifecycle0945ForTest, lanTempIdentityLifecycle0938ForTest, lanTempMainDialogLifecycle0946ForTest, lanTempMainConfirmExecution1006ForTest, lanFavoriteRemoveConfirmExecution1007ForTest, lanTempQuickRenameLifecycle0964ForTest, lanTempModalsLifecycle0968ForTest, lanTempOpenFileLifecycle0935ForTest, lanTempOpenFileLifecycle0971ForTest, lanTempDialogAsyncAction0972ForTest, lanTempMainOpenAction0973ForTest, lanTempMainSettingSave0974ForTest, lanTempSendCompletion0975ForTest, lanTempMainToggleSave0976ForTest, lanTempReceiveAction0977ForTest, lanTempMessageDeferred1011ForTest, lanTempPasteUi0978ForTest, lanTempPickPaths0979ForTest, lanTempSendModeSave0980ForTest, lanTempQrScan0981ForTest, lanTempDownloadFinish0982ForTest, lanTempShareStart0983ForTest, lanTempSendStart0984ForTest, lanTempRecvEnabled0986ForTest, lanTempPickedOpen0985ForTest, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempIdentityDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempIdentityDialogSnapshot, readLanTempNoticeDialogSnapshot, replaceHtmlPreservingScroll, resolveLanDropFilePaths, setLanTempPickerOverrideForTest} from "./components/lan-sync-temp-dialog";
@@ -16295,6 +16295,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.974 主临时传送弹窗设置保存防重与失败回滚。 */
     async lanTempMainSettingSave0974ForTestHook(): Promise<any> {
         const h = lanTempMainSettingSave0974ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1014 侧栏批量添加来源在面板销毁后停止写入与保存并中断循环。 */
+    async lanTransferAddPathsLifecycle1014ForTestHook(): Promise<any> {
+        const h = lanTransferAddPathsLifecycle1014ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

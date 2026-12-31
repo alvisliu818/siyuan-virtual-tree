@@ -205,7 +205,7 @@ async function statTransferPathAsync(fs: any, target: string): Promise<any> {
     return fs.statSync(target);
 }
 
-export async function addLanTransferSource(plugin: Plugin, state: LanTransferTrackState, rawPath: string, opts?: {fs?: any}): Promise<LanTransferSource> {
+export async function addLanTransferSource(plugin: Plugin, state: LanTransferTrackState, rawPath: string, opts?: {fs?: any; isCancelled?: () => boolean}): Promise<LanTransferSource> {
     const path = normalizeSourcePath(rawPath);
     if (!path) throw new Error("请填写文件或文件夹路径");
     const fs = opts?.fs || readNodeFsPath().fs;
@@ -216,6 +216,7 @@ export async function addLanTransferSource(plugin: Plugin, state: LanTransferTra
     } catch {
         throw new Error(`路径不存在：${path}`);
     }
+    if (opts?.isCancelled?.() === true) throw new Error("添加来源已取消");
     if (!st.isFile() && !st.isDirectory()) throw new Error(`不是文件或文件夹：${path}`);
     const existing = state.sources.find(s => s.path === path);
     if (existing) return existing;
