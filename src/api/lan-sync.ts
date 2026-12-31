@@ -7913,6 +7913,8 @@ let serverListenHost = "";
 let serverToken = "";
 let serverTempToken = "";
 let serverStartPromise: Promise<void> | null = null;
+// 0.6.1063：服务端启动/停止代次；异步启动链路每个 await 返回后按此判定是否仍为当前启动。
+let serverLifecycleEpoch = 0;
 // 服务端实例 id + 共享根版本号:对端实时同步轮询 /revision 判断「有没有新改动」。
 // 版本号来自两条:① 经本服务端写入/删除(含 agent 隧道);② 共享根被本机其他程序
 // 直接改动(fs.watch 监听)。服务端重启后 instance 变化,对端会重新比对一轮,不会漏掉。
@@ -17585,15 +17587,87 @@ async function pollAgentProgressBridge(plugin: PluginWithConfig): Promise<void> 
     }
 }
 
+/**
+ * 0.6.1063：服务端启动/停止并发生命周期计划。
+ * 启动链路含令牌保存、监听、IPv6 附加监听、HTTPS 旁路监听等多个 await；旧启动代次在 stop 或新启动后返回时
+ * 必须静默退出并只清理自己的服务，不能改写新一代服务的端口/状态、广播 mDNS、挂 watcher 或记录失败事件。
+ * stop 需要递增代次并立即清空启动 Promise，让停止后可以马上重新启动；旧 Promise 的 finally 按引用判定是否清空。
+ */
+export type LanServerStartPhase = "after-token-save" | "after-listen" | "after-ipv6" | "after-https" | "error" | "stop";
+
+export interface LanServerStartPlan {
+    proceed: boolean;
+    cleanupServer: boolean;
+    recordEvent: boolean;
+    invalidateGeneration: boolean;
+    clearStartPromise: boolean;
+}
+
+export function lanServerStartPlan(alive: boolean, phase: LanServerStartPhase): LanServerStartPlan {
+    const deny: LanServerStartPlan = {proceed: false, cleanupServer: false, recordEvent: false, invalidateGeneration: false, clearStartPromise: false};
+    if (phase === "stop") {
+        return {proceed: true, cleanupServer: false, recordEvent: false, invalidateGeneration: true, clearStartPromise: true};
+    }
+    if (phase === "after-token-save") {
+        return alive ? {proceed: true, cleanupServer: false, recordEvent: false, invalidateGeneration: false, clearStartPromise: false} : deny;
+    }
+    if (phase === "after-listen") {
+        return alive ? {proceed: true, cleanupServer: false, recordEvent: false, invalidateGeneration: false, clearStartPromise: false}
+            : {proceed: false, cleanupServer: true, recordEvent: false, invalidateGeneration: false, clearStartPromise: false};
+    }
+    if (phase === "after-ipv6") {
+        return alive ? {proceed: true, cleanupServer: false, recordEvent: false, invalidateGeneration: false, clearStartPromise: false}
+            : {proceed: false, cleanupServer: true, recordEvent: false, invalidateGeneration: false, clearStartPromise: false};
+    }
+    if (phase === "after-https") {
+        return alive ? {proceed: true, cleanupServer: false, recordEvent: false, invalidateGeneration: false, clearStartPromise: false}
+            : {proceed: false, cleanupServer: true, recordEvent: false, invalidateGeneration: false, clearStartPromise: false};
+    }
+    if (phase === "error") {
+        return {proceed: alive, cleanupServer: true, recordEvent: alive, invalidateGeneration: false, clearStartPromise: false};
+    }
+    return deny;
+}
+
+export function lanServerStartLifecycle1063ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const liveSave = lanServerStartPlan(true, "after-token-save");
+    const deadSave = lanServerStartPlan(false, "after-token-save");
+    const liveListen = lanServerStartPlan(true, "after-listen");
+    const deadListen = lanServerStartPlan(false, "after-listen");
+    const liveIpv6 = lanServerStartPlan(true, "after-ipv6");
+    const deadIpv6 = lanServerStartPlan(false, "after-ipv6");
+    const liveHttps = lanServerStartPlan(true, "after-https");
+    const deadHttps = lanServerStartPlan(false, "after-https");
+    const liveError = lanServerStartPlan(true, "error");
+    const deadError = lanServerStartPlan(false, "error");
+    const stopLive = lanServerStartPlan(true, "stop");
+    const stopDead = lanServerStartPlan(false, "stop");
+    const unknown = lanServerStartPlan(true, "unknown" as LanServerStartPhase);
+    const checks = [
+        {name: "令牌保存返回后启动代次仍存活继续创建监听", pass: liveSave.proceed === true && liveSave.cleanupServer === false && liveSave.invalidateGeneration === false},
+        {name: "令牌保存期间停止或重启则旧启动静默退出且不清理新服务", pass: deadSave.proceed === false && deadSave.cleanupServer === false && deadSave.recordEvent === false},
+        {name: "监听成功返回后存活启动继续登记端口并启动后续旁路", pass: liveListen.proceed === true && liveListen.cleanupServer === false && liveListen.recordEvent === false},
+        {name: "监听返回前已停止或重启则旧启动关闭自己的监听且不写状态事件", pass: deadListen.proceed === false && deadListen.cleanupServer === true && deadListen.recordEvent === false},
+        {name: "IPv6 附加监听返回后旧启动只清理自己创建的 v6 监听并退出", pass: liveIpv6.proceed === true && liveIpv6.cleanupServer === false && deadIpv6.proceed === false && deadIpv6.cleanupServer === true && deadIpv6.recordEvent === false},
+        {name: "HTTPS 旁路启动返回后旧启动只清理自己的服务且不再广播或挂 watcher", pass: liveHttps.proceed === true && liveHttps.cleanupServer === false && deadHttps.proceed === false && deadHttps.cleanupServer === true && deadHttps.recordEvent === false},
+        {name: "监听失败时仅当前启动清理并记录失败事件，旧启动不覆盖新服务失败状态", pass: liveError.proceed === true && liveError.cleanupServer === true && liveError.recordEvent === true && deadError.proceed === false && deadError.cleanupServer === true && deadError.recordEvent === false},
+        {name: "停止递增代次并清空启动 Promise，未知阶段全部拒绝且不触发清理", pass: stopLive.proceed === true && stopLive.invalidateGeneration === true && stopLive.clearStartPromise === true && stopLive.cleanupServer === false && stopLive.recordEvent === false && stopDead.invalidateGeneration === true && stopDead.clearStartPromise === true && unknown.proceed === false && unknown.cleanupServer === false && unknown.recordEvent === false && unknown.invalidateGeneration === false && unknown.clearStartPromise === false}
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
 // 启动服务端(幂等 + 并发合并:已运行直接返回;启动中复用同一个 Promise)。
 // 显式重启(设置里改端口/令牌)需先 stopLanSyncServer() 再调用。
+// 0.6.1063：启动代次在发起时捕获；stop 递增代次并立即清空 serverStartPromise，旧启动在任一 await 返回后静默退出。
 export async function startLanSyncServer(plugin: PluginWithConfig): Promise<void> {
     if (isLanSyncServerRunning()) return;
     if (serverStartPromise) return serverStartPromise;
-    serverStartPromise = doStartLanSyncServer(plugin).finally(() => {
-        serverStartPromise = null;
+    const epoch = ++serverLifecycleEpoch;
+    let task: Promise<void> | null = null;
+    task = doStartLanSyncServer(plugin, epoch).finally(() => {
+        if (serverStartPromise === task) serverStartPromise = null;
     });
-    return serverStartPromise;
+    serverStartPromise = task;
+    return task;
 }
 
 /** 0.6.825：参考 LocalSend 89303dcf，LocalSend HTTPS 旁路监听套接字异常关闭后按退避延迟自动重新绑定（1s 起、每次翻倍、上限 30s）。 */
@@ -17668,6 +17742,9 @@ function stopLocalSendHttpsServer(): void {
 /** 启动 LocalSend v2 HTTPS/mTLS 旁路服务：官方客户端默认 HTTPS，强制客户端证书并校验自签/有效期。
  *  端口被占用等失败不阻断主局域网服务，仅记录错误并回退 HTTP 组播公告。 */
 async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, listenHost: string): Promise<void> {
+    // 0.6.1063：HTTPS 旁路启动含证书身份读取与监听两个 await；期间 stop/新启动后不得再挂载旧服务或改写端点状态。
+    const lifecycleEpoch = serverLifecycleEpoch;
+    const alive = (): boolean => serverLifecycleEpoch === lifecycleEpoch;
     stopLocalSendHttpsServer();
     if (plugin.config?.lanTempLocalSendHttps === false) {
         setLocalSendHttpsEndpoint(0, "");
@@ -17675,6 +17752,7 @@ async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, li
     }
     const port = normalizeLocalSendHttpsPort(plugin.config?.lanTempLocalSendHttpsPort);
     const identity = await getLocalSendIdentityAsync(plugin);
+    if (!alive()) return;
     if (!identity?.certPem || !identity?.keyPem || !identity?.fingerprint) {
         setLocalSendHttpsEndpoint(0, "局域网互传 HTTPS 证书不可用");
         recordLanVerbose("server", "局域网互传 HTTPS 旁路未启动: 证书不可用");
@@ -17765,8 +17843,10 @@ async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, li
                 resolve(true);
                 return;
             }
-            setLocalSendHttpsEndpoint(0, String(err?.message || err).slice(0, 200));
-            recordLanVerbose("server", `局域网互传 HTTPS 旁路启动失败: ${err?.message || err}`);
+            if (alive()) {
+                setLocalSendHttpsEndpoint(0, String(err?.message || err).slice(0, 200));
+                recordLanVerbose("server", `局域网互传 HTTPS 旁路启动失败: ${err?.message || err}`);
+            }
             try { srv.close?.(); } catch { /* 忽略 */ }
             resolve(false);
         };
@@ -17778,6 +17858,10 @@ async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, li
         }
     });
     if (!listening) return;
+    if (!alive()) {
+        try { srv.close?.(); } catch { /* 忽略 */ }
+        return;
+    }
     localSendHttpsServer = srv;
     localSendHttpsPort = port;
     localSendHttpsOwnerPlugin = plugin;
@@ -17934,11 +18018,12 @@ function startLanTempPeriodicCleanup(plugin: any, intervalMs = LAN_TEMP_PERIODIC
     schedule(delay);
 }
 
-async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
+async function doStartLanSyncServer(plugin: PluginWithConfig, epoch: number): Promise<void> {
     if (!isNativeFsAvailable()) {
         throw new Error("局域网同步需要思源桌面端");
     }
-    stopLanSyncServer();
+    const alive = (): boolean => serverLifecycleEpoch === epoch;
+    stopLanSyncServerResources();
     configureLanHttpConnectionLimits(plugin);
     const nreq = reqNode();
     const http = nreq("http");
@@ -17960,6 +18045,7 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
         const {saveConfig} = await import("../utils/config");
         await saveConfig(plugin, plugin.config);
     }
+    if (!lanServerStartPlan(alive(), "after-token-save").proceed) return;
     const onRequest = (req: any, res: any): void => {
         void handleRequest(plugin, req, res).catch(e => {
             try {
@@ -18057,15 +18143,33 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
         srv.once("error", (e: any) => reject(new Error(`端口 ${port} 监听失败: ${e?.message || e}`)));
         srv.listen(port, listenHost, () => resolve());
     }).catch((e) => {
-        try { srv.close?.(); } catch { /* 忽略 */ }
-        server = null;
-        serverPort = 0;
-        serverListenHost = "";
-        noteLanServerFailed(listenHost, port, String((e as Error)?.message || e));
+        const errorPlan = lanServerStartPlan(alive(), "error");
+        if (errorPlan.cleanupServer) {
+            if (server === srv) {
+                server = null;
+                serverPort = 0;
+                serverListenHost = "";
+            }
+            try { srv.close?.(); } catch { /* 忽略 */ }
+        }
+        if (errorPlan.recordEvent) noteLanServerFailed(listenHost, port, String((e as Error)?.message || e));
         throw e;
     });
+    const listenPlan = lanServerStartPlan(alive(), "after-listen");
+    if (!listenPlan.proceed) {
+        if (listenPlan.cleanupServer) {
+            if (server === srv) {
+                server = null;
+                serverPort = 0;
+                serverListenHost = "";
+            }
+            try { srv.close?.(); } catch { /* 忽略 */ }
+        }
+        return;
+    }
     serverPort = port;
     serverListenHost = listenHost;
+    let startedV6: any = null;
     if (shouldBindLanSyncIpv6Wildcard(listenHost)) {
         // 0.6.830：参考 LocalSend 服务端默认同时监听 IPv4 0.0.0.0 与仅 IPv6 的 [::]，通配监听时补上独立 IPv6 端口；
         // 绑定失败（系统关闭 IPv6、端口占用等）不影响 IPv4 主监听。
@@ -18076,9 +18180,23 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
             attachLanServerClientErrorGuard(srv6, {label: "lan-sync-http-v6"});
             srv6.on("upgrade", handleUpgrade);
         });
+        const ipv6Plan = lanServerStartPlan(alive(), "after-ipv6");
+        if (!ipv6Plan.proceed) {
+            if (ipv6Plan.cleanupServer) {
+                if (v6.ok && v6.srv) { try { v6.srv.close?.(); } catch { /* 忽略 */ } }
+                if (server === srv) {
+                    server = null;
+                    serverPort = 0;
+                    serverListenHost = "";
+                    try { srv.close?.(); } catch { /* 忽略 */ }
+                }
+            }
+            return;
+        }
         if (v6.ok && v6.srv) {
             const v6Srv = v6.srv;
             serverV6 = v6Srv;
+            startedV6 = v6Srv;
             v6Srv.on("error", (e: any) => {
                 noteLanSystemError("IPv6 监听", `端口 ${port}: ${e?.message || e}`);
                 recordLanVerbose("server", `IPv6 通配附加监听错误: ${e?.message || e}`);
@@ -18098,6 +18216,22 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
     serverInstanceId = "srv" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
     rootRevisions.clear();
     await startLocalSendHttpsServer(plugin, nreq, listenHost);
+    const httpsPlan = lanServerStartPlan(alive(), "after-https");
+    if (!httpsPlan.proceed) {
+        if (httpsPlan.cleanupServer) {
+            if (server === srv) {
+                server = null;
+                serverPort = 0;
+                serverListenHost = "";
+                try { srv.close?.(); } catch { /* 忽略 */ }
+            }
+            if (startedV6 && serverV6 === startedV6) {
+                serverV6 = null;
+                try { startedV6.close?.(); } catch { /* 忽略 */ }
+            }
+        }
+        return;
+    }
     setLanDiscoveryAdvertise(isLoopbackListenHost(listenHost) ? 0 : port, listenHost);
     watchServerRoots(plugin);
     startAgentProgressBridge(plugin);
@@ -18114,7 +18248,7 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
     }).catch(() => undefined);
 }
 
-export function stopLanSyncServer(): void {
+function stopLanSyncServerResources(): void {
     stopLanTempPeriodicCleanup();
     stopAgentProgressBridge();
     stopLanRevisionSockets();
@@ -18140,6 +18274,13 @@ export function stopLanSyncServer(): void {
     rootWatchSuppressUntil.clear();
     rootWatchBaseTs.clear();
     setLanDiscoveryAdvertise(0);
+}
+
+export function stopLanSyncServer(): void {
+    const stopPlan = lanServerStartPlan(false, "stop");
+    if (stopPlan.invalidateGeneration) serverLifecycleEpoch++;
+    if (stopPlan.clearStartPromise) serverStartPromise = null;
+    stopLanSyncServerResources();
 }
 
 export function isLanSyncServerRunning(): boolean {

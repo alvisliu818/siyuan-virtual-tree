@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1063",
+        title: "局域网同步服务端启动停止异步链路代次门控",
+        body: [
+            "自审问题：局域网同步服务启动链路在 await 保存令牌、等待端口监听、绑定 IPv6 附加监听与启动 HTTPS 旁路返回后未确认所属启动代次仍存活；stopLanSyncServer 也不取消在途启动且不清空 serverStartPromise，停止或快速重启后旧启动仍可能登记端口、广播 mDNS、挂载根 watcher、记录启动/失败事件，或直接改写新一代服务状态并让重启复用旧 Promise；HTTPS 旁路启动在证书身份与监听 await 返回后同样可能挂上已停止的旧服务",
+            "实现：新增 lanServerStartPlan 与 lanServerStartLifecycle1063ForTest；startLanSyncServer 发起时递增并捕获 serverLifecycleEpoch，serverStartPromise 的 finally 按 Promise 引用判定是否清空；stopLanSyncServer 递增代次、立即清空启动 Promise 并复用资源清理辅助；doStartLanSyncServer 在令牌保存、监听成功/失败、IPv6 绑定与 HTTPS 启动返回后按计划门控，旧启动只关闭自己创建的 local srv/v6 监听且按对象身份保护新一代服务，不再写端口、广播或记录事件；startLocalSendHttpsServer 在证书身份读取与监听返回后校验代次，旧启动关闭自己的监听且不挂载全局服务或写端点状态",
+            "行为：正常启动、显式停止后重启、并发 startLanSyncServer 合并、监听失败提示、IPv6 附加监听与 HTTPS 旁路启动流程保持原样；停止/重启发生在任意异步步骤后，旧启动静默退出且不会覆盖新一代服务、端口、令牌、发现广播或失败状态；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanServerStartLifecycle1063ForTest 与对应 Hook（8 项：令牌保存返回存活继续、令牌保存前停止静默退出、监听返回存活继续、监听返回前停止关闭自己监听不记事件、IPv6 返回旧启动只清理自己 v6、HTTPS 返回旧启动只清理自己服务不广播不挂 watcher、监听失败仅当前启动清理并记录事件、停止递增代次清空 Promise 且未知阶段全部拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1062",
         title: "自动同步 tick 异步轮次存活应用门控",
         body: [
