@@ -391,6 +391,43 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
     };
 }
 
+export type LanDevicesHostStage = "scan-result" | "scan-error" | "scan-finish" | "timer-render";
+
+/** 0.6.1035：设备面板异步扫描收尾与延迟重绘共生周期计划。面板销毁或宿主脱离文档后，扫描完成/失败不提示、收尾与定时器不重绘。 */
+export function lanDevicesHostLifecyclePlan(present: boolean, stage: LanDevicesHostStage): {proceed: boolean; showToast: boolean; render: boolean} {
+    const empty = {proceed: false, showToast: false, render: false};
+    if (present !== true) return empty;
+    if (stage === "scan-result" || stage === "scan-error") return {proceed: true, showToast: true, render: false};
+    if (stage === "scan-finish" || stage === "timer-render") return {proceed: true, showToast: false, render: true};
+    return empty;
+}
+
+/** 测试用：0.6.1035 设备面板异步扫描提示与收尾/延迟重绘在面板销毁或宿主脱离后静默（8 项）。 */
+export function lanDevicesHostLifecycle1035ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const resultLive = lanDevicesHostLifecyclePlan(true, "scan-result");
+    const resultDead = lanDevicesHostLifecyclePlan(false, "scan-result");
+    const errorLive = lanDevicesHostLifecyclePlan(true, "scan-error");
+    const errorDead = lanDevicesHostLifecyclePlan(false, "scan-error");
+    const finishLive = lanDevicesHostLifecyclePlan(true, "scan-finish");
+    const finishDead = lanDevicesHostLifecyclePlan(false, "scan-finish");
+    const timerLive = lanDevicesHostLifecyclePlan(true, "timer-render");
+    const timerDead = lanDevicesHostLifecyclePlan(false, "timer-render");
+    const unknownLive = lanDevicesHostLifecyclePlan(true, "unknown" as LanDevicesHostStage);
+    const unknownDead = lanDevicesHostLifecyclePlan(false, "unknown" as LanDevicesHostStage);
+    const quiet = (p: any): boolean => p.proceed === false && p.showToast === false && p.render === false;
+    const checks = [
+        {name: "面板挂载时扫描成功允许提示且不重绘", pass: resultLive.proceed === true && resultLive.showToast === true && resultLive.render === false},
+        {name: "面板销毁或脱离后扫描成功不提示不重绘", pass: quiet(resultDead)},
+        {name: "面板挂载时扫描失败允许错误提示", pass: errorLive.proceed === true && errorLive.showToast === true && errorLive.render === false},
+        {name: "面板销毁或脱离后扫描失败错误提示静默", pass: quiet(errorDead)},
+        {name: "面板挂载时扫描收尾允许重绘且不额外提示", pass: finishLive.proceed === true && finishLive.render === true && finishLive.showToast === false},
+        {name: "面板销毁或脱离后扫描收尾不重绘", pass: quiet(finishDead)},
+        {name: "面板挂载时延迟定时器允许重绘且不提示", pass: timerLive.proceed === true && timerLive.render === true && timerLive.showToast === false},
+        {name: "面板销毁或脱离后定时重绘与未知阶段一律静默拒绝", pass: quiet(timerDead) && quiet(unknownLive) && quiet(unknownDead)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export type LanDevicesCopyStage = "start" | "success" | "error";
 
 /** 0.6.1021：设备面板复制生命周期计划。启动时面板已销毁不写剪贴板；复制成功或失败返回后仅面板存活才提示结果。 */
@@ -971,6 +1008,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
             const pendingBtnEl = this.element.querySelector('[data-action="pending"]') as HTMLElement | null;
 
             let disposed = false;
+            const hostPresent = (): boolean => !disposed && !!this.element?.isConnected;
             let scanningUntil = 0;
             let httpScanInFlight = false;
             const httpScanSlot = createLanTempScanSlot();
@@ -1235,7 +1273,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 // 广播后多渲染几次，尽快接收对端响应并恢复扫描态
                 for (const delay of [350, 900, 1600, 2600]) {
                     const timer = window.setTimeout(() => {
-                        if (disposed) return;
+                        if (!hostPresent()) return;
                         render();
                     }, delay);
                     this._scanTimers!.push(timer);
@@ -1243,6 +1281,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
             };
 
             const triggerHttpScan = async (): Promise<void> => {
+                if (!hostPresent()) return;
                 if (httpScanInFlight) {
                     showMessage("正在扫描局域网互传设备，请稍候…", 2000, "info");
                     return;
@@ -1263,13 +1302,15 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 showMessage("正在通过公告与收藏设备快速发现局域网互传设备（无确认时回退 /24 子网扫描）…", 2500, "info");
                 try {
                     const res = await startLanLocalSendStagedScan({plugin: plugin as any, signal: handle.signal});
+                    const current = httpScanSlot.finish(handle);
+                    const resultPlan = lanDevicesHostLifecyclePlan(hostPresent(), "scan-result");
                     const outcome = lanDockScanOutcome({
-                        disposed,
+                        disposed: !resultPlan.proceed,
                         aborted: handle.signal.aborted,
-                        current: httpScanSlot.finish(handle),
+                        current,
                         failed: false,
                     });
-                    if (outcome !== "success") return;
+                    if (outcome !== "success" || !resultPlan.showToast) return;
                     if (res.found > 0) {
                         if (res.escalated) showMessage(`扫描完成：发现 ${res.found} 台局域网互传设备`, 3500, "info");
                         else showMessage(`快速发现完成：已确认 ${res.found} 台局域网互传设备（已跳过 /24 子网扫描）`, 3500, "info");
@@ -1281,18 +1322,20 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         showMessage("未检测到可扫描的 IPv4 网卡，请检查网络接口白名单/黑名单", 3500, "info");
                     }
                 } catch (e) {
+                    const current = httpScanSlot.finish(handle);
+                    const errorPlan = lanDevicesHostLifecyclePlan(hostPresent(), "scan-error");
                     const outcome = lanDockScanOutcome({
-                        disposed,
+                        disposed: !errorPlan.proceed,
                         aborted: handle.signal.aborted,
-                        current: httpScanSlot.finish(handle),
+                        current,
                         failed: true,
                     });
-                    if (outcome === "error") showMessage(`扫描失败：${(e as Error)?.message || e}`, 4000, "error");
+                    if (errorPlan.showToast && outcome === "error") showMessage(`扫描失败：${(e as Error)?.message || e}`, 4000, "error");
                 } finally {
                     if (httpScanHandle === handle) {
                         httpScanHandle = null;
                         httpScanInFlight = false;
-                        if (!disposed) render();
+                        if (lanDevicesHostLifecyclePlan(hostPresent(), "scan-finish").render) render();
                     }
                 }
             };

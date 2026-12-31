@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1035",
+        title: "设备面板异步扫描提示与收尾宿主脱离门控",
+        body: [
+            "自审问题：局域网设备侧栏的 HTTP 扫描完成/失败提示、扫描收尾重绘以及广播后的延迟重绘只检查 disposed，未检查宿主元素是否仍在文档中，面板脱离文档但尚未 destroy 时仍会弹提示并重绘已脱离界面",
+            "实现：新增 lanDevicesHostLifecyclePlan 与 lanDevicesHostLifecycle1035ForTest；HTTP 扫描结果/失败分支按面板挂载状态决定是否提示，扫描收尾与延迟重绘按挂载状态决定是否重绘，扫描槽位与扫描中状态仍无条件清理，销毁后不写界面",
+            "行为：面板正常挂载时保持原有扫描提示、成功/失败反馈、收尾重绘与 350/900/1600/2600ms 延迟重绘；面板销毁或宿主脱离后拒绝发起扫描、不提示结果与失败、不重绘、不安排延迟刷新；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanDevicesHostLifecycle1035ForTest 与对应 Hook（8 项：挂载扫描成功可提示、脱离成功静默、挂载扫描失败可提示、脱离失败静默、挂载收尾重绘、脱离收尾不重绘、挂载延迟定时器重绘、脱离定时器与未知阶段一律静默拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1034",
         title: "分享收件箱侧栏加载渲染宿主脱离门控",
         body: [
