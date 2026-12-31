@@ -75,6 +75,63 @@ export function lanFailedRemoveUiAction(alive: boolean): {applyUi: boolean} {
     return {applyUi: alive === true};
 }
 
+/** 0.6.1043：失败项弹窗重试/移除动作的宿主生命周期计划。启动需存活；已开始的批量重试关闭后继续完成剩余任务写入与计数，但不再写界面；全部任务结束前关闭跳过刷新与摘要，收尾始终复位忙碌标记，未知阶段一律拒绝。 */
+export type LanFailedActionHostPhase = "start" | "task" | "progress" | "after-tasks" | "summary" | "error" | "finally";
+export interface LanFailedActionHostPlan {
+    proceed: boolean;
+    applyUi: boolean;
+    applyData: boolean;
+    refresh: boolean;
+    render: boolean;
+    toast: boolean;
+    resetBusy: boolean;
+}
+export function lanFailedActionHostPlan(alive: boolean, phase: LanFailedActionHostPhase): LanFailedActionHostPlan {
+    const off: LanFailedActionHostPlan = {proceed: false, applyUi: false, applyData: false, refresh: false, render: false, toast: false, resetBusy: false};
+    const known: LanFailedActionHostPhase[] = ["start", "task", "progress", "after-tasks", "summary", "error", "finally"];
+    if (!known.includes(phase)) return off;
+    if (phase === "finally") return {proceed: true, applyUi: alive === true, applyData: false, refresh: false, render: alive === true, toast: false, resetBusy: true};
+    if (phase === "task") return {proceed: true, applyUi: alive === true, applyData: true, refresh: false, render: false, toast: false, resetBusy: false};
+    if (phase === "progress") return {proceed: true, applyUi: alive === true, applyData: false, refresh: false, render: false, toast: false, resetBusy: false};
+    if (phase === "error") return {proceed: true, applyUi: alive === true, applyData: alive === true, refresh: false, render: alive === true, toast: alive === true, resetBusy: false};
+    if (alive !== true) return off;
+    if (phase === "start") return {proceed: true, applyUi: true, applyData: false, refresh: false, render: false, toast: false, resetBusy: false};
+    if (phase === "after-tasks") return {proceed: true, applyUi: true, applyData: true, refresh: true, render: false, toast: false, resetBusy: false};
+    return {proceed: true, applyUi: true, applyData: true, refresh: false, render: true, toast: true, resetBusy: false};
+}
+
+/** 测试用：0.6.1043 失败项弹窗批量重试与移除在关闭后的数据继续与界面静默（8 项）。 */
+export function lanFailedActionHost1043ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const startLive = lanFailedActionHostPlan(true, "start");
+    const startDead = lanFailedActionHostPlan(false, "start");
+    const taskLive = lanFailedActionHostPlan(true, "task");
+    const taskDead = lanFailedActionHostPlan(false, "task");
+    const progressLive = lanFailedActionHostPlan(true, "progress");
+    const progressDead = lanFailedActionHostPlan(false, "progress");
+    const afterLive = lanFailedActionHostPlan(true, "after-tasks");
+    const afterDead = lanFailedActionHostPlan(false, "after-tasks");
+    const summaryLive = lanFailedActionHostPlan(true, "summary");
+    const summaryDead = lanFailedActionHostPlan(false, "summary");
+    const errLive = lanFailedActionHostPlan(true, "error");
+    const errDead = lanFailedActionHostPlan(false, "error");
+    const finLive = lanFailedActionHostPlan(true, "finally");
+    const finDead = lanFailedActionHostPlan(false, "finally");
+    const unknownLive = lanFailedActionHostPlan(true, "unknown" as LanFailedActionHostPhase);
+    const unknownDead = lanFailedActionHostPlan(false, "unknown" as LanFailedActionHostPhase);
+    const off = (p: LanFailedActionHostPlan): boolean => p.proceed === false && p.applyUi === false && p.applyData === false && p.refresh === false && p.render === false && p.toast === false && p.resetBusy === false;
+    const checks = [
+        {name: "失败项弹窗存活时允许启动重试或移除动作", pass: startLive.proceed === true && startLive.applyUi === true && off(startDead)},
+        {name: "失败项批量重试途中弹窗关闭仍继续剩余任务数据但不再写界面", pass: taskLive.proceed === true && taskLive.applyUi === true && taskLive.applyData === true && taskDead.proceed === true && taskDead.applyData === true && taskDead.applyUi === false && taskDead.render === false},
+        {name: "失败项重试进度回调仅弹窗存活时写回状态", pass: progressLive.proceed === true && progressLive.applyUi === true && progressDead.applyUi === false && progressDead.render === false},
+        {name: "失败项任务全部完成后存活才刷新列表并继续摘要，关闭跳过刷新", pass: afterLive.proceed === true && afterLive.refresh === true && afterLive.applyData === true && off(afterDead)},
+        {name: "失败项重试摘要仅在弹窗存活时写状态、重绘并提示", pass: summaryLive.proceed === true && summaryLive.applyUi === true && summaryLive.applyData === true && summaryLive.render === true && summaryLive.toast === true && off(summaryDead)},
+        {name: "失败项重试外层异常仅存活时写状态重绘并提示，关闭后静默", pass: errLive.proceed === true && errLive.applyUi === true && errLive.applyData === true && errLive.render === true && errLive.toast === true && errDead.applyUi === false && errDead.applyData === false && errDead.render === false && errDead.toast === false},
+        {name: "失败项后摘要关闭状态不渲染不提示且刷新标记为零", pass: summaryDead.refresh === false && summaryDead.render === false && summaryDead.toast === false && afterDead.refresh === false && afterDead.render === false},
+        {name: "失败项动作收尾始终复位忙碌标记且仅存活时重绘，未知阶段一律拒绝", pass: finLive.proceed === true && finLive.resetBusy === true && finLive.render === true && finLive.applyUi === true && finDead.proceed === true && finDead.resetBusy === true && finDead.render === false && finDead.applyUi === false && off(unknownLive) && off(unknownDead)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 测试用：0.6.959 失败项弹窗生命周期与异步写回门控（8 项）。 */
 export function lanFailedDialogLifecycle0959ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
     const okAlive = lanFailedRetryFeedbackAction(true, false);
@@ -293,6 +350,7 @@ export function openLanFailedItemsDialog(plugin: LanFailedDialogPlugin, initialT
 
     const removeEntries = async (targets: LanSyncFailedItem[], statusText?: string): Promise<void> => {
         if (busy || !targets.length) return;
+        if (!lanFailedActionHostPlan(alive(), "start").proceed) return;
         busy = true;
         status = statusText || "正在移除失败记录…";
         statusError = false;
@@ -325,6 +383,7 @@ export function openLanFailedItemsDialog(plugin: LanFailedDialogPlugin, initialT
 
     const retryEntries = async (targets: LanSyncFailedItem[]): Promise<void> => {
         if (busy || !targets.length) return;
+        if (!lanFailedActionHostPlan(alive(), "start").proceed) return;
         const byTask = new Map<string, LanSyncFailedItem[]>();
         for (const item of targets) {
             if (!byTask.has(item.taskId)) byTask.set(item.taskId, []);
@@ -363,13 +422,15 @@ export function openLanFailedItemsDialog(plugin: LanFailedDialogPlugin, initialT
         try {
             for (const {task, list} of runnable) {
                 const paths = list.map(item => item.path);
-                if (lanFailedAsyncUiApplies(alive())) {
+                const taskPlan = lanFailedActionHostPlan(alive(), "task");
+                if (taskPlan.applyUi) {
                     status = `正在重试「${task.name || task.id}」${paths.length} 个路径…`;
                     renderList();
                 }
                 try {
                     const report = await runLanSync(plugin as any, task, false, msg => {
-                        if (!lanFailedAsyncUiApplies(alive())) return;
+                        const progressPlan = lanFailedActionHostPlan(alive(), "progress");
+                        if (!progressPlan.applyUi) return;
                         status = `「${task.name || task.id}」：${msg}`;
                         statusEl.textContent = status;
                     }, {
@@ -392,33 +453,41 @@ export function openLanFailedItemsDialog(plugin: LanFailedDialogPlugin, initialT
                     stillFailed += paths.length;
                 }
             }
-            await refresh(true);
             onChanged?.();
+            const afterTasks = lanFailedActionHostPlan(alive(), "after-tasks");
+            if (!afterTasks.proceed) return;
+            await refresh(true);
+            const summary = lanFailedActionHostPlan(alive(), "summary");
+            if (!summary.proceed) return;
             const remaining = attempted.filter(item => entries.some(x => x.taskId === item.taskId && x.path === item.path)).length;
-            const parts = [`已重试 ${attempted.length} 个失败项：恢复 ${recovered} 个`];
-            if (remaining || stillFailed) parts.push(`仍有 ${Math.max(remaining, stillFailed)} 个失败`);
-            if (problems.length) parts.push(problems.join("；"));
-            if (failures.length) {
-                parts.push(failures.join("；"));
-                statusError = true;
+            if (summary.applyData) {
+                const parts = [`已重试 ${attempted.length} 个失败项：恢复 ${recovered} 个`];
+                if (remaining || stillFailed) parts.push(`仍有 ${Math.max(remaining, stillFailed)} 个失败`);
+                if (problems.length) parts.push(problems.join("；"));
+                if (failures.length) {
+                    parts.push(failures.join("；"));
+                    statusError = true;
+                }
+                if (remaining) statusError = true;
+                status = parts.join("；") + "。";
             }
-            if (remaining) statusError = true;
-            status = parts.join("；") + "。";
-            if (lanFailedAsyncUiApplies(alive())) {
-                renderList();
+            if (summary.render) renderList();
+            if (summary.toast) {
                 const feedback = lanFailedRetryFeedbackAction(alive(), statusError);
                 if (feedback.show) showMessage(status, statusError ? 5000 : 3000, feedback.level || "info");
             }
         } catch (e) {
-            if (lanFailedAsyncUiApplies(alive())) {
+            const errPlan = lanFailedActionHostPlan(alive(), "error");
+            if (errPlan.applyData) {
                 status = `重试失败：${(e as Error)?.message || e}`;
                 statusError = true;
-                renderList();
-                showMessage(status, 4500, "error");
             }
+            if (errPlan.render) renderList();
+            if (errPlan.toast) showMessage(status, 4500, "error");
         } finally {
-            busy = false;
-            if (lanFailedAsyncUiApplies(alive())) renderList();
+            const fin = lanFailedActionHostPlan(alive(), "finally");
+            if (fin.resetBusy) busy = false;
+            if (fin.render) renderList();
         }
     };
 

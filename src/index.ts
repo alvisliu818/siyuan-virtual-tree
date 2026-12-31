@@ -453,7 +453,7 @@ import {lanIgnoresDialogLifecycle0955ForTest} from "./components/lan-sync-ignore
 import {lanNeedDialogLifecycle0956ForTest} from "./components/lan-sync-need-dialog";
 import {lanRecentDialogLifecycle0957ForTest, lanRecentClearExecution1000ForTest} from "./components/lan-sync-recent-changes-dialog";
 import {lanFolderStatusDialogLifecycle0958ForTest} from "./components/lan-sync-folder-status-dialog";
-import {lanFailedDialogLifecycle0959ForTest} from "./components/lan-sync-failed-dialog";
+import {lanFailedActionHost1043ForTest, lanFailedDialogLifecycle0959ForTest} from "./components/lan-sync-failed-dialog";
 import {lanHistoryDialogLifecycle0949ForTest, lanHistoryClearExecution1002ForTest, openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
 import {openLanUnsyncedDialog, lanUnsyncedDialogLifecycle0962ForTest, lanUnsyncedBatchConfirmExecution1005ForTest, lanUnsyncedScanHost1041ForTest} from "./components/lan-sync-unsynced-dialog";
 import {lanIgnoredDialogLifecycle0951ForTest, lanIgnoredDialogHost1039ForTest, openLanIgnoredDeletesDialog} from "./components/lan-sync-ignored-deletes-dialog";
@@ -16388,6 +16388,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1041 未同步中心扫描弹窗关闭后停止后续任务与界面门控。 */
     async lanUnsyncedScanHost1041ForTestHook(): Promise<any> {
         const h = lanUnsyncedScanHost1041ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1043 失败项弹窗批量重试/移除在关闭后的数据继续与界面静默。 */
+    async lanFailedActionHost1043ForTestHook(): Promise<any> {
+        const h = lanFailedActionHost1043ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
