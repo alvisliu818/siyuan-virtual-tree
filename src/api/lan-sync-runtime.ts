@@ -878,6 +878,9 @@ export async function previewLanSync(plugin: PluginWithConfig, task: LanSyncTask
 // ----- 自动同步(按任务 autoMinutes 轮询;插件卸载时停表) -----
 
 let autoTimer: ReturnType<typeof setInterval> | null = null;
+// 0.6.1061：启动首轮检查定时器与启动代次；stop/restart 必须清理旧定时器并让旧异步链失效。
+let autoStartupTimer: ReturnType<typeof setTimeout> | null = null;
+let autoStartEpoch = 0;
 const autoLastTry = new Map<string, number>();
 // 自动同步失败原因去重:同一错误每轮都打 console.error 会刷屏,只在变化时打一条
 const autoErrLast = new Map<string, string>();
@@ -1003,6 +1006,52 @@ export function lanLiveRunApply1060ForTest(): {ok: boolean; checks: Array<{name:
         {name: "保存返回后旧 watcher 不再记录完成日志与事件", pass: aAlive.proceed === true && aAlive.recordEvent === true && aDead.proceed === false && aDead.recordEvent === false},
         {name: "失败分支旧 watcher 不再累加失败次数、安排退避或记录错误事件", pass: eAlive.proceed === true && eAlive.mutateLive === true && eAlive.scheduleRetry === true && eAlive.recordEvent === true && eDead.proceed === false && eDead.mutateLive === false && eDead.scheduleRetry === false && eDead.recordEvent === false},
         {name: "finally 始终允许释放已持有的锁但仅当前 watcher 恢复待补拉取且未知阶段全部拒绝", pass: fAlive.releaseLock === true && fAlive.resumePending === true && fDead.releaseLock === true && fDead.resumePending === false && unknown.proceed === false && unknown.releaseLock === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.1061：自动同步启动链生命周期计划。启动后 20 秒首轮检查定时器与地址刷新/服务端启动/live 启动异步链必须绑定本次 start 代次；停止或重启后旧定时器与旧异步链不得再触发自动同步、启动旧 plugin 的服务端或实时监听；stop 必须清理启动定时器并递增代次。 */
+export type LanAutoStartPhase = "startup-tick" | "refresh-settled" | "server-started" | "live-start" | "stop";
+export interface LanAutoStartPlan {
+    proceed: boolean;
+    runTick: boolean;
+    ensureServer: boolean;
+    startLive: boolean;
+    clearStartupTimer: boolean;
+    invalidateGeneration: boolean;
+}
+export function lanAutoStartPlan(alive: boolean, phase: LanAutoStartPhase): LanAutoStartPlan {
+    const live = alive === true;
+    const off: LanAutoStartPlan = {proceed: false, runTick: false, ensureServer: false, startLive: false, clearStartupTimer: false, invalidateGeneration: false};
+    if (phase === "stop") return {proceed: true, runTick: false, ensureServer: false, startLive: false, clearStartupTimer: true, invalidateGeneration: true};
+    if (phase === "startup-tick") return live ? {proceed: true, runTick: true, ensureServer: false, startLive: false, clearStartupTimer: false, invalidateGeneration: false} : off;
+    if (phase === "refresh-settled") return live ? {proceed: true, runTick: false, ensureServer: true, startLive: true, clearStartupTimer: false, invalidateGeneration: false} : off;
+    if (phase === "server-started") return live ? {proceed: true, runTick: false, ensureServer: false, startLive: true, clearStartupTimer: false, invalidateGeneration: false} : off;
+    if (phase === "live-start") return live ? {proceed: true, runTick: false, ensureServer: false, startLive: true, clearStartupTimer: false, invalidateGeneration: false} : off;
+    return off;
+}
+
+/** 测试用：0.6.1061 自动同步启动首轮定时器与地址刷新/服务端/live 启动异步链的代次门控（8 项）。 */
+export function lanAutoStartLifecycle1061ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const tickAlive = lanAutoStartPlan(true, "startup-tick");
+    const tickDead = lanAutoStartPlan(false, "startup-tick");
+    const refreshAlive = lanAutoStartPlan(true, "refresh-settled");
+    const refreshDead = lanAutoStartPlan(false, "refresh-settled");
+    const serverAlive = lanAutoStartPlan(true, "server-started");
+    const serverDead = lanAutoStartPlan(false, "server-started");
+    const liveAlive = lanAutoStartPlan(true, "live-start");
+    const liveDead = lanAutoStartPlan(false, "live-start");
+    const stop = lanAutoStartPlan(true, "stop");
+    const unknownAlive = lanAutoStartPlan(true, "unknown" as any);
+    const checks = [
+        {name: "启动首轮定时器在本次 start 代次存活时触发自动同步", pass: tickAlive.proceed === true && tickAlive.runTick === true},
+        {name: "启动后停止或重启导致旧首轮定时器到点不得再触发自动同步", pass: tickDead.proceed === false && tickDead.runTick === false},
+        {name: "地址刷新完成且代次仍存活时继续检查服务端并准备启动实时监听", pass: refreshAlive.proceed === true && refreshAlive.ensureServer === true && refreshAlive.startLive === true},
+        {name: "地址刷新完成前停止或重启则旧链不再启动服务端或实时监听", pass: refreshDead.proceed === false && refreshDead.ensureServer === false && refreshDead.startLive === false},
+        {name: "服务端启动返回且代次仍存活时继续启动实时监听", pass: serverAlive.proceed === true && serverAlive.startLive === true},
+        {name: "服务端启动返回前已停止或重启则不得用旧 plugin 启动实时监听", pass: serverDead.proceed === false && serverDead.startLive === false && liveDead.startLive === false},
+        {name: "停止链必须清理启动首轮定时器并递增启动代次", pass: stop.proceed === true && stop.clearStartupTimer === true && stop.invalidateGeneration === true && stop.runTick === false && stop.startLive === false},
+        {name: "启动链存活检查在 live 启动前仍生效且未知阶段默认全部拒绝", pass: liveAlive.proceed === true && liveAlive.startLive === true && unknownAlive.proceed === false && unknownAlive.ensureServer === false && unknownAlive.startLive === false && unknownAlive.clearStartupTimer === false && unknownAlive.invalidateGeneration === false},
     ];
     return {ok: checks.every(c => c.pass), checks};
 }
@@ -2124,13 +2173,21 @@ export async function refreshLanSyncTaskAddresses(plugin: PluginWithConfig, forc
 
 export function startLanSyncAutoSync(plugin: PluginWithConfig): void {
     stopLanSyncAutoSync();
+    const startEpoch = ++autoStartEpoch;
+    const alive = (): boolean => autoStartEpoch === startEpoch && autoTimer !== null;
     // 与 OneDrive 一致:关闭「启动后自动同步」时,首次自动同步等到任务间隔之后;
     // 开启时在启动高峰过后(20 秒)先检查一轮。
     if (plugin.config?.lanSyncOnStartup !== true) {
         const now = Date.now();
         for (const task of parseLanSyncTasks(plugin.config?.lanSyncTasks)) autoLastTry.set(task.id, now);
     } else {
-        setTimeout(() => void lanAutoTick(plugin), 20_000);
+        const timer = setTimeout(() => {
+            if (autoStartupTimer === timer) autoStartupTimer = null;
+            const plan = lanAutoStartPlan(alive(), "startup-tick");
+            if (!plan.proceed || !plan.runTick) return;
+            void lanAutoTick(plugin);
+        }, 20_000);
+        autoStartupTimer = timer;
     }
     // 每 15 秒检查一次,最小自动间隔 1 分钟时也能在 60~75 秒内触发(不用等整 2 分钟)
     autoTimer = setInterval(() => void lanAutoTick(plugin), 15_000);
@@ -2145,7 +2202,9 @@ export function startLanSyncAutoSync(plugin: PluginWithConfig): void {
         console.warn("[siyuan-file-editor] 刷新局域网任务地址失败:", e);
     }).finally(() => {
         void (async () => {
-            if (autoTimer && !isMobileFrontend()
+            const settled = lanAutoStartPlan(alive(), "refresh-settled");
+            if (!settled.proceed) return;
+            if (settled.ensureServer && !isMobileFrontend()
                 && (plugin.config?.lanSyncEnabled === true || plugin.config?.lanTempReceiveEnabled === true)
                 && !isLanSyncServerRunning()) {
                 try {
@@ -2153,19 +2212,26 @@ export function startLanSyncAutoSync(plugin: PluginWithConfig): void {
                 } catch (e) {
                     console.warn("[siyuan-file-editor] 局域网同步服务端启动失败:", e);
                 }
+                if (!lanAutoStartPlan(alive(), "server-started").proceed) return;
             }
-            if (autoTimer) {
-                try {
-                    startLanSyncLiveSync(plugin);
-                } catch (e) {
-                    console.warn("[siyuan-file-editor] 局域网实时同步启动失败:", e);
-                }
+            const livePlan = lanAutoStartPlan(alive(), "live-start");
+            if (!livePlan.proceed || !livePlan.startLive) return;
+            try {
+                startLanSyncLiveSync(plugin);
+            } catch (e) {
+                console.warn("[siyuan-file-editor] 局域网实时同步启动失败:", e);
             }
         })();
     });
 }
 
 export function stopLanSyncAutoSync(): void {
+    const stopPlan = lanAutoStartPlan(false, "stop");
+    if (stopPlan.clearStartupTimer && autoStartupTimer) {
+        clearTimeout(autoStartupTimer);
+        autoStartupTimer = null;
+    }
+    if (stopPlan.invalidateGeneration) autoStartEpoch += 1;
     if (autoTimer) {
         clearInterval(autoTimer);
         autoTimer = null;

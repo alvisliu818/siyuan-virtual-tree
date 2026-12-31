@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1061",
+        title: "自动同步启动首轮定时器与异步链代次门控",
+        body: [
+            "自审问题：startLanSyncAutoSync 在开启启动后自动同步时用匿名 setTimeout 安排 20 秒首轮检查，句柄未保存且 stopLanSyncAutoSync 不会清理，停止或重启插件后旧定时器仍会用旧 plugin 实例触发 lanAutoTick；refreshLanSyncTaskAddresses 的 finally 异步链也只检查全局 autoTimer 是否非空，停止后若新一次启动已建立 autoTimer，旧链会误判存活并用旧 plugin 启动服务端或实时监听",
+            "实现：新增 lanAutoStartPlan 与 lanAutoStartLifecycle1061ForTest；记录 autoStartupTimer 与 autoStartEpoch，startLanSyncAutoSync 清理后分配新代次；启动首轮定时器到点与地址刷新完成、服务端启动返回、live 启动前四处均按代次和 autoTimer 存活门控；stopLanSyncAutoSync 按停止计划清理启动首轮定时器并递增代次，旧定时器回调仅清理自己的句柄，不覆盖新启动的定时器",
+            "行为：正常启动时 20 秒首轮检查、地址刷新后按需启动服务端并启动实时监听保持原流程；启动后在首轮定时器到点前停止或重启时旧首轮不再触发；地址刷新或服务端启动异步返回时已停止/重启则旧链静默退出，不用旧 plugin 启动服务端后的实时监听；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanAutoStartLifecycle1061ForTest 与对应 Hook（8 项：启动首轮存活触发、旧首轮停止重启不触发、地址刷新存活继续服务端与实时监听、刷新完成前停止不再启动、服务端返回存活继续 live、服务端返回前停止不启动旧 live、停止清理首轮定时器并递增代次、live 前存活检查与未知阶段全部拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1060",
         title: "实时同步异步轮次 watcher 停止替换后应用门控",
         body: [
