@@ -286,6 +286,7 @@ import {
     registerSettingsChangedHandler,
     registerSettingsJsonSchema,
     syncUserSettingsFromConfig,
+    userSettingsWriteLifecycle1042ForTest,
 } from "./settings/user-settings";
 import {buildEditorAllPanel, buildEditorGroupPanel, getEditorSubgroups} from "./settings/editor-settings-ui";
 import {createSettingsPanel, settingsPanelSaveLifecycle1038ForTest, settingsRow, SettingsPanel} from "./settings/plugin-settings-dialog";
@@ -16387,6 +16388,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1041 未同步中心扫描弹窗关闭后停止后续任务与界面门控。 */
     async lanUnsyncedScanHost1041ForTestHook(): Promise<any> {
         const h = lanUnsyncedScanHost1041ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1042 用户设置 settings.json 写入串行队列与收尾释放。 */
+    async userSettingsWriteLifecycle1042ForTestHook(): Promise<any> {
+        const h = userSettingsWriteLifecycle1042ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

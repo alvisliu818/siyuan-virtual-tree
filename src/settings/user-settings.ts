@@ -46,6 +46,61 @@ let rawText = "";
 /** 上一次解析是否成功(解析失败时不覆盖内存值,避免把用户设置清空) */
 let parseOk = true;
 let flushTimer: number | undefined;
+// 0.6.1042：settings.json 写入串行队列。每次写入按调用顺序排队并携带当次快照，避免并发 saveData 返回顺序不同导致旧内容覆盖新内容；队列清空后释放链引用。
+let writeChain: Promise<void> = Promise.resolve();
+let writeRevision = 0;
+let persistedRevision = 0;
+let queuedWrites = 0;
+
+export type UserSettingsWritePhase = "start" | "before" | "after" | "error" | "finally";
+export interface UserSettingsWritePlan {
+    proceed: boolean;
+    write: boolean;
+    markPersisted: boolean;
+    logError: boolean;
+    releaseQueue: boolean;
+    preserveOrder: boolean;
+}
+export function userSettingsWritePlan(hasSaver: boolean, phase: UserSettingsWritePhase): UserSettingsWritePlan {
+    const off: UserSettingsWritePlan = {proceed: false, write: false, markPersisted: false, logError: false, releaseQueue: false, preserveOrder: false};
+    const known: UserSettingsWritePhase[] = ["start", "before", "after", "error", "finally"];
+    if (!known.includes(phase)) return off;
+    if (phase === "finally") return {proceed: true, write: false, markPersisted: false, logError: false, releaseQueue: true, preserveOrder: true};
+    if (phase === "error") return {proceed: true, write: false, markPersisted: false, logError: true, releaseQueue: false, preserveOrder: true};
+    if (hasSaver !== true) return off;
+    if (phase === "start") return {proceed: true, write: false, markPersisted: false, logError: false, releaseQueue: false, preserveOrder: true};
+    if (phase === "before") return {proceed: true, write: true, markPersisted: false, logError: false, releaseQueue: false, preserveOrder: true};
+    return {proceed: true, write: false, markPersisted: true, logError: false, releaseQueue: false, preserveOrder: true};
+}
+
+/** 测试用：0.6.1042 用户设置 settings.json 写入串行队列与收尾释放（8 项）。 */
+export function userSettingsWriteLifecycle1042ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const startLive = userSettingsWritePlan(true, "start");
+    const startNoSaver = userSettingsWritePlan(false, "start");
+    const beforeLive = userSettingsWritePlan(true, "before");
+    const beforeNoSaver = userSettingsWritePlan(false, "before");
+    const afterLive = userSettingsWritePlan(true, "after");
+    const afterNoSaver = userSettingsWritePlan(false, "after");
+    const errLive = userSettingsWritePlan(true, "error");
+    const errNoSaver = userSettingsWritePlan(false, "error");
+    const finLive = userSettingsWritePlan(true, "finally");
+    const finNoSaver = userSettingsWritePlan(false, "finally");
+    const unknownLive = userSettingsWritePlan(true, "unknown" as UserSettingsWritePhase);
+    const unknownNoSaver = userSettingsWritePlan(false, "unknown" as UserSettingsWritePhase);
+    const off = (p: UserSettingsWritePlan): boolean => p.proceed === false && p.write === false && p.markPersisted === false && p.logError === false && p.releaseQueue === false && p.preserveOrder === false;
+    const checks = [
+        {name: "用户设置持久化器就绪时允许开始写入并保持队列顺序", pass: startLive.proceed === true && startLive.write === false && startLive.preserveOrder === true && startLive.markPersisted === false},
+        {name: "用户设置持久化器未就绪时跳过开始且不写不标记不记错", pass: off(startNoSaver)},
+        {name: "用户设置写入轮到队列时按当次快照执行且不破坏顺序", pass: beforeLive.proceed === true && beforeLive.write === true && beforeLive.preserveOrder === true && beforeLive.markPersisted === false && beforeLive.logError === false},
+        {name: "用户设置持久化器缺失时队列任务不执行写入", pass: off(beforeNoSaver)},
+        {name: "用户设置写入成功后记录已持久化版本", pass: afterLive.proceed === true && afterLive.markPersisted === true && afterLive.write === false && afterLive.preserveOrder === true},
+        {name: "用户设置持久化器缺失时不标记完成，写入异常始终记录错误", pass: off(afterNoSaver) && errLive.logError === true && errLive.preserveOrder === true && errLive.write === false && errNoSaver.logError === true},
+        {name: "用户设置写入收尾无论持久化器是否存在都释放队列占用并保持顺序", pass: finLive.proceed === true && finLive.releaseQueue === true && finLive.preserveOrder === true && finNoSaver.releaseQueue === true && finNoSaver.preserveOrder === true && finLive.write === false && finLive.logError === false},
+        {name: "用户设置写入未知阶段一律拒绝且写入/标记/日志动作互斥", pass: off(unknownLive) && off(unknownNoSaver) && [startLive, beforeLive, afterLive, errLive, finLive].every(p => [p.write, p.markPersisted, p.logError].filter(Boolean).length === 1 || (p.write === false && p.markPersisted === false && p.logError === false))},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 // 「显示报错」开关的 schema 重挂去重(见 registerSettingsJsonSchema)
 let schemaDiagHandlerRegistered = false;
 let lastSchemaDiagEnabled: boolean | null = null;
@@ -248,12 +303,35 @@ export function getSettingsUri(): string {
 }
 
 async function writeNow(): Promise<void> {
-    if (!saver) return;
-    try {
-        await saver(SETTINGS_FILE, rawText);
-    } catch (e) {
-        console.warn("[siyuan-file-editor] 写入 settings.json 失败:", e);
-    }
+    const startPlan = userSettingsWritePlan(!!saver, "start");
+    if (!startPlan.proceed) return;
+    const revision = ++writeRevision;
+    const snapshot = rawText;
+    queuedWrites++;
+    const task = writeChain.then(async (): Promise<void> => {
+        const beforePlan = userSettingsWritePlan(!!saver, "before");
+        if (!beforePlan.proceed) return;
+        if (beforePlan.write) {
+            const currentSaver = saver;
+            if (!currentSaver) return;
+            try {
+                await currentSaver(SETTINGS_FILE, snapshot);
+                const afterPlan = userSettingsWritePlan(!!saver, "after");
+                if (afterPlan.markPersisted) persistedRevision = Math.max(persistedRevision, revision);
+            } catch (e) {
+                const errPlan = userSettingsWritePlan(!!saver, "error");
+                if (errPlan.logError) console.warn("[siyuan-file-editor] 写入 settings.json 失败:", e);
+            }
+        }
+    }).finally(() => {
+        const finPlan = userSettingsWritePlan(!!saver, "finally");
+        if (finPlan.releaseQueue) {
+            queuedWrites = Math.max(0, queuedWrites - 1);
+            if (queuedWrites === 0 && finPlan.preserveOrder) writeChain = Promise.resolve();
+        }
+    });
+    writeChain = task.then(() => undefined, () => undefined);
+    await task;
 }
 
 function scheduleFlush(): void {

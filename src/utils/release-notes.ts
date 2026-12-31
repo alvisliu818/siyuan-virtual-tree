@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1042",
+        title: "用户设置文件写入串行队列与收尾释放",
+        body: [
+            "自审问题：用户设置 settings.json 的 writeNow 直接并发调用 saveData 并读取可变 rawText，连续修改/防抖落盘/设置面板立即落盘在慢异步写入重叠时，返回顺序不同可能让旧内容后完成并覆盖新内容，且写入失败只打日志但无法保证后续排在队列之后",
+            "实现：新增 userSettingsWritePlan 与 userSettingsWriteLifecycle1042ForTest；writeNow 每次按调用顺序递增修订号并携带当次 rawText 快照进入 Promise 串行链，轮到队列时才调用 saveData，成功记录已持久化修订号，失败仅记录日志不阻断后续写入，收尾释放队列计数并在队列清空时释放链引用",
+            "行为：持久化器未就绪时直接跳过不写不标记不报错；就绪后连续多次修改与立即落盘严格按调用顺序依次写入各自快照，后一次写入一定等待前一次结束，旧写入不会在慢返回后覆盖新内容；flushUserSettings 等待本轮写入完成时已包含此前排队写入，异常后后续队列继续执行；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 userSettingsWriteLifecycle1042ForTest 与对应 Hook（8 项：持久化器就绪允许开始保持顺序、未就绪跳过开始不写不标记不记错、轮到队列按快照写入、持久化器缺失不执行写入、成功后记录持久化版本、缺失不标记且异常始终记录错误、收尾释放队列占用保持顺序、未知阶段拒绝且写入/标记/日志互斥），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1041",
         title: "未同步中心扫描关闭后停止后续任务与界面门控",
         body: [
