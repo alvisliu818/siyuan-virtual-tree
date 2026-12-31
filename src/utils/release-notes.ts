@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1029",
+        title: "同步冲突合并弹窗异步处理销毁后门控",
+        body: [
+            "自审问题：同步冲突合并弹窗在读取本地/冲突副本、用副本覆盖或恢复原文件、保存合并结果期间关闭弹窗或取消后，在途读取与操作完成或失败仍写回已销毁弹窗的列表/详情/按钮、弹出提示并推进下一个冲突；确认框延后回调也可能在弹窗关闭后继续执行",
+            "实现：新增 syncConflictMergeLifecyclePlan 与 syncConflictMergeLifecycle1029ForTest；选择读取启动/应用、二进制覆盖或恢复启动/完成/失败、合并保存启动/完成/失败与删除副本失败均按弹窗存活门控，销毁包装为幂等并递增 loadingToken 使在途读取失效",
+            "行为：弹窗存活时保持原有逐块合并、二进制保留/覆盖/恢复、提示与自动跳到下一个冲突的行为；弹窗关闭或脱离文档后在途读取放弃且不写回，已完成的二进制/合并落盘仍提交 onResolved/onAllResolved 数据回调但不更新界面、不提示、不推进下一个，操作失败静默不提示；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 syncConflictMergeLifecycle1029ForTest 与对应 Hook（8 项：选择读取启动存活允许/销毁拒绝、读取完成存活提交并更新界面/销毁不提交、二进制操作启动仅存活允许、二进制完成存活提交界面提示推进/销毁仅提交数据、二进制失败仅存活更新提示、合并保存启动仅存活允许、合并保存完成存活提交界面提示推进/销毁仅提交数据、删除副本失败仅存活恢复按钮并提示且未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1028",
         title: "附件导入弹窗上传期间销毁后门控",
         body: [

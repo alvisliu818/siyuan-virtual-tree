@@ -39,6 +39,79 @@ export interface SyncConflictMergeDialogOptions {
     onAllResolved?: () => void;
 }
 
+/** 0.6.1029：同步冲突合并弹窗异步阶段。 */
+export type SyncConflictMergeLifecycleStage = "select-start" | "select-apply" | "binary-start" | "binary-finish" | "binary-error" | "merge-start" | "merge-finish" | "merge-error" | "merge-remove-error";
+
+/** 0.6.1029：同步冲突合并弹窗读取、覆盖/恢复、合并保存的生命周期门控计划。 */
+export interface SyncConflictMergeLifecyclePlan {
+    proceed: boolean;
+    commit: boolean;
+    updateUi: boolean;
+    notify: boolean;
+    advance: boolean;
+}
+
+/** 0.6.1029：弹窗销毁后仅保留已完成落盘的数据回调，不再读取、操作已销毁界面、提示或推进下一个冲突。 */
+export function syncConflictMergeLifecyclePlan(alive: boolean, stage: SyncConflictMergeLifecycleStage): SyncConflictMergeLifecyclePlan {
+    const live = alive === true;
+    const empty: SyncConflictMergeLifecyclePlan = {proceed: false, commit: false, updateUi: false, notify: false, advance: false};
+    if (!live) {
+        if (stage === "binary-finish" || stage === "merge-finish") {
+            return {proceed: false, commit: true, updateUi: false, notify: false, advance: false};
+        }
+        return empty;
+    }
+    switch (stage) {
+    case "select-start":
+    case "binary-start":
+    case "merge-start":
+        return {proceed: true, commit: false, updateUi: false, notify: false, advance: false};
+    case "select-apply":
+        return {proceed: false, commit: true, updateUi: true, notify: false, advance: false};
+    case "binary-finish":
+    case "merge-finish":
+        return {proceed: false, commit: true, updateUi: true, notify: true, advance: true};
+    case "binary-error":
+    case "merge-error":
+    case "merge-remove-error":
+        return {proceed: false, commit: false, updateUi: true, notify: true, advance: false};
+    default:
+        return empty;
+    }
+}
+
+/** 测试用：0.6.1029 同步冲突合并弹窗读取/覆盖/合并保存销毁后门控（8 项）。 */
+export function syncConflictMergeLifecycle1029ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const selectStartAlive = syncConflictMergeLifecyclePlan(true, "select-start");
+    const selectStartClosed = syncConflictMergeLifecyclePlan(false, "select-start");
+    const selectApplyAlive = syncConflictMergeLifecyclePlan(true, "select-apply");
+    const selectApplyClosed = syncConflictMergeLifecyclePlan(false, "select-apply");
+    const binaryStartAlive = syncConflictMergeLifecyclePlan(true, "binary-start");
+    const binaryStartClosed = syncConflictMergeLifecyclePlan(false, "binary-start");
+    const binaryFinishAlive = syncConflictMergeLifecyclePlan(true, "binary-finish");
+    const binaryFinishClosed = syncConflictMergeLifecyclePlan(false, "binary-finish");
+    const binaryErrorAlive = syncConflictMergeLifecyclePlan(true, "binary-error");
+    const binaryErrorClosed = syncConflictMergeLifecyclePlan(false, "binary-error");
+    const mergeStartAlive = syncConflictMergeLifecyclePlan(true, "merge-start");
+    const mergeStartClosed = syncConflictMergeLifecyclePlan(false, "merge-start");
+    const mergeFinishAlive = syncConflictMergeLifecyclePlan(true, "merge-finish");
+    const mergeFinishClosed = syncConflictMergeLifecyclePlan(false, "merge-finish");
+    const mergeRemoveErrAlive = syncConflictMergeLifecyclePlan(true, "merge-remove-error");
+    const mergeRemoveErrClosed = syncConflictMergeLifecyclePlan(false, "merge-remove-error");
+    const unknown = syncConflictMergeLifecyclePlan(true, "unknown" as any);
+    const checks = [
+        {name: "选择读取启动时弹窗存活允许读取，已销毁拒绝", pass: selectStartAlive.proceed === true && selectStartAlive.commit === false && selectStartClosed.proceed === false && selectStartClosed.commit === false},
+        {name: "选择读取完成时弹窗存活提交并更新界面，已销毁不提交不更新", pass: selectApplyAlive.commit === true && selectApplyAlive.updateUi === true && selectApplyAlive.notify === false && selectApplyAlive.advance === false && selectApplyClosed.commit === false && selectApplyClosed.updateUi === false},
+        {name: "二进制操作启动仅弹窗存活允许执行", pass: binaryStartAlive.proceed === true && binaryStartAlive.commit === false && binaryStartClosed.proceed === false && binaryStartClosed.commit === false},
+        {name: "二进制操作完成时弹窗存活提交、更新界面、提示并推进，销毁后仅提交数据", pass: binaryFinishAlive.commit === true && binaryFinishAlive.updateUi === true && binaryFinishAlive.notify === true && binaryFinishAlive.advance === true && binaryFinishClosed.commit === true && binaryFinishClosed.updateUi === false && binaryFinishClosed.notify === false && binaryFinishClosed.advance === false},
+        {name: "二进制操作失败仅弹窗存活更新界面并提示", pass: binaryErrorAlive.commit === false && binaryErrorAlive.updateUi === true && binaryErrorAlive.notify === true && binaryErrorAlive.advance === false && binaryErrorClosed.updateUi === false && binaryErrorClosed.notify === false},
+        {name: "合并保存启动仅弹窗存活允许写入", pass: mergeStartAlive.proceed === true && mergeStartAlive.commit === false && mergeStartClosed.proceed === false && mergeStartClosed.commit === false},
+        {name: "合并保存完成时弹窗存活提交、更新界面、提示并推进，销毁后仅提交数据", pass: mergeFinishAlive.commit === true && mergeFinishAlive.updateUi === true && mergeFinishAlive.notify === true && mergeFinishAlive.advance === true && mergeFinishClosed.commit === true && mergeFinishClosed.updateUi === false && mergeFinishClosed.notify === false && mergeFinishClosed.advance === false},
+        {name: "合并保存删除副本失败仅存活恢复按钮并提示，未知阶段一律拒绝", pass: mergeRemoveErrAlive.commit === false && mergeRemoveErrAlive.updateUi === true && mergeRemoveErrAlive.notify === true && mergeRemoveErrClosed.updateUi === false && mergeRemoveErrClosed.notify === false && unknown.proceed === false && unknown.commit === false && unknown.updateUi === false && unknown.notify === false && unknown.advance === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 interface ConflictPairState {
     pair: ConflictCopyPair;
     originalPath: string;
@@ -162,6 +235,16 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
                 </div>
             </div>`,
     });
+    let closed = false;
+    const alive = (): boolean => !closed && !!dialog.element?.isConnected;
+    const lifecycle = (stage: SyncConflictMergeLifecycleStage): SyncConflictMergeLifecyclePlan => syncConflictMergeLifecyclePlan(alive(), stage);
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
+        loadingToken++;
+        originalDestroy();
+    };
     const q = (sel: string): HTMLElement => dialog.element.querySelector(sel) as HTMLElement;
     const listEl = q("#syfe-cfm-list");
     const headEl = q("#syfe-cfm-head");
@@ -342,6 +425,7 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
     };
 
     const select = async (idx: number): Promise<void> => {
+        if (!lifecycle("select-start").proceed) return;
         if (idx < 0 || idx >= states.length) return;
         selected = idx;
         renderList();
@@ -355,7 +439,8 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
                     readSideWithBom(s.pair.originalRel, s.originalPath),
                     readSideWithBom(s.pair.copyRel, s.copyPath),
                 ]);
-                if (token !== loadingToken) return;
+                const applyPlan = lifecycle("select-apply");
+                if (token !== loadingToken || !applyPlan.commit) return;
                 const localFailed = localRes.status === "rejected";
                 const remoteFailed = remoteRes.status === "rejected";
                 const outcome = classifyConflictPairReadFailure(
@@ -402,11 +487,13 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
                     }
                 }
             } catch (e) {
-                if (token !== loadingToken) return;
+                const applyPlan = lifecycle("select-apply");
+                if (token !== loadingToken || !applyPlan.commit) return;
                 s.error = (e as Error)?.message || String(e);
                 s.status = "error";
             }
-            if (selected === idx) {
+            const applyPlan = lifecycle("select-apply");
+            if (applyPlan.updateUi && selected === idx) {
                 renderList();
                 renderDetail();
             }
@@ -422,7 +509,23 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
         renderDetail();
     };
 
+    const advanceAfterResolved = (plan: SyncConflictMergeLifecyclePlan): void => {
+        if (!plan.commit) return;
+        const next = states.findIndex((x, i) => i > selected && x.status !== "resolved" && matchesListFilter(x));
+        const fallback = states.findIndex(x => x.status !== "resolved" && matchesListFilter(x));
+        let target = next >= 0 ? next : fallback;
+        if (target < 0) target = states.findIndex(x => x.status !== "resolved");
+        if (plan.updateUi) renderList();
+        if (target >= 0) {
+            if (plan.advance) void select(target);
+        } else {
+            if (plan.updateUi) renderDetail();
+            opts.onAllResolved?.();
+        }
+    };
+
     const runBinaryAction = (s: ConflictPairState, action: "keep-local" | "take-copy"): void => {
+        if (!lifecycle("binary-start").proceed) return;
         if (!s || s.isDirectory || s.binaryBusy) return;
         if (s.status === "resolved") return;
         const missingOriginal = s.error === "missing-original";
@@ -449,36 +552,35 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
                 else await removeFile(s.copyPath);
                 s.binaryBusy = false;
                 s.status = "resolved";
+                const finish = lifecycle("binary-finish");
                 const resolutionAction: ConflictResolutionAction = action === "take-copy" && missingOriginal ? "restore-copy" : action;
-                opts.onResolved?.(s.pair.raw, s.originalPath, s.copyPath, resolutionAction);
-                showMessage(action === "take-copy"
-                    ? (missingOriginal ? `已用冲突副本恢复原文件并清理副本：${s.pair.originalRel}` : `已用冲突副本覆盖原文件并清理副本：${s.pair.originalRel}`)
-                    : `已保留原文件并删除冲突副本：${s.pair.originalRel}`, 3000, "info");
-                const next = states.findIndex((x, i) => i > selected && x.status !== "resolved" && matchesListFilter(x));
-                const fallback = states.findIndex(x => x.status !== "resolved" && matchesListFilter(x));
-                let target = next >= 0 ? next : fallback;
-                if (target < 0) target = states.findIndex(x => x.status !== "resolved");
-                renderList();
-                if (target >= 0) {
-                    void select(target);
-                } else {
-                    renderDetail();
-                    opts.onAllResolved?.();
+                if (finish.commit) opts.onResolved?.(s.pair.raw, s.originalPath, s.copyPath, resolutionAction);
+                if (finish.notify) {
+                    showMessage(action === "take-copy"
+                        ? (missingOriginal ? `已用冲突副本恢复原文件并清理副本：${s.pair.originalRel}` : `已用冲突副本覆盖原文件并清理副本：${s.pair.originalRel}`)
+                        : `已保留原文件并删除冲突副本：${s.pair.originalRel}`, 3000, "info");
                 }
+                advanceAfterResolved(finish);
             } catch (e) {
                 s.binaryBusy = false;
-                renderList();
-                renderDetail();
-                const reason = (e as Error)?.message || String(e);
-                showMessage(replaced
-                    ? `原文件已替换，但删除冲突副本失败：${reason}`
-                    : action === "keep-local" ? `删除冲突副本失败：${reason}`
-                        : missingOriginal ? `用冲突副本恢复原文件失败：${reason}` : `用冲突副本覆盖原文件失败：${reason}`, 5000, "error");
+                const errPlan = lifecycle("binary-error");
+                if (errPlan.updateUi) {
+                    renderList();
+                    renderDetail();
+                }
+                if (errPlan.notify) {
+                    const reason = (e as Error)?.message || String(e);
+                    showMessage(replaced
+                        ? `原文件已替换，但删除冲突副本失败：${reason}`
+                        : action === "keep-local" ? `删除冲突副本失败：${reason}`
+                            : missingOriginal ? `用冲突副本恢复原文件失败：${reason}` : `用冲突副本覆盖原文件失败：${reason}`, 5000, "error");
+                }
             }
         })();
     };
 
     const dismissMissingCopy = (s: ConflictPairState): void => {
+        if (!lifecycle("binary-start").proceed) return;
         if (!s || s.status === "resolved" || s.error !== "missing-copy") return;
         s.status = "resolved";
         opts.onResolved?.(s.pair.raw, s.originalPath, s.copyPath, "keep-local");
@@ -595,6 +697,7 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
     q("#syfe-cfm-cancel").addEventListener("click", () => dialog.destroy());
 
     saveBtn.addEventListener("click", () => {
+        if (!lifecycle("merge-start").proceed) return;
         const s = states[selected];
         if (!s || s.status !== "ready" || !s.model || !s.choices) return;
         const merged = mergeConflictModel(s.model, s.choices);
@@ -607,27 +710,20 @@ export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions
                     if (io) await io.remove(s.pair.copyRel);
                     else await removeFile(s.copyPath);
                 } catch (e) {
-                    saveBtn.disabled = false;
-                    showMessage(`合并结果已写入原文件，但删除冲突副本失败：${(e as Error)?.message || e}`, 5000, "error");
+                    const removePlan = lifecycle("merge-remove-error");
+                    if (removePlan.updateUi) saveBtn.disabled = false;
+                    if (removePlan.notify) showMessage(`合并结果已写入原文件，但删除冲突副本失败：${(e as Error)?.message || e}`, 5000, "error");
                     return;
                 }
                 s.status = "resolved";
-                opts.onResolved?.(s.pair.raw, s.originalPath, s.copyPath, "merged");
-                showMessage(`已合并：${s.pair.originalRel}`, 3000, "info");
-                const next = states.findIndex((x, i) => i > selected && x.status !== "resolved" && matchesListFilter(x));
-                const fallback = states.findIndex(x => x.status !== "resolved" && matchesListFilter(x));
-                let target = next >= 0 ? next : fallback;
-                if (target < 0) target = states.findIndex(x => x.status !== "resolved");
-                renderList();
-                if (target >= 0) {
-                    void select(target);
-                } else {
-                    renderDetail();
-                    opts.onAllResolved?.();
-                }
+                const finish = lifecycle("merge-finish");
+                if (finish.commit) opts.onResolved?.(s.pair.raw, s.originalPath, s.copyPath, "merged");
+                if (finish.notify) showMessage(`已合并：${s.pair.originalRel}`, 3000, "info");
+                advanceAfterResolved(finish);
             } catch (e) {
-                saveBtn.disabled = false;
-                showMessage(`保存合并结果失败：${(e as Error)?.message || e}`, 4500, "error");
+                const errPlan = lifecycle("merge-error");
+                if (errPlan.updateUi) saveBtn.disabled = false;
+                if (errPlan.notify) showMessage(`保存合并结果失败：${(e as Error)?.message || e}`, 4500, "error");
             }
         })();
     });
