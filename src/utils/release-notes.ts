@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1015",
+        title: "同步侧栏异步刷新销毁后门控",
+        body: [
+            "自审问题：侧栏局域网同步面板销毁后，在途的 daemon 运行态轮询、失败项计数、待处理摘要与历史回显请求仍会继续处理结果，可能修改面板状态、调用 markStaleLanRunning 改写全局运行态，或通过 scheduleRender 在销毁后重新安排渲染与写回已脱离文档的 DOM",
+            "实现：新增 lanSyncDockAsyncLifecyclePlan 与 lanSyncDockAsyncLifecycle1015ForTest；面板实例记录销毁标志并在 destroy 时置位，render 与 scheduleRender 按生命周期计划门控，失败项与待处理摘要请求在发起前和返回后门控，历史回显在请求前与返回后门控，周期轮询在每次拉取返回后门控，销毁后不修改状态、不标记陈旧运行态、不重绘并立即中断任务循环",
+            "行为：面板存活时保持原有 3 秒轮询、可见性跳过、运行态/失败项/待处理摘要/历史回显更新与渲染逻辑，未知阶段一律拒绝且不中断循环，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanSyncDockAsyncLifecycle1015ForTest 与对应 Hook（8 项：同步栏存活渲染允许写回并安排重绘、同步栏销毁后渲染与重绘全部跳过、同步栏存活允许启动轮询并写回拉取状态、同步栏销毁后不再启动轮询、同步栏销毁后拉取返回不修改状态不重绘并中断、同步栏销毁后失败项与待处理请求返回不写回、同步栏销毁后历史回显请求返回不写回、同步栏未知阶段一律拒绝且不中断循环），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1014",
         title: "批量添加来源销毁后门控",
         body: [

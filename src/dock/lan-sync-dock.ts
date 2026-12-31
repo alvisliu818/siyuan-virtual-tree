@@ -116,6 +116,44 @@ interface LanSyncDockInstance {
     _timer?: number;
     _renderTimer?: number;
     _toolbar?: PanelToolbarHandle;
+    /** 0.6.1015：面板销毁后禁止在途轮询/加载继续写回状态或安排重绘。 */
+    _destroyed?: boolean;
+}
+
+/** 0.6.1015：同步侧栏异步刷新生命周期计划。面板销毁后所有阶段均不写回、不重绘、不提示，并中断轮询循环。 */
+export function lanSyncDockAsyncLifecyclePlan(destroyed: boolean, phase: string): {proceed: boolean; applyUi: boolean; mutateState: boolean; scheduleRender: boolean; breakLoop: boolean} {
+    if (destroyed === true) return {proceed: false, applyUi: false, mutateState: false, scheduleRender: false, breakLoop: true};
+    if (phase === "render") return {proceed: true, applyUi: true, mutateState: false, scheduleRender: true, breakLoop: false};
+    if (phase === "poll-start") return {proceed: true, applyUi: false, mutateState: false, scheduleRender: false, breakLoop: false};
+    if (phase === "poll-after-fetch" || phase === "failed-after-fetch" || phase === "need-after-fetch" || phase === "history-after-fetch") {
+        return {proceed: true, applyUi: true, mutateState: true, scheduleRender: true, breakLoop: false};
+    }
+    return {proceed: false, applyUi: false, mutateState: false, scheduleRender: false, breakLoop: false};
+}
+
+/** 测试用：0.6.1015 同步侧栏异步刷新销毁后门控（8 项）。 */
+export function lanSyncDockAsyncLifecycle1015ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const aliveRender = lanSyncDockAsyncLifecyclePlan(false, "render");
+    const deadRender = lanSyncDockAsyncLifecyclePlan(true, "render");
+    const alivePollStart = lanSyncDockAsyncLifecyclePlan(false, "poll-start");
+    const deadPollStart = lanSyncDockAsyncLifecyclePlan(true, "poll-start");
+    const alivePollFetch = lanSyncDockAsyncLifecyclePlan(false, "poll-after-fetch");
+    const deadPollFetch = lanSyncDockAsyncLifecyclePlan(true, "poll-after-fetch");
+    const deadFailed = lanSyncDockAsyncLifecyclePlan(true, "failed-after-fetch");
+    const deadNeed = lanSyncDockAsyncLifecyclePlan(true, "need-after-fetch");
+    const deadHistory = lanSyncDockAsyncLifecyclePlan(true, "history-after-fetch");
+    const unknown = lanSyncDockAsyncLifecyclePlan(false, "unknown");
+    const checks = [
+        {name: "同步栏存活渲染允许写回并安排重绘", pass: aliveRender.proceed === true && aliveRender.applyUi === true && aliveRender.scheduleRender === true},
+        {name: "同步栏销毁后渲染与重绘全部跳过", pass: deadRender.proceed === false && deadRender.applyUi === false && deadRender.scheduleRender === false},
+        {name: "同步栏存活允许启动轮询并写回拉取状态", pass: alivePollStart.proceed === true && alivePollFetch.proceed === true && alivePollFetch.mutateState === true && alivePollFetch.scheduleRender === true && alivePollFetch.breakLoop === false},
+        {name: "同步栏销毁后不再启动轮询", pass: deadPollStart.proceed === false && deadPollStart.applyUi === false && deadPollStart.scheduleRender === false},
+        {name: "同步栏销毁后拉取返回不修改状态不重绘并中断", pass: deadPollFetch.proceed === false && deadPollFetch.mutateState === false && deadPollFetch.scheduleRender === false && deadPollFetch.breakLoop === true},
+        {name: "同步栏销毁后失败项与待处理请求返回不写回", pass: deadFailed.proceed === false && deadFailed.applyUi === false && deadFailed.mutateState === false && deadFailed.scheduleRender === false && deadNeed.proceed === false && deadNeed.applyUi === false && deadNeed.mutateState === false && deadNeed.scheduleRender === false},
+        {name: "同步栏销毁后历史回显请求返回不写回", pass: deadHistory.proceed === false && deadHistory.applyUi === false && deadHistory.mutateState === false && deadHistory.scheduleRender === false},
+        {name: "同步栏未知阶段一律拒绝且不中断循环", pass: unknown.proceed === false && unknown.applyUi === false && unknown.mutateState === false && unknown.scheduleRender === false && unknown.breakLoop === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
 }
 
 function esc(s: string): string {
@@ -562,6 +600,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
         data: {},
         init(this: LanSyncDockInstance) {
             const self = this;
+            this._destroyed = false;
             this.element.classList.add("syfe-odsync", "syfe-lansync-dock", "fn__flex-column");
             this.element.innerHTML = `
                 ${renderPanelToolbar({
@@ -742,6 +781,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             };
 
             const render = (): void => {
+                if (!lanSyncDockAsyncLifecyclePlan(self._destroyed === true, "render").applyUi) return;
                 const tasks = tasksNow();
                 const showExactTimes = plugin?.config?.lanSyncShowExactTimes === true;
                 const states = getLanSyncStates();
@@ -1105,6 +1145,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             };
 
             const scheduleRender = (): void => {
+                if (!lanSyncDockAsyncLifecyclePlan(self._destroyed === true, "render").scheduleRender) return;
                 if (self._renderTimer) return;
                 self._renderTimer = window.setTimeout(() => {
                     self._renderTimer = undefined;
@@ -1115,27 +1156,33 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             /** 读取各任务持久化的失败项数量（daemon 同步写盘后在下一轮刷新读回） */
             let lastFailedRefreshAt = 0;
             const refreshFailedCounts = async (): Promise<void> => {
+                if (!lanSyncDockAsyncLifecyclePlan(self._destroyed === true, "failed-after-fetch").proceed) return;
                 lastFailedRefreshAt = Date.now();
                 try {
                     const items = await listLanFailedItems(plugin as any);
+                    const afterFetch = lanSyncDockAsyncLifecyclePlan(self._destroyed === true, "failed-after-fetch");
+                    if (!afterFetch.applyUi) return;
                     const counts: Record<string, number> = {};
                     for (const item of items) counts[item.taskId] = (counts[item.taskId] || 0) + 1;
                     const prev = self._failedCounts || {};
                     const changed = Object.keys(prev).length !== Object.keys(counts).length
                         || Object.keys(counts).some(id => prev[id] !== counts[id]);
-                    self._failedCounts = counts;
-                    if (changed) scheduleRender();
+                    if (afterFetch.mutateState) self._failedCounts = counts;
+                    if (changed && afterFetch.scheduleRender) scheduleRender();
                 } catch { /* 读不到失败项不影响面板其它内容 */ }
             };
             let lastNeedRefreshAt = 0;
             const refreshNeedSummaries = async (): Promise<void> => {
+                if (!lanSyncDockAsyncLifecyclePlan(self._destroyed === true, "need-after-fetch").proceed) return;
                 lastNeedRefreshAt = Date.now();
                 try {
                     const next = await getLanSyncNeedSummaries(plugin as any);
+                    const afterFetch = lanSyncDockAsyncLifecyclePlan(self._destroyed === true, "need-after-fetch");
+                    if (!afterFetch.applyUi) return;
                     const prev = self._needSummaries || {};
                     const changed = JSON.stringify(prev) !== JSON.stringify(next);
-                    self._needSummaries = next;
-                    if (changed) scheduleRender();
+                    if (afterFetch.mutateState) self._needSummaries = next;
+                    if (changed && afterFetch.scheduleRender) scheduleRender();
                 } catch { /* 读不到待处理清单不影响面板其它内容 */ }
             };
 
@@ -1800,6 +1847,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             window.addEventListener("storage", storageHandler);
 
             this._timer = window.setInterval(() => {
+                // 0.6.1015：面板销毁后不再发起轮询或安排重绘。
+                if (!lanSyncDockAsyncLifecyclePlan(self._destroyed === true, "poll-start").proceed) return;
                 // 面板折叠/切走时跳过轮询；部分布局下 position:fixed 面板 offsetParent 为 null，但仍有可见矩形，不能据此判定隐藏。
                 if (!self.element || !self.element.getClientRects().length) return;
                 // 手机面板可见时主动拉一次对端同步进度/完成态,不依赖后台定时器是否被节流。
@@ -1815,9 +1864,11 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         let changed = false;
                         for (const t of tasks) {
                             const r = await fetchLanDaemonRun(plugin, t.id);
+                            const afterFetch = lanSyncDockAsyncLifecyclePlan(self._destroyed === true, "poll-after-fetch");
+                            if (!afterFetch.proceed) return;
                             if (!r) {
                                 // daemon 里没有这个任务的运行记录:清掉界面上的假「同步中」
-                                if (markStaleLanRunning(t.id, Number(t.lastSyncTs) || 0)) changed = true;
+                                if (afterFetch.mutateState && markStaleLanRunning(t.id, Number(t.lastSyncTs) || 0)) changed = true;
                                 continue;
                             }
                             const prev = out[t.id];
@@ -1826,9 +1877,11 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                 changed = true;
                             }
                         }
-                        if (changed) {
-                            self._daemon = out;
-                            scheduleRender();
+                        const afterFetch = lanSyncDockAsyncLifecyclePlan(self._destroyed === true, "poll-after-fetch");
+                        if (afterFetch.breakLoop) return;
+                        if (changed && afterFetch.applyUi) {
+                            if (afterFetch.mutateState) self._daemon = out;
+                            if (afterFetch.scheduleRender) scheduleRender();
                         }
                     } catch { /* 拉不到就按缓存渲染 */ }
                 })();
@@ -1841,13 +1894,16 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             // 用同步历史回显「上轮条目」:重启后不必等下一次同步才能处理跳过项。
             void (async () => {
                 try {
+                    if (!lanSyncDockAsyncLifecyclePlan(self._destroyed === true, "history-after-fetch").proceed) return;
                     const runs = await listLanSyncRuns(plugin as any);
+                    const afterFetch = lanSyncDockAsyncLifecyclePlan(self._destroyed === true, "history-after-fetch");
+                    if (!afterFetch.applyUi) return;
                     const latest: Record<string, LanSyncRunRecord> = {};
                     for (const r of runs) {
                         if (!latest[r.taskId] || latest[r.taskId].startedAt < r.startedAt) latest[r.taskId] = r;
                     }
-                    self._lastRuns = latest;
-                    scheduleRender();
+                    if (afterFetch.mutateState) self._lastRuns = latest;
+                    if (afterFetch.scheduleRender) scheduleRender();
                 } catch { /* 读不到历史就只显示运行态 */ }
             })();
 
@@ -1857,6 +1913,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             // 无需特殊处理
         },
         destroy(this: LanSyncDockInstance) {
+            this._destroyed = true;
             if (isCompactSelectMenuOpen(this.element)) closeCompactSelectMenus();
             if (this._toolbar) {
                 this._toolbar.destroy();
