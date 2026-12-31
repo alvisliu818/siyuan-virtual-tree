@@ -469,6 +469,44 @@ export function lanTransferDockProgressLifecycle1032ForTest(): {ok: boolean; che
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.1036：侧栏局域网收发异步初始化与接收目录解析宿主脱离门控计划。面板销毁或宿主脱离文档后，初始化读取完成即停止、不续扫不回填选择，接收目录解析结果不写回。 */
+export type LanTransferHostStage = "receive-dir" | "init-state" | "init-after-scan" | "init-select";
+export function lanTransferHostLifecyclePlan(present: boolean, stage: LanTransferHostStage, current = true): {proceed: boolean; applyUi: boolean} {
+    const empty = {proceed: false, applyUi: false};
+    if (present !== true) return empty;
+    if (stage === "receive-dir") return {proceed: true, applyUi: current === true};
+    if (stage === "init-state" || stage === "init-after-scan") return {proceed: true, applyUi: false};
+    if (stage === "init-select") return {proceed: true, applyUi: true};
+    return empty;
+}
+
+/** 测试用：0.6.1036 侧栏局域网收发异步初始化与接收目录解析在面板销毁或宿主脱离后静默（8 项）。 */
+export function lanTransferHostLifecycle1036ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const dirLive = lanTransferHostLifecyclePlan(true, "receive-dir", true);
+    const dirStale = lanTransferHostLifecyclePlan(true, "receive-dir", false);
+    const dirDead = lanTransferHostLifecyclePlan(false, "receive-dir", true);
+    const stateLive = lanTransferHostLifecyclePlan(true, "init-state");
+    const stateDead = lanTransferHostLifecyclePlan(false, "init-state");
+    const afterLive = lanTransferHostLifecyclePlan(true, "init-after-scan");
+    const afterDead = lanTransferHostLifecyclePlan(false, "init-after-scan");
+    const selectLive = lanTransferHostLifecyclePlan(true, "init-select");
+    const selectDead = lanTransferHostLifecyclePlan(false, "init-select");
+    const unknownLive = lanTransferHostLifecyclePlan(true, "unknown" as LanTransferHostStage);
+    const unknownDead = lanTransferHostLifecyclePlan(false, "unknown" as LanTransferHostStage);
+    const quiet = (p: any): boolean => p.proceed === false && p.applyUi === false;
+    const checks = [
+        {name: "存活且最新时异步接收目录解析允许写回界面", pass: dirLive.proceed === true && dirLive.applyUi === true},
+        {name: "过期序号的结果即使面板存活也不写回接收目录", pass: dirStale.proceed === true && dirStale.applyUi === false},
+        {name: "面板销毁或脱离后接收目录解析结果静默", pass: quiet(dirDead)},
+        {name: "存活允许异步初始化读取状态后继续扫描", pass: stateLive.proceed === true && stateLive.applyUi === false},
+        {name: "销毁或脱离后异步初始化读取状态后停止", pass: quiet(stateDead)},
+        {name: "扫描收尾仍存活才允许继续回填设备选择", pass: afterLive.proceed === true && afterLive.applyUi === false && quiet(afterDead)},
+        {name: "设备选择回填仅存活时写界面", pass: selectLive.proceed === true && selectLive.applyUi === true && quiet(selectDead)},
+        {name: "初始化与接收目录未知阶段一律拒绝且不写界面", pass: quiet(unknownLive) && quiet(unknownDead)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.992 侧栏选择路径添加结果计划：面板销毁后不允许添加且静默；选择取消不提示；选择失败只提示错误；添加阶段失败提示警告；选择成功且有路径才允许继续添加。 */
 export function lanTransferPickPathsPlan(disposed: boolean, phase: "pick" | "add", failed: boolean, pickedCount: number): {applyUi: boolean; allowAdd: boolean; showError: boolean; showWarning: boolean; resetBusy: boolean} {
     if (disposed === true) return {applyUi: false, allowAdd: false, showError: false, showWarning: false, resetBusy: false};
@@ -740,6 +778,16 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             let scanStatusText = "";
             let lastError = "";
             let disposed = false;
+            let everConnected = !!this.element?.isConnected;
+            const hostPresent = (): boolean => {
+                if (disposed) return false;
+                if (this.element?.isConnected) {
+                    everConnected = true;
+                    return true;
+                }
+                // 离屏自检实例从未挂载过文档，保持其可运行；真实面板一旦挂载过，脱离文档即视为不再写界面。
+                return !everConnected;
+            };
             let scanController: AbortController | null = null;
             let scanPaused = false;
             let scanNotice = "";
@@ -952,14 +1000,16 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                     dirInfoEl.title = "正在异步解析实际接收目录，不阻塞界面";
                     const seq = ++receiveDirSeq;
                     void resolveLanTempReceiveDirAsync(plugin).then(actual => {
-                        if (disposed || seq !== receiveDirSeq) return;
+                        const plan = lanTransferHostLifecyclePlan(hostPresent(), "receive-dir", seq === receiveDirSeq);
+                        if (!plan.proceed || !plan.applyUi) return;
                         if (String(plugin.config?.lanTempReceiveDir || "") !== rawReceiveDir) return;
                         receiveDirResolvedKey = rawReceiveDir;
                         receiveDirResolvedPath = actual;
                         dirInfoEl.textContent = `实际接收目录：${actual}`;
                         dirInfoEl.title = dirInfoEl.textContent;
                     }).catch(e => {
-                        if (disposed || seq !== receiveDirSeq) return;
+                        const plan = lanTransferHostLifecyclePlan(hostPresent(), "receive-dir", seq === receiveDirSeq);
+                        if (!plan.proceed || !plan.applyUi) return;
                         dirInfoEl.textContent = `实际接收目录：解析失败（${(e as Error)?.message || String(e)}）`;
                         dirInfoEl.title = dirInfoEl.textContent;
                     });
@@ -1032,8 +1082,8 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             };
 
             const scanAndRender = async (force = false): Promise<void> => {
-                if (disposed || scanning) return;
-                const startPlan = lanTransferDockProgressLifecyclePlan(disposed, "scan-start");
+                if (!hostPresent() || scanning) return;
+                const startPlan = lanTransferDockProgressLifecyclePlan(!hostPresent(), "scan-start");
                 if (!startPlan.proceed) return;
                 if (!force && scanPaused) return;
                 if (force) {
@@ -1055,7 +1105,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                     const result = await scanLanTransferFilesAsync(state, {
                         signal: controller.signal,
                         onProgress: p => {
-                            if (!lanTransferDockProgressLifecyclePlan(disposed, "scan-progress").updateUi) return;
+                            if (!lanTransferDockProgressLifecyclePlan(!hostPresent(), "scan-progress").updateUi) return;
                             scanStatusText = `正在扫描发送来源 ${p.sourcesDone}/${p.sourcesTotal}：已检查 ${p.entries} 项，发现 ${p.files} 个文件`;
                             if (p.entries > 0 || p.files > 0) {
                                 setScanCancelVisible(true);
@@ -1066,13 +1116,13 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                             }
                         },
                     });
-                    const afterScan = lanTransferDockProgressLifecyclePlan(disposed, "scan-after");
+                    const afterScan = lanTransferDockProgressLifecyclePlan(!hostPresent(), "scan-after");
                     if (!afterScan.proceed) return;
                     files = result.files;
                     scanErrors = result.errors;
                     syncSelection();
                     if (result.dirty) await saveLanTransferState(plugin, state);
-                    if (!lanTransferDockProgressLifecyclePlan(disposed, "scan-after").proceed) return;
+                    if (!lanTransferDockProgressLifecyclePlan(!hostPresent(), "scan-after").proceed) return;
                     const sig = files.map(f => `${f.path}:${f.status}:${f.revision}:${f.sentAt}:${f.changedAt}`).join("|") + `||${state.sources.map(s => s.id + ":" + s.path).join(",")}||${scanErrors.map(e => e.sourceId + ":" + e.error).join(",")}`;
                     if (force || sig !== lastFileSig) {
                         lastFileSig = sig;
@@ -1085,7 +1135,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                     }
                 } catch (e) {
                     if ((e as any)?.name === "AbortError" || controller.signal.aborted) {
-                        const abortPlan = lanTransferDockProgressLifecyclePlan(disposed, "scan-abort");
+                        const abortPlan = lanTransferDockProgressLifecyclePlan(!hostPresent(), "scan-abort");
                         if (!abortPlan.updateUi) return;
                         scanPaused = true;
                         scanNotice = "已取消扫描，点击工具栏刷新可重新扫描";
@@ -1098,14 +1148,14 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                         if (abortPlan.renderSummary) renderSummary();
                         return;
                     }
-                    const errPlan = lanTransferDockProgressLifecyclePlan(disposed, "scan-error");
+                    const errPlan = lanTransferDockProgressLifecyclePlan(!hostPresent(), "scan-error");
                     if (!errPlan.updateUi) return;
                     lastError = (e as Error)?.message || String(e);
                     if (errPlan.renderSummary) renderSummary();
                 } finally {
                     if (scanController === controller) scanController = null;
                     scanning = false;
-                    const finishPlan = lanTransferDockProgressLifecyclePlan(disposed, "scan-finish");
+                    const finishPlan = lanTransferDockProgressLifecyclePlan(!hostPresent(), "scan-finish");
                     if (finishPlan.resetScanUi) setScanCancelVisible(false);
                     if (finishPlan.updateUi) {
                         scanStatusText = scanNotice;
@@ -1231,7 +1281,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                     const res = await lanTempSendPaths(target.conn, paths, {
                         message: `来自「${lanDeviceDisplayName(plugin)}」的局域网收发`,
                         onProgress: p => {
-                            if (!lanTransferDockProgressLifecyclePlan(disposed, "send-progress").updateUi) return;
+                            if (!lanTransferDockProgressLifecyclePlan(!hostPresent(), "send-progress").updateUi) return;
                             progressText = `${p.message}（${formatLanTransferSize(p.bytesDone)} / ${formatLanTransferSize(p.bytesTotal)}）`;
                             renderProgress();
                         },
@@ -1260,11 +1310,11 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                     if (errPlan.showError) showMessage(`发送失败：${lastError}`, 5000, "error");
                 } finally {
                     sending = false;
-                    const finishPlan = lanTransferDockProgressLifecyclePlan(disposed, "send-finish");
+                    const finishPlan = lanTransferDockProgressLifecyclePlan(!hostPresent(), "send-finish");
                     if (finishPlan.updateUi) {
                         renderProgress();
                         await scanAndRender(true);
-                        if (lanTransferDockProgressLifecyclePlan(disposed, "send-finish").updateUi) updateSelectedUi();
+                        if (lanTransferDockProgressLifecyclePlan(!hostPresent(), "send-finish").updateUi) updateSelectedUi();
                     }
                 }
             };
@@ -1825,12 +1875,12 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             renderAll();
             void (async () => {
                 state = await loadLanTransferState(plugin);
-                if (disposed) return;
+                if (!lanTransferHostLifecyclePlan(hostPresent(), "init-state").proceed) return;
                 lastPeerSig = "";
                 await scanAndRender(true);
-                if (disposed) return;
+                if (!lanTransferHostLifecyclePlan(hostPresent(), "init-after-scan").proceed) return;
                 const desired = savedSelectionValue(peerOptions());
-                if (desired) peerSelect.value = desired;
+                if (desired && lanTransferHostLifecyclePlan(hostPresent(), "init-select").applyUi) peerSelect.value = desired;
             })();
             this._timer = window.setInterval(() => {
                 if (disposed || !this.element?.isConnected) return;

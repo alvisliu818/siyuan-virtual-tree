@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1036",
+        title: "收发侧栏异步初始化与接收目录解析宿主脱离门控",
+        body: [
+            "自审问题：局域网收发侧栏的初始状态加载与扫描完成后回填设备选择、接收目录异步解析回写只判断 disposed，未判断宿主是否仍在文档中；扫描与发送进度计划也只按 disposed 门控，面板脱离文档但尚未 destroy 时仍会写已脱离界面并继续扫描",
+            "实现：新增 lanTransferHostLifecyclePlan 与 lanTransferHostLifecycle1036ForTest；初始加载后、扫描收尾后与设备选择回填统一按面板未销毁且宿主已连接门控，接收目录解析结果仅在存活且序号最新时写回，扫描与发送进度计划改以宿主存活状态门控",
+            "行为：面板正常挂载时保持原有初始化加载、自动扫描、设备选择回填、接收目录异步解析与扫描/发送进度反馈；面板销毁或宿主脱离后初始化在读取完成后即停止、扫描进度与收尾不写界面、设备选择不回填、接收目录过期或脱离结果不写回；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTransferHostLifecycle1036ForTest 与对应 Hook（8 项：存活且最新接收目录可写回、过期序号不写回、销毁或脱离接收目录静默、存活允许初始化继续、脱离初始化读取后停止、扫描收尾存活才继续、设备选择仅存活回填、未知阶段一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1035",
         title: "设备面板异步扫描提示与收尾宿主脱离门控",
         body: [
