@@ -65,6 +65,46 @@ export function normalizeLanCollabPollMs(raw: unknown): number | undefined {
 }
 
 /** 测试用：0.6.848 任务对话框实时协作轮询间隔配置规范化（默认/范围/取整/非法回退）。 */
+/** 0.6.1058：局域网实时协作会话启动与替换并发的生命周期计划。同一路径的多次启动以最新代次为准：旧启动在等待旧会话关闭或读取本地状态后被新启动取代时不再加载/不再安装会话；已安装的会话在 start 期间被停止或新启动替换后由收尾阶段关闭释放，避免同路径出现两个并行会话或旧会话泄漏定时器。 */
+export type LanCollabStartPhase = "after-previous-dispose" | "after-load-state" | "after-start";
+export interface LanCollabStartPlan {
+    proceed: boolean;
+    loadState: boolean;
+    installSession: boolean;
+    keepSession: boolean;
+    disposeSession: boolean;
+}
+export function lanCollabStartLifecyclePlan(current: boolean, phase: LanCollabStartPhase): LanCollabStartPlan {
+    const off: LanCollabStartPlan = {proceed: false, loadState: false, installSession: false, keepSession: false, disposeSession: false};
+    const known: LanCollabStartPhase[] = ["after-previous-dispose", "after-load-state", "after-start"];
+    if (!known.includes(phase)) return off;
+    if (current !== true) {
+        return phase === "after-start" ? {proceed: false, loadState: false, installSession: false, keepSession: false, disposeSession: true} : off;
+    }
+    if (phase === "after-previous-dispose") return {proceed: true, loadState: true, installSession: false, keepSession: false, disposeSession: false};
+    if (phase === "after-load-state") return {proceed: true, loadState: false, installSession: true, keepSession: false, disposeSession: false};
+    return {proceed: true, loadState: false, installSession: false, keepSession: true, disposeSession: false};
+}
+
+/** 测试用：0.6.1058 局域网实时协作会话并发启动/替换与 stale start 清理门控（8 项）。 */
+export function lanCollabStartLifecycle1058ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const afterDispose = lanCollabStartLifecyclePlan(true, "after-previous-dispose");
+    const afterState = lanCollabStartLifecyclePlan(true, "after-load-state");
+    const afterStart = lanCollabStartLifecyclePlan(true, "after-start");
+    const off = (p: LanCollabStartPlan): boolean => p.proceed === false && p.loadState === false && p.installSession === false && p.keepSession === false && p.disposeSession === false;
+    const checks = [
+        {name: "最新代启动在旧会话关闭完成允许读取本地协作状态", pass: afterDispose.proceed === true && afterDispose.loadState === true && afterDispose.installSession === false && afterDispose.keepSession === false && afterDispose.disposeSession === false},
+        {name: "最新代启动读取状态返回允许安装到活跃会话表", pass: afterState.proceed === true && afterState.installSession === true && afterState.loadState === false && afterState.keepSession === false && afterState.disposeSession === false},
+        {name: "最新代启动 start 完成后允许保留会话并返回", pass: afterStart.proceed === true && afterStart.keepSession === true && afterStart.loadState === false && afterStart.installSession === false && afterStart.disposeSession === false},
+        {name: "最新代启动三阶段动作互斥且不误关闭会话", pass: afterDispose.disposeSession === false && afterState.disposeSession === false && afterStart.disposeSession === false && afterDispose.installSession === false && afterState.loadState === false},
+        {name: "被新启动取代的旧启动在旧会话关闭后不再读取状态", pass: off(lanCollabStartLifecyclePlan(false, "after-previous-dispose"))},
+        {name: "被新启动取代的旧启动读取状态后不再安装会话", pass: off(lanCollabStartLifecyclePlan(false, "after-load-state"))},
+        {name: "被停止或新启动替换的已安装会话在 start 后收尾关闭不保留", pass: lanCollabStartLifecyclePlan(false, "after-start").disposeSession === true && lanCollabStartLifecyclePlan(false, "after-start").keepSession === false && lanCollabStartLifecyclePlan(false, "after-start").proceed === false},
+        {name: "未知启动阶段一律拒绝且不加载不安装不保留不关闭", pass: off(lanCollabStartLifecyclePlan(true, "unknown" as LanCollabStartPhase))},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.1057：局域网实时协作初始同步（initialize）异步阶段的会话生命周期计划。初始拉取、读取本地待发队列或远端文本落盘期间会话被 dispose 后，迟到响应不再应用远端 CRDT 操作、不再调用宿主导入、不再写本地待发队列或 emit live；start/tick 的错误分支也不在关闭后 emit connecting/offline。 */
 export type LanCollabInitApplyPhase = "after-pull" | "after-state" | "after-persist" | "start-error" | "tick-error";
 export interface LanCollabInitApplyPlan {
@@ -302,6 +342,7 @@ export class LanCollabSession {
     private initialized = false;
     private started = false;
     private disposed = false;
+    private disposePromise: Promise<void> | null = null;
     private polling = false;
     private flushing = false;
     private applyingRemote = false;
@@ -597,6 +638,12 @@ export class LanCollabSession {
 
     async dispose(): Promise<void> {
         if (this.disposed) return;
+        if (this.disposePromise) return this.disposePromise;
+        this.disposePromise = this.performDispose();
+        return this.disposePromise;
+    }
+
+    private async performDispose(): Promise<void> {
         // 关闭前尽量把待发操作推出去，断网时留在本地待发队列下次继续。
         if (this.initialized && this.pending.length) {
             try { await this.flushPending(); } catch { /* 留给重试 */ }
@@ -620,6 +667,8 @@ export class LanCollabSession {
 }
 
 const activeSessions = new Map<string, LanCollabSession>();
+let collabStartSeq = 0;
+const collabStartGenerations = new Map<string, number>();
 
 /**
  * 宿主入口：若该路径属于启用了实时协作的局域网任务，返回并启动会话。
@@ -633,9 +682,15 @@ export async function startLanCollabSession(
 ): Promise<LanCollabSession | null> {
     const hit = findLanCollabTaskForPath(plugin, kernelPath);
     if (!hit) return null;
+    const generation = ++collabStartSeq;
+    collabStartGenerations.set(kernelPath, generation);
+    const startPlan = (phase: LanCollabStartPhase): LanCollabStartPlan =>
+        lanCollabStartLifecyclePlan(collabStartGenerations.get(kernelPath) === generation, phase);
     const prev = activeSessions.get(kernelPath);
     if (prev) await prev.dispose();
+    if (!startPlan("after-previous-dispose").loadState) return null;
     const state = await loadClientState(plugin);
+    if (!startPlan("after-load-state").installSession) return null;
     const session = new LanCollabSession(plugin, hit.task, kernelPath, hit.relativePath, initialText, hooks, state.siteId);
     activeSessions.set(kernelPath, session);
     try {
@@ -643,6 +698,12 @@ export async function startLanCollabSession(
     } catch (e) {
         console.warn("[siyuan-file-editor] 启动局域网协作会话失败:", (e as Error)?.message || e);
     }
+    const finishPlan = startPlan("after-start");
+    if (finishPlan.disposeSession) {
+        try { await session.dispose(); } catch { /* 已停止或替换的会话关闭失败不覆盖新会话 */ }
+        return null;
+    }
+    if (!finishPlan.keepSession) return null;
     return session;
 }
 
@@ -662,6 +723,8 @@ export async function syncLanCollabNow(): Promise<number> {
 }
 
 export async function stopAllLanCollabSessions(): Promise<void> {
+    collabStartGenerations.clear();
+    collabStartSeq++;
     const list = [...activeSessions.values()];
     activeSessions.clear();
     for (const s of list) {

@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1058",
+        title: "实时协作会话并发启动与替换门控",
+        body: [
+            "自审问题：同一文档路径并发启动实时协作会话时，startLanCollabSession 在 await 旧会话 dispose 与 await loadClientState 期间未登记启动代次，多次启动会各自创建并写入 activeSessions，后写入的覆盖先写入的，导致同路径两个会话并行轮询/推送且旧会话定时器泄漏；同一会话被并发调用 dispose（如多次关闭或并发替换）时因第一个 dispose 尚在 await 未设置 disposed，会重复执行推送、落盘与 emit closed 两次；stopAllLanCollabSessions 也无法阻止正在 await 的启动在停止后重新安装会话",
+            "实现：新增 lanCollabStartLifecyclePlan 与 lanCollabStartLifecycle1058ForTest；startLanCollabSession 按路径登记递增启动代次，在旧会话关闭后与读取本地状态返回后校验仍为最新代次，过期启动静默返回不加载不安装；安装后若 start 期间被停止或新启动替换，收尾阶段关闭该会话并从 activeSessions 移除；dispose 改为复用同一 disposePromise 幂等执行，stopAllLanCollabSessions 清空启动代次并递增序号使在途启动失效",
+            "行为：无并发时单会话启动、替换旧会话、读取本地状态与返回会话行为不变；并发启动同路径只保留最新一次启动的唯一会话，旧启动不覆盖活跃表也不泄漏定时器；并发 dispose 只执行一次关闭流程与一次 closed 事件；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanCollabStartLifecycle1058ForTest 与对应 Hook（8 项：最新代关闭旧会话后允许读状态、最新代读状态后允许安装、最新代 start 后允许保留、最新代三阶段动作互斥不误关闭、过期启动关闭后不读状态、过期启动读状态后不安装、被替换会话 start 后收尾关闭不保留、未知阶段一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1057",
         title: "实时协作初始同步关闭后迟到应用门控",
         body: [
