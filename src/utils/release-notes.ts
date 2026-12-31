@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1003",
+        title: "待确认访问清空与取消忽略确认执行门控",
+        body: [
+            "自审问题：待确认访问弹窗的清空待确认与全部取消忽略确认回调先修改持久数据，再由旧确认界面门控拦截渲染与提示，弹窗关闭后的陈旧确认仍会清空待确认项或取消忽略列表",
+            "实现：新增 lanPendingConfirmExecutionPlan 与 lanPendingConfirmExecution1003ForTest；两类确认均先按弹窗存活与操作类型判断 mutateData，关闭后直接返回不修改不写界面不提示，存活时保持原清空待确认、全部取消忽略、重新渲染与结果提示行为",
+            "行为：既有清空待确认文案与提示、全部取消忽略文案与提示、无待确认项与无已忽略项时的前置提示保持，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanPendingConfirmExecution1003ForTest 与对应 Hook（8 项：待确认清空存活允许清空待确认数据、待确认清空存活允许写回界面并提示、全部取消忽略存活允许恢复忽略数据、全部取消忽略存活允许写回界面并提示、待确认清空弹窗关闭后不执行清空数据、全部取消忽略弹窗关闭后不恢复忽略数据、待确认确认执行计划与界面门控保持一致、待确认弹窗关闭后两类确认均无数据副作用且静默），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1002",
         title: "同步记录清空确认执行门控与历史记录保护",
         body: [

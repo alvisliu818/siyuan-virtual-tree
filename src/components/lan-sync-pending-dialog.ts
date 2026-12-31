@@ -156,6 +156,33 @@ function ignoredFolderRow(folder: LanIgnoredFolder): string {
 }
 
 /** 0.6.960：待确认访问弹窗存活且已挂载时允许渲染与事件重绘。 */
+/** 0.6.1003：待确认访问清空与全部取消忽略确认的执行计划；弹窗销毁后不修改持久数据、不写回界面也不提示。 */
+export function lanPendingConfirmExecutionPlan(alive: boolean, action: "clear" | "restore-all"): {mutateData: boolean; applyUi: boolean; message: boolean} {
+    const live = alive === true && (action === "clear" || action === "restore-all");
+    return {mutateData: live, applyUi: live, message: live};
+}
+
+/** 测试用：0.6.1003 待确认访问清空与全部取消忽略确认在弹窗关闭后不执行数据修改（8 项）。 */
+export function lanPendingConfirmExecution1003ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const clearLive = lanPendingConfirmExecutionPlan(true, "clear");
+    const restoreLive = lanPendingConfirmExecutionPlan(true, "restore-all");
+    const clearClosed = lanPendingConfirmExecutionPlan(false, "clear");
+    const restoreClosed = lanPendingConfirmExecutionPlan(false, "restore-all");
+    const legacyAlive = lanPendingConfirmUiAction(true, "x");
+    const legacyClosed = lanPendingConfirmUiAction(false, "x");
+    const checks = [
+        {name: "待确认清空存活允许清空待确认数据", pass: clearLive.mutateData === true},
+        {name: "待确认清空存活允许写回界面并提示", pass: clearLive.applyUi === true && clearLive.message === true},
+        {name: "全部取消忽略存活允许恢复忽略数据", pass: restoreLive.mutateData === true},
+        {name: "全部取消忽略存活允许写回界面并提示", pass: restoreLive.applyUi === true && restoreLive.message === true},
+        {name: "待确认清空弹窗关闭后不执行清空数据", pass: clearClosed.mutateData === false && clearClosed.applyUi === false && clearClosed.message === false},
+        {name: "全部取消忽略弹窗关闭后不恢复忽略数据", pass: restoreClosed.mutateData === false && restoreClosed.applyUi === false && restoreClosed.message === false},
+        {name: "待确认确认执行计划与界面门控保持一致", pass: clearLive.applyUi === legacyAlive.applyUi && clearLive.message === (legacyAlive.message !== null) && clearClosed.applyUi === legacyClosed.applyUi && clearClosed.message === (legacyClosed.message !== null)},
+        {name: "待确认弹窗关闭后两类确认均无数据副作用且静默", pass: clearClosed.mutateData === false && restoreClosed.mutateData === false && clearClosed.applyUi === false && restoreClosed.applyUi === false && clearClosed.message === false && restoreClosed.message === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function lanPendingUiApplies(alive: boolean): boolean {
     return alive === true;
 }
@@ -383,10 +410,12 @@ export function openLanSyncPendingDialog(plugin?: any): Dialog {
             return;
         }
         confirm("清空待确认", "清空所有待确认设备与待确认共享目录？（不会修改已忽略列表；对端再次访问时会重新进入待确认列表）", () => {
+            const execution = lanPendingConfirmExecutionPlan(alive(), "clear");
+            if (!execution.mutateData) return;
             const removed = clearLanPendingRequests();
             const feedback = lanPendingConfirmUiAction(alive(), `已清空待确认：设备 ${removed.devices} 台、共享目录 ${removed.folders} 个`);
-            if (feedback.applyUi) render();
-            if (feedback.message) showMessage(feedback.message, 2400, "info");
+            if (execution.applyUi && feedback.applyUi) render();
+            if (execution.message && feedback.message) showMessage(feedback.message, 2400, "info");
         }, () => {});
     });
     restoreAllBtn.addEventListener("click", () => {
@@ -397,10 +426,12 @@ export function openLanSyncPendingDialog(plugin?: any): Dialog {
             return;
         }
         confirm("全部取消忽略", `取消忽略全部 ${snap.ignoredDevices} 台设备与 ${snap.ignoredFolders} 个共享目录？之后这些设备与目录的访问会重新进入待确认列表。`, () => {
+            const execution = lanPendingConfirmExecutionPlan(alive(), "restore-all");
+            if (!execution.mutateData) return;
             const restored = restoreAllLanIgnoredPending();
             const feedback = lanPendingConfirmUiAction(alive(), `已全部取消忽略：设备 ${restored.devices} 台、共享目录 ${restored.folders} 个`);
-            if (feedback.applyUi) render();
-            if (feedback.message) showMessage(feedback.message, 2600, "info");
+            if (execution.applyUi && feedback.applyUi) render();
+            if (execution.message && feedback.message) showMessage(feedback.message, 2600, "info");
         }, () => {});
     });
     q("#syfe-lanpending-close").addEventListener("click", () => dialog.destroy());
