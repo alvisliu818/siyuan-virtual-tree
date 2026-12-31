@@ -438,7 +438,7 @@ import {lanSyncIgnoreGlobstar0809ForTest, lanSyncIgnoreEmptyBrace0810ForTest, la
 import {lanSyncXattrFilterUi0847ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
-import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncAutoSwitchAbort0937ForTest, lanSyncRevertAction0628ForTest, lanSyncConflictCopiesMerge0852ForTest, lanImportDialogLifecycle0966ForTest, lanSyncMainAsyncFollowup0970ForTest, lanSyncMainDialogLifecycle0969ForTest, lanSyncMainConfirmExecution1004ForTest, lanSettingsMaintenanceConfirmExecutionPlan, lanSettingsMaintenanceConfirmExecution1008ForTest, lanSyncForceMode0987ForTest, lanVersionsDialogLifecycle0965ForTest, lanVersionsMutation0999ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
+import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncAutoSwitchAbort0937ForTest, lanSyncRevertAction0628ForTest, lanSyncConflictCopiesMerge0852ForTest, lanImportDialogLifecycle0966ForTest, lanSyncMainAsyncFollowup0970ForTest, lanSyncMainDialogLifecycle0969ForTest, lanSyncMainConfirmExecution1004ForTest, lanSyncMainWithTaskPlan, lanSyncMainWithTaskLifecycle1010ForTest, lanSettingsMaintenanceConfirmExecutionPlan, lanSettingsMaintenanceConfirmExecution1008ForTest, lanSyncForceMode0987ForTest, lanVersionsDialogLifecycle0965ForTest, lanVersionsMutation0999ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
 import {lanRootsDialogLifecycle0954ForTest, openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
 import {lanIgnoresDialogLifecycle0955ForTest} from "./components/lan-sync-ignores-dialog";
 import {lanNeedDialogLifecycle0956ForTest} from "./components/lan-sync-need-dialog";
@@ -16295,6 +16295,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.974 主临时传送弹窗设置保存防重与失败回滚。 */
     async lanTempMainSettingSave0974ForTestHook(): Promise<any> {
         const h = lanTempMainSettingSave0974ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1010 同步主弹窗任务动作保存后存活门控与结束清理。 */
+    async lanSyncMainWithTaskLifecycle1010ForTestHook(): Promise<any> {
+        const h = lanSyncMainWithTaskLifecycle1010ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

@@ -1731,11 +1731,15 @@ export function openLanSyncDialog(plugin: any): Dialog {
     const withTask = (fn: (t: LanSyncTask) => Promise<void>): (() => void) => {
         return () => {
             if (syncing) return;
+            const start = lanSyncMainWithTaskPlan(mainClosed, "start");
+            if (!start.proceed || !start.saveCurrent) return;
             void (async () => {
                 syncing = true;
                 try {
                     // 先把编辑器当前内容落盘,再取最新的任务对象(编辑未保存也生效)
                     await saveCurrent(true);
+                    const afterSave = lanSyncMainWithTaskPlan(mainClosed, "after-save");
+                    if (!afterSave.proceed || !afterSave.runAction) return;
                     const t = cur();
                     if (!t) return;
                     await fn(t);
@@ -1746,8 +1750,9 @@ export function openLanSyncDialog(plugin: any): Dialog {
                         if (after.failureReport) setReport(null, `失败: ${(e as Error)?.message || e}`);
                     }
                 } finally {
-                    syncing = false;
-                    refreshRunButtons();
+                    const end = lanSyncMainWithTaskPlan(mainClosed, "finally");
+                    if (end.resetSyncing) syncing = false;
+                    if (end.refreshButtons) refreshRunButtons();
                 }
             })();
         };
@@ -2474,6 +2479,45 @@ export function lanSyncMainConfirmExecution1004ForTest(): {ok: boolean; checks: 
         {name: "同步主弹窗关闭后四类确认均不提示不报错", pass: closedAll.every(p => p.notify === false && p.reportError === false)},
         {name: "同步主弹窗存活确认允许提示并报告失败", pass: liveAll.every(p => p.notify === true && p.reportError === true)},
         {name: "同步主弹窗确认执行计划与主弹窗存活门控一致", pass: liveAll.every(p => p.proceed === lanSyncMainUiApplies(false)) && closedAll.every(p => p.proceed === lanSyncMainUiApplies(true)) && unknown.proceed === false && unknown.mutateData === false && unknown.runSync === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+export type LanSyncWithTaskStage = "start" | "after-save" | "finally";
+
+/** 0.6.1010：同步主弹窗任务动作生命周期计划。启动前须弹窗存活；保存当前任务后若弹窗已关闭不再执行同步/预览/连接测试；结束时始终复位忙碌标记，仅存活刷新运行按钮。 */
+export function lanSyncMainWithTaskPlan(closed: boolean, stage: LanSyncWithTaskStage): {proceed: boolean; saveCurrent: boolean; runAction: boolean; resetSyncing: boolean; refreshButtons: boolean} {
+    const alive = closed !== true;
+    if (stage === "start") {
+        return {proceed: alive, saveCurrent: alive, runAction: false, resetSyncing: false, refreshButtons: false};
+    }
+    if (stage === "after-save") {
+        return {proceed: alive, saveCurrent: false, runAction: alive, resetSyncing: false, refreshButtons: false};
+    }
+    if (stage === "finally") {
+        return {proceed: false, saveCurrent: false, runAction: false, resetSyncing: true, refreshButtons: alive};
+    }
+    return {proceed: false, saveCurrent: false, runAction: false, resetSyncing: false, refreshButtons: false};
+}
+
+/** 测试用：0.6.1010 同步主弹窗任务动作保存后存活门控与结束清理（8 项）。 */
+export function lanSyncMainWithTaskLifecycle1010ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const startLive = lanSyncMainWithTaskPlan(false, "start");
+    const startClosed = lanSyncMainWithTaskPlan(true, "start");
+    const afterLive = lanSyncMainWithTaskPlan(false, "after-save");
+    const afterClosed = lanSyncMainWithTaskPlan(true, "after-save");
+    const finallyLive = lanSyncMainWithTaskPlan(false, "finally");
+    const finallyClosed = lanSyncMainWithTaskPlan(true, "finally");
+    const unknown = lanSyncMainWithTaskPlan(false, "unknown" as LanSyncWithTaskStage);
+    const checks = [
+        {name: "同步任务动作启动存活时允许保存当前任务", pass: startLive.proceed === true && startLive.saveCurrent === true && startLive.runAction === false && startLive.resetSyncing === false && startLive.refreshButtons === false},
+        {name: "同步任务动作启动主弹窗关闭时拒绝", pass: startClosed.proceed === false && startClosed.saveCurrent === false && startClosed.runAction === false},
+        {name: "保存完成后主弹窗存活允许执行同步动作", pass: afterLive.proceed === true && afterLive.runAction === true && afterLive.saveCurrent === false},
+        {name: "保存完成后主弹窗关闭不再执行同步动作", pass: afterClosed.proceed === false && afterClosed.runAction === false && afterClosed.saveCurrent === false},
+        {name: "任务动作结束始终复位同步中标记", pass: finallyLive.resetSyncing === true && finallyClosed.resetSyncing === true && finallyLive.proceed === false && finallyClosed.proceed === false},
+        {name: "任务动作结束时主弹窗存活才刷新运行按钮", pass: finallyLive.refreshButtons === true && finallyLive.runAction === false && finallyLive.saveCurrent === false},
+        {name: "任务动作结束主弹窗关闭时复位但不刷新界面", pass: finallyClosed.resetSyncing === true && finallyClosed.refreshButtons === false && finallyClosed.runAction === false},
+        {name: "同步任务动作未知阶段一律拒绝", pass: unknown.proceed === false && unknown.saveCurrent === false && unknown.runAction === false && unknown.resetSyncing === false && unknown.refreshButtons === false},
     ];
     return {ok: checks.every(c => c.pass), checks};
 }

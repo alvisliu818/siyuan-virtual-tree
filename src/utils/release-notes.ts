@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1010",
+        title: "同步任务动作保存后门控",
+        body: [
+            "自审问题：局域网同步主弹窗的连接测试、差异预览、立即同步、还原本地更改与覆盖对端更改任务动作启动时先用 await saveCurrent 保存当前任务，保存完成后未检查主弹窗是否已关闭，弹窗关闭后的迟到保存结果仍会继续执行同步、预览或连接测试等数据与网络动作，结束清理也未按弹窗存活区分复位与刷新",
+            "实现：新增 lanSyncMainWithTaskPlan 与 lanSyncMainWithTaskLifecycle1010ForTest；withTask 在启动前、保存完成后与 finally 三阶段按主弹窗关闭状态取得计划，启动前已关闭直接返回，保存完成后已关闭不再调用任务动作，finally 始终复位同步中标记且仅弹窗存活时刷新运行按钮，存活时保持连接测试、差异预览、立即同步、还原本地更改、覆盖对端更改及错误提示逻辑",
+            "行为：既有任务动作保存当前编辑、连接测试回填共享根、差异预览、同步执行、还原本地更改与覆盖对端更改、批量删除保护与失败报告逻辑保持，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanSyncMainWithTaskLifecycle1010ForTest 与对应 Hook（8 项：同步任务动作启动存活时允许保存当前任务、同步任务动作启动主弹窗关闭时拒绝、保存完成后主弹窗存活允许执行同步动作、保存完成后主弹窗关闭不再执行同步动作、任务动作结束始终复位同步中标记、任务动作结束时主弹窗存活才刷新运行按钮、任务动作结束主弹窗关闭时复位但不刷新界面、同步任务动作未知阶段一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1009",
         title: "同步内容配置输入返回门控",
         body: [
