@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1021",
+        title: "设备面板复制销毁后门控",
+        body: [
+            "自审问题：局域网设备面板复制本机连接码、设备地址或连接码时，剪贴板写入或降级复制在异步请求进行中面板销毁后仍会弹出成功或失败提示，启动时也未检查面板是否已销毁",
+            "实现：新增 lanDevicesCopyLifecyclePlan 与 lanDevicesCopyLifecycle1021ForTest；设备面板复制入口统一传入面板存活判断，启动时按生命周期计划校验存活，面板已销毁不写剪贴板，复制成功或失败返回后仅在面板仍存活且已挂载时提示，成功与失败提示互斥",
+            "行为：面板存活时保持原有剪贴板写入、降级复制、成功提示与失败提示逻辑；面板销毁后在途复制不弹提示且不再产生新的复制写入；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanDevicesCopyLifecycle1021ForTest 与对应 Hook（8 项：启动存活允许写入剪贴板、启动已销毁拒绝写入剪贴板、成功存活提示成功、成功销毁不提示、失败存活提示错误、失败销毁不提示、未知阶段一律拒绝、各阶段成功失败提示互斥且不并存启动状态），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1020",
         title: "同步主弹窗保存任务销毁后落盘门控",
         body: [

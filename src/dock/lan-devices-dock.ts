@@ -391,7 +391,49 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
     };
 }
 
-async function copyText(text: string, okMsg: string): Promise<void> {
+export type LanDevicesCopyStage = "start" | "success" | "error";
+
+/** 0.6.1021：设备面板复制生命周期计划。启动时面板已销毁不写剪贴板；复制成功或失败返回后仅面板存活才提示结果。 */
+export function lanDevicesCopyLifecyclePlan(alive: boolean, stage: LanDevicesCopyStage): {proceed: boolean; writeClipboard: boolean; showOk: boolean; showError: boolean} {
+    const live = alive === true;
+    if (stage === "start") {
+        return {proceed: live, writeClipboard: live, showOk: false, showError: false};
+    }
+    if (stage === "success") {
+        return {proceed: false, writeClipboard: false, showOk: live, showError: false};
+    }
+    if (stage === "error") {
+        return {proceed: false, writeClipboard: false, showOk: false, showError: live};
+    }
+    return {proceed: false, writeClipboard: false, showOk: false, showError: false};
+}
+
+/** 测试用：0.6.1021 设备面板复制在面板销毁后不写剪贴板、复制成功或失败提示均静默（8 项）。 */
+export function lanDevicesCopyLifecycle1021ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const startLive = lanDevicesCopyLifecyclePlan(true, "start");
+    const startDead = lanDevicesCopyLifecyclePlan(false, "start");
+    const okLive = lanDevicesCopyLifecyclePlan(true, "success");
+    const okDead = lanDevicesCopyLifecyclePlan(false, "success");
+    const errLive = lanDevicesCopyLifecyclePlan(true, "error");
+    const errDead = lanDevicesCopyLifecyclePlan(false, "error");
+    const unknown = lanDevicesCopyLifecyclePlan(true, "unknown" as LanDevicesCopyStage);
+    const all = [startLive, startDead, okLive, okDead, errLive, errDead, unknown];
+    const checks = [
+        {name: "复制启动时面板存活允许写入剪贴板", pass: startLive.proceed === true && startLive.writeClipboard === true && startLive.showOk === false && startLive.showError === false},
+        {name: "复制启动时面板已销毁拒绝写入剪贴板", pass: startDead.proceed === false && startDead.writeClipboard === false && startDead.showOk === false && startDead.showError === false},
+        {name: "复制成功时面板存活允许提示成功", pass: okLive.proceed === false && okLive.writeClipboard === false && okLive.showOk === true && okLive.showError === false},
+        {name: "复制成功时面板已销毁不提示", pass: okDead.proceed === false && okDead.writeClipboard === false && okDead.showOk === false && okDead.showError === false},
+        {name: "复制失败时面板存活允许提示错误", pass: errLive.proceed === false && errLive.writeClipboard === false && errLive.showOk === false && errLive.showError === true},
+        {name: "复制失败时面板已销毁不提示", pass: errDead.proceed === false && errDead.writeClipboard === false && errDead.showOk === false && errDead.showError === false},
+        {name: "复制未知阶段一律拒绝", pass: unknown.proceed === false && unknown.writeClipboard === false && unknown.showOk === false && unknown.showError === false},
+        {name: "复制各阶段不会同时启动与提示且成功失败提示互斥", pass: all.every(p => !(p.showOk && p.showError) && !(p.proceed && (p.showOk || p.showError || p.writeClipboard === false)))},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+async function copyText(text: string, okMsg: string, alive: () => boolean): Promise<void> {
+    const start = lanDevicesCopyLifecyclePlan(alive(), "start");
+    if (!start.proceed || !start.writeClipboard) return;
     try {
         if (navigator.clipboard?.writeText) {
             await navigator.clipboard.writeText(text);
@@ -405,9 +447,11 @@ async function copyText(text: string, okMsg: string): Promise<void> {
             document.execCommand("copy");
             ta.remove();
         }
-        showMessage(okMsg, 2000);
+        const done = lanDevicesCopyLifecyclePlan(alive(), "success");
+        if (done.showOk) showMessage(okMsg, 2000);
     } catch (e) {
-        showMessage(`复制失败:${(e as Error)?.message || e}`, 3000, "error");
+        const fail = lanDevicesCopyLifecyclePlan(alive(), "error");
+        if (fail.showError) showMessage(`复制失败:${(e as Error)?.message || e}`, 3000, "error");
     }
 }
 
@@ -1307,7 +1351,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                     e.preventDefault();
                     const snap = lanDevicesSnapshot(plugin);
                     if (snap.local.tempConnectionString) {
-                        void copyText(snap.local.tempConnectionString, "已复制本机连接码");
+                        void copyText(snap.local.tempConnectionString, "已复制本机连接码", () => !disposed && !!this.element?.isConnected);
                     }
                     return;
                 }
@@ -1436,7 +1480,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         e.preventDefault();
                         const recent = lanDevicesSnapshot(plugin).recentPeers.find(item => item.deviceId === peerId);
                         if (recent?.baseUrl) {
-                            void copyText(recent.baseUrl, "已复制设备地址");
+                            void copyText(recent.baseUrl, "已复制设备地址", () => !disposed && !!this.element?.isConnected);
                             return;
                         }
                     }
@@ -1477,13 +1521,13 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                     e.preventDefault();
                     const copyPeer = peer as any;
                     const scheme = peer.protocol === "localsend" && (copyPeer.tls === true || !!copyPeer.certFingerprint) ? "https" : "http";
-                    if (peer.address && peer.port) void copyText(`${scheme}://${formatLanHostForUrl(peer.address)}:${peer.port}`, "已复制设备地址");
+                    if (peer.address && peer.port) void copyText(`${scheme}://${formatLanHostForUrl(peer.address)}:${peer.port}`, "已复制设备地址", () => !disposed && !!this.element?.isConnected);
                     return;
                 }
                 if (action === "copy-code") {
                     e.preventDefault();
                     const code = peerTempConnection(peer);
-                    if (code) void copyText(code, "已复制连接码");
+                    if (code) void copyText(code, "已复制连接码", () => !disposed && !!this.element?.isConnected);
                     return;
                 }
                 if (action === "send") {
