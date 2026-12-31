@@ -70,6 +70,33 @@ function downloadTextFile(name: string, text: string): void {
 
 export type LanLogViewMode = "events" | "system";
 
+/** 0.6.1001：实时事件/系统日志清空确认执行计划；弹窗销毁后不执行数据清空、不写回界面也不提示。 */
+export function lanEventsClearExecutionPlan(alive: boolean, mode: LanLogViewMode): {clearData: boolean; applyUi: boolean; toast: boolean} {
+    const live = alive === true && (mode === "system" || mode === "events");
+    return {clearData: live, applyUi: live, toast: live};
+}
+
+/** 测试用：0.6.1001 实时事件与系统日志清空确认在弹窗关闭后不执行清空（8 项）。 */
+export function lanEventsClearExecution1001ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const sysLive = lanEventsClearExecutionPlan(true, "system");
+    const evtLive = lanEventsClearExecutionPlan(true, "events");
+    const sysClosed = lanEventsClearExecutionPlan(false, "system");
+    const evtClosed = lanEventsClearExecutionPlan(false, "events");
+    const legacyLive = lanEventsClearUiAction(true);
+    const legacyClosed = lanEventsClearUiAction(false);
+    const checks = [
+        {name: "系统日志清空存活允许清空数据", pass: sysLive.clearData === true},
+        {name: "系统日志清空存活允许写回界面并提示", pass: sysLive.applyUi === true && sysLive.toast === true},
+        {name: "实时事件清空存活允许清空数据", pass: evtLive.clearData === true},
+        {name: "实时事件清空存活允许写回界面并提示", pass: evtLive.applyUi === true && evtLive.toast === true},
+        {name: "系统日志弹窗关闭后不执行清空数据", pass: sysClosed.clearData === false && sysClosed.applyUi === false && sysClosed.toast === false},
+        {name: "实时事件弹窗关闭后不执行清空数据", pass: evtClosed.clearData === false && evtClosed.applyUi === false && evtClosed.toast === false},
+        {name: "事件日志清空计划与界面写回门控保持一致", pass: sysLive.applyUi === legacyLive.applyUi && evtLive.applyUi === legacyLive.applyUi && sysClosed.applyUi === legacyClosed.applyUi && evtClosed.applyUi === legacyClosed.applyUi},
+        {name: "事件日志关闭后清空确认无数据副作用且静默", pass: sysClosed.clearData === false && sysClosed.toast === false && evtClosed.clearData === false && evtClosed.toast === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.950：实时事件/系统日志弹窗异步 UI 写回仅在存活时执行。 */
 export function lanEventsAsyncUiApplies(alive: boolean): boolean {
     return alive === true;
@@ -346,21 +373,25 @@ export function openLanSyncEventsDialog(plugin?: any, initialMode: LanLogViewMod
     q("#syfe-lanevents-clear").addEventListener("click", () => {
         if (mode === "system") {
             confirm("清空系统日志", "清空当前内存中的全部局域网系统日志？", () => {
+                const plan = lanEventsClearExecutionPlan(alive(), "system");
+                if (!plan.clearData) return;
                 clearLanSystemLogs();
-                if (!lanEventsClearUiAction(alive()).applyUi) return;
+                if (!plan.applyUi) return;
                 render();
                 statusEl.textContent = "已加载 0 条系统日志";
-                showMessage("系统日志已清空", 2500, "info");
+                if (plan.toast) showMessage("系统日志已清空", 2500, "info");
             }, () => {});
             return;
         }
         confirm("清空实时事件", "清空当前内存中的全部局域网同步事件？", () => {
+            const plan = lanEventsClearExecutionPlan(alive(), "events");
+            if (!plan.clearData) return;
             clearLanSyncEvents();
-            if (!lanEventsClearUiAction(alive()).applyUi) return;
+            if (!plan.applyUi) return;
             all = [];
             render();
             statusEl.textContent = "已加载 0 条";
-            showMessage("事件已清空", 2500, "info");
+            if (plan.toast) showMessage("事件已清空", 2500, "info");
         }, () => {});
     });
 

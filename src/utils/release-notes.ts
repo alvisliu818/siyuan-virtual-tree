@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1001",
+        title: "实时事件与系统日志清空确认执行门控",
+        body: [
+            "自审问题：实时事件与系统日志弹窗的清空确认回调先执行 clearLanSyncEvents 或 clearLanSystemLogs，再由旧存活门控拦截界面写回，弹窗关闭后的陈旧确认仍会清空内存事件与日志",
+            "实现：新增 lanEventsClearExecutionPlan 与 lanEventsClearExecution1001ForTest；系统日志与实时事件两个清空确认均先按弹窗存活与当前模式判断 clearData，关闭后直接返回不清空不写界面不提示，存活时保持原清空、刷新列表与状态文字并提示的行为",
+            "行为：既有系统日志与实时事件两种模式的清空提示、清空后加载 0 条状态文字与列表刷新保持，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanEventsClearExecution1001ForTest 与对应 Hook（8 项：系统日志清空存活允许清空数据、系统日志清空存活允许写回界面并提示、实时事件清空存活允许清空数据、实时事件清空存活允许写回界面并提示、系统日志弹窗关闭后不执行清空数据、实时事件弹窗关闭后不执行清空数据、事件日志清空计划与界面写回门控保持一致、事件日志关闭后清空确认无数据副作用且静默），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1000",
         title: "最近变更清空确认执行门控与持久记录保护",
         body: [

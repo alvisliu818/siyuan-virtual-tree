@@ -469,7 +469,7 @@ import {
 } from "./utils/lan-links";
 import {lanDetailLogAsync0700ForTest} from "./utils/lan-detail-log";
 import {lanTransferScanAsync0701ForTest, lanTransferWatchProgress0704ForTest} from "./api/lan-transfer-watch";
-import {lanEventsDialogLifecycle0950ForTest, openLanSyncEventsDialog} from "./components/lan-sync-events-dialog";
+import {lanEventsDialogLifecycle0950ForTest, lanEventsClearExecution1001ForTest, openLanSyncEventsDialog} from "./components/lan-sync-events-dialog";
 import {lanDiagDialogLifecycle0947ForTest, openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-dialog";
 import {lanFileIndexDialogLifecycle0961ForTest} from "./components/lan-sync-file-index-dialog";
 import {lanPendingDismissUi0629ForTest, lanPendingDialogLifecycle0960ForTest, openLanSyncPendingDialog} from "./components/lan-sync-pending-dialog";
@@ -16293,6 +16293,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.974 主临时传送弹窗设置保存防重与失败回滚。 */
     async lanTempMainSettingSave0974ForTestHook(): Promise<any> {
         const h = lanTempMainSettingSave0974ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1001 实时事件与系统日志清空确认在弹窗关闭后不执行清空。 */
+    async lanEventsClearExecution1001ForTestHook(): Promise<any> {
+        const h = lanEventsClearExecution1001ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
