@@ -196,6 +196,37 @@ export function lanTransferSettingSave0988ForTest(): {ok: boolean; checks: Array
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.989 侧栏添加发送来源结果提示计划：面板销毁后静默；有错误只提示失败；无新增提示已在清单；有不可读跳过项合并提示；否则提示已添加。 */
+export function lanTransferAddResultPlan(disposed: boolean, lastErr: string, added: number, skipped: number): {applyUi: boolean; showError: boolean; showAdded: boolean; showSkipped: boolean; showDuplicate: boolean} {
+    if (disposed === true) return {applyUi: false, showError: false, showAdded: false, showSkipped: false, showDuplicate: false};
+    if (String(lastErr || "")) return {applyUi: true, showError: true, showAdded: false, showSkipped: false, showDuplicate: false};
+    if (!(Number(added) > 0)) return {applyUi: true, showError: false, showAdded: false, showSkipped: false, showDuplicate: true};
+    if (Number(skipped) > 0) return {applyUi: true, showError: false, showAdded: false, showSkipped: true, showDuplicate: false};
+    return {applyUi: true, showError: false, showAdded: true, showSkipped: false, showDuplicate: false};
+}
+
+/** 测试用：0.6.989 侧栏添加发送来源结果提示互斥、跳过合并与销毁后静默（8 项）。 */
+export function lanTransferAddResult0989ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const added = lanTransferAddResultPlan(false, "", 2, 0);
+    const error = lanTransferAddResultPlan(false, "路径不存在", 1, 0);
+    const skipped = lanTransferAddResultPlan(false, "", 2, 1);
+    const duplicate = lanTransferAddResultPlan(false, "", 0, 0);
+    const disposedOk = lanTransferAddResultPlan(true, "", 2, 0);
+    const disposedErr = lanTransferAddResultPlan(true, "路径不存在", 1, 0);
+    const disposedSkip = lanTransferAddResultPlan(true, "", 2, 1);
+    const checks = [
+        {name: "存活添加成功提示已添加", pass: added.applyUi === true && added.showAdded === true && added.showError === false && added.showSkipped === false && added.showDuplicate === false},
+        {name: "存活部分失败只提示错误不提示已添加", pass: error.applyUi === true && error.showError === true && error.showAdded === false && error.showSkipped === false && error.showDuplicate === false},
+        {name: "存活存在跳过项时合并提示跳过数量", pass: skipped.applyUi === true && skipped.showSkipped === true && skipped.showAdded === false && skipped.showError === false && skipped.showDuplicate === false},
+        {name: "存活无新增时提示已在发送清单", pass: duplicate.applyUi === true && duplicate.showDuplicate === true && duplicate.showAdded === false && duplicate.showSkipped === false && duplicate.showError === false},
+        {name: "面板销毁后添加成功静默", pass: disposedOk.applyUi === false && disposedOk.showAdded === false && disposedOk.showError === false && disposedOk.showSkipped === false && disposedOk.showDuplicate === false},
+        {name: "面板销毁后添加失败静默", pass: disposedErr.applyUi === false && disposedErr.showError === false && disposedErr.showAdded === false && disposedErr.showSkipped === false && disposedErr.showDuplicate === false},
+        {name: "面板销毁后跳过提示静默", pass: disposedSkip.applyUi === false && disposedSkip.showSkipped === false && disposedSkip.showAdded === false && disposedSkip.showError === false},
+        {name: "各类结果提示严格互斥", pass: [added, error, skipped, duplicate].every(p => [p.showError, p.showAdded, p.showSkipped, p.showDuplicate].filter(Boolean).length === 1)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
     return {
         type: LAN_TRANSFER_DOCK_TYPE,
@@ -692,23 +723,42 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                 progressEl.style.display = display ? "" : "none";
             };
 
-            const addPaths = async (paths: string[]): Promise<{added: number; lastErr: string}> => {
+            let addPathsChain: Promise<void> = Promise.resolve();
+            const addPathsCore = async (paths: string[], skipped = 0): Promise<{added: number; lastErr: string}> => {
                 let added = 0;
                 let lastErr = "";
-                for (const raw of paths) {
-                    if (!String(raw || "").trim()) continue;
-                    try {
-                        const before = state.sources.length;
-                        await addLanTransferSource(plugin, state, raw);
-                        if (state.sources.length > before) added++;
-                    } catch (e) {
-                        lastErr = (e as Error)?.message || String(e);
+                try {
+                    for (const raw of paths) {
+                        if (!String(raw || "").trim()) continue;
+                        try {
+                            const before = state.sources.length;
+                            await addLanTransferSource(plugin, state, raw);
+                            if (state.sources.length > before) added++;
+                        } catch (e) {
+                            lastErr = (e as Error)?.message || String(e);
+                        }
                     }
+                    try {
+                        await scanAndRender(true);
+                    } catch (e) {
+                        lastErr = lastErr || (e as Error)?.message || String(e);
+                    }
+                } catch (e) {
+                    lastErr = lastErr || (e as Error)?.message || String(e);
                 }
-                await scanAndRender(true);
-                if (lastErr) showMessage(`添加失败：${lastErr}`, 4000, "error");
-                else if (added > 0) showMessage(`已添加 ${added} 个来源`, 2500, "info");
+                const plan = lanTransferAddResultPlan(disposed, lastErr, added, skipped);
+                if (plan.applyUi) {
+                    if (plan.showError) showMessage(`添加失败：${lastErr}`, 4000, "error");
+                    else if (plan.showSkipped) showMessage(`已添加 ${added} 个来源，跳过 ${skipped} 项无法读取路径的拖入项`, 3000, "info");
+                    else if (plan.showAdded) showMessage(`已添加 ${added} 个来源`, 2500, "info");
+                    else if (plan.showDuplicate) showMessage("已在发送清单中", 2600, "info");
+                }
                 return {added, lastErr};
+            };
+            const addPaths = (paths: string[], skipped = 0): Promise<{added: number; lastErr: string}> => {
+                const run = addPathsChain.then(() => addPathsCore(paths, skipped));
+                addPathsChain = run.then(() => undefined, () => undefined);
+                return run;
             };
 
             const currentTarget = (): {conn: LanTempConnection; name: string} | null => {
@@ -1188,16 +1238,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                         : "未识别到本机文件路径；请改用「＋文件 / ＋文件夹」", 3500, "error");
                     return;
                 }
-                void addPaths(dropped.paths).then(res => {
-                    if (disposed || res.lastErr) return;
-                    if (!res.added) {
-                        showMessage("拖入的文件/文件夹已在发送清单中", 2600, "info");
-                        return;
-                    }
-                    if (dropped.skipped > 0) {
-                        showMessage(`已添加 ${res.added} 个来源，跳过 ${dropped.skipped} 项无法读取路径的拖入项`, 3000, "info");
-                    }
-                });
+                void addPaths(dropped.paths, dropped.skipped);
             };
             this._dragHandlers = {enter: onDragEnter, over: onDragOver, leave: onDragLeave, drop: onDrop};
             this.element.addEventListener("dragenter", onDragEnter);

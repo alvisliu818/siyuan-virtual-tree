@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.989",
+        title: "侧栏添加发送来源串行化、结果提示统一与销毁静默",
+        body: [
+            "自审问题：侧栏局域网收发面板的添加发送来源可被拖入、选文件、选文件夹、输入路径并发调用，后一次添加的扫描会因前一次扫描占用而被跳过；异步添加完成后不检查面板销毁状态仍提示，onDrop 的 then 分支存在重复提示且缺少异常兜底",
+            "实现：新增 lanTransferAddResultPlan 与 lanTransferAddResult0989ForTest；addPaths 改为 Promise 链串行执行，内部完整捕获添加与扫描异常，统一按结果提示错误、合并跳过数量、已添加或已在发送清单，面板销毁后静默；拖入入口直接交给 addPaths 并传入跳过数量，移除重复 then 提示",
+            "行为：拖入、选文件、选文件夹、输入路径的添加与扫描语义保留，自动扫描/取消扫描/发送后重扫保持不变，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTransferAddResult0989ForTest 与对应 Hook（8 项：存活添加成功提示已添加、存活部分失败只提示错误不提示已添加、存活存在跳过项时合并提示跳过数量、存活无新增时提示已在发送清单、面板销毁后添加成功静默、面板销毁后添加失败静默、面板销毁后跳过提示静默、各类结果提示严格互斥），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.988",
         title: "侧栏局域网收发设置开关保存一致性与销毁静默",
         body: [
