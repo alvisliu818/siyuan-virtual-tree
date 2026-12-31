@@ -227,6 +227,7 @@ const LS_HTTPS_DEFAULT_PORT = 53317;
 let lsIdentityCache: LocalSendIdentity | null = null;
 let lsIdentityPending: Promise<LocalSendIdentity | null> | null = null;
 let lsIdentityEpoch = 0;
+let lsIdentityMutationEpoch = 0;
 let lsIdentityCustom = false;
 let lsIdentityCustomError = "";
 interface LocalSendIdentityApplySnapshot {
@@ -731,6 +732,51 @@ function restoreLocalSendConfigValue(cfg: any, key: string, value: any): void {
 /** 应用自定义 LocalSend HTTPS 证书身份（参考 Syncthing Android 自定义 HTTPS 证书），立即持久化。
  *  保存成功后记录上一份证书身份快照；HTTPS 旁路重启后由 verifyLocalSendIdentityApplied / ensureLocalSendIdentityApplied 核验，
  *  若实际生效证书被回退为自动生成证书则恢复快照。 */
+/** 0.6.1050：本机 HTTPS 证书身份变更（应用自定义/回滚/重置）异步流程的并发代次计划。每次变更入口递增代次，生成证书或保存配置返回后仅最新代次允许写回内存/配置、记录回滚快照或恢复旧值，旧代次静默退出避免覆盖并发新操作。 */
+export type LanIdentityMutationPhase = "begin" | "after-generate" | "after-save-ok" | "save-error";
+export interface LanIdentityMutationPlan {
+    proceed: boolean;
+    writeState: boolean;
+    persist: boolean;
+    restorePrevious: boolean;
+    finish: boolean;
+}
+export function lanIdentityMutationPlan(token: number, currentToken: number, phase: LanIdentityMutationPhase): LanIdentityMutationPlan {
+    const off: LanIdentityMutationPlan = {proceed: false, writeState: false, persist: false, restorePrevious: false, finish: false};
+    const known: LanIdentityMutationPhase[] = ["begin", "after-generate", "after-save-ok", "save-error"];
+    if (!known.includes(phase)) return off;
+    if (!(Number(token) > 0) || token !== currentToken) return off;
+    if (phase === "begin" || phase === "after-generate") return {proceed: true, writeState: true, persist: true, restorePrevious: false, finish: false};
+    if (phase === "after-save-ok") return {proceed: true, writeState: false, persist: false, restorePrevious: false, finish: true};
+    return {proceed: true, writeState: false, persist: false, restorePrevious: true, finish: false};
+}
+
+/** 测试用：0.6.1050 本机 HTTPS 证书身份应用/回滚/重置在异步生成与保存配置返回后的并发代次门控（8 项）。 */
+export function lanIdentityMutationLifecycle1050ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const beginLive = lanIdentityMutationPlan(3, 3, "begin");
+    const beginStale = lanIdentityMutationPlan(2, 3, "begin");
+    const genLive = lanIdentityMutationPlan(3, 3, "after-generate");
+    const genStale = lanIdentityMutationPlan(2, 3, "after-generate");
+    const okLive = lanIdentityMutationPlan(3, 3, "after-save-ok");
+    const okStale = lanIdentityMutationPlan(2, 3, "after-save-ok");
+    const errLive = lanIdentityMutationPlan(3, 3, "save-error");
+    const errStale = lanIdentityMutationPlan(2, 3, "save-error");
+    const zeroToken = lanIdentityMutationPlan(0, 0, "begin");
+    const unknownLive = lanIdentityMutationPlan(3, 3, "unknown" as LanIdentityMutationPhase);
+    const off = (p: LanIdentityMutationPlan): boolean => p.proceed === false && p.writeState === false && p.persist === false && p.restorePrevious === false && p.finish === false;
+    const checks = [
+        {name: "证书身份变更入口当前代允许写内存与配置并持久化", pass: beginLive.proceed === true && beginLive.writeState === true && beginLive.persist === true && beginLive.restorePrevious === false && beginLive.finish === false},
+        {name: "证书身份变更入口旧代次拒绝写状态与持久化", pass: off(beginStale)},
+        {name: "证书异步生成返回后当前代允许写回新身份并持久化", pass: genLive.proceed === true && genLive.writeState === true && genLive.persist === true && genLive.restorePrevious === false && genLive.finish === false},
+        {name: "证书异步生成返回后旧代次静默不覆盖并发新身份", pass: off(genStale)},
+        {name: "配置保存成功后当前代允许完成收尾记录或清理回滚快照", pass: okLive.proceed === true && okLive.finish === true && okLive.writeState === false && okLive.persist === false && okLive.restorePrevious === false},
+        {name: "配置保存成功后旧代次不覆盖新代回滚快照也不清理新代状态", pass: off(okStale)},
+        {name: "配置保存失败后当前代允许恢复旧快照且不写不持久化", pass: errLive.proceed === true && errLive.restorePrevious === true && errLive.writeState === false && errLive.persist === false && errLive.finish === false},
+        {name: "配置保存失败后旧代次不恢复旧值且非法代次与未知阶段一律拒绝", pass: off(errStale) && off(zeroToken) && off(unknownLive)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export async function applyCustomLocalSendIdentity(
     plugin: any,
     certRaw: string | Uint8Array | ArrayBuffer,
@@ -744,6 +790,9 @@ export async function applyCustomLocalSendIdentity(
     }
     const cfg = pl?.config;
     if (!cfg || typeof cfg !== "object") return {ok: false, error: "无法读取插件配置"};
+    const mutation = ++lsIdentityMutationEpoch;
+    const mutationPlan = (phase: LanIdentityMutationPhase): LanIdentityMutationPlan => lanIdentityMutationPlan(mutation, lsIdentityMutationEpoch, phase);
+    if (!mutationPlan("begin").proceed) return {ok: false, error: "证书身份操作已被新的操作取代，请重试"};
     const prev: LocalSendIdentityApplySnapshot = {
         cert: cfg[LS_CUSTOM_CERT_KEY],
         key: cfg[LS_CUSTOM_KEY_KEY],
@@ -767,17 +816,23 @@ export async function applyCustomLocalSendIdentity(
             const {saveConfig} = await import("../utils/config");
             await saveConfig(pl, cfg);
         } catch (e) {
-            restoreLocalSendConfigValue(cfg, LS_CUSTOM_CERT_KEY, prev.cert);
-            restoreLocalSendConfigValue(cfg, LS_CUSTOM_KEY_KEY, prev.key);
-            restoreLocalSendConfigValue(cfg, LS_CUSTOM_FP_KEY, prev.fp);
-            restoreLocalSendConfigValue(cfg, LS_TLS_FP_KEY, prev.tlsFp);
-            restoreLocalSendConfigValue(cfg, LS_TLS_CERT_KEY, prev.tlsCert);
-            restoreLocalSendConfigValue(cfg, LS_TLS_KEY_KEY, prev.tlsKey);
-            lsIdentityCache = prev.cache;
-            lsIdentityCustom = prev.custom;
-            lsIdentityCustomError = prev.err;
+            const failPlan = mutationPlan("save-error");
+            if (failPlan.restorePrevious) {
+                restoreLocalSendConfigValue(cfg, LS_CUSTOM_CERT_KEY, prev.cert);
+                restoreLocalSendConfigValue(cfg, LS_CUSTOM_KEY_KEY, prev.key);
+                restoreLocalSendConfigValue(cfg, LS_CUSTOM_FP_KEY, prev.fp);
+                restoreLocalSendConfigValue(cfg, LS_TLS_FP_KEY, prev.tlsFp);
+                restoreLocalSendConfigValue(cfg, LS_TLS_CERT_KEY, prev.tlsCert);
+                restoreLocalSendConfigValue(cfg, LS_TLS_KEY_KEY, prev.tlsKey);
+                lsIdentityCache = prev.cache;
+                lsIdentityCustom = prev.custom;
+                lsIdentityCustomError = prev.err;
+            }
             return {ok: false, error: `保存配置失败：${String((e as Error)?.message || e).slice(0, 180)}`};
         }
+    }
+    if (!mutationPlan("after-save-ok").finish) {
+        return {ok: false, error: "证书身份操作已被新的操作取代，请重试"};
     }
     lsLastApplyRollback = {snapshot: prev, expectedFingerprint: checked.fingerprint};
     return {ok: true, fingerprint: checked.fingerprint, warnings: checked.warnings};
@@ -826,6 +881,9 @@ export async function rollbackLocalSendIdentityApply(
     if (!pending) return {ok: false, error: "没有可回滚的自定义证书变更"};
     const cfg = pl?.config;
     if (!cfg || typeof cfg !== "object") return {ok: false, error: "无法读取插件配置"};
+    const mutation = ++lsIdentityMutationEpoch;
+    const mutationPlan = (phase: LanIdentityMutationPhase): LanIdentityMutationPlan => lanIdentityMutationPlan(mutation, lsIdentityMutationEpoch, phase);
+    if (!mutationPlan("begin").proceed) return {ok: false, error: "证书身份操作已被新的操作取代，请重试"};
     const snap = pending.snapshot;
     restoreLocalSendConfigValue(cfg, LS_CUSTOM_CERT_KEY, snap.cert);
     restoreLocalSendConfigValue(cfg, LS_CUSTOM_KEY_KEY, snap.key);
@@ -843,6 +901,9 @@ export async function rollbackLocalSendIdentityApply(
         } catch (e) {
             return {ok: false, error: `恢复配置失败：${String((e as Error)?.message || e).slice(0, 180)}`};
         }
+    }
+    if (!mutationPlan("after-save-ok").finish) {
+        return {ok: false, error: "证书身份操作已被新的操作取代，请重试"};
     }
     lsLastApplyRollback = null;
     const restoredFp = String(snap.fp || snap.cache?.fingerprint || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
@@ -1472,6 +1533,7 @@ export function resetLocalSendIdentityCacheForTest(): void {
     lsIdentityCache = null;
     lsIdentityPending = null;
     lsIdentityEpoch++;
+    lsIdentityMutationEpoch++;
     lsIdentityCustom = false;
     lsIdentityCustomError = "";
     lsLastApplyRollback = null;
@@ -1638,9 +1700,15 @@ export async function lanSyncIdentityDetailsAsync0716ForTest(): Promise<any> {
 export async function resetLocalSendIdentity(plugin?: any): Promise<{ok: boolean; fingerprint?: string; error?: string}> {
     const pl = plugin || pluginRef;
     try {
+        const mutation = ++lsIdentityMutationEpoch;
+        const mutationPlan = (phase: LanIdentityMutationPhase): LanIdentityMutationPlan => lanIdentityMutationPlan(mutation, lsIdentityMutationEpoch, phase);
+        if (!mutationPlan("begin").proceed) return {ok: false, error: "证书身份操作已被新的操作取代，请重试"};
         lsIdentityEpoch++;
         lsIdentityPending = null;
         const next = {...(await generateLocalSendIdentityAsync()), custom: false};
+        if (!mutationPlan("after-generate").proceed) {
+            return {ok: false, error: "证书身份操作已被新的操作取代，请重试"};
+        }
         lsIdentityCache = next;
         lsIdentityCustom = false;
         lsIdentityCustomError = "";
@@ -1655,6 +1723,9 @@ export async function resetLocalSendIdentity(plugin?: any): Promise<{ok: boolean
             cfg[LS_CUSTOM_FP_KEY] = "";
             const {saveConfig} = await import("../utils/config");
             await saveConfig(pl, cfg);
+        }
+        if (!mutationPlan("after-save-ok").finish) {
+            return {ok: false, error: "证书身份操作已被新的操作取代，请重试"};
         }
         return {ok: true, fingerprint: next.fingerprint};
     } catch (e) {

@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1050",
+        title: "HTTPS 证书身份变更并发代次门控",
+        body: [
+            "自审问题：本机 HTTPS 证书身份的应用自定义、回滚与重置流程都会异步生成证书或保存配置；若期间又发起新的证书操作（如关闭旧弹窗后重新应用/重置/回滚），旧操作在异步返回后仍会写回证书缓存与配置字段、记录过期的回滚快照或清理新操作的回滚快照，旧保存失败还可能用旧快照覆盖新代已写入的证书",
+            "实现：新增本机证书身份变更专用并发代次 lsIdentityMutationEpoch 及 lanIdentityMutationPlan / lanIdentityMutationLifecycle1050ForTest；applyCustomLocalSendIdentity、rollbackLocalSendIdentityApply、resetLocalSendIdentity 入口递增代次并捕获本次令牌，异步生成返回后、保存配置成功后与保存失败恢复前均按最新代次门控；旧代次静默退出返回已被新操作取代，不写状态、不覆盖回滚快照、不恢复旧值，测试缓存重置同步递增代次",
+            "行为：无并发证书操作时自定义证书应用/核验回滚、手动回滚与重置证书身份的行为、证书文案与指纹保持不变；连续应用/重置/回滚重叠时只有最新代次可以落地内存与配置收尾，旧代次异步返回不再污染新身份或回滚快照；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanIdentityMutationLifecycle1050ForTest 与对应 Hook（8 项：变更入口当前代允许写状态并持久化、入口旧代拒绝、异步生成返回当前代允许写回并持久化、生成返回旧代静默不覆盖、保存成功当前代允许完成收尾、保存成功旧代不覆盖新代快照、保存失败当前代允许恢复旧值、保存失败旧代不恢复且非法代次与未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1049",
         title: "自动连接隧道重试定时器代际门控",
         body: [
