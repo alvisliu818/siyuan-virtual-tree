@@ -479,7 +479,7 @@ import {
     serializeLanLinks,
 } from "./utils/lan-links";
 import {lanDetailLogAsync0700ForTest} from "./utils/lan-detail-log";
-import {lanTransferScanAsync0701ForTest, lanTransferWatchProgress0704ForTest} from "./api/lan-transfer-watch";
+import {lanTransferScanAsync0701ForTest, lanTransferWatchProgress0704ForTest, lanTransferScanSourceApply1051ForTest} from "./api/lan-transfer-watch";
 import {lanEventsDialogLifecycle0950ForTest, lanEventsClearExecution1001ForTest, openLanSyncEventsDialog} from "./components/lan-sync-events-dialog";
 import {lanDiagDialogLifecycle0947ForTest, openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-dialog";
 import {lanFileIndexDialogLifecycle0961ForTest} from "./components/lan-sync-file-index-dialog";
@@ -16388,6 +16388,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1041 未同步中心扫描弹窗关闭后停止后续任务与界面门控。 */
     async lanUnsyncedScanHost1041ForTestHook(): Promise<any> {
         const h = lanUnsyncedScanHost1041ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1051 局域网收发异步扫描期间来源移除/扫描取消时的结果提交与进度门控。 */
+    async lanTransferScanSourceApply1051ForTestHook(): Promise<any> {
+        const h = lanTransferScanSourceApply1051ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

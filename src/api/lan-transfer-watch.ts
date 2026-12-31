@@ -542,6 +542,51 @@ export function scanLanTransferFiles(state: LanTransferTrackState): LanTransferS
     return applyLanTransferScan(state, perSource, errors, now, pathMod);
 }
 
+/** 0.6.1051：局域网收发来源异步扫描结果提交计划。扫描期间来源被移除或扫描被取消时，旧来源的结果与错误不得写入状态、不得再刷新进度或出现在最终列表，避免并发删除来源后残留孤立 seen/sent 记录。 */
+export type LanTransferScanApplyPhase = "source-complete" | "source-error" | "commit";
+export interface LanTransferScanApplyPlan {
+    keep: boolean;
+    applyState: boolean;
+    reportProgress: boolean;
+}
+export function lanTransferScanSourceApplyPlan(sourceStillPresent: boolean, aborted: boolean, phase: LanTransferScanApplyPhase): LanTransferScanApplyPlan {
+    const off: LanTransferScanApplyPlan = {keep: false, applyState: false, reportProgress: false};
+    const known: LanTransferScanApplyPhase[] = ["source-complete", "source-error", "commit"];
+    if (!known.includes(phase)) return off;
+    if (aborted === true || sourceStillPresent !== true) return off;
+    if (phase === "commit") return {keep: true, applyState: true, reportProgress: false};
+    return {keep: true, applyState: true, reportProgress: true};
+}
+
+/** 测试用：0.6.1051 局域网收发异步扫描期间来源移除/扫描取消时的结果提交与进度门控（8 项）。 */
+export function lanTransferScanSourceApply1051ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const completeLive = lanTransferScanSourceApplyPlan(true, false, "source-complete");
+    const errorLive = lanTransferScanSourceApplyPlan(true, false, "source-error");
+    const commitLive = lanTransferScanSourceApplyPlan(true, false, "commit");
+    const completeRemoved = lanTransferScanSourceApplyPlan(false, false, "source-complete");
+    const errorRemoved = lanTransferScanSourceApplyPlan(false, false, "source-error");
+    const commitRemoved = lanTransferScanSourceApplyPlan(false, false, "commit");
+    const abortedLive = lanTransferScanSourceApplyPlan(true, true, "source-complete");
+    const abortedCommit = lanTransferScanSourceApplyPlan(true, true, "commit");
+    const unknownLive = lanTransferScanSourceApplyPlan(true, false, "unknown" as LanTransferScanApplyPhase);
+    const off = (p: LanTransferScanApplyPlan): boolean => p.keep === false && p.applyState === false && p.reportProgress === false;
+    const checks = [
+        {name: "收发扫描来源完成且来源仍存在时保留结果并刷新进度", pass: completeLive.keep === true && completeLive.applyState === true && completeLive.reportProgress === true},
+        {name: "收发扫描来源失败且来源仍存在时保留错误并刷新进度", pass: errorLive.keep === true && errorLive.applyState === true && errorLive.reportProgress === true},
+        {name: "收发扫描提交阶段来源仍存在时允许写入扫描状态且不再发进度", pass: commitLive.keep === true && commitLive.applyState === true && commitLive.reportProgress === false},
+        {name: "收发扫描完成前来源被移除时丢弃结果不再写状态不发进度", pass: off(completeRemoved)},
+        {name: "收发扫描失败返回前来源被移除时丢弃错误不写孤立错误记录", pass: off(errorRemoved)},
+        {name: "收发扫描提交前来源被移除时过滤结果避免写入孤立 seen 与文件视图", pass: off(commitRemoved)},
+        {name: "收发扫描已取消时来源成功或提交阶段均不保留结果不写状态", pass: off(abortedLive) && off(abortedCommit)},
+        {name: "收发扫描未知阶段一律拒绝且来源存在但取消时错误结果同样静默", pass: off(unknownLive) && off(lanTransferScanSourceApplyPlan(true, true, "source-error"))},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+function lanTransferSourceStillListed(state: LanTransferTrackState, source: LanTransferSource): boolean {
+    return state.sources.some(s => s.id === source.id && s.path === source.path);
+}
+
 /**
  * 0.6.701：异步扫描（优先 fs.promises.readdir/stat，每 200 个目录项主动让出一次事件循环，
  * 缺失 promises 时同步回退）；桌面侧栏面板周期扫描改用此入口，避免大目录/网络盘阻塞界面。
@@ -578,20 +623,32 @@ export async function scanLanTransferFilesAsync(
                 onProgress,
                 signal,
             });
+            const donePlan = lanTransferScanSourceApplyPlan(lanTransferSourceStillListed(state, source), signal?.aborted === true, "source-complete");
+            if (!donePlan.keep) {
+                throwIfLanTransferScanAborted(signal);
+                continue;
+            }
             perSource.push({source, found});
-            emitLanTransferScanProgress(onProgress, {sourcesDone: i + 1, sourcesTotal, entries: budget.entries, files: budget.files});
+            if (donePlan.reportProgress) emitLanTransferScanProgress(onProgress, {sourcesDone: i + 1, sourcesTotal, entries: budget.entries, files: budget.files});
         } catch (e) {
             if ((e as any)?.name === "AbortError" || signal?.aborted) {
                 if ((e as any)?.name === "AbortError") throw e;
                 throw makeLanTransferScanAbortError();
             }
-            errors.push({sourceId: source.id, path: source.path, error: (e as Error)?.message || String(e)});
-            perSource.push({source, found: []});
-            emitLanTransferScanProgress(onProgress, {sourcesDone: i + 1, sourcesTotal, entries: budget.entries, files: budget.files});
+            const failPlan = lanTransferScanSourceApplyPlan(lanTransferSourceStillListed(state, source), signal?.aborted === true, "source-error");
+            if (!failPlan.keep) continue;
+            if (failPlan.applyState) {
+                errors.push({sourceId: source.id, path: source.path, error: (e as Error)?.message || String(e)});
+                perSource.push({source, found: []});
+            }
+            if (failPlan.reportProgress) emitLanTransferScanProgress(onProgress, {sourcesDone: i + 1, sourcesTotal, entries: budget.entries, files: budget.files});
         }
     }
     throwIfLanTransferScanAborted(signal);
-    return applyLanTransferScan(state, perSource, errors, now, pathMod);
+    const livePerSource = perSource.filter(item =>
+        lanTransferScanSourceApplyPlan(lanTransferSourceStillListed(state, item.source), false, "commit").applyState);
+    const liveErrors = errors.filter(item => state.sources.some(s => s.id === item.sourceId && s.path === item.path));
+    return applyLanTransferScan(state, livePerSource, liveErrors, now, pathMod);
 }
 
 /** 记录若干本地文件已成功发送（按当前扫描到的版本落发送记录并清掉修改标记）。 */

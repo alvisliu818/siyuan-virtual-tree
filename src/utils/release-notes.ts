@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1051",
+        title: "局域网收发异步扫描来源移除提交门控",
+        body: [
+            "自审问题：局域网收发面板异步扫描来源时会多次 await 读取目录与文件元数据，若扫描期间用户移除了某个来源或取消了扫描，旧来源返回的文件列表和错误仍会写入共享状态 seen/sent 或进入最终文件列表，来源移除逻辑已清理的路径被扫描结果重新写回孤立记录，进度也会继续上报已移除来源",
+            "实现：新增 lanTransferScanSourceApplyPlan、lanTransferScanSourceApply1051ForTest 与 lanTransferSourceStillListed；异步扫描每个来源完成或失败返回后按来源 id+path 是否仍存在及 AbortSignal 是否取消门控，来源已移除则丢弃结果与错误并跳过进度回调，仍存在才收集并上报；提交前再次过滤 perSource 与 errors，只把当前仍列出的来源交给 applyLanTransferScan",
+            "行为：扫描期间未移除来源且未取消时扫描结果、错误归属、进度序列与状态机保持不变；扫描期间移除来源后旧来源的文件视图、错误与 seen 记录不再残留，取消扫描继续抛 AbortError 且不提交任何来源结果；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTransferScanSourceApply1051ForTest 与对应 Hook（8 项：来源完成存活保留并刷新进度、来源失败存活保留错误并刷新进度、提交阶段存活允许写状态不发进度、完成前移除丢弃结果与进度、失败返回前移除丢弃错误、提交前移除过滤孤立 seen 与文件视图、已取消成功或提交均不保留、未知阶段拒绝且取消时错误静默），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1050",
         title: "HTTPS 证书身份变更并发代次门控",
         body: [
