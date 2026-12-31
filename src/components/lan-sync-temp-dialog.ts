@@ -967,6 +967,42 @@ export function lanTempOpenFileResultApplies(activeModal: unknown, modal: unknow
     return !!modal && activeModal === modal;
 }
 
+/** 0.6.986 临时接收开关保存结果计划：保存前失败需回滚且仅存活提示错误；保存后成功或后续刷新失败均保留已保存值，后续失败仅存活提示警告；关闭后静默，存活才刷新界面。 */
+export function lanTempRecvEnabledPlan(want: boolean, closed: boolean, phase: "preSave" | "postSave", failed: boolean): {rollback: boolean; rollbackTo: boolean; keepSaved: boolean; showError: boolean; showWarning: boolean; refreshEnabled: boolean} {
+    const rollback = failed === true && phase === "preSave";
+    return {
+        rollback,
+        rollbackTo: !want,
+        keepSaved: !rollback,
+        showError: failed === true && phase === "preSave" && closed !== true,
+        showWarning: failed === true && phase === "postSave" && closed !== true,
+        refreshEnabled: closed !== true,
+    };
+}
+
+/** 测试用：0.6.986 临时接收开关保存前失败回滚、保存后失败保留已保存值与存活提示（8 项）。 */
+export function lanTempRecvEnabled0986ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const preOk = lanTempRecvEnabledPlan(true, false, "preSave", false);
+    const preFail = lanTempRecvEnabledPlan(true, false, "preSave", true);
+    const preFailClosed = lanTempRecvEnabledPlan(true, true, "preSave", true);
+    const postOk = lanTempRecvEnabledPlan(true, false, "postSave", false);
+    const postFail = lanTempRecvEnabledPlan(true, false, "postSave", true);
+    const postFailClosed = lanTempRecvEnabledPlan(true, true, "postSave", true);
+    const uiAlive = lanTempRecvEnabledPlan(false, false, "postSave", true);
+    const uiClosed = lanTempRecvEnabledPlan(false, true, "postSave", true);
+    const checks = [
+        {name: "保存前成功保留已保存值不回滚", pass: preOk.rollback === false && preOk.keepSaved === true && preOk.rollbackTo === false && preOk.showError === false && preOk.showWarning === false},
+        {name: "保存前失败需要回滚到旧值", pass: preFail.rollback === true && preFail.rollbackTo === false && preFail.keepSaved === false},
+        {name: "保存前失败仅在存活时提示错误", pass: preFail.showError === true && preFail.showWarning === false && preFailClosed.showError === false && preFailClosed.showWarning === false},
+        {name: "关闭后保存前失败仍回滚但静默", pass: preFailClosed.rollback === true && preFailClosed.rollbackTo === false && preFailClosed.showError === false},
+        {name: "保存后成功保留已保存值且不提示异常", pass: postOk.rollback === false && postOk.keepSaved === true && postOk.showError === false && postOk.showWarning === false},
+        {name: "保存后后续失败不回滚且存活时提示警告", pass: postFail.rollback === false && postFail.rollbackTo === false && postFail.keepSaved === true && postFail.showWarning === true && postFail.showError === false},
+        {name: "关闭后保存后失败不回滚且静默不提示", pass: postFailClosed.rollback === false && postFailClosed.keepSaved === true && postFailClosed.showWarning === false && postFailClosed.showError === false},
+        {name: "存活刷新界面而关闭后不刷新", pass: uiAlive.refreshEnabled === true && uiClosed.refreshEnabled === false && postOk.refreshEnabled === true && preFailClosed.refreshEnabled === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.985 发送清单条目打开动作计划：关闭或打开中拒绝；存活成功应用界面；存活失败打开无法打开提示弹窗；存活异常提示错误；关闭后全部静默且不重置忙碌。 */
 export function lanTempPickedOpenPlan(closed: boolean, busy: boolean, stage: "gate" | "ok" | "fail" | "error"): {allow: boolean; applyUi: boolean; openCannotOpen: boolean; showError: boolean; resetBusy: boolean} {
     if (stage === "gate") {
@@ -5057,6 +5093,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     recvEnabled.addEventListener("change", async () => {
         const want = recvEnabled.checked;
         let shareDisableMsg = "";
+        let saved = false;
         recvEnabled.disabled = true;
         try {
             if (want) {
@@ -5083,11 +5120,21 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 if (disablePlan.cancelScan) renderShareControls();
             }
             await saveConfig(plugin as any, plugin.config);
-            refreshLanDiscovery();
-            refreshLanSyncAgentRegistration(plugin as any);
+            saved = true;
+            let postSaveError: unknown = null;
+            try { refreshLanDiscovery(); } catch (e) { postSaveError = postSaveError || e; }
+            try { refreshLanSyncAgentRegistration(plugin as any); } catch (e) { postSaveError = postSaveError || e; }
             if (!want && plugin.config.lanSyncEnabled !== true && !isMobileFrontend()) {
-                const stopper = (plugin as any).stopLanSync;
-                if (typeof stopper === "function") stopper.call(plugin);
+                try {
+                    const stopper = (plugin as any).stopLanSync;
+                    if (typeof stopper === "function") stopper.call(plugin);
+                } catch (e) { postSaveError = postSaveError || e; }
+            }
+            if (postSaveError) {
+                const plan = lanTempRecvEnabledPlan(want, closed, "postSave", true);
+                if (plan.keepSaved) plugin.config.lanTempReceiveEnabled = want;
+                if (plan.showWarning) showMessage(`临时接收设置已保存，但刷新局域网状态失败：${(postSaveError as Error)?.message || postSaveError}`, 5000, "error");
+                return;
             }
             if (want) {
                 const token = String(plugin.config?.lanTempToken || "");
@@ -5102,10 +5149,12 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 showMessage(shareDisableMsg || "已关闭临时接收", 2000, "info");
             }
         } catch (e) {
-            plugin.config.lanTempReceiveEnabled = !want;
-            if (lanTempMainAsyncUiApplies(closed)) showMessage(`切换临时接收失败：${(e as Error)?.message || e}`, 5000, "error");
+            const plan = lanTempRecvEnabledPlan(want, closed, saved ? "postSave" : "preSave", true);
+            if (plan.rollback) plugin.config.lanTempReceiveEnabled = plan.rollbackTo;
+            if (plan.showWarning) showMessage(`临时接收设置已保存，但刷新局域网状态失败：${(e as Error)?.message || e}`, 5000, "error");
+            else if (plan.showError) showMessage(`切换临时接收失败：${(e as Error)?.message || e}`, 5000, "error");
         } finally {
-            if (lanTempMainAsyncUiApplies(closed)) {
+            if (lanTempRecvEnabledPlan(want, closed, "postSave", false).refreshEnabled) {
                 recvEnabled.disabled = false;
                 recvEnabled.checked = plugin.config.lanTempReceiveEnabled === true;
                 syncReceiveControls();

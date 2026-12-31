@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.986",
+        title: "临时接收开关保存前失败回滚、保存后失败保留已保存值",
+        body: [
+            "自审问题：临时收发主弹窗「允许临时接收」开关把 saveConfig 与保存后的发现刷新、同步代理注册、停止局域网服务放在同一个 try 中；配置已保存到磁盘后，如果后续步骤抛错，catch 会把内存开关回滚为旧值，界面与配置不一致",
+            "实现：新增 lanTempRecvEnabledPlan 与 lanTempRecvEnabled0986ForTest；区分保存前失败与保存后失败，只有保存前失败才回滚内存配置，保存后失败保持已保存值并仅在存活时提示警告，刷新发现、代理注册与停止服务分别捕获以便其余步骤继续，关闭后全部静默且不更新界面",
+            "行为：开启临时接收时启动局域网服务失败仍回滚并提示，关闭临时接收时的取消传输、取消共享扫描、停止共享与关闭提示保持既有语义，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTempRecvEnabled0986ForTest 与对应 Hook（8 项：保存前成功保留已保存值不回滚、保存前失败需要回滚到旧值、保存前失败仅在存活时提示错误、关闭后保存前失败仍回滚但静默、保存后成功保留已保存值且不提示异常、保存后后续失败不回滚且存活时提示警告、关闭后保存后失败不回滚且静默不提示、存活刷新界面而关闭后不刷新），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.985",
         title: "发送清单条目打开防重、结果存活门控与异常兜底",
         body: [
