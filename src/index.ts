@@ -75,6 +75,7 @@ import {setupMonaco, applyTheme, getCurrentMode, disposeMonaco} from "./editor/m
 import {shareInboxAsyncLifecycle1025ForTest} from "./components/share-inbox-panel";
 import {devicePushLifecycle1026ForTest} from "./components/device-push-dialog";
 import {syncScopeTreeLoadLifecycle1027ForTest} from "./components/sync-scope-tree-dialog";
+import {attachmentImportLifecycle1028ForTest} from "./components/attachment-import-dialog";
 import {disposeAllGlobal, onDispose} from "./utils/disposal";
 import {disposeAll, discardModelChanges, getOriginalEolForTest, getSessionBaselineForTest} from "./editor/model-manager";
 import {
@@ -16300,6 +16301,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.974 主临时传送弹窗设置保存防重与失败回滚。 */
     async lanTempMainSettingSave0974ForTestHook(): Promise<any> {
         const h = lanTempMainSettingSave0974ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1028 附件导入弹窗上传期间销毁后不更新进度、不提示、不打开侧车、不自动关闭、不恢复按钮。 */
+    async attachmentImportLifecycle1028ForTestHook(): Promise<any> {
+        const h = attachmentImportLifecycle1028ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

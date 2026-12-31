@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1028",
+        title: "附件导入弹窗上传期间销毁后门控",
+        body: [
+            "自审问题：附件导入弹窗逐个上传文件并生成侧车笔记期间，如果关闭弹窗或取消导入，在途上传完成或部分失败后仍更新已销毁弹窗的上传进度/失败状态、提示、恢复按钮，全部成功还会打开最后侧车笔记并再次销毁弹窗",
+            "实现：新增 attachmentImportLifecyclePlan 与 attachmentImportLifecycle1028ForTest；导入启动、上传进度、上传收尾打开侧车、部分失败、全部成功与 finally 恢复按钮均按弹窗存活门控，销毁包装为幂等并记录关闭状态",
+            "行为：弹窗存活时保持原有逐文件上传、部分失败提示、打开最后侧车并关闭弹窗的行为；弹窗关闭或脱离文档后在途上传与侧车生成仍完成，但不更新进度/状态、不提示、不打开侧车、不自动关闭、不恢复按钮；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 attachmentImportLifecycle1028ForTest 与对应 Hook（8 项：导入启动存活允许执行并更新界面、导入启动已销毁拒绝、上传进度仅存活更新、上传收尾仅存活打开最后侧车、部分失败仅存活写状态并提示、全部成功仅存活提示并关闭、收尾仅存活恢复按钮、未知阶段一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1027",
         title: "同步目录选择弹窗异步加载销毁后门控",
         body: [

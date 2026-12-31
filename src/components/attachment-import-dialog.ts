@@ -5,6 +5,68 @@ import {uploadAsset} from "../api/file";
 import {formatFileSize} from "../constants";
 import {isAttachmentFile, createAttachmentSidecar, getAttachmentSidecarSettings, suppressAttachmentSidecarAuto} from "../extensions/attachment-sidecar";
 
+/** 0.6.1028：附件导入弹窗异步阶段。 */
+export type AttachmentImportStage = "start" | "progress" | "finish" | "partial" | "complete" | "finally";
+
+/** 0.6.1028：附件导入弹窗上传与生成侧车笔记的生命周期门控计划。 */
+export interface AttachmentImportLifecyclePlan {
+    proceed: boolean;
+    updateUi: boolean;
+    notify: boolean;
+    openSidecar: boolean;
+    closeDialog: boolean;
+}
+
+/** 0.6.1028：弹窗销毁或脱离文档后，导入进度、结果提示、侧车打开与自动关闭不再执行。 */
+export function attachmentImportLifecyclePlan(alive: boolean, stage: AttachmentImportStage): AttachmentImportLifecyclePlan {
+    const live = alive === true;
+    const empty: AttachmentImportLifecyclePlan = {proceed: false, updateUi: false, notify: false, openSidecar: false, closeDialog: false};
+    if (!live) return empty;
+    switch (stage) {
+    case "start":
+        return {proceed: true, updateUi: true, notify: false, openSidecar: false, closeDialog: false};
+    case "progress":
+    case "finally":
+        return {proceed: false, updateUi: true, notify: false, openSidecar: false, closeDialog: false};
+    case "finish":
+        return {proceed: false, updateUi: false, notify: false, openSidecar: true, closeDialog: false};
+    case "partial":
+        return {proceed: false, updateUi: true, notify: true, openSidecar: false, closeDialog: false};
+    case "complete":
+        return {proceed: false, updateUi: false, notify: true, openSidecar: false, closeDialog: true};
+    default:
+        return empty;
+    }
+}
+
+/** 测试用：0.6.1028 附件导入弹窗上传期间销毁后门控（8 项）。 */
+export function attachmentImportLifecycle1028ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const startAlive = attachmentImportLifecyclePlan(true, "start");
+    const startClosed = attachmentImportLifecyclePlan(false, "start");
+    const progressAlive = attachmentImportLifecyclePlan(true, "progress");
+    const progressClosed = attachmentImportLifecyclePlan(false, "progress");
+    const finishAlive = attachmentImportLifecyclePlan(true, "finish");
+    const finishClosed = attachmentImportLifecyclePlan(false, "finish");
+    const partialAlive = attachmentImportLifecyclePlan(true, "partial");
+    const partialClosed = attachmentImportLifecyclePlan(false, "partial");
+    const completeAlive = attachmentImportLifecyclePlan(true, "complete");
+    const completeClosed = attachmentImportLifecyclePlan(false, "complete");
+    const finallyAlive = attachmentImportLifecyclePlan(true, "finally");
+    const finallyClosed = attachmentImportLifecyclePlan(false, "finally");
+    const unknown = attachmentImportLifecyclePlan(true, "unknown" as any);
+    const checks = [
+        {name: "导入启动时弹窗存活允许执行并更新界面", pass: startAlive.proceed === true && startAlive.updateUi === true && startAlive.notify === false && startAlive.openSidecar === false && startAlive.closeDialog === false},
+        {name: "导入启动时弹窗已销毁拒绝执行且不更新界面", pass: startClosed.proceed === false && startClosed.updateUi === false && startClosed.notify === false && startClosed.openSidecar === false && startClosed.closeDialog === false},
+        {name: "上传进度仅弹窗存活时更新界面，已销毁静默", pass: progressAlive.proceed === false && progressAlive.updateUi === true && progressAlive.notify === false && progressAlive.openSidecar === false && progressAlive.closeDialog === false && progressClosed.updateUi === false && progressClosed.notify === false},
+        {name: "上传收尾打开最后侧车笔记仅弹窗存活时执行，已销毁不打开", pass: finishAlive.openSidecar === true && finishAlive.updateUi === false && finishAlive.notify === false && finishAlive.closeDialog === false && finishClosed.openSidecar === false && finishClosed.updateUi === false},
+        {name: "部分失败时仅弹窗存活写回失败状态并提示，已销毁静默", pass: partialAlive.updateUi === true && partialAlive.notify === true && partialAlive.openSidecar === false && partialAlive.closeDialog === false && partialClosed.updateUi === false && partialClosed.notify === false && partialClosed.closeDialog === false},
+        {name: "全部成功时仅弹窗存活提示并关闭弹窗，已销毁不关闭不提示", pass: completeAlive.notify === true && completeAlive.closeDialog === true && completeAlive.updateUi === false && completeAlive.openSidecar === false && completeClosed.notify === false && completeClosed.closeDialog === false},
+        {name: "导入收尾仅弹窗存活时恢复按钮，已销毁不触碰按钮", pass: finallyAlive.updateUi === true && finallyAlive.notify === false && finallyAlive.openSidecar === false && finallyAlive.closeDialog === false && finallyClosed.updateUi === false && finallyClosed.notify === false},
+        {name: "未知阶段一律拒绝且不更新界面不提示不打开不关闭", pass: unknown.proceed === false && unknown.updateUi === false && unknown.notify === false && unknown.openSidecar === false && unknown.closeDialog === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 const ACCEPT = [
     "image/*", ".pdf", ".epub", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt",
     ".zip", ".gz", ".tar", ".rar", ".7z", ".mp3", ".wav", ".m4a", ".flac", ".ogg",
@@ -71,6 +133,15 @@ export function openAttachmentImportDialog(plugin: any): void {
         },
     });
     const q = (sel: string) => dialog.element.querySelector(sel) as HTMLElement;
+    let closed = false;
+    const alive = (): boolean => !closed && !!dialog.element?.isConnected;
+    const lifecycle = (stage: AttachmentImportStage) => attachmentImportLifecyclePlan(alive(), stage);
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
+        originalDestroy();
+    };
     const drop = q("#syfe-import-drop");
     const input = q("#syfe-import-file") as HTMLInputElement;
     const nameEl = q("#syfe-import-name");
@@ -141,11 +212,12 @@ export function openAttachmentImportDialog(plugin: any): void {
     });
 
     startBtn.addEventListener("click", async () => {
-        if (!selected.length) return;
+        const startPlan = lifecycle("start");
+        if (!startPlan.proceed || !selected.length) return;
         const files = selected.filter(f => isAttachmentFile(f.name));
         if (!files.length) return;
         const skipped = selected.length - files.length;
-        startBtn.disabled = true;
+        if (startPlan.updateUi) startBtn.disabled = true;
         const tags = splitTags((q("#syfe-import-tags") as HTMLInputElement)?.value || "");
         const source = (q("#syfe-import-source") as HTMLInputElement)?.value || "";
         const description = (q("#syfe-import-desc") as HTMLTextAreaElement)?.value || "";
@@ -166,42 +238,51 @@ export function openAttachmentImportDialog(plugin: any): void {
         let ok = 0;
         let lastSidecar = "";
         const failures: string[] = [];
-        for (let i = 0; i < files.length; i++) {
-            const file = files[i];
-            statusEl.textContent = `正在上传 ${i + 1}/${files.length}：${file.name}`;
-            try {
-                const rel = await uploadAsset(file.name, await file.arrayBuffer(), uploadDir);
-                const relPath = String(rel || "").replace(/^\/+/, "");
-                // /api/asset/upload 返回相对 data 的路径(assets/x.png);
-                // 文件 API 需要工作空间根路径,拼成 /data/assets/x.png。
-                const assetPath = relPath.startsWith("data/") ? `/${relPath}` : `/data/${relPath}`;
-                suppressAttachmentSidecarAuto(assetPath, 5000);
-                const sidecar = await createAttachmentSidecar(plugin, assetPath, {
-                    tags,
-                    source,
-                    description,
-                    includeExif,
-                    openNote: false,
-                    silent: true,
-                    noteLocation: resolvedLocation,
-                    noteFolder: resolvedFolder,
-                    mirrorSubfolders: resolvedMirror,
-                });
-                if (!sidecar) throw new Error("元数据笔记创建失败");
-                ok++;
-                lastSidecar = sidecar;
-            } catch (e) {
-                failures.push(`${file.name}: ${(e as Error)?.message || String(e)}`);
+        try {
+            for (let i = 0; i < files.length; i++) {
+                const file = files[i];
+                if (lifecycle("progress").updateUi) statusEl.textContent = `正在上传 ${i + 1}/${files.length}：${file.name}`;
+                try {
+                    const rel = await uploadAsset(file.name, await file.arrayBuffer(), uploadDir);
+                    const relPath = String(rel || "").replace(/^\/+/, "");
+                    // /api/asset/upload 返回相对 data 的路径(assets/x.png);
+                    // 文件 API 需要工作空间根路径,拼成 /data/assets/x.png。
+                    const assetPath = relPath.startsWith("data/") ? `/${relPath}` : `/data/${relPath}`;
+                    suppressAttachmentSidecarAuto(assetPath, 5000);
+                    const sidecar = await createAttachmentSidecar(plugin, assetPath, {
+                        tags,
+                        source,
+                        description,
+                        includeExif,
+                        openNote: false,
+                        silent: true,
+                        noteLocation: resolvedLocation,
+                        noteFolder: resolvedFolder,
+                        mirrorSubfolders: resolvedMirror,
+                    });
+                    if (!sidecar) throw new Error("元数据笔记创建失败");
+                    ok++;
+                    lastSidecar = sidecar;
+                } catch (e) {
+                    failures.push(`${file.name}: ${(e as Error)?.message || String(e)}`);
+                }
             }
+            if (lifecycle("finish").openSidecar && lastSidecar && plugin?.openMarkdown) plugin.openMarkdown(lastSidecar);
+            if (failures.length) {
+                const partialPlan = lifecycle("partial");
+                if (partialPlan.updateUi) statusEl.textContent = `已导入 ${ok} 个，失败 ${failures.length} 个${skipped ? `，跳过 ${skipped} 个` : ""}：${failures.join("；")}`;
+                if (partialPlan.notify) showMessage(statusEl.textContent, 7000, "error");
+                return;
+            }
+            const completePlan = lifecycle("complete");
+            if (completePlan.notify) showMessage(`已导入 ${ok} 个附件并生成元数据笔记${skipped ? `，跳过 ${skipped} 个不支持的文件` : ""}`, 3000, "info");
+            if (completePlan.closeDialog) dialog.destroy();
+        } catch (e) {
+            const partialPlan = lifecycle("partial");
+            if (partialPlan.updateUi) statusEl.textContent = `导入失败：${(e as Error)?.message || e}`;
+            if (partialPlan.notify) showMessage(statusEl.textContent, 5000, "error");
+        } finally {
+            if (lifecycle("finally").updateUi) startBtn.disabled = false;
         }
-        if (lastSidecar && plugin?.openMarkdown) plugin.openMarkdown(lastSidecar);
-        if (failures.length) {
-            statusEl.textContent = `已导入 ${ok} 个，失败 ${failures.length} 个${skipped ? `，跳过 ${skipped} 个` : ""}：${failures.join("；")}`;
-            showMessage(statusEl.textContent, 7000, "error");
-            startBtn.disabled = false;
-            return;
-        }
-        showMessage(`已导入 ${ok} 个附件并生成元数据笔记${skipped ? `，跳过 ${skipped} 个不支持的文件` : ""}`, 3000, "info");
-        dialog.destroy();
     });
 }
