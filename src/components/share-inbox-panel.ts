@@ -16,6 +16,72 @@ export interface ShareInboxPanelHandle {
     destroy(): void;
 }
 
+/** 0.6.1025：分享收件箱面板异步操作阶段。 */
+export type ShareInboxAsyncStage = "import-start" | "import-success" | "import-error" | "import-finally" | "copy-start" | "copy-success" | "copy-error";
+
+/** 0.6.1025：分享收件箱面板异步操作生命周期门控计划。 */
+export interface ShareInboxAsyncLifecyclePlan {
+    proceed: boolean;
+    notify: boolean;
+    updateUi: boolean;
+    scheduleRefresh: boolean;
+    resetButton: boolean;
+}
+
+/** 0.6.1025：面板已销毁或脱离文档后，导入/复制在途异步结果不再提示、不更新界面、不恢复按钮、不安排刷新。 */
+export function shareInboxAsyncLifecyclePlan(alive: boolean, stage: ShareInboxAsyncStage): ShareInboxAsyncLifecyclePlan {
+    const live = alive === true;
+    const empty: ShareInboxAsyncLifecyclePlan = {proceed: false, notify: false, updateUi: false, scheduleRefresh: false, resetButton: false};
+    if (!live) return empty;
+    switch (stage) {
+    case "import-start":
+        return {proceed: true, notify: false, updateUi: true, scheduleRefresh: false, resetButton: false};
+    case "import-success":
+        return {proceed: false, notify: true, updateUi: true, scheduleRefresh: true, resetButton: false};
+    case "import-error":
+        return {proceed: false, notify: true, updateUi: true, scheduleRefresh: false, resetButton: false};
+    case "import-finally":
+        return {proceed: false, notify: false, updateUi: false, scheduleRefresh: false, resetButton: true};
+    case "copy-start":
+        return {proceed: true, notify: false, updateUi: false, scheduleRefresh: false, resetButton: false};
+    case "copy-success":
+    case "copy-error":
+        return {proceed: false, notify: true, updateUi: false, scheduleRefresh: false, resetButton: false};
+    default:
+        return empty;
+    }
+}
+
+/** 测试用：0.6.1025 分享收件箱面板导入与复制销毁后门控（8 项）。 */
+export function shareInboxAsyncLifecycle1025ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const startAlive = shareInboxAsyncLifecyclePlan(true, "import-start");
+    const startClosed = shareInboxAsyncLifecyclePlan(false, "import-start");
+    const successAlive = shareInboxAsyncLifecyclePlan(true, "import-success");
+    const successClosed = shareInboxAsyncLifecyclePlan(false, "import-success");
+    const errorAlive = shareInboxAsyncLifecyclePlan(true, "import-error");
+    const errorClosed = shareInboxAsyncLifecyclePlan(false, "import-error");
+    const finallyAlive = shareInboxAsyncLifecyclePlan(true, "import-finally");
+    const finallyClosed = shareInboxAsyncLifecyclePlan(false, "import-finally");
+    const copyStartAlive = shareInboxAsyncLifecyclePlan(true, "copy-start");
+    const copyStartClosed = shareInboxAsyncLifecyclePlan(false, "copy-start");
+    const copyOkAlive = shareInboxAsyncLifecyclePlan(true, "copy-success");
+    const copyOkClosed = shareInboxAsyncLifecyclePlan(false, "copy-success");
+    const copyErrAlive = shareInboxAsyncLifecyclePlan(true, "copy-error");
+    const copyErrClosed = shareInboxAsyncLifecyclePlan(false, "copy-error");
+    const unknown = shareInboxAsyncLifecyclePlan(true, "unknown" as any);
+    const checks = [
+        {name: "导入启动时面板存活允许执行并更新界面", pass: startAlive.proceed === true && startAlive.updateUi === true && startAlive.notify === false && startAlive.scheduleRefresh === false && startAlive.resetButton === false},
+        {name: "导入启动时面板已销毁拒绝执行且不更新界面", pass: startClosed.proceed === false && startClosed.updateUi === false && startClosed.notify === false && startClosed.scheduleRefresh === false && startClosed.resetButton === false},
+        {name: "导入完成时面板存活提示并更新界面且安排刷新", pass: successAlive.proceed === false && successAlive.updateUi === true && successAlive.notify === true && successAlive.scheduleRefresh === true && successAlive.resetButton === false},
+        {name: "导入完成时面板已销毁不提示不更新界面不安排刷新", pass: successClosed.proceed === false && successClosed.updateUi === false && successClosed.notify === false && successClosed.scheduleRefresh === false && successClosed.resetButton === false},
+        {name: "导入失败时面板存活提示并更新界面，销毁后静默", pass: errorAlive.notify === true && errorAlive.updateUi === true && errorAlive.scheduleRefresh === false && errorClosed.notify === false && errorClosed.updateUi === false && errorClosed.scheduleRefresh === false},
+        {name: "导入收尾仅面板存活时恢复按钮", pass: finallyAlive.resetButton === true && finallyAlive.notify === false && finallyAlive.updateUi === false && finallyClosed.resetButton === false},
+        {name: "复制启动仅存活时写入剪贴板，完成提示仅存活时显示", pass: copyStartAlive.proceed === true && copyStartClosed.proceed === false && copyOkAlive.notify === true && copyOkClosed.notify === false && copyErrAlive.notify === true && copyErrClosed.notify === false},
+        {name: "未知阶段一律拒绝且不提示不更新界面不恢复按钮", pass: unknown.proceed === false && unknown.notify === false && unknown.updateUi === false && unknown.scheduleRefresh === false && unknown.resetButton === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 interface InboxRow {
     path: string;
     name: string;
@@ -103,6 +169,8 @@ export function mountShareInboxPanel(plugin: any, host: HTMLElement): ShareInbox
     let disposed = false;
     let refreshTimer = 0;
     let changeTimer = 0;
+    let importRefreshTimer = 0;
+    const alive = (): boolean => !disposed && host.isConnected;
 
     host.classList.add("syfe-sinbox", "fn__flex-column");
     host.innerHTML = `
@@ -142,7 +210,7 @@ export function mountShareInboxPanel(plugin: any, host: HTMLElement): ShareInbox
     const rangeEls = Array.from(host.querySelectorAll("[data-range]")) as HTMLElement[];
 
     const setStatus = (text: string) => {
-        if (statusEl && !disposed) statusEl.textContent = text;
+        if (statusEl && alive()) statusEl.textContent = text;
     };
 
     // Dock 收起时也会收到 files-changed/定时刷新；不可见就不查库，省手机电量。
@@ -235,38 +303,52 @@ export function mountShareInboxPanel(plugin: any, host: HTMLElement): ShareInbox
     };
 
     const importShorthands = async () => {
+        const startPlan = shareInboxAsyncLifecyclePlan(alive(), "import-start");
+        if (!startPlan.proceed) return;
         const notebook = notebookEl.value;
         if (!notebook) {
             showMessage("请先选择一个导入目标笔记本", 3000, "error");
             return;
         }
         const btn = host.querySelector('[data-act="import"]') as HTMLButtonElement | null;
-        if (btn) btn.disabled = true;
-        setStatus("正在把思源收件箱里的分享导入到笔记本…");
+        if (startPlan.updateUi && btn) btn.disabled = true;
+        if (startPlan.updateUi) setStatus("正在把思源收件箱里的分享导入到笔记本…");
         try {
             const ids = await postJSON<any>("/api/filetree/moveLocalShorthands", {notebook});
             const count = Array.isArray(ids) ? ids.length : Number((ids as any)?.count || 0);
+            const okPlan = shareInboxAsyncLifecyclePlan(alive(), "import-success");
             if (count) {
-                showMessage(`已导入 ${count} 条分享，正在刷新列表`, 3000, "info");
-                setStatus(`已导入 ${count} 条分享，等待索引更新…`);
-                window.setTimeout(() => void load(true), 700);
+                if (okPlan.notify) showMessage(`已导入 ${count} 条分享，正在刷新列表`, 3000, "info");
+                if (okPlan.updateUi) setStatus(`已导入 ${count} 条分享，等待索引更新…`);
+                if (okPlan.scheduleRefresh) {
+                    window.clearTimeout(importRefreshTimer);
+                    importRefreshTimer = window.setTimeout(() => void load(true), 700);
+                }
             } else {
-                showMessage("收件箱里没有待导入的分享", 3000, "info");
-                setStatus("收件箱里没有待导入的分享；分享文件后请先在思源原生收件箱里确认");
+                if (okPlan.notify) showMessage("收件箱里没有待导入的分享", 3000, "info");
+                if (okPlan.updateUi) setStatus("收件箱里没有待导入的分享；分享文件后请先在思源原生收件箱里确认");
             }
         } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
-            showMessage(`导入失败：${msg}`, 5000, "error");
-            setStatus(`导入失败：${msg}`);
+            const errPlan = shareInboxAsyncLifecyclePlan(alive(), "import-error");
+            if (errPlan.notify) showMessage(`导入失败：${msg}`, 5000, "error");
+            if (errPlan.updateUi) setStatus(`导入失败：${msg}`);
         } finally {
-            if (btn) btn.disabled = false;
+            const finallyPlan = shareInboxAsyncLifecyclePlan(alive(), "import-finally");
+            if (finallyPlan.resetButton && btn) btn.disabled = false;
         }
     };
 
     const copyText = (text: string, ok: string) => {
+        const startPlan = shareInboxAsyncLifecyclePlan(alive(), "copy-start");
+        if (!startPlan.proceed) return;
         navigator.clipboard.writeText(text)
-            .then(() => showMessage(ok, 1500, "info"))
-            .catch(() => showMessage("复制失败，请手动选择路径", 3000, "error"));
+            .then(() => {
+                if (shareInboxAsyncLifecyclePlan(alive(), "copy-success").notify) showMessage(ok, 1500, "info");
+            })
+            .catch(() => {
+                if (shareInboxAsyncLifecyclePlan(alive(), "copy-error").notify) showMessage("复制失败，请手动选择路径", 3000, "error");
+            });
     };
 
     const openSourceDoc = (row: InboxRow) => {
@@ -376,6 +458,7 @@ export function mountShareInboxPanel(plugin: any, host: HTMLElement): ShareInbox
             disposed = true;
             window.clearTimeout(refreshTimer);
             window.clearTimeout(changeTimer);
+            window.clearTimeout(importRefreshTimer);
             host.removeEventListener("click", onClick);
             searchEl.removeEventListener("input", onSearch);
             notebookEl.removeEventListener("change", onNotebook);

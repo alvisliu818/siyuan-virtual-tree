@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1025",
+        title: "分享收件箱面板导入与复制销毁后门控",
+        body: [
+            "自审问题：分享收件箱面板点击导入或复制资源路径后，如果在服务端请求或剪贴板写入期间关闭面板，完成或失败回调仍会调用提示条、更新状态或安排延迟刷新，恢复按钮时也未确认面板仍挂载",
+            "实现：新增 shareInboxAsyncLifecyclePlan 与 shareInboxAsyncLifecycle1025ForTest；导入启动前校验面板仍存活，导入完成/失败/收尾仅在存活时提示、更新状态和恢复按钮，仅存活且成功时安排刷新定时器并在销毁时清理；复制启动前校验存活，在途剪贴板写入仍完成但成功或失败提示仅在面板存活时显示",
+            "行为：面板存活时保持原有导入与复制交互；面板销毁或脱离文档后在途服务端导入与剪贴板写入仍完成，但不再触碰已销毁界面，也不留下未清理的延迟刷新；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 shareInboxAsyncLifecycle1025ForTest 与对应 Hook（8 项：导入启动存活允许执行并更新界面、导入启动已销毁拒绝执行、导入完成存活提示更新并安排刷新、导入完成已销毁不提示不更新不安排刷新、导入失败存活提示更新而销毁后静默、导入收尾仅存活恢复按钮、复制启动仅存活写入且完成提示仅存活显示、未知阶段一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1024",
         title: "设置页同步内容配置保存销毁后门控",
         body: [

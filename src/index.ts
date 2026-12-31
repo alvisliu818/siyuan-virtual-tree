@@ -72,6 +72,7 @@ import {
     syncProfileSummary,
 } from "./components/sync-scope-profile";
 import {setupMonaco, applyTheme, getCurrentMode, disposeMonaco} from "./editor/monaco";
+import {shareInboxAsyncLifecycle1025ForTest} from "./components/share-inbox-panel";
 import {disposeAllGlobal, onDispose} from "./utils/disposal";
 import {disposeAll, discardModelChanges, getOriginalEolForTest, getSessionBaselineForTest} from "./editor/model-manager";
 import {
@@ -16297,6 +16298,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.974 主临时传送弹窗设置保存防重与失败回滚。 */
     async lanTempMainSettingSave0974ForTestHook(): Promise<any> {
         const h = lanTempMainSettingSave0974ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1025 分享收件箱面板导入与复制在面板销毁后不更新界面、不提示、不恢复按钮、不安排刷新。 */
+    async shareInboxAsyncLifecycle1025ForTestHook(): Promise<any> {
+        const h = shareInboxAsyncLifecycle1025ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
