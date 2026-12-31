@@ -65,6 +65,8 @@ import {
     loadSyncProfiles,
     persistSyncProfiles,
     promptSyncProfileName,
+    syncProfilePromptResultPlan,
+    syncProfilePromptResult1009ForTest,
     syncProfileSummary,
 } from "./components/sync-scope-profile";
 import {setupMonaco, applyTheme, getCurrentMode, disposeMonaco} from "./editor/monaco";
@@ -16296,6 +16298,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
+    /** 测试用：0.6.1009 同步内容配置输入弹窗返回后的存活门控。 */
+    async syncProfilePromptResult1009ForTestHook(): Promise<any> {
+        const h = syncProfilePromptResult1009ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
     /** 测试用：0.6.1008 同步设置维护操作确认在设置页关闭后不执行数据修改或提示。 */
     async lanSettingsMaintenanceConfirmExecution1008ForTestHook(): Promise<any> {
         const h = lanSettingsMaintenanceConfirmExecution1008ForTest();
@@ -27000,8 +27008,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     private async addSyncProfileFromSettings(): Promise<void> {
         this.commitSyncProfileScope();
+        const settingsAnchor = this.syncProfileSelect;
         const name = await promptSyncProfileName("新建同步内容配置");
-        if (name === null) return;
+        const plan = syncProfilePromptResultPlan(settingsAnchor?.isConnected === true, "add", name !== null);
+        if (!plan.proceed || !plan.mutateProfiles || name === null) return;
         const created = createSyncProfile(this.syncProfiles, name);
         this.syncProfiles = [...this.syncProfiles, created];
         this.syncProfileId = created.id;
@@ -27011,8 +27021,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private async renameSyncProfileFromSettings(): Promise<void> {
         const profile = this.currentSyncProfile();
         if (!profile) return;
+        const settingsAnchor = this.syncProfileSelect;
         const name = await promptSyncProfileName("重命名同步内容配置", profile.name);
-        if (name === null || name === profile.name) return;
+        const plan = syncProfilePromptResultPlan(settingsAnchor?.isConnected === true, "rename", name !== null && name !== profile.name);
+        if (!plan.proceed || !plan.mutateProfiles || name === null) return;
         this.commitSyncProfileScope();
         this.syncProfiles = this.syncProfiles.map(item => item.id === profile.id ? {...item, name} : item);
         await this.persistSyncProfilesFromSettings(profile.id);

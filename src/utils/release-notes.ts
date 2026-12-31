@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1009",
+        title: "同步内容配置输入返回门控",
+        body: [
+            "自审问题：同步内容配置的新建、重命名、新建互动与编辑互动在输入名称或勾选范围弹窗返回后未判断所属设置页或任务弹窗是否仍存活，界面关闭后的迟到返回值仍会修改并持久化配置，编辑互动还可能继续弹出下一层勾选弹窗",
+            "实现：新增 syncProfilePromptResultPlan 与 syncProfilePromptResult1009ForTest；设置页新建与重命名先捕获设置页配置入口并在名称弹窗返回后按存活状态与确认结果取得计划，任务弹窗的 createSyncProfileInteractive、editSyncProfileInteractive 新增存活回调参数并在名称与范围弹窗每个等待点返回后校验，关闭或取消时直接返回原状态不修改列表不持久化不继续后续弹窗",
+            "行为：任务弹窗的局域网同步对话框创建与编辑入口传入主弹窗关闭状态，关闭后不再落盘新配置或修改勾选；设置页配置新建、重命名、删除，任务配置切换与现有勾选、保存和提示逻辑保持，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 syncProfilePromptResult1009ForTest 与对应 Hook（8 项：新建配置名称已确认且存活允许继续创建并持久化、改名配置名称已确认且存活允许继续改名并持久化、任务表单新建配置名称存活允许继续后续步骤、任务表单编辑配置内容存活允许继续保存、设置页关闭后新建配置迟到名称不修改不保存、设置页关闭后改名配置迟到名称不修改不保存、任务表单关闭后新建或编辑配置迟到结果不修改不保存、未确认名称或未知动作一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1008",
         title: "同步设置维护确认执行门控",
         body: [

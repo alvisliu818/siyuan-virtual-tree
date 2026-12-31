@@ -2038,7 +2038,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         const select = q("#syfe-ls-scope-profile") as HTMLSelectElement;
         if (select.value !== "__new__") return;
         void (async () => {
-            const result = await createSyncProfileInteractive(plugin, syncProfiles.profiles, syncProfiles.defaultId);
+            const result = await createSyncProfileInteractive(plugin, syncProfiles.profiles, syncProfiles.defaultId, () => !mainClosed);
             if (!lanSyncMainUiApplies(mainClosed)) return;
             syncProfiles = {profiles: result.profiles, defaultId: result.defaultId};
             fillSyncProfileSelect(select, syncProfiles.profiles, result.created?.id || syncProfiles.defaultId);
@@ -2046,7 +2046,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
     });
     q("#syfe-ls-scope-new").addEventListener("click", () => {
         void (async () => {
-            const result = await createSyncProfileInteractive(plugin, syncProfiles.profiles, syncProfiles.defaultId);
+            const result = await createSyncProfileInteractive(plugin, syncProfiles.profiles, syncProfiles.defaultId, () => !mainClosed);
             if (!lanSyncMainUiApplies(mainClosed)) return;
             syncProfiles = {profiles: result.profiles, defaultId: result.defaultId};
             const select = q("#syfe-ls-scope-profile") as HTMLSelectElement;
@@ -2058,7 +2058,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             const select = q("#syfe-ls-scope-profile") as HTMLSelectElement;
             const profile = syncProfiles.profiles.find(item => item.id === select.value);
             if (!profile) return;
-            syncProfiles = await editSyncProfileInteractive(plugin, syncProfiles.profiles, syncProfiles.defaultId, profile);
+            syncProfiles = await editSyncProfileInteractive(plugin, syncProfiles.profiles, syncProfiles.defaultId, profile, () => !mainClosed);
             if (!lanSyncMainUiApplies(mainClosed)) return;
             fillSyncProfileSelect(select, syncProfiles.profiles, profile.id);
         })();

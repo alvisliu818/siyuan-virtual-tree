@@ -108,6 +108,41 @@ export function syncProfileSummary(profile: SyncContentProfile | undefined): str
     return labels.length ? labels.join(" / ") : "仅笔记与附件";
 }
 
+export type SyncProfilePromptAction = "add" | "rename" | "create" | "edit";
+
+/** 0.6.1009：同步内容配置名称/范围输入返回后执行计划。所属界面关闭或未确认时，不修改配置列表、不持久化、不继续后续弹窗。 */
+export function syncProfilePromptResultPlan(alive: boolean, action: SyncProfilePromptAction, accepted: boolean): {proceed: boolean; mutateProfiles: boolean; persist: boolean} {
+    const valid = action === "add" || action === "rename" || action === "create" || action === "edit";
+    const live = alive === true && accepted === true && valid;
+    return {proceed: live, mutateProfiles: live, persist: live};
+}
+
+/** 测试用：0.6.1009 同步内容配置输入弹窗返回后的存活门控（8 项）。 */
+export function syncProfilePromptResult1009ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const addLive = syncProfilePromptResultPlan(true, "add", true);
+    const renameLive = syncProfilePromptResultPlan(true, "rename", true);
+    const createLive = syncProfilePromptResultPlan(true, "create", true);
+    const editLive = syncProfilePromptResultPlan(true, "edit", true);
+    const addClosed = syncProfilePromptResultPlan(false, "add", true);
+    const renameClosed = syncProfilePromptResultPlan(false, "rename", true);
+    const createClosed = syncProfilePromptResultPlan(false, "create", true);
+    const editClosed = syncProfilePromptResultPlan(false, "edit", true);
+    const addCancelled = syncProfilePromptResultPlan(true, "add", false);
+    const renameCancelled = syncProfilePromptResultPlan(true, "rename", false);
+    const unknown = syncProfilePromptResultPlan(true, "unknown" as SyncProfilePromptAction, true);
+    const checks = [
+        {name: "新建配置名称已确认且存活允许继续创建并持久化", pass: addLive.proceed === true && addLive.mutateProfiles === true && addLive.persist === true},
+        {name: "改名配置名称已确认且存活允许继续改名并持久化", pass: renameLive.proceed === true && renameLive.mutateProfiles === true && renameLive.persist === true},
+        {name: "任务表单新建配置名称存活允许继续后续步骤", pass: createLive.proceed === true && createLive.mutateProfiles === true && createLive.persist === true},
+        {name: "任务表单编辑配置内容存活允许继续保存", pass: editLive.proceed === true && editLive.mutateProfiles === true && editLive.persist === true},
+        {name: "设置页关闭后新建配置迟到名称不修改不保存", pass: addClosed.proceed === false && addClosed.mutateProfiles === false && addClosed.persist === false},
+        {name: "设置页关闭后改名配置迟到名称不修改不保存", pass: renameClosed.proceed === false && renameClosed.mutateProfiles === false && renameClosed.persist === false},
+        {name: "任务表单关闭后新建或编辑配置迟到结果不修改不保存", pass: createClosed.proceed === false && createClosed.persist === false && editClosed.proceed === false && editClosed.mutateProfiles === false && editClosed.persist === false},
+        {name: "未确认名称或未知动作一律拒绝", pass: addCancelled.proceed === false && addCancelled.mutateProfiles === false && renameCancelled.proceed === false && renameCancelled.persist === false && unknown.proceed === false && unknown.mutateProfiles === false && unknown.persist === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 新建/改名共用的轻量输入弹窗 */
 export function promptSyncProfileName(title: string, initial = ""): Promise<string | null> {
     return new Promise(resolve => {
@@ -224,11 +259,14 @@ export async function createSyncProfileInteractive(
     plugin: any,
     profiles: SyncContentProfile[],
     defaultId: string,
+    alive: () => boolean = () => true,
 ): Promise<SyncProfileState & {created?: SyncContentProfile}> {
     const name = await promptSyncProfileName("新建同步内容配置");
-    if (name === null) return {profiles, defaultId};
+    const namePlan = syncProfilePromptResultPlan(alive(), "create", name !== null);
+    if (!namePlan.proceed || name === null) return {profiles, defaultId};
     const scope = await promptSyncProfileScope(name);
-    if (scope === null) return {profiles, defaultId};
+    const scopePlan = syncProfilePromptResultPlan(alive(), "create", scope !== null);
+    if (!scopePlan.proceed || scope === null) return {profiles, defaultId};
     const created = createSyncProfile(profiles, name);
     created.scope = scope;
     const next = [...profiles, created];
@@ -242,9 +280,11 @@ export async function editSyncProfileInteractive(
     profiles: SyncContentProfile[],
     defaultId: string,
     profile: SyncContentProfile,
+    alive: () => boolean = () => true,
 ): Promise<SyncProfileState> {
     const scope = await promptSyncProfileScope(profile.name, profile.scope);
-    if (scope === null) return {profiles, defaultId};
+    const plan = syncProfilePromptResultPlan(alive(), "edit", scope !== null);
+    if (!plan.proceed || scope === null) return {profiles, defaultId};
     const next = profiles.map(item => item.id === profile.id ? {...item, scope} : item);
     return persistSyncProfiles(plugin, next, defaultId);
 }
