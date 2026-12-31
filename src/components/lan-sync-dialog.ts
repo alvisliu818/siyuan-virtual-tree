@@ -2146,6 +2146,8 @@ export function openLanSyncDialog(plugin: any): Dialog {
         const t = cur();
         if (!t) return;
         confirm("重置同步基线", `清空任务「${t.name || t.id}」的基线?下次同步会重新比对并建立新基线,不会删除任何文件。`, () => {
+            const execution = lanSyncMainConfirmExecutionPlan(mainClosed, "reset-baseline");
+            if (!execution.proceed || !execution.clearBaseline) return;
             void (async () => {
                 await clearSyncBaseline(plugin, t.id);
                 const follow = lanSyncMainAsyncFollowupAction(mainClosed, true);
@@ -2197,13 +2199,18 @@ export function openLanSyncDialog(plugin: any): Dialog {
                 "批量删除保护",
                 `本轮识别到 ${held.length} 个推断删除（本机已删除→删远端 ${remote} 个，云端已删除→删本机 ${local} 个），超过安全阈值，已全部暂停。请先确认不是同步目录/规则配置错误。\n\n确认后才会真正执行删除；不确定时请点「取消」，文件不会改动，基线也会保留。`,
                 () => {
+                    const execution = lanSyncMainConfirmExecutionPlan(mainClosed, "bulk-delete");
+                    if (!execution.proceed || !execution.runSync) return;
                     void (async () => {
                         try {
                             const r2 = await runSyncOnce(t, true);
+                            const after = lanSyncMainConfirmExecutionPlan(mainClosed, "bulk-delete");
+                            if (!after.notify) return;
                             if (r2.heldDeletions?.length) showMessage(`仍有 ${r2.heldDeletions.length} 项删除被暂停`, 3000, "info");
                             else showMessage("已确认批量删除并完成同步", 2500, "info");
                         } catch (e) {
-                            setReport(null, `失败: ${(e as Error)?.message || e}`);
+                            const after = lanSyncMainConfirmExecutionPlan(mainClosed, "bulk-delete");
+                            if (after.reportError) setReport(null, `失败: ${(e as Error)?.message || e}`);
                         }
                     })();
                 },
@@ -2270,11 +2277,14 @@ export function openLanSyncDialog(plugin: any): Dialog {
             "还原本地更改",
             "参考 Receive Only 的「Revert local changes」：\n\n将丢弃本机对「仅拉取」目录的修改、本机新增文件与本机删除，把本机恢复为远端版本。\n不会生成冲突副本；本机新增文件会进插件回收站（若开启版本保留会先归档旧版本）。\n\n确定还原本地更改吗？",
             () => {
+                const execution = lanSyncMainConfirmExecutionPlan(mainClosed, "revert-local");
+                if (!execution.proceed || !execution.runSync) return;
                 void (async () => {
                     try {
                         await runSyncOnce(t, false, false, {receiveOnlyRevert: true});
                     } catch (e) {
-                        setReport(null, `还原本地更改失败: ${(e as Error)?.message || e}`);
+                        const after = lanSyncMainConfirmExecutionPlan(mainClosed, "revert-local");
+                        if (after.reportError) setReport(null, `还原本地更改失败: ${(e as Error)?.message || e}`);
                     }
                 })();
             },
@@ -2290,11 +2300,14 @@ export function openLanSyncDialog(plugin: any): Dialog {
             "覆盖对端更改",
             "参考 Send Only 的「Override Changes」：\n\n将以本机目录为准覆盖对端：本机文件全部上传覆盖对端版本，对端多出的文件会被删除（对端进插件回收站），对端删除过的本机文件会重新上传。\n\n此操作会改动对端文件，仅在确认本机是唯一正确版本时使用。确定覆盖对端更改吗？",
             () => {
+                const execution = lanSyncMainConfirmExecutionPlan(mainClosed, "override-remote");
+                if (!execution.proceed || !execution.runSync) return;
                 void (async () => {
                     try {
                         await runSyncOnce(t, false, false, {overrideRemote: true});
                     } catch (e) {
-                        setReport(null, `覆盖对端更改失败: ${(e as Error)?.message || e}`);
+                        const after = lanSyncMainConfirmExecutionPlan(mainClosed, "override-remote");
+                        if (after.reportError) setReport(null, `覆盖对端更改失败: ${(e as Error)?.message || e}`);
                     }
                 })();
             },
@@ -2419,6 +2432,48 @@ export function lanSyncMainAsyncFollowup0970ForTest(): {ok: boolean; checks: Arr
         {name: "存活且失败时不打开后续弹窗", pass: failAlive.openDialog === false},
         {name: "关闭后成功不显示提示也不打开后续弹窗", pass: okClosed.showToast === false && okClosed.errorToast === false && okClosed.openDialog === false},
         {name: "关闭后失败不显示错误提示且不写回", pass: failClosed.showToast === false && failClosed.errorToast === false && failClosed.openDialog === false && lanSyncMainUiApplies(true) === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+export type LanSyncMainConfirmAction = "reset-baseline" | "bulk-delete" | "revert-local" | "override-remote";
+
+/** 0.6.1004：同步主弹窗确认回调执行计划。弹窗关闭后四类确认均不修改数据、不执行同步、不提示或报错。 */
+export function lanSyncMainConfirmExecutionPlan(closed: boolean, action: LanSyncMainConfirmAction): {proceed: boolean; clearBaseline: boolean; runSync: boolean; mutateData: boolean; notify: boolean; reportError: boolean} {
+    const valid = action === "reset-baseline" || action === "bulk-delete" || action === "revert-local" || action === "override-remote";
+    const live = closed !== true && valid;
+    return {
+        proceed: live,
+        clearBaseline: live && action === "reset-baseline",
+        runSync: live && action !== "reset-baseline",
+        mutateData: live,
+        notify: live,
+        reportError: live,
+    };
+}
+
+/** 测试用：0.6.1004 同步主弹窗四类确认回调在关闭后不执行数据修改与同步（8 项）。 */
+export function lanSyncMainConfirmExecution1004ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const resetLive = lanSyncMainConfirmExecutionPlan(false, "reset-baseline");
+    const bulkLive = lanSyncMainConfirmExecutionPlan(false, "bulk-delete");
+    const revertLive = lanSyncMainConfirmExecutionPlan(false, "revert-local");
+    const overrideLive = lanSyncMainConfirmExecutionPlan(false, "override-remote");
+    const resetClosed = lanSyncMainConfirmExecutionPlan(true, "reset-baseline");
+    const bulkClosed = lanSyncMainConfirmExecutionPlan(true, "bulk-delete");
+    const revertClosed = lanSyncMainConfirmExecutionPlan(true, "revert-local");
+    const overrideClosed = lanSyncMainConfirmExecutionPlan(true, "override-remote");
+    const liveAll = [resetLive, bulkLive, revertLive, overrideLive];
+    const closedAll = [resetClosed, bulkClosed, revertClosed, overrideClosed];
+    const unknown = lanSyncMainConfirmExecutionPlan(false, "unknown" as LanSyncMainConfirmAction);
+    const checks = [
+        {name: "同步主弹窗重置基线确认存活允许清空基线", pass: resetLive.proceed === true && resetLive.clearBaseline === true && resetLive.mutateData === true && resetLive.runSync === false},
+        {name: "同步主弹窗批量删除确认存活允许执行同步", pass: bulkLive.proceed === true && bulkLive.runSync === true && bulkLive.mutateData === true && bulkLive.clearBaseline === false},
+        {name: "同步主弹窗还原本地更改确认存活允许执行同步", pass: revertLive.proceed === true && revertLive.runSync === true && revertLive.mutateData === true && revertLive.clearBaseline === false},
+        {name: "同步主弹窗覆盖对端更改确认存活允许执行同步", pass: overrideLive.proceed === true && overrideLive.runSync === true && overrideLive.mutateData === true && overrideLive.clearBaseline === false},
+        {name: "同步主弹窗关闭后四类确认均不执行", pass: closedAll.every(p => p.proceed === false && p.mutateData === false && p.clearBaseline === false && p.runSync === false)},
+        {name: "同步主弹窗关闭后四类确认均不提示不报错", pass: closedAll.every(p => p.notify === false && p.reportError === false)},
+        {name: "同步主弹窗存活确认允许提示并报告失败", pass: liveAll.every(p => p.notify === true && p.reportError === true)},
+        {name: "同步主弹窗确认执行计划与主弹窗存活门控一致", pass: liveAll.every(p => p.proceed === lanSyncMainUiApplies(false)) && closedAll.every(p => p.proceed === lanSyncMainUiApplies(true)) && unknown.proceed === false && unknown.mutateData === false && unknown.runSync === false},
     ];
     return {ok: checks.every(c => c.pass), checks};
 }

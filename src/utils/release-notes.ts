@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1004",
+        title: "同步主弹窗确认执行门控",
+        body: [
+            "自审问题：同步主弹窗的重置同步基线、批量删除保护、还原本地更改、覆盖对端更改四类确认回调未判断主弹窗是否已关闭，弹窗关闭后的陈旧确认仍会清空基线、启动同步并在完成后提示或写失败报告",
+            "实现：新增 lanSyncMainConfirmExecutionPlan 与 lanSyncMainConfirmExecution1004ForTest；四类确认回调先按主弹窗存活与操作类型取得执行计划，关闭后不执行清空基线或同步、不提示不报错；存活时保持原重置基线、批量删除确认同步、还原本地更改、覆盖对端更改及结果提示行为",
+            "行为：既有四类确认文案、批量删除保护阈值与二次确认、Receive Only 还原本地更改、Send Only 覆盖对端更改、主弹窗异步 UI 门控保持，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanSyncMainConfirmExecution1004ForTest 与对应 Hook（8 项：同步主弹窗重置基线确认存活允许清空基线、同步主弹窗批量删除确认存活允许执行同步、同步主弹窗还原本地更改确认存活允许执行同步、同步主弹窗覆盖对端更改确认存活允许执行同步、同步主弹窗关闭后四类确认均不执行、同步主弹窗关闭后四类确认均不提示不报错、同步主弹窗存活确认允许提示并报告失败、同步主弹窗确认执行计划与主弹窗存活门控一致），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1003",
         title: "待确认访问清空与取消忽略确认执行门控",
         body: [
