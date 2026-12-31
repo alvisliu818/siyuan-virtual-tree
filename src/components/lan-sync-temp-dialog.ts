@@ -967,6 +967,42 @@ export function lanTempOpenFileResultApplies(activeModal: unknown, modal: unknow
     return !!modal && activeModal === modal;
 }
 
+/** 0.6.984 发送启动计划：关闭、发送中或启动中静默拒绝；共享下载中仅存活空闲时拒绝并提示等待；存活空闲时已有内容直接发送，否则先自动选文件；选完仅在存活且有内容时继续，存活无内容提示缺失，关闭后静默。 */
+export function lanTempSendStartPlan(closed: boolean, busy: boolean, dlBusy: boolean, hasSelection: boolean, afterPick: boolean): {allow: boolean; showDownloadBusy: boolean; needPick: boolean; proceed: boolean; showMissing: boolean} {
+    if (afterPick === true) {
+        if (closed === true) return {allow: true, showDownloadBusy: false, needPick: false, proceed: false, showMissing: false};
+        if (hasSelection !== true) return {allow: true, showDownloadBusy: false, needPick: false, proceed: false, showMissing: true};
+        return {allow: true, showDownloadBusy: false, needPick: false, proceed: true, showMissing: false};
+    }
+    if (closed === true || busy === true) return {allow: false, showDownloadBusy: false, needPick: false, proceed: false, showMissing: false};
+    if (dlBusy === true) return {allow: false, showDownloadBusy: true, needPick: false, proceed: false, showMissing: false};
+    if (hasSelection !== true) return {allow: true, showDownloadBusy: false, needPick: true, proceed: false, showMissing: false};
+    return {allow: true, showDownloadBusy: false, needPick: false, proceed: true, showMissing: false};
+}
+
+/** 测试用：0.6.984 发送启动防重、下载占用提示、选文件后存活门控与缺失提示（8 项）。 */
+export function lanTempSendStart0984ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const direct = lanTempSendStartPlan(false, false, false, true, false);
+    const needPick = lanTempSendStartPlan(false, false, false, false, false);
+    const busy = lanTempSendStartPlan(false, true, false, false, false);
+    const downloading = lanTempSendStartPlan(false, false, true, true, false);
+    const closed = lanTempSendStartPlan(true, false, true, true, false);
+    const afterOk = lanTempSendStartPlan(false, false, false, true, true);
+    const afterEmpty = lanTempSendStartPlan(false, false, false, false, true);
+    const afterClosed = lanTempSendStartPlan(true, false, false, true, true);
+    const checks = [
+        {name: "存活空闲已有内容允许直接发送不选文件", pass: direct.allow === true && direct.needPick === false && direct.proceed === true && direct.showMissing === false && direct.showDownloadBusy === false},
+        {name: "存活空闲无内容允许并需要先自动选文件", pass: needPick.allow === true && needPick.needPick === true && needPick.proceed === false && needPick.showMissing === false},
+        {name: "发送中或启动中静默拒绝重复点击不提示下载占用", pass: busy.allow === false && busy.needPick === false && busy.proceed === false && busy.showDownloadBusy === false},
+        {name: "共享下载中存活空闲拒绝发送并提示等待", pass: downloading.allow === false && downloading.showDownloadBusy === true && downloading.needPick === false && downloading.proceed === false},
+        {name: "关闭后拒绝启动且不提示下载占用", pass: closed.allow === false && closed.showDownloadBusy === false && closed.needPick === false && closed.proceed === false},
+        {name: "存活选完已有内容继续发送", pass: afterOk.proceed === true && afterOk.showMissing === false},
+        {name: "存活选完仍无内容提示缺失且不继续", pass: afterEmpty.proceed === false && afterEmpty.showMissing === true},
+        {name: "关闭后选完不继续也不提示缺失", pass: afterClosed.proceed === false && afterClosed.showMissing === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.983 共享下载启动计划：关闭或启动中拒绝；存活空闲时已有路径直接开始，否则先自动选文件；选完仅在存活且有路径时继续，存活无路径提示缺失，关闭后静默。 */
 export function lanTempShareStartPlan(closed: boolean, busy: boolean, hasPaths: boolean, afterPick: boolean): {allow: boolean; needPick: boolean; proceed: boolean; showMissing: boolean} {
     if (afterPick === true) {
@@ -5908,19 +5944,30 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
     };
 
+    let sendStarting = false;
     sendBtn.addEventListener("click", async () => {
-        if (busy) return;
-        if (dlBusy) {
-            showMessage("正在下载共享文件，请稍候", 2500, "info");
+        const gate = lanTempSendStartPlan(closed, busy || sendStarting, dlBusy, hasSendSelection(), false);
+        if (!gate.allow) {
+            if (gate.showDownloadBusy) showMessage("正在下载共享文件，请稍候", 2500, "info");
             return;
         }
         const sendTarget = ensureSendTarget();
         if (!sendTarget) return;
-        if (!hasSendSelection()) await autoPickFilesIfEmpty(false);
-        if (closed) return;
-        if (!hasSendSelection()) {
-            showMessage("请先添加要发送的文件、文件夹、剪贴板图片，或把文本消息加入发送清单", 3500, "error");
-            return;
+        if (gate.needPick) {
+            sendStarting = true;
+            try {
+                await autoPickFilesIfEmpty(false);
+            } catch (e) {
+                if (lanTempMainAsyncUiApplies(closed)) showMessage(`选择要发送的文件失败：${(e as Error)?.message || e}`, 3500, "error");
+                return;
+            } finally {
+                sendStarting = false;
+            }
+            const after = lanTempSendStartPlan(closed, false, false, hasSendSelection(), true);
+            if (!after.proceed) {
+                if (after.showMissing) showMessage("请先添加要发送的文件、文件夹、剪贴板图片，或把文本消息加入发送清单", 3500, "error");
+                return;
+            }
         }
         if (sendMode === "multiple") {
             startBackgroundSend(sendTarget);
@@ -6052,7 +6099,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     });
 
     sendTextBtn.addEventListener("click", async () => {
-        if (busy) return;
+        if (busy || sendStarting) return;
         if (dlBusy) {
             showMessage("正在下载共享文件，请稍候", 2500, "info");
             return;
