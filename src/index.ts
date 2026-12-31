@@ -455,7 +455,7 @@ import {lanFolderStatusDialogLifecycle0958ForTest} from "./components/lan-sync-f
 import {lanFailedDialogLifecycle0959ForTest} from "./components/lan-sync-failed-dialog";
 import {lanHistoryDialogLifecycle0949ForTest, lanHistoryClearExecution1002ForTest, openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
 import {openLanUnsyncedDialog, lanUnsyncedDialogLifecycle0962ForTest, lanUnsyncedBatchConfirmExecution1005ForTest} from "./components/lan-sync-unsynced-dialog";
-import {lanIgnoredDialogLifecycle0951ForTest, openLanIgnoredDeletesDialog} from "./components/lan-sync-ignored-deletes-dialog";
+import {lanIgnoredDialogLifecycle0951ForTest, lanIgnoredDialogHost1039ForTest, openLanIgnoredDeletesDialog} from "./components/lan-sync-ignored-deletes-dialog";
 import {openLanLinksDialog, lanLinksDialogLifecycle0963ForTest} from "./components/lan-links-dialog";
 import {
     activeLink,
@@ -16369,6 +16369,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1038 设置面板保存期间关闭、重开、宿主脱离后的落盘继续与界面静默。 */
     async settingsPanelSaveLifecycle1038ForTestHook(): Promise<any> {
         const h = settingsPanelSaveLifecycle1038ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1039 已忽略的对端删除弹窗强制同步循环、进度与收尾在弹窗关闭后的落盘继续与界面静默。 */
+    async lanIgnoredDialogHost1039ForTestHook(): Promise<any> {
+        const h = lanIgnoredDialogHost1039ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

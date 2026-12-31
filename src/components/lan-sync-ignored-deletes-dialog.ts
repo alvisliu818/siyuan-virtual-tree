@@ -89,6 +89,71 @@ export function lanIgnoredRemoveUiAction(alive: boolean): {applyUi: boolean} {
     return {applyUi: alive === true};
 }
 
+/** 0.6.1039：已忽略的对端删除弹窗宿主生命周期计划。启动操作需存活；已开始的强制同步在弹窗关闭后继续完成剩余任务，但不再写状态、重绘或提示；收尾始终复位忙碌标记，未知阶段一律拒绝。 */
+export type LanIgnoredHostPhase = "remove-start" | "force-start" | "force-task-start" | "force-progress" | "force-after" | "force-refresh" | "force-summary" | "force-error" | "finally";
+export interface LanIgnoredHostPlan {
+    proceed: boolean;
+    applyUi: boolean;
+    render: boolean;
+    toast: boolean;
+    resetBusy: boolean;
+}
+export function lanIgnoredDialogHostPlan(alive: boolean, phase: LanIgnoredHostPhase): LanIgnoredHostPlan {
+    const off: LanIgnoredHostPlan = {proceed: false, applyUi: false, render: false, toast: false, resetBusy: false};
+    const known: LanIgnoredHostPhase[] = ["remove-start", "force-start", "force-task-start", "force-progress", "force-after", "force-refresh", "force-summary", "force-error", "finally"];
+    if (!known.includes(phase)) return off;
+    if (phase === "finally") return {proceed: true, applyUi: alive === true, render: alive === true, toast: false, resetBusy: true};
+    if (alive !== true) {
+        if (phase === "force-task-start" || phase === "force-after") return {...off, proceed: true};
+        return off;
+    }
+    if (phase === "remove-start") return {proceed: true, applyUi: true, render: true, toast: false, resetBusy: false};
+    if (phase === "force-start") return {proceed: true, applyUi: true, render: true, toast: false, resetBusy: false};
+    if (phase === "force-task-start") return {proceed: true, applyUi: true, render: true, toast: false, resetBusy: false};
+    if (phase === "force-progress") return {proceed: true, applyUi: true, render: false, toast: false, resetBusy: false};
+    if (phase === "force-after") return {proceed: true, applyUi: false, render: false, toast: false, resetBusy: false};
+    if (phase === "force-refresh") return {proceed: true, applyUi: true, render: false, toast: false, resetBusy: false};
+    if (phase === "force-summary") return {proceed: true, applyUi: true, render: true, toast: true, resetBusy: false};
+    if (phase === "force-error") return {proceed: true, applyUi: true, render: true, toast: true, resetBusy: false};
+    return off;
+}
+
+/** 测试用：0.6.1039 已忽略的对端删除弹窗强制同步循环与收尾宿主脱离门控（8 项）。 */
+export function lanIgnoredDialogHost1039ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const removeStartLive = lanIgnoredDialogHostPlan(true, "remove-start");
+    const forceStartLive = lanIgnoredDialogHostPlan(true, "force-start");
+    const removeStartDead = lanIgnoredDialogHostPlan(false, "remove-start");
+    const forceStartDead = lanIgnoredDialogHostPlan(false, "force-start");
+    const taskStartLive = lanIgnoredDialogHostPlan(true, "force-task-start");
+    const taskStartDead = lanIgnoredDialogHostPlan(false, "force-task-start");
+    const progressLive = lanIgnoredDialogHostPlan(true, "force-progress");
+    const progressDead = lanIgnoredDialogHostPlan(false, "force-progress");
+    const afterLive = lanIgnoredDialogHostPlan(true, "force-after");
+    const afterDead = lanIgnoredDialogHostPlan(false, "force-after");
+    const refreshLive = lanIgnoredDialogHostPlan(true, "force-refresh");
+    const refreshDead = lanIgnoredDialogHostPlan(false, "force-refresh");
+    const summaryLive = lanIgnoredDialogHostPlan(true, "force-summary");
+    const summaryDead = lanIgnoredDialogHostPlan(false, "force-summary");
+    const errorLive = lanIgnoredDialogHostPlan(true, "force-error");
+    const errorDead = lanIgnoredDialogHostPlan(false, "force-error");
+    const finLive = lanIgnoredDialogHostPlan(true, "finally");
+    const finDead = lanIgnoredDialogHostPlan(false, "finally");
+    const unknownLive = lanIgnoredDialogHostPlan(true, "unknown" as LanIgnoredHostPhase);
+    const unknownDead = lanIgnoredDialogHostPlan(false, "unknown" as LanIgnoredHostPhase);
+    const off = (p: LanIgnoredHostPlan): boolean => p.proceed === false && p.applyUi === false && p.render === false && p.toast === false && p.resetBusy === false;
+    const checks = [
+        {name: "忽略删除弹窗存活时允许移除标记与强制同步启动并写状态重绘", pass: removeStartLive.proceed === true && removeStartLive.applyUi === true && removeStartLive.render === true && forceStartLive.proceed === true && forceStartLive.applyUi === true && forceStartLive.render === true},
+        {name: "忽略删除弹窗已关闭时移除标记与强制同步启动均拒绝且静默", pass: off(removeStartDead) && off(forceStartDead)},
+        {name: "强制同步多任务循环中弹窗关闭仍继续后续任务但不写状态不重绘", pass: taskStartLive.proceed === true && taskStartLive.applyUi === true && taskStartLive.render === true && taskStartDead.proceed === true && taskStartDead.applyUi === false && taskStartDead.render === false && taskStartDead.toast === false},
+        {name: "强制同步进度回调仅弹窗存活时写回状态", pass: progressLive.proceed === true && progressLive.applyUi === true && progressDead.applyUi === false && progressDead.render === false},
+        {name: "强制同步任务完成后内部计数继续累计且不回写界面", pass: afterLive.proceed === true && afterLive.applyUi === false && afterDead.proceed === true && afterDead.applyUi === false && afterDead.render === false},
+        {name: "强制同步刷新完成后仅存活弹窗继续摘要，关闭立即结束", pass: refreshLive.proceed === true && refreshLive.applyUi === true && off(refreshDead)},
+        {name: "强制同步摘要与失败提示仅弹窗存活时写状态重绘并提示", pass: summaryLive.applyUi === true && summaryLive.render === true && summaryLive.toast === true && off(summaryDead) && errorLive.applyUi === true && errorLive.render === true && errorLive.toast === true && off(errorDead)},
+        {name: "忽略删除弹窗收尾始终复位忙碌标记且仅存活时重绘，未知阶段一律拒绝", pass: finLive.resetBusy === true && finLive.render === true && finLive.applyUi === true && finDead.proceed === true && finDead.resetBusy === true && finDead.render === false && finDead.applyUi === false && off(unknownLive) && off(unknownDead)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 测试用：0.6.951 已忽略的对端删除弹窗生命周期与异步写回门控（8 项）。 */
 export function lanIgnoredDialogLifecycle0951ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
     const okAlive = lanIgnoredForceSummaryAction(true, false);
@@ -394,11 +459,14 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
     const groupByKey = (key: string): IgnoredGroup | undefined => lastGroupsByKey.get(key);
 
     const removeEntries = async (targets: LanIgnoredRemoteDelete[], wholeDir = false): Promise<void> => {
-        if (busy || !targets.length) return;
+        const startPlan = lanIgnoredDialogHostPlan(alive(), "remove-start");
+        if (busy || !targets.length || !startPlan.proceed) return;
         busy = true;
-        status = "正在移除标记…";
-        statusError = false;
-        renderList();
+        if (startPlan.applyUi) {
+            status = "正在移除标记…";
+            statusError = false;
+            if (startPlan.render) renderList();
+        }
         try {
             let removed = 0;
             if (wholeDir) {
@@ -427,8 +495,9 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
             statusError = true;
             renderList();
         } finally {
-            busy = false;
-            if (lanIgnoredAsyncUiApplies(alive())) renderList();
+            const finPlan = lanIgnoredDialogHostPlan(alive(), "finally");
+            if (finPlan.resetBusy) busy = false;
+            if (finPlan.render) renderList();
         }
     };
 
@@ -462,21 +531,30 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
             showMessage(status, 3500, "error");
             return;
         }
+        const forceStart = lanIgnoredDialogHostPlan(alive(), "force-start");
+        if (!forceStart.proceed) return;
         busy = true;
-        statusError = false;
-        status = "正在强制同步到对端…";
-        renderList();
+        if (forceStart.applyUi) {
+            statusError = false;
+            status = "正在强制同步到对端…";
+            if (forceStart.render) renderList();
+        }
         let pushed = 0;
         const failures: string[] = [];
         const attempted = runnable.flatMap(r => r.list);
         try {
             for (const {task, list} of runnable) {
                 const paths = list.map(e => e.path);
-                status = `正在强制同步「${task.name || task.id}」${paths.length} 个文件到对端…`;
-                renderList();
+                const taskStart = lanIgnoredDialogHostPlan(alive(), "force-task-start");
+                if (!taskStart.proceed) break;
+                if (taskStart.applyUi) {
+                    status = `正在强制同步「${task.name || task.id}」${paths.length} 个文件到对端…`;
+                    if (taskStart.render) renderList();
+                }
                 try {
                     const report = await runLanSync(plugin as any, task, false, msg => {
-                        if (!lanIgnoredAsyncUiApplies(alive())) return;
+                        const progress = lanIgnoredDialogHostPlan(alive(), "force-progress");
+                        if (!progress.applyUi) return;
                         status = `「${task.name || task.id}」：${msg}`;
                         statusEl.textContent = status;
                     }, {
@@ -484,15 +562,18 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
                         onlyPaths: paths,
                         forcePaths: paths,
                     });
-                    pushed += report.pushed.length;
-                    const pushedSet = new Set(report.pushed);
-                    const notPushed = list.filter(e => !pushedSet.has(e.path));
-                    if (notPushed.length) {
-                        const skipped = report.skipped?.slice(0, 3) || [];
-                        if (skipped.length) failures.push(`「${task.name || task.id}」未全部完成：${skipped.join("；")}`);
-                        if (report.cancelled) failures.push(`「${task.name || task.id}」同步被取消`);
-                        if (!skipped.length && !report.cancelled && !report.pushed.length) {
-                            failures.push(`「${task.name || task.id}」没有文件被推送（可能本端文件已不存在或对端不可写）`);
+                    const after = lanIgnoredDialogHostPlan(alive(), "force-after");
+                    if (after.proceed) {
+                        pushed += report.pushed.length;
+                        const pushedSet = new Set(report.pushed);
+                        const notPushed = list.filter(e => !pushedSet.has(e.path));
+                        if (notPushed.length) {
+                            const skipped = report.skipped?.slice(0, 3) || [];
+                            if (skipped.length) failures.push(`「${task.name || task.id}」未全部完成：${skipped.join("；")}`);
+                            if (report.cancelled) failures.push(`「${task.name || task.id}」同步被取消`);
+                            if (!skipped.length && !report.cancelled && !report.pushed.length) {
+                                failures.push(`「${task.name || task.id}」没有文件被推送（可能本端文件已不存在或对端不可写）`);
+                            }
                         }
                     }
                 } catch (e) {
@@ -502,7 +583,8 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
             // 以刷新后的真实标记列表为准：引擎可能清除了标记但未推送（如本端文件已缺失），
             // 不能直接用 report.pushed 反推剩余标记数。
             await refresh(true);
-            if (!lanIgnoredAsyncUiApplies(alive())) return;
+            const refreshPlan = lanIgnoredDialogHostPlan(alive(), "force-refresh");
+            if (!refreshPlan.proceed) return;
             const remaining = attempted.filter(e => entries.some(x => x.taskId === e.taskId && x.path === e.path)).length;
             const parts = [`已强制同步 ${pushed} 个文件到对端`];
             if (remaining) parts.push(`仍有 ${remaining} 个文件保留标记`);
@@ -511,20 +593,26 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
                 parts.push(failures.join("；"));
                 statusError = true;
             }
-            status = parts.join("；") + "。";
-            renderList();
-            const summaryAction = lanIgnoredForceSummaryAction(alive(), failures.length > 0);
-            if (summaryAction.showError) showMessage(status, 5000, "error");
-            else if (summaryAction.showInfo) showMessage(status, 3000, "info");
+            const summaryPlan = lanIgnoredDialogHostPlan(alive(), "force-summary");
+            if (summaryPlan.applyUi) {
+                status = parts.join("；") + "。";
+                if (summaryPlan.render) renderList();
+            }
+            if (summaryPlan.toast) {
+                if (failures.length) showMessage(status, 5000, "error");
+                else showMessage(status, 3000, "info");
+            }
         } catch (e) {
-            if (!lanIgnoredAsyncUiApplies(alive())) return;
+            const errorPlan = lanIgnoredDialogHostPlan(alive(), "force-error");
+            if (!errorPlan.applyUi) return;
             status = `强制同步失败：${(e as Error)?.message || e}`;
             statusError = true;
-            renderList();
-            showMessage(status, 4500, "error");
+            if (errorPlan.render) renderList();
+            if (errorPlan.toast) showMessage(status, 4500, "error");
         } finally {
-            busy = false;
-            if (lanIgnoredAsyncUiApplies(alive())) renderList();
+            const finPlan = lanIgnoredDialogHostPlan(alive(), "finally");
+            if (finPlan.resetBusy) busy = false;
+            if (finPlan.render) renderList();
         }
     };
 
