@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1047",
+        title: "编辑器设置字体选择与恢复默认异步收尾门控",
+        body: [
+            "自审问题：编辑器设置页点字体选择「+」后异步枚举系统字体，若设置面板在枚举期间关闭、切换页面或再次点击，返回后仍会 showFontPanel 把浮动字体面板挂到 document.body 并定位到已隐藏/脱离的按钮；设置面板关闭或切到缓存时也不会关闭已打开的字体浮层；恢复默认在 flushUserSettings 返回后无条件提示成功，面板已关闭或切走时仍弹出提示",
+            "实现：新增 editorFontPickerPlan、editorResetDefaultsPlan 与 editorSettingsAsyncLifecycle1047ForTest；新增 closeEditorFontPanel 并在设置面板 Dialog 销毁与 detach 时调用，closeFontPanel 递增字体选择序号并清理监听与浮层；字体选择开始与加载完成均按控件可见（isConnected 且存在布局盒，避免隐藏缓存壳仍算连接）与最新序号门控；恢复默认点击需可见，落盘后无论面板是否可见都应用编辑器选项并刷新运行样式与设置控件，但仅控件仍可见时提示成功",
+            "行为：设置面板可见时字体枚举、浮层搜索选择与恢复默认行为保持不变；设置面板关闭、切到其他页或连续点击字体选择时旧枚举返回不再弹孤儿浮层，已打开的字体浮层随设置面板关闭/脱离一并关闭；恢复默认期间关闭设置面板仍会应用默认编辑器选项并刷新样式与缓存控件，但不再弹出恢复成功提示，重新打开设置页看到已恢复的默认值；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 editorSettingsAsyncLifecycle1047ForTest 与对应 Hook（8 项：字体选择可见且最新允许开始加载、隐藏时拒绝开始、加载完成可见且最新才显示浮层、隐藏或旧请求不显示浮层、恢复默认可见时允许移除用户值并落盘、隐藏时拒绝开始、落盘后无论可见与否都应用选项并刷新样式与控件、仅可见提示成功且隐藏不提示、未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1046",
         title: "同步主弹窗单次同步关闭后收尾落盘与确认门控",
         body: [

@@ -131,8 +131,10 @@ function appendFontFamily(input: HTMLInputElement, font: string): void {
 // 当前打开的字体选择浮层(同一时间只有一个)
 let fontPanel: HTMLElement | null = null;
 let fontPanelDismiss: ((e: Event) => void) | null = null;
+let fontPickerSeq = 0;
 
 function closeFontPanel(): void {
+    fontPickerSeq++;
     if (fontPanelDismiss) {
         document.removeEventListener("mousedown", fontPanelDismiss, true);
         document.removeEventListener("keydown", fontPanelDismiss, true);
@@ -140,6 +142,66 @@ function closeFontPanel(): void {
     }
     fontPanel?.remove();
     fontPanel = null;
+}
+
+/** 0.6.1047：关闭字体选择浮层并作废尚未返回的字体枚举请求；设置面板关闭/切到缓存时调用。 */
+export function closeEditorFontPanel(): void {
+    closeFontPanel();
+}
+
+/** 0.6.1047：设置控件当前是否确实可见（面板关闭后 DOM 搬进 display:none 缓存壳，isConnected 仍为 true，需按布局盒判断）。 */
+function editorControlVisible(el: HTMLElement | null): boolean {
+    return !!el && el.isConnected && el.getClientRects().length > 0;
+}
+
+/** 0.6.1047：编辑器字体选择异步枚举生命周期计划。开始需控件可见且为最新请求；加载完成后仍需控件可见且序号未变才允许显示浮层，未知阶段一律拒绝。 */
+export type EditorFontPickerPhase = "start" | "loaded";
+export function editorFontPickerPlan(visible: boolean, seq: number, latestSeq: number, phase: EditorFontPickerPhase): {proceed: boolean; loadFonts: boolean; showPanel: boolean} {
+    const off = {proceed: false, loadFonts: false, showPanel: false};
+    if (phase !== "start" && phase !== "loaded") return off;
+    if (visible !== true || seq !== latestSeq) return off;
+    if (phase === "start") return {proceed: true, loadFonts: true, showPanel: false};
+    return {proceed: true, loadFonts: false, showPanel: true};
+}
+
+/** 0.6.1047：编辑器恢复默认异步落盘生命周期计划。点击需面板可见；落盘后无论面板是否仍可见都应用编辑器选项并刷新运行样式与控件，但仅在仍可见时提示成功，未知阶段一律拒绝。 */
+export type EditorResetDefaultsPhase = "start" | "after-flush";
+export function editorResetDefaultsPlan(visible: boolean, phase: EditorResetDefaultsPhase): {proceed: boolean; removeValues: boolean; flush: boolean; applyOptions: boolean; refreshStyles: boolean; refreshUi: boolean; showToast: boolean} {
+    const off = {proceed: false, removeValues: false, flush: false, applyOptions: false, refreshStyles: false, refreshUi: false, showToast: false};
+    if (phase !== "start" && phase !== "after-flush") return off;
+    if (phase === "start") {
+        if (visible !== true) return off;
+        return {proceed: true, removeValues: true, flush: true, applyOptions: false, refreshStyles: false, refreshUi: false, showToast: false};
+    }
+    return {proceed: true, removeValues: false, flush: false, applyOptions: true, refreshStyles: true, refreshUi: true, showToast: visible === true};
+}
+
+/** 测试用：0.6.1047 编辑器设置字体选择与恢复默认异步收尾在面板关闭/切换后的门控（8 项）。 */
+export function editorSettingsAsyncLifecycle1047ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const fontStartLive = editorFontPickerPlan(true, 2, 2, "start");
+    const fontStartHidden = editorFontPickerPlan(false, 2, 2, "start");
+    const fontLoadedLive = editorFontPickerPlan(true, 2, 2, "loaded");
+    const fontLoadedStale = editorFontPickerPlan(true, 1, 2, "loaded");
+    const fontLoadedHidden = editorFontPickerPlan(false, 2, 2, "loaded");
+    const resetStartLive = editorResetDefaultsPlan(true, "start");
+    const resetStartHidden = editorResetDefaultsPlan(false, "start");
+    const resetAfterLive = editorResetDefaultsPlan(true, "after-flush");
+    const resetAfterHidden = editorResetDefaultsPlan(false, "after-flush");
+    const fontUnknown = editorFontPickerPlan(true, 2, 2, "unknown" as EditorFontPickerPhase);
+    const resetUnknown = editorResetDefaultsPlan(true, "unknown" as EditorResetDefaultsPhase);
+    const offFont = (p: {proceed: boolean; loadFonts: boolean; showPanel: boolean}): boolean => p.proceed === false && p.loadFonts === false && p.showPanel === false;
+    const offReset = (p: {proceed: boolean; removeValues: boolean; flush: boolean; applyOptions: boolean; refreshStyles: boolean; refreshUi: boolean; showToast: boolean}): boolean => p.proceed === false && p.removeValues === false && p.flush === false && p.applyOptions === false && p.refreshStyles === false && p.refreshUi === false && p.showToast === false;
+    const checks = [
+        {name: "编辑器字体选择面板可见且最新请求时允许开始加载字体", pass: fontStartLive.proceed === true && fontStartLive.loadFonts === true && fontStartLive.showPanel === false},
+        {name: "编辑器字体选择面板隐藏或脱离时拒绝开始加载字体", pass: offFont(fontStartHidden)},
+        {name: "编辑器字体加载完成时面板可见且仍为最新请求才允许显示浮层", pass: fontLoadedLive.proceed === true && fontLoadedLive.showPanel === true && fontLoadedLive.loadFonts === false},
+        {name: "编辑器字体加载期间面板隐藏或再次点击后旧请求不显示浮层", pass: offFont(fontLoadedHidden) && offFont(fontLoadedStale)},
+        {name: "编辑器恢复默认点击面板可见时允许移除用户值并触发落盘", pass: resetStartLive.proceed === true && resetStartLive.removeValues === true && resetStartLive.flush === true && resetStartLive.showToast === false},
+        {name: "编辑器恢复默认点击时面板隐藏或脱离拒绝开始", pass: offReset(resetStartHidden)},
+        {name: "编辑器恢复默认落盘后无论面板是否可见都应用选项并刷新样式与控件", pass: resetAfterLive.applyOptions === true && resetAfterLive.refreshStyles === true && resetAfterLive.refreshUi === true && resetAfterHidden.applyOptions === true && resetAfterHidden.refreshStyles === true && resetAfterHidden.refreshUi === true},
+        {name: "编辑器恢复默认落盘后仅面板可见时提示成功，隐藏不提示且未知阶段一律拒绝", pass: resetAfterLive.showToast === true && resetAfterHidden.showToast === false && resetAfterHidden.proceed === true && resetAfterHidden.removeValues === false && resetAfterHidden.flush === false && offFont(fontUnknown) && offReset(resetUnknown)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
 }
 
 /** 自绘字体选择浮层:搜索框 + 滚动列表(系统字体几百个,思源 Menu 装不下也没搜索)。
@@ -212,8 +274,15 @@ function openFontPicker(input: HTMLInputElement, btn: HTMLElement): void {
         closeFontPanel();
         return;
     }
+    const seq = ++fontPickerSeq;
+    const start = editorFontPickerPlan(editorControlVisible(btn) && editorControlVisible(input), seq, fontPickerSeq, "start");
+    if (!start.proceed || !start.loadFonts) return;
     // queryLocalFonts 需要用户手势+页面可见:调用发生在 click handler 同步起点 ✓
-    void loadFontFamilies().then(families => showFontPanel(input, btn, families));
+    void loadFontFamilies().then(families => {
+        const done = editorFontPickerPlan(editorControlVisible(btn) && editorControlVisible(input), seq, fontPickerSeq, "loaded");
+        if (!done.proceed || !done.showPanel) return;
+        showFontPanel(input, btn, families);
+    });
 }
 
 // ---------- 单个设置项 ----------
@@ -415,12 +484,17 @@ export function buildEditorAllPanel(): HTMLElement {
     resetBtn.className = "b3-button b3-button--outline";
     resetBtn.textContent = "恢复默认";
     resetBtn.addEventListener("click", () => {
-        UI_DEFS.forEach(d => removeUserValue(d.key));
+        const start = editorResetDefaultsPlan(editorControlVisible(resetBtn), "start");
+        if (!start.proceed) return;
+        if (start.removeValues) UI_DEFS.forEach(d => removeUserValue(d.key));
+        if (!start.flush) return;
         void flushUserSettings().then(() => {
-            applyEditorOptions();
-            refreshRunOutputStyles();
-            refreshEditorSettingsUi();
-            showMessage("代码编辑器设置已恢复默认", 2500, "info");
+            const done = editorResetDefaultsPlan(editorControlVisible(resetBtn), "after-flush");
+            if (!done.proceed) return;
+            if (done.applyOptions) applyEditorOptions();
+            if (done.refreshStyles) refreshRunOutputStyles();
+            if (done.refreshUi) refreshEditorSettingsUi();
+            if (done.showToast) showMessage("代码编辑器设置已恢复默认", 2500, "info");
         });
     });
     bar.appendChild(resetBtn);

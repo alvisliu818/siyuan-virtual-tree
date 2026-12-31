@@ -288,7 +288,7 @@ import {
     syncUserSettingsFromConfig,
     userSettingsWriteLifecycle1042ForTest,
 } from "./settings/user-settings";
-import {buildEditorAllPanel, buildEditorGroupPanel, getEditorSubgroups} from "./settings/editor-settings-ui";
+import {buildEditorAllPanel, buildEditorGroupPanel, getEditorSubgroups, editorSettingsAsyncLifecycle1047ForTest} from "./settings/editor-settings-ui";
 import {createSettingsPanel, settingsPanelSaveLifecycle1038ForTest, settingsRow, SettingsPanel} from "./settings/plugin-settings-dialog";
 import {createSettingsTabConfig, openSettingsTab, openSettingsWindow} from "./settings/settings-tab";
 import {
@@ -16388,6 +16388,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1041 未同步中心扫描弹窗关闭后停止后续任务与界面门控。 */
     async lanUnsyncedScanHost1041ForTestHook(): Promise<any> {
         const h = lanUnsyncedScanHost1041ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1047 编辑器设置字体选择与恢复默认异步收尾在面板关闭/切换后的门控。 */
+    async editorSettingsAsyncLifecycle1047ForTestHook(): Promise<any> {
+        const h = editorSettingsAsyncLifecycle1047ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

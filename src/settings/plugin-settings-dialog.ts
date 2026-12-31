@@ -9,6 +9,7 @@
 //   避免控件监听/异步填充(kernel 列表等)重复构建;
 // - 搜索会把命中的行 DOM 移动到结果区(带来源标注),清空/切页时按记录放回原位。
 import {Dialog} from "siyuan";
+import {closeEditorFontPanel} from "./editor-settings-ui";
 
 export interface DialogPage {
     id: string;
@@ -526,6 +527,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
             width: narrow() ? "100vw" : (options.width || "900px"),
             height: narrow() ? "100%" : (options.height || "660px"),
             destroyCallback: () => {
+                closeEditorFontPanel();
                 if (dialog === self) dialog = undefined;
                 // 关闭即结束本轮编辑：下次打开重新记录访问过的页，
                 // 避免取消后残留的表单值被另一次保存顺手写盘。
@@ -582,6 +584,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     };
 
     const detach = (): void => {
+        closeEditorFontPanel();
         if (mainEl && hostEl && hostEl.contains(mainEl)) cacheHost.appendChild(mainEl);
         hostEl = undefined;
     };
