@@ -143,6 +143,37 @@ export function syncProfilePromptResult1009ForTest(): {ok: boolean; checks: Arra
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.1024：设置页同步内容配置持久化生命周期计划。启动时设置页已关闭拒绝持久化；持久化完成后始终应用内存配置与默认配置，仅在设置页仍显示时重绘配置控件。 */
+export type SyncProfilePersistStage = "start" | "after-persist";
+
+export function syncProfilePersistLifecyclePlan(alive: boolean, stage: SyncProfilePersistStage): {proceed: boolean; persist: boolean; applyData: boolean; renderControls: boolean} {
+    const live = alive === true;
+    if (stage === "start") return live ? {proceed: true, persist: true, applyData: false, renderControls: false} : {proceed: false, persist: false, applyData: false, renderControls: false};
+    if (stage === "after-persist") return {proceed: false, persist: false, applyData: true, renderControls: live};
+    return {proceed: false, persist: false, applyData: false, renderControls: false};
+}
+
+/** 测试用：0.6.1024 设置页同步内容配置保存完成后关闭设置页仍应用内存配置但不重绘控件（8 项）。 */
+export function syncProfilePersistLifecycle1024ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const startLive = syncProfilePersistLifecyclePlan(true, "start");
+    const startClosed = syncProfilePersistLifecyclePlan(false, "start");
+    const afterLive = syncProfilePersistLifecyclePlan(true, "after-persist");
+    const afterClosed = syncProfilePersistLifecyclePlan(false, "after-persist");
+    const unknown = syncProfilePersistLifecyclePlan(true, "unknown" as SyncProfilePersistStage);
+    const all = [startLive, startClosed, afterLive, afterClosed, unknown];
+    const checks = [
+        {name: "同步内容配置保存启动时设置页存活允许持久化", pass: startLive.proceed === true && startLive.persist === true && startLive.applyData === false && startLive.renderControls === false},
+        {name: "同步内容配置保存启动时设置页已关闭拒绝持久化", pass: startClosed.proceed === false && startClosed.persist === false && startClosed.applyData === false && startClosed.renderControls === false},
+        {name: "同步内容配置保存完成后设置页存活应用内存配置并重绘控件", pass: afterLive.proceed === false && afterLive.persist === false && afterLive.applyData === true && afterLive.renderControls === true},
+        {name: "同步内容配置保存完成后设置页已关闭仍应用内存配置但不重绘控件", pass: afterClosed.proceed === false && afterClosed.persist === false && afterClosed.applyData === true && afterClosed.renderControls === false},
+        {name: "同步内容配置保存完成后不再重复发起持久化", pass: afterLive.persist === false && afterClosed.persist === false && afterLive.proceed === false && afterClosed.proceed === false},
+        {name: "同步内容配置保存完成后设置页关闭不触碰已脱离文档控件", pass: afterClosed.renderControls === false && startClosed.renderControls === false && afterLive.renderControls === true},
+        {name: "同步内容配置保存未知阶段一律拒绝", pass: unknown.proceed === false && unknown.persist === false && unknown.applyData === false && unknown.renderControls === false},
+        {name: "同步内容配置保存各阶段启动与完成互斥且仅完成后存活才重绘", pass: all.every(p => !(p.proceed && (p.applyData || p.renderControls)) && !(p.persist && (p.applyData || p.renderControls)) && !(p.renderControls && !p.applyData))},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 新建/改名共用的轻量输入弹窗 */
 export function promptSyncProfileName(title: string, initial = ""): Promise<string | null> {
     return new Promise(resolve => {

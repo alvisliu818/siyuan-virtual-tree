@@ -65,6 +65,8 @@ import {
     loadSyncProfiles,
     persistSyncProfiles,
     promptSyncProfileName,
+    syncProfilePersistLifecyclePlan,
+    syncProfilePersistLifecycle1024ForTest,
     syncProfilePromptResultPlan,
     syncProfilePromptResult1009ForTest,
     syncProfileSummary,
@@ -16298,6 +16300,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
+    /** 测试用：0.6.1024 设置页同步内容配置保存完成后关闭设置页仍应用内存配置但不重绘控件。 */
+    async syncProfilePersistLifecycle1024ForTestHook(): Promise<any> {
+        const h = syncProfilePersistLifecycle1024ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
     /** 测试用：0.6.1023 设置页复制连接串在设置页关闭后不写剪贴板、成功或失败提示静默。 */
     async lanSettingsCopyLifecycle1023ForTestHook(): Promise<any> {
         const h = lanSettingsCopyLifecycle1023ForTest();
@@ -27092,10 +27100,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     private async persistSyncProfilesFromSettings(defaultId = this.syncProfileId): Promise<void> {
+        const start = syncProfilePersistLifecyclePlan(this.syncProfileSelect?.isConnected === true, "start");
+        if (!start.proceed || !start.persist) return;
         const saved = await persistSyncProfiles(this, this.syncProfiles, defaultId);
-        this.syncProfiles = saved.profiles;
-        this.syncProfileId = saved.defaultId;
-        this.renderSyncProfileControls();
+        const after = syncProfilePersistLifecyclePlan(this.syncProfileSelect?.isConnected === true, "after-persist");
+        if (after.applyData) {
+            this.syncProfiles = saved.profiles;
+            this.syncProfileId = saved.defaultId;
+        }
+        if (after.renderControls) this.renderSyncProfileControls();
     }
 
     private async addSyncProfileFromSettings(): Promise<void> {

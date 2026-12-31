@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1024",
+        title: "设置页同步内容配置保存销毁后门控",
+        body: [
+            "自审问题：设置页新建、改名或删除同步内容配置后持久化进行中关闭设置页，持久化完成仍会重绘已脱离文档的配置下拉、范围勾选与摘要控件，启动时也未检查设置页配置入口是否仍挂载",
+            "实现：新增 syncProfilePersistLifecyclePlan 与 syncProfilePersistLifecycle1024ForTest；设置页保存同步内容配置在启动前校验配置入口仍挂载，持久化完成后始终应用内存中的配置列表与默认配置，仅配置入口仍挂载时重绘同步内容配置控件",
+            "行为：设置页存活时保持原有持久化与控件重绘逻辑；设置页关闭后在途持久化仍完成并更新内存配置，避免下次打开设置页或任务表单读到旧配置，但不操作已销毁控件；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 syncProfilePersistLifecycle1024ForTest 与对应 Hook（8 项：启动存活允许持久化、启动已关闭拒绝持久化、完成后存活应用内存配置并重绘控件、完成后已关闭仍应用内存配置但不重绘控件、完成后不再重复发起持久化、完成后设置页关闭不触碰已脱离文档控件、未知阶段一律拒绝、各阶段启动与完成互斥且仅完成后存活才重绘），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1023",
         title: "设置页复制连接串销毁后门控",
         body: [
