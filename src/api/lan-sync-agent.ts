@@ -682,6 +682,8 @@ let agentCandidates: string[] = [];
 let agentCandidateIdx = 0;
 let agentAttempted = 0;
 let agentAutoSwitchBusy = false;
+let agentAutoSwitchEpoch = 0;
+let agentAutoSwitchAbort: AbortController | null = null;
 
 // ===== 入站同步活跃态(仅内存) =====
 // 移动端作为 agent 共享根时,文件由对端 server 经隧道直接写入,不跑本地同步任务,
@@ -873,19 +875,80 @@ export function sendAgentProgress(rootId: string, p: {current?: number; total?: 
     }
 }
 
+/** 0.6.1045：代理自动切换扫描的代际/取消生命周期计划。开始与扫描返回需连接代次、自动切换代次均匹配且未取消才继续；收尾仅当前代释放忙碌标记，旧代收尾不干扰新代扫描。 */
+export type LanAgentAutoSwitchPhase = "start" | "after-scan" | "error" | "finally";
+export interface LanAgentAutoSwitchPlan {
+    proceed: boolean;
+    applyResult: boolean;
+    resetBusy: boolean;
+}
+export function lanAgentAutoSwitchLifecyclePlan(currentGen: boolean, currentEpoch: boolean, aborted: boolean, phase: LanAgentAutoSwitchPhase): LanAgentAutoSwitchPlan {
+    const off: LanAgentAutoSwitchPlan = {proceed: false, applyResult: false, resetBusy: false};
+    const known: LanAgentAutoSwitchPhase[] = ["start", "after-scan", "error", "finally"];
+    if (!known.includes(phase)) return off;
+    const live = currentGen === true && currentEpoch === true && aborted !== true;
+    if (phase === "finally") return {proceed: true, applyResult: false, resetBusy: live};
+    if (!live) return off;
+    if (phase === "after-scan") return {proceed: true, applyResult: true, resetBusy: false};
+    return {proceed: true, applyResult: false, resetBusy: false};
+}
+
+/** 测试用：0.6.1045 代理自动切换扫描在停止/重启/取消后的代际门控与收尾（8 项）。 */
+export function lanAgentAutoSwitchLifecycle1045ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const startLive = lanAgentAutoSwitchLifecyclePlan(true, true, false, "start");
+    const startOldGen = lanAgentAutoSwitchLifecyclePlan(false, true, false, "start");
+    const startOldEpoch = lanAgentAutoSwitchLifecyclePlan(true, false, false, "start");
+    const afterLive = lanAgentAutoSwitchLifecyclePlan(true, true, false, "after-scan");
+    const afterOldGen = lanAgentAutoSwitchLifecyclePlan(false, true, false, "after-scan");
+    const afterOldEpoch = lanAgentAutoSwitchLifecyclePlan(true, false, false, "after-scan");
+    const afterAborted = lanAgentAutoSwitchLifecyclePlan(true, true, true, "after-scan");
+    const errOld = lanAgentAutoSwitchLifecyclePlan(false, true, false, "error");
+    const errLive = lanAgentAutoSwitchLifecyclePlan(true, true, false, "error");
+    const finLive = lanAgentAutoSwitchLifecyclePlan(true, true, false, "finally");
+    const finOldGen = lanAgentAutoSwitchLifecyclePlan(false, true, false, "finally");
+    const finOldEpoch = lanAgentAutoSwitchLifecyclePlan(true, false, false, "finally");
+    const finAborted = lanAgentAutoSwitchLifecyclePlan(true, true, true, "finally");
+    const unknownLive = lanAgentAutoSwitchLifecyclePlan(true, true, false, "unknown" as LanAgentAutoSwitchPhase);
+    const off = (p: LanAgentAutoSwitchPlan): boolean => p.proceed === false && p.applyResult === false && p.resetBusy === false;
+    const checks = [
+        {name: "代理自动切换当前代未取消时允许开始扫描", pass: startLive.proceed === true && startLive.applyResult === false && startLive.resetBusy === false},
+        {name: "代理自动切换停止或重启后旧代次不允许开始扫描", pass: off(startOldGen) && off(startOldEpoch)},
+        {name: "代理自动切换旧代扫描返回不应用地址不触发重连", pass: off(afterOldGen) && off(afterOldEpoch)},
+        {name: "代理自动切换新代扫描返回允许应用地址并触发重连", pass: afterLive.proceed === true && afterLive.applyResult === true && afterLive.resetBusy === false},
+        {name: "代理自动切换扫描已取消返回不应用结果", pass: off(afterAborted)},
+        {name: "代理自动切换错误阶段旧代不继续处理当前代仅结束处理", pass: off(errOld) && errLive.proceed === true && errLive.applyResult === false && errLive.resetBusy === false},
+        {name: "代理自动切换收尾仅当前代释放忙碌标记旧代不干扰新代扫描", pass: finLive.resetBusy === true && finLive.proceed === true && finOldGen.resetBusy === false && finOldEpoch.resetBusy === false && finAborted.resetBusy === false},
+        {name: "代理自动切换未知阶段一律拒绝且当前代收尾正常释放", pass: off(unknownLive) && finLive.applyResult === false && finLive.resetBusy === true},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 // 候选地址全部失败后,在后台按当前网段扫同一令牌的服务端;切网/DHCP 换 IP 时能自己找回来。
 function tryAgentAutoSwitch(plugin: PluginWithConfig, cfg: LanSyncAgentConfig): void {
     if (agentAutoSwitchBusy || !cfg.token || agentCandidates.length === 0) return;
+    const C = sharedAgentConn();
+    const gen = C.gen;
+    const epoch = ++agentAutoSwitchEpoch;
+    const ctrl = new AbortController();
+    agentAutoSwitchAbort = ctrl;
     agentAutoSwitchBusy = true;
+    const currentPlan = (phase: LanAgentAutoSwitchPhase): LanAgentAutoSwitchPlan =>
+        lanAgentAutoSwitchLifecyclePlan(C.gen === gen, agentAutoSwitchEpoch === epoch, ctrl.signal.aborted, phase);
+    if (!currentPlan("start").proceed) {
+        agentAutoSwitchBusy = false;
+        if (agentAutoSwitchAbort === ctrl) agentAutoSwitchAbort = null;
+        return;
+    }
     const urls = agentCandidates.slice();
-    void autoSwitchLanSyncAgent(plugin, urls, cfg.token).then((res) => {
+    void autoSwitchLanSyncAgent(plugin, urls, cfg.token, ctrl.signal).then((res) => {
+        const plan = currentPlan("after-scan");
+        if (!plan.proceed || !plan.applyResult) return;
         if (!res) return;
         if (!agentConfigNow(plugin).enabled) return;
         // 扫描期间可能已经连上或已被用户停用
         if (agentState === "connected" || agentState === "off") return;
         const old = agentCandidates[agentCandidateIdx] || agentCandidates[0] || "";
         rememberAgentAddress(plugin, res.url);
-        const C = sharedAgentConn();
         if (C.reconnectTimer) {
             clearTimeout(C.reconnectTimer);
             C.reconnectTimer = null;
@@ -902,9 +965,14 @@ function tryAgentAutoSwitch(plugin: PluginWithConfig, cfg: LanSyncAgentConfig): 
         });
         agentConnect(plugin, true);
     }).catch(() => {
-        // 自动切网失败不打断原有重连节奏
+        // 自动切网失败不打断原有重连节奏；仅当前代进入错误收尾，不应用地址
+        currentPlan("error");
     }).finally(() => {
-        agentAutoSwitchBusy = false;
+        const fin = currentPlan("finally");
+        if (fin.resetBusy) {
+            agentAutoSwitchBusy = false;
+            if (agentAutoSwitchAbort === ctrl) agentAutoSwitchAbort = null;
+        }
     });
 }
 
@@ -1318,6 +1386,13 @@ export function startLanSyncAgent(plugin: PluginWithConfig): void {
 export function stopLanSyncAgent(): void {
     const C = sharedAgentConn();
     C.gen++;
+    agentAutoSwitchEpoch++;
+    const autoSwitchAbort = agentAutoSwitchAbort;
+    agentAutoSwitchAbort = null;
+    if (autoSwitchAbort) {
+        try { autoSwitchAbort.abort(); } catch { /* 忽略 */ }
+    }
+    agentAutoSwitchBusy = false;
     if (C.reconnectTimer) {
         clearTimeout(C.reconnectTimer);
         C.reconnectTimer = null;

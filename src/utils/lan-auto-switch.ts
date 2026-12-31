@@ -964,17 +964,19 @@ export async function autoSwitchLanSyncAgent(
     plugin: any,
     urls: string[],
     agentToken: string,
+    signal?: AbortSignal,
 ): Promise<LanAutoSwitchResult | null> {
     const cfg = plugin?.config || {};
     if (cfg.lanSyncAutoSwitch === false) return null;
     const token = String(agentToken || "").trim();
     const cleanUrls = (urls || []).filter(Boolean);
     if (!token || !cleanUrls.length) return null;
+    if (signal?.aborted) return null;
     const now = Date.now();
     const last = scanThrottle.get("agent") || 0;
     if (now - last < 20000) return null;
     scanThrottle.set("agent", now);
-    return await scanLanSyncServer({urls: cleanUrls, token});
+    return await scanLanSyncServer({urls: cleanUrls, token, ...(signal ? {signal} : {})});
 }
 
 export function resetLanAutoSwitchThrottle(): void {

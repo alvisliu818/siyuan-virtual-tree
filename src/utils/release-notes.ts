@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1045",
+        title: "代理自动切换扫描停止重启后旧代取消与收尾",
+        body: [
+            "自审问题：代理连接失败后在后台启动的同网段自动切换扫描没有取消信号与代次保护，停止代理或停止后重新启动时旧扫描仍在继续，既占用并发与请求，旧扫描返回后还可能把新代连接切到旧扫描发现的地址并触发重连；旧扫描收尾还会重置新代扫描的忙碌标记",
+            "实现：新增 lanAgentAutoSwitchLifecyclePlan 与 lanAgentAutoSwitchLifecycle1045ForTest；为 autoSwitchLanSyncAgent 增加可选 AbortSignal 并传入 scanLanSyncServer，取消信号预取消时直接返回且不占用扫描节流；代理模块为自动切换维护代次与 AbortController，tryAgentAutoSwitch 开始时捕获连接代与扫描代，扫描返回、异常与收尾均按连接代、扫描代和取消状态门控，stopLanSyncAgent 开头递增扫描代、取消当前扫描并复位忙碌标记，旧代收尾不再释放新代忙碌标记",
+            "行为：代理正常运行时的自动切换扫描与地址应用重连保持原行为；停止代理、禁用或停止后重启时旧扫描立即收到取消信号并停止后续探测，返回后也不应用地址、不写地址、不记录切换事件、不重连、不干扰新代扫描的忙碌状态；新代自动切换可立即重新开始并在完成后正常释放忙碌标记；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanAgentAutoSwitchLifecycle1045ForTest 与对应 Hook（8 项：当前代未取消允许开始、停止或重启后旧代拒绝开始、旧代扫描返回不应用地址不重连、新代扫描返回允许应用地址并重连、已取消扫描返回不应用结果、错误阶段旧代不处理当前代仅结束处理、收尾仅当前代释放忙碌标记旧代不干扰新代、未知阶段一律拒绝且当前代收尾正常释放），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1044",
         title: "第三方互传公告停止重启后旧代异步发送门控",
         body: [
