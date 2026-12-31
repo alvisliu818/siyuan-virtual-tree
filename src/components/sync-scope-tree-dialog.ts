@@ -9,6 +9,56 @@ import {joinPath} from "../utils/path";
 
 export type SyncScopeTreeMode = "include" | "exclude";
 
+/** 0.6.1027：同步目录选择弹窗懒加载阶段。 */
+export type SyncScopeTreeLoadStage = "start" | "success" | "error";
+
+/** 0.6.1027：同步目录选择弹窗懒加载生命周期门控计划。 */
+export interface SyncScopeTreeLoadLifecyclePlan {
+    proceed: boolean;
+    render: boolean;
+    reportError: boolean;
+}
+
+/** 0.6.1027：弹窗销毁或脱离文档后，目录读取启动与完成/失败回调不再触碰已销毁容器。 */
+export function syncScopeTreeLoadLifecyclePlan(alive: boolean, stage: SyncScopeTreeLoadStage): SyncScopeTreeLoadLifecyclePlan {
+    const live = alive === true;
+    const empty: SyncScopeTreeLoadLifecyclePlan = {proceed: false, render: false, reportError: false};
+    if (!live) return empty;
+    switch (stage) {
+    case "start":
+        return {proceed: true, render: false, reportError: false};
+    case "success":
+        return {proceed: false, render: true, reportError: false};
+    case "error":
+        return {proceed: false, render: false, reportError: true};
+    default:
+        return empty;
+    }
+}
+
+/** 测试用：0.6.1027 同步目录选择弹窗异步加载销毁后门控（8 项）。 */
+export function syncScopeTreeLoadLifecycle1027ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const startAlive = syncScopeTreeLoadLifecyclePlan(true, "start");
+    const startClosed = syncScopeTreeLoadLifecyclePlan(false, "start");
+    const okAlive = syncScopeTreeLoadLifecyclePlan(true, "success");
+    const okClosed = syncScopeTreeLoadLifecyclePlan(false, "success");
+    const errAlive = syncScopeTreeLoadLifecyclePlan(true, "error");
+    const errClosed = syncScopeTreeLoadLifecyclePlan(false, "error");
+    const unknownClosed = syncScopeTreeLoadLifecyclePlan(false, "unknown" as any);
+    const unknownAlive = syncScopeTreeLoadLifecyclePlan(true, "unknown" as any);
+    const checks = [
+        {name: "目录读取启动时弹窗存活允许请求且不提前渲染或报错", pass: startAlive.proceed === true && startAlive.render === false && startAlive.reportError === false},
+        {name: "目录读取启动时弹窗已销毁拒绝请求且不渲染不报错", pass: startClosed.proceed === false && startClosed.render === false && startClosed.reportError === false},
+        {name: "目录读取成功时弹窗存活允许渲染子目录且不报错", pass: okAlive.proceed === false && okAlive.render === true && okAlive.reportError === false},
+        {name: "目录读取成功时弹窗已销毁拒绝渲染且不报错", pass: okClosed.proceed === false && okClosed.render === false && okClosed.reportError === false},
+        {name: "目录读取失败时弹窗存活允许写回失败提示且不渲染子目录", pass: errAlive.proceed === false && errAlive.render === false && errAlive.reportError === true},
+        {name: "目录读取失败时弹窗已销毁拒绝失败提示且不渲染子目录", pass: errClosed.proceed === false && errClosed.render === false && errClosed.reportError === false},
+        {name: "未知阶段无论存活或已销毁一律拒绝", pass: unknownAlive.proceed === false && unknownAlive.render === false && unknownAlive.reportError === false && unknownClosed.proceed === false && unknownClosed.render === false && unknownClosed.reportError === false},
+        {name: "读取成功与失败收尾动作互斥且仅对应存活回调生效", pass: okAlive.render !== okAlive.reportError && errAlive.render !== errAlive.reportError && okClosed.render === false && errClosed.reportError === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export interface SyncScopeTreeOptions {
     /** 任务本端根目录(kernel /data/... 或系统绝对路径) */
     root: string;
@@ -99,6 +149,14 @@ export function openSyncScopeTreeDialog(opts: SyncScopeTreeOptions): Dialog | nu
     const applyBtn = q("#syfe-scopetree-apply") as HTMLButtonElement;
     const rootFiles = dialog.element.querySelector("#syfe-scopetree-rootfiles") as HTMLInputElement | null;
     const replaceChk = q("#syfe-scopetree-replace") as HTMLInputElement;
+    let closed = false;
+    const alive = (): boolean => !closed && !!dialog.element?.isConnected;
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
+        originalDestroy();
+    };
 
     const effectiveDirs = (): string[] => {
         const all = [...selected].sort((a, b) => a.localeCompare(b));
@@ -124,11 +182,13 @@ export function openSyncScopeTreeDialog(opts: SyncScopeTreeOptions): Dialog | nu
     };
 
     const renderChildren = (container: HTMLElement, parentRel: string): void => {
+        if (!syncScopeTreeLoadLifecyclePlan(alive(), "start").proceed) return;
         if (loaded.has(parentRel)) return;
         loaded.add(parentRel);
         container.innerHTML = `<div class="syfe-scopetree__loading">读取中…</div>`;
         const parentPath = parentRel ? joinPath(root, parentRel) : root;
         void readDir(parentPath).then(entries => {
+            if (!syncScopeTreeLoadLifecyclePlan(alive(), "success").render) return;
             const dirs = entries
                 .filter(e => e.isDir && e.name && !e.name.startsWith(".lansync-part-"))
                 .sort((a, b) => a.name.localeCompare(b.name, "zh"));
@@ -152,6 +212,7 @@ export function openSyncScopeTreeDialog(opts: SyncScopeTreeOptions): Dialog | nu
                 container.appendChild(children);
             }
         }).catch(e => {
+            if (!syncScopeTreeLoadLifecyclePlan(alive(), "error").reportError) return;
             container.innerHTML = `<div class="syfe-scopetree__empty">读取失败: ${esc((e as Error)?.message || String(e))}</div>`;
         });
     };

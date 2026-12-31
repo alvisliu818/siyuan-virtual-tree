@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1027",
+        title: "同步目录选择弹窗异步加载销毁后门控",
+        body: [
+            "自审问题：同步目录选择弹窗懒加载子目录时，如果在 readDir 请求完成前关闭弹窗，成功回调仍向已脱离文档的容器写入子目录列表，失败回调仍写入读取失败提示，销毁时也未阻止后续发起读取",
+            "实现：新增 syncScopeTreeLoadLifecyclePlan 与 syncScopeTreeLoadLifecycle1027ForTest；懒加载启动、成功、失败三阶段均按弹窗存活门控，销毁包装为幂等并记录关闭状态，弹窗关闭后不再发起目录读取、不渲染子目录、不写回读取失败提示",
+            "行为：弹窗存活时保持原有懒加载、展开/收起与规则预览逻辑；弹窗销毁或脱离文档后在途 readDir 仍可结束，但不再触碰已销毁容器；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 syncScopeTreeLoadLifecycle1027ForTest 与对应 Hook（8 项：读取启动存活允许且不提前渲染或报错、读取启动已销毁拒绝、读取成功存活允许渲染且不报错、读取成功已销毁拒绝渲染、读取失败存活写回提示且不渲染、读取失败已销毁拒绝提示、未知阶段一律拒绝、成功与失败收尾动作互斥且仅对应存活回调生效），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1026",
         title: "设备消息弹窗加载与操作销毁后门控",
         body: [
