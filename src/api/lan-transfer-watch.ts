@@ -243,6 +243,9 @@ export async function removeLanTransferSource(plugin: Plugin, state: LanTransfer
     const idx = state.sources.findIndex(s => s.id === id);
     if (idx < 0) return false;
     const src = state.sources[idx];
+    const prevSent = {...state.sent};
+    const prevSeen = {...state.seen};
+    const prevChanged = {...state.changed};
     state.sources.splice(idx, 1);
     // 文件身份是「路径+文件名」：同一文件若仍被其它来源（如上层文件夹）覆盖，保留它的发送记录与版本。
     const stillCovered = (key: string): boolean => state.sources.some(s => isUnderSource(key, s.path));
@@ -255,7 +258,16 @@ export async function removeLanTransferSource(plugin: Plugin, state: LanTransfer
     for (const key of Object.keys(state.changed)) {
         if (isUnderSource(key, src.path) && !stillCovered(key)) delete state.changed[key];
     }
-    await saveLanTransferState(plugin, state);
+    try {
+        await saveLanTransferState(plugin, state);
+    } catch (e) {
+        // 0.6.991：保存失败时恢复来源与发送历史，避免内存已移除但磁盘仍保留导致状态不一致。
+        state.sources.splice(idx, 0, src);
+        state.sent = prevSent;
+        state.seen = prevSeen;
+        state.changed = prevChanged;
+        throw e;
+    }
     return true;
 }
 

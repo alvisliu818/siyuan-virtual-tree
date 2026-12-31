@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.991",
+        title: "侧栏移除发送来源防重、保存失败回滚与销毁静默",
+        body: [
+            "自审问题：侧栏局域网收发面板移除发送来源的接口先改写内存中的来源与发送历史再保存，保存失败时不回滚导致内存与磁盘不一致；入口异步 IIFE 无异常捕获与防重，重复点击同一来源可能重复移除，面板销毁后仍会提示或刷新",
+            "实现：新增 lanTransferRemoveSourcePlan 与 lanTransferRemoveSource0991ForTest；removeLanTransferSource 保存失败时恢复来源原位置与发送/已见/变更记录，入口按来源 ID 记录移除中集合防重，移除失败仅存活提示错误，移除后刷新失败仅存活提示警告，成功且确实移除时提示已移除，来源不存在和面板销毁后静默",
+            "行为：来源移除后仍被上层文件夹覆盖的文件保留发送记录与版本，正常移除后的扫描刷新与提示保持，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTransferRemoveSource0991ForTest 与对应 Hook（8 项：存活移除成功提示已移除、存活来源不存在不提示、存活移除失败只提示错误、存活刷新失败提示警告不提示错误、面板销毁后移除成功静默、面板销毁后移除失败静默、存活结果允许应用界面、销毁后不应用界面且不提示任何类型），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.990",
         title: "侧栏保存接收目录防重、失败回滚与过期请求静默",
         body: [

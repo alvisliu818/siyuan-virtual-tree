@@ -196,6 +196,39 @@ export function lanTransferSettingSave0988ForTest(): {ok: boolean; checks: Array
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.991 侧栏移除发送来源结果计划：面板销毁后全部静默；移除阶段失败只提示错误；刷新阶段失败提示警告；成功且确实移除时提示已移除；来源不存在时静默。 */
+export function lanTransferRemoveSourcePlan(disposed: boolean, phase: "remove" | "refresh", failed: boolean, removed: boolean): {applyUi: boolean; showSuccess: boolean; showWarning: boolean; showError: boolean} {
+    if (disposed === true) return {applyUi: false, showSuccess: false, showWarning: false, showError: false};
+    if (phase === "remove") {
+        if (failed === true) return {applyUi: true, showSuccess: false, showWarning: false, showError: true};
+        return {applyUi: true, showSuccess: removed === true, showWarning: false, showError: false};
+    }
+    if (failed === true) return {applyUi: true, showSuccess: false, showWarning: true, showError: false};
+    return {applyUi: true, showSuccess: removed === true, showWarning: false, showError: false};
+}
+
+/** 测试用：0.6.991 侧栏移除发送来源成功/失败/刷新警告互斥与销毁静默（8 项）。 */
+export function lanTransferRemoveSource0991ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const ok = lanTransferRemoveSourcePlan(false, "remove", false, true);
+    const missing = lanTransferRemoveSourcePlan(false, "remove", false, false);
+    const removeFail = lanTransferRemoveSourcePlan(false, "remove", true, false);
+    const refreshFail = lanTransferRemoveSourcePlan(false, "refresh", true, true);
+    const disposedOk = lanTransferRemoveSourcePlan(true, "remove", false, true);
+    const disposedFail = lanTransferRemoveSourcePlan(true, "remove", true, false);
+    const refreshOk = lanTransferRemoveSourcePlan(false, "refresh", false, true);
+    const checks = [
+        {name: "存活移除成功提示已移除", pass: ok.applyUi === true && ok.showSuccess === true && ok.showWarning === false && ok.showError === false},
+        {name: "存活来源不存在不提示", pass: missing.applyUi === true && missing.showSuccess === false && missing.showWarning === false && missing.showError === false},
+        {name: "存活移除失败只提示错误", pass: removeFail.applyUi === true && removeFail.showError === true && removeFail.showSuccess === false && removeFail.showWarning === false},
+        {name: "存活刷新失败提示警告不提示错误", pass: refreshFail.applyUi === true && refreshFail.showWarning === true && refreshFail.showError === false && refreshFail.showSuccess === false},
+        {name: "面板销毁后移除成功静默", pass: disposedOk.applyUi === false && disposedOk.showSuccess === false && disposedOk.showWarning === false && disposedOk.showError === false},
+        {name: "面板销毁后移除失败静默", pass: disposedFail.applyUi === false && disposedFail.showError === false && disposedFail.showWarning === false && disposedFail.showSuccess === false},
+        {name: "存活结果允许应用界面", pass: ok.applyUi === true && missing.applyUi === true && removeFail.applyUi === true && refreshFail.applyUi === true},
+        {name: "销毁后不应用界面且不提示任何类型", pass: disposedOk.applyUi === false && disposedFail.applyUi === false && disposedOk.showSuccess === false && disposedFail.showError === false && disposedFail.showWarning === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.990 侧栏保存接收目录结果计划：保存前失败回滚旧值；保存后成功或失败均保留已保存值；仅存活且为最新请求时应用界面与提示；保存前失败仅存活提示错误，保存后失败仅存活且最新时提示警告。 */
 export function lanTransferDirSavePlan(disposed: boolean, phase: "preSave" | "postSave", failed: boolean, latest = true): {rollback: boolean; keepSaved: boolean; applyUi: boolean; showError: boolean; showWarning: boolean; showSuccess: boolean; refreshUi: boolean} {
     const alive = disposed !== true;
@@ -775,6 +808,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
 
             let addPathsChain: Promise<void> = Promise.resolve();
             let saveDirBusy = false;
+            const removingSourceIds = new Set<string>();
             const addPathsCore = async (paths: string[], skipped = 0): Promise<{added: number; lastErr: string}> => {
                 let added = 0;
                 let lastErr = "";
@@ -1047,10 +1081,24 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                 const rm = target.closest("[data-source-remove]") as HTMLElement | null;
                 if (rm) {
                     const id = String(rm.dataset.sourceRemove || "");
+                    if (!id || removingSourceIds.has(id)) return;
+                    removingSourceIds.add(id);
                     void (async () => {
-                        await removeLanTransferSource(plugin, state, id);
-                        await scanAndRender(true);
-                        showMessage("已移除来源", 2000, "info");
+                        let removed = false;
+                        let refreshed = false;
+                        try {
+                            removed = await removeLanTransferSource(plugin, state, id);
+                            refreshed = true;
+                            await scanAndRender(true);
+                            const plan = lanTransferRemoveSourcePlan(disposed, "refresh", false, removed);
+                            if (plan.showSuccess) showMessage("已移除来源", 2000, "info");
+                        } catch (e) {
+                            const plan = lanTransferRemoveSourcePlan(disposed, refreshed ? "refresh" : "remove", true, removed);
+                            if (plan.showWarning) showMessage(`来源已移除，但刷新列表失败：${(e as Error)?.message || e}`, 4500, "error");
+                            else if (plan.showError) showMessage(`移除来源失败：${(e as Error)?.message || e}`, 4500, "error");
+                        } finally {
+                            removingSourceIds.delete(id);
+                        }
                     })();
                     return;
                 }
