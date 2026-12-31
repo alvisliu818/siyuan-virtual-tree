@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1056",
+        title: "实时协作会话关闭后迟到响应门控",
+        body: [
+            "自审问题：局域网实时协作文档的推送 flushPending 与轮询 pollOnce 在 await 网络请求返回后未校验会话是否已 dispose；关闭会话时若已有推送在途，dispose 调用 flushPending 会因 flushing 直接返回并立即标记 disposed，随后旧推送成功仍会扣减待发队列、写本地状态、安排落盘并 emit live，旧轮询返回仍会把远端 CRDT 操作应用并调用 hooks.applyRemoteText 导入已关闭编辑器，失败路径也会 emit offline 污染已关闭会话状态",
+            "实现：新增 lanCollabAsyncApplyPlan 与 lanCollabAsyncApply1056ForTest；flushPending 在推送成功、推送失败返回后，pollOnce 在拉取返回、远端文本落盘后和拉取失败返回后均按 this.disposed 门控，会话已关闭时静默返回不写队列、不应用远端操作、不调用宿主导入、不派发 live/offline 状态",
+            "行为：会话存活时推送确认、远端 CRDT 应用、落盘通知与失败重试逻辑不变；会话在请求在途期间被关闭后，迟到成功或失败响应全部静默，finally 仍释放 flushing/polling 标记但不续排重试；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanCollabAsyncApply1056ForTest 与对应 Hook（8 项：存活推送成功确认队列并通知、存活推送失败记录离线、存活轮询应用远端操作、存活远端落盘后派发状态、存活轮询失败记录状态、关闭后丢弃推送成功/失败、关闭后丢弃轮询响应/落盘后续、关闭后丢弃轮询错误且未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1055",
         title: "对端版本轮询迟到结果生命周期门控",
         body: [

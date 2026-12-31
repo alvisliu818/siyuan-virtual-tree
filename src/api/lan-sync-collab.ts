@@ -65,6 +65,48 @@ export function normalizeLanCollabPollMs(raw: unknown): number | undefined {
 }
 
 /** 测试用：0.6.848 任务对话框实时协作轮询间隔配置规范化（默认/范围/取整/非法回退）。 */
+/** 0.6.1056：局域网实时协作文档异步推送/拉取返回后的会话生命周期计划。会话在推送或轮询请求在途时被关闭（dispose）后，迟到的成功/失败响应一律静默，不再扣减待发队列、写本地状态、应用远端文本到已关闭编辑器或派发 live/offline 状态。 */
+export type LanCollabAsyncApplyPhase = "push-success" | "push-error" | "poll-response" | "poll-after-persist" | "poll-error";
+export interface LanCollabAsyncApplyPlan {
+    proceed: boolean;
+    applyPush: boolean;
+    reportError: boolean;
+    applyPoll: boolean;
+    emitState: boolean;
+}
+export function lanCollabAsyncApplyPlan(disposed: boolean, phase: LanCollabAsyncApplyPhase): LanCollabAsyncApplyPlan {
+    const off: LanCollabAsyncApplyPlan = {proceed: false, applyPush: false, reportError: false, applyPoll: false, emitState: false};
+    const known: LanCollabAsyncApplyPhase[] = ["push-success", "push-error", "poll-response", "poll-after-persist", "poll-error"];
+    if (!known.includes(phase)) return off;
+    if (disposed === true) return off;
+    if (phase === "push-success") return {proceed: true, applyPush: true, reportError: false, applyPoll: false, emitState: true};
+    if (phase === "push-error") return {proceed: true, applyPush: false, reportError: true, applyPoll: false, emitState: true};
+    if (phase === "poll-response") return {proceed: true, applyPush: false, reportError: false, applyPoll: true, emitState: false};
+    if (phase === "poll-after-persist") return {proceed: true, applyPush: false, reportError: false, applyPoll: false, emitState: true};
+    return {proceed: true, applyPush: false, reportError: true, applyPoll: false, emitState: true};
+}
+
+/** 测试用：0.6.1056 局域网实时协作会话关闭后迟到推送/轮询结果的静默门控（8 项）。 */
+export function lanCollabAsyncApply1056ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const pushOk = lanCollabAsyncApplyPlan(false, "push-success");
+    const pushErr = lanCollabAsyncApplyPlan(false, "push-error");
+    const pollRes = lanCollabAsyncApplyPlan(false, "poll-response");
+    const pollAfter = lanCollabAsyncApplyPlan(false, "poll-after-persist");
+    const pollErr = lanCollabAsyncApplyPlan(false, "poll-error");
+    const off = (p: LanCollabAsyncApplyPlan): boolean => p.proceed === false && p.applyPush === false && p.reportError === false && p.applyPoll === false && p.emitState === false;
+    const checks = [
+        {name: "会话存活推送成功允许确认队列并落盘通知", pass: pushOk.proceed === true && pushOk.applyPush === true && pushOk.emitState === true && pushOk.reportError === false && pushOk.applyPoll === false},
+        {name: "会话存活推送失败允许记录失败并派发离线状态", pass: pushErr.proceed === true && pushErr.reportError === true && pushErr.emitState === true && pushErr.applyPush === false && pushErr.applyPoll === false},
+        {name: "会话存活轮询返回允许应用远端 CRDT 操作", pass: pollRes.proceed === true && pollRes.applyPoll === true && pollRes.applyPush === false && pollRes.reportError === false && pollRes.emitState === false},
+        {name: "会话存活远端落盘后允许派发 live 或待发状态", pass: pollAfter.proceed === true && pollAfter.emitState === true && pollAfter.applyPoll === false && pollAfter.reportError === false && pollAfter.applyPush === false},
+        {name: "会话存活轮询失败允许记录失败状态", pass: pollErr.proceed === true && pollErr.reportError === true && pollErr.emitState === true && pollErr.applyPoll === false && pollErr.applyPush === false},
+        {name: "会话关闭后丢弃迟到推送成功与失败响应不写队列不报错", pass: off(lanCollabAsyncApplyPlan(true, "push-success")) && off(lanCollabAsyncApplyPlan(true, "push-error"))},
+        {name: "会话关闭后丢弃迟到轮询响应与落盘后续不应用远端文本不派发状态", pass: off(lanCollabAsyncApplyPlan(true, "poll-response")) && off(lanCollabAsyncApplyPlan(true, "poll-after-persist"))},
+        {name: "会话关闭后丢弃轮询错误且未知阶段一律拒绝", pass: off(lanCollabAsyncApplyPlan(true, "poll-error")) && off(lanCollabAsyncApplyPlan(false, "unknown" as LanCollabAsyncApplyPhase))},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function lanCollabPollMs0848ForTest(): {ok: boolean; checks: Array<{name: string; ok: boolean; detail?: any}>} {
     const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
     const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
@@ -426,6 +468,7 @@ export class LanCollabSession {
         const batch = this.pending.slice(0, 240);
         try {
             await lanCollabPush(this.task, this.task.remoteRootId || "", this.relativePath, batch);
+            if (!lanCollabAsyncApplyPlan(this.disposed, "push-success").applyPush) return;
             const ack = new Set(batch.map(op => op.opId));
             this.pending = this.pending.filter(op => !ack.has(op.opId));
             this.pushFailures = 0;
@@ -434,6 +477,7 @@ export class LanCollabSession {
             this.scheduleLocalPersist(this.lastKnownText);
             this.emit("live");
         } catch (e) {
+            if (!lanCollabAsyncApplyPlan(this.disposed, "push-error").reportError) return;
             this.pushFailures++;
             this.emit(this.pushFailures > 2 ? "offline" : this.phase);
             console.warn("[siyuan-file-editor] 推送局域网协作操作失败，稍后重试:", (e as Error)?.message || e);
@@ -448,6 +492,7 @@ export class LanCollabSession {
         this.polling = true;
         try {
             const res = await lanCollabPull(this.task, this.task.remoteRootId || "", this.relativePath, this.lastSeq);
+            if (!lanCollabAsyncApplyPlan(this.disposed, "poll-response").applyPoll) return;
             const stored: LanCrdtStoredOp[] = Array.isArray(res?.ops) ? res.ops : [];
             let applied = 0;
             for (const entry of stored) {
@@ -469,6 +514,7 @@ export class LanCollabSession {
                         this.applyingRemote = false;
                     }
                     await this.safePersist(text, "remote");
+                    if (!lanCollabAsyncApplyPlan(this.disposed, "poll-after-persist").emitState) return;
                 }
             }
             const wasOffline = this.phase !== "live";
@@ -477,6 +523,7 @@ export class LanCollabSession {
             if (wasOffline) this.emit("live");
             else if (this.pending.length) this.emit();
         } catch (e) {
+            if (!lanCollabAsyncApplyPlan(this.disposed, "poll-error").reportError) return;
             this.pushFailures++;
             this.emit(this.pushFailures > 2 ? "offline" : this.phase);
         } finally {
