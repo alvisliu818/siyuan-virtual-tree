@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.998",
+        title: "侧栏更改目录弹窗回调存活门控与列表刷新保护",
+        body: [
+            "自审问题：侧栏局域网收发面板待处理传输的更改目录弹窗保存回调直接刷新接收列表，面板销毁后仍会触发刷新并改写已卸载状态，且 renderTransfers 自身缺少销毁保护",
+            "实现：新增 lanTransferDestDialogPlan 与 lanTransferDestDialog0998ForTest；打开阶段仅存活且传输仍为待处理时打开弹窗，保存回调仅在面板存活时刷新列表，renderTransfers 开头增加 disposed 提前返回，销毁后打开与保存回调均静默不写界面",
+            "行为：既有仅对待处理传输显示并打开更改目录弹窗的条件、保存目录后强制刷新接收列表的行为保持，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTransferDestDialog0998ForTest 与对应 Hook（8 项：存活待处理打开更改目录弹窗、存活待处理打开弹窗时不刷新列表、存活非待处理不打开弹窗不刷新、面板销毁后打开阶段不弹窗不刷新不提示、存活保存回调刷新列表、存活保存回调不打开弹窗不提示、面板销毁后保存回调不刷新不弹窗、面板销毁后任意待处理状态均静默），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.997",
         title: "侧栏手动路径添加防重、异常兜底与销毁静默",
         body: [

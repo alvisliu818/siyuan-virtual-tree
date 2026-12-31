@@ -196,6 +196,36 @@ export function lanTransferSettingSave0988ForTest(): {ok: boolean; checks: Array
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.998 侧栏待处理传输更改目录弹窗计划：面板销毁后不打开弹窗且保存回调不刷新列表；存活仅对待处理传输打开弹窗，保存回调仅刷新列表。 */
+export function lanTransferDestDialogPlan(disposed: boolean, phase: "open" | "saved", pending: boolean): {proceed: boolean; openDialog: boolean; renderUi: boolean; showInfo: boolean} {
+    if (disposed === true) return {proceed: false, openDialog: false, renderUi: false, showInfo: false};
+    if (phase === "open") return {proceed: pending === true, openDialog: pending === true, renderUi: false, showInfo: false};
+    return {proceed: true, openDialog: false, renderUi: true, showInfo: false};
+}
+
+/** 测试用：0.6.998 侧栏更改目录弹窗打开条件、保存回调刷新与销毁静默（8 项）。 */
+export function lanTransferDestDialog0998ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const openOk = lanTransferDestDialogPlan(false, "open", true);
+    const openNo = lanTransferDestDialogPlan(false, "open", false);
+    const dOpen = lanTransferDestDialogPlan(true, "open", true);
+    const dOpenNo = lanTransferDestDialogPlan(true, "open", false);
+    const saved = lanTransferDestDialogPlan(false, "saved", false);
+    const dSaved = lanTransferDestDialogPlan(true, "saved", false);
+    const savedPending = lanTransferDestDialogPlan(false, "saved", true);
+    const dSavedPending = lanTransferDestDialogPlan(true, "saved", true);
+    const checks = [
+        {name: "存活待处理打开更改目录弹窗", pass: openOk.proceed === true && openOk.openDialog === true && openOk.showInfo === false},
+        {name: "存活待处理打开弹窗时不刷新列表", pass: openOk.renderUi === false && openOk.openDialog === true},
+        {name: "存活非待处理不打开弹窗不刷新", pass: openNo.proceed === false && openNo.openDialog === false && openNo.renderUi === false && openNo.showInfo === false},
+        {name: "面板销毁后打开阶段不弹窗不刷新不提示", pass: dOpen.proceed === false && dOpen.openDialog === false && dOpen.renderUi === false && dOpen.showInfo === false},
+        {name: "存活保存回调刷新列表", pass: saved.proceed === true && saved.renderUi === true},
+        {name: "存活保存回调不打开弹窗不提示", pass: saved.openDialog === false && saved.showInfo === false && savedPending.renderUi === true && savedPending.openDialog === false},
+        {name: "面板销毁后保存回调不刷新不弹窗", pass: dSaved.proceed === false && dSaved.renderUi === false && dSaved.openDialog === false && dSaved.showInfo === false},
+        {name: "面板销毁后任意待处理状态均静默", pass: dOpenNo.proceed === false && dOpenNo.openDialog === false && dOpenNo.renderUi === false && dSavedPending.proceed === false && dSavedPending.renderUi === false && dSavedPending.showInfo === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.997 侧栏手动输入路径添加计划：面板销毁后阻止添加且不提示不清空输入；忙碌或空路径仅提示信息不执行；存活成功允许应用界面并清空输入；存活异常仅提示错误且不清空输入。 */
 export function lanTransferAddPathPlan(disposed: boolean, phase: "busy" | "empty" | "ok" | "error"): {proceed: boolean; applyUi: boolean; showInfo: boolean; showError: boolean; clearInput: boolean} {
     if (disposed === true) return {proceed: false, applyUi: false, showInfo: false, showError: false, clearInput: false};
@@ -852,6 +882,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             };
 
             const renderTransfers = (force = false): void => {
+                if (disposed) return;
                 let list: LanTempTransferView[] = [];
                 try {
                     list = listLanTempTransfers();
@@ -1398,11 +1429,12 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                 if (destEl) {
                     const id = String(destEl.dataset.tfDest || "");
                     const t = listLanTempTransfers().find(x => x.id === id);
-                    if (t && t.status === "pending") {
-                        openLanTempDestinationDialog(plugin as any, t, () => {
-                            renderTransfers(true);
-                        });
-                    }
+                    const openPlan = lanTransferDestDialogPlan(disposed, "open", !!t && t.status === "pending");
+                    if (!t || !openPlan.proceed || !openPlan.openDialog) return;
+                    openLanTempDestinationDialog(plugin as any, t, () => {
+                        const cb = lanTransferDestDialogPlan(disposed, "saved", false);
+                        if (cb.proceed && cb.renderUi) renderTransfers(true);
+                    });
                     return;
                 }
                 const rejectEl = target.closest("[data-tf-reject]") as HTMLElement | null;
