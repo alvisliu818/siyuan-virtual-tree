@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1016",
+        title: "详细日志页签异步销毁后门控",
+        body: [
+            "自审问题：局域网同步详细日志页签销毁后，在途的同步历史加载仍会写回 _runs，重启/清空操作完成后仍会写回已脱离文档的日志列表并继续加载下一轮，复制按钮完成时也会更新已销毁页签的按钮文案",
+            "实现：新增 lanDetailLogLifecyclePlan 与 lanDetailLogLifecycle1016ForTest；加载历史在发起前与返回后按生命周期计划门控，tick 历史变化重绘按计划门控，restart 写回列表与后续加载按计划门控，清空日志等待返回后按计划门控不再重启，复制完成按计划仅存活时更新按钮文案",
+            "行为：页签存活时保持原有每秒增量加载、每 5 秒同步历史分组刷新、切换任务/级别重启、复制与清空日志逻辑，未知阶段一律拒绝且不中断循环，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanDetailLogLifecycle1016ForTest 与对应 Hook（8 项：详细日志页签存活加载历史后允许写回运行记录、详细日志页签销毁后加载历史返回不写回、详细日志页签存活重启允许写回界面并继续加载、详细日志页签销毁后清空完成不重启不写回、详细日志页签存活复制完成允许更新按钮文案、详细日志页签销毁后复制完成不更新界面、详细日志页签存活节拍历史变化允许重绘、详细日志页签未知阶段一律拒绝且不中断循环），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1015",
         title: "同步侧栏异步刷新销毁后门控",
         body: [

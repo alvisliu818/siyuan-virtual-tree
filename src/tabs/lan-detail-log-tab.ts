@@ -38,6 +38,38 @@ interface LanLogTabInstance {
     _host?: string;
 }
 
+/** 0.6.1016：详细日志页签异步生命周期计划。页签销毁后加载历史/复制/清空/重启均不写回界面、不继续加载，并中断后续流程。 */
+export function lanDetailLogLifecyclePlan(destroyed: boolean, phase: string): {proceed: boolean; mutateRuns: boolean; applyUi: boolean; followUp: boolean; breakLoop: boolean} {
+    if (destroyed === true) return {proceed: false, mutateRuns: false, applyUi: false, followUp: false, breakLoop: true};
+    if (phase === "load-runs") return {proceed: true, mutateRuns: true, applyUi: false, followUp: false, breakLoop: false};
+    if (phase === "restart" || phase === "after-clear") return {proceed: true, mutateRuns: false, applyUi: true, followUp: true, breakLoop: false};
+    if (phase === "copy-then" || phase === "tick-then") return {proceed: true, mutateRuns: false, applyUi: true, followUp: false, breakLoop: false};
+    return {proceed: false, mutateRuns: false, applyUi: false, followUp: false, breakLoop: false};
+}
+
+/** 测试用：0.6.1016 详细日志页签异步销毁后门控（8 项）。 */
+export function lanDetailLogLifecycle1016ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const aliveLoad = lanDetailLogLifecyclePlan(false, "load-runs");
+    const deadLoad = lanDetailLogLifecyclePlan(true, "load-runs");
+    const aliveRestart = lanDetailLogLifecyclePlan(false, "restart");
+    const deadClear = lanDetailLogLifecyclePlan(true, "after-clear");
+    const aliveCopy = lanDetailLogLifecyclePlan(false, "copy-then");
+    const deadCopy = lanDetailLogLifecyclePlan(true, "copy-then");
+    const aliveTick = lanDetailLogLifecyclePlan(false, "tick-then");
+    const unknown = lanDetailLogLifecyclePlan(false, "unknown");
+    const checks = [
+        {name: "详细日志页签存活加载历史后允许写回运行记录", pass: aliveLoad.proceed === true && aliveLoad.mutateRuns === true},
+        {name: "详细日志页签销毁后加载历史返回不写回", pass: deadLoad.proceed === false && deadLoad.mutateRuns === false && deadLoad.applyUi === false && deadLoad.followUp === false},
+        {name: "详细日志页签存活重启允许写回界面并继续加载", pass: aliveRestart.proceed === true && aliveRestart.applyUi === true && aliveRestart.followUp === true},
+        {name: "详细日志页签销毁后清空完成不重启不写回", pass: deadClear.proceed === false && deadClear.applyUi === false && deadClear.followUp === false && deadClear.breakLoop === true},
+        {name: "详细日志页签存活复制完成允许更新按钮文案", pass: aliveCopy.proceed === true && aliveCopy.applyUi === true},
+        {name: "详细日志页签销毁后复制完成不更新界面", pass: deadCopy.proceed === false && deadCopy.applyUi === false && deadCopy.breakLoop === true},
+        {name: "详细日志页签存活节拍历史变化允许重绘", pass: aliveTick.proceed === true && aliveTick.applyUi === true && aliveTick.followUp === false},
+        {name: "详细日志页签未知阶段一律拒绝且不中断循环", pass: unknown.proceed === false && unknown.mutateRuns === false && unknown.applyUi === false && unknown.followUp === false && unknown.breakLoop === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 const MAX_ROWS = 4000;
 // 单次渲染上限:4000 行 × 6 个单元格 ≈ 2.4 万节点,同步时每秒重建一次
 // 会把 GPU/渲染进程拖死(实测 GPU 进程 90%+、渲染进程随后消失白屏)。
@@ -399,16 +431,18 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
 
             // 分组依据来自同步历史(每次同步的开始时间/结果/统计),随日志一起刷新
             const loadRuns = async (): Promise<void> => {
+                if (!lanDetailLogLifecyclePlan(this._destroyed === true, "load-runs").proceed) return;
                 try {
                     const taskId = taskSel.value || undefined;
                     const [lanRuns, odRuns] = await Promise.all([
                         listLanSyncRuns(plugin as any, taskId),
                         listOdSyncRuns(plugin as any, taskId),
                     ]);
+                    if (!lanDetailLogLifecyclePlan(this._destroyed === true, "load-runs").mutateRuns) return;
                     this._runs = [...lanRuns, ...odRuns.map(odRunAsLan)]
                         .sort((a, b) => b.startedAt - a.startedAt);
                 } catch {
-                    this._runs = this._runs || [];
+                    if (lanDetailLogLifecyclePlan(this._destroyed === true, "load-runs").mutateRuns) this._runs = this._runs || [];
                 }
             };
 
@@ -457,20 +491,27 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
                 if (++tickCount % 5 === 0) {
                     const before = (this._runs || []).map(r => `${r.taskId}:${r.startedAt}:${r.phase}`).join("|");
                     void loadRuns().then(() => {
-                        if (this._destroyed) return;
-                        const after = (this._runs || []).map(r => `${r.taskId}:${r.startedAt}:${r.phase}`).join("|");
-                        if (after !== before) render();
+                        const after = lanDetailLogLifecyclePlan(this._destroyed === true, "tick-then");
+                        if (!after.applyUi) return;
+                        const afterRuns = (this._runs || []).map(r => `${r.taskId}:${r.startedAt}:${r.phase}`).join("|");
+                        if (afterRuns !== before) render();
                     });
                 }
             };
 
             const restart = (): void => {
+                const plan = lanDetailLogLifecyclePlan(this._destroyed === true, "restart");
+                if (!plan.proceed) return;
                 this._entries = [];
                 this._seq = 0;
                 odSinceAt = 0;
                 lastRenderSig = "";
-                listEl.innerHTML = `<div class="syfe-lanlog__empty">加载中…</div>`;
-                void loadRuns().then(() => load(true));
+                if (plan.applyUi) listEl.innerHTML = `<div class="syfe-lanlog__empty">加载中…</div>`;
+                void loadRuns().then(() => {
+                    const after = lanDetailLogLifecyclePlan(this._destroyed === true, "restart");
+                    if (!after.followUp) return;
+                    void load(true);
+                });
             };
 
             taskSel.addEventListener("change", restart);
@@ -505,12 +546,16 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
                 const text = detailAsText((this._entries || []).slice(-MAX_ROWS));
                 void navigator.clipboard.writeText(text)
                     .then(() => {
-                        pauseBtn.textContent = paused ? "继续滚动" : "暂停滚动";
+                        const after = lanDetailLogLifecyclePlan(this._destroyed === true, "copy-then");
+                        if (after.applyUi) pauseBtn.textContent = paused ? "继续滚动" : "暂停滚动";
                     })
                     .catch(() => undefined);
             });
             this.element.querySelector('[data-action="clear"]')?.addEventListener("click", async () => {
+                if (!lanDetailLogLifecyclePlan(this._destroyed === true, "after-clear").proceed) return;
                 await clearLanDetailLog(plugin as any);
+                const after = lanDetailLogLifecyclePlan(this._destroyed === true, "after-clear");
+                if (!after.followUp) return;
                 restart();
             });
 

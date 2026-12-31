@@ -182,7 +182,7 @@ import {createExcalidrawTabConfig, createNewExcalidraw} from "./tabs/excalidraw-
 import {createCanvasTabConfig, createNewCanvas, runActiveCanvasCommand} from "./tabs/canvas-tab";
 import {createDiffTabConfig} from "./tabs/diff-tab";
 import {createMessagesTabConfig, openMessagesTab} from "./tabs/messages-tab";
-import {createLanDetailLogTabConfig, openLanDetailLogTab, repairOrphanLanLogTabs} from "./tabs/lan-detail-log-tab";
+import {createLanDetailLogTabConfig, openLanDetailLogTab, repairOrphanLanLogTabs, lanDetailLogLifecycle1016ForTest} from "./tabs/lan-detail-log-tab";
 import {cleanupSystemShareStaging} from "./utils/system-share";
 import {createStartTabConfig, openStartTab, installNewTabHijack, updateStartTabTitles} from "./tabs/start-tab";
 import {openDashboardCardQuickDialog, openDashboardCardFloating, listDashboardCardDefs, switchDashboardIndex, switchDashboardRelative} from "./tabs/start-dashboard";
@@ -16295,6 +16295,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.974 主临时传送弹窗设置保存防重与失败回滚。 */
     async lanTempMainSettingSave0974ForTestHook(): Promise<any> {
         const h = lanTempMainSettingSave0974ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1016 详细日志页签加载历史/复制/清空/重启在页签销毁后不写回不继续并中断。 */
+    async lanDetailLogLifecycle1016ForTestHook(): Promise<any> {
+        const h = lanDetailLogLifecycle1016ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
