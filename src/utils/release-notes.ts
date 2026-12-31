@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.988",
+        title: "侧栏局域网收发设置开关保存一致性与销毁静默",
+        body: [
+            "自审问题：侧栏局域网收发面板的临时接收开关保存后刷新发现、注册或停止服务异常时，catch 会把已保存的内存配置回滚为旧值；自动接收与同名覆盖开关缺少异常捕获与防重，保存失败会产生未处理拒绝，面板销毁后异步收尾仍可能提示或改控件",
+            "实现：新增 lanTransferSettingSavePlan 与 lanTransferSettingSave0988ForTest；三个开关保存前失败回滚内存旧值并仅在面板存活时提示错误，保存后成功或后续刷新失败均保留已保存值，后续失败仅在存活时提示警告，保存后各步骤分别兜底，面板销毁后全部静默且不恢复控件",
+            "行为：临时接收、自动接收（与仅收藏互斥的规范化）、同名覆盖的既有成功文案与服务启停逻辑保持，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTransferSettingSave0988ForTest 与对应 Hook（8 项：保存前成功保留新值不回滚、保存前失败回滚旧值、保存前失败存活提示错误、保存后失败不回滚且存活提示警告、保存后成功保留已保存值且不提示异常、面板销毁后保存前失败仍回滚但静默、面板销毁后保存后失败不回滚且静默、存活允许恢复控件并刷新界面销毁后不刷新），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.987",
         title: "同步任务自动同步模式切换防重、失败回滚与关闭静默",
         body: [

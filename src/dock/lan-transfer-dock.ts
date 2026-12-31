@@ -160,6 +160,42 @@ async function pickNativePaths(kind: "file" | "dir"): Promise<string[]> {
     return one ? [one] : [];
 }
 
+/** 0.6.988 侧栏局域网收发设置开关保存计划：保存前失败回滚，保存后成功或失败均保留已保存值；保存后失败仅存活提示警告；面板销毁后静默且不恢复控件。 */
+export function lanTransferSettingSavePlan(disposed: boolean, phase: "preSave" | "postSave", failed: boolean): {rollback: boolean; keepSaved: boolean; applyUi: boolean; showError: boolean; showWarning: boolean; resetDisabled: boolean} {
+    const rollback = failed === true && phase === "preSave";
+    const alive = disposed !== true;
+    return {
+        rollback,
+        keepSaved: !rollback,
+        applyUi: alive,
+        showError: failed === true && phase === "preSave" && alive,
+        showWarning: failed === true && phase === "postSave" && alive,
+        resetDisabled: alive,
+    };
+}
+
+/** 测试用：0.6.988 侧栏局域网收发设置开关保存前后失败处理、已保存值保留与销毁后静默（8 项）。 */
+export function lanTransferSettingSave0988ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const preOk = lanTransferSettingSavePlan(false, "preSave", false);
+    const preFail = lanTransferSettingSavePlan(false, "preSave", true);
+    const postFail = lanTransferSettingSavePlan(false, "postSave", true);
+    const postOk = lanTransferSettingSavePlan(false, "postSave", false);
+    const disposedPreFail = lanTransferSettingSavePlan(true, "preSave", true);
+    const disposedPostFail = lanTransferSettingSavePlan(true, "postSave", true);
+    const disposedPostOk = lanTransferSettingSavePlan(true, "postSave", false);
+    const checks = [
+        {name: "保存前成功保留新值不回滚", pass: preOk.rollback === false && preOk.keepSaved === true && preOk.showError === false && preOk.showWarning === false},
+        {name: "保存前失败回滚旧值", pass: preFail.rollback === true && preFail.keepSaved === false},
+        {name: "保存前失败存活提示错误", pass: preFail.applyUi === true && preFail.showError === true && preFail.showWarning === false && preFail.resetDisabled === true},
+        {name: "保存后失败不回滚且存活提示警告", pass: postFail.rollback === false && postFail.keepSaved === true && postFail.showWarning === true && postFail.showError === false},
+        {name: "保存后成功保留已保存值且不提示异常", pass: postOk.rollback === false && postOk.keepSaved === true && postOk.showWarning === false && postOk.showError === false},
+        {name: "面板销毁后保存前失败仍回滚但静默", pass: disposedPreFail.rollback === true && disposedPreFail.keepSaved === false && disposedPreFail.applyUi === false && disposedPreFail.showError === false && disposedPreFail.showWarning === false},
+        {name: "面板销毁后保存后失败不回滚且静默", pass: disposedPostFail.rollback === false && disposedPostFail.keepSaved === true && disposedPostFail.applyUi === false && disposedPostFail.showError === false && disposedPostFail.showWarning === false},
+        {name: "存活允许恢复控件并刷新界面销毁后不刷新", pass: postOk.applyUi === true && postOk.resetDisabled === true && disposedPostOk.applyUi === false && disposedPostOk.resetDisabled === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
     return {
         type: LAN_TRANSFER_DOCK_TYPE,
@@ -977,6 +1013,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                 if (target === recvEnabledEl) {
                     void (async () => {
                         const want = recvEnabledEl.checked;
+                        let saved = false;
                         recvEnabledEl.disabled = true;
                         try {
                             if (!lanTempReceiveSupported()) throw new Error("临时文件接收需要思源桌面端或已启用共享存储的移动端");
@@ -994,19 +1031,37 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                                 cancelActiveLanTempTransfers(plugin as any, "接收方已关闭临时接收");
                             }
                             await saveConfig(plugin as any, plugin.config);
-                            refreshLanDiscovery();
-                            refreshLanSyncAgentRegistration(plugin as any);
+                            saved = true;
+                            let postSaveError: unknown = null;
+                            try { refreshLanDiscovery(); } catch (e) { postSaveError = postSaveError || e; }
+                            try { refreshLanSyncAgentRegistration(plugin as any); } catch (e) { postSaveError = postSaveError || e; }
                             if (!want && plugin.config.lanSyncEnabled !== true && !isMobileFrontend()) {
-                                const stopper = (plugin as any).stopLanSync;
-                                if (typeof stopper === "function") stopper.call(plugin);
+                                try {
+                                    const stopper = (plugin as any).stopLanSync;
+                                    if (typeof stopper === "function") stopper.call(plugin);
+                                } catch (e) { postSaveError = postSaveError || e; }
                             }
-                            showMessage(want ? (isMobileFrontend() ? "已开启临时接收（通过已连接的电脑端转发）" : "已开启临时接收，正在局域网广播本机") : "已关闭临时接收", 2500, "info");
+                            if (postSaveError) {
+                                const plan = lanTransferSettingSavePlan(disposed, "postSave", true);
+                                if (plan.keepSaved) plugin.config.lanTempReceiveEnabled = want;
+                                if (plan.showWarning) showMessage(`临时接收设置已保存，但刷新局域网状态失败：${(postSaveError as Error)?.message || postSaveError}`, 5000, "error");
+                                return;
+                            }
+                            const plan = lanTransferSettingSavePlan(disposed, "postSave", false);
+                            if (plan.applyUi) {
+                                showMessage(want ? (isMobileFrontend() ? "已开启临时接收（通过已连接的电脑端转发）" : "已开启临时接收，正在局域网广播本机") : "已关闭临时接收", 2500, "info");
+                            }
                         } catch (err) {
-                            plugin.config.lanTempReceiveEnabled = !want;
-                            showMessage(`切换临时接收失败：${(err as Error)?.message || err}`, 5000, "error");
+                            const plan = lanTransferSettingSavePlan(disposed, saved ? "postSave" : "preSave", true);
+                            if (plan.rollback) plugin.config.lanTempReceiveEnabled = !want;
+                            else if (plan.keepSaved) plugin.config.lanTempReceiveEnabled = want;
+                            if (plan.showWarning) showMessage(`临时接收设置已保存，但刷新局域网状态失败：${(err as Error)?.message || err}`, 5000, "error");
+                            else if (plan.showError) showMessage(`切换临时接收失败：${(err as Error)?.message || err}`, 5000, "error");
                         } finally {
-                            recvEnabledEl.disabled = false;
-                            syncReceiveControls();
+                            if (lanTransferSettingSavePlan(disposed, "postSave", false).resetDisabled) {
+                                recvEnabledEl.disabled = false;
+                                syncReceiveControls();
+                            }
                         }
                     })();
                     return;
@@ -1014,24 +1069,71 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                 if (target === autoAcceptEl) {
                     void (async () => {
                         const want = autoAcceptEl.checked;
-                        const normalized = normalizeLanTempAutoAcceptSettings({
-                            lanTempAutoAccept: want,
-                            lanTempAutoAcceptFavoritesOnly: false,
-                        });
-                        plugin.config.lanTempAutoAccept = normalized.lanTempAutoAccept;
-                        plugin.config.lanTempAutoAcceptFavoritesOnly = normalized.lanTempAutoAcceptFavoritesOnly;
-                        await saveConfig(plugin as any, plugin.config);
-                        syncReceiveControls();
-                        showMessage(want ? "已开启自动接收（所有设备；已关闭仅自动接收收藏设备）" : "已关闭自动接收，新请求需手动确认", 2800, "info");
+                        const prevAuto = plugin.config.lanTempAutoAccept;
+                        const prevFavorites = plugin.config.lanTempAutoAcceptFavoritesOnly;
+                        let saved = false;
+                        autoAcceptEl.disabled = true;
+                        try {
+                            const normalized = normalizeLanTempAutoAcceptSettings({
+                                lanTempAutoAccept: want,
+                                lanTempAutoAcceptFavoritesOnly: false,
+                            });
+                            plugin.config.lanTempAutoAccept = normalized.lanTempAutoAccept;
+                            plugin.config.lanTempAutoAcceptFavoritesOnly = normalized.lanTempAutoAcceptFavoritesOnly;
+                            await saveConfig(plugin as any, plugin.config);
+                            saved = true;
+                            const plan = lanTransferSettingSavePlan(disposed, "postSave", false);
+                            if (plan.applyUi) {
+                                syncReceiveControls();
+                                showMessage(want ? "已开启自动接收（所有设备；已关闭仅自动接收收藏设备）" : "已关闭自动接收，新请求需手动确认", 2800, "info");
+                            }
+                        } catch (err) {
+                            const plan = lanTransferSettingSavePlan(disposed, saved ? "postSave" : "preSave", true);
+                            if (plan.rollback) {
+                                plugin.config.lanTempAutoAccept = prevAuto;
+                                plugin.config.lanTempAutoAcceptFavoritesOnly = prevFavorites;
+                            } else if (plan.keepSaved) {
+                                plugin.config.lanTempAutoAccept = want;
+                                plugin.config.lanTempAutoAcceptFavoritesOnly = false;
+                            }
+                            if (plan.showWarning) showMessage(`自动接收设置已保存，但更新面板失败：${(err as Error)?.message || err}`, 5000, "error");
+                            else if (plan.showError) showMessage(`保存自动接收设置失败：${(err as Error)?.message || err}`, 5000, "error");
+                        } finally {
+                            if (lanTransferSettingSavePlan(disposed, "postSave", false).resetDisabled) {
+                                autoAcceptEl.disabled = false;
+                                syncReceiveControls();
+                            }
+                        }
                     })();
                     return;
                 }
                 if (target === overwriteEl) {
                     void (async () => {
-                        plugin.config.lanTempOverwrite = overwriteEl.checked;
-                        await saveConfig(plugin as any, plugin.config);
-                        syncReceiveControls();
-                        showMessage(overwriteEl.checked ? "已开启同名覆盖：收到同名文件会直接覆盖已有文件" : "已关闭同名覆盖：同名文件自动改名为副本", 3000, "info");
+                        const want = overwriteEl.checked;
+                        const prevOverwrite = plugin.config.lanTempOverwrite;
+                        let saved = false;
+                        overwriteEl.disabled = true;
+                        try {
+                            plugin.config.lanTempOverwrite = want;
+                            await saveConfig(plugin as any, plugin.config);
+                            saved = true;
+                            const plan = lanTransferSettingSavePlan(disposed, "postSave", false);
+                            if (plan.applyUi) {
+                                syncReceiveControls();
+                                showMessage(want ? "已开启同名覆盖：收到同名文件会直接覆盖已有文件" : "已关闭同名覆盖：同名文件自动改名为副本", 3000, "info");
+                            }
+                        } catch (err) {
+                            const plan = lanTransferSettingSavePlan(disposed, saved ? "postSave" : "preSave", true);
+                            if (plan.rollback) plugin.config.lanTempOverwrite = prevOverwrite;
+                            else if (plan.keepSaved) plugin.config.lanTempOverwrite = want;
+                            if (plan.showWarning) showMessage(`同名覆盖设置已保存，但更新面板失败：${(err as Error)?.message || err}`, 5000, "error");
+                            else if (plan.showError) showMessage(`保存同名覆盖设置失败：${(err as Error)?.message || err}`, 5000, "error");
+                        } finally {
+                            if (lanTransferSettingSavePlan(disposed, "postSave", false).resetDisabled) {
+                                overwriteEl.disabled = false;
+                                syncReceiveControls();
+                            }
+                        }
                     })();
                 }
             };
