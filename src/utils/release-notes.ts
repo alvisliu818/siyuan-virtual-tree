@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1059",
+        title: "定时全量重扫调度插件替换重建门控",
+        body: [
+            "自审问题：定时全量重扫调度 syncLanRescanSchedules 仅按间隔/根目录/忽略语法组成的 key 判断是否复用既有调度，未比较 plugin 实例；插件重载或宿主重建后同配置 key 相同会继续保留旧定时器闭包，旧闭包捕获旧 plugin 实例，到点仍用旧宿主调用 lanAutoTick 读写旧配置，新插件实例不会接管重扫；旧重扫在 await 返回后被替换或删除时，还会先写入旧调度时间戳并记录过期失败事件",
+            "实现：新增 lanRescanScheduleReusePlan 与 lanRescanScheduleReuse1059ForTest；RescanSchedule 记录所属 plugin，复用条件改为 key 相同且 plugin 同一实例，插件实例替换或配置变化时清理旧定时器并按新 plugin 重建调度，同时保留旧调度最近运行时间；runLanScheduledRescan 在 await lanAutoTick 成功或失败返回后先校验 rescanSchedules.get(taskId) === st，旧调度被替换后静默不写时间戳也不记录过期失败事件",
+            "行为：同插件同配置下重扫调度保持复用不复位倒计时；插件重载替换后新调度绑定当前 plugin 并按原间隔抖动续期；旧调度异步返回不再污染新调度或事件记录；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanRescanScheduleReuse1059ForTest 与对应 Hook（8 项：首次创建无旧定时器、同插件同配置复用且不清定时器、复用保留最近重扫时间、新插件实例清理旧定时器、新插件不得复用旧闭包并重建、配置变更重建、配置与插件同时变化重建、所有重建路径保留最近时间且不复用新建并存），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1058",
         title: "实时协作会话并发启动与替换门控",
         body: [

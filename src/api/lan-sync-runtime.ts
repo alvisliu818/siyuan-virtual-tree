@@ -911,6 +911,7 @@ function noteLanSyncTaskFailure(task: LanSyncTask, message: string): void {
 interface RescanSchedule {
     taskId: string;
     key: string;
+    plugin: PluginWithConfig;
     intervalSec: number;
     nextAt: number;
     lastAt: number;
@@ -918,6 +919,39 @@ interface RescanSchedule {
     timer: ReturnType<typeof setTimeout> | null;
 }
 const rescanSchedules = new Map<string, RescanSchedule>();
+
+/** 0.6.1059：定时全量重扫调度的所有者复用计划。任务间隔/根目录/忽略配置相同但插件实例已重载替换时不得复用旧闭包（旧定时器捕获旧 plugin 实例，会继续用旧宿主读写配置）；必须清掉旧定时器并按新 plugin 重建，同时把旧调度最近一次运行时间带到新调度。 */
+export interface LanRescanScheduleReusePlan {
+    reuse: boolean;
+    clearTimer: boolean;
+    create: boolean;
+    preserveLastAt: boolean;
+}
+export function lanRescanScheduleReusePlan(hasPrev: boolean, sameKey: boolean, samePlugin: boolean): LanRescanScheduleReusePlan {
+    if (hasPrev !== true) return {reuse: false, clearTimer: false, create: true, preserveLastAt: false};
+    if (sameKey === true && samePlugin === true) return {reuse: true, clearTimer: false, create: false, preserveLastAt: true};
+    return {reuse: false, clearTimer: true, create: true, preserveLastAt: true};
+}
+
+/** 测试用：0.6.1059 定时全量重扫调度在同配置新插件实例替换时的重建与旧定时器清理门控（8 项）。 */
+export function lanRescanScheduleReuse1059ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const fresh = lanRescanScheduleReusePlan(false, false, false);
+    const same = lanRescanScheduleReusePlan(true, true, true);
+    const newPlugin = lanRescanScheduleReusePlan(true, true, false);
+    const newKey = lanRescanScheduleReusePlan(true, false, true);
+    const both = lanRescanScheduleReusePlan(true, false, false);
+    const checks = [
+        {name: "首次安排定时重扫创建新调度且无旧定时器可清", pass: fresh.create === true && fresh.reuse === false && fresh.clearTimer === false && fresh.preserveLastAt === false},
+        {name: "同插件同配置复用既有调度且不清旧定时器不重复创建", pass: same.reuse === true && same.clearTimer === false && same.create === false && same.preserveLastAt === true},
+        {name: "同配置同插件复用调度保留最近一次重扫时间", pass: same.preserveLastAt === true},
+        {name: "同配置但插件实例已替换必须清理旧定时器", pass: newPlugin.clearTimer === true && newPlugin.reuse === false && newPlugin.create === true},
+        {name: "同配置但插件实例已替换不得复用旧闭包必须重建", pass: newPlugin.reuse === false && newPlugin.create === true && newPlugin.preserveLastAt === true},
+        {name: "配置变更即使同插件也清理旧定时器并重建调度", pass: newKey.clearTimer === true && newKey.create === true && newKey.reuse === false},
+        {name: "配置与插件同时变化清理旧定时器并重建调度", pass: both.clearTimer === true && both.create === true && both.reuse === false},
+        {name: "任何重建路径均保留旧最近运行时间且不会同时复用与新建", pass: newPlugin.preserveLastAt === true && newKey.preserveLastAt === true && both.preserveLastAt === true && fresh.reuse !== fresh.create && newPlugin.reuse !== newPlugin.create},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
 
 export function resolveLanRescanIntervalSec(task: Pick<LanSyncTask, "rescanIntervalSec"> | null | undefined): number {
     const raw = Number(task?.rescanIntervalSec);
@@ -948,15 +982,17 @@ function syncLanRescanSchedules(plugin: PluginWithConfig): void {
         keep.add(task.id);
         const key = rescanScheduleKey(plugin, task);
         const prev = rescanSchedules.get(task.id);
-        if (prev && prev.key === key) continue;
+        const reusePlan = lanRescanScheduleReusePlan(!!prev, !!prev && prev.key === key, !!prev && prev.plugin === plugin);
+        if (reusePlan.reuse) continue;
         if (prev?.timer) clearTimeout(prev.timer);
         const delay = resolveLanRescanJitterMs(intervalSec);
         const st: RescanSchedule = {
             taskId: task.id,
             key,
+            plugin,
             intervalSec,
             nextAt: Date.now() + delay,
-            lastAt: prev?.lastAt || 0,
+            lastAt: reusePlan.preserveLastAt ? (prev?.lastAt || 0) : 0,
             timer: null,
         };
         st.timer = setTimeout(() => { void runLanScheduledRescan(plugin, task.id); }, delay);
@@ -1000,9 +1036,11 @@ async function runLanScheduledRescan(plugin: PluginWithConfig, taskId: string): 
             detail: `间隔 ${st.intervalSec} 秒（RescanIntervalS，实际间隔按 75%~125% 随机抖动）`,
         });
         const attempted = await lanAutoTick(plugin, {onlyTaskId: taskId, rescanTaskId: taskId});
+        if (rescanSchedules.get(taskId) !== st) return;
         if (attempted.includes(taskId)) st.lastAt = Date.now();
         else st.lastSkipAt = Date.now();
     } catch (e) {
+        if (rescanSchedules.get(taskId) !== st) return;
         const msg = String((e as Error)?.message || e);
         st.lastSkipAt = Date.now();
         recordLanSyncEvent({source: "client", kind: "error", taskId, taskName: task.name || task.id, message: "定时全量重扫失败", detail: msg});
