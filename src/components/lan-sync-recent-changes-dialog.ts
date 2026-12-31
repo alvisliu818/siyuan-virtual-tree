@@ -30,6 +30,33 @@ function taskLabelOf(change: LanRecentChange): string {
     return change.taskName || change.taskId || "任务";
 }
 
+/** 0.6.1000：最近变更清空确认执行计划；弹窗销毁或脱离文档后不执行数据清空、不写回界面也不提示。 */
+export function lanRecentClearExecutionPlan(alive: boolean, connected: boolean): {clearData: boolean; applyUi: boolean; toast: boolean} {
+    const live = lanRecentUiApplies(alive, connected);
+    return {clearData: live, applyUi: live, toast: live};
+}
+
+/** 测试用：0.6.1000 最近变更清空确认在弹窗关闭或脱离后不执行数据清空（8 项）。 */
+export function lanRecentClearExecution1000ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const live = lanRecentClearExecutionPlan(true, true);
+    const closed = lanRecentClearExecutionPlan(false, true);
+    const detached = lanRecentClearExecutionPlan(true, false);
+    const closedDetached = lanRecentClearExecutionPlan(false, false);
+    const legacyAlive = lanRecentClearAfterAction(true, true);
+    const legacyClosed = lanRecentClearAfterAction(false, true);
+    const checks = [
+        {name: "最近变更清空存活且挂载允许清空数据", pass: live.clearData === true},
+        {name: "最近变更清空存活且挂载允许写回界面并提示", pass: live.applyUi === true && live.toast === true},
+        {name: "最近变更弹窗关闭后不执行清空数据", pass: closed.clearData === false && closed.applyUi === false && closed.toast === false},
+        {name: "最近变更弹窗脱离文档后不执行清空数据", pass: detached.clearData === false && detached.applyUi === false && detached.toast === false},
+        {name: "最近变更弹窗关闭且脱离后不执行清空数据", pass: closedDetached.clearData === false && closedDetached.applyUi === false && closedDetached.toast === false},
+        {name: "最近变更清空计划与界面写回门控保持一致", pass: live.applyUi === legacyAlive.applyUi && live.toast === legacyAlive.toast && closed.applyUi === legacyClosed.applyUi && closed.toast === legacyClosed.toast},
+        {name: "最近变更关闭后清空确认无数据副作用且静默", pass: closed.clearData === false && closed.applyUi === false && closed.toast === false},
+        {name: "最近变更脱离后清空确认无数据副作用且静默", pass: detached.clearData === false && detached.applyUi === false && detached.toast === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.957：最近变更弹窗存活且已挂载时允许渲染或事件调度。 */
 export function lanRecentUiApplies(alive: boolean, connected: boolean): boolean {
     return alive === true && connected === true;
@@ -251,13 +278,16 @@ export function openLanSyncRecentChangesDialog(plugin?: any): Dialog {
     });
     q("#syfe-lanrecent-clear").addEventListener("click", () => {
         confirm("清空最近变更", "清空最近变更记录？（只清空列表，不会删除任何文件）", () => {
+            const connected = !!dialog.element?.isConnected;
+            const execution = lanRecentClearExecutionPlan(alive(), connected);
+            if (!execution.clearData) return;
             clearLanRecentChanges();
-            const action = lanRecentClearAfterAction(alive(), !!dialog.element?.isConnected);
+            const action = lanRecentClearAfterAction(alive(), connected);
             if (!action.applyUi) return;
             all = [];
             renderTaskOptions();
             render();
-            if (action.toast) showMessage("最近变更已清空", 2500, "info");
+            if (execution.toast && action.toast) showMessage("最近变更已清空", 2500, "info");
         }, () => {});
     });
     q("#syfe-lanrecent-close").addEventListener("click", () => dialog.destroy());

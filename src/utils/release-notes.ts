@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1000",
+        title: "最近变更清空确认执行门控与持久记录保护",
+        body: [
+            "自审问题：最近变更弹窗的清空确认回调先无条件执行 clearLanRecentChanges，再由旧存活门控拦截界面写回，弹窗关闭或脱离文档后的陈旧确认仍会清空持久记录并向其他窗口广播",
+            "实现：新增 lanRecentClearExecutionPlan 与 lanRecentClearExecution1000ForTest；清空确认先按弹窗存活且已挂载判断 clearData，关闭或脱离文档后直接返回不清空不写界面不提示，存活且挂载时保持清空记录、清空本地列表并提示已清空",
+            "行为：既有清空确认文案、清空后刷新任务下拉与列表并提示最近变更已清空的行为保持，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanRecentClearExecution1000ForTest 与对应 Hook（8 项：最近变更清空存活且挂载允许清空数据、最近变更清空存活且挂载允许写回界面并提示、最近变更弹窗关闭后不执行清空数据、最近变更弹窗脱离文档后不执行清空数据、最近变更弹窗关闭且脱离后不执行清空数据、最近变更清空计划与界面写回门控保持一致、最近变更关闭后清空确认无数据副作用且静默、最近变更脱离后清空确认无数据副作用且静默），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.999",
         title: "历史版本确认操作存活门控与异步状态保护",
         body: [

@@ -440,7 +440,7 @@ import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downl
 import {lanRootsDialogLifecycle0954ForTest, openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
 import {lanIgnoresDialogLifecycle0955ForTest} from "./components/lan-sync-ignores-dialog";
 import {lanNeedDialogLifecycle0956ForTest} from "./components/lan-sync-need-dialog";
-import {lanRecentDialogLifecycle0957ForTest} from "./components/lan-sync-recent-changes-dialog";
+import {lanRecentDialogLifecycle0957ForTest, lanRecentClearExecution1000ForTest} from "./components/lan-sync-recent-changes-dialog";
 import {lanFolderStatusDialogLifecycle0958ForTest} from "./components/lan-sync-folder-status-dialog";
 import {lanFailedDialogLifecycle0959ForTest} from "./components/lan-sync-failed-dialog";
 import {lanHistoryDialogLifecycle0949ForTest, openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
@@ -16293,6 +16293,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.974 主临时传送弹窗设置保存防重与失败回滚。 */
     async lanTempMainSettingSave0974ForTestHook(): Promise<any> {
         const h = lanTempMainSettingSave0974ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1000 最近变更清空确认在弹窗关闭或脱离后不执行数据清空。 */
+    async lanRecentClearExecution1000ForTestHook(): Promise<any> {
+        const h = lanRecentClearExecution1000ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
