@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.993",
+        title: "侧栏接受临时传输防重、异常兜底与销毁静默",
+        body: [
+            "自审问题：侧栏局域网收发面板临时传输卡的接受按钮异步调用无防重、无异常捕获，同一会话连续点击会并发进入接受流程，接受过程中抛出异常会成为未处理拒绝，面板销毁后仍会刷新列表或提示错误",
+            "实现：新增 lanTransferAcceptPlan 与 lanTransferAccept0993ForTest；按会话 ID 记录 acceptingIds 防重，忙碌时提示正在接收该传输且不重复执行，成果区分正常接受、失败视图和异常三种结果，失败与异常仅存活提示错误并刷新，正常接受仅存活刷新，面板销毁后静默不刷新不重置忙碌",
+            "行为：既有接受成功后的列表刷新、失败视图提示接收目录创建失败原因和接收完成后打开提示行为保持不变，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTransferAccept0993ForTest 与对应 Hook（8 项：存活正常接受允许执行并刷新重置忙碌、存活失败结果允许执行提示错误并刷新、存活异常结果允许执行提示错误并刷新、忙碌时提示稍候且不重复执行、忙碌时提示不刷新不重置忙碌、面板销毁后正常接受静默、面板销毁后失败与异常静默、存活正常接受不提示提示或错误），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.992",
         title: "侧栏选择路径防重、降级异常兜底与销毁静默",
         body: [

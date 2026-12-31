@@ -196,6 +196,36 @@ export function lanTransferSettingSave0988ForTest(): {ok: boolean; checks: Array
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.993 侧栏接受临时传输结果计划：面板销毁后静默；同一会话忙碌时提示稍候且不重复执行不刷新；存活正常接受刷新并重置忙碌且不提示；失败视图或异常提示错误并刷新。 */
+export function lanTransferAcceptPlan(disposed: boolean, busy: boolean, outcome: "ok" | "failed" | "error"): {proceed: boolean; showInfo: boolean; showError: boolean; refreshUi: boolean; resetBusy: boolean} {
+    if (disposed === true) return {proceed: false, showInfo: false, showError: false, refreshUi: false, resetBusy: false};
+    if (busy === true) return {proceed: false, showInfo: true, showError: false, refreshUi: false, resetBusy: false};
+    if (outcome === "ok") return {proceed: true, showInfo: false, showError: false, refreshUi: true, resetBusy: true};
+    return {proceed: true, showInfo: false, showError: true, refreshUi: true, resetBusy: true};
+}
+
+/** 测试用：0.6.993 侧栏接受临时传输成功/失败/异常/忙碌防重与销毁静默（8 项）。 */
+export function lanTransferAccept0993ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const okPlan = lanTransferAcceptPlan(false, false, "ok");
+    const failedPlan = lanTransferAcceptPlan(false, false, "failed");
+    const errorPlan = lanTransferAcceptPlan(false, false, "error");
+    const busyPlan = lanTransferAcceptPlan(false, true, "ok");
+    const disposedOk = lanTransferAcceptPlan(true, false, "ok");
+    const disposedFail = lanTransferAcceptPlan(true, false, "failed");
+    const disposedError = lanTransferAcceptPlan(true, false, "error");
+    const checks = [
+        {name: "存活正常接受允许执行并刷新重置忙碌", pass: okPlan.proceed === true && okPlan.refreshUi === true && okPlan.resetBusy === true && okPlan.showError === false && okPlan.showInfo === false},
+        {name: "存活失败结果允许执行提示错误并刷新", pass: failedPlan.proceed === true && failedPlan.showError === true && failedPlan.refreshUi === true && failedPlan.resetBusy === true && failedPlan.showInfo === false},
+        {name: "存活异常结果允许执行提示错误并刷新", pass: errorPlan.proceed === true && errorPlan.showError === true && errorPlan.refreshUi === true && errorPlan.resetBusy === true && errorPlan.showInfo === false},
+        {name: "忙碌时提示稍候且不重复执行", pass: busyPlan.proceed === false && busyPlan.showInfo === true && busyPlan.showError === false},
+        {name: "忙碌时提示不刷新不重置忙碌", pass: busyPlan.refreshUi === false && busyPlan.resetBusy === false && busyPlan.showError === false},
+        {name: "面板销毁后正常接受静默", pass: disposedOk.proceed === false && disposedOk.showInfo === false && disposedOk.showError === false && disposedOk.refreshUi === false && disposedOk.resetBusy === false},
+        {name: "面板销毁后失败与异常静默", pass: disposedFail.proceed === false && disposedFail.showError === false && disposedError.proceed === false && disposedError.showError === false && disposedError.refreshUi === false},
+        {name: "存活正常接受不提示提示或错误", pass: okPlan.showInfo === false && okPlan.showError === false && disposedError.resetBusy === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.992 侧栏选择路径添加结果计划：面板销毁后不允许添加且静默；选择取消不提示；选择失败只提示错误；添加阶段失败提示警告；选择成功且有路径才允许继续添加。 */
 export function lanTransferPickPathsPlan(disposed: boolean, phase: "pick" | "add", failed: boolean, pickedCount: number): {applyUi: boolean; allowAdd: boolean; showError: boolean; showWarning: boolean; resetBusy: boolean} {
     if (disposed === true) return {applyUi: false, allowAdd: false, showError: false, showWarning: false, resetBusy: false};
@@ -843,6 +873,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             let addPathsChain: Promise<void> = Promise.resolve();
             let saveDirBusy = false;
             const removingSourceIds = new Set<string>();
+            const acceptingIds = new Set<string>();
             let pickingPaths = false;
             const addPathsCore = async (paths: string[], skipped = 0): Promise<{added: number; lastErr: string}> => {
                 let added = 0;
@@ -1160,10 +1191,33 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
 
                 const acceptEl = target.closest("[data-tf-accept]") as HTMLElement | null;
                 if (acceptEl) {
+                    const id = String(acceptEl.dataset.tfAccept || "");
+                    if (!id) return;
+                    const gate = lanTransferAcceptPlan(disposed, acceptingIds.has(id), "ok");
+                    if (!gate.proceed) {
+                        if (gate.showInfo) showMessage("正在接收该传输，请稍候", 2000, "info");
+                        return;
+                    }
+                    acceptingIds.add(id);
                     void (async () => {
-                        const view = await acceptLanTempTransferAsync(plugin as any, String(acceptEl.dataset.tfAccept || ""));
-                        if (view?.status === "failed") showMessage(view.error || "创建接收目录失败", 5000, "error");
-                        renderTransfers(true);
+                        let outcome: "ok" | "failed" | "error" = "ok";
+                        let view: any = null;
+                        let errMsg = "";
+                        try {
+                            view = await acceptLanTempTransferAsync(plugin as any, id);
+                            if (view?.status === "failed") outcome = "failed";
+                        } catch (e) {
+                            outcome = "error";
+                            errMsg = (e as Error)?.message || String(e);
+                        } finally {
+                            acceptingIds.delete(id);
+                        }
+                        const plan = lanTransferAcceptPlan(disposed, false, outcome);
+                        if (plan.refreshUi) renderTransfers(true);
+                        if (plan.showError) {
+                            if (outcome === "failed") showMessage(view?.error || "创建接收目录失败", 5000, "error");
+                            else showMessage(`接受传输失败：${errMsg}`, 5000, "error");
+                        }
                     })();
                     return;
                 }
