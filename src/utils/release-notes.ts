@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.995",
+        title: "侧栏发送临时文件结果门控与销毁静默",
+        body: [
+            "自审问题：侧栏局域网收发面板发送临时文件的 doSend 在异步发送完成或失败后直接写进度并弹提示，面板销毁后仍会更新已卸载节点与弹出成功或失败消息，收尾再次渲染进度",
+            "实现：新增 lanTransferSendPlan 与 lanTransferSend0995ForTest；发送前忙碌、无路径、无目标门控仅在存活时提示信息，发送成功与失败仅在存活时写进度并分别只提示成功或错误，发送记录落盘与选中清理保持，面板销毁后结果静默且收尾不渲染",
+            "行为：正常发送成功提示与完成进度、失败原因提示、发送中防重提示及发送完成后扫描刷新保持，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTransferSend0995ForTest 与对应 Hook（8 项：存活忙碌阻止发送并提示稍候、存活无路径阻止发送并提示、存活无目标阻止发送并提示、存活发送成功应用界面提示成功、存活发送失败应用界面只提示错误、面板销毁后成功结果不提示不应用界面、面板销毁后失败结果不提示不应用界面、面板销毁后阻止发送且不提示），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.994",
         title: "侧栏打开接收目录失败提示、防重与销毁静默",
         body: [

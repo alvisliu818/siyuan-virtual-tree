@@ -196,6 +196,37 @@ export function lanTransferSettingSave0988ForTest(): {ok: boolean; checks: Array
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.995 侧栏发送临时文件结果计划：面板销毁后阻止发送且不提示不写界面；忙碌/无路径/无目标仅提示信息不执行；成功与失败结果仅存活应用界面并只弹出对应提示，发送记录落盘不受影响。 */
+export function lanTransferSendPlan(disposed: boolean, phase: "busy" | "noPaths" | "noTarget" | "ok" | "error"): {proceed: boolean; applyUi: boolean; showInfo: boolean; showSuccess: boolean; showError: boolean} {
+    if (disposed === true) return {proceed: false, applyUi: false, showInfo: false, showSuccess: false, showError: false};
+    if (phase === "busy" || phase === "noPaths" || phase === "noTarget") return {proceed: false, applyUi: false, showInfo: true, showSuccess: false, showError: false};
+    if (phase === "ok") return {proceed: true, applyUi: true, showInfo: false, showSuccess: true, showError: false};
+    return {proceed: true, applyUi: true, showInfo: false, showSuccess: false, showError: true};
+}
+
+/** 测试用：0.6.995 侧栏发送临时文件门控与成功/失败结果及销毁静默（8 项）。 */
+export function lanTransferSend0995ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const busy = lanTransferSendPlan(false, "busy");
+    const noPaths = lanTransferSendPlan(false, "noPaths");
+    const noTarget = lanTransferSendPlan(false, "noTarget");
+    const ok = lanTransferSendPlan(false, "ok");
+    const error = lanTransferSendPlan(false, "error");
+    const dOk = lanTransferSendPlan(true, "ok");
+    const dError = lanTransferSendPlan(true, "error");
+    const dBusy = lanTransferSendPlan(true, "busy");
+    const checks = [
+        {name: "存活忙碌阻止发送并提示稍候", pass: busy.proceed === false && busy.applyUi === false && busy.showInfo === true && busy.showSuccess === false && busy.showError === false},
+        {name: "存活无路径阻止发送并提示", pass: noPaths.proceed === false && noPaths.applyUi === false && noPaths.showInfo === true && noPaths.showSuccess === false && noPaths.showError === false},
+        {name: "存活无目标阻止发送并提示", pass: noTarget.proceed === false && noTarget.applyUi === false && noTarget.showInfo === true && noTarget.showSuccess === false && noTarget.showError === false},
+        {name: "存活发送成功应用界面提示成功", pass: ok.proceed === true && ok.applyUi === true && ok.showSuccess === true && ok.showError === false && ok.showInfo === false},
+        {name: "存活发送失败应用界面只提示错误", pass: error.proceed === true && error.applyUi === true && error.showError === true && error.showSuccess === false && error.showInfo === false},
+        {name: "面板销毁后成功结果不提示不应用界面", pass: dOk.proceed === false && dOk.applyUi === false && dOk.showSuccess === false && dOk.showError === false && dOk.showInfo === false},
+        {name: "面板销毁后失败结果不提示不应用界面", pass: dError.proceed === false && dError.applyUi === false && dError.showError === false && dError.showSuccess === false && dError.showInfo === false},
+        {name: "面板销毁后阻止发送且不提示", pass: dBusy.proceed === false && dBusy.applyUi === false && dBusy.showInfo === false && dBusy.showSuccess === false && dBusy.showError === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.994 侧栏打开接收目录结果计划：面板销毁后静默；同一传输打开中提示稍候且不重复执行不重置忙碌；存活成功不提示错误；失败或异常仅存活提示错误并重置忙碌。 */
 export function lanTransferOpenFolderPlan(disposed: boolean, busy: boolean, outcome: "ok" | "failed" | "error"): {proceed: boolean; showInfo: boolean; showError: boolean; resetBusy: boolean} {
     if (disposed === true) return {proceed: false, showInfo: false, showError: false, resetBusy: false};
@@ -967,16 +998,16 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
 
             const doSend = async (paths: string[]): Promise<void> => {
                 if (sending) {
-                    showMessage("正在发送中，请稍候", 2500, "info");
+                    if (lanTransferSendPlan(disposed, "busy").showInfo) showMessage("正在发送中，请稍候", 2500, "info");
                     return;
                 }
                 if (!paths.length) {
-                    showMessage("请先选择要发送的文件或添加来源", 3000, "info");
+                    if (lanTransferSendPlan(disposed, "noPaths").showInfo) showMessage("请先选择要发送的文件或添加来源", 3000, "info");
                     return;
                 }
                 const target = currentTarget();
                 if (!target) {
-                    showMessage("请先选择附近开启临时接收的设备，或粘贴对方连接码并点「连接」", 4000, "info");
+                    if (lanTransferSendPlan(disposed, "noTarget").showInfo) showMessage("请先选择附近开启临时接收的设备，或粘贴对方连接码并点「连接」", 4000, "info");
                     return;
                 }
                 // 发送前把当前选择落盘（覆盖默认选中第一个设备、从未手动改过下拉的情况）
@@ -1014,15 +1045,23 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                     });
                     for (const p of sentPaths) selected.delete(p);
                     await saveLanTransferState(plugin, state);
-                    progressText = `发送完成：${res.sentFiles.length} 个文件（${formatLanTransferSize(res.totalBytes)}）→ ${target.name}`;
-                    showMessage(`已发送 ${res.sentFiles.length} 个文件给 ${target.name}`, 3500, "info");
+                    const okPlan = lanTransferSendPlan(disposed, "ok");
+                    if (okPlan.applyUi) {
+                        progressText = `发送完成：${res.sentFiles.length} 个文件（${formatLanTransferSize(res.totalBytes)}）→ ${target.name}`;
+                        renderProgress();
+                    }
+                    if (okPlan.showSuccess) showMessage(`已发送 ${res.sentFiles.length} 个文件给 ${target.name}`, 3500, "info");
                 } catch (e) {
                     lastError = (e as Error)?.message || String(e);
-                    progressText = `发送失败：${lastError}`;
-                    showMessage(`发送失败：${lastError}`, 5000, "error");
+                    const errPlan = lanTransferSendPlan(disposed, "error");
+                    if (errPlan.applyUi) {
+                        progressText = `发送失败：${lastError}`;
+                        renderProgress();
+                    }
+                    if (errPlan.showError) showMessage(`发送失败：${lastError}`, 5000, "error");
                 } finally {
                     sending = false;
-                    renderProgress();
+                    if (!disposed) renderProgress();
                     await scanAndRender(true);
                     if (disposed) return;
                     updateSelectedUi();
