@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1018",
+        title: "状态栏同步刷新销毁后门控",
+        body: [
+            "自审问题：底部状态栏局域网同步在刷新请求进行中销毁或重建时，旧 refresh 在 daemon 运行态与同步历史返回后仍继续计算并写回界面/悬浮弹窗，finally 还会无条件复位 refreshing，可能干扰已重新初始化的新状态栏实例",
+            "实现：新增刷新代次 refreshEpoch 与 lanSyncStatusRefreshLifecyclePlan、lanSyncStatusRefreshLifecycle1018ForTest；disposeLanSyncStatus 递增代次令在途刷新失效，refresh 在每个 await 返回后、无任务隐藏分支、应用界面之前及 finally 复位前按生命周期计划门控，销毁后不再处理结果、不写回界面弹窗、不复位新实例的刷新标志",
+            "行为：状态栏存活时保持原有每 5 秒刷新、状态事件触发刷新、后台运行态/历史状态聚合与悬浮弹窗展示逻辑，未知阶段一律拒绝且不中断循环，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanSyncStatusRefreshLifecycle1018ForTest 与对应 Hook（8 项：状态栏同步刷新存活时允许继续拉取历史、状态栏同步刷新销毁后拉取返回立即中止、状态栏同步刷新存活时允许应用界面与弹窗、状态栏同步刷新销毁后不应用界面不写回、状态栏同步刷新存活时允许处理无任务隐藏状态、状态栏同步刷新销毁后无任务分支不隐藏不渲染、状态栏同步刷新存活时才允许复位刷新中标志、状态栏同步刷新未知阶段一律拒绝且不中断循环），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1017",
         title: "同步侧栏异步操作销毁后门控",
         body: [

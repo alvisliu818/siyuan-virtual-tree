@@ -765,7 +765,7 @@ import {buildLanQrPayloadWithPin, decodeLanQrFromImageData, decodeLanQrImageData
 import {buildLanDiscoveryFavoritePrefill, formatLanDeviceDiscoveryLogs, lanDiscoveryDialogLifecycle0948ForTest, readLanDeviceDiscoveryDialogSnapshot} from "./components/lan-device-discovery-dialog";
 import {buildLanFingerprintVerification, lanVerifyIdentity0609ForTest} from "./api/lan-sync-verify";
 import {initOdMobileStatus, disposeOdMobileStatus} from "./components/od-mobile-status";
-import {initLanSyncStatus, disposeLanSyncStatus, lanSyncStatusLocalDiff0602ForTest} from "./components/lan-sync-status";
+import {initLanSyncStatus, disposeLanSyncStatus, lanSyncStatusLocalDiff0602ForTest, lanSyncStatusRefreshLifecycle1018ForTest} from "./components/lan-sync-status";
 import {
     initSaveStatus,
     disposeSaveStatus,
@@ -16295,6 +16295,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.974 主临时传送弹窗设置保存防重与失败回滚。 */
     async lanTempMainSettingSave0974ForTestHook(): Promise<any> {
         const h = lanTempMainSettingSave0974ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1018 状态栏局域网同步刷新在销毁/重建后不处理结果、不应用界面且不复位新实例刷新标志。 */
+    async lanSyncStatusRefreshLifecycle1018ForTestHook(): Promise<any> {
+        const h = lanSyncStatusRefreshLifecycle1018ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

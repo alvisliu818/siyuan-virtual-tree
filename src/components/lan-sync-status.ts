@@ -30,6 +30,40 @@ let timer: ReturnType<typeof setInterval> | null = null;
 let stateHandler: (() => void) | null = null;
 let refreshing = false;
 let pop: StatusPopoverHandle | null = null;
+let refreshEpoch = 0;
+
+/** 0.6.1018：状态栏局域网同步刷新生命周期计划。销毁或重建后旧刷新失效，不再处理结果、写回界面或复位新实例状态。 */
+export function lanSyncStatusRefreshLifecyclePlan(destroyed: boolean, phase: string): {proceed: boolean; applyUi: boolean; clearRefreshing: boolean; breakLoop: boolean} {
+    if (destroyed === true) return {proceed: false, applyUi: false, clearRefreshing: false, breakLoop: true};
+    if (phase === "after-daemon" || phase === "after-history") return {proceed: true, applyUi: true, clearRefreshing: false, breakLoop: false};
+    if (phase === "before-apply" || phase === "no-task") return {proceed: true, applyUi: true, clearRefreshing: false, breakLoop: false};
+    if (phase === "finally") return {proceed: true, applyUi: false, clearRefreshing: true, breakLoop: false};
+    return {proceed: false, applyUi: false, clearRefreshing: false, breakLoop: false};
+}
+
+/** 测试用：0.6.1018 状态栏局域网同步刷新销毁后门控（8 项）。 */
+export function lanSyncStatusRefreshLifecycle1018ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const aliveDaemon = lanSyncStatusRefreshLifecyclePlan(false, "after-daemon");
+    const deadDaemon = lanSyncStatusRefreshLifecyclePlan(true, "after-daemon");
+    const aliveApply = lanSyncStatusRefreshLifecyclePlan(false, "before-apply");
+    const deadApply = lanSyncStatusRefreshLifecyclePlan(true, "before-apply");
+    const aliveNoTask = lanSyncStatusRefreshLifecyclePlan(false, "no-task");
+    const deadNoTask = lanSyncStatusRefreshLifecyclePlan(true, "no-task");
+    const aliveFinally = lanSyncStatusRefreshLifecyclePlan(false, "finally");
+    const deadFinally = lanSyncStatusRefreshLifecyclePlan(true, "finally");
+    const unknown = lanSyncStatusRefreshLifecyclePlan(false, "unknown");
+    const checks = [
+        {name: "状态栏同步刷新存活时允许继续拉取历史", pass: aliveDaemon.proceed === true && aliveDaemon.breakLoop === false},
+        {name: "状态栏同步刷新销毁后拉取返回立即中止", pass: deadDaemon.proceed === false && deadDaemon.applyUi === false && deadDaemon.breakLoop === true},
+        {name: "状态栏同步刷新存活时允许应用界面与弹窗", pass: aliveApply.proceed === true && aliveApply.applyUi === true},
+        {name: "状态栏同步刷新销毁后不应用界面不写回", pass: deadApply.proceed === false && deadApply.applyUi === false && deadApply.breakLoop === true},
+        {name: "状态栏同步刷新存活时允许处理无任务隐藏状态", pass: aliveNoTask.proceed === true && aliveNoTask.applyUi === true},
+        {name: "状态栏同步刷新销毁后无任务分支不隐藏不渲染", pass: deadNoTask.proceed === false && deadNoTask.applyUi === false && deadNoTask.breakLoop === true},
+        {name: "状态栏同步刷新存活时才允许复位刷新中标志", pass: aliveFinally.clearRefreshing === true && deadFinally.clearRefreshing === false},
+        {name: "状态栏同步刷新未知阶段一律拒绝且不中断循环", pass: unknown.proceed === false && unknown.applyUi === false && unknown.clearRefreshing === false && unknown.breakLoop === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
 
 const POP_TONE: Record<StatusTone, StatusPopTone> = {
     running: "info",
@@ -156,9 +190,12 @@ function applyView(views: TaskView[], extraLines: string[]): void {
 async function refresh(plugin: any): Promise<void> {
     if (!item || refreshing) return;
     refreshing = true;
+    const epoch = refreshEpoch;
+    const stale = (): boolean => epoch !== refreshEpoch || !item;
     try {
         const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
         if (!tasks.length) {
+            if (!lanSyncStatusRefreshLifecyclePlan(stale(), "no-task").applyUi) return;
             item.hidden = true;
             pop?.hide();
             renderPop([], [], {tone: "idle", text: "局域网待同步"});
@@ -172,11 +209,12 @@ async function refresh(plugin: any): Promise<void> {
         await Promise.all(tasks.map(async t => {
             try {
                 const dr = await fetchLanDaemonRun(plugin, t.id);
-                if (dr) daemon[t.id] = dr;
+                if (dr && lanSyncStatusRefreshLifecyclePlan(stale(), "after-daemon").proceed) daemon[t.id] = dr;
             } catch {
                 // 后台进程不可用时退回本地状态/历史
             }
         }));
+        if (!lanSyncStatusRefreshLifecyclePlan(stale(), "after-daemon").proceed) return;
 
         // 最近一条同步历史:重启后本地状态残留错误时仍能回显成功结果
         const latest: Record<string, LanSyncRunRecord> = {};
@@ -188,6 +226,7 @@ async function refresh(plugin: any): Promise<void> {
         } catch {
             // 读不到历史就只用运行态
         }
+        if (!lanSyncStatusRefreshLifecyclePlan(stale(), "after-history").proceed) return;
 
         const views: TaskView[] = tasks.map(t => {
             const st = states[t.id];
@@ -338,9 +377,10 @@ async function refresh(plugin: any): Promise<void> {
             };
         });
 
+        if (!lanSyncStatusRefreshLifecyclePlan(stale(), "before-apply").applyUi) return;
         applyView(views, []);
     } finally {
-        refreshing = false;
+        if (lanSyncStatusRefreshLifecyclePlan(stale(), "finally").clearRefreshing) refreshing = false;
     }
 }
 
@@ -445,6 +485,8 @@ export function lanSyncStatusLocalDiff0602ForTest(): any {
 }
 
 export function disposeLanSyncStatus(): void {
+    // 0.6.1018：递增刷新代次，令在途 refresh 在下一检查点直接失效；不触碰可能已被新实例占用的 DOM。
+    refreshEpoch += 1;
     if (timer) {
         clearInterval(timer);
         timer = null;
