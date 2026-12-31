@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1032",
+        title: "局域网收发侧栏扫描收尾与发送进度销毁门控",
+        body: [
+            "自审问题：局域网收发侧栏面板在扫描发送来源期间关闭或销毁时，扫描收尾仍恢复取消按钮、改写已脱离文档的进度提示并重绘汇总；发送进行中面板销毁后，进度回调仍持续写入进度文本并刷新界面，发送收尾仍无门控地重绘并触发新一轮扫描",
+            "实现：新增 lanTransferDockProgressLifecyclePlan 与 lanTransferDockProgressLifecycle1032ForTest；扫描启动、扫描进度、扫描结果返回、取消与失败收尾、扫描收尾统一按面板存活门控按钮恢复、进度提示、汇总重绘与状态写回，发送进度回调与发送收尾按面板存活门控进度重绘、重新扫描与选中态刷新",
+            "行为：面板存活时保持原有扫描进度、取消扫描、扫描完成刷新与发送进度/完成收尾行为；面板销毁后在途进度不再写界面，扫描取消/失败/收尾不恢复按钮、不写进度提示、不重绘，发送进度与发送收尾不重绘、不再触发扫描、不刷新选中态，发送数据记录与落盘保持原有语义；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTransferDockProgressLifecycle1032ForTest 与对应 Hook（8 项：存活扫描启动允许并收起取消按钮、销毁后扫描启动拒绝、扫描进度与结果仅存活写回、销毁后取消与失败收尾不写不重绘、扫描收尾仅存活恢复按钮提示、发送进度仅存活写回、发送收尾仅存活重绘并刷新选中态、未知阶段一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1031",
         title: "同步侧栏切换连接方式保存销毁与竞态门控",
         body: [

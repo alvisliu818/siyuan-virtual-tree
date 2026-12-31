@@ -421,6 +421,54 @@ export function lanTransferAddPathsLifecycle1014ForTest(): {ok: boolean; checks:
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.1032：侧栏局域网收发扫描与发送进度写回生命周期计划。
+ * 面板销毁后扫描启动、进度、结果返回、取消/失败收尾、发送进度与发送收尾一律不再写回已脱离界面的进度/按钮/重绘。 */
+export type LanTransferProgressStage = "scan-start" | "scan-progress" | "scan-after" | "scan-abort" | "scan-error" | "scan-finish" | "send-progress" | "send-finish";
+export function lanTransferDockProgressLifecyclePlan(disposed: boolean, stage: LanTransferProgressStage): {proceed: boolean; updateUi: boolean; renderSummary: boolean; resetScanUi: boolean} {
+    if (disposed === true) return {proceed: false, updateUi: false, renderSummary: false, resetScanUi: false};
+    if (stage === "scan-start") return {proceed: true, updateUi: true, renderSummary: false, resetScanUi: true};
+    if (stage === "scan-progress") return {proceed: true, updateUi: true, renderSummary: false, resetScanUi: false};
+    if (stage === "scan-after") return {proceed: true, updateUi: true, renderSummary: false, resetScanUi: false};
+    if (stage === "scan-abort" || stage === "scan-error") return {proceed: true, updateUi: true, renderSummary: true, resetScanUi: false};
+    if (stage === "scan-finish") return {proceed: true, updateUi: true, renderSummary: false, resetScanUi: true};
+    if (stage === "send-progress") return {proceed: true, updateUi: true, renderSummary: false, resetScanUi: false};
+    if (stage === "send-finish") return {proceed: true, updateUi: true, renderSummary: false, resetScanUi: false};
+    return {proceed: false, updateUi: false, renderSummary: false, resetScanUi: false};
+}
+
+/** 测试用：0.6.1032 侧栏局域网收发扫描收尾与发送进度在面板销毁后不写界面、不重绘（8 项）。 */
+export function lanTransferDockProgressLifecycle1032ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const aliveStart = lanTransferDockProgressLifecyclePlan(false, "scan-start");
+    const deadStart = lanTransferDockProgressLifecyclePlan(true, "scan-start");
+    const aliveProgress = lanTransferDockProgressLifecyclePlan(false, "scan-progress");
+    const aliveAfter = lanTransferDockProgressLifecyclePlan(false, "scan-after");
+    const deadProgress = lanTransferDockProgressLifecyclePlan(true, "scan-progress");
+    const deadAfter = lanTransferDockProgressLifecyclePlan(true, "scan-after");
+    const aliveAbort = lanTransferDockProgressLifecyclePlan(false, "scan-abort");
+    const aliveError = lanTransferDockProgressLifecyclePlan(false, "scan-error");
+    const deadAbort = lanTransferDockProgressLifecyclePlan(true, "scan-abort");
+    const deadError = lanTransferDockProgressLifecyclePlan(true, "scan-error");
+    const aliveFinish = lanTransferDockProgressLifecyclePlan(false, "scan-finish");
+    const deadFinish = lanTransferDockProgressLifecyclePlan(true, "scan-finish");
+    const aliveSend = lanTransferDockProgressLifecyclePlan(false, "send-progress");
+    const deadSend = lanTransferDockProgressLifecyclePlan(true, "send-progress");
+    const aliveSendDone = lanTransferDockProgressLifecyclePlan(false, "send-finish");
+    const deadSendDone = lanTransferDockProgressLifecyclePlan(true, "send-finish");
+    const unknownAlive = lanTransferDockProgressLifecyclePlan(false, "unknown" as LanTransferProgressStage);
+    const unknownDead = lanTransferDockProgressLifecyclePlan(true, "unknown" as LanTransferProgressStage);
+    const checks = [
+        {name: "面板存活允许扫描启动并收起取消按钮", pass: aliveStart.proceed === true && aliveStart.updateUi === true && aliveStart.resetScanUi === true && aliveStart.renderSummary === false},
+        {name: "面板销毁后扫描启动被拒绝且不写界面", pass: deadStart.proceed === false && deadStart.updateUi === false && deadStart.resetScanUi === false},
+        {name: "扫描进度与结果返回仅面板存活时写回界面", pass: aliveProgress.proceed === true && aliveProgress.updateUi === true && aliveAfter.proceed === true && aliveAfter.updateUi === true && deadProgress.proceed === false && deadProgress.updateUi === false && deadAfter.proceed === false && deadAfter.updateUi === false},
+        {name: "面板销毁后扫描取消与失败收尾不写界面不重绘", pass: aliveAbort.renderSummary === true && aliveError.renderSummary === true && aliveAbort.updateUi === true && aliveError.updateUi === true && deadAbort.updateUi === false && deadAbort.renderSummary === false && deadError.updateUi === false && deadError.renderSummary === false},
+        {name: "扫描收尾仅面板存活时恢复取消按钮与进度提示", pass: aliveFinish.proceed === true && aliveFinish.updateUi === true && aliveFinish.resetScanUi === true && deadFinish.proceed === false && deadFinish.updateUi === false && deadFinish.resetScanUi === false},
+        {name: "发送进度回调仅面板存活时写回界面", pass: aliveSend.proceed === true && aliveSend.updateUi === true && deadSend.proceed === false && deadSend.updateUi === false},
+        {name: "发送收尾仅面板存活时重绘进度并刷新选中态", pass: aliveSendDone.proceed === true && aliveSendDone.updateUi === true && deadSendDone.proceed === false && deadSendDone.updateUi === false},
+        {name: "扫描与发送未知阶段一律拒绝且不写界面不重绘", pass: [unknownAlive, unknownDead].every(p => p.proceed === false && p.updateUi === false && p.renderSummary === false && p.resetScanUi === false)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.992 侧栏选择路径添加结果计划：面板销毁后不允许添加且静默；选择取消不提示；选择失败只提示错误；添加阶段失败提示警告；选择成功且有路径才允许继续添加。 */
 export function lanTransferPickPathsPlan(disposed: boolean, phase: "pick" | "add", failed: boolean, pickedCount: number): {applyUi: boolean; allowAdd: boolean; showError: boolean; showWarning: boolean; resetBusy: boolean} {
     if (disposed === true) return {applyUi: false, allowAdd: false, showError: false, showWarning: false, resetBusy: false};
@@ -985,6 +1033,8 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
 
             const scanAndRender = async (force = false): Promise<void> => {
                 if (disposed || scanning) return;
+                const startPlan = lanTransferDockProgressLifecyclePlan(disposed, "scan-start");
+                if (!startPlan.proceed) return;
                 if (!force && scanPaused) return;
                 if (force) {
                     scanPaused = false;
@@ -997,7 +1047,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                 scanning = true;
                 const controller = new AbortController();
                 scanController = controller;
-                setScanCancelVisible(false);
+                if (startPlan.resetScanUi) setScanCancelVisible(false);
                 try {
                     // 0.6.701：异步扫描并让出事件循环，避免文件夹来源/网络盘文件多时卡住侧栏界面
                     // 0.6.704：参考 LocalSend 导入文件进度提示，扫描大目录时显示已检查项/发现文件数
@@ -1005,7 +1055,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                     const result = await scanLanTransferFilesAsync(state, {
                         signal: controller.signal,
                         onProgress: p => {
-                            if (disposed) return;
+                            if (!lanTransferDockProgressLifecyclePlan(disposed, "scan-progress").updateUi) return;
                             scanStatusText = `正在扫描发送来源 ${p.sourcesDone}/${p.sourcesTotal}：已检查 ${p.entries} 项，发现 ${p.files} 个文件`;
                             if (p.entries > 0 || p.files > 0) {
                                 setScanCancelVisible(true);
@@ -1016,12 +1066,13 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                             }
                         },
                     });
-                    if (disposed) return;
+                    const afterScan = lanTransferDockProgressLifecyclePlan(disposed, "scan-after");
+                    if (!afterScan.proceed) return;
                     files = result.files;
                     scanErrors = result.errors;
                     syncSelection();
                     if (result.dirty) await saveLanTransferState(plugin, state);
-                    if (disposed) return;
+                    if (!lanTransferDockProgressLifecyclePlan(disposed, "scan-after").proceed) return;
                     const sig = files.map(f => `${f.path}:${f.status}:${f.revision}:${f.sentAt}:${f.changedAt}`).join("|") + `||${state.sources.map(s => s.id + ":" + s.path).join(",")}||${scanErrors.map(e => e.sourceId + ":" + e.error).join(",")}`;
                     if (force || sig !== lastFileSig) {
                         lastFileSig = sig;
@@ -1033,8 +1084,9 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                         renderTransfers(false);
                     }
                 } catch (e) {
-                    if (disposed) return;
                     if ((e as any)?.name === "AbortError" || controller.signal.aborted) {
+                        const abortPlan = lanTransferDockProgressLifecyclePlan(disposed, "scan-abort");
+                        if (!abortPlan.updateUi) return;
                         scanPaused = true;
                         scanNotice = "已取消扫描，点击工具栏刷新可重新扫描";
                         scanStatusText = scanNotice;
@@ -1043,19 +1095,24 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                             progressEl.textContent = scanNotice;
                             progressEl.style.display = "";
                         }
-                        renderSummary();
+                        if (abortPlan.renderSummary) renderSummary();
                         return;
                     }
+                    const errPlan = lanTransferDockProgressLifecyclePlan(disposed, "scan-error");
+                    if (!errPlan.updateUi) return;
                     lastError = (e as Error)?.message || String(e);
-                    renderSummary();
+                    if (errPlan.renderSummary) renderSummary();
                 } finally {
                     if (scanController === controller) scanController = null;
                     scanning = false;
-                    setScanCancelVisible(false);
-                    scanStatusText = scanNotice;
-                    if (!progressText) {
-                        progressEl.textContent = scanNotice;
-                        progressEl.style.display = scanNotice ? "" : "none";
+                    const finishPlan = lanTransferDockProgressLifecyclePlan(disposed, "scan-finish");
+                    if (finishPlan.resetScanUi) setScanCancelVisible(false);
+                    if (finishPlan.updateUi) {
+                        scanStatusText = scanNotice;
+                        if (!progressText) {
+                            progressEl.textContent = scanNotice;
+                            progressEl.style.display = scanNotice ? "" : "none";
+                        }
                     }
                 }
             };
@@ -1174,6 +1231,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                     const res = await lanTempSendPaths(target.conn, paths, {
                         message: `来自「${lanDeviceDisplayName(plugin)}」的局域网收发`,
                         onProgress: p => {
+                            if (!lanTransferDockProgressLifecyclePlan(disposed, "send-progress").updateUi) return;
                             progressText = `${p.message}（${formatLanTransferSize(p.bytesDone)} / ${formatLanTransferSize(p.bytesTotal)}）`;
                             renderProgress();
                         },
@@ -1202,10 +1260,12 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                     if (errPlan.showError) showMessage(`发送失败：${lastError}`, 5000, "error");
                 } finally {
                     sending = false;
-                    if (!disposed) renderProgress();
-                    await scanAndRender(true);
-                    if (disposed) return;
-                    updateSelectedUi();
+                    const finishPlan = lanTransferDockProgressLifecyclePlan(disposed, "send-finish");
+                    if (finishPlan.updateUi) {
+                        renderProgress();
+                        await scanAndRender(true);
+                        if (lanTransferDockProgressLifecyclePlan(disposed, "send-finish").updateUi) updateSelectedUi();
+                    }
                 }
             };
 
