@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1053",
+        title: "实时同步收尾刷新 watcher 生命周期门控",
+        body: [
+            "自审问题：实时同步每轮结束都会异步读取对端 revision 刷新基线，并在 finally 中通过 setTimeout 0 延迟补跑待处理通知；若刷新期间实时监听被停止、重启或重建（live watcher 对象被替换），旧刷新的 then 虽有 live 身份检查，但 finally 仍无条件安排并在到点时对同任务 id 的新监听调用 resumePendingRemotePull，旧轮次的收尾可能干扰新监听或在监听已停止后继续挂延迟任务",
+            "实现：新增 lanLiveRunFinishLifecyclePlan 与 lanLiveRunFinishLifecycle1053ForTest；noteLiveSyncRunFinished 在开始异步刷新、revision 返回写回、finally 安排延迟补跑以及延迟回调到点触发四处均按 liveWatches.get(task.id) === live 校验当前 watcher 身份，只有仍是同一 watcher 且存活才写基线、安排补跑或恢复 pending 拉取",
+            "行为：实时监听保持同一 watcher 时每轮结束刷新基线、抑制自身回显、聚合延迟补跑行为不变；实时监听被停止或重建后，旧轮次异步返回不再回写旧基线、finally 不再安排补跑定时器、到点也不会在新 watcher 上触发延迟补跑；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanLiveRunFinishLifecycle1053ForTest 与对应 Hook（8 项：当前 watcher 允许开始刷新、当前 watcher 允许写回 revision 基线、当前 watcher 允许安排延迟补跑、当前 watcher 允许到点恢复 pending 拉取、watcher 停止或重建后开始阶段静默、revision 返回不写旧基线、finally 不安排补跑定时器、延迟到点不触发且未知阶段一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1052",
         title: "收发来源严格落盘失败回滚门控",
         body: [

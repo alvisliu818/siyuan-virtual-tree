@@ -2404,6 +2404,50 @@ function resumePendingRemotePull(taskId: string): void {
  * 1) 给实时监听留 5 秒抑制窗口,覆盖同步末尾落盘产生的 fs.watch 事件;
  * 2) 重新读取对端 revision 作为基线,避免本轮自己写入触发的版本通知再引发一轮同步;
  * 3) 运行期间/抑制窗口内收到过对端新版本时保留待补标记，按 PullerDelayS 聚合延迟补跑。 */
+/** 0.6.1053：实时同步一轮结束后的异步 revision 刷新与延迟补跑宿主生命周期计划。刷新期间实时监听被停止/重建（live 对象不再是当前 watcher）时，旧刷新的结果与 finally 均静默，不再给旧监听回写基线，也不在新监听上调度或触发延迟补跑。 */
+export type LanLiveRunFinishPhase = "start" | "revision-result" | "resume-schedule" | "resume-fire";
+export interface LanLiveRunFinishPlan {
+    proceed: boolean;
+    applyRevision: boolean;
+    scheduleResume: boolean;
+    resume: boolean;
+}
+export function lanLiveRunFinishLifecyclePlan(liveCurrent: boolean, phase: LanLiveRunFinishPhase): LanLiveRunFinishPlan {
+    const off: LanLiveRunFinishPlan = {proceed: false, applyRevision: false, scheduleResume: false, resume: false};
+    const known: LanLiveRunFinishPhase[] = ["start", "revision-result", "resume-schedule", "resume-fire"];
+    if (!known.includes(phase)) return off;
+    if (liveCurrent !== true) return off;
+    if (phase === "start") return {proceed: true, applyRevision: false, scheduleResume: false, resume: false};
+    if (phase === "revision-result") return {proceed: true, applyRevision: true, scheduleResume: false, resume: false};
+    if (phase === "resume-schedule") return {proceed: true, applyRevision: false, scheduleResume: true, resume: false};
+    return {proceed: true, applyRevision: false, scheduleResume: false, resume: true};
+}
+
+/** 测试用：0.6.1053 实时同步结束异步刷新在 watcher 停止/重建后的基线写回与延迟补跑门控（8 项）。 */
+export function lanLiveRunFinishLifecycle1053ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const startLive = lanLiveRunFinishLifecyclePlan(true, "start");
+    const revisionLive = lanLiveRunFinishLifecyclePlan(true, "revision-result");
+    const scheduleLive = lanLiveRunFinishLifecyclePlan(true, "resume-schedule");
+    const fireLive = lanLiveRunFinishLifecyclePlan(true, "resume-fire");
+    const startStale = lanLiveRunFinishLifecyclePlan(false, "start");
+    const revisionStale = lanLiveRunFinishLifecyclePlan(false, "revision-result");
+    const scheduleStale = lanLiveRunFinishLifecyclePlan(false, "resume-schedule");
+    const fireStale = lanLiveRunFinishLifecyclePlan(false, "resume-fire");
+    const unknownLive = lanLiveRunFinishLifecyclePlan(true, "unknown" as LanLiveRunFinishPhase);
+    const off = (p: LanLiveRunFinishPlan): boolean => p.proceed === false && p.applyRevision === false && p.scheduleResume === false && p.resume === false;
+    const checks = [
+        {name: "实时同步结束当前监听存活允许开始异步刷新对端基线", pass: startLive.proceed === true && startLive.applyRevision === false && startLive.scheduleResume === false && startLive.resume === false},
+        {name: "实时同步结束当前监听仍为同一 watcher 时允许回写 revision 基线", pass: revisionLive.proceed === true && revisionLive.applyRevision === true && revisionLive.scheduleResume === false && revisionLive.resume === false},
+        {name: "实时同步结束当前监听仍存活时允许安排延迟补跑检查", pass: scheduleLive.proceed === true && scheduleLive.scheduleResume === true && scheduleLive.applyRevision === false && scheduleLive.resume === false},
+        {name: "实时同步结束当前监听仍存活时允许到点触发延迟补跑", pass: fireLive.proceed === true && fireLive.resume === true && fireLive.applyRevision === false && fireLive.scheduleResume === false},
+        {name: "实时监听被停止或重建后旧刷新开始即静默不写任何状态", pass: off(startStale)},
+        {name: "实时监听被停止或重建后旧刷新返回 revision 不写回旧基线", pass: off(revisionStale)},
+        {name: "实时监听被停止或重建后旧刷新 finally 不安排延迟补跑", pass: off(scheduleStale)},
+        {name: "实时监听被停止或重建后延迟补跑到点不触发且未知阶段一律拒绝", pass: off(fireStale) && off(unknownLive)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 function noteLiveSyncRunFinished(task: LanSyncTask, report?: LanSyncReport): void {
     const live = liveWatches.get(task.id);
     if (!live) return;
@@ -2415,8 +2459,11 @@ function noteLiveSyncRunFinished(task: LanSyncTask, report?: LanSyncReport): voi
         return;
     }
     const wroteRemote = !!report && (report.pushed.length > 0 || report.deletedRemote.length > 0);
+    const livePlan = (phase: LanLiveRunFinishPhase): LanLiveRunFinishPlan =>
+        lanLiveRunFinishLifecyclePlan(liveWatches.get(task.id) === live, phase);
+    if (!livePlan("start").proceed) return;
     void lanRemoteRevision(task).then(rev => {
-        if (liveWatches.get(task.id) !== live) return;
+        if (!livePlan("revision-result").applyRevision) return;
         const latestKey = `${rev.serverId}:${rev.revision}`;
         if (live.remotePending) {
             // 本轮自己写入对端会触发一次版本回显；只有「仅收到一次通知、通知版本就是本轮写入后的最新版本」才吞掉，
@@ -2431,7 +2478,11 @@ function noteLiveSyncRunFinished(task: LanSyncTask, report?: LanSyncReport): voi
     }).catch(() => {
         // 对端暂时不可达/旧版:保持原值,下一次通知或轮询会自愈
     }).finally(() => {
-        setTimeout(() => resumePendingRemotePull(task.id), 0);
+        if (!livePlan("resume-schedule").scheduleResume) return;
+        setTimeout(() => {
+            if (!livePlan("resume-fire").resume) return;
+            resumePendingRemotePull(task.id);
+        }, 0);
     });
 }
 
