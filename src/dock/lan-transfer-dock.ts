@@ -21,7 +21,7 @@ import {
     lanTempSendPaths,
     lanTempReceiveSupported,
     listLanTempTransfers,
-    openLanTempReceiveFolder,
+    openLanTempReceiveFolderResult,
     parseLanTempConnectionString,
     rejectLanTempTransfer,
     resolveLanTempReceiveDirAsync,
@@ -192,6 +192,36 @@ export function lanTransferSettingSave0988ForTest(): {ok: boolean; checks: Array
         {name: "面板销毁后保存前失败仍回滚但静默", pass: disposedPreFail.rollback === true && disposedPreFail.keepSaved === false && disposedPreFail.applyUi === false && disposedPreFail.showError === false && disposedPreFail.showWarning === false},
         {name: "面板销毁后保存后失败不回滚且静默", pass: disposedPostFail.rollback === false && disposedPostFail.keepSaved === true && disposedPostFail.applyUi === false && disposedPostFail.showError === false && disposedPostFail.showWarning === false},
         {name: "存活允许恢复控件并刷新界面销毁后不刷新", pass: postOk.applyUi === true && postOk.resetDisabled === true && disposedPostOk.applyUi === false && disposedPostOk.resetDisabled === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.994 侧栏打开接收目录结果计划：面板销毁后静默；同一传输打开中提示稍候且不重复执行不重置忙碌；存活成功不提示错误；失败或异常仅存活提示错误并重置忙碌。 */
+export function lanTransferOpenFolderPlan(disposed: boolean, busy: boolean, outcome: "ok" | "failed" | "error"): {proceed: boolean; showInfo: boolean; showError: boolean; resetBusy: boolean} {
+    if (disposed === true) return {proceed: false, showInfo: false, showError: false, resetBusy: false};
+    if (busy === true) return {proceed: false, showInfo: true, showError: false, resetBusy: false};
+    if (outcome === "ok") return {proceed: true, showInfo: false, showError: false, resetBusy: true};
+    return {proceed: true, showInfo: false, showError: true, resetBusy: true};
+}
+
+/** 测试用：0.6.994 侧栏打开接收目录成功/失败/异常/忙碌防重与销毁静默（8 项）。 */
+export function lanTransferOpenFolder0994ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const okPlan = lanTransferOpenFolderPlan(false, false, "ok");
+    const failedPlan = lanTransferOpenFolderPlan(false, false, "failed");
+    const errorPlan = lanTransferOpenFolderPlan(false, false, "error");
+    const busyPlan = lanTransferOpenFolderPlan(false, true, "ok");
+    const disposedOk = lanTransferOpenFolderPlan(true, false, "ok");
+    const disposedFail = lanTransferOpenFolderPlan(true, false, "failed");
+    const disposedError = lanTransferOpenFolderPlan(true, false, "error");
+    const checks = [
+        {name: "存活打开成功允许执行不提示错误且重置忙碌", pass: okPlan.proceed === true && okPlan.showError === false && okPlan.showInfo === false && okPlan.resetBusy === true},
+        {name: "存活打开失败允许执行提示错误并重置忙碌", pass: failedPlan.proceed === true && failedPlan.showError === true && failedPlan.showInfo === false && failedPlan.resetBusy === true},
+        {name: "存活打开异常允许执行提示错误并重置忙碌", pass: errorPlan.proceed === true && errorPlan.showError === true && errorPlan.showInfo === false && errorPlan.resetBusy === true},
+        {name: "忙碌时提示稍候且不重复执行", pass: busyPlan.proceed === false && busyPlan.showInfo === true && busyPlan.showError === false},
+        {name: "忙碌时不提示错误不重置忙碌", pass: busyPlan.showError === false && busyPlan.resetBusy === false && busyPlan.showInfo === true},
+        {name: "面板销毁后打开成功静默", pass: disposedOk.proceed === false && disposedOk.showInfo === false && disposedOk.showError === false && disposedOk.resetBusy === false},
+        {name: "面板销毁后打开失败与异常静默", pass: disposedFail.proceed === false && disposedFail.showError === false && disposedError.proceed === false && disposedError.showError === false && disposedError.resetBusy === false},
+        {name: "存活打开成功与失败均不提示提示信息", pass: okPlan.showInfo === false && failedPlan.showInfo === false && errorPlan.showInfo === false && disposedOk.showInfo === false},
     ];
     return {ok: checks.every(c => c.pass), checks};
 }
@@ -874,6 +904,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             let saveDirBusy = false;
             const removingSourceIds = new Set<string>();
             const acceptingIds = new Set<string>();
+            const openingFolderIds = new Set<string>();
             let pickingPaths = false;
             const addPathsCore = async (paths: string[], skipped = 0): Promise<{added: number; lastErr: string}> => {
                 let added = 0;
@@ -1247,8 +1278,33 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                 const openEl = target.closest("[data-tf-open]") as HTMLElement | null;
                 if (openEl) {
                     const id = String(openEl.dataset.tfOpen || "");
-                    const t = listLanTempTransfers().find(x => x.id === id);
-                    void openLanTempReceiveFolder(t?.savedDir || undefined);
+                    const key = id || "(none)";
+                    const gate = lanTransferOpenFolderPlan(disposed, openingFolderIds.has(key), "ok");
+                    if (!gate.proceed) {
+                        if (gate.showInfo) showMessage("正在打开接收目录，请稍候", 2000, "info");
+                        return;
+                    }
+                    openingFolderIds.add(key);
+                    void (async () => {
+                        let outcome: "ok" | "failed" | "error" = "ok";
+                        let errMsg = "";
+                        try {
+                            const t = listLanTempTransfers().find(x => x.id === id);
+                            const result = await openLanTempReceiveFolderResult(t?.savedDir || undefined);
+                            if (!result.ok) {
+                                outcome = "failed";
+                                errMsg = result.error || "未记录保存路径";
+                            }
+                        } catch (e) {
+                            outcome = "error";
+                            errMsg = (e as Error)?.message || String(e);
+                        } finally {
+                            openingFolderIds.delete(key);
+                        }
+                        const plan = lanTransferOpenFolderPlan(disposed, false, outcome);
+                        if (plan.showError) showMessage(`无法打开接收目录：${errMsg}`, 3500, "error");
+                    })();
+                    return;
                 }
             };
 

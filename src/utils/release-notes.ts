@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.994",
+        title: "侧栏打开接收目录失败提示、防重与销毁静默",
+        body: [
+            "自审问题：侧栏局域网收发面板临时传输卡的打开接收目录按钮调用不返回结果的包装函数，目录不存在、系统打开失败或调用异常时没有错误提示，也无防重与异常捕获，面板销毁后仍可能弹出错误",
+            "实现：新增 lanTransferOpenFolderPlan 与 lanTransferOpenFolder0994ForTest；入口改用 openLanTempReceiveFolderResult 按结果处理，按传输 ID 记录打开中集合防重，打开中提示稍候且不重复执行，成功不提示错误，失败或异常仅存活提示无法打开接收目录原因，面板销毁后静默",
+            "行为：既有接收目录打开成功时由系统定位文件夹的行为保持不变，失败提示文案与主临时传送弹窗的无法打开接收目录提示语义一致，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTransferOpenFolder0994ForTest 与对应 Hook（8 项：存活打开成功允许执行不提示错误且重置忙碌、存活打开失败允许执行提示错误并重置忙碌、存活打开异常允许执行提示错误并重置忙碌、忙碌时提示稍候且不重复执行、忙碌时不提示错误不重置忙碌、面板销毁后打开成功静默、面板销毁后打开失败与异常静默、存活打开成功与失败均不提示提示信息），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.993",
         title: "侧栏接受临时传输防重、异常兜底与销毁静默",
         body: [
