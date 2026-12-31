@@ -2188,16 +2188,23 @@ export function openLanSyncDialog(plugin: any): Dialog {
             if (!keepStatus && lanSyncMainUiApplies(mainClosed)) statusEl.textContent = msg;
         }, {trigger: "manual", allowBulkDeletes, receiveOnlyRevert: extraOptions?.receiveOnlyRevert === true, overrideRemote: extraOptions?.overrideRemote === true});
         if (!report.cancelled) {
-            t.lastSyncTs = Date.now();
-            await saveLanSyncTasks(plugin, tasks);
-            if (lanSyncMainUiApplies(mainClosed)) {
-                if (report.heldDeletions?.length) statusEl.textContent = `批量删除保护：已暂停 ${report.heldDeletions.length} 项删除，等待确认`;
-                else if (modeLabel) statusEl.textContent = `${modeLabel}完成 ${new Date().toLocaleTimeString()}`;
-                else statusEl.textContent = `同步完成 ${new Date().toLocaleTimeString()}`;
+            const completion = lanSyncMainRunCompletionPlan(mainClosed, "sync-finished");
+            if (completion.updateTask) t.lastSyncTs = Date.now();
+            if (completion.saveTasks) {
+                await saveLanSyncTasks(plugin, tasks);
+                const afterSave = lanSyncMainRunCompletionPlan(mainClosed, "after-save");
+                if (afterSave.applyUi) {
+                    if (report.heldDeletions?.length) statusEl.textContent = `批量删除保护：已暂停 ${report.heldDeletions.length} 项删除，等待确认`;
+                    else if (modeLabel) statusEl.textContent = `${modeLabel}完成 ${new Date().toLocaleTimeString()}`;
+                    else statusEl.textContent = `同步完成 ${new Date().toLocaleTimeString()}`;
+                }
             }
-        } else if (lanSyncMainUiApplies(mainClosed)) {
-            const st = getLanSyncState(t.id);
-            statusEl.textContent = st?.phase === "paused" ? "同步已暂停,可继续" : "同步已取消(已完成部分保留)";
+        } else {
+            const cancelledPlan = lanSyncMainRunCompletionPlan(mainClosed, "cancelled");
+            if (cancelledPlan.applyUi) {
+                const st = getLanSyncState(t.id);
+                statusEl.textContent = st?.phase === "paused" ? "同步已暂停,可继续" : "同步已取消(已完成部分保留)";
+            }
         }
         setReport(report, undefined, t);
         refreshRunButtons();
@@ -2208,6 +2215,8 @@ export function openLanSyncDialog(plugin: any): Dialog {
         const report = await runSyncOnce(t, false);
         const held = report.heldDeletions || [];
         if (held.length > 0 && !report.cancelled) {
+            const heldPlan = lanSyncMainRunCompletionPlan(mainClosed, "confirm-held");
+            if (!heldPlan.proceed || !heldPlan.showConfirm) return;
             const remote = held.filter(x => x.direction === "deleteRemote").length;
             const local = held.filter(x => x.direction === "deleteLocal").length;
             confirm(
@@ -2610,6 +2619,58 @@ export function lanSyncMainSaveLifecycle1020ForTest(): {ok: boolean; checks: Arr
         {name: "任务静默保存完成后弹窗存活启动同步并刷新但不提示", pass: afterSilent.startLiveSync === true && afterSilent.renderTasks === true && afterSilent.refreshButtons === true && afterSilent.showToast === false && afterSilent.proceed === false},
         {name: "任务保存完成后弹窗已关闭仍启动后台同步但不重绘不刷新不提示", pass: afterClosed.startLiveSync === true && afterClosed.renderTasks === false && afterClosed.refreshButtons === false && afterClosed.showToast === false && afterClosed.proceed === false},
         {name: "保存未知阶段一律拒绝", pass: unknown.proceed === false && unknown.persistProfiles === false && unknown.persistTasks === false && unknown.startLiveSync === false && unknown.renderTasks === false && unknown.refreshButtons === false && unknown.showToast === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+/** 0.6.1046：同步主弹窗单次同步完成后的收尾计划。弹窗关闭后不再修改旧任务对象或拿旧任务快照落盘，不再写完成/取消状态或弹出批量删除确认；存活时保持原有更新、落盘、状态与确认行为，未知阶段一律拒绝。 */
+export type LanSyncMainRunCompletionPhase = "sync-finished" | "after-save" | "cancelled" | "confirm-held";
+export interface LanSyncMainRunCompletionPlan {
+    proceed: boolean;
+    updateTask: boolean;
+    saveTasks: boolean;
+    applyUi: boolean;
+    showConfirm: boolean;
+}
+export function lanSyncMainRunCompletionPlan(closed: boolean, phase: LanSyncMainRunCompletionPhase): LanSyncMainRunCompletionPlan {
+    const off: LanSyncMainRunCompletionPlan = {proceed: false, updateTask: false, saveTasks: false, applyUi: false, showConfirm: false};
+    const known: LanSyncMainRunCompletionPhase[] = ["sync-finished", "after-save", "cancelled", "confirm-held"];
+    if (!known.includes(phase)) return off;
+    if (phase === "confirm-held") {
+        if (closed === true) return off;
+        return {proceed: true, updateTask: false, saveTasks: false, applyUi: false, showConfirm: true};
+    }
+    if (closed === true) {
+        if (phase === "sync-finished") return {proceed: true, updateTask: false, saveTasks: false, applyUi: false, showConfirm: false};
+        return off;
+    }
+    if (phase === "sync-finished") return {proceed: true, updateTask: true, saveTasks: true, applyUi: true, showConfirm: false};
+    if (phase === "after-save") return {proceed: true, updateTask: false, saveTasks: false, applyUi: true, showConfirm: false};
+    return {proceed: true, updateTask: false, saveTasks: false, applyUi: true, showConfirm: false};
+}
+
+/** 测试用：0.6.1046 同步主弹窗单次同步完成/取消/批量删除确认在关闭后的收尾门控（8 项）。 */
+export function lanSyncMainRunCompletion1046ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const finishLive = lanSyncMainRunCompletionPlan(false, "sync-finished");
+    const finishClosed = lanSyncMainRunCompletionPlan(true, "sync-finished");
+    const afterSaveLive = lanSyncMainRunCompletionPlan(false, "after-save");
+    const afterSaveClosed = lanSyncMainRunCompletionPlan(true, "after-save");
+    const cancelledLive = lanSyncMainRunCompletionPlan(false, "cancelled");
+    const cancelledClosed = lanSyncMainRunCompletionPlan(true, "cancelled");
+    const confirmLive = lanSyncMainRunCompletionPlan(false, "confirm-held");
+    const confirmClosed = lanSyncMainRunCompletionPlan(true, "confirm-held");
+    const unknownLive = lanSyncMainRunCompletionPlan(false, "unknown" as LanSyncMainRunCompletionPhase);
+    const unknownClosed = lanSyncMainRunCompletionPlan(true, "unknown" as LanSyncMainRunCompletionPhase);
+    const off = (p: LanSyncMainRunCompletionPlan): boolean => p.proceed === false && p.updateTask === false && p.saveTasks === false && p.applyUi === false && p.showConfirm === false;
+    const checks = [
+        {name: "同步主弹窗存活时完成后允许更新任务时间并落盘任务列表", pass: finishLive.proceed === true && finishLive.updateTask === true && finishLive.saveTasks === true && finishLive.applyUi === true && finishLive.showConfirm === false},
+        {name: "同步主弹窗关闭后同步完成不修改旧任务对象也不保存旧任务快照", pass: finishClosed.proceed === true && finishClosed.updateTask === false && finishClosed.saveTasks === false && finishClosed.showConfirm === false},
+        {name: "同步主弹窗关闭后仍返回同步报告但无完成状态界面更新", pass: finishClosed.proceed === true && finishClosed.applyUi === false},
+        {name: "同步主弹窗存活保存完成后允许写完成状态或批量删除保护提示", pass: afterSaveLive.proceed === true && afterSaveLive.applyUi === true && afterSaveLive.saveTasks === false && afterSaveLive.updateTask === false},
+        {name: "同步主弹窗保存任务期间关闭后跳过完成状态写回", pass: afterSaveClosed.applyUi === false && afterSaveClosed.saveTasks === false && afterSaveClosed.updateTask === false},
+        {name: "同步主弹窗存活取消后允许写暂停或取消状态，关闭后静默", pass: cancelledLive.proceed === true && cancelledLive.applyUi === true && cancelledClosed.applyUi === false},
+        {name: "同步主弹窗存活检测到暂缓删除时允许弹出批量删除确认", pass: confirmLive.proceed === true && confirmLive.showConfirm === true && confirmLive.updateTask === false && confirmLive.saveTasks === false},
+        {name: "同步主弹窗关闭后即使有暂缓删除也不弹确认且未知阶段一律拒绝", pass: off(confirmClosed) && off(cancelledClosed) && off(unknownLive) && off(unknownClosed)},
     ];
     return {ok: checks.every(c => c.pass), checks};
 }

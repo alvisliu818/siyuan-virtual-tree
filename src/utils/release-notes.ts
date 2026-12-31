@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1046",
+        title: "同步主弹窗单次同步关闭后收尾落盘与确认门控",
+        body: [
+            "自审问题：同步主弹窗的 runSyncOnce 在 await runLanSync 返回后未检查弹窗是否已关闭，会继续修改旧任务对象 lastSyncTs 并用旧任务列表快照调用 saveLanSyncTasks，若用户关闭后重新打开并修改/删除任务，旧弹窗收尾可能用旧快照覆盖新编辑；同步完成带批量删除保护时，主弹窗关闭后仍会弹出批量删除确认框",
+            "实现：新增 lanSyncMainRunCompletionPlan 与 lanSyncMainRunCompletion1046ForTest；runSyncOnce 在同步完成后按 sync-finished 阶段仅在存活时更新任务时间与保存任务列表，保存后按 after-save 阶段仅在存活时写完成状态或批量删除保护提示，取消分支按 cancelled 阶段仅在存活时写暂停或取消状态；主弹窗立即同步按钮在弹出批量删除确认前按 confirm-held 阶段门控，关闭即返回不再弹确认",
+            "行为：弹窗打开时单次同步完成后的任务时间保存、状态写回、取消/暂停提示与批量删除确认均保持原行为；同步途中关闭主弹窗后仍完成底层同步并返回报告，但不再修改旧任务对象、不再用旧任务快照落盘任务列表、不再写完成或取消状态，即使有暂缓删除也不弹确认；重新打开的主弹窗可独立保存新编辑而不被旧同步收尾覆盖；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanSyncMainRunCompletion1046ForTest 与对应 Hook（8 项：存活完成允许更新任务时间与落盘、关闭后完成不修改旧任务不保存旧快照、关闭后仍返回报告但无界面更新、存活保存后允许写完成或保护提示、保存期间关闭跳过状态写回、存活取消写状态关闭静默、存活有暂缓删除允许弹确认、关闭有暂缓删除不弹确认且未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1045",
         title: "代理自动切换扫描停止重启后旧代取消与收尾",
         body: [
