@@ -483,7 +483,7 @@ import {lanEventsDialogLifecycle0950ForTest, lanEventsClearExecution1001ForTest,
 import {lanDiagDialogLifecycle0947ForTest, openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-dialog";
 import {lanFileIndexDialogLifecycle0961ForTest} from "./components/lan-sync-file-index-dialog";
 import {lanPendingDismissUi0629ForTest, lanPendingDialogLifecycle0960ForTest, lanPendingConfirmExecution1003ForTest, openLanSyncPendingDialog} from "./components/lan-sync-pending-dialog";
-import {createLanSyncDockConfig, lanSyncDockAsyncLifecycle1015ForTest, lanSyncDockActionLifecycle1017ForTest, lanSyncDockLinkSelectLifecycle1031ForTest} from "./dock/lan-sync-dock";
+import {createLanSyncDockConfig, lanSyncDockAsyncLifecycle1015ForTest, lanSyncDockActionLifecycle1017ForTest, lanSyncDockHostPresence1037ForTest, lanSyncDockLinkSelectLifecycle1031ForTest} from "./dock/lan-sync-dock";
 import {createLanTransferDockConfig, lanTransferReceiveDirUi0706ForTest, lanTransferScanCancel0705ForTest, lanTransferSettingSave0988ForTest, lanTransferAddResult0989ForTest, lanTransferDirSave0990ForTest, lanTransferRemoveSource0991ForTest, lanTransferPickPaths0992ForTest, lanTransferAddPathsLifecycle1014ForTest, lanTransferDockProgressLifecycle1032ForTest, lanTransferHostLifecycle1036ForTest, lanTransferAccept0993ForTest, lanTransferOpenFolder0994ForTest, lanTransferSend0995ForTest, lanTransferCopyCode0996ForTest, lanTransferAddPath0997ForTest, lanTransferDestDialog0998ForTest, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
 import {buildLanFavoritePrefillFromPeer, createLanDevicesDockConfig, lanDevicesCopyLifecycle1021ForTest, lanDevicesHostLifecycle1035ForTest, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanDeviceDiscoveryDialogWithFavorites, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
 import {lanSendDialogLifecycle0953ForTest, openLanSendDialog} from "./components/lan-sync-send-dialog";
@@ -16357,6 +16357,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1036 局域网收发侧栏异步初始化与接收目录解析在面板销毁或宿主脱离后停止写回。 */
     async lanTransferHostLifecycle1036ForTestHook(): Promise<any> {
         const h = lanTransferHostLifecycle1036ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1037 同步侧栏宿主脱离或销毁后渲染、轮询、失败项/待处理/历史回显与操作回写静默。 */
+    async lanSyncDockHostPresence1037ForTestHook(): Promise<any> {
+        const h = lanSyncDockHostPresence1037ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

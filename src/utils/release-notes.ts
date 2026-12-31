@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1037",
+        title: "同步侧栏宿主脱离异步刷新与操作回写门控",
+        body: [
+            "自审问题：局域网同步侧栏的渲染、轮询拉取、失败项/待处理/历史回显与异步操作回写只判断 _destroyed，未判断面板宿主元素是否仍在文档中；面板脱离文档但尚未 destroy 时仍会轮询、写回缓存、安排重绘或提示操作结果",
+            "实现：新增 lanSyncDockHostPresencePlan 与 lanSyncDockHostPresence1037ForTest；渲染与定时重绘、轮询启动与返回、失败项/待处理/历史回显及同步操作等待返回/循环/提示统一按未销毁且宿主已挂载门控，连接方式切换也纳入宿主脱离判断",
+            "行为：面板已挂载且未销毁时保持原有渲染、3 秒轮询、失败项/待处理 8 秒刷新、历史回显、批量操作与提示行为；销毁或宿主脱离文档后停止轮询与批量循环、不写缓存不安排重绘不提示，连接方式保存成功仍应用配置但不再写界面；离屏自检实例未挂载过文档时保持可运行；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanSyncDockHostPresence1037ForTest 与对应 Hook（8 项：存活挂载渲染并可重绘、销毁后渲染静默、脱离后渲染静默、存活挂载轮询与拉取写回、销毁不轮询且脱离拉取静默中断、脱离后失败项与待处理静默、脱离或销毁后历史回显与操作返回静默、未知阶段一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1036",
         title: "收发侧栏异步初始化与接收目录解析宿主脱离门控",
         body: [
