@@ -156,6 +156,38 @@ export function lanSyncDockAsyncLifecycle1015ForTest(): {ok: boolean; checks: Ar
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.1017：同步侧栏操作生命周期计划。面板销毁后不再开始新操作，等待返回后不写回界面、不提示、不继续批量循环。 */
+export function lanSyncDockActionLifecyclePlan(destroyed: boolean, phase: string): {proceed: boolean; applyUi: boolean; toast: boolean; breakLoop: boolean} {
+    if (destroyed === true) return {proceed: false, applyUi: false, toast: false, breakLoop: true};
+    if (phase === "after-await") return {proceed: true, applyUi: true, toast: true, breakLoop: false};
+    if (phase === "loop") return {proceed: true, applyUi: false, toast: false, breakLoop: false};
+    if (phase === "toast") return {proceed: true, applyUi: false, toast: true, breakLoop: false};
+    return {proceed: false, applyUi: false, toast: false, breakLoop: false};
+}
+
+/** 测试用：0.6.1017 同步侧栏异步操作销毁后门控（8 项）。 */
+export function lanSyncDockActionLifecycle1017ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const aliveAfter = lanSyncDockActionLifecyclePlan(false, "after-await");
+    const deadAfter = lanSyncDockActionLifecyclePlan(true, "after-await");
+    const aliveLoop = lanSyncDockActionLifecyclePlan(false, "loop");
+    const deadLoop = lanSyncDockActionLifecyclePlan(true, "loop");
+    const aliveToast = lanSyncDockActionLifecyclePlan(false, "toast");
+    const deadToast = lanSyncDockActionLifecyclePlan(true, "toast");
+    const deadStart = lanSyncDockActionLifecyclePlan(true, "after-await");
+    const unknown = lanSyncDockActionLifecyclePlan(false, "unknown");
+    const checks = [
+        {name: "同步栏存活异步操作完成后允许写回界面与提示", pass: aliveAfter.proceed === true && aliveAfter.applyUi === true && aliveAfter.toast === true && aliveAfter.breakLoop === false},
+        {name: "同步栏销毁后异步操作完成后不写回不提示并中断", pass: deadAfter.proceed === false && deadAfter.applyUi === false && deadAfter.toast === false && deadAfter.breakLoop === true},
+        {name: "同步栏存活批量循环允许继续下一项", pass: aliveLoop.proceed === true && aliveLoop.breakLoop === false},
+        {name: "同步栏销毁后批量循环立即中断", pass: deadLoop.proceed === false && deadLoop.applyUi === false && deadLoop.toast === false && deadLoop.breakLoop === true},
+        {name: "同步栏存活提示阶段允许显示结果", pass: aliveToast.proceed === true && aliveToast.toast === true && aliveToast.applyUi === false},
+        {name: "同步栏销毁后提示阶段静默", pass: deadToast.proceed === false && deadToast.toast === false && deadToast.breakLoop === true},
+        {name: "同步栏销毁后新操作不再开始", pass: deadStart.proceed === false && deadStart.applyUi === false},
+        {name: "同步栏未知操作阶段一律拒绝且不中断循环", pass: unknown.proceed === false && unknown.applyUi === false && unknown.toast === false && unknown.breakLoop === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
@@ -1195,6 +1227,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             };
 
             const runOne = async (id: string, silent = false): Promise<void> => {
+                if (!lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await").proceed) return;
                 if (self._busy) {
                     showMessage("已有同步任务在进行,请稍候", 2500, "info");
                     return;
@@ -1213,9 +1246,11 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     const report = await runLanSync(plugin, task, false, () => scheduleRender(), {trigger: "manual"});
                     const paused = getLanSyncState(id)?.phase === "paused";
                     const outcome = report.cancelled ? (paused ? "paused" as const : "cancelled" as const) : undefined;
-                    self._reports = {...self._reports, [id]: formatReport(report, outcome)};
+                    const after = lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await");
+                    if (after.applyUi) self._reports = {...self._reports, [id]: formatReport(report, outcome)};
                     if (!report.cancelled) await saveLastSync(id);
-                    if (!silent) {
+                    const toastAfter = lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await");
+                    if (!silent && toastAfter.toast) {
                         if (report.cancelled) {
                             showMessage(paused
                                 ? `同步已暂停:已完成推送 ${report.pushed.length} · 拉取 ${report.pulled.length}`
@@ -1227,8 +1262,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     }
                 } catch (e) {
                     const msg = String((e as Error)?.message || e);
-                    self._reports = {...self._reports, [id]: `失败: ${msg}`};
-                    if (!silent) showMessage(`同步失败:${msg}`, 7000, "error");
+                    const after = lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await");
+                    if (after.applyUi) self._reports = {...self._reports, [id]: `失败: ${msg}`};
+                    if (!silent && after.toast) showMessage(`同步失败:${msg}`, 7000, "error");
                 } finally {
                     self._busy = false;
                     scheduleRender();
@@ -1238,6 +1274,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             };
 
             const previewOne = async (id: string, silent = false): Promise<boolean> => {
+                if (!lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await").proceed) return false;
                 if (self._busy) {
                     if (!silent) showMessage("已有同步任务在进行,请稍候", 2500, "info");
                     return false;
@@ -1260,14 +1297,19 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         if (p) p.message = msg;
                         scheduleRender();
                     });
+                    const after = lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await");
+                    if (!after.applyUi) return false;
                     self._plans = {...self._plans, [id]: {report, choices: {}, selected: new Set(report.plan.filter(i => i.kind !== "skip").map(i => i.path))}};
                     ok = true;
-                    if (!silent) showMessage(report.cancelled ? "计划生成已取消" : `计划已生成:共 ${report.plan.length} 项(未修改任何文件)`, 3000, "info");
+                    if (!silent && after.toast) showMessage(report.cancelled ? "计划生成已取消" : `计划已生成:共 ${report.plan.length} 项(未修改任何文件)`, 3000, "info");
                 } catch (e) {
                     const msg = String((e as Error)?.message || e);
-                    delete self._plans?.[id];
-                    self._reports = {...self._reports, [id]: `计划生成失败: ${msg}`};
-                    if (!silent) showMessage(`计划生成失败:${msg}`, 7000, "error");
+                    const after = lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await");
+                    if (after.applyUi) {
+                        delete self._plans?.[id];
+                        self._reports = {...self._reports, [id]: `计划生成失败: ${msg}`};
+                    }
+                    if (!silent && after.toast) showMessage(`计划生成失败:${msg}`, 7000, "error");
                 } finally {
                     self._busy = false;
                     scheduleRender();
@@ -1277,6 +1319,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
 
             /** 全部重扫（参考 Syncthing Android「Rescan All」）：逐任务重新扫描本地与对端并生成计划，不修改任何文件。 */
             const rescanAll = async (): Promise<void> => {
+                if (!lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await").proceed) return;
                 if (self._busy) {
                     showMessage("已有同步任务在进行,请稍候", 2500, "info");
                     return;
@@ -1297,6 +1340,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 let totalItems = 0;
                 for (const task of runnable) {
                     const success = await previewOne(task.id, true);
+                    if (!lanSyncDockActionLifecyclePlan(self._destroyed === true, "loop").proceed) break;
                     if (success) {
                         ok += 1;
                         totalItems += self._plans?.[task.id]?.report.plan?.length || 0;
@@ -1304,14 +1348,18 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         failed += 1;
                     }
                 }
+                const after = lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await");
+                if (!after.applyUi) return;
                 if (keepSelected && allTasks.some(t => t.id === keepSelected)) self._selected = keepSelected;
                 scheduleRender();
+                if (!after.toast) return;
                 const skipped = allTasks.length - runnable.length;
                 const tail = `${skipped ? `;跳过 ${skipped} 个正在运行的任务` : ""}${failed ? `;失败 ${failed} 个:${runnable.filter(t => !self._plans?.[t.id] && String(self._reports?.[t.id] || "").startsWith("计划生成失败")).map(t => t.name || t.id).join("、")}` : ""}`;
                 showMessage(`全部重扫完成:${ok} 个任务已生成计划,共 ${totalItems} 项${tail}`, 5500, failed ? "error" : "info");
             };
 
             const executePlan = async (id: string): Promise<void> => {
+                if (!lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await").proceed) return;
                 const p = self._plans?.[id];
                 const task = tasksNow().find(t => t.id === id);
                 if (!p || !task) return;
@@ -1337,15 +1385,19 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         scheduleRender();
                     }, {choices: execChoices, trigger: "plan"});
                     const paused = getLanSyncState(id)?.phase === "paused";
-                    if (report.cancelled) {
-                        const cur = self._plans?.[id];
-                        if (cur) cur.message = paused ? "已暂停,可继续执行" : "已取消,可重新执行";
-                        self._reports = {...self._reports, [id]: formatReport(report, paused ? "paused" : "cancelled")};
-                    } else {
-                        self._reports = {...self._reports, [id]: formatReport(report)};
-                        delete self._plans?.[id];
-                        await saveLastSync(id);
+                    const after = lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await");
+                    if (after.applyUi) {
+                        if (report.cancelled) {
+                            const cur = self._plans?.[id];
+                            if (cur) cur.message = paused ? "已暂停,可继续执行" : "已取消,可重新执行";
+                            self._reports = {...self._reports, [id]: formatReport(report, paused ? "paused" : "cancelled")};
+                        } else {
+                            self._reports = {...self._reports, [id]: formatReport(report)};
+                            delete self._plans?.[id];
+                        }
                     }
+                    if (!report.cancelled) await saveLastSync(id);
+                    if (!lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await").toast) return;
                     const extra = report.deletedLocal.length ? ` · 删本机 ${report.deletedLocal.length}` : "";
                     showMessage(report.cancelled
                         ? `${paused ? "同步已暂停" : "同步已取消"}:已完成推送 ${report.pushed.length} · 拉取 ${report.pulled.length}${extra}`
@@ -1353,9 +1405,12 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     5000, "info");
                 } catch (e) {
                     const msg = String((e as Error)?.message || e);
-                    const cur = self._plans?.[id];
-                    if (cur) cur.message = `执行失败: ${msg}`;
-                    showMessage(`同步失败:${msg}`, 7000, "error");
+                    const after = lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await");
+                    if (after.applyUi) {
+                        const cur = self._plans?.[id];
+                        if (cur) cur.message = `执行失败: ${msg}`;
+                    }
+                    if (after.toast) showMessage(`同步失败:${msg}`, 7000, "error");
                 } finally {
                     self._busy = false;
                     scheduleRender();
@@ -1363,6 +1418,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             };
 
             const runAll = async (): Promise<void> => {
+                if (!lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await").proceed) return;
                 if (self._busy) {
                     showMessage("已有同步任务在进行,请稍候", 2500, "info");
                     return;
@@ -1372,12 +1428,17 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     showMessage("没有可同步的任务", 2500, "info");
                     return;
                 }
-                for (const id of ids) await runOne(id, true);
+                for (const id of ids) {
+                    await runOne(id, true);
+                    if (!lanSyncDockActionLifecyclePlan(self._destroyed === true, "loop").proceed) return;
+                }
+                if (!lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await").toast) return;
                 showMessage("全部同步完成", 3000, "info");
             };
 
             // 参考 Syncthing Web GUI setAllFoldersPause：全部暂停/继续所有任务并持久化 paused 标记
             const setAllPaused = async (paused: boolean): Promise<void> => {
+                if (!lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await").proceed) return;
                 const tasks = tasksNow();
                 if (!tasks.length) {
                     showMessage("还没有局域网同步任务", 2500, "info");
@@ -1394,24 +1455,29 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 }
                 const res = await setAllLanSyncTasksPaused(plugin as any, paused);
                 startLanSyncLiveSync(plugin as any);
+                const after = lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await");
+                if (!after.applyUi) return;
                 scheduleRender();
+                if (!after.toast) return;
                 showMessage(paused
                     ? `已全部暂停 ${res.total} 个同步任务${stopped ? `（其中 ${stopped} 个运行中任务已暂停）` : ""}`
                     : `已全部继续 ${res.total} 个同步任务`, 3500, "info");
             };
 
             const copyText = async (text: string, ok: string): Promise<void> => {
+                if (!lanSyncDockActionLifecyclePlan(self._destroyed === true, "toast").proceed) return;
                 try {
                     await navigator.clipboard.writeText(text);
-                    showMessage(ok, 2200, "info");
+                    if (lanSyncDockActionLifecyclePlan(self._destroyed === true, "toast").toast) showMessage(ok, 2200, "info");
                 } catch {
-                    showMessage("复制失败，请手动选择文本", 3000, "error");
+                    if (lanSyncDockActionLifecyclePlan(self._destroyed === true, "toast").toast) showMessage("复制失败，请手动选择文本", 3000, "error");
                 }
             };
 
             // 强制同步一条或一批跳过文件:引擎按 onlyPaths 限定范围,并绕过任务规则/单文件上限/墓碑;
             // 其他路径的基线原样保留。
             const forcePaths = async (id: string, paths: string[]): Promise<void> => {
+                if (!lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await").proceed) return;
                 const task = tasksNow().find(t => t.id === id);
                 if (!task) return;
                 const clean = Array.from(new Set((paths || [])
@@ -1432,8 +1498,10 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         if (cur) cur.progress = msg;
                         scheduleRender();
                     }, {trigger: "manual", onlyPaths: clean, forcePaths: clean});
-                    self._reports = {...self._reports, [id]: formatReport(report)};
+                    const after = lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await");
+                    if (after.applyUi) self._reports = {...self._reports, [id]: formatReport(report)};
                     if (!report.cancelled) await saveLastSync(id);
+                    if (!lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await").toast) return;
                     const succeeded = clean.filter(p => report.pushed.includes(p) || report.pulled.includes(p));
                     const still = normalizeSkipDetails(report).filter(d => clean.includes(d.rel));
                     if (clean.length === 1) {
@@ -1451,7 +1519,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     }
                 } catch (e) {
                     const msg = String((e as Error)?.message || e);
-                    showMessage(`强制同步失败：${msg}`, 7000, "error");
+                    if (lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await").toast) showMessage(`强制同步失败：${msg}`, 7000, "error");
                 } finally {
                     self._busy = false;
                     scheduleRender();
@@ -1460,6 +1528,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
 
             // 忽略一条或一批:写进任务黑名单(正则),下一轮不再扫描/传输。
             const ignorePaths = async (id: string, paths: string[]): Promise<void> => {
+                if (!lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await").proceed) return;
                 const clean = Array.from(new Set((paths || [])
                     .map(p => String(p || "").replace(/\\/g, "/").trim())
                     .filter(Boolean)));
@@ -1474,12 +1543,15 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 }
                 task.excludeRules = lines.join("\n");
                 await saveLanSyncTasks(plugin, tasks);
+                const after = lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await");
+                if (!after.applyUi) return;
                 let ignored = recentlyIgnored.get(id);
                 if (!ignored) {
                     ignored = new Set<string>();
                     recentlyIgnored.set(id, ignored);
                 }
                 for (const path of clean) ignored.add(path);
+                if (!after.toast) return;
                 showMessage(clean.length === 1
                     ? `已忽略：${clean[0]}\n之后可在「编辑任务 → 排除规则」里删除这一行`
                     : `已忽略 ${clean.length} 个文件\n之后可在「编辑任务 → 排除规则」里删除对应行`,
@@ -1521,7 +1593,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         click: () => {
                             const root = deviceLocalRoot(task);
                             const abs = `${root.replace(/[\\/]+$/, "")}/${path.replace(/^[\\/]+/, "")}`;
-                            void openWithExternalApp(abs).catch(e => showMessage(`打开失败：${(e as Error)?.message || e}`, 4000, "error"));
+                            void openWithExternalApp(abs).catch(e => {
+                    if (lanSyncDockActionLifecyclePlan(self._destroyed === true, "toast").toast) showMessage(`打开失败：${(e as Error)?.message || e}`, 4000, "error");
+                });
                         },
                     });
                 }
@@ -1790,9 +1864,10 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     if (!store.links.some(l => l.id === input.value)) return;
                     store.activeId = input.value;
                     void saveLanLinks(plugin as any, store).then(() => {
-                        showMessage(`已切换到「${store.links.find(l => l.id === store.activeId)?.name || ""}」`, 2500, "info");
+                        const after = lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await");
+                        if (after.toast) showMessage(`已切换到「${store.links.find(l => l.id === store.activeId)?.name || ""}」`, 2500, "info");
                         void (plugin as any).applyLanLinkChange?.();
-                        scheduleRender();
+                        if (after.applyUi) scheduleRender();
                     });
                     return;
                 }

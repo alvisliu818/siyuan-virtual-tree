@@ -475,7 +475,7 @@ import {lanEventsDialogLifecycle0950ForTest, lanEventsClearExecution1001ForTest,
 import {lanDiagDialogLifecycle0947ForTest, openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-dialog";
 import {lanFileIndexDialogLifecycle0961ForTest} from "./components/lan-sync-file-index-dialog";
 import {lanPendingDismissUi0629ForTest, lanPendingDialogLifecycle0960ForTest, lanPendingConfirmExecution1003ForTest, openLanSyncPendingDialog} from "./components/lan-sync-pending-dialog";
-import {createLanSyncDockConfig, lanSyncDockAsyncLifecycle1015ForTest} from "./dock/lan-sync-dock";
+import {createLanSyncDockConfig, lanSyncDockAsyncLifecycle1015ForTest, lanSyncDockActionLifecycle1017ForTest} from "./dock/lan-sync-dock";
 import {createLanTransferDockConfig, lanTransferReceiveDirUi0706ForTest, lanTransferScanCancel0705ForTest, lanTransferSettingSave0988ForTest, lanTransferAddResult0989ForTest, lanTransferDirSave0990ForTest, lanTransferRemoveSource0991ForTest, lanTransferPickPaths0992ForTest, lanTransferAddPathsLifecycle1014ForTest, lanTransferAccept0993ForTest, lanTransferOpenFolder0994ForTest, lanTransferSend0995ForTest, lanTransferCopyCode0996ForTest, lanTransferAddPath0997ForTest, lanTransferDestDialog0998ForTest, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
 import {buildLanFavoritePrefillFromPeer, createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanDeviceDiscoveryDialogWithFavorites, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
 import {lanSendDialogLifecycle0953ForTest, openLanSendDialog} from "./components/lan-sync-send-dialog";
@@ -16295,6 +16295,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.974 主临时传送弹窗设置保存防重与失败回滚。 */
     async lanTempMainSettingSave0974ForTestHook(): Promise<any> {
         const h = lanTempMainSettingSave0974ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1017 同步栏异步操作在面板销毁后不开始新操作、不写回不提示并中断批量循环。 */
+    async lanSyncDockActionLifecycle1017ForTestHook(): Promise<any> {
+        const h = lanSyncDockActionLifecycle1017ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
