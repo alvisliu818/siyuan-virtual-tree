@@ -953,6 +953,60 @@ export function lanRescanScheduleReuse1059ForTest(): {ok: boolean; checks: Array
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.1060：实时同步异步轮次应用计划。运行条件评估、基线检查、同步执行、写回配置等 await 返回后必须重新确认 liveWatches 仍是本轮 watcher；轮次被停止/替换后不得继续写旧 live 状态、保存任务或记录过期事件，finally 只在持有锁时释放并只为当前 watcher 恢复待补拉取。 */
+export type LanLiveRunApplyPhase = "conditions" | "baseline" | "run-result" | "before-save" | "after-save" | "catch" | "finally";
+export interface LanLiveRunApplyPlan {
+    proceed: boolean;
+    mutateLive: boolean;
+    saveTask: boolean;
+    recordEvent: boolean;
+    scheduleRetry: boolean;
+    releaseLock: boolean;
+    resumePending: boolean;
+}
+export function lanLiveRunApplyPlan(alive: boolean, phase: LanLiveRunApplyPhase): LanLiveRunApplyPlan {
+    const live = alive === true;
+    const off: LanLiveRunApplyPlan = {proceed: false, mutateLive: false, saveTask: false, recordEvent: false, scheduleRetry: false, releaseLock: false, resumePending: false};
+    if (phase === "conditions") return {proceed: live, mutateLive: live, saveTask: false, recordEvent: false, scheduleRetry: live, releaseLock: false, resumePending: false};
+    if (phase === "baseline") return {proceed: live, mutateLive: live, saveTask: false, recordEvent: false, scheduleRetry: false, releaseLock: false, resumePending: false};
+    if (phase === "run-result") return {proceed: live, mutateLive: live, saveTask: false, recordEvent: live, scheduleRetry: false, releaseLock: false, resumePending: false};
+    if (phase === "before-save") return {proceed: live, mutateLive: live, saveTask: live, recordEvent: false, scheduleRetry: false, releaseLock: false, resumePending: false};
+    if (phase === "after-save") return {proceed: live, mutateLive: live, saveTask: false, recordEvent: live, scheduleRetry: false, releaseLock: false, resumePending: false};
+    if (phase === "catch") return {proceed: live, mutateLive: live, saveTask: false, recordEvent: live, scheduleRetry: live, releaseLock: false, resumePending: false};
+    if (phase === "finally") return {proceed: true, mutateLive: false, saveTask: false, recordEvent: false, scheduleRetry: false, releaseLock: true, resumePending: live};
+    return off;
+}
+
+/** 测试用：0.6.1060 实时同步异步轮次在 watcher 停止/替换后的状态写回、事件、锁释放与待补拉取门控（8 项）。 */
+export function lanLiveRunApply1060ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const cAlive = lanLiveRunApplyPlan(true, "conditions");
+    const cDead = lanLiveRunApplyPlan(false, "conditions");
+    const bAlive = lanLiveRunApplyPlan(true, "baseline");
+    const bDead = lanLiveRunApplyPlan(false, "baseline");
+    const rAlive = lanLiveRunApplyPlan(true, "run-result");
+    const rDead = lanLiveRunApplyPlan(false, "run-result");
+    const sAlive = lanLiveRunApplyPlan(true, "before-save");
+    const sDead = lanLiveRunApplyPlan(false, "before-save");
+    const aAlive = lanLiveRunApplyPlan(true, "after-save");
+    const aDead = lanLiveRunApplyPlan(false, "after-save");
+    const eAlive = lanLiveRunApplyPlan(true, "catch");
+    const eDead = lanLiveRunApplyPlan(false, "catch");
+    const fAlive = lanLiveRunApplyPlan(true, "finally");
+    const fDead = lanLiveRunApplyPlan(false, "finally");
+    const unknown = lanLiveRunApplyPlan(true, "unknown" as any);
+    const checks = [
+        {name: "运行条件评估返回后存活轮次继续并允许写状态与条件重试", pass: cAlive.proceed === true && cAlive.mutateLive === true && cAlive.scheduleRetry === true},
+        {name: "运行条件评估返回后 watcher 已停止或替换则不再继续也不写状态", pass: cDead.proceed === false && cDead.mutateLive === false && cDead.scheduleRetry === false},
+        {name: "基线检查返回后存活轮次继续执行同步且停止后静默返回", pass: bAlive.proceed === true && bDead.proceed === false && bDead.mutateLive === false},
+        {name: "同步执行返回后旧 watcher 不再写抑制窗口与完成事件", pass: rAlive.proceed === true && rAlive.recordEvent === true && rDead.proceed === false && rDead.recordEvent === false},
+        {name: "保存上次成功时间前校验存活且停止后不保存任务配置", pass: sAlive.proceed === true && sAlive.saveTask === true && sDead.proceed === false && sDead.saveTask === false},
+        {name: "保存返回后旧 watcher 不再记录完成日志与事件", pass: aAlive.proceed === true && aAlive.recordEvent === true && aDead.proceed === false && aDead.recordEvent === false},
+        {name: "失败分支旧 watcher 不再累加失败次数、安排退避或记录错误事件", pass: eAlive.proceed === true && eAlive.mutateLive === true && eAlive.scheduleRetry === true && eAlive.recordEvent === true && eDead.proceed === false && eDead.mutateLive === false && eDead.scheduleRetry === false && eDead.recordEvent === false},
+        {name: "finally 始终允许释放已持有的锁但仅当前 watcher 恢复待补拉取且未知阶段全部拒绝", pass: fAlive.releaseLock === true && fAlive.resumePending === true && fDead.releaseLock === true && fDead.resumePending === false && unknown.proceed === false && unknown.releaseLock === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function resolveLanRescanIntervalSec(task: Pick<LanSyncTask, "rescanIntervalSec"> | null | undefined): number {
     const raw = Number(task?.rescanIntervalSec);
     if (!Number.isFinite(raw) || raw <= 0) return 0;
@@ -3302,16 +3356,24 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
         return;
     }
     // 进入真实运行（含条件/基线检查）后立即占住实时通道，避免检查期间又触发第二轮
+    const liveAlive = (): boolean => liveWatches.get(taskId) === live;
     live.running = true;
     try {
         const cond = await evaluateLanRunConditions(task, {forceMode: getLanSyncForceMode(plugin), plugin});
+        const condGate = lanLiveRunApplyPlan(liveAlive(), "conditions");
+        if (!condGate.proceed) {
+            live.running = false;
+            return;
+        }
         if (!cond.ok) {
-            live.lastConditionSkip = cond.reason || "同步运行条件不满足";
-            live.lastConditionAllow = undefined;
-            live.lastError = `运行条件不满足: ${live.lastConditionSkip}`;
-            markLanConditionSkip(task.id, live.lastConditionSkip);
+            if (condGate.mutateLive) {
+                live.lastConditionSkip = cond.reason || "同步运行条件不满足";
+                live.lastConditionAllow = undefined;
+                live.lastError = `运行条件不满足: ${live.lastConditionSkip}`;
+            }
+            markLanConditionSkip(task.id, cond.reason || "同步运行条件不满足");
             detailLog(task.id, "info", "condition-skip", `实时同步跳过: ${live.lastConditionSkip}`);
-            scheduleLanConditionRetry(taskId, live, reason);
+            if (condGate.scheduleRetry) scheduleLanConditionRetry(taskId, live, reason);
             live.running = false;
             return;
         }
@@ -3339,6 +3401,7 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
         const remoteIdentity = lanRemoteIdentity(task);
         const hasBaseline = await hasSyncBaseline(plugin, task.id, baselineRootOf(task), remoteIdentity);
         const rebuildMissing = !hasBaseline && await canRebuildMissingBaseline(plugin, task);
+        if (!lanLiveRunApplyPlan(liveAlive(), "baseline").proceed) return;
         if (!hasBaseline && !rebuildMissing) {
             clearRemotePending(live);
             resetLiveBackoff(live);
@@ -3363,66 +3426,87 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
             message: reason === "remote" ? "对端改动触发实时同步" : "本机改动触发实时同步",
         });
         const report = await runLanSync(plugin, task, false, undefined, {trigger: "live"});
-        live.suppressUntil = Date.now() + 5000;
+        const runGate = lanLiveRunApplyPlan(liveAlive(), "run-result");
+        if (!runGate.proceed) return;
+        if (runGate.mutateLive) live.suppressUntil = Date.now() + 5000;
         if (report.cancelled) {
-            recordLanSyncEvent({
-                source: "client",
-                kind: "run",
-                taskId: task.id,
-                taskName: task.name || task.id,
-                message: "实时同步已取消",
-            });
+            if (runGate.recordEvent) {
+                recordLanSyncEvent({
+                    source: "client",
+                    kind: "run",
+                    taskId: task.id,
+                    taskName: task.name || task.id,
+                    message: "实时同步已取消",
+                });
+            }
             return;
         }
         const completion = summarizeLanSyncReportCompletion(report);
         // 校验未通过/存在失败项/断点未续完：走失败退避重试，不更新上次成功时间。
         if (!completion.complete) throw new Error(completion.message);
         resetLiveBackoff(live);
+        const beforeSave = lanLiveRunApplyPlan(liveAlive(), "before-save");
+        if (!beforeSave.proceed) return;
         const fresh = parseLanSyncTasks(plugin.config?.lanSyncTasks);
         const hit = fresh.find(t => t.id === task.id);
-        if (hit) {
+        if (hit && beforeSave.saveTask) {
             hit.lastSyncTs = Date.now();
             await saveLanSyncTasks(plugin, fresh);
         }
-        console.log(`[siyuan-file-editor] 局域网实时同步完成(${reason === "remote" ? "对端改动" : "本机改动"}):`, formatLanSyncReport(report));
-        recordLanSyncEvent({
-            source: "client",
-            kind: "run",
-            taskId: task.id,
-            taskName: task.name || task.id,
-            message: "实时同步完成",
-            detail: formatLanSyncReport(report).replace(/\n/g, " ").slice(0, 500),
-        });
+        const afterSave = lanLiveRunApplyPlan(liveAlive(), "after-save");
+        if (!afterSave.proceed) return;
+        if (afterSave.recordEvent) {
+            console.log(`[siyuan-file-editor] 局域网实时同步完成(${reason === "remote" ? "对端改动" : "本机改动"}):`, formatLanSyncReport(report));
+            recordLanSyncEvent({
+                source: "client",
+                kind: "run",
+                taskId: task.id,
+                taskName: task.name || task.id,
+                message: "实时同步完成",
+                detail: formatLanSyncReport(report).replace(/\n/g, " ").slice(0, 500),
+            });
+        }
     } catch (e) {
-        live.lastError = String((e as Error)?.message || e);
-        live.failures = (live.failures || 0) + 1;
-        const delayMs = resolveLanPullBackoffMs(task, live.failures);
-        live.nextRetryAt = Date.now() + delayMs;
-        live.backoffReason = reason;
-        if (live.backoffTimer) {
-            clearTimeout(live.backoffTimer);
-            live.backoffTimer = null;
+        const errGate = lanLiveRunApplyPlan(liveAlive(), "catch");
+        if (errGate.proceed) {
+            const failures = (live.failures || 0) + 1;
+            if (errGate.mutateLive) {
+                live.lastError = String((e as Error)?.message || e);
+                live.failures = failures;
+            }
+            const delayMs = resolveLanPullBackoffMs(task, failures);
+            if (errGate.mutateLive) {
+                live.nextRetryAt = Date.now() + delayMs;
+                live.backoffReason = reason;
+                if (live.backoffTimer) {
+                    clearTimeout(live.backoffTimer);
+                    live.backoffTimer = null;
+                }
+            }
+            if (errGate.scheduleRetry) scheduleLiveBackoffRetry(taskId, live, reason);
+            const transient = /隧道未连接|隧道未|已断开|ECONNREFUSED|无法连接对端局域网服务|connect refused/i.test(live.lastError || "");
+            if (transient) {
+                console.warn("[siyuan-file-editor] 局域网实时同步暂不可用(等待对端接入):", task.name || task.id, live.lastError);
+            } else {
+                console.error("[siyuan-file-editor] 局域网实时同步失败:", task.name || task.id, e);
+            }
+            detailLog(task.id, "warn", "live-backoff", `连续失败 ${failures} 次，${Math.max(1, Math.round(delayMs / 1000))} 秒后重试`);
+            if (errGate.recordEvent) {
+                recordLanSyncEvent({
+                    source: "client",
+                    kind: "error",
+                    taskId: task.id,
+                    taskName: task.name || task.id,
+                    message: transient ? "等待对端接入" : "实时同步失败",
+                    detail: `${live.lastError}（连续失败 ${live.failures} 次，约 ${Math.max(1, Math.round(delayMs / 1000))} 秒后重试）`,
+                });
+            }
         }
-        scheduleLiveBackoffRetry(taskId, live, reason);
-        const transient = /隧道未连接|隧道未|已断开|ECONNREFUSED|无法连接对端局域网服务|connect refused/i.test(live.lastError);
-        if (transient) {
-            console.warn("[siyuan-file-editor] 局域网实时同步暂不可用(等待对端接入):", task.name || task.id, live.lastError);
-        } else {
-            console.error("[siyuan-file-editor] 局域网实时同步失败:", task.name || task.id, e);
-        }
-        detailLog(task.id, "warn", "live-backoff", `连续失败 ${live.failures} 次，${Math.max(1, Math.round(delayMs / 1000))} 秒后重试`);
-        recordLanSyncEvent({
-            source: "client",
-            kind: "error",
-            taskId: task.id,
-            taskName: task.name || task.id,
-            message: transient ? "等待对端接入" : "实时同步失败",
-            detail: `${live.lastError}（连续失败 ${live.failures} 次，约 ${Math.max(1, Math.round(delayMs / 1000))} 秒后重试）`,
-        });
     } finally {
         live.running = false;
-        releaseAutoLock(task.id, lock);
-        resumePendingRemotePull(taskId);
+        const finallyGate = lanLiveRunApplyPlan(liveAlive(), "finally");
+        if (finallyGate.releaseLock && lock) releaseAutoLock(task.id, lock);
+        if (finallyGate.resumePending) resumePendingRemotePull(taskId);
     }
 }
 

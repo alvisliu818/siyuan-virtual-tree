@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1060",
+        title: "实时同步异步轮次 watcher 停止替换后应用门控",
+        body: [
+            "自审问题：实时同步 runLiveSync 在 await 运行条件评估、基线检查、runLanSync 同步执行、saveLanSyncTasks 保存上次成功时间等异步步骤返回后未重新确认 liveWatches 仍是本轮 watcher；监听停止/重建或任务切换后旧轮次仍会继续写旧 live 状态、安排条件重试、记录状态标记、保存任务配置、记录完成或失败事件，finally 还会无条件调用 resumePendingRemotePull 影响新 watcher 的待补拉取",
+            "实现：新增 lanLiveRunApplyPlan 与 lanLiveRunApply1060ForTest；在运行条件评估、基线检查、同步返回、保存前、保存后、失败分支与 finally 七处按 liveWatches.get(taskId) === live 生成应用计划，旧 watcher 返回后静默退出不写状态不保存不记录事件不安排退避；finally 始终释放本轮已持有的自动同步锁，仅当前 watcher 恢复待补拉取，未知阶段默认全部拒绝",
+            "行为：watcher 存活时实时同步流程保持原样，包括条件跳过重试、失败退避、上次成功时间保存与完成日志；同步途中停止/重建监听后旧轮次不再触碰旧 live 或新 watcher，也不污染任务配置与事件记录；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanLiveRunApply1060ForTest 与对应 Hook（8 项：条件返回存活继续与写状态重试、条件返回已停止不继续不写状态、基线返回存活继续且停止静默返回、同步返回旧 watcher 不写抑制窗口与事件、保存前停止不保存配置、保存返回旧 watcher 不记完成日志事件、失败分支旧 watcher 不累加失败不安排退避不记错误事件、finally 始终释放已持有锁且仅当前 watcher 恢复待补拉取并拒绝未知阶段），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1059",
         title: "定时全量重扫调度插件替换重建门控",
         body: [
