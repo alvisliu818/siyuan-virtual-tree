@@ -73,6 +73,7 @@ import {
 } from "./components/sync-scope-profile";
 import {setupMonaco, applyTheme, getCurrentMode, disposeMonaco} from "./editor/monaco";
 import {shareInboxAsyncLifecycle1025ForTest} from "./components/share-inbox-panel";
+import {devicePushLifecycle1026ForTest} from "./components/device-push-dialog";
 import {disposeAllGlobal, onDispose} from "./utils/disposal";
 import {disposeAll, discardModelChanges, getOriginalEolForTest, getSessionBaselineForTest} from "./editor/model-manager";
 import {
@@ -16298,6 +16299,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.974 主临时传送弹窗设置保存防重与失败回滚。 */
     async lanTempMainSettingSave0974ForTestHook(): Promise<any> {
         const h = lanTempMainSettingSave0974ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1026 设备消息弹窗在销毁后加载结果不写回、操作结果不提示不更新按钮。 */
+    async devicePushLifecycle1026ForTestHook(): Promise<any> {
+        const h = devicePushLifecycle1026ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
