@@ -40,7 +40,7 @@ import {
     type LanTempFavoritePrefill,
     type LanTempScanHandle,
 } from "../api/lan-sync-temp";
-import {openLanTempConfirmDialog, openLanTempDialog} from "../components/lan-sync-temp-dialog";
+import {openLanTempConfirmDialog, lanFavoriteRemoveConfirmExecutionPlan, openLanTempDialog} from "../components/lan-sync-temp-dialog";
 import {openLanDeviceDiscoveryDialog} from "../components/lan-device-discovery-dialog";
 import {openLanDeviceIdDialog} from "../components/lan-sync-pairing-dialog";
 import {openLanNetworkInterfacesDialog, openLanTransferDebugDialog, openLanTroubleshootDialog} from "../components/lan-network-troubleshoot-dialog";
@@ -612,10 +612,12 @@ export function openLanFavoriteEditDialog(
             confirmText: "取消收藏",
             cancelText: "保留",
         }, () => {
+            const execution = lanFavoriteRemoveConfirmExecutionPlan(isDialogAlive(), "favorite-edit");
+            if (!execution.proceed || !execution.mutateData) return;
             removeLanTempFavorite(fav.deviceId);
-            close();
-            opts.onChanged?.();
-            showMessage(`已取消收藏「${fav.name}」`, 2200, "info");
+            if (execution.closeDialog) close();
+            if (execution.notifyChanged) opts.onChanged?.();
+            if (execution.notifyUser) showMessage(`已取消收藏「${fav.name}」`, 2200, "info");
         });
     });
     saveBtn.addEventListener("click", () => {
@@ -1349,9 +1351,11 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         confirmText: "取消收藏",
                         cancelText: "保留",
                     }, () => {
-                        removeLanTempFavorite(favoriteId);
-                        showMessage(`已取消收藏「${label}」`, 2000, "info");
-                        render();
+                        const execution = lanFavoriteRemoveConfirmExecutionPlan(!disposed && !!this.element?.isConnected, "devices-dock");
+                        if (!execution.proceed) return;
+                        if (execution.mutateData) removeLanTempFavorite(favoriteId);
+                        if (execution.notifyUser) showMessage(`已取消收藏「${label}」`, 2000, "info");
+                        if (execution.render) render();
                     });
                     return;
                 }
@@ -1400,9 +1404,11 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                                 confirmText: "取消收藏",
                                 cancelText: "保留",
                             }, () => {
-                                removeLanTempFavorite(peerId);
-                                showMessage(`已取消收藏「${label}」`, 2000);
-                                render();
+                                const execution = lanFavoriteRemoveConfirmExecutionPlan(!disposed && !!this.element?.isConnected, "devices-dock");
+                                if (!execution.proceed) return;
+                                if (execution.mutateData) removeLanTempFavorite(peerId);
+                                if (execution.notifyUser) showMessage(`已取消收藏「${label}」`, 2000);
+                                if (execution.render) render();
                             });
                             return;
                         } else if (recent) {
@@ -1449,10 +1455,14 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                             confirmText: "取消收藏",
                             cancelText: "保留",
                         }, () => {
-                            removeLanTempFavorite(peer.deviceId);
-                            if (peer.tempSenderId && peer.tempSenderId !== peer.deviceId) removeLanTempFavorite(peer.tempSenderId);
-                            showMessage(`已取消收藏「${label}」`, 2000);
-                            render();
+                            const execution = lanFavoriteRemoveConfirmExecutionPlan(!disposed && !!this.element?.isConnected, "devices-dock");
+                            if (!execution.proceed) return;
+                            if (execution.mutateData) {
+                                removeLanTempFavorite(peer.deviceId);
+                                if (peer.tempSenderId && peer.tempSenderId !== peer.deviceId) removeLanTempFavorite(peer.tempSenderId);
+                            }
+                            if (execution.notifyUser) showMessage(`已取消收藏「${label}」`, 2000);
+                            if (execution.render) render();
                         });
                         return;
                     }

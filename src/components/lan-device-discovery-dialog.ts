@@ -23,7 +23,7 @@ import {
     removeLanTempFavorite,
     type LanTempFavoritePrefill,
 } from "../api/lan-sync-temp";
-import {openLanTempConfirmDialog} from "./lan-sync-temp-dialog";
+import {openLanTempConfirmDialog, lanFavoriteRemoveConfirmExecutionPlan} from "./lan-sync-temp-dialog";
 import {
     buildLanFingerprintVerification,
     canVerifyLanDiscoveryIdentity,
@@ -355,11 +355,12 @@ export function openLanDeviceDiscoveryDialog(deviceId?: string, plugin?: any, fa
                 confirmText: "取消收藏",
                 cancelText: "保留",
             }, () => {
-                removeLanTempFavorite(record.deviceId);
-                favoriteActions?.onFavoriteChanged?.();
-                if (!lanDiscoveryAsyncUiApplies(alive())) return;
-                showMessage(`已取消收藏「${favLabel}」`, 2000, "info");
-                render();
+                const execution = lanFavoriteRemoveConfirmExecutionPlan(alive(), "discovery");
+                if (!execution.proceed) return;
+                if (execution.mutateData) removeLanTempFavorite(record.deviceId);
+                if (execution.notifyChanged) favoriteActions?.onFavoriteChanged?.();
+                if (execution.notifyUser) showMessage(`已取消收藏「${favLabel}」`, 2000, "info");
+                if (execution.render) render();
             });
             return;
         }

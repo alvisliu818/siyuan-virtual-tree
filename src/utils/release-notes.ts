@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1007",
+        title: "取消收藏确认执行门控",
+        body: [
+            "自审问题：设备发现弹窗、收藏编辑弹窗与局域网设备侧栏的取消收藏设备二次确认回调未判断所属弹窗或侧栏是否仍存活或连接，界面关闭后的陈旧确认仍会移除收藏、通知偏好变更、关闭编辑弹窗、渲染已销毁界面并提示",
+            "实现：新增 lanFavoriteRemoveConfirmExecutionPlan 与 lanFavoriteRemoveConfirmExecution1007ForTest；三类来源的确认回调先按存活状态与目标取得执行计划，关闭后直接返回不修改收藏、不通知父界面、不关闭编辑弹窗、不渲染也不提示；存活时保持设备发现移除后通知并重绘、收藏编辑移除后关闭并通知、侧栏设备行与收藏列表移除并提示重绘，以及在线设备同时清理 tempSenderId 别名收藏",
+            "行为：既有取消收藏确认标题、文案、确认与保留按钮、离线与预填收藏路径、收藏编辑弹窗探测与保存逻辑保持，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanFavoriteRemoveConfirmExecution1007ForTest 与对应 Hook（8 项：设备发现取消收藏确认存活允许移除并通知渲染、收藏编辑取消收藏确认存活允许移除并关闭通知、局域网设备栏取消收藏确认存活允许移除并提示渲染、设备发现弹窗关闭后取消收藏确认不修改收藏、收藏编辑弹窗关闭后取消收藏确认不修改收藏、局域网设备栏关闭后取消收藏确认不修改收藏、取消收藏确认计划存活与关闭门控一致、取消收藏未知目标一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1006",
         title: "临时传送主弹窗确认执行门控",
         body: [

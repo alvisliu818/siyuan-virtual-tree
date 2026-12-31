@@ -518,6 +518,46 @@ export function lanTempMainConfirmExecution1006ForTest(): {ok: boolean; checks: 
     return {ok: checks.every(c => c.pass), checks};
 }
 
+export type LanFavoriteRemoveConfirmTarget = "discovery" | "favorite-edit" | "devices-dock";
+
+/** 0.6.1007：取消收藏设备二次确认执行计划。所属弹窗或侧栏关闭后不修改收藏、不通知父界面、不关闭弹窗、不渲染也不提示。 */
+export function lanFavoriteRemoveConfirmExecutionPlan(alive: boolean, target: LanFavoriteRemoveConfirmTarget): {proceed: boolean; mutateData: boolean; notifyChanged: boolean; closeDialog: boolean; render: boolean; notifyUser: boolean} {
+    const valid = target === "discovery" || target === "favorite-edit" || target === "devices-dock";
+    const live = alive === true && valid;
+    return {
+        proceed: live,
+        mutateData: live,
+        notifyChanged: live && (target === "discovery" || target === "favorite-edit"),
+        closeDialog: live && target === "favorite-edit",
+        render: live && (target === "discovery" || target === "devices-dock"),
+        notifyUser: live,
+    };
+}
+
+/** 测试用：0.6.1007 设备发现、收藏编辑和局域网设备栏的取消收藏确认在所属界面关闭后不修改收藏（8 项）。 */
+export function lanFavoriteRemoveConfirmExecution1007ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const discoveryLive = lanFavoriteRemoveConfirmExecutionPlan(true, "discovery");
+    const editLive = lanFavoriteRemoveConfirmExecutionPlan(true, "favorite-edit");
+    const dockLive = lanFavoriteRemoveConfirmExecutionPlan(true, "devices-dock");
+    const discoveryClosed = lanFavoriteRemoveConfirmExecutionPlan(false, "discovery");
+    const editClosed = lanFavoriteRemoveConfirmExecutionPlan(false, "favorite-edit");
+    const dockClosed = lanFavoriteRemoveConfirmExecutionPlan(false, "devices-dock");
+    const liveAll = [discoveryLive, editLive, dockLive];
+    const closedAll = [discoveryClosed, editClosed, dockClosed];
+    const unknown = lanFavoriteRemoveConfirmExecutionPlan(true, "unknown" as LanFavoriteRemoveConfirmTarget);
+    const checks = [
+        {name: "设备发现取消收藏确认存活允许移除并通知渲染", pass: discoveryLive.proceed === true && discoveryLive.mutateData === true && discoveryLive.notifyChanged === true && discoveryLive.render === true && discoveryLive.notifyUser === true && discoveryLive.closeDialog === false},
+        {name: "收藏编辑取消收藏确认存活允许移除并关闭通知", pass: editLive.proceed === true && editLive.mutateData === true && editLive.notifyChanged === true && editLive.closeDialog === true && editLive.render === false && editLive.notifyUser === true},
+        {name: "局域网设备栏取消收藏确认存活允许移除并提示渲染", pass: dockLive.proceed === true && dockLive.mutateData === true && dockLive.notifyUser === true && dockLive.render === true && dockLive.notifyChanged === false && dockLive.closeDialog === false},
+        {name: "设备发现弹窗关闭后取消收藏确认不修改收藏", pass: discoveryClosed.proceed === false && discoveryClosed.mutateData === false && discoveryClosed.notifyChanged === false && discoveryClosed.render === false && discoveryClosed.notifyUser === false},
+        {name: "收藏编辑弹窗关闭后取消收藏确认不修改收藏", pass: editClosed.proceed === false && editClosed.mutateData === false && editClosed.notifyChanged === false && editClosed.closeDialog === false && editClosed.notifyUser === false},
+        {name: "局域网设备栏关闭后取消收藏确认不修改收藏", pass: dockClosed.proceed === false && dockClosed.mutateData === false && dockClosed.notifyChanged === false && dockClosed.render === false && dockClosed.notifyUser === false},
+        {name: "取消收藏确认计划存活与关闭门控一致", pass: liveAll.every(p => p.proceed === true && p.mutateData === true && p.notifyUser === true) && closedAll.every(p => p.proceed === false && p.mutateData === false && p.notifyUser === false)},
+        {name: "取消收藏未知目标一律拒绝", pass: unknown.proceed === false && unknown.mutateData === false && unknown.notifyChanged === false && unknown.closeDialog === false && unknown.render === false && unknown.notifyUser === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.945：历史详情弹窗打开文件失败时仅在弹窗存活时展示无法打开提示。 */
 export function lanHistoryOpenFileResultAction(alive: boolean, ok: boolean): {showCannotOpenDialog: boolean} {
     return {showCannotOpenDialog: alive === true && ok !== true};
