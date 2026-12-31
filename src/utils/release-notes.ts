@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1038",
+        title: "设置面板保存关闭重开与宿主脱离落盘门控",
+        body: [
+            "自审问题：设置面板底部保存按钮依次落盘已访问页独立配置和主配置期间，弹窗关闭会清空 visitedPages 导致后续页面被跳过；保存完成后无条件 dialog?.destroy() 可能误关关闭后重新打开的新弹窗，finally 对按钮状态的复位也未区分面板是否仍挂载",
+            "实现：新增 settingsPanelSaveLifecyclePlan 与 settingsPanelSaveLifecycle1038ForTest；点击保存时固定本轮已访问页快照，保存启动、每页完成、页面校验失败、主保存完成、异常与收尾统一按面板存活及当前弹窗归属门控，仅当前存活弹窗在保存成功后销毁，关闭、重开或宿主脱离后继续完成固定目标页与主配置落盘，重开时同步保存按钮禁用态",
+            "行为：面板存活时保持禁用按钮、按顺序落盘已访问页、任一页校验失败立即中止并保持面板打开、主保存成功后关闭；保存途中关闭重开或宿主脱离时本轮仍完成全部目标页与主保存回调，不销毁新弹窗、不回写已脱离界面、异常仍记录日志、内部保存标记始终复位，重开后按钮状态正确；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 settingsPanelSaveLifecycle1038ForTest 与对应 Hook（8 项：存活允许启动、关闭或脱离不启动、关闭重开继续写盘不销毁新弹窗、宿主挂载时写盘并区分当前弹窗销毁、校验失败立即中止、仅当前存活弹窗被销毁、异常始终记录且仅存活写界面、收尾复位标记与未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1037",
         title: "同步侧栏宿主脱离异步刷新与操作回写门控",
         body: [

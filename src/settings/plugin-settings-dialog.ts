@@ -58,6 +58,67 @@ export interface SettingsPanel {
     setTab(tab: any): void;
 }
 
+/** 0.6.1038：设置面板保存生命周期计划。保存启动仅在面板存活时生效；已开始的落盘在面板关闭/宿主脱离后继续完成剩余页面与主配置，但不再销毁新弹窗或回写已脱离界面；未知阶段一律拒绝。 */
+export type SettingsPanelSavePhase = "start" | "after-page" | "validation-fail" | "saved" | "error" | "finally";
+export interface SettingsPanelSavePlan {
+    proceed: boolean;
+    applyUi: boolean;
+    destroyDialog: boolean;
+    logError: boolean;
+    resetSaving: boolean;
+    resetButton: boolean;
+}
+export function settingsPanelSaveLifecyclePlan(alive: boolean, ownerDialogCurrent: boolean, phase: SettingsPanelSavePhase): SettingsPanelSavePlan {
+    const off: SettingsPanelSavePlan = {proceed: false, applyUi: false, destroyDialog: false, logError: false, resetSaving: false, resetButton: false};
+    const known: SettingsPanelSavePhase[] = ["start", "after-page", "validation-fail", "saved", "error", "finally"];
+    if (!known.includes(phase)) return off;
+    if (alive !== true) {
+        if (phase === "after-page" || phase === "saved") return {...off, proceed: true};
+        if (phase === "error") return {...off, proceed: true, logError: true};
+        if (phase === "finally") return {...off, proceed: true, resetSaving: true};
+        return off;
+    }
+    if (phase === "start") return {...off, proceed: true, applyUi: true};
+    if (phase === "after-page") return {...off, proceed: true, applyUi: true};
+    if (phase === "validation-fail") return {...off, applyUi: true};
+    if (phase === "saved") return {...off, proceed: true, applyUi: true, destroyDialog: ownerDialogCurrent === true};
+    if (phase === "error") return {...off, proceed: true, applyUi: true, logError: true};
+    return {...off, proceed: true, applyUi: true, resetSaving: true, resetButton: true};
+}
+
+/** 测试用：0.6.1038 设置面板保存期间关闭/重开/脱离与未知阶段生命周期（8 项）。 */
+export function settingsPanelSaveLifecycle1038ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const startLive = settingsPanelSaveLifecyclePlan(true, true, "start");
+    const startTab = settingsPanelSaveLifecyclePlan(true, false, "start");
+    const startClosed = settingsPanelSaveLifecyclePlan(false, false, "start");
+    const startDetachedOwner = settingsPanelSaveLifecyclePlan(false, true, "start");
+    const afterClosed = settingsPanelSaveLifecyclePlan(false, false, "after-page");
+    const afterTab = settingsPanelSaveLifecyclePlan(true, false, "after-page");
+    const savedReopened = settingsPanelSaveLifecyclePlan(true, false, "saved");
+    const savedClosed = settingsPanelSaveLifecyclePlan(false, false, "saved");
+    const savedLiveOwner = settingsPanelSaveLifecyclePlan(true, true, "saved");
+    const failLive = settingsPanelSaveLifecyclePlan(true, true, "validation-fail");
+    const failClosed = settingsPanelSaveLifecyclePlan(false, false, "validation-fail");
+    const errLive = settingsPanelSaveLifecyclePlan(true, true, "error");
+    const errClosed = settingsPanelSaveLifecyclePlan(false, false, "error");
+    const finLive = settingsPanelSaveLifecyclePlan(true, true, "finally");
+    const finClosed = settingsPanelSaveLifecyclePlan(false, false, "finally");
+    const unknownLive = settingsPanelSaveLifecyclePlan(true, true, "unknown" as SettingsPanelSavePhase);
+    const unknownClosed = settingsPanelSaveLifecyclePlan(false, false, "unknown" as SettingsPanelSavePhase);
+    const off = (p: any): boolean => p.proceed === false && p.applyUi === false && p.destroyDialog === false && p.logError === false && p.resetSaving === false && p.resetButton === false;
+    const checks = [
+        {name: "设置面板存活时点击保存允许启动并进入禁用态", pass: startLive.proceed === true && startLive.applyUi === true && startLive.destroyDialog === false && startTab.proceed === true && startTab.applyUi === true},
+        {name: "设置面板已关闭或脱离时点击保存不启动且不写界面", pass: off(startClosed) && off(startDetachedOwner)},
+        {name: "保存途中面板关闭重开后继续写盘且不销毁新弹窗", pass: afterClosed.proceed === true && afterClosed.applyUi === false && afterClosed.destroyDialog === false && savedReopened.proceed === true && savedReopened.applyUi === true && savedReopened.destroyDialog === false && savedClosed.proceed === true && savedClosed.applyUi === false && savedClosed.destroyDialog === false},
+        {name: "保存途中宿主保持挂载时继续剩余页面并在脱离后静默", pass: afterTab.proceed === true && afterTab.applyUi === true && savedLiveOwner.destroyDialog === true && savedLiveOwner.applyUi === true},
+        {name: "页面保存校验失败立即中止后续页面与主保存回调", pass: failLive.proceed === false && failLive.applyUi === true && failLive.destroyDialog === false && off(failClosed)},
+        {name: "主保存完成后仅当前存活弹窗被销毁", pass: savedLiveOwner.proceed === true && savedLiveOwner.destroyDialog === true && savedReopened.destroyDialog === false && savedClosed.destroyDialog === false},
+        {name: "保存异常无论面板是否存活都记录错误且仅存活时写界面", pass: errLive.proceed === true && errLive.applyUi === true && errLive.logError === true && errClosed.proceed === true && errClosed.applyUi === false && errClosed.logError === true},
+        {name: "保存收尾始终复位内部标记且仅存活时复位按钮，未知阶段一律拒绝", pass: finLive.proceed === true && finLive.applyUi === true && finLive.resetSaving === true && finLive.resetButton === true && finClosed.proceed === true && finClosed.applyUi === false && finClosed.resetSaving === true && finClosed.resetButton === false && off(unknownLive) && off(unknownClosed)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 标准设置行:左侧标题+说明,右侧控件 */
 export function settingsRow(title: string, description: string | undefined, control: HTMLElement): HTMLElement {
     const row = document.createElement("div");
@@ -124,6 +185,17 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
     let hostEl: HTMLElement | undefined;
     let tabModel: any;
     const moved: MovedNode[] = [];
+    let saving = false;
+    let saveBtnEl: HTMLButtonElement | undefined;
+    /** 面板当前确实挂在有效的 Dialog 或页签宿主内；关闭后 mainEl 会被搬进隐藏缓存壳。 */
+    const panelAttached = (): boolean => {
+        if (!mainEl) return false;
+        if (hostEl) return hostEl.isConnected && hostEl.contains(mainEl);
+        return !!dialog && dialog.element?.isConnected === true && dialog.element.contains(mainEl);
+    };
+    const syncSaveButton = (): void => {
+        if (saveBtnEl) saveBtnEl.disabled = saving;
+    };
 
     // 窄屏(手机)判定:与 CSS 的 640px 断点保持一致
     const narrow = (): boolean => window.matchMedia("(max-width: 640px)").matches;
@@ -386,26 +458,42 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
         const saveBtn = document.createElement("button");
         saveBtn.className = "b3-button b3-button--text";
         saveBtn.textContent = "保存";
-        let saving = false;
+        saveBtnEl = saveBtn;
+        saveBtn.disabled = saving;
         saveBtn.addEventListener("click", async () => {
-            if (saving) return;
+            const ownerDialog = dialog;
+            const ownerCurrent = (): boolean => !hostEl && !!ownerDialog && dialog === ownerDialog && ownerDialog.element?.isConnected === true && !!mainEl && ownerDialog.element.contains(mainEl);
+            const startPlan = settingsPanelSaveLifecyclePlan(panelAttached(), ownerCurrent(), "start");
+            if (saving || !startPlan.proceed) return;
             saving = true;
             saveBtn.disabled = true;
+            // 点击保存瞬间固定本轮要落盘的页面：保存途中关闭弹窗会清空 visitedPages，
+            // 不能让已开始的保存漏掉后续页面，也不能把重开后新访问的页混进这一轮。
+            const targets = pages.filter(p => p.save && visitedPages.has(p.id));
             try {
                 // 页面自己带独立存储(如浏览器 settings.json、OnlyOffice json)时,
                 // 先落盘这些页,再保存主配置;任一页校验失败则保持面板打开。
-                for (const page of pages) {
-                    if (!page.save || !visitedPages.has(page.id)) continue;
-                    const ok = await page.save();
-                    if (ok === false) return;
+                for (const page of targets) {
+                    const savePage = page.save;
+                    if (!savePage) continue;
+                    const ok = await savePage.call(page);
+                    const afterPlan = settingsPanelSaveLifecyclePlan(panelAttached(), ownerCurrent(), "after-page");
+                    if (!afterPlan.proceed) return;
+                    if (ok === false) {
+                        const stopPlan = settingsPanelSaveLifecyclePlan(panelAttached(), ownerCurrent(), "validation-fail");
+                        if (!stopPlan.proceed) return;
+                    }
                 }
                 await options.onSave?.();
-                dialog?.destroy();
+                const savedPlan = settingsPanelSaveLifecyclePlan(panelAttached(), ownerCurrent(), "saved");
+                if (savedPlan.destroyDialog && ownerDialog) ownerDialog.destroy();
             } catch (err) {
-                console.error("[siyuan-virtual-tree] 保存设置失败:", err);
+                const errPlan = settingsPanelSaveLifecyclePlan(panelAttached(), ownerCurrent(), "error");
+                if (errPlan.logError) console.error("[siyuan-virtual-tree] 保存设置失败:", err);
             } finally {
-                saving = false;
-                saveBtn.disabled = false;
+                const finPlan = settingsPanelSaveLifecyclePlan(panelAttached(), ownerCurrent(), "finally");
+                if (finPlan.resetSaving) saving = false;
+                if (finPlan.resetButton && saveBtnEl) saveBtnEl.disabled = false;
             }
         });
         footer.appendChild(saveBtn);
@@ -488,6 +576,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
         }
         hostEl = host;
         host.appendChild(mainEl);
+        syncSaveButton();
         options.onOpen?.();
         select(currentId);
     };
@@ -534,6 +623,7 @@ export function createSettingsPanel(options: SettingsPanelOptions): SettingsPane
             return;
         }
         mount.appendChild(mainEl as Node);
+        syncSaveButton();
         // 恢复搜索被移走的行后回到当前页
         select(currentId);
     };

@@ -288,7 +288,7 @@ import {
     syncUserSettingsFromConfig,
 } from "./settings/user-settings";
 import {buildEditorAllPanel, buildEditorGroupPanel, getEditorSubgroups} from "./settings/editor-settings-ui";
-import {createSettingsPanel, settingsRow, SettingsPanel} from "./settings/plugin-settings-dialog";
+import {createSettingsPanel, settingsPanelSaveLifecycle1038ForTest, settingsRow, SettingsPanel} from "./settings/plugin-settings-dialog";
 import {createSettingsTabConfig, openSettingsTab, openSettingsWindow} from "./settings/settings-tab";
 import {
     createDialogHostTabConfig,
@@ -16363,6 +16363,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1037 同步侧栏宿主脱离或销毁后渲染、轮询、失败项/待处理/历史回显与操作回写静默。 */
     async lanSyncDockHostPresence1037ForTestHook(): Promise<any> {
         const h = lanSyncDockHostPresence1037ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1038 设置面板保存期间关闭、重开、宿主脱离后的落盘继续与界面静默。 */
+    async settingsPanelSaveLifecycle1038ForTestHook(): Promise<any> {
+        const h = settingsPanelSaveLifecycle1038ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
