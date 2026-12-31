@@ -967,6 +967,42 @@ export function lanTempOpenFileResultApplies(activeModal: unknown, modal: unknow
     return !!modal && activeModal === modal;
 }
 
+/** 0.6.985 发送清单条目打开动作计划：关闭或打开中拒绝；存活成功应用界面；存活失败打开无法打开提示弹窗；存活异常提示错误；关闭后全部静默且不重置忙碌。 */
+export function lanTempPickedOpenPlan(closed: boolean, busy: boolean, stage: "gate" | "ok" | "fail" | "error"): {allow: boolean; applyUi: boolean; openCannotOpen: boolean; showError: boolean; resetBusy: boolean} {
+    if (stage === "gate") {
+        if (closed === true || busy === true) return {allow: false, applyUi: false, openCannotOpen: false, showError: false, resetBusy: false};
+        return {allow: true, applyUi: false, openCannotOpen: false, showError: false, resetBusy: false};
+    }
+    if (closed === true) return {allow: false, applyUi: false, openCannotOpen: false, showError: false, resetBusy: false};
+    if (stage === "ok") return {allow: true, applyUi: true, openCannotOpen: false, showError: false, resetBusy: true};
+    if (stage === "fail") return {allow: true, applyUi: true, openCannotOpen: true, showError: false, resetBusy: true};
+    return {allow: true, applyUi: true, openCannotOpen: false, showError: true, resetBusy: true};
+}
+
+/** 测试用：0.6.985 发送清单条目打开防重、结果存活门控与异常兜底（8 项）。 */
+export function lanTempPickedOpen0985ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const gateOk = lanTempPickedOpenPlan(false, false, "gate");
+    const gateBusy = lanTempPickedOpenPlan(false, true, "gate");
+    const gateClosed = lanTempPickedOpenPlan(true, false, "gate");
+    const ok = lanTempPickedOpenPlan(false, false, "ok");
+    const fail = lanTempPickedOpenPlan(false, false, "fail");
+    const error = lanTempPickedOpenPlan(false, false, "error");
+    const closedOk = lanTempPickedOpenPlan(true, false, "ok");
+    const closedFail = lanTempPickedOpenPlan(true, false, "fail");
+    const closedError = lanTempPickedOpenPlan(true, false, "error");
+    const checks = [
+        {name: "存活空闲允许打开条目", pass: gateOk.allow === true && gateOk.applyUi === false && gateOk.resetBusy === false},
+        {name: "打开进行中拒绝重复点击", pass: gateBusy.allow === false && gateBusy.applyUi === false && gateBusy.resetBusy === false},
+        {name: "弹窗关闭后拒绝打开", pass: gateClosed.allow === false && gateClosed.applyUi === false && gateClosed.openCannotOpen === false && gateClosed.showError === false},
+        {name: "存活打开成功应用界面不弹无法打开提示", pass: ok.applyUi === true && ok.openCannotOpen === false && ok.showError === false && ok.resetBusy === true},
+        {name: "存活打开失败弹出无法打开提示并重置忙碌", pass: fail.applyUi === true && fail.openCannotOpen === true && fail.showError === false && fail.resetBusy === true},
+        {name: "存活打开异常提示错误并重置忙碌", pass: error.applyUi === true && error.openCannotOpen === false && error.showError === true && error.resetBusy === true},
+        {name: "关闭后打开成功不应用界面不重置忙碌", pass: closedOk.applyUi === false && closedOk.openCannotOpen === false && closedOk.showError === false && closedOk.resetBusy === false},
+        {name: "关闭后打开失败或异常均静默不弹窗不提示", pass: closedFail.applyUi === false && closedFail.openCannotOpen === false && closedFail.showError === false && closedFail.resetBusy === false && closedError.applyUi === false && closedError.openCannotOpen === false && closedError.showError === false && closedError.resetBusy === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.984 发送启动计划：关闭、发送中或启动中静默拒绝；共享下载中仅存活空闲时拒绝并提示等待；存活空闲时已有内容直接发送，否则先自动选文件；选完仅在存活且有内容时继续，存活无内容提示缺失，关闭后静默。 */
 export function lanTempSendStartPlan(closed: boolean, busy: boolean, dlBusy: boolean, hasSelection: boolean, afterPick: boolean): {allow: boolean; showDownloadBusy: boolean; needPick: boolean; proceed: boolean; showMissing: boolean} {
     if (afterPick === true) {
@@ -4935,14 +4971,24 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const idx = Number(openBtn.dataset.tempOpenPath);
             const p = Number.isInteger(idx) ? pickedPaths[idx] : "";
             if (p && !isMobileFrontend()) {
-                const result = await openLanTempReceiveFolderResult(p, true);
-                if (!lanTempMainAsyncUiApplies(closed)) return;
-                if (!result.ok) {
-                    openLanTempCannotOpenFileDialog(p, result.error, {
-                        missing: result.missing,
-                        title: "无法打开所选项目",
-                        subject: "文件或文件夹",
-                    });
+                if (!lanTempPickedOpenPlan(closed, mainOpenActionBusy, "gate").allow) return;
+                mainOpenActionBusy = true;
+                try {
+                    const result = await openLanTempReceiveFolderResult(p, true);
+                    const ui = lanTempPickedOpenPlan(closed, false, result.ok ? "ok" : "fail");
+                    if (!ui.applyUi) return;
+                    if (ui.openCannotOpen) {
+                        openLanTempCannotOpenFileDialog(p, result.error, {
+                            missing: result.missing,
+                            title: "无法打开所选项目",
+                            subject: "文件或文件夹",
+                        });
+                    }
+                } catch (err) {
+                    const ui = lanTempPickedOpenPlan(closed, false, "error");
+                    if (ui.showError) showMessage(`无法打开所选项目：${(err as Error)?.message || err}`, 3500, "error");
+                } finally {
+                    if (lanTempPickedOpenPlan(closed, false, "ok").resetBusy) mainOpenActionBusy = false;
                 }
             }
             return;
