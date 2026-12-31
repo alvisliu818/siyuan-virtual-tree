@@ -3260,6 +3260,40 @@ export function lanSettingsExportLifecycle1022ForTest(): {ok: boolean; checks: A
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.1023：设置页复制连接串生命周期计划。启动时设置页已关闭不写剪贴板；复制成功或失败返回后仅连接信息区域仍挂载才提示对应结果。 */
+export type LanSettingsCopyPhase = "start" | "success" | "error";
+
+export function lanSettingsCopyLifecyclePlan(alive: boolean, phase: LanSettingsCopyPhase): {proceed: boolean; writeClipboard: boolean; showToast: boolean; toastType: "info" | "error" | ""} {
+    const live = alive === true;
+    if (phase === "start") return {proceed: live, writeClipboard: live, showToast: false, toastType: ""};
+    if (phase === "success") return {proceed: false, writeClipboard: false, showToast: live, toastType: live ? "info" : ""};
+    if (phase === "error") return {proceed: false, writeClipboard: false, showToast: live, toastType: live ? "error" : ""};
+    return {proceed: false, writeClipboard: false, showToast: false, toastType: ""};
+}
+
+/** 测试用：0.6.1023 设置页复制连接串在设置页关闭后不写剪贴板、成功或失败提示静默（8 项）。 */
+export function lanSettingsCopyLifecycle1023ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const startLive = lanSettingsCopyLifecyclePlan(true, "start");
+    const startClosed = lanSettingsCopyLifecyclePlan(false, "start");
+    const okLive = lanSettingsCopyLifecyclePlan(true, "success");
+    const okClosed = lanSettingsCopyLifecyclePlan(false, "success");
+    const errLive = lanSettingsCopyLifecyclePlan(true, "error");
+    const errClosed = lanSettingsCopyLifecyclePlan(false, "error");
+    const unknown = lanSettingsCopyLifecyclePlan(true, "unknown" as LanSettingsCopyPhase);
+    const all = [startLive, startClosed, okLive, okClosed, errLive, errClosed, unknown];
+    const checks = [
+        {name: "复制连接串启动时设置页存活允许写剪贴板", pass: startLive.proceed === true && startLive.writeClipboard === true && startLive.showToast === false && startLive.toastType === ""},
+        {name: "复制连接串启动时设置页已关闭拒绝写剪贴板", pass: startClosed.proceed === false && startClosed.writeClipboard === false && startClosed.showToast === false && startClosed.toastType === ""},
+        {name: "复制连接串成功且设置页存活提示成功信息", pass: okLive.proceed === false && okLive.writeClipboard === false && okLive.showToast === true && okLive.toastType === "info"},
+        {name: "复制连接串成功但设置页已关闭静默", pass: okClosed.proceed === false && okClosed.writeClipboard === false && okClosed.showToast === false && okClosed.toastType === ""},
+        {name: "复制连接串失败且设置页存活提示错误信息", pass: errLive.proceed === false && errLive.writeClipboard === false && errLive.showToast === true && errLive.toastType === "error"},
+        {name: "复制连接串失败但设置页已关闭静默", pass: errClosed.proceed === false && errClosed.writeClipboard === false && errClosed.showToast === false && errClosed.toastType === ""},
+        {name: "复制连接串成功与失败提示互斥且仅设置页存活提示", pass: okLive.toastType === "info" && errLive.toastType === "error" && okLive.showToast === true && errLive.showToast === true && okClosed.showToast === false && errClosed.showToast === false},
+        {name: "复制连接串未知阶段一律静默不写剪贴板", pass: unknown.proceed === false && unknown.writeClipboard === false && unknown.showToast === false && unknown.toastType === "" && all.every(p => !(p.proceed && p.showToast))},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.966：配置导入弹窗存活且已挂载时允许异步 UI 写回。 */
 export function lanImportUiApplies(alive: boolean): boolean {
     return alive === true;

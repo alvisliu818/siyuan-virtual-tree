@@ -438,7 +438,7 @@ import {lanSyncIgnoreGlobstar0809ForTest, lanSyncIgnoreEmptyBrace0810ForTest, la
 import {lanSyncXattrFilterUi0847ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
-import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncAutoSwitchAbort0937ForTest, lanSyncRevertAction0628ForTest, lanSyncConflictCopiesMerge0852ForTest, lanImportDialogLifecycle0966ForTest, lanSyncMainAsyncFollowup0970ForTest, lanSyncMainDialogLifecycle0969ForTest, lanSyncMainConfirmExecution1004ForTest, lanSyncMainWithTaskPlan, lanSyncMainWithTaskLifecycle1010ForTest, lanSyncMainSaveLifecycle1020ForTest, lanSyncPluginUpdatePlan, lanSyncPluginUpdate1013ForTest, lanSettingsExportLifecyclePlan, lanSettingsExportLifecycle1022ForTest, lanSettingsMaintenanceConfirmExecutionPlan, lanSettingsMaintenanceConfirmExecution1008ForTest, lanSyncForceMode0987ForTest, lanVersionsDialogLifecycle0965ForTest, lanVersionsMutation0999ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
+import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncAutoSwitchAbort0937ForTest, lanSyncRevertAction0628ForTest, lanSyncConflictCopiesMerge0852ForTest, lanImportDialogLifecycle0966ForTest, lanSyncMainAsyncFollowup0970ForTest, lanSyncMainDialogLifecycle0969ForTest, lanSyncMainConfirmExecution1004ForTest, lanSyncMainWithTaskPlan, lanSyncMainWithTaskLifecycle1010ForTest, lanSyncMainSaveLifecycle1020ForTest, lanSyncPluginUpdatePlan, lanSyncPluginUpdate1013ForTest, lanSettingsCopyLifecyclePlan, lanSettingsCopyLifecycle1023ForTest, lanSettingsExportLifecyclePlan, lanSettingsExportLifecycle1022ForTest, lanSettingsMaintenanceConfirmExecutionPlan, lanSettingsMaintenanceConfirmExecution1008ForTest, lanSyncForceMode0987ForTest, lanVersionsDialogLifecycle0965ForTest, lanVersionsMutation0999ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
 import {lanRootsDialogLifecycle0954ForTest, lanRootsSaveLifecycle1012ForTest, openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
 import {lanIgnoresDialogLifecycle0955ForTest} from "./components/lan-sync-ignores-dialog";
 import {lanNeedDialogLifecycle0956ForTest} from "./components/lan-sync-need-dialog";
@@ -16298,6 +16298,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
+    /** 测试用：0.6.1023 设置页复制连接串在设置页关闭后不写剪贴板、成功或失败提示静默。 */
+    async lanSettingsCopyLifecycle1023ForTestHook(): Promise<any> {
+        const h = lanSettingsCopyLifecycle1023ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
     /** 测试用：0.6.1022 设置页导出配置与诊断支持包在设置页关闭后不提示、不恢复按钮。 */
     async lanSettingsExportLifecycle1022ForTestHook(): Promise<any> {
         const h = lanSettingsExportLifecycle1022ForTest();
@@ -27255,6 +27261,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             copy.className = "b3-button b3-button--text";
             copy.textContent = "复制连接串";
             copy.addEventListener("click", () => {
+                const start = lanSettingsCopyLifecyclePlan(el.isConnected, "start");
+                if (!start.proceed || !start.writeClipboard) return;
                 const text = buildLanConnectionString(port, token, ip, this);
                 if (!text) {
                     showMessage("连接串生成失败:缺少地址或端口", 3000, "error");
@@ -27265,8 +27273,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                     return;
                 }
                 void navigator.clipboard.writeText(text)
-                    .then(() => showMessage(`已复制连接串(含令牌),长度 ${text.length}`, 2500, "info"))
-                    .catch(e => showMessage(`复制失败: ${(e as Error)?.message || e}`, 3000, "error"));
+                    .then(() => {
+                        const ui = lanSettingsCopyLifecyclePlan(el.isConnected, "success");
+                        if (ui.showToast) showMessage(`已复制连接串(含令牌),长度 ${text.length}`, 2500, ui.toastType || "info");
+                    })
+                    .catch(e => {
+                        const ui = lanSettingsCopyLifecyclePlan(el.isConnected, "error");
+                        if (ui.showToast) showMessage(`复制失败: ${(e as Error)?.message || e}`, 3000, ui.toastType || "error");
+                    });
             });
             row.appendChild(code);
             row.appendChild(copy);

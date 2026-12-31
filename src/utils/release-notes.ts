@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1023",
+        title: "设置页复制连接串销毁后门控",
+        body: [
+            "自审问题：设置页连接信息中的「复制连接串」在剪贴板写入进行中关闭设置页后，写入完成仍会弹出成功或失败提示，启动时也未检查连接信息区域是否仍挂载",
+            "实现：新增 lanSettingsCopyLifecyclePlan 与 lanSettingsCopyLifecycle1023ForTest；复制连接串入口在启动、成功、失败阶段均按连接信息区域是否仍挂载校验，设置页关闭后不再写入剪贴板，在途复制成功或失败提示静默",
+            "行为：设置页存活时保持原有令牌缺失与生成失败校验、剪贴板写入以及成功/失败提示级别；设置页关闭后在途复制仍完成剪贴板写入但不提示，不再开始新的复制写入；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanSettingsCopyLifecycle1023ForTest 与对应 Hook（8 项：启动存活允许写剪贴板、启动已关闭拒绝写剪贴板、成功存活提示成功、成功关闭静默、失败存活提示错误、失败关闭静默、成功失败提示互斥且仅存活提示、未知阶段一律静默不写剪贴板），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1022",
         title: "设置页导出结果销毁后门控",
         body: [
