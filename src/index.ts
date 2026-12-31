@@ -443,7 +443,7 @@ import {lanNeedDialogLifecycle0956ForTest} from "./components/lan-sync-need-dial
 import {lanRecentDialogLifecycle0957ForTest, lanRecentClearExecution1000ForTest} from "./components/lan-sync-recent-changes-dialog";
 import {lanFolderStatusDialogLifecycle0958ForTest} from "./components/lan-sync-folder-status-dialog";
 import {lanFailedDialogLifecycle0959ForTest} from "./components/lan-sync-failed-dialog";
-import {lanHistoryDialogLifecycle0949ForTest, openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
+import {lanHistoryDialogLifecycle0949ForTest, lanHistoryClearExecution1002ForTest, openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
 import {openLanUnsyncedDialog, lanUnsyncedDialogLifecycle0962ForTest} from "./components/lan-sync-unsynced-dialog";
 import {lanIgnoredDialogLifecycle0951ForTest, openLanIgnoredDeletesDialog} from "./components/lan-sync-ignored-deletes-dialog";
 import {openLanLinksDialog, lanLinksDialogLifecycle0963ForTest} from "./components/lan-links-dialog";
@@ -16293,6 +16293,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.974 主临时传送弹窗设置保存防重与失败回滚。 */
     async lanTempMainSettingSave0974ForTestHook(): Promise<any> {
         const h = lanTempMainSettingSave0974ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1002 同步记录清空确认在弹窗关闭后不执行历史记录清空。 */
+    async lanHistoryClearExecution1002ForTestHook(): Promise<any> {
+        const h = lanHistoryClearExecution1002ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

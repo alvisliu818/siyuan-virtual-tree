@@ -100,6 +100,31 @@ function histSizeText(size?: number): string {
     return formatLanFileSize(size);
 }
 
+/** 0.6.1002：同步记录清空确认执行计划；弹窗销毁后不执行历史记录清空、不写回界面也不提示。 */
+export function lanHistoryClearExecutionPlan(alive: boolean): {clearData: boolean; applyUi: boolean; toast: boolean} {
+    const live = alive === true;
+    return {clearData: live, applyUi: live, toast: live};
+}
+
+/** 测试用：0.6.1002 同步记录清空确认在弹窗关闭后不执行历史记录清空（8 项）。 */
+export function lanHistoryClearExecution1002ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const live = lanHistoryClearExecutionPlan(true);
+    const closed = lanHistoryClearExecutionPlan(false);
+    const legacyLive = lanHistoryAsyncUiApplies(true);
+    const legacyClosed = lanHistoryAsyncUiApplies(false);
+    const checks = [
+        {name: "同步记录清空存活允许清空历史数据", pass: live.clearData === true},
+        {name: "同步记录清空存活允许写回界面", pass: live.applyUi === true},
+        {name: "同步记录清空存活允许提示结果", pass: live.toast === true},
+        {name: "同步记录弹窗关闭后不执行清空数据", pass: closed.clearData === false && closed.applyUi === false && closed.toast === false},
+        {name: "同步记录弹窗关闭后不写回界面", pass: closed.applyUi === false},
+        {name: "同步记录弹窗关闭后不提示成功或失败", pass: closed.toast === false},
+        {name: "同步记录清空计划与异步界面门控保持一致", pass: live.applyUi === legacyLive && closed.applyUi === legacyClosed},
+        {name: "同步记录关闭后清空确认无数据副作用且静默", pass: closed.clearData === false && closed.applyUi === false && closed.toast === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.949：同步记录/差异快照弹窗异步 UI 写回仅在弹窗存活时执行。 */
 export function lanHistoryAsyncUiApplies(alive: boolean): boolean {
     return alive === true;
@@ -427,15 +452,20 @@ export function openLanSyncHistoryDialog(plugin: any, task: LanSyncTask): Dialog
 
     q("#syfe-lanhist-clear").addEventListener("click", () => {
         confirm("清空同步记录", `清空任务「${task.name || task.id}」的全部同步记录？`, () => {
+            const startPlan = lanHistoryClearExecutionPlan(alive());
+            if (!startPlan.clearData) return;
             void (async () => {
                 try {
                     await clearLanSyncRuns(plugin, task.id);
-                    if (!lanHistoryAsyncUiApplies(alive())) return;
+                    const afterClear = lanHistoryClearExecutionPlan(alive());
+                    if (!afterClear.applyUi) return;
                     await load();
-                    if (!lanHistoryAsyncUiApplies(alive())) return;
+                    const afterLoad = lanHistoryClearExecutionPlan(alive());
+                    if (!afterLoad.toast) return;
                     showMessage("同步记录已清空", 2500, "info");
                 } catch (e) {
-                    if (!lanHistoryAsyncUiApplies(alive())) return;
+                    const failed = lanHistoryClearExecutionPlan(alive());
+                    if (!failed.toast) return;
                     showMessage(`清空失败:${(e as Error)?.message || e}`, 4000, "error");
                 }
             })();

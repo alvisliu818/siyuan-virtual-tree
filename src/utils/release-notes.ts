@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1002",
+        title: "同步记录清空确认执行门控与历史记录保护",
+        body: [
+            "自审问题：同步记录弹窗的清空确认回调先异步调用 clearLanSyncRuns，再由旧异步界面门控拦截刷新与提示，弹窗关闭后的陈旧确认仍会清空该任务的历史同步记录",
+            "实现：新增 lanHistoryClearExecutionPlan 与 lanHistoryClearExecution1002ForTest；清空确认先按弹窗存活判断 clearData，关闭后直接返回不清空不刷新不提示，清空完成与重新加载后继续按存活门控写回界面与提示，存活时保持原清空、刷新与提示行为",
+            "行为：既有清空确认文案、清空后重新加载同步记录并提示同步记录已清空、失败提示清空失败的交互保持，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanHistoryClearExecution1002ForTest 与对应 Hook（8 项：同步记录清空存活允许清空历史数据、同步记录清空存活允许写回界面、同步记录清空存活允许提示结果、同步记录弹窗关闭后不执行清空数据、同步记录弹窗关闭后不写回界面、同步记录弹窗关闭后不提示成功或失败、同步记录清空计划与异步界面门控保持一致、同步记录关闭后清空确认无数据副作用且静默），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1001",
         title: "实时事件与系统日志清空确认执行门控",
         body: [
