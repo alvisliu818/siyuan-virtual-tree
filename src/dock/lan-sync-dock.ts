@@ -188,6 +188,44 @@ export function lanSyncDockActionLifecycle1017ForTest(): {ok: boolean; checks: A
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.1031：同步侧栏顶部「连接方式」切换生命周期计划。
+ * 面板销毁后排队中的保存不再开始；已保存成功的最新连接方式仍需应用到运行态，但不再提示或重绘；
+ * 已保存成功的最新连接方式即使面板随后销毁也继续应用，避免配置与运行态不一致；过期选择一律静默。 */
+export type LanSyncDockLinkSelectStage = "start" | "save-ok" | "save-error";
+export function lanSyncDockLinkSelectLifecyclePlan(destroyed: boolean, stage: LanSyncDockLinkSelectStage, current = true): {proceed: boolean; applyLink: boolean; applyUi: boolean; toast: boolean; toastError: boolean} {
+    const live = destroyed !== true;
+    const latest = current === true;
+    if (stage === "start") return {proceed: live && latest, applyLink: false, applyUi: false, toast: false, toastError: false};
+    if (stage === "save-ok") return {proceed: latest, applyLink: latest, applyUi: latest && live, toast: latest && live, toastError: false};
+    if (stage === "save-error") return {proceed: latest, applyLink: false, applyUi: false, toast: false, toastError: latest && live};
+    return {proceed: false, applyLink: false, applyUi: false, toast: false, toastError: false};
+}
+
+/** 测试用：0.6.1031 同步侧栏连接方式切换保存与销毁/过期门控（8 项）。 */
+export function lanSyncDockLinkSelectLifecycle1031ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const aliveStart = lanSyncDockLinkSelectLifecyclePlan(false, "start", true);
+    const deadStart = lanSyncDockLinkSelectLifecyclePlan(true, "start", true);
+    const staleStart = lanSyncDockLinkSelectLifecyclePlan(false, "start", false);
+    const aliveOk = lanSyncDockLinkSelectLifecyclePlan(false, "save-ok", true);
+    const deadOk = lanSyncDockLinkSelectLifecyclePlan(true, "save-ok", true);
+    const staleOk = lanSyncDockLinkSelectLifecyclePlan(false, "save-ok", false);
+    const aliveErr = lanSyncDockLinkSelectLifecyclePlan(false, "save-error", true);
+    const deadErr = lanSyncDockLinkSelectLifecyclePlan(true, "save-error", true);
+    const staleErr = lanSyncDockLinkSelectLifecyclePlan(false, "save-error", false);
+    const unknown = lanSyncDockLinkSelectLifecyclePlan(false, "unknown" as any, true);
+    const checks = [
+        {name: "同步栏存活且选择最新时允许保存连接方式", pass: aliveStart.proceed === true && aliveStart.applyLink === false && aliveStart.applyUi === false && aliveStart.toast === false && aliveStart.toastError === false},
+        {name: "同步栏销毁后新连接方式不再开始保存", pass: deadStart.proceed === false && deadStart.applyLink === false && deadStart.applyUi === false && deadStart.toast === false && deadStart.toastError === false},
+        {name: "连接方式选择已被新选择替代时旧任务不再保存", pass: staleStart.proceed === false && staleStart.applyLink === false && staleStart.applyUi === false && staleStart.toast === false},
+        {name: "同步栏存活保存成功应用新链路并提示与重绘", pass: aliveOk.proceed === true && aliveOk.applyLink === true && aliveOk.applyUi === true && aliveOk.toast === true && aliveOk.toastError === false},
+        {name: "同步栏销毁保存成功仍应用新链路但不提示不重绘", pass: deadOk.proceed === true && deadOk.applyLink === true && deadOk.applyUi === false && deadOk.toast === false && deadOk.toastError === false},
+        {name: "连接方式已被替代保存成功不应用不提示不重绘", pass: staleOk.proceed === false && staleOk.applyLink === false && staleOk.applyUi === false && staleOk.toast === false && staleOk.toastError === false},
+        {name: "保存失败仅存活且最新时提示错误不应用链路", pass: aliveErr.proceed === true && aliveErr.applyLink === false && aliveErr.applyUi === false && aliveErr.toast === false && aliveErr.toastError === true && deadErr.toastError === false && staleErr.toastError === false && staleErr.proceed === false},
+        {name: "未知阶段一律拒绝且不应用不写界面不提示", pass: unknown.proceed === false && unknown.applyLink === false && unknown.applyUi === false && unknown.toast === false && unknown.toastError === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
@@ -1856,6 +1894,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             this._clickHandler = clickHandler;
             this.element.addEventListener("click", clickHandler);
 
+            let linkSwitchSeq = 0;
+            let linkSaveChain: Promise<void> = Promise.resolve();
             const changeHandler = (e: Event): void => {
                 const input = e.target as HTMLInputElement;
                 // 顶部「连接方式」下拉:切换即持久化并立即重连,不需要进设置页
@@ -1863,12 +1903,35 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     const store = parseLanLinks(plugin.config?.lanLinks);
                     if (!store.links.some(l => l.id === input.value)) return;
                     store.activeId = input.value;
-                    void saveLanLinks(plugin as any, store).then(() => {
-                        const after = lanSyncDockActionLifecyclePlan(self._destroyed === true, "after-await");
-                        if (after.toast) showMessage(`已切换到「${store.links.find(l => l.id === store.activeId)?.name || ""}」`, 2500, "info");
-                        void (plugin as any).applyLanLinkChange?.();
+                    const linkName = store.links.find(l => l.id === store.activeId)?.name || "";
+                    const seq = ++linkSwitchSeq;
+                    // 0.6.1031：保存串行化并按选择序号只应用最新一次，面板销毁后不再写界面/提示，但最新选择已保存成功仍应用运行态
+                    linkSaveChain = linkSaveChain.then(async () => {
+                        const start = lanSyncDockLinkSelectLifecyclePlan(self._destroyed === true, "start", seq === linkSwitchSeq);
+                        if (!start.proceed) return;
+                        let saved = false;
+                        let errMsg = "";
+                        try {
+                            await saveLanLinks(plugin as any, store);
+                            saved = true;
+                        } catch (e) {
+                            errMsg = String((e as Error)?.message || e);
+                        }
+                        const after = lanSyncDockLinkSelectLifecyclePlan(self._destroyed === true, saved ? "save-ok" : "save-error", seq === linkSwitchSeq);
+                        if (after.applyLink) {
+                            try {
+                                await (plugin as any).applyLanLinkChange?.();
+                            } catch (e) {
+                                const fail = lanSyncDockLinkSelectLifecyclePlan(self._destroyed === true, "save-error", seq === linkSwitchSeq);
+                                if (fail.toastError) showMessage(`应用新连接方式失败：${String((e as Error)?.message || e)}`, 5000, "error");
+                                if (fail.applyUi) scheduleRender();
+                                return;
+                            }
+                        }
+                        if (after.toast) showMessage(`已切换到「${linkName}」`, 2500, "info");
+                        else if (after.toastError) showMessage(`切换连接方式失败：${errMsg || "未知错误"}`, 5000, "error");
                         if (after.applyUi) scheduleRender();
-                    });
+                    }).catch(() => undefined);
                     return;
                 }
                 if (!input || input.tagName !== "INPUT" || input.type !== "checkbox") return;
