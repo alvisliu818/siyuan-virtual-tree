@@ -82,6 +82,53 @@ export function shareInboxAsyncLifecycle1025ForTest(): {ok: boolean; checks: Arr
     return {ok: checks.every(c => c.pass), checks};
 }
 
+export type ShareInboxLoadStage = "load-start" | "load-ok" | "load-error" | "notebooks-ok" | "notebooks-error" | "render" | "files-changed";
+
+/** 0.6.1034：分享收件箱面板加载/渲染生命周期计划。面板销毁或宿主脱离文档后，列表与笔记本加载在途结果、渲染与延迟刷新全部跳过。 */
+export function shareInboxLoadLifecyclePlan(alive: boolean, stage: ShareInboxLoadStage): {proceed: boolean; updateUi: boolean; render: boolean; scheduleRefresh: boolean} {
+    const empty = {proceed: false, updateUi: false, render: false, scheduleRefresh: false};
+    if (alive !== true) return empty;
+    if (stage === "load-start") return {proceed: true, updateUi: true, render: false, scheduleRefresh: false};
+    if (stage === "load-ok") return {proceed: true, updateUi: true, render: true, scheduleRefresh: false};
+    if (stage === "load-error") return {proceed: false, updateUi: true, render: false, scheduleRefresh: false};
+    if (stage === "notebooks-ok" || stage === "notebooks-error") return {proceed: false, updateUi: true, render: false, scheduleRefresh: false};
+    if (stage === "render") return {proceed: true, updateUi: false, render: true, scheduleRefresh: false};
+    if (stage === "files-changed") return {proceed: true, updateUi: false, render: false, scheduleRefresh: true};
+    return empty;
+}
+
+/** 测试用：0.6.1034 分享收件箱面板加载与笔记本读取在宿主脱离/销毁后不写界面不刷新（8 项）。 */
+export function shareInboxLoadLifecycle1034ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const aliveStart = shareInboxLoadLifecyclePlan(true, "load-start");
+    const deadStart = shareInboxLoadLifecyclePlan(false, "load-start");
+    const aliveOk = shareInboxLoadLifecyclePlan(true, "load-ok");
+    const deadOk = shareInboxLoadLifecyclePlan(false, "load-ok");
+    const aliveErr = shareInboxLoadLifecyclePlan(true, "load-error");
+    const deadErr = shareInboxLoadLifecyclePlan(false, "load-error");
+    const aliveNotebook = shareInboxLoadLifecyclePlan(true, "notebooks-ok");
+    const deadNotebook = shareInboxLoadLifecyclePlan(false, "notebooks-ok");
+    const aliveNotebookErr = shareInboxLoadLifecyclePlan(true, "notebooks-error");
+    const deadNotebookErr = shareInboxLoadLifecyclePlan(false, "notebooks-error");
+    const aliveRender = shareInboxLoadLifecyclePlan(true, "render");
+    const deadRender = shareInboxLoadLifecyclePlan(false, "render");
+    const aliveChanged = shareInboxLoadLifecyclePlan(true, "files-changed");
+    const deadChanged = shareInboxLoadLifecyclePlan(false, "files-changed");
+    const unknownAlive = shareInboxLoadLifecyclePlan(true, "unknown" as ShareInboxLoadStage);
+    const unknownDead = shareInboxLoadLifecyclePlan(false, "unknown" as ShareInboxLoadStage);
+    const quiet = (p: any): boolean => p.proceed === false && p.updateUi === false && p.render === false && p.scheduleRefresh === false;
+    const checks = [
+        {name: "面板存活允许发起收件箱列表加载并写占位界面", pass: aliveStart.proceed === true && aliveStart.updateUi === true && aliveStart.render === false && aliveStart.scheduleRefresh === false},
+        {name: "面板销毁或宿主脱离后拒绝列表加载且不写界面", pass: quiet(deadStart)},
+        {name: "列表加载成功仅面板存活时写回数据并渲染列表", pass: aliveOk.proceed === true && aliveOk.updateUi === true && aliveOk.render === true && aliveOk.scheduleRefresh === false && quiet(deadOk)},
+        {name: "列表加载失败仅面板存活时写错误占位与状态", pass: aliveErr.updateUi === true && aliveErr.proceed === false && aliveErr.render === false && quiet(deadErr)},
+        {name: "笔记本读取结果仅面板存活时写回下拉选项与失败占位", pass: aliveNotebook.updateUi === true && aliveNotebookErr.updateUi === true && aliveNotebook.render === false && aliveNotebookErr.render === false && quiet(deadNotebook) && quiet(deadNotebookErr)},
+        {name: "列表渲染仅面板存活时执行", pass: aliveRender.proceed === true && aliveRender.render === true && aliveRender.updateUi === false && quiet(deadRender)},
+        {name: "文件变更监听仅面板存活时安排延迟刷新", pass: aliveChanged.proceed === true && aliveChanged.scheduleRefresh === true && aliveChanged.updateUi === false && quiet(deadChanged)},
+        {name: "收件箱加载未知阶段一律拒绝且不写界面不刷新", pass: quiet(unknownAlive) && quiet(unknownDead)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 interface InboxRow {
     path: string;
     name: string;
@@ -234,7 +281,7 @@ export function mountShareInboxPanel(plugin: any, host: HTMLElement): ShareInbox
     };
 
     const render = () => {
-        if (disposed) return;
+        if (!shareInboxLoadLifecyclePlan(alive(), "render").render) return;
         const rows = visibleRows();
         countEl.textContent = allRows.length
             ? `显示 ${rows.length} / ${allRows.length} 项 · 最新在前`
@@ -265,22 +312,25 @@ export function mountShareInboxPanel(plugin: any, host: HTMLElement): ShareInbox
     };
 
     const load = async (silent = false) => {
-        if (loading || disposed) return;
+        const startPlan = shareInboxLoadLifecyclePlan(alive(), "load-start");
+        if (loading || !startPlan.proceed) return;
         if (silent && !panelVisible()) return;
         loading = true;
-        if (!silent) {
+        if (!silent && startPlan.updateUi) {
             listEl.innerHTML = `<div class="syfe-sinbox__empty"><div class="syfe-sinbox__emptytitle">正在读取资源库…</div></div>`;
             setStatus("查询 assets 表…");
         }
         try {
             const rows = await loadInboxRows();
-            if (disposed) return;
+            const okPlan = shareInboxLoadLifecyclePlan(alive(), "load-ok");
+            if (!okPlan.proceed) return;
             allRows = rows;
-            setStatus(`已读取 ${allRows.length} 个附件${allRows[0]?.created ? `，最新 ${formatTime(allRows[0].created)}` : ""}`);
-            render();
+            if (okPlan.updateUi) setStatus(`已读取 ${allRows.length} 个附件${allRows[0]?.created ? `，最新 ${formatTime(allRows[0].created)}` : ""}`);
+            if (okPlan.render) render();
         } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
-            if (disposed) return;
+            const errPlan = shareInboxLoadLifecyclePlan(alive(), "load-error");
+            if (!errPlan.updateUi) return;
             listEl.innerHTML = `<div class="syfe-sinbox__empty"><div class="syfe-sinbox__emptytitle">读取失败</div><div class="syfe-sinbox__emptyhint">${esc(msg)}</div></div>`;
             setStatus(`读取失败：${msg}`);
         } finally {
@@ -291,14 +341,14 @@ export function mountShareInboxPanel(plugin: any, host: HTMLElement): ShareInbox
     const loadNotebooks = async () => {
         try {
             const list = (await lsNotebooks()).filter((n: any) => n && !n.closed);
-            if (disposed) return;
+            if (!shareInboxLoadLifecyclePlan(alive(), "notebooks-ok").updateUi) return;
             const saved = localStorage.getItem(NOTEBOOK_KEY) || "";
             const selected = list.some((n: any) => n.id === saved) ? saved : (list[0]?.id || "");
             notebookEl.innerHTML = list.length
                 ? list.map((n: any) => `<option value="${esc(n.id)}"${n.id === selected ? " selected" : ""}>${esc(n.name || n.id)}</option>`).join("")
                 : `<option value="">没有打开的笔记本</option>`;
         } catch {
-            if (!disposed) notebookEl.innerHTML = `<option value="">笔记本读取失败</option>`;
+            if (shareInboxLoadLifecyclePlan(alive(), "notebooks-error").updateUi) notebookEl.innerHTML = `<option value="">笔记本读取失败</option>`;
         }
     };
 
@@ -439,7 +489,7 @@ export function mountShareInboxPanel(plugin: any, host: HTMLElement): ShareInbox
     notebookEl.addEventListener("change", onNotebook);
 
     const onFilesChanged = () => {
-        if (disposed) return;
+        if (!shareInboxLoadLifecyclePlan(alive(), "files-changed").scheduleRefresh) return;
         window.clearTimeout(changeTimer);
         changeTimer = window.setTimeout(() => void load(true), 800);
     };

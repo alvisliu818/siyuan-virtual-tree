@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1034",
+        title: "分享收件箱侧栏加载渲染宿主脱离门控",
+        body: [
+            "自审问题：分享收件箱侧栏面板虽然用 alive()（未销毁且宿主仍在文档中）做状态提示门控，但列表加载、笔记本读取、列表渲染与文件变更监听在 await 后只检查 disposed，宿主脱离文档但尚未 destroy 时仍会写已脱离界面的占位/下拉/列表并安排延迟刷新",
+            "实现：新增 shareInboxLoadLifecyclePlan 与 shareInboxLoadLifecycle1034ForTest；列表加载启动、加载成功、加载失败、笔记本读取成功/失败、列表渲染与文件变更延迟刷新统一按 alive() 门控，加载中宿主脱离后丢弃在途结果且不写占位与状态，仍保证 loading 状态收尾",
+            "行为：面板存活时保持原有刷新占位、读取 assets 列表、笔记本下拉回填、渲染与 60 秒轻量刷新及文件变更延迟刷新行为；面板销毁或宿主脱离后拒绝新加载、在途列表/笔记本结果不写界面不渲染、文件变更不安排延迟刷新；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 shareInboxLoadLifecycle1034ForTest 与对应 Hook（8 项：存活允许加载并写占位、销毁或脱离拒绝加载、加载成功仅存活写回并渲染、加载失败仅存活写错误占位、笔记本结果仅存活写回与失败占位、渲染仅存活执行、文件变更仅存活安排延迟刷新、未知阶段一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1033",
         title: "主临时传送弹窗扫描互传设备销毁与中止门控",
         body: [

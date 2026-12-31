@@ -72,7 +72,7 @@ import {
     syncProfileSummary,
 } from "./components/sync-scope-profile";
 import {setupMonaco, applyTheme, getCurrentMode, disposeMonaco} from "./editor/monaco";
-import {shareInboxAsyncLifecycle1025ForTest} from "./components/share-inbox-panel";
+import {shareInboxAsyncLifecycle1025ForTest, shareInboxLoadLifecycle1034ForTest} from "./components/share-inbox-panel";
 import {devicePushLifecycle1026ForTest} from "./components/device-push-dialog";
 import {syncScopeTreeLoadLifecycle1027ForTest} from "./components/sync-scope-tree-dialog";
 import {attachmentImportLifecycle1028ForTest} from "./components/attachment-import-dialog";
@@ -16339,6 +16339,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1033 主临时传送弹窗扫描互传设备在关闭后不提示不刷新不恢复按钮，切页/取消/中止时不写结果。 */
     async lanTempScanLsLifecycle1033ForTestHook(): Promise<any> {
         const h = lanTempScanLsLifecycle1033ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1034 分享收件箱面板销毁或宿主脱离后加载结果、渲染与文件变更延迟刷新全部静默。 */
+    async shareInboxLoadLifecycle1034ForTestHook(): Promise<any> {
+        const h = shareInboxLoadLifecycle1034ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
