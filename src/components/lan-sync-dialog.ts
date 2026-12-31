@@ -1834,32 +1834,37 @@ export function openLanSyncDialog(plugin: any): Dialog {
         if (syncing) return;
         const btn = q("#syfe-ls-update-plugin") as HTMLButtonElement;
         if (btn.disabled) return;
+        const start = lanSyncPluginUpdatePlan(mainClosed, "start");
+        if (!start.proceed || !start.saveCurrent) return;
         btn.disabled = true;
         statusEl.textContent = "正在从对端下载插件包并安装…";
         setReport(null, "");
         void (async () => {
             try {
                 await saveCurrent(true);
+                const afterSave = lanSyncPluginUpdatePlan(mainClosed, "after-save");
+                if (!afterSave.proceed || !afterSave.updatePlugin) return;
                 const t = cur();
                 if (!t) throw new Error("请先保存一个局域网任务");
                 const res = await lanUpdatePluginFromPeer(plugin, t.id);
-                const follow = lanSyncMainAsyncFollowupAction(mainClosed, true);
-                if (follow.applyUi) {
+                const done = lanSyncPluginUpdatePlan(mainClosed, "after-update");
+                if (done.applyUi) {
                     const from = res.previousVersion ? `${res.previousVersion} → ` : "";
                     statusEl.textContent = `插件更新完成：${from}${res.version || "新版本"}（思源将自动重载插件）`;
                     setReport(null, `已从对端更新插件：${from}${res.version || "新版本"}`);
-                    if (follow.showToast) showMessage(`插件已更新：${from}${res.version || "新版本"}`, 5000, "info");
+                    if (done.showToast) showMessage(`插件已更新：${from}${res.version || "新版本"}`, 5000, "info");
                 }
             } catch (e) {
                 const msg = (e as Error)?.message || String(e);
-                const follow = lanSyncMainAsyncFollowupAction(mainClosed, false);
-                if (follow.applyUi) {
+                const fail = lanSyncPluginUpdatePlan(mainClosed, "after-error");
+                if (fail.applyUi) {
                     statusEl.textContent = "";
                     setReport(null, `更新插件失败: ${msg}`);
-                    if (follow.errorToast) showMessage(`更新插件失败：${msg}`, 5000, "error");
+                    if (fail.showError) showMessage(`更新插件失败：${msg}`, 5000, "error");
                 }
             } finally {
-                if (lanSyncMainUiApplies(mainClosed)) btn.disabled = false;
+                const end = lanSyncPluginUpdatePlan(mainClosed, "finally");
+                if (end.restoreButton) btn.disabled = false;
             }
         })();
     });
@@ -2479,6 +2484,46 @@ export function lanSyncMainConfirmExecution1004ForTest(): {ok: boolean; checks: 
         {name: "同步主弹窗关闭后四类确认均不提示不报错", pass: closedAll.every(p => p.notify === false && p.reportError === false)},
         {name: "同步主弹窗存活确认允许提示并报告失败", pass: liveAll.every(p => p.notify === true && p.reportError === true)},
         {name: "同步主弹窗确认执行计划与主弹窗存活门控一致", pass: liveAll.every(p => p.proceed === lanSyncMainUiApplies(false)) && closedAll.every(p => p.proceed === lanSyncMainUiApplies(true)) && unknown.proceed === false && unknown.mutateData === false && unknown.runSync === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+export type LanPluginUpdateStage = "start" | "after-save" | "after-update" | "after-error" | "finally";
+
+/** 0.6.1013：主弹窗一键更新插件生命周期计划。启动与保存完成后须弹窗存活才下载安装；成功/失败界面与结束恢复按钮仅存活执行。 */
+export function lanSyncPluginUpdatePlan(closed: boolean, stage: LanPluginUpdateStage): {proceed: boolean; saveCurrent: boolean; updatePlugin: boolean; applyUi: boolean; showToast: boolean; showError: boolean; restoreButton: boolean} {
+    const alive = closed !== true;
+    const base = {proceed: false, saveCurrent: false, updatePlugin: false, applyUi: false, showToast: false, showError: false, restoreButton: false};
+    if (stage === "start") return {...base, proceed: alive, saveCurrent: alive};
+    if (stage === "after-save") return {...base, proceed: alive, updatePlugin: alive};
+    if (stage === "after-update") return {...base, applyUi: alive, showToast: alive};
+    if (stage === "after-error") return {...base, applyUi: alive, showError: alive};
+    if (stage === "finally") return {...base, restoreButton: alive};
+    return base;
+}
+
+/** 测试用：0.6.1013 主弹窗一键更新插件保存后存活门控与界面恢复（8 项）。 */
+export function lanSyncPluginUpdate1013ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const startAlive = lanSyncPluginUpdatePlan(false, "start");
+    const startClosed = lanSyncPluginUpdatePlan(true, "start");
+    const afterSaveAlive = lanSyncPluginUpdatePlan(false, "after-save");
+    const afterSaveClosed = lanSyncPluginUpdatePlan(true, "after-save");
+    const doneAlive = lanSyncPluginUpdatePlan(false, "after-update");
+    const doneClosed = lanSyncPluginUpdatePlan(true, "after-update");
+    const failAlive = lanSyncPluginUpdatePlan(false, "after-error");
+    const failClosed = lanSyncPluginUpdatePlan(true, "after-error");
+    const finallyAlive = lanSyncPluginUpdatePlan(false, "finally");
+    const finallyClosed = lanSyncPluginUpdatePlan(true, "finally");
+    const unknown = lanSyncPluginUpdatePlan(false, "unknown" as LanPluginUpdateStage);
+    const checks = [
+        {name: "一键更新插件启动存活允许保存当前任务", pass: startAlive.proceed === true && startAlive.saveCurrent === true && startAlive.updatePlugin === false && startAlive.applyUi === false},
+        {name: "一键更新插件启动主弹窗关闭时拒绝", pass: startClosed.proceed === false && startClosed.saveCurrent === false && startClosed.updatePlugin === false},
+        {name: "保存完成后主弹窗存活允许下载并安装插件", pass: afterSaveAlive.proceed === true && afterSaveAlive.updatePlugin === true && afterSaveAlive.saveCurrent === false && afterSaveAlive.applyUi === false},
+        {name: "保存完成后主弹窗关闭不再下载安装插件", pass: afterSaveClosed.proceed === false && afterSaveClosed.updatePlugin === false && afterSaveClosed.saveCurrent === false},
+        {name: "插件更新成功后仅存活写状态并提示", pass: doneAlive.applyUi === true && doneAlive.showToast === true && doneAlive.showError === false && doneClosed.applyUi === false && doneClosed.showToast === false},
+        {name: "插件更新失败后仅存活写失败状态并提示", pass: failAlive.applyUi === true && failAlive.showError === true && failAlive.showToast === false && failClosed.applyUi === false && failClosed.showError === false},
+        {name: "插件更新结束仅存活恢复更新按钮", pass: finallyAlive.restoreButton === true && finallyClosed.restoreButton === false && finallyAlive.applyUi === false && finallyAlive.updatePlugin === false},
+        {name: "一键更新插件未知阶段一律拒绝", pass: Object.values(unknown).every(v => v === false)},
     ];
     return {ok: checks.every(c => c.pass), checks};
 }
