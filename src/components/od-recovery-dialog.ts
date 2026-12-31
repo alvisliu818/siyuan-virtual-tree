@@ -39,10 +39,49 @@ type Row =
     | {type: "remote"; id: string; path: string; task: string; ts: number; size?: number; entry: OdDeletionEntry}
     | {type: "local"; id: string; path: string; task: string; ts: number; size: number; label: string; entry: OdVersionEntry};
 
+/** 0.6.1019：同步回收站与版本弹窗生命周期计划。弹窗销毁后读取/恢复/清空结果均不写回、不提示、不操作按钮，且不收尾新实例忙碌标志。 */
+export function odRecoveryLifecyclePlan(destroyed: boolean, phase: string): {proceed: boolean; applyUi: boolean; mutateAll: boolean; toast: boolean; resetButton: boolean; resetBusy: boolean; breakLoop: boolean} {
+    if (destroyed === true) return {proceed: false, applyUi: false, mutateAll: false, toast: false, resetButton: false, resetBusy: false, breakLoop: true};
+    if (phase === "load-after") return {proceed: true, applyUi: true, mutateAll: true, toast: false, resetButton: false, resetBusy: false, breakLoop: false};
+    if (phase === "restore-done") return {proceed: true, applyUi: true, mutateAll: true, toast: true, resetButton: false, resetBusy: false, breakLoop: false};
+    if (phase === "restore-error") return {proceed: true, applyUi: true, mutateAll: false, toast: true, resetButton: true, resetBusy: false, breakLoop: false};
+    if (phase === "clear-after") return {proceed: true, applyUi: true, mutateAll: true, toast: false, resetButton: false, resetBusy: false, breakLoop: false};
+    if (phase === "finally") return {proceed: true, applyUi: false, mutateAll: false, toast: false, resetButton: false, resetBusy: true, breakLoop: false};
+    return {proceed: false, applyUi: false, mutateAll: false, toast: false, resetButton: false, resetBusy: false, breakLoop: false};
+}
+
+/** 测试用：0.6.1019 同步回收站与版本弹窗异步销毁后门控（8 项）。 */
+export function odRecoveryLifecycle1019ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const aliveLoad = odRecoveryLifecyclePlan(false, "load-after");
+    const deadLoad = odRecoveryLifecyclePlan(true, "load-after");
+    const aliveRestore = odRecoveryLifecyclePlan(false, "restore-done");
+    const deadRestore = odRecoveryLifecyclePlan(true, "restore-done");
+    const aliveError = odRecoveryLifecyclePlan(false, "restore-error");
+    const deadError = odRecoveryLifecyclePlan(true, "restore-error");
+    const aliveClear = odRecoveryLifecyclePlan(false, "clear-after");
+    const aliveFinally = odRecoveryLifecyclePlan(false, "finally");
+    const deadClear = odRecoveryLifecyclePlan(true, "clear-after");
+    const deadFinally = odRecoveryLifecyclePlan(true, "finally");
+    const unknown = odRecoveryLifecyclePlan(false, "unknown");
+    const checks = [
+        {name: "回收站弹窗存活读取完成允许写回列表与状态", pass: aliveLoad.proceed === true && aliveLoad.applyUi === true && aliveLoad.mutateAll === true},
+        {name: "回收站弹窗销毁后读取完成不写回列表与状态", pass: deadLoad.proceed === false && deadLoad.applyUi === false && deadLoad.mutateAll === false && deadLoad.breakLoop === true},
+        {name: "回收站弹窗存活恢复成功允许写回列表并提示", pass: aliveRestore.proceed === true && aliveRestore.applyUi === true && aliveRestore.mutateAll === true && aliveRestore.toast === true},
+        {name: "回收站弹窗销毁后恢复成功不写回不提示", pass: deadRestore.proceed === false && deadRestore.applyUi === false && deadRestore.mutateAll === false && deadRestore.toast === false && deadRestore.breakLoop === true},
+        {name: "回收站弹窗存活恢复失败允许提示并恢复按钮", pass: aliveError.applyUi === true && aliveError.toast === true && aliveError.resetButton === true},
+        {name: "回收站弹窗销毁后恢复失败不提示不操作按钮", pass: deadError.applyUi === false && deadError.toast === false && deadError.resetButton === false && deadError.breakLoop === true},
+        {name: "回收站弹窗存活清空完成允许清空列表并写回状态", pass: aliveClear.applyUi === true && aliveClear.mutateAll === true && aliveFinally.resetBusy === true},
+        {name: "回收站弹窗销毁后清空收尾静默且未知阶段拒绝", pass: deadClear.applyUi === false && deadClear.mutateAll === false && deadFinally.resetBusy === false && deadFinally.breakLoop === true && unknown.proceed === false && unknown.applyUi === false && unknown.breakLoop === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function openOdRecoveryDialog(plugin: any): Dialog {
     let all: Row[] = [];
     let needle = "";
     let busy = false;
+    let closed = false;
+    let loadSeq = 0;
 
     const dialog = new Dialog({
         title: "同步回收站与版本",
@@ -71,6 +110,14 @@ export function openOdRecoveryDialog(plugin: any): Dialog {
     const listEl = q("#syfe-odrecovery-list");
     const statusEl = q("#syfe-odrecovery-status");
     const searchEl = q("#syfe-odrecovery-search") as HTMLInputElement;
+    const lifecycle = (phase: string) => odRecoveryLifecyclePlan(closed || !dialog.element?.isConnected, phase);
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
+        loadSeq += 1;
+        originalDestroy();
+    };
 
     const status = (text: string, error = false): void => {
         statusEl.textContent = text;
@@ -104,12 +151,17 @@ export function openOdRecoveryDialog(plugin: any): Dialog {
     };
 
     const load = async (): Promise<void> => {
+        if (!lifecycle("load-after").proceed) return;
+        const seq = ++loadSeq;
         status("正在读取可找回内容…");
         try {
             const [remote, versions] = await Promise.all([
                 listOdDeletions(plugin),
                 listOdVersions(plugin),
             ]);
+            if (seq !== loadSeq) return;
+            const after = lifecycle("load-after");
+            if (!after.applyUi) return;
             const rows: Row[] = [];
             for (const e of remote) {
                 rows.push({
@@ -125,10 +177,12 @@ export function openOdRecoveryDialog(plugin: any): Dialog {
                 });
             }
             rows.sort((a, b) => b.ts - a.ts);
-            all = rows;
+            if (after.mutateAll) all = rows;
             render();
             status(all.length ? `共 ${all.length} 条记录` : "");
         } catch (e) {
+            const after = lifecycle("load-after");
+            if (!after.applyUi) return;
             status(`读取失败:${(e as Error)?.message || e}`, true);
         }
     };
@@ -147,28 +201,38 @@ export function openOdRecoveryDialog(plugin: any): Dialog {
             try {
                 if (row.type === "remote") {
                     await restoreOdDeletion(plugin, row.entry);
-                    all = all.filter(e => !(e.type === "remote" && e.id === id));
-                    showMessage("已从云端恢复,下一次同步会把它带回本机", 5000, "info");
-                    status("已从云端恢复,下一次同步会把它带回本机。");
+                    const after = lifecycle("restore-done");
+                    if (after.applyUi) {
+                        if (after.mutateAll) all = all.filter(e => !(e.type === "remote" && e.id === id));
+                        if (after.toast) showMessage("已从云端恢复,下一次同步会把它带回本机", 5000, "info");
+                        status("已从云端恢复,下一次同步会把它带回本机。");
+                        render();
+                    }
                 } else {
                     const task = parseOdSyncTasks(plugin.config?.odSyncTasks).find(t => t.id === row.entry.taskId)
                         || parseLanSyncTasks(plugin.config?.lanSyncTasks).find(t => t.id === row.entry.taskId);
                     if (!task) throw new Error(`找不到任务「${row.entry.taskName || row.entry.taskId}」,请先恢复任务配置`);
                     const copy = await restoreOdVersionCopy(plugin, task, row.entry);
                     await removeOdVersion(plugin, row.entry.id);
-                    all = all.filter(e => !(e.type === "local" && e.id === id));
-                    showMessage(`已恢复到本机副本:${copy}`, 7000, "info");
-                    status(`已恢复到本机副本:${copy}`);
+                    const after = lifecycle("restore-done");
+                    if (after.applyUi) {
+                        if (after.mutateAll) all = all.filter(e => !(e.type === "local" && e.id === id));
+                        if (after.toast) showMessage(`已恢复到本机副本:${copy}`, 7000, "info");
+                        status(`已恢复到本机副本:${copy}`);
+                        render();
+                    }
                 }
-                render();
             } catch (e) {
                 const msg = String((e as Error)?.message || e);
-                status(`恢复失败:${msg}`, true);
-                showMessage(`恢复失败:${msg}`, 7000, "error");
-                btn.removeAttribute("disabled");
-                btn.textContent = row.type === "remote" ? "从云端恢复" : "恢复到本机";
+                const after = lifecycle("restore-error");
+                if (after.applyUi) status(`恢复失败:${msg}`, true);
+                if (after.toast) showMessage(`恢复失败:${msg}`, 7000, "error");
+                if (after.resetButton) {
+                    btn.removeAttribute("disabled");
+                    btn.textContent = row.type === "remote" ? "从云端恢复" : "恢复到本机";
+                }
             } finally {
-                busy = false;
+                if (lifecycle("finally").resetBusy) busy = false;
             }
         })();
     });
@@ -186,8 +250,11 @@ export function openOdRecoveryDialog(plugin: any): Dialog {
         }
         if (!confirm("清空本设备的所有云端删除与本机版本记录?云端回收站里的文件不受影响,但清空后无法再从本面板恢复。")) return;
         void (async () => {
+            if (!lifecycle("clear-after").proceed) return;
             await Promise.all([clearOdDeletions(plugin), clearOdVersions(plugin)]);
-            all = [];
+            const after = lifecycle("clear-after");
+            if (!after.applyUi) return;
+            if (after.mutateAll) all = [];
             render();
             status("已清空本设备记录");
         })();

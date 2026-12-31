@@ -760,7 +760,7 @@ import {flushOdVersions, listOdVersions, removeOdVersion} from "./api/od-version
 import {clearLanTombstones, listLanTombstones, LAN_TOMBSTONE_DEFAULT_RETENTION_DAYS, normalizeLanTombstoneRetentionDays, lanTombstoneRetentionDays, lanTombstoneRetentionMs, describeLanTombstoneRetention, isLanTombstoneExpired} from "./api/lan-sync-tombstones";
 import {lanEncryptionSupported, lanSyncCryptoAsync0710ForTest} from "./api/lan-sync-crypto";
 import {openOdSyncDialog} from "./components/od-sync-dialog";
-import {openOdRecoveryDialog} from "./components/od-recovery-dialog";
+import {openOdRecoveryDialog, odRecoveryLifecycle1019ForTest} from "./components/od-recovery-dialog";
 import {buildLanQrPayloadWithPin, decodeLanQrFromImageData, decodeLanQrImageDataUrl, lanPairDialogLifecycle0952ForTest, lanPairPendingPollLifecycle0936ForTest, openLanDeviceIdDialog, openLanPairingDialog, openLanQrCodeDialog, openLanTextZoomDialog, parseLanScannedQrPayload, readLanDeviceIdDialogSnapshot, readLanQrDialogSnapshot, readLanZoomDialogSnapshot} from "./components/lan-sync-pairing-dialog";
 import {buildLanDiscoveryFavoritePrefill, formatLanDeviceDiscoveryLogs, lanDiscoveryDialogLifecycle0948ForTest, readLanDeviceDiscoveryDialogSnapshot} from "./components/lan-device-discovery-dialog";
 import {buildLanFingerprintVerification, lanVerifyIdentity0609ForTest} from "./api/lan-sync-verify";
@@ -16295,6 +16295,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.974 主临时传送弹窗设置保存防重与失败回滚。 */
     async lanTempMainSettingSave0974ForTestHook(): Promise<any> {
         const h = lanTempMainSettingSave0974ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1019 同步回收站与版本弹窗异步读取/恢复/清空在弹窗销毁后不写回不提示不操作按钮。 */
+    async odRecoveryLifecycle1019ForTestHook(): Promise<any> {
+        const h = odRecoveryLifecycle1019ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
