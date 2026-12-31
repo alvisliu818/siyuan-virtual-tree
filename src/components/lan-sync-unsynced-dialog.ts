@@ -99,6 +99,62 @@ export function lanUnsyncedPostRunRescanAction(alive: boolean, completed: boolea
     return alive === true && completed === true;
 }
 
+/** 0.6.1041：未同步中心只读扫描的宿主生命周期计划。扫描启动、任务前、进度、任务返回、完成、异常与收尾按弹窗存活门控；关闭后立即停止后续扫描，不落缓存不渲染不提示，收尾始终复位忙碌标记，未知阶段一律拒绝。 */
+export type LanUnsyncedScanHostPhase = "start" | "before-task" | "progress" | "after-task" | "complete" | "error" | "finally";
+export interface LanUnsyncedScanHostPlan {
+    proceed: boolean;
+    applyUi: boolean;
+    applyData: boolean;
+    resetBusy: boolean;
+    render: boolean;
+    toast: boolean;
+}
+export function lanUnsyncedScanHostPlan(alive: boolean, phase: LanUnsyncedScanHostPhase): LanUnsyncedScanHostPlan {
+    const off: LanUnsyncedScanHostPlan = {proceed: false, applyUi: false, applyData: false, resetBusy: false, render: false, toast: false};
+    const known: LanUnsyncedScanHostPhase[] = ["start", "before-task", "progress", "after-task", "complete", "error", "finally"];
+    if (!known.includes(phase)) return off;
+    if (phase === "finally") return {proceed: true, applyUi: false, applyData: false, resetBusy: true, render: false, toast: false};
+    if (alive !== true) return off;
+    if (phase === "start") return {proceed: true, applyUi: true, applyData: false, resetBusy: false, render: false, toast: false};
+    if (phase === "before-task") return {proceed: true, applyUi: true, applyData: false, resetBusy: false, render: false, toast: false};
+    if (phase === "progress") return {proceed: true, applyUi: true, applyData: false, resetBusy: false, render: false, toast: false};
+    if (phase === "after-task") return {proceed: true, applyUi: false, applyData: true, resetBusy: false, render: false, toast: false};
+    if (phase === "complete") return {proceed: true, applyUi: true, applyData: true, resetBusy: true, render: true, toast: true};
+    return {proceed: true, applyUi: false, applyData: true, resetBusy: false, render: false, toast: false};
+}
+
+/** 测试用：0.6.1041 未同步中心扫描弹窗关闭后停止后续任务与界面门控（8 项）。 */
+export function lanUnsyncedScanHost1041ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const startLive = lanUnsyncedScanHostPlan(true, "start");
+    const startDead = lanUnsyncedScanHostPlan(false, "start");
+    const beforeLive = lanUnsyncedScanHostPlan(true, "before-task");
+    const beforeDead = lanUnsyncedScanHostPlan(false, "before-task");
+    const progressLive = lanUnsyncedScanHostPlan(true, "progress");
+    const progressDead = lanUnsyncedScanHostPlan(false, "progress");
+    const afterLive = lanUnsyncedScanHostPlan(true, "after-task");
+    const afterDead = lanUnsyncedScanHostPlan(false, "after-task");
+    const completeLive = lanUnsyncedScanHostPlan(true, "complete");
+    const completeDead = lanUnsyncedScanHostPlan(false, "complete");
+    const errLive = lanUnsyncedScanHostPlan(true, "error");
+    const errDead = lanUnsyncedScanHostPlan(false, "error");
+    const finLive = lanUnsyncedScanHostPlan(true, "finally");
+    const finDead = lanUnsyncedScanHostPlan(false, "finally");
+    const unknownLive = lanUnsyncedScanHostPlan(true, "unknown" as LanUnsyncedScanHostPhase);
+    const unknownDead = lanUnsyncedScanHostPlan(false, "unknown" as LanUnsyncedScanHostPhase);
+    const off = (p: LanUnsyncedScanHostPlan): boolean => p.proceed === false && p.applyUi === false && p.applyData === false && p.resetBusy === false && p.render === false && p.toast === false;
+    const checks = [
+        {name: "未同步中心扫描存活时允许启动并进入忙碌态", pass: startLive.proceed === true && startLive.applyUi === true && startLive.applyData === false && off(startDead)},
+        {name: "未同步中心扫描每个任务开始前仅存活继续，关闭立即停止后续扫描", pass: beforeLive.proceed === true && beforeLive.applyUi === true && off(beforeDead)},
+        {name: "未同步中心扫描预览回调仅弹窗存活时更新进度", pass: progressLive.proceed === true && progressLive.applyUi === true && off(progressDead)},
+        {name: "未同步中心扫描预览返回后弹窗关闭不收集结果直接结束", pass: afterLive.proceed === true && afterLive.applyData === true && afterLive.applyUi === false && off(afterDead)},
+        {name: "未同步中心扫描全部完成后存活时才落缓存、复位忙碌、渲染并提示", pass: completeLive.proceed === true && completeLive.applyData === true && completeLive.resetBusy === true && completeLive.render === true && completeLive.toast === true && completeLive.applyUi === true},
+        {name: "未同步中心扫描完成前关闭不落缓存不渲染不提示", pass: off(completeDead)},
+        {name: "未同步中心扫描异常时存活才收集错误，关闭同样立即结束", pass: errLive.proceed === true && errLive.applyData === true && errLive.applyUi === false && errLive.render === false && off(errDead)},
+        {name: "未同步中心扫描收尾始终复位忙碌标记且未知阶段一律拒绝", pass: finLive.proceed === true && finLive.resetBusy === true && finLive.render === false && finDead.proceed === true && finDead.resetBusy === true && off(unknownLive) && off(unknownDead)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export type LanUnsyncedBatchStrategy = "keepLocal" | "keepRemote" | "keepBoth" | "skip";
 
 /** 0.6.1005：未同步中心批量处理确认执行计划。弹窗关闭后不启动批量同步、不修改数据、不提示也不重扫；skip 策略存活时只提示并重扫。 */
@@ -308,87 +364,115 @@ export function openLanUnsyncedDialog(
     };
 
     const scan = async (): Promise<void> => {
-        if (busy || !lanUnsyncedUiApplies(alive())) return;
+        const plan = (phase: LanUnsyncedScanHostPhase): LanUnsyncedScanHostPlan => lanUnsyncedScanHostPlan(alive(), phase);
+        const startPlan = plan("start");
+        if (busy || !startPlan.proceed) return;
         const total = lanTasks.length + odTasks.length;
         if (!total) {
             showMessage("还没有同步任务", 2500, "info");
             return;
         }
-        const progressAlive = (): boolean => lanUnsyncedUiApplies(alive());
+        const progressAlive = (): boolean => plan("progress").applyUi;
         busy = true;
         items = [];
         errors = [];
         selected.clear();
-        render();
+        if (startPlan.applyUi) render();
         const collected: UnsyncedItem[] = [];
         let index = 0;
-        for (const t of lanTasks) {
-            index++;
-            showProgress(`正在扫描 ${index}/${total}: ${esc(t.name || t.id)}`);
-            if (isLanTaskRunning(t.id)) {
-                errors.push(`${t.name || t.id}: 任务正在运行，已跳过`);
-                continue;
-            }
-            try {
-                const report = await previewLanSync(plugin, t, msg => {
-                    if (!progressAlive()) return;
-                    showProgress(`正在扫描 ${index}/${total}: ${esc(t.name || t.id)} · ${esc(msg)}`);
-                });
-                for (const p of report.plan) {
-                    collected.push({
-                        engine: "lan",
-                        taskId: t.id,
-                        taskName: t.name || t.id,
-                        path: p.path,
-                        kind: p.kind,
-                        size: p.size,
-                        remoteSize: p.remoteSize,
-                        reason: p.reason,
-                    });
-                }
-            } catch (e) {
-                errors.push(`${t.name || t.id}: ${(e as Error)?.message || e}`);
-            }
-        }
-        // OneDrive 不在未同步中心里自动跑全量预览:260817 这种上万文件的目录
-        // 预览一次要几分钟且容易把渲染进程卡死。直接读最近一次完整计划快照。
-        for (const t of odTasks) {
-            index++;
-            showProgress(`读取 OneDrive 计划 ${index}/${total}: ${esc(t.name || t.id)}`);
-            if (isOdTaskRunning(t.id)) {
-                errors.push(`${t.name || t.id}: OneDrive 任务正在运行，已跳过`);
-                continue;
-            }
-            try {
-                const runs = await listOdSyncRuns(plugin as any, t.id);
-                const run = runs.find(r => r.details?.plan?.length);
-                if (!run) {
-                    errors.push(`${t.name || t.id}: 还没有 OneDrive 计划快照，请先在任务里点「计划同步…」`);
+        try {
+            for (const t of lanTasks) {
+                index++;
+                const before = plan("before-task");
+                if (!before.proceed) return;
+                if (before.applyUi) showProgress(`正在扫描 ${index}/${total}: ${esc(t.name || t.id)}`);
+                if (isLanTaskRunning(t.id)) {
+                    errors.push(`${t.name || t.id}: 任务正在运行，已跳过`);
                     continue;
                 }
-                for (const p of run.details.plan || []) {
-                    collected.push({
-                        engine: "od",
-                        taskId: t.id,
-                        taskName: t.name || t.id,
-                        path: p.path,
-                        kind: p.kind,
-                        size: p.size,
-                        remoteSize: p.remoteSize,
-                        reason: p.reason,
+                try {
+                    const report = await previewLanSync(plugin, t, msg => {
+                        if (!progressAlive()) return;
+                        showProgress(`正在扫描 ${index}/${total}: ${esc(t.name || t.id)} · ${esc(msg)}`);
                     });
+                    const after = plan("after-task");
+                    if (!after.proceed) return;
+                    if (after.applyData) {
+                        for (const p of report.plan) {
+                            collected.push({
+                                engine: "lan",
+                                taskId: t.id,
+                                taskName: t.name || t.id,
+                                path: p.path,
+                                kind: p.kind,
+                                size: p.size,
+                                remoteSize: p.remoteSize,
+                                reason: p.reason,
+                            });
+                        }
+                    }
+                } catch (e) {
+                    const err = plan("error");
+                    if (!err.proceed) return;
+                    if (err.applyData) errors.push(`${t.name || t.id}: ${(e as Error)?.message || e}`);
                 }
-            } catch (e) {
-                errors.push(`${t.name || t.id}: ${(e as Error)?.message || e}`);
             }
+            // OneDrive 不在未同步中心里自动跑全量预览:260817 这种上万文件的目录
+            // 预览一次要几分钟且容易把渲染进程卡死。直接读最近一次完整计划快照。
+            for (const t of odTasks) {
+                index++;
+                const before = plan("before-task");
+                if (!before.proceed) return;
+                if (before.applyUi) showProgress(`读取 OneDrive 计划 ${index}/${total}: ${esc(t.name || t.id)}`);
+                if (isOdTaskRunning(t.id)) {
+                    errors.push(`${t.name || t.id}: OneDrive 任务正在运行，已跳过`);
+                    continue;
+                }
+                try {
+                    const runs = await listOdSyncRuns(plugin as any, t.id);
+                    const after = plan("after-task");
+                    if (!after.proceed) return;
+                    if (after.applyData) {
+                        const run = runs.find(r => r.details?.plan?.length);
+                        if (!run) {
+                            errors.push(`${t.name || t.id}: 还没有 OneDrive 计划快照，请先在任务里点「计划同步…」`);
+                            continue;
+                        }
+                        for (const p of run.details.plan || []) {
+                            collected.push({
+                                engine: "od",
+                                taskId: t.id,
+                                taskName: t.name || t.id,
+                                path: p.path,
+                                kind: p.kind,
+                                size: p.size,
+                                remoteSize: p.remoteSize,
+                                reason: p.reason,
+                            });
+                        }
+                    }
+                } catch (e) {
+                    const err = plan("error");
+                    if (!err.proceed) return;
+                    if (err.applyData) errors.push(`${t.name || t.id}: ${(e as Error)?.message || e}`);
+                }
+            }
+            const completion = plan("complete");
+            if (!completion.proceed) return;
+            if (completion.applyData) {
+                items = collected;
+                cacheByPlugin.set(plugin, {at: Date.now(), items, errors});
+            }
+            if (completion.resetBusy) busy = false;
+            if (completion.applyUi) {
+                if (completion.render) render();
+                const action = lanUnsyncedScanCompletionAction(alive(), items.length);
+                if (completion.toast && action.message) showMessage(action.message, 3500, "info");
+            }
+        } finally {
+            const finPlan = plan("finally");
+            if (finPlan.resetBusy) busy = false;
         }
-        items = collected;
-        const entry = {at: Date.now(), items, errors};
-        cacheByPlugin.set(plugin, entry);
-        const completion = lanUnsyncedScanCompletionAction(alive(), items.length);
-        busy = false;
-        if (completion.applyUi) render();
-        if (completion.message) showMessage(completion.message, 3500, "info");
     };
 
     const openTask = (taskId: string, engine: "lan" | "od"): void => {

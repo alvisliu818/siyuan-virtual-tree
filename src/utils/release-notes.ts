@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1041",
+        title: "未同步中心扫描关闭后停止后续任务与界面门控",
+        body: [
+            "自审问题：未同步中心的只读扫描循环在 previewLanSync 与 listOdSyncRuns 的多段 await 期间只对进度文字判断弹窗存活，关闭弹窗后仍继续对其余任务逐个执行预览与读取、收集结果并在结束时写入缓存/忙碌状态，浪费大量扫描 IO 且可能把已关闭弹窗的半途状态留在缓存",
+            "实现：新增 lanUnsyncedScanHostPlan 与 lanUnsyncedScanHost1041ForTest；扫描启动、每个任务开始前、预览进度回调、预览/计划读取返回、完成落缓存与提示、异常收集与 finally 收尾统一按弹窗存活门控，关闭后立即停止后续任务、不收集结果、不写缓存、不复位可见界面，收尾始终复位忙碌标记",
+            "行为：未同步中心存活时扫描保持原有局域网 previewLanSync 逐任务扫描、OneDrive 计划快照读取、进度提示、结果缓存、完成后渲染与提示；弹窗在任一异步等待期间关闭后，当前等待返回即停止继续扫描后续任务，不把结果写入 items/cacheByPlugin、不渲染不提示，只保留 finally 复位 busy；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanUnsyncedScanHost1041ForTest 与对应 Hook（8 项：存活启动扫描进入忙碌态、任务开始前关闭停止后续扫描、预览回调仅存活更新进度、预览返回关闭不收集结果、全部完成后存活才落缓存复位忙碌渲染提示、完成前关闭不落缓存不渲染不提示、异常时存活才收集错误关闭立即结束、收尾始终复位忙碌标记且未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1040",
         title: "局域网自动连接在途异步停止重启代际门控",
         body: [
