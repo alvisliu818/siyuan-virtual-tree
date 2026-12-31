@@ -65,6 +65,43 @@ export function normalizeLanCollabPollMs(raw: unknown): number | undefined {
 }
 
 /** 测试用：0.6.848 任务对话框实时协作轮询间隔配置规范化（默认/范围/取整/非法回退）。 */
+/** 0.6.1057：局域网实时协作初始同步（initialize）异步阶段的会话生命周期计划。初始拉取、读取本地待发队列或远端文本落盘期间会话被 dispose 后，迟到响应不再应用远端 CRDT 操作、不再调用宿主导入、不再写本地待发队列或 emit live；start/tick 的错误分支也不在关闭后 emit connecting/offline。 */
+export type LanCollabInitApplyPhase = "after-pull" | "after-state" | "after-persist" | "start-error" | "tick-error";
+export interface LanCollabInitApplyPlan {
+    proceed: boolean;
+    applyState: boolean;
+    reportError: boolean;
+}
+export function lanCollabInitApplyPlan(disposed: boolean, phase: LanCollabInitApplyPhase): LanCollabInitApplyPlan {
+    const off: LanCollabInitApplyPlan = {proceed: false, applyState: false, reportError: false};
+    const known: LanCollabInitApplyPhase[] = ["after-pull", "after-state", "after-persist", "start-error", "tick-error"];
+    if (!known.includes(phase)) return off;
+    if (disposed === true) return off;
+    if (phase === "start-error" || phase === "tick-error") return {proceed: true, applyState: false, reportError: true};
+    return {proceed: true, applyState: true, reportError: false};
+}
+
+/** 测试用：0.6.1057 局域网实时协作初始同步在会话关闭后的迟到应用与错误派发门控（8 项）。 */
+export function lanCollabInitApply1057ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const afterPull = lanCollabInitApplyPlan(false, "after-pull");
+    const afterState = lanCollabInitApplyPlan(false, "after-state");
+    const afterPersist = lanCollabInitApplyPlan(false, "after-persist");
+    const startErr = lanCollabInitApplyPlan(false, "start-error");
+    const tickErr = lanCollabInitApplyPlan(false, "tick-error");
+    const off = (p: LanCollabInitApplyPlan): boolean => p.proceed === false && p.applyState === false && p.reportError === false;
+    const checks = [
+        {name: "会话存活初始拉取返回允许继续应用远端 CRDT 状态", pass: afterPull.proceed === true && afterPull.applyState === true && afterPull.reportError === false},
+        {name: "会话存活读取本地待发队列后允许合并初始化状态", pass: afterState.proceed === true && afterState.applyState === true && afterState.reportError === false},
+        {name: "会话存活远端文本落盘后允许提交初始化并派发 live", pass: afterPersist.proceed === true && afterPersist.applyState === true && afterPersist.reportError === false},
+        {name: "会话存活 start 初始化失败允许记录 connecting 错误", pass: startErr.proceed === true && startErr.reportError === true && startErr.applyState === false},
+        {name: "会话存活 tick 初始化失败允许记录状态错误", pass: tickErr.proceed === true && tickErr.reportError === true && tickErr.applyState === false},
+        {name: "会话关闭后初始拉取与读取队列返回均静默不应用状态", pass: off(lanCollabInitApplyPlan(true, "after-pull")) && off(lanCollabInitApplyPlan(true, "after-state"))},
+        {name: "会话关闭后落盘后续与 start 错误分支均静默不派发", pass: off(lanCollabInitApplyPlan(true, "after-persist")) && off(lanCollabInitApplyPlan(true, "start-error"))},
+        {name: "会话关闭后 tick 错误分支静默且未知阶段一律拒绝", pass: off(lanCollabInitApplyPlan(true, "tick-error")) && off(lanCollabInitApplyPlan(false, "unknown" as LanCollabInitApplyPhase))},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.1056：局域网实时协作文档异步推送/拉取返回后的会话生命周期计划。会话在推送或轮询请求在途时被关闭（dispose）后，迟到的成功/失败响应一律静默，不再扣减待发队列、写本地状态、应用远端文本到已关闭编辑器或派发 live/offline 状态。 */
 export type LanCollabAsyncApplyPhase = "push-success" | "push-error" | "poll-response" | "poll-after-persist" | "poll-error";
 export interface LanCollabAsyncApplyPlan {
@@ -329,6 +366,7 @@ export class LanCollabSession {
 
     private async initialize(): Promise<void> {
         const res = await lanCollabPull(this.task, this.task.remoteRootId || "", this.relativePath, 0);
+        if (!lanCollabInitApplyPlan(this.disposed, "after-pull").applyState) return;
         const stored: LanCrdtStoredOp[] = Array.isArray(res?.ops) ? res.ops : [];
         for (const entry of stored) {
             if (!entry || !isValidLanCrdtOp(entry.op)) continue;
@@ -339,6 +377,7 @@ export class LanCollabSession {
         if (Number(res?.latest) > this.lastSeq) this.lastSeq = Number(res.latest);
 
         const state = await loadClientState(this.plugin);
+        if (!lanCollabInitApplyPlan(this.disposed, "after-state").applyState) return;
         const savedPending = state.pending[this.stateKey] || [];
         if (savedPending.length) {
             for (const op of savedPending) this.doc.applyOp(op);
@@ -370,6 +409,7 @@ export class LanCollabSession {
                         this.applyingRemote = false;
                     }
                     await this.safePersist(merged, "remote");
+                    if (!lanCollabInitApplyPlan(this.disposed, "after-persist").applyState) return;
                 }
             } else {
                 this.lastKnownText = merged;
@@ -397,6 +437,7 @@ export class LanCollabSession {
         try {
             await this.initialize();
         } catch (e) {
+            if (!lanCollabInitApplyPlan(this.disposed, "start-error").reportError) return;
             this.pushFailures++;
             this.emit("connecting");
             console.warn("[siyuan-file-editor] 局域网协作初始同步失败，将自动重试:", (e as Error)?.message || e);
@@ -537,6 +578,7 @@ export class LanCollabSession {
             try {
                 await this.initialize();
             } catch (e) {
+                if (!lanCollabInitApplyPlan(this.disposed, "tick-error").reportError) return;
                 this.pushFailures++;
                 this.emit(this.pushFailures > 2 ? "offline" : "connecting");
             }

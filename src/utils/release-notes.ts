@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1057",
+        title: "实时协作初始同步关闭后迟到应用门控",
+        body: [
+            "自审问题：局域网实时协作会话的 initialize 初始同步包含初始拉取、读取本地待发队列与远端文本落盘等异步步骤，但 await 返回后未校验 disposed；会话在初始化在途时被关闭后，迟到的拉取响应仍会应用远端 CRDT 操作、调用 hooks.applyRemoteText 导入已关闭编辑器、写回待发队列并 emit live，start/tick 初始化失败分支也会在关闭后 emit connecting/offline",
+            "实现：新增 lanCollabInitApplyPlan 与 lanCollabInitApply1057ForTest；initialize 在初始拉取返回、读取本地待发队列返回、远端文本落盘后三处按 this.disposed 门控，关闭后立即静默返回不再应用远端/本地合并状态或派发 live；start 与 tick 的初始化失败分支同样按会话是否关闭门控错误状态派发",
+            "行为：会话存活时初始拉取合并、首次同步建立 CRDT 操作、远端落盘与 live 状态派发不变；会话在初始化在途时关闭后，迟到响应与错误全部静默，不触碰已关闭编辑器和宿主导入；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanCollabInitApply1057ForTest 与对应 Hook（8 项：存活初始拉取后可应用远端状态、存活读取待发队列后可合并初始化、存活远端落盘后可提交并派发 live、存活 start 失败记录错误、存活 tick 失败记录状态、关闭后拉取与队列返回静默、关闭后落盘后续与 start 错误静默、关闭后 tick 错误静默且未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1056",
         title: "实时协作会话关闭后迟到响应门控",
         body: [
