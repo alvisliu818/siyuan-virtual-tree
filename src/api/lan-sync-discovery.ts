@@ -3615,6 +3615,7 @@ let localSendRestartTimerClear: ((timer: any) => void) | null = null;
 const LOCALSEND_LISTENER_RESTART_BASE_MS = 1000;
 const LOCALSEND_LISTENER_RESTART_MAX_MS = 30000;
 const localSendAnnounceTimers = new Set<ReturnType<typeof setTimeout>>();
+let localSendAnnounceEpoch = 0;
 const localSendPeers = new Map<string, LanPeer>();
 // 公告仅用于诊断去重（同一设备连续突发公告只记一次），不参与可发送设备表。
 const localSendAnnouncementLogSignatures = new Map<string, string>();
@@ -4282,14 +4283,60 @@ function sendLocalSendAnnouncementV6(data: Uint8Array): void {
     }
 }
 
-async function sendLocalSendAnnouncementOnce(): Promise<void> {
+/** 0.6.1044：第三方互传异步公告的代际门控。开始与异步取到公告包后都需代次匹配；停止/重启监听会递增代次使旧代公告不再生成或发送。 */
+export type LocalSendAnnouncePhase = "start" | "after-packet" | "error";
+export interface LocalSendAnnouncePlan {
+    proceed: boolean;
+    buildPacket: boolean;
+    sendV4: boolean;
+    sendV6: boolean;
+}
+export function localSendAnnounceLifecyclePlan(epoch: number, currentEpoch: number, phase: LocalSendAnnouncePhase): LocalSendAnnouncePlan {
+    const off: LocalSendAnnouncePlan = {proceed: false, buildPacket: false, sendV4: false, sendV6: false};
+    const known: LocalSendAnnouncePhase[] = ["start", "after-packet", "error"];
+    if (!known.includes(phase)) return off;
+    if (epoch !== currentEpoch) return off;
+    if (phase === "start") return {proceed: true, buildPacket: true, sendV4: false, sendV6: false};
+    if (phase === "after-packet") return {proceed: true, buildPacket: false, sendV4: true, sendV6: true};
+    return {proceed: true, buildPacket: false, sendV4: false, sendV6: false};
+}
+
+/** 测试用：0.6.1044 第三方互传公告在停止/重启监听后的旧代异步发送门控（8 项）。 */
+export function localSendAnnounceLifecycle1044ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const startNow = localSendAnnounceLifecyclePlan(2, 2, "start");
+    const startStale = localSendAnnounceLifecyclePlan(1, 2, "start");
+    const afterNow = localSendAnnounceLifecyclePlan(2, 2, "after-packet");
+    const afterStale = localSendAnnounceLifecyclePlan(1, 2, "after-packet");
+    const errNow = localSendAnnounceLifecyclePlan(2, 2, "error");
+    const errStale = localSendAnnounceLifecyclePlan(1, 2, "error");
+    const unknownNow = localSendAnnounceLifecyclePlan(2, 2, "unknown" as LocalSendAnnouncePhase);
+    const unknownStale = localSendAnnounceLifecyclePlan(1, 2, "unknown" as LocalSendAnnouncePhase);
+    const off = (p: LocalSendAnnouncePlan): boolean => p.proceed === false && p.buildPacket === false && p.sendV4 === false && p.sendV6 === false;
+    const checks = [
+        {name: "第三方互传公告当前代开始时允许准备公告包", pass: startNow.proceed === true && startNow.buildPacket === true && startNow.sendV4 === false && startNow.sendV6 === false},
+        {name: "第三方互传公告旧代开始时拒绝准备公告包", pass: off(startStale)},
+        {name: "第三方互传公告当前代取到公告包后允许 IPv4 与 IPv6 组播发送", pass: afterNow.proceed === true && afterNow.sendV4 === true && afterNow.sendV6 === true && afterNow.buildPacket === false},
+        {name: "第三方互传公告旧代取到公告包后拒绝 IPv4 与 IPv6 组播发送", pass: off(afterStale)},
+        {name: "第三方互传公告旧代错误路径同样不生成不发送", pass: off(errStale)},
+        {name: "第三方互传公告当前代错误路径静默结束不生成不发送", pass: errNow.proceed === true && errNow.buildPacket === false && errNow.sendV4 === false && errNow.sendV6 === false},
+        {name: "第三方互传公告未知阶段无论代次一律拒绝", pass: off(unknownNow) && off(unknownStale)},
+        {name: "第三方互传公告代次不匹配优先于阶段仅当前代放行动作", pass: afterNow.proceed === true && startNow.proceed === true && errNow.proceed === true && off(startStale) && off(afterStale) && off(errStale)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+async function sendLocalSendAnnouncementOnce(epoch: number = localSendAnnounceEpoch): Promise<void> {
+    const startPlan = localSendAnnounceLifecyclePlan(epoch, localSendAnnounceEpoch, "start");
+    if (!startPlan.proceed) return;
     try {
-        const lsPacket = await localSendAnnouncementPacketAsync();
-        if (!lsPacket) return;
-        sendLocalSendAnnouncementV4(lsPacket, localSendMulticastGroup());
-        sendLocalSendAnnouncementV6(lsPacket);
+        const lsPacket = startPlan.buildPacket ? await localSendAnnouncementPacketAsync() : null;
+        const afterPlan = localSendAnnounceLifecyclePlan(epoch, localSendAnnounceEpoch, "after-packet");
+        if (!afterPlan.proceed || !lsPacket) return;
+        if (afterPlan.sendV4) sendLocalSendAnnouncementV4(lsPacket, localSendMulticastGroup());
+        if (afterPlan.sendV6) sendLocalSendAnnouncementV6(lsPacket);
     } catch {
-        /* 公告发送失败不影响发现主流程 */
+        // 公告发送失败不影响发现主流程；仅代次仍匹配时走错误收尾，不发送不提示
+        localSendAnnounceLifecyclePlan(epoch, localSendAnnounceEpoch, "error");
     }
 }
 
@@ -4303,9 +4350,10 @@ function scheduleLocalSendAnnouncementBurst(): void {
     clearLocalSendAnnounceTimers();
     if (!localSendSocket) return;
     for (const delay of LOCALSEND_ANNOUNCE_DELAYS_MS) {
+        const epoch = localSendAnnounceEpoch;
         const timer = setTimeout(() => {
             localSendAnnounceTimers.delete(timer);
-            void sendLocalSendAnnouncementOnce();
+            void sendLocalSendAnnouncementOnce(epoch);
         }, delay);
         localSendAnnounceTimers.add(timer);
     }
@@ -5257,6 +5305,7 @@ function startLocalSendListener(dgram: any): void {
 }
 
 function stopLocalSendListener(): void {
+    localSendAnnounceEpoch++;
     clearLocalSendAnnounceTimers();
     clearLocalSendRestartTimer();
     localSendRestartDelayMs = 0;

@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1044",
+        title: "第三方互传公告停止重启后旧代异步发送门控",
+        body: [
+            "自审问题：第三方互传组播公告 sendLocalSendAnnouncementOnce 在异步读取/生成公告包期间若发现服务停止、互传兼容关闭或监听重启，旧调用返回后仍会读取当前全局套接字发送公告，可能向已重启的新监听代次重复发送或在停止瞬间使用新套接字发送陈旧公告",
+            "实现：新增 localSendAnnounceLifecyclePlan 与 localSendAnnounceLifecycle1044ForTest；模块增加 localSendAnnounceEpoch，stopLocalSendListener 开头递增代次并清空待发定时器，scheduleLocalSendAnnouncementBurst 每个定时器捕获当前代次并传给 sendLocalSendAnnouncementOnce，sendLocalSendAnnouncementOnce 默认捕获调用时代次，在开始与异步取到公告包后分别按代次门控准备与 IPv4/IPv6 发送，错误收尾同样按代次静默",
+            "行为：发现监听正常运行且代次未变时公告仍按原逻辑生成并同时发送 IPv4 与 IPv6 组播；停止发现服务、关闭互传兼容或重启监听后，已发出但尚未拿到公告包的旧调用在返回时直接放弃，不再发送 IPv4/IPv6 公告、不再记录发送异常；新代次公告正常发送；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 localSendAnnounceLifecycle1044ForTest 与对应 Hook（8 项：当前代允许准备公告包、旧代拒绝准备、当前代取到公告包后允许 IPv4/IPv6 发送、旧代取到公告包后拒绝发送、旧代错误路径不生成不发送、当前代错误路径静默、未知阶段一律拒绝、代次不匹配优先于阶段仅当前代放行），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1043",
         title: "失败项弹窗批量重试关闭后的数据继续与界面静默",
         body: [
