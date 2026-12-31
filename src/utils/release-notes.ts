@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1006",
+        title: "临时传送主弹窗确认执行门控",
+        body: [
+            "自审问题：临时传送主弹窗的清空接收历史、取消接收、取消发送二次确认回调未判断主弹窗是否已关闭，关闭后的陈旧确认仍会清空历史、取消传输或中止发送并提示",
+            "实现：新增 lanTempMainConfirmExecutionPlan 与 lanTempMainConfirmExecution1006ForTest；三类确认回调先按主弹窗关闭状态与确认类型取得执行计划，关闭后直接返回不修改数据、不刷新界面、不提示；存活时保持清空历史与刷新、取消接收并通知对端与提示、取消发送仅中止并提示原行为",
+            "行为：既有三类确认文案、确认与取消按钮、清空历史提示、取消接收提示、取消发送提示与进行中发送中止逻辑保持，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTempMainConfirmExecution1006ForTest 与对应 Hook（8 项：临时传送清空历史确认存活允许清空历史并刷新提示、临时传送取消接收确认存活允许取消接收并刷新提示、临时传送取消发送确认存活允许中止发送并提示、临时传送主弹窗关闭后清空历史确认不执行、临时传送主弹窗关闭后取消接收确认不执行、临时传送主弹窗关闭后取消发送确认不执行、临时传送确认计划存活三类确认均允许执行且与关闭门控一致、临时传送未知确认类型一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1005",
         title: "未同步中心批量处理确认执行门控",
         body: [

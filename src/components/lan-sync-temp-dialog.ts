@@ -485,6 +485,39 @@ export function lanTempMainDialogLifecycle0946ForTest(): {ok: boolean; checks: A
     return {ok: checks.every(c => c.pass), checks};
 }
 
+export type LanTempMainConfirmKind = "historyClear" | "cancelReceive" | "cancelSend";
+
+/** 0.6.1006：临时传送主弹窗二次确认执行计划。主弹窗关闭后，清空接收历史、取消接收、取消发送确认均不执行操作、不刷新界面、不提示。 */
+export function lanTempMainConfirmExecutionPlan(closed: boolean, kind: LanTempMainConfirmKind): {proceed: boolean; mutateData: boolean; render: boolean; notify: boolean} {
+    const valid = kind === "historyClear" || kind === "cancelReceive" || kind === "cancelSend";
+    const live = closed !== true && valid;
+    return {proceed: live, mutateData: live, render: live && kind !== "cancelSend", notify: live};
+}
+
+/** 测试用：0.6.1006 临时传送主弹窗清空历史/取消接收/取消发送确认在弹窗关闭后不执行（8 项）。 */
+export function lanTempMainConfirmExecution1006ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const historyLive = lanTempMainConfirmExecutionPlan(false, "historyClear");
+    const receiveLive = lanTempMainConfirmExecutionPlan(false, "cancelReceive");
+    const sendLive = lanTempMainConfirmExecutionPlan(false, "cancelSend");
+    const historyClosed = lanTempMainConfirmExecutionPlan(true, "historyClear");
+    const receiveClosed = lanTempMainConfirmExecutionPlan(true, "cancelReceive");
+    const sendClosed = lanTempMainConfirmExecutionPlan(true, "cancelSend");
+    const liveAll = [historyLive, receiveLive, sendLive];
+    const closedAll = [historyClosed, receiveClosed, sendClosed];
+    const unknown = lanTempMainConfirmExecutionPlan(false, "unknown" as LanTempMainConfirmKind);
+    const checks = [
+        {name: "临时传送清空历史确认存活允许清空历史并刷新提示", pass: historyLive.proceed === true && historyLive.mutateData === true && historyLive.render === true && historyLive.notify === true},
+        {name: "临时传送取消接收确认存活允许取消接收并刷新提示", pass: receiveLive.proceed === true && receiveLive.mutateData === true && receiveLive.render === true && receiveLive.notify === true},
+        {name: "临时传送取消发送确认存活允许中止发送并提示", pass: sendLive.proceed === true && sendLive.mutateData === true && sendLive.render === false && sendLive.notify === true},
+        {name: "临时传送主弹窗关闭后清空历史确认不执行", pass: historyClosed.proceed === false && historyClosed.mutateData === false && historyClosed.render === false && historyClosed.notify === false},
+        {name: "临时传送主弹窗关闭后取消接收确认不执行", pass: receiveClosed.proceed === false && receiveClosed.mutateData === false && receiveClosed.render === false && receiveClosed.notify === false},
+        {name: "临时传送主弹窗关闭后取消发送确认不执行", pass: sendClosed.proceed === false && sendClosed.mutateData === false && sendClosed.render === false && sendClosed.notify === false},
+        {name: "临时传送确认计划存活三类确认均允许执行且与关闭门控一致", pass: liveAll.every(p => p.proceed === true && p.mutateData === true && p.notify === true) && closedAll.every(p => p.proceed === lanTempMainAsyncUiApplies(true) && p.mutateData === false) && liveAll.every(p => p.proceed === lanTempMainAsyncUiApplies(false))},
+        {name: "临时传送未知确认类型一律拒绝", pass: unknown.proceed === false && unknown.mutateData === false && unknown.render === false && unknown.notify === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.945：历史详情弹窗打开文件失败时仅在弹窗存活时展示无法打开提示。 */
 export function lanHistoryOpenFileResultAction(alive: boolean, ok: boolean): {showCannotOpenDialog: boolean} {
     return {showCannotOpenDialog: alive === true && ok !== true};
@@ -5522,9 +5555,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             confirmText: "删除",
             cancelText: "取消",
         }, () => {
-            clearLanTempHistory();
-            renderHistory(true);
-            showMessage("已清空接收历史（已接收文件未删除）", 2500, "info");
+            const execution = lanTempMainConfirmExecutionPlan(closed, "historyClear");
+            if (!execution.proceed) return;
+            if (execution.mutateData) clearLanTempHistory();
+            if (execution.render) renderHistory(true);
+            if (execution.notify) showMessage("已清空接收历史（已接收文件未删除）", 2500, "info");
         });
     });
     historyEl.addEventListener("click", async (e) => {
@@ -5855,9 +5890,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 confirmText: "取消接收",
                 cancelText: "继续接收",
             }, () => {
-                cancelLanTempTransfer(plugin as any, id);
-                renderTransfers(true);
-                showMessage("已取消接收", 2200, "info");
+                const execution = lanTempMainConfirmExecutionPlan(closed, "cancelReceive");
+                if (!execution.proceed) return;
+                if (execution.mutateData) cancelLanTempTransfer(plugin as any, id);
+                if (execution.render) renderTransfers(true);
+                if (execution.notify) showMessage("已取消接收", 2200, "info");
             });
             return;
         }
@@ -6225,9 +6262,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             confirmText: "取消发送",
             cancelText: "继续发送",
         }, () => {
+            const execution = lanTempMainConfirmExecutionPlan(closed, "cancelSend");
+            if (!execution.proceed || !execution.mutateData) return;
             if (controller) {
                 controller.abort();
-                showMessage("正在取消发送…", 2000, "info");
+                if (execution.notify) showMessage("正在取消发送…", 2000, "info");
             }
         });
     });
