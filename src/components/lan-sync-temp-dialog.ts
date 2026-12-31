@@ -1377,6 +1377,44 @@ export function lanTempReceiveAction0977ForTest(): {ok: boolean; checks: Array<{
     return {ok: checks.every(c => c.pass), checks};
 }
 
+export type LanTempMessageDeferredStage = "copy-after-copy" | "open-after-accept";
+
+/** 0.6.1011：主临时传送弹窗文本消息异步延续计划。复制完成或待确认请求接受完成后弹窗已关闭时，不再接收待确认请求、不再打开外部链接。 */
+export function lanTempMessageDeferredPlan(closed: boolean, stage: LanTempMessageDeferredStage, pending: boolean): {proceed: boolean; acceptPending: boolean; openExternal: boolean} {
+    const alive = closed !== true;
+    if (stage === "copy-after-copy") {
+        return {proceed: alive, acceptPending: alive && pending === true, openExternal: false};
+    }
+    if (stage === "open-after-accept") {
+        return {proceed: alive, acceptPending: false, openExternal: alive};
+    }
+    return {proceed: false, acceptPending: false, openExternal: false};
+}
+
+/** 测试用：0.6.1011 主临时传送弹窗文本消息复制/打开在等待后按弹窗存活门控（8 项）。 */
+export function lanTempMessageDeferred1011ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const copyAlivePending = lanTempMessageDeferredPlan(false, "copy-after-copy", true);
+    const copyClosedPending = lanTempMessageDeferredPlan(true, "copy-after-copy", true);
+    const copyAliveNormal = lanTempMessageDeferredPlan(false, "copy-after-copy", false);
+    const openAlivePending = lanTempMessageDeferredPlan(false, "open-after-accept", true);
+    const openClosedPending = lanTempMessageDeferredPlan(true, "open-after-accept", true);
+    const openAliveNormal = lanTempMessageDeferredPlan(false, "open-after-accept", false);
+    const copyClosedNormal = lanTempMessageDeferredPlan(true, "copy-after-copy", false);
+    const openClosedNormal = lanTempMessageDeferredPlan(true, "open-after-accept", false);
+    const unknown = lanTempMessageDeferredPlan(false, "unknown" as LanTempMessageDeferredStage, true);
+    const checks = [
+        {name: "文本复制完成后存活允许接收待确认请求", pass: copyAlivePending.proceed === true && copyAlivePending.acceptPending === true && copyAlivePending.openExternal === false},
+        {name: "文本复制完成后弹窗关闭不再接收待确认请求", pass: copyClosedPending.proceed === false && copyClosedPending.acceptPending === false && copyClosedPending.openExternal === false},
+        {name: "非待确认文本复制完成后只结束动作不接收", pass: copyAliveNormal.proceed === true && copyAliveNormal.acceptPending === false && copyAliveNormal.openExternal === false},
+        {name: "外部链接待确认接受完成后存活允许打开链接", pass: openAlivePending.proceed === true && openAlivePending.openExternal === true && openAlivePending.acceptPending === false},
+        {name: "外部链接待确认接受完成后弹窗关闭不打开链接", pass: openClosedPending.proceed === false && openClosedPending.openExternal === false && openClosedPending.acceptPending === false},
+        {name: "外部链接无需接收确认时存活允许打开链接", pass: openAliveNormal.proceed === true && openAliveNormal.openExternal === true && openAliveNormal.acceptPending === false},
+        {name: "弹窗关闭后两种延续动作均不接收也不打开", pass: copyClosedNormal.proceed === false && copyClosedNormal.acceptPending === false && copyClosedNormal.openExternal === false && openClosedNormal.proceed === false && openClosedNormal.acceptPending === false && openClosedNormal.openExternal === false},
+        {name: "文本消息未知延续阶段一律拒绝", pass: unknown.proceed === false && unknown.acceptPending === false && unknown.openExternal === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.976 主临时传送弹窗开关设置保存门控：已关闭或该开关保存进行中时拒绝重复保存并恢复控件。 */
 export function lanTempMainToggleSaveDecision(closed: boolean, busy: boolean): {allowed: boolean; resetControl: boolean} {
     const allowed = closed !== true && busy !== true;
@@ -5854,7 +5892,9 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const wasPending = view?.status === "pending";
             await runReceiveAction(id, wasPending ? "复制文本消息并记入接收历史" : "复制文本消息", async () => {
                 await copyLanTempText(text, wasPending ? "已复制文本消息并记入接收历史" : "已复制文本消息", "文本消息", () => !closed);
-                if (wasPending) await acceptLanTempTransferAsync(plugin as any, id);
+                const afterCopy = lanTempMessageDeferredPlan(closed, "copy-after-copy", wasPending);
+                if (!afterCopy.proceed) return;
+                if (afterCopy.acceptPending) await acceptLanTempTransferAsync(plugin as any, id);
             });
             if (!lanTempMainAsyncUiApplies(closed)) return;
             renderTransfers(true);
@@ -5871,6 +5911,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             openLanTempMessageLinkUrl(text, async (info) => {
                 const done = await runReceiveAction(id, wasPending ? "确认打开外部链接并记入接收历史" : "打开外部链接", async () => {
                     if (wasPending) await acceptLanTempTransferAsync(plugin as any, id);
+                    const afterAccept = lanTempMessageDeferredPlan(closed, "open-after-accept", wasPending);
+                    if (!afterAccept.proceed || !afterAccept.openExternal) return;
                     openExternalUrl(info.url);
                 });
                 if (!done || !lanTempMainAsyncUiApplies(closed)) return;
