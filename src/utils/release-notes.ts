@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.997",
+        title: "侧栏手动路径添加防重、异常兜底与销毁静默",
+        body: [
+            "自审问题：侧栏局域网收发面板手动输入路径添加入口异步排队无防重、无异常捕获与面板存活判断，重复点击会排队重复添加，面板销毁后仍会修改状态并清空已卸载的输入框",
+            "实现：新增 lanTransferAddPathPlan 与 lanTransferAddPath0997ForTest；按 addingPath 防重，忙碌提示正在添加路径稍候，空路径只在存活时提示，确认允许后在存活时执行添加并按既有条件清空输入，异常仅存活提示添加路径失败，面板销毁后不执行不清空不提示",
+            "行为：既有空路径提示、添加成功后清空输入框条件与由 addPaths 统一给出的添加结果提示保持，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTransferAddPath0997ForTest 与对应 Hook（8 项：存活忙碌阻止添加并提示稍候、存活空路径阻止添加并提示、存活允许添加且结果允许清空输入、存活结果允许应用界面且不重复提示、存活异常提示错误但不清空输入、面板销毁后忙碌与空路径不提示、面板销毁后成功结果不清空输入不应用界面、面板销毁后异常不提示不应用界面不清空输入），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.996",
         title: "侧栏复制连接码防重、异常兜底与销毁静默",
         body: [

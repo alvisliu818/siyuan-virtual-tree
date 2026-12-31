@@ -196,6 +196,37 @@ export function lanTransferSettingSave0988ForTest(): {ok: boolean; checks: Array
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.997 侧栏手动输入路径添加计划：面板销毁后阻止添加且不提示不清空输入；忙碌或空路径仅提示信息不执行；存活成功允许应用界面并清空输入；存活异常仅提示错误且不清空输入。 */
+export function lanTransferAddPathPlan(disposed: boolean, phase: "busy" | "empty" | "ok" | "error"): {proceed: boolean; applyUi: boolean; showInfo: boolean; showError: boolean; clearInput: boolean} {
+    if (disposed === true) return {proceed: false, applyUi: false, showInfo: false, showError: false, clearInput: false};
+    if (phase === "busy" || phase === "empty") return {proceed: false, applyUi: false, showInfo: true, showError: false, clearInput: false};
+    if (phase === "ok") return {proceed: true, applyUi: true, showInfo: false, showError: false, clearInput: true};
+    return {proceed: true, applyUi: true, showInfo: false, showError: true, clearInput: false};
+}
+
+/** 测试用：0.6.997 侧栏手动输入路径添加防重、空路径拦截、异常提示与销毁静默（8 项）。 */
+export function lanTransferAddPath0997ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const busy = lanTransferAddPathPlan(false, "busy");
+    const empty = lanTransferAddPathPlan(false, "empty");
+    const ok = lanTransferAddPathPlan(false, "ok");
+    const error = lanTransferAddPathPlan(false, "error");
+    const dBusy = lanTransferAddPathPlan(true, "busy");
+    const dEmpty = lanTransferAddPathPlan(true, "empty");
+    const dOk = lanTransferAddPathPlan(true, "ok");
+    const dError = lanTransferAddPathPlan(true, "error");
+    const checks = [
+        {name: "存活忙碌阻止添加并提示稍候", pass: busy.proceed === false && busy.applyUi === false && busy.showInfo === true && busy.showError === false && busy.clearInput === false},
+        {name: "存活空路径阻止添加并提示", pass: empty.proceed === false && empty.applyUi === false && empty.showInfo === true && empty.showError === false && empty.clearInput === false},
+        {name: "存活允许添加且结果允许清空输入", pass: ok.proceed === true && ok.applyUi === true && ok.clearInput === true},
+        {name: "存活结果允许应用界面且不重复提示", pass: ok.showInfo === false && ok.showError === false && ok.applyUi === true},
+        {name: "存活异常提示错误但不清空输入", pass: error.proceed === true && error.applyUi === true && error.showError === true && error.showInfo === false && error.clearInput === false},
+        {name: "面板销毁后忙碌与空路径不提示", pass: dBusy.proceed === false && dBusy.showInfo === false && dBusy.applyUi === false && dEmpty.proceed === false && dEmpty.showInfo === false && dEmpty.applyUi === false},
+        {name: "面板销毁后成功结果不清空输入不应用界面", pass: dOk.proceed === false && dOk.applyUi === false && dOk.clearInput === false && dOk.showInfo === false && dOk.showError === false},
+        {name: "面板销毁后异常不提示不应用界面不清空输入", pass: dError.proceed === false && dError.applyUi === false && dError.showError === false && dError.clearInput === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.996 侧栏复制连接码结果计划：面板销毁后静默且不写界面；复制中提示稍候不重复执行不重置忙碌；存活成功提示已复制；无连接码与剪贴板失败提示信息；异常只提示错误；成功结果均重置忙碌。 */
 export function lanTransferCopyCodePlan(disposed: boolean, busy: boolean, outcome: "ok" | "fallback" | "empty" | "error"): {proceed: boolean; applyUi: boolean; showInfo: boolean; showSuccess: boolean; showError: boolean; resetBusy: boolean} {
     if (disposed === true) return {proceed: false, applyUi: false, showInfo: false, showSuccess: false, showError: false, resetBusy: false};
@@ -971,6 +1002,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             const openingFolderIds = new Set<string>();
             let pickingPaths = false;
             let copyingCode = false;
+            let addingPath = false;
             const addPathsCore = async (paths: string[], skipped = 0): Promise<{added: number; lastErr: string}> => {
                 let added = 0;
                 let lastErr = "";
@@ -1159,13 +1191,27 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                     }
                     if (action === "add-path") {
                         const raw = addPathInput.value.trim();
+                        if (addingPath) {
+                            if (lanTransferAddPathPlan(disposed, "busy").showInfo) showMessage("正在添加路径，请稍候", 2000, "info");
+                            return;
+                        }
+                        if (!raw) {
+                            if (lanTransferAddPathPlan(disposed, "empty").showInfo) showMessage("请先填写文件或文件夹路径", 2500, "info");
+                            return;
+                        }
+                        if (!lanTransferAddPathPlan(disposed, "ok").proceed) return;
+                        addingPath = true;
                         void (async () => {
-                            if (!raw) {
-                                showMessage("请先填写文件或文件夹路径", 2500, "info");
-                                return;
+                            try {
+                                await addPaths([raw]);
+                                const plan = lanTransferAddPathPlan(disposed, "ok");
+                                if (plan.applyUi && !scanErrors.length && state.sources.some(s => s.path.includes(raw) || raw.includes(sourceDisplayName(s.path)))) addPathInput.value = "";
+                            } catch (e) {
+                                const plan = lanTransferAddPathPlan(disposed, "error");
+                                if (plan.showError) showMessage(`添加路径失败：${(e as Error)?.message || e}`, 4000, "error");
+                            } finally {
+                                addingPath = false;
                             }
-                            await addPaths([raw]);
-                            if (!scanErrors.length && state.sources.some(s => s.path.includes(raw) || raw.includes(sourceDisplayName(s.path)))) addPathInput.value = "";
                         })();
                         return;
                     }
