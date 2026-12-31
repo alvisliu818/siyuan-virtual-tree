@@ -77,6 +77,7 @@ import {devicePushLifecycle1026ForTest} from "./components/device-push-dialog";
 import {syncScopeTreeLoadLifecycle1027ForTest} from "./components/sync-scope-tree-dialog";
 import {attachmentImportLifecycle1028ForTest} from "./components/attachment-import-dialog";
 import {syncConflictMergeLifecycle1029ForTest} from "./components/sync-conflict-merge-dialog";
+import {sharedStorageDialogLifecycle1030ForTest} from "./components/shared-storage-dialog";
 import {disposeAllGlobal, onDispose} from "./utils/disposal";
 import {disposeAll, discardModelChanges, getOriginalEolForTest, getSessionBaselineForTest} from "./editor/model-manager";
 import {
@@ -16314,6 +16315,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1029 同步冲突合并弹窗读取/覆盖/合并保存销毁后不更新界面、不提示、不推进，仅提交已完成落盘的数据回调。 */
     async syncConflictMergeLifecycle1029ForTestHook(): Promise<any> {
         const h = syncConflictMergeLifecycle1029ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1030 共享存储目录选择弹窗异步渲染与授权请求在弹窗销毁或过期后不写界面、不提示、不恢复按钮。 */
+    async sharedStorageDialogLifecycle1030ForTestHook(): Promise<any> {
+        const h = sharedStorageDialogLifecycle1030ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

@@ -27,6 +27,76 @@ export interface SharedStorageDialogOptions {
     onPicked?: (vPath: string, label: string) => void;
 }
 
+/** 0.6.1030：共享存储目录选择弹窗异步阶段。 */
+export type SharedStorageDialogStage = "render-start" | "render-access" | "render-list" | "grant-start" | "grant-error" | "grant-finally";
+
+/** 0.6.1030：共享存储目录选择弹窗异步渲染与授权请求生命周期门控计划。 */
+export interface SharedStorageDialogLifecyclePlan {
+    proceed: boolean;
+    applyUi: boolean;
+    bindGrant: boolean;
+    resetButton: boolean;
+    toast: boolean;
+    rerender: boolean;
+}
+
+/** 0.6.1030：渲染阶段同时校验弹窗存活与渲染序号，授权阶段仅校验弹窗存活；弹窗销毁后不写界面、不提示、不恢复按钮。 */
+export function sharedStorageDialogLifecyclePlan(alive: boolean, current: boolean, stage: SharedStorageDialogStage): SharedStorageDialogLifecyclePlan {
+    const live = alive === true;
+    const fresh = live && current === true;
+    const empty: SharedStorageDialogLifecyclePlan = {proceed: false, applyUi: false, bindGrant: false, resetButton: false, toast: false, rerender: false};
+    if (stage === "grant-start") {
+        return live ? {proceed: true, applyUi: true, bindGrant: false, resetButton: false, toast: false, rerender: false} : empty;
+    }
+    if (stage === "grant-error") {
+        return live ? {proceed: false, applyUi: false, bindGrant: false, resetButton: false, toast: true, rerender: false} : empty;
+    }
+    if (stage === "grant-finally") {
+        return live ? {proceed: false, applyUi: false, bindGrant: false, resetButton: true, toast: false, rerender: true} : empty;
+    }
+    if (!fresh) return empty;
+    switch (stage) {
+    case "render-start":
+        return {proceed: true, applyUi: false, bindGrant: false, resetButton: false, toast: false, rerender: false};
+    case "render-access":
+        return {proceed: true, applyUi: true, bindGrant: true, resetButton: false, toast: false, rerender: false};
+    case "render-list":
+        return {proceed: true, applyUi: true, bindGrant: false, resetButton: false, toast: false, rerender: false};
+    default:
+        return empty;
+    }
+}
+
+/** 测试用：0.6.1030 共享存储目录选择弹窗异步渲染/授权后的销毁门控（8 项）。 */
+export function sharedStorageDialogLifecycle1030ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
+    const startAlive = sharedStorageDialogLifecyclePlan(true, true, "render-start");
+    const startStale = sharedStorageDialogLifecyclePlan(true, false, "render-start");
+    const startClosed = sharedStorageDialogLifecyclePlan(false, true, "render-start");
+    const accessAlive = sharedStorageDialogLifecyclePlan(true, true, "render-access");
+    const accessStale = sharedStorageDialogLifecyclePlan(true, false, "render-access");
+    const accessClosed = sharedStorageDialogLifecyclePlan(false, true, "render-access");
+    const listAlive = sharedStorageDialogLifecyclePlan(true, true, "render-list");
+    const listStale = sharedStorageDialogLifecyclePlan(true, false, "render-list");
+    const grantStartAlive = sharedStorageDialogLifecyclePlan(true, true, "grant-start");
+    const grantStartClosed = sharedStorageDialogLifecyclePlan(false, true, "grant-start");
+    const grantErrAlive = sharedStorageDialogLifecyclePlan(true, true, "grant-error");
+    const grantErrClosed = sharedStorageDialogLifecyclePlan(false, true, "grant-error");
+    const grantFinAlive = sharedStorageDialogLifecyclePlan(true, true, "grant-finally");
+    const grantFinClosed = sharedStorageDialogLifecyclePlan(false, true, "grant-finally");
+    const unknown = sharedStorageDialogLifecyclePlan(true, true, "unknown" as any);
+    const checks = [
+        {name: "渲染启动仅弹窗存活且请求最新时允许", pass: startAlive.proceed === true && startAlive.applyUi === false && startStale.proceed === false && startClosed.proceed === false},
+        {name: "读取授权后仅存活且最新时写回界面并绑定授权按钮", pass: accessAlive.proceed === true && accessAlive.applyUi === true && accessAlive.bindGrant === true && accessStale.applyUi === false && accessStale.bindGrant === false},
+        {name: "读取授权完成时弹窗已销毁不写界面不绑定按钮", pass: accessClosed.applyUi === false && accessClosed.bindGrant === false && accessClosed.proceed === false},
+        {name: "读取目录结果仅存活且最新时写回，过期或销毁不写", pass: listAlive.applyUi === true && listStale.applyUi === false && sharedStorageDialogLifecyclePlan(false, true, "render-list").applyUi === false},
+        {name: "授权按钮点击仅弹窗存活时禁用按钮并请求权限", pass: grantStartAlive.proceed === true && grantStartAlive.applyUi === true && grantStartClosed.proceed === false && grantStartClosed.applyUi === false},
+        {name: "授权请求失败仅弹窗存活时提示", pass: grantErrAlive.toast === true && grantErrAlive.applyUi === false && grantErrClosed.toast === false},
+        {name: "授权请求收尾仅弹窗存活时恢复按钮并重新渲染", pass: grantFinAlive.resetButton === true && grantFinAlive.rerender === true && grantFinClosed.resetButton === false && grantFinClosed.rerender === false},
+        {name: "未知阶段一律拒绝且不写界面不提示不恢复按钮", pass: unknown.proceed === false && unknown.applyUi === false && unknown.bindGrant === false && unknown.resetButton === false && unknown.toast === false && unknown.rerender === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function openSharedStorageDialog(opts: SharedStorageDialogOptions = {}): void {
     const dialog = new Dialog({
         title: opts.title || "选择共享文件夹",
@@ -41,6 +111,17 @@ export function openSharedStorageDialog(opts: SharedStorageDialogOptions = {}): 
                 </div>
             </div>`,
     });
+    let closed = false;
+    let renderSeq = 0;
+    const alive = (): boolean => !closed && !!dialog.element?.isConnected;
+    const lifecycle = (stage: SharedStorageDialogStage, current = true): SharedStorageDialogLifecyclePlan => sharedStorageDialogLifecyclePlan(alive(), current, stage);
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        if (closed) return;
+        closed = true;
+        renderSeq++;
+        originalDestroy();
+    };
     const infoEl = dialog.element.querySelector("#syfe-shared-info") as HTMLElement;
     const crumbEl = dialog.element.querySelector("#syfe-shared-crumb") as HTMLElement;
     const listEl = dialog.element.querySelector("#syfe-shared-list") as HTMLElement;
@@ -54,7 +135,12 @@ export function openSharedStorageDialog(opts: SharedStorageDialogOptions = {}): 
     };
 
     const render = async () => {
+        if (!lifecycle("render-start").proceed) return;
+        const seq = ++renderSeq;
+        const current = (): boolean => seq === renderSeq;
+        if (!lifecycle("render-access", current()).proceed) return;
         if (!isSharedStorageBridgeAvailable()) {
+            if (!lifecycle("render-access", current()).applyUi) return;
             infoEl.textContent = "当前环境不支持共享文件夹:请使用已包含共享存储读写桥接的思源 Android 客户端。";
             crumbEl.innerHTML = `<span>shared://</span>`;
             listEl.innerHTML = `<div class="syfe-mount__hint">无可用的共享存储桥接</div>`;
@@ -64,23 +150,29 @@ export function openSharedStorageDialog(opts: SharedStorageDialogOptions = {}): 
         try {
             access = await getSharedStorageAccess();
         } catch { /* 读取失败按未授权处理 */ }
+        const accessPlan = lifecycle("render-access", current());
+        if (!accessPlan.applyUi) return;
         if (!access.granted) {
             infoEl.innerHTML = `尚未授予「所有文件访问权限」,无法读写共享文件夹。
                 <button class="b3-button b3-button--small" id="syfe-shared-grant" style="margin-left:8px;">去授权</button>`;
             crumbEl.innerHTML = `<span>shared://</span>`;
             listEl.innerHTML = `<div class="syfe-mount__hint">授权后即可浏览并挂载共享文件夹(如 Download / Documents)</div>`;
             const grantBtn = infoEl.querySelector("#syfe-shared-grant") as HTMLButtonElement | null;
-            if (grantBtn) {
+            if (grantBtn && accessPlan.bindGrant) {
                 grantBtn.addEventListener("click", () => {
-                    grantBtn.disabled = true;
+                    const startPlan = lifecycle("grant-start");
+                    if (!startPlan.proceed) return;
+                    if (startPlan.applyUi) grantBtn.disabled = true;
                     void (async () => {
                         try {
                             await requestSharedStorageAccess();
                         } catch (e: any) {
-                            showMessage(`${e?.message || e}`, 5000, "error");
+                            const errPlan = lifecycle("grant-error");
+                            if (errPlan.toast) showMessage(`${e?.message || e}`, 5000, "error");
                         } finally {
-                            grantBtn.disabled = false;
-                            void render();
+                            const finallyPlan = lifecycle("grant-finally");
+                            if (finallyPlan.resetButton) grantBtn.disabled = false;
+                            if (finallyPlan.rerender) void render();
                         }
                     })();
                 });
@@ -100,6 +192,8 @@ export function openSharedStorageDialog(opts: SharedStorageDialogOptions = {}): 
         listEl.innerHTML = `<div class="syfe-mount__hint">加载中…</div>`;
         try {
             const entries = await sharedListDir(curVPath);
+            const listPlan = lifecycle("render-list", current());
+            if (!listPlan.applyUi) return;
             const dirs = entries.filter(e => e.isDir);
             if (dirs.length === 0) {
                 listEl.innerHTML = `<div class="syfe-mount__hint">没有子文件夹(可挂载当前文件夹)</div>`;
@@ -117,6 +211,8 @@ export function openSharedStorageDialog(opts: SharedStorageDialogOptions = {}): 
                 </div>`;
             }).join("");
         } catch (e: any) {
+            const listPlan = lifecycle("render-list", current());
+            if (!listPlan.applyUi) return;
             listEl.innerHTML = `<div class="syfe-mount__hint">加载失败: ${escapeHTML(String(e?.message || e))}</div>`;
         }
     };

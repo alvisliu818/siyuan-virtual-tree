@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1030",
+        title: "共享存储目录选择弹窗异步销毁后门控",
+        body: [
+            "自审问题：共享存储目录选择弹窗在读取共享存储授权、列出目录以及点击「去授权」请求权限期间关闭弹窗或连续切换目录/刷新时，异步返回后仍写回已销毁弹窗的授权提示、目录列表、按钮状态并弹出提示；并发刷新时较早请求的旧结果还可能覆盖较新的当前目录",
+            "实现：新增 sharedStorageDialogLifecyclePlan 与 sharedStorageDialogLifecycle1030ForTest；渲染启动、授权结果回写、目录列表成功/失败回写同时校验弹窗存活与渲染序号，授权点击、失败提示、收尾恢复按钮与重新渲染按弹窗存活门控，销毁包装为幂等并递增渲染序号使在途渲染失效",
+            "行为：弹窗存活时保持原有授权状态、目录浏览、进入/返回/刷新与挂载选择行为；弹窗关闭或脱离文档后在途结果不写界面、不绑定授权按钮、不提示、不恢复按钮、不重新渲染，过期的旧渲染结果不覆盖新目录；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 sharedStorageDialogLifecycle1030ForTest 与对应 Hook（8 项：渲染启动仅存活且最新允许、授权结果仅存活且最新写回并绑定按钮、授权结果销毁不写不绑定、目录结果仅存活且最新写回且过期不写、授权点击仅存活禁用并请求、授权失败仅存活提示、授权收尾仅存活恢复按钮并重新渲染、未知阶段一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1029",
         title: "同步冲突合并弹窗异步处理销毁后门控",
         body: [
