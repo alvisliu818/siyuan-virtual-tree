@@ -3226,6 +3226,40 @@ export async function downloadLanSyncSupportBundle(plugin: any): Promise<string>
     return bundle.fileName;
 }
 
+/** 0.6.1022：设置页导出配置/诊断支持包结果生命周期计划。设置页存活时成功/失败提示对应级别，结束时恢复导出按钮；设置页关闭后不提示、不写按钮状态。 */
+export type LanSettingsExportPhase = "success" | "error" | "finally";
+
+export function lanSettingsExportLifecyclePlan(alive: boolean, phase: LanSettingsExportPhase): {applyUi: boolean; showToast: boolean; toastType: "info" | "error" | ""; restoreButton: boolean} {
+    if (alive !== true) return {applyUi: false, showToast: false, toastType: "", restoreButton: false};
+    if (phase === "success") return {applyUi: true, showToast: true, toastType: "info", restoreButton: false};
+    if (phase === "error") return {applyUi: true, showToast: true, toastType: "error", restoreButton: false};
+    if (phase === "finally") return {applyUi: true, showToast: false, toastType: "", restoreButton: true};
+    return {applyUi: false, showToast: false, toastType: "", restoreButton: false};
+}
+
+/** 测试用：0.6.1022 设置页导出配置与诊断支持包在设置页关闭后不提示、不恢复按钮（8 项）。 */
+export function lanSettingsExportLifecycle1022ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const okLive = lanSettingsExportLifecyclePlan(true, "success");
+    const okClosed = lanSettingsExportLifecyclePlan(false, "success");
+    const errLive = lanSettingsExportLifecyclePlan(true, "error");
+    const errClosed = lanSettingsExportLifecyclePlan(false, "error");
+    const finLive = lanSettingsExportLifecyclePlan(true, "finally");
+    const finClosed = lanSettingsExportLifecyclePlan(false, "finally");
+    const unknown = lanSettingsExportLifecyclePlan(true, "unknown" as LanSettingsExportPhase);
+    const all = [okLive, okClosed, errLive, errClosed, finLive, finClosed, unknown];
+    const checks = [
+        {name: "导出成功且设置页存活提示成功信息", pass: okLive.applyUi === true && okLive.showToast === true && okLive.toastType === "info" && okLive.restoreButton === false},
+        {name: "导出成功但设置页已关闭静默且不恢复按钮", pass: okClosed.applyUi === false && okClosed.showToast === false && okClosed.toastType === "" && okClosed.restoreButton === false},
+        {name: "导出失败且设置页存活提示错误信息", pass: errLive.applyUi === true && errLive.showToast === true && errLive.toastType === "error" && errLive.restoreButton === false},
+        {name: "导出失败但设置页已关闭静默且不恢复按钮", pass: errClosed.applyUi === false && errClosed.showToast === false && errClosed.toastType === "" && errClosed.restoreButton === false},
+        {name: "导出结束设置页存活仅恢复按钮不提示", pass: finLive.applyUi === true && finLive.showToast === false && finLive.toastType === "" && finLive.restoreButton === true},
+        {name: "导出结束但设置页已关闭不恢复不提示不写界面", pass: finClosed.applyUi === false && finClosed.showToast === false && finClosed.toastType === "" && finClosed.restoreButton === false},
+        {name: "导出成功与失败提示互斥且设置页关闭后一律不写界面", pass: okLive.showToast === true && errLive.showToast === true && okLive.toastType === "info" && errLive.toastType === "error" && [okClosed, errClosed, finClosed].every(p => p.applyUi === false && p.showToast === false && p.toastType === "" && p.restoreButton === false)},
+        {name: "导出未知阶段一律静默不恢复按钮", pass: unknown.applyUi === false && unknown.showToast === false && unknown.toastType === "" && unknown.restoreButton === false && all.every(p => !(p.showToast && p.restoreButton))},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.966：配置导入弹窗存活且已挂载时允许异步 UI 写回。 */
 export function lanImportUiApplies(alive: boolean): boolean {
     return alive === true;

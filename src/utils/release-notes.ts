@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1022",
+        title: "设置页导出结果销毁后门控",
+        body: [
+            "自审问题：设置页导出局域网同步配置与导出诊断支持包时，若导出请求进行中关闭设置页，任务完成后仍会向全局弹出成功或失败提示并修改已脱离文档的导出按钮禁用状态",
+            "实现：新增 lanSettingsExportLifecyclePlan 与 lanSettingsExportLifecycle1022ForTest；导出配置与诊断支持包按钮在点击时校验按钮仍挂载，成功、失败、finally 恢复按钮均按生命周期计划校验按钮仍挂载，设置页关闭后不提示、不写按钮状态",
+            "行为：设置页存活时保持原有成功/失败提示级别与按钮恢复逻辑；设置页关闭后在途导出仍完成下载、写入或加密，后台结果不弹提示、不操作已销毁按钮；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanSettingsExportLifecycle1022ForTest 与对应 Hook（8 项：导出成功且设置页存活提示成功信息、导出成功但设置页已关闭静默且不恢复按钮、导出失败且设置页存活提示错误信息、导出失败但设置页已关闭静默且不恢复按钮、导出结束设置页存活仅恢复按钮不提示、导出结束但设置页已关闭不恢复不提示不写界面、成功失败提示互斥且关闭后一律不写界面、未知阶段一律静默不恢复按钮），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1021",
         title: "设备面板复制销毁后门控",
         body: [

@@ -438,7 +438,7 @@ import {lanSyncIgnoreGlobstar0809ForTest, lanSyncIgnoreEmptyBrace0810ForTest, la
 import {lanSyncXattrFilterUi0847ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
-import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncAutoSwitchAbort0937ForTest, lanSyncRevertAction0628ForTest, lanSyncConflictCopiesMerge0852ForTest, lanImportDialogLifecycle0966ForTest, lanSyncMainAsyncFollowup0970ForTest, lanSyncMainDialogLifecycle0969ForTest, lanSyncMainConfirmExecution1004ForTest, lanSyncMainWithTaskPlan, lanSyncMainWithTaskLifecycle1010ForTest, lanSyncMainSaveLifecycle1020ForTest, lanSyncPluginUpdatePlan, lanSyncPluginUpdate1013ForTest, lanSettingsMaintenanceConfirmExecutionPlan, lanSettingsMaintenanceConfirmExecution1008ForTest, lanSyncForceMode0987ForTest, lanVersionsDialogLifecycle0965ForTest, lanVersionsMutation0999ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
+import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncAutoSwitchAbort0937ForTest, lanSyncRevertAction0628ForTest, lanSyncConflictCopiesMerge0852ForTest, lanImportDialogLifecycle0966ForTest, lanSyncMainAsyncFollowup0970ForTest, lanSyncMainDialogLifecycle0969ForTest, lanSyncMainConfirmExecution1004ForTest, lanSyncMainWithTaskPlan, lanSyncMainWithTaskLifecycle1010ForTest, lanSyncMainSaveLifecycle1020ForTest, lanSyncPluginUpdatePlan, lanSyncPluginUpdate1013ForTest, lanSettingsExportLifecyclePlan, lanSettingsExportLifecycle1022ForTest, lanSettingsMaintenanceConfirmExecutionPlan, lanSettingsMaintenanceConfirmExecution1008ForTest, lanSyncForceMode0987ForTest, lanVersionsDialogLifecycle0965ForTest, lanVersionsMutation0999ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
 import {lanRootsDialogLifecycle0954ForTest, lanRootsSaveLifecycle1012ForTest, openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
 import {lanIgnoresDialogLifecycle0955ForTest} from "./components/lan-sync-ignores-dialog";
 import {lanNeedDialogLifecycle0956ForTest} from "./components/lan-sync-need-dialog";
@@ -16298,6 +16298,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
+    /** 测试用：0.6.1022 设置页导出配置与诊断支持包在设置页关闭后不提示、不恢复按钮。 */
+    async lanSettingsExportLifecycle1022ForTestHook(): Promise<any> {
+        const h = lanSettingsExportLifecycle1022ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
     /** 测试用：0.6.1021 设备面板复制在面板销毁后不写剪贴板、复制成功或失败提示均静默。 */
     async lanDevicesCopyLifecycle1021ForTestHook(): Promise<any> {
         const h = lanDevicesCopyLifecycle1021ForTest();
@@ -26093,17 +26099,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         lanExportBtn.textContent = "导出配置";
         lanExportBtn.title = "导出局域网同步任务、共享根、令牌、连接方式与全局开关为 JSON 备份（参考安卓端配置备份）；填写右侧备份密码时自动用 AES-GCM 加密";
         lanExportBtn.addEventListener("click", () => {
+            if (!lanExportBtn.isConnected) return;
             const pass = this.lanSyncBackupPasswordInput?.value || "";
             lanExportBtn.disabled = true;
             const task = pass
                 ? downloadLanSyncConfigBackupWithPassword(this as any, pass)
                 : downloadLanSyncConfigBackupAsync(this as any);
             void task.then(name => {
-                showMessage(`局域网同步配置${pass ? "已加密导出" : "已导出"}：${name}`, 4000, "info");
+                const ui = lanSettingsExportLifecyclePlan(lanExportBtn.isConnected, "success");
+                if (ui.showToast) showMessage(`局域网同步配置${pass ? "已加密导出" : "已导出"}：${name}`, 4000, ui.toastType || "info");
             }).catch(e => {
-                showMessage(`导出配置失败：${(e as Error)?.message || e}`, 4000, "error");
+                const ui = lanSettingsExportLifecyclePlan(lanExportBtn.isConnected, "error");
+                if (ui.showToast) showMessage(`导出配置失败：${(e as Error)?.message || e}`, 4000, ui.toastType || "error");
             }).finally(() => {
-                lanExportBtn.disabled = false;
+                const ui = lanSettingsExportLifecyclePlan(lanExportBtn.isConnected, "finally");
+                if (ui.restoreButton) lanExportBtn.disabled = false;
             });
         });
         const lanImportBtn = document.createElement("button");
@@ -26122,14 +26132,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         lanBundleBtn.textContent = "导出诊断支持包";
         lanBundleBtn.title = "打包脱敏配置、诊断报告与运行态 zip（不含令牌明文；参考安卓端 Support Bundle）";
         lanBundleBtn.addEventListener("click", () => {
+            if (!lanBundleBtn.isConnected) return;
             const btn = lanBundleBtn;
             btn.disabled = true;
             void downloadLanSyncSupportBundle(this as any).then(name => {
-                showMessage(`诊断支持包已导出：${name}`, 4000, "info");
+                const ui = lanSettingsExportLifecyclePlan(btn.isConnected, "success");
+                if (ui.showToast) showMessage(`诊断支持包已导出：${name}`, 4000, ui.toastType || "info");
             }).catch(e => {
-                showMessage(`导出诊断支持包失败：${(e as Error)?.message || e}`, 4000, "error");
+                const ui = lanSettingsExportLifecyclePlan(btn.isConnected, "error");
+                if (ui.showToast) showMessage(`导出诊断支持包失败：${(e as Error)?.message || e}`, 4000, ui.toastType || "error");
             }).finally(() => {
-                btn.disabled = false;
+                const ui = lanSettingsExportLifecyclePlan(btn.isConnected, "finally");
+                if (ui.restoreButton) btn.disabled = false;
             });
         });
         lanBackupWrap.append(this.lanSyncBackupPasswordInput, lanBackupPasswordToggle, lanExportBtn, lanImportBtn, lanBundleBtn);
