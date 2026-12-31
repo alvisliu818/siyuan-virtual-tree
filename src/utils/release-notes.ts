@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1052",
+        title: "收发来源严格落盘失败回滚门控",
+        body: [
+            "自审问题：局域网收发来源新增与移除都声称在写盘失败时回滚内存状态，但内部调用的 saveLanTransferState 会吞掉 plugin.saveData 异常，导致休眠的回滚分支永远不执行；添加来源写盘失败后新来源仍留在内存，移除来源写盘失败后来源与发送历史被删且仍返回成功，界面不会提示失败，后续扫描会把失败状态当作已保存继续使用",
+            "实现：拆出会抛错的 writeLanTransferStateStrict，普通 saveLanTransferState 继续捕获并仅告警；新增 lanTransferStateMutationFinishPlan 与 lanTransferStateMutationFinish1052ForTest；addLanTransferSource 写盘失败按操作回滚移除刚加入的来源并向上抛错，removeLanTransferSource 写盘失败按原位置恢复来源并恢复发送/已见/变更记录后向上抛错，写盘成功才保留新增/移除结果；移除时若来源已被并发恢复则不再重复插入",
+            "行为：写盘正常时来源添加、重复判定、移除与发送历史清理行为不变；写盘失败时添加与移除均回滚内存状态并把原始错误交给现有界面错误提示，不再出现内存与磁盘不一致的假成功，周期保存仍保持仅告警不打断界面；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTransferStateMutationFinish1052ForTest 与对应 Hook（8 项：新增成功保留不回滚不抛错、移除成功保留不回滚不抛错、新增失败回滚并抛错、移除失败恢复并抛错、成功操作不触发回滚或抛错、失败操作不提交且均要求回滚抛错、提交与回滚互斥且未知操作成功拒绝、未知操作失败同样拒绝不误回滚），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1051",
         title: "局域网收发异步扫描来源移除提交门控",
         body: [

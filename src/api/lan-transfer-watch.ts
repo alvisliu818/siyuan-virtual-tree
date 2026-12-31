@@ -151,18 +151,60 @@ export async function loadLanTransferState(plugin: Plugin): Promise<LanTransferT
     return state;
 }
 
+async function writeLanTransferStateStrict(plugin: Plugin, state: LanTransferTrackState): Promise<void> {
+    await plugin.saveData(LAN_TRANSFER_STATE_FILE, {
+        sources: state.sources,
+        sent: state.sent,
+        seen: state.seen,
+        changed: state.changed,
+        connection: state.connection || null,
+    });
+}
+
 export async function saveLanTransferState(plugin: Plugin, state: LanTransferTrackState): Promise<void> {
     try {
-        await plugin.saveData(LAN_TRANSFER_STATE_FILE, {
-            sources: state.sources,
-            sent: state.sent,
-            seen: state.seen,
-            changed: state.changed,
-            connection: state.connection || null,
-        });
+        await writeLanTransferStateStrict(plugin, state);
     } catch (e) {
         console.warn("[siyuan-virtual-tree] 保存局域网收发记录失败:", e);
     }
+}
+
+/** 0.6.1052：收发来源新增/移除落盘失败后的内存回滚与错误传播计划。写盘必须使用可抛错的严格写入，失败时按操作回滚内存并向上抛出，成功才保留变更；普通周期保存仍保持仅告警不打断界面。 */
+export type LanTransferStateMutationOp = "add-source" | "remove-source";
+export interface LanTransferStateMutationFinishPlan {
+    commit: boolean;
+    rollback: boolean;
+    throwOnFailure: boolean;
+}
+export function lanTransferStateMutationFinishPlan(op: LanTransferStateMutationOp, saveOk: boolean): LanTransferStateMutationFinishPlan {
+    const off: LanTransferStateMutationFinishPlan = {commit: false, rollback: false, throwOnFailure: false};
+    const known: LanTransferStateMutationOp[] = ["add-source", "remove-source"];
+    if (!known.includes(op)) return off;
+    if (saveOk === true) return {commit: true, rollback: false, throwOnFailure: false};
+    return {commit: false, rollback: true, throwOnFailure: true};
+}
+
+/** 测试用：0.6.1052 收发来源新增/移除严格落盘失败后的回滚与错误传播门控（8 项）。 */
+export function lanTransferStateMutationFinish1052ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const addOk = lanTransferStateMutationFinishPlan("add-source", true);
+    const removeOk = lanTransferStateMutationFinishPlan("remove-source", true);
+    const addFail = lanTransferStateMutationFinishPlan("add-source", false);
+    const removeFail = lanTransferStateMutationFinishPlan("remove-source", false);
+    const unknownOk = lanTransferStateMutationFinishPlan("unknown" as LanTransferStateMutationOp, true);
+    const unknownFail = lanTransferStateMutationFinishPlan("unknown" as LanTransferStateMutationOp, false);
+    const all = [addOk, removeOk, addFail, removeFail, unknownOk, unknownFail];
+    const off = (p: LanTransferStateMutationFinishPlan): boolean => p.commit === false && p.rollback === false && p.throwOnFailure === false;
+    const checks = [
+        {name: "收发来源新增写盘成功允许保留新来源且不回滚不抛错", pass: addOk.commit === true && addOk.rollback === false && addOk.throwOnFailure === false},
+        {name: "收发来源移除写盘成功允许保留移除结果且不回滚不抛错", pass: removeOk.commit === true && removeOk.rollback === false && removeOk.throwOnFailure === false},
+        {name: "收发来源新增写盘失败必须回滚内存中的新来源并向上抛错", pass: addFail.commit === false && addFail.rollback === true && addFail.throwOnFailure === true},
+        {name: "收发来源移除写盘失败必须恢复来源与发送历史并向上抛错", pass: removeFail.commit === false && removeFail.rollback === true && removeFail.throwOnFailure === true},
+        {name: "收发来源写盘成功时新增与移除操作均不触发回滚或失败抛错", pass: [addOk, removeOk].every(p => p.commit === true && p.rollback === false && p.throwOnFailure === false)},
+        {name: "收发来源写盘失败时新增与移除操作均不提交且都要求回滚与抛错", pass: [addFail, removeFail].every(p => p.commit === false && p.rollback === true && p.throwOnFailure === true)},
+        {name: "收发来源写盘完成计划提交与回滚互斥且未知操作写盘成功也拒绝", pass: all.every(p => !(p.commit && p.rollback)) && off(unknownOk)},
+        {name: "收发来源未知操作写盘失败同样拒绝且不误触发回滚或抛错", pass: off(unknownFail) && off(unknownOk)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
 }
 
 export function readNodeFsPath(): {fs: any; path: any} {
@@ -236,7 +278,17 @@ export async function addLanTransferSource(plugin: Plugin, state: LanTransferTra
         addedAt: Date.now(),
     };
     state.sources.push(src);
-    await saveLanTransferState(plugin, state);
+    try {
+        await writeLanTransferStateStrict(plugin, state);
+    } catch (e) {
+        const finish = lanTransferStateMutationFinishPlan("add-source", false);
+        if (finish.rollback) {
+            const at = state.sources.indexOf(src);
+            if (at >= 0) state.sources.splice(at, 1);
+        }
+        if (finish.throwOnFailure) throw e;
+        return src;
+    }
     return src;
 }
 
@@ -260,14 +312,19 @@ export async function removeLanTransferSource(plugin: Plugin, state: LanTransfer
         if (isUnderSource(key, src.path) && !stillCovered(key)) delete state.changed[key];
     }
     try {
-        await saveLanTransferState(plugin, state);
+        await writeLanTransferStateStrict(plugin, state);
     } catch (e) {
-        // 0.6.991：保存失败时恢复来源与发送历史，避免内存已移除但磁盘仍保留导致状态不一致。
-        state.sources.splice(idx, 0, src);
-        state.sent = prevSent;
-        state.seen = prevSeen;
-        state.changed = prevChanged;
-        throw e;
+        const finish = lanTransferStateMutationFinishPlan("remove-source", false);
+        if (finish.rollback) {
+            if (!state.sources.some(s => s.id === src.id)) {
+                state.sources.splice(Math.min(idx, state.sources.length), 0, src);
+            }
+            state.sent = prevSent;
+            state.seen = prevSeen;
+            state.changed = prevChanged;
+        }
+        if (finish.throwOnFailure) throw e;
+        return false;
     }
     return true;
 }
