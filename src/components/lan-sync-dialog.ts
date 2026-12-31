@@ -1666,6 +1666,8 @@ export function openLanSyncDialog(plugin: any): Dialog {
     };
 
     const saveCurrent = async (silent = false): Promise<void> => {
+        const start = lanSyncMainSaveLifecyclePlan(mainClosed, "start", silent);
+        if (!start.proceed) return;
         const t = collectEditor();
         // 正则校验:无效正则保存时直接拦下,避免运行时静默忽略;glob 模式下黑名单按 .stignore 语义解析
         const ruleChecks: Array<[string, string]> = [["白名单", t.includeRules]];
@@ -1721,11 +1723,14 @@ export function openLanSyncDialog(plugin: any): Dialog {
             syncProfiles = saved;
             legacyProfilesDirty = false;
         }
+        const beforeTasks = lanSyncMainSaveLifecyclePlan(mainClosed, "before-tasks", silent);
+        if (!beforeTasks.persistTasks) return;
         await saveLanSyncTasks(plugin, tasks);
-        startLanSyncLiveSync(plugin);
-        renderTasks();
-        refreshRunButtons();
-        if (lanSyncMainSaveToastAction(mainClosed, silent)) showMessage("任务已保存", 2000, "info");
+        const afterSave = lanSyncMainSaveLifecyclePlan(mainClosed, "after-tasks", silent);
+        if (afterSave.startLiveSync) startLanSyncLiveSync(plugin);
+        if (afterSave.renderTasks) renderTasks();
+        if (afterSave.refreshButtons) refreshRunButtons();
+        if (afterSave.showToast) showMessage("任务已保存", 2000, "info");
     };
 
     const withTask = (fn: (t: LanSyncTask) => Promise<void>): (() => void) => {
@@ -2563,6 +2568,48 @@ export function lanSyncMainWithTaskLifecycle1010ForTest(): {ok: boolean; checks:
         {name: "任务动作结束时主弹窗存活才刷新运行按钮", pass: finallyLive.refreshButtons === true && finallyLive.runAction === false && finallyLive.saveCurrent === false},
         {name: "任务动作结束主弹窗关闭时复位但不刷新界面", pass: finallyClosed.resetSyncing === true && finallyClosed.refreshButtons === false && finallyClosed.runAction === false},
         {name: "同步任务动作未知阶段一律拒绝", pass: unknown.proceed === false && unknown.saveCurrent === false && unknown.runAction === false && unknown.resetSyncing === false && unknown.refreshButtons === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+export type LanSyncMainSaveStage = "start" | "before-tasks" | "after-tasks";
+
+/** 0.6.1020：同步主弹窗保存任务生命周期计划。启动时弹窗已关闭拒绝保存；保存内容配置期间弹窗关闭仍完成任务落盘与后台实时同步启动；任务持久化完成后仅弹窗存活时重绘任务列表、刷新运行按钮并提示保存成功。 */
+export function lanSyncMainSaveLifecyclePlan(closed: boolean, stage: LanSyncMainSaveStage, silent = false): {proceed: boolean; persistProfiles: boolean; persistTasks: boolean; startLiveSync: boolean; renderTasks: boolean; refreshButtons: boolean; showToast: boolean} {
+    const alive = closed !== true;
+    const idle = {proceed: false, persistProfiles: false, persistTasks: false, startLiveSync: false, renderTasks: false, refreshButtons: false, showToast: false};
+    if (stage === "start") {
+        if (!alive) return idle;
+        return {proceed: true, persistProfiles: true, persistTasks: true, startLiveSync: false, renderTasks: false, refreshButtons: false, showToast: false};
+    }
+    if (stage === "before-tasks") {
+        return {...idle, proceed: true, persistTasks: true};
+    }
+    if (stage === "after-tasks") {
+        return {proceed: false, persistProfiles: false, persistTasks: false, startLiveSync: true, renderTasks: alive, refreshButtons: alive, showToast: alive && silent !== true};
+    }
+    return idle;
+}
+
+/** 测试用：0.6.1020 同步主弹窗保存任务在弹窗销毁后仍完成落盘与后台同步启动，但不重绘不刷新不提示（8 项）。 */
+export function lanSyncMainSaveLifecycle1020ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const startLive = lanSyncMainSaveLifecyclePlan(false, "start");
+    const startClosed = lanSyncMainSaveLifecyclePlan(true, "start");
+    const beforeLive = lanSyncMainSaveLifecyclePlan(false, "before-tasks");
+    const beforeClosed = lanSyncMainSaveLifecyclePlan(true, "before-tasks");
+    const afterLive = lanSyncMainSaveLifecyclePlan(false, "after-tasks", false);
+    const afterSilent = lanSyncMainSaveLifecyclePlan(false, "after-tasks", true);
+    const afterClosed = lanSyncMainSaveLifecyclePlan(true, "after-tasks", false);
+    const unknown = lanSyncMainSaveLifecyclePlan(false, "unknown" as LanSyncMainSaveStage, false);
+    const checks = [
+        {name: "保存启动时弹窗存活允许持久化内容配置与任务", pass: startLive.proceed === true && startLive.persistProfiles === true && startLive.persistTasks === true && startLive.startLiveSync === false && startLive.renderTasks === false && startLive.refreshButtons === false && startLive.showToast === false},
+        {name: "保存启动时弹窗已关闭拒绝保存", pass: startClosed.proceed === false && startClosed.persistProfiles === false && startClosed.persistTasks === false && startClosed.startLiveSync === false && startClosed.renderTasks === false && startClosed.refreshButtons === false && startClosed.showToast === false},
+        {name: "内容配置保存后弹窗存活继续保存任务", pass: beforeLive.proceed === true && beforeLive.persistProfiles === false && beforeLive.persistTasks === true && beforeLive.renderTasks === false && beforeLive.showToast === false},
+        {name: "内容配置保存期间弹窗关闭仍完成任务落盘", pass: beforeClosed.proceed === true && beforeClosed.persistTasks === true && beforeClosed.persistProfiles === false && beforeClosed.startLiveSync === false && beforeClosed.renderTasks === false && beforeClosed.refreshButtons === false},
+        {name: "任务保存完成后弹窗存活启动实时同步并刷新界面提示", pass: afterLive.proceed === false && afterLive.persistTasks === false && afterLive.startLiveSync === true && afterLive.renderTasks === true && afterLive.refreshButtons === true && afterLive.showToast === true},
+        {name: "任务静默保存完成后弹窗存活启动同步并刷新但不提示", pass: afterSilent.startLiveSync === true && afterSilent.renderTasks === true && afterSilent.refreshButtons === true && afterSilent.showToast === false && afterSilent.proceed === false},
+        {name: "任务保存完成后弹窗已关闭仍启动后台同步但不重绘不刷新不提示", pass: afterClosed.startLiveSync === true && afterClosed.renderTasks === false && afterClosed.refreshButtons === false && afterClosed.showToast === false && afterClosed.proceed === false},
+        {name: "保存未知阶段一律拒绝", pass: unknown.proceed === false && unknown.persistProfiles === false && unknown.persistTasks === false && unknown.startLiveSync === false && unknown.renderTasks === false && unknown.refreshButtons === false && unknown.showToast === false},
     ];
     return {ok: checks.every(c => c.pass), checks};
 }
