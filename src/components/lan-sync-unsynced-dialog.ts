@@ -99,6 +99,38 @@ export function lanUnsyncedPostRunRescanAction(alive: boolean, completed: boolea
     return alive === true && completed === true;
 }
 
+export type LanUnsyncedBatchStrategy = "keepLocal" | "keepRemote" | "keepBoth" | "skip";
+
+/** 0.6.1005：未同步中心批量处理确认执行计划。弹窗关闭后不启动批量同步、不修改数据、不提示也不重扫；skip 策略存活时只提示并重扫。 */
+export function lanUnsyncedBatchConfirmExecutionPlan(alive: boolean, strategy: LanUnsyncedBatchStrategy): {proceed: boolean; mutateData: boolean; sync: boolean; notify: boolean; rescan: boolean} {
+    const valid = strategy === "keepLocal" || strategy === "keepRemote" || strategy === "keepBoth" || strategy === "skip";
+    const live = alive === true && valid;
+    const sync = live && strategy !== "skip";
+    return {proceed: live, mutateData: sync, sync, notify: live, rescan: live};
+}
+
+/** 测试用：0.6.1005 未同步中心批量处理确认在弹窗关闭后不执行同步或重扫（8 项）。 */
+export function lanUnsyncedBatchConfirmExecution1005ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const keepBothLive = lanUnsyncedBatchConfirmExecutionPlan(true, "keepBoth");
+    const keepLocalLive = lanUnsyncedBatchConfirmExecutionPlan(true, "keepLocal");
+    const keepRemoteLive = lanUnsyncedBatchConfirmExecutionPlan(true, "keepRemote");
+    const skipLive = lanUnsyncedBatchConfirmExecutionPlan(true, "skip");
+    const closedAll = (["keepBoth", "keepLocal", "keepRemote", "skip"] as LanUnsyncedBatchStrategy[]).map(s => lanUnsyncedBatchConfirmExecutionPlan(false, s));
+    const liveAll = [keepBothLive, keepLocalLive, keepRemoteLive, skipLive];
+    const unknown = lanUnsyncedBatchConfirmExecutionPlan(true, "unknown" as LanUnsyncedBatchStrategy);
+    const checks = [
+        {name: "未同步中心保留两者确认存活允许同步并修改数据", pass: keepBothLive.proceed === true && keepBothLive.mutateData === true && keepBothLive.sync === true},
+        {name: "未同步中心本机覆盖确认存活允许同步并修改数据", pass: keepLocalLive.proceed === true && keepLocalLive.mutateData === true && keepLocalLive.sync === true},
+        {name: "未同步中心对端覆盖确认存活允许同步并修改数据", pass: keepRemoteLive.proceed === true && keepRemoteLive.mutateData === true && keepRemoteLive.sync === true},
+        {name: "未同步中心跳过策略确认存活只提示不修改数据", pass: skipLive.proceed === true && skipLive.mutateData === false && skipLive.sync === false && skipLive.notify === true && skipLive.rescan === true},
+        {name: "未同步中心弹窗关闭后四类策略确认均不执行", pass: closedAll.every(p => p.proceed === false && p.mutateData === false && p.sync === false && p.notify === false && p.rescan === false)},
+        {name: "未同步中心确认存活允许提示并完成后重扫", pass: liveAll.every(p => p.notify === true && p.rescan === true)},
+        {name: "未同步中心批量处理确认计划与存活门控一致", pass: liveAll.every(p => p.proceed === lanUnsyncedUiApplies(true)) && closedAll.every(p => p.proceed === lanUnsyncedUiApplies(false))},
+        {name: "未同步中心未知策略一律拒绝", pass: unknown.proceed === false && unknown.mutateData === false && unknown.sync === false && unknown.notify === false && unknown.rescan === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 测试用：0.6.962 未同步中心生命周期、扫描/同步进度与完成后重扫门控（8 项）。 */
 export function lanUnsyncedDialogLifecycle0962ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean; detail?: any}>} {
     const progressOk = lanUnsyncedProgressAction(true, "正在扫描");
@@ -366,7 +398,7 @@ export function openLanUnsyncedDialog(
     };
 
     const runKeys = async (keys: string[], strategy?: BatchStrategy): Promise<void> => {
-        if (busy || !keys.length) return;
+        if (busy || !keys.length || !lanUnsyncedUiApplies(alive())) return;
         busy = true;
         render();
         const groups = new Map<string, {engine: "lan" | "od"; taskId: string; paths: Set<string>}>();
@@ -476,6 +508,8 @@ export function openLanUnsyncedDialog(
         const strategy = strategyEl.value as BatchStrategy;
         const label = strategyEl.selectedOptions[0]?.textContent || strategy;
         confirm("批量处理未同步文件", `将对 ${keys.length} 项应用策略「${label}」，继续？`, () => {
+            const execution = lanUnsyncedBatchConfirmExecutionPlan(alive(), strategy);
+            if (!execution.proceed) return;
             void runKeys(keys, strategy);
         });
     });

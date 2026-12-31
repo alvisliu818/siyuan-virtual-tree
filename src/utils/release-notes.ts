@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1005",
+        title: "未同步中心批量处理确认执行门控",
+        body: [
+            "自审问题：未同步中心的批量处理未同步文件确认回调未判断弹窗是否仍存活，弹窗关闭后的陈旧确认仍会调用批量处理，启动同步、写回任务时间戳并触发完成后重扫",
+            "实现：新增 lanUnsyncedBatchConfirmExecutionPlan 与 lanUnsyncedBatchConfirmExecution1005ForTest；确认回调先按弹窗存活与策略取得执行计划，关闭后直接返回不启动批量处理、不修改数据、不提示不重扫；存活时保持保留两者、本机覆盖、对端覆盖与跳过策略及结果提示和完成后重扫",
+            "行为：既有批量处理确认文案、选中或全部项计算、策略下拉、跳过不改动任何内容提示、未同步中心扫描与缓存逻辑保持，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanUnsyncedBatchConfirmExecution1005ForTest 与对应 Hook（8 项：未同步中心保留两者确认存活允许同步并修改数据、未同步中心本机覆盖确认存活允许同步并修改数据、未同步中心对端覆盖确认存活允许同步并修改数据、未同步中心跳过策略确认存活只提示不修改数据、未同步中心弹窗关闭后四类策略确认均不执行、未同步中心确认存活允许提示并完成后重扫、未同步中心批量处理确认计划与存活门控一致、未同步中心未知策略一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1004",
         title: "同步主弹窗确认执行门控",
         body: [
