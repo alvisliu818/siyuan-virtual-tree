@@ -2478,6 +2478,47 @@ export function lanSyncMainConfirmExecution1004ForTest(): {ok: boolean; checks: 
     return {ok: checks.every(c => c.pass), checks};
 }
 
+export type LanSettingsMaintenanceAction = "clear-all-versions" | "reset-all-baselines" | "delete-sync-profile";
+
+/** 0.6.1008：同步设置维护确认执行计划。设置页关闭后，清空全部历史版本、重置全部同步基线、删除同步内容配置确认均不执行数据修改、按钮切换或结果提示。 */
+export function lanSettingsMaintenanceConfirmExecutionPlan(alive: boolean, action: LanSettingsMaintenanceAction): {proceed: boolean; mutateData: boolean; disableButton: boolean; restoreButton: boolean; notifyResult: boolean; reportError: boolean} {
+    const valid = action === "clear-all-versions" || action === "reset-all-baselines" || action === "delete-sync-profile";
+    const live = alive === true && valid;
+    const buttonAction = action === "clear-all-versions" || action === "reset-all-baselines";
+    return {
+        proceed: live,
+        mutateData: live,
+        disableButton: live && buttonAction,
+        restoreButton: live && buttonAction,
+        notifyResult: live && buttonAction,
+        reportError: live && buttonAction,
+    };
+}
+
+/** 测试用：0.6.1008 同步设置维护操作确认在设置页关闭后不执行数据修改或提示（8 项）。 */
+export function lanSettingsMaintenanceConfirmExecution1008ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const clearLive = lanSettingsMaintenanceConfirmExecutionPlan(true, "clear-all-versions");
+    const resetLive = lanSettingsMaintenanceConfirmExecutionPlan(true, "reset-all-baselines");
+    const deleteLive = lanSettingsMaintenanceConfirmExecutionPlan(true, "delete-sync-profile");
+    const clearClosed = lanSettingsMaintenanceConfirmExecutionPlan(false, "clear-all-versions");
+    const resetClosed = lanSettingsMaintenanceConfirmExecutionPlan(false, "reset-all-baselines");
+    const deleteClosed = lanSettingsMaintenanceConfirmExecutionPlan(false, "delete-sync-profile");
+    const liveAll = [clearLive, resetLive, deleteLive];
+    const closedAll = [clearClosed, resetClosed, deleteClosed];
+    const unknown = lanSettingsMaintenanceConfirmExecutionPlan(true, "unknown" as LanSettingsMaintenanceAction);
+    const checks = [
+        {name: "同步设置清空全部历史版本确认存活允许执行并禁用按钮", pass: clearLive.proceed === true && clearLive.mutateData === true && clearLive.disableButton === true && clearLive.restoreButton === true && clearLive.notifyResult === true && clearLive.reportError === true},
+        {name: "同步设置重置全部同步基线确认存活允许执行并禁用按钮", pass: resetLive.proceed === true && resetLive.mutateData === true && resetLive.disableButton === true && resetLive.restoreButton === true && resetLive.notifyResult === true && resetLive.reportError === true},
+        {name: "同步设置删除同步内容配置确认存活允许修改并保存", pass: deleteLive.proceed === true && deleteLive.mutateData === true && deleteLive.disableButton === false && deleteLive.restoreButton === false && deleteLive.notifyResult === false && deleteLive.reportError === false},
+        {name: "同步设置清空历史确认在设置页关闭后不执行", pass: clearClosed.proceed === false && clearClosed.mutateData === false && clearClosed.disableButton === false && clearClosed.restoreButton === false && clearClosed.notifyResult === false && clearClosed.reportError === false},
+        {name: "同步设置重置基线确认在设置页关闭后不执行", pass: resetClosed.proceed === false && resetClosed.mutateData === false && resetClosed.disableButton === false && resetClosed.restoreButton === false && resetClosed.notifyResult === false && resetClosed.reportError === false},
+        {name: "同步设置删除配置确认在设置页关闭后不执行", pass: deleteClosed.proceed === false && deleteClosed.mutateData === false && deleteClosed.disableButton === false && deleteClosed.restoreButton === false && deleteClosed.notifyResult === false && deleteClosed.reportError === false},
+        {name: "同步设置维护确认计划与设置存活门控一致", pass: liveAll.every(p => p.proceed === true && p.mutateData === true) && closedAll.every(p => p.proceed === false && p.mutateData === false)},
+        {name: "同步设置维护未知操作一律拒绝", pass: unknown.proceed === false && unknown.mutateData === false && unknown.disableButton === false && unknown.restoreButton === false && unknown.notifyResult === false && unknown.reportError === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.965：历史版本弹窗存活且已挂载时允许异步 UI 写回。 */
 /** 0.6.987 强制同步模式切换计划：关闭或切换中拒绝；存活空闲时禁用下拉；存活成功应用界面并提示成功；存活失败应用界面并提示错误；结果均重置忙碌恢复下拉，关闭后静默。 */
 export function lanSyncForceModePlan(closed: boolean, busy: boolean, stage: "gate" | "ok" | "error"): {allow: boolean; disableSelect: boolean; applyUi: boolean; showSuccess: boolean; showError: boolean; resetBusy: boolean} {

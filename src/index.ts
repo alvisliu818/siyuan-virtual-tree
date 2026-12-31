@@ -436,7 +436,7 @@ import {lanSyncIgnoreGlobstar0809ForTest, lanSyncIgnoreEmptyBrace0810ForTest, la
 import {lanSyncXattrFilterUi0847ForTest} from "./api/lan-sync";
 import {lanSyncCompletion0627ForTest} from "./api/lan-sync";
 import {runLanStartupVersionCleanup, lanSyncStartupVersionCleanup0652ForTest} from "./api/lan-sync";
-import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncAutoSwitchAbort0937ForTest, lanSyncRevertAction0628ForTest, lanSyncConflictCopiesMerge0852ForTest, lanImportDialogLifecycle0966ForTest, lanSyncMainAsyncFollowup0970ForTest, lanSyncMainDialogLifecycle0969ForTest, lanSyncMainConfirmExecution1004ForTest, lanSyncForceMode0987ForTest, lanVersionsDialogLifecycle0965ForTest, lanVersionsMutation0999ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
+import {bindLanPasswordVisibilityToggle, downloadLanSyncConfigBackupAsync, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, hardenLanSecretInputAutofill, lanBackupPasswordVisibility0618ForTest, lanSecretAutofill0629ForTest, lanSyncAutoSwitchAbort0937ForTest, lanSyncRevertAction0628ForTest, lanSyncConflictCopiesMerge0852ForTest, lanImportDialogLifecycle0966ForTest, lanSyncMainAsyncFollowup0970ForTest, lanSyncMainDialogLifecycle0969ForTest, lanSyncMainConfirmExecution1004ForTest, lanSettingsMaintenanceConfirmExecutionPlan, lanSettingsMaintenanceConfirmExecution1008ForTest, lanSyncForceMode0987ForTest, lanVersionsDialogLifecycle0965ForTest, lanVersionsMutation0999ForTest, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
 import {lanRootsDialogLifecycle0954ForTest, openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
 import {lanIgnoresDialogLifecycle0955ForTest} from "./components/lan-sync-ignores-dialog";
 import {lanNeedDialogLifecycle0956ForTest} from "./components/lan-sync-need-dialog";
@@ -16296,6 +16296,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
+    /** 测试用：0.6.1008 同步设置维护操作确认在设置页关闭后不执行数据修改或提示。 */
+    async lanSettingsMaintenanceConfirmExecution1008ForTestHook(): Promise<any> {
+        const h = lanSettingsMaintenanceConfirmExecution1008ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
     /** 测试用：0.6.1007 设备发现、收藏编辑和局域网设备栏的取消收藏确认在所属界面关闭后不修改收藏。 */
     async lanFavoriteRemoveConfirmExecution1007ForTestHook(): Promise<any> {
         const h = lanFavoriteRemoveConfirmExecution1007ForTest();
@@ -26060,14 +26066,20 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         lanClearVersionsBtn.addEventListener("click", () => {
             confirm("清空全部历史版本", "删除所有局域网同步任务保留的历史版本？此操作不可恢复，但不会影响当前同步文件。", () => {
                 const btn = lanClearVersionsBtn;
-                btn.disabled = true;
+                const execution = lanSettingsMaintenanceConfirmExecutionPlan(btn.isConnected, "clear-all-versions");
+                if (!execution.proceed || !execution.mutateData) return;
+                if (execution.disableButton) btn.disabled = true;
                 void clearAllLanSyncVersions(this as any).then(res => {
+                    const after = lanSettingsMaintenanceConfirmExecutionPlan(btn.isConnected, "clear-all-versions");
+                    if (!after.notifyResult) return;
                     const msg = `已清空 ${res.versions} 个历史版本（涉及 ${res.tasks} 个任务）${res.failed ? `，${res.failed} 个任务清理失败` : ""}`;
                     showMessage(msg, 4000, res.failed ? "error" : "info");
                 }).catch(e => {
-                    showMessage(`清空历史版本失败：${(e as Error)?.message || e}`, 4000, "error");
+                    const after = lanSettingsMaintenanceConfirmExecutionPlan(btn.isConnected, "clear-all-versions");
+                    if (after.reportError) showMessage(`清空历史版本失败：${(e as Error)?.message || e}`, 4000, "error");
                 }).finally(() => {
-                    btn.disabled = false;
+                    const after = lanSettingsMaintenanceConfirmExecutionPlan(btn.isConnected, "clear-all-versions");
+                    if (after.restoreButton) btn.disabled = false;
                 });
             });
         });
@@ -26080,13 +26092,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         lanResetBaselinesBtn.addEventListener("click", () => {
             confirm("重置全部同步基线", "清空所有局域网同步任务的基线？不会删除任何文件，下次同步会重新比对并建立新基线。", () => {
                 const btn = lanResetBaselinesBtn;
-                btn.disabled = true;
+                const execution = lanSettingsMaintenanceConfirmExecutionPlan(btn.isConnected, "reset-all-baselines");
+                if (!execution.proceed || !execution.mutateData) return;
+                if (execution.disableButton) btn.disabled = true;
                 void resetAllLanSyncBaselines(this as any).then(res => {
+                    const after = lanSettingsMaintenanceConfirmExecutionPlan(btn.isConnected, "reset-all-baselines");
+                    if (!after.notifyResult) return;
                     showMessage(`已重置 ${res.tasks} 个任务的同步基线（共 ${res.entries} 条基线记录）；下次同步将重新比对`, 4000, "info");
                 }).catch(e => {
-                    showMessage(`重置同步基线失败：${(e as Error)?.message || e}`, 4000, "error");
+                    const after = lanSettingsMaintenanceConfirmExecutionPlan(btn.isConnected, "reset-all-baselines");
+                    if (after.reportError) showMessage(`重置同步基线失败：${(e as Error)?.message || e}`, 4000, "error");
                 }).finally(() => {
-                    btn.disabled = false;
+                    const after = lanSettingsMaintenanceConfirmExecutionPlan(btn.isConnected, "reset-all-baselines");
+                    if (after.restoreButton) btn.disabled = false;
                 });
             });
         });
@@ -27007,7 +27025,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             showMessage("至少保留一份同步内容配置", 3000, "error");
             return;
         }
+        const settingsAnchor = this.syncProfileSelect;
         confirm("删除同步内容配置", `删除「${profile.name}」后，引用它的任务会回退到默认配置；本机与云端文件不会被删除。`, () => {
+            const execution = lanSettingsMaintenanceConfirmExecutionPlan(settingsAnchor?.isConnected === true, "delete-sync-profile");
+            if (!execution.proceed || !execution.mutateData) return;
             void (async () => {
                 this.syncProfiles = this.syncProfiles.filter(item => item.id !== profile.id);
                 const nextId = this.syncProfiles[0].id;

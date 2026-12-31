@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1008",
+        title: "同步设置维护确认执行门控",
+        body: [
+            "自审问题：设置页局域网同步维护操作的清空全部历史版本、重置全部同步基线、删除同步内容配置确认回调未判断设置页入口是否仍连接，设置页关闭后的陈旧确认仍会删除历史版本、清空基线或修改并保存同步内容配置，且按钮状态与提示可能写往已销毁界面",
+            "实现：新增 lanSettingsMaintenanceConfirmExecutionPlan 与 lanSettingsMaintenanceConfirmExecution1008ForTest；三类确认回调先按设置页入口存活状态与操作类型取得执行计划，关闭后直接返回不执行删除、清空、保存、按钮禁用恢复、结果或失败提示；存活时保持原清空历史版本并显示数量及失败数、重置全部基线并显示任务与记录数、删除同步内容配置后回退默认并保存",
+            "行为：既有三类确认文案、备份密码与导入导出、诊断支持包、共享根与任务管理、维护按钮与同步内容配置切换逻辑保持，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanSettingsMaintenanceConfirmExecution1008ForTest 与对应 Hook（8 项：同步设置清空全部历史版本确认存活允许执行并禁用按钮、同步设置重置全部同步基线确认存活允许执行并禁用按钮、同步设置删除同步内容配置确认存活允许修改并保存、同步设置清空历史确认在设置页关闭后不执行、同步设置重置基线确认在设置页关闭后不执行、同步设置删除配置确认在设置页关闭后不执行、同步设置维护确认计划与设置存活门控一致、同步设置维护未知操作一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1007",
         title: "取消收藏确认执行门控",
         body: [
