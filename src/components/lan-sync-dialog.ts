@@ -2498,6 +2498,39 @@ export function lanVersionsDialogLifecycle0965ForTest(): {ok: boolean; checks: A
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.999 历史版本变更操作计划：弹窗销毁后开始阶段不执行，成功与失败结果均不写状态不重载不渲染；存活开始允许执行，存活成功允许写状态并重载，存活失败仅提示并重渲染，按操作类型决定是否重置忙碌。 */
+export function lanVersionsMutationPlan(alive: boolean, phase: "gate" | "done", ok: boolean, hasBusy: boolean): {proceed: boolean; mutateState: boolean; resetBusy: boolean; showStatus: boolean; reload: boolean; render: boolean} {
+    if (alive !== true) return {proceed: false, mutateState: false, resetBusy: false, showStatus: false, reload: false, render: false};
+    if (phase === "gate") return {proceed: true, mutateState: false, resetBusy: false, showStatus: false, reload: false, render: false};
+    if (ok === true) return {proceed: true, mutateState: true, resetBusy: hasBusy === true, showStatus: true, reload: true, render: false};
+    return {proceed: true, mutateState: false, resetBusy: hasBusy === true, showStatus: true, reload: false, render: true};
+}
+
+/** 测试用：0.6.999 历史版本恢复、删除与清空操作的开始门控、成功落状态与失败提示生命周期（8 项）。 */
+export function lanVersionsMutation0999ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const gate = lanVersionsMutationPlan(true, "gate", true, true);
+    const deleteGate = lanVersionsMutationPlan(true, "gate", true, false);
+    const okBusy = lanVersionsMutationPlan(true, "done", true, true);
+    const okNoBusy = lanVersionsMutationPlan(true, "done", true, false);
+    const failBusy = lanVersionsMutationPlan(true, "done", false, true);
+    const failNoBusy = lanVersionsMutationPlan(true, "done", false, false);
+    const closedGate = lanVersionsMutationPlan(false, "gate", true, true);
+    const closedOk = lanVersionsMutationPlan(false, "done", true, true);
+    const closedFail = lanVersionsMutationPlan(false, "done", false, true);
+    const closedDeleteOk = lanVersionsMutationPlan(false, "done", true, false);
+    const checks = [
+        {name: "存活开始阶段允许恢复与清空执行", pass: gate.proceed === true && gate.mutateState === false && gate.resetBusy === false && gate.showStatus === false && gate.reload === false && gate.render === false},
+        {name: "存活开始阶段允许删除执行且不重置忙碌", pass: deleteGate.proceed === true && deleteGate.resetBusy === false && deleteGate.reload === false && deleteGate.render === false},
+        {name: "存活成功允许恢复与清空写状态重载并重置忙碌", pass: okBusy.proceed === true && okBusy.mutateState === true && okBusy.resetBusy === true && okBusy.showStatus === true && okBusy.reload === true && okBusy.render === false},
+        {name: "存活成功允许删除写状态重载且不重置忙碌", pass: okNoBusy.mutateState === true && okNoBusy.resetBusy === false && okNoBusy.showStatus === true && okNoBusy.reload === true && okNoBusy.render === false},
+        {name: "存活失败恢复与清空提示状态并重渲染且重置忙碌", pass: failBusy.mutateState === false && failBusy.resetBusy === true && failBusy.showStatus === true && failBusy.reload === false && failBusy.render === true},
+        {name: "存活失败删除提示状态并重渲染且不重置忙碌", pass: failNoBusy.mutateState === false && failNoBusy.resetBusy === false && failNoBusy.showStatus === true && failNoBusy.reload === false && failNoBusy.render === true},
+        {name: "弹窗销毁后开始阶段静默不执行", pass: closedGate.proceed === false && closedGate.mutateState === false && closedGate.showStatus === false && closedGate.reload === false && closedGate.render === false},
+        {name: "弹窗销毁后成功与失败均不写状态不重载不渲染", pass: closedOk.mutateState === false && closedOk.resetBusy === false && closedOk.showStatus === false && closedOk.reload === false && closedOk.render === false && closedFail.mutateState === false && closedFail.resetBusy === false && closedFail.showStatus === false && closedFail.reload === false && closedFail.render === false && closedDeleteOk.mutateState === false && closedDeleteOk.showStatus === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function openLanSyncVersionsDialog(plugin: any, task: LanSyncTask): Dialog {
     const dialog = new Dialog({
         title: `历史版本 - ${task.name || task.id}`,
@@ -2714,6 +2747,8 @@ export function openLanSyncVersionsDialog(plugin: any, task: LanSyncTask): Dialo
         render();
     };
     const doRestore = async (): Promise<void> => {
+        const startPlan = lanVersionsMutationPlan(alive(), "gate", true, true);
+        if (!startPlan.proceed) return;
         const picked = {...selections};
         const count = Object.keys(picked).length;
         if (!count || busy) return;
@@ -2723,6 +2758,8 @@ export function openLanSyncVersionsDialog(plugin: any, task: LanSyncTask): Dialo
         render();
         try {
             const res = await restoreLanSyncVersionsBatch(plugin as any, task, picked);
+            const plan = lanVersionsMutationPlan(alive(), "done", true, true);
+            if (!plan.mutateState) return;
             selections = {};
             errors = res.errors;
             busy = false;
@@ -2733,9 +2770,10 @@ export function openLanSyncVersionsDialog(plugin: any, task: LanSyncTask): Dialo
                 setStatus(`已恢复 ${res.restored.length} 个文件的历史版本`);
             }
         } catch (e) {
-            busy = false;
-            setStatus(`批量恢复失败: ${(e as Error)?.message || e}`, true);
-            render();
+            const plan = lanVersionsMutationPlan(alive(), "done", false, true);
+            if (plan.resetBusy) busy = false;
+            if (plan.showStatus) setStatus(`批量恢复失败: ${(e as Error)?.message || e}`, true);
+            if (plan.render) render();
         }
     };
     searchInput.addEventListener("input", applyFilters);
@@ -2774,7 +2812,7 @@ export function openLanSyncVersionsDialog(plugin: any, task: LanSyncTask): Dialo
         const count = Object.keys(selections).length;
         if (!count || busy) return;
         confirm("批量恢复历史版本", `将恢复 ${count} 个文件选定的历史版本；恢复前会按当前版本策略归档现有文件，恢复成功后对应历史版本会从列表移除。`, () => {
-            void doRestore();
+            if (lanVersionsMutationPlan(alive(), "gate", true, true).proceed) void doRestore();
         });
     });
     listEl.addEventListener("change", (ev: Event) => {
@@ -2812,13 +2850,18 @@ export function openLanSyncVersionsDialog(plugin: any, task: LanSyncTask): Dialo
         if (act === "delete") {
             confirm("删除历史版本", `删除「${entry.rel}」在 ${fmtTime(entry.archivedAt)} 的历史版本？此操作不可恢复。`, () => {
                 void (async () => {
+                    const startPlan = lanVersionsMutationPlan(alive(), "gate", true, false);
+                    if (!startPlan.proceed) return;
                     try {
                         await deleteLanSyncVersion(plugin as any, task, entry);
+                        const plan = lanVersionsMutationPlan(alive(), "done", true, false);
+                        if (!plan.mutateState) return;
                         setStatus(`已删除 ${entry.rel} 的该历史版本`);
                         errors = [];
                         await reload();
                     } catch (e) {
-                        setStatus(`删除失败: ${(e as Error)?.message || e}`, true);
+                        const plan = lanVersionsMutationPlan(alive(), "done", false, false);
+                        if (plan.showStatus) setStatus(`删除失败: ${(e as Error)?.message || e}`, true);
                     }
                 })();
             });
@@ -2828,20 +2871,25 @@ export function openLanSyncVersionsDialog(plugin: any, task: LanSyncTask): Dialo
         if (!allEntries.length || busy) return;
         confirm("清空历史版本", `删除任务「${task.name || task.id}」的全部 ${allEntries.length} 个历史版本？此操作不可恢复。`, () => {
             void (async () => {
+                const startPlan = lanVersionsMutationPlan(alive(), "gate", true, true);
+                if (!startPlan.proceed) return;
                 busy = true;
                 setStatus("清理中…");
                 render();
                 try {
                     const n = await clearLanSyncVersions(plugin as any, task);
+                    const plan = lanVersionsMutationPlan(alive(), "done", true, true);
+                    if (!plan.mutateState) return;
                     selections = {};
                     errors = [];
                     busy = false;
                     setStatus(`已清空 ${n} 个历史版本`);
                     await reload();
                 } catch (e) {
-                    busy = false;
-                    setStatus(`清空失败: ${(e as Error)?.message || e}`, true);
-                    render();
+                    const plan = lanVersionsMutationPlan(alive(), "done", false, true);
+                    if (plan.resetBusy) busy = false;
+                    if (plan.showStatus) setStatus(`清空失败: ${(e as Error)?.message || e}`, true);
+                    if (plan.render) render();
                 }
             })();
         });
