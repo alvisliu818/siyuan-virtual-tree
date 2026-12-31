@@ -1056,6 +1056,59 @@ export function lanAutoStartLifecycle1061ForTest(): {ok: boolean; checks: Array<
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.1062：自动同步 tick 异步轮次应用计划。定时器/定时重扫发起的 lanAutoTick 在地址刷新、健康检查、版本清理、运行条件评估、基线检查与同步执行等 await 返回后必须重新确认所属启动代次或重扫调度仍存活；停止/重启或调度被替换后旧 tick 不得继续安排同步、保存任务、写自动退避状态或记录事件，finally 仍释放已持有的自动同步锁。 */
+export type LanAutoTickPhase = "address" | "health" | "cleanup" | "condition" | "baseline" | "run-result" | "catch" | "finally";
+export interface LanAutoTickApplyPlan {
+    proceed: boolean;
+    mutateState: boolean;
+    saveTask: boolean;
+    recordEvent: boolean;
+    releaseLock: boolean;
+}
+export function lanAutoTickApplyPlan(alive: boolean, phase: LanAutoTickPhase): LanAutoTickApplyPlan {
+    const live = alive === true;
+    const off: LanAutoTickApplyPlan = {proceed: false, mutateState: false, saveTask: false, recordEvent: false, releaseLock: false};
+    if (phase === "address" || phase === "health") return live ? {proceed: true, mutateState: false, saveTask: false, recordEvent: false, releaseLock: false} : off;
+    if (phase === "cleanup") return live ? {proceed: true, mutateState: true, saveTask: false, recordEvent: true, releaseLock: false} : off;
+    if (phase === "condition" || phase === "baseline") return live ? {proceed: true, mutateState: true, saveTask: false, recordEvent: false, releaseLock: false} : off;
+    if (phase === "run-result") return live ? {proceed: true, mutateState: true, saveTask: true, recordEvent: true, releaseLock: false} : off;
+    if (phase === "catch") return live ? {proceed: true, mutateState: true, saveTask: false, recordEvent: true, releaseLock: false} : off;
+    if (phase === "finally") return {proceed: true, mutateState: false, saveTask: false, recordEvent: false, releaseLock: true};
+    return off;
+}
+
+/** 测试用：0.6.1062 自动同步 tick 异步轮次在停止/重启或重扫调度替换后的应用门控（8 项）。 */
+export function lanAutoTickApply1062ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const aAlive = lanAutoTickApplyPlan(true, "address");
+    const aDead = lanAutoTickApplyPlan(false, "address");
+    const hAlive = lanAutoTickApplyPlan(true, "health");
+    const hDead = lanAutoTickApplyPlan(false, "health");
+    const cAlive = lanAutoTickApplyPlan(true, "cleanup");
+    const cDead = lanAutoTickApplyPlan(false, "cleanup");
+    const condAlive = lanAutoTickApplyPlan(true, "condition");
+    const condDead = lanAutoTickApplyPlan(false, "condition");
+    const bAlive = lanAutoTickApplyPlan(true, "baseline");
+    const bDead = lanAutoTickApplyPlan(false, "baseline");
+    const rAlive = lanAutoTickApplyPlan(true, "run-result");
+    const rDead = lanAutoTickApplyPlan(false, "run-result");
+    const eAlive = lanAutoTickApplyPlan(true, "catch");
+    const eDead = lanAutoTickApplyPlan(false, "catch");
+    const fAlive = lanAutoTickApplyPlan(true, "finally");
+    const fDead = lanAutoTickApplyPlan(false, "finally");
+    const unknown = lanAutoTickApplyPlan(true, "unknown" as any);
+    const checks = [
+        {name: "地址刷新返回后 tick 仍存活继续后续健康检查", pass: aAlive.proceed === true && aAlive.mutateState === false},
+        {name: "地址刷新返回前已停止或重启则旧 tick 静默退出", pass: aDead.proceed === false && aDead.mutateState === false && aDead.releaseLock === false},
+        {name: "健康检查返回后存活 tick 继续而停止后不继续", pass: hAlive.proceed === true && hDead.proceed === false && hDead.recordEvent === false},
+        {name: "版本清理返回后旧 tick 不再记录清理事件", pass: cAlive.proceed === true && cAlive.recordEvent === true && cDead.proceed === false && cDead.recordEvent === false},
+        {name: "运行条件评估返回后旧 tick 不再写条件跳过或允许标记", pass: condAlive.proceed === true && condAlive.mutateState === true && condDead.proceed === false && condDead.mutateState === false},
+        {name: "基线检查返回后旧 tick 不再发布首轮状态或继续同步", pass: bAlive.proceed === true && bAlive.mutateState === true && bDead.proceed === false && bDead.mutateState === false},
+        {name: "同步返回后旧 tick 不再保存任务配置或写退避与完成状态及事件", pass: rAlive.proceed === true && rAlive.saveTask === true && rAlive.mutateState === true && rAlive.recordEvent === true && rDead.proceed === false && rDead.saveTask === false && rDead.mutateState === false && rDead.recordEvent === false},
+        {name: "失败分支旧 tick 不再写失败退避与日志且 finally 仅释放锁、未知阶段全部拒绝", pass: eAlive.proceed === true && eAlive.mutateState === true && eAlive.recordEvent === true && eDead.proceed === false && eDead.mutateState === false && eDead.recordEvent === false && fAlive.releaseLock === true && fDead.releaseLock === true && fDead.mutateState === false && fDead.saveTask === false && fDead.recordEvent === false && fAlive.mutateState === false && fAlive.saveTask === false && fAlive.recordEvent === false && unknown.proceed === false && unknown.releaseLock === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function resolveLanRescanIntervalSec(task: Pick<LanSyncTask, "rescanIntervalSec"> | null | undefined): number {
     const raw = Number(task?.rescanIntervalSec);
     if (!Number.isFinite(raw) || raw <= 0) return 0;
@@ -1138,7 +1191,7 @@ async function runLanScheduledRescan(plugin: PluginWithConfig, taskId: string): 
             message: "定时全量重扫触发",
             detail: `间隔 ${st.intervalSec} 秒（RescanIntervalS，实际间隔按 75%~125% 随机抖动）`,
         });
-        const attempted = await lanAutoTick(plugin, {onlyTaskId: taskId, rescanTaskId: taskId});
+        const attempted = await lanAutoTick(plugin, {onlyTaskId: taskId, rescanTaskId: taskId, guard: () => rescanSchedules.get(taskId) === st && st.plugin === plugin});
         if (rescanSchedules.get(taskId) !== st) return;
         if (attempted.includes(taskId)) st.lastAt = Date.now();
         else st.lastSkipAt = Date.now();
@@ -2185,12 +2238,12 @@ export function startLanSyncAutoSync(plugin: PluginWithConfig): void {
             if (autoStartupTimer === timer) autoStartupTimer = null;
             const plan = lanAutoStartPlan(alive(), "startup-tick");
             if (!plan.proceed || !plan.runTick) return;
-            void lanAutoTick(plugin);
+            void lanAutoTick(plugin, {guard: alive});
         }, 20_000);
         autoStartupTimer = timer;
     }
     // 每 15 秒检查一次,最小自动间隔 1 分钟时也能在 60~75 秒内触发(不用等整 2 分钟)
-    autoTimer = setInterval(() => void lanAutoTick(plugin), 15_000);
+    autoTimer = setInterval(() => void lanAutoTick(plugin, {guard: alive}), 15_000);
     syncLanRescanSchedules(plugin);
     // 启动后立刻做一轮文件夹健康检查（参考 Syncthing 9f7b4d410：即使任务暂停或已一致也要报告目录/标记错误）
     void refreshLanFolderHealth(plugin, {force: true}).catch(e => {
@@ -2252,14 +2305,18 @@ async function canRebuildMissingBaseline(plugin: PluginWithConfig, task: any): P
     }
 }
 
-async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean; forceLive?: boolean; onlyTaskId?: string; rescanTaskId?: string}): Promise<string[]> {
+async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean; forceLive?: boolean; onlyTaskId?: string; rescanTaskId?: string; guard?: () => boolean}): Promise<string[]> {
     const attempted: string[] = [];
+    const guard = typeof opts?.guard === "function" ? opts.guard : null;
+    const alive = (): boolean => !guard || guard() === true;
+    if (!lanAutoTickApplyPlan(alive(), "address").proceed) return attempted;
     touchAutoLocks();
     try {
         await refreshLanSyncTaskAddresses(plugin);
     } catch (e) {
         console.warn("[siyuan-file-editor] 局域网自动同步前刷新地址失败:", e);
     }
+    if (!lanAutoTickApplyPlan(alive(), "address").proceed) return attempted;
     const rawTasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
     const tasks = rawTasks.map(t => resolveLanSyncTask(plugin.config, t));
     // 文件夹健康检查独立于同步是否到期/任务是否暂停：每轮自动轮询顺带节流检查一次，
@@ -2269,6 +2326,7 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
     } catch (e) {
         console.warn("[siyuan-file-editor] 局域网文件夹健康检查失败:", e);
     }
+    if (!lanAutoTickApplyPlan(alive(), "health").proceed) return attempted;
     if (tasks.length === 0) return attempted;
     const now = Date.now();
     // 空闲版本清理（Syncthing versionCleanupTimer）：不依赖本轮是否同步/网络条件，
@@ -2276,9 +2334,12 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
     for (const task of tasks) {
         if (opts?.onlyTaskId && task.id !== opts.onlyTaskId) continue;
         if (task.paused === true) continue;
+        if (!lanAutoTickApplyPlan(alive(), "cleanup").proceed) return attempted;
         try {
             const removed = await runLanVersionCleanupIfDue(plugin, task);
-            if (removed > 0) {
+            const cleanupPlan = lanAutoTickApplyPlan(alive(), "cleanup");
+            if (!cleanupPlan.proceed) return attempted;
+            if (removed > 0 && cleanupPlan.recordEvent) {
                 recordLanSyncEvent({
                     source: "client",
                     kind: "ws",
@@ -2292,6 +2353,7 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
     }
     for (const task of tasks) {
         if (opts?.onlyTaskId && task.id !== opts.onlyTaskId) continue;
+        if (!lanAutoTickApplyPlan(alive(), "condition").proceed) return attempted;
         const isRescan = opts?.rescanTaskId === task.id;
         // 桌面端实时同步开启时 getLanAutoMinutes 返回 0(自动轮询自动关闭);
         // forceLive 用于隧道恢复/换网重试,可临时放行一次自动检查；定时重扫独立于自动间隔。
@@ -2310,15 +2372,21 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
             continue;
         }
         let allowedReasons: string[] | undefined;
+        let conditionOk = true;
+        let conditionReason = "";
         try {
             const cond = await evaluateLanRunConditions(task, {forceMode: getLanSyncForceMode(plugin), plugin});
-            if (!cond.ok) {
-                markLanConditionSkip(task.id, cond.reason || "同步运行条件不满足");
-                continue;
-            }
-            allowedReasons = cond.reasons;
+            conditionOk = cond.ok === true;
+            conditionReason = cond.reason || "";
+            if (conditionOk) allowedReasons = cond.reasons;
         } catch { /* 条件探测异常时放行，避免误阻断 */ }
-        markLanConditionAllowed(task.id, allowedReasons);
+        const conditionPlan = lanAutoTickApplyPlan(alive(), "condition");
+        if (!conditionPlan.proceed) return attempted;
+        if (!conditionOk) {
+            if (conditionPlan.mutateState) markLanConditionSkip(task.id, conditionReason || "同步运行条件不满足");
+            continue;
+        }
+        if (conditionPlan.mutateState) markLanConditionAllowed(task.id, allowedReasons);
         const last = Math.max(Number(task.lastSyncTs) || 0, autoLastTry.get(task.id) || 0);
         if (!isRescan && !opts?.immediate && now - last < minutes * 60_000) continue;
         autoLastTry.set(task.id, now);
@@ -2330,23 +2398,29 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
             const remoteIdentity = lanRemoteIdentity(task);
             const hasBaseline = await hasSyncBaseline(plugin, task.id, baselineRootOf(task), remoteIdentity);
             const rebuildMissing = !hasBaseline && await canRebuildMissingBaseline(plugin, task);
+            const baselinePlan = lanAutoTickApplyPlan(alive(), "baseline");
+            if (!baselinePlan.proceed) return attempted;
             if (!hasBaseline && !rebuildMissing) {
-                publishLanState({
-                    taskId: task.id,
-                    phase: "done",
-                    message: "首轮同步需先生成计划(自动同步未修改文件)",
-                    startedAt: now,
-                    finishedAt: Date.now(),
-                    preview: true,
-                    summary: {pushed: 0, pulled: 0, deletedRemote: 0, deletedLocal: 0, remoteDeleted: 0, conflicts: 0, skipped: 0},
-                }, true);
+                if (baselinePlan.mutateState) {
+                    publishLanState({
+                        taskId: task.id,
+                        phase: "done",
+                        message: "首轮同步需先生成计划(自动同步未修改文件)",
+                        startedAt: now,
+                        finishedAt: Date.now(),
+                        preview: true,
+                        summary: {pushed: 0, pulled: 0, deletedRemote: 0, deletedLocal: 0, remoteDeleted: 0, conflicts: 0, skipped: 0},
+                    }, true);
+                }
                 continue;
             }
             const report = await runLanSync(plugin, task, false, undefined, {trigger: "auto"});
+            const runPlan = lanAutoTickApplyPlan(alive(), "run-result");
+            if (!runPlan.proceed) return attempted;
             const completion = summarizeLanSyncReportCompletion(report);
             // 只有真正成功收尾才更新「上次同步」时间；校验未通过/存在失败项/断点未续完不算完成
             // （参考 Syncthing f57e92c20：pullErrNum > 0 时不能报告本轮已同步）。
-            if (completion.complete) {
+            if (completion.complete && runPlan.saveTask) {
                 const fresh = parseLanSyncTasks(plugin.config?.lanSyncTasks);
                 const hit = fresh.find(t => t.id === task.id);
                 if (hit) {
@@ -2354,38 +2428,50 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
                     await saveLanSyncTasks(plugin, fresh);
                 }
             }
-            console.log("[siyuan-file-editor] 局域网自动同步结束:", formatLanSyncReport(report));
-            if (completion.complete) {
-                autoErrLast.delete(task.id);
-                autoFailures.delete(task.id);
-                autoBackoffUntil.delete(task.id);
-            } else if (!report.cancelled && !completion.partial) {
-                const msg = String(completion.message || "同步未完成").replace(/^同步未完成：/, "");
-                const failures = (autoFailures.get(task.id) || 0) + 1;
-                const delayMs = resolveLanPullBackoffMs(task, failures);
-                autoFailures.set(task.id, failures);
-                autoBackoffUntil.set(task.id, Date.now() + delayMs);
-                markLanConditionSkip(task.id, `上次同步未完成（${msg}），将在退避后重试`);
-                if (autoErrLast.get(task.id) !== msg) {
-                    autoErrLast.set(task.id, msg);
-                    console.warn("[siyuan-file-editor] 局域网自动同步未完成:", task.name || task.id, msg);
+            const afterPlan = lanAutoTickApplyPlan(alive(), "run-result");
+            if (!afterPlan.proceed) return attempted;
+            if (afterPlan.recordEvent) console.log("[siyuan-file-editor] 局域网自动同步结束:", formatLanSyncReport(report));
+            if (afterPlan.mutateState) {
+                if (completion.complete) {
+                    autoErrLast.delete(task.id);
+                    autoFailures.delete(task.id);
+                    autoBackoffUntil.delete(task.id);
+                } else if (!report.cancelled && !completion.partial) {
+                    const msg = String(completion.message || "同步未完成").replace(/^同步未完成：/, "");
+                    const failures = (autoFailures.get(task.id) || 0) + 1;
+                    const delayMs = resolveLanPullBackoffMs(task, failures);
+                    autoFailures.set(task.id, failures);
+                    autoBackoffUntil.set(task.id, Date.now() + delayMs);
+                    markLanConditionSkip(task.id, `上次同步未完成（${msg}），将在退避后重试`);
+                    if (afterPlan.recordEvent && autoErrLast.get(task.id) !== msg) {
+                        autoErrLast.set(task.id, msg);
+                        console.warn("[siyuan-file-editor] 局域网自动同步未完成:", task.name || task.id, msg);
+                    }
                 }
             }
         } catch (e) {
-            const msg = String((e as Error)?.message || e);
-            const failures = (autoFailures.get(task.id) || 0) + 1;
-            const delayMs = resolveLanPullBackoffMs(task, failures);
-            autoFailures.set(task.id, failures);
-            autoBackoffUntil.set(task.id, Date.now() + delayMs);
-            markLanConditionSkip(task.id, `上次同步失败，${Math.max(1, Math.round(delayMs / 1000))} 秒后重试`);
-            if (autoErrLast.get(task.id) !== msg) {
-                autoErrLast.set(task.id, msg);
-                console.error("[siyuan-file-editor] 局域网自动同步失败:", task.name || task.id, e);
-            } else {
-                console.debug("[siyuan-file-editor] 局域网自动同步重试仍失败:", task.name || task.id, msg);
+            const errPlan = lanAutoTickApplyPlan(alive(), "catch");
+            if (errPlan.proceed) {
+                const msg = String((e as Error)?.message || e);
+                const failures = (autoFailures.get(task.id) || 0) + 1;
+                const delayMs = resolveLanPullBackoffMs(task, failures);
+                if (errPlan.mutateState) {
+                    autoFailures.set(task.id, failures);
+                    autoBackoffUntil.set(task.id, Date.now() + delayMs);
+                    markLanConditionSkip(task.id, `上次同步失败，${Math.max(1, Math.round(delayMs / 1000))} 秒后重试`);
+                }
+                if (errPlan.recordEvent) {
+                    if (autoErrLast.get(task.id) !== msg) {
+                        autoErrLast.set(task.id, msg);
+                        console.error("[siyuan-file-editor] 局域网自动同步失败:", task.name || task.id, e);
+                    } else {
+                        console.debug("[siyuan-file-editor] 局域网自动同步重试仍失败:", task.name || task.id, msg);
+                    }
+                }
             }
         } finally {
-            releaseAutoLock(task.id, lock);
+            const finallyPlan = lanAutoTickApplyPlan(alive(), "finally");
+            if (finallyPlan.releaseLock && lock) releaseAutoLock(task.id, lock);
         }
     }
     return attempted;

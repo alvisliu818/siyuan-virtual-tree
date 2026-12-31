@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1062",
+        title: "自动同步 tick 异步轮次存活应用门控",
+        body: [
+            "自审问题：定时器或定时重扫发起的 lanAutoTick 在 await 地址刷新、文件夹健康检查、版本清理、运行条件评估、基线检查与 runLanSync 返回后未确认所属启动代次或重扫调度仍存活；停止/重启自动同步、插件重载或重扫调度被替换后，旧 tick 仍会继续安排同步、发布首轮状态、保存任务配置、写入自动退避与完成状态并记录清理/同步事件",
+            "实现：新增 lanAutoTickApplyPlan 与 lanAutoTickApply1062ForTest；lanAutoTick 支持内部存活守卫，启动首轮定时器、周期定时器与定时重扫分别传入启动代次存活或重扫调度对象身份守卫；地址、健康、清理、条件、基线、同步结果、失败分支与 finally 八处按计划门控，旧 tick 静默退出且 finally 仍释放已持有的自动同步锁；手动立即触发不传守卫保持原行为",
+            "行为：正常自动同步、启动首轮检查、定时重扫与手动触发立即同步流程保持原样；停止/重启或调度替换发生在任意异步步骤后，旧 tick 不再执行后续任务、不保存配置不写退避与事件；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanAutoTickApply1062ForTest 与对应 Hook（8 项：地址刷新返回存活继续、地址刷新返回前停止静默退出、健康检查返回存活继续停止不继续、版本清理返回旧 tick 不记事件、条件返回旧 tick 不写条件标记、基线返回旧 tick 不发布状态不继续、同步返回旧 tick 不保存不写退避事件、失败分支旧 tick 不写状态日志且 finally 仅释放锁并拒绝未知阶段），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1061",
         title: "自动同步启动首轮定时器与异步链代次门控",
         body: [
