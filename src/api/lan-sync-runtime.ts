@@ -2929,6 +2929,50 @@ function startRemoteRevisionPoll(task: LanSyncTask, live: LiveWatch): void {
     connect();
 }
 
+/** 0.6.1054：本机 fs.watch 错误回调与监听重连定时器的 watcher 生命周期计划。旧 watcher 在监听停止/重建后才抛 error 时仍关闭句柄释放资源，但不得在新 watcher 上写入监听错误或安排重连；旧重连定时器也不得重新挂监听。 */
+export type LanWatchRestartPhase = "error-event" | "schedule" | "timer-fire";
+export interface LanWatchRestartPlan {
+    proceed: boolean;
+    closeWatcher: boolean;
+    scheduleRestart: boolean;
+    attach: boolean;
+}
+export function lanWatchRestartLifecyclePlan(liveCurrent: boolean, phase: LanWatchRestartPhase): LanWatchRestartPlan {
+    const off: LanWatchRestartPlan = {proceed: false, closeWatcher: false, scheduleRestart: false, attach: false};
+    const known: LanWatchRestartPhase[] = ["error-event", "schedule", "timer-fire"];
+    if (!known.includes(phase)) return off;
+    if (phase === "error-event") {
+        if (liveCurrent !== true) return {proceed: false, closeWatcher: true, scheduleRestart: false, attach: false};
+        return {proceed: true, closeWatcher: true, scheduleRestart: true, attach: false};
+    }
+    if (liveCurrent !== true) return off;
+    if (phase === "schedule") return {proceed: true, closeWatcher: false, scheduleRestart: true, attach: false};
+    return {proceed: true, closeWatcher: false, scheduleRestart: false, attach: true};
+}
+
+/** 测试用：0.6.1054 本机文件监听错误回调与重连定时器的 watcher 生命周期门控（8 项）。 */
+export function lanWatchRestartLifecycle1054ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const errorLive = lanWatchRestartLifecyclePlan(true, "error-event");
+    const scheduleLive = lanWatchRestartLifecyclePlan(true, "schedule");
+    const fireLive = lanWatchRestartLifecyclePlan(true, "timer-fire");
+    const errorStale = lanWatchRestartLifecyclePlan(false, "error-event");
+    const scheduleStale = lanWatchRestartLifecyclePlan(false, "schedule");
+    const fireStale = lanWatchRestartLifecyclePlan(false, "timer-fire");
+    const unknown = lanWatchRestartLifecyclePlan(true, "unknown" as LanWatchRestartPhase);
+    const off = (p: LanWatchRestartPlan): boolean => p.proceed === false && p.closeWatcher === false && p.scheduleRestart === false && p.attach === false;
+    const checks = [
+        {name: "当前 watcher 报错允许关闭旧句柄并安排重连", pass: errorLive.proceed === true && errorLive.closeWatcher === true && errorLive.scheduleRestart === true && errorLive.attach === false},
+        {name: "当前 watcher 的重连调度阶段允许写入错误与定时器", pass: scheduleLive.proceed === true && scheduleLive.scheduleRestart === true && scheduleLive.closeWatcher === false && scheduleLive.attach === false},
+        {name: "当前 watcher 的重连定时器到点允许重新挂载本机监听", pass: fireLive.proceed === true && fireLive.attach === true && fireLive.closeWatcher === false && fireLive.scheduleRestart === false},
+        {name: "当前 watcher 三个阶段动作互斥且错误回调不直接挂载", pass: errorLive.attach === false && scheduleLive.attach === false && fireLive.scheduleRestart === false && errorLive.closeWatcher === true},
+        {name: "已停止或重建的旧 watcher 报错仍关闭旧句柄但不安排重连", pass: errorStale.proceed === false && errorStale.closeWatcher === true && errorStale.scheduleRestart === false && errorStale.attach === false},
+        {name: "已停止或重建的旧 watcher 调度阶段静默不写错误和定时器", pass: off(scheduleStale)},
+        {name: "已停止或重建的旧 watcher 重连定时器到点不重新挂载", pass: off(fireStale)},
+        {name: "未知阶段一律拒绝且不关闭句柄不调度不挂载", pass: off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
     stopLanSyncLiveSync();
     livePlugin = plugin;
@@ -2956,6 +3000,7 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
         // 本机 fs.watch 失败/中断后的自动重连（对齐 Syncthing lib/model/folder.go monitorWatch）：
         // 1 分钟起指数退避，最长 1 小时；监听稳定运行超过当前退避间隔后再失败则重置并立即重试。
         const scheduleWatchRestart = (reason: string): void => {
+            if (!lanWatchRestartLifecyclePlan(liveWatches.get(task.id) === live, "schedule").scheduleRestart) return;
             if (!needsLocal || !fs?.watch) return;
             if (live.watchRetryTimer) return;
             const now = Date.now();
@@ -2987,9 +3032,9 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
             });
             console.warn("[siyuan-file-editor] 局域网实时同步监听失败，将自动重连:", task.name || task.id, reason, waitText);
             live.watchRetryTimer = setTimeout(() => {
+                if (!lanWatchRestartLifecyclePlan(liveWatches.get(task.id) === live, "timer-fire").attach) return;
                 live.watchRetryTimer = null;
                 live.watchRetryAt = 0;
-                if (liveWatches.get(task.id) !== live) return;
                 void attachLocalWatcher();
             }, next);
         };
@@ -3086,12 +3131,16 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
                 }
                 watcher.on?.("error", (e: Error) => {
                     const reason = String(e?.message || e || "监听中断");
-                    try {
-                        watcher.close();
-                    } catch {
-                        // 忽略
+                    const errorPlan = lanWatchRestartLifecyclePlan(liveWatches.get(task.id) === live, "error-event");
+                    if (errorPlan.closeWatcher) {
+                        try {
+                            watcher.close();
+                        } catch {
+                            // 忽略
+                        }
                     }
                     if (live.watcher === watcher) live.watcher = null;
+                    if (!errorPlan.scheduleRestart) return;
                     scheduleWatchRestart(reason);
                 });
                 live.watcher = watcher;

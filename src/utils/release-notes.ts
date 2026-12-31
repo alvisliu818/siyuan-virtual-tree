@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1054",
+        title: "本机监听错误回调旧 watcher 门控",
+        body: [
+            "自审问题：本机 fs.watch 的 error 回调在 watcher 停止或重启后才触发时，会先关闭句柄并调用 scheduleWatchRestart；该函数未校验当前 watcher 身份，会继续写入旧 watcher 的 watchError、向 liveErrors 写入过期的监听中断错误（可能覆盖新 watcher 的健康状态）、记录错误事件并挂上未跟踪的新重连定时器；旧重连定时器也只在回调内校验，触发前仍会执行清理写回",
+            "实现：新增 lanWatchRestartLifecyclePlan 与 lanWatchRestartLifecycle1054ForTest；error 回调按当前 watcher 身份决定是否安排重连，旧 watcher 仍关闭句柄释放资源但不写错误、不记录事件、不挂定时器；scheduleWatchRestart 入口与重连定时器回调均按 liveWatches.get(task.id) === live 门控，旧定时器到点静默返回",
+            "行为：当前 watcher 报错时关闭旧句柄并照常按 1 分钟起指数退避安排本机监听重连；监听停止或重建后旧 watcher 的迟到 error 只关闭旧句柄，不影响新 watcher 的 liveErrors、事件记录与重连节奏；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanWatchRestartLifecycle1054ForTest 与对应 Hook（8 项：当前 watcher 报错关闭句柄并安排重连、当前调度阶段允许写错误与定时器、当前重连到点允许重新挂载监听、三阶段动作互斥、旧 watcher 报错仍关闭句柄不安排重连、旧 watcher 调度静默、旧 watcher 定时器不重新挂载、未知阶段一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1053",
         title: "实时同步收尾刷新 watcher 生命周期门控",
         body: [
