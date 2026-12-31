@@ -128,6 +128,53 @@ export function lanAutoConnectRun1040ForTest(): {ok: boolean; checks: Array<{nam
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.1049：自动连接隧道重试定时器的代际生命周期计划。停止/重启后旧代调度不清除新代定时器；定时器触发与同步触发的成功/失败收尾均需插件仍启用且代际一致，旧代结果不再续排下一轮重试。 */
+export type LanAutoConnectRetryPhase = "schedule" | "timer" | "after-trigger" | "trigger-error";
+export interface LanAutoConnectRetryPlan {
+    proceed: boolean;
+    armTimer: boolean;
+    runNow: boolean;
+    scheduleNext: boolean;
+}
+export function lanAutoConnectRetryPlan(live: boolean, canRetry: boolean, phase: LanAutoConnectRetryPhase): LanAutoConnectRetryPlan {
+    const off: LanAutoConnectRetryPlan = {proceed: false, armTimer: false, runNow: false, scheduleNext: false};
+    const known: LanAutoConnectRetryPhase[] = ["schedule", "timer", "after-trigger", "trigger-error"];
+    if (!known.includes(phase)) return off;
+    if (live !== true) return off;
+    if (phase === "schedule") return {proceed: true, armTimer: canRetry === true, runNow: false, scheduleNext: false};
+    if (canRetry !== true) return off;
+    if (phase === "timer") return {proceed: true, armTimer: false, runNow: true, scheduleNext: false};
+    return {proceed: true, armTimer: false, runNow: false, scheduleNext: true};
+}
+
+/** 测试用：0.6.1049 自动连接隧道重试定时器停止/重启后的代际门控与续排收尾（8 项）。 */
+export function lanAutoConnectRetry1049ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const scheduleLive = lanAutoConnectRetryPlan(true, true, "schedule");
+    const scheduleAtLimit = lanAutoConnectRetryPlan(true, false, "schedule");
+    const scheduleStale = lanAutoConnectRetryPlan(false, true, "schedule");
+    const timerLive = lanAutoConnectRetryPlan(true, true, "timer");
+    const timerStale = lanAutoConnectRetryPlan(false, true, "timer");
+    const timerAtLimit = lanAutoConnectRetryPlan(true, false, "timer");
+    const afterLive = lanAutoConnectRetryPlan(true, true, "after-trigger");
+    const afterAtLimit = lanAutoConnectRetryPlan(true, false, "after-trigger");
+    const afterStale = lanAutoConnectRetryPlan(false, true, "after-trigger");
+    const errorLive = lanAutoConnectRetryPlan(true, true, "trigger-error");
+    const errorStale = lanAutoConnectRetryPlan(false, true, "trigger-error");
+    const unknownLive = lanAutoConnectRetryPlan(true, true, "unknown" as LanAutoConnectRetryPhase);
+    const off = (p: LanAutoConnectRetryPlan): boolean => p.proceed === false && p.armTimer === false && p.runNow === false && p.scheduleNext === false;
+    const checks = [
+        {name: "自动连接当前代允许调度隧道重试并设置定时器", pass: scheduleLive.proceed === true && scheduleLive.armTimer === true && scheduleLive.runNow === false && scheduleLive.scheduleNext === false},
+        {name: "自动连接达到重试上限时允许进入清理但不设置新定时器", pass: scheduleAtLimit.proceed === true && scheduleAtLimit.armTimer === false && scheduleAtLimit.runNow === false && scheduleAtLimit.scheduleNext === false},
+        {name: "自动连接停止或重启后旧代重试调度不继续也不清理新代定时器", pass: off(scheduleStale)},
+        {name: "自动连接当前代定时器触发时允许立即触发同步重试", pass: timerLive.proceed === true && timerLive.runNow === true && timerLive.armTimer === false && timerLive.scheduleNext === false},
+        {name: "自动连接停止或重启后旧代定时器触发时不再执行同步重试", pass: off(timerStale) && off(timerAtLimit)},
+        {name: "自动连接同步重试成功返回仅当前代且未达上限时续排下一轮", pass: afterLive.proceed === true && afterLive.scheduleNext === true && afterLive.armTimer === false && afterLive.runNow === false && off(afterAtLimit)},
+        {name: "自动连接同步重试失败返回当前代允许续排且旧代静默", pass: errorLive.proceed === true && errorLive.scheduleNext === true && errorLive.armTimer === false && errorLive.runNow === false && off(errorStale)},
+        {name: "自动连接停止或重启后同步重试成功返回不再续排且未知阶段一律拒绝", pass: off(afterStale) && off(unknownLive)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 测试/诊断:模拟本机网卡 IPv4 列表;传 null 恢复真实网卡。 */
 export function setLanSyncAutoConnectNetworkForTest(ips: string[] | null): void {
     testNetworkOverride = ips ? ips.map(ip => String(ip || "").trim()).filter(Boolean) : null;
@@ -273,20 +320,25 @@ async function ensureServer(plugin: PluginWithConfig, opts: {forceProbe?: boolea
     }
 }
 
-function scheduleTunnelRetry(plugin: PluginWithConfig, delay: number, attempt = 0): void {
+function scheduleTunnelRetry(plugin: PluginWithConfig, delay: number, attempt = 0, expectedEpoch = lifecycleEpoch): void {
+    const retryPlan = (phase: LanAutoConnectRetryPhase, canRetry: boolean): LanAutoConnectRetryPlan =>
+        lanAutoConnectRetryPlan(pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin) && lifecycleEpoch === expectedEpoch, canRetry, phase);
+    const startPlan = retryPlan("schedule", attempt < 4);
+    if (!startPlan.proceed) return;
     if (retryTimer) {
         clearTimeout(retryTimer);
         retryTimer = null;
     }
-    if (attempt >= 4) return;
+    if (!startPlan.armTimer) return;
+    const epoch = expectedEpoch;
     retryTimer = setTimeout(() => {
         retryTimer = null;
-        if (!pluginRef || pluginRef !== plugin || !isLanSyncAutoConnectEnabled(plugin)) return;
+        if (!retryPlan("timer", attempt < 4).runNow) return;
         const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks)
             .filter(task => String(task.remoteRootId || "").startsWith("agent:"));
         if (!tasks.length) return;
         if (tasks.some(task => isLanTaskRunning(task.id))) {
-            scheduleTunnelRetry(plugin, 3500, attempt + 1);
+            scheduleTunnelRetry(plugin, 3500, attempt + 1, epoch);
             return;
         }
         const tunnelError = tasks.some(task => {
@@ -295,9 +347,16 @@ function scheduleTunnelRetry(plugin: PluginWithConfig, delay: number, attempt = 
                 && /隧道未连接|未连接|agent/i.test(String(st.error || st.message || ""));
         });
         if (!tunnelError) return;
+        const nextAttempt = attempt + 1;
         void triggerLanSyncAutoNow(plugin, {forceLive: true})
-            .then(() => scheduleTunnelRetry(plugin, 4500 + attempt * 1500, attempt + 1))
-            .catch(() => scheduleTunnelRetry(plugin, 4500 + attempt * 1500, attempt + 1));
+            .then(() => {
+                const plan = lanAutoConnectRetryPlan(pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin) && lifecycleEpoch === epoch, nextAttempt < 4, "after-trigger");
+                if (plan.proceed && plan.scheduleNext) scheduleTunnelRetry(plugin, 4500 + attempt * 1500, nextAttempt, epoch);
+            })
+            .catch(() => {
+                const plan = lanAutoConnectRetryPlan(pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin) && lifecycleEpoch === epoch, nextAttempt < 4, "trigger-error");
+                if (plan.proceed && plan.scheduleNext) scheduleTunnelRetry(plugin, 4500 + attempt * 1500, nextAttempt, epoch);
+            });
     }, delay);
 }
 
@@ -396,7 +455,7 @@ async function runAutoConnect(
         if (opts.syncNow && infra.mutateInfra) {
             await triggerLanSyncAutoNow(plugin);
             if (!runPlan("after-sync").proceed) return;
-            scheduleTunnelRetry(plugin, 4500, 0);
+            scheduleTunnelRetry(plugin, 4500, 0, epoch);
         }
         const statePlan = runPlan("state");
         if (!statePlan.proceed) return;
