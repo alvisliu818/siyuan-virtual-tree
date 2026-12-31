@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.996",
+        title: "侧栏复制连接码防重、异常兜底与销毁静默",
+        body: [
+            "自审问题：侧栏局域网收发面板的复制连接码按钮异步写入剪贴板后无防重与面板存活判断，面板销毁后仍会弹出已复制或连接码提示，外层生成连接码异常也无兜底",
+            "实现：新增 lanTransferCopyCodePlan 与 lanTransferCopyCode0996ForTest；按 copyingCode 防重，复制中提示正在复制连接码且不重复执行，区分复制成功、剪贴板失败回退显示连接码、未开启临时接收无连接码与异常四种结果，仅存活时提示，面板销毁后静默且不重置忙碌",
+            "行为：已有复制成功提示连接码已复制、剪贴板不可用回退显示连接码与未开启提示文案保持，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTransferCopyCode0996ForTest 与对应 Hook（8 项：存活复制成功允许执行提示已复制并重置忙碌、存活剪贴板失败允许执行提示连接码并重置忙碌、存活无连接码允许执行提示开启并重置忙碌、存活异常允许执行只提示错误不提示信息、忙碌时提示稍候且不重复执行、面板销毁后复制成功静默不应用界面、面板销毁后剪贴板失败与无码静默、面板销毁后异常静默且不重置忙碌），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.995",
         title: "侧栏发送临时文件结果门控与销毁静默",
         body: [

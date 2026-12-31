@@ -196,6 +196,39 @@ export function lanTransferSettingSave0988ForTest(): {ok: boolean; checks: Array
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.996 侧栏复制连接码结果计划：面板销毁后静默且不写界面；复制中提示稍候不重复执行不重置忙碌；存活成功提示已复制；无连接码与剪贴板失败提示信息；异常只提示错误；成功结果均重置忙碌。 */
+export function lanTransferCopyCodePlan(disposed: boolean, busy: boolean, outcome: "ok" | "fallback" | "empty" | "error"): {proceed: boolean; applyUi: boolean; showInfo: boolean; showSuccess: boolean; showError: boolean; resetBusy: boolean} {
+    if (disposed === true) return {proceed: false, applyUi: false, showInfo: false, showSuccess: false, showError: false, resetBusy: false};
+    if (busy === true) return {proceed: false, applyUi: false, showInfo: true, showSuccess: false, showError: false, resetBusy: false};
+    if (outcome === "ok") return {proceed: true, applyUi: true, showInfo: false, showSuccess: true, showError: false, resetBusy: true};
+    if (outcome === "fallback" || outcome === "empty") return {proceed: true, applyUi: true, showInfo: true, showSuccess: false, showError: false, resetBusy: true};
+    return {proceed: true, applyUi: true, showInfo: false, showSuccess: false, showError: true, resetBusy: true};
+}
+
+/** 测试用：0.6.996 侧栏复制连接码成功/剪贴板失败/无码/异常/忙碌防重与销毁静默（8 项）。 */
+export function lanTransferCopyCode0996ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const okPlan = lanTransferCopyCodePlan(false, false, "ok");
+    const fallbackPlan = lanTransferCopyCodePlan(false, false, "fallback");
+    const emptyPlan = lanTransferCopyCodePlan(false, false, "empty");
+    const errorPlan = lanTransferCopyCodePlan(false, false, "error");
+    const busyPlan = lanTransferCopyCodePlan(false, true, "ok");
+    const dOk = lanTransferCopyCodePlan(true, false, "ok");
+    const dFallback = lanTransferCopyCodePlan(true, false, "fallback");
+    const dEmpty = lanTransferCopyCodePlan(true, false, "empty");
+    const dError = lanTransferCopyCodePlan(true, false, "error");
+    const checks = [
+        {name: "存活复制成功允许执行提示已复制并重置忙碌", pass: okPlan.proceed === true && okPlan.applyUi === true && okPlan.showSuccess === true && okPlan.showInfo === false && okPlan.showError === false && okPlan.resetBusy === true},
+        {name: "存活剪贴板失败允许执行提示连接码并重置忙碌", pass: fallbackPlan.proceed === true && fallbackPlan.applyUi === true && fallbackPlan.showInfo === true && fallbackPlan.showSuccess === false && fallbackPlan.showError === false && fallbackPlan.resetBusy === true},
+        {name: "存活无连接码允许执行提示开启并重置忙碌", pass: emptyPlan.proceed === true && emptyPlan.applyUi === true && emptyPlan.showInfo === true && emptyPlan.showSuccess === false && emptyPlan.showError === false && emptyPlan.resetBusy === true},
+        {name: "存活异常允许执行只提示错误不提示信息", pass: errorPlan.proceed === true && errorPlan.applyUi === true && errorPlan.showError === true && errorPlan.showInfo === false && errorPlan.showSuccess === false && errorPlan.resetBusy === true},
+        {name: "忙碌时提示稍候且不重复执行", pass: busyPlan.proceed === false && busyPlan.applyUi === false && busyPlan.showInfo === true && busyPlan.showSuccess === false && busyPlan.showError === false},
+        {name: "面板销毁后复制成功静默不应用界面", pass: dOk.proceed === false && dOk.applyUi === false && dOk.showSuccess === false && dOk.showInfo === false && dOk.showError === false && dOk.resetBusy === false},
+        {name: "面板销毁后剪贴板失败与无码静默", pass: dFallback.proceed === false && dFallback.showInfo === false && dFallback.applyUi === false && dEmpty.proceed === false && dEmpty.showInfo === false && dEmpty.applyUi === false},
+        {name: "面板销毁后异常静默且不重置忙碌", pass: dError.proceed === false && dError.showError === false && dError.applyUi === false && dError.resetBusy === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.995 侧栏发送临时文件结果计划：面板销毁后阻止发送且不提示不写界面；忙碌/无路径/无目标仅提示信息不执行；成功与失败结果仅存活应用界面并只弹出对应提示，发送记录落盘不受影响。 */
 export function lanTransferSendPlan(disposed: boolean, phase: "busy" | "noPaths" | "noTarget" | "ok" | "error"): {proceed: boolean; applyUi: boolean; showInfo: boolean; showSuccess: boolean; showError: boolean} {
     if (disposed === true) return {proceed: false, applyUi: false, showInfo: false, showSuccess: false, showError: false};
@@ -937,6 +970,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             const acceptingIds = new Set<string>();
             const openingFolderIds = new Set<string>();
             let pickingPaths = false;
+            let copyingCode = false;
             const addPathsCore = async (paths: string[], skipped = 0): Promise<{added: number; lastErr: string}> => {
                 let added = 0;
                 let lastErr = "";
@@ -1205,18 +1239,41 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                         return;
                     }
                     if (action === "copy-code") {
+                        const gate = lanTransferCopyCodePlan(disposed, copyingCode, "ok");
+                        if (!gate.proceed) {
+                            if (gate.showInfo) showMessage("正在复制连接码，请稍候", 2000, "info");
+                            return;
+                        }
+                        copyingCode = true;
                         void (async () => {
-                            const code = lanTempConnectionString(plugin);
-                            if (!code) {
-                                showMessage("请先开启「允许附近设备发送文件到本机」生成连接码", 3000, "info");
-                                return;
-                            }
+                            let outcome: "ok" | "fallback" | "empty" | "error" = "ok";
+                            let code = "";
+                            let errMsg = "";
                             try {
-                                await navigator.clipboard.writeText(code);
-                                showMessage("连接码已复制", 2500, "info");
-                            } catch {
-                                showMessage(`连接码：${code}`, 5000, "info");
+                                code = lanTempConnectionString(plugin) || "";
+                                if (!code) {
+                                    outcome = "empty";
+                                } else {
+                                    try {
+                                        await navigator.clipboard.writeText(code);
+                                        outcome = "ok";
+                                    } catch {
+                                        outcome = "fallback";
+                                    }
+                                }
+                            } catch (e) {
+                                outcome = "error";
+                                errMsg = (e as Error)?.message || String(e);
+                            } finally {
+                                copyingCode = false;
                             }
+                            const plan = lanTransferCopyCodePlan(disposed, false, outcome);
+                            if (plan.showSuccess) showMessage("连接码已复制", 2500, "info");
+                            else if (plan.showInfo) {
+                                if (outcome === "empty") showMessage("请先开启「允许附近设备发送文件到本机」生成连接码", 3000, "info");
+                                else if (outcome === "fallback") showMessage(`连接码：${code}`, 5000, "info");
+                            }
+                            if (plan.showError) showMessage(`复制连接码失败：${errMsg}`, 4000, "error");
                         })();
                         return;
                     }
