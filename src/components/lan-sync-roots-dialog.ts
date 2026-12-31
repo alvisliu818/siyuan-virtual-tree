@@ -62,6 +62,43 @@ export function lanRootsDialogLifecycle0954ForTest(): {ok: boolean; checks: Arra
     return {ok: checks.every(c => c.pass), checks};
 }
 
+export type LanRootsSaveStage = "after-read" | "validated" | "saved" | "failed";
+
+/** 0.6.1012：共享根保存生命周期计划。逐个读取目录后若弹窗已关闭立即停止校验；校验完成且存活才持久化；保存成功后始终刷新监听，仅存活关闭并提示；失败仅存活恢复按钮并提示。 */
+export function lanRootsSaveLifecyclePlan(alive: boolean, stage: LanRootsSaveStage): {proceed: boolean; persistRoots: boolean; disableButton: boolean; refreshWatchers: boolean; closeAndToast: boolean; restoreButton: boolean; showError: boolean} {
+    const live = alive === true;
+    const base = {proceed: false, persistRoots: false, disableButton: false, refreshWatchers: false, closeAndToast: false, restoreButton: false, showError: false};
+    if (stage === "after-read") return {...base, proceed: live};
+    if (stage === "validated") return {...base, proceed: live, persistRoots: live, disableButton: live};
+    if (stage === "saved") return {...base, refreshWatchers: true, closeAndToast: live};
+    if (stage === "failed") return {...base, restoreButton: live, showError: live};
+    return base;
+}
+
+/** 测试用：0.6.1012 共享根弹窗保存读取后停止、落盘与监听刷新及界面门控（8 项）。 */
+export function lanRootsSaveLifecycle1012ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const readAlive = lanRootsSaveLifecyclePlan(true, "after-read");
+    const readClosed = lanRootsSaveLifecyclePlan(false, "after-read");
+    const validAlive = lanRootsSaveLifecyclePlan(true, "validated");
+    const validClosed = lanRootsSaveLifecyclePlan(false, "validated");
+    const savedAlive = lanRootsSaveLifecyclePlan(true, "saved");
+    const savedClosed = lanRootsSaveLifecyclePlan(false, "saved");
+    const failedAlive = lanRootsSaveLifecyclePlan(true, "failed");
+    const failedClosed = lanRootsSaveLifecyclePlan(false, "failed");
+    const unknown = lanRootsSaveLifecyclePlan(true, "unknown" as LanRootsSaveStage);
+    const checks = [
+        {name: "读取目录完成后弹窗存活允许继续校验", pass: readAlive.proceed === true && readAlive.persistRoots === false && readAlive.disableButton === false && readAlive.refreshWatchers === false && readAlive.closeAndToast === false},
+        {name: "读取目录完成后弹窗关闭立即停止校验", pass: readClosed.proceed === false && readClosed.persistRoots === false && readClosed.disableButton === false && readClosed.refreshWatchers === false && readClosed.closeAndToast === false},
+        {name: "校验完成且存活才持久化并禁用保存按钮", pass: validAlive.proceed === true && validAlive.persistRoots === true && validAlive.disableButton === true && validAlive.refreshWatchers === false && validAlive.closeAndToast === false},
+        {name: "校验完成但弹窗关闭不保存共享根", pass: validClosed.proceed === false && validClosed.persistRoots === false && validClosed.disableButton === false && validClosed.refreshWatchers === false && validClosed.closeAndToast === false},
+        {name: "保存成功后始终刷新共享根监听", pass: savedAlive.refreshWatchers === true && savedClosed.refreshWatchers === true && savedAlive.persistRoots === false && savedClosed.persistRoots === false},
+        {name: "保存成功后仅弹窗存活关闭并提示成功", pass: savedAlive.closeAndToast === true && savedClosed.closeAndToast === false},
+        {name: "保存失败仅弹窗存活恢复按钮并提示错误", pass: failedAlive.restoreButton === true && failedAlive.showError === true && failedClosed.restoreButton === false && failedClosed.showError === false && failedAlive.refreshWatchers === false && failedClosed.refreshWatchers === false},
+        {name: "共享根保存未知阶段一律拒绝", pass: Object.values(unknown).every(v => v === false)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function openLanSyncRootsDialog(plugin: any): Dialog {
     let roots: LanSharedRoot[] = listLanSharedRoots(plugin);
     const tasks = parseLanSyncTasks(plugin?.config?.lanSyncTasks);
@@ -188,23 +225,29 @@ export function openLanSyncRootsDialog(plugin: any): Dialog {
                     if (lanRootsFeedbackAction(alive(), "error").show) showMessage(`目录不可读：${path}（${(e as Error)?.message || e}）`, 4500, "error");
                     return;
                 }
+                const afterRead = lanRootsSaveLifecyclePlan(alive(), "after-read");
+                if (!afterRead.proceed) return;
                 valid.push({
                     id: root.id || newLanSharedRootId(),
                     name: String(root.name || "").trim() || basename(path) || root.id,
                     path,
                 });
             }
-            if (lanRootsUiApplies(alive(), !!dialog.element?.isConnected)) saveBtn.disabled = true;
+            const ready = lanRootsSaveLifecyclePlan(alive(), "validated");
+            if (!ready.persistRoots) return;
+            if (ready.disableButton) saveBtn.disabled = true;
             try {
                 await saveLanSharedRoots(plugin, valid);
-                refreshLanSyncRootWatchers(plugin);
-                if (lanRootsSaveSuccessAction(alive(), !!dialog.element?.isConnected).closeAndToast) {
+                const saved = lanRootsSaveLifecyclePlan(alive(), "saved");
+                if (saved.refreshWatchers) refreshLanSyncRootWatchers(plugin);
+                if (saved.closeAndToast) {
                     dialog.destroy();
                     showMessage(`已保存 ${valid.length} 个独立共享根`, 2500, "info");
                 }
             } catch (e) {
-                if (lanRootsUiApplies(alive(), !!dialog.element?.isConnected)) saveBtn.disabled = false;
-                if (lanRootsFeedbackAction(alive(), "error").show) showMessage(`保存失败：${(e as Error)?.message || e}`, 4000, "error");
+                const failed = lanRootsSaveLifecyclePlan(alive(), "failed");
+                if (failed.restoreButton) saveBtn.disabled = false;
+                if (failed.showError) showMessage(`保存失败：${(e as Error)?.message || e}`, 4000, "error");
             }
         })();
     });
