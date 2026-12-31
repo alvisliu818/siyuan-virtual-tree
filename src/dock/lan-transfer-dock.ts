@@ -196,6 +196,40 @@ export function lanTransferSettingSave0988ForTest(): {ok: boolean; checks: Array
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.992 侧栏选择路径添加结果计划：面板销毁后不允许添加且静默；选择取消不提示；选择失败只提示错误；添加阶段失败提示警告；选择成功且有路径才允许继续添加。 */
+export function lanTransferPickPathsPlan(disposed: boolean, phase: "pick" | "add", failed: boolean, pickedCount: number): {applyUi: boolean; allowAdd: boolean; showError: boolean; showWarning: boolean; resetBusy: boolean} {
+    if (disposed === true) return {applyUi: false, allowAdd: false, showError: false, showWarning: false, resetBusy: false};
+    if (phase === "pick") {
+        if (failed === true) return {applyUi: true, allowAdd: false, showError: true, showWarning: false, resetBusy: true};
+        return {applyUi: true, allowAdd: pickedCount > 0, showError: false, showWarning: false, resetBusy: true};
+    }
+    if (failed === true) return {applyUi: true, allowAdd: false, showError: false, showWarning: true, resetBusy: true};
+    return {applyUi: true, allowAdd: false, showError: false, showWarning: false, resetBusy: true};
+}
+
+/** 测试用：0.6.992 侧栏选择路径取消/失败/添加失败与销毁静默（8 项）。 */
+export function lanTransferPickPaths0992ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const alivePicked = lanTransferPickPathsPlan(false, "pick", false, 2);
+    const aliveCancel = lanTransferPickPathsPlan(false, "pick", false, 0);
+    const pickFail = lanTransferPickPathsPlan(false, "pick", true, 0);
+    const addFail = lanTransferPickPathsPlan(false, "add", true, 1);
+    const disposedPicked = lanTransferPickPathsPlan(true, "pick", false, 2);
+    const disposedFail = lanTransferPickPathsPlan(true, "pick", true, 0);
+    const addOk = lanTransferPickPathsPlan(false, "add", false, 1);
+    const disposedAddFail = lanTransferPickPathsPlan(true, "add", true, 1);
+    const checks = [
+        {name: "存活选择成功且有路径允许添加", pass: alivePicked.applyUi === true && alivePicked.allowAdd === true && alivePicked.showError === false && alivePicked.showWarning === false && alivePicked.resetBusy === true},
+        {name: "存活选择取消不允许添加不提示", pass: aliveCancel.applyUi === true && aliveCancel.allowAdd === false && aliveCancel.showError === false && aliveCancel.showWarning === false && aliveCancel.resetBusy === true},
+        {name: "存活选择失败提示错误不允许添加", pass: pickFail.applyUi === true && pickFail.allowAdd === false && pickFail.showError === true && pickFail.showWarning === false && pickFail.resetBusy === true},
+        {name: "存活添加阶段失败提示警告", pass: addFail.applyUi === true && addFail.allowAdd === false && addFail.showWarning === true && addFail.showError === false && addFail.resetBusy === true},
+        {name: "面板销毁后选择成功不允许添加并静默", pass: disposedPicked.applyUi === false && disposedPicked.allowAdd === false && disposedPicked.showError === false && disposedPicked.showWarning === false},
+        {name: "面板销毁后选择失败静默", pass: disposedFail.applyUi === false && disposedFail.allowAdd === false && disposedFail.showError === false && disposedFail.showWarning === false},
+        {name: "存活添加阶段成功不重复提示且重置忙碌", pass: addOk.applyUi === true && addOk.allowAdd === false && addOk.showError === false && addOk.showWarning === false && addOk.resetBusy === true},
+        {name: "销毁后不应用界面不提示不重置忙碌", pass: disposedAddFail.applyUi === false && disposedAddFail.allowAdd === false && disposedAddFail.showError === false && disposedAddFail.showWarning === false && disposedAddFail.resetBusy === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.991 侧栏移除发送来源结果计划：面板销毁后全部静默；移除阶段失败只提示错误；刷新阶段失败提示警告；成功且确实移除时提示已移除；来源不存在时静默。 */
 export function lanTransferRemoveSourcePlan(disposed: boolean, phase: "remove" | "refresh", failed: boolean, removed: boolean): {applyUi: boolean; showSuccess: boolean; showWarning: boolean; showError: boolean} {
     if (disposed === true) return {applyUi: false, showSuccess: false, showWarning: false, showError: false};
@@ -809,6 +843,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             let addPathsChain: Promise<void> = Promise.resolve();
             let saveDirBusy = false;
             const removingSourceIds = new Set<string>();
+            let pickingPaths = false;
             const addPathsCore = async (paths: string[], skipped = 0): Promise<{added: number; lastErr: string}> => {
                 let added = 0;
                 let lastErr = "";
@@ -960,17 +995,30 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                         void scanAndRender(true);
                         return;
                     }
-                    if (action === "add-files") {
+                    if (action === "add-files" || action === "add-dir") {
+                        if (pickingPaths) {
+                            showMessage("正在选择文件或文件夹，请稍候", 2000, "info");
+                            return;
+                        }
+                        pickingPaths = true;
+                        const kind: "file" | "dir" = action === "add-files" ? "file" : "dir";
                         void (async () => {
-                            const picked = await pickNativePaths("file");
-                            if (picked.length) await addPaths(picked);
-                        })();
-                        return;
-                    }
-                    if (action === "add-dir") {
-                        void (async () => {
-                            const picked = await pickNativePaths("dir");
-                            if (picked.length) await addPaths(picked);
+                            let picked: string[] = [];
+                            let phase: "pick" | "add" = "pick";
+                            try {
+                                picked = await pickNativePaths(kind);
+                                const pickPlan = lanTransferPickPathsPlan(disposed, "pick", false, picked.length);
+                                if (!pickPlan.applyUi || !pickPlan.allowAdd) return;
+                                phase = "add";
+                                await addPaths(picked);
+                                lanTransferPickPathsPlan(disposed, "add", false, picked.length);
+                            } catch (e) {
+                                const plan = lanTransferPickPathsPlan(disposed, phase, true, picked.length);
+                                if (plan.showError) showMessage(`选择路径失败：${(e as Error)?.message || e}`, 4000, "error");
+                                else if (plan.showWarning) showMessage(`添加所选路径失败：${(e as Error)?.message || e}`, 4000, "error");
+                            } finally {
+                                pickingPaths = false;
+                            }
                         })();
                         return;
                     }

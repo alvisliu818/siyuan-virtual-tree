@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.992",
+        title: "侧栏选择路径防重、降级异常兜底与销毁静默",
+        body: [
+            "自审问题：侧栏局域网收发面板的添加文件与添加文件夹入口异步选择原生路径时无防重、无异常捕获，通用文件选择对话框降级抛出会成为未处理拒绝，选择器返回前面板销毁后仍会继续添加来源并修改状态",
+            "实现：新增 lanTransferPickPathsPlan 与 lanTransferPickPaths0992ForTest；add-files 与 add-dir 共用 pickingPaths 防重，选择阶段异常仅存活提示选择失败错误，添加阶段异常仅存活提示添加失败警告，取消选择不提示，面板销毁后不允许继续添加并静默，添加成功提示继续由 addPaths 统一给出不重复提示",
+            "行为：正常选择文件或文件夹后添加、防重提示正在选择、取消不添加与既有拖拽和手动路径添加行为保持，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanTransferPickPaths0992ForTest 与对应 Hook（8 项：存活选择成功且有路径允许添加、存活选择取消不允许添加不提示、存活选择失败提示错误不允许添加、存活添加阶段失败提示警告、面板销毁后选择成功不允许添加并静默、面板销毁后选择失败静默、存活添加阶段成功不重复提示且重置忙碌、销毁后不应用界面不提示不重置忙碌），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.991",
         title: "侧栏移除发送来源防重、保存失败回滚与销毁静默",
         body: [
