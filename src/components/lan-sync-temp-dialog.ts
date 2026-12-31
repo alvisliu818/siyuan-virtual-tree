@@ -1415,6 +1415,68 @@ export function lanTempMessageDeferred1011ForTest(): {ok: boolean; checks: Array
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.1033：主临时传送弹窗「扫描互传设备」按钮异步生命周期计划。
+ * 弹窗关闭后扫描启动、结果刷新/提示、失败提示与收尾恢复按钮全部静默；切换页签或中止/取消时只保留收尾恢复按钮。 */
+export type LanTempScanLsStage = "start" | "result" | "error" | "finish";
+export interface LanTempScanLsPlan {
+    proceed: boolean;
+    renderPeers: boolean;
+    showResult: boolean;
+    showError: boolean;
+    resetButton: boolean;
+}
+export function lanTempScanLsLifecyclePlan(closed: boolean, stage: LanTempScanLsStage, opts?: {activeTabSend?: boolean; aborted?: boolean; canceled?: boolean}): LanTempScanLsPlan {
+    const empty: LanTempScanLsPlan = {proceed: false, renderPeers: false, showResult: false, showError: false, resetButton: false};
+    const live = closed !== true;
+    if (stage === "start") return {...empty, proceed: live};
+    if (!live) return empty;
+    const onSendTab = opts?.activeTabSend !== false;
+    const aborted = opts?.aborted === true;
+    const canceled = opts?.canceled === true;
+    if (stage === "result") {
+        const ok = onSendTab && !aborted && !canceled;
+        return {proceed: ok, renderPeers: ok, showResult: ok, showError: false, resetButton: false};
+    }
+    if (stage === "error") {
+        return {proceed: false, renderPeers: false, showResult: false, showError: onSendTab && !aborted, resetButton: false};
+    }
+    if (stage === "finish") {
+        return {proceed: true, renderPeers: false, showResult: false, showError: false, resetButton: true};
+    }
+    return empty;
+}
+
+/** 测试用：0.6.1033 主临时传送弹窗扫描互传设备关闭/切页/取消/中止后门控（8 项）。 */
+export function lanTempScanLsLifecycle1033ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const aliveStart = lanTempScanLsLifecyclePlan(false, "start");
+    const closedStart = lanTempScanLsLifecyclePlan(true, "start");
+    const aliveResult = lanTempScanLsLifecyclePlan(false, "result", {activeTabSend: true, aborted: false, canceled: false});
+    const otherTabResult = lanTempScanLsLifecyclePlan(false, "result", {activeTabSend: false});
+    const abortedResult = lanTempScanLsLifecyclePlan(false, "result", {activeTabSend: true, aborted: true});
+    const canceledResult = lanTempScanLsLifecyclePlan(false, "result", {activeTabSend: true, canceled: true});
+    const closedResult = lanTempScanLsLifecyclePlan(true, "result", {activeTabSend: true});
+    const aliveError = lanTempScanLsLifecyclePlan(false, "error", {activeTabSend: true, aborted: false});
+    const otherTabError = lanTempScanLsLifecyclePlan(false, "error", {activeTabSend: false});
+    const abortedError = lanTempScanLsLifecyclePlan(false, "error", {activeTabSend: true, aborted: true});
+    const closedError = lanTempScanLsLifecyclePlan(true, "error", {activeTabSend: true});
+    const aliveFinish = lanTempScanLsLifecyclePlan(false, "finish", {activeTabSend: false, aborted: true, canceled: true});
+    const closedFinish = lanTempScanLsLifecyclePlan(true, "finish");
+    const unknownAlive = lanTempScanLsLifecyclePlan(false, "unknown" as LanTempScanLsStage);
+    const unknownClosed = lanTempScanLsLifecyclePlan(true, "unknown" as LanTempScanLsStage);
+    const quiet = (p: LanTempScanLsPlan): boolean => p.renderPeers === false && p.showResult === false && p.showError === false && p.resetButton === false;
+    const checks = [
+        {name: "弹窗存活时扫描互传设备按钮允许启动扫描", pass: aliveStart.proceed === true && quiet(aliveStart)},
+        {name: "弹窗关闭后扫描启动被拒绝且不写界面", pass: closedStart.proceed === false && quiet(closedStart)},
+        {name: "已在发送页且未取消时扫描结果允许刷新并提示", pass: aliveResult.proceed === true && aliveResult.renderPeers === true && aliveResult.showResult === true && aliveResult.showError === false && aliveResult.resetButton === false},
+        {name: "切换页签、扫描已取消或中止时不写结果", pass: [otherTabResult, abortedResult, canceledResult].every(p => p.proceed === false && quiet(p))},
+        {name: "弹窗关闭后扫描结果一律不写界面不提示", pass: closedResult.proceed === false && quiet(closedResult)},
+        {name: "扫描失败仅弹窗存活且在发送页且未中止时提示", pass: aliveError.showError === true && aliveError.proceed === false && aliveError.renderPeers === false && aliveError.showResult === false && aliveError.resetButton === false && otherTabError.showError === false && abortedError.showError === false && closedError.showError === false},
+        {name: "扫描收尾仅弹窗存活时恢复扫描按钮", pass: aliveFinish.proceed === true && aliveFinish.resetButton === true && aliveFinish.renderPeers === false && aliveFinish.showResult === false && aliveFinish.showError === false && closedFinish.proceed === false && closedFinish.resetButton === false},
+        {name: "扫描互传设备未知阶段一律拒绝", pass: [unknownAlive, unknownClosed].every(p => p.proceed === false && quiet(p))},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.976 主临时传送弹窗开关设置保存门控：已关闭或该开关保存进行中时拒绝重复保存并恢复控件。 */
 export function lanTempMainToggleSaveDecision(closed: boolean, busy: boolean): {allowed: boolean; resetControl: boolean} {
     const allowed = closed !== true && busy !== true;
@@ -4345,13 +4407,21 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const scanLsBtn = q<HTMLButtonElement>("#syfe-lantemp-scan-ls");
     scanLsBtn.addEventListener("click", async () => {
         if (scanLsBtn.disabled) return;
+        const startPlan = lanTempScanLsLifecyclePlan(closed, "start");
+        if (!startPlan.proceed) return;
         const handle = scanSlot.begin();
         scanLsBtn.disabled = true;
         scanLsBtn.textContent = "扫描中…";
         try {
             const res = await startLanLocalSendStagedScan({plugin: plugin as any, signal: handle.signal});
-            if (closed || activeTab !== "send" || handle.signal.aborted || res?.canceled) return;
-            renderPeers(true);
+            const resultPlan = lanTempScanLsLifecyclePlan(closed, "result", {
+                activeTabSend: activeTab === "send",
+                aborted: handle.signal.aborted,
+                canceled: res?.canceled === true,
+            });
+            if (!resultPlan.proceed) return;
+            if (resultPlan.renderPeers) renderPeers(true);
+            if (!resultPlan.showResult) return;
             if (res.found > 0) {
                 if (res.escalated) showMessage(`发现 ${res.found} 台局域网互传设备`, 3000, "info");
                 else showMessage(`快速发现已确认 ${res.found} 台局域网互传设备（已跳过 /24 子网扫描）`, 3000, "info");
@@ -4361,9 +4431,15 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 showMessage(`已探测 ${res.scannedInterfaces.length || res.interfaces.length} 个网卡的 /24 子网，未发现局域网互传设备`, 3500, "info");
             } else showMessage("未检测到可扫描的 IPv4 网卡，请检查网络接口白名单/黑名单", 3500, "info");
         } catch (e) {
-            if (!closed && activeTab === "send" && !handle.signal.aborted) showMessage(`扫描失败：${(e as Error)?.message || e}`, 4000, "error");
+            const errorPlan = lanTempScanLsLifecyclePlan(closed, "error", {
+                activeTabSend: activeTab === "send",
+                aborted: handle.signal.aborted,
+            });
+            if (errorPlan.showError) showMessage(`扫描失败：${(e as Error)?.message || e}`, 4000, "error");
         } finally {
-            if (scanSlot.finish(handle)) {
+            const stillCurrent = scanSlot.finish(handle);
+            const finishPlan = lanTempScanLsLifecyclePlan(closed, "finish");
+            if (stillCurrent && finishPlan.resetButton) {
                 scanLsBtn.disabled = false;
                 scanLsBtn.textContent = "扫描互传设备";
             }
