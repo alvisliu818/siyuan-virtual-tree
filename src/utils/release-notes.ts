@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1040",
+        title: "局域网自动连接在途异步停止重启代际门控",
+        body: [
+            "自审问题：局域网自动连接的 runAutoConnect 与 ensureServer 含有刷新地址、服务端探测/启动、触发同步等多段 await，停止或重启自动连接时只清定时器并把 running 置回 false，旧代在途异步返回后仍可能继续启动发现/隧道/实时监听、触发同步、写入连接或错误状态，甚至复位新代已置位的 running 标记并消费新代排队原因",
+            "实现：新增 lanAutoConnectRunPlan 与 lanAutoConnectRun1040ForTest；stopLanSyncAutoConnect 递增运行代际，runAutoConnect 在启动、刷新地址后、服务端探测/启动后、基础设施动作、同步触发返回、状态写入、异常与 finally 收尾统一按当前插件存活且代际匹配门控，ensureServer 增加代际守卫并在探测与启动前后检查，旧代收尾不得复位新代运行标记",
+            "行为：自动连接启用的正常路径保持原有刷新任务地址、探测/启动服务端、发现广播、隧道重连、实时监听、手动/网络变化同步与状态事件记录；停止、关闭开关或重启自动连接后旧代在途异步在下一个检查点立即中止，不再执行基础设施动作或写状态，仅记录异常日志，且只有在途运行仍属于当前代时才复位 running 并处理排队原因；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanAutoConnectRun1040ForTest 与对应 Hook（8 项：存活同代允许启动写状态、停止或代际失效拒绝启动、刷新地址与服务端探测后失效中止、基础设施动作仅当前代执行、同步返回后仅当前代调度收尾、状态写入仅当前存活代、异常始终记录仅当前代写错误状态、收尾仅当前代复位运行标记且未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1039",
         title: "忽略删除弹窗强制同步关闭后循环与界面门控",
         body: [

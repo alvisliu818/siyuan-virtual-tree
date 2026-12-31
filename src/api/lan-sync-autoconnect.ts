@@ -66,6 +66,67 @@ let state: AutoConnectState = {
     network: [],
 };
 let testNetworkOverride: string[] | null = null;
+/** 0.6.1040：自动连接运行代际。停止/重启自动连接时递增，旧代在途异步返回后不得再变更状态、启动基础设施或复位新代运行标记。 */
+let lifecycleEpoch = 0;
+
+export type LanAutoConnectRunPhase = "begin" | "after-refresh" | "after-server" | "infra" | "after-sync" | "state" | "error" | "finally";
+export interface LanAutoConnectRunPlan {
+    proceed: boolean;
+    applyState: boolean;
+    mutateInfra: boolean;
+    resetRunning: boolean;
+    schedulePending: boolean;
+    logError: boolean;
+}
+export function lanAutoConnectRunPlan(alive: boolean, current: boolean, phase: LanAutoConnectRunPhase): LanAutoConnectRunPlan {
+    const off: LanAutoConnectRunPlan = {proceed: false, applyState: false, mutateInfra: false, resetRunning: false, schedulePending: false, logError: false};
+    const known: LanAutoConnectRunPhase[] = ["begin", "after-refresh", "after-server", "infra", "after-sync", "state", "error", "finally"];
+    if (!known.includes(phase)) return off;
+    const active = alive === true && current === true;
+    if (phase === "error") return {proceed: active, applyState: active, mutateInfra: false, resetRunning: false, schedulePending: false, logError: true};
+    if (phase === "finally") return {proceed: true, applyState: false, mutateInfra: false, resetRunning: current === true, schedulePending: active, logError: false};
+    if (!active) return off;
+    if (phase === "begin") return {proceed: true, applyState: true, mutateInfra: false, resetRunning: false, schedulePending: false, logError: false};
+    if (phase === "infra") return {proceed: true, applyState: false, mutateInfra: true, resetRunning: false, schedulePending: false, logError: false};
+    if (phase === "state") return {proceed: true, applyState: true, mutateInfra: false, resetRunning: false, schedulePending: false, logError: false};
+    return {proceed: true, applyState: false, mutateInfra: false, resetRunning: false, schedulePending: false, logError: false};
+}
+
+/** 测试用：0.6.1040 局域网自动连接在途异步在停止/重启后的代际生命周期门控（8 项）。 */
+export function lanAutoConnectRun1040ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const beginLive = lanAutoConnectRunPlan(true, true, "begin");
+    const beginStale = lanAutoConnectRunPlan(true, false, "begin");
+    const beginDead = lanAutoConnectRunPlan(false, false, "begin");
+    const refreshStale = lanAutoConnectRunPlan(true, false, "after-refresh");
+    const serverStale = lanAutoConnectRunPlan(true, false, "after-server");
+    const infraLive = lanAutoConnectRunPlan(true, true, "infra");
+    const infraStale = lanAutoConnectRunPlan(true, false, "infra");
+    const syncLive = lanAutoConnectRunPlan(true, true, "after-sync");
+    const syncStale = lanAutoConnectRunPlan(true, false, "after-sync");
+    const stateLive = lanAutoConnectRunPlan(true, true, "state");
+    const stateStale = lanAutoConnectRunPlan(true, false, "state");
+    const stateDead = lanAutoConnectRunPlan(false, false, "state");
+    const errStale = lanAutoConnectRunPlan(true, false, "error");
+    const errLive = lanAutoConnectRunPlan(true, true, "error");
+    const errDead = lanAutoConnectRunPlan(false, false, "error");
+    const finLive = lanAutoConnectRunPlan(true, true, "finally");
+    const finDisabled = lanAutoConnectRunPlan(false, true, "finally");
+    const finStale = lanAutoConnectRunPlan(true, false, "finally");
+    const unknownLive = lanAutoConnectRunPlan(true, true, "unknown" as LanAutoConnectRunPhase);
+    const unknownDead = lanAutoConnectRunPlan(false, false, "unknown" as LanAutoConnectRunPhase);
+    const off = (p: LanAutoConnectRunPlan): boolean => p.proceed === false && p.applyState === false && p.mutateInfra === false && p.resetRunning === false && p.schedulePending === false && p.logError === false;
+    const checks = [
+        {name: "自动连接存活且同代时允许启动并写入连接状态", pass: beginLive.proceed === true && beginLive.applyState === true && beginLive.mutateInfra === false && beginLive.logError === false},
+        {name: "自动连接已停止或代际失效时启动门控拒绝且不写状态", pass: off(beginStale) && off(beginDead)},
+        {name: "自动连接在刷新地址或服务端探测后代际失效立即中止后续操作", pass: refreshStale.proceed === false && refreshStale.applyState === false && serverStale.proceed === false && serverStale.applyState === false},
+        {name: "服务端就绪后仅当前存活代允许执行发现、隧道与实时监听基础设施动作", pass: infraLive.proceed === true && infraLive.mutateInfra === true && infraStale.proceed === false && infraStale.mutateInfra === false},
+        {name: "自动连接同步触发返回后仅当前存活代继续重试调度与状态收尾", pass: syncLive.proceed === true && syncLive.mutateInfra === false && off(syncStale)},
+        {name: "自动连接连接状态写入仅属于当前存活代际", pass: stateLive.proceed === true && stateLive.applyState === true && off(stateStale) && off(stateDead)},
+        {name: "自动连接异常始终记录日志但仅当前存活代写入错误状态", pass: errStale.logError === true && errStale.applyState === false && errLive.logError === true && errLive.applyState === true && errDead.logError === true && errDead.applyState === false},
+        {name: "自动连接收尾仅当前代复位运行标记并处理排队原因，未知阶段一律拒绝", pass: finLive.proceed === true && finLive.resetRunning === true && finLive.schedulePending === true && finDisabled.resetRunning === true && finDisabled.schedulePending === false && finStale.resetRunning === false && finStale.schedulePending === false && off(unknownLive) && off(unknownDead)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
 
 /** 测试/诊断:模拟本机网卡 IPv4 列表;传 null 恢复真实网卡。 */
 export function setLanSyncAutoConnectNetworkForTest(ips: string[] | null): void {
@@ -151,7 +212,8 @@ function requestNetworkConnect(plugin: PluginWithConfig, reason: string): void {
     void runAutoConnect(plugin, reason, {networkChange: !fromVisibility, syncNow: !fromVisibility});
 }
 
-async function ensureServer(plugin: PluginWithConfig, opts: {forceProbe?: boolean} = {}): Promise<void> {
+async function ensureServer(plugin: PluginWithConfig, opts: {forceProbe?: boolean} = {}, guard?: () => boolean): Promise<void> {
+    if (guard && !guard()) return;
     if (isMobileFrontend()) return;
     const wantServer = plugin.config?.lanSyncEnabled === true || plugin.config?.lanTempReceiveEnabled === true;
     if (!wantServer) return;
@@ -161,6 +223,7 @@ async function ensureServer(plugin: PluginWithConfig, opts: {forceProbe?: boolea
     if (isLanSyncServerRunning()) {
         if (serverStarting || serverProbeInFlight) return;
         if (!opts.forceProbe && now - lastServerProbeAt < 30000) return;
+        if (guard && !guard()) return;
         serverProbeInFlight = true;
         lastServerProbeAt = now;
         let alive = false;
@@ -171,6 +234,7 @@ async function ensureServer(plugin: PluginWithConfig, opts: {forceProbe?: boolea
         } finally {
             serverProbeInFlight = false;
         }
+        if (guard && !guard()) return;
         lastServerProbeResult = alive ? "ok" : "failed";
         if (alive) return;
         if (now - lastServerRecoverAt < 5000) return;
@@ -186,16 +250,19 @@ async function ensureServer(plugin: PluginWithConfig, opts: {forceProbe?: boolea
         try { stopLanSyncServer(); } catch { /* 忽略 */ }
         lastServerAttemptAt = 0;
     }
+    if (guard && !guard()) return;
     if (isLanSyncServerRunning() || serverStarting) return;
     if (!opts.forceProbe && now - lastServerAttemptAt < 15000) return;
     lastServerAttemptAt = now;
     serverStarting = true;
     try {
         await startLanSyncServer(plugin);
+        if (guard && !guard()) return;
         state.error = "";
         lastServerProbeAt = Date.now();
         lastServerProbeResult = "ok";
     } catch (e) {
+        if (guard && !guard()) return;
         const msg = String((e as Error)?.message || e);
         state.error = msg;
         state.status = "error";
@@ -244,16 +311,26 @@ async function runAutoConnect(
         pendingReason = reason;
         return;
     }
+    const epoch = lifecycleEpoch;
+    const runPlan = (phase: LanAutoConnectRunPhase): LanAutoConnectRunPlan => lanAutoConnectRunPlan(
+        pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin),
+        lifecycleEpoch === epoch,
+        phase,
+    );
+    const beginPlan = runPlan("begin");
+    if (!beginPlan.proceed) return;
     running = true;
     const isNetworkEvent = opts.networkChange === true || reason === "online" || reason === "network-change";
-    state = {
-        ...state,
-        enabled: true,
-        status: "connecting",
-        reason,
-        lastAt: Date.now(),
-        error: "",
-    };
+    if (beginPlan.applyState) {
+        state = {
+            ...state,
+            enabled: true,
+            status: "connecting",
+            reason,
+            lastAt: Date.now(),
+            error: "",
+        };
+    }
     if (isNetworkEvent) resetLanAutoSwitchThrottle();
     try {
         const network = readNetwork();
@@ -266,8 +343,12 @@ async function runAutoConnect(
         } catch (e) {
             console.warn("[siyuan-virtual-tree] 自动连接局域网同步:刷新任务地址失败:", e);
         }
-        await ensureServer(plugin, {forceProbe: reason === "visibility" || reason === "manual"});
-        if (!isMobileFrontend()) {
+        if (!runPlan("after-refresh").proceed) return;
+        await ensureServer(plugin, {forceProbe: reason === "visibility" || reason === "manual"}, () => runPlan("after-server").proceed);
+        if (!runPlan("after-server").proceed) return;
+        const infra = runPlan("infra");
+        if (!infra.proceed) return;
+        if (!isMobileFrontend() && infra.mutateInfra) {
             try {
                 // 参考 LocalSend 63efbe6b：回到前台时组播/广播 socket 可能已被系统静默回收，直接重新绑定发现服务。
                 if (reason === "visibility") restartLanDiscovery(plugin);
@@ -279,7 +360,7 @@ async function runAutoConnect(
         const store = parseLanLinks(plugin.config?.lanLinks);
         const agentCfg = effectiveAgentConfig(plugin.config, store);
         const wantAgent = !!localAgentLink(store) || agentCfg.enabled;
-        if (wantAgent) {
+        if (wantAgent && infra.mutateInfra) {
             const agentNow = lanSyncAgentStatus().state;
             const forceReconnect = isNetworkEvent || reason === "manual"
                 || (reason === "visibility" && isMobileFrontend())
@@ -305,36 +386,45 @@ async function runAutoConnect(
                 }
             }, isNetworkEvent || reason === "manual" ? 300 : 1800);
         }
-        if (isNetworkEvent) {
+        if (isNetworkEvent && infra.mutateInfra) {
             try {
                 startLanSyncLiveSync(plugin);
             } catch (e) {
                 console.warn("[siyuan-virtual-tree] 自动连接局域网同步:重启实时监听失败:", e);
             }
         }
-        if (opts.syncNow) {
+        if (opts.syncNow && infra.mutateInfra) {
             await triggerLanSyncAutoNow(plugin);
+            if (!runPlan("after-sync").proceed) return;
             scheduleTunnelRetry(plugin, 4500, 0);
         }
-        if (isNetworkEvent) {
-            recordLanSyncEvent({
-                source: "client",
-                kind: "ws",
-                message: `检测到网络变化，已自动连接局域网同步${network.length ? `（${network.join("、")}）` : ""}`,
-                detail: reason,
-            });
+        const statePlan = runPlan("state");
+        if (!statePlan.proceed) return;
+        if (statePlan.applyState) {
+            if (isNetworkEvent) {
+                recordLanSyncEvent({
+                    source: "client",
+                    kind: "ws",
+                    message: `检测到网络变化，已自动连接局域网同步${network.length ? `（${network.join("、")}）` : ""}`,
+                    detail: reason,
+                });
+            }
+            const serverUp = !isMobileFrontend() && isLanSyncServerRunning();
+            const agentUp = wantAgent && lanSyncAgentStatus().state === "connected";
+            state.status = serverUp || agentUp ? "connected" : "idle";
         }
-        const serverUp = !isMobileFrontend() && isLanSyncServerRunning();
-        const agentUp = wantAgent && lanSyncAgentStatus().state === "connected";
-        state.status = serverUp || agentUp ? "connected" : "idle";
     } catch (e) {
+        const errPlan = runPlan("error");
         const msg = String((e as Error)?.message || e);
-        state.status = "error";
-        state.error = msg;
-        console.warn("[siyuan-virtual-tree] 自动连接局域网同步失败:", e);
+        if (errPlan.logError) console.warn("[siyuan-virtual-tree] 自动连接局域网同步失败:", e);
+        if (errPlan.applyState) {
+            state.status = "error";
+            state.error = msg;
+        }
     } finally {
-        running = false;
-        if (pendingReason) {
+        const finPlan = runPlan("finally");
+        if (finPlan.resetRunning) running = false;
+        if (finPlan.schedulePending && pendingReason) {
             const next = pendingReason;
             pendingReason = "";
             void runAutoConnect(plugin, next, {
@@ -416,6 +506,7 @@ export function startLanSyncAutoConnect(plugin: PluginWithConfig): void {
 }
 
 export function stopLanSyncAutoConnect(): void {
+    lifecycleEpoch++;
     clearTimers();
     unbindEvents();
     pluginRef = null;
