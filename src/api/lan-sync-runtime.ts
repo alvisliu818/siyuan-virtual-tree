@@ -1966,26 +1966,37 @@ export function getLanSyncForceMode(plugin?: PluginWithConfig | any): LanSyncFor
 
 export async function setLanSyncForceMode(plugin: PluginWithConfig, mode: LanSyncForceMode | string): Promise<LanSyncForceMode> {
     const next: LanSyncForceMode = mode === "force-start" || mode === "force-stop" ? mode : "";
+    const prev = plugin.config?.lanSyncForceMode;
     plugin.config.lanSyncForceMode = next;
     const {saveConfig} = await import("../utils/config");
-    await saveConfig(plugin, plugin.config);
+    try {
+        await saveConfig(plugin, plugin.config);
+    } catch (e) {
+        // 0.6.987：保存失败时回滚内存模式，避免配置与磁盘不一致；保存成功后不再抛错影响已保存状态。
+        plugin.config.lanSyncForceMode = prev;
+        throw e;
+    }
     try {
         window.dispatchEvent(new CustomEvent(LAN_SYNC_STATE_EVENT, {detail: {taskId: "", forceMode: next}}));
     } catch { /* 忽略 */ }
     if (next === "force-start") {
         // 强制启动：立刻按忽略运行条件的方式尝试一轮自动/实时同步
-        void triggerLanSyncAutoNow(plugin, {forceLive: true});
+        void triggerLanSyncAutoNow(plugin, {forceLive: true}).catch(() => undefined);
     } else if (next === "force-stop") {
-        for (const task of parseLanSyncTasks(plugin.config?.lanSyncTasks)) {
-            markLanConditionSkip(task.id, "已强制停止自动同步（全局强制停止）");
-        }
-    } else {
-        for (const task of parseLanSyncTasks(plugin.config?.lanSyncTasks)) {
-            if (autoConditionSkips.get(task.id) === "已强制停止自动同步（全局强制停止）") {
-                autoConditionSkips.delete(task.id);
-                autoConditionAllows.delete(task.id);
+        try {
+            for (const task of parseLanSyncTasks(plugin.config?.lanSyncTasks)) {
+                markLanConditionSkip(task.id, "已强制停止自动同步（全局强制停止）");
             }
-        }
+        } catch { /* 保存已成功，后续标记失败不影响模式 */ }
+    } else {
+        try {
+            for (const task of parseLanSyncTasks(plugin.config?.lanSyncTasks)) {
+                if (autoConditionSkips.get(task.id) === "已强制停止自动同步（全局强制停止）") {
+                    autoConditionSkips.delete(task.id);
+                    autoConditionAllows.delete(task.id);
+                }
+            }
+        } catch { /* 保存已成功，后续清理失败不影响模式 */ }
     }
     return next;
 }

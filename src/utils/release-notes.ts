@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.987",
+        title: "同步任务自动同步模式切换防重、失败回滚与关闭静默",
+        body: [
+            "自审问题：同步任务主弹窗的自动同步模式下拉框使用 void setLanSyncForceMode(...).then(...) 且无 catch，保存失败会产生未处理 Promise 拒绝、下拉不回滚也无错误提示；快速切换可能并发；底层 setLanSyncForceMode 在保存失败时未回滚内存模式，保存后触发同步的 Promise 拒绝也未隔离",
+            "实现：新增 lanSyncForceModePlan 与 lanSyncForceMode0987ForTest；下拉切换期间禁用控件并防重，成功按返回值应用并提示，失败恢复为当前已提交模式并提示错误，关闭后静默且不重置忙碌；setLanSyncForceMode 保存失败回滚内存模式，保存后的自动同步触发增加 catch 隔离，停止/恢复条件标记异常不影响已保存模式",
+            "行为：强制启动、强制停止与恢复按任务条件三种文案和触发逻辑保持既有语义，复核 Syncthing 本地 3875bc416、Syncthing Android 581a252fd、LocalSend c9c3e3fc0 均无新增可迁移提交",
+            "测试与范围：新增 lanSyncForceMode0987ForTest 与对应 Hook（8 项：存活空闲允许切换并禁用下拉、切换进行中拒绝重复切换、弹窗关闭后拒绝切换、存活成功应用界面并提示成功、存活成功重置忙碌并恢复下拉、存活失败应用界面并提示错误且恢复下拉、关闭后成功不应用界面不提示不重置忙碌、关闭后失败不应用界面不提示不重置忙碌），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.986",
         title: "临时接收开关保存前失败回滚、保存后失败保留已保存值",
         body: [

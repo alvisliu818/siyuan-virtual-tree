@@ -1970,15 +1970,38 @@ export function openLanSyncDialog(plugin: any): Dialog {
             : `已填入 ${peer.name},但对端还没有共享任务:请先在对端建一个同步任务`;
     });
 
-    q("#syfe-ls-force-mode").addEventListener("change", (e: Event) => {
-        const select = e.target as HTMLSelectElement;
-        void setLanSyncForceMode(plugin as any, select.value).then(mode => {
-            if (!lanSyncMainUiApplies(mainClosed)) return;
-            select.value = mode;
-            showMessage(mode === "force-start" ? "已全局强制启动自动同步（忽略运行条件；手动同步不受影响）"
-                : mode === "force-stop" ? "已全局强制停止自动同步（手动「立即同步」仍可运行）"
-                    : "自动同步恢复按任务条件运行", 3200, "info");
-        });
+    const forceModeSel = q("#syfe-ls-force-mode") as HTMLSelectElement;
+    let forceModeBusy = false;
+    forceModeSel.addEventListener("change", async () => {
+        const prevMode = String(plugin.config?.lanSyncForceMode || "");
+        const gate = lanSyncForceModePlan(mainClosed, forceModeBusy, "gate");
+        if (!gate.allow) {
+            if (!mainClosed && !forceModeBusy) forceModeSel.value = prevMode;
+            return;
+        }
+        forceModeBusy = true;
+        if (gate.disableSelect) forceModeSel.disabled = true;
+        try {
+            const mode = await setLanSyncForceMode(plugin as any, forceModeSel.value);
+            const ui = lanSyncForceModePlan(mainClosed, forceModeBusy, "ok");
+            if (!ui.applyUi) return;
+            forceModeSel.value = mode;
+            if (ui.showSuccess) {
+                showMessage(mode === "force-start" ? "已全局强制启动自动同步（忽略运行条件；手动同步不受影响）"
+                    : mode === "force-stop" ? "已全局强制停止自动同步（手动「立即同步」仍可运行）"
+                        : "自动同步恢复按任务条件运行", 3200, "info");
+            }
+        } catch (e) {
+            const ui = lanSyncForceModePlan(mainClosed, forceModeBusy, "error");
+            if (!ui.applyUi) return;
+            forceModeSel.value = String(plugin.config?.lanSyncForceMode || prevMode);
+            if (ui.showError) showMessage(`切换自动同步模式失败：${(e as Error)?.message || e}`, 4500, "error");
+        } finally {
+            if (lanSyncForceModePlan(mainClosed, forceModeBusy, "ok").resetBusy) {
+                forceModeBusy = false;
+                forceModeSel.disabled = false;
+            }
+        }
     });
 
     q("#syfe-ls-new").addEventListener("click", () => {
@@ -2401,6 +2424,39 @@ export function lanSyncMainAsyncFollowup0970ForTest(): {ok: boolean; checks: Arr
 }
 
 /** 0.6.965：历史版本弹窗存活且已挂载时允许异步 UI 写回。 */
+/** 0.6.987 强制同步模式切换计划：关闭或切换中拒绝；存活空闲时禁用下拉；存活成功应用界面并提示成功；存活失败应用界面并提示错误；结果均重置忙碌恢复下拉，关闭后静默。 */
+export function lanSyncForceModePlan(closed: boolean, busy: boolean, stage: "gate" | "ok" | "error"): {allow: boolean; disableSelect: boolean; applyUi: boolean; showSuccess: boolean; showError: boolean; resetBusy: boolean} {
+    if (stage === "gate") {
+        if (closed === true || busy === true) return {allow: false, disableSelect: false, applyUi: false, showSuccess: false, showError: false, resetBusy: false};
+        return {allow: true, disableSelect: true, applyUi: false, showSuccess: false, showError: false, resetBusy: false};
+    }
+    if (closed === true) return {allow: false, disableSelect: false, applyUi: false, showSuccess: false, showError: false, resetBusy: false};
+    if (stage === "ok") return {allow: true, disableSelect: false, applyUi: true, showSuccess: true, showError: false, resetBusy: true};
+    return {allow: true, disableSelect: false, applyUi: true, showSuccess: false, showError: true, resetBusy: true};
+}
+
+/** 测试用：0.6.987 强制同步模式切换防重、成功/失败界面处理与关闭后静默（8 项）。 */
+export function lanSyncForceMode0987ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const gateOk = lanSyncForceModePlan(false, false, "gate");
+    const gateBusy = lanSyncForceModePlan(false, true, "gate");
+    const gateClosed = lanSyncForceModePlan(true, false, "gate");
+    const ok = lanSyncForceModePlan(false, false, "ok");
+    const error = lanSyncForceModePlan(false, false, "error");
+    const okClosed = lanSyncForceModePlan(true, false, "ok");
+    const errorClosed = lanSyncForceModePlan(true, false, "error");
+    const checks = [
+        {name: "存活空闲允许切换并禁用下拉", pass: gateOk.allow === true && gateOk.disableSelect === true && gateOk.applyUi === false && gateOk.resetBusy === false},
+        {name: "切换进行中拒绝重复切换", pass: gateBusy.allow === false && gateBusy.disableSelect === false && gateBusy.applyUi === false && gateBusy.resetBusy === false},
+        {name: "弹窗关闭后拒绝切换", pass: gateClosed.allow === false && gateClosed.disableSelect === false && gateClosed.applyUi === false && gateClosed.showSuccess === false && gateClosed.showError === false},
+        {name: "存活成功应用界面并提示成功", pass: ok.applyUi === true && ok.showSuccess === true && ok.showError === false && ok.resetBusy === true},
+        {name: "存活成功重置忙碌并恢复下拉", pass: ok.resetBusy === true && ok.disableSelect === false},
+        {name: "存活失败应用界面并提示错误且恢复下拉", pass: error.applyUi === true && error.showSuccess === false && error.showError === true && error.resetBusy === true},
+        {name: "关闭后成功不应用界面不提示不重置忙碌", pass: okClosed.applyUi === false && okClosed.showSuccess === false && okClosed.showError === false && okClosed.resetBusy === false},
+        {name: "关闭后失败不应用界面不提示不重置忙碌", pass: errorClosed.applyUi === false && errorClosed.showSuccess === false && errorClosed.showError === false && errorClosed.resetBusy === false},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export function lanVersionsUiApplies(alive: boolean): boolean {
     return alive === true;
 }
