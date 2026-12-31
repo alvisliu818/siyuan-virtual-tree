@@ -196,6 +196,56 @@ export function lanTransferSettingSave0988ForTest(): {ok: boolean; checks: Array
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.990 侧栏保存接收目录结果计划：保存前失败回滚旧值；保存后成功或失败均保留已保存值；仅存活且为最新请求时应用界面与提示；保存前失败仅存活提示错误，保存后失败仅存活且最新时提示警告。 */
+export function lanTransferDirSavePlan(disposed: boolean, phase: "preSave" | "postSave", failed: boolean, latest = true): {rollback: boolean; keepSaved: boolean; applyUi: boolean; showError: boolean; showWarning: boolean; showSuccess: boolean; refreshUi: boolean} {
+    const alive = disposed !== true;
+    if (phase === "preSave") {
+        const rollback = failed === true;
+        return {
+            rollback,
+            keepSaved: !rollback,
+            applyUi: alive,
+            showError: rollback && alive,
+            showWarning: false,
+            showSuccess: false,
+            refreshUi: alive,
+        };
+    }
+    const applyUi = alive && latest !== false;
+    return {
+        rollback: false,
+        keepSaved: true,
+        applyUi,
+        showError: false,
+        showWarning: failed === true && applyUi,
+        showSuccess: failed !== true && applyUi,
+        refreshUi: applyUi,
+    };
+}
+
+/** 测试用：0.6.990 侧栏保存接收目录失败回滚、已保存值保留、过期请求与销毁静默（8 项）。 */
+export function lanTransferDirSave0990ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const preOk = lanTransferDirSavePlan(false, "preSave", false);
+    const preFail = lanTransferDirSavePlan(false, "preSave", true);
+    const postFail = lanTransferDirSavePlan(false, "postSave", true, true);
+    const postOk = lanTransferDirSavePlan(false, "postSave", false, true);
+    const staleOk = lanTransferDirSavePlan(false, "postSave", false, false);
+    const disposedPreFail = lanTransferDirSavePlan(true, "preSave", true);
+    const disposedPostOk = lanTransferDirSavePlan(true, "postSave", false, true);
+    const disposedPostFail = lanTransferDirSavePlan(true, "postSave", true, true);
+    const checks = [
+        {name: "保存前成功保留新值并允许刷新界面", pass: preOk.rollback === false && preOk.keepSaved === true && preOk.applyUi === true && preOk.refreshUi === true && preOk.showError === false},
+        {name: "保存前失败需要回滚旧值", pass: preFail.rollback === true && preFail.keepSaved === false},
+        {name: "保存前失败仅存活提示错误", pass: preFail.applyUi === true && preFail.showError === true && preFail.showWarning === false && preFail.showSuccess === false},
+        {name: "保存后失败不回滚且存活提示警告", pass: postFail.rollback === false && postFail.keepSaved === true && postFail.showWarning === true && postFail.showError === false && postFail.showSuccess === false},
+        {name: "保存后成功且仍是最新请求提示成功", pass: postOk.applyUi === true && postOk.showSuccess === true && postOk.showWarning === false && postOk.refreshUi === true},
+        {name: "保存后成功但已被更新请求取代不提示不刷新", pass: staleOk.applyUi === false && staleOk.showSuccess === false && staleOk.showWarning === false && staleOk.refreshUi === false},
+        {name: "面板销毁后保存前失败仍回滚但静默不刷新", pass: disposedPreFail.rollback === true && disposedPreFail.applyUi === false && disposedPreFail.showError === false && disposedPreFail.refreshUi === false},
+        {name: "面板销毁后保存后成功或失败均静默不刷新", pass: disposedPostOk.applyUi === false && disposedPostOk.showSuccess === false && disposedPostOk.refreshUi === false && disposedPostFail.applyUi === false && disposedPostFail.showWarning === false && disposedPostFail.rollback === false && disposedPostFail.keepSaved === true},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.989 侧栏添加发送来源结果提示计划：面板销毁后静默；有错误只提示失败；无新增提示已在清单；有不可读跳过项合并提示；否则提示已添加。 */
 export function lanTransferAddResultPlan(disposed: boolean, lastErr: string, added: number, skipped: number): {applyUi: boolean; showError: boolean; showAdded: boolean; showSkipped: boolean; showDuplicate: boolean} {
     if (disposed === true) return {applyUi: false, showError: false, showAdded: false, showSkipped: false, showDuplicate: false};
@@ -724,6 +774,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             };
 
             let addPathsChain: Promise<void> = Promise.resolve();
+            let saveDirBusy = false;
             const addPathsCore = async (paths: string[], skipped = 0): Promise<{added: number; lastErr: string}> => {
                 let added = 0;
                 let lastErr = "";
@@ -928,17 +979,44 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                         return;
                     }
                     if (action === "save-dir") {
+                        if (saveDirBusy) return;
+                        const saveDirBtn = actionEl as HTMLButtonElement;
+                        const prevDir = plugin.config.lanTempReceiveDir;
+                        const nextDir = dirInput.value.trim();
+                        let saved = false;
+                        saveDirBusy = true;
+                        saveDirBtn.disabled = true;
                         void (async () => {
-                            plugin.config.lanTempReceiveDir = dirInput.value.trim();
-                            await saveConfig(plugin as any, plugin.config);
-                            receiveDirSeq++;
-                            receiveDirResolvedKey = null;
-                            syncReceiveControls();
                             try {
-                                const savedActual = await resolveLanTempReceiveDirAsync(plugin as any);
-                                if (!disposed) showMessage(`接收目录已保存：${savedActual}`, 3500, "info");
-                            } catch {
-                                if (!disposed) showMessage("接收目录已保存", 3500, "info");
+                                plugin.config.lanTempReceiveDir = nextDir;
+                                await saveConfig(plugin as any, plugin.config);
+                                saved = true;
+                                if (lanTransferDirSavePlan(disposed, "postSave", false, true).refreshUi) {
+                                    receiveDirSeq++;
+                                    const seq = receiveDirSeq;
+                                    receiveDirResolvedKey = null;
+                                    syncReceiveControls();
+                                    let savedActual = "";
+                                    try {
+                                        savedActual = await resolveLanTempReceiveDirAsync(plugin as any);
+                                    } catch { /* 保存已成功，路径解析失败仅退回通用成功提示 */ }
+                                    const ui = lanTransferDirSavePlan(disposed, "postSave", false, seq === receiveDirSeq);
+                                    if (!ui.applyUi) return;
+                                    if (ui.showSuccess) showMessage(savedActual ? `接收目录已保存：${savedActual}` : "接收目录已保存", 3500, "info");
+                                }
+                            } catch (e) {
+                                const plan = lanTransferDirSavePlan(disposed, saved ? "postSave" : "preSave", true);
+                                if (plan.rollback) plugin.config.lanTempReceiveDir = prevDir;
+                                if (plan.showWarning) showMessage(`接收目录已保存，但更新接收面板失败：${(e as Error)?.message || e}`, 5000, "error");
+                                else if (plan.showError) showMessage(`保存接收目录失败：${(e as Error)?.message || e}`, 5000, "error");
+                                if (plan.refreshUi) {
+                                    try { syncReceiveControls(); } catch { /* 忽略 */ }
+                                }
+                            } finally {
+                                if (!disposed) {
+                                    saveDirBusy = false;
+                                    saveDirBtn.disabled = false;
+                                }
                             }
                         })();
                         return;
