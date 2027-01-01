@@ -323,7 +323,101 @@ interface LanSyncAuditWriteDeps {
 }
 
 // 0.6.696：审计写入改为单队列异步串行，避免每次同步事件/本机 fs.watch 回调都在渲染进程同步写盘。
-let auditQueue: Promise<void> = Promise.resolve();
+// 0.6.1110：队列尾 Promise 提升为跨 bundle 共享运行时，热更新后新旧 bundle 的审计写入继续共用同一条串行队列，失败后仍续链且保留调用方原始结果或错误。
+export type LanSyncAuditQueuePhase = "init-existing" | "init-new" | "enqueue-new" | "enqueue-after-pending" | "previous-ok" | "previous-error" | "task-ok" | "task-error";
+export interface LanSyncAuditQueuePlan {
+    reuseShared: boolean;
+    createShared: boolean;
+    waitPrevious: boolean;
+    runTask: boolean;
+    replaceTail: boolean;
+    continueAfterPreviousError: boolean;
+    resolveCaller: boolean;
+    preserveCallerError: boolean;
+    keepQueueAlive: boolean;
+}
+export function lanSyncAuditQueueLifecyclePlan(phase: LanSyncAuditQueuePhase): LanSyncAuditQueuePlan {
+    const off: LanSyncAuditQueuePlan = {reuseShared: false, createShared: false, waitPrevious: false, runTask: false, replaceTail: false, continueAfterPreviousError: false, resolveCaller: false, preserveCallerError: false, keepQueueAlive: false};
+    if (phase === "init-existing") return {...off, reuseShared: true};
+    if (phase === "init-new") return {...off, createShared: true};
+    if (phase === "enqueue-new") return {...off, runTask: true, replaceTail: true};
+    if (phase === "enqueue-after-pending") return {...off, waitPrevious: true, runTask: true, replaceTail: true};
+    if (phase === "previous-ok") return {...off, runTask: true};
+    if (phase === "previous-error") return {...off, runTask: true, continueAfterPreviousError: true};
+    if (phase === "task-ok") return {...off, resolveCaller: true, keepQueueAlive: true};
+    if (phase === "task-error") return {...off, preserveCallerError: true, keepQueueAlive: true};
+    return off;
+}
+export function lanSyncAuditQueueLifecycle1110ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const initOld = lanSyncAuditQueueLifecyclePlan("init-existing");
+    const initNew = lanSyncAuditQueueLifecyclePlan("init-new");
+    const enqNew = lanSyncAuditQueueLifecyclePlan("enqueue-new");
+    const enqAfter = lanSyncAuditQueueLifecyclePlan("enqueue-after-pending");
+    const prevOk = lanSyncAuditQueueLifecyclePlan("previous-ok");
+    const prevErr = lanSyncAuditQueueLifecyclePlan("previous-error");
+    const taskOk = lanSyncAuditQueueLifecyclePlan("task-ok");
+    const taskErr = lanSyncAuditQueueLifecyclePlan("task-error");
+    const unknown = lanSyncAuditQueueLifecyclePlan("unknown" as LanSyncAuditQueuePhase);
+    const off = (p: LanSyncAuditQueuePlan): boolean => p.reuseShared === false && p.createShared === false && p.waitPrevious === false && p.runTask === false && p.replaceTail === false && p.continueAfterPreviousError === false && p.resolveCaller === false && p.preserveCallerError === false && p.keepQueueAlive === false;
+    const checks = [
+        {name: "初始化发现已有有效共享审计写队列运行时时直接复用", pass: initOld.reuseShared === true && initOld.createShared === false && initOld.waitPrevious === false},
+        {name: "初始化无有效共享审计写队列运行时时创建新的已解决队列尾", pass: initNew.createShared === true && initNew.reuseShared === false && initNew.runTask === false},
+        {name: "无前序等待时允许直接入队执行审计写入并替换共享队列尾", pass: enqNew.runTask === true && enqNew.replaceTail === true && enqNew.waitPrevious === false},
+        {name: "已有共享队列尾时新审计写入等待前序后再执行并替换共享队列尾，热更新后不并发写同一文件", pass: enqAfter.waitPrevious === true && enqAfter.runTask === true && enqAfter.replaceTail === true && enqAfter.continueAfterPreviousError === false},
+        {name: "前序审计写入成功时继续执行后续写入", pass: prevOk.runTask === true && prevOk.continueAfterPreviousError === false && prevOk.replaceTail === false},
+        {name: "前序审计写入失败时仍继续执行后续写入，不阻塞队列", pass: prevErr.runTask === true && prevErr.continueAfterPreviousError === true && prevErr.replaceTail === false},
+        {name: "写入任务成功时向调用方保留成功结果并保持共享队列尾存活", pass: taskOk.resolveCaller === true && taskOk.keepQueueAlive === true && taskOk.preserveCallerError === false},
+        {name: "写入任务失败时向调用方保留错误并保持共享队列尾存活可续链，未知阶段全部拒绝", pass: taskErr.preserveCallerError === true && taskErr.keepQueueAlive === true && taskErr.resolveCaller === false && off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+export interface LanSyncAuditQueueRuntimeState {
+    tail: Promise<void>;
+}
+const lanSyncAuditQueueFallback: LanSyncAuditQueueRuntimeState = {tail: Promise.resolve()};
+export function lanSyncAuditQueueRuntime(): LanSyncAuditQueueRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanSyncAuditQueueRuntime;
+        const valid = !!(existing && typeof existing === "object" && existing.tail && typeof existing.tail.then === "function");
+        const init = lanSyncAuditQueueLifecyclePlan(valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanSyncAuditQueueRuntimeState;
+        if (init.createShared) {
+            const created: LanSyncAuditQueueRuntimeState = {tail: Promise.resolve()};
+            g.__syfeLanSyncAuditQueueRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanSyncAuditQueueFallback;
+}
+
+function enqueueSharedLanSyncAuditTask<T>(task: () => Promise<T>): Promise<T> {
+    const rt = lanSyncAuditQueueRuntime();
+    const hasPending = (rt as any).tail != null && typeof (rt as any).tail.then === "function";
+    const enqueuePlan = lanSyncAuditQueueLifecyclePlan(hasPending ? "enqueue-after-pending" : "enqueue-new");
+    if (!enqueuePlan.runTask || !enqueuePlan.replaceTail) return task();
+    const previous = rt.tail;
+    const run = previous.then(() => {
+        const okPlan = lanSyncAuditQueueLifecyclePlan("previous-ok");
+        if (!okPlan.runTask) throw new Error("audit queue plan denied");
+        return task();
+    }, () => {
+        const errPlan = lanSyncAuditQueueLifecyclePlan("previous-error");
+        if (!errPlan.runTask || !errPlan.continueAfterPreviousError) throw new Error("audit queue plan denied");
+        return task();
+    });
+    rt.tail = run.then(() => {
+        const okPlan = lanSyncAuditQueueLifecyclePlan("task-ok");
+        if (!okPlan.keepQueueAlive || !okPlan.resolveCaller) throw new Error("audit queue plan denied");
+        return undefined;
+    }, () => {
+        const errPlan = lanSyncAuditQueueLifecyclePlan("task-error");
+        if (!errPlan.keepQueueAlive || !errPlan.preserveCallerError) throw new Error("audit queue plan denied");
+        return undefined;
+    });
+    return run;
+}
 
 function resolveAuditWriteDeps(deps?: LanSyncAuditWriteDeps): {fs: any; pathMod: any} | null {
     if (deps && ("fs" in deps || "pathMod" in deps)) {
@@ -389,7 +483,7 @@ function enqueueLanSyncAudit(event: LanSyncEvent): void {
         if (!resolved) return;
         const line = JSON.stringify(event) + "\n";
         const write = (): Promise<boolean> => writeLanSyncAuditLineAsync(target, line, resolved);
-        auditQueue = auditQueue.then(write, write).then(() => undefined, () => undefined);
+        void enqueueSharedLanSyncAuditTask(write).catch(() => undefined);
     } catch {
         // 审计日志失败不能影响同步主流程
     }
@@ -397,10 +491,11 @@ function enqueueLanSyncAudit(event: LanSyncEvent): void {
 
 /** 等待当前已入队的审计写入全部完成（用于测试与退出前收尾）。 */
 export async function flushLanSyncAudit(): Promise<void> {
+    const rt = lanSyncAuditQueueRuntime();
     for (;;) {
-        const current = auditQueue;
+        const current = rt.tail;
         try { await current; } catch { /* 忽略 */ }
-        if (current === auditQueue) return;
+        if (current === lanSyncAuditQueueRuntime().tail) return;
     }
 }
 

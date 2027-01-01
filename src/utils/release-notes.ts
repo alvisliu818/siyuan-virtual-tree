@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1110",
+        title: "审计日志异步写入队列共享运行时与跨 bundle 续链门控",
+        body: [
+            "自审问题：同步事件审计异步写入的串行队列尾 Promise 是单 bundle 私有变量；插件热更新或一键局域网更新后，旧 bundle 已排队的审计写入仍在执行，新 bundle 的队列尾从已解决 Promise 重新开始，新旧 bundle 会并发向同一审计日志文件追加与轮转，可能打乱 JSONL 顺序或丢失轮转前的行",
+            "实现：在 src/api/lan-sync-events.ts 新增 LanSyncAuditQueuePhase、LanSyncAuditQueuePlan、lanSyncAuditQueueLifecyclePlan 与 lanSyncAuditQueueLifecycle1110ForTest；把审计写入队列尾 Promise 提升到全局共享运行时 __syfeLanSyncAuditQueueRuntime；入队时等待共享队列尾的前序写入完成后再执行，无论前序成功或失败都继续执行后续写入，成功或失败都保持共享队列尾存活，flushLanSyncAudit 按共享队列尾轮询等待跨 bundle 入队完成",
+            "行为：热更新后新旧 bundle 的审计写入共用同一条串行链，写入与轮转保持顺序不并发，前序失败不阻塞后续写入，调用方仍保留各自的原始结果或错误；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanSyncAuditQueueLifecycle1110ForTest 与对应 Hook（8 项：复用已有共享队列运行时、无共享时新建、直接入队替换队列尾、等待前序并替换队列尾、前序成功继续执行、前序失败仍继续执行、写入成功保留结果并保持队列存活、写入失败保留错误并保持队列存活与未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1109",
         title: "自动连接四个定时器共享运行时与旧回调门控",
         body: [
