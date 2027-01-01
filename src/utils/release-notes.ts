@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1099",
+        title: "设备隧道转发超时连接终止与关闭通知单次门控",
+        body: [
+            "自审问题：设备隧道转发请求超时后仅销毁底层 socket 并把连接 alive 直接置为 false，随后 socket close 触发的 destroy 因 alive 已为 false 直接返回，onClose 不会执行；注册表里的旧 agent 条目要等下一次心跳扫描才删除，同一 agent 上其余挂起转发请求也得不到断开拒绝而只能各自等超时，心跳清理对 alive=false 条目同样无法补触发 onClose",
+            "实现：在 src/api/lan-sync-agent.ts 新增 LanAgentConnCloseTrigger、LanAgentConnClosePlan、lanAgentConnCloseLifecyclePlan 与 lanAgentConnCloseLifecycle1099ForTest；WsServerConn 增加按计划执行的 terminate 超时终止入口，close 与 socket close/error/end 统一经 destroy 按触发来源执行单次清理，已断开连接重复触发直接忽略；转发超时改调 conn.terminate()，同步标记断开、销毁套接字、触发一次 onClose 删除注册表条目并立即拒绝该 agent 其余挂起请求",
+            "行为：设备隧道正常连接、转发、超时后断开重连流程与超时提示保持原样；超时后不再保留僵尸 agent 条目，同一连接上的并发挂起请求立即以断开错误失败，无残留连接心跳时及时停止；底层套接字缓冲区初始化在无 Node Buffer 的渲染环境也安全；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanAgentConnCloseLifecycle1099ForTest 与对应 Hook（8 项：存活连接超时终止计划、套接字 close/error/end 计划、协议关闭计划、已断连重复触发无操作、未知触发拒绝、实际 terminate 同步销毁并通知一次、重复 terminate 与后续事件不重复、实际 close/error/end 各自只通知一次），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1098",
         title: "本机互传身份配置持久化串行与最新配置写回门控",
         body: [

@@ -169,9 +169,95 @@ function wsEncodeFrame(opcode: number, payload: Buffer): Buffer {
 
 type WsMessageHandler = (data: string) => void;
 
+/** 0.6.1099：设备隧道连接终止/关闭通知的单次生命周期计划。存活连接首次 terminate、协议 close、心跳或套接字 close/error/end 只标记断开、销毁套接字并通知 onClose 一次；已断开连接重复触发一律无操作，避免转发超时后遗留注册表条目与挂起请求。 */
+export type LanAgentConnCloseTrigger = "timeout-reset" | "protocol-close" | "socket-close" | "socket-error" | "socket-end";
+export interface LanAgentConnClosePlan {
+    proceed: boolean;
+    markDead: boolean;
+    destroySocket: boolean;
+    notifyClose: boolean;
+}
+export function lanAgentConnCloseLifecyclePlan(alive: boolean, trigger: LanAgentConnCloseTrigger): LanAgentConnClosePlan {
+    const off: LanAgentConnClosePlan = {proceed: false, markDead: false, destroySocket: false, notifyClose: false};
+    const known: LanAgentConnCloseTrigger[] = ["timeout-reset", "protocol-close", "socket-close", "socket-error", "socket-end"];
+    if (!known.includes(trigger)) return off;
+    if (alive !== true) return off;
+    return {proceed: true, markDead: true, destroySocket: true, notifyClose: true};
+}
+
+/** 测试用：0.6.1099 设备隧道连接终止与关闭通知单次门控（8 项）。 */
+export function lanAgentConnCloseLifecycle1099ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const timeoutLive = lanAgentConnCloseLifecyclePlan(true, "timeout-reset");
+    const sockCloseLive = lanAgentConnCloseLifecyclePlan(true, "socket-close");
+    const sockErrorLive = lanAgentConnCloseLifecyclePlan(true, "socket-error");
+    const sockEndLive = lanAgentConnCloseLifecyclePlan(true, "socket-end");
+    const protocolLive = lanAgentConnCloseLifecyclePlan(true, "protocol-close");
+    const timeoutDead = lanAgentConnCloseLifecyclePlan(false, "timeout-reset");
+    const sockDead = lanAgentConnCloseLifecyclePlan(false, "socket-close");
+    const unknown = lanAgentConnCloseLifecyclePlan(true, "unknown" as LanAgentConnCloseTrigger);
+    const active = (p: LanAgentConnClosePlan): boolean => p.proceed === true && p.markDead === true && p.destroySocket === true && p.notifyClose === true;
+    const off = (p: LanAgentConnClosePlan): boolean => p.proceed === false && p.markDead === false && p.destroySocket === false && p.notifyClose === false;
+    const makeSock = () => {
+        let destroyed = 0;
+        const handlers: Record<string, Array<() => void>> = {};
+        return {
+            on(ev: string, fn: () => void): void { (handlers[ev] ||= []).push(fn); },
+            destroy(): void { destroyed++; },
+            emit(ev: string): void { for (const fn of handlers[ev] || []) fn(); },
+            countDestroyed(): number { return destroyed; },
+        };
+    };
+    let terminateOk = false, repeatOk = false, eventsOk = false;
+    try {
+        const s1 = makeSock();
+        const c1 = new WsServerConn(s1 as any);
+        let closes1 = 0;
+        c1.onClose = () => { closes1++; };
+        c1.terminate();
+        terminateOk = c1.alive === false && s1.countDestroyed() === 1 && closes1 === 1;
+        c1.terminate();
+        s1.emit("close");
+        s1.emit("error");
+        s1.emit("end");
+        repeatOk = s1.countDestroyed() === 1 && closes1 === 1;
+        const s2 = makeSock();
+        const c2 = new WsServerConn(s2 as any);
+        let closes2 = 0;
+        c2.onClose = () => { closes2++; };
+        s2.emit("close");
+        s2.emit("error");
+        const s3 = makeSock();
+        const c3 = new WsServerConn(s3 as any);
+        let closes3 = 0;
+        c3.onClose = () => { closes3++; };
+        s3.emit("error");
+        s3.emit("end");
+        const s4 = makeSock();
+        const c4 = new WsServerConn(s4 as any);
+        let closes4 = 0;
+        c4.onClose = () => { closes4++; };
+        s4.emit("end");
+        s4.emit("close");
+        eventsOk = c2.alive === false && closes2 === 1 && s2.countDestroyed() === 1
+            && c3.alive === false && closes3 === 1 && s3.countDestroyed() === 1
+            && c4.alive === false && closes4 === 1 && s4.countDestroyed() === 1;
+    } catch { /* 测试环境缺少必要能力时保持 false */ }
+    const checks = [
+        {name: "隧道连接超时终止计划对存活连接标记断开销毁套接字并通知关闭一次", pass: active(timeoutLive)},
+        {name: "隧道连接套接字关闭错误与结束事件对存活连接按计划执行清理", pass: active(sockCloseLive) && active(sockErrorLive) && active(sockEndLive)},
+        {name: "隧道连接协议或心跳关闭计划对存活连接同样标记断开并通知关闭", pass: active(protocolLive)},
+        {name: "隧道连接已断开后重复终止或事件触发一律不再执行清理", pass: off(timeoutDead) && off(sockDead)},
+        {name: "隧道连接关闭计划未知触发来源一律拒绝", pass: off(unknown)},
+        {name: "实际隧道连接终止对存活假套接字同步销毁一次并通知关闭一次", pass: terminateOk},
+        {name: "实际隧道连接重复终止或后续套接字关闭不重复销毁不重复通知", pass: repeatOk},
+        {name: "实际隧道连接套接字关闭错误与结束事件各自只触发一次关闭清理", pass: eventsOk},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 export class WsServerConn {
     private socket: any;
-    private buffer: Buffer = Buffer.alloc(0);
+    private buffer: Buffer = (typeof Buffer !== "undefined" ? Buffer.alloc(0) : new Uint8Array(0)) as any;
     private fragments: Buffer[] = [];   // 分片拼接(opcode 1 起,0 续,FIN 收口)
     private inFragment = false;
     private fragmentBytes = 0;
@@ -197,18 +283,26 @@ export class WsServerConn {
             this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk]);
             this.drain();
         });
-        socket.on("close", () => this.destroy());
-        socket.on("error", () => this.destroy());
-        socket.on("end", () => this.destroy());
+        socket.on("close", () => this.destroy("socket-close"));
+        socket.on("error", () => this.destroy("socket-error"));
+        socket.on("end", () => this.destroy("socket-end"));
     }
 
-    private destroy(): void {
-        if (!this.alive) return;
-        this.alive = false;
-        try {
-            this.socket.destroy();
-        } catch { /* 忽略 */ }
-        this.onClose?.();
+    private destroy(trigger: LanAgentConnCloseTrigger = "socket-close"): void {
+        const plan = lanAgentConnCloseLifecyclePlan(this.alive, trigger);
+        if (!plan.proceed) return;
+        if (plan.markDead) this.alive = false;
+        if (plan.destroySocket) {
+            try {
+                this.socket.destroy();
+            } catch { /* 忽略 */ }
+        }
+        if (plan.notifyClose) this.onClose?.();
+    }
+
+    /** 不经发送队列直接终止连接（转发超时释放拥塞队列）：同步标记断开、销毁套接字并触发一次 onClose 回收注册表与挂起请求。 */
+    terminate(): void {
+        this.destroy("timeout-reset");
     }
 
     /** 发送关闭帧并销毁连接；心跳超时/协议错误/被新连接替换都走这里，确保 onClose 只触发一次并清理注册表。 */
@@ -220,7 +314,7 @@ export class WsServerConn {
         try {
             this.sendRaw(wsEncodeFrame(OP_CLOSE, wsClosePayload(code, reason)));
         } finally {
-            this.destroy();
+            this.destroy("protocol-close");
         }
     }
 
@@ -444,12 +538,11 @@ export function forwardToAgent(agent: AgentEntry, payload: Record<string, unknow
             pendingFwd.delete(reqId);
             // 关键:超时的请求体还挂在 socket 发送队列里,只标记跳过不会释放内存。
             // 手机端内核一旦变慢,废弃的大帧会越堆越多(实测渲染进程 619MB → 1053MB 后被杀),
-            // 所以这里直接断开整条连接,让队列随 socket 一起释放;
+            // 所以这里直接终止整条连接并同步通知 onClose,让队列随 socket 释放、注册表条目与其余挂起请求立即回收;
             // 手机端 5 秒后会自动重连并重新注册共享根,下一轮继续。
             try {
-                (agent.conn as any).socket?.destroy?.();
+                agent.conn.terminate();
             } catch { /* 忽略 */ }
-            agent.conn.alive = false;
             reject(new Error(`agent「${agent.device}」响应超时(已重置连接)`));
         }, timeoutMs);
         pendingFwd.set(reqId, {resolve, reject, timer, agent});
