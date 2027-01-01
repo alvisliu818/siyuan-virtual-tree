@@ -3689,6 +3689,7 @@ const localSendAnnounceTimers = new Set<ReturnType<typeof setTimeout>>();
 let localSendAnnounceEpoch = 0;
 let localSendV4BindEpoch = 0;
 let localSendV6BindEpoch = 0;
+let multicastListenEpoch = 0;
 
 /** 0.6.1093：互传协议组播监听 IPv4/IPv6 异步绑定回调与关闭自动重启代际门控。startLocalSendListener/startLocalSendV6Listener 发起绑定时递增各自代次并捕获，旧套接字迟到的 onSocket/onBound/onError 不再登记全局套接字、置 ready、加入组播或公告，而是关闭遗留套接字；迟到的 onClose 不再登记自动重启；重启定时器回调仅在其所属族代次仍有效时继续重新绑定。stopLocalSendListener 递增两族代次使全部迟到回调失效。 */
 export type LanLocalSendBindPhase = "socket" | "bound" | "error" | "closed" | "restart-fire";
@@ -3741,6 +3742,66 @@ export function lanLocalSendBindLifecycle1093ForTest(): {ok: boolean; checks: Ar
         {name: "重启定时器仅所属当前代触发且未知阶段全部拒绝", pass: restartNow.proceed === true && restartNow.assignSocket === false && restartNow.armRestart === false && restartOld.proceed === false && restartOld.assignSocket === false && withoutPlan(unknown)},
     ];
     function withoutPlan(x: LanLocalSendBindPlan): boolean { return off(x); }
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+/** 0.6.1095：IPv6 组播监听异步绑定/消息/错误回调与组播发送回调的代际门控。startLanMulticastSocket 每次发起监听前递增并捕获 multicastListenEpoch，旧代绑定的迟到 bound 不再更新 multicastReady/multicastJoined、加入组播或广播；旧代 message/error 不再投递或记录错误覆盖新代状态，只关闭遗留套接字；旧代发送成功/失败回调不再清理或污染 reportedErrors 去重集合；stopLanDiscovery 递增代次使所有旧回调失效。 */
+export type LanMulticastListenPhase = "bound" | "message" | "error" | "send-success" | "send-error" | "stop";
+export interface LanMulticastListenPlan {
+    proceed: boolean;
+    updateReady: boolean;
+    joinGroup: boolean;
+    broadcast: boolean;
+    deliverMessage: boolean;
+    reportSocketError: boolean;
+    clearSendError: boolean;
+    recordSendError: boolean;
+    closeStale: boolean;
+    stopCleanup: boolean;
+}
+export function lanMulticastListenLifecyclePlan(epoch: number, currentEpoch: number, phase: LanMulticastListenPhase): LanMulticastListenPlan {
+    const off: LanMulticastListenPlan = {proceed: false, updateReady: false, joinGroup: false, broadcast: false, deliverMessage: false, reportSocketError: false, clearSendError: false, recordSendError: false, closeStale: false, stopCleanup: false};
+    const known: LanMulticastListenPhase[] = ["bound", "message", "error", "send-success", "send-error", "stop"];
+    if (!known.includes(phase)) return off;
+    if (phase === "stop") return {...off, proceed: true, stopCleanup: true};
+    if (epoch !== currentEpoch) {
+        if (phase === "send-success" || phase === "send-error") return off;
+        return {...off, closeStale: true};
+    }
+    if (phase === "bound") return {...off, proceed: true, updateReady: true, joinGroup: true, broadcast: true};
+    if (phase === "message") return {...off, proceed: true, deliverMessage: true};
+    if (phase === "error") return {...off, proceed: true, reportSocketError: true};
+    if (phase === "send-success") return {...off, proceed: true, clearSendError: true};
+    return {...off, proceed: true, recordSendError: true};
+}
+
+/** 测试用：0.6.1095 IPv6 组播监听绑定/消息/错误回调与组播发送错误标记代际门控（8 项）。 */
+export function lanMulticastListenLifecycle1095ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanMulticastListenLifecyclePlan;
+    const boundNow = p(5, 5, "bound");
+    const boundOld = p(4, 5, "bound");
+    const msgNow = p(5, 5, "message");
+    const msgOld = p(4, 5, "message");
+    const errNow = p(5, 5, "error");
+    const errOld = p(4, 5, "error");
+    const sendOkNow = p(5, 5, "send-success");
+    const sendOkOld = p(4, 5, "send-success");
+    const sendErrNow = p(5, 5, "send-error");
+    const sendErrOld = p(4, 5, "send-error");
+    const stopOld = p(1, 5, "stop");
+    const stopNow = p(5, 5, "stop");
+    const unknownNow = p(5, 5, "unknown" as LanMulticastListenPhase);
+    const unknownOld = p(4, 5, "unknown" as LanMulticastListenPhase);
+    const off = (x: LanMulticastListenPlan): boolean => x.proceed === false && x.updateReady === false && x.joinGroup === false && x.broadcast === false && x.deliverMessage === false && x.reportSocketError === false && x.clearSendError === false && x.recordSendError === false && x.closeStale === false && x.stopCleanup === false;
+    const checks = [
+        {name: "当前代 IPv6 组播绑定成功允许更新就绪加入组播并广播", pass: boundNow.proceed === true && boundNow.updateReady === true && boundNow.joinGroup === true && boundNow.broadcast === true && boundNow.closeStale === false},
+        {name: "过期代 IPv6 组播绑定成功拒绝更新加入广播并关闭旧套接字", pass: boundOld.proceed === false && boundOld.updateReady === false && boundOld.joinGroup === false && boundOld.broadcast === false && boundOld.closeStale === true},
+        {name: "当前代 IPv6 组播收到消息允许投递而过期代忽略并关闭", pass: msgNow.proceed === true && msgNow.deliverMessage === true && msgOld.proceed === false && msgOld.deliverMessage === false && msgOld.closeStale === true},
+        {name: "当前代 IPv6 组播套接字错误允许记录而过期代错误不记录并关闭", pass: errNow.proceed === true && errNow.reportSocketError === true && errOld.proceed === false && errOld.reportSocketError === false && errOld.closeStale === true},
+        {name: "当前代 IPv6 组播发送成功允许清理错误标记", pass: sendOkNow.proceed === true && sendOkNow.clearSendError === true && sendOkNow.recordSendError === false && sendOkNow.closeStale === false},
+        {name: "过期代 IPv6 组播发送成功不清理新代错误标记", pass: off(sendOkOld)},
+        {name: "当前代 IPv6 组播发送失败允许记录而过期代失败不污染错误标记", pass: sendErrNow.proceed === true && sendErrNow.recordSendError === true && sendErrNow.clearSendError === false && off(sendErrOld)},
+        {name: "IPv6 组播停止阶段始终允许清理套接字且未知阶段全部拒绝", pass: stopOld.proceed === true && stopOld.stopCleanup === true && stopOld.updateReady === false && stopOld.broadcast === false && stopNow.proceed === true && stopNow.stopCleanup === true && off(unknownNow) && off(unknownOld)},
+    ];
     return {ok: checks.every(c => c.pass === true), checks};
 }
 const localSendPeers = new Map<string, LanPeer>();
@@ -4360,6 +4421,7 @@ async function localSendAnnouncementPacketAsync(pluginOverride?: any, deps?: {
 
 function broadcastMulticast(data: Uint8Array): void {
     if (!socket6 || !multicastReady || !multicastGroup || multicastPort <= 0) return;
+    const epoch = multicastListenEpoch;
     const entries = ipv6InterfaceEntries();
     // 网卡过滤生效且没有任何可用 IPv6 网卡时跳过多播发送，避免回退到系统默认网卡从被排除网卡泄漏
     if (!entries.length && interfaceFilterActive()) return;
@@ -4372,17 +4434,20 @@ function broadcastMulticast(data: Uint8Array): void {
             // 参考 Syncthing lib/beacon/multicast.go：TTL=1、逐网卡发往 IPv6 组播组
             if (target.address) socket6.setMulticastInterface(target.address);
             socket6.send(data, 0, data.length, multicastPort, multicastGroup, (err: Error | null) => {
+                const plan = lanMulticastListenLifecyclePlan(epoch, multicastListenEpoch, err ? "send-error" : "send-success");
+                if (!plan.proceed) return;
                 if (!err) {
-                    reportedErrors.delete(key);
+                    if (plan.clearSendError) reportedErrors.delete(key);
                     return;
                 }
-                if (!reportedErrors.has(key)) {
+                if (plan.recordSendError && !reportedErrors.has(key)) {
                     reportedErrors.add(key);
                     recordLanVerbose("discovery", `IPv6 组播公告发送失败(${target.name}): ${err.message}`);
                 }
             });
         } catch (e) {
-            if (!reportedErrors.has(key)) {
+            const plan = lanMulticastListenLifecyclePlan(epoch, multicastListenEpoch, "send-error");
+            if (plan.proceed && plan.recordSendError && !reportedErrors.has(key)) {
                 reportedErrors.add(key);
                 recordLanVerbose("discovery", `IPv6 组播公告发送异常(${target.name}): ${(e as Error)?.message || e}`);
             }
@@ -5652,8 +5717,13 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
 
 function startLanMulticastSocket(dgram: any, settings: LanDiscoverySettings): void {
     if (!settings.multicastEnabled) return;
+    const epoch = ++multicastListenEpoch;
+    let sock6: any = null;
+    const closeStaleSocket = (): void => {
+        try { sock6?.close?.(); } catch { /* 忽略 */ }
+    };
     try {
-        const sock6 = dgram.createSocket({type: "udp6", reuseAddr: true});
+        sock6 = dgram.createSocket({type: "udp6", reuseAddr: true});
         multicastGroup = settings.multicastGroup;
         multicastPort = settings.multicastPort;
         multicastReady = false;
@@ -5661,13 +5731,32 @@ function startLanMulticastSocket(dgram: any, settings: LanDiscoverySettings): vo
         multicastError = "";
         socket6 = sock6;
         sock6.on("error", (err: Error) => {
+            const plan = lanMulticastListenLifecyclePlan(epoch, multicastListenEpoch, "error");
+            if (!plan.proceed) {
+                if (plan.closeStale) closeStaleSocket();
+                return;
+            }
+            if (!plan.reportSocketError) return;
             multicastError = String(err?.message || err);
             noteLanSystemError("设备发现", `IPv6 组播：${multicastError}`);
             console.warn("[siyuan-file-editor] 局域网发现 IPv6 组播错误:", multicastError);
         });
-        sock6.on("message", (msg: Uint8Array, rinfo: {address?: string}) => onMessage(msg, rinfo));
+        sock6.on("message", (msg: Uint8Array, rinfo: {address?: string}) => {
+            const plan = lanMulticastListenLifecyclePlan(epoch, multicastListenEpoch, "message");
+            if (!plan.proceed) {
+                if (plan.closeStale) closeStaleSocket();
+                return;
+            }
+            if (plan.deliverMessage) onMessage(msg, rinfo);
+        });
         sock6.bind(settings.multicastPort, () => {
+            const plan = lanMulticastListenLifecyclePlan(epoch, multicastListenEpoch, "bound");
+            if (!plan.proceed) {
+                if (plan.closeStale) closeStaleSocket();
+                return;
+            }
             if (socket6 !== sock6) return;
+            if (!plan.updateReady) return;
             try {
                 sock6.setMulticastTTL(1);
             } catch {
@@ -5680,22 +5769,24 @@ function startLanMulticastSocket(dgram: any, settings: LanDiscoverySettings): vo
             }
             let joined = 0;
             const entries = ipv6InterfaceEntries();
-            for (const entry of entries) {
-                try {
-                    sock6.addMembership(settings.multicastGroup, entry.joinArg);
-                    joined++;
-                } catch (e) {
-                    recordLanVerbose("discovery", `IPv6 组播加入失败(${entry.name}/${entry.joinArg}): ${(e as Error)?.message || e}`);
+            if (plan.joinGroup) {
+                for (const entry of entries) {
+                    try {
+                        sock6.addMembership(settings.multicastGroup, entry.joinArg);
+                        joined++;
+                    } catch (e) {
+                        recordLanVerbose("discovery", `IPv6 组播加入失败(${entry.name}/${entry.joinArg}): ${(e as Error)?.message || e}`);
+                    }
                 }
-            }
-            if (!joined && !interfaceFilterActive()) {
-                try {
-                    sock6.addMembership(settings.multicastGroup);
-                    joined = 1;
-                } catch (e) {
-                    multicastError = `加入 IPv6 组播组失败: ${(e as Error)?.message || e}`;
-                    noteLanSystemError("设备发现", `IPv6 组播：${multicastError}`);
-                    recordLanVerbose("discovery", multicastError);
+                if (!joined && !interfaceFilterActive()) {
+                    try {
+                        sock6.addMembership(settings.multicastGroup);
+                        joined = 1;
+                    } catch (e) {
+                        multicastError = `加入 IPv6 组播组失败: ${(e as Error)?.message || e}`;
+                        noteLanSystemError("设备发现", `IPv6 组播：${multicastError}`);
+                        recordLanVerbose("discovery", multicastError);
+                    }
                 }
             }
             multicastJoined = joined;
@@ -5705,10 +5796,15 @@ function startLanMulticastSocket(dgram: any, settings: LanDiscoverySettings): vo
                 joined,
                 interfaces: entries.map(entry => entry.name),
             });
-            if (socket) broadcast();
+            if (plan.broadcast && socket) broadcast();
         });
     } catch (e) {
+        multicastListenEpoch++;
         multicastError = String((e as Error)?.message || e);
+        multicastReady = false;
+        multicastJoined = 0;
+        if (socket6 === sock6) socket6 = null;
+        closeStaleSocket();
         noteLanSystemError("设备发现", `IPv6 组播：${multicastError}`);
         recordLanDiscoveryDebugLog(`IPv6 组播发现启动失败：${multicastError}`);
         console.warn("[siyuan-file-editor] 局域网发现 IPv6 组播启动失败:", multicastError);
@@ -5978,7 +6074,9 @@ export function setLanDiscoveryAdvertise(port: number, listenHost = ""): void {
 
 export function stopLanDiscovery(): void {
     discoveryBindEpoch++;
+    multicastListenEpoch++;
     const stopBindPlan = lanDiscoveryBindLifecyclePlan(discoveryBindEpoch, discoveryBindEpoch, "stop");
+    const stopMulticastPlan = lanMulticastListenLifecyclePlan(multicastListenEpoch, multicastListenEpoch, "stop");
     if (!stopBindPlan.stopCleanup) return;
     const wasActive = started || starting || !!socket || !!socket6 || !!localSendSocket;
     const prevPort = boundPort;
@@ -5986,7 +6084,7 @@ export function stopLanDiscovery(): void {
         clearInterval(broadcastTimer);
         broadcastTimer = null;
     }
-    if (socket6) {
+    if (socket6 && stopMulticastPlan.stopCleanup) {
         try {
             socket6.close();
         } catch {

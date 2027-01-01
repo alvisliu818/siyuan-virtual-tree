@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1095",
+        title: "IPv6 组播监听异步回调代际与发送错误标记门控",
+        body: [
+            "自审问题：设备发现 IPv6 组播监听 startLanMulticastSocket 只给 bind 回调加了 socket6 身份判断，套接字 error 与 message 事件没有代次或所有权门控；停止、重启发现或修改组播设置后，旧监听套接字迟到的错误仍会覆盖新代 multicastError 并记录系统错误，旧消息仍会进入 onMessage 污染附近设备表；组播发送 broadcastMulticast 的异步成功/失败回调也会在停止重启后写入共享 reportedErrors 去重集合，旧代失败可能抑制新代真实错误提示，旧代成功也可能清掉新代错误标记；启动同步异常路径未关闭并清空已创建套接字",
+            "实现：在 src/api/lan-sync-discovery.ts 新增 LanMulticastListenPhase、LanMulticastListenPlan、lanMulticastListenLifecyclePlan 与 lanMulticastListenLifecycle1095ForTest；新增 multicastListenEpoch，每次 startLanMulticastSocket 发起绑定前递增并捕获，stopLanDiscovery 与启动异常路径递增代次；旧代 bound/message/error 回调只关闭遗留套接字，不更新 multicastReady/multicastJoined、不加入组播、不广播、不投递消息、不记录错误；旧代发送成功/失败回调不再清理或污染 reportedErrors 也不记录失败日志；当前代仍按原流程加入组播置就绪记录错误并广播，发送成功清标记失败记录去重；启动同步异常清理 socket6 并重置就绪与加入数",
+            "行为：组播开启时的 IPv6 监听启动、IPv6 网卡逐项加组与默认网卡回退、就绪后广播与发送去重、组播禁用不创建套接字、服务停止清理与调试状态字段等既有行为保持不变；停止/重启或设置切换后旧监听的迟到绑定、消息、错误与发送回调不会污染新代状态或消息表，也不会残留未关闭套接字；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanMulticastListenLifecycle1095ForTest 与对应 Hook（8 项：当前代绑定成功更新就绪加入组播广播、旧代绑定拒绝并关闭、当前代消息投递与旧代忽略关闭、当前代套接字错误记录与旧代不记录关闭、当前代发送成功清标记、旧代发送成功不清标记、当前代发送失败记录与旧代不污染、停止阶段始终允许清理且未知阶段全拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1094",
         title: "自动连接周期检查异步代际与移动端隧道门控",
         body: [
