@@ -746,29 +746,138 @@ export function initLanSyncAgentRuntime(r: {execOp: (op: string, rootId: string,
     runtime = r;
 }
 
-// 连接句柄挂 window 共享:即使旧 bundle 没有及时 onunload,新实例也能关掉旧 socket/重连定时器。
+// 连接句柄挂 window 共享:即使旧 bundle 没有及时 onunload,新实例也能关掉旧 socket/重连定时器/进度查询定时器。
 interface SharedAgentConn {
     ws: WebSocket | null;
     reconnectTimer: any;
     connectTimer: any;
     gen: number;
+    progressTimer: any;
+    progressOwner: object | null;
+    progressEpoch: number;
 }
 
+/**
+ * 0.6.1106：隧道客户端进度查询定时器共享生命周期计划。定时器与归属令牌、代次挂在共享连接上，
+ * 热更新后新 bundle 可停止旧 bundle 遗留的周期查询；启动时空闲才按 2 秒创建并立即查询一次，已有定时器不重复启动；
+ * 每次触发须仍是当前定时器、当前连接令牌与当前代次才允许查询，旧回调直接忽略；
+ * 连接清理仅当前令牌可清定时器并递增代次，已被新连接替换的旧连接清理直接忽略；停止隧道取消共享定时器并递增代次。
+ */
+export type LanAgentProgressQueryPhase = "init-existing" | "init-new" | "start-idle" | "start-busy" | "tick-current" | "tick-stale" | "cleanup-current" | "cleanup-stale" | "stop";
+export interface LanAgentProgressQueryPlan {
+    reuseShared: boolean;
+    createShared: boolean;
+    armTimer: boolean;
+    bumpEpoch: boolean;
+    requestNow: boolean;
+    runTick: boolean;
+    clearTimer: boolean;
+    ignore: boolean;
+}
+export function lanAgentProgressQueryLifecyclePlan(phase: LanAgentProgressQueryPhase): LanAgentProgressQueryPlan {
+    const off: LanAgentProgressQueryPlan = {reuseShared: false, createShared: false, armTimer: false, bumpEpoch: false, requestNow: false, runTick: false, clearTimer: false, ignore: false};
+    if (phase === "init-existing") return {...off, reuseShared: true};
+    if (phase === "init-new") return {...off, createShared: true};
+    if (phase === "start-idle") return {...off, armTimer: true, bumpEpoch: true, requestNow: true};
+    if (phase === "start-busy") return {...off, ignore: true};
+    if (phase === "tick-current") return {...off, runTick: true, requestNow: true};
+    if (phase === "tick-stale") return {...off, ignore: true};
+    if (phase === "cleanup-current") return {...off, clearTimer: true, bumpEpoch: true};
+    if (phase === "cleanup-stale") return {...off, ignore: true};
+    if (phase === "stop") return {...off, clearTimer: true, bumpEpoch: true};
+    return {...off, ignore: true};
+}
+
+/** 测试用：0.6.1106 隧道客户端进度查询定时器共享运行时与旧连接清理归属门控（8 项）。 */
+export function lanAgentProgressQueryLifecycle1106ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanAgentProgressQueryLifecyclePlan;
+    const ie = p("init-existing");
+    const inw = p("init-new");
+    const si = p("start-idle");
+    const sb = p("start-busy");
+    const tc = p("tick-current");
+    const ts = p("tick-stale");
+    const cc = p("cleanup-current");
+    const cs = p("cleanup-stale");
+    const st = p("stop");
+    const unk = p("unknown" as LanAgentProgressQueryPhase);
+    const off = (x: LanAgentProgressQueryPlan): boolean => !x.reuseShared && !x.createShared && !x.armTimer && !x.bumpEpoch && !x.requestNow && !x.runTick && !x.clearTimer && !x.ignore;
+    const checks = [
+        {name: "初始化发现已有有效共享隧道连接状态直接复用其进度定时器与代次", pass: ie.reuseShared === true && ie.createShared === false && off({...ie, reuseShared: false})},
+        {name: "初始化无有效共享连接状态时创建带进度定时器字段的新共享状态", pass: inw.createShared === true && inw.reuseShared === false && off({...inw, createShared: false})},
+        {name: "连接打开且无进度定时器时递增代次、立即查询一次并按 2 秒启动定时器", pass: si.armTimer === true && si.bumpEpoch === true && si.requestNow === true && si.ignore === false && off({...si, armTimer: false, bumpEpoch: false, requestNow: false})},
+        {name: "已有共享进度定时器时重复启动直接忽略，不重建定时器也不重复立即查询", pass: sb.ignore === true && sb.armTimer === false && sb.bumpEpoch === false && sb.requestNow === false && off({...sb, ignore: false})},
+        {name: "定时器触发仍属于当前定时器、当前连接令牌与当前代次时才允许查询进度", pass: tc.runTick === true && tc.requestNow === true && tc.ignore === false && off({...tc, runTick: false, requestNow: false})},
+        {name: "已清理、被替换或代次过期的旧定时器回调直接忽略，不触发查询", pass: ts.ignore === true && ts.runTick === false && ts.requestNow === false && off({...ts, ignore: false})},
+        {name: "当前连接清理取消共享进度定时器并递增代次，使在途旧回调失效", pass: cc.clearTimer === true && cc.bumpEpoch === true && cc.ignore === false && off({...cc, clearTimer: false, bumpEpoch: false})},
+        {name: "已被新连接替换的旧连接清理直接忽略，停止隧道取消定时器并递增代次，未知阶段全部拒绝", pass: cs.ignore === true && cs.clearTimer === false && cs.bumpEpoch === false && st.clearTimer === true && st.bumpEpoch === true && st.ignore === false && off(unk) === false && unk.ignore === true && !unk.reuseShared && !unk.createShared && !unk.armTimer && !unk.bumpEpoch && !unk.requestNow && !unk.runTick && !unk.clearTimer},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+const sharedAgentConnFallback: SharedAgentConn = {ws: null, reconnectTimer: null, connectTimer: null, gen: 0, progressTimer: null, progressOwner: null, progressEpoch: 0};
 function sharedAgentConn(): SharedAgentConn {
     try {
         const w = window as any;
-        if (!w.__syfeLanAgentConn || typeof w.__syfeLanAgentConn !== "object") {
-            w.__syfeLanAgentConn = {ws: null, reconnectTimer: null, connectTimer: null, gen: 0};
+        const existing = w.__syfeLanAgentConn;
+        const valid = !!(existing && typeof existing === "object");
+        const init = lanAgentProgressQueryLifecyclePlan(valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) {
+            if (!("progressTimer" in existing)) existing.progressTimer = null;
+            if (!("progressOwner" in existing)) existing.progressOwner = null;
+            if (!Number.isFinite(Number(existing.progressEpoch))) existing.progressEpoch = 0;
+            return existing as SharedAgentConn;
         }
-        return w.__syfeLanAgentConn as SharedAgentConn;
-    } catch {
-        return {ws: null, reconnectTimer: null, connectTimer: null, gen: 0};
+        if (init.createShared) {
+            w.__syfeLanAgentConn = {ws: null, reconnectTimer: null, connectTimer: null, gen: 0, progressTimer: null, progressOwner: null, progressEpoch: 0};
+            return w.__syfeLanAgentConn as SharedAgentConn;
+        }
+    } catch { /* 忽略 */ }
+    return sharedAgentConnFallback;
+}
+
+function stopAgentProgressQuery(ownerToken?: object): void {
+    const C = sharedAgentConn();
+    if (ownerToken) {
+        const cleanupPlan = lanAgentProgressQueryLifecyclePlan(C.progressOwner === ownerToken ? "cleanup-current" : "cleanup-stale");
+        if (cleanupPlan.ignore) return;
+        if (cleanupPlan.clearTimer && C.progressTimer) {
+            clearInterval(C.progressTimer);
+            C.progressTimer = null;
+            C.progressOwner = null;
+        }
+        if (cleanupPlan.bumpEpoch) C.progressEpoch++;
+        return;
     }
+    const stopPlan = lanAgentProgressQueryLifecyclePlan("stop");
+    if (stopPlan.clearTimer && C.progressTimer) {
+        clearInterval(C.progressTimer);
+        C.progressTimer = null;
+        C.progressOwner = null;
+    }
+    if (stopPlan.bumpEpoch) C.progressEpoch++;
+}
+
+function startAgentProgressQuery(ownerToken: object): void {
+    const C = sharedAgentConn();
+    const startPlan = lanAgentProgressQueryLifecyclePlan(C.progressTimer ? "start-busy" : "start-idle");
+    if (startPlan.ignore) return;
+    if (startPlan.bumpEpoch) C.progressEpoch++;
+    if (startPlan.requestNow) requestLanSyncAgentProgressRefresh();
+    if (!startPlan.armTimer) return;
+    const epoch = C.progressEpoch;
+    const timer = setInterval(() => {
+        const current = C.progressTimer === timer && C.progressOwner === ownerToken && C.progressEpoch === epoch;
+        const tickPlan = lanAgentProgressQueryLifecyclePlan(current ? "tick-current" : "tick-stale");
+        if (tickPlan.ignore) return;
+        if (tickPlan.runTick && tickPlan.requestNow) requestLanSyncAgentProgressRefresh();
+    }, 2000);
+    C.progressTimer = timer;
+    C.progressOwner = ownerToken;
 }
 
 let agentWs: WebSocket | null = null;
 let agentReconnectTimer: any = null;
-let agentProgressQueryTimer: any = null;
 let agentState: "off" | "connecting" | "connected" | "error" = "off";
 let agentLastError = "";
 let agentCandidates: string[] = [];
@@ -1347,12 +1456,10 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
     let opened = false;
     let failedBeforeOpen = false;
     let connectTimer: any = null;
+    const progressToken = {};
     const cleanup = (closeSocket: boolean): void => {
         clearAgentIncomingActivity();
-        if (agentProgressQueryTimer) {
-            clearInterval(agentProgressQueryTimer);
-            agentProgressQueryTimer = null;
-        }
+        stopAgentProgressQuery(progressToken);
         if (C.connectTimer === connectTimer) {
             if (connectTimer) clearTimeout(connectTimer);
             connectTimer = null;
@@ -1418,9 +1525,7 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
             rememberAgentAddress(plugin, candidate);
             // 注册:本机全部任务作为共享根,rootId 带 agent: 前缀保证全局唯一
             sock.send(JSON.stringify(buildAgentRegister(plugin)));
-            requestLanSyncAgentProgressRefresh();
-            if (agentProgressQueryTimer) clearInterval(agentProgressQueryTimer);
-            agentProgressQueryTimer = setInterval(requestLanSyncAgentProgressRefresh, 2000);
+            startAgentProgressQuery(progressToken);
         };
         sock.onmessage = (ev) => {
             if (C.gen !== gen) return;
@@ -1621,10 +1726,7 @@ export function stopLanSyncAgent(): void {
         clearTimeout(agentReconnectTimer);
         agentReconnectTimer = null;
     }
-    if (agentProgressQueryTimer) {
-        clearInterval(agentProgressQueryTimer);
-        agentProgressQueryTimer = null;
-    }
+    stopAgentProgressQuery();
     if (C.connectTimer) {
         clearTimeout(C.connectTimer);
         C.connectTimer = null;

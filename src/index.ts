@@ -780,7 +780,7 @@ import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-l
 import {markDaemonUiCommandsLayoutReady, startDaemonUiCommandWatcher} from "./utils/daemon-ui-commands";
 import {checkAllDocLinkFiles, installDocLinkAttrHint} from "./components/doc-link-attr-hint";
 import {openDocLinkPanel} from "./components/doc-link-panel";
-import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanAgentAutoSwitchLifecycle1045ForTest, lanAgentRequestReplyLifecycle1048ForTest, lanAgentConfigSaveLifecycle1066ForTest, lanAgentConnCloseLifecycle1099ForTest, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig, refreshLanSyncAgentRegistration, normalizeLanSyncReconnectIntervalSec, decodeLanSyncWsHeader, WsServerConn as LanAgentWsServerConn, LAN_WS_MAX_INBOUND_FRAME_BYTES} from "./api/lan-sync-agent";
+import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanAgentAutoSwitchLifecycle1045ForTest, lanAgentRequestReplyLifecycle1048ForTest, lanAgentConfigSaveLifecycle1066ForTest, lanAgentConnCloseLifecycle1099ForTest, lanAgentProgressQueryLifecycle1106ForTest, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig, refreshLanSyncAgentRegistration, normalizeLanSyncReconnectIntervalSec, decodeLanSyncWsHeader, WsServerConn as LanAgentWsServerConn, LAN_WS_MAX_INBOUND_FRAME_BYTES} from "./api/lan-sync-agent";
 import {WsConn as LanRevisionWsConn, LAN_REVISION_WS_MAX_MESSAGE_BYTES} from "./api/lan-sync-revision";
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync, getOdSyncState} from "./api/onedrive-sync";
 import {flushOdVersions, listOdVersions, removeOdVersion} from "./api/od-versions";
@@ -16731,6 +16731,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1105 LocalSend HTTPS 旁路共享运行时、停止回收与定时器归属门控。 */
     async lanLocalSendHttpsRuntimeLifecycle1105ForTestHook(): Promise<any> {
         const h = lanLocalSendHttpsRuntimeLifecycle1105ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1106 隧道客户端进度查询定时器共享运行时、旧连接清理与代次归属门控。 */
+    async lanAgentProgressQueryLifecycle1106ForTestHook(): Promise<any> {
+        const h = lanAgentProgressQueryLifecycle1106ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

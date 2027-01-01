@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1106",
+        title: "隧道客户端进度查询定时器共享运行时与旧连接清理门控",
+        body: [
+            "自审问题：隧道客户端连接成功后的进度查询周期定时器是单 bundle 私有变量；插件热更新或一键局域网更新后旧 bundle 的 2 秒定时器不会被新 bundle 的重新初始化与停止隧道清掉，旧连接关闭清理还可能误清掉新连接刚启动的定时器，导致重复轮询进度或停止后仍有残留定时器继续执行",
+            "实现：在 src/api/lan-sync-agent.ts 新增 LanAgentProgressQueryPhase、LanAgentProgressQueryPlan、lanAgentProgressQueryLifecyclePlan 与 lanAgentProgressQueryLifecycle1106ForTest；共用共享连接状态 __syfeLanAgentConn 增加进度定时器、归属令牌与代次字段并兼容旧对象补齐；连接打开时空闲才递增代次、立即查询一次并按 2 秒创建定时器，已有定时器不重复启动；定时器回调须同时满足仍是当前共享定时器、当前连接令牌与当前代次才查询；连接清理仅当前令牌可清定时器并递增代次，旧连接清理直接忽略；停止隧道无条件取消共享定时器并递增代次",
+            "行为：同一或热更新后的 bundle 共享同一进度查询定时器，停止隧道或重新初始化可清掉旧 bundle 遗留定时器，旧连接迟到清理不会误清新连接定时器；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanAgentProgressQueryLifecycle1106ForTest 与对应 Hook（8 项：复用已有共享连接状态、无共享时新建、空闲启动定时器并立即查询、重复启动忽略、当前回调查询、旧回调忽略、当前连接清理取消并递增代次、旧连接清理忽略及停止清理与未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1105",
         title: "互传 HTTPS 旁路共享运行时与停止回收门控",
         body: [
