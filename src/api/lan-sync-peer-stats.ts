@@ -145,9 +145,93 @@ export interface LanFolderStatsRunInput {
     trigger?: string;
 }
 
-let cache: LanPeerStatsStore | null = null;
-let dirty = false;
-let flushTimer: any = null;
+/**
+ * 0.6.1112：持久统计缓存、脏标记与延迟落盘定时器的共享运行时生命周期计划。
+ * 缓存、脏标记、定时器句柄与共享代次放进全局运行时，热更新后新旧 bundle 合并同一份统计并共用同一延迟落盘定时器；重置/恢复推进代次，旧 bundle 已排队的回调因句柄不匹配或旧代次静默，不会把旧缓存写回覆盖新数据。
+ */
+export type LanPeerStatsFlushPhase = "init-existing" | "init-new" | "clear-timer" | "schedule-new" | "schedule-existing" | "timer-fire" | "reset";
+export interface LanPeerStatsFlushPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    advanceGeneration: boolean;
+    clearTimer: boolean;
+    scheduleTimer: boolean;
+    runFlush: boolean;
+    persist: boolean;
+    dispatch: boolean;
+    clearSlot: boolean;
+    resetState: boolean;
+}
+export function lanPeerStatsFlushLifecyclePlan(
+    sharedValid: boolean,
+    handleCurrent: boolean,
+    generationCurrent: boolean,
+    phase: LanPeerStatsFlushPhase,
+): LanPeerStatsFlushPlan {
+    const off: LanPeerStatsFlushPlan = {proceed: false, reuseShared: false, createShared: false, advanceGeneration: false, clearTimer: false, scheduleTimer: false, runFlush: false, persist: false, dispatch: false, clearSlot: false, resetState: false};
+    const known: LanPeerStatsFlushPhase[] = ["init-existing", "init-new", "clear-timer", "schedule-new", "schedule-existing", "timer-fire", "reset"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (phase === "reset") return {...off, proceed: true, advanceGeneration: true, clearTimer: true, resetState: true};
+    if (phase === "clear-timer") return sharedValid === true ? {...off, proceed: true, clearTimer: true} : off;
+    if (phase === "schedule-new") return sharedValid === true ? {...off, proceed: true, scheduleTimer: true} : off;
+    if (phase === "schedule-existing") return off;
+    if (sharedValid !== true || handleCurrent !== true || generationCurrent !== true) return off;
+    return {...off, proceed: true, clearSlot: true, runFlush: true, persist: true, dispatch: true};
+}
+export function lanPeerStatsFlushLifecycle1112ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const initOld = lanPeerStatsFlushLifecyclePlan(true, true, true, "init-existing");
+    const initOldMissing = lanPeerStatsFlushLifecyclePlan(false, true, true, "init-existing");
+    const initNew = lanPeerStatsFlushLifecyclePlan(false, false, false, "init-new");
+    const initNewExisting = lanPeerStatsFlushLifecyclePlan(true, true, true, "init-new");
+    const scheduleNew = lanPeerStatsFlushLifecyclePlan(true, false, true, "schedule-new");
+    const scheduleExisting = lanPeerStatsFlushLifecyclePlan(true, true, true, "schedule-existing");
+    const timerLive = lanPeerStatsFlushLifecyclePlan(true, true, true, "timer-fire");
+    const timerOldHandle = lanPeerStatsFlushLifecyclePlan(true, false, true, "timer-fire");
+    const timerOldGen = lanPeerStatsFlushLifecyclePlan(true, true, false, "timer-fire");
+    const clearNow = lanPeerStatsFlushLifecyclePlan(true, true, true, "clear-timer");
+    const reset = lanPeerStatsFlushLifecyclePlan(false, false, false, "reset");
+    const resetLive = lanPeerStatsFlushLifecyclePlan(true, true, true, "reset");
+    const unknown = lanPeerStatsFlushLifecyclePlan(true, true, true, "unknown" as LanPeerStatsFlushPhase);
+    const off = (p: LanPeerStatsFlushPlan): boolean => p.proceed === false && p.reuseShared === false && p.createShared === false && p.advanceGeneration === false && p.clearTimer === false && p.scheduleTimer === false && p.runFlush === false && p.persist === false && p.dispatch === false && p.clearSlot === false && p.resetState === false;
+    const checks = [
+        {name: "初始化发现已有有效共享统计运行时直接复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享统计运行时创建缓存、脏标记与定时器状态", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "无待写定时器且数据脏时允许调度延迟落盘定时器", pass: scheduleNew.proceed === true && scheduleNew.scheduleTimer === true && scheduleNew.runFlush === false && scheduleNew.clearSlot === false},
+        {name: "已有待写定时器时重复调度被抑制不重建定时器", pass: off(scheduleExisting)},
+        {name: "当前代且句柄匹配的延迟落盘回调清槽并写入与通知", pass: timerLive.proceed === true && timerLive.clearSlot === true && timerLive.runFlush === true && timerLive.persist === true && timerLive.dispatch === true},
+        {name: "旧句柄或旧代延迟落盘回调拒绝写入与通知", pass: off(timerOldHandle) && off(timerOldGen)},
+        {name: "立即 flush 清理当前定时器而不重建", pass: clearNow.proceed === true && clearNow.clearTimer === true && clearNow.scheduleTimer === false && clearNow.runFlush === false && clearNow.persist === false},
+        {name: "重置清理定时器推进代次清空缓存与脏标记，未知阶段全部拒绝", pass: reset.proceed === true && reset.advanceGeneration === true && reset.clearTimer === true && reset.resetState === true && resetLive.advanceGeneration === true && resetLive.clearTimer === true && resetLive.resetState === true && resetLive.runFlush === false && off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+export interface LanPeerStatsRuntimeState {
+    cache: LanPeerStatsStore | null;
+    dirty: boolean;
+    flushTimer: any;
+    generation: number;
+}
+const lanPeerStatsFallback: LanPeerStatsRuntimeState = {cache: null, dirty: false, flushTimer: null, generation: 0};
+export function lanPeerStatsRuntime(): LanPeerStatsRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanPeerStatsRuntime;
+        const valid = !!(existing && typeof existing === "object" && "cache" in existing && typeof existing.dirty === "boolean"
+            && "flushTimer" in existing && typeof existing.generation === "number" && Number.isFinite(existing.generation));
+        const init = lanPeerStatsFlushLifecyclePlan(valid, true, true, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanPeerStatsRuntimeState;
+        if (init.createShared) {
+            const created: LanPeerStatsRuntimeState = {cache: null, dirty: false, flushTimer: null, generation: 0};
+            g.__syfeLanPeerStatsRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanPeerStatsFallback;
+}
 
 function emptyStore(): LanPeerStatsStore {
     return {version: 1, devices: {}, folders: {}};
@@ -249,7 +333,8 @@ function pruneFolders(store: LanPeerStatsStore): void {
 }
 
 function getStore(): LanPeerStatsStore {
-    if (cache) return cache;
+    const rt = lanPeerStatsRuntime();
+    if (rt.cache) return rt.cache;
     let parsed: any = null;
     try {
         const text = storage()?.getItem(STORAGE_KEY) || "";
@@ -257,8 +342,8 @@ function getStore(): LanPeerStatsStore {
     } catch {
         parsed = null;
     }
-    cache = sanitizeStore(parsed);
-    return cache;
+    rt.cache = sanitizeStore(parsed);
+    return rt.cache;
 }
 
 function dispatchStatsChanged(): void {
@@ -270,34 +355,51 @@ function dispatchStatsChanged(): void {
 }
 
 function clearFlushTimer(): void {
-    if (flushTimer !== null && flushTimer !== undefined) {
-        try { clearTimeout(flushTimer); } catch { /* 忽略 */ }
+    const rt = lanPeerStatsRuntime();
+    const plan = lanPeerStatsFlushLifecyclePlan(true, true, true, "clear-timer");
+    if (!plan.proceed || !plan.clearTimer) return;
+    if (rt.flushTimer !== null && rt.flushTimer !== undefined) {
+        try { clearTimeout(rt.flushTimer); } catch { /* 忽略 */ }
     }
-    flushTimer = null;
+    rt.flushTimer = null;
 }
 
 function writePersistedNow(dispatch: boolean): void {
-    if (!cache) return;
-    dirty = false;
+    const rt = lanPeerStatsRuntime();
+    if (!rt.cache) return;
+    rt.dirty = false;
     try {
-        storage()?.setItem(STORAGE_KEY, JSON.stringify(cache));
+        storage()?.setItem(STORAGE_KEY, JSON.stringify(rt.cache));
     } catch { /* 存储不可用或配额不足时保留内存统计 */ }
     if (dispatch) dispatchStatsChanged();
 }
 
 function scheduleFlush(): void {
-    dirty = true;
-    if (flushTimer !== null && flushTimer !== undefined) return;
-    flushTimer = setTimeout(() => {
-        flushTimer = null;
-        if (dirty) writePersistedNow(true);
+    const rt = lanPeerStatsRuntime();
+    rt.dirty = true;
+    if (rt.flushTimer !== null && rt.flushTimer !== undefined) {
+        const existingPlan = lanPeerStatsFlushLifecyclePlan(true, true, true, "schedule-existing");
+        if (!existingPlan.scheduleTimer) return;
+    }
+    const schedulePlan = lanPeerStatsFlushLifecyclePlan(true, true, true, "schedule-new");
+    if (!schedulePlan.proceed || !schedulePlan.scheduleTimer) return;
+    const gen = rt.generation;
+    let flushHandle: any = null;
+    flushHandle = setTimeout(() => {
+        const crt = lanPeerStatsRuntime();
+        const firePlan = lanPeerStatsFlushLifecyclePlan(true, crt.flushTimer === flushHandle, crt.generation === gen, "timer-fire");
+        if (!firePlan.proceed || !firePlan.runFlush) return;
+        if (firePlan.clearSlot && crt.flushTimer === flushHandle) crt.flushTimer = null;
+        if (crt.dirty && firePlan.persist) writePersistedNow(firePlan.dispatch);
     }, FLUSH_DELAY_MS);
+    rt.flushTimer = flushHandle;
 }
 
 /** 立即把合并中的设备/文件夹统计写入 localStorage 并通知界面刷新。 */
 export function flushLanPersistentStats(): void {
     clearFlushTimer();
-    if (!cache || !dirty) return;
+    const rt = lanPeerStatsRuntime();
+    if (!rt.cache || !rt.dirty) return;
     writePersistedNow(true);
 }
 
@@ -741,15 +843,30 @@ export function getLanPeerStatsStoreForTest(): LanPeerStatsStore {
 }
 
 export function restoreLanPersistentStatsForTest(raw: any): void {
-    clearFlushTimer();
-    cache = sanitizeStore(raw);
+    const rt = lanPeerStatsRuntime();
+    const resetPlan = lanPeerStatsFlushLifecyclePlan(true, true, true, "reset");
+    if (resetPlan.clearTimer && rt.flushTimer !== null && rt.flushTimer !== undefined) {
+        try { clearTimeout(rt.flushTimer); } catch { /* 忽略 */ }
+        rt.flushTimer = null;
+    }
+    if (resetPlan.advanceGeneration) rt.generation++;
+    rt.cache = sanitizeStore(raw);
+    rt.dirty = false;
     writePersistedNow(true);
 }
 
 export function resetLanPersistentStatsForTest(): void {
-    clearFlushTimer();
-    cache = emptyStore();
-    dirty = false;
+    const rt = lanPeerStatsRuntime();
+    const resetPlan = lanPeerStatsFlushLifecyclePlan(true, true, true, "reset");
+    if (resetPlan.clearTimer && rt.flushTimer !== null && rt.flushTimer !== undefined) {
+        try { clearTimeout(rt.flushTimer); } catch { /* 忽略 */ }
+        rt.flushTimer = null;
+    }
+    if (resetPlan.advanceGeneration) rt.generation++;
+    if (resetPlan.resetState) {
+        rt.cache = emptyStore();
+        rt.dirty = false;
+    }
     try { storage()?.removeItem(STORAGE_KEY); } catch { /* 忽略 */ }
     dispatchStatsChanged();
 }

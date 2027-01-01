@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1112",
+        title: "持久统计缓存与延迟落盘定时器共享运行时及旧写回门控",
+        body: [
+            "自审问题：持久统计的缓存对象、脏标记与延迟落盘定时器句柄都是单 bundle 私有变量；插件热更新或一键局域网更新后，旧 bundle 已设置的延迟落盘定时器继续指向旧缓存，新 bundle 重新从本地存储加载并合并新统计，旧定时器触发后会把过期缓存整份写回本地存储，覆盖新 bundle 期间新增的设备与文件夹统计",
+            "实现：在 src/api/lan-sync-peer-stats.ts 新增 LanPeerStatsFlushPhase、LanPeerStatsFlushPlan、lanPeerStatsFlushLifecyclePlan、lanPeerStatsFlushLifecycle1112ForTest 与共享运行时 __syfeLanPeerStatsRuntime；把统计缓存、脏标记、延迟落盘定时器句柄与共享代次提升到全局运行时，旧 bundle 已排队的回调需同时通过句柄归属与共享代次校验才会写入并通知，重复调度被共享槽位抑制，重置与恢复推进共享代次并作废旧回调",
+            "行为：热更新后新旧 bundle 合并同一份统计缓存与同一延迟落盘定时器，旧 bundle 过期回调静默不写回不通知，不会用旧缓存覆盖新数据；当前代定时器触发正常清槽、写入并通知，立即 flush 清理定时器后同步写入，重置与恢复清理定时器、推进代次并清空脏标记；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanPeerStatsFlushLifecycle1112ForTest 与对应 Hook（8 项：复用已有共享运行时、无共享时新建、无定时器时允许调度、已有定时器重复调度抑制、当前代句柄匹配回调清槽写入与通知、旧句柄旧代回调拒绝写入通知、立即 flush 清定时器不重建、重置推进代次清空缓存脏标记与未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1111",
         title: "版本通知通道订阅与心跳共享运行时及旧连接门控",
         body: [
