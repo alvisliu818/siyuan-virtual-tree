@@ -1292,45 +1292,119 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
     return {patch, fields: Object.keys(patch).length, tasks: taskCount, sharedRoots: sharedRootCount};
 }
 
+/** 0.6.1089：配置备份导入持久化与并发串行生命周期计划。导入先等待前一次导入完成，合并最新内存配置后先写盘，写盘成功才提交内存配置并清空临时网页会话；写盘失败保持内存配置与网页会话原样并向调用方抛错，同时吸收队列错误让后续导入继续执行；重置缺失目录/标记任务的同步基线只在提交后执行且失败仅记录警告，不影响导入结果。 */
+export type LanBackupApplyPhase = "prepare" | "save" | "saved" | "save-failed" | "committed" | "baseline-checked" | "queue-next";
+export interface LanBackupApplyPlan {
+    proceed: boolean;
+    writeDisk: boolean;
+    assignConfig: boolean;
+    clearSessions: boolean;
+    resetBaselines: boolean;
+    reportResult: boolean;
+    throwError: boolean;
+    continueQueue: boolean;
+}
+export function lanBackupApplyLifecyclePlan(phase: LanBackupApplyPhase): LanBackupApplyPlan {
+    const off: LanBackupApplyPlan = {proceed: false, writeDisk: false, assignConfig: false, clearSessions: false, resetBaselines: false, reportResult: false, throwError: false, continueQueue: false};
+    const known: LanBackupApplyPhase[] = ["prepare", "save", "saved", "save-failed", "committed", "baseline-checked", "queue-next"];
+    if (!known.includes(phase)) return off;
+    if (phase === "prepare") return {...off, proceed: true};
+    if (phase === "save") return {...off, proceed: true, writeDisk: true};
+    if (phase === "saved") return {...off, proceed: true, assignConfig: true, clearSessions: true};
+    if (phase === "save-failed") return {...off, proceed: false, throwError: true, continueQueue: true};
+    if (phase === "committed") return {...off, proceed: true, resetBaselines: true};
+    if (phase === "baseline-checked") return {...off, proceed: true, reportResult: true, continueQueue: true};
+    return {...off, proceed: true, continueQueue: true};
+}
+
+/** 测试用：0.6.1089 配置备份导入持久化失败不污染内存与会话、成功后提交并串行续队门控（8 项）。 */
+export function lanBackupApplyLifecycle1089ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanBackupApplyLifecyclePlan;
+    const prep = p("prepare");
+    const save = p("save");
+    const saved = p("saved");
+    const failed = p("save-failed");
+    const committed = p("committed");
+    const checked = p("baseline-checked");
+    const next = p("queue-next");
+    const unknown = p("unknown" as LanBackupApplyPhase);
+    const off = (x: LanBackupApplyPlan): boolean => x.proceed === false && x.writeDisk === false && x.assignConfig === false && x.clearSessions === false && x.resetBaselines === false && x.reportResult === false && x.throwError === false && x.continueQueue === false;
+    const checks = [
+        {name: "导入准备阶段只允许读取并合并最新配置，不写盘不提交不清会话", pass: prep.proceed === true && prep.writeDisk === false && prep.assignConfig === false && prep.clearSessions === false && prep.resetBaselines === false},
+        {name: "导入保存阶段只允许写入合并快照，不提前提交内存配置或清空网页会话", pass: save.proceed === true && save.writeDisk === true && save.assignConfig === false && save.clearSessions === false && save.resetBaselines === false},
+        {name: "磁盘保存成功后允许提交内存配置并清空网页会话", pass: saved.proceed === true && saved.assignConfig === true && saved.clearSessions === true && saved.resetBaselines === false && saved.reportResult === false},
+        {name: "磁盘保存失败保持内存配置与网页会话原样且向调用方抛错同时队列继续", pass: failed.proceed === false && failed.assignConfig === false && failed.clearSessions === false && failed.resetBaselines === false && failed.throwError === true && failed.continueQueue === true},
+        {name: "配置提交后允许检查并重置缺失目录或标记任务的同步基线", pass: committed.proceed === true && committed.resetBaselines === true && committed.assignConfig === false && committed.clearSessions === false},
+        {name: "基线检查完成后允许返回导入结果并继续后续队列", pass: checked.proceed === true && checked.reportResult === true && checked.continueQueue === true && checked.writeDisk === false},
+        {name: "队列推进阶段不再重复写盘提交清会话或重置基线", pass: next.proceed === true && next.continueQueue === true && next.writeDisk === false && next.assignConfig === false && next.clearSessions === false && next.resetBaselines === false && next.reportResult === false},
+        {name: "未知导入阶段拒绝全部动作", pass: off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+let backupApplyChain: Promise<void> = Promise.resolve();
+function enqueueLanBackupApplyJob<T>(job: () => Promise<T>): Promise<T> {
+    const run = backupApplyChain.then(job);
+    // 0.6.1089：无论本轮导入成功或失败，队列只做顺序推进；错误由 run 原样交给调用方，后续导入仍继续执行。
+    backupApplyChain = run.then(() => undefined, () => undefined);
+    const nextPlan = lanBackupApplyLifecyclePlan("queue-next");
+    if (!nextPlan.continueQueue) backupApplyChain = Promise.resolve();
+    return run;
+}
+
 /** 应用局域网同步配置备份：只覆盖备份中包含的局域网字段并持久化（运行态由插件入口统一重启）。 */
 export async function applyLanSyncConfigBackup(plugin: Plugin & {config: any}, raw: string, password = ""): Promise<{fields: number; tasks: number; sharedRoots: number; resetBaselines: number; resetBaselineTasks: string[]}> {
     const plainRaw = await decryptLanSyncConfigBackup(raw, password);
     const parsed = parseLanSyncConfigBackup(plainRaw);
-    const merged = {...(plugin.config || {}), ...parsed.patch};
-    const beforeTasks = parseLanSyncTasks(plugin.config?.lanSyncTasks).length;
-    const beforeRootsLen = (() => {
-        try {
-            const a = JSON.parse(String(plugin.config?.lanSyncSharedRoots || "[]"));
-            return Array.isArray(a) ? a.length : 0;
-        } catch {
-            return 0;
+    return await enqueueLanBackupApplyJob(async () => {
+        const prepPlan = lanBackupApplyLifecyclePlan("prepare");
+        if (!prepPlan.proceed) throw new Error("导入配置准备阶段被拒绝");
+        const merged = {...(plugin.config || {}), ...parsed.patch};
+        const beforeTasks = parseLanSyncTasks(plugin.config?.lanSyncTasks).length;
+        const beforeRootsLen = (() => {
+            try {
+                const a = JSON.parse(String(plugin.config?.lanSyncSharedRoots || "[]"));
+                return Array.isArray(a) ? a.length : 0;
+            } catch {
+                return 0;
+            }
+        })();
+        const savePlan = lanBackupApplyLifecyclePlan("save");
+        if (savePlan.writeDisk && typeof (plugin as any).saveData === "function") {
+            try {
+                await (plugin as any).saveData("config.json", JSON.stringify(merged));
+            } catch (e) {
+                const failPlan = lanBackupApplyLifecyclePlan("save-failed");
+                if (failPlan.throwError) throw e;
+            }
         }
-    })();
-    plugin.config = merged;
-    // 0.6.672：导入配置后旧网页互传会话立即失效，避免沿用导入前的浏览器登录态。
-    clearLanTempWebSessions();
-    if (typeof (plugin as any).saveData === "function") {
-        await (plugin as any).saveData("config.json", JSON.stringify(merged));
-    }
-    // 0.6.617：参考 Syncthing Android b9618ac6，导入后若任务本端目录/文件夹标记缺失或无效，
-    // 自动重置该任务同步基线，避免沿用旧安装的基线误判删除或冲突；不清用户文件、不创建标记。
-    let resetBaselineTasks: string[] = [];
-    if ("lanSyncTasks" in parsed.patch) {
-        try {
-            const importedTasks = parseLanSyncTasks(parsed.patch.lanSyncTasks);
-            const reset = await resetLanSyncBaselinesForImportedTasks(plugin, importedTasks);
-            resetBaselineTasks = reset.resetTaskIds.slice();
-        } catch (e) {
-            console.warn("[siyuan-file-editor] 导入配置后检查文件夹路径/标记失败:", e);
+        const savedPlan = lanBackupApplyLifecyclePlan("saved");
+        if (savedPlan.assignConfig) plugin.config = merged;
+        // 0.6.672/0.6.1089：导入配置并成功落盘后旧网页互传会话立即失效，避免沿用导入前的浏览器登录态；写盘失败不提前清会话。
+        if (savedPlan.clearSessions) clearLanTempWebSessions();
+        // 0.6.617：参考 Syncthing Android b9618ac6，导入后若任务本端目录/文件夹标记缺失或无效，
+        // 自动重置该任务同步基线，避免沿用旧安装的基线误判删除或冲突；不清用户文件、不创建标记。
+        let resetBaselineTasks: string[] = [];
+        const committedPlan = lanBackupApplyLifecyclePlan("committed");
+        if (committedPlan.resetBaselines && "lanSyncTasks" in parsed.patch) {
+            try {
+                const importedTasks = parseLanSyncTasks(parsed.patch.lanSyncTasks);
+                const reset = await resetLanSyncBaselinesForImportedTasks(plugin, importedTasks);
+                resetBaselineTasks = reset.resetTaskIds.slice();
+            } catch (e) {
+                console.warn("[siyuan-file-editor] 导入配置后检查文件夹路径/标记失败:", e);
+            }
         }
-    }
-    return {
-        fields: parsed.fields,
-        tasks: "lanSyncTasks" in parsed.patch ? parsed.tasks : beforeTasks,
-        sharedRoots: "lanSyncSharedRoots" in parsed.patch ? parsed.sharedRoots : beforeRootsLen,
-        resetBaselines: resetBaselineTasks.length,
-        resetBaselineTasks,
-    };
+        const donePlan = lanBackupApplyLifecyclePlan("baseline-checked");
+        if (!donePlan.reportResult) throw new Error("导入配置收尾阶段被拒绝");
+        return {
+            fields: parsed.fields,
+            tasks: "lanSyncTasks" in parsed.patch ? parsed.tasks : beforeTasks,
+            sharedRoots: "lanSyncSharedRoots" in parsed.patch ? parsed.sharedRoots : beforeRootsLen,
+            resetBaselines: resetBaselineTasks.length,
+            resetBaselineTasks,
+        };
+    });
 }
 
 /** 支持包中不应出现的凭据类字段名（参考 Syncthing 9e262d84d 支持包配置脱敏；含 TLS/签名私钥）。 */

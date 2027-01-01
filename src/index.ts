@@ -403,7 +403,7 @@ import {
 } from "./utils/lan-auto-switch";
 import {configureLanSyncAudit, listLanSyncEvents, recordLanSyncEvent, configureLanSyncVerboseLog, resetLanSyncVerboseLog, recordLanVerbose, listLanVerboseLogs, formatLanVerboseLogs, isLanSyncVerboseLogEnabled, normalizeLanDebugFacilitiesText, LAN_SYSTEM_LOG_MAX, clearLanSystemLogs, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, normalizeLanSystemLogLevel, recordLanSystemLog, resetLanSystemLogsForTest, restoreLanSystemLogsForTest, LAN_HTTP_LOG_MAX, recordLanHttpLog, listLanHttpLogs, clearLanHttpLogs, getLanHttpLogCount, formatLanHttpLogLine, formatLanHttpLogsForCopy, restoreLanHttpLogsForTest, resetLanHttpLogsForTest, lanDaemonLogTail0626ForTest, lanSyncAuditAsync0696ForTest, lanDaemonLogAsync0698ForTest} from "./api/lan-sync-events";
 import {getNativeRequire} from "./utils/native-require";
-import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup, normalizeLanSyncBackupDirInput, resolveLanSyncBackupDir, writeLanSyncBackupFileToDir, readLatestLanSyncBackupFromDir, writeLanSyncBackupFileToDirAsync, readLatestLanSyncBackupFromDirAsync, lanSyncBackupAsync0694ForTest, getLanSystemPathsSnapshot, getLanSystemVersionSnapshot, formatLanSystemPathsDetail, formatLanSystemVersionDetail} from "./api/lan-sync-diagnostics";
+import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup, normalizeLanSyncBackupDirInput, resolveLanSyncBackupDir, writeLanSyncBackupFileToDir, readLatestLanSyncBackupFromDir, writeLanSyncBackupFileToDirAsync, readLatestLanSyncBackupFromDirAsync, lanSyncBackupAsync0694ForTest, getLanSystemPathsSnapshot, getLanSystemVersionSnapshot, formatLanSystemPathsDetail, formatLanSystemVersionDetail, lanBackupApplyLifecycle1089ForTest} from "./api/lan-sync-diagnostics";
 import {buildLanSyncPrometheusMetrics, formatLanPrometheusMetrics, lanSyncMetricsAsync0703ForTest} from "./api/lan-sync-metrics";
 import {recordLanSyncRun, lanRunStoreLifecycle1072ForTest} from "./api/lan-diagnostics";
 import {lanTempPeriodicCleanup0760ForTest} from "./api/lan-sync";
@@ -16622,6 +16622,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1088 实时协作会话启动初始化单飞、轮询定时器与初始失败重试定时器所有权门控。 */
     async lanCollabStartupLifecycle1088ForTestHook(): Promise<any> {
         const h = lanCollabStartupLifecycle1088ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1089 配置备份导入持久化失败不污染内存与会话、成功后提交并串行续队门控。 */
+    async lanBackupApplyLifecycle1089ForTestHook(): Promise<any> {
+        const h = lanBackupApplyLifecycle1089ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

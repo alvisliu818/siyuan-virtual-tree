@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1089",
+        title: "配置备份导入持久化原子提交与串行门控",
+        body: [
+            "自审问题：局域网同步配置备份导入 applyLanSyncConfigBackup 在等待 saveData 落盘之前就替换 plugin.config 并清空临时网页互传会话；磁盘保存失败时内存配置已变成导入内容而磁盘仍是旧配置，用户网页登录态也被误清。多次导入并发时各自合并配置并异步保存，较早的慢写盘可能后完成覆盖较新的导入结果，写盘失败也无法阻止后续队列继续执行",
+            "实现：在 src/api/lan-sync-diagnostics.ts 新增 LanBackupApplyPhase、LanBackupApplyPlan、lanBackupApplyLifecyclePlan 与 lanBackupApplyLifecycle1089ForTest；新增 backupApplyChain 与 enqueueLanBackupApplyJob 将解密校验后的导入任务串行排队，轮到执行时才读取最新 plugin.config 合并并先写入磁盘，写盘成功后才提交 plugin.config 并清空临时网页会话；写盘失败保持内存配置与网页会话原样并向调用方抛错，队列吸收本轮错误但继续推进后续导入；基线重置仅在提交后按导入任务检查执行，失败仍仅记录警告不影响导入结果",
+            "行为：导入字段计数、共享根计数、加密/明文备份解密校验、导入后缺失目录或标记任务基线重置与插件入口统一重启链路保持原样；连续并发导入按排队顺序依次落盘并基于最新配置合并，前一轮失败不会污染内存会话或阻断下一轮；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanBackupApplyLifecycle1089ForTest 与对应 Hook（8 项：准备阶段只合并不写盘不提交不清会话、保存阶段只写盘不提前提交、保存成功才提交内存并清会话、保存失败保持内存会话原样且抛错并继续队列、提交后才允许检查重置基线、基线检查后返回结果并续队、队列推进不重复写盘提交清会话或重置、未知阶段全拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1088",
         title: "协作会话启动初始化单飞与重试定时器所有权门控",
         body: [
