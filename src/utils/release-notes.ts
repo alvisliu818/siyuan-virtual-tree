@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1115",
+        title: "自动同步双定时器与启动代次共享运行时及旧回调门控",
+        body: [
+            "自审问题：自动同步的 15 秒周期检查定时器、20 秒启动首轮检查定时器与启动代次都是单 bundle 私有变量；插件热更新或一键局域网更新后，旧 bundle 的周期定时器与启动首轮定时器仍继续触发，旧启动链的地址刷新、服务端启动与实时监听异步收尾也按旧代次继续执行，新 bundle 启动自动同步后会出现双周期定时器重复扫描、重复启动服务端与实时监听，旧闭包还会带着旧 plugin 实例写入配置",
+            "实现：在 src/api/lan-sync-runtime.ts 新增 LanAutoSyncTimersPhase、LanAutoSyncTimersPlan、lanAutoSyncTimersLifecyclePlan、lanAutoSyncTimersLifecycle1115ForTest 与共享运行时 __syfeLanAutoSyncTimersRuntime；把周期检查定时器句柄、启动首轮检查定时器句柄与启动代次提升到全局运行时，两个定时回调均需同时通过共享句柄归属与共享代次校验，启动在共享运行时推进代次并安装周期检查定时器，启动首轮与周期检查安装均校验当前代次，停止清理共享启动定时器与共享周期定时器并推进代次",
+            "行为：热更新后新旧 bundle 共用同一周期检查定时器、同一启动首轮定时器与同一代次，新 bundle 启动自动同步先停止旧共享定时器并推进代次，旧 bundle 已排队的定时回调与旧启动异步链因代次失配静默失效，不会重复扫描或重复启动服务端与实时监听；当前代且句柄匹配的启动首轮回调清槽并触发检查，周期回调按共享句柄与代次触发自动检查；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanAutoSyncTimersLifecycle1115ForTest 与对应 Hook（8 项：复用已有共享运行时、无共享时新建、启动推进代次并允许安装周期定时器、当前代安装启动首轮定时器且旧代拒绝、当前代安装周期定时器且旧代拒绝、启动首轮回调清槽触发且旧句柄旧代拒绝、周期回调触发且旧句柄旧代拒绝、停止清理两个共享定时器推进代次且无效共享与未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1114",
         title: "删除墓碑状态缓存与保存链共享运行时及旧回调门控",
         body: [

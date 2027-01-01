@@ -877,10 +877,98 @@ export async function previewLanSync(plugin: PluginWithConfig, task: LanSyncTask
 
 // ----- 自动同步(按任务 autoMinutes 轮询;插件卸载时停表) -----
 
-let autoTimer: ReturnType<typeof setInterval> | null = null;
-// 0.6.1061：启动首轮检查定时器与启动代次；stop/restart 必须清理旧定时器并让旧异步链失效。
-let autoStartupTimer: ReturnType<typeof setTimeout> | null = null;
-let autoStartEpoch = 0;
+/**
+ * 0.6.1115：自动同步周期检查定时器、启动首轮检查定时器与启动代次的共享运行时生命周期计划。
+ * 两个定时器句柄与代次提升到全局运行时；热更新后新旧 bundle 共用同一周期定时器、同一启动首轮定时器与同一代次，旧定时回调需同时匹配共享句柄与共享代次，启动与停止在共享运行时上推进代次并清理旧句柄。
+ */
+export type LanAutoSyncTimersPhase = "init-existing" | "init-new" | "start-gate" | "install-startup" | "install-interval" | "startup-fire" | "interval-fire" | "stop";
+export interface LanAutoSyncTimersPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    advanceEpoch: boolean;
+    armStartup: boolean;
+    armInterval: boolean;
+    clearStartupSlot: boolean;
+    clearStartupTimer: boolean;
+    clearInterval: boolean;
+    runTick: boolean;
+}
+export function lanAutoSyncTimersLifecyclePlan(sharedValid: boolean, handleCurrent: boolean, generationCurrent: boolean, phase: LanAutoSyncTimersPhase): LanAutoSyncTimersPlan {
+    const off: LanAutoSyncTimersPlan = {proceed: false, reuseShared: false, createShared: false, advanceEpoch: false, armStartup: false, armInterval: false, clearStartupSlot: false, clearStartupTimer: false, clearInterval: false, runTick: false};
+    const known: LanAutoSyncTimersPhase[] = ["init-existing", "init-new", "start-gate", "install-startup", "install-interval", "startup-fire", "interval-fire", "stop"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "start-gate") return {...off, proceed: true, advanceEpoch: true, armInterval: true};
+    if (phase === "stop") return {...off, proceed: true, advanceEpoch: true, clearStartupTimer: true, clearInterval: true};
+    if (generationCurrent !== true) return off;
+    if (phase === "install-startup") return {...off, proceed: true, armStartup: true};
+    if (phase === "install-interval") return {...off, proceed: true, armInterval: true};
+    if (handleCurrent !== true) return off;
+    if (phase === "startup-fire") return {...off, proceed: true, clearStartupSlot: true, runTick: true};
+    return {...off, proceed: true, runTick: true};
+}
+export function lanAutoSyncTimersLifecycle1115ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanAutoSyncTimersLifecyclePlan;
+    const initOld = p(true, true, true, "init-existing");
+    const initOldMissing = p(false, true, true, "init-existing");
+    const initNew = p(false, false, false, "init-new");
+    const initNewExisting = p(true, true, true, "init-new");
+    const startLive = p(true, false, false, "start-gate");
+    const startInvalid = p(false, true, true, "start-gate");
+    const installStartup = p(true, false, true, "install-startup");
+    const installStartupOldGen = p(true, true, false, "install-startup");
+    const installInterval = p(true, false, true, "install-interval");
+    const installIntervalOldGen = p(true, true, false, "install-interval");
+    const startupLive = p(true, true, true, "startup-fire");
+    const startupOldHandle = p(true, false, true, "startup-fire");
+    const startupOldGen = p(true, true, false, "startup-fire");
+    const intervalLive = p(true, true, true, "interval-fire");
+    const intervalOldHandle = p(true, false, true, "interval-fire");
+    const intervalOldGen = p(true, true, false, "interval-fire");
+    const stopLive = p(true, true, true, "stop");
+    const stopInvalid = p(false, true, true, "stop");
+    const unknown = p(true, true, true, "unknown" as LanAutoSyncTimersPhase);
+    const off = (x: LanAutoSyncTimersPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.advanceEpoch === false && x.armStartup === false && x.armInterval === false && x.clearStartupSlot === false && x.clearStartupTimer === false && x.clearInterval === false && x.runTick === false;
+    const checks = [
+        {name: "初始化发现已有有效共享自动同步定时器运行时直接复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享自动同步定时器运行时创建周期定时器、启动定时器与代次状态", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "启动自动同步在共享运行时推进代次并允许安装周期检查定时器", pass: startLive.proceed === true && startLive.advanceEpoch === true && startLive.armInterval === true && startLive.armStartup === false && off(startInvalid)},
+        {name: "当前代允许安装启动首轮检查定时器，旧代拒绝安装", pass: installStartup.proceed === true && installStartup.armStartup === true && installStartup.clearStartupSlot === false && off(installStartupOldGen)},
+        {name: "当前代允许安装周期检查定时器，旧代拒绝安装", pass: installInterval.proceed === true && installInterval.armInterval === true && installInterval.runTick === false && off(installIntervalOldGen)},
+        {name: "当前代且共享句柄匹配的启动首轮定时回调清除共享槽位并触发检查，旧句柄或旧代拒绝", pass: startupLive.proceed === true && startupLive.clearStartupSlot === true && startupLive.runTick === true && off(startupOldHandle) && off(startupOldGen)},
+        {name: "当前代且共享句柄匹配的周期检查定时回调触发自动检查且不清周期槽位，旧句柄或旧代拒绝", pass: intervalLive.proceed === true && intervalLive.runTick === true && intervalLive.clearInterval === false && intervalLive.clearStartupSlot === false && off(intervalOldHandle) && off(intervalOldGen)},
+        {name: "停止自动同步清理共享启动定时器与周期定时器并推进代次，无效共享拒绝且未知阶段全部拒绝", pass: stopLive.proceed === true && stopLive.clearStartupTimer === true && stopLive.clearInterval === true && stopLive.advanceEpoch === true && stopLive.runTick === false && off(stopInvalid) && off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanAutoSyncTimersRuntimeState {
+    autoTimer: any;
+    autoStartupTimer: any;
+    autoStartEpoch: number;
+}
+const lanAutoSyncTimersFallback: LanAutoSyncTimersRuntimeState = {autoTimer: null, autoStartupTimer: null, autoStartEpoch: 0};
+export function lanAutoSyncTimersRuntime(): LanAutoSyncTimersRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanAutoSyncTimersRuntime;
+        const valid = !!(existing && typeof existing === "object"
+            && "autoTimer" in existing && "autoStartupTimer" in existing
+            && typeof existing.autoStartEpoch === "number" && Number.isFinite(existing.autoStartEpoch));
+        const init = lanAutoSyncTimersLifecyclePlan(valid, true, true, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanAutoSyncTimersRuntimeState;
+        if (init.createShared) {
+            const created: LanAutoSyncTimersRuntimeState = {autoTimer: null, autoStartupTimer: null, autoStartEpoch: 0};
+            g.__syfeLanAutoSyncTimersRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanAutoSyncTimersFallback;
+}
+
+// 0.6.1115：周期检查定时器、启动首轮检查定时器与启动代次统一放在共享运行时 __syfeLanAutoSyncTimersRuntime。
 const autoLastTry = new Map<string, number>();
 // 自动同步失败原因去重:同一错误每轮都打 console.error 会刷屏,只在变化时打一条
 const autoErrLast = new Map<string, string>();
@@ -1300,7 +1388,7 @@ function releaseAutoLock(taskId: string, token: string): void {
 
 export function getLanSyncAutoDebug(): any {
     return {
-        timerActive: !!autoTimer,
+        timerActive: !!lanAutoSyncTimersRuntime().autoTimer,
         autoLastTry: Object.fromEntries(autoLastTry),
         autoErrLast: Object.fromEntries(autoErrLast),
         autoFailures: Object.fromEntries(autoFailures),
@@ -2312,24 +2400,47 @@ export async function refreshLanSyncTaskAddresses(plugin: PluginWithConfig, forc
 
 export function startLanSyncAutoSync(plugin: PluginWithConfig): void {
     stopLanSyncAutoSync();
-    const startEpoch = ++autoStartEpoch;
-    const alive = (): boolean => autoStartEpoch === startEpoch && autoTimer !== null;
+    const rt = lanAutoSyncTimersRuntime();
+    const startPlan = lanAutoSyncTimersLifecyclePlan(true, true, true, "start-gate");
+    if (!startPlan.proceed) return;
+    const startEpoch = startPlan.advanceEpoch ? ++rt.autoStartEpoch : rt.autoStartEpoch;
+    const alive = (): boolean => {
+        const crt = lanAutoSyncTimersRuntime();
+        return crt.autoStartEpoch === startEpoch && crt.autoTimer !== null;
+    };
     // 与 OneDrive 一致:关闭「启动后自动同步」时,首次自动同步等到任务间隔之后;
     // 开启时在启动高峰过后(20 秒)先检查一轮。
     if (plugin.config?.lanSyncOnStartup !== true) {
         const now = Date.now();
         for (const task of parseLanSyncTasks(plugin.config?.lanSyncTasks)) autoLastTry.set(task.id, now);
     } else {
-        const timer = setTimeout(() => {
-            if (autoStartupTimer === timer) autoStartupTimer = null;
-            const plan = lanAutoStartPlan(alive(), "startup-tick");
-            if (!plan.proceed || !plan.runTick) return;
-            void lanAutoTick(plugin, {guard: alive});
-        }, 20_000);
-        autoStartupTimer = timer;
+        const startupPlan = lanAutoSyncTimersLifecyclePlan(true, true, rt.autoStartEpoch === startEpoch, "install-startup");
+        if (startupPlan.proceed && startupPlan.armStartup) {
+            let timer: any = null;
+            timer = setTimeout(() => {
+                const crt = lanAutoSyncTimersRuntime();
+                const firePlan = lanAutoSyncTimersLifecyclePlan(true, crt.autoStartupTimer === timer, crt.autoStartEpoch === startEpoch, "startup-fire");
+                if (!firePlan.proceed || !firePlan.runTick) return;
+                if (firePlan.clearStartupSlot && crt.autoStartupTimer === timer) crt.autoStartupTimer = null;
+                const plan = lanAutoStartPlan(alive(), "startup-tick");
+                if (!plan.proceed || !plan.runTick) return;
+                void lanAutoTick(plugin, {guard: alive});
+            }, 20_000);
+            rt.autoStartupTimer = timer;
+        }
     }
     // 每 15 秒检查一次,最小自动间隔 1 分钟时也能在 60~75 秒内触发(不用等整 2 分钟)
-    autoTimer = setInterval(() => void lanAutoTick(plugin, {guard: alive}), 15_000);
+    const intervalPlan = lanAutoSyncTimersLifecyclePlan(true, true, rt.autoStartEpoch === startEpoch, "install-interval");
+    if (intervalPlan.proceed && intervalPlan.armInterval) {
+        let timer: any = null;
+        timer = setInterval(() => {
+            const crt = lanAutoSyncTimersRuntime();
+            const firePlan = lanAutoSyncTimersLifecyclePlan(true, crt.autoTimer === timer, crt.autoStartEpoch === startEpoch, "interval-fire");
+            if (!firePlan.proceed || !firePlan.runTick) return;
+            void lanAutoTick(plugin, {guard: alive});
+        }, 15_000);
+        rt.autoTimer = timer;
+    }
     syncLanRescanSchedules(plugin);
     // 启动后立刻做一轮文件夹健康检查（参考 Syncthing 9f7b4d410：即使任务暂停或已一致也要报告目录/标记错误）
     void refreshLanFolderHealth(plugin, {force: true}).catch(e => {
@@ -2366,14 +2477,18 @@ export function startLanSyncAutoSync(plugin: PluginWithConfig): void {
 
 export function stopLanSyncAutoSync(): void {
     const stopPlan = lanAutoStartPlan(false, "stop");
-    if (stopPlan.clearStartupTimer && autoStartupTimer) {
-        clearTimeout(autoStartupTimer);
-        autoStartupTimer = null;
-    }
-    if (stopPlan.invalidateGeneration) autoStartEpoch += 1;
-    if (autoTimer) {
-        clearInterval(autoTimer);
-        autoTimer = null;
+    const rt = lanAutoSyncTimersRuntime();
+    const sharedStop = lanAutoSyncTimersLifecyclePlan(true, true, true, "stop");
+    if (sharedStop.proceed) {
+        if (stopPlan.clearStartupTimer && sharedStop.clearStartupTimer && rt.autoStartupTimer) {
+            clearTimeout(rt.autoStartupTimer);
+            rt.autoStartupTimer = null;
+        }
+        if (stopPlan.invalidateGeneration && sharedStop.advanceEpoch) rt.autoStartEpoch += 1;
+        if (sharedStop.clearInterval && rt.autoTimer) {
+            clearInterval(rt.autoTimer);
+            rt.autoTimer = null;
+        }
     }
     clearLanRescanSchedules();
     stopLanSyncLiveSync();
