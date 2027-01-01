@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1092",
+        title: "设备发现绑定异步回调代际与遗留套接字门控",
+        body: [
+            "自审问题：设备发现 IPv4 UDP 绑定 bindLanDiscoveryIpv4Socket 的成功/失败/SO_REUSEPORT 降级回调均异步到达，startLanDiscovery 的回调没有代次或套接字所有权判断；绑定尚未完成时 stopLanDiscovery、重启发现或修改发现设置触发 restartLanDiscovery，旧套接字迟到的 onSocket/onBound 仍会写回全局 socket 并设置 started=true、重新创建广播定时器甚至立即广播，旧 onError 也会覆盖新一次启动的错误并清理新代起始状态；SO_REUSEPORT 失败后异步降级创建的新套接字在停止后也可能继续被登记造成后台泄漏",
+            "实现：在 src/api/lan-sync-discovery.ts 新增 LanDiscoveryBindPhase、LanDiscoveryBindPlan、lanDiscoveryBindLifecyclePlan 与 lanDiscoveryBindLifecycle1092ForTest；新增 discoveryBindEpoch，每次真正发起绑定前递增并捕获 bindEpoch，stopLanDiscovery 与启动同步异常路径递增代次使旧回调失效；旧代 onSocket/onBound/onError 只关闭迟到或降级产生的遗留套接字，不写全局 socket、不更新 started/starting/错误字段、不创建广播定时器不广播；当前代仍按原流程登记套接字、绑定成功更新状态与 SO_REUSEPORT 元信息、重建广播定时器并立即广播，绑定错误仍记录错误并在未启动时关闭清理",
+            "行为：发现服务已启动且配置未变时的幂等返回、关闭发现时的清理顺序、组播与第三方互传监听启动、设备发现广播/组播包与 LocalSend 公告逻辑保持不变；停止或重启后旧绑定的迟到成功/失败回调不会污染新代状态或遗留广播定时器与套接字；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanDiscoveryBindLifecycle1092ForTest 与对应 Hook（8 项：当前代套接字回调登记不启动定时器、过期代套接字回调不登记并关闭遗留套接字、当前代绑定成功更新状态登记并启动定时器立即广播、过期代绑定成功全拒绝并关闭套接字、当前代绑定错误记录错误不更新绑定成功状态、过期代错误不记录不影响新代并关闭过期套接字、停止阶段始终允许清理且不做绑定成功动作、未知阶段全拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1091",
         title: "任务地址刷新串行队列与最新配置门控",
         body: [

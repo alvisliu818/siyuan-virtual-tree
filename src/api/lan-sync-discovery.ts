@@ -3703,6 +3703,57 @@ let started = false;
 let starting = false;
 const peers = new Map<string, LanPeer>();
 const reportedErrors = new Set<string>();
+let discoveryBindEpoch = 0;
+
+/** 0.6.1092：设备发现 IPv4 UDP 绑定异步回调代际门控。startLanDiscovery 发起绑定前递增代次并捕获本次代次；stopLanDiscovery 或再次 start/restart 会递增代次，使旧套接字迟到的 onSocket/onBound/onError 只关闭遗留套接字，不再写入全局 socket、开始标记、广播定时器或错误状态；当前代回调仍按原流程登记套接字、更新 started/starting、创建广播定时器并立即广播。 */
+export type LanDiscoveryBindPhase = "socket" | "bound" | "error" | "stop";
+export interface LanDiscoveryBindPlan {
+    proceed: boolean;
+    assignSocket: boolean;
+    updateBoundFlags: boolean;
+    startTimer: boolean;
+    broadcast: boolean;
+    reportError: boolean;
+    closeStale: boolean;
+    stopCleanup: boolean;
+}
+export function lanDiscoveryBindLifecyclePlan(epoch: number, currentEpoch: number, phase: LanDiscoveryBindPhase): LanDiscoveryBindPlan {
+    const off: LanDiscoveryBindPlan = {proceed: false, assignSocket: false, updateBoundFlags: false, startTimer: false, broadcast: false, reportError: false, closeStale: false, stopCleanup: false};
+    const known: LanDiscoveryBindPhase[] = ["socket", "bound", "error", "stop"];
+    if (!known.includes(phase)) return off;
+    if (phase === "stop") return {...off, proceed: true, stopCleanup: true};
+    const current = epoch === currentEpoch;
+    if (!current) return {...off, closeStale: true};
+    if (phase === "socket") return {...off, proceed: true, assignSocket: true};
+    if (phase === "bound") return {...off, proceed: true, assignSocket: true, updateBoundFlags: true, startTimer: true, broadcast: true};
+    return {...off, proceed: true, reportError: true};
+}
+
+/** 测试用：0.6.1092 设备发现 IPv4 UDP 绑定异步回调整体代际与遗留套接字关闭门控（8 项）。 */
+export function lanDiscoveryBindLifecycle1092ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanDiscoveryBindLifecyclePlan;
+    const sockNow = p(3, 3, "socket");
+    const sockOld = p(2, 3, "socket");
+    const boundNow = p(3, 3, "bound");
+    const boundOld = p(2, 3, "bound");
+    const errNow = p(3, 3, "error");
+    const errOld = p(2, 3, "error");
+    const stop = p(1, 3, "stop");
+    const stopNow = p(3, 3, "stop");
+    const unknown = p(3, 3, "unknown" as LanDiscoveryBindPhase);
+    const off = (x: LanDiscoveryBindPlan): boolean => x.proceed === false && x.assignSocket === false && x.updateBoundFlags === false && x.startTimer === false && x.broadcast === false && x.reportError === false && x.closeStale === false && x.stopCleanup === false;
+    const checks = [
+        {name: "当前代绑定套接字回调允许登记套接字且不启动定时器", pass: sockNow.proceed === true && sockNow.assignSocket === true && sockNow.startTimer === false && sockNow.broadcast === false && sockNow.closeStale === false},
+        {name: "过期代绑定套接字回调拒绝登记并关闭遗留套接字", pass: sockOld.proceed === false && sockOld.assignSocket === false && sockOld.closeStale === true && sockOld.startTimer === false},
+        {name: "当前代绑定成功允许更新状态登记套接字启动广播定时器并立即广播", pass: boundNow.proceed === true && boundNow.assignSocket === true && boundNow.updateBoundFlags === true && boundNow.startTimer === true && boundNow.broadcast === true && boundNow.closeStale === false},
+        {name: "过期代绑定成功拒绝更新状态登记启动定时器广播并关闭套接字", pass: boundOld.proceed === false && boundOld.assignSocket === false && boundOld.updateBoundFlags === false && boundOld.startTimer === false && boundOld.broadcast === false && boundOld.closeStale === true},
+        {name: "当前代绑定错误允许记录错误且不更新绑定成功状态", pass: errNow.proceed === true && errNow.reportError === true && errNow.assignSocket === false && errNow.updateBoundFlags === false && errNow.startTimer === false},
+        {name: "过期代绑定错误拒绝记录错误或影响新代并关闭过期套接字", pass: errOld.proceed === false && errOld.reportError === false && errOld.assignSocket === false && errOld.updateBoundFlags === false && errOld.closeStale === true},
+        {name: "发现服务停止阶段始终允许清理且不做绑定成功动作", pass: stop.proceed === true && stop.stopCleanup === true && stop.assignSocket === false && stop.updateBoundFlags === false && stop.startTimer === false && stop.broadcast === false && stopNow.proceed === true && stopNow.stopCleanup === true},
+        {name: "未知发现绑定阶段拒绝全部动作", pass: off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
 
 function isIpv6Family(family: unknown): boolean {
     return family === "IPv6" || family === "6" || Number(family) === 6;
@@ -5564,6 +5615,7 @@ export function startLanDiscovery(plugin: any): boolean {
     if (isMobileFrontend()) return false;
     const req = getNativeRequire();
     if (!req) return false;
+    const bindEpoch = ++discoveryBindEpoch;
     starting = true;
     boundPort = settings.port;
     boundIntervalMs = settings.intervalMs;
@@ -5578,17 +5630,33 @@ export function startLanDiscovery(plugin: any): boolean {
         ipv4ReusePortFallbackError = "";
         bindLanDiscoveryIpv4Socket(dgram, settings.port, {
             onSocket: (sock: any) => {
-                socket = sock;
+                const plan = lanDiscoveryBindLifecyclePlan(bindEpoch, discoveryBindEpoch, "socket");
+                if (!plan.proceed) {
+                    if (plan.closeStale) {
+                        try { sock?.close?.(); } catch { /* 忽略 */ }
+                    }
+                    return;
+                }
+                if (plan.assignSocket) socket = sock;
             },
             onMessage: (msg: any, rinfo: any) => onMessage(msg, rinfo),
             onBound: (sock: any, meta: LanMulticastBindMeta) => {
-                starting = false;
-                started = true;
-                ipv4Error = "";
-                ipv4ReusePortAttempted = meta.reusePortAttempted;
-                ipv4ReusePortUsed = meta.reusePortUsed;
-                ipv4ReusePortFallbackError = meta.fallbackError || "";
-                socket = sock;
+                const plan = lanDiscoveryBindLifecyclePlan(bindEpoch, discoveryBindEpoch, "bound");
+                if (!plan.proceed) {
+                    if (plan.closeStale) {
+                        try { sock?.close?.(); } catch { /* 忽略 */ }
+                    }
+                    return;
+                }
+                if (plan.updateBoundFlags) {
+                    starting = false;
+                    started = true;
+                    ipv4Error = "";
+                    ipv4ReusePortAttempted = meta.reusePortAttempted;
+                    ipv4ReusePortUsed = meta.reusePortUsed;
+                    ipv4ReusePortFallbackError = meta.fallbackError || "";
+                }
+                if (plan.assignSocket) socket = sock;
                 if (meta.reusePortAttempted && !meta.reusePortUsed) {
                     recordLanVerbose("discovery", `局域网发现 UDP SO_REUSEPORT 不可用，继续仅用 SO_REUSEADDR: ${meta.fallbackError || "unsupported"}`);
                 }
@@ -5598,13 +5666,24 @@ export function startLanDiscovery(plugin: any): boolean {
                 } catch {
                     // 个别网卡不支持广播,仍保留监听
                 }
-                broadcastTimer = setInterval(() => {
-                    prune();
-                    broadcast();
-                }, boundIntervalMs);
-                broadcast();
+                if (plan.startTimer) {
+                    if (broadcastTimer) clearInterval(broadcastTimer);
+                    broadcastTimer = setInterval(() => {
+                        prune();
+                        broadcast();
+                    }, boundIntervalMs);
+                }
+                if (plan.broadcast) broadcast();
             },
             onError: (sock: any, err: Error) => {
+                const plan = lanDiscoveryBindLifecyclePlan(bindEpoch, discoveryBindEpoch, "error");
+                if (!plan.proceed) {
+                    if (plan.closeStale) {
+                        try { sock?.close?.(); } catch { /* 忽略 */ }
+                    }
+                    return;
+                }
+                if (!plan.reportError) return;
                 ipv4Error = String(err?.message || err).replace(/\s+/g, " ").slice(0, 240);
                 noteLanSystemError("设备发现", `IPv4 广播：${ipv4Error}`);
                 if (!started) {
@@ -5624,7 +5703,13 @@ export function startLanDiscovery(plugin: any): boolean {
         startLocalSendListener(dgram);
         return true;
     } catch (e) {
+        discoveryBindEpoch++;
         starting = false;
+        const failedSocket = socket;
+        socket = null;
+        if (failedSocket) {
+            try { failedSocket.close?.(); } catch { /* 忽略 */ }
+        }
         const message = String((e as Error)?.message || e).replace(/\s+/g, " ").slice(0, 240);
         ipv4Error = message;
         noteLanSystemError("设备发现", `IPv4 广播：${ipv4Error}`);
@@ -5770,6 +5855,9 @@ export function setLanDiscoveryAdvertise(port: number, listenHost = ""): void {
 }
 
 export function stopLanDiscovery(): void {
+    discoveryBindEpoch++;
+    const stopBindPlan = lanDiscoveryBindLifecyclePlan(discoveryBindEpoch, discoveryBindEpoch, "stop");
+    if (!stopBindPlan.stopCleanup) return;
     const wasActive = started || starting || !!socket || !!socket6 || !!localSendSocket;
     const prevPort = boundPort;
     if (broadcastTimer) {
