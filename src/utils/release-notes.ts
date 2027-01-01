@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1080",
+        title: "版本清单跨任务合并写入与直接变更串行",
+        body: [
+            "自审问题：版本清单是整库单文件（任务 id → 版本条目列表），运行时保存 flushVersionStoreSave 一直写 rt.store 的整库快照，该快照在同步开始时读取；若同步期间另一任务归档、删除或清空版本，两个任务并发收尾时后写者会用旧整库覆盖先写者的变更。deleteLanSyncVersion、clearLanSyncVersions、restoreLanSyncVersion 也在 await 删除归档或复制文件前读取整库，完成后直接写回旧快照，与同步定时保存或其他任务变更存在整库读改写覆盖",
+            "实现：在 src/api/lan-sync.ts 新增 LanVersionStoreMergePhase、LanVersionStoreMergePlan、lanVersionStoreMergeLifecyclePlan 与 lanVersionStoreMerge1080ForTest；运行时 flush 轮到执行时先重读最新磁盘清单，再只写入或删除本任务条目后保存整库；新增 enqueueLanVersionStoreMutation 与 mutateLanVersionStore 将版本删除/清空/恢复的整库修改排入同一 versionStoreSaveChain，轮到执行时重读最新磁盘清单再修改保存，直接变更失败由队列吸收不影响后续写入",
+            "行为：版本归档文件、清单条目格式、定时 800ms 保存、脏标记与异常续链语义保持原样；多任务并发保存及直接删除/清空/恢复合并时保留彼此对其他任务的变更，不再以旧整库快照覆盖；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanVersionStoreMerge1080ForTest 与对应 Hook（8 项：运行时保存等待前序、先重读最新磁盘、非空任务写入本任务列表、空任务删除条目、合并后统一保存、直接变更排队等待前序、直接变更重读最新后保存、直接变更失败吸收续链且未知阶段全拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1079",
         title: "版本清单保存串行队列与脏标记续链",
         body: [

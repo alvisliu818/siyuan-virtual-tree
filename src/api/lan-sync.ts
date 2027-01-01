@@ -26186,7 +26186,86 @@ export function lanVersionStoreSaveLifecycle1079ForTest(): {ok: boolean; checks:
     return {ok: checks.every(c => c.pass === true), checks};
 }
 
-let versionStoreSaveChain: Promise<void> = Promise.resolve();
+export type LanVersionStoreMergePhase = "runtime-execute" | "runtime-load-latest" | "runtime-apply-task" | "runtime-save" | "direct-enqueue" | "direct-apply" | "direct-save" | "direct-settle-error";
+
+export interface LanVersionStoreMergePlan {
+    proceed: boolean;
+    waitPrevious: boolean;
+    loadLatest: boolean;
+    applyTask: boolean;
+    deleteTask: boolean;
+    save: boolean;
+    absorbError: boolean;
+    keepQueueAlive: boolean;
+}
+
+/** 0.6.1080：版本清单跨任务合并写入门控。运行时保存轮到执行时重读最新磁盘清单再只写本任务条目；直接删除/清空/恢复也排入同一串行链并重读后修改，避免旧整库快照覆盖其他任务的版本变更。 */
+export function lanVersionStoreMergeLifecyclePlan(hasTask: boolean, phase: LanVersionStoreMergePhase): LanVersionStoreMergePlan {
+    const off: LanVersionStoreMergePlan = {proceed: false, waitPrevious: false, loadLatest: false, applyTask: false, deleteTask: false, save: false, absorbError: false, keepQueueAlive: false};
+    const known: LanVersionStoreMergePhase[] = ["runtime-execute", "runtime-load-latest", "runtime-apply-task", "runtime-save", "direct-enqueue", "direct-apply", "direct-save", "direct-settle-error"];
+    if (!known.includes(phase)) return off;
+    if (phase === "runtime-execute") return {...off, proceed: true, waitPrevious: true};
+    if (phase === "runtime-load-latest") return {...off, proceed: true, loadLatest: true};
+    if (phase === "runtime-apply-task") return hasTask === true ? {...off, proceed: true, applyTask: true} : {...off, proceed: true, deleteTask: true};
+    if (phase === "runtime-save") return {...off, proceed: true, save: true};
+    if (phase === "direct-enqueue") return {...off, proceed: true, waitPrevious: true};
+    if (phase === "direct-apply") return {...off, proceed: true, loadLatest: true};
+    if (phase === "direct-save") return {...off, proceed: true, save: true};
+    return {...off, proceed: true, absorbError: true, keepQueueAlive: true};
+}
+
+/** 测试用：0.6.1080 版本清单重读最新并合并/直接变更串行门控（8 项）。 */
+export function lanVersionStoreMerge1080ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanVersionStoreMergeLifecyclePlan;
+    const ex = p(true, "runtime-execute");
+    const load = p(true, "runtime-load-latest");
+    const apply = p(true, "runtime-apply-task");
+    const remove = p(false, "runtime-apply-task");
+    const save = p(true, "runtime-save");
+    const enq = p(true, "direct-enqueue");
+    const directLoad = p(true, "direct-apply");
+    const directSave = p(true, "direct-save");
+    const err = p(true, "direct-settle-error");
+    const unk = p(true, "unknown" as LanVersionStoreMergePhase);
+    const off = (x: LanVersionStoreMergePlan): boolean => !x.proceed && !x.waitPrevious && !x.loadLatest && !x.applyTask && !x.deleteTask && !x.save && !x.absorbError && !x.keepQueueAlive;
+    const checks = [
+        {name: "版本清单运行时保存轮到执行需等待前序队列", pass: ex.proceed === true && ex.waitPrevious === true && ex.loadLatest === false && ex.save === false},
+        {name: "版本清单运行时保存执行时先重读最新磁盘清单再合并", pass: load.proceed === true && load.loadLatest === true && load.waitPrevious === false && load.save === false},
+        {name: "版本清单运行时保存非空任务写入本任务最新列表", pass: apply.proceed === true && apply.applyTask === true && apply.deleteTask === false},
+        {name: "版本清单运行时保存空任务删除该任务条目而非写空数组", pass: remove.proceed === true && remove.applyTask === false && remove.deleteTask === true},
+        {name: "版本清单合并完成后统一保存整库", pass: save.proceed === true && save.save === true && save.applyTask === false && save.deleteTask === false},
+        {name: "版本清单直接删除/清空/恢复变更排入同一串行链等待前序写入", pass: enq.proceed === true && enq.waitPrevious === true && enq.save === false},
+        {name: "版本清单直接变更轮到执行时重读最新磁盘清单并保存", pass: directLoad.proceed === true && directLoad.loadLatest === true && directSave.proceed === true && directSave.save === true},
+        {name: "版本清单直接变更失败被队列吸收以保持后续写入存活，未知阶段拒绝全部动作", pass: err.proceed === true && err.absorbError === true && err.keepQueueAlive === true && err.save === false && off(unk)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+let versionStoreSaveChain: Promise<any> = Promise.resolve();
+
+function enqueueLanVersionStoreMutation<T>(operation: () => Promise<T>): Promise<T> {
+    const enq = lanVersionStoreMergeLifecyclePlan(true, "direct-enqueue");
+    const run = enq.waitPrevious ? versionStoreSaveChain.then(operation, operation) : operation();
+    versionStoreSaveChain = run.then(
+        () => undefined,
+        () => {
+            const err = lanVersionStoreMergeLifecyclePlan(true, "direct-settle-error");
+            if (!err.absorbError || !err.keepQueueAlive) throw new Error("版本清单直接变更队列未续链");
+            return undefined;
+        },
+    );
+    return run;
+}
+
+async function mutateLanVersionStore(plugin: PluginWithConfig, mutate: (store: LanVersionStore) => void | Promise<void>): Promise<void> {
+    await enqueueLanVersionStoreMutation(async () => {
+        const load = lanVersionStoreMergeLifecyclePlan(true, "direct-apply");
+        const store = load.loadLatest ? await readLanVersionStore(plugin) : {};
+        await mutate(store);
+        const save = lanVersionStoreMergeLifecyclePlan(true, "direct-save");
+        if (save.save) await saveLocalStateJson(LAN_VERSIONS_KEY, store);
+    });
+}
 
 function scheduleVersionStoreSave(rt: LanVersioningRuntime): void {
     rt.dirty = true;
@@ -26217,10 +26296,17 @@ async function flushVersionStoreSave(rt: LanVersioningRuntime, isFlush = true): 
         if (!ex.proceed) return;
         if (!ex.snapshotNow) return;
         if (ex.clearDirty) rt.dirty = false;
-        rt.store[rt.taskId] = rt.list.slice();
-        if (!rt.list.length) delete rt.store[rt.taskId];
         try {
-            await saveLocalStateJson(LAN_VERSIONS_KEY, rt.store);
+            const exe = lanVersionStoreMergeLifecyclePlan(rt.list.length > 0, "runtime-execute");
+            if (!exe.proceed || !exe.waitPrevious) return;
+            const load = lanVersionStoreMergeLifecyclePlan(rt.list.length > 0, "runtime-load-latest");
+            const latest: LanVersionStore = load.loadLatest ? await readLanVersionStore(rt.plugin) : {};
+            const apply = lanVersionStoreMergeLifecyclePlan(rt.list.length > 0, "runtime-apply-task");
+            if (apply.applyTask) latest[rt.taskId] = rt.list.slice();
+            if (apply.deleteTask) delete latest[rt.taskId];
+            rt.store = latest;
+            const save = lanVersionStoreMergeLifecyclePlan(rt.list.length > 0, "runtime-save");
+            if (save.save) await saveLocalStateJson(LAN_VERSIONS_KEY, latest);
             const saved = lanVersionStoreSaveLifecyclePlan(rt.dirty, isFlush, "save-ok");
             if (!saved.proceed || !saved.keepQueueAlive) throw new Error("版本清单写队列未续链");
         } catch (e) {
@@ -26914,8 +27000,9 @@ export async function clearLanSyncVersions(plugin: PluginWithConfig, task: LanSy
             await pruneLanSyncVersionEmptyDirs(fs, root, safeLanVersionDir(task));
         } catch { /* 清理空目录失败不影响历史版本清空 */ }
     }
-    delete store[task.id];
-    await saveLocalStateJson(LAN_VERSIONS_KEY, store);
+    await mutateLanVersionStore(plugin, store => {
+        delete store[task.id];
+    });
     return n;
 }
 
@@ -26940,13 +27027,13 @@ export async function clearAllLanSyncVersions(plugin: PluginWithConfig): Promise
 
 /** 删除单个历史版本。 */
 export async function deleteLanSyncVersion(plugin: PluginWithConfig, task: LanSyncTask, entry: LanSyncVersionEntry): Promise<void> {
-    const store = await readLanVersionStore(plugin);
-    const list = Array.isArray(store[task.id]) ? store[task.id] : [];
     const {fs, root} = pickSyncFs(task);
     await removeVersionArchive(fs, root, entry.archiveRel);
-    store[task.id] = list.filter(e => e.archiveRel !== entry.archiveRel);
-    if (!store[task.id]!.length) delete store[task.id];
-    await saveLocalStateJson(LAN_VERSIONS_KEY, store);
+    await mutateLanVersionStore(plugin, store => {
+        const list = Array.isArray(store[task.id]) ? store[task.id] : [];
+        store[task.id] = list.filter(e => e.archiveRel !== entry.archiveRel);
+        if (!store[task.id]!.length) delete store[task.id];
+    });
 }
 
 /** 恢复某个历史版本到原路径（若原路径存在，先按当前版本策略归档现有文件）。 */
@@ -27027,14 +27114,13 @@ export async function restoreLanSyncVersion(plugin: PluginWithConfig, task: LanS
         // 恢复成功后原版本已被复制回目标路径，清理该版本条目与归档文件，避免列表里留下已恢复的旧版本。
         await finalizeVersioning(rt, true);
     }
-    const latestStore = await readLanVersionStore(plugin);
-    const latestList = Array.isArray(latestStore[task.id]) ? latestStore[task.id] : [];
-    if (latestList.some(e => e.archiveRel === entry.archiveRel)) {
+    await mutateLanVersionStore(plugin, async latestStore => {
+        const latestList = Array.isArray(latestStore[task.id]) ? latestStore[task.id] : [];
+        if (!latestList.some(e => e.archiveRel === entry.archiveRel)) return;
         try { await removeVersionArchive(fs, root, entry.archiveRel); } catch { /* 已不存在 */ }
         latestStore[task.id] = latestList.filter(e => e.archiveRel !== entry.archiveRel);
         if (!latestStore[task.id]!.length) delete latestStore[task.id];
-        await saveLocalStateJson(LAN_VERSIONS_KEY, latestStore);
-    }
+    });
     window.dispatchEvent(new CustomEvent(SYNC_TASKS_CHANGED_EVENT));
 }
 
