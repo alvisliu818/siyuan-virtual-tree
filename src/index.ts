@@ -783,7 +783,7 @@ import {markDaemonUiCommandsLayoutReady, startDaemonUiCommandWatcher} from "./ut
 import {checkAllDocLinkFiles, installDocLinkAttrHint} from "./components/doc-link-attr-hint";
 import {openDocLinkPanel} from "./components/doc-link-panel";
 import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanAgentAutoSwitchLifecycle1045ForTest, lanAgentRequestReplyLifecycle1048ForTest, lanAgentConfigSaveLifecycle1066ForTest, lanAgentConnCloseLifecycle1099ForTest, lanAgentProgressQueryLifecycle1106ForTest, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig, refreshLanSyncAgentRegistration, normalizeLanSyncReconnectIntervalSec, decodeLanSyncWsHeader, WsServerConn as LanAgentWsServerConn, LAN_WS_MAX_INBOUND_FRAME_BYTES} from "./api/lan-sync-agent";
-import {WsConn as LanRevisionWsConn, LAN_REVISION_WS_MAX_MESSAGE_BYTES} from "./api/lan-sync-revision";
+import {WsConn as LanRevisionWsConn, LAN_REVISION_WS_MAX_MESSAGE_BYTES, lanRevisionSocketsLifecycle1111ForTest} from "./api/lan-sync-revision";
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync, getOdSyncState} from "./api/onedrive-sync";
 import {flushOdVersions, listOdVersions, removeOdVersion} from "./api/od-versions";
 import {clearLanTombstones, listLanTombstones, LAN_TOMBSTONE_DEFAULT_RETENTION_DAYS, normalizeLanTombstoneRetentionDays, lanTombstoneRetentionDays, lanTombstoneRetentionMs, describeLanTombstoneRetention, isLanTombstoneExpired, lanTombstoneAsyncLifecycle1069ForTest, lanTombstonePersistLifecycle1086ForTest} from "./api/lan-sync-tombstones";
@@ -16763,6 +16763,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1110 审计日志异步写入队列跨 bundle 共享运行时与失败续链门控。 */
     async lanSyncAuditQueueLifecycle1110ForTestHook(): Promise<any> {
         const h = lanSyncAuditQueueLifecycle1110ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1111 版本通知通道订阅集合与心跳定时器共享运行时、共享代次与旧回调门控。 */
+    async lanRevisionSocketsLifecycle1111ForTestHook(): Promise<any> {
+        const h = lanRevisionSocketsLifecycle1111ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

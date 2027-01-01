@@ -36,8 +36,104 @@ interface RevisionSubscription {
     conn: WsConn;
 }
 
-const subscriptions = new Set<RevisionSubscription>();
-let heartbeatTimer: any = null;
+/**
+ * 0.6.1111：版本通知通道的订阅集合与心跳定时器共享运行时生命周期计划。
+ * 订阅集合、心跳句柄与共享代次放进全局运行时，热更新后新 bundle 停止通道能关闭旧 bundle 仍持有的订阅连接并清掉旧心跳；旧 bundle 的断开回调、广播与心跳回调因共享代次过期而静默，不会清理或覆盖新 bundle 状态。
+ */
+export type LanRevisionSocketsPhase = "init-existing" | "init-new" | "register" | "close-sub" | "heartbeat-tick" | "heartbeat-stop" | "broadcast" | "stop-all";
+export interface LanRevisionSocketsPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    registerSubscription: boolean;
+    deleteSubscription: boolean;
+    logDisconnect: boolean;
+    runHeartbeat: boolean;
+    sendPing: boolean;
+    closeExpired: boolean;
+    stopIfEmpty: boolean;
+    clearHeartbeat: boolean;
+    broadcast: boolean;
+    pruneDead: boolean;
+    advanceGeneration: boolean;
+    closeAll: boolean;
+}
+export function lanRevisionSocketsLifecyclePlan(
+    sharedValid: boolean,
+    generationCurrent: boolean,
+    heartbeatCurrent: boolean,
+    phase: LanRevisionSocketsPhase,
+): LanRevisionSocketsPlan {
+    const off: LanRevisionSocketsPlan = {proceed: false, reuseShared: false, createShared: false, registerSubscription: false, deleteSubscription: false, logDisconnect: false, runHeartbeat: false, sendPing: false, closeExpired: false, stopIfEmpty: false, clearHeartbeat: false, broadcast: false, pruneDead: false, advanceGeneration: false, closeAll: false};
+    const known: LanRevisionSocketsPhase[] = ["init-existing", "init-new", "register", "close-sub", "heartbeat-tick", "heartbeat-stop", "broadcast", "stop-all"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (phase === "stop-all") return {...off, proceed: true, advanceGeneration: true, closeAll: true, clearHeartbeat: true};
+    if (sharedValid !== true || generationCurrent !== true) return off;
+    if (phase === "register") return {...off, proceed: true, registerSubscription: true};
+    if (phase === "close-sub") return {...off, proceed: true, deleteSubscription: true, logDisconnect: true, stopIfEmpty: true};
+    if (phase === "heartbeat-stop") return {...off, proceed: true, clearHeartbeat: true};
+    if (phase === "broadcast") return {...off, proceed: true, broadcast: true, pruneDead: true};
+    if (heartbeatCurrent !== true) return off;
+    return {...off, proceed: true, runHeartbeat: true, sendPing: true, closeExpired: true, stopIfEmpty: true};
+}
+export function lanRevisionSocketsLifecycle1111ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const initOld = lanRevisionSocketsLifecyclePlan(true, true, true, "init-existing");
+    const initOldMissing = lanRevisionSocketsLifecyclePlan(false, true, true, "init-existing");
+    const initNew = lanRevisionSocketsLifecyclePlan(false, false, false, "init-new");
+    const initNewExisting = lanRevisionSocketsLifecyclePlan(true, true, true, "init-new");
+    const stopAllStale = lanRevisionSocketsLifecyclePlan(true, false, false, "stop-all");
+    const registerNow = lanRevisionSocketsLifecyclePlan(true, true, true, "register");
+    const registerOld = lanRevisionSocketsLifecyclePlan(true, false, true, "register");
+    const closeOld = lanRevisionSocketsLifecyclePlan(true, false, true, "close-sub");
+    const broadcastOld = lanRevisionSocketsLifecyclePlan(true, false, true, "broadcast");
+    const tickNow = lanRevisionSocketsLifecyclePlan(true, true, true, "heartbeat-tick");
+    const tickOldHandle = lanRevisionSocketsLifecyclePlan(true, true, false, "heartbeat-tick");
+    const tickOldGen = lanRevisionSocketsLifecyclePlan(true, false, true, "heartbeat-tick");
+    const stopHeartbeatNow = lanRevisionSocketsLifecyclePlan(true, true, true, "heartbeat-stop");
+    const stopHeartbeatOld = lanRevisionSocketsLifecyclePlan(true, false, true, "heartbeat-stop");
+    const closeNow = lanRevisionSocketsLifecyclePlan(true, true, true, "close-sub");
+    const broadcastNow = lanRevisionSocketsLifecyclePlan(true, true, false, "broadcast");
+    const unknown = lanRevisionSocketsLifecyclePlan(true, true, true, "unknown" as LanRevisionSocketsPhase);
+    const off = (p: LanRevisionSocketsPlan): boolean => p.proceed === false && p.reuseShared === false && p.createShared === false && p.registerSubscription === false && p.deleteSubscription === false && p.logDisconnect === false && p.runHeartbeat === false && p.sendPing === false && p.closeExpired === false && p.stopIfEmpty === false && p.clearHeartbeat === false && p.broadcast === false && p.pruneDead === false && p.advanceGeneration === false && p.closeAll === false;
+    const checks = [
+        {name: "初始化发现已有有效共享版本通知运行时直接复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享版本通知运行时创建订阅集合与心跳状态", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "停止版本通知通道无条件关闭全部订阅连接、清心跳定时器并推进共享代次", pass: stopAllStale.proceed === true && stopAllStale.closeAll === true && stopAllStale.clearHeartbeat === true && stopAllStale.advanceGeneration === true && stopAllStale.registerSubscription === false && stopAllStale.broadcast === false},
+        {name: "当前代允许登记新订阅连接", pass: registerNow.proceed === true && registerNow.registerSubscription === true && registerNow.closeAll === false && registerNow.broadcast === false},
+        {name: "旧代登记订阅、断开清理与广播全部拒绝", pass: off(registerOld) && off(closeOld) && off(broadcastOld)},
+        {name: "当前代且句柄匹配的心跳定时器允许发送心跳并清理过期连接、空订阅时停止心跳", pass: tickNow.proceed === true && tickNow.runHeartbeat === true && tickNow.sendPing === true && tickNow.closeExpired === true && tickNow.stopIfEmpty === true && tickNow.clearHeartbeat === false},
+        {name: "旧句柄或旧代心跳回调拒绝执行，旧代心跳停止不清理新定时器", pass: off(tickOldHandle) && off(tickOldGen) && off(stopHeartbeatOld) && stopHeartbeatNow.proceed === true && stopHeartbeatNow.clearHeartbeat === true && stopHeartbeatNow.runHeartbeat === false},
+        {name: "当前代订阅断开允许删除订阅记录断开日志并按空订阅停心跳，广播允许剪除失效订阅且未知阶段全部拒绝", pass: closeNow.proceed === true && closeNow.deleteSubscription === true && closeNow.logDisconnect === true && closeNow.stopIfEmpty === true && broadcastNow.proceed === true && broadcastNow.broadcast === true && broadcastNow.pruneDead === true && off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+export interface LanRevisionSocketsRuntimeState {
+    subscriptions: Set<RevisionSubscription>;
+    heartbeatTimer: any;
+    generation: number;
+}
+const lanRevisionSocketsFallback: LanRevisionSocketsRuntimeState = {subscriptions: new Set<RevisionSubscription>(), heartbeatTimer: null, generation: 0};
+export function lanRevisionSocketsRuntime(): LanRevisionSocketsRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanRevisionSocketsRuntime;
+        const valid = !!(existing && typeof existing === "object" && existing.subscriptions
+            && typeof existing.subscriptions.add === "function" && typeof existing.subscriptions.delete === "function" && typeof existing.subscriptions.clear === "function"
+            && typeof existing.subscriptions[Symbol.iterator] === "function"
+            && typeof existing.generation === "number" && Number.isFinite(existing.generation) && "heartbeatTimer" in existing);
+        const init = lanRevisionSocketsLifecyclePlan(valid, true, true, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanRevisionSocketsRuntimeState;
+        if (init.createShared) {
+            const created: LanRevisionSocketsRuntimeState = {subscriptions: new Set<RevisionSubscription>(), heartbeatTimer: null, generation: 0};
+            g.__syfeLanRevisionSocketsRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanRevisionSocketsFallback;
+}
 
 function encodeFrame(opcode: number, payload: Buffer): Buffer {
     const len = payload.length;
@@ -183,28 +279,36 @@ export class WsConn {
     }
 }
 
-function ensureHeartbeat(): void {
-    if (heartbeatTimer) return;
-    heartbeatTimer = setInterval(() => {
-        const now = Date.now();
-        for (const sub of Array.from(subscriptions)) {
-            if (!sub.conn.alive || now - sub.conn.lastPongTs > 90000) {
-                sub.conn.close();
-                subscriptions.delete(sub);
-                continue;
-            }
-            sub.conn.sendPing();
-        }
-        if (subscriptions.size === 0) stopHeartbeat();
-    }, 30000);
-    if (heartbeatTimer && typeof heartbeatTimer.unref === "function") heartbeatTimer.unref();
+function clearHeartbeatInRuntime(rt: LanRevisionSocketsRuntimeState): void {
+    const plan = lanRevisionSocketsLifecyclePlan(true, true, true, "heartbeat-stop");
+    if (plan.proceed && plan.clearHeartbeat && rt.heartbeatTimer) {
+        try { clearInterval(rt.heartbeatTimer); } catch { /* 忽略 */ }
+        rt.heartbeatTimer = null;
+    }
 }
 
-function stopHeartbeat(): void {
-    if (heartbeatTimer) {
-        clearInterval(heartbeatTimer);
-        heartbeatTimer = null;
-    }
+function ensureHeartbeat(): void {
+    const rt = lanRevisionSocketsRuntime();
+    if (rt.heartbeatTimer) return;
+    const gen = rt.generation;
+    let heartbeatHandle: any = null;
+    heartbeatHandle = setInterval(() => {
+        const crt = lanRevisionSocketsRuntime();
+        const plan = lanRevisionSocketsLifecyclePlan(true, crt.generation === gen, crt.heartbeatTimer === heartbeatHandle, "heartbeat-tick");
+        if (!plan.proceed || !plan.runHeartbeat) return;
+        const now = Date.now();
+        for (const sub of Array.from(crt.subscriptions)) {
+            if (!sub.conn.alive || now - sub.conn.lastPongTs > 90000) {
+                sub.conn.close();
+                if (plan.closeExpired) crt.subscriptions.delete(sub);
+                continue;
+            }
+            if (plan.sendPing) sub.conn.sendPing();
+        }
+        if (plan.stopIfEmpty && crt.subscriptions.size === 0) clearHeartbeatInRuntime(crt);
+    }, 30000);
+    rt.heartbeatTimer = heartbeatHandle;
+    if (heartbeatHandle && typeof heartbeatHandle.unref === "function") heartbeatHandle.unref();
 }
 
 function rejectUpgrade(socket: any, status: string, message: string): void {
@@ -259,16 +363,24 @@ export function handleLanRevisionUpgrade(opts: {
 
     const conn = new WsConn(opts.socket);
     const sub: RevisionSubscription = {rootId, clientId: query.get("clientId") || "", conn};
-    subscriptions.add(sub);
+    const subRt = lanRevisionSocketsRuntime();
+    const subGen = subRt.generation;
+    const registerPlan = lanRevisionSocketsLifecyclePlan(true, true, true, "register");
+    if (registerPlan.proceed && registerPlan.registerSubscription) subRt.subscriptions.add(sub);
     conn.onClose = () => {
-        subscriptions.delete(sub);
-        if (subscriptions.size === 0) stopHeartbeat();
-        recordLanSyncEvent({
-            source: "server",
-            kind: "ws",
-            taskId: rootId,
-            message: "客户端订阅断开",
-        });
+        const rt = lanRevisionSocketsRuntime();
+        const closePlan = lanRevisionSocketsLifecyclePlan(true, rt.generation === subGen, true, "close-sub");
+        if (!closePlan.proceed) return;
+        if (closePlan.deleteSubscription) rt.subscriptions.delete(sub);
+        if (closePlan.stopIfEmpty && rt.subscriptions.size === 0) clearHeartbeatInRuntime(rt);
+        if (closePlan.logDisconnect) {
+            recordLanSyncEvent({
+                source: "server",
+                kind: "ws",
+                taskId: rootId,
+                message: "客户端订阅断开",
+            });
+        }
     };
     const rev = opts.revisionOf(rootId);
     const notice: LanRevisionNotice = {
@@ -291,11 +403,14 @@ export function handleLanRevisionUpgrade(opts: {
 /** 向订阅了同一 rootId 的所有连接推送一个 revision 通知。 */
 export function broadcastLanRevision(notice: LanRevisionNotice): void {
     if (!notice.rootId) return;
+    const rt = lanRevisionSocketsRuntime();
+    const plan = lanRevisionSocketsLifecyclePlan(true, true, true, "broadcast");
+    if (!plan.proceed || !plan.broadcast) return;
     const payload = JSON.stringify({type: "revision", ...notice});
-    for (const sub of Array.from(subscriptions)) {
+    for (const sub of Array.from(rt.subscriptions)) {
         if (sub.rootId !== notice.rootId) continue;
         if (!sub.conn.alive) {
-            subscriptions.delete(sub);
+            if (plan.pruneDead) rt.subscriptions.delete(sub);
             continue;
         }
         sub.conn.sendText(payload);
@@ -304,9 +419,17 @@ export function broadcastLanRevision(notice: LanRevisionNotice): void {
 
 /** 服务端停止时主动断开所有通知连接，避免客户端挂在旧实例上。 */
 export function stopLanRevisionSockets(): void {
-    for (const sub of Array.from(subscriptions)) {
-        sub.conn.close();
+    const rt = lanRevisionSocketsRuntime();
+    const plan = lanRevisionSocketsLifecyclePlan(true, true, true, "stop-all");
+    if (plan.proceed && plan.advanceGeneration) rt.generation++;
+    if (plan.proceed && plan.closeAll) {
+        for (const sub of Array.from(rt.subscriptions)) {
+            sub.conn.close();
+        }
+        rt.subscriptions.clear();
     }
-    subscriptions.clear();
-    stopHeartbeat();
+    if (plan.proceed && plan.clearHeartbeat && rt.heartbeatTimer) {
+        try { clearInterval(rt.heartbeatTimer); } catch { /* 忽略 */ }
+        rt.heartbeatTimer = null;
+    }
 }

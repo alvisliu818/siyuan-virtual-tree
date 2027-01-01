@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1111",
+        title: "版本通知通道订阅与心跳共享运行时及旧连接门控",
+        body: [
+            "自审问题：版本通知通道的订阅连接集合与心跳定时器句柄都是单 bundle 私有变量；插件热更新或一键局域网更新后，新 bundle 调用停止通道只清空自己的集合与空句柄，旧 bundle 仍持有着已建立的 WebSocket 订阅连接和旧心跳定时器，客户端挂在旧实例上继续收到心跳而不能在服务端停止时被主动断开，旧心跳也会持续运行泄漏",
+            "实现：在 src/api/lan-sync-revision.ts 新增 LanRevisionSocketsPhase、LanRevisionSocketsPlan、lanRevisionSocketsLifecyclePlan、lanRevisionSocketsLifecycle1111ForTest 与共享运行时 __syfeLanRevisionSocketsRuntime；把订阅连接集合、心跳定时器句柄与共享代次提升到全局运行时，停止通道推进共享代次并无条件关闭全部旧连接、清空订阅集合与心跳定时器",
+            "行为：热更新后新 bundle 停止通道能关闭旧 bundle 仍持有的订阅连接并清除旧心跳；旧 bundle 的断开回调、广播与心跳回调因共享代次过期而静默，不会清理或覆盖新 bundle 订阅状态，当前代订阅、断开清理、广播与心跳按原语义工作；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanRevisionSocketsLifecycle1111ForTest 与对应 Hook（8 项：复用已有共享运行时、无共享时新建、停止通道无条件关闭旧连接清心跳推进代次、当前代登记订阅、旧代登记断开广播拒绝、当前代心跳发送并清理过期连接与空订阅停心跳、旧句柄旧代心跳拒绝、当前代订阅断开清理日志与广播剪除失效订阅及未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1110",
         title: "审计日志异步写入队列共享运行时与跨 bundle 续链门控",
         body: [
