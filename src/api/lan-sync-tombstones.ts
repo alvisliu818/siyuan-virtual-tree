@@ -206,6 +206,57 @@ async function load(plugin: Plugin): Promise<TombstoneStore> {
     }
 }
 
+/** 0.6.1086：删除墓碑保存/清空持久化阶段。保存与清空写盘统一排入同一串行链，轮到执行时才按当前缓存生成快照；清空开始立即递增代次、取消防抖定时器并重置缓存，等待前序保存期间的新增墓碑不会被清空收尾再次重置缓存丢弃，也不会被固定的空存储快照覆盖。 */
+export type LanTombstonePersistPhase = "flush-enqueue" | "flush-execute" | "clear-begin" | "clear-write" | "flush-settle-ok" | "flush-settle-error";
+export interface LanTombstonePersistPlan {
+    proceed: boolean;
+    waitPrevious: boolean;
+    snapshotLatest: boolean;
+    invalidateLoad: boolean;
+    clearTimer: boolean;
+    resetCache: boolean;
+    writeCurrent: boolean;
+    keepQueueAlive: boolean;
+    logError: boolean;
+    absorbError: boolean;
+}
+export function lanTombstonePersistLifecyclePlan(isCurrent: boolean, phase: LanTombstonePersistPhase): LanTombstonePersistPlan {
+    const off: LanTombstonePersistPlan = {proceed: false, waitPrevious: false, snapshotLatest: false, invalidateLoad: false, clearTimer: false, resetCache: false, writeCurrent: false, keepQueueAlive: false, logError: false, absorbError: false};
+    const known: LanTombstonePersistPhase[] = ["flush-enqueue", "flush-execute", "clear-begin", "clear-write", "flush-settle-ok", "flush-settle-error"];
+    if (!known.includes(phase)) return off;
+    if (phase === "flush-enqueue") return {...off, proceed: true, waitPrevious: true};
+    if (phase === "flush-execute") return {...off, proceed: true, snapshotLatest: true};
+    if (phase === "clear-begin") return {...off, proceed: true, invalidateLoad: true, clearTimer: true, resetCache: true};
+    if (phase === "clear-write") return isCurrent === true ? {...off, proceed: true, snapshotLatest: true, writeCurrent: true} : off;
+    if (phase === "flush-settle-ok") return {...off, proceed: true, keepQueueAlive: true};
+    return {...off, proceed: true, keepQueueAlive: true, logError: true, absorbError: true};
+}
+
+/** 测试用：0.6.1086 删除墓碑保存/清空持久化门控（8 项）。 */
+export function lanTombstonePersistLifecycle1086ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanTombstonePersistLifecyclePlan;
+    const enq = p(false, "flush-enqueue");
+    const exec = p(false, "flush-execute");
+    const begin = p(false, "clear-begin");
+    const write = p(true, "clear-write");
+    const stale = p(false, "clear-write");
+    const ok = p(false, "flush-settle-ok");
+    const err = p(false, "flush-settle-error");
+    const unk = p(true, "unknown" as LanTombstonePersistPhase);
+    const off = (x: LanTombstonePersistPlan): boolean => !x.proceed && !x.waitPrevious && !x.snapshotLatest && !x.invalidateLoad && !x.clearTimer && !x.resetCache && !x.writeCurrent && !x.keepQueueAlive && !x.logError && !x.absorbError;
+    const checks = [
+        {name: "删除墓碑保存与清空写盘共用串行保存链并等待前序保存", pass: enq.proceed === true && enq.waitPrevious === true && enq.snapshotLatest === false},
+        {name: "删除墓碑保存轮到执行时才按当前缓存生成快照", pass: exec.proceed === true && exec.snapshotLatest === true && exec.waitPrevious === false},
+        {name: "删除墓碑清空开始立即递增代次、取消防抖定时器并重置缓存", pass: begin.proceed === true && begin.invalidateLoad === true && begin.clearTimer === true && begin.resetCache === true && begin.writeCurrent === false},
+        {name: "删除墓碑清空等待前序保存后仅在仍是当前代次时写盘", pass: write.proceed === true && write.writeCurrent === true && write.snapshotLatest === true && off(stale)},
+        {name: "删除墓碑清空写盘按当前缓存快照保留清空期间新增墓碑", pass: write.writeCurrent === true && write.resetCache === false && write.clearTimer === false && write.invalidateLoad === false},
+        {name: "删除墓碑保存成功后队列继续存活", pass: ok.proceed === true && ok.keepQueueAlive === true && ok.logError === false && ok.absorbError === false},
+        {name: "删除墓碑保存失败记录日志且队列吸收错误继续存活", pass: err.proceed === true && err.keepQueueAlive === true && err.logError === true && err.absorbError === true},
+        {name: "未知删除墓碑持久化阶段拒绝全部动作", pass: off(unk)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
 function scheduleSave(plugin: Plugin): void {
     savePlugin = plugin;
     if (saveTimer) return;
@@ -215,18 +266,33 @@ function scheduleSave(plugin: Plugin): void {
     }, 900);
 }
 
+function enqueueLanTombstonePersist(): Promise<void> {
+    const enq = lanTombstonePersistLifecyclePlan(false, "flush-enqueue");
+    if (!enq.proceed) return Promise.resolve();
+    const task = async (): Promise<void> => {
+        const ex = lanTombstonePersistLifecyclePlan(false, "flush-execute");
+        if (!ex.proceed || !ex.snapshotLatest) return;
+        const live = cache || emptyStore();
+        await saveLocalStateJson(LAN_TOMBSTONES_STORE, JSON.stringify(live));
+    };
+    const run = enq.waitPrevious ? saveChain.then(task, task) : task();
+    saveChain = run.then(
+        () => {
+            const ok = lanTombstonePersistLifecyclePlan(false, "flush-settle-ok");
+            if (!ok.keepQueueAlive) throw new Error("删除墓碑保存队列未续链");
+        },
+        (e) => {
+            const failed = lanTombstonePersistLifecyclePlan(false, "flush-settle-error");
+            if (failed.logError) console.warn("[siyuan-file-editor] 保存删除墓碑失败:", e);
+            if (!failed.absorbError || !failed.keepQueueAlive) throw e;
+        },
+    );
+    return saveChain;
+}
+
 export async function flushLanTombstones(): Promise<void> {
     if (!savePlugin || !cache) return;
-    const plugin = savePlugin;
-    const store = cache;
-    saveChain = saveChain.then(async () => {
-        try {
-            await saveLocalStateJson(LAN_TOMBSTONES_STORE, JSON.stringify(store));
-        } catch (e) {
-            console.warn("[siyuan-file-editor] 保存删除墓碑失败:", e);
-        }
-    });
-    await saveChain;
+    await enqueueLanTombstonePersist();
 }
 
 /** 记录删除；同一路径只保留最新时间。 */
@@ -292,22 +358,15 @@ export async function listLanTombstones(plugin: Plugin, taskId?: string): Promis
 
 export async function clearLanTombstones(plugin: Plugin): Promise<void> {
     const begin = lanTombstoneAsyncPlan(!!cache, !!loadPromise, true, "clear-begin");
-    const epoch = begin.invalidateLoad ? ++storeEpoch : storeEpoch;
-    if (begin.clearTimer && saveTimer) {
+    const persistBegin = lanTombstonePersistLifecyclePlan(false, "clear-begin");
+    const epoch = begin.invalidateLoad && persistBegin.invalidateLoad ? ++storeEpoch : storeEpoch;
+    if (begin.clearTimer && persistBegin.clearTimer && saveTimer) {
         clearTimeout(saveTimer);
         saveTimer = null;
     }
-    if (begin.resetCache) cache = emptyStore();
+    if (begin.resetCache && persistBegin.resetCache) cache = emptyStore();
     savePlugin = plugin;
     await saveChain;
-    if (!lanTombstoneAsyncPlan(!!cache, !!loadPromise, epoch === storeEpoch, "clear-write").writeEmpty) return;
-    cache = emptyStore();
-    saveChain = saveChain.then(async () => {
-        try {
-            await saveLocalStateJson(LAN_TOMBSTONES_STORE, JSON.stringify(emptyStore()));
-        } catch (e) {
-            console.warn("[siyuan-file-editor] 保存删除墓碑失败:", e);
-        }
-    });
-    await saveChain;
+    if (!lanTombstonePersistLifecyclePlan(epoch === storeEpoch, "clear-write").writeCurrent) return;
+    await enqueueLanTombstonePersist();
 }

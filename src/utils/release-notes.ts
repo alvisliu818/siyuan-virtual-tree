@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1086",
+        title: "删除墓碑清空与并发写入持久化门控",
+        body: [
+            "自审问题：删除墓碑存储 lan-sync-tombstones.json 的 flushLanTombstones 在入队时捕获 cache 引用，clearLanTombstones 在等待前序保存链期间允许并发 addLanTombstone 向清空后的新缓存写入新墓碑，但清空恢复执行后又把 cache 重新赋值为空存储并排队写入固定空快照，导致清空期间新增的墓碑从内存和磁盘同时丢失；另保存任务轮到执行时仍写旧捕获快照，可能把清空后的空状态覆盖回旧墓碑",
+            "实现：在 src/api/lan-sync-tombstones.ts 新增 LanTombstonePersistPhase、LanTombstonePersistPlan、lanTombstonePersistLifecyclePlan 与 lanTombstonePersistLifecycle1086ForTest；新增 enqueueLanTombstonePersist，把 flushLanTombstones 与 clearLanTombstones 的写盘统一排入同一串行保存链，轮到执行时才读取当前 cache 生成快照，保存失败记录日志并由队列吸收续链；清空开始保留代次递增/取消防抖定时器/重置缓存，等待前序保存后仅在代次仍为当前时排队写盘，不再二次重置缓存或写固定空快照",
+            "行为：墓碑加载单飞、保留期修剪、按路径新增/查询/撤销与清空代次门控语义保持原样；清空期间并发新增的墓碑属于清空后的新状态，会被保留并最终写盘；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanTombstonePersistLifecycle1086ForTest 与对应 Hook（8 项：保存与清空共用保存链、轮到执行才快照当前缓存、清空开始递增代次取消防抖重置缓存、清空仅在当前代次写盘、清空按当前缓存保留新增墓碑、保存成功续链、保存失败记录日志并吸收续链、未知阶段全拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1085",
         title: "启动版本清理计数存储串行变更与重读合并",
         body: [
