@@ -787,7 +787,7 @@ import {WsConn as LanRevisionWsConn, LAN_REVISION_WS_MAX_MESSAGE_BYTES, lanRevis
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync, getOdSyncState} from "./api/onedrive-sync";
 import {flushOdVersions, listOdVersions, removeOdVersion} from "./api/od-versions";
 import {clearLanTombstones, listLanTombstones, LAN_TOMBSTONE_DEFAULT_RETENTION_DAYS, normalizeLanTombstoneRetentionDays, lanTombstoneRetentionDays, lanTombstoneRetentionMs, describeLanTombstoneRetention, isLanTombstoneExpired, lanTombstoneAsyncLifecycle1069ForTest, lanTombstonePersistLifecycle1086ForTest, lanTombstoneSharedRuntimeLifecycle1114ForTest} from "./api/lan-sync-tombstones";
-import {lanIgnoredDeleteQueueLifecycle1071ForTest} from "./api/lan-sync-ignored-deletes";
+import {lanIgnoredDeleteQueueLifecycle1071ForTest, lanIgnoredDeleteQueueSharedRuntimeLifecycle1118ForTest} from "./api/lan-sync-ignored-deletes";
 import {lanEncryptionSupported, lanSyncCryptoAsync0710ForTest} from "./api/lan-sync-crypto";
 import {openOdSyncDialog} from "./components/od-sync-dialog";
 import {openOdRecoveryDialog, odRecoveryLifecycle1019ForTest} from "./components/od-recovery-dialog";
@@ -16805,6 +16805,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1117 同步记录历史缓存、加载单飞与写队列共享运行时及旧加载覆盖门控。 */
     async lanRunStoreSharedRuntimeLifecycle1117ForTestHook(): Promise<any> {
         const h = lanRunStoreSharedRuntimeLifecycle1117ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1118 忽略对端删除标记写队列共享运行时与跨 bundle 串行写门控。 */
+    async lanIgnoredDeleteQueueSharedRuntimeLifecycle1118ForTestHook(): Promise<any> {
+        const h = lanIgnoredDeleteQueueSharedRuntimeLifecycle1118ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

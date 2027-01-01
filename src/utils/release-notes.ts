@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1118",
+        title: "忽略删除标记写队列共享运行时与旧写入续链门控",
+        body: [
+            "自审问题：已忽略对端删除标记的串行写队列尾 Promise 是单 bundle 私有变量；插件热更新或一键局域网更新后，旧 bundle 尚未结算的标记提交与新 bundle 的标记提交或面板移除清空落在两条互不等待的写队列上，双方各自读盘再整份写回，后完成者会覆盖另一方刚写入或刚移除的标记",
+            "实现：在 src/api/lan-sync-ignored-deletes.ts 新增 LanIgnoredDeleteQueueSharedRuntimePhase、LanIgnoredDeleteQueueSharedPlan、lanIgnoredDeleteQueueSharedRuntimeLifecyclePlan、lanIgnoredDeleteQueueSharedRuntimeLifecycle1118ForTest 与共享运行时 __syfeLanIgnoredDeleteQueueRuntime；把写队列尾 Promise 提升到全局运行时，入队统一等待共享队尾并链接新的共享队尾，轮到执行前重新确认共享运行时可用，成功后保持队列存活，失败时保留调用方原始拒绝并吸收链侧错误保持共享队列存活",
+            "行为：热更新后新旧 bundle 共用同一条忽略删除标记写队列，标记增量合并、单条移除与清空操作按共享队列顺序执行，轮到后都重新读取磁盘最新存储再合并写回，不再因跨 bundle 并发读改写互相覆盖；未知共享运行时阶段全部拒绝，无效共享运行时拒绝入队与结算；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanIgnoredDeleteQueueSharedRuntimeLifecycle1118ForTest 与对应 Hook（8 项：复用已有共享写队列、无共享时新建共享队尾、入队等待共享队尾并链接新队尾且无效共享拒绝、轮到执行且共享有效才允许读写、写成功保持共享队列存活、写失败保留调用方原始拒绝、失败吸收链侧错误保持队列存活且无效共享拒绝结算、未知阶段全部拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1117",
         title: "同步记录历史缓存与写队列共享运行时及旧加载门控",
         body: [

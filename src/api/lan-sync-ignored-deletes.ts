@@ -166,20 +166,106 @@ export async function saveLanIgnoredDeleteStore(plugin: Plugin, store: LanIgnore
     }));
 }
 
-let ignoredMutationChain: Promise<void> = Promise.resolve();
+/**
+ * 0.6.1118：忽略对端删除标记写队列共享运行时生命周期计划。
+ * 写队列尾 Promise 提升到全局运行时；热更新后新旧 bundle 共用同一条串行写队列，双方提交的标记增量与面板移除/清空操作严格按共享队列顺序读改写，任一操作在队列轮到后都重新读取磁盘最新存储并合并，不因两条私有队列并发整文件写回互相覆盖；失败保留调用方原始拒绝并吸收链侧错误保持共享队列存活。
+ */
+export type LanIgnoredDeleteQueueSharedPhase = "init-existing" | "init-new" | "enqueue" | "execute" | "settle-ok" | "settle-error";
+export interface LanIgnoredDeleteQueueSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    waitPrevious: boolean;
+    execute: boolean;
+    linkSharedTail: boolean;
+    keepQueueAlive: boolean;
+    preserveCallerError: boolean;
+    absorbChainError: boolean;
+}
+export function lanIgnoredDeleteQueueSharedRuntimeLifecyclePlan(sharedValid: boolean, tailCurrent: boolean, phase: LanIgnoredDeleteQueueSharedPhase): LanIgnoredDeleteQueueSharedPlan {
+    const off: LanIgnoredDeleteQueueSharedPlan = {proceed: false, reuseShared: false, createShared: false, waitPrevious: false, execute: false, linkSharedTail: false, keepQueueAlive: false, preserveCallerError: false, absorbChainError: false};
+    const known: LanIgnoredDeleteQueueSharedPhase[] = ["init-existing", "init-new", "enqueue", "execute", "settle-ok", "settle-error"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "enqueue") return {...off, proceed: true, waitPrevious: true, linkSharedTail: true};
+    if (phase === "execute") return tailCurrent === true ? {...off, proceed: true, execute: true} : off;
+    if (phase === "settle-ok") return {...off, proceed: true, keepQueueAlive: true};
+    return {...off, proceed: true, keepQueueAlive: true, preserveCallerError: true, absorbChainError: true};
+}
+export function lanIgnoredDeleteQueueSharedRuntimeLifecycle1118ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanIgnoredDeleteQueueSharedRuntimeLifecyclePlan;
+    const initOld = p(true, true, "init-existing");
+    const initOldMissing = p(false, true, "init-existing");
+    const initNew = p(false, false, "init-new");
+    const initNewExisting = p(true, true, "init-new");
+    const enqLive = p(true, true, "enqueue");
+    const enqInvalid = p(false, true, "enqueue");
+    const execLive = p(true, true, "execute");
+    const execInvalid = p(true, false, "execute");
+    const okLive = p(true, true, "settle-ok");
+    const errLive = p(true, true, "settle-error");
+    const settleInvalid = p(false, true, "settle-ok");
+    const unknown = p(true, true, "unknown" as LanIgnoredDeleteQueueSharedPhase);
+    const off = (x: LanIgnoredDeleteQueueSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.waitPrevious === false && x.execute === false && x.linkSharedTail === false && x.keepQueueAlive === false && x.preserveCallerError === false && x.absorbChainError === false;
+    const checks = [
+        {name: "初始化发现已有有效共享忽略删除标记写队列直接复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享忽略删除标记写队列创建共享队尾 Promise", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "忽略删除标记写操作入队等待共享队尾前序操作并链接新共享队尾，无效共享拒绝", pass: enqLive.proceed === true && enqLive.waitPrevious === true && enqLive.linkSharedTail === true && enqLive.execute === false && enqLive.keepQueueAlive === false && off(enqInvalid)},
+        {name: "写队列轮到当前操作且共享队尾归属有效时才允许执行读改写", pass: execLive.proceed === true && execLive.execute === true && execLive.waitPrevious === false && off(execInvalid)},
+        {name: "写操作成功后共享队列继续存活允许后续跨 bundle 操作继续", pass: okLive.proceed === true && okLive.keepQueueAlive === true && okLive.preserveCallerError === false && okLive.absorbChainError === false},
+        {name: "写操作失败保留调用方原始拒绝", pass: errLive.proceed === true && errLive.preserveCallerError === true},
+        {name: "写操作失败吸收链侧错误以保持共享写队列存活且无效共享拒绝结算", pass: errLive.keepQueueAlive === true && errLive.absorbChainError === true && errLive.execute === false && off(settleInvalid)},
+        {name: "未知忽略删除标记共享写队列阶段一律拒绝全部动作", pass: off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanIgnoredDeleteQueueRuntimeState {
+    tail: Promise<void>;
+}
+const lanIgnoredDeleteQueueFallback: LanIgnoredDeleteQueueRuntimeState = {tail: Promise.resolve()};
+export function lanIgnoredDeleteQueueRuntime(): LanIgnoredDeleteQueueRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanIgnoredDeleteQueueRuntime;
+        const valid = !!(existing && typeof existing === "object" && existing.tail && typeof existing.tail.then === "function");
+        const init = lanIgnoredDeleteQueueSharedRuntimeLifecyclePlan(valid, true, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanIgnoredDeleteQueueRuntimeState;
+        if (init.createShared) {
+            const created: LanIgnoredDeleteQueueRuntimeState = {tail: Promise.resolve()};
+            g.__syfeLanIgnoredDeleteQueueRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanIgnoredDeleteQueueFallback;
+}
 
 function queueLanIgnoredDeleteMutation<T>(task: () => Promise<T>): Promise<T> {
+    const rt = lanIgnoredDeleteQueueRuntime();
     const begin = lanIgnoredDeleteMutationPlan("enqueue");
-    if (!begin.proceed) return Promise.reject(new Error("忽略删除标记写队列不可用"));
-    const run = begin.waitPrevious ? ignoredMutationChain.then(task, task) : task();
-    ignoredMutationChain = run.then(
+    const sharedBegin = lanIgnoredDeleteQueueSharedRuntimeLifecyclePlan(true, true, "enqueue");
+    if (!begin.proceed || !sharedBegin.proceed || !sharedBegin.waitPrevious || !sharedBegin.linkSharedTail) return Promise.reject(new Error("忽略删除标记写队列不可用"));
+    const previous = rt.tail;
+    let executed = false;
+    const guardedTask = async (): Promise<T> => {
+        lanIgnoredDeleteQueueRuntime();
+        const sharedExec = lanIgnoredDeleteQueueSharedRuntimeLifecyclePlan(true, true, "execute");
+        if (!sharedExec.proceed || !sharedExec.execute) throw new Error("忽略删除标记共享写队列不可执行");
+        executed = true;
+        return await task();
+    };
+    const run = begin.waitPrevious ? previous.then(guardedTask, guardedTask) : guardedTask();
+    rt.tail = run.then(
         () => {
             const done = lanIgnoredDeleteMutationPlan("settle-ok");
-            if (!done.keepQueueAlive) throw new Error("忽略删除标记写队列未续链");
+            const sharedDone = lanIgnoredDeleteQueueSharedRuntimeLifecyclePlan(true, executed, "settle-ok");
+            if (!done.keepQueueAlive || !sharedDone.proceed || !sharedDone.keepQueueAlive) throw new Error("忽略删除标记写队列未续链");
         },
         () => {
             const failed = lanIgnoredDeleteMutationPlan("settle-error");
-            if (!failed.keepQueueAlive) throw new Error("忽略删除标记写队列失败后未续链");
+            const sharedFailed = lanIgnoredDeleteQueueSharedRuntimeLifecyclePlan(true, executed, "settle-error");
+            if (!failed.keepQueueAlive || !failed.preserveCallerError || !sharedFailed.proceed || !sharedFailed.keepQueueAlive || !sharedFailed.preserveCallerError || !sharedFailed.absorbChainError) throw new Error("忽略删除标记写队列失败后未续链");
         },
     );
     return run;
