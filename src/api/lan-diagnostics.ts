@@ -73,11 +73,99 @@ interface LanSyncRunStore {
     runs: LanSyncRunRecord[];
 }
 
-let cache: LanSyncRunRecord[] | null = null;
-let cachePlugin: Plugin | null = null;
-let runsLoadPromise: Promise<LanSyncRunRecord[]> | null = null;
-let runsLoadPlugin: Plugin | null = null;
-let runsMutationChain: Promise<void> = Promise.resolve();
+/**
+ * 0.6.1117：同步记录历史缓存、加载单飞、加载代次与写队列的共享运行时生命周期计划。
+ * 上述内存状态全部提升到全局运行时；热更新后新旧 bundle 共用同一历史缓存、同一加载单飞与同一条串行写队列，任一插件实例发起的加载或写入都复用共享状态，加载任务提交仅在捕获的共享加载代次未变且缓存尚未建立时生效，加载收尾仅仍持有共享加载 Promise 所有权时清空引用，写队列任务在共享链上串行执行并按共享最新缓存快照写盘。
+ */
+export type LanRunStoreSharedRuntimePhase = "init-existing" | "init-new" | "load-gate" | "load-commit" | "load-finish" | "enqueue" | "execute" | "settle-ok" | "settle-error";
+export interface LanRunStoreSharedRuntimePlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    useSharedLoad: boolean;
+    commitCache: boolean;
+    clearLoadOwner: boolean;
+    waitChain: boolean;
+    executeTask: boolean;
+    snapshotLatest: boolean;
+    keepQueueAlive: boolean;
+    preserveCallerError: boolean;
+}
+export function lanRunStoreSharedRuntimeLifecyclePlan(sharedValid: boolean, handleCurrent: boolean, generationCurrent: boolean, phase: LanRunStoreSharedRuntimePhase): LanRunStoreSharedRuntimePlan {
+    const off: LanRunStoreSharedRuntimePlan = {proceed: false, reuseShared: false, createShared: false, useSharedLoad: false, commitCache: false, clearLoadOwner: false, waitChain: false, executeTask: false, snapshotLatest: false, keepQueueAlive: false, preserveCallerError: false};
+    const known: LanRunStoreSharedRuntimePhase[] = ["init-existing", "init-new", "load-gate", "load-commit", "load-finish", "enqueue", "execute", "settle-ok", "settle-error"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "load-gate") return {...off, proceed: true, useSharedLoad: true};
+    if (phase === "enqueue") return {...off, proceed: true, waitChain: true};
+    if (phase === "execute") return {...off, proceed: true, executeTask: true, snapshotLatest: true};
+    if (phase === "settle-ok") return {...off, proceed: true, keepQueueAlive: true};
+    if (phase === "settle-error") return {...off, proceed: true, keepQueueAlive: true, preserveCallerError: true};
+    if (phase === "load-commit") return generationCurrent === true ? {...off, proceed: true, commitCache: true} : off;
+    return handleCurrent === true ? {...off, proceed: true, clearLoadOwner: true} : off;
+}
+export function lanRunStoreSharedRuntimeLifecycle1117ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanRunStoreSharedRuntimeLifecyclePlan;
+    const initOld = p(true, true, true, "init-existing");
+    const initOldMissing = p(false, true, true, "init-existing");
+    const initNew = p(false, false, false, "init-new");
+    const initNewExisting = p(true, true, true, "init-new");
+    const loadGate = p(true, false, false, "load-gate");
+    const loadGateInvalid = p(false, true, true, "load-gate");
+    const commitLive = p(true, false, true, "load-commit");
+    const commitStaleGen = p(true, true, false, "load-commit");
+    const finishLive = p(true, true, false, "load-finish");
+    const finishOldOwner = p(true, false, true, "load-finish");
+    const enqueueLive = p(true, false, false, "enqueue");
+    const enqueueInvalid = p(false, true, true, "enqueue");
+    const executeLive = p(true, false, false, "execute");
+    const executeInvalid = p(false, true, true, "execute");
+    const settleOk = p(true, false, false, "settle-ok");
+    const settleErr = p(true, false, false, "settle-error");
+    const settleInvalid = p(false, true, true, "settle-ok");
+    const unknown = p(true, true, true, "unknown" as LanRunStoreSharedRuntimePhase);
+    const off = (x: LanRunStoreSharedRuntimePlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.useSharedLoad === false && x.commitCache === false && x.clearLoadOwner === false && x.waitChain === false && x.executeTask === false && x.snapshotLatest === false && x.keepQueueAlive === false && x.preserveCallerError === false;
+    const checks = [
+        {name: "初始化发现已有有效共享同步记录运行时直接复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享同步记录运行时创建历史缓存、加载单飞与写队列状态", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "历史加载入口允许复用共享缓存与共享加载单飞，无效共享拒绝", pass: loadGate.proceed === true && loadGate.useSharedLoad === true && loadGate.commitCache === false && off(loadGateInvalid)},
+        {name: "历史磁盘加载提交仅在捕获的共享加载代次未变时写入共享缓存，旧代加载拒绝覆盖", pass: commitLive.proceed === true && commitLive.commitCache === true && off(commitStaleGen)},
+        {name: "历史加载收尾仅仍持有共享加载 Promise 所有权时清空引用，旧加载不得清新加载", pass: finishLive.proceed === true && finishLive.clearLoadOwner === true && off(finishOldOwner)},
+        {name: "记录历史或清空历史入队等待共享写队列，轮到执行时按共享最新缓存快照写盘，无效共享拒绝", pass: enqueueLive.proceed === true && enqueueLive.waitChain === true && executeLive.proceed === true && executeLive.executeTask === true && executeLive.snapshotLatest === true && off(enqueueInvalid) && off(executeInvalid)},
+        {name: "历史写操作成功后共享队列继续存活，失败保留原始调用拒绝且共享队列继续存活", pass: settleOk.proceed === true && settleOk.keepQueueAlive === true && settleOk.preserveCallerError === false && settleErr.proceed === true && settleErr.keepQueueAlive === true && settleErr.preserveCallerError === true && off(settleInvalid)},
+        {name: "未知同步记录共享运行时阶段一律拒绝且不读写缓存、不入队、不清引用、不续链", pass: off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanRunStoreRuntimeState {
+    cache: LanSyncRunRecord[] | null;
+    cachePlugin: Plugin | null;
+    runsLoadPromise: Promise<LanSyncRunRecord[]> | null;
+    runsLoadPlugin: Plugin | null;
+    runsMutationChain: Promise<void>;
+    loadEpoch: number;
+}
+const lanRunStoreRuntimeFallback: LanRunStoreRuntimeState = {cache: null, cachePlugin: null, runsLoadPromise: null, runsLoadPlugin: null, runsMutationChain: Promise.resolve(), loadEpoch: 0};
+export function lanRunStoreRuntime(): LanRunStoreRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanRunStoreRuntime;
+        const valid = !!(existing && typeof existing === "object"
+            && "cache" in existing && "cachePlugin" in existing && "runsLoadPromise" in existing && "runsLoadPlugin" in existing
+            && existing.runsMutationChain && typeof existing.runsMutationChain.then === "function"
+            && typeof existing.loadEpoch === "number" && Number.isFinite(existing.loadEpoch));
+        const init = lanRunStoreSharedRuntimeLifecyclePlan(valid, true, true, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanRunStoreRuntimeState;
+        if (init.createShared) {
+            const created: LanRunStoreRuntimeState = {cache: null, cachePlugin: null, runsLoadPromise: null, runsLoadPlugin: null, runsMutationChain: Promise.resolve(), loadEpoch: 0};
+            g.__syfeLanRunStoreRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanRunStoreRuntimeFallback;
+}
 
 /**
  * 0.6.1072：同步记录历史异步加载单飞与写队列计划。多个同步任务/预览同时收尾记录或面板清空历史时，
@@ -277,10 +365,14 @@ function sanitizeRuns(raw: unknown): LanSyncRunRecord[] {
 }
 
 async function loadRuns(plugin: Plugin): Promise<LanSyncRunRecord[]> {
-    const begin = lanRunStoreLifecyclePlan(!!cache && cachePlugin === plugin, !!runsLoadPromise && runsLoadPlugin === plugin, true, "load-begin");
-    if (begin.useCache && cache) return cache;
-    if (begin.joinPending && runsLoadPromise) return runsLoadPromise;
-    if (!begin.proceed) return cache && cachePlugin === plugin ? cache : [];
+    const rt = lanRunStoreRuntime();
+    const sharedGate = lanRunStoreSharedRuntimeLifecyclePlan(true, true, true, "load-gate");
+    if (!sharedGate.proceed || !sharedGate.useSharedLoad) return rt.cache || [];
+    const begin = lanRunStoreLifecyclePlan(!!rt.cache, !!rt.runsLoadPromise, true, "load-begin");
+    if (begin.useCache && rt.cache) return rt.cache;
+    if (begin.joinPending && rt.runsLoadPromise) return rt.runsLoadPromise;
+    if (!begin.proceed) return rt.cache || [];
+    const epoch = ++rt.loadEpoch;
     const task = (async (): Promise<LanSyncRunRecord[]> => {
         let loaded: LanSyncRunRecord[] = [];
         try {
@@ -288,44 +380,54 @@ async function loadRuns(plugin: Plugin): Promise<LanSyncRunRecord[]> {
         } catch {
             loaded = [];
         }
-        if (cachePlugin !== null && cachePlugin !== plugin) return loaded;
-        cache = loaded;
-        cachePlugin = plugin;
-        return cache;
+        const crt = lanRunStoreRuntime();
+        const commitPlan = lanRunStoreSharedRuntimeLifecyclePlan(true, true, epoch === crt.loadEpoch, "load-commit");
+        if (!commitPlan.proceed || !commitPlan.commitCache || crt.cache) return crt.cache || loaded;
+        crt.cache = loaded;
+        crt.cachePlugin = plugin;
+        return crt.cache;
     })();
-    runsLoadPromise = task;
-    runsLoadPlugin = plugin;
+    rt.runsLoadPromise = task;
+    rt.runsLoadPlugin = plugin;
     try {
         return await task;
     } finally {
-        if (lanRunStoreLifecyclePlan(!!cache, !!runsLoadPromise, runsLoadPromise === task, "load-finish").clearLoadOwner) {
-            runsLoadPromise = null;
-            runsLoadPlugin = null;
+        const frt = lanRunStoreRuntime();
+        const sharedFinish = lanRunStoreSharedRuntimeLifecyclePlan(true, frt.runsLoadPromise === task, true, "load-finish");
+        if (lanRunStoreLifecyclePlan(!!frt.cache, !!frt.runsLoadPromise, frt.runsLoadPromise === task, "load-finish").clearLoadOwner
+            && sharedFinish.proceed && sharedFinish.clearLoadOwner && frt.runsLoadPromise === task) {
+            frt.runsLoadPromise = null;
+            frt.runsLoadPlugin = null;
         }
     }
 }
 
 function queueLanRunMutation<T>(task: () => Promise<T>): Promise<T> {
+    const rt = lanRunStoreRuntime();
     const begin = lanRunStoreLifecyclePlan(false, false, true, "enqueue");
-    if (!begin.proceed) return Promise.reject(new Error("同步记录写队列不可用"));
-    const run = begin.waitPrevious ? runsMutationChain.then(task, task) : task();
-    runsMutationChain = run.then(
+    const sharedBegin = lanRunStoreSharedRuntimeLifecyclePlan(true, true, true, "enqueue");
+    if (!begin.proceed || !sharedBegin.proceed || !sharedBegin.waitChain) return Promise.reject(new Error("同步记录写队列不可用"));
+    const run = begin.waitPrevious ? rt.runsMutationChain.then(task, task) : task();
+    rt.runsMutationChain = run.then(
         () => {
             const done = lanRunStoreLifecyclePlan(false, false, true, "settle-ok");
-            if (!done.keepQueueAlive) throw new Error("同步记录写队列未续链");
+            const sharedDone = lanRunStoreSharedRuntimeLifecyclePlan(true, true, true, "settle-ok");
+            if (!done.keepQueueAlive || !sharedDone.proceed || !sharedDone.keepQueueAlive) throw new Error("同步记录写队列未续链");
         },
         () => {
             const failed = lanRunStoreLifecyclePlan(false, false, true, "settle-error");
-            if (!failed.keepQueueAlive) throw new Error("同步记录写队列失败后未续链");
+            const sharedFailed = lanRunStoreSharedRuntimeLifecyclePlan(true, true, true, "settle-error");
+            if (!failed.keepQueueAlive || !sharedFailed.proceed || !sharedFailed.keepQueueAlive || !sharedFailed.preserveCallerError) throw new Error("同步记录写队列失败后未续链");
         },
     );
     return run;
 }
 
 async function saveRuns(plugin: Plugin, runs: LanSyncRunRecord[]): Promise<void> {
-    cache = runs.slice(0, MAX_RUNS);
-    cachePlugin = plugin;
-    const data: LanSyncRunStore = {version: 1, runs: cache};
+    const rt = lanRunStoreRuntime();
+    rt.cache = runs.slice(0, MAX_RUNS);
+    rt.cachePlugin = plugin;
+    const data: LanSyncRunStore = {version: 1, runs: rt.cache};
     await saveLocalStateJson(STORAGE_KEY, data);
     for (const evicted of runs.slice(MAX_RUNS)) {
         void removeLanHistoryDocLocal(evicted.id).catch(() => undefined);
@@ -429,7 +531,9 @@ export async function recordLanSyncRun(
         },
     };
     await queueLanRunMutation(async () => {
-        if (!lanRunStoreLifecyclePlan(false, false, true, "execute").execute) return;
+        const execPlan = lanRunStoreLifecyclePlan(false, false, true, "execute");
+        const sharedExec = lanRunStoreSharedRuntimeLifecyclePlan(true, true, true, "execute");
+        if (!execPlan.execute || !sharedExec.proceed || !sharedExec.executeTask || !sharedExec.snapshotLatest) return;
         const recordPlan = lanRunStoreLifecyclePlan(false, false, true, "record");
         if (!recordPlan.prependRecord) return;
         const runs = await loadRuns(plugin);
@@ -523,7 +627,9 @@ export async function listLanSyncRuns(plugin: Plugin, taskId?: string): Promise<
 export async function clearLanSyncRuns(plugin: Plugin, taskId?: string): Promise<void> {
     let removed: LanSyncRunRecord[] = [];
     await queueLanRunMutation(async () => {
-        if (!lanRunStoreLifecyclePlan(false, false, true, "execute").execute) return;
+        const execPlan = lanRunStoreLifecyclePlan(false, false, true, "execute");
+        const sharedExec = lanRunStoreSharedRuntimeLifecyclePlan(true, true, true, "execute");
+        if (!execPlan.execute || !sharedExec.proceed || !sharedExec.executeTask || !sharedExec.snapshotLatest) return;
         const mode = lanRunStoreLifecyclePlan(false, false, true, taskId ? "clear-task" : "clear-all");
         const runs = await loadRuns(plugin);
         removed = taskId ? runs.filter(r => r.taskId === taskId) : runs.slice();

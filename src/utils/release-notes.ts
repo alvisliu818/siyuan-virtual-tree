@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1117",
+        title: "同步记录历史缓存与写队列共享运行时及旧加载门控",
+        body: [
+            "自审问题：同步记录历史的缓存数组、缓存归属插件、加载单飞 Promise、加载归属插件与串行写队列都是单 bundle 私有变量；插件热更新或一键局域网更新后，旧 bundle 已排队的同步收尾写任务与新 bundle 的写任务落在两条互不等待的写队列上，双方各自读取旧历史后整份写回本地存储，后完成者会覆盖另一方的同步记录；新旧 bundle 也各自读盘与建立缓存，旧加载迟到提交会用过期数组覆盖新缓存",
+            "实现：在 src/api/lan-diagnostics.ts 新增 LanRunStoreSharedRuntimePhase、LanRunStoreSharedRuntimePlan、lanRunStoreSharedRuntimeLifecyclePlan、lanRunStoreSharedRuntimeLifecycle1117ForTest 与共享运行时 __syfeLanRunStoreRuntime；把历史缓存、缓存归属插件、加载单飞、加载归属插件、串行写队列与共享加载代次提升到全局运行时，历史加载统一复用共享缓存与共享加载单飞，磁盘加载提交仅在捕获的共享加载代次未变且共享缓存尚未建立时生效，加载收尾仅仍持有共享加载 Promise 所有权时清空引用，记录与清空任务在同一条共享写队列上串行并按共享最新缓存快照写盘",
+            "行为：热更新后新旧 bundle 共用同一历史缓存、同一加载单飞与同一条串行写队列，旧 bundle 已入队的同步记录与新 bundle 期间产生的记录按共享链顺序依次基于最新缓存前置插入，不再后写覆盖先写；旧加载因共享加载代次变化或缓存已建立不能提交过期数组，加载 finally 不会清新加载引用，写操作成功后共享队列继续存活，失败保留调用方原始拒绝且队列继续存活；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanRunStoreSharedRuntimeLifecycle1117ForTest 与对应 Hook（8 项：复用已有共享运行时、无共享时新建历史缓存加载单飞与写队列状态、加载入口允许复用共享缓存与加载单飞且无效共享拒绝、磁盘加载提交仅当前共享加载代次且旧代拒绝覆盖、加载收尾仅当前共享 Promise 所有权且旧加载不得清新加载、记录或清空入队等待共享链并快照最新缓存且无效共享拒绝、写成功队列存活与失败保留原始拒绝队列存活、未知阶段全部拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1116",
         title: "定时全量重扫调度表与回调共享运行时及旧调度门控",
         body: [

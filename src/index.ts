@@ -405,7 +405,7 @@ import {configureLanSyncAudit, listLanSyncEvents, recordLanSyncEvent, configureL
 import {getNativeRequire} from "./utils/native-require";
 import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup, normalizeLanSyncBackupDirInput, resolveLanSyncBackupDir, writeLanSyncBackupFileToDir, readLatestLanSyncBackupFromDir, writeLanSyncBackupFileToDirAsync, readLatestLanSyncBackupFromDirAsync, lanSyncBackupAsync0694ForTest, getLanSystemPathsSnapshot, getLanSystemVersionSnapshot, formatLanSystemPathsDetail, formatLanSystemVersionDetail, lanBackupApplyLifecycle1089ForTest} from "./api/lan-sync-diagnostics";
 import {buildLanSyncPrometheusMetrics, formatLanPrometheusMetrics, lanSyncMetricsAsync0703ForTest} from "./api/lan-sync-metrics";
-import {recordLanSyncRun, lanRunStoreLifecycle1072ForTest} from "./api/lan-diagnostics";
+import {recordLanSyncRun, lanRunStoreLifecycle1072ForTest, lanRunStoreSharedRuntimeLifecycle1117ForTest} from "./api/lan-diagnostics";
 import {lanTempPeriodicCleanup0760ForTest} from "./api/lan-sync";
 import {lanSyncStignoreUnicodeEscape0785ForTest} from "./api/lan-sync";
 import {lanSyncDualStack0830ForTest} from "./api/lan-sync";
@@ -16799,6 +16799,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1116 定时全量重扫调度表、调度代次与定时回调共享运行时及旧回调门控。 */
     async lanRescanSchedulesLifecycle1116ForTestHook(): Promise<any> {
         const h = lanRescanSchedulesLifecycle1116ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1117 同步记录历史缓存、加载单飞与写队列共享运行时及旧加载覆盖门控。 */
+    async lanRunStoreSharedRuntimeLifecycle1117ForTestHook(): Promise<any> {
+        const h = lanRunStoreSharedRuntimeLifecycle1117ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
