@@ -7157,13 +7157,82 @@ async function flushLanBlockIndex(): Promise<void> {
     }
 }
 
+/** 0.6.1078：块索引构建/重置代次。单任务清理递增任务代次，全量重置递增全局代次。 */
+let blockIndexGlobalEpoch = 0;
+const blockIndexTaskEpochs = new Map<string, number>();
+
+function bumpLanBlockIndexTaskEpoch(taskId: string): void {
+    if (!taskId) return;
+    blockIndexTaskEpochs.set(taskId, (blockIndexTaskEpochs.get(taskId) || 0) + 1);
+}
+
+function bumpLanBlockIndexGlobalEpoch(): void {
+    blockIndexGlobalEpoch++;
+}
+
+export type LanBlockIndexCommitPhase = "update-begin" | "after-hash" | "commit" | "clear" | "reset-all" | "drop-task";
+
+export interface LanBlockIndexCommitPlan {
+    proceed: boolean;
+    captureEpoch: boolean;
+    continueRun: boolean;
+    abandonRun: boolean;
+    assignTask: boolean;
+    flush: boolean;
+    bumpTaskEpoch: boolean;
+    bumpGlobalEpoch: boolean;
+    deleteTask: boolean;
+    resetAll: boolean;
+}
+
+/** 0.6.1078：块索引写入与重置并发门控。构建开始捕获代次，每个异步哈希完成后及提交前校验代次，清理/重置后旧构建不得回写复活索引。 */
+export function lanBlockIndexCommitLifecyclePlan(current: boolean, phase: LanBlockIndexCommitPhase): LanBlockIndexCommitPlan {
+    const off: LanBlockIndexCommitPlan = {proceed: false, captureEpoch: false, continueRun: false, abandonRun: false, assignTask: false, flush: false, bumpTaskEpoch: false, bumpGlobalEpoch: false, deleteTask: false, resetAll: false};
+    const known: LanBlockIndexCommitPhase[] = ["update-begin", "after-hash", "commit", "clear", "reset-all", "drop-task"];
+    if (!known.includes(phase)) return off;
+    if (phase === "update-begin") return {...off, proceed: true, captureEpoch: true};
+    if (phase === "after-hash") return current === true ? {...off, proceed: true, continueRun: true} : {...off, abandonRun: true};
+    if (phase === "commit") return current === true ? {...off, proceed: true, assignTask: true, flush: true} : {...off, abandonRun: true};
+    if (phase === "clear") return {...off, proceed: true, bumpTaskEpoch: true, flush: true, deleteTask: true};
+    if (phase === "reset-all") return {...off, proceed: true, bumpGlobalEpoch: true, resetAll: true};
+    return {...off, proceed: true, bumpTaskEpoch: true, flush: true, deleteTask: true};
+}
+
+/** 测试用：0.6.1078 块索引提交代次与重置门控（8 项）。 */
+export function lanBlockIndexCommitLifecycle1078ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanBlockIndexCommitLifecyclePlan;
+    const begin = p(true, "update-begin");
+    const hashCur = p(true, "after-hash");
+    const hashOld = p(false, "after-hash");
+    const commitCur = p(true, "commit");
+    const commitOld = p(false, "commit");
+    const clear = p(true, "clear");
+    const resetAll = p(true, "reset-all");
+    const drop = p(true, "drop-task");
+    const unk = p(true, "unknown" as LanBlockIndexCommitPhase);
+    const off = (x: LanBlockIndexCommitPlan): boolean => !x.proceed && !x.captureEpoch && !x.continueRun && !x.abandonRun && !x.assignTask && !x.flush && !x.bumpTaskEpoch && !x.bumpGlobalEpoch && !x.deleteTask && !x.resetAll;
+    const checks = [
+        {name: "块索引构建开始只捕获代次不提前分配或落盘", pass: begin.proceed === true && begin.captureEpoch === true && begin.assignTask === false && begin.flush === false && begin.bumpTaskEpoch === false},
+        {name: "块索引异步哈希返回后代次仍为当前时继续构建", pass: hashCur.proceed === true && hashCur.continueRun === true && hashCur.abandonRun === false && hashCur.assignTask === false},
+        {name: "块索引构建期间被清理或重置后异步哈希返回立即放弃", pass: hashOld.abandonRun === true && hashOld.continueRun === false && hashOld.assignTask === false && hashOld.flush === false},
+        {name: "块索引提交前代次仍为当前时分配任务索引并落盘", pass: commitCur.proceed === true && commitCur.assignTask === true && commitCur.flush === true && commitCur.abandonRun === false},
+        {name: "块索引提交前代次已过期时放弃分配且不落盘覆盖已清理状态", pass: commitOld.abandonRun === true && commitOld.assignTask === false && commitOld.flush === false && commitOld.proceed === false},
+        {name: "清理单任务块索引递增任务代次并删除任务索引", pass: clear.proceed === true && clear.bumpTaskEpoch === true && clear.deleteTask === true && clear.flush === true && clear.bumpGlobalEpoch === false && clear.resetAll === false},
+        {name: "重置全部基线递增全局代次并清空全部任务索引", pass: resetAll.proceed === true && resetAll.bumpGlobalEpoch === true && resetAll.resetAll === true && resetAll.bumpTaskEpoch === false && resetAll.deleteTask === false},
+        {name: "关闭块索引丢弃任务时递增任务代次并删除，未知阶段拒绝全部动作", pass: drop.proceed === true && drop.bumpTaskEpoch === true && drop.deleteTask === true && drop.flush === true && off(unk)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
 /** 清空某任务的块索引（重置基线/关闭 BlockIndexing 时同步丢弃，参考 Syncthing reconcileBlockIndex）。 */
 export async function clearLanBlockIndexForTask(plugin: Plugin, taskId: string): Promise<void> {
     if (!taskId) return;
     const all = await loadLanBlockIndex(plugin);
-    if (all[taskId]) {
+    const clear = lanBlockIndexCommitLifecyclePlan(true, "clear");
+    if (clear.bumpTaskEpoch) bumpLanBlockIndexTaskEpoch(taskId);
+    if (clear.deleteTask && all[taskId]) {
         delete all[taskId];
-        await flushLanBlockIndex();
+        if (clear.flush) await flushLanBlockIndex();
     }
 }
 
@@ -7174,6 +7243,7 @@ export async function seedLanBlockIndexForTest(
     entries: Record<string, LanSyncBlockIndexEntry>,
 ): Promise<void> {
     if (!taskId) return;
+    bumpLanBlockIndexTaskEpoch(taskId);
     const all = await loadLanBlockIndex(plugin);
     all[taskId] = JSON.parse(JSON.stringify(entries || {}));
     await flushLanBlockIndex();
@@ -7210,11 +7280,18 @@ export async function updateLanBlockIndexForTask(
     local: Record<string, FileMeta>,
     blockIndexing: boolean,
 ): Promise<Record<string, LanSyncBlockIndexEntry>> {
+    const begin = lanBlockIndexCommitLifecyclePlan(true, "update-begin");
+    if (!begin.proceed) return {};
+    const epochGlobal = blockIndexGlobalEpoch;
+    const epochTask = blockIndexTaskEpochs.get(taskId) || 0;
+    const isCurrent = (): boolean => blockIndexGlobalEpoch === epochGlobal && (blockIndexTaskEpochs.get(taskId) || 0) === epochTask;
     const all = await loadLanBlockIndex(plugin);
     if (!blockIndexing) {
-        if (all[taskId]) {
+        const drop = lanBlockIndexCommitLifecyclePlan(true, "drop-task");
+        if (drop.bumpTaskEpoch) bumpLanBlockIndexTaskEpoch(taskId);
+        if (drop.deleteTask && all[taskId]) {
             delete all[taskId];
-            await flushLanBlockIndex();
+            if (drop.flush) await flushLanBlockIndex();
         }
         return {};
     }
@@ -7247,9 +7324,12 @@ export async function updateLanBlockIndexForTask(
         } catch {
             // 单个文件读不到时跳过该文件索引，不阻断同步
         }
+        if (!lanBlockIndexCommitLifecyclePlan(isCurrent(), "after-hash").continueRun) return {};
     }
+    const commit = lanBlockIndexCommitLifecyclePlan(isCurrent(), "commit");
+    if (!commit.proceed || !commit.assignTask) return {};
     all[taskId] = next;
-    await flushLanBlockIndex();
+    if (commit.flush) await flushLanBlockIndex();
     return next;
 }
 
@@ -24619,6 +24699,8 @@ export async function resetAllLanSyncBaselines(plugin: Plugin): Promise<{tasks: 
     const all = await loadBaseline(plugin);
     const scopes = await loadBaselineScopes(plugin);
     const blockAll = await loadLanBlockIndex(plugin);
+    const resetPlan = lanBlockIndexCommitLifecyclePlan(true, "reset-all");
+    if (resetPlan.bumpGlobalEpoch) bumpLanBlockIndexGlobalEpoch();
     const ids = new Set([...Object.keys(all), ...Object.keys(scopes), ...Object.keys(blockAll)]);
     let tasks = 0;
     let entries = 0;
@@ -24632,9 +24714,11 @@ export async function resetAllLanSyncBaselines(plugin: Plugin): Promise<{tasks: 
         if (scopes[id]) delete scopes[id];
     }
     let blockChanged = false;
-    for (const id of Object.keys(blockAll)) {
-        delete blockAll[id];
-        blockChanged = true;
+    if (resetPlan.resetAll) {
+        for (const id of Object.keys(blockAll)) {
+            delete blockAll[id];
+            blockChanged = true;
+        }
     }
     await flushBaseline(plugin);
     await saveBaselineScopes(plugin);

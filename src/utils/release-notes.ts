@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1078",
+        title: "块索引提交代次与重置并发门控",
+        body: [
+            "自审问题：updateLanBlockIndexForTask 在分块哈希 await 期间没有代次校验，用户重置单任务基线、重置全部基线或关闭 BlockIndexing 清理块索引后，旧构建恢复执行仍把 next 写回 all[taskId] 并落盘，已清理的块索引被复活，下一轮同步或跨文件夹复用会误用旧索引",
+            "实现：在 src/api/lan-sync.ts 新增 blockIndexGlobalEpoch、blockIndexTaskEpochs、bumpLanBlockIndexTaskEpoch、bumpLanBlockIndexGlobalEpoch、LanBlockIndexCommitPhase、LanBlockIndexCommitPlan、lanBlockIndexCommitLifecyclePlan 与 lanBlockIndexCommitLifecycle1078ForTest；块索引构建开始时捕获全局代次与任务代次，每个异步哈希完成后按 after-hash 计划校验，提交前按 commit 计划再次校验，过期构建直接放弃不分配也不落盘；clearLanBlockIndexForTask、关闭 BlockIndexing 丢弃与 seedLanBlockIndexForTest 递增任务代次，resetAllLanSyncBaselines 递增全局代次并按 reset-all 计划清空全部任务索引",
+            "行为：块索引格式、正常路径索引结果与写盘队列保持不变；清理/重置与在途构建并发时以重置为准，旧构建不会复活已删除的任务索引；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanBlockIndexCommitLifecycle1078ForTest 与对应 Hook（8 项：构建开始只捕获代次、哈希后代次当前继续、哈希后过期放弃、提交代次当前分配并落盘、提交代次过期放弃、清理单任务递增任务代次并删除、重置全部递增全局代次并清空、关闭块索引丢弃递增代次且未知阶段全拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1077",
         title: "块索引存储加载单飞与写队列门控",
         body: [
