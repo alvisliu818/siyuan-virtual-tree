@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1104",
+        title: "协作房间共享运行时与定时器归属门控",
+        body: [
+            "自审问题：实时协作服务端房间存储的实例、已加载标记、加载 Promise、防抖定时器与保存链都是单 bundle 私有；插件热更新或一键局域网更新后新 bundle 会重建空协作存储再次读盘，旧 bundle 中尚未落盘的操作与待保存修订丢失，旧定时器与新定时器可能同时保存不同保存链快照，定时器已被 flush 取消却被已排队的旧回调清掉新定时器引用",
+            "实现：在 src/api/lan-sync.ts 新增 LanCollabVaultSharedPhase、LanCollabVaultSharedPlan、lanCollabVaultSharedLifecyclePlan 与 lanCollabVaultSharedLifecycle1104ForTest；把协作房间存储实例、加载状态、防抖定时器与保存链提升到全局共享状态 __syfeLanCollabVaultRuntime，新 bundle 求值时复用既有运行时并把旧存储对象原型升级到当前类方法，保留未落盘操作与修订号；加载改为已加载直接返回、有在途加载加入同一 Promise、否则开始读盘；调度发现共享定时器已存在时复用不重复启动；定时器回调校验自身仍是当前共享定时器才清理并入队，旧回调不清新定时器不入队；flush 取消共享待触发定时器后排队保存",
+            "行为：同一或重载后的 bundle 共享同一协作存储与串行保存链，待保存修订不会被新 bundle 的空存储覆盖，加载只读盘一次；热更新期间定时器触发仍消费共享存储当前状态并只入队一次，flush 始终保存共享存储最新修订；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanCollabVaultSharedLifecycle1104ForTest 与对应 Hook（8 项：复用已有共享运行时、无共享时新建、已加载直接返回、加入在途加载、开始读盘、共享定时器复用与新建、定时器归属过滤旧回调、加载完成及 flush 取消定时器入队和未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1103",
         title: "基线路由范围存储跨 bundle 队列与所有权门控",
         body: [

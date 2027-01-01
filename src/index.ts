@@ -413,6 +413,7 @@ import {lanAgentProgressPollLifecycle1100ForTest} from "./api/lan-sync";
 import {lanBaselinePersistLifecycle1101ForTest} from "./api/lan-sync";
 import {lanRemoteScanPollLifecycle1102ForTest} from "./api/lan-sync";
 import {lanBaselineScopePersistLifecycle1103ForTest} from "./api/lan-sync";
+import {lanCollabVaultSharedLifecycle1104ForTest} from "./api/lan-sync";
 import {lanCollabVaultSaveLifecycle1075ForTest} from "./api/lan-sync";
 import {lanBaselineStoreLifecycle1076ForTest} from "./api/lan-sync";
 import {lanBlockIndexStoreLifecycle1077ForTest} from "./api/lan-sync";
@@ -16717,6 +16718,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1103 基线路由范围存储加载等待、跨 bundle 所有权与共享写队列门控。 */
     async lanBaselineScopePersistLifecycle1103ForTestHook(): Promise<any> {
         const h = lanBaselineScopePersistLifecycle1103ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1104 协作房间共享运行时复用、加载单飞与共享定时器归属门控。 */
+    async lanCollabVaultSharedLifecycle1104ForTestHook(): Promise<any> {
+        const h = lanCollabVaultSharedLifecycle1104ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
