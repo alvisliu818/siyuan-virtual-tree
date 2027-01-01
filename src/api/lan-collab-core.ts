@@ -345,7 +345,8 @@ export class LanCollabRoom {
 
 export class LanCollabStore {
     private rooms = new Map<string, Map<string, LanCollabRoom>>();
-    private dirty = false;
+    private revision = 0;
+    private savedRevision = 0;
 
     private roomMap(rootId: string, create = true): Map<string, LanCollabRoom> | undefined {
         const key = String(rootId || "");
@@ -380,7 +381,7 @@ export class LanCollabStore {
     push(rootId: string, path: string, ops: LanCrdtOp[]): {accepted: number; latest: number; text: string} {
         const room = this.room(rootId, path, true)!;
         const res = room.push(ops);
-        if (res.accepted) this.dirty = true;
+        if (res.accepted) this.revision++;
         return {...res, text: room.doc.text()};
     }
 
@@ -428,12 +429,29 @@ export class LanCollabStore {
                 if (room.seq > 0) map.set(rel, room);
             }
         }
-        this.dirty = false;
+        this.revision = 0;
+        this.savedRevision = 0;
+    }
+
+    /** 当前内存修订号：每次有操作写入递增，用于保存成功时只确认对应修订。 */
+    currentRevision(): number {
+        return this.revision;
+    }
+
+    /** 是否存在尚未成功落盘的修订。 */
+    hasPendingChanges(): boolean {
+        return this.revision > this.savedRevision;
+    }
+
+    /** 某修订快照成功落盘后确认它；期间新增的更高修订仍保持待保存。 */
+    markSaved(revision: number): void {
+        if (!Number.isFinite(revision)) return;
+        if (revision > this.savedRevision) this.savedRevision = Math.min(Math.floor(revision), this.revision);
     }
 
     takeDirty(): boolean {
-        const was = this.dirty;
-        this.dirty = false;
+        const was = this.revision > this.savedRevision;
+        this.savedRevision = this.revision;
         return was;
     }
 }

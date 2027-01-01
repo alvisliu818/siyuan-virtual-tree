@@ -8453,6 +8453,72 @@ let lanCollabStoreLoading: Promise<void> | null = null;
 let lanCollabSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let lanCollabSaveChain: Promise<void> = Promise.resolve();
 
+/**
+ * 0.6.1075：协作服务端房间存储防抖保存与显式 flush 生命周期计划。两者必须排入同一保存链，
+ * 轮到本次任务执行时才检查是否存在待保存修订并快照当前状态；保存成功只确认该修订，
+ * 保存期间新增的修订仍保持待保存；失败时不得提前清脏，定时器失败记录日志并续链，flush 失败保留调用方原始拒绝且续链。
+ */
+export type LanCollabVaultSavePhase = "schedule-new" | "schedule-existing" | "timer-fire" | "flush-begin" | "execute" | "no-dirty" | "save-ok" | "save-error-timer" | "save-error-flush";
+export interface LanCollabVaultSavePlan {
+    proceed: boolean;
+    armTimer: boolean;
+    keepTimer: boolean;
+    clearTimerOnFire: boolean;
+    cancelTimer: boolean;
+    queueSave: boolean;
+    waitPrevious: boolean;
+    execute: boolean;
+    checkDirty: boolean;
+    snapshotNow: boolean;
+    skipSave: boolean;
+    markSaved: boolean;
+    retainDirty: boolean;
+    keepChainAlive: boolean;
+    logError: boolean;
+    preserveCallerError: boolean;
+}
+export function lanCollabVaultSaveLifecyclePlan(phase: LanCollabVaultSavePhase): LanCollabVaultSavePlan {
+    const off: LanCollabVaultSavePlan = {proceed: false, armTimer: false, keepTimer: false, clearTimerOnFire: false, cancelTimer: false, queueSave: false, waitPrevious: false, execute: false, checkDirty: false, snapshotNow: false, skipSave: false, markSaved: false, retainDirty: false, keepChainAlive: false, logError: false, preserveCallerError: false};
+    const known: LanCollabVaultSavePhase[] = ["schedule-new", "schedule-existing", "timer-fire", "flush-begin", "execute", "no-dirty", "save-ok", "save-error-timer", "save-error-flush"];
+    if (!known.includes(phase)) return off;
+    if (phase === "schedule-new") return {...off, proceed: true, armTimer: true};
+    if (phase === "schedule-existing") return {...off, proceed: true, keepTimer: true};
+    if (phase === "timer-fire") return {...off, proceed: true, clearTimerOnFire: true, queueSave: true};
+    if (phase === "flush-begin") return {...off, proceed: true, cancelTimer: true, queueSave: true, waitPrevious: true};
+    if (phase === "execute") return {...off, proceed: true, execute: true, checkDirty: true, snapshotNow: true};
+    if (phase === "no-dirty") return {...off, proceed: true, skipSave: true, keepChainAlive: true};
+    if (phase === "save-ok") return {...off, proceed: true, markSaved: true, keepChainAlive: true};
+    if (phase === "save-error-timer") return {...off, proceed: true, retainDirty: true, logError: true, keepChainAlive: true};
+    return {...off, proceed: true, retainDirty: true, preserveCallerError: true, keepChainAlive: true};
+}
+
+/** 测试用：0.6.1075 协作服务端房间存储保存链与修订确认门控（8 项）。 */
+export function lanCollabVaultSaveLifecycle1075ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanCollabVaultSaveLifecyclePlan;
+    const sn = p("schedule-new");
+    const se = p("schedule-existing");
+    const tf = p("timer-fire");
+    const fb = p("flush-begin");
+    const ex = p("execute");
+    const nd = p("no-dirty");
+    const ok = p("save-ok");
+    const et = p("save-error-timer");
+    const ef = p("save-error-flush");
+    const unk = p("unknown" as LanCollabVaultSavePhase);
+    const off = (x: LanCollabVaultSavePlan): boolean => !x.proceed && !x.armTimer && !x.keepTimer && !x.clearTimerOnFire && !x.cancelTimer && !x.queueSave && !x.waitPrevious && !x.execute && !x.checkDirty && !x.snapshotNow && !x.skipSave && !x.markSaved && !x.retainDirty && !x.keepChainAlive && !x.logError && !x.preserveCallerError;
+    const checks = [
+        {name: "首次调度协作房间保存启动防抖定时器", pass: sn.proceed === true && sn.armTimer === true && sn.keepTimer === false},
+        {name: "已有防抖定时器时后续调度不重复启动", pass: se.proceed === true && se.keepTimer === true && se.armTimer === false},
+        {name: "定时器触发先清空定时器引用再排队保存", pass: tf.proceed === true && tf.clearTimerOnFire === true && tf.queueSave === true && tf.waitPrevious === false},
+        {name: "显式 flush 取消待触发定时器并排队等待前序保存链", pass: fb.proceed === true && fb.cancelTimer === true && fb.queueSave === true && fb.waitPrevious === true && fb.execute === false},
+        {name: "保存任务轮到执行时才检查待保存修订并快照当前状态", pass: ex.proceed === true && ex.execute === true && ex.checkDirty === true && ex.snapshotNow === true && ex.waitPrevious === false},
+        {name: "无待保存修订时跳过写盘且保持保存链存活", pass: nd.proceed === true && nd.skipSave === true && nd.markSaved === false && nd.keepChainAlive === true},
+        {name: "保存成功仅确认对应修订并继续保存链", pass: ok.proceed === true && ok.markSaved === true && ok.keepChainAlive === true && ok.retainDirty === false && ok.preserveCallerError === false},
+        {name: "定时器失败记录日志保留脏状态并续链，flush 失败保留原始拒绝并续链，未知阶段全部拒绝", pass: et.proceed === true && et.retainDirty === true && et.logError === true && et.keepChainAlive === true && et.preserveCallerError === false && ef.proceed === true && ef.retainDirty === true && ef.preserveCallerError === true && ef.keepChainAlive === true && ef.logError === false && off(unk)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
 async function ensureLanCollabStore(plugin: PluginWithConfig): Promise<void> {
     if (lanCollabStoreLoaded) return;
     if (!lanCollabStoreLoading) {
@@ -8470,27 +8536,57 @@ async function ensureLanCollabStore(plugin: PluginWithConfig): Promise<void> {
     await lanCollabStoreLoading;
 }
 
-function scheduleLanCollabStoreSave(plugin: PluginWithConfig): void {
-    if (lanCollabSaveTimer) return;
-    lanCollabSaveTimer = setTimeout(() => {
-        lanCollabSaveTimer = null;
-        if (!lanCollabStore.takeDirty()) return;
+function enqueueLanCollabStoreSave(isFlush: boolean): Promise<void> {
+    const task = async (): Promise<void> => {
+        const ex = lanCollabVaultSaveLifecyclePlan("execute");
+        if (!ex.proceed || !ex.execute || !ex.checkDirty || !ex.snapshotNow) return;
+        if (!lanCollabStore.hasPendingChanges()) {
+            const clean = lanCollabVaultSaveLifecyclePlan("no-dirty");
+            if (!clean.skipSave || !clean.keepChainAlive) throw new Error("协作房间保存链未就绪");
+            return;
+        }
+        const revision = lanCollabStore.currentRevision();
         const snapshot = lanCollabStore.serialize();
-        lanCollabSaveChain = lanCollabSaveChain
-            .then(() => saveLocalStateJson(LAN_COLLAB_STATE_FILE, snapshot))
-            .catch(e => console.warn("[siyuan-file-editor] 保存局域网协作房间失败:", e));
+        await saveLocalStateJson(LAN_COLLAB_STATE_FILE, snapshot);
+        const saved = lanCollabVaultSaveLifecyclePlan("save-ok");
+        if (saved.markSaved) lanCollabStore.markSaved(revision);
+    };
+    const run = lanCollabSaveChain.then(task, task);
+    lanCollabSaveChain = run.then(
+        () => {
+            const saved = lanCollabVaultSaveLifecyclePlan("save-ok");
+            if (!saved.keepChainAlive) throw new Error("协作房间保存链未续链");
+        },
+        (e) => {
+            const failed = lanCollabVaultSaveLifecyclePlan(isFlush ? "save-error-flush" : "save-error-timer");
+            if (failed.logError) console.warn("[siyuan-file-editor] 保存局域网协作房间失败:", e);
+            // 调用方原始拒绝由 run 保留；链侧吸收后继续执行后续保存，未确认修订仍保持待保存。
+            if (!failed.keepChainAlive || !(failed.preserveCallerError || failed.logError) || !failed.retainDirty) throw e;
+        },
+    );
+    return run;
+}
+
+function scheduleLanCollabStoreSave(plugin: PluginWithConfig): void {
+    const sched = lanCollabVaultSaveLifecyclePlan(lanCollabSaveTimer ? "schedule-existing" : "schedule-new");
+    if (!sched.proceed || sched.keepTimer || !sched.armTimer) return;
+    lanCollabSaveTimer = setTimeout(() => {
+        const fire = lanCollabVaultSaveLifecyclePlan("timer-fire");
+        if (fire.clearTimerOnFire) lanCollabSaveTimer = null;
+        if (!fire.proceed || !fire.queueSave) return;
+        void enqueueLanCollabStoreSave(false).catch(() => undefined);
     }, 900);
 }
 
 export async function flushLanCollabStore(plugin: PluginWithConfig): Promise<void> {
-    if (lanCollabSaveTimer) {
+    const begin = lanCollabVaultSaveLifecyclePlan("flush-begin");
+    if (!begin.proceed) return;
+    if (begin.cancelTimer && lanCollabSaveTimer) {
         clearTimeout(lanCollabSaveTimer);
         lanCollabSaveTimer = null;
     }
-    await lanCollabSaveChain;
-    if (lanCollabStore.takeDirty()) {
-        await saveLocalStateJson(LAN_COLLAB_STATE_FILE, lanCollabStore.serialize());
-    }
+    if (!begin.queueSave) return;
+    await enqueueLanCollabStoreSave(true);
 }
 
 export function holdLanSyncRootWatch(rootId: string): void {

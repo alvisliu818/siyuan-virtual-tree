@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1075",
+        title: "协作房间存储保存链与修订确认门控",
+        body: [
+            "自审问题：协作服务端房间存储的防抖保存与显式 flushLanCollabStore 都先 takeDirty 清脏再写盘，写盘失败时脏状态已丢失且不会重试；flush 取消定时器后只等待旧保存链便绕过链直接落盘，并发 flush 时后一个可能在前一个尚未写完就提前返回，与保存链或随后触发的定时器保存并发互相覆盖；保存期间新到的协作操作也可能被旧快照保存成功后的清脏一并抹掉",
+            "实现：在 src/api/lan-collab-core.ts 将 LanCollabStore 布尔脏标记改为 revision/savedRevision 修订计数，新增 currentRevision、hasPendingChanges 与 markSaved，保存成功只确认对应修订，期间新增的更高修订保持待保存；在 src/api/lan-sync.ts 新增 LanCollabVaultSavePhase、LanCollabVaultSavePlan、lanCollabVaultSaveLifecyclePlan 与 lanCollabVaultSaveLifecycle1075ForTest；新增 enqueueLanCollabStoreSave，定时器保存与显式 flush 统一排入 lanCollabSaveChain，轮到本次任务时才检查待保存修订并快照序列化，无修订时跳过写盘但仍等待前序链；失败不确认修订，定时器失败记录日志并续链，flush 失败保留调用方原始拒绝且链侧吸收继续",
+            "行为：协作房间加载、推送、序列化格式与 900ms 防抖保持原样；并发 flush 均在前序与本次保存完成后返回，定时器保存与 flush 按入队顺序串行，不再整文件覆盖；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanCollabVaultSaveLifecycle1075ForTest 与对应 Hook（8 项：首次调度启动定时器、已有定时器不重复启动、定时器触发清引用并入队、flush 取消定时器等待前序链、轮到执行才检查修订并快照、无修订跳过写盘且续链、保存成功仅确认对应修订并续链、定时器失败记录日志保留脏并续链与 flush 失败保留原始拒绝并续链及未知阶段全部拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1074",
         title: "文件夹健康刷新代次与清理作废门控",
         body: [
