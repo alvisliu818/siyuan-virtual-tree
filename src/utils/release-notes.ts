@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1066",
+        title: "设备隧道配置异步落盘归属插件与连接代次门控",
+        body: [
+            "自审问题：设备隧道生成 deviceId、自动切换后记住可用服务端地址时，都会动态 import 配置模块后异步 saveConfig；这些异步落盘没有记录当前归属插件与共享连接代次，也没有捕获保存异常。停止/重启设备隧道或插件重载后旧落盘任务仍可能把旧插件对象与旧配置写回磁盘覆盖新实例，生成 deviceId 的保存异常还会成为未处理拒绝",
+            "实现：新增 lanAgentConfigSavePlan 与 lanAgentConfigSaveLifecycle1066ForTest，以及当前归属插件 agentOwnerPlugin；startLanSyncAgent 先经过停止流程再登记归属插件并捕获共享连接代次，生成 deviceId 与记住可用地址统一走 persistAgentConfigAsync，动态导入返回执行保存前、保存失败记录错误前均校验归属插件与连接代次；stopLanSyncAgent 按 stop 计划递增共享连接代次并清空归属插件",
+            "行为：正常设备隧道启动、生成并保存设备标识、自动切换记住地址与保存失败日志保持原样；停止/重启/插件重载后旧异步落盘任务静默跳过保存与错误日志，不再用旧插件配置覆盖新实例，保存异常不再未捕获；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanAgentConfigSaveLifecycle1066ForTest 与对应 Hook（8 项：生成设备标识后存活允许调度落盘、生成前已停止拒绝调度、记住地址后存活允许调度、记住前已停止拒绝调度、动态导入返回保存前存活继续保存旧任务跳过、保存失败仅存活记录错误旧任务静默、停止递增连接代次并清空归属插件不触发保存或错误日志、未知阶段全部拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1065",
         title: "自动连接服务端启动探测任务所有权与停止重置门控",
         body: [

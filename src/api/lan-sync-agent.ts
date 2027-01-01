@@ -684,6 +684,56 @@ let agentAttempted = 0;
 let agentAutoSwitchBusy = false;
 let agentAutoSwitchEpoch = 0;
 let agentAutoSwitchAbort: AbortController | null = null;
+// 0.6.1066：当前设备隧道归属插件；异步动态导入配置模块并落盘期间，停止/重启/插件重载后旧落盘任务必须作废。
+let agentOwnerPlugin: PluginWithConfig | null = null;
+
+/**
+ * 0.6.1066：设备隧道配置异步落盘生命周期计划。
+ * 生成 deviceId 与记住可用服务端地址都会动态 import 配置模块后异步保存；导入或保存 await 返回后必须确认
+ * 插件仍为当前 agent 归属且共享连接代次未变，停止/重启/重载后跳过落盘与错误日志，避免旧插件配置覆盖新实例。
+ */
+export type LanAgentConfigSavePhase = "schedule-device" | "schedule-remember" | "before-save" | "save-error" | "stop";
+export interface LanAgentConfigSavePlan {
+    proceed: boolean;
+    save: boolean;
+    logError: boolean;
+    invalidate: boolean;
+    clearOwner: boolean;
+}
+export function lanAgentConfigSavePlan(alive: boolean, phase: LanAgentConfigSavePhase): LanAgentConfigSavePlan {
+    const off: LanAgentConfigSavePlan = {proceed: false, save: false, logError: false, invalidate: false, clearOwner: false};
+    if (phase === "stop") return {proceed: true, save: false, logError: false, invalidate: true, clearOwner: true};
+    if (phase === "schedule-device" || phase === "schedule-remember" || phase === "before-save") {
+        return alive ? {proceed: true, save: true, logError: false, invalidate: false, clearOwner: false} : off;
+    }
+    if (phase === "save-error") {
+        return alive ? {proceed: true, save: false, logError: true, invalidate: false, clearOwner: false} : off;
+    }
+    return off;
+}
+export function lanAgentConfigSaveLifecycle1066ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const devAlive = lanAgentConfigSavePlan(true, "schedule-device");
+    const devDead = lanAgentConfigSavePlan(false, "schedule-device");
+    const remAlive = lanAgentConfigSavePlan(true, "schedule-remember");
+    const remDead = lanAgentConfigSavePlan(false, "schedule-remember");
+    const beforeAlive = lanAgentConfigSavePlan(true, "before-save");
+    const beforeDead = lanAgentConfigSavePlan(false, "before-save");
+    const errAlive = lanAgentConfigSavePlan(true, "save-error");
+    const errDead = lanAgentConfigSavePlan(false, "save-error");
+    const stop = lanAgentConfigSavePlan(false, "stop");
+    const unknown = lanAgentConfigSavePlan(true, "unknown" as LanAgentConfigSavePhase);
+    const checks = [
+        {name: "生成设备标识后当前归属插件与连接代次存活允许调度异步落盘", pass: devAlive.proceed === true && devAlive.save === true && devAlive.logError === false && devAlive.invalidate === false && devAlive.clearOwner === false},
+        {name: "生成设备标识前已停止或重启则旧任务不调度落盘", pass: devDead.proceed === false && devDead.save === false && devDead.logError === false && devDead.invalidate === false},
+        {name: "记住可用地址后当前归属与连接代次存活允许调度落盘", pass: remAlive.proceed === true && remAlive.save === true && remAlive.logError === false},
+        {name: "记住地址前已停止或重启则旧任务不调度落盘", pass: remDead.proceed === false && remDead.save === false && remDead.logError === false && remDead.clearOwner === false},
+        {name: "动态导入返回执行保存前存活继续落盘，旧任务跳过保存", pass: beforeAlive.proceed === true && beforeAlive.save === true && beforeAlive.logError === false && beforeDead.proceed === false && beforeDead.save === false && beforeDead.logError === false},
+        {name: "保存失败仅当前归属与连接代次存活记录错误日志，旧任务静默", pass: errAlive.proceed === true && errAlive.logError === true && errAlive.save === false && errDead.proceed === false && errDead.logError === false && errDead.save === false && errDead.clearOwner === false},
+        {name: "停止设备隧道递增连接代次并清空归属插件，不触发保存或错误日志", pass: stop.proceed === true && stop.invalidate === true && stop.clearOwner === true && stop.save === false && stop.logError === false},
+        {name: "未知阶段全部拒绝且不调度保存、不记错误、不作废代次或归属", pass: unknown.proceed === false && unknown.save === false && unknown.logError === false && unknown.invalidate === false && unknown.clearOwner === false}
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
 
 // ===== 入站同步活跃态(仅内存) =====
 // 移动端作为 agent 共享根时,文件由对端 server 经隧道直接写入,不跑本地同步任务,
@@ -1093,6 +1143,24 @@ function agentCandidateUrls(plugin: PluginWithConfig): string[] {
     return out;
 }
 
+function persistAgentConfigAsync(plugin: PluginWithConfig, gen: number, phase: "schedule-device" | "schedule-remember"): void {
+    const current = (): boolean => agentOwnerPlugin === plugin && sharedAgentConn().gen === gen;
+    const schedulePlan = lanAgentConfigSavePlan(current(), phase);
+    if (!schedulePlan.proceed || !schedulePlan.save) return;
+    const logSaveError = (e: unknown): void => {
+        if (!lanAgentConfigSavePlan(current(), "save-error").logError) return;
+        console.warn("[siyuan-virtual-tree] 局域网设备隧道配置保存失败:", String((e as Error)?.message || e).slice(0, 200));
+    };
+    void import("../utils/config").then(async ({saveConfig}) => {
+        if (!lanAgentConfigSavePlan(current(), "before-save").save) return;
+        try {
+            await saveConfig(plugin, plugin.config);
+        } catch (e) {
+            logSaveError(e);
+        }
+    }).catch(logSaveError);
+}
+
 /** 自动切到可用地址后记住它,后续重连和局域网任务都直接使用该地址 */
 function rememberAgentAddress(plugin: PluginWithConfig, usedUrl: string): void {
     try {
@@ -1139,7 +1207,7 @@ function rememberAgentAddress(plugin: PluginWithConfig, usedUrl: string): void {
             }
         } catch { /* 任务地址回写失败不影响当前连接 */ }
         if (changed) {
-            void import("../utils/config").then(({saveConfig}) => saveConfig(plugin, plugin.config)).catch(() => {});
+            persistAgentConfigAsync(plugin, sharedAgentConn().gen, "schedule-remember");
         }
     } catch {
         // 记住地址失败不影响当前连接
@@ -1430,19 +1498,21 @@ export function startLanSyncAgent(plugin: PluginWithConfig): void {
     stopLanSyncAgent();
     const cfg = agentConfigNow(plugin);
     if (!cfg.enabled) return;
+    agentOwnerPlugin = plugin;
+    const gen = sharedAgentConn().gen;
     if (!cfg.deviceId) {
         cfg.deviceId = "d" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
         plugin.config.lanSyncAgent = serializeAgentConfig(cfg);
-        void import("../utils/config").then(async ({saveConfig}) => {
-            await saveConfig(plugin, plugin.config);
-        });
+        persistAgentConfigAsync(plugin, gen, "schedule-device");
     }
     agentConnect(plugin, true);
 }
 
 export function stopLanSyncAgent(): void {
     const C = sharedAgentConn();
-    C.gen++;
+    const stopPlan = lanAgentConfigSavePlan(false, "stop");
+    if (stopPlan.invalidate) C.gen++;
+    if (stopPlan.clearOwner) agentOwnerPlugin = null;
     agentAutoSwitchEpoch++;
     const autoSwitchAbort = agentAutoSwitchAbort;
     agentAutoSwitchAbort = null;
