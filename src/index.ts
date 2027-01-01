@@ -380,7 +380,7 @@ import {recordLanDeviceSeen, lanSelfStatsSkip0823ForTest, recordLanFolderScan, r
 import {recordLanTaskCompletion, getLanCompletionRecords, getLanTaskCompletionRecords, getLatestLanTaskCompletion, getLanDeviceCompletionSummary, getLanLocalTotalCompletion, getLanTotalSyncCompletion, summarizeLanDeviceCompletions, buildLanCompletionSnapshot, formatLanDeviceCompletionBrief, formatLanCompletionSummaryDetail, formatLanTaskCompletionLine, formatLanCompletionReportLines, getLanCompletionStoreForTest, restoreLanCompletionForTest, resetLanCompletionForTest, LAN_COMPLETION_MAX_ENTRIES} from "./api/lan-sync-completion";
 import {LAN_IGNORES_MAX_BYTES, LAN_IGNORES_MAX_LINES, normalizeLanFolderIgnoreLines, getLanFolderIgnores, saveLanFolderIgnores, testLanFolderIgnorePath, formatLanFolderIgnoresBrief, formatLanIgnoreTestResult} from "./api/lan-sync-ignores";
 import {LAN_FOLDER_STATUS_STORAGE_KEY, buildLanFolderStatusSnapshot, recordLanFolderStatus, recordLanFolderStatusForRun, getLanFolderStatusSnapshot, getLanFolderStatusSnapshots, clearLanFolderStatusSnapshots, resetLanFolderStatusStoreForTest, summarizeLanFolderStatus, formatLanFolderStatusBrief, formatLanFolderStatusReportLines, formatLanFolderStatusSummaryDetail, formatLanFolderStatusTime, lanFolderStatusStateLabel, lanFolderStatusLocalDiffers} from "./api/lan-sync-folder-status";
-import {buildLanSyncNeedSnapshot, recordLanSyncNeedForRun, getLanSyncNeedSnapshot, listLanSyncNeedSnapshots, getLanSyncNeedSummaries, clearLanSyncNeedSnapshot, readLanSyncNeedStoreRawForTest, restoreLanSyncNeedStoreRawForTest, summarizeLanSyncNeed, summarizeLanSyncNeedSnapshots, formatLanSyncNeedBrief, formatLanSyncNeedReportLines, formatLanSyncNeedSummaryDetail} from "./api/lan-sync-need";
+import {buildLanSyncNeedSnapshot, recordLanSyncNeedForRun, getLanSyncNeedSnapshot, listLanSyncNeedSnapshots, getLanSyncNeedSummaries, clearLanSyncNeedSnapshot, readLanSyncNeedStoreRawForTest, restoreLanSyncNeedStoreRawForTest, summarizeLanSyncNeed, summarizeLanSyncNeedSnapshots, formatLanSyncNeedBrief, formatLanSyncNeedReportLines, formatLanSyncNeedSummaryDetail, lanNeedMutationLifecycle1070ForTest} from "./api/lan-sync-need";
 import {buildLanSyncFileIndex, loadLanSyncFileIndex, buildLanSyncFileDetail, listLanSyncDirectory, searchLanSyncFileIndex, summarizeLanSyncFileIndexBundle, summarizeLanSyncFileIndexBundles, formatLanSyncFileIndexAggregateDetail, formatLanSyncFileIndexSummaryDetail, formatLanSyncFileIndexReportLines, normalizeLanSyncIndexPath} from "./api/lan-sync-file-index";
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
 import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget, noteLanSystemError, getLanSystemErrors, getLanSystemErrorCount, clearLanSystemErrors, restoreLanSystemErrorsForTest, resetLanSystemErrorsForTest, formatLanSystemErrorLine, formatLanSystemErrorDetail} from "./api/lan-sync-stats";
@@ -16388,6 +16388,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1041 未同步中心扫描弹窗关闭后停止后续任务与界面门控。 */
     async lanUnsyncedScanHost1041ForTestHook(): Promise<any> {
         const h = lanUnsyncedScanHost1041ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1070 待处理清单读改写串行队列与异常续链门控。 */
+    async lanNeedMutationLifecycle1070ForTestHook(): Promise<any> {
+        const h = lanNeedMutationLifecycle1070ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

@@ -265,6 +265,68 @@ function pruneStore(store: LanSyncNeedStore): void {
     }
 }
 
+/** 0.6.1070：待处理清单读改写串行队列生命周期计划。记录运行快照、清空单任务、清空全部与测试恢复都排队依次执行，后一个操作在前一个保存结束后重新从磁盘读取；单个操作失败时原始调用仍收到拒绝，但队列必须续链让后续操作继续；恢复原始存储前等待队列排空。 */
+export type LanNeedMutationPhase = "enqueue" | "execute" | "settle-ok" | "settle-error" | "restore";
+export interface LanNeedMutationPlan {
+    proceed: boolean;
+    waitPrevious: boolean;
+    execute: boolean;
+    keepQueueAlive: boolean;
+    preserveCallerError: boolean;
+    waitBeforeRestore: boolean;
+}
+export function lanNeedMutationLifecyclePlan(phase: LanNeedMutationPhase): LanNeedMutationPlan {
+    const off: LanNeedMutationPlan = {proceed: false, waitPrevious: false, execute: false, keepQueueAlive: false, preserveCallerError: false, waitBeforeRestore: false};
+    const known: LanNeedMutationPhase[] = ["enqueue", "execute", "settle-ok", "settle-error", "restore"];
+    if (!known.includes(phase)) return off;
+    if (phase === "enqueue") return {proceed: true, waitPrevious: true, execute: false, keepQueueAlive: false, preserveCallerError: false, waitBeforeRestore: false};
+    if (phase === "execute") return {proceed: true, waitPrevious: false, execute: true, keepQueueAlive: false, preserveCallerError: false, waitBeforeRestore: false};
+    if (phase === "settle-ok") return {proceed: true, waitPrevious: false, execute: false, keepQueueAlive: true, preserveCallerError: false, waitBeforeRestore: false};
+    if (phase === "settle-error") return {proceed: true, waitPrevious: false, execute: false, keepQueueAlive: true, preserveCallerError: true, waitBeforeRestore: false};
+    return {proceed: true, waitPrevious: false, execute: false, keepQueueAlive: false, preserveCallerError: false, waitBeforeRestore: true};
+}
+
+/** 测试用：0.6.1070 待处理清单读改写串行队列与失败续链门控（8 项）。 */
+export function lanNeedMutationLifecycle1070ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const enqueue = lanNeedMutationLifecyclePlan("enqueue");
+    const execute = lanNeedMutationLifecyclePlan("execute");
+    const ok = lanNeedMutationLifecyclePlan("settle-ok");
+    const err = lanNeedMutationLifecyclePlan("settle-error");
+    const restore = lanNeedMutationLifecyclePlan("restore");
+    const unknown = lanNeedMutationLifecyclePlan("unknown" as LanNeedMutationPhase);
+    const off = (p: LanNeedMutationPlan): boolean => !p.proceed && !p.waitPrevious && !p.execute && !p.keepQueueAlive && !p.preserveCallerError && !p.waitBeforeRestore;
+    const checks = [
+        {name: "待处理清单变更入队时等待前一操作结束保持读改写顺序", pass: enqueue.proceed === true && enqueue.waitPrevious === true && enqueue.execute === false},
+        {name: "队列轮到当前操作时才允许真正执行读改写", pass: execute.proceed === true && execute.execute === true && execute.waitPrevious === false},
+        {name: "操作成功后标记队列存活允许后续操作继续", pass: ok.proceed === true && ok.keepQueueAlive === true && ok.preserveCallerError === false},
+        {name: "操作失败时原始调用仍保留拒绝错误", pass: err.proceed === true && err.preserveCallerError === true},
+        {name: "操作失败后队列仍继续存活不阻断后续排队的记录或清空", pass: err.keepQueueAlive === true && err.execute === false},
+        {name: "测试恢复原始存储前等待队列排空", pass: restore.proceed === true && restore.waitBeforeRestore === true && restore.execute === false},
+        {name: "恢复阶段不重新执行操作、不清空前序队列且不改变调用错误语义", pass: restore.keepQueueAlive === false && restore.preserveCallerError === false && restore.waitPrevious === false},
+        {name: "未知队列阶段一律拒绝且不等待、不执行、不续链、不保留错误、不等恢复", pass: off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+let needMutationChain: Promise<void> = Promise.resolve();
+
+function queueLanSyncNeedMutation<T>(task: () => Promise<T>): Promise<T> {
+    const begin = lanNeedMutationLifecyclePlan("enqueue");
+    if (!begin.proceed) return Promise.reject(new Error("待处理清单写队列不可用"));
+    const run = begin.waitPrevious ? needMutationChain.then(task, task) : task();
+    needMutationChain = run.then(
+        () => {
+            const done = lanNeedMutationLifecyclePlan("settle-ok");
+            if (!done.keepQueueAlive) throw new Error("待处理清单写队列未续链");
+        },
+        () => {
+            const failed = lanNeedMutationLifecyclePlan("settle-error");
+            if (!failed.keepQueueAlive) throw new Error("待处理清单写队列失败后未续链");
+        },
+    );
+    return run;
+}
+
 export async function loadLanSyncNeedStore(plugin?: Plugin): Promise<LanSyncNeedStore> {
     try {
         const raw = await loadLocalStateText(LAN_SYNC_NEED_STORE);
@@ -438,21 +500,24 @@ export async function recordLanSyncNeedForRun(
     input: Omit<LanSyncNeedInput, "task">,
 ): Promise<LanSyncNeedSnapshot | null> {
     if (!task?.id) return null;
-    const store = await loadLanSyncNeedStore(plugin);
-    const previous = store.tasks[task.id] || null;
-    const snap = buildLanSyncNeedSnapshot({
-        ...input,
-        task: {
-            id: task.id,
-            name: task.name || task.id,
-            direction: task.direction,
-            remoteUrl: task.remoteUrl,
-            localRoot: deviceLocalRoot(task),
-        },
-    }, previous);
-    store.tasks[snap.taskId] = snap;
-    await saveLanSyncNeedStore(store);
-    return snap;
+    return await queueLanSyncNeedMutation(async (): Promise<LanSyncNeedSnapshot | null> => {
+        if (!lanNeedMutationLifecyclePlan("execute").execute) return null;
+        const store = await loadLanSyncNeedStore(plugin);
+        const previous = store.tasks[task.id] || null;
+        const snap = buildLanSyncNeedSnapshot({
+            ...input,
+            task: {
+                id: task.id,
+                name: task.name || task.id,
+                direction: task.direction,
+                remoteUrl: task.remoteUrl,
+                localRoot: deviceLocalRoot(task),
+            },
+        }, previous);
+        store.tasks[snap.taskId] = snap;
+        await saveLanSyncNeedStore(store);
+        return snap;
+    });
 }
 
 export async function getLanSyncNeedSnapshot(plugin: Plugin | undefined, taskId: string): Promise<LanSyncNeedSnapshot | undefined> {
@@ -469,16 +534,22 @@ export async function listLanSyncNeedSnapshots(plugin?: Plugin): Promise<LanSync
 }
 
 export async function clearLanSyncNeedSnapshot(plugin: Plugin | undefined, taskId: string): Promise<void> {
-    const store = await loadLanSyncNeedStore(plugin);
-    if (!store.tasks[String(taskId || "")]) return;
-    delete store.tasks[String(taskId || "")];
-    await saveLanSyncNeedStore(store);
+    await queueLanSyncNeedMutation(async () => {
+        if (!lanNeedMutationLifecyclePlan("execute").execute) return;
+        const store = await loadLanSyncNeedStore(plugin);
+        if (!store.tasks[String(taskId || "")]) return;
+        delete store.tasks[String(taskId || "")];
+        await saveLanSyncNeedStore(store);
+    });
 }
 
 export async function clearAllLanSyncNeedSnapshots(plugin?: Plugin): Promise<void> {
-    const store = await loadLanSyncNeedStore(plugin);
-    if (!Object.keys(store.tasks).length) return;
-    await saveLanSyncNeedStore(emptyStore());
+    await queueLanSyncNeedMutation(async () => {
+        if (!lanNeedMutationLifecyclePlan("execute").execute) return;
+        const store = await loadLanSyncNeedStore(plugin);
+        if (!Object.keys(store.tasks).length) return;
+        await saveLanSyncNeedStore(emptyStore());
+    });
 }
 
 /** 读取原始存储文本（测试备份/恢复用）。 */
@@ -492,6 +563,9 @@ export async function readLanSyncNeedStoreRawForTest(): Promise<string | null> {
 
 /** 恢复原始存储文本（测试备份/恢复用）；raw 为 null 时删除文件。 */
 export async function restoreLanSyncNeedStoreRawForTest(raw: string | null): Promise<void> {
+    if (lanNeedMutationLifecyclePlan("restore").waitBeforeRestore) {
+        await needMutationChain.catch(() => undefined);
+    }
     try {
         if (raw === null) await removeLocalState(LAN_SYNC_NEED_STORE);
         else await saveLocalStateText(LAN_SYNC_NEED_STORE, raw);

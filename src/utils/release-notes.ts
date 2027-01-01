@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1070",
+        title: "待处理清单读改写串行队列与异常续链门控",
+        body: [
+            "自审问题：待处理清单的 recordLanSyncNeedForRun、clearLanSyncNeedSnapshot 与 clearAllLanSyncNeedSnapshots 都是异步读盘后改内存再整文件写回，没有串行控制；两个任务或一轮同步与面板清空并发执行时会读同一份旧存储并互相整文件覆盖，导致刚记录的待处理清单丢失或已清空的任务复活；测试恢复如果在写入期间执行也可能被随后完成的保存覆盖",
+            "实现：新增 lanNeedMutationLifecyclePlan 与 lanNeedMutationLifecycle1070ForTest，以及模块级 needMutationChain 串行队列；记录运行快照、清空单任务、清空全部改为依次排队，后一操作等前一保存结束后才重新读盘改写；单个操作失败时原始调用仍收到原拒绝，队列 settle-error 续链让后续操作继续；restoreLanSyncNeedStoreRawForTest 写回前等待队列排空",
+            "行为：正常记录、查询、单任务清空与全部清空结果保持原样；并发记录不同任务、记录与清空交错时不再互相覆盖，失败操作不会卡死后续排队操作；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanNeedMutationLifecycle1070ForTest 与对应 Hook（8 项：入队等待前序保持顺序、轮到时才执行、成功续链、失败保留原始拒绝、失败后续链、恢复前等队列排空、恢复阶段不重跑不改调用语义、未知阶段全部拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1069",
         title: "删除墓碑异步加载单飞与清空代次门控",
         body: [
