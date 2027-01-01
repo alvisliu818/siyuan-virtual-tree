@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1113",
+        title: "协作客户端状态与保存链共享运行时及旧写回门控",
+        body: [
+            "自审问题：实时协作客户端的内存状态缓存、状态加载单飞、450ms 防抖保存定时器、归属插件与串行保存链都是单 bundle 私有变量；插件热更新或一键局域网更新后，旧 bundle 已排队的保存定时器与旧保存链仍持有旧状态快照，新 bundle 从本地存储加载状态并写入新的待发操作后，旧保存链或迟到定时器会整份写回覆盖新状态文件，丢失新 bundle 期间产生的待发操作",
+            "实现：在 src/api/lan-sync-collab.ts 新增 LanCollabClientSaveTimerPhase、LanCollabClientSaveTimerPlan、lanCollabClientSaveTimerLifecyclePlan、lanCollabClientSaveTimerLifecycle1113ForTest 与共享运行时 __syfeLanCollabClientStateRuntime；把客户端状态缓存、加载单飞、保存定时器句柄、归属插件、串行保存链与共享代次提升到全局运行时，旧 bundle 的保存定时回调需同时通过共享定时器句柄归属与共享代次校验，显式 flush 取消共享定时器并推进代次，排队任务执行时快照共享最新状态，失败吸收后保持共享保存链存活并保留调用方原始拒绝",
+            "行为：热更新后新旧 bundle 共用同一份协作客户端状态、同一加载单飞、同一防抖保存定时器与同一条串行保存链，旧句柄或旧代定时回调静默失效，不会用旧快照覆盖新待发队列；当前代定时器触发正常清槽并入链落盘，重复调度沿用已有定时器并更新归属插件，显式 flush 立即落盘并等待共享链；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanCollabClientSaveTimerLifecycle1113ForTest 与对应 Hook（8 项：复用已有共享运行时、无共享时新建、无定时器时允许调度并记录插件、已有定时器复用并更新插件、当前代句柄匹配回调清槽落盘、旧句柄旧代回调拒绝、显式 flush 清定时器推进代次等待共享链、排队任务快照最新状态且失败续链与未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1112",
         title: "持久统计缓存与延迟落盘定时器共享运行时及旧写回门控",
         body: [

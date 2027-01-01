@@ -360,11 +360,109 @@ interface CollabClientState {
     pending: Record<string, LanCrdtOp[]>;
 }
 
-let clientState: CollabClientState | null = null;
-let stateLoading: Promise<CollabClientState> | null = null;
-let stateSaveTimer: ReturnType<typeof setTimeout> | null = null;
-let stateSavePlugin: Plugin | null = null;
-let stateSaveChain: Promise<void> = Promise.resolve();
+/**
+ * 0.6.1113：协作客户端状态缓存、保存定时器、归属插件与保存链的共享运行时生命周期计划。
+ * 内存状态、加载单飞、保存定时器句柄、归属插件、保存链与共享代次放进全局运行时；热更新后新旧 bundle 共用同一状态与同一条保存链，旧 bundle 的保存定时回调需句柄归属与共享代次同时匹配，flush 取消共享定时器并推进代次，排队任务轮到执行时快照共享最新状态。
+ */
+export type LanCollabClientSaveTimerPhase = "init-existing" | "init-new" | "schedule-new" | "schedule-existing" | "timer-fire" | "flush-begin" | "execute" | "settle" | "settle-error";
+export interface LanCollabClientSaveTimerPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    setPlugin: boolean;
+    armTimer: boolean;
+    keepTimer: boolean;
+    clearSlot: boolean;
+    runSave: boolean;
+    cancelTimer: boolean;
+    advanceGeneration: boolean;
+    waitChain: boolean;
+    snapshotNow: boolean;
+    keepChainAlive: boolean;
+    preserveCallerError: boolean;
+}
+export function lanCollabClientSaveTimerLifecyclePlan(
+    sharedValid: boolean,
+    handleCurrent: boolean,
+    generationCurrent: boolean,
+    phase: LanCollabClientSaveTimerPhase,
+): LanCollabClientSaveTimerPlan {
+    const off: LanCollabClientSaveTimerPlan = {proceed: false, reuseShared: false, createShared: false, setPlugin: false, armTimer: false, keepTimer: false, clearSlot: false, runSave: false, cancelTimer: false, advanceGeneration: false, waitChain: false, snapshotNow: false, keepChainAlive: false, preserveCallerError: false};
+    const known: LanCollabClientSaveTimerPhase[] = ["init-existing", "init-new", "schedule-new", "schedule-existing", "timer-fire", "flush-begin", "execute", "settle", "settle-error"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (phase === "execute") return sharedValid === true ? {...off, proceed: true, snapshotNow: true} : off;
+    if (phase === "settle") return sharedValid === true ? {...off, proceed: true, keepChainAlive: true} : off;
+    if (phase === "settle-error") return sharedValid === true ? {...off, proceed: true, keepChainAlive: true, preserveCallerError: true} : off;
+    if (sharedValid !== true || generationCurrent !== true) return off;
+    if (phase === "schedule-new") return {...off, proceed: true, setPlugin: true, armTimer: true};
+    if (phase === "schedule-existing") return {...off, proceed: true, setPlugin: true, keepTimer: true};
+    if (phase === "flush-begin") return {...off, proceed: true, cancelTimer: true, advanceGeneration: true, waitChain: true};
+    if (handleCurrent !== true) return off;
+    return {...off, proceed: true, clearSlot: true, runSave: true};
+}
+export function lanCollabClientSaveTimerLifecycle1113ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanCollabClientSaveTimerLifecyclePlan;
+    const initOld = p(true, true, true, "init-existing");
+    const initOldMissing = p(false, true, true, "init-existing");
+    const initNew = p(false, false, false, "init-new");
+    const initNewExisting = p(true, true, true, "init-new");
+    const schedNew = p(true, false, true, "schedule-new");
+    const schedExisting = p(true, true, true, "schedule-existing");
+    const schedOldGen = p(true, true, false, "schedule-new");
+    const timerLive = p(true, true, true, "timer-fire");
+    const timerOldHandle = p(true, false, true, "timer-fire");
+    const timerOldGen = p(true, true, false, "timer-fire");
+    const flushLive = p(true, false, true, "flush-begin");
+    const flushOld = p(true, true, false, "flush-begin");
+    const executeLive = p(true, false, false, "execute");
+    const executeInvalid = p(false, true, true, "execute");
+    const settleLive = p(true, false, false, "settle");
+    const settleErrLive = p(true, false, false, "settle-error");
+    const settleInvalid = p(false, true, true, "settle");
+    const unknown = p(true, true, true, "unknown" as LanCollabClientSaveTimerPhase);
+    const off = (x: LanCollabClientSaveTimerPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.setPlugin === false && x.armTimer === false && x.keepTimer === false && x.clearSlot === false && x.runSave === false && x.cancelTimer === false && x.advanceGeneration === false && x.waitChain === false && x.snapshotNow === false && x.keepChainAlive === false && x.preserveCallerError === false;
+    const checks = [
+        {name: "初始化发现已有有效共享协作客户端运行时时直接复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享协作客户端运行时创建状态、保存定时器与保存链", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "当前代无待触发保存定时器时允许设置归属插件并启动防抖定时器", pass: schedNew.proceed === true && schedNew.setPlugin === true && schedNew.armTimer === true && schedNew.keepTimer === false && off(schedOldGen)},
+        {name: "当前代已有待触发保存定时器时仅更新共享归属插件不重复启动", pass: schedExisting.proceed === true && schedExisting.setPlugin === true && schedExisting.keepTimer === true && schedExisting.armTimer === false},
+        {name: "当前代且句柄匹配的保存定时器回调清除共享槽位并执行落盘", pass: timerLive.proceed === true && timerLive.clearSlot === true && timerLive.runSave === true && timerLive.cancelTimer === false},
+        {name: "旧句柄或旧代保存定时器回调拒绝执行与清理共享槽位", pass: off(timerOldHandle) && off(timerOldGen)},
+        {name: "显式 flush 取消共享保存定时器、推进共享代次并等待共享保存链", pass: flushLive.proceed === true && flushLive.cancelTimer === true && flushLive.advanceGeneration === true && flushLive.waitChain === true && flushLive.runSave === false && off(flushOld)},
+        {name: "保存任务轮到执行时快照共享最新状态，失败保留原始拒绝并保持共享保存链存活，未知阶段全部拒绝", pass: executeLive.proceed === true && executeLive.snapshotNow === true && off(executeInvalid) && settleLive.proceed === true && settleLive.keepChainAlive === true && settleErrLive.proceed === true && settleErrLive.keepChainAlive === true && settleErrLive.preserveCallerError === true && off(settleInvalid) && off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+export interface LanCollabClientStateRuntimeState {
+    clientState: CollabClientState | null;
+    stateLoading: Promise<CollabClientState> | null;
+    stateSaveTimer: any;
+    stateSavePlugin: Plugin | null;
+    stateSaveChain: Promise<void>;
+    generation: number;
+}
+const lanCollabClientStateFallback: LanCollabClientStateRuntimeState = {clientState: null, stateLoading: null, stateSaveTimer: null, stateSavePlugin: null, stateSaveChain: Promise.resolve(), generation: 0};
+export function lanCollabClientStateRuntime(): LanCollabClientStateRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanCollabClientStateRuntime;
+        const valid = !!(existing && typeof existing === "object"
+            && "clientState" in existing && "stateLoading" in existing && "stateSaveTimer" in existing
+            && "stateSavePlugin" in existing && existing.stateSaveChain && typeof existing.stateSaveChain.then === "function"
+            && typeof existing.generation === "number" && Number.isFinite(existing.generation));
+        const init = lanCollabClientSaveTimerLifecyclePlan(valid, true, true, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanCollabClientStateRuntimeState;
+        if (init.createShared) {
+            const created: LanCollabClientStateRuntimeState = {clientState: null, stateLoading: null, stateSaveTimer: null, stateSavePlugin: null, stateSaveChain: Promise.resolve(), generation: 0};
+            g.__syfeLanCollabClientStateRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanCollabClientStateFallback;
+}
 
 /**
  * 0.6.1073：协作客户端待发队列本地存储保存生命周期计划。防抖保存定时器与显式 flush 都必须排进同一保存链，
@@ -430,9 +528,10 @@ export function lanCollabStateSaveLifecycle1073ForTest(): {ok: boolean; checks: 
 }
 
 async function loadClientState(plugin: Plugin): Promise<CollabClientState> {
-    if (clientState) return clientState;
-    if (!stateLoading) {
-        stateLoading = (async () => {
+    const rt = lanCollabClientStateRuntime();
+    if (rt.clientState) return rt.clientState;
+    if (!rt.stateLoading) {
+        rt.stateLoading = (async () => {
             let parsed: any = null;
             try {
                 const raw = await loadLocalStateTextMigrated(plugin as any, COLLAB_STATE_FILE);
@@ -451,60 +550,79 @@ async function loadClientState(plugin: Plugin): Promise<CollabClientState> {
                     if (ops.length) pending[key] = ops;
                 }
             }
-            clientState = {version: 1, siteId, pending};
-            return clientState;
+            const loaded: CollabClientState = {version: 1, siteId, pending};
+            const crt = lanCollabClientStateRuntime();
+            crt.clientState = loaded;
+            crt.stateLoading = null;
+            return loaded;
         })();
     }
-    return await stateLoading;
+    return await rt.stateLoading;
 }
 
 function enqueueCollabStateSave(isFlush: boolean): Promise<void> {
+    const rt = lanCollabClientStateRuntime();
     const task = async (): Promise<void> => {
         const ex = lanCollabStateSaveLifecyclePlan("execute");
-        if (!ex.proceed || !ex.execute || !ex.snapshotNow) return;
-        const state = clientState;
+        const sharedEx = lanCollabClientSaveTimerLifecyclePlan(true, true, true, "execute");
+        if (!ex.proceed || !ex.execute || !ex.snapshotNow || !sharedEx.proceed || !sharedEx.snapshotNow) return;
+        const state = lanCollabClientStateRuntime().clientState;
         if (!state) return;
         await saveLocalStateJson(COLLAB_STATE_FILE, JSON.parse(JSON.stringify(state)));
     };
-    const run = stateSaveChain.then(task, task);
-    stateSaveChain = run.then(
+    const run = rt.stateSaveChain.then(task, task);
+    rt.stateSaveChain = run.then(
         () => {
             const ok = lanCollabStateSaveLifecyclePlan("settle-ok");
-            if (!ok.keepChainAlive) throw new Error("协作状态保存链未续链");
+            const sharedOk = lanCollabClientSaveTimerLifecyclePlan(true, true, true, "settle");
+            if (!ok.keepChainAlive || !sharedOk.keepChainAlive) throw new Error("协作状态保存链未续链");
         },
         (e) => {
             const failed = lanCollabStateSaveLifecyclePlan(isFlush ? "settle-error-flush" : "settle-error-timer");
+            const sharedFailed = lanCollabClientSaveTimerLifecyclePlan(true, true, true, "settle-error");
             if (failed.logError) console.warn("[siyuan-file-editor] 保存局域网协作待发队列失败:", e);
             // 调用方原始拒绝由 run 自身保留；链侧在此吸收，保证后续保存继续执行。
-            if (!failed.keepChainAlive || !(failed.preserveCallerError || failed.logError)) throw e;
+            if (!failed.keepChainAlive || !(failed.preserveCallerError || failed.logError) || !sharedFailed.keepChainAlive) throw e;
         },
     );
     return run;
 }
 
 function scheduleStateSave(plugin: Plugin): void {
-    const existing = lanCollabStateSaveLifecyclePlan(stateSaveTimer ? "schedule-existing" : "schedule-new");
-    if (!existing.proceed) return;
-    if (existing.setPlugin) stateSavePlugin = plugin;
-    if (existing.keepTimer || !existing.armTimer) return;
-    stateSaveTimer = setTimeout(() => {
+    const rt = lanCollabClientStateRuntime();
+    const phase: LanCollabClientSaveTimerPhase = rt.stateSaveTimer ? "schedule-existing" : "schedule-new";
+    const existing = lanCollabStateSaveLifecyclePlan(phase);
+    const sharedExisting = lanCollabClientSaveTimerLifecyclePlan(true, true, true, phase);
+    if (!existing.proceed || !sharedExisting.proceed) return;
+    if (sharedExisting.setPlugin) rt.stateSavePlugin = plugin;
+    if (sharedExisting.keepTimer || !sharedExisting.armTimer) return;
+    const gen = rt.generation;
+    let saveHandle: any = null;
+    saveHandle = setTimeout(() => {
+        const crt = lanCollabClientStateRuntime();
         const fire = lanCollabStateSaveLifecyclePlan("timer-fire");
-        if (fire.clearTimerOnFire) stateSaveTimer = null;
-        if (!fire.proceed || !clientState || !stateSavePlugin) return;
+        const sharedFire = lanCollabClientSaveTimerLifecyclePlan(true, crt.stateSaveTimer === saveHandle, crt.generation === gen, "timer-fire");
+        if (!fire.proceed || !sharedFire.proceed || !sharedFire.runSave) return;
+        if (sharedFire.clearSlot && crt.stateSaveTimer === saveHandle) crt.stateSaveTimer = null;
+        if (!crt.clientState || !crt.stateSavePlugin) return;
         void enqueueCollabStateSave(false).catch(() => undefined);
     }, 450);
+    rt.stateSaveTimer = saveHandle;
 }
 
 /** 测试/卸载清理用：把内存里的待发队列立即落盘。 */
 export async function flushLanCollabClientState(plugin: Plugin): Promise<void> {
-    if (!clientState) return;
+    const rt = lanCollabClientStateRuntime();
+    if (!rt.clientState) return;
     const begin = lanCollabStateSaveLifecyclePlan("flush-begin");
-    if (!begin.proceed) return;
-    if (begin.cancelTimer && stateSaveTimer) {
-        clearTimeout(stateSaveTimer);
-        stateSaveTimer = null;
+    const sharedBegin = lanCollabClientSaveTimerLifecyclePlan(true, true, true, "flush-begin");
+    if (!begin.proceed || !sharedBegin.proceed) return;
+    if (sharedBegin.advanceGeneration) rt.generation++;
+    if (sharedBegin.cancelTimer && rt.stateSaveTimer) {
+        try { clearTimeout(rt.stateSaveTimer); } catch { /* 忽略 */ }
+        rt.stateSaveTimer = null;
     }
-    if (!begin.waitPrevious) return;
+    if (!begin.waitPrevious || !sharedBegin.waitChain) return;
     await enqueueCollabStateSave(true);
 }
 
@@ -790,9 +908,10 @@ export class LanCollabSession {
     }
 
     private persistPendingState(): void {
-        if (!clientState) return;
-        if (this.pending.length) clientState.pending[this.stateKey] = this.pending.slice();
-        else delete clientState.pending[this.stateKey];
+        const state = lanCollabClientStateRuntime().clientState;
+        if (!state) return;
+        if (this.pending.length) state.pending[this.stateKey] = this.pending.slice();
+        else delete state.pending[this.stateKey];
         scheduleStateSave(this.plugin);
     }
 
