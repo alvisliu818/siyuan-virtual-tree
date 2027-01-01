@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1082",
+        title: "文件夹标记记录存储串行变更与重读合并",
+        body: [
+            "自审问题：文件夹标记记录存储 lan-sync-folder-markers.json 以任务 id → 标记记录保存整库，ensureLanFolderMarker 在首次同步创建 .stfolder 或切换 MarkerName 时先读取整库，await 创建标记目录后再把只含本任务记录的旧整库写回；两个任务并发首次同步或并发更新时，后写者会覆盖先写者登记的任务标记记录。该记录一旦丢失，之后对应任务目录的 .stfolder 被清空时健康检查会误判为尚未初始化而放行同步，失去防误删保护",
+            "实现：在 src/api/lan-sync.ts 新增 LanFolderMarkerStorePhase、LanFolderMarkerStorePlan、lanFolderMarkerStoreLifecyclePlan 与 lanFolderMarkerStoreLifecycle1082ForTest；新增 folderMarkerMutationChain、enqueueLanFolderMarkerMutation 与 mutateLanFolderMarkerStore，ensureLanFolderMarker 两处记录写入以及测试登记/清理辅助函数全部排入同一串行链，轮到执行时才重读最新磁盘记录并只更新或删除本任务条目，无变更不写盘，失败由队列吸收不影响后续任务",
+            "行为：.stfolder 目录创建与校验、MarkerName 切换、缺失标记阻断同步及健康检查逻辑保持原样；多任务并发登记或切换标记名时在最新存储上依次合并，不再因旧整库快照丢失其他任务的标记保护记录；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanFolderMarkerStoreLifecycle1082ForTest 与对应 Hook（8 项：变更入队等待前序、轮到时重读最新、重读后只应用本任务更新、有变更保存整库、无变更跳过写盘、成功后队列续存、失败被队列吸收并续存、未知阶段全拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1081",
         title: "失败项整库存储串行变更与重读合并",
         body: [

@@ -31597,6 +31597,97 @@ function normalizeFolderMarkerRoot(root: string): string {
     return p;
 }
 
+export type LanFolderMarkerStorePhase = "mutation-enqueue" | "mutation-load" | "mutation-apply" | "mutation-save" | "mutation-settle-ok" | "mutation-settle-error";
+
+export interface LanFolderMarkerStorePlan {
+    proceed: boolean;
+    waitPrevious: boolean;
+    loadLatest: boolean;
+    applyChange: boolean;
+    save: boolean;
+    skipClean: boolean;
+    keepQueueAlive: boolean;
+    absorbError: boolean;
+}
+
+/** 0.6.1082：文件夹标记记录存储串行变更门控。多个任务并发首次同步或切换标记名时排入同一队列，轮到执行时重读最新记录再只更新本任务，避免丢失其他任务的标记记录导致标记保护失效。 */
+export function lanFolderMarkerStoreLifecyclePlan(dirty: boolean, phase: LanFolderMarkerStorePhase): LanFolderMarkerStorePlan {
+    const off: LanFolderMarkerStorePlan = {proceed: false, waitPrevious: false, loadLatest: false, applyChange: false, save: false, skipClean: false, keepQueueAlive: false, absorbError: false};
+    const known: LanFolderMarkerStorePhase[] = ["mutation-enqueue", "mutation-load", "mutation-apply", "mutation-save", "mutation-settle-ok", "mutation-settle-error"];
+    if (!known.includes(phase)) return off;
+    if (phase === "mutation-enqueue") return {...off, proceed: true, waitPrevious: true};
+    if (phase === "mutation-load") return {...off, proceed: true, loadLatest: true};
+    if (phase === "mutation-apply") return {...off, proceed: true, applyChange: true};
+    if (phase === "mutation-save") return dirty === true ? {...off, proceed: true, save: true} : {...off, proceed: true, skipClean: true};
+    if (phase === "mutation-settle-ok") return {...off, proceed: true, keepQueueAlive: true};
+    return {...off, proceed: true, absorbError: true, keepQueueAlive: true};
+}
+
+/** 测试用：0.6.1082 文件夹标记记录存储串行变更门控（8 项）。 */
+export function lanFolderMarkerStoreLifecycle1082ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanFolderMarkerStoreLifecyclePlan;
+    const enq = p(false, "mutation-enqueue");
+    const load = p(false, "mutation-load");
+    const apply = p(false, "mutation-apply");
+    const save = p(true, "mutation-save");
+    const clean = p(false, "mutation-save");
+    const ok = p(false, "mutation-settle-ok");
+    const err = p(false, "mutation-settle-error");
+    const unk = p(true, "unknown" as LanFolderMarkerStorePhase);
+    const off = (x: LanFolderMarkerStorePlan): boolean => !x.proceed && !x.waitPrevious && !x.loadLatest && !x.applyChange && !x.save && !x.skipClean && !x.keepQueueAlive && !x.absorbError;
+    const checks = [
+        {name: "文件夹标记记录变更排入串行链并等待前序写入", pass: enq.proceed === true && enq.waitPrevious === true && enq.loadLatest === false},
+        {name: "文件夹标记记录变更轮到执行时重读最新磁盘记录", pass: load.proceed === true && load.loadLatest === true && load.applyChange === false},
+        {name: "文件夹标记记录重读后只应用本次任务的新增或更新", pass: apply.proceed === true && apply.applyChange === true && apply.save === false},
+        {name: "文件夹标记记录有变更时保存整库", pass: save.proceed === true && save.save === true && save.skipClean === false},
+        {name: "文件夹标记记录无变更时跳过写盘", pass: clean.proceed === true && clean.skipClean === true && clean.save === false},
+        {name: "文件夹标记记录变更成功后队列继续存活", pass: ok.proceed === true && ok.keepQueueAlive === true && ok.absorbError === false},
+        {name: "文件夹标记记录变更失败被队列吸收且保持后续写入存活", pass: err.proceed === true && err.absorbError === true && err.keepQueueAlive === true && err.skipClean === false},
+        {name: "未知文件夹标记存储生命周期阶段拒绝全部动作", pass: off(unk)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+let folderMarkerMutationChain: Promise<any> = Promise.resolve();
+
+function enqueueLanFolderMarkerMutation<T>(operation: () => Promise<T>): Promise<T> {
+    const enq = lanFolderMarkerStoreLifecyclePlan(false, "mutation-enqueue");
+    const run = enq.waitPrevious ? folderMarkerMutationChain.then(operation, operation) : operation();
+    folderMarkerMutationChain = run.then(
+        () => {
+            const ok = lanFolderMarkerStoreLifecyclePlan(false, "mutation-settle-ok");
+            if (!ok.keepQueueAlive) throw new Error("文件夹标记记录变更队列未续链");
+        },
+        () => {
+            const err = lanFolderMarkerStoreLifecyclePlan(false, "mutation-settle-error");
+            if (!err.absorbError || !err.keepQueueAlive) throw new Error("文件夹标记记录变更队列未续链");
+        },
+    );
+    return run;
+}
+
+async function mutateLanFolderMarkerStore<T>(
+    plugin: PluginWithConfig,
+    mutate: (store: Record<string, LanFolderMarkerRecord>) => {value: T; dirty: boolean} | Promise<{value: T; dirty: boolean}>,
+): Promise<T> {
+    return await enqueueLanFolderMarkerMutation(async () => {
+        const load = lanFolderMarkerStoreLifecyclePlan(false, "mutation-load");
+        let store: Record<string, LanFolderMarkerRecord> = {};
+        if (load.loadLatest) {
+            try {
+                const raw = await loadLocalStateJsonMigrated<Record<string, LanFolderMarkerRecord>>(plugin, LAN_FOLDER_MARKERS_KEY);
+                if (raw && typeof raw === "object" && !Array.isArray(raw)) store = raw;
+            } catch { /* 首次使用/读取失败按空记录处理 */ }
+        }
+        const apply = lanFolderMarkerStoreLifecyclePlan(false, "mutation-apply");
+        if (!apply.proceed || !apply.applyChange) return undefined as T;
+        const change = await mutate(store);
+        const save = lanFolderMarkerStoreLifecyclePlan(change.dirty, "mutation-save");
+        if (save.save) await saveLocalStateJson(LAN_FOLDER_MARKERS_KEY, store);
+        return change.value;
+    });
+}
+
 // ===== 文件夹健康检查（参考 Syncthing FolderConfiguration.CheckPath + 9f7b4d410 health-check）=====
 // 不依赖是否有同步在跑：即使任务暂停、上次同步已完成（两侧一致），也能发现
 // 本端目录被卸载/删除、变成文件、或已有标记的目录缺失 .stfolder 的情况，
@@ -31686,25 +31777,19 @@ export async function checkLanFolderHealth(plugin: PluginWithConfig, task: LanSy
 
 /** 测试辅助：登记一条文件夹标记记录（用于验证「已登记标记 → 标记缺失」的健康检查路径）。 */
 export async function seedLanFolderMarkerRecordForTest(taskId: string, root: string, markerName = ".stfolder"): Promise<void> {
-    let store: Record<string, LanFolderMarkerRecord> = {};
-    try {
-        const raw = await loadLocalStateJsonMigrated<Record<string, LanFolderMarkerRecord>>(undefined as any, LAN_FOLDER_MARKERS_KEY);
-        if (raw && typeof raw === "object" && !Array.isArray(raw)) store = raw;
-    } catch { /* 首次使用 */ }
-    store[taskId] = {root, updatedAt: Date.now(), markerName};
-    await saveLocalStateJson(LAN_FOLDER_MARKERS_KEY, store);
+    await mutateLanFolderMarkerStore(undefined as any, store => {
+        store[taskId] = {root, updatedAt: Date.now(), markerName};
+        return {value: undefined, dirty: true};
+    });
 }
 
 /** 测试辅助：删除一条文件夹标记记录（清理测试数据）。 */
 export async function clearLanFolderMarkerRecordForTest(taskId: string): Promise<void> {
-    let store: Record<string, LanFolderMarkerRecord> = {};
-    try {
-        const raw = await loadLocalStateJsonMigrated<Record<string, LanFolderMarkerRecord>>(undefined as any, LAN_FOLDER_MARKERS_KEY);
-        if (raw && typeof raw === "object" && !Array.isArray(raw)) store = raw;
-    } catch { return; }
-    if (!(taskId in store)) return;
-    delete store[taskId];
-    await saveLocalStateJson(LAN_FOLDER_MARKERS_KEY, store);
+    await mutateLanFolderMarkerStore(undefined as any, store => {
+        if (!(taskId in store)) return {value: undefined, dirty: false};
+        delete store[taskId];
+        return {value: undefined, dirty: true};
+    });
 }
 
 async function ensureLanFolderMarker(
@@ -31756,15 +31841,19 @@ async function ensureLanFolderMarker(
         } catch (e) {
             throw new Error(`创建文件夹标记 ${markerName} 失败：${(e as Error)?.message || e}`);
         }
-        store[task.id] = {root: rootAbs, updatedAt: Date.now(), markerName};
-        await saveLocalStateJson(LAN_FOLDER_MARKERS_KEY, store);
+        await mutateLanFolderMarkerStore(plugin, latest => {
+            latest[task.id] = {root: rootAbs, updatedAt: Date.now(), markerName};
+            return {value: undefined, dirty: true};
+        });
         detailLog(task.id, "info", "folder-marker", `已创建文件夹标记 ${markerName}：${rootAbs}`);
         return;
     }
     if (!rec || !sameRoot || !sameMarker) {
         if (preview) return;
-        store[task.id] = {root: rootAbs, updatedAt: Date.now(), markerName};
-        await saveLocalStateJson(LAN_FOLDER_MARKERS_KEY, store);
+        await mutateLanFolderMarkerStore(plugin, latest => {
+            latest[task.id] = {root: rootAbs, updatedAt: Date.now(), markerName};
+            return {value: undefined, dirty: true};
+        });
     }
 }
 
