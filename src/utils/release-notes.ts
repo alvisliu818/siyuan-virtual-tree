@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1105",
+        title: "互传 HTTPS 旁路共享运行时与停止回收门控",
+        body: [
+            "自审问题：互传 HTTPS/mTLS 旁路的服务实例、端口、属主插件、自动重启定时器与退避延迟、重启代次都是单 bundle 私有；插件热更新或一键局域网更新后新 bundle 看不到旧旁路服务，停止服务无法关闭旧监听与回收旧连接，再次启动会因端口被占用而失败，旧定时器也可能清掉新定时器并触发旧 bundle 重启链路",
+            "实现：在 src/api/lan-sync.ts 新增 LanLocalSendHttpsRuntimePhase、LanLocalSendHttpsRuntimePlan、lanLocalSendHttpsRuntimeLifecyclePlan 与 lanLocalSendHttpsRuntimeLifecycle1105ForTest；把 HTTPS 旁路服务实例、端口、属主、自动重启定时器、退避延迟、定时器注入与重启代次提升到全局共享运行时 __syfeLocalSendHttpsRuntime；新 bundle 初始化复用既有共享运行时，停止服务按共享运行时代次取消旧定时器并关闭旧服务，自动重启定时器已有共享定时器时复用，回调校验自身仍是当前共享定时器才清理并触发重启，旧定时器回调与旧服务关闭事件直接忽略",
+            "行为：同一或热更新后的 bundle 共享同一 HTTPS 旁路服务与重启代次，停服/重启能回收旧监听与旧定时器，不重复绑定端口，旧回调不干扰新定时器；同步修正旧测试对单 bundle 变量的直接引用并保留原有断言；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanLocalSendHttpsRuntimeLifecycle1105ForTest 与对应 Hook（8 项：复用已有共享运行时、无共享时新建、无定时器时启动、已有定时器复用、当前定时器回调清理并重启、旧定时器回调忽略、停止取消定时器并重置属主与延迟、旧服务关闭忽略与当前服务关闭继续及未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1104",
         title: "协作房间共享运行时与定时器归属门控",
         body: [

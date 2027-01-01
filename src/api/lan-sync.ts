@@ -7869,13 +7869,7 @@ function buildLanRuleAllow(includeRules: string, excludeRules: string, ignoreSyn
 
 let server: any = null;
 let serverV6: any = null;
-let localSendHttpsServer: any = null;
-let localSendHttpsOwnerPlugin: PluginWithConfig | null = null;
-let localSendHttpsRestartTimer: any = null;
-let localSendHttpsRestartDelayMs = 0;
-let localSendHttpsRestartTimerSet: ((fn: () => void, ms: number) => any) | null = null;
-let localSendHttpsRestartTimerClear: ((timer: any) => void) | null = null;
-let localSendHttpsRestartRunner: ((plugin: PluginWithConfig) => Promise<void> | void) | null = null;
+// 0.6.1105：LocalSend HTTPS 旁路服务实例、端口、属主、自动重启定时器与重启代次提升到全局共享运行时 __syfeLocalSendHttpsRuntime（见下方 lanLocalSendHttpsRuntime）。
 const LOCALSEND_HTTPS_RESTART_BASE_MS = 1000;
 const LOCALSEND_HTTPS_RESTART_MAX_MS = 30000;
 // ===== HTTP 连接限额（参考 LocalSend http/server/connection_limit.rs 与 Syncthing Options.ConnectionLimitEnough / ConnectionLimitMax 思路） =====
@@ -7963,7 +7957,7 @@ function snapshotLanHttpServerTimeouts(srv: any): LanHttpServerTimeoutSnapshot |
 export function getLanSyncHttpServerTimeoutSnapshotForTest(): {http: LanHttpServerTimeoutSnapshot | null; https: LanHttpServerTimeoutSnapshot | null} {
     return {
         http: snapshotLanHttpServerTimeouts(server),
-        https: snapshotLanHttpServerTimeouts(localSendHttpsServer),
+        https: snapshotLanHttpServerTimeouts(lanLocalSendHttpsRuntime().server),
     };
 }
 export interface LanHttpConnectionLimitStats {
@@ -8261,7 +8255,6 @@ export async function lanSyncServerAcceptResilience0601ForTest(): Promise<{
         return {ok: false, skipped: false, platform: "desktop", liveChecked: false, checks};
     }
 }
-let localSendHttpsPort = 0;
 let serverPort = 0;
 let serverListenHost = "";
 let serverToken = "";
@@ -8270,7 +8263,7 @@ let serverStartPromise: Promise<void> | null = null;
 // 0.6.1063：服务端启动/停止代次；异步启动链路每个 await 返回后按此判定是否仍为当前启动。
 let serverLifecycleEpoch = 0;
 // 0.6.1064：HTTPS 旁路重启操作代次；并发重启或主服务停止/重启后，旧重启的异步核验/回滚不得再写端点或启动旁路。
-let localSendHttpsRestartEpoch = 0;
+// 0.6.1105：该代次已并入共享运行时 __syfeLocalSendHttpsRuntime.restartEpoch。
 // 服务端实例 id + 共享根版本号:对端实时同步轮询 /revision 判断「有没有新改动」。
 // 版本号来自两条:① 经本服务端写入/删除(含 agent 隧道);② 共享根被本机其他程序
 // 直接改动(fs.watch 监听)。服务端重启后 instance 变化,对端会重新比对一轮,不会漏掉。
@@ -18368,28 +18361,124 @@ export function nextLanLocalSendHttpsRestartDelayMs(prevDelayMs: unknown): numbe
     return Math.min(LOCALSEND_HTTPS_RESTART_MAX_MS, Math.max(LOCALSEND_HTTPS_RESTART_BASE_MS, Math.round(n * 2)));
 }
 
+/**
+ * 0.6.1105：LocalSend HTTPS 旁路共享运行时生命周期计划。插件热更新/一键局域网更新后新 bundle 复用旧 bundle 创建的服务实例、
+ * 端口、属主、自动重启定时器、退避延迟、定时器注入与重启代次；已存在共享运行时不重建空状态，停止服务时可取消旧定时器并关闭旧服务，
+ * 避免新 bundle 重复绑定同一端口或因旧定时器回调清掉新定时器。自动重启定时器已有共享定时器时复用不重复启动；
+ * 定时器回调须仍是当前共享定时器才允许清理并触发重启，被取消或替换的旧回调直接忽略；停止服务取消定时器并重置属主与延迟；
+ * 旧服务关闭事件若已不是当前共享服务则忽略，当前服务关闭才清端口并触发自动重启。
+ */
+export type LanLocalSendHttpsRuntimePhase = "init-existing" | "init-new" | "arm-idle" | "arm-busy" | "timer-fire-current" | "timer-fire-stale" | "stop" | "close-stale" | "close-current";
+export interface LanLocalSendHttpsRuntimePlan {
+    reuseShared: boolean;
+    createShared: boolean;
+    scheduleTimer: boolean;
+    clearTimer: boolean;
+    runRestart: boolean;
+    cancelTimer: boolean;
+    resetOwnership: boolean;
+    ignore: boolean;
+}
+export function lanLocalSendHttpsRuntimeLifecyclePlan(phase: LanLocalSendHttpsRuntimePhase): LanLocalSendHttpsRuntimePlan {
+    const off: LanLocalSendHttpsRuntimePlan = {reuseShared: false, createShared: false, scheduleTimer: false, clearTimer: false, runRestart: false, cancelTimer: false, resetOwnership: false, ignore: false};
+    if (phase === "init-existing") return {...off, reuseShared: true};
+    if (phase === "init-new") return {...off, createShared: true};
+    if (phase === "arm-idle") return {...off, scheduleTimer: true};
+    if (phase === "arm-busy") return {...off};
+    if (phase === "timer-fire-current") return {...off, clearTimer: true, runRestart: true};
+    if (phase === "timer-fire-stale") return {...off, ignore: true};
+    if (phase === "stop") return {...off, cancelTimer: true, resetOwnership: true};
+    if (phase === "close-stale") return {...off, ignore: true};
+    if (phase === "close-current") return {...off};
+    return {...off, ignore: true};
+}
+
+/** 测试用：0.6.1105 LocalSend HTTPS 旁路共享运行时与定时器归属门控（8 项）。 */
+export function lanLocalSendHttpsRuntimeLifecycle1105ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanLocalSendHttpsRuntimeLifecyclePlan;
+    const ie = p("init-existing");
+    const inw = p("init-new");
+    const ai = p("arm-idle");
+    const ab = p("arm-busy");
+    const tc = p("timer-fire-current");
+    const ts = p("timer-fire-stale");
+    const st = p("stop");
+    const cs = p("close-stale");
+    const cc = p("close-current");
+    const unk = p("unknown" as LanLocalSendHttpsRuntimePhase);
+    const off = (x: LanLocalSendHttpsRuntimePlan): boolean => !x.reuseShared && !x.createShared && !x.scheduleTimer && !x.clearTimer && !x.runRestart && !x.cancelTimer && !x.resetOwnership && !x.ignore;
+    const checks = [
+        {name: "初始化发现已有有效共享 HTTPS 运行时直接复用服务实例与重启代次", pass: ie.reuseShared === true && ie.createShared === false && off({...ie, reuseShared: false})},
+        {name: "初始化无有效共享运行时时创建新的共享 HTTPS 运行时", pass: inw.createShared === true && inw.reuseShared === false && off({...inw, createShared: false})},
+        {name: "自动重启无共享定时器时按退避延迟启动定时器", pass: ai.scheduleTimer === true && ai.ignore === false && off({...ai, scheduleTimer: false})},
+        {name: "自动重启已有共享定时器时复用不重复启动", pass: off(ab)},
+        {name: "共享定时器回调仍为当前定时器时清理引用并触发一次重启", pass: tc.clearTimer === true && tc.runRestart === true && tc.ignore === false && off({...tc, clearTimer: false, runRestart: false})},
+        {name: "已被取消或替换的旧定时器回调直接忽略，不清新定时器也不触发重启", pass: ts.ignore === true && ts.clearTimer === false && ts.runRestart === false && off({...ts, ignore: false})},
+        {name: "停止 HTTPS 旁路取消共享定时器并重置属主插件与退避延迟", pass: st.cancelTimer === true && st.resetOwnership === true && st.ignore === false && off({...st, cancelTimer: false, resetOwnership: false})},
+        {name: "旧服务关闭事件忽略，当前服务关闭继续清理，未知阶段全部拒绝", pass: cs.ignore === true && off(cc) && unk.ignore === true && !unk.reuseShared && !unk.createShared && !unk.scheduleTimer && !unk.clearTimer && !unk.runRestart && !unk.cancelTimer && !unk.resetOwnership},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+interface LanLocalSendHttpsRuntimeState {
+    server: any;
+    port: number;
+    ownerPlugin: PluginWithConfig | null;
+    restartTimer: any;
+    restartDelayMs: number;
+    timerSet: ((fn: () => void, ms: number) => any) | null;
+    timerClear: ((timer: any) => void) | null;
+    runner: ((plugin: PluginWithConfig) => Promise<void> | void) | null;
+    restartEpoch: number;
+}
+const lanLocalSendHttpsRuntimeFallback: LanLocalSendHttpsRuntimeState = {server: null, port: 0, ownerPlugin: null, restartTimer: null, restartDelayMs: 0, timerSet: null, timerClear: null, runner: null, restartEpoch: 0};
+function lanLocalSendHttpsRuntime(): LanLocalSendHttpsRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLocalSendHttpsRuntime;
+        const valid = !!(existing && typeof existing === "object"
+            && Number.isFinite(Number(existing.port))
+            && Number.isFinite(Number(existing.restartDelayMs))
+            && Number.isFinite(Number(existing.restartEpoch)));
+        const init = lanLocalSendHttpsRuntimeLifecyclePlan(valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanLocalSendHttpsRuntimeState;
+        if (init.createShared) {
+            const created: LanLocalSendHttpsRuntimeState = {server: null, port: 0, ownerPlugin: null, restartTimer: null, restartDelayMs: 0, timerSet: null, timerClear: null, runner: null, restartEpoch: 0};
+            g.__syfeLocalSendHttpsRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略全局共享失败 */ }
+    return lanLocalSendHttpsRuntimeFallback;
+}
+
 function clearLocalSendHttpsRestartTimer(): void {
-    if (!localSendHttpsRestartTimer) return;
-    const clearer = localSendHttpsRestartTimerClear || ((timer: any) => clearTimeout(timer));
-    try { clearer(localSendHttpsRestartTimer); } catch { /* 忽略 */ }
-    localSendHttpsRestartTimer = null;
+    const rt = lanLocalSendHttpsRuntime();
+    if (!rt.restartTimer) return;
+    const clearer = rt.timerClear || ((timer: any) => clearTimeout(timer));
+    try { clearer(rt.restartTimer); } catch { /* 忽略 */ }
+    rt.restartTimer = null;
 }
 
 function armLocalSendHttpsRestart(): void {
-    const owner = localSendHttpsOwnerPlugin;
+    const rt = lanLocalSendHttpsRuntime();
+    const owner = rt.ownerPlugin;
     if (!owner || !isLanSyncServerRunning() || owner.config?.lanTempLocalSendHttps === false) return;
-    if (localSendHttpsRestartTimer) return;
-    localSendHttpsRestartDelayMs = nextLanLocalSendHttpsRestartDelayMs(localSendHttpsRestartDelayMs);
-    const setter = localSendHttpsRestartTimerSet || ((fn: () => void, ms: number) => {
+    const armPlan = lanLocalSendHttpsRuntimeLifecyclePlan(rt.restartTimer ? "arm-busy" : "arm-idle");
+    if (!armPlan.scheduleTimer) return;
+    rt.restartDelayMs = nextLanLocalSendHttpsRestartDelayMs(rt.restartDelayMs);
+    const setter = rt.timerSet || ((fn: () => void, ms: number) => {
         const timer = setTimeout(fn, ms);
         try { (timer as any).unref?.(); } catch { /* 忽略 */ }
         return timer;
     });
-    localSendHttpsRestartTimer = setter(() => {
-        localSendHttpsRestartTimer = null;
-        const current = localSendHttpsOwnerPlugin;
+    const scheduledTimer = setter(() => {
+        const firePlan = lanLocalSendHttpsRuntimeLifecyclePlan(scheduledTimer === rt.restartTimer ? "timer-fire-current" : "timer-fire-stale");
+        if (firePlan.ignore) return;
+        if (firePlan.clearTimer) rt.restartTimer = null;
+        if (!firePlan.runRestart) return;
+        const current = rt.ownerPlugin;
         if (!current || !isLanSyncServerRunning() || current.config?.lanTempLocalSendHttps === false) return;
-        const runner = localSendHttpsRestartRunner || ((p: PluginWithConfig) => startLocalSendHttpsServer(p, reqNode(), normalizeLanSyncListenHost(p.config?.lanSyncListenHost)));
+        const runner = rt.runner || ((p: PluginWithConfig) => startLocalSendHttpsServer(p, reqNode(), normalizeLanSyncListenHost(p.config?.lanSyncListenHost)));
         try {
             Promise.resolve(runner(current)).catch((e: any) => {
                 setLocalSendHttpsEndpointSafe(0, String(e?.message || e).slice(0, 200));
@@ -18399,7 +18488,8 @@ function armLocalSendHttpsRestart(): void {
             setLocalSendHttpsEndpointSafe(0, String(e?.message || e).slice(0, 200));
             recordLanVerbose("server", `局域网互传 HTTPS 旁路自动重启异常: ${e?.message || e}`);
         }
-    }, localSendHttpsRestartDelayMs);
+    }, rt.restartDelayMs);
+    rt.restartTimer = scheduledTimer;
 }
 
 function setLocalSendHttpsEndpointSafe(port: number, error: string): void {
@@ -18407,9 +18497,12 @@ function setLocalSendHttpsEndpointSafe(port: number, error: string): void {
 }
 
 function handleLocalSendHttpsServerClosed(srv: any): void {
-    if (!srv || localSendHttpsServer !== srv) return;
-    localSendHttpsServer = null;
-    localSendHttpsPort = 0;
+    const rt = lanLocalSendHttpsRuntime();
+    if (!srv) return;
+    const closePlan = lanLocalSendHttpsRuntimeLifecyclePlan(rt.server === srv ? "close-current" : "close-stale");
+    if (closePlan.ignore) return;
+    rt.server = null;
+    rt.port = 0;
     setLocalSendHttpsEndpointSafe(0, "HTTPS 监听已关闭，准备自动重启");
     recordLanVerbose("server", "局域网互传 HTTPS 旁路监听意外关闭，准备自动重启");
     armLocalSendHttpsRestart();
@@ -18417,12 +18510,16 @@ function handleLocalSendHttpsServerClosed(srv: any): void {
 
 /** 关闭 LocalSend HTTPS/mTLS 旁路服务（与主 HTTP 服务同生命周期）。 */
 function stopLocalSendHttpsServer(): void {
-    clearLocalSendHttpsRestartTimer();
-    localSendHttpsRestartDelayMs = 0;
-    localSendHttpsOwnerPlugin = null;
-    const srv = localSendHttpsServer;
-    localSendHttpsServer = null;
-    localSendHttpsPort = 0;
+    const rt = lanLocalSendHttpsRuntime();
+    const stopPlan = lanLocalSendHttpsRuntimeLifecyclePlan("stop");
+    if (stopPlan.cancelTimer) clearLocalSendHttpsRestartTimer();
+    if (stopPlan.resetOwnership) {
+        rt.restartDelayMs = 0;
+        rt.ownerPlugin = null;
+    }
+    const srv = rt.server;
+    rt.server = null;
+    rt.port = 0;
     if (srv) {
         // 0.6.756：停服时强制回收空闲与在途连接，避免关闭 HTTPS 旁路后旧连接继续访问临时收发接口。
         closeLanHttpServerNow(srv);
@@ -18435,9 +18532,10 @@ function stopLocalSendHttpsServer(): void {
 async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, listenHost: string): Promise<void> {
     // 0.6.1063：HTTPS 旁路启动含证书身份读取与监听两个 await；期间 stop/新启动后不得再挂载旧服务或改写端点状态。
     // 0.6.1064：并发调用 restartLocalSendHttpsServer 会增加重启操作代次，旧调用（含自动重启定时器）在 await 后同样静默退出。
+    const rt = lanLocalSendHttpsRuntime();
     const lifecycleEpoch = serverLifecycleEpoch;
-    const restartEpoch = localSendHttpsRestartEpoch;
-    const alive = (): boolean => serverLifecycleEpoch === lifecycleEpoch && localSendHttpsRestartEpoch === restartEpoch;
+    const restartEpoch = rt.restartEpoch;
+    const alive = (): boolean => serverLifecycleEpoch === lifecycleEpoch && rt.restartEpoch === restartEpoch;
     stopLocalSendHttpsServer();
     if (plugin.config?.lanTempLocalSendHttps === false) {
         setLocalSendHttpsEndpoint(0, "");
@@ -18555,13 +18653,13 @@ async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, li
         try { srv.close?.(); } catch { /* 忽略 */ }
         return;
     }
-    localSendHttpsServer = srv;
-    localSendHttpsPort = port;
-    localSendHttpsOwnerPlugin = plugin;
-    localSendHttpsRestartDelayMs = 0;
+    rt.server = srv;
+    rt.port = port;
+    rt.ownerPlugin = plugin;
+    rt.restartDelayMs = 0;
     setLocalSendHttpsEndpoint(port, "");
     srv.on("error", (e: any) => {
-        setLocalSendHttpsEndpointSafe(localSendHttpsPort, `HTTPS 端口 ${localSendHttpsPort}: ${e?.message || e}`);
+        setLocalSendHttpsEndpointSafe(rt.port, `HTTPS 端口 ${rt.port}: ${e?.message || e}`);
     });
     srv.on("close", () => {
         handleLocalSendHttpsServerClosed(srv);
@@ -18644,11 +18742,12 @@ export async function restartLocalSendHttpsServer(
 ): Promise<{port: number; error: string; rolledBack?: boolean; fingerprint?: string}> {
     const expected = String(opts?.expectedFingerprint || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
     const autoExpected = opts?.identityKind === "auto";
+    const rt = lanLocalSendHttpsRuntime();
     const startPlan = lanLocalSendHttpsRestartPlan(true, "start");
-    if (startPlan.invalidateOperation) localSendHttpsRestartEpoch++;
-    const operationEpoch = localSendHttpsRestartEpoch;
+    if (startPlan.invalidateOperation) rt.restartEpoch++;
+    const operationEpoch = rt.restartEpoch;
     const serverEpochAtStart = serverLifecycleEpoch;
-    const alive = (): boolean => operationEpoch === localSendHttpsRestartEpoch && serverEpochAtStart === serverLifecycleEpoch;
+    const alive = (): boolean => operationEpoch === rt.restartEpoch && serverEpochAtStart === serverLifecycleEpoch;
     const verifyExpected = async (forceReason?: string): Promise<{ok: boolean; error?: string; rolledBack?: boolean; fingerprint?: string}> => {
         if (autoExpected) {
             // 恢复自动生成身份后没有自定义证书可校验/回滚：只核对内存与配置中实际生效的自动指纹，
@@ -45724,14 +45823,15 @@ export function lanLocalSendHttpsRestart0825ForTest(): any {
     const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
     const savedServer = server;
     const savedServerPort = serverPort;
-    const savedHttpsServer = localSendHttpsServer;
-    const savedHttpsPort = localSendHttpsPort;
-    const savedOwner = localSendHttpsOwnerPlugin;
-    const savedTimer = localSendHttpsRestartTimer;
-    const savedDelay = localSendHttpsRestartDelayMs;
-    const savedTimerSet = localSendHttpsRestartTimerSet;
-    const savedTimerClear = localSendHttpsRestartTimerClear;
-    const savedRunner = localSendHttpsRestartRunner;
+    const rt = lanLocalSendHttpsRuntime();
+    const savedHttpsServer = rt.server;
+    const savedHttpsPort = rt.port;
+    const savedOwner = rt.ownerPlugin;
+    const savedTimer = rt.restartTimer;
+    const savedDelay = rt.restartDelayMs;
+    const savedTimerSet = rt.timerSet;
+    const savedTimerClear = rt.timerClear;
+    const savedRunner = rt.runner;
     const savedEndpoint = getLocalSendHttpsEndpoint();
     const fakeSrv = () => ({listening: true, closed: false, close() { this.listening = false; this.closed = true; }, closeIdleConnections() {}, closeAllConnections() {}});
     try {
@@ -45745,87 +45845,87 @@ export function lanLocalSendHttpsRestart0825ForTest(): any {
         rec("delay_caps_at_30s", caps.every(v => v === 30000), caps);
 
         const scheduled: Array<{fn: () => void; ms: number; cancelled: boolean}> = [];
-        localSendHttpsRestartTimerSet = (fn: () => void, ms: number) => {
+        rt.timerSet = (fn: () => void, ms: number) => {
             const handle = {fn, ms, cancelled: false};
             scheduled.push(handle);
             return handle;
         };
-        localSendHttpsRestartTimerClear = (handle: any) => { if (handle) handle.cancelled = true; };
+        rt.timerClear = (handle: any) => { if (handle) handle.cancelled = true; };
         const runnerCalls: PluginWithConfig[] = [];
-        localSendHttpsRestartRunner = (p: PluginWithConfig) => { runnerCalls.push(p); };
+        rt.runner = (p: PluginWithConfig) => { runnerCalls.push(p); };
         const plugin: any = {config: {lanTempLocalSendHttps: true, lanSyncListenHost: ""}};
         server = {} as any;
         serverPort = 39199;
-        localSendHttpsPort = 53317;
-        localSendHttpsOwnerPlugin = plugin;
-        localSendHttpsRestartDelayMs = 0;
-        localSendHttpsRestartTimer = null;
+        rt.port = 53317;
+        rt.ownerPlugin = plugin;
+        rt.restartDelayMs = 0;
+        rt.restartTimer = null;
         const s1 = fakeSrv();
-        localSendHttpsServer = s1;
+        rt.server = s1;
         handleLocalSendHttpsServerClosed({other: true});
-        rec("stale_close_ignored", localSendHttpsServer === s1 && localSendHttpsPort === 53317 && scheduled.length === 0,
-            {scheduled: scheduled.length, port: localSendHttpsPort});
+        rec("stale_close_ignored", rt.server === s1 && rt.port === 53317 && scheduled.length === 0,
+            {scheduled: scheduled.length, port: rt.port});
         handleLocalSendHttpsServerClosed(s1);
         const epClosed = getLocalSendHttpsEndpoint();
         rec("close_clears_and_schedules",
-            localSendHttpsServer === null && localSendHttpsPort === 0 && scheduled.length === 1 && scheduled[0].ms === 1000
+            rt.server === null && rt.port === 0 && scheduled.length === 1 && scheduled[0].ms === 1000
             && epClosed.port === 0 && epClosed.error.includes("自动重启"),
             {scheduled: scheduled.map(s => s.ms), ep: epClosed});
         handleLocalSendHttpsServerClosed(s1);
         rec("duplicate_close_single_timer", scheduled.length === 1 && scheduled[0].cancelled === false, {scheduled: scheduled.length});
         scheduled[0].fn();
-        rec("callback_runs_restart_runner", localSendHttpsRestartTimer === null && runnerCalls.length === 1 && runnerCalls[0] === plugin,
-            {runnerCalls: runnerCalls.length, timer: !!localSendHttpsRestartTimer});
+        rec("callback_runs_restart_runner", rt.restartTimer === null && runnerCalls.length === 1 && runnerCalls[0] === plugin,
+            {runnerCalls: runnerCalls.length, timer: !!rt.restartTimer});
 
         const s2 = fakeSrv();
-        localSendHttpsServer = s2;
-        localSendHttpsPort = 53317;
-        localSendHttpsOwnerPlugin = plugin;
-        localSendHttpsRestartDelayMs = 0;
-        localSendHttpsRestartTimer = null;
+        rt.server = s2;
+        rt.port = 53317;
+        rt.ownerPlugin = plugin;
+        rt.restartDelayMs = 0;
+        rt.restartTimer = null;
         handleLocalSendHttpsServerClosed(s2);
         stopLocalSendHttpsServer();
         rec("stop_cancels_timer_resets_state",
-            scheduled.length === 2 && scheduled[1].cancelled === true && localSendHttpsRestartTimer === null
-            && localSendHttpsOwnerPlugin === null && localSendHttpsRestartDelayMs === 0 && localSendHttpsServer === null && localSendHttpsPort === 0,
+            scheduled.length === 2 && scheduled[1].cancelled === true && rt.restartTimer === null
+            && rt.ownerPlugin === null && rt.restartDelayMs === 0 && rt.server === null && rt.port === 0,
             {scheduled: scheduled.map(s => ({ms: s.ms, cancelled: s.cancelled}))});
 
         const scheduledBeforeStopped = scheduled.length;
-        localSendHttpsServer = fakeSrv();
-        localSendHttpsPort = 53317;
-        localSendHttpsOwnerPlugin = plugin;
-        localSendHttpsRestartDelayMs = 0;
-        localSendHttpsRestartTimer = null;
+        rt.server = fakeSrv();
+        rt.port = 53317;
+        rt.ownerPlugin = plugin;
+        rt.restartDelayMs = 0;
+        rt.restartTimer = null;
         server = null;
         serverPort = 0;
-        handleLocalSendHttpsServerClosed(localSendHttpsServer);
-        rec("main_server_stopped_no_schedule", scheduled.length === scheduledBeforeStopped && localSendHttpsServer === null && localSendHttpsPort === 0,
+        handleLocalSendHttpsServerClosed(rt.server);
+        rec("main_server_stopped_no_schedule", scheduled.length === scheduledBeforeStopped && rt.server === null && rt.port === 0,
             {scheduled: scheduled.length, before: scheduledBeforeStopped});
 
         server = {} as any;
         serverPort = 39199;
-        localSendHttpsServer = fakeSrv();
-        localSendHttpsPort = 53317;
-        localSendHttpsOwnerPlugin = {config: {lanTempLocalSendHttps: false}} as any;
-        localSendHttpsRestartDelayMs = 0;
-        localSendHttpsRestartTimer = null;
-        handleLocalSendHttpsServerClosed(localSendHttpsServer);
-        rec("https_disabled_no_schedule", scheduled.length === scheduledBeforeStopped && localSendHttpsServer === null,
+        rt.server = fakeSrv();
+        rt.port = 53317;
+        rt.ownerPlugin = {config: {lanTempLocalSendHttps: false}} as any;
+        rt.restartDelayMs = 0;
+        rt.restartTimer = null;
+        handleLocalSendHttpsServerClosed(rt.server);
+        rec("https_disabled_no_schedule", scheduled.length === scheduledBeforeStopped && rt.server === null,
             {scheduled: scheduled.length, before: scheduledBeforeStopped});
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));
     } finally {
         try { stopLocalSendHttpsServer(); } catch { /* 忽略 */ }
-        localSendHttpsRestartTimerSet = savedTimerSet;
-        localSendHttpsRestartTimerClear = savedTimerClear;
-        localSendHttpsRestartRunner = savedRunner;
+        rt.timerSet = savedTimerSet;
+        rt.timerClear = savedTimerClear;
+        rt.runner = savedRunner;
         server = savedServer;
         serverPort = savedServerPort;
-        localSendHttpsServer = savedHttpsServer;
-        localSendHttpsPort = savedHttpsPort;
-        localSendHttpsOwnerPlugin = savedOwner;
-        localSendHttpsRestartTimer = savedTimer;
-        localSendHttpsRestartDelayMs = savedDelay;
+        rt.server = savedHttpsServer;
+        rt.port = savedHttpsPort;
+        rt.ownerPlugin = savedOwner;
+        rt.restartTimer = savedTimer;
+        rt.restartDelayMs = savedDelay;
         setLocalSendHttpsEndpointSafe(savedEndpoint.port, savedEndpoint.error);
     }
     return {ok: checks.length === 11 && checks.every(c => c.ok), checks};
