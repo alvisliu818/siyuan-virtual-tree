@@ -16,6 +16,75 @@ const REFRESH_INTERVAL_MS = 25000;
 let cache: Record<string, LanSyncHealthState> | null = null;
 let lastRefreshAt = 0;
 let refreshInFlight: Promise<Record<string, LanSyncHealthState>> | null = null;
+let healthEpoch = 0;
+
+/**
+ * 0.6.1074：文件夹健康刷新代次与清理作废计划。非强制刷新在已有在途任务时加入同一 Promise；
+ * 强制刷新或清理后重新刷新会立即开启新代次并作废旧代，旧代检查结果不得发布或覆盖新状态，
+ * 旧代收尾也不得清空新代在途引用；clear 递增代次、分离在途引用并重置缓存与节流时间。
+ */
+export interface LanHealthRefreshPlan {
+    proceed: boolean;
+    joinExisting: boolean;
+    startRun: boolean;
+    newToken: boolean;
+    supersedeOld: boolean;
+    continueRun: boolean;
+    abandonRun: boolean;
+    publish: boolean;
+    updateLastRefresh: boolean;
+    clearInFlight: boolean;
+    keepCurrentInFlight: boolean;
+    invalidate: boolean;
+    detachInFlight: boolean;
+    resetCache: boolean;
+    resetLastRefresh: boolean;
+}
+export type LanHealthRefreshPhase = "begin" | "after-check" | "publish" | "finish" | "clear";
+export function lanHealthRefreshLifecyclePlan(force: boolean, inFlight: boolean, current: boolean, phase: LanHealthRefreshPhase): LanHealthRefreshPlan {
+    const off: LanHealthRefreshPlan = {proceed: false, joinExisting: false, startRun: false, newToken: false, supersedeOld: false, continueRun: false, abandonRun: false, publish: false, updateLastRefresh: false, clearInFlight: false, keepCurrentInFlight: false, invalidate: false, detachInFlight: false, resetCache: false, resetLastRefresh: false};
+    const known: LanHealthRefreshPhase[] = ["begin", "after-check", "publish", "finish", "clear"];
+    if (!known.includes(phase)) return off;
+    if (phase === "begin") {
+        if (inFlight && !force) return {...off, joinExisting: true};
+        return {...off, proceed: true, startRun: true, newToken: true, supersedeOld: inFlight && force};
+    }
+    if (phase === "after-check") return current ? {...off, proceed: true, continueRun: true} : {...off, abandonRun: true};
+    if (phase === "publish") return current ? {...off, proceed: true, publish: true, updateLastRefresh: true} : {...off, keepCurrentInFlight: true};
+    if (phase === "finish") {
+        if (!current) return {...off, keepCurrentInFlight: true};
+        return {...off, proceed: true, clearInFlight: true};
+    }
+    return {...off, proceed: true, invalidate: true, detachInFlight: true, resetCache: true, resetLastRefresh: true};
+}
+
+/** 测试用：0.6.1074 文件夹健康刷新代次与清理作废门控（8 项）。 */
+export function lanHealthRefreshLifecycle1074ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanHealthRefreshLifecyclePlan;
+    const start = p(false, false, true, "begin");
+    const join = p(false, true, true, "begin");
+    const force = p(true, true, true, "begin");
+    const cont = p(false, false, true, "after-check");
+    const abandon = p(false, false, false, "after-check");
+    const pub = p(false, false, true, "publish");
+    const stalePub = p(false, false, false, "publish");
+    const finOwn = p(false, false, true, "finish");
+    const finStale = p(false, false, false, "finish");
+    const clear = p(false, true, false, "clear");
+    const unk = p(false, false, true, "unknown" as LanHealthRefreshPhase);
+    const off = (x: LanHealthRefreshPlan): boolean => !x.proceed && !x.joinExisting && !x.startRun && !x.newToken && !x.supersedeOld && !x.continueRun && !x.abandonRun && !x.publish && !x.updateLastRefresh && !x.clearInFlight && !x.keepCurrentInFlight && !x.invalidate && !x.detachInFlight && !x.resetCache && !x.resetLastRefresh;
+    const checks = [
+        {name: "无在途健康检查时非强制刷新开启新代次执行", pass: start.proceed === true && start.startRun === true && start.newToken === true && start.supersedeOld === false && start.joinExisting === false},
+        {name: "已有在途健康检查时非强制刷新加入同一 Promise 不启动新代次", pass: join.joinExisting === true && join.startRun === false && join.newToken === false && join.proceed === false},
+        {name: "已有在途健康检查时强制刷新立即开启新代次并作废旧代", pass: force.proceed === true && force.startRun === true && force.newToken === true && force.supersedeOld === true && force.joinExisting === false},
+        {name: "每项检查返回后当前代继续循环而旧代立即放弃剩余任务", pass: cont.proceed === true && cont.continueRun === true && cont.abandonRun === false && abandon.abandonRun === true && abandon.continueRun === false},
+        {name: "仅当前代允许发布健康状态与更新节流时间，旧代不得发布", pass: pub.proceed === true && pub.publish === true && pub.updateLastRefresh === true && stalePub.publish === false && stalePub.updateLastRefresh === false && stalePub.keepCurrentInFlight === true},
+        {name: "收尾仅当前代清空在途引用，旧代不得清新代引用", pass: finOwn.proceed === true && finOwn.clearInFlight === true && finStale.clearInFlight === false && finStale.keepCurrentInFlight === true},
+        {name: "清理健康状态递增代次分离在途引用并重置缓存与节流时间", pass: clear.invalidate === true && clear.detachInFlight === true && clear.resetCache === true && clear.resetLastRefresh === true && clear.publish === false},
+        {name: "未知计划阶段一律拒绝全部动作", pass: off(unk)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
 
 function readStorage(): Record<string, LanSyncHealthState> {
     const out: Record<string, LanSyncHealthState> = {};
@@ -88,38 +157,47 @@ export async function refreshLanFolderHealth(
 ): Promise<Record<string, LanSyncHealthState>> {
     const now = Date.now();
     if (!opts?.force && now - lastRefreshAt < REFRESH_INTERVAL_MS) return getLanFolderHealthStates();
-    if (refreshInFlight) {
-        if (!opts?.force) return refreshInFlight;
-        try { await refreshInFlight; } catch { /* 忽略上一轮错误 */ }
-    }
-    const run = (async () => {
-        const tasks = Array.isArray(opts?.tasks) ? opts!.tasks! : parseLanSyncTasks(plugin?.config?.lanSyncTasks);
-        const next: Record<string, LanSyncHealthState> = {};
-        for (const task of tasks) {
-            if (!task?.id) continue;
-            try {
-                next[task.id] = await checkLanFolderHealth(plugin as any, task);
-            } catch (e) {
-                next[task.id] = {
-                    taskId: task.id,
-                    state: "error",
-                    ok: false,
-                    error: String((e as Error)?.message || e),
-                    root: "",
-                    markerName: ".stfolder",
-                    checkedAt: Date.now(),
-                };
+    const force = opts?.force === true;
+    const begin = lanHealthRefreshLifecyclePlan(force, !!refreshInFlight, true, "begin");
+    if (begin.joinExisting && refreshInFlight) return refreshInFlight;
+    if (!begin.proceed || !begin.startRun) return getLanFolderHealthStates();
+    const token = begin.newToken ? ++healthEpoch : healthEpoch;
+    let run: Promise<Record<string, LanSyncHealthState>> | null = null;
+    run = (async () => {
+        try {
+            const tasks = Array.isArray(opts?.tasks) ? opts!.tasks! : parseLanSyncTasks(plugin?.config?.lanSyncTasks);
+            const next: Record<string, LanSyncHealthState> = {};
+            for (const task of tasks) {
+                if (!task?.id) continue;
+                try {
+                    next[task.id] = await checkLanFolderHealth(plugin as any, task);
+                } catch (e) {
+                    next[task.id] = {
+                        taskId: task.id,
+                        state: "error",
+                        ok: false,
+                        error: String((e as Error)?.message || e),
+                        root: "",
+                        markerName: ".stfolder",
+                        checkedAt: Date.now(),
+                    };
+                }
+                const after = lanHealthRefreshLifecyclePlan(false, false, token === healthEpoch, "after-check");
+                if (!after.continueRun) return getLanFolderHealthStates();
             }
+            const pub = lanHealthRefreshLifecyclePlan(false, false, token === healthEpoch, "publish");
+            if (pub.publish) {
+                if (pub.updateLastRefresh) lastRefreshAt = Date.now();
+                return publish(next);
+            }
+            return getLanFolderHealthStates();
+        } finally {
+            const fin = lanHealthRefreshLifecyclePlan(false, false, token === healthEpoch && refreshInFlight === run, "finish");
+            if (fin.clearInFlight) refreshInFlight = null;
         }
-        lastRefreshAt = Date.now();
-        return publish(next);
     })();
     refreshInFlight = run;
-    try {
-        return await run;
-    } finally {
-        if (refreshInFlight === run) refreshInFlight = null;
-    }
+    return await run;
 }
 
 /** 自动同步轮询里的节流入口：即使没有可同步任务也要检查（并清理已删除任务的状态）。 */
@@ -133,8 +211,11 @@ export async function maybeRefreshLanFolderHealth(
 
 /** 清空健康状态缓存（测试清理/插件卸载后重置用）。 */
 export function clearLanFolderHealth(): void {
-    cache = {};
-    lastRefreshAt = 0;
+    const plan = lanHealthRefreshLifecyclePlan(false, !!refreshInFlight, false, "clear");
+    if (plan.invalidate) healthEpoch++;
+    if (plan.detachInFlight) refreshInFlight = null;
+    if (plan.resetCache) cache = {};
+    if (plan.resetLastRefresh) lastRefreshAt = 0;
     try {
         if (typeof localStorage !== "undefined") localStorage.removeItem(LAN_SYNC_HEALTH_KEY);
     } catch { /* 忽略 */ }

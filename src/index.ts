@@ -382,7 +382,7 @@ import {LAN_IGNORES_MAX_BYTES, LAN_IGNORES_MAX_LINES, normalizeLanFolderIgnoreLi
 import {LAN_FOLDER_STATUS_STORAGE_KEY, buildLanFolderStatusSnapshot, recordLanFolderStatus, recordLanFolderStatusForRun, getLanFolderStatusSnapshot, getLanFolderStatusSnapshots, clearLanFolderStatusSnapshots, resetLanFolderStatusStoreForTest, summarizeLanFolderStatus, formatLanFolderStatusBrief, formatLanFolderStatusReportLines, formatLanFolderStatusSummaryDetail, formatLanFolderStatusTime, lanFolderStatusStateLabel, lanFolderStatusLocalDiffers} from "./api/lan-sync-folder-status";
 import {buildLanSyncNeedSnapshot, recordLanSyncNeedForRun, getLanSyncNeedSnapshot, listLanSyncNeedSnapshots, getLanSyncNeedSummaries, clearLanSyncNeedSnapshot, readLanSyncNeedStoreRawForTest, restoreLanSyncNeedStoreRawForTest, summarizeLanSyncNeed, summarizeLanSyncNeedSnapshots, formatLanSyncNeedBrief, formatLanSyncNeedReportLines, formatLanSyncNeedSummaryDetail, lanNeedMutationLifecycle1070ForTest} from "./api/lan-sync-need";
 import {buildLanSyncFileIndex, loadLanSyncFileIndex, buildLanSyncFileDetail, listLanSyncDirectory, searchLanSyncFileIndex, summarizeLanSyncFileIndexBundle, summarizeLanSyncFileIndexBundles, formatLanSyncFileIndexAggregateDetail, formatLanSyncFileIndexSummaryDetail, formatLanSyncFileIndexReportLines, normalizeLanSyncIndexPath} from "./api/lan-sync-file-index";
-import {refreshLanFolderHealth} from "./api/lan-sync-health";
+import {refreshLanFolderHealth, lanHealthRefreshLifecycle1074ForTest} from "./api/lan-sync-health";
 import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget, noteLanSystemError, getLanSystemErrors, getLanSystemErrorCount, clearLanSystemErrors, restoreLanSystemErrorsForTest, resetLanSystemErrorsForTest, formatLanSystemErrorLine, formatLanSystemErrorDetail} from "./api/lan-sync-stats";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow, lanCollabPollMs0848ForTest, lanCollabAsyncApply1056ForTest, lanCollabInitApply1057ForTest, lanCollabStartLifecycle1058ForTest, lanCollabDisposeLifecycle1067ForTest, lanCollabStateSaveLifecycle1073ForTest} from "./api/lan-sync-collab";
 import {lanUiCopyBrandGuard0849ForTest} from "./utils/lan-ui-copy-brand";
@@ -16407,6 +16407,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1073 协作待发队列本地存储保存链与 flush 快照门控。 */
     async lanCollabStateSaveLifecycle1073ForTestHook(): Promise<any> {
         const h = lanCollabStateSaveLifecycle1073ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1074 文件夹健康刷新代次与清理作废门控。 */
+    async lanHealthRefreshLifecycle1074ForTestHook(): Promise<any> {
+        const h = lanHealthRefreshLifecycle1074ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

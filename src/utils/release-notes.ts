@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1074",
+        title: "文件夹健康刷新代次与清理作废门控",
+        body: [
+            "自审问题：文件夹健康刷新在清理状态或强制刷新时不会作废已在途的旧轮次；旧轮次逐任务检查完仍会发布旧快照覆盖新代状态并更新节流时间，旧轮次收尾还可能清掉新轮次在途引用；多次强制刷新会各自启动并互相覆盖，清理后非强制调用还可能加入旧在途 Promise 返回陈旧结果",
+            "实现：在 src/api/lan-sync-health.ts 新增 LanHealthRefreshPhase、LanHealthRefreshPlan、lanHealthRefreshLifecyclePlan 与 lanHealthRefreshLifecycle1074ForTest；新增 healthEpoch 代次，非强制刷新加入已有在途 Promise，强制刷新或清理后刷新立即递增代次并替换在途引用；每项检查 await 后校验代次决定继续或放弃，发布状态与更新 lastRefreshAt 仅在当前代执行，收尾仅当前代且仍持有在途引用时清空；clearLanFolderHealth 递增代次、分离在途引用并重置缓存与节流时间",
+            "行为：健康检查结果结构、localStorage 存储格式、事件派发、25 秒节流与调用入口保持原样；强制刷新不再等待旧轮次，旧轮次结果不会复活已清理状态或覆盖更新一轮结果；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanHealthRefreshLifecycle1074ForTest 与对应 Hook（8 项：无在途开启新代次、有在途非强制加入、有在途强制作废旧代、每项检查后当前代继续旧代放弃、仅当前代发布与更新节流时间、收尾仅当前代清引用、清理递增代次分离引用重置缓存节流、未知阶段全部拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1073",
         title: "协作待发队列保存链与 flush 快照门控",
         body: [
