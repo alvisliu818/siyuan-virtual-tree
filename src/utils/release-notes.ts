@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1101",
+        title: "同步基线持久化定时器与跨 bundle 写队列门控",
+        body: [
+            "自审问题：同步基线持久化的节流定时器、写入链和所有权都只在单个 bundle 内可见，队列在入队时就把 baselineCache 序列化成快照；插件热更新或一键局域网更新后，旧 bundle 的遗留定时器仍会触发并把旧内存基线写回磁盘，旧写入链尚未完成时新 bundle 也读不到最新基线，排队期间发生的基线更新还可能被较早快照覆盖，造成基线条目倒退并引发重复冲突或误判删除",
+            "实现：在 src/api/lan-sync.ts 新增 LanBaselinePersistPhase、LanBaselinePersistPlan、lanBaselinePersistLifecyclePlan 与 lanBaselinePersistLifecycle1101ForTest；把基线写队列、节流定时器及所属 bundle 令牌提升到全局共享状态 __syfeLanBaselinePersistState，每个 bundle 求值时立即接管所有权并取消失效旧定时器；调度仅在当前所有者下布置，自身定时器保持防抖，其他 bundle 遗留定时器被取消重建；定时器触发与写任务执行前均复查所有权，执行时才序列化当前基线缓存；加载基线前先等待共享写队列排空再读盘，旧 bundle 排队任务因失去所有权直接跳过不落盘",
+            "行为：同一 bundle 内连续变更仍按 800ms 节流合并并在轮到写盘时取得最新基线快照，保存失败记录日志且共享队列继续存活不阻断后续保存或清理；热更新后旧 bundle 定时器与排队写入不再覆盖新基线，新 bundle 首次读取可拿到前序写入完成后的最新数据；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanBaselinePersistLifecycle1101ForTest 与对应 Hook（8 项：无定时器布置新定时器、自身定时器保留防抖、新所有者取消旧 bundle 定时器重建、非所有者调度拒绝、当前所有者当前定时器触发入队、旧或已被替换定时器不入队不清理、仅所有者执行时快照当前缓存写盘、成功失败保持队列存活及未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1100",
         title: "进度桥轮询异步代次与所有权门控",
         body: [

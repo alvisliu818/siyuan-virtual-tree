@@ -410,6 +410,7 @@ import {lanTempPeriodicCleanup0760ForTest} from "./api/lan-sync";
 import {lanSyncStignoreUnicodeEscape0785ForTest} from "./api/lan-sync";
 import {lanSyncDualStack0830ForTest} from "./api/lan-sync";
 import {lanAgentProgressPollLifecycle1100ForTest} from "./api/lan-sync";
+import {lanBaselinePersistLifecycle1101ForTest} from "./api/lan-sync";
 import {lanCollabVaultSaveLifecycle1075ForTest} from "./api/lan-sync";
 import {lanBaselineStoreLifecycle1076ForTest} from "./api/lan-sync";
 import {lanBlockIndexStoreLifecycle1077ForTest} from "./api/lan-sync";
@@ -16696,6 +16697,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1100 agent 进度桥轮询异步响应/应用/收尾代次与所有权门控。 */
     async lanAgentProgressPollLifecycle1100ForTestHook(): Promise<any> {
         const h = lanAgentProgressPollLifecycle1100ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1101 同步基线持久化定时器与跨 bundle 写队列生命周期门控。 */
+    async lanBaselinePersistLifecycle1101ForTestHook(): Promise<any> {
+        const h = lanBaselinePersistLifecycle1101ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

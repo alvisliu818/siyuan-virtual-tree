@@ -25396,8 +25396,125 @@ export async function lanSyncImportResetAsync0702ForTest(plugin: Plugin): Promis
     return {ok: checks.every(c => c.pass), skipped: false, platform: "desktop", checks};
 }
 
-let baselineWriteChain: Promise<void> = Promise.resolve();
-let baselineFlushTimer: ReturnType<typeof setTimeout> | null = null;
+interface LanBaselinePersistState {
+    ownerToken: object | null;
+    timer: ReturnType<typeof setTimeout> | null;
+    timerOwner: object | null;
+    writeChain: Promise<void>;
+}
+
+function createLanBaselinePersistState(): LanBaselinePersistState {
+    return {ownerToken: null, timer: null, timerOwner: null, writeChain: Promise.resolve()};
+}
+
+const baselinePersistFallback = createLanBaselinePersistState();
+function sharedBaselinePersistState(): LanBaselinePersistState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanBaselinePersistState;
+        if (existing && typeof existing === "object" && existing.writeChain && typeof existing.writeChain.then === "function") {
+            return existing as LanBaselinePersistState;
+        }
+        const created = createLanBaselinePersistState();
+        g.__syfeLanBaselinePersistState = created;
+        return created;
+    } catch {
+        return baselinePersistFallback;
+    }
+}
+
+const baselinePersistState = sharedBaselinePersistState();
+// 每个 bundle 求值时立即接管基线持久化所有权：热更新/一键更新后旧 bundle 的遗留定时器与未执行写队列失效，
+// 避免旧内存快照覆盖新 bundle 的基线。
+const baselinePersistOwnerToken = {};
+(function claimLanBaselinePersistOwner(): void {
+    const state = baselinePersistState;
+    const prevTimer = state.timer;
+    state.ownerToken = baselinePersistOwnerToken;
+    state.timer = null;
+    state.timerOwner = null;
+    if (prevTimer) {
+        try { clearTimeout(prevTimer); } catch { /* 忽略 */ }
+    }
+})();
+
+/**
+ * 0.6.1101：同步基线持久化定时器与跨 bundle 写队列生命周期计划。调度仅当前所有者可布置；
+ * 自身已有定时器保留防抖；热更新后新所有者取消旧 bundle 定时器并重新布置；定时器触发须同时是当前所有者
+ * 且仍是被登记的那一个才清理自身并入队；写任务轮到执行时再次校验所有权，通过后才对当前基线缓存取快照写盘；
+ * 成功与失败均保持共享队列存活，失败记录日志；非所有者或过期定时器不清理新状态也不入队。
+ */
+export type LanBaselinePersistPhase = "schedule" | "timer-fire" | "execute" | "settle-ok" | "settle-error";
+export interface LanBaselinePersistPlan {
+    proceed: boolean;
+    keepTimer: boolean;
+    clearTimer: boolean;
+    armTimer: boolean;
+    queueWrite: boolean;
+    execute: boolean;
+    snapshotNow: boolean;
+    keepQueueAlive: boolean;
+    logError: boolean;
+}
+export function lanBaselinePersistLifecyclePlan(
+    ownerCurrent: boolean,
+    timerExists: boolean,
+    timerOwnedByCurrent: boolean,
+    phase: LanBaselinePersistPhase,
+): LanBaselinePersistPlan {
+    const off: LanBaselinePersistPlan = {
+        proceed: false, keepTimer: false, clearTimer: false, armTimer: false, queueWrite: false,
+        execute: false, snapshotNow: false, keepQueueAlive: false, logError: false,
+    };
+    const known: LanBaselinePersistPhase[] = ["schedule", "timer-fire", "execute", "settle-ok", "settle-error"];
+    if (!known.includes(phase)) return off;
+    if (phase === "schedule") {
+        if (ownerCurrent !== true) return off;
+        if (timerExists === true && timerOwnedByCurrent === true) return {...off, proceed: true, keepTimer: true};
+        return {...off, proceed: true, clearTimer: timerExists === true, armTimer: true};
+    }
+    if (phase === "timer-fire") {
+        if (ownerCurrent !== true || timerExists !== true || timerOwnedByCurrent !== true) return off;
+        return {...off, proceed: true, clearTimer: true, queueWrite: true};
+    }
+    if (phase === "execute") {
+        if (ownerCurrent !== true) return off;
+        return {...off, proceed: true, execute: true, snapshotNow: true};
+    }
+    if (phase === "settle-ok") return {...off, proceed: true, keepQueueAlive: true};
+    return {...off, proceed: true, keepQueueAlive: true, logError: true};
+}
+
+/** 测试用：0.6.1101 同步基线持久化定时器与跨 bundle 写队列门控（8 项）。 */
+export function lanBaselinePersistLifecycle1101ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanBaselinePersistLifecyclePlan;
+    const schedNew = p(true, false, false, "schedule");
+    const schedKeep = p(true, true, true, "schedule");
+    const schedReplace = p(true, true, false, "schedule");
+    const schedNotOwner = p(false, false, false, "schedule");
+    const schedNotOwnerWithTimer = p(false, true, true, "schedule");
+    const fireOwn = p(true, true, true, "timer-fire");
+    const fireOldOwner = p(false, true, true, "timer-fire");
+    const fireReplaced = p(true, false, false, "timer-fire");
+    const fireOtherOwnerTimer = p(true, true, false, "timer-fire");
+    const exOwn = p(true, false, false, "execute");
+    const exOld = p(false, false, false, "execute");
+    const ok = p(true, false, false, "settle-ok");
+    const err = p(true, false, false, "settle-error");
+    const unk = p(true, false, false, "unknown" as LanBaselinePersistPhase);
+    const off = (x: LanBaselinePersistPlan): boolean => !x.proceed && !x.keepTimer && !x.clearTimer && !x.armTimer && !x.queueWrite && !x.execute && !x.snapshotNow && !x.keepQueueAlive && !x.logError;
+    const checks = [
+        {name: "当前所有者无定时器调度时布置新定时器且不清理旧定时器", pass: schedNew.proceed === true && schedNew.armTimer === true && schedNew.clearTimer === false && schedNew.keepTimer === false},
+        {name: "当前所有者已有自身定时器时保留复用不复位防抖", pass: schedKeep.proceed === true && schedKeep.keepTimer === true && schedKeep.armTimer === false && schedKeep.clearTimer === false},
+        {name: "插件重载后新所有者调度取消旧 bundle 定时器并重新布置", pass: schedReplace.proceed === true && schedReplace.clearTimer === true && schedReplace.armTimer === true && schedReplace.keepTimer === false},
+        {name: "非当前所有者调度一律拒绝且不清理任何定时器", pass: off(schedNotOwner) && off(schedNotOwnerWithTimer)},
+        {name: "定时器触发时仅当前所有者的当前定时器允许清理自身并入队保存", pass: fireOwn.proceed === true && fireOwn.clearTimer === true && fireOwn.queueWrite === true && fireOwn.armTimer === false},
+        {name: "旧 bundle 已被替换或非当前所有者的定时器触发不入队也不清理新定时器", pass: off(fireOldOwner) && off(fireReplaced) && off(fireOtherOwnerTimer)},
+        {name: "写任务轮到执行且仍为所有者时才快照当前基线缓存并写盘", pass: exOwn.proceed === true && exOwn.execute === true && exOwn.snapshotNow === true && off(exOld)},
+        {name: "保存成功与失败均保持共享队列存活，失败记录日志且未知阶段一律拒绝", pass: ok.proceed === true && ok.keepQueueAlive === true && ok.logError === false && err.proceed === true && err.keepQueueAlive === true && err.logError === true && off(unk)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
 
 async function loadBaseline(plugin: Plugin): Promise<BaselineStore> {
     const begin = lanBaselineStoreLifecyclePlan(!!baselineCache, !!baselineLoadPromise, true, "load-begin");
@@ -25405,6 +25522,8 @@ async function loadBaseline(plugin: Plugin): Promise<BaselineStore> {
     if (begin.joinPending && baselineLoadPromise) return baselineLoadPromise;
     if (!begin.proceed) return baselineCache || {};
     const task = (async (): Promise<BaselineStore> => {
+        // 先等待共享写队列排空，确保读取磁盘前旧任务已结束（旧 bundle 的排队任务会因失去所有权直接跳过）。
+        try { await baselinePersistState.writeChain; } catch { /* 队列内部已记录并吸收错误 */ }
         let loaded: BaselineStore = {};
         try {
             const data = await loadLocalStateJsonMigrated<BaselineStore>(plugin, BASELINE_KEY);
@@ -25477,30 +25596,71 @@ export async function hasSyncBaseline(
 }
 
 function scheduleBaselineSave(plugin: Plugin, delayMs = 800): void {
-    if (baselineFlushTimer) return;
-    baselineFlushTimer = setTimeout(() => {
-        baselineFlushTimer = null;
+    const state = baselinePersistState;
+    const ownerCurrent = state.ownerToken === baselinePersistOwnerToken;
+    const timerExists = !!state.timer;
+    const timerOwned = timerExists && state.timerOwner === baselinePersistOwnerToken;
+    const sched = lanBaselinePersistLifecyclePlan(ownerCurrent, timerExists, timerOwned, "schedule");
+    if (!sched.proceed || sched.keepTimer || !sched.armTimer) return;
+    if (sched.clearTimer && state.timer) {
+        try { clearTimeout(state.timer); } catch { /* 忽略 */ }
+    }
+    state.timerOwner = baselinePersistOwnerToken;
+    const timer = setTimeout(() => {
+        const now = baselinePersistState;
+        const fire = lanBaselinePersistLifecyclePlan(
+            now.ownerToken === baselinePersistOwnerToken,
+            now.timer === timer,
+            now.timerOwner === baselinePersistOwnerToken,
+            "timer-fire",
+        );
+        if (fire.clearTimer) {
+            if (now.timer === timer) now.timer = null;
+            if (now.timerOwner === baselinePersistOwnerToken) now.timerOwner = null;
+        }
+        if (!fire.proceed || !fire.queueWrite) return;
         void flushBaseline(plugin);
     }, Math.max(200, delayMs));
+    state.timer = timer;
 }
 
 async function flushBaseline(plugin: Plugin): Promise<void> {
-    if (baselineFlushTimer) {
-        clearTimeout(baselineFlushTimer);
-        baselineFlushTimer = null;
+    const state = baselinePersistState;
+    if (state.timer && state.timerOwner === baselinePersistOwnerToken) {
+        try { clearTimeout(state.timer); } catch { /* 忽略 */ }
+        state.timer = null;
+        state.timerOwner = null;
     }
-    if (!baselineCache) return;
-    // 直接序列化成文本快照:原实现先 JSON.parse(JSON.stringify()) 再交给
-    // saveLocalStateJson 二次 stringify,4MB 基线每次多花一倍 CPU。
-    const text = JSON.stringify(baselineCache);
-    baselineWriteChain = baselineWriteChain.then(async () => {
-        try {
-            await saveLocalStateText(BASELINE_KEY, text);
-        } catch (e) {
-            console.error("[siyuan-file-editor] 保存同步基线失败:", e);
-        }
-    });
-    await baselineWriteChain;
+    const task = async (): Promise<void> => {
+        const ex = lanBaselinePersistLifecyclePlan(
+            state.ownerToken === baselinePersistOwnerToken,
+            false,
+            false,
+            "execute",
+        );
+        if (!ex.proceed || !ex.execute || !ex.snapshotNow) return;
+        if (!baselineCache) return;
+        // 轮到执行时才序列化当前基线缓存：排队期间的新变更不会被较早快照覆盖，4MB 基线也只在此刻序列化一次。
+        const text = JSON.stringify(baselineCache);
+        await saveLocalStateText(BASELINE_KEY, text);
+    };
+    const run = state.writeChain.then(task, task);
+    state.writeChain = run.then(
+        () => {
+            const saved = lanBaselinePersistLifecyclePlan(true, false, false, "settle-ok");
+            if (!saved.keepQueueAlive) throw new Error("同步基线保存队列未续链");
+        },
+        (e) => {
+            const failed = lanBaselinePersistLifecyclePlan(true, false, false, "settle-error");
+            if (failed.logError) console.error("[siyuan-file-editor] 保存同步基线失败:", e);
+            if (!failed.keepQueueAlive || !failed.logError) throw e;
+        },
+    );
+    try {
+        await run;
+    } catch {
+        /* 保存失败已由共享队列错误处理记录；保持 flushBaseline 不向调用方抛错的行为 */
+    }
 }
 
 // ===== 同步执行 =====
