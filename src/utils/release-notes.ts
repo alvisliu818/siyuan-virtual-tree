@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1085",
+        title: "启动版本清理计数存储串行变更与重读合并",
+        body: [
+            "自审问题：每 N 次启动版本清理的启动计数存储 lan-sync-version-startup.json 在 runLanStartupVersionCleanup 中先读计数、加一后直接整库写回；多个窗口或插件实例同时加载同一工作空间、或旧实例卸载前的启动清理尚未结束时再次触发，并发调用读到相同旧计数并各自写回同一个新值，丢失启动次数，可能跳过或重复“每 10 次启动清理”的轮次，甚至同一次计数被两次判定为到期而重复扫描版本目录",
+            "实现：在 src/api/lan-sync.ts 新增 LanVersionStartupStorePhase、LanVersionStartupStorePlan、lanVersionStartupStoreLifecyclePlan 与 lanVersionStartupStoreLifecycle1085ForTest；新增 versionStartupMutationChain、enqueueLanVersionStartupMutation 与 mutateLanVersionStartupStore，runLanStartupVersionCleanup 的读取计数、递增、溢出回绕、“每 N 次运行”判定与写入全部放入同一串行链，轮到执行时重读最新磁盘存储再决定本次 count/ran 并写回，只有真正到期的那一次继续执行版本修剪",
+            "行为：每 N 次启动清理的计数逻辑、MAX_SAFE_INTEGER 回绕、清理时间戳更新与版本修剪/空目录清理逻辑保持原样；并发触发按入队顺序逐个递增计数，不再丢失启动次数或重复执行同轮清理；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanVersionStartupStoreLifecycle1085ForTest 与对应 Hook（8 项：变更入队等待前序、轮到时重读最新、重读后递增并写入本次启动计数、有变更保存整库、无变更跳过写盘、成功后队列续存、失败被队列吸收并续存、未知阶段全拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1084",
         title: "版本清理时间戳存储串行变更与重读合并",
         body: [

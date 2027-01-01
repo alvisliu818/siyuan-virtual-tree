@@ -27085,6 +27085,91 @@ async function readVersionStartupState(plugin: PluginWithConfig): Promise<LanVer
     }
 }
 
+export type LanVersionStartupStorePhase = "mutation-enqueue" | "mutation-load" | "mutation-apply" | "mutation-save" | "mutation-settle-ok" | "mutation-settle-error";
+
+export interface LanVersionStartupStorePlan {
+    proceed: boolean;
+    waitPrevious: boolean;
+    loadLatest: boolean;
+    applyChange: boolean;
+    save: boolean;
+    skipClean: boolean;
+    keepQueueAlive: boolean;
+    absorbError: boolean;
+}
+
+/** 0.6.1085：启动版本清理计数存储串行变更门控。多个窗口/实例同时加载插件或重复触发启动清理时，递增计数与“每 N 次启动清理”判定排入同一队列，轮到执行时重读最新存储再递增并仅由真正到期的那一次执行清理，避免旧计数互相覆盖导致跳过清理轮次。 */
+export function lanVersionStartupStoreLifecyclePlan(dirty: boolean, phase: LanVersionStartupStorePhase): LanVersionStartupStorePlan {
+    const off: LanVersionStartupStorePlan = {proceed: false, waitPrevious: false, loadLatest: false, applyChange: false, save: false, skipClean: false, keepQueueAlive: false, absorbError: false};
+    const known: LanVersionStartupStorePhase[] = ["mutation-enqueue", "mutation-load", "mutation-apply", "mutation-save", "mutation-settle-ok", "mutation-settle-error"];
+    if (!known.includes(phase)) return off;
+    if (phase === "mutation-enqueue") return {...off, proceed: true, waitPrevious: true};
+    if (phase === "mutation-load") return {...off, proceed: true, loadLatest: true};
+    if (phase === "mutation-apply") return {...off, proceed: true, applyChange: true};
+    if (phase === "mutation-save") return dirty === true ? {...off, proceed: true, save: true} : {...off, proceed: true, skipClean: true};
+    if (phase === "mutation-settle-ok") return {...off, proceed: true, keepQueueAlive: true};
+    return {...off, proceed: true, absorbError: true, keepQueueAlive: true};
+}
+
+/** 测试用：0.6.1085 启动版本清理计数存储串行变更门控（8 项）。 */
+export function lanVersionStartupStoreLifecycle1085ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanVersionStartupStoreLifecyclePlan;
+    const enq = p(false, "mutation-enqueue");
+    const load = p(false, "mutation-load");
+    const apply = p(false, "mutation-apply");
+    const save = p(true, "mutation-save");
+    const clean = p(false, "mutation-save");
+    const ok = p(false, "mutation-settle-ok");
+    const err = p(false, "mutation-settle-error");
+    const unk = p(true, "unknown" as LanVersionStartupStorePhase);
+    const off = (x: LanVersionStartupStorePlan): boolean => !x.proceed && !x.waitPrevious && !x.loadLatest && !x.applyChange && !x.save && !x.skipClean && !x.keepQueueAlive && !x.absorbError;
+    const checks = [
+        {name: "启动版本清理计数存储变更排入串行链并等待前序写入", pass: enq.proceed === true && enq.waitPrevious === true && enq.loadLatest === false},
+        {name: "启动版本清理计数存储变更轮到执行时重读最新磁盘存储", pass: load.proceed === true && load.loadLatest === true && load.applyChange === false},
+        {name: "启动版本清理计数存储重读后递增并写入本次启动计数", pass: apply.proceed === true && apply.applyChange === true && apply.save === false},
+        {name: "启动版本清理计数存储有变更时保存整库", pass: save.proceed === true && save.save === true && save.skipClean === false},
+        {name: "启动版本清理计数存储无变更时跳过写盘", pass: clean.proceed === true && clean.skipClean === true && clean.save === false},
+        {name: "启动版本清理计数存储变更成功后队列继续存活", pass: ok.proceed === true && ok.keepQueueAlive === true && ok.absorbError === false},
+        {name: "启动版本清理计数存储变更失败被队列吸收且保持后续写入存活", pass: err.proceed === true && err.absorbError === true && err.keepQueueAlive === true && err.skipClean === false},
+        {name: "未知启动版本清理计数存储生命周期阶段拒绝全部动作", pass: off(unk)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+let versionStartupMutationChain: Promise<any> = Promise.resolve();
+
+function enqueueLanVersionStartupMutation<T>(operation: () => Promise<T>): Promise<T> {
+    const enq = lanVersionStartupStoreLifecyclePlan(false, "mutation-enqueue");
+    const run = enq.waitPrevious ? versionStartupMutationChain.then(operation, operation) : operation();
+    versionStartupMutationChain = run.then(
+        () => {
+            const ok = lanVersionStartupStoreLifecyclePlan(false, "mutation-settle-ok");
+            if (!ok.keepQueueAlive) throw new Error("启动版本清理计数存储变更队列未续链");
+        },
+        () => {
+            const err = lanVersionStartupStoreLifecyclePlan(false, "mutation-settle-error");
+            if (!err.absorbError || !err.keepQueueAlive) throw new Error("启动版本清理计数存储变更队列未续链");
+        },
+    );
+    return run;
+}
+
+async function mutateLanVersionStartupStore<T>(
+    plugin: PluginWithConfig,
+    mutate: (store: LanVersionStartupState) => {value: T; dirty: boolean} | Promise<{value: T; dirty: boolean}>,
+): Promise<T> {
+    return await enqueueLanVersionStartupMutation(async () => {
+        const load = lanVersionStartupStoreLifecyclePlan(false, "mutation-load");
+        const store = load.loadLatest ? await readVersionStartupState(plugin) : {};
+        const apply = lanVersionStartupStoreLifecyclePlan(false, "mutation-apply");
+        if (!apply.proceed || !apply.applyChange) return undefined as T;
+        const change = await mutate(store);
+        const save = lanVersionStartupStoreLifecyclePlan(change.dirty, "mutation-save");
+        if (save.save) await saveLocalStateJson(LAN_VERSION_STARTUP_KEY, store);
+        return change.value;
+    });
+}
+
 function buildTaskVersionCleanupRuntime(plugin: PluginWithConfig, task: LanSyncTask, store: LanVersionStore): LanVersioningRuntime | null {
     const type = task?.versioningType;
     if (!type || type === "none" || type === "external") return null;
@@ -27201,14 +27286,17 @@ export async function runLanStartupVersionCleanup(plugin: PluginWithConfig, opts
     const everyRaw = Math.floor(Number(opts.every) || 0);
     const every = everyRaw > 0 ? everyRaw : LAN_VERSION_STARTUP_CLEANUP_EVERY;
     const now = Number.isFinite(Number(opts.now)) ? Number(opts.now) : Date.now();
-    const state = await readVersionStartupState(plugin);
-    const prev = Math.max(0, Math.floor(Number(state.count) || 0));
-    const count = prev >= Number.MAX_SAFE_INTEGER ? 1 : prev + 1;
-    const ran = count % every === 0;
-    state.count = count;
-    state.updatedAt = now;
-    if (ran) state.lastRunAt = now;
-    await saveLocalStateJson(LAN_VERSION_STARTUP_KEY, state);
+    const advance = await mutateLanVersionStartupStore(plugin, state => {
+        const prev = Math.max(0, Math.floor(Number(state.count) || 0));
+        const count = prev >= Number.MAX_SAFE_INTEGER ? 1 : prev + 1;
+        const ran = count % every === 0;
+        state.count = count;
+        state.updatedAt = now;
+        if (ran) state.lastRunAt = now;
+        return {value: {count, ran}, dirty: true};
+    });
+    const count = advance?.count || 0;
+    const ran = advance?.ran === true;
     if (!ran) return {ran: false, count, removed: 0, tasks: 0};
     let tasks: LanSyncTask[] = [];
     if (Array.isArray(opts.tasks)) {

@@ -419,6 +419,7 @@ import {lanFailedItemsStoreLifecycle1081ForTest} from "./api/lan-sync";
 import {lanFolderMarkerStoreLifecycle1082ForTest} from "./api/lan-sync";
 import {lanHeldDeletionStoreLifecycle1083ForTest} from "./api/lan-sync";
 import {lanVersionCleanupStoreLifecycle1084ForTest} from "./api/lan-sync";
+import {lanVersionStartupStoreLifecycle1085ForTest} from "./api/lan-sync";
 import {lanSyncBlockPulling0831ForTest} from "./api/lan-sync";
 import {lanSyncBlockPullingRename0832ForTest} from "./api/lan-sync";
 import {lanSyncDeferredLocalDelete0833ForTest} from "./api/lan-sync";
@@ -16483,6 +16484,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1084 版本清理时间戳存储串行变更门控。 */
     async lanVersionCleanupStoreLifecycle1084ForTestHook(): Promise<any> {
         const h = lanVersionCleanupStoreLifecycle1084ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1085 启动版本清理计数存储串行变更门控。 */
+    async lanVersionStartupStoreLifecycle1085ForTestHook(): Promise<any> {
+        const h = lanVersionStartupStoreLifecycle1085ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
