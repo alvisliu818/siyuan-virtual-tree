@@ -18822,8 +18822,85 @@ export async function restartLocalSendHttpsServer(
  * 定时器 unref 不阻止进程退出，单次清理完成后再排下一次避免堆积，停止服务/监听意外关闭/重启用代数令牌取消旧任务。
  */
 const LAN_TEMP_PERIODIC_CLEANUP_INTERVAL_MS = 3600 * 1000;
-let lanTempPeriodicCleanupTimer: any = null;
-let lanTempPeriodicCleanupGeneration = 0;
+
+/**
+ * 0.6.1107：临时产物周期清理定时器共享生命周期计划。定时器与代次提升到全局共享状态 __syfeLanTempPeriodicCleanupRuntime，
+ * 插件热更新或一键局域网更新后新 bundle 可停止旧 bundle 遗留的小时级清理定时器；调度前先停止旧定时器并递增共享代次，
+ * 回调须仍是当前共享定时器且当前代次才允许清理，旧回调直接忽略；清理完成仅当前代次记录结果并重新排下一次，
+ * 停止服务或监听关闭取消共享定时器并递增代次使在途清理结果失效。
+ */
+export type LanTempPeriodicCleanupPhase = "init-existing" | "init-new" | "start" | "fire-current" | "fire-stale" | "finish-current" | "finish-stale" | "stop";
+export interface LanTempPeriodicCleanupPlan {
+    reuseShared: boolean;
+    createShared: boolean;
+    armTimer: boolean;
+    clearTimer: boolean;
+    bumpGeneration: boolean;
+    clearTimerRef: boolean;
+    runCleanup: boolean;
+    logResult: boolean;
+    reschedule: boolean;
+    ignore: boolean;
+}
+export function lanTempPeriodicCleanupLifecyclePlan(phase: LanTempPeriodicCleanupPhase): LanTempPeriodicCleanupPlan {
+    const off: LanTempPeriodicCleanupPlan = {reuseShared: false, createShared: false, armTimer: false, clearTimer: false, bumpGeneration: false, clearTimerRef: false, runCleanup: false, logResult: false, reschedule: false, ignore: false};
+    if (phase === "init-existing") return {...off, reuseShared: true};
+    if (phase === "init-new") return {...off, createShared: true};
+    if (phase === "start") return {...off, armTimer: true};
+    if (phase === "fire-current") return {...off, clearTimerRef: true, runCleanup: true};
+    if (phase === "fire-stale") return {...off, ignore: true};
+    if (phase === "finish-current") return {...off, logResult: true, reschedule: true};
+    if (phase === "finish-stale") return {...off, ignore: true};
+    if (phase === "stop") return {...off, clearTimer: true, bumpGeneration: true};
+    return {...off, ignore: true};
+}
+
+/** 测试用：0.6.1107 临时产物周期清理定时器共享运行时、代次与旧回调门控（8 项）。 */
+export function lanTempPeriodicCleanupLifecycle1107ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanTempPeriodicCleanupLifecyclePlan;
+    const ie = p("init-existing");
+    const inw = p("init-new");
+    const st = p("start");
+    const fc = p("fire-current");
+    const fs = p("fire-stale");
+    const finc = p("finish-current");
+    const fins = p("finish-stale");
+    const sp = p("stop");
+    const unk = p("unknown" as LanTempPeriodicCleanupPhase);
+    const off = (x: LanTempPeriodicCleanupPlan): boolean => !x.reuseShared && !x.createShared && !x.armTimer && !x.clearTimer && !x.bumpGeneration && !x.clearTimerRef && !x.runCleanup && !x.logResult && !x.reschedule && !x.ignore;
+    const checks = [
+        {name: "初始化发现已有有效共享周期清理运行时时直接复用其定时器与代次", pass: ie.reuseShared === true && ie.createShared === false && off({...ie, reuseShared: false})},
+        {name: "初始化无有效共享运行时时创建新的周期清理共享运行时", pass: inw.createShared === true && inw.reuseShared === false && off({...inw, createShared: false})},
+        {name: "停止周期清理取消共享定时器并递增共享代次，使在途清理结果失效", pass: sp.clearTimer === true && sp.bumpGeneration === true && sp.ignore === false && off({...sp, clearTimer: false, bumpGeneration: false})},
+        {name: "启动周期清理按间隔登记新共享定时器", pass: st.armTimer === true && st.ignore === false && off({...st, armTimer: false})},
+        {name: "共享定时器回调仍是当前定时器且当前代次存活时清引用并执行清理", pass: fc.clearTimerRef === true && fc.runCleanup === true && fc.ignore === false && off({...fc, clearTimerRef: false, runCleanup: false})},
+        {name: "已被停止或替换的旧定时器回调直接忽略，不清新定时器也不执行清理", pass: fs.ignore === true && fs.clearTimerRef === false && fs.runCleanup === false && off({...fs, ignore: false})},
+        {name: "清理完成时代次仍存活才记录结果并重新排下一次，代次过期的结果与续排均忽略", pass: finc.logResult === true && finc.reschedule === true && finc.ignore === false && off({...finc, logResult: false, reschedule: false}) && fins.ignore === true && fins.logResult === false && fins.reschedule === false && off({...fins, ignore: false})},
+        {name: "未知阶段全部拒绝且不清理、不续排、不记录结果，仅返回忽略标记", pass: off(unk) === false && unk.ignore === true && !unk.reuseShared && !unk.createShared && !unk.armTimer && !unk.clearTimer && !unk.bumpGeneration && !unk.clearTimerRef && !unk.runCleanup && !unk.logResult && !unk.reschedule},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+interface LanTempPeriodicCleanupRuntimeState {
+    timer: any;
+    generation: number;
+}
+const lanTempPeriodicCleanupFallback: LanTempPeriodicCleanupRuntimeState = {timer: null, generation: 0};
+function lanTempPeriodicCleanupRuntime(): LanTempPeriodicCleanupRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanTempPeriodicCleanupRuntime;
+        const valid = !!(existing && typeof existing === "object" && Number.isFinite(Number(existing.generation)) && "timer" in existing);
+        const init = lanTempPeriodicCleanupLifecyclePlan(valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanTempPeriodicCleanupRuntimeState;
+        if (init.createShared) {
+            const created: LanTempPeriodicCleanupRuntimeState = {timer: null, generation: 0};
+            g.__syfeLanTempPeriodicCleanupRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略全局共享失败 */ }
+    return lanTempPeriodicCleanupFallback;
+}
 
 function lanTempPeriodicTimersApi(): any {
     try {
@@ -18848,11 +18925,13 @@ function lanTempPeriodicClearTimeout(timer: any): void {
 }
 
 function stopLanTempPeriodicCleanup(): void {
-    lanTempPeriodicCleanupGeneration++;
-    if (lanTempPeriodicCleanupTimer) {
-        lanTempPeriodicClearTimeout(lanTempPeriodicCleanupTimer);
-        lanTempPeriodicCleanupTimer = null;
+    const rt = lanTempPeriodicCleanupRuntime();
+    const stopPlan = lanTempPeriodicCleanupLifecyclePlan("stop");
+    if (stopPlan.clearTimer && rt.timer) {
+        lanTempPeriodicClearTimeout(rt.timer);
+        rt.timer = null;
     }
+    if (stopPlan.bumpGeneration) rt.generation++;
 }
 
 function logLanTempCleanupResult(res: {removed: number; scanned?: number; errors?: string[]; truncated?: boolean}, prefix: string): void {
@@ -18871,22 +18950,28 @@ function logLanTempCleanupResult(res: {removed: number; scanned?: number; errors
 
 function startLanTempPeriodicCleanup(plugin: any, intervalMs = LAN_TEMP_PERIODIC_CLEANUP_INTERVAL_MS): void {
     stopLanTempPeriodicCleanup();
-    const gen = lanTempPeriodicCleanupGeneration;
+    const startPlan = lanTempPeriodicCleanupLifecyclePlan("start");
+    if (!startPlan.armTimer) return;
+    const rt = lanTempPeriodicCleanupRuntime();
+    const gen = rt.generation;
     const delay = Number.isFinite(Number(intervalMs)) && Number(intervalMs) > 0 ? Number(intervalMs) : LAN_TEMP_PERIODIC_CLEANUP_INTERVAL_MS;
     const schedule = (waitMs: number): void => {
-        if (gen !== lanTempPeriodicCleanupGeneration) return;
+        if (gen !== rt.generation) return;
         const timer: any = lanTempPeriodicSetTimeout(() => {
-            if (lanTempPeriodicCleanupTimer === timer) lanTempPeriodicCleanupTimer = null;
-            if (gen !== lanTempPeriodicCleanupGeneration) return;
+            const firePlan = lanTempPeriodicCleanupLifecyclePlan(rt.timer === timer && gen === rt.generation ? "fire-current" : "fire-stale");
+            if (firePlan.ignore) return;
+            if (firePlan.clearTimerRef && rt.timer === timer) rt.timer = null;
+            if (!firePlan.runCleanup) return;
             void cleanupStaleLanTempArtifacts(plugin).then(res => {
-                if (gen !== lanTempPeriodicCleanupGeneration) return;
-                logLanTempCleanupResult(res, "定时清理过期临时传送文件");
+                const applyPlan = lanTempPeriodicCleanupLifecyclePlan(gen === rt.generation ? "finish-current" : "finish-stale");
+                if (applyPlan.logResult) logLanTempCleanupResult(res, "定时清理过期临时传送文件");
             }).catch(() => undefined).finally(() => {
-                if (gen === lanTempPeriodicCleanupGeneration) schedule(delay);
+                const finishPlan = lanTempPeriodicCleanupLifecyclePlan(gen === rt.generation ? "finish-current" : "finish-stale");
+                if (finishPlan.reschedule) schedule(delay);
             });
         }, waitMs);
         try { timer.unref?.(); } catch { /* 忽略 */ }
-        lanTempPeriodicCleanupTimer = timer;
+        if (gen === rt.generation) rt.timer = timer;
     };
     schedule(delay);
 }
@@ -42192,6 +42277,7 @@ export async function lanTempPeriodicCleanup0760ForTest(): Promise<Record<string
         return map;
     }
     let root = "";
+    const rtPeriodic = lanTempPeriodicCleanupRuntime();
     const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
     const waitUntil = async (fn: () => boolean, timeoutMs = 2000): Promise<boolean> => {
         const end = Date.now() + timeoutMs;
@@ -42219,14 +42305,14 @@ export async function lanTempPeriodicCleanup0760ForTest(): Promise<Record<string
         const fresh = makeArtifact(".syfe-temp-0760-fresh", false);
         map.hourly_interval_constant = LAN_TEMP_PERIODIC_CLEANUP_INTERVAL_MS === 3600 * 1000;
         startLanTempPeriodicCleanup(plugin, 25);
-        map.periodic_timer_scheduled_unref = !!lanTempPeriodicCleanupTimer
-            && typeof lanTempPeriodicCleanupTimer.unref === "function";
+        map.periodic_timer_scheduled_unref = !!rtPeriodic.timer
+            && typeof rtPeriodic.timer.unref === "function";
         const launched = await waitUntil(() => !fs.existsSync(d1));
         map.periodic_cleanup_removes_stale_artifact = launched;
         map.fresh_artifact_preserved = fs.existsSync(fresh);
-        const rescheduled = await waitUntil(() => !!lanTempPeriodicCleanupTimer);
+        const rescheduled = await waitUntil(() => !!rtPeriodic.timer);
         stopLanTempPeriodicCleanup();
-        map.stop_clears_timer_and_reschedules = rescheduled && lanTempPeriodicCleanupTimer === null;
+        map.stop_clears_timer_and_reschedules = rescheduled && rtPeriodic.timer === null;
         const d2 = makeArtifact(".syfe-temp-0760-b", true);
         await sleep(120);
         map.stop_prevents_further_cleanup = fs.existsSync(d2);

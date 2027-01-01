@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1107",
+        title: "临时产物周期清理定时器共享运行时与旧回调门控",
+        body: [
+            "自审问题：运行期周期清理过期临时产物的小时级定时器与代次都是单 bundle 私有变量；插件热更新或一键局域网更新后新 bundle 重新启动服务会再建一个周期清理定时器，旧 bundle 的定时器仍按小时触发且无法被停止服务或监听关闭取消，两个清理任务可能并发扫描同一临时目录，旧清理完成回调还会继续记录结果与续排",
+            "实现：在 src/api/lan-sync.ts 新增 LanTempPeriodicCleanupPhase、LanTempPeriodicCleanupPlan、lanTempPeriodicCleanupLifecyclePlan 与 lanTempPeriodicCleanupLifecycle1107ForTest；把周期清理定时器与代次提升到全局共享运行时 __syfeLanTempPeriodicCleanupRuntime；停止或重新启动周期清理时取消共享定时器并递增共享代次；定时器回调校验自身仍是当前共享定时器且代次存活才清引用并执行清理，清理完成仅当前代次记录结果并重新排下一次，旧回调与过期完成结果直接忽略；同步修正旧周期清理测试对单 bundle 定时器变量的直接引用并保留原有断言",
+            "行为：同一或热更新后的 bundle 共享同一小时级清理定时器与代次，新 bundle 启动服务时替换旧定时器，停止服务或监听关闭可取消旧 bundle 遗留定时器，在途旧清理结果不再记录也不续排；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanTempPeriodicCleanupLifecycle1107ForTest 与对应 Hook（8 项：复用已有共享运行时、无共享时新建、停止取消定时器并递增代次、启动登记定时器、当前回调清引用并清理、旧回调忽略、完成仅当前代次记录结果并续排与过期结果忽略、未知阶段全部拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1106",
         title: "隧道客户端进度查询定时器共享运行时与旧连接清理门控",
         body: [

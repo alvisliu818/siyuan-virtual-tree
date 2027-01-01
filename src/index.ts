@@ -415,6 +415,7 @@ import {lanRemoteScanPollLifecycle1102ForTest} from "./api/lan-sync";
 import {lanBaselineScopePersistLifecycle1103ForTest} from "./api/lan-sync";
 import {lanCollabVaultSharedLifecycle1104ForTest} from "./api/lan-sync";
 import {lanLocalSendHttpsRuntimeLifecycle1105ForTest} from "./api/lan-sync";
+import {lanTempPeriodicCleanupLifecycle1107ForTest} from "./api/lan-sync";
 import {lanCollabVaultSaveLifecycle1075ForTest} from "./api/lan-sync";
 import {lanBaselineStoreLifecycle1076ForTest} from "./api/lan-sync";
 import {lanBlockIndexStoreLifecycle1077ForTest} from "./api/lan-sync";
@@ -16737,6 +16738,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1106 隧道客户端进度查询定时器共享运行时、旧连接清理与代次归属门控。 */
     async lanAgentProgressQueryLifecycle1106ForTestHook(): Promise<any> {
         const h = lanAgentProgressQueryLifecycle1106ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1107 临时产物周期清理定时器共享运行时、代次与旧回调门控。 */
+    async lanTempPeriodicCleanupLifecycle1107ForTestHook(): Promise<any> {
+        const h = lanTempPeriodicCleanupLifecycle1107ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
