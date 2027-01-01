@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1079",
+        title: "版本清单保存串行队列与脏标记续链",
+        body: [
+            "自审问题：版本清单保存 scheduleVersionStoreSave 的防抖定时器和同步收尾 finalizeVersioning 的显式 flush 各自调用 flushVersionStoreSave，没有共用保存链；flush 在写盘前就清掉 dirty 并直接引用 rt.store，写盘等待期间新增归档只会再排一个定时器，若定时器与收尾 flush 并发写盘，较早快照可能后完成覆盖较新的版本清单，写盘失败还会丢掉脏标记导致本次归档不再重试",
+            "实现：在 src/api/lan-sync.ts 新增 LanVersionStoreSavePhase、LanVersionStoreSavePlan、lanVersionStoreSaveLifecyclePlan 与 lanVersionStoreSaveLifecycle1079ForTest；新增 versionStoreSaveChain，定时保存与显式 flush 全部排入同一串行链，轮到执行时才检查 rt.dirty 并快照 rt.list 更新清单；保存成功继续续链，失败恢复 rt.dirty 以便后续重试，定时保存记录日志不向调用方抛出，显式 flush 保留原始拒绝由调用方日志处理，链侧始终吸收异常不阻断后续写入",
+            "行为：版本归档文件、清单格式、防抖 800ms、收尾 flush 与清理策略保持原样；同一任务的定时保存与收尾保存按入队顺序串行，写盘等待期间新增的归档由后续排队保存写入最新列表，写盘失败不丢脏标记；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanVersionStoreSaveLifecycle1079ForTest 与对应 Hook（8 项：无定时器调度创建防抖定时器、已有定时器复用、定时器触发清句柄、显式 flush 清定时器并等待前序、脏时轮到才快照并清脏、干净跳过与未知阶段全拒绝、保存成功续链、失败恢复脏标记且定时日志/flush 拒绝调用方并续链），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1078",
         title: "块索引提交代次与重置并发门控",
         body: [

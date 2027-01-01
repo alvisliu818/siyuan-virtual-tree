@@ -26123,24 +26123,125 @@ function buildVersioningRuntime(plugin: PluginWithConfig, opts: ThreeWaySyncOpti
     return {plugin, taskId: opts.taskId, localRoot: opts.localRoot, localFs: opts.localFs, preview: !!opts.preview, cfg, store, list, byRel, dirty: false, timer: null, copyRangeMethod: normalizeLanCopyRangeMethod(opts.copyRangeMethod)};
 }
 
+export type LanVersionStoreSavePhase = "schedule-new" | "schedule-existing" | "timer-fire" | "flush-begin" | "execute-dirty" | "execute-clean" | "save-ok" | "save-error-timer" | "save-error-flush";
+
+export interface LanVersionStoreSavePlan {
+    proceed: boolean;
+    createTimer: boolean;
+    reuseTimer: boolean;
+    clearTimer: boolean;
+    waitPrevious: boolean;
+    snapshotNow: boolean;
+    clearDirty: boolean;
+    restoreDirtyOnError: boolean;
+    logTimerError: boolean;
+    rejectCaller: boolean;
+    keepQueueAlive: boolean;
+}
+
+/** 0.6.1079：版本清单保存门控。定时保存与显式 flush 共用单条串行链，轮到执行时才检查脏标记并快照当前版本列表；失败恢复脏标记且不阻断后续写入。 */
+export function lanVersionStoreSaveLifecyclePlan(dirty: boolean, isFlush: boolean, phase: LanVersionStoreSavePhase): LanVersionStoreSavePlan {
+    const off: LanVersionStoreSavePlan = {proceed: false, createTimer: false, reuseTimer: false, clearTimer: false, waitPrevious: false, snapshotNow: false, clearDirty: false, restoreDirtyOnError: false, logTimerError: false, rejectCaller: false, keepQueueAlive: false};
+    const known: LanVersionStoreSavePhase[] = ["schedule-new", "schedule-existing", "timer-fire", "flush-begin", "execute-dirty", "execute-clean", "save-ok", "save-error-timer", "save-error-flush"];
+    if (!known.includes(phase)) return off;
+    if (phase === "schedule-new") return {...off, proceed: true, createTimer: true};
+    if (phase === "schedule-existing") return {...off, proceed: true, reuseTimer: true};
+    if (phase === "timer-fire") return {...off, proceed: true, clearTimer: true};
+    if (phase === "flush-begin") return {...off, proceed: true, clearTimer: true, waitPrevious: true};
+    if (phase === "execute-dirty") return dirty === true ? {...off, proceed: true, snapshotNow: true, clearDirty: true} : off;
+    if (phase === "execute-clean") return dirty === true ? off : {...off, proceed: true};
+    if (phase === "save-ok") return {...off, proceed: true, keepQueueAlive: true};
+    if (phase === "save-error-timer") return {...off, proceed: true, restoreDirtyOnError: true, logTimerError: true, keepQueueAlive: true};
+    return isFlush === true
+        ? {...off, proceed: true, restoreDirtyOnError: true, rejectCaller: true, keepQueueAlive: true}
+        : {...off, proceed: true, restoreDirtyOnError: true, logTimerError: true, keepQueueAlive: true};
+}
+
+/** 测试用：0.6.1079 版本清单保存串行与异常续链门控（8 项）。 */
+export function lanVersionStoreSaveLifecycle1079ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanVersionStoreSaveLifecyclePlan;
+    const fresh = p(true, false, "schedule-new");
+    const existing = p(true, false, "schedule-existing");
+    const fired = p(true, false, "timer-fire");
+    const begin = p(true, true, "flush-begin");
+    const dirty = p(true, true, "execute-dirty");
+    const clean = p(false, true, "execute-clean");
+    const cleanWithDirtyInput = p(true, true, "execute-clean");
+    const ok = p(false, true, "save-ok");
+    const errTimer = p(false, false, "save-error-timer");
+    const errFlush = p(false, true, "save-error-flush");
+    const errTimerFlushFlag = p(false, true, "save-error-timer");
+    const unk = p(true, true, "unknown" as LanVersionStoreSavePhase);
+    const off = (x: LanVersionStoreSavePlan): boolean => !x.proceed && !x.createTimer && !x.reuseTimer && !x.clearTimer && !x.waitPrevious && !x.snapshotNow && !x.clearDirty && !x.restoreDirtyOnError && !x.logTimerError && !x.rejectCaller && !x.keepQueueAlive;
+    const checks = [
+        {name: "版本清单无定时器时调度脏保存创建防抖定时器", pass: fresh.proceed === true && fresh.createTimer === true && fresh.reuseTimer === false && fresh.snapshotNow === false},
+        {name: "版本清单已有定时器时调度脏保存复用现有定时器不重复创建", pass: existing.proceed === true && existing.reuseTimer === true && existing.createTimer === false},
+        {name: "版本清单定时器触发清除句柄并进入串行保存", pass: fired.proceed === true && fired.clearTimer === true && fired.createTimer === false},
+        {name: "版本清单显式 flush 清除定时器并等待前序保存", pass: begin.proceed === true && begin.clearTimer === true && begin.waitPrevious === true && begin.snapshotNow === false},
+        {name: "版本清单轮到执行且为脏时快照当前列表并清除脏标记", pass: dirty.proceed === true && dirty.snapshotNow === true && dirty.clearDirty === true && dirty.waitPrevious === false},
+        {name: "版本清单轮到时已干净则跳过保存，已脏却走干净阶段也拒绝，未知阶段全部拒绝", pass: clean.proceed === true && clean.snapshotNow === false && off(cleanWithDirtyInput) && off(unk)},
+        {name: "版本清单保存成功后写队列继续存活", pass: ok.proceed === true && ok.keepQueueAlive === true && ok.logTimerError === false && ok.rejectCaller === false},
+        {name: "版本清单保存失败恢复脏标记并续链：定时保存记录日志不向调用方拒绝，显式 flush 拒绝调用方且不重复日志", pass: errTimer.restoreDirtyOnError === true && errTimer.logTimerError === true && errTimer.rejectCaller === false && errTimer.keepQueueAlive === true && errFlush.restoreDirtyOnError === true && errFlush.rejectCaller === true && errFlush.logTimerError === false && errFlush.keepQueueAlive === true && errTimerFlushFlag.rejectCaller === false},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+let versionStoreSaveChain: Promise<void> = Promise.resolve();
+
 function scheduleVersionStoreSave(rt: LanVersioningRuntime): void {
     rt.dirty = true;
-    if (rt.timer) return;
+    const sched = lanVersionStoreSaveLifecyclePlan(rt.dirty, false, rt.timer ? "schedule-existing" : "schedule-new");
+    if (sched.reuseTimer) return;
+    if (!sched.createTimer) return;
     rt.timer = setTimeout(() => {
-        rt.timer = null;
-        void flushVersionStoreSave(rt).catch(e => detailLog(rt.taskId, "warn", "versions-save", `保存版本清单失败: ${(e as Error)?.message || e}`));
+        const fired = lanVersionStoreSaveLifecyclePlan(rt.dirty, false, "timer-fire");
+        if (!fired.proceed) return;
+        if (fired.clearTimer && rt.timer) {
+            clearTimeout(rt.timer);
+            rt.timer = null;
+        }
+        void flushVersionStoreSave(rt, false).catch(() => { /* 定时保存失败已由写队列记录日志并恢复脏标记 */ });
     }, 800);
 }
 
-async function flushVersionStoreSave(rt: LanVersioningRuntime): Promise<void> {
-    if (rt.timer) {
+async function flushVersionStoreSave(rt: LanVersioningRuntime, isFlush = true): Promise<void> {
+    const begin = lanVersionStoreSaveLifecyclePlan(rt.dirty, isFlush, "flush-begin");
+    if (!begin.proceed) return;
+    if (begin.clearTimer && rt.timer) {
         clearTimeout(rt.timer);
         rt.timer = null;
     }
-    if (!rt.dirty) return;
-    rt.dirty = false;
-    rt.store[rt.taskId] = rt.list.slice();
-    await saveLocalStateJson(LAN_VERSIONS_KEY, rt.store);
+    if (!begin.waitPrevious) return;
+    const task = async (): Promise<void> => {
+        const ex = lanVersionStoreSaveLifecyclePlan(rt.dirty, isFlush, rt.dirty ? "execute-dirty" : "execute-clean");
+        if (!ex.proceed) return;
+        if (!ex.snapshotNow) return;
+        if (ex.clearDirty) rt.dirty = false;
+        rt.store[rt.taskId] = rt.list.slice();
+        if (!rt.list.length) delete rt.store[rt.taskId];
+        try {
+            await saveLocalStateJson(LAN_VERSIONS_KEY, rt.store);
+            const saved = lanVersionStoreSaveLifecyclePlan(rt.dirty, isFlush, "save-ok");
+            if (!saved.proceed || !saved.keepQueueAlive) throw new Error("版本清单写队列未续链");
+        } catch (e) {
+            const failed = lanVersionStoreSaveLifecyclePlan(rt.dirty, isFlush, isFlush ? "save-error-flush" : "save-error-timer");
+            if (failed.restoreDirtyOnError) rt.dirty = true;
+            throw e;
+        }
+    };
+    const run = versionStoreSaveChain.then(task, task);
+    versionStoreSaveChain = run.then(
+        () => {
+            const done = lanVersionStoreSaveLifecyclePlan(rt.dirty, isFlush, "save-ok");
+            if (!done.keepQueueAlive) throw new Error("版本清单写队列未续链");
+        },
+        (e) => {
+            const failed = lanVersionStoreSaveLifecyclePlan(rt.dirty, isFlush, isFlush ? "save-error-flush" : "save-error-timer");
+            if (failed.logTimerError) detailLog(rt.taskId, "warn", "versions-save", `保存版本清单失败: ${(e as Error)?.message || e}`);
+            if (!failed.keepQueueAlive) throw e;
+        },
+    );
+    await run;
 }
 
 /** 0.6.616：版本总大小上限最大可保存到 JS 安全整数可表示字节数对应的 MiB（参考 Syncthing Android Long.MAX_VALUE 边界）。 */

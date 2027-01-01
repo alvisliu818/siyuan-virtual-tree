@@ -413,6 +413,7 @@ import {lanCollabVaultSaveLifecycle1075ForTest} from "./api/lan-sync";
 import {lanBaselineStoreLifecycle1076ForTest} from "./api/lan-sync";
 import {lanBlockIndexStoreLifecycle1077ForTest} from "./api/lan-sync";
 import {lanBlockIndexCommitLifecycle1078ForTest} from "./api/lan-sync";
+import {lanVersionStoreSaveLifecycle1079ForTest} from "./api/lan-sync";
 import {lanSyncBlockPulling0831ForTest} from "./api/lan-sync";
 import {lanSyncBlockPullingRename0832ForTest} from "./api/lan-sync";
 import {lanSyncDeferredLocalDelete0833ForTest} from "./api/lan-sync";
@@ -16441,6 +16442,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1078 块索引提交代次与重置门控。 */
     async lanBlockIndexCommitLifecycle1078ForTestHook(): Promise<any> {
         const h = lanBlockIndexCommitLifecycle1078ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1079 版本清单保存串行与异常续链门控。 */
+    async lanVersionStoreSaveLifecycle1079ForTestHook(): Promise<any> {
+        const h = lanVersionStoreSaveLifecycle1079ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
