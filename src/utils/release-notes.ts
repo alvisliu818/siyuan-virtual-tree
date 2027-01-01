@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1069",
+        title: "删除墓碑异步加载单飞与清空代次门控",
+        body: [
+            "自审问题：删除墓碑缓存首次读取 local-state 时没有单飞控制，多个 add/get/clear 并发调用会各自 await 后构造独立存储并互相覆盖，后完成者丢失先完成者的墓碑修改；清空墓碑时也未作废在途磁盘加载，旧加载返回后会把旧墓碑重新写回缓存",
+            "实现：新增 lanTombstoneAsyncPlan 与 lanTombstoneAsyncLifecycle1069ForTest，以及 loadPromise 与 storeEpoch；load 首次并发调用复用同一 Promise，磁盘结果只在存储代次未变且缓存尚未建立时提交，加载 finally 仅在仍持有 loadPromise 所有权时清空引用；clearLanTombstones 立即递增存储代次、取消已排队的防抖保存定时器并重置缓存，随后仅在代次仍匹配时通过保存链写入空墓碑存储",
+            "行为：正常加载、增删查列表、单次防抖保存与清空流程保持原样；并发首次加载共享同一存储不再丢墓碑，清空后在途加载不会复活旧墓碑，旧清空不会覆盖后续新清空；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanTombstoneAsyncLifecycle1069ForTest 与对应 Hook（8 项：已有缓存直接复用、在途加载并发加入、无缓存读盘、加载提交代次与缓存门控、加载 finally 所有权清空、清空开始作废代次清定时器重置缓存、清空写入代次门控、未知阶段全部拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1068",
         title: "详细日志页签异步重载请求代次与在途加载所有权门控",
         body: [

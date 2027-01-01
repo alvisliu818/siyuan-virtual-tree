@@ -33,9 +33,73 @@ interface TombstoneStore {
 }
 
 let cache: TombstoneStore | null = null;
+let loadPromise: Promise<TombstoneStore> | null = null;
+let storeEpoch = 0;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let savePlugin: Plugin | null = null;
 let saveChain: Promise<void> = Promise.resolve();
+
+/** 0.6.1069：删除墓碑异步加载单飞与清空代次门控。首次加载并发调用复用同一 Promise，避免各自构造独立存储导致后写覆盖先写；清空墓碑时递增存储代次、取消防抖保存定时器并立即重置缓存，在途磁盘加载返回后若代次已变或缓存已被建立则不得覆盖当前缓存；加载 finally 仅在仍持有 loadPromise 所有权时清空。 */
+export type LanTombstoneAsyncPhase = "load-begin" | "load-commit" | "load-finish" | "clear-begin" | "clear-write";
+export interface LanTombstoneAsyncPlan {
+    proceed: boolean;
+    useCache: boolean;
+    joinPending: boolean;
+    readDisk: boolean;
+    commitCache: boolean;
+    clearPendingOwner: boolean;
+    invalidateLoad: boolean;
+    clearTimer: boolean;
+    resetCache: boolean;
+    writeEmpty: boolean;
+}
+export function lanTombstoneAsyncPlan(cached: boolean, loading: boolean, current: boolean, phase: LanTombstoneAsyncPhase): LanTombstoneAsyncPlan {
+    const off: LanTombstoneAsyncPlan = {proceed: false, useCache: false, joinPending: false, readDisk: false, commitCache: false, clearPendingOwner: false, invalidateLoad: false, clearTimer: false, resetCache: false, writeEmpty: false};
+    const known: LanTombstoneAsyncPhase[] = ["load-begin", "load-commit", "load-finish", "clear-begin", "clear-write"];
+    if (!known.includes(phase)) return off;
+    if (phase === "load-begin") {
+        if (cached === true) return {proceed: false, useCache: true, joinPending: false, readDisk: false, commitCache: false, clearPendingOwner: false, invalidateLoad: false, clearTimer: false, resetCache: false, writeEmpty: false};
+        if (loading === true) return {proceed: false, useCache: false, joinPending: true, readDisk: false, commitCache: false, clearPendingOwner: false, invalidateLoad: false, clearTimer: false, resetCache: false, writeEmpty: false};
+        return {proceed: true, useCache: false, joinPending: false, readDisk: true, commitCache: false, clearPendingOwner: false, invalidateLoad: false, clearTimer: false, resetCache: false, writeEmpty: false};
+    }
+    if (phase === "load-commit") {
+        return current === true ? {proceed: true, useCache: false, joinPending: false, readDisk: false, commitCache: true, clearPendingOwner: false, invalidateLoad: false, clearTimer: false, resetCache: false, writeEmpty: false} : off;
+    }
+    if (phase === "load-finish") {
+        return current === true ? {proceed: true, useCache: false, joinPending: false, readDisk: false, commitCache: false, clearPendingOwner: true, invalidateLoad: false, clearTimer: false, resetCache: false, writeEmpty: false} : off;
+    }
+    if (phase === "clear-begin") {
+        return {proceed: true, useCache: false, joinPending: false, readDisk: false, commitCache: false, clearPendingOwner: false, invalidateLoad: true, clearTimer: true, resetCache: true, writeEmpty: false};
+    }
+    return current === true ? {proceed: true, useCache: false, joinPending: false, readDisk: false, commitCache: false, clearPendingOwner: false, invalidateLoad: false, clearTimer: false, resetCache: false, writeEmpty: true} : off;
+}
+
+/** 测试用：0.6.1069 删除墓碑异步加载单飞与清空代次门控（8 项）。 */
+export function lanTombstoneAsyncLifecycle1069ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const hit = lanTombstoneAsyncPlan(true, false, false, "load-begin");
+    const join = lanTombstoneAsyncPlan(false, true, false, "load-begin");
+    const fresh = lanTombstoneAsyncPlan(false, false, false, "load-begin");
+    const commit = lanTombstoneAsyncPlan(false, false, true, "load-commit");
+    const stale = lanTombstoneAsyncPlan(false, false, false, "load-commit");
+    const finOwn = lanTombstoneAsyncPlan(false, false, true, "load-finish");
+    const finOld = lanTombstoneAsyncPlan(false, false, false, "load-finish");
+    const clearBegin = lanTombstoneAsyncPlan(true, true, false, "clear-begin");
+    const clearWrite = lanTombstoneAsyncPlan(false, false, true, "clear-write");
+    const clearStale = lanTombstoneAsyncPlan(false, false, false, "clear-write");
+    const unknown = lanTombstoneAsyncPlan(false, false, true, "unknown" as LanTombstoneAsyncPhase);
+    const off = (p: LanTombstoneAsyncPlan): boolean => !p.proceed && !p.useCache && !p.joinPending && !p.readDisk && !p.commitCache && !p.clearPendingOwner && !p.invalidateLoad && !p.clearTimer && !p.resetCache && !p.writeEmpty;
+    const checks = [
+        {name: "已有墓碑缓存时直接复用不再读盘也不发起新加载", pass: hit.useCache === true && hit.readDisk === false && hit.proceed === false && hit.joinPending === false},
+        {name: "首次加载在途时并发调用加入同一加载 Promise 不重复读盘", pass: join.joinPending === true && join.readDisk === false && join.proceed === false && join.useCache === false},
+        {name: "无缓存且无在途加载时允许读取磁盘建立墓碑存储", pass: fresh.proceed === true && fresh.readDisk === true && fresh.useCache === false && fresh.joinPending === false},
+        {name: "磁盘加载返回仅当前存储代次且缓存未建立时允许写入缓存，清空后旧加载不得覆盖", pass: commit.proceed === true && commit.commitCache === true && off(stale)},
+        {name: "加载 finally 仅仍持有当前加载 Promise 所有权时清空在途引用，旧任务不得清新加载", pass: finOwn.proceed === true && finOwn.clearPendingOwner === true && off(finOld)},
+        {name: "清空墓碑开始立即递增存储代次、取消防抖定时器并重置缓存", pass: clearBegin.proceed === true && clearBegin.invalidateLoad === true && clearBegin.clearTimer === true && clearBegin.resetCache === true && clearBegin.writeEmpty === false},
+        {name: "清空墓碑写入仅当前存储代次允许写空存储，后续代次清空接管时旧清空静默", pass: clearWrite.proceed === true && clearWrite.writeEmpty === true && off(clearStale)},
+        {name: "未知墓碑异步阶段一律拒绝且不读盘、不加入、不提交、不作废、不重置、不写空", pass: off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
 
 function emptyStore(): TombstoneStore {
     return {version: STORE_VERSION, tasks: {}};
@@ -102,30 +166,43 @@ function prune(store: TombstoneStore, now = Date.now(), ttlMs = LAN_TOMBSTONE_DE
 }
 
 async function load(plugin: Plugin): Promise<TombstoneStore> {
-    if (cache) return cache;
-    try {
-        const raw = await loadLocalStateTextMigrated(plugin, LAN_TOMBSTONES_STORE);
-        const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-        if (!parsed || Number(parsed.version) !== STORE_VERSION || !parsed.tasks || typeof parsed.tasks !== "object") {
-            cache = emptyStore();
-            return cache;
-        }
-        cache = emptyStore();
-        for (const [taskId, paths] of Object.entries(parsed.tasks as Record<string, any>)) {
-            if (!taskId || !paths || typeof paths !== "object") continue;
-            const out: Record<string, StoredTombstone> = {};
-            for (const [rel, entry] of Object.entries(paths as Record<string, any>)) {
-                const deletedAt = Number(entry?.deletedAt ?? entry);
-                if (!rel || !Number.isFinite(deletedAt)) continue;
-                out[rel] = {deletedAt, ...(entry?.by ? {by: String(entry.by)} : {})};
+    const begin = lanTombstoneAsyncPlan(!!cache, !!loadPromise, true, "load-begin");
+    if (begin.useCache && cache) return cache;
+    if (begin.joinPending && loadPromise) return loadPromise;
+    if (!begin.proceed) return cache || emptyStore();
+    const epoch = storeEpoch;
+    const task = (async (): Promise<TombstoneStore> => {
+        let next = emptyStore();
+        try {
+            const raw = await loadLocalStateTextMigrated(plugin, LAN_TOMBSTONES_STORE);
+            const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+            if (parsed && Number(parsed.version) === STORE_VERSION && parsed.tasks && typeof parsed.tasks === "object") {
+                for (const [taskId, paths] of Object.entries(parsed.tasks as Record<string, any>)) {
+                    if (!taskId || !paths || typeof paths !== "object") continue;
+                    const out: Record<string, StoredTombstone> = {};
+                    for (const [rel, entry] of Object.entries(paths as Record<string, any>)) {
+                        const deletedAt = Number(entry?.deletedAt ?? entry);
+                        if (!rel || !Number.isFinite(deletedAt)) continue;
+                        out[rel] = {deletedAt, ...(entry?.by ? {by: String(entry.by)} : {})};
+                    }
+                    if (Object.keys(out).length) next.tasks[taskId] = out;
+                }
+                prune(next, Date.now(), lanTombstoneRetentionMs(plugin));
             }
-            if (Object.keys(out).length) cache.tasks[taskId] = out;
+        } catch {
+            next = emptyStore();
         }
-        prune(cache, Date.now(), lanTombstoneRetentionMs(plugin));
+        if (!lanTombstoneAsyncPlan(!!cache, !!loadPromise, epoch === storeEpoch && !cache, "load-commit").commitCache) {
+            return cache || emptyStore();
+        }
+        cache = next;
         return cache;
-    } catch {
-        cache = emptyStore();
-        return cache;
+    })();
+    loadPromise = task;
+    try {
+        return await task;
+    } finally {
+        if (lanTombstoneAsyncPlan(!!cache, !!loadPromise, loadPromise === task, "load-finish").clearPendingOwner) loadPromise = null;
     }
 }
 
@@ -214,12 +291,23 @@ export async function listLanTombstones(plugin: Plugin, taskId?: string): Promis
 }
 
 export async function clearLanTombstones(plugin: Plugin): Promise<void> {
-    if (saveTimer) {
+    const begin = lanTombstoneAsyncPlan(!!cache, !!loadPromise, true, "clear-begin");
+    const epoch = begin.invalidateLoad ? ++storeEpoch : storeEpoch;
+    if (begin.clearTimer && saveTimer) {
         clearTimeout(saveTimer);
         saveTimer = null;
     }
-    await saveChain;
-    cache = emptyStore();
+    if (begin.resetCache) cache = emptyStore();
     savePlugin = plugin;
-    await saveLocalStateJson(LAN_TOMBSTONES_STORE, JSON.stringify(cache));
+    await saveChain;
+    if (!lanTombstoneAsyncPlan(!!cache, !!loadPromise, epoch === storeEpoch, "clear-write").writeEmpty) return;
+    cache = emptyStore();
+    saveChain = saveChain.then(async () => {
+        try {
+            await saveLocalStateJson(LAN_TOMBSTONES_STORE, JSON.stringify(emptyStore()));
+        } catch (e) {
+            console.warn("[siyuan-file-editor] 保存删除墓碑失败:", e);
+        }
+    });
+    await saveChain;
 }
