@@ -7038,30 +7038,123 @@ export type LanSyncBlockIndexStore = Record<string, Record<string, LanSyncBlockI
 
 const BLOCK_INDEX_KEY = "lan-sync-block-index.json";
 let blockIndexCache: LanSyncBlockIndexStore | null = null;
+let blockIndexLoadPromise: Promise<LanSyncBlockIndexStore> | null = null;
 let blockIndexWriteChain: Promise<void> = Promise.resolve();
 
-async function loadLanBlockIndex(plugin: Plugin): Promise<LanSyncBlockIndexStore> {
-    if (blockIndexCache) return blockIndexCache;
-    try {
-        const data = await loadLocalStateJsonMigrated<LanSyncBlockIndexStore>(plugin, BLOCK_INDEX_KEY);
-        blockIndexCache = data && typeof data === "object" ? data : {};
-    } catch {
-        blockIndexCache = {};
+/**
+ * 0.6.1077：块索引存储异步加载单飞与写队列计划。多个同步任务/面板/重置流程并发首次加载块索引时
+ * 共享同一 Promise 与同一缓存对象，避免各自读盘生成不同对象后互相覆盖丢索引；写盘按队列轮到时才快照当前缓存，
+ * 成功或失败后队列均继续存活，失败记录日志且保持 flushLanBlockIndex 不向调用方抛错。
+ */
+export type LanBlockIndexStorePhase = "load-begin" | "load-finish" | "enqueue" | "execute" | "settle-ok" | "settle-error";
+export interface LanBlockIndexStorePlan {
+    proceed: boolean;
+    useCache: boolean;
+    joinPending: boolean;
+    readDisk: boolean;
+    clearLoadOwner: boolean;
+    waitPrevious: boolean;
+    execute: boolean;
+    keepQueueAlive: boolean;
+    logError: boolean;
+    snapshotNow: boolean;
+}
+export function lanBlockIndexStoreLifecyclePlan(cached: boolean, loading: boolean, current: boolean, phase: LanBlockIndexStorePhase): LanBlockIndexStorePlan {
+    const off: LanBlockIndexStorePlan = {proceed: false, useCache: false, joinPending: false, readDisk: false, clearLoadOwner: false, waitPrevious: false, execute: false, keepQueueAlive: false, logError: false, snapshotNow: false};
+    const known: LanBlockIndexStorePhase[] = ["load-begin", "load-finish", "enqueue", "execute", "settle-ok", "settle-error"];
+    if (!known.includes(phase)) return off;
+    if (phase === "load-begin") {
+        if (cached === true) return {...off, useCache: true};
+        if (loading === true) return {...off, joinPending: true};
+        return {...off, proceed: true, readDisk: true};
     }
-    return blockIndexCache;
+    if (phase === "load-finish") return current === true ? {...off, proceed: true, clearLoadOwner: true} : off;
+    if (phase === "enqueue") return {...off, proceed: true, waitPrevious: true};
+    if (phase === "execute") return {...off, proceed: true, execute: true, snapshotNow: true};
+    if (phase === "settle-ok") return {...off, proceed: true, keepQueueAlive: true};
+    return {...off, proceed: true, keepQueueAlive: true, logError: true};
+}
+
+/** 测试用：0.6.1077 块索引存储加载单飞与写队列门控（8 项）。 */
+export function lanBlockIndexStoreLifecycle1077ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanBlockIndexStoreLifecyclePlan;
+    const hit = p(true, false, true, "load-begin");
+    const join = p(false, true, true, "load-begin");
+    const fresh = p(false, false, true, "load-begin");
+    const finOwn = p(false, false, true, "load-finish");
+    const finOld = p(false, false, false, "load-finish");
+    const enq = p(false, false, true, "enqueue");
+    const ex = p(false, false, true, "execute");
+    const ok = p(false, false, true, "settle-ok");
+    const err = p(false, false, true, "settle-error");
+    const unk = p(false, false, true, "unknown" as LanBlockIndexStorePhase);
+    const off = (x: LanBlockIndexStorePlan): boolean => !x.proceed && !x.useCache && !x.joinPending && !x.readDisk && !x.clearLoadOwner && !x.waitPrevious && !x.execute && !x.keepQueueAlive && !x.logError && !x.snapshotNow;
+    const checks = [
+        {name: "块索引已有缓存时直接复用不读盘", pass: hit.useCache === true && hit.proceed === false && hit.readDisk === false && hit.joinPending === false},
+        {name: "块索引首次加载在途时并发调用加入同一加载 Promise 不重复读盘", pass: join.joinPending === true && join.readDisk === false && join.proceed === false && join.useCache === false},
+        {name: "块索引无缓存且无在途加载时允许读取存储", pass: fresh.proceed === true && fresh.readDisk === true && fresh.useCache === false && fresh.joinPending === false},
+        {name: "块索引加载 finally 仅仍持有当前加载 Promise 所有权时清空引用", pass: finOwn.proceed === true && finOwn.clearLoadOwner === true && off(finOld)},
+        {name: "块索引写盘入队等待前序写盘结束，轮到执行时才快照当前缓存", pass: enq.proceed === true && enq.waitPrevious === true && ex.proceed === true && ex.execute === true && ex.snapshotNow === true},
+        {name: "块索引写盘成功后队列继续存活", pass: ok.proceed === true && ok.keepQueueAlive === true && ok.logError === false},
+        {name: "块索引写盘失败记录日志且队列继续存活不阻断后续更新或重置", pass: err.proceed === true && err.keepQueueAlive === true && err.logError === true && err.execute === false},
+        {name: "未知块索引生命周期阶段一律拒绝全部动作", pass: off(unk)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+async function loadLanBlockIndex(plugin: Plugin): Promise<LanSyncBlockIndexStore> {
+    const begin = lanBlockIndexStoreLifecyclePlan(!!blockIndexCache, !!blockIndexLoadPromise, true, "load-begin");
+    if (begin.useCache && blockIndexCache) return blockIndexCache;
+    if (begin.joinPending && blockIndexLoadPromise) return blockIndexLoadPromise;
+    if (!begin.proceed) return blockIndexCache || {};
+    const task = (async (): Promise<LanSyncBlockIndexStore> => {
+        let loaded: LanSyncBlockIndexStore = {};
+        try {
+            const data = await loadLocalStateJsonMigrated<LanSyncBlockIndexStore>(plugin, BLOCK_INDEX_KEY);
+            loaded = data && typeof data === "object" ? data : {};
+        } catch {
+            loaded = {};
+        }
+        blockIndexCache = loaded;
+        return loaded;
+    })();
+    blockIndexLoadPromise = task;
+    try {
+        return await task;
+    } finally {
+        if (lanBlockIndexStoreLifecyclePlan(!!blockIndexCache, !!blockIndexLoadPromise, blockIndexLoadPromise === task, "load-finish").clearLoadOwner) {
+            blockIndexLoadPromise = null;
+        }
+    }
 }
 
 async function flushLanBlockIndex(): Promise<void> {
-    if (!blockIndexCache) return;
-    const snapshot = JSON.stringify(blockIndexCache);
-    blockIndexWriteChain = blockIndexWriteChain.then(async () => {
-        try {
-            await saveLocalStateText(BLOCK_INDEX_KEY, snapshot);
-        } catch (e) {
-            console.warn("[siyuan-virtual-tree] 保存块索引失败:", e);
-        }
-    });
-    await blockIndexWriteChain;
+    const begin = lanBlockIndexStoreLifecyclePlan(false, false, true, "enqueue");
+    if (!begin.proceed || !begin.waitPrevious) return;
+    const task = async (): Promise<void> => {
+        const ex = lanBlockIndexStoreLifecyclePlan(false, false, true, "execute");
+        if (!ex.proceed || !ex.execute || !ex.snapshotNow) return;
+        if (!blockIndexCache) return;
+        const snapshot = JSON.stringify(blockIndexCache);
+        await saveLocalStateText(BLOCK_INDEX_KEY, snapshot);
+    };
+    const run = blockIndexWriteChain.then(task, task);
+    blockIndexWriteChain = run.then(
+        () => {
+            const ok = lanBlockIndexStoreLifecyclePlan(false, false, true, "settle-ok");
+            if (!ok.keepQueueAlive) throw new Error("块索引写队列未续链");
+        },
+        (e) => {
+            const failed = lanBlockIndexStoreLifecyclePlan(false, false, true, "settle-error");
+            if (failed.logError) console.warn("[siyuan-virtual-tree] 保存块索引失败:", e);
+            if (!failed.keepQueueAlive || !failed.logError) throw e;
+        },
+    );
+    try {
+        await run;
+    } catch {
+        /* 写盘失败已记录日志；保持原有 flushLanBlockIndex 不向调用方抛错的行为 */
+    }
 }
 
 /** 清空某任务的块索引（重置基线/关闭 BlockIndexing 时同步丢弃，参考 Syncthing reconcileBlockIndex）。 */

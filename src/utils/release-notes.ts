@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1077",
+        title: "块索引存储加载单飞与写队列门控",
+        body: [
+            "自审问题：块索引存储 loadLanBlockIndex 首次加载没有单飞，多个同步任务、文件索引/重置基线流程并发首次读取时会各自读盘生成不同缓存对象，后完成者覆盖先加载对象，先拿到旧对象的任务更新块索引后 flush 写的是另一份对象导致索引丢失；flushLanBlockIndex 在调用时立即序列化快照再排队，较早调用但尚未轮到的快照不会包含队列等待期间的最新块索引",
+            "实现：在 src/api/lan-sync.ts 新增 LanBlockIndexStorePhase、LanBlockIndexStorePlan、lanBlockIndexStoreLifecyclePlan 与 lanBlockIndexStoreLifecycle1077ForTest；loadLanBlockIndex 按加载单飞逻辑复用缓存、加入在途 Promise 或首次读盘，finally 仅在仍持有当前加载 Promise 所有权时清空引用；flushLanBlockIndex 改为队列轮到时才序列化当前块索引缓存并写盘，成功或失败均续链，失败记录日志并保持原函数不向调用方抛错",
+            "行为：块索引格式、任务索引更新/清理/种子接口、块复用查询与重置基线流程保持原样；并发加载共享同一缓存对象，写盘始终使用轮到执行时的最新块索引；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanBlockIndexStoreLifecycle1077ForTest 与对应 Hook（8 项：已有缓存复用、在途加载并发加入、无缓存读盘、加载 finally 所有权清空引用、写盘入队等待前序且轮到时快照、成功续链、失败记录日志且续链、未知阶段全部拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1076",
         title: "同步基线范围存储加载单飞与写队列门控",
         body: [
