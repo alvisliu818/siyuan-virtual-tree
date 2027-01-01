@@ -26991,6 +26991,91 @@ async function readVersionCleanupStore(plugin: PluginWithConfig): Promise<Record
     }
 }
 
+export type LanVersionCleanupStorePhase = "mutation-enqueue" | "mutation-load" | "mutation-apply" | "mutation-save" | "mutation-settle-ok" | "mutation-settle-error";
+
+export interface LanVersionCleanupStorePlan {
+    proceed: boolean;
+    waitPrevious: boolean;
+    loadLatest: boolean;
+    applyChange: boolean;
+    save: boolean;
+    skipClean: boolean;
+    keepQueueAlive: boolean;
+    absorbError: boolean;
+}
+
+/** 0.6.1084：版本清理时间戳存储串行变更门控。同步收尾的间隔清理、空闲清理与每 N 次启动清理并发写入 lan-sync-version-cleanup.json 时排入同一队列，轮到执行时重读最新存储再只更新本任务时间戳，避免旧整库快照覆盖其他任务的清理时间戳。 */
+export function lanVersionCleanupStoreLifecyclePlan(dirty: boolean, phase: LanVersionCleanupStorePhase): LanVersionCleanupStorePlan {
+    const off: LanVersionCleanupStorePlan = {proceed: false, waitPrevious: false, loadLatest: false, applyChange: false, save: false, skipClean: false, keepQueueAlive: false, absorbError: false};
+    const known: LanVersionCleanupStorePhase[] = ["mutation-enqueue", "mutation-load", "mutation-apply", "mutation-save", "mutation-settle-ok", "mutation-settle-error"];
+    if (!known.includes(phase)) return off;
+    if (phase === "mutation-enqueue") return {...off, proceed: true, waitPrevious: true};
+    if (phase === "mutation-load") return {...off, proceed: true, loadLatest: true};
+    if (phase === "mutation-apply") return {...off, proceed: true, applyChange: true};
+    if (phase === "mutation-save") return dirty === true ? {...off, proceed: true, save: true} : {...off, proceed: true, skipClean: true};
+    if (phase === "mutation-settle-ok") return {...off, proceed: true, keepQueueAlive: true};
+    return {...off, proceed: true, absorbError: true, keepQueueAlive: true};
+}
+
+/** 测试用：0.6.1084 版本清理时间戳存储串行变更门控（8 项）。 */
+export function lanVersionCleanupStoreLifecycle1084ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanVersionCleanupStoreLifecyclePlan;
+    const enq = p(false, "mutation-enqueue");
+    const load = p(false, "mutation-load");
+    const apply = p(false, "mutation-apply");
+    const save = p(true, "mutation-save");
+    const clean = p(false, "mutation-save");
+    const ok = p(false, "mutation-settle-ok");
+    const err = p(false, "mutation-settle-error");
+    const unk = p(true, "unknown" as LanVersionCleanupStorePhase);
+    const off = (x: LanVersionCleanupStorePlan): boolean => !x.proceed && !x.waitPrevious && !x.loadLatest && !x.applyChange && !x.save && !x.skipClean && !x.keepQueueAlive && !x.absorbError;
+    const checks = [
+        {name: "版本清理时间戳存储变更排入串行链并等待前序写入", pass: enq.proceed === true && enq.waitPrevious === true && enq.loadLatest === false},
+        {name: "版本清理时间戳存储变更轮到执行时重读最新磁盘存储", pass: load.proceed === true && load.loadLatest === true && load.applyChange === false},
+        {name: "版本清理时间戳存储重读后写入或清除本次任务时间戳", pass: apply.proceed === true && apply.applyChange === true && apply.save === false},
+        {name: "版本清理时间戳存储有变更时保存整库", pass: save.proceed === true && save.save === true && save.skipClean === false},
+        {name: "版本清理时间戳存储无变更时跳过写盘", pass: clean.proceed === true && clean.skipClean === true && clean.save === false},
+        {name: "版本清理时间戳存储变更成功后队列继续存活", pass: ok.proceed === true && ok.keepQueueAlive === true && ok.absorbError === false},
+        {name: "版本清理时间戳存储变更失败被队列吸收且保持后续写入存活", pass: err.proceed === true && err.absorbError === true && err.keepQueueAlive === true && err.skipClean === false},
+        {name: "未知版本清理时间戳存储生命周期阶段拒绝全部动作", pass: off(unk)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+let versionCleanupMutationChain: Promise<any> = Promise.resolve();
+
+function enqueueLanVersionCleanupMutation<T>(operation: () => Promise<T>): Promise<T> {
+    const enq = lanVersionCleanupStoreLifecyclePlan(false, "mutation-enqueue");
+    const run = enq.waitPrevious ? versionCleanupMutationChain.then(operation, operation) : operation();
+    versionCleanupMutationChain = run.then(
+        () => {
+            const ok = lanVersionCleanupStoreLifecyclePlan(false, "mutation-settle-ok");
+            if (!ok.keepQueueAlive) throw new Error("版本清理时间戳存储变更队列未续链");
+        },
+        () => {
+            const err = lanVersionCleanupStoreLifecyclePlan(false, "mutation-settle-error");
+            if (!err.absorbError || !err.keepQueueAlive) throw new Error("版本清理时间戳存储变更队列未续链");
+        },
+    );
+    return run;
+}
+
+async function mutateLanVersionCleanupStore<T>(
+    plugin: PluginWithConfig,
+    mutate: (store: Record<string, number>) => {value: T; dirty: boolean} | Promise<{value: T; dirty: boolean}>,
+): Promise<T> {
+    return await enqueueLanVersionCleanupMutation(async () => {
+        const load = lanVersionCleanupStoreLifecyclePlan(false, "mutation-load");
+        const store = load.loadLatest ? await readVersionCleanupStore(plugin) : {};
+        const apply = lanVersionCleanupStoreLifecyclePlan(false, "mutation-apply");
+        if (!apply.proceed || !apply.applyChange) return undefined as T;
+        const change = await mutate(store);
+        const save = lanVersionCleanupStoreLifecyclePlan(change.dirty, "mutation-save");
+        if (save.save) await saveLocalStateJson(LAN_VERSION_CLEANUP_KEY, store);
+        return change.value;
+    });
+}
+
 async function readVersionStartupState(plugin: PluginWithConfig): Promise<LanVersionStartupState> {
     try {
         const raw = await loadLocalStateJsonMigrated<LanVersionStartupState>(plugin, LAN_VERSION_STARTUP_KEY);
@@ -27030,13 +27115,15 @@ async function finalizeVersioning(rt: LanVersioningRuntime | null, forceCleanup 
         const intervalMin = Math.max(0, Number(rt.cfg.cleanupIntervalMin) || 0);
         let shouldPrune = forceCleanup || intervalMin <= 0;
         if (!shouldPrune) {
-            const cleanupStore = await readVersionCleanupStore(rt.plugin);
-            const last = Number(cleanupStore[rt.taskId]) || 0;
-            if (Date.now() - last >= intervalMin * 60_000) {
-                cleanupStore[rt.taskId] = Date.now();
-                await saveLocalStateJson(LAN_VERSION_CLEANUP_KEY, cleanupStore);
-                shouldPrune = true;
-            }
+            shouldPrune = await mutateLanVersionCleanupStore(rt.plugin, store => {
+                const last = Number(store[rt.taskId]) || 0;
+                const now = Date.now();
+                if (now - last >= intervalMin * 60_000) {
+                    store[rt.taskId] = now;
+                    return {value: true, dirty: true};
+                }
+                return {value: false, dirty: false};
+            });
         }
         if (shouldPrune) {
             const removed = pruneVersionList(rt);
@@ -27129,10 +27216,9 @@ export async function runLanStartupVersionCleanup(plugin: PluginWithConfig, opts
     } else {
         try { tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks); } catch { tasks = []; }
     }
-    const cleanupStore = await readVersionCleanupStore(plugin);
     let processed = 0;
     let removedTotal = 0;
-    let markerChanged = false;
+    const touchedCleanupTaskIds: string[] = [];
     for (const task of tasks) {
         const type = task?.versioningType;
         if (!task?.id || !type || type === "none" || type === "external") continue;
@@ -27141,8 +27227,7 @@ export async function runLanStartupVersionCleanup(plugin: PluginWithConfig, opts
             const store = await readLanVersionStore(plugin);
             const list = Array.isArray(store[task.id]) ? store[task.id] : [];
             if (!list.length) {
-                cleanupStore[task.id] = now;
-                markerChanged = true;
+                touchedCleanupTaskIds.push(task.id);
                 continue;
             }
             const rt = buildTaskVersionCleanupRuntime(plugin, task, store);
@@ -27151,15 +27236,19 @@ export async function runLanStartupVersionCleanup(plugin: PluginWithConfig, opts
             await finalizeVersioning(rt, true);
             const removed = Math.max(0, before - rt.list.length);
             removedTotal += removed;
-            cleanupStore[task.id] = now;
-            markerChanged = true;
+            touchedCleanupTaskIds.push(task.id);
             if (removed > 0) detailLog(task.id, "info", "version-cleanup", `每 ${every} 次启动版本清理移除 ${removed} 个过期版本`);
         } catch (e) {
             detailLog(task.id, "warn", "version-cleanup", `启动版本清理失败: ${(e as Error)?.message || e}`);
         }
     }
-    if (markerChanged) {
-        try { await saveLocalStateJson(LAN_VERSION_CLEANUP_KEY, cleanupStore); } catch { /* 忽略清理时间戳保存失败 */ }
+    if (touchedCleanupTaskIds.length) {
+        try {
+            await mutateLanVersionCleanupStore(plugin, cleanupStore => {
+                for (const id of touchedCleanupTaskIds) cleanupStore[id] = now;
+                return {value: undefined, dirty: true};
+            });
+        } catch { /* 忽略清理时间戳保存失败 */ }
     }
     return {ran: true, count, removed: removedTotal, tasks: processed};
 }

@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1084",
+        title: "版本清理时间戳存储串行变更与重读合并",
+        body: [
+            "自审问题：版本清理时间戳存储 lan-sync-version-cleanup.json 以任务 id → 上次清理时间保存整库，同步收尾的间隔清理 finalizeVersioning、空闲清理与每 N 次启动清理 runLanStartupVersionCleanup 都先读取整库再写回；启动清理在遍历任务和执行异步归档/删除期间一直持有旧快照，结束时整库写回会覆盖期间其他任务同步收尾或空闲清理刚写入的时间戳，导致相关任务下一次同步被误判为到期而重复清理或重复记录",
+            "实现：在 src/api/lan-sync.ts 新增 LanVersionCleanupStorePhase、LanVersionCleanupStorePlan、lanVersionCleanupStoreLifecyclePlan 与 lanVersionCleanupStoreLifecycle1084ForTest；新增 versionCleanupMutationChain、enqueueLanVersionCleanupMutation 与 mutateLanVersionCleanupStore，finalizeVersioning 的间隔清理判定与时间戳更新、runLanStartupVersionCleanup 的批量时间戳写入全部排入同一串行链，轮到执行时重读最新磁盘存储再只更新本次涉及任务的时间戳，未到期或无涉及任务时不写盘，失败由队列吸收续链",
+            "行为：版本清理间隔判定、启动每 N 次清理计数、过期版本修剪与归档删除逻辑保持原样；并发路径按入队顺序在最新存储上合并时间戳，不再整库互相覆盖；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanVersionCleanupStoreLifecycle1084ForTest 与对应 Hook（8 项：变更入队等待前序、轮到时重读最新、重读后写入或清除本任务时间戳、有变更保存整库、无变更跳过写盘、成功后队列续存、失败被队列吸收并续存、未知阶段全拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1083",
         title: "挂起删除项存储串行变更与重读合并",
         body: [
