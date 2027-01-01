@@ -786,7 +786,7 @@ import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanAgentAu
 import {WsConn as LanRevisionWsConn, LAN_REVISION_WS_MAX_MESSAGE_BYTES, lanRevisionSocketsLifecycle1111ForTest} from "./api/lan-sync-revision";
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync, getOdSyncState} from "./api/onedrive-sync";
 import {flushOdVersions, listOdVersions, removeOdVersion} from "./api/od-versions";
-import {clearLanTombstones, listLanTombstones, LAN_TOMBSTONE_DEFAULT_RETENTION_DAYS, normalizeLanTombstoneRetentionDays, lanTombstoneRetentionDays, lanTombstoneRetentionMs, describeLanTombstoneRetention, isLanTombstoneExpired, lanTombstoneAsyncLifecycle1069ForTest, lanTombstonePersistLifecycle1086ForTest} from "./api/lan-sync-tombstones";
+import {clearLanTombstones, listLanTombstones, LAN_TOMBSTONE_DEFAULT_RETENTION_DAYS, normalizeLanTombstoneRetentionDays, lanTombstoneRetentionDays, lanTombstoneRetentionMs, describeLanTombstoneRetention, isLanTombstoneExpired, lanTombstoneAsyncLifecycle1069ForTest, lanTombstonePersistLifecycle1086ForTest, lanTombstoneSharedRuntimeLifecycle1114ForTest} from "./api/lan-sync-tombstones";
 import {lanIgnoredDeleteQueueLifecycle1071ForTest} from "./api/lan-sync-ignored-deletes";
 import {lanEncryptionSupported, lanSyncCryptoAsync0710ForTest} from "./api/lan-sync-crypto";
 import {openOdSyncDialog} from "./components/od-sync-dialog";
@@ -16781,6 +16781,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1113 协作客户端状态缓存、保存定时器与保存链共享运行时及旧写回门控。 */
     async lanCollabClientSaveTimerLifecycle1113ForTestHook(): Promise<any> {
         const h = lanCollabClientSaveTimerLifecycle1113ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1114 删除墓碑缓存、加载单飞、保存定时器与保存链共享运行时及旧写回门控。 */
+    async lanTombstoneSharedRuntimeLifecycle1114ForTestHook(): Promise<any> {
+        const h = lanTombstoneSharedRuntimeLifecycle1114ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

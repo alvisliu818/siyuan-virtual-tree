@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1114",
+        title: "删除墓碑状态缓存与保存链共享运行时及旧回调门控",
+        body: [
+            "自审问题：删除墓碑的存储缓存、加载单飞、存储代次、900ms 防抖保存定时器、归属插件与串行保存链都是单 bundle 私有变量；插件热更新或一键局域网更新后，旧 bundle 的保存定时器与旧保存链仍持有旧缓存与旧存储代次，新 bundle 重新加载并写入新墓碑后，旧定时回调或旧保存链会按过期缓存整份写回，覆盖新墓碑记录，旧在途加载也无法感知新 bundle 的清空代次",
+            "实现：在 src/api/lan-sync-tombstones.ts 新增 LanTombstoneSharedRuntimePhase、LanTombstoneSharedRuntimePlan、lanTombstoneSharedRuntimeLifecyclePlan、lanTombstoneSharedRuntimeLifecycle1114ForTest 与共享运行时 __syfeLanTombstoneRuntime；把存储缓存、加载单飞、存储代次、保存定时器句柄、归属插件、串行保存链与共享代次提升到全局运行时，旧保存定时回调需同时通过共享句柄归属、共享代次与存储代次校验，清空取消共享定时器、推进存储代次与共享代次并重置共享缓存，排队任务执行时按共享当前缓存生成快照",
+            "行为：热更新后新旧 bundle 共用同一墓碑缓存、同一加载单飞、同一防抖保存定时器与同一条串行保存链，旧句柄或旧代定时回调静默失效，不会用旧快照覆盖新墓碑，旧在途加载因共享存储代次变化不能提交过期结果；当前代定时器触发正常清槽并入链落盘，重复调度沿用已有定时器并更新归属插件，清空等待共享保存链后仅当前存储代次写盘；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanTombstoneSharedRuntimeLifecycle1114ForTest 与对应 Hook（8 项：复用已有共享运行时、无共享时新建、无定时器时允许调度并记录插件、已有定时器复用并更新插件、当前代句柄匹配回调清槽触发落盘、旧句柄旧代回调拒绝、清空取消定时器推进存储代次与共享代次并重置缓存、清空写盘等待共享链且仅当前代写盘与任务快照最新缓存失败续链及未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1113",
         title: "协作客户端状态与保存链共享运行时及旧写回门控",
         body: [

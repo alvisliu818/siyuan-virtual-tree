@@ -32,12 +32,112 @@ interface TombstoneStore {
     tasks: Record<string, Record<string, StoredTombstone>>;
 }
 
-let cache: TombstoneStore | null = null;
-let loadPromise: Promise<TombstoneStore> | null = null;
-let storeEpoch = 0;
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
-let savePlugin: Plugin | null = null;
-let saveChain: Promise<void> = Promise.resolve();
+/**
+ * 0.6.1114：删除墓碑存储缓存、加载单飞、存储代次、保存定时器、归属插件、串行保存链与共享代次的共享运行时生命周期计划。
+ * 上述内存状态全部提升到全局运行时；热更新后新旧 bundle 共用同一缓存、同一加载单飞、同一保存定时器与同一条保存链，旧保存定时回调需句柄归属、共享代次与存储代次同时匹配；清空推进存储代次与共享代次、取消共享定时器并重置共享缓存，排队任务执行时按共享当前缓存生成快照。
+ */
+export type LanTombstoneSharedRuntimePhase = "init-existing" | "init-new" | "schedule-new" | "schedule-existing" | "timer-fire" | "clear-begin" | "clear-write" | "execute" | "settle-ok" | "settle-error";
+export interface LanTombstoneSharedRuntimePlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    setPlugin: boolean;
+    armTimer: boolean;
+    keepTimer: boolean;
+    clearSlot: boolean;
+    runFlush: boolean;
+    cancelTimer: boolean;
+    advanceEpoch: boolean;
+    advanceGeneration: boolean;
+    resetCache: boolean;
+    snapshotLatest: boolean;
+    waitChain: boolean;
+    writeAfterChain: boolean;
+    keepQueueAlive: boolean;
+    logError: boolean;
+    absorbError: boolean;
+}
+export function lanTombstoneSharedRuntimeLifecyclePlan(sharedValid: boolean, handleCurrent: boolean, epochCurrent: boolean, phase: LanTombstoneSharedRuntimePhase): LanTombstoneSharedRuntimePlan {
+    const off: LanTombstoneSharedRuntimePlan = {proceed: false, reuseShared: false, createShared: false, setPlugin: false, armTimer: false, keepTimer: false, clearSlot: false, runFlush: false, cancelTimer: false, advanceEpoch: false, advanceGeneration: false, resetCache: false, snapshotLatest: false, waitChain: false, writeAfterChain: false, keepQueueAlive: false, logError: false, absorbError: false};
+    const known: LanTombstoneSharedRuntimePhase[] = ["init-existing", "init-new", "schedule-new", "schedule-existing", "timer-fire", "clear-begin", "clear-write", "execute", "settle-ok", "settle-error"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (phase === "execute") return sharedValid === true ? {...off, proceed: true, snapshotLatest: true} : off;
+    if (phase === "settle-ok") return sharedValid === true ? {...off, proceed: true, keepQueueAlive: true} : off;
+    if (phase === "settle-error") return sharedValid === true ? {...off, proceed: true, keepQueueAlive: true, logError: true, absorbError: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "schedule-new") return {...off, proceed: true, setPlugin: true, armTimer: true};
+    if (phase === "schedule-existing") return {...off, proceed: true, setPlugin: true, keepTimer: true};
+    if (phase === "clear-begin") return {...off, proceed: true, cancelTimer: true, advanceEpoch: true, advanceGeneration: true, resetCache: true};
+    if (phase === "clear-write") return epochCurrent === true ? {...off, proceed: true, snapshotLatest: true, waitChain: true, writeAfterChain: true} : off;
+    if (handleCurrent !== true || epochCurrent !== true) return off;
+    return {...off, proceed: true, clearSlot: true, runFlush: true};
+}
+export function lanTombstoneSharedRuntimeLifecycle1114ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanTombstoneSharedRuntimeLifecyclePlan;
+    const initOld = p(true, true, true, "init-existing");
+    const initOldMissing = p(false, true, true, "init-existing");
+    const initNew = p(false, false, false, "init-new");
+    const initNewExisting = p(true, true, true, "init-new");
+    const schedNew = p(true, false, true, "schedule-new");
+    const schedExisting = p(true, true, true, "schedule-existing");
+    const schedInvalid = p(false, true, true, "schedule-existing");
+    const timerLive = p(true, true, true, "timer-fire");
+    const timerOldHandle = p(true, false, true, "timer-fire");
+    const timerOldEpoch = p(true, true, false, "timer-fire");
+    const clearBegin = p(true, true, true, "clear-begin");
+    const clearBeginOff = p(false, true, true, "clear-begin");
+    const clearWrite = p(true, false, true, "clear-write");
+    const clearStale = p(true, true, false, "clear-write");
+    const executeLive = p(true, false, false, "execute");
+    const executeInvalid = p(false, true, true, "execute");
+    const settleOk = p(true, false, false, "settle-ok");
+    const settleErr = p(true, false, false, "settle-error");
+    const settleInvalid = p(false, true, true, "settle-ok");
+    const unknown = p(true, true, true, "unknown" as LanTombstoneSharedRuntimePhase);
+    const off = (x: LanTombstoneSharedRuntimePlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.setPlugin === false && x.armTimer === false && x.keepTimer === false && x.clearSlot === false && x.runFlush === false && x.cancelTimer === false && x.advanceEpoch === false && x.advanceGeneration === false && x.resetCache === false && x.snapshotLatest === false && x.waitChain === false && x.writeAfterChain === false && x.keepQueueAlive === false && x.logError === false && x.absorbError === false;
+    const checks = [
+        {name: "初始化发现已有有效共享删除墓碑运行时直接复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享删除墓碑运行时创建缓存、加载单飞、定时器与保存链状态", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "无待触发保存定时器时允许记录共享归属插件并启动防抖定时器", pass: schedNew.proceed === true && schedNew.setPlugin === true && schedNew.armTimer === true && schedNew.keepTimer === false && off(schedInvalid)},
+        {name: "已有待触发保存定时器时仅更新共享归属插件不重复启动", pass: schedExisting.proceed === true && schedExisting.setPlugin === true && schedExisting.keepTimer === true && schedExisting.armTimer === false},
+        {name: "当前共享句柄与存储代次匹配的保存定时器回调清除共享槽位并触发落盘", pass: timerLive.proceed === true && timerLive.clearSlot === true && timerLive.runFlush === true && timerLive.cancelTimer === false},
+        {name: "旧句柄或旧存储代次的保存定时器回调拒绝执行与清理共享槽位", pass: off(timerOldHandle) && off(timerOldEpoch)},
+        {name: "清空墓碑取消共享定时器、推进存储代次与共享代次并重置共享缓存", pass: clearBegin.proceed === true && clearBegin.cancelTimer === true && clearBegin.advanceEpoch === true && clearBegin.advanceGeneration === true && clearBegin.resetCache === true && off(clearBeginOff)},
+        {name: "清空写盘需等待共享保存链且仅当前存储代次允许快照写盘，排队任务快照共享最新缓存并失败续链，未知阶段全部拒绝", pass: clearWrite.proceed === true && clearWrite.snapshotLatest === true && clearWrite.waitChain === true && clearWrite.writeAfterChain === true && clearWrite.resetCache === false && off(clearStale) && executeLive.proceed === true && executeLive.snapshotLatest === true && off(executeInvalid) && settleOk.proceed === true && settleOk.keepQueueAlive === true && settleErr.proceed === true && settleErr.keepQueueAlive === true && settleErr.logError === true && settleErr.absorbError === true && off(settleInvalid) && off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+export interface LanTombstoneRuntimeState {
+    cache: TombstoneStore | null;
+    loadPromise: Promise<TombstoneStore> | null;
+    storeEpoch: number;
+    saveTimer: any;
+    savePlugin: Plugin | null;
+    saveChain: Promise<void>;
+    generation: number;
+}
+const lanTombstoneRuntimeFallback: LanTombstoneRuntimeState = {cache: null, loadPromise: null, storeEpoch: 0, saveTimer: null, savePlugin: null, saveChain: Promise.resolve(), generation: 0};
+export function lanTombstoneRuntime(): LanTombstoneRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanTombstoneRuntime;
+        const valid = !!(existing && typeof existing === "object"
+            && "cache" in existing && "loadPromise" in existing && typeof existing.storeEpoch === "number" && Number.isFinite(existing.storeEpoch)
+            && "saveTimer" in existing && "savePlugin" in existing && existing.saveChain && typeof existing.saveChain.then === "function"
+            && typeof existing.generation === "number" && Number.isFinite(existing.generation));
+        const init = lanTombstoneSharedRuntimeLifecyclePlan(valid, true, true, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanTombstoneRuntimeState;
+        if (init.createShared) {
+            const created: LanTombstoneRuntimeState = {cache: null, loadPromise: null, storeEpoch: 0, saveTimer: null, savePlugin: null, saveChain: Promise.resolve(), generation: 0};
+            g.__syfeLanTombstoneRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanTombstoneRuntimeFallback;
+}
 
 /** 0.6.1069：删除墓碑异步加载单飞与清空代次门控。首次加载并发调用复用同一 Promise，避免各自构造独立存储导致后写覆盖先写；清空墓碑时递增存储代次、取消防抖保存定时器并立即重置缓存，在途磁盘加载返回后若代次已变或缓存已被建立则不得覆盖当前缓存；加载 finally 仅在仍持有 loadPromise 所有权时清空。 */
 export type LanTombstoneAsyncPhase = "load-begin" | "load-commit" | "load-finish" | "clear-begin" | "clear-write";
@@ -166,11 +266,12 @@ function prune(store: TombstoneStore, now = Date.now(), ttlMs = LAN_TOMBSTONE_DE
 }
 
 async function load(plugin: Plugin): Promise<TombstoneStore> {
-    const begin = lanTombstoneAsyncPlan(!!cache, !!loadPromise, true, "load-begin");
-    if (begin.useCache && cache) return cache;
-    if (begin.joinPending && loadPromise) return loadPromise;
-    if (!begin.proceed) return cache || emptyStore();
-    const epoch = storeEpoch;
+    const rt = lanTombstoneRuntime();
+    const begin = lanTombstoneAsyncPlan(!!rt.cache, !!rt.loadPromise, true, "load-begin");
+    if (begin.useCache && rt.cache) return rt.cache;
+    if (begin.joinPending && rt.loadPromise) return rt.loadPromise;
+    if (!begin.proceed) return rt.cache || emptyStore();
+    const epoch = rt.storeEpoch;
     const task = (async (): Promise<TombstoneStore> => {
         let next = emptyStore();
         try {
@@ -192,17 +293,19 @@ async function load(plugin: Plugin): Promise<TombstoneStore> {
         } catch {
             next = emptyStore();
         }
-        if (!lanTombstoneAsyncPlan(!!cache, !!loadPromise, epoch === storeEpoch && !cache, "load-commit").commitCache) {
-            return cache || emptyStore();
+        const crt = lanTombstoneRuntime();
+        if (!lanTombstoneAsyncPlan(!!crt.cache, !!crt.loadPromise, epoch === crt.storeEpoch && !crt.cache, "load-commit").commitCache) {
+            return crt.cache || emptyStore();
         }
-        cache = next;
-        return cache;
+        crt.cache = next;
+        return crt.cache;
     })();
-    loadPromise = task;
+    rt.loadPromise = task;
     try {
         return await task;
     } finally {
-        if (lanTombstoneAsyncPlan(!!cache, !!loadPromise, loadPromise === task, "load-finish").clearPendingOwner) loadPromise = null;
+        const frt = lanTombstoneRuntime();
+        if (lanTombstoneAsyncPlan(!!frt.cache, !!frt.loadPromise, frt.loadPromise === task, "load-finish").clearPendingOwner) frt.loadPromise = null;
     }
 }
 
@@ -258,40 +361,56 @@ export function lanTombstonePersistLifecycle1086ForTest(): {ok: boolean; checks:
 }
 
 function scheduleSave(plugin: Plugin): void {
-    savePlugin = plugin;
-    if (saveTimer) return;
-    saveTimer = setTimeout(() => {
-        saveTimer = null;
+    const rt = lanTombstoneRuntime();
+    const phase: LanTombstoneSharedRuntimePhase = rt.saveTimer ? "schedule-existing" : "schedule-new";
+    const shared = lanTombstoneSharedRuntimeLifecyclePlan(true, true, true, phase);
+    if (!shared.proceed) return;
+    if (shared.setPlugin) rt.savePlugin = plugin;
+    if (shared.keepTimer || !shared.armTimer) return;
+    const gen = rt.generation;
+    const epoch = rt.storeEpoch;
+    let timerHandle: any = null;
+    timerHandle = setTimeout(() => {
+        const crt = lanTombstoneRuntime();
+        const fire = lanTombstoneSharedRuntimeLifecyclePlan(true, crt.saveTimer === timerHandle, crt.generation === gen && crt.storeEpoch === epoch, "timer-fire");
+        if (!fire.proceed || !fire.runFlush) return;
+        if (fire.clearSlot && crt.saveTimer === timerHandle) crt.saveTimer = null;
         void flushLanTombstones();
     }, 900);
+    rt.saveTimer = timerHandle;
 }
 
 function enqueueLanTombstonePersist(): Promise<void> {
     const enq = lanTombstonePersistLifecyclePlan(false, "flush-enqueue");
     if (!enq.proceed) return Promise.resolve();
+    const rt = lanTombstoneRuntime();
     const task = async (): Promise<void> => {
         const ex = lanTombstonePersistLifecyclePlan(false, "flush-execute");
-        if (!ex.proceed || !ex.snapshotLatest) return;
-        const live = cache || emptyStore();
+        const sharedEx = lanTombstoneSharedRuntimeLifecyclePlan(true, true, true, "execute");
+        if (!ex.proceed || !ex.snapshotLatest || !sharedEx.proceed || !sharedEx.snapshotLatest) return;
+        const live = lanTombstoneRuntime().cache || emptyStore();
         await saveLocalStateJson(LAN_TOMBSTONES_STORE, JSON.stringify(live));
     };
-    const run = enq.waitPrevious ? saveChain.then(task, task) : task();
-    saveChain = run.then(
+    const run = enq.waitPrevious ? rt.saveChain.then(task, task) : task();
+    rt.saveChain = run.then(
         () => {
             const ok = lanTombstonePersistLifecyclePlan(false, "flush-settle-ok");
-            if (!ok.keepQueueAlive) throw new Error("删除墓碑保存队列未续链");
+            const sharedOk = lanTombstoneSharedRuntimeLifecyclePlan(true, true, true, "settle-ok");
+            if (!ok.keepQueueAlive || !sharedOk.keepQueueAlive) throw new Error("删除墓碑保存队列未续链");
         },
         (e) => {
             const failed = lanTombstonePersistLifecyclePlan(false, "flush-settle-error");
+            const sharedFailed = lanTombstoneSharedRuntimeLifecyclePlan(true, true, true, "settle-error");
             if (failed.logError) console.warn("[siyuan-file-editor] 保存删除墓碑失败:", e);
-            if (!failed.absorbError || !failed.keepQueueAlive) throw e;
+            if (!failed.absorbError || !failed.keepQueueAlive || !sharedFailed.keepQueueAlive || !sharedFailed.absorbError) throw e;
         },
     );
-    return saveChain;
+    return rt.saveChain;
 }
 
 export async function flushLanTombstones(): Promise<void> {
-    if (!savePlugin || !cache) return;
+    const rt = lanTombstoneRuntime();
+    if (!rt.savePlugin || !rt.cache) return;
     await enqueueLanTombstonePersist();
 }
 
@@ -357,16 +476,21 @@ export async function listLanTombstones(plugin: Plugin, taskId?: string): Promis
 }
 
 export async function clearLanTombstones(plugin: Plugin): Promise<void> {
-    const begin = lanTombstoneAsyncPlan(!!cache, !!loadPromise, true, "clear-begin");
+    const rt = lanTombstoneRuntime();
+    const begin = lanTombstoneAsyncPlan(!!rt.cache, !!rt.loadPromise, true, "clear-begin");
     const persistBegin = lanTombstonePersistLifecyclePlan(false, "clear-begin");
-    const epoch = begin.invalidateLoad && persistBegin.invalidateLoad ? ++storeEpoch : storeEpoch;
-    if (begin.clearTimer && persistBegin.clearTimer && saveTimer) {
-        clearTimeout(saveTimer);
-        saveTimer = null;
+    const sharedBegin = lanTombstoneSharedRuntimeLifecyclePlan(true, true, true, "clear-begin");
+    if (!sharedBegin.proceed) return;
+    const epoch = begin.invalidateLoad && persistBegin.invalidateLoad && sharedBegin.advanceEpoch ? ++rt.storeEpoch : rt.storeEpoch;
+    if (sharedBegin.advanceGeneration) rt.generation++;
+    if (begin.clearTimer && persistBegin.clearTimer && sharedBegin.cancelTimer && rt.saveTimer) {
+        clearTimeout(rt.saveTimer);
+        rt.saveTimer = null;
     }
-    if (begin.resetCache && persistBegin.resetCache) cache = emptyStore();
-    savePlugin = plugin;
-    await saveChain;
-    if (!lanTombstonePersistLifecyclePlan(epoch === storeEpoch, "clear-write").writeCurrent) return;
+    if (begin.resetCache && persistBegin.resetCache && sharedBegin.resetCache) rt.cache = emptyStore();
+    rt.savePlugin = plugin;
+    await rt.saveChain;
+    if (!lanTombstonePersistLifecyclePlan(epoch === rt.storeEpoch, "clear-write").writeCurrent) return;
+    if (!lanTombstoneSharedRuntimeLifecyclePlan(true, true, epoch === rt.storeEpoch, "clear-write").writeAfterChain) return;
     await enqueueLanTombstonePersist();
 }
