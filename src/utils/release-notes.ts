@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1081",
+        title: "失败项整库存储串行变更与重读合并",
+        body: [
+            "自审问题：失败项存储是整库单文件（任务 id → 相对路径 → 失败项），recordLanSyncFailedItems 同步收尾与 clearLanFailedItems 清理单任务、clearAllLanFailedItems 清空全部都是先 loadLanFailedItemsStore 读取整库，再修改整库并写回；多个同步任务并发收尾或用户在收尾期间清理失败项时，后写者会用旧整库快照覆盖先写者的其他任务失败记录，造成失败项丢失或已清空的失败项复活",
+            "实现：在 src/api/lan-sync.ts 新增 LanFailedItemsStorePhase、LanFailedItemsStorePlan、lanFailedItemsStoreLifecyclePlan 与 lanFailedItemsStoreLifecycle1081ForTest；新增 failedItemsMutationChain、enqueueLanFailedItemsMutation 与 mutateLanFailedItemsStore，recordLanSyncFailedItems、clearLanFailedItems、clearAllLanFailedItems 的整库读取-修改-保存全部排入同一串行链，轮到执行时才重读最新存储并应用本次变更，无实际变更不写盘，失败由队列吸收不影响后续任务",
+            "行为：失败项格式、按任务/路径清理语义、成功项清除与无变更不写盘的节流保持原样；多任务并发收尾与清理操作按入队顺序在最新存储上依次合并，不再整库互相覆盖；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanFailedItemsStoreLifecycle1081ForTest 与对应 Hook（8 项：变更入队等待前序、轮到时重读最新、重读后应用变更、有变更保存整库、无变更跳过写盘、成功后队列续存、失败被队列吸收并续存、未知阶段全拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1080",
         title: "版本清单跨任务合并写入与直接变更串行",
         body: [

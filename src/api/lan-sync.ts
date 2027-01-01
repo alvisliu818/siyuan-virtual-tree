@@ -5617,6 +5617,91 @@ export async function saveLanFailedItemsStore(plugin: PluginWithConfig, store: L
     });
 }
 
+export type LanFailedItemsStorePhase = "mutation-enqueue" | "mutation-load" | "mutation-apply" | "mutation-save" | "mutation-settle-ok" | "mutation-settle-error";
+
+export interface LanFailedItemsStorePlan {
+    proceed: boolean;
+    waitPrevious: boolean;
+    loadLatest: boolean;
+    applyChange: boolean;
+    save: boolean;
+    skipClean: boolean;
+    keepQueueAlive: boolean;
+    absorbError: boolean;
+}
+
+/** 0.6.1081：失败项整库存储串行变更门控。多个任务同步收尾、清理单任务与清空全部并发时排入同一队列，轮到执行时重读最新存储再修改，干净变更不写盘。 */
+export function lanFailedItemsStoreLifecyclePlan(dirty: boolean, phase: LanFailedItemsStorePhase): LanFailedItemsStorePlan {
+    const off: LanFailedItemsStorePlan = {proceed: false, waitPrevious: false, loadLatest: false, applyChange: false, save: false, skipClean: false, keepQueueAlive: false, absorbError: false};
+    const known: LanFailedItemsStorePhase[] = ["mutation-enqueue", "mutation-load", "mutation-apply", "mutation-save", "mutation-settle-ok", "mutation-settle-error"];
+    if (!known.includes(phase)) return off;
+    if (phase === "mutation-enqueue") return {...off, proceed: true, waitPrevious: true};
+    if (phase === "mutation-load") return {...off, proceed: true, loadLatest: true};
+    if (phase === "mutation-apply") return {...off, proceed: true, applyChange: true};
+    if (phase === "mutation-save") return dirty === true ? {...off, proceed: true, save: true} : {...off, proceed: true, skipClean: true};
+    if (phase === "mutation-settle-ok") return {...off, proceed: true, keepQueueAlive: true};
+    return {...off, proceed: true, absorbError: true, keepQueueAlive: true};
+}
+
+/** 测试用：0.6.1081 失败项整库存储串行变更门控（8 项）。 */
+export function lanFailedItemsStoreLifecycle1081ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanFailedItemsStoreLifecyclePlan;
+    const enq = p(false, "mutation-enqueue");
+    const load = p(false, "mutation-load");
+    const apply = p(false, "mutation-apply");
+    const save = p(true, "mutation-save");
+    const clean = p(false, "mutation-save");
+    const ok = p(false, "mutation-settle-ok");
+    const err = p(false, "mutation-settle-error");
+    const unk = p(true, "unknown" as LanFailedItemsStorePhase);
+    const off = (x: LanFailedItemsStorePlan): boolean => !x.proceed && !x.waitPrevious && !x.loadLatest && !x.applyChange && !x.save && !x.skipClean && !x.keepQueueAlive && !x.absorbError;
+    const checks = [
+        {name: "失败项存储变更排入串行链并等待前序写入", pass: enq.proceed === true && enq.waitPrevious === true && enq.loadLatest === false},
+        {name: "失败项存储变更轮到执行时重读最新磁盘存储", pass: load.proceed === true && load.loadLatest === true && load.applyChange === false},
+        {name: "失败项存储重读后应用本次任务或全部清理变更", pass: apply.proceed === true && apply.applyChange === true && apply.save === false},
+        {name: "失败项存储有变更时保存整库", pass: save.proceed === true && save.save === true && save.skipClean === false},
+        {name: "失败项存储无变更时跳过写盘", pass: clean.proceed === true && clean.skipClean === true && clean.save === false},
+        {name: "失败项存储变更成功后队列继续存活", pass: ok.proceed === true && ok.keepQueueAlive === true && ok.absorbError === false},
+        {name: "失败项存储变更失败被队列吸收且保持后续写入存活", pass: err.proceed === true && err.absorbError === true && err.keepQueueAlive === true && err.skipClean === false},
+        {name: "未知失败项存储生命周期阶段拒绝全部动作", pass: off(unk)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+let failedItemsMutationChain: Promise<any> = Promise.resolve();
+
+function enqueueLanFailedItemsMutation<T>(operation: () => Promise<T>): Promise<T> {
+    const enq = lanFailedItemsStoreLifecyclePlan(false, "mutation-enqueue");
+    const run = enq.waitPrevious ? failedItemsMutationChain.then(operation, operation) : operation();
+    failedItemsMutationChain = run.then(
+        () => {
+            const ok = lanFailedItemsStoreLifecyclePlan(false, "mutation-settle-ok");
+            if (!ok.keepQueueAlive) throw new Error("失败项存储变更队列未续链");
+        },
+        () => {
+            const err = lanFailedItemsStoreLifecyclePlan(false, "mutation-settle-error");
+            if (!err.absorbError || !err.keepQueueAlive) throw new Error("失败项存储变更队列未续链");
+        },
+    );
+    return run;
+}
+
+async function mutateLanFailedItemsStore<T>(
+    plugin: PluginWithConfig,
+    mutate: (store: LanFailedItemsStore) => {value: T; dirty: boolean} | Promise<{value: T; dirty: boolean}>,
+): Promise<T> {
+    return await enqueueLanFailedItemsMutation(async () => {
+        const load = lanFailedItemsStoreLifecyclePlan(false, "mutation-load");
+        const store = load.loadLatest ? await loadLanFailedItemsStore(plugin) : {version: LAN_FAILED_ITEMS_VERSION, tasks: {}};
+        const apply = lanFailedItemsStoreLifecyclePlan(false, "mutation-apply");
+        if (!apply.proceed || !apply.applyChange) return undefined as T;
+        const change = await mutate(store);
+        const save = lanFailedItemsStoreLifecyclePlan(change.dirty, "mutation-save");
+        if (save.save) await saveLanFailedItemsStore(plugin, store);
+        return change.value;
+    });
+}
+
 export async function listLanFailedItems(plugin: PluginWithConfig, taskId?: string): Promise<LanSyncFailedItem[]> {
     const store = await loadLanFailedItemsStore(plugin);
     const out: LanSyncFailedItem[] = [];
@@ -5629,33 +5714,37 @@ export async function listLanFailedItems(plugin: PluginWithConfig, taskId?: stri
 
 /** 移除失败项记录：不传 paths 清空整任务；传 paths 只移除这些路径。返回实际移除条数。 */
 export async function clearLanFailedItems(plugin: PluginWithConfig, taskId: string, paths?: string[]): Promise<number> {
-    const store = await loadLanFailedItemsStore(plugin);
-    const map = store.tasks[taskId];
-    if (!map) return 0;
-    let removed = 0;
-    if (!paths) {
-        removed = Object.keys(map).length;
-        delete store.tasks[taskId];
-    } else {
-        for (const raw of paths) {
-            const rel = normalizeLanFailedItemPath(raw);
-            if (rel && map[rel]) {
-                delete map[rel];
-                removed++;
+    return await mutateLanFailedItemsStore(plugin, store => {
+        const map = store.tasks[taskId];
+        if (!map) return {value: 0, dirty: false};
+        let removed = 0;
+        if (!paths) {
+            removed = Object.keys(map).length;
+            delete store.tasks[taskId];
+        } else {
+            for (const raw of paths) {
+                const rel = normalizeLanFailedItemPath(raw);
+                if (rel && map[rel]) {
+                    delete map[rel];
+                    removed++;
+                }
             }
+            if (!Object.keys(map).length) delete store.tasks[taskId];
         }
-        if (!Object.keys(map).length) delete store.tasks[taskId];
-    }
-    if (removed > 0) await saveLanFailedItemsStore(plugin, store);
-    return removed;
+        return {value: removed, dirty: removed > 0};
+    });
 }
 
 export async function clearAllLanFailedItems(plugin: PluginWithConfig): Promise<number> {
-    const store = await loadLanFailedItemsStore(plugin);
-    let count = 0;
-    for (const paths of Object.values(store.tasks)) count += Object.keys(paths).length;
-    if (count > 0) await saveLanFailedItemsStore(plugin, {version: LAN_FAILED_ITEMS_VERSION, tasks: {}});
-    return count;
+    return await mutateLanFailedItemsStore(plugin, store => {
+        let count = 0;
+        for (const paths of Object.values(store.tasks)) count += Object.keys(paths).length;
+        if (count > 0) {
+            store.tasks = {};
+            return {value: count, dirty: true};
+        }
+        return {value: 0, dirty: false};
+    });
 }
 
 /** 从单轮报告里提取「真正失败」的跳过项（容量超限/用户跳过/保护跳过不算失败项）。 */
@@ -5834,7 +5923,7 @@ export async function recordLanSyncFailedItems(
     opts?: {scanErrors?: Array<{rel: string; reason: string}>; fullSync?: boolean},
 ): Promise<void> {
     if (!taskId) return;
-    const store = await loadLanFailedItemsStore(plugin);
+    await mutateLanFailedItemsStore(plugin, store => {
     const hadTask = Object.prototype.hasOwnProperty.call(store.tasks, taskId);
     const map = store.tasks[taskId] || {};
     const now = Date.now();
@@ -5895,7 +5984,8 @@ export async function recordLanSyncFailedItems(
         dirty = true;
     }
     // 正常且此前没有任何失败项时不写盘，避免实时/自动同步每次都碰一次 local-state。
-    if (dirty) await saveLanFailedItemsStore(plugin, store);
+    return {value: undefined, dirty};
+    });
 }
 
 // ===== 批量删除保护：待确认项持久化（库外 local-state） =====

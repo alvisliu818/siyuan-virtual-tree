@@ -415,6 +415,7 @@ import {lanBlockIndexStoreLifecycle1077ForTest} from "./api/lan-sync";
 import {lanBlockIndexCommitLifecycle1078ForTest} from "./api/lan-sync";
 import {lanVersionStoreSaveLifecycle1079ForTest} from "./api/lan-sync";
 import {lanVersionStoreMerge1080ForTest} from "./api/lan-sync";
+import {lanFailedItemsStoreLifecycle1081ForTest} from "./api/lan-sync";
 import {lanSyncBlockPulling0831ForTest} from "./api/lan-sync";
 import {lanSyncBlockPullingRename0832ForTest} from "./api/lan-sync";
 import {lanSyncDeferredLocalDelete0833ForTest} from "./api/lan-sync";
@@ -16455,6 +16456,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1080 版本清单重读最新并合并/直接变更串行门控。 */
     async lanVersionStoreMerge1080ForTestHook(): Promise<any> {
         const h = lanVersionStoreMerge1080ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1081 失败项整库存储串行变更门控。 */
+    async lanFailedItemsStoreLifecycle1081ForTestHook(): Promise<any> {
+        const h = lanFailedItemsStoreLifecycle1081ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
