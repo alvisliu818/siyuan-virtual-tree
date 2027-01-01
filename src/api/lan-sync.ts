@@ -7915,6 +7915,8 @@ let serverTempToken = "";
 let serverStartPromise: Promise<void> | null = null;
 // 0.6.1063：服务端启动/停止代次；异步启动链路每个 await 返回后按此判定是否仍为当前启动。
 let serverLifecycleEpoch = 0;
+// 0.6.1064：HTTPS 旁路重启操作代次；并发重启或主服务停止/重启后，旧重启的异步核验/回滚不得再写端点或启动旁路。
+let localSendHttpsRestartEpoch = 0;
 // 服务端实例 id + 共享根版本号:对端实时同步轮询 /revision 判断「有没有新改动」。
 // 版本号来自两条:① 经本服务端写入/删除(含 agent 隧道);② 共享根被本机其他程序
 // 直接改动(fs.watch 监听)。服务端重启后 instance 变化,对端会重新比对一轮,不会漏掉。
@@ -17743,8 +17745,10 @@ function stopLocalSendHttpsServer(): void {
  *  端口被占用等失败不阻断主局域网服务，仅记录错误并回退 HTTP 组播公告。 */
 async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, listenHost: string): Promise<void> {
     // 0.6.1063：HTTPS 旁路启动含证书身份读取与监听两个 await；期间 stop/新启动后不得再挂载旧服务或改写端点状态。
+    // 0.6.1064：并发调用 restartLocalSendHttpsServer 会增加重启操作代次，旧调用（含自动重启定时器）在 await 后同样静默退出。
     const lifecycleEpoch = serverLifecycleEpoch;
-    const alive = (): boolean => serverLifecycleEpoch === lifecycleEpoch;
+    const restartEpoch = localSendHttpsRestartEpoch;
+    const alive = (): boolean => serverLifecycleEpoch === lifecycleEpoch && localSendHttpsRestartEpoch === restartEpoch;
     stopLocalSendHttpsServer();
     if (plugin.config?.lanTempLocalSendHttps === false) {
         setLocalSendHttpsEndpoint(0, "");
@@ -17876,6 +17880,72 @@ async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, li
     recordLanVerbose("server", `局域网互传 HTTPS 旁路已启动 端口 ${port}`, {fingerprint: identity.fingerprint});
 }
 
+/**
+ * 0.6.1064：HTTPS 旁路重启异步链路计划。
+ * 重启包含旁路启动、证书身份核验与失败回滚多次 await；并发重启（递增 restartEpoch）或主服务停止/重启（递增 serverLifecycleEpoch）
+ * 后，旧重启返回时不得读取/覆盖端点状态、不得触发回滚或再次启动旁路。开始阶段递增重启操作代次，使旧操作及在途自动重启失效。
+ */
+export type LanLocalSendHttpsRestartPhase = "start" | "idle-verify" | "restart-call" | "restart-error" | "verify" | "rollback-restart" | "rollback-error";
+
+export interface LanLocalSendHttpsRestartPlan {
+    proceed: boolean;
+    invalidateOperation: boolean;
+    writeEndpointError: boolean;
+    startRollback: boolean;
+    readEndpoint: boolean;
+}
+
+export function lanLocalSendHttpsRestartPlan(alive: boolean, phase: LanLocalSendHttpsRestartPhase): LanLocalSendHttpsRestartPlan {
+    const deny: LanLocalSendHttpsRestartPlan = {proceed: false, invalidateOperation: false, writeEndpointError: false, startRollback: false, readEndpoint: false};
+    if (phase === "start") {
+        return {proceed: true, invalidateOperation: true, writeEndpointError: false, startRollback: false, readEndpoint: false};
+    }
+    if (phase === "idle-verify") {
+        return alive ? {proceed: true, invalidateOperation: false, writeEndpointError: false, startRollback: false, readEndpoint: false} : deny;
+    }
+    if (phase === "restart-call") {
+        return alive ? {proceed: true, invalidateOperation: false, writeEndpointError: false, startRollback: false, readEndpoint: false} : deny;
+    }
+    if (phase === "restart-error" || phase === "rollback-error") {
+        return alive ? {proceed: false, invalidateOperation: false, writeEndpointError: true, startRollback: false, readEndpoint: false} : deny;
+    }
+    if (phase === "verify") {
+        return alive ? {proceed: true, invalidateOperation: false, writeEndpointError: false, startRollback: true, readEndpoint: false} : deny;
+    }
+    if (phase === "rollback-restart") {
+        return alive ? {proceed: true, invalidateOperation: false, writeEndpointError: false, startRollback: false, readEndpoint: true} : deny;
+    }
+    return deny;
+}
+
+export function lanLocalSendHttpsRestartLifecycle1064ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const start = lanLocalSendHttpsRestartPlan(true, "start");
+    const idleAlive = lanLocalSendHttpsRestartPlan(true, "idle-verify");
+    const idleDead = lanLocalSendHttpsRestartPlan(false, "idle-verify");
+    const callAlive = lanLocalSendHttpsRestartPlan(true, "restart-call");
+    const callDead = lanLocalSendHttpsRestartPlan(false, "restart-call");
+    const callErrAlive = lanLocalSendHttpsRestartPlan(true, "restart-error");
+    const callErrDead = lanLocalSendHttpsRestartPlan(false, "restart-error");
+    const verifyAlive = lanLocalSendHttpsRestartPlan(true, "verify");
+    const verifyDead = lanLocalSendHttpsRestartPlan(false, "verify");
+    const rollbackAlive = lanLocalSendHttpsRestartPlan(true, "rollback-restart");
+    const rollbackDead = lanLocalSendHttpsRestartPlan(false, "rollback-restart");
+    const rollbackErrAlive = lanLocalSendHttpsRestartPlan(true, "rollback-error");
+    const rollbackErrDead = lanLocalSendHttpsRestartPlan(false, "rollback-error");
+    const unknown = lanLocalSendHttpsRestartPlan(true, "unknown" as LanLocalSendHttpsRestartPhase);
+    const checks = [
+        {name: "重启开始递增操作代次并使旧重启失效", pass: start.proceed === true && start.invalidateOperation === true && start.writeEndpointError === false && start.startRollback === false && start.readEndpoint === false},
+        {name: "主服务未运行分支期望指纹核验返回后存活继续返回未监听结果", pass: idleAlive.proceed === true && idleAlive.writeEndpointError === false},
+        {name: "未运行分支核验期间停止或并发重启则旧调用静默退出", pass: idleDead.proceed === false && idleDead.writeEndpointError === false && idleDead.startRollback === false && idleDead.readEndpoint === false},
+        {name: "首次旁路启动返回后存活重启继续读取端点并核验", pass: callAlive.proceed === true && callAlive.startRollback === false && callAlive.writeEndpointError === false},
+        {name: "首次旁路启动返回前被停止或新重启取代则旧重启直接退出", pass: callDead.proceed === false && callDead.writeEndpointError === false && callDead.startRollback === false && callDead.readEndpoint === false},
+        {name: "首次旁路启动异常仅当前重启写端点错误，旧重启不覆盖新状态", pass: callErrAlive.proceed === false && callErrAlive.writeEndpointError === true && callErrDead.proceed === false && callErrDead.writeEndpointError === false},
+        {name: "期望指纹核验返回后存活重启允许失败回滚，旧重启不得触发回滚或返回结果", pass: verifyAlive.proceed === true && verifyAlive.startRollback === true && verifyAlive.readEndpoint === false && verifyDead.proceed === false && verifyDead.startRollback === false && verifyDead.writeEndpointError === false},
+        {name: "回滚旁路启动返回后仅存活重启读取恢复端点并汇报，旧重启静默且异常不写状态，未知阶段全部拒绝", pass: rollbackAlive.proceed === true && rollbackAlive.readEndpoint === true && rollbackAlive.writeEndpointError === false && rollbackDead.proceed === false && rollbackDead.readEndpoint === false && rollbackDead.writeEndpointError === false && rollbackErrAlive.writeEndpointError === true && rollbackErrDead.writeEndpointError === false && unknown.proceed === false && unknown.invalidateOperation === false && unknown.writeEndpointError === false && unknown.startRollback === false && unknown.readEndpoint === false}
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
 /** 重置证书身份后重启 LocalSend HTTPS 旁路（不影响主 HTTP 同步服务）；主服务未运行则仅在下次启动生效。
  *  应用自定义证书时传入期望指纹：重启后核验实际生效身份，若证书被回退（如加载失败回退自动生成）或旁路启动失败，
  *  恢复上一份证书身份并重新启动（参考 Syncthing Android applyCertChangeWithVerify）。 */
@@ -17885,6 +17955,11 @@ export async function restartLocalSendHttpsServer(
 ): Promise<{port: number; error: string; rolledBack?: boolean; fingerprint?: string}> {
     const expected = String(opts?.expectedFingerprint || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
     const autoExpected = opts?.identityKind === "auto";
+    const startPlan = lanLocalSendHttpsRestartPlan(true, "start");
+    if (startPlan.invalidateOperation) localSendHttpsRestartEpoch++;
+    const operationEpoch = localSendHttpsRestartEpoch;
+    const serverEpochAtStart = serverLifecycleEpoch;
+    const alive = (): boolean => operationEpoch === localSendHttpsRestartEpoch && serverEpochAtStart === serverLifecycleEpoch;
     const verifyExpected = async (forceReason?: string): Promise<{ok: boolean; error?: string; rolledBack?: boolean; fingerprint?: string}> => {
         if (autoExpected) {
             // 恢复自动生成身份后没有自定义证书可校验/回滚：只核对内存与配置中实际生效的自动指纹，
@@ -17904,6 +17979,7 @@ export async function restartLocalSendHttpsServer(
     if (!isLanSyncServerRunning()) {
         if (expected) {
             const ensured = await verifyExpected();
+            if (!lanLocalSendHttpsRestartPlan(alive(), "idle-verify").proceed) return {port: 0, error: ""};
             if (!ensured.ok) {
                 return {port: 0, error: ensured.error || "HTTPS 证书未能生效", rolledBack: ensured.rolledBack === true, fingerprint: ensured.fingerprint};
             }
@@ -17913,21 +17989,30 @@ export async function restartLocalSendHttpsServer(
     try {
         await startLocalSendHttpsServer(plugin, reqNode(), normalizeLanSyncListenHost(plugin.config?.lanSyncListenHost));
     } catch (e) {
-        setLocalSendHttpsEndpoint(0, String((e as Error)?.message || e).slice(0, 200));
+        if (lanLocalSendHttpsRestartPlan(alive(), "restart-error").writeEndpointError) {
+            setLocalSendHttpsEndpoint(0, String((e as Error)?.message || e).slice(0, 200));
+        }
     }
+    if (!lanLocalSendHttpsRestartPlan(alive(), "restart-call").proceed) return {port: 0, error: ""};
     const ep = getLocalSendHttpsEndpoint();
     if (expected) {
         const ensured = await verifyExpected(
             ep.error ? `HTTPS 互传旁路重启失败：${ep.error}` : undefined,
         );
+        const verifyPlan = lanLocalSendHttpsRestartPlan(alive(), "verify");
+        if (!verifyPlan.proceed) return {port: 0, error: ""};
         if (!ensured.ok) {
-            if (ensured.rolledBack === true) {
+            if (ensured.rolledBack === true && verifyPlan.startRollback) {
                 try {
                     await startLocalSendHttpsServer(plugin, reqNode(), normalizeLanSyncListenHost(plugin.config?.lanSyncListenHost));
                 } catch (e) {
-                    setLocalSendHttpsEndpoint(0, String((e as Error)?.message || e).slice(0, 200));
+                    if (lanLocalSendHttpsRestartPlan(alive(), "rollback-error").writeEndpointError) {
+                        setLocalSendHttpsEndpoint(0, String((e as Error)?.message || e).slice(0, 200));
+                    }
                 }
-                const restoredEp = getLocalSendHttpsEndpoint();
+                const rollbackPlan = lanLocalSendHttpsRestartPlan(alive(), "rollback-restart");
+                if (!rollbackPlan.proceed) return {port: 0, error: ""};
+                const restoredEp = rollbackPlan.readEndpoint ? getLocalSendHttpsEndpoint() : {port: 0, error: ""};
                 const extra = restoredEp.error ? `；恢复原证书后 HTTPS 旁路仍不可用：${restoredEp.error}` : "";
                 return {
                     port: restoredEp.port,

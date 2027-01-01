@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1064",
+        title: "HTTPS 旁路重启并发操作与主服务代次异步门控",
+        body: [
+            "自审问题：restartLocalSendHttpsServer 在等待旁路启动、期望指纹核验与失败回滚重启返回后未确认所属重启操作或主服务仍存活；主服务停止/重启或并发重启后，旧重启仍会读取或写入当前 HTTPS 端点错误、触发证书回滚并再次调用 startLocalSendHttpsServer，可能把旧身份旁路挂到新一代服务或覆盖新重启结果；并发调用时旧 startLocalSendHttpsServer 也可能在同代次内迟到赋值",
+            "实现：新增 lanLocalSendHttpsRestartPlan 与 lanLocalSendHttpsRestartLifecycle1064ForTest；restartLocalSendHttpsServer 开始时递增并捕获 localSendHttpsRestartEpoch，同时记录 serverLifecycleEpoch，alive 同时校验两者；未运行分支指纹核验、首次重启返回、首次重启异常、期望指纹核验返回、回滚重启返回与回滚异常六处按计划门控，旧重启静默返回未监听结果且不写端点错误、不触发回滚；startLocalSendHttpsServer 的存活判定同时校验启动时捕获的重启操作代次，旧并发重启与自动重启定时器在证书身份或监听 await 返回后关闭自己的监听且不挂载服务",
+            "行为：正常重启 HTTPS 旁路、主服务未运行时的证书指纹核验、自定义证书应用后核验与失败回滚、自动身份恢复及连接排障刷新流程保持原样；主服务停止/重启或并发重启发生后，旧重启不再改写端点状态、不触发回滚或重新启动旁路；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanLocalSendHttpsRestartLifecycle1064ForTest 与对应 Hook（8 项：重启开始递增操作代次、未运行分支核验返回存活继续、未运行分支旧调用静默退出、首次旁路启动返回存活继续、首次旁路启动返回前被取代旧重启退出、首次启动异常仅当前重启写端点错误、核验返回后仅存活重启允许回滚且旧重启不返回结果、回滚返回与异常及未知阶段门控），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1063",
         title: "局域网同步服务端启动停止异步链路代次门控",
         body: [
