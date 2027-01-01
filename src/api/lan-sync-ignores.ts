@@ -19,6 +19,69 @@ import {
 import {recordLanSystemLog} from "./lan-sync-events";
 import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
 
+/** 0.6.1090：根目录 `.stignore` 保存串行队列与写后回读生命周期计划。同一任务同一根目录的保存按调用顺序排队，轮到执行时才写盘或删除，写完/删完立即在队列内回读并通知界面；回读取到本轮写入后的最终内容，不会被后一轮尚未开始的保存提前覆盖。单轮写盘/删除失败向调用方抛错且不通知，但队列吸收错误继续执行后续保存。 */
+export type LanIgnoreSavePhase = "begin" | "write" | "remove" | "written" | "removed" | "failed" | "queue-next";
+export interface LanIgnoreSavePlan {
+    proceed: boolean;
+    writeFile: boolean;
+    removeFile: boolean;
+    readBack: boolean;
+    notify: boolean;
+    throwError: boolean;
+    continueQueue: boolean;
+}
+export function lanIgnoreSaveLifecyclePlan(phase: LanIgnoreSavePhase): LanIgnoreSavePlan {
+    const off: LanIgnoreSavePlan = {proceed: false, writeFile: false, removeFile: false, readBack: false, notify: false, throwError: false, continueQueue: false};
+    const known: LanIgnoreSavePhase[] = ["begin", "write", "remove", "written", "removed", "failed", "queue-next"];
+    if (!known.includes(phase)) return off;
+    if (phase === "begin") return {...off, proceed: true};
+    if (phase === "write") return {...off, proceed: true, writeFile: true};
+    if (phase === "remove") return {...off, proceed: true, removeFile: true};
+    if (phase === "written" || phase === "removed") return {...off, proceed: true, readBack: true, notify: true};
+    if (phase === "failed") return {...off, proceed: false, throwError: true, continueQueue: true};
+    return {...off, proceed: true, continueQueue: true};
+}
+
+/** 测试用：0.6.1090 忽略规则保存串行写入/删除、队列内回读与失败续队门控（8 项）。 */
+export function lanIgnoreSaveLifecycle1090ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanIgnoreSaveLifecyclePlan;
+    const begin = p("begin");
+    const write = p("write");
+    const remove = p("remove");
+    const written = p("written");
+    const removed = p("removed");
+    const failed = p("failed");
+    const next = p("queue-next");
+    const unknown = p("unknown" as LanIgnoreSavePhase);
+    const off = (x: LanIgnoreSavePlan): boolean => x.proceed === false && x.writeFile === false && x.removeFile === false && x.readBack === false && x.notify === false && x.throwError === false && x.continueQueue === false;
+    const checks = [
+        {name: "忽略规则排队轮到时开始执行且不提前写删回读通知", pass: begin.proceed === true && begin.writeFile === false && begin.removeFile === false && begin.readBack === false && begin.notify === false},
+        {name: "非空忽略规则保存阶段只允许写盘", pass: write.proceed === true && write.writeFile === true && write.removeFile === false && write.readBack === false && write.notify === false},
+        {name: "空忽略规则保存阶段只允许删除文件", pass: remove.proceed === true && remove.removeFile === true && remove.writeFile === false && remove.readBack === false && remove.notify === false},
+        {name: "写盘完成后允许在队列内回读并通知界面", pass: written.proceed === true && written.readBack === true && written.notify === true && written.writeFile === false && written.removeFile === false},
+        {name: "删除完成后允许在队列内回读并通知界面", pass: removed.proceed === true && removed.readBack === true && removed.notify === true && removed.writeFile === false && removed.removeFile === false},
+        {name: "忽略规则写删失败向调用方抛错不通知且队列继续执行后续保存", pass: failed.proceed === false && failed.throwError === true && failed.continueQueue === true && failed.writeFile === false && failed.removeFile === false && failed.readBack === false && failed.notify === false},
+        {name: "队列推进阶段只推进后续保存不重复写删回读通知", pass: next.proceed === true && next.continueQueue === true && next.writeFile === false && next.removeFile === false && next.readBack === false && next.notify === false && next.throwError === false},
+        {name: "未知忽略规则保存阶段拒绝全部动作", pass: off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+const ignoreSaveChains = new Map<string, Promise<void>>();
+function enqueueLanIgnoreSaveJob<T>(key: string, job: () => Promise<T>): Promise<T> {
+    const prev = ignoreSaveChains.get(key) || Promise.resolve();
+    const run = prev.then(job);
+    let tail: Promise<void>;
+    const settle = (): void => {
+        const plan = lanIgnoreSaveLifecyclePlan("queue-next");
+        if (!plan.continueQueue) return;
+        if (ignoreSaveChains.get(key) === tail) ignoreSaveChains.delete(key);
+    };
+    tail = run.then(settle, settle);
+    ignoreSaveChains.set(key, tail);
+    return run;
+}
+
 /** `.stignore` 最大字节数（保护编辑器/读盘，避免误粘贴超大文件拖垮界面） */
 export const LAN_IGNORES_MAX_BYTES = 512 * 1024;
 /** `.stignore` 最大行数 */
@@ -137,33 +200,51 @@ export async function saveLanFolderIgnores(
     const {fs, root} = pickSyncFs(task);
     const now = Date.now();
     const writeOpts = {disableFsync: task.disableFsync === true};
-    if (!lines.length) {
-        if (fs.remove) {
-            try {
-                await fs.remove(root, ".stignore");
-            } catch (e) {
-                if (String((e as any)?.code || "").toUpperCase() !== "ENOENT") {
-                    throw new Error(`删除根目录 .stignore 失败: ${errorMessage(e)}`);
+    const key = `${String(task.id || "")}\n${root}`;
+    return await enqueueLanIgnoreSaveJob(key, async () => {
+        const beginPlan = lanIgnoreSaveLifecyclePlan("begin");
+        if (!beginPlan.proceed) throw new Error("保存 .stignore 开始阶段被拒绝");
+        try {
+            if (!lines.length) {
+                const removePlan = lanIgnoreSaveLifecyclePlan("remove");
+                if (removePlan.removeFile && fs.remove) {
+                    try {
+                        await fs.remove(root, ".stignore");
+                    } catch (e) {
+                        if (String((e as any)?.code || "").toUpperCase() !== "ENOENT") {
+                            throw new Error(`删除根目录 .stignore 失败: ${errorMessage(e)}`);
+                        }
+                    }
+                } else if (removePlan.removeFile) {
+                    await fs.write(root, ".stignore", bytesToBase64(new TextEncoder().encode("")), now, writeOpts);
+                }
+            } else {
+                const writePlan = lanIgnoreSaveLifecyclePlan("write");
+                const content = `${lines.join("\n")}\n`;
+                if (writePlan.writeFile) {
+                    await fs.write(root, ".stignore", bytesToBase64(new TextEncoder().encode(content)), now, writeOpts);
                 }
             }
-        } else {
-            await fs.write(root, ".stignore", bytesToBase64(new TextEncoder().encode("")), now, writeOpts);
+        } catch (e) {
+            const failPlan = lanIgnoreSaveLifecyclePlan("failed");
+            if (failPlan.throwError) throw e;
         }
-    } else {
-        const content = `${lines.join("\n")}\n`;
-        await fs.write(root, ".stignore", bytesToBase64(new TextEncoder().encode(content)), now, writeOpts);
-    }
-    if (!opts.silent) {
-        recordLanSystemLog("info", "忽略规则", `任务「${task.name || task.id}」已保存根目录 .stignore（${lines.length} 行）`, {
-            taskId: task.id,
-            root,
-            lines: lines.length,
-        });
-    }
-    try {
-        window.dispatchEvent(new CustomEvent(SYNC_TASKS_CHANGED_EVENT, {detail: {taskId: task.id, reason: "ignores", lines: lines.length}}));
-    } catch { /* 非浏览器环境忽略 */ }
-    return getLanFolderIgnores(task);
+        const donePlan = lanIgnoreSaveLifecyclePlan(lines.length ? "written" : "removed");
+        if (donePlan.notify) {
+            if (!opts.silent) {
+                recordLanSystemLog("info", "忽略规则", `任务「${task.name || task.id}」已保存根目录 .stignore（${lines.length} 行）`, {
+                    taskId: task.id,
+                    root,
+                    lines: lines.length,
+                });
+            }
+            try {
+                window.dispatchEvent(new CustomEvent(SYNC_TASKS_CHANGED_EVENT, {detail: {taskId: task.id, reason: "ignores", lines: lines.length}}));
+            } catch { /* 非浏览器环境忽略 */ }
+        }
+        if (!donePlan.readBack) throw new Error("保存 .stignore 回读阶段被拒绝");
+        return await getLanFolderIgnores(task);
+    });
 }
 
 /** 用与同步引擎相同的规则（展开后的 .stignore 在前、任务黑名单在后，首条命中生效）测试单个相对路径。 */

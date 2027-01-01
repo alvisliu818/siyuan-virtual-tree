@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1090",
+        title: "忽略规则保存串行队列与队列内回读门控",
+        body: [
+            "自审问题：根目录 .stignore 的 saveLanFolderIgnores 直接异步调用 fs.write/fs.remove，写完后立即 getLanFolderIgnores 回读；同一任务同一根目录连续保存（多窗口、重复提交或后续规则保存）并发重叠时，较慢的旧写入可能在新写入之后落盘覆盖新规则，每次保存的回读结果也可能读到另一轮尚未确认的中间内容而不是自己这轮写入后的稳定结果",
+            "实现：在 src/api/lan-sync-ignores.ts 新增 LanIgnoreSavePhase、LanIgnoreSavePlan、lanIgnoreSaveLifecyclePlan 与 lanIgnoreSaveLifecycle1090ForTest；新增 ignoreSaveChains 按任务 id 与根目录串联保存任务，轮到执行时才写入或删除 .stignore；单轮成功后先在队列内记录日志、派发任务变化事件并立即回读自己的最终结果，再释放队列让下一轮开始；写入/删除失败向调用方抛错且不通知，但队列吸收错误继续后续保存；队列收尾仅在当前链仍是自己时清理引用，避免旧收尾删除新链",
+            "行为：规则行规范化、NUL/行数/字节上限、空规则优先删除且删除能力缺失时写空内容兼容、ENOENT 视为已不存在、silent 静默日志与任务变化事件语义均保持原样；同一根目录连续保存严格按调用顺序落盘并各自回读本轮结果，失败不阻断后续保存；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanIgnoreSaveLifecycle1090ForTest 与对应 Hook（8 项：排队轮到才开始不提前写删回读通知、非空规则只允许写盘、空规则只允许删除、写盘完成后队列内回读并通知、删除完成后队列内回读并通知、写删失败向调用方抛错不通知且队列继续、队列推进不重复写删回读通知、未知阶段全拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1089",
         title: "配置备份导入持久化原子提交与串行门控",
         body: [
