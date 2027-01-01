@@ -767,6 +767,7 @@ import {WsConn as LanRevisionWsConn, LAN_REVISION_WS_MAX_MESSAGE_BYTES} from "./
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync, getOdSyncState} from "./api/onedrive-sync";
 import {flushOdVersions, listOdVersions, removeOdVersion} from "./api/od-versions";
 import {clearLanTombstones, listLanTombstones, LAN_TOMBSTONE_DEFAULT_RETENTION_DAYS, normalizeLanTombstoneRetentionDays, lanTombstoneRetentionDays, lanTombstoneRetentionMs, describeLanTombstoneRetention, isLanTombstoneExpired, lanTombstoneAsyncLifecycle1069ForTest} from "./api/lan-sync-tombstones";
+import {lanIgnoredDeleteQueueLifecycle1071ForTest} from "./api/lan-sync-ignored-deletes";
 import {lanEncryptionSupported, lanSyncCryptoAsync0710ForTest} from "./api/lan-sync-crypto";
 import {openOdSyncDialog} from "./components/od-sync-dialog";
 import {openOdRecoveryDialog, odRecoveryLifecycle1019ForTest} from "./components/od-recovery-dialog";
@@ -16388,6 +16389,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1041 未同步中心扫描弹窗关闭后停止后续任务与界面门控。 */
     async lanUnsyncedScanHost1041ForTestHook(): Promise<any> {
         const h = lanUnsyncedScanHost1041ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1071 已忽略对端删除标记写队列与同步增量合并门控。 */
+    async lanIgnoredDeleteQueueLifecycle1071ForTestHook(): Promise<any> {
+        const h = lanIgnoredDeleteQueueLifecycle1071ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

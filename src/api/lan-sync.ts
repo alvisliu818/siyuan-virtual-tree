@@ -88,7 +88,7 @@ import {broadcastLanRevision, handleLanRevisionUpgrade, stopLanRevisionSockets} 
 import {recordLanSyncEvent, recordLanVerbose, traceLanHttpResponse} from "./lan-sync-events";
 import {noteLanTransferRequest, recordLanTransfer, noteLanServerStarting, noteLanServerListening, noteLanServerStopped, noteLanServerFailed, noteLanServerError, noteLanDialAttempt, noteLanSystemError} from "./lan-sync-stats";
 import {addLanTombstone, clearLanTombstone, getLanTombstone} from "./lan-sync-tombstones";
-import {loadLanIgnoredDeleteStore, saveLanIgnoredDeleteStore, type LanIgnoredDeleteStore, type LanIgnoredRemoteDelete} from "./lan-sync-ignored-deletes";
+import {loadLanIgnoredDeleteStore, commitLanIgnoredDeleteChanges, type LanIgnoredDeleteStore, type LanIgnoredRemoteDelete} from "./lan-sync-ignored-deletes";
 import {
     LAN_SYNC_ENC_HEADER,
     decryptLanJsonText,
@@ -27297,14 +27297,20 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     const ignoredTaskMap: Record<string, LanIgnoredRemoteDelete> =
         ignoredStore.tasks[taskId] || (ignoredStore.tasks[taskId] = {});
     let ignoredDirty = false;
+    // 0.6.1071：只记录本轮实际标记/清除的路径增量，收尾交给写队列合并进最新存储，避免整文件覆盖并发面板操作或其他任务。
+    const ignoredRunChanges = new Map<string, LanIgnoredRemoteDelete | null>();
     persistIgnoredDeletes = async (): Promise<void> => {
         if (preview || !ignoredDirty) return;
-        const snapshot = ignoredStore;
+        const changes = new Map(ignoredRunChanges);
         ignoredDirty = false;
+        ignoredRunChanges.clear();
         try {
-            await saveLanIgnoredDeleteStore(plugin, snapshot);
+            await commitLanIgnoredDeleteChanges(plugin, taskId, changes);
         } catch (e) {
             ignoredDirty = true;
+            for (const [rel, entry] of changes) {
+                if (!ignoredRunChanges.has(rel)) ignoredRunChanges.set(rel, entry);
+            }
             console.warn("[siyuan-virtual-tree] 保存已忽略的对端删除标记失败:", e);
         }
     };
@@ -27313,12 +27319,13 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         delete ignoredTaskMap[rel];
         if (Object.keys(ignoredTaskMap).length) ignoredStore.tasks[taskId] = ignoredTaskMap;
         else delete ignoredStore.tasks[taskId];
+        ignoredRunChanges.set(rel, null);
         ignoredDirty = true;
         return true;
     };
     const markIgnoredPath = (rel: string, l: FileMeta, dir?: string): void => {
         if (preview) return;
-        ignoredTaskMap[rel] = {
+        const entry: LanIgnoredRemoteDelete = {
             taskId,
             path: rel,
             ...(dir ? {dir} : {}),
@@ -27329,6 +27336,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             ...(Number.isFinite(l.size) && l.size >= 0 ? {size: l.size} : {}),
             ...(l.mtimeMs > 0 ? {localMtime: l.mtimeMs} : {}),
         };
+        ignoredTaskMap[rel] = entry;
+        ignoredRunChanges.set(rel, entry);
         ignoredStore.tasks[taskId] = ignoredTaskMap;
         ignoredDirty = true;
     };

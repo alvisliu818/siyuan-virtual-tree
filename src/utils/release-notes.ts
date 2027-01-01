@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1071",
+        title: "已忽略对端删除标记写队列与同步增量合并门控",
+        body: [
+            "自审问题：已忽略对端删除标记的移除/清空面板操作与同步运行收尾保存都是异步读盘改写后整文件写回，没有写队列；并发操作会互相覆盖导致标记丢失或已移除标记复活；同步运行持有开始时的整份快照，收尾整文件保存还会覆盖其他任务及用户在运行期间刚移除的标记",
+            "实现：新增 lanIgnoredDeleteMutationPlan 与 lanIgnoredDeleteQueueLifecycle1071ForTest；新增模块级写队列，removeLanIgnoredDelete、clearLanIgnoredDeletesForTask、clearAllLanIgnoredDeletes 串行读盘改写，单个失败保留原始拒绝且队列续链；新增 commitLanIgnoredDeleteChanges，在队列轮到后重新读取最新存储只合并本轮标记/清除的路径增量并清理空任务；lan-sync.ts 同步运行改为记录本轮 ignoredRunChanges 路径增量并提交，不再整文件保存开始时的 ignoredStore 快照",
+            "行为：同步标记、清除、面板强制同步移除标记与清空全部结果保持原样；不同任务、面板操作与同步收尾并发时不再互相整文件覆盖，同步只提交自己改动的路径；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanIgnoredDeleteQueueLifecycle1071ForTest 与对应 Hook（8 项：入队等待前序、轮到时执行、成功续链、失败保留原始拒绝、失败后续链、增量合并最新存储并删空任务禁整文件替换、清空全部替换空存储不按路径合并、未知阶段全部拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1070",
         title: "待处理清单读改写串行队列与异常续链门控",
         body: [

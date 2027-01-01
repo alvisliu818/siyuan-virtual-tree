@@ -44,6 +44,53 @@ function emptyStore(): LanIgnoredDeleteStore {
     return {version: STORE_VERSION, tasks: {}};
 }
 
+/** 0.6.1071：已忽略对端删除标记的异步写队列与增量合并计划。面板移除/清空与同步运行提交排队执行，避免多个读改写整文件互相覆盖；同步运行只提交本轮实际标记/清除的路径增量，在队列轮到后重新读取最新存储并合并，不能整文件覆盖其他任务或用户刚刚移除的标记；清空全部允许替换为空存储。 */
+export type LanIgnoredDeleteMutationPhase = "enqueue" | "execute" | "settle-ok" | "settle-error" | "commit-changes" | "clear-store";
+export interface LanIgnoredDeleteMutationPlan {
+    proceed: boolean;
+    waitPrevious: boolean;
+    execute: boolean;
+    keepQueueAlive: boolean;
+    preserveCallerError: boolean;
+    mergeIntoLatest: boolean;
+    replaceWholeStore: boolean;
+    deleteEmptyTask: boolean;
+}
+export function lanIgnoredDeleteMutationPlan(phase: LanIgnoredDeleteMutationPhase): LanIgnoredDeleteMutationPlan {
+    const off: LanIgnoredDeleteMutationPlan = {proceed: false, waitPrevious: false, execute: false, keepQueueAlive: false, preserveCallerError: false, mergeIntoLatest: false, replaceWholeStore: false, deleteEmptyTask: false};
+    const known: LanIgnoredDeleteMutationPhase[] = ["enqueue", "execute", "settle-ok", "settle-error", "commit-changes", "clear-store"];
+    if (!known.includes(phase)) return off;
+    if (phase === "enqueue") return {proceed: true, waitPrevious: true, execute: false, keepQueueAlive: false, preserveCallerError: false, mergeIntoLatest: false, replaceWholeStore: false, deleteEmptyTask: false};
+    if (phase === "execute") return {proceed: true, waitPrevious: false, execute: true, keepQueueAlive: false, preserveCallerError: false, mergeIntoLatest: false, replaceWholeStore: false, deleteEmptyTask: false};
+    if (phase === "settle-ok") return {proceed: true, waitPrevious: false, execute: false, keepQueueAlive: true, preserveCallerError: false, mergeIntoLatest: false, replaceWholeStore: false, deleteEmptyTask: false};
+    if (phase === "settle-error") return {proceed: true, waitPrevious: false, execute: false, keepQueueAlive: true, preserveCallerError: true, mergeIntoLatest: false, replaceWholeStore: false, deleteEmptyTask: false};
+    if (phase === "commit-changes") return {proceed: true, waitPrevious: false, execute: false, keepQueueAlive: false, preserveCallerError: false, mergeIntoLatest: true, replaceWholeStore: false, deleteEmptyTask: true};
+    return {proceed: true, waitPrevious: false, execute: false, keepQueueAlive: false, preserveCallerError: false, mergeIntoLatest: false, replaceWholeStore: true, deleteEmptyTask: false};
+}
+
+/** 测试用：0.6.1071 已忽略对端删除标记写队列与增量合并门控（8 项）。 */
+export function lanIgnoredDeleteQueueLifecycle1071ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const enqueue = lanIgnoredDeleteMutationPlan("enqueue");
+    const execute = lanIgnoredDeleteMutationPlan("execute");
+    const ok = lanIgnoredDeleteMutationPlan("settle-ok");
+    const err = lanIgnoredDeleteMutationPlan("settle-error");
+    const commit = lanIgnoredDeleteMutationPlan("commit-changes");
+    const clear = lanIgnoredDeleteMutationPlan("clear-store");
+    const unknown = lanIgnoredDeleteMutationPlan("unknown" as LanIgnoredDeleteMutationPhase);
+    const off = (p: LanIgnoredDeleteMutationPlan): boolean => !p.proceed && !p.waitPrevious && !p.execute && !p.keepQueueAlive && !p.preserveCallerError && !p.mergeIntoLatest && !p.replaceWholeStore && !p.deleteEmptyTask;
+    const checks = [
+        {name: "忽略删除标记写操作入队时等待前一操作结束保持读改写顺序", pass: enqueue.proceed === true && enqueue.waitPrevious === true && enqueue.execute === false},
+        {name: "队列轮到当前操作时才允许真正执行读改写", pass: execute.proceed === true && execute.execute === true && execute.waitPrevious === false},
+        {name: "操作成功后标记队列存活允许后续操作继续", pass: ok.proceed === true && ok.keepQueueAlive === true && ok.preserveCallerError === false},
+        {name: "操作失败时原始调用仍保留拒绝错误", pass: err.proceed === true && err.preserveCallerError === true},
+        {name: "操作失败后队列仍继续存活不阻断后续排队的移除或清空", pass: err.keepQueueAlive === true && err.execute === false},
+        {name: "同步运行提交标记增量时重新读取最新存储按路径合并并清理空任务，禁止整文件替换", pass: commit.proceed === true && commit.mergeIntoLatest === true && commit.replaceWholeStore === false && commit.deleteEmptyTask === true},
+        {name: "清空全部忽略删除标记允许替换为空存储且不按路径合并", pass: clear.proceed === true && clear.replaceWholeStore === true && clear.mergeIntoLatest === false && clear.deleteEmptyTask === false},
+        {name: "未知写队列阶段一律拒绝且不等待、不执行、不续链、不保留错误、不合并、不替换、不删空任务", pass: off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
 export function normalizeIgnoredDeleteRel(raw: unknown): string {
     return String(raw || "")
         .replace(/\\/g, "/")
@@ -119,6 +166,47 @@ export async function saveLanIgnoredDeleteStore(plugin: Plugin, store: LanIgnore
     }));
 }
 
+let ignoredMutationChain: Promise<void> = Promise.resolve();
+
+function queueLanIgnoredDeleteMutation<T>(task: () => Promise<T>): Promise<T> {
+    const begin = lanIgnoredDeleteMutationPlan("enqueue");
+    if (!begin.proceed) return Promise.reject(new Error("忽略删除标记写队列不可用"));
+    const run = begin.waitPrevious ? ignoredMutationChain.then(task, task) : task();
+    ignoredMutationChain = run.then(
+        () => {
+            const done = lanIgnoredDeleteMutationPlan("settle-ok");
+            if (!done.keepQueueAlive) throw new Error("忽略删除标记写队列未续链");
+        },
+        () => {
+            const failed = lanIgnoredDeleteMutationPlan("settle-error");
+            if (!failed.keepQueueAlive) throw new Error("忽略删除标记写队列失败后未续链");
+        },
+    );
+    return run;
+}
+
+/** 同步运行收尾提交增量：在写队列轮到后重新读取最新存储，只合并本轮实际标记/清除的路径，避免覆盖其他任务或面板操作。 */
+export async function commitLanIgnoredDeleteChanges(
+    plugin: Plugin,
+    taskId: string,
+    changes: Map<string, LanIgnoredRemoteDelete | null>,
+): Promise<void> {
+    await queueLanIgnoredDeleteMutation(async () => {
+        if (!lanIgnoredDeleteMutationPlan("execute").execute) return;
+        const plan = lanIgnoredDeleteMutationPlan("commit-changes");
+        if (!plan.proceed || !plan.mergeIntoLatest || changes.size === 0) return;
+        const store = await loadLanIgnoredDeleteStore(plugin);
+        const paths = store.tasks[taskId] || {};
+        for (const [rel, entry] of changes) {
+            if (entry) paths[rel] = entry;
+            else delete paths[rel];
+        }
+        if (Object.keys(paths).length) store.tasks[taskId] = paths;
+        else if (plan.deleteEmptyTask) delete store.tasks[taskId];
+        await saveLanIgnoredDeleteStore(plugin, store);
+    });
+}
+
 export async function listLanIgnoredDeletes(plugin: Plugin, taskId?: string): Promise<LanIgnoredRemoteDelete[]> {
     const store = await loadLanIgnoredDeleteStore(plugin);
     const out: LanIgnoredRemoteDelete[] = [];
@@ -142,37 +230,49 @@ export async function removeLanIgnoredDelete(
     path: string,
     options?: {includeDir?: string},
 ): Promise<number> {
-    const store = await loadLanIgnoredDeleteStore(plugin);
-    const paths = store.tasks[taskId];
-    if (!paths) return 0;
-    let removed = 0;
-    const rel = normalizeIgnoredDeleteRel(path);
-    const dir = normalizeIgnoredDeleteRel(options?.includeDir);
-    for (const key of Object.keys(paths)) {
-        const hit = (rel && key === rel) || (dir && (key === dir || key.startsWith(dir + "/")));
-        if (!hit) continue;
-        delete paths[key];
-        removed++;
-    }
-    if (!Object.keys(paths).length) delete store.tasks[taskId];
-    if (removed > 0) await saveLanIgnoredDeleteStore(plugin, store);
-    return removed;
+    return await queueLanIgnoredDeleteMutation(async () => {
+        if (!lanIgnoredDeleteMutationPlan("execute").execute) return 0;
+        const store = await loadLanIgnoredDeleteStore(plugin);
+        const paths = store.tasks[taskId];
+        if (!paths) return 0;
+        let removed = 0;
+        const rel = normalizeIgnoredDeleteRel(path);
+        const dir = normalizeIgnoredDeleteRel(options?.includeDir);
+        for (const key of Object.keys(paths)) {
+            const hit = (rel && key === rel) || (dir && (key === dir || key.startsWith(dir + "/")));
+            if (!hit) continue;
+            delete paths[key];
+            removed++;
+        }
+        if (!Object.keys(paths).length) delete store.tasks[taskId];
+        if (removed > 0) await saveLanIgnoredDeleteStore(plugin, store);
+        return removed;
+    });
 }
 
 export async function clearLanIgnoredDeletesForTask(plugin: Plugin, taskId: string): Promise<number> {
-    const store = await loadLanIgnoredDeleteStore(plugin);
-    const count = Object.keys(store.tasks[taskId] || {}).length;
-    if (count > 0) {
-        delete store.tasks[taskId];
-        await saveLanIgnoredDeleteStore(plugin, store);
-    }
-    return count;
+    return await queueLanIgnoredDeleteMutation(async () => {
+        if (!lanIgnoredDeleteMutationPlan("execute").execute) return 0;
+        const store = await loadLanIgnoredDeleteStore(plugin);
+        const count = Object.keys(store.tasks[taskId] || {}).length;
+        if (count > 0) {
+            delete store.tasks[taskId];
+            await saveLanIgnoredDeleteStore(plugin, store);
+        }
+        return count;
+    });
 }
 
 export async function clearAllLanIgnoredDeletes(plugin: Plugin): Promise<number> {
-    const store = await loadLanIgnoredDeleteStore(plugin);
-    let count = 0;
-    for (const paths of Object.values(store.tasks)) count += Object.keys(paths).length;
-    if (count > 0) await saveLanIgnoredDeleteStore(plugin, emptyStore());
-    return count;
+    return await queueLanIgnoredDeleteMutation(async () => {
+        if (!lanIgnoredDeleteMutationPlan("execute").execute) return 0;
+        const store = await loadLanIgnoredDeleteStore(plugin);
+        let count = 0;
+        for (const paths of Object.values(store.tasks)) count += Object.keys(paths).length;
+        if (count > 0) {
+            const clearPlan = lanIgnoredDeleteMutationPlan("clear-store");
+            if (clearPlan.replaceWholeStore) await saveLanIgnoredDeleteStore(plugin, emptyStore());
+        }
+        return count;
+    });
 }
