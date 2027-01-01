@@ -155,6 +155,100 @@ export function lanCollabDisposeLifecycle1067ForTest(): {ok: boolean; checks: Ar
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.1088：局域网实时协作会话启动初始化单飞、轮询定时器与初始失败重试定时器所有权计划。start 尚未完成前会话已暴露在活跃表，syncNow/tick 并发进入时必须加入同一初始化 Promise 而不是重复拉取、读待发队列和写入初始操作；轮询定时器仅在会话已启动且未销毁时安装一次；初始失败只登记一个已保存句柄的重试定时器，重试触发先清句柄且仅在会话存活、未初始化时继续，初始化成功或销毁后迟到重试只清句柄不再初始化。 */
+export type LanCollabStartupPhase = "init-request" | "install-timer" | "schedule-retry" | "retry-fire" | "init-success" | "dispose";
+export interface LanCollabStartupPlan {
+    proceed: boolean;
+    startInit: boolean;
+    joinInit: boolean;
+    installTimer: boolean;
+    scheduleRetry: boolean;
+    clearRetryTimer: boolean;
+    clearAllTimers: boolean;
+}
+export function lanCollabStartupLifecyclePlan(
+    disposed: boolean,
+    started: boolean,
+    initialized: boolean,
+    initInFlight: boolean,
+    retryScheduled: boolean,
+    timerInstalled: boolean,
+    phase: LanCollabStartupPhase,
+): LanCollabStartupPlan {
+    const off: LanCollabStartupPlan = {proceed: false, startInit: false, joinInit: false, installTimer: false, scheduleRetry: false, clearRetryTimer: false, clearAllTimers: false};
+    const known: LanCollabStartupPhase[] = ["init-request", "install-timer", "schedule-retry", "retry-fire", "init-success", "dispose"];
+    if (!known.includes(phase)) return off;
+    const dead = disposed === true;
+    const running = started === true;
+    const done = initialized === true;
+    const inflight = initInFlight === true;
+    const retry = retryScheduled === true;
+    const polled = timerInstalled === true;
+    if (phase === "init-request") {
+        if (dead || !running || done) return off;
+        if (inflight) return {...off, joinInit: true};
+        return {...off, proceed: true, startInit: true};
+    }
+    if (phase === "install-timer") {
+        if (dead || !running || polled) return off;
+        return {...off, proceed: true, installTimer: true};
+    }
+    if (phase === "schedule-retry") {
+        if (dead || !running || done || retry) return off;
+        return {...off, proceed: true, scheduleRetry: true};
+    }
+    if (phase === "retry-fire") {
+        if (!retry) return off;
+        if (dead || done) return {...off, clearRetryTimer: true};
+        if (inflight) return {...off, joinInit: true, clearRetryTimer: true};
+        return {...off, proceed: true, startInit: true, clearRetryTimer: true};
+    }
+    if (phase === "init-success") {
+        if (!retry) return off;
+        return {...off, proceed: !dead && done, clearRetryTimer: true};
+    }
+    return {...off, proceed: true, clearRetryTimer: true, clearAllTimers: true};
+}
+
+/** 测试用：0.6.1088 实时协作会话启动初始化单飞、轮询定时器与初始失败重试定时器所有权门控（8 项）。 */
+export function lanCollabStartupLifecycle1088ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanCollabStartupLifecyclePlan;
+    const off = (x: LanCollabStartupPlan): boolean => x.proceed === false && x.startInit === false && x.joinInit === false && x.installTimer === false && x.scheduleRetry === false && x.clearRetryTimer === false && x.clearAllTimers === false;
+    const ready = p(false, true, false, false, false, false, "init-request");
+    const join = p(false, true, false, true, false, false, "init-request");
+    const done = p(false, true, true, false, false, false, "init-request");
+    const notStarted = p(false, false, false, false, false, false, "init-request");
+    const deadReq = p(true, true, false, false, false, false, "init-request");
+    const install = p(false, true, false, false, false, false, "install-timer");
+    const installed = p(false, true, false, false, false, true, "install-timer");
+    const installNotStarted = p(false, false, false, false, false, false, "install-timer");
+    const deadInstall = p(true, true, false, false, false, false, "install-timer");
+    const sched = p(false, true, false, false, false, true, "schedule-retry");
+    const schedAgain = p(false, true, false, false, true, true, "schedule-retry");
+    const schedDone = p(false, true, true, false, false, true, "schedule-retry");
+    const schedDead = p(true, true, false, false, false, true, "schedule-retry");
+    const fire = p(false, true, false, false, true, true, "retry-fire");
+    const fireJoin = p(false, true, false, true, true, true, "retry-fire");
+    const fireDone = p(false, true, true, false, true, false, "retry-fire");
+    const fireDead = p(true, false, false, false, true, false, "retry-fire");
+    const fireNo = p(false, true, false, false, false, true, "retry-fire");
+    const success = p(false, true, true, false, true, true, "init-success");
+    const dispose = p(false, true, false, true, true, true, "dispose");
+    const disposeAgain = p(true, true, true, false, false, false, "dispose");
+    const unknown = p(false, true, false, false, false, false, "unknown" as LanCollabStartupPhase);
+    const checks = [
+        {name: "已启动未初始化且无在途时允许发起单一初始化", pass: ready.proceed === true && ready.startInit === true && ready.joinInit === false},
+        {name: "初始化在途时并发请求加入同一 Promise 不重复发起", pass: join.joinInit === true && join.startInit === false && join.proceed === false},
+        {name: "未启动或已初始化或已销毁时拒绝发起初始化", pass: off(done) && off(notStarted) && off(deadReq)},
+        {name: "轮询定时器仅在已启动且未安装时安装一次", pass: install.proceed === true && install.installTimer === true && off(installed) && off(installNotStarted) && off(deadInstall)},
+        {name: "初始失败仅在存活未初始化且未登记重试时安排单个重试", pass: sched.proceed === true && sched.scheduleRetry === true && off(schedAgain) && off(schedDone) && off(schedDead)},
+        {name: "重试触发先清句柄并在无在途时继续初始化或加入在途", pass: fire.clearRetryTimer === true && fire.proceed === true && fire.startInit === true && fireJoin.clearRetryTimer === true && fireJoin.joinInit === true && fireJoin.startInit === false && off(fireNo)},
+        {name: "初始化完成或会话销毁后迟到重试只清句柄不初始化且成功会清理重试", pass: fireDone.clearRetryTimer === true && fireDone.proceed === false && fireDone.startInit === false && fireDead.clearRetryTimer === true && fireDead.proceed === false && fireDead.startInit === false && success.clearRetryTimer === true},
+        {name: "销毁清理全部定时器与重试句柄且未知阶段一律拒绝", pass: dispose.clearAllTimers === true && dispose.clearRetryTimer === true && disposeAgain.clearAllTimers === true && disposeAgain.clearRetryTimer === true && off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.1057：局域网实时协作初始同步（initialize）异步阶段的会话生命周期计划。初始拉取、读取本地待发队列或远端文本落盘期间会话被 dispose 后，迟到响应不再应用远端 CRDT 操作、不再调用宿主导入、不再写本地待发队列或 emit live；start/tick 的错误分支也不在关闭后 emit connecting/offline。 */
 export type LanCollabInitApplyPhase = "after-pull" | "after-state" | "after-persist" | "start-error" | "tick-error";
 export interface LanCollabInitApplyPlan {
@@ -486,6 +580,8 @@ export class LanCollabSession {
     private timer: ReturnType<typeof setInterval> | null = null;
     private pushTimer: ReturnType<typeof setTimeout> | null = null;
     private persistTimer: ReturnType<typeof setTimeout> | null = null;
+    private initRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    private initPromise: Promise<void> | null = null;
     private phase: LanCollabPhase = "connecting";
     private lastSyncedAt = 0;
     private pushFailures = 0;
@@ -602,6 +698,7 @@ export class LanCollabSession {
             this.lastKnownText = this.doc.text();
         }
         this.initialized = true;
+        this.clearInitRetryOnSuccess();
         if (this.pending.length) void this.flushPending();
         this.lastSyncedAt = Date.now();
         this.pushFailures = 0;
@@ -613,17 +710,60 @@ export class LanCollabSession {
         this.started = true;
         this.emit("connecting");
         try {
-            await this.initialize();
+            await this.ensureInitialize();
         } catch (e) {
             if (!lanCollabInitApplyPlan(this.disposed, "start-error").reportError) return;
             this.pushFailures++;
             this.emit("connecting");
             console.warn("[siyuan-file-editor] 局域网协作初始同步失败，将自动重试:", (e as Error)?.message || e);
+            this.scheduleInitRetry();
         }
         if (this.disposed) return;
+        this.ensurePollTimer();
+    }
+
+    private startupPlan(phase: LanCollabStartupPhase): LanCollabStartupPlan {
+        return lanCollabStartupLifecyclePlan(this.disposed, this.started, this.initialized, !!this.initPromise, !!this.initRetryTimer, !!this.timer, phase);
+    }
+
+    /** 初始化单飞：start/tick/syncNow 并发进入时共用同一个 Promise，避免重复拉取与重复写入初始操作。 */
+    private ensureInitialize(): Promise<void> {
+        const plan = this.startupPlan("init-request");
+        if (plan.joinInit && this.initPromise) return this.initPromise;
+        if (!plan.proceed || !plan.startInit) return Promise.resolve();
+        let run: Promise<void> | null = null;
+        run = this.initialize().finally(() => {
+            if (this.initPromise === run) this.initPromise = null;
+        });
+        this.initPromise = run;
+        return run;
+    }
+
+    private ensurePollTimer(): void {
+        const plan = this.startupPlan("install-timer");
+        if (!plan.proceed || !plan.installTimer || this.timer) return;
         this.timer = setInterval(() => void this.tick(), this.pollMs());
-        // 初始失败时尽快重试一次，不必等第一个完整轮询周期
-        if (!this.initialized) setTimeout(() => void this.tick(), 1500);
+    }
+
+    private scheduleInitRetry(): void {
+        const plan = this.startupPlan("schedule-retry");
+        if (!plan.proceed || !plan.scheduleRetry || this.initRetryTimer) return;
+        // 初始失败时尽快重试一次，不必等第一个完整轮询周期；句柄归当前会话所有，销毁时一并清理。
+        const timer = setTimeout(() => {
+            if (this.initRetryTimer !== timer) return;
+            const fire = this.startupPlan("retry-fire");
+            if (fire.clearRetryTimer) this.initRetryTimer = null;
+            if (!fire.proceed) return;
+            void this.tick();
+        }, 1500);
+        this.initRetryTimer = timer;
+    }
+
+    private clearInitRetryOnSuccess(): void {
+        const plan = this.startupPlan("init-success");
+        if (!plan.clearRetryTimer || !this.initRetryTimer) return;
+        clearTimeout(this.initRetryTimer);
+        this.initRetryTimer = null;
     }
 
     /** 编辑器每次文本变化后调用（远端应用期间宿主导入会跳过）。 */
@@ -775,7 +915,7 @@ export class LanCollabSession {
         if (this.disposed) return;
         if (!this.initialized) {
             try {
-                await this.initialize();
+                await this.ensureInitialize();
             } catch (e) {
                 if (!lanCollabInitApplyPlan(this.disposed, "tick-error").reportError) return;
                 this.pushFailures++;
@@ -790,7 +930,7 @@ export class LanCollabSession {
     /** 供宿主/测试在本地改动仍处于防抖期时立即推进一轮同步。 */
     async syncNow(): Promise<void> {
         if (this.disposed) return;
-        if (!this.timer) this.timer = setInterval(() => void this.tick(), this.pollMs());
+        this.ensurePollTimer();
         await this.tick();
     }
 
@@ -811,12 +951,19 @@ export class LanCollabSession {
             this.disposing = true;
         }
         if (begin.clearTimers) {
-            if (this.timer) clearInterval(this.timer);
-            if (this.pushTimer) clearTimeout(this.pushTimer);
-            if (this.persistTimer) clearTimeout(this.persistTimer);
-            this.timer = null;
-            this.pushTimer = null;
-            this.persistTimer = null;
+            const timerPlan = this.startupPlan("dispose");
+            if (timerPlan.clearAllTimers) {
+                if (this.timer) clearInterval(this.timer);
+                if (this.pushTimer) clearTimeout(this.pushTimer);
+                if (this.persistTimer) clearTimeout(this.persistTimer);
+                this.timer = null;
+                this.pushTimer = null;
+                this.persistTimer = null;
+            }
+            if (timerPlan.clearRetryTimer && this.initRetryTimer) {
+                clearTimeout(this.initRetryTimer);
+                this.initRetryTimer = null;
+            }
         }
         try {
             // 关闭前尽量把待发操作推出去，断网时留在本地待发队列下次继续。

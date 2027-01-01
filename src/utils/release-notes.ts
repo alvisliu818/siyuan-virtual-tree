@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1088",
+        title: "协作会话启动初始化单飞与重试定时器所有权门控",
+        body: [
+            "自审问题：局域网实时协作会话在 start 尚未完成前已放入活跃会话表，此时侧栏或定时同步调用 syncNow/tick 会再次进入 initialize，重复拉取远端操作并读取本地待发队列、重复写入初始操作；syncNow 还会在 start 的轮询定时器之外另建 interval，start 返回后再无条件新建并覆盖句柄导致旧 interval 泄漏。初始同步失败时 1.5 秒重试定时器使用匿名 setTimeout，句柄未保存，销毁或替换会话时无法清理，重试回调仍会持有旧会话",
+            "实现：在 src/api/lan-sync-collab.ts 新增 LanCollabStartupPhase、LanCollabStartupPlan、lanCollabStartupLifecyclePlan 与 lanCollabStartupLifecycle1088ForTest；会话新增 initPromise 初始化单飞与 initRetryTimer 句柄，start/tick/syncNow 的初始化统一经 ensureInitialize 加入同一在途 Promise；轮询定时器经 ensurePollTimer 仅在已启动且未销毁时安装一次；初始失败经 scheduleInitRetry 只登记一个重试句柄，重试触发先按所有权清句柄并仅在会话存活且未初始化时继续，初始化成功或销毁时清理重试句柄，销毁时一并清理轮询/推送/落盘/重试全部定时器",
+            "行为：单飞初始化保证远端拉取、本地待发队列合并、初始 CRDT 操作建立和远端文本落盘只执行一次；1056/1057/1058/1067 已有的迟到响应静默、启动代次替换与销毁等待最终推送/落盘语义保持不变；本地编辑、待发队列防抖保存与协作推送重试节奏不变；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanCollabStartupLifecycle1088ForTest 与对应 Hook（8 项：无在途时发起单一初始化、在途并发加入同一 Promise、未启动/已初始化/已销毁拒绝初始化、轮询定时器仅安装一次、初始失败仅登记单个重试、重试触发清句柄并在无在途时继续初始化或加入在途、初始化完成或销毁后迟到重试只清句柄不初始化且成功清理重试、销毁清理全部定时器与重试句柄且未知阶段全拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1087",
         title: "收发状态写盘串行化与入队快照门控",
         body: [
