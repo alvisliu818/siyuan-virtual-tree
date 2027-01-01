@@ -490,7 +490,7 @@ import {
     serializeLanLinks,
 } from "./utils/lan-links";
 import {lanDetailLogAsync0700ForTest} from "./utils/lan-detail-log";
-import {lanTransferScanAsync0701ForTest, lanTransferWatchProgress0704ForTest, lanTransferScanSourceApply1051ForTest, lanTransferStateMutationFinish1052ForTest} from "./api/lan-transfer-watch";
+import {lanTransferScanAsync0701ForTest, lanTransferWatchProgress0704ForTest, lanTransferScanSourceApply1051ForTest, lanTransferStateMutationFinish1052ForTest, lanTransferPersistLifecycle1087ForTest} from "./api/lan-transfer-watch";
 import {lanEventsDialogLifecycle0950ForTest, lanEventsClearExecution1001ForTest, openLanSyncEventsDialog} from "./components/lan-sync-events-dialog";
 import {lanDiagDialogLifecycle0947ForTest, openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-dialog";
 import {lanFileIndexDialogLifecycle0961ForTest} from "./components/lan-sync-file-index-dialog";
@@ -16610,6 +16610,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1052 局域网收发来源新增/移除严格落盘失败后的内存回滚与错误传播门控。 */
     async lanTransferStateMutationFinish1052ForTestHook(): Promise<any> {
         const h = lanTransferStateMutationFinish1052ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1087 局域网收发状态写盘串行化与入队快照门控。 */
+    async lanTransferPersistLifecycle1087ForTestHook(): Promise<any> {
+        const h = lanTransferPersistLifecycle1087ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

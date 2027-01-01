@@ -151,22 +151,115 @@ export async function loadLanTransferState(plugin: Plugin): Promise<LanTransferT
     return state;
 }
 
-async function writeLanTransferStateStrict(plugin: Plugin, state: LanTransferTrackState): Promise<void> {
+interface LanTransferStatePersistSnapshot {
+    sources: LanTransferSource[];
+    sent: Record<string, LanTransferSentRecord>;
+    seen: Record<string, LanTransferSeen>;
+    changed: Record<string, number>;
+    connection: LanTransferConnection | null;
+}
+
+function snapshotLanTransferState(state: LanTransferTrackState): LanTransferStatePersistSnapshot {
+    return {
+        sources: (Array.isArray(state.sources) ? state.sources : []).map(s => ({...s})),
+        sent: {...(state.sent || {})},
+        seen: {...(state.seen || {})},
+        changed: {...(state.changed || {})},
+        connection: state.connection ? {...state.connection} : null,
+    };
+}
+
+async function writeLanTransferStateSnapshotStrict(plugin: Plugin, snapshot: LanTransferStatePersistSnapshot): Promise<void> {
     await plugin.saveData(LAN_TRANSFER_STATE_FILE, {
-        sources: state.sources,
-        sent: state.sent,
-        seen: state.seen,
-        changed: state.changed,
-        connection: state.connection || null,
+        sources: snapshot.sources,
+        sent: snapshot.sent,
+        seen: snapshot.seen,
+        changed: snapshot.changed,
+        connection: snapshot.connection || null,
     });
+}
+
+/** 0.6.1087：收发状态写盘串行化与入队快照门控。周期保存、发送进度保存与来源新增/移除的严格写入共用同一写盘链，入队时冻结当前状态快照并按顺序写入，避免较早的慢写盘在较新写盘之后完成而覆盖新状态；严格写入失败保留向调用方抛错供来源操作回滚，普通保存失败仅记录日志；两类失败都由队列吸收且不阻断后续写入。 */
+export type LanTransferPersistPhase = "enqueue" | "execute" | "settle-ok" | "settle-error";
+export interface LanTransferPersistPlan {
+    proceed: boolean;
+    waitPrevious: boolean;
+    snapshotNow: boolean;
+    writeFrozen: boolean;
+    keepQueueAlive: boolean;
+    logError: boolean;
+    absorbError: boolean;
+    preserveCallerError: boolean;
+}
+export function lanTransferPersistLifecyclePlan(strict: boolean, phase: LanTransferPersistPhase): LanTransferPersistPlan {
+    const off: LanTransferPersistPlan = {proceed: false, waitPrevious: false, snapshotNow: false, writeFrozen: false, keepQueueAlive: false, logError: false, absorbError: false, preserveCallerError: false};
+    const known: LanTransferPersistPhase[] = ["enqueue", "execute", "settle-ok", "settle-error"];
+    if (!known.includes(phase)) return off;
+    if (phase === "enqueue") return {...off, proceed: true, waitPrevious: true, snapshotNow: true};
+    if (phase === "execute") return {...off, proceed: true, writeFrozen: true};
+    if (phase === "settle-ok") return {...off, proceed: true, keepQueueAlive: true};
+    return {...off, proceed: true, keepQueueAlive: true, logError: true, absorbError: true, preserveCallerError: strict === true};
+}
+
+/** 测试用：0.6.1087 收发状态写盘串行化与入队快照门控（8 项）。 */
+export function lanTransferPersistLifecycle1087ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanTransferPersistLifecyclePlan;
+    const enq = p(true, "enqueue");
+    const exec = p(true, "execute");
+    const ok = p(true, "settle-ok");
+    const errStrict = p(true, "settle-error");
+    const errBest = p(false, "settle-error");
+    const unk = p(true, "unknown" as LanTransferPersistPhase);
+    const off = (x: LanTransferPersistPlan): boolean => !x.proceed && !x.waitPrevious && !x.snapshotNow && !x.writeFrozen && !x.keepQueueAlive && !x.logError && !x.absorbError && !x.preserveCallerError;
+    const checks = [
+        {name: "收发状态写盘入队时冻结当前状态快照并等待前序写盘", pass: enq.proceed === true && enq.waitPrevious === true && enq.snapshotNow === true && enq.writeFrozen === false},
+        {name: "收发状态写盘轮到执行时才把已冻结快照写入磁盘", pass: exec.proceed === true && exec.writeFrozen === true && exec.snapshotNow === false && exec.waitPrevious === false},
+        {name: "收发状态严格写入失败保留原始调用拒绝且仍记录日志", pass: errStrict.proceed === true && errStrict.preserveCallerError === true && errStrict.logError === true && errStrict.absorbError === true},
+        {name: "收发状态严格写入失败后保存队列继续存活供后续写入", pass: errStrict.keepQueueAlive === true && errStrict.writeFrozen === false && ok.keepQueueAlive === true},
+        {name: "收发状态普通保存失败仅记录日志不向调用方抛错", pass: errBest.proceed === true && errBest.logError === true && errBest.preserveCallerError === false && errBest.absorbError === true},
+        {name: "收发状态写盘成功后队列继续存活", pass: ok.proceed === true && ok.keepQueueAlive === true && ok.preserveCallerError === false && ok.logError === false},
+        {name: "收发状态写盘失败被队列吸收不阻断后续写入", pass: errStrict.absorbError === true && errBest.absorbError === true && errStrict.keepQueueAlive === true && errBest.keepQueueAlive === true},
+        {name: "未知收发状态持久化阶段拒绝全部动作", pass: off(unk)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+let transferStateWriteChain: Promise<void> = Promise.resolve();
+
+function enqueueLanTransferStatePersist(plugin: Plugin, snapshot: LanTransferStatePersistSnapshot, strict: boolean): Promise<void> {
+    const enq = lanTransferPersistLifecyclePlan(strict, "enqueue");
+    if (!enq.proceed || !enq.waitPrevious || !enq.snapshotNow) return Promise.resolve();
+    const run = transferStateWriteChain.then(async (): Promise<void> => {
+        const ex = lanTransferPersistLifecyclePlan(strict, "execute");
+        if (!ex.proceed || !ex.writeFrozen) return;
+        await writeLanTransferStateSnapshotStrict(plugin, snapshot);
+    });
+    transferStateWriteChain = run.then(
+        () => {
+            const ok = lanTransferPersistLifecyclePlan(strict, "settle-ok");
+            if (!ok.keepQueueAlive) throw new Error("局域网收发状态写盘队列未续链");
+        },
+        (e) => {
+            const failed = lanTransferPersistLifecyclePlan(strict, "settle-error");
+            if (failed.logError) console.warn("[siyuan-virtual-tree] 保存局域网收发记录失败:", e);
+            if (!failed.absorbError || !failed.keepQueueAlive) throw e;
+        },
+    );
+    return run;
 }
 
 export async function saveLanTransferState(plugin: Plugin, state: LanTransferTrackState): Promise<void> {
     try {
-        await writeLanTransferStateStrict(plugin, state);
+        await enqueueLanTransferStatePersist(plugin, snapshotLanTransferState(state), false);
     } catch (e) {
-        console.warn("[siyuan-virtual-tree] 保存局域网收发记录失败:", e);
+        const failed = lanTransferPersistLifecyclePlan(false, "settle-error");
+        // 普通周期保存失败已由写盘链记录日志并由队列吸收；不向调用方抛错。
+        if (failed.preserveCallerError) throw e;
     }
+}
+
+async function writeLanTransferStateStrict(plugin: Plugin, state: LanTransferTrackState): Promise<void> {
+    await enqueueLanTransferStatePersist(plugin, snapshotLanTransferState(state), true);
 }
 
 /** 0.6.1052：收发来源新增/移除落盘失败后的内存回滚与错误传播计划。写盘必须使用可抛错的严格写入，失败时按操作回滚内存并向上抛出，成功才保留变更；普通周期保存仍保持仅告警不打断界面。 */

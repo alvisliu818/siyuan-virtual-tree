@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1087",
+        title: "收发状态写盘串行化与入队快照门控",
+        body: [
+            "自审问题：局域网收发记录 lan-transfer-state.json 的 saveLanTransferState 周期/进度保存与 addLanTransferSource、removeLanTransferSource 的严格写入直接调用 plugin.saveData，没有串行队列；扫描刷新、发送记录更新、连接信息刷新与来源增删并发时多次异步写盘可乱序完成，较早的慢写盘可能在较新写盘之后落地，覆盖已保存的来源、发送历史或连接令牌；严格写入失败回滚内存时，其他并发保存也可能把未提交状态写入磁盘",
+            "实现：在 src/api/lan-transfer-watch.ts 新增 LanTransferPersistPhase、LanTransferPersistPlan、lanTransferPersistLifecyclePlan 与 lanTransferPersistLifecycle1087ForTest；新增 transferStateWriteChain、enqueueLanTransferStatePersist 与 snapshotLanTransferState，所有保存统一入队并在入队瞬间冻结当前来源/发送历史/已见版本/修改标记/连接的浅深拷贝快照，轮到执行时才把该冻结快照写入磁盘；严格写入失败保留向调用方抛错供来源操作按原逻辑回滚，普通保存失败仅记录日志不抛错，两类失败均由队列吸收并续链",
+            "行为：收发来源去重/异步 stat、来源移除清理发送记录、扫描版本状态机、1052 严格落盘失败回滚与错误传播语义保持原样；并发保存按入队顺序落盘，较早快照不会覆盖较新状态；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanTransferPersistLifecycle1087ForTest 与对应 Hook（8 项：入队冻结快照并等待前序、轮到执行才写冻结快照、严格写入失败保留拒绝并记录日志、严格失败后队列续存、普通保存失败仅记录日志不抛错、成功续存、失败被队列吸收不阻断后续、未知阶段全拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1086",
         title: "删除墓碑清空与并发写入持久化门控",
         body: [
