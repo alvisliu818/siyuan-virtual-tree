@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1100",
+        title: "进度桥轮询异步代次与所有权门控",
+        body: [
+            "自审问题：服务端 agent 进度桥轮询用单个布尔标记控制单飞并在 6 秒后允许接管，但没有代次与当前轮询所有权校验；服务停止、重启或新轮询接管后，旧轮询的 fetch 返回仍会继续读写进度缓存并推送过期进度，旧轮询 finally 还会把新轮询的占用标记清掉，导致多轮并发轮询、重复推送或完成态错乱；手机端主动查询在异步返回后同样可能把旧结果写回已清空或已重启的缓存",
+            "实现：在 src/api/lan-sync.ts 新增 LanAgentProgressPollPhase、LanAgentProgressPollPlan、lanAgentProgressPollLifecyclePlan 与 lanAgentProgressPollLifecycle1100ForTest；进度桥新增 agentProgressBridgeEpoch 与每次轮询唯一 owning token/取消控制器，停止时递增代次并中止在途请求清空所有权，接管时先中止旧控制器再登记新 token；轮询启动、响应、读取响应体、应用缓存与推送、收尾均按代次、当前 token 与取消信号门控，旧轮询不再写状态不推送也不释放新轮询占用；主动快照查询在 fetch/json 返回后同样校验代次",
+            "行为：当前轮询仍按原节奏每 1 秒拉取 daemon 进度、相同进度每 5 秒补发、完成时发送 final 摘要；停止/重启进度桥或超过 6 秒新轮询接管后，旧请求立即中止且其迟到响应静默丢弃，不再污染新进度状态，也不会出现旧轮询清掉新轮询占用导致并发轮询；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanAgentProgressPollLifecycle1100ForTest 与对应 Hook（8 项：启动允许请求不写状态、响应阶段允许读取、应用阶段允许写缓存推进度、旧代次响应与应用拒绝、新轮询接管后旧轮询拒绝、取消后不请求不应用、收尾当前所有权允许清理、停止或被接管收尾不清理新所有权且未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1099",
         title: "设备隧道转发超时连接终止与关闭通知单次门控",
         body: [

@@ -17828,6 +17828,9 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
 let agentProgressTimer: any = null;
 let agentProgressPolling = false;
 let agentProgressPollStartedAt = 0;
+let agentProgressBridgeEpoch = 0;
+let agentProgressPollToken: object | null = null;
+let agentProgressPollAbort: AbortController | null = null;
 const agentProgressLast = new Map<string, {sig: string; at: number}>();
 const agentProgressSeen = new Set<string>();
 const agentProgressXY = new Map<string, {current: number; total: number; rel: string}>();
@@ -17894,6 +17897,7 @@ async function queryAgentProgressSnapshot(plugin: PluginWithConfig, remoteRootId
     if (!task) return null;
     const info = readDaemonInfo();
     if (!info?.port || !info?.token) return null;
+    const bridgeEpoch = agentProgressBridgeEpoch;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 2500);
     try {
@@ -17901,11 +17905,13 @@ async function queryAgentProgressSnapshot(plugin: PluginWithConfig, remoteRootId
             headers: {"x-syfe-token": info.token},
             signal: ctrl.signal,
         });
+        if (agentProgressBridgeEpoch !== bridgeEpoch) return null;
         if (!resp.ok) {
             try { await (resp as any).body?.cancel?.(); } catch { /* 忽略 */ }
             return agentProgressSnapshotCache.get(remoteRootId) || null;
         }
         const data = await resp.json() as any;
+        if (agentProgressBridgeEpoch !== bridgeEpoch) return null;
         const job = data?.job;
         if (!job) {
             agentProgressSnapshotCache.delete(remoteRootId);
@@ -17932,13 +17938,73 @@ async function queryAgentProgressSnapshot(plugin: PluginWithConfig, remoteRootId
         return payload;
     } catch {
         // daemon 短暂繁忙/超时:回上一次仍处于运行中的快照,避免手机端出现「同步中 → 预览完成」闪烁
+        if (agentProgressBridgeEpoch !== bridgeEpoch) return null;
         return agentProgressSnapshotCache.get(remoteRootId) || null;
     } finally {
         clearTimeout(timer);
     }
 }
 
+/** 0.6.1100：agent 进度桥轮询与主动快照查询的异步代次/所有权生命周期计划。停止/重启或新轮询接管后，旧轮询的响应、进度缓存写入与进度推送全部丢弃，旧轮询收尾不得释放新轮询的占用标记。 */
+export type LanAgentProgressPollPhase = "start" | "response" | "apply" | "finally";
+export interface LanAgentProgressPollPlan {
+    proceed: boolean;
+    startRequest: boolean;
+    applyState: boolean;
+    clearOwnership: boolean;
+}
+export function lanAgentProgressPollLifecyclePlan(currentEpoch: boolean, currentToken: boolean, aborted: boolean, phase: LanAgentProgressPollPhase): LanAgentProgressPollPlan {
+    const off: LanAgentProgressPollPlan = {proceed: false, startRequest: false, applyState: false, clearOwnership: false};
+    const known: LanAgentProgressPollPhase[] = ["start", "response", "apply", "finally"];
+    if (!known.includes(phase)) return off;
+    if (phase === "finally") return {proceed: true, startRequest: false, applyState: false, clearOwnership: currentToken === true};
+    const live = currentEpoch === true && currentToken === true && aborted !== true;
+    if (!live) return off;
+    if (phase === "start") return {proceed: true, startRequest: true, applyState: false, clearOwnership: false};
+    if (phase === "response") return {proceed: true, startRequest: false, applyState: false, clearOwnership: false};
+    return {proceed: true, startRequest: false, applyState: true, clearOwnership: false};
+}
+
+/** 测试用：0.6.1100 agent 进度桥轮询异步响应/应用/收尾代次与所有权门控（8 项）。 */
+export function lanAgentProgressPollLifecycle1100ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const startLive = lanAgentProgressPollLifecyclePlan(true, true, false, "start");
+    const respLive = lanAgentProgressPollLifecyclePlan(true, true, false, "response");
+    const applyLive = lanAgentProgressPollLifecyclePlan(true, true, false, "apply");
+    const respOldEpoch = lanAgentProgressPollLifecyclePlan(false, true, false, "response");
+    const applyOldEpoch = lanAgentProgressPollLifecyclePlan(false, true, false, "apply");
+    const startOldEpoch = lanAgentProgressPollLifecyclePlan(false, true, false, "start");
+    const respOtherToken = lanAgentProgressPollLifecyclePlan(true, false, false, "response");
+    const applyOtherToken = lanAgentProgressPollLifecyclePlan(true, false, false, "apply");
+    const startOtherToken = lanAgentProgressPollLifecyclePlan(true, false, false, "start");
+    const startAborted = lanAgentProgressPollLifecyclePlan(true, true, true, "start");
+    const respAborted = lanAgentProgressPollLifecyclePlan(true, true, true, "response");
+    const applyAborted = lanAgentProgressPollLifecyclePlan(true, true, true, "apply");
+    const finOwned = lanAgentProgressPollLifecyclePlan(true, true, false, "finally");
+    const finStopped = lanAgentProgressPollLifecyclePlan(false, false, true, "finally");
+    const finTaken = lanAgentProgressPollLifecyclePlan(true, false, false, "finally");
+    const unknown = lanAgentProgressPollLifecyclePlan(true, true, false, "unknown" as LanAgentProgressPollPhase);
+    const off = (p: LanAgentProgressPollPlan): boolean => p.proceed === false && p.startRequest === false && p.applyState === false && p.clearOwnership === false;
+    const checks = [
+        {name: "当前代次且持有轮询所有权的启动阶段允许发起请求不写状态", pass: startLive.proceed === true && startLive.startRequest === true && startLive.applyState === false && startLive.clearOwnership === false},
+        {name: "响应到达阶段当前轮询仍有效允许继续读取响应体", pass: respLive.proceed === true && respLive.startRequest === false && respLive.applyState === false && respLive.clearOwnership === false},
+        {name: "应用阶段当前轮询仍有效允许写进度缓存并推送进度", pass: applyLive.proceed === true && applyLive.applyState === true && applyLive.startRequest === false && applyLive.clearOwnership === false},
+        {name: "停止或重启后旧代次请求返回不允许继续读取也不写状态", pass: off(respOldEpoch) && off(applyOldEpoch) && off(startOldEpoch)},
+        {name: "同代次被新轮询接管后旧轮询响应与应用阶段一律拒绝", pass: off(respOtherToken) && off(applyOtherToken) && off(startOtherToken)},
+        {name: "轮询取消信号已触发时不发起请求也不应用状态", pass: off(startAborted) && off(respAborted) && off(applyAborted)},
+        {name: "收尾阶段当前所有权允许清理轮询标记避免旧轮询释放新轮询占用", pass: finOwned.proceed === true && finOwned.clearOwnership === true && finOwned.startRequest === false && finOwned.applyState === false},
+        {name: "收尾阶段停止重启或已被接管时不清理新所有权且未知阶段一律拒绝", pass: finStopped.clearOwnership === false && finTaken.clearOwnership === false && off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 function stopAgentProgressBridge(): void {
+    agentProgressBridgeEpoch++;
+    const pollAbort = agentProgressPollAbort;
+    agentProgressPollAbort = null;
+    agentProgressPollToken = null;
+    if (pollAbort) {
+        try { pollAbort.abort(); } catch { /* 忽略 */ }
+    }
     if (agentProgressTimer) {
         clearInterval(agentProgressTimer);
         agentProgressTimer = null;
@@ -17955,7 +18021,7 @@ function startAgentProgressBridge(plugin: PluginWithConfig): void {
     stopAgentProgressBridge();
     agentProgressTimer = setInterval(() => {
         void pollAgentProgressBridge(plugin).catch(() => {
-            agentProgressPolling = false;
+            if (agentProgressPollToken === null) agentProgressPolling = false;
         });
     }, 1000);
     try { agentProgressTimer?.unref?.(); } catch { /* 忽略 */ }
@@ -17964,9 +18030,33 @@ function startAgentProgressBridge(plugin: PluginWithConfig): void {
 async function pollAgentProgressBridge(plugin: PluginWithConfig): Promise<void> {
     const started = Date.now();
     // 单次轮询卡住超过 6 秒时允许下一轮兜底接管,避免一次挂起的响应永久停掉进度桥
-    if (agentProgressPolling && started - agentProgressPollStartedAt < 6000) return;
+    if (agentProgressPolling && started - agentProgressPollStartedAt < 6000 && agentProgressPollToken) return;
+    const epoch = agentProgressBridgeEpoch;
+    const previousAbort = agentProgressPollAbort;
+    if (previousAbort) {
+        try { previousAbort.abort(); } catch { /* 忽略 */ }
+    }
+    const token = {};
+    const pollAbort = typeof AbortController === "function" ? new AbortController() : null;
+    agentProgressPollToken = token;
+    agentProgressPollAbort = pollAbort;
     agentProgressPolling = true;
     agentProgressPollStartedAt = started;
+    const pollPlan = (phase: LanAgentProgressPollPhase): LanAgentProgressPollPlan =>
+        lanAgentProgressPollLifecyclePlan(agentProgressBridgeEpoch === epoch, agentProgressPollToken === token, pollAbort?.signal.aborted === true, phase);
+    const releasePollOwnership = (): void => {
+        const fin = pollPlan("finally");
+        if (!fin.clearOwnership) return;
+        agentProgressPolling = false;
+        agentProgressPollStartedAt = 0;
+        if (agentProgressPollToken === token) agentProgressPollToken = null;
+        if (agentProgressPollAbort === pollAbort) agentProgressPollAbort = null;
+    };
+    const startPlan = pollPlan("start");
+    if (!startPlan.proceed || !startPlan.startRequest) {
+        releasePollOwnership();
+        return;
+    }
     try {
         if (!agentRootsAll().length) return;
         const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks)
@@ -17975,11 +18065,18 @@ async function pollAgentProgressBridge(plugin: PluginWithConfig): Promise<void> 
         const info = readDaemonInfo();
         if (!info?.port || !info?.token) return;
         for (const task of tasks) {
+            const loopStart = pollPlan("start");
+            if (!loopStart.proceed || !loopStart.startRequest) break;
             const rootId = String(task.remoteRootId || "");
             if (!findAgentForRoot(rootId)) continue;
             let job: any = null;
             const ctrl = new AbortController();
             const timer = setTimeout(() => ctrl.abort(), 2500);
+            const onPollAbort = (): void => {
+                try { ctrl.abort(); } catch { /* 忽略 */ }
+            };
+            if (pollAbort?.signal.aborted) { clearTimeout(timer); break; }
+            pollAbort?.signal.addEventListener("abort", onPollAbort, {once: true});
             try {
                 // brief=1:新 daemon 跳过 6000 条明细 items 与 state,只回进度/完成态;
                 // 旧 daemon 会忽略该参数,但仍受下面的中止超时约束(包括读取响应体阶段)。
@@ -17987,18 +18084,26 @@ async function pollAgentProgressBridge(plugin: PluginWithConfig): Promise<void> 
                     headers: {"x-syfe-token": info.token},
                     signal: ctrl.signal,
                 });
+                const responsePlan = pollPlan("response");
+                if (!responsePlan.proceed) break;
                 if (!resp.ok) {
                     try { await (resp as any).body?.cancel?.(); } catch { /* 忽略 */ }
                     continue;
                 }
                 const data = await resp.json() as any;
+                const responseReady = pollPlan("response");
+                if (!responseReady.proceed) break;
                 job = data?.job || null;
             } catch {
-                // daemon 暂时不可达/超时:保留上一次手机端状态,等下一轮
+                // daemon 暂时不可达/超时:保留上一次手机端状态,等下一轮;若轮询已停止/被接管则立即退出
+                if (!pollPlan("response").proceed) break;
                 continue;
             } finally {
                 clearTimeout(timer);
+                pollAbort?.signal.removeEventListener("abort", onPollAbort);
             }
+            const applyPlan = pollPlan("apply");
+            if (!applyPlan.proceed || !applyPlan.applyState) break;
             const progress = String(job?.progress || "").trim() || (job && !job.done && !job.error ? "准备中…" : "");
             const parsedXY = parseAgentProgressXY(progress);
             if (parsedXY && parsedXY.total > 0 && parsedXY.current > 0) {
@@ -18035,7 +18140,7 @@ async function pollAgentProgressBridge(plugin: PluginWithConfig): Promise<void> 
     } catch {
         // 配置解析/daemon 探测异常不打断下一轮
     } finally {
-        agentProgressPolling = false;
+        releasePollOwnership();
     }
 }
 
