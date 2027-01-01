@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1097",
+        title: "临时收发回拨探测定时器与请求生命周期门控",
+        body: [
+            "自审问题：临时收发模块收到对端 /register 登记后安排的回拨探测使用模块级在途集合与未受控 setTimeout；插件热更新或服务停止重置后，旧 bundle 或旧定时器仍会发起登记探测，轮询结果写回旧发现模块；同一通道被替换后的旧请求完成时还会删除新登记的占用标记，导致重复回拨或丢失去重",
+            "实现：在 src/api/lan-sync-temp.ts 新增 LanLocalSendDialBackPhase、LanLocalSendDialBackPlan、lanLocalSendDialBackLifecyclePlan 与 lanLocalSendDialBackLifecycle1097ForTest；回拨登记表 localSendRegisterDialBacks 迁移到跨 bundle 共享运行时映射并维护共享代次，停止/重置临时收发状态时递增代次、取消全部待触发定时器并中止在途登记请求；定时器触发、请求开始与请求收尾均按代次、当前条目与取消信号门控，旧代或已被替换的条目不再发起探测、不再清理新登记，仅当前条目收尾清理自身",
+            "行为：当前代通道 outbound 为 untested 且已有入站时仍按原策略延迟 20ms 回拨一次 register 探测，成功/失败结果仍由既有发现记录逻辑写入，避免两端循环；服务停止、端口关闭、插件热更新重置后不再有遗留回拨定时器或旧请求继续运行，也不会误删新回拨的去重标记；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanLocalSendDialBackLifecycle1097ForTest 与对应 Hook（8 项：当前代定时器触发允许探测且不清在途、旧代定时器拒绝且不清当前登记、已被替换条目旧定时器拒绝且不清新登记、取消后不启动并清理自身、请求开始允许继续、取消后拒绝发起并清理、完成仅清理自身不重复发起、旧代或替换完成不清理当前登记且未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1096",
         title: "发现广播与互传公告发送回调代际与错误标记门控",
         body: [

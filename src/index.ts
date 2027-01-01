@@ -761,6 +761,7 @@ import {
     lanTempNoClobberCommit0843ForTest,
     lanTempMessageTooltip0844ForTest,
     lanTempPinFailureLimit0845ForTest,
+    lanLocalSendDialBackLifecycle1097ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -16670,6 +16671,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1096 设备发现广播与互传公告发送回调代际与错误标记门控。 */
     async lanDiscoverySendLifecycle1096ForTestHook(): Promise<any> {
         const h = lanDiscoverySendLifecycle1096ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1097 临时收发 LocalSend 回拨探测定时器/请求在停止重置、替换与取消后的代际门控。 */
+    async lanLocalSendDialBackLifecycle1097ForTestHook(): Promise<any> {
+        const h = lanLocalSendDialBackLifecycle1097ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

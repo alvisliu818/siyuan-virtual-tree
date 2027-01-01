@@ -65,7 +65,6 @@ const LOCALSEND_CANCEL_RESPONSE_GRACE_MS = 500;
 const LOCALSEND_WEB_CUSTOM_PAGE_MAX_BYTES = 2 * 1024 * 1024;
 // 参考 LocalSend 02e478ec / 22d6f2b7：传输进度最多每 20ms（50 次/秒）刷新一次界面，完成帧不受限。
 export const LAN_TEMP_PROGRESS_INTERVAL_MS = 20;
-const localSendRegisterDialBackInFlight = new Set<string>();
 const TEMP_BODY_LIMIT = 12 * 1024 * 1024;
 const TEMP_PENDING_TTL_MS = 10 * 60 * 1000;
 const TEMP_STATUS_WAIT_MS = 3 * 60 * 1000;
@@ -9371,6 +9370,7 @@ export function closeLanHttpServerNow(srv: any): void {
 }
 
 export function resetLanTempState(): void {
+    cancelAllLocalSendRegisterDialBacks();
     for (const id of Array.from(activeTempUploads.keys())) abortTempIncomingUploads(id);
     releaseAllIncomingPendingTimers();
     releaseAllIncomingAwakeHolds();
@@ -17467,6 +17467,82 @@ export interface LocalSendRegisterDialBackTarget {
     expectedFingerprint?: string;
 }
 
+/** 0.6.1097：LocalSend 入站 /register 后异步回拨探测的异步生命周期计划。停止/重置服务或同一通道被新回拨替换后，旧定时器不再发起探测，旧请求完成也不再清理新登记表。 */
+export type LanLocalSendDialBackPhase = "timer-fire" | "request-start" | "request-settled";
+export interface LanLocalSendDialBackPlan {
+    proceed: boolean;
+    startRequest: boolean;
+    clearInFlight: boolean;
+}
+export function lanLocalSendDialBackLifecyclePlan(currentEpoch: boolean, currentEntry: boolean, aborted: boolean, phase: LanLocalSendDialBackPhase): LanLocalSendDialBackPlan {
+    const off: LanLocalSendDialBackPlan = {proceed: false, startRequest: false, clearInFlight: false};
+    const known: LanLocalSendDialBackPhase[] = ["timer-fire", "request-start", "request-settled"];
+    if (!known.includes(phase)) return off;
+    if (currentEpoch !== true || currentEntry !== true) return off;
+    if (phase === "request-settled") return {proceed: true, startRequest: false, clearInFlight: true};
+    if (aborted === true) return {proceed: false, startRequest: false, clearInFlight: true};
+    if (phase === "timer-fire") return {proceed: true, startRequest: true, clearInFlight: false};
+    return {proceed: true, startRequest: true, clearInFlight: false};
+}
+
+/** 测试用：0.6.1097 临时收发 LocalSend 回拨探测定时器/请求在停止重置、替换与取消后的代际门控（8 项）。 */
+export function lanLocalSendDialBackLifecycle1097ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const fireLive = lanLocalSendDialBackLifecyclePlan(true, true, false, "timer-fire");
+    const fireOldEpoch = lanLocalSendDialBackLifecyclePlan(false, true, false, "timer-fire");
+    const fireReplaced = lanLocalSendDialBackLifecyclePlan(true, false, false, "timer-fire");
+    const fireAborted = lanLocalSendDialBackLifecyclePlan(true, true, true, "timer-fire");
+    const startLive = lanLocalSendDialBackLifecyclePlan(true, true, false, "request-start");
+    const startAborted = lanLocalSendDialBackLifecyclePlan(true, true, true, "request-start");
+    const settledLive = lanLocalSendDialBackLifecyclePlan(true, true, false, "request-settled");
+    const settledOldEpoch = lanLocalSendDialBackLifecyclePlan(false, true, false, "request-settled");
+    const settledReplaced = lanLocalSendDialBackLifecyclePlan(true, false, true, "request-settled");
+    const unknown = lanLocalSendDialBackLifecyclePlan(true, true, false, "unknown" as LanLocalSendDialBackPhase);
+    const off = (p: LanLocalSendDialBackPlan): boolean => p.proceed === false && p.startRequest === false && p.clearInFlight === false;
+    const checks = [
+        {name: "当前代次当前回拨定时器触发后允许启动登记探测且不清理在途登记", pass: fireLive.proceed === true && fireLive.startRequest === true && fireLive.clearInFlight === false},
+        {name: "停止重启后旧代次定时器触发被拒绝且不清理当前登记表", pass: off(fireOldEpoch)},
+        {name: "同一键已被新回拨替换后旧定时器触发被拒绝且不清理新登记", pass: off(fireReplaced)},
+        {name: "当前回拨在定时器触发前已取消时不再启动探测并只清理自身在途登记", pass: fireAborted.proceed === false && fireAborted.startRequest === false && fireAborted.clearInFlight === true},
+        {name: "当前回拨请求开始阶段连接未取消时允许继续发起探测", pass: startLive.proceed === true && startLive.startRequest === true && startLive.clearInFlight === false},
+        {name: "当前回拨请求开始阶段已取消时拒绝发起并清理在途登记", pass: startAborted.proceed === false && startAborted.startRequest === false && startAborted.clearInFlight === true},
+        {name: "当前回拨请求完成返回后仅清理自身在途登记且不重复发起探测", pass: settledLive.proceed === true && settledLive.startRequest === false && settledLive.clearInFlight === true},
+        {name: "旧代次或已被替换的回拨请求完成返回不清理当前登记表且未知阶段一律拒绝", pass: off(settledOldEpoch) && off(settledReplaced) && off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+interface LocalSendDialBackEntry {
+    timer: any;
+    controller: AbortController | null;
+    epoch: number;
+}
+interface LocalSendDialBackState {
+    epoch: number;
+}
+const localSendDialBackFallbackState: LocalSendDialBackState = {epoch: 0};
+function sharedLocalSendDialBackState(): LocalSendDialBackState {
+    try {
+        const w = window as any;
+        if (!w.__syfeLanTempRegisterDialBackState || typeof w.__syfeLanTempRegisterDialBackState !== "object") {
+            w.__syfeLanTempRegisterDialBackState = {epoch: 0};
+        }
+        return w.__syfeLanTempRegisterDialBackState as LocalSendDialBackState;
+    } catch {
+        return localSendDialBackFallbackState;
+    }
+}
+const localSendDialBackState = sharedLocalSendDialBackState();
+const localSendRegisterDialBacks = sharedTempRuntimeMap<LocalSendDialBackEntry>("__syfeLanTempRegisterDialBacks");
+
+function cancelAllLocalSendRegisterDialBacks(): void {
+    localSendDialBackState.epoch++;
+    for (const [key, entry] of Array.from(localSendRegisterDialBacks.entries())) {
+        localSendRegisterDialBacks.delete(key);
+        try { clearTimeout(entry.timer); } catch { /* 忽略 */ }
+        try { entry.controller?.abort(); } catch { /* 忽略 */ }
+    }
+}
+
 /**
  * 对端 /register 登记后若该通道只有入站、出站尚未测试，则后台回拨一次 register 探测（参考 LocalSend ef257891 dial_back）。
  * 只在通道 outbound === "untested" 时触发；探测结果由 localSendRawRequest 写入发现记录，成功/失败后不会反复回拨，避免两端循环。
@@ -17480,22 +17556,36 @@ export function scheduleLocalSendRegisterDialBack(target: LocalSendRegisterDialB
     const channel = getLanDeviceChannel(deviceId, protocol, host, port);
     if (!channel || channel.outbound !== "untested" || !channel.inboundAt) return false;
     const key = `${deviceId}|${protocol}|${formatLanHostForUrl(host)}:${port}`;
-    if (localSendRegisterDialBackInFlight.has(key)) return true;
-    localSendRegisterDialBackInFlight.add(key);
+    if (localSendRegisterDialBacks.has(key)) return true;
+    const epoch = localSendDialBackState.epoch;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const entry: LocalSendDialBackEntry = {timer: null, controller, epoch};
     const base = `${protocol}://${formatLanHostForUrl(host)}:${port}`;
     const expectedFp = target.tls ? String(target.expectedFingerprint || "").trim() : "";
     const timer = setTimeout(() => {
+        const current = localSendRegisterDialBacks.get(key);
+        const firePlan = lanLocalSendDialBackLifecyclePlan(localSendDialBackState.epoch === epoch, current === entry, controller?.signal.aborted === true, "timer-fire");
+        if (firePlan.clearInFlight && current === entry) localSendRegisterDialBacks.delete(key);
+        if (!firePlan.proceed || !firePlan.startRequest) return;
         void (async () => {
+            const startCurrent = localSendRegisterDialBacks.get(key);
+            const startPlan = lanLocalSendDialBackLifecyclePlan(localSendDialBackState.epoch === epoch, startCurrent === entry, controller?.signal.aborted === true, "request-start");
+            if (startPlan.clearInFlight && startCurrent === entry) localSendRegisterDialBacks.delete(key);
+            if (!startPlan.proceed || !startPlan.startRequest) return;
             try {
-                await lanTempLocalSendRegister(base, LOCALSEND_PINNED_CONNECT_TIMEOUT_MS, undefined, expectedFp || undefined);
+                await lanTempLocalSendRegister(base, LOCALSEND_PINNED_CONNECT_TIMEOUT_MS, controller?.signal, expectedFp || undefined);
             } catch {
                 // 网络失败/HTTP 业务错误的结果已由 localSendRawRequest 写入发现记录；这里只防止未处理拒绝。
             } finally {
-                localSendRegisterDialBackInFlight.delete(key);
+                const settledCurrent = localSendRegisterDialBacks.get(key);
+                const settledPlan = lanLocalSendDialBackLifecyclePlan(localSendDialBackState.epoch === epoch, settledCurrent === entry, controller?.signal.aborted === true, "request-settled");
+                if (settledPlan.clearInFlight && settledCurrent === entry) localSendRegisterDialBacks.delete(key);
             }
         })();
     }, 20);
+    entry.timer = timer;
     try { (timer as any).unref?.(); } catch { /* 忽略 */ }
+    localSendRegisterDialBacks.set(key, entry);
     return true;
 }
 
