@@ -105,6 +105,56 @@ export function lanCollabStartLifecycle1058ForTest(): {ok: boolean; checks: Arra
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.1067：局域网实时协作会话销毁等待异步推送/最终落盘期间的生命周期计划。销毁入口一开始就进入 disposing 并置 disposed、立即清空轮询/推送/落盘定时器，阻断新轮询、远端应用和本地编辑；最终推送只允许销毁流程使用，普通异步响应见到 disposed 继续静默；收尾仅当活跃表仍指向当前会话时删除，避免删掉已替换的新会话。 */
+export type LanCollabDisposePhase = "begin" | "after-flush" | "after-persist" | "finish";
+export interface LanCollabDisposePlan {
+    proceed: boolean;
+    enterDispose: boolean;
+    clearTimers: boolean;
+    allowFinalFlush: boolean;
+    allowFinalPersist: boolean;
+    emitClosed: boolean;
+    deleteActive: boolean;
+}
+export function lanCollabDisposeLifecyclePlan(disposed: boolean, disposing: boolean, phase: LanCollabDisposePhase): LanCollabDisposePlan {
+    const off: LanCollabDisposePlan = {proceed: false, enterDispose: false, clearTimers: false, allowFinalFlush: false, allowFinalPersist: false, emitClosed: false, deleteActive: false};
+    const known: LanCollabDisposePhase[] = ["begin", "after-flush", "after-persist", "finish"];
+    if (!known.includes(phase)) return off;
+    if (phase === "begin") {
+        if (disposed === true || disposing === true) return off;
+        return {proceed: true, enterDispose: true, clearTimers: true, allowFinalFlush: true, allowFinalPersist: false, emitClosed: false, deleteActive: false};
+    }
+    if (disposing !== true) return off;
+    if (phase === "after-flush") return {proceed: true, enterDispose: false, clearTimers: false, allowFinalFlush: false, allowFinalPersist: true, emitClosed: false, deleteActive: false};
+    if (phase === "after-persist") return {proceed: true, enterDispose: false, clearTimers: false, allowFinalFlush: false, allowFinalPersist: false, emitClosed: false, deleteActive: false};
+    return {proceed: true, enterDispose: false, clearTimers: false, allowFinalFlush: false, allowFinalPersist: false, emitClosed: true, deleteActive: true};
+}
+
+/** 测试用：0.6.1067 局域网实时协作会话销毁等待期间生命周期与定时器/活跃表清理门控（8 项）。 */
+export function lanCollabDisposeLifecycle1067ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const begin = lanCollabDisposeLifecyclePlan(false, false, "begin");
+    const beginAgain = lanCollabDisposeLifecyclePlan(true, false, "begin");
+    const beginConcurrent = lanCollabDisposeLifecyclePlan(false, true, "begin");
+    const afterFlush = lanCollabDisposeLifecyclePlan(true, true, "after-flush");
+    const afterFlushAlive = lanCollabDisposeLifecyclePlan(false, false, "after-flush");
+    const afterPersist = lanCollabDisposeLifecyclePlan(true, true, "after-persist");
+    const finish = lanCollabDisposeLifecyclePlan(true, true, "finish");
+    const finishDone = lanCollabDisposeLifecyclePlan(true, false, "finish");
+    const unknown = lanCollabDisposeLifecyclePlan(true, true, "unknown" as LanCollabDisposePhase);
+    const off = (p: LanCollabDisposePlan): boolean => p.proceed === false && p.enterDispose === false && p.clearTimers === false && p.allowFinalFlush === false && p.allowFinalPersist === false && p.emitClosed === false && p.deleteActive === false;
+    const checks = [
+        {name: "存活会话首次销毁允许进入销毁态并立即清空全部定时器", pass: begin.proceed === true && begin.enterDispose === true && begin.clearTimers === true && begin.allowFinalFlush === true && begin.emitClosed === false && begin.deleteActive === false},
+        {name: "已销毁或并发第二次进入销毁时不再进入销毁态也不清定时器", pass: off(beginAgain) && off(beginConcurrent)},
+        {name: "销毁等待最终推送返回后才允许执行最终本地落盘", pass: afterFlush.proceed === true && afterFlush.allowFinalPersist === true && afterFlush.allowFinalFlush === false && afterFlush.emitClosed === false},
+        {name: "非销毁流程的异步推送/落盘检查一律不获得最终落盘许可", pass: off(afterFlushAlive)},
+        {name: "最终落盘返回后销毁收尾检查继续但不得重复执行落盘或删除活跃表", pass: afterPersist.proceed === true && afterPersist.allowFinalPersist === false && afterPersist.emitClosed === false && afterPersist.deleteActive === false},
+        {name: "销毁收尾仅在 disposing 期间允许派发 closed 并删除当前活跃表", pass: finish.proceed === true && finish.emitClosed === true && finish.deleteActive === true && finish.allowFinalFlush === false && finish.allowFinalPersist === false},
+        {name: "已结束销毁后迟到收尾不得再次派发 closed 或删除新会话", pass: off(finishDone)},
+        {name: "未知销毁阶段一律拒绝且不进入销毁、不清定时器、不落盘、不派发不删活跃表", pass: off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
 /** 0.6.1057：局域网实时协作初始同步（initialize）异步阶段的会话生命周期计划。初始拉取、读取本地待发队列或远端文本落盘期间会话被 dispose 后，迟到响应不再应用远端 CRDT 操作、不再调用宿主导入、不再写本地待发队列或 emit live；start/tick 的错误分支也不在关闭后 emit connecting/offline。 */
 export type LanCollabInitApplyPhase = "after-pull" | "after-state" | "after-persist" | "start-error" | "tick-error";
 export interface LanCollabInitApplyPlan {
@@ -342,6 +392,7 @@ export class LanCollabSession {
     private initialized = false;
     private started = false;
     private disposed = false;
+    private disposing = false;
     private disposePromise: Promise<void> | null = null;
     private polling = false;
     private flushing = false;
@@ -569,6 +620,27 @@ export class LanCollabSession {
         }
     }
 
+    private async flushPendingForDispose(): Promise<void> {
+        const begin = lanCollabDisposeLifecyclePlan(this.disposed, this.disposing, "after-flush");
+        if (!begin.proceed) return;
+        if (this.flushing || !this.pending.length) return;
+        this.flushing = true;
+        const batch = this.pending.slice(0, 240);
+        try {
+            await lanCollabPush(this.task, this.task.remoteRootId || "", this.relativePath, batch);
+            if (!lanCollabDisposeLifecyclePlan(this.disposed, this.disposing, "after-flush").allowFinalPersist) return;
+            const ack = new Set(batch.map(op => op.opId));
+            this.pending = this.pending.filter(op => !ack.has(op.opId));
+            this.pushFailures = 0;
+            this.lastSyncedAt = Date.now();
+            this.persistPendingState();
+        } catch {
+            // 关闭时推送失败留给下次会话从本地待发队列重试
+        } finally {
+            this.flushing = false;
+        }
+    }
+
     private async pollOnce(): Promise<void> {
         if (this.disposed || this.polling) return;
         this.polling = true;
@@ -644,25 +716,40 @@ export class LanCollabSession {
     }
 
     private async performDispose(): Promise<void> {
-        // 关闭前尽量把待发操作推出去，断网时留在本地待发队列下次继续。
-        if (this.initialized && this.pending.length) {
-            try { await this.flushPending(); } catch { /* 留给重试 */ }
+        const begin = lanCollabDisposeLifecyclePlan(this.disposed, this.disposing, "begin");
+        if (!begin.proceed) return;
+        const hadPendingPersist = !!this.persistTimer;
+        const finalText = this.lastKnownText;
+        if (begin.enterDispose) {
+            this.disposed = true;
+            this.disposing = true;
         }
-        // 把防抖窗口里还没落盘的本地内容写掉，避免关闭页签后磁盘仍是旧稿
-        if (this.persistTimer) {
-            clearTimeout(this.persistTimer);
+        if (begin.clearTimers) {
+            if (this.timer) clearInterval(this.timer);
+            if (this.pushTimer) clearTimeout(this.pushTimer);
+            if (this.persistTimer) clearTimeout(this.persistTimer);
+            this.timer = null;
+            this.pushTimer = null;
             this.persistTimer = null;
-            await this.safePersist(this.lastKnownText, "local");
         }
-        this.disposed = true;
-        if (this.timer) clearInterval(this.timer);
-        if (this.pushTimer) clearTimeout(this.pushTimer);
-        if (this.persistTimer) clearTimeout(this.persistTimer);
-        this.timer = null;
-        this.pushTimer = null;
-        this.persistTimer = null;
-        this.emit("closed");
-        activeSessions.delete(this.path);
+        try {
+            // 关闭前尽量把待发操作推出去，断网时留在本地待发队列下次继续。
+            if (begin.allowFinalFlush && this.initialized && this.pending.length) {
+                await this.flushPendingForDispose();
+            }
+            // 把防抖窗口里还没落盘的本地内容写掉，避免关闭页签后磁盘仍是旧稿。
+            const afterFlush = lanCollabDisposeLifecyclePlan(this.disposed, this.disposing, "after-flush");
+            if (afterFlush.allowFinalPersist && hadPendingPersist) {
+                await this.safePersist(finalText, "local");
+            }
+            const afterPersist = lanCollabDisposeLifecyclePlan(this.disposed, this.disposing, "after-persist");
+            if (!afterPersist.proceed) return;
+            const finish = lanCollabDisposeLifecyclePlan(this.disposed, this.disposing, "finish");
+            if (finish.emitClosed) this.emit("closed");
+            if (finish.deleteActive && activeSessions.get(this.path) === this) activeSessions.delete(this.path);
+        } finally {
+            this.disposing = false;
+        }
     }
 }
 

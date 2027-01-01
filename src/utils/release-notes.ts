@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1067",
+        title: "实时协作会话销毁等待期间入口阻断与最终落盘门控",
+        body: [
+            "自审问题：实时协作会话 performDispose 在等待关闭前的待发操作推送与本地防抖落盘期间没有先置 disposed、disposing 或清空定时器；这段等待中轮询 tick、远端结果应用、本地编辑和防抖定时器仍可运行，可能把迟到的旧 lastKnownText 写盘覆盖新内容，且收尾无条件 activeSessions.delete(path) 可能误删已替换的新会话",
+            "实现：新增 lanCollabDisposeLifecyclePlan 与 lanCollabDisposeLifecycle1067ForTest；destroy 入口依据 begin 计划先置 disposed/disposing 并立刻清空轮询、推送、落盘定时器，阻断新的 tick、远端应用和本地编辑；销毁专用 flushPendingForDispose 只在销毁态尝试推送当前待发操作并记录确认结果，最终本地落盘仅在 after-flush 阶段允许且写入销毁开始时捕获的文本，收尾仅按 finish 计划派发 closed 并在活跃表仍指向当前会话时删除",
+            "行为：正常协作编辑、轮询合并、待发队列推送、防抖落盘和常规关闭前尽量推送保持原样；进入销毁后新轮询与编辑立即被阻断，关闭等待期间的最终推送/落盘按阶段门控，迟到响应静默，已替换的新会话不会被旧会话收尾删除；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanCollabDisposeLifecycle1067ForTest 与对应 Hook（8 项：首次销毁进入销毁态清定时器、重复或并发销毁不重复进入、最终推送返回后允许最终落盘、非销毁流程异步检查不获最终落盘许可、落盘返回后收尾检查不重复落盘、收尾仅 disposing 时派发 closed 并删活跃表、销毁结束后迟到收尾静默、未知阶段全部拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1066",
         title: "设备隧道配置异步落盘归属插件与连接代次门控",
         body: [
