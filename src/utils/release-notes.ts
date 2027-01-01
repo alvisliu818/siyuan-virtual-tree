@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1116",
+        title: "定时全量重扫调度表与回调共享运行时及旧调度门控",
+        body: [
+            "自审问题：定时全量重扫的调度表 Map 与调度代次都是单 bundle 私有变量；插件热更新或一键局域网更新后，旧 bundle 持有的重扫定时器继续按旧 plugin 闭包触发，新 bundle 的调度表却是空表，停止自动同步也只能清理新 bundle 的空表，旧定时器会继续重扫、读写旧宿主配置，甚至与新 bundle 重建的同任务定时器同时触发形成双重重扫",
+            "实现：在 src/api/lan-sync-runtime.ts 新增 LanRescanSchedulesPhase、LanRescanSchedulesPlan、lanRescanSchedulesLifecyclePlan、lanRescanSchedulesLifecycle1116ForTest 与共享运行时 __syfeLanRescanSchedulesRuntime；把定时重扫调度表与调度代次提升到全局运行时，同步调度统一读写共享调度表并按 1059 计划清理旧定时器、重建新 plugin 闭包；每个定时器回调携带本次调度对象与代次，触发前校验共享调度表仍持有该对象且代次未变，异步重扫返回后的状态更新与续期同样校验，清空调度清理共享表全部定时器并推进代次",
+            "行为：热更新后新旧 bundle 共用同一重扫调度表与调度代次，新 bundle 同步调度会替换旧 plugin 调度并清理旧定时器，旧调度回调与旧异步重扫链因调度对象或代次失配静默失效，不再用旧 plugin 读写配置或与新调度重复重扫；当前调度对象且代次匹配的定时回调清槽后正常重扫并按新配置续期，清空自动同步清理共享表并推进代次使所有旧调度失效；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanRescanSchedulesLifecycle1116ForTest 与对应 Hook（8 项：复用已有共享调度运行时、无共享时新建调度表与代次、同步调度允许操作共享表且无效共享拒绝、当前代允许安装调度定时器旧代拒绝、当前调度对象定时回调清槽触发重扫且旧调度旧代拒绝、异步返回仅当前调度对象与代次允许继续更新续期旧调度旧代拒绝、清空调度清理共享表并推进代次且无效共享拒绝、未知阶段全部拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1115",
         title: "自动同步双定时器与启动代次共享运行时及旧回调门控",
         body: [

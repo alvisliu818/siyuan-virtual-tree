@@ -1009,7 +1009,92 @@ interface RescanSchedule {
     lastSkipAt?: number;
     timer: ReturnType<typeof setTimeout> | null;
 }
-const rescanSchedules = new Map<string, RescanSchedule>();
+/**
+ * 0.6.1116：定时全量重扫调度表、调度代次与定时回调的共享运行时生命周期计划。
+ * 调度表 Map 与代次提升到全局运行时；热更新后新旧 bundle 共用同一调度表，新 bundle 同步调度时按 1059 计划清理旧定时器并重建新 plugin 闭包；定时回调与异步收尾仅当共享调度表仍持有本次调度对象且共享代次未变时才允许触发、更新状态与续期。
+ */
+export type LanRescanSchedulesPhase = "init-existing" | "init-new" | "sync-gate" | "schedule-install" | "timer-fire" | "run-guard" | "clear";
+export interface LanRescanSchedulesPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    mutateMap: boolean;
+    armTimer: boolean;
+    clearTimerSlot: boolean;
+    runRescan: boolean;
+    continueRun: boolean;
+    clearAll: boolean;
+    advanceGeneration: boolean;
+}
+export function lanRescanSchedulesLifecyclePlan(sharedValid: boolean, scheduleCurrent: boolean, generationCurrent: boolean, phase: LanRescanSchedulesPhase): LanRescanSchedulesPlan {
+    const off: LanRescanSchedulesPlan = {proceed: false, reuseShared: false, createShared: false, mutateMap: false, armTimer: false, clearTimerSlot: false, runRescan: false, continueRun: false, clearAll: false, advanceGeneration: false};
+    const known: LanRescanSchedulesPhase[] = ["init-existing", "init-new", "sync-gate", "schedule-install", "timer-fire", "run-guard", "clear"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "sync-gate") return {...off, proceed: true, mutateMap: true};
+    if (phase === "clear") return {...off, proceed: true, clearAll: true, advanceGeneration: true};
+    if (generationCurrent !== true) return off;
+    if (phase === "schedule-install") return {...off, proceed: true, armTimer: true};
+    if (scheduleCurrent !== true) return off;
+    if (phase === "timer-fire") return {...off, proceed: true, clearTimerSlot: true, runRescan: true};
+    return {...off, proceed: true, continueRun: true};
+}
+export function lanRescanSchedulesLifecycle1116ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanRescanSchedulesLifecyclePlan;
+    const initOld = p(true, true, true, "init-existing");
+    const initOldMissing = p(false, true, true, "init-existing");
+    const initNew = p(false, false, false, "init-new");
+    const initNewExisting = p(true, true, true, "init-new");
+    const syncLive = p(true, false, false, "sync-gate");
+    const syncInvalid = p(false, true, true, "sync-gate");
+    const install = p(true, false, true, "schedule-install");
+    const installOldGen = p(true, true, false, "schedule-install");
+    const fireLive = p(true, true, true, "timer-fire");
+    const fireOldSched = p(true, false, true, "timer-fire");
+    const fireOldGen = p(true, true, false, "timer-fire");
+    const runLive = p(true, true, true, "run-guard");
+    const runOldSched = p(true, false, true, "run-guard");
+    const runOldGen = p(true, true, false, "run-guard");
+    const clearLive = p(true, true, true, "clear");
+    const clearInvalid = p(false, true, true, "clear");
+    const unknown = p(true, true, true, "unknown" as LanRescanSchedulesPhase);
+    const off = (x: LanRescanSchedulesPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.mutateMap === false && x.armTimer === false && x.clearTimerSlot === false && x.runRescan === false && x.continueRun === false && x.clearAll === false && x.advanceGeneration === false;
+    const checks = [
+        {name: "初始化发现已有有效共享定时重扫调度运行时直接复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享定时重扫调度运行时创建调度表与代次状态", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "同步定时重扫调度在共享调度表上允许增删改条目，无效共享拒绝", pass: syncLive.proceed === true && syncLive.mutateMap === true && syncLive.armTimer === false && syncLive.clearAll === false && off(syncInvalid)},
+        {name: "当前代允许为调度安装定时器，旧代拒绝安装", pass: install.proceed === true && install.armTimer === true && install.clearTimerSlot === false && install.runRescan === false && off(installOldGen)},
+        {name: "当前调度对象且当前代的定时回调清除共享槽位并触发重扫，旧调度或旧代拒绝", pass: fireLive.proceed === true && fireLive.clearTimerSlot === true && fireLive.runRescan === true && off(fireOldSched) && off(fireOldGen)},
+        {name: "异步重扫返回后仅共享调度表仍持有当前调度对象且代次未变才允许更新状态与续期，旧调度或旧代拒绝", pass: runLive.proceed === true && runLive.continueRun === true && runLive.runRescan === false && off(runOldSched) && off(runOldGen)},
+        {name: "清空定时重扫调度清理共享调度表全部定时器并推进共享代次，无效共享拒绝", pass: clearLive.proceed === true && clearLive.clearAll === true && clearLive.advanceGeneration === true && clearLive.armTimer === false && off(clearInvalid)},
+        {name: "未知定时重扫调度阶段一律拒绝且不操作共享调度表", pass: off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanRescanSchedulesRuntimeState {
+    schedules: Map<string, RescanSchedule>;
+    generation: number;
+}
+const lanRescanSchedulesFallback: LanRescanSchedulesRuntimeState = {schedules: new Map<string, RescanSchedule>(), generation: 0};
+export function lanRescanSchedulesRuntime(): LanRescanSchedulesRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanRescanSchedulesRuntime;
+        const valid = !!(existing && typeof existing === "object"
+            && existing.schedules && typeof existing.schedules.get === "function" && typeof existing.schedules.set === "function"
+            && typeof existing.schedules.values === "function" && typeof existing.generation === "number" && Number.isFinite(existing.generation));
+        const init = lanRescanSchedulesLifecyclePlan(valid, true, true, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanRescanSchedulesRuntimeState;
+        if (init.createShared) {
+            const created: LanRescanSchedulesRuntimeState = {schedules: new Map<string, RescanSchedule>(), generation: 0};
+            g.__syfeLanRescanSchedulesRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanRescanSchedulesFallback;
+}
 
 /** 0.6.1059：定时全量重扫调度的所有者复用计划。任务间隔/根目录/忽略配置相同但插件实例已重载替换时不得复用旧闭包（旧定时器捕获旧 plugin 实例，会继续用旧宿主读写配置）；必须清掉旧定时器并按新 plugin 重建，同时把旧调度最近一次运行时间带到新调度。 */
 export interface LanRescanScheduleReusePlan {
@@ -1216,8 +1301,19 @@ function rescanScheduleKey(plugin: PluginWithConfig, task: LanSyncTask): string 
     return `${interval}|${root}|${String(task?.ignoreSyntax || "")}`;
 }
 
+function armLanRescanTimer(plugin: PluginWithConfig, taskId: string, st: RescanSchedule, delay: number, gen: number): void {
+    const rt = lanRescanSchedulesRuntime();
+    const plan = lanRescanSchedulesLifecyclePlan(true, true, rt.generation === gen, "schedule-install");
+    if (!plan.proceed || !plan.armTimer) return;
+    st.timer = setTimeout(() => { void runLanScheduledRescan(plugin, taskId, st, gen); }, delay);
+}
+
 function syncLanRescanSchedules(plugin: PluginWithConfig): void {
     if (!plugin) return;
+    const rt = lanRescanSchedulesRuntime();
+    const syncPlan = lanRescanSchedulesLifecyclePlan(true, true, true, "sync-gate");
+    if (!syncPlan.proceed || !syncPlan.mutateMap) return;
+    const schedules = rt.schedules;
     const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks).map(t => resolveLanSyncTask(plugin.config, t));
     const keep = new Set<string>();
     for (const task of tasks) {
@@ -1225,7 +1321,7 @@ function syncLanRescanSchedules(plugin: PluginWithConfig): void {
         if (intervalSec <= 0 || task.paused === true) continue;
         keep.add(task.id);
         const key = rescanScheduleKey(plugin, task);
-        const prev = rescanSchedules.get(task.id);
+        const prev = schedules.get(task.id);
         const reusePlan = lanRescanScheduleReusePlan(!!prev, !!prev && prev.key === key, !!prev && prev.plugin === plugin);
         if (reusePlan.reuse) continue;
         if (prev?.timer) clearTimeout(prev.timer);
@@ -1239,35 +1335,43 @@ function syncLanRescanSchedules(plugin: PluginWithConfig): void {
             lastAt: reusePlan.preserveLastAt ? (prev?.lastAt || 0) : 0,
             timer: null,
         };
-        st.timer = setTimeout(() => { void runLanScheduledRescan(plugin, task.id); }, delay);
-        rescanSchedules.set(task.id, st);
+        schedules.set(task.id, st);
+        armLanRescanTimer(plugin, task.id, st, delay, rt.generation);
         console.log(`[siyuan-file-editor] 局域网定时重扫已安排: ${task.name || task.id} 每 ${intervalSec} 秒（抖动后 ${Math.round(delay / 1000)} 秒）`);
     }
-    for (const [id, st] of Array.from(rescanSchedules.entries())) {
+    for (const [id, st] of Array.from(schedules.entries())) {
         if (keep.has(id)) continue;
         if (st.timer) clearTimeout(st.timer);
-        rescanSchedules.delete(id);
+        schedules.delete(id);
     }
 }
 
 function clearLanRescanSchedules(): void {
-    for (const st of rescanSchedules.values()) {
+    const rt = lanRescanSchedulesRuntime();
+    const plan = lanRescanSchedulesLifecyclePlan(true, true, true, "clear");
+    if (!plan.proceed || !plan.clearAll) return;
+    for (const st of rt.schedules.values()) {
         if (st.timer) clearTimeout(st.timer);
         st.timer = null;
     }
-    rescanSchedules.clear();
+    rt.schedules.clear();
+    if (plan.advanceGeneration) rt.generation++;
 }
 
-async function runLanScheduledRescan(plugin: PluginWithConfig, taskId: string): Promise<void> {
-    const st = rescanSchedules.get(taskId);
+async function runLanScheduledRescan(plugin: PluginWithConfig, taskId: string, expected: RescanSchedule, expectedGen: number): Promise<void> {
+    const rt = lanRescanSchedulesRuntime();
+    const st = expected;
     if (!st) return;
-    st.timer = null;
+    const entryPlan = lanRescanSchedulesLifecyclePlan(true, rt.schedules.get(taskId) === st, rt.generation === expectedGen, "timer-fire");
+    if (!entryPlan.proceed || !entryPlan.runRescan) return;
+    if (entryPlan.clearTimerSlot) st.timer = null;
+    const canContinue = (): boolean => lanRescanSchedulesLifecyclePlan(true, rt.schedules.get(taskId) === st, rt.generation === expectedGen, "run-guard").continueRun === true;
     const freshTask = () => parseLanSyncTasks(plugin.config?.lanSyncTasks)
         .map(t => resolveLanSyncTask(plugin.config, t))
         .find(t => t.id === taskId);
     let task = freshTask();
     if (!task || resolveLanRescanIntervalSec(task) <= 0 || task.paused === true) {
-        if (rescanSchedules.get(taskId) === st) rescanSchedules.delete(taskId);
+        if (rt.schedules.get(taskId) === st) rt.schedules.delete(taskId);
         return;
     }
     try {
@@ -1279,22 +1383,25 @@ async function runLanScheduledRescan(plugin: PluginWithConfig, taskId: string): 
             message: "定时全量重扫触发",
             detail: `间隔 ${st.intervalSec} 秒（RescanIntervalS，实际间隔按 75%~125% 随机抖动）`,
         });
-        const attempted = await lanAutoTick(plugin, {onlyTaskId: taskId, rescanTaskId: taskId, guard: () => rescanSchedules.get(taskId) === st && st.plugin === plugin});
-        if (rescanSchedules.get(taskId) !== st) return;
+        const attempted = await lanAutoTick(plugin, {onlyTaskId: taskId, rescanTaskId: taskId, guard: () => {
+            const crt = lanRescanSchedulesRuntime();
+            return crt.schedules.get(taskId) === st && crt.generation === expectedGen && st.plugin === plugin;
+        }});
+        if (!canContinue()) return;
         if (attempted.includes(taskId)) st.lastAt = Date.now();
         else st.lastSkipAt = Date.now();
     } catch (e) {
-        if (rescanSchedules.get(taskId) !== st) return;
+        if (!canContinue()) return;
         const msg = String((e as Error)?.message || e);
         st.lastSkipAt = Date.now();
         recordLanSyncEvent({source: "client", kind: "error", taskId, taskName: task.name || task.id, message: "定时全量重扫失败", detail: msg});
     }
     // 运行期间任务被删除/暂停/停止自动同步：不再续期
-    if (rescanSchedules.get(taskId) !== st) return;
+    if (!canContinue()) return;
     task = freshTask();
     const latestInterval = resolveLanRescanIntervalSec(task);
     if (!task || latestInterval <= 0 || task.paused === true) {
-        rescanSchedules.delete(taskId);
+        rt.schedules.delete(taskId);
         return;
     }
     if (rescanScheduleKey(plugin, task) !== st.key) {
@@ -1304,7 +1411,7 @@ async function runLanScheduledRescan(plugin: PluginWithConfig, taskId: string): 
     }
     const delay = resolveLanRescanJitterMs(st.intervalSec);
     st.nextAt = Date.now() + delay;
-    st.timer = setTimeout(() => { void runLanScheduledRescan(plugin, taskId); }, delay);
+    armLanRescanTimer(plugin, taskId, st, delay, expectedGen);
 }
 
 /**
@@ -1395,7 +1502,7 @@ export function getLanSyncAutoDebug(): any {
         autoBackoffUntil: Object.fromEntries(autoBackoffUntil),
         running: Array.from(runningTasks),
         conditionSkips: Object.fromEntries(autoConditionSkips),
-        rescan: Array.from(rescanSchedules.values()).map(st => ({
+        rescan: Array.from(lanRescanSchedulesRuntime().schedules.values()).map(st => ({
             taskId: st.taskId,
             intervalSec: st.intervalSec,
             lastAt: st.lastAt || 0,
@@ -2984,7 +3091,7 @@ export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: s
             remotePending: live.remotePending === true,
             remotePullAt: live.remotePullAt || 0,
         })),
-        rescan: Array.from(rescanSchedules.values()).map(st => ({
+        rescan: Array.from(lanRescanSchedulesRuntime().schedules.values()).map(st => ({
             taskId: st.taskId,
             intervalSec: st.intervalSec,
             lastAt: st.lastAt || 0,
