@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1102",
+        title: "对端扫描进度轮询单飞与迟到响应门控",
+        body: [
+            "自审问题：同步扫描阶段对隧道对端 /scan-state 的进度轮询直接用 setInterval 启动无保护的异步请求，没有在途单飞与关闭/取消门控；隧道较慢时每 1.5 秒叠加一个状态查询，响应迟到会持续调 scanRemote 覆盖已完成的清单进度，任务结束或取消后旧响应仍写进度，查询失败还会产生未捕获异常；取消信号触发后定时器也要等 remote.list 返回才清理",
+            "实现：在 src/api/lan-sync.ts 新增 LanRemoteScanPollPhase、LanRemoteScanPollPlan、lanRemoteScanPollLifecyclePlan 与 lanRemoteScanPollLifecycle1102ForTest；对端进度轮询改为局部 pollState 跟踪关闭标记、在途标记与定时器，每次触发先经计划校验当前轮询开放、无在途查询且未取消才发起请求并置在途；响应返回后再次校验开放、在途与取消状态，通过才清在途并按需应用扫描目录/文件数，关闭或取消后的迟到响应静默丢弃；异常统一捕获，活跃在途失败清在途供后续定时重试，不向外抛错；轮询关闭或 signal 中止时立即停定时器、清在途并移除监听",
+            "行为：正常隧道对端扫描时仍每 1.5 秒最多一个 /scan-state 查询并节流刷新“扫描对端 N 个文件 · 目录”，慢请求期间不叠加堆积；清理完成后不再收到迟到的扫描进度覆盖，取消任务时轮询立即停止且失败请求无未处理拒绝；无 scanState 的普通对端保持原有每 2 秒等待提示并受同一关闭/取消门控约束；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanRemoteScanPollLifecycle1102ForTest 与对应 Hook（8 项：空闲开放触发发起并置在途、在途时拒绝叠加、关闭或取消不发起、有效响应应用进度并清在途、迟到响应不应用不改状态、活跃在途失败清在途吞错、非活跃失败不清理但吞错、关闭活跃轮询停定时器清在途并标记关闭及重复关闭未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1101",
         title: "同步基线持久化定时器与跨 bundle 写队列门控",
         body: [

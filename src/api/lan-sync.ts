@@ -25663,6 +25663,83 @@ async function flushBaseline(plugin: Plugin): Promise<void> {
     }
 }
 
+/**
+ * 0.6.1102：对端扫描进度轮询生命周期计划。轮询仅在当前开放且未取消、且没有在途状态查询时发起下一次查询，
+ * 保持单飞避免慢隧道下请求叠加；只有请求仍属于当前开放轮询且未取消时响应才允许应用扫描进度并清除在途标记，
+ * 轮询关闭或取消后迟到响应静默丢弃；查询失败统一吞掉错误，活跃在途失败清除在途标记以便后续定时触发重试；
+ * 关闭活跃轮询时停止定时器、清除在途标记并标记关闭，重复关闭为无操作。
+ */
+export type LanRemoteScanPollPhase = "tick" | "response" | "error" | "close";
+export interface LanRemoteScanPollPlan {
+    proceed: boolean;
+    startRequest: boolean;
+    markInFlight: boolean;
+    applyProgress: boolean;
+    clearInFlight: boolean;
+    stopTimer: boolean;
+    markClosed: boolean;
+    suppressError: boolean;
+}
+export function lanRemoteScanPollLifecyclePlan(
+    active: boolean,
+    inFlight: boolean,
+    aborted: boolean,
+    phase: LanRemoteScanPollPhase,
+): LanRemoteScanPollPlan {
+    const off: LanRemoteScanPollPlan = {
+        proceed: false, startRequest: false, markInFlight: false, applyProgress: false,
+        clearInFlight: false, stopTimer: false, markClosed: false, suppressError: false,
+    };
+    const known: LanRemoteScanPollPhase[] = ["tick", "response", "error", "close"];
+    if (!known.includes(phase)) return off;
+    if (phase === "tick") {
+        if (active !== true || inFlight === true || aborted === true) return off;
+        return {...off, proceed: true, startRequest: true, markInFlight: true};
+    }
+    if (phase === "response") {
+        if (active !== true || inFlight !== true || aborted === true) return off;
+        return {...off, proceed: true, applyProgress: true, clearInFlight: true};
+    }
+    if (phase === "error") {
+        if (active !== true || inFlight !== true || aborted === true) return {...off, suppressError: true};
+        return {...off, proceed: true, clearInFlight: true, suppressError: true};
+    }
+    if (active !== true) return off;
+    return {...off, proceed: true, clearInFlight: inFlight === true, stopTimer: true, markClosed: true};
+}
+
+/** 测试用：0.6.1102 对端扫描进度轮询单飞、迟到响应与关闭清理门控（8 项）。 */
+export function lanRemoteScanPollLifecycle1102ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanRemoteScanPollLifecyclePlan;
+    const tickIdle = p(true, false, false, "tick");
+    const tickBusy = p(true, true, false, "tick");
+    const tickClosed = p(false, false, false, "tick");
+    const tickAborted = p(true, false, true, "tick");
+    const respOk = p(true, true, false, "response");
+    const respClosed = p(false, true, false, "response");
+    const respAborted = p(true, true, true, "response");
+    const respNotInFlight = p(true, false, false, "response");
+    const errActive = p(true, true, false, "error");
+    const errAborted = p(true, true, true, "error");
+    const errClosed = p(false, true, false, "error");
+    const errIdle = p(true, false, false, "error");
+    const closeActive = p(true, true, false, "close");
+    const closeAlready = p(false, true, false, "close");
+    const unk = p(true, true, false, "unknown" as LanRemoteScanPollPhase);
+    const off = (x: LanRemoteScanPollPlan, allowSuppressError = false): boolean => !x.proceed && !x.startRequest && !x.markInFlight && !x.applyProgress && !x.clearInFlight && !x.stopTimer && !x.markClosed && x.suppressError === allowSuppressError;
+    const checks = [
+        {name: "当前轮询开放且无在途请求时定时触发允许发起状态查询并标记在途", pass: tickIdle.proceed === true && tickIdle.startRequest === true && tickIdle.markInFlight === true && tickIdle.applyProgress === false && tickIdle.clearInFlight === false},
+        {name: "已有在途状态查询时后续定时触发保持单飞不再发起", pass: off(tickBusy)},
+        {name: "轮询已关闭或取消信号已触发时定时触发不发起请求", pass: off(tickClosed) && off(tickAborted)},
+        {name: "状态查询响应仅在轮询开放且请求在途未取消时应用进度并清在途", pass: respOk.proceed === true && respOk.applyProgress === true && respOk.clearInFlight === true && respOk.startRequest === false},
+        {name: "轮询关闭或取消后的迟到响应不应用进度也不修改轮询状态", pass: off(respClosed) && off(respAborted) && off(respNotInFlight)},
+        {name: "状态查询失败时在活跃在途阶段吞掉错误清在途以便重试且不向外抛错", pass: errActive.proceed === true && errActive.clearInFlight === true && errActive.suppressError === true && errActive.applyProgress === false},
+        {name: "已关闭已取消或无在途请求时的失败不清理新状态但同样吞掉错误", pass: off(errAborted, true) && off(errClosed, true) && off(errIdle, true)},
+        {name: "关闭活跃轮询时停止定时器清在途并标记关闭，重复关闭与未知阶段无动作", pass: closeActive.proceed === true && closeActive.stopTimer === true && closeActive.markClosed === true && closeActive.clearInFlight === true && off(closeAlready) && off(unk)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
 // ===== 同步执行 =====
 
 export interface LanSyncProgress {
@@ -28067,23 +28144,57 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             const t0 = Date.now();
             // 设备隧道(手机)的扫描在手机侧跑:轮询对端的 /scan-state,
             // 把「正在扫哪个目录、已经多少个文件」照实报出来,别停在「扫描…」不动。
-            let poll: ReturnType<typeof setInterval> | undefined;
+            // 单飞 + 关闭/取消门控：慢隧道下不叠加状态查询，任务结束或取消后迟到响应不再改扫描进度。
+            const pollState = {closed: false, inFlight: false, timer: null as ReturnType<typeof setInterval> | null};
+            const pollAborted = (): boolean => signal?.aborted === true;
+            function stopRemoteScanPoll(): void {
+                const p = lanRemoteScanPollLifecyclePlan(!pollState.closed, pollState.inFlight, pollAborted(), "close");
+                if (!p.proceed) return;
+                if (p.stopTimer && pollState.timer) {
+                    clearInterval(pollState.timer);
+                    pollState.timer = null;
+                }
+                if (p.clearInFlight) pollState.inFlight = false;
+                if (p.markClosed) pollState.closed = true;
+                try { signal?.removeEventListener("abort", onPollAbort); } catch { /* 忽略 */ }
+            }
+            function onPollAbort(): void {
+                stopRemoteScanPoll();
+            }
             if (remote.scanState) {
-                poll = setInterval(() => {
+                pollState.timer = setInterval(() => {
+                    const tick = lanRemoteScanPollLifecyclePlan(!pollState.closed, pollState.inFlight, pollAborted(), "tick");
+                    if (!tick.proceed || !tick.startRequest) return;
+                    if (tick.markInFlight) pollState.inFlight = true;
                     void (async () => {
-                        const st = await remote.scanState?.();
-                        if (!st) return;
-                        if (!st.running) return;
-                        scanRemote(st.dir || "/", st.files);
+                        try {
+                            const st = await remote.scanState?.();
+                            const resp = lanRemoteScanPollLifecyclePlan(!pollState.closed, pollState.inFlight, pollAborted(), "response");
+                            if (!resp.proceed) return;
+                            if (resp.clearInFlight) pollState.inFlight = false;
+                            if (!st || !st.running) return;
+                            if (resp.applyProgress) scanRemote(st.dir || "/", st.files);
+                        } catch (e) {
+                            const fail = lanRemoteScanPollLifecyclePlan(!pollState.closed, pollState.inFlight, pollAborted(), "error");
+                            if (fail.clearInFlight) pollState.inFlight = false;
+                            if (fail.proceed && fail.suppressError) {
+                                recordLanVerbose("client", `查询对端扫描进度失败: ${(e as Error)?.message || e}`, {taskId});
+                            }
+                        }
                     })();
                 }, 1500);
             } else {
-                poll = setInterval(() => {
+                pollState.timer = setInterval(() => {
+                    if (pollState.closed || pollAborted()) return;
                     const sec = Math.round((Date.now() - t0) / 1000);
                     onProgress?.(sec < 3 ? "扫描对端：请求目录清单…"
                         : `扫描对端… 已等待 ${sec}s（手机端正在遍历目录）`);
                 }, 2000);
             }
+            try {
+                signal?.addEventListener("abort", onPollAbort, {once: true});
+                if (signal?.aborted) onPollAbort();
+            } catch { /* 忽略 */ }
             try {
                 const list = await remote.list(scanHints, info => {
                     if (!info) return;
@@ -28096,7 +28207,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 onProgress?.(`对端清单 ${Object.keys(list).length} 个文件，开始比对…`);
                 return list;
             } finally {
-                if (poll) clearInterval(poll);
+                stopRemoteScanPoll();
             }
         })(),
     ]);
