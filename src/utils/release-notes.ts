@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1072",
+        title: "同步记录历史加载单飞与写队列门控",
+        body: [
+            "自审问题：同步记录历史首次加载没有单飞，多个同步任务/预览同时记录或面板同时查询会各自读盘并各自回写，后完成者覆盖先完成者的记录；记录前置插入与按任务清空/清空全部都是异步读改写后整文件写回，没有串行队列，并发收尾会丢失刚写入的同步记录或被清空的历史复活；加载 finally 也未校验自己是否仍是当前加载 Promise",
+            "实现：在 src/api/lan-diagnostics.ts 新增 LanRunStorePhase、LanRunStorePlan、lanRunStoreLifecyclePlan 与 lanRunStoreLifecycle1072ForTest；loadRuns 按加载单飞逻辑复用当前插件缓存、加入在途加载 Promise 或首次读盘，finally 仅在 runsLoadPromise 仍是自己时清空引用；新增 runsMutationChain 与 queueLanRunMutation，recordLanSyncRun 非预览分支改为在队列内以新数组前置插入记录，clearLanSyncRuns 在队列内按任务或全部模式生成新数组写回，失败保留原始调用拒绝且队列续链",
+            "行为：同步记录历史、清空单任务/全部历史、预览统计及其他落盘流程保持原样；并发记录与查询/清空时不再用旧数组互相整文件覆盖，列表查询返回副本不受缓存替换影响；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanRunStoreLifecycle1072ForTest 与对应 Hook（8 项：已有缓存复用、在途加载并发加入、无缓存读盘、加载 finally 所有权清空引用、入队等待前序并执行、成功续链、失败保留原始拒绝且续链、记录前置插入与按任务/全部清空区分且未知阶段全部拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1071",
         title: "已忽略对端删除标记写队列与同步增量合并门控",
         body: [

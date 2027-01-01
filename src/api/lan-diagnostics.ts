@@ -75,6 +75,77 @@ interface LanSyncRunStore {
 
 let cache: LanSyncRunRecord[] | null = null;
 let cachePlugin: Plugin | null = null;
+let runsLoadPromise: Promise<LanSyncRunRecord[]> | null = null;
+let runsLoadPlugin: Plugin | null = null;
+let runsMutationChain: Promise<void> = Promise.resolve();
+
+/**
+ * 0.6.1072：同步记录历史异步加载单飞与写队列计划。多个同步任务/预览同时收尾记录或面板清空历史时，
+ * 历史存储必须先单飞加载，记录前置插入与按任务/全部清空都要排队读改写，避免后完成者用旧数组覆盖新记录；
+ * 加载 finally 仅在仍持有当前插件加载 Promise 所有权时清空引用。
+ */
+export type LanRunStorePhase = "load-begin" | "load-finish" | "enqueue" | "execute" | "settle-ok" | "settle-error" | "record" | "clear-task" | "clear-all";
+export interface LanRunStorePlan {
+    proceed: boolean;
+    useCache: boolean;
+    joinPending: boolean;
+    readDisk: boolean;
+    clearLoadOwner: boolean;
+    waitPrevious: boolean;
+    execute: boolean;
+    keepQueueAlive: boolean;
+    preserveCallerError: boolean;
+    prependRecord: boolean;
+    removeTask: boolean;
+    removeAll: boolean;
+}
+export function lanRunStoreLifecyclePlan(cached: boolean, loading: boolean, current: boolean, phase: LanRunStorePhase): LanRunStorePlan {
+    const off: LanRunStorePlan = {proceed: false, useCache: false, joinPending: false, readDisk: false, clearLoadOwner: false, waitPrevious: false, execute: false, keepQueueAlive: false, preserveCallerError: false, prependRecord: false, removeTask: false, removeAll: false};
+    const known: LanRunStorePhase[] = ["load-begin", "load-finish", "enqueue", "execute", "settle-ok", "settle-error", "record", "clear-task", "clear-all"];
+    if (!known.includes(phase)) return off;
+    if (phase === "load-begin") {
+        if (cached === true) return {...off, useCache: true};
+        if (loading === true) return {...off, joinPending: true};
+        return {...off, proceed: true, readDisk: true};
+    }
+    if (phase === "load-finish") return current === true ? {...off, proceed: true, clearLoadOwner: true} : off;
+    if (phase === "enqueue") return {...off, proceed: true, waitPrevious: true};
+    if (phase === "execute") return {...off, proceed: true, execute: true};
+    if (phase === "settle-ok") return {...off, proceed: true, keepQueueAlive: true};
+    if (phase === "settle-error") return {...off, proceed: true, keepQueueAlive: true, preserveCallerError: true};
+    if (phase === "record") return {...off, proceed: true, prependRecord: true};
+    if (phase === "clear-task") return {...off, proceed: true, removeTask: true};
+    return {...off, proceed: true, removeAll: true};
+}
+
+/** 测试用：0.6.1072 同步记录历史加载单飞与写队列门控（8 项）。 */
+export function lanRunStoreLifecycle1072ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const hit = lanRunStoreLifecyclePlan(true, false, false, "load-begin");
+    const join = lanRunStoreLifecyclePlan(false, true, false, "load-begin");
+    const fresh = lanRunStoreLifecyclePlan(false, false, false, "load-begin");
+    const finOwn = lanRunStoreLifecyclePlan(false, false, true, "load-finish");
+    const finOld = lanRunStoreLifecyclePlan(false, false, false, "load-finish");
+    const enqueue = lanRunStoreLifecyclePlan(false, false, true, "enqueue");
+    const execute = lanRunStoreLifecyclePlan(false, false, true, "execute");
+    const ok = lanRunStoreLifecyclePlan(false, false, true, "settle-ok");
+    const err = lanRunStoreLifecyclePlan(false, false, true, "settle-error");
+    const record = lanRunStoreLifecyclePlan(false, false, true, "record");
+    const clearTask = lanRunStoreLifecyclePlan(false, false, true, "clear-task");
+    const clearAll = lanRunStoreLifecyclePlan(false, false, true, "clear-all");
+    const unknown = lanRunStoreLifecyclePlan(false, false, true, "unknown" as LanRunStorePhase);
+    const off = (p: LanRunStorePlan): boolean => !p.proceed && !p.useCache && !p.joinPending && !p.readDisk && !p.clearLoadOwner && !p.waitPrevious && !p.execute && !p.keepQueueAlive && !p.preserveCallerError && !p.prependRecord && !p.removeTask && !p.removeAll;
+    const checks = [
+        {name: "已有当前插件历史缓存时直接复用不读盘", pass: hit.useCache === true && hit.proceed === false && hit.readDisk === false && hit.joinPending === false},
+        {name: "历史首次加载在途时并发调用加入同一加载 Promise 不重复读盘", pass: join.joinPending === true && join.readDisk === false && join.proceed === false && join.useCache === false},
+        {name: "无缓存且无在途加载时允许读取历史存储", pass: fresh.proceed === true && fresh.readDisk === true && fresh.useCache === false && fresh.joinPending === false},
+        {name: "加载 finally 仅仍持有当前加载 Promise 所有权时清空引用，旧加载不得清新加载", pass: finOwn.proceed === true && finOwn.clearLoadOwner === true && off(finOld)},
+        {name: "记录或清空历史入队等待前序保存结束，轮到时才执行", pass: enqueue.proceed === true && enqueue.waitPrevious === true && execute.proceed === true && execute.execute === true},
+        {name: "历史写操作成功后队列继续存活", pass: ok.proceed === true && ok.keepQueueAlive === true && ok.preserveCallerError === false},
+        {name: "历史写操作失败保留原始调用拒绝且队列继续存活", pass: err.proceed === true && err.keepQueueAlive === true && err.preserveCallerError === true && err.execute === false},
+        {name: "记录前置插入与清空单任务/全部模式区分且未知阶段全部拒绝", pass: record.prependRecord === true && record.removeTask === false && record.removeAll === false && clearTask.removeTask === true && clearTask.removeAll === false && clearTask.prependRecord === false && clearAll.removeAll === true && clearAll.removeTask === false && clearAll.prependRecord === false && off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
 
 function cap(list: string[] | undefined): string[] {
     return Array.isArray(list) ? list.slice(0, MAX_DETAIL) : [];
@@ -206,14 +277,49 @@ function sanitizeRuns(raw: unknown): LanSyncRunRecord[] {
 }
 
 async function loadRuns(plugin: Plugin): Promise<LanSyncRunRecord[]> {
-    if (cache && cachePlugin === plugin) return cache;
-    cachePlugin = plugin;
+    const begin = lanRunStoreLifecyclePlan(!!cache && cachePlugin === plugin, !!runsLoadPromise && runsLoadPlugin === plugin, true, "load-begin");
+    if (begin.useCache && cache) return cache;
+    if (begin.joinPending && runsLoadPromise) return runsLoadPromise;
+    if (!begin.proceed) return cache && cachePlugin === plugin ? cache : [];
+    const task = (async (): Promise<LanSyncRunRecord[]> => {
+        let loaded: LanSyncRunRecord[] = [];
+        try {
+            loaded = sanitizeRuns(await loadLocalStateJsonMigrated<LanSyncRunStore>(plugin, STORAGE_KEY));
+        } catch {
+            loaded = [];
+        }
+        if (cachePlugin !== null && cachePlugin !== plugin) return loaded;
+        cache = loaded;
+        cachePlugin = plugin;
+        return cache;
+    })();
+    runsLoadPromise = task;
+    runsLoadPlugin = plugin;
     try {
-        cache = sanitizeRuns(await loadLocalStateJsonMigrated<LanSyncRunStore>(plugin, STORAGE_KEY));
-    } catch {
-        cache = [];
+        return await task;
+    } finally {
+        if (lanRunStoreLifecyclePlan(!!cache, !!runsLoadPromise, runsLoadPromise === task, "load-finish").clearLoadOwner) {
+            runsLoadPromise = null;
+            runsLoadPlugin = null;
+        }
     }
-    return cache;
+}
+
+function queueLanRunMutation<T>(task: () => Promise<T>): Promise<T> {
+    const begin = lanRunStoreLifecyclePlan(false, false, true, "enqueue");
+    if (!begin.proceed) return Promise.reject(new Error("同步记录写队列不可用"));
+    const run = begin.waitPrevious ? runsMutationChain.then(task, task) : task();
+    runsMutationChain = run.then(
+        () => {
+            const done = lanRunStoreLifecyclePlan(false, false, true, "settle-ok");
+            if (!done.keepQueueAlive) throw new Error("同步记录写队列未续链");
+        },
+        () => {
+            const failed = lanRunStoreLifecyclePlan(false, false, true, "settle-error");
+            if (!failed.keepQueueAlive) throw new Error("同步记录写队列失败后未续链");
+        },
+    );
+    return run;
 }
 
 async function saveRuns(plugin: Plugin, runs: LanSyncRunRecord[]): Promise<void> {
@@ -322,9 +428,13 @@ export async function recordLanSyncRun(
             planItems: report?.plan?.length || 0,
         },
     };
-    const runs = await loadRuns(plugin);
-    runs.unshift(record);
-    await saveRuns(plugin, runs);
+    await queueLanRunMutation(async () => {
+        if (!lanRunStoreLifecyclePlan(false, false, true, "execute").execute) return;
+        const recordPlan = lanRunStoreLifecyclePlan(false, false, true, "record");
+        if (!recordPlan.prependRecord) return;
+        const runs = await loadRuns(plugin);
+        await saveRuns(plugin, [record, ...runs]);
+    });
     if (report && input.phase !== "error") {
         try {
             recordLanRecentChangesFromReport(plugin, task, report, {now: finishedAt});
@@ -411,9 +521,15 @@ export async function listLanSyncRuns(plugin: Plugin, taskId?: string): Promise<
 }
 
 export async function clearLanSyncRuns(plugin: Plugin, taskId?: string): Promise<void> {
-    const runs = await loadRuns(plugin);
-    const removed = taskId ? runs.filter(r => r.taskId === taskId) : runs.slice();
-    await saveRuns(plugin, taskId ? runs.filter(r => r.taskId !== taskId) : []);
+    let removed: LanSyncRunRecord[] = [];
+    await queueLanRunMutation(async () => {
+        if (!lanRunStoreLifecyclePlan(false, false, true, "execute").execute) return;
+        const mode = lanRunStoreLifecyclePlan(false, false, true, taskId ? "clear-task" : "clear-all");
+        const runs = await loadRuns(plugin);
+        removed = taskId ? runs.filter(r => r.taskId === taskId) : runs.slice();
+        const next = mode.removeTask ? runs.filter(r => r.taskId !== taskId) : mode.removeAll ? [] : runs.slice();
+        await saveRuns(plugin, next);
+    });
     for (const run of removed) {
         try {
             await removeLanHistoryDocLocal(run.id);

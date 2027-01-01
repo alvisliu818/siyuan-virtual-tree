@@ -405,7 +405,7 @@ import {configureLanSyncAudit, listLanSyncEvents, recordLanSyncEvent, configureL
 import {getNativeRequire} from "./utils/native-require";
 import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup, normalizeLanSyncBackupDirInput, resolveLanSyncBackupDir, writeLanSyncBackupFileToDir, readLatestLanSyncBackupFromDir, writeLanSyncBackupFileToDirAsync, readLatestLanSyncBackupFromDirAsync, lanSyncBackupAsync0694ForTest, getLanSystemPathsSnapshot, getLanSystemVersionSnapshot, formatLanSystemPathsDetail, formatLanSystemVersionDetail} from "./api/lan-sync-diagnostics";
 import {buildLanSyncPrometheusMetrics, formatLanPrometheusMetrics, lanSyncMetricsAsync0703ForTest} from "./api/lan-sync-metrics";
-import {recordLanSyncRun} from "./api/lan-diagnostics";
+import {recordLanSyncRun, lanRunStoreLifecycle1072ForTest} from "./api/lan-diagnostics";
 import {lanTempPeriodicCleanup0760ForTest} from "./api/lan-sync";
 import {lanSyncStignoreUnicodeEscape0785ForTest} from "./api/lan-sync";
 import {lanSyncDualStack0830ForTest} from "./api/lan-sync";
@@ -16395,6 +16395,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1071 已忽略对端删除标记写队列与同步增量合并门控。 */
     async lanIgnoredDeleteQueueLifecycle1071ForTestHook(): Promise<any> {
         const h = lanIgnoredDeleteQueueLifecycle1071ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1072 同步记录历史加载单飞与写队列门控。 */
+    async lanRunStoreLifecycle1072ForTestHook(): Promise<any> {
+        const h = lanRunStoreLifecycle1072ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
