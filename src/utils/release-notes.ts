@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1076",
+        title: "同步基线范围存储加载单飞与写队列门控",
+        body: [
+            "自审问题：同步基线存储与基线路由范围存储首次加载都没有单飞，多个同步任务/自动同步/面板查询并发时会各自读盘并各自回写缓存，后完成者覆盖先加载的缓存对象，导致先拿到旧对象的写入在下次 flush 时丢失；范围存储 saveBaselineScopes 直接拷贝缓存后异步整文件写回没有队列，并发范围保存或清理与同步保存会乱序落盘互相覆盖",
+            "实现：在 src/api/lan-sync.ts 新增 LanBaselineStorePhase、LanBaselineStorePlan、lanBaselineStoreLifecyclePlan 与 lanBaselineStoreLifecycle1076ForTest；loadBaseline 与 loadBaselineScopes 按加载单飞逻辑复用缓存、加入在途 Promise 或首次读盘，finally 仅在仍持有当前加载 Promise 所有权时清空引用；新增 baselineScopeWriteChain，saveBaselineScopes 排队等待前序写盘并轮到执行时才深拷当前范围缓存落盘，保存失败记录日志且队列续链并保持原函数不向调用方抛错",
+            "行为：基线/范围存储格式、基线 flush 定时器与写链、清空/重置基线、测试种子接口及同步流程保持原样；并发加载共享同一缓存对象，并发范围保存按入队顺序且以最后执行时看到的最新范围为准；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanBaselineStoreLifecycle1076ForTest 与对应 Hook（8 项：已有缓存复用、在途加载并发加入、无缓存读盘、加载 finally 所有权清空引用、范围保存入队等待前序且轮到时快照、成功续链、失败记录日志且续链不阻断、未知阶段全部拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1075",
         title: "协作房间存储保存链与修订确认门控",
         body: [

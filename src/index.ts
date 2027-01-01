@@ -410,6 +410,7 @@ import {lanTempPeriodicCleanup0760ForTest} from "./api/lan-sync";
 import {lanSyncStignoreUnicodeEscape0785ForTest} from "./api/lan-sync";
 import {lanSyncDualStack0830ForTest} from "./api/lan-sync";
 import {lanCollabVaultSaveLifecycle1075ForTest} from "./api/lan-sync";
+import {lanBaselineStoreLifecycle1076ForTest} from "./api/lan-sync";
 import {lanSyncBlockPulling0831ForTest} from "./api/lan-sync";
 import {lanSyncBlockPullingRename0832ForTest} from "./api/lan-sync";
 import {lanSyncDeferredLocalDelete0833ForTest} from "./api/lan-sync";
@@ -16420,6 +16421,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1075 协作服务端房间存储保存链与修订确认门控。 */
     async lanCollabVaultSaveLifecycle1075ForTestHook(): Promise<any> {
         const h = lanCollabVaultSaveLifecycle1075ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1076 同步基线与范围存储加载单飞及范围写队列门控。 */
+    async lanBaselineStoreLifecycle1076ForTestHook(): Promise<any> {
+        const h = lanBaselineStoreLifecycle1076ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

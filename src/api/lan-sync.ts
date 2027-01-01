@@ -24358,6 +24358,70 @@ const BASELINE_SCOPE_KEY = "lan-sync-baseline-scope.json";
 
 let baselineCache: BaselineStore | null = null;
 let baselineScopeCache: Record<string, {localRoot: string; remoteIdentity: string}> | null = null;
+let baselineLoadPromise: Promise<BaselineStore> | null = null;
+let baselineScopeLoadPromise: Promise<Record<string, {localRoot: string; remoteIdentity: string}>> | null = null;
+let baselineScopeWriteChain: Promise<void> = Promise.resolve();
+
+/**
+ * 0.6.1076：同步基线与基线路由范围存储的异步加载单飞及范围保存串行队列计划。基线/范围首次加载并发时
+ * 共享同一 Promise 并在 finally 校验所有权，避免各自读盘互相覆盖；范围保存按队列轮到时才深拷当前范围缓存落盘，
+ * 后排队写入不会携带较早快照覆盖较新范围；保存失败记录日志且队列继续存活，不阻断后续清理或保存。
+ */
+export type LanBaselineStorePhase = "load-begin" | "load-finish" | "enqueue" | "execute" | "settle-ok" | "settle-error";
+export interface LanBaselineStorePlan {
+    proceed: boolean;
+    useCache: boolean;
+    joinPending: boolean;
+    readDisk: boolean;
+    clearLoadOwner: boolean;
+    waitPrevious: boolean;
+    execute: boolean;
+    keepQueueAlive: boolean;
+    logError: boolean;
+    snapshotNow: boolean;
+}
+export function lanBaselineStoreLifecyclePlan(cached: boolean, loading: boolean, current: boolean, phase: LanBaselineStorePhase): LanBaselineStorePlan {
+    const off: LanBaselineStorePlan = {proceed: false, useCache: false, joinPending: false, readDisk: false, clearLoadOwner: false, waitPrevious: false, execute: false, keepQueueAlive: false, logError: false, snapshotNow: false};
+    const known: LanBaselineStorePhase[] = ["load-begin", "load-finish", "enqueue", "execute", "settle-ok", "settle-error"];
+    if (!known.includes(phase)) return off;
+    if (phase === "load-begin") {
+        if (cached === true) return {...off, useCache: true};
+        if (loading === true) return {...off, joinPending: true};
+        return {...off, proceed: true, readDisk: true};
+    }
+    if (phase === "load-finish") return current === true ? {...off, proceed: true, clearLoadOwner: true} : off;
+    if (phase === "enqueue") return {...off, proceed: true, waitPrevious: true};
+    if (phase === "execute") return {...off, proceed: true, execute: true, snapshotNow: true};
+    if (phase === "settle-ok") return {...off, proceed: true, keepQueueAlive: true};
+    return {...off, proceed: true, keepQueueAlive: true, logError: true};
+}
+
+/** 测试用：0.6.1076 同步基线与范围存储加载单飞及范围写队列门控（8 项）。 */
+export function lanBaselineStoreLifecycle1076ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanBaselineStoreLifecyclePlan;
+    const hit = p(true, false, true, "load-begin");
+    const join = p(false, true, true, "load-begin");
+    const fresh = p(false, false, true, "load-begin");
+    const finOwn = p(false, false, true, "load-finish");
+    const finOld = p(false, false, false, "load-finish");
+    const enq = p(false, false, true, "enqueue");
+    const ex = p(false, false, true, "execute");
+    const ok = p(false, false, true, "settle-ok");
+    const err = p(false, false, true, "settle-error");
+    const unk = p(false, false, true, "unknown" as LanBaselineStorePhase);
+    const off = (x: LanBaselineStorePlan): boolean => !x.proceed && !x.useCache && !x.joinPending && !x.readDisk && !x.clearLoadOwner && !x.waitPrevious && !x.execute && !x.keepQueueAlive && !x.logError && !x.snapshotNow;
+    const checks = [
+        {name: "同步基线或范围已有缓存时直接复用不读盘", pass: hit.useCache === true && hit.proceed === false && hit.readDisk === false && hit.joinPending === false},
+        {name: "首次加载在途时并发调用加入同一加载 Promise 不重复读盘", pass: join.joinPending === true && join.readDisk === false && join.proceed === false && join.useCache === false},
+        {name: "无缓存且无在途加载时允许读取基线或范围存储", pass: fresh.proceed === true && fresh.readDisk === true && fresh.useCache === false && fresh.joinPending === false},
+        {name: "加载 finally 仅仍持有当前加载 Promise 所有权时清空引用", pass: finOwn.proceed === true && finOwn.clearLoadOwner === true && off(finOld)},
+        {name: "范围保存入队等待前序写盘结束，轮到执行时才快照当前范围缓存", pass: enq.proceed === true && enq.waitPrevious === true && ex.proceed === true && ex.execute === true && ex.snapshotNow === true},
+        {name: "范围保存成功后队列继续存活", pass: ok.proceed === true && ok.keepQueueAlive === true && ok.logError === false},
+        {name: "范围保存失败记录日志且队列继续存活不阻断后续保存或清理", pass: err.proceed === true && err.keepQueueAlive === true && err.logError === true && err.execute === false},
+        {name: "未知生命周期阶段一律拒绝全部动作", pass: off(unk)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
 
 function normBaselineScope(value: string): string {
     return String(value || "").replace(/\\/g, "/").replace(/\/+$/, "");
@@ -24388,26 +24452,57 @@ function sameBaselineRemoteIdentity(a: string, b: string): boolean {
 }
 
 async function loadBaselineScopes(plugin: Plugin): Promise<Record<string, {localRoot: string; remoteIdentity: string}>> {
-    const cache = baselineScopeCache;
-    if (cache) return cache;
-    try {
-        const data = await loadLocalStateJsonMigrated<Record<string, {localRoot: string; remoteIdentity: string}>>(plugin, BASELINE_SCOPE_KEY);
-        const loaded = data && typeof data === "object" ? data : {};
+    const begin = lanBaselineStoreLifecyclePlan(!!baselineScopeCache, !!baselineScopeLoadPromise, true, "load-begin");
+    if (begin.useCache && baselineScopeCache) return baselineScopeCache;
+    if (begin.joinPending && baselineScopeLoadPromise) return baselineScopeLoadPromise;
+    if (!begin.proceed) return baselineScopeCache || {};
+    const task = (async () => {
+        let loaded: Record<string, {localRoot: string; remoteIdentity: string}> = {};
+        try {
+            const data = await loadLocalStateJsonMigrated<Record<string, {localRoot: string; remoteIdentity: string}>>(plugin, BASELINE_SCOPE_KEY);
+            loaded = data && typeof data === "object" ? data : {};
+        } catch {
+            loaded = {};
+        }
         baselineScopeCache = loaded;
         return loaded;
-    } catch {
-        const empty = {};
-        baselineScopeCache = empty;
-        return empty;
+    })();
+    baselineScopeLoadPromise = task;
+    try {
+        return await task;
+    } finally {
+        if (lanBaselineStoreLifecyclePlan(!!baselineScopeCache, !!baselineScopeLoadPromise, baselineScopeLoadPromise === task, "load-finish").clearLoadOwner) {
+            baselineScopeLoadPromise = null;
+        }
     }
 }
 
 async function saveBaselineScopes(plugin: Plugin): Promise<void> {
-    if (!baselineScopeCache) return;
+    const begin = lanBaselineStoreLifecyclePlan(false, false, true, "enqueue");
+    if (!begin.proceed || !begin.waitPrevious) return;
+    const task = async (): Promise<void> => {
+        const ex = lanBaselineStoreLifecyclePlan(false, false, true, "execute");
+        if (!ex.proceed || !ex.execute || !ex.snapshotNow) return;
+        if (!baselineScopeCache) return;
+        const snapshot = JSON.parse(JSON.stringify(baselineScopeCache));
+        await saveLocalStateJson(BASELINE_SCOPE_KEY, snapshot);
+    };
+    const run = baselineScopeWriteChain.then(task, task);
+    baselineScopeWriteChain = run.then(
+        () => {
+            const ok = lanBaselineStoreLifecyclePlan(false, false, true, "settle-ok");
+            if (!ok.keepQueueAlive) throw new Error("同步基线范围保存队列未续链");
+        },
+        (e) => {
+            const failed = lanBaselineStoreLifecyclePlan(false, false, true, "settle-error");
+            if (failed.logError) console.error("[siyuan-file-editor] 保存同步基线范围失败:", e);
+            if (!failed.keepQueueAlive || !failed.logError) throw e;
+        },
+    );
     try {
-        await saveLocalStateJson(BASELINE_SCOPE_KEY, JSON.parse(JSON.stringify(baselineScopeCache)));
-    } catch (e) {
-        console.error("[siyuan-file-editor] 保存同步基线范围失败:", e);
+        await run;
+    } catch {
+        /* 保存失败已由队列错误处理记录；保持原有 saveBaselineScopes 不向调用方抛错的行为 */
     }
 }
 
@@ -24842,14 +24937,29 @@ let baselineWriteChain: Promise<void> = Promise.resolve();
 let baselineFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
 async function loadBaseline(plugin: Plugin): Promise<BaselineStore> {
-    if (baselineCache) return baselineCache;
+    const begin = lanBaselineStoreLifecyclePlan(!!baselineCache, !!baselineLoadPromise, true, "load-begin");
+    if (begin.useCache && baselineCache) return baselineCache;
+    if (begin.joinPending && baselineLoadPromise) return baselineLoadPromise;
+    if (!begin.proceed) return baselineCache || {};
+    const task = (async (): Promise<BaselineStore> => {
+        let loaded: BaselineStore = {};
+        try {
+            const data = await loadLocalStateJsonMigrated<BaselineStore>(plugin, BASELINE_KEY);
+            loaded = data && typeof data === "object" ? data as BaselineStore : {};
+        } catch {
+            loaded = {};
+        }
+        baselineCache = loaded;
+        return loaded;
+    })();
+    baselineLoadPromise = task;
     try {
-        const data = await loadLocalStateJsonMigrated<BaselineStore>(plugin, BASELINE_KEY);
-        baselineCache = data && typeof data === "object" ? data as BaselineStore : {};
-    } catch {
-        baselineCache = {};
+        return await task;
+    } finally {
+        if (lanBaselineStoreLifecyclePlan(!!baselineCache, !!baselineLoadPromise, baselineLoadPromise === task, "load-finish").clearLoadOwner) {
+            baselineLoadPromise = null;
+        }
     }
-    return baselineCache;
 }
 
 /** 读取某任务的上次同步基线副本（供文件索引/单文件详情参考 Syncthing /rest/db/browse、/rest/db/file 使用，不触发写入）。 */
