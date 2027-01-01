@@ -777,6 +777,167 @@ export function lanIdentityMutationLifecycle1050ForTest(): {ok: boolean; checks:
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.1098：本机互传 HTTPS 证书身份配置持久化的单飞排空与最新配置写回计划。身份自动写入、修复写入与自定义证书应用/回滚/重置共用同一串行队列，避免未等待的旧快照保存晚到覆盖新配置。 */
+export type LanIdentityPersistPhase = "request" | "drain-next" | "after-write" | "write-error";
+export interface LanIdentityPersistPlan {
+    proceed: boolean;
+    startDrain: boolean;
+    markPending: boolean;
+    write: boolean;
+    snapshotLatest: boolean;
+    settleWaiters: boolean;
+    rejectWaiters: boolean;
+    continueDrain: boolean;
+    finishDrain: boolean;
+}
+export function lanIdentityPersistLifecyclePlan(running: boolean, requested: boolean, hasConfig: boolean, phase: LanIdentityPersistPhase): LanIdentityPersistPlan {
+    const off: LanIdentityPersistPlan = {
+        proceed: false, startDrain: false, markPending: false, write: false, snapshotLatest: false,
+        settleWaiters: false, rejectWaiters: false, continueDrain: false, finishDrain: false,
+    };
+    const known: LanIdentityPersistPhase[] = ["request", "drain-next", "after-write", "write-error"];
+    if (!known.includes(phase)) return off;
+    if (phase === "request") {
+        const busy = running === true;
+        return {...off, proceed: true, startDrain: !busy, markPending: busy};
+    }
+    if (phase === "drain-next") {
+        if (requested !== true) return {...off, proceed: true, finishDrain: true};
+        if (hasConfig !== true) return {...off, proceed: true, settleWaiters: true, finishDrain: true};
+        return {...off, proceed: true, write: true, snapshotLatest: true};
+    }
+    const more = requested === true;
+    if (phase === "after-write") {
+        return {...off, proceed: true, settleWaiters: true, continueDrain: more, finishDrain: !more};
+    }
+    return {...off, proceed: true, rejectWaiters: true, continueDrain: more, finishDrain: !more};
+}
+
+/** 测试用：0.6.1098 本机互传身份配置持久化请求合并、最新配置写回、成功/失败收尾与排空继续门控（8 项）。 */
+export function lanIdentityPersistLifecycle1098ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const reqIdle = lanIdentityPersistLifecyclePlan(false, true, true, "request");
+    const reqBusy = lanIdentityPersistLifecyclePlan(true, true, true, "request");
+    const drainWrite = lanIdentityPersistLifecyclePlan(true, true, true, "drain-next");
+    const drainIdle = lanIdentityPersistLifecyclePlan(true, false, false, "drain-next");
+    const drainNoConfig = lanIdentityPersistLifecyclePlan(true, true, false, "drain-next");
+    const okContinue = lanIdentityPersistLifecyclePlan(true, true, true, "after-write");
+    const okFinish = lanIdentityPersistLifecyclePlan(true, false, true, "after-write");
+    const errContinue = lanIdentityPersistLifecyclePlan(true, true, true, "write-error");
+    const errFinish = lanIdentityPersistLifecyclePlan(true, false, true, "write-error");
+    const unknown = lanIdentityPersistLifecyclePlan(true, true, true, "unknown" as LanIdentityPersistPhase);
+    const off = (p: LanIdentityPersistPlan): boolean => p.proceed === false && p.startDrain === false && p.markPending === false
+        && p.write === false && p.snapshotLatest === false && p.settleWaiters === false && p.rejectWaiters === false
+        && p.continueDrain === false && p.finishDrain === false;
+    const plain = (p: LanIdentityPersistPlan): boolean => p.write === false && p.snapshotLatest === false
+        && p.settleWaiters === false && p.rejectWaiters === false && p.continueDrain === false;
+    const checks = [
+        {name: "持久化请求空闲时立即启动串行写入", pass: reqIdle.proceed === true && reqIdle.startDrain === true && reqIdle.markPending === false && plain(reqIdle)},
+        {name: "写入进行中再次请求仅合并待写标记不并行启动第二次写入", pass: reqBusy.proceed === true && reqBusy.startDrain === false && reqBusy.markPending === true && plain(reqBusy)},
+        {name: "队列存在待写请求且配置可用时按最新配置快照发起写入", pass: drainWrite.proceed === true && drainWrite.write === true && drainWrite.snapshotLatest === true && drainWrite.finishDrain === false},
+        {name: "队列无待写请求时结束排空且不发起多余写入", pass: drainIdle.proceed === true && drainIdle.finishDrain === true && plain(drainIdle)},
+        {name: "待写请求缺少可用配置时结清等待者并结束排空不写入", pass: drainNoConfig.proceed === true && drainNoConfig.settleWaiters === true && drainNoConfig.finishDrain === true && drainNoConfig.write === false},
+        {name: "写入成功后结清当前等待者且期间有新请求时继续排空写入最新配置", pass: okContinue.proceed === true && okContinue.settleWaiters === true && okContinue.rejectWaiters === false && okContinue.continueDrain === true && okContinue.finishDrain === false},
+        {name: "写入成功后无新请求时结清等待者并结束排空", pass: okFinish.proceed === true && okFinish.settleWaiters === true && okFinish.rejectWaiters === false && okFinish.continueDrain === false && okFinish.finishDrain === true},
+        {name: "写入失败时拒绝当前等待者且按是否有新请求决定继续或结束排空并拒绝未知阶段", pass: errContinue.rejectWaiters === true && errContinue.settleWaiters === false && errContinue.continueDrain === true && errContinue.finishDrain === false && errFinish.rejectWaiters === true && errFinish.continueDrain === false && errFinish.finishDrain === true && off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass), checks};
+}
+
+interface LocalSendIdentityPersistWaiter {
+    resolve: () => void;
+    reject: (err: any) => void;
+}
+interface LocalSendIdentityPersistState {
+    running: boolean;
+    requested: boolean;
+    plugin: any;
+    fallbackConfig: any;
+    waiters: LocalSendIdentityPersistWaiter[];
+}
+const localSendIdentityPersistFallbackState: LocalSendIdentityPersistState = {running: false, requested: false, plugin: null, fallbackConfig: null, waiters: []};
+function sharedLocalSendIdentityPersistState(): LocalSendIdentityPersistState {
+    try {
+        const w = window as any;
+        const cur = w.__syfeLocalSendIdentityPersistState;
+        if (!cur || typeof cur !== "object" || !Array.isArray(cur.waiters)) {
+            w.__syfeLocalSendIdentityPersistState = {running: false, requested: false, plugin: null, fallbackConfig: null, waiters: []};
+        }
+        return w.__syfeLocalSendIdentityPersistState as LocalSendIdentityPersistState;
+    } catch {
+        return localSendIdentityPersistFallbackState;
+    }
+}
+
+async function drainLocalSendIdentityPersist(state: LocalSendIdentityPersistState): Promise<void> {
+    while (true) {
+        const liveCfg = state.plugin && state.plugin.config && typeof state.plugin.config === "object" ? state.plugin.config : state.fallbackConfig;
+        const next = lanIdentityPersistLifecyclePlan(state.running === true, state.requested === true, !!(liveCfg && typeof liveCfg === "object"), "drain-next");
+        if (!next.proceed) {
+            state.running = false;
+            return;
+        }
+        if (!next.write) {
+            if (next.settleWaiters) {
+                for (const w of state.waiters.splice(0)) {
+                    try { w.resolve(); } catch { /* 忽略 */ }
+                }
+            }
+            if (next.finishDrain) {
+                state.running = false;
+                return;
+            }
+            state.running = false;
+            return;
+        }
+        state.requested = false;
+        const pl = state.plugin;
+        const waiters = state.waiters.splice(0);
+        let err: any = null;
+        try {
+            const {saveConfig} = await import("../utils/config");
+            // 真正写入前重新读取当前插件配置，避免等待动态导入或前一轮写盘期间用户改了其他设置时写回旧快照。
+            const latestCfg = pl && pl.config && typeof pl.config === "object" ? pl.config : state.fallbackConfig;
+            if (latestCfg && typeof latestCfg === "object") await saveConfig(pl, latestCfg);
+        } catch (e) {
+            err = e;
+        }
+        const after = lanIdentityPersistLifecyclePlan(state.running === true, (state.requested as boolean) === true, true, err ? "write-error" : "after-write");
+        if (after.rejectWaiters && err) {
+            for (const w of waiters) {
+                try { w.reject(err); } catch { /* 忽略 */ }
+            }
+        } else if (after.settleWaiters) {
+            for (const w of waiters) {
+                try { w.resolve(); } catch { /* 忽略 */ }
+            }
+        }
+        if (after.continueDrain) continue;
+        state.running = false;
+        return;
+    }
+}
+
+/** 把本机互传身份配置写入挂到单飞串行队列：并发请求合并为一次最新配置写盘，等待者按当前批次成功/失败结清。 */
+export function persistLocalSendIdentityConfigAsync(plugin: any, fallbackConfig?: any): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+        const state = sharedLocalSendIdentityPersistState();
+        state.plugin = plugin;
+        state.fallbackConfig = fallbackConfig;
+        state.requested = true;
+        state.waiters.push({resolve, reject});
+        const req = lanIdentityPersistLifecyclePlan(state.running === true, true, true, "request");
+        if (req.markPending) return;
+        if (req.startDrain) {
+            state.running = true;
+            void drainLocalSendIdentityPersist(state);
+        }
+    });
+}
+
+function scheduleLocalSendIdentityConfigPersist(plugin: any, cfg: any): void {
+    void persistLocalSendIdentityConfigAsync(plugin, cfg).catch(() => undefined);
+}
+
 export async function applyCustomLocalSendIdentity(
     plugin: any,
     certRaw: string | Uint8Array | ArrayBuffer,
@@ -813,8 +974,7 @@ export async function applyCustomLocalSendIdentity(
     lsIdentityCustomError = "";
     if (opts?.persist !== false) {
         try {
-            const {saveConfig} = await import("../utils/config");
-            await saveConfig(pl, cfg);
+            await persistLocalSendIdentityConfigAsync(pl, cfg);
         } catch (e) {
             const failPlan = mutationPlan("save-error");
             if (failPlan.restorePrevious) {
@@ -896,8 +1056,7 @@ export async function rollbackLocalSendIdentityApply(
     lsIdentityCustomError = snap.err;
     if (opts?.persist !== false) {
         try {
-            const {saveConfig} = await import("../utils/config");
-            await saveConfig(pl, cfg);
+            await persistLocalSendIdentityConfigAsync(pl, cfg);
         } catch (e) {
             return {ok: false, error: `恢复配置失败：${String((e as Error)?.message || e).slice(0, 180)}`};
         }
@@ -948,9 +1107,12 @@ function resolveExistingLocalSendIdentity(pl: any): LocalSendIdentity | null {
         const customKey = String(cfg[LS_CUSTOM_KEY_KEY] || "").trim();
         if (customCert && customKey) {
             if (lsIdentityCache && lsIdentityCache.custom && lsIdentityCache.certPem === customCert && lsIdentityCache.keyPem === customKey) {
+                let fpChanged = false;
                 if (String(cfg[LS_TLS_FP_KEY] || "").toUpperCase() !== lsIdentityCache.fingerprint) {
                     cfg[LS_TLS_FP_KEY] = lsIdentityCache.fingerprint;
+                    fpChanged = true;
                 }
+                if (fpChanged) scheduleLocalSendIdentityConfigPersist(pl, cfg);
                 return lsIdentityCache;
             }
             const checked = validateCustomLocalSendIdentity(customCert, customKey);
@@ -963,7 +1125,7 @@ function resolveExistingLocalSendIdentity(pl: any): LocalSendIdentity | null {
                 cfg[LS_TLS_FP_KEY] = checked.fingerprint;
                 cfg[LS_CUSTOM_FP_KEY] = checked.fingerprint;
                 if (changed) {
-                    void import("../utils/config").then(({saveConfig}) => saveConfig(pl, cfg)).catch(() => undefined);
+                    scheduleLocalSendIdentityConfigPersist(pl, cfg);
                 }
                 return lsIdentityCache;
             }
@@ -994,7 +1156,7 @@ function resolveExistingLocalSendIdentity(pl: any): LocalSendIdentity | null {
                     lsIdentityCache = {certPem, keyPem, fingerprint: parsedFp, custom: false};
                     if (parsedFp !== fp) {
                         cfg[LS_TLS_FP_KEY] = parsedFp;
-                        void import("../utils/config").then(({saveConfig}) => saveConfig(pl, cfg)).catch(() => undefined);
+                        scheduleLocalSendIdentityConfigPersist(pl, cfg);
                     }
                     return lsIdentityCache;
                 }
@@ -1019,7 +1181,7 @@ function commitLocalSendIdentity(pl: any, identity: LocalSendIdentity): LocalSen
         cfg[LS_TLS_KEY_KEY] = identity.keyPem;
         cfg[LS_TLS_FP_KEY] = identity.fingerprint;
         if (changed) {
-            void import("../utils/config").then(({saveConfig}) => saveConfig(pl, cfg)).catch(() => undefined);
+            scheduleLocalSendIdentityConfigPersist(pl, cfg);
         }
     }
     return identity;
@@ -1721,8 +1883,7 @@ export async function resetLocalSendIdentity(plugin?: any): Promise<{ok: boolean
             cfg[LS_CUSTOM_CERT_KEY] = "";
             cfg[LS_CUSTOM_KEY_KEY] = "";
             cfg[LS_CUSTOM_FP_KEY] = "";
-            const {saveConfig} = await import("../utils/config");
-            await saveConfig(pl, cfg);
+            await persistLocalSendIdentityConfigAsync(pl, cfg);
         }
         if (!mutationPlan("after-save-ok").finish) {
             return {ok: false, error: "证书身份操作已被新的操作取代，请重试"};

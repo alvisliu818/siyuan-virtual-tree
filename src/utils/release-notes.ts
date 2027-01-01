@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1098",
+        title: "本机互传身份配置持久化串行与最新配置写回门控",
+        body: [
+            "自审问题：本机互传 HTTPS 身份缓存修复、自动证书提交与自定义证书应用/回滚/重置各自通过动态导入调用保存配置，其中自动路径未等待且各自并发写盘；动态导入等待或旧写盘尚未返回期间用户修改其他设置，晚到的旧配置快照可能覆盖新设置，且缓存命中路径修复 TLS 指纹后只改内存未持久化",
+            "实现：在 src/api/lan-sync-discovery.ts 新增 LanIdentityPersistPhase、LanIdentityPersistPlan、lanIdentityPersistLifecyclePlan 与 lanIdentityPersistLifecycle1098ForTest；新增跨 bundle 共享的单飞串行持久化队列 persistLocalSendIdentityConfigAsync，所有身份配置保存统一入队并在真正写入前重读当前插件最新配置，写入期间新到请求仅标记待写，成功后结清当前等待者并按需继续排空写最新配置，失败时拒绝当前等待者并按需继续或结束，缺少可用配置时结清等待者不写盘；缓存命中修复 TLS 指纹时同样触发持久化",
+            "行为：当前代身份自动生成、配置修复、自定义证书应用、回滚与重置的配置文件内容与最终一致性保持不变；并发身份保存合并为按序写盘，不再出现旧快照晚到覆盖用户刚改的设置，写入返回后磁盘配置与本机内存身份一致；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanIdentityPersistLifecycle1098ForTest 与对应 Hook（8 项：空闲请求启动串行写入、写入中请求仅合并待写标记、有配置待写时按最新配置写盘、无待写时结束排空、缺配置结清等待者不写盘、成功且有新请求继续排空、成功且无新请求结束、失败拒绝等待者并按新请求决定继续或结束且未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1097",
         title: "临时收发回拨探测定时器与请求生命周期门控",
         body: [
