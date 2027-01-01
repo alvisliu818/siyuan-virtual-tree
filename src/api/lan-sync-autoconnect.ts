@@ -231,6 +231,58 @@ export function lanAutoConnectRetry1049ForTest(): {ok: boolean; checks: Array<{n
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.1094：自动连接周期检查异步轮次的代际计划。tick 在读取网络快照、调用 ensureServer 的探测/启动以及 await 返回后的移动端隧道重连/候选扫描前都必须确认插件引用、启用状态与生命周期代次仍属于本轮；停止/重启后旧轮不得写快照、探测启动服务端或拉起移动端隧道与扫描。 */
+export type LanAutoConnectTickPhase = "begin" | "network" | "server" | "after-server" | "mobile-agent";
+export interface LanAutoConnectTickPlan {
+    proceed: boolean;
+    updateNetwork: boolean;
+    ensureServer: boolean;
+    runMobileAgent: boolean;
+}
+export function lanAutoConnectTickPlan(alive: boolean, current: boolean, phase: LanAutoConnectTickPhase): LanAutoConnectTickPlan {
+    const off: LanAutoConnectTickPlan = {proceed: false, updateNetwork: false, ensureServer: false, runMobileAgent: false};
+    const known: LanAutoConnectTickPhase[] = ["begin", "network", "server", "after-server", "mobile-agent"];
+    if (!known.includes(phase)) return off;
+    if (alive !== true || current !== true) return off;
+    if (phase === "network") return {proceed: true, updateNetwork: true, ensureServer: false, runMobileAgent: false};
+    if (phase === "server") return {proceed: true, updateNetwork: false, ensureServer: true, runMobileAgent: false};
+    if (phase === "mobile-agent") return {proceed: true, updateNetwork: false, ensureServer: false, runMobileAgent: true};
+    return {proceed: true, updateNetwork: false, ensureServer: false, runMobileAgent: false};
+}
+
+/** 测试用：0.6.1094 自动连接周期检查异步返回后的代际门控与移动端隧道/扫描收尾（8 项）。 */
+export function lanAutoConnectTick1094ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const beginLive = lanAutoConnectTickPlan(true, true, "begin");
+    const beginDead = lanAutoConnectTickPlan(false, true, "begin");
+    const beginStale = lanAutoConnectTickPlan(true, false, "begin");
+    const netLive = lanAutoConnectTickPlan(true, true, "network");
+    const netDead = lanAutoConnectTickPlan(false, true, "network");
+    const netStale = lanAutoConnectTickPlan(true, false, "network");
+    const srvLive = lanAutoConnectTickPlan(true, true, "server");
+    const srvDead = lanAutoConnectTickPlan(false, true, "server");
+    const srvStale = lanAutoConnectTickPlan(true, false, "server");
+    const afterLive = lanAutoConnectTickPlan(true, true, "after-server");
+    const afterDead = lanAutoConnectTickPlan(false, true, "after-server");
+    const afterStale = lanAutoConnectTickPlan(true, false, "after-server");
+    const mobLive = lanAutoConnectTickPlan(true, true, "mobile-agent");
+    const mobDead = lanAutoConnectTickPlan(false, true, "mobile-agent");
+    const mobStale = lanAutoConnectTickPlan(true, false, "mobile-agent");
+    const unknownLive = lanAutoConnectTickPlan(true, true, "unknown" as LanAutoConnectTickPhase);
+    const unknownDead = lanAutoConnectTickPlan(false, true, "unknown" as LanAutoConnectTickPhase);
+    const off = (p: LanAutoConnectTickPlan): boolean => p.proceed === false && p.updateNetwork === false && p.ensureServer === false && p.runMobileAgent === false;
+    const checks = [
+        {name: "自动连接当前存活代入口检查允许继续", pass: beginLive.proceed === true && beginLive.updateNetwork === false && beginLive.ensureServer === false && beginLive.runMobileAgent === false},
+        {name: "自动连接插件引用或启用状态失效入口检查拒绝", pass: off(beginDead) && off(beginStale)},
+        {name: "自动连接当前存活代网络阶段允许更新网络快照且不触发服务端", pass: netLive.proceed === true && netLive.updateNetwork === true && netLive.ensureServer === false && netLive.runMobileAgent === false},
+        {name: "自动连接停止或重启后旧代网络阶段不更新快照", pass: off(netDead) && off(netStale)},
+        {name: "自动连接当前存活代服务端阶段允许探测与启动局域网服务", pass: srvLive.proceed === true && srvLive.ensureServer === true && srvLive.updateNetwork === false && srvLive.runMobileAgent === false},
+        {name: "自动连接服务端返回后仅当前存活代允许继续后续链路", pass: afterLive.proceed === true && afterLive.ensureServer === false && afterLive.updateNetwork === false && afterLive.runMobileAgent === false && off(afterDead) && off(afterStale) && off(srvDead) && off(srvStale)},
+        {name: "自动连接移动端隧道重连与候选扫描仅当前存活代允许", pass: mobLive.proceed === true && mobLive.runMobileAgent === true && mobLive.ensureServer === false && mobLive.updateNetwork === false && off(mobDead) && off(mobStale)},
+        {name: "自动连接周期检查未知阶段无论代次是否存活一律拒绝", pass: off(unknownLive) && off(unknownDead)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
 /** 测试/诊断:模拟本机网卡 IPv4 列表;传 null 恢复真实网卡。 */
 export function setLanSyncAutoConnectNetworkForTest(ips: string[] | null): void {
     testNetworkOverride = ips ? ips.map(ip => String(ip || "").trim()).filter(Boolean) : null;
@@ -575,10 +627,20 @@ async function tick(plugin: PluginWithConfig): Promise<void> {
         stopLanSyncAutoConnect();
         return;
     }
+    const epoch = lifecycleEpoch;
+    const tickPlan = (phase: LanAutoConnectTickPhase): LanAutoConnectTickPlan =>
+        lanAutoConnectTickPlan(
+            pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin),
+            lifecycleEpoch === epoch,
+            phase,
+        );
+    if (!tickPlan("begin").proceed) return;
     if (!isMobileFrontend()) {
+        const netPlan = tickPlan("network");
+        if (!netPlan.proceed) return;
         const network = readNetwork();
         const sig = signatureOf(network);
-        state.network = network;
+        if (netPlan.updateNetwork) state.network = network;
         if (sig !== lastSignature) {
             const previous = lastSignature;
             lastSignature = sig;
@@ -591,9 +653,14 @@ async function tick(plugin: PluginWithConfig): Promise<void> {
     }
     const now = Date.now();
     if (now - lastPeriodicCheckAt >= 10000) {
+        const serverPlan = tickPlan("server");
+        if (!serverPlan.proceed || !serverPlan.ensureServer) return;
         lastPeriodicCheckAt = now;
-        await ensureServer(plugin);
+        await ensureServer(plugin, {}, () => tickPlan("after-server").proceed);
+        if (!tickPlan("after-server").proceed) return;
         if (isMobileFrontend()) {
+            const mobilePlan = tickPlan("mobile-agent");
+            if (!mobilePlan.proceed || !mobilePlan.runMobileAgent) return;
             const store = parseLanLinks(plugin.config?.lanLinks);
             const agentCfg = effectiveAgentConfig(plugin.config, store);
             const wantAgent = !!localAgentLink(store) || agentCfg.enabled;

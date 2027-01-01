@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1094",
+        title: "自动连接周期检查异步代际与移动端隧道门控",
+        body: [
+            "自审问题：自动连接周期定时器 tick 在调用 ensureServer 等待服务端探测或启动后没有重新确认插件引用、自动连接启用状态与生命周期代次；停止自动连接或停止后同一插件对象重新启动时，旧 tick 的 await 返回仍会继续执行移动端隧道分支，可能调用 startLanSyncAgent 与 kickLanSyncAgentAutoSwitch 并写入 lastAgentReconnectAt 覆盖新代重连节流时间戳；同时 tick 调用 ensureServer 未传存活守卫，探测失败恢复、服务端启动及状态错误日志只依赖任务令牌而未在调用链入口限制在本轮，旧轮读取网络快照与判断服务端到期也缺少代次门控",
+            "实现：在 src/api/lan-sync-autoconnect.ts 新增 LanAutoConnectTickPhase、LanAutoConnectTickPlan、lanAutoConnectTickPlan 与 lanAutoConnectTick1094ForTest；tick 入口在插件引用与启用检查后捕获当前 lifecycleEpoch 并构造本轮计划门控，读取网络阶段按计划更新快照，服务端阶段按计划进入 ensureServer 并把 after-server 存活判断作为 guard 传入，await 返回后重新按 after-server 计划确认插件引用、启用状态与代次，移动端隧道重连与候选扫描仅在 mobile-agent 计划允许时执行；停止或重启递增 lifecycleEpoch 后旧 tick 在任一阶段均被拒绝且不写 lastPeriodicCheckAt、快照或重连时间戳",
+            "行为：当前代自动连接周期检查仍每 10 秒探测/启动局域网服务，网络变化触发自动连接、移动端每 12 秒隧道重连与候选扫描、非移动端只做服务端检查、停止与重启清理所有定时器的既有行为保持不变；停止或重启后旧周期的网络阶段、服务端探测启动、移动端隧道重连及候选扫描均不再继续；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanAutoConnectTick1094ForTest 与对应 Hook（8 项：当前存活代入口允许、插件引用或启用失效入口拒绝、当前代网络阶段允许更新快照、旧代网络阶段拒绝、当前代服务端阶段允许探测启动、服务端返回后仅当前代继续后续链路、移动端隧道与扫描仅当前代允许、未知阶段一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1093",
         title: "互传协议组播监听绑定代际与自动重启门控",
         body: [
