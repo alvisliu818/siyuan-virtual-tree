@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1103",
+        title: "基线路由范围存储跨 bundle 队列与所有权门控",
+        body: [
+            "自审问题：基线路由范围存储（记录任务对应的本机根与远端身份）的缓存、加载单飞与写队列仍局限在单个 bundle 内，没有与 0.6.1101 基线主存储一致的所有权和共享队列；插件热更新后旧 bundle 排队中的范围保存仍会执行并覆盖新范围，旧写入尚未完成时新 bundle 读取也可能拿到旧文件，随后导致任务根或远端身份不匹配而误重置基线",
+            "实现：在 src/api/lan-sync.ts 新增 LanBaselineScopePersistPhase、LanBaselineScopePersistPlan、lanBaselineScopePersistLifecyclePlan 与 lanBaselineScopePersistLifecycle1103ForTest；把范围写队列与所属 bundle 所有权令牌提升到全局共享状态 __syfeLanBaselineScopePersistState，新 bundle 求值时立即接管所有权；范围加载前先等待共享写队列排空再读盘，仅当前所有者可把保存请求排入共享队列；写任务轮到执行时再次校验所有权，通过后才深拷当前范围缓存落盘，旧 bundle 已排队任务直接跳过；成功与失败均保持共享队列存活，失败记录日志",
+            "行为：同一 bundle 内范围保存仍串行并携带执行时最新范围缓存，保存失败不阻断后续清理或保存；热更新后旧 bundle 尚未执行的范围写入不会覆盖新范围，已开始的写入完成后新 bundle 才读取磁盘，避免任务根/远端身份记录倒退；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanBaselineScopePersistLifecycle1103ForTest 与对应 Hook（8 项：加载等待共享写队列后读盘、当前所有者保存排队、旧 bundle 保存不入队、所有者执行时快照当前范围缓存、旧 bundle 排队任务执行跳过、成功保持队列、失败记录日志保持队列、未知阶段全拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1102",
         title: "对端扫描进度轮询单飞与迟到响应门控",
         body: [

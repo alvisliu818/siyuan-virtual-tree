@@ -24819,7 +24819,33 @@ let baselineCache: BaselineStore | null = null;
 let baselineScopeCache: Record<string, {localRoot: string; remoteIdentity: string}> | null = null;
 let baselineLoadPromise: Promise<BaselineStore> | null = null;
 let baselineScopeLoadPromise: Promise<Record<string, {localRoot: string; remoteIdentity: string}>> | null = null;
-let baselineScopeWriteChain: Promise<void> = Promise.resolve();
+
+interface LanBaselineScopePersistState {
+    ownerToken: object | null;
+    writeChain: Promise<void>;
+}
+function createLanBaselineScopePersistState(): LanBaselineScopePersistState {
+    return {ownerToken: null, writeChain: Promise.resolve()};
+}
+const baselineScopePersistFallback = createLanBaselineScopePersistState();
+function sharedBaselineScopePersistState(): LanBaselineScopePersistState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanBaselineScopePersistState;
+        if (existing && typeof existing === "object" && existing.writeChain && typeof existing.writeChain.then === "function") {
+            return existing as LanBaselineScopePersistState;
+        }
+        const created = createLanBaselineScopePersistState();
+        g.__syfeLanBaselineScopePersistState = created;
+        return created;
+    } catch {
+        return baselineScopePersistFallback;
+    }
+}
+const baselineScopePersistState = sharedBaselineScopePersistState();
+// 与基线主存储一致：新 bundle 求值即接管范围存储所有权，旧 bundle 排队中的范围写入因失去所有权直接跳过。
+const baselineScopePersistOwnerToken = {};
+baselineScopePersistState.ownerToken = baselineScopePersistOwnerToken;
 
 /**
  * 0.6.1076：同步基线与基线路由范围存储的异步加载单飞及范围保存串行队列计划。基线/范围首次加载并发时
@@ -24882,6 +24908,70 @@ export function lanBaselineStoreLifecycle1076ForTest(): {ok: boolean; checks: Ar
     return {ok: checks.every(c => c.pass === true), checks};
 }
 
+/**
+ * 0.6.1103：基线路由范围存储跨 bundle 持久化生命周期计划。加载前等待共享范围写队列排空再读盘；
+ * 仅当前 bundle 所有者可把范围保存排入共享队列；任务轮到执行时再次校验所有权，通过后才深拷当前范围缓存写盘，
+ * 旧 bundle 排队任务因失去所有权直接跳过不覆盖新范围；成功与失败均保持共享队列存活，失败记录日志。
+ */
+export type LanBaselineScopePersistPhase = "load" | "enqueue" | "execute" | "settle-ok" | "settle-error";
+export interface LanBaselineScopePersistPlan {
+    proceed: boolean;
+    waitPrevious: boolean;
+    readDisk: boolean;
+    execute: boolean;
+    snapshotNow: boolean;
+    keepQueueAlive: boolean;
+    logError: boolean;
+}
+export function lanBaselineScopePersistLifecyclePlan(
+    ownerCurrent: boolean,
+    phase: LanBaselineScopePersistPhase,
+): LanBaselineScopePersistPlan {
+    const off: LanBaselineScopePersistPlan = {
+        proceed: false, waitPrevious: false, readDisk: false, execute: false, snapshotNow: false,
+        keepQueueAlive: false, logError: false,
+    };
+    const known: LanBaselineScopePersistPhase[] = ["load", "enqueue", "execute", "settle-ok", "settle-error"];
+    if (!known.includes(phase)) return off;
+    if (phase === "load") return {...off, proceed: true, waitPrevious: true, readDisk: true};
+    if (phase === "enqueue") {
+        if (ownerCurrent !== true) return off;
+        return {...off, proceed: true, waitPrevious: true};
+    }
+    if (phase === "execute") {
+        if (ownerCurrent !== true) return off;
+        return {...off, proceed: true, execute: true, snapshotNow: true};
+    }
+    if (phase === "settle-ok") return {...off, proceed: true, keepQueueAlive: true};
+    return {...off, proceed: true, keepQueueAlive: true, logError: true};
+}
+
+/** 测试用：0.6.1103 基线路由范围存储加载等待、跨 bundle 所有权与共享写队列门控（8 项）。 */
+export function lanBaselineScopePersistLifecycle1103ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanBaselineScopePersistLifecyclePlan;
+    const load = p(true, "load");
+    const loadOld = p(false, "load");
+    const enqOwn = p(true, "enqueue");
+    const enqOld = p(false, "enqueue");
+    const exOwn = p(true, "execute");
+    const exOld = p(false, "execute");
+    const ok = p(true, "settle-ok");
+    const err = p(true, "settle-error");
+    const unk = p(true, "unknown" as LanBaselineScopePersistPhase);
+    const off = (x: LanBaselineScopePersistPlan): boolean => !x.proceed && !x.waitPrevious && !x.readDisk && !x.execute && !x.snapshotNow && !x.keepQueueAlive && !x.logError;
+    const checks = [
+        {name: "范围加载前总是等待共享写队列排空再读取磁盘", pass: load.proceed === true && load.waitPrevious === true && load.readDisk === true && load.execute === false && loadOld.proceed === true && loadOld.waitPrevious === true && loadOld.readDisk === true},
+        {name: "当前所有者保存范围时排入共享写队列并等待前序写盘结束", pass: enqOwn.proceed === true && enqOwn.waitPrevious === true && enqOwn.execute === false && enqOwn.readDisk === false},
+        {name: "失去所有权的旧 bundle 保存范围请求不排入共享队列", pass: off(enqOld)},
+        {name: "写任务轮到执行且仍为所有者时才深拷当前范围缓存写盘", pass: exOwn.proceed === true && exOwn.execute === true && exOwn.snapshotNow === true && exOwn.waitPrevious === false},
+        {name: "旧 bundle 已排队的范围写任务失去所有权后执行阶段直接跳过", pass: off(exOld)},
+        {name: "范围保存成功后共享写队列继续存活", pass: ok.proceed === true && ok.keepQueueAlive === true && ok.logError === false && ok.execute === false},
+        {name: "范围保存失败记录日志且共享写队列继续存活不阻断后续保存或清理", pass: err.proceed === true && err.keepQueueAlive === true && err.logError === true && err.execute === false},
+        {name: "未知生命周期阶段一律拒绝全部动作", pass: off(unk)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
 function normBaselineScope(value: string): string {
     return String(value || "").replace(/\\/g, "/").replace(/\/+$/, "");
 }
@@ -24916,6 +25006,13 @@ async function loadBaselineScopes(plugin: Plugin): Promise<Record<string, {local
     if (begin.joinPending && baselineScopeLoadPromise) return baselineScopeLoadPromise;
     if (!begin.proceed) return baselineScopeCache || {};
     const task = (async () => {
+        const loadPlan = lanBaselineScopePersistLifecyclePlan(
+            baselineScopePersistState.ownerToken === baselineScopePersistOwnerToken,
+            "load",
+        );
+        if (!loadPlan.proceed || !loadPlan.waitPrevious || !loadPlan.readDisk) return {};
+        // 先等共享范围写队列排空：前一个 bundle 已开始的写盘完成后才读盘，旧 bundle 尚未执行的排队任务会因失去所有权跳过。
+        try { await baselineScopePersistState.writeChain; } catch { /* 队列内部已记录并吸收错误 */ }
         let loaded: Record<string, {localRoot: string; remoteIdentity: string}> = {};
         try {
             const data = await loadLocalStateJsonMigrated<Record<string, {localRoot: string; remoteIdentity: string}>>(plugin, BASELINE_SCOPE_KEY);
@@ -24937,23 +25034,24 @@ async function loadBaselineScopes(plugin: Plugin): Promise<Record<string, {local
 }
 
 async function saveBaselineScopes(plugin: Plugin): Promise<void> {
-    const begin = lanBaselineStoreLifecyclePlan(false, false, true, "enqueue");
+    const state = baselineScopePersistState;
+    const begin = lanBaselineScopePersistLifecyclePlan(state.ownerToken === baselineScopePersistOwnerToken, "enqueue");
     if (!begin.proceed || !begin.waitPrevious) return;
     const task = async (): Promise<void> => {
-        const ex = lanBaselineStoreLifecyclePlan(false, false, true, "execute");
+        const ex = lanBaselineScopePersistLifecyclePlan(state.ownerToken === baselineScopePersistOwnerToken, "execute");
         if (!ex.proceed || !ex.execute || !ex.snapshotNow) return;
         if (!baselineScopeCache) return;
         const snapshot = JSON.parse(JSON.stringify(baselineScopeCache));
         await saveLocalStateJson(BASELINE_SCOPE_KEY, snapshot);
     };
-    const run = baselineScopeWriteChain.then(task, task);
-    baselineScopeWriteChain = run.then(
+    const run = state.writeChain.then(task, task);
+    state.writeChain = run.then(
         () => {
-            const ok = lanBaselineStoreLifecyclePlan(false, false, true, "settle-ok");
+            const ok = lanBaselineScopePersistLifecyclePlan(true, "settle-ok");
             if (!ok.keepQueueAlive) throw new Error("同步基线范围保存队列未续链");
         },
         (e) => {
-            const failed = lanBaselineStoreLifecyclePlan(false, false, true, "settle-error");
+            const failed = lanBaselineScopePersistLifecyclePlan(true, "settle-error");
             if (failed.logError) console.error("[siyuan-file-editor] 保存同步基线范围失败:", e);
             if (!failed.keepQueueAlive || !failed.logError) throw e;
         },
@@ -24961,7 +25059,7 @@ async function saveBaselineScopes(plugin: Plugin): Promise<void> {
     try {
         await run;
     } catch {
-        /* 保存失败已由队列错误处理记录；保持原有 saveBaselineScopes 不向调用方抛错的行为 */
+        /* 保存失败已由共享队列错误处理记录；保持原有 saveBaselineScopes 不向调用方抛错的行为 */
     }
 }
 
