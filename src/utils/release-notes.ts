@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1093",
+        title: "互传协议组播监听绑定代际与自动重启门控",
+        body: [
+            "自审问题：互传协议 IPv4/IPv6 组播监听 startLocalSendListener 与 startLocalSendV6Listener 通过异步绑定回调登记套接字、置就绪、加入组播并发送公告，但回调没有绑定代次或套接字所有权判断；监听尚未绑定完成时停止、重启发现或快速切换开关，旧 onSocket/onBound/onError 迟到后仍会写回 localSendSocket/localSendSocket6、置 localSendReady/localSendV6Ready、重复加入组播并触发公告，旧错误也会覆盖新一次启动状态；监听关闭后的自动重启定时器匿名回调捕获旧 dgram 且没有族代次归属校验，停止或手动重启后定时器仍可能启动过期监听",
+            "实现：在 src/api/lan-sync-discovery.ts 新增 LanLocalSendBindPhase、LanLocalSendBindPlan、lanLocalSendBindLifecyclePlan 与 lanLocalSendBindLifecycle1093ForTest；为 IPv4/IPv6 分别新增 localSendV4BindEpoch 与 localSendV6BindEpoch，每次发起绑定前递增并捕获当次 epoch，stopLocalSendListener 同时递增两族代次且启动同步异常路径也递增对应代次；旧代 onSocket/onBound/onError 只关闭迟到或降级产生的遗留套接字，不写全局套接字、不更新就绪或组播加入数、不加入组播、不广播公告、不记录错误覆盖新代；当前代仍按原流程登记、置就绪、加入组播并公告/启动公告突发、记录错误；handleLocalSendListenerClosed 与 armLocalSendListenerRestart 增加族代次，关闭回调按 closed 计划仅当前代清理状态并登记重启，重启定时器触发时按 restart-fire 计划校验所属族当前代次后才重新绑定",
+            "行为：监听已存在时的幂等返回、IPv4/IPv6 双栈启动顺序、SO_REUSEPORT 降级提示、组播加入与地址选择、公告突发调度、发现启停与配置切换原有效果保持不变；停止或重启后旧绑定的迟到成功/失败/关闭回调与旧重启定时器不会污染新代状态或重新拉起过期监听；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanLocalSendBindLifecycle1093ForTest 与对应 Hook（8 项：当前代套接字登记、过期代套接字不登记并关闭、当前代绑定成功更新就绪加入组播公告、过期代绑定成功全拒绝并关闭、当前代错误记录、过期代错误不记录并关闭、关闭回调仅当前代登记自动重启、重启定时器仅所属族当前代触发且未知阶段全拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1092",
         title: "设备发现绑定异步回调代际与遗留套接字门控",
         body: [

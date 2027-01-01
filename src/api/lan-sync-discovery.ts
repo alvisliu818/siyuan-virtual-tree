@@ -3687,6 +3687,62 @@ const LOCALSEND_LISTENER_RESTART_BASE_MS = 1000;
 const LOCALSEND_LISTENER_RESTART_MAX_MS = 30000;
 const localSendAnnounceTimers = new Set<ReturnType<typeof setTimeout>>();
 let localSendAnnounceEpoch = 0;
+let localSendV4BindEpoch = 0;
+let localSendV6BindEpoch = 0;
+
+/** 0.6.1093：互传协议组播监听 IPv4/IPv6 异步绑定回调与关闭自动重启代际门控。startLocalSendListener/startLocalSendV6Listener 发起绑定时递增各自代次并捕获，旧套接字迟到的 onSocket/onBound/onError 不再登记全局套接字、置 ready、加入组播或公告，而是关闭遗留套接字；迟到的 onClose 不再登记自动重启；重启定时器回调仅在其所属族代次仍有效时继续重新绑定。stopLocalSendListener 递增两族代次使全部迟到回调失效。 */
+export type LanLocalSendBindPhase = "socket" | "bound" | "error" | "closed" | "restart-fire";
+export interface LanLocalSendBindPlan {
+    proceed: boolean;
+    assignSocket: boolean;
+    updateReady: boolean;
+    joinGroup: boolean;
+    announce: boolean;
+    reportError: boolean;
+    armRestart: boolean;
+    closeStale: boolean;
+}
+export function lanLocalSendBindLifecyclePlan(epoch: number, currentEpoch: number, phase: LanLocalSendBindPhase): LanLocalSendBindPlan {
+    const off: LanLocalSendBindPlan = {proceed: false, assignSocket: false, updateReady: false, joinGroup: false, announce: false, reportError: false, armRestart: false, closeStale: false};
+    const known: LanLocalSendBindPhase[] = ["socket", "bound", "error", "closed", "restart-fire"];
+    if (!known.includes(phase)) return off;
+    const current = epoch === currentEpoch;
+    if (!current) return phase === "closed" || phase === "restart-fire" ? off : {...off, closeStale: true};
+    if (phase === "socket") return {...off, proceed: true, assignSocket: true};
+    if (phase === "bound") return {...off, proceed: true, assignSocket: true, updateReady: true, joinGroup: true, announce: true};
+    if (phase === "error") return {...off, proceed: true, reportError: true};
+    if (phase === "closed") return {...off, proceed: true, armRestart: true};
+    return {...off, proceed: true};
+}
+
+/** 测试用：0.6.1093 互传协议组播监听 IPv4/IPv6 绑定异步回调与自动重启定时器代际门控（8 项）。 */
+export function lanLocalSendBindLifecycle1093ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanLocalSendBindLifecyclePlan;
+    const sockNow = p(4, 4, "socket");
+    const sockOld = p(3, 4, "socket");
+    const boundNow = p(4, 4, "bound");
+    const boundOld = p(3, 4, "bound");
+    const errNow = p(4, 4, "error");
+    const errOld = p(3, 4, "error");
+    const closedNow = p(4, 4, "closed");
+    const closedOld = p(3, 4, "closed");
+    const restartNow = p(4, 4, "restart-fire");
+    const restartOld = p(3, 4, "restart-fire");
+    const unknown = p(4, 4, "unknown" as LanLocalSendBindPhase);
+    const off = (x: LanLocalSendBindPlan): boolean => x.proceed === false && x.assignSocket === false && x.updateReady === false && x.joinGroup === false && x.announce === false && x.reportError === false && x.armRestart === false && x.closeStale === false;
+    const checks = [
+        {name: "当前代互传监听套接字回调允许登记套接字", pass: sockNow.proceed === true && sockNow.assignSocket === true && sockNow.updateReady === false && sockNow.closeStale === false},
+        {name: "过期代互传监听套接字回调拒绝登记并关闭遗留套接字", pass: sockOld.proceed === false && sockOld.assignSocket === false && sockOld.closeStale === true},
+        {name: "当前代互传监听绑定成功允许更新就绪加入组播并公告", pass: boundNow.proceed === true && boundNow.assignSocket === true && boundNow.updateReady === true && boundNow.joinGroup === true && boundNow.announce === true && boundNow.closeStale === false},
+        {name: "过期代互传监听绑定成功拒绝更新加入组播公告并关闭套接字", pass: boundOld.proceed === false && boundOld.assignSocket === false && boundOld.updateReady === false && boundOld.joinGroup === false && boundOld.announce === false && boundOld.closeStale === true},
+        {name: "当前代互传监听错误允许记录错误", pass: errNow.proceed === true && errNow.reportError === true && errNow.assignSocket === false && errNow.updateReady === false},
+        {name: "过期代互传监听错误拒绝记录错误并关闭过期套接字", pass: errOld.proceed === false && errOld.reportError === false && errOld.assignSocket === false && errOld.closeStale === true},
+        {name: "当前代互传监听关闭允许登记自动重启而过期代关闭忽略", pass: closedNow.proceed === true && closedNow.armRestart === true && closedOld.proceed === false && closedOld.armRestart === false && closedOld.closeStale === false},
+        {name: "重启定时器仅所属当前代触发且未知阶段全部拒绝", pass: restartNow.proceed === true && restartNow.assignSocket === false && restartNow.armRestart === false && restartOld.proceed === false && restartOld.assignSocket === false && withoutPlan(unknown)},
+    ];
+    function withoutPlan(x: LanLocalSendBindPlan): boolean { return off(x); }
+    return {ok: checks.every(c => c.pass === true), checks};
+}
 const localSendPeers = new Map<string, LanPeer>();
 // 公告仅用于诊断去重（同一设备连续突发公告只记一次），不参与可发送设备表。
 const localSendAnnouncementLogSignatures = new Map<string, string>();
@@ -5226,7 +5282,7 @@ export function nextLanLocalSendListenerRestartDelayMs(prevDelayMs: unknown): nu
     return Math.min(LOCALSEND_LISTENER_RESTART_MAX_MS, Math.max(LOCALSEND_LISTENER_RESTART_BASE_MS, Math.round(n * 2)));
 }
 
-function armLocalSendListenerRestart(dgram: any): void {
+function armLocalSendListenerRestart(dgram: any, epoch: number = localSendV4BindEpoch, v6: boolean = false): void {
     if (!pluginRef || pluginRef.config?.lanTempLocalSendCompat === false) return;
     if (localSendRestartTimer) return;
     localSendRestartDelayMs = nextLanLocalSendListenerRestartDelayMs(localSendRestartDelayMs);
@@ -5237,6 +5293,9 @@ function armLocalSendListenerRestart(dgram: any): void {
     });
     localSendRestartTimer = setter(() => {
         localSendRestartTimer = null;
+        const currentEpoch = v6 ? localSendV6BindEpoch : localSendV4BindEpoch;
+        const plan = lanLocalSendBindLifecyclePlan(epoch, currentEpoch, "restart-fire");
+        if (!plan.proceed) return;
         if (!pluginRef || pluginRef.config?.lanTempLocalSendCompat === false) return;
         if (!localSendSocket) startLocalSendListener(dgram);
         else if (!localSendSocket6) startLocalSendV6Listener(dgram);
@@ -5250,7 +5309,9 @@ function clearLocalSendRestartTimer(): void {
     localSendRestartTimer = null;
 }
 
-function handleLocalSendListenerClosed(sock: any, v6: boolean): void {
+function handleLocalSendListenerClosed(sock: any, v6: boolean, epoch: number = v6 ? localSendV6BindEpoch : localSendV4BindEpoch): void {
+    const closePlan = lanLocalSendBindLifecyclePlan(epoch, v6 ? localSendV6BindEpoch : localSendV4BindEpoch, "closed");
+    if (!closePlan.proceed) return;
     if (v6) {
         if (localSendSocket6 !== sock) return;
         localSendSocket6 = null;
@@ -5265,12 +5326,14 @@ function handleLocalSendListenerClosed(sock: any, v6: boolean): void {
         localSendError = "组播监听套接字已关闭";
     }
     recordLanDiscoveryDebugLog(`第三方互传 ${v6 ? "IPv6 " : ""}组播监听套接字已关闭，准备自动重启`);
+    if (!closePlan.armRestart) return;
     const dgram = localSendDgram || getNativeRequire()?.("dgram");
-    if (dgram) armLocalSendListenerRestart(dgram);
+    if (dgram) armLocalSendListenerRestart(dgram, epoch, v6);
 }
 
 function startLocalSendV6Listener(dgram: any): void {
     if (localSendSocket6) return;
+    const epoch = ++localSendV6BindEpoch;
     localSendV6Ready = false;
     localSendV6Error = "";
     localSendV6Joined = 0;
@@ -5281,19 +5344,42 @@ function startLocalSendV6Listener(dgram: any): void {
             tryReusePort: shouldTryLanMulticastReusePort(),
         }, LOCALSEND_MULTICAST_PORT, {
             onSocket(sock6) {
-                localSendSocket6 = sock6;
+                const plan = lanLocalSendBindLifecyclePlan(epoch, localSendV6BindEpoch, "socket");
+                if (!plan.proceed) {
+                    if (plan.closeStale) {
+                        try { sock6?.close?.(); } catch { /* 忽略 */ }
+                    }
+                    return;
+                }
+                if (plan.assignSocket) localSendSocket6 = sock6;
             },
             onMessage(msg, rinfo) {
                 onLocalSendMessage(msg, rinfo);
             },
             onError(_sock6, err) {
+                const plan = lanLocalSendBindLifecyclePlan(epoch, localSendV6BindEpoch, "error");
+                if (!plan.proceed) {
+                    if (plan.closeStale) {
+                        try { _sock6?.close?.(); } catch { /* 忽略 */ }
+                    }
+                    return;
+                }
+                if (!plan.reportError) return;
                 localSendV6Error = String(err?.message || err).slice(0, 200);
                 recordLanVerbose("discovery", `互传协议 IPv6 组播发现监听错误: ${localSendV6Error}`);
             },
             onClose(sock6) {
-                handleLocalSendListenerClosed(sock6, true);
+                handleLocalSendListenerClosed(sock6, true, epoch);
             },
             onBound(sock6, meta) {
+                const plan = lanLocalSendBindLifecyclePlan(epoch, localSendV6BindEpoch, "bound");
+                if (!plan.proceed) {
+                    if (plan.closeStale) {
+                        try { sock6?.close?.(); } catch { /* 忽略 */ }
+                    }
+                    return;
+                }
+                if (plan.assignSocket) localSendSocket6 = sock6;
                 if (localSendSocket6 !== sock6) return;
                 localSendRestartDelayMs = 0;
                 if (meta.reusePortAttempted && !meta.reusePortUsed) {
@@ -5303,44 +5389,49 @@ function startLocalSendV6Listener(dgram: any): void {
                 try { sock6.setMulticastLoopback(true); } catch { /* 忽略 */ }
                 let joined = 0;
                 let lastJoinError = "";
-                const entries = ipv6InterfaceEntries();
-                for (const entry of entries) {
-                    // Windows 对部分网卡只接受带 scope 的地址、部分只接受裸地址，两种都尝试一次（参考实测）
-                    const candidates = entry.joinArg && entry.joinArg !== entry.address
-                        ? [entry.joinArg, entry.address]
-                        : [entry.address];
-                    let ok = false;
-                    for (const candidate of candidates) {
+                if (plan.joinGroup) {
+                    const entries = ipv6InterfaceEntries();
+                    for (const entry of entries) {
+                        // Windows 对部分网卡只接受带 scope 的地址、部分只接受裸地址，两种都尝试一次（参考实测）
+                        const candidates = entry.joinArg && entry.joinArg !== entry.address
+                            ? [entry.joinArg, entry.address]
+                            : [entry.address];
+                        let ok = false;
+                        for (const candidate of candidates) {
+                            try {
+                                sock6.addMembership(LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, candidate);
+                                ok = true;
+                                break;
+                            } catch (e) {
+                                lastJoinError = String((e as Error)?.message || e).slice(0, 200);
+                            }
+                        }
+                        if (ok) joined++;
+                    }
+                    if (!joined && !interfaceFilterActive()) {
                         try {
-                            sock6.addMembership(LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, candidate);
-                            ok = true;
-                            break;
+                            sock6.addMembership(LOCALSEND_MULTICAST_GROUP_V6_DEFAULT);
+                            joined = 1;
                         } catch (e) {
                             lastJoinError = String((e as Error)?.message || e).slice(0, 200);
                         }
                     }
-                    if (ok) joined++;
-                }
-                if (!joined && !interfaceFilterActive()) {
-                    try {
-                        sock6.addMembership(LOCALSEND_MULTICAST_GROUP_V6_DEFAULT);
-                        joined = 1;
-                    } catch (e) {
-                        lastJoinError = String((e as Error)?.message || e).slice(0, 200);
+                    if (!joined && lastJoinError) localSendV6Error = lastJoinError;
+                    if (plan.updateReady) {
+                        localSendV6Joined = joined;
+                        localSendV6Ready = true;
                     }
+                    recordLanVerbose("discovery", `互传协议 IPv6 组播发现已监听 [${LOCALSEND_MULTICAST_GROUP_V6_DEFAULT}]:${LOCALSEND_MULTICAST_PORT}`, {
+                        joined,
+                        interfaces: entries.map(entry => entry.name),
+                        reusePort: meta.reusePortUsed,
+                    });
                 }
-                if (!joined && lastJoinError) localSendV6Error = lastJoinError;
-                localSendV6Joined = joined;
-                localSendV6Ready = true;
-                recordLanVerbose("discovery", `互传协议 IPv6 组播发现已监听 [${LOCALSEND_MULTICAST_GROUP_V6_DEFAULT}]:${LOCALSEND_MULTICAST_PORT}`, {
-                    joined,
-                    interfaces: entries.map(entry => entry.name),
-                    reusePort: meta.reusePortUsed,
-                });
-                void sendLocalSendAnnouncementOnce();
+                if (plan.announce) void sendLocalSendAnnouncementOnce();
             },
         });
     } catch (e) {
+        localSendV6BindEpoch++;
         localSendV6Error = String((e as Error)?.message || e).slice(0, 200);
         const dead = localSendSocket6;
         localSendSocket6 = null;
@@ -5358,6 +5449,7 @@ function startLocalSendListener(dgram: any): void {
         if (!localSendSocket6) startLocalSendV6Listener(dgram);
         return;
     }
+    const epoch = ++localSendV4BindEpoch;
     const group = localSendMulticastGroup();
     localSendBoundGroup = group;
     localSendReady = false;
@@ -5369,19 +5461,42 @@ function startLocalSendListener(dgram: any): void {
             tryReusePort: shouldTryLanMulticastReusePort(),
         }, LOCALSEND_MULTICAST_PORT, {
             onSocket(sock) {
-                localSendSocket = sock;
+                const plan = lanLocalSendBindLifecyclePlan(epoch, localSendV4BindEpoch, "socket");
+                if (!plan.proceed) {
+                    if (plan.closeStale) {
+                        try { sock?.close?.(); } catch { /* 忽略 */ }
+                    }
+                    return;
+                }
+                if (plan.assignSocket) localSendSocket = sock;
             },
             onMessage(msg, rinfo) {
                 onLocalSendMessage(msg, rinfo);
             },
             onError(_sock, err) {
+                const plan = lanLocalSendBindLifecyclePlan(epoch, localSendV4BindEpoch, "error");
+                if (!plan.proceed) {
+                    if (plan.closeStale) {
+                        try { _sock?.close?.(); } catch { /* 忽略 */ }
+                    }
+                    return;
+                }
+                if (!plan.reportError) return;
                 localSendError = String(err?.message || err).slice(0, 200);
                 recordLanVerbose("discovery", `互传协议组播发现监听错误: ${localSendError}`);
             },
             onClose(sock) {
-                handleLocalSendListenerClosed(sock, false);
+                handleLocalSendListenerClosed(sock, false, epoch);
             },
             onBound(sock, meta) {
+                const plan = lanLocalSendBindLifecyclePlan(epoch, localSendV4BindEpoch, "bound");
+                if (!plan.proceed) {
+                    if (plan.closeStale) {
+                        try { sock?.close?.(); } catch { /* 忽略 */ }
+                    }
+                    return;
+                }
+                if (plan.assignSocket) localSendSocket = sock;
                 if (localSendSocket !== sock) return;
                 localSendRestartDelayMs = 0;
                 if (meta.reusePortAttempted && !meta.reusePortUsed) {
@@ -5390,30 +5505,35 @@ function startLocalSendListener(dgram: any): void {
                 try { sock.setMulticastTTL(1); } catch { /* 忽略 */ }
                 try { sock.setMulticastLoopback(true); } catch { /* 忽略 */ }
                 let joined = 0;
-                for (const entry of ipv4Entries()) {
-                    try {
-                        sock.addMembership(group, entry.address);
-                        joined++;
-                    } catch {
-                        // 单网卡加入失败不影响其它网卡
+                if (plan.joinGroup) {
+                    for (const entry of ipv4Entries()) {
+                        try {
+                            sock.addMembership(group, entry.address);
+                            joined++;
+                        } catch {
+                            // 单网卡加入失败不影响其它网卡
+                        }
                     }
-                }
-                if (!joined && !interfaceFilterActive()) {
-                    try {
-                        sock.addMembership(group);
-                        joined = 1;
-                    } catch (e) {
-                        localSendError = String((e as Error)?.message || e).slice(0, 200);
+                    if (!joined && !interfaceFilterActive()) {
+                        try {
+                            sock.addMembership(group);
+                            joined = 1;
+                        } catch (e) {
+                            localSendError = String((e as Error)?.message || e).slice(0, 200);
+                        }
                     }
+                    if (plan.updateReady) {
+                        localSendJoined = joined;
+                        localSendReady = true;
+                    }
+                    recordLanDiscoveryDebugLog(`第三方互传组播发现已监听 ${group}:${LOCALSEND_MULTICAST_PORT}（加入 ${joined} 个网卡）`);
+                    recordLanVerbose("discovery", `互传协议组播发现已监听 ${group}:${LOCALSEND_MULTICAST_PORT}`, {joined, reusePort: meta.reusePortUsed});
                 }
-                localSendJoined = joined;
-                localSendReady = true;
-                recordLanDiscoveryDebugLog(`第三方互传组播发现已监听 ${group}:${LOCALSEND_MULTICAST_PORT}（加入 ${joined} 个网卡）`);
-                recordLanVerbose("discovery", `互传协议组播发现已监听 ${group}:${LOCALSEND_MULTICAST_PORT}`, {joined, reusePort: meta.reusePortUsed});
-                scheduleLocalSendAnnouncementBurst();
+                if (plan.announce) scheduleLocalSendAnnouncementBurst();
             },
         });
     } catch (e) {
+        localSendV4BindEpoch++;
         localSendError = String((e as Error)?.message || e).slice(0, 200);
         const dead = localSendSocket;
         localSendSocket = null;
@@ -5428,6 +5548,8 @@ function startLocalSendListener(dgram: any): void {
 
 function stopLocalSendListener(): void {
     localSendAnnounceEpoch++;
+    localSendV4BindEpoch++;
+    localSendV6BindEpoch++;
     clearLocalSendAnnounceTimers();
     clearLocalSendRestartTimer();
     localSendRestartDelayMs = 0;
