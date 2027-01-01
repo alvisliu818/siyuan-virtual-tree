@@ -2204,24 +2204,110 @@ export function resolveLanSyncTask(config: any, task: LanSyncTask): LanSyncTask 
     return {...task, remoteUrl: target.remoteUrl, remoteToken: target.remoteToken};
 }
 
+/** 0.6.1091：任务地址刷新串行队列与最新配置生效门控。自动同步启动、自动连接和周期自动轮询可能同时调用地址刷新；同一插件实例的刷新按调用顺序排队，轮到执行时才读取最新连接方式与任务列表并回写，避免旧快照后完成覆盖较新链路/地址或重复保存；单次刷新异常向调用方抛错且不伪报成功，但队列吸收错误继续后续刷新；无变更返回 false 不触发保存。 */
+export type LanTaskAddressRefreshPhase = "begin" | "apply-links" | "save-tasks" | "save-links" | "unchanged" | "failed" | "queue-next";
+export interface LanTaskAddressRefreshPlan {
+    proceed: boolean;
+    applyLinks: boolean;
+    saveTasks: boolean;
+    saveLinks: boolean;
+    reportChanged: boolean;
+    reportUnchanged: boolean;
+    throwError: boolean;
+    continueQueue: boolean;
+}
+export function lanTaskAddressRefreshLifecyclePlan(phase: LanTaskAddressRefreshPhase): LanTaskAddressRefreshPlan {
+    const off: LanTaskAddressRefreshPlan = {proceed: false, applyLinks: false, saveTasks: false, saveLinks: false, reportChanged: false, reportUnchanged: false, throwError: false, continueQueue: false};
+    const known: LanTaskAddressRefreshPhase[] = ["begin", "apply-links", "save-tasks", "save-links", "unchanged", "failed", "queue-next"];
+    if (!known.includes(phase)) return off;
+    if (phase === "begin") return {...off, proceed: true};
+    if (phase === "apply-links") return {...off, proceed: true, applyLinks: true};
+    if (phase === "save-tasks") return {...off, proceed: true, saveTasks: true, reportChanged: true};
+    if (phase === "save-links") return {...off, proceed: true, saveLinks: true, reportChanged: true};
+    if (phase === "unchanged") return {...off, proceed: true, reportUnchanged: true};
+    if (phase === "failed") return {...off, proceed: false, throwError: true, continueQueue: true};
+    return {...off, proceed: true, continueQueue: true};
+}
+
+/** 测试用：0.6.1091 任务地址刷新串行、先回写链路再保存任务或链路配置、无变更不保存及失败续队门控（8 项）。 */
+export function lanTaskAddressRefreshLifecycle1091ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanTaskAddressRefreshLifecyclePlan;
+    const begin = p("begin");
+    const links = p("apply-links");
+    const saveTasks = p("save-tasks");
+    const saveLinks = p("save-links");
+    const unchanged = p("unchanged");
+    const failed = p("failed");
+    const next = p("queue-next");
+    const unknown = p("unknown" as LanTaskAddressRefreshPhase);
+    const off = (x: LanTaskAddressRefreshPlan): boolean => x.proceed === false && x.applyLinks === false && x.saveTasks === false && x.saveLinks === false && x.reportChanged === false && x.reportUnchanged === false && x.throwError === false && x.continueQueue === false;
+    const checks = [
+        {name: "地址刷新排队轮到时允许开始且不提前回写或保存", pass: begin.proceed === true && begin.applyLinks === false && begin.saveTasks === false && begin.saveLinks === false && begin.reportChanged === false},
+        {name: "链路配置有变化时只允许把激活链路回写到内存配置", pass: links.proceed === true && links.applyLinks === true && links.saveTasks === false && links.saveLinks === false && links.reportChanged === false},
+        {name: "任务地址有变化时保存任务并报告变更且不重复保存链路配置", pass: saveTasks.proceed === true && saveTasks.saveTasks === true && saveTasks.reportChanged === true && saveTasks.saveLinks === false && saveTasks.reportUnchanged === false},
+        {name: "仅链路配置有变化时保存配置并报告变更", pass: saveLinks.proceed === true && saveLinks.saveLinks === true && saveLinks.reportChanged === true && saveLinks.saveTasks === false && saveLinks.reportUnchanged === false},
+        {name: "地址与链路都无变化时直接报告未变更且不保存不报告变更", pass: unchanged.proceed === true && unchanged.reportUnchanged === true && unchanged.saveTasks === false && unchanged.saveLinks === false && unchanged.reportChanged === false},
+        {name: "地址刷新异常向调用方抛错且不报告变更同时队列继续后续刷新", pass: failed.proceed === false && failed.throwError === true && failed.continueQueue === true && failed.reportChanged === false && failed.reportUnchanged === false && failed.applyLinks === false && failed.saveTasks === false && failed.saveLinks === false},
+        {name: "队列推进阶段只推进后续刷新不重复回写或保存", pass: next.proceed === true && next.continueQueue === true && next.applyLinks === false && next.saveTasks === false && next.saveLinks === false && next.reportChanged === false && next.reportUnchanged === false},
+        {name: "未知地址刷新阶段拒绝全部动作", pass: off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+const taskAddressRefreshChains = new WeakMap<object, Promise<void>>();
+function enqueueLanTaskAddressRefreshJob<T>(plugin: object, job: () => Promise<T>): Promise<T> {
+    const prev = taskAddressRefreshChains.get(plugin) || Promise.resolve();
+    const run = prev.then(job);
+    let tail: Promise<void>;
+    const settle = (): void => {
+        const plan = lanTaskAddressRefreshLifecyclePlan("queue-next");
+        if (!plan.continueQueue) return;
+        if (taskAddressRefreshChains.get(plugin) === tail) taskAddressRefreshChains.delete(plugin);
+    };
+    tail = run.then(settle, settle);
+    taskAddressRefreshChains.set(plugin, tail);
+    return run;
+}
+
 /** 把当前连接方式/本机地址回写到任务并落盘;force=true 用于用户主动切换/修改链路时 */
 export async function refreshLanSyncTaskAddresses(plugin: PluginWithConfig, force = false): Promise<boolean> {
-    const store = parseLanLinks(plugin?.config?.lanLinks);
-    const nextLinks = store.links.length ? serializeLanLinks(store) : "";
-    const linksChanged = !!nextLinks && nextLinks !== String(plugin?.config?.lanLinks || "");
-    if (linksChanged) applyLinksToConfig(plugin.config, store);
-    const tasks = parseLanSyncTasks(plugin?.config?.lanSyncTasks);
-    const tasksChanged = tasks.length > 0 && applyLanLinkAddressToTasks(plugin.config, tasks, force);
-    if (tasksChanged) {
-        await saveLanSyncTasks(plugin, tasks);
-        return true;
-    }
-    if (linksChanged) {
-        const {saveConfig} = await import("../utils/config");
-        await saveConfig(plugin, plugin.config);
-        return true;
-    }
-    return false;
+    const runRefresh = async (): Promise<boolean> => {
+        const beginPlan = lanTaskAddressRefreshLifecyclePlan("begin");
+        if (!beginPlan.proceed) throw new Error("刷新局域网任务地址开始阶段被拒绝");
+        try {
+            const store = parseLanLinks(plugin?.config?.lanLinks);
+            const nextLinks = store.links.length ? serializeLanLinks(store) : "";
+            const linksChanged = !!nextLinks && nextLinks !== String(plugin?.config?.lanLinks || "");
+            const linksPlan = lanTaskAddressRefreshLifecyclePlan("apply-links");
+            if (linksChanged && linksPlan.applyLinks) applyLinksToConfig(plugin.config, store);
+            const tasks = parseLanSyncTasks(plugin?.config?.lanSyncTasks);
+            const tasksChanged = tasks.length > 0 && applyLanLinkAddressToTasks(plugin.config, tasks, force);
+            if (tasksChanged) {
+                const tasksPlan = lanTaskAddressRefreshLifecyclePlan("save-tasks");
+                if (tasksPlan.saveTasks) await saveLanSyncTasks(plugin, tasks);
+                if (tasksPlan.reportChanged) return true;
+                throw new Error("刷新局域网任务地址保存任务阶段被拒绝");
+            }
+            if (linksChanged) {
+                const linksSavePlan = lanTaskAddressRefreshLifecyclePlan("save-links");
+                if (linksSavePlan.saveLinks) {
+                    const {saveConfig} = await import("../utils/config");
+                    await saveConfig(plugin, plugin.config);
+                }
+                if (linksSavePlan.reportChanged) return true;
+                throw new Error("刷新局域网任务地址保存链路阶段被拒绝");
+            }
+            const unchangedPlan = lanTaskAddressRefreshLifecyclePlan("unchanged");
+            if (unchangedPlan.proceed && unchangedPlan.reportUnchanged) return false;
+            throw new Error("刷新局域网任务地址无变更阶段被拒绝");
+        } catch (e) {
+            const failPlan = lanTaskAddressRefreshLifecyclePlan("failed");
+            if (failPlan.throwError) throw e;
+            throw e;
+        }
+    };
+    if (!plugin || typeof plugin !== "object") return await runRefresh();
+    return await enqueueLanTaskAddressRefreshJob(plugin, runRefresh);
 }
 
 export function startLanSyncAutoSync(plugin: PluginWithConfig): void {

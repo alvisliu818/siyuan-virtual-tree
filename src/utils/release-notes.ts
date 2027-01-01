@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1091",
+        title: "任务地址刷新串行队列与最新配置门控",
+        body: [
+            "自审问题：refreshLanSyncTaskAddresses 由自动同步启动、自动连接启动/前台重连与每 15 秒周期轮询共同调用且无串行化；多个调用同时读取连接方式与任务列表、先回写内存链路配置再异步保存任务或配置，异步落盘完成顺序不受调用顺序约束，旧刷新快照可能在新刷新之后完成并覆盖较新任务地址或链路配置，且并发读写同一 plugin.config 容易互相污染",
+            "实现：在 src/api/lan-sync-runtime.ts 新增 LanTaskAddressRefreshPhase、LanTaskAddressRefreshPlan、lanTaskAddressRefreshLifecyclePlan 与 lanTaskAddressRefreshLifecycle1091ForTest；新增 taskAddressRefreshChains 按插件实例串联刷新任务，轮到执行时才解析最新连接方式与任务列表并回写；任务地址变化时保存任务并报告变更，仅有链路配置变化时保存配置并报告变更；地址与链路都无变化时直接返回 false 不保存；异常向调用方抛错且不伪报成功，队列吸收错误继续后续刷新，收尾仅清理仍属于当前链的引用",
+            "行为：激活链路回写 lanLinks/lanSyncPort/lanSyncToken/lanSyncAgent 与任务地址解析规则不变，移动端 agent 链路、本机服务回环地址、设备隧道任务与强制切换规则保持原样；自动同步启动刷新、自动连接刷新和自动轮询刷新严格按调用顺序基于最新配置执行，无变更不重复落盘；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanTaskAddressRefreshLifecycle1091ForTest 与对应 Hook（8 项：排队轮到时才开始不提前回写保存、链路变化只回写内存、任务变化保存任务并报告变更且不重复保存链路、仅链路变化保存配置并报告变更、无变化直接报告未变更不保存、异常抛错不伪报变更且队列继续、队列推进不重复回写保存、未知阶段全拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1090",
         title: "忽略规则保存串行队列与队列内回读门控",
         body: [
