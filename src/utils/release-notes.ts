@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1068",
+        title: "详细日志页签异步重载请求代次与在途加载所有权门控",
+        body: [
+            "自审问题：详细日志页签切换任务/级别触发 restart 时没有作废在途的增量日志加载与同步历史请求，旧的加载布尔占用还会让重置后的全量加载直接返回；旧增量响应可能在重置后把旧任务条目写回界面，旧历史请求可能写错分组，旧 OneDrive 日志请求返回后还会污染新任务的增量游标；旧加载 finally 无条件清 loading 也可能清掉新加载的占用",
+            "实现：新增 lanDetailLogReloadPlan 与 lanDetailLogReloadLifecycle1068ForTest；重载开始立即作废日志加载代次、历史请求代次与加载占用并重置状态，全量加载强制递增代次；同步历史返回只在请求代次匹配且页签存活时写回 _runs，日志页返回只在请求代次匹配且存活时更新界面与 OneDrive 增量游标；加载 finally 仅在仍持有 loadingSeq 所有权时清占用，旧请求静默",
+            "行为：正常首屏加载、每秒增量追加、每 5 秒同步历史刷新、任务/级别切换与暂停滚动保持原样；切换后旧响应不再覆盖新选择，不再因旧加载占用跳过全量重置，OneDrive 游标只随当前请求推进；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanDetailLogReloadLifecycle1068ForTest 与对应 Hook（8 项：存活重载开始作废并重置继续、已销毁重载开始拒绝、历史加载返回代次门控、历史记录返回代次门控、日志页返回门控界面与游标、销毁后日志页返回不写、finally 按加载所有权清占用、未知阶段全部拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1067",
         title: "实时协作会话销毁等待期间入口阻断与最终落盘门控",
         body: [

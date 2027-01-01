@@ -190,7 +190,7 @@ import {createExcalidrawTabConfig, createNewExcalidraw} from "./tabs/excalidraw-
 import {createCanvasTabConfig, createNewCanvas, runActiveCanvasCommand} from "./tabs/canvas-tab";
 import {createDiffTabConfig} from "./tabs/diff-tab";
 import {createMessagesTabConfig, openMessagesTab} from "./tabs/messages-tab";
-import {createLanDetailLogTabConfig, openLanDetailLogTab, repairOrphanLanLogTabs, lanDetailLogLifecycle1016ForTest} from "./tabs/lan-detail-log-tab";
+import {createLanDetailLogTabConfig, openLanDetailLogTab, repairOrphanLanLogTabs, lanDetailLogLifecycle1016ForTest, lanDetailLogReloadLifecycle1068ForTest} from "./tabs/lan-detail-log-tab";
 import {cleanupSystemShareStaging} from "./utils/system-share";
 import {createStartTabConfig, openStartTab, installNewTabHijack, updateStartTabTitles} from "./tabs/start-tab";
 import {openDashboardCardQuickDialog, openDashboardCardFloating, listDashboardCardDefs, switchDashboardIndex, switchDashboardRelative} from "./tabs/start-dashboard";
@@ -16388,6 +16388,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1041 未同步中心扫描弹窗关闭后停止后续任务与界面门控。 */
     async lanUnsyncedScanHost1041ForTestHook(): Promise<any> {
         const h = lanUnsyncedScanHost1041ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1068 详细日志页签异步重载请求代次与在途加载所有权门控。 */
+    async lanDetailLogReloadLifecycle1068ForTestHook(): Promise<any> {
+        const h = lanDetailLogReloadLifecycle1068ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

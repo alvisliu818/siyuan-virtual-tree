@@ -70,6 +70,60 @@ export function lanDetailLogLifecycle1016ForTest(): {ok: boolean; checks: Array<
     return {ok: checks.every(c => c.pass), checks};
 }
 
+/** 0.6.1068：详细日志页签切换任务/级别触发的异步重载计划。重启时立即作废在途全量/增量日志加载与历史记录请求并清空加载占用；旧响应返回不得写历史、写界面或更新 OneDrive 增量游标；旧加载的 finally 只有仍持有加载所有权时才清占用，不能清掉新加载的占用或允许旧响应继续进入界面。 */
+export type LanDetailLogReloadPhase = "restart-begin" | "restart-after-runs" | "runs-return" | "page-return" | "page-finally";
+export interface LanDetailLogReloadPlan {
+    proceed: boolean;
+    invalidate: boolean;
+    resetState: boolean;
+    applyUi: boolean;
+    followUp: boolean;
+    mutateRuns: boolean;
+    applyOdSince: boolean;
+    clearLoading: boolean;
+}
+export function lanDetailLogReloadPlan(alive: boolean, current: boolean, phase: LanDetailLogReloadPhase): LanDetailLogReloadPlan {
+    const off: LanDetailLogReloadPlan = {proceed: false, invalidate: false, resetState: false, applyUi: false, followUp: false, mutateRuns: false, applyOdSince: false, clearLoading: false};
+    const known: LanDetailLogReloadPhase[] = ["restart-begin", "restart-after-runs", "runs-return", "page-return", "page-finally"];
+    if (!known.includes(phase)) return off;
+    if (phase === "page-finally") return current === true ? {proceed: true, invalidate: false, resetState: false, applyUi: false, followUp: false, mutateRuns: false, applyOdSince: false, clearLoading: true} : off;
+    if (alive !== true) return off;
+    if (phase === "restart-begin") return {proceed: true, invalidate: true, resetState: true, applyUi: true, followUp: true, mutateRuns: false, applyOdSince: false, clearLoading: false};
+    if (current !== true) return off;
+    if (phase === "restart-after-runs") return {proceed: true, invalidate: false, resetState: false, applyUi: false, followUp: true, mutateRuns: false, applyOdSince: false, clearLoading: false};
+    if (phase === "runs-return") return {proceed: true, invalidate: false, resetState: false, applyUi: false, followUp: false, mutateRuns: true, applyOdSince: false, clearLoading: false};
+    return {proceed: true, invalidate: false, resetState: false, applyUi: true, followUp: false, mutateRuns: false, applyOdSince: true, clearLoading: false};
+}
+
+/** 测试用：0.6.1068 详细日志页签异步重载请求代次与在途加载所有权门控（8 项）。 */
+export function lanDetailLogReloadLifecycle1068ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const begin = lanDetailLogReloadPlan(true, false, "restart-begin");
+    const beginDead = lanDetailLogReloadPlan(false, true, "restart-begin");
+    const afterRuns = lanDetailLogReloadPlan(true, true, "restart-after-runs");
+    const afterRunsStale = lanDetailLogReloadPlan(true, false, "restart-after-runs");
+    const runs = lanDetailLogReloadPlan(true, true, "runs-return");
+    const runsStale = lanDetailLogReloadPlan(true, false, "runs-return");
+    const page = lanDetailLogReloadPlan(true, true, "page-return");
+    const pageStale = lanDetailLogReloadPlan(true, false, "page-return");
+    const pageDead = lanDetailLogReloadPlan(false, true, "page-return");
+    const finOwner = lanDetailLogReloadPlan(true, true, "page-finally");
+    const finOld = lanDetailLogReloadPlan(true, false, "page-finally");
+    const finOwnerDead = lanDetailLogReloadPlan(false, true, "page-finally");
+    const unknown = lanDetailLogReloadPlan(true, true, "unknown" as LanDetailLogReloadPhase);
+    const off = (p: LanDetailLogReloadPlan): boolean => !p.proceed && !p.invalidate && !p.resetState && !p.applyUi && !p.followUp && !p.mutateRuns && !p.applyOdSince && !p.clearLoading;
+    const checks = [
+        {name: "存活页签重载开始允许作废在途请求、重置状态并继续重新加载", pass: begin.proceed === true && begin.invalidate === true && begin.resetState === true && begin.applyUi === true && begin.followUp === true && begin.mutateRuns === false},
+        {name: "已销毁页签重载开始一律拒绝且不重置界面", pass: off(beginDead)},
+        {name: "重载中的历史加载完成后仅当前重载代次允许继续全量加载", pass: afterRuns.proceed === true && afterRuns.followUp === true && off(afterRunsStale)},
+        {name: "历史记录请求返回仅当前请求代次允许写回运行记录，旧请求静默", pass: runs.proceed === true && runs.mutateRuns === true && off(runsStale)},
+        {name: "日志页请求返回仅当前请求代次允许写界面与 OneDrive 增量游标", pass: page.proceed === true && page.applyUi === true && page.applyOdSince === true && off(pageStale)},
+        {name: "页签销毁后日志页请求返回不得写界面或增量游标", pass: off(pageDead)},
+        {name: "加载 finally 仅持有当前加载所有权时清占用，旧加载不得清新加载占用（销毁后仍可按所有权清理）", pass: finOwner.proceed === true && finOwner.clearLoading === true && finOwnerDead.clearLoading === true && off(finOld)},
+        {name: "未知重载阶段一律拒绝且不作废、不重置、不写界面或游标、不清理占用", pass: off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
 const MAX_ROWS = 4000;
 // 单次渲染上限:4000 行 × 6 个单元格 ≈ 2.4 万节点,同步时每秒重建一次
 // 会把 GPU/渲染进程拖死(实测 GPU 进程 90%+、渲染进程随后消失白屏)。
@@ -254,7 +308,7 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
             // OneDrive 的日志只写在本渲染进程的环形缓冲里;daemon 的 /lan-sync/log
             // 看不到它。选中 OneDrive 任务时直接读本地,「全部任务」时把本地
             // OneDrive 条目并进 daemon 结果,否则页签永远空白。
-            const fetchPage = async (query: {taskId?: string; since?: number; limit?: number; levels?: any[]}): Promise<{entries: LanDetailEntry[]; lastSeq: number; host: string}> => {
+            const fetchPage = async (query: {taskId?: string; since?: number; limit?: number; levels?: any[]}): Promise<{entries: LanDetailEntry[]; lastSeq: number; host: string; odSinceAt?: number}> => {
                 const taskId = String(query.taskId || "");
                 const limit = Number(query.limit) || 3000;
                 if (taskId && odIds.has(taskId)) {
@@ -275,8 +329,7 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
                 const local = detailEntries({...query, taskId: undefined, since: 0} as any);
                 const fresh = local.entries.filter(e => odIds.has(e.taskId) && e.at > odSinceAt);
                 if (!fresh.length) return page;
-                odSinceAt = Math.max(odSinceAt, ...fresh.map(e => e.at));
-                return {...page, entries: dedupeEntries([...(page.entries || []), ...fresh]).slice(-limit)};
+                return {...page, entries: dedupeEntries([...(page.entries || []), ...fresh]).slice(-limit), odSinceAt: Math.max(odSinceAt, ...fresh.map(e => e.at))};
             };
 
             this.element.innerHTML = `
@@ -320,8 +373,10 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
             let level = "info";
             let keyword = "";
             let loadSeq = 0;
+            let loadingSeq = 0;
+            let runsReqSeq = 0;
+            let restartEpoch = 0;
             let tickCount = 0;
-            let loading = false;
             let lastRenderSig = "";
             // 折叠的同步轮次(默认全展开;点分组标题可折叠)
             const collapsed = new Set<string>();
@@ -431,26 +486,29 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
 
             // 分组依据来自同步历史(每次同步的开始时间/结果/统计),随日志一起刷新
             const loadRuns = async (): Promise<void> => {
-                if (!lanDetailLogLifecyclePlan(this._destroyed === true, "load-runs").proceed) return;
+                if (!lanDetailLogReloadPlan(this._destroyed !== true, true, "restart-begin").proceed) return;
+                const myRuns = ++runsReqSeq;
                 try {
                     const taskId = taskSel.value || undefined;
                     const [lanRuns, odRuns] = await Promise.all([
                         listLanSyncRuns(plugin as any, taskId),
                         listOdSyncRuns(plugin as any, taskId),
                     ]);
-                    if (!lanDetailLogLifecyclePlan(this._destroyed === true, "load-runs").mutateRuns) return;
+                    if (!lanDetailLogReloadPlan(this._destroyed !== true, myRuns === runsReqSeq, "runs-return").mutateRuns) return;
                     this._runs = [...lanRuns, ...odRuns.map(odRunAsLan)]
                         .sort((a, b) => b.startedAt - a.startedAt);
                 } catch {
-                    if (lanDetailLogLifecyclePlan(this._destroyed === true, "load-runs").mutateRuns) this._runs = this._runs || [];
+                    if (lanDetailLogReloadPlan(this._destroyed !== true, myRuns === runsReqSeq, "runs-return").mutateRuns) this._runs = this._runs || [];
                 }
             };
 
+            const isDestroyedNow = (): boolean => this._destroyed === true;
             // 首屏全量(最近 limit 条),之后按 seq 增量追加
-            const load = async (initial: boolean): Promise<void> => {
-                if (this._destroyed || loading) return;
-                loading = true;
+            const load = async (initial: boolean, force = false): Promise<void> => {
+                if (isDestroyedNow()) return;
+                if (!force && loadingSeq !== 0 && loadingSeq === loadSeq) return;
                 const my = ++loadSeq;
+                loadingSeq = my;
                 try {
                     const page = await fetchPage({
                         taskId: taskSel.value || undefined,
@@ -458,7 +516,9 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
                         limit: initial ? MAX_ROWS : 3000,
                         levels: level ? [level] : undefined,
                     });
-                    if (this._destroyed || my !== loadSeq) return;
+                    const plan = lanDetailLogReloadPlan(!isDestroyedNow(), my === loadSeq, "page-return");
+                    if (!plan.proceed) return;
+                    if (plan.applyOdSince && typeof page.odSinceAt === "number" && page.odSinceAt > 0) odSinceAt = Math.max(odSinceAt, page.odSinceAt);
                     hostEl.textContent = page.host === "daemon" ? "来源:后台进程" : page.host === "mixed" ? "来源:后台进程 + 当前进程" : "来源:当前进程";
                     if (initial) {
                         this._entries = dedupeEntries(page.entries || []);
@@ -480,7 +540,7 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
                 } catch {
                     // 读失败就别刷屏,下一秒继续
                 } finally {
-                    loading = false;
+                    if (lanDetailLogReloadPlan(!isDestroyedNow(), loadingSeq === my, "page-finally").clearLoading) loadingSeq = 0;
                 }
             };
 
@@ -500,17 +560,25 @@ export function createLanDetailLogTabConfig(plugin: IPluginForLanLogTab) {
             };
 
             const restart = (): void => {
-                const plan = lanDetailLogLifecyclePlan(this._destroyed === true, "restart");
+                const plan = lanDetailLogReloadPlan(this._destroyed !== true, true, "restart-begin");
                 if (!plan.proceed) return;
-                this._entries = [];
-                this._seq = 0;
-                odSinceAt = 0;
-                lastRenderSig = "";
+                const epoch = ++restartEpoch;
+                if (plan.invalidate) {
+                    loadSeq++;
+                    runsReqSeq++;
+                    loadingSeq = 0;
+                }
+                if (plan.resetState) {
+                    this._entries = [];
+                    this._seq = 0;
+                    odSinceAt = 0;
+                    lastRenderSig = "";
+                }
                 if (plan.applyUi) listEl.innerHTML = `<div class="syfe-lanlog__empty">加载中…</div>`;
                 void loadRuns().then(() => {
-                    const after = lanDetailLogLifecyclePlan(this._destroyed === true, "restart");
+                    const after = lanDetailLogReloadPlan(this._destroyed !== true, epoch === restartEpoch, "restart-after-runs");
                     if (!after.followUp) return;
-                    void load(true);
+                    void load(true, true);
                 });
             };
 
