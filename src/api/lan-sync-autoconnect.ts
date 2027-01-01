@@ -48,6 +48,9 @@ let lastNetworkTriggerAt = 0;
 let lastServerAttemptAt = 0;
 let serverStarting = false;
 let serverProbeInFlight = false;
+// 0.6.1065：服务端启动/探测异步任务所有权令牌；停止自动连接重置标志并作废旧令牌，旧任务 finally 不得清空新任务标志。
+let serverStartToken: object | null = null;
+let serverProbeToken: object | null = null;
 let lastServerProbeAt = 0;
 let lastServerProbeResult = "";
 let lastServerRecoverAt = 0;
@@ -68,6 +71,59 @@ let state: AutoConnectState = {
 let testNetworkOverride: string[] | null = null;
 /** 0.6.1040：自动连接运行代际。停止/重启自动连接时递增，旧代在途异步返回后不得再变更状态、启动基础设施或复位新代运行标记。 */
 let lifecycleEpoch = 0;
+
+/**
+ * 0.6.1065：自动连接 ensureServer 的启动/探测异步任务生命周期计划。
+ * probe-finally/start-finally 仅当任务所有权仍属于自己时清标志；结果写回和日志还要求当前自动连接运行代次存活。
+ * stop 阶段重置两个在途标志并作废所有权令牌，避免旧代在途任务阻塞新代启动/探测或在返回时清掉新任务标志。
+ */
+export type LanAutoConnectServerPhase = "probe-finally" | "probe-return" | "start-success" | "start-error" | "start-finally" | "stop";
+export interface LanAutoConnectServerPlan {
+    proceed: boolean;
+    clearProbeFlag: boolean;
+    clearStartFlag: boolean;
+    applyState: boolean;
+    logError: boolean;
+    resetFlags: boolean;
+    invalidateOwners: boolean;
+}
+export function lanAutoConnectServerPlan(guardAlive: boolean, ownerCurrent: boolean, phase: LanAutoConnectServerPhase): LanAutoConnectServerPlan {
+    const off: LanAutoConnectServerPlan = {proceed: false, clearProbeFlag: false, clearStartFlag: false, applyState: false, logError: false, resetFlags: false, invalidateOwners: false};
+    if (phase === "stop") return {proceed: true, clearProbeFlag: false, clearStartFlag: false, applyState: false, logError: false, resetFlags: true, invalidateOwners: true};
+    if (phase === "probe-finally") return ownerCurrent ? {proceed: false, clearProbeFlag: true, clearStartFlag: false, applyState: false, logError: false, resetFlags: false, invalidateOwners: false} : off;
+    if (phase === "start-finally") return ownerCurrent ? {proceed: false, clearProbeFlag: false, clearStartFlag: true, applyState: false, logError: false, resetFlags: false, invalidateOwners: false} : off;
+    const active = guardAlive === true && ownerCurrent === true;
+    if (phase === "probe-return") return active ? {proceed: true, clearProbeFlag: false, clearStartFlag: false, applyState: true, logError: false, resetFlags: false, invalidateOwners: false} : off;
+    if (phase === "start-success") return active ? {proceed: true, clearProbeFlag: false, clearStartFlag: false, applyState: true, logError: false, resetFlags: false, invalidateOwners: false} : off;
+    if (phase === "start-error") return active ? {proceed: true, clearProbeFlag: false, clearStartFlag: false, applyState: true, logError: true, resetFlags: false, invalidateOwners: false} : off;
+    return off;
+}
+export function lanAutoConnectServerLifecycle1065ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const probeFinOwn = lanAutoConnectServerPlan(false, true, "probe-finally");
+    const probeFinOld = lanAutoConnectServerPlan(true, false, "probe-finally");
+    const probeRetLive = lanAutoConnectServerPlan(true, true, "probe-return");
+    const probeRetStale = lanAutoConnectServerPlan(true, false, "probe-return");
+    const probeRetDead = lanAutoConnectServerPlan(false, true, "probe-return");
+    const startOkLive = lanAutoConnectServerPlan(true, true, "start-success");
+    const startOkStale = lanAutoConnectServerPlan(true, false, "start-success");
+    const startErrLive = lanAutoConnectServerPlan(true, true, "start-error");
+    const startErrDead = lanAutoConnectServerPlan(false, true, "start-error");
+    const startFinOwn = lanAutoConnectServerPlan(false, true, "start-finally");
+    const startFinOld = lanAutoConnectServerPlan(true, false, "start-finally");
+    const stop = lanAutoConnectServerPlan(false, false, "stop");
+    const unknown = lanAutoConnectServerPlan(true, true, "unknown" as LanAutoConnectServerPhase);
+    const checks = [
+        {name: "探测任务所有权仍属于自己时 finally 清除探测在途标志", pass: probeFinOwn.clearProbeFlag === true && probeFinOwn.clearStartFlag === false && probeFinOwn.applyState === false},
+        {name: "旧代探测 finally 不得清空新代探测在途标志", pass: probeFinOld.clearProbeFlag === false && probeFinOld.applyState === false && probeFinOld.logError === false},
+        {name: "探测返回时当前运行代次与所有权均存活才应用探测结果", pass: probeRetLive.proceed === true && probeRetLive.applyState === true && probeRetLive.clearProbeFlag === false},
+        {name: "探测返回前停止或新代探测接管时旧探测不得应用结果或恢复服务", pass: probeRetStale.proceed === false && probeRetStale.applyState === false && probeRetDead.proceed === false && probeRetDead.applyState === false},
+        {name: "服务端启动成功后当前代次与所有权存活才写成功探测状态", pass: startOkLive.proceed === true && startOkLive.applyState === true && startOkStale.proceed === false && startOkStale.applyState === false},
+        {name: "服务端启动失败仅当前代次与所有权存活才写错误日志与状态", pass: startErrLive.proceed === true && startErrLive.applyState === true && startErrLive.logError === true && startErrDead.proceed === false && startErrDead.applyState === false && startErrDead.logError === false},
+        {name: "启动 finally 仅所有权属于自己时清启动标志，旧任务不得清空新任务标志", pass: startFinOwn.clearStartFlag === true && startFinOwn.clearProbeFlag === false && startFinOld.clearStartFlag === false && startFinOld.applyState === false},
+        {name: "停止自动连接重置启动与探测标志并作废所有权令牌，未知阶段全部拒绝", pass: stop.proceed === true && stop.resetFlags === true && stop.invalidateOwners === true && stop.applyState === false && stop.logError === false && unknown.proceed === false && unknown.clearProbeFlag === false && unknown.clearStartFlag === false && unknown.applyState === false && unknown.logError === false && unknown.resetFlags === false && unknown.invalidateOwners === false}
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
 
 export type LanAutoConnectRunPhase = "begin" | "after-refresh" | "after-server" | "infra" | "after-sync" | "state" | "error" | "finally";
 export interface LanAutoConnectRunPlan {
@@ -271,17 +327,25 @@ async function ensureServer(plugin: PluginWithConfig, opts: {forceProbe?: boolea
         if (serverStarting || serverProbeInFlight) return;
         if (!opts.forceProbe && now - lastServerProbeAt < 30000) return;
         if (guard && !guard()) return;
+        const probeToken: object = {};
+        serverProbeToken = probeToken;
         serverProbeInFlight = true;
         lastServerProbeAt = now;
         let alive = false;
+        let probeOwnedAfter = false;
         try {
             alive = await probeLanSyncServerListener(2000);
         } catch {
             alive = false;
         } finally {
-            serverProbeInFlight = false;
+            probeOwnedAfter = serverProbeToken === probeToken;
+            if (lanAutoConnectServerPlan(true, probeOwnedAfter, "probe-finally").clearProbeFlag) {
+                serverProbeInFlight = false;
+                serverProbeToken = null;
+            }
         }
-        if (guard && !guard()) return;
+        const probePlan = lanAutoConnectServerPlan(!guard || guard() === true, probeOwnedAfter, "probe-return");
+        if (!probePlan.proceed) return;
         lastServerProbeResult = alive ? "ok" : "failed";
         if (alive) return;
         if (now - lastServerRecoverAt < 5000) return;
@@ -301,22 +365,33 @@ async function ensureServer(plugin: PluginWithConfig, opts: {forceProbe?: boolea
     if (isLanSyncServerRunning() || serverStarting) return;
     if (!opts.forceProbe && now - lastServerAttemptAt < 15000) return;
     lastServerAttemptAt = now;
+    const startToken: object = {};
+    serverStartToken = startToken;
     serverStarting = true;
     try {
         await startLanSyncServer(plugin);
-        if (guard && !guard()) return;
-        state.error = "";
-        lastServerProbeAt = Date.now();
-        lastServerProbeResult = "ok";
+        const successPlan = lanAutoConnectServerPlan(!guard || guard() === true, serverStartToken === startToken, "start-success");
+        if (!successPlan.proceed) return;
+        if (successPlan.applyState) {
+            state.error = "";
+            lastServerProbeAt = Date.now();
+            lastServerProbeResult = "ok";
+        }
     } catch (e) {
-        if (guard && !guard()) return;
+        const errorPlan = lanAutoConnectServerPlan(!guard || guard() === true, serverStartToken === startToken, "start-error");
+        if (!errorPlan.proceed) return;
         const msg = String((e as Error)?.message || e);
-        state.error = msg;
-        state.status = "error";
-        lastServerProbeResult = "failed";
-        console.warn("[siyuan-virtual-tree] 自动连接局域网同步:启动服务端失败:", msg);
+        if (errorPlan.applyState) {
+            state.error = msg;
+            state.status = "error";
+            lastServerProbeResult = "failed";
+        }
+        if (errorPlan.logError) console.warn("[siyuan-virtual-tree] 自动连接局域网同步:启动服务端失败:", msg);
     } finally {
-        serverStarting = false;
+        if (lanAutoConnectServerPlan(true, serverStartToken === startToken, "start-finally").clearStartFlag) {
+            serverStarting = false;
+            serverStartToken = null;
+        }
     }
 }
 
@@ -566,6 +641,15 @@ export function startLanSyncAutoConnect(plugin: PluginWithConfig): void {
 
 export function stopLanSyncAutoConnect(): void {
     lifecycleEpoch++;
+    const stopPlan = lanAutoConnectServerPlan(false, false, "stop");
+    if (stopPlan.resetFlags) {
+        serverStarting = false;
+        serverProbeInFlight = false;
+    }
+    if (stopPlan.invalidateOwners) {
+        serverStartToken = null;
+        serverProbeToken = null;
+    }
     clearTimers();
     unbindEvents();
     pluginRef = null;

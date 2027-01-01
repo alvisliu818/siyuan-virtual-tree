@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1065",
+        title: "自动连接服务端启动探测任务所有权与停止重置门控",
+        body: [
+            "自审问题：局域网自动连接 stopLanSyncAutoConnect 未重置 serverStarting/serverProbeInFlight，也未作废旧代在途探测与启动任务的所有权；停止后立即重启自动连接时，新代 ensureServer 看到旧代残留的启动中/探测中标志会直接返回而不等待或不探测，旧任务返回后的 finally 还会无条件清空标志，可能误清后启动的新任务状态；旧代任务虽然运行代次守卫会阻止结果写回，但标志占用仍造成新代启动/恢复延迟或跳过",
+            "实现：新增 lanAutoConnectServerPlan 与 lanAutoConnectServerLifecycle1065ForTest；ensureServer 为探测与服务端启动分别分配对象所有权令牌，probe-finally/start-finally 仅在令牌仍属于自己时清除在途标志和令牌，probe-return/start-success/start-error 同时校验当前运行代次守卫与令牌所有权后才写探测结果、状态和失败日志；stopLanSyncAutoConnect 按 stop 计划重置两个在途标志并作废令牌",
+            "行为：正常自动连接探测、监听无响应恢复、首次启动服务端、失败提示与重启流程保持原样；停止/重启自动连接后旧代探测或启动任务不再阻塞新代启动、不再改写状态，其 finally 也不会清空新代任务标志；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanAutoConnectServerLifecycle1065ForTest 与对应 Hook（8 项：探测 finally 所有权清除标志、旧探测 finally 不清新标志、探测返回存活应用结果、探测返回前停止或新代接管不应用、启动成功存活写状态、启动失败存活写错误旧代不写、启动 finally 仅所有权清除、停止重置标志并作废令牌且未知阶段全部拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1064",
         title: "HTTPS 旁路重启并发操作与主服务代次异步门控",
         body: [
