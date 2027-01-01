@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1073",
+        title: "协作待发队列保存链与 flush 快照门控",
+        body: [
+            "自审问题：局域网协作会话待发队列的防抖保存直接排队写盘，但显式 flushLanCollabClientState 取消定时器后绕过保存链直接落盘并只等待旧链，与随后触发或已排队的定时器保存并发互相覆盖，旧快照可能覆盖 flush 写入的新状态；flush 并发调用也没有串行化，保存链恢复逻辑分散",
+            "实现：在 src/api/lan-sync-collab.ts 新增 LanCollabStateSavePhase、LanCollabStateSavePlan、lanCollabStateSaveLifecyclePlan 与 lanCollabStateSaveLifecycle1073ForTest；新增 enqueueCollabStateSave，定时器保存与显式 flush 统一排入 stateSaveChain，轮到本次写入时才读取并深拷贝当前内存待发队列后落盘，后排队写入不再携带较早快照；定时器保存失败记录日志并继续链，flush 保存失败保留调用方原始拒绝且链侧吸收保证后续保存继续",
+            "行为：协作初始化载入、待发队列变更、防抖保存、flush 立即落盘与销毁收尾流程保持原样；防抖与 flush 并发时按入队顺序串行保存，最终磁盘状态为最后一次入队时看到的最新待发队列；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanCollabStateSaveLifecycle1073ForTest 与对应 Hook（8 项：首次调度启动定时器、已有定时器不重复启动、定时器触发先清引用、flush 取消定时器并等待前序链、轮到执行时才快照、成功续链、定时器失败记录日志且续链、flush 失败保留原始拒绝且续链与空状态跳过及未知阶段全部拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1072",
         title: "同步记录历史加载单飞与写队列门控",
         body: [

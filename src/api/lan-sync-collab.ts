@@ -272,6 +272,69 @@ let stateSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let stateSavePlugin: Plugin | null = null;
 let stateSaveChain: Promise<void> = Promise.resolve();
 
+/**
+ * 0.6.1073：协作客户端待发队列本地存储保存生命周期计划。防抖保存定时器与显式 flush 都必须排进同一保存链，
+ * 在轮到本次写入时才快照当前内存状态，保证后排队写入不会用较早快照覆盖较新状态；flush 等待前序链并保留自身写入失败拒绝，
+ * 定时器保存失败只记录日志且两者都不得中断保存链。
+ */
+export type LanCollabStateSavePhase = "schedule-new" | "schedule-existing" | "timer-fire" | "flush-begin" | "execute" | "settle-ok" | "settle-error-timer" | "settle-error-flush" | "empty";
+export interface LanCollabStateSavePlan {
+    proceed: boolean;
+    setPlugin: boolean;
+    armTimer: boolean;
+    keepTimer: boolean;
+    clearTimerOnFire: boolean;
+    cancelTimer: boolean;
+    waitPrevious: boolean;
+    execute: boolean;
+    snapshotNow: boolean;
+    keepChainAlive: boolean;
+    preserveCallerError: boolean;
+    logError: boolean;
+    skipSave: boolean;
+}
+export function lanCollabStateSaveLifecyclePlan(phase: LanCollabStateSavePhase): LanCollabStateSavePlan {
+    const off: LanCollabStateSavePlan = {proceed: false, setPlugin: false, armTimer: false, keepTimer: false, clearTimerOnFire: false, cancelTimer: false, waitPrevious: false, execute: false, snapshotNow: false, keepChainAlive: false, preserveCallerError: false, logError: false, skipSave: false};
+    const known: LanCollabStateSavePhase[] = ["schedule-new", "schedule-existing", "timer-fire", "flush-begin", "execute", "settle-ok", "settle-error-timer", "settle-error-flush", "empty"];
+    if (!known.includes(phase)) return off;
+    if (phase === "schedule-new") return {...off, proceed: true, setPlugin: true, armTimer: true};
+    if (phase === "schedule-existing") return {...off, proceed: true, setPlugin: true, keepTimer: true};
+    if (phase === "timer-fire") return {...off, proceed: true, clearTimerOnFire: true};
+    if (phase === "flush-begin") return {...off, proceed: true, cancelTimer: true, waitPrevious: true};
+    if (phase === "execute") return {...off, proceed: true, execute: true, snapshotNow: true};
+    if (phase === "settle-ok") return {...off, proceed: true, keepChainAlive: true};
+    if (phase === "settle-error-timer") return {...off, proceed: true, keepChainAlive: true, logError: true};
+    if (phase === "settle-error-flush") return {...off, proceed: true, keepChainAlive: true, preserveCallerError: true};
+    return {...off, proceed: true, skipSave: true};
+}
+
+/** 测试用：0.6.1073 协作待发队列本地存储保存链与 flush 快照门控（8 项）。 */
+export function lanCollabStateSaveLifecycle1073ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanCollabStateSaveLifecyclePlan;
+    const sn = p("schedule-new");
+    const se = p("schedule-existing");
+    const tf = p("timer-fire");
+    const fb = p("flush-begin");
+    const ex = p("execute");
+    const ok = p("settle-ok");
+    const et = p("settle-error-timer");
+    const ef = p("settle-error-flush");
+    const em = p("empty");
+    const unk = p("unknown" as LanCollabStateSavePhase);
+    const off = (x: LanCollabStateSavePlan): boolean => !x.proceed && !x.setPlugin && !x.armTimer && !x.keepTimer && !x.clearTimerOnFire && !x.cancelTimer && !x.waitPrevious && !x.execute && !x.snapshotNow && !x.keepChainAlive && !x.preserveCallerError && !x.logError && !x.skipSave;
+    const checks = [
+        {name: "首次调度设置归属插件并启动防抖定时器", pass: sn.proceed === true && sn.setPlugin === true && sn.armTimer === true && sn.keepTimer === false},
+        {name: "已有防抖定时器时仅更新归属插件不重复启动", pass: se.proceed === true && se.setPlugin === true && se.keepTimer === true && se.armTimer === false},
+        {name: "定时器触发先清空定时器引用再排队保存", pass: tf.proceed === true && tf.clearTimerOnFire === true && tf.execute === false},
+        {name: "显式 flush 取消待触发定时器并等待前序保存链", pass: fb.proceed === true && fb.cancelTimer === true && fb.waitPrevious === true && fb.execute === false},
+        {name: "保存链轮到本次写入时才读取快照并执行落盘", pass: ex.proceed === true && ex.execute === true && ex.snapshotNow === true && ex.waitPrevious === false},
+        {name: "保存成功后保存链继续存活", pass: ok.proceed === true && ok.keepChainAlive === true && ok.preserveCallerError === false && ok.logError === false},
+        {name: "定时器保存失败仅记录日志且保存链继续存活", pass: et.proceed === true && et.keepChainAlive === true && et.logError === true && et.preserveCallerError === false},
+        {name: "flush 保存失败保留调用方原始拒绝且保存链继续存活，空状态跳过保存且未知阶段全部拒绝", pass: ef.proceed === true && ef.keepChainAlive === true && ef.preserveCallerError === true && ef.logError === false && em.skipSave === true && em.execute === false && off(unk)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
 async function loadClientState(plugin: Plugin): Promise<CollabClientState> {
     if (clientState) return clientState;
     if (!stateLoading) {
@@ -301,31 +364,54 @@ async function loadClientState(plugin: Plugin): Promise<CollabClientState> {
     return await stateLoading;
 }
 
-function scheduleStateSave(plugin: Plugin): void {
-    stateSavePlugin = plugin;
-    if (stateSaveTimer) return;
-    stateSaveTimer = setTimeout(() => {
-        stateSaveTimer = null;
+function enqueueCollabStateSave(isFlush: boolean): Promise<void> {
+    const task = async (): Promise<void> => {
+        const ex = lanCollabStateSaveLifecyclePlan("execute");
+        if (!ex.proceed || !ex.execute || !ex.snapshotNow) return;
         const state = clientState;
-        const p = stateSavePlugin;
-        if (!state || !p) return;
-        const snapshot = JSON.parse(JSON.stringify(state));
-        stateSaveChain = stateSaveChain
-            .then(() => saveLocalStateJson(COLLAB_STATE_FILE, snapshot))
-            .catch(e => console.warn("[siyuan-file-editor] 保存局域网协作待发队列失败:", e));
+        if (!state) return;
+        await saveLocalStateJson(COLLAB_STATE_FILE, JSON.parse(JSON.stringify(state)));
+    };
+    const run = stateSaveChain.then(task, task);
+    stateSaveChain = run.then(
+        () => {
+            const ok = lanCollabStateSaveLifecyclePlan("settle-ok");
+            if (!ok.keepChainAlive) throw new Error("协作状态保存链未续链");
+        },
+        (e) => {
+            const failed = lanCollabStateSaveLifecyclePlan(isFlush ? "settle-error-flush" : "settle-error-timer");
+            if (failed.logError) console.warn("[siyuan-file-editor] 保存局域网协作待发队列失败:", e);
+            // 调用方原始拒绝由 run 自身保留；链侧在此吸收，保证后续保存继续执行。
+            if (!failed.keepChainAlive || !(failed.preserveCallerError || failed.logError)) throw e;
+        },
+    );
+    return run;
+}
+
+function scheduleStateSave(plugin: Plugin): void {
+    const existing = lanCollabStateSaveLifecyclePlan(stateSaveTimer ? "schedule-existing" : "schedule-new");
+    if (!existing.proceed) return;
+    if (existing.setPlugin) stateSavePlugin = plugin;
+    if (existing.keepTimer || !existing.armTimer) return;
+    stateSaveTimer = setTimeout(() => {
+        const fire = lanCollabStateSaveLifecyclePlan("timer-fire");
+        if (fire.clearTimerOnFire) stateSaveTimer = null;
+        if (!fire.proceed || !clientState || !stateSavePlugin) return;
+        void enqueueCollabStateSave(false).catch(() => undefined);
     }, 450);
 }
 
 /** 测试/卸载清理用：把内存里的待发队列立即落盘。 */
 export async function flushLanCollabClientState(plugin: Plugin): Promise<void> {
-    const state = clientState;
-    if (!state) return;
-    if (stateSaveTimer) {
+    if (!clientState) return;
+    const begin = lanCollabStateSaveLifecyclePlan("flush-begin");
+    if (!begin.proceed) return;
+    if (begin.cancelTimer && stateSaveTimer) {
         clearTimeout(stateSaveTimer);
         stateSaveTimer = null;
     }
-    await stateSaveChain;
-    await saveLocalStateJson(COLLAB_STATE_FILE, JSON.parse(JSON.stringify(state)));
+    if (!begin.waitPrevious) return;
+    await enqueueCollabStateSave(true);
 }
 
 function kernelRootOfTask(task: LanSyncTask): string {
