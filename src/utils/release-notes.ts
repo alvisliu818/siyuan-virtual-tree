@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1083",
+        title: "挂起删除项存储串行变更与重读合并",
+        body: [
+            "自审问题：批量删除保护的挂起删除项存储 lan-sync-held-deletions.json 以任务 id → 挂起项记录保存整库，saveLanHeldDeletions 与 clearLanHeldDeletions 都先读取整库再写回；多个任务并发同步收尾保存挂起项，或用户确认执行/恢复正常清除某任务挂起项时，旧整库快照会覆盖其他任务的待确认删除项，导致其他任务重新同步时不再提示批量删除保护或已清除项被复活",
+            "实现：在 src/api/lan-sync.ts 新增 LanHeldDeletionStorePhase、LanHeldDeletionStorePlan、lanHeldDeletionStoreLifecyclePlan 与 lanHeldDeletionStoreLifecycle1083ForTest；新增 heldDeletionMutationChain、enqueueLanHeldDeletionMutation 与 mutateLanHeldDeletionStore，saveLanHeldDeletions 与 clearLanHeldDeletions 全部排入同一串行链，轮到执行时重读最新磁盘存储再只更新或删除本任务条目，无变更不写盘，失败由队列吸收不影响后续任务",
+            "行为：挂起删除项数据结构、批量删除保护触发/确认执行/恢复正常清理逻辑保持原样；多任务并发保存与清除按入队顺序在最新存储上合并，不再整库互相覆盖；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanHeldDeletionStoreLifecycle1083ForTest 与对应 Hook（8 项：变更入队等待前序、轮到时重读最新、重读后保存或清除本任务、有变更保存整库、清除不存在任务跳过写盘、成功后队列续存、失败被队列吸收并续存、未知阶段全拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1082",
         title: "文件夹标记记录存储串行变更与重读合并",
         body: [

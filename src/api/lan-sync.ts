@@ -6006,6 +6006,91 @@ async function readHeldDeletionStore(plugin: PluginWithConfig): Promise<HeldDele
     }
 }
 
+export type LanHeldDeletionStorePhase = "mutation-enqueue" | "mutation-load" | "mutation-apply" | "mutation-save" | "mutation-settle-ok" | "mutation-settle-error";
+
+export interface LanHeldDeletionStorePlan {
+    proceed: boolean;
+    waitPrevious: boolean;
+    loadLatest: boolean;
+    applyChange: boolean;
+    save: boolean;
+    skipClean: boolean;
+    keepQueueAlive: boolean;
+    absorbError: boolean;
+}
+
+/** 0.6.1083：挂起删除项存储串行变更门控。多个任务同步收尾保存或确认删除后清除挂起项时排入同一队列，轮到执行时重读最新存储再更新本任务条目，避免旧整库快照覆盖其他任务的待确认删除项。 */
+export function lanHeldDeletionStoreLifecyclePlan(dirty: boolean, phase: LanHeldDeletionStorePhase): LanHeldDeletionStorePlan {
+    const off: LanHeldDeletionStorePlan = {proceed: false, waitPrevious: false, loadLatest: false, applyChange: false, save: false, skipClean: false, keepQueueAlive: false, absorbError: false};
+    const known: LanHeldDeletionStorePhase[] = ["mutation-enqueue", "mutation-load", "mutation-apply", "mutation-save", "mutation-settle-ok", "mutation-settle-error"];
+    if (!known.includes(phase)) return off;
+    if (phase === "mutation-enqueue") return {...off, proceed: true, waitPrevious: true};
+    if (phase === "mutation-load") return {...off, proceed: true, loadLatest: true};
+    if (phase === "mutation-apply") return {...off, proceed: true, applyChange: true};
+    if (phase === "mutation-save") return dirty === true ? {...off, proceed: true, save: true} : {...off, proceed: true, skipClean: true};
+    if (phase === "mutation-settle-ok") return {...off, proceed: true, keepQueueAlive: true};
+    return {...off, proceed: true, absorbError: true, keepQueueAlive: true};
+}
+
+/** 测试用：0.6.1083 挂起删除项存储串行变更门控（8 项）。 */
+export function lanHeldDeletionStoreLifecycle1083ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanHeldDeletionStoreLifecyclePlan;
+    const enq = p(false, "mutation-enqueue");
+    const load = p(false, "mutation-load");
+    const apply = p(false, "mutation-apply");
+    const save = p(true, "mutation-save");
+    const clean = p(false, "mutation-save");
+    const ok = p(false, "mutation-settle-ok");
+    const err = p(false, "mutation-settle-error");
+    const unk = p(true, "unknown" as LanHeldDeletionStorePhase);
+    const off = (x: LanHeldDeletionStorePlan): boolean => !x.proceed && !x.waitPrevious && !x.loadLatest && !x.applyChange && !x.save && !x.skipClean && !x.keepQueueAlive && !x.absorbError;
+    const checks = [
+        {name: "挂起删除项存储变更排入串行链并等待前序写入", pass: enq.proceed === true && enq.waitPrevious === true && enq.loadLatest === false},
+        {name: "挂起删除项存储变更轮到执行时重读最新磁盘存储", pass: load.proceed === true && load.loadLatest === true && load.applyChange === false},
+        {name: "挂起删除项存储重读后保存或清除本次任务记录", pass: apply.proceed === true && apply.applyChange === true && apply.save === false},
+        {name: "挂起删除项存储有变更时保存整库", pass: save.proceed === true && save.save === true && save.skipClean === false},
+        {name: "挂起删除项存储清除不存在任务时跳过写盘", pass: clean.proceed === true && clean.skipClean === true && clean.save === false},
+        {name: "挂起删除项存储变更成功后队列继续存活", pass: ok.proceed === true && ok.keepQueueAlive === true && ok.absorbError === false},
+        {name: "挂起删除项存储变更失败被队列吸收且保持后续写入存活", pass: err.proceed === true && err.absorbError === true && err.keepQueueAlive === true && err.skipClean === false},
+        {name: "未知挂起删除项存储生命周期阶段拒绝全部动作", pass: off(unk)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+let heldDeletionMutationChain: Promise<any> = Promise.resolve();
+
+function enqueueLanHeldDeletionMutation<T>(operation: () => Promise<T>): Promise<T> {
+    const enq = lanHeldDeletionStoreLifecyclePlan(false, "mutation-enqueue");
+    const run = enq.waitPrevious ? heldDeletionMutationChain.then(operation, operation) : operation();
+    heldDeletionMutationChain = run.then(
+        () => {
+            const ok = lanHeldDeletionStoreLifecyclePlan(false, "mutation-settle-ok");
+            if (!ok.keepQueueAlive) throw new Error("挂起删除项存储变更队列未续链");
+        },
+        () => {
+            const err = lanHeldDeletionStoreLifecyclePlan(false, "mutation-settle-error");
+            if (!err.absorbError || !err.keepQueueAlive) throw new Error("挂起删除项存储变更队列未续链");
+        },
+    );
+    return run;
+}
+
+async function mutateLanHeldDeletionStore<T>(
+    plugin: PluginWithConfig,
+    mutate: (store: HeldDeletionStore) => {value: T; dirty: boolean} | Promise<{value: T; dirty: boolean}>,
+): Promise<T> {
+    return await enqueueLanHeldDeletionMutation(async () => {
+        const load = lanHeldDeletionStoreLifecyclePlan(false, "mutation-load");
+        const store = load.loadLatest ? await readHeldDeletionStore(plugin) : {};
+        const apply = lanHeldDeletionStoreLifecyclePlan(false, "mutation-apply");
+        if (!apply.proceed || !apply.applyChange) return undefined as T;
+        const change = await mutate(store);
+        const save = lanHeldDeletionStoreLifecyclePlan(change.dirty, "mutation-save");
+        if (save.save) await saveLocalStateJson(HELD_DELETIONS_KEY, store);
+        return change.value;
+    });
+}
+
 /** 读取某任务上一次同步被批量删除保护挂起的删除项。 */
 export async function loadLanHeldDeletions(plugin: PluginWithConfig, taskId: string): Promise<LanHeldDeletion[]> {
     const store = await readHeldDeletionStore(plugin);
@@ -6014,18 +6099,24 @@ export async function loadLanHeldDeletions(plugin: PluginWithConfig, taskId: str
 
 /** 保存（覆盖）某任务挂起的删除项。 */
 export async function saveLanHeldDeletions(plugin: PluginWithConfig, taskId: string, items: LanHeldDeletion[], localRoot?: string): Promise<void> {
-    const store = await readHeldDeletionStore(plugin);
-    if (!items.length) delete store[taskId];
-    else store[taskId] = {at: Date.now(), ...(localRoot ? {localRoot} : {}), items};
-    await saveLocalStateJson(HELD_DELETIONS_KEY, store);
+    await mutateLanHeldDeletionStore(plugin, store => {
+        if (!items.length) {
+            if (!(taskId in store)) return {value: undefined, dirty: false};
+            delete store[taskId];
+            return {value: undefined, dirty: true};
+        }
+        store[taskId] = {at: Date.now(), ...(localRoot ? {localRoot} : {}), items};
+        return {value: undefined, dirty: true};
+    });
 }
 
 /** 清除某任务的挂起删除项（确认执行或恢复正常后）。 */
 export async function clearLanHeldDeletions(plugin: PluginWithConfig, taskId: string): Promise<void> {
-    const store = await readHeldDeletionStore(plugin);
-    if (!(taskId in store)) return;
-    delete store[taskId];
-    await saveLocalStateJson(HELD_DELETIONS_KEY, store);
+    await mutateLanHeldDeletionStore(plugin, store => {
+        if (!(taskId in store)) return {value: undefined, dirty: false};
+        delete store[taskId];
+        return {value: undefined, dirty: true};
+    });
 }
 
 // ===== 任务存取(配置里的 lanSyncTasks JSON 串) =====
