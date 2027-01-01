@@ -3804,6 +3804,49 @@ export function lanMulticastListenLifecycle1095ForTest(): {ok: boolean; checks: 
     ];
     return {ok: checks.every(c => c.pass === true), checks};
 }
+/** 0.6.1096：设备发现 IPv4 广播与第三方互传 IPv4/IPv6 公告发送异步回调的代际门控。广播发送捕获 discoveryBindEpoch，互传公告发送分别捕获 localSendV4BindEpoch/localSendV6BindEpoch；停止、重启或监听重新绑定后旧代发送成功回调不得清理新代 reportedErrors 错误去重标记，旧代失败回调不得向共享集合登记错误或重复记录日志，当前代仍按原流程成功清理失败登记并提示。 */
+export type LanDiscoverySendPhase = "send-success" | "send-error";
+export interface LanDiscoverySendPlan {
+    proceed: boolean;
+    clearReportedError: boolean;
+    recordReportedError: boolean;
+    logError: boolean;
+}
+export function lanDiscoverySendLifecyclePlan(epoch: number, currentEpoch: number, phase: LanDiscoverySendPhase): LanDiscoverySendPlan {
+    const off: LanDiscoverySendPlan = {proceed: false, clearReportedError: false, recordReportedError: false, logError: false};
+    const known: LanDiscoverySendPhase[] = ["send-success", "send-error"];
+    if (!known.includes(phase)) return off;
+    if (epoch !== currentEpoch) return off;
+    if (phase === "send-success") return {...off, proceed: true, clearReportedError: true};
+    return {...off, proceed: true, recordReportedError: true, logError: true};
+}
+
+/** 测试用：0.6.1096 设备发现广播与互传公告异步发送回调代际与共享错误标记门控（8 项）。 */
+export function lanDiscoverySendLifecycle1096ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanDiscoverySendLifecyclePlan;
+    const v4OkNow = p(7, 7, "send-success");
+    const v4OkOld = p(6, 7, "send-success");
+    const v4ErrNow = p(7, 7, "send-error");
+    const v4ErrOld = p(6, 7, "send-error");
+    const ls4OkNow = p(4, 4, "send-success");
+    const ls6ErrNow = p(9, 9, "send-error");
+    const ls4OkOld = p(3, 4, "send-success");
+    const ls6ErrOld = p(8, 9, "send-error");
+    const unknownNow = p(7, 7, "unknown" as LanDiscoverySendPhase);
+    const unknownOld = p(6, 7, "unknown" as LanDiscoverySendPhase);
+    const off = (x: LanDiscoverySendPlan): boolean => x.proceed === false && x.clearReportedError === false && x.recordReportedError === false && x.logError === false;
+    const checks = [
+        {name: "当前代 IPv4 广播发送成功允许清理错误标记", pass: v4OkNow.proceed === true && v4OkNow.clearReportedError === true && v4OkNow.recordReportedError === false && v4OkNow.logError === false},
+        {name: "过期代 IPv4 广播发送成功不清理新代错误标记", pass: off(v4OkOld)},
+        {name: "当前代 IPv4 广播发送失败允许登记错误标记并记录日志", pass: v4ErrNow.proceed === true && v4ErrNow.recordReportedError === true && v4ErrNow.logError === true && v4ErrNow.clearReportedError === false},
+        {name: "过期代 IPv4 广播发送失败拒绝登记与记录日志", pass: off(v4ErrOld)},
+        {name: "当前代互传 IPv4 公告发送成功允许清理错误标记", pass: ls4OkNow.proceed === true && ls4OkNow.clearReportedError === true && ls4OkNow.recordReportedError === false && ls4OkNow.logError === false},
+        {name: "当前代互传 IPv6 公告发送失败允许登记错误标记并记录日志", pass: ls6ErrNow.proceed === true && ls6ErrNow.recordReportedError === true && ls6ErrNow.logError === true && ls6ErrNow.clearReportedError === false},
+        {name: "过期代互传 IPv4 与 IPv6 公告发送回调拒绝清理和登记", pass: off(ls4OkOld) && off(ls6ErrOld)},
+        {name: "发现发送回调未知阶段无论代次一律拒绝", pass: off(unknownNow) && off(unknownOld)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
 const localSendPeers = new Map<string, LanPeer>();
 // 公告仅用于诊断去重（同一设备连续突发公告只记一次），不参与可发送设备表。
 const localSendAnnouncementLogSignatures = new Map<string, string>();
@@ -4466,7 +4509,9 @@ function localSendMulticastGroup(): string {
 
 /** 向当前 IPv4 组播组发送一份第三方互传公告（按网卡逐地址设置 IP_MULTICAST_IF）。 */
 function sendLocalSendAnnouncementV4(data: Uint8Array, group: string): void {
-    if (!localSendSocket || !localSendReady) return;
+    const sock = localSendSocket;
+    if (!sock || !localSendReady) return;
+    const epoch = localSendV4BindEpoch;
     const entries = ipv4Entries();
     if (!entries.length && interfaceFilterActive()) return;
     const targets: Array<{name: string; address: string}> = entries.length
@@ -4475,21 +4520,24 @@ function sendLocalSendAnnouncementV4(data: Uint8Array, group: string): void {
     for (const target of targets) {
         const key = `localsend4:${group}@${target.name}`;
         try {
-            if (target.address) localSendSocket.setMulticastInterface(target.address);
-            localSendSocket.send(data, 0, data.length, LOCALSEND_MULTICAST_PORT, group, (err: Error | null) => {
+            if (target.address) sock.setMulticastInterface(target.address);
+            sock.send(data, 0, data.length, LOCALSEND_MULTICAST_PORT, group, (err: Error | null) => {
+                const plan = lanDiscoverySendLifecyclePlan(epoch, localSendV4BindEpoch, err ? "send-error" : "send-success");
+                if (!plan.proceed) return;
                 if (!err) {
-                    reportedErrors.delete(key);
+                    if (plan.clearReportedError) reportedErrors.delete(key);
                     return;
                 }
-                if (!reportedErrors.has(key)) {
+                if (plan.recordReportedError && !reportedErrors.has(key)) {
                     reportedErrors.add(key);
-                    recordLanVerbose("discovery", `局域网互传组播公告发送失败(${target.name}): ${err.message}`);
+                    if (plan.logError) recordLanVerbose("discovery", `局域网互传组播公告发送失败(${target.name}): ${err.message}`);
                 }
             });
         } catch (e) {
-            if (!reportedErrors.has(key)) {
+            const plan = lanDiscoverySendLifecyclePlan(epoch, localSendV4BindEpoch, "send-error");
+            if (plan.proceed && plan.recordReportedError && !reportedErrors.has(key)) {
                 reportedErrors.add(key);
-                recordLanVerbose("discovery", `局域网互传组播公告发送异常(${target.name}): ${(e as Error)?.message || e}`);
+                if (plan.logError) recordLanVerbose("discovery", `局域网互传组播公告发送异常(${target.name}): ${(e as Error)?.message || e}`);
             }
         }
     }
@@ -4497,7 +4545,9 @@ function sendLocalSendAnnouncementV4(data: Uint8Array, group: string): void {
 
 /** 向 LocalSend IPv6 组播组 [ff12::fd3a:e420]:53317 发送公告（按 IPv6 网卡逐地址设置组播出口）。 */
 function sendLocalSendAnnouncementV6(data: Uint8Array): void {
-    if (!localSendSocket6 || !localSendV6Ready) return;
+    const sock = localSendSocket6;
+    if (!sock || !localSendV6Ready) return;
+    const epoch = localSendV6BindEpoch;
     const entries = ipv6InterfaceEntries();
     if (!entries.length && interfaceFilterActive()) return;
     const targets: Array<{name: string; address: string}> = entries.length
@@ -4506,21 +4556,24 @@ function sendLocalSendAnnouncementV6(data: Uint8Array): void {
     for (const target of targets) {
         const key = `localsend6:${LOCALSEND_MULTICAST_GROUP_V6_DEFAULT}@${target.name}`;
         try {
-            if (target.address) localSendSocket6.setMulticastInterface(target.address);
-            localSendSocket6.send(data, 0, data.length, LOCALSEND_MULTICAST_PORT, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, (err: Error | null) => {
+            if (target.address) sock.setMulticastInterface(target.address);
+            sock.send(data, 0, data.length, LOCALSEND_MULTICAST_PORT, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, (err: Error | null) => {
+                const plan = lanDiscoverySendLifecyclePlan(epoch, localSendV6BindEpoch, err ? "send-error" : "send-success");
+                if (!plan.proceed) return;
                 if (!err) {
-                    reportedErrors.delete(key);
+                    if (plan.clearReportedError) reportedErrors.delete(key);
                     return;
                 }
-                if (!reportedErrors.has(key)) {
+                if (plan.recordReportedError && !reportedErrors.has(key)) {
                     reportedErrors.add(key);
-                    recordLanVerbose("discovery", `局域网互传 IPv6 组播公告发送失败(${target.name}): ${err.message}`);
+                    if (plan.logError) recordLanVerbose("discovery", `局域网互传 IPv6 组播公告发送失败(${target.name}): ${err.message}`);
                 }
             });
         } catch (e) {
-            if (!reportedErrors.has(key)) {
+            const plan = lanDiscoverySendLifecyclePlan(epoch, localSendV6BindEpoch, "send-error");
+            if (plan.proceed && plan.recordReportedError && !reportedErrors.has(key)) {
                 reportedErrors.add(key);
-                recordLanVerbose("discovery", `局域网互传 IPv6 组播公告发送异常(${target.name}): ${(e as Error)?.message || e}`);
+                if (plan.logError) recordLanVerbose("discovery", `局域网互传 IPv6 组播公告发送异常(${target.name}): ${(e as Error)?.message || e}`);
             }
         }
     }
@@ -4605,26 +4658,31 @@ function scheduleLocalSendAnnouncementBurst(): void {
 function broadcast(): void {
     if (advertisePort <= 0) return;
     const data = packet();
-    if (socket && started) {
+    const sock = socket;
+    const epoch = discoveryBindEpoch;
+    if (sock && started) {
         const targets = broadcastAddresses();
         recordLanVerbose("discovery", `广播本机服务 ${deviceName()} 端口 ${advertisePort}`, {targets, roots: sharedRoots().length});
         for (const address of targets) {
             try {
-                socket.send(data, 0, data.length, boundPort, address, (err: Error | null) => {
+                sock.send(data, 0, data.length, boundPort, address, (err: Error | null) => {
+                    const plan = lanDiscoverySendLifecyclePlan(epoch, discoveryBindEpoch, err ? "send-error" : "send-success");
+                    if (!plan.proceed) return;
                     if (!err) {
-                        reportedErrors.delete(address);
+                        if (plan.clearReportedError) reportedErrors.delete(address);
                         return;
                     }
                     // 某个网卡(如 VPN/虚拟网卡)发不出去很常见,每个地址只提示一次。
-                    if (!reportedErrors.has(address)) {
+                    if (plan.recordReportedError && !reportedErrors.has(address)) {
                         reportedErrors.add(address);
-                        console.warn(`[siyuan-file-editor] 局域网发现广播到 ${address} 失败:`, err.message);
+                        if (plan.logError) console.warn(`[siyuan-file-editor] 局域网发现广播到 ${address} 失败:`, err.message);
                     }
                 });
             } catch (e) {
-                if (!reportedErrors.has(address)) {
+                const plan = lanDiscoverySendLifecyclePlan(epoch, discoveryBindEpoch, "send-error");
+                if (plan.proceed && plan.recordReportedError && !reportedErrors.has(address)) {
                     reportedErrors.add(address);
-                    console.warn(`[siyuan-file-editor] 局域网发现广播到 ${address} 失败:`, (e as Error)?.message || e);
+                    if (plan.logError) console.warn(`[siyuan-file-editor] 局域网发现广播到 ${address} 失败:`, (e as Error)?.message || e);
                 }
             }
         }

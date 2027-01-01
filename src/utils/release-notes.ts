@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1096",
+        title: "发现广播与互传公告发送回调代际与错误标记门控",
+        body: [
+            "自审问题：设备发现 IPv4 广播 broadcast 与第三方互传 IPv4/IPv6 公告发送 sendLocalSendAnnouncementV4/V6 的异步 send 回调及同步 catch 路径没有代次门控；停止发现、重启绑定或互传监听重建后，旧发送成功回调仍会删除共享 reportedErrors 里的错误去重标记，旧发送失败回调仍会向集合登记错误并打印日志，可能清掉新代错误状态或抑制新代真实错误提示；发送前读取的全局套接字在发送过程中也未固定为局部快照",
+            "实现：在 src/api/lan-sync-discovery.ts 新增 LanDiscoverySendPhase、LanDiscoverySendPlan、lanDiscoverySendLifecyclePlan 与 lanDiscoverySendLifecycle1096ForTest；IPv4 广播发送捕获当前 discoveryBindEpoch 与 socket 局部快照，互传 IPv4/IPv6 公告发送分别捕获 localSendV4BindEpoch/localSendV6BindEpoch 与监听套接字快照；异步 send 回调与同步 catch 均按发送计划门控，过期代不清理不登记不记录日志，当前代成功仍按计划清理去重标记、失败仍登记并输出一次提示",
+            "行为：当前代局域网发现广播、互传 IPv4/IPv6 组播公告发送、按网卡设置组播出口、每个地址或网卡只提示一次的错误去重策略、停止后清空去重集合与广播/互传公告既有内容保持不变；停止、重启或监听重建后旧代发送回调不再改动 reportedErrors 去重集合，也不产生过期错误日志；复核 Syncthing 本地 3875bc416、Syncthing Android 581a252f、LocalSend c9c3e3fc 无新增可迁移提交",
+            "测试与范围：新增 lanDiscoverySendLifecycle1096ForTest 与对应 Hook（8 项：当前代 IPv4 广播成功清标记、旧代广播成功不清标记、当前代广播失败登记并记录日志、旧代广播失败拒绝登记与日志、当前代互传 IPv4 公告成功清标记、当前代互传 IPv6 公告失败登记并记录日志、旧代互传 IPv4/IPv6 公告回调拒绝清理和登记、未知阶段一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1095",
         title: "IPv6 组播监听异步回调代际与发送错误标记门控",
         body: [
