@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1108",
+        title: "过期临时清理串行队列共享运行时与失败续链门控",
+        body: [
+            "自审问题：过期临时清理的串行队列尾 Promise 是单 bundle 私有变量；插件热更新或一键局域网更新时旧 bundle 已排队的清理任务仍在执行，新 bundle 的队列尾从已解决 Promise 重新开始，新 bundle 触发的周期清理、接收面板清理或开机恢复清理会与旧任务并发扫描同一接收目录，可能重复删除或统计同一临时产物",
+            "实现：在 src/api/lan-sync-temp.ts 新增 LanTempCleanupQueuePhase、LanTempCleanupQueuePlan、lanTempCleanupQueueLifecyclePlan 与 lanTempCleanupQueueLifecycle1108ForTest；把清理队列尾 Promise 提升到全局共享运行时 __syfeLanTempCleanupQueueRuntime；入队时等待共享队列尾的前序任务完成后再执行，无论前序成功或失败都继续执行后续任务，任务成功或失败都保持共享队列尾存活并把原始结果或错误返回调用方",
+            "行为：同一或热更新后的 bundle 共享同一条清理串行链，新 bundle 的清理任务排在旧 bundle 在途清理之后，不会并发扫描与重复删除，前序失败不阻塞后续清理，调用方仍收到各自的原始结果或错误；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanTempCleanupQueueLifecycle1108ForTest 与对应 Hook（8 项：复用已有共享队列运行时、无共享时新建、直接入队替换队列尾、等待前序并替换队列尾、前序成功继续执行、前序失败仍继续执行、任务成功返回结果并保持队列存活、任务失败保留错误并保持队列存活与未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1107",
         title: "临时产物周期清理定时器共享运行时与旧回调门控",
         body: [

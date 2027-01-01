@@ -769,6 +769,7 @@ import {
     lanTempMessageTooltip0844ForTest,
     lanTempPinFailureLimit0845ForTest,
     lanLocalSendDialBackLifecycle1097ForTest,
+    lanTempCleanupQueueLifecycle1108ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -16744,6 +16745,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1107 临时产物周期清理定时器共享运行时、代次与旧回调门控。 */
     async lanTempPeriodicCleanupLifecycle1107ForTestHook(): Promise<any> {
         const h = lanTempPeriodicCleanupLifecycle1107ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1108 过期临时清理串行队列跨 bundle 共享与失败续链门控。 */
+    async lanTempCleanupQueueLifecycle1108ForTestHook(): Promise<any> {
+        const h = lanTempCleanupQueueLifecycle1108ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

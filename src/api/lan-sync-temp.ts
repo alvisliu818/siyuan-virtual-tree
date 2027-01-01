@@ -9248,12 +9248,104 @@ export function lanTempStaleArtifactName0744ForTest(): Record<string, boolean> {
  * - `.syfe-retransmit-*.part` 已完成文件幂等重传的同目录隐藏临时文件（仅文件）。
  * 默认只清理超过 24 小时（参考 Syncthing KeepTemporariesH）的条目，支持本地目录与移动端共享目录。
  */
-/** 0.6.755：过期临时清理串行队列——启动、开机恢复与面板/窗口打开可能几乎同时触发清理，串行执行避免并发重复扫描与重复删除（参考 Syncthing 顺序清理），单次失败不影响后续任务。 */
-let lanTempCleanupQueueTail: Promise<void> = Promise.resolve();
+/**
+ * 0.6.1108：过期临时清理串行队列共享运行时生命周期计划。队列尾 Promise 随队列进入共享运行时 __syfeLanTempCleanupQueueRuntime，
+ * 插件热更新或一键局域网更新后新 bundle 把任务接到旧 bundle 仍在执行的清理之后，避免两份 bundle 并发扫描与重复删除；
+ * 前序任务成功或失败都必须继续执行后续任务，任务成功或失败都保持共享队列尾存活，调用方仍收到原始成功值或拒绝原因。
+ */
+export type LanTempCleanupQueuePhase = "init-existing" | "init-new" | "enqueue-new" | "enqueue-after-pending" | "previous-ok" | "previous-error" | "task-ok" | "task-error";
+export interface LanTempCleanupQueuePlan {
+    reuseShared: boolean;
+    createShared: boolean;
+    waitPrevious: boolean;
+    runTask: boolean;
+    replaceTail: boolean;
+    continueAfterPreviousError: boolean;
+    resolveCaller: boolean;
+    preserveCallerError: boolean;
+    keepQueueAlive: boolean;
+}
+export function lanTempCleanupQueueLifecyclePlan(phase: LanTempCleanupQueuePhase): LanTempCleanupQueuePlan {
+    const off: LanTempCleanupQueuePlan = {reuseShared: false, createShared: false, waitPrevious: false, runTask: false, replaceTail: false, continueAfterPreviousError: false, resolveCaller: false, preserveCallerError: false, keepQueueAlive: false};
+    if (phase === "init-existing") return {...off, reuseShared: true};
+    if (phase === "init-new") return {...off, createShared: true};
+    if (phase === "enqueue-new") return {...off, runTask: true, replaceTail: true};
+    if (phase === "enqueue-after-pending") return {...off, waitPrevious: true, runTask: true, replaceTail: true};
+    if (phase === "previous-ok") return {...off, runTask: true};
+    if (phase === "previous-error") return {...off, runTask: true, continueAfterPreviousError: true};
+    if (phase === "task-ok") return {...off, resolveCaller: true, keepQueueAlive: true};
+    if (phase === "task-error") return {...off, preserveCallerError: true, keepQueueAlive: true};
+    return off;
+}
+
+/** 测试用：0.6.1108 过期临时清理串行队列跨 bundle 共享与失败续链门控（8 项）。 */
+export function lanTempCleanupQueueLifecycle1108ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanTempCleanupQueueLifecyclePlan;
+    const ie = p("init-existing");
+    const inw = p("init-new");
+    const en = p("enqueue-new");
+    const ep = p("enqueue-after-pending");
+    const po = p("previous-ok");
+    const pe = p("previous-error");
+    const to = p("task-ok");
+    const te = p("task-error");
+    const unk = p("unknown" as LanTempCleanupQueuePhase);
+    const off = (x: LanTempCleanupQueuePlan): boolean => !x.reuseShared && !x.createShared && !x.waitPrevious && !x.runTask && !x.replaceTail && !x.continueAfterPreviousError && !x.resolveCaller && !x.preserveCallerError && !x.keepQueueAlive;
+    const checks = [
+        {name: "初始化发现已有有效共享清理队列运行时时直接复用其队列尾 Promise", pass: ie.reuseShared === true && off({...ie, reuseShared: false})},
+        {name: "初始化无有效共享队列运行时时创建新的已解决队列尾 Promise", pass: inw.createShared === true && off({...inw, createShared: false})},
+        {name: "无前序等待时直接入队执行任务并替换共享队列尾", pass: en.runTask === true && en.replaceTail === true && en.waitPrevious === false && off({...en, runTask: false, replaceTail: false})},
+        {name: "已有共享队列尾时新任务等待前序后再执行并替换共享队列尾，热更新后新 bundle 不并发扫描", pass: ep.waitPrevious === true && ep.runTask === true && ep.replaceTail === true && off({...ep, waitPrevious: false, runTask: false, replaceTail: false})},
+        {name: "前序任务成功时继续执行后续任务", pass: po.runTask === true && off({...po, runTask: false})},
+        {name: "前序任务失败时仍继续执行后续任务，不阻塞队列", pass: pe.runTask === true && pe.continueAfterPreviousError === true && off({...pe, runTask: false, continueAfterPreviousError: false})},
+        {name: "任务成功时向调用方返回结果并保持共享队列尾存活", pass: to.resolveCaller === true && to.keepQueueAlive === true && off({...to, resolveCaller: false, keepQueueAlive: false})},
+        {name: "任务失败时向调用方保留原始错误并保持共享队列尾存活可续链，未知阶段全部拒绝", pass: te.preserveCallerError === true && te.keepQueueAlive === true && off({...te, preserveCallerError: false, keepQueueAlive: false}) && off(unk)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+interface LanTempCleanupQueueRuntimeState { tail: Promise<void>; }
+const lanTempCleanupQueueFallback: LanTempCleanupQueueRuntimeState = {tail: Promise.resolve()};
+function lanTempCleanupQueueRuntime(): LanTempCleanupQueueRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanTempCleanupQueueRuntime;
+        const valid = !!(existing && typeof existing === "object" && existing.tail && typeof existing.tail.then === "function");
+        const init = lanTempCleanupQueueLifecyclePlan(valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanTempCleanupQueueRuntimeState;
+        if (init.createShared) {
+            const created: LanTempCleanupQueueRuntimeState = {tail: Promise.resolve()};
+            g.__syfeLanTempCleanupQueueRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略全局共享失败 */ }
+    return lanTempCleanupQueueFallback;
+}
 
 function enqueueLanTempCleanupTask<T>(task: () => Promise<T>): Promise<T> {
-    const run = lanTempCleanupQueueTail.then(() => task(), () => task());
-    lanTempCleanupQueueTail = run.then(() => undefined, () => undefined);
+    const rt = lanTempCleanupQueueRuntime();
+    const hasPending = (rt as any).tail != null && typeof (rt as any).tail.then === "function";
+    const enqueuePlan = lanTempCleanupQueueLifecyclePlan(hasPending ? "enqueue-after-pending" : "enqueue-new");
+    if (!enqueuePlan.runTask || !enqueuePlan.replaceTail) return task();
+    const previous = rt.tail;
+    const run = previous.then(() => {
+        const okPlan = lanTempCleanupQueueLifecyclePlan("previous-ok");
+        if (!okPlan.runTask) throw new Error("cleanup queue plan denied");
+        return task();
+    }, () => {
+        const errPlan = lanTempCleanupQueueLifecyclePlan("previous-error");
+        if (!errPlan.runTask || !errPlan.continueAfterPreviousError) throw new Error("cleanup queue plan denied");
+        return task();
+    });
+    rt.tail = run.then(() => {
+        const okPlan = lanTempCleanupQueueLifecyclePlan("task-ok");
+        if (!okPlan.keepQueueAlive || !okPlan.resolveCaller) throw new Error("cleanup queue plan denied");
+        return undefined;
+    }, () => {
+        const errPlan = lanTempCleanupQueueLifecyclePlan("task-error");
+        if (!errPlan.keepQueueAlive || !errPlan.preserveCallerError) throw new Error("cleanup queue plan denied");
+        return undefined;
+    });
     return run;
 }
 
