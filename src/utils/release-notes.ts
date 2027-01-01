@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1109",
+        title: "自动连接四个定时器共享运行时与旧回调门控",
+        body: [
+            "自审问题：自动连接的周期检查、启动延时、隧道重试与代理补扫四个定时器句柄都是单 bundle 私有变量；插件热更新或一键局域网更新后新 bundle 调用停止/启动只清理自己的空句柄，旧 bundle 已设置的周期定时器与延时回调仍会触发并重复探测服务端、重启发现、重连隧道或调度重试",
+            "实现：在 src/api/lan-sync-autoconnect.ts 新增 LanAutoConnectTimerPhase、LanAutoConnectTimerPlan、lanAutoConnectTimerLifecyclePlan、lanAutoConnectTimerLifecycle1109ForTest 与共享运行时 __syfeLanAutoConnectTimersRuntime；四个定时器句柄与共享代次统一放入全局运行时，启动/停止清空全部槽位并推进共享代次，各回调与重试续排用句柄匹配和共享代次双重门控",
+            "行为：热更新后新 bundle 启动或停止会清掉旧 bundle 的定时器并使其在途异步与续排静默，旧回调即使已排队也不会执行、清理或覆盖新定时器；当前代回调正常执行并清理对应槽位并保留跨 bundle 共享队列语义；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanAutoConnectTimerLifecycle1109ForTest 与对应 Hook（8 项：复用已有共享运行时、无共享时新建、启动停止清槽并推进代次、启动延时回调执行、旧句柄旧代停止后拒绝、周期与重试及补扫回调执行、旧代续排拒绝、手动触发仅取消当前启动定时器与未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1108",
         title: "过期临时清理串行队列共享运行时与失败续链门控",
         body: [

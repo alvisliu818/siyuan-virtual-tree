@@ -36,10 +36,6 @@ interface AutoConnectState {
 }
 
 let pluginRef: PluginWithConfig | null = null;
-let timer: ReturnType<typeof setInterval> | null = null;
-let startupTimer: ReturnType<typeof setTimeout> | null = null;
-let retryTimer: ReturnType<typeof setTimeout> | null = null;
-let agentKickTimer: ReturnType<typeof setTimeout> | null = null;
 let running = false;
 let pendingReason = "";
 let lastSignature = "";
@@ -288,6 +284,149 @@ export function setLanSyncAutoConnectNetworkForTest(ips: string[] | null): void 
     testNetworkOverride = ips ? ips.map(ip => String(ip || "").trim()).filter(Boolean) : null;
 }
 
+/**
+ * 0.6.1109：自动连接四个定时器（周期检查、启动延时、隧道重试、代理补扫）的共享运行时生命周期计划。
+ * 定时器句柄与共享代次放进全局运行时；启动/停止清理所有句柄并推进代次，热更新后旧 bundle 的周期回调、延时回调与异步续排都因句柄不匹配或旧代次而静默，不会清理或覆盖新 bundle 定时器。
+ */
+export type LanAutoConnectTimerPhase =
+    | "init-existing"
+    | "init-new"
+    | "start"
+    | "stop"
+    | "startup-fire"
+    | "interval-fire"
+    | "retry-fire"
+    | "agent-kick-fire"
+    | "retry-schedule"
+    | "retry-after-trigger"
+    | "agent-kick-schedule"
+    | "trigger-now-cancel-startup";
+export interface LanAutoConnectTimerPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    clearAll: boolean;
+    advanceGeneration: boolean;
+    clearSlot: boolean;
+    execute: boolean;
+}
+export function lanAutoConnectTimerLifecyclePlan(
+    sharedValid: boolean,
+    handleCurrent: boolean,
+    generationCurrent: boolean,
+    phase: LanAutoConnectTimerPhase,
+): LanAutoConnectTimerPlan {
+    const off: LanAutoConnectTimerPlan = {proceed: false, reuseShared: false, createShared: false, clearAll: false, advanceGeneration: false, clearSlot: false, execute: false};
+    const known: LanAutoConnectTimerPhase[] = [
+        "init-existing", "init-new", "start", "stop",
+        "startup-fire", "interval-fire", "retry-fire", "agent-kick-fire",
+        "retry-schedule", "retry-after-trigger", "agent-kick-schedule", "trigger-now-cancel-startup",
+    ];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (phase === "start" || phase === "stop") return {...off, proceed: true, clearAll: true, advanceGeneration: true};
+    const both = sharedValid === true && handleCurrent === true && generationCurrent === true;
+    if (phase === "trigger-now-cancel-startup") return both ? {...off, proceed: true, clearSlot: true} : off;
+    if (phase === "startup-fire" || phase === "retry-fire" || phase === "agent-kick-fire") {
+        return both ? {...off, proceed: true, clearSlot: true, execute: true} : off;
+    }
+    if (phase === "interval-fire") return both ? {...off, proceed: true, execute: true} : off;
+    if (phase === "retry-schedule" || phase === "retry-after-trigger" || phase === "agent-kick-schedule") {
+        return sharedValid === true && generationCurrent === true ? {...off, proceed: true, execute: true} : off;
+    }
+    return off;
+}
+export function lanAutoConnectTimerLifecycle1109ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const initOld = lanAutoConnectTimerLifecyclePlan(true, true, true, "init-existing");
+    const initOldMissing = lanAutoConnectTimerLifecyclePlan(false, true, true, "init-existing");
+    const initNew = lanAutoConnectTimerLifecyclePlan(false, true, true, "init-new");
+    const initNewExisting = lanAutoConnectTimerLifecyclePlan(true, true, true, "init-new");
+    const start = lanAutoConnectTimerLifecyclePlan(false, false, false, "start");
+    const stop = lanAutoConnectTimerLifecyclePlan(false, false, false, "stop");
+    const startupLive = lanAutoConnectTimerLifecyclePlan(true, true, true, "startup-fire");
+    const startupOldHandle = lanAutoConnectTimerLifecyclePlan(true, false, true, "startup-fire");
+    const startupOldGen = lanAutoConnectTimerLifecyclePlan(true, true, false, "startup-fire");
+    const startupStopped = lanAutoConnectTimerLifecyclePlan(true, false, false, "startup-fire");
+    const intervalLive = lanAutoConnectTimerLifecyclePlan(true, true, true, "interval-fire");
+    const retryLive = lanAutoConnectTimerLifecyclePlan(true, true, true, "retry-fire");
+    const kickLive = lanAutoConnectTimerLifecyclePlan(true, true, true, "agent-kick-fire");
+    const intervalOldHandle = lanAutoConnectTimerLifecyclePlan(true, false, true, "interval-fire");
+    const retryOldGen = lanAutoConnectTimerLifecyclePlan(true, true, false, "retry-fire");
+    const kickOldHandle = lanAutoConnectTimerLifecyclePlan(true, false, true, "agent-kick-fire");
+    const retryAfterLive = lanAutoConnectTimerLifecyclePlan(true, true, true, "retry-after-trigger");
+    const retryAfterOld = lanAutoConnectTimerLifecyclePlan(true, true, false, "retry-after-trigger");
+    const kickScheduleLive = lanAutoConnectTimerLifecyclePlan(true, false, true, "agent-kick-schedule");
+    const kickScheduleOld = lanAutoConnectTimerLifecyclePlan(true, true, false, "agent-kick-schedule");
+    const triggerCancel = lanAutoConnectTimerLifecyclePlan(true, true, true, "trigger-now-cancel-startup");
+    const triggerStale = lanAutoConnectTimerLifecyclePlan(true, false, true, "trigger-now-cancel-startup");
+    const unknown = lanAutoConnectTimerLifecyclePlan(true, true, true, "unknown" as LanAutoConnectTimerPhase);
+    const off = (p: LanAutoConnectTimerPlan): boolean => p.proceed === false && p.reuseShared === false && p.createShared === false && p.clearAll === false && p.advanceGeneration === false && p.clearSlot === false && p.execute === false;
+    const checks = [
+        {name: "初始化发现已有有效共享自动连接定时器运行时时直接复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享定时器运行时时创建新的运行时状态", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "启动或停止自动连接时清空四个共享定时器槽位并推进共享代次", pass: start.proceed === true && start.clearAll === true && start.advanceGeneration === true && stop.proceed === true && stop.clearAll === true && stop.advanceGeneration === true},
+        {name: "当前代且句柄匹配的启动延时回调清除槽位并执行启动自动连接", pass: startupLive.proceed === true && startupLive.clearSlot === true && startupLive.execute === true},
+        {name: "旧句柄、旧代或已停止后的启动延时回调不执行也不清空新定时器", pass: off(startupOldHandle) && off(startupOldGen) && off(startupStopped)},
+        {name: "当前代且句柄匹配的周期检查与隧道重试回调执行并清理对应槽位", pass: intervalLive.proceed === true && intervalLive.execute === true && intervalLive.clearSlot === false && retryLive.proceed === true && retryLive.execute === true && retryLive.clearSlot === true && kickLive.proceed === true && kickLive.execute === true && kickLive.clearSlot === true},
+        {name: "旧代周期检查、隧道重试、代理补扫回调与续排全部被拒绝", pass: off(intervalOldHandle) && off(retryOldGen) && off(kickOldHandle) && off(retryAfterOld) && off(kickScheduleOld) && retryAfterLive.proceed === true && retryAfterLive.execute === true && kickScheduleLive.proceed === true && kickScheduleLive.execute === true},
+        {name: "手动立即触发仅取消当前共享启动定时器，未知阶段全部拒绝", pass: triggerCancel.proceed === true && triggerCancel.clearSlot === true && triggerCancel.execute === false && off(triggerStale) && off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+export interface LanAutoConnectTimersRuntimeState {
+    timer: any;
+    startupTimer: any;
+    retryTimer: any;
+    agentKickTimer: any;
+    generation: number;
+}
+const lanAutoConnectTimersFallback: LanAutoConnectTimersRuntimeState = {timer: null, startupTimer: null, retryTimer: null, agentKickTimer: null, generation: 0};
+export function lanAutoConnectTimersRuntime(): LanAutoConnectTimersRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanAutoConnectTimersRuntime;
+        const valid = !!(existing && typeof existing === "object" && typeof existing.generation === "number" && Number.isFinite(existing.generation)
+            && "timer" in existing && "startupTimer" in existing && "retryTimer" in existing && "agentKickTimer" in existing);
+        const init = lanAutoConnectTimerLifecyclePlan(valid, true, true, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing;
+        if (init.createShared) {
+            const created: LanAutoConnectTimersRuntimeState = {timer: null, startupTimer: null, retryTimer: null, agentKickTimer: null, generation: 0};
+            g.__syfeLanAutoConnectTimersRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanAutoConnectTimersFallback;
+}
+
+function clearAutoConnectTimerSlots(rt: LanAutoConnectTimersRuntimeState): void {
+    if (rt.timer) {
+        try { clearInterval(rt.timer); } catch { /* 忽略 */ }
+        rt.timer = null;
+    }
+    if (rt.startupTimer) {
+        try { clearTimeout(rt.startupTimer); } catch { /* 忽略 */ }
+        rt.startupTimer = null;
+    }
+    if (rt.retryTimer) {
+        try { clearTimeout(rt.retryTimer); } catch { /* 忽略 */ }
+        rt.retryTimer = null;
+    }
+    if (rt.agentKickTimer) {
+        try { clearTimeout(rt.agentKickTimer); } catch { /* 忽略 */ }
+        rt.agentKickTimer = null;
+    }
+}
+
+function advanceAutoConnectTimerGeneration(phase: "start" | "stop"): LanAutoConnectTimersRuntimeState {
+    const rt = lanAutoConnectTimersRuntime();
+    const plan = lanAutoConnectTimerLifecyclePlan(true, true, true, phase);
+    if (plan.clearAll) clearAutoConnectTimerSlots(rt);
+    if (plan.advanceGeneration) rt.generation++;
+    return rt;
+}
+
 export function isLanSyncAutoConnectEnabled(source: any): boolean {
     const config = source && typeof source.config === "object" ? source.config : source;
     return config?.lanSyncAutoConnect !== false;
@@ -308,22 +447,7 @@ function signatureOf(list: string[]): string {
 }
 
 function clearTimers(): void {
-    if (timer) {
-        clearInterval(timer);
-        timer = null;
-    }
-    if (startupTimer) {
-        clearTimeout(startupTimer);
-        startupTimer = null;
-    }
-    if (retryTimer) {
-        clearTimeout(retryTimer);
-        retryTimer = null;
-    }
-    if (agentKickTimer) {
-        clearTimeout(agentKickTimer);
-        agentKickTimer = null;
-    }
+    advanceAutoConnectTimerGeneration("stop");
 }
 
 function bindEvents(): void {
@@ -447,25 +571,32 @@ async function ensureServer(plugin: PluginWithConfig, opts: {forceProbe?: boolea
     }
 }
 
-function scheduleTunnelRetry(plugin: PluginWithConfig, delay: number, attempt = 0, expectedEpoch = lifecycleEpoch): void {
+function scheduleTunnelRetry(plugin: PluginWithConfig, delay: number, attempt = 0, expectedEpoch = lifecycleEpoch, expectedRuntimeGen = lanAutoConnectTimersRuntime().generation): void {
     const retryPlan = (phase: LanAutoConnectRetryPhase, canRetry: boolean): LanAutoConnectRetryPlan =>
-        lanAutoConnectRetryPlan(pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin) && lifecycleEpoch === expectedEpoch, canRetry, phase);
+        lanAutoConnectRetryPlan(pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin) && lifecycleEpoch === expectedEpoch && lanAutoConnectTimersRuntime().generation === expectedRuntimeGen, canRetry, phase);
     const startPlan = retryPlan("schedule", attempt < 4);
     if (!startPlan.proceed) return;
-    if (retryTimer) {
-        clearTimeout(retryTimer);
-        retryTimer = null;
+    const rt = lanAutoConnectTimersRuntime();
+    const scheduleGuard = lanAutoConnectTimerLifecyclePlan(true, true, rt.generation === expectedRuntimeGen, "retry-schedule");
+    if (!scheduleGuard.proceed || !scheduleGuard.execute) return;
+    if (rt.retryTimer) {
+        try { clearTimeout(rt.retryTimer); } catch { /* 忽略 */ }
+        rt.retryTimer = null;
     }
     if (!startPlan.armTimer) return;
     const epoch = expectedEpoch;
-    retryTimer = setTimeout(() => {
-        retryTimer = null;
+    let retryHandle: any = null;
+    retryHandle = setTimeout(() => {
+        const crt = lanAutoConnectTimersRuntime();
+        const fireGuard = lanAutoConnectTimerLifecyclePlan(true, crt.retryTimer === retryHandle, crt.generation === expectedRuntimeGen, "retry-fire");
+        if (!fireGuard.proceed || !fireGuard.execute) return;
+        if (fireGuard.clearSlot) crt.retryTimer = null;
         if (!retryPlan("timer", attempt < 4).runNow) return;
         const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks)
             .filter(task => String(task.remoteRootId || "").startsWith("agent:"));
         if (!tasks.length) return;
         if (tasks.some(task => isLanTaskRunning(task.id))) {
-            scheduleTunnelRetry(plugin, 3500, attempt + 1, epoch);
+            scheduleTunnelRetry(plugin, 3500, attempt + 1, epoch, expectedRuntimeGen);
             return;
         }
         const tunnelError = tasks.some(task => {
@@ -477,14 +608,19 @@ function scheduleTunnelRetry(plugin: PluginWithConfig, delay: number, attempt = 
         const nextAttempt = attempt + 1;
         void triggerLanSyncAutoNow(plugin, {forceLive: true})
             .then(() => {
-                const plan = lanAutoConnectRetryPlan(pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin) && lifecycleEpoch === epoch, nextAttempt < 4, "after-trigger");
-                if (plan.proceed && plan.scheduleNext) scheduleTunnelRetry(plugin, 4500 + attempt * 1500, nextAttempt, epoch);
+                const art = lanAutoConnectTimersRuntime();
+                const afterGuard = lanAutoConnectTimerLifecyclePlan(true, true, art.generation === expectedRuntimeGen, "retry-after-trigger");
+                const plan = lanAutoConnectRetryPlan(pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin) && lifecycleEpoch === epoch && afterGuard.proceed && afterGuard.execute, nextAttempt < 4, "after-trigger");
+                if (plan.proceed && plan.scheduleNext) scheduleTunnelRetry(plugin, 4500 + attempt * 1500, nextAttempt, epoch, expectedRuntimeGen);
             })
             .catch(() => {
-                const plan = lanAutoConnectRetryPlan(pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin) && lifecycleEpoch === epoch, nextAttempt < 4, "trigger-error");
-                if (plan.proceed && plan.scheduleNext) scheduleTunnelRetry(plugin, 4500 + attempt * 1500, nextAttempt, epoch);
+                const art = lanAutoConnectTimersRuntime();
+                const afterGuard = lanAutoConnectTimerLifecyclePlan(true, true, art.generation === expectedRuntimeGen, "retry-after-trigger");
+                const plan = lanAutoConnectRetryPlan(pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin) && lifecycleEpoch === epoch && afterGuard.proceed && afterGuard.execute, nextAttempt < 4, "trigger-error");
+                if (plan.proceed && plan.scheduleNext) scheduleTunnelRetry(plugin, 4500 + attempt * 1500, nextAttempt, epoch, expectedRuntimeGen);
             });
     }, delay);
+    rt.retryTimer = retryHandle;
 }
 
 async function runAutoConnect(
@@ -498,9 +634,10 @@ async function runAutoConnect(
         return;
     }
     const epoch = lifecycleEpoch;
+    const runtimeGen = lanAutoConnectTimersRuntime().generation;
     const runPlan = (phase: LanAutoConnectRunPhase): LanAutoConnectRunPlan => lanAutoConnectRunPlan(
         pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin),
-        lifecycleEpoch === epoch,
+        lifecycleEpoch === epoch && lanAutoConnectTimersRuntime().generation === runtimeGen,
         phase,
     );
     const beginPlan = runPlan("begin");
@@ -560,17 +697,30 @@ async function runAutoConnect(
                 }
             }
             // 旧地址不可达时后台立刻扫同令牌服务端,不用等候选地址逐个超时后再触发。
-            if (agentKickTimer) clearTimeout(agentKickTimer);
-            agentKickTimer = setTimeout(() => {
-                agentKickTimer = null;
-                if (!pluginRef || pluginRef !== plugin || !isLanSyncAutoConnectEnabled(plugin)) return;
-                if (lanSyncAgentStatus().state === "connected") return;
-                try {
-                    kickLanSyncAgentAutoSwitch(plugin);
-                } catch {
-                    // 扫描失败不影响 agent 自身重连
+            const kickRt = lanAutoConnectTimersRuntime();
+            const kickGuard = lanAutoConnectTimerLifecyclePlan(true, true, kickRt.generation === runtimeGen, "agent-kick-schedule");
+            if (kickGuard.proceed && kickGuard.execute) {
+                if (kickRt.agentKickTimer) {
+                    try { clearTimeout(kickRt.agentKickTimer); } catch { /* 忽略 */ }
+                    kickRt.agentKickTimer = null;
                 }
-            }, isNetworkEvent || reason === "manual" ? 300 : 1800);
+                const kickGen = kickRt.generation;
+                let kickHandle: any = null;
+                kickHandle = setTimeout(() => {
+                    const krt = lanAutoConnectTimersRuntime();
+                    const fireGuard = lanAutoConnectTimerLifecyclePlan(true, krt.agentKickTimer === kickHandle, krt.generation === kickGen, "agent-kick-fire");
+                    if (!fireGuard.proceed || !fireGuard.execute) return;
+                    if (fireGuard.clearSlot) krt.agentKickTimer = null;
+                    if (!pluginRef || pluginRef !== plugin || !isLanSyncAutoConnectEnabled(plugin)) return;
+                    if (lanSyncAgentStatus().state === "connected") return;
+                    try {
+                        kickLanSyncAgentAutoSwitch(plugin);
+                    } catch {
+                        // 扫描失败不影响 agent 自身重连
+                    }
+                }, isNetworkEvent || reason === "manual" ? 300 : 1800);
+                kickRt.agentKickTimer = kickHandle;
+            }
         }
         if (isNetworkEvent && infra.mutateInfra) {
             try {
@@ -582,7 +732,7 @@ async function runAutoConnect(
         if (opts.syncNow && infra.mutateInfra) {
             await triggerLanSyncAutoNow(plugin);
             if (!runPlan("after-sync").proceed) return;
-            scheduleTunnelRetry(plugin, 4500, 0, epoch);
+            scheduleTunnelRetry(plugin, 4500, 0, epoch, runtimeGen);
         }
         const statePlan = runPlan("state");
         if (!statePlan.proceed) return;
@@ -628,10 +778,11 @@ async function tick(plugin: PluginWithConfig): Promise<void> {
         return;
     }
     const epoch = lifecycleEpoch;
+    const runtimeGen = lanAutoConnectTimersRuntime().generation;
     const tickPlan = (phase: LanAutoConnectTickPhase): LanAutoConnectTickPlan =>
         lanAutoConnectTickPlan(
             pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin),
-            lifecycleEpoch === epoch,
+            lifecycleEpoch === epoch && lanAutoConnectTimersRuntime().generation === runtimeGen,
             phase,
         );
     if (!tickPlan("begin").proceed) return;
@@ -698,12 +849,26 @@ export function startLanSyncAutoConnect(plugin: PluginWithConfig): void {
         network,
     };
     bindEvents();
-    startupTimer = setTimeout(() => {
-        startupTimer = null;
+    const timerRt = advanceAutoConnectTimerGeneration("start");
+    const timerGen = timerRt.generation;
+    let startupHandle: any = null;
+    startupHandle = setTimeout(() => {
+        const rt = lanAutoConnectTimersRuntime();
+        const fireGuard = lanAutoConnectTimerLifecyclePlan(true, rt.startupTimer === startupHandle, rt.generation === timerGen, "startup-fire");
+        if (!fireGuard.proceed || !fireGuard.execute) return;
+        if (fireGuard.clearSlot) rt.startupTimer = null;
         if (!pluginRef || pluginRef !== plugin || !isLanSyncAutoConnectEnabled(plugin)) return;
         void runAutoConnect(plugin, "startup", {startup: true});
     }, 1200);
-    timer = setInterval(() => void tick(plugin), 2500);
+    timerRt.startupTimer = startupHandle;
+    let intervalHandle: any = null;
+    intervalHandle = setInterval(() => {
+        const rt = lanAutoConnectTimersRuntime();
+        const fireGuard = lanAutoConnectTimerLifecyclePlan(true, rt.timer === intervalHandle, rt.generation === timerGen, "interval-fire");
+        if (!fireGuard.proceed || !fireGuard.execute) return;
+        void tick(plugin);
+    }, 2500);
+    timerRt.timer = intervalHandle;
 }
 
 export function stopLanSyncAutoConnect(): void {
@@ -728,10 +893,14 @@ export function stopLanSyncAutoConnect(): void {
 /** 立即执行一次自动连接(设置保存/手动诊断/网络事件共用)。 */
 export async function triggerLanSyncAutoConnectNow(plugin: PluginWithConfig, reason = "manual"): Promise<void> {
     if (!plugin || !isLanSyncAutoConnectEnabled(plugin)) return;
-    if (!timer) startLanSyncAutoConnect(plugin);
-    if (startupTimer) {
-        clearTimeout(startupTimer);
-        startupTimer = null;
+    if (!lanAutoConnectTimersRuntime().timer) startLanSyncAutoConnect(plugin);
+    const rt = lanAutoConnectTimersRuntime();
+    if (rt.startupTimer) {
+        const cancelPlan = lanAutoConnectTimerLifecyclePlan(true, true, true, "trigger-now-cancel-startup");
+        if (cancelPlan.proceed && cancelPlan.clearSlot) {
+            try { clearTimeout(rt.startupTimer); } catch { /* 忽略 */ }
+            rt.startupTimer = null;
+        }
     }
     if (reason === "network-change") resetLanAutoSwitchThrottle();
     await runAutoConnect(plugin, reason, {
@@ -744,7 +913,7 @@ export async function triggerLanSyncAutoConnectNow(plugin: PluginWithConfig, rea
 export function getLanSyncAutoConnectDebug(): Record<string, unknown> {
     return {
         ...state,
-        timerActive: !!timer,
+        timerActive: !!lanAutoConnectTimersRuntime().timer,
         running,
         networkSignature: lastSignature,
         serverRunning: !isMobileFrontend() && isLanSyncServerRunning(),
