@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1154",
+        title: "局域网服务端启动任务与生命周期代次共享运行时",
+        body: [
+            "自审问题：局域网服务端的在途启动 Promise（serverStartPromise）与启动/停止代次（serverLifecycleEpoch）是单 bundle 私有变量；插件热更新或一键局域网更新后新 bundle 看不到旧 bundle 正在进行的服务端启动，可能并发发起第二次启动重复绑定同一端口，旧启动异步链路也可能继续清理新服务或写入监听状态；新 bundle 停止服务时递增的代次无法让旧 bundle 在途启动失效",
+            "实现：在 src/api/lan-sync.ts 新增 LanServerStartSharedPhase、LanServerStartSharedPlan、lanServerStartSharedPlan、lanServerStartShared1154ForTest 与共享运行时 __syfeLanServerStartSharedRuntime；把在途启动 Promise 与启动/停止生命周期代次提升到全局运行时；并发启动已有共享启动任务时直接复用 Promise，空闲启动递增共享代次并登记新任务，任务收尾仅仍是当前共享任务才清空 Promise、旧任务收尾忽略；停止服务递增共享代次并清空共享启动 Promise；主服务启动、HTTPS 旁路启动与旁路重启的异步存活判定统一按共享代次门控，旧代启动在 await 返回后静默退出",
+            "行为：热更新后新旧 bundle 共用同一份服务端启动任务与生命周期代次，重复启动被合并为同一 Promise，旧启动在停止/新启动后各 await 返回不再清理新监听或写状态；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanServerStartShared1154ForTest 与对应 Hook（8 项：有效共享运行时复用与缺失拒绝、无共享创建槽位与已有拒绝、空闲启动递增代次并登记任务、共享启动在途时并发启动复用 Promise、当前启动收尾清空共享 Promise 且旧任务忽略、停止递增共享代次并清空共享 Promise、各异步阶段按共享代次存活检查、未知阶段与无效共享拒绝全部动作），并保留既有 1063/1064/1105 相关用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1153",
         title: "设备隧道入站同步活跃态与对端完成态共享运行时",
         body: [

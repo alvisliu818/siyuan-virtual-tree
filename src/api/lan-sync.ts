@@ -8747,9 +8747,100 @@ let serverPort = 0;
 let serverListenHost = "";
 let serverToken = "";
 let serverTempToken = "";
-let serverStartPromise: Promise<void> | null = null;
-// 0.6.1063：服务端启动/停止代次；异步启动链路每个 await 返回后按此判定是否仍为当前启动。
-let serverLifecycleEpoch = 0;
+/**
+ * 0.6.1154：局域网服务端启动任务与生命周期代次共享运行时计划。插件热更新/一键局域网更新后复用旧 bundle 的
+ * 在途启动 Promise 与启动/停止代次；并发启动已有共享启动任务时直接复用 Promise，空闲启动递增共享代次并登记新任务，
+ * 任务收尾仅仍是当前共享任务才清空 Promise，旧任务收尾忽略；停止服务递增共享代次并清空共享启动 Promise，
+ * 旧启动后续每个 await 返回时判定代次不一致静默退出，不再清理新服务或写状态。
+ */
+export type LanServerStartSharedPhase = "init-existing" | "init-new" | "start-idle" | "start-busy" | "finish-current" | "finish-stale" | "stop" | "check-alive" | "check-stale";
+export interface LanServerStartSharedPlan {
+    reuseShared: boolean;
+    createShared: boolean;
+    incrementEpoch: boolean;
+    startTask: boolean;
+    reusePromise: boolean;
+    clearPromise: boolean;
+    proceed: boolean;
+    ignore: boolean;
+}
+export function lanServerStartSharedPlan(sharedValid: boolean, phase: LanServerStartSharedPhase): LanServerStartSharedPlan {
+    const off: LanServerStartSharedPlan = {reuseShared: false, createShared: false, incrementEpoch: false, startTask: false, reusePromise: false, clearPromise: false, proceed: false, ignore: false};
+    if (phase === "init-existing") return sharedValid ? {...off, reuseShared: true} : {...off, ignore: true};
+    if (phase === "init-new") return !sharedValid ? {...off, createShared: true} : {...off, ignore: true};
+    if (!sharedValid) return {...off, ignore: true};
+    switch (phase) {
+        case "start-idle":
+            return {...off, incrementEpoch: true, startTask: true};
+        case "start-busy":
+            return {...off, reusePromise: true};
+        case "finish-current":
+            return {...off, clearPromise: true};
+        case "finish-stale":
+            return {...off, ignore: true};
+        case "stop":
+            return {...off, incrementEpoch: true, clearPromise: true};
+        case "check-alive":
+            return {...off, proceed: true};
+        case "check-stale":
+            return {...off, ignore: true};
+        default:
+            return {...off, ignore: true};
+    }
+}
+
+/** 测试用：0.6.1154 局域网服务端启动 Promise 与生命周期代次共享运行时及旧启动门控（8 项）。 */
+export function lanServerStartShared1154ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanServerStartSharedPlan;
+    const off = (x: LanServerStartSharedPlan): boolean => x.reuseShared === false && x.createShared === false && x.incrementEpoch === false && x.startTask === false && x.reusePromise === false && x.clearPromise === false && x.proceed === false;
+    const initOld = p(true, "init-existing");
+    const initOldMissing = p(false, "init-existing");
+    const initNew = p(false, "init-new");
+    const initNewExisting = p(true, "init-new");
+    const startIdle = p(true, "start-idle");
+    const startBusy = p(true, "start-busy");
+    const finCur = p(true, "finish-current");
+    const finStale = p(true, "finish-stale");
+    const stop = p(true, "stop");
+    const alive = p(true, "check-alive");
+    const stale = p(true, "check-stale");
+    const invalidStart = p(false, "start-idle");
+    const invalidStop = p(false, "stop");
+    const unknown = p(true, "unknown" as LanServerStartSharedPhase);
+    const checks = [
+        {name: "初始化发现已有有效服务端启动共享运行时直接复用，缺失共享时拒绝复用", pass: initOld.reuseShared === true && initOld.createShared === false && initOldMissing.ignore === true && off(initOldMissing)},
+        {name: "初始化无有效共享运行时创建启动 Promise 与生命周期代次槽位，已有共享时拒绝重复创建", pass: initNew.createShared === true && initNew.reuseShared === false && initNewExisting.ignore === true && off(initNewExisting)},
+        {name: "空闲启动递增共享生命周期代次并登记新启动任务，无效共享拒绝启动", pass: startIdle.incrementEpoch === true && startIdle.startTask === true && startIdle.reusePromise === false && invalidStart.ignore === true && off(invalidStart)},
+        {name: "已有共享启动任务时并发启动直接复用 Promise，不递增代次也不创建第二个启动任务", pass: startBusy.reusePromise === true && startBusy.incrementEpoch === false && startBusy.startTask === false && startBusy.clearPromise === false},
+        {name: "当前启动任务收尾才清空共享启动 Promise，已被替换的旧任务收尾直接忽略不清理新任务", pass: finCur.clearPromise === true && finCur.incrementEpoch === false && finStale.ignore === true && off(finStale)},
+        {name: "停止服务递增共享生命周期代次并清空共享启动 Promise，无效共享拒绝停止", pass: stop.incrementEpoch === true && stop.clearPromise === true && stop.startTask === false && invalidStop.ignore === true && off(invalidStop)},
+        {name: "启动链路各阶段仅在共享生命周期代次仍为当前代次时继续，停止或新启动后的旧代检查直接忽略", pass: alive.proceed === true && alive.ignore === false && off({...alive, proceed: false}) && stale.ignore === true && stale.proceed === false && off(stale)},
+        {name: "未知启动共享阶段全部拒绝且无效共享下的收尾与代次检查也不放行", pass: unknown.ignore === true && off(unknown) && p(false, "finish-current").ignore === true && p(false, "check-alive").ignore === true && off(p(false, "check-alive"))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+export interface LanServerStartSharedRuntimeState {
+    startPromise: Promise<void> | null;
+    lifecycleEpoch: number;
+}
+const serverStartSharedFallback: LanServerStartSharedRuntimeState = {startPromise: null, lifecycleEpoch: 0};
+export function sharedLanServerStartRuntime(): LanServerStartSharedRuntimeState {
+    try {
+        const w = window as any;
+        const existing = w.__syfeLanServerStartSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "startPromise" in existing && Number.isFinite(Number(existing.lifecycleEpoch)));
+        const init = lanServerStartSharedPlan(valid, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanServerStartSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanServerStartSharedRuntimeState = {startPromise: null, lifecycleEpoch: 0};
+            w.__syfeLanServerStartSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return serverStartSharedFallback;
+}
+const serverStartShared = sharedLanServerStartRuntime();
 // 0.6.1064：HTTPS 旁路重启操作代次；并发重启或主服务停止/重启后，旧重启的异步核验/回滚不得再写端点或启动旁路。
 // 0.6.1105：该代次已并入共享运行时 __syfeLocalSendHttpsRuntime.restartEpoch。
 // 服务端实例 id + 共享根版本号:对端实时同步轮询 /revision 判断「有没有新改动」。
@@ -19163,13 +19254,17 @@ export function lanServerStartLifecycle1063ForTest(): {ok: boolean; checks: Arra
 // 0.6.1063：启动代次在发起时捕获；stop 递增代次并立即清空 serverStartPromise，旧启动在任一 await 返回后静默退出。
 export async function startLanSyncServer(plugin: PluginWithConfig): Promise<void> {
     if (isLanSyncServerRunning()) return;
-    if (serverStartPromise) return serverStartPromise;
-    const epoch = ++serverLifecycleEpoch;
+    const busyPlan = lanServerStartSharedPlan(true, serverStartShared.startPromise ? "start-busy" : "start-idle");
+    if (busyPlan.reusePromise && serverStartShared.startPromise) return serverStartShared.startPromise;
+    if (!busyPlan.startTask) return;
+    if (busyPlan.incrementEpoch) serverStartShared.lifecycleEpoch++;
+    const epoch = serverStartShared.lifecycleEpoch;
     let task: Promise<void> | null = null;
     task = doStartLanSyncServer(plugin, epoch).finally(() => {
-        if (serverStartPromise === task) serverStartPromise = null;
+        const finishPlan = lanServerStartSharedPlan(true, serverStartShared.startPromise === task ? "finish-current" : "finish-stale");
+        if (finishPlan.clearPromise) serverStartShared.startPromise = null;
     });
-    serverStartPromise = task;
+    serverStartShared.startPromise = task;
     return task;
 }
 
@@ -19352,9 +19447,9 @@ async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, li
     // 0.6.1063：HTTPS 旁路启动含证书身份读取与监听两个 await；期间 stop/新启动后不得再挂载旧服务或改写端点状态。
     // 0.6.1064：并发调用 restartLocalSendHttpsServer 会增加重启操作代次，旧调用（含自动重启定时器）在 await 后同样静默退出。
     const rt = lanLocalSendHttpsRuntime();
-    const lifecycleEpoch = serverLifecycleEpoch;
+    const lifecycleEpoch = serverStartShared.lifecycleEpoch;
     const restartEpoch = rt.restartEpoch;
-    const alive = (): boolean => serverLifecycleEpoch === lifecycleEpoch && rt.restartEpoch === restartEpoch;
+    const alive = (): boolean => lanServerStartSharedPlan(true, serverStartShared.lifecycleEpoch === lifecycleEpoch ? "check-alive" : "check-stale").proceed && rt.restartEpoch === restartEpoch;
     stopLocalSendHttpsServer();
     if (plugin.config?.lanTempLocalSendHttps === false) {
         setLocalSendHttpsEndpoint(0, "");
@@ -19565,8 +19660,8 @@ export async function restartLocalSendHttpsServer(
     const startPlan = lanLocalSendHttpsRestartPlan(true, "start");
     if (startPlan.invalidateOperation) rt.restartEpoch++;
     const operationEpoch = rt.restartEpoch;
-    const serverEpochAtStart = serverLifecycleEpoch;
-    const alive = (): boolean => operationEpoch === rt.restartEpoch && serverEpochAtStart === serverLifecycleEpoch;
+    const serverEpochAtStart = serverStartShared.lifecycleEpoch;
+    const alive = (): boolean => operationEpoch === rt.restartEpoch && lanServerStartSharedPlan(true, serverEpochAtStart === serverStartShared.lifecycleEpoch ? "check-alive" : "check-stale").proceed;
     const verifyExpected = async (forceReason?: string): Promise<{ok: boolean; error?: string; rolledBack?: boolean; fingerprint?: string}> => {
         if (autoExpected) {
             // 恢复自动生成身份后没有自定义证书可校验/回滚：只核对内存与配置中实际生效的自动指纹，
@@ -19799,7 +19894,7 @@ async function doStartLanSyncServer(plugin: PluginWithConfig, epoch: number): Pr
     if (!isNativeFsAvailable()) {
         throw new Error("局域网同步需要思源桌面端");
     }
-    const alive = (): boolean => serverLifecycleEpoch === epoch;
+    const alive = (): boolean => lanServerStartSharedPlan(true, serverStartShared.lifecycleEpoch === epoch ? "check-alive" : "check-stale").proceed;
     stopLanSyncServerResources();
     configureLanHttpConnectionLimits(plugin);
     const nreq = reqNode();
@@ -20055,8 +20150,9 @@ function stopLanSyncServerResources(): void {
 
 export function stopLanSyncServer(): void {
     const stopPlan = lanServerStartPlan(false, "stop");
-    if (stopPlan.invalidateGeneration) serverLifecycleEpoch++;
-    if (stopPlan.clearStartPromise) serverStartPromise = null;
+    const sharedStopPlan = lanServerStartSharedPlan(true, "stop");
+    if (stopPlan.invalidateGeneration && sharedStopPlan.incrementEpoch) serverStartShared.lifecycleEpoch++;
+    if (stopPlan.clearStartPromise && sharedStopPlan.clearPromise) serverStartShared.startPromise = null;
     stopLanSyncServerResources();
 }
 
