@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1134",
+        title: "无线探测缓存共享运行时与旧在途结果门控",
+        body: [
+            "自审问题：Wi‑Fi 探测的 10 秒缓存对象与在途探测 Promise 是单 bundle 私有变量；插件热更新或一键局域网更新后旧 bundle 与新 bundle 各自运营一份探测缓存与在途请求，两个 bundle 同时判断运行条件时会重复启动系统无线命令，旧 bundle 迟到的探测结果还会覆盖新 bundle 已提交的新 SSID 或新网络状态，导致网络条件判断抖动与外部命令重复执行",
+            "实现：在 src/api/lan-sync-runtime.ts 新增 LanWifiProbeCacheSharedPhase、LanWifiProbeCacheSharedPlan、lanWifiProbeCacheSharedLifecyclePlan、lanWifiProbeCacheSharedLifecycle1134ForTest 与共享运行时 __syfeLanWifiProbeSharedRuntime；把探测缓存对象与在途探测 Promise 提升到全局运行时，非强制刷新命中共享缓存直接复用，强制刷新跳过缓存并清理共享缓存后重新探测，在途期间新旧 bundle 与并发调用加入同一 Promise 不重复启动外部命令，探测完成提交共享缓存，仅当前在途归属收尾清共享引用，测试重置同时清共享缓存与在途引用",
+            "行为：热更新后新旧 bundle 共用同一份 10 秒探测缓存与同一在途探测 Promise；缓存命中直接复用，强制刷新先清理共享缓存再重新探测，在途探测加入同一结果，完成提交共享缓存，旧探测完成不清新探测的在途引用；重置同时清共享缓存与在途引用，无效共享运行时与未知阶段拒绝动作；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanWifiProbeCacheSharedLifecycle1134ForTest 与对应 Hook（8 项：复用已有共享无线探测缓存运行时且缺失拒绝、无共享时创建共享缓存与在途槽位且已有拒绝重复创建、非强制命中复用缓存与强制刷新跳过缓存读取、在途检查加入同一 Promise 与开始探测登记在途及强制刷新清缓存、完成提交共享缓存、仅当前在途归属收尾清引用与旧探测不清新引用、重置清共享缓存与在途引用及强制刷新清理仅清缓存、未知阶段与无效共享拒绝全部动作），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1133",
         title: "运行状态共享运行时与旧进度写盘门控",
         body: [

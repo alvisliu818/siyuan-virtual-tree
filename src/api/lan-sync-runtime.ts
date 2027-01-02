@@ -1733,8 +1733,88 @@ interface LanWifiProbeOptions {
     timeoutMs?: number;
 }
 
-let lanWifiProbeCache: {at: number; ssid?: string; isWifi?: boolean} | null = null;
-let lanWifiProbeInFlight: Promise<{at: number; ssid?: string; isWifi?: boolean}> | null = null;
+/**
+ * 0.6.1134：Wi‑Fi 探测缓存与在途探测共享运行时生命周期计划。
+ * Wi‑Fi 探测缓存对象与在途探测 Promise 提升到全局运行时；热更新后新旧 bundle 共用同一份 10 秒缓存与同一在途探测，非强制刷新命中缓存直接复用，强制刷新跳过缓存清理后重新探测，在途探测期间其他 bundle 或并发调用加入同一 Promise 不重复启动外部命令，探测完成提交共享缓存，仅当前在途归属收尾清引用，重置同时清共享缓存与在途引用，避免跨 bundle 重复执行系统无线命令与旧结果覆盖新结果。
+ */
+export type LanWifiProbeCacheSharedPhase = "init-existing" | "init-new" | "cache-check" | "inflight-check" | "start" | "commit" | "finish" | "fresh-clear" | "reset-clear";
+export interface LanWifiProbeCacheSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    readCache: boolean;
+    joinInFlight: boolean;
+    startProbe: boolean;
+    commitCache: boolean;
+    clearCache: boolean;
+    clearInflight: boolean;
+}
+export function lanWifiProbeCacheSharedLifecyclePlan(sharedValid: boolean, ownerCurrent: boolean, fresh: boolean, phase: LanWifiProbeCacheSharedPhase): LanWifiProbeCacheSharedPlan {
+    const off: LanWifiProbeCacheSharedPlan = {proceed: false, reuseShared: false, createShared: false, readCache: false, joinInFlight: false, startProbe: false, commitCache: false, clearCache: false, clearInflight: false};
+    const known: LanWifiProbeCacheSharedPhase[] = ["init-existing", "init-new", "cache-check", "inflight-check", "start", "commit", "finish", "fresh-clear", "reset-clear"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "cache-check") return fresh === true ? {...off, proceed: true} : {...off, proceed: true, readCache: true};
+    if (phase === "inflight-check") return {...off, proceed: true, joinInFlight: true};
+    if (phase === "start") return fresh === true ? {...off, proceed: true, startProbe: true, clearCache: true} : {...off, proceed: true, startProbe: true};
+    if (phase === "commit") return {...off, proceed: true, commitCache: true};
+    if (phase === "finish") return ownerCurrent === true ? {...off, proceed: true, clearInflight: true} : off;
+    if (phase === "fresh-clear") return {...off, proceed: true, clearCache: true};
+    return {...off, proceed: true, clearCache: true, clearInflight: true};
+}
+export function lanWifiProbeCacheSharedLifecycle1134ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanWifiProbeCacheSharedLifecyclePlan;
+    const initOld = p(true, true, false, "init-existing");
+    const initOldMissing = p(false, true, false, "init-existing");
+    const initNew = p(false, false, false, "init-new");
+    const initNewExisting = p(true, false, false, "init-new");
+    const cacheNormal = p(true, true, false, "cache-check");
+    const cacheFresh = p(true, true, true, "cache-check");
+    const join = p(true, true, false, "inflight-check");
+    const startNormal = p(true, true, false, "start");
+    const startFresh = p(true, true, true, "start");
+    const commit = p(true, true, false, "commit");
+    const finishOk = p(true, true, false, "finish");
+    const finishStale = p(true, false, false, "finish");
+    const freshClear = p(true, true, true, "fresh-clear");
+    const reset = p(true, true, false, "reset-clear");
+    const invalid = p(false, true, false, "cache-check");
+    const unknown = p(true, true, true, "unknown" as LanWifiProbeCacheSharedPhase);
+    const off = (x: LanWifiProbeCacheSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.readCache === false && x.joinInFlight === false && x.startProbe === false && x.commitCache === false && x.clearCache === false && x.clearInflight === false;
+    const checks = [
+        {name: "初始化发现已有有效共享无线探测缓存运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享无线探测缓存运行时创建共享缓存槽位与在途槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "非强制刷新命中共享缓存允许直接复用，强制刷新跳过缓存读取", pass: cacheNormal.proceed === true && cacheNormal.readCache === true && cacheFresh.proceed === true && cacheFresh.readCache === false && cacheFresh.startProbe === false},
+        {name: "在途探测检查允许加入同一共享 Promise，开始探测登记共享在途且强制刷新先清共享缓存", pass: join.proceed === true && join.joinInFlight === true && startNormal.proceed === true && startNormal.startProbe === true && startNormal.clearCache === false && startFresh.startProbe === true && startFresh.clearCache === true},
+        {name: "探测完成提交共享探测缓存", pass: commit.proceed === true && commit.commitCache === true && commit.clearInflight === false},
+        {name: "仅当前在途归属收尾清共享在途引用，旧探测完成不清新探测引用", pass: finishOk.proceed === true && finishOk.clearInflight === true && off(finishStale)},
+        {name: "测试重置同时清共享缓存与在途引用，强制刷新清理仅清共享缓存", pass: reset.proceed === true && reset.clearCache === true && reset.clearInflight === true && freshClear.clearCache === true && freshClear.clearInflight === false},
+        {name: "未知无线探测共享阶段与无效共享拒绝全部动作", pass: off(unknown) && off(invalid)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanWifiProbeSharedRuntimeState {
+    cache: {at: number; ssid?: string; isWifi?: boolean} | null;
+    inFlight: Promise<{at: number; ssid?: string; isWifi?: boolean}> | null;
+}
+const lanWifiProbeSharedFallback: LanWifiProbeSharedRuntimeState = {cache: null, inFlight: null};
+export function lanWifiProbeSharedRuntime(): LanWifiProbeSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanWifiProbeSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "cache" in existing && "inFlight" in existing);
+        const init = lanWifiProbeCacheSharedLifecyclePlan(valid, true, false, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanWifiProbeSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanWifiProbeSharedRuntimeState = {cache: null, inFlight: null};
+            g.__syfeLanWifiProbeSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanWifiProbeSharedFallback;
+}
 let lanWifiSsidRecorder: ((ssid: string) => void) | null = null;
 
 /** 注册已知 Wi‑Fi 采集回调：运行时探测到新 SSID 时交给插件持久化。 */
@@ -1797,24 +1877,36 @@ function commitLanWifiProbeInfo(info: LanWifiProbeInfo): {at: number; ssid?: str
     if (ssid) {
         try { lanWifiSsidRecorder?.(ssid); } catch { /* 记录失败不影响同步条件判断 */ }
     }
-    lanWifiProbeCache = {at: Date.now(), ...(ssid ? {ssid} : {}), ...(isWifi !== undefined ? {isWifi} : {})};
-    return lanWifiProbeCache;
+    const rt = lanWifiProbeSharedRuntime();
+    const next = {at: Date.now(), ...(ssid ? {ssid} : {}), ...(isWifi !== undefined ? {isWifi} : {})};
+    const commit = lanWifiProbeCacheSharedLifecyclePlan(true, true, false, "commit");
+    if (commit.proceed && commit.commitCache) rt.cache = next;
+    return rt.cache || next;
 }
 
 /** 测试辅助：清空 Wi‑Fi 探测缓存与在途请求，避免注入的探测结果影响后续条件判断。 */
 export function resetLanWifiProbeCacheForTest(): void {
-    lanWifiProbeCache = null;
-    lanWifiProbeInFlight = null;
+    const rt = lanWifiProbeSharedRuntime();
+    const reset = lanWifiProbeCacheSharedLifecyclePlan(true, true, false, "reset-clear");
+    if (reset.proceed && reset.clearCache) rt.cache = null;
+    if (reset.proceed && reset.clearInflight) rt.inFlight = null;
 }
 
 /** 读取当前 Wi‑Fi SSID（无法读取/未连 Wi‑Fi 返回空串）；fresh=true 绕过 10 秒探测缓存。 */
 export function probeLanWifiSsid(fresh = false): string {
-    if (fresh) lanWifiProbeCache = null;
+    if (fresh) clearLanWifiProbeCache();
     return normalizeLanWifiSsid(probeLanWifiInfo().ssid);
 }
 
+function clearLanWifiProbeCache(): void {
+    const rt = lanWifiProbeSharedRuntime();
+    const clear = lanWifiProbeCacheSharedLifecyclePlan(true, true, true, "fresh-clear");
+    if (clear.proceed && clear.clearCache) rt.cache = null;
+}
+
 function probeLanWifiInfo(): LanWifiProbeInfo {
-    if (lanWifiProbeCache && Date.now() - lanWifiProbeCache.at < 10000) return lanWifiProbeCache;
+    const rt = lanWifiProbeSharedRuntime();
+    if (rt.cache && Date.now() - rt.cache.at < 10000) return rt.cache;
     let ssid: string | undefined;
     let isWifi: boolean | undefined;
     try {
@@ -1856,11 +1948,15 @@ function probeLanWifiInfo(): LanWifiProbeInfo {
  */
 export async function probeLanWifiInfoAsync(opts: LanWifiProbeOptions = {}): Promise<LanWifiProbeInfo> {
     const fresh = opts.fresh === true;
-    if (!fresh && lanWifiProbeCache && Date.now() - lanWifiProbeCache.at < 10000) {
-        return {...lanWifiProbeCache};
+    const rt = lanWifiProbeSharedRuntime();
+    const cacheCheck = lanWifiProbeCacheSharedLifecyclePlan(true, true, fresh, "cache-check");
+    if (cacheCheck.proceed && cacheCheck.readCache && rt.cache && Date.now() - rt.cache.at < 10000) {
+        return {...rt.cache};
     }
-    if (lanWifiProbeInFlight) return {...await lanWifiProbeInFlight};
-    if (fresh) lanWifiProbeCache = null;
+    const join = lanWifiProbeCacheSharedLifecyclePlan(true, true, fresh, "inflight-check");
+    if (join.proceed && join.joinInFlight && rt.inFlight) return {...await rt.inFlight};
+    const start = lanWifiProbeCacheSharedLifecyclePlan(true, true, fresh, "start");
+    if (fresh && start.proceed && start.clearCache) rt.cache = null;
     const run = (async (): Promise<{at: number; ssid?: string; isWifi?: boolean}> => {
         let info: LanWifiProbeInfo = {};
         try {
@@ -1875,11 +1971,12 @@ export async function probeLanWifiInfoAsync(opts: LanWifiProbeOptions = {}): Pro
         } catch { /* 没有无线网卡/命令不可用/权限不足/超时 */ }
         return commitLanWifiProbeInfo(info);
     })();
-    lanWifiProbeInFlight = run;
+    if (start.proceed && start.startProbe) rt.inFlight = run;
     try {
         return {...await run};
     } finally {
-        if (lanWifiProbeInFlight === run) lanWifiProbeInFlight = null;
+        const finish = lanWifiProbeCacheSharedLifecyclePlan(true, rt.inFlight === run, fresh, "finish");
+        if (finish.proceed && finish.clearInflight && rt.inFlight === run) rt.inFlight = null;
     }
 }
 
