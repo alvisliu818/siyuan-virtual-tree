@@ -108,7 +108,83 @@ interface FolderStatusStore {
     snapshots: Record<string, LanFolderStatusSnapshot>;
 }
 
-let cache: FolderStatusStore | null = null;
+/**
+ * 0.6.1131：文件夹状态本地存储缓存共享运行时生命周期计划。
+ * 文件夹状态缓存对象提升到全局运行时；热更新后新旧 bundle 共用同一份状态缓存，读取命中直接复用共享对象、未命中才从本地存储加载并提交共享缓存，保存时更新共享缓存后整库落盘再派发事件，重置清空共享缓存并移除本地存储，避免跨 bundle 各自缓存旧快照后整库覆盖其他 bundle 刚记录的状态。
+ */
+export type LanFolderStatusCacheSharedPhase = "init-existing" | "init-new" | "cache-hit" | "cache-miss" | "load-commit" | "save-update" | "save-persist" | "reset-clear";
+export interface LanFolderStatusCacheSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    useSharedCache: boolean;
+    loadStorage: boolean;
+    commitSharedCache: boolean;
+    replaceSharedCache: boolean;
+    writeStorage: boolean;
+    clearSharedCache: boolean;
+}
+export function lanFolderStatusCacheSharedLifecyclePlan(sharedValid: boolean, phase: LanFolderStatusCacheSharedPhase): LanFolderStatusCacheSharedPlan {
+    const off: LanFolderStatusCacheSharedPlan = {proceed: false, reuseShared: false, createShared: false, useSharedCache: false, loadStorage: false, commitSharedCache: false, replaceSharedCache: false, writeStorage: false, clearSharedCache: false};
+    const known: LanFolderStatusCacheSharedPhase[] = ["init-existing", "init-new", "cache-hit", "cache-miss", "load-commit", "save-update", "save-persist", "reset-clear"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "cache-hit") return {...off, proceed: true, useSharedCache: true};
+    if (phase === "cache-miss") return {...off, proceed: true, loadStorage: true};
+    if (phase === "load-commit") return {...off, proceed: true, commitSharedCache: true};
+    if (phase === "save-update") return {...off, proceed: true, replaceSharedCache: true};
+    if (phase === "save-persist") return {...off, proceed: true, writeStorage: true};
+    return {...off, proceed: true, clearSharedCache: true};
+}
+export function lanFolderStatusCacheSharedLifecycle1131ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanFolderStatusCacheSharedLifecyclePlan;
+    const initOld = p(true, "init-existing");
+    const initOldMissing = p(false, "init-existing");
+    const initNew = p(false, "init-new");
+    const initNewExisting = p(true, "init-new");
+    const hit = p(true, "cache-hit");
+    const miss = p(true, "cache-miss");
+    const commit = p(true, "load-commit");
+    const update = p(true, "save-update");
+    const persist = p(true, "save-persist");
+    const reset = p(true, "reset-clear");
+    const invalidHit = p(false, "cache-hit");
+    const invalidReset = p(false, "reset-clear");
+    const unknown = p(true, "unknown" as LanFolderStatusCacheSharedPhase);
+    const off = (x: LanFolderStatusCacheSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.useSharedCache === false && x.loadStorage === false && x.commitSharedCache === false && x.replaceSharedCache === false && x.writeStorage === false && x.clearSharedCache === false;
+    const checks = [
+        {name: "初始化发现已有有效共享文件夹状态缓存运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享文件夹状态缓存运行时创建共享缓存槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "文件夹状态缓存命中直接复用共享缓存对象，不重复读取本地存储", pass: hit.proceed === true && hit.useSharedCache === true && hit.loadStorage === false && hit.commitSharedCache === false},
+        {name: "文件夹状态缓存未命中轮到加载时读取本地存储并提交共享缓存", pass: miss.proceed === true && miss.loadStorage === true && miss.useSharedCache === false && commit.proceed === true && commit.commitSharedCache === true},
+        {name: "文件夹状态保存更新共享缓存对象并写本地存储", pass: update.proceed === true && update.replaceSharedCache === true && update.writeStorage === false && persist.proceed === true && persist.writeStorage === true && persist.replaceSharedCache === false},
+        {name: "文件夹状态保存后共享缓存保留最新快照供其他 bundle 读取", pass: persist.proceed === true && persist.writeStorage === true && persist.clearSharedCache === false && persist.commitSharedCache === false},
+        {name: "文件夹状态测试重置清空共享缓存并移除本地存储，无效共享拒绝执行", pass: reset.proceed === true && reset.clearSharedCache === true && reset.writeStorage === false && off(invalidReset)},
+        {name: "未知文件夹状态共享缓存阶段与无效共享拒绝全部动作", pass: off(unknown) && off(invalidHit)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanFolderStatusSharedRuntimeState {
+    cache: FolderStatusStore | null;
+}
+const lanFolderStatusSharedFallback: LanFolderStatusSharedRuntimeState = {cache: null};
+export function lanFolderStatusSharedRuntime(): LanFolderStatusSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanFolderStatusSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "cache" in existing);
+        const init = lanFolderStatusCacheSharedLifecyclePlan(valid, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanFolderStatusSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanFolderStatusSharedRuntimeState = {cache: null};
+            g.__syfeLanFolderStatusSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanFolderStatusSharedFallback;
+}
 
 function storage(): Storage | null {
     try {
@@ -221,24 +297,37 @@ function sanitizeStore(raw: any): FolderStatusStore {
 }
 
 function loadStore(): FolderStatusStore {
-    if (cache) return cache;
+    const rt = lanFolderStatusSharedRuntime();
+    const hit = lanFolderStatusCacheSharedLifecyclePlan(true, "cache-hit");
+    if (hit.proceed && hit.useSharedCache && rt.cache) return rt.cache;
+    const miss = lanFolderStatusCacheSharedLifecyclePlan(true, "cache-miss");
     let parsed: any = null;
-    try {
-        const text = storage()?.getItem(LAN_FOLDER_STATUS_STORAGE_KEY) || "";
-        if (text) parsed = JSON.parse(text);
-    } catch { /* 损坏或不可用时退回空存储 */ }
-    cache = sanitizeStore(parsed);
-    return cache;
+    if (miss.proceed && miss.loadStorage) {
+        try {
+            const text = storage()?.getItem(LAN_FOLDER_STATUS_STORAGE_KEY) || "";
+            if (text) parsed = JSON.parse(text);
+        } catch { /* 损坏或不可用时退回空存储 */ }
+    }
+    const loaded = sanitizeStore(parsed);
+    const commit = lanFolderStatusCacheSharedLifecyclePlan(true, "load-commit");
+    if (commit.proceed && commit.commitSharedCache) rt.cache = loaded;
+    return rt.cache || loaded;
 }
 
 function saveStore(store: FolderStatusStore): void {
-    cache = store;
+    const rt = lanFolderStatusSharedRuntime();
+    const update = lanFolderStatusCacheSharedLifecyclePlan(true, "save-update");
+    if (update.proceed && update.replaceSharedCache) rt.cache = store;
+    const persist = lanFolderStatusCacheSharedLifecyclePlan(true, "save-persist");
+    if (persist.proceed && persist.writeStorage) {
+        try {
+            storage()?.setItem(LAN_FOLDER_STATUS_STORAGE_KEY, JSON.stringify(rt.cache || store));
+        } catch { /* 存储满或不可用时只保留内存态 */ }
+    }
     try {
-        storage()?.setItem(LAN_FOLDER_STATUS_STORAGE_KEY, JSON.stringify(store));
-    } catch { /* 存储满或不可用时只保留内存态 */ }
-    try {
+        const current = rt.cache || store;
         if (typeof window !== "undefined" && typeof CustomEvent === "function" && typeof window.dispatchEvent === "function") {
-            window.dispatchEvent(new CustomEvent(LAN_FOLDER_STATUS_EVENT, {detail: {snapshots: {...store.snapshots}}}));
+            window.dispatchEvent(new CustomEvent(LAN_FOLDER_STATUS_EVENT, {detail: {snapshots: {...current.snapshots}}}));
         }
     } catch { /* 非浏览器环境忽略 */ }
 }
@@ -462,7 +551,9 @@ export function clearLanFolderStatusSnapshots(taskId?: string): void {
 
 /** 清空并重置缓存（测试清理用）。 */
 export function resetLanFolderStatusStoreForTest(): void {
-    cache = null;
+    const rt = lanFolderStatusSharedRuntime();
+    const reset = lanFolderStatusCacheSharedLifecyclePlan(true, "reset-clear");
+    if (reset.proceed && reset.clearSharedCache) rt.cache = null;
     try {
         storage()?.removeItem(LAN_FOLDER_STATUS_STORAGE_KEY);
     } catch { /* 忽略 */ }
