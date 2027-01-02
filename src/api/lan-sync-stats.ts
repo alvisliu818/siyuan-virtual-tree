@@ -29,16 +29,112 @@ export interface LanTransferStatsSnapshot {
 }
 
 const RATE_WINDOW_SEC = 2;
-const startedAt = Date.now();
-let updatedAt = 0;
-let upBytes = 0;
-let downBytes = 0;
-let peakUpRateBps = 0;
-let peakDownRateBps = 0;
-let requests = 0;
-let errors = 0;
-const upBuckets = new Map<number, number>();
-const downBuckets = new Map<number, number>();
+
+/**
+ * 0.6.1163：传输统计共享运行时。插件热更新/一键局域网更新后新 bundle 继续沿用旧 bundle 的会话起点、
+ * 累计上传/下载字节、峰值速率、请求/失败计数与速率滑窗桶，避免监控摘要与诊断面板在热更新后突然归零、
+ * 运行时长从零重算；记录上行/下行、成功/失败请求、重置与读取均按阶段门控。
+ */
+export type LanTransferStatsSharedPhase = "init-existing" | "init-new" | "record-up" | "record-down" | "note-ok" | "note-error" | "reset" | "read-snapshot";
+export interface LanTransferStatsSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    writeBytes: boolean;
+    writeUp: boolean;
+    writeDown: boolean;
+    writeUpdatedAt: boolean;
+    updatePeaks: boolean;
+    writeRequests: boolean;
+    countError: boolean;
+    resetCounters: boolean;
+    clearBuckets: boolean;
+    readSnapshot: boolean;
+}
+export function lanTransferStatsSharedPlan(sharedValid: boolean, phase: LanTransferStatsSharedPhase): LanTransferStatsSharedPlan {
+    const off: LanTransferStatsSharedPlan = {proceed: false, reuseShared: false, createShared: false, writeBytes: false, writeUp: false, writeDown: false, writeUpdatedAt: false, updatePeaks: false, writeRequests: false, countError: false, resetCounters: false, clearBuckets: false, readSnapshot: false};
+    const known: LanTransferStatsSharedPhase[] = ["init-existing", "init-new", "record-up", "record-down", "note-ok", "note-error", "reset", "read-snapshot"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "record-up") return {...off, proceed: true, writeBytes: true, writeUp: true, writeUpdatedAt: true, updatePeaks: true};
+    if (phase === "record-down") return {...off, proceed: true, writeBytes: true, writeDown: true, writeUpdatedAt: true, updatePeaks: true};
+    if (phase === "note-ok") return {...off, proceed: true, writeRequests: true, writeUpdatedAt: true};
+    if (phase === "note-error") return {...off, proceed: true, writeRequests: true, countError: true, writeUpdatedAt: true};
+    if (phase === "reset") return {...off, proceed: true, resetCounters: true, clearBuckets: true};
+    return {...off, proceed: true, readSnapshot: true};
+}
+export function lanTransferStatsShared1163ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanTransferStatsSharedPlan;
+    const off = (x: LanTransferStatsSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.writeBytes === false && x.writeUp === false && x.writeDown === false && x.writeUpdatedAt === false && x.updatePeaks === false && x.writeRequests === false && x.countError === false && x.resetCounters === false && x.clearBuckets === false && x.readSnapshot === false;
+    const initOld = p(true, "init-existing");
+    const initNew = p(false, "init-new");
+    const up = p(true, "record-up");
+    const down = p(true, "record-down");
+    const noteOk = p(true, "note-ok");
+    const noteError = p(true, "note-error");
+    const reset = p(true, "reset");
+    const read = p(true, "read-snapshot");
+    const unknown = p(true, "unknown" as LanTransferStatsSharedPhase);
+    const checks = [
+        {name: "初始化统计已有有效共享运行时直接复用，缺失时拒绝复用且不触发任何写入", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && initOld.writeBytes === false && initOld.readSnapshot === false && off(p(false, "init-existing"))},
+        {name: "初始化无有效共享运行时创建统计与速率桶槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && initNew.writeBytes === false && initNew.writeRequests === false && off(p(true, "init-new"))},
+        {name: "记录上行与下行仅写对应方向字节与速率桶，并更新活动时间与峰速不触碰请求计数", pass: up.proceed === true && up.writeBytes === true && up.writeUp === true && up.writeDown === false && up.writeUpdatedAt === true && up.updatePeaks === true && up.writeRequests === false && up.countError === false && down.proceed === true && down.writeBytes === true && down.writeDown === true && down.writeUp === false && down.writeUpdatedAt === true && down.updatePeaks === true && down.writeRequests === false && down.resetCounters === false},
+        {name: "记录成功请求仅增加请求数并更新活动时间，不计失败不改字节峰值不重置不读取", pass: noteOk.proceed === true && noteOk.writeRequests === true && noteOk.writeUpdatedAt === true && noteOk.countError === false && noteOk.writeBytes === false && noteOk.updatePeaks === false && noteOk.resetCounters === false && noteOk.readSnapshot === false},
+        {name: "记录失败请求增加请求数并计一次失败且更新活动时间，不改字节峰值不重置不读取", pass: noteError.proceed === true && noteError.writeRequests === true && noteError.countError === true && noteError.writeUpdatedAt === true && noteError.writeBytes === false && noteError.updatePeaks === false && noteError.resetCounters === false && noteError.readSnapshot === false},
+        {name: "重置统计仅清零计数并清空上下行速率桶，不写入不记录请求不读取", pass: reset.proceed === true && reset.resetCounters === true && reset.clearBuckets === true && reset.writeBytes === false && reset.writeRequests === false && reset.updatePeaks === false && reset.readSnapshot === false && reset.reuseShared === false},
+        {name: "读取统计快照仅允许读取共享统计，不修改计数速率桶或初始化槽位", pass: read.proceed === true && read.readSnapshot === true && read.writeBytes === false && read.writeRequests === false && read.updatePeaks === false && read.resetCounters === false && read.clearBuckets === false && read.reuseShared === false},
+        {name: "无效共享拒绝统计记录重置与读取全部阶段，未知阶段即使共享有效也拒绝全部动作", pass: off(p(false, "record-up")) && off(p(false, "record-down")) && off(p(false, "note-ok")) && off(p(false, "note-error")) && off(p(false, "reset")) && off(p(false, "read-snapshot")) && off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanTransferStatsSharedState {
+    startedAt: number;
+    updatedAt: number;
+    upBytes: number;
+    downBytes: number;
+    peakUpRateBps: number;
+    peakDownRateBps: number;
+    requests: number;
+    errors: number;
+    upBuckets: Map<number, number>;
+    downBuckets: Map<number, number>;
+}
+const lanTransferStatsSharedFallback: LanTransferStatsSharedState = {
+    startedAt: Date.now(), updatedAt: 0, upBytes: 0, downBytes: 0, peakUpRateBps: 0, peakDownRateBps: 0, requests: 0, errors: 0,
+    upBuckets: new Map(), downBuckets: new Map(),
+};
+export function sharedLanTransferStatsState(): LanTransferStatsSharedState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanTransferStatsSharedRuntime;
+        const valid = !!(existing && typeof existing === "object"
+            && typeof existing.startedAt === "number" && existing.startedAt > 0
+            && typeof existing.updatedAt === "number" && typeof existing.upBytes === "number" && typeof existing.downBytes === "number"
+            && typeof existing.peakUpRateBps === "number" && typeof existing.peakDownRateBps === "number"
+            && typeof existing.requests === "number" && typeof existing.errors === "number"
+            && existing.upBuckets instanceof Map && existing.downBuckets instanceof Map);
+        const init = lanTransferStatsSharedPlan(valid, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanTransferStatsSharedState;
+        if (init.createShared) {
+            const created: LanTransferStatsSharedState = {
+                startedAt: Date.now(), updatedAt: 0, upBytes: 0, downBytes: 0, peakUpRateBps: 0, peakDownRateBps: 0, requests: 0, errors: 0,
+                upBuckets: new Map(), downBuckets: new Map(),
+            };
+            g.__syfeLanTransferStatsSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanTransferStatsSharedFallback;
+}
+const transferStatsShared = sharedLanTransferStatsState();
+const startedAt = transferStatsShared.startedAt;
+const upBuckets = transferStatsShared.upBuckets;
+const downBuckets = transferStatsShared.downBuckets;
+function isLanTransferStatsSharedValid(): boolean {
+    return transferStatsShared.upBuckets instanceof Map && transferStatsShared.downBuckets instanceof Map && typeof transferStatsShared.upBytes === "number" && typeof transferStatsShared.startedAt === "number" && transferStatsShared.startedAt > 0;
+}
 
 function finiteNonNegative(n: unknown): number {
     const v = Number(n);
@@ -66,53 +162,76 @@ function rateOf(buckets: Map<number, number>, nowSec: number): number {
 export function recordLanTransfer(direction: "up" | "down", bytes: number, at = Date.now()): void {
     const n = finiteNonNegative(bytes);
     if (n <= 0) return;
+    const isUp = direction === "up";
+    const plan = lanTransferStatsSharedPlan(isLanTransferStatsSharedValid(), isUp ? "record-up" : "record-down");
+    if (!plan.proceed) return;
+    const S = transferStatsShared;
     const sec = Math.floor(at / 1000);
-    if (direction === "up") {
-        upBytes += n;
-        addBucket(upBuckets, sec, n);
-    } else {
-        downBytes += n;
-        addBucket(downBuckets, sec, n);
+    if (plan.writeBytes) {
+        if (isUp && plan.writeUp) {
+            S.upBytes += n;
+            addBucket(upBuckets, sec, n);
+        } else if (!isUp && plan.writeDown) {
+            S.downBytes += n;
+            addBucket(downBuckets, sec, n);
+        }
     }
-    updatedAt = Math.max(updatedAt, at);
-    const upRate = rateOf(upBuckets, sec);
-    const downRate = rateOf(downBuckets, sec);
-    if (upRate > peakUpRateBps) peakUpRateBps = upRate;
-    if (downRate > peakDownRateBps) peakDownRateBps = downRate;
+    if (plan.writeUpdatedAt) S.updatedAt = Math.max(S.updatedAt, at);
+    if (plan.updatePeaks) {
+        const upRate = rateOf(upBuckets, sec);
+        const downRate = rateOf(downBuckets, sec);
+        if (upRate > S.peakUpRateBps) S.peakUpRateBps = upRate;
+        if (downRate > S.peakDownRateBps) S.peakDownRateBps = downRate;
+    }
 }
 
 /** 记录一次请求成功/失败计数，用于诊断判断链路是否稳定。 */
 export function noteLanTransferRequest(ok = true): void {
-    requests += 1;
-    if (!ok) errors += 1;
-    updatedAt = Date.now();
+    const plan = lanTransferStatsSharedPlan(isLanTransferStatsSharedValid(), ok ? "note-ok" : "note-error");
+    if (!plan.proceed) return;
+    const S = transferStatsShared;
+    if (plan.writeRequests) S.requests += 1;
+    if (plan.countError && !ok) S.errors += 1;
+    if (plan.writeUpdatedAt) S.updatedAt = Date.now();
 }
 
 export function resetLanTransferStats(): void {
-    updatedAt = 0;
-    upBytes = 0;
-    downBytes = 0;
-    peakUpRateBps = 0;
-    peakDownRateBps = 0;
-    requests = 0;
-    errors = 0;
-    upBuckets.clear();
-    downBuckets.clear();
+    const plan = lanTransferStatsSharedPlan(isLanTransferStatsSharedValid(), "reset");
+    if (!plan.proceed) return;
+    const S = transferStatsShared;
+    if (plan.resetCounters) {
+        S.updatedAt = 0;
+        S.upBytes = 0;
+        S.downBytes = 0;
+        S.peakUpRateBps = 0;
+        S.peakDownRateBps = 0;
+        S.requests = 0;
+        S.errors = 0;
+    }
+    if (plan.clearBuckets) {
+        upBuckets.clear();
+        downBuckets.clear();
+    }
 }
 
 export function getLanTransferStatsSnapshot(now = Date.now()): LanTransferStatsSnapshot {
+    const plan = lanTransferStatsSharedPlan(isLanTransferStatsSharedValid(), "read-snapshot");
+    const S = transferStatsShared;
+    if (!plan.proceed || !plan.readSnapshot) {
+        return {startedAt, updatedAt: startedAt, upBytes: 0, downBytes: 0, upRateBps: 0, downRateBps: 0, peakUpRateBps: 0, peakDownRateBps: 0, requests: 0, errors: 0};
+    }
     const sec = Math.floor(now / 1000);
     return {
         startedAt,
-        updatedAt: updatedAt || startedAt,
-        upBytes,
-        downBytes,
+        updatedAt: S.updatedAt || startedAt,
+        upBytes: S.upBytes,
+        downBytes: S.downBytes,
         upRateBps: rateOf(upBuckets, sec),
         downRateBps: rateOf(downBuckets, sec),
-        peakUpRateBps,
-        peakDownRateBps,
-        requests,
-        errors,
+        peakUpRateBps: S.peakUpRateBps,
+        peakDownRateBps: S.peakDownRateBps,
+        requests: S.requests,
+        errors: S.errors,
     };
 }
 

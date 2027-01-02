@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1163",
+        title: "传输统计与会话起点共享运行时",
+        body: [
+            "自审问题：传输统计（会话起点 startedAt、累计上下行字节、峰值速率、请求/失败计数与速率滑窗桶）仍是 bundle 私有状态；插件热更新或一键局域网更新后监控摘要与诊断面板流量突然归零、运行时长从零重算，旧 bundle 尚未完成的异步 HTTP 回调仍写入旧统计，导致双端流量与请求计数漂移",
+            "实现：在 src/api/lan-sync-stats.ts 将传输统计与会话起点提升到共享运行时 __syfeLanTransferStatsSharedRuntime（含 upBuckets/downBuckets），新增 LanTransferStatsSharedPhase、LanTransferStatsSharedPlan、lanTransferStatsSharedPlan 与 lanTransferStatsShared1163ForTest；累计字节与速率桶记录按上行/下行阶段门控并同步更新活动时间与峰值，请求计数按成功/失败阶段门控、失败阶段额外累计错误，重置按清零计数与清空速率桶门控，统计快照读取按读取阶段门控；运行态快照继续沿用共享会话起点计算运行时长",
+            "行为：热更新后新旧 bundle 共享同一份传输统计与速率桶，流量摘要、峰值、请求失败计数与运行时长连续不归零，异步回调写入同一统计；无效共享或未知阶段拒绝全部动作；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanTransferStatsShared1163ForTest 与对应 Hook（8 项：已有共享复用/缺失拒绝、无共享创建/已有拒绝重复创建、上行与下行仅写对应方向字节速率桶并更新峰值、成功请求仅计数更新时间、失败请求计数并累计失败、重置仅清零计数清空速率桶、快照读取只读、无效共享与未知阶段全部拒绝），并保留既有流量统计与会话运行时长相关用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1162",
         title: "服务监听状态与最近连接尝试共享运行时",
         body: [
