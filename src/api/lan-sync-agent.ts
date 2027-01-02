@@ -1002,8 +1002,61 @@ function startAgentProgressQuery(ownerToken: object): void {
     C.progressOwner = ownerToken;
 }
 
-let agentWs: WebSocket | null = null;
-let agentReconnectTimer: any = null;
+/**
+ * 0.6.1158：设备隧道客户端套接字与重连定时器句柄共享生命周期计划。
+ * 移除 bundle 私有套接字/重连定时器镜像，统一读写共享连接 __syfeLanAgentConn 的 ws 与 reconnectTimer；
+ * 仅当前连接代次允许登记新 WebSocket，仅匹配当前句柄允许清理或被新连接替换的旧清理忽略；
+ * 无共享重连定时器时才布置新定时器，已有定时器不重复布置；当前定时器触发或自动切网清理才取消并清空，旧定时器清理忽略；
+ * 停止隧道统一清空共享 WebSocket 与重连定时器；未知阶段与无效共享一律拒绝。
+ */
+export type LanAgentConnHandleSharedPhase = "ws-assign" | "ws-clear-current" | "ws-clear-stale" | "reconnect-arm" | "reconnect-busy" | "reconnect-clear-current" | "reconnect-clear-stale" | "stop";
+export interface LanAgentConnHandleSharedPlan {
+    proceed: boolean;
+    assignWs: boolean;
+    clearWs: boolean;
+    armReconnect: boolean;
+    clearReconnect: boolean;
+    ignore: boolean;
+}
+export function lanAgentConnHandleSharedPlan(sharedValid: boolean, phase: LanAgentConnHandleSharedPhase): LanAgentConnHandleSharedPlan {
+    const off: LanAgentConnHandleSharedPlan = {proceed: false, assignWs: false, clearWs: false, armReconnect: false, clearReconnect: false, ignore: false};
+    const known: LanAgentConnHandleSharedPhase[] = ["ws-assign", "ws-clear-current", "ws-clear-stale", "reconnect-arm", "reconnect-busy", "reconnect-clear-current", "reconnect-clear-stale", "stop"];
+    if (!known.includes(phase) || sharedValid !== true) return off;
+    if (phase === "ws-assign") return {...off, proceed: true, assignWs: true};
+    if (phase === "ws-clear-current") return {...off, proceed: true, clearWs: true};
+    if (phase === "ws-clear-stale") return {...off, ignore: true};
+    if (phase === "reconnect-arm") return {...off, proceed: true, armReconnect: true};
+    if (phase === "reconnect-busy") return {...off, ignore: true};
+    if (phase === "reconnect-clear-current") return {...off, proceed: true, clearReconnect: true};
+    if (phase === "reconnect-clear-stale") return {...off, ignore: true};
+    if (phase === "stop") return {...off, proceed: true, clearWs: true, clearReconnect: true};
+    return off;
+}
+export function lanAgentConnHandleShared1158ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanAgentConnHandleSharedPlan;
+    const wsAssign = p(true, "ws-assign");
+    const wsClear = p(true, "ws-clear-current");
+    const wsStale = p(true, "ws-clear-stale");
+    const arm = p(true, "reconnect-arm");
+    const busy = p(true, "reconnect-busy");
+    const recClear = p(true, "reconnect-clear-current");
+    const recStale = p(true, "reconnect-clear-stale");
+    const stop = p(true, "stop");
+    const unknown = p(true, "unknown" as LanAgentConnHandleSharedPhase);
+    const off = (x: LanAgentConnHandleSharedPlan): boolean => x.proceed === false && x.assignWs === false && x.clearWs === false && x.armReconnect === false && x.clearReconnect === false && x.ignore === false;
+    const ignored = (x: LanAgentConnHandleSharedPlan): boolean => x.proceed === false && x.assignWs === false && x.clearWs === false && x.armReconnect === false && x.clearReconnect === false && x.ignore === true;
+    const checks = [
+        {name: "设备隧道客户端共享 WebSocket 有效时允许登记当前连接句柄，无效共享拒绝登记", pass: wsAssign.proceed === true && wsAssign.assignWs === true && wsAssign.clearWs === false && off(p(false, "ws-assign"))},
+        {name: "当前设备隧道共享 WebSocket 清理允许清空句柄，无效共享拒绝清理", pass: wsClear.proceed === true && wsClear.clearWs === true && wsClear.assignWs === false && off(p(false, "ws-clear-current"))},
+        {name: "已被新连接替换的旧设备隧道 WebSocket 清理直接忽略，不影响新句柄", pass: ignored(wsStale) && wsStale.clearWs === false},
+        {name: "无共享重连定时器时允许布置新定时器，已有在途重连定时器时重复布置直接忽略", pass: arm.proceed === true && arm.armReconnect === true && arm.clearReconnect === false && ignored(busy)},
+        {name: "当前共享重连定时器触发或自动切网清理允许清空句柄，无效共享拒绝清理", pass: recClear.proceed === true && recClear.clearReconnect === true && recClear.armReconnect === false && off(p(false, "reconnect-clear-current"))},
+        {name: "已被替换或已清理的旧重连定时器清理直接忽略，不误清空新定时器", pass: ignored(recStale) && recStale.clearReconnect === false},
+        {name: "停止隧道同时清空共享 WebSocket 与重连定时器句柄", pass: stop.proceed === true && stop.clearWs === true && stop.clearReconnect === true && stop.assignWs === false && stop.armReconnect === false},
+        {name: "未知句柄共享阶段全部拒绝且无效共享下的登记、清理、布置与停止均不放行", pass: off(unknown) && off(p(false, "ws-clear-current")) && off(p(false, "reconnect-arm")) && off(p(false, "reconnect-clear-stale")) && off(p(false, "stop")) && off(p(false, "reconnect-busy"))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
 /**
  * 0.6.1152：设备隧道客户端状态与自动切网共享运行时计划。插件热更新/一键局域网更新后复用旧 bundle 的隧道状态、
  * 最后错误、候选地址列表与索引/尝试次数、自动切网忙碌标志、切网代次与中止控制器；共享切网忙碌时新任务跳过不重复扫描；
@@ -1629,13 +1682,10 @@ function tryAgentAutoSwitch(plugin: PluginWithConfig, cfg: LanSyncAgentConfig): 
         if (agentClientShared.agentState === "connected" || agentClientShared.agentState === "off") return;
         const old = agentClientShared.agentCandidates[agentClientShared.agentCandidateIdx] || agentClientShared.agentCandidates[0] || "";
         rememberAgentAddress(plugin, res.url);
-        if (C.reconnectTimer) {
+        const clearReconnectPlan = lanAgentConnHandleSharedPlan(true, C.reconnectTimer ? "reconnect-clear-current" : "reconnect-clear-stale");
+        if (clearReconnectPlan.proceed && clearReconnectPlan.clearReconnect && C.reconnectTimer) {
             clearTimeout(C.reconnectTimer);
             C.reconnectTimer = null;
-        }
-        if (agentReconnectTimer) {
-            clearTimeout(agentReconnectTimer);
-            agentReconnectTimer = null;
         }
         recordLanSyncEvent({
             source: "agent",
@@ -1675,7 +1725,7 @@ export function kickLanSyncAgentAutoSwitch(plugin: PluginWithConfig): void {
  *  不依赖手机端 setInterval 是否在后台被节流:只要面板在渲染就顺带刷新一次。 */
 export function requestLanSyncAgentProgressRefresh(): void {
     if (agentClientShared.agentState !== "connected" || !runtime) return;
-    const sock = agentWs || sharedAgentConn().ws;
+    const sock = sharedAgentConn().ws;
     if (!sock || sock.readyState !== 1) return;
     for (const r of runtime.getRoots()) {
         try { sock.send(JSON.stringify({type: "progressQuery", rootId: r.id})); } catch { /* 忽略 */ }
@@ -1854,8 +1904,8 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
             clearTimeout(connectTimer);
             connectTimer = null;
         }
-        if (C.ws === ws) C.ws = null;
-        if (agentWs === ws) agentWs = null;
+        const wsClearPlan = lanAgentConnHandleSharedPlan(true, C.ws === ws ? "ws-clear-current" : "ws-clear-stale");
+        if (wsClearPlan.proceed && wsClearPlan.clearWs) C.ws = null;
         if (ws) {
             const sock = ws;
             ws = null;
@@ -1888,8 +1938,8 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
     try {
         const sock = new WebSocket(url + `?token=${encodeURIComponent(cfg.token)}`);
         ws = sock;
-        agentWs = sock;
-        C.ws = sock;
+        const wsAssignPlan = lanAgentConnHandleSharedPlan(true, "ws-assign");
+        if (wsAssignPlan.proceed && wsAssignPlan.assignWs) C.ws = sock;
         connectTimer = setTimeout(() => {
             failAndAdvance(`连接 ${candidate} 超时,切换地址重试`);
         }, 3500);
@@ -2043,7 +2093,7 @@ function buildAgentRegister(plugin: PluginWithConfig): Record<string, unknown> {
 /** 临时接收开关/令牌变化后,在已连接的隧道上即时重发注册,无需等重连。 */
 export function refreshLanSyncAgentRegistration(plugin: PluginWithConfig): void {
     const C = sharedAgentConn();
-    const sock = C.ws || agentWs;
+    const sock = C.ws;
     if (!sock || sock.readyState !== 1) return;
     try {
         sock.send(JSON.stringify(buildAgentRegister(plugin)));
@@ -2063,18 +2113,19 @@ export function resolveLanSyncReconnectIntervalMs(plugin: {config?: any} | null 
 
 function scheduleReconnect(plugin: PluginWithConfig): void {
     const C = sharedAgentConn();
-    if (C.reconnectTimer || agentReconnectTimer) return;
+    const armPlan = lanAgentConnHandleSharedPlan(true, C.reconnectTimer ? "reconnect-busy" : "reconnect-arm");
+    if (!armPlan.proceed || !armPlan.armReconnect) return;
     if (agentClientShared.agentState === "connected") agentClientShared.agentState = "connecting";
     const gen = C.gen;
     const timer = setTimeout(() => {
-        if (C.reconnectTimer === timer) C.reconnectTimer = null;
-        if (agentReconnectTimer === timer) agentReconnectTimer = null;
+        const clearPlan = lanAgentConnHandleSharedPlan(true, C.reconnectTimer === timer ? "reconnect-clear-current" : "reconnect-clear-stale");
+        if (!clearPlan.proceed || !clearPlan.clearReconnect) return;
+        C.reconnectTimer = null;
         if (C.gen !== gen) return;
         const cfg = agentConfigNow(plugin);
         if (cfg.enabled) agentConnect(plugin, true);
     }, resolveLanSyncReconnectIntervalMs(plugin));
     C.reconnectTimer = timer;
-    agentReconnectTimer = timer;
 }
 
 // 启动 agent(幂等:已连接先断再连)
@@ -2110,38 +2161,28 @@ export function stopLanSyncAgent(): void {
         if (releasePlan.clearOwner) agentIncomingShared.activityOwner = null;
         if (releasePlan.bumpEpoch) agentIncomingShared.activityEpoch++;
     }
-    if (C.reconnectTimer) {
+    const handleStopPlan = lanAgentConnHandleSharedPlan(true, "stop");
+    if (handleStopPlan.proceed && handleStopPlan.clearReconnect && C.reconnectTimer) {
         clearTimeout(C.reconnectTimer);
         C.reconnectTimer = null;
-    }
-    if (agentReconnectTimer) {
-        clearTimeout(agentReconnectTimer);
-        agentReconnectTimer = null;
     }
     stopAgentProgressQuery();
     if (C.connectTimer) {
         clearTimeout(C.connectTimer);
         C.connectTimer = null;
     }
-    const sharedWs = C.ws;
-    C.ws = null;
-    if (sharedWs) {
-        try {
-            sharedWs.onopen = null;
-            sharedWs.onmessage = null;
-            sharedWs.onclose = null;
-            sharedWs.onerror = null;
-            sharedWs.close();
-        } catch { /* 忽略 */ }
-    }
-    if (agentWs) {
-        const ws = agentWs;
-        agentWs = null;
-        try {
-            ws.onclose = null;
-            ws.onerror = null;
-            ws.close();
-        } catch { /* 忽略 */ }
+    if (handleStopPlan.proceed && handleStopPlan.clearWs) {
+        const sharedWs = C.ws;
+        C.ws = null;
+        if (sharedWs) {
+            try {
+                sharedWs.onopen = null;
+                sharedWs.onmessage = null;
+                sharedWs.onclose = null;
+                sharedWs.onerror = null;
+                sharedWs.close();
+            } catch { /* 忽略 */ }
+        }
     }
     if (clientStopPlan.proceed && clientStopPlan.resetState) {
         agentClientShared.agentCandidates = [];

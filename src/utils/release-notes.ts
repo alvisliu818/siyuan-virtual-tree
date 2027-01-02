@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1158",
+        title: "设备隧道客户端套接字与重连定时器句柄共享门控",
+        body: [
+            "自审问题：设备隧道客户端除共享连接状态 __syfeLanAgentConn 外，仍保留 bundle 私有套接字与重连定时器镜像；插件热更新或一键局域网更新后新旧 bundle 各持一份镜像，旧 bundle 的延迟清理可能清到私有镜像而不影响新共享句柄，自动切网/停止只清理私有镜像时可能漏清共享句柄，重连定时器回调与布置判断存在两套状态漂移风险",
+            "实现：在 src/api/lan-sync-agent.ts 移除 bundle 私有套接字与重连定时器镜像，新增 LanAgentConnHandleSharedPhase、LanAgentConnHandleSharedPlan、lanAgentConnHandleSharedPlan 与 lanAgentConnHandleShared1158ForTest；WebSocket 赋值、当前/旧连接清理、重连定时器布置、当前/旧定时器清理与停止隧道全部改按共享计划直接读写 __syfeLanAgentConn.ws / reconnectTimer；主动进度刷新与注册刷新直接读取共享连接，重连回调仅在仍为当前句柄时清空并继续、旧回调直接忽略",
+            "行为：热更新后新旧 bundle 只共享同一份 WebSocket 与重连定时器句柄，不再存在私有镜像漂移；仅当前连接允许登记与清理、旧连接/旧定时器关闭不影响新句柄，重连定时器已有在途时不重复布置，停止隧道统一清空共享连接与定时器；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanAgentConnHandleShared1158ForTest 与对应 Hook（8 项：有效共享登记/无效拒绝、当前连接清理/无效拒绝、旧连接清理忽略、重连定时器空闲布置/忙碌忽略、当前重连清理/无效拒绝、旧重连清理忽略、停止同时清空句柄、未知阶段与无效共享全部拒绝），并保留既有 1045/1099/1106/1152 相关用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1157",
         title: "临时互传活跃产物、清理任务与预占计数共享运行时",
         body: [
