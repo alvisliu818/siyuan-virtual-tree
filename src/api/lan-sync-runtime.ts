@@ -4277,29 +4277,131 @@ export interface LanLogPage {
     host: "daemon" | "local";
 }
 
-let lanLogDaemonCache: {at: number; info: {port: number; token: string} | null} | null = null;
+/**
+ * 0.6.1137：后台进程日志探测缓存与在途探测共享运行时生命周期计划。
+ * 后台进程信息缓存与在途探测 Promise 提升到全局运行时；热更新后新旧 bundle 共用同一份 30 秒缓存与同一在途探测，缓存有效期内且 daemon.json 端口令牌匹配直接复用共享信息，缓存过期或令牌不匹配先清理共享缓存再探测，已有在途探测加入同一 Promise，无在途时登记共享在途探测，探测完成提交共享缓存（含空结果），请求异常清理共享缓存，避免跨 bundle 重复探测后台进程与旧令牌缓存导致日志读取失败。
+ */
+export type LanLogDaemonCacheSharedPhase = "init-existing" | "init-new" | "cache-hit" | "probe-check" | "inflight-join" | "inflight-begin" | "commit" | "clear";
+export interface LanLogDaemonCacheSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    useSharedCache: boolean;
+    probeDaemon: boolean;
+    joinInFlight: boolean;
+    beginProbe: boolean;
+    commitCache: boolean;
+    clearCache: boolean;
+}
+export function lanLogDaemonCacheSharedLifecyclePlan(sharedValid: boolean, cacheValid: boolean, phase: LanLogDaemonCacheSharedPhase): LanLogDaemonCacheSharedPlan {
+    const off: LanLogDaemonCacheSharedPlan = {proceed: false, reuseShared: false, createShared: false, useSharedCache: false, probeDaemon: false, joinInFlight: false, beginProbe: false, commitCache: false, clearCache: false};
+    const known: LanLogDaemonCacheSharedPhase[] = ["init-existing", "init-new", "cache-hit", "probe-check", "inflight-join", "inflight-begin", "commit", "clear"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "cache-hit") return cacheValid === true ? {...off, proceed: true, useSharedCache: true} : off;
+    if (phase === "probe-check") return cacheValid === false ? {...off, proceed: true, probeDaemon: true} : off;
+    if (phase === "inflight-join") return {...off, proceed: true, joinInFlight: true};
+    if (phase === "inflight-begin") return {...off, proceed: true, beginProbe: true};
+    if (phase === "commit") return {...off, proceed: true, commitCache: true};
+    return {...off, proceed: true, clearCache: true};
+}
+export function lanLogDaemonCacheSharedLifecycle1137ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanLogDaemonCacheSharedLifecyclePlan;
+    const initOld = p(true, true, "init-existing");
+    const initOldMissing = p(false, true, "init-existing");
+    const initNew = p(false, false, "init-new");
+    const initNewExisting = p(true, false, "init-new");
+    const hit = p(true, true, "cache-hit");
+    const hitInvalid = p(true, false, "cache-hit");
+    const probe = p(true, false, "probe-check");
+    const probeValid = p(true, true, "probe-check");
+    const join = p(true, false, "inflight-join");
+    const begin = p(true, false, "inflight-begin");
+    const commit = p(true, false, "commit");
+    const clear = p(true, false, "clear");
+    const invalidClear = p(false, false, "clear");
+    const unknown = p(true, true, "unknown" as LanLogDaemonCacheSharedPhase);
+    const off = (x: LanLogDaemonCacheSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.useSharedCache === false && x.probeDaemon === false && x.joinInFlight === false && x.beginProbe === false && x.commitCache === false && x.clearCache === false;
+    const checks = [
+        {name: "初始化发现已有有效共享后台日志探测缓存运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享后台日志探测缓存运行时创建共享缓存与在途槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "后台日志探测有效缓存命中直接复用共享后台信息，不重复探测", pass: hit.proceed === true && hit.useSharedCache === true && hit.probeDaemon === false && off(hitInvalid)},
+        {name: "后台日志探测缓存过期或令牌不匹配时清理共享缓存并进入探测", pass: probe.proceed === true && probe.probeDaemon === true && probe.useSharedCache === false && off(probeValid) && clear.proceed === true && clear.clearCache === true},
+        {name: "已有在途后台探测允许加入同一共享 Promise，无在途时登记共享在途探测", pass: join.proceed === true && join.joinInFlight === true && join.beginProbe === false && begin.proceed === true && begin.beginProbe === true && begin.joinInFlight === false},
+        {name: "后台探测完成提交共享缓存包含空结果供后续请求复用", pass: commit.proceed === true && commit.commitCache === true && commit.clearCache === false && commit.probeDaemon === false},
+        {name: "后台探测失败或请求异常清理共享缓存，下一次请求重新探测", pass: clear.proceed === true && clear.clearCache === true && clear.commitCache === false && off(invalidClear)},
+        {name: "未知后台日志探测共享阶段与无效共享拒绝全部动作", pass: off(unknown) && off(p(false, false, "cache-hit")) && off(p(false, false, "probe-check"))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanLogDaemonSharedRuntimeState {
+    cache: {at: number; info: {port: number; token: string} | null} | null;
+    inFlight: Promise<{port: number; token: string} | null> | null;
+}
+const lanLogDaemonSharedFallback: LanLogDaemonSharedRuntimeState = {cache: null, inFlight: null};
+export function lanLogDaemonSharedRuntime(): LanLogDaemonSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanLogDaemonSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "cache" in existing && "inFlight" in existing);
+        const init = lanLogDaemonCacheSharedLifecyclePlan(valid, true, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanLogDaemonSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanLogDaemonSharedRuntimeState = {cache: null, inFlight: null};
+            g.__syfeLanLogDaemonSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanLogDaemonSharedFallback;
+}
+function clearLanLogDaemonCache(): void {
+    const rt = lanLogDaemonSharedRuntime();
+    const clear = lanLogDaemonCacheSharedLifecyclePlan(true, false, "clear");
+    if (clear.proceed && clear.clearCache) rt.cache = null;
+}
 
 async function lanLogDaemon(plugin: PluginWithConfig): Promise<{port: number; token: string} | null> {
     // ensureDaemon 会去探端口,不能每次轮询都调一遍;但 daemon 重启后端口会变,
     // 缓存必须用最新 daemon.json 校验,否则旧端口请求会在控制台报 ERR_CONNECTION_REFUSED。
-    if (lanLogDaemonCache && Date.now() - lanLogDaemonCache.at < 30000) {
-        if (!lanLogDaemonCache.info) return null;
+    const rt = lanLogDaemonSharedRuntime();
+    let cacheValid = false;
+    if (rt.cache && Date.now() - rt.cache.at < 30000) {
+        if (!rt.cache.info) cacheValid = true;
+        else {
+            try {
+                const cur = readDaemonInfo();
+                if (cur && cur.port === rt.cache.info.port && cur.token === rt.cache.info.token) cacheValid = true;
+            } catch { /* 忽略读取失败 */ }
+        }
+        const hit = lanLogDaemonCacheSharedLifecyclePlan(true, cacheValid, "cache-hit");
+        if (hit.proceed && hit.useSharedCache) return rt.cache.info;
+        clearLanLogDaemonCache();
+    } else if (rt.cache) {
+        clearLanLogDaemonCache();
+    }
+    const probeCheck = lanLogDaemonCacheSharedLifecyclePlan(true, false, "probe-check");
+    if (!probeCheck.proceed || !probeCheck.probeDaemon) return null;
+    const join = lanLogDaemonCacheSharedLifecyclePlan(true, false, "inflight-join");
+    if (join.proceed && join.joinInFlight && rt.inFlight) return await rt.inFlight;
+    const begin = lanLogDaemonCacheSharedLifecyclePlan(true, false, "inflight-begin");
+    const probe = (async (): Promise<{port: number; token: string} | null> => {
         try {
-            const cur = readDaemonInfo();
-            if (cur && cur.port === lanLogDaemonCache.info.port && cur.token === lanLogDaemonCache.info.token) {
-                return lanLogDaemonCache.info;
-            }
-        } catch {}
-        lanLogDaemonCache = null;
-    }
-    let info: {port: number; token: string} | null = null;
+            return await canRunInDaemon(plugin);
+        } catch {
+            return null;
+        }
+    })();
+    if (begin.proceed && begin.beginProbe) rt.inFlight = probe;
     try {
-        info = await canRunInDaemon(plugin);
-    } catch {
-        info = null;
+        const info = await probe;
+        const commit = lanLogDaemonCacheSharedLifecyclePlan(true, false, "commit");
+        if (commit.proceed && commit.commitCache) rt.cache = {at: Date.now(), info};
+        return info;
+    } finally {
+        if (rt.inFlight === probe) rt.inFlight = null;
     }
-    lanLogDaemonCache = {at: Date.now(), info};
-    return info;
 }
 
 export async function fetchLanDetailLog(plugin: PluginWithConfig, q: LanLogQuery = {}): Promise<LanLogPage> {
@@ -4320,7 +4422,7 @@ export async function fetchLanDetailLog(plugin: PluginWithConfig, q: LanLogQuery
             }
         } catch {
             // daemon 挂了就退回本进程,下一次轮询会重新探测
-            lanLogDaemonCache = null;
+            clearLanLogDaemonCache();
         }
     }
     const local = detailEntries(q as any);
@@ -4357,7 +4459,7 @@ export async function fetchLanDaemonRun(
             items: Array.isArray(job.items) ? job.items : undefined,
         };
     } catch {
-        lanLogDaemonCache = null;
+        clearLanLogDaemonCache();
         return null;
     }
 }

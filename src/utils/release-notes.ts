@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1137",
+        title: "后台日志探测缓存共享运行时与旧令牌失效门控",
+        body: [
+            "自审问题：后台进程日志探测的 30 秒缓存对象与在途探测 Promise 是单 bundle 私有变量；插件热更新或一键局域网更新后旧 bundle 与新 bundle 各自运营一份后台探测缓存与在途请求，两个 bundle 同时拉取详细日志或同步运行态时会重复探测后台进程，旧 bundle 缓存的旧端口令牌与异常清理也不会影响新 bundle，旧 token 缓存继续命中导致日志接口反复请求失败",
+            "实现：在 src/api/lan-sync-runtime.ts 新增 LanLogDaemonCacheSharedPhase、LanLogDaemonCacheSharedPlan、lanLogDaemonCacheSharedLifecyclePlan、lanLogDaemonCacheSharedLifecycle1137ForTest 与共享运行时 __syfeLanLogDaemonSharedRuntime；把后台进程信息缓存与在途探测 Promise 提升到全局运行时，缓存有效期内且 daemon.json 端口令牌匹配直接复用共享信息，缓存过期或令牌不匹配先清理共享缓存再探测，已有在途探测加入同一 Promise，无在途时登记共享在途，探测完成提交共享缓存含空结果，请求异常清理共享缓存",
+            "行为：热更新后新旧 bundle 共用同一份 30 秒后台探测缓存与同一在途探测；有效缓存命中直接复用，过期或令牌不匹配清理共享缓存并重新探测，在途并发加入同一结果，完成提交共享缓存含空结果，请求异常清理共享缓存；无效共享运行时与未知阶段拒绝动作；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanLogDaemonCacheSharedLifecycle1137ForTest 与对应 Hook（8 项：复用已有共享后台日志探测缓存运行时且缺失拒绝、无共享时创建共享缓存与在途槽位且已有拒绝重复创建、有效缓存命中直接复用不重复探测、过期或令牌不匹配清理共享缓存并进入探测、在途加入同一 Promise 与无在途时登记共享在途、探测完成提交共享缓存含空结果、失败或请求异常清理共享缓存下一次重新探测、未知阶段与无效共享拒绝全部动作），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1136",
         title: "本机网段缓存共享运行时与旧规则快照门控",
         body: [
