@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1141",
+        title: "进度桥定时器共享运行时与旧归属轮询门控",
+        body: [
+            "自审问题：桌面端代理进度桥的轮询定时器、轮询占用标记、桥代次、取消控制器、进度去重/坐标/快照缓存与归属状态都是单 bundle 私有变量；插件热更新或一键局域网更新后新 bundle 启动进度桥会再建一个定时器，旧 bundle 遗留定时器仍按旧代次与旧缓存继续轮询 daemon 并推送进度，两个 bundle 重复轮询、互相覆盖进度快照；旧 bundle 延迟卸载时调用停止还会递增自己的代次并清掉自己的定时器，但无法停止新 bundle 已接管的轮询，手机上会出现进度闪烁或重复最终结果",
+            "实现：在 src/api/lan-sync.ts 新增 LanAgentProgressBridgeSharedPhase、LanAgentProgressBridgeSharedPlan、lanAgentProgressBridgeSharedLifecyclePlan、lanAgentProgressBridgeSharedLifecycle1141ForTest 与共享运行时 __syfeLanAgentProgressBridgeSharedRuntime；把进度桥定时器、轮询标记、桥代次、轮询令牌与取消控制器、归属令牌以及进度去重/已推送/坐标/快照缓存提升到全局运行时，启动进度桥时按计划清除旧定时器、取消旧轮询、递增共享代次、清理旧缓存并布置新定时器并接管归属；定时器触发须仍为当前归属且句柄未被替换，旧定时器触发忽略；停止仅当前归属才清共享定时器、递增代次并清理共享状态，旧归属停止忽略；主动快照查询与轮询均读写共享缓存与代次",
+            "行为：热更新后新旧 bundle 共用同一套进度桥定时器与进度缓存，新 bundle 启动时接管归属并让旧轮询与旧定时器失效；旧归属停止不会破坏新进度桥；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanAgentProgressBridgeSharedLifecycle1141ForTest 与对应 Hook（8 项：复用已有共享进度桥运行时且缺失拒绝、无共享时创建共享定时器与轮询状态槽位且已有拒绝重复创建、启动清除旧定时器并递增代次清理状态后布置新定时器、当前归属定时器触发轮询且旧句柄忽略、当前归属停止清理共享定时器代次与状态、旧归属停止不清理新定时器与状态、启动接管递增代次使旧归属触发与停止失效、未知阶段与无效共享拒绝全部动作），并保留既有进度桥轮询代次门控用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1140",
         title: "同步基线缓存共享运行时与旧加载结果门控",
         body: [

@@ -18446,16 +18446,103 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
 
 // 后台 daemon 负责真正跑同步并持有「x/y」进度;agent 共享根(手机)自己没有任务运行态,
 // 由服务端轮询 daemon 状态后经隧道转发给 agent,让对端也能显示 41441/80507 这种进度。
-let agentProgressTimer: any = null;
-let agentProgressPolling = false;
-let agentProgressPollStartedAt = 0;
-let agentProgressBridgeEpoch = 0;
-let agentProgressPollToken: object | null = null;
-let agentProgressPollAbort: AbortController | null = null;
-const agentProgressLast = new Map<string, {sig: string; at: number}>();
-const agentProgressSeen = new Set<string>();
-const agentProgressXY = new Map<string, {current: number; total: number; rel: string}>();
-const agentProgressSnapshotCache = new Map<string, Record<string, any>>();
+/**
+ * 0.6.1141：agent 进度桥定时器、轮询归属与进度缓存共享运行时生命周期计划。
+ * 进度桥的定时器、轮询标记、代次、取消控制器、缓存映射与当前归属令牌提升到全局运行时；
+ * 热更新后新 bundle 启动进度桥时接管归属、清除旧 bundle 遗留定时器、递增共享代次并清理旧轮询与缓存状态后布置新定时器；
+ * 仅当前归属且定时器仍为当前句柄时触发轮询，被替换的旧定时器触发忽略；仅当前归属停止才清理共享定时器、递增代次与缓存，
+ * 旧归属停止不影响新进度桥；未知阶段与无效共享一律拒绝。
+ */
+export type LanAgentProgressBridgeSharedPhase = "init-existing" | "init-new" | "start" | "tick-current" | "tick-stale" | "stop-current" | "stop-stale";
+export interface LanAgentProgressBridgeSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    armTimer: boolean;
+    clearTimer: boolean;
+    bumpEpoch: boolean;
+    runTick: boolean;
+    clearState: boolean;
+    ignore: boolean;
+}
+export function lanAgentProgressBridgeSharedLifecyclePlan(sharedValid: boolean, currentOwner: boolean, phase: LanAgentProgressBridgeSharedPhase): LanAgentProgressBridgeSharedPlan {
+    const off: LanAgentProgressBridgeSharedPlan = {proceed: false, reuseShared: false, createShared: false, armTimer: false, clearTimer: false, bumpEpoch: false, runTick: false, clearState: false, ignore: false};
+    const known: LanAgentProgressBridgeSharedPhase[] = ["init-existing", "init-new", "start", "tick-current", "tick-stale", "stop-current", "stop-stale"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "start") return {...off, proceed: true, armTimer: true, clearTimer: true, bumpEpoch: true, clearState: true};
+    if (phase === "tick-current") return currentOwner === true ? {...off, proceed: true, runTick: true} : off;
+    if (phase === "tick-stale") return {...off, ignore: true};
+    if (phase === "stop-current") return currentOwner === true ? {...off, proceed: true, clearTimer: true, bumpEpoch: true, clearState: true} : off;
+    return {...off, ignore: true};
+}
+export function lanAgentProgressBridgeSharedLifecycle1141ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanAgentProgressBridgeSharedLifecyclePlan;
+    const initOld = p(true, true, "init-existing");
+    const initOldMissing = p(false, true, "init-existing");
+    const initNew = p(false, false, "init-new");
+    const initNewExisting = p(true, false, "init-new");
+    const start = p(true, true, "start");
+    const tickCurrent = p(true, true, "tick-current");
+    const tickOther = p(true, false, "tick-current");
+    const tickStale = p(true, false, "tick-stale");
+    const stopCurrent = p(true, true, "stop-current");
+    const stopOther = p(true, false, "stop-current");
+    const stopStale = p(true, false, "stop-stale");
+    const unknown = p(true, true, "unknown" as LanAgentProgressBridgeSharedPhase);
+    const clear = (x: LanAgentProgressBridgeSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.armTimer === false && x.clearTimer === false && x.bumpEpoch === false && x.runTick === false && x.clearState === false && x.ignore === false;
+    const ignored = (x: LanAgentProgressBridgeSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.armTimer === false && x.clearTimer === false && x.bumpEpoch === false && x.runTick === false && x.clearState === false && x.ignore === true;
+    const checks = [
+        {name: "初始化发现已有有效共享进度桥运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && clear(initOldMissing)},
+        {name: "初始化无有效共享进度桥运行时创建共享定时器与轮询状态槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && clear(initNewExisting)},
+        {name: "启动进度桥清除旧定时器、递增桥代次并清理轮询与进度缓存状态后布置新定时器", pass: start.proceed === true && start.armTimer === true && start.clearTimer === true && start.bumpEpoch === true && start.clearState === true && start.runTick === false && start.ignore === false},
+        {name: "当前归属定时器触发允许执行进度轮询，已被替换的旧定时器触发忽略", pass: tickCurrent.proceed === true && tickCurrent.runTick === true && tickCurrent.clearTimer === false && clear(tickOther) && ignored(tickStale)},
+        {name: "当前归属停止进度桥清空共享定时器、递增代次并清理状态", pass: stopCurrent.proceed === true && stopCurrent.clearTimer === true && stopCurrent.bumpEpoch === true && stopCurrent.clearState === true && stopCurrent.armTimer === false && stopCurrent.runTick === false},
+        {name: "旧归属停止进度桥不清理新定时器、不递增代次也不清空新状态", pass: ignored(stopStale) && clear(stopOther)},
+        {name: "进度桥启动接管递增共享代次并使旧归属触发与停止失效", pass: start.bumpEpoch === true && start.clearState === true && ignored(tickStale) && ignored(stopStale)},
+        {name: "未知进度桥共享阶段与无效共享拒绝全部动作", pass: clear(unknown) && clear(p(false, false, "start")) && clear(p(false, true, "tick-current")) && clear(p(false, true, "stop-current")) && clear(p(false, false, "stop-stale"))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanAgentProgressBridgeSharedState {
+    timer: any;
+    polling: boolean;
+    pollStartedAt: number;
+    epoch: number;
+    token: object | null;
+    abort: AbortController | null;
+    owner: object | null;
+    last: Map<string, {sig: string; at: number}>;
+    seen: Set<string>;
+    xy: Map<string, {current: number; total: number; rel: string}>;
+    snapshotCache: Map<string, Record<string, any>>;
+}
+const agentProgressBridgeSharedFallback: LanAgentProgressBridgeSharedState = {
+    timer: null, polling: false, pollStartedAt: 0, epoch: 0, token: null, abort: null, owner: null,
+    last: new Map(), seen: new Set(), xy: new Map(), snapshotCache: new Map(),
+};
+export function sharedAgentProgressBridgeState(): LanAgentProgressBridgeSharedState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanAgentProgressBridgeSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "timer" in existing && "polling" in existing && "pollStartedAt" in existing && "epoch" in existing && "token" in existing && "abort" in existing && "owner" in existing && "last" in existing && "seen" in existing && "xy" in existing && "snapshotCache" in existing);
+        const init = lanAgentProgressBridgeSharedLifecyclePlan(valid, false, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanAgentProgressBridgeSharedState;
+        if (init.createShared) {
+            const created: LanAgentProgressBridgeSharedState = {
+                timer: null, polling: false, pollStartedAt: 0, epoch: 0, token: null, abort: null, owner: null,
+                last: new Map(), seen: new Set(), xy: new Map(), snapshotCache: new Map(),
+            };
+            g.__syfeLanAgentProgressBridgeSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return agentProgressBridgeSharedFallback;
+}
+const agentProgressBridgeOwnerToken = {};
+const agentProgressBridge = sharedAgentProgressBridgeState();
 
 function compactReportSummary(report: any): Record<string, any> {
     const count = (k: string): number => Array.isArray(report?.[k]) ? report[k].length : 0;
@@ -18518,7 +18605,7 @@ async function queryAgentProgressSnapshot(plugin: PluginWithConfig, remoteRootId
     if (!task) return null;
     const info = readDaemonInfo();
     if (!info?.port || !info?.token) return null;
-    const bridgeEpoch = agentProgressBridgeEpoch;
+    const bridgeEpoch = agentProgressBridge.epoch;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 2500);
     try {
@@ -18526,41 +18613,41 @@ async function queryAgentProgressSnapshot(plugin: PluginWithConfig, remoteRootId
             headers: {"x-syfe-token": info.token},
             signal: ctrl.signal,
         });
-        if (agentProgressBridgeEpoch !== bridgeEpoch) return null;
+        if (agentProgressBridge.epoch !== bridgeEpoch) return null;
         if (!resp.ok) {
             try { await (resp as any).body?.cancel?.(); } catch { /* 忽略 */ }
-            return agentProgressSnapshotCache.get(remoteRootId) || null;
+            return agentProgressBridge.snapshotCache.get(remoteRootId) || null;
         }
         const data = await resp.json() as any;
-        if (agentProgressBridgeEpoch !== bridgeEpoch) return null;
+        if (agentProgressBridge.epoch !== bridgeEpoch) return null;
         const job = data?.job;
         if (!job) {
-            agentProgressSnapshotCache.delete(remoteRootId);
+            agentProgressBridge.snapshotCache.delete(remoteRootId);
             return {final: true};
         }
         if (job.done || job.error) {
-            agentProgressSnapshotCache.delete(remoteRootId);
+            agentProgressBridge.snapshotCache.delete(remoteRootId);
             return {final: true, result: buildAgentJobFinal(job)};
         }
         // 运行中即使进度还没吐出第一行,也要给手机一个活跃信号,否则初始扫描阶段会被误判为空闲。
         const progress = String(job.progress || "").trim() || "准备中…";
         const parsed = parseAgentProgressXY(progress);
         if (parsed && parsed.total > 0 && parsed.current > 0) {
-            agentProgressXY.set(remoteRootId, parsed);
+            agentProgressBridge.xy.set(remoteRootId, parsed);
         }
-        const xy = parsed || agentProgressXY.get(remoteRootId) || null;
+        const xy = parsed || agentProgressBridge.xy.get(remoteRootId) || null;
         const payload: Record<string, any> = {progress};
         if (xy && xy.total > 0 && xy.current > 0) {
             payload.current = xy.current;
             payload.total = xy.total;
             payload.rel = xy.rel;
         }
-        agentProgressSnapshotCache.set(remoteRootId, payload);
+        agentProgressBridge.snapshotCache.set(remoteRootId, payload);
         return payload;
     } catch {
         // daemon 短暂繁忙/超时:回上一次仍处于运行中的快照,避免手机端出现「同步中 → 预览完成」闪烁
-        if (agentProgressBridgeEpoch !== bridgeEpoch) return null;
-        return agentProgressSnapshotCache.get(remoteRootId) || null;
+        if (agentProgressBridge.epoch !== bridgeEpoch) return null;
+        return agentProgressBridge.snapshotCache.get(remoteRootId) || null;
     } finally {
         clearTimeout(timer);
     }
@@ -18619,59 +18706,94 @@ export function lanAgentProgressPollLifecycle1100ForTest(): {ok: boolean; checks
 }
 
 function stopAgentProgressBridge(): void {
-    agentProgressBridgeEpoch++;
-    const pollAbort = agentProgressPollAbort;
-    agentProgressPollAbort = null;
-    agentProgressPollToken = null;
+    const B = sharedAgentProgressBridgeState();
+    const ownerCurrent = B.owner === agentProgressBridgeOwnerToken;
+    const plan = lanAgentProgressBridgeSharedLifecyclePlan(true, ownerCurrent, ownerCurrent ? "stop-current" : "stop-stale");
+    if (!plan.proceed) return;
+    if (plan.bumpEpoch) B.epoch++;
+    const pollAbort = B.abort;
+    B.abort = null;
+    B.token = null;
     if (pollAbort) {
         try { pollAbort.abort(); } catch { /* 忽略 */ }
     }
-    if (agentProgressTimer) {
-        clearInterval(agentProgressTimer);
-        agentProgressTimer = null;
+    if (plan.clearTimer && B.timer) {
+        clearInterval(B.timer);
+        B.timer = null;
     }
-    agentProgressPolling = false;
-    agentProgressPollStartedAt = 0;
-    agentProgressLast.clear();
-    agentProgressSeen.clear();
-    agentProgressXY.clear();
-    agentProgressSnapshotCache.clear();
+    if (plan.clearState) {
+        B.polling = false;
+        B.pollStartedAt = 0;
+        B.last.clear();
+        B.seen.clear();
+        B.xy.clear();
+        B.snapshotCache.clear();
+    }
+    if (B.owner === agentProgressBridgeOwnerToken) B.owner = null;
 }
 
 function startAgentProgressBridge(plugin: PluginWithConfig): void {
-    stopAgentProgressBridge();
-    agentProgressTimer = setInterval(() => {
+    const B = sharedAgentProgressBridgeState();
+    const ownerToken = agentProgressBridgeOwnerToken;
+    const plan = lanAgentProgressBridgeSharedLifecyclePlan(true, B.owner === ownerToken, "start");
+    if (!plan.proceed) return;
+    if (plan.clearTimer && B.timer) {
+        try { clearInterval(B.timer); } catch { /* 忽略 */ }
+        B.timer = null;
+    }
+    const pollAbort = B.abort;
+    B.abort = null;
+    B.token = null;
+    if (pollAbort) {
+        try { pollAbort.abort(); } catch { /* 忽略 */ }
+    }
+    if (plan.bumpEpoch) B.epoch++;
+    if (plan.clearState) {
+        B.polling = false;
+        B.pollStartedAt = 0;
+        B.last.clear();
+        B.seen.clear();
+        B.xy.clear();
+        B.snapshotCache.clear();
+    }
+    B.owner = ownerToken;
+    if (!plan.armTimer) return;
+    const timer = setInterval(() => {
+        const live = B.timer === timer && B.owner === ownerToken;
+        const tick = lanAgentProgressBridgeSharedLifecyclePlan(true, live, live ? "tick-current" : "tick-stale");
+        if (!tick.proceed || !tick.runTick) return;
         void pollAgentProgressBridge(plugin).catch(() => {
-            if (agentProgressPollToken === null) agentProgressPolling = false;
+            if (B.token === null) B.polling = false;
         });
     }, 1000);
-    try { agentProgressTimer?.unref?.(); } catch { /* 忽略 */ }
+    B.timer = timer;
+    try { timer?.unref?.(); } catch { /* 忽略 */ }
 }
 
 async function pollAgentProgressBridge(plugin: PluginWithConfig): Promise<void> {
     const started = Date.now();
     // 单次轮询卡住超过 6 秒时允许下一轮兜底接管,避免一次挂起的响应永久停掉进度桥
-    if (agentProgressPolling && started - agentProgressPollStartedAt < 6000 && agentProgressPollToken) return;
-    const epoch = agentProgressBridgeEpoch;
-    const previousAbort = agentProgressPollAbort;
+    if (agentProgressBridge.polling && started - agentProgressBridge.pollStartedAt < 6000 && agentProgressBridge.token) return;
+    const epoch = agentProgressBridge.epoch;
+    const previousAbort = agentProgressBridge.abort;
     if (previousAbort) {
         try { previousAbort.abort(); } catch { /* 忽略 */ }
     }
     const token = {};
     const pollAbort = typeof AbortController === "function" ? new AbortController() : null;
-    agentProgressPollToken = token;
-    agentProgressPollAbort = pollAbort;
-    agentProgressPolling = true;
-    agentProgressPollStartedAt = started;
+    agentProgressBridge.token = token;
+    agentProgressBridge.abort = pollAbort;
+    agentProgressBridge.polling = true;
+    agentProgressBridge.pollStartedAt = started;
     const pollPlan = (phase: LanAgentProgressPollPhase): LanAgentProgressPollPlan =>
-        lanAgentProgressPollLifecyclePlan(agentProgressBridgeEpoch === epoch, agentProgressPollToken === token, pollAbort?.signal.aborted === true, phase);
+        lanAgentProgressPollLifecyclePlan(agentProgressBridge.epoch === epoch, agentProgressBridge.token === token, pollAbort?.signal.aborted === true, phase);
     const releasePollOwnership = (): void => {
         const fin = pollPlan("finally");
         if (!fin.clearOwnership) return;
-        agentProgressPolling = false;
-        agentProgressPollStartedAt = 0;
-        if (agentProgressPollToken === token) agentProgressPollToken = null;
-        if (agentProgressPollAbort === pollAbort) agentProgressPollAbort = null;
+        agentProgressBridge.polling = false;
+        agentProgressBridge.pollStartedAt = 0;
+        if (agentProgressBridge.token === token) agentProgressBridge.token = null;
+        if (agentProgressBridge.abort === pollAbort) agentProgressBridge.abort = null;
     };
     const startPlan = pollPlan("start");
     if (!startPlan.proceed || !startPlan.startRequest) {
@@ -18728,9 +18850,9 @@ async function pollAgentProgressBridge(plugin: PluginWithConfig): Promise<void> 
             const progress = String(job?.progress || "").trim() || (job && !job.done && !job.error ? "准备中…" : "");
             const parsedXY = parseAgentProgressXY(progress);
             if (parsedXY && parsedXY.total > 0 && parsedXY.current > 0) {
-                agentProgressXY.set(rootId, parsedXY);
+                agentProgressBridge.xy.set(rootId, parsedXY);
             }
-            const xy = parsedXY || agentProgressXY.get(rootId) || null;
+            const xy = parsedXY || agentProgressBridge.xy.get(rootId) || null;
             if (job && !job.done && !job.error && progress) {
                 const payload: {progress: string; current?: number; total?: number; rel?: string} = {progress};
                 if (xy && xy.total > 0 && xy.current > 0) {
@@ -18741,18 +18863,18 @@ async function pollAgentProgressBridge(plugin: PluginWithConfig): Promise<void> 
                 // 任何阶段(逐条 x/y、校验 x/y、单文件推送/拉取百分比)都算同步中;
                 // 相同进度每 5 秒补发一次,既刷新手机端活跃时间,也避免拉取/校验大文件超过 30 秒时状态掉回旧预览结果。
                 const sig = progress;
-                const prev = agentProgressLast.get(rootId);
+                const prev = agentProgressBridge.last.get(rootId);
                 const now = Date.now();
                 if (prev && prev.sig === sig && now - prev.at < 5000) continue;
-                agentProgressLast.set(rootId, {sig, at: now});
-                agentProgressSeen.add(rootId);
+                agentProgressBridge.last.set(rootId, {sig, at: now});
+                agentProgressBridge.seen.add(rootId);
                 sendAgentProgress(rootId, payload);
                 continue;
             }
             if (!job || job.done || job.error) {
-                if (agentProgressSeen.delete(rootId)) {
-                    agentProgressLast.delete(rootId);
-                    agentProgressXY.delete(rootId);
+                if (agentProgressBridge.seen.delete(rootId)) {
+                    agentProgressBridge.last.delete(rootId);
+                    agentProgressBridge.xy.delete(rootId);
                     const result = buildAgentJobFinal(job);
                     sendAgentProgress(rootId, result ? {final: true, result} : {final: true});
                 }
