@@ -419,7 +419,7 @@ import {lanTempPeriodicCleanupLifecycle1107ForTest} from "./api/lan-sync";
 import {lanCollabVaultSaveLifecycle1075ForTest} from "./api/lan-sync";
 import {lanBaselineStoreLifecycle1076ForTest} from "./api/lan-sync";
 import {lanBlockIndexStoreLifecycle1077ForTest} from "./api/lan-sync";
-import {lanBlockIndexCommitLifecycle1078ForTest, lanBlockIndexSharedRuntimeLifecycle1124ForTest, lanFailedItemsQueueSharedLifecycle1125ForTest, lanHeldDeletionQueueSharedLifecycle1126ForTest, lanVersionCleanupQueueSharedLifecycle1127ForTest, lanVersionStartupQueueSharedLifecycle1128ForTest, lanFolderMarkerQueueSharedLifecycle1129ForTest, lanOwnHostCacheSharedLifecycle1135ForTest, lanOwnershipDbSharedLifecycle1138ForTest, lanPluginPackageSharedLifecycle1139ForTest, lanBaselineStoreSharedLifecycle1140ForTest, lanAgentProgressBridgeSharedLifecycle1141ForTest} from "./api/lan-sync";
+import {lanBlockIndexCommitLifecycle1078ForTest, lanBlockIndexSharedRuntimeLifecycle1124ForTest, lanFailedItemsQueueSharedLifecycle1125ForTest, lanHeldDeletionQueueSharedLifecycle1126ForTest, lanVersionCleanupQueueSharedLifecycle1127ForTest, lanVersionStartupQueueSharedLifecycle1128ForTest, lanFolderMarkerQueueSharedLifecycle1129ForTest, lanOwnHostCacheSharedLifecycle1135ForTest, lanOwnershipDbSharedLifecycle1138ForTest, lanPluginPackageSharedLifecycle1139ForTest, lanBaselineStoreSharedLifecycle1140ForTest, lanAgentProgressBridgeSharedLifecycle1141ForTest, lanKernelRangeCacheSharedLifecycle1142ForTest} from "./api/lan-sync";
 import {lanVersionStoreSaveLifecycle1079ForTest} from "./api/lan-sync";
 import {lanVersionStoreMerge1080ForTest, lanVersionStoreWriteSharedLifecycle1123ForTest} from "./api/lan-sync";
 import {lanFailedItemsStoreLifecycle1081ForTest} from "./api/lan-sync";
@@ -16949,6 +16949,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1141 代理进度桥定时器与轮询归属/进度缓存共享运行时及旧归属门控。 */
     async lanAgentProgressBridgeSharedLifecycle1141ForTestHook(): Promise<any> {
         const h = lanAgentProgressBridgeSharedLifecycle1141ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1142 内核分片读取缓存与在途加载共享运行时及旧加载结果门控。 */
+    async lanKernelRangeCacheSharedLifecycle1142ForTestHook(): Promise<any> {
+        const h = lanKernelRangeCacheSharedLifecycle1142ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

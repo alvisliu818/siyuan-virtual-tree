@@ -24906,11 +24906,93 @@ interface KernelRangeCacheEntry {
     mtimeSec: number;
     lastUsed: number;
 }
-const kernelRangeCache = new Map<string, KernelRangeCacheEntry>();
-const kernelRangePending = new Map<string, Promise<{entry: KernelRangeCacheEntry; total: number; mtimeMs: number}>>();
+/**
+ * 0.6.1142：内核分片读取 OPFS 缓存与在途加载 Promise 共享运行时生命周期计划。
+ * 分片缓存映射与同文件在途加载 Promise 提升到全局运行时；热更新后新旧 bundle 共用同一份 OPFS 分片缓存与同一在途加载，
+ * 已有就绪缓存直接复用，未命中时同文件在途加载加入同一 Promise，无在途时登记新的共享在途加载；
+ * 仅仍持有当前在途槽位的加载才允许提交缓存条目，已被新加载替换的旧结果不提交缓存且收尾不清理新在途，
+ * 当前在途收尾清空槽位；清理过期文件时使用共享缓存中的活动条目，未知阶段与无效共享一律拒绝。
+ */
+export type LanKernelRangeCacheSharedPhase = "init-existing" | "init-new" | "cache-hit" | "pending-join" | "pending-begin" | "commit-current" | "commit-stale" | "settle-current" | "settle-stale";
+export interface LanKernelRangeCacheSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    useCache: boolean;
+    joinPending: boolean;
+    beginWork: boolean;
+    commitCache: boolean;
+    clearPending: boolean;
+}
+export function lanKernelRangeCacheSharedLifecyclePlan(sharedValid: boolean, slotValid: boolean, phase: LanKernelRangeCacheSharedPhase): LanKernelRangeCacheSharedPlan {
+    const off: LanKernelRangeCacheSharedPlan = {proceed: false, reuseShared: false, createShared: false, useCache: false, joinPending: false, beginWork: false, commitCache: false, clearPending: false};
+    const known: LanKernelRangeCacheSharedPhase[] = ["init-existing", "init-new", "cache-hit", "pending-join", "pending-begin", "commit-current", "commit-stale", "settle-current", "settle-stale"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "cache-hit") return slotValid === true ? {...off, proceed: true, useCache: true} : off;
+    if (phase === "pending-join") return slotValid === true ? {...off, proceed: true, joinPending: true} : off;
+    if (phase === "pending-begin") return slotValid === false ? {...off, proceed: true, beginWork: true} : off;
+    if (phase === "commit-current") return {...off, proceed: true, commitCache: true};
+    if (phase === "commit-stale") return off;
+    if (phase === "settle-current") return {...off, proceed: true, clearPending: true};
+    return off;
+}
+export function lanKernelRangeCacheSharedLifecycle1142ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanKernelRangeCacheSharedLifecyclePlan;
+    const initOld = p(true, true, "init-existing");
+    const initOldMissing = p(false, true, "init-existing");
+    const initNew = p(false, false, "init-new");
+    const initNewExisting = p(true, false, "init-new");
+    const hit = p(true, true, "cache-hit");
+    const hitInvalid = p(true, false, "cache-hit");
+    const join = p(true, true, "pending-join");
+    const joinInvalid = p(true, false, "pending-join");
+    const begin = p(true, false, "pending-begin");
+    const beginBusy = p(true, true, "pending-begin");
+    const commitCurrent = p(true, false, "commit-current");
+    const commitStale = p(true, false, "commit-stale");
+    const settleCurrent = p(true, false, "settle-current");
+    const settleStale = p(true, false, "settle-stale");
+    const unknown = p(true, true, "unknown" as LanKernelRangeCacheSharedPhase);
+    const off = (x: LanKernelRangeCacheSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.useCache === false && x.joinPending === false && x.beginWork === false && x.commitCache === false && x.clearPending === false;
+    const checks = [
+        {name: "初始化发现已有有效共享分片缓存运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享分片缓存运行时创建缓存与在途槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "分片缓存条目已就绪且未失败时直接复用共享缓存不重新拉取", pass: hit.proceed === true && hit.useCache === true && hit.joinPending === false && hit.beginWork === false && off(hitInvalid)},
+        {name: "同文件已有在途加载时加入同一共享 Promise，无在途时登记新的在途加载", pass: join.proceed === true && join.joinPending === true && join.beginWork === false && off(joinInvalid) && begin.proceed === true && begin.beginWork === true && off(beginBusy)},
+        {name: "当前在途加载完成才提交共享分片缓存条目", pass: commitCurrent.proceed === true && commitCurrent.commitCache === true && commitCurrent.clearPending === false},
+        {name: "已被新加载替换的旧加载结果拒绝提交共享分片缓存", pass: off(commitStale) && commitCurrent.commitCache === true},
+        {name: "当前在途加载收尾清空共享在途槽位而旧在途收尾不清理新在途", pass: settleCurrent.proceed === true && settleCurrent.clearPending === true && off(settleStale)},
+        {name: "未知分片缓存共享阶段与无效共享拒绝全部动作", pass: off(unknown) && off(p(false, true, "cache-hit")) && off(p(false, true, "pending-join")) && off(p(false, false, "pending-begin")) && off(p(false, false, "commit-current")) && off(p(false, false, "settle-current"))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanKernelRangeCacheSharedRuntimeState {
+    cache: Map<string, KernelRangeCacheEntry>;
+    pending: Map<string, Promise<{entry: KernelRangeCacheEntry; total: number; mtimeMs: number}>>;
+}
+const kernelRangeCacheSharedFallback: LanKernelRangeCacheSharedRuntimeState = {cache: new Map(), pending: new Map()};
+export function sharedKernelRangeCacheRuntime(): LanKernelRangeCacheSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanKernelRangeCacheSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "cache" in existing && "pending" in existing);
+        const init = lanKernelRangeCacheSharedLifecyclePlan(valid, false, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanKernelRangeCacheSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanKernelRangeCacheSharedRuntimeState = {cache: new Map(), pending: new Map()};
+            g.__syfeLanKernelRangeCacheSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return kernelRangeCacheSharedFallback;
+}
+const kernelRangeShared = sharedKernelRangeCacheRuntime();
 
 async function dropKernelRangeEntry(key: string, entry: KernelRangeCacheEntry): Promise<void> {
-    kernelRangeCache.delete(key);
+    if (kernelRangeShared.cache.get(key) === entry) kernelRangeShared.cache.delete(key);
     if (!entry.readyDone || entry.failed) return;
     try {
         await entry.dir?.removeEntry(entry.name);
@@ -24920,17 +25002,17 @@ async function dropKernelRangeEntry(key: string, entry: KernelRangeCacheEntry): 
 async function pruneKernelRangeCache(keepKey: string, root: string, rel: string): Promise<void> {
     const now = Date.now();
     const samePathPrefix = root + "|" + rel + "|";
-    for (const [k, e] of Array.from(kernelRangeCache.entries())) {
+    for (const [k, e] of Array.from(kernelRangeShared.cache.entries())) {
         if (k === keepKey) continue;
         if (k.startsWith(samePathPrefix) || (e.readyDone && now - e.lastUsed > KERNEL_RANGE_CACHE_TTL)) {
             await dropKernelRangeEntry(k, e);
         }
     }
-    if (kernelRangeCache.size >= KERNEL_RANGE_CACHE_MAX) {
-        const old = Array.from(kernelRangeCache.entries())
+    if (kernelRangeShared.cache.size >= KERNEL_RANGE_CACHE_MAX) {
+        const old = Array.from(kernelRangeShared.cache.entries())
             .filter(([, e]) => e.readyDone)
             .sort((a, b) => a[1].lastUsed - b[1].lastUsed);
-        while (kernelRangeCache.size >= KERNEL_RANGE_CACHE_MAX && old.length > 0) {
+        while (kernelRangeShared.cache.size >= KERNEL_RANGE_CACHE_MAX && old.length > 0) {
             const [k, e] = old.shift()!;
             await dropKernelRangeEntry(k, e);
         }
@@ -24940,7 +25022,7 @@ async function pruneKernelRangeCache(keepKey: string, root: string, rel: string)
 async function cleanupStaleKernelRangeFiles(dir: any): Promise<void> {
     try {
         if (typeof dir?.keys !== "function") return;
-        const active = new Set(Array.from(kernelRangeCache.values()).map(e => e.name));
+        const active = new Set(Array.from(kernelRangeShared.cache.values()).map(e => e.name));
         const staleNames: string[] = [];
         for await (const rawName of dir.keys()) {
             const name = String(rawName || "");
@@ -25051,8 +25133,9 @@ async function streamKernelFileToOpfs(entry: KernelRangeCacheEntry, full: string
 async function ensureKernelRangeEntry(root: string, rel: string): Promise<{entry: KernelRangeCacheEntry; total: number; mtimeMs: number}> {
     const meta = await kernelReadDirMeta(root, rel);
     const key = `${root}|${rel}|${meta.mtimeSec}`;
-    const cached = kernelRangeCache.get(key);
-    if (cached && cached.readyDone && !cached.failed) {
+    const cached = kernelRangeShared.cache.get(key);
+    const hit = lanKernelRangeCacheSharedLifecyclePlan(true, !!(cached && cached.readyDone && !cached.failed), "cache-hit");
+    if (hit.proceed && hit.useCache && cached) {
         cached.lastUsed = Date.now();
         return {entry: cached, total: cached.size, mtimeMs: cached.mtimeMs};
     }
@@ -25065,8 +25148,9 @@ async function ensureKernelRangeEntry(root: string, rel: string): Promise<{entry
             throw e;
         }
     }
-    const pending = kernelRangePending.get(key);
-    if (pending) {
+    const pending = kernelRangeShared.pending.get(key);
+    const joinPlan = lanKernelRangeCacheSharedLifecyclePlan(true, !!pending, "pending-join");
+    if (joinPlan.proceed && joinPlan.joinPending && pending) {
         try {
             const done = await pending;
             done.entry.lastUsed = Date.now();
@@ -25075,7 +25159,10 @@ async function ensureKernelRangeEntry(root: string, rel: string): Promise<{entry
             throw e;
         }
     }
-    const work = (async () => {
+    const beginPlan = lanKernelRangeCacheSharedLifecyclePlan(true, false, "pending-begin");
+    if (!beginPlan.proceed || !beginPlan.beginWork) throw new Error("分片缓存共享运行时不可用");
+    let work!: Promise<{entry: KernelRangeCacheEntry; total: number; mtimeMs: number}>;
+    work = (async () => {
         const storage: any = (navigator as any)?.storage;
         if (!storage?.getDirectory) throw new Error("当前环境不支持 OPFS 分片缓存");
         await pruneKernelRangeCache(key, root, rel);
@@ -25096,7 +25183,12 @@ async function ensureKernelRangeEntry(root: string, rel: string): Promise<{entry
             mtimeSec: meta.mtimeSec,
             lastUsed: Date.now(),
         };
-        kernelRangeCache.set(key, entry);
+        const commit = lanKernelRangeCacheSharedLifecyclePlan(true, false, kernelRangeShared.pending.get(key) === work ? "commit-current" : "commit-stale");
+        if (!commit.proceed || !commit.commitCache) {
+            try { await dir.removeEntry(name); } catch { /* 忽略 */ }
+            throw new Error("分片缓存加载已被新的加载取代");
+        }
+        kernelRangeShared.cache.set(key, entry);
         entry.ready = (async () => {
             try {
                 await streamKernelFileToOpfs(entry, meta.full);
@@ -25106,7 +25198,7 @@ async function ensureKernelRangeEntry(root: string, rel: string): Promise<{entry
                 entry.lastUsed = Date.now();
             } catch (e) {
                 entry.failed = true;
-                kernelRangeCache.delete(key);
+                if (kernelRangeShared.cache.get(key) === entry) kernelRangeShared.cache.delete(key);
                 try { await dir.removeEntry(name); } catch { /* 忽略 */ }
                 throw e;
             }
@@ -25118,11 +25210,12 @@ async function ensureKernelRangeEntry(root: string, rel: string): Promise<{entry
             throw new Error(`分片缓存失败(${rel}): ${(e as Error)?.message || e}`);
         }
     })();
-    kernelRangePending.set(key, work);
+    kernelRangeShared.pending.set(key, work);
     try {
         return await work;
     } finally {
-        if (kernelRangePending.get(key) === work) kernelRangePending.delete(key);
+        const settle = lanKernelRangeCacheSharedLifecyclePlan(true, false, kernelRangeShared.pending.get(key) === work ? "settle-current" : "settle-stale");
+        if (settle.proceed && settle.clearPending && kernelRangeShared.pending.get(key) === work) kernelRangeShared.pending.delete(key);
     }
 }
 

@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1142",
+        title: "内核分片缓存共享运行时与旧加载结果门控",
+        body: [
+            "自审问题：内核后端分片读取的 OPFS 临时文件缓存映射与同文件在途加载 Promise 是单 bundle 私有变量；插件热更新或一键局域网更新后新 bundle 的分片缓存为空，会重新向内核拉取同一大文件并创建新的 OPFS 临时文件，旧 bundle 仍在进行的流式写入与旧缓存句柄也不可见，清理过期临时文件时还会把旧 bundle 仍在使用的分片文件当成无主文件删除，导致分片读取重复拉取或读到被删文件",
+            "实现：在 src/api/lan-sync.ts 新增 LanKernelRangeCacheSharedPhase、LanKernelRangeCacheSharedPlan、lanKernelRangeCacheSharedLifecyclePlan、lanKernelRangeCacheSharedLifecycle1142ForTest 与共享运行时 __syfeLanKernelRangeCacheSharedRuntime；把 OPFS 分片缓存映射与在途加载 Promise 提升到全局运行时，同文件已就绪缓存直接复用，已有在途加载加入同一 Promise，无在途时登记新的共享在途加载；仅仍持有当前在途槽位的加载才允许提交缓存条目，已被新加载替换的旧结果拒绝提交并清理自己的临时文件，当前在途收尾才清空槽位，旧在途收尾不清理新在途；删除缓存条目时仅当映射仍指向同一句柄才移除，过期临时文件清理使用共享缓存中的活动条目",
+            "行为：热更新后新旧 bundle 共用同一份 OPFS 分片缓存与同一在途加载，同文件不重复拉取；旧在途结果不覆盖新缓存也不清理新在途；缓存条目清理带句柄归属校验；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanKernelRangeCacheSharedLifecycle1142ForTest 与对应 Hook（8 项：复用已有共享分片缓存运行时且缺失拒绝、无共享时创建缓存与在途槽位且已有拒绝重复创建、已就绪条目直接复用与未命中进入加载、同文件在途加入同一 Promise 与无在途时登记新加载、当前加载完成才提交共享条目、旧加载结果拒绝提交缓存、当前在途收尾清空槽位与旧在途收尾不清理新在途、未知阶段与无效共享拒绝全部动作），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1141",
         title: "进度桥定时器共享运行时与旧归属轮询门控",
         body: [
