@@ -419,7 +419,7 @@ import {lanTempPeriodicCleanupLifecycle1107ForTest} from "./api/lan-sync";
 import {lanCollabVaultSaveLifecycle1075ForTest} from "./api/lan-sync";
 import {lanBaselineStoreLifecycle1076ForTest} from "./api/lan-sync";
 import {lanBlockIndexStoreLifecycle1077ForTest} from "./api/lan-sync";
-import {lanBlockIndexCommitLifecycle1078ForTest, lanBlockIndexSharedRuntimeLifecycle1124ForTest, lanFailedItemsQueueSharedLifecycle1125ForTest, lanHeldDeletionQueueSharedLifecycle1126ForTest, lanVersionCleanupQueueSharedLifecycle1127ForTest, lanVersionStartupQueueSharedLifecycle1128ForTest, lanFolderMarkerQueueSharedLifecycle1129ForTest} from "./api/lan-sync";
+import {lanBlockIndexCommitLifecycle1078ForTest, lanBlockIndexSharedRuntimeLifecycle1124ForTest, lanFailedItemsQueueSharedLifecycle1125ForTest, lanHeldDeletionQueueSharedLifecycle1126ForTest, lanVersionCleanupQueueSharedLifecycle1127ForTest, lanVersionStartupQueueSharedLifecycle1128ForTest, lanFolderMarkerQueueSharedLifecycle1129ForTest, lanOwnHostCacheSharedLifecycle1135ForTest} from "./api/lan-sync";
 import {lanVersionStoreSaveLifecycle1079ForTest} from "./api/lan-sync";
 import {lanVersionStoreMerge1080ForTest, lanVersionStoreWriteSharedLifecycle1123ForTest} from "./api/lan-sync";
 import {lanFailedItemsStoreLifecycle1081ForTest} from "./api/lan-sync";
@@ -16907,6 +16907,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1134 Wi‑Fi 探测缓存与在途探测共享运行时门控。 */
     async lanWifiProbeCacheSharedLifecycle1134ForTestHook(): Promise<any> {
         const h = lanWifiProbeCacheSharedLifecycle1134ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1135 本机主机集合缓存共享运行时与旧网卡快照门控。 */
+    async lanOwnHostCacheSharedLifecycle1135ForTestHook(): Promise<any> {
+        const h = lanOwnHostCacheSharedLifecycle1135ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

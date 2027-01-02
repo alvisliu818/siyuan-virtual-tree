@@ -20566,10 +20566,86 @@ function lanBinaryError(bytes: ArrayBuffer, status: number): Error {
     return err;
 }
 
-let ownHostCache: {at: number; hosts: Set<string>} = {at: 0, hosts: new Set()};
+/**
+ * 0.6.1135：本机主机集合缓存共享运行时生命周期计划。
+ * 本机网卡主机集合与时间戳提升到全局运行时；热更新后新旧 bundle 共用同一份本机主机缓存，有效期内命中直接复用共享集合不重复枚举网卡，过期或缺失才重新枚举本机网卡并提交共享主机集合与时间戳，避免跨 bundle 各自持有旧网卡快照导致将本机服务端地址误判为远端或重复枚举网卡。
+ */
+export type LanOwnHostCacheSharedPhase = "init-existing" | "init-new" | "cache-hit" | "cache-miss" | "commit";
+export interface LanOwnHostCacheSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    useSharedCache: boolean;
+    probeInterfaces: boolean;
+    commitHosts: boolean;
+}
+export function lanOwnHostCacheSharedLifecyclePlan(sharedValid: boolean, needRefresh: boolean, phase: LanOwnHostCacheSharedPhase): LanOwnHostCacheSharedPlan {
+    const off: LanOwnHostCacheSharedPlan = {proceed: false, reuseShared: false, createShared: false, useSharedCache: false, probeInterfaces: false, commitHosts: false};
+    const known: LanOwnHostCacheSharedPhase[] = ["init-existing", "init-new", "cache-hit", "cache-miss", "commit"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "cache-hit") return needRefresh === false ? {...off, proceed: true, useSharedCache: true} : off;
+    if (phase === "cache-miss") return needRefresh === true ? {...off, proceed: true, probeInterfaces: true} : off;
+    return {...off, proceed: true, commitHosts: true};
+}
+export function lanOwnHostCacheSharedLifecycle1135ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanOwnHostCacheSharedLifecyclePlan;
+    const initOld = p(true, false, "init-existing");
+    const initOldMissing = p(false, false, "init-existing");
+    const initNew = p(false, true, "init-new");
+    const initNewExisting = p(true, true, "init-new");
+    const hit = p(true, false, "cache-hit");
+    const hitExpired = p(true, true, "cache-hit");
+    const miss = p(true, true, "cache-miss");
+    const missFresh = p(true, false, "cache-miss");
+    const commit = p(true, true, "commit");
+    const invalidHit = p(false, false, "cache-hit");
+    const invalidMiss = p(false, true, "cache-miss");
+    const unknown = p(true, true, "unknown" as LanOwnHostCacheSharedPhase);
+    const off = (x: LanOwnHostCacheSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.useSharedCache === false && x.probeInterfaces === false && x.commitHosts === false;
+    const checks = [
+        {name: "初始化发现已有有效共享本机主机缓存运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享本机主机缓存运行时创建共享缓存槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "有效期内命中共享本机主机缓存直接复用，不重复枚举网卡", pass: hit.proceed === true && hit.useSharedCache === true && hit.probeInterfaces === false && off(hitExpired)},
+        {name: "过期或缺失时轮到探测允许重新枚举本机网卡生成最新主机集合", pass: miss.proceed === true && miss.probeInterfaces === true && miss.useSharedCache === false && off(missFresh)},
+        {name: "本机网卡枚举完成后提交共享主机集合并替换缓存对象", pass: commit.proceed === true && commit.commitHosts === true && commit.probeInterfaces === false && commit.useSharedCache === false},
+        {name: "有效期内拒绝重新探测，已过期或缺失时拒绝命中旧缓存", pass: off(missFresh) && off(hitExpired) && hit.useSharedCache === true && miss.probeInterfaces === true},
+        {name: "无效共享运行时拒绝命中缓存与重新探测", pass: off(invalidHit) && off(invalidMiss)},
+        {name: "未知本机主机缓存共享阶段一律拒绝全部动作", pass: off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanOwnHostSharedRuntimeState {
+    cache: {at: number; hosts: Set<string>} | null;
+}
+const lanOwnHostSharedFallback: LanOwnHostSharedRuntimeState = {cache: null};
+export function lanOwnHostSharedRuntime(): LanOwnHostSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanOwnHostSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "cache" in existing);
+        const init = lanOwnHostCacheSharedLifecyclePlan(valid, true, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanOwnHostSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanOwnHostSharedRuntimeState = {cache: null};
+            g.__syfeLanOwnHostSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanOwnHostSharedFallback;
+}
 function ownLanHosts(): Set<string> {
+    const rt = lanOwnHostSharedRuntime();
     const now = Date.now();
-    if (ownHostCache.at && now - ownHostCache.at < 10000) return ownHostCache.hosts;
+    const needRefresh = !(rt.cache && rt.cache.at && now - rt.cache.at < 10000);
+    const hit = lanOwnHostCacheSharedLifecyclePlan(true, needRefresh, "cache-hit");
+    if (hit.proceed && hit.useSharedCache && rt.cache) return rt.cache.hosts;
+    const miss = lanOwnHostCacheSharedLifecyclePlan(true, needRefresh, "cache-miss");
+    if (!miss.proceed || !miss.probeInterfaces) {
+        return rt.cache?.hosts || new Set<string>(["localhost", "127.0.0.1", "::1"]);
+    }
     const hosts = new Set<string>(["localhost", "127.0.0.1", "::1"]);
     try {
         const os = reqNode()("os");
@@ -20580,8 +20656,9 @@ function ownLanHosts(): Set<string> {
             }
         }
     } catch { /* 非桌面端没有 os 模块,只保留回环地址 */ }
-    ownHostCache = {at: now, hosts};
-    return hosts;
+    const commit = lanOwnHostCacheSharedLifecyclePlan(true, needRefresh, "commit");
+    if (commit.proceed && commit.commitHosts) rt.cache = {at: now, hosts};
+    return rt.cache?.hosts || hosts;
 }
 
 /** 任务目标是否指向本机正在运行的局域网服务端。 */
