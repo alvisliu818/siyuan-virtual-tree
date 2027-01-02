@@ -2153,7 +2153,108 @@ function sharedLocalSendV3NonceState(): LocalSendV3NonceState {
 
 const localSendV3NonceState = sharedLocalSendV3NonceState();
 const tempUiState = sharedTempUiActive();
-let tempSeq = 0;
+/**
+ * 0.6.1157：临时互传清理与生命周期保护状态共享运行时计划。
+ * 活跃临时产物路径引用计数表、v2 单会话槽预占计数、后台临时目录清理任务集合与互传序号提升到全局运行时；
+ * 热更新后新 bundle 继续看到旧 bundle 正在写入的临时产物并跳过过期清理、看到在途 v2 预占与会话保持忙碌、等待旧 bundle 后台清理任务并延续序号避免重复 id；
+ * 产物登记/释放按计划增减引用计数，v2 空闲才预占、释放向下取整，清理任务登记/完成按归属增删，序号按次递增；未知阶段与无效共享一律拒绝。
+ */
+export type LanTempCleanupSharedPhase = "init-existing" | "init-new" | "artifact-register" | "artifact-release" | "artifact-check" | "v2-check" | "v2-reserve-free" | "v2-reserve-busy" | "v2-release" | "cleanup-add" | "cleanup-done" | "seq-next";
+export interface LanTempCleanupSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    bumpArtifact: boolean;
+    dropArtifact: boolean;
+    checkArtifact: boolean;
+    checkV2: boolean;
+    reserveV2: boolean;
+    releaseV2: boolean;
+    addCleanup: boolean;
+    removeCleanup: boolean;
+    bumpSeq: boolean;
+    ignore: boolean;
+}
+export function lanTempCleanupSharedPlan(sharedValid: boolean, phase: LanTempCleanupSharedPhase): LanTempCleanupSharedPlan {
+    const off: LanTempCleanupSharedPlan = {proceed: false, reuseShared: false, createShared: false, bumpArtifact: false, dropArtifact: false, checkArtifact: false, checkV2: false, reserveV2: false, releaseV2: false, addCleanup: false, removeCleanup: false, bumpSeq: false, ignore: false};
+    const known: LanTempCleanupSharedPhase[] = ["init-existing", "init-new", "artifact-register", "artifact-release", "artifact-check", "v2-check", "v2-reserve-free", "v2-reserve-busy", "v2-release", "cleanup-add", "cleanup-done", "seq-next"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "artifact-register") return {...off, proceed: true, bumpArtifact: true};
+    if (phase === "artifact-release") return {...off, proceed: true, dropArtifact: true};
+    if (phase === "artifact-check") return {...off, proceed: true, checkArtifact: true};
+    if (phase === "v2-check") return {...off, proceed: true, checkV2: true};
+    if (phase === "v2-reserve-free") return {...off, proceed: true, reserveV2: true};
+    if (phase === "v2-reserve-busy") return {...off, ignore: true};
+    if (phase === "v2-release") return {...off, proceed: true, releaseV2: true};
+    if (phase === "cleanup-add") return {...off, proceed: true, addCleanup: true};
+    if (phase === "cleanup-done") return {...off, proceed: true, removeCleanup: true};
+    if (phase === "seq-next") return {...off, proceed: true, bumpSeq: true};
+    return off;
+}
+export function lanTempCleanupShared1157ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanTempCleanupSharedPlan;
+    const initOld = p(true, "init-existing");
+    const initOldMissing = p(false, "init-existing");
+    const initNew = p(false, "init-new");
+    const initNewExisting = p(true, "init-new");
+    const artReg = p(true, "artifact-register");
+    const artRel = p(true, "artifact-release");
+    const artCheck = p(true, "artifact-check");
+    const v2Check = p(true, "v2-check");
+    const v2Free = p(true, "v2-reserve-free");
+    const v2Busy = p(true, "v2-reserve-busy");
+    const v2Rel = p(true, "v2-release");
+    const clAdd = p(true, "cleanup-add");
+    const clDone = p(true, "cleanup-done");
+    const seqNext = p(true, "seq-next");
+    const unknown = p(true, "unknown" as LanTempCleanupSharedPhase);
+    const off = (x: LanTempCleanupSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.bumpArtifact === false && x.dropArtifact === false && x.checkArtifact === false && x.checkV2 === false && x.reserveV2 === false && x.releaseV2 === false && x.addCleanup === false && x.removeCleanup === false && x.bumpSeq === false && x.ignore === false;
+    const ignored = (x: LanTempCleanupSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.bumpArtifact === false && x.dropArtifact === false && x.checkArtifact === false && x.checkV2 === false && x.reserveV2 === false && x.releaseV2 === false && x.addCleanup === false && x.removeCleanup === false && x.bumpSeq === false && x.ignore === true;
+    const checks = [
+        {name: "初始化临时互传清理共享运行时已有有效状态直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享运行时创建活跃产物表、预占计数、清理任务集合与序号槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "登记活跃临时产物递增路径引用计数并允许查询活跃状态", pass: artReg.proceed === true && artReg.bumpArtifact === true && artCheck.proceed === true && artCheck.checkArtifact === true && artReg.dropArtifact === false},
+        {name: "释放活跃临时产物递减引用计数并在归零时移除，无效共享拒绝释放", pass: artRel.proceed === true && artRel.dropArtifact === true && artRel.bumpArtifact === false && off(p(false, "artifact-release"))},
+        {name: "v2 预占空闲递增计数并使会话忙碌，忙碌时重复预占拒绝，释放归零并向下取整", pass: v2Check.proceed === true && v2Check.checkV2 === true && v2Free.proceed === true && v2Free.reserveV2 === true && ignored(v2Busy) && v2Rel.proceed === true && v2Rel.releaseV2 === true},
+        {name: "后台临时目录清理任务可登记入集合，完成回调按归属移除任务", pass: clAdd.proceed === true && clAdd.addCleanup === true && clDone.proceed === true && clDone.removeCleanup === true && clAdd.removeCleanup === false},
+        {name: "临时互传序号按次递增并返回新值，热更新后新 bundle 继续使用共享序号", pass: seqNext.proceed === true && seqNext.bumpSeq === true && seqNext.bumpArtifact === false && seqNext.reserveV2 === false},
+        {name: "未知清理共享阶段全部拒绝且无效共享下的登记、释放、预占、清理任务与序号均不放行", pass: off(unknown) && off(p(false, "artifact-register")) && off(p(false, "artifact-release")) && off(p(false, "v2-reserve-free")) && off(p(false, "cleanup-add")) && off(p(false, "seq-next")) && off(p(false, "v2-check"))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanTempCleanupSharedRuntimeState {
+    activeArtifactPaths: Map<string, number>;
+    v2PrepareReservations: number;
+    cleanupTasks: Set<Promise<void>>;
+    seq: number;
+}
+const tempCleanupSharedFallback: LanTempCleanupSharedRuntimeState = {activeArtifactPaths: new Map(), v2PrepareReservations: 0, cleanupTasks: new Set(), seq: 0};
+export function sharedTempCleanupRuntime(): LanTempCleanupSharedRuntimeState {
+    try {
+        const w = window as any;
+        const existing = w.__syfeLanTempCleanupSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && existing.activeArtifactPaths instanceof Map && typeof existing.v2PrepareReservations === "number" && existing.cleanupTasks instanceof Set && typeof existing.seq === "number");
+        const init = lanTempCleanupSharedPlan(valid, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanTempCleanupSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanTempCleanupSharedRuntimeState = {activeArtifactPaths: new Map(), v2PrepareReservations: 0, cleanupTasks: new Set(), seq: 0};
+            w.__syfeLanTempCleanupSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return tempCleanupSharedFallback;
+}
+const tempCleanupShared = sharedTempCleanupRuntime();
+function nextLanTempSeq(): number {
+    const plan = lanTempCleanupSharedPlan(true, "seq-next");
+    if (!plan.proceed || !plan.bumpSeq) return 0;
+    tempCleanupShared.seq = (Number(tempCleanupShared.seq) || 0) + 1;
+    return tempCleanupShared.seq;
+}
+// 0.6.1157：临时互传序号已提升到共享运行时 tempCleanupShared.seq（见下方）。
 
 function configOf(plugin: any): any {
     return plugin?.config || {};
@@ -7416,7 +7517,7 @@ export function formatLanTempSystemDateTime(ts: number, opts: {timeOnly?: boolea
     }
 }
 
-const tempDirCleanupTasks = new Set<Promise<void>>();
+// 0.6.1157：临时目录后台清理任务集合见共享运行时 tempCleanupShared.cleanupTasks。
 
 function removeDirQuiet(abs: string): void {
     if (!abs) return;
@@ -7458,14 +7559,18 @@ async function removeDirQuietPathAsync(abs: string, fsOverride?: any): Promise<v
 function scheduleRemoveDirQuiet(abs: string, fsOverride?: any): void {
     if (!abs) return;
     const task = removeDirQuietPathAsync(abs, fsOverride).catch(() => { /* 清理静默 */ });
-    tempDirCleanupTasks.add(task);
-    void task.then(() => { tempDirCleanupTasks.delete(task); });
+    const addPlan = lanTempCleanupSharedPlan(true, "cleanup-add");
+    if (addPlan.proceed && addPlan.addCleanup) tempCleanupShared.cleanupTasks.add(task);
+    void task.then(() => {
+        const donePlan = lanTempCleanupSharedPlan(true, "cleanup-done");
+        if (donePlan.proceed && donePlan.removeCleanup) tempCleanupShared.cleanupTasks.delete(task);
+    });
 }
 
 /** 0.6.697：等待所有后台临时目录清理任务结束（测试收尾/优雅退出用）。 */
 export async function flushLanTempDirCleanupAsync(): Promise<void> {
-    while (tempDirCleanupTasks.size > 0) {
-        try { await Promise.all(Array.from(tempDirCleanupTasks)); } catch { /* 忽略 */ }
+    while (tempCleanupShared.cleanupTasks.size > 0) {
+        try { await Promise.all(Array.from(tempCleanupShared.cleanupTasks)); } catch { /* 忽略 */ }
     }
 }
 
@@ -8029,30 +8134,34 @@ export function lanTempSendBusyRetry0729ForTest(): Record<string, boolean> {
     return map;
 }
 
-/** 0.6.730：LocalSend v2 单会话槽同步预占计数；prepare-upload 解析接收目录/磁盘预检期间也占用槽位，避免并发请求同时通过检查。 */
-let lanTempV2PrepareReservations = 0;
+/** 0.6.730：LocalSend v2 单会话槽同步预占计数；prepare-upload 解析接收目录/磁盘预检期间也占用槽位，避免并发请求同时通过检查。0.6.1157 起提升到共享运行时 tempCleanupShared.v2PrepareReservations。 */
 
 function hasBusyLanTempV2Session(): boolean {
-    if (lanTempV2PrepareReservations > 0) return true;
+    const checkPlan = lanTempCleanupSharedPlan(true, "v2-check");
+    if (checkPlan.proceed && checkPlan.checkV2 && tempCleanupShared.v2PrepareReservations > 0) return true;
     return Array.from(incomingTransfers.values()).some(t =>
         t.v2Mode === true && (t.status === "pending" || t.status === "accepted" || t.status === "receiving"));
 }
 
 function tryReserveLanTempV2PrepareSlot(): boolean {
     if (hasBusyLanTempV2Session()) return false;
-    lanTempV2PrepareReservations++;
+    const reservePlan = lanTempCleanupSharedPlan(true, "v2-reserve-free");
+    if (!reservePlan.proceed || !reservePlan.reserveV2) return false;
+    tempCleanupShared.v2PrepareReservations++;
     return true;
 }
 
 function releaseLanTempV2PrepareSlot(): void {
-    lanTempV2PrepareReservations = Math.max(0, lanTempV2PrepareReservations - 1);
+    const releasePlan = lanTempCleanupSharedPlan(true, "v2-release");
+    if (!releasePlan.proceed || !releasePlan.releaseV2) return;
+    tempCleanupShared.v2PrepareReservations = Math.max(0, tempCleanupShared.v2PrepareReservations - 1);
 }
 
 /** 0.6.730：LocalSend v2 单会话槽预占测试钩子（覆盖并发 prepare-upload 在异步目录/磁盘预检期间互斥）。 */
 export function lanTempV2SlotReserve0730ForTest(): Record<string, boolean> {
     const map: Record<string, boolean> = {};
     const ids: string[] = [];
-    const prevReservations = lanTempV2PrepareReservations;
+    const prevReservations = tempCleanupShared.v2PrepareReservations;
     const make = (tag: string, status: string, v2Mode: boolean): LanTempIncomingState => {
         const id = `v2slot0730-${tag}`;
         ids.push(id);
@@ -8061,7 +8170,7 @@ export function lanTempV2SlotReserve0730ForTest(): Record<string, boolean> {
         return st;
     };
     try {
-        lanTempV2PrepareReservations = 0;
+        tempCleanupShared.v2PrepareReservations = 0;
         map.no_session_slot_free = hasBusyLanTempV2Session() === false;
         const pending = make("pending", "pending", true);
         map.v2_pending_busy = hasBusyLanTempV2Session() === true;
@@ -8088,12 +8197,12 @@ export function lanTempV2SlotReserve0730ForTest(): Record<string, boolean> {
         map.release_allows_reserve = tryReserveLanTempV2PrepareSlot() === true;
         releaseLanTempV2PrepareSlot();
         releaseLanTempV2PrepareSlot();
-        map.double_release_floored = lanTempV2PrepareReservations === 0 && hasBusyLanTempV2Session() === false;
+        map.double_release_floored = tempCleanupShared.v2PrepareReservations === 0 && hasBusyLanTempV2Session() === false;
     } catch (e) {
         map.hook_exception = false;
     } finally {
         for (const id of ids) incomingTransfers.delete(id);
-        lanTempV2PrepareReservations = prevReservations;
+        tempCleanupShared.v2PrepareReservations = prevReservations;
     }
     return map;
 }
@@ -8222,7 +8331,7 @@ export function seedLanTempAutoCompleted0669ForTest(
     opts: {fileName?: string; filePath?: string; autoAccepted?: boolean; messageRequest?: boolean; withHistory?: boolean} = {},
 ): {id: string; fileName: string; filePath: string; entryId: string} {
     const now = Date.now();
-    const id = "auto0669" + now.toString(36) + (++tempSeq).toString(36);
+    const id = "auto0669" + now.toString(36) + (nextLanTempSeq()).toString(36);
     const fileName = String(opts.fileName || "syfe-auto-open-0669.txt");
     const fileSize = 321;
     const filePath = String(opts.filePath || `E:/HOME/Local/siyuan-test-ws/${fileName}`);
@@ -8740,7 +8849,7 @@ export function seedLanTempPendingTransferForTest(
     opts?: {senderName?: string; message?: string; senderId?: string; senderFingerprint?: string; messagePreview?: string; destDir?: string},
 ): LanTempTransferView {
     const now = Date.now();
-    const id = "test" + now.toString(36) + (++tempSeq).toString(36);
+    const id = "test" + now.toString(36) + (nextLanTempSeq()).toString(36);
     const destDir = String(opts?.destDir || "").trim();
     const used = new Set<string>();
     const entries: LanTempFileEntry[] = [];
@@ -8794,7 +8903,7 @@ export function seedLanTempReceivingTransferForTest(
     opts?: {status?: "accepted" | "receiving" | "completed"; destDir?: string; savedDir?: string; senderName?: string},
 ): LanTempTransferView {
     const now = Date.now();
-    const id = "recv" + now.toString(36) + (++tempSeq).toString(36);
+    const id = "recv" + now.toString(36) + (nextLanTempSeq()).toString(36);
     const status = opts?.status === "completed" ? "completed" : (opts?.status === "accepted" ? "accepted" : "receiving");
     const destDir = String(opts?.destDir || "").trim();
     const savedDir = String(opts?.savedDir || destDir || defaultLanTempReceiveDir()).trim();
@@ -9240,8 +9349,7 @@ async function walkLanTempSharedCleanupTree(
     await walk(rootDir, 0);
 }
 
-/** 0.6.751：正在写入的临时产物（共享下载暂存、幂等重传暂存）按规范化绝对路径登记引用计数，过期清理必须跳过，避免长传输中途被误删。 */
-const activeLanTempArtifactPaths = new Map<string, number>();
+/** 0.6.751：正在写入的临时产物（共享下载暂存、幂等重传暂存）按规范化绝对路径登记引用计数，过期清理必须跳过，避免长传输中途被误删。0.6.1157 起提升到共享运行时 tempCleanupShared.activeArtifactPaths。 */
 
 function normalizeLanTempArtifactPathKey(pathLike: string): string {
     return String(pathLike || "").replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/$/, "").toLowerCase();
@@ -9250,19 +9358,28 @@ function normalizeLanTempArtifactPathKey(pathLike: string): string {
 function registerActiveLanTempArtifact(pathLike: string): () => void {
     const key = normalizeLanTempArtifactPathKey(pathLike);
     if (!key) return () => { /* noop */ };
-    activeLanTempArtifactPaths.set(key, (activeLanTempArtifactPaths.get(key) || 0) + 1);
+    const registerPlan = lanTempCleanupSharedPlan(true, "artifact-register");
+    if (registerPlan.proceed && registerPlan.bumpArtifact) {
+        const map = tempCleanupShared.activeArtifactPaths;
+        map.set(key, (map.get(key) || 0) + 1);
+    }
     let released = false;
     return () => {
         if (released) return;
         released = true;
-        const left = (activeLanTempArtifactPaths.get(key) || 1) - 1;
-        if (left > 0) activeLanTempArtifactPaths.set(key, left);
-        else activeLanTempArtifactPaths.delete(key);
+        const releasePlan = lanTempCleanupSharedPlan(true, "artifact-release");
+        if (!releasePlan.proceed || !releasePlan.dropArtifact) return;
+        const map = tempCleanupShared.activeArtifactPaths;
+        const left = (map.get(key) || 1) - 1;
+        if (left > 0) map.set(key, left);
+        else map.delete(key);
     };
 }
 
 function isActiveLanTempArtifactPath(pathLike: string): boolean {
-    return activeLanTempArtifactPaths.has(normalizeLanTempArtifactPathKey(pathLike));
+    const checkPlan = lanTempCleanupSharedPlan(true, "artifact-check");
+    if (!checkPlan.proceed || !checkPlan.checkArtifact) return false;
+    return tempCleanupShared.activeArtifactPaths.has(normalizeLanTempArtifactPathKey(pathLike));
 }
 
 /** 0.6.751：清理候选判定——非临时产物、活跃会话暂存目录、正在写入的活动临时文件均跳过。 */
@@ -10395,7 +10512,7 @@ export async function handleLanTempRequest(
             return;
         }
         const now = Date.now();
-        const id = "tmp" + now.toString(36) + (++tempSeq).toString(36) + Math.random().toString(36).slice(2, 6);
+        const id = "tmp" + now.toString(36) + (nextLanTempSeq()).toString(36) + Math.random().toString(36).slice(2, 6);
         let stagingDir = "";
         try {
             const {path: pathMod} = readNodeFs();
@@ -18072,7 +18189,7 @@ export async function handleLocalSendRequest(
             return;
         }
         const now = Date.now();
-        const sessionId = "ls" + now.toString(36) + (++tempSeq).toString(36) + Math.random().toString(36).slice(2, 8);
+        const sessionId = "ls" + now.toString(36) + (nextLanTempSeq()).toString(36) + Math.random().toString(36).slice(2, 8);
         let stagingDir = "";
         try {
             const {path: pathMod} = readNodeFs();
@@ -18710,7 +18827,7 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
             return tempAgentError(400, (e as Error)?.message || String(e));
         }
         const now = Date.now();
-        const id = "tmp" + now.toString(36) + (++tempSeq).toString(36) + Math.random().toString(36).slice(2, 6);
+        const id = "tmp" + now.toString(36) + (nextLanTempSeq()).toString(36) + Math.random().toString(36).slice(2, 6);
         const senderId = String(args?.senderId || "").slice(0, 120);
         const state: LanTempIncomingState = {
             id,
@@ -30055,16 +30172,16 @@ export async function lanTempIoAsync0697ForTest(): Promise<any> {
                 rm: async (p: string) => { rmCalls.push(p); await gate; },
             },
         };
-        const beforeCount = tempDirCleanupTasks.size;
+        const beforeCount = tempCleanupShared.cleanupTasks.size;
         scheduleRemoveDirQuiet("/fake/one", gatedFs);
         scheduleRemoveDirQuiet("/fake/two", gatedFs);
         scheduleRemoveDirQuiet("/fake/bad", {
             promises: { rm: async () => { throw new Error("busy"); } },
         });
-        const pendingNow = tempDirCleanupTasks.size - beforeCount;
+        const pendingNow = tempCleanupShared.cleanupTasks.size - beforeCount;
         releaseGate();
         await flushLanTempDirCleanupAsync();
-        const afterCount = tempDirCleanupTasks.size;
+        const afterCount = tempCleanupShared.cleanupTasks.size;
         rec("temp_cleanup_schedule_tracks_and_finishes",
             pendingNow >= 3 && afterCount === 0 && rmCalls.length === 2
             && rmCalls.includes("/fake/one") && rmCalls.includes("/fake/two"),

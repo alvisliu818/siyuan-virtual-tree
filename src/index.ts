@@ -772,6 +772,7 @@ import {
     lanLocalSendDialBackLifecycle1097ForTest,
     lanTempCleanupQueueLifecycle1108ForTest,
     lanTempWebAuthSharedLifecycle1147ForTest,
+    lanTempCleanupShared1157ForTest,
     lanLocalSendProbeSharedLifecycle1148ForTest,
     handleLanTempRequest,
     localSendRawRequest,
@@ -16748,6 +16749,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1107 临时产物周期清理定时器共享运行时、代次与旧回调门控。 */
     async lanTempPeriodicCleanupLifecycle1107ForTestHook(): Promise<any> {
         const h = lanTempPeriodicCleanupLifecycle1107ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1157 临时互传活跃产物、清理任务与 v2 预占计数共享运行时。 */
+    async lanTempCleanupShared1157ForTestHook(): Promise<any> {
+        const h = lanTempCleanupShared1157ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

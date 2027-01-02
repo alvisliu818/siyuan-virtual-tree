@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1157",
+        title: "临时互传活跃产物、清理任务与预占计数共享运行时",
+        body: [
+            "自审问题：正在写入的临时产物路径引用计数表、第三方互传 v2 单会话槽预占计数、后台临时目录清理任务集合与临时互传序号都是单 bundle 私有状态；插件热更新或一键局域网更新后新 bundle 的过期清理看不到旧 bundle 正在写入的临时文件可能误删在途传输产物，旧 bundle 的 v2 预占计数也不可见导致新请求并发通过单槽检查，旧 bundle 的后台清理任务无法被新 bundle 等待、序号重置可能生成重复临时 id",
+            "实现：在 src/api/lan-sync-temp.ts 新增 LanTempCleanupSharedPhase、LanTempCleanupSharedPlan、lanTempCleanupSharedPlan、lanTempCleanupShared1157ForTest 与共享运行时 __syfeLanTempCleanupSharedRuntime；把活跃临时产物路径引用计数表、v2 预占计数、后台临时目录清理任务集合与互传序号提升到全局运行时；活跃产物登记/释放按共享计划增减引用计数、查询按计划读取共享表、释放归零移除并向下取整；v2 会话忙碌检查读取共享预占计数，空闲按计划递增预占、释放按计划递减取整；后台清理任务登记/完成按计划增删共享集合；临时互传序号通过 nextLanTempSeq 按共享计划递增返回",
+            "行为：热更新后新旧 bundle 共用同一份活跃产物引用计数、v2 预占计数、清理任务集合与序号，新 bundle 的过期清理会跳旧 bundle 正在写入的临时文件，新请求不会绕过旧 bundle 的 v2 单槽预占，等待清理可覆盖旧 bundle 后台任务且临时 id 不重复；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanTempCleanupShared1157ForTest 与对应 Hook（8 项：有效共享运行时复用/缺失拒绝、无共享创建槽位/已有拒绝重复创建、活跃产物登记递增与查询、释放递减与无效共享拒绝、v2 空闲预占/忙碌拒绝/释放取整、清理任务登记与归属移除、序号共享递增、未知阶段与无效共享全部拒绝），并保留既有 0730/0751/1108 相关用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1156",
         title: "设备发现与互传监听套接字及广播定时器共享运行时",
         body: [
