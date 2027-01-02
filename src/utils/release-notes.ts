@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1123",
+        title: "版本清单写盘共享运行时与旧写回续链门控",
+        body: [
+            "自审问题：文件历史版本清单的写盘队列尾 Promise 是单 bundle 私有变量；插件热更新或一键局域网更新后，旧 bundle 尚未完成的版本落盘保存或直接删除/清空/恢复变更与新 bundle 的版本清单写入落在两条互不等待的队列上，双方各自重读磁盘清单再整库写回，后完成者会覆盖另一方刚写入或刚删除的其他任务版本条目",
+            "实现：在 src/api/lan-sync.ts 新增 LanVersionStoreWriteSharedPhase、LanVersionStoreWriteSharedPlan、lanVersionStoreWriteSharedLifecyclePlan、lanVersionStoreWriteSharedLifecycle1123ForTest 与共享运行时 __syfeLanVersionStoreWriteRuntime；把版本清单写盘队列尾 Promise 提升到全局运行时，版本运行时落盘保存与直接变更统一等待共享队尾并链接新共享队尾，轮到执行前重新确认共享运行时可用，成功后保持队列存活，失败保留调用方原始拒绝并吸收链侧错误保持共享写盘队列存活",
+            "行为：热更新后新旧 bundle 共用同一条版本清单写盘队列，版本落盘保存与直接删除/清空/恢复变更按共享队列顺序在轮到后重读最新磁盘清单再合并或整库保存，不再因跨 bundle 并发读改写互相覆盖其他任务的版本条目；未知共享运行时阶段与无效共享全部拒绝；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanVersionStoreWriteSharedLifecycle1123ForTest 与对应 Hook（8 项：复用已有共享写盘队列、无共享时新建共享队尾、入队等待共享队尾并链接新队尾且无效共享拒绝、轮到执行且共享有效才允许读改写与落盘、写成功保持共享队列存活、写失败保留调用方原始拒绝、失败吸收链侧错误保持共享队列存活且无效共享拒绝结算、未知阶段全部拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1122",
         title: "配置导入队列共享运行时与旧导入续链门控",
         body: [

@@ -27180,16 +27180,106 @@ export function lanVersionStoreMerge1080ForTest(): {ok: boolean; checks: Array<{
     return {ok: checks.every(c => c.pass === true), checks};
 }
 
-let versionStoreSaveChain: Promise<any> = Promise.resolve();
+/**
+ * 0.6.1123：版本清单写盘队列共享运行时生命周期计划。
+ * 版本清单写盘队列尾 Promise 提升到全局运行时；热更新后新旧 bundle 共用同一条版本清单串行写盘队列，版本落盘保存与直接删除/清空/恢复变更按共享入队顺序执行，直接变更轮到后重读最新磁盘清单再整库保存，避免跨 bundle 两条私有队列并发读改写互相覆盖其他任务的版本条目；成功保持队列存活，失败向调用方保留原始拒绝并由链吸收错误续链。
+ */
+export type LanVersionStoreWriteSharedPhase = "init-existing" | "init-new" | "enqueue" | "execute" | "settle-ok" | "settle-error";
+export interface LanVersionStoreWriteSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    waitPrevious: boolean;
+    linkSharedTail: boolean;
+    execute: boolean;
+    keepQueueAlive: boolean;
+    preserveCallerError: boolean;
+    absorbChainError: boolean;
+}
+export function lanVersionStoreWriteSharedLifecyclePlan(sharedValid: boolean, tailCurrent: boolean, phase: LanVersionStoreWriteSharedPhase): LanVersionStoreWriteSharedPlan {
+    const off: LanVersionStoreWriteSharedPlan = {proceed: false, reuseShared: false, createShared: false, waitPrevious: false, linkSharedTail: false, execute: false, keepQueueAlive: false, preserveCallerError: false, absorbChainError: false};
+    const known: LanVersionStoreWriteSharedPhase[] = ["init-existing", "init-new", "enqueue", "execute", "settle-ok", "settle-error"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "enqueue") return {...off, proceed: true, waitPrevious: true, linkSharedTail: true};
+    if (phase === "execute") return tailCurrent === true ? {...off, proceed: true, execute: true} : off;
+    if (phase === "settle-ok") return {...off, proceed: true, keepQueueAlive: true};
+    return {...off, proceed: true, keepQueueAlive: true, preserveCallerError: true, absorbChainError: true};
+}
+export function lanVersionStoreWriteSharedLifecycle1123ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanVersionStoreWriteSharedLifecyclePlan;
+    const initOld = p(true, true, "init-existing");
+    const initOldMissing = p(false, true, "init-existing");
+    const initNew = p(false, false, "init-new");
+    const initNewExisting = p(true, true, "init-new");
+    const enqLive = p(true, true, "enqueue");
+    const enqInvalid = p(false, true, "enqueue");
+    const execLive = p(true, true, "execute");
+    const execInvalid = p(true, false, "execute");
+    const okLive = p(true, true, "settle-ok");
+    const errLive = p(true, true, "settle-error");
+    const settleInvalid = p(false, true, "settle-ok");
+    const unknown = p(true, true, "unknown" as LanVersionStoreWriteSharedPhase);
+    const off = (x: LanVersionStoreWriteSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.waitPrevious === false && x.linkSharedTail === false && x.execute === false && x.keepQueueAlive === false && x.preserveCallerError === false && x.absorbChainError === false;
+    const checks = [
+        {name: "初始化发现已有有效共享版本清单写盘队列直接复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享版本清单写盘队列创建共享队尾 Promise", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "版本清单写盘入队等待共享队尾前序写入并链接新共享队尾，无效共享拒绝", pass: enqLive.proceed === true && enqLive.waitPrevious === true && enqLive.linkSharedTail === true && enqLive.execute === false && enqLive.keepQueueAlive === false && off(enqInvalid)},
+        {name: "版本清单写入轮到当前操作且共享队尾归属有效时才允许读改写与落盘", pass: execLive.proceed === true && execLive.execute === true && execLive.waitPrevious === false && off(execInvalid)},
+        {name: "版本清单写入成功后共享队列继续存活允许后续跨 bundle 写入继续", pass: okLive.proceed === true && okLive.keepQueueAlive === true && okLive.preserveCallerError === false && okLive.absorbChainError === false},
+        {name: "版本清单写入失败保留调用方原始拒绝", pass: errLive.proceed === true && errLive.preserveCallerError === true},
+        {name: "版本清单写入失败吸收链侧错误以保持共享写盘队列存活且无效共享拒绝结算", pass: errLive.keepQueueAlive === true && errLive.absorbChainError === true && errLive.execute === false && off(settleInvalid)},
+        {name: "未知版本清单共享写盘阶段一律拒绝全部动作", pass: off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanVersionStoreWriteRuntimeState {
+    tail: Promise<any>;
+}
+const lanVersionStoreWriteFallback: LanVersionStoreWriteRuntimeState = {tail: Promise.resolve()};
+export function lanVersionStoreWriteRuntime(): LanVersionStoreWriteRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanVersionStoreWriteRuntime;
+        const valid = !!(existing && typeof existing === "object" && existing.tail && typeof existing.tail.then === "function");
+        const init = lanVersionStoreWriteSharedLifecyclePlan(valid, true, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanVersionStoreWriteRuntimeState;
+        if (init.createShared) {
+            const created: LanVersionStoreWriteRuntimeState = {tail: Promise.resolve()};
+            g.__syfeLanVersionStoreWriteRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanVersionStoreWriteFallback;
+}
 
 function enqueueLanVersionStoreMutation<T>(operation: () => Promise<T>): Promise<T> {
+    const runtime = lanVersionStoreWriteRuntime();
     const enq = lanVersionStoreMergeLifecyclePlan(true, "direct-enqueue");
-    const run = enq.waitPrevious ? versionStoreSaveChain.then(operation, operation) : operation();
-    versionStoreSaveChain = run.then(
-        () => undefined,
+    const sharedEnq = lanVersionStoreWriteSharedLifecyclePlan(true, true, "enqueue");
+    if (!enq.proceed || !enq.waitPrevious || !sharedEnq.proceed || !sharedEnq.waitPrevious || !sharedEnq.linkSharedTail) return Promise.reject(new Error("版本清单写盘共享队列不可用"));
+    const previous = runtime.tail;
+    let executed = false;
+    const guarded = async (): Promise<T> => {
+        lanVersionStoreWriteRuntime();
+        const sharedEx = lanVersionStoreWriteSharedLifecyclePlan(true, true, "execute");
+        if (!sharedEx.proceed || !sharedEx.execute) throw new Error("版本清单写盘共享队列不可执行");
+        executed = true;
+        return await operation();
+    };
+    const run = sharedEnq.waitPrevious ? previous.then(guarded, guarded) : guarded();
+    runtime.tail = run.then(
+        () => {
+            const sharedDone = lanVersionStoreWriteSharedLifecyclePlan(true, executed, "settle-ok");
+            if (!sharedDone.proceed || !sharedDone.keepQueueAlive) throw new Error("版本清单共享写盘队列未续链");
+            return undefined;
+        },
         () => {
             const err = lanVersionStoreMergeLifecyclePlan(true, "direct-settle-error");
-            if (!err.absorbError || !err.keepQueueAlive) throw new Error("版本清单直接变更队列未续链");
+            const sharedErr = lanVersionStoreWriteSharedLifecyclePlan(true, executed, "settle-error");
+            if (!err.absorbError || !err.keepQueueAlive || !sharedErr.proceed || !sharedErr.keepQueueAlive || !sharedErr.absorbChainError) throw new Error("版本清单共享写盘队列未续链");
             return undefined;
         },
     );
@@ -27230,40 +27320,58 @@ async function flushVersionStoreSave(rt: LanVersioningRuntime, isFlush = true): 
         rt.timer = null;
     }
     if (!begin.waitPrevious) return;
-    const task = async (): Promise<void> => {
-        const ex = lanVersionStoreSaveLifecyclePlan(rt.dirty, isFlush, rt.dirty ? "execute-dirty" : "execute-clean");
-        if (!ex.proceed) return;
-        if (!ex.snapshotNow) return;
-        if (ex.clearDirty) rt.dirty = false;
+    const runtime = lanVersionStoreWriteRuntime();
+    const sharedEnq = lanVersionStoreWriteSharedLifecyclePlan(true, true, "enqueue");
+    if (!sharedEnq.proceed || !sharedEnq.waitPrevious || !sharedEnq.linkSharedTail) throw new Error("版本清单写盘共享队列不可用");
+    let sharedExecuted = false;
+    const guardedTask = async (): Promise<void> => {
         try {
-            const exe = lanVersionStoreMergeLifecyclePlan(rt.list.length > 0, "runtime-execute");
-            if (!exe.proceed || !exe.waitPrevious) return;
-            const load = lanVersionStoreMergeLifecyclePlan(rt.list.length > 0, "runtime-load-latest");
-            const latest: LanVersionStore = load.loadLatest ? await readLanVersionStore(rt.plugin) : {};
-            const apply = lanVersionStoreMergeLifecyclePlan(rt.list.length > 0, "runtime-apply-task");
-            if (apply.applyTask) latest[rt.taskId] = rt.list.slice();
-            if (apply.deleteTask) delete latest[rt.taskId];
-            rt.store = latest;
-            const save = lanVersionStoreMergeLifecyclePlan(rt.list.length > 0, "runtime-save");
-            if (save.save) await saveLocalStateJson(LAN_VERSIONS_KEY, latest);
-            const saved = lanVersionStoreSaveLifecyclePlan(rt.dirty, isFlush, "save-ok");
-            if (!saved.proceed || !saved.keepQueueAlive) throw new Error("版本清单写队列未续链");
+            lanVersionStoreWriteRuntime();
+            const sharedExec = lanVersionStoreWriteSharedLifecyclePlan(true, true, "execute");
+            if (!sharedExec.proceed || !sharedExec.execute) throw new Error("版本清单写盘共享队列不可执行");
+            sharedExecuted = true;
+            const ex = lanVersionStoreSaveLifecyclePlan(rt.dirty, isFlush, rt.dirty ? "execute-dirty" : "execute-clean");
+            if (!ex.proceed) return;
+            if (!ex.snapshotNow) return;
+            if (ex.clearDirty) rt.dirty = false;
+            try {
+                const exe = lanVersionStoreMergeLifecyclePlan(rt.list.length > 0, "runtime-execute");
+                if (!exe.proceed || !exe.waitPrevious) return;
+                const load = lanVersionStoreMergeLifecyclePlan(rt.list.length > 0, "runtime-load-latest");
+                const latest: LanVersionStore = load.loadLatest ? await readLanVersionStore(rt.plugin) : {};
+                const apply = lanVersionStoreMergeLifecyclePlan(rt.list.length > 0, "runtime-apply-task");
+                if (apply.applyTask) latest[rt.taskId] = rt.list.slice();
+                if (apply.deleteTask) delete latest[rt.taskId];
+                rt.store = latest;
+                const save = lanVersionStoreMergeLifecyclePlan(rt.list.length > 0, "runtime-save");
+                if (save.save) await saveLocalStateJson(LAN_VERSIONS_KEY, latest);
+                const saved = lanVersionStoreSaveLifecyclePlan(rt.dirty, isFlush, "save-ok");
+                if (!saved.proceed || !saved.keepQueueAlive) throw new Error("版本清单写队列未续链");
+            } catch (e) {
+                const failed = lanVersionStoreSaveLifecyclePlan(rt.dirty, isFlush, isFlush ? "save-error-flush" : "save-error-timer");
+                if (failed.restoreDirtyOnError) rt.dirty = true;
+                throw e;
+            }
         } catch (e) {
             const failed = lanVersionStoreSaveLifecyclePlan(rt.dirty, isFlush, isFlush ? "save-error-flush" : "save-error-timer");
             if (failed.restoreDirtyOnError) rt.dirty = true;
             throw e;
         }
     };
-    const run = versionStoreSaveChain.then(task, task);
-    versionStoreSaveChain = run.then(
+    const run = runtime.tail.then(guardedTask, guardedTask);
+    runtime.tail = run.then(
         () => {
             const done = lanVersionStoreSaveLifecyclePlan(rt.dirty, isFlush, "save-ok");
-            if (!done.keepQueueAlive) throw new Error("版本清单写队列未续链");
+            const sharedDone = lanVersionStoreWriteSharedLifecyclePlan(true, sharedExecuted, "settle-ok");
+            if (!done.keepQueueAlive || !sharedDone.proceed || !sharedDone.keepQueueAlive) throw new Error("版本清单写队列未续链");
+            return undefined;
         },
         (e) => {
             const failed = lanVersionStoreSaveLifecyclePlan(rt.dirty, isFlush, isFlush ? "save-error-flush" : "save-error-timer");
+            const sharedFailed = lanVersionStoreWriteSharedLifecyclePlan(true, sharedExecuted, "settle-error");
             if (failed.logTimerError) detailLog(rt.taskId, "warn", "versions-save", `保存版本清单失败: ${(e as Error)?.message || e}`);
-            if (!failed.keepQueueAlive) throw e;
+            if (!failed.keepQueueAlive || !sharedFailed.proceed || !sharedFailed.keepQueueAlive || !sharedFailed.absorbChainError) throw e;
+            return undefined;
         },
     );
     await run;

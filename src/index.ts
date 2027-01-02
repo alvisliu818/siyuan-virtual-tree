@@ -421,7 +421,7 @@ import {lanBaselineStoreLifecycle1076ForTest} from "./api/lan-sync";
 import {lanBlockIndexStoreLifecycle1077ForTest} from "./api/lan-sync";
 import {lanBlockIndexCommitLifecycle1078ForTest} from "./api/lan-sync";
 import {lanVersionStoreSaveLifecycle1079ForTest} from "./api/lan-sync";
-import {lanVersionStoreMerge1080ForTest} from "./api/lan-sync";
+import {lanVersionStoreMerge1080ForTest, lanVersionStoreWriteSharedLifecycle1123ForTest} from "./api/lan-sync";
 import {lanFailedItemsStoreLifecycle1081ForTest} from "./api/lan-sync";
 import {lanFolderMarkerStoreLifecycle1082ForTest} from "./api/lan-sync";
 import {lanHeldDeletionStoreLifecycle1083ForTest} from "./api/lan-sync";
@@ -16835,6 +16835,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1122 配置备份导入队列共享运行时与跨 bundle 串行导入门控。 */
     async lanBackupApplySharedRuntimeLifecycle1122ForTestHook(): Promise<any> {
         const h = lanBackupApplySharedRuntimeLifecycle1122ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1123 版本清单写盘队列共享运行时与跨 bundle 串行写盘门控。 */
+    async lanVersionStoreWriteSharedLifecycle1123ForTestHook(): Promise<any> {
+        const h = lanVersionStoreWriteSharedLifecycle1123ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
