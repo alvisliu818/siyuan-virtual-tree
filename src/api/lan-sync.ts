@@ -11624,8 +11624,9 @@ export async function lanSyncPluginPackageAsync0691ForTest(): Promise<any> {
         }
         return list;
     };
-    const prevCache = pluginPackageCache;
-    const prevPromise = pluginPackagePromise;
+    const pkgRt = lanPluginPackageSharedRuntime();
+    const prevCache = pkgRt.cache;
+    const prevPromise = pkgRt.inFlight;
     try {
         const dir = pathMod.join(base, "plugin");
         await f.promises.mkdir(pathMod.join(dir, "nested"), {recursive: true});
@@ -11673,8 +11674,8 @@ export async function lanSyncPluginPackageAsync0691ForTest(): Promise<any> {
         record("plugin_package_async_build_yields_valid_zip", slowOk,
             JSON.stringify({version: built?.version, count: built?.count, names: entries.map(e => e.name), ticks, calls, symlinkCreated}));
 
-        pluginPackageCache = null;
-        pluginPackagePromise = null;
+        pkgRt.cache = null;
+        pkgRt.inFlight = null;
         const syncCalls = {readdir: 0, stat: 0, readFile: 0};
         const syncOnlyFs: any = {
             readdirSync: (...args: any[]) => { syncCalls.readdir++; return (f.readdirSync as any)(...args); },
@@ -11699,8 +11700,8 @@ export async function lanSyncPluginPackageAsync0691ForTest(): Promise<any> {
     } catch (e: any) {
         record("harness_exception", false, String(e?.stack || e?.message || e));
     } finally {
-        pluginPackageCache = prevCache;
-        pluginPackagePromise = prevPromise;
+        pkgRt.cache = prevCache;
+        pkgRt.inFlight = prevPromise;
         try { await f.promises.rm(base, {recursive: true, force: true}); } catch { /* 忽略清理失败 */ }
     }
     return {skipped: false, checks, ok: checks.every(c => c.pass)};
@@ -16325,7 +16326,93 @@ function buildZipFromDir(dir: string): {buf: Buffer; version: string; count: num
     return {buf, version, count: centralParts.length / 2};
 }
 
-let pluginPackageCache: {key: string; at: number; buf: Buffer; version: string; count: number} | null = null;
+/**
+ * 0.6.1139：一键局域网更新插件包缓存与异步打包共享运行时生命周期计划。
+ * 插件目录 zip 包 20 秒缓存与在途异步打包 Promise 提升到全局运行时；热更新后新旧 bundle 共用同一份包缓存与同一在途构建，同目录且未过期直接复用共享包不重新读盘压缩，过期或目录不同才重新构建并在完成后提交共享缓存与时间键，同目录在途异步打包加入同一 Promise，无在途时登记共享在途构建，当前在途收尾才清引用，旧在途收尾不清理新在途，避免跨 bundle 重复打包大目录或返回旧目录包。
+ */
+export type LanPluginPackageSharedPhase = "init-existing" | "init-new" | "sync-hit" | "sync-build" | "async-hit" | "async-build" | "inflight-join" | "inflight-begin" | "commit" | "settle-current" | "settle-stale";
+export interface LanPluginPackageSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    useCache: boolean;
+    buildSync: boolean;
+    buildAsync: boolean;
+    joinInFlight: boolean;
+    beginBuild: boolean;
+    commitCache: boolean;
+    clearInFlight: boolean;
+}
+export function lanPluginPackageSharedLifecyclePlan(sharedValid: boolean, cacheMatch: boolean, phase: LanPluginPackageSharedPhase): LanPluginPackageSharedPlan {
+    const off: LanPluginPackageSharedPlan = {proceed: false, reuseShared: false, createShared: false, useCache: false, buildSync: false, buildAsync: false, joinInFlight: false, beginBuild: false, commitCache: false, clearInFlight: false};
+    const known: LanPluginPackageSharedPhase[] = ["init-existing", "init-new", "sync-hit", "sync-build", "async-hit", "async-build", "inflight-join", "inflight-begin", "commit", "settle-current", "settle-stale"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "sync-hit") return cacheMatch === true ? {...off, proceed: true, useCache: true} : off;
+    if (phase === "sync-build") return cacheMatch === false ? {...off, proceed: true, buildSync: true} : off;
+    if (phase === "async-hit") return cacheMatch === true ? {...off, proceed: true, useCache: true} : off;
+    if (phase === "async-build") return cacheMatch === false ? {...off, proceed: true, buildAsync: true} : off;
+    if (phase === "inflight-join") return {...off, proceed: true, joinInFlight: true};
+    if (phase === "inflight-begin") return {...off, proceed: true, beginBuild: true};
+    if (phase === "commit") return {...off, proceed: true, commitCache: true};
+    if (phase === "settle-current") return {...off, proceed: true, clearInFlight: true};
+    return off;
+}
+export function lanPluginPackageSharedLifecycle1139ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanPluginPackageSharedLifecyclePlan;
+    const initOld = p(true, true, "init-existing");
+    const initOldMissing = p(false, true, "init-existing");
+    const initNew = p(false, false, "init-new");
+    const initNewExisting = p(true, false, "init-new");
+    const syncHit = p(true, true, "sync-hit");
+    const syncHitMiss = p(true, false, "sync-hit");
+    const syncBuild = p(true, false, "sync-build");
+    const syncBuildFresh = p(true, true, "sync-build");
+    const asyncHit = p(true, true, "async-hit");
+    const asyncHitMiss = p(true, false, "async-hit");
+    const asyncBuild = p(true, false, "async-build");
+    const asyncBuildFresh = p(true, true, "async-build");
+    const join = p(true, false, "inflight-join");
+    const begin = p(true, false, "inflight-begin");
+    const commit = p(true, false, "commit");
+    const settleCurrent = p(true, false, "settle-current");
+    const settleStale = p(true, false, "settle-stale");
+    const unknown = p(true, true, "unknown" as LanPluginPackageSharedPhase);
+    const off = (x: LanPluginPackageSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.useCache === false && x.buildSync === false && x.buildAsync === false && x.joinInFlight === false && x.beginBuild === false && x.commitCache === false && x.clearInFlight === false;
+    const checks = [
+        {name: "初始化发现已有有效共享插件包缓存运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享插件包缓存运行时创建共享缓存与在途槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "同步打包命中共享插件包缓存直接复用不重新构建，未命中或目录不匹配允许重建并提交", pass: syncHit.proceed === true && syncHit.useCache === true && syncHit.buildSync === false && off(syncHitMiss) && syncBuild.proceed === true && syncBuild.buildSync === true && syncBuild.useCache === false && off(syncBuildFresh)},
+        {name: "异步打包命中共享插件包缓存直接复用，未命中或过期允许进入异步构建", pass: asyncHit.proceed === true && asyncHit.useCache === true && asyncHit.buildAsync === false && off(asyncHitMiss) && asyncBuild.proceed === true && asyncBuild.buildAsync === true && asyncBuild.useCache === false && off(asyncBuildFresh)},
+        {name: "同目录已有在途异步打包加入同一共享 Promise，无在途时登记共享在途构建", pass: join.proceed === true && join.joinInFlight === true && join.beginBuild === false && begin.proceed === true && begin.beginBuild === true && begin.joinInFlight === false},
+        {name: "异步打包完成后提交共享插件包缓存并记录目录时间键", pass: commit.proceed === true && commit.commitCache === true && commit.clearInFlight === false && commit.buildAsync === false},
+        {name: "当前在途异步打包收尾清空共享在途，旧在途收尾不清理新在途", pass: settleCurrent.proceed === true && settleCurrent.clearInFlight === true && off(settleStale)},
+        {name: "未知插件包共享阶段与无效共享拒绝全部动作", pass: off(unknown) && off(p(false, false, "sync-hit")) && off(p(false, false, "async-build")) && off(p(false, false, "settle-current"))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanPluginPackageSharedRuntimeState {
+    cache: {key: string; at: number; buf: Buffer; version: string; count: number} | null;
+    inFlight: {key: string; promise: Promise<{buf: Buffer; version: string; count: number}>} | null;
+}
+const lanPluginPackageSharedFallback: LanPluginPackageSharedRuntimeState = {cache: null, inFlight: null};
+export function lanPluginPackageSharedRuntime(): LanPluginPackageSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanPluginPackageSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "cache" in existing && "inFlight" in existing);
+        const init = lanPluginPackageSharedLifecyclePlan(valid, true, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanPluginPackageSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanPluginPackageSharedRuntimeState = {cache: null, inFlight: null};
+            g.__syfeLanPluginPackageSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanPluginPackageSharedFallback;
+}
 
 function pluginInstallDir(plugin?: Plugin): string {
     const nreq = reqNode();
@@ -16341,18 +16428,19 @@ function pluginInstallDir(plugin?: Plugin): string {
 function getPluginPackage(plugin?: Plugin): {buf: Buffer; version: string; count: number} {
     const dir = pluginInstallDir(plugin);
     const now = Date.now();
-    if (pluginPackageCache && pluginPackageCache.key === dir && now - pluginPackageCache.at < 20000) {
-        return pluginPackageCache;
-    }
+    const rt = lanPluginPackageSharedRuntime();
+    const cacheMatch = !!(rt.cache && rt.cache.key === dir && now - rt.cache.at < 20000);
+    const hit = lanPluginPackageSharedLifecyclePlan(true, cacheMatch, "sync-hit");
+    if (hit.proceed && hit.useCache && rt.cache) return rt.cache;
+    const build = lanPluginPackageSharedLifecyclePlan(true, cacheMatch, "sync-build");
     const built = buildZipFromDir(dir);
-    pluginPackageCache = {key: dir, at: now, ...built};
-    return pluginPackageCache;
+    if (build.proceed && build.buildSync) rt.cache = {key: dir, at: now, ...built};
+    return rt.cache && rt.cache.key === dir ? {buf: rt.cache.buf, version: rt.cache.version, count: rt.cache.count} : built;
 }
 
 // ===== 0.6.691：一键局域网更新插件包构建异步化 =====
 // buildZipFromDir 原本同步 readdir/stat/readFile + deflateRawSync 遍历整个插件目录（含约 25MB index.js），
 // 会在 HTTP 请求线程和渲染进程主线程上长时间阻塞；异步版本逐项走 fs.promises 与 zlib 异步压缩，并合并并发构建。
-let pluginPackagePromise: {key: string; promise: Promise<{buf: Buffer; version: string; count: number}>} | null = null;
 
 function zipDeflateRawAsync(zlib: any, data: Buffer): Promise<Buffer> {
     if (typeof zlib?.deflateRaw === "function") {
@@ -16491,22 +16579,32 @@ async function getPluginPackageAsync(
 ): Promise<{buf: Buffer; version: string; count: number}> {
     const dir = String(deps?.dir || pluginInstallDir(plugin));
     const now = Date.now();
-    if (pluginPackageCache && pluginPackageCache.key === dir && now - pluginPackageCache.at < 20000) {
-        return pluginPackageCache;
+    const rt = lanPluginPackageSharedRuntime();
+    const cacheMatch = !!(rt.cache && rt.cache.key === dir && now - rt.cache.at < 20000);
+    const hit = lanPluginPackageSharedLifecyclePlan(true, cacheMatch, "async-hit");
+    if (hit.proceed && hit.useCache && rt.cache) return rt.cache;
+    const miss = lanPluginPackageSharedLifecyclePlan(true, cacheMatch, "async-build");
+    if (!miss.proceed || !miss.buildAsync) {
+        if (rt.cache) return rt.cache;
+        throw new Error("插件包共享运行时不可用");
     }
-    if (pluginPackagePromise && pluginPackagePromise.key === dir) {
-        return await pluginPackagePromise.promise;
+    const join = lanPluginPackageSharedLifecyclePlan(true, false, "inflight-join");
+    if (join.proceed && join.joinInFlight && rt.inFlight && rt.inFlight.key === dir) {
+        return await rt.inFlight.promise;
     }
+    const begin = lanPluginPackageSharedLifecyclePlan(true, false, "inflight-begin");
     const promise = buildZipFromDirAsync(dir, deps).then((built) => {
         const cached = {key: dir, at: Date.now(), ...built};
-        pluginPackageCache = cached;
+        const commit = lanPluginPackageSharedLifecyclePlan(true, false, "commit");
+        if (commit.proceed && commit.commitCache) rt.cache = cached;
         return cached;
     });
-    pluginPackagePromise = {key: dir, promise};
+    if (begin.proceed && begin.beginBuild) rt.inFlight = {key: dir, promise};
     try {
         return await promise;
     } finally {
-        if (pluginPackagePromise?.promise === promise) pluginPackagePromise = null;
+        const settle = lanPluginPackageSharedLifecyclePlan(true, false, "settle-current");
+        if (settle.proceed && settle.clearInFlight && rt.inFlight?.promise === promise) rt.inFlight = null;
     }
 }
 

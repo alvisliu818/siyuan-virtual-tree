@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1139",
+        title: "插件包缓存共享运行时与旧打包结果门控",
+        body: [
+            "自审问题：一键局域网更新插件包的 20 秒目录 zip 缓存对象与在途异步打包 Promise 是单 bundle 私有变量；插件热更新或一键局域网更新后旧 bundle 与新 bundle 各自持有并缓存一份插件包与在途构建，两个 bundle 同时响应插件包下载会重复读盘压缩整个插件目录，旧 bundle 的旧目录包缓存也不会被新 bundle 的构建替换，导致跨 bundle 返回旧目录或旧版本插件包",
+            "实现：在 src/api/lan-sync.ts 新增 LanPluginPackageSharedPhase、LanPluginPackageSharedPlan、lanPluginPackageSharedLifecyclePlan、lanPluginPackageSharedLifecycle1139ForTest 与共享运行时 __syfeLanPluginPackageSharedRuntime；把插件包缓存与在途异步打包 Promise 提升到全局运行时，同目录且未过期直接复用共享包不重新读盘压缩，过期或目录不同才重新构建并在完成后提交共享缓存与目录时间键，同目录在途异步打包加入同一 Promise，无在途时登记共享在途构建，当前在途收尾才清引用，旧在途收尾不清理新在途，替代原私有 pluginPackageCache 与 pluginPackagePromise",
+            "行为：热更新后新旧 bundle 共用同一份 20 秒插件包缓存与同一在途异步打包；命中共享缓存直接复用，未命中或过期进入构建并提交共享缓存；并发同目录打包加入同一 Promise，当前在途收尾才清引用，旧在途收尾忽略；无效共享运行时与未知阶段拒绝动作；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanPluginPackageSharedLifecycle1139ForTest 与对应 Hook（8 项：复用已有共享插件包缓存运行时且缺失拒绝、无共享时创建共享缓存与在途槽位且已有拒绝重复创建、同步打包命中共享缓存直接复用与未命中允许重建、异步打包命中共享缓存直接复用与未命中允许异步构建、同目录在途加入同一 Promise 与无在途时登记共享在途构建、异步打包完成提交共享缓存并记录目录时间键、当前在途收尾清空共享在途与旧在途收尾不清理新在途、未知阶段与无效共享拒绝全部动作），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1138",
         title: "属主数据库缓存共享运行时与旧加载结果门控",
         body: [
