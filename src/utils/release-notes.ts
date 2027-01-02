@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1164",
+        title: "系统错误缓冲共享运行时",
+        body: [
+            "自审问题：系统错误缓冲 systemErrors（服务监听/设备发现/同步失败等运行期错误与连续合并计数）仍是 bundle 私有数组；插件热更新或一键局域网更新后新 bundle 从空缓冲开始，诊断与支持包错误列表清空，旧 bundle 异步监听/同步失败回调仍写入旧缓冲，导致两套错误记录且丢失热度与合并次数",
+            "实现：在 src/api/lan-sync-stats.ts 将系统错误缓冲提升到共享运行时 __syfeLanSystemErrorsSharedRuntime.errors，新增 LanSystemErrorsSharedPhase、LanSystemErrorsSharedPlan、lanSystemErrorsSharedPlan 与 lanSystemErrorsShared1164ForTest；记录连续相同错误按合并阶段门控，记录新错误按追加与超限淘汰最早记录阶段门控，读取错误列表与数量按读取阶段门控，手动清空与测试重置按清空阶段门控，测试恢复按清空后回填阶段门控",
+            "行为：热更新后新旧 bundle 共享同一份错误缓冲，已收集的监听/发现/同步错误及连续合并计数继续展示，超限仍淘汰最早记录；仅在门控放行后写入事件日志，无效共享或未知阶段拒绝全部动作；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanSystemErrorsShared1164ForTest 与对应 Hook（8 项：已有共享复用/缺失拒绝、无共享创建/已有拒绝重复创建、连续相同错误仅合并末条、新错误仅追加并超限淘汰、读取列表与数量只读、手动清空与测试重置仅清空、测试恢复仅回填、无效共享与未知阶段全部拒绝），并保留既有系统错误相关用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1163",
         title: "传输统计与会话起点共享运行时",
         body: [

@@ -791,7 +791,86 @@ export interface LanSystemErrorEntry {
 }
 
 const MAX_SYSTEM_ERRORS = 100;
-const systemErrors: LanSystemErrorEntry[] = [];
+
+/**
+ * 0.6.1164：系统错误缓冲共享运行时。插件热更新/一键局域网更新后新 bundle 继续沿用旧 bundle 收集的
+ * 服务监听/设备发现/同步失败等运行期错误与连续合并计数，避免诊断与支持包错误列表在热更新后清空、
+ * 旧 bundle 异步回调写入旧缓冲造成两套错误记录；连续错误合并、新错误追加与超限淘汰、读取、手动清空、
+ * 测试恢复与测试重置均按阶段门控。
+ */
+export type LanSystemErrorsSharedPhase = "init-existing" | "init-new" | "note-duplicate" | "note-append" | "read" | "clear-manual" | "restore" | "reset";
+export interface LanSystemErrorsSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    appendEntry: boolean;
+    mergeDuplicate: boolean;
+    evictOldest: boolean;
+    readEntries: boolean;
+    clearBuffer: boolean;
+    restoreEntries: boolean;
+}
+export function lanSystemErrorsSharedPlan(sharedValid: boolean, phase: LanSystemErrorsSharedPhase): LanSystemErrorsSharedPlan {
+    const off: LanSystemErrorsSharedPlan = {proceed: false, reuseShared: false, createShared: false, appendEntry: false, mergeDuplicate: false, evictOldest: false, readEntries: false, clearBuffer: false, restoreEntries: false};
+    const known: LanSystemErrorsSharedPhase[] = ["init-existing", "init-new", "note-duplicate", "note-append", "read", "clear-manual", "restore", "reset"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "note-duplicate") return {...off, proceed: true, mergeDuplicate: true};
+    if (phase === "note-append") return {...off, proceed: true, appendEntry: true, evictOldest: true};
+    if (phase === "read") return {...off, proceed: true, readEntries: true};
+    if (phase === "clear-manual" || phase === "reset") return {...off, proceed: true, clearBuffer: true};
+    return {...off, proceed: true, restoreEntries: true};
+}
+export function lanSystemErrorsShared1164ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanSystemErrorsSharedPlan;
+    const off = (x: LanSystemErrorsSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.appendEntry === false && x.mergeDuplicate === false && x.evictOldest === false && x.readEntries === false && x.clearBuffer === false && x.restoreEntries === false;
+    const initOld = p(true, "init-existing");
+    const initNew = p(false, "init-new");
+    const dup = p(true, "note-duplicate");
+    const append = p(true, "note-append");
+    const read = p(true, "read");
+    const clear = p(true, "clear-manual");
+    const restore = p(true, "restore");
+    const reset = p(true, "reset");
+    const unknown = p(true, "unknown" as LanSystemErrorsSharedPhase);
+    const checks = [
+        {name: "初始化错误缓冲已有有效共享运行时直接复用，缺失时拒绝复用且不触发任何错误操作", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && initOld.appendEntry === false && initOld.readEntries === false && initOld.clearBuffer === false && off(p(false, "init-existing"))},
+        {name: "初始化无有效共享运行时创建错误缓冲槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && initNew.appendEntry === false && initNew.clearBuffer === false && off(p(true, "init-new"))},
+        {name: "记录连续相同错误仅允许合并末条计数并更新时间，不追加不淘汰不清空不读取", pass: dup.proceed === true && dup.mergeDuplicate === true && dup.appendEntry === false && dup.evictOldest === false && dup.readEntries === false && dup.clearBuffer === false && dup.restoreEntries === false},
+        {name: "记录新错误仅允许追加并超限淘汰最早记录，不合并不清空不读取", pass: append.proceed === true && append.appendEntry === true && append.evictOldest === true && append.mergeDuplicate === false && append.readEntries === false && append.clearBuffer === false && append.restoreEntries === false},
+        {name: "读取错误列表与错误数量仅允许读取共享缓冲，不写入不合并不淘汰不清空", pass: read.proceed === true && read.readEntries === true && read.appendEntry === false && read.mergeDuplicate === false && read.evictOldest === false && read.clearBuffer === false && read.restoreEntries === false},
+        {name: "手动清空与测试重置均只允许清空共享错误缓冲，不追加不合并不读取不恢复", pass: clear.proceed === true && clear.clearBuffer === true && clear.appendEntry === false && clear.mergeDuplicate === false && clear.readEntries === false && clear.restoreEntries === false && reset.proceed === true && reset.clearBuffer === true && reset.appendEntry === false && reset.readEntries === false && reset.restoreEntries === false},
+        {name: "测试恢复仅允许清空后回填快照，不追加不合并不读取不影响其他操作", pass: restore.proceed === true && restore.restoreEntries === true && restore.appendEntry === false && restore.mergeDuplicate === false && restore.evictOldest === false && restore.readEntries === false && restore.clearBuffer === false},
+        {name: "无效共享拒绝错误合并追加读取清空恢复重置全部阶段，未知阶段即使共享有效也拒绝全部动作", pass: off(p(false, "note-duplicate")) && off(p(false, "note-append")) && off(p(false, "read")) && off(p(false, "clear-manual")) && off(p(false, "restore")) && off(p(false, "reset")) && off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanSystemErrorsSharedState {
+    errors: LanSystemErrorEntry[];
+}
+const lanSystemErrorsSharedFallback: LanSystemErrorsSharedState = {errors: []};
+export function sharedLanSystemErrorsState(): LanSystemErrorsSharedState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanSystemErrorsSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && Array.isArray(existing.errors));
+        const init = lanSystemErrorsSharedPlan(valid, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanSystemErrorsSharedState;
+        if (init.createShared) {
+            const created: LanSystemErrorsSharedState = {errors: []};
+            g.__syfeLanSystemErrorsSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanSystemErrorsSharedFallback;
+}
+const systemErrorsShared = sharedLanSystemErrorsState();
+const systemErrors = systemErrorsShared.errors;
+function isLanSystemErrorsSharedValid(): boolean {
+    return Array.isArray(systemErrorsShared.errors);
+}
 
 export function noteLanSystemError(source: string, message: unknown, at = Date.now()): void {
     const src = cleanStatusText(source, 20) || "同步";
@@ -799,26 +878,37 @@ export function noteLanSystemError(source: string, message: unknown, at = Date.n
     const msg = cleanStatusText(message, 400).replace(/(^|[\s?&(])((?:token|password|passwd|pwd|secret)=)[^&\s"')]+/gi, "$1$2***");
     if (!msg) return;
     const when = Math.max(0, Number(at) || 0);
-    recordLanSystemLog("ERROR", src, msg, undefined, when || Date.now());
     const last = systemErrors[systemErrors.length - 1];
-    if (last && last.source === src && last.message === msg) {
+    const duplicate = !!(last && last.source === src && last.message === msg);
+    const plan = lanSystemErrorsSharedPlan(isLanSystemErrorsSharedValid(), duplicate ? "note-duplicate" : "note-append");
+    if (!plan.proceed) return;
+    recordLanSystemLog("ERROR", src, msg, undefined, when || Date.now());
+    if (duplicate && plan.mergeDuplicate && last) {
         last.when = when;
         last.count = Math.max(1, Number(last.count) || 1) + 1;
         return;
     }
-    systemErrors.push({when, source: src, message: msg, count: 1});
-    if (systemErrors.length > MAX_SYSTEM_ERRORS) systemErrors.splice(0, systemErrors.length - MAX_SYSTEM_ERRORS);
+    if (plan.appendEntry) {
+        systemErrors.push({when, source: src, message: msg, count: 1});
+        if (plan.evictOldest && systemErrors.length > MAX_SYSTEM_ERRORS) systemErrors.splice(0, systemErrors.length - MAX_SYSTEM_ERRORS);
+    }
 }
 
 export function getLanSystemErrors(): LanSystemErrorEntry[] {
+    const plan = lanSystemErrorsSharedPlan(isLanSystemErrorsSharedValid(), "read");
+    if (!plan.proceed || !plan.readEntries) return [];
     return systemErrors.map(e => ({...e}));
 }
 
 export function getLanSystemErrorCount(): number {
+    const plan = lanSystemErrorsSharedPlan(isLanSystemErrorsSharedValid(), "read");
+    if (!plan.proceed || !plan.readEntries) return 0;
     return systemErrors.length;
 }
 
 export function clearLanSystemErrors(): number {
+    const plan = lanSystemErrorsSharedPlan(isLanSystemErrorsSharedValid(), "clear-manual");
+    if (!plan.proceed || !plan.clearBuffer) return 0;
     const n = systemErrors.length;
     systemErrors.length = 0;
     return n;
@@ -826,6 +916,8 @@ export function clearLanSystemErrors(): number {
 
 /** 测试恢复用：把系统错误缓冲还原为调用前快照。 */
 export function restoreLanSystemErrorsForTest(entries: LanSystemErrorEntry[]): void {
+    const plan = lanSystemErrorsSharedPlan(isLanSystemErrorsSharedValid(), "restore");
+    if (!plan.proceed || !plan.restoreEntries) return;
     systemErrors.length = 0;
     if (!Array.isArray(entries)) return;
     for (const e of entries.slice(-MAX_SYSTEM_ERRORS)) {
@@ -841,6 +933,8 @@ export function restoreLanSystemErrorsForTest(entries: LanSystemErrorEntry[]): v
 }
 
 export function resetLanSystemErrorsForTest(): void {
+    const plan = lanSystemErrorsSharedPlan(isLanSystemErrorsSharedValid(), "reset");
+    if (!plan.proceed || !plan.clearBuffer) return;
     systemErrors.length = 0;
 }
 
