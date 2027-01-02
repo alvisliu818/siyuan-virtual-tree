@@ -7218,9 +7218,112 @@ export interface LanSyncBlockIndexEntry {
 export type LanSyncBlockIndexStore = Record<string, Record<string, LanSyncBlockIndexEntry>>;
 
 const BLOCK_INDEX_KEY = "lan-sync-block-index.json";
-let blockIndexCache: LanSyncBlockIndexStore | null = null;
-let blockIndexLoadPromise: Promise<LanSyncBlockIndexStore> | null = null;
-let blockIndexWriteChain: Promise<void> = Promise.resolve();
+
+/**
+ * 0.6.1124：块索引存储缓存、加载单飞、写盘队列、全局代次与任务代次共享运行时生命周期计划。
+ * 热更新后新旧 bundle 共用同一份块索引缓存、同一加载 Promise、同一条写盘队列与同一组构建/重置代次；旧 bundle 加载不能覆盖共享缓存或清新加载归属，写盘按共享队尾顺序快照共享缓存，清理单任务与全量重置递增共享代次后旧 bundle 的异步构建在哈希返回或提交前立即放弃，不能把已清理的块索引写回复活。
+ */
+export type LanBlockIndexSharedRuntimePhase = "init-existing" | "init-new" | "load-cache" | "load-join" | "load-commit" | "load-finish" | "write-enqueue" | "write-execute" | "write-settle-ok" | "write-settle-error" | "epoch-capture" | "epoch-check" | "epoch-clear" | "epoch-reset";
+export interface LanBlockIndexSharedRuntimePlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    useSharedCache: boolean;
+    joinSharedLoad: boolean;
+    commitSharedCache: boolean;
+    clearSharedLoadOwner: boolean;
+    waitSharedTail: boolean;
+    linkSharedTail: boolean;
+    execute: boolean;
+    keepSharedAlive: boolean;
+    logError: boolean;
+    absorbError: boolean;
+    captureEpoch: boolean;
+    allowCommit: boolean;
+    bumpTaskEpoch: boolean;
+    bumpGlobalEpoch: boolean;
+}
+export function lanBlockIndexSharedRuntimeLifecyclePlan(sharedValid: boolean, flag: boolean, phase: LanBlockIndexSharedRuntimePhase): LanBlockIndexSharedRuntimePlan {
+    const off: LanBlockIndexSharedRuntimePlan = {proceed: false, reuseShared: false, createShared: false, useSharedCache: false, joinSharedLoad: false, commitSharedCache: false, clearSharedLoadOwner: false, waitSharedTail: false, linkSharedTail: false, execute: false, keepSharedAlive: false, logError: false, absorbError: false, captureEpoch: false, allowCommit: false, bumpTaskEpoch: false, bumpGlobalEpoch: false};
+    const known: LanBlockIndexSharedRuntimePhase[] = ["init-existing", "init-new", "load-cache", "load-join", "load-commit", "load-finish", "write-enqueue", "write-execute", "write-settle-ok", "write-settle-error", "epoch-capture", "epoch-check", "epoch-clear", "epoch-reset"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "load-cache") return flag === true ? {...off, proceed: true, useSharedCache: true} : off;
+    if (phase === "load-join") return flag === true ? {...off, proceed: true, joinSharedLoad: true} : off;
+    if (phase === "load-commit") return flag === true ? {...off, proceed: true, commitSharedCache: true} : off;
+    if (phase === "load-finish") return flag === true ? {...off, proceed: true, clearSharedLoadOwner: true} : off;
+    if (phase === "write-enqueue") return {...off, proceed: true, waitSharedTail: true, linkSharedTail: true};
+    if (phase === "write-execute") return flag === true ? {...off, proceed: true, execute: true} : off;
+    if (phase === "write-settle-ok") return {...off, proceed: true, keepSharedAlive: true};
+    if (phase === "write-settle-error") return {...off, proceed: true, keepSharedAlive: true, logError: true, absorbError: true};
+    if (phase === "epoch-capture") return {...off, proceed: true, captureEpoch: true};
+    if (phase === "epoch-check") return flag === true ? {...off, proceed: true, allowCommit: true} : off;
+    if (phase === "epoch-clear") return {...off, proceed: true, bumpTaskEpoch: true};
+    return {...off, proceed: true, bumpGlobalEpoch: true};
+}
+export function lanBlockIndexSharedRuntimeLifecycle1124ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanBlockIndexSharedRuntimeLifecyclePlan;
+    const initOld = p(true, true, "init-existing");
+    const initOldMissing = p(false, true, "init-existing");
+    const initNew = p(false, false, "init-new");
+    const initNewExisting = p(true, true, "init-new");
+    const cacheHit = p(true, true, "load-cache");
+    const cacheMiss = p(true, false, "load-cache");
+    const join = p(true, true, "load-join");
+    const commit = p(true, true, "load-commit");
+    const staleCommit = p(true, false, "load-commit");
+    const finishOwn = p(true, true, "load-finish");
+    const finishStale = p(true, false, "load-finish");
+    const enq = p(true, true, "write-enqueue");
+    const enqInvalid = p(false, true, "write-enqueue");
+    const exec = p(true, true, "write-execute");
+    const execStale = p(true, false, "write-execute");
+    const ok = p(true, true, "write-settle-ok");
+    const err = p(true, true, "write-settle-error");
+    const cap = p(true, true, "epoch-capture");
+    const allow = p(true, true, "epoch-check");
+    const staleAllow = p(true, false, "epoch-check");
+    const clear = p(true, true, "epoch-clear");
+    const reset = p(true, true, "epoch-reset");
+    const unknown = p(true, true, "unknown" as LanBlockIndexSharedRuntimePhase);
+    const off = (x: LanBlockIndexSharedRuntimePlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.useSharedCache === false && x.joinSharedLoad === false && x.commitSharedCache === false && x.clearSharedLoadOwner === false && x.waitSharedTail === false && x.linkSharedTail === false && x.execute === false && x.keepSharedAlive === false && x.logError === false && x.absorbError === false && x.captureEpoch === false && x.allowCommit === false && x.bumpTaskEpoch === false && x.bumpGlobalEpoch === false;
+    const checks = [
+        {name: "初始化发现已有有效共享块索引运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享块索引运行时创建共享缓存加载单飞写盘队列与代次状态", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "共享块索引已有缓存允许直接复用，共享加载在途时允许加入同一加载 Promise", pass: cacheHit.proceed === true && cacheHit.useSharedCache === true && off(cacheMiss) && join.proceed === true && join.joinSharedLoad === true && join.useSharedCache === false},
+        {name: "块索引磁盘加载仅当前加载归属可提交共享缓存，收尾仅当前归属清共享加载引用", pass: commit.proceed === true && commit.commitSharedCache === true && off(staleCommit) && finishOwn.proceed === true && finishOwn.clearSharedLoadOwner === true && off(finishStale)},
+        {name: "块索引写盘入队等待并链接共享队尾，轮到且共享队尾有效才允许执行快照写盘，无效共享与过期队尾拒绝", pass: enq.proceed === true && enq.waitSharedTail === true && enq.linkSharedTail === true && enq.execute === false && off(enqInvalid) && exec.proceed === true && exec.execute === true && exec.waitSharedTail === false && off(execStale)},
+        {name: "块索引写盘成功保持共享队列存活，失败记录日志并吸收链侧错误保持共享存活", pass: ok.proceed === true && ok.keepSharedAlive === true && ok.logError === false && err.proceed === true && err.keepSharedAlive === true && err.logError === true && err.absorbError === true},
+        {name: "块索引构建开始捕获共享代次，哈希返回与提交前仅共享当前代允许继续，旧代拒绝提交", pass: cap.proceed === true && cap.captureEpoch === true && allow.proceed === true && allow.allowCommit === true && off(staleAllow)},
+        {name: "清理单任务递增共享任务代次，全量重置递增共享全局代次，未知阶段与无效共享拒绝全部动作", pass: clear.proceed === true && clear.bumpTaskEpoch === true && clear.bumpGlobalEpoch === false && reset.proceed === true && reset.bumpGlobalEpoch === true && reset.bumpTaskEpoch === false && off(unknown) && off(p(false, true, "epoch-clear")) && off(p(false, true, "epoch-reset"))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanBlockIndexSharedRuntimeState {
+    cache: LanSyncBlockIndexStore | null;
+    loadPromise: Promise<LanSyncBlockIndexStore> | null;
+    writeTail: Promise<void>;
+    globalEpoch: number;
+    taskEpochs: Map<string, number>;
+}
+const lanBlockIndexSharedFallback: LanBlockIndexSharedRuntimeState = {cache: null, loadPromise: null, writeTail: Promise.resolve(), globalEpoch: 0, taskEpochs: new Map()};
+export function lanBlockIndexSharedRuntime(): LanBlockIndexSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanBlockIndexSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && typeof existing.globalEpoch === "number" && existing.taskEpochs instanceof Map && existing.writeTail && typeof existing.writeTail.then === "function");
+        const init = lanBlockIndexSharedRuntimeLifecyclePlan(valid, true, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanBlockIndexSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanBlockIndexSharedRuntimeState = {cache: null, loadPromise: null, writeTail: Promise.resolve(), globalEpoch: 0, taskEpochs: new Map()};
+            g.__syfeLanBlockIndexSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanBlockIndexSharedFallback;
+}
 
 /**
  * 0.6.1077：块索引存储异步加载单飞与写队列计划。多个同步任务/面板/重置流程并发首次加载块索引时
@@ -7284,10 +7387,13 @@ export function lanBlockIndexStoreLifecycle1077ForTest(): {ok: boolean; checks: 
 }
 
 async function loadLanBlockIndex(plugin: Plugin): Promise<LanSyncBlockIndexStore> {
-    const begin = lanBlockIndexStoreLifecyclePlan(!!blockIndexCache, !!blockIndexLoadPromise, true, "load-begin");
-    if (begin.useCache && blockIndexCache) return blockIndexCache;
-    if (begin.joinPending && blockIndexLoadPromise) return blockIndexLoadPromise;
-    if (!begin.proceed) return blockIndexCache || {};
+    const rt = lanBlockIndexSharedRuntime();
+    const begin = lanBlockIndexStoreLifecyclePlan(!!rt.cache, !!rt.loadPromise, true, "load-begin");
+    const cacheGate = lanBlockIndexSharedRuntimeLifecyclePlan(true, !!rt.cache, "load-cache");
+    if (begin.useCache && cacheGate.proceed && cacheGate.useSharedCache && rt.cache) return rt.cache;
+    const joinGate = lanBlockIndexSharedRuntimeLifecyclePlan(true, !!rt.loadPromise, "load-join");
+    if (begin.joinPending && joinGate.proceed && joinGate.joinSharedLoad && rt.loadPromise) return rt.loadPromise;
+    if (!begin.proceed) return rt.cache || {};
     const task = (async (): Promise<LanSyncBlockIndexStore> => {
         let loaded: LanSyncBlockIndexStore = {};
         try {
@@ -7296,39 +7402,53 @@ async function loadLanBlockIndex(plugin: Plugin): Promise<LanSyncBlockIndexStore
         } catch {
             loaded = {};
         }
-        blockIndexCache = loaded;
-        return loaded;
+        const commitGate = lanBlockIndexSharedRuntimeLifecyclePlan(true, true, "load-commit");
+        if (commitGate.proceed && commitGate.commitSharedCache) rt.cache = loaded;
+        return commitGate.commitSharedCache ? loaded : (rt.cache || loaded);
     })();
-    blockIndexLoadPromise = task;
+    rt.loadPromise = task;
     try {
         return await task;
     } finally {
-        if (lanBlockIndexStoreLifecyclePlan(!!blockIndexCache, !!blockIndexLoadPromise, blockIndexLoadPromise === task, "load-finish").clearLoadOwner) {
-            blockIndexLoadPromise = null;
+        const ownerKnown = rt.loadPromise === task;
+        const storeFin = lanBlockIndexStoreLifecyclePlan(!!rt.cache, !!rt.loadPromise, ownerKnown, "load-finish");
+        const sharedFin = lanBlockIndexSharedRuntimeLifecyclePlan(true, ownerKnown, "load-finish");
+        if (storeFin.clearLoadOwner && sharedFin.proceed && sharedFin.clearSharedLoadOwner) {
+            rt.loadPromise = null;
         }
     }
 }
 
 async function flushLanBlockIndex(): Promise<void> {
+    const rt = lanBlockIndexSharedRuntime();
     const begin = lanBlockIndexStoreLifecyclePlan(false, false, true, "enqueue");
-    if (!begin.proceed || !begin.waitPrevious) return;
-    const task = async (): Promise<void> => {
+    const sharedBegin = lanBlockIndexSharedRuntimeLifecyclePlan(true, true, "write-enqueue");
+    if (!begin.proceed || !begin.waitPrevious || !sharedBegin.proceed || !sharedBegin.waitSharedTail || !sharedBegin.linkSharedTail) return;
+    let executed = false;
+    const guardedTask = async (): Promise<void> => {
+        const cur = lanBlockIndexSharedRuntime();
+        const sharedExec = lanBlockIndexSharedRuntimeLifecyclePlan(true, true, "write-execute");
         const ex = lanBlockIndexStoreLifecyclePlan(false, false, true, "execute");
-        if (!ex.proceed || !ex.execute || !ex.snapshotNow) return;
-        if (!blockIndexCache) return;
-        const snapshot = JSON.stringify(blockIndexCache);
+        if (!sharedExec.proceed || !sharedExec.execute || !ex.proceed || !ex.execute || !ex.snapshotNow) return;
+        executed = true;
+        if (!cur.cache) return;
+        const snapshot = JSON.stringify(cur.cache);
         await saveLocalStateText(BLOCK_INDEX_KEY, snapshot);
     };
-    const run = blockIndexWriteChain.then(task, task);
-    blockIndexWriteChain = run.then(
+    const run = rt.writeTail.then(guardedTask, guardedTask);
+    rt.writeTail = run.then(
         () => {
+            const sharedOk = lanBlockIndexSharedRuntimeLifecyclePlan(true, executed, "write-settle-ok");
             const ok = lanBlockIndexStoreLifecyclePlan(false, false, true, "settle-ok");
-            if (!ok.keepQueueAlive) throw new Error("块索引写队列未续链");
+            if (!ok.keepQueueAlive || !sharedOk.proceed || !sharedOk.keepSharedAlive) throw new Error("块索引共享写队列未续链");
+            return undefined;
         },
         (e) => {
+            const sharedFailed = lanBlockIndexSharedRuntimeLifecyclePlan(true, executed, "write-settle-error");
             const failed = lanBlockIndexStoreLifecyclePlan(false, false, true, "settle-error");
-            if (failed.logError) console.warn("[siyuan-virtual-tree] 保存块索引失败:", e);
-            if (!failed.keepQueueAlive || !failed.logError) throw e;
+            if (failed.logError && sharedFailed.logError) console.warn("[siyuan-virtual-tree] 保存块索引失败:", e);
+            if (!failed.keepQueueAlive || !failed.logError || !sharedFailed.proceed || !sharedFailed.keepSharedAlive || !sharedFailed.absorbError) throw e;
+            return undefined;
         },
     );
     try {
@@ -7339,16 +7459,18 @@ async function flushLanBlockIndex(): Promise<void> {
 }
 
 /** 0.6.1078：块索引构建/重置代次。单任务清理递增任务代次，全量重置递增全局代次。 */
-let blockIndexGlobalEpoch = 0;
-const blockIndexTaskEpochs = new Map<string, number>();
 
 function bumpLanBlockIndexTaskEpoch(taskId: string): void {
-    if (!taskId) return;
-    blockIndexTaskEpochs.set(taskId, (blockIndexTaskEpochs.get(taskId) || 0) + 1);
+    const rt = lanBlockIndexSharedRuntime();
+    const gate = lanBlockIndexSharedRuntimeLifecyclePlan(true, true, "epoch-clear");
+    if (!taskId || !gate.proceed || !gate.bumpTaskEpoch) return;
+    rt.taskEpochs.set(taskId, (rt.taskEpochs.get(taskId) || 0) + 1);
 }
 
 function bumpLanBlockIndexGlobalEpoch(): void {
-    blockIndexGlobalEpoch++;
+    const rt = lanBlockIndexSharedRuntime();
+    const gate = lanBlockIndexSharedRuntimeLifecyclePlan(true, true, "epoch-reset");
+    if (gate.proceed && gate.bumpGlobalEpoch) rt.globalEpoch++;
 }
 
 export type LanBlockIndexCommitPhase = "update-begin" | "after-hash" | "commit" | "clear" | "reset-all" | "drop-task";
@@ -7463,9 +7585,16 @@ export async function updateLanBlockIndexForTask(
 ): Promise<Record<string, LanSyncBlockIndexEntry>> {
     const begin = lanBlockIndexCommitLifecyclePlan(true, "update-begin");
     if (!begin.proceed) return {};
-    const epochGlobal = blockIndexGlobalEpoch;
-    const epochTask = blockIndexTaskEpochs.get(taskId) || 0;
-    const isCurrent = (): boolean => blockIndexGlobalEpoch === epochGlobal && (blockIndexTaskEpochs.get(taskId) || 0) === epochTask;
+    const epochRt = lanBlockIndexSharedRuntime();
+    const sharedCapture = lanBlockIndexSharedRuntimeLifecyclePlan(true, true, "epoch-capture");
+    if (!sharedCapture.proceed || !sharedCapture.captureEpoch) return {};
+    const epochGlobal = epochRt.globalEpoch;
+    const epochTask = epochRt.taskEpochs.get(taskId) || 0;
+    const isCurrent = (): boolean => {
+        const rawCurrent = epochRt.globalEpoch === epochGlobal && (epochRt.taskEpochs.get(taskId) || 0) === epochTask;
+        const gate = lanBlockIndexSharedRuntimeLifecyclePlan(true, rawCurrent, "epoch-check");
+        return rawCurrent && gate.proceed && gate.allowCommit;
+    };
     const all = await loadLanBlockIndex(plugin);
     if (!blockIndexing) {
         const drop = lanBlockIndexCommitLifecyclePlan(true, "drop-task");

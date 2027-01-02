@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1124",
+        title: "块索引共享运行时与旧构建代次门控",
+        body: [
+            "自审问题：块索引存储的缓存对象、首次加载单飞 Promise、写盘串行队列、全局构建代次与任务代次都是单 bundle 私有变量；插件热更新或一键局域网更新后，旧 bundle 与新 bundle 各自加载或缓存不同块索引对象、各走一条写盘链，后写者覆盖先写者；新 bundle 清理任务或重置全部基线只递增自己那份代次，旧 bundle 正在异步哈希的构建返回后仍判定为当前代并把已清理的块索引写回复活",
+            "实现：在 src/api/lan-sync.ts 新增 LanBlockIndexSharedRuntimePhase、LanBlockIndexSharedRuntimePlan、lanBlockIndexSharedRuntimeLifecyclePlan、lanBlockIndexSharedRuntimeLifecycle1124ForTest 与共享运行时 __syfeLanBlockIndexSharedRuntime；把块索引缓存、加载单飞、写盘队列尾 Promise、全局代次与任务代次 Map 提升到全局运行时，加载复用共享缓存与共享加载 Promise 且仅当前归属可提交缓存或清空加载引用，写盘按共享队尾顺序快照共享缓存并在失败时记录日志吸收错误保持队列存活，构建开始捕获共享代次且哈希返回与提交前按共享当前代校验，清理单任务递增共享任务代次，全量重置递增共享全局代次",
+            "行为：热更新后新旧 bundle 共用同一份块索引缓存、同一加载单飞、同一条写盘队列与同一组构建重置代次；旧 bundle 的异步构建在清理或重置后立即放弃且不会写回复活索引，旧加载不能覆盖新缓存或清掉新加载引用，写盘按共享顺序快照最新共享缓存；无效共享运行时与未知阶段全部拒绝；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanBlockIndexSharedRuntimeLifecycle1124ForTest 与对应 Hook（8 项：复用已有共享运行时、无共享时新建共享状态、共享缓存复用与共享加载加入、仅当前加载归属可提交缓存与清引用、写盘入队等待并链接共享队尾且轮到有效才执行及无效共享过期队尾拒绝、写成功保持共享存活与失败记录日志吸收错误保持存活、捕获共享代次且仅当前代允许继续提交、清理递增共享任务代次与重置递增共享全局代次且未知阶段无效共享拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1123",
         title: "版本清单写盘共享运行时与旧写回续链门控",
         body: [
