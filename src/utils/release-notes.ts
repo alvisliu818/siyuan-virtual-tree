@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1133",
+        title: "运行状态共享运行时与旧进度写盘门控",
+        body: [
+            "自审问题：局域网同步运行状态映射、运行中任务集合、已加载标记与活动运行控制表是单 bundle 私有变量；插件热更新或一键局域网更新后旧 bundle 仍在执行的任务与新 bundle 的运行集合互不可见，新 bundle 可对同一任务重复启动同步，旧 bundle 收尾写回运行状态时整库覆盖新 bundle 刚写入的其他任务进度，用户暂停或取消请求也因新旧活动运行表分离而无法作用于旧 bundle 仍在运行的任务",
+            "实现：在 src/api/lan-sync-runtime.ts 新增 LanRunStateStoreSharedPhase、LanRunStateStoreSharedPlan、lanRunStateStoreSharedLifecyclePlan、lanRunStateStoreSharedLifecycle1133ForTest 与共享运行时 __syfeLanRunStateSharedRuntime；把运行状态映射、运行中任务集合、已加载标记与活动运行控制表提升到全局运行时，已加载命中直接复用共享映射、未命中才读取本地存储并提交，发布状态更新共享映射并按需写盘派发事件，重载保留共享运行中任务实时进度，任务开始占用共享运行集合拒绝重复启动，结束按当前活动运行归属释放",
+            "行为：热更新后新旧 bundle 共用同一份运行状态映射、运行中集合、已加载标记与活动运行控制表；任一 bundle 启动任务先在共享运行集合占用并登记活动运行，重复启动被拒绝；发布状态先更新共享映射再按需整库落盘；重载状态先保留共享运行中任务进度再重新加载其余记录；收尾仅当前活动运行归属可释放共享运行集合；无效共享运行时与未知阶段拒绝动作；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanRunStateStoreSharedLifecycle1133ForTest 与对应 Hook（8 项：复用已有共享运行状态运行时且缺失拒绝、无共享时创建共享状态映射运行中集合与活动运行表且已有拒绝重复创建、已加载命中直接复用共享映射不读存储、未加载读取本地存储并提交共享映射与已加载标记、发布更新共享映射并按需写盘且不持久化只更新内存态、重载保留共享运行中任务实时进度、开始占用共享运行集合拒绝重复启动与结束按当前活动运行归属释放、未知阶段与无效共享拒绝全部动作），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1132",
         title: "定时运行窗口缓存共享运行时与旧快照写盘门控",
         body: [

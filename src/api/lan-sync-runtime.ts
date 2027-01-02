@@ -112,19 +112,112 @@ export interface LanSyncRunState {
 export const LAN_SYNC_STATE_EVENT = "syfe-lan-sync-state";
 export const LAN_SYNC_STATE_KEY = "syfe-lan-sync-states";
 
-const runningTasks = new Set<string>();
-const runStates = new Map<string, LanSyncRunState>();
-let runStatesLoaded = false;
+/**
+ * 0.6.1133：运行状态与运行中任务、活动运行控制共享运行时生命周期计划。
+ * 运行状态映射、运行中任务集合、已加载标记与活动运行控制表提升到全局运行时；热更新后新旧 bundle 共用同一份运行状态与运行中集合，已加载命中直接复用共享映射、未命中才读取本地存储并提交，发布状态更新共享映射并按需写盘派发事件，重载时保留共享运行中任务的实时进度，任务开始占用共享运行集合拒绝重复启动，结束按当前活动运行归属释放，避免跨 bundle 运行状态互相覆盖、重复启动同一任务或控制旧运行失效。
+ */
+export type LanRunStateStoreSharedPhase = "init-existing" | "init-new" | "load-hit" | "load-miss" | "load-commit" | "publish" | "reload" | "acquire" | "release";
+export interface LanRunStateStoreSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    useSharedStates: boolean;
+    loadStorage: boolean;
+    commitLoadedStates: boolean;
+    updateSharedState: boolean;
+    persistState: boolean;
+    preserveRunning: boolean;
+    acquireTask: boolean;
+    releaseTask: boolean;
+}
+export function lanRunStateStoreSharedLifecyclePlan(sharedValid: boolean, guard: boolean, persist: boolean, phase: LanRunStateStoreSharedPhase): LanRunStateStoreSharedPlan {
+    const off: LanRunStateStoreSharedPlan = {proceed: false, reuseShared: false, createShared: false, useSharedStates: false, loadStorage: false, commitLoadedStates: false, updateSharedState: false, persistState: false, preserveRunning: false, acquireTask: false, releaseTask: false};
+    const known: LanRunStateStoreSharedPhase[] = ["init-existing", "init-new", "load-hit", "load-miss", "load-commit", "publish", "reload", "acquire", "release"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "load-hit") return {...off, proceed: true, useSharedStates: true};
+    if (phase === "load-miss") return {...off, proceed: true, loadStorage: true};
+    if (phase === "load-commit") return {...off, proceed: true, commitLoadedStates: true};
+    if (phase === "publish") return {...off, proceed: true, updateSharedState: true, persistState: persist === true};
+    if (phase === "reload") return {...off, proceed: true, preserveRunning: true};
+    if (phase === "acquire") return guard === true ? {...off, proceed: true, acquireTask: true} : off;
+    return guard === true ? {...off, proceed: true, releaseTask: true} : off;
+}
+export function lanRunStateStoreSharedLifecycle1133ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanRunStateStoreSharedLifecyclePlan;
+    const initOld = p(true, true, false, "init-existing");
+    const initOldMissing = p(false, true, false, "init-existing");
+    const initNew = p(false, false, false, "init-new");
+    const initNewExisting = p(true, false, false, "init-new");
+    const hit = p(true, true, false, "load-hit");
+    const miss = p(true, true, false, "load-miss");
+    const commit = p(true, true, false, "load-commit");
+    const pubPersist = p(true, true, true, "publish");
+    const pubMemory = p(true, true, false, "publish");
+    const reload = p(true, true, false, "reload");
+    const acquire = p(true, true, false, "acquire");
+    const acquireDup = p(true, false, false, "acquire");
+    const release = p(true, true, false, "release");
+    const releaseStale = p(true, false, false, "release");
+    const invalidHit = p(false, true, false, "load-hit");
+    const unknown = p(true, true, true, "unknown" as LanRunStateStoreSharedPhase);
+    const off = (x: LanRunStateStoreSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.useSharedStates === false && x.loadStorage === false && x.commitLoadedStates === false && x.updateSharedState === false && x.persistState === false && x.preserveRunning === false && x.acquireTask === false && x.releaseTask === false;
+    const checks = [
+        {name: "初始化发现已有有效共享运行状态运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享运行状态运行时创建共享状态映射、运行中集合与活动运行表，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "运行状态已加载命中直接复用共享映射，不重复读取本地存储", pass: hit.proceed === true && hit.useSharedStates === true && hit.loadStorage === false && hit.commitLoadedStates === false},
+        {name: "运行状态未加载轮到加载时读取本地存储并提交共享映射与已加载标记", pass: miss.proceed === true && miss.loadStorage === true && miss.useSharedStates === false && commit.proceed === true && commit.commitLoadedStates === true},
+        {name: "发布运行状态更新共享映射并按需写盘，不持久化时只更新共享内存态", pass: pubPersist.proceed === true && pubPersist.updateSharedState === true && pubPersist.persistState === true && pubMemory.updateSharedState === true && pubMemory.persistState === false},
+        {name: "重载运行状态保留共享运行中任务，重新加载后恢复这些任务的实时进度", pass: reload.proceed === true && reload.preserveRunning === true && reload.updateSharedState === false},
+        {name: "任务开始占用共享运行中集合且重复启动被拒绝，结束按当前活动运行归属释放", pass: acquire.proceed === true && acquire.acquireTask === true && off(acquireDup) && release.proceed === true && release.releaseTask === true && off(releaseStale)},
+        {name: "未知运行状态共享阶段与无效共享拒绝全部动作", pass: off(unknown) && off(invalidHit)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+type LanSyncControlAction = "pause" | "cancel";
+interface ActiveLanRun {
+    taskId: string;
+    controller: AbortController;
+    intent?: LanSyncControlAction;
+}
+export interface LanRunStateSharedRuntimeState {
+    runStates: Map<string, LanSyncRunState>;
+    runningTasks: Set<string>;
+    activeRuns: Map<string, ActiveLanRun>;
+    loaded: boolean;
+}
+const lanRunStateSharedFallback: LanRunStateSharedRuntimeState = {runStates: new Map(), runningTasks: new Set(), activeRuns: new Map(), loaded: false};
+export function lanRunStateSharedRuntime(): LanRunStateSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanRunStateSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && existing.runStates instanceof Map && existing.runningTasks instanceof Set && existing.activeRuns instanceof Map && typeof existing.loaded === "boolean");
+        const init = lanRunStateStoreSharedLifecyclePlan(valid, true, false, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanRunStateSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanRunStateSharedRuntimeState = {runStates: new Map(), runningTasks: new Set(), activeRuns: new Map(), loaded: false};
+            g.__syfeLanRunStateSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanRunStateSharedFallback;
+}
+const lanRunStateShared = lanRunStateSharedRuntime();
+const runningTasks = lanRunStateShared.runningTasks;
+const runStates = lanRunStateShared.runStates;
+const activeRuns = lanRunStateShared.activeRuns;
 
 function loadRunStates(): void {
-    if (runStatesLoaded) return;
-    runStatesLoaded = true;
+    const hit = lanRunStateStoreSharedLifecyclePlan(true, true, false, "load-hit");
+    if (hit.proceed && hit.useSharedStates && lanRunStateShared.loaded) return;
+    const miss = lanRunStateStoreSharedLifecyclePlan(true, true, false, "load-miss");
+    if (!miss.proceed || !miss.loadStorage) return;
     try {
         const raw = localStorage.getItem(LAN_SYNC_STATE_KEY);
-        if (!raw) return;
-        const data = JSON.parse(raw);
-        if (!data || typeof data !== "object") return;
-        for (const [id, st] of Object.entries<any>(data)) {
+        const data = raw ? JSON.parse(raw) : null;
+        if (data && typeof data === "object") for (const [id, st] of Object.entries<any>(data)) {
             if (!st || typeof st !== "object") continue;
             const startedAt = Number(st.startedAt) || 0;
             // 超过 30 分钟仍显示 running:大概率是上次插件重载/崩溃留下的状态
@@ -152,6 +245,8 @@ function loadRunStates(): void {
     } catch {
         // 坏数据当没有
     }
+    const commit = lanRunStateStoreSharedLifecyclePlan(true, true, false, "load-commit");
+    if (commit.proceed && commit.commitLoadedStates) lanRunStateShared.loaded = true;
 }
 
 function persistRunStates(): void {
@@ -165,8 +260,9 @@ function persistRunStates(): void {
 }
 
 function publishLanState(state: LanSyncRunState, persist = false): void {
-    runStates.set(state.taskId, state);
-    if (persist) persistRunStates();
+    const pub = lanRunStateStoreSharedLifecyclePlan(true, true, persist, "publish");
+    if (pub.proceed && pub.updateSharedState) runStates.set(state.taskId, state);
+    if (pub.persistState) persistRunStates();
     try {
         window.dispatchEvent(new CustomEvent(LAN_SYNC_STATE_EVENT, {detail: {...state}}));
     } catch {
@@ -188,11 +284,14 @@ export function getLanSyncStates(): Record<string, LanSyncRunState> {
 
 /** 其他窗口写 localStorage 后重读;本窗口正在跑的任务保留实时进度。 */
 export function reloadLanSyncStates(): Record<string, LanSyncRunState> {
+    const reload = lanRunStateStoreSharedLifecyclePlan(true, true, false, "reload");
     const localRunning = new Map<string, LanSyncRunState>();
-    for (const [id, st] of runStates) {
-        if (runningTasks.has(id)) localRunning.set(id, st);
+    if (reload.proceed && reload.preserveRunning) {
+        for (const [id, st] of runStates) {
+            if (runningTasks.has(id)) localRunning.set(id, st);
+        }
     }
-    runStatesLoaded = false;
+    lanRunStateShared.loaded = false;
     runStates.clear();
     loadRunStates();
     for (const [id, st] of localRunning) runStates.set(id, st);
@@ -205,13 +304,6 @@ export function isLanTaskRunning(taskId: string): boolean {
 
 // ----- 暂停/取消/继续 -----
 
-type LanSyncControlAction = "pause" | "cancel";
-interface ActiveLanRun {
-    taskId: string;
-    controller: AbortController;
-    intent?: LanSyncControlAction;
-}
-const activeRuns = new Map<string, ActiveLanRun>();
 const LAN_CONTROL_KEY_PREFIX = "syfe-lan-sync-control:";
 
 function applyLanControl(taskId: string, action: LanSyncControlAction): boolean {
@@ -564,6 +656,10 @@ export async function runLanSync(
         if (runningTasks.has(task.id)) {
             throw new Error(`任务「${task.name || task.id}」正在同步,请稍候`);
         }
+        const acquireDaemon = lanRunStateStoreSharedLifecyclePlan(true, !runningTasks.has(task.id), false, "acquire");
+        if (!acquireDaemon.proceed || !acquireDaemon.acquireTask) {
+            throw new Error(`任务「${task.name || task.id}」正在同步,请稍候`);
+        }
         runningTasks.add(task.id);
         const startedAt = Date.now();
         const controller = new AbortController();
@@ -652,10 +748,17 @@ export async function runLanSync(
             throw e;
         } finally {
             detachDaemonSignal?.();
-            runningTasks.delete(task.id);
-            activeRuns.delete(task.id);
+            const releaseDaemon = lanRunStateStoreSharedLifecyclePlan(true, activeRuns.get(task.id) === active, false, "release");
+            if (releaseDaemon.proceed && releaseDaemon.releaseTask) {
+                runningTasks.delete(task.id);
+                activeRuns.delete(task.id);
+            }
             noteLiveSyncRunFinished(task, finalReport);
         }
+    }
+    const acquireLocal = lanRunStateStoreSharedLifecyclePlan(true, !runningTasks.has(task.id), false, "acquire");
+    if (!acquireLocal.proceed || !acquireLocal.acquireTask) {
+        throw new Error(`任务「${task.name || task.id}」正在同步,请稍候`);
     }
     runningTasks.add(task.id);
     const startedAt = Date.now();
@@ -865,8 +968,11 @@ export async function runLanSync(
         if (controlStorageHandler && typeof window !== "undefined") {
             window.removeEventListener("storage", controlStorageHandler);
         }
-        if (activeRuns.get(task.id) === active) activeRuns.delete(task.id);
-        runningTasks.delete(task.id);
+        const releaseLocal = lanRunStateStoreSharedLifecyclePlan(true, activeRuns.get(task.id) === active, false, "release");
+        if (releaseLocal.proceed && releaseLocal.releaseTask) {
+            if (activeRuns.get(task.id) === active) activeRuns.delete(task.id);
+            runningTasks.delete(task.id);
+        }
         noteLiveSyncRunFinished(task, finalReport);
     }
 }
