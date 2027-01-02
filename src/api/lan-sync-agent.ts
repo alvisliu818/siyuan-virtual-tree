@@ -1192,23 +1192,173 @@ export interface LanAgentRemoteFinal {
 }
 
 const AGENT_INCOMING_IDLE_MS = 120_000;
-const agentIncomingActivity = new Map<string, LanAgentIncomingActivity>();
-const agentRemoteFinal = new Map<string, LanAgentRemoteFinal>();
+/**
+ * 0.6.1153：设备隧道入站同步活跃态与对端完成态共享运行时计划。插件热更新/一键局域网更新后复用旧 bundle 的
+ * 入站活跃表、对端完成表与连接归属令牌；新连接须先登记共享归属，只有当前归属连接清理才清空入站活跃表并递增代次、
+ * 释放归属，旧连接延迟清理直接忽略，避免旧连接收尾清掉新 bundle 正在显示的同步中状态；入站操作/进度/完成只写共享表，
+ * 完成态写入共享表与本地存储，命中相同完成摘要不重复持久化与通知，过期读取/剪枝只删除过期活跃项。
+ */
+export type LanAgentIncomingSharedPhase =
+    | "init-existing" | "init-new"
+    | "activity-start" | "activity-touch" | "activity-finish-start" | "activity-finish-touch"
+    | "progress-start" | "progress-touch"
+    | "clear-root-hit" | "clear-root-miss"
+    | "clear-all-current" | "clear-all-stale"
+    | "owner-claim" | "owner-release-current" | "owner-release-stale"
+    | "final-new" | "final-duplicate"
+    | "get-fresh" | "get-stale" | "get-missing"
+    | "prune-stale" | "prune-fresh";
+export interface LanAgentIncomingSharedPlan {
+    reuseShared: boolean;
+    createShared: boolean;
+    writeEntry: boolean;
+    clearEntries: boolean;
+    deleteEntry: boolean;
+    notify: boolean;
+    incrementFiles: boolean;
+    persistFinal: boolean;
+    setOwner: boolean;
+    clearOwner: boolean;
+    bumpEpoch: boolean;
+    returnEntry: boolean;
+    ignore: boolean;
+}
+export function lanAgentIncomingSharedPlan(sharedValid: boolean, phase: LanAgentIncomingSharedPhase): LanAgentIncomingSharedPlan {
+    const off: LanAgentIncomingSharedPlan = {reuseShared: false, createShared: false, writeEntry: false, clearEntries: false, deleteEntry: false, notify: false, incrementFiles: false, persistFinal: false, setOwner: false, clearOwner: false, bumpEpoch: false, returnEntry: false, ignore: false};
+    if (phase === "init-existing") return sharedValid ? {...off, reuseShared: true} : {...off, ignore: true};
+    if (phase === "init-new") return !sharedValid ? {...off, createShared: true} : {...off, ignore: true};
+    if (!sharedValid) return {...off, ignore: true};
+    switch (phase) {
+        case "activity-start":
+        case "progress-start":
+            return {...off, writeEntry: true, notify: true};
+        case "activity-touch":
+        case "progress-touch":
+            return {...off, writeEntry: true};
+        case "activity-finish-start":
+            return {...off, writeEntry: true, incrementFiles: true, notify: true};
+        case "activity-finish-touch":
+            return {...off, writeEntry: true, incrementFiles: true};
+        case "clear-root-hit":
+            return {...off, deleteEntry: true, notify: true};
+        case "clear-root-miss":
+        case "clear-all-stale":
+        case "owner-release-stale":
+        case "final-duplicate":
+        case "get-missing":
+        case "prune-fresh":
+            return {...off, ignore: true};
+        case "clear-all-current":
+            return {...off, clearEntries: true, clearOwner: true, bumpEpoch: true, notify: true};
+        case "owner-claim":
+            return {...off, setOwner: true};
+        case "owner-release-current":
+            return {...off, clearOwner: true, bumpEpoch: true};
+        case "final-new":
+            return {...off, persistFinal: true};
+        case "get-fresh":
+            return {...off, returnEntry: true};
+        case "get-stale":
+            return {...off, deleteEntry: true, ignore: true};
+        case "prune-stale":
+            return {...off, deleteEntry: true};
+        default:
+            return {...off, ignore: true};
+    }
+}
+
+/** 测试用：0.6.1153 入站同步活跃态与对端完成态共享运行时及连接归属清理门控（8 项）。 */
+export function lanAgentIncomingShared1153ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanAgentIncomingSharedPlan;
+    const off = (x: LanAgentIncomingSharedPlan): boolean => x.reuseShared === false && x.createShared === false && x.writeEntry === false && x.clearEntries === false && x.deleteEntry === false && x.notify === false && x.incrementFiles === false && x.persistFinal === false && x.setOwner === false && x.clearOwner === false && x.bumpEpoch === false && x.returnEntry === false;
+    const initOld = p(true, "init-existing");
+    const initOldMissing = p(false, "init-existing");
+    const initNew = p(false, "init-new");
+    const initNewExisting = p(true, "init-new");
+    const aStart = p(true, "activity-start");
+    const aTouch = p(true, "activity-touch");
+    const aFinishStart = p(true, "activity-finish-start");
+    const aFinishTouch = p(true, "activity-finish-touch");
+    const pStart = p(true, "progress-start");
+    const pTouch = p(true, "progress-touch");
+    const cRootHit = p(true, "clear-root-hit");
+    const cRootMiss = p(true, "clear-root-miss");
+    const cAllCur = p(true, "clear-all-current");
+    const cAllStale = p(true, "clear-all-stale");
+    const ownerClaim = p(true, "owner-claim");
+    const ownerRelCur = p(true, "owner-release-current");
+    const ownerRelStale = p(true, "owner-release-stale");
+    const finalNew = p(true, "final-new");
+    const finalDup = p(true, "final-duplicate");
+    const getFresh = p(true, "get-fresh");
+    const getStale = p(true, "get-stale");
+    const getMissing = p(true, "get-missing");
+    const pruneStale = p(true, "prune-stale");
+    const pruneFresh = p(true, "prune-fresh");
+    const unknown = p(true, "unknown" as LanAgentIncomingSharedPhase);
+    const invalid = p(false, "activity-start");
+    const checks = [
+        {name: "初始化发现已有有效入站活跃/完成态共享运行时直接复用，缺失共享时拒绝复用；无有效共享时创建新表，已有共享拒绝重复创建", pass: initOld.reuseShared === true && initOld.createShared === false && initOldMissing.ignore === true && off(initOldMissing) && initNew.createShared === true && initNew.reuseShared === false && initNewExisting.ignore === true && off(initNewExisting)},
+        {name: "入站操作首次开始写入共享活跃表并通知界面，后续操作仅更新共享表不重复通知；无效共享全部拒绝", pass: aStart.writeEntry === true && aStart.notify === true && aTouch.writeEntry === true && aTouch.notify === false && aStart.incrementFiles === false && invalid.ignore === true && off(invalid)},
+        {name: "入站文件类操作成功完成时写入共享表并递增文件数，首次完成同时通知界面且后续仅更新文件数不重复通知", pass: aFinishStart.writeEntry === true && aFinishStart.incrementFiles === true && aFinishStart.notify === true && aFinishTouch.writeEntry === true && aFinishTouch.incrementFiles === true && aFinishTouch.notify === false},
+        {name: "入站同步进度首次到达写入共享活跃表并通知界面，后续进度仅更新进度字段不重复通知", pass: pStart.writeEntry === true && pStart.notify === true && pStart.incrementFiles === false && pTouch.writeEntry === true && pTouch.notify === false && off({...pTouch, writeEntry: false})},
+        {name: "按任务清理入站活跃态命中共享表项才删除并通知界面，未命中直接忽略", pass: cRootHit.deleteEntry === true && cRootHit.notify === true && cRootHit.clearEntries === false && cRootMiss.ignore === true && off(cRootMiss)},
+        {name: "当前连接归属清理清空共享入站活跃表、释放归属、递增共享活跃代次并通知界面，旧连接清理直接忽略不清理新连接状态", pass: cAllCur.clearEntries === true && cAllCur.clearOwner === true && cAllCur.bumpEpoch === true && cAllCur.notify === true && cAllCur.deleteEntry === false && cAllStale.ignore === true && off(cAllStale)},
+        {name: "新连接登记共享归属令牌，仅当前归属释放时清除归属并递增共享活跃代次，旧连接释放或无效共享直接忽略", pass: ownerClaim.setOwner === true && ownerClaim.clearOwner === false && ownerRelCur.clearOwner === true && ownerRelCur.bumpEpoch === true && ownerRelCur.clearEntries === false && ownerRelStale.ignore === true && off(ownerRelStale) && p(false, "owner-release-current").ignore === true},
+        {name: "对端完成摘要首次写入共享完成表并持久化，相同摘要直接忽略；读取有效项返回、过期项删除并忽略、缺失项忽略，过期剪枝只删除过期项", pass: finalNew.persistFinal === true && finalDup.ignore === true && off(finalDup) && getFresh.returnEntry === true && getStale.deleteEntry === true && getStale.returnEntry === false && getStale.ignore === true && getMissing.ignore === true && pruneStale.deleteEntry === true && pruneFresh.ignore === true && unknown.ignore === true && off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+export interface LanAgentIncomingSharedRuntimeState {
+    incoming: Map<string, LanAgentIncomingActivity>;
+    remoteFinal: Map<string, LanAgentRemoteFinal>;
+    activityEpoch: number;
+    activityOwner: object | null;
+}
+const agentIncomingSharedFallback: LanAgentIncomingSharedRuntimeState = {
+    incoming: new Map(), remoteFinal: new Map(), activityEpoch: 0, activityOwner: null,
+};
+export function sharedLanAgentIncomingRuntime(): LanAgentIncomingSharedRuntimeState {
+    try {
+        const w = window as any;
+        const existing = w.__syfeLanAgentIncomingSharedRuntime;
+        const valid = !!(existing && typeof existing === "object"
+            && existing.incoming instanceof Map && existing.remoteFinal instanceof Map
+            && typeof existing.activityEpoch === "number" && "activityOwner" in existing);
+        const init = lanAgentIncomingSharedPlan(valid, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanAgentIncomingSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanAgentIncomingSharedRuntimeState = {incoming: new Map(), remoteFinal: new Map(), activityEpoch: 0, activityOwner: null};
+            w.__syfeLanAgentIncomingSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return agentIncomingSharedFallback;
+}
+const agentIncomingShared = sharedLanAgentIncomingRuntime();
 
 /** 对端(桌面端)最近一次同步的完成态;用于同步结束后显示「同步完成·推送/拉取…」而不是旧的预览结果。 */
 export function getLanAgentRemoteFinal(taskId: string): LanAgentRemoteFinal | undefined {
     const id = String(taskId || "");
     if (!id) return undefined;
-    const cached = agentRemoteFinal.get(id);
-    if (cached) return cached;
+    const cached = agentIncomingShared.remoteFinal.get(id);
+    if (cached) {
+        const freshPlan = lanAgentIncomingSharedPlan(true, "get-fresh");
+        return freshPlan.returnEntry ? cached : undefined;
+    }
     // 手机应用重启后内存 Map 会清空:从 localStorage 兜底恢复最近一次对端完成摘要,
     // 但调用方仍会用本地预览时间做新旧比较,不会盖掉用户之后自己新跑的预览。
     try {
         const raw = localStorage.getItem(`syfe-lan-agent-final:${id}`);
-        if (!raw) return undefined;
+        if (!raw) {
+            const missPlan = lanAgentIncomingSharedPlan(true, "get-missing");
+            if (missPlan.ignore) return undefined;
+            return undefined;
+        }
         const parsed = JSON.parse(raw) as LanAgentRemoteFinal;
         if (!parsed || !Number(parsed.at)) return undefined;
-        agentRemoteFinal.set(id, parsed);
+        agentIncomingShared.remoteFinal.set(id, parsed);
         return parsed;
     } catch {
         return undefined;
@@ -1232,11 +1382,13 @@ function noteAgentRemoteFinal(rootId: string, msg: any): void {
         preview: result.preview === true,
         summary: result.summary && typeof result.summary === "object" ? result.summary : undefined,
     };
-    const prev = agentRemoteFinal.get(taskId);
-    if (prev && prev.at === next.at && prev.phase === next.phase && prev.error === next.error
+    const prev = agentIncomingShared.remoteFinal.get(taskId);
+    const duplicate = !!(prev && prev.at === next.at && prev.phase === next.phase && prev.error === next.error
         && prev.preview === next.preview
-        && JSON.stringify(prev.summary || {}) === JSON.stringify(next.summary || {})) return;
-    agentRemoteFinal.set(taskId, next);
+        && JSON.stringify(prev.summary || {}) === JSON.stringify(next.summary || {}));
+    const finalPlan = lanAgentIncomingSharedPlan(true, duplicate ? "final-duplicate" : "final-new");
+    if (finalPlan.ignore || !finalPlan.persistFinal) return;
+    agentIncomingShared.remoteFinal.set(taskId, next);
     try { localStorage.setItem(`syfe-lan-agent-final:${taskId}`, JSON.stringify(next)); } catch { /* 忽略 */ }
     notifyLanSyncUiState();
 }
@@ -1254,8 +1406,9 @@ function agentTaskIdFromRoot(rootId: string): string {
 }
 
 function pruneAgentIncomingActivity(now: number): void {
-    for (const [id, a] of agentIncomingActivity) {
-        if (now - a.updatedAt > AGENT_INCOMING_IDLE_MS) agentIncomingActivity.delete(id);
+    for (const [id, a] of agentIncomingShared.incoming) {
+        const prunePlan = lanAgentIncomingSharedPlan(true, now - a.updatedAt > AGENT_INCOMING_IDLE_MS ? "prune-stale" : "prune-fresh");
+        if (prunePlan.deleteEntry) agentIncomingShared.incoming.delete(id);
     }
 }
 
@@ -1265,37 +1418,42 @@ function noteAgentIncomingOp(op: string, rootId: string, args: any, done: boolea
     if (!taskId) return;
     const now = Date.now();
     pruneAgentIncomingActivity(now);
-    const prev = agentIncomingActivity.get(taskId);
+    const prev = agentIncomingShared.incoming.get(taskId);
     const active = prev && now - prev.updatedAt <= AGENT_INCOMING_IDLE_MS ? prev : undefined;
     const next: LanAgentIncomingActivity = active
         ? {...active, updatedAt: now}
         : {taskId, startedAt: now, updatedAt: now, rel: "", files: 0};
     const rel = String(args?.rel || args?.to || "");
     if (rel) next.rel = rel;
-    if (done && ok && (op === "write" || op === "writeFinish" || op === "delete" || op === "rename")) {
-        next.files = (active?.files || 0) + 1;
-    }
-    const started = !active;
-    agentIncomingActivity.set(taskId, next);
-    if (started) notifyLanSyncUiState();
+    const countable = done && ok && (op === "write" || op === "writeFinish" || op === "delete" || op === "rename");
+    const opPhase: LanAgentIncomingSharedPhase = !active
+        ? (countable ? "activity-finish-start" : "activity-start")
+        : (countable ? "activity-finish-touch" : "activity-touch");
+    const opPlan = lanAgentIncomingSharedPlan(true, opPhase);
+    if (!opPlan.writeEntry) return;
+    if (opPlan.incrementFiles) next.files = (active?.files || 0) + 1;
+    agentIncomingShared.incoming.set(taskId, next);
+    if (opPlan.notify) notifyLanSyncUiState();
 }
 
 /** 读取指定任务当前的入站同步活跃态;超过空闲窗口自动视为结束。 */
 export function getLanAgentIncomingActivity(taskId: string, now = Date.now()): LanAgentIncomingActivity | undefined {
     const key = String(taskId || "");
-    const a = agentIncomingActivity.get(key);
+    const a = agentIncomingShared.incoming.get(key);
     if (!a) return undefined;
-    if (now - a.updatedAt > AGENT_INCOMING_IDLE_MS) {
-        agentIncomingActivity.delete(key);
-        return undefined;
-    }
-    return a;
+    const getPlan = lanAgentIncomingSharedPlan(true, now - a.updatedAt > AGENT_INCOMING_IDLE_MS ? "get-stale" : "get-fresh");
+    if (getPlan.deleteEntry) agentIncomingShared.incoming.delete(key);
+    return getPlan.returnEntry ? a : undefined;
 }
 
 function clearAgentIncomingActivityForRoot(rootId: string): void {
     const taskId = agentTaskIdFromRoot(rootId);
-    if (!taskId || !agentIncomingActivity.delete(taskId)) return;
-    notifyLanSyncUiState();
+    if (!taskId) return;
+    const has = agentIncomingShared.incoming.has(taskId);
+    const rootPlan = lanAgentIncomingSharedPlan(true, has ? "clear-root-hit" : "clear-root-miss");
+    if (!rootPlan.deleteEntry) return;
+    agentIncomingShared.incoming.delete(taskId);
+    if (rootPlan.notify) notifyLanSyncUiState();
 }
 
 function noteAgentIncomingProgress(rootId: string, msg: any): void {
@@ -1306,7 +1464,7 @@ function noteAgentIncomingProgress(rootId: string, msg: any): void {
     if (!taskId || (!progressText && (total <= 0 || current <= 0))) return;
     const now = Date.now();
     pruneAgentIncomingActivity(now);
-    const prev = agentIncomingActivity.get(taskId);
+    const prev = agentIncomingShared.incoming.get(taskId);
     const active = prev && now - prev.updatedAt <= AGENT_INCOMING_IDLE_MS ? prev : undefined;
     const next: LanAgentIncomingActivity = active
         ? {...active, updatedAt: now}
@@ -1318,15 +1476,21 @@ function noteAgentIncomingProgress(rootId: string, msg: any): void {
         const rel = String(msg?.rel || "");
         if (rel) next.rel = rel;
     }
-    const started = !active;
-    agentIncomingActivity.set(taskId, next);
-    if (started) notifyLanSyncUiState();
+    const progressPlan = lanAgentIncomingSharedPlan(true, active ? "progress-touch" : "progress-start");
+    if (!progressPlan.writeEntry) return;
+    agentIncomingShared.incoming.set(taskId, next);
+    if (progressPlan.notify) notifyLanSyncUiState();
 }
 
-function clearAgentIncomingActivity(): void {
-    if (!agentIncomingActivity.size) return;
-    agentIncomingActivity.clear();
-    notifyLanSyncUiState();
+function clearAgentIncomingActivity(ownerToken: object): void {
+    const current = agentIncomingShared.activityOwner === ownerToken;
+    const clearPlan = lanAgentIncomingSharedPlan(true, current ? "clear-all-current" : "clear-all-stale");
+    if (clearPlan.ignore || !clearPlan.clearEntries) return;
+    const hadEntries = agentIncomingShared.incoming.size > 0;
+    agentIncomingShared.incoming.clear();
+    if (clearPlan.clearOwner) agentIncomingShared.activityOwner = null;
+    if (clearPlan.bumpEpoch) agentIncomingShared.activityEpoch++;
+    if (hadEntries && clearPlan.notify) notifyLanSyncUiState();
 }
 
 /** server → agent:把同步引擎的「x/y」进度经隧道推给共享根所在设备。 */
@@ -1677,8 +1841,10 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
     let failedBeforeOpen = false;
     let connectTimer: any = null;
     const progressToken = {};
+    const ownerClaimPlan = lanAgentIncomingSharedPlan(true, "owner-claim");
+    if (ownerClaimPlan.setOwner) agentIncomingShared.activityOwner = progressToken;
     const cleanup = (closeSocket: boolean): void => {
-        clearAgentIncomingActivity();
+        clearAgentIncomingActivity(progressToken);
         stopAgentProgressQuery(progressToken);
         if (C.connectTimer === connectTimer) {
             if (connectTimer) clearTimeout(connectTimer);
@@ -1939,6 +2105,11 @@ export function stopLanSyncAgent(): void {
         try { autoSwitchAbort.abort(); } catch { /* 忽略 */ }
     }
     if (clientStopPlan.proceed && clientStopPlan.clearBusy) agentClientShared.agentAutoSwitchBusy = false;
+    if (agentIncomingShared.activityOwner) {
+        const releasePlan = lanAgentIncomingSharedPlan(true, "owner-release-current");
+        if (releasePlan.clearOwner) agentIncomingShared.activityOwner = null;
+        if (releasePlan.bumpEpoch) agentIncomingShared.activityEpoch++;
+    }
     if (C.reconnectTimer) {
         clearTimeout(C.reconnectTimer);
         C.reconnectTimer = null;

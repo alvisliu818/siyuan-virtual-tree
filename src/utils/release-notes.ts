@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1153",
+        title: "设备隧道入站同步活跃态与对端完成态共享运行时",
+        body: [
+            "自审问题：设备隧道客户端用于侧栏显示「同步中」的入站活跃表 agentIncomingActivity 与用于显示对端最近一次同步完成摘要的 agentRemoteFinal 都是单 bundle 私有 Map；插件热更新或一键局域网更新后新 bundle 看到空的入站活跃表与空完成表，正在同步的任务状态与「同步完成·推送/拉取…」摘要丢失，旧 bundle 延迟到达的连接清理还可能按旧归属清空新 bundle 正在显示的入站活跃状态",
+            "实现：在 src/api/lan-sync-agent.ts 新增 LanAgentIncomingSharedPhase、LanAgentIncomingSharedPlan、lanAgentIncomingSharedPlan、lanAgentIncomingShared1153ForTest 与共享运行时 __syfeLanAgentIncomingSharedRuntime；把入站活跃表、对端完成表、活跃代次与当前连接归属令牌提升到全局运行时；每次连接登记共享归属令牌，入站操作/进度/完成状态按计划只写共享表并在首次开始时通知界面，文件类操作成功完成时递增文件数；按任务清理命中才删除并通知，当前归属连接清理才清空共享活跃表、释放归属、递增共享活跃代次并通知，旧连接清理直接忽略；对端完成摘要新内容写入共享表与本地存储并通知，重复摘要忽略；读取/剪枝只删除过期活跃项",
+            "行为：热更新后新旧 bundle 共用同一份入站活跃态、对端完成态与连接归属，新 bundle 可继续显示旧连接期间的同步中进度与最近完成摘要，旧连接延迟清理不会误清空新 bundle 的活跃态；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanAgentIncomingShared1153ForTest 与对应 Hook（8 项：共享运行时复用/创建与缺失拒绝、入站操作首次开始通知与后续静默更新、文件类操作完成递增文件数及首次通知、进度首次通知与后续静默更新、按任务清理命中通知与未命中忽略、当前连接清理清空共享表并递增代次通知且旧连接忽略、归属登记与仅当前释放清除归属递增代次、完成摘要首次持久化/重复忽略及读取过期删除/剪枝只删过期），并保留既有 1048/1106/1152 相关用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1152",
         title: "设备隧道客户端状态与自动切网共享运行时",
         body: [
