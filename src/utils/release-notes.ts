@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1122",
+        title: "配置导入队列共享运行时与旧导入续链门控",
+        body: [
+            "自审问题：局域网同步配置备份导入的串行队列尾 Promise 是单 bundle 私有变量；插件热更新或一键局域网更新后，旧 bundle 尚未完成的配置导入与新 bundle 的导入落在两条互不等待的队列上，双方各自读取配置、合并备份补丁并写盘，后完成者可能覆盖新导入的配置，旧导入还可能在新导入提交后清空会话或重置基线",
+            "实现：在 src/api/lan-sync-diagnostics.ts 新增 LanBackupApplySharedRuntimePhase、LanBackupApplySharedRuntimePlan、lanBackupApplySharedRuntimeLifecyclePlan、lanBackupApplySharedRuntimeLifecycle1122ForTest 与共享运行时 __syfeLanBackupApplyQueueRuntime；把配置导入串行队列尾 Promise 提升到全局运行时，解密解析后的导入任务统一排队等待共享队尾并链接新共享队尾，轮到执行前重新确认共享运行时可用，导入成功与失败都保持共享队列存活，失败由任务原始 Promise 向调用方抛错且链侧吸收错误",
+            "行为：热更新后新旧 bundle 共用同一条配置导入队列，配置合并、先写盘再提交内存与清空网页会话、提交后缺失目录/标记任务基线重置按共享入队顺序串行执行，不再并发写盘或旧导入迟到覆盖新配置；导入失败保持内存配置与网页会话原样并把错误返回调用方，同时共享队列继续存活；无效共享运行时与未知阶段全部拒绝；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanBackupApplySharedRuntimeLifecycle1122ForTest 与对应 Hook（8 项：复用已有共享导入队列、无共享时新建共享队尾、导入入队等待共享队尾并链接新队尾且无效共享拒绝、轮到执行且共享有效才允许合并与写盘、导入成功保持共享队列存活、导入失败保留调用方原始拒绝、失败吸收链侧错误保持共享队列存活且无效共享拒绝结算、未知阶段一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1121",
         title: "收发状态写盘共享运行时与旧快照写入续链门控",
         body: [

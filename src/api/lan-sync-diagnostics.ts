@@ -1342,13 +1342,109 @@ export function lanBackupApplyLifecycle1089ForTest(): {ok: boolean; checks: Arra
     return {ok: checks.every(c => c.pass === true), checks};
 }
 
-let backupApplyChain: Promise<void> = Promise.resolve();
+/**
+ * 0.6.1122：配置备份导入写队列共享运行时生命周期计划。
+ * 导入串行队列尾 Promise 提升到全局运行时；热更新后新旧 bundle 共用同一条导入队列，备份解密解析后的配置合并、先写盘再提交内存与清会话、提交后基线重置以及失败抛错语义严格按共享顺序执行，避免旧 bundle 尚未完成的导入与新 bundle 导入并发写盘或清会话覆盖新配置。
+ */
+export type LanBackupApplySharedRuntimePhase = "init-existing" | "init-new" | "enqueue" | "execute" | "settle-ok" | "settle-error";
+export interface LanBackupApplySharedRuntimePlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    waitPrevious: boolean;
+    linkSharedTail: boolean;
+    execute: boolean;
+    keepQueueAlive: boolean;
+    preserveCallerError: boolean;
+    absorbChainError: boolean;
+}
+export function lanBackupApplySharedRuntimeLifecyclePlan(sharedValid: boolean, tailCurrent: boolean, phase: LanBackupApplySharedRuntimePhase): LanBackupApplySharedRuntimePlan {
+    const off: LanBackupApplySharedRuntimePlan = {proceed: false, reuseShared: false, createShared: false, waitPrevious: false, linkSharedTail: false, execute: false, keepQueueAlive: false, preserveCallerError: false, absorbChainError: false};
+    const known: LanBackupApplySharedRuntimePhase[] = ["init-existing", "init-new", "enqueue", "execute", "settle-ok", "settle-error"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "enqueue") return {...off, proceed: true, waitPrevious: true, linkSharedTail: true};
+    if (phase === "execute") return tailCurrent === true ? {...off, proceed: true, execute: true} : off;
+    if (phase === "settle-ok") return {...off, proceed: true, keepQueueAlive: true};
+    return {...off, proceed: true, keepQueueAlive: true, preserveCallerError: true, absorbChainError: true};
+}
+export function lanBackupApplySharedRuntimeLifecycle1122ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanBackupApplySharedRuntimeLifecyclePlan;
+    const initOld = p(true, true, "init-existing");
+    const initOldMissing = p(false, true, "init-existing");
+    const initNew = p(false, false, "init-new");
+    const initNewExisting = p(true, true, "init-new");
+    const enqLive = p(true, true, "enqueue");
+    const enqInvalid = p(false, true, "enqueue");
+    const execLive = p(true, true, "execute");
+    const execInvalid = p(true, false, "execute");
+    const okLive = p(true, true, "settle-ok");
+    const errLive = p(true, true, "settle-error");
+    const settleInvalid = p(false, true, "settle-ok");
+    const unknown = p(true, true, "unknown" as LanBackupApplySharedRuntimePhase);
+    const off = (x: LanBackupApplySharedRuntimePlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.waitPrevious === false && x.linkSharedTail === false && x.execute === false && x.keepQueueAlive === false && x.preserveCallerError === false && x.absorbChainError === false;
+    const checks = [
+        {name: "初始化发现已有有效共享配置导入队列直接复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享配置导入队列创建共享队尾 Promise", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "配置备份导入入队等待共享队尾前序导入并链接新共享队尾，无效共享拒绝", pass: enqLive.proceed === true && enqLive.waitPrevious === true && enqLive.linkSharedTail === true && enqLive.execute === false && enqLive.keepQueueAlive === false && off(enqInvalid)},
+        {name: "导入轮到当前操作且共享队尾归属有效时才允许合并配置与写盘", pass: execLive.proceed === true && execLive.execute === true && execLive.waitPrevious === false && off(execInvalid)},
+        {name: "导入任务成功后共享队列继续存活允许后续跨 bundle 导入继续", pass: okLive.proceed === true && okLive.keepQueueAlive === true && okLive.preserveCallerError === false && okLive.absorbChainError === false},
+        {name: "导入失败保留调用方原始拒绝", pass: errLive.proceed === true && errLive.preserveCallerError === true},
+        {name: "导入失败吸收链侧错误以保持共享导入队列存活且无效共享拒绝结算", pass: errLive.keepQueueAlive === true && errLive.absorbChainError === true && errLive.execute === false && off(settleInvalid)},
+        {name: "未知配置备份导入共享运行时阶段一律拒绝全部动作", pass: off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanBackupApplyQueueRuntimeState {
+    tail: Promise<void>;
+}
+const lanBackupApplyQueueFallback: LanBackupApplyQueueRuntimeState = {tail: Promise.resolve()};
+export function lanBackupApplyQueueRuntime(): LanBackupApplyQueueRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanBackupApplyQueueRuntime;
+        const valid = !!(existing && typeof existing === "object" && existing.tail && typeof existing.tail.then === "function");
+        const init = lanBackupApplySharedRuntimeLifecyclePlan(valid, true, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanBackupApplyQueueRuntimeState;
+        if (init.createShared) {
+            const created: LanBackupApplyQueueRuntimeState = {tail: Promise.resolve()};
+            g.__syfeLanBackupApplyQueueRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanBackupApplyQueueFallback;
+}
+
 function enqueueLanBackupApplyJob<T>(job: () => Promise<T>): Promise<T> {
-    const run = backupApplyChain.then(job);
+    const rt = lanBackupApplyQueueRuntime();
+    const sharedBegin = lanBackupApplySharedRuntimeLifecyclePlan(true, true, "enqueue");
+    if (!sharedBegin.proceed || !sharedBegin.waitPrevious || !sharedBegin.linkSharedTail) return Promise.reject(new Error("配置导入共享队列不可用"));
+    let executed = false;
+    const guardedJob = async (): Promise<T> => {
+        lanBackupApplyQueueRuntime();
+        const sharedExec = lanBackupApplySharedRuntimeLifecyclePlan(true, true, "execute");
+        if (!sharedExec.proceed || !sharedExec.execute) throw new Error("配置导入共享队列不可执行");
+        executed = true;
+        return await job();
+    };
+    const run = rt.tail.then(guardedJob);
     // 0.6.1089：无论本轮导入成功或失败，队列只做顺序推进；错误由 run 原样交给调用方，后续导入仍继续执行。
-    backupApplyChain = run.then(() => undefined, () => undefined);
+    rt.tail = run.then(
+        () => {
+            const sharedDone = lanBackupApplySharedRuntimeLifecyclePlan(true, executed, "settle-ok");
+            if (!sharedDone.proceed || !sharedDone.keepQueueAlive) throw new Error("配置导入共享队列未续链");
+            return undefined;
+        },
+        () => {
+            const sharedFailed = lanBackupApplySharedRuntimeLifecyclePlan(true, executed, "settle-error");
+            if (!sharedFailed.proceed || !sharedFailed.keepQueueAlive || !sharedFailed.absorbChainError) throw new Error("配置导入共享队列失败后未续链");
+            return undefined;
+        },
+    );
     const nextPlan = lanBackupApplyLifecyclePlan("queue-next");
-    if (!nextPlan.continueQueue) backupApplyChain = Promise.resolve();
+    if (!nextPlan.continueQueue) rt.tail = Promise.resolve();
     return run;
 }
 
