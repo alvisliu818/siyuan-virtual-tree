@@ -308,20 +308,111 @@ export function lanNeedMutationLifecycle1070ForTest(): {ok: boolean; checks: Arr
     return {ok: checks.every(c => c.pass === true), checks};
 }
 
-let needMutationChain: Promise<void> = Promise.resolve();
+/**
+ * 0.6.1120：待处理清单写队列共享运行时生命周期计划。
+ * 写队列尾 Promise 提升到全局运行时；热更新后新旧 bundle 共用同一条串行写队列，记录运行快照、清空单任务与清空全部按共享队列顺序在轮到后重新读取最新磁盘存储再写回，测试恢复也等待共享队列排空，避免跨 bundle 并发读改写互相覆盖；失败保留调用方原始拒绝并吸收链侧错误保持共享队列存活。
+ */
+export type LanNeedMutationSharedRuntimePhase = "init-existing" | "init-new" | "enqueue" | "execute" | "settle-ok" | "settle-error" | "restore";
+export interface LanNeedMutationSharedRuntimePlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    waitPrevious: boolean;
+    execute: boolean;
+    linkSharedTail: boolean;
+    waitBeforeRestore: boolean;
+    keepQueueAlive: boolean;
+    preserveCallerError: boolean;
+    absorbChainError: boolean;
+}
+export function lanNeedMutationSharedRuntimeLifecyclePlan(sharedValid: boolean, tailCurrent: boolean, phase: LanNeedMutationSharedRuntimePhase): LanNeedMutationSharedRuntimePlan {
+    const off: LanNeedMutationSharedRuntimePlan = {proceed: false, reuseShared: false, createShared: false, waitPrevious: false, execute: false, linkSharedTail: false, waitBeforeRestore: false, keepQueueAlive: false, preserveCallerError: false, absorbChainError: false};
+    const known: LanNeedMutationSharedRuntimePhase[] = ["init-existing", "init-new", "enqueue", "execute", "settle-ok", "settle-error", "restore"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "enqueue") return {...off, proceed: true, waitPrevious: true, linkSharedTail: true};
+    if (phase === "execute") return tailCurrent === true ? {...off, proceed: true, execute: true} : off;
+    if (phase === "settle-ok") return {...off, proceed: true, keepQueueAlive: true};
+    if (phase === "settle-error") return {...off, proceed: true, keepQueueAlive: true, preserveCallerError: true, absorbChainError: true};
+    return tailCurrent === true ? {...off, proceed: true, waitBeforeRestore: true} : off;
+}
+export function lanNeedMutationSharedRuntimeLifecycle1120ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanNeedMutationSharedRuntimeLifecyclePlan;
+    const initOld = p(true, true, "init-existing");
+    const initOldMissing = p(false, true, "init-existing");
+    const initNew = p(false, false, "init-new");
+    const initNewExisting = p(true, true, "init-new");
+    const enqLive = p(true, true, "enqueue");
+    const enqInvalid = p(false, true, "enqueue");
+    const execLive = p(true, true, "execute");
+    const execInvalid = p(true, false, "execute");
+    const okLive = p(true, true, "settle-ok");
+    const errLive = p(true, true, "settle-error");
+    const settleInvalid = p(false, true, "settle-ok");
+    const restoreLive = p(true, true, "restore");
+    const restoreStale = p(true, false, "restore");
+    const restoreInvalid = p(false, true, "restore");
+    const unknown = p(true, true, "unknown" as LanNeedMutationSharedRuntimePhase);
+    const off = (x: LanNeedMutationSharedRuntimePlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.waitPrevious === false && x.execute === false && x.linkSharedTail === false && x.waitBeforeRestore === false && x.keepQueueAlive === false && x.preserveCallerError === false && x.absorbChainError === false;
+    const checks = [
+        {name: "初始化发现已有有效共享待处理清单写队列直接复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享待处理清单写队列创建共享队尾 Promise", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "待处理清单写操作入队等待共享队尾前序操作并链接新共享队尾，无效共享拒绝", pass: enqLive.proceed === true && enqLive.waitPrevious === true && enqLive.linkSharedTail === true && enqLive.execute === false && enqLive.keepQueueAlive === false && off(enqInvalid)},
+        {name: "写队列轮到当前操作且共享队尾归属有效时才允许执行读改写", pass: execLive.proceed === true && execLive.execute === true && execLive.waitPrevious === false && off(execInvalid)},
+        {name: "写操作成功后共享队列继续存活允许后续跨 bundle 操作继续", pass: okLive.proceed === true && okLive.keepQueueAlive === true && okLive.preserveCallerError === false && okLive.absorbChainError === false},
+        {name: "写操作失败保留调用方原始拒绝", pass: errLive.proceed === true && errLive.preserveCallerError === true},
+        {name: "写操作失败吸收链侧错误以保持共享写队列存活且无效共享拒绝结算", pass: errLive.keepQueueAlive === true && errLive.absorbChainError === true && errLive.execute === false && off(settleInvalid)},
+        {name: "测试恢复等待当前共享队尾排空，旧队尾与无效共享拒绝恢复，未知阶段一律拒绝全部动作", pass: restoreLive.proceed === true && restoreLive.waitBeforeRestore === true && restoreLive.execute === false && restoreLive.keepQueueAlive === false && off(restoreStale) && off(restoreInvalid) && off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanNeedQueueRuntimeState {
+    tail: Promise<void>;
+}
+const lanNeedQueueFallback: LanNeedQueueRuntimeState = {tail: Promise.resolve()};
+export function lanNeedQueueRuntime(): LanNeedQueueRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanNeedQueueRuntime;
+        const valid = !!(existing && typeof existing === "object" && existing.tail && typeof existing.tail.then === "function");
+        const init = lanNeedMutationSharedRuntimeLifecyclePlan(valid, true, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanNeedQueueRuntimeState;
+        if (init.createShared) {
+            const created: LanNeedQueueRuntimeState = {tail: Promise.resolve()};
+            g.__syfeLanNeedQueueRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanNeedQueueFallback;
+}
 
 function queueLanSyncNeedMutation<T>(task: () => Promise<T>): Promise<T> {
+    const rt = lanNeedQueueRuntime();
     const begin = lanNeedMutationLifecyclePlan("enqueue");
-    if (!begin.proceed) return Promise.reject(new Error("待处理清单写队列不可用"));
-    const run = begin.waitPrevious ? needMutationChain.then(task, task) : task();
-    needMutationChain = run.then(
+    const sharedBegin = lanNeedMutationSharedRuntimeLifecyclePlan(true, true, "enqueue");
+    if (!begin.proceed || !sharedBegin.proceed || !sharedBegin.waitPrevious || !sharedBegin.linkSharedTail) return Promise.reject(new Error("待处理清单写队列不可用"));
+    const previous = rt.tail;
+    let executed = false;
+    const guardedTask = async (): Promise<T> => {
+        lanNeedQueueRuntime();
+        const sharedExec = lanNeedMutationSharedRuntimeLifecyclePlan(true, true, "execute");
+        if (!sharedExec.proceed || !sharedExec.execute) throw new Error("待处理清单共享写队列不可执行");
+        executed = true;
+        return await task();
+    };
+    const run = begin.waitPrevious ? previous.then(guardedTask, guardedTask) : guardedTask();
+    rt.tail = run.then(
         () => {
             const done = lanNeedMutationLifecyclePlan("settle-ok");
-            if (!done.keepQueueAlive) throw new Error("待处理清单写队列未续链");
+            const sharedDone = lanNeedMutationSharedRuntimeLifecyclePlan(true, executed, "settle-ok");
+            if (!done.keepQueueAlive || !sharedDone.proceed || !sharedDone.keepQueueAlive) throw new Error("待处理清单写队列未续链");
         },
         () => {
             const failed = lanNeedMutationLifecyclePlan("settle-error");
-            if (!failed.keepQueueAlive) throw new Error("待处理清单写队列失败后未续链");
+            const sharedFailed = lanNeedMutationSharedRuntimeLifecyclePlan(true, executed, "settle-error");
+            if (!failed.keepQueueAlive || !failed.preserveCallerError || !sharedFailed.proceed || !sharedFailed.keepQueueAlive || !sharedFailed.preserveCallerError || !sharedFailed.absorbChainError) throw new Error("待处理清单写队列失败后未续链");
         },
     );
     return run;
@@ -563,8 +654,10 @@ export async function readLanSyncNeedStoreRawForTest(): Promise<string | null> {
 
 /** 恢复原始存储文本（测试备份/恢复用）；raw 为 null 时删除文件。 */
 export async function restoreLanSyncNeedStoreRawForTest(raw: string | null): Promise<void> {
-    if (lanNeedMutationLifecyclePlan("restore").waitBeforeRestore) {
-        await needMutationChain.catch(() => undefined);
+    const rt = lanNeedQueueRuntime();
+    const sharedRestore = lanNeedMutationSharedRuntimeLifecyclePlan(true, true, "restore");
+    if (lanNeedMutationLifecyclePlan("restore").waitBeforeRestore && sharedRestore.proceed && sharedRestore.waitBeforeRestore) {
+        await rt.tail.catch(() => undefined);
     }
     try {
         if (raw === null) await removeLocalState(LAN_SYNC_NEED_STORE);
