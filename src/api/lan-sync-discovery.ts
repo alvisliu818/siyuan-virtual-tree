@@ -4000,8 +4000,89 @@ let localSendV6Error = "";
 let localSendV6Joined = 0;
 let localSendBoundGroup = "";
 let localSendDgram: any = null;
-let localSendRestartTimer: any = null;
-let localSendRestartDelayMs = 0;
+/**
+ * 0.6.1144：互传协议组播监听自动重启定时器与退避延迟共享运行时生命周期计划。
+ * 重启定时器句柄、退避延迟、代次与归属令牌提升到全局运行时；热更新后新 bundle 启动监听时接管并清除旧 bundle 遗留重启定时器、
+ * 重置退避延迟与代次；无在途定时器时按当前退避延迟布置新定时器，已有定时器不重复布置；仅仍为当前归属、当前句柄与当前代次的重启回调
+ * 才允许重新绑定，已被替换或清理的旧回调忽略；仅当前归属清理才取消定时器并重置退避延迟，旧归属停止不影响新定时器；未知阶段与无效共享一律拒绝。
+ */
+export type LanLocalSendRestartTimerSharedPhase = "init-existing" | "init-new" | "arm" | "fire-current" | "fire-stale" | "clear-current" | "clear-stale";
+export interface LanLocalSendRestartTimerSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    armTimer: boolean;
+    advanceDelay: boolean;
+    runRestart: boolean;
+    clearTimer: boolean;
+    resetDelay: boolean;
+    ignore: boolean;
+}
+export function lanLocalSendRestartTimerSharedLifecyclePlan(sharedValid: boolean, slotValid: boolean, phase: LanLocalSendRestartTimerSharedPhase): LanLocalSendRestartTimerSharedPlan {
+    const off: LanLocalSendRestartTimerSharedPlan = {proceed: false, reuseShared: false, createShared: false, armTimer: false, advanceDelay: false, runRestart: false, clearTimer: false, resetDelay: false, ignore: false};
+    const known: LanLocalSendRestartTimerSharedPhase[] = ["init-existing", "init-new", "arm", "fire-current", "fire-stale", "clear-current", "clear-stale"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "arm") return slotValid === false ? {...off, proceed: true, armTimer: true, advanceDelay: true} : off;
+    if (phase === "fire-current") return slotValid === true ? {...off, proceed: true, runRestart: true} : off;
+    if (phase === "fire-stale") return {...off, ignore: true};
+    if (phase === "clear-current") return {...off, proceed: true, clearTimer: true, resetDelay: true};
+    return {...off, ignore: true};
+}
+export function lanLocalSendRestartTimerSharedLifecycle1144ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanLocalSendRestartTimerSharedLifecyclePlan;
+    const initOld = p(true, true, "init-existing");
+    const initOldMissing = p(false, true, "init-existing");
+    const initNew = p(false, false, "init-new");
+    const initNewExisting = p(true, false, "init-new");
+    const armIdle = p(true, false, "arm");
+    const armBusy = p(true, true, "arm");
+    const fireCurrent = p(true, true, "fire-current");
+    const fireBusyEmpty = p(true, false, "fire-current");
+    const fireStale = p(true, false, "fire-stale");
+    const clearCurrent = p(true, true, "clear-current");
+    const clearStale = p(true, false, "clear-stale");
+    const unknown = p(true, true, "unknown" as LanLocalSendRestartTimerSharedPhase);
+    const off = (x: LanLocalSendRestartTimerSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.armTimer === false && x.advanceDelay === false && x.runRestart === false && x.clearTimer === false && x.resetDelay === false && x.ignore === false;
+    const ignored = (x: LanLocalSendRestartTimerSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.armTimer === false && x.advanceDelay === false && x.runRestart === false && x.clearTimer === false && x.resetDelay === false && x.ignore === true;
+    const checks = [
+        {name: "初始化发现已有有效共享重启定时器运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享重启定时器运行时创建定时器槽位与退避延迟，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "无在途重启定时器时按当前退避延迟布置新定时器并递增退避", pass: armIdle.proceed === true && armIdle.armTimer === true && armIdle.advanceDelay === true && armIdle.runRestart === false && armIdle.clearTimer === false},
+        {name: "已有在途重启定时器时不重复布置新的重启定时器", pass: off(armBusy)},
+        {name: "当前归属且句柄未替换的重启定时器触发允许重新绑定", pass: fireCurrent.proceed === true && fireCurrent.runRestart === true && fireCurrent.armTimer === false && fireCurrent.clearTimer === false && off(fireBusyEmpty)},
+        {name: "已被替换或已清理的旧重启定时器触发忽略", pass: ignored(fireStale)},
+        {name: "当前归属清理取消定时器并重置退避延迟，旧归属清理忽略不影响新定时器", pass: clearCurrent.proceed === true && clearCurrent.clearTimer === true && clearCurrent.resetDelay === true && clearCurrent.armTimer === false && ignored(clearStale)},
+        {name: "未知重启定时器共享阶段与无效共享拒绝全部动作", pass: off(unknown) && off(p(false, false, "arm")) && off(p(false, true, "fire-current")) && off(p(false, true, "clear-current")) && off(p(false, false, "fire-stale"))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanLocalSendRestartTimerSharedRuntimeState {
+    timer: any;
+    delayMs: number;
+    epoch: number;
+    owner: object | null;
+}
+const localSendRestartTimerSharedFallback: LanLocalSendRestartTimerSharedRuntimeState = {timer: null, delayMs: 0, epoch: 0, owner: null};
+export function sharedLocalSendRestartTimerState(): LanLocalSendRestartTimerSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanLocalSendRestartTimerSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "timer" in existing && "delayMs" in existing && "epoch" in existing && "owner" in existing);
+        const init = lanLocalSendRestartTimerSharedLifecyclePlan(valid, false, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanLocalSendRestartTimerSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanLocalSendRestartTimerSharedRuntimeState = {timer: null, delayMs: 0, epoch: 0, owner: null};
+            g.__syfeLanLocalSendRestartTimerSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return localSendRestartTimerSharedFallback;
+}
+const localSendRestartTimerOwnerToken = {};
+const localSendRestartShared = sharedLocalSendRestartTimerState();
 let localSendRestartTimerSet: ((fn: () => void, ms: number) => any) | null = null;
 let localSendRestartTimerClear: ((timer: any) => void) | null = null;
 const LOCALSEND_LISTENER_RESTART_BASE_MS = 1000;
@@ -5728,29 +5809,59 @@ export function nextLanLocalSendListenerRestartDelayMs(prevDelayMs: unknown): nu
 
 function armLocalSendListenerRestart(dgram: any, epoch: number = localSendV4BindEpoch, v6: boolean = false): void {
     if (!pluginRef || pluginRef.config?.lanTempLocalSendCompat === false) return;
-    if (localSendRestartTimer) return;
-    localSendRestartDelayMs = nextLanLocalSendListenerRestartDelayMs(localSendRestartDelayMs);
+    const state = sharedLocalSendRestartTimerState();
+    const arm = lanLocalSendRestartTimerSharedLifecyclePlan(true, !!state.timer, "arm");
+    if (!arm.proceed || !arm.armTimer) return;
+    if (arm.advanceDelay) state.delayMs = nextLanLocalSendListenerRestartDelayMs(state.delayMs);
+    const ownerToken = localSendRestartTimerOwnerToken;
+    state.owner = ownerToken;
+    const timerEpoch = ++state.epoch;
+    const delayMs = state.delayMs;
     const setter = localSendRestartTimerSet || ((fn: () => void, ms: number) => {
         const timer = setTimeout(fn, ms);
         try { (timer as any).unref?.(); } catch { /* 忽略 */ }
         return timer;
     });
-    localSendRestartTimer = setter(() => {
-        localSendRestartTimer = null;
+    let timer: any;
+    timer = setter(() => {
+        const live = state.timer === timer && state.owner === ownerToken && state.epoch === timerEpoch;
+        const fire = lanLocalSendRestartTimerSharedLifecyclePlan(true, live, live ? "fire-current" : "fire-stale");
+        if (!fire.proceed || !fire.runRestart) return;
+        if (state.timer === timer) state.timer = null;
         const currentEpoch = v6 ? localSendV6BindEpoch : localSendV4BindEpoch;
         const plan = lanLocalSendBindLifecyclePlan(epoch, currentEpoch, "restart-fire");
         if (!plan.proceed) return;
         if (!pluginRef || pluginRef.config?.lanTempLocalSendCompat === false) return;
         if (!localSendSocket) startLocalSendListener(dgram);
         else if (!localSendSocket6) startLocalSendV6Listener(dgram);
-    }, localSendRestartDelayMs);
+    }, delayMs);
+    state.timer = timer;
 }
 
 function clearLocalSendRestartTimer(): void {
-    if (!localSendRestartTimer) return;
-    const clearer = localSendRestartTimerClear || ((timer: any) => clearTimeout(timer));
-    try { clearer(localSendRestartTimer); } catch { /* 忽略 */ }
-    localSendRestartTimer = null;
+    const state = sharedLocalSendRestartTimerState();
+    const ownerCurrent = state.owner === localSendRestartTimerOwnerToken;
+    const plan = lanLocalSendRestartTimerSharedLifecyclePlan(true, ownerCurrent, ownerCurrent ? "clear-current" : "clear-stale");
+    if (!plan.proceed) return;
+    if (plan.clearTimer && state.timer) {
+        const clearer = localSendRestartTimerClear || ((timer: any) => clearTimeout(timer));
+        try { clearer(state.timer); } catch { /* 忽略 */ }
+    }
+    state.timer = null;
+    if (plan.resetDelay) state.delayMs = 0;
+    state.epoch++;
+}
+
+function takeoverLocalSendRestartTimer(): void {
+    const state = sharedLocalSendRestartTimerState();
+    if (state.timer) {
+        const clearer = localSendRestartTimerClear || ((timer: any) => clearTimeout(timer));
+        try { clearer(state.timer); } catch { /* 忽略 */ }
+    }
+    state.timer = null;
+    state.delayMs = 0;
+    state.epoch++;
+    state.owner = localSendRestartTimerOwnerToken;
 }
 
 function handleLocalSendListenerClosed(sock: any, v6: boolean, epoch: number = v6 ? localSendV6BindEpoch : localSendV4BindEpoch): void {
@@ -5777,6 +5888,7 @@ function handleLocalSendListenerClosed(sock: any, v6: boolean, epoch: number = v
 
 function startLocalSendV6Listener(dgram: any): void {
     if (localSendSocket6) return;
+    takeoverLocalSendRestartTimer();
     const epoch = ++localSendV6BindEpoch;
     localSendV6Ready = false;
     localSendV6Error = "";
@@ -5825,7 +5937,7 @@ function startLocalSendV6Listener(dgram: any): void {
                 }
                 if (plan.assignSocket) localSendSocket6 = sock6;
                 if (localSendSocket6 !== sock6) return;
-                localSendRestartDelayMs = 0;
+                localSendRestartShared.delayMs = 0;
                 if (meta.reusePortAttempted && !meta.reusePortUsed) {
                     recordLanVerbose("discovery", `互传协议 IPv6 组播 SO_REUSEPORT 不可用，继续仅用 SO_REUSEADDR: ${meta.fallbackError}`);
                 }
@@ -5888,6 +6000,7 @@ function startLocalSendV6Listener(dgram: any): void {
 
 function startLocalSendListener(dgram: any): void {
     if (!pluginRef || pluginRef.config?.lanTempLocalSendCompat === false) return;
+    takeoverLocalSendRestartTimer();
     localSendDgram = dgram;
     if (localSendSocket) {
         if (!localSendSocket6) startLocalSendV6Listener(dgram);
@@ -5942,7 +6055,7 @@ function startLocalSendListener(dgram: any): void {
                 }
                 if (plan.assignSocket) localSendSocket = sock;
                 if (localSendSocket !== sock) return;
-                localSendRestartDelayMs = 0;
+                localSendRestartShared.delayMs = 0;
                 if (meta.reusePortAttempted && !meta.reusePortUsed) {
                     recordLanVerbose("discovery", `互传协议组播 SO_REUSEPORT 不可用，继续仅用 SO_REUSEADDR: ${meta.fallbackError}`);
                 }
@@ -5996,7 +6109,7 @@ function stopLocalSendListener(): void {
     localSendV6BindEpoch++;
     clearLocalSendAnnounceTimers();
     clearLocalSendRestartTimer();
-    localSendRestartDelayMs = 0;
+    localSendRestartShared.delayMs = 0;
     localSendDgram = null;
     const s4 = localSendSocket;
     localSendSocket = null;
@@ -6863,7 +6976,7 @@ export function lanDiscoveryLocalSendRestart0824ForTest(): any {
         };
         localSendRestartTimerClear = (handle: any) => { if (handle) handle.cancelled = true; };
         pluginRef = {config: {lanTempLocalSendCompat: true, lanSyncDeviceName: "测试0824"}};
-        localSendRestartDelayMs = 0;
+        localSendRestartShared.delayMs = 0;
         localSendSocket = null;
         localSendSocket6 = null;
         localSendReady = false;
@@ -6903,7 +7016,7 @@ export function lanDiscoveryLocalSendRestart0824ForTest(): any {
             scheduled.length === 2 && scheduled[1].ms === 1000 && localSendSocket === null,
             {scheduled: scheduled.map(s => s.ms)});
         stopLocalSendListener();
-        rec("stop_cancels_pending_timer", scheduled.length === 2 && scheduled[1].cancelled === true && localSendRestartTimer === null && localSendSocket6 === null,
+        rec("stop_cancels_pending_timer", scheduled.length === 2 && scheduled[1].cancelled === true && localSendRestartShared.timer === null && localSendSocket6 === null,
             {scheduled: scheduled.map(s => ({ms: s.ms, cancelled: s.cancelled}))});
         created.length = 0;
         scheduled.length = 0;
@@ -6911,8 +7024,8 @@ export function lanDiscoveryLocalSendRestart0824ForTest(): any {
         const v4c = created[0];
         pluginRef.config.lanTempLocalSendCompat = false;
         if (v4c) v4c.emit("close");
-        rec("compat_disabled_no_restart", scheduled.length === 0 && localSendRestartTimer === null && localSendSocket === null,
-            {scheduled: scheduled.length, timer: !!localSendRestartTimer});
+        rec("compat_disabled_no_restart", scheduled.length === 0 && localSendRestartShared.timer === null && localSendSocket === null,
+            {scheduled: scheduled.length, timer: !!localSendRestartShared.timer});
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));
     } finally {
@@ -6920,7 +7033,7 @@ export function lanDiscoveryLocalSendRestart0824ForTest(): any {
         localSendRestartTimerSet = savedTimerSet;
         localSendRestartTimerClear = savedTimerClear;
         pluginRef = savedPluginRef;
-        localSendRestartDelayMs = 0;
+        localSendRestartShared.delayMs = 0;
         localSendDgram = null;
     }
     return {ok: checks.length === 11 && checks.every(c => c.ok), checks};

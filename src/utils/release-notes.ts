@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1144",
+        title: "互传组播监听重启定时器共享运行时与旧回调门控",
+        body: [
+            "自审问题：互传协议组播监听套接字异常关闭后的自动重启定时器、退避延迟与重启回调只属于单 bundle 私有变量；插件热更新或一键局域网更新后新 bundle 启动监听会再绑定组播并维护自己的退避延迟，旧 bundle 遗留重启定时器到期后仍会调用旧 bundle 的启动函数重新绑定旧监听套接字，新旧两个 bundle 同时持有组播监听并互相争抢事件，旧 bundle 延迟卸载取消定时器也只能取消自己的句柄而无法阻止已接管的旧重启流程",
+            "实现：在 src/api/lan-sync-discovery.ts 新增 LanLocalSendRestartTimerSharedPhase、LanLocalSendRestartTimerSharedPlan、lanLocalSendRestartTimerSharedLifecyclePlan、lanLocalSendRestartTimerSharedLifecycle1144ForTest 与共享运行时 __syfeLanLocalSendRestartTimerSharedRuntime；把重启定时器句柄、退避延迟、代次与归属令牌提升到全局运行时，新 bundle 启动 IPv4/IPv6 互传监听时接管归属并取消旧定时器、重置退避延迟与递增代次；无在途定时器时才布置新定时器并递增共享退避延迟，已有定时器不重复布置；重启回调仅在仍为当前归属、当前句柄与当前代次时允许重新绑定，已被替换或清理的旧回调忽略；停止监听清理仅当前归属才取消定时器并重置退避延迟，旧归属停止不影响新定时器",
+            "行为：热更新后新旧 bundle 共用同一套互传监听重启定时器与退避延迟，新监听启动即让旧定时器失效；旧重启回调不会重新绑定旧套接字，旧归属停止也不会取消新定时器；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanLocalSendRestartTimerSharedLifecycle1144ForTest 与对应 Hook（8 项：复用已有共享重启定时器运行时且缺失拒绝、无共享时创建定时器槽位与退避延迟且已有拒绝重复创建、空闲时按退避延迟布置新定时器并递增退避、已有定时器不重复布置、当前归属句柄触发允许重新绑定、已被替换或清理的旧回调忽略、当前归属清理取消定时器并重置退避且旧归属清理忽略、未知阶段与无效共享拒绝全部动作），并保留既有互传监听关闭自动重启用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1143",
         title: "互传证书身份缓存共享运行时与旧生成结果门控",
         body: [
