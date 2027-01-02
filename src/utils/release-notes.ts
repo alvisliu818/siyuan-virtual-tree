@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1121",
+        title: "收发状态写盘共享运行时与旧快照写入续链门控",
+        body: [
+            "自审问题：局域网收发状态的写盘串行队列尾 Promise 是单 bundle 私有变量；插件热更新或一键局域网更新后，旧 bundle 尚未结算的周期保存、发送进度保存或来源新增/移除严格写入与新 bundle 的收发状态写入落在两条互不等待的写盘链上，双方各自冻结快照并发写同一份收发状态文件，较早的慢写盘可能在较新的写盘之后完成并把新状态覆盖回旧快照",
+            "实现：在 src/api/lan-transfer-watch.ts 新增 LanTransferPersistSharedRuntimePhase、LanTransferPersistSharedRuntimePlan、lanTransferPersistSharedRuntimeLifecyclePlan、lanTransferPersistSharedRuntimeLifecycle1121ForTest 与共享运行时 __syfeLanTransferStateWriteRuntime；把收发状态写盘链尾 Promise 提升到全局运行时，所有周期保存、发送进度保存与严格写入统一排队等待共享队尾并链接新共享队尾，轮到执行前重新确认共享运行时可用，入队时冻结的快照按共享顺序写入，成功后保持队列存活，失败记录日志并由链吸收且严格写入仍保留调用方原始拒绝",
+            "行为：热更新后新旧 bundle 共用同一条收发状态写盘链，来源新增/移除、发送进度与周期保存按共享入队顺序依次写盘，不再因跨 bundle 两条写盘链并发落盘而让旧快照覆盖新状态；普通保存失败仅告警不向调用方抛错，来源操作严格写入失败仍向上抛错供回滚，两类失败均保持共享写盘队列存活；无效共享运行时与未知阶段全部拒绝；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanTransferPersistSharedRuntimeLifecycle1121ForTest 与对应 Hook（8 项：复用已有共享写盘队列、无共享时新建共享队尾、入队等待共享队尾并链接新队尾且无效共享拒绝、轮到执行且共享有效才允许写入冻结快照、写盘成功保持共享队列存活、严格写入失败保留调用方原始拒绝并记录日志吸收错误保持队列存活、普通保存失败仅记录日志保持共享队列存活且无效共享拒绝结算、未知阶段一律拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1120",
         title: "待处理清单写队列共享运行时与旧写入续链门控",
         body: [
