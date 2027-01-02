@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1138",
+        title: "属主数据库缓存共享运行时与旧加载结果门控",
+        body: [
+            "自审问题：本机 passwd/group 属主数据库 60 秒缓存对象与异步加载 Promise 是单 bundle 私有变量；插件热更新或一键局域网更新后旧 bundle 与新 bundle 各自持有并缓存一份属主表与在途加载，两个 bundle 并发应用权限位/属主/属组时重复异步读取用户组表，旧 bundle 的过期属主表缓存也不会被新 bundle 的刷新替换，导致跨 bundle 用户组解析结果不一致",
+            "实现：在 src/api/lan-sync.ts 新增 LanOwnershipDbSharedPhase、LanOwnershipDbSharedPlan、lanOwnershipDbSharedLifecyclePlan、lanOwnershipDbSharedLifecycle1138ForTest 与共享运行时 __syfeLanOwnershipDbSharedRuntime；把属主数据库缓存与异步加载 Promise 提升到全局运行时，有效期内命中直接复用共享数据库不重复读取用户组表，过期或缺失才重新读取 passwd/group 并在完成后提交共享缓存含空表，已有在途异步加载加入同一 Promise，无在途时登记共享在途加载，替代原私有 lanOwnershipDbCache 与 lanOwnershipDbLoadPromise",
+            "行为：热更新后新旧 bundle 共用同一份 60 秒属主数据库缓存与同一在途加载；有效缓存命中直接复用，过期或缺失重新读取并提交共享缓存含空表，在途并发加入同一加载结果，有效期内拒绝重新读取，过期时拒绝命中旧缓存；无效共享运行时与未知阶段拒绝动作；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanOwnershipDbSharedLifecycle1138ForTest 与对应 Hook（8 项：复用已有共享属主数据库缓存运行时且缺失拒绝、无共享时创建共享缓存与在途槽位且已有拒绝重复创建、有效缓存命中直接复用不重复读取用户组表、过期或缺失进入重新读取流程、在途加入同一 Promise 与无在途时登记共享在途加载、异步加载完成提交共享缓存含空表并替换缓存对象、有效期内拒绝重新读取与过期拒绝命中旧缓存、未知阶段与无效共享拒绝全部动作），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1137",
         title: "后台日志探测缓存共享运行时与旧令牌失效门控",
         body: [

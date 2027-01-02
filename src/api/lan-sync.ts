@@ -691,14 +691,89 @@ export function parseLanOwnershipDbText(kind: "user" | "group", content: string)
     return {byName, byId};
 }
 
-let lanOwnershipDbCache: {at: number; db: LanOwnershipDb} | null = null;
+/**
+ * 0.6.1138：属主数据库缓存与异步加载共享运行时生命周期计划。
+ * 本机 passwd/group 属主数据库 60 秒缓存与异步加载中的 Promise 提升到全局运行时；热更新后新旧 bundle 共用同一份属主数据库缓存与同一在途加载，有效期内直接复用共享数据库不重复读取用户组表，过期或缺失才重新读取并在完成后提交共享缓存（含空表），已有在途加载加入同一 Promise，无在途时登记共享在途加载，避免跨 bundle 各自缓存旧属主表或重复异步读取 passwd/group。
+ */
+export type LanOwnershipDbSharedPhase = "init-existing" | "init-new" | "cache-hit" | "cache-miss" | "inflight-join" | "inflight-begin" | "commit";
+export interface LanOwnershipDbSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    useSharedCache: boolean;
+    loadDb: boolean;
+    joinInFlight: boolean;
+    beginLoad: boolean;
+    commitCache: boolean;
+}
+export function lanOwnershipDbSharedLifecyclePlan(sharedValid: boolean, cacheValid: boolean, phase: LanOwnershipDbSharedPhase): LanOwnershipDbSharedPlan {
+    const off: LanOwnershipDbSharedPlan = {proceed: false, reuseShared: false, createShared: false, useSharedCache: false, loadDb: false, joinInFlight: false, beginLoad: false, commitCache: false};
+    const known: LanOwnershipDbSharedPhase[] = ["init-existing", "init-new", "cache-hit", "cache-miss", "inflight-join", "inflight-begin", "commit"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "cache-hit") return cacheValid === true ? {...off, proceed: true, useSharedCache: true} : off;
+    if (phase === "cache-miss") return cacheValid === false ? {...off, proceed: true, loadDb: true} : off;
+    if (phase === "inflight-join") return {...off, proceed: true, joinInFlight: true};
+    if (phase === "inflight-begin") return {...off, proceed: true, beginLoad: true};
+    return {...off, proceed: true, commitCache: true};
+}
+export function lanOwnershipDbSharedLifecycle1138ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanOwnershipDbSharedLifecyclePlan;
+    const initOld = p(true, true, "init-existing");
+    const initOldMissing = p(false, true, "init-existing");
+    const initNew = p(false, false, "init-new");
+    const initNewExisting = p(true, false, "init-new");
+    const hit = p(true, true, "cache-hit");
+    const hitInvalid = p(true, false, "cache-hit");
+    const miss = p(true, false, "cache-miss");
+    const missValid = p(true, true, "cache-miss");
+    const join = p(true, false, "inflight-join");
+    const begin = p(true, false, "inflight-begin");
+    const commit = p(true, false, "commit");
+    const unknown = p(true, true, "unknown" as LanOwnershipDbSharedPhase);
+    const off = (x: LanOwnershipDbSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.useSharedCache === false && x.loadDb === false && x.joinInFlight === false && x.beginLoad === false && x.commitCache === false;
+    const checks = [
+        {name: "初始化发现已有有效共享属主数据库缓存运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享属主数据库缓存运行时创建共享缓存与在途槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "有效缓存命中直接复用共享属主数据库，不重复读取用户组表", pass: hit.proceed === true && hit.useSharedCache === true && hit.loadDb === false && off(hitInvalid)},
+        {name: "属主数据库缓存过期或缺失时进入重新读取用户组表流程", pass: miss.proceed === true && miss.loadDb === true && miss.useSharedCache === false && off(missValid)},
+        {name: "已有在途属主数据库加载允许加入同一共享 Promise，无在途时登记共享在途加载", pass: join.proceed === true && join.joinInFlight === true && join.beginLoad === false && begin.proceed === true && begin.beginLoad === true && begin.joinInFlight === false},
+        {name: "属主数据库异步加载完成提交共享缓存包含空表并替换缓存对象", pass: commit.proceed === true && commit.commitCache === true && commit.loadDb === false && commit.joinInFlight === false},
+        {name: "有效期内拒绝重新读取用户组表，已过期或缺失时拒绝命中旧缓存", pass: off(missValid) && off(hitInvalid) && hit.useSharedCache === true && miss.loadDb === true},
+        {name: "未知属主数据库共享阶段与无效共享拒绝全部动作", pass: off(unknown) && off(p(false, false, "cache-hit")) && off(p(false, true, "cache-miss")) && off(p(false, false, "commit"))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanOwnershipDbSharedRuntimeState {
+    cache: {at: number; db: LanOwnershipDb} | null;
+    inFlight: Promise<LanOwnershipDb> | null;
+}
+const lanOwnershipDbSharedFallback: LanOwnershipDbSharedRuntimeState = {cache: null, inFlight: null};
+export function lanOwnershipDbSharedRuntime(): LanOwnershipDbSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanOwnershipDbSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "cache" in existing && "inFlight" in existing);
+        const init = lanOwnershipDbSharedLifecyclePlan(valid, true, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanOwnershipDbSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanOwnershipDbSharedRuntimeState = {cache: null, inFlight: null};
+            g.__syfeLanOwnershipDbSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanOwnershipDbSharedFallback;
+}
 const LAN_OWNERSHIP_DB_TTL_MS = 60000;
 
 /** 读取本机 passwd/group（仅 POSIX 桌面且可用时，60 秒缓存；读取失败返回空表，不影响数字 uid/gid）。 */
 function lanSyncOwnershipDb(): LanOwnershipDb {
-    if (lanOwnershipDbCache && Date.now() - lanOwnershipDbCache.at < LAN_OWNERSHIP_DB_TTL_MS) {
-        return lanOwnershipDbCache.db;
-    }
+    const rt = lanOwnershipDbSharedRuntime();
+    const cacheValid = !!(rt.cache && Date.now() - rt.cache.at < LAN_OWNERSHIP_DB_TTL_MS);
+    const hit = lanOwnershipDbSharedLifecyclePlan(true, cacheValid, "cache-hit");
+    if (hit.proceed && hit.useSharedCache && rt.cache) return rt.cache.db;
     const db = emptyLanOwnershipDb();
     try {
         if (!syncHostIsWindows() && lanSyncOwnershipSupported()) {
@@ -711,7 +786,8 @@ function lanSyncOwnershipDb(): LanOwnershipDb {
             db.groupNames = groups.byId;
         }
     } catch { /* 无权限/非标准系统：仅使用数字 uid/gid */ }
-    lanOwnershipDbCache = {at: Date.now(), db};
+    const commit = lanOwnershipDbSharedLifecyclePlan(true, cacheValid, "commit");
+    if (commit.proceed && commit.commitCache) rt.cache = {at: Date.now(), db};
     return db;
 }
 
@@ -779,12 +855,17 @@ export function lanSyncApplyOwnershipSync(
 }
 
 // ===== 0.6.695：权限位/属主/属组/POSIX 扩展属性应用异步化（参考 Syncthing setPlatformData / copyOwnershipFromParent / BasicFilesystem.SetXattr） =====
-let lanOwnershipDbLoadPromise: Promise<LanOwnershipDb> | null = null;
-
 /** 异步读取本机 passwd/group（60 秒缓存，与同步版共享缓存；优先 fs.promises，缺失时回退 readFileSync）。 */
 async function lanSyncOwnershipDbAsync(): Promise<LanOwnershipDb> {
-    if (lanOwnershipDbCache && Date.now() - lanOwnershipDbCache.at < LAN_OWNERSHIP_DB_TTL_MS) return lanOwnershipDbCache.db;
-    if (lanOwnershipDbLoadPromise) return lanOwnershipDbLoadPromise;
+    const rt = lanOwnershipDbSharedRuntime();
+    const cacheValid = !!(rt.cache && Date.now() - rt.cache.at < LAN_OWNERSHIP_DB_TTL_MS);
+    const hit = lanOwnershipDbSharedLifecyclePlan(true, cacheValid, "cache-hit");
+    if (hit.proceed && hit.useSharedCache && rt.cache) return rt.cache.db;
+    const miss = lanOwnershipDbSharedLifecyclePlan(true, cacheValid, "cache-miss");
+    if (!miss.proceed || !miss.loadDb) return rt.cache?.db || emptyLanOwnershipDb();
+    const join = lanOwnershipDbSharedLifecyclePlan(true, false, "inflight-join");
+    if (join.proceed && join.joinInFlight && rt.inFlight) return await rt.inFlight;
+    const begin = lanOwnershipDbSharedLifecyclePlan(true, false, "inflight-begin");
     const load = (async (): Promise<LanOwnershipDb> => {
         const db = emptyLanOwnershipDb();
         try {
@@ -811,14 +892,15 @@ async function lanSyncOwnershipDbAsync(): Promise<LanOwnershipDb> {
                 db.groupNames = groups.byId;
             }
         } catch { /* 无权限/非标准系统：仅使用数字 uid/gid */ }
-        lanOwnershipDbCache = {at: Date.now(), db};
+        const commit = lanOwnershipDbSharedLifecyclePlan(true, false, "commit");
+        if (commit.proceed && commit.commitCache) rt.cache = {at: Date.now(), db};
         return db;
     })();
-    lanOwnershipDbLoadPromise = load;
+    if (begin.proceed && begin.beginLoad) rt.inFlight = load;
     try {
         return await load;
     } finally {
-        if (lanOwnershipDbLoadPromise === load) lanOwnershipDbLoadPromise = null;
+        if (rt.inFlight === load) rt.inFlight = null;
     }
 }
 
@@ -1054,12 +1136,13 @@ export function lanSyncCrossOwnership0634ForTest(): Record<string, boolean> {
         };
         const syncOwn = {uid: 1000, gid: 2000};
         // 直接走文件级 helper 的优先级：SyncOwnership 存在时按同步属主落盘，不再复制父目录属主
-        const prevDbCache = lanOwnershipDbCache;
-        lanOwnershipDbCache = {at: Date.now(), db};
+        const ownRt = lanOwnershipDbSharedRuntime();
+        const prevDbCache = ownRt.cache;
+        ownRt.cache = {at: Date.now(), db};
         try {
             lanSyncApplyFileOwnershipSync(fakeFs, {dirname: (p: string) => p.slice(0, p.lastIndexOf("/")) || "/"}, "/root/a/f.txt", true, syncOwn, true);
         } finally {
-            lanOwnershipDbCache = prevDbCache;
+            ownRt.cache = prevDbCache;
         }
         return calls.length === 1 && calls[0][1] === 1000 && calls[0][2] === 2000;
     });
