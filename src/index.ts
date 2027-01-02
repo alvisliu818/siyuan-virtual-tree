@@ -785,7 +785,7 @@ import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-l
 import {markDaemonUiCommandsLayoutReady, startDaemonUiCommandWatcher} from "./utils/daemon-ui-commands";
 import {checkAllDocLinkFiles, installDocLinkAttrHint} from "./components/doc-link-attr-hint";
 import {openDocLinkPanel} from "./components/doc-link-panel";
-import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanAgentAutoSwitchLifecycle1045ForTest, lanAgentRequestReplyLifecycle1048ForTest, lanAgentConfigSaveLifecycle1066ForTest, lanAgentConnCloseLifecycle1099ForTest, lanAgentProgressQueryLifecycle1106ForTest, lanAgentServerSharedLifecycle1145ForTest, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig, refreshLanSyncAgentRegistration, normalizeLanSyncReconnectIntervalSec, decodeLanSyncWsHeader, WsServerConn as LanAgentWsServerConn, LAN_WS_MAX_INBOUND_FRAME_BYTES} from "./api/lan-sync-agent";
+import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanAgentAutoSwitchLifecycle1045ForTest, lanAgentRequestReplyLifecycle1048ForTest, lanAgentConfigSaveLifecycle1066ForTest, lanAgentConnCloseLifecycle1099ForTest, lanAgentProgressQueryLifecycle1106ForTest, lanAgentServerSharedLifecycle1145ForTest, lanAgentClientShared1152ForTest, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig, refreshLanSyncAgentRegistration, normalizeLanSyncReconnectIntervalSec, decodeLanSyncWsHeader, WsServerConn as LanAgentWsServerConn, LAN_WS_MAX_INBOUND_FRAME_BYTES} from "./api/lan-sync-agent";
 import {WsConn as LanRevisionWsConn, LAN_REVISION_WS_MAX_MESSAGE_BYTES, lanRevisionSocketsLifecycle1111ForTest} from "./api/lan-sync-revision";
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync, getOdSyncState} from "./api/onedrive-sync";
 import {flushOdVersions, listOdVersions, removeOdVersion} from "./api/od-versions";
@@ -17012,6 +17012,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1151 自动连接运行代次、启动/探测在途标志与所有权令牌共享运行时及旧任务门控。 */
     async lanAutoConnectLifecycleShared1151ForTestHook(): Promise<any> {
         const h = lanAutoConnectLifecycleShared1151ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1152 设备隧道客户端状态、候选地址与自动切网忙碌/代次/中止控制器共享运行时及旧任务门控。 */
+    async lanAgentClientShared1152ForTestHook(): Promise<any> {
+        const h = lanAgentClientShared1152ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

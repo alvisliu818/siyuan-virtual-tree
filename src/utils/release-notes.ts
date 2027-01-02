@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1152",
+        title: "设备隧道客户端状态与自动切网共享运行时",
+        body: [
+            "自审问题：设备隧道客户端的状态、最后错误、候选地址列表与当前索引/尝试次数，以及自动切网的忙碌标志、切网代次与中止控制器都是单 bundle 私有变量；插件热更新或一键局域网更新后新 bundle 看到的是 off 状态与空候选表，旧 bundle 遗留的自动切网异步扫描仍可能继续并清理或覆盖新 bundle 的忙碌标志与状态，旧代扫描结果也可能被误判为当前代而切网重连",
+            "实现：在 src/api/lan-sync-agent.ts 新增 LanAgentClientSharedPhase、LanAgentClientSharedPlan、lanAgentClientSharedPlan、lanAgentClientShared1152ForTest 与共享运行时 __syfeLanAgentClientSharedRuntime；把隧道状态、错误、候选地址列表/索引/尝试次数、自动切网忙碌标志、切网代次与中止控制器提升到全局运行时；共享切网忙碌时新任务跳过不重复扫描，无任务时登记共享忙碌标志、递增共享代次并记录中止控制器，当前切网收尾才清理共享标志与控制器，旧任务收尾忽略；停止隧道递增共享代次、重置共享状态并中止共享控制器",
+            "行为：热更新后新旧 bundle 共用同一份隧道客户端状态、候选地址与自动切网生命周期状态，旧代自动切网结果不再生效或清理新任务，新 bundle 可感知在途切网并中止旧控制器；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanAgentClientShared1152ForTest 与对应 Hook（8 项：复用已有共享设备隧道客户端运行时且缺失拒绝、无共享时创建客户端状态/候选地址/切网代次/中止控制器槽位且已有拒绝重复创建、共享切网忙碌时新任务跳过、无切网任务时登记共享忙碌标志并递增代次记录控制器、当前切网收尾清理共享标志与控制器且旧任务不清理、停止隧道递增代次重置忙碌并中止控制器、共享状态与候选地址热更新后延续且可被新 bundle 重置、未知阶段与无效共享拒绝全部动作），并保留既有 1045 自动切网代次与 1106 进度定时器用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1151",
         title: "自动连接服务端任务状态共享运行时及旧任务门控",
         body: [

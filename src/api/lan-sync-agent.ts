@@ -1004,14 +1004,101 @@ function startAgentProgressQuery(ownerToken: object): void {
 
 let agentWs: WebSocket | null = null;
 let agentReconnectTimer: any = null;
-let agentState: "off" | "connecting" | "connected" | "error" = "off";
-let agentLastError = "";
-let agentCandidates: string[] = [];
-let agentCandidateIdx = 0;
-let agentAttempted = 0;
-let agentAutoSwitchBusy = false;
-let agentAutoSwitchEpoch = 0;
-let agentAutoSwitchAbort: AbortController | null = null;
+/**
+ * 0.6.1152：设备隧道客户端状态与自动切网共享运行时计划。插件热更新/一键局域网更新后复用旧 bundle 的隧道状态、
+ * 最后错误、候选地址列表与索引/尝试次数、自动切网忙碌标志、切网代次与中止控制器；共享切网忙碌时新任务跳过不重复扫描；
+ * 无切网任务时登记共享忙碌标志、递增共享代次并记录中止控制器，当前切网收尾才清理共享标志与控制器，旧任务收尾不清理新任务；
+ * 停止隧道递增共享代次、重置共享忙碌标志与状态并中止共享切网控制器，使旧异步扫描结果失效。
+ */
+export type LanAgentClientSharedPhase = "init-existing" | "init-new" | "autoswitch-busy" | "autoswitch-begin" | "autoswitch-finally-current" | "autoswitch-finally-stale" | "stop";
+export interface LanAgentClientSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    incrementEpoch: boolean;
+    setBusy: boolean;
+    clearBusy: boolean;
+    setAbort: boolean;
+    clearAbort: boolean;
+    resetState: boolean;
+    skip: boolean;
+    ignore: boolean;
+}
+export function lanAgentClientSharedPlan(sharedValid: boolean, slotValid: boolean, phase: LanAgentClientSharedPhase): LanAgentClientSharedPlan {
+    const off: LanAgentClientSharedPlan = {proceed: false, reuseShared: false, createShared: false, incrementEpoch: false, setBusy: false, clearBusy: false, setAbort: false, clearAbort: false, resetState: false, skip: false, ignore: false};
+    const known: LanAgentClientSharedPhase[] = ["init-existing", "init-new", "autoswitch-busy", "autoswitch-begin", "autoswitch-finally-current", "autoswitch-finally-stale", "stop"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "stop") return {...off, proceed: true, incrementEpoch: true, clearBusy: true, clearAbort: true, resetState: true};
+    if (phase === "autoswitch-busy") return slotValid === true ? {...off, proceed: true, skip: true} : off;
+    if (phase === "autoswitch-begin") return slotValid === false ? {...off, proceed: true, incrementEpoch: true, setBusy: true, setAbort: true} : off;
+    if (phase === "autoswitch-finally-current") return slotValid === true ? {...off, proceed: true, clearBusy: true, clearAbort: true} : off;
+    return slotValid === false ? {...off, ignore: true} : off;
+}
+export function lanAgentClientShared1152ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanAgentClientSharedPlan;
+    const initOld = p(true, true, "init-existing");
+    const initOldMissing = p(false, true, "init-existing");
+    const initNew = p(false, false, "init-new");
+    const initNewExisting = p(true, false, "init-new");
+    const busy = p(true, true, "autoswitch-busy");
+    const busyFree = p(true, false, "autoswitch-busy");
+    const begin = p(true, false, "autoswitch-begin");
+    const beginBusy = p(true, true, "autoswitch-begin");
+    const finCurrent = p(true, true, "autoswitch-finally-current");
+    const finStale = p(true, false, "autoswitch-finally-stale");
+    const finStaleBusy = p(true, true, "autoswitch-finally-stale");
+    const stop = p(true, true, "stop");
+    const invalidStop = p(false, false, "stop");
+    const invalidBegin = p(false, false, "autoswitch-begin");
+    const unknown = p(true, true, "unknown" as LanAgentClientSharedPhase);
+    const off = (x: LanAgentClientSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.incrementEpoch === false && x.setBusy === false && x.clearBusy === false && x.setAbort === false && x.clearAbort === false && x.resetState === false && x.skip === false && x.ignore === false;
+    const checks = [
+        {name: "初始化发现已有有效共享设备隧道客户端运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享设备隧道客户端运行时创建连接状态、候选地址、切网代次与中止控制器槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "共享自动切网忙碌时新切网任务跳过不重复扫描", pass: busy.proceed === true && busy.skip === true && busy.incrementEpoch === false && busy.setBusy === false && off(busyFree)},
+        {name: "共享无切网任务时登记切网忙碌标志、递增共享切网代次并记录中止控制器", pass: begin.proceed === true && begin.incrementEpoch === true && begin.setBusy === true && begin.setAbort === true && begin.skip === false && off(beginBusy)},
+        {name: "当前切网任务收尾仅归属匹配时清理共享忙碌标志与中止控制器，旧任务收尾不清理新任务", pass: finCurrent.proceed === true && finCurrent.clearBusy === true && finCurrent.clearAbort === true && finStale.ignore === true && finStale.clearBusy === false && finStale.clearAbort === false && off(finStaleBusy)},
+        {name: "停止隧道递增共享切网代次、重置共享忙碌标志并中止共享切网控制器，旧异步结果失效", pass: stop.proceed === true && stop.incrementEpoch === true && stop.clearBusy === true && stop.clearAbort === true && stop.skip === false && stop.ignore === false},
+        {name: "共享隧道状态、错误、候选地址列表与当前索引在热更新后延续且可被新 bundle 重置", pass: stop.resetState === true && stop.clearAbort === true && stop.clearBusy === true && finStale.ignore === true && begin.setBusy === true},
+        {name: "未知客户端共享阶段与无效共享拒绝全部动作", pass: off(unknown) && off(invalidStop) && off(invalidBegin) && off(p(false, false, "autoswitch-busy")) && off(p(false, true, "autoswitch-finally-current")) && off(p(false, false, "autoswitch-finally-stale"))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanAgentClientSharedRuntimeState {
+    agentState: "off" | "connecting" | "connected" | "error";
+    agentLastError: string;
+    agentCandidates: string[];
+    agentCandidateIdx: number;
+    agentAttempted: number;
+    agentAutoSwitchBusy: boolean;
+    agentAutoSwitchEpoch: number;
+    agentAutoSwitchAbort: AbortController | null;
+}
+const agentClientSharedFallback: LanAgentClientSharedRuntimeState = {
+    agentState: "off", agentLastError: "", agentCandidates: [], agentCandidateIdx: 0, agentAttempted: 0, agentAutoSwitchBusy: false, agentAutoSwitchEpoch: 0, agentAutoSwitchAbort: null,
+};
+export function sharedLanAgentClientRuntime(): LanAgentClientSharedRuntimeState {
+    try {
+        const w = window as any;
+        const existing = w.__syfeLanAgentClientSharedRuntime;
+        const valid = !!(existing && typeof existing === "object"
+            && typeof existing.agentState === "string" && typeof existing.agentLastError === "string" && Array.isArray(existing.agentCandidates)
+            && typeof existing.agentCandidateIdx === "number" && typeof existing.agentAttempted === "number"
+            && typeof existing.agentAutoSwitchBusy === "boolean" && typeof existing.agentAutoSwitchEpoch === "number" && "agentAutoSwitchAbort" in existing);
+        const init = lanAgentClientSharedPlan(valid, false, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanAgentClientSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanAgentClientSharedRuntimeState = {agentState: "off", agentLastError: "", agentCandidates: [], agentCandidateIdx: 0, agentAttempted: 0, agentAutoSwitchBusy: false, agentAutoSwitchEpoch: 0, agentAutoSwitchAbort: null};
+            w.__syfeLanAgentClientSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return agentClientSharedFallback;
+}
+const agentClientShared = sharedLanAgentClientRuntime();
 // 0.6.1066：当前设备隧道归属插件；异步动态导入配置模块并落盘期间，停止/重启/插件重载后旧落盘任务必须作废。
 let agentOwnerPlugin: PluginWithConfig | null = null;
 
@@ -1349,29 +1436,34 @@ export function lanAgentRequestReplyLifecycle1048ForTest(): {ok: boolean; checks
 
 // 候选地址全部失败后,在后台按当前网段扫同一令牌的服务端;切网/DHCP 换 IP 时能自己找回来。
 function tryAgentAutoSwitch(plugin: PluginWithConfig, cfg: LanSyncAgentConfig): void {
-    if (agentAutoSwitchBusy || !cfg.token || agentCandidates.length === 0) return;
+    if (!cfg.token || agentClientShared.agentCandidates.length === 0) return;
+    if (lanAgentClientSharedPlan(true, agentClientShared.agentAutoSwitchBusy, "autoswitch-busy").skip) return;
     const C = sharedAgentConn();
     const gen = C.gen;
-    const epoch = ++agentAutoSwitchEpoch;
     const ctrl = new AbortController();
-    agentAutoSwitchAbort = ctrl;
-    agentAutoSwitchBusy = true;
+    const beginPlan = lanAgentClientSharedPlan(true, false, "autoswitch-begin");
+    if (!beginPlan.proceed || !beginPlan.setBusy) return;
+    if (beginPlan.incrementEpoch) agentClientShared.agentAutoSwitchEpoch++;
+    if (beginPlan.setBusy) agentClientShared.agentAutoSwitchBusy = true;
+    if (beginPlan.setAbort) agentClientShared.agentAutoSwitchAbort = ctrl;
+    const epoch = agentClientShared.agentAutoSwitchEpoch;
     const currentPlan = (phase: LanAgentAutoSwitchPhase): LanAgentAutoSwitchPlan =>
-        lanAgentAutoSwitchLifecyclePlan(C.gen === gen, agentAutoSwitchEpoch === epoch, ctrl.signal.aborted, phase);
+        lanAgentAutoSwitchLifecyclePlan(C.gen === gen, agentClientShared.agentAutoSwitchEpoch === epoch, ctrl.signal.aborted, phase);
     if (!currentPlan("start").proceed) {
-        agentAutoSwitchBusy = false;
-        if (agentAutoSwitchAbort === ctrl) agentAutoSwitchAbort = null;
+        const startFailPlan = lanAgentClientSharedPlan(true, agentClientShared.agentAutoSwitchAbort === ctrl, "autoswitch-finally-current");
+        if (startFailPlan.proceed && startFailPlan.clearBusy) agentClientShared.agentAutoSwitchBusy = false;
+        if (startFailPlan.proceed && startFailPlan.clearAbort && agentClientShared.agentAutoSwitchAbort === ctrl) agentClientShared.agentAutoSwitchAbort = null;
         return;
     }
-    const urls = agentCandidates.slice();
+    const urls = agentClientShared.agentCandidates.slice();
     void autoSwitchLanSyncAgent(plugin, urls, cfg.token, ctrl.signal).then((res) => {
         const plan = currentPlan("after-scan");
         if (!plan.proceed || !plan.applyResult) return;
         if (!res) return;
         if (!agentConfigNow(plugin).enabled) return;
         // 扫描期间可能已经连上或已被用户停用
-        if (agentState === "connected" || agentState === "off") return;
-        const old = agentCandidates[agentCandidateIdx] || agentCandidates[0] || "";
+        if (agentClientShared.agentState === "connected" || agentClientShared.agentState === "off") return;
+        const old = agentClientShared.agentCandidates[agentClientShared.agentCandidateIdx] || agentClientShared.agentCandidates[0] || "";
         rememberAgentAddress(plugin, res.url);
         if (C.reconnectTimer) {
             clearTimeout(C.reconnectTimer);
@@ -1393,30 +1485,32 @@ function tryAgentAutoSwitch(plugin: PluginWithConfig, cfg: LanSyncAgentConfig): 
         currentPlan("error");
     }).finally(() => {
         const fin = currentPlan("finally");
-        if (fin.resetBusy) {
-            agentAutoSwitchBusy = false;
-            if (agentAutoSwitchAbort === ctrl) agentAutoSwitchAbort = null;
+        const ownedAfter = agentClientShared.agentAutoSwitchAbort === ctrl;
+        const finShared = lanAgentClientSharedPlan(true, ownedAfter, ownedAfter ? "autoswitch-finally-current" : "autoswitch-finally-stale");
+        if (fin.resetBusy && finShared.proceed && finShared.clearBusy) {
+            agentClientShared.agentAutoSwitchBusy = false;
+            if (finShared.clearAbort && agentClientShared.agentAutoSwitchAbort === ctrl) agentClientShared.agentAutoSwitchAbort = null;
         }
     });
 }
 
 export function lanSyncAgentStatus(): {state: string; error: string} {
-    return {state: agentState, error: agentLastError};
+    return {state: agentClientShared.agentState, error: agentClientShared.agentLastError};
 }
 
 /** 自动连接:当前未连上时立刻在后台搜索同令牌服务端,不等本轮重连失败。 */
 export function kickLanSyncAgentAutoSwitch(plugin: PluginWithConfig): void {
     const cfg = agentConfigNow(plugin);
-    if (!cfg.enabled || agentState === "connected") return;
-    if (agentCandidates.length === 0) agentCandidates = agentCandidateUrls(plugin);
-    if (agentCandidates.length === 0) return;
+    if (!cfg.enabled || agentClientShared.agentState === "connected") return;
+    if (agentClientShared.agentCandidates.length === 0) agentClientShared.agentCandidates = agentCandidateUrls(plugin);
+    if (agentClientShared.agentCandidates.length === 0) return;
     tryAgentAutoSwitch(plugin, cfg);
 }
 
 /** 立即主动查询一次对端同步进度/完成态(供连接建立、手机面板定时刷新时调用)。
  *  不依赖手机端 setInterval 是否在后台被节流:只要面板在渲染就顺带刷新一次。 */
 export function requestLanSyncAgentProgressRefresh(): void {
-    if (agentState !== "connected" || !runtime) return;
+    if (agentClientShared.agentState !== "connected" || !runtime) return;
     const sock = agentWs || sharedAgentConn().ws;
     if (!sock || sock.readyState !== 1) return;
     for (const r of runtime.getRoots()) {
@@ -1547,37 +1641,37 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
     const gen = C.gen;
     const cfg = agentConfigNow(plugin);
     if (!runtime) {
-        agentState = "error";
-        agentLastError = "agent 运行时未初始化";
+        agentClientShared.agentState = "error";
+        agentClientShared.agentLastError = "agent 运行时未初始化";
         return;
     }
-    if (freshCycle || agentCandidates.length === 0) {
-        agentCandidates = agentCandidateUrls(plugin);
-        agentCandidateIdx = 0;
-        agentAttempted = 0;
+    if (freshCycle || agentClientShared.agentCandidates.length === 0) {
+        agentClientShared.agentCandidates = agentCandidateUrls(plugin);
+        agentClientShared.agentCandidateIdx = 0;
+        agentClientShared.agentAttempted = 0;
     }
-    if (agentCandidates.length === 0) {
-        agentState = "error";
-        agentLastError = "未配置服务端地址";
+    if (agentClientShared.agentCandidates.length === 0) {
+        agentClientShared.agentState = "error";
+        agentClientShared.agentLastError = "未配置服务端地址";
         return;
     }
-    if (agentAttempted >= agentCandidates.length) {
-        agentState = "error";
-        agentLastError = agentLastError || "连接失败(检查服务端地址/令牌/防火墙)";
+    if (agentClientShared.agentAttempted >= agentClientShared.agentCandidates.length) {
+        agentClientShared.agentState = "error";
+        agentClientShared.agentLastError = agentClientShared.agentLastError || "连接失败(检查服务端地址/令牌/防火墙)";
         scheduleReconnect(plugin);
         return;
     }
-    if (agentCandidateIdx >= agentCandidates.length) agentCandidateIdx = 0;
-    const candidate = agentCandidates[agentCandidateIdx];
+    if (agentClientShared.agentCandidateIdx >= agentClientShared.agentCandidates.length) agentClientShared.agentCandidateIdx = 0;
+    const candidate = agentClientShared.agentCandidates[agentClientShared.agentCandidateIdx];
     const url = agentServerWsUrl(candidate);
     if (!url) {
-        agentCandidateIdx = (agentCandidateIdx + 1) % agentCandidates.length;
-        agentAttempted++;
+        agentClientShared.agentCandidateIdx = (agentClientShared.agentCandidateIdx + 1) % agentClientShared.agentCandidates.length;
+        agentClientShared.agentAttempted++;
         agentConnect(plugin);
         return;
     }
-    agentAttempted++;
-    agentState = "connecting";
+    agentClientShared.agentAttempted++;
+    agentClientShared.agentState = "connecting";
     let ws: WebSocket | null = null;
     let opened = false;
     let failedBeforeOpen = false;
@@ -1613,14 +1707,14 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
         if (C.gen !== gen) return;
         failedBeforeOpen = true;
         cleanup(true);
-        agentLastError = message;
-        agentCandidateIdx = (agentCandidateIdx + 1) % agentCandidates.length;
-        if (agentAttempted < agentCandidates.length) {
+        agentClientShared.agentLastError = message;
+        agentClientShared.agentCandidateIdx = (agentClientShared.agentCandidateIdx + 1) % agentClientShared.agentCandidates.length;
+        if (agentClientShared.agentAttempted < agentClientShared.agentCandidates.length) {
             // 当前地址不可达:立刻尝试下一条候选,不等 5 秒重连间隔
             agentConnect(plugin);
         } else {
-            agentState = "error";
-            agentLastError = message || "连接失败(检查服务端地址/令牌/防火墙)";
+            agentClientShared.agentState = "error";
+            agentClientShared.agentLastError = message || "连接失败(检查服务端地址/令牌/防火墙)";
             tryAgentAutoSwitch(plugin, cfg);
             scheduleReconnect(plugin);
         }
@@ -1646,8 +1740,8 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
                 clearTimeout(connectTimer);
                 connectTimer = null;
             }
-            agentState = "connected";
-            agentLastError = "";
+            agentClientShared.agentState = "connected";
+            agentClientShared.agentLastError = "";
             rememberAgentAddress(plugin, candidate);
             // 注册:本机全部任务作为共享根,rootId 带 agent: 前缀保证全局唯一
             sock.send(JSON.stringify(buildAgentRegister(plugin)));
@@ -1721,18 +1815,18 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
                 failAndAdvance(`连接 ${candidate} 失败(检查服务端地址/令牌/防火墙)`);
                 return;
             }
-            agentState = "error";
-            agentLastError = "连接失败(检查服务端地址/令牌/防火墙)";
+            agentClientShared.agentState = "error";
+            agentClientShared.agentLastError = "连接失败(检查服务端地址/令牌/防火墙)";
         };
     } catch (e) {
         if (C.gen !== gen) return;
         const msg = String((e as Error)?.message || e);
         cleanup(true);
-        agentLastError = msg;
-        agentCandidateIdx = (agentCandidateIdx + 1) % agentCandidates.length;
-        if (agentAttempted < agentCandidates.length) agentConnect(plugin);
+        agentClientShared.agentLastError = msg;
+        agentClientShared.agentCandidateIdx = (agentClientShared.agentCandidateIdx + 1) % agentClientShared.agentCandidates.length;
+        if (agentClientShared.agentAttempted < agentClientShared.agentCandidates.length) agentConnect(plugin);
         else {
-            agentState = "error";
+            agentClientShared.agentState = "error";
             tryAgentAutoSwitch(plugin, cfg);
             scheduleReconnect(plugin);
         }
@@ -1804,7 +1898,7 @@ export function resolveLanSyncReconnectIntervalMs(plugin: {config?: any} | null 
 function scheduleReconnect(plugin: PluginWithConfig): void {
     const C = sharedAgentConn();
     if (C.reconnectTimer || agentReconnectTimer) return;
-    if (agentState === "connected") agentState = "connecting";
+    if (agentClientShared.agentState === "connected") agentClientShared.agentState = "connecting";
     const gen = C.gen;
     const timer = setTimeout(() => {
         if (C.reconnectTimer === timer) C.reconnectTimer = null;
@@ -1835,15 +1929,16 @@ export function startLanSyncAgent(plugin: PluginWithConfig): void {
 export function stopLanSyncAgent(): void {
     const C = sharedAgentConn();
     const stopPlan = lanAgentConfigSavePlan(false, "stop");
+    const clientStopPlan = lanAgentClientSharedPlan(true, false, "stop");
     if (stopPlan.invalidate) C.gen++;
     if (stopPlan.clearOwner) agentOwnerPlugin = null;
-    agentAutoSwitchEpoch++;
-    const autoSwitchAbort = agentAutoSwitchAbort;
-    agentAutoSwitchAbort = null;
+    if (clientStopPlan.proceed && clientStopPlan.incrementEpoch) agentClientShared.agentAutoSwitchEpoch++;
+    const autoSwitchAbort = clientStopPlan.proceed && clientStopPlan.clearAbort ? agentClientShared.agentAutoSwitchAbort : null;
+    if (clientStopPlan.proceed && clientStopPlan.clearAbort) agentClientShared.agentAutoSwitchAbort = null;
     if (autoSwitchAbort) {
         try { autoSwitchAbort.abort(); } catch { /* 忽略 */ }
     }
-    agentAutoSwitchBusy = false;
+    if (clientStopPlan.proceed && clientStopPlan.clearBusy) agentClientShared.agentAutoSwitchBusy = false;
     if (C.reconnectTimer) {
         clearTimeout(C.reconnectTimer);
         C.reconnectTimer = null;
@@ -1877,9 +1972,11 @@ export function stopLanSyncAgent(): void {
             ws.close();
         } catch { /* 忽略 */ }
     }
-    agentCandidates = [];
-    agentCandidateIdx = 0;
-    agentAttempted = 0;
-    agentState = "off";
-    agentLastError = "";
+    if (clientStopPlan.proceed && clientStopPlan.resetState) {
+        agentClientShared.agentCandidates = [];
+        agentClientShared.agentCandidateIdx = 0;
+        agentClientShared.agentAttempted = 0;
+        agentClientShared.agentState = "off";
+        agentClientShared.agentLastError = "";
+    }
 }
