@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1119",
+        title: "健康刷新共享运行时与旧代结果门控",
+        body: [
+            "自审问题：文件夹健康状态的缓存、25 秒节流时间、在途刷新 Promise 与刷新代次都是单 bundle 私有变量；插件热更新或一键局域网更新后，旧 bundle 尚未完成的文件夹检查与新 bundle 的刷新各开一条在途任务，旧检查完成后仍会把过期结果写入本地存储并派发事件，新 bundle 的清理也递增不了旧 bundle 的代次，无法作废旧代发布",
+            "实现：在 src/api/lan-sync-health.ts 新增 LanHealthSharedRuntimePhase、LanHealthSharedRuntimePlan、lanHealthSharedRuntimeLifecyclePlan、lanHealthSharedRuntimeLifecycle1119ForTest 与共享运行时 __syfeLanHealthSharedRuntime；把健康缓存、节流时间、在途刷新 Promise 与刷新代次提升到全局运行时，非强制刷新复用共享节流判断并加入共享在途 Promise，强制刷新递增共享代次作废旧代，每项检查返回后按共享代次决定继续或放弃，仅当前代允许发布健康状态与更新共享节流时间，收尾仅当前共享在途持有者清空引用",
+            "行为：热更新后新旧 bundle 共用同一健康缓存、同一节流时间、同一在途刷新与同一刷新代次；旧代检查返回后不再继续剩余任务、不能发布过期健康结果或覆盖共享节流时间，其收尾也不会清空新代在途引用；清理递增共享代次、分离共享在途引用并重置共享缓存与节流时间；无效共享运行时与未知阶段全部拒绝；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanHealthSharedRuntimeLifecycle1119ForTest 与对应 Hook（8 项：复用已有共享健康运行时、无共享时新建共享状态、空闲开启新代登记共享在途且无效共享拒绝、已有共享在途非强制刷新加入、强制刷新开启新共享代次并作废旧代、仅共享当前代允许继续循环、仅共享当前代允许发布并更新节流时间、收尾仅共享当前代清空引用且清理递增代次分离并重置及无效共享与未知阶段拒绝），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1118",
         title: "忽略删除标记写队列共享运行时与旧写入续链门控",
         body: [
