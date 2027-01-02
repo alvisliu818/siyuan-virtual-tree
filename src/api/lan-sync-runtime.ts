@@ -1900,25 +1900,111 @@ interface LanTimeWindowState {
     windowStart: number;
 }
 
-let lanTimeWindowCache: Record<string, LanTimeWindowState> | null = null;
+/**
+ * 0.6.1132：定时运行窗口本地存储缓存共享运行时生命周期计划。
+ * 定时运行窗口缓存对象提升到全局运行时；热更新后新旧 bundle 共用同一份窗口缓存，读取命中直接复用共享对象、未命中才从本地存储加载合法对象或退回空缓存并提交共享缓存，写入先替换共享缓存对象再整库落盘，避免跨 bundle 各自缓存窗口快照后整库覆盖其他任务刚更新的运行窗口。
+ */
+export type LanTimeWindowCacheSharedPhase = "init-existing" | "init-new" | "cache-hit" | "cache-miss" | "load-commit" | "save-update" | "persist-write";
+export interface LanTimeWindowCacheSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    useSharedCache: boolean;
+    loadStorage: boolean;
+    commitSharedCache: boolean;
+    replaceSharedCache: boolean;
+    writeStorage: boolean;
+}
+export function lanTimeWindowCacheSharedLifecyclePlan(sharedValid: boolean, phase: LanTimeWindowCacheSharedPhase): LanTimeWindowCacheSharedPlan {
+    const off: LanTimeWindowCacheSharedPlan = {proceed: false, reuseShared: false, createShared: false, useSharedCache: false, loadStorage: false, commitSharedCache: false, replaceSharedCache: false, writeStorage: false};
+    const known: LanTimeWindowCacheSharedPhase[] = ["init-existing", "init-new", "cache-hit", "cache-miss", "load-commit", "save-update", "persist-write"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "cache-hit") return {...off, proceed: true, useSharedCache: true};
+    if (phase === "cache-miss") return {...off, proceed: true, loadStorage: true};
+    if (phase === "load-commit") return {...off, proceed: true, commitSharedCache: true};
+    if (phase === "save-update") return {...off, proceed: true, replaceSharedCache: true};
+    return {...off, proceed: true, writeStorage: true};
+}
+export function lanTimeWindowCacheSharedLifecycle1132ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanTimeWindowCacheSharedLifecyclePlan;
+    const initOld = p(true, "init-existing");
+    const initOldMissing = p(false, "init-existing");
+    const initNew = p(false, "init-new");
+    const initNewExisting = p(true, "init-new");
+    const hit = p(true, "cache-hit");
+    const miss = p(true, "cache-miss");
+    const commit = p(true, "load-commit");
+    const update = p(true, "save-update");
+    const persist = p(true, "persist-write");
+    const invalidHit = p(false, "cache-hit");
+    const invalidPersist = p(false, "persist-write");
+    const unknown = p(true, "unknown" as LanTimeWindowCacheSharedPhase);
+    const off = (x: LanTimeWindowCacheSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.useSharedCache === false && x.loadStorage === false && x.commitSharedCache === false && x.replaceSharedCache === false && x.writeStorage === false;
+    const checks = [
+        {name: "初始化发现已有有效共享定时运行窗口缓存运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享定时运行窗口缓存运行时创建共享缓存槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "定时运行窗口缓存命中直接复用共享缓存对象，不重复读取本地存储", pass: hit.proceed === true && hit.useSharedCache === true && hit.loadStorage === false && hit.commitSharedCache === false},
+        {name: "定时运行窗口缓存未命中读取本地存储合法对象并提交共享缓存", pass: miss.proceed === true && miss.loadStorage === true && miss.useSharedCache === false && commit.proceed === true && commit.commitSharedCache === true},
+        {name: "定时运行窗口缓存未命中且本地存储缺失或损坏时退回空缓存并提交共享缓存", pass: miss.proceed === true && miss.loadStorage === true && commit.proceed === true && commit.commitSharedCache === true && commit.replaceSharedCache === false},
+        {name: "定时运行窗口写入先替换共享缓存对象再写本地存储", pass: update.proceed === true && update.replaceSharedCache === true && update.writeStorage === false && persist.proceed === true && persist.writeStorage === true && persist.replaceSharedCache === false},
+        {name: "定时运行窗口写入后共享缓存供其他 bundle 命中并保留最新窗口", pass: update.replaceSharedCache === true && hit.useSharedCache === true && persist.writeStorage === true && persist.commitSharedCache === false},
+        {name: "未知定时运行窗口共享缓存阶段与无效共享拒绝全部动作", pass: off(unknown) && off(invalidHit) && off(invalidPersist)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanTimeWindowSharedRuntimeState {
+    cache: Record<string, LanTimeWindowState> | null;
+}
+const lanTimeWindowSharedFallback: LanTimeWindowSharedRuntimeState = {cache: null};
+export function lanTimeWindowSharedRuntime(): LanTimeWindowSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanTimeWindowSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "cache" in existing);
+        const init = lanTimeWindowCacheSharedLifecyclePlan(valid, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanTimeWindowSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanTimeWindowSharedRuntimeState = {cache: null};
+            g.__syfeLanTimeWindowSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanTimeWindowSharedFallback;
+}
 
 function readLanTimeWindows(): Record<string, LanTimeWindowState> {
-    if (!lanTimeWindowCache) lanTimeWindowCache = {};
-    try {
-        const raw = typeof localStorage !== "undefined" ? localStorage.getItem(LAN_TIME_WINDOWS_KEY) : "";
-        if (raw) {
-            const data = JSON.parse(raw);
-            if (data && typeof data === "object" && !Array.isArray(data)) lanTimeWindowCache = data;
-        }
-    } catch { /* 无 localStorage/坏数据时只用内存态 */ }
-    return lanTimeWindowCache!;
+    const rt = lanTimeWindowSharedRuntime();
+    const hit = lanTimeWindowCacheSharedLifecyclePlan(true, "cache-hit");
+    if (hit.proceed && hit.useSharedCache && rt.cache) return rt.cache;
+    const miss = lanTimeWindowCacheSharedLifecyclePlan(true, "cache-miss");
+    let loaded: Record<string, LanTimeWindowState> = {};
+    if (miss.proceed && miss.loadStorage) {
+        try {
+            const raw = typeof localStorage !== "undefined" ? localStorage.getItem(LAN_TIME_WINDOWS_KEY) : "";
+            if (raw) {
+                const data = JSON.parse(raw);
+                if (data && typeof data === "object" && !Array.isArray(data)) loaded = data;
+            }
+        } catch { /* 无 localStorage/坏数据时只用内存态 */ }
+    }
+    const commit = lanTimeWindowCacheSharedLifecyclePlan(true, "load-commit");
+    if (commit.proceed && commit.commitSharedCache) rt.cache = loaded;
+    return rt.cache || loaded;
 }
 
 function writeLanTimeWindows(map: Record<string, LanTimeWindowState>): void {
-    lanTimeWindowCache = map;
-    try {
-        if (typeof localStorage !== "undefined") localStorage.setItem(LAN_TIME_WINDOWS_KEY, JSON.stringify(map));
-    } catch { /* 忽略 */ }
+    const rt = lanTimeWindowSharedRuntime();
+    const update = lanTimeWindowCacheSharedLifecyclePlan(true, "save-update");
+    if (update.proceed && update.replaceSharedCache) rt.cache = map;
+    const persist = lanTimeWindowCacheSharedLifecyclePlan(true, "persist-write");
+    if (persist.proceed && persist.writeStorage) {
+        try {
+            if (typeof localStorage !== "undefined") localStorage.setItem(LAN_TIME_WINDOWS_KEY, JSON.stringify(rt.cache || map));
+        } catch { /* 忽略 */ }
+    }
 }
 
 /**

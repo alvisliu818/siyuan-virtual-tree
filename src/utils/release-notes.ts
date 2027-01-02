@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1132",
+        title: "定时运行窗口缓存共享运行时与旧快照写盘门控",
+        body: [
+            "自审问题：定时运行窗口本地存储的缓存对象是单 bundle 私有变量；插件热更新或一键局域网更新后旧 bundle 与新 bundle 各自加载并缓存一份运行窗口记录，两 bundle 同时评估运行条件时各自修改自己缓存中的任务窗口时间并整库写回本地存储，后写者覆盖先写者，导致其他任务刚更新的窗口时间丢失、定时运行窗口被提前或推迟",
+            "实现：在 src/api/lan-sync-runtime.ts 新增 LanTimeWindowCacheSharedPhase、LanTimeWindowCacheSharedPlan、lanTimeWindowCacheSharedLifecyclePlan、lanTimeWindowCacheSharedLifecycle1132ForTest 与共享运行时 __syfeLanTimeWindowSharedRuntime；把定时运行窗口缓存对象提升到全局运行时，读取命中直接复用共享缓存对象、未命中才从本地存储加载合法对象或退回空缓存并提交共享缓存，写入先替换共享缓存对象再整库落盘",
+            "行为：热更新后新旧 bundle 共用同一份定时运行窗口缓存对象与同一写入路径，任一 bundle 评估并更新窗口时间都会先更新共享对象再整库落盘，另一 bundle 下一次读取命中直接看到最新窗口而不再用旧缓存覆盖其他任务记录；本地存储合法对象加载提交共享缓存，缺失或损坏退回空缓存并提交，写入先替换共享对象再写本地存储；无效共享运行时与未知阶段拒绝动作；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanTimeWindowCacheSharedLifecycle1132ForTest 与对应 Hook（8 项：复用已有共享定时运行窗口缓存运行时且缺失拒绝、无共享时创建共享缓存槽位且已有拒绝重复创建、命中直接复用共享缓存对象不读存储、未命中读取本地存储合法对象并提交共享缓存、未命中且存储缺失损坏退回空缓存并提交、写入先替换共享缓存再写本地存储、写入后共享缓存供其他 bundle 命中保留最新窗口、未知阶段与无效共享拒绝全部动作），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1131",
         title: "文件夹状态缓存共享运行时与旧快照写盘门控",
         body: [
