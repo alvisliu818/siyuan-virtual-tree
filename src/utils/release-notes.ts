@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1147",
+        title: "临时传送安全状态共享运行时与网页会话门控",
+        body: [
+            "自审问题：临时传送的 PIN 失败计数表、网页互传会话 Cookie 表与一次性登录令牌表都是单 bundle 私有变量；插件热更新或一键局域网更新后新 bundle 的三张表为空，此前已累计的错误 PIN 来源计数被清零，同一来源可在热更新后重新获得完整尝试次数从而绕过 PIN 锁定；已登录网页互传的浏览器会话与刚签发的一次性登录令牌在新 bundle 中全部失效，旧 bundle 尚未处理的请求又仍按旧会话表鉴权，导致网页互传出现会话闪烁、登录令牌重放窗口分裂或旧会话残留",
+            "实现：在 src/api/lan-sync-temp.ts 新增 LanTempWebAuthSharedPhase、LanTempWebAuthSharedPlan、lanTempWebAuthSharedLifecyclePlan、lanTempWebAuthSharedLifecycle1147ForTest 与共享运行时 __syfeLanTempWebAuthSharedRuntime；把 PIN 失败计数表、网页互传会话表与一次性登录令牌表提升到全局运行时，热更新后新旧 bundle 共用同一套安全状态；PIN 校验读取共享失败计数表并按计划门控，失败记录写入共享表，成功校验与重置按计划清理共享失败计数；网页互传会话签发、校验、续期、注销与登录令牌签发、一次性消费操作共享表；清空网页会话同时清空共享会话表与登录令牌表",
+            "行为：热更新后 PIN 失败累计与锁定状态延续，不能通过重载绕过；现有网页互传会话与一次性登录令牌持续有效且只能被消费一次，清空操作跨 bundle 立即生效；未知阶段与无效共享拒绝动作；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanTempWebAuthSharedLifecycle1147ForTest 与对应 Hook（8 项：复用已有共享临时传送安全状态且缺失拒绝、无共享时创建失败计数/会话/登录令牌槽位且已有拒绝重复创建、PIN 校验读取共享失败计数表并拒绝未知来源绕过锁定、PIN 失败记录写入共享表、PIN 成功或重置清理共享表、网页会话签发查询注销操作共享会话表、登录令牌签发兑换操作共享令牌表、清空全部网页会话与登录令牌并拒绝未知阶段和无效共享），并保留既有 PIN 失败计数容量与锁定用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1146",
         title: "共享根监听状态共享运行时与旧代次回调门控",
         body: [

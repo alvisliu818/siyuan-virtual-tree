@@ -770,6 +770,7 @@ import {
     lanTempPinFailureLimit0845ForTest,
     lanLocalSendDialBackLifecycle1097ForTest,
     lanTempCleanupQueueLifecycle1108ForTest,
+    lanTempWebAuthSharedLifecycle1147ForTest,
     handleLanTempRequest,
     localSendRawRequest,
     LAN_TEMP_PRIVATE_JSON_MAX_RESPONSE_BYTES,
@@ -16979,6 +16980,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1146 共享根文件监听句柄、调度器与重试状态共享运行时及旧代次回调门控。 */
     async lanRootWatchSharedLifecycle1146ForTestHook(): Promise<any> {
         const h = lanRootWatchSharedLifecycle1146ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1147 临时传送 PIN 失败计数、网页会话与登录令牌共享运行时及安全状态门控。 */
+    async lanTempWebAuthSharedLifecycle1147ForTestHook(): Promise<any> {
+        const h = lanTempWebAuthSharedLifecycle1147ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

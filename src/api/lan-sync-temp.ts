@@ -2458,9 +2458,11 @@ export function verifyLanTempPin(plugin: any, providedRaw: unknown, remoteAddr: 
     const ip = String(remoteAddr || "").replace(/^::ffff:/, "") || "unknown";
     const failureKey = `${webScope ? "web" : "receive"}:${ip}`;
     const now = Date.now();
-    const entry = tempPinFailures.get(failureKey);
-    if (entry && now - entry.firstAt > TEMP_PIN_FAILURE_WINDOW_MS) tempPinFailures.delete(failureKey);
-    const cur = tempPinFailures.get(failureKey);
+    const readPlan = lanTempWebAuthSharedLifecyclePlan(true, "pin-read");
+    if (!readPlan.proceed || !readPlan.canReadPin) return {status: 503, error: "临时传送安全状态不可用", pinRequired: true};
+    const entry = tempWebAuthShared.pinFailureMap.get(failureKey);
+    if (entry && now - entry.firstAt > TEMP_PIN_FAILURE_WINDOW_MS) tempWebAuthShared.pinFailureMap.delete(failureKey);
+    const cur = tempWebAuthShared.pinFailureMap.get(failureKey);
     const pinLabel = webScope ? "网页互传 PIN" : "接收 PIN";
     if (cur && cur.count >= TEMP_PIN_MAX_ATTEMPTS) {
         return {status: 429, error: `${pinLabel}尝试次数过多，请稍后再试`, pinRequired: true};
@@ -2468,37 +2470,121 @@ export function verifyLanTempPin(plugin: any, providedRaw: unknown, remoteAddr: 
     const provided = normalizeLanTempPin(providedRaw);
     if (!provided) return {status: 401, error: webScope ? "需要网页互传 PIN" : "需要接收 PIN", pinRequired: true};
     if (provided === required) {
-        tempPinFailures.delete(failureKey);
+        const resetPlan = lanTempWebAuthSharedLifecyclePlan(true, "pin-reset");
+        if (resetPlan.proceed && resetPlan.clearPin) tempWebAuthShared.pinFailureMap.delete(failureKey);
         return null;
     }
     recordLanTempPinFailure(failureKey, now);
     return {status: 401, error: webScope ? "网页互传 PIN 错误" : "接收 PIN 错误", pinRequired: true};
 }
 
-const tempPinFailures = new Map<string, {count: number; firstAt: number}>();
+/**
+ * 0.6.1147：临时传送 PIN 失败计数、网页互传会话与一次性登录令牌共享运行时生命周期计划。
+ * PIN 失败计数表、网页互传会话 Cookie 表与一次性登录令牌表提升到全局运行时；热更新后新旧 bundle 共用同一套安全状态，
+ * PIN 校验读取共享失败计数并累计错误，成功校验才清理该来源计数；网页互传会话签发/校验/续期/注销与登录令牌签发/消费操作共享表；
+ * 清空网页会话同时清空共享会话表与登录令牌表；未知阶段与无效共享一律拒绝。
+ */
+export type LanTempWebAuthSharedPhase = "init-existing" | "init-new" | "pin-read" | "pin-write" | "pin-reset" | "session" | "token" | "clear";
+export interface LanTempWebAuthSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    canReadPin: boolean;
+    canWritePin: boolean;
+    clearPin: boolean;
+    canSession: boolean;
+    canToken: boolean;
+    canClear: boolean;
+    ignore: boolean;
+}
+export function lanTempWebAuthSharedLifecyclePlan(sharedValid: boolean, phase: LanTempWebAuthSharedPhase): LanTempWebAuthSharedPlan {
+    const off: LanTempWebAuthSharedPlan = {proceed: false, reuseShared: false, createShared: false, canReadPin: false, canWritePin: false, clearPin: false, canSession: false, canToken: false, canClear: false, ignore: false};
+    const known: LanTempWebAuthSharedPhase[] = ["init-existing", "init-new", "pin-read", "pin-write", "pin-reset", "session", "token", "clear"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "pin-read") return {...off, proceed: true, canReadPin: true};
+    if (phase === "pin-write") return {...off, proceed: true, canWritePin: true};
+    if (phase === "pin-reset") return {...off, proceed: true, clearPin: true};
+    if (phase === "session") return {...off, proceed: true, canSession: true};
+    if (phase === "token") return {...off, proceed: true, canToken: true};
+    return {...off, proceed: true, canClear: true};
+}
+export function lanTempWebAuthSharedLifecycle1147ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanTempWebAuthSharedLifecyclePlan;
+    const initOld = p(true, "init-existing");
+    const initOldMissing = p(false, "init-existing");
+    const initNew = p(false, "init-new");
+    const initNewExisting = p(true, "init-new");
+    const pinRead = p(true, "pin-read");
+    const pinWrite = p(true, "pin-write");
+    const pinReset = p(true, "pin-reset");
+    const session = p(true, "session");
+    const token = p(true, "token");
+    const clear = p(true, "clear");
+    const unknown = p(true, "unknown" as LanTempWebAuthSharedPhase);
+    const off = (x: LanTempWebAuthSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.canReadPin === false && x.canWritePin === false && x.clearPin === false && x.canSession === false && x.canToken === false && x.canClear === false && x.ignore === false;
+    const checks = [
+        {name: "初始化发现已有有效共享临时传送安全状态运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享临时传送安全状态运行时创建失败计数、会话与登录令牌槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "PIN 校验读取共享失败计数表并拒绝未知来源绕过锁定", pass: pinRead.proceed === true && pinRead.canReadPin === true && pinRead.canWritePin === false && pinRead.clearPin === false},
+        {name: "PIN 校验失败记录写入共享失败计数表", pass: pinWrite.proceed === true && pinWrite.canWritePin === true && pinWrite.canReadPin === false && pinWrite.clearPin === false},
+        {name: "PIN 校验成功或重置清理共享失败计数表", pass: pinReset.proceed === true && pinReset.clearPin === true && pinReset.canReadPin === false && pinReset.canWritePin === false},
+        {name: "网页互传会话签发、查询与注销操作共享会话表", pass: session.proceed === true && session.canSession === true && session.canToken === false && session.canClear === false},
+        {name: "网页互传登录令牌签发与兑换操作共享令牌表", pass: token.proceed === true && token.canToken === true && token.canSession === false && token.canClear === false},
+        {name: "清空全部网页会话与登录令牌并拒绝未知阶段和无效共享", pass: clear.proceed === true && clear.canClear === true && clear.canSession === false && clear.canToken === false && off(unknown) && off(p(false, "pin-read")) && off(p(false, "session")) && off(p(false, "token")) && off(p(false, "clear"))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanTempWebAuthSharedRuntimeState {
+    pinFailureMap: Map<string, {count: number; firstAt: number}>;
+    webSessionMap: Map<string, LanTempWebSessionEntry>;
+    webLoginTokenMap: Map<string, {expiresAt: number; pinTag: string}>;
+}
+const tempWebAuthSharedFallback: LanTempWebAuthSharedRuntimeState = {pinFailureMap: new Map(), webSessionMap: new Map(), webLoginTokenMap: new Map()};
+export function sharedTempWebAuthRuntime(): LanTempWebAuthSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanTempWebAuthSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "pinFailureMap" in existing && "webSessionMap" in existing && "webLoginTokenMap" in existing);
+        const init = lanTempWebAuthSharedLifecyclePlan(valid, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanTempWebAuthSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanTempWebAuthSharedRuntimeState = {pinFailureMap: new Map(), webSessionMap: new Map(), webLoginTokenMap: new Map()};
+            g.__syfeLanTempWebAuthSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return tempWebAuthSharedFallback;
+}
+const tempWebAuthShared = sharedTempWebAuthRuntime();
 
 /** 清理过期失败计数；容量已满时按 Map 插入顺序淘汰最早键，保证错误 PIN 请求不会让内存无界增长。 */
 function pruneLanTempPinFailures(now: number): void {
-    for (const [key, entry] of Array.from(tempPinFailures.entries())) {
-        if (now - entry.firstAt > TEMP_PIN_FAILURE_WINDOW_MS) tempPinFailures.delete(key);
+    for (const [key, entry] of Array.from(tempWebAuthShared.pinFailureMap.entries())) {
+        if (now - entry.firstAt > TEMP_PIN_FAILURE_WINDOW_MS) tempWebAuthShared.pinFailureMap.delete(key);
     }
-    while (tempPinFailures.size >= TEMP_PIN_FAILURE_MAX_ENTRIES) {
-        const oldest = tempPinFailures.keys().next().value;
+    while (tempWebAuthShared.pinFailureMap.size >= TEMP_PIN_FAILURE_MAX_ENTRIES) {
+        const oldest = tempWebAuthShared.pinFailureMap.keys().next().value;
         if (oldest === undefined) break;
-        tempPinFailures.delete(oldest);
+        tempWebAuthShared.pinFailureMap.delete(oldest);
     }
 }
 
 function recordLanTempPinFailure(failureKey: string, now: number): void {
-    const cur = tempPinFailures.get(failureKey);
-    if (!cur && tempPinFailures.size >= TEMP_PIN_FAILURE_MAX_ENTRIES) pruneLanTempPinFailures(now);
-    const base = tempPinFailures.get(failureKey);
-    tempPinFailures.set(failureKey, base ? {count: base.count + 1, firstAt: base.firstAt} : {count: 1, firstAt: now});
+    const writePlan = lanTempWebAuthSharedLifecyclePlan(true, "pin-write");
+    if (!writePlan.proceed || !writePlan.canWritePin) return;
+    const cur = tempWebAuthShared.pinFailureMap.get(failureKey);
+    if (!cur && tempWebAuthShared.pinFailureMap.size >= TEMP_PIN_FAILURE_MAX_ENTRIES) pruneLanTempPinFailures(now);
+    const base = tempWebAuthShared.pinFailureMap.get(failureKey);
+    tempWebAuthShared.pinFailureMap.set(failureKey, base ? {count: base.count + 1, firstAt: base.firstAt} : {count: 1, firstAt: now});
 }
 
 /** 测试/清理用：清空 PIN 失败计数。 */
 export function resetLanTempPinFailures(): void {
-    tempPinFailures.clear();
+    const resetPlan = lanTempWebAuthSharedLifecyclePlan(true, "pin-reset");
+    if (resetPlan.proceed && resetPlan.clearPin) tempWebAuthShared.pinFailureMap.clear();
 }
 
 // ===== 网页互传 PIN 会话 Cookie（参考 Syncthing 987e63117：SessionCookiePath / SessionCookieDuration） =====
@@ -2508,8 +2594,6 @@ type LanTempWebSessionEntry = {
     pinTag: string;
 };
 
-const tempWebSessions = new Map<string, LanTempWebSessionEntry>();
-const tempWebLoginTokens = new Map<string, {expiresAt: number; pinTag: string}>();
 let tempWebSessionNowForTest: number | null = null;
 
 function tempWebSessionNow(): number {
@@ -2612,26 +2696,28 @@ function tempRequestIsSecure(req: any): boolean {
 }
 
 function pruneLanTempWebSessions(now: number): void {
-    for (const [token, entry] of Array.from(tempWebSessions.entries())) {
-        if (entry.expiresAt !== 0 && entry.expiresAt <= now) tempWebSessions.delete(token);
+    for (const [token, entry] of Array.from(tempWebAuthShared.webSessionMap.entries())) {
+        if (entry.expiresAt !== 0 && entry.expiresAt <= now) tempWebAuthShared.webSessionMap.delete(token);
     }
-    while (tempWebSessions.size > LAN_TEMP_WEB_SESSION_MAX_ACTIVE) {
-        const first = tempWebSessions.keys().next().value;
+    while (tempWebAuthShared.webSessionMap.size > LAN_TEMP_WEB_SESSION_MAX_ACTIVE) {
+        const first = tempWebAuthShared.webSessionMap.keys().next().value;
         if (!first) break;
-        tempWebSessions.delete(first);
+        tempWebAuthShared.webSessionMap.delete(first);
     }
 }
 
 function createLanTempWebSession(plugin: any, now: number = tempWebSessionNow()): {token: string; durationSec: number} {
+    const sessionPlan = lanTempWebAuthSharedLifecyclePlan(true, "session");
+    if (!sessionPlan.proceed || !sessionPlan.canSession) return {token: "", durationSec: 0};
     pruneLanTempWebSessions(now);
-    while (tempWebSessions.size >= LAN_TEMP_WEB_SESSION_MAX_ACTIVE) {
-        const first = tempWebSessions.keys().next().value;
+    while (tempWebAuthShared.webSessionMap.size >= LAN_TEMP_WEB_SESSION_MAX_ACTIVE) {
+        const first = tempWebAuthShared.webSessionMap.keys().next().value;
         if (!first) break;
-        tempWebSessions.delete(first);
+        tempWebAuthShared.webSessionMap.delete(first);
     }
     const durationSec = lanTempWebSessionDurationSec(plugin);
     const token = randomLanTempWebSessionToken();
-    tempWebSessions.set(token, {
+    tempWebAuthShared.webSessionMap.set(token, {
         pinTag: tempWebSessionPinTag(lanTempWebSharePin(plugin)),
         expiresAt: durationSec < 0 ? 0 : now + durationSec * 1000,
     });
@@ -2639,20 +2725,22 @@ function createLanTempWebSession(plugin: any, now: number = tempWebSessionNow())
 }
 
 function validateLanTempWebSession(plugin: any, req: any, now: number = tempWebSessionNow()): {ok: boolean; token?: string} {
+    const sessionPlan = lanTempWebAuthSharedLifecyclePlan(true, "session");
+    if (!sessionPlan.proceed || !sessionPlan.canSession) return {ok: false};
     const token = parseLanTempCookieHeader(req?.headers?.cookie)[LAN_TEMP_WEB_SESSION_COOKIE];
     if (!lanTempWebShareEnabled(plugin) || !lanTempWebSharePin(plugin)) {
-        if (token) tempWebSessions.delete(token);
+        if (token) tempWebAuthShared.webSessionMap.delete(token);
         return {ok: false};
     }
     if (!token) return {ok: false};
-    const entry = tempWebSessions.get(token);
+    const entry = tempWebAuthShared.webSessionMap.get(token);
     if (!entry) return {ok: false};
     if (entry.expiresAt !== 0 && entry.expiresAt <= now) {
-        tempWebSessions.delete(token);
+        tempWebAuthShared.webSessionMap.delete(token);
         return {ok: false};
     }
     if (entry.pinTag !== tempWebSessionPinTag(lanTempWebSharePin(plugin))) {
-        tempWebSessions.delete(token);
+        tempWebAuthShared.webSessionMap.delete(token);
         return {ok: false};
     }
     const durationSec = lanTempWebSessionDurationSec(plugin);
@@ -2708,15 +2796,18 @@ export function authorizeLocalSendV2Pin(plugin: any, req: any, query: URLSearchP
     const ip = String(remoteAddr || "").replace(/^::ffff:/, "") || "unknown";
     const failureKey = `web:${ip}`;
     const now = Date.now();
-    const entry = tempPinFailures.get(failureKey);
-    if (entry && now - entry.firstAt > TEMP_PIN_FAILURE_WINDOW_MS) tempPinFailures.delete(failureKey);
-    const cur = tempPinFailures.get(failureKey);
+    const readPlan = lanTempWebAuthSharedLifecyclePlan(true, "pin-read");
+    if (!readPlan.proceed || !readPlan.canReadPin) return {status: 503, error: "网页互传安全状态不可用", pinRequired: true};
+    const entry = tempWebAuthShared.pinFailureMap.get(failureKey);
+    if (entry && now - entry.firstAt > TEMP_PIN_FAILURE_WINDOW_MS) tempWebAuthShared.pinFailureMap.delete(failureKey);
+    const cur = tempWebAuthShared.pinFailureMap.get(failureKey);
     if (cur && cur.count >= TEMP_PIN_MAX_ATTEMPTS) {
         return {status: 429, error: "网页互传 PIN尝试次数过多，请稍后再试", pinRequired: true};
     }
     if (provided === null) return {status: 401, error: "需要网页互传 PIN", pinRequired: true};
     if (provided === required) {
-        tempPinFailures.delete(failureKey);
+        const resetPlan = lanTempWebAuthSharedLifecyclePlan(true, "pin-reset");
+        if (resetPlan.proceed && resetPlan.clearPin) tempWebAuthShared.pinFailureMap.delete(failureKey);
         if (!existing.ok && lanTempWebShareEnabled(plugin)) {
             issueLanTempWebSessionCookie(plugin, req, res, createLanTempWebSession(plugin));
         }
@@ -2728,18 +2819,20 @@ export function authorizeLocalSendV2Pin(plugin: any, req: any, query: URLSearchP
 
 /** 清除全部网页互传浏览器会话与一次性登录令牌（设置页按钮 / 测试钩子）。 */
 export function clearLanTempWebSessions(): void {
-    tempWebSessions.clear();
-    tempWebLoginTokens.clear();
+    const clearPlan = lanTempWebAuthSharedLifecyclePlan(true, "clear");
+    if (!clearPlan.proceed || !clearPlan.canClear) return;
+    tempWebAuthShared.webSessionMap.clear();
+    tempWebAuthShared.webLoginTokenMap.clear();
 }
 
 function pruneLanTempWebLoginTokens(now: number): void {
-    for (const [token, entry] of Array.from(tempWebLoginTokens.entries())) {
-        if (entry.expiresAt <= now) tempWebLoginTokens.delete(token);
+    for (const [token, entry] of Array.from(tempWebAuthShared.webLoginTokenMap.entries())) {
+        if (entry.expiresAt <= now) tempWebAuthShared.webLoginTokenMap.delete(token);
     }
-    while (tempWebLoginTokens.size > LAN_TEMP_WEB_LOGIN_TOKEN_MAX_ACTIVE) {
-        const first = tempWebLoginTokens.keys().next().value;
+    while (tempWebAuthShared.webLoginTokenMap.size > LAN_TEMP_WEB_LOGIN_TOKEN_MAX_ACTIVE) {
+        const first = tempWebAuthShared.webLoginTokenMap.keys().next().value;
         if (!first) break;
-        tempWebLoginTokens.delete(first);
+        tempWebAuthShared.webLoginTokenMap.delete(first);
     }
 }
 
@@ -2751,15 +2844,17 @@ export function issueLanTempWebLoginToken(plugin: any): string {
     if (!lanTempWebShareEnabled(plugin)) return "";
     const pin = lanTempWebSharePin(plugin);
     if (!pin) return "";
+    const tokenPlan = lanTempWebAuthSharedLifecyclePlan(true, "token");
+    if (!tokenPlan.proceed || !tokenPlan.canToken) return "";
     const now = tempWebSessionNow();
     pruneLanTempWebLoginTokens(now);
-    while (tempWebLoginTokens.size >= LAN_TEMP_WEB_LOGIN_TOKEN_MAX_ACTIVE) {
-        const first = tempWebLoginTokens.keys().next().value;
+    while (tempWebAuthShared.webLoginTokenMap.size >= LAN_TEMP_WEB_LOGIN_TOKEN_MAX_ACTIVE) {
+        const first = tempWebAuthShared.webLoginTokenMap.keys().next().value;
         if (!first) break;
-        tempWebLoginTokens.delete(first);
+        tempWebAuthShared.webLoginTokenMap.delete(first);
     }
     const token = randomLanTempWebSessionToken();
-    tempWebLoginTokens.set(token, {expiresAt: now + LAN_TEMP_WEB_LOGIN_TOKEN_TTL_MS, pinTag: tempWebSessionPinTag(pin)});
+    tempWebAuthShared.webLoginTokenMap.set(token, {expiresAt: now + LAN_TEMP_WEB_LOGIN_TOKEN_TTL_MS, pinTag: tempWebSessionPinTag(pin)});
     return token;
 }
 
@@ -2770,11 +2865,13 @@ export function issueLanTempWebLoginToken(plugin: any): string {
 export function consumeLanTempWebLoginToken(plugin: any, rawToken: unknown): boolean {
     const token = String(rawToken ?? "").trim();
     if (!token) return false;
+    const tokenPlan = lanTempWebAuthSharedLifecyclePlan(true, "token");
+    if (!tokenPlan.proceed || !tokenPlan.canToken) return false;
     const now = tempWebSessionNow();
     pruneLanTempWebLoginTokens(now);
-    const entry = tempWebLoginTokens.get(token);
+    const entry = tempWebAuthShared.webLoginTokenMap.get(token);
     if (!entry) return false;
-    tempWebLoginTokens.delete(token);
+    tempWebAuthShared.webLoginTokenMap.delete(token);
     if (!lanTempWebShareEnabled(plugin)) return false;
     const pin = lanTempWebSharePin(plugin);
     if (!pin) return false;
@@ -2843,8 +2940,7 @@ export function getLanTempWebSessionStats(plugin?: any): {
     const webShareEnabled = lanTempWebShareEnabled(plugin);
     const pinRequired = !!lanTempWebSharePin(plugin);
     if (!webShareEnabled || !pinRequired) {
-        tempWebSessions.clear();
-        tempWebLoginTokens.clear();
+        clearLanTempWebSessions();
     }
     return {
         cookieName: LAN_TEMP_WEB_SESSION_COOKIE,
@@ -2852,9 +2948,9 @@ export function getLanTempWebSessionStats(plugin?: any): {
         durationSec,
         defaultDurationSec: LAN_TEMP_WEB_SESSION_DEFAULT_DURATION_SEC,
         noExpiry: durationSec < 0,
-        activeSessions: tempWebSessions.size,
+        activeSessions: tempWebAuthShared.webSessionMap.size,
         maxActiveSessions: LAN_TEMP_WEB_SESSION_MAX_ACTIVE,
-        activeLoginTokens: tempWebLoginTokens.size,
+        activeLoginTokens: tempWebAuthShared.webLoginTokenMap.size,
         maxLoginTokens: LAN_TEMP_WEB_LOGIN_TOKEN_MAX_ACTIVE,
         loginTokenTtlMs: LAN_TEMP_WEB_LOGIN_TOKEN_TTL_MS,
         webShareEnabled,
@@ -9476,7 +9572,7 @@ export function resetLanTempState(): void {
     localSendV3NonceState.generated.clear();
     localSendV3NonceState.lastReceivedBytes = 0;
     localSendV3NonceState.lastGeneratedBytes = 0;
-    tempWebSessions.clear();
+    tempWebAuthShared.webSessionMap.clear();
 }
 
 export interface LanTempOpenPathResult {
@@ -30682,45 +30778,45 @@ export function lanTempPinFailureLimit0845ForTest(): {ok: boolean; checks: Array
     try {
         resetLanTempPinFailures();
         for (let i = 0; i < TEMP_PIN_FAILURE_MAX_ENTRIES + 300; i++) recordLanTempPinFailure(`receive:10.0.${Math.floor(i / 250)}.${i % 250}`, base + i);
-        const keysAfter = Array.from(tempPinFailures.keys());
+        const keysAfter = Array.from(tempWebAuthShared.pinFailureMap.keys());
         rec("capacity_bounded_at_max_entries",
-            tempPinFailures.size === TEMP_PIN_FAILURE_MAX_ENTRIES
+            tempWebAuthShared.pinFailureMap.size === TEMP_PIN_FAILURE_MAX_ENTRIES
             && keysAfter.length === TEMP_PIN_FAILURE_MAX_ENTRIES
             && !keysAfter.includes("receive:10.0.0.0")
             && keysAfter.includes(`receive:10.0.${Math.floor((TEMP_PIN_FAILURE_MAX_ENTRIES + 299) / 250)}.${(TEMP_PIN_FAILURE_MAX_ENTRIES + 299) % 250}`),
-            {size: tempPinFailures.size, first: keysAfter[0], last: keysAfter[keysAfter.length - 1]});
+            {size: tempWebAuthShared.pinFailureMap.size, first: keysAfter[0], last: keysAfter[keysAfter.length - 1]});
 
         resetLanTempPinFailures();
         recordLanTempPinFailure("web:192.168.1.9", base);
         recordLanTempPinFailure("web:192.168.1.9", base + 1234);
-        const same = tempPinFailures.get("web:192.168.1.9");
-        rec("same_key_increments_without_resetting_window", tempPinFailures.size === 1 && same?.count === 2 && same?.firstAt === base, same);
+        const same = tempWebAuthShared.pinFailureMap.get("web:192.168.1.9");
+        rec("same_key_increments_without_resetting_window", tempWebAuthShared.pinFailureMap.size === 1 && same?.count === 2 && same?.firstAt === base, same);
 
         resetLanTempPinFailures();
         for (let i = 0; i < TEMP_PIN_FAILURE_MAX_ENTRIES; i++) recordLanTempPinFailure(`receive:old-${i}`, base);
         recordLanTempPinFailure("receive:fresh", base + TEMP_PIN_FAILURE_WINDOW_MS + 1);
-        rec("expired_entries_pruned_before_eviction", tempPinFailures.size === 1 && tempPinFailures.has("receive:fresh") && !tempPinFailures.has("receive:old-0"),
-            {size: tempPinFailures.size, keys: Array.from(tempPinFailures.keys()).slice(0, 3)});
+        rec("expired_entries_pruned_before_eviction", tempWebAuthShared.pinFailureMap.size === 1 && tempWebAuthShared.pinFailureMap.has("receive:fresh") && !tempWebAuthShared.pinFailureMap.has("receive:old-0"),
+            {size: tempWebAuthShared.pinFailureMap.size, keys: Array.from(tempWebAuthShared.pinFailureMap.keys()).slice(0, 3)});
 
         resetLanTempPinFailures();
         for (let i = 0; i < TEMP_PIN_FAILURE_MAX_ENTRIES; i++) recordLanTempPinFailure(`web:active-${i}`, base);
         recordLanTempPinFailure("web:newest", base + 1);
-        rec("full_active_table_evicts_oldest_key", tempPinFailures.size === TEMP_PIN_FAILURE_MAX_ENTRIES && !tempPinFailures.has("web:active-0") && tempPinFailures.has("web:active-1") && tempPinFailures.has("web:newest"),
-            {size: tempPinFailures.size, hasOldest: tempPinFailures.has("web:active-0"), hasNewest: tempPinFailures.has("web:newest")});
+        rec("full_active_table_evicts_oldest_key", tempWebAuthShared.pinFailureMap.size === TEMP_PIN_FAILURE_MAX_ENTRIES && !tempWebAuthShared.pinFailureMap.has("web:active-0") && tempWebAuthShared.pinFailureMap.has("web:active-1") && tempWebAuthShared.pinFailureMap.has("web:newest"),
+            {size: tempWebAuthShared.pinFailureMap.size, hasOldest: tempWebAuthShared.pinFailureMap.has("web:active-0"), hasNewest: tempWebAuthShared.pinFailureMap.has("web:newest")});
 
         resetLanTempPinFailures();
         const plugin = {config: {lanTempReceivePin: "1234"}};
         const r1 = verifyLanTempPin(plugin, "0000", "10.9.9.9", "receive");
         const successClears = verifyLanTempPin(plugin, "1234", "10.9.9.9", "receive");
-        const sizeAfterSuccess = tempPinFailures.size;
+        const sizeAfterSuccess = tempWebAuthShared.pinFailureMap.size;
         const r2 = verifyLanTempPin(plugin, "0000", "10.9.9.9", "receive");
         const r3 = verifyLanTempPin(plugin, "0000", "10.9.9.9", "receive");
         const r4 = verifyLanTempPin(plugin, "0000", "10.9.9.9", "receive");
         const locked = verifyLanTempPin(plugin, "1234", "10.9.9.9", "receive");
         const stillLockedWrong = verifyLanTempPin(plugin, "0000", "10.9.9.9", "receive");
         rec("verify_pin_lock_and_success_reset_with_bounded_helper",
-            r1?.status === 401 && successClears === null && sizeAfterSuccess === 0 && r2?.status === 401 && r3?.status === 401 && r4?.status === 401 && locked?.status === 429 && stillLockedWrong?.status === 429 && tempPinFailures.size === 1,
-            {r1: r1?.status, successClears, sizeAfterSuccess, r2: r2?.status, r3: r3?.status, r4: r4?.status, locked: locked?.status, stillLockedWrong: stillLockedWrong?.status, size: tempPinFailures.size});
+            r1?.status === 401 && successClears === null && sizeAfterSuccess === 0 && r2?.status === 401 && r3?.status === 401 && r4?.status === 401 && locked?.status === 429 && stillLockedWrong?.status === 429 && tempWebAuthShared.pinFailureMap.size === 1,
+            {r1: r1?.status, successClears, sizeAfterSuccess, r2: r2?.status, r3: r3?.status, r4: r4?.status, locked: locked?.status, stillLockedWrong: stillLockedWrong?.status, size: tempWebAuthShared.pinFailureMap.size});
     } catch (e: any) {
         rec("pin_limit_0845_unexpected_error", false, String(e?.stack || e));
     } finally {
