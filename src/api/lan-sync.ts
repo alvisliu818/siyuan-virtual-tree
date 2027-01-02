@@ -28407,19 +28407,111 @@ export function lanVersionStartupStoreLifecycle1085ForTest(): {ok: boolean; chec
     return {ok: checks.every(c => c.pass === true), checks};
 }
 
-let versionStartupMutationChain: Promise<any> = Promise.resolve();
+/**
+ * 0.6.1128：启动版本清理计数存储写队列共享运行时生命周期计划。
+ * 启动版本清理计数整库存储串行变更队列尾 Promise 提升到全局运行时；热更新后新旧 bundle 共用同一条计数变更队列，多窗口加载插件或重复触发启动清理时递增计数与是否到期判定按共享入队顺序执行并重读最新磁盘存储，避免跨 bundle 两条私有队列并发读改写互相覆盖导致跳过清理轮次；成功保持队列存活，失败向调用方保留原始拒绝并由链吸收错误续链。
+ */
+export type LanVersionStartupQueueSharedPhase = "init-existing" | "init-new" | "enqueue" | "execute" | "settle-ok" | "settle-error";
+export interface LanVersionStartupQueueSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    waitPrevious: boolean;
+    linkSharedTail: boolean;
+    execute: boolean;
+    keepQueueAlive: boolean;
+    preserveCallerError: boolean;
+    absorbChainError: boolean;
+}
+export function lanVersionStartupQueueSharedLifecyclePlan(sharedValid: boolean, tailCurrent: boolean, phase: LanVersionStartupQueueSharedPhase): LanVersionStartupQueueSharedPlan {
+    const off: LanVersionStartupQueueSharedPlan = {proceed: false, reuseShared: false, createShared: false, waitPrevious: false, linkSharedTail: false, execute: false, keepQueueAlive: false, preserveCallerError: false, absorbChainError: false};
+    const known: LanVersionStartupQueueSharedPhase[] = ["init-existing", "init-new", "enqueue", "execute", "settle-ok", "settle-error"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "enqueue") return {...off, proceed: true, waitPrevious: true, linkSharedTail: true};
+    if (phase === "execute") return tailCurrent === true ? {...off, proceed: true, execute: true} : off;
+    if (phase === "settle-ok") return {...off, proceed: true, keepQueueAlive: true};
+    return {...off, proceed: true, keepQueueAlive: true, preserveCallerError: true, absorbChainError: true};
+}
+export function lanVersionStartupQueueSharedLifecycle1128ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanVersionStartupQueueSharedLifecyclePlan;
+    const initOld = p(true, true, "init-existing");
+    const initOldMissing = p(false, true, "init-existing");
+    const initNew = p(false, false, "init-new");
+    const initNewExisting = p(true, true, "init-new");
+    const enqLive = p(true, true, "enqueue");
+    const enqInvalid = p(false, true, "enqueue");
+    const execLive = p(true, true, "execute");
+    const execInvalid = p(true, false, "execute");
+    const okLive = p(true, true, "settle-ok");
+    const errLive = p(true, true, "settle-error");
+    const settleInvalid = p(false, true, "settle-ok");
+    const unknown = p(true, true, "unknown" as LanVersionStartupQueueSharedPhase);
+    const off = (x: LanVersionStartupQueueSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.waitPrevious === false && x.linkSharedTail === false && x.execute === false && x.keepQueueAlive === false && x.preserveCallerError === false && x.absorbChainError === false;
+    const checks = [
+        {name: "初始化发现已有有效共享启动版本清理计数写队列直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享启动版本清理计数写队列创建共享队尾 Promise，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "启动版本清理计数变更入队等待共享队尾前序写入并链接新共享队尾，无效共享拒绝", pass: enqLive.proceed === true && enqLive.waitPrevious === true && enqLive.linkSharedTail === true && enqLive.execute === false && enqLive.keepQueueAlive === false && off(enqInvalid)},
+        {name: "启动版本清理计数变更轮到当前操作且共享队尾归属有效时才允许重读磁盘并应用变更与落盘", pass: execLive.proceed === true && execLive.execute === true && execLive.waitPrevious === false && off(execInvalid)},
+        {name: "启动版本清理计数变更成功后共享队列继续存活允许后续跨 bundle 变更继续", pass: okLive.proceed === true && okLive.keepQueueAlive === true && okLive.preserveCallerError === false && okLive.absorbChainError === false},
+        {name: "启动版本清理计数变更失败保留调用方原始拒绝", pass: errLive.proceed === true && errLive.preserveCallerError === true},
+        {name: "启动版本清理计数变更失败吸收链侧错误以保持共享写队列存活且无效共享拒绝结算", pass: errLive.keepQueueAlive === true && errLive.absorbChainError === true && errLive.execute === false && off(settleInvalid)},
+        {name: "未知启动版本清理计数共享写队列阶段一律拒绝全部动作", pass: off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanVersionStartupQueueRuntimeState {
+    tail: Promise<any>;
+}
+const lanVersionStartupQueueFallback: LanVersionStartupQueueRuntimeState = {tail: Promise.resolve()};
+export function lanVersionStartupQueueRuntime(): LanVersionStartupQueueRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanVersionStartupQueueRuntime;
+        const valid = !!(existing && typeof existing === "object" && existing.tail && typeof existing.tail.then === "function");
+        const init = lanVersionStartupQueueSharedLifecyclePlan(valid, true, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanVersionStartupQueueRuntimeState;
+        if (init.createShared) {
+            const created: LanVersionStartupQueueRuntimeState = {tail: Promise.resolve()};
+            g.__syfeLanVersionStartupQueueRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanVersionStartupQueueFallback;
+}
 
 function enqueueLanVersionStartupMutation<T>(operation: () => Promise<T>): Promise<T> {
+    const runtime = lanVersionStartupQueueRuntime();
     const enq = lanVersionStartupStoreLifecyclePlan(false, "mutation-enqueue");
-    const run = enq.waitPrevious ? versionStartupMutationChain.then(operation, operation) : operation();
-    versionStartupMutationChain = run.then(
+    const sharedEnq = lanVersionStartupQueueSharedLifecyclePlan(true, true, "enqueue");
+    if (!enq.proceed || !enq.waitPrevious || !sharedEnq.proceed || !sharedEnq.waitPrevious || !sharedEnq.linkSharedTail) {
+        return Promise.reject(new Error("启动版本清理计数存储写共享队列不可用"));
+    }
+    const previous = runtime.tail;
+    let executed = false;
+    const guarded = async (): Promise<T> => {
+        lanVersionStartupQueueRuntime();
+        const sharedEx = lanVersionStartupQueueSharedLifecyclePlan(true, true, "execute");
+        if (!sharedEx.proceed || !sharedEx.execute) throw new Error("启动版本清理计数存储写共享队列不可执行");
+        executed = true;
+        return await operation();
+    };
+    const run = sharedEnq.waitPrevious ? previous.then(guarded, guarded) : guarded();
+    runtime.tail = run.then(
         () => {
-            const ok = lanVersionStartupStoreLifecyclePlan(false, "mutation-settle-ok");
-            if (!ok.keepQueueAlive) throw new Error("启动版本清理计数存储变更队列未续链");
+            const sharedDone = lanVersionStartupQueueSharedLifecyclePlan(true, executed, "settle-ok");
+            if (!sharedDone.proceed || !sharedDone.keepQueueAlive) throw new Error("启动版本清理计数共享写队列未续链");
+            return undefined;
         },
         () => {
             const err = lanVersionStartupStoreLifecyclePlan(false, "mutation-settle-error");
-            if (!err.absorbError || !err.keepQueueAlive) throw new Error("启动版本清理计数存储变更队列未续链");
+            const sharedErr = lanVersionStartupQueueSharedLifecyclePlan(true, executed, "settle-error");
+            if (!err.absorbError || !err.keepQueueAlive || !sharedErr.proceed || !sharedErr.keepQueueAlive || !sharedErr.absorbChainError || !sharedErr.preserveCallerError) {
+                throw new Error("启动版本清理计数共享写队列未续链");
+            }
+            return undefined;
         },
     );
     return run;
