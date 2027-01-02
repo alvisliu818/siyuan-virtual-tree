@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1136",
+        title: "本机网段缓存共享运行时与旧规则快照门控",
+        body: [
+            "自审问题：本机网卡网段规则 10 秒缓存对象是单 bundle 私有变量；插件热更新或一键局域网更新后旧 bundle 与新 bundle 各自持有并缓存一份网段规则快照，切换网络或新增网卡子网后旧 bundle 仍按旧规则判断本机/局域网地址，导致网段判断、接口过滤与发现地址选择在新旧 bundle 间不一致，两个 bundle 还会重复枚举网卡",
+            "实现：在 src/api/lan-sync-discovery.ts 新增 LanLocalNetsCacheSharedPhase、LanLocalNetsCacheSharedPlan、lanLocalNetsCacheSharedLifecyclePlan、lanLocalNetsCacheSharedLifecycle1136ForTest 与共享运行时 __syfeLanLocalNetsSharedRuntime；把本机网卡网段规则集合与时间戳提升到全局运行时，有效期内命中直接复用共享规则集合不重复枚举网卡，过期或缺失才重新枚举本机网卡并提交共享规则集合与时间戳，替代原私有 localNetsCache",
+            "行为：热更新后新旧 bundle 共用同一份本机网段规则缓存与时间戳；有效期内读取直接复用共享规则集合不枚举网卡，过期或缺失时允许重新枚举并提交新的共享规则集合；有效期内拒绝重新探测，已过期或缺失时拒绝命中旧缓存；无效共享运行时与未知阶段拒绝动作；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanLocalNetsCacheSharedLifecycle1136ForTest 与对应 Hook（8 项：复用已有共享本机网段缓存运行时且缺失拒绝、无共享时创建共享缓存槽位且已有拒绝重复创建、有效期内命中直接复用不枚举网卡、过期或缺失允许重新枚举生成最新网段规则、枚举完成提交共享规则集合并替换缓存对象、有效期内拒绝重新探测与过期拒绝命中旧缓存、无效共享拒绝命中与探测、未知阶段拒绝全部动作），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1135",
         title: "本机主机缓存共享运行时与旧网卡快照门控",
         body: [

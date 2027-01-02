@@ -2124,11 +2124,85 @@ function parseAlwaysLocalRules(raw: unknown): LanNetRule[] {
     return out;
 }
 
-let localNetsCache: {at: number; rules: LanNetRule[]} | null = null;
+/**
+ * 0.6.1136：本机网段规则缓存共享运行时生命周期计划。
+ * 本机网卡网段规则集合与时间戳提升到全局运行时；热更新后新旧 bundle 共用同一份本机网段缓存，有效期内命中直接复用共享规则集合不重复枚举网卡，过期或缺失才重新枚举本机网卡并提交共享规则集合与时间戳，避免跨 bundle 各自持有旧网段快照导致本机/局域网判断与网段规则判断不一致。
+ */
+export type LanLocalNetsCacheSharedPhase = "init-existing" | "init-new" | "cache-hit" | "cache-miss" | "commit";
+export interface LanLocalNetsCacheSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    useSharedCache: boolean;
+    probeInterfaces: boolean;
+    commitRules: boolean;
+}
+export function lanLocalNetsCacheSharedLifecyclePlan(sharedValid: boolean, needRefresh: boolean, phase: LanLocalNetsCacheSharedPhase): LanLocalNetsCacheSharedPlan {
+    const off: LanLocalNetsCacheSharedPlan = {proceed: false, reuseShared: false, createShared: false, useSharedCache: false, probeInterfaces: false, commitRules: false};
+    const known: LanLocalNetsCacheSharedPhase[] = ["init-existing", "init-new", "cache-hit", "cache-miss", "commit"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "cache-hit") return needRefresh === false ? {...off, proceed: true, useSharedCache: true} : off;
+    if (phase === "cache-miss") return needRefresh === true ? {...off, proceed: true, probeInterfaces: true} : off;
+    return {...off, proceed: true, commitRules: true};
+}
+export function lanLocalNetsCacheSharedLifecycle1136ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanLocalNetsCacheSharedLifecyclePlan;
+    const initOld = p(true, false, "init-existing");
+    const initOldMissing = p(false, false, "init-existing");
+    const initNew = p(false, true, "init-new");
+    const initNewExisting = p(true, true, "init-new");
+    const hit = p(true, false, "cache-hit");
+    const hitExpired = p(true, true, "cache-hit");
+    const miss = p(true, true, "cache-miss");
+    const missFresh = p(true, false, "cache-miss");
+    const commit = p(true, true, "commit");
+    const invalidHit = p(false, false, "cache-hit");
+    const invalidMiss = p(false, true, "cache-miss");
+    const unknown = p(true, true, "unknown" as LanLocalNetsCacheSharedPhase);
+    const off = (x: LanLocalNetsCacheSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.useSharedCache === false && x.probeInterfaces === false && x.commitRules === false;
+    const checks = [
+        {name: "初始化发现已有有效共享本机网段缓存运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享本机网段缓存运行时创建共享缓存槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "有效期内命中共享本机网段缓存直接复用，不重复枚举网卡", pass: hit.proceed === true && hit.useSharedCache === true && hit.probeInterfaces === false && off(hitExpired)},
+        {name: "过期或缺失时轮到探测允许重新枚举本机网卡生成最新网段规则", pass: miss.proceed === true && miss.probeInterfaces === true && miss.useSharedCache === false && off(missFresh)},
+        {name: "本机网卡枚举完成后提交共享网段规则集合并替换缓存对象", pass: commit.proceed === true && commit.commitRules === true && commit.probeInterfaces === false && commit.useSharedCache === false},
+        {name: "有效期内拒绝重新探测，已过期或缺失时拒绝命中旧缓存", pass: off(missFresh) && off(hitExpired) && hit.useSharedCache === true && miss.probeInterfaces === true},
+        {name: "无效共享运行时拒绝命中缓存与重新探测", pass: off(invalidHit) && off(invalidMiss)},
+        {name: "未知本机网段缓存共享阶段一律拒绝全部动作", pass: off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanLocalNetsSharedRuntimeState {
+    cache: {at: number; rules: LanNetRule[]} | null;
+}
+const lanLocalNetsSharedFallback: LanLocalNetsSharedRuntimeState = {cache: null};
+export function lanLocalNetsSharedRuntime(): LanLocalNetsSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanLocalNetsSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "cache" in existing);
+        const init = lanLocalNetsCacheSharedLifecyclePlan(valid, true, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanLocalNetsSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanLocalNetsSharedRuntimeState = {cache: null};
+            g.__syfeLanLocalNetsSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanLocalNetsSharedFallback;
+}
 
 function localInterfaceLanRules(): LanNetRule[] {
+    const rt = lanLocalNetsSharedRuntime();
     const now = Date.now();
-    if (localNetsCache && now - localNetsCache.at < 10000) return localNetsCache.rules;
+    const needRefresh = !(rt.cache && rt.cache.at && now - rt.cache.at < 10000);
+    const hit = lanLocalNetsCacheSharedLifecyclePlan(true, needRefresh, "cache-hit");
+    if (hit.proceed && hit.useSharedCache && rt.cache) return rt.cache.rules;
+    const miss = lanLocalNetsCacheSharedLifecyclePlan(true, needRefresh, "cache-miss");
+    if (!miss.proceed || !miss.probeInterfaces) return rt.cache?.rules || [];
     const rules: LanNetRule[] = [];
     try {
         const req = getNativeRequire();
@@ -2185,8 +2259,9 @@ function localInterfaceLanRules(): LanNetRule[] {
     } catch {
         // 拿不到网卡信息时只按内建私有网段/额外网段判断
     }
-    localNetsCache = {at: now, rules};
-    return rules;
+    const commit = lanLocalNetsCacheSharedLifecyclePlan(true, needRefresh, "commit");
+    if (commit.proceed && commit.commitRules) rt.cache = {at: now, rules};
+    return rt.cache?.rules || rules;
 }
 
 function ipMatchesLanRule(ip: ParsedLanIp, rule: LanNetRule): boolean {
