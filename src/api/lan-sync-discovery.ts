@@ -224,12 +224,6 @@ const LS_CUSTOM_FP_KEY = "lanTempLocalSendCustomFingerprint";
 // 同时避免过大输入占用配置与渲染进程内存）。
 const LS_CUSTOM_PEM_MAX_BYTES = 64 * 1024;
 const LS_HTTPS_DEFAULT_PORT = 53317;
-let lsIdentityCache: LocalSendIdentity | null = null;
-let lsIdentityPending: Promise<LocalSendIdentity | null> | null = null;
-let lsIdentityEpoch = 0;
-let lsIdentityMutationEpoch = 0;
-let lsIdentityCustom = false;
-let lsIdentityCustomError = "";
 interface LocalSendIdentityApplySnapshot {
     cert: any;
     key: any;
@@ -241,7 +235,91 @@ interface LocalSendIdentityApplySnapshot {
     custom: boolean;
     err: string;
 }
-let lsLastApplyRollback: {snapshot: LocalSendIdentityApplySnapshot; expectedFingerprint: string} | null = null;
+/**
+ * 0.6.1143：互传 HTTPS 证书身份缓存、在途异步生成与自定义证书变更状态共享运行时生命周期计划。
+ * 证书身份缓存、在途生成 Promise、身份代次、变更代次、自定义标记与错误、最近一次应用回滚快照提升到全局运行时；
+ * 热更新后新旧 bundle 共用同一份证书身份缓存与同一在途生成，已有在途生成加入同一 Promise，无在途时登记共享在途生成；
+ * 仅仍持有当前在途槽位且身份代次未变化的生成结果才提交共享身份缓存，已被新生成替换或已重置的旧结果拒绝提交且收尾不清理新在途，
+ * 当前在途收尾清空槽位；自定义证书应用/回滚/重置共享变更代次与缓存状态，未知阶段与无效共享一律拒绝。
+ */
+export type LanLocalSendIdentitySharedPhase = "init-existing" | "init-new" | "pending-join" | "pending-begin" | "commit-current" | "commit-stale" | "settle-current" | "settle-stale";
+export interface LanLocalSendIdentitySharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    joinPending: boolean;
+    beginWork: boolean;
+    commitCache: boolean;
+    clearPending: boolean;
+}
+export function lanLocalSendIdentitySharedLifecyclePlan(sharedValid: boolean, slotValid: boolean, phase: LanLocalSendIdentitySharedPhase): LanLocalSendIdentitySharedPlan {
+    const off: LanLocalSendIdentitySharedPlan = {proceed: false, reuseShared: false, createShared: false, joinPending: false, beginWork: false, commitCache: false, clearPending: false};
+    const known: LanLocalSendIdentitySharedPhase[] = ["init-existing", "init-new", "pending-join", "pending-begin", "commit-current", "commit-stale", "settle-current", "settle-stale"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "pending-join") return slotValid === true ? {...off, proceed: true, joinPending: true} : off;
+    if (phase === "pending-begin") return slotValid === false ? {...off, proceed: true, beginWork: true} : off;
+    if (phase === "commit-current") return {...off, proceed: true, commitCache: true};
+    if (phase === "commit-stale") return off;
+    if (phase === "settle-current") return {...off, proceed: true, clearPending: true};
+    return off;
+}
+export function lanLocalSendIdentitySharedLifecycle1143ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanLocalSendIdentitySharedLifecyclePlan;
+    const initOld = p(true, true, "init-existing");
+    const initOldMissing = p(false, true, "init-existing");
+    const initNew = p(false, false, "init-new");
+    const initNewExisting = p(true, false, "init-new");
+    const join = p(true, true, "pending-join");
+    const joinInvalid = p(true, false, "pending-join");
+    const begin = p(true, false, "pending-begin");
+    const beginBusy = p(true, true, "pending-begin");
+    const commitCurrent = p(true, false, "commit-current");
+    const commitStale = p(true, false, "commit-stale");
+    const settleCurrent = p(true, false, "settle-current");
+    const settleStale = p(true, false, "settle-stale");
+    const unknown = p(true, true, "unknown" as LanLocalSendIdentitySharedPhase);
+    const off = (x: LanLocalSendIdentitySharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.joinPending === false && x.beginWork === false && x.commitCache === false && x.clearPending === false;
+    const checks = [
+        {name: "初始化发现已有有效共享证书身份运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享证书身份运行时创建缓存与在途生成槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "同证书身份已在途生成时允许加入同一共享 Promise，无在途时登记共享在途生成", pass: join.proceed === true && join.joinPending === true && join.beginWork === false && off(joinInvalid) && begin.proceed === true && begin.beginWork === true && off(beginBusy)},
+        {name: "当前证书身份生成完成提交共享身份缓存并记录生成结果", pass: commitCurrent.proceed === true && commitCurrent.commitCache === true && commitCurrent.clearPending === false},
+        {name: "旧证书身份生成结果被新生成替换后拒绝提交共享缓存", pass: off(commitStale) && commitCurrent.commitCache === true},
+        {name: "当前在途证书身份生成收尾清空共享在途槽位", pass: settleCurrent.proceed === true && settleCurrent.clearPending === true && settleCurrent.commitCache === false},
+        {name: "旧在途证书身份生成收尾不清理新生成槽位", pass: off(settleStale) && settleCurrent.clearPending === true},
+        {name: "未知证书身份共享阶段与无效共享拒绝全部动作", pass: off(unknown) && off(p(false, true, "pending-join")) && off(p(false, false, "pending-begin")) && off(p(false, false, "commit-current")) && off(p(false, false, "settle-current"))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanLocalSendIdentitySharedRuntimeState {
+    cache: LocalSendIdentity | null;
+    pending: Promise<LocalSendIdentity | null> | null;
+    epoch: number;
+    mutationEpoch: number;
+    custom: boolean;
+    customError: string;
+    rollback: {snapshot: LocalSendIdentityApplySnapshot; expectedFingerprint: string} | null;
+}
+const localSendIdentitySharedFallback: LanLocalSendIdentitySharedRuntimeState = {cache: null, pending: null, epoch: 0, mutationEpoch: 0, custom: false, customError: "", rollback: null};
+export function sharedLocalSendIdentityState(): LanLocalSendIdentitySharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanLocalSendIdentitySharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "cache" in existing && "pending" in existing && "epoch" in existing && "mutationEpoch" in existing && "custom" in existing && "customError" in existing && "rollback" in existing);
+        const init = lanLocalSendIdentitySharedLifecyclePlan(valid, false, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanLocalSendIdentitySharedRuntimeState;
+        if (init.createShared) {
+            const created: LanLocalSendIdentitySharedRuntimeState = {cache: null, pending: null, epoch: 0, mutationEpoch: 0, custom: false, customError: "", rollback: null};
+            g.__syfeLanLocalSendIdentitySharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return localSendIdentitySharedFallback;
+}
+const lsIdentityShared = sharedLocalSendIdentityState();
 let lsHttpsPort = 0;
 let lsHttpsError = "";
 
@@ -951,8 +1029,8 @@ export async function applyCustomLocalSendIdentity(
     }
     const cfg = pl?.config;
     if (!cfg || typeof cfg !== "object") return {ok: false, error: "无法读取插件配置"};
-    const mutation = ++lsIdentityMutationEpoch;
-    const mutationPlan = (phase: LanIdentityMutationPhase): LanIdentityMutationPlan => lanIdentityMutationPlan(mutation, lsIdentityMutationEpoch, phase);
+    const mutation = ++lsIdentityShared.mutationEpoch;
+    const mutationPlan = (phase: LanIdentityMutationPhase): LanIdentityMutationPlan => lanIdentityMutationPlan(mutation, lsIdentityShared.mutationEpoch, phase);
     if (!mutationPlan("begin").proceed) return {ok: false, error: "证书身份操作已被新的操作取代，请重试"};
     const prev: LocalSendIdentityApplySnapshot = {
         cert: cfg[LS_CUSTOM_CERT_KEY],
@@ -961,17 +1039,17 @@ export async function applyCustomLocalSendIdentity(
         tlsFp: cfg[LS_TLS_FP_KEY],
         tlsCert: cfg[LS_TLS_CERT_KEY],
         tlsKey: cfg[LS_TLS_KEY_KEY],
-        cache: lsIdentityCache,
-        custom: lsIdentityCustom,
-        err: lsIdentityCustomError,
+        cache: lsIdentityShared.cache,
+        custom: lsIdentityShared.custom,
+        err: lsIdentityShared.customError,
     };
     cfg[LS_CUSTOM_CERT_KEY] = checked.certPem;
     cfg[LS_CUSTOM_KEY_KEY] = checked.keyPem;
     cfg[LS_CUSTOM_FP_KEY] = checked.fingerprint;
     cfg[LS_TLS_FP_KEY] = checked.fingerprint;
-    lsIdentityCache = {certPem: checked.certPem, keyPem: checked.keyPem, fingerprint: checked.fingerprint, custom: true};
-    lsIdentityCustom = true;
-    lsIdentityCustomError = "";
+    lsIdentityShared.cache = {certPem: checked.certPem, keyPem: checked.keyPem, fingerprint: checked.fingerprint, custom: true};
+    lsIdentityShared.custom = true;
+    lsIdentityShared.customError = "";
     if (opts?.persist !== false) {
         try {
             await persistLocalSendIdentityConfigAsync(pl, cfg);
@@ -984,9 +1062,9 @@ export async function applyCustomLocalSendIdentity(
                 restoreLocalSendConfigValue(cfg, LS_TLS_FP_KEY, prev.tlsFp);
                 restoreLocalSendConfigValue(cfg, LS_TLS_CERT_KEY, prev.tlsCert);
                 restoreLocalSendConfigValue(cfg, LS_TLS_KEY_KEY, prev.tlsKey);
-                lsIdentityCache = prev.cache;
-                lsIdentityCustom = prev.custom;
-                lsIdentityCustomError = prev.err;
+                lsIdentityShared.cache = prev.cache;
+                lsIdentityShared.custom = prev.custom;
+                lsIdentityShared.customError = prev.err;
             }
             return {ok: false, error: `保存配置失败：${String((e as Error)?.message || e).slice(0, 180)}`};
         }
@@ -994,7 +1072,7 @@ export async function applyCustomLocalSendIdentity(
     if (!mutationPlan("after-save-ok").finish) {
         return {ok: false, error: "证书身份操作已被新的操作取代，请重试"};
     }
-    lsLastApplyRollback = {snapshot: prev, expectedFingerprint: checked.fingerprint};
+    lsIdentityShared.rollback = {snapshot: prev, expectedFingerprint: checked.fingerprint};
     return {ok: true, fingerprint: checked.fingerprint, warnings: checked.warnings};
 }
 
@@ -1037,12 +1115,12 @@ export async function rollbackLocalSendIdentityApply(
     opts?: {persist?: boolean},
 ): Promise<{ok: boolean; fingerprint?: string; error?: string}> {
     const pl = plugin || pluginRef;
-    const pending = lsLastApplyRollback;
+    const pending = lsIdentityShared.rollback;
     if (!pending) return {ok: false, error: "没有可回滚的自定义证书变更"};
     const cfg = pl?.config;
     if (!cfg || typeof cfg !== "object") return {ok: false, error: "无法读取插件配置"};
-    const mutation = ++lsIdentityMutationEpoch;
-    const mutationPlan = (phase: LanIdentityMutationPhase): LanIdentityMutationPlan => lanIdentityMutationPlan(mutation, lsIdentityMutationEpoch, phase);
+    const mutation = ++lsIdentityShared.mutationEpoch;
+    const mutationPlan = (phase: LanIdentityMutationPhase): LanIdentityMutationPlan => lanIdentityMutationPlan(mutation, lsIdentityShared.mutationEpoch, phase);
     if (!mutationPlan("begin").proceed) return {ok: false, error: "证书身份操作已被新的操作取代，请重试"};
     const snap = pending.snapshot;
     restoreLocalSendConfigValue(cfg, LS_CUSTOM_CERT_KEY, snap.cert);
@@ -1051,9 +1129,9 @@ export async function rollbackLocalSendIdentityApply(
     restoreLocalSendConfigValue(cfg, LS_TLS_FP_KEY, snap.tlsFp);
     restoreLocalSendConfigValue(cfg, LS_TLS_CERT_KEY, snap.tlsCert);
     restoreLocalSendConfigValue(cfg, LS_TLS_KEY_KEY, snap.tlsKey);
-    lsIdentityCache = snap.cache;
-    lsIdentityCustom = snap.custom;
-    lsIdentityCustomError = snap.err;
+    lsIdentityShared.cache = snap.cache;
+    lsIdentityShared.custom = snap.custom;
+    lsIdentityShared.customError = snap.err;
     if (opts?.persist !== false) {
         try {
             await persistLocalSendIdentityConfigAsync(pl, cfg);
@@ -1064,7 +1142,7 @@ export async function rollbackLocalSendIdentityApply(
     if (!mutationPlan("after-save-ok").finish) {
         return {ok: false, error: "证书身份操作已被新的操作取代，请重试"};
     }
-    lsLastApplyRollback = null;
+    lsIdentityShared.rollback = null;
     const restoredFp = String(snap.fp || snap.cache?.fingerprint || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
     return {ok: true, fingerprint: restoredFp || undefined};
 }
@@ -1079,7 +1157,7 @@ export async function ensureLocalSendIdentityApplied(
         ? {ok: false, error: opts.forceReason}
         : verifyLocalSendIdentityApplied(plugin, expectedFingerprint);
     if (verified.ok) {
-        lsLastApplyRollback = null;
+        lsIdentityShared.rollback = null;
         return {ok: true, fingerprint: verified.actualFingerprint};
     }
     const reason = verified.error || "HTTPS 服务未使用刚导入的自定义证书";
@@ -1098,28 +1176,28 @@ function resolveExistingLocalSendIdentity(pl: any): LocalSendIdentity | null {
         // 避免继续沿用旧证书身份，导致运行期与重启后的设备指纹不一致。
         const hasPersistedCustom = !!(String(cfg[LS_CUSTOM_CERT_KEY] || "").trim() && String(cfg[LS_CUSTOM_KEY_KEY] || "").trim());
         const hasPersistedAuto = !!(String(cfg[LS_TLS_CERT_KEY] || "").trim() && String(cfg[LS_TLS_KEY_KEY] || "").trim());
-        if (!hasPersistedCustom && !hasPersistedAuto && lsIdentityCache) {
-            lsIdentityCache = null;
-            lsIdentityPending = null;
-            lsIdentityEpoch++;
+        if (!hasPersistedCustom && !hasPersistedAuto && lsIdentityShared.cache) {
+            lsIdentityShared.cache = null;
+            lsIdentityShared.pending = null;
+            lsIdentityShared.epoch++;
         }
         const customCert = String(cfg[LS_CUSTOM_CERT_KEY] || "").trim();
         const customKey = String(cfg[LS_CUSTOM_KEY_KEY] || "").trim();
         if (customCert && customKey) {
-            if (lsIdentityCache && lsIdentityCache.custom && lsIdentityCache.certPem === customCert && lsIdentityCache.keyPem === customKey) {
+            if (lsIdentityShared.cache && lsIdentityShared.cache.custom && lsIdentityShared.cache.certPem === customCert && lsIdentityShared.cache.keyPem === customKey) {
                 let fpChanged = false;
-                if (String(cfg[LS_TLS_FP_KEY] || "").toUpperCase() !== lsIdentityCache.fingerprint) {
-                    cfg[LS_TLS_FP_KEY] = lsIdentityCache.fingerprint;
+                if (String(cfg[LS_TLS_FP_KEY] || "").toUpperCase() !== lsIdentityShared.cache.fingerprint) {
+                    cfg[LS_TLS_FP_KEY] = lsIdentityShared.cache.fingerprint;
                     fpChanged = true;
                 }
                 if (fpChanged) scheduleLocalSendIdentityConfigPersist(pl, cfg);
-                return lsIdentityCache;
+                return lsIdentityShared.cache;
             }
             const checked = validateCustomLocalSendIdentity(customCert, customKey);
             if (checked.ok && checked.certPem && checked.keyPem && checked.fingerprint) {
-                lsIdentityCache = {certPem: checked.certPem, keyPem: checked.keyPem, fingerprint: checked.fingerprint, custom: true};
-                lsIdentityCustom = true;
-                lsIdentityCustomError = "";
+                lsIdentityShared.cache = {certPem: checked.certPem, keyPem: checked.keyPem, fingerprint: checked.fingerprint, custom: true};
+                lsIdentityShared.custom = true;
+                lsIdentityShared.customError = "";
                 const changed = String(cfg[LS_TLS_FP_KEY] || "").toUpperCase() !== checked.fingerprint
                     || String(cfg[LS_CUSTOM_FP_KEY] || "").toUpperCase() !== checked.fingerprint;
                 cfg[LS_TLS_FP_KEY] = checked.fingerprint;
@@ -1127,20 +1205,20 @@ function resolveExistingLocalSendIdentity(pl: any): LocalSendIdentity | null {
                 if (changed) {
                     scheduleLocalSendIdentityConfigPersist(pl, cfg);
                 }
-                return lsIdentityCache;
+                return lsIdentityShared.cache;
             }
-            lsIdentityCustom = false;
-            lsIdentityCustomError = checked.error || "自定义证书无效";
+            lsIdentityShared.custom = false;
+            lsIdentityShared.customError = checked.error || "自定义证书无效";
         } else {
-            lsIdentityCustom = false;
-            lsIdentityCustomError = "";
+            lsIdentityShared.custom = false;
+            lsIdentityShared.customError = "";
         }
         const certPem = String(cfg[LS_TLS_CERT_KEY] || "").trim();
         const keyPem = String(cfg[LS_TLS_KEY_KEY] || "").trim();
         const fp = String(cfg[LS_TLS_FP_KEY] || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
         const fallbackFromCustom = !!(String(cfg[LS_CUSTOM_CERT_KEY] || "").trim() && String(cfg[LS_CUSTOM_KEY_KEY] || "").trim());
         if (certPem && keyPem) {
-            if (lsIdentityCache && !lsIdentityCache.custom && lsIdentityCache.certPem === certPem && lsIdentityCache.keyPem === keyPem) return lsIdentityCache;
+            if (lsIdentityShared.cache && !lsIdentityShared.cache.custom && lsIdentityShared.cache.certPem === certPem && lsIdentityShared.cache.keyPem === keyPem) return lsIdentityShared.cache;
             const req = getNativeRequire();
             const crypto = req?.("crypto");
             try {
@@ -1153,25 +1231,25 @@ function resolveExistingLocalSendIdentity(pl: any): LocalSendIdentity | null {
                 // 自定义证书失效回退时，cfg 里的 TLS 指纹可能还指向自定义证书；此时只要原自动证书与私钥仍配对应恢复原自动身份，
                 // 不再把自动证书覆盖成全新生成的一张（防止回滚时丢失原自动证书）。
                 if (parsedFp && keyMatches && (parsedFp === fp || fallbackFromCustom)) {
-                    lsIdentityCache = {certPem, keyPem, fingerprint: parsedFp, custom: false};
+                    lsIdentityShared.cache = {certPem, keyPem, fingerprint: parsedFp, custom: false};
                     if (parsedFp !== fp) {
                         cfg[LS_TLS_FP_KEY] = parsedFp;
                         scheduleLocalSendIdentityConfigPersist(pl, cfg);
                     }
-                    return lsIdentityCache;
+                    return lsIdentityShared.cache;
                 }
             } catch {
                 // 损坏的证书：回退到重新生成
             }
         }
     }
-    if (lsIdentityCache && !lsIdentityCache.custom) return lsIdentityCache;
+    if (lsIdentityShared.cache && !lsIdentityShared.cache.custom) return lsIdentityShared.cache;
     return null;
 }
 
 /** 把新生成/已就绪的自动证书身份写入缓存与配置（配置有变化时异步保存，不阻塞调用方）。 */
 function commitLocalSendIdentity(pl: any, identity: LocalSendIdentity): LocalSendIdentity {
-    lsIdentityCache = identity;
+    lsIdentityShared.cache = identity;
     const cfg = pl?.config;
     if (cfg && typeof cfg === "object") {
         const changed = String(cfg[LS_TLS_CERT_KEY] || "") !== identity.certPem
@@ -1211,22 +1289,29 @@ export async function getLocalSendIdentityAsync(plugin?: any): Promise<{certPem:
     const pl = plugin || pluginRef;
     const existing = resolveExistingLocalSendIdentity(pl);
     if (existing) return existing;
-    if (lsIdentityPending) return await lsIdentityPending;
-    const epoch = lsIdentityEpoch;
-    let pending: Promise<LocalSendIdentity | null> | null = null;
+    const state = sharedLocalSendIdentityState();
+    const join = lanLocalSendIdentitySharedLifecyclePlan(true, !!state.pending, "pending-join");
+    if (join.proceed && join.joinPending && state.pending) return await state.pending;
+    const begin = lanLocalSendIdentitySharedLifecyclePlan(true, false, "pending-begin");
+    if (!begin.proceed || !begin.beginWork) return null;
+    const epoch = state.epoch;
+    let pending!: Promise<LocalSendIdentity | null>;
     pending = (async (): Promise<LocalSendIdentity | null> => {
         try {
             const generated = await generateLocalSendIdentityAsync();
-            if (epoch !== lsIdentityEpoch) return null;
+            const current = epoch === state.epoch && state.pending === pending;
+            const commit = lanLocalSendIdentitySharedLifecyclePlan(true, false, current ? "commit-current" : "commit-stale");
+            if (!commit.proceed || !commit.commitCache) return null;
             return commitLocalSendIdentity(pl, {...generated, custom: false});
         } catch (e) {
-            if (epoch === lsIdentityEpoch) lsHttpsError = String((e as Error)?.message || e).slice(0, 200);
+            if (epoch === state.epoch) lsHttpsError = String((e as Error)?.message || e).slice(0, 200);
             return null;
         } finally {
-            if (lsIdentityPending === pending) lsIdentityPending = null;
+            const settle = lanLocalSendIdentitySharedLifecyclePlan(true, false, state.pending === pending ? "settle-current" : "settle-stale");
+            if (settle.proceed && settle.clearPending && state.pending === pending) state.pending = null;
         }
     })();
-    lsIdentityPending = pending;
+    state.pending = pending;
     return await pending;
 }
 
@@ -1692,13 +1777,13 @@ export async function lanTempCustomCertKeyType0599ForTest(plugin?: any): Promise
 }
 
 export function resetLocalSendIdentityCacheForTest(): void {
-    lsIdentityCache = null;
-    lsIdentityPending = null;
-    lsIdentityEpoch++;
-    lsIdentityMutationEpoch++;
-    lsIdentityCustom = false;
-    lsIdentityCustomError = "";
-    lsLastApplyRollback = null;
+    lsIdentityShared.cache = null;
+    lsIdentityShared.pending = null;
+    lsIdentityShared.epoch++;
+    lsIdentityShared.mutationEpoch++;
+    lsIdentityShared.custom = false;
+    lsIdentityShared.customError = "";
+    lsIdentityShared.rollback = null;
 }
 
 export interface LocalSendIdentityDetails {
@@ -1744,9 +1829,9 @@ function buildLocalSendIdentityDetails(
         configuredPort: normalizeLocalSendHttpsPort(cfg.lanTempLocalSendHttpsPort),
         httpsPort: ep.port,
         httpsError: ep.error || "",
-        custom: identity.custom === true || lsIdentityCustom,
+        custom: identity.custom === true || lsIdentityShared.custom,
         customConfigured: !!(String(cfg[LS_CUSTOM_CERT_KEY] || "").trim() && String(cfg[LS_CUSTOM_KEY_KEY] || "").trim()),
-        customError: lsIdentityCustomError || "",
+        customError: lsIdentityShared.customError || "",
     };
     try {
         const req = getNativeRequire();
@@ -1862,19 +1947,19 @@ export async function lanSyncIdentityDetailsAsync0716ForTest(): Promise<any> {
 export async function resetLocalSendIdentity(plugin?: any): Promise<{ok: boolean; fingerprint?: string; error?: string}> {
     const pl = plugin || pluginRef;
     try {
-        const mutation = ++lsIdentityMutationEpoch;
-        const mutationPlan = (phase: LanIdentityMutationPhase): LanIdentityMutationPlan => lanIdentityMutationPlan(mutation, lsIdentityMutationEpoch, phase);
+        const mutation = ++lsIdentityShared.mutationEpoch;
+        const mutationPlan = (phase: LanIdentityMutationPhase): LanIdentityMutationPlan => lanIdentityMutationPlan(mutation, lsIdentityShared.mutationEpoch, phase);
         if (!mutationPlan("begin").proceed) return {ok: false, error: "证书身份操作已被新的操作取代，请重试"};
-        lsIdentityEpoch++;
-        lsIdentityPending = null;
+        lsIdentityShared.epoch++;
+        lsIdentityShared.pending = null;
         const next = {...(await generateLocalSendIdentityAsync()), custom: false};
         if (!mutationPlan("after-generate").proceed) {
             return {ok: false, error: "证书身份操作已被新的操作取代，请重试"};
         }
-        lsIdentityCache = next;
-        lsIdentityCustom = false;
-        lsIdentityCustomError = "";
-        lsLastApplyRollback = null;
+        lsIdentityShared.cache = next;
+        lsIdentityShared.custom = false;
+        lsIdentityShared.customError = "";
+        lsIdentityShared.rollback = null;
         const cfg = pl?.config;
         if (cfg && typeof cfg === "object") {
             cfg[LS_TLS_CERT_KEY] = next.certPem;
@@ -6851,39 +6936,39 @@ export async function lanSyncIdentityStorage0826ForTest(): Promise<any> {
     const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
     const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
     const desktop = !!getNativeRequire()?.("crypto");
-    const savedCache = lsIdentityCache;
-    const savedCustom = lsIdentityCustom;
-    const savedCustomError = lsIdentityCustomError;
-    const savedPending = lsIdentityPending;
-    const savedRollback = lsLastApplyRollback;
+    const savedCache = lsIdentityShared.cache;
+    const savedCustom = lsIdentityShared.custom;
+    const savedCustomError = lsIdentityShared.customError;
+    const savedPending = lsIdentityShared.pending;
+    const savedRollback = lsIdentityShared.rollback;
     const stale = {certPem: "STALE-CERT", keyPem: "STALE-KEY", fingerprint: "A".repeat(64), custom: false};
     try {
-        lsIdentityCache = {...stale};
-        lsIdentityPending = null;
-        lsIdentityCustom = false;
-        lsIdentityCustomError = "";
+        lsIdentityShared.cache = {...stale};
+        lsIdentityShared.pending = null;
+        lsIdentityShared.custom = false;
+        lsIdentityShared.customError = "";
         const p1: any = {config: {}};
         const r1 = resolveExistingLocalSendIdentity(p1);
-        rec("empty_config_clears_stale_cache", r1 === null && lsIdentityCache === null,
-            {returned: r1?.fingerprint || null, cache: lsIdentityCache?.fingerprint || null});
+        rec("empty_config_clears_stale_cache", r1 === null && lsIdentityShared.cache === null,
+            {returned: r1?.fingerprint || null, cache: lsIdentityShared.cache?.fingerprint || null});
 
-        lsIdentityCache = {...stale};
+        lsIdentityShared.cache = {...stale};
         const p2: any = {config: null};
         const r2 = resolveExistingLocalSendIdentity(p2);
         rec("missing_storage_context_keeps_cache",
-            r2 === lsIdentityCache && !!lsIdentityCache && lsIdentityCache.fingerprint === stale.fingerprint,
-            {returned: r2?.fingerprint || null, cache: lsIdentityCache?.fingerprint || null});
+            r2 === lsIdentityShared.cache && !!lsIdentityShared.cache && lsIdentityShared.cache.fingerprint === stale.fingerprint,
+            {returned: r2?.fingerprint || null, cache: lsIdentityShared.cache?.fingerprint || null});
 
-        lsIdentityCache = {...stale};
+        lsIdentityShared.cache = {...stale};
         const p3: any = {config: {[LS_CUSTOM_CERT_KEY]: "FAKE-CERT", [LS_CUSTOM_KEY_KEY]: "FAKE-KEY"}};
         try { resolveExistingLocalSendIdentity(p3); } catch { /* 校验失败不影响缓存断言 */ }
         rec("persisted_custom_not_treated_as_missing",
-            lsIdentityCache?.fingerprint === stale.fingerprint,
-            {cache: lsIdentityCache?.fingerprint || null});
+            lsIdentityShared.cache?.fingerprint === stale.fingerprint,
+            {cache: lsIdentityShared.cache?.fingerprint || null});
 
         if (desktop) {
-            lsIdentityCache = {...stale};
-            lsIdentityPending = null;
+            lsIdentityShared.cache = {...stale};
+            lsIdentityShared.pending = null;
             const p4: any = {config: {}};
             const a = await getLocalSendIdentityAsync(p4);
             rec("desktop_async_regenerates_and_persists",
@@ -6892,8 +6977,8 @@ export async function lanSyncIdentityStorage0826ForTest(): Promise<any> {
                 && p4.config[LS_TLS_FP_KEY] === a.fingerprint,
                 {fp: a?.fingerprint?.slice(0, 16), persisted: !!p4.config[LS_TLS_FP_KEY]});
 
-            lsIdentityCache = {...stale};
-            lsIdentityPending = null;
+            lsIdentityShared.cache = {...stale};
+            lsIdentityShared.pending = null;
             const p5: any = {config: {}};
             const b = getLocalSendIdentity(p5);
             rec("desktop_sync_regenerates_and_persists",
@@ -6902,15 +6987,15 @@ export async function lanSyncIdentityStorage0826ForTest(): Promise<any> {
                 && p5.config[LS_TLS_FP_KEY] === b.fingerprint,
                 {fp: b?.fingerprint?.slice(0, 16), persisted: !!p5.config[LS_TLS_FP_KEY]});
 
-            lsIdentityCache = null;
+            lsIdentityShared.cache = null;
             const p6: any = {config: {[LS_TLS_CERT_KEY]: b?.certPem, [LS_TLS_KEY_KEY]: b?.keyPem, [LS_TLS_FP_KEY]: b?.fingerprint}};
             const c = resolveExistingLocalSendIdentity(p6);
             rec("desktop_persisted_identity_restored_after_cache_clear",
-                !!c && c.fingerprint === b?.fingerprint && c.custom !== true && (lsIdentityCache as any)?.fingerprint === b?.fingerprint,
+                !!c && c.fingerprint === b?.fingerprint && c.custom !== true && (lsIdentityShared.cache as any)?.fingerprint === b?.fingerprint,
                 {fp: c?.fingerprint?.slice(0, 16)});
         } else {
-            lsIdentityCache = {...stale};
-            lsIdentityPending = null;
+            lsIdentityShared.cache = {...stale};
+            lsIdentityShared.pending = null;
             const p4: any = {config: {}};
             const a = await getLocalSendIdentityAsync(p4);
             rec("desktop_async_regenerates_and_persists", a === null && Object.keys(p4.config).length === 0, {desktop: false});
@@ -6920,12 +7005,12 @@ export async function lanSyncIdentityStorage0826ForTest(): Promise<any> {
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));
     } finally {
-        lsIdentityEpoch++;
-        lsIdentityPending = savedPending;
-        lsIdentityCache = savedCache;
-        lsIdentityCustom = savedCustom;
-        lsIdentityCustomError = savedCustomError;
-        lsLastApplyRollback = savedRollback;
+        lsIdentityShared.epoch++;
+        lsIdentityShared.pending = savedPending;
+        lsIdentityShared.cache = savedCache;
+        lsIdentityShared.custom = savedCustom;
+        lsIdentityShared.customError = savedCustomError;
+        lsIdentityShared.rollback = savedRollback;
     }
     return {ok: checks.length === 6 && checks.every(c => c.ok), checks};
 }

@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1143",
+        title: "互传证书身份缓存共享运行时与旧生成结果门控",
+        body: [
+            "自审问题：局域网互传 HTTPS 证书身份的内存缓存、在途异步生成 Promise、身份代次、证书变更代次、自定义证书标记与错误以及最近一次应用回滚快照都是单 bundle 私有变量；插件热更新或一键局域网更新后新 bundle 身份缓存为空会重新解析或重新生成 RSA 证书，旧 bundle 的在途生成晚到仍会按其旧代次提交缓存并写回旧插件配置，且旧 bundle 的自定义证书应用/回滚代次与新 bundle 不共享，跨 bundle 同时修改或重置证书身份时可能互相覆盖缓存并导致两端指纹不一致",
+            "实现：在 src/api/lan-sync-discovery.ts 新增 LanLocalSendIdentitySharedPhase、LanLocalSendIdentitySharedPlan、lanLocalSendIdentitySharedLifecyclePlan、lanLocalSendIdentitySharedLifecycle1143ForTest 与共享运行时 __syfeLanLocalSendIdentitySharedRuntime；把证书身份缓存、在途异步生成 Promise、身份代次、变更代次、自定义标记与错误及回滚快照提升到全局运行时，热更新后新旧 bundle 共用同一份身份缓存与同一在途生成；异步生成命中在途加入同一 Promise，无在途时登记共享在途，只有仍持有当前在途槽位且身份代次未变化的生成结果才提交共享身份缓存与配置，旧生成结果拒绝提交且收尾不清理新在途，当前在途收尾清空槽位；自定义证书应用、回滚、重置与过期缓存清理共享同一套身份缓存、代次与回滚状态",
+            "行为：热更新后新旧 bundle 共用同一份互传证书身份与同一在途生成，不重复生成或重复解析证书；旧在途生成结果不覆盖新缓存、不写回旧配置，也不清理新在途；自定义证书变更代次与重置在多 bundle 间一致；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanLocalSendIdentitySharedLifecycle1143ForTest 与对应 Hook（8 项：复用已有共享证书身份运行时且缺失拒绝、无共享时创建缓存与在途生成槽位且已有拒绝重复创建、同证书身份在途加入同一 Promise 与无在途时登记共享在途生成、当前生成完成提交共享身份缓存、旧生成结果拒绝提交缓存、当前在途收尾清空槽位、旧在途收尾不清理新在途、未知阶段与无效共享拒绝全部动作），并保留既有证书身份异步生成与重置用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1142",
         title: "内核分片缓存共享运行时与旧加载结果门控",
         body: [
