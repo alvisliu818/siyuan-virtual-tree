@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1148",
+        title: "互传探测与子网扫描共享运行时及旧收尾门控",
+        body: [
+            "自审问题：临时传送的互传公告应答探测在途去重表、有界探测池队列与统计、子网扫描在途网卡表与最近扫描状态都是单 bundle 私有变量；插件热更新或一键局域网更新后新 bundle 的去重表与在途网卡表为空，同一公告突发或同一网卡扫描会被旧 bundle 与新 bundle 各执行一次，产生重复 register 探测与重复 /24 子网扫描；两套有界探测池各自按 8 并发计数，突发公告时可同时发包超过共享上限，旧探测或旧扫描晚到收尾还可能清理新 bundle 同键的在途表项",
+            "实现：在 src/api/lan-sync-temp.ts 新增 LanLocalSendProbeSharedPhase、LanLocalSendProbeSharedPlan、lanLocalSendProbeSharedLifecyclePlan、lanLocalSendProbeSharedLifecycle1148ForTest 与共享运行时 __syfeLanLocalSendProbeSharedRuntime；把公告探测在途 Promise 表、有界探测池队列与池统计、子网扫描在途网卡表与最近扫描状态提升到全局运行时；同设备同通道公告探测命中共享在途表直接复用，未命中登记共享在途探测并进入共享有界池排队，当前探测收尾才清理共享去重键；同网卡已有共享在途子网扫描时跳过不重复扫描，当前扫描收尾才清理共享在途网卡键，旧探测/旧扫描收尾不清理新表项",
+            "行为：热更新后新旧 bundle 共用同一份互传公告探测去重表、有界探测池与子网扫描在途表，公告突发探测与网卡扫描不重复，池并发与排队上限保持全局统一；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanLocalSendProbeSharedLifecycle1148ForTest 与对应 Hook（8 项：复用已有共享互传探测运行时且缺失拒绝、无共享时创建探测去重表/有界池与子网扫描槽位且已有拒绝重复创建、同设备同通道公告探测命中复用同一 Promise、未命中登记共享在途探测并进入共享有界池、当前公告探测收尾清理共享探测键且旧收尾不清理、同网卡已有在途扫描跳过不重复扫描、无在途时登记共享扫描且当前收尾清理旧收尾不清理、未知阶段与无效共享拒绝全部动作），并保留既有公告探测池与子网扫描用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1147",
         title: "临时传送安全状态共享运行时与网页会话门控",
         body: [

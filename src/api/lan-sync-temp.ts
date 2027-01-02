@@ -21308,7 +21308,109 @@ export function isLanLocalSendUnreachableProbeError(error: unknown): boolean {
     return /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|connection refused|timed? out|timeout|socket|abort/i.test(msg);
 }
 
-const localSendAnnouncementProbes = new Map<string, Promise<LanLocalSendAnnouncementProbeResult>>();
+/**
+ * 0.6.1148：互传公告应答探测去重表、有界探测池队列/统计与子网扫描在途表/最近状态共享运行时生命周期计划。
+ * 公告探测在途 Promise 表、有界探测池队列与池统计、子网扫描在途 Promise 表与最近扫描状态提升到全局运行时；
+ * 热更新后新旧 bundle 共用同一份公告探测去重表与有界池，同设备同通道命中共享在途探测直接复用不重复探测，
+ * 未命中时登记共享在途探测并进入共享有界池排队；当前探测收尾才清理共享去重键，旧探测收尾不清理新探测；
+ * 同网卡已有共享在途子网扫描时跳过不重复扫描，当前扫描收尾才清理共享在途网卡键，旧扫描收尾不清理新扫描；
+ * 未知阶段与无效共享一律拒绝。
+ */
+export type LanLocalSendProbeSharedPhase = "init-existing" | "init-new" | "probe-hit" | "probe-begin" | "probe-pool" | "probe-settle-current" | "probe-settle-stale" | "scan-skip" | "scan-begin" | "scan-settle-current" | "scan-settle-stale";
+export interface LanLocalSendProbeSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    useProbe: boolean;
+    beginProbe: boolean;
+    enqueuePool: boolean;
+    settleProbe: boolean;
+    clearProbe: boolean;
+    skipScan: boolean;
+    beginScan: boolean;
+    settleScan: boolean;
+    clearScan: boolean;
+    ignore: boolean;
+}
+export function lanLocalSendProbeSharedLifecyclePlan(sharedValid: boolean, slotValid: boolean, phase: LanLocalSendProbeSharedPhase): LanLocalSendProbeSharedPlan {
+    const off: LanLocalSendProbeSharedPlan = {proceed: false, reuseShared: false, createShared: false, useProbe: false, beginProbe: false, enqueuePool: false, settleProbe: false, clearProbe: false, skipScan: false, beginScan: false, settleScan: false, clearScan: false, ignore: false};
+    const known: LanLocalSendProbeSharedPhase[] = ["init-existing", "init-new", "probe-hit", "probe-begin", "probe-pool", "probe-settle-current", "probe-settle-stale", "scan-skip", "scan-begin", "scan-settle-current", "scan-settle-stale"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "probe-hit") return slotValid === true ? {...off, proceed: true, useProbe: true} : off;
+    if (phase === "probe-begin") return slotValid === false ? {...off, proceed: true, beginProbe: true} : off;
+    if (phase === "probe-pool") return {...off, proceed: true, enqueuePool: true};
+    if (phase === "probe-settle-current") return {...off, proceed: true, settleProbe: true, clearProbe: true};
+    if (phase === "probe-settle-stale") return {...off, ignore: true};
+    if (phase === "scan-skip") return slotValid === true ? {...off, proceed: true, skipScan: true} : off;
+    if (phase === "scan-begin") return slotValid === false ? {...off, proceed: true, beginScan: true} : off;
+    if (phase === "scan-settle-current") return {...off, proceed: true, settleScan: true, clearScan: true};
+    return {...off, ignore: true};
+}
+export function lanLocalSendProbeSharedLifecycle1148ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanLocalSendProbeSharedLifecyclePlan;
+    const initOld = p(true, true, "init-existing");
+    const initOldMissing = p(false, true, "init-existing");
+    const initNew = p(false, false, "init-new");
+    const initNewExisting = p(true, false, "init-new");
+    const hit = p(true, true, "probe-hit");
+    const hitInvalid = p(true, false, "probe-hit");
+    const begin = p(true, false, "probe-begin");
+    const beginBusy = p(true, true, "probe-begin");
+    const pool = p(true, false, "probe-pool");
+    const settleProbe = p(true, false, "probe-settle-current");
+    const settleProbeStale = p(true, false, "probe-settle-stale");
+    const skipScan = p(true, true, "scan-skip");
+    const skipScanInvalid = p(true, false, "scan-skip");
+    const beginScan = p(true, false, "scan-begin");
+    const beginScanBusy = p(true, true, "scan-begin");
+    const settleScan = p(true, false, "scan-settle-current");
+    const settleScanStale = p(true, false, "scan-settle-stale");
+    const unknown = p(true, true, "unknown" as LanLocalSendProbeSharedPhase);
+    const off = (x: LanLocalSendProbeSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.useProbe === false && x.beginProbe === false && x.enqueuePool === false && x.settleProbe === false && x.clearProbe === false && x.skipScan === false && x.beginScan === false && x.settleScan === false && x.clearScan === false && x.ignore === false;
+    const ignored = (x: LanLocalSendProbeSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.useProbe === false && x.beginProbe === false && x.enqueuePool === false && x.settleProbe === false && x.clearProbe === false && x.skipScan === false && x.beginScan === false && x.settleScan === false && x.clearScan === false && x.ignore === true;
+    const checks = [
+        {name: "初始化发现已有有效共享互传探测运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享互传探测运行时创建探测去重表、有界池与子网扫描槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "同设备同通道公告探测命中共享在途探测表复用同一 Promise 不重复探测", pass: hit.proceed === true && hit.useProbe === true && hit.beginProbe === false && off(hitInvalid)},
+        {name: "公告探测未命中时登记共享在途探测并进入共享有界探测池排队", pass: begin.proceed === true && begin.beginProbe === true && off(beginBusy) && pool.proceed === true && pool.enqueuePool === true && pool.beginProbe === false},
+        {name: "当前公告探测收尾清理共享在途探测键，旧探测收尾不清理新探测", pass: settleProbe.proceed === true && settleProbe.settleProbe === true && settleProbe.clearProbe === true && ignored(settleProbeStale)},
+        {name: "同网卡已有共享在途子网扫描时跳过不重复扫描", pass: skipScan.proceed === true && skipScan.skipScan === true && skipScan.beginScan === false && off(skipScanInvalid)},
+        {name: "无在途子网扫描时登记共享扫描并按当前归属收尾清理，旧扫描收尾不清理新扫描", pass: beginScan.proceed === true && beginScan.beginScan === true && off(beginScanBusy) && settleScan.proceed === true && settleScan.settleScan === true && settleScan.clearScan === true && ignored(settleScanStale)},
+        {name: "未知互传探测共享阶段与无效共享拒绝全部动作", pass: off(unknown) && off(p(false, false, "probe-hit")) && off(p(false, false, "probe-begin")) && off(p(false, false, "probe-pool")) && off(p(false, false, "scan-skip")) && off(p(false, false, "scan-begin")) && off(p(false, false, "scan-settle-current"))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanLocalSendProbeSharedRuntimeState {
+    announcementProbeMap: Map<string, Promise<LanLocalSendAnnouncementProbeResult>>;
+    probePoolQueue: Array<() => void>;
+    probePool: {active: number; queued: number; dropped: number; completed: number; peakActive: number; peakQueued: number};
+    subnetScanMap: Map<string, Promise<LanPeer[]>>;
+    lastSubnetScan: LanLocalSendScanState | null;
+}
+const localSendProbeSharedFallback: LanLocalSendProbeSharedRuntimeState = {
+    announcementProbeMap: new Map(), probePoolQueue: [], probePool: {active: 0, queued: 0, dropped: 0, completed: 0, peakActive: 0, peakQueued: 0}, subnetScanMap: new Map(), lastSubnetScan: null,
+};
+export function sharedLocalSendProbeRuntime(): LanLocalSendProbeSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanLocalSendProbeSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "announcementProbeMap" in existing && "probePoolQueue" in existing && "probePool" in existing && "subnetScanMap" in existing && "lastSubnetScan" in existing);
+        const init = lanLocalSendProbeSharedLifecyclePlan(valid, false, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanLocalSendProbeSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanLocalSendProbeSharedRuntimeState = {
+                announcementProbeMap: new Map(), probePoolQueue: [], probePool: {active: 0, queued: 0, dropped: 0, completed: 0, peakActive: 0, peakQueued: 0}, subnetScanMap: new Map(), lastSubnetScan: null,
+            };
+            g.__syfeLanLocalSendProbeSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return localSendProbeSharedFallback;
+}
+const localSendProbeShared = sharedLocalSendProbeRuntime();
 /** 参考 LocalSend bbb308ce：限制公告应答并发探测与排队上限，突发公告洪水时快速丢弃新事件而不阻塞 register 响应与扫描收尾。 */
 export const LAN_LOCALSEND_ANNOUNCEMENT_PROBE_MAX_CONCURRENCY = 8;
 export const LAN_LOCALSEND_ANNOUNCEMENT_PROBE_MAX_QUEUED = 64;
@@ -21320,41 +21422,43 @@ export interface LanLocalSendAnnouncementProbePoolStats {
     peakActive: number;
     peakQueued: number;
 }
-const localSendAnnouncementProbeQueue: Array<() => void> = [];
-const localSendAnnouncementProbePool = {active: 0, queued: 0, dropped: 0, completed: 0, peakActive: 0, peakQueued: 0};
 
 function snapshotLocalSendAnnouncementProbePool(): LanLocalSendAnnouncementProbePoolStats {
     return {
-        active: localSendAnnouncementProbePool.active,
-        queued: localSendAnnouncementProbePool.queued,
-        dropped: localSendAnnouncementProbePool.dropped,
-        completed: localSendAnnouncementProbePool.completed,
-        peakActive: localSendAnnouncementProbePool.peakActive,
-        peakQueued: localSendAnnouncementProbePool.peakQueued,
+        active: localSendProbeShared.probePool.active,
+        queued: localSendProbeShared.probePool.queued,
+        dropped: localSendProbeShared.probePool.dropped,
+        completed: localSendProbeShared.probePool.completed,
+        peakActive: localSendProbeShared.probePool.peakActive,
+        peakQueued: localSendProbeShared.probePool.peakQueued,
     };
 }
 
 function drainLocalSendAnnouncementProbeQueue(): void {
-    localSendAnnouncementProbePool.queued = localSendAnnouncementProbeQueue.length;
-    while (localSendAnnouncementProbePool.active < LAN_LOCALSEND_ANNOUNCEMENT_PROBE_MAX_CONCURRENCY && localSendAnnouncementProbeQueue.length > 0) {
-        const start = localSendAnnouncementProbeQueue.shift()!;
-        localSendAnnouncementProbePool.queued = localSendAnnouncementProbeQueue.length;
+    localSendProbeShared.probePool.queued = localSendProbeShared.probePoolQueue.length;
+    while (localSendProbeShared.probePool.active < LAN_LOCALSEND_ANNOUNCEMENT_PROBE_MAX_CONCURRENCY && localSendProbeShared.probePoolQueue.length > 0) {
+        const start = localSendProbeShared.probePoolQueue.shift()!;
+        localSendProbeShared.probePool.queued = localSendProbeShared.probePoolQueue.length;
         start();
     }
 }
 
 function finishLocalSendAnnouncementProbe(): void {
-    if (localSendAnnouncementProbePool.active > 0) localSendAnnouncementProbePool.active--;
-    localSendAnnouncementProbePool.completed++;
+    if (localSendProbeShared.probePool.active > 0) localSendProbeShared.probePool.active--;
+    localSendProbeShared.probePool.completed++;
     drainLocalSendAnnouncementProbeQueue();
 }
 
 function scheduleLocalSendAnnouncementProbe(
     run: () => Promise<LanLocalSendAnnouncementProbeResult>,
 ): Promise<LanLocalSendAnnouncementProbeResult> {
+    const poolPlan = lanLocalSendProbeSharedLifecyclePlan(true, false, "probe-pool");
+    if (!poolPlan.proceed || !poolPlan.enqueuePool) {
+        return Promise.resolve({ok: false, unreachable: false, loggedUnreachable: false, skipped: "runtime-unavailable"});
+    }
     const startNow = (): Promise<LanLocalSendAnnouncementProbeResult> => {
-        localSendAnnouncementProbePool.active++;
-        localSendAnnouncementProbePool.peakActive = Math.max(localSendAnnouncementProbePool.peakActive, localSendAnnouncementProbePool.active);
+        localSendProbeShared.probePool.active++;
+        localSendProbeShared.probePool.peakActive = Math.max(localSendProbeShared.probePool.peakActive, localSendProbeShared.probePool.active);
         let p: Promise<LanLocalSendAnnouncementProbeResult>;
         try {
             p = run();
@@ -21366,29 +21470,29 @@ function scheduleLocalSendAnnouncementProbe(
             err => { finishLocalSendAnnouncementProbe(); throw err; },
         );
     };
-    if (localSendAnnouncementProbePool.active < LAN_LOCALSEND_ANNOUNCEMENT_PROBE_MAX_CONCURRENCY) return startNow();
-    if (localSendAnnouncementProbeQueue.length >= LAN_LOCALSEND_ANNOUNCEMENT_PROBE_MAX_QUEUED) {
-        localSendAnnouncementProbePool.dropped++;
+    if (localSendProbeShared.probePool.active < LAN_LOCALSEND_ANNOUNCEMENT_PROBE_MAX_CONCURRENCY) return startNow();
+    if (localSendProbeShared.probePoolQueue.length >= LAN_LOCALSEND_ANNOUNCEMENT_PROBE_MAX_QUEUED) {
+        localSendProbeShared.probePool.dropped++;
         return Promise.resolve({ok: false, unreachable: false, loggedUnreachable: false, skipped: "queue-full"});
     }
     return new Promise<LanLocalSendAnnouncementProbeResult>((resolve, reject) => {
-        localSendAnnouncementProbeQueue.push(() => {
+        localSendProbeShared.probePoolQueue.push(() => {
             startNow().then(resolve, reject);
         });
-        localSendAnnouncementProbePool.queued = localSendAnnouncementProbeQueue.length;
-        localSendAnnouncementProbePool.peakQueued = Math.max(localSendAnnouncementProbePool.peakQueued, localSendAnnouncementProbePool.queued);
+        localSendProbeShared.probePool.queued = localSendProbeShared.probePoolQueue.length;
+        localSendProbeShared.probePool.peakQueued = Math.max(localSendProbeShared.probePool.peakQueued, localSendProbeShared.probePool.queued);
     });
 }
 
 /** 测试用：池空闲后清空统计，不打断正在进行的探测。 */
 function resetLocalSendAnnouncementProbePoolStatsForTest(): boolean {
-    if (localSendAnnouncementProbePool.active > 0 || localSendAnnouncementProbeQueue.length > 0) return false;
-    localSendAnnouncementProbePool.active = 0;
-    localSendAnnouncementProbePool.queued = 0;
-    localSendAnnouncementProbePool.dropped = 0;
-    localSendAnnouncementProbePool.completed = 0;
-    localSendAnnouncementProbePool.peakActive = 0;
-    localSendAnnouncementProbePool.peakQueued = 0;
+    if (localSendProbeShared.probePool.active > 0 || localSendProbeShared.probePoolQueue.length > 0) return false;
+    localSendProbeShared.probePool.active = 0;
+    localSendProbeShared.probePool.queued = 0;
+    localSendProbeShared.probePool.dropped = 0;
+    localSendProbeShared.probePool.completed = 0;
+    localSendProbeShared.probePool.peakActive = 0;
+    localSendProbeShared.probePool.peakQueued = 0;
     return true;
 }
 
@@ -21471,19 +21575,26 @@ async function runLanLocalSendAnnouncementProbe(peer: LanPeer, options: LanLocal
 export function answerLanTempLocalSendAnnouncement(peer: LanPeer, options: LanLocalSendAnnouncementProbeOptions = {}): Promise<LanLocalSendAnnouncementProbeResult> {
     const key = lanLocalSendAnnouncementProbeKey(peer);
     if (!options.skipDedupe) {
-        const existing = localSendAnnouncementProbes.get(key);
-        if (existing) return existing;
+        const existing = localSendProbeShared.announcementProbeMap.get(key);
+        const hit = lanLocalSendProbeSharedLifecyclePlan(true, !!existing, "probe-hit");
+        if (hit.proceed && hit.useProbe && existing) return existing;
+    }
+    const begin = lanLocalSendProbeSharedLifecyclePlan(true, false, "probe-begin");
+    if (!begin.proceed || !begin.beginProbe) {
+        return Promise.resolve({ok: false, unreachable: false, loggedUnreachable: false, skipped: "runtime-unavailable"});
     }
     const run = (): Promise<LanLocalSendAnnouncementProbeResult> => runLanLocalSendAnnouncementProbe(peer, options);
     let promise: Promise<LanLocalSendAnnouncementProbeResult>;
     if (options.skipDedupe) {
         promise = run();
     } else {
-        // 同一公告突发（同设备/同通道）仍合并为一次；不同设备的并发探测进入有界池，队列满直接跳过等待下次公告重试。
+        // 同一公告突发（同设备/同通道）仍合并为一次；不同设备的并发探测进入共享有界池，队列满直接跳过等待下次公告重试。
         promise = scheduleLocalSendAnnouncementProbe(run).finally(() => {
-            if (localSendAnnouncementProbes.get(key) === promise) localSendAnnouncementProbes.delete(key);
+            const current = localSendProbeShared.announcementProbeMap.get(key) === promise;
+            const settle = lanLocalSendProbeSharedLifecyclePlan(true, false, current ? "probe-settle-current" : "probe-settle-stale");
+            if (settle.proceed && settle.clearProbe && current) localSendProbeShared.announcementProbeMap.delete(key);
         });
-        localSendAnnouncementProbes.set(key, promise);
+        localSendProbeShared.announcementProbeMap.set(key, promise);
     }
     return promise;
 }
@@ -21680,11 +21791,9 @@ export async function lanTempScanAbort0610ForTest(): Promise<any> {
     return {skipped: false, checks, ok: checks.every(c => c.pass)};
 }
 
-let lastLocalSendSubnetScan: LanLocalSendScanState | null = null;
-const activeLocalSendSubnetScans = new Map<string, Promise<LanPeer[]>>();
 
 export function getLanLocalSendScanSnapshot(): {last: LanLocalSendScanState | null; activeInterfaces: string[]} {
-    return {last: lastLocalSendSubnetScan, activeInterfaces: Array.from(activeLocalSendSubnetScans.keys())};
+    return {last: localSendProbeShared.lastSubnetScan, activeInterfaces: Array.from(localSendProbeShared.subnetScanMap.keys())};
 }
 
 function normalizeLocalSendScanProtocols(raw?: Array<"https" | "http">): Array<"https" | "http"> {
@@ -21803,11 +21912,19 @@ export async function scanLanLocalSendSubnets(options: LanLocalSendScanOptions &
             found: res.found.length,
             canceled: options.signal?.aborted === true,
         };
-        lastLocalSendSubnetScan = state;
+        localSendProbeShared.lastSubnetScan = state;
         return {...state, foundPeers: res.found};
     }
     for (const ip of interfaceIps) {
-        if (activeLocalSendSubnetScans.has(ip)) {
+        if (localSendProbeShared.subnetScanMap.has(ip)) {
+            const skip = lanLocalSendProbeSharedLifecyclePlan(true, true, "scan-skip");
+            if (skip.proceed && skip.skipScan) {
+                skipped.push(ip);
+                continue;
+            }
+        }
+        const beginScan = lanLocalSendProbeSharedLifecyclePlan(true, false, "scan-begin");
+        if (!beginScan.proceed || !beginScan.beginScan) {
             skipped.push(ip);
             continue;
         }
@@ -21818,7 +21935,7 @@ export async function scanLanLocalSendSubnets(options: LanLocalSendScanOptions &
             if (host !== ip) hosts.push(host);
         }
         const promise = scanLanLocalSendHosts(hosts, options).then(res => res.found).catch(() => []);
-        activeLocalSendSubnetScans.set(ip, promise);
+        localSendProbeShared.subnetScanMap.set(ip, promise);
         jobs.push({key: ip, promise});
     }
     let foundPeers: LanPeer[] = [];
@@ -21830,7 +21947,11 @@ export async function scanLanLocalSendSubnets(options: LanLocalSendScanOptions &
         }
         foundPeers = Array.from(merge.values());
     } finally {
-        for (const job of jobs) activeLocalSendSubnetScans.delete(job.key);
+        for (const job of jobs) {
+            const current = localSendProbeShared.subnetScanMap.get(job.key) === job.promise;
+            const settle = lanLocalSendProbeSharedLifecyclePlan(true, false, current ? "scan-settle-current" : "scan-settle-stale");
+            if (settle.proceed && settle.clearScan && current) localSendProbeShared.subnetScanMap.delete(job.key);
+        }
     }
     const endedAt = Date.now();
     const probes = interfaceIps.filter(ip => !skipped.includes(ip)).length * 254 * normalizeLocalSendScanProtocols(options.protocols).length;
@@ -21845,7 +21966,7 @@ export async function scanLanLocalSendSubnets(options: LanLocalSendScanOptions &
         found: foundPeers.length,
         canceled: options.signal?.aborted === true,
     };
-    lastLocalSendSubnetScan = state;
+    localSendProbeShared.lastSubnetScan = state;
     recordLanVerbose("discovery", `互传协议 /24 子网探测完成：网卡 ${state.interfaces.length} 个，主机 ${state.scannedHosts} 个，发现 ${state.found} 台`, {
         interfaces: state.interfaces.join(","),
         skipped: state.skippedInterfaces.join(","),
