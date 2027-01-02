@@ -4254,6 +4254,61 @@ export function lanDiscoveryLifecycleShared1150ForTest(): {ok: boolean; checks: 
     ];
     return {ok: checks.every(c => c.pass === true), checks};
 }
+
+/**
+ * 0.6.1159：设备发现同协议对端表（peers）纳入共享发现生命周期运行时，避免热更新/重载后已发现设备丢失。
+ * 初始化复用已有运行时并确保 peers 表存在，旧版本共享运行时缺少 peers 字段时就地补齐；
+ * 新运行时创建时一并创建 peers 表；收到公告写入/刷新对端、过期清理、读取与清空均按阶段门控。
+ */
+export type LanDiscoveryPeersSharedPhase = "init-existing" | "init-new" | "upsert" | "expire" | "read" | "clear-start" | "clear-stop" | "clear-manual";
+export interface LanDiscoveryPeersSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    ensurePeers: boolean;
+    mutatePeers: boolean;
+    deletePeer: boolean;
+    readPeers: boolean;
+    clearPeers: boolean;
+}
+export function lanDiscoveryPeersSharedPlan(sharedValid: boolean, phase: LanDiscoveryPeersSharedPhase): LanDiscoveryPeersSharedPlan {
+    const off: LanDiscoveryPeersSharedPlan = {proceed: false, reuseShared: false, createShared: false, ensurePeers: false, mutatePeers: false, deletePeer: false, readPeers: false, clearPeers: false};
+    const known: LanDiscoveryPeersSharedPhase[] = ["init-existing", "init-new", "upsert", "expire", "read", "clear-start", "clear-stop", "clear-manual"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true, ensurePeers: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "upsert") return {...off, proceed: true, mutatePeers: true};
+    if (phase === "expire") return {...off, proceed: true, deletePeer: true};
+    if (phase === "read") return {...off, proceed: true, readPeers: true};
+    return {...off, proceed: true, clearPeers: true};
+}
+export function lanDiscoveryPeersShared1159ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanDiscoveryPeersSharedPlan;
+    const off = (x: LanDiscoveryPeersSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.ensurePeers === false && x.mutatePeers === false && x.deletePeer === false && x.readPeers === false && x.clearPeers === false;
+    const initOld = p(true, "init-existing");
+    const initOldMissing = p(false, "init-existing");
+    const initNew = p(false, "init-new");
+    const initNewExisting = p(true, "init-new");
+    const upsert = p(true, "upsert");
+    const expire = p(true, "expire");
+    const read = p(true, "read");
+    const clearStart = p(true, "clear-start");
+    const clearStop = p(true, "clear-stop");
+    const clearManual = p(true, "clear-manual");
+    const unknown = p(true, "unknown" as LanDiscoveryPeersSharedPhase);
+    const checks = [
+        {name: "初始化发现已有有效共享运行时复用并确保对端表存在，缺失共享时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.ensurePeers === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享运行时创建运行时与对端表，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && initNew.ensurePeers === false && off(initNewExisting)},
+        {name: "收到设备公告时仅允许写入或刷新共享对端表，不清理不读取不删除", pass: upsert.proceed === true && upsert.mutatePeers === true && upsert.clearPeers === false && upsert.deletePeer === false && upsert.readPeers === false},
+        {name: "超时清理仅允许删除过期对端项，不整体清空不写入不读取", pass: expire.proceed === true && expire.deletePeer === true && expire.mutatePeers === false && expire.clearPeers === false && expire.readPeers === false},
+        {name: "列出设备仅允许读取共享对端表，不修改不删除不清空", pass: read.proceed === true && read.readPeers === true && read.mutatePeers === false && read.deletePeer === false && read.clearPeers === false},
+        {name: "启动清空、停止清空与手动清空三种场景均只允许清空共享对端表", pass: clearStart.proceed === true && clearStart.clearPeers === true && clearStop.proceed === true && clearStop.clearPeers === true && clearManual.proceed === true && clearManual.clearPeers === true && clearStart.mutatePeers === false && clearStop.deletePeer === false && clearManual.readPeers === false},
+        {name: "无效共享运行时拒绝写入、清理、读取与清空全部操作", pass: off(p(false, "upsert")) && off(p(false, "expire")) && off(p(false, "read")) && off(p(false, "clear-start")) && off(p(false, "clear-stop")) && off(p(false, "clear-manual"))},
+        {name: "未知对端表共享阶段即使共享有效也拒绝全部动作", pass: off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
 export interface LanDiscoveryLifecycleSharedRuntimeState {
     discoveryBindEpoch: number;
     multicastListenEpoch: number;
@@ -4264,10 +4319,12 @@ export interface LanDiscoveryLifecycleSharedRuntimeState {
     localSendPeers: Map<string, LanPeer>;
     localSendAnnouncementLogSignatures: Map<string, string>;
     reportedErrors: Set<string>;
+    /** 0.6.1159：同协议设备发现在线对端表（热更新后继续沿用，不随旧 bundle 丢失）。 */
+    peers: Map<string, LanPeer>;
 }
 const discoveryLifecycleSharedFallback: LanDiscoveryLifecycleSharedRuntimeState = {
     discoveryBindEpoch: 0, multicastListenEpoch: 0, localSendAnnounceEpoch: 0, localSendV4BindEpoch: 0, localSendV6BindEpoch: 0,
-    localSendAnnounceTimers: new Set(), localSendPeers: new Map(), localSendAnnouncementLogSignatures: new Map(), reportedErrors: new Set(),
+    localSendAnnounceTimers: new Set(), localSendPeers: new Map(), localSendAnnouncementLogSignatures: new Map(), reportedErrors: new Set(), peers: new Map(),
 };
 export function sharedLanDiscoveryLifecycleRuntime(): LanDiscoveryLifecycleSharedRuntimeState {
     try {
@@ -4278,11 +4335,18 @@ export function sharedLanDiscoveryLifecycleRuntime(): LanDiscoveryLifecycleShare
             && typeof existing.localSendAnnounceEpoch === "number" && typeof existing.localSendV4BindEpoch === "number" && typeof existing.localSendV6BindEpoch === "number"
             && "localSendAnnounceTimers" in existing && "localSendPeers" in existing && "localSendAnnouncementLogSignatures" in existing && "reportedErrors" in existing);
         const init = lanDiscoveryLifecycleSharedPlan(valid, false, valid ? "init-existing" : "init-new");
-        if (init.reuseShared && valid) return existing as LanDiscoveryLifecycleSharedRuntimeState;
+        if (init.reuseShared && valid) {
+            const peersInit = lanDiscoveryPeersSharedPlan(true, "init-existing");
+            if (peersInit.ensurePeers && !(existing.peers instanceof Map)) existing.peers = new Map<string, LanPeer>();
+            return existing as LanDiscoveryLifecycleSharedRuntimeState;
+        }
         if (init.createShared) {
+            const peersInit = lanDiscoveryPeersSharedPlan(false, "init-new");
+            if (!peersInit.createShared) return discoveryLifecycleSharedFallback;
             const created: LanDiscoveryLifecycleSharedRuntimeState = {
                 discoveryBindEpoch: 0, multicastListenEpoch: 0, localSendAnnounceEpoch: 0, localSendV4BindEpoch: 0, localSendV6BindEpoch: 0,
                 localSendAnnounceTimers: new Set(), localSendPeers: new Map(), localSendAnnouncementLogSignatures: new Map(), reportedErrors: new Set(),
+                peers: new Map(),
             };
             g.__syfeLanDiscoveryLifecycleSharedRuntime = created;
             return created;
@@ -4460,7 +4524,8 @@ let boundPort = DISCOVERY_PORT;
 let boundIntervalMs = BROADCAST_INTERVAL_MS;
 let started = false;
 let starting = false;
-const peers = new Map<string, LanPeer>();
+// 0.6.1159：同协议发现在线对端表改为共享运行时 discoveryLifecycleShared.peers，热更新后继续沿用。
+const peers = discoveryLifecycleShared.peers;
 
 /** 0.6.1092：设备发现 IPv4 UDP 绑定异步回调代际门控。startLanDiscovery 发起绑定前递增代次并捕获本次代次；stopLanDiscovery 或再次 start/restart 会递增代次，使旧套接字迟到的 onSocket/onBound/onError 只关闭遗留套接字，不再写入全局 socket、开始标记、广播定时器或错误状态；当前代回调仍按原流程登记套接字、更新 started/starting、创建广播定时器并立即广播。 */
 export type LanDiscoveryBindPhase = "socket" | "bound" | "error" | "stop";
@@ -5298,8 +5363,9 @@ function broadcast(): void {
 function prune(): void {
     const now = Date.now();
     const ttlMs = normalizeLanDiscoveryTimeoutSec(pluginRef?.config?.lanDiscoveryTimeoutSec) * 1000;
+    const expirePlan = lanDiscoveryPeersSharedPlan(peers instanceof Map, "expire");
     for (const [id, peer] of peers) {
-        if (now - peer.lastSeen > ttlMs) peers.delete(id);
+        if (now - peer.lastSeen > ttlMs && expirePlan.proceed && expirePlan.deletePeer) peers.delete(id);
     }
     for (const [id, peer] of discoveryLifecycleShared.localSendPeers) {
         if (now - peer.lastSeen > ttlMs) {
@@ -6390,8 +6456,9 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
             address: peer.address,
             port: peer.port,
         });
+        const peerUpsertPlan = lanDiscoveryPeersSharedPlan(peers instanceof Map, "upsert");
         const prevPeer = peers.get(peer.deviceId);
-        setLanDiscoveryPeerBounded(peers, peer.deviceId, peer);
+        if (peerUpsertPlan.proceed && peerUpsertPlan.mutatePeers) setLanDiscoveryPeerBounded(peers, peer.deviceId, peer);
         rememberRecentPeer(peer);
         if (!prevPeer || prevPeer.address !== peer.address || prevPeer.port !== peer.port || prevPeer.name !== peer.name) {
             recordLanDiscoveryDebugLog(`[组播] 发现设备 ${peer.name} ${peer.address}:${peer.port}`);
@@ -6410,7 +6477,7 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
             if (!agentId || !agentToken) continue;
             const key = `${incomingId}:${agentId}`;
             const alive = peers.get(key);
-            setLanDiscoveryPeerBounded(peers, key, {
+            if (peerUpsertPlan.proceed && peerUpsertPlan.mutatePeers) setLanDiscoveryPeerBounded(peers, key, {
                 deviceId: key,
                 name: String(agent?.name || "移动端").slice(0, LAN_DISCOVERY_AGENT_NAME_MAX_LEN),
                 address: peerAddress,
@@ -6537,7 +6604,8 @@ export function startLanDiscovery(plugin: any): boolean {
     const settings = getLanDiscoverySettings(plugin);
     if (!settings.enabled) {
         if (started || starting || discoverySocketsShared.socket || discoverySocketsShared.socket6) stopLanDiscovery();
-        peers.clear();
+        const clearStartPlan = lanDiscoveryPeersSharedPlan(peers instanceof Map, "clear-start");
+        if (clearStartPlan.proceed && clearStartPlan.clearPeers) peers.clear();
         return false;
     }
     const multicastKey = settings.multicastEnabled ? `${settings.multicastGroup}:${settings.multicastPort}` : "off";
@@ -6856,7 +6924,8 @@ export function stopLanDiscovery(): void {
     multicastGroup = "";
     multicastPort = 0;
     advertisePort = 0;
-    peers.clear();
+    const clearStopPlan = lanDiscoveryPeersSharedPlan(peers instanceof Map, "clear-stop");
+    if (clearStopPlan.proceed && clearStopPlan.clearPeers) peers.clear();
     stopLocalSendListener();
     discoveryLifecycleShared.reportedErrors.clear();
     pluginRef = null;
@@ -6887,11 +6956,14 @@ function localAgentPeers(): LanPeer[] {
 /** 当前在线的同网段设备（超时时间内收到过广播，默认 20 秒，可配置 5~300 秒），以及经本机服务端接入的移动端。 */
 export function listLanPeers(): LanPeer[] {
     prune();
-    return [...Array.from(peers.values()), ...Array.from(discoveryLifecycleShared.localSendPeers.values()), ...localAgentPeers()].sort((a, b) => b.lastSeen - a.lastSeen);
+    const readPlan = lanDiscoveryPeersSharedPlan(peers instanceof Map, "read");
+    const discovered = readPlan.proceed && readPlan.readPeers ? Array.from(peers.values()) : [];
+    return [...discovered, ...Array.from(discoveryLifecycleShared.localSendPeers.values()), ...localAgentPeers()].sort((a, b) => b.lastSeen - a.lastSeen);
 }
 
 export function clearLanPeers(): void {
-    peers.clear();
+    const clearManualPlan = lanDiscoveryPeersSharedPlan(peers instanceof Map, "clear-manual");
+    if (clearManualPlan.proceed && clearManualPlan.clearPeers) peers.clear();
     discoveryLifecycleShared.localSendPeers.clear();
     discoveryLifecycleShared.localSendAnnouncementLogSignatures.clear();
 }

@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1159",
+        title: "设备发现同协议对端表共享运行时",
+        body: [
+            "自审问题：设备发现同协议对端表 peers 仍是 bundle 私有 Map，而互传对端表已纳入共享发现生命周期运行时；插件热更新或一键局域网更新后新 bundle 从空表开始，已发现同协议设备暂时消失、listLanPeers/诊断缓存与同网段通道查询缺项，旧 bundle 公告回调写入私有表而新 bundle 读取新表，存在两套对端表漂移",
+            "实现：在 src/api/lan-sync-discovery.ts 把同协议设备发现在线对端表 peers 并入现有共享运行时 __syfeLanDiscoveryLifecycleSharedRuntime.peers，新增 LanDiscoveryPeersSharedPhase、LanDiscoveryPeersSharedPlan、lanDiscoveryPeersSharedPlan 与 lanDiscoveryPeersShared1159ForTest；复用旧版共享运行时缺少 peers 字段时就地补齐，新建运行时一并创建；收到同协议公告写入/刷新对端与转发代理对端、超时清理、启动/停止/手动清空及列出设备均按计划门控",
+            "行为：热更新后新旧 bundle 共享同一份同协议发现在线表，公告写入、过期清理与清空同时作用于共享表，旧版本共享运行时无需重建即可补齐 peers 字段；未知阶段或无效共享拒绝全部动作；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanDiscoveryPeersShared1159ForTest 与对应 Hook（8 项：已有共享复用并确保对端表/缺失拒绝、无共享创建/已有拒绝重复创建、公告写入仅刷新、过期清理仅删过期项、列出仅读取、启动/停止/手动清空仅清空、无效共享全部拒绝、未知阶段拒绝），并保留既有 0846/1150 相关用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1158",
         title: "设备隧道客户端套接字与重连定时器句柄共享门控",
         body: [
