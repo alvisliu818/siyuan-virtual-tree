@@ -320,8 +320,83 @@ export function sharedLocalSendIdentityState(): LanLocalSendIdentitySharedRuntim
     return localSendIdentitySharedFallback;
 }
 const lsIdentityShared = sharedLocalSendIdentityState();
-let lsHttpsPort = 0;
-let lsHttpsError = "";
+/**
+ * 0.6.1160：互传 HTTPS 旁路监听端点与错误状态共享运行时。插件热更新/重载后新 bundle 仍能读取旧 bundle 监听成功的端口与错误，
+ * 避免新 bundle 误判 HTTPS 未监听、公告退回 HTTP 或诊断/互传流程读不到端口；监听成功、监听停止、清空、证书身份错误与读取均按阶段门控。
+ */
+export type LanLocalSendHttpsEndpointSharedPhase = "init-existing" | "init-new" | "write-listening" | "write-stopped" | "write-clear" | "write-identity-error" | "read";
+export interface LanLocalSendHttpsEndpointSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    setPort: boolean;
+    setError: boolean;
+    clearError: boolean;
+    readPort: boolean;
+    readError: boolean;
+}
+export function lanLocalSendHttpsEndpointSharedPlan(sharedValid: boolean, phase: LanLocalSendHttpsEndpointSharedPhase): LanLocalSendHttpsEndpointSharedPlan {
+    const off: LanLocalSendHttpsEndpointSharedPlan = {proceed: false, reuseShared: false, createShared: false, setPort: false, setError: false, clearError: false, readPort: false, readError: false};
+    const known: LanLocalSendHttpsEndpointSharedPhase[] = ["init-existing", "init-new", "write-listening", "write-stopped", "write-clear", "write-identity-error", "read"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "write-listening") return {...off, proceed: true, setPort: true, setError: true};
+    if (phase === "write-stopped") return {...off, proceed: true, setPort: true, setError: true};
+    if (phase === "write-clear") return {...off, proceed: true, setPort: true, clearError: true};
+    if (phase === "write-identity-error") return {...off, proceed: true, setError: true};
+    return {...off, proceed: true, readPort: true, readError: true};
+}
+export function lanLocalSendHttpsEndpointShared1160ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanLocalSendHttpsEndpointSharedPlan;
+    const off = (x: LanLocalSendHttpsEndpointSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.setPort === false && x.setError === false && x.clearError === false && x.readPort === false && x.readError === false;
+    const initOld = p(true, "init-existing");
+    const initOldMissing = p(false, "init-existing");
+    const initNew = p(false, "init-new");
+    const initNewExisting = p(true, "init-new");
+    const listening = p(true, "write-listening");
+    const stopped = p(true, "write-stopped");
+    const cleared = p(true, "write-clear");
+    const identityError = p(true, "write-identity-error");
+    const read = p(true, "read");
+    const unknown = p(true, "unknown" as LanLocalSendHttpsEndpointSharedPhase);
+    const checks = [
+        {name: "初始化已有有效共享端点运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && initOld.setPort === false && off(initOldMissing)},
+        {name: "初始化无有效共享端点运行时创建端口与错误槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && initNew.setPort === false && off(initNewExisting)},
+        {name: "HTTPS 监听成功写入端口与错误信息，不清理错误不读取", pass: listening.proceed === true && listening.setPort === true && listening.setError === true && listening.clearError === false && listening.readPort === false && listening.readError === false},
+        {name: "HTTPS 监听停止或失败写入端口 0 与错误信息，不当作清空处理", pass: stopped.proceed === true && stopped.setPort === true && stopped.setError === true && stopped.clearError === false && stopped.readPort === false},
+        {name: "HTTPS 监听清空写入端口 0 并清空错误，不保留旧错误不读取", pass: cleared.proceed === true && cleared.setPort === true && cleared.clearError === true && cleared.setError === false && cleared.readPort === false && cleared.readError === false},
+        {name: "证书身份生成失败仅覆盖错误信息，不修改已监听端口也不读取", pass: identityError.proceed === true && identityError.setError === true && identityError.setPort === false && identityError.clearError === false && identityError.readPort === false && identityError.readError === false},
+        {name: "读取端点仅返回端口与错误的读取标记，不写入不清理", pass: read.proceed === true && read.readPort === true && read.readError === true && read.setPort === false && read.setError === false && read.clearError === false},
+        {name: "无效共享拒绝全部写入与读取，未知阶段即使共享有效也拒绝全部动作", pass: off(p(false, "write-listening")) && off(p(false, "write-stopped")) && off(p(false, "write-clear")) && off(p(false, "write-identity-error")) && off(p(false, "read")) && off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanLocalSendHttpsEndpointSharedState {
+    port: number;
+    error: string;
+}
+const lsHttpsEndpointSharedFallback: LanLocalSendHttpsEndpointSharedState = {port: 0, error: ""};
+export function sharedLocalSendHttpsEndpointState(): LanLocalSendHttpsEndpointSharedState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanLocalSendHttpsEndpointSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && typeof existing.port === "number" && typeof existing.error === "string");
+        const init = lanLocalSendHttpsEndpointSharedPlan(valid, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanLocalSendHttpsEndpointSharedState;
+        if (init.createShared) {
+            const created: LanLocalSendHttpsEndpointSharedState = {port: 0, error: ""};
+            g.__syfeLanLocalSendHttpsEndpointSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lsHttpsEndpointSharedFallback;
+}
+const lsHttpsEndpointShared = sharedLocalSendHttpsEndpointState();
+function isLocalSendHttpsEndpointSharedValid(): boolean {
+    return typeof lsHttpsEndpointShared.port === "number" && typeof lsHttpsEndpointShared.error === "string";
+}
 
 export type LocalSendCustomCheckStatus = "pass" | "warn" | "fail";
 export interface LocalSendCustomIdentityCheck {
@@ -1274,7 +1349,8 @@ export function getLocalSendIdentity(plugin?: any): {certPem: string; keyPem: st
     try {
         generated = {...generateLocalSendIdentity(), custom: false};
     } catch (e) {
-        lsHttpsError = String((e as Error)?.message || e).slice(0, 200);
+        const errorPlan = lanLocalSendHttpsEndpointSharedPlan(isLocalSendHttpsEndpointSharedValid(), "write-identity-error");
+        if (errorPlan.proceed && errorPlan.setError) lsHttpsEndpointShared.error = String((e as Error)?.message || e).slice(0, 200);
         return null;
     }
     return commitLocalSendIdentity(pl, generated);
@@ -1304,7 +1380,8 @@ export async function getLocalSendIdentityAsync(plugin?: any): Promise<{certPem:
             if (!commit.proceed || !commit.commitCache) return null;
             return commitLocalSendIdentity(pl, {...generated, custom: false});
         } catch (e) {
-            if (epoch === state.epoch) lsHttpsError = String((e as Error)?.message || e).slice(0, 200);
+            const errorPlan = lanLocalSendHttpsEndpointSharedPlan(isLocalSendHttpsEndpointSharedValid(), "write-identity-error");
+            if (epoch === state.epoch && errorPlan.proceed && errorPlan.setError) lsHttpsEndpointShared.error = String((e as Error)?.message || e).slice(0, 200);
             return null;
         } finally {
             const settle = lanLocalSendIdentitySharedLifecyclePlan(true, false, state.pending === pending ? "settle-current" : "settle-stale");
@@ -1981,12 +2058,22 @@ export async function resetLocalSendIdentity(plugin?: any): Promise<{ok: boolean
 
 /** 由局域网服务端在 LocalSend HTTPS 旁路监听成功后写入/停止时清零。 */
 export function setLocalSendHttpsEndpoint(port: number, error = ""): void {
-    lsHttpsPort = Math.max(0, Math.round(Number(port) || 0));
-    lsHttpsError = String(error || "").slice(0, 200);
+    const nextPort = Math.max(0, Math.round(Number(port) || 0));
+    const nextError = String(error || "").slice(0, 200);
+    const phase: LanLocalSendHttpsEndpointSharedPhase = nextPort > 0 ? "write-listening" : (nextError ? "write-stopped" : "write-clear");
+    const plan = lanLocalSendHttpsEndpointSharedPlan(isLocalSendHttpsEndpointSharedValid(), phase);
+    if (!plan.proceed) return;
+    if (plan.setPort) lsHttpsEndpointShared.port = nextPort;
+    if (plan.setError) lsHttpsEndpointShared.error = nextError;
+    else if (plan.clearError) lsHttpsEndpointShared.error = "";
 }
 
 export function getLocalSendHttpsEndpoint(): {port: number; error: string} {
-    return {port: lsHttpsPort, error: lsHttpsError};
+    const plan = lanLocalSendHttpsEndpointSharedPlan(isLocalSendHttpsEndpointSharedValid(), "read");
+    return {
+        port: plan.proceed && plan.readPort ? lsHttpsEndpointShared.port : 0,
+        error: plan.proceed && plan.readError ? lsHttpsEndpointShared.error : "",
+    };
 }
 
 export function normalizeLocalSendHttpsPort(raw: unknown): number {
@@ -5081,10 +5168,11 @@ function localSendAnnouncementPacket(): Uint8Array | null {
     let port = advertisePort;
     let protocol: "http" | "https" = "http";
     let fingerprint = deviceId();
-    if (pluginRef?.config?.lanTempLocalSendHttps !== false && lsHttpsPort > 0) {
+    const httpsEndpoint = getLocalSendHttpsEndpoint();
+    if (pluginRef?.config?.lanTempLocalSendHttps !== false && httpsEndpoint.port > 0) {
         const identity = getLocalSendIdentity(pluginRef);
         if (identity) {
-            port = lsHttpsPort;
+            port = httpsEndpoint.port;
             protocol = "https";
             fingerprint = identity.fingerprint;
         }
@@ -5106,7 +5194,7 @@ async function localSendAnnouncementPacketAsync(pluginOverride?: any, deps?: {
     let port = deps && typeof deps.advertisePort === "number" ? deps.advertisePort : advertisePort;
     let protocol: "http" | "https" = "http";
     let fingerprint = deviceId();
-    const httpsPort = deps && typeof deps.httpsPort === "number" ? deps.httpsPort : lsHttpsPort;
+    const httpsPort = deps && typeof deps.httpsPort === "number" ? deps.httpsPort : getLocalSendHttpsEndpoint().port;
     if (pl?.config?.lanTempLocalSendHttps !== false && httpsPort > 0) {
         let identity: {fingerprint?: string} | null = null;
         try {
@@ -6782,9 +6870,9 @@ export function getLanDiscoveryDebug(): Record<string, any> {
         localSendV6Error,
         localSendAnnounceBurstPending: discoveryLifecycleShared.localSendAnnounceTimers.size,
         localSendPeerCount: discoveryLifecycleShared.localSendPeers.size,
-        localSendHttpsActive: lsHttpsPort > 0,
-        localSendHttpsPort: lsHttpsPort,
-        localSendHttpsError: lsHttpsError,
+        localSendHttpsActive: getLocalSendHttpsEndpoint().port > 0,
+        localSendHttpsPort: getLocalSendHttpsEndpoint().port,
+        localSendHttpsError: getLocalSendHttpsEndpoint().error,
         localSendCertificateFingerprint: String(pluginRef?.config?.[LS_TLS_FP_KEY] || ""),
         deviceType: lanDeviceType(),
         deviceModel: lanDeviceModel(),

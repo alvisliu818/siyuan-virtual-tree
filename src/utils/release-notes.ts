@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1160",
+        title: "互传 HTTPS 旁路监听端点状态共享运行时",
+        body: [
+            "自审问题：互传 HTTPS 旁路监听端口与错误状态 lsHttpsPort/lsHttpsError 仍是 bundle 私有变量，而 HTTPS 监听实例由共享运行时跨 bundle 托管；插件热更新或一键局域网更新后新 bundle 从端口 0 与空错误开始，getLocalSendHttpsEndpoint 误报未监听，互传组播公告退回 HTTP、发现调试状态误报 HTTPS 未启用、临时互传与服务端读写端点及错误丢失，旧 bundle 证书身份生成错误也无法被新 bundle 读到",
+            "实现：在 src/api/lan-sync-discovery.ts 将互传 HTTPS 端点状态提升到共享运行时 __syfeLanLocalSendHttpsEndpointSharedRuntime（port/error），新增 LanLocalSendHttpsEndpointSharedPhase、LanLocalSendHttpsEndpointSharedPlan、lanLocalSendHttpsEndpointSharedPlan 与 lanLocalSendHttpsEndpointShared1160ForTest；setLocalSendHttpsEndpoint 按监听成功、监听停止/失败、清空三阶段门控写入，证书身份生成失败按仅覆盖错误阶段写入，getLocalSendHttpsEndpoint 按读取阶段读取，同步/异步互传公告构建与发现调试状态改为读取共享端点",
+            "行为：热更新后新旧 bundle 共享同一份 HTTPS 端点端口与错误状态，新 bundle 能继续公告 HTTPS 端口并读取错误；监听成功、停止失败、清空与身份错误各自只修改对应字段，无效共享或未知阶段拒绝全部动作；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanLocalSendHttpsEndpointShared1160ForTest 与对应 Hook（8 项：已有共享复用/缺失拒绝、无共享创建/已有拒绝重复创建、监听成功写入端口与错误、停止失败写入端口 0 与错误、清空写入端口 0 并清空错误、身份错误仅覆盖错误、读取仅读取、无效共享与未知阶段全部拒绝），并保留既有 0824/0825/1105 相关用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1159",
         title: "设备发现同协议对端表共享运行时",
         body: [
