@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1151",
+        title: "自动连接服务端任务状态共享运行时及旧任务门控",
+        body: [
+            "自审问题：自动连接的运行代次、服务端启动/探测在途标志与所有权令牌都是单 bundle 私有变量；插件热更新或一键局域网更新后新 bundle 的在途标志复位为 false、运行代次从零开始，旧 bundle 遗留的启动/探测任务仍持旧令牌，可能被新 bundle 误判为未在途而重复启动或探测，旧任务收尾也可能清空新 bundle 任务标志或继续应用旧结果",
+            "实现：在 src/api/lan-sync-autoconnect.ts 新增 LanAutoConnectLifecycleSharedPhase、LanAutoConnectLifecycleSharedPlan、lanAutoConnectLifecycleSharedPlan、lanAutoConnectLifecycleShared1151ForTest 与共享运行时 __syfeLanAutoConnectLifecycleSharedRuntime；把自动连接运行代次、启动/探测在途标志与所有权令牌提升到全局运行时；已有共享在途任务时新任务跳过不重复启动探测，无在途时登记共享标志与令牌，当前任务收尾才清理共享标志，旧任务收尾不清理新任务；停止自动连接递增共享代次、重置共享标志并作废旧令牌",
+            "行为：热更新后新旧 bundle 共用同一份自动连接运行代次、在途标志与任务所有权令牌，旧代任务不再应用结果或清理新任务标志，新 bundle 可感知旧任务在途并避免重复启动/探测；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanAutoConnectLifecycleShared1151ForTest 与对应 Hook（8 项：复用已有共享自动连接生命周期运行时且缺失拒绝、无共享时创建运行代次/在途标志/所有权令牌且已有拒绝重复创建、停止递增共享代次并重置标志作废令牌、共享在途时新任务跳过、登记共享探测在途标志且当前收尾清理旧收尾不清理、登记共享启动在途标志且当前收尾清理旧收尾不清理、旧 bundle 停止后共享代次延续递增旧代任务失效、未知阶段与无效共享拒绝全部动作），并保留既有 1065 服务端任务所有权与 1109 定时器代次用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1150",
         title: "设备发现代次与互传公告定时器共享运行时及旧回调门控",
         body: [

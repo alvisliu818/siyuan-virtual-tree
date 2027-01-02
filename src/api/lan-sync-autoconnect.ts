@@ -42,11 +42,109 @@ let lastSignature = "";
 let lastPeriodicCheckAt = 0;
 let lastNetworkTriggerAt = 0;
 let lastServerAttemptAt = 0;
-let serverStarting = false;
-let serverProbeInFlight = false;
+/**
+ * 0.6.1151：自动连接服务端任务生命周期共享运行时计划。插件热更新/一键局域网更新后复用旧 bundle 的自动连接运行代次、
+ * 启动/探测在途标志与所有权令牌，新 bundle 停止自动连接时递增共享代次、重置共享在途标志并作废旧令牌；
+ * 已有共享在途任务时新任务跳过不重复启动探测，当前任务的 finally 才清理共享标志，旧任务 finally 不得清空新任务标志。
+ */
+export type LanAutoConnectLifecycleSharedPhase = "init-existing" | "init-new" | "stop" | "probe-skip" | "probe-begin" | "probe-finally-current" | "probe-finally-stale" | "start-skip" | "start-begin" | "start-finally-current" | "start-finally-stale";
+export interface LanAutoConnectLifecycleSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    advanceEpoch: boolean;
+    resetFlags: boolean;
+    clearTokens: boolean;
+    skip: boolean;
+    setProbeFlag: boolean;
+    setStartFlag: boolean;
+    clearProbeFlag: boolean;
+    clearStartFlag: boolean;
+    ignore: boolean;
+}
+export function lanAutoConnectLifecycleSharedPlan(sharedValid: boolean, slotValid: boolean, phase: LanAutoConnectLifecycleSharedPhase): LanAutoConnectLifecycleSharedPlan {
+    const off: LanAutoConnectLifecycleSharedPlan = {proceed: false, reuseShared: false, createShared: false, advanceEpoch: false, resetFlags: false, clearTokens: false, skip: false, setProbeFlag: false, setStartFlag: false, clearProbeFlag: false, clearStartFlag: false, ignore: false};
+    const known: LanAutoConnectLifecycleSharedPhase[] = ["init-existing", "init-new", "stop", "probe-skip", "probe-begin", "probe-finally-current", "probe-finally-stale", "start-skip", "start-begin", "start-finally-current", "start-finally-stale"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "stop") return {...off, proceed: true, advanceEpoch: true, resetFlags: true, clearTokens: true};
+    if (phase === "probe-skip") return slotValid === true ? {...off, proceed: true, skip: true} : off;
+    if (phase === "probe-begin") return slotValid === false ? {...off, proceed: true, setProbeFlag: true} : off;
+    if (phase === "probe-finally-current") return slotValid === true ? {...off, proceed: true, clearProbeFlag: true} : off;
+    if (phase === "probe-finally-stale") return slotValid === false ? {...off, ignore: true} : off;
+    if (phase === "start-skip") return slotValid === true ? {...off, proceed: true, skip: true} : off;
+    if (phase === "start-begin") return slotValid === false ? {...off, proceed: true, setStartFlag: true} : off;
+    if (phase === "start-finally-current") return slotValid === true ? {...off, proceed: true, clearStartFlag: true} : off;
+    return slotValid === false ? {...off, ignore: true} : off;
+}
+export function lanAutoConnectLifecycleShared1151ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanAutoConnectLifecycleSharedPlan;
+    const initOld = p(true, true, "init-existing");
+    const initOldMissing = p(false, true, "init-existing");
+    const initNew = p(false, false, "init-new");
+    const initNewExisting = p(true, false, "init-new");
+    const stop = p(true, true, "stop");
+    const probeSkip = p(true, true, "probe-skip");
+    const probeSkipFree = p(true, false, "probe-skip");
+    const probeBegin = p(true, false, "probe-begin");
+    const probeBeginBusy = p(true, true, "probe-begin");
+    const probeFinCurrent = p(true, true, "probe-finally-current");
+    const probeFinStale = p(true, false, "probe-finally-stale");
+    const probeFinStaleBusy = p(true, true, "probe-finally-stale");
+    const startSkip = p(true, true, "start-skip");
+    const startSkipFree = p(true, false, "start-skip");
+    const startBegin = p(true, false, "start-begin");
+    const startBeginBusy = p(true, true, "start-begin");
+    const startFinCurrent = p(true, true, "start-finally-current");
+    const startFinStale = p(true, false, "start-finally-stale");
+    const startFinStaleBusy = p(true, true, "start-finally-stale");
+    const invalidStop = p(false, false, "stop");
+    const invalidBegin = p(false, false, "start-begin");
+    const unknown = p(true, true, "unknown" as LanAutoConnectLifecycleSharedPhase);
+    const off = (x: LanAutoConnectLifecycleSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.advanceEpoch === false && x.resetFlags === false && x.clearTokens === false && x.skip === false && x.setProbeFlag === false && x.setStartFlag === false && x.clearProbeFlag === false && x.clearStartFlag === false && x.ignore === false;
+    const checks = [
+        {name: "初始化发现已有有效共享自动连接生命周期运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享自动连接生命周期运行时创建运行代次、启动与探测在途标志和所有权令牌，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "停止自动连接递增共享运行代次并重置启动与探测在途标志、作废共享所有权令牌", pass: stop.proceed === true && stop.advanceEpoch === true && stop.resetFlags === true && stop.clearTokens === true && stop.skip === false && stop.ignore === false},
+        {name: "共享启动或探测在途时新任务跳过不重复启动探测", pass: probeSkip.proceed === true && probeSkip.skip === true && probeSkip.setProbeFlag === false && off(probeSkipFree) && startSkip.proceed === true && startSkip.skip === true && startSkip.setStartFlag === false && off(startSkipFree)},
+        {name: "无共享在途任务时登记共享探测在途标志与所有权令牌，当前探测收尾清理共享标志，旧探测收尾不清理新探测", pass: probeBegin.proceed === true && probeBegin.setProbeFlag === true && off(probeBeginBusy) && probeFinCurrent.proceed === true && probeFinCurrent.clearProbeFlag === true && probeFinStale.ignore === true && probeFinStale.clearProbeFlag === false && off(probeFinStaleBusy)},
+        {name: "无共享在途任务时登记共享启动在途标志与所有权令牌，当前启动收尾清理共享标志，旧启动收尾不清理新启动", pass: startBegin.proceed === true && startBegin.setStartFlag === true && off(startBeginBusy) && startFinCurrent.proceed === true && startFinCurrent.clearStartFlag === true && startFinStale.ignore === true && startFinStale.clearStartFlag === false && off(startFinStaleBusy)},
+        {name: "共享运行代次在旧 bundle 停止后延续递增，旧代任务不得继续应用结果或清理新任务标志", pass: stop.advanceEpoch === true && probeFinStale.ignore === true && startFinStale.ignore === true && probeFinStale.clearProbeFlag === false && startFinStale.clearStartFlag === false},
+        {name: "未知自动连接生命周期共享阶段与无效共享拒绝全部动作", pass: off(unknown) && off(invalidStop) && off(invalidBegin) && off(p(false, false, "probe-begin")) && off(p(false, true, "probe-finally-current")) && off(p(false, false, "start-finally-stale"))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanAutoConnectLifecycleSharedRuntimeState {
+    lifecycleEpoch: number;
+    serverStarting: boolean;
+    serverProbeInFlight: boolean;
+    serverStartToken: object | null;
+    serverProbeToken: object | null;
+}
+const autoConnectLifecycleSharedFallback: LanAutoConnectLifecycleSharedRuntimeState = {
+    lifecycleEpoch: 0, serverStarting: false, serverProbeInFlight: false, serverStartToken: null, serverProbeToken: null,
+};
+export function sharedLanAutoConnectLifecycleRuntime(): LanAutoConnectLifecycleSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanAutoConnectLifecycleSharedRuntime;
+        const valid = !!(existing && typeof existing === "object"
+            && typeof existing.lifecycleEpoch === "number" && typeof existing.serverStarting === "boolean" && typeof existing.serverProbeInFlight === "boolean"
+            && "serverStartToken" in existing && "serverProbeToken" in existing);
+        const init = lanAutoConnectLifecycleSharedPlan(valid, false, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanAutoConnectLifecycleSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanAutoConnectLifecycleSharedRuntimeState = {lifecycleEpoch: 0, serverStarting: false, serverProbeInFlight: false, serverStartToken: null, serverProbeToken: null};
+            g.__syfeLanAutoConnectLifecycleSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return autoConnectLifecycleSharedFallback;
+}
+const autoConnectLifecycleShared = sharedLanAutoConnectLifecycleRuntime();
 // 0.6.1065：服务端启动/探测异步任务所有权令牌；停止自动连接重置标志并作废旧令牌，旧任务 finally 不得清空新任务标志。
-let serverStartToken: object | null = null;
-let serverProbeToken: object | null = null;
 let lastServerProbeAt = 0;
 let lastServerProbeResult = "";
 let lastServerRecoverAt = 0;
@@ -65,8 +163,7 @@ let state: AutoConnectState = {
     network: [],
 };
 let testNetworkOverride: string[] | null = null;
-/** 0.6.1040：自动连接运行代际。停止/重启自动连接时递增，旧代在途异步返回后不得再变更状态、启动基础设施或复位新代运行标记。 */
-let lifecycleEpoch = 0;
+/** 0.6.1040：自动连接运行代际。停止/重启自动连接时递增，旧代在途异步返回后不得再变更状态、启动基础设施或复位新代运行标记；0.6.1151 起并入共享运行时 __syfeLanAutoConnectLifecycleSharedRuntime。 */
 
 /**
  * 0.6.1065：自动连接 ensureServer 的启动/探测异步任务生命周期计划。
@@ -500,12 +597,16 @@ async function ensureServer(plugin: PluginWithConfig, opts: {forceProbe?: boolea
     // 参考 LocalSend 63efbe6b ensureRunning + 89303dcf：监听可能被系统静默回收（server 仍非空但不再接受连接）。
     // 回到前台/手动触发时强制探测，平时最多每 30 秒探测一次；不可达则先停掉旧状态再重建。
     if (isLanSyncServerRunning()) {
-        if (serverStarting || serverProbeInFlight) return;
+        const probeBusy = autoConnectLifecycleShared.serverStarting || autoConnectLifecycleShared.serverProbeInFlight;
+        if (lanAutoConnectLifecycleSharedPlan(true, probeBusy, "probe-skip").skip) return;
         if (!opts.forceProbe && now - lastServerProbeAt < 30000) return;
         if (guard && !guard()) return;
         const probeToken: object = {};
-        serverProbeToken = probeToken;
-        serverProbeInFlight = true;
+        const probeBeginPlan = lanAutoConnectLifecycleSharedPlan(true, false, "probe-begin");
+        if (probeBeginPlan.proceed && probeBeginPlan.setProbeFlag) {
+            autoConnectLifecycleShared.serverProbeToken = probeToken;
+            autoConnectLifecycleShared.serverProbeInFlight = true;
+        }
         lastServerProbeAt = now;
         let alive = false;
         let probeOwnedAfter = false;
@@ -514,10 +615,11 @@ async function ensureServer(plugin: PluginWithConfig, opts: {forceProbe?: boolea
         } catch {
             alive = false;
         } finally {
-            probeOwnedAfter = serverProbeToken === probeToken;
-            if (lanAutoConnectServerPlan(true, probeOwnedAfter, "probe-finally").clearProbeFlag) {
-                serverProbeInFlight = false;
-                serverProbeToken = null;
+            probeOwnedAfter = autoConnectLifecycleShared.serverProbeToken === probeToken;
+            const probeFinPlan = lanAutoConnectLifecycleSharedPlan(true, probeOwnedAfter, probeOwnedAfter ? "probe-finally-current" : "probe-finally-stale");
+            if (lanAutoConnectServerPlan(true, probeOwnedAfter, "probe-finally").clearProbeFlag && probeFinPlan.proceed && probeFinPlan.clearProbeFlag) {
+                autoConnectLifecycleShared.serverProbeInFlight = false;
+                autoConnectLifecycleShared.serverProbeToken = null;
             }
         }
         const probePlan = lanAutoConnectServerPlan(!guard || guard() === true, probeOwnedAfter, "probe-return");
@@ -538,15 +640,19 @@ async function ensureServer(plugin: PluginWithConfig, opts: {forceProbe?: boolea
         lastServerAttemptAt = 0;
     }
     if (guard && !guard()) return;
-    if (isLanSyncServerRunning() || serverStarting) return;
+    if (isLanSyncServerRunning()) return;
+    if (lanAutoConnectLifecycleSharedPlan(true, autoConnectLifecycleShared.serverStarting, "start-skip").skip) return;
     if (!opts.forceProbe && now - lastServerAttemptAt < 15000) return;
     lastServerAttemptAt = now;
     const startToken: object = {};
-    serverStartToken = startToken;
-    serverStarting = true;
+    const startBeginPlan = lanAutoConnectLifecycleSharedPlan(true, false, "start-begin");
+    if (startBeginPlan.proceed && startBeginPlan.setStartFlag) {
+        autoConnectLifecycleShared.serverStartToken = startToken;
+        autoConnectLifecycleShared.serverStarting = true;
+    }
     try {
         await startLanSyncServer(plugin);
-        const successPlan = lanAutoConnectServerPlan(!guard || guard() === true, serverStartToken === startToken, "start-success");
+        const successPlan = lanAutoConnectServerPlan(!guard || guard() === true, autoConnectLifecycleShared.serverStartToken === startToken, "start-success");
         if (!successPlan.proceed) return;
         if (successPlan.applyState) {
             state.error = "";
@@ -554,7 +660,7 @@ async function ensureServer(plugin: PluginWithConfig, opts: {forceProbe?: boolea
             lastServerProbeResult = "ok";
         }
     } catch (e) {
-        const errorPlan = lanAutoConnectServerPlan(!guard || guard() === true, serverStartToken === startToken, "start-error");
+        const errorPlan = lanAutoConnectServerPlan(!guard || guard() === true, autoConnectLifecycleShared.serverStartToken === startToken, "start-error");
         if (!errorPlan.proceed) return;
         const msg = String((e as Error)?.message || e);
         if (errorPlan.applyState) {
@@ -564,16 +670,18 @@ async function ensureServer(plugin: PluginWithConfig, opts: {forceProbe?: boolea
         }
         if (errorPlan.logError) console.warn("[siyuan-virtual-tree] 自动连接局域网同步:启动服务端失败:", msg);
     } finally {
-        if (lanAutoConnectServerPlan(true, serverStartToken === startToken, "start-finally").clearStartFlag) {
-            serverStarting = false;
-            serverStartToken = null;
+        const startOwnedAfter = autoConnectLifecycleShared.serverStartToken === startToken;
+        const startFinPlan = lanAutoConnectLifecycleSharedPlan(true, startOwnedAfter, startOwnedAfter ? "start-finally-current" : "start-finally-stale");
+        if (lanAutoConnectServerPlan(true, startOwnedAfter, "start-finally").clearStartFlag && startFinPlan.proceed && startFinPlan.clearStartFlag) {
+            autoConnectLifecycleShared.serverStarting = false;
+            autoConnectLifecycleShared.serverStartToken = null;
         }
     }
 }
 
-function scheduleTunnelRetry(plugin: PluginWithConfig, delay: number, attempt = 0, expectedEpoch = lifecycleEpoch, expectedRuntimeGen = lanAutoConnectTimersRuntime().generation): void {
+function scheduleTunnelRetry(plugin: PluginWithConfig, delay: number, attempt = 0, expectedEpoch = autoConnectLifecycleShared.lifecycleEpoch, expectedRuntimeGen = lanAutoConnectTimersRuntime().generation): void {
     const retryPlan = (phase: LanAutoConnectRetryPhase, canRetry: boolean): LanAutoConnectRetryPlan =>
-        lanAutoConnectRetryPlan(pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin) && lifecycleEpoch === expectedEpoch && lanAutoConnectTimersRuntime().generation === expectedRuntimeGen, canRetry, phase);
+        lanAutoConnectRetryPlan(pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin) && autoConnectLifecycleShared.lifecycleEpoch === expectedEpoch && lanAutoConnectTimersRuntime().generation === expectedRuntimeGen, canRetry, phase);
     const startPlan = retryPlan("schedule", attempt < 4);
     if (!startPlan.proceed) return;
     const rt = lanAutoConnectTimersRuntime();
@@ -610,13 +718,13 @@ function scheduleTunnelRetry(plugin: PluginWithConfig, delay: number, attempt = 
             .then(() => {
                 const art = lanAutoConnectTimersRuntime();
                 const afterGuard = lanAutoConnectTimerLifecyclePlan(true, true, art.generation === expectedRuntimeGen, "retry-after-trigger");
-                const plan = lanAutoConnectRetryPlan(pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin) && lifecycleEpoch === epoch && afterGuard.proceed && afterGuard.execute, nextAttempt < 4, "after-trigger");
+                const plan = lanAutoConnectRetryPlan(pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin) && autoConnectLifecycleShared.lifecycleEpoch === epoch && afterGuard.proceed && afterGuard.execute, nextAttempt < 4, "after-trigger");
                 if (plan.proceed && plan.scheduleNext) scheduleTunnelRetry(plugin, 4500 + attempt * 1500, nextAttempt, epoch, expectedRuntimeGen);
             })
             .catch(() => {
                 const art = lanAutoConnectTimersRuntime();
                 const afterGuard = lanAutoConnectTimerLifecyclePlan(true, true, art.generation === expectedRuntimeGen, "retry-after-trigger");
-                const plan = lanAutoConnectRetryPlan(pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin) && lifecycleEpoch === epoch && afterGuard.proceed && afterGuard.execute, nextAttempt < 4, "trigger-error");
+                const plan = lanAutoConnectRetryPlan(pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin) && autoConnectLifecycleShared.lifecycleEpoch === epoch && afterGuard.proceed && afterGuard.execute, nextAttempt < 4, "trigger-error");
                 if (plan.proceed && plan.scheduleNext) scheduleTunnelRetry(plugin, 4500 + attempt * 1500, nextAttempt, epoch, expectedRuntimeGen);
             });
     }, delay);
@@ -633,11 +741,11 @@ async function runAutoConnect(
         pendingReason = reason;
         return;
     }
-    const epoch = lifecycleEpoch;
+    const epoch = autoConnectLifecycleShared.lifecycleEpoch;
     const runtimeGen = lanAutoConnectTimersRuntime().generation;
     const runPlan = (phase: LanAutoConnectRunPhase): LanAutoConnectRunPlan => lanAutoConnectRunPlan(
         pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin),
-        lifecycleEpoch === epoch && lanAutoConnectTimersRuntime().generation === runtimeGen,
+        autoConnectLifecycleShared.lifecycleEpoch === epoch && lanAutoConnectTimersRuntime().generation === runtimeGen,
         phase,
     );
     const beginPlan = runPlan("begin");
@@ -777,12 +885,12 @@ async function tick(plugin: PluginWithConfig): Promise<void> {
         stopLanSyncAutoConnect();
         return;
     }
-    const epoch = lifecycleEpoch;
+    const epoch = autoConnectLifecycleShared.lifecycleEpoch;
     const runtimeGen = lanAutoConnectTimersRuntime().generation;
     const tickPlan = (phase: LanAutoConnectTickPhase): LanAutoConnectTickPlan =>
         lanAutoConnectTickPlan(
             pluginRef === plugin && isLanSyncAutoConnectEnabled(plugin),
-            lifecycleEpoch === epoch && lanAutoConnectTimersRuntime().generation === runtimeGen,
+            autoConnectLifecycleShared.lifecycleEpoch === epoch && lanAutoConnectTimersRuntime().generation === runtimeGen,
             phase,
         );
     if (!tickPlan("begin").proceed) return;
@@ -872,15 +980,16 @@ export function startLanSyncAutoConnect(plugin: PluginWithConfig): void {
 }
 
 export function stopLanSyncAutoConnect(): void {
-    lifecycleEpoch++;
     const stopPlan = lanAutoConnectServerPlan(false, false, "stop");
-    if (stopPlan.resetFlags) {
-        serverStarting = false;
-        serverProbeInFlight = false;
+    const lifeStopPlan = lanAutoConnectLifecycleSharedPlan(true, false, "stop");
+    if (lifeStopPlan.proceed && lifeStopPlan.advanceEpoch) autoConnectLifecycleShared.lifecycleEpoch++;
+    if (stopPlan.resetFlags && lifeStopPlan.resetFlags) {
+        autoConnectLifecycleShared.serverStarting = false;
+        autoConnectLifecycleShared.serverProbeInFlight = false;
     }
-    if (stopPlan.invalidateOwners) {
-        serverStartToken = null;
-        serverProbeToken = null;
+    if (stopPlan.invalidateOwners && lifeStopPlan.clearTokens) {
+        autoConnectLifecycleShared.serverStartToken = null;
+        autoConnectLifecycleShared.serverProbeToken = null;
     }
     clearTimers();
     unbindEvents();
@@ -917,7 +1026,7 @@ export function getLanSyncAutoConnectDebug(): Record<string, unknown> {
         running,
         networkSignature: lastSignature,
         serverRunning: !isMobileFrontend() && isLanSyncServerRunning(),
-        serverProbeInFlight,
+        serverProbeInFlight: autoConnectLifecycleShared.serverProbeInFlight,
         lastServerProbeAt,
         lastServerProbeResult,
         serverRecoverCount,
