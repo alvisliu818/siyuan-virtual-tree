@@ -3376,7 +3376,77 @@ export function formatLanDiscoveryDebugLogsForCopy(entries?: LanDiscoveryDebugLo
     return list.map(entry => formatLanDiscoveryDebugLogLine(entry)).filter(Boolean).join("\n");
 }
 
-const discoveryRecords = new Map<string, LanDiscoveryDeviceRecord>();
+/**
+ * 0.6.1161：设备发现记录表（每设备通道/验证状态/诊断日志）共享运行时。插件热更新/重载后新 bundle 继续沿用旧 bundle 的发现记录表，
+ * 避免已发现设备通道、HTTPS 验证状态与诊断记录被清空；登记设备、按容量淘汰最早设备、读取记录及手动/测试清空均按阶段门控。
+ */
+export type LanDiscoveryRecordsSharedPhase = "init-existing" | "init-new" | "upsert" | "evict" | "read" | "clear-manual" | "clear-reset";
+export interface LanDiscoveryRecordsSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    setRecord: boolean;
+    deleteRecord: boolean;
+    readRecords: boolean;
+    clearRecords: boolean;
+}
+export function lanDiscoveryRecordsSharedPlan(sharedValid: boolean, phase: LanDiscoveryRecordsSharedPhase): LanDiscoveryRecordsSharedPlan {
+    const off: LanDiscoveryRecordsSharedPlan = {proceed: false, reuseShared: false, createShared: false, setRecord: false, deleteRecord: false, readRecords: false, clearRecords: false};
+    const known: LanDiscoveryRecordsSharedPhase[] = ["init-existing", "init-new", "upsert", "evict", "read", "clear-manual", "clear-reset"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "upsert") return {...off, proceed: true, setRecord: true};
+    if (phase === "evict") return {...off, proceed: true, deleteRecord: true};
+    if (phase === "read") return {...off, proceed: true, readRecords: true};
+    return {...off, proceed: true, clearRecords: true};
+}
+export function lanDiscoveryRecordsShared1161ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanDiscoveryRecordsSharedPlan;
+    const off = (x: LanDiscoveryRecordsSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.setRecord === false && x.deleteRecord === false && x.readRecords === false && x.clearRecords === false;
+    const initOld = p(true, "init-existing");
+    const initOldMissing = p(false, "init-existing");
+    const initNew = p(false, "init-new");
+    const initNewExisting = p(true, "init-new");
+    const upsert = p(true, "upsert");
+    const evict = p(true, "evict");
+    const read = p(true, "read");
+    const clearManual = p(true, "clear-manual");
+    const clearReset = p(true, "clear-reset");
+    const unknown = p(true, "unknown" as LanDiscoveryRecordsSharedPhase);
+    const checks = [
+        {name: "初始化发现已有有效共享记录运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && initOld.setRecord === false && off(initOldMissing)},
+        {name: "初始化无有效共享记录运行时创建记录表，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && initNew.setRecord === false && off(initNewExisting)},
+        {name: "收到新设备时仅允许写入共享记录表，不淘汰不清空不读取", pass: upsert.proceed === true && upsert.setRecord === true && upsert.deleteRecord === false && upsert.clearRecords === false && upsert.readRecords === false},
+        {name: "记录表超过容量上限时仅允许删除最早设备记录，不写入不清空不读取", pass: evict.proceed === true && evict.deleteRecord === true && evict.setRecord === false && evict.clearRecords === false && evict.readRecords === false},
+        {name: "列出或查询设备记录仅允许读取共享记录表，不写入不删除不清空", pass: read.proceed === true && read.readRecords === true && read.setRecord === false && read.deleteRecord === false && read.clearRecords === false},
+        {name: "手动清空与测试重置均只允许清空共享记录表，不写入不删除不读取", pass: clearManual.proceed === true && clearManual.clearRecords === true && clearReset.proceed === true && clearReset.clearRecords === true && clearManual.setRecord === false && clearManual.deleteRecord === false && clearReset.setRecord === false && clearReset.readRecords === false},
+        {name: "无效共享运行时拒绝登记、淘汰、读取与清空全部操作", pass: off(p(false, "upsert")) && off(p(false, "evict")) && off(p(false, "read")) && off(p(false, "clear-manual")) && off(p(false, "clear-reset"))},
+        {name: "未知记录表共享阶段即使共享有效也拒绝全部动作", pass: off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanDiscoveryRecordsSharedState {
+    records: Map<string, LanDiscoveryDeviceRecord>;
+}
+const lanDiscoveryRecordsSharedFallback: LanDiscoveryRecordsSharedState = {records: new Map()};
+export function sharedLanDiscoveryRecordsState(): LanDiscoveryRecordsSharedState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanDiscoveryRecordsSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && existing.records instanceof Map);
+        const init = lanDiscoveryRecordsSharedPlan(valid, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanDiscoveryRecordsSharedState;
+        if (init.createShared) {
+            const created: LanDiscoveryRecordsSharedState = {records: new Map()};
+            g.__syfeLanDiscoveryRecordsSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanDiscoveryRecordsSharedFallback;
+}
+const discoveryRecords = sharedLanDiscoveryRecordsState().records;
 // 参考 LocalSend DiscoveryState.confirmations：本轮扫描期间只要有任何设备被确认（新设备或已知设备重新确认），
 // 分级扫描就不再升级到昂贵的 /24 子网探测。
 let discoveryConfirmationCount = 0;
@@ -3485,6 +3555,8 @@ function normalizeDiscoveryDeviceId(raw: unknown): string {
 }
 
 function findDiscoveryRecord(deviceId: string, fingerprint?: string): LanDiscoveryDeviceRecord | null {
+    const readPlan = lanDiscoveryRecordsSharedPlan(discoveryRecords instanceof Map, "read");
+    if (!readPlan.proceed || !readPlan.readRecords) return null;
     const rawId = String(deviceId || "").trim();
     const id = normalizeDiscoveryDeviceId(rawId);
     if (id && discoveryRecords.has(id)) return discoveryRecords.get(id)!;
@@ -3533,10 +3605,14 @@ function ensureDiscoveryRecord(input: {
         channels: [],
         logs: [],
     };
-    discoveryRecords.set(deviceId, record);
+    const upsertPlan = lanDiscoveryRecordsSharedPlan(discoveryRecords instanceof Map, "upsert");
+    if (upsertPlan.proceed && upsertPlan.setRecord) discoveryRecords.set(deviceId, record);
     if (discoveryRecords.size > LAN_DISCOVERY_MAX_DEVICES) {
-        const oldest = Array.from(discoveryRecords.values()).sort((a, b) => a.firstSeenAt - b.firstSeenAt)[0];
-        if (oldest) discoveryRecords.delete(oldest.deviceId);
+        const evictPlan = lanDiscoveryRecordsSharedPlan(discoveryRecords instanceof Map, "evict");
+        if (evictPlan.proceed && evictPlan.deleteRecord) {
+            const oldest = Array.from(discoveryRecords.values()).sort((a, b) => a.firstSeenAt - b.firstSeenAt)[0];
+            if (oldest) discoveryRecords.delete(oldest.deviceId);
+        }
     }
     return record;
 }
@@ -4031,6 +4107,8 @@ export function getLanDeviceDiscoveryRecord(deviceId: string): LanDiscoveryDevic
 
 /** 列出所有发现记录（按首次发现顺序；参考 LocalSend DiscoveryStore::devices）。 */
 export function listLanDiscoveryRecords(): LanDiscoveryDeviceRecord[] {
+    const readPlan = lanDiscoveryRecordsSharedPlan(discoveryRecords instanceof Map, "read");
+    if (!readPlan.proceed || !readPlan.readRecords) return [];
     return Array.from(discoveryRecords.values())
         .sort((a, b) => a.firstSeenAt - b.firstSeenAt)
         .map(cloneDiscoveryRecord);
@@ -4056,12 +4134,14 @@ export function clearLanDeviceDiscoveryLogs(deviceId?: string): void {
         }
         return;
     }
-    discoveryRecords.clear();
+    const clearPlan = lanDiscoveryRecordsSharedPlan(discoveryRecords instanceof Map, "clear-manual");
+    if (clearPlan.proceed && clearPlan.clearRecords) discoveryRecords.clear();
 }
 
 /** 测试用：彻底重置发现记录。 */
 export function resetLanDiscoveryStoreForTest(): void {
-    discoveryRecords.clear();
+    const clearPlan = lanDiscoveryRecordsSharedPlan(discoveryRecords instanceof Map, "clear-reset");
+    if (clearPlan.proceed && clearPlan.clearRecords) discoveryRecords.clear();
     discoveryConfirmationCount = 0;
     discoveryLifecycleShared.localSendAnnouncementLogSignatures.clear();
 }

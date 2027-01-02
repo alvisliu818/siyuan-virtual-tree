@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1161",
+        title: "设备发现记录表共享运行时",
+        body: [
+            "自审问题：设备发现记录表 discoveryRecords（每设备通道、HTTPS 验证状态、首次发现时间与诊断日志）仍是 bundle 私有 Map；插件热更新或一键局域网更新后新 bundle 从空表开始，已发现设备通道与验证/日志记录丢失，旧 bundle 异步探测回调仍写入旧表，新 bundle 读取诊断记录/通道状态出现空白或两套记录表漂移",
+            "实现：在 src/api/lan-sync-discovery.ts 将发现记录表提升到共享运行时 __syfeLanDiscoveryRecordsSharedRuntime.records，新增 LanDiscoveryRecordsSharedPhase、LanDiscoveryRecordsSharedPlan、lanDiscoveryRecordsSharedPlan 与 lanDiscoveryRecordsShared1161ForTest；findDiscoveryRecord 查询按读取阶段门控，ensureDiscoveryRecord 登记新设备按写入阶段门控、超过容量上限淘汰最早设备按淘汰阶段门控，listLanDiscoveryRecords 读取、clearLanDeviceDiscoveryLogs 全量清空与 resetLanDiscoveryStoreForTest 测试清空均按对应阶段门控",
+            "行为：热更新后新旧 bundle 共享同一份设备发现记录表，已确认通道、HTTPS 验证状态与诊断日志继续沿用，登记/淘汰/读取/清空只修改各自允许的字段操作；无效共享或未知阶段拒绝全部动作；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanDiscoveryRecordsShared1161ForTest 与对应 Hook（8 项：已有共享复用/缺失拒绝、无共享创建/已有拒绝重复创建、登记仅写入、超限仅淘汰最早记录、查询读取仅读取、手动与测试清空仅清空、无效共享全部拒绝、未知阶段拒绝），并保留既有 0846/1150 相关用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1160",
         title: "互传 HTTPS 旁路监听端点状态共享运行时",
         body: [
