@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1162",
+        title: "服务监听状态与最近连接尝试共享运行时",
+        body: [
+            "自审问题：服务监听状态（starting/running、配置与绑定地址端口、启动时间、最近错误与时间）以及最近连接尝试表 dialStatuses 仍是 bundle 私有状态；插件热更新或一键局域网更新后新 bundle 误报服务未运行、诊断面板丢失最近监听错误与直连/代理尝试记录，旧 bundle 异步监听回调仍写入旧状态，导致双端状态不一致",
+            "实现：在 src/api/lan-sync-stats.ts 将服务监听状态与最近连接尝试表提升到共享运行时 __syfeLanServiceStatusSharedRuntime（含 dialStatuses Map），新增 LanServiceStatusSharedPhase、LanServiceStatusSharedPlan、lanServiceStatusSharedPlan 与 lanServiceStatusShared1162ForTest；启动中/监听成功按服务状态写入与清理旧错误门控，停止仅写服务状态，启动失败写服务状态与最近错误，运行期错误只写最近错误，测试恢复写完整状态与错误、测试重置写服务状态并清空错误；连接尝试写入/读取/清空各自按对应阶段门控",
+            "行为：热更新后新旧 bundle 共享同一份服务监听状态与最近连接尝试表，诊断与停靠面板继续显示真实运行态、监听错误与最近直连/代理结果；无效共享或未知阶段拒绝全部动作；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanServiceStatusShared1162ForTest 与对应 Hook（8 项：已有共享复用/缺失拒绝、无共享创建/已有拒绝重复创建、启动与监听写状态清错误、停止仅写状态、失败写状态与错误/运行期错误只写错误、恢复与重置、连接尝试写入读取清空互不越权、无效共享与未知阶段全部拒绝），并保留既有服务状态与连接尝试相关用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1161",
         title: "设备发现记录表共享运行时",
         body: [

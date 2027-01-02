@@ -306,16 +306,114 @@ export interface LanDialStatusEntry {
 }
 
 const MAX_DIAL_STATUS_ENTRIES = 32;
-let serverStarting = false;
-let serverRunning = false;
-let serverConfiguredHost = "";
-let serverConfiguredPort = 0;
-let serverBoundHost = "";
-let serverBoundPort = 0;
-let serverStartedAt = 0;
-let serverLastError = "";
-let serverLastErrorAt = 0;
-const dialStatuses = new Map<string, LanDialStatusEntry>();
+
+/**
+ * 0.6.1162：服务监听状态与最近连接尝试共享运行时。插件热更新/一键局域网更新后新 bundle 继续沿用旧 bundle 的服务监听运行态、
+ * 配置/绑定地址、启动时间、最近错误与最近连接尝试表，避免实际监听仍在共享运行时中却误报未运行、错误与连接诊断丢失；
+ * 开始启动、监听成功、停止、失败、运行期错误、测试恢复/重置与连接尝试写入/读取/清空均按阶段门控。
+ */
+export type LanServiceStatusSharedPhase = "init-existing" | "init-new" | "server-starting" | "server-listening" | "server-stopped" | "server-failed" | "server-error" | "server-restore" | "server-reset" | "dial-note" | "dial-read" | "dial-reset";
+export interface LanServiceStatusSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    setServerState: boolean;
+    clearLastError: boolean;
+    setLastError: boolean;
+    writeDial: boolean;
+    readDial: boolean;
+    clearDial: boolean;
+}
+export function lanServiceStatusSharedPlan(sharedValid: boolean, phase: LanServiceStatusSharedPhase): LanServiceStatusSharedPlan {
+    const off: LanServiceStatusSharedPlan = {proceed: false, reuseShared: false, createShared: false, setServerState: false, clearLastError: false, setLastError: false, writeDial: false, readDial: false, clearDial: false};
+    const known: LanServiceStatusSharedPhase[] = ["init-existing", "init-new", "server-starting", "server-listening", "server-stopped", "server-failed", "server-error", "server-restore", "server-reset", "dial-note", "dial-read", "dial-reset"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "server-starting" || phase === "server-listening") return {...off, proceed: true, setServerState: true, clearLastError: true};
+    if (phase === "server-stopped") return {...off, proceed: true, setServerState: true};
+    if (phase === "server-failed" || phase === "server-restore") return {...off, proceed: true, setServerState: true, setLastError: true};
+    if (phase === "server-error") return {...off, proceed: true, setLastError: true};
+    if (phase === "server-reset") return {...off, proceed: true, setServerState: true, clearLastError: true};
+    if (phase === "dial-note") return {...off, proceed: true, writeDial: true};
+    if (phase === "dial-read") return {...off, proceed: true, readDial: true};
+    return {...off, proceed: true, clearDial: true};
+}
+export function lanServiceStatusShared1162ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanServiceStatusSharedPlan;
+    const off = (x: LanServiceStatusSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.setServerState === false && x.clearLastError === false && x.setLastError === false && x.writeDial === false && x.readDial === false && x.clearDial === false;
+    const initOld = p(true, "init-existing");
+    const initOldMissing = p(false, "init-existing");
+    const initNew = p(false, "init-new");
+    const initNewExisting = p(true, "init-new");
+    const starting = p(true, "server-starting");
+    const listening = p(true, "server-listening");
+    const stopped = p(true, "server-stopped");
+    const failed = p(true, "server-failed");
+    const error = p(true, "server-error");
+    const restore = p(true, "server-restore");
+    const reset = p(true, "server-reset");
+    const dialNote = p(true, "dial-note");
+    const dialRead = p(true, "dial-read");
+    const dialReset = p(true, "dial-reset");
+    const unknown = p(true, "unknown" as LanServiceStatusSharedPhase);
+    const checks = [
+        {name: "初始化服务状态已有有效共享运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && initOld.setServerState === false && off(initOldMissing)},
+        {name: "初始化无有效共享运行时创建服务与连接尝试状态槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && initNew.setServerState === false && initNew.writeDial === false && off(initNewExisting)},
+        {name: "开始启动与监听成功允许写入服务状态并清理旧错误，不写错误不触碰连接表", pass: starting.proceed === true && starting.setServerState === true && starting.clearLastError === true && starting.setLastError === false && starting.writeDial === false && listening.proceed === true && listening.setServerState === true && listening.clearLastError === true && listening.setLastError === false && listening.readDial === false},
+        {name: "服务停止仅允许写入服务状态，不清理错误不记录新错误不触碰连接表", pass: stopped.proceed === true && stopped.setServerState === true && stopped.clearLastError === false && stopped.setLastError === false && stopped.writeDial === false && stopped.readDial === false && stopped.clearDial === false},
+        {name: "启动失败允许写入服务状态与最近错误，运行期错误只写错误不改运行态", pass: failed.proceed === true && failed.setServerState === true && failed.setLastError === true && failed.clearLastError === false && error.proceed === true && error.setLastError === true && error.setServerState === false && error.clearLastError === false},
+        {name: "测试恢复写入完整服务状态与最近错误，测试重置写入服务状态并清空错误", pass: restore.proceed === true && restore.setServerState === true && restore.setLastError === true && restore.clearLastError === false && reset.proceed === true && reset.setServerState === true && reset.clearLastError === true && reset.setLastError === false},
+        {name: "连接尝试写入、读取与清空各自只允许对应操作，不影响服务状态与其他连接操作", pass: dialNote.proceed === true && dialNote.writeDial === true && dialNote.readDial === false && dialNote.clearDial === false && dialNote.setServerState === false && dialRead.proceed === true && dialRead.readDial === true && dialRead.writeDial === false && dialRead.clearDial === false && dialReset.proceed === true && dialReset.clearDial === true && dialReset.writeDial === false && dialReset.readDial === false && dialReset.setServerState === false},
+        {name: "无效共享拒绝服务与连接尝试全部阶段，未知阶段即使共享有效也拒绝全部动作", pass: off(p(false, "server-starting")) && off(p(false, "server-failed")) && off(p(false, "server-reset")) && off(p(false, "dial-note")) && off(p(false, "dial-read")) && off(p(false, "dial-reset")) && off(unknown)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanServiceStatusSharedState {
+    serverStarting: boolean;
+    serverRunning: boolean;
+    serverConfiguredHost: string;
+    serverConfiguredPort: number;
+    serverBoundHost: string;
+    serverBoundPort: number;
+    serverStartedAt: number;
+    serverLastError: string;
+    serverLastErrorAt: number;
+    dialStatuses: Map<string, LanDialStatusEntry>;
+}
+const lanServiceStatusSharedFallback: LanServiceStatusSharedState = {
+    serverStarting: false, serverRunning: false, serverConfiguredHost: "", serverConfiguredPort: 0, serverBoundHost: "", serverBoundPort: 0,
+    serverStartedAt: 0, serverLastError: "", serverLastErrorAt: 0, dialStatuses: new Map(),
+};
+export function sharedLanServiceStatusState(): LanServiceStatusSharedState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanServiceStatusSharedRuntime;
+        const valid = !!(existing && typeof existing === "object"
+            && typeof existing.serverStarting === "boolean" && typeof existing.serverRunning === "boolean"
+            && typeof existing.serverConfiguredHost === "string" && typeof existing.serverConfiguredPort === "number"
+            && typeof existing.serverBoundHost === "string" && typeof existing.serverBoundPort === "number"
+            && typeof existing.serverStartedAt === "number" && typeof existing.serverLastError === "string"
+            && typeof existing.serverLastErrorAt === "number" && existing.dialStatuses instanceof Map);
+        const init = lanServiceStatusSharedPlan(valid, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanServiceStatusSharedState;
+        if (init.createShared) {
+            const created: LanServiceStatusSharedState = {
+                serverStarting: false, serverRunning: false, serverConfiguredHost: "", serverConfiguredPort: 0, serverBoundHost: "", serverBoundPort: 0,
+                serverStartedAt: 0, serverLastError: "", serverLastErrorAt: 0, dialStatuses: new Map(),
+            };
+            g.__syfeLanServiceStatusSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanServiceStatusSharedFallback;
+}
+const serviceStatusShared = sharedLanServiceStatusState();
+function isLanServiceStatusSharedValid(): boolean {
+    return serviceStatusShared.dialStatuses instanceof Map && typeof serviceStatusShared.serverRunning === "boolean";
+}
+const dialStatuses = serviceStatusShared.dialStatuses;
 
 function cleanStatusText(value: unknown, max = 240): string {
     return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -337,96 +435,138 @@ export function normalizeLanDialTarget(url: string): string {
 }
 
 export function noteLanServerStarting(host: string, port: number, at = Date.now()): void {
-    serverStarting = true;
-    serverRunning = false;
-    serverConfiguredHost = cleanStatusText(host, 120);
-    serverConfiguredPort = Math.max(0, Math.floor(Number(port) || 0));
-    serverBoundHost = "";
-    serverBoundPort = 0;
-    serverStartedAt = 0;
-    serverLastError = "";
-    serverLastErrorAt = Math.max(0, Number(at) || 0);
+    const plan = lanServiceStatusSharedPlan(isLanServiceStatusSharedValid(), "server-starting");
+    if (!plan.proceed) return;
+    const S = serviceStatusShared;
+    if (plan.setServerState) {
+        S.serverStarting = true;
+        S.serverRunning = false;
+        S.serverConfiguredHost = cleanStatusText(host, 120);
+        S.serverConfiguredPort = Math.max(0, Math.floor(Number(port) || 0));
+        S.serverBoundHost = "";
+        S.serverBoundPort = 0;
+        S.serverStartedAt = 0;
+    }
+    if (plan.clearLastError) {
+        S.serverLastError = "";
+        S.serverLastErrorAt = Math.max(0, Number(at) || 0);
+    }
 }
 
 export function noteLanServerListening(host: string, port: number, at = Date.now()): void {
-    serverStarting = false;
-    serverRunning = true;
-    serverConfiguredHost = cleanStatusText(host, 120) || serverConfiguredHost;
-    serverConfiguredPort = Math.max(0, Math.floor(Number(port) || serverConfiguredPort || 0));
-    serverBoundHost = cleanStatusText(host, 120);
-    serverBoundPort = Math.max(0, Math.floor(Number(port) || 0));
-    serverStartedAt = Math.max(0, Number(at) || 0);
-    serverLastError = "";
-    serverLastErrorAt = 0;
+    const plan = lanServiceStatusSharedPlan(isLanServiceStatusSharedValid(), "server-listening");
+    if (!plan.proceed) return;
+    const S = serviceStatusShared;
+    if (plan.setServerState) {
+        S.serverStarting = false;
+        S.serverRunning = true;
+        S.serverConfiguredHost = cleanStatusText(host, 120) || S.serverConfiguredHost;
+        S.serverConfiguredPort = Math.max(0, Math.floor(Number(port) || S.serverConfiguredPort || 0));
+        S.serverBoundHost = cleanStatusText(host, 120);
+        S.serverBoundPort = Math.max(0, Math.floor(Number(port) || 0));
+        S.serverStartedAt = Math.max(0, Number(at) || 0);
+    }
+    if (plan.clearLastError) {
+        S.serverLastError = "";
+        S.serverLastErrorAt = 0;
+    }
 }
 
 export function noteLanServerStopped(): void {
-    serverStarting = false;
-    serverRunning = false;
-    serverBoundHost = "";
-    serverBoundPort = 0;
-    serverStartedAt = 0;
+    const plan = lanServiceStatusSharedPlan(isLanServiceStatusSharedValid(), "server-stopped");
+    if (!plan.proceed || !plan.setServerState) return;
+    const S = serviceStatusShared;
+    S.serverStarting = false;
+    S.serverRunning = false;
+    S.serverBoundHost = "";
+    S.serverBoundPort = 0;
+    S.serverStartedAt = 0;
 }
 
 export function noteLanServerFailed(host: string, port: number, error: string, at = Date.now()): void {
-    serverStarting = false;
-    serverRunning = false;
-    serverConfiguredHost = cleanStatusText(host, 120) || serverConfiguredHost;
-    serverConfiguredPort = Math.max(0, Math.floor(Number(port) || serverConfiguredPort || 0));
-    serverBoundHost = "";
-    serverBoundPort = 0;
-    serverStartedAt = 0;
-    serverLastError = cleanStatusText(error, 300);
-    serverLastErrorAt = Math.max(0, Number(at) || 0);
-    noteLanSystemError("服务监听", serverLastError, at);
+    const plan = lanServiceStatusSharedPlan(isLanServiceStatusSharedValid(), "server-failed");
+    if (!plan.proceed) return;
+    const S = serviceStatusShared;
+    const nextError = cleanStatusText(error, 300);
+    if (plan.setServerState) {
+        S.serverStarting = false;
+        S.serverRunning = false;
+        S.serverConfiguredHost = cleanStatusText(host, 120) || S.serverConfiguredHost;
+        S.serverConfiguredPort = Math.max(0, Math.floor(Number(port) || S.serverConfiguredPort || 0));
+        S.serverBoundHost = "";
+        S.serverBoundPort = 0;
+        S.serverStartedAt = 0;
+    }
+    if (plan.setLastError) {
+        S.serverLastError = nextError;
+        S.serverLastErrorAt = Math.max(0, Number(at) || 0);
+        noteLanSystemError("服务监听", S.serverLastError, at);
+    }
 }
 
 /** 监听运行期错误：保留 running 状态（由调用方决定是否停止服务），仅记录最近错误。 */
 export function noteLanServerError(error: string, at = Date.now()): void {
-    serverLastError = cleanStatusText(error, 300);
-    serverLastErrorAt = Math.max(0, Number(at) || 0);
-    noteLanSystemError("服务监听", serverLastError, at);
+    const plan = lanServiceStatusSharedPlan(isLanServiceStatusSharedValid(), "server-error");
+    if (!plan.proceed || !plan.setLastError) return;
+    const S = serviceStatusShared;
+    S.serverLastError = cleanStatusText(error, 300);
+    S.serverLastErrorAt = Math.max(0, Number(at) || 0);
+    noteLanSystemError("服务监听", S.serverLastError, at);
 }
 
 export function getLanConnectionServiceStatus(): LanConnectionServiceStatus {
+    const S = serviceStatusShared;
     return {
         id: "lan-sync",
-        running: serverRunning,
-        starting: serverStarting,
-        configuredHost: serverConfiguredHost,
-        configuredPort: serverConfiguredPort,
-        boundHost: serverBoundHost,
-        boundPort: serverBoundPort,
-        startedAt: serverStartedAt,
-        lastError: serverLastError,
-        lastErrorAt: serverLastErrorAt,
+        running: S.serverRunning,
+        starting: S.serverStarting,
+        configuredHost: S.serverConfiguredHost,
+        configuredPort: S.serverConfiguredPort,
+        boundHost: S.serverBoundHost,
+        boundPort: S.serverBoundPort,
+        startedAt: S.serverStartedAt,
+        lastError: S.serverLastError,
+        lastErrorAt: S.serverLastErrorAt,
     };
 }
 
 /** 测试恢复用：把服务监听状态还原为调用前快照。 */
 export function restoreLanConnectionServiceStatusForTest(s: LanConnectionServiceStatus): void {
-    if (!s) return;
-    serverStarting = s.starting === true;
-    serverRunning = s.running === true;
-    serverConfiguredHost = cleanStatusText(s.configuredHost, 120);
-    serverConfiguredPort = Math.max(0, Math.floor(Number(s.configuredPort) || 0));
-    serverBoundHost = cleanStatusText(s.boundHost, 120);
-    serverBoundPort = Math.max(0, Math.floor(Number(s.boundPort) || 0));
-    serverStartedAt = Math.max(0, Number(s.startedAt) || 0);
-    serverLastError = cleanStatusText(s.lastError, 300);
-    serverLastErrorAt = Math.max(0, Number(s.lastErrorAt) || 0);
+    const plan = lanServiceStatusSharedPlan(isLanServiceStatusSharedValid(), "server-restore");
+    if (!plan.proceed || !s) return;
+    const S = serviceStatusShared;
+    if (plan.setServerState) {
+        S.serverStarting = s.starting === true;
+        S.serverRunning = s.running === true;
+        S.serverConfiguredHost = cleanStatusText(s.configuredHost, 120);
+        S.serverConfiguredPort = Math.max(0, Math.floor(Number(s.configuredPort) || 0));
+        S.serverBoundHost = cleanStatusText(s.boundHost, 120);
+        S.serverBoundPort = Math.max(0, Math.floor(Number(s.boundPort) || 0));
+        S.serverStartedAt = Math.max(0, Number(s.startedAt) || 0);
+    }
+    if (plan.setLastError) {
+        S.serverLastError = cleanStatusText(s.lastError, 300);
+        S.serverLastErrorAt = Math.max(0, Number(s.lastErrorAt) || 0);
+    }
 }
 
 export function resetLanConnectionServiceStatusForTest(): void {
-    serverStarting = false;
-    serverRunning = false;
-    serverConfiguredHost = "";
-    serverConfiguredPort = 0;
-    serverBoundHost = "";
-    serverBoundPort = 0;
-    serverStartedAt = 0;
-    serverLastError = "";
-    serverLastErrorAt = 0;
+    const plan = lanServiceStatusSharedPlan(isLanServiceStatusSharedValid(), "server-reset");
+    if (!plan.proceed) return;
+    const S = serviceStatusShared;
+    if (plan.setServerState) {
+        S.serverStarting = false;
+        S.serverRunning = false;
+        S.serverConfiguredHost = "";
+        S.serverConfiguredPort = 0;
+        S.serverBoundHost = "";
+        S.serverBoundPort = 0;
+        S.serverStartedAt = 0;
+    }
+    if (plan.clearLastError) {
+        S.serverLastError = "";
+        S.serverLastErrorAt = 0;
+    }
 }
 
 /** 服务监听单行文本：运行中 · 监听 0.0.0.0:39099 · 已监听 2m；未运行时透出最近错误。 */
@@ -469,6 +609,8 @@ export function noteLanDialAttempt(input: {
         ms: Math.max(0, Math.floor(Number(input.ms) || 0)),
     };
     // 先删后插：Map 迭代顺序保持最近一次尝试在最后，超限时淘汰最久未尝试的目标
+    const dialPlan = lanServiceStatusSharedPlan(isLanServiceStatusSharedValid(), "dial-note");
+    if (!dialPlan.proceed || !dialPlan.writeDial) return;
     if (dialStatuses.has(target)) dialStatuses.delete(target);
     dialStatuses.set(target, entry);
     while (dialStatuses.size > MAX_DIAL_STATUS_ENTRIES) {
@@ -480,10 +622,14 @@ export function noteLanDialAttempt(input: {
 
 /** 最近连接尝试（按最近一次尝试时间倒序）。 */
 export function getLanDialStatuses(): LanDialStatusEntry[] {
+    const dialPlan = lanServiceStatusSharedPlan(isLanServiceStatusSharedValid(), "dial-read");
+    if (!dialPlan.proceed || !dialPlan.readDial) return [];
     return Array.from(dialStatuses.values()).sort((a, b) => b.at - a.at || a.target.localeCompare(b.target));
 }
 
 export function resetLanDialStatuses(): void {
+    const dialPlan = lanServiceStatusSharedPlan(isLanServiceStatusSharedValid(), "dial-reset");
+    if (!dialPlan.proceed || !dialPlan.clearDial) return;
     dialStatuses.clear();
 }
 
