@@ -3979,8 +3979,112 @@ export function resetLanDiscoveryStoreForTest(): void {
     discoveryLifecycleShared.localSendAnnouncementLogSignatures.clear();
 }
 
-let socket: any = null;
-let socket6: any = null;
+/**
+ * 0.6.1156：设备发现与互传 UDP 套接字及广播定时器共享运行时生命周期计划。
+ * IPv4 发现套接字、IPv6 组播套接字、互传 IPv4/IPv6 监听套接字与广播周期定时器提升到全局运行时；
+ * 热更新后新 bundle 复用旧 bundle 的监听句柄与广播定时器，停止/重启时可关闭旧套接字并清除旧定时器，避免重复绑定与泄漏；
+ * 仅当前赋值允许登记套接字、仅匹配当前句柄允许清空或错误清理、旧句柄关闭不影响新句柄、停止互传同时清空两个互传句柄；未知阶段与无效共享一律拒绝。
+ */
+export type LanDiscoverySocketsSharedPhase = "init-existing" | "init-new" | "socket-assign" | "socket-close-current" | "socket-close-stale" | "socket6-assign" | "socket6-close-current" | "localsend-v4-assign" | "localsend-v4-close-current" | "localsend-v4-close-stale" | "localsend-v6-assign" | "localsend-v6-close-current" | "localsend-v6-close-stale" | "timer-arm" | "timer-clear" | "localsend-stop";
+export interface LanDiscoverySocketsSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    setSocket: boolean;
+    clearSocket: boolean;
+    setSocket6: boolean;
+    clearSocket6: boolean;
+    setLocalSendSocket: boolean;
+    clearLocalSendSocket: boolean;
+    setLocalSendSocket6: boolean;
+    clearLocalSendSocket6: boolean;
+    setTimer: boolean;
+    clearTimer: boolean;
+    ignore: boolean;
+}
+export function lanDiscoverySocketsSharedPlan(sharedValid: boolean, phase: LanDiscoverySocketsSharedPhase): LanDiscoverySocketsSharedPlan {
+    const off: LanDiscoverySocketsSharedPlan = {proceed: false, reuseShared: false, createShared: false, setSocket: false, clearSocket: false, setSocket6: false, clearSocket6: false, setLocalSendSocket: false, clearLocalSendSocket: false, setLocalSendSocket6: false, clearLocalSendSocket6: false, setTimer: false, clearTimer: false, ignore: false};
+    const known: LanDiscoverySocketsSharedPhase[] = ["init-existing", "init-new", "socket-assign", "socket-close-current", "socket-close-stale", "socket6-assign", "socket6-close-current", "localsend-v4-assign", "localsend-v4-close-current", "localsend-v4-close-stale", "localsend-v6-assign", "localsend-v6-close-current", "localsend-v6-close-stale", "timer-arm", "timer-clear", "localsend-stop"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "socket-assign") return {...off, proceed: true, setSocket: true};
+    if (phase === "socket-close-current") return {...off, proceed: true, clearSocket: true};
+    if (phase === "socket-close-stale") return {...off, ignore: true};
+    if (phase === "socket6-assign") return {...off, proceed: true, setSocket6: true};
+    if (phase === "socket6-close-current") return {...off, proceed: true, clearSocket6: true};
+    if (phase === "localsend-v4-assign") return {...off, proceed: true, setLocalSendSocket: true};
+    if (phase === "localsend-v4-close-current") return {...off, proceed: true, clearLocalSendSocket: true};
+    if (phase === "localsend-v4-close-stale") return {...off, ignore: true};
+    if (phase === "localsend-v6-assign") return {...off, proceed: true, setLocalSendSocket6: true};
+    if (phase === "localsend-v6-close-current") return {...off, proceed: true, clearLocalSendSocket6: true};
+    if (phase === "localsend-v6-close-stale") return {...off, ignore: true};
+    if (phase === "timer-arm") return {...off, proceed: true, setTimer: true};
+    if (phase === "timer-clear") return {...off, proceed: true, clearTimer: true};
+    if (phase === "localsend-stop") return {...off, proceed: true, clearLocalSendSocket: true, clearLocalSendSocket6: true};
+    return off;
+}
+export function lanDiscoverySocketsShared1156ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanDiscoverySocketsSharedPlan;
+    const initOld = p(true, "init-existing");
+    const initOldMissing = p(false, "init-existing");
+    const initNew = p(false, "init-new");
+    const initNewExisting = p(true, "init-new");
+    const sockAssign = p(true, "socket-assign");
+    const sockClear = p(true, "socket-close-current");
+    const sockStale = p(true, "socket-close-stale");
+    const sock6Assign = p(true, "socket6-assign");
+    const sock6Clear = p(true, "socket6-close-current");
+    const ls4Assign = p(true, "localsend-v4-assign");
+    const ls4Clear = p(true, "localsend-v4-close-current");
+    const ls4Stale = p(true, "localsend-v4-close-stale");
+    const ls6Assign = p(true, "localsend-v6-assign");
+    const ls6Clear = p(true, "localsend-v6-close-current");
+    const ls6Stale = p(true, "localsend-v6-close-stale");
+    const timerArm = p(true, "timer-arm");
+    const timerClear = p(true, "timer-clear");
+    const lsStop = p(true, "localsend-stop");
+    const unknown = p(true, "unknown" as LanDiscoverySocketsSharedPhase);
+    const off = (x: LanDiscoverySocketsSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.setSocket === false && x.clearSocket === false && x.setSocket6 === false && x.clearSocket6 === false && x.setLocalSendSocket === false && x.clearLocalSendSocket === false && x.setLocalSendSocket6 === false && x.clearLocalSendSocket6 === false && x.setTimer === false && x.clearTimer === false && x.ignore === false;
+    const ignored = (x: LanDiscoverySocketsSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.setSocket === false && x.clearSocket === false && x.setSocket6 === false && x.clearSocket6 === false && x.setLocalSendSocket === false && x.clearLocalSendSocket === false && x.setLocalSendSocket6 === false && x.clearLocalSendSocket6 === false && x.setTimer === false && x.clearTimer === false && x.ignore === true;
+    const checks = [
+        {name: "初始化发现已有有效共享套接字运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享套接字运行时创建套接字与广播定时器槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "发现 IPv4 套接字当前赋值登记，当前关闭清理句柄，旧句柄关闭忽略", pass: sockAssign.proceed === true && sockAssign.setSocket === true && sockClear.proceed === true && sockClear.clearSocket === true && ignored(sockStale)},
+        {name: "发现 IPv6 组播套接字当前赋值登记与当前关闭清理", pass: sock6Assign.proceed === true && sock6Assign.setSocket6 === true && sock6Clear.proceed === true && sock6Clear.clearSocket6 === true},
+        {name: "互传 IPv4 监听套接字当前赋值/当前关闭清理，旧句柄关闭忽略", pass: ls4Assign.proceed === true && ls4Assign.setLocalSendSocket === true && ls4Clear.proceed === true && ls4Clear.clearLocalSendSocket === true && ignored(ls4Stale)},
+        {name: "互传 IPv6 监听套接字当前赋值/当前关闭清理，旧句柄关闭忽略", pass: ls6Assign.proceed === true && ls6Assign.setLocalSendSocket6 === true && ls6Clear.proceed === true && ls6Clear.clearLocalSendSocket6 === true && ignored(ls6Stale)},
+        {name: "广播定时器当前布置登记与当前停止清理", pass: timerArm.proceed === true && timerArm.setTimer === true && timerClear.proceed === true && timerClear.clearTimer === true},
+        {name: "停止互传同时清空 IPv4/IPv6 句柄，未知共享阶段与无效共享拒绝全部动作", pass: lsStop.proceed === true && lsStop.clearLocalSendSocket === true && lsStop.clearLocalSendSocket6 === true && off(unknown) && off(p(false, "socket-assign")) && off(p(false, "localsend-stop")) && off(p(false, "timer-arm"))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanDiscoverySocketsSharedRuntimeState {
+    socket: any;
+    socket6: any;
+    localSendSocket: any;
+    localSendSocket6: any;
+    broadcastTimer: any;
+}
+const discoverySocketsSharedFallback: LanDiscoverySocketsSharedRuntimeState = {socket: null, socket6: null, localSendSocket: null, localSendSocket6: null, broadcastTimer: null};
+export function sharedDiscoverySocketsState(): LanDiscoverySocketsSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanDiscoverySocketsSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "socket" in existing && "socket6" in existing && "localSendSocket" in existing && "localSendSocket6" in existing && "broadcastTimer" in existing);
+        const init = lanDiscoverySocketsSharedPlan(valid, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanDiscoverySocketsSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanDiscoverySocketsSharedRuntimeState = {socket: null, socket6: null, localSendSocket: null, localSendSocket6: null, broadcastTimer: null};
+            g.__syfeLanDiscoverySocketsSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return discoverySocketsSharedFallback;
+}
+const discoverySocketsShared = sharedDiscoverySocketsState();
+// 0.6.1156：发现/互传组播套接字与广播定时器已提升到共享运行时 discoverySocketsShared（见上方）。
 let ipv4Error = "";
 let ipv4ReusePortAttempted = false;
 let ipv4ReusePortUsed = false;
@@ -3990,11 +4094,9 @@ let multicastJoined = 0;
 let multicastError = "";
 let multicastGroup = "";
 let multicastPort = 0;
-let localSendSocket: any = null;
 let localSendReady = false;
 let localSendError = "";
 let localSendJoined = 0;
-let localSendSocket6: any = null;
 let localSendV6Ready = false;
 let localSendV6Error = "";
 let localSendV6Joined = 0;
@@ -4350,7 +4452,7 @@ export function lanDiscoverySendLifecycle1096ForTest(): {ok: boolean; checks: Ar
 let boundMulticastKey = "off";
 let boundLocalSendKey = "off";
 let boundInterfaceKey = "";
-let broadcastTimer: ReturnType<typeof setInterval> | null = null;
+// 0.6.1156：广播定时器见共享运行时 discoverySocketsShared.broadcastTimer。
 let pluginRef: any = null;
 let advertisePort = 0;
 let advertiseListenHost = "";
@@ -4958,7 +5060,7 @@ async function localSendAnnouncementPacketAsync(pluginOverride?: any, deps?: {
 }
 
 function broadcastMulticast(data: Uint8Array): void {
-    if (!socket6 || !multicastReady || !multicastGroup || multicastPort <= 0) return;
+    if (!discoverySocketsShared.socket6 || !multicastReady || !multicastGroup || multicastPort <= 0) return;
     const epoch = discoveryLifecycleShared.multicastListenEpoch;
     const entries = ipv6InterfaceEntries();
     // 网卡过滤生效且没有任何可用 IPv6 网卡时跳过多播发送，避免回退到系统默认网卡从被排除网卡泄漏
@@ -4970,8 +5072,8 @@ function broadcastMulticast(data: Uint8Array): void {
         const key = `v6:${multicastGroup}@${target.name}`;
         try {
             // 参考 Syncthing lib/beacon/multicast.go：TTL=1、逐网卡发往 IPv6 组播组
-            if (target.address) socket6.setMulticastInterface(target.address);
-            socket6.send(data, 0, data.length, multicastPort, multicastGroup, (err: Error | null) => {
+            if (target.address) discoverySocketsShared.socket6.setMulticastInterface(target.address);
+            discoverySocketsShared.socket6.send(data, 0, data.length, multicastPort, multicastGroup, (err: Error | null) => {
                 const plan = lanMulticastListenLifecyclePlan(epoch, discoveryLifecycleShared.multicastListenEpoch, err ? "send-error" : "send-success");
                 if (!plan.proceed) return;
                 if (!err) {
@@ -5004,7 +5106,7 @@ function localSendMulticastGroup(): string {
 
 /** 向当前 IPv4 组播组发送一份第三方互传公告（按网卡逐地址设置 IP_MULTICAST_IF）。 */
 function sendLocalSendAnnouncementV4(data: Uint8Array, group: string): void {
-    const sock = localSendSocket;
+    const sock = discoverySocketsShared.localSendSocket;
     if (!sock || !localSendReady) return;
     const epoch = discoveryLifecycleShared.localSendV4BindEpoch;
     const entries = ipv4Entries();
@@ -5040,7 +5142,7 @@ function sendLocalSendAnnouncementV4(data: Uint8Array, group: string): void {
 
 /** 向 LocalSend IPv6 组播组 [ff12::fd3a:e420]:53317 发送公告（按 IPv6 网卡逐地址设置组播出口）。 */
 function sendLocalSendAnnouncementV6(data: Uint8Array): void {
-    const sock = localSendSocket6;
+    const sock = discoverySocketsShared.localSendSocket6;
     if (!sock || !localSendV6Ready) return;
     const epoch = discoveryLifecycleShared.localSendV6BindEpoch;
     const entries = ipv6InterfaceEntries();
@@ -5141,7 +5243,7 @@ function clearLocalSendAnnounceTimers(): void {
 /** 参考 LocalSend ANNOUNCE_DELAYS=[100ms,500ms,2000ms]：启动/刷新发现时突发公告 3 次，降低丢包/网卡切换漏发现。 */
 function scheduleLocalSendAnnouncementBurst(): void {
     clearLocalSendAnnounceTimers();
-    if (!localSendSocket) return;
+    if (!discoverySocketsShared.localSendSocket) return;
     const addPlan = lanDiscoveryLifecycleSharedPlan(true, false, "announce-add");
     if (!addPlan.proceed || !addPlan.addTimer) return;
     for (const delay of LOCALSEND_ANNOUNCE_DELAYS_MS) {
@@ -5160,7 +5262,7 @@ function scheduleLocalSendAnnouncementBurst(): void {
 function broadcast(): void {
     if (advertisePort <= 0) return;
     const data = packet();
-    const sock = socket;
+    const sock = discoverySocketsShared.socket;
     const epoch = discoveryLifecycleShared.discoveryBindEpoch;
     if (sock && started) {
         const targets = broadcastAddresses();
@@ -5932,8 +6034,8 @@ function armLocalSendListenerRestart(dgram: any, epoch: number = discoveryLifecy
         const plan = lanLocalSendBindLifecyclePlan(epoch, currentEpoch, "restart-fire");
         if (!plan.proceed) return;
         if (!pluginRef || pluginRef.config?.lanTempLocalSendCompat === false) return;
-        if (!localSendSocket) startLocalSendListener(dgram);
-        else if (!localSendSocket6) startLocalSendV6Listener(dgram);
+        if (!discoverySocketsShared.localSendSocket) startLocalSendListener(dgram);
+        else if (!discoverySocketsShared.localSendSocket6) startLocalSendV6Listener(dgram);
     }, delayMs);
     state.timer = timer;
 }
@@ -5968,14 +6070,16 @@ function handleLocalSendListenerClosed(sock: any, v6: boolean, epoch: number = v
     const closePlan = lanLocalSendBindLifecyclePlan(epoch, v6 ? discoveryLifecycleShared.localSendV6BindEpoch : discoveryLifecycleShared.localSendV4BindEpoch, "closed");
     if (!closePlan.proceed) return;
     if (v6) {
-        if (localSendSocket6 !== sock) return;
-        localSendSocket6 = null;
+        const sp = lanDiscoverySocketsSharedPlan(true, discoverySocketsShared.localSendSocket6 === sock ? "localsend-v6-close-current" : "localsend-v6-close-stale");
+        if (!sp.proceed || !sp.clearLocalSendSocket6) return;
+        discoverySocketsShared.localSendSocket6 = null;
         localSendV6Ready = false;
         localSendV6Joined = 0;
         localSendV6Error = "组播监听套接字已关闭";
     } else {
-        if (localSendSocket !== sock) return;
-        localSendSocket = null;
+        const sp = lanDiscoverySocketsSharedPlan(true, discoverySocketsShared.localSendSocket === sock ? "localsend-v4-close-current" : "localsend-v4-close-stale");
+        if (!sp.proceed || !sp.clearLocalSendSocket) return;
+        discoverySocketsShared.localSendSocket = null;
         localSendReady = false;
         localSendJoined = 0;
         localSendError = "组播监听套接字已关闭";
@@ -5987,7 +6091,7 @@ function handleLocalSendListenerClosed(sock: any, v6: boolean, epoch: number = v
 }
 
 function startLocalSendV6Listener(dgram: any): void {
-    if (localSendSocket6) return;
+    if (discoverySocketsShared.localSendSocket6) return;
     takeoverLocalSendRestartTimer();
     const epoch = ++discoveryLifecycleShared.localSendV6BindEpoch;
     localSendV6Ready = false;
@@ -6007,7 +6111,10 @@ function startLocalSendV6Listener(dgram: any): void {
                     }
                     return;
                 }
-                if (plan.assignSocket) localSendSocket6 = sock6;
+                if (plan.assignSocket) {
+                    const sp = lanDiscoverySocketsSharedPlan(true, "localsend-v6-assign");
+                    if (sp.proceed && sp.setLocalSendSocket6) discoverySocketsShared.localSendSocket6 = sock6;
+                }
             },
             onMessage(msg, rinfo) {
                 onLocalSendMessage(msg, rinfo);
@@ -6035,8 +6142,11 @@ function startLocalSendV6Listener(dgram: any): void {
                     }
                     return;
                 }
-                if (plan.assignSocket) localSendSocket6 = sock6;
-                if (localSendSocket6 !== sock6) return;
+                if (plan.assignSocket) {
+                    const sp = lanDiscoverySocketsSharedPlan(true, "localsend-v6-assign");
+                    if (sp.proceed && sp.setLocalSendSocket6) discoverySocketsShared.localSendSocket6 = sock6;
+                }
+                if (discoverySocketsShared.localSendSocket6 !== sock6) return;
                 localSendRestartShared.delayMs = 0;
                 if (meta.reusePortAttempted && !meta.reusePortUsed) {
                     recordLanVerbose("discovery", `互传协议 IPv6 组播 SO_REUSEPORT 不可用，继续仅用 SO_REUSEADDR: ${meta.fallbackError}`);
@@ -6089,8 +6199,9 @@ function startLocalSendV6Listener(dgram: any): void {
     } catch (e) {
         discoveryLifecycleShared.localSendV6BindEpoch++;
         localSendV6Error = String((e as Error)?.message || e).slice(0, 200);
-        const dead = localSendSocket6;
-        localSendSocket6 = null;
+        const dead = discoverySocketsShared.localSendSocket6;
+        const sp = lanDiscoverySocketsSharedPlan(true, "localsend-v6-close-current");
+        if (sp.proceed && sp.clearLocalSendSocket6) discoverySocketsShared.localSendSocket6 = null;
         if (dead) {
             try { dead.close(); } catch { /* 忽略 */ }
         }
@@ -6102,8 +6213,8 @@ function startLocalSendListener(dgram: any): void {
     if (!pluginRef || pluginRef.config?.lanTempLocalSendCompat === false) return;
     takeoverLocalSendRestartTimer();
     localSendDgram = dgram;
-    if (localSendSocket) {
-        if (!localSendSocket6) startLocalSendV6Listener(dgram);
+    if (discoverySocketsShared.localSendSocket) {
+        if (!discoverySocketsShared.localSendSocket6) startLocalSendV6Listener(dgram);
         return;
     }
     const epoch = ++discoveryLifecycleShared.localSendV4BindEpoch;
@@ -6125,7 +6236,10 @@ function startLocalSendListener(dgram: any): void {
                     }
                     return;
                 }
-                if (plan.assignSocket) localSendSocket = sock;
+                if (plan.assignSocket) {
+                    const sp = lanDiscoverySocketsSharedPlan(true, "localsend-v4-assign");
+                    if (sp.proceed && sp.setLocalSendSocket) discoverySocketsShared.localSendSocket = sock;
+                }
             },
             onMessage(msg, rinfo) {
                 onLocalSendMessage(msg, rinfo);
@@ -6153,8 +6267,11 @@ function startLocalSendListener(dgram: any): void {
                     }
                     return;
                 }
-                if (plan.assignSocket) localSendSocket = sock;
-                if (localSendSocket !== sock) return;
+                if (plan.assignSocket) {
+                    const sp = lanDiscoverySocketsSharedPlan(true, "localsend-v4-assign");
+                    if (sp.proceed && sp.setLocalSendSocket) discoverySocketsShared.localSendSocket = sock;
+                }
+                if (discoverySocketsShared.localSendSocket !== sock) return;
                 localSendRestartShared.delayMs = 0;
                 if (meta.reusePortAttempted && !meta.reusePortUsed) {
                     recordLanVerbose("discovery", `互传协议组播 SO_REUSEPORT 不可用，继续仅用 SO_REUSEADDR: ${meta.fallbackError}`);
@@ -6192,8 +6309,9 @@ function startLocalSendListener(dgram: any): void {
     } catch (e) {
         discoveryLifecycleShared.localSendV4BindEpoch++;
         localSendError = String((e as Error)?.message || e).slice(0, 200);
-        const dead = localSendSocket;
-        localSendSocket = null;
+        const dead = discoverySocketsShared.localSendSocket;
+        const sp = lanDiscoverySocketsSharedPlan(true, "localsend-v4-close-current");
+        if (sp.proceed && sp.clearLocalSendSocket) discoverySocketsShared.localSendSocket = null;
         if (dead) {
             try { dead.close(); } catch { /* 忽略 */ }
         }
@@ -6214,13 +6332,14 @@ function stopLocalSendListener(): void {
     clearLocalSendRestartTimer();
     localSendRestartShared.delayMs = 0;
     localSendDgram = null;
-    const s4 = localSendSocket;
-    localSendSocket = null;
+    const socketsStop = lanDiscoverySocketsSharedPlan(true, "localsend-stop");
+    const s4 = socketsStop.proceed && socketsStop.clearLocalSendSocket ? discoverySocketsShared.localSendSocket : null;
+    if (socketsStop.proceed && socketsStop.clearLocalSendSocket) discoverySocketsShared.localSendSocket = null;
     if (s4) {
         try { s4.close(); } catch { /* 忽略 */ }
     }
-    const s6 = localSendSocket6;
-    localSendSocket6 = null;
+    const s6 = socketsStop.proceed && socketsStop.clearLocalSendSocket6 ? discoverySocketsShared.localSendSocket6 : null;
+    if (socketsStop.proceed && socketsStop.clearLocalSendSocket6) discoverySocketsShared.localSendSocket6 = null;
     if (s6) {
         try { s6.close(); } catch { /* 忽略 */ }
     }
@@ -6324,7 +6443,8 @@ function startLanMulticastSocket(dgram: any, settings: LanDiscoverySettings): vo
         multicastReady = false;
         multicastJoined = 0;
         multicastError = "";
-        socket6 = sock6;
+        const sp = lanDiscoverySocketsSharedPlan(true, "socket6-assign");
+        if (sp.proceed && sp.setSocket6) discoverySocketsShared.socket6 = sock6;
         sock6.on("error", (err: Error) => {
             const plan = lanMulticastListenLifecyclePlan(epoch, discoveryLifecycleShared.multicastListenEpoch, "error");
             if (!plan.proceed) {
@@ -6350,7 +6470,7 @@ function startLanMulticastSocket(dgram: any, settings: LanDiscoverySettings): vo
                 if (plan.closeStale) closeStaleSocket();
                 return;
             }
-            if (socket6 !== sock6) return;
+            if (discoverySocketsShared.socket6 !== sock6) return;
             if (!plan.updateReady) return;
             try {
                 sock6.setMulticastTTL(1);
@@ -6391,14 +6511,17 @@ function startLanMulticastSocket(dgram: any, settings: LanDiscoverySettings): vo
                 joined,
                 interfaces: entries.map(entry => entry.name),
             });
-            if (plan.broadcast && socket) broadcast();
+            if (plan.broadcast && discoverySocketsShared.socket) broadcast();
         });
     } catch (e) {
         discoveryLifecycleShared.multicastListenEpoch++;
         multicastError = String((e as Error)?.message || e);
         multicastReady = false;
         multicastJoined = 0;
-        if (socket6 === sock6) socket6 = null;
+        if (discoverySocketsShared.socket6 === sock6) {
+            const sp = lanDiscoverySocketsSharedPlan(true, "socket6-close-current");
+            if (sp.proceed && sp.clearSocket6) discoverySocketsShared.socket6 = null;
+        }
         closeStaleSocket();
         noteLanSystemError("设备发现", `IPv6 组播：${multicastError}`);
         recordLanDiscoveryDebugLog(`IPv6 组播发现启动失败：${multicastError}`);
@@ -6413,7 +6536,7 @@ export function startLanDiscovery(plugin: any): boolean {
     pluginRef = plugin;
     const settings = getLanDiscoverySettings(plugin);
     if (!settings.enabled) {
-        if (started || starting || socket || socket6) stopLanDiscovery();
+        if (started || starting || discoverySocketsShared.socket || discoverySocketsShared.socket6) stopLanDiscovery();
         peers.clear();
         return false;
     }
@@ -6421,7 +6544,7 @@ export function startLanDiscovery(plugin: any): boolean {
     const localSendKey = settings.localSendMulticastGroup;
     const interfaceKey = `${settings.interfaceWhitelist.join(",")}|${settings.interfaceBlacklist.join(",")}`;
     if ((started || starting) && boundPort === settings.port && boundIntervalMs === settings.intervalMs && boundMulticastKey === multicastKey && boundLocalSendKey === localSendKey && boundInterfaceKey === interfaceKey) return true;
-    if (started || starting || socket || socket6) {
+    if (started || starting || discoverySocketsShared.socket || discoverySocketsShared.socket6) {
         stopLanDiscovery();
         pluginRef = plugin;
     }
@@ -6450,7 +6573,10 @@ export function startLanDiscovery(plugin: any): boolean {
                     }
                     return;
                 }
-                if (plan.assignSocket) socket = sock;
+                if (plan.assignSocket) {
+                    const sp = lanDiscoverySocketsSharedPlan(true, "socket-assign");
+                    if (sp.proceed && sp.setSocket) discoverySocketsShared.socket = sock;
+                }
             },
             onMessage: (msg: any, rinfo: any) => onMessage(msg, rinfo),
             onBound: (sock: any, meta: LanMulticastBindMeta) => {
@@ -6469,7 +6595,10 @@ export function startLanDiscovery(plugin: any): boolean {
                     ipv4ReusePortUsed = meta.reusePortUsed;
                     ipv4ReusePortFallbackError = meta.fallbackError || "";
                 }
-                if (plan.assignSocket) socket = sock;
+                if (plan.assignSocket) {
+                    const sp = lanDiscoverySocketsSharedPlan(true, "socket-assign");
+                    if (sp.proceed && sp.setSocket) discoverySocketsShared.socket = sock;
+                }
                 if (meta.reusePortAttempted && !meta.reusePortUsed) {
                     recordLanVerbose("discovery", `局域网发现 UDP SO_REUSEPORT 不可用，继续仅用 SO_REUSEADDR: ${meta.fallbackError || "unsupported"}`);
                 }
@@ -6480,11 +6609,14 @@ export function startLanDiscovery(plugin: any): boolean {
                     // 个别网卡不支持广播,仍保留监听
                 }
                 if (plan.startTimer) {
-                    if (broadcastTimer) clearInterval(broadcastTimer);
-                    broadcastTimer = setInterval(() => {
-                        prune();
-                        broadcast();
-                    }, boundIntervalMs);
+                    const timerPlan = lanDiscoverySocketsSharedPlan(true, "timer-arm");
+                    if (timerPlan.proceed && timerPlan.setTimer) {
+                        if (discoverySocketsShared.broadcastTimer) clearInterval(discoverySocketsShared.broadcastTimer);
+                        discoverySocketsShared.broadcastTimer = setInterval(() => {
+                            prune();
+                            broadcast();
+                        }, boundIntervalMs);
+                    }
                 }
                 if (plan.broadcast) broadcast();
             },
@@ -6506,7 +6638,10 @@ export function startLanDiscovery(plugin: any): boolean {
                     } catch {
                         // 忽略
                     }
-                    if (socket === sock) socket = null;
+                    if (discoverySocketsShared.socket === sock) {
+                    const sp = lanDiscoverySocketsSharedPlan(true, "socket-close-current");
+                    if (sp.proceed && sp.clearSocket) discoverySocketsShared.socket = null;
+                }
                 }
                 console.warn("[siyuan-file-editor] 局域网发现 UDP 错误:", err?.message || err);
             },
@@ -6518,8 +6653,9 @@ export function startLanDiscovery(plugin: any): boolean {
     } catch (e) {
         discoveryLifecycleShared.discoveryBindEpoch++;
         starting = false;
-        const failedSocket = socket;
-        socket = null;
+        const failedSocket = discoverySocketsShared.socket;
+        const sp = lanDiscoverySocketsSharedPlan(true, "socket-close-current");
+        if (sp.proceed && sp.clearSocket) discoverySocketsShared.socket = null;
         if (failedSocket) {
             try { failedSocket.close?.(); } catch { /* 忽略 */ }
         }
@@ -6565,15 +6701,15 @@ export function getLanDiscoveryDebug(): Record<string, any> {
         multicastAddr: settings.multicastAddr,
         multicastGroup: settings.multicastGroup,
         multicastPort: settings.multicastPort,
-        multicastActive: !!socket6 && multicastReady,
+        multicastActive: !!discoverySocketsShared.socket6 && multicastReady,
         multicastJoined,
         multicastError,
-        localSendActive: !!localSendSocket && localSendReady,
+        localSendActive: !!discoverySocketsShared.localSendSocket && localSendReady,
         localSendJoined,
         localSendError,
         localSendMulticastGroup: settings.localSendMulticastGroup,
         localSendMulticastGroupV6: LOCALSEND_MULTICAST_GROUP_V6_DEFAULT,
-        localSendV6Active: !!localSendSocket6 && localSendV6Ready,
+        localSendV6Active: !!discoverySocketsShared.localSendSocket6 && localSendV6Ready,
         localSendV6Joined,
         localSendV6Error,
         localSendAnnounceBurstPending: discoveryLifecycleShared.localSendAnnounceTimers.size,
@@ -6676,27 +6812,32 @@ export function stopLanDiscovery(): void {
     const stopBindPlan = lanDiscoveryBindLifecyclePlan(discoveryLifecycleShared.discoveryBindEpoch, discoveryLifecycleShared.discoveryBindEpoch, "stop");
     const stopMulticastPlan = lanMulticastListenLifecyclePlan(discoveryLifecycleShared.multicastListenEpoch, discoveryLifecycleShared.multicastListenEpoch, "stop");
     if (!stopBindPlan.stopCleanup) return;
-    const wasActive = started || starting || !!socket || !!socket6 || !!localSendSocket;
+    const wasActive = started || starting || !!discoverySocketsShared.socket || !!discoverySocketsShared.socket6 || !!discoverySocketsShared.localSendSocket;
     const prevPort = boundPort;
-    if (broadcastTimer) {
-        clearInterval(broadcastTimer);
-        broadcastTimer = null;
+    const timerClearPlan = lanDiscoverySocketsSharedPlan(true, "timer-clear");
+    if (timerClearPlan.proceed && timerClearPlan.clearTimer && discoverySocketsShared.broadcastTimer) {
+        clearInterval(discoverySocketsShared.broadcastTimer);
+        discoverySocketsShared.broadcastTimer = null;
     }
-    if (socket6 && stopMulticastPlan.stopCleanup) {
+    if (discoverySocketsShared.socket6 && stopMulticastPlan.stopCleanup) {
+        const s6 = discoverySocketsShared.socket6;
+        const sp = lanDiscoverySocketsSharedPlan(true, "socket6-close-current");
+        if (sp.proceed && sp.clearSocket6) discoverySocketsShared.socket6 = null;
         try {
-            socket6.close();
+            s6.close();
         } catch {
             // 忽略
         }
-        socket6 = null;
     }
-    if (socket) {
+    if (discoverySocketsShared.socket) {
+        const s4 = discoverySocketsShared.socket;
+        const sp = lanDiscoverySocketsSharedPlan(true, "socket-close-current");
+        if (sp.proceed && sp.clearSocket) discoverySocketsShared.socket = null;
         try {
-            socket.close();
+            s4.close();
         } catch {
             // 忽略
         }
-        socket = null;
     }
     started = false;
     starting = false;
@@ -6847,9 +6988,9 @@ export function lanLocalDeviceId(): string {
 export function refreshLanDiscovery(): void {
     const wantLocalSend = !!pluginRef && pluginRef.config?.lanTempLocalSendCompat !== false;
     const group = localSendMulticastGroup();
-    if (!wantLocalSend && (localSendSocket || localSendSocket6)) {
+    if (!wantLocalSend && (discoverySocketsShared.localSendSocket || discoverySocketsShared.localSendSocket6)) {
         stopLocalSendListener();
-    } else if (wantLocalSend && (!localSendSocket || localSendBoundGroup !== group)) {
+    } else if (wantLocalSend && (!discoverySocketsShared.localSendSocket || localSendBoundGroup !== group)) {
         try {
             const dgram = getNativeRequire()?.("dgram");
             if (dgram) {
@@ -6859,7 +7000,7 @@ export function refreshLanDiscovery(): void {
         } catch { /* 忽略 */ }
     }
     broadcast();
-    if (localSendSocket && wantLocalSend) scheduleLocalSendAnnouncementBurst();
+    if (discoverySocketsShared.localSendSocket && wantLocalSend) scheduleLocalSendAnnouncementBurst();
 }
 
 export interface LanDiscoveryAnnounceResult {
@@ -6886,9 +7027,9 @@ export function announceLanDiscoveryNow(): LanDiscoveryAnnounceResult {
         recordLanDiscoveryDebugLog(`主动公告跳过：${message}`);
         return {ok: false, ipv4: false, ipv6: false, localSend: false, message};
     }
-    const ipv4 = !!(socket && started);
-    const ipv6 = !!(socket6 && multicastReady);
-    const localSend = !!(localSendSocket && localSendReady);
+    const ipv4 = !!(discoverySocketsShared.socket && started);
+    const ipv6 = !!(discoverySocketsShared.socket6 && multicastReady);
+    const localSend = !!(discoverySocketsShared.localSendSocket && localSendReady);
     if (!ipv4 && !ipv6 && !localSend) {
         const message = "设备发现尚未启动，请先在设置中开启设备发现";
         recordLanDiscoveryDebugLog(`主动公告跳过：${message}`);
@@ -7083,8 +7224,8 @@ export function lanDiscoveryLocalSendRestart0824ForTest(): any {
         localSendRestartTimerClear = (handle: any) => { if (handle) handle.cancelled = true; };
         pluginRef = {config: {lanTempLocalSendCompat: true, lanSyncDeviceName: "测试0824"}};
         localSendRestartShared.delayMs = 0;
-        localSendSocket = null;
-        localSendSocket6 = null;
+        discoverySocketsShared.localSendSocket = null;
+        discoverySocketsShared.localSendSocket6 = null;
         localSendReady = false;
         localSendV6Ready = false;
         const created: FakeSock[] = [];
@@ -7099,30 +7240,30 @@ export function lanDiscoveryLocalSendRestart0824ForTest(): any {
         const v4 = created[0];
         const v6 = created[1];
         handleLocalSendListenerClosed({fake: true}, false);
-        rec("stale_close_ignored", created.length === 2 && scheduled.length === 0 && localSendSocket === v4 && localSendSocket6 === v6,
+        rec("stale_close_ignored", created.length === 2 && scheduled.length === 0 && discoverySocketsShared.localSendSocket === v4 && discoverySocketsShared.localSendSocket6 === v6,
             {created: created.length, scheduled: scheduled.length});
         v4.emit("close");
         rec("v4_close_clears_and_schedules",
-            localSendSocket === null && localSendSocket6 === v6 && scheduled.length === 1 && scheduled[0].ms === 1000
+            discoverySocketsShared.localSendSocket === null && discoverySocketsShared.localSendSocket6 === v6 && scheduled.length === 1 && scheduled[0].ms === 1000
             && !localSendReady && localSendError.includes("已关闭"),
-            {scheduled: scheduled.map(s => s.ms), err: localSendError, localSend6: !!localSendSocket6});
+            {scheduled: scheduled.map(s => s.ms), err: localSendError, localSend6: !!discoverySocketsShared.localSendSocket6});
         v6.emit("close");
         rec("second_close_reuses_pending_timer",
-            scheduled.length === 1 && cancelledCount(scheduled) === 0 && localSendSocket6 === null,
+            scheduled.length === 1 && cancelledCount(scheduled) === 0 && discoverySocketsShared.localSendSocket6 === null,
             {scheduled: scheduled.map(s => s.ms), cancelled: cancelledCount(scheduled)});
         scheduled[0].fn();
         const v4b = created[2];
         const v6b = created[3];
         rec("timer_rebinds_both_sockets",
-            created.length === 4 && v4b !== v4 && v6b !== v6 && localSendSocket === v4b && localSendSocket6 === v6b
+            created.length === 4 && v4b !== v4 && v6b !== v6 && discoverySocketsShared.localSendSocket === v4b && discoverySocketsShared.localSendSocket6 === v6b
             && localSendReady && localSendV6Ready && scheduled.length === 1,
             {created: created.length, ready: localSendReady, ready6: localSendV6Ready});
         if (v4b) v4b.emit("close");
         rec("bound_resets_backoff_to_base",
-            scheduled.length === 2 && scheduled[1].ms === 1000 && localSendSocket === null,
+            scheduled.length === 2 && scheduled[1].ms === 1000 && discoverySocketsShared.localSendSocket === null,
             {scheduled: scheduled.map(s => s.ms)});
         stopLocalSendListener();
-        rec("stop_cancels_pending_timer", scheduled.length === 2 && scheduled[1].cancelled === true && localSendRestartShared.timer === null && localSendSocket6 === null,
+        rec("stop_cancels_pending_timer", scheduled.length === 2 && scheduled[1].cancelled === true && localSendRestartShared.timer === null && discoverySocketsShared.localSendSocket6 === null,
             {scheduled: scheduled.map(s => ({ms: s.ms, cancelled: s.cancelled}))});
         created.length = 0;
         scheduled.length = 0;
@@ -7130,7 +7271,7 @@ export function lanDiscoveryLocalSendRestart0824ForTest(): any {
         const v4c = created[0];
         pluginRef.config.lanTempLocalSendCompat = false;
         if (v4c) v4c.emit("close");
-        rec("compat_disabled_no_restart", scheduled.length === 0 && localSendRestartShared.timer === null && localSendSocket === null,
+        rec("compat_disabled_no_restart", scheduled.length === 0 && localSendRestartShared.timer === null && discoverySocketsShared.localSendSocket === null,
             {scheduled: scheduled.length, timer: !!localSendRestartShared.timer});
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));

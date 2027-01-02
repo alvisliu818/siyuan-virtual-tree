@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1156",
+        title: "设备发现与互传监听套接字及广播定时器共享运行时",
+        body: [
+            "自审问题：设备发现 IPv4 UDP 套接字、IPv6 组播套接字、互传 IPv4/IPv6 组播监听套接字与周期广播定时器都是单 bundle 私有变量；插件热更新或一键局域网更新后新 bundle 看不到旧 bundle 的监听句柄与广播定时器，可能重复绑定端口/组播组、旧监听无法被停止关闭，旧定时器继续在旧 bundle 中运行泄漏",
+            "实现：在 src/api/lan-sync-discovery.ts 新增 LanDiscoverySocketsSharedPhase、LanDiscoverySocketsSharedPlan、lanDiscoverySocketsSharedPlan、lanDiscoverySocketsShared1156ForTest 与共享运行时 __syfeLanDiscoverySocketsSharedRuntime；把发现 IPv4 套接字、IPv6 组播套接字、互传 IPv4/IPv6 监听套接字与广播定时器提升到全局运行时；发现绑定 onSocket/onBound 按共享计划登记套接字、onError/catch 仅当前句柄按计划清空、停止发现清除共享广播定时器并关闭清空共享套接字；互传监听赋值按计划登记、监听关闭/启动异常仅当前句柄按计划清空、停止互传按计划同时关闭清空两个互传套接字；状态查询、广播发送、立即公告与刷新重播统一读取共享运行时",
+            "行为：热更新后新旧 bundle 共用同一份发现/互传监听句柄与广播定时器，新 bundle 能识别旧监听仍在运行并复用、停止时能关闭旧监听与旧定时器，旧句柄延迟关闭或旧代回调不会清掉新句柄；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanDiscoverySocketsShared1156ForTest 与对应 Hook（8 项：有效共享运行时复用/缺失拒绝、无共享创建槽位/已有拒绝重复创建、发现 IPv4 套接字赋值/当前关闭/旧关闭忽略、发现 IPv6 组播套接字赋值/当前关闭、互传 IPv4 套接字赋值/当前关闭/旧关闭忽略、互传 IPv6 套接字赋值/当前关闭/旧关闭忽略、广播定时器布置/清理、停止互传同时清空两套接字并拒绝未知阶段与无效共享），并保留既有 1092/1093/1144 相关用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1155",
         title: "局域网服务端监听实例、端点与根版本共享运行时",
         body: [
