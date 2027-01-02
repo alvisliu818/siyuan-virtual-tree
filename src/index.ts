@@ -420,6 +420,7 @@ import {lanCollabVaultSaveLifecycle1075ForTest} from "./api/lan-sync";
 import {lanBaselineStoreLifecycle1076ForTest} from "./api/lan-sync";
 import {lanBlockIndexStoreLifecycle1077ForTest} from "./api/lan-sync";
 import {lanBlockIndexCommitLifecycle1078ForTest, lanBlockIndexSharedRuntimeLifecycle1124ForTest, lanFailedItemsQueueSharedLifecycle1125ForTest, lanHeldDeletionQueueSharedLifecycle1126ForTest, lanVersionCleanupQueueSharedLifecycle1127ForTest, lanVersionStartupQueueSharedLifecycle1128ForTest, lanFolderMarkerQueueSharedLifecycle1129ForTest, lanOwnHostCacheSharedLifecycle1135ForTest, lanOwnershipDbSharedLifecycle1138ForTest, lanPluginPackageSharedLifecycle1139ForTest, lanBaselineStoreSharedLifecycle1140ForTest, lanAgentProgressBridgeSharedLifecycle1141ForTest, lanKernelRangeCacheSharedLifecycle1142ForTest, lanRootWatchSharedLifecycle1146ForTest} from "./api/lan-sync";
+import {lanSyncCacheSharedLifecycle1149ForTest} from "./api/lan-sync";
 import {lanVersionStoreSaveLifecycle1079ForTest} from "./api/lan-sync";
 import {lanVersionStoreMerge1080ForTest, lanVersionStoreWriteSharedLifecycle1123ForTest} from "./api/lan-sync";
 import {lanFailedItemsStoreLifecycle1081ForTest} from "./api/lan-sync";
@@ -16993,6 +16994,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1148 互传公告探测去重表、有界探测池与子网扫描在途表共享运行时及旧探测/扫描收尾门控。 */
     async lanLocalSendProbeSharedLifecycle1148ForTestHook(): Promise<any> {
         const h = lanLocalSendProbeSharedLifecycle1148ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1149 同步忽略匹配器缓存与内容哈希缓存共享运行时及共享表门控。 */
+    async lanSyncCacheSharedLifecycle1149ForTestHook(): Promise<any> {
+        const h = lanSyncCacheSharedLifecycle1149ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

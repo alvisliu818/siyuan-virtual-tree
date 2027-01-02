@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1149",
+        title: "同步忽略匹配器与内容哈希缓存共享运行时",
+        body: [
+            "自审问题：同步引擎的忽略规则编译匹配器缓存与内容哈希缓存是单 bundle 私有变量；插件热更新或一键局域网更新后新 bundle 的缓存为空，同一忽略规则被重复编译、同一大文件被重复读取计算哈希；两套缓存各自按上限清理，旧 bundle 的缓存清理不影响新 bundle，缓存容量与命中收益无法跨 bundle 延续",
+            "实现：在 src/api/lan-sync.ts 新增 LanSyncCacheSharedPhase、LanSyncCacheSharedPlan、lanSyncCacheSharedLifecyclePlan、lanSyncCacheSharedLifecycle1149ForTest 与共享运行时 __syfeLanSyncCacheSharedRuntime；把忽略规则编译匹配器缓存与内容哈希缓存提升到全局运行时；命中共享缓存直接复用，未命中编译/计算后写回共享表，缓存超上限时先清空共享表再写入，共享运行时无效或未知阶段拒绝操作共享表",
+            "行为：热更新后新旧 bundle 共用同一份忽略匹配器缓存与内容哈希缓存，规则不重复编译、内容哈希不重复读取计算，缓存上限与清理保持全局统一；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanSyncCacheSharedLifecycle1149ForTest 与对应 Hook（8 项：复用已有共享同步缓存运行时且缺失拒绝、无共享时创建忽略匹配器缓存与内容哈希缓存且已有拒绝重复创建、忽略匹配器缓存命中直接复用不重复编译、忽略匹配器缓存未命中编译写入且超上限先清理、内容哈希缓存命中直接复用不重复读取、内容哈希缓存未命中计算写入且超上限先清理、共享运行时无效时忽略命中/编译/哈希写入与清理全部拒绝、未知阶段拒绝全部动作），并保留既有同步缓存与忽略规则用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1148",
         title: "互传探测与子网扫描共享运行时及旧收尾门控",
         body: [

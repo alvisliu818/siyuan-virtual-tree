@@ -4465,19 +4465,111 @@ export function inspectLanIgnorePath(raw: string, rel: string, isDir = false, pl
     return {ignored: detail.ignored, matched: detail.matched, deletable: detail.deletable};
 }
 
-const ignoreMatcherCache = new Map<string, (rel: string, isDir?: boolean) => LanIgnoreRuleMatchDetail>();
+/**
+ * 0.6.1149：同步忽略匹配器缓存与内容哈希缓存共享运行时生命周期计划。插件热更新/一键局域网更新后新 bundle 复用旧 bundle 的
+ * 忽略规则编译缓存与内容哈希缓存，避免同一规则重复编译、同一大文件重复读取哈希；共享运行时缺失时创建，已有共享时不重复创建；
+ * 命中共享缓存直接复用，未命中编译/计算后写回共享表，超上限时先清空共享表再写入；共享运行时无效或未知阶段拒绝操作共享表。
+ */
+export type LanSyncCacheSharedPhase = "init-existing" | "init-new" | "ignore-hit" | "ignore-miss" | "ignore-overflow" | "hash-hit" | "hash-miss" | "hash-overflow";
+export interface LanSyncCacheSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    useIgnore: boolean;
+    compileIgnore: boolean;
+    clearIgnore: boolean;
+    useHash: boolean;
+    storeHash: boolean;
+    clearHash: boolean;
+    ignore: boolean;
+}
+export function lanSyncCacheSharedLifecyclePlan(sharedValid: boolean, slotValid: boolean, phase: LanSyncCacheSharedPhase): LanSyncCacheSharedPlan {
+    const off: LanSyncCacheSharedPlan = {proceed: false, reuseShared: false, createShared: false, useIgnore: false, compileIgnore: false, clearIgnore: false, useHash: false, storeHash: false, clearHash: false, ignore: false};
+    const known: LanSyncCacheSharedPhase[] = ["init-existing", "init-new", "ignore-hit", "ignore-miss", "ignore-overflow", "hash-hit", "hash-miss", "hash-overflow"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "ignore-hit") return slotValid === true ? {...off, proceed: true, useIgnore: true} : off;
+    if (phase === "ignore-miss") return slotValid === false ? {...off, proceed: true, compileIgnore: true} : off;
+    if (phase === "ignore-overflow") return {...off, proceed: true, clearIgnore: true};
+    if (phase === "hash-hit") return slotValid === true ? {...off, proceed: true, useHash: true} : off;
+    if (phase === "hash-miss") return slotValid === false ? {...off, proceed: true, storeHash: true} : off;
+    return {...off, proceed: true, clearHash: true};
+}
+export function lanSyncCacheSharedLifecycle1149ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanSyncCacheSharedLifecyclePlan;
+    const initOld = p(true, true, "init-existing");
+    const initOldMissing = p(false, true, "init-existing");
+    const initNew = p(false, false, "init-new");
+    const initNewExisting = p(true, false, "init-new");
+    const ignoreHit = p(true, true, "ignore-hit");
+    const ignoreHitMissing = p(true, false, "ignore-hit");
+    const ignoreMiss = p(true, false, "ignore-miss");
+    const ignoreMissBusy = p(true, true, "ignore-miss");
+    const ignoreOverflow = p(true, false, "ignore-overflow");
+    const hashHit = p(true, true, "hash-hit");
+    const hashHitMissing = p(true, false, "hash-hit");
+    const hashMiss = p(true, false, "hash-miss");
+    const hashMissBusy = p(true, true, "hash-miss");
+    const hashOverflow = p(true, false, "hash-overflow");
+    const invalidHit = p(false, true, "ignore-hit");
+    const invalidMiss = p(false, false, "hash-miss");
+    const invalidOverflow = p(false, false, "hash-overflow");
+    const unknown = p(true, true, "unknown" as LanSyncCacheSharedPhase);
+    const off = (x: LanSyncCacheSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.useIgnore === false && x.compileIgnore === false && x.clearIgnore === false && x.useHash === false && x.storeHash === false && x.clearHash === false && x.ignore === false;
+    const checks = [
+        {name: "初始化发现已有有效共享同步缓存运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享同步缓存运行时创建忽略匹配器缓存与内容哈希缓存，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "忽略匹配器缓存命中共享表时直接复用已编译匹配器不重复编译", pass: ignoreHit.proceed === true && ignoreHit.useIgnore === true && ignoreHit.compileIgnore === false && off(ignoreHitMissing)},
+        {name: "忽略匹配器缓存未命中共享表时编译匹配器并写入共享缓存，缓存超上限时先清理再写入", pass: ignoreMiss.proceed === true && ignoreMiss.compileIgnore === true && ignoreMiss.useIgnore === false && off(ignoreMissBusy) && ignoreOverflow.proceed === true && ignoreOverflow.clearIgnore === true && ignoreOverflow.compileIgnore === false},
+        {name: "内容哈希缓存命中共享表时直接复用已缓存哈希不重复读取文件", pass: hashHit.proceed === true && hashHit.useHash === true && hashHit.storeHash === false && off(hashHitMissing)},
+        {name: "内容哈希缓存未命中共享表时计算哈希并写入共享缓存，缓存超上限时先清理再写入", pass: hashMiss.proceed === true && hashMiss.storeHash === true && hashMiss.useHash === false && off(hashMissBusy) && hashOverflow.proceed === true && hashOverflow.clearHash === true && hashOverflow.storeHash === false},
+        {name: "共享同步缓存运行时无效时忽略命中、编译、哈希写入与清理全部拒绝", pass: off(invalidHit) && off(invalidMiss) && off(invalidOverflow) && off(p(false, false, "ignore-overflow")) && off(p(false, true, "hash-hit"))},
+        {name: "未知同步缓存共享阶段拒绝全部动作且不触碰共享表", pass: off(unknown) && off(p(true, false, "unknown" as LanSyncCacheSharedPhase))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanSyncCacheSharedRuntimeState {
+    ignoreMatcherCache: Map<string, (rel: string, isDir?: boolean) => LanIgnoreRuleMatchDetail>;
+    hashCache: Map<string, string>;
+}
+const syncCacheSharedFallback: LanSyncCacheSharedRuntimeState = {ignoreMatcherCache: new Map(), hashCache: new Map()};
+export function sharedLanSyncCacheRuntime(): LanSyncCacheSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanSyncCacheSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "ignoreMatcherCache" in existing && "hashCache" in existing);
+        const init = lanSyncCacheSharedLifecyclePlan(valid, false, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanSyncCacheSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanSyncCacheSharedRuntimeState = {ignoreMatcherCache: new Map(), hashCache: new Map()};
+            g.__syfeLanSyncCacheSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return syncCacheSharedFallback;
+}
+const syncCacheShared = sharedLanSyncCacheRuntime();
 
 /** 返回详细匹配结果（含 Syncthing CanSkipDir 标记）；按规则顺序首条命中生效。 */
 export function compileSyncthingIgnoreDetail(raw: string, platform?: string): (rel: string, isDir?: boolean) => LanIgnoreRuleMatchDetail {
     const rawKey = String(raw || "");
     const effectivePlatform = stignoreHostPlatform(platform);
     const key = `${effectivePlatform}\u0000${rawKey}`;
-    const cached = ignoreMatcherCache.get(key);
-    if (cached) return cached;
+    const cached = syncCacheShared.ignoreMatcherCache.get(key);
+    const hitPlan = lanSyncCacheSharedLifecyclePlan(true, !!cached, "ignore-hit");
+    if (cached && hitPlan.proceed && hitPlan.useIgnore) return cached;
     const rules = compileLanIgnoreRules(rawKey, effectivePlatform);
     const matcher = (rel: string, isDir = false): LanIgnoreRuleMatchDetail => matchLanIgnoreRules(rules, rel, isDir, effectivePlatform);
-    if (ignoreMatcherCache.size > 32) ignoreMatcherCache.clear();
-    ignoreMatcherCache.set(key, matcher);
+    const missPlan = lanSyncCacheSharedLifecyclePlan(true, false, "ignore-miss");
+    if (missPlan.proceed && missPlan.compileIgnore) {
+        if (syncCacheShared.ignoreMatcherCache.size > 32) {
+            const overflowPlan = lanSyncCacheSharedLifecyclePlan(true, false, "ignore-overflow");
+            if (overflowPlan.proceed && overflowPlan.clearIgnore) syncCacheShared.ignoreMatcherCache.clear();
+        }
+        syncCacheShared.ignoreMatcherCache.set(key, matcher);
+    }
     return matcher;
 }
 
@@ -24065,7 +24157,6 @@ export function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
 // 8MB 以上不哈希:每次同步全量读大文件代价太高,回退 size+mtime。
 const HASH_MAX_BYTES = 8 * 1024 * 1024;
 const HASH_CACHE_MAX = 100_000;
-const hashCache = new Map<string, string>();
 
 function hashKey(root: string, rel: string, size: number, mtimeMs: number, ctimeMs = 0): string {
     // ctime 一并进 key:内容变了但 mtime 被刻意保留时,缓存也不会给出旧哈希
@@ -24073,12 +24164,19 @@ function hashKey(root: string, rel: string, size: number, mtimeMs: number, ctime
 }
 
 function cachedHash(key: string): string | undefined {
-    return hashCache.get(key);
+    const cached = syncCacheShared.hashCache.get(key);
+    const hitPlan = lanSyncCacheSharedLifecyclePlan(true, cached !== undefined, "hash-hit");
+    if (hitPlan.proceed && hitPlan.useHash) return cached;
+    return undefined;
 }
 
 function rememberHash(key: string, hash: string): string {
-    if (hashCache.size >= HASH_CACHE_MAX) hashCache.clear();
-    hashCache.set(key, hash);
+    if (syncCacheShared.hashCache.size >= HASH_CACHE_MAX) {
+        const overflowPlan = lanSyncCacheSharedLifecyclePlan(true, false, "hash-overflow");
+        if (overflowPlan.proceed && overflowPlan.clearHash) syncCacheShared.hashCache.clear();
+    }
+    const missPlan = lanSyncCacheSharedLifecyclePlan(true, false, "hash-miss");
+    if (missPlan.proceed && missPlan.storeHash) syncCacheShared.hashCache.set(key, hash);
     return hash;
 }
 
