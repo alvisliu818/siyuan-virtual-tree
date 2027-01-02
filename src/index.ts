@@ -419,7 +419,7 @@ import {lanTempPeriodicCleanupLifecycle1107ForTest} from "./api/lan-sync";
 import {lanCollabVaultSaveLifecycle1075ForTest} from "./api/lan-sync";
 import {lanBaselineStoreLifecycle1076ForTest} from "./api/lan-sync";
 import {lanBlockIndexStoreLifecycle1077ForTest} from "./api/lan-sync";
-import {lanBlockIndexCommitLifecycle1078ForTest, lanBlockIndexSharedRuntimeLifecycle1124ForTest, lanFailedItemsQueueSharedLifecycle1125ForTest, lanHeldDeletionQueueSharedLifecycle1126ForTest, lanVersionCleanupQueueSharedLifecycle1127ForTest, lanVersionStartupQueueSharedLifecycle1128ForTest, lanFolderMarkerQueueSharedLifecycle1129ForTest, lanOwnHostCacheSharedLifecycle1135ForTest, lanOwnershipDbSharedLifecycle1138ForTest, lanPluginPackageSharedLifecycle1139ForTest} from "./api/lan-sync";
+import {lanBlockIndexCommitLifecycle1078ForTest, lanBlockIndexSharedRuntimeLifecycle1124ForTest, lanFailedItemsQueueSharedLifecycle1125ForTest, lanHeldDeletionQueueSharedLifecycle1126ForTest, lanVersionCleanupQueueSharedLifecycle1127ForTest, lanVersionStartupQueueSharedLifecycle1128ForTest, lanFolderMarkerQueueSharedLifecycle1129ForTest, lanOwnHostCacheSharedLifecycle1135ForTest, lanOwnershipDbSharedLifecycle1138ForTest, lanPluginPackageSharedLifecycle1139ForTest, lanBaselineStoreSharedLifecycle1140ForTest} from "./api/lan-sync";
 import {lanVersionStoreSaveLifecycle1079ForTest} from "./api/lan-sync";
 import {lanVersionStoreMerge1080ForTest, lanVersionStoreWriteSharedLifecycle1123ForTest} from "./api/lan-sync";
 import {lanFailedItemsStoreLifecycle1081ForTest} from "./api/lan-sync";
@@ -16937,6 +16937,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1139 一键局域网更新插件包缓存与异步打包共享运行时及旧构建结果门控。 */
     async lanPluginPackageSharedLifecycle1139ForTestHook(): Promise<any> {
         const h = lanPluginPackageSharedLifecycle1139ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1140 同步基线与范围缓存及在途加载共享运行时和旧加载结果门控。 */
+    async lanBaselineStoreSharedLifecycle1140ForTestHook(): Promise<any> {
+        const h = lanBaselineStoreSharedLifecycle1140ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

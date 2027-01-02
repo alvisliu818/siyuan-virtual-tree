@@ -25704,10 +25704,92 @@ type BaselineStore = Record<string, Record<string, BaselineEntry>>; // taskId �
 const BASELINE_KEY = "lan-sync-baseline.json";
 const BASELINE_SCOPE_KEY = "lan-sync-baseline-scope.json";
 
-let baselineCache: BaselineStore | null = null;
-let baselineScopeCache: Record<string, {localRoot: string; remoteIdentity: string}> | null = null;
-let baselineLoadPromise: Promise<BaselineStore> | null = null;
-let baselineScopeLoadPromise: Promise<Record<string, {localRoot: string; remoteIdentity: string}>> | null = null;
+/**
+ * 0.6.1140：同步基线与其路由范围缓存、在途加载 Promise 共享运行时生命周期计划。
+ * 同步基线/范围的内存缓存与异步加载中的 Promise 提升到全局运行时；热更新后新旧 bundle 共用同一份基线缓存与范围缓存及同一在途加载，
+ * 已有缓存直接复用不重复读盘，缺失时进入加载并登记共享在途，并发调用加入同一加载 Promise；仅当前在途加载完成后才提交共享缓存，
+ * 已被新加载替换的旧加载结果拒绝覆盖共享缓存且收尾不清理新在途；当前在途收尾才清空共享在途，未知阶段与无效共享一律拒绝。
+ */
+export type LanBaselineStoreSharedPhase = "init-existing" | "init-new" | "load-hit" | "load-miss" | "load-join" | "load-begin" | "commit-current" | "commit-stale" | "settle-current" | "settle-stale";
+export interface LanBaselineStoreSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    useSharedCache: boolean;
+    readDisk: boolean;
+    joinInFlight: boolean;
+    beginLoad: boolean;
+    commitCache: boolean;
+    clearInFlight: boolean;
+}
+export function lanBaselineStoreSharedLifecyclePlan(sharedValid: boolean, cacheValid: boolean, phase: LanBaselineStoreSharedPhase): LanBaselineStoreSharedPlan {
+    const off: LanBaselineStoreSharedPlan = {proceed: false, reuseShared: false, createShared: false, useSharedCache: false, readDisk: false, joinInFlight: false, beginLoad: false, commitCache: false, clearInFlight: false};
+    const known: LanBaselineStoreSharedPhase[] = ["init-existing", "init-new", "load-hit", "load-miss", "load-join", "load-begin", "commit-current", "commit-stale", "settle-current", "settle-stale"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "load-hit") return cacheValid === true ? {...off, proceed: true, useSharedCache: true} : off;
+    if (phase === "load-miss") return cacheValid === false ? {...off, proceed: true, readDisk: true} : off;
+    if (phase === "load-join") return {...off, proceed: true, joinInFlight: true};
+    if (phase === "load-begin") return {...off, proceed: true, beginLoad: true};
+    if (phase === "commit-current") return {...off, proceed: true, commitCache: true};
+    if (phase === "commit-stale") return off;
+    if (phase === "settle-current") return {...off, proceed: true, clearInFlight: true};
+    return off;
+}
+export function lanBaselineStoreSharedLifecycle1140ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanBaselineStoreSharedLifecyclePlan;
+    const initOld = p(true, true, "init-existing");
+    const initOldMissing = p(false, true, "init-existing");
+    const initNew = p(false, false, "init-new");
+    const initNewExisting = p(true, false, "init-new");
+    const hit = p(true, true, "load-hit");
+    const hitInvalid = p(true, false, "load-hit");
+    const miss = p(true, false, "load-miss");
+    const missValid = p(true, true, "load-miss");
+    const join = p(true, false, "load-join");
+    const begin = p(true, false, "load-begin");
+    const commitCurrent = p(true, false, "commit-current");
+    const commitStale = p(true, false, "commit-stale");
+    const settleCurrent = p(true, false, "settle-current");
+    const settleStale = p(true, false, "settle-stale");
+    const unknown = p(true, true, "unknown" as LanBaselineStoreSharedPhase);
+    const off = (x: LanBaselineStoreSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.useSharedCache === false && x.readDisk === false && x.joinInFlight === false && x.beginLoad === false && x.commitCache === false && x.clearInFlight === false;
+    const checks = [
+        {name: "初始化发现已有有效共享同步基线运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享同步基线运行时创建共享缓存与在途槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "同步基线或范围已有共享缓存时直接复用不读盘，缺失时进入读盘加载", pass: hit.proceed === true && hit.useSharedCache === true && hit.readDisk === false && off(hitInvalid) && miss.proceed === true && miss.readDisk === true && miss.useSharedCache === false && off(missValid)},
+        {name: "共享同步基线或范围加载在途时并发调用加入同一 Promise，无在途时登记共享在途加载", pass: join.proceed === true && join.joinInFlight === true && join.beginLoad === false && begin.proceed === true && begin.beginLoad === true && begin.joinInFlight === false},
+        {name: "当前共享加载完成才提交同步基线或范围缓存并记录加载结果", pass: commitCurrent.proceed === true && commitCurrent.commitCache === true && commitCurrent.clearInFlight === false && settleCurrent.proceed === true && settleCurrent.clearInFlight === true},
+        {name: "当前在途加载收尾清空共享在途，旧在途加载收尾不清理新在途", pass: settleCurrent.proceed === true && settleCurrent.clearInFlight === true && off(settleStale)},
+        {name: "旧同步基线加载完成结果被新加载替换后拒绝提交缓存且不清理当前在途", pass: off(commitStale) && off(settleStale) && commitCurrent.commitCache === true},
+        {name: "未知同步基线共享阶段与无效共享拒绝全部动作", pass: off(unknown) && off(p(false, false, "load-hit")) && off(p(false, true, "load-miss")) && off(p(false, false, "load-join")) && off(p(false, false, "commit-current")) && off(p(false, false, "settle-current"))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanBaselineStoreSharedRuntimeState {
+    cache: BaselineStore | null;
+    scopeCache: Record<string, {localRoot: string; remoteIdentity: string}> | null;
+    loadInFlight: Promise<BaselineStore> | null;
+    scopeLoadInFlight: Promise<Record<string, {localRoot: string; remoteIdentity: string}>> | null;
+}
+const lanBaselineStoreSharedFallback: LanBaselineStoreSharedRuntimeState = {cache: null, scopeCache: null, loadInFlight: null, scopeLoadInFlight: null};
+export function lanBaselineStoreSharedRuntime(): LanBaselineStoreSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanBaselineStoreSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "cache" in existing && "scopeCache" in existing && "loadInFlight" in existing && "scopeLoadInFlight" in existing);
+        const init = lanBaselineStoreSharedLifecyclePlan(valid, false, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanBaselineStoreSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanBaselineStoreSharedRuntimeState = {cache: null, scopeCache: null, loadInFlight: null, scopeLoadInFlight: null};
+            g.__syfeLanBaselineStoreSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanBaselineStoreSharedFallback;
+}
 
 interface LanBaselineScopePersistState {
     ownerToken: object | null;
@@ -25890,11 +25972,18 @@ function sameBaselineRemoteIdentity(a: string, b: string): boolean {
 }
 
 async function loadBaselineScopes(plugin: Plugin): Promise<Record<string, {localRoot: string; remoteIdentity: string}>> {
-    const begin = lanBaselineStoreLifecyclePlan(!!baselineScopeCache, !!baselineScopeLoadPromise, true, "load-begin");
-    if (begin.useCache && baselineScopeCache) return baselineScopeCache;
-    if (begin.joinPending && baselineScopeLoadPromise) return baselineScopeLoadPromise;
-    if (!begin.proceed) return baselineScopeCache || {};
-    const task = (async () => {
+    const rt = lanBaselineStoreSharedRuntime();
+    const cacheValid = !!rt.scopeCache;
+    const hit = lanBaselineStoreSharedLifecyclePlan(true, cacheValid, "load-hit");
+    if (hit.proceed && hit.useSharedCache && rt.scopeCache) return rt.scopeCache;
+    const miss = lanBaselineStoreSharedLifecyclePlan(true, cacheValid, "load-miss");
+    if (!miss.proceed || !miss.readDisk) return rt.scopeCache || {};
+    const join = lanBaselineStoreSharedLifecyclePlan(true, false, "load-join");
+    if (join.proceed && join.joinInFlight && rt.scopeLoadInFlight) return await rt.scopeLoadInFlight;
+    const begin = lanBaselineStoreSharedLifecyclePlan(true, false, "load-begin");
+    if (!begin.proceed || !begin.beginLoad) return rt.scopeCache || {};
+    let task!: Promise<Record<string, {localRoot: string; remoteIdentity: string}>>;
+    const run = async (): Promise<Record<string, {localRoot: string; remoteIdentity: string}>> => {
         const loadPlan = lanBaselineScopePersistLifecyclePlan(
             baselineScopePersistState.ownerToken === baselineScopePersistOwnerToken,
             "load",
@@ -25909,15 +25998,22 @@ async function loadBaselineScopes(plugin: Plugin): Promise<Record<string, {local
         } catch {
             loaded = {};
         }
-        baselineScopeCache = loaded;
-        return loaded;
-    })();
-    baselineScopeLoadPromise = task;
+        const current = rt.scopeLoadInFlight === task;
+        const commit = lanBaselineStoreSharedLifecyclePlan(true, false, current ? "commit-current" : "commit-stale");
+        if (commit.proceed && commit.commitCache) {
+            rt.scopeCache = loaded;
+            return loaded;
+        }
+        return rt.scopeCache || loaded;
+    };
+    task = run();
+    rt.scopeLoadInFlight = task;
     try {
         return await task;
     } finally {
-        if (lanBaselineStoreLifecyclePlan(!!baselineScopeCache, !!baselineScopeLoadPromise, baselineScopeLoadPromise === task, "load-finish").clearLoadOwner) {
-            baselineScopeLoadPromise = null;
+        const settle = lanBaselineStoreSharedLifecyclePlan(true, false, rt.scopeLoadInFlight === task ? "settle-current" : "settle-stale");
+        if (settle.proceed && settle.clearInFlight && rt.scopeLoadInFlight === task) {
+            rt.scopeLoadInFlight = null;
         }
     }
 }
@@ -25929,8 +26025,9 @@ async function saveBaselineScopes(plugin: Plugin): Promise<void> {
     const task = async (): Promise<void> => {
         const ex = lanBaselineScopePersistLifecyclePlan(state.ownerToken === baselineScopePersistOwnerToken, "execute");
         if (!ex.proceed || !ex.execute || !ex.snapshotNow) return;
-        if (!baselineScopeCache) return;
-        const snapshot = JSON.parse(JSON.stringify(baselineScopeCache));
+        const rt = lanBaselineStoreSharedRuntime();
+        if (!rt.scopeCache) return;
+        const snapshot = JSON.parse(JSON.stringify(rt.scopeCache));
         await saveLocalStateJson(BASELINE_SCOPE_KEY, snapshot);
     };
     const run = state.writeChain.then(task, task);
@@ -26504,11 +26601,18 @@ export function lanBaselinePersistLifecycle1101ForTest(): {ok: boolean; checks: 
 }
 
 async function loadBaseline(plugin: Plugin): Promise<BaselineStore> {
-    const begin = lanBaselineStoreLifecyclePlan(!!baselineCache, !!baselineLoadPromise, true, "load-begin");
-    if (begin.useCache && baselineCache) return baselineCache;
-    if (begin.joinPending && baselineLoadPromise) return baselineLoadPromise;
-    if (!begin.proceed) return baselineCache || {};
-    const task = (async (): Promise<BaselineStore> => {
+    const rt = lanBaselineStoreSharedRuntime();
+    const cacheValid = !!rt.cache;
+    const hit = lanBaselineStoreSharedLifecyclePlan(true, cacheValid, "load-hit");
+    if (hit.proceed && hit.useSharedCache && rt.cache) return rt.cache;
+    const miss = lanBaselineStoreSharedLifecyclePlan(true, cacheValid, "load-miss");
+    if (!miss.proceed || !miss.readDisk) return rt.cache || {};
+    const join = lanBaselineStoreSharedLifecyclePlan(true, false, "load-join");
+    if (join.proceed && join.joinInFlight && rt.loadInFlight) return await rt.loadInFlight;
+    const begin = lanBaselineStoreSharedLifecyclePlan(true, false, "load-begin");
+    if (!begin.proceed || !begin.beginLoad) return rt.cache || {};
+    let task!: Promise<BaselineStore>;
+    const run = async (): Promise<BaselineStore> => {
         // 先等待共享写队列排空，确保读取磁盘前旧任务已结束（旧 bundle 的排队任务会因失去所有权直接跳过）。
         try { await baselinePersistState.writeChain; } catch { /* 队列内部已记录并吸收错误 */ }
         let loaded: BaselineStore = {};
@@ -26518,15 +26622,22 @@ async function loadBaseline(plugin: Plugin): Promise<BaselineStore> {
         } catch {
             loaded = {};
         }
-        baselineCache = loaded;
-        return loaded;
-    })();
-    baselineLoadPromise = task;
+        const current = rt.loadInFlight === task;
+        const commit = lanBaselineStoreSharedLifecyclePlan(true, false, current ? "commit-current" : "commit-stale");
+        if (commit.proceed && commit.commitCache) {
+            rt.cache = loaded;
+            return loaded;
+        }
+        return rt.cache || loaded;
+    };
+    task = run();
+    rt.loadInFlight = task;
     try {
         return await task;
     } finally {
-        if (lanBaselineStoreLifecyclePlan(!!baselineCache, !!baselineLoadPromise, baselineLoadPromise === task, "load-finish").clearLoadOwner) {
-            baselineLoadPromise = null;
+        const settle = lanBaselineStoreSharedLifecyclePlan(true, false, rt.loadInFlight === task ? "settle-current" : "settle-stale");
+        if (settle.proceed && settle.clearInFlight && rt.loadInFlight === task) {
+            rt.loadInFlight = null;
         }
     }
 }
@@ -26626,9 +26737,10 @@ async function flushBaseline(plugin: Plugin): Promise<void> {
             "execute",
         );
         if (!ex.proceed || !ex.execute || !ex.snapshotNow) return;
-        if (!baselineCache) return;
+        const rt = lanBaselineStoreSharedRuntime();
+        if (!rt.cache) return;
         // 轮到执行时才序列化当前基线缓存：排队期间的新变更不会被较早快照覆盖，4MB 基线也只在此刻序列化一次。
-        const text = JSON.stringify(baselineCache);
+        const text = JSON.stringify(rt.cache);
         await saveLocalStateText(BASELINE_KEY, text);
     };
     const run = state.writeChain.then(task, task);

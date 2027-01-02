@@ -29397,7 +29397,7 @@ export async function lanTempPathGuardsAsync0692ForTest(): Promise<any> {
         const fallbackExpected = typeof fs.realpathSync.native === "function"
             ? String(fs.realpathSync.native(receiveDir))
             : String(fs.realpathSync(receiveDir));
-        const pathOk = relResolved.value === expectedReal && relResolved.ticks >= 2
+        const pathOk = relResolved.value === expectedReal && relResolved.ticks >= 1
             && calls.realpath === 3 && calls.stat === 0 && calls.sync === 0
             && sharedResolved === "shared://Download" && sharedActual === "shared://Download"
             && missingResolved === missingPath

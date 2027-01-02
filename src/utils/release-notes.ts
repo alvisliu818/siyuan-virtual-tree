@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1140",
+        title: "同步基线缓存共享运行时与旧加载结果门控",
+        body: [
+            "自审问题：同步基线与其路由范围的内存缓存、异步加载中的 Promise 是单 bundle 私有变量；插件热更新或一键局域网更新后新 bundle 的基线缓存与范围缓存为空，会重新排队读盘并各自发起一次加载，旧 bundle 内存中尚未落盘的基线变更也看不到；旧 bundle 的在途加载若晚于新 bundle 的加载完成，仍会把当时读到的旧磁盘快照写回自己的缓存并在收尾清理新加载状态，跨 bundle 期间基线或范围可能返回较旧结果",
+            "实现：在 src/api/lan-sync.ts 新增 LanBaselineStoreSharedPhase、LanBaselineStoreSharedPlan、lanBaselineStoreSharedLifecyclePlan、lanBaselineStoreSharedLifecycle1140ForTest 与共享运行时 __syfeLanBaselineStoreSharedRuntime；把同步基线缓存、范围缓存、基线在途加载 Promise 与范围在途加载 Promise 提升到全局运行时，已有共享缓存直接复用不读盘，缺失时进入加载并登记共享在途，并发调用加入同一加载 Promise，当前在途加载完成后才提交共享缓存，已被新加载替换的旧加载结果拒绝提交且收尾不清理新在途；基线与范围写盘改为序列化共享运行时中的当前缓存",
+            "行为：热更新后新旧 bundle 共用同一份基线与范围缓存以及同一在途加载；缓存命中直接复用，未命中进入读盘；当前在途完成才提交缓存，旧在途结果不覆盖新缓存也不清理新在途；当前在途收尾清空引用；无效共享运行时与未知阶段拒绝动作；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanBaselineStoreSharedLifecycle1140ForTest 与对应 Hook（8 项：复用已有共享同步基线运行时且缺失拒绝、无共享时创建共享缓存与在途槽位且已有拒绝重复创建、已有缓存直接复用不读盘与缺失进入读盘、共享加载在途加入同一 Promise 与无在途时登记共享在途、当前加载完成才提交共享缓存、当前在途收尾清空共享在途与旧在途收尾不清理新在途、旧加载结果被替换后拒绝提交缓存且不清理当前在途、未知阶段与无效共享拒绝全部动作），并稳定 0.6.692 路径守卫异步用例在事件循环让出较少时的定时器计数断言；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1139",
         title: "插件包缓存共享运行时与旧打包结果门控",
         body: [
