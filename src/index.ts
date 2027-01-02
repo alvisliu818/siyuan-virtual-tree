@@ -419,7 +419,7 @@ import {lanTempPeriodicCleanupLifecycle1107ForTest} from "./api/lan-sync";
 import {lanCollabVaultSaveLifecycle1075ForTest} from "./api/lan-sync";
 import {lanBaselineStoreLifecycle1076ForTest} from "./api/lan-sync";
 import {lanBlockIndexStoreLifecycle1077ForTest} from "./api/lan-sync";
-import {lanBlockIndexCommitLifecycle1078ForTest, lanBlockIndexSharedRuntimeLifecycle1124ForTest, lanFailedItemsQueueSharedLifecycle1125ForTest, lanHeldDeletionQueueSharedLifecycle1126ForTest, lanVersionCleanupQueueSharedLifecycle1127ForTest, lanVersionStartupQueueSharedLifecycle1128ForTest, lanFolderMarkerQueueSharedLifecycle1129ForTest, lanOwnHostCacheSharedLifecycle1135ForTest, lanOwnershipDbSharedLifecycle1138ForTest, lanPluginPackageSharedLifecycle1139ForTest, lanBaselineStoreSharedLifecycle1140ForTest, lanAgentProgressBridgeSharedLifecycle1141ForTest, lanKernelRangeCacheSharedLifecycle1142ForTest} from "./api/lan-sync";
+import {lanBlockIndexCommitLifecycle1078ForTest, lanBlockIndexSharedRuntimeLifecycle1124ForTest, lanFailedItemsQueueSharedLifecycle1125ForTest, lanHeldDeletionQueueSharedLifecycle1126ForTest, lanVersionCleanupQueueSharedLifecycle1127ForTest, lanVersionStartupQueueSharedLifecycle1128ForTest, lanFolderMarkerQueueSharedLifecycle1129ForTest, lanOwnHostCacheSharedLifecycle1135ForTest, lanOwnershipDbSharedLifecycle1138ForTest, lanPluginPackageSharedLifecycle1139ForTest, lanBaselineStoreSharedLifecycle1140ForTest, lanAgentProgressBridgeSharedLifecycle1141ForTest, lanKernelRangeCacheSharedLifecycle1142ForTest, lanRootWatchSharedLifecycle1146ForTest} from "./api/lan-sync";
 import {lanVersionStoreSaveLifecycle1079ForTest} from "./api/lan-sync";
 import {lanVersionStoreMerge1080ForTest, lanVersionStoreWriteSharedLifecycle1123ForTest} from "./api/lan-sync";
 import {lanFailedItemsStoreLifecycle1081ForTest} from "./api/lan-sync";
@@ -16973,6 +16973,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1145 代理服务端注册表、心跳定时器与转发等待表共享运行时及旧归属门控。 */
     async lanAgentServerSharedLifecycle1145ForTestHook(): Promise<any> {
         const h = lanAgentServerSharedLifecycle1145ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1146 共享根文件监听句柄、调度器与重试状态共享运行时及旧代次回调门控。 */
+    async lanRootWatchSharedLifecycle1146ForTestHook(): Promise<any> {
+        const h = lanRootWatchSharedLifecycle1146ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }

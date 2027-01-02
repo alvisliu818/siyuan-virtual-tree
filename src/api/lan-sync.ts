@@ -9168,22 +9168,109 @@ export function createLanRootWatchScheduler(options: LanRootWatchSchedulerOption
     };
 }
 
-const rootWatchSuppressUntil = new Map<string, number>();
-// 每个共享根最近一次「确认真实内容变化」的时间基线。
-// 云盘(百度网盘等)会周期性刷新占位文件的属性并触发 fs.watch change,但文件 mtime 仍停留在旧时间;
-// 这类事件若也推进版本号,监听方会误以为远端有改动,反复全量扫描/拉取(手机上表现为一直同步中)。
-const rootWatchBaseTs = new Map<string, number>();
-const rootWatchSchedulers = new Map<string, LanRootWatchScheduler>();
-// 共享根监听失败后的自动重连（对齐 Syncthing monitorWatch：1 分钟起、指数退避、最长 1 小时）
-const rootWatchRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const rootWatchRetryPauseMs = new Map<string, number>();
-const rootWatchStartedAt = new Map<string, number>();
+/**
+ * 0.6.1146：共享根文件监听句柄、调度器、重试定时器与退避状态共享运行时生命周期计划。
+ * 根监听句柄/调度器/重试定时器/退避/起始时间/内容基线/抑制时间/写盘挂起集合、代次与归属令牌提升到全局运行时；
+ * 热更新后新 bundle 启动根监听时接管归属，取消并关闭旧 bundle 遗留的调度器、重试定时器与文件监听句柄，清理状态并递增共享代次使旧回调失效；
+ * 仅当前代次的监听事件回调与重试任务允许推进版本或重连，旧代次回调忽略；仅当前归属停止才清空共享监听状态并递增代次，
+ * 旧归属停止不影响新监听；未知阶段与无效共享一律拒绝。
+ */
+export type LanRootWatchSharedPhase = "init-existing" | "init-new" | "start" | "callback-current" | "callback-stale" | "stop-current" | "stop-stale";
+export interface LanRootWatchSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    takeover: boolean;
+    bumpGeneration: boolean;
+    clearWatchers: boolean;
+    clearTimers: boolean;
+    clearState: boolean;
+    assignOwner: boolean;
+    releaseOwner: boolean;
+    runCallback: boolean;
+    ignore: boolean;
+}
+export function lanRootWatchSharedLifecyclePlan(sharedValid: boolean, active: boolean, phase: LanRootWatchSharedPhase): LanRootWatchSharedPlan {
+    const off: LanRootWatchSharedPlan = {proceed: false, reuseShared: false, createShared: false, takeover: false, bumpGeneration: false, clearWatchers: false, clearTimers: false, clearState: false, assignOwner: false, releaseOwner: false, runCallback: false, ignore: false};
+    const known: LanRootWatchSharedPhase[] = ["init-existing", "init-new", "start", "callback-current", "callback-stale", "stop-current", "stop-stale"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "start") return {...off, proceed: true, takeover: true, bumpGeneration: true, clearWatchers: true, clearTimers: true, clearState: true, assignOwner: true};
+    if (phase === "callback-current") return active === true ? {...off, proceed: true, runCallback: true} : off;
+    if (phase === "callback-stale") return {...off, ignore: true};
+    if (phase === "stop-current") return active === true ? {...off, proceed: true, bumpGeneration: true, clearWatchers: true, clearTimers: true, clearState: true, releaseOwner: true} : off;
+    return {...off, ignore: true};
+}
+export function lanRootWatchSharedLifecycle1146ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanRootWatchSharedLifecyclePlan;
+    const initOld = p(true, true, "init-existing");
+    const initOldMissing = p(false, true, "init-existing");
+    const initNew = p(false, false, "init-new");
+    const initNewExisting = p(true, false, "init-new");
+    const start = p(true, false, "start");
+    const cbCurrent = p(true, true, "callback-current");
+    const cbEmpty = p(true, false, "callback-current");
+    const cbStale = p(true, false, "callback-stale");
+    const stopCurrent = p(true, true, "stop-current");
+    const stopOther = p(true, false, "stop-current");
+    const stopStale = p(true, false, "stop-stale");
+    const unknown = p(true, true, "unknown" as LanRootWatchSharedPhase);
+    const off = (x: LanRootWatchSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.takeover === false && x.bumpGeneration === false && x.clearWatchers === false && x.clearTimers === false && x.clearState === false && x.assignOwner === false && x.releaseOwner === false && x.runCallback === false && x.ignore === false;
+    const ignored = (x: LanRootWatchSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.takeover === false && x.bumpGeneration === false && x.clearWatchers === false && x.clearTimers === false && x.clearState === false && x.assignOwner === false && x.releaseOwner === false && x.runCallback === false && x.ignore === true;
+    const checks = [
+        {name: "初始化发现已有有效共享根监听运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享根监听运行时创建监听句柄与调度器重试状态槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "启动共享根监听接管清除旧监听句柄与重试定时器并递增代次使旧回调失效", pass: start.proceed === true && start.takeover === true && start.bumpGeneration === true && start.clearWatchers === true && start.clearTimers === true && start.clearState === true && start.assignOwner === true && start.runCallback === false},
+        {name: "当前代次的根监听回调与重试任务允许执行", pass: cbCurrent.proceed === true && cbCurrent.runCallback === true && cbCurrent.clearWatchers === false && cbCurrent.bumpGeneration === false && off(cbEmpty)},
+        {name: "代次已变化或被停止的旧根监听回调与重试任务忽略", pass: ignored(cbStale)},
+        {name: "当前归属停止清空共享监听句柄与调度器重试状态并递增代次", pass: stopCurrent.proceed === true && stopCurrent.bumpGeneration === true && stopCurrent.clearWatchers === true && stopCurrent.clearTimers === true && stopCurrent.clearState === true && stopCurrent.releaseOwner === true && stopCurrent.runCallback === false},
+        {name: "旧归属停止忽略不清理新监听句柄与代次", pass: ignored(stopStale) && off(stopOther)},
+        {name: "未知根监听共享阶段与无效共享拒绝全部动作", pass: off(unknown) && off(p(false, false, "start")) && off(p(false, true, "callback-current")) && off(p(false, true, "stop-current")) && off(p(false, false, "callback-stale"))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanRootWatchSharedRuntimeState {
+    watchHandleMap: Map<string, any>;
+    watchSchedulerMap: Map<string, LanRootWatchScheduler>;
+    watchRetryTimerMap: Map<string, ReturnType<typeof setTimeout>>;
+    watchRetryPauseMap: Map<string, number>;
+    watchStartedAtMap: Map<string, number>;
+    watchBaseTsMap: Map<string, number>;
+    watchSuppressMap: Map<string, number>;
+    watchHoldsSet: Set<string>;
+    watchGeneration: number;
+    watchOwner: object | null;
+}
+const rootWatchSharedFallback: LanRootWatchSharedRuntimeState = {
+    watchHandleMap: new Map(), watchSchedulerMap: new Map(), watchRetryTimerMap: new Map(), watchRetryPauseMap: new Map(),
+    watchStartedAtMap: new Map(), watchBaseTsMap: new Map(), watchSuppressMap: new Map(), watchHoldsSet: new Set(),
+    watchGeneration: 0, watchOwner: null,
+};
+export function sharedRootWatchRuntime(): LanRootWatchSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanRootWatchSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "watchHandleMap" in existing && "watchSchedulerMap" in existing && "watchRetryTimerMap" in existing && "watchRetryPauseMap" in existing && "watchStartedAtMap" in existing && "watchBaseTsMap" in existing && "watchSuppressMap" in existing && "watchHoldsSet" in existing && "watchGeneration" in existing && "watchOwner" in existing);
+        const init = lanRootWatchSharedLifecyclePlan(valid, false, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanRootWatchSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanRootWatchSharedRuntimeState = {
+                watchHandleMap: new Map(), watchSchedulerMap: new Map(), watchRetryTimerMap: new Map(), watchRetryPauseMap: new Map(),
+                watchStartedAtMap: new Map(), watchBaseTsMap: new Map(), watchSuppressMap: new Map(), watchHoldsSet: new Set(),
+                watchGeneration: 0, watchOwner: null,
+            };
+            g.__syfeLanRootWatchSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return rootWatchSharedFallback;
+}
+const rootWatchOwnerToken = {};
+const rootWatchShared = sharedRootWatchRuntime();
 const ROOT_WATCH_RETRY_MIN_MS = 60_000;
 const ROOT_WATCH_RETRY_MAX_MS = 60 * 60_000;
-let rootWatchGeneration = 0;
-// 同步引擎自己写盘时挂起监听:这些写入只是把对端内容落到本机,
-// 不应再被当成「本机新改动」推回对端,否则两端会来回触发。
-const rootWatchHolds = new Set<string>();
 
 // ===== 局域网实时协作服务端存储 =====
 // 每个共享根 × 相对路径一个房间，保存按 seq 递增的 CRDT 操作日志。
@@ -9468,23 +9555,23 @@ export async function flushLanCollabStore(plugin: PluginWithConfig): Promise<voi
 
 export function holdLanSyncRootWatch(rootId: string): void {
     const key = String(rootId || "");
-    if (key) rootWatchHolds.add(key);
+    if (key) rootWatchShared.watchHoldsSet.add(key);
 }
 
 export function releaseLanSyncRootWatch(rootId: string, quietMs = 2500): void {
     const key = String(rootId || "");
     if (!key) return;
-    rootWatchHolds.delete(key);
-    rootWatchSuppressUntil.set(key, Date.now() + quietMs);
-    rootWatchBaseTs.set(key, Date.now());
+    rootWatchShared.watchHoldsSet.delete(key);
+    rootWatchShared.watchSuppressMap.set(key, Date.now() + quietMs);
+    rootWatchShared.watchBaseTsMap.set(key, Date.now());
 }
 
 function touchRootRevision(rootId: string, fromApi = false, origin = ""): void {
     const key = String(rootId || "");
     if (!key) return;
     // API 写入会同时触发 fs.watch;短暂忽略同一次写入的监听回调,避免版本号翻倍
-    if (fromApi) rootWatchSuppressUntil.set(key, Date.now() + 2500);
-    rootWatchBaseTs.set(key, Date.now());
+    if (fromApi) rootWatchShared.watchSuppressMap.set(key, Date.now() + 2500);
+    rootWatchShared.watchBaseTsMap.set(key, Date.now());
     const prev = rootRevisions.get(key);
     const revision = (prev?.revision || 0) + 1;
     const updatedAt = Date.now();
@@ -9505,25 +9592,45 @@ function touchRootRevision(rootId: string, fromApi = false, origin = ""): void {
 
 // 服务端本机目录也可能被资源管理器/其他程序直接改动,不经过 /write 接口。
 // 这些改动同样要推进版本号,否则作为客户端的另一端轮询永远看不到。
-const rootWatchers = new Map<string, any>();
+
+function applyRootWatchCleanup(plan: LanRootWatchSharedPlan): void {
+    if (plan.bumpGeneration) rootWatchShared.watchGeneration++;
+    if (plan.clearWatchers) {
+        for (const scheduler of rootWatchShared.watchSchedulerMap.values()) scheduler.cancel();
+        rootWatchShared.watchSchedulerMap.clear();
+        for (const watcher of rootWatchShared.watchHandleMap.values()) {
+            try {
+                watcher?.close?.();
+            } catch {
+                // 忽略
+            }
+        }
+        rootWatchShared.watchHandleMap.clear();
+    }
+    if (plan.clearTimers) {
+        for (const timer of rootWatchShared.watchRetryTimerMap.values()) clearTimeout(timer);
+        rootWatchShared.watchRetryTimerMap.clear();
+    }
+    if (plan.clearState) {
+        rootWatchShared.watchRetryPauseMap.clear();
+        rootWatchShared.watchStartedAtMap.clear();
+        rootWatchShared.watchBaseTsMap.clear();
+    }
+    if (plan.releaseOwner && rootWatchShared.watchOwner === rootWatchOwnerToken) rootWatchShared.watchOwner = null;
+    if (plan.assignOwner) rootWatchShared.watchOwner = rootWatchOwnerToken;
+}
 
 function stopRootWatchers(): void {
-    rootWatchGeneration++;
-    for (const scheduler of rootWatchSchedulers.values()) scheduler.cancel();
-    rootWatchSchedulers.clear();
-    for (const timer of rootWatchRetryTimers.values()) clearTimeout(timer);
-    rootWatchRetryTimers.clear();
-    rootWatchRetryPauseMs.clear();
-    rootWatchStartedAt.clear();
-    rootWatchBaseTs.clear();
-    for (const watcher of rootWatchers.values()) {
-        try {
-            watcher?.close?.();
-        } catch {
-            // 忽略
-        }
-    }
-    rootWatchers.clear();
+    const ownerCurrent = rootWatchShared.watchOwner === rootWatchOwnerToken;
+    const plan = lanRootWatchSharedLifecyclePlan(true, ownerCurrent, ownerCurrent ? "stop-current" : "stop-stale");
+    if (!plan.proceed) return;
+    applyRootWatchCleanup(plan);
+}
+
+function takeoverRootWatchers(): void {
+    const plan = lanRootWatchSharedLifecyclePlan(true, true, "start");
+    if (!plan.proceed) return;
+    applyRootWatchCleanup(plan);
 }
 
 // change 事件但文件 mtime 不晚于上次确认的内容基线 → 云盘占位属性刷新/元数据抖动噪声,不推进版本号。
@@ -9552,7 +9659,7 @@ async function isMetadataOnlyRootWatchEventAsync(fs: any, pathMod: any, rootAbs:
 }
 
 function watchServerRoots(plugin: PluginWithConfig): void {
-    stopRootWatchers();
+    takeoverRootWatchers();
     if (!isNativeFsAvailable()) return;
     let fs: any;
     let pathMod: any;
@@ -9565,30 +9672,34 @@ function watchServerRoots(plugin: PluginWithConfig): void {
     }
     const platform = String((window as any).process?.platform || "");
     const taskById = new Map(parseLanSyncTasks(plugin.config?.lanSyncTasks).map(t => [t.id, t] as [string, LanSyncTask]));
-    const gen = rootWatchGeneration;
-    const active = (): boolean => gen === rootWatchGeneration;
+    const gen = rootWatchShared.watchGeneration;
+    const active = (): boolean => {
+        const current = gen === rootWatchShared.watchGeneration;
+        const callback = lanRootWatchSharedLifecyclePlan(true, current, current ? "callback-current" : "callback-stale");
+        return callback.proceed && callback.runCallback;
+    };
 
     const attachRoot = async (root: {id: string; name: string; abs: string}): Promise<void> => {
         if (!active()) return;
-        const staleScheduler = rootWatchSchedulers.get(root.id);
+        const staleScheduler = rootWatchShared.watchSchedulerMap.get(root.id);
         if (staleScheduler) {
             staleScheduler.cancel();
-            rootWatchSchedulers.delete(root.id);
+            rootWatchShared.watchSchedulerMap.delete(root.id);
         }
         const rootTask = taskById.get(root.id);
         const rootVersionDir = safeLanVersionDir(rootTask);
         const scheduleRestart = (reason: string): void => {
             if (!active()) return;
-            const previousScheduler = rootWatchSchedulers.get(root.id);
+            const previousScheduler = rootWatchShared.watchSchedulerMap.get(root.id);
             if (previousScheduler) {
                 previousScheduler.cancel();
-                rootWatchSchedulers.delete(root.id);
+                rootWatchShared.watchSchedulerMap.delete(root.id);
             }
             const now = Date.now();
-            let pause = rootWatchRetryPauseMs.get(root.id) || ROOT_WATCH_RETRY_MIN_MS;
-            const started = rootWatchStartedAt.get(root.id) || 0;
+            let pause = rootWatchShared.watchRetryPauseMap.get(root.id) || ROOT_WATCH_RETRY_MIN_MS;
+            const started = rootWatchShared.watchStartedAtMap.get(root.id) || 0;
             const ran = started > 0 ? now - started : 0;
-            rootWatchStartedAt.delete(root.id);
+            rootWatchShared.watchStartedAtMap.delete(root.id);
             let next: number;
             if (started > 0 && ran > pause) {
                 // 监听稳定运行超过当前退避间隔后再失败：重置为 1 分钟并立即重试（对齐 monitorWatch）
@@ -9598,7 +9709,7 @@ function watchServerRoots(plugin: PluginWithConfig): void {
                 next = Math.max(0, pause - ran);
                 if (pause < ROOT_WATCH_RETRY_MAX_MS) pause = Math.min(ROOT_WATCH_RETRY_MAX_MS, pause * 2);
             }
-            rootWatchRetryPauseMs.set(root.id, pause);
+            rootWatchShared.watchRetryPauseMap.set(root.id, pause);
             const waitText = next > 0 ? `${Math.max(1, Math.round(next / 1000))} 秒后重试` : "立即重试";
             console.warn("[siyuan-file-editor] 局域网共享根监听失败，将自动重连:", root.name || root.id, reason, waitText);
             recordLanSyncEvent({
@@ -9609,19 +9720,19 @@ function watchServerRoots(plugin: PluginWithConfig): void {
                 message: "共享根文件监听失败，将自动重连",
                 detail: `${reason}；${waitText}`,
             });
-            const oldTimer = rootWatchRetryTimers.get(root.id);
+            const oldTimer = rootWatchShared.watchRetryTimerMap.get(root.id);
             if (oldTimer) clearTimeout(oldTimer);
             const timer = setTimeout(() => {
-                rootWatchRetryTimers.delete(root.id);
+                rootWatchShared.watchRetryTimerMap.delete(root.id);
                 if (!active()) return;
                 void attachRoot(root);
             }, next);
-            rootWatchRetryTimers.set(root.id, timer);
+            rootWatchShared.watchRetryTimerMap.set(root.id, timer);
         };
         try {
             if (!(await lanSyncStatAsync(fs, root.abs))?.isDirectory?.()) throw new Error("目录不存在或不是文件夹");
             if (!active()) return;
-            rootWatchBaseTs.set(root.id, Date.now());
+            rootWatchShared.watchBaseTsMap.set(root.id, Date.now());
             const rootWatchDelayMs = resolveLanRootWatchDelayMs(rootTask);
             const rootWatchTimeoutMs = resolveLanWatcherTimeoutMs(rootTask, rootWatchDelayMs / 1000);
             const scheduler = createLanRootWatchScheduler({
@@ -9637,10 +9748,10 @@ function watchServerRoots(plugin: PluginWithConfig): void {
                         {data: {原因: info.reason, 路径: info.path, 事件数: info.total, 总上限: info.maxTotal, 单目录上限: info.maxPerDir}});
                 },
             });
-            rootWatchSchedulers.set(root.id, scheduler);
+            rootWatchShared.watchSchedulerMap.set(root.id, scheduler);
             const onEvent = (eventType: string, filename: string | Buffer | null): void => {
-                if (!active() || rootWatchHolds.has(root.id)) return;
-                if (Date.now() < (rootWatchSuppressUntil.get(root.id) || 0)) return;
+                if (!active() || rootWatchShared.watchHoldsSet.has(root.id)) return;
+                if (Date.now() < (rootWatchShared.watchSuppressMap.get(root.id) || 0)) return;
                 const rel = String(filename ?? "").replace(/\\/g, "/").replace(/^\/+/, "");
                 // 任务规则/忽略规则排除的路径变化不广播给对端；根 .stignore 例外：服务端 /list 会读取它，
                 // 修改后需要推进版本号让对端重新获取清单（对齐 Syncthing 忽略文件变更触发重扫）。
@@ -9657,17 +9768,17 @@ function watchServerRoots(plugin: PluginWithConfig): void {
                 if (rel && (isUnderDirRel(rel, LAN_VERSIONS_DIR) || isUnderDirRel(rel, rootVersionDir))) return;
                 const kind = String(eventType || "change").toLowerCase();
                 const recordEvent = (): void => {
-                    if (!active() || rootWatchHolds.has(root.id)) return;
-                    if (Date.now() < (rootWatchSuppressUntil.get(root.id) || 0)) return;
+                    if (!active() || rootWatchShared.watchHoldsSet.has(root.id)) return;
+                    if (Date.now() < (rootWatchShared.watchSuppressMap.get(root.id) || 0)) return;
                     // 同一次保存常连发多个 rename/change(Windows 上可能分成几批延迟送达);
                     // 按 Syncthing watchaggregator 聚合：防抖合并成一次版本推进，持续事件受最长等待上限约束，
                     // 事件过多时折叠为整根刷新，避免对端连续触发多轮同步或因防抖不断重置而永不推进。
-                    const currentScheduler = rootWatchSchedulers.get(root.id);
+                    const currentScheduler = rootWatchShared.watchSchedulerMap.get(root.id);
                     if (!currentScheduler) return;
                     currentScheduler.record(rel || ".", kind);
                 };
                 if (kind === "change" && rel) {
-                    void isMetadataOnlyRootWatchEventAsync(fs, pathMod, root.abs, rel, kind, rootWatchBaseTs.get(root.id) || 0)
+                    void isMetadataOnlyRootWatchEventAsync(fs, pathMod, root.abs, rel, kind, rootWatchShared.watchBaseTsMap.get(root.id) || 0)
                         .then((metadataOnly) => { if (!metadataOnly) recordEvent(); })
                         .catch(() => { recordEvent(); });
                     return;
@@ -9689,13 +9800,13 @@ function watchServerRoots(plugin: PluginWithConfig): void {
                 } catch {
                     // 忽略
                 }
-                if (rootWatchers.get(root.id) === watcher) rootWatchers.delete(root.id);
+                if (rootWatchShared.watchHandleMap.get(root.id) === watcher) rootWatchShared.watchHandleMap.delete(root.id);
                 scheduleRestart(reason);
             });
-            rootWatchers.set(root.id, watcher);
-            const wasRetrying = rootWatchRetryPauseMs.has(root.id);
-            rootWatchStartedAt.set(root.id, Date.now());
-            rootWatchRetryPauseMs.delete(root.id);
+            rootWatchShared.watchHandleMap.set(root.id, watcher);
+            const wasRetrying = rootWatchShared.watchRetryPauseMap.has(root.id);
+            rootWatchShared.watchStartedAtMap.set(root.id, Date.now());
+            rootWatchShared.watchRetryPauseMap.delete(root.id);
             if (wasRetrying) {
                 // 监听中断期间可能漏掉文件变化：重连成功后推进一次版本，让客户端重新比对补漏
                 touchRootRevision(root.id);
@@ -19844,9 +19955,9 @@ function stopLanSyncServerResources(): void {
     serverToken = "";
     serverTempToken = "";
     stopRootWatchers();
-    rootWatchHolds.clear();
-    rootWatchSuppressUntil.clear();
-    rootWatchBaseTs.clear();
+    rootWatchShared.watchHoldsSet.clear();
+    rootWatchShared.watchSuppressMap.clear();
+    rootWatchShared.watchBaseTsMap.clear();
     setLanDiscoveryAdvertise(0);
 }
 
