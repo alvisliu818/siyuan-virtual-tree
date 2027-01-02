@@ -419,7 +419,7 @@ import {lanTempPeriodicCleanupLifecycle1107ForTest} from "./api/lan-sync";
 import {lanCollabVaultSaveLifecycle1075ForTest} from "./api/lan-sync";
 import {lanBaselineStoreLifecycle1076ForTest} from "./api/lan-sync";
 import {lanBlockIndexStoreLifecycle1077ForTest} from "./api/lan-sync";
-import {lanBlockIndexCommitLifecycle1078ForTest, lanBlockIndexSharedRuntimeLifecycle1124ForTest, lanFailedItemsQueueSharedLifecycle1125ForTest} from "./api/lan-sync";
+import {lanBlockIndexCommitLifecycle1078ForTest, lanBlockIndexSharedRuntimeLifecycle1124ForTest, lanFailedItemsQueueSharedLifecycle1125ForTest, lanHeldDeletionQueueSharedLifecycle1126ForTest} from "./api/lan-sync";
 import {lanVersionStoreSaveLifecycle1079ForTest} from "./api/lan-sync";
 import {lanVersionStoreMerge1080ForTest, lanVersionStoreWriteSharedLifecycle1123ForTest} from "./api/lan-sync";
 import {lanFailedItemsStoreLifecycle1081ForTest} from "./api/lan-sync";
@@ -16853,6 +16853,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：0.6.1125 失败项存储写队列共享运行时与旧写入续链门控。 */
     async lanFailedItemsQueueSharedLifecycle1125ForTestHook(): Promise<any> {
         const h = lanFailedItemsQueueSharedLifecycle1125ForTest();
+        const checks = Array.isArray(h?.checks) ? h.checks : [];
+        return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
+    }
+    /** 测试用：0.6.1126 挂起删除项写队列共享运行时与旧变更续链门控。 */
+    async lanHeldDeletionQueueSharedLifecycle1126ForTestHook(): Promise<any> {
+        const h = lanHeldDeletionQueueSharedLifecycle1126ForTest();
         const checks = Array.isArray(h?.checks) ? h.checks : [];
         return {ok: h?.ok === true && checks.length === 8 && checks.every((c: any) => c.pass === true), checks};
     }
