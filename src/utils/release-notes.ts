@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1150",
+        title: "设备发现代次与互传公告定时器共享运行时及旧回调门控",
+        body: [
+            "自审问题：设备发现的 IPv4 绑定代次、IPv6 组播监听代次、互传公告发送与 IPv4/IPv6 绑定代次、公告突发定时器集合、互传对端表、公告日志去重表与发送错误去重集合都是单 bundle 私有变量；插件热更新或一键局域网更新后新 bundle 代次从零开始，旧 bundle 遗留的异步发送回调、组播监听回调或公告定时器可能与新 bundle 代次相同而误判为当前代，继续清理新代错误标记、发送旧公告或写入旧对端；旧公告定时器集合也不再受新 bundle 控制",
+            "实现：在 src/api/lan-sync-discovery.ts 新增 LanDiscoveryLifecycleSharedPhase、LanDiscoveryLifecycleSharedPlan、lanDiscoveryLifecycleSharedPlan、lanDiscoveryLifecycleShared1150ForTest 与共享运行时 __syfeLanDiscoveryLifecycleSharedRuntime；把发现与互传各代次、公告定时器集合、互传对端表、公告日志去重表与发送错误去重集合提升到全局运行时；停止发现递增共享发现与组播代次，停止互传监听递增共享公告与绑定代次并清理共享定时器与对端表；安排公告突发先清共享定时器再登记，定时器触发按共享集合归属移除并发送，旧定时器回调直接忽略",
+            "行为：热更新后新旧 bundle 共用同一份发现与互传代次、公告定时器集合、互传对端表及错误去重集合，旧 bundle 异步回调与旧公告定时器不再命中新代状态，新 bundle 可清理旧公告定时器并延续对端发现表；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanDiscoveryLifecycleShared1150ForTest 与对应 Hook（8 项：复用已有共享发现生命周期运行时且缺失拒绝、无共享时创建代次/定时器集合/对端表且已有拒绝重复创建、停止发现递增共享发现与组播代次使旧回调失效、停止互传监听递增共享公告与绑定代次并清理共享定时器与对端表、安排公告突发先清理再登记、当前定时器触发移除并发送、旧公告定时器回调直接忽略、未知阶段与无效共享拒绝全部动作），并保留既有发现绑定/互传绑定/组播监听/发送回调代次用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1149",
         title: "同步忽略匹配器与内容哈希缓存共享运行时",
         body: [
