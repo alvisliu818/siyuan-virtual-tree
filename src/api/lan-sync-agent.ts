@@ -426,14 +426,115 @@ export interface AgentEntry {
     temp?: {enabled: boolean; token: string; name: string; pinRequired?: boolean; senderId?: string};
 }
 
-const agents = new Map<number, AgentEntry>();
-let agentSeq = 0;
-let heartbeatTimer: any = null;
+/**
+ * 0.6.1145：代理服务端注册表、心跳定时器与转发等待表共享运行时生命周期计划。
+ * 代理连接注册表、全局连接编号、心跳定时器句柄/归属/代次、转发请求编号与等待表提升到全局运行时；
+ * 热更新后新旧 bundle 共用同一份代理连接注册表、同一心跳定时器与同一转发等待表，新连接登记使用全局递增编号并写入共享注册表；
+ * 心跳定时器空闲时布置、已有定时器不重复布置，仅当前归属且句柄未替换的心跳触发扫描共享注册表并发送心跳，旧心跳触发忽略；
+ * 仅当前归属停止才清理共享心跳定时器，旧归属停止不影响新心跳；转发请求使用全局递增编号并登记共享等待表，响应按共享等待表结算并清理；
+ * 未知阶段与无效共享一律拒绝。
+ */
+export type LanAgentServerSharedPhase = "init-existing" | "init-new" | "register" | "heartbeat-arm" | "heartbeat-tick-current" | "heartbeat-tick-stale" | "heartbeat-stop-current" | "heartbeat-stop-stale" | "forward-begin" | "forward-settle-current" | "forward-settle-stale";
+export interface LanAgentServerSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    allocateAgentId: boolean;
+    registerAgent: boolean;
+    armTimer: boolean;
+    runTick: boolean;
+    clearTimer: boolean;
+    allocateReqId: boolean;
+    trackForward: boolean;
+    settleForward: boolean;
+    clearPending: boolean;
+    ignore: boolean;
+}
+export function lanAgentServerSharedLifecyclePlan(sharedValid: boolean, slotValid: boolean, phase: LanAgentServerSharedPhase): LanAgentServerSharedPlan {
+    const off: LanAgentServerSharedPlan = {proceed: false, reuseShared: false, createShared: false, allocateAgentId: false, registerAgent: false, armTimer: false, runTick: false, clearTimer: false, allocateReqId: false, trackForward: false, settleForward: false, clearPending: false, ignore: false};
+    const known: LanAgentServerSharedPhase[] = ["init-existing", "init-new", "register", "heartbeat-arm", "heartbeat-tick-current", "heartbeat-tick-stale", "heartbeat-stop-current", "heartbeat-stop-stale", "forward-begin", "forward-settle-current", "forward-settle-stale"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "register") return {...off, proceed: true, allocateAgentId: true, registerAgent: true};
+    if (phase === "heartbeat-arm") return slotValid === false ? {...off, proceed: true, armTimer: true} : off;
+    if (phase === "heartbeat-tick-current") return slotValid === true ? {...off, proceed: true, runTick: true} : off;
+    if (phase === "heartbeat-tick-stale") return {...off, ignore: true};
+    if (phase === "heartbeat-stop-current") return {...off, proceed: true, clearTimer: true};
+    if (phase === "heartbeat-stop-stale") return {...off, ignore: true};
+    if (phase === "forward-begin") return {...off, proceed: true, allocateReqId: true, trackForward: true};
+    if (phase === "forward-settle-current") return {...off, proceed: true, settleForward: true, clearPending: true};
+    return {...off, ignore: true};
+}
+export function lanAgentServerSharedLifecycle1145ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanAgentServerSharedLifecyclePlan;
+    const initOld = p(true, true, "init-existing");
+    const initOldMissing = p(false, true, "init-existing");
+    const initNew = p(false, false, "init-new");
+    const initNewExisting = p(true, false, "init-new");
+    const register = p(true, false, "register");
+    const arm = p(true, false, "heartbeat-arm");
+    const armBusy = p(true, true, "heartbeat-arm");
+    const tickCurrent = p(true, true, "heartbeat-tick-current");
+    const tickEmpty = p(true, false, "heartbeat-tick-current");
+    const tickStale = p(true, false, "heartbeat-tick-stale");
+    const stopCurrent = p(true, true, "heartbeat-stop-current");
+    const stopStale = p(true, false, "heartbeat-stop-stale");
+    const forwardBegin = p(true, false, "forward-begin");
+    const settleCurrent = p(true, true, "forward-settle-current");
+    const settleStale = p(true, false, "forward-settle-stale");
+    const unknown = p(true, true, "unknown" as LanAgentServerSharedPhase);
+    const off = (x: LanAgentServerSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.allocateAgentId === false && x.registerAgent === false && x.armTimer === false && x.runTick === false && x.clearTimer === false && x.allocateReqId === false && x.trackForward === false && x.settleForward === false && x.clearPending === false && x.ignore === false;
+    const ignored = (x: LanAgentServerSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.allocateAgentId === false && x.registerAgent === false && x.armTimer === false && x.runTick === false && x.clearTimer === false && x.allocateReqId === false && x.trackForward === false && x.settleForward === false && x.clearPending === false && x.ignore === true;
+    const checks = [
+        {name: "初始化发现已有有效共享代理服务端运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享代理服务端运行时创建注册表与心跳转发状态槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "登记代理连接分配全局递增连接编号并写入共享注册表", pass: register.proceed === true && register.allocateAgentId === true && register.registerAgent === true && register.armTimer === false && register.allocateReqId === false},
+        {name: "心跳定时器空闲时布置且已有定时器时不重复布置", pass: arm.proceed === true && arm.armTimer === true && arm.runTick === false && off(armBusy)},
+        {name: "当前归属心跳触发扫描共享代理注册表并发送心跳", pass: tickCurrent.proceed === true && tickCurrent.runTick === true && tickCurrent.armTimer === false && tickCurrent.clearTimer === false && off(tickEmpty)},
+        {name: "已被替换或已停止的旧心跳触发忽略", pass: ignored(tickStale)},
+        {name: "当前归属停止清空共享心跳而旧归属停止忽略", pass: stopCurrent.proceed === true && stopCurrent.clearTimer === true && stopCurrent.runTick === false && ignored(stopStale)},
+        {name: "转发请求分配全局递增请求编号并登记共享等待表，当前响应结算并清理而旧响应忽略，未知阶段与无效共享拒绝全部动作", pass: forwardBegin.proceed === true && forwardBegin.allocateReqId === true && forwardBegin.trackForward === true && forwardBegin.settleForward === false && settleCurrent.proceed === true && settleCurrent.settleForward === true && settleCurrent.clearPending === true && ignored(settleStale) && off(unknown) && off(p(false, false, "register")) && off(p(false, false, "heartbeat-arm")) && off(p(false, true, "heartbeat-tick-current")) && off(p(false, false, "forward-begin"))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanAgentServerSharedRuntimeState {
+    agentsMap: Map<number, AgentEntry>;
+    agentSeqNum: number;
+    heartbeatHandle: any;
+    heartbeatOwner: object | null;
+    heartbeatEpoch: number;
+    forwardSeqNum: number;
+    pendingFwdMap: Map<number, {resolve: (v: any) => void; reject: (e: Error) => void; timer: any; agent: AgentEntry}>;
+}
+const agentServerSharedFallback: LanAgentServerSharedRuntimeState = {
+    agentsMap: new Map(), agentSeqNum: 0, heartbeatHandle: null, heartbeatOwner: null, heartbeatEpoch: 0, forwardSeqNum: 0, pendingFwdMap: new Map(),
+};
+export function sharedAgentServerRuntime(): LanAgentServerSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanAgentServerSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "agentsMap" in existing && "agentSeqNum" in existing && "heartbeatHandle" in existing && "heartbeatOwner" in existing && "heartbeatEpoch" in existing && "forwardSeqNum" in existing && "pendingFwdMap" in existing);
+        const init = lanAgentServerSharedLifecyclePlan(valid, false, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanAgentServerSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanAgentServerSharedRuntimeState = {
+                agentsMap: new Map(), agentSeqNum: 0, heartbeatHandle: null, heartbeatOwner: null, heartbeatEpoch: 0, forwardSeqNum: 0, pendingFwdMap: new Map(),
+            };
+            g.__syfeLanAgentServerSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return agentServerSharedFallback;
+}
+const agentServerHeartbeatOwnerToken = {};
+const agentServerShared = sharedAgentServerRuntime();
 
 /** 已登记临时接收的 agent 列表(供局域网发现包下发给发送端,让手机出现在附近设备里)。 */
 export function agentTempReceivers(): Array<{deviceId: string; name: string; tempToken: string; ip: string; pinRequired: boolean; senderId: string}> {
     const out: Array<{deviceId: string; name: string; tempToken: string; ip: string; pinRequired: boolean; senderId: string}> = [];
-    for (const a of agents.values()) {
+    for (const a of agentServerShared.agentsMap.values()) {
         if (!a.conn.alive || !a.temp?.enabled || !a.temp.token) continue;
         out.push({
             deviceId: a.deviceId || a.device,
@@ -451,7 +552,7 @@ export function agentTempReceivers(): Array<{deviceId: string; name: string; tem
 export function findAgentByTempToken(token: string): AgentEntry | null {
     const t = String(token || "");
     if (!t) return null;
-    const list = Array.from(agents.values());
+    const list = Array.from(agentServerShared.agentsMap.values());
     for (let i = list.length - 1; i >= 0; i--) {
         const a = list[i];
         if (a.conn.alive && a.temp?.enabled && a.temp.token === t) return a;
@@ -477,7 +578,7 @@ export interface AgentRoot {
 export function agentRootsAll(): AgentRoot[] {
     // 同一设备重连时旧连接可能尚未触发 onClose,按 rootId 去重且以最新连接为准
     const byId = new Map<string, AgentRoot>();
-    for (const a of agents.values()) {
+    for (const a of agentServerShared.agentsMap.values()) {
         if (!a.conn.alive) continue;
         const chunked = Array.isArray(a.caps) && a.caps.includes("readRange");
         const rename = Array.isArray(a.caps) && a.caps.includes("rename");
@@ -489,7 +590,7 @@ export function agentRootsAll(): AgentRoot[] {
 
 export function findAgentForRoot(rootId: string): AgentEntry | null {
     // 倒序遍历:优先命中最新注册的连接,避免把请求转发到重连前的僵尸连接
-    const list = Array.from(agents.values());
+    const list = Array.from(agentServerShared.agentsMap.values());
     for (let i = list.length - 1; i >= 0; i--) {
         if (!list[i].conn.alive) continue;
         if (list[i].roots.some(r => r.id === rootId)) return list[i];
@@ -511,8 +612,6 @@ export function notifyAgentSynced(rootId: string, ts: number): void {
 
 // 转发请求到 agent(240s 超时;移动端扫描大目录要走内核 API,60s 常常不够;
 // reqId 单调递增,resp 按 reqId 配对)
-let fwdSeq = 0;
-const pendingFwd = new Map<number, {resolve: (v: any) => void; reject: (e: Error) => void; timer: any; agent: AgentEntry}>();
 
 export function forwardToAgent(agent: AgentEntry, payload: Record<string, unknown>): Promise<any> {
     return new Promise((resolve, reject) => {
@@ -533,9 +632,14 @@ export function forwardToAgent(agent: AgentEntry, payload: Record<string, unknow
                     : opName === "tempUpload"
                         ? 180000
                         : 60000;
-        const reqId = ++fwdSeq;
+        const begin = lanAgentServerSharedLifecyclePlan(true, false, "forward-begin");
+        if (!begin.proceed || !begin.allocateReqId || !begin.trackForward) {
+            reject(new Error("代理服务端共享运行时不可用"));
+            return;
+        }
+        const reqId = ++agentServerShared.forwardSeqNum;
         const timer = setTimeout(() => {
-            pendingFwd.delete(reqId);
+            agentServerShared.pendingFwdMap.delete(reqId);
             // 关键:超时的请求体还挂在 socket 发送队列里,只标记跳过不会释放内存。
             // 手机端内核一旦变慢,废弃的大帧会越堆越多(实测渲染进程 619MB → 1053MB 后被杀),
             // 所以这里直接终止整条连接并同步通知 onClose,让队列随 socket 释放、注册表条目与其余挂起请求立即回收;
@@ -545,12 +649,12 @@ export function forwardToAgent(agent: AgentEntry, payload: Record<string, unknow
             } catch { /* 忽略 */ }
             reject(new Error(`agent「${agent.device}」响应超时(已重置连接)`));
         }, timeoutMs);
-        pendingFwd.set(reqId, {resolve, reject, timer, agent});
+        agentServerShared.pendingFwdMap.set(reqId, {resolve, reject, timer, agent});
         try {
             agent.conn.sendText(JSON.stringify({type: "req", reqId, ...payload}));
         } catch (e) {
             clearTimeout(timer);
-            pendingFwd.delete(reqId);
+            agentServerShared.pendingFwdMap.delete(reqId);
             reject(e instanceof Error ? e : new Error(String(e)));
         }
     });
@@ -598,13 +702,13 @@ function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string,
         // 同一共享根/同一设备/同一临时令牌只保留最新连接:清理重连或插件热更新残留的旧连接,
         // 避免 ping 重复、临时传送 offer/status 落到旧 bundle 实例的模块状态里。
         const rootIds = new Set(entry.roots.map(r => r.id));
-        for (const [id, a] of Array.from(agents.entries())) {
+        for (const [id, a] of Array.from(agentServerShared.agentsMap.entries())) {
             if (a === entry) continue;
             const sameRoot = a.roots.some(r => rootIds.has(r.id));
             const sameDevice = !!entry.deviceId && a.deviceId === entry.deviceId;
             const sameTemp = !!(entry.temp?.enabled && entry.temp.token) && !!a.temp?.enabled && a.temp.token === entry.temp.token;
             if (!sameRoot && !sameDevice && !sameTemp) continue;
-            agents.delete(id);
+            agentServerShared.agentsMap.delete(id);
             try {
                 a.conn.close(1001, "连接被新会话替换");
             } catch {
@@ -618,9 +722,10 @@ function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string,
         return;
     }
     if (msg.type === "res" && typeof msg.reqId === "number") {
-        const p = pendingFwd.get(msg.reqId);
-        if (!p) return;
-        pendingFwd.delete(msg.reqId);
+        const p = agentServerShared.pendingFwdMap.get(msg.reqId);
+        const settle = lanAgentServerSharedLifecyclePlan(true, !!p, p ? "forward-settle-current" : "forward-settle-stale");
+        if (!settle.proceed || !settle.settleForward || !p) return;
+        if (settle.clearPending) agentServerShared.pendingFwdMap.delete(msg.reqId);
         clearTimeout(p.timer);
         if (msg.ok) p.resolve(msg.result);
         else {
@@ -683,50 +788,71 @@ export function handleAgentUpgrade(req: any, socket: any, serverToken: string, o
     const conn = new WsServerConn(socket);
     const rawIp = String(socket.remoteAddress || "").replace(/^::ffff:/, "");
     const entry: AgentEntry = {device: "agent", conn, roots: [], ip: rawIp || undefined};
-    const id = ++agentSeq;
+    const registerPlan = lanAgentServerSharedLifecyclePlan(true, false, "register");
+    if (!registerPlan.proceed || !registerPlan.allocateAgentId || !registerPlan.registerAgent) {
+        try { socket.destroy?.(); } catch { /* 忽略 */ }
+        return;
+    }
+    const id = ++agentServerShared.agentSeqNum;
     conn.onMessage = (text) => handleAgentMessage(entry, conn, text, onProgressQuery, onAgentRegister, onAgentIdentity);
     conn.onClose = () => {
-        agents.delete(id);
+        agentServerShared.agentsMap.delete(id);
         // 连接已断开时立即失败挂在这条 agent 上的转发请求，不再让调用方干等 60s~15min 超时
-        for (const [reqId, p] of Array.from(pendingFwd.entries())) {
+        for (const [reqId, p] of Array.from(agentServerShared.pendingFwdMap.entries())) {
             if (p.agent !== entry) continue;
             clearTimeout(p.timer);
-            pendingFwd.delete(reqId);
+            agentServerShared.pendingFwdMap.delete(reqId);
             try {
                 p.reject(new Error(`agent「${entry.device}」已断开`));
             } catch { /* 忽略 */ }
         }
-        if (agents.size === 0) stopAgentHeartbeat();
+        if (agentServerShared.agentsMap.size === 0) stopAgentHeartbeat();
     };
-    agents.set(id, entry);
+    agentServerShared.agentsMap.set(id, entry);
     startAgentHeartbeat();
 }
 
 function startAgentHeartbeat(): void {
-    if (heartbeatTimer) return;
-    heartbeatTimer = setInterval(() => {
+    const rt = sharedAgentServerRuntime();
+    const arm = lanAgentServerSharedLifecyclePlan(true, !!rt.heartbeatHandle, "heartbeat-arm");
+    if (!arm.proceed || !arm.armTimer) return;
+    const ownerToken = agentServerHeartbeatOwnerToken;
+    rt.heartbeatOwner = ownerToken;
+    const heartbeatEpoch = ++rt.heartbeatEpoch;
+    let timer: any;
+    timer = setInterval(() => {
+        const live = rt.heartbeatHandle === timer && rt.heartbeatOwner === ownerToken && rt.heartbeatEpoch === heartbeatEpoch;
+        const tick = lanAgentServerSharedLifecyclePlan(true, live, live ? "heartbeat-tick-current" : "heartbeat-tick-stale");
+        if (!tick.proceed || !tick.runTick) return;
         const now = Date.now();
-        for (const [id, a] of Array.from(agents.entries())) {
+        for (const [id, a] of Array.from(rt.agentsMap.entries())) {
             if (!a.conn.alive || now - a.conn.lastPongTs > 90000) {
                 // 先移出注册表再关闭：close() 会发送关闭帧并触发 onClose 拒绝该连接的挂起请求，
-                // 即使连接此前已标记为断开也能确保僵尸条目不会永久留在 agents 中。
-                agents.delete(id);
+                // 即使连接此前已标记为断开也能确保僵尸条目不会永久留在共享代理注册表中。
+                rt.agentsMap.delete(id);
                 a.conn.close(1001, "心跳超时");
                 continue;
             }
             a.conn.sendPing();
         }
-        if (agents.size === 0) stopAgentHeartbeat();
+        if (rt.agentsMap.size === 0) stopAgentHeartbeat();
     }, 30000);
+    rt.heartbeatHandle = timer;
     // 不占用事件循环(node http server 已持有引用)
-    if (heartbeatTimer && typeof heartbeatTimer.unref === "function") heartbeatTimer.unref();
+    if (timer && typeof timer.unref === "function") timer.unref();
 }
 
 function stopAgentHeartbeat(): void {
-    if (heartbeatTimer) {
-        clearInterval(heartbeatTimer);
-        heartbeatTimer = null;
+    const rt = sharedAgentServerRuntime();
+    const ownerCurrent = rt.heartbeatOwner === agentServerHeartbeatOwnerToken;
+    const plan = lanAgentServerSharedLifecyclePlan(true, ownerCurrent, ownerCurrent ? "heartbeat-stop-current" : "heartbeat-stop-stale");
+    if (!plan.proceed) return;
+    if (plan.clearTimer && rt.heartbeatHandle) {
+        clearInterval(rt.heartbeatHandle);
+        rt.heartbeatHandle = null;
     }
+    rt.heartbeatEpoch++;
+    if (rt.heartbeatOwner === agentServerHeartbeatOwnerToken) rt.heartbeatOwner = null;
 }
 
 // ===== agent 客户端(浏览器/移动端通用:原生 WebSocket + 内核 API) =====
