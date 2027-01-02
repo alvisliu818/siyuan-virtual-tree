@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1155",
+        title: "局域网服务端监听实例、端点与根版本共享运行时",
+        body: [
+            "自审问题：局域网服务端主监听 server、IPv6 附加监听 serverV6、监听端口/监听地址、访问令牌与临时令牌、服务端实例 id 以及共享根版本表 rootRevisions 都是单 bundle 私有变量；插件热更新或一键局域网更新后新 bundle 看到服务未运行、端口为 0、令牌为空、根版本表为空，可能重复启动监听或让已运行旧服务的请求鉴权/版本比较失效，旧监听关闭回调也可能清掉新 bundle 登记的实例状态",
+            "实现：在 src/api/lan-sync.ts 新增 LanServerRuntimeSharedPhase、LanServerRuntimeSharedPlan、lanServerRuntimeSharedPlan、lanServerRuntimeShared1155ForTest 与共享运行时 __syfeLanServerRuntimeSharedRuntime；把 IPv4/IPv6 监听实例、端口、监听地址、令牌、临时令牌、服务端实例 id 与根版本表提升到全局运行时；监听成功登记共享实例并写入端点，主监听关闭仅在仍是当前共享实例时清空实例并重置端点，已被替换的旧监听关闭忽略；IPv6 附加监听只清理当前共享实例；启动就绪时重置共享实例 id 并清空共享根版本表；停止服务关闭共享主监听与 IPv6 监听、重置端点并清空令牌；服务端健康探测、模拟监听失效、运行判断、端口/监听地址/实例 id/令牌/根版本读写统一使用共享运行时",
+            "行为：热更新后新旧 bundle 共用同一份监听实例、端点、令牌、实例 id 与根版本表，新 bundle 能感知旧服务仍在运行并正确回复请求，停止服务能关闭旧监听，旧监听延迟关闭不会误清空新服务状态；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanServerRuntimeShared1155ForTest 与对应 Hook（8 项：有效共享运行时复用/缺失拒绝、无共享创建槽位/已有拒绝重复创建、监听成功登记实例与端点、当前主监听关闭清空实例/旧监听关闭忽略、IPv6 实例登记与仅当前关闭清空/旧关闭忽略、启动就绪重置实例 id 并清空根版本表、停止关闭主监听与 IPv6 监听并清空端点令牌、未知阶段与无效共享拒绝全部动作），并保留既有 825/830/1063/1154 相关用例；独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1154",
         title: "局域网服务端启动任务与生命周期代次共享运行时",
         body: [

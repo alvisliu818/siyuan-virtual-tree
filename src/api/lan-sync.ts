@@ -8214,7 +8214,7 @@ export async function saveLanSyncTasks(plugin: PluginWithConfig, tasks: LanSyncT
     // 虚拟文档树行末圆点依赖任务范围,任务变化后立即重绘
     window.dispatchEvent(new CustomEvent(SYNC_TASKS_CHANGED_EVENT));
     // 任务增删/换根后,服务端共享根监听也要跟着换
-    if (server) watchServerRoots(plugin);
+    if (serverShared.server) watchServerRoots(plugin);
 }
 
 /**
@@ -8254,7 +8254,7 @@ export async function saveLanSharedRoots(plugin: PluginWithConfig, roots: LanSha
     const {saveConfig} = await import("../utils/config");
     await saveConfig(plugin, plugin.config);
     // 共享根增删后立即重挂 fs.watch;HTTP ping 是动态读 serverRoots,无需重启服务
-    if (server) watchServerRoots(plugin);
+    if (serverShared.server) watchServerRoots(plugin);
     window.dispatchEvent(new CustomEvent(SYNC_TASKS_CHANGED_EVENT));
 }
 
@@ -8355,8 +8355,122 @@ function buildLanRuleAllow(includeRules: string, excludeRules: string, ignoreSyn
 
 // ===== 服务端 =====
 
-let server: any = null;
-let serverV6: any = null;
+/**
+ * 0.6.1155：局域网服务端监听实例、端点、令牌、实例 id 与共享根版本共享运行时计划。插件热更新/一键局域网更新后
+ * 复用旧 bundle 的 IPv4/IPv6 监听实例、端口、监听地址、令牌、临时令牌、服务端实例 id 与根版本表；新 bundle 能感知旧服务仍在运行，
+ * 停止服务会关闭共享监听实例并清空端点与令牌；监听成功登记新实例与端点，当前实例关闭才清理共享状态，已被替换的旧实例关闭直接忽略；
+ * IPv6 附加监听同样只登记/清理当前实例；服务端启动就绪时重置实例 id 并清空根版本表，使对端重新比对一轮。
+ */
+export type LanServerRuntimeSharedPhase = "init-existing" | "init-new" | "listen-ready" | "close-current" | "close-stale" | "v6-ready" | "v6-close-current" | "v6-close-stale" | "start-reset" | "stop";
+export interface LanServerRuntimeSharedPlan {
+    reuseShared: boolean;
+    createShared: boolean;
+    setServer: boolean;
+    clearServer: boolean;
+    closeServer: boolean;
+    setV6: boolean;
+    clearV6: boolean;
+    closeV6: boolean;
+    setEndpoint: boolean;
+    resetEndpoint: boolean;
+    clearTokens: boolean;
+    resetInstance: boolean;
+    clearRevisions: boolean;
+    ignore: boolean;
+}
+export function lanServerRuntimeSharedPlan(sharedValid: boolean, phase: LanServerRuntimeSharedPhase): LanServerRuntimeSharedPlan {
+    const off: LanServerRuntimeSharedPlan = {reuseShared: false, createShared: false, setServer: false, clearServer: false, closeServer: false, setV6: false, clearV6: false, closeV6: false, setEndpoint: false, resetEndpoint: false, clearTokens: false, resetInstance: false, clearRevisions: false, ignore: false};
+    if (phase === "init-existing") return sharedValid ? {...off, reuseShared: true} : {...off, ignore: true};
+    if (phase === "init-new") return !sharedValid ? {...off, createShared: true} : {...off, ignore: true};
+    if (!sharedValid) return {...off, ignore: true};
+    switch (phase) {
+        case "listen-ready":
+            return {...off, setServer: true, setEndpoint: true};
+        case "close-current":
+            return {...off, clearServer: true, resetEndpoint: true};
+        case "close-stale":
+        case "v6-close-stale":
+            return {...off, ignore: true};
+        case "v6-ready":
+            return {...off, setV6: true};
+        case "v6-close-current":
+            return {...off, clearV6: true};
+        case "start-reset":
+            return {...off, resetInstance: true, clearRevisions: true};
+        case "stop":
+            return {...off, closeServer: true, closeV6: true, resetEndpoint: true, clearTokens: true, clearServer: true, clearV6: true};
+        default:
+            return {...off, ignore: true};
+    }
+}
+
+/** 测试用：0.6.1155 局域网服务端监听实例、端点、令牌与根版本共享运行时及旧监听关闭门控（8 项）。 */
+export function lanServerRuntimeShared1155ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanServerRuntimeSharedPlan;
+    const off = (x: LanServerRuntimeSharedPlan): boolean => x.reuseShared === false && x.createShared === false && x.setServer === false && x.clearServer === false && x.closeServer === false && x.setV6 === false && x.clearV6 === false && x.closeV6 === false && x.setEndpoint === false && x.resetEndpoint === false && x.clearTokens === false && x.resetInstance === false && x.clearRevisions === false;
+    const initOld = p(true, "init-existing");
+    const initOldMissing = p(false, "init-existing");
+    const initNew = p(false, "init-new");
+    const initNewExisting = p(true, "init-new");
+    const listen = p(true, "listen-ready");
+    const closeCur = p(true, "close-current");
+    const closeStale = p(true, "close-stale");
+    const v6Ready = p(true, "v6-ready");
+    const v6Close = p(true, "v6-close-current");
+    const v6Stale = p(true, "v6-close-stale");
+    const reset = p(true, "start-reset");
+    const stop = p(true, "stop");
+    const unknown = p(true, "unknown" as LanServerRuntimeSharedPhase);
+    const invalidListen = p(false, "listen-ready");
+    const invalidStop = p(false, "stop");
+    const checks = [
+        {name: "初始化发现已有有效服务端监听共享运行时直接复用监听实例与根版本表，缺失共享时拒绝复用", pass: initOld.reuseShared === true && initOld.createShared === false && initOldMissing.ignore === true && off(initOldMissing)},
+        {name: "初始化无有效共享运行时创建监听实例槽位、端点、令牌、实例 id 与根版本表，已有共享时拒绝重复创建", pass: initNew.createShared === true && initNew.reuseShared === false && initNewExisting.ignore === true && off(initNewExisting)},
+        {name: "监听成功后登记共享主监听实例并写入共享端口与监听地址，无效共享拒绝登记", pass: listen.setServer === true && listen.setEndpoint === true && listen.closeServer === false && invalidListen.ignore === true && off(invalidListen)},
+        {name: "当前共享主监听关闭才清空共享实例并重置端点，已被替换的旧监听关闭直接忽略不清理新服务状态", pass: closeCur.clearServer === true && closeCur.resetEndpoint === true && closeCur.closeServer === false && closeStale.ignore === true && off(closeStale)},
+        {name: "IPv6 附加监听登记共享实例，仅当前共享 IPv6 监听关闭才清空实例，旧 IPv6 监听关闭直接忽略", pass: v6Ready.setV6 === true && v6Close.clearV6 === true && v6Close.clearServer === false && v6Stale.ignore === true && off(v6Stale)},
+        {name: "服务端启动就绪时重置共享实例 id 并清空共享根版本表，使对端重新比对一轮", pass: reset.resetInstance === true && reset.clearRevisions === true && reset.clearTokens === false && reset.resetEndpoint === false && off({...reset, resetInstance: false, clearRevisions: false})},
+        {name: "停止服务关闭共享主监听与 IPv6 监听、清空共享监听实例、重置端点并清空共享令牌，无效共享拒绝停止", pass: stop.closeServer === true && stop.closeV6 === true && stop.clearServer === true && stop.clearV6 === true && stop.resetEndpoint === true && stop.clearTokens === true && invalidStop.ignore === true && off(invalidStop)},
+        {name: "未知服务端共享阶段全部拒绝且无效共享下的登记、关闭、重置与停止均不放行", pass: unknown.ignore === true && off(unknown) && p(false, "close-current").ignore === true && p(false, "start-reset").ignore === true && off(p(false, "stop"))},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+
+export interface LanServerRuntimeSharedState {
+    server: any;
+    serverV6: any;
+    port: number;
+    listenHost: string;
+    token: string;
+    tempToken: string;
+    instanceId: string;
+    revisions: Map<string, {revision: number; updatedAt: number}>;
+}
+const serverRuntimeSharedFallback: LanServerRuntimeSharedState = {
+    server: null, serverV6: null, port: 0, listenHost: "", token: "", tempToken: "",
+    instanceId: "srv" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), revisions: new Map(),
+};
+export function sharedLanServerRuntime(): LanServerRuntimeSharedState {
+    try {
+        const w = window as any;
+        const existing = w.__syfeLanServerRuntimeSharedRuntime;
+        const valid = !!(existing && typeof existing === "object"
+            && "server" in existing && "serverV6" in existing && typeof existing.port === "number" && typeof existing.listenHost === "string"
+            && typeof existing.token === "string" && typeof existing.tempToken === "string" && typeof existing.instanceId === "string" && existing.revisions instanceof Map);
+        const init = lanServerRuntimeSharedPlan(valid, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanServerRuntimeSharedState;
+        if (init.createShared) {
+            const created: LanServerRuntimeSharedState = {
+                server: null, serverV6: null, port: 0, listenHost: "", token: "", tempToken: "",
+                instanceId: "srv" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), revisions: new Map(),
+            };
+            w.__syfeLanServerRuntimeSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return serverRuntimeSharedFallback;
+}
+const serverShared = sharedLanServerRuntime();
 // 0.6.1105：LocalSend HTTPS 旁路服务实例、端口、属主、自动重启定时器与重启代次提升到全局共享运行时 __syfeLocalSendHttpsRuntime（见下方 lanLocalSendHttpsRuntime）。
 const LOCALSEND_HTTPS_RESTART_BASE_MS = 1000;
 const LOCALSEND_HTTPS_RESTART_MAX_MS = 30000;
@@ -8444,7 +8558,7 @@ function snapshotLanHttpServerTimeouts(srv: any): LanHttpServerTimeoutSnapshot |
 /** 测试用：读取当前局域网同步 HTTP 与第三方互传 HTTPS 旁路的超时配置。 */
 export function getLanSyncHttpServerTimeoutSnapshotForTest(): {http: LanHttpServerTimeoutSnapshot | null; https: LanHttpServerTimeoutSnapshot | null} {
     return {
-        http: snapshotLanHttpServerTimeouts(server),
+        http: snapshotLanHttpServerTimeouts(serverShared.server),
         https: snapshotLanHttpServerTimeouts(lanLocalSendHttpsRuntime().server),
     };
 }
@@ -8722,17 +8836,17 @@ export async function lanSyncServerAcceptResilience0601ForTest(): Promise<{
         // 3. 真实局域网服务（运行中时）：畸形请求回 400 后仍能用正确令牌访问 /api/lan-sync/ping
         let liveChecked = false;
         try {
-            if (isLanSyncServerRunning() && serverPort > 0) {
+            if (isLanSyncServerRunning() && serverShared.port > 0) {
                 liveChecked = true;
-                const guardBefore = getLanClientErrorGuardStats(server)?.count || 0;
-                const bad = await rawExchange(serverPort, "GET /api/lan-sync/ping HTTP/1.1\r\nHost: 127.0.0.1\r\nBrokenHeaderWithoutColon\r\n\r\n");
-                const ping = await httpGet(serverPort, "/api/lan-sync/ping", serverToken ? {"x-lansync-token": serverToken} : {});
-                const guard = getLanClientErrorGuardStats(server);
+                const guardBefore = getLanClientErrorGuardStats(serverShared.server)?.count || 0;
+                const bad = await rawExchange(serverShared.port, "GET /api/lan-sync/ping HTTP/1.1\r\nHost: 127.0.0.1\r\nBrokenHeaderWithoutColon\r\n\r\n");
+                const ping = await httpGet(serverShared.port, "/api/lan-sync/ping", serverShared.token ? {"x-lansync-token": serverShared.token} : {});
+                const guard = getLanClientErrorGuardStats(serverShared.server);
                 let pingJson: any = null;
                 try { pingJson = JSON.parse(ping.body); } catch { /* 忽略 */ }
                 const pass = /^HTTP\/1\.1 400 Bad Request\r\n/.test(bad) && ping.status === 200 && pingJson?.device === "SiYuan"
                     && guard?.count === guardBefore + 1;
-                add("live_server_malformed_keeps_accepting", pass, JSON.stringify({port: serverPort, badPrefix: bad.slice(0, 80), pingStatus: ping.status, pingDevice: pingJson?.device, guard}));
+                add("live_server_malformed_keeps_accepting", pass, JSON.stringify({port: serverShared.port, badPrefix: bad.slice(0, 80), pingStatus: ping.status, pingDevice: pingJson?.device, guard}));
             } else {
                 add("live_server_not_running", true, "局域网服务未运行，跳过真实监听检查");
             }
@@ -8743,10 +8857,7 @@ export async function lanSyncServerAcceptResilience0601ForTest(): Promise<{
         return {ok: false, skipped: false, platform: "desktop", liveChecked: false, checks};
     }
 }
-let serverPort = 0;
-let serverListenHost = "";
-let serverToken = "";
-let serverTempToken = "";
+// 0.6.1155：服务端监听实例、端口、监听地址、令牌、实例 id 与根版本表已提升到共享运行时 serverShared。
 /**
  * 0.6.1154：局域网服务端启动任务与生命周期代次共享运行时计划。插件热更新/一键局域网更新后复用旧 bundle 的
  * 在途启动 Promise 与启动/停止代次；并发启动已有共享启动任务时直接复用 Promise，空闲启动递增共享代次并登记新任务，
@@ -8846,7 +8957,7 @@ const serverStartShared = sharedLanServerStartRuntime();
 // 服务端实例 id + 共享根版本号:对端实时同步轮询 /revision 判断「有没有新改动」。
 // 版本号来自两条:① 经本服务端写入/删除(含 agent 隧道);② 共享根被本机其他程序
 // 直接改动(fs.watch 监听)。服务端重启后 instance 变化,对端会重新比对一轮,不会漏掉。
-let serverInstanceId = "srv" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+// 0.6.1155：服务端实例 id 见共享运行时 serverShared.instanceId。
 // 本插件实例标识：客户端请求带 x-lansync-client-id，服务端把它放进 revision 广播（origin）。
 // 实时监听据此识别「自己写入对端触发的版本回显」，避免多文件推送时误当成对端新改动再补跑一轮。
 export const LAN_SYNC_CLIENT_HEADER = "x-lansync-client-id";
@@ -8860,7 +8971,7 @@ const localClientInstanceId = "cli" + Date.now().toString(36) + Math.random().to
 export function lanSyncLocalClientId(): string {
     return localClientInstanceId;
 }
-const rootRevisions = new Map<string, {revision: number; updatedAt: number}>();
+// 0.6.1155：共享根版本表见共享运行时 serverShared.revisions。
 // /list 扫描根目录时收集子路径读取失败（参考 Syncthing scanErrors）：上报给同步端，
 // 防止「对端某目录暂时不可读」被误判成「对端已删除该目录下的文件」而删除本端文件。
 const LAN_LIST_SCAN_ERRORS_MAX = 500;
@@ -9755,15 +9866,15 @@ function touchRootRevision(rootId: string, fromApi = false, origin = ""): void {
     // API 写入会同时触发 fs.watch;短暂忽略同一次写入的监听回调,避免版本号翻倍
     if (fromApi) rootWatchShared.watchSuppressMap.set(key, Date.now() + 2500);
     rootWatchShared.watchBaseTsMap.set(key, Date.now());
-    const prev = rootRevisions.get(key);
+    const prev = serverShared.revisions.get(key);
     const revision = (prev?.revision || 0) + 1;
     const updatedAt = Date.now();
-    rootRevisions.set(key, {revision, updatedAt});
+    serverShared.revisions.set(key, {revision, updatedAt});
     for (const cacheKey of Array.from(rootListCache.keys())) {
         if (cacheKey === key || cacheKey.startsWith(key + "|")) rootListCache.delete(cacheKey);
     }
     // 有客户端订阅这个根时立刻推送;没有订阅者时这个调用是空操作。
-    broadcastLanRevision({serverId: serverInstanceId, rootId: key, revision, updatedAt, origin: origin || undefined});
+    broadcastLanRevision({serverId: serverShared.instanceId, rootId: key, revision, updatedAt, origin: origin || undefined});
     recordLanSyncEvent({
         source: "server",
         kind: "revision",
@@ -10004,11 +10115,11 @@ function watchServerRoots(plugin: PluginWithConfig): void {
 
 
 export function lanSyncServerPort(): number {
-    return serverPort;
+    return serverShared.port;
 }
 
 export function lanSyncServerListenHost(): string {
-    return serverListenHost;
+    return serverShared.listenHost;
 }
 
 /** 规范化服务端监听地址（参考 Syncthing ListenAddresses）；空/非法回退 0.0.0.0，localhost 视为 127.0.0.1。 */
@@ -10079,7 +10190,7 @@ export async function bindLanSyncIpv6WildcardServer(
 
 /** 主同步 HTTP 服务的 IPv6 通配附加监听是否正在运行（供诊断与自检）。 */
 export function isLanSyncIpv6WildcardListening(): boolean {
-    return serverV6 !== null;
+    return serverShared.serverV6 !== null;
 }
 
 // 内核路径(/data/...)转系统绝对路径;已是绝对路径原样返回
@@ -17218,7 +17329,7 @@ async function resolveIncomingUnknownFolderAsync(
                     recordLanVerbose("server", `保存自动接受共享根失败: ${(e as Error)?.message || e}`, {rootId});
                 }
                 try {
-                    if (server) watchServerRoots(plugin);
+                    if (serverShared.server) watchServerRoots(plugin);
                     window.dispatchEvent(new CustomEvent(SYNC_TASKS_CHANGED_EVENT));
                 } catch { /* 监听刷新失败不影响已建根 */ }
             })();
@@ -17325,7 +17436,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             await handleAgentTempProxy(plugin, req, res, pathname, query, tempAgent);
             return;
         }
-        if (!serverTempToken || tempToken !== serverTempToken) {
+        if (!serverShared.tempToken || tempToken !== serverShared.tempToken) {
             json(res, 401, {error: "临时传送令牌不匹配"});
             return;
         }
@@ -17333,7 +17444,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         return;
     }
     const token = String(req.headers["x-lansync-token"] || "");
-    if (!serverToken || token !== serverToken) {
+    if (!serverShared.token || token !== serverShared.token) {
         // 参考 Syncthing /rest/cluster/pending/devices：记录带设备身份的未配对访问申请，
         // 便于在「局域网设备」待确认窗口忽略或排查令牌不一致；普通端口扫描不带身份头不记录。
         try {
@@ -17366,7 +17477,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     // 设备级允许网络（参考 Syncthing DeviceConfiguration.AllowedNetworks）：按配对 id（或令牌）命中的连接方式规则
     // 检查来源 IP；被拒绝的请求不进入任何同步接口，统计用于诊断与测试。
     {
-        const incomingNet = checkLanLinkIncomingNetworkAllowed(plugin, incomingLinkPair, serverToken, remoteAddrForStats);
+        const incomingNet = checkLanLinkIncomingNetworkAllowed(plugin, incomingLinkPair, serverShared.token, remoteAddrForStats);
         if (!incomingNet.ok) {
             lanLinkAllowedNetworkRejectStats.total++;
             lanLinkAllowedNetworkRejectStats.lastPair = incomingLinkPair;
@@ -17401,7 +17512,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     }
     // 客户端要求加密:用同一个令牌派生 AES 密钥,响应由 json() 统一加密。
     if (String(req.headers[LAN_SYNC_ENC_HEADER] || "") === "1") {
-        (res as any).__lansyncEncSecret = serverToken;
+        (res as any).__lansyncEncSecret = serverShared.token;
     }
     const roots = serverRoots();
     const findRoot = async (id: string): Promise<string | null> => {
@@ -17409,7 +17520,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         if (!t && id) {
             // 参考 Syncthing DeviceConfiguration.AutoAcceptFolders / IgnoredFolders：
             // 命中自动接受的连接方式直接建共享根返回；命中忽略目录则既不接受也不记待确认。
-            const unknown = await resolveIncomingUnknownFolderAsync(plugin, id, incomingLinkPair, serverToken, pathname);
+            const unknown = await resolveIncomingUnknownFolderAsync(plugin, id, incomingLinkPair, serverShared.token, pathname);
             if (unknown.abs) return unknown.abs;
             if (unknown.suppressPending) return null;
             // 参考 Syncthing /rest/cluster/pending/folders：已认证对端请求未知共享目录时记录待确认项。
@@ -17446,7 +17557,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         // 参考 Syncthing DeviceConfiguration.Introducer：已认证对端命中开启引入者的连接方式时，
         // 在 ping 响应携带本机其他电脑端连接方式清单（空数组也返回，供对端按 SkipIntroductionRemovals 决定是否移除旧引入链路）。
         const requesterConfig = (plugin as any)?.config;
-        const requesterLink = lanLinkMatchedForIncoming(requesterConfig, incomingLinkPair, serverToken);
+        const requesterLink = lanLinkMatchedForIncoming(requesterConfig, incomingLinkPair, serverShared.token);
         const introductions = requesterLink?.introducer === true && requesterLink.untrusted !== true
             ? lanIntroductionsForLink(requesterConfig, requesterLink.id)
             : undefined;
@@ -17467,9 +17578,9 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         const rootId = query.get("rootId") || "";
         // agent 隧道根在手机离线时 findAgentForRoot 会返回空,但任务仍然有效;
         // 这里按前缀认作已知根,避免把「暂时离线」误判成旧版对端而停掉实时轮询。
-        let known = roots.some(r => r.id === rootId) || rootId.startsWith("agent:") || rootRevisions.has(rootId);
+        let known = roots.some(r => r.id === rootId) || rootId.startsWith("agent:") || serverShared.revisions.has(rootId);
         if (!known) {
-            const unknown = await resolveIncomingUnknownFolderAsync(plugin, rootId, incomingLinkPair, serverToken, pathname);
+            const unknown = await resolveIncomingUnknownFolderAsync(plugin, rootId, incomingLinkPair, serverShared.token, pathname);
             if (unknown.abs) {
                 known = true;
             } else {
@@ -17488,9 +17599,9 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 return;
             }
         }
-        const rev = rootRevisions.get(rootId);
+        const rev = serverShared.revisions.get(rootId);
         json(res, 200, {
-            serverId: serverInstanceId,
+            serverId: serverShared.instanceId,
             revision: rev?.revision || 0,
             updatedAt: rev?.updatedAt || 0,
         });
@@ -17510,7 +17621,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         const hintDirs = body?.hintDirs && typeof body.hintDirs === "object" ? body.hintDirs : undefined;
         if (await tryAgentRoute("list", rootId, hintDirs ? {hintDirs} : {})) return;
         if (rootId && !roots.some(r => r.id === rootId)) {
-            const unknown = await resolveIncomingUnknownFolderAsync(plugin, rootId, incomingLinkPair, serverToken, pathname);
+            const unknown = await resolveIncomingUnknownFolderAsync(plugin, rootId, incomingLinkPair, serverShared.token, pathname);
             if (!unknown.suppressPending) {
                 try {
                     recordLanPendingFolderRequest({
@@ -17582,7 +17693,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         const rootIgnorePermissions = rootTask?.ignorePermissions === true;
         const rootXattrFilter = resolveLanSyncXattrFilter(rootTask);
         const cacheKey = `${rootId}|${rootMarker}|${rootVersionDir}|${rootTask?.junctionsAsDirs === true ? "j" : "n"}|${rootTask?.autoNormalize === false ? "A" : "a"}|${resolveLanKeepTemporariesMs(rootTask)}|${ownRulesKey}|${rawRules}|${rootSkipCloud ? "c" : "n"}|${rootScanOwnership ? "o" : "n"}|${rootScanXattrs ? `x${JSON.stringify(rootXattrFilter)}` : "n"}|${rootIgnorePermissions ? "i" : "I"}`;
-        const rev = rootRevisions.get(rootId);
+        const rev = serverShared.revisions.get(rootId);
         const currentRevision = rev?.revision || 0;
         const cached = rootListCache.get(cacheKey);
         if (cached && Date.now() - cached.at < ROOT_LIST_CACHE_MS
@@ -19909,10 +20020,10 @@ async function doStartLanSyncServer(plugin: PluginWithConfig, epoch: number): Pr
         plugin.config.lanSyncToken = token;
         configDirty = true;
     }
-    serverToken = token;
+    serverShared.token = token;
     const hadTempToken = String(plugin.config?.lanTempToken || "").trim();
-    serverTempToken = ensureLanTempToken(plugin as any);
-    if (!hadTempToken && serverTempToken) configDirty = true;
+    serverShared.tempToken = ensureLanTempToken(plugin as any);
+    if (!hadTempToken && serverShared.tempToken) configDirty = true;
     if (configDirty) {
         const {saveConfig} = await import("../utils/config");
         await saveConfig(plugin, plugin.config);
@@ -19938,21 +20049,21 @@ async function doStartLanSyncServer(plugin: PluginWithConfig, epoch: number): Pr
             handleLanRevisionUpgrade({
                 req,
                 socket,
-                token: serverToken,
-                serverId: serverInstanceId,
-                revisionOf: (rootId: string) => rootRevisions.get(rootId) || {revision: 0, updatedAt: 0},
+                token: serverShared.token,
+                serverId: serverShared.instanceId,
+                revisionOf: (rootId: string) => serverShared.revisions.get(rootId) || {revision: 0, updatedAt: 0},
             });
             return;
         }
         if (pathname === "/api/lan-sync/agent") {
-            handleAgentUpgrade(req, socket, serverToken, (remoteRootId) => queryAgentProgressSnapshot(plugin, remoteRootId), (rootIds) => {
+            handleAgentUpgrade(req, socket, serverShared.token, (remoteRootId) => queryAgentProgressSnapshot(plugin, remoteRootId), (rootIds) => {
                 // 设备隧道重连后递增其共享根版本并广播:等待设备接入的实时监听
                 // 收到版本通知后立即补一轮同步,不用等下一次轮询/手动点击。
                 for (const rootId of rootIds) touchRootRevision(rootId, true);
             }, (info) => {
                 // 参考 Syncthing OverwriteRemoteDeviceNamesOnConnect：设备名称为空时补全，开启覆盖开关则用对端名称覆盖
                 try {
-                    if (applyRemoteDeviceNameToLinks(plugin, {deviceName: normalizeLanRemoteAlias(info.deviceName), deviceId: info.deviceId, token: serverToken})) {
+                    if (applyRemoteDeviceNameToLinks(plugin, {deviceName: normalizeLanRemoteAlias(info.deviceName), deviceId: info.deviceId, token: serverShared.token})) {
                         void (async () => {
                             const {saveConfig} = await import("../utils/config");
                             await saveConfig(plugin, plugin.config);
@@ -19968,7 +20079,8 @@ async function doStartLanSyncServer(plugin: PluginWithConfig, epoch: number): Pr
         } catch { /* 忽略 */ }
     };
     const srv = http.createServer(onRequest);
-    server = srv;
+    const pendingServerPlan = lanServerRuntimeSharedPlan(true, "listen-ready");
+    if (pendingServerPlan.setServer) serverShared.server = srv;
     configureLanHttpServerTimeouts(srv);
     attachLanSyncExpectContinueGuard(srv, onRequest);
     attachLanHttpConnectionLimit(srv);
@@ -19982,19 +20094,25 @@ async function doStartLanSyncServer(plugin: PluginWithConfig, epoch: number): Pr
     // 避免 server 对象仍非空导致 isLanSyncServerRunning 永远为真、不再重建监听。
     // 主动 stopLanSyncServer 会先把 server 置空，这里只处理「当前服务自己关闭」。
     srv.on("close", () => {
-        if (server !== srv) return;
+        const closePlan = lanServerRuntimeSharedPlan(true, serverShared.server === srv ? "close-current" : "close-stale");
+        if (closePlan.ignore || !closePlan.clearServer) return;
         if (silentServerClosesForTest.has(srv)) {
             silentServerClosesForTest.delete(srv);
             return;
         }
-        server = null;
-        serverPort = 0;
-        serverListenHost = "";
+        serverShared.server = null;
+        if (closePlan.resetEndpoint) {
+            serverShared.port = 0;
+            serverShared.listenHost = "";
+        }
         // 0.6.756：监听意外关闭后同样销毁遗留 keep-alive/在途连接，确保服务状态与真实可达性一致。
         closeLanHttpServerNow(srv);
-        const v6 = serverV6;
-        serverV6 = null;
-        if (v6) closeLanHttpServerNow(v6);
+        const v6 = serverShared.serverV6;
+        if (v6) {
+            const v6ClosePlan = lanServerRuntimeSharedPlan(true, "v6-close-current");
+            if (v6ClosePlan.clearV6) serverShared.serverV6 = null;
+            closeLanHttpServerNow(v6);
+        }
         stopAgentProgressBridge();
         stopLanRevisionSockets();
         stopLocalSendHttpsServer();
@@ -20017,10 +20135,11 @@ async function doStartLanSyncServer(plugin: PluginWithConfig, epoch: number): Pr
     }).catch((e) => {
         const errorPlan = lanServerStartPlan(alive(), "error");
         if (errorPlan.cleanupServer) {
-            if (server === srv) {
-                server = null;
-                serverPort = 0;
-                serverListenHost = "";
+            const cleanupPlan = lanServerRuntimeSharedPlan(true, serverShared.server === srv ? "close-current" : "close-stale");
+            if (cleanupPlan.clearServer) serverShared.server = null;
+            if (cleanupPlan.resetEndpoint) {
+                serverShared.port = 0;
+                serverShared.listenHost = "";
             }
             try { srv.close?.(); } catch { /* 忽略 */ }
         }
@@ -20030,17 +20149,21 @@ async function doStartLanSyncServer(plugin: PluginWithConfig, epoch: number): Pr
     const listenPlan = lanServerStartPlan(alive(), "after-listen");
     if (!listenPlan.proceed) {
         if (listenPlan.cleanupServer) {
-            if (server === srv) {
-                server = null;
-                serverPort = 0;
-                serverListenHost = "";
+            const cleanupPlan = lanServerRuntimeSharedPlan(true, serverShared.server === srv ? "close-current" : "close-stale");
+            if (cleanupPlan.clearServer) serverShared.server = null;
+            if (cleanupPlan.resetEndpoint) {
+                serverShared.port = 0;
+                serverShared.listenHost = "";
             }
             try { srv.close?.(); } catch { /* 忽略 */ }
         }
         return;
     }
-    serverPort = port;
-    serverListenHost = listenHost;
+    const readyPlan = lanServerRuntimeSharedPlan(true, "listen-ready");
+    if (readyPlan.setEndpoint) {
+        serverShared.port = port;
+        serverShared.listenHost = listenHost;
+    }
     let startedV6: any = null;
     if (shouldBindLanSyncIpv6Wildcard(listenHost)) {
         // 0.6.830：参考 LocalSend 服务端默认同时监听 IPv4 0.0.0.0 与仅 IPv6 的 [::]，通配监听时补上独立 IPv6 端口；
@@ -20056,27 +20179,30 @@ async function doStartLanSyncServer(plugin: PluginWithConfig, epoch: number): Pr
         if (!ipv6Plan.proceed) {
             if (ipv6Plan.cleanupServer) {
                 if (v6.ok && v6.srv) { try { v6.srv.close?.(); } catch { /* 忽略 */ } }
-                if (server === srv) {
-                    server = null;
-                    serverPort = 0;
-                    serverListenHost = "";
-                    try { srv.close?.(); } catch { /* 忽略 */ }
+                const cleanupPlan = lanServerRuntimeSharedPlan(true, serverShared.server === srv ? "close-current" : "close-stale");
+                if (cleanupPlan.clearServer) serverShared.server = null;
+                if (cleanupPlan.resetEndpoint) {
+                    serverShared.port = 0;
+                    serverShared.listenHost = "";
                 }
+                if (!cleanupPlan.ignore) { try { srv.close?.(); } catch { /* 忽略 */ } }
             }
             return;
         }
         if (v6.ok && v6.srv) {
             const v6Srv = v6.srv;
-            serverV6 = v6Srv;
+            const v6ReadyPlan = lanServerRuntimeSharedPlan(true, "v6-ready");
+            if (v6ReadyPlan.setV6) serverShared.serverV6 = v6Srv;
             startedV6 = v6Srv;
             v6Srv.on("error", (e: any) => {
                 noteLanSystemError("IPv6 监听", `端口 ${port}: ${e?.message || e}`);
                 recordLanVerbose("server", `IPv6 通配附加监听错误: ${e?.message || e}`);
             });
             v6Srv.on("close", () => {
-                if (serverV6 !== v6Srv) return;
-                serverV6 = null;
-                if (server !== null) recordLanVerbose("server", "IPv6 通配附加监听已关闭，IPv4 主监听继续运行");
+                const v6ClosePlan = lanServerRuntimeSharedPlan(true, serverShared.serverV6 === v6Srv ? "v6-close-current" : "v6-close-stale");
+                if (v6ClosePlan.ignore) return;
+                if (v6ClosePlan.clearV6) serverShared.serverV6 = null;
+                if (serverShared.server !== null) recordLanVerbose("server", "IPv6 通配附加监听已关闭，IPv4 主监听继续运行");
             });
             recordLanVerbose("server", `局域网同步服务 IPv6 通配附加监听已启动 [::]:${port}`);
         } else {
@@ -20085,20 +20211,23 @@ async function doStartLanSyncServer(plugin: PluginWithConfig, epoch: number): Pr
     }
     noteLanServerListening(listenHost, port);
     // 重启服务端 = 新实例,旧版本号不能复用;对端看到 instance 变化会重新比对一轮
-    serverInstanceId = "srv" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-    rootRevisions.clear();
+    const resetSharedPlan = lanServerRuntimeSharedPlan(true, "start-reset");
+    if (resetSharedPlan.resetInstance) serverShared.instanceId = "srv" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    if (resetSharedPlan.clearRevisions) serverShared.revisions.clear();
     await startLocalSendHttpsServer(plugin, nreq, listenHost);
     const httpsPlan = lanServerStartPlan(alive(), "after-https");
     if (!httpsPlan.proceed) {
         if (httpsPlan.cleanupServer) {
-            if (server === srv) {
-                server = null;
-                serverPort = 0;
-                serverListenHost = "";
-                try { srv.close?.(); } catch { /* 忽略 */ }
+            const cleanupPlan = lanServerRuntimeSharedPlan(true, serverShared.server === srv ? "close-current" : "close-stale");
+            if (cleanupPlan.clearServer) serverShared.server = null;
+            if (cleanupPlan.resetEndpoint) {
+                serverShared.port = 0;
+                serverShared.listenHost = "";
             }
-            if (startedV6 && serverV6 === startedV6) {
-                serverV6 = null;
+            if (!cleanupPlan.ignore) { try { srv.close?.(); } catch { /* 忽略 */ } }
+            if (startedV6 && serverShared.serverV6 === startedV6) {
+                const v6CleanupPlan = lanServerRuntimeSharedPlan(true, "v6-close-current");
+                if (v6CleanupPlan.clearV6) serverShared.serverV6 = null;
                 try { startedV6.close?.(); } catch { /* 忽略 */ }
             }
         }
@@ -20126,21 +20255,28 @@ function stopLanSyncServerResources(): void {
     stopLanRevisionSockets();
     stopLocalSendHttpsServer();
     resetLanTempState();
-    if (server) {
+    const resourceStopPlan = lanServerRuntimeSharedPlan(true, "stop");
+    const stopSrv = serverShared.server;
+    if (resourceStopPlan.closeServer && stopSrv) {
         recordLanSyncEvent({source: "server", kind: "server", message: "局域网同步服务已停止"});
         // 0.6.756：参考 LocalSend 停服硬关闭语义，回收主 HTTP 服务的空闲与在途连接，不让旧连接继续请求。
-        closeLanHttpServerNow(server);
-        server = null;
+        closeLanHttpServerNow(stopSrv);
+        if (resourceStopPlan.clearServer) serverShared.server = null;
     }
-    if (serverV6) {
-        closeLanHttpServerNow(serverV6);
-        serverV6 = null;
+    const stopV6 = serverShared.serverV6;
+    if (resourceStopPlan.closeV6 && stopV6) {
+        closeLanHttpServerNow(stopV6);
+        if (resourceStopPlan.clearV6) serverShared.serverV6 = null;
     }
-    serverPort = 0;
-    serverListenHost = "";
+    if (resourceStopPlan.resetEndpoint) {
+        serverShared.port = 0;
+        serverShared.listenHost = "";
+    }
     noteLanServerStopped();
-    serverToken = "";
-    serverTempToken = "";
+    if (resourceStopPlan.clearTokens) {
+        serverShared.token = "";
+        serverShared.tempToken = "";
+    }
     stopRootWatchers();
     rootWatchShared.watchHoldsSet.clear();
     rootWatchShared.watchSuppressMap.clear();
@@ -20157,7 +20293,7 @@ export function stopLanSyncServer(): void {
 }
 
 export function isLanSyncServerRunning(): boolean {
-    return server !== null && serverPort > 0;
+    return serverShared.server !== null && serverShared.port > 0;
 }
 
 /**
@@ -20167,8 +20303,8 @@ export function isLanSyncServerRunning(): boolean {
  */
 export function probeLanSyncServerListener(timeoutMs = 2000): Promise<boolean> {
     if (!isLanSyncServerRunning()) return Promise.resolve(false);
-    const port = serverPort;
-    let host = serverListenHost || "127.0.0.1";
+    const port = serverShared.port;
+    let host = serverShared.listenHost || "127.0.0.1";
     if (host === "0.0.0.0" || host === "*" || host === "localhost") host = "127.0.0.1";
     else if (host === "::" || host === "[::]") host = "::1";
     else host = host.replace(/^\[([^\]]+)\]$/, "$1").split("%")[0];
@@ -20206,13 +20342,14 @@ export function probeLanSyncServerListener(timeoutMs = 2000): Promise<boolean> {
 const silentServerClosesForTest = new WeakSet<object>();
 /** 测试：模拟监听 socket 失效。silent=true 时保留 server 运行标记走回环探测恢复；false 时走 close 事件清状态恢复。 */
 export function simulateLanSyncServerListenerDeathForTest(silent = false): boolean {
-    if (!server) return false;
+    const srv = serverShared.server;
+    if (!srv) return false;
     try {
-        if (silent) silentServerClosesForTest.add(server);
-        server.close();
+        if (silent) silentServerClosesForTest.add(srv);
+        srv.close();
         return true;
     } catch {
-        silentServerClosesForTest.delete(server);
+        silentServerClosesForTest.delete(srv);
         return false;
     }
 }
@@ -21265,7 +21402,7 @@ function ownLanHosts(): Set<string> {
 
 /** 任务目标是否指向本机正在运行的局域网服务端。 */
 function taskTargetsOwnLanServer(task: LanSyncTask): boolean {
-    if (!(serverPort > 0)) return false;
+    if (!(serverShared.port > 0)) return false;
     let u: URL;
     try {
         u = new URL(remoteUrl(task, "/"));
@@ -21273,7 +21410,7 @@ function taskTargetsOwnLanServer(task: LanSyncTask): boolean {
         return false;
     }
     const port = Number(u.port || (u.protocol === "https:" ? 443 : 80));
-    if (port !== serverPort) return false;
+    if (port !== serverShared.port) return false;
     const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
     return ownLanHosts().has(host);
 }
@@ -47494,8 +47631,8 @@ export function lanSyncGoUnicode0815ForTest(): any {
 export function lanLocalSendHttpsRestart0825ForTest(): any {
     const checks: Array<{name: string; ok: boolean; detail?: any}> = [];
     const rec = (name: string, ok: boolean, detail?: any) => checks.push({name, ok: !!ok, detail});
-    const savedServer = server;
-    const savedServerPort = serverPort;
+    const savedServer = serverShared.server;
+    const savedServerPort = serverShared.port;
     const rt = lanLocalSendHttpsRuntime();
     const savedHttpsServer = rt.server;
     const savedHttpsPort = rt.port;
@@ -47527,8 +47664,8 @@ export function lanLocalSendHttpsRestart0825ForTest(): any {
         const runnerCalls: PluginWithConfig[] = [];
         rt.runner = (p: PluginWithConfig) => { runnerCalls.push(p); };
         const plugin: any = {config: {lanTempLocalSendHttps: true, lanSyncListenHost: ""}};
-        server = {} as any;
-        serverPort = 39199;
+        serverShared.server = {} as any;
+        serverShared.port = 39199;
         rt.port = 53317;
         rt.ownerPlugin = plugin;
         rt.restartDelayMs = 0;
@@ -47569,14 +47706,14 @@ export function lanLocalSendHttpsRestart0825ForTest(): any {
         rt.ownerPlugin = plugin;
         rt.restartDelayMs = 0;
         rt.restartTimer = null;
-        server = null;
-        serverPort = 0;
+        serverShared.server = null;
+        serverShared.port = 0;
         handleLocalSendHttpsServerClosed(rt.server);
         rec("main_server_stopped_no_schedule", scheduled.length === scheduledBeforeStopped && rt.server === null && rt.port === 0,
             {scheduled: scheduled.length, before: scheduledBeforeStopped});
 
-        server = {} as any;
-        serverPort = 39199;
+        serverShared.server = {} as any;
+        serverShared.port = 39199;
         rt.server = fakeSrv();
         rt.port = 53317;
         rt.ownerPlugin = {config: {lanTempLocalSendHttps: false}} as any;
@@ -47592,8 +47729,8 @@ export function lanLocalSendHttpsRestart0825ForTest(): any {
         rt.timerSet = savedTimerSet;
         rt.timerClear = savedTimerClear;
         rt.runner = savedRunner;
-        server = savedServer;
-        serverPort = savedServerPort;
+        serverShared.server = savedServer;
+        serverShared.port = savedServerPort;
         rt.server = savedHttpsServer;
         rt.port = savedHttpsPort;
         rt.ownerPlugin = savedOwner;
@@ -47984,7 +48121,7 @@ export async function lanSyncDualStack0830ForTest(): Promise<any> {
             missingErr.ok === false && !missingErr.srv && !!String(missingErr.error || ""), missingErr);
         rec("helper_and_getter_exported",
             typeof bindLanSyncIpv6WildcardServer === "function" && typeof isLanSyncIpv6WildcardListening === "function"
-            && isLanSyncIpv6WildcardListening() === (serverV6 !== null),
+            && isLanSyncIpv6WildcardListening() === (serverShared.serverV6 !== null),
             {getter: isLanSyncIpv6WildcardListening()});
     } catch (e: any) {
         rec("unexpected_error", false, String(e?.stack || e));
