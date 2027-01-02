@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1125",
+        title: "失败项写队列共享运行时与旧变更续链门控",
+        body: [
+            "自审问题：失败项整库存储的串行变更队列尾 Promise 是单 bundle 私有变量；插件热更新或一键局域网更新后旧 bundle 与新 bundle 各自运营一条失败项变更队列，旧 bundle 尚未结束的失败项写回或分路径清理与新 bundle 的清空全部、同步收尾写回并发交错，双方各自读到旧磁盘快照后整库覆盖，导致刚清理的失败项被旧队列写回复活或新记录的失败项被旧快照抹掉",
+            "实现：在 src/api/lan-sync.ts 新增 LanFailedItemsQueueSharedPhase、LanFailedItemsQueueSharedPlan、lanFailedItemsQueueSharedLifecyclePlan、lanFailedItemsQueueSharedLifecycle1125ForTest 与共享运行时 __syfeLanFailedItemsQueueRuntime；把失败项整库存储串行变更队列尾 Promise 提升到全局运行时，失败项写回、单任务清理与清空全部统一按共享队尾入队，轮到执行时重读最新磁盘存储再应用变更并按 dirty 决定整库落盘，成功保持队列存活，失败向调用方保留原始拒绝并由共享链吸收错误续链",
+            "行为：热更新后新旧 bundle 共用同一条失败项串行变更队列与共享队尾 Promise；任一 bundle 入队都等待共享队尾前序写入并链接新共享队尾，只有轮到当前操作且共享队尾归属有效时才允许重读磁盘、应用变更与落盘；成功后共享队列继续存活，失败时调用方仍收到原始拒绝，链侧错误被吸收以保持后续跨 bundle 变更存活；无效共享运行时、过期队尾与未知阶段拒绝执行；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanFailedItemsQueueSharedLifecycle1125ForTest 与对应 Hook（8 项：复用已有共享失败项写队列且缺失拒绝、无共享时创建共享队尾且已有拒绝重复创建、入队等待并链接共享队尾且无效共享拒绝、轮到且归属有效才允许重读应用落盘且过期队尾拒绝、成功保持共享存活、失败保留调用方原始拒绝、失败吸收链侧错误保持存活且无效共享拒绝结算、未知阶段拒绝全部动作），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1124",
         title: "块索引共享运行时与旧构建代次门控",
         body: [
