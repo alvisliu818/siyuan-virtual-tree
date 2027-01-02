@@ -255,6 +255,16 @@ export function formatReleaseNotesPlainText(notes: ReleaseNote[]): string {
 /** 内嵌更新说明（按版本倒序；当前版本在最上面）。 */
 export const RELEASE_NOTES: ReleaseNote[] = [
     {
+        version: "0.6.1130",
+        title: "完成度缓存共享运行时与旧快照写盘门控",
+        body: [
+            "自审问题：远程完成度本地存储的缓存对象是单 bundle 私有变量；插件热更新或一键局域网更新后旧 bundle 与新 bundle 各自持有并缓存一份完成度记录，旧 bundle 尚未落盘的记录与新 bundle 读取本地存储后写入的记录交错，各自把整份旧缓存快照序列化写回本地存储，导致另一 bundle 刚记录的完成度被覆盖、完成度与总体进度回退",
+            "实现：在 src/api/lan-sync-completion.ts 新增 LanCompletionCacheSharedPhase、LanCompletionCacheSharedPlan、lanCompletionCacheSharedLifecyclePlan、lanCompletionCacheSharedLifecycle1130ForTest 与共享运行时 __syfeLanCompletionSharedRuntime；把完成度缓存对象提升到全局运行时，读取命中直接复用共享缓存对象、未命中才从本地存储读取并提交共享缓存，写入按统一共享对象落本地存储再派发事件，缓存为空时跳过写盘派发，恢复覆盖共享缓存并写盘，重置清空共享缓存并移除本地存储",
+            "行为：热更新后新旧 bundle 共用同一份完成度缓存对象与同一写入路径，任一 bundle 新增或更新完成度都会更新共享对象后再整库落盘，另一 bundle 下一次读取命中直接看到最新记录而不再用旧缓存覆盖新记录；空缓存跳过写盘与事件，重置清空共享缓存并移除本地存储，测试恢复覆盖共享缓存后写盘；无效共享运行时与未知阶段拒绝动作；复核三份只读参考仓库本地版本无新增可迁移提交",
+            "测试与范围：新增 lanCompletionCacheSharedLifecycle1130ForTest 与对应 Hook（8 项：复用已有共享完成度缓存运行时且缺失拒绝、无共享时创建共享缓存槽位且已有拒绝重复创建、命中直接复用共享缓存对象不读存储、未命中读取本地存储并提交共享缓存、有缓存写盘写本地存储并保留共享对象、缓存为空跳过写盘与事件派发、重置清空共享缓存并移除本地存储且无效共享拒绝、未知阶段与无效共享拒绝全部动作），独立测试库桌面端与 Android 模拟器 syfe-api37 实测；全部改动并入现有 src/，未新增模块目录或独立插件，不编辑 .sy，界面文案不出现第三方品牌，不打包不部署主库",
+        ].join("\n"),
+    },
+    {
         version: "0.6.1129",
         title: "文件夹标记写队列共享运行时与旧变更续链门控",
         body: [

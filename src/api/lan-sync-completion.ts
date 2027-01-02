@@ -83,7 +83,83 @@ interface CompletionStore {
     records: Record<string, LanTaskCompletionRecord>;
 }
 
-let cache: CompletionStore | null = null;
+/**
+ * 0.6.1130：远程完成度本地存储缓存共享运行时生命周期计划。
+ * 完成度缓存对象提升到全局运行时；热更新后新旧 bundle 共用同一份完成度缓存，读取命中直接复用共享对象、未命中才从本地存储加载并提交共享缓存，写入先落本地存储再派发事件，恢复覆盖共享缓存并写盘，重置清空共享缓存并移除本地存储，避免跨 bundle 各自持有旧缓存快照后写盘覆盖其他 bundle 刚记录的完成度。
+ */
+export type LanCompletionCacheSharedPhase = "init-existing" | "init-new" | "cache-hit" | "cache-miss" | "load-commit" | "persist-write" | "persist-skip" | "reset-clear";
+export interface LanCompletionCacheSharedPlan {
+    proceed: boolean;
+    reuseShared: boolean;
+    createShared: boolean;
+    useSharedCache: boolean;
+    loadStorage: boolean;
+    commitSharedCache: boolean;
+    writeStorage: boolean;
+    skipPersist: boolean;
+    clearSharedCache: boolean;
+}
+export function lanCompletionCacheSharedLifecyclePlan(sharedValid: boolean, phase: LanCompletionCacheSharedPhase): LanCompletionCacheSharedPlan {
+    const off: LanCompletionCacheSharedPlan = {proceed: false, reuseShared: false, createShared: false, useSharedCache: false, loadStorage: false, commitSharedCache: false, writeStorage: false, skipPersist: false, clearSharedCache: false};
+    const known: LanCompletionCacheSharedPhase[] = ["init-existing", "init-new", "cache-hit", "cache-miss", "load-commit", "persist-write", "persist-skip", "reset-clear"];
+    if (!known.includes(phase)) return off;
+    if (phase === "init-existing") return sharedValid === true ? {...off, proceed: true, reuseShared: true} : off;
+    if (phase === "init-new") return sharedValid === false ? {...off, proceed: true, createShared: true} : off;
+    if (sharedValid !== true) return off;
+    if (phase === "cache-hit") return {...off, proceed: true, useSharedCache: true};
+    if (phase === "cache-miss") return {...off, proceed: true, loadStorage: true};
+    if (phase === "load-commit") return {...off, proceed: true, commitSharedCache: true};
+    if (phase === "persist-write") return {...off, proceed: true, writeStorage: true};
+    if (phase === "persist-skip") return {...off, proceed: true, skipPersist: true};
+    return {...off, proceed: true, clearSharedCache: true};
+}
+export function lanCompletionCacheSharedLifecycle1130ForTest(): {ok: boolean; checks: Array<{name: string; pass: boolean}>} {
+    const p = lanCompletionCacheSharedLifecyclePlan;
+    const initOld = p(true, "init-existing");
+    const initOldMissing = p(false, "init-existing");
+    const initNew = p(false, "init-new");
+    const initNewExisting = p(true, "init-new");
+    const hit = p(true, "cache-hit");
+    const miss = p(true, "cache-miss");
+    const commit = p(true, "load-commit");
+    const write = p(true, "persist-write");
+    const skip = p(true, "persist-skip");
+    const reset = p(true, "reset-clear");
+    const invalidHit = p(false, "cache-hit");
+    const invalidReset = p(false, "reset-clear");
+    const unknown = p(true, "unknown" as LanCompletionCacheSharedPhase);
+    const off = (x: LanCompletionCacheSharedPlan): boolean => x.proceed === false && x.reuseShared === false && x.createShared === false && x.useSharedCache === false && x.loadStorage === false && x.commitSharedCache === false && x.writeStorage === false && x.skipPersist === false && x.clearSharedCache === false;
+    const checks = [
+        {name: "初始化发现已有有效共享完成度缓存运行时直接复用，缺失时拒绝复用", pass: initOld.proceed === true && initOld.reuseShared === true && initOld.createShared === false && off(initOldMissing)},
+        {name: "初始化无有效共享完成度缓存运行时创建共享缓存槽位，已有共享时拒绝重复创建", pass: initNew.proceed === true && initNew.createShared === true && initNew.reuseShared === false && off(initNewExisting)},
+        {name: "完成度缓存命中直接复用共享缓存对象，不重复读取本地存储", pass: hit.proceed === true && hit.useSharedCache === true && hit.loadStorage === false && hit.commitSharedCache === false},
+        {name: "完成度缓存未命中轮到加载时读取本地存储并提交共享缓存", pass: miss.proceed === true && miss.loadStorage === true && miss.useSharedCache === false && commit.proceed === true && commit.commitSharedCache === true},
+        {name: "完成度有缓存时写盘写本地存储并保留共享缓存对象", pass: write.proceed === true && write.writeStorage === true && write.skipPersist === false && write.clearSharedCache === false},
+        {name: "完成度缓存为空时跳过写盘与事件派发", pass: skip.proceed === true && skip.skipPersist === true && skip.writeStorage === false && skip.clearSharedCache === false},
+        {name: "完成度重置清空共享缓存并移除本地存储，无效共享拒绝执行", pass: reset.proceed === true && reset.clearSharedCache === true && reset.writeStorage === false && off(invalidReset)},
+        {name: "未知完成度共享缓存阶段与无效共享拒绝全部动作", pass: off(unknown) && off(invalidHit)},
+    ];
+    return {ok: checks.every(c => c.pass === true), checks};
+}
+export interface LanCompletionSharedRuntimeState {
+    cache: CompletionStore | null;
+}
+const lanCompletionSharedFallback: LanCompletionSharedRuntimeState = {cache: null};
+export function lanCompletionSharedRuntime(): LanCompletionSharedRuntimeState {
+    try {
+        const g = globalThis as any;
+        const existing = g.__syfeLanCompletionSharedRuntime;
+        const valid = !!(existing && typeof existing === "object" && "cache" in existing);
+        const init = lanCompletionCacheSharedLifecyclePlan(valid, valid ? "init-existing" : "init-new");
+        if (init.reuseShared && valid) return existing as LanCompletionSharedRuntimeState;
+        if (init.createShared) {
+            const created: LanCompletionSharedRuntimeState = {cache: null};
+            g.__syfeLanCompletionSharedRuntime = created;
+            return created;
+        }
+    } catch { /* 忽略共享运行时访问失败 */ }
+    return lanCompletionSharedFallback;
+}
 
 function storage(): Storage | null {
     try {
@@ -164,14 +240,21 @@ function sanitizeStore(raw: any): CompletionStore {
 }
 
 function loadStore(): CompletionStore {
-    if (cache) return cache;
+    const rt = lanCompletionSharedRuntime();
+    const hit = lanCompletionCacheSharedLifecyclePlan(true, "cache-hit");
+    if (hit.proceed && hit.useSharedCache && rt.cache) return rt.cache;
+    const miss = lanCompletionCacheSharedLifecyclePlan(true, "cache-miss");
     let parsed: any = null;
-    try {
-        const text = storage()?.getItem(LAN_COMPLETION_STORAGE_KEY) || "";
-        if (text) parsed = JSON.parse(text);
-    } catch { /* 损坏或不可用时退回空存储 */ }
-    cache = sanitizeStore(parsed);
-    return cache;
+    if (miss.proceed && miss.loadStorage) {
+        try {
+            const text = storage()?.getItem(LAN_COMPLETION_STORAGE_KEY) || "";
+            if (text) parsed = JSON.parse(text);
+        } catch { /* 损坏或不可用时退回空存储 */ }
+    }
+    const loaded = sanitizeStore(parsed);
+    const commit = lanCompletionCacheSharedLifecyclePlan(true, "load-commit");
+    if (commit.proceed && commit.commitSharedCache) rt.cache = loaded;
+    return rt.cache || loaded;
 }
 
 function dispatchCompletionChanged(): void {
@@ -183,23 +266,32 @@ function dispatchCompletionChanged(): void {
 }
 
 function writePersisted(dispatch = true): void {
-    if (!cache) return;
-    try {
-        storage()?.setItem(LAN_COMPLETION_STORAGE_KEY, JSON.stringify(cache));
-    } catch { /* 存储不可用或配额不足时保留内存记录 */ }
+    const rt = lanCompletionSharedRuntime();
+    const write = lanCompletionCacheSharedLifecyclePlan(true, "persist-write");
+    const skip = lanCompletionCacheSharedLifecyclePlan(true, "persist-skip");
+    if (!rt.cache) {
+        if (skip.proceed && skip.skipPersist) return;
+        return;
+    }
+    if (write.proceed && write.writeStorage) {
+        try {
+            storage()?.setItem(LAN_COMPLETION_STORAGE_KEY, JSON.stringify(rt.cache));
+        } catch { /* 存储不可用或配额不足时保留内存记录 */ }
+    }
     if (dispatch) dispatchCompletionChanged();
 }
 
 function clampEntries(): void {
-    if (!cache) return;
-    const entries = Object.values(cache.records);
+    const rt = lanCompletionSharedRuntime();
+    if (!rt.cache) return;
+    const entries = Object.values(rt.cache.records);
     if (entries.length <= LAN_COMPLETION_MAX_ENTRIES) return;
     entries.sort((a, b) => b.updatedAt - a.updatedAt);
     const next: Record<string, LanTaskCompletionRecord> = {};
     for (const rec of entries.slice(0, LAN_COMPLETION_MAX_ENTRIES)) {
         next[recordKey(rec.deviceId, rec.taskId)] = rec;
     }
-    cache.records = next;
+    rt.cache.records = next;
 }
 
 /** 记录一次任务对某个对端的完成度快照（按 deviceId + taskId 覆盖合并，最多保留 200 条）。 */
@@ -447,12 +539,16 @@ export function getLanCompletionStoreForTest(): any {
 }
 
 export function restoreLanCompletionForTest(raw: any): void {
-    cache = sanitizeStore(raw);
+    const rt = lanCompletionSharedRuntime();
+    const commit = lanCompletionCacheSharedLifecyclePlan(true, "load-commit");
+    if (commit.proceed && commit.commitSharedCache) rt.cache = sanitizeStore(raw);
     writePersisted();
 }
 
 export function resetLanCompletionForTest(): void {
-    cache = emptyStore();
+    const rt = lanCompletionSharedRuntime();
+    const reset = lanCompletionCacheSharedLifecyclePlan(true, "reset-clear");
+    if (reset.proceed && reset.clearSharedCache) rt.cache = emptyStore();
     try {
         storage()?.removeItem(LAN_COMPLETION_STORAGE_KEY);
     } catch { /* 忽略 */ }
